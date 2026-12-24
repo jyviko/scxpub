@@ -4777,7 +4777,7 @@ impl Fitter<'_> {
     /// against its own aim only, so where that bracket still straddles `sum` the gap is
     /// asked against `sum` itself. The bracket's upper end where it is within `sum`;
     /// [`FitCause::OffSurface`] with the bracket reached where the curve is off past `sum`,
-    /// or is `sum` to within the search's width.
+    /// [`FitCause::AtAim`] where the search leaves that undecided, `sum` in its bracket.
     // perf: a second gap search, from the start rather than carried on from the fit's
     // (`curve_surface_gap_then`): it runs only where the fit refused the curve off its
     // surface with a bracket straddling `sum`, a refusal before (PF2028).
@@ -4802,7 +4802,8 @@ impl Fitter<'_> {
                 why: Short::Precision,
             }) => match b.exceeds(sum) {
                 Some(false) => Ok(b.upper()),
-                _ => Err(FitCause::OffSurface { bracket: b }),
+                Some(true) => Err(FitCause::OffSurface { bracket: b }),
+                None => Err(FitCause::AtAim { bracket: b }),
             },
             Err(e) => Err(FitCause::from_fit(&PcurveFitError::from(e))),
         }
@@ -4846,7 +4847,11 @@ impl Fitter<'_> {
                 Err(PcurveFitError::Missed { fit, .. }) if fit.bound.is_finite() => {
                     break (*fit, false);
                 }
-                Err(PcurveFitError::OffSurface { bracket }) if first => {
+                // Off past the aim, or not told from it (row PF8341): the larger fit's size is
+                // the distance's upper end either way, and that fit has its own bound.
+                Err(PcurveFitError::OffSurface { bracket } | PcurveFitError::AtAim { bracket })
+                    if first =>
+                {
                     first = false;
                     g = self
                         .off_by(curve, surface, interval, bracket, t.re + t.zone)
@@ -4975,8 +4980,15 @@ pub enum FitCause {
         /// The distance.
         within: f64,
     },
-    /// The curve is off the surface past the aim, by `bracket`.
+    /// The curve is off the surface by `bracket`, whose lower end reached the fit's cutoff within its
+    /// search's width ([`PcurveFitError::OffSurface`]), or is past D10's sum.
     OffSurface {
+        /// The distance's bracket.
+        bracket: Bracket,
+    },
+    /// Whether the curve is off the surface is not decided: `bracket` holds the threshold it was
+    /// asked at, the fit's cutoff ([`PcurveFitError::AtAim`]) or D10's sum.
+    AtAim {
         /// The distance's bracket.
         bracket: Bracket,
     },
@@ -5024,6 +5036,7 @@ impl FitCause {
             PcurveFitError::EmptyInterval { at } => Self::EmptyInterval { at },
             PcurveFitError::Aim { within } => Self::Aim { within },
             PcurveFitError::OffSurface { bracket } => Self::OffSurface { bracket },
+            PcurveFitError::AtAim { bracket } => Self::AtAim { bracket },
             PcurveFitError::ProceduralFace => Self::ProceduralFace,
             PcurveFitError::Jumps { at } => Self::Jumps { at },
             PcurveFitError::Defect { reason } => Self::Defect { reason },
@@ -5058,6 +5071,7 @@ impl FitCause {
             // the axis along it, whose angle the fit takes no limit of
             // (`PcurveFitError::PoleTangent`'s own kind, row `PF3739`).
             Self::ProceduralFace
+            | Self::AtAim { .. }
             | Self::Missed { .. }
             | Self::WideBand
             | Self::PoleTangent { .. } => ErrorKind::Unsupported,
@@ -5075,6 +5089,7 @@ impl FitCause {
             Self::EmptyInterval { .. } => "fit_pcurve_interval_empty",
             Self::Aim { .. } => "fit_pcurve_bad_aim",
             Self::OffSurface { .. } => "fit_pcurve_off_surface",
+            Self::AtAim { .. } => "fit_pcurve_at_aim",
             Self::ProceduralFace => "fit_pcurve_procedural_face",
             Self::Jumps { .. } => "fit_pcurve_jumps",
             Self::Defect { .. } => "fit_pcurve_defect",
@@ -5096,7 +5111,15 @@ impl fmt::Display for FitCause {
             Self::Aim { within } => write!(f, "aim {within} is not a positive distance"),
             Self::OffSurface { bracket } => write!(
                 f,
-                "curve is off the surface by {}..{} mm, past the aim",
+                "curve is off the surface by {}..{} mm, which reaches the fit's cutoff within its \
+                 search width",
+                bracket.lower(),
+                bracket.upper()
+            ),
+            Self::AtAim { bracket } => write!(
+                f,
+                "curve is {}..{} mm off the surface: the fit could not decide at its working \
+                 threshold",
                 bracket.lower(),
                 bracket.upper()
             ),

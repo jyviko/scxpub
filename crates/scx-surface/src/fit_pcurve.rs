@@ -278,9 +278,21 @@ pub enum PcurveFitError {
         /// The curve's parameter at the axis.
         at: f64,
     },
-    /// The curve's certified distance from the surface is past the aim, or equal to it within
-    /// a millionth of it: no pcurve can be proved within it.
+    /// The lower end of the curve's certified distance from the surface reached the fit's cutoff, a
+    /// millionth of the aim under it, or came within its search's width of it, another millionth.
+    /// So the curve is off past the aim, or at it to two millionths: a distance that near under the
+    /// aim is refused by convention, not because no pcurve could be proved within it.
     OffSurface {
+        /// The distance's bracket.
+        bracket: Bracket,
+    },
+    /// Whether the curve is off the surface is not decided at the fit's cutoff, a millionth of the
+    /// aim under it: the search for its distance came no nearer than `bracket`, which holds the
+    /// cutoff, not always the aim itself, and is no wider than an eighth of it (a net's points are
+    /// read to their nearest point searches' own resolution, row PF8341). No fit was found within
+    /// the aim, and none is shown not to be: not an answer that the curve is off the surface. A
+    /// caller that may take a larger aim takes it from the bracket's upper end.
+    AtAim {
         /// The distance's bracket.
         bracket: Bracket,
     },
@@ -345,6 +357,7 @@ impl PcurveFitError {
             Self::ProceduralFace
             | Self::WideBand
             | Self::PoleTangent { .. }
+            | Self::AtAim { .. }
             | Self::Missed { .. } => ErrorKind::Unsupported,
             Self::Fit(e) => e.kind(),
             Self::Defect { .. } => ErrorKind::Defect,
@@ -361,6 +374,7 @@ impl PcurveFitError {
             Self::Aim { .. } => "fit_pcurve_bad_aim",
             Self::CrossesPole { .. } => "fit_pcurve_crosses_pole",
             Self::OffSurface { .. } => "fit_pcurve_off_surface",
+            Self::AtAim { .. } => "fit_pcurve_at_aim",
             Self::ProceduralFace => "fit_pcurve_procedural_face",
             Self::Jumps { .. } => "fit_pcurve_jumps",
             Self::Defect { .. } => "fit_pcurve_defect",
@@ -383,8 +397,16 @@ impl core::fmt::Display for PcurveFitError {
             Self::CrossesPole { at } => write!(f, "curve crosses the surface's axis at {at}"),
             Self::OffSurface { bracket } => write!(
                 f,
-                "curve is at least {} mm from the surface, past the aim",
+                "curve is at least {} mm from the surface, which reaches the fit's cutoff within its \
+                 search width",
                 bracket.lower()
+            ),
+            Self::AtAim { bracket } => write!(
+                f,
+                "curve is {} to {} mm from the surface: the fit could not decide at its working \
+                 threshold",
+                bracket.lower(),
+                bracket.upper()
             ),
             Self::ProceduralFace => {
                 f.write_str("procedural face whose net is not certified under the aim")
@@ -495,7 +517,8 @@ pub fn fit_pcurve(
 ///
 /// [`PcurveFitError::EmptyInterval`], [`PcurveFitError::Aim`] for the request;
 /// [`PcurveFitError::ProceduralFace`]; [`PcurveFitError::OffSurface`] for a curve farther than
-/// the aim from the surface; [`PcurveFitError::CrossesPole`], [`PcurveFitError::WideBand`],
+/// the aim from the surface, [`PcurveFitError::AtAim`] for one whose distance is not told from
+/// the aim; [`PcurveFitError::CrossesPole`], [`PcurveFitError::WideBand`],
 /// [`PcurveFitError::PoleTangent`], [`PcurveFitError::NotFinite`], [`PcurveFitError::Jumps`]
 /// for the uv source;
 /// [`PcurveFitError::Missed`] when the search stops short of the aim;
@@ -1069,9 +1092,12 @@ fn seen_off(
     Some(most)
 }
 
-/// [`PcurveFitError::OffSurface`] for a curve off the surface by `within` ([`AT_AIM`]) or more
-/// over `over`, as no pcurve's image is nearer the curve than the surface is; `Ok` otherwise
-/// (on it, or undecided at the rounding).
+/// [`PcurveFitError::OffSurface`] for a curve off the surface over `over` by the cutoff or more, or
+/// by it to the search's width: the cutoff is `within` less [`AT_AIM`] of it, the width [`AT_AIM`]
+/// of that. No pcurve's image is nearer the curve than the surface is.
+/// [`PcurveFitError::AtAim`] where the search ends at its own resolution with the cutoff still in
+/// its bracket, no wider than [`CLOSE`] of it; `Ok` otherwise (on it, or undecided at a wider
+/// rounding).
 fn off_surface(
     curve: &Curve,
     over: Extent1d,
@@ -1088,6 +1114,15 @@ fn off_surface(
     match curve_surface_gap(curve, &over, surface, aim, budget, stop) {
         Ok(bracket) if bracket.exceeds(within) != Some(false) => {
             Err(PcurveFitError::OffSurface { bracket })
+        }
+        // The cutoff is within what the surface's points are read to (a net's, by their nearest point
+        // searches, row PF8341): a fit has next to no room under it, and would be halved to its
+        // cap, but the curve is not shown to be off past it.
+        Err(GapError::Undecided {
+            why: Short::Precision,
+            reached,
+        }) if reached.exceeds(within).is_none() && reached.width() <= CLOSE * within => {
+            Err(PcurveFitError::AtAim { bracket: reached })
         }
         Ok(_)
         | Err(GapError::Undecided {
@@ -2908,7 +2943,7 @@ impl EdgeGap<'_> {
         Ok(most)
     }
 
-    /// [`PcurveFitError::OffSurface`] where a round is seen past the aim, by less than
+    /// [`off_surface`]'s refusal where a round is seen past the aim, by less than
     /// [`CLOSE`] of it and no less than the round before (the halving gained nothing), at a
     /// parameter `t` where the edge itself is
     /// off the surface past it (the fit's image there no nearer the edge than the surface
