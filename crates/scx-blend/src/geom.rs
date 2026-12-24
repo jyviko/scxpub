@@ -3643,16 +3643,22 @@ fn ready(
                 }
                 found => found,
             };
+            let concave = crate::corner::bend_of(plan, e) == Some(crate::Bend::Concave);
             let t = match found {
                 Ok(t) => t,
                 // a rail that crossed its side edge's line past the far end W, where the end
                 // face stops, ends there, on the end face's surface beyond the face (the pin's
                 // `rail_passes_side_edge_end`, #17590, #22188, row PF1596): the end is cut as
-                // at an end face ([`crate::turned_back`])
-                Err(crate::runout::Missed::PastFar(_))
-                    if let Some(tb) = plan.corner(v).and_then(|c| {
-                        crate::turned_back::turned_back(body, run, v, f, c.others(), tol)
-                    }) && tb.rail == k =>
+                // at an end face ([`crate::turned_back`]). A net's end face may end at W, and
+                // the rail then crosses nothing on it: read so for a concave edge alone (row
+                // PF7332), which adds material up to the end face's plane; a convex round's end
+                // face may run on smoothly past W, where it does not turn back (row PF1863)
+                Err(m)
+                    if (matches!(m, crate::runout::Missed::PastFar(_))
+                        || matches!(m, crate::runout::Missed::NoCrossing) && concave)
+                        && let Some(tb) =
+                            turned_end(body, plan, run, (v, f), tol, budget, stop)?
+                        && tb.rail == k =>
                 {
                     if let Some(slot) = turned.get_mut(end) {
                         *slot = Some(tb);
@@ -3773,10 +3779,7 @@ fn ready(
         let Some(f) = end_face(body, plan, v, run.faces()) else {
             continue;
         };
-        let Some(c) = plan.corner(v) else {
-            continue;
-        };
-        let tb = crate::turned_back::turned_back(body, run, v, f, c.others(), tol);
+        let tb = turned_end(body, plan, run, (v, f), tol, budget, stop)?;
         // a convex blend whose end face runs on smoothly past W into the face beyond does
         // not turn back: its rail ends on that face's edge, the plan's leave, and the cut
         // crosses both faces (row PF1863, the pin's #23834), a round's and a chamfer's alike
@@ -4477,6 +4480,7 @@ fn build_face(
 ) -> Result<Vec<BlendFace>, GeomError> {
     let Ready {
         ends,
+        turned,
         caps,
         crossed,
         mixed,
@@ -4494,6 +4498,7 @@ fn build_face(
         busy: &busy,
         crossed,
         mixed,
+        gone: gone_at(turned),
         fills,
         blend: run.blend(),
         tol,
@@ -5961,6 +5966,8 @@ struct Ctx<'a> {
     crossed: [bool; 2],
     /// [`Ready::mixed`].
     mixed: [bool; 2],
+    /// The side edge each end's turned-back rail runs past ([`Ready::turned`]), which goes.
+    gone: [Option<EdgeId>; 2],
     /// Whether the round fills a concave edge: it adds material, so each end face grows by
     /// the round's section past the face (research 80 "`BL7q` as built"), and a net's marched
     /// rib there may leave the face's uv box: the box is taken to the rail ends' feet
@@ -8862,8 +8869,29 @@ impl Ctx<'_> {
                     return Ok(false);
                 };
                 for h in hits {
-                    let CurveSurfaceHit::Point { point, .. } = h else {
-                        return Ok(false);
+                    let point = match h {
+                        CurveSurfaceHit::Point { point, .. } => point,
+                        // the rail runs along the cut's surface there, as a round as wide as
+                        // its wall ends along the wall's far edge, on the face across it: the
+                        // cut, on that surface too, is clear where the two are proved to come
+                        // near each other at the rail's end alone (row `PF7063`)
+                        // perf: one search of the cut against the rail's stretch
+                        CurveSurfaceHit::Overlap { t } => {
+                            let (run, cut) = (rail.curve(), rib.curve());
+                            match run.meets_only_at(
+                                t,
+                                cut,
+                                rib.over(),
+                                reach,
+                                l,
+                                2.0 * reach,
+                                self.stop,
+                            ) {
+                                Ok(true) => continue,
+                                Ok(false) => return Ok(false),
+                                Err(_) => return Err(GeomError::Stopped),
+                            }
+                        }
                     };
                     if (point - l).length() <= reach {
                         continue;
@@ -9343,7 +9371,11 @@ impl Ctx<'_> {
             return Ok(());
         };
         for x in vx.edges() {
-            if self.covers(x.id()) || !x.fins().any(|fin| fin.face == f) {
+            // a turned-back rail's side edge goes, so it is not re-ended (row PF7332)
+            if self.covers(x.id())
+                || self.gone.contains(&Some(x.id()))
+                || !x.fins().any(|fin| fin.face == f)
+            {
                 continue;
             }
             let scx_brep::EdgeShape::Curve { curve, interval } = x.shape() else {
@@ -10603,6 +10635,7 @@ impl Ctx<'_> {
             blend: link.blend(),
             crossed: [false; 2],
             mixed: [false; 2],
+            gone: [None; 2],
             proofs: Proofs::Prove,
             ..*self
         };
@@ -11892,7 +11925,7 @@ fn missed_end(
     let refused = GeomError::RunOut { edge: e, face: f };
     if !matches!(
         m,
-        Missed::NoCrossing | Missed::PastFar(_) | Missed::Crest(_)
+        Missed::NoCrossing | Missed::SecondFar | Missed::PastFar(_) | Missed::Crest(_)
     ) {
         return fit_missed(m, refused);
     }
@@ -11997,7 +12030,8 @@ fn end_fit(
 
 /// Rail `k`'s end at run-out vertex `v` on end face `f` from its crossing: a crossing past
 /// its support edge's far end is a spoke end (row `BL35s`, recorded in `slot`) where
-/// [`crate::runout::spoke`] holds and no other rail of the end is one, else refused.
+/// [`crate::runout::spoke`] holds and no other rail of the end is one, else refused: a second
+/// one as itself ([`crate::runout::Missed::SecondFar`]).
 fn spoke_or(
     body: &Brep,
     run: &Run,
@@ -12010,7 +12044,7 @@ fn spoke_or(
         return crossed;
     };
     let Some(slot) = slot.filter(|s| s.is_none()) else {
-        return Err(crate::runout::Missed::NoCrossing);
+        return Err(crate::runout::Missed::SecondFar);
     };
     let at = crate::runout::spoke(body, run, k, f, v, t, reach)
         .ok_or(crate::runout::Missed::PastFar(t))?;
@@ -12400,6 +12434,36 @@ fn rail_past(
                 .is_some_and(|cell| support.side_of_cell(*cell) == Some(scx_brep::UvSide::Outside));
         off && at * side.signum() < -(bound + tol)
     })
+}
+
+/// The side edge each turned-back end takes off ([`Ctx::gone`]): none where the rail rolled,
+/// whose side edge is not the end's.
+fn gone_at(turned: [Option<crate::turned_back::TurnedBack>; 2]) -> [Option<EdgeId>; 2] {
+    turned.map(|t| t.filter(|t| t.along.is_none()).map(|t| t.side))
+}
+
+/// The rail of `run` that turns back past its side edge at the end `v` on `f`
+/// ([`crate::turned_back::turned_back`]), its faces' nets read against their proved planes.
+fn turned_end(
+    body: &Brep,
+    plan: &Plan,
+    run: &Run,
+    (v, f): (VertexId, FaceId),
+    tol: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<crate::turned_back::TurnedBack>, GeomError> {
+    use crate::flat::Halt;
+    let Some(c) = plan.corner(v) else {
+        return Ok(None);
+    };
+    let halted = |h| match h {
+        Halt::Exhausted(x) => GeomError::Exhausted(x),
+        Halt::Stopped => GeomError::Stopped,
+    };
+    let planes = crate::turned_back::planes_at(body, run, f, tol, budget, stop).map_err(halted)?;
+    crate::turned_back::turned_back(body, run, v, f, c.others(), &planes, tol, budget, stop)
+        .map_err(halted)
 }
 
 /// The end face at an [`EndKind::OnEndFace`] vertex `v`: the one face every edge of the
@@ -15028,6 +15092,7 @@ mod tests {
                     busy: &[],
                     crossed: [false; 2],
                     mixed: [false; 2],
+                    gone: [None; 2],
                     fills: true,
                     blend: run.blend(),
                     tol,
@@ -15146,5 +15211,106 @@ mod tests {
                 assert_eq!(grown_box(over, had), None);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod far_tests {
+    #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
+
+    use super::*;
+    use scx_brep::Document;
+    use scx_brep::op::PlainCx;
+
+    const R: f64 = 3.0;
+
+    /// A 40 x 10 x 20 block with one 20 x 2 x 20 on it, every face a net: the riser's side edge
+    /// on the front face is 2 long, so a round of 3 along the top front edge runs past it. The
+    /// plan of that round, its edge's end on the riser and the riser.
+    fn step() -> (Brep, Plan, VertexId, FaceId) {
+        let doc = Document::default();
+        let mm = Length::from_mm;
+        let block = |y: f64, size: [f64; 3]| {
+            let at = Frame::new(Point3::new(0.0, y, 0.0), Vec3::Z, Vec3::X).unwrap();
+            scx_make::block(&at, size.map(mm), &mut PlainCx::new().cx(&doc))
+                .unwrap()
+                .body
+        };
+        let b = scx_boolean::boolean(
+            &block(0.0, [40.0, 10.0, 20.0]),
+            &block(10.0, [20.0, 2.0, 20.0]),
+            scx_boolean::BooleanOp::Union,
+            &mut PlainCx::new().cx(&doc),
+        )
+        .unwrap()
+        .body;
+        let mut faces: Vec<FaceId> = b.faces().map(scx_brep::Face::id).collect();
+        faces.sort_unstable();
+        let b = scx_bodyq::nurbs_twin_of(&b, &faces).unwrap().body;
+        let v = |p: Point3| {
+            b.vertices()
+                .find(|v| (v.point() - p).length() < 1e-8)
+                .unwrap()
+                .id()
+        };
+        let ends = [
+            v(Point3::new(0.0, 12.0, 0.0)),
+            v(Point3::new(20.0, 12.0, 0.0)),
+        ];
+        let edge = b
+            .edges()
+            .find(|e| ends.iter().all(|v| e.ends().contains(v)));
+        let ask = crate::BlendAsk {
+            edges: vec![edge.unwrap().id()],
+            size: crate::Size::Radius(mm(R)),
+            section: Section::Circle,
+        };
+        let tol = mm(doc.resolution().approx().mm());
+        let plan = crate::plan(&b, &[ask], tol, &mut Budget::unlimited(), &Stop::new()).unwrap();
+        let run = &plan.chains()[0].trace().unwrap().runs()[0];
+        let riser = end_face(&b, &plan, ends[1], run.faces()).unwrap();
+        (b, plan, ends[1], riser)
+    }
+
+    /// Two rails of one end past their side edges' far ends: only one can be a spoke (row
+    /// `BL35s`), and the second is told as itself, never as a rail that crosses nothing, which
+    /// may turn back (row `PF7332`).
+    #[test]
+    fn a_second_far_crossing_at_one_end_is_not_told_as_no_crossing() {
+        let (b, plan, v, f) = step();
+        let run = &plan.chains()[0].trace().unwrap().runs()[0];
+        let first = crate::runout::SpokeAt {
+            rail: 1,
+            edge: run.sole(),
+            far: v,
+            across: run.sole(),
+            along: run.sole(),
+            beyond: f,
+            end: Point3::ORIGIN,
+        };
+        let far = || Err(crate::runout::Missed::PastFar(0.0));
+        let got = spoke_or(&b, run, (0, f, v), 1e-5, far(), Some(&mut Some(first)));
+        assert!(
+            !matches!(got, Err(crate::runout::Missed::NoCrossing)),
+            "{got:?}"
+        );
+    }
+
+    /// The turned-back rail's foot on its net is searched on the caller's budget: none left is
+    /// told as itself, not as an end that does not turn back.
+    #[test]
+    fn a_turned_back_rail_s_foot_is_charged_to_the_caller() {
+        let (b, plan, v, f) = step();
+        let run = &plan.chains()[0].trace().unwrap().runs()[0];
+        let tol = Document::default().resolution().approx().mm();
+        let (mut all, stop) = (Budget::unlimited(), Stop::new());
+        let planes = crate::turned_back::planes_at(&b, run, f, tol, &mut all, &stop).unwrap();
+        let others = plan.corner(v).unwrap().others();
+        let read = |budget: &mut Budget| {
+            crate::turned_back::turned_back(&b, run, v, f, others, &planes, tol, budget, &stop)
+        };
+        assert!(read(&mut all).unwrap().is_some());
+        let short = read(&mut Budget::new(0));
+        assert!(matches!(short, Err(crate::flat::Halt::Exhausted(_))));
     }
 }

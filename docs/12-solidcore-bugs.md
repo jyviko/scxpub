@@ -403,6 +403,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`chamfers-meeting-past-a-short-side-leave-a-stub`](#chamfers-meeting-past-a-short-side-leave-a-stub): two top chamfers of a prism that meet past a short side between them leave a stub, or are refused for room.
 - [`tread-raised-past-the-upper-top-refused`](#tread-raised-past-the-upper-top-refused): a step's tread raised past the top beside it is refused, though the body is a plain step the other way up.
 - [`slight-twist-crossing-answered-as-a-touch`](#slight-twist-crossing-answered-as-a-touch): a flat patch and a net twisting 1e-4 about its side cross along a millimetre, and the intersector gives one corner point.
+- [`sheared-patch-curvature-misread`](#sheared-patch-curvature-misread): on a face whose parameters lean far along it, the round's test of the face's curvature reads a wrong curvature, the block's volume is read wrong, and a round that fits is refused.
 
 ## Wrong solids
 
@@ -425,8 +426,8 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 | 16.25 / 1.25 | 7208.87910 | 7209.77749 | +0.89839 |
 
 - solidcore (pin 6fc7c8262c, certifying off): builds all nine, 28 faces as below the folding size, no edge on the diagonal, `check_solid` passes. On its own faces, sampled 160 by 160, rows across the corner cross the diagonal plane three times at all nine and the normal turns over between; once at `half` 16, `r` 1, which does not fold. Its volume is the uncut envelope's to 1e-4, so the first six are near the truth only because the fold there holds next to nothing. At `half` 16.5 it builds `r` 1.049 too (6948.5714, the truth 6945.4167) and refuses 1 and 1.06 to 1.5 (`NotSolidBecause(Invalid)`).
-- scx (PF7081): refuses `BallFolds` at all nine and names a size that builds.
-- Row: PF7108 (scx to build the crease). Seen: pin 6fc7c8262c.
+- scx (PF7108): sampling, builds the first eight cut at the crease, each at its truth within 5e-5, Full clean: `crates/scx-blend/tests/torus_box_corner.rs`, `a_ball_that_folds_a_little_at_the_corner_leaves_a_crease` and `a_ball_that_folds_far_at_the_corner_leaves_a_crease`. It refuses 16.25 / 1.25 `BallFolds`, and all nine when proving.
+- Row: PF7108 (16.25 / 1.25 and the proof still open). Seen: pin 6fc7c8262c.
 
 ### `parallel-cylinders-zone-overlap-two-lumps`
 
@@ -7148,7 +7149,15 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (pin 6fc7c8262c, `global_surface_intersect`, every fix on): one Touching point, (h/c, -1, 0), and at the two smaller h the side x = 0 as a Coincident curve. No curve through the patches. At c = 1e-3 and 1e-2 it gives the curve at every one of these h.
 - scx (row PF7324): the curve at h = 3e-6 in both modes; at the two smaller h a refusal at the start it found, never an answer without the curve.
 - Row: none for the pin's touch. Evidence: scx-ssi `general/tests/rim_lost.rs`. Seen: pin 6fc7c8262c.
+### `sheared-patch-curvature-misread`
 
+**On a face whose parameters lean far along it, solidcore reads a wrong curvature and a wrong volume, and refuses a round that fits.**
+- Input (scx-blend `tests/plan_reads.rs`, `leaning`): a leaning block 10 x 10, its bottom running on smoothly into a parabolic side of radius 2; that side as an exact 3 x 2 net whose parameters lean by L of its own units over its width of 2. The points of the face are the same at every L. The left bottom edge rounded.
+- Truth: the points are the same, so nothing depends on L. Volume `579.252873563`. The side's curvature at the seam is `0.5`, so a round of 1.9 rolls on over it.
+- solidcore (pin 6fc7c8262c, all fixes on, the block read from STEP): r 1.9 builds at L 0 and 1e4, volume 571.505457302 and ...303; refused with status 1001 at 3e6 and 3e7, and as too large at 1e8 and 3e8. The block itself measures 579.252934604 at 3e6, 579.260686117 at 3e7, and nothing at 1e8.
+- By reading the source: `largest_curvature_toward_ball` (`session/ball_regular.rs`) divides by `E G - F^2`, which loses every digit once L is about 1e8. The same formula in `f64` reads the true 0.5 as 0.476 to 0.556 at 3e7 and as 0.555 and 0.909 at 1e8. That this reading causes any of the refusals above was not traced.
+- scx: the same formula until row PF7319; now read in a frame square on the surface, 0.8 as 0.8 to 1e-9 at a shear of 65536 (it read 1.167). It also refuses r 1.9 at 3e6 (too large in Sample, stalled in Prove), and does not finish from 3e7.
+- Evidence: `end_tight::tests::a_shear_of_the_parameters_changes_nothing`. Seen: pin 6fc7c8262c.
 
 ### `pin-torus-box-one-curve-folded-patch`
 
