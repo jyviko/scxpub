@@ -427,8 +427,8 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 | 16.25 / 1.25 | 7208.87910 | 7209.77749 | +0.89839 |
 
 - solidcore (pin 6fc7c8262c, certifying off): builds all nine, 28 faces as below the folding size, no edge on the diagonal, `check_solid` passes. On its own faces, sampled 160 by 160, rows across the corner cross the diagonal plane three times at all nine and the normal turns over between; once at `half` 16, `r` 1, which does not fold. Its volume is the uncut envelope's to 1e-4, so the first six are near the truth only because the fold there holds next to nothing. At `half` 16.5 it builds `r` 1.049 too (6948.5714, the truth 6945.4167) and refuses 1 and 1.06 to 1.5 (`NotSolidBecause(Invalid)`).
-- scx (PF7081): refuses `BallFolds` at all nine and names a size that builds.
-- Row: PF7108 (scx to build the crease). Seen: pin 6fc7c8262c.
+- scx (PF7108): sampling, builds the first eight cut at the crease, each at its truth within 5e-5, Full clean: `crates/scx-blend/tests/torus_box_corner.rs`, `a_ball_that_folds_a_little_at_the_corner_leaves_a_crease` and `a_ball_that_folds_far_at_the_corner_leaves_a_crease`. It refuses 16.25 / 1.25 `BallFolds`, and all nine when proving.
+- Row: PF7108 (16.25 / 1.25 and the proof still open). Seen: pin 6fc7c8262c.
 
 ### `parallel-cylinders-zone-overlap-two-lumps`
 

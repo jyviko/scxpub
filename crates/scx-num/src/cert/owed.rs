@@ -200,6 +200,7 @@ owed_kinds! {
     CrossingNewton = 75, "crossing_newton", "none", pending;
     EditPairs = 77, "edit_pairs", "solidcore::topology::brep::local_operation::refuse_unsound", pending;
     LensBends = 81, "lens_bends", "none", pending;
+    BallsCover = 85, "balls_cover", "none", decision;
     OffsetLength = 76, "offset_length", "none", pending;
     SeamWallSpeed = 86, "seam_wall_speed", "none", pending;
     HeightSlices = 84, "height_slices", "none", pending;
