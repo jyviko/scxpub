@@ -158169,3 +158169,26 @@ upright, cut at 14: 19.2M, 18.8M, and uncut 9.8M both. Prove is within 3%. The p
 - Tests: `sc_repin_c28_offset.rs`, four more splits of the pin's; `capsule_wall.rs`, five splits of the dome cut off flat at 12 and 13.5, the ball at four tilts, all the closed form.
 
 sampled: none new. retries: none. slow-downs: not measured.
+
+## `PF8162` as built (2026-12-24): a charted spline trim is measured in its chart's frame
+
+- The case: a notch along a leaning wall, its bottom edge rounded, the short arc where the round meets the wall chamfered. The chamfer's
+  rail on the round is a spline that runs into the round's seam, and `volume` gave up (`StepControl`), at some placements only 100 mm from
+  the origin.
+- The cause: a charted trim's uv is its chart's inverse of the 3-D point less the frame's origin. A spline's point was summed in the world,
+  so its angle rounded at the distance from the world's origin and fell on either side of the seam from sample to sample. A line, a circle
+  and an ellipse were already read about the chart's origin.
+- The change (`scx-mass`, `local_trim`, first by voki6 in PR #391 for a retry): the control points are moved by the frame's origin once,
+  before the face is integrated, for every attempt. The stored numerators are moved, not the points. Each axis moves alone, where no point's
+  move along it rounds and none grows; it stays in the chart otherwise and is read as before. So the trim is the same curve and no error is
+  added.
+- Not moved: an axis whose move rounds, as a rational spline's may. A bound for that displacement needs the trim's least distance from the
+  axis, as the chart stretches it by the surface's radius over that.
+- Volume and area at 1e-8, 1e-10 and 1e-12, the same bodies before and after: 580 notches, 37 of 3,480 measures gave up, now none. With the
+  chamfers PR #389 adds, counted apart: 992 notches, 46 of 5,952, now none.
+- On a rod, a cone, a ball and a ring each bored aslant, at eight placements, the worst stated error at an accuracy of 1e-8 falls from
+  6.3e-7 to 3.7e-9: the trim's own noise used to pass a piece before it had converged.
+- Slow-down: by evaluations on those bored bodies 1.00 at 1e-6, 1.05 at 1e-8, 1.10 at 1e-10 and 1e-12.
+- Retries: none new. At 1e-12, 1e4 mm or more out, seven notches now take the integral's own second attempt (`ScxRetry`), where the noise
+  let the first one pass at a stated 5e-10 or worse; at 1e-10 and 1e-12 eleven measures of bored bodies no longer do.
+- Tests: `scx-mass` `a_charted_spline_*`, `scx-blend/tests/far_notch_volume.rs`. Sampled: none.

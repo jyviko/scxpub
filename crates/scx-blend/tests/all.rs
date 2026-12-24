@@ -143,6 +143,7 @@ mod error_kinds;
 mod extrusion_round;
 mod far_box;
 mod far_crown;
+mod far_notch_volume;
 mod fin_top_round;
 mod fit_exact_bound;
 mod flat_nut_groove_rounds;
