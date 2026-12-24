@@ -5149,6 +5149,12 @@ fn end_at(
     if open_at(body, v) {
         return Ok(Retried::clean((CornerKind::End(EndKind::Open), false)));
     }
+    if let Some(edge) = held_to_tangent_end(body, v, e, others, ctx, budget, stop)? {
+        return Ok(Retried::clean((
+            CornerKind::End(EndKind::AtSmooth { edge }),
+            false,
+        )));
+    }
     // A tangent continuation into an unasked sharp edge of the same bend comes first: it
     // is a fact of the body, where a rail running out is a fact of the trace (the spine
     // past the open end), and the round meeting a tangent edge is what the end is. Only an
@@ -5495,6 +5501,51 @@ fn ends(body: &Brep, e: EdgeId) -> Result<[VertexId; 2], PlanError> {
         cause: TraceError::NoEdge { edge: e },
     })?;
     Ok([edge.start().id(), edge.end().id()])
+}
+
+/// The edge of `others` that `e` runs on into at `v` where the faces of both turn tangent there and
+/// change bend, and the chamfer of `e` comes to it held to its distances (row `PF1992`: the outer
+/// half of a mitred elbow's joint, whose chord lies inside the part): an [`EndKind::AtSmooth`]
+/// end, its cap the region between the chord and the faces. A blend that vanishes there is
+/// [`EndKind::Vanishes`] before this is asked ([`vanishes_at`]).
+fn held_to_tangent_end(
+    body: &Brep,
+    v: VertexId,
+    e: EdgeId,
+    others: &[EdgeId],
+    ctx: &Ctx<'_>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<EdgeId>, PlanError> {
+    let held = (ctx.chains.iter())
+        .filter_map(|p| p.trace.as_ref())
+        .flat_map(Trace::runs)
+        .any(|r| r.covers(e) && r.blend().held_along());
+    if !held {
+        return Ok(None);
+    }
+    let read = |cause| match cause {
+        TraceError::Exhausted(x) => PlanError::Exhausted(x),
+        _ => PlanError::Stopped,
+    };
+    if !crate::corner::tangent_at(body, e, v, budget, stop)
+        .map_err(read)?
+        .value
+    {
+        return Ok(None);
+    }
+    for &o in others {
+        if shares_face(body, e, o)
+            && !is_closed(body, o)?
+            && continues_at(body, e, o, v)
+            && crate::corner::tangent_at(body, o, v, budget, stop)
+                .map_err(read)?
+                .value
+        {
+            return Ok(Some(o));
+        }
+    }
+    Ok(None)
 }
 
 /// The edge of `others` at `v` that `e` runs on into there as an [`EndKind::AtSmooth`] end

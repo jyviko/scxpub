@@ -30,8 +30,9 @@ use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_surface::Definition;
 use scx_surface::blend::{
     Blend, BlendError, ChordError, EndTurn, ExactRound, ExtensionLimit, FeetNear, JointEnd, Law,
-    Measure, NetJoint, RailError, RailJoint, RailKnot, RailSpan, Section, Side, Size as DefSize,
-    Spine, Station, StationError, Support, TangentClose, ValleyLune, rail_curve_closed,
+    Measure, Narrowing, NetJoint, RailError, RailJoint, RailKnot, RailSpan, Section, Side,
+    Size as DefSize, Spine, Station, StationError, Support, TangentClose, ValleyLune,
+    rail_curve_closed,
 };
 use scx_surface::{Cone, Surface};
 
@@ -6041,7 +6042,7 @@ fn run<R: Reach>(
     }
     // row PF5703 (Brett's ruling D75): a chamfer held from the edge narrows only into an end of
     // its edge where the two faces turn tangent, read off the faces there before any trace
-    let narrows = if matches!(size, DefSize::Chords(_)) {
+    let mut narrows = if matches!(size, DefSize::Chords(_)) {
         let within = tol / asked.scale().mm();
         [
             tangent_end(body, e, ta.min(tb), within, budget, stop)?,
@@ -6050,6 +6051,25 @@ fn run<R: Reach>(
     } else {
         [false; 2]
     };
+    // only where its chord meets a face on the way there: a convex edge's lies inside the part, and
+    // the chamfer comes to the end as wide as anywhere and is capped there (row PF1992)
+    let mut turn_at = [None; 2];
+    let mut kept = [false; 2];
+    let probe =
+        (seed_blend.clone().narrowing_to(narrows)).opening(tm, reading.into, reading.n, [ta, tb]);
+    for (((into, start), kept), end) in (narrows.iter_mut().zip(&mut turn_at))
+        .zip(&mut kept)
+        .zip([ta.min(tb), ta.max(tb)])
+    {
+        if !*into {
+            continue;
+        }
+        match probe.narrowing_into(tm, end, seeds, tol) {
+            Some(Narrowing::From(t)) => *start = Some(t),
+            Some(Narrowing::Never) => (*into, *kept) = (false, true),
+            None => {}
+        }
+    }
     let opened = |b: Blend| {
         b.narrowing_to(narrows)
             .opening(tm, reading.into, reading.n, [ta, tb])
@@ -6059,7 +6079,7 @@ fn run<R: Reach>(
     // there as they do at a joint of the spine
     for (after, end) in [(false, ta.min(tb)), (true, ta.max(tb))] {
         let turns = if narrows[usize::from(after)] {
-            seed_blend.narrows_from(tm, end, seeds, tol)
+            turn_at[usize::from(after)]
         } else if narrows[usize::from(!after)] {
             // an edge cut where its chamfer starts to narrow ([`crate::narrow_split`]): the corner
             // is at its other end, where the chord first touches a face
@@ -6506,8 +6526,13 @@ fn run<R: Reach>(
     }
     // a march toward an end where the faces meet tangentially never reaches it: the rails'
     // system turns singular there, and the run closes on the vertex (Tracer::close)
+    let mut vanish = vanishing(body, e, [ta, tb], joins, tol / tracer.scale, budget, stop)?;
+    for slot in &mut vanish {
+        // one the chamfer is held up to does not vanish
+        *slot = slot.filter(|&(t, _)| !kept[usize::from(t > tm)]);
+    }
     let tracer = Tracer {
-        vanish: vanishing(body, e, [ta, tb], joins, tol / tracer.scale, budget, stop)?,
+        vanish,
         zeros,
         runs_out: rims.to_ends(e),
         settles: rims.settles_stalls(),

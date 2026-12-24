@@ -87,6 +87,15 @@ const SAMPLED_AT: [f64; 3] = [0.25, 0.5, 0.75];
 /// many it takes: to a millionth of the way.
 const NARROWING_STEP: (f64, i32) = (0.875, 104);
 
+/// What a held chamfer does on its way into a tangent end ([`Blend::narrowing_into`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Narrowing {
+    /// The wedge limits it from this spine parameter on.
+    From(f64),
+    /// Its distances are held up to the end.
+    Never,
+}
+
 /// The most steps [`Blend::narrows_from`] takes from one of its stations to the next.
 const MOST_CARRIED: u32 = 64;
 
@@ -2722,6 +2731,25 @@ impl Blend {
     // walked, once a narrowing end of an edge
     #[must_use]
     pub fn narrows_from(&self, from: f64, to: f64, seed: [Point2; 2], tol: f64) -> Option<f64> {
+        match self.narrowing_into(from, to, seed, tol)? {
+            Narrowing::From(t) => Some(t),
+            Narrowing::Never => None,
+        }
+    }
+
+    /// [`Blend::narrows_from`], with the chamfer that keeps its distances all the way to the end
+    /// told from one not read: `None` where a station is not found, the first one is limited
+    /// already, or the feet come within `tol` of each other. Where the faces of a convex edge turn
+    /// tangent the chord lies inside the part, so the chamfer is as wide there as anywhere
+    /// (row `PF1992`: the outer half of a mitred elbow's joint).
+    #[must_use]
+    pub fn narrowing_into(
+        &self,
+        from: f64,
+        to: f64,
+        seed: [Point2; 2],
+        tol: f64,
+    ) -> Option<Narrowing> {
         let station = |t: f64, seed: [Point2; 2]| {
             let feet = self.feet_from(t, seed).ok()?;
             // which foot's face the chord touches is no change: between two walls alike it touches
@@ -2789,9 +2817,9 @@ impl Blend {
                     hi = mid;
                 }
             }
-            return Some(hi);
+            return Some(Narrowing::From(hi));
         }
-        None
+        Some(Narrowing::Never)
     }
 
     /// The feet `uv` moved by `by`, each in its support's tangent plane. `None` at a point of a
