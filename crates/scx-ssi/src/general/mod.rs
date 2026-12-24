@@ -1283,9 +1283,55 @@ fn intersect_here(
     }
 }
 
+/// [`traced_over`] the extents without the strips that are a knot line to the pair
+/// ([`field::off_rounding`]), where the answer has a representative for all they may hold
+/// ([`field::represented`]), else over the extents as they are (row PF8496).
+fn traced_here(
+    a: &Surface,
+    ae: &Extent2d,
+    b: &Surface,
+    be: &Extent2d,
+    acc: [Accuracy; 2],
+    gaps: Option<[f64; 2]>,
+    crossings: &[RimCrossing],
+    res: Resolution,
+    within: Length,
+    mut keep: Keep<'_>,
+    rule: Rule,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Traced, SsiError> {
+    let tol = coincident(res, acc[0], acc[1]).mm();
+    let [ca, cb] = if in_turn(a, ae, b, be, rule) {
+        let [cb, ca] = field::off_rounding([b, a], [be, ae], tol);
+        [ca, cb]
+    } else {
+        field::off_rounding([a, b], [ae, be], tol)
+    };
+    if ca != *ae || cb != *be {
+        let kept = keep.as_mut().map(|(st, ids)| (&mut **st, *ids));
+        let t = traced_over(
+            a, &ca, b, &cb, acc, gaps, crossings, res, within, kept, rule, budget, stop,
+        )?;
+        if field::represented([a, b], [ae, be], [&ca, &cb], &t, tol) {
+            return Ok(t);
+        }
+    }
+    traced_over(
+        a, ae, b, be, acc, gaps, crossings, res, within, keep, rule, budget, stop,
+    )
+}
+
+/// Whether [`traced_over`] takes the operands in the other order than given.
+fn in_turn(a: &Surface, ae: &Extent2d, b: &Surface, be: &Extent2d, rule: Rule) -> bool {
+    let nurbs = matches!((a, b), (Surface::Nurbs(_), Surface::Nurbs(_)));
+    (rule.by_leaves() || nurbs || field::field_side([a, b], [ae, be], 0.0).is_none())
+        && key(b, be) < key(a, ae)
+}
+
 /// [`intersect_here`] by the general method: the field path, shared rims, or the survey's
 /// plans traced, which also run where the field path cannot resolve a square.
-fn traced_here(
+fn traced_over(
     a: &Surface,
     ae: &Extent2d,
     b: &Surface,
@@ -1309,14 +1355,14 @@ fn traced_here(
     let nurbs = matches!((a, b), (Surface::Nurbs(_), Surface::Nurbs(_)));
     // The room check's sampled march (`Rule::by_leaves`) takes every pair in the march's one
     // order, as a NURBS pair.
-    let swap = (rule.by_leaves() || nurbs || field::field_side([a, b], [ae, be], 0.0).is_none())
-        && key(b, be) < key(a, ae);
+    let swap = in_turn(a, ae, b, be, rule);
     let [acc_a, acc_b] = acc;
     let (a, ae, b, be, acc) = if swap {
         (b, be, a, ae, [acc_b, acc_a])
     } else {
         (a, ae, b, be, acc)
     };
+    let tol = coincident(res, acc[0], acc[1]).mm();
     let gaps = gaps.map(|[ga, gb]| if swap { [gb, ga] } else { [ga, gb] });
     let crossings: Vec<RimCrossing> = crossings
         .iter()
@@ -1333,7 +1379,6 @@ fn traced_here(
     // Two NURBS patches on opposite sides of the plane of a rim each has in it meet only along
     // those rims, when the proof of the pin's boundary plane test closes (row PF693): the
     // route is taken from the nets, before the survey, as the pin asks it first.
-    let tol = coincident(res, acc[0], acc[1]).mm();
     let planes = keep.as_mut().map(|(st, ids)| (&mut **st, *ids));
     if let Some(t) = plane::boundary_plane([a, b], [ae, be], tol, swap, planes, budget, stop)? {
         return Ok(t);

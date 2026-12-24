@@ -238,7 +238,7 @@ use super::zeros::{
     ArcOut, Band, Cell, CellOut, Chain, Claim, Critical, Halt, Join, LinkHalt, Near, NodeProof,
     Open, ProvedNode, Remade, RimSpan, Rules, Screen, Square, StallAt, StallWhy, Trace, beside_rim,
     box_groups, casteljau_err, cell_bounds, chord_net, diagonal, lerp, link_at_nodes, off_pole,
-    off_rim, range, rim, strict_sign, zero_edge, zero_off_rim,
+    off_rim, path_bend, range, rim, strict_sign, zero_edge, zero_off_rim,
 };
 use crate::analytic::Overlap;
 use crate::error::SsiError;
@@ -616,6 +616,286 @@ pub(crate) fn field_side(
         (None, Some((_, g))) => Some((1, g)),
         (None, None) => None,
     }
+}
+
+/// The extents `e` of the pair `s`, the net side's with each strip past its outermost knot lines
+/// left out where all of it may be that line to the pair (row PF8496): every coefficient of the field
+/// along the line is within the field's own rounding, and the strip's certified
+/// width is within an eighth of the coincidence `tol`, the depth to which a zero beside a rim that
+/// lies on both sides is the rim's already ([`super::zeros`], `rim_span`). So every zero left out
+/// is that near the line, the window's rim then. It is not shown that the line is answered there,
+/// nor that the other face holds the line where it holds the zero: an answer over these
+/// extents is taken only where [`represented`] says so. Kept, such a strip
+/// may hold a field that is rounding, all of it or its near part, with no sign to trace by: a face
+/// that runs 6.7e-16 past a knot line the other side holds was refused for it.
+///
+/// Both are asked. A strip past a line that is told from the other side is kept however thin, as
+/// a curve may cross it alone, and so is a wide one however flat. Without a form nothing is left
+/// out.
+pub(super) fn off_rounding(s: [&Surface; 2], e: [&Extent2d; 2], tol: f64) -> [Extent2d; 2] {
+    let kept = [*e[0], *e[1]];
+    let near = 0.125 * tol;
+    // perf: two points a strip rule out all but the thinnest, before any form or field.
+    let strips = |s: &Surface, e: &Extent2d| -> Vec<(ParamAxis, bool, f64, Extent2d)> {
+        let Surface::Nurbs(n) = s else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        for axis in [ParamAxis::U, ParamAxis::V] {
+            let (lo, hi) = match axis {
+                ParamAxis::U => (e.x_min(), e.x_max()),
+                ParamAxis::V => (e.y_min(), e.y_max()),
+            };
+            let ks: Vec<f64> = (n.knot_lines(axis, lo, hi).into_iter().flatten())
+                .map(|k| k.at)
+                .collect();
+            let (Some(&first), Some(&last)) = (ks.first(), ks.last()) else {
+                continue;
+            };
+            for (low, at, x, y) in [(true, first, lo, first), (false, last, last, hi)] {
+                let strip = match axis {
+                    ParamAxis::U => Extent2d::from_bounds(x, e.y_min(), y, e.y_max()),
+                    ParamAxis::V => Extent2d::from_bounds(e.x_min(), x, e.x_max(), y),
+                };
+                let Some(strip) = strip else { continue };
+                let across = match axis {
+                    ParamAxis::U => Point2::new(x, strip.y_max()),
+                    ParamAxis::V => Point2::new(strip.x_max(), x),
+                };
+                if (s.point(strip.max()) - s.point(across)).length() <= near {
+                    out.push((axis, low, at, strip));
+                }
+            }
+        }
+        out
+    };
+    let asked = [strips(s[0], e[0]), strips(s[1], e[1])];
+    if asked.iter().all(Vec::is_empty) {
+        return kept;
+    }
+    let Some((f, form)) = field_side(s, e, tol) else {
+        return kept;
+    };
+    let side = 1 - f;
+    let (Some(strips), Some(&ns), Some(ne)) = (asked.get(side), s.get(side), e.get(side)) else {
+        return kept;
+    };
+    let Surface::Nurbs(n) = ns else { return kept };
+    let one_line = |axis: ParamAxis, low: bool, strip: &Extent2d| -> Option<bool> {
+        let jet = ns.jet1_over(*strip)?;
+        let (across, width, over, lo, hi) = match axis {
+            ParamAxis::U => {
+                let w = Ivl::from(strip.x_max()) - Ivl::from(strip.x_min());
+                (jet.su, w, ParamAxis::V, strip.y_min(), strip.y_max())
+            }
+            ParamAxis::V => {
+                let w = Ivl::from(strip.y_max()) - Ivl::from(strip.y_min());
+                (jet.sv, w, ParamAxis::U, strip.x_min(), strip.x_max())
+            }
+        };
+        let wide = (across.norm() * width).hi;
+        if wide.is_nan() || wide > near {
+            return Some(false);
+        }
+        for w in super::pieces::breaks(n, over, lo, hi)?.windows(2) {
+            let &[from, to] = w else { continue };
+            let cell = match axis {
+                ParamAxis::U => Extent2d::from_bounds(strip.x_min(), from, strip.x_max(), to),
+                ParamAxis::V => Extent2d::from_bounds(from, strip.y_min(), to, strip.y_max()),
+            }?;
+            let g = form.field(&Net::of(ns, &cell)?)?;
+            // The strip's edge on the knot line, in the order of a cell's edges.
+            let edge = usize::from(low) + if axis == ParamAxis::U { 0 } else { 2 };
+            if !zero_edge(&g, edge) {
+                return Some(false);
+            }
+        }
+        Some(true)
+    };
+    let (mut lo, mut hi) = (ne.min(), ne.max());
+    for (axis, low, at, strip) in strips {
+        if one_line(*axis, *low, strip) != Some(true) {
+            continue;
+        }
+        let end = if *low { &mut lo } else { &mut hi };
+        match axis {
+            ParamAxis::U => end.x = *at,
+            ParamAxis::V => end.y = *at,
+        }
+    }
+    // A window all of whose length is two such strips stays as it is.
+    let left = (lo.x < hi.x && lo.y < hi.y)
+        .then(|| Extent2d::from_bounds(lo.x, lo.y, hi.x, hi.y))
+        .flatten();
+    let mut out = kept;
+    if let (Some(left), Some(slot)) = (left, out.get_mut(side)) {
+        *slot = left;
+    }
+    out
+}
+
+/// The stretches of a line of the net `ns` along which a branch with the pcurve `p`, its points
+/// within `err` of the curve, stands for a strip beside the line: `(axis, line, [from, to])`, the
+/// strip's way across, the line's parameter that way and the strip's sides. One for each of the
+/// pcurve's spans whose control points hold it so near the line that any point of the strip, the
+/// surface's point at the pcurve's place level with it and the curve's there are within `tol`,
+/// first to last: the span lies in the hull of its control points, and passes every parameter along
+/// the line between its two ends'. Its ends alone say nothing of the way between them (t2 1276S).
+fn along_line(
+    ns: &Surface,
+    p: &Curve2,
+    err: f64,
+    (axis, line, [from, to]): (ParamAxis, f64, [f64; 2]),
+    tol: f64,
+) -> Vec<[f64; 2]> {
+    let Curve2::Nurbs(c) = p else {
+        return Vec::new();
+    };
+    let turn = |q: Point2| match axis {
+        ParamAxis::U => (q.x, q.y),
+        ParamAxis::V => (q.y, q.x),
+    };
+    let d = c.degree();
+    let spans = c.knot_vector().knots().windows(2).skip(d);
+    (spans.zip(c.points().windows(d + 1)))
+        .filter_map(|(w, held)| {
+            let &[a, b] = w else { return None };
+            if a >= b {
+                return None;
+            }
+            let held = held.iter().map(|&[x, y]| turn(Point2::new(x, y)));
+            let (mut left, mut right) = (from.min(line), to.max(line));
+            let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
+            for (x, y) in held {
+                (left, right) = (left.min(x), right.max(x));
+                (lo, hi) = (lo.min(y), hi.max(y));
+            }
+            // The rounding of the two ends' own places along the line, taken into the hull.
+            let round = point_rounding(d, lo.abs().max(hi.abs()));
+            let jet = ns.jet1_over(match axis {
+                ParamAxis::U => Extent2d::from_bounds(left, lo, right, hi),
+                ParamAxis::V => Extent2d::from_bounds(lo, left, hi, right),
+            }?)?;
+            let (across, along) = match axis {
+                ParamAxis::U => (jet.su, jet.sv),
+                ParamAxis::V => (jet.sv, jet.su),
+            };
+            let wide = Ivl::from(right) - Ivl::from(left);
+            let off = (across.norm() * wide + along.norm() * Ivl::from(round)).hi;
+            if off.is_nan() || up(off + err) > tol {
+                return None;
+            }
+            let ends = [a, b].map(|t| turn(p.point(t)).1.max(lo).min(hi));
+            Some([ends[0].min(ends[1]), ends[0].max(ends[1])])
+        })
+        .collect()
+}
+
+/// Whether the answer `t` of the pair `s` over the extents `cut` ([`off_rounding`]) has a
+/// representative for all that the strips left out of the extents `e` may hold in the other face
+/// (row PF8496, t2 1275K). A strip is read piece by piece along its line, halved until each is one
+/// of these, else `false`, and the strip is to be kept:
+/// - along a stretch where a branch is proved to run on the line, within `tol` of every point of
+///   the piece ([`along_line`]);
+/// - proved past a side of the other face ([`past_side`]), so that nothing in it is on the face;
+/// - within `tol` of one point of the answer, a branch's vertex, a touch or a shared region's.
+///
+/// Read from the answer as the other face has cut it, so a line the face does not reach, beside a
+/// strip it does, represents nothing.
+pub(super) fn represented(
+    s: [&Surface; 2],
+    e: [&Extent2d; 2],
+    cut: [&Extent2d; 2],
+    t: &Traced,
+    tol: f64,
+) -> bool {
+    let mut points: Vec<Point3> = t.touches.iter().map(|x| x.point).collect();
+    for region in &t.coincident {
+        match region {
+            SharedRegion::Polygon(o) => points.extend(o.on_a.iter().map(|q| s[0].point(*q))),
+            SharedRegion::InBothFaces(ps) => points.extend(ps.iter().map(|q| s[0].point(q[0]))),
+        }
+    }
+    for b in &t.branches {
+        let ks = b.curve.knot_vector().breakpoints();
+        points.extend(ks.filter_map(|(k, _)| {
+            let [x, y, z] = b.curve.point(k, Approach::Below).ok()?;
+            Some(Point3::new(x, y, z))
+        }));
+    }
+    (0..2).all(|k| {
+        let (Some(&ns), Some(&fs), Some(&whole), Some(&left), Some(&fe)) =
+            (s.get(k), s.get(1 - k), e.get(k), cut.get(k), e.get(1 - k))
+        else {
+            return false;
+        };
+        let sector = fs.sector(fe);
+        // Each strip left out: its way across, the line it lies past and its two sides.
+        [
+            (ParamAxis::U, left.x_min(), whole.x_min(), left.x_min()),
+            (ParamAxis::U, left.x_max(), left.x_max(), whole.x_max()),
+            (ParamAxis::V, left.y_min(), whole.y_min(), left.y_min()),
+            (ParamAxis::V, left.y_max(), left.y_max(), whole.y_max()),
+        ]
+        .into_iter()
+        .filter(|(_, _, from, to)| from < to)
+        .all(|(axis, line, from, to)| {
+            let strip = (axis, line, [from, to]);
+            let mut on: Vec<[f64; 2]> = (t.branches.iter())
+                .filter_map(|b| Some((b.pcurves.get(k)?, b.certificate.on_surface.get(k)?)))
+                .flat_map(|(c, on)| {
+                    let err = match on {
+                        OnSurface::Exact => 0.0,
+                        OnSurface::Within(l) => l.mm(),
+                    };
+                    along_line(ns, c, err, strip, tol)
+                })
+                .collect();
+            on.sort_by(|p, q| p[0].total_cmp(&q[0]));
+            let mut joined: Vec<[f64; 2]> = Vec::new();
+            for [lo, hi] in on {
+                match joined.last_mut() {
+                    Some(l) if lo <= l[1] => l[1] = l[1].max(hi),
+                    _ => joined.push([lo, hi]),
+                }
+            }
+            let (lo, hi) = match axis {
+                ParamAxis::U => (whole.y_min(), whole.y_max()),
+                ParamAxis::V => (whole.x_min(), whole.x_max()),
+            };
+            let mut pieces = vec![[lo, hi]];
+            let mut asked = 0_u32;
+            while let Some([lo, hi]) = pieces.pop() {
+                if joined.iter().any(|j| j[0] <= lo && hi <= j[1]) {
+                    continue;
+                }
+                let uv = match axis {
+                    ParamAxis::U => Extent2d::from_bounds(from, lo, to, hi),
+                    ParamAxis::V => Extent2d::from_bounds(lo, from, hi, to),
+                };
+                let Some(b) = uv.and_then(|uv| ns.box_over(uv)) else {
+                    return false;
+                };
+                if past_side(ns, fs, fe, sector.as_ref(), &b, 0.0).is_some() {
+                    continue;
+                }
+                let size = up(diagonal(&b));
+                if size <= tol {
+                    let mid = b.min() + (b.max() - b.min()) * 0.5;
+                    if points.iter().any(|p| up((*p - mid).length() + size) <= tol) {
+                        continue;
+                    }
+                }
+                let mid = lo + (hi - lo) * 0.5;
+                asked += 1;
+                if size <= 0.125 * tol || asked > 1 << 12 || mid <= lo || mid >= hi {
+                    return false;
+                }
+                pieces.extend([[lo, mid], [mid, hi]]);
+            }
+            true
+        })
+    })
 }
 
 /// Whether `a` is the better net side than `b`, on a tie of the field's cost: the side of
@@ -3401,6 +3681,53 @@ fn middle(out: &Out<'_>, run: &[Placed], tol: f64) -> Option<Touch> {
     })
 }
 
+/// What stands for a crossing run `run` that [`prepared`] leaves no length, where it is open and cut
+/// by the extents' rims alone (row PF8496): it is no curve, but the surfaces meet there. A touch, by
+/// the readings a run is asked first ([`rim_touch`], [`at_corner`]) with their own limits, but with
+/// the sag of the run's own steps under the second partial `d2`: its chain's is a whole chord's.
+/// That it has no length says only that its vertices lie within rounding of one another at the size
+/// of their coordinates, which may be past the coincidence `tol` (t2 1278M). `None` for any other
+/// run, and for one with no vertex within `tol` of the field side, as for any touch.
+///
+/// # Errors
+///
+/// [`SsiError::Unresolved`] where the vertices' spread, their bounds and the sag together are more
+/// than one point stands for.
+fn no_length(
+    out: &Out<'_>,
+    run: &[Placed],
+    cuts: [Cut; 2],
+    closed: bool,
+    d2: f64,
+    tol: f64,
+) -> Result<Option<Touch>, SsiError> {
+    let rims = cuts
+        .iter()
+        .all(|c| matches!(c, Cut::RimNet | Cut::RimField));
+    let Some(near) = run.iter().find(|v| v.residual <= tol) else {
+        return Ok(None);
+    };
+    if closed || !rims {
+        return Ok(None);
+    }
+    let step = run.windows(2).fold(0.0_f64, |m, w| match w {
+        [p, q] => m.max(up((q.uv.x - p.uv.x).abs() + (q.uv.y - p.uv.y).abs())),
+        _ => m,
+    });
+    let sag = up(up(0.125 * step * step) * d2);
+    rim_touch(out, run, cuts, closed, sag, tol)
+        .or_else(|| {
+            at_corner(run, cuts, closed, sag, out.floor, tol)
+                .then(|| middle(out, run, tol))
+                .flatten()
+        })
+        .map(Some)
+        .ok_or_else(|| {
+            let spread = Extent3d::hull(run.iter().map(|v| v.p)).map_or(0.0, |h| diagonal(&h));
+            unresolved_at(near.p, up(spread + sag))
+        })
+}
+
 /// Whether every point of the true piece a run `run` (vertices, chords within `sag`) stands
 /// for lies within the coincidence `tol` of one point: every vertex lies within its bound of
 /// the intersection and every chord within the sag, so the piece lies within the vertices'
@@ -5562,8 +5889,92 @@ fn side_point(side: usize, fixed: f64, along: f64) -> Point2 {
     }
 }
 
-/// One span of a rim in the net uv: (side, fixed parameter, start, end, strip, d2).
-type RimPart = (usize, f64, f64, f64, f64, f64);
+/// Whether two rim runs, over the spans `of` (each `[start, end, bend]`, `bend` its edge's second
+/// partial's bound; the second run's interval within the first's), are proved within `near` of each
+/// other at the same place all along the second: `at` gives both points at a place. The way from
+/// one to the other is a curve that bends by no more than their two bounds together, so over a step
+/// between two places it is no longer than the longer of its two ends and the step's sag, the step
+/// being the one between the parameters read. From joint to joint of either, a step that does not
+/// show it is halved. `false`, both runs kept, where a place is farther off than `near`, where
+/// a step has no parameter inside it, and past as many places as a run's own vertices may be.
+/// (One run's own vertices do not tell: a straight rim's are its two ends, which a bowed one may
+/// share. Row PF8496, t2 1273F and 1275K.)
+fn one_curve(at: &dyn Fn(f64) -> [Point3; 2], of: [&[[f64; 3]]; 2], near: f64) -> bool {
+    let (Some(first), Some(last)) = (of[1].first(), of[1].last()) else {
+        return false;
+    };
+    let (a, b) = (first[0], last[1]);
+    let mut joints: Vec<f64> = (of.iter().flat_map(|o| o.iter()))
+        .flat_map(|s| [s[0], s[1]])
+        .filter(|x| (a..=b).contains(x))
+        .collect();
+    joints.sort_by(f64::total_cmp);
+    joints.dedup();
+    // Both points' rounding is in it.
+    let apart = |x: f64| {
+        let [p, q] = at(x);
+        let size = p.max_dimension().max(q.max_dimension());
+        up((p - q).length() + gamma(64) * size)
+    };
+    let mut steps: Vec<[(f64, f64); 2]> = (joints.windows(2))
+        .filter_map(|w| match w {
+            &[lo, hi] => Some([lo, hi].map(|x| (x, apart(x)))),
+            _ => None,
+        })
+        .collect();
+    if steps.is_empty() {
+        return false;
+    }
+    let mut left = 1_u32 << 16;
+    while let Some([(lo, from), (hi, to)]) = steps.pop() {
+        let most = from.max(to);
+        if from.is_nan() || to.is_nan() || most > near {
+            return false;
+        }
+        // The largest bend of each run's spans over the step: one span of each, as the joints of
+        // both are among the first steps' ends.
+        let bend = of.iter().fold(0.0_f64, |sum, o| {
+            let most =
+                (o.iter().filter(|s| s[0] < hi && s[1] > lo)).fold(0.0_f64, |m, s| m.max(s[2]));
+            up(sum + most)
+        });
+        let h = up(hi - lo);
+        if up(most + up(up(0.125 * h * h) * bend)) <= near {
+            continue;
+        }
+        let mid = lo + (hi - lo) * 0.5;
+        if left == 0 || mid <= lo || mid >= hi {
+            return false;
+        }
+        left -= 1;
+        let mid = (mid, apart(mid));
+        steps.extend([[(lo, from), mid], [mid, (hi, to)]]);
+    }
+    true
+}
+
+/// A bound of the second partial of the net side's form `n` along the edge `k` of its cell
+/// `uv` ([`path_bend`] on that iso line): all that bends a chord of the edge. The cell's
+/// largest second partial counts the ones across the edge too, and on a cell a few roundings
+/// wide (a net cut just past a knot line) those are rounding over the width squared: a sag read
+/// from them passed the tolerance at 65536 vertices (row PF8496).
+fn edge_bend(n: &NurbsSurface<3>, uv: &Extent2d, k: usize) -> Option<f64> {
+    let (u, v) = (
+        Ivl::new(uv.x_min(), uv.x_max()),
+        Ivl::new(uv.y_min(), uv.y_max()),
+    );
+    let (zero, one) = (Ivl::from(0.0), Ivl::from(1.0));
+    let (at, d) = match k {
+        0 => ([Ivl::from(uv.x_min()), v], [zero, one]),
+        1 => ([Ivl::from(uv.x_max()), v], [zero, one]),
+        2 => ([u, Ivl::from(uv.y_min())], [one, zero]),
+        _ => ([u, Ivl::from(uv.y_max())], [one, zero]),
+    };
+    path_bend(n, at, d, [zero; 2])
+}
+
+/// One span of a rim in the net uv: (side, fixed parameter, start, end, strip, `[d2, bend]`).
+type RimPart = (usize, f64, f64, f64, f64, [f64; 2]);
 
 /// The longest step between two neighbours of `at`, in increasing order.
 fn longest_step(at: &[f64]) -> f64 {
@@ -5573,15 +5984,16 @@ fn longest_step(at: &[f64]) -> f64 {
     })
 }
 
-/// The rim spans of every cell (research 73 §34), as chains along the extent's sides: the
+/// The rim spans of every cell (research 73 §34, each with its cell's largest second partial and
+/// its edge's own, [`edge_bend`]), as chains along the extent's sides: the
 /// spans of one side that abut (bit for bit, as the cells' edges do) are one run, its
-/// vertices on the rim isocurve. Each span is spaced by its own second partial, with as many
+/// vertices on the rim isocurve. Each span is spaced by its own edge's bend, with as many
 /// vertices as keep each chord's sag within half of `bar`, and has its own strip as their
 /// distance bound; the joint of two spans is a vertex, as the rim may turn there (a knot line
 /// of full multiplicity: no second partial bounds a chord across it). The run's sag is the
 /// largest of its spans'. A run on the high side of a parameter whose
 /// every vertex lies within an eighth of the tolerance of the low side's point at the same
-/// place, where the low side has a run over it, is the other copy of one seam curve (the
+/// place ([`one_curve`]), where the low side has a run over it, is the other copy of one seam curve (the
 /// net side is closed there): it is dropped, as is a run whose points all lie within a
 /// quarter of the tolerance of its first (a degenerate edge). A run's end on another side of the extent is
 /// on the rim ([`Open::Rim`]); any other end is [`Open::Loose`] until a traced chain
@@ -5589,7 +6001,7 @@ fn longest_step(at: &[f64]) -> f64 {
 fn rim_runs(
     ns: &Surface,
     ne: &Extent2d,
-    spans: &[(Extent2d, RimSpan, f64)],
+    spans: &[(Extent2d, RimSpan, [f64; 2])],
     tol: f64,
     bar: f64,
 ) -> Vec<Chain> {
@@ -5640,11 +6052,11 @@ fn rim_runs(
         }
     };
     let verts_of = |m: &RimPart| -> (Vec<(Point2, f64)>, f64) {
-        let &(side, fixed, a, b, strip, d2) = m;
+        let &(side, fixed, a, b, strip, [_, bend]) = m;
         let len = b - a;
-        // Chord sag `h^2 d2 / 8` within half of `bar`.
-        let step = if d2 > 0.0 {
-            (4.0 * bar / d2).sqrt()
+        // Chord sag `h^2 bend / 8` within half of `bar`.
+        let step = if bend > 0.0 {
+            (4.0 * bar / bend).sqrt()
         } else {
             len
         };
@@ -5675,14 +6087,14 @@ fn rim_runs(
         let verts = (at.into_iter())
             .map(|x| (side_point(side, fixed, x), strip))
             .collect();
-        (verts, up(up(up(0.125 * h * h) * d2) + strip))
+        (verts, up(up(up(0.125 * h * h) * bend) + strip))
     };
     let mut out = Vec::new();
     for m in &merged {
         let (Some(&(side, _, a, ..)), Some(&(_, _, _, b, ..))) = (m.first(), m.last()) else {
             continue;
         };
-        let d2 = m.iter().fold(0.0_f64, |x, s| x.max(s.5));
+        let d2 = m.iter().fold(0.0_f64, |x, s| x.max(s.5[0]));
         let mut verts: Vec<(Point2, f64)> = Vec::new();
         let mut sag = 0.0_f64;
         for s in m {
@@ -5709,19 +6121,22 @@ fn rim_runs(
         }
         if side == 1 || side == 3 {
             let low = if side == 1 { ne.x_min() } else { ne.y_min() };
-            let covered = merged.iter().any(|o| {
+            // Each run's spans as `[start, end, bend]`.
+            let bends =
+                |o: &[RimPart]| -> Vec<[f64; 3]> { o.iter().map(|s| [s.2, s.3, s.5[1]]).collect() };
+            let same = merged.iter().any(|o| {
                 matches!((o.first(), o.last()), (Some(f), Some(l))
                     if f.0 == side - 1 && f.1 == low && f.2 <= a && l.3 >= b)
+                    && {
+                        let at = |along: f64| {
+                            let fixed = verts
+                                .first()
+                                .map_or(low, |v| if side == 1 { v.0.x } else { v.0.y });
+                            [low, fixed].map(|f| ns.point(side_point(side, f, along)))
+                        };
+                        one_curve(&at, [&bends(o), &bends(m)], 0.125 * tol)
+                    }
             });
-            let same = covered
-                && verts.iter().all(|(uv, _)| {
-                    let partner = if side == 1 {
-                        Point2::new(low, uv.y)
-                    } else {
-                        Point2::new(uv.x, low)
-                    };
-                    (ns.point(*uv) - ns.point(partner)).length() <= 0.125 * tol
-                });
             if same {
                 continue;
             }
@@ -6805,7 +7220,7 @@ pub(super) fn traced(
                     strip: 0.0,
                     sign: 0,
                 },
-                d2,
+                [d2, edge_bend(&cell_net, &uv, edge).unwrap_or(d2).min(d2)],
             ));
         }
         let cell = Cell {
@@ -6878,7 +7293,10 @@ pub(super) fn traced(
         ports.extend(o.ports);
         overlaps.extend(o.overlaps);
         near.extend(o.touches);
-        spans.extend(o.rims.into_iter().map(|r| (uv, r, d2)));
+        spans.extend(o.rims.into_iter().map(|r| {
+            let bend = edge_bend(&cell.net, &uv, r.edge).unwrap_or(d2).min(d2);
+            (uv, r, [d2, bend])
+        }));
         abouts.extend(o.abouts);
         joins.extend(o.joins);
         banded = banded.max(o.banded);
@@ -6933,7 +7351,10 @@ pub(super) fn traced(
         ports.extend(o.ports);
         overlaps.extend(o.overlaps);
         near.extend(o.touches);
-        spans.extend(o.rims.into_iter().map(|r| (uv, r, d2)));
+        spans.extend(o.rims.into_iter().map(|r| {
+            let bend = edge_bend(&cell.net, &uv, r.edge).unwrap_or(d2).min(d2);
+            (uv, r, [d2, bend])
+        }));
         abouts.extend(o.abouts);
         joins.extend(o.joins);
         banded = banded.max(o.banded);
@@ -7274,7 +7695,17 @@ pub(super) fn traced(
             }
             // Read before the run's ends are moved.
             let grazes = comes_into(&run, &grazed);
+            // Read before the run is thinned, which may take all its length from it.
+            let spot = no_length(&out, &run, cuts, closed, chain.d2, tol);
             let Some((vs, ends)) = prepared(&out, run, cuts, closed) else {
+                if let Some(t) = spot?
+                    && !traced
+                        .touches
+                        .iter()
+                        .any(|x| (x.point - t.point).length() <= tol)
+                {
+                    traced.touches.push(t);
+                }
                 continue;
             };
             if off_the_field(&out, &vs, chain.sag) {
