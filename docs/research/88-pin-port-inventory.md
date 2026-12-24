@@ -159464,14 +159464,16 @@ Instructions (user) of the move alone, release, one core, `examples/pole_beside_
   apart and the touch is taken out, with the seam's run beside the post. Asked only where the rod's axis stands past the radii's sum from the post's
   over the whole seam, and the seam is proved within the reach of the post's wall from the one point to the other (`beside_a_shelf`).
 - Measured, 3,888 operations (8 slants from -85 to 85 degrees, gaps and overlaps 1e-6 to 1.2e-5, three places of each seam, both operand
-  orders), Prove: main a2abd89270 is right in 3,574; now 3,888, one solid of the closed form's volume within what is recorded as left out, with a clean full check. No
-  case right on main is lost. Sample, 729 of them: all right.
+  orders), Prove: main a2abd89270 is right in 3,574; now all 3,888, one solid of the closed form's volume within what is recorded as left out, with a clean full check. No
+  case right on main is lost. Sample, 1,944 of them: all right.
 - `seam_strip::touch_strip`, which drops a seam beside a touch's line with the rim between them, keeps the rim where it runs on past the seam on the
   same face (`runs_on`): the flange's cut goes through there. A dip that holds two merged points has a span between them (`spans_between`).
 - A seam 1.5e-3 to 4.5e-3 beside the line, not on it, 720 operations: 436 right on main, 517 now; the rest are refused, on main too, with a level
   flange as well, and no body is wrong (main: 19 rejected by the full check). One union right on main is now refused (`Defect(Loops)`): -73 degrees,
   8e-6 off, both seams 1.5e-3 to the same side; the same on the other side.
-- At an overlap of exactly the resolution nothing changes (PF7777).
+- At an overlap of exactly the resolution nothing changes (PF7777). At a gap of exactly the resolution, 108 operations: main's 5 errors are gone; four
+  unions, three of them clean on main, get a full check that cannot decide the order of the faces round a piece of the touch line 5.7e-5 long or so. Their
+  volumes are right. Main welds the walls along that line too, up to the flange's cut and not to the post's rim.
 - Tests: `tests/shelf_beside_rod.rs`, volumes from closed forms.
 - Pin: no function ported; not run on these cases.
 - Sampled: none. Retries: none. Slow-downs: a sunk rod under a 73 degree flange, three operations with their checks, 403.1M to 415.2M instructions (the
