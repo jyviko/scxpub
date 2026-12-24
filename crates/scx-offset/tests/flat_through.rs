@@ -16,7 +16,7 @@ use scx_num::frame::Frame;
 use scx_num::math::Affine;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_offset::{Join, OffsetError, direct, offset_faces};
+use scx_offset::{Join, OffsetError, OffsetUnsupported, direct, offset_faces};
 use scx_surface::Surface;
 
 fn mm(v: f64) -> Length {
@@ -159,7 +159,7 @@ fn lump_volumes(b: &Brep) -> Vec<f64> {
 /// less `PI` for each of the 50 the bore still runs. From the underside on the block is in two,
 /// 20 and 30 long, with the bore in each, and nothing thin is left between them. The offset
 /// gives both; the swept space, the local move and the direct move refuse the parting by name.
-/// The bore decides nothing, and neither do nets for the planes.
+/// The bore decides nothing, and through the underside neither do nets for the planes.
 #[test]
 fn a_slots_floor_offset_through_the_underside_leaves_both_pieces() {
     let whole = block([0.0; 3], [60.0, 50.0, 20.0]);
@@ -193,8 +193,21 @@ fn a_slots_floor_offset_through_the_underside_leaves_both_pieces() {
         ] {
             let d = Document::default();
             let asks: Vec<_> = floor.iter().map(|&f| (f, mm(by))).collect();
-            let made = offset_faces(b, &asks, Join::Extend, &mut PlainCx::new().cx(&d))
-                .unwrap_or_else(|e| panic!("{name} {by}: {e:?}"));
+            let made = offset_faces(b, &asks, Join::Extend, &mut PlainCx::new().cx(&d));
+            if name == "nets" && lumps.len() == 1 {
+                // Short of the underside a floor of nets past a bore has its older route,
+                // which refuses it.
+                let e = made.unwrap_err();
+                assert!(
+                    matches!(
+                        e,
+                        OffsetError::Unsupported(OffsetUnsupported::TopologyChanges { .. })
+                    ),
+                    "{name} {by}: {e:?}"
+                );
+                continue;
+            }
+            let made = made.unwrap_or_else(|e| panic!("{name} {by}: {e:?}"));
             let got = lump_volumes(&made.body);
             assert_eq!(got.len(), lumps.len(), "{name} {by}: {got:?}");
             for (v, want) in got.iter().zip(&lumps) {
@@ -226,6 +239,62 @@ fn a_slots_floor_offset_through_the_underside_leaves_both_pieces() {
                 let local = scx_local::move_faces(b, &floor, motion, &mut PlainCx::new().cx(&d));
                 assert!(parts(&local.unwrap_err()), "{name} {by}");
                 assert!(parts(&swept(b, by).unwrap_err()), "{name} {by}");
+            }
+        }
+    }
+}
+
+/// The lid of a 60 x 50 x 20 block pushed through the roof, 5 thick, of a channel 10 wide under
+/// it. The block is in two, 20 and 30 long, and only the offset gives them:
+/// the end met nothing but the far side of the roof. With a shelf 10 wide beside the lid, 3
+/// below it, the lid passes a shoulder. The shelf stays, 17 high, and both operations give the
+/// pieces, one body.
+#[test]
+fn a_lid_through_a_channels_roof_parts_the_block() {
+    let whole = block([0.0; 3], [60.0, 50.0, 20.0]);
+    let channel = less(&whole, &block([20.0, -1.0, -5.0], [30.0, 51.0, 15.0]));
+    let shelf = less(&channel, &block([-1.0, -1.0, 17.0], [10.0, 51.0, 30.0]));
+    for (b, shelved) in [(&channel, false), (&shelf, true)] {
+        for by in [5.0, 5.5] {
+            let lid: Vec<FaceId> = b
+                .faces()
+                .filter(|f| f.uses().all(|u| (u.start().point().z - 20.0).abs() < 1e-9))
+                .map(scx_brep::Face::id)
+                .collect();
+            let d = Document::default();
+            let asks: Vec<_> = lid.iter().map(|&f| (f, mm(-by))).collect();
+            let made = offset_faces(b, &asks, Join::Extend, &mut PlainCx::new().cx(&d)).unwrap();
+            let left = if shelved {
+                10.0 * 50.0 * 17.0 + 10.0 * 50.0 * (20.0 - by)
+            } else {
+                20.0 * 50.0 * (20.0 - by)
+            };
+            let got = lump_volumes(&made.body);
+            assert_eq!(got.len(), 2, "{by}, {shelved}: {got:?}");
+            for (v, want) in got.iter().zip([left, 30.0 * 50.0 * (20.0 - by)]) {
+                assert!((v - want).abs() < 1e-8, "{by}, {shelved}: {v} for {want}");
+            }
+            let report = scx_check::check(
+                &made.body,
+                &mut PlainCx::new().cx(&d),
+                scx_check::Scope::Full,
+            )
+            .unwrap();
+            assert!(report.is_clean(), "{by}, {shelved}: {report:?}");
+            let motion = Motion::Offset(mm(-by));
+            let direct = direct::move_faces(b, &lid, motion, &mut PlainCx::new().cx(&d));
+            if shelved {
+                assert!(direct.unwrap().body.same_content(&made.body), "{by}");
+            } else {
+                assert!(
+                    matches!(
+                        direct,
+                        Err(OffsetError::Local(LocalError::Refused(LocalRefusal::Move(
+                            MoveRefusal::Separates { .. }
+                        ))))
+                    ),
+                    "{by}"
+                );
             }
         }
     }

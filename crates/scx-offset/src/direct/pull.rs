@@ -17,7 +17,8 @@
 //! pull uses up the end's whole lump. A pull that uses up the whole body
 //! is refused. One that parts the lump, a slot's floor pushed out through
 //! the underside, gives both pieces by the face offset; the direct move
-//! refuses it, as the local move does ([`parted`]). A round at the foot
+//! refuses it, as the local move does, unless the end passes a face that
+//! faces as it does on the way ([`parted`]). A round at the foot
 //! between the wall and that face is used up with the post. Where
 //! the rounds stand on that face inside one closed outline, what is
 //! inside it goes down to the end, or to the face past it. Where the foot
@@ -308,19 +309,22 @@ pub(crate) fn past_flush(
     Ok(Some(made))
 }
 
-/// The faces of `ends` whose pull in `made` left their lump of `b` in more
-/// than one piece.
-pub(super) fn parted(
-    b: &Brep,
-    ends: impl Iterator<Item = FaceId>,
-    made: &Done<Moved>,
-) -> Vec<FaceId> {
-    // An end stands on one lump, and each piece keeps a face of it.
-    ends.filter(|&id| {
-        let stock = b.face(id).map_or_default(|end| own_faces(b, end));
-        lumps(&made.body, &carried(made, &stock)).len() > 1
-    })
-    .collect()
+/// The ends of `asks` whose pull in `made` left their lump of `b` in more
+/// than one piece and came past no face that faces as the end does: a
+/// slot's floor through the underside, a lid through the roof of a channel
+/// under it. One that passes such a face, a shelf beside the lid, is a
+/// post's, and gives the pieces.
+pub(super) fn parted(b: &Brep, asks: &[(FaceId, Length)], made: &Done<Moved>) -> Vec<FaceId> {
+    let zone = b.resolution().zone().mm();
+    let parts = |&(id, d): &(FaceId, Length)| {
+        let end = b.face(id)?;
+        let passes =
+            level(end, b, -1.).is_some_and(|l| l.treads.iter().any(|z| *z <= zone - d.mm()));
+        // An end stands on one lump, and each piece keeps a face of it.
+        let left = lumps(&made.body, &carried(made, &own_faces(b, end)));
+        (!passes && left.len() > 1).then_some(id)
+    };
+    asks.iter().filter_map(parts).collect()
 }
 
 /// The faces that `made` leaves of `stock`.

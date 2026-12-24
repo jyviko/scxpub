@@ -157448,7 +157448,9 @@ keeps its older route.
 - **A pull that parts the lump.** A slot 10 wide right across a 60 x 50 x 20 block, its floor 5 above the underside, pushed 5 or 5.5: the face offset returns both pieces, 20000 and 30000,
   and with a bore along x under the floor 20000 - 20 PI and 30000 - 30 PI (49842.92 together). Main's face offset built the plain slot and refused the bored one (`NoRoom`), so the bore
   decided. This goes beyond the pin: solidcore refuses both by both operations, its face offset with "no room could be shown"; at 4.5 it gives 50250 and 50092.92, as here. The direct move
-  and `scx_local::move_faces` keep main's refusal, `Separates`, so the two operations differ on parting.
+  and `scx_local::move_faces` keep main's refusal, `Separates`, so the two operations differ on parting. The direct move refuses only where the end meets nothing but the far side, as main's
+  does (that slot; a block's lid through the roof of a channel under it). Where the end passes a face that faces as it does, main's direct move gives the pieces, and so does this: a shelf
+  beside that lid (38500 at 5 by the footprint; main 37500, the shelf lowered with it), two posts beside a block pushed away (`direct::pull::parted`).
 - Left: a blind pocket's floor (a boss pushed 13) taken on through the far face is built by the face offset and refused by the direct move, as on main.
 - A round at the foot goes with the post. Between its start and flush the end widens to the rounds' outline: over a square of side a the section at the height h is
   a^2 + 4 a w + PI w^2, w = 1 - sqrt(2 h - h^2) for radius 1, since the ball stays on the corner's upright edge through the quarter turn.
