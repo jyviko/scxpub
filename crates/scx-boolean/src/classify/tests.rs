@@ -410,8 +410,8 @@ fn a_disc_folded_over_within_the_reach_is_no_strip() {
 /// wide, past the reach, is not read, nor one that runs up to the apex, where the cone faces no way.
 #[test]
 fn a_cones_strip_beside_its_tangent_plane_is_read_the_way_it_faces() {
-    // `u` is a turn over [0, 1]: a strip 2.3e-3 radians each side of the line
-    let (angle, h) = (0.5_f64, 4e-4);
+    // `u` is a turn over [0, 1]: a strip 1.1e-3 radians each side of the line
+    let (angle, h) = (0.5_f64, 2e-4);
     let apex = -1.0 / fmath::tan(angle);
     for sense in [Sense::Forward, Sense::Reversed] {
         let cone = Cone::new(world(), Length::from_mm(1.0), angle, sense).unwrap();
@@ -425,7 +425,7 @@ fn a_cones_strip_beside_its_tangent_plane_is_read_the_way_it_faces() {
             let (gap, with) = bent_gap(&s, uv(h, 0.0), &plane, 1e-5).unwrap();
             let corner = s.point(Point2::new(h, 1.0)) - s.point(mid);
             let most = corner.dot(n.as_vec()).abs();
-            assert!(most > 3e-6 && gap >= most && gap <= 1e-5, "{gap} {most}");
+            assert!(most > 8e-7 && gap >= most && gap <= 1e-5, "{gap} {most}");
             assert_eq!(with, turn > 0.0, "{sense:?}");
             assert!(bent_gap(&s, uv(5.0 * h, 0.0), &plane, 1e-5).is_none());
             assert!(bent_gap(&s, uv(h, apex), &plane, 1e-5).is_none());
