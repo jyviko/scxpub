@@ -588,7 +588,7 @@ point chamfer_junction_nurbs
   pin {"area":1319.2446573514771,"edges":36,"faces":13,"outcome":"valid","rank":4,"vertices":25,"volume":4275.195693522075}
   pin_wrong pin-chamfer-volume-changes-over-nurbs truth 4276.811307
   expect known
-  scx {"area":1319.2448553924287,"edges":31,"faces":10,"outcome":"warned","rank":3,"vertices":22,"volume":4275.195666310015}
+  scx {"area":1319.2448487604015,"edges":31,"faces":10,"outcome":"warned","rank":3,"vertices":22,"volume":4275.19566959892}
   twin scx PF6008 shape right=analytic
   twin pin pin-chamfer-volume-changes-over-nurbs volume,shape right=analytic
   equivalence required the images are the same faces, so the chamfer is one solid: nurbs off is at the volume derived by integration (each kernel by its own chamfer law, 0.005 mm3 apart), nurbs on is 1.62 mm3 under it on both (scx's gap is inside the gate's volume warning threshold), the pin's foot on the box's side 0.952 from the edge

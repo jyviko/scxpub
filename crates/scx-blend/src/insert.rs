@@ -26084,8 +26084,14 @@ impl Insert<'_> {
     }
 
     /// Records that `face`'s use of edge `id` is at most `off` from it, at any size: a use
-    /// with no bound is read as exact.
+    /// with no bound is read as exact. An `off` of zero is a maker's word that the form is
+    /// exact and leaves no record, so that [`Insert::owe_between`] still measures it: a
+    /// record of zero length would be passed over there and state a gap of nothing
+    /// (row PF7143).
     fn stands_off(&mut self, face: FaceId, id: EdgeId, off: f64) -> Result<(), InsertError> {
+        if off == 0.0 {
+            return Ok(());
+        }
         let bound = certified(off).map_err(|Uncertified| InsertError::Loop { face })?;
         self.bound_use(face, id, &bound)
     }
@@ -26140,8 +26146,10 @@ impl Insert<'_> {
     /// Checks between the samples each new spline edge the body calls exact on its face
     /// ([`between_samples`]): one proved past the zone is refused, and one not decided owes
     /// [`Owed::CurveOnSurface`] on that use. A use with a record is passed over, a traced or a
-    /// fitted pcurve's own proof or tag among them; which of the others are read, [`unread`] says.
-    /// A gap proved inside the zone
+    /// fitted pcurve's own proof or tag among them. One whose maker left none is measured, and
+    /// recorded however wide its gap where [`unread`] says its maker proved it, the body noting
+    /// that the two contradict one another ([`past_proof`]): only the others
+    /// are refused (rows PF6835, PF7143). A gap proved inside the zone
     /// is recorded on the use, as any gap past rounding is (01 §2.1): the volume closes a face
     /// onto its edges only where a record says there is one (row PF6670, two rounds' crossing
     /// 1.7e-6 off both its faces).
@@ -26163,9 +26171,7 @@ impl Insert<'_> {
     /// must be seen within it ([`seen_within`]).
     fn owe_between(&mut self, new: &[EdgeId]) -> Result<(), InsertError> {
         let zone = self.res.zone();
-        let mut owed = Vec::new();
-        let mut stands = Vec::new();
-        let mut seen = Vec::new();
+        let mut found = Gaps::default();
         for &edge in new {
             // an edge an earlier step removed has nothing to check
             let Some(e) = self.draft.edge(edge) else {
@@ -26181,10 +26187,12 @@ impl Insert<'_> {
             let shared = self.shared_section(edge, self.tol);
             let met = self.met_at.iter().find(|m| m.edge == edge);
             let joined = self.joined.contains(&edge) || shared.is_some() || met.is_some();
-            // a met edge's record is its own section's and says nothing of the second face's
             // what the body's turn left of a proof (row PF8011) was read on the edge's old faces
-            // and says nothing of this one's: measured, as an edge that states none is
-            let states = e.accuracy().is_some_and(|r| r.tells(zone));
+            // and says nothing of this one's: measured, as an edge that states none is. So is one
+            // with a mark of no length, which says which proof is owed and not how far off it is
+            let states =
+                (e.accuracy()).is_some_and(|r| r.tells(zone) && r.acc.length() > Length::ZERO);
+            // a met edge's record is its own section's and says nothing of the second face's
             if (states && met.is_none()) || !(spline || joined) {
                 continue;
             }
@@ -26196,14 +26204,11 @@ impl Insert<'_> {
             let owner = shared
                 .and_then(|_| self.shared_owner(edge))
                 .or_else(|| met.map(|m| (&m.owner.0, &m.owner.1)));
-            for u in e.uses().flatten() {
-                let (
-                    None,
-                    UseGeom::Pcurve {
-                        curve: pc,
-                        interval: on,
-                    },
-                ) = (u.bound(), u.geom())
+            for (at, u) in unrecorded(e) {
+                let UseGeom::Pcurve {
+                    curve: pc,
+                    interval: on,
+                } = u.geom()
                 else {
                     continue;
                 };
@@ -26217,10 +26222,10 @@ impl Insert<'_> {
                 {
                     continue;
                 }
-                // a met section's second pcurve was proved on its own section, not on this edge
-                if met.is_none() && !unread(face.surface(), pc, *on, spline) {
-                    continue;
-                }
+                // a use its maker proved is measured too, never refused: it left no record of
+                // its gap (row PF7143). Not a met section's second pcurve: that was proved on its
+                // own section, not on this edge
+                let own = met.is_some() || unread(face.surface(), pc, *on, spline);
                 let reach = match (shared, met) {
                     (Some(aim), _) => Length::from_mm(aim),
                     (None, Some(m)) => m.within,
@@ -26247,21 +26252,26 @@ impl Insert<'_> {
                     // seen at samples (BoundSite::PcurveEdgeGap): recorded as seen, Deferred
                     (Between::Within(gap), Some(basis)) => {
                         if let Some(acc) = Accuracy::new(gap) {
-                            seen.push((face.id(), edge, Arc::new(Recorded { acc, basis })));
+                            found.seen.push((at, Arc::new(Recorded { acc, basis })));
                         }
                     }
                     (between, _) => match between {
                         // a gap proved is the use's, inside the zone too: a use with none
                         // recorded reads as exact, and the volume leaks through it by the
                         // body's pose (01 §2.1, row PF6670)
-                        Between::Within(gap) => stands.push((face.id(), edge, gap.mm())),
+                        Between::Within(gap) => found.stands.push((at, gap.mm())),
                         Between::Exact(gap) => {
                             let rounding = standing_rounding(curve, surface, *interval);
                             if gap.mm() > GAP_ROUNDINGS * rounding {
-                                stands.push((face.id(), edge, gap.mm()));
+                                found.stands.push((at, gap.mm()));
                             }
                         }
                         Between::NotHere => {}
+                        // a fit's or a trace's, proved by its maker, who left no record: the
+                        // measure and that proof contradict one another
+                        Between::Off(gap) if !own && gap.upper().is_finite() => {
+                            found.broken.push((at, gap.upper()));
+                        }
                         Between::Off(_) => {
                             let face = face.id();
                             return Err(InsertError::Unbounded { edge, face });
@@ -26279,30 +26289,12 @@ impl Insert<'_> {
                         // recorded to the reach the search ran to (row PF2878: a Join's
                         // section, searched to the intersection tolerance, was recorded to the
                         // zone alone)
-                        Between::Undecided => owed.push((face.id(), edge, reach)),
+                        Between::Undecided => found.owed.push((at, reach)),
                     },
                 }
             }
         }
-        for (face, edge, rec) in seen {
-            self.bound_use(face, edge, &rec)?;
-        }
-        for (face, edge, reach) in owed {
-            let bound = undecided(reach);
-            self.draft
-                .edit_face(face, |rec| {
-                    for u in rec.loops.iter_mut().flat_map(|l| &mut l.uses) {
-                        if u.edge == edge {
-                            u.bound.clone_from(&bound);
-                        }
-                    }
-                })
-                .ok_or(InsertError::Loop { face })?;
-        }
-        for (face, edge, gap) in stands {
-            self.stands_off(face, edge, gap)?;
-        }
-        Ok(())
+        found.write(self.draft)
     }
 
     /// [`section_gap`] under the insert's own mode and zone.
@@ -32982,6 +32974,117 @@ fn along_one(
     Ok(None)
 }
 
+/// One use of an edge: its loop in the face and its place there. The face and the edge do not name
+/// it: a closed face's seam edge has two uses in it, each with its own pcurve and gap (row PF7143).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct UseAt {
+    face: FaceId,
+    edge: EdgeId,
+    lp: usize,
+    position: usize,
+}
+
+/// The uses of `e` with no record, each with its place.
+fn unrecorded<'a>(
+    e: scx_brep::Edge<'a, scx_brep::Drafting<'a>>,
+) -> impl Iterator<Item = (UseAt, scx_brep::Use<'a, scx_brep::Drafting<'a>>)> {
+    let edge = e.id();
+    e.uses()
+        .flatten()
+        .filter(|u| u.bound().is_none())
+        .map(move |u| {
+            let at = UseAt {
+                face: u.face().id(),
+                edge,
+                lp: u.lp().index(),
+                position: u.position(),
+            };
+            (at, u)
+        })
+}
+
+/// Records `bound` on the use at `at` and no other.
+fn bound_at(draft: &mut Draft, at: UseAt, bound: Option<Arc<Recorded>>) -> Result<(), InsertError> {
+    let written = draft.edit_face(at.face, |rec| {
+        let u = rec.loops.get_mut(at.lp)?.uses.get_mut(at.position)?;
+        (u.edge == at.edge).then(|| u.bound = bound)
+    });
+    written.flatten().ok_or(InsertError::Loop { face: at.face })
+}
+
+/// What [`Insert::owe_between`] read of the uses with no record, each for its own use.
+#[derive(Default)]
+struct Gaps {
+    /// Seen at samples: recorded as seen.
+    seen: Vec<(UseAt, Arc<Recorded>)>,
+    /// Not decided within the reach searched to.
+    owed: Vec<(UseAt, Length)>,
+    /// Past its maker's own proof, by up to this (mm).
+    broken: Vec<(UseAt, f64)>,
+    /// Proved, up to this (mm).
+    stands: Vec<(UseAt, f64)>,
+}
+
+impl Gaps {
+    fn write(self, draft: &mut Draft) -> Result<(), InsertError> {
+        let proved = |at: UseAt, gap: f64| {
+            certified(gap).map_err(|Uncertified| InsertError::Loop { face: at.face })
+        };
+        for (at, rec) in self.seen {
+            bound_at(draft, at, Some(rec))?;
+        }
+        for (at, reach) in self.owed {
+            bound_at(draft, at, undecided(reach))?;
+        }
+        for (at, gap) in self.broken {
+            past_proof(draft, at, gap)?;
+        }
+        for (at, gap) in self.stands {
+            bound_at(draft, at, Some(proved(at, gap)?))?;
+        }
+        Ok(())
+    }
+}
+
+/// Notes that the use at `at`, which its maker proved within its own tolerance and left with no
+/// record, is measured up to `gap` from its edge, past the reach (row PF7143). The measured gap is
+/// the use's bound, so that the volume and the area close over it; the contradiction is the body's
+/// own note, [`Owed::FitPastProof`], for a wider bound makes such a fit no better.
+fn past_proof(draft: &mut Draft, at: UseAt, gap: f64) -> Result<(), InsertError> {
+    let bound = certified(gap).map_err(|Uncertified| InsertError::Loop { face: at.face })?;
+    bound_at(draft, at, Some(bound))?;
+    draft.note(Basis::Sampled {
+        owed: Owed::FitPastProof,
+    });
+    Ok(())
+}
+
+/// The record of an exact form's use ([`pcurve_of`]) written outside [`Insert::owe_between`]: a
+/// spline's gap from its form, past rounding (row PF7143). A form is taken where the spline
+/// lies within the resolution of the surface, so it may stand off it by as much; `None` where it
+/// does not, and for a line or a conic, whose form is exact where made. Refused where the
+/// spline is proved off its form; one not decided owes [`Owed::CurveOnSurface`].
+pub(crate) fn form_bound(
+    surface: &Surface,
+    pc: &Curve2,
+    curve: &Curve,
+    over: Extent1d,
+    res: Resolution,
+) -> Result<Option<Arc<Recorded>>, Uncertified> {
+    let zone = res.zone();
+    match between_samples(surface, pc, curve, over, zone, zone) {
+        Between::Exact(gap)
+            if gap.mm() <= GAP_ROUNDINGS * standing_rounding(curve, surface, over) =>
+        {
+            Ok(None)
+        }
+        Between::Exact(gap) | Between::Within(gap) => certified(gap.mm()).map(Some),
+        Between::NotHere => Ok(None),
+        Between::Undecided => Ok(undecided(zone)),
+        Between::Off(_) => Err(Uncertified),
+    }
+}
+
 /// Procedural round `surface`'s exact net as a NURBS surface (a Gⁿ round's, row `PT12`), whose
 /// points the round's are exactly; `None` for any other surface.
 fn surface_net(surface: &Surface) -> Option<Surface> {
@@ -33181,10 +33284,11 @@ fn written_end_excess(
         .fold(0.0, f64::max)
 }
 
-/// Whether a new edge's use with no record of its gap is still to be read between the samples
+/// Whether a new edge's use with no record of its gap is refused where it is read past the reach
 /// ([`Insert::owe_between`]): every use but a spline pcurve's on a face that is no plane, which was
-/// proved where it was made ([`scx_surface::pcurve_standing`]'s curve of a net), and that one too
-/// where the use runs past the pcurve's knots, on which alone it was proved.
+/// proved where it was made ([`scx_surface::pcurve_standing`]'s curve of a net) and only has its
+/// gap recorded (row PF7143), and that one too where the use runs past the pcurve's knots, on
+/// which alone it was proved.
 ///
 /// On a plane a spline edge is read whatever its pcurve is, not only where that is seen to be the
 /// edge's own projection. A rail run on past its curve's knots is written on the curve continued
@@ -38044,6 +38148,129 @@ mod tests {
             let (t, gap) = cut(&from_start, from).unwrap();
             assert_eq!(t, 0.0, "from {from:?}: gap {gap}");
             assert!(gap <= 1e-15, "from {from:?}: gap {gap}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod past_proof_tests {
+    #![allow(clippy::unwrap_used, clippy::panic)]
+
+    use super::*;
+    use scx_brep::Document;
+    use scx_testkit::bodies::{Kind, generate};
+
+    fn body(d: Draft) -> Brep {
+        d.finish(&Document::default())
+            .map_err(|u| u.cause)
+            .unwrap()
+            .0
+    }
+
+    /// The bounds of `edge`'s uses in `face`, by their places.
+    fn bounds(b: &Brep, face: FaceId, edge: EdgeId) -> Vec<Option<Recorded>> {
+        let f = b.faces().find(|f| f.id() == face).unwrap();
+        let uses = f.uses().filter(|u| u.edge().id() == edge);
+        uses.map(|u| u.bound().copied()).collect()
+    }
+
+    /// Row PF7143 (t2 1230K): a fit its maker proved, measured farther off its edge than that, has the
+    /// measured gap for its bound and the contradiction on the body, apart from it; one whose
+    /// maker left a record is not read, and keeps that.
+    #[test]
+    fn a_fit_measured_past_its_proof_is_flagged() {
+        let made = body(generate(Kind::Cylinder, 0, 3).unwrap().draft);
+        assert!(made.noted().is_empty());
+        let two = |e: &scx_brep::Edge<'_>| {
+            let on: Vec<FaceId> = e.uses().map(|u| u.face().id()).collect();
+            on.len() == 2 && on[0] != on[1]
+        };
+        let id = made.edges().find(two).unwrap().id();
+        let mut d = made.edit();
+        let places: Vec<UseAt> = unrecorded(d.edge(id).unwrap()).map(|x| x.0).collect();
+        let [at, other] = places[..] else {
+            panic!("{places:?}")
+        };
+        let Ok(own) = certified(3e-7) else {
+            panic!("a bound")
+        };
+        bound_at(&mut d, other, Some(Arc::clone(&own))).unwrap();
+        let left: Vec<UseAt> = unrecorded(d.edge(id).unwrap()).map(|x| x.0).collect();
+        assert_eq!(left, [at]);
+        past_proof(&mut d, at, 5e-6).unwrap();
+        let flagged = body(d);
+        let bound = bounds(&flagged, at.face, id)[0].unwrap();
+        assert!(bound.acc.length().mm() >= 5e-6);
+        assert!(matches!(bound.basis, Basis::Certified(_)));
+        assert_eq!(bounds(&flagged, other.face, id), [Some(*own)]);
+        let note = Basis::Sampled {
+            owed: Owed::FitPastProof,
+        };
+        assert_eq!(flagged.noted(), [note]);
+    }
+
+    /// Row PF7143 (t2 1253T): a closed wall's seam edge has two uses in one face. Each keeps what was
+    /// read of it: a record one of them had (a sampled one) is left as it is, and of two read apart,
+    /// in either order and in any two of the four ways, neither is written over the other.
+    #[test]
+    fn a_seam_edge_s_two_uses_keep_their_own_gaps() {
+        let made = body(generate(Kind::Cylinder, 0, 1).unwrap().draft);
+        let seam = |e: &scx_brep::Edge<'_>| {
+            let on: Vec<FaceId> = e.uses().map(|u| u.face().id()).collect();
+            on.len() == 2 && on[0] == on[1]
+        };
+        let id = made.edges().find(seam).unwrap().id();
+        let mm = Length::from_mm;
+        let sampled = Arc::new(Recorded {
+            acc: Accuracy::new(mm(6e-6)).unwrap(),
+            basis: Basis::Sampled {
+                owed: Owed::CurveOnSurface,
+            },
+        });
+        let places = |d: &Draft| -> Vec<UseAt> {
+            let mut at: Vec<UseAt> = unrecorded(d.edge(id).unwrap()).map(|x| x.0).collect();
+            at.sort_by_key(|at| (at.lp, at.position));
+            at
+        };
+        let both = places(&made.edit());
+        assert_eq!(both.len(), 2);
+        assert_eq!(both[0].face, both[1].face);
+        let face = both[0].face;
+        let put = |g: &mut Gaps, way: usize, at: UseAt, gap: f64| match way {
+            0 => g.seen.push((at, Arc::clone(&sampled))),
+            1 => g.owed.push((at, mm(gap))),
+            2 => g.broken.push((at, gap)),
+            _ => g.stands.push((at, gap)),
+        };
+        for [one, two] in [[0, 1], [1, 0]] {
+            // one has a sampled record already
+            let mut d = made.edit();
+            bound_at(&mut d, both[one], Some(Arc::clone(&sampled))).unwrap();
+            assert_eq!(places(&d), [both[two]]);
+            let mut g = Gaps::default();
+            put(&mut g, 3, both[two], 1e-6);
+            g.write(&mut d).unwrap();
+            let got = bounds(&body(d), face, id);
+            assert_eq!(got[one], Some(*sampled));
+            assert_eq!(got[two], certified(1e-6).ok().map(|r| *r));
+            // both are read, each its own way
+            for (a, b) in (0..4).flat_map(|a| (0..4).map(move |b| (a, b))) {
+                let alone = |way: usize, at: UseAt, gap: f64| {
+                    let (mut d, mut g) = (made.edit(), Gaps::default());
+                    put(&mut g, way, at, gap);
+                    g.write(&mut d).unwrap();
+                    bounds(&body(d), face, id)
+                };
+                let (mut d, mut g) = (made.edit(), Gaps::default());
+                put(&mut g, a, both[one], 5e-6);
+                put(&mut g, b, both[two], 1e-6);
+                g.write(&mut d).unwrap();
+                let got = bounds(&body(d), face, id);
+                // what each would have read alone, the other then still with none
+                assert_eq!(got[one], alone(a, both[one], 5e-6)[one], "{a} {b}");
+                assert_eq!(got[two], alone(b, both[two], 1e-6)[two], "{a} {b}");
+                assert!(got.iter().all(Option::is_some), "{a} {b}");
+            }
         }
     }
 }

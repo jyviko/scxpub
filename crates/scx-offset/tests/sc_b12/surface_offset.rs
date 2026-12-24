@@ -19,8 +19,8 @@ use scx_offset::{Thicken, offset_sheets};
 use scx_planar::{Polycurve, Segment};
 
 use super::{
-    all_faces, area, at, block, counts, cut, cylinder, face_at, mm, near, offset_copy_ids, p2,
-    reach_box, sphere, vol, with_cx,
+    all_faces, area, at, block, counts, cut, cylinder, face_at, mm, near, near_to_edges,
+    offset_copy_ids, p2, reach_box, sphere, vol, with_cx,
 };
 
 /// `a_face_used_from_its_surfaces_back_moves_out_of_the_body`: a tube's bore (r 18) moved by +1
@@ -202,9 +202,9 @@ fn an_offset_of_an_offset_is_its_first_base_offset_by_the_total() {
         let second = off(&first, 3.0);
         let at_once = off(&base, 5.0);
         let case = |what: &str| format!("{proofs:?} {what}");
-        near(&case("first"), area(&first), 1_001.345_207_032, 1e-10);
-        near(&case("second"), area(&second), 1_105.901_455_669, 1e-10);
-        near(&case("at once"), area(&at_once), 1_105.901_455_669, 1e-10);
+        near_to_edges(&case("first"), &first, 1_001.345_207_032, 1e-10);
+        near_to_edges(&case("second"), &second, 1_105.901_455_669, 1e-10);
+        near_to_edges(&case("at once"), &at_once, 1_105.901_455_669, 1e-10);
         assert_eq!(second.faces().count(), 1, "{proofs:?}");
         assert_eq!(second.edges().len(), 4, "{proofs:?}");
         let worst = worst_off(&second, &base, 5.0);

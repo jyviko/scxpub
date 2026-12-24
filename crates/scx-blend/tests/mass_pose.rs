@@ -16,7 +16,7 @@
     clippy::panic
 )]
 
-use scx_blend::{BlendAsk, BlendOptions, EdgeLaw, SetBack, Size, blend_with};
+use scx_blend::{BlendAsk, BlendOptions, Chamfer, EdgeLaw, SetBack, Size, blend_with};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape, UseGeom};
@@ -57,6 +57,7 @@ fn at(o: Point3, z: Vec3, x: Vec3) -> Frame {
     Frame::new(o, z, x).unwrap()
 }
 const X: Vec3 = Vec3::new(1.0, 0.0, 0.0);
+const Y: Vec3 = Vec3::new(0.0, 1.0, 0.0);
 const Z: Vec3 = Vec3::new(0.0, 0.0, 1.0);
 
 fn block(o: Point3, s: [f64; 3]) -> Brep {
@@ -194,6 +195,37 @@ fn d_prism(proofs: Proofs) -> Brep {
     round(proofs, &flat_disc(), &edges, None)
 }
 
+/// A rod of radius 10 along x with a V-groove cut across its top, its walls at 45 degrees and
+/// its root 8 up, both rims chamfered `s`: the chamfers meet in a short mitre at each of the
+/// groove's two tips.
+fn grooved_rod(proofs: Proofs, s: f64) -> Brep {
+    let rod = cylinder(p(-40.0, 0.0, 0.0), X, Y, 10.0, 80.0);
+    let h = core::f64::consts::FRAC_1_SQRT_2;
+    // the square prism standing on its edge, the root
+    let frame = at(p(0.0, -15.0, 8.0), Vec3::new(h, 0.0, h), Y);
+    let prism = cx(|c| scx_make::block(&frame, [30.0, 40.0, 40.0].map(mm), c))
+        .unwrap()
+        .body;
+    let body = op(&rod, &prism, BooleanOp::Subtract);
+    // each rim at the top of the rod, on y = 0
+    let ids: Vec<EdgeId> = [1.0, -1.0]
+        .iter()
+        .map(|&side| edge_at(&body, p(2.0 * side, 0.0, 10.0)))
+        .collect();
+    assert_ne!(ids[0], ids[1]);
+    let ask = BlendAsk {
+        edges: ids,
+        size: Size::Chamfer(Chamfer::Equal(mm(s))),
+        section: Section::Chord,
+    };
+    under(proofs, |c| {
+        blend_with(&body, &[ask], &BlendOptions::default(), c)
+    })
+    .unwrap()
+    .done
+    .body
+}
+
 /// The largest error stated over 24 poses of `b`, each pose's volume held to the first's within
 /// the errors the two state, and so about points 1000 mm off.
 fn held(b: &Brep, what: &str) -> f64 {
@@ -216,13 +248,19 @@ fn held(b: &Brep, what: &str) -> f64 {
         );
         most = most.max(d);
     }
-    for q in [p(1e3, 0.0, 0.0), p(0.0, 1e3, 0.0), p(0.0, 0.0, 1e3)] {
-        let (w, d) = vol(b, Some(q));
-        assert!(
-            (w - v).abs() <= d + e,
-            "{what}, about {q:?}: {:e} from its own point's, stated {d:e} and {e:e}",
-            w - v
-        );
+    // the volume's flux is along z: a point moved along x or y reads the same sums, so each
+    // axis in turn is put on z and the point moved along that
+    for (k, axes) in [[X, Y, Z], [Y, Z, X], [Z, X, Y]].into_iter().enumerate() {
+        let [x, y, z] = axes;
+        let turned = moved(b, &Affine::from_axes(x, y, z, p(0.0, 0.0, 0.0)));
+        for h in [-1e3, 1e3] {
+            let (w, d) = vol(&turned, Some(p(0.0, 0.0, h)));
+            assert!(
+                (w - v).abs() <= d + e,
+                "{what}, turn {k}, about {h}: {:e} from its own point's, stated {d:e} and {e:e}",
+                w - v
+            );
+        }
     }
     most
 }
@@ -234,6 +272,7 @@ fn a_rounded_body_s_volume_holds_over_its_poses() {
             ("disc corner", disc_corner(proofs)),
             ("tee round", tee_round(proofs)),
             ("D prism", d_prism(proofs)),
+            ("grooved rod", grooved_rod(proofs, 0.3)),
         ] {
             held(&b, &format!("{what}, {proofs:?}"));
         }
@@ -320,6 +359,7 @@ fn a_rounded_body_s_edges_record_their_gaps() {
             ("disc corner", disc_corner(proofs)),
             ("tee round", tee_round(proofs)),
             ("D prism", d_prism(proofs)),
+            ("grooved rod", grooved_rod(proofs, 0.3)),
         ] {
             for e in b.edges() {
                 let EdgeShape::Curve { curve, interval } = e.shape() else {

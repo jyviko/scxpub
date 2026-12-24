@@ -294,6 +294,13 @@ pub trait SurfaceFn<const D: usize> {
         BoxJet::partials(&self.eval(BoxJet::<4>::variable(u, 0), BoxJet::<4>::variable(v, 1)))
     }
 
+    /// [`SurfaceFn::partials_over`] to total order 2 alone, for a reader of no more ([`jet_of`]):
+    /// by default those of its order 3.
+    fn partials2_over(&self, u: Ivl, v: Ivl) -> SurfaceJet<[Ivl; D], 2> {
+        let j = self.partials_over(u, v);
+        SurfaceJet::from_fn(|i, k| j.get(i, k).unwrap_or([Ivl::whole(); D]))
+    }
+
     /// Enclosures at the point `(u, v)` of `F` and of its partials to total order 2, what the
     /// certificate reads at a box's centre: by default one evaluation of
     /// [`SurfaceFn::eval`] over a bivariate interval jet of order 2. The same rule as
@@ -350,7 +357,7 @@ pub trait SurfaceFnF64<const D: usize> {
 
 /// The point and partials to order 2 of `f` over every `(u, v)` in `uv`, certified: the box
 /// cut at `f`'s breaks inside it ([`SurfaceFn::breaks`], where it may fail to be three times
-/// differentiable), each part's partials enclosed ([`SurfaceFn::partials_over`]), the hull of
+/// differentiable), each part's partials enclosed ([`SurfaceFn::partials2_over`]), the hull of
 /// the parts. `None` where a part's enclosure is not finite.
 pub(crate) fn jet_of<F: SurfaceFn<3>>(f: &F, uv: Extent2d) -> Option<crate::patch::Jet> {
     let cuts = |axis: ParamAxis, lo: f64, hi: f64| {
@@ -371,7 +378,7 @@ pub(crate) fn jet_of<F: SurfaceFn<3>>(f: &F, uv: Extent2d) -> Option<crate::patc
             let (&[u0, u1], &[v0, v1]) = (u, v) else {
                 continue;
             };
-            let j = f.partials_over(Ivl::new(u0, u1), Ivl::new(v0, v1));
+            let j = f.partials2_over(Ivl::new(u0, u1), Ivl::new(v0, v1));
             let at = |i, k| {
                 j.get(i, k)
                     .map(|[x, y, z]| scx_num::vector3d::Vec3::new(x, y, z))

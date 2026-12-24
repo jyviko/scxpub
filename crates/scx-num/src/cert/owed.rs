@@ -206,6 +206,8 @@ owed_kinds! {
     OffsetLength = 76, "offset_length", "none", pending;
     SeamWallSpeed = 86, "seam_wall_speed", "none", pending;
     LoftNeck = 29, "loft_neck", "none", pending;
+    FitPastProof = 95, "fit_past_proof", "none", pending;
+    StripArea = 41, "strip_area", "none", pending;
     HeightSlices = 84, "height_slices", "none", pending;
     LawArcLength = 71, "law_arc_length", "solidcore::blend::fillet_law::arc_length::ArcLengthMap::for_edge", pending;
     RoundedPole = 88, "rounded_pole", "none", pending;

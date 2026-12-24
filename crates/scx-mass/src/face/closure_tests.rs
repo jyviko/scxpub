@@ -54,6 +54,7 @@ fn corner_flux(first: bool, reversed: bool, near: &Near) -> (f64, f64) {
         strip: Some(Strip {
             edge: &edge,
             tol: d,
+            proved: true,
             start,
             end,
             terms: closure::EdgeTerms::of(&edge),
@@ -81,7 +82,7 @@ fn corner_flux(first: bool, reversed: bool, near: &Near) -> (f64, f64) {
     close_corner(
         Set::Volume,
         &corner,
-        &near.rail(&surface, shift),
+        (&surface, &near.rail(&surface, shift)),
         (shift, near.edges),
         1.0,
         &mut value,
@@ -240,8 +241,8 @@ fn a_fans_rounding_covers_every_place_of_its_points() {
                     read[i] + Vec3::new(s.x * o.x, s.y * o.y, s.z * o.z)
                 });
                 let mut at = [[0.0; MAX_COMPONENTS]; 3];
-                closure::fan(set, &read, &mut at[0]);
-                closure::fan(set, &exact, &mut at[1]);
+                closure::fan(set, None, &read, &mut at[0]);
+                closure::fan(set, None, &exact, &mut at[1]);
                 closure::fan_rounding(set, &read, &offs, &mut at[2]);
                 for i in set.volume_start()..set.len() {
                     let apart = (at[0][i] - at[1][i]).abs();
@@ -300,6 +301,7 @@ impl Weighted {
             strip: Some(Strip {
                 edge,
                 tol: 1e-5,
+                proved: true,
                 start,
                 end,
                 terms: closure::EdgeTerms::of(edge),
@@ -326,7 +328,7 @@ impl Weighted {
         close_corner(
             Set::Volume,
             &Corner { from, to },
-            &near.rail(&self.surface, shift),
+            (&self.surface, &near.rail(&self.surface, shift)),
             (shift, near.edges),
             1.0,
             &mut value,
@@ -610,7 +612,7 @@ fn one_face(surface: &Surface, trim: &[(f64, f64, f64)]) -> scx_brep::Brep {
     let xyz = uv.iter().map(|q| at(q).to_array()).collect();
     let edge = NurbsCurve::new(knots.clone(), xyz, None).unwrap();
     let pcurve = NurbsCurve::new(knots, uv.clone(), None).unwrap();
-    let interval = scx_num::extent1d::Extent1d::new(0.0, 1.0).unwrap();
+    let interval = Extent1d::new(0.0, 1.0).unwrap();
     let mut d = scx_brep::Draft::new();
     let shell = d
         .add_shell(ShellRecord::new(scx_brep::RegionId::OUTSIDE))
@@ -745,10 +747,10 @@ fn a_strips_rounding_covers_every_place_of_its_rails() {
                 }
                 let mut at = [[0.0; MAX_COMPONENTS]; 3];
                 for (at, [a, da, c, dc]) in at.iter_mut().zip([read, to]) {
-                    closure::ruled(set, a, da, c, dc, 1.0, at);
+                    closure::ruled(set, None, (a, da), (c, dc), 1.0, at);
                 }
                 let [a, da, c, dc] = read;
-                closure::ruled_rounding(set, (a, da), (c, dc), (d, e), &mut at[2]);
+                closure::ruled_rounding(set, None, (a, da), (c, dc), (d, e), &mut at[2]);
                 for i in set.volume_start()..set.len() {
                     let apart = (at[0][i] - at[1][i]).abs();
                     assert!(
@@ -829,6 +831,7 @@ fn a_strip_past_its_nets_end_states_the_grown_rail() {
     let strip = Strip {
         edge: &line,
         tol: 1.0,
+        proved: true,
         start: Point3::new(0.0, 0.0, 0.0),
         end: Point3::new(0.0, 1.0, 0.0),
         terms: closure::EdgeTerms::of(&line),

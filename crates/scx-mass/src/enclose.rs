@@ -695,14 +695,27 @@ fn strip_box_within(
 /// exactly `0` and `1`) is not part of it, and a box over the domain is one the surface
 /// can enclose. The same rounding past the cut of a closed net is taken off. A box that does
 /// not meet the domain, and an open direction or an analytic kind's turn, are left as they are.
-fn within_domain(surface: &Surface, uv: Extent2d) -> Extent2d {
+pub(crate) fn within_domain(surface: &Surface, uv: Extent2d) -> Extent2d {
+    let uv = within_ends(surface, uv);
+    if !matches!(surface, Surface::Nurbs(_)) {
+        return uv;
+    }
     let d = surface.domain();
-    let net = matches!(surface, Surface::Nurbs(_));
+    let (u0, u1) = d.u.up_to_cut(uv.min().x, uv.max().x);
+    let (v0, v1) = d.v.up_to_cut(uv.min().y, uv.max().y);
+    Extent2d::from_bounds(u0, v0, u1, v1).unwrap_or(uv)
+}
+
+/// `uv` cut to the ends of each bounded direction of `surface`'s domain, and past the cut of a closed
+/// net as it is given, however little: a box that says how far a path may reach
+/// ([`crate::closure::area_off`]) must not end before it does. [`within_domain`] takes off what is
+/// inside the cut's rounding, which where the knots lie far out is a length of the surface.
+pub(crate) fn within_ends(surface: &Surface, uv: Extent2d) -> Extent2d {
+    let d = surface.domain();
     let cut = |d: ParamDomain, lo: f64, hi: f64| match d {
         ParamDomain::Bounded(e) if e.min() <= hi && lo <= e.max() => {
             (lo.max(e.min()), hi.min(e.max()))
         }
-        ParamDomain::Periodic { .. } if net => d.up_to_cut(lo, hi),
         _ => (lo, hi),
     };
     let (u0, u1) = cut(d.u, uv.min().x, uv.max().x);
