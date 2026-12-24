@@ -42,8 +42,6 @@ doubt groove_tip_in_sphere cyl_wrap_za6
 doubt groove_tip_in_sphere cyl_wrap_za6_nurbs
 doubt groove_tip_in_sphere torus_tilt_between_nurbs
 doubt groove_tip_in_sphere torus_tilt_wrap_nurbs
-doubt groove_tip_in_sphere torus_tip_1_2_nurbs
-doubt groove_tip_in_sphere torus_wrap_nurbs
 doubt ramp_pinched_round design
 doubt ramp_pinched_round design_nurbs
 doubt ramp_pinched_round r2
@@ -241,7 +239,9 @@ scx groove_tip_in_sphere torus_tilt_chamfer
 scx groove_tip_in_sphere torus_tilt_chamfer_nurbs
 scx groove_tip_in_sphere torus_tilt_wrap
 scx groove_tip_in_sphere torus_tip_1_2
+scx groove_tip_in_sphere torus_tip_1_2_nurbs
 scx groove_tip_in_sphere torus_wrap
+scx groove_tip_in_sphere torus_wrap_nurbs
 scx hole_rim_over_round chamfer_10_2
 scx hole_rim_over_round chamfer_10_2_nurbs
 scx hole_rim_over_round chamfer_10_4
