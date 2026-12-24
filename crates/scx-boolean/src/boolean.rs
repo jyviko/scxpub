@@ -648,6 +648,8 @@ pub(crate) fn meet_sampling(
                 |walls: &[FaceId; 2]| ff.held_crevices.contains(walls) && !links.contains(walls);
             rim_touch::shut(&mut found, opens, ops.a.resolution().zone().mm());
             found.links = Some(links);
+            // The points a held touch left over stand on the mouth's closing arcs (PF8231).
+            found.points.append(&mut ff.left_over);
             (ff, imprinted, classes) =
                 stages_4_to_6(ops, &given, &mut found, doc, proofs, sampling, budget, stop)?;
         }
