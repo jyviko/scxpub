@@ -27,23 +27,17 @@ pub(super) const DISTANCE: f64 = 4.0;
 /// its distance to a node (module docs), or one looser than the caller's aim.
 const NODE_DEPTH: u32 = 6;
 
-/// A proof share for a run. Allow every kept span to reach
-/// [`NODE_DEPTH`], or one span to refine two levels further, whichever
-/// costs more. A nearly straight crossing beside a graze can thin to
-/// just one span. Its proof must not depend on how many redundant
-/// trace points happened to pay for the last two levels. This floor
-/// changes only runs of at most four kept spans. The caller's budget
-/// and the tests applied at every split still govern the proof.
-pub(super) fn refine_work(spans: u64) -> u64 {
-    // Each subspan tested once (2^(D+1) - 1), one vertex solved per
-    // split (2^D - 1), and D + 2 passes.
-    let work = |count: u64, depth: u32| {
-        let leaves = 1_u64 << depth;
-        count
-            .saturating_mul(3 * leaves - 2)
-            .saturating_add(u64::from(depth) + 2)
-    };
-    work(spans, NODE_DEPTH).max(work(1, NODE_DEPTH + 2))
+/// The work [`March::certify`] spends on `spans` spans that each split to [`NODE_DEPTH`],
+/// where a span keeps the looser bound it has: a span's subspans are tested once at every
+/// depth to it (`2^(D + 1) - 1` units) and each split solves one vertex (`2^D - 1`), and
+/// each pass costs one unit (`D + 2` passes). The share a caller gives the proof of a run
+/// it will otherwise write another way (`march::through`, PF5322); a span still unproved at
+/// that depth splits on while the units the caller adds last.
+pub(super) const fn refine_work(spans: u64) -> u64 {
+    let leaves = 1_u64 << NODE_DEPTH;
+    spans
+        .saturating_mul(3 * leaves - 2)
+        .saturating_add(NODE_DEPTH as u64 + 2)
 }
 
 /// No span is split more often than this (the resolution stops it first on any sane
@@ -119,6 +113,48 @@ impl<'n> Firsts<'n> {
             }
         }
         jets::<1>(self.n, uv, 0)
+    }
+
+    /// The first partials over `uv` of a rational piece by the mean value theorem about the
+    /// box's middle `m`, met with `jet`'s, [`Self::over`]'s over the same box:
+    /// `S_u(q) = S_u(m) + S_uu (q - m)_u + S_uv (q - m)_v` with the second partials over the
+    /// box, and so `S_v`. The quotient encloses `S_u = (A_u - S w_u) / w` with `S` and `A_u`
+    /// apart, so its width grows as the box's length even along a ruling, where `S_u` does
+    /// not change at all; here it grows as the second partials' own change over the box.
+    /// `None` for a polynomial piece (its Taylor form has no quotient) and where the box
+    /// crosses a knot line: past the domain the end piece runs on, as [`jets`] reads it.
+    fn centred(&self, uv: [Ivl; 2], jet: &SurfaceJet<[Ivl; 3], 1>) -> Option<[Vec3<Ivl>; 2]> {
+        self.n.weights()?;
+        let one = |axis: ParamAxis, t: Ivl| {
+            let kv = self.n.knot_vector(axis);
+            let d = kv.domain();
+            let i = kv
+                .span(t.mid().clamp(d.min(), d.max()), Approach::Above)
+                .ok()?;
+            let (lo, hi) = (*kv.knots().get(i)?, *kv.knots().get(i + 1)?);
+            let held = (lo <= t.lo || lo <= d.min()) && (t.hi <= hi || hi >= d.max());
+            held.then_some(i)
+        };
+        let [u, v] = uv;
+        let span = [one(ParamAxis::U, u)?, one(ParamAxis::V, v)?];
+        let e = self.n.expansion::<2>(span, uv, About::Middle).ok()?;
+        let [mu, mv] = e.at().map(iv);
+        let (at, over) = (e.partials_over([mu, mv]).ok()?, e.partials_over(uv).ok()?);
+        let (du, dv) = (u - mu, v - mv);
+        let one = |i: usize, k: usize| {
+            let mean = part(&at, i, k)?
+                + part(&over, i + 1, k)?.map(|x| x * du)
+                + part(&over, i, k + 1)?.map(|x| x * dv);
+            let was = part(jet, i, k)?;
+            // Both hold the partial, so they meet.
+            let meet = |a: Ivl, b: Ivl| Ivl::new(a.lo.max(b.lo), a.hi.min(b.hi));
+            Some(Vec3::new(
+                meet(mean.x, was.x),
+                meet(mean.y, was.y),
+                meet(mean.z, was.z),
+            ))
+        };
+        Some([one(1, 0)?, one(0, 1)?])
     }
 }
 
@@ -2466,11 +2502,46 @@ impl March<'_, '_> {
         }
         let ja = fa.over(wa)?;
         let jb = fb.over(wb)?;
-        let (au, av) = (part(&ja, 1, 0)?, part(&ja, 0, 1)?);
-        let (bu, bv) = (part(&jb, 1, 0)?, part(&jb, 0, 1)?);
+        let first = |j: &SurfaceJet<[Ivl; 3], 1>| Some([part(j, 1, 0)?, part(j, 0, 1)?]);
+        let (pa, pb) = (first(&ja)?, first(&jb)?);
+        let test = Contraction { m, z, r, on, nrm };
+        if let Some(d) = test.closes(pa, pb) {
+            return Some(d);
+        }
+        // Not closed: before the span is split, the same test with a rational side's partials
+        // enclosed the narrower way, which a split does not have to buy. A straight crossing
+        // thins to one span however long it is, and at a small angle the wider form closes
+        // only on pieces of that span under a length the angle sets: 17 mm of a cylinder's
+        // net 1e-3 short of tangent took 256 of them, 1,700 mm took 65,536.
+        // perf: the second partials of each rational side, over the box and at its middle, for
+        // a span the first form leaves open; a span it closes pays nothing.
+        let (ca, cb) = (fa.centred(wa, &ja), fb.centred(wb, &jb));
+        if ca.is_none() && cb.is_none() {
+            return None;
+        }
+        test.closes(ca.unwrap_or(pa), cb.unwrap_or(pb))
+    }
+}
+
+/// The Krawczyk test's numbers that do not change with how the partials are enclosed: the
+/// mid Jacobian's inverse `m`, the residual's image `z`, the offsets' radius `r`, the
+/// residuals `on` and the normal `nrm` of the plane across the curve.
+struct Contraction {
+    m: [[f64; 4]; 4],
+    z: [f64; 4],
+    r: [f64; 4],
+    on: [f64; 2],
+    nrm: Vec3,
+}
+
+impl Contraction {
+    /// The distance to the intersection proved with the first partials `[S_u, S_v]` of each
+    /// side enclosed over the widened boxes; `None` where the test does not close.
+    fn closes(&self, [au, av]: [Vec3<Ivl>; 2], [bu, bv]: [Vec3<Ivl>; 2]) -> Option<f64> {
+        let Self { m, z, r, on, nrm } = self;
         let neg = |v: Vec3<Ivl>| v.map(|x| Ivl::new(-x.hi, -x.lo));
         let jc = [au, av, neg(bu), neg(bv)];
-        let n3 = iv3(nrm);
+        let n3 = iv3(*nrm);
         let hj = |v: Vec3<Ivl>| iv(0.5) * n3.dot(v);
         let jrows: [[Ivl; 4]; 4] = [
             jc.map(|v| v.x),
@@ -2860,6 +2931,70 @@ mod tests {
         }
         let line = [r(0.2, 0.3), Ivl::from(0.15)];
         assert!(Firsts::new(&n, line, false).near.is_none());
+    }
+
+    /// The partials about the middle hold the partials at the box's points, inside a piece and
+    /// past the domain's edge, and are no wider than the quotient's. Along a cylinder's
+    /// ruling they do not widen with the box, where the quotient's do. A box across an inner
+    /// knot line has none.
+    #[test]
+    fn centred_partials_hold_the_partials_and_do_not_widen_along_a_ruling() {
+        let r = Ivl::new;
+        let n = surface();
+        for x in [
+            [r(0.2, 0.3), r(0.1, 0.2)],
+            [r(-0.01, 0.3), r(0.1, 0.39)],
+            [r(0.6, 1.01), r(0.5, 1.02)],
+        ] {
+            let f = Firsts::new(&n, x, false);
+            let wide = f.over(x).unwrap();
+            let [su, sv] = f.centred(x, &wide).unwrap();
+            for (cu, cv) in [(0.0, 0.0), (0.0, 1.0), (1.0, 0.0), (1.0, 1.0), (0.3, 0.6)] {
+                let q = [
+                    x[0].lo + cu * (x[0].hi - x[0].lo),
+                    x[1].lo + cv * (x[1].hi - x[1].lo),
+                ];
+                let at = jets::<1>(&n, q.map(iv), 0).unwrap();
+                for (got, was, p) in [
+                    (su, part(&wide, 1, 0).unwrap(), part(&at, 1, 0).unwrap()),
+                    (sv, part(&wide, 0, 1).unwrap(), part(&at, 0, 1).unwrap()),
+                ] {
+                    for (g, w, p) in [
+                        (got.x, was.x, p.x),
+                        (got.y, was.y, p.y),
+                        (got.z, was.z, p.z),
+                    ] {
+                        assert!(g.lo <= p.mid() && p.mid() <= g.hi, "{g:?} misses {p:?}");
+                        assert!(w.lo <= g.lo && g.hi <= w.hi, "{g:?} passes {w:?}");
+                    }
+                }
+            }
+        }
+        let across = [r(0.45, 0.55), r(0.1, 0.2)];
+        let f = Firsts::new(&n, across, false);
+        assert!(f.centred(across, &f.over(across).unwrap()).is_none());
+
+        // A quarter of a cylinder of radius 11 about z, 1,700 long, as its exact net.
+        let s = core::f64::consts::FRAC_1_SQRT_2;
+        let mut points = Vec::new();
+        for (x, y) in [(11.0, 0.0), (11.0, 11.0), (0.0, 11.0)] {
+            points.extend([[x, y, 0.0], [x, y, 1700.0]]);
+        }
+        let quarter = NurbsSurface::new(
+            KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap(),
+            KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+            Net::new(3, 2, points).unwrap(),
+            Some(Net::new(3, 2, vec![1.0, 1.0, s, s, 1.0, 1.0]).unwrap()),
+        )
+        .unwrap();
+        let thin = [r(0.4, 0.4 + 1e-9), r(0.0, 1.0)];
+        let f = Firsts::new(&quarter, thin, false);
+        let wide = f.over(thin).unwrap();
+        let [su, _] = f.centred(thin, &wide).unwrap();
+        let w = |v: Vec3<Ivl>| (v.x.hi - v.x.lo).max(v.y.hi - v.y.lo).max(v.z.hi - v.z.lo);
+        assert!(w(part(&wide, 1, 0).unwrap()) > 100.0);
+        // The second partials are still quotients, a few lengths wide, times the box's 1e-9 in u.
+        assert!(w(su) < 10.0 * 1700.0 * 1e-9, "{:e}", w(su));
     }
 
     /// PF2601: a box crossing a knot line the surface is not twice differentiable across
