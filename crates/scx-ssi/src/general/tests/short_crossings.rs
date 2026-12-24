@@ -691,6 +691,71 @@ fn a_strip_that_passes_a_long_wall_is_not_traced_along_it() {
     }
 }
 
+/// A sheet 4e-6 mm wide that a wall passes through where the clip of the wall's net rounds 6e-5 mm
+/// off it: the wall's far side is 2^40 mm away and it is asked over its last 2^-35 (t2's control,
+/// batch 1248). It is refused by name, never "nothing".
+#[test]
+fn a_crossing_the_clip_of_a_net_rounds_away_is_not_called_nothing() {
+    let far = fmath::powi(2.0, 40);
+    let line = |a: f64, b: f64| KnotVector::new(1, vec![a, a, b, b]).unwrap();
+    let points = vec![
+        [far, 0.0, 0.0],
+        [far, 1.0, far],
+        [0.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0],
+    ];
+    let net = Net::new(2, 2, points).unwrap();
+    let wall = NurbsSurface::new(line(-1.0, 1.0), line(0.0, 1.0), net, None).unwrap();
+    let wall = Surface::from(wall);
+    let u = 1.0 - fmath::powi(2.0, -35) - fmath::powi(2.0, -53);
+    let (x, h) = (16.0 + fmath::powi(2.0, -15), 2e-6);
+    // one corner a last place off, so that the sheet is a plane by its points' rounding alone
+    let (y, z) = (0.5, 0.5 * x);
+    let sheet = sheet(
+        0.0,
+        &[
+            [x, y - h, z - h],
+            [x, y - h, z + h],
+            [x, y + h, z - h],
+            [x + fmath::powi(2.0, -48), y + h, z + h],
+        ],
+    );
+    let all = window([0.0, 0.0, 1.0, 1.0]);
+    assert!(Implicit::planar(&sheet, &all).unwrap().by_rounding());
+    let part = window([u, 0.0, 1.0, 1.0]);
+    for swap in [false, true] {
+        let sides = [(&wall, &part), (&sheet, &all)];
+        let [a, b] = if swap { [sides[1], sides[0]] } else { sides };
+        let got = super::super::moved(
+            a.0,
+            a.1,
+            b.0,
+            b.1,
+            [Accuracy::new(Length::from_mm(1e-12)).unwrap(); 2],
+            None,
+            &[],
+            Resolution::new(Length::from_mm(1e-5)).unwrap(),
+            Length::from_mm(6.250_000_266_453_549e-7),
+            false,
+            false,
+            None,
+            Rule::CERTIFIED,
+            &mut Budget::new(100_000),
+            &Stop::new(),
+        );
+        // The wall's places along u stand 6e-5 mm apart there and the sheet between two of them:
+        // no parameter names the crossing, so it is refused where it is.
+        let Err(SsiError::Unresolved { at, size }) = got else {
+            panic!("swap {swap}: {:?}", got.map(|(t, _)| t));
+        };
+        let off = (at - Point3::new(x, y, z)).length();
+        assert!(
+            off <= size.mm() && size.mm() < 1e-3,
+            "swap {swap}: {at:?} {size:?}"
+        );
+    }
+}
+
 /// A sheet's corner dips through a wall over 6.9e-8 mm, a small part of the chord the wall's
 /// zeros are read along (the pleated loft again; exact arithmetic on the stored numbers): one
 /// touch there, never "nothing".

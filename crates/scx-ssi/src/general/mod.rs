@@ -1421,6 +1421,24 @@ fn traced_here(
         ),
     };
     match field {
+        // The trace answers in places it can name. Where the next parameter of a net stands
+        // farther off than the coincidence, a crossing between two of them is on neither, and
+        // finding none proves nothing (row PF7345).
+        // perf: one reading of each net for a pair the survey left open and the trace found
+        // nothing in.
+        Ok(Some(t))
+            if t.branches.is_empty()
+                && t.nodes.is_empty()
+                && t.touches.is_empty()
+                && t.coincident.is_empty()
+                && !found.pairs().is_empty()
+                && [(a, ae), (b, be)].into_iter().any(|(s, e)| match s {
+                    Surface::Nurbs(n) => net::grain(n, e).is_none_or(|g| g > tol),
+                    _ => false,
+                }) =>
+        {
+            return Err(pieces::whole_pair(a, ae, b, be));
+        }
         // A pcurve of a branch over a NURBS patch is a B-spline, which turns.
         Ok(Some(t)) if swap => {
             return t.turned().ok_or_else(|| SsiError::Uncertified {

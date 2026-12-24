@@ -165,6 +165,83 @@ fn cut_error(
     (eh.is_finite() && ew.is_finite() && least > 0.0).then_some(([eh, ew], least))
 }
 
+/// How far apart at most two places of `n` over `uv` stand whose parameters are next to each other
+/// as numbers, along u and along v together: finer than that no place of it can be named. A bound
+/// of the partials (`(H - c W)'` and `W'` over the least weight, `c` a point of the patch) times
+/// the last place of the largest parameter. Read over the whole knot spans `uv` meets, over all of
+/// the net where `uv` lies past its domain: over a sliver of a span the differences of enclosed
+/// coefficients are rounding alone, and divided by its width they bound nothing. `None` where the
+/// net cannot be read ([`Held::over`]).
+#[allow(clippy::cast_precision_loss)]
+pub(super) fn grain(n: &NurbsSurface<3>, uv: &Extent2d) -> Option<f64> {
+    let last = |a: f64, b: f64| {
+        let x = a.abs().max(b.abs());
+        x.next_up() - x
+    };
+    let last = [last(uv.x_min(), uv.x_max()), last(uv.y_min(), uv.y_max())];
+    let have = n.domain();
+    let spans = if uv.is_contained_by(&have, 0.0) {
+        let whole = |axis: ParamAxis, lo: f64, hi: f64, [min, max]: [f64; 2]| {
+            let t = n.knots(axis);
+            let below = t.iter().copied().filter(|x| *x <= lo).fold(min, f64::max);
+            let above = t.iter().copied().filter(|x| *x >= hi).fold(max, f64::min);
+            [below, above]
+        };
+        let [a, b] = whole(
+            ParamAxis::U,
+            uv.x_min(),
+            uv.x_max(),
+            [have.x_min(), have.x_max()],
+        );
+        let [c, d] = whole(
+            ParamAxis::V,
+            uv.y_min(),
+            uv.y_max(),
+            [have.y_min(), have.y_max()],
+        );
+        Extent2d::from_bounds(a, c, b, d)?
+    } else {
+        have
+    };
+    let mut most = 0.0_f64;
+    for held in Held::over(n, &spans)? {
+        let (p, q) = held.degrees;
+        let c = held
+            .net
+            .first()
+            .map(|(h, w)| h.map(|h| Ivl::from((h / *w).mid())))?;
+        let about: Vec<([Ivl; 3], Ivl)> = held
+            .net
+            .iter()
+            .map(|([x, y, z], w)| ([*x - c[0] * *w, *y - c[1] * *w, *z - c[2] * *w], *w))
+            .collect();
+        let size = |h: &[Ivl; 3]| h.iter().map(|x| x.mag()).sum::<f64>();
+        let (mut least, mut far) = (f64::INFINITY, 0.0_f64);
+        for (h, w) in &about {
+            least = least.min(w.lo);
+            far = far.max(size(h) / w.lo);
+        }
+        let mut step = 0.0;
+        let ways = [(p, q + 1), (q, 1)].into_iter().zip(last).zip(held.widths);
+        for (((degree, stride), last), width) in ways {
+            let mut turn = 0.0_f64;
+            for (k, (h, w)) in about.iter().enumerate() {
+                // the neighbour along the axis; along v a row's last has none
+                if stride == 1 && (k + 1) % (q + 1) == 0 {
+                    continue;
+                }
+                if let Some((g, v)) = about.get(k + stride) {
+                    let d = [g[0] - h[0], g[1] - h[1], g[2] - h[2]];
+                    turn = turn.max(size(&d) + far * (*v - *w).mag());
+                }
+            }
+            step += last * (degree as f64) * turn / (least * width.lo);
+        }
+        most = most.max(up(up(step)));
+    }
+    most.is_finite().then_some(most)
+}
+
 /// The largest stored `|w P|` and `w` of `n` over the spans `uv` meets, over all of it where `uv`
 /// lies past the domain (another copy of a closed net): what a restriction to `uv` is made from.
 fn stored_size(n: &NurbsSurface<3>, uv: &Extent2d) -> (f64, f64) {
