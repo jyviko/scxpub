@@ -46,6 +46,7 @@ mod dome_seam_graze;
 mod dome_seam_parallel;
 mod drum;
 mod ellipse_kind;
+mod equator_ends;
 mod far_balls_mass;
 mod far_cylinders;
 mod figure_eight_far;

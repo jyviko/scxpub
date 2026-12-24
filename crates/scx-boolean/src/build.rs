@@ -1968,8 +1968,8 @@ fn selected(
             .filter(|(f, _)| m.draft.face(**f).is_some())
             .map(|(&f, k)| (f, k.side, k.of))
             .collect();
-        cells::touches(&mut m, &ff.touches, &live, budget, stop)?;
-        cells::touches(&mut m, &ff.edge_touches, &live, budget, stop)?;
+        cells::touches(ops, &mut m, &ff.touches, &live, budget, stop)?;
+        cells::touches(ops, &mut m, &ff.edge_touches, &live, budget, stop)?;
     }
     join_edges(ops, &mut m, &joinable, doc, budget, stop)?;
     vertices(&mut m);
