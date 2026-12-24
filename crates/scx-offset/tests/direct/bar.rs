@@ -1092,7 +1092,8 @@ fn a_moving_cap_and_flat_lose_the_chord_at_their_final_station() {
             first - 0.01,
             first,
             first + 0.01,
-            last - 0.00001,
+            // At exactly one resolution the section has no answer.
+            last - 0.00002,
             last,
             last + 0.01,
         ] {
@@ -1169,4 +1170,97 @@ fn an_end_reaches_a_stationary_flat_at_the_same_point_on_a_distant_bar() {
             assert!((valid(g, cx) - volume_between(s, d, -8.5 - by, 8.5)).abs() < 1e-5);
         }
     }
+}
+
+/// The bar about (-1, 1) with its -X flat only and its seam `seam` degrees from X, that flat, and
+/// the end where its chord goes first.
+fn one_flat(s: f64, seam: f64, cx: &mut Cx<'_>) -> (Brep, FaceId, FaceId) {
+    let z = Vec3::new(-s, 0., (1. - s * s).sqrt());
+    let a = seam.to_radians();
+    let x = Vec3::new(scx_num::fmath::cos(a), scx_num::fmath::sin(a), 0.);
+    let at = Frame::new(Point3::new(-1., 1., 0.) - z * 8.5, z, x).unwrap();
+    let post = scx_make::cylinder(&at, mm(11.), mm(17.), cx).unwrap().body;
+    let b = flat(&post, 180., Vec3::Y, 11.5, cx);
+    let (side, end) = (at_x(&b), facing(&b, -z * s.signum()));
+    (b, side, end)
+}
+
+/// `volume_between` with the Y flat's segment put back: past the wall the X flat takes nothing.
+fn volume_of_one(s: f64, d: f64, lo: f64, hi: f64) -> f64 {
+    let whole = (hi - lo) * 121. * std::f64::consts::PI;
+    volume_between(s, d, lo, hi) + whole - volume_between(0., 1., lo, hi)
+}
+
+fn moved_plane(b: &Brep, id: FaceId, v: Vec3) -> (FaceId, Surface) {
+    let s = b.face(id).unwrap().surface();
+    (id, s.transformed(&Affine::translation(v)).unwrap().0)
+}
+
+/// PF7830. With no other flat the wall closes when the flat goes, wherever its seam was: on the
+/// flat, beside it or behind it. The end can then go far past the place where the chord is lost,
+/// with the flat or alone, and back in.
+#[test]
+fn the_only_flat_on_a_bar_loses_its_chord_to_an_end_that_goes_far() {
+    in_both(|cx| {
+        for s in [-0.04, 0.04] {
+            for seam in [180., 150., 20.] {
+                let (b, side, cap) = one_flat(s, seam, cx);
+                let axis = Vec3::new(-s, 0., (1. - s * s).sqrt()) * -s.signum();
+                let whole = 11. * axis.z.abs() - 10.5 + 8.5 * f64::abs(s);
+                for (h, d) in [(4., 0.), (4., 0.3), (4., whole), (1., 0.3), (-1., 0.3)] {
+                    let end = moved_plane(&b, cap, axis * h);
+                    let want = volume_of_one(s.abs(), d, -8.5 - h, 8.5);
+                    let mut made = Vec::new();
+                    if d == 0. {
+                        made.push(direct::replace_faces(&b, &[end], cx).unwrap());
+                    } else {
+                        let flat = moved_plane(&b, side, -Vec3::X * d);
+                        for pair in [[flat.clone(), end.clone()], [end, flat]] {
+                            made.push(direct::replace_faces(&b, &pair, cx).unwrap());
+                        }
+                    }
+                    for m in made {
+                        assert!(
+                            (valid(&m.body, cx) - want).abs() < 1e-6,
+                            "{s} {seam} {h} {d}"
+                        );
+                        assert_eq!(m.changes.faces.kept(cap).len(), 1);
+                        assert_eq!(m.changes.faces.kept(side).len(), usize::from(d < whole));
+                        no_tool(&m.changes);
+                    }
+                }
+            }
+        }
+    });
+}
+
+/// PF7830, PF7845. The end stops within the resolution of the place where it loses the flat's
+/// chord. Whether the two moves come together or one after the other, the solid is the one the
+/// planes bound.
+#[test]
+fn an_end_stops_beside_a_flat_s_last_chord_point() {
+    in_both(|cx| {
+        for s in [0.01, 0.04] {
+            let (b, side) = bar(s, cx);
+            let axis = Vec3::new(s, 0., -(1. - s * s).sqrt());
+            let cap = facing(&b, axis);
+            let h = 0.1;
+            let touch = 11. * axis.z.abs() - 10.5 - (8.5 + h) * s;
+            for off in [-6e-6, -5e-6, -4.8e-6, -4e-6, -1e-7, 0., 1e-7, 4e-6] {
+                let d = touch + off;
+                let want = volume_between(s, d, -8.5 - h, 8.5);
+                let first = direct::move_faces(&b, &[side], Motion::Offset(mm(d)), cx).unwrap();
+                let end = first.changes.faces.kept(cap);
+                let then = direct::move_faces(&first.body, &end, Motion::Offset(mm(h)), cx);
+                let pair = [
+                    moved_plane(&b, side, -Vec3::X * d),
+                    moved_plane(&b, cap, axis * h),
+                ];
+                for m in [then.unwrap(), direct::replace_faces(&b, &pair, cx).unwrap()] {
+                    let error = (valid(&m.body, cx) - want).abs();
+                    assert!(error < 1e-6, "{s} {off} {error}");
+                }
+            }
+        }
+    });
 }
