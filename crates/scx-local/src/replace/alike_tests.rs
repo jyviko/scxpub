@@ -114,3 +114,70 @@ fn the_tip_of_a_drop_does_not_decide() {
         assert_eq!(alike(&old, &turned, points), Some(false), "{side}");
     }
 }
+
+/// The square's four corners, then its edges' middles, as a face `w` wide gives them
+/// ([`side_points`]).
+fn rim(w: f64) -> [Point3; 8] {
+    let h = 0.5 * w;
+    [
+        [0.0, 0.0],
+        [w, 0.0],
+        [w, 1.0],
+        [0.0, 1.0],
+        [h, 0.0],
+        [w, 0.5],
+        [h, 1.0],
+        [0.0, 0.5],
+    ]
+    .map(|[x, y]| Point3::new(x, y, 0.0))
+}
+
+/// Both margins of the new net fold back to the face's edges, `off` beside them or on them. Every
+/// corner and end's middle is then at a tip that faces down, while the part under the face faces
+/// up. On a face 1 wide nothing else is told, and there is no answer; on one 4 wide the long
+/// edges' middles have their feet on the part below, and those say up. Either way round, and with `u` or
+/// the profile reversed.
+#[test]
+fn margins_folded_back_at_both_ends_never_turn_a_face() {
+    let flat = |w: f64| wall(&[[0.0, 0.0], [w, 0.0]]);
+    for off in [5e-6, 1e-13, 0.0, -5e-6] {
+        for (w, says) in [(1.0, None), (4.0, Some(true))] {
+            let profile = [
+                [-off, 0.0],
+                [-0.3, -0.3],
+                [0.0, -0.67],
+                [w, -0.67],
+                [w + 0.3, -0.3],
+                [w + off, 0.0],
+            ];
+            let old = flat(w);
+            let new = wall(&profile);
+            let (turned, _) = new.reversed(ParamAxis::U);
+            // the same place mirrored in x = w / 2: the profile run the other way faces down
+            let mirrored = wall(&profile.map(|[x, z]| [w - x, z]));
+            let mut back = rim(w);
+            back.reverse();
+            for points in [rim(w), back] {
+                let what = format!("{off} {w}");
+                assert_eq!(alike(&old, &new, points), says, "{what}");
+                let against = says.map(|s: bool| !s);
+                assert_eq!(alike(&old, &turned, points), against, "{what} turned");
+                assert_eq!(alike(&old, &mirrored, points), against, "{what} mirrored");
+            }
+        }
+    }
+}
+
+/// A new net through the whole of the face's rim, sagging 0.2 between its ends, ends on every
+/// corner: the place inside tells its side.
+#[test]
+fn a_net_hung_from_the_face_s_own_rim_is_read_inside() {
+    let old = square(0.0, 0.0);
+    let new = wall(&[[0.0, 0.0], [0.5, -0.2], [1.0, 0.0]]);
+    let corners = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
+    let corners = corners.map(|[x, y]| Point3::new(x, y, 0.0));
+    let (turned, _) = new.reversed(ParamAxis::U);
+    // at the crease of the two legs the foot is on one of them, and both face up
+    assert_eq!(alike(&old, &new, corners), Some(true));
+    assert_eq!(alike(&old, &turned, corners), Some(false));
+}
