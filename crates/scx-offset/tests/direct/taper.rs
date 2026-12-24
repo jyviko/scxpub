@@ -437,3 +437,74 @@ fn a_bevel_a_hair_from_the_wall_is_moved_as_before() {
         }
     }
 }
+
+/// The volume of a bar of radius `r` and height `top` with a bevel of rim
+/// `rim`, which grows by `k` per unit down, moved sideways by `d`.
+fn bar_volume(r: f64, top: f64, rim: f64, k: f64, d: f64) -> f64 {
+    use core::f64::consts::PI;
+    let n = 4000_u32;
+    let mut sum = 0.;
+    for i in 0..n {
+        let t = 2. * PI * f64::from(i) / f64::from(n);
+        let (s, c) = scx_num::fmath::sin_cos(t);
+        let y = d * s;
+        let out = (r * r - y * y).sqrt() - d * c;
+        let flat = out.min(rim);
+        // The bevel stands (x - rim) / k below the cap.
+        let cut = |x: f64| (x * x * x / 3. - rim * x * x / 2.) / k;
+        sum += 0.5 * top * out * out - (cut(out) - cut(flat));
+    }
+    sum * 2. * PI / f64::from(n)
+}
+
+/// A flat bevel on a bar so short that it all but reaches the far end: on the
+/// far side its rim on the wall stands 5e-6 mm above the end, less than one
+/// zone. Onto the contact and across it, the edit is right or refused. On a
+/// bar 1.5e-5 mm longer the same moves are built.
+#[test]
+fn a_bevel_that_all_but_reaches_the_far_end_is_right_or_refused() {
+    let doc = Document::default();
+    let mut plain = PlainCx::new();
+    let cx = &mut plain.cx(&doc);
+    let (r, rim_r, k) = (0.01, 0.009, 5.);
+    for d in [0.001, 0.002] {
+        // Where the moved bevel meets the wall on the side it leaves.
+        let deep = (r + d - rim_r) / k;
+        for (left, must) in [(5e-6, false), (2e-5, true), (0.002, true)] {
+            let top = deep + left;
+            let bar = scx_make::cylinder(&frame(0., 0., 0.), mm(r), mm(top), cx)
+                .unwrap()
+                .body;
+            let cone = scx_make::cone(
+                &frame(0., 0., top - 0.02),
+                [mm(rim_r + k * 0.02), mm(rim_r)],
+                mm(0.02),
+                cx,
+            )
+            .unwrap()
+            .body;
+            let b = scx_boolean::boolean(&bar, &cone, scx_boolean::BooleanOp::Intersect, cx)
+                .unwrap()
+                .body;
+            let face = |up: bool| {
+                b.faces()
+                    .find(|f| match f.surface() {
+                        Surface::Plane(p) => up && p.frame().origin().z > 0.5 * top,
+                        Surface::Cone(_) => !up,
+                        _ => false,
+                    })
+                    .unwrap()
+                    .id()
+            };
+            let by = Motion::Translate(Vec3::X * d);
+            match direct::move_faces(&b, &[face(false), face(true)], by, cx) {
+                Ok(out) => {
+                    let want = bar_volume(r, top, rim_r, k, d);
+                    let v = valid(&out.body, cx);
+                    assert!((v - want).abs() < 1e-6 * want, "{d} {top}: {v} {want}");
+                }
+                Err(e) => assert!(!must, "{d} {top}: {e:?}"),
+            }
+        }
+    }
+}
