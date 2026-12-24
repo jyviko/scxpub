@@ -4549,6 +4549,10 @@ fn inner(
     // The sides cut wide along a shared edge.
     let mut held = [[false; 2]; 2];
     let (corner_w, at_corners, along_edges) = corner;
+    // What a side a seam runs into may be cut at, whatever its strip was chosen by: the seam may
+    // lie the narrow strip across of its end there, which `wide` leaves no room for on a slow pair
+    // (t2 1257M).
+    let beside_seam = width((corner_w - narrow).max(narrow));
     if !(at_corners.is_empty() && along_edges.is_empty()) {
         let hc = width(corner_w.max(wide).max(narrow));
         // a seam that runs into such a side may lie the narrow strip across of its end there
@@ -4661,11 +4665,18 @@ fn inner(
                         at.map(|side| thin && side && (traced || at == [true; 2]))
                     });
                 let held = held.get(d).copied().unwrap_or_default();
-                for (((cut, wide_near), held), runs_in) in
-                    side.iter_mut().zip(wide_near).zip(held).zip(runs_in)
+                for (i, (((cut, wide_near), held), runs_in)) in
+                    (side.iter_mut().zip(wide_near).zip(held).zip(runs_in)).enumerate()
                 {
-                    if wide_near && *cut == Cut::Wide && !(runs_in && held) {
+                    if !(wide_near && *cut == Cut::Wide) {
+                        continue;
+                    }
+                    if !(runs_in && held) {
                         *cut = Cut::Narrow;
+                    } else if let (Some(most), Some(w)) =
+                        (beside_seam.get(d), hw.get_mut(d).and_then(|w| w.get_mut(i)))
+                    {
+                        *w = w.min(*most);
                     }
                 }
                 for ((cut, narrow_near), runs_in) in side.iter_mut().zip(near(h)).zip(runs_in) {

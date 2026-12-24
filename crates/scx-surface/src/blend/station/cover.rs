@@ -46,8 +46,9 @@ const PAST_POLE: f64 = 64.0;
 /// the depth, as a part of the span's width, to the power of `c + 1`.
 const GROWN: f64 = 1e-6;
 
-/// Two crossings nearer than this along the chord are one place.
-const ONE_PLACE: f64 = 1e-9;
+/// Two crossings nearer than this along the chord are asked whether they are one place
+/// ([`Graph::one_place`]); farther ones have room for the nodes between them.
+const CLOSE: f64 = 1e-9;
 
 /// The surface read at a node's parameters: its two plane equations there, the inverse of their
 /// Jacobian, the point and the first partials.
@@ -216,6 +217,50 @@ impl<'a> Graph<'a> {
         })
     }
 
+    /// What a `tau` read off a point of the section is known to, by the rounding of the points alone,
+    /// with room for the nodes of a stretch to be told apart.
+    fn told(&self) -> f64 {
+        let size = self.from.length().max((self.from + self.e).length());
+        64.0 * f64::EPSILON * (1.0 + size.max(self.c.length()) / self.ee.sqrt())
+    }
+
+    /// Whether the section from the place `a` to `b`, `gap` of its chord on, is no longer than
+    /// [`WALKED`], how far each node may stand off its planes: two lines crossed at their common
+    /// point, or a piece too short to add anything (t2 1257M point 1). Proved over a box of
+    /// parameters the section's rates do not carry it out of; `false` where they are not enclosed.
+    fn one_place(&self, cut: &Cut, [a, b]: [Point2; 2], gap: f64, work: &mut Work<'_>) -> bool {
+        if a == b {
+            return true;
+        }
+        let Some(at) = self.read(a, 0.0, ABOVE) else {
+            return false;
+        };
+        let gap = gap + self.told();
+        let ends = [
+            (a.x, b.x, at.inv[1] * self.ee),
+            (a.y, b.y, at.inv[3] * self.ee),
+        ];
+        let held = ends.map(|(p, q, rate)| {
+            let room =
+                (p - q).abs() + 4.0 * (rate * gap).abs() + 1e3 * f64::EPSILON * (1.0 + p.abs());
+            Ivl::new(p.min(q) - room, p.max(q) + room)
+        });
+        let Some(rates) = self.rates(cut, held, work) else {
+            return false;
+        };
+        let runs = rates.map(|r| r.mag() * gap);
+        let inside = (ends.iter().zip(&held).zip(runs))
+            .all(|(((p, _, _), h), run)| h.lo < p - run && p + run < h.hi);
+        let over = Extent2d::from_bounds(held[0].lo, held[1].lo, held[0].hi, held[1].hi);
+        let Some(parts) = over.and_then(|over| cut.partials(self.s, over, work)) else {
+            return false;
+        };
+        let speed = |v: Vec3<Ivl>| v.dot(v).hi.max(0.0).sqrt();
+        inside
+            && (parts.into_iter())
+                .all(|(su, sv)| speed(su) * runs[0] + speed(sv) * runs[1] <= WALKED)
+    }
+
     /// Where the section crosses the line `k` of `axis` between the places `a` and `b`: Newton along
     /// the line onto the plane. `None` where it finds no place between them.
     fn crossing(&self, axis: usize, k: f64, a: &Place, b: &Place) -> Option<(f64, Point2)> {
@@ -248,7 +293,7 @@ impl<'a> Graph<'a> {
         let p = self.s.jet::<0>(on(w), ABOVE).get(0, 0)?;
         let off = (p - self.c).dot(self.d).abs() / self.d.length();
         let tau = (p - self.from).dot(self.e) / self.ee;
-        let between = tau <= a.0 + ONE_PLACE && tau >= b.0 - ONE_PLACE;
+        let between = tau <= a.0 + self.told() && tau >= b.0 - self.told();
         (between && off <= WALKED + 64.0 * f64::EPSILON * p.length())
             .then_some((tau.clamp(b.0, a.0), on(w)))
     }
@@ -506,10 +551,33 @@ fn stretch(
     Some(crossed)
 }
 
+/// Whether the place `at` at `tau` is one of its own after the last of `out`: not where the section
+/// between them is proved too short to count ([`Graph::one_place`]). `None` where it is not and the
+/// two are too near along the chord for a node between them: what lies there is not read.
+fn apart(
+    g: &Graph<'_>,
+    cut: &Cut,
+    out: &[(f64, Option<Point2>)],
+    (tau, at): (f64, Point2),
+    work: &mut Work<'_>,
+) -> Option<bool> {
+    let &(last, last_at) = out.last()?;
+    let gap = last - tau;
+    if gap > CLOSE.max(g.told()) {
+        return Some(true);
+    }
+    if g.one_place(cut, [last_at?, at], gap.max(0.0), work) {
+        return Some(false);
+    }
+    (gap > g.told()).then_some(true)
+}
+
 /// The places from the foot back to the start, `tau` from 1 to 0, between each two of which the
-/// section runs over one span of its surface: the ends alone on a surface of one span. The start has
+/// section runs over one span of its surface, but for lines met at one place ([`Graph::one_place`]):
+/// the ends alone on a surface of one span. The start has
 /// no parameters of its own where the section ends at a pole. `None` where the section is not
-/// followed to its start, or `work` ended first.
+/// followed to its start, where two lines are crossed too near each other to read the span between
+/// them ([`apart`]), or `work` ended first.
 pub(super) fn cover(
     g: &Graph<'_>,
     uv: Point2,
@@ -542,8 +610,7 @@ pub(super) fn cover(
         let taken = next.and_then(|b| Some((stretch(g, &cut, &now, &b, work)?, b)));
         if let Some((crossed, b)) = taken {
             for (tau, at) in crossed {
-                let last = out.last().map_or(1.0, |(t, _)| *t);
-                if last - tau > ONE_PLACE && tau > ONE_PLACE {
+                if apart(g, &cut, &out, (tau, at), work)? {
                     out.push((tau, Some(at)));
                 }
             }
@@ -576,6 +643,13 @@ pub(super) fn cover(
         now = g.node(&now, now.0 - over, work)?;
     }
     let start = (now.0 == 0.0).then_some(now.1);
+    // a line met at the start itself has no span behind it
+    if let Some(at) = start
+        && out.len() > 1
+        && !apart(g, &cut, &out, (0.0, at), work)?
+    {
+        out.pop();
+    }
     out.push((0.0, start));
     Some(out)
 }

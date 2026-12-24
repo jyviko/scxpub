@@ -32,8 +32,9 @@ use crate::insert::{InsertError, spend};
 /// runs by enclosures ([`meet`]), nothing read at stations: apart is proved, and a lap is two points
 /// proved within `within` of each other a turn apart. `within` is the room for what the rails and
 /// their crossings are read to: rails that near a turn on are not told apart, and count as
-/// lapped. Where the enclosures settle neither, no lap is claimed and the insert goes on, its
-/// trims and check to judge the body.
+/// lapped. Where rails a turn on stand so near `within` that neither is shown, the answer says so
+/// ([`Lap::Open`]). Where only a pole of the face keeps the turn from being told, no lap is claimed
+/// and the insert goes on, its trims and check to judge the body.
 ///
 /// # Errors
 ///
@@ -46,7 +47,7 @@ pub(crate) fn passed(
     within: f64,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Option<(FaceId, VertexId)>, InsertError> {
+) -> Result<Option<(FaceId, VertexId, Lap)>, InsertError> {
     let faces: Vec<&BlendFace> = all.iter().flatten().collect();
     let mut rails: Vec<(usize, &FaceRail, [Point3; 2])> = Vec::new();
     for (i, f) in faces.iter().enumerate() {
@@ -76,15 +77,24 @@ pub(crate) fn passed(
                 let Some(l) = turn(s, axis, within) else {
                     continue;
                 };
-                if laps([a, b], axis, l, within, budget, stop)?
+                if let Some(lap) = laps([a, b], axis, l, within, budget, stop)?
                     && let Some(edge) = faces.get(*i).and_then(|f| body.edge(f.sole()))
                 {
-                    return Ok(Some((a.face, edge.start().id())));
+                    return Ok(Some((a.face, edge.start().id(), lap)));
                 }
             }
         }
     }
     Ok(None)
+}
+
+/// What is said of a strip that is not shown to stand clear of itself a turn on ([`passed`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Lap {
+    /// Two points of its rails a turn apart are within the room of each other.
+    Shown,
+    /// Its rails come so near the room a turn on that neither that nor their standing clear is shown.
+    Open,
 }
 
 /// Whether `f` ends at both its ends in another blend or on a face, not where its chain runs on or
@@ -195,12 +205,12 @@ fn laps(
     within: f64,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<bool, InsertError> {
+) -> Result<Option<Lap>, InsertError> {
     let ends = |r: &FaceRail| [r.over.min(), r.over.max()];
     // the two crossings on each other a turn apart
     let [w0, w1] = ends(a).map(|t| along(a, axis, t));
     if a.end_point(0).distance(a.end_point(1)) <= within {
-        return Ok((w1 - w0).abs() > 0.5 * l);
+        return Ok(((w1 - w0).abs() > 0.5 * l).then_some(Lap::Shown));
     }
     // the other face's rail may be read a whole number of turns off this one's: from the end the
     // two share
@@ -216,19 +226,22 @@ fn laps(
     // two rails that go round the face together, one each way from the end they share, come to
     // their other end a turn apart: they bound no strip (the two halves of a mitred elbow's joint)
     if (along(b, axis, other) - off - w1).abs() >= 0.5 * l {
-        return Ok(false);
+        return Ok(None);
     }
+    let mut near = None;
     for (pair, off) in [([a, a], 0.0), ([b, b], 0.0), ([a, b], off)] {
         let on = Turn {
             axis,
             half: 0.5 * l,
             off,
         };
-        if meet(pair, Some(on), within, budget, stop)? == Meeting::Met {
-            return Ok(true);
+        match meet(pair, Some(on), within, budget, stop)? {
+            Meeting::Met => return Ok(Some(Lap::Shown)),
+            Meeting::Near => near = Some(Lap::Open),
+            Meeting::Open | Meeting::Apart => {}
         }
     }
-    Ok(false)
+    Ok(near)
 }
 
 /// What two points of the rails must stand apart by along the face for their meeting to count
@@ -242,14 +255,20 @@ struct Turn {
     off: f64,
 }
 
+/// The longest a piece may still be, as a part of `within`, where a pair of them that is neither apart
+/// nor shown to meet is left at that ([`Meeting::Near`]).
+const FINEST: f64 = 1.0 / 256.0;
+
 /// What [`meet`] found.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Meeting {
     /// Proved: no two points of the runs that count stand within `within`.
     Apart,
-    /// Two pieces that count, each no longer than an eighth of `within`, whose boxes stand within
-    /// `within`: two points of the rails are nearer than half as much again.
+    /// Proved: two points that count, one of each run, are no farther than `within` apart.
     Met,
+    /// Neither shown: two pieces that count, each no longer than [`FINEST`] of `within`, whose boxes
+    /// stand within it and whose points looked at do not.
+    Near,
     /// Neither: pieces no shorter in floating point that do not settle it, or a meeting at a
     /// pole of the face, whose turn is not told.
     Open,
@@ -291,6 +310,12 @@ impl Stretch {
         sum.sqrt() * (1.0 - 8.0 * f64::EPSILON)
     }
 
+    /// A point of the piece: its middle, as an enclosure of no width in `t`.
+    fn middle(&self, r: &FaceRail) -> Point3<Ivl> {
+        let mid = 0.5 * (self.t[0] + self.t[1]);
+        r.curve.enclose_tight_over(mid, mid)
+    }
+
     fn halved(&self) -> Option<[[f64; 2]; 2]> {
         let [lo, hi] = self.t;
         let mid = 0.5 * (lo + hi);
@@ -300,8 +325,9 @@ impl Stretch {
 
 /// Whether two rails come within `within` of each other anywhere over their runs; `on` counts
 /// only points that stand half a turn or more apart along the face. The runs are halved until
-/// each pair of pieces is proved apart by the boxes that enclose them, or a pair has shrunk to a
-/// meeting; the nearest pair is looked at first, so a meeting is found before the rest is proved.
+/// each pair of pieces is proved apart by the boxes that enclose them, or a pair near enough has two
+/// points no farther apart than `within`; a pair as short as [`FINEST`] with neither is left as near.
+/// The nearest pair is looked at first, so a meeting is found before the rest is proved.
 // perf: PF1992, one budget unit a pair of pieces: about the runs' length over their gap where they
 // run along each other, a few where they stand clear
 fn meet(
@@ -316,7 +342,7 @@ fn meet(
     let first = |t: [f64; 2]| Stretch::new(a, t, of_a);
     let second = |t: [f64; 2]| Stretch::new(b, t, of_b);
     let whole = |r: &FaceRail| [r.over.min(), r.over.max()];
-    let mut open = false;
+    let (mut open, mut near) = (false, false);
     let mut pairs = vec![(first(whole(a)), second(whole(b)))];
     while let Some((p, q)) = pairs.pop() {
         spend(budget, stop)?;
@@ -334,14 +360,25 @@ fn meet(
                 d.lo >= t.half || d.hi <= -t.half
             }
         };
-        let small = 0.125 * within;
-        if p.size <= small && q.size <= small {
-            if turned {
+        let longest = p.size.max(q.size);
+        if longest <= 0.125 * within {
+            if !turned {
+                // at a pole of the face, where a turn is no length
+                open = true;
+                continue;
+            }
+            // boxes that near may still hold pieces that stand clear (t2 1257M point 3): a meeting is
+            // two points, the farthest their enclosures allow
+            let [x, y] = [p.middle(a), q.middle(b)];
+            let d = [x.x - y.x, x.y - y.y, x.z - y.z].map(Ivl::mag);
+            let far = d.iter().map(|d| d * d).sum::<f64>().sqrt() * (1.0 + 8.0 * f64::EPSILON);
+            if far <= within {
                 return Ok(Meeting::Met);
             }
-            // at a pole of the face, where a turn is no length
-            open = true;
-            continue;
+            if longest <= FINEST * within {
+                near = true;
+                continue;
+            }
         }
         let mut next = Vec::with_capacity(4);
         if same && p.t == q.t {
@@ -368,7 +405,11 @@ fn meet(
         next.sort_by(|x, y| y.0.apart(&y.1).total_cmp(&x.0.apart(&x.1)));
         pairs.extend(next);
     }
-    Ok(if open { Meeting::Open } else { Meeting::Apart })
+    Ok(match (near, open) {
+        (true, _) => Meeting::Near,
+        (false, true) => Meeting::Open,
+        (false, false) => Meeting::Apart,
+    })
 }
 
 #[cfg(test)]
