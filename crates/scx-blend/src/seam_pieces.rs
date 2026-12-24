@@ -74,7 +74,6 @@ use scx_num::consts::PARALLEL_ANGLE_RAD;
 use scx_num::domain::ParamDomain;
 use scx_num::error::ErrorKind;
 use scx_num::fmath;
-use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::Surface;
 use scx_surface::blend::Section;
