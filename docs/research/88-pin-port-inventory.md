@@ -156653,8 +156653,10 @@ slow-downs: none on what built before; the cases above were refused. One blend a
 - Case: an arc whose circle misses touching a revolve's axis by up to the resolution, either way, was turned on the horn torus of the mean radius. Turned all round it was
   refused (`Winds`) where its end was on the axis beside the touch, and elsewhere the whole wall moved by up to half the miss: 3.9e-5 mm3 of a radius of 5 turned by 1, at 4e-6.
 - The pin (c72e97cac7) turns the arc's own spline, exactly, by 1 and all round: 5 and 0.05 of radius, 0, 4e-6 and 9e-6 short or past, ends 0, 3e-6, 9e-6 and 3e-5 off.
-- Now (`pieces_of`): an arc that does not hold its circle's point nearest the axis never takes the horn torus for a miss. Short of the axis it is the ring torus of its own circle; past it,
-  or with an end put on the axis, it is the revolution of the arc itself, as a spindle torus's outer arc is. So PF3400's `Lens` switch, which asked for that from one caller, is gone.
+- Now (`pieces_of`): an arc that does not hold its circle's point nearest the axis keeps its own circle where the miss is resolved (more than the rounding of its numbers), but for an end
+  put on the axis. Short of the axis it is the ring torus of its own circle; past it, or with an end put on the axis, it is the revolution of the arc itself, as a spindle torus's outer arc
+  is. So PF3400's `Lens` switch, which asked for that from one caller, is gone. One fallback is left: an arc that would turn as itself but is near tangent to the axis at its end there
+  (`touches_axis`) still takes the horn torus.
 - An arc that holds the touch, and a whole circle, still turn on the horn torus and record the move: what is left out is a hole thinner than the resolution. The pin builds these too, exactly, where
   the circle is short of the axis, and refuses a whole circle past it. Open: such an arc that ends 3e-5 off the axis just past the touch, its circle 9e-6 short, is refused (`NeedsFit`).
 - An arc turned as itself goes through its drawn ends; ends that miss its circle are recorded (`As::Itself`).
@@ -156683,8 +156685,9 @@ slow-downs: none on what built before; the cases above were refused. One blend a
 
 - Case: an arc centred up to the resolution past the axis (3e-6, radius 4) with a side tangent to it at its end built a body whose sphere and cylinder crossed (`FacesCross`, 1.5e-6 deep over
   3.5e-3). Only the centre was put on the axis, so the sphere of the arc's mean radius missed both its ends by half of that and stood past the side.
-- Now (`Rh::through`): the sphere's centre is the point of the axis as far from one end as from the other. It is on the axis, the sphere goes through both ends, and nothing crosses.
-  A centre off by rounding alone stays where it is.
+- Now (`Rh::through`): where the ends stand at distinct heights and the centre is off the axis by more than rounding, the sphere's centre is the point of the axis as far from one end as from
+  the other, so the sphere goes through both ends. Otherwise the centre is only put on the axis, as before. Going through the ends does not prove the sphere clear of every side that
+  joins it there: for the tangent sides the tests ask, on either side of the axis, the Full check finds nothing.
 - The volume moves as much as before (1.37e-5 mm3 turned by 1) and is recorded. The pin's volume is off by the same, unsaid, and its own check says nothing.
 - Tests: `sphere-3e-6` and `sphere+3e-6` in the tests of `revolve_end_on_axis.rs`, at every end asked, revolved both ways and swept.
 - sampled: none. retries: none. splits: none. slow-downs: none.
