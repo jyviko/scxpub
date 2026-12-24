@@ -685,13 +685,14 @@ fn comes_from_where_it_lies(
             }
         }
     }
-    // the torus's seam circles are cut by the bevels: at least one of them is in pieces
+    // at 1.2 the bevels cut the torus's equator in two, so the check above met a seam in pieces; at
+    // 0.3 they leave it in one
     let split = body
         .edges()
         .map(scx_brep::Edge::id)
         .filter(|e| !rim.contains(e));
     assert!(
-        split.clone().any(|e| c.edges.kept(e).len() > 1),
+        s < 1.0 || split.clone().any(|e| c.edges.kept(e).len() > 1),
         "{what}: no seam in pieces"
     );
 }
