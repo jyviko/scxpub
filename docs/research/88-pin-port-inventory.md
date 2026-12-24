@@ -159298,7 +159298,8 @@ clean with no volume sign. Case: `still_ball.rs`'s hollow corner, the front edge
 - `Recorded::tells(zone)`: any record but a length inside the resolution left of a proof that no longer holds (`Unproven`). `Insert::owe_between` measures such an edge's uses, and the
   trace's `fit_open_end` starts at the edge's middle, both as for no record. `flat::record_allows` lets a net
   with such a length on an edge go on its plane, cylinder or sphere, and `flat::stated_again` states the length again: the edge's distance from each face's surface, the old figure where it is
-  proved to hold for the new surface, else the approximation tolerance. An unproven zero keeps the net, so a certified zero that a turn leaves unproven does too, where the body as made goes on
+  proved to hold for the new surface, else the approximation tolerance. What proves it, there and at the
+  approximation tolerance (`flat::stays_on`), is the certified gap (`curve_surface_gap`) with its rounding: the closed forms in plain floating point read zero for a line 2^-44 off a cylinder of radius 1024. An unproven zero keeps the net, so a certified zero that a turn leaves unproven does too, where the body as made goes on
   its plane (`a_certified_zero_a_turn_leaves_unproven_keeps_the_bottom_on_its_net`). Without `fit_open_end`'s, one chamfer built on a turned body today was refused.
 - What builds on a turned body: 39 bodies found to lose a proof in a turn under Prove, in 14 of 40 parts of the lab, none
   of them searched to its end (time ran out, so there are more). On 34 of them, and part of the other five, their edges rounded and chamfered, faces offset
@@ -159316,5 +159317,5 @@ clean with no volume sign. Case: `still_ball.rs`'s hollow corner, the front edge
 - Not changed: `scx-local` `replace` and the boolean's `on_own_faces` still read any record on an edge; a turned body takes the route the unturned one takes there.
 - Tests: `mass_pose::a_turned_or_scaled_body_keeps_its_edges_records` (a pocket's four floor edges at a varying radius; fails before), `mended::an_edge_keeps_the_length_of_a_proof_the_map_does_not_follow`,
   `scaled_up_and_back`, `an_edge_that_records_more_than_the_resolution_is_met_again`,
-  `a_length_left_of_a_proof_is_stated_again_for_the_new_surface`.
+  `a_length_left_of_a_proof_is_stated_again_for_the_new_surface`, `a_length_left_of_a_proof_is_not_kept_on_a_distance_that_cancels`, `a_line_off_a_far_surface_is_not_on_it`.
 - sampled: none. retries: none. splits: none.

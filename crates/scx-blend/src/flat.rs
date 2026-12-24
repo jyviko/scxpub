@@ -57,8 +57,8 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::NurbsCurve;
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_surface::{
-    Definition, Plane, RecognizeKinds, Recognized, Surface, SurfaceError, recognize,
-    recognize_kinds,
+    Aim, Definition, GapError, Plane, RecognizeKinds, Recognized, Surface, SurfaceError,
+    curve_surface_gap, recognize, recognize_kinds,
 };
 
 use crate::{Corner, CornerRoute, InsertError, Plan, SetbackWhy};
@@ -1019,7 +1019,8 @@ impl Flats {
         if repair.is_some() && !poles_stay(f, &s, 0.5 * tol) {
             return Ok(None);
         }
-        Ok(edges_stay(f, &s, 0.5 * tol, body.resolution().zone()).then_some((s, repair)))
+        let zone = body.resolution().zone();
+        Ok(edges_stay(f, &s, 0.5 * tol, zone, budget, cx.stop).then_some((s, repair)))
     }
 
     /// Whether `face` has been read, as a NURBS face.
@@ -1051,15 +1052,23 @@ impl Flats {
 /// sphere, and has a record that lets it ([`record_allows`]): `f` can be put on `s` as it stands
 /// ([`put_on`]), no edge met again, whatever the faces across its edges are. A line or circle
 /// by [`stays_on`], a NURBS curve on a plane by [`hull_on`], a pole by its point.
-fn edges_stay(f: Face<'_>, s: &Surface, tol: f64, zone: Length) -> bool {
+fn edges_stay(
+    f: Face<'_>,
+    s: &Surface,
+    tol: f64,
+    zone: Length,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> bool {
     f.uses().all(|u| {
         let e = u.edge();
-        e.accuracy().is_none_or(|r| record_allows(r, zone)) && edge_on(e, s, tol)
+        e.accuracy().is_none_or(|r| record_allows(r, zone)) && edge_on(e, s, tol, budget, stop)
     })
 }
 
-/// Whether the edge `e` is proved within `tol` of `s`, as [`edges_stay`] asks of each.
-fn edge_on(e: Edge<'_>, s: &Surface, tol: f64) -> bool {
+/// Whether the edge `e` is proved within `tol` of `s`, as [`edges_stay`] asks of each: by an
+/// upper bound of its distance with the rounding in it (row PF8011).
+fn edge_on(e: Edge<'_>, s: &Surface, tol: f64, budget: &mut Budget, stop: &Stop) -> bool {
     match (e.shape(), s) {
         (
             EdgeShape::Curve {
@@ -1068,11 +1077,15 @@ fn edge_on(e: Edge<'_>, s: &Surface, tol: f64) -> bool {
             },
             Surface::Plane(p),
         ) => hull_on(c, p, tol),
-        (EdgeShape::Curve { curve, interval }, _) => stays_on(curve, *interval, s, tol),
+        (EdgeShape::Curve { curve, interval }, _) => {
+            stays_on(curve, *interval, s, tol, budget, stop)
+        }
         // the pole, which the frame was turned to
         (EdgeShape::Collapsed, Surface::Sphere(b)) => {
-            let d = e.start().point() - b.frame().origin();
-            (d.length() - b.radius().mm()).abs() <= tol
+            let (q, o) = (e.start().point(), b.frame().origin());
+            let d = [(q.x, o.x), (q.y, o.y), (q.z, o.z)].map(|(q, o)| Ivl::from(q) - Ivl::from(o));
+            let off = d.iter().fold(Ivl::from(0.0), |sum, d| sum + d.square());
+            (off.sqrt() - Ivl::from(b.radius().mm())).mag() <= tol
         }
         (EdgeShape::Collapsed, _) => false,
     }
@@ -1113,12 +1126,19 @@ fn left_of_a_proof(r: &Recorded, zone: Length) -> Option<Cert> {
 /// What the edge `e`, which records the length `r` left of the proof `c` ([`left_of_a_proof`]),
 /// records once a face of it is on `s`, `tol` the tolerance [`edges_stay`] proved half of: how far it is from each of its
 /// faces' surfaces, no longer from where they meet, which moved with the face. The old length
-/// still holds for the other faces, and for `s` too where the edge is proved within half of it;
-/// else it is `tol` where that is more. Either is twice what is proved, which holds the rounding.
-/// Unproven as it was: nothing here proves the other faces' part.
-fn stated_again(e: Edge<'_>, r: &Recorded, c: Cert, s: &Surface, tol: Accuracy) -> Recorded {
+/// still holds for the other faces, and for `s` too where the edge is proved within it
+/// ([`edge_on`]); else it is `tol` where that is more, also where the proof ends early. Unproven as it was:
+/// nothing here proves the other faces' part.
+fn stated_again(
+    e: Edge<'_>,
+    (r, c): (&Recorded, Cert),
+    s: &Surface,
+    tol: Accuracy,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Recorded {
     let old = r.acc.length();
-    let acc = if old >= tol.length() || edge_on(e, s, 0.5 * old.mm()) {
+    let acc = if old >= tol.length() || edge_on(e, s, old.mm(), budget, stop) {
         r.acc
     } else {
         tol
@@ -1351,9 +1371,10 @@ impl OnOpening {
         if let Some(p) = flats.plane(body, face, 0, budget, cx)? {
             let tol = cx.doc.resolution().approx().mm();
             let p = Surface::Plane(p);
+            let zone = body.resolution().zone();
             let stays = body
                 .face(face)
-                .is_some_and(|f| edges_stay(f, &p, 0.5 * tol, body.resolution().zone()));
+                .is_some_and(|f| edges_stay(f, &p, 0.5 * tol, zone, budget, cx.stop));
             if stays {
                 self.0.insert(face, p);
             }
@@ -1821,7 +1842,14 @@ pub(crate) fn put_on(
             if exact_on_its_faces(&r) {
                 edge.accuracy = None;
             } else if let (Some(c), Some(tol)) = (left_of_a_proof(&r, zone), Accuracy::new(tol)) {
-                edge.accuracy = Some(Arc::new(stated_again(e, &r, c, s, tol)));
+                edge.accuracy = Some(Arc::new(stated_again(
+                    e,
+                    (&r, c),
+                    s,
+                    tol,
+                    &mut budget,
+                    cx.stop,
+                )));
             }
         }
         d.write_pcurves_fitting(*face, cx.doc, cx.settings.proofs, &mut budget, cx.stop)
@@ -1916,16 +1944,21 @@ pub(crate) fn kept_lines(
                 _ => None,
             };
             // the old curve's own ends decide: it is within half the tolerance of its line
-            let stays = |s: &Surface| match (curve, s) {
-                (Curve::Line(_) | Curve::Circle(_), _) => stays_on(curve, *interval, s, 0.5 * tol),
+            let mut stays = |s: &Surface| match (curve, s) {
+                (Curve::Line(_) | Curve::Circle(_), _) => {
+                    stays_on(curve, *interval, s, 0.5 * tol, budget, stop)
+                }
                 (Curve::Nurbs(c), Surface::Plane(p)) if straight.is_none() => {
                     hull_on(c, p, 0.5 * tol)
                 }
-                (_, Surface::Plane(p)) => {
-                    let z: Vec3 = p.frame().z().into();
-                    [interval.min(), interval.max()]
-                        .into_iter()
-                        .all(|t| (curve.point(t) - p.frame().origin()).dot(z).abs() <= 0.5 * tol)
+                (_, Surface::Plane(_)) => {
+                    let ends = [interval.min(), interval.max()].map(|t| curve.point(t));
+                    Line::through(ends[0], ends[1]).is_ok_and(|l| {
+                        let whole = Extent1d::new(0.0, 1.0);
+                        whole.is_some_and(|i| {
+                            stays_on(&Curve::Line(l), i, s, 0.5 * tol, budget, stop)
+                        })
+                    })
                 }
                 _ => false,
             };
@@ -1979,67 +2012,34 @@ fn on_its_faces(e: Edge<'_>, zone: f64, budget: &mut Budget, stop: &Stop) -> boo
 }
 
 /// Whether the line, circle or ellipse `curve`, over `over`, is proved within `tol` of the plane,
-/// cylinder or sphere `s` all along (row `PF7233`), in closed form: a line where both its ends are
-/// (their heights over a plane; on a cylinder both ends off its axis by its radius, on one
-/// ruling), a circle or an ellipse by its centre, tilt and radii (on a sphere by its axis' distance from the
-/// centre, its height and radius). `false` for any other pair.
-fn stays_on(curve: &Curve, over: Extent1d, s: &Surface, tol: f64) -> bool {
-    match (curve, s) {
-        (Curve::Line(_), Surface::Plane(p)) => {
-            let z: Vec3 = p.frame().z().into();
-            [over.min(), over.max()]
-                .into_iter()
-                .all(|t| (curve.point(t) - p.frame().origin()).dot(z).abs() <= tol)
+/// a line or circle of the cylinder, or a circle of the sphere `s`, all along (row `PF7233`): the upper end of the certified
+/// gap ([`curve_surface_gap`]) is. A distance read in plain floating point can cancel to zero
+/// beside a far axis (row PF8011, t2 1263B). `false` for any other pair, and where the gap is
+/// not settled within `tol`, the budget's end and a stop included.
+///
+/// perf: a line's gap is closed, and a circle's square to the axis; any other is one search.
+fn stays_on(
+    curve: &Curve,
+    over: Extent1d,
+    s: &Surface,
+    tol: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> bool {
+    let reads = matches!(
+        (curve, s),
+        (
+            Curve::Line(_) | Curve::Circle(_) | Curve::Ellipse(_),
+            Surface::Plane(_)
+        ) | (Curve::Line(_) | Curve::Circle(_), Surface::Cylinder(_))
+            | (Curve::Circle(_), Surface::Sphere(_))
+    );
+    reads
+        && match curve_surface_gap(curve, &over, s, Aim::near(tol), budget, stop) {
+            Ok(b) => b.upper() <= tol,
+            Err(GapError::Undecided { reached, .. }) => reached.upper() <= tol,
+            Err(_) => false,
         }
-        (Curve::Circle(c), Surface::Plane(p)) => {
-            // the farthest point of the whole circle from the plane
-            let z: Vec3 = p.frame().z().into();
-            let tilt = c.frame().z().as_vec().cross(z).length();
-            let lift = (c.frame().origin() - p.frame().origin()).dot(z).abs();
-            lift + c.radius().mm() * tilt <= tol
-        }
-        (Curve::Ellipse(c), Surface::Plane(p)) => {
-            // likewise, each half-axis by its own slope off the plane
-            let z: Vec3 = p.frame().z().into();
-            let slope = |a: Vec3| a.dot(z).abs();
-            let lift = (c.frame().origin() - p.frame().origin()).dot(z).abs();
-            let (a, b) = (c.semi_x().mm(), c.semi_y().mm());
-            lift + a * slope(c.frame().x().into()) + b * slope(c.frame().y().into()) <= tol
-        }
-        (Curve::Line(_), Surface::Cylinder(cy)) => {
-            // the two ends' vectors off the axis: near each other and of the radius' length,
-            // so every point between them is as near the ruling through the first
-            let z: Vec3 = cy.frame().z().into();
-            let off = |t: f64| {
-                let d = curve.point(t) - cy.frame().origin();
-                d - z * d.dot(z)
-            };
-            let (a, b) = (off(over.min()), off(over.max()));
-            (a.length() - cy.radius().mm()).abs() + (a - b).length() <= tol
-        }
-        (Curve::Circle(c), Surface::Cylinder(cy)) => {
-            // each point is off the cylinder by no more than the centre is off the axis, the
-            // radii differ, and the tilt shortens the circle across the axis
-            let z: Vec3 = cy.frame().z().into();
-            let d = c.frame().origin() - cy.frame().origin();
-            let tilt = c.frame().z().as_vec().cross(z).length();
-            (d - z * d.dot(z)).length()
-                + (c.radius().mm() - cy.radius().mm()).abs()
-                + c.radius().mm() * tilt * tilt
-                <= tol
-        }
-        (Curve::Circle(c), Surface::Sphere(b)) => {
-            // a point is off the centre by the hypotenuse of the circle's radius and height,
-            // give or take how far the circle's axis passes the centre
-            let n: Vec3 = c.frame().z().into();
-            let d = c.frame().origin() - b.frame().origin();
-            let h = d.dot(n);
-            let aside = (d - n * h).length();
-            let r = c.radius().mm();
-            ((r * r + h * h).sqrt() - b.radius().mm()).abs() + aside <= tol
-        }
-        _ => false,
-    }
 }
 
 /// Whether `a` and `b` are one curve, each piece's end within `tol` of the other's: the curve
@@ -2683,12 +2683,13 @@ mod tests {
         for claim in [Claim::CurveOnSurfaces, Claim::CurveToIntersection] {
             for (a, states) in [
                 (0.1 * d, TOL),
-                (1.5 * d, TOL),
-                (3.0 * d, 3.0 * d),
+                (0.9 * d, TOL),
+                (1.5 * d, 1.5 * d),
                 (8.0 * d, 8.0 * d),
             ] {
                 let (body, top, edge) = crowned(d, unproven(claim, a));
-                assert!(edges_stay(body.face(top).unwrap(), &plane, 0.5 * TOL, zone));
+                let (f, mut work) = (body.face(top).unwrap(), Budget::unlimited());
+                assert!(edges_stay(f, &plane, 0.5 * TOL, zone, &mut work, &stop));
                 let (out, _) = put_on(&body, &[(top, plane.clone())], &mut cx).unwrap();
                 let e = out.edge(edge).unwrap();
                 let r = e.accuracy().unwrap();
@@ -2709,13 +2710,109 @@ mod tests {
         let end = Claim::EndsAtVertex(scx_num::cert::EdgeEnd::End);
         for r in [unproven(Claim::CurveOnSurfaces, 0.0), unproven(end, d)] {
             let (body, top, _) = crowned(d, r);
-            assert!(!edges_stay(
-                body.face(top).unwrap(),
-                &plane,
-                0.5 * TOL,
-                zone
-            ));
+            let (f, mut work) = (body.face(top).unwrap(), Budget::unlimited());
+            assert!(!edges_stay(f, &plane, 0.5 * TOL, zone, &mut work, &stop));
         }
+    }
+
+    /// The cylinder of radius `r` about the parallel to z at `(x, 0)`.
+    fn upright(x: f64, r: f64) -> Surface {
+        let f = Frame::new(Point3::new(x, 0.0, 0.0), Vec3::Z, Vec3::X).unwrap();
+        let r = Length::from_mm(r);
+        Surface::Cylinder(scx_surface::Cylinder::new(f, r, scx_num::frame::Sense::Forward).unwrap())
+    }
+
+    /// Row PF8011 (t2 1263B): the edge (2^-44, 0, t) is 2^-44 off the cylinder through the z axis,
+    /// near its axis (radius 1) and far from it (radius 1024, where 1024 + 2^-44 rounds to 1024 and
+    /// the distance read in plain floating point is zero). A length of a quarter of that does not
+    /// hold for the cylinder; one of four times it does.
+    #[test]
+    fn a_length_left_of_a_proof_is_not_kept_on_a_distance_that_cancels() {
+        let doc = Document::default();
+        let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let made = scx_make::block(&Frame::WORLD, [Length::from_mm(10.0); 3], &mut cx).unwrap();
+        let upright_edge = |e: &Edge<'_>| {
+            [e.start(), e.end()].iter().all(|v| {
+                let q = v.point();
+                q.x.abs() < 1e-9 && q.y.abs() < 1e-9
+            })
+        };
+        let old = made.body.edges().find(upright_edge).unwrap();
+        let edge = old.id();
+        let gap = scx_num::fmath::powi(2.0, -44);
+        let [from, to] =
+            [old.start(), old.end()].map(|v| Point3::new(gap, 0.0, v.point().z.round()));
+        let line = Line::through(from, to).unwrap();
+        for a in [0.25 * gap, 4.0 * gap] {
+            let c = Cert {
+                claim: Claim::CurveOnSurfaces,
+                bound: Length::from_mm(a),
+                method: scx_num::cert::Method::Interval,
+                reads: Reads::NONE,
+            };
+            let left = Recorded {
+                acc: Accuracy::new(Length::from_mm(a)).unwrap(),
+                basis: Basis::Unproven(c),
+            };
+            let mut d = made.body.edit();
+            let g = d.edge_mut(edge).unwrap();
+            g.shape = EdgeShape::Curve {
+                curve: Curve::Line(line),
+                interval: Extent1d::new(0.0, 1.0).unwrap(),
+            };
+            g.accuracy = Some(Arc::new(left));
+            for f in old.fins() {
+                d.write_pcurves_fitting(
+                    f.face,
+                    &doc,
+                    scx_brep::op::Proofs::Prove,
+                    &mut Budget::unlimited(),
+                    &stop,
+                )
+                .unwrap();
+            }
+            let body = d.finish(&doc).map_err(|u| u.cause).unwrap().0;
+            let e = body.edge(edge).unwrap();
+            for r in [1.0, 1024.0] {
+                let (on, mut work) = (upright(-r, r), Budget::unlimited());
+                let holds = a > gap;
+                assert_eq!(edge_on(e, &on, a, &mut work, &stop), holds, "{r} {a}");
+                let tol = Accuracy::new(Length::from_mm(TOL)).unwrap();
+                let now = stated_again(e, (&left, c), &on, tol, &mut work, &stop);
+                let states = if holds { a } else { TOL };
+                assert_eq!(now.acc.length(), Length::from_mm(states), "{r} {a}");
+            }
+        }
+    }
+
+    /// Row PF8011 (t2 1263B): at the approximation tolerance too. A line 2^-13 off a cylinder of
+    /// radius 2^40, and one 2^-12 off a plane as far out, are not on them, though plain floating
+    /// point reads zero for the cylinder; lines on them exactly are.
+    #[test]
+    fn a_line_off_a_far_surface_is_not_on_it() {
+        let (r, off) = (
+            scx_num::fmath::powi(2.0, 40),
+            scx_num::fmath::powi(2.0, -13),
+        );
+        let far = Frame::new(Point3::new(r, 0.0, 0.0), Vec3::X, Vec3::Y).unwrap();
+        let at = |x: f64| Curve::Line(Line::new(Point3::new(x, 0.0, 0.0), Vec3::Z).unwrap());
+        let on = |x: f64, s: &Surface| {
+            let over = Extent1d::new(0.0, 10.0).unwrap();
+            stays_on(
+                &at(x),
+                over,
+                s,
+                0.5 * TOL,
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )
+        };
+        assert!(!on(off, &upright(-r, r)));
+        assert!(on(0.0, &upright(-r, r)));
+        let plane = Surface::Plane(Plane::new(far));
+        assert!(!on(r - 2.0 * off, &plane));
+        assert!(on(r, &plane));
     }
 
     #[test]
