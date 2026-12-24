@@ -3733,6 +3733,7 @@ fn plan_body(
         .asked_chains(asked_chains)
         .rolled(rolled_over.clone())
         .rolling_to(to_ends)
+        .meeting(earlier.ends)
         .settling_stalls()
         .under(proofs);
     // a round in a groove too wide to touch both its faces is off its wall from the start (row

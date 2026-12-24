@@ -1847,6 +1847,7 @@ pub(crate) fn run_on(
     tv: [f64; 2],
     on: [Option<f64>; 2],
     asked: impl Fn(EdgeId) -> bool,
+    meets: impl Fn(VertexId) -> bool,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<[Option<f64>; 2], Missed> {
@@ -1952,9 +1953,11 @@ pub(crate) fn run_on(
                 // asked: the pin asks its test only at a lone end (`FilletCorner`'s one blended
                 // edge use, `end_at_smooth_vertex`), and each rail is owed its crossing with
                 // the edge between the two rounds however near that edge is to its tangent (row
-                // PF6523). A chain that runs on through the vertex is one round, not a corner
+                // PF6523); nor at an end that meets a chamfer of another pass (`meets`, row
+                // PF7768), the same corner built in turns. A chain that runs on through the vertex is one round, not a corner
                 if (at - t_v).abs() > reach
-                    || ((asked(next) || !corner_at(v))
+                    || (!meets(v)
+                        && (asked(next) || !corner_at(v))
                         && crate::plan::continues_at(body, run.sole(), next, v)
                         && !crate::plan::run_on_leaves(
                             body,

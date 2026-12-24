@@ -160,6 +160,9 @@ pub(crate) struct Rims<'a> {
     /// The ends of asked edges the plan settles by its roll-on to an End (row `PF1002`): an
     /// End at a smooth vertex, each edge with the vertex ([`Rims::to_ends`]).
     to_ends: Vec<(EdgeId, VertexId)>,
+    /// The ends of asked edges that meet a chamfer of another pass of the same blend, each
+    /// edge with the vertex ([`crate::plan::Earlier::ends`], row `PF7768`).
+    meets: Vec<(EdgeId, VertexId)>,
     /// Whether the plan reads every run's stall ([`crate::trace::Run::stall`]) and settles
     /// it by a roll-on past the rail's crossing, else refuses it (row `PF1602`,
     /// [`Rims::settling_stalls`]).
@@ -236,6 +239,7 @@ impl<'a> Rims<'a> {
             asked: Vec::new(),
             rolled: Vec::new(),
             to_ends: Vec::new(),
+            meets: Vec::new(),
             settles: false,
             analytic: BTreeMap::new(),
             still: body.edges().map(|e| (e.id(), OnceLock::new())).collect(),
@@ -348,6 +352,18 @@ impl<'a> Rims<'a> {
     /// Whether the plan settles `e`'s end at `v` by its roll-on to an End.
     pub(crate) fn rolls_to_end(&self, e: EdgeId, v: VertexId) -> bool {
         self.to_ends.contains(&(e, v))
+    }
+
+    /// These rims with the ends of asked edges that meet a chamfer of another pass.
+    pub(crate) fn meeting(mut self, ends: &[(EdgeId, VertexId)]) -> Self {
+        self.meets = ends.to_vec();
+        self
+    }
+
+    /// Whether `e`'s end at `v` meets a chamfer of another pass ([`Rims::meeting`]): it is cut
+    /// on its end face, whatever edge continues `e` there.
+    pub(crate) fn meets(&self, e: EdgeId, v: VertexId) -> bool {
+        self.meets.contains(&(e, v))
     }
 
     /// These rims with the plan's asked edges.
