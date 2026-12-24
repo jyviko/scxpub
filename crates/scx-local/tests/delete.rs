@@ -2780,3 +2780,298 @@ fn adjoining_flats_rejoin_a_taper_even_where_one_cap_has_several_missing_arcs() 
         }
     }
 }
+
+/// A taper of 17 cut by flats at `x = -d0` and `y = d1` (and `y = -d2`), whole or as a pocket,
+/// every flat deleted at once in each pick order: the taper's own volume in closed form, both
+/// caps, one wall, and the caps free to move. Main refused every one of these.
+#[test]
+fn adjoining_flats_leave_a_taper_whose_caps_still_move() {
+    let frustum = |a: f64, b: f64, h: f64| std::f64::consts::PI * h * (a * a + a * b + b * b) / 3.0;
+    let frame = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
+    let block = block_at([-20.0, -20.0, -5.0], [40.0, 40.0, 27.0]);
+    for (a, b) in [(15.0, 5.0), (5.0, 15.0), (15.0, 13.0)] {
+        let s = f64::min(a, b);
+        for far in [
+            // The corner of the two flats is inside both rims: one gap edge on each cap.
+            vec![0.5 * s, 0.4 * s],
+            // Inside the large rim alone, unless the taper is slight.
+            vec![0.9 * s, 0.8 * s],
+            // One flat, then both, through the axis: they cut the wall in rulings.
+            vec![0.0, 0.8 * s],
+            vec![0.0, 0.0],
+            vec![0.5 * s, 0.4 * s, 0.45 * s],
+        ] {
+            let cone = with_cx(|cx| scx_make::cone(&frame, [a, b].map(mm), mm(17.0), cx))
+                .unwrap()
+                .body;
+            let low = far.get(2).map_or(-20.0, |d| -d);
+            let clip = block_at([-far[0], low, -1.0], [40.0, far[1] - low, 20.0]);
+            let cut = combine(&cone, &clip, BooleanOp::Intersect);
+            for hole in [false, true] {
+                let body = if hole {
+                    combine(&block, &cut, BooleanOp::Subtract)
+                } else {
+                    cut.clone()
+                };
+                let truth = |v: f64| if hole { 40.0 * 40.0 * 27.0 - v } else { v };
+                let mut flats: Vec<FaceId> = body
+                    .faces()
+                    .filter(|f| {
+                        matches!(f.surface(), Surface::Plane(p) if p.frame().z().as_vec().z.abs() < 0.5
+                            && (p.frame().origin() - Point3::ORIGIN)
+                                .dot(p.frame().z().as_vec())
+                                .abs()
+                                < 16.0)
+                    })
+                    .map(scx_brep::Face::id)
+                    .collect();
+                assert_eq!(flats.len(), far.len(), "{a} {b} {far:?} {hole}");
+                for _ in 0..2 {
+                    let done = healed(&body, &flats, truth(frustum(a, b, 17.0))).body;
+                    assert_eq!(done.faces().len(), if hole { 9 } else { 3 });
+                    let cap = done
+                        .faces()
+                        .find(|f| {
+                            matches!(f.surface(), Surface::Plane(_))
+                                && f.uses().all(|u| {
+                                    let p = u.start().point();
+                                    (p.z - 17.0).abs() < 1e-6
+                                        && scx_num::fmath::hypot(p.x, p.y) < 15.5
+                                })
+                        })
+                        .unwrap()
+                        .id();
+                    // Down half the depth.
+                    let by = scx_local::Motion::Translate(Vec3::Z * -8.5);
+                    let moved = with_cx(|cx| scx_local::move_faces(&done, &[cap], by, cx))
+                        .unwrap()
+                        .body;
+                    close(vol(&moved), truth(frustum(a, 0.5 * (a + b), 8.5)));
+                    assert_eq!(class(&moved), Class::Solid);
+                    flats.reverse();
+                }
+            }
+        }
+    }
+}
+
+/// Two flats meeting on a taper about an empty box or a loose one: the heal fills outside the
+/// flats alone, so neither is in its way. Two flats that cut a notch, meeting inside the taper,
+/// close the same way.
+#[test]
+fn adjoining_flats_heal_past_a_void_and_out_of_a_notch() {
+    let frame = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
+    let whole = std::f64::consts::PI * 17.0 * (225.0 + 75.0 + 25.0) / 3.0;
+    let cone = with_cx(|cx| scx_make::cone(&frame, [15.0, 5.0].map(mm), mm(17.0), cx))
+        .unwrap()
+        .body;
+    let small = block_at([-0.5, -0.5, 8.0], [1.0; 3]);
+    let block = block_at([-20.0, -20.0, -5.0], [40.0, 40.0, 27.0]);
+    for [x, y] in [[2.5, 2.0], [4.5, 4.0]] {
+        let clip = block_at([-x, -20.0, -1.0], [40.0, 20.0 + y, 20.0]);
+        let cut = combine(&cone, &clip, BooleanOp::Intersect);
+        let notch = block_at([-40.0, y, -1.0], [40.0 - x, 40.0, 20.0]);
+        let notched = combine(&cone, &notch, BooleanOp::Subtract);
+        let pocket = combine(&block, &cut, BooleanOp::Subtract);
+        for (body, want, n) in [
+            (combine(&cut, &small, BooleanOp::Subtract), whole - 1.0, 9),
+            (
+                combine(&pocket, &small, BooleanOp::Union),
+                40.0 * 40.0 * 27.0 - whole + 1.0,
+                15,
+            ),
+            (notched, whole, 3),
+        ] {
+            let mut flats: Vec<FaceId> = body
+                .faces()
+                .filter(|f| {
+                    f.uses().any(|u| {
+                        let p = u.start().point();
+                        (p.x + x).abs() < 1e-6 && (p.y - y).abs() < 1e-6
+                    }) && matches!(f.surface(), Surface::Plane(p) if p.frame().z().as_vec().z.abs() < 0.5)
+                })
+                .map(scx_brep::Face::id)
+                .collect();
+            assert_eq!(flats.len(), 2, "{x} {n}");
+            for _ in 0..2 {
+                let done = healed(&body, &flats, want);
+                assert_eq!(done.body.faces().len(), n);
+                flats.reverse();
+            }
+        }
+    }
+}
+
+/// Flats 60 degrees apart, a clipped corner or a notch, on a taper sunk in a block that is turned
+/// in space: the block's walls are beside the taper, whatever a box over its rims says.
+#[test]
+fn flats_on_a_sunk_taper_heal_in_a_turned_block() {
+    let frame = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
+    let whole = std::f64::consts::PI * 17.0 * (225.0 + 75.0 + 25.0) / 3.0;
+    let cone = with_cx(|cx| scx_make::cone(&frame, [15.0, 5.0].map(mm), mm(17.0), cx))
+        .unwrap()
+        .body;
+    let block = block_at([-20.0, -20.0, -5.0], [40.0, 40.0, 27.0]);
+    // What is beyond a flat 4 off the axis, square to `n`.
+    let beyond = |n: Vec3| {
+        let t = Vec3::Z.cross(n);
+        let f = Frame::new(Point3::ORIGIN + n * 4.0 - t * 40.0 - Vec3::Z, Vec3::Z, n).unwrap();
+        with_cx(|cx| scx_make::block(&f, [40.0, 80.0, 20.0].map(mm), cx))
+            .unwrap()
+            .body
+    };
+    let normals = [
+        Vec3::new(-1.0, 0.0, 0.0),
+        Vec3::new(-0.5, 0.75_f64.sqrt(), 0.0),
+    ];
+    let [a, b] = normals.map(beyond);
+    let notch = combine(&a, &b, BooleanOp::Intersect);
+    let corner = combine(&a, &b, BooleanOp::Union);
+    let axis = Vec3::new(1.0, 2.0, 3.0);
+    for tool in [notch, corner] {
+        let stock = combine(
+            &block,
+            &combine(&cone, &tool, BooleanOp::Subtract),
+            BooleanOp::Subtract,
+        );
+        for turn in [0.0, 0.36, 0.7] {
+            let map = scx_num::math::Affine::rotation(Point3::ORIGIN, axis, turn).unwrap();
+            let mut draft = stock.edit();
+            draft.transform(&map, &doc()).unwrap();
+            let body = draft.finish(&doc()).unwrap().0;
+            let flats: Vec<FaceId> = body
+                .faces()
+                .filter(|f| {
+                    matches!(f.surface(), Surface::Plane(p) if normals
+                        .iter()
+                        .any(|n| p.frame().z().as_vec().dot(map.apply_vec(*n)).abs() > 1.0 - 1e-9)
+                        && (p.frame().origin() - Point3::ORIGIN).dot(p.frame().z().as_vec()).abs() < 16.0)
+                })
+                .map(scx_brep::Face::id)
+                .collect();
+            assert_eq!(flats.len(), 2);
+            let done = healed(&body, &flats, 40.0 * 40.0 * 27.0 - whole);
+            assert_eq!(done.body.faces().len(), 9);
+        }
+    }
+}
+
+/// A loose box about the axis, where both flats have cut the axis away: the taper healed would
+/// swallow it, so the delete is refused, solid and pocket alike.
+#[test]
+fn flats_past_the_axis_do_not_heal_over_a_loose_box() {
+    let frame = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
+    let cone = with_cx(|cx| scx_make::cone(&frame, [15.0, 5.0].map(mm), mm(17.0), cx))
+        .unwrap()
+        .body;
+    let clip = block_at([2.0, -20.0, -1.0], [40.0, 18.0, 20.0]);
+    let cut = combine(&cone, &clip, BooleanOp::Intersect);
+    let small = block_at([-0.5, -0.5, 8.0], [1.0; 3]);
+    let block = block_at([-20.0, -20.0, -5.0], [40.0, 40.0, 27.0]);
+    for body in [
+        combine(&cut, &small, BooleanOp::Union),
+        combine(
+            &combine(&block, &cut, BooleanOp::Subtract),
+            &small,
+            BooleanOp::Subtract,
+        ),
+    ] {
+        let flats: Vec<FaceId> = body
+            .faces()
+            .filter(|f| {
+                f.uses().any(|u| {
+                    let p = u.start().point();
+                    (p.x - 2.0).abs() < 1e-6 && (p.y + 2.0).abs() < 1e-6
+                }) && matches!(f.surface(), Surface::Plane(p) if p.frame().z().as_vec().z.abs() < 0.5)
+            })
+            .map(scx_brep::Face::id)
+            .collect();
+        assert_eq!(flats.len(), 2);
+        delete(&body, &flats).unwrap_err();
+    }
+}
+
+/// Two flats that meet in a point outside the taper, solid and pocket: the delete takes the point
+/// off. A small cube in the point goes with it, so the delete is refused and names the cube, though
+/// no plane of the cube comes near the healed cone. The same cube on the axis is not in the way.
+#[test]
+fn a_void_in_an_outward_point_stops_the_heal_and_one_on_the_axis_does_not() {
+    let frame = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
+    let taper = with_cx(|cx| scx_make::cone(&frame, [6.0, 5.0].map(mm), mm(4.0), cx))
+        .unwrap()
+        .body;
+    let whole = std::f64::consts::PI * 4.0 * (36.0 + 30.0 + 25.0) / 3.0;
+    // The legs x + 5 y = 20 and x - 5 y = 20, from the point to inside both rims.
+    let point = extrude(
+        polygon(&[[20.0, 0.0], [3.0, 3.4], [3.0, -3.4]]),
+        vec![],
+        4.0,
+    )
+    .body;
+    let stock = combine(&taper, &point, BooleanOp::Union);
+    let block = block_at([-10.0, -10.0, -3.0], [40.0, 20.0, 10.0]);
+    // Every axis of the cube leans alike to x.
+    let (s2, s3, s6) = (
+        0.5_f64.sqrt(),
+        (1.0_f64 / 3.0).sqrt(),
+        (1.0_f64 / 6.0).sqrt(),
+    );
+    let [e, f, g] = [
+        Vec3::new(s3, 2.0 * s6, 0.0),
+        Vec3::new(s3, -s6, s2),
+        Vec3::new(s3, -s6, -s2),
+    ];
+    let cube = |x: f64| {
+        let at = Point3::new(x, 0.0, 2.0) - (e + f + g) * 0.1;
+        // Right-handed whichever way round the three are.
+        let (z, x) = if f.cross(g).dot(e) > 0.0 {
+            (e, f)
+        } else {
+            (e, g)
+        };
+        with_cx(|cx| scx_make::block(&Frame::new(at, z, x).unwrap(), [0.2; 3].map(mm), cx))
+            .unwrap()
+            .body
+    };
+    let sunk = combine(&block, &stock, BooleanOp::Subtract);
+    for (body, tool, want) in [
+        (&stock, BooleanOp::Subtract, whole - 0.008),
+        (&sunk, BooleanOp::Union, 8000.0 - whole + 0.008),
+    ] {
+        for (x, clear) in [(0.0, true), (16.0, false)] {
+            let with = combine(body, &cube(x), tool);
+            assert_eq!(with.faces().len(), body.faces().len() + 6);
+            let mut flats: Vec<FaceId> = with
+                .faces()
+                .filter(|f| {
+                    f.uses().any(|u| u.start().point().x > 19.9 && u.start().point().x < 20.1)
+                        && matches!(f.surface(), Surface::Plane(p) if p.frame().z().as_vec().z.abs() < 0.5)
+                })
+                .map(scx_brep::Face::id)
+                .collect();
+            assert_eq!(flats.len(), 2);
+            for _ in 0..2 {
+                if clear {
+                    healed(&with, &flats, want);
+                } else {
+                    let named = match delete(&with, &flats).unwrap_err() {
+                        LocalError::Unsupported(LocalCause::Delete(
+                            DeleteUnsupported::MeetsOtherFaces { faces },
+                        )) => faces,
+                        LocalError::Refused(LocalRefusal::Delete(
+                            DeleteRefusal::PatchEnclosesFace { face }
+                            | DeleteRefusal::PatchIntersectsFace { face },
+                        )) => vec![face],
+                        e => panic!("{e:?}"),
+                    };
+                    let small = |id: &FaceId| {
+                        let b = with.face(*id).unwrap().bounding_box().unwrap();
+                        b.size().length() < 0.5
+                    };
+                    assert!(!named.is_empty() && named.iter().all(small));
+                }
+                flats.reverse();
+            }
+        }
+    }
+}

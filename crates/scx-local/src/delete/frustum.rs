@@ -13,17 +13,21 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use scx_brep::{EdgeShape, FaceId, VertexId};
+use scx_brep::{Brep, EdgeShape, FaceId, VertexId};
 use scx_curve::{Curve, CurveError};
 use scx_num::extent3d::Extent3d;
-use scx_surface::Surface;
+use scx_num::frame::Frame;
+use scx_num::vector3d::Point3;
+use scx_surface::{Cone, Surface};
 
-use super::{Bound, Ins, Plan, Run, bound_use, nth, put_run, runs_of, straight};
+use super::mouths::{Core, Hull};
+use super::{Bound, Ins, Plan, Run, bound_use, nth, out_reversed, put_run, runs_of, straight};
 use crate::error::{LocalDefect, LocalError};
 use crate::replace::Work;
 
 /// Prefer to keep one uninterrupted section from rim to rim as the
-/// seam, farthest from tangency. A rim can meet two wall runs at one
+/// seam: of the two there are, the one that comes nearest the axis.
+/// A section at distance b from the axis stops at the radius b. A rim can meet two wall runs at one
 /// vertex, so look at the incident circles, not just the next run.
 fn bridge(
     work: &Work<'_, '_>,
@@ -45,13 +49,18 @@ fn bridge(
                     .body
                     .edge(bound_use(work.body, x)?.edge)
                     .ok_or(LocalDefect::Boundary)?;
-                if let EdgeShape::Curve {
-                    curve: Curve::Hyperbola(h),
-                    ..
-                } = e.shape()
-                {
-                    score = h.semi_y().mm();
-                }
+                score = match e.shape() {
+                    EdgeShape::Curve {
+                        curve: Curve::Hyperbola(h),
+                        ..
+                    } => h.semi_y().mm(),
+                    // A flat through the axis: a ruling, which runs to any radius.
+                    EdgeShape::Curve {
+                        curve: Curve::Line(_),
+                        ..
+                    } => 0.0,
+                    _ => score,
+                };
             }
             bridges.push((i, score));
         }
@@ -65,16 +74,54 @@ fn bridge(
     Ok(Some(if x > y { a } else { b }))
 }
 
+/// How near the axis the nearest flat is, where every flat has the axis behind it: a straight line
+/// from the axis to a point nearer than all of them crosses none. Zero where a flat is on the axis
+/// or has cut it away.
+/// `solid`: whether the taper is material, not a pocket in it, so which side of a flat is behind.
+fn nearest(body: &Brep, faces: &[FaceId], cone: &Frame, solid: bool) -> Result<f64, LocalError> {
+    let mut radius = f64::INFINITY;
+    for &id in faces {
+        let face = body.face(id).ok_or(LocalDefect::Boundary)?;
+        let Surface::Plane(p) = face.surface() else {
+            return Ok(0.0);
+        };
+        let d = (p.frame().origin() - cone.origin()).dot(p.frame().z().as_vec());
+        let behind = if out_reversed(body, id)? == solid {
+            -d
+        } else {
+            d
+        };
+        radius = radius.min(behind.max(0.0));
+    }
+    Ok(radius)
+}
+
+/// Whether the wall `face` on `cone` has its material on the axis's side, read at `at` on it.
+fn solid(body: &Brep, face: FaceId, cone: &Cone, at: Point3) -> Result<bool, LocalError> {
+    let n = cone
+        .normal(cone.invert(at, None).foot().at)
+        .ok_or(LocalDefect::Boundary)?
+        .as_vec();
+    let axis = cone.frame().z().as_vec();
+    let d = at - cone.frame().origin();
+    let away = (d - axis * d.dot(axis)).dot(n) > 0.0;
+    Ok(away != out_reversed(body, face)?)
+}
+
 pub(super) fn close(
     work: &mut Work<'_, '_>,
     faces: &[FaceId],
     c: &[Bound],
     plan: &mut Plan,
-) -> Result<Option<Extent3d>, LocalError> {
-    if faces.len() < 2 {
+) -> Result<Option<(Extent3d, Core)>, LocalError> {
+    let body = work.body;
+    let on_cone = |b: &Bound| {
+        body.face(b.face)
+            .is_some_and(|f| matches!(f.surface(), Surface::Cone(_)))
+    };
+    if faces.len() < 2 || !c.iter().any(on_cone) {
         return Ok(None);
     }
-    let body = work.body;
     let Some(runs) = runs_of(c) else {
         return Ok(None);
     };
@@ -174,9 +221,13 @@ pub(super) fn close(
             }
         }
     }
-    if circles.len() != 2 {
+    let rims: Vec<(Point3, f64)> = circles
+        .values()
+        .map(|c| (c.frame().origin(), c.radius().mm()))
+        .collect();
+    let [lower, upper] = rims[..] else {
         return Ok(None);
-    }
+    };
     let Some(anchor) = bridge(work, &runs, &caps, &rim)? else {
         return Ok(None);
     };
@@ -224,5 +275,27 @@ pub(super) fn close(
     }
     put_run(plan, extend, back)?;
     plan.open.extend(arcs.values().map(|x| x.0));
-    Ok(cover)
+    let wall = nth(&runs, anchor)?.face;
+    let rim_at = circles
+        .values()
+        .next()
+        .ok_or(LocalDefect::Boundary)?
+        .point(0.0);
+    let solid = solid(body, wall, cone, rim_at)?;
+    // What the heal fills or clears lies between the flats and the restored wall. A point nearer
+    // the axis than every flat and both rims is behind all of them, so it is not there.
+    let radius = nearest(body, faces, cone.frame(), solid)?
+        .min(lower.1)
+        .min(upper.1);
+    // Flats can stand outside the cone (two that meet in an outward point), so the rims alone do
+    // not hold it. A flat's edges are straight or on the cone between the rims: its vertices and
+    // the rims hold the flat, and so all that lies between the flats and the wall.
+    let mut points = Vec::new();
+    for &id in faces {
+        let f = body.face(id).ok_or(LocalDefect::Boundary)?;
+        points.extend(f.uses().map(|u| u.start().point()));
+    }
+    let rims = [lower, upper];
+    let core = Core::about(cone.frame(), radius, Hull { rims, points });
+    Ok(cover.map(|x| (x, core)))
 }
