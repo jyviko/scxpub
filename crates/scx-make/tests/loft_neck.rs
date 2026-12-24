@@ -17,6 +17,7 @@ use scx_make::loft::{Crossed, Loft, LoftError, LoftRefusal, Section, loft, loft_
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Basis, Owed};
+use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
@@ -33,7 +34,7 @@ fn level(z: f64) -> Frame {
 /// The corners of a square `wide`, turned by `angle` about the axis.
 fn square(z: f64, wide: f64, angle: f64) -> Section {
     let h = 0.5 * wide;
-    let (s, c) = angle.sin_cos();
+    let (s, c) = fmath::sin_cos(angle);
     let p = [(h, h), (-h, h), (-h, -h), (h, -h)]
         .map(|(x, y)| Point2::ORIGIN + Vec2::new(x * c - y * s, x * s + y * c));
     let sides = (0..4).map(|i| Segment::line(p[i], p[(i + 1) % 4]));
@@ -55,7 +56,12 @@ fn squares(widths: [f64; 3], angle: f64) -> Result<Brep, LoftRefusal> {
 
 /// Where the middle section of the squares `w` wide is: all four corners go the same way.
 fn middle(w: [f64; 3]) -> f64 {
-    let step = |k: usize| (0.5 * (w[k + 1] - w[k]) * SQRT_2).hypot(HEIGHTS[k + 1] - HEIGHTS[k]);
+    let step = |k: usize| {
+        fmath::hypot(
+            0.5 * (w[k + 1] - w[k]) * SQRT_2,
+            HEIGHTS[k + 1] - HEIGHTS[k],
+        )
+    };
     step(0) / (step(0) + step(1))
 }
 
@@ -70,7 +76,7 @@ fn cubic(y: [f64; 3], s: f64) -> [f64; 4] {
 }
 
 fn at(c: [f64; 4], t: f64) -> f64 {
-    c.iter().rev().fold(0.0, |sum, c| sum.mul_add(t, *c))
+    c.iter().rev().fold(0.0, |sum, c| sum * t + c)
 }
 
 /// The least width between the sections, at the far root of the cubic's derivative.
@@ -87,7 +93,7 @@ fn truth(w: [f64; 3]) -> f64 {
     let s = middle(w);
     let (wide, high) = (cubic(w, s), cubic(HEIGHTS, s));
     let slope = [high[1], 2.0 * high[2], 3.0 * high[3], 0.0];
-    let of = |t: f64| at(wide, t).powi(2) * at(slope, t);
+    let of = |t: f64| fmath::powi(at(wide, t), 2) * at(slope, t);
     let pair = |x: f64, g: f64| 0.5 * g * (of(0.5 - 0.5 * x) + of(0.5 + 0.5 * x));
     let (r, q) = (2.0 * (10.0_f64 / 7.0).sqrt(), 13.0 * 70.0_f64.sqrt());
     64.0 / 225.0 * of(0.5)
@@ -234,7 +240,7 @@ fn a_circle_turned_half_round_is_built_and_owes_its_neck() {
         // The middle section is at the mean, over the net's five points on a circle and its four
         // corners off it, of the first step's share.
         let share = |out: f64| {
-            let step = |k: usize| (out * (r[k + 1] - r[k])).hypot(20.0);
+            let step = |k: usize| fmath::hypot(out * (r[k + 1] - r[k]), 20.0);
             step(0) / (step(0) + step(1))
         };
         let s = (5.0 * share(1.0) + 4.0 * share(SQRT_2)) / 9.0;
@@ -256,10 +262,6 @@ fn a_circle_turned_half_round_is_built_and_owes_its_neck() {
         let owed = Basis::Sampled {
             owed: Owed::LoftNeck,
         };
-        assert!(
-            body.noted().iter().any(|n| *n == owed),
-            "{:?}",
-            body.noted()
-        );
+        assert!(body.noted().contains(&owed), "{:?}", body.noted());
     }
 }
