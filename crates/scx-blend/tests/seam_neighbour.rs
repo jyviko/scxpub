@@ -424,13 +424,108 @@ fn a_roll_on_piece_rolls_on_again_across_the_next_seam_to_the_closed_form() {
     }
 }
 
+/// The turn of the held chamfer `d` at each joint of the groove block's edge, in order: the angle
+/// between its normals on the two sides, at its foot on the profile where it is most, with that
+/// foot and the wall's. With no kernel: the foot on the profile stands `d` of arc along the
+/// profile's section in the plane square to the edge, that length by Simpson's rule on each of the
+/// profile's arcs; the faces run on in the direction the feet set off in, by differences of the
+/// second order.
+fn turns(g: Groove, phi: f64, d: f64) -> [(f64, Point3, Point3); 4] {
+    let (s, c) = fmath::sin_cos(phi);
+    let a = g.alpha;
+    // the joints by the profile's arc length, and its point and direction there
+    let joints = [0.0, a, 7.0 * a, 8.0 * a];
+    let profile = |x: f64| -> (Point2, Point2) {
+        if x <= joints[0] {
+            (Point2::new(TOP + x, 0.0), Point2::new(1.0, 0.0))
+        } else if x <= joints[1] {
+            let (u, w) = fmath::sin_cos(x);
+            (Point2::new(TOP + u, w - 1.0), Point2::new(w, -u))
+        } else if x <= joints[2] {
+            let (u, w) = fmath::sin_cos((x - joints[1]) / 3.0 - a);
+            let o = g.groove();
+            (Point2::new(o.x + 3.0 * u, o.y - 3.0 * w), Point2::new(w, u))
+        } else if x <= joints[3] {
+            let (u, w) = fmath::sin_cos(joints[3] - x);
+            (Point2::new(g.round2().x - u, w - 1.0), Point2::new(w, u))
+        } else {
+            let y = g.round2().x + x - joints[3];
+            (Point2::new(y, 0.0), Point2::new(1.0, 0.0))
+        }
+    };
+    let out = Vec3::new(c, -s, 0.0);
+    let feet = |x: f64| -> [Point3; 2] {
+        let (p, t) = profile(x);
+        let edge = Vec3::new(t.x * s / c, t.x, t.y)
+            .normalized()
+            .unwrap()
+            .as_vec();
+        let down = edge.cross(out);
+        let down = if down.z < 0.0 { down } else { -down };
+        // along the section, the slope of the block's own direction by the profile's arc length
+        let slope = |x: f64| {
+            let t = profile(x).1;
+            -(t.x * edge.y + t.y * edge.z) / edge.x
+        };
+        let t = profile(x).1;
+        let way = if Vec3::new(slope(x), t.x, t.y).dot(out) < 0.0 {
+            1.0
+        } else {
+            -1.0
+        };
+        let rate = |x: f64| slope(x).hypot(1.0);
+        let length = |to: f64| {
+            let (lo, hi) = (x.min(to), x.max(to));
+            let mut cuts = vec![lo, hi];
+            cuts.extend(joints.into_iter().filter(|&j| j > lo && j < hi));
+            cuts.sort_by(f64::total_cmp);
+            let part = |a: f64, b: f64| {
+                let h = (b - a) / 40.0;
+                let sum = (0..=40).map(|k| {
+                    let w = if k == 0 || k == 40 {
+                        1.0
+                    } else {
+                        2.0 + 2.0 * f64::from(k % 2)
+                    };
+                    // the arc's own side at its two ends
+                    let e = 1e-13 * f64::from(i32::from(k == 0) - i32::from(k == 40));
+                    w * rate(a + h * f64::from(k) + e)
+                });
+                sum.sum::<f64>() * h / 3.0
+            };
+            cuts.windows(2).map(|w| part(w[0], w[1])).sum::<f64>()
+        };
+        let mut to = x + way * d / rate(x);
+        for _ in 0..30 {
+            to += way * (d - length(to)) / rate(to);
+        }
+        let q = profile(to).0;
+        let on = p.x * s / c - ((q.x - p.x) * edge.y + (q.y - p.y) * edge.z) / edge.x;
+        [
+            Point3::new(on, q.x, q.y),
+            Point3::new(p.x * s / c, p.x, p.y) + down * d,
+        ]
+    };
+    joints.map(|joint| {
+        let [at, wall] = feet(joint);
+        let normal = |h: f64| {
+            let off = |x: f64| feet(joint + x)[0] - at;
+            let v = (off(h) * 4.0 - off(2.0 * h)) * (0.5 / h);
+            v.cross(wall - at).normalized().unwrap().as_vec()
+        };
+        let turn = normal(-3e-4).cross(normal(3e-4)).length();
+        (turn, at, wall)
+    })
+}
+
 /// Rows `BL16u`, `PF2489`: the groove block's blend is built on the plan across seams. Each link
 /// whose ball misses its round runs on the neighbour, and the roll-on pieces that roll on again
 /// fill the wall's gaps end to end with the run's rails beside them. The pin builds it (chamfer
 /// 0.5 on the five wall edges, alpha 20, phi 60): 15 faces, 35 edges, 22 vertices, volume
 /// 545.563648 from 548.598494 at its fixed offsets. The faces on one pair of supports share one
-/// net and are one face (row PF2489). The chamfer on each top is a plane along its straight link
-/// (`Blend::exact`, row PF2540); on the second top a net runs on from it, so 16 faces here. The
+/// net and are one face (row PF2489), but where the chamfer turns between them. The chamfer on each
+/// top is a plane along its straight link (`Blend::exact`, row PF2540); on the second top a net
+/// runs on from it, so 19 faces here. The
 /// body is Full-clean, and every point of a rail on the wall or the profile is the closed form's
 /// ([`miss_at`]).
 #[test]
@@ -453,14 +548,31 @@ fn the_groove_blocks_blend_builds_to_the_closed_form_as_the_pin() {
         .done
         .body;
     let after = vol(&out);
-    // the pin's [15, 35, 22] and one face more (its one fillet geometry per smooth sequence
-    // split by support; row PF2489: scx's faces on one pair of supports share one net and
-    // merge across their Joins). The second top's chamfer is a plane along its straight edge
-    // and a net where the round's edge and the groove's end reach onto that top. Both feet are
-    // 0.5 from the edge at their joint and the two meet there with one normal all along it, so
-    // the joint is no real edge: it is the plane and the net kept apart, which row PF7141 is to
-    // make one face
-    assert_eq!(counts(&out), [16, 38, 24]);
+    // the pin's [15, 35, 22] and four faces more, one at each of the groove's joints, each with an
+    // edge across, one more piece of either rail and two vertices (its one fillet geometry per
+    // smooth sequence is split by support; row PF2489: scx's faces on one pair of supports share
+    // one net and merge across their Joins). At three of them the chamfer turns by more than one
+    // face may hold ([`turns`]): the edge's bend jumps there, and the foot on the curved side sets
+    // off another way. At the last, where the second round ends on the top, it does not turn: the
+    // top's chamfer is a plane along its straight edge and a net where the round's edge reaches
+    // onto that top, one normal all along the line they meet in. Row PF7141 is to make one face of
+    // each
+    let most = doc.resolution().approx().mm();
+    let turned = turns(g, phi, 0.5);
+    for (k, &(turn, at, wall)) in turned.iter().enumerate() {
+        let built = scx_testkit::relations::turn_at(&out, at, wall, 2e-5)
+            .unwrap_or_else(|| panic!("joint {k}: no edge from {at:?} to {wall:?}"));
+        assert!(
+            (built - turn).abs() <= 2e-6,
+            "joint {k}: {built} for {turn}"
+        );
+        assert_eq!(
+            turn * (wall - at).length() > most,
+            k < 3,
+            "joint {k}: {turn}"
+        );
+    }
+    assert_eq!(counts(&out), [19, 47, 30]);
     let planes = |b: &Brep| {
         b.faces()
             .filter(|f| matches!(f.surface(), scx_surface::Surface::Plane(_)))

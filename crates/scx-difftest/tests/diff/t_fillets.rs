@@ -4619,23 +4619,44 @@ const DIMPLE_R4_BOUND: f64 = 1.5e-3;
 /// 18823, row PF2489): the three faces of the tangent chain, on the wall and the slope's
 /// pieces, are one group on one net, the round's link read against its edge on the joined
 /// spine. Insert turns the wall's rail uses that take that edge's place the other way, so the
-/// three faces merge into one (21 faces, not the 23 of a face per link). The volume is the held
-/// chamfer's (row PF1992, rulings D59, D70 = B): the sharp body's 4962.012995573 less
-/// 0.273478137, each foot 0.4 along its face in the plane square to the edge, integrated with no
-/// kernel to 1e-7 on the body's own groove (radius 2.99997123, axis 2.499976 over the slope).
+/// pin's three faces are one (21 faces, not the 23 of a face per link). The held chamfer (row
+/// PF1992, rulings D59, D70 = B) turns at the chain's two joints, by 7.2e-5 and 1.52e-4 radians at
+/// its feet on the groove and on the slope, more than one face may hold: two more faces, until
+/// row PF7141 fits such a joint smooth. The turns are of the feet alone, each 0.4 along its face
+/// in the plane square to the edge, by an integrator with no kernel. The volume is that
+/// chamfer's: the sharp body's 4962.012995573 less 0.273478137, integrated with no kernel to 1e-7
+/// on the body's own groove (radius 2.99997123, axis 2.499976 over the slope).
 #[test]
-fn chamfer_group_with_a_member_read_against_its_edge_builds_one_face() {
+fn chamfer_group_with_a_member_read_against_its_edge_turns_only_at_its_joints() {
     let cs = calls();
     let c = cs
         .iter()
         .find(|c| c.case == "18823-chamfer-slot-wall-edge-running-on-into-a-round" && c.index == 3)
         .unwrap();
-    let (faces, volume) = scx_built(c, |b, _, _, _, _| {
-        (b.faces().count(), scx_volume(&b).unwrap())
+    let joints = [
+        (
+            7.2e-5,
+            Point3::new(1.124_506, -7.590_848, 7.011_370),
+            Point3::new(1.368_035, -7.402_338, 6.893_362),
+        ),
+        (
+            1.52e-4,
+            Point3::new(1.564_865, -8.657_397, 6.241_321),
+            Point3::new(1.822_969, -8.377_942, 6.082_222),
+        ),
+    ];
+    let (faces, volume, built) = scx_built(c, |b, _, _, _, _| {
+        // the model's groove is 2.9e-5 mm off the round figures the feet are for
+        let built = joints.map(|(_, at, wall)| relations::turn_at(&b, at, wall, 2e-4));
+        (b.faces().count(), scx_volume(&b).unwrap(), built)
     })
     .map_err(|l| l.why())
     .unwrap();
-    assert_eq!(faces, 21);
+    for ((turn, at, _), built) in joints.into_iter().zip(built) {
+        let built = built.unwrap_or_else(|| panic!("no edge at {at:?}"));
+        assert!((built - turn).abs() <= 3e-6, "{at:?}: {built} for {turn}");
+    }
+    assert_eq!(faces, 21 + 2);
     assert!(
         (volume - 4_961.739_517_436).abs() <= 1e-5,
         "volume {volume}"
