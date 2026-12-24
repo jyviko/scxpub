@@ -718,12 +718,16 @@ impl Draft {
     /// `pieces` (`keep`'s, as [`KeptUses::take`] took them) and `gone`'s, are one iso line of
     /// the surface whose intervals run on, as [`Draft::join_edges_at`] joins a face's two uses.
     /// Other held pieces (a joined top's, a coil's crest) are left to the writer, which leaves
-    /// those vertices as the pin does. The joined use's bound is the larger of the two. The pin drops the
+    /// those vertices as the pin does. The joined use's bound is the larger of the two: on an end
+    /// of the surface each piece's bound must already be about the joined pcurve and the joined
+    /// curve, so there the pieces are one pcurve to the bit, their intervals meet and end where
+    /// `keep`'s does to the bit, and `one_curve` says both edges were one parametrized curve. Lines
+    /// a rounding apart are not one: a net may be that steep beside its end. The pin drops the
     /// joined edge's curve onto the face again (`delete_topological_vertex_joining`,
     /// `get_or_create_uv_trim_curve`); the pieces' pcurves run on are the pcurve of the joined
     /// curve, so nothing is fitted. `kept` is unchanged where the face's uses are exact
     /// (the writer resolves the joined use from its curve), `keep` is not live, the pieces are
-    /// not a seam's, or a sense's pieces are not one iso line running on.
+    /// not a seam's or an end's, or a sense's pieces are not one iso line running on.
     pub fn kept_run_on(
         &self,
         surface: &Surface,
@@ -731,6 +735,7 @@ impl Draft {
         pieces: &KeptUses,
         keep: EdgeId,
         gone: EdgeId,
+        one_curve: bool,
         doc: &Document,
     ) {
         let Some(edge) = self.edge(keep) else {
@@ -760,7 +765,7 @@ impl Draft {
             _ => None,
         };
         let mut joined = Vec::with_capacity(2);
-        let (mut one_way, mut at_end) = (false, false);
+        let (mut one_way, mut on_end) = (false, false);
         for forward in [true, false] {
             let (a, b) = (
                 pieces.items.get(&(keep, forward)),
@@ -799,7 +804,7 @@ impl Draft {
             if iso_at(&pc, 0).is_none() && iso_at(&pc, 1).is_none() {
                 return;
             }
-            at_end = is_at_end(surface, &pc);
+            on_end = one_curve && is_one_run(first, then, *interval) && is_at_end(surface, &pc);
             let kind = Kind::Curve {
                 pc,
                 interval: over,
@@ -814,7 +819,7 @@ impl Draft {
             };
             joined.push(((keep, forward), Item::new(&edge, sense, kind, zone)));
         }
-        if one_way && !at_end {
+        if one_way && !on_end {
             return;
         }
         kept.items.extend(joined);
@@ -3500,6 +3505,24 @@ pub(crate) fn use_ends(pc: &Curve2, interval: Extent1d, sense: Sense) -> [Point2
     }
 }
 
+/// Whether `a` and then `b` are the one pcurve over the two parts of `whole`, all to the bit.
+fn is_one_run(a: &UseGeom, b: &UseGeom, whole: Extent1d) -> bool {
+    let (
+        UseGeom::Pcurve {
+            curve: ca,
+            interval: ia,
+        },
+        UseGeom::Pcurve {
+            curve: cb,
+            interval: ib,
+        },
+    ) = (a, b)
+    else {
+        return false;
+    };
+    ca == cb && ia.max() == ib.min() && [ia.min(), ib.max()] == [whole.min(), whole.max()]
+}
+
 /// Whether `pc` runs along an end of `surface`'s own domain, one it has (no closed direction's
 /// seam): an iso line ([`iso_at`]) at that end's parameter.
 fn is_at_end(surface: &Surface, pc: &Curve2) -> bool {
@@ -5512,5 +5535,116 @@ mod pole_turns {
                 assert!((run - (kept + step)).abs() < 1e-14, "{wide} {step}: {run}");
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod side_runs {
+    #![allow(clippy::unwrap_used)]
+
+    use std::sync::Arc;
+
+    use scx_curve::{Curve, Curve2, Line, Line2};
+    use scx_num::cert::{Basis, Recorded};
+    use scx_num::extent1d::Extent1d;
+    use scx_num::frame::Sense;
+    use scx_num::units::{Accuracy, Length};
+    use scx_num::vector2d::{Point2, Vec2};
+    use scx_num::vector3d::{Point3, Vec3};
+    use scx_nurbs::KnotVector;
+    use scx_nurbs_surface::{Net, NurbsSurface};
+    use scx_surface::Surface;
+
+    use super::{Item, KeptUses, Kind};
+    use crate::draft::Draft;
+    use crate::record::{EdgeGeom, EdgeShape, VertexRecord};
+    use crate::{Document, EdgeId};
+
+    /// How far `u` the second piece's pcurve stands: within what two lines of one pcurve may.
+    const ASIDE: f64 = 1.0 / (1_u64 << 41) as f64;
+
+    /// `S(u, v) = (v, 2^16 u + 2^30 (u - ASIDE) h(v), 0)`, `u` in `[0, 2^-27]`, `h` linear
+    /// between 0, 0, 1, 0 at `v` = 0, 1, 1.5, 2. Its side `u = 0` is on the line `(t, 0, 0)` up
+    /// to `t` = 1 and leaves it after; `u = ASIDE` stays `2^-25` from it all along.
+    fn steep() -> Surface {
+        let wide = 1.0 / f64::from(1 << 27);
+        let points = [0.0, wide]
+            .into_iter()
+            .flat_map(|u| {
+                [(0.0, 0.0), (1.0, 0.0), (1.5, 1.0), (2.0, 0.0)].map(|(v, h)| {
+                    let y = f64::from(1 << 16) * u + f64::from(1 << 30) * (u - ASIDE) * h;
+                    [v, y, 0.0]
+                })
+            })
+            .collect();
+        let net = NurbsSurface::new(
+            KnotVector::new(1, vec![0.0, 0.0, wide, wide]).unwrap(),
+            KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.5, 2.0, 2.0]).unwrap(),
+            Net::new(2, 4, points).unwrap(),
+            None,
+        );
+        Surface::Nurbs(Arc::new(net.unwrap()))
+    }
+
+    /// Whether [`Draft::kept_run_on`] joins two uses, used one way, of the line `(t, 0, 0)` over
+    /// `[0, 1]` and `[from, 2]`, the first at `u = 0`, the second at `u = aside`.
+    fn joins(aside: f64, from: f64, one_curve: bool) -> bool {
+        let over = |a: f64, b: f64| Extent1d::new(a, b).unwrap();
+        let mut draft = Draft::new();
+        let mut vertex = |x: f64| {
+            draft
+                .add_vertex(VertexRecord::new(Point3::new(x, 0.0, 0.0)))
+                .unwrap()
+        };
+        let ends = [vertex(0.0), vertex(2.0)];
+        // The edge as joined already, as the Boolean hands it over.
+        let shape = EdgeShape::Curve {
+            curve: Curve::Line(Line::new(Point3::new(0.0, 0.0, 0.0), Vec3::X).unwrap()),
+            interval: over(0.0, 2.0),
+        };
+        let keep = draft.add_edge(EdgeGeom::new(shape, ends)).unwrap();
+        let gone = EdgeId::from_raw(keep.raw() + 1);
+        let item = |edge, u: f64, interval| Item {
+            edge,
+            sense: Sense::Forward,
+            kind: Kind::Curve {
+                pc: Curve2::Line(Line2::new(Point2::new(u, 0.0), Vec2::new(0.0, 1.0)).unwrap()),
+                interval,
+                projected: false,
+                bound: Some(Arc::new(Recorded {
+                    acc: Accuracy::new(Length::from_mm(1.0 / f64::from(1 << 24))).unwrap(),
+                    basis: Basis::Stated,
+                })),
+                proof: None,
+            },
+            start_budget: 1e-5,
+            end_budget: 1e-5,
+        };
+        let held = |i: Item| KeptUses {
+            items: [((i.edge, true), i)].into(),
+            held: true,
+            ..KeptUses::new()
+        };
+        let pieces = held(item(keep, 0.0, over(0.0, 1.0)));
+        let mut kept = held(item(gone, aside, over(from, 2.0)));
+        let doc = Document::default();
+        draft.kept_run_on(&steep(), &mut kept, &pieces, keep, gone, one_curve, &doc);
+        kept.items.contains_key(&(keep, true))
+    }
+
+    /// Two pieces along the end of a net join only where each one's bound is about the joined
+    /// pcurve and curve (row `PF8167`). The second piece here holds its bound of `2^-24` where it
+    /// is, `2^-41` beside the end; on the end itself, which the joined use would run along, the
+    /// net is `2^-11` from the edge.
+    #[test]
+    fn a_bound_is_not_carried_to_the_line_beside_it() {
+        let off = |u: f64| steep().point(Point2::new(u, 1.5)).y.abs();
+        assert!(off(ASIDE) < 1.0 / f64::from(1 << 24), "{}", off(ASIDE));
+        assert!(off(0.0) > 4e-4, "{}", off(0.0));
+
+        assert!(joins(0.0, 1.0, true));
+        assert!(!joins(ASIDE, 1.0, true));
+        assert!(!joins(0.0, 1.0 + 1e-15, true), "a joint a rounding apart");
+        assert!(!joins(0.0, 1.0, false), "two curves");
     }
 }
