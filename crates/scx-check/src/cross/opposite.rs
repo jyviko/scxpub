@@ -26,10 +26,11 @@
 //! This answers the exact crossing question only: it gives no clearance at the vertex.
 //!
 //! **The direction.** `e` is chosen from the faces' radial partials at [`SAMPLES`] places of
-//! each collapsed side: the point nearest 0 of the hull of the first's unit directions and the
-//! second's turned round, by [`STEPS`] steps of Gilbert's method. Where the two sides can be
-//! parted it is the normal that parts them by the most. It is a choice and proves nothing: the
-//! two signs above are proved over cells with `e` as it stands.
+//! each collapsed side: of the first's unit directions and the second's turned round, the unit
+//! vector whose least product with them is largest ([`parting`]). Two walls of one thin cone
+//! either side of its axis are parted by little more than the cone's width, and it is found for
+//! them as for two lobes. It is a choice and proves nothing: the two signs above are proved over
+//! cells with `e` as it stands.
 // perf: at a vertex two faces are both collapsed to, with no shared edge into it: the sampled
 // partials, then the cells of each region, one unit of the budget each.
 
@@ -43,10 +44,7 @@ use scx_surface::Surface;
 use super::cusp::{Open, PoleSide, dot, pole_side, tick};
 
 /// How many places along each collapsed side the direction is chosen from.
-const SAMPLES: u32 = 17;
-
-/// How many steps the choice of the direction takes.
-const STEPS: usize = 64;
+const SAMPLES: u32 = 9;
 
 /// How many cells of one region are read at most.
 const CELLS: usize = 1024;
@@ -195,36 +193,48 @@ fn inner(a: [f64; 3], b: [f64; 3]) -> f64 {
     a0 * b0 + a1 * b1 + a2 * b2
 }
 
-/// The point nearest 0 of the hull of `dirs` (module doc, "The direction"), as a unit vector;
-/// `None` where some direction is not on its side.
+fn cross([a0, a1, a2]: [f64; 3], [b0, b1, b2]: [f64; 3]) -> [f64; 3] {
+    [a1 * b2 - a2 * b1, a2 * b0 - a0 * b2, a0 * b1 - a1 * b0]
+}
+
+fn minus([a0, a1, a2]: [f64; 3], [b0, b1, b2]: [f64; 3]) -> [f64; 3] {
+    [a0 - b0, a1 - b1, a2 - b2]
+}
+
+/// The unit vector whose least product with `dirs` is largest; `None` where that is not above 0.
+/// It points at the hull's nearest point to 0, which is a corner of it, or on a side or a face:
+/// so it is one of them, their way from 0, or square to two or three.
+// perf: each of the 987 candidates against the 18 directions, about 1e5 multiplications.
 fn parting(dirs: &[[f64; 3]]) -> Option<[f64; 3]> {
-    let least = |x: [f64; 3]| {
-        dirs.iter()
-            .copied()
-            .min_by(|&a, &b| inner(a, x).total_cmp(&inner(b, x)))
+    let mut best: Option<(f64, [f64; 3])> = None;
+    let mut ask = |x: [f64; 3]| {
+        let len = inner(x, x).sqrt();
+        if !(len.is_finite() && len > 0.0) {
+            return;
+        }
+        let x = x.map(|v| v / len);
+        let least = dirs
+            .iter()
+            .map(|&d| inner(d, x))
+            .fold(f64::INFINITY, f64::min);
+        if least > best.map_or(0.0, |(b, _)| b) {
+            best = Some((least, x));
+        }
     };
-    let mut x = *dirs.first()?;
-    for _ in 0..STEPS {
-        let p = least(x)?;
-        let ([x0, x1, x2], [p0, p1, p2]) = (x, p);
-        let way = [p0 - x0, p1 - x1, p2 - x2];
-        let len2 = inner(way, way);
-        if len2 <= 0.0 {
-            break;
+    for (i, &a) in dirs.iter().enumerate() {
+        ask(a);
+        for (j, &b) in dirs.iter().enumerate().skip(i + 1) {
+            // Square to the side from `a` to `b`, in the plane of the two.
+            let side = minus(b, a);
+            ask(cross(side, cross(a, b)));
+            for &c in dirs.iter().skip(j + 1) {
+                let square = cross(side, minus(c, a));
+                ask(square);
+                ask(square.map(|v| -v));
+            }
         }
-        let f = (-inner(x, way) / len2).clamp(0.0, 1.0);
-        if f <= 0.0 {
-            break;
-        }
-        let [w0, w1, w2] = way;
-        x = [x0 + f * w0, x1 + f * w1, x2 + f * w2];
     }
-    let len = inner(x, x).sqrt();
-    if !(len.is_finite() && len > 0.0) {
-        return None;
-    }
-    let e = x.map(|v| v / len);
-    (inner(least(e)?, e) > 0.0).then_some(e)
+    best.map(|(_, x)| x)
 }
 
 /// The regions of the two faces about `at` whose only common point is the vertex (module doc);
@@ -347,14 +357,20 @@ mod tests {
         let a = fan([-1.0, 1.0], 1.0, [0.5, 1.0]);
         let across = fan([0.0, 0.0], 1.0, [0.5, 1.0]);
         let beside = fan([2.0, 3.0], 1.0, [0.5, 1.0]);
-        // Both hold the rays along +x and -x.
-        let (flat, half) = (
-            fan([-1.0, 1.0], 1e-9, [0.0, 0.0]),
-            fan([-1.0, 1.0], -1e-9, [0.0, 0.0]),
-        );
         assert_eq!(asked(&a, &across, 0.0), None);
         assert_eq!(asked(&a, &beside, 0.0), None);
-        assert_eq!(asked(&flat, &half, 0.0), None);
+    }
+
+    /// Two walls of one thin cone either side of its axis are parted by as little as its width,
+    /// and are taken; nearly flat ones, whose points may be together far from a vertex they miss by
+    /// a little, are not.
+    #[test]
+    fn walls_of_a_thin_cone_are_parted_by_its_width() {
+        let wall = |y: f64| fan([-0.005, 0.005], y, [0.5, 1.0]);
+        let whole = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
+        let of = |y: f64| asked(&wall(y), &wall(-y), 1.0e-9);
+        assert_eq!(of(0.003), Some([whole; 2]));
+        assert_eq!(of(1.0e-5), None);
     }
 
     /// A face that turns back at `s = 1/4` and comes down past the vertex is taken only short

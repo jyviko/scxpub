@@ -279,7 +279,7 @@ pub use recognize::{
 pub use revolution::{Profile, Turned};
 pub use same::{same_surface, uv_twin_gap};
 pub use sector::Sector;
-pub use sheet_reach::sheet_reach;
+pub use sheet_reach::{CoverError, SheetCover, sheet_reach};
 pub use sphere::Sphere;
 pub use spindle::{SpindlePart, SpindleView, TorusPart};
 pub use spline_circle::{SplineCircle, spline_circle};

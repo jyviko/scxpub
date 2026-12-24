@@ -105,10 +105,10 @@ pub(super) fn scale(
             match c.sign {
                 None => open = Some(f64::midpoint(c.from, c.to)),
                 Some(sign) => {
-                    if sign != last {
-                        changes.push(zero(&zeros, [last_from, c.to], sign));
-                    } else {
+                    if sign == last {
                         unsure = unsure.or(open);
+                    } else {
+                        changes.push(zero(&zeros, [last_from, c.to], sign));
                     }
                     last_from = c.from;
                     (last, open) = (sign, None);
