@@ -1470,8 +1470,10 @@ pub enum WarningKind {
         at: [Mm; 3],
     },
     /// The result touches itself at the entity, a vertex, alone: the faces round it are in several
-    /// pieces that share nothing else, as where a pocket's side just meets a hole's rim. The solid is
-    /// built as it is; the full check names the same vertex (`vertex_not_manifold`).
+    /// pieces that share nothing else, as where a pocket's side just meets a hole's rim and that point
+    /// is all that holds the two parts beside it together. The solid is built as it is; the full check
+    /// names the same vertex (`vertex_not_manifold`). Where the parts are joined elsewhere too, a cut
+    /// takes each back to a vertex of its own instead ([`Removal::Opened`], row `PF8475`).
     Pinched {
         /// Where, x, y and z.
         at: [Mm; 3],

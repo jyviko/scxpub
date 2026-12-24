@@ -3,10 +3,14 @@
 //! surfaces and the stroke stay fixed. Trim the two fans back to
 //! their own vertices.
 //!
-//! No accuracy is raised. Each shortened end must stand within the
-//! zone of its new vertex, both in space and lifted from its chart.
-//! The two tips of a point contact fit in two strips of length s and
-//! width 2 zones. Count both sides for the area bound.
+//! The contact is read over the whole coincidence (row PF8475): a plane up to
+//! the zone off it meets the rim twice, or not at all, and the build has
+//! made one vertex of that. Past it the ends are taken back to where they
+//! meet and on until the most curved one has turned by half the zone; short of it by
+//! that turn alone. A new vertex stands midway between its ends and
+//! records how far they are where that is past the zone, always less than the
+//! one vertex held. The trimmed ends lie within `width` of the straight
+//! one: two strips of length s and that width, both sides counted, bound the area.
 //!
 //! A contact that is the only link between two parts is no wall and stays
 //! one vertex (row PF8475). An edge shared by two contacts is trimmed at
@@ -14,6 +18,7 @@
 
 use super::{Kept, Side};
 use crate::error::{BooleanDefect, BooleanError};
+use crate::imprint::EndsRaised;
 use scx_brep::{
     Draft, Drafting, EdgeId, EdgeShape, EdgeUse, Entity, Face, FaceId, Origin, RegionId, UseGeom,
     VertexId, VertexRecord,
@@ -22,15 +27,19 @@ use scx_brep::{
 use scx_curve::Curve;
 use scx_num::{
     budget::Stop,
+    cert::{Basis, Recorded},
+    certified::gamma,
     extent1d::Extent1d,
     frame::Sense,
     interval::Ivl,
+    units::{Accuracy, Length},
     vector2d::Point2,
     vector3d::{Point3, Vec3},
 };
 use scx_nurbs::Approach;
 use scx_surface::Surface;
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 type End = (EdgeId, usize);
 
@@ -41,6 +50,7 @@ struct Tip {
     rate: f64,
     direction: Vec3,
     bend: f64,
+    turn: Vec3,
 }
 
 impl Tip {
@@ -57,13 +67,15 @@ impl Tip {
         let [a, b] = curve.jet::<2>(t, side).d;
         let rate = sign / a.length();
         let direction = a * rate;
-        let bend = b.length() * rate * rate;
+        let turn = b * (rate * rate);
+        let bend = turn.length();
         (bend.is_finite() && direction.length() > 0.).then_some(Self {
             end,
             t,
             rate,
             direction,
             bend,
+            turn,
         })
     }
 }
@@ -99,36 +111,87 @@ struct Cut {
 
 struct Opening {
     v: VertexId,
-    points: [Point3; 2],
+    /// Each new vertex, with the farthest its ends or their lifts stand from it.
+    points: [(Point3, f64); 2],
     cuts: Vec<Cut>,
+    /// The farthest a trimmed span stands from the straight edge beside it.
+    width: f64,
+}
+
+/// An end as the opening reads it: its side of the contact, how far along the tangent it
+/// already starts, and its place, slope and bend across the tangent there.
+struct Reach {
+    side: usize,
+    along: f64,
+    across: Vec3,
+    slope: Vec3,
+    bend: Vec3,
 }
 
 impl Corner {
-    // A distance along the common tangent. Taylor's remainder over each
-    // trimmed span, including its initial position and tangent error, must
-    // fit inside the existing resolution. Two opposite ends use the same
-    // distance even when the curvatures at the caps differ.
-    fn trim(&self, d: &Draft, s: f64, zone: f64) -> Option<Opening> {
-        let points = [self.p + self.axis * s, self.p - self.axis * s];
+    fn across(&self, x: Vec3) -> Vec3 {
+        x - self.axis * x.dot(self.axis)
+    }
+
+    fn reach(&self, d: &Draft, tip: &Tip) -> Option<Reach> {
+        let e = d.edge(tip.end.0)?;
+        let EdgeShape::Curve { curve, .. } = e.shape()? else {
+            return None;
+        };
+        let cosine = tip.direction.dot(self.axis);
+        let side = usize::from(cosine < 0.);
+        let from = curve.point(tip.t) - self.p;
+        Some(Reach {
+            side,
+            along: from.dot(self.axis) * cosine.signum(),
+            across: self.across(from),
+            slope: self.across(tip.direction) * (1. / cosine.abs()),
+            bend: self.across(tip.turn),
+        })
+    }
+
+    /// How far along the common tangent the ends are taken back. The curved ends leave the straight
+    /// one as `w + b s^2 / 2`; where the plane is past the rim they come back to it at one `s`,
+    /// the crossing itself, and there the opening takes nothing away. From there (from the
+    /// contact where they do not come back) it goes on until the most curved one has turned
+    /// by half the zone. `None` for straight ends alone, or a bend the zone does not resolve.
+    fn extent(&self, ends: &[Reach], zone: f64) -> Option<f64> {
+        let (mut crossing, mut k) = (0.0_f64, 0.0_f64);
+        for (tip, r) in self.tips.iter().zip(ends) {
+            if tip.bend == 0. {
+                continue;
+            }
+            let straight = self
+                .tips
+                .iter()
+                .zip(ends)
+                .find(|(t, x)| t.bend == 0. && x.side == r.side)?
+                .1;
+            let b = r.bend.length();
+            // where it would stand at the contact, read back along its own bend
+            let w =
+                r.across - straight.across - r.slope * r.along + r.bend * (0.5 * r.along * r.along);
+            crossing = crossing.max(-2. * w.dot(r.bend) / (b * b));
+            k = k.max(b);
+        }
+        let s = scx_num::vector3d::sqrt(crossing + zone / k);
+        (s.is_finite() && s > zone).then_some(s)
+    }
+
+    /// The ends taken back to `s` along the common tangent, the same distance on both sides even when
+    /// the curvatures there differ. Each trimmed span is held to the straight end beside it by its
+    /// quadratic's control points and the third derivative's remainder.
+    fn trim(&self, d: &Draft, ends: &[Reach], s: f64, zone: f64) -> Option<Opening> {
         let mut cuts = Vec::new();
-        for tip in &self.tips {
+        let mut at: [Vec<Point3>; 2] = [Vec::new(), Vec::new()];
+        let mut width = 0.0_f64;
+        for (tip, r) in self.tips.iter().zip(ends) {
             let e = d.edge(tip.end.0)?;
             let EdgeShape::Curve { curve, interval } = e.shape()? else {
                 return None;
             };
-            let cosine = tip.direction.dot(self.axis);
-            let side = usize::from(cosine < 0.);
-            let target = *points.get(side)?;
-            // A scaled vertex can stand well along the tangent from
-            // the analytic rim. Measure each run from its own curve,
-            // not from that vertex. The linear part's transverse miss
-            // is bounded by its two end misses (convexity).
-            let start = curve.point(tip.t);
-            let from = start - self.p;
-            let along = from.dot(self.axis);
-            let shift = target - start;
-            let run = tip.direction.dot(shift);
-            if !(run > 0. && along.abs() < s) {
+            let run = (s - r.along) / tip.direction.dot(self.axis).abs();
+            if !(run > 0.) {
                 return None;
             }
             let dt = tip.rate * run;
@@ -136,42 +199,100 @@ impl Corner {
             if !(t > interval.min() && t < interval.max()) {
                 return None;
             }
+            let straight = self
+                .tips
+                .iter()
+                .zip(ends)
+                .find(|(x, y)| x.bend == 0. && y.side == r.side)?
+                .1
+                .across;
             let whole = Ivl::new(t.min(tip.t), t.max(tip.t));
-            let a = curve.enclose_derivs_over::<2>(whole).d[1].norm().hi;
-            let miss = (from - self.axis * along)
-                .length()
-                .max((tip.direction * run - shift).length());
-            let error = miss + 0.5 * a * dt * dt;
-            if !(error < zone
-                && scx_surface::vertex_curve_gap(target, curve, t)
-                    .ok()?
-                    .upper()
-                    < zone)
-            {
-                return None;
-            }
-            for fin in e.fins() {
-                let face = d.face(fin.face)?;
-                let u = face
-                    .uses()
-                    .find(|u| u.record().edge == tip.end.0 && u.sense() == fin.sense)?;
-                let lifted = face.surface().point(profile(u.record(), t)?);
-                if (lifted - target).length() >= zone {
-                    return None;
-                }
-            }
+            let third = curve.enclose_derivs_over::<3>(whole).d[2].norm().hi;
+            let last = curve.point(t);
+            let hull = [
+                r.across,
+                r.across + r.slope * (0.5 * (s - r.along)),
+                self.across(last - self.p),
+            ];
+            let far = hull
+                .iter()
+                .map(|&x| (x - straight).length())
+                .fold(0., f64::max);
+            width = width.max(far + third * (dt * dt * dt).abs() / 3.);
+            at.get_mut(r.side)?.push(last);
             cuts.push(Cut {
                 end: tip.end,
                 t,
-                side,
+                side: r.side,
             });
+        }
+        // Two places of one coincidence stand up to two zones apart, and the turn adds half
+        // of one: anything wider is no contact of this kind.
+        if !(width < 3. * zone) {
+            return None;
+        }
+        let [one, two] = at.map(|at| middle(&at));
+        let mut points = [(one?, 0.), (two?, 0.)];
+        for c in &cuts {
+            let (p, miss) = points.get_mut(c.side)?;
+            *miss = f64::max(*miss, stands(d, c, *p)?);
         }
         Some(Opening {
             v: self.v,
             points,
             cuts,
+            width,
         })
     }
+}
+
+/// Midway between the two of `at` that are farthest apart.
+fn middle(at: &[Point3]) -> Option<Point3> {
+    let mut best: Option<(f64, Point3)> = None;
+    for (i, &a) in at.iter().enumerate() {
+        for &b in at.iter().skip(i + 1) {
+            let l = a.distance(b);
+            if best.is_none_or(|(m, _)| l > m) {
+                best = Some((l, a + (b - a) * 0.5));
+            }
+        }
+    }
+    best.map(|(_, p)| p)
+}
+
+/// The farthest the end `c` stands from `p`, on its curve and lifted from each of its charts.
+fn stands(d: &Draft, c: &Cut, p: Point3) -> Option<f64> {
+    let e = d.edge(c.end.0)?;
+    let EdgeShape::Curve { curve, .. } = e.shape()? else {
+        return None;
+    };
+    let mut far = scx_surface::vertex_curve_gap(p, curve, c.t).ok()?.upper();
+    for fin in e.fins() {
+        let face = d.face(fin.face)?;
+        let u = face
+            .uses()
+            .find(|u| u.record().edge == c.end.0 && u.sense() == fin.sense)?;
+        let lifted = face.surface().point(profile(u.record(), c.t)?);
+        far = far.max((lifted - p).length());
+    }
+    far.is_finite().then_some(far)
+}
+
+/// The record of what stands `off` from its place: none within the zone, `had` where that
+/// holds more.
+fn holding(
+    had: Option<Arc<Recorded>>,
+    off: f64,
+    p: Point3,
+    zone: f64,
+) -> Option<Option<Arc<Recorded>>> {
+    let off = off + gamma(64) * p.x.abs().max(p.y.abs()).max(p.z.abs());
+    if off <= zone || had.as_ref().is_some_and(|r| r.acc.length().mm() >= off) {
+        return Some(had);
+    }
+    let basis = had.map_or(Basis::Measured, |r| Basis::Measured.join(r.basis));
+    let acc = Accuracy::new(Length::from_mm(off))?;
+    Some(Some(Arc::new(Recorded { acc, basis })))
 }
 
 fn end(u: &EdgeUse, after: bool) -> End {
@@ -216,13 +337,16 @@ impl Opening {
         }
         Some(())
     }
-    fn apply(&self, d: &mut Draft) -> Option<()> {
-        let [p, q] = self.points;
-        // Both points are new. The old vertex may have a wider reach
-        // carried through a scale. All incident ends have just been
-        // bounded against the document zone at the new parameters.
-        *d.vertex_mut(self.v)? = VertexRecord::new(p);
-        let next = d.add_vertex(VertexRecord::new(q)).ok()?;
+    fn apply(&self, d: &mut Draft, raised: &EndsRaised, zone: f64) -> Option<()> {
+        // Both points are new, so neither keeps what the one vertex held.
+        let made = |(point, miss): (Point3, f64)| {
+            let mut r = VertexRecord::new(point);
+            r.accuracy = holding(None, miss, point, zone)?;
+            Some(r)
+        };
+        let [p, q] = self.points.map(made);
+        *d.vertex_mut(self.v)? = p?;
+        let next = d.add_vertex(q?).ok()?;
         d.derive(next, Origin::Vertex(self.v)).ok()?;
         let ids = [self.v, next];
         for c in &self.cuts {
@@ -238,6 +362,7 @@ impl Opening {
             }?;
             *e.ends.get_mut(i)? = *ids.get(c.side)?;
             let range = *interval;
+            self.rerecord(d, c, raised, zone)?;
             let fs = d
                 .edge(id)?
                 .fins()
@@ -257,12 +382,33 @@ impl Opening {
     }
 }
 
-/// How far along the common tangent the ends are taken back: where the most curved one has left
-/// it by half the zone. `None` for straight ends alone, or a bend the zone does not resolve.
-fn extent(c: &Corner, zone: f64) -> Option<f64> {
-    let k = c.tips.iter().map(|t| t.bend).fold(0., f64::max);
-    let s = scx_num::vector3d::sqrt(zone / k);
-    (s.is_finite() && s > zone).then_some(s)
+impl Opening {
+    /// The edge's record at its new end. Where the build raised it only to reach the one vertex
+    /// it is again what it was before, unless its other end still needs it.
+    fn rerecord(&self, d: &mut Draft, c: &Cut, raised: &EndsRaised, zone: f64) -> Option<()> {
+        let (id, i) = c.end;
+        let e = d.edge(id)?;
+        let EdgeShape::Curve { curve, interval } = e.shape()? else {
+            return None;
+        };
+        let (other, far) = if i == 0 {
+            (interval.max(), e.ends()[1])
+        } else {
+            (interval.min(), e.ends()[0])
+        };
+        let far = d.vertex(far)?.point().distance(curve.point(other));
+        let mut had = e.geometry().accuracy.clone();
+        if let (Some(now), Some((before, by))) = (&had, raised.get(&id))
+            && Arc::ptr_eq(now, by)
+            && far <= zone
+        {
+            had.clone_from(before);
+        }
+        let (p, _) = *self.points.get(c.side)?;
+        let off = p.distance(curve.point(c.t));
+        d.edge_mut(id)?.accuracy = holding(had, off, p, zone)?;
+        Some(())
+    }
 }
 
 fn record(d: &mut Draft, w: &mut Vec<Warning>, v: VertexId, area: f64, zone: f64) {
@@ -301,13 +447,17 @@ fn point(d: &Draft, v: VertexId, ends: &[End], zone: f64) -> Option<(Opening, f6
     if straight != 2 {
         return None;
     }
-    let s = extent(&c, zone)?;
-    let o = c.trim(d, s, zone)?;
+    let reach = (c.tips.iter())
+        .map(|t| c.reach(d, t))
+        .collect::<Option<Vec<_>>>()?;
+    let s = c.extent(&reach, zone)?;
+    let o = c.trim(d, &reach, s, zone)?;
     if o.cuts.iter().filter(|x| x.side == 0).count() != 3 {
         return None;
     }
     o.connected(d)?;
-    Some((o, 8. * s * zone))
+    let area = 8. * s * o.width;
+    Some((o, area))
 }
 
 fn profile(u: &EdgeUse, t: f64) -> Option<Point2> {
@@ -399,6 +549,7 @@ fn linked(d: &Draft, o: &Opening) -> Option<bool> {
 pub(super) fn open(
     d: &mut Draft,
     kept: &BTreeMap<FaceId, Kept>,
+    raised: &EndsRaised,
     zone: f64,
     w: &mut Vec<Warning>,
     stop: &Stop,
@@ -433,7 +584,7 @@ pub(super) fn open(
         }
     }
     for (o, area) in found {
-        o.apply(d)
+        o.apply(d, raised, zone)
             .ok_or(BooleanError::Defect(BooleanDefect::Build))?;
         record(d, w, o.v, area, zone);
     }

@@ -161,17 +161,40 @@ fn each(ask: impl Fn(Hole, Proofs, &mut Cx<'_>)) {
     }
 }
 
+/// The largest record of a vertex or an edge of `b`, in mm; zero for none.
+fn widest(b: &Brep) -> f64 {
+    let v = b.vertices().filter_map(|v| v.accuracy());
+    let e = b.edges().filter_map(|e| e.accuracy());
+    v.chain(e).map(|r| r.acc.length().mm()).fold(0., f64::max)
+}
+
+/// The wall stops at the rim, or anywhere within the coincidence of it on either side: past the rim it
+/// meets it at two points up to 0.012 apart, short of it a film thinner than the resolution is left.
+/// One answer over all of that, in every order of the cuts; further off, the exact body, nothing opened.
 #[test]
-fn a_wall_ending_in_two_points_at_a_rim_is_opened_in_every_order() {
+fn a_wall_ending_in_two_points_at_a_rim_is_opened_over_the_whole_resolution() {
     each(|hole, proofs, cx| {
         let (rim, rims) = hole.rim();
         let stock = block([0., 0., 0.], [30., 20., 5.], cx);
         let tool = hole.tool(cx);
-        for off in [0., -1e-9] {
+        // The cone's wall leans: `t` short of the rim it meets the plane `5 t` above it, so
+        // the ends are one place only while that is under two zones.
+        let short = match hole {
+            Hole::Cone => -3.9e-6,
+            Hole::Ball => -9.9e-6,
+        };
+        let bored = cut(&stock, &tool, BooleanOp::Subtract, cx).body;
+        let over = [1.5e-5, 1.1e-5, 9.9e-6, 6e-6, 4e-6, 3e-6, 1e-6, 1e-9];
+        let under = [-1e-9, -1e-6, -3e-6, short, -1.1e-5, -1.5e-5];
+        for off in over.into_iter().chain([0.]).chain(under) {
+            let opened = if (short..1e-5).contains(&off) {
+                rims
+            } else {
+                0
+            };
             let end = 22. - rim + off;
             let truth = 3000. - (end - 8.) * 30. - hole.between(off - rim, 4.);
             let pocket = block([8., 7., -1.], [end, 13., 6.], cx);
-            let bored = cut(&stock, &tool, BooleanOp::Subtract, cx).body;
             let pocketed = cut(&stock, &pocket, BooleanOp::Subtract, cx).body;
             let around = block([-1., -1., -2.], [31., 21., 7.], cx);
             let around = cut(&around, &pocket, BooleanOp::Subtract, cx).body;
@@ -181,11 +204,11 @@ fn a_wall_ending_in_two_points_at_a_rim_is_opened_in_every_order() {
                 ("intersected", &bored, &around, BooleanOp::Intersect),
                 ("intersected, turned", &around, &bored, BooleanOp::Intersect),
             ] {
-                let what = format!("{hole:?} {:?} {off:e} {name}", proofs);
+                let what = format!("{hole:?} {proofs:?} {off:e} {name}");
                 let out = cut(a, b, op, cx);
                 assert_eq!(pinches(&out.body, &what, cx), 0, "{what}");
                 scx_check::contract(&out.body, cx, scx_check::Contacts::Manifold).unwrap();
-                assert_eq!((out.warned, solids(&out.body)), (rims, 1), "{what}");
+                assert_eq!((out.warned, solids(&out.body)), (opened, 1), "{what}");
                 let v = volume(&out.body);
                 assert!((v - truth).abs() < 1e-6, "{what}: {v} for {truth}");
                 let removed: Vec<_> = out
@@ -194,10 +217,18 @@ fn a_wall_ending_in_two_points_at_a_rim_is_opened_in_every_order() {
                     .iter()
                     .filter(|r| r.how == Removal::Opened)
                     .collect();
-                assert_eq!(removed.len(), rims, "{what}");
-                // each end taken back by s, no wider or higher there than the zone
-                let s = 2. * sqrt(1e-5 * rim);
-                assert!(removed.iter().all(|r| r.bound < 8. * s * 1e-10), "{what}");
+                assert_eq!(removed.len(), opened, "{what}");
+                // each end taken back by `s`, nowhere wider there than three zones; the
+                // least bend is the ball's rim in the wall, a circle of 2.5
+                let s = sqrt(2.5 * (2. * 1e-5 * (2.5 / rim).max(1.) + 1e-5));
+                assert!(
+                    removed.iter().all(|r| r.bound < 8. * s * 3e-10),
+                    "{what}: {removed:?}"
+                );
+                // no vertex or edge says more than the two zones two ends of one place stand apart
+                if opened > 0 {
+                    assert!(widest(&out.body) < 2e-5, "{what}: {}", widest(&out.body));
+                }
             }
         }
     });
