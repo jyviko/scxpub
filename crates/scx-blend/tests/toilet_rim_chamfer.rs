@@ -2248,8 +2248,9 @@ fn the_toilet_rim_chamfer_at_the_wall_height_is_cut_at_its_joints() {
 /// Rows `PF1992`, `PF5548`: which curve the rim's chamfer runs on turns at 4.330127, the rim's
 /// least radius of curvature (at `(5, 25, 8.660)`; it varies along the rim): its edge's below, the
 /// one its two faces meet in from there on. The solid does not jump there: 1 % and
-/// 0.001 mm to either side it is at the volume integrated apart from the kernel (each foot along its face's section in the plane square to the rim, by Gauss-Legendre over 48 and
-/// 96 stations, equal to the last digit given), to 1e-5.
+/// 0.001 mm to either side it is at the volume integrated apart from the kernel (each foot along
+/// its face's section in the plane square to the rim, by Gauss-Legendre over 48 and 96 stations,
+/// equal to the last digit given), to 1e-5.
 #[test]
 fn the_toilet_rim_chamfer_does_not_jump_at_the_rims_radius_of_curvature() {
     let (b, rim) = toilet();

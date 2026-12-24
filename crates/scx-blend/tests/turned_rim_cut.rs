@@ -467,6 +467,14 @@ fn owes_what_is_known(what: &str, made: &Brep, joint: Point3, nurbs: bool, proof
             {
                 line += 1;
             }
+            // the bands' cut in the turned body meets a point where neither form decides it
+            Undecided::SsiRefused {
+                a,
+                b,
+                cause: SsiError::Singular { at, .. },
+            } if proofs == Proofs::Prove && band(*a) && band(*b) && near(*at, 3e-4) => {
+                bands += 1;
+            }
             Undecided::SsiRefused {
                 a,
                 b,

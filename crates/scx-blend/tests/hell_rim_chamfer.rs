@@ -438,6 +438,8 @@ const E148_PICK: [f64; 3] = [-14.055, -13.093, 13.644];
 /// section: E136 now ends at the rib's vertex on the hole wall (-14.104, -13.041, 13.641), the
 /// rail's last 0.144 its own edge E148. The round of E136, alone or with E148, is refused as too
 /// large at a fit of 0.228 its own build does not show, so it names no size (`TooLarge`, fits 0).
+/// On the chamfer held along the rim (row `PF1992`) its cut by the chamfer's face at the rib does
+/// not close (`RibTrace`), which names no size either.
 #[test]
 fn e136_is_refused_at_the_chamfers_rib_naming_no_size() {
     use scx_blend::InsertError;
@@ -461,6 +463,10 @@ fn e136_is_refused_at_the_chamfers_rib_naming_no_size() {
                 assert_eq!(edge, e136, "{edges:?}");
                 assert!(fits == 0.0, "{edges:?}: {fits}");
             }
+            Err(InsertError::Geom {
+                cause: scx_blend::GeomError::RibTrace { edge, .. },
+                ..
+            }) => assert_eq!(edge, e136, "{edges:?}"),
             Err(e) => panic!("{edges:?}: {e} {e:?}"),
         }
     }
