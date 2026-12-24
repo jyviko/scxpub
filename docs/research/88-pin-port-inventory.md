@@ -155464,3 +155464,14 @@ well, were still refused as a thin wall.
   `direct/apex.rs` `two_rounds_beside_a_chamfer_go_however_they_are_turned`; scx-local `delete.rs` `a_ball_in_the_way_of_a_scaled_heal_is_still_refused`,
   `a_blade_into_the_fill_is_refused_whatever_the_rims_record`.
 - sampled: none. retries: none. No pin function was ported.
+## PF7972 as built, part 1 (2026-12-24): a failed round that runs on past its end face keeps its own cause
+
+- `geom::passes_over` names a failed blend as too large where the largest ball touching a rail's face along the end face's surface is smaller
+  than the blend (the pin's `end_passing_over_end_face`). It asked that of every rail at an End. A rail the plan read leaving its face
+  (`Planned::leaves`) ends there and runs on: it does not end on the End's face, so that ball says nothing of it. Such a rail is not judged now.
+- The case: the column on the cube's rounded front, its upright edge rounded. The round runs down past the foot of the side at every size to 10.
+  With the old rule any failure of it was reported as a size over 9.99 on planes within the fit margin of 10, and as a size over 0.99 on exact
+  NURBS faces at 2, 5 and 9. Nothing builds or stops building by this: it is asked only of a blend that failed.
+- The pin asks its judgement of every such End too; it does not run a blend on past the foot here (`round-never-rolls-down-past-its-foot`, docs/12).
+- sampled: none. retries: none. slow-downs: none (a rail less to judge).
+- Test: `geom` `a_failure_of_a_round_that_runs_on_past_its_end_face_is_not_a_size`, planes and exact NURBS faces.
