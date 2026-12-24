@@ -1457,7 +1457,7 @@ point corner_ball
 
 point corner_ball_nurbs
   note NURBS twin of corner_ball: the same faces, so the same rounded cube. With geometry promotion off, as the lab runs a twin, scx does not read the net as the ball and refuses; with it on it builds (scx-blend tests/corner_face_taken.rs).
-  row PF8547
+  row PF8608
   mode sample
   param R 16.588457268119896
   param blend round
@@ -1470,7 +1470,7 @@ point corner_ball_nurbs
   pin {"area":null,"kind":"pin","name":"BlendFailed","node":3,"outcome":"BlendFailed","rank":0,"volume":null}
   expect known
   scx {"area":null,"kind":"defect","name":"blend_corner_solve","node":3,"outcome":"blend_corner_solve","rank":0,"volume":null}
-  twin scx PF8547 verdict right=analytic
+  twin scx PF8608 verdict right=analytic
   equivalence required the images are the same faces, so the rounded cube is one solid; a refusal is no answer
 
 point corner_ball_past
