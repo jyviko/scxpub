@@ -60,6 +60,7 @@ use crate::breakthrough::Read;
 
 mod end;
 mod feature;
+mod lip;
 mod return_bevel;
 mod rim;
 mod separated;
@@ -772,6 +773,12 @@ fn construct(
             end::trim(body, first.0, &first.1, Some(second), cx)
         })? {
             return Ok(include(own(made), prior));
+        }
+    }
+    if let ([a, z], Request::Motion(Motion::Translate(v))) = (faces, request) {
+        let prior = remaining.used();
+        if let Some(made) = cx.metered(&mut remaining, |cx| lip::carry(body, [*a, *z], v, cx))? {
+            return Ok(include(made, prior));
         }
     }
     let prior = remaining.used();
