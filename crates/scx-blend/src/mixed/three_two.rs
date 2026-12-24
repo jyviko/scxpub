@@ -195,6 +195,14 @@ pub enum ThreeTwoStep {
         /// The patch side.
         side: usize,
     },
+    /// Two sides of the patch meet within half a degree of one line, so it has no normal at
+    /// their corner: the surface health check's flat corner
+    /// ([`flat_corners`](scx_surface::flat_corners)), which a finished body fails (row
+    /// `PF7352`).
+    FlatCorner {
+        /// The corner.
+        at: Point3,
+    },
     /// The corner's two rounds fall in different passes of the mixed blend (row `BL11`):
     /// another corner of the body sends it through the concave rounds' pass and then the
     /// convex ones', so the concave round would be built alone first, cut by the convex
@@ -242,6 +250,7 @@ impl ThreeTwoStep {
             Self::Fill { .. } => "mixed_3x2_fill",
             Self::Folded { .. } => "mixed_3x2_folded",
             Self::SenseUndecided { .. } => "mixed_3x2_sense_undecided",
+            Self::FlatCorner { .. } => "mixed_3x2_flat_corner",
             Self::SplitAcrossPasses { .. } => "mixed_3x2_split_across_passes",
             Self::PastSideExtension { .. } => "mixed_3x2_past_side_extension",
         }
@@ -735,7 +744,8 @@ pub(crate) fn corner(
     })
 }
 
-/// The patch keeps one sense against its sides' supports ([`super::side_sense`]).
+/// The patch keeps one sense against its sides' supports ([`super::side_sense`]) and has a
+/// normal at each corner that is not the point side's ([`ThreeTwoStep::FlatCorner`]).
 fn folded(
     face: &Surface,
     on: &super::tangent_sides::On,
@@ -745,7 +755,11 @@ fn folded(
     let Surface::Nurbs(net) = face else {
         return Err(CornerError::Patch);
     };
-    super::side_sense::one_sense(net, on, budget, stop)
+    super::side_sense::one_sense(net, on, budget, stop)?;
+    match scx_surface::flat_corners(face).first() {
+        Some(&at) => Err(refuse(ThreeTwoStep::FlatCorner { at })),
+        None => Ok(()),
+    }
 }
 
 /// The arc of `c` over `over` as exact rational Bezier pieces on `[0, 1]`, end weights 1: a
@@ -2682,7 +2696,8 @@ impl scx_brep::Located for ThreeTwoStep {
             | Self::NoRoom
             | Self::Fill { .. }
             | Self::Folded { .. }
-            | Self::SenseUndecided { .. } => Vec::new(),
+            | Self::SenseUndecided { .. }
+            | Self::FlatCorner { .. } => Vec::new(),
         }
     }
 }

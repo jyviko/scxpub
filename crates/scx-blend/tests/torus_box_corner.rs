@@ -777,8 +777,8 @@ fn one_upright_and_one_cut_curve_of_a_torus_box_round_together() {
 
 /// Row `PF7352`: at 1 the corner is refused by name in both forms and at 0.75 on the analytic
 /// body: its patch turns over against the cut curve's round. The pin builds all of them turned
-/// over (docs/12 `pin-torus-box-one-curve-folded-patch`). The nets' patch at 0.75 keeps one
-/// sense along each of its sides, and builds.
+/// over (docs/12 `pin-torus-box-one-curve-folded-patch`). The nets' patch turns later: at 0.75
+/// it keeps one sense along each side (below), and at 0.765 two of its sides meet in one line.
 #[test]
 fn a_folded_corner_of_a_torus_box_is_refused_by_name() {
     for (r, nets) in [(0.75, false), (1.0, false), (1.0, true)] {
@@ -788,6 +788,25 @@ fn a_folded_corner_of_a_torus_box_is_refused_by_name() {
             "{r} {nets}: {e:?}"
         );
     }
+    let e = one_curve(true, 0.765).err().map(|e| format!("{e:?}"));
+    assert!(
+        e.as_ref().is_some_and(|e| e.contains("FlatCorner")),
+        "{e:?}"
+    );
+}
+
+/// Row `PF7352`: at 0.75 the nets' patch goes into itself along the extended round's rib at a
+/// twelfth of its largest rate, which is no fold: the body builds, no finding against it, and
+/// no neighbouring normals of the patch are a quarter turn apart. No true volume is known.
+#[test]
+fn a_patch_near_its_fold_on_the_nets_of_a_torus_box_builds() {
+    let (b, found) = one_curve(true, 0.75).unwrap();
+    assert_eq!(found.class, Class::Solid);
+    assert!(found.list.is_empty(), "{:?}", found.list);
+    assert_eq!(b.faces().count(), 8);
+    let patches = corner_turns(&b);
+    assert_eq!(patches.len(), 1);
+    assert!(patches.iter().all(|&c| c > 0.0), "{patches:?}");
 }
 
 /// Every edge of [`body_of`] `half` in one body: the curves at `r`, the uprights at `k`.

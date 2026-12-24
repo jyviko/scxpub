@@ -1261,6 +1261,7 @@ impl InsertError {
                             crate::mixed::ThreeTwoStep::UnblendedNotLine { .. }
                             | crate::mixed::ThreeTwoStep::Folded { .. }
                             | crate::mixed::ThreeTwoStep::SenseUndecided { .. }
+                            | crate::mixed::ThreeTwoStep::FlatCorner { .. }
                             | crate::mixed::ThreeTwoStep::SplitAcrossPasses { .. },
                     }),
                 ..
