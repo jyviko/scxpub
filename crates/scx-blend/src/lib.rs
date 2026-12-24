@@ -243,6 +243,7 @@ pub use insert::{
 pub use keep_features::KeepError;
 pub use kept::kept;
 pub use leave::{Leave, leaves};
+pub use made_merge::put_on_net;
 pub use mixed::{
     ConcaveNxNStep, ConvexNxNStep, MixedError, MixedPoint, MixedStep, MixedVertices, ThreeTwoPoint,
     ThreeTwoStep, mixed_vertices,

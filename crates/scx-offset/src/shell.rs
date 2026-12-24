@@ -852,19 +852,23 @@ fn fell_back(
     made
 }
 
-/// `body` with the open faces that meet on one stored sphere or cylinder merged into one, and
+/// `body` with the open faces that meet on one sphere, cylinder or net merged into one, and
 /// the changes of it; `None` where no two do. The wall's rim on an open dome or round is where
 /// the wall's offset meets its surface, wherever on it that is, so a split of the face must not
 /// decide it: with the faces apart, the face the wall ends at would be the only one it is
 /// carried onto (the pin's `open_splits::join`, solidcraft#33991, which keeps the split in what
-/// is left of the face; cylinders since row `PF7356`).
+/// is left of the face; cylinders since row `PF7356`,
+/// nets since `PF7670`: [`one_nets`]).
 fn one_opening(body: &Brep, open: &[FaceId], cx: &Cx<'_>) -> Option<(Brep, Changes)> {
+    let nets = one_nets(body, open, cx);
     let ball = |f: FaceId| {
-        open.contains(&f)
-            .then(|| body.face(f))
-            .flatten()
-            .map(scx_brep::Face::surface)
-            .filter(|s| matches!(s, Surface::Sphere(_) | Surface::Cylinder(_)))
+        nets.as_ref().and_then(|(_, on)| on.get(&f)).or_else(|| {
+            open.contains(&f)
+                .then(|| body.face(f))
+                .flatten()
+                .map(scx_brep::Face::surface)
+                .filter(|s| matches!(s, Surface::Sphere(_) | Surface::Cylinder(_)))
+        })
     };
     let splits = open.iter().any(|&f| {
         ball(f).is_some_and(|s| {
@@ -895,7 +899,9 @@ fn one_opening(body: &Brep, open: &[FaceId], cx: &Cx<'_>) -> Option<(Brep, Chang
         })
         .map(scx_brep::Edge::id)
         .collect();
-    let mut draft = body.edit();
+    let mut draft = nets
+        .as_ref()
+        .map_or_else(|| body.edit(), |(draft, _)| draft.clone());
     // Across the split first, so that the sphere's own seam is what is left where one edge of
     // several has to be: a seam that runs aslant, or ends on the wall's new rim, would be in
     // the rim's way.
@@ -904,9 +910,10 @@ fn one_opening(body: &Brep, open: &[FaceId], cx: &Cx<'_>) -> Option<(Brep, Chang
         let across: Vec<Point2> = e
             .fins()
             .filter(|fin| ball(fin.face).is_some())
-            .filter_map(|fin| body.face(fin.face))
-            .flat_map(|f| f.uses().filter(|u| u.edge().id() == e.id()))
-            .filter_map(|u| match u.geom() {
+            .filter_map(|fin| draft.face(fin.face))
+            .flat_map(|f| f.record().loops.iter().flat_map(|l| &l.uses))
+            .filter(|u| u.edge == e.id())
+            .filter_map(|u| match &u.geom {
                 UseGeom::Pcurve { curve, interval } => Some(curve.point(interval.mid())),
                 UseGeom::Point(_) => None,
             })
@@ -923,6 +930,69 @@ fn one_opening(body: &Brep, open: &[FaceId], cx: &Cx<'_>) -> Option<(Brep, Chang
         return None;
     }
     draft.finish(cx.doc).ok()
+}
+
+/// `body`'s open faces on nets that go on one another across the edges between them, each such
+/// group put on one net, the first face's run on over the others, and that net by face; `None`
+/// where there is none (row `PF7670`). A round split in two and then stretched has a net for each
+/// piece, over its own window of the one surface: the two records differ, the surface does not,
+/// proved and not sampled ([`scx_blend::put_on_net`]). The pin reads each net as its cylinder and
+/// compares those (`same_analytic_surface`); a net that is no cylinder it leaves split.
+fn one_nets(
+    body: &Brep,
+    open: &[FaceId],
+    cx: &Cx<'_>,
+) -> Option<(Draft, BTreeMap<FaceId, Surface>)> {
+    let net = |f: FaceId| {
+        open.contains(&f)
+            && body
+                .face(f)
+                .is_some_and(|x| matches!(x.surface(), Surface::Nurbs(_)))
+    };
+    let across = |f: FaceId| -> BTreeSet<FaceId> {
+        let uses = body.face(f).into_iter().flat_map(|x| x.uses());
+        uses.flat_map(|u| u.edge().fins().map(|fin| fin.face).collect::<Vec<_>>())
+            .filter(|&g| g != f && net(g))
+            .collect()
+    };
+    let seeds: BTreeSet<FaceId> = open.iter().copied().filter(|&f| net(f)).collect();
+    let mut on: BTreeMap<FaceId, Surface> = BTreeMap::new();
+    let mut draft: Option<Draft> = None;
+    // perf: one proof for each open net face beside another, on every shell open at two or more
+    for f in seeds {
+        if on.contains_key(&f) {
+            continue;
+        }
+        let mut group = vec![f];
+        let mut next = 0;
+        while let Some(&g) = group.get(next) {
+            next += 1;
+            for h in across(g) {
+                if group.contains(&h) || on.contains_key(&h) {
+                    continue;
+                }
+                let d = draft.get_or_insert_with(|| body.edit());
+                let far = body
+                    .face(f)?
+                    .bounding_box()?
+                    .union(body.face(h)?.bounding_box()?);
+                let Some(cover) = scx_blend::put_on_net(d, [f, h], &far, cx) else {
+                    continue;
+                };
+                // the same points at the same parameters: the pcurves of those on it stand
+                for &x in &group {
+                    d.edit_face(x, |rec| rec.surface = cover.clone())?;
+                }
+                group.push(h);
+            }
+        }
+        if group.len() > 1 {
+            let whole = draft.as_ref()?.face(f)?.surface().clone();
+            on.extend(group.into_iter().map(|g| (g, whole.clone())));
+        }
+    }
+    (!on.is_empty()).then_some(())?;
+    Some((draft?, on))
 }
 
 /// Whether `refusal` can come from where a seam of `body` ends: a seam's end passed on its

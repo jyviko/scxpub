@@ -173,11 +173,7 @@ fn a_shell_open_at_a_net_round_is_never_closed_past_it() {
         for (long, by) in [(2.0, 1.0), (1.0, 1.0001), (1.0, 2.0)] {
             let cylinder = by == 1.0;
             // whether the wall `t` has to build, by whether the walls run on to the round
-            let must = |t: f64, run_on: bool| match what {
-                "whole" => cylinder || run_on,
-                "split in halves" => cylinder,
-                _ => cylinder && t > 1.45,
-            };
+            let must = |_: f64, run_on: bool| cylinder || what == "whole" && run_on;
             let net = stretched(&b, [long, by, 1.0], 0.0);
             assert!(matches!(
                 net.face(faces[0]).unwrap().surface(),
@@ -208,7 +204,11 @@ fn a_shell_open_at_a_net_round_is_never_closed_past_it() {
                     Err(e) if must(t, top > side) => {
                         wrong.push(format!("{what}: {e:?}"));
                     }
-                    Err(_) => {}
+                    Err(e) => wrong.push(format!(
+                        "LOOK {what}: refused, run on {}: {}",
+                        top > side,
+                        format!("{e:?}").chars().take(160).collect::<String>()
+                    )),
                 }
             }
         }

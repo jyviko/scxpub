@@ -54,11 +54,12 @@ use scx_brep::op::Cx;
 use scx_brep::{Brep, Changes, EdgeId, Face, FaceId, KeptUses};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent2d::Extent2d;
+use scx_num::extent3d::Extent3d;
 use scx_num::units::Length;
 use scx_surface::Surface;
 
 use crate::insert::{InsertError, MadeFace};
-use crate::own_splits::{BUDGET, one_point_set, put, round_off, side_alike};
+use crate::own_splits::{BUDGET, one_point_set, put, round_off, rounding, side_alike};
 use crate::pole_fault::unfinished;
 
 /// `out` (the pass's result from `input`, with `changes`) with its blend faces on one surface
@@ -265,6 +266,38 @@ fn net_cover(
             .flatten()
             .map(|c| (c.surface, Length::from_mm(c.apart)))
     })
+}
+
+/// `hi` put on the surface of `lo` run on over it, both faces of `draft` on NURBS surfaces: that
+/// surface, where every point of `hi` is proved to stand on it to three times the records' own
+/// rounding, read over the two faces' box `far`, with the same side out
+/// ([`Surface::continued_along`]). `lo` keeps its own surface, for
+/// the caller to put on the new one: the same points at the same parameters, so its pcurves
+/// stand. `None`, with the draft unchanged, where that is not proved, the work passes a fixed
+/// allowance, or a pcurve of `hi` has no proved gap there.
+#[must_use]
+pub fn put_on_net(
+    draft: &mut scx_brep::Draft,
+    [lo, hi]: [FaceId; 2],
+    far: &Extent3d,
+    cx: &Cx<'_>,
+) -> Option<Surface> {
+    let mut budget = Budget::new(BUDGET);
+    let (cover, apart) = {
+        let (a, b) = (draft.face(lo)?, draft.face(hi)?);
+        let (now, over) = (a.surface(), b.surface());
+        if !matches!((now, over), (Surface::Nurbs(_), Surface::Nurbs(_))) {
+            return None;
+        }
+        let within = 3.0 * rounding(far)?.zone().mm();
+        let on = now.continued_along(over, &b.uv_box()?, within, &mut budget, cx.stop);
+        let on = on.ok()??;
+        (on.surface, Length::from_mm(on.apart))
+    };
+    let mut trial = draft.clone();
+    put(&mut trial, hi, &(cover.clone(), apart), &mut budget, cx)?;
+    *draft = trial;
+    Some(cover)
 }
 
 /// Row `PF2489`: each plain Join's rib (an edge of `joined`) between two faces on one shared
