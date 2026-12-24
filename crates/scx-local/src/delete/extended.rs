@@ -353,7 +353,6 @@ fn trimmed(
     let mut kept: Vec<Vec<Vec<(Side, bool)>>> = Vec::with_capacity(cut.len());
     let mut any = false;
     // Each kept piece's box, in the frame the delete holds its boxes in.
-    let zone = body.resolution().zone().mm();
     let mut parts: Vec<Extent3d> = Vec::new();
     let mut piece_faces: Vec<Vec<FaceId>> = Vec::with_capacity(cut.len());
     for b in &cut {
@@ -376,20 +375,11 @@ fn trimmed(
                 if collapsed {
                     return Ok(None);
                 }
-                // A turned UV rectangle can include discarded material.
-                // On these supports each ruling is straight from boundary
-                // to boundary. A degree-one spline can bend at interior
-                // knots, so keep its surface bound.
-                let bounds = if !work.held.is_world()
-                    && matches!(
-                        f.surface(),
-                        Surface::Plane(_) | Surface::Cylinder(_) | Surface::Cone(_)
-                    ) {
-                    super::gap_box(b, work.held, f.id())?
-                } else {
-                    work.held.face(f, zone).ok_or(LocalDefect::NoBox)?
-                };
-                parts.push(bounds);
+                // The box over a piece's uv rectangle holds parts of the extension that the
+                // cut removed. A ruled piece is bounded by its own rim, as a deleted face is,
+                // in the same frame and with the recorded edge and use errors; a net by its
+                // points where it can bend inside.
+                parts.push(super::gap_box(b, work.held, f.id())?);
                 faces_kept.push(f.id());
                 pieces.push(marked);
             }
