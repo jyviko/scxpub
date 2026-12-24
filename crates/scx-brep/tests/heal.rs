@@ -1343,12 +1343,10 @@ fn a_split_spline_arc_joins_back_as_a_circle() {
     checked(&d);
 }
 
-#[test]
-fn an_exact_pair_whose_joint_knot_moves_a_hair_records_the_move() {
-    // PF2139 (ruled 12-06): the joint knot of two exact pieces whose removal moves the curve a
-    // hair (rounding, here a control point of the second piece moved 1e-13 in the plate's
-    // plane) comes out, and its certified removal bound is the joined edge's record. Before,
-    // an exact pair kept a joint that moved anything, and that span failed Full's InnerPoles.
+/// The plate's spline arc split in two at its middle, a control point of the second piece moved
+/// 1e-13 in the plate's plane: the draft, the vertex between the pieces, the arc's ends and the
+/// pieces.
+fn nudged_pair() -> (Draft, VertexId, [VertexId; 2], [EdgeId; 2]) {
     let (mut d, _, ids) = line_and_arc_plate(true);
     let ends = d.edge(ids[1]).unwrap().ends();
     let EdgeShape::Curve { interval, .. } = d.edge(ids[1]).unwrap().shape().unwrap().clone() else {
@@ -1377,6 +1375,16 @@ fn an_exact_pair_whose_joint_knot_moves_a_hair_records_the_move() {
         interval: nudged.domain(),
         curve: Curve::Nurbs(Arc::new(nudged)),
     };
+    (d, v, ends, [ids[1], b])
+}
+
+#[test]
+fn an_exact_pair_whose_joint_knot_moves_a_hair_records_the_move() {
+    // PF2139 (ruled 12-06): the joint knot of two exact pieces whose removal moves the curve a
+    // hair (rounding, here a control point of the second piece moved 1e-13 in the plate's
+    // plane) comes out, and its certified removal bound is the joined edge's record. Before,
+    // an exact pair kept a joint that moved anything, and that span failed Full's InnerPoles.
+    let (mut d, v, ends, _) = nudged_pair();
     let kept = d.join_curves_at(v, &doc()).unwrap().survivor;
     assert_eq!(d.edge(kept).unwrap().ends(), ends);
     let EdgeShape::Curve { curve, interval } = d.edge(kept).unwrap().shape().unwrap().clone()
@@ -1410,6 +1418,34 @@ fn an_exact_pair_whose_joint_knot_moves_a_hair_records_the_move() {
         assert!(off <= bound + 1e-15, "{off} past {bound}");
     }
     checked(&d);
+}
+
+#[test]
+fn a_joint_knot_s_removal_counts_what_the_pieces_already_stood_off() {
+    // PF7592: the pieces have no accuracy of their own, but one's uses say it stands 3e-9 off its
+    // faces. Taking the joint knot out moves the curve by some 1e-13 more: the joined edge stated
+    // that move alone.
+    let (mut d, v, _, [_, second]) = nudged_pair();
+    let stood = Accuracy::new(Length::from_mm(3e-9)).unwrap();
+    let faces: Vec<_> = d.faces().map(scx_brep::Face::id).collect();
+    for f in faces {
+        d.edit_face(f, |r| {
+            for u in r.loops.iter_mut().flat_map(|lp| lp.uses.iter_mut()) {
+                if u.edge == second {
+                    u.bound = Some(Arc::new(Recorded {
+                        acc: stood,
+                        basis: Basis::Measured,
+                    }));
+                }
+            }
+        })
+        .unwrap();
+    }
+    let kept = d.join_curves_at(v, &doc()).unwrap().survivor;
+    let rec = *d.edge(kept).unwrap().accuracy().unwrap();
+    assert!(rec.acc.length().mm() > 3e-9, "{rec:?}");
+    // a measured input makes no certificate
+    assert_eq!(rec.basis, Basis::Measured);
 }
 
 #[test]

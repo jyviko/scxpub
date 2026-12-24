@@ -283,6 +283,32 @@ fn the_removal_bound_covers_the_sampled_move_and_a_tighter_tolerance_keeps_the_k
     assert!(c.remove_knot(0.0, 1, 1.0).is_err());
 }
 
+/// The line `x = u` with a break it does not need at 1/2, held to the same line drawn on its own
+/// domain and on longer ones. The curves agree wherever both are drawn, so only the domains tell.
+#[test]
+fn a_knot_stays_where_the_curve_it_is_held_to_has_another_domain() {
+    let line = |k: &[f64]| {
+        let at = k[1..k.len() - 1].iter().map(|&u| [u, 0.0, 0.0]).collect();
+        NurbsCurve::<3>::new(kv(1, k), at, None).unwrap()
+    };
+    let c = line(&[0.0, 0.0, 0.5, 1.0, 1.0]);
+    let gone = c
+        .remove_knot_against(&line(&[0.0, 0.0, 1.0, 1.0]), 0.5, 1, 1e-9)
+        .unwrap();
+    assert_eq!(gone.removed, 1);
+    assert_eq!(gone.curve.knots(), [0.0, 0.0, 1.0, 1.0]);
+    for drawn in [
+        [0.0, 0.0, 2.0, 2.0],
+        [-1.0, -1.0, 1.0, 1.0],
+        [-1.0, -1.0, 2.0, 2.0],
+    ] {
+        let kept = c.remove_knot_against(&line(&drawn), 0.5, 1, 1e-9).unwrap();
+        assert_eq!(kept.removed, 0, "{drawn:?}");
+        assert_eq!(kept.curve, c, "{drawn:?}");
+        assert_eq!(kept.bound, 0.0, "{drawn:?}");
+    }
+}
+
 #[test]
 fn a_linear_extension_runs_along_the_end_tangents_at_the_end_speed() {
     let c = cubic();

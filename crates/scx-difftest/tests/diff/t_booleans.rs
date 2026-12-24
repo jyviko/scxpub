@@ -1826,20 +1826,19 @@ fn form_twin_booleans() {
         cs.extend(set.into_iter().map(|c| (format!("{tag}{}", c.key), c)));
     }
     let cs = crate::form_twin::in_shard(cs);
-    let rows = crate::form_twin::pass(&cs, |key, c, watch| {
+    let rows = crate::form_twin::pass(&cs.items, |key, c, watch| {
         if c.bad.is_some() || HANGS.iter().any(|(k, _)| *k == c.key) {
-            return None;
+            return Err("left out of the pass".to_owned());
         }
         let Ok(srcs) = &c.operands else {
-            return None;
+            return Err("its operands do not read".to_owned());
         };
         let doc = Document::default();
         let bodies = crate::form_twin::guarded(|| {
             srcs.iter()
                 .map(|s| scx_build(s, &doc).map_err(|l| l.why()))
                 .collect::<Result<Vec<_>, _>>()
-        })
-        .ok()?;
+        })?;
         let run = |b: &[Brep], stop: &Stop| {
             let settings = crate::proofs::settings(BUDGET);
             let mut scratch = Scratch::new();
@@ -1850,7 +1849,7 @@ fn form_twin_booleans() {
         };
         crate::form_twin::judge(key, &bodies, run, watch)
     });
-    let report = crate::form_twin::gate("booleans", &rows, TWIN_COUNT, TWIN_COUNT_FILE);
+    let report = crate::form_twin::gate("booleans", &cs, &rows, TWIN_COUNT, TWIN_COUNT_FILE);
     eprintln!("{report}");
 }
 

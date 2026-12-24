@@ -302,7 +302,14 @@ impl DraftWall {
         u: BoxJet<V>,
         near: f64,
     ) -> (Point3<BoxJet<W>>, Vec3<BoxJet<W>>) {
-        let g = self.profile.point_on(u, near, Approach::Above);
+        self.line_of(self.profile.point_on(u, near, Approach::Above))
+    }
+
+    /// The wall's line from the generator's point as a jet in `u` of one order more.
+    fn line_of<const V: usize, const W: usize>(
+        &self,
+        g: Point3<BoxJet<V>>,
+    ) -> (Point3<BoxJet<W>>, Vec3<BoxJet<W>>) {
         self.rise(
             Point3::new(g.x.to_order(), g.y.to_order(), g.z.to_order()),
             Vec3::new(g.x.partial(0), g.y.partial(0), g.z.partial(0)),
@@ -779,7 +786,10 @@ pub(super) fn fit_over(
     Ok((fit.surface, fit.bound.value(), fit.ended))
 }
 
+mod pieces;
 mod ruled;
+
+pub use pieces::MAX_WALL_ORDER;
 
 #[cfg(test)]
 mod tests;

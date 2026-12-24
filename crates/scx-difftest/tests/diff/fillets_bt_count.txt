@@ -186,7 +186,7 @@
 3374-fillet-second-bore-intersection-edge-after-the-first-r2#15 built - pin=built -
 3438-shell-outside-of-a-stepped-cylinder-with-a-variable-style-round-at-the-step#5 built - pin=built -
 3456-chamfer-all-three-edges-at-an-l-plate-s-front-corner-d1#5 built truth pin=built -
-3456-chamfer-concave-and-convex-edge-meeting-at-an-l-plate-s-front-corner-d1#5 built truth pin=built - differs=1e-4
+3456-chamfer-concave-and-convex-edge-meeting-at-an-l-plate-s-front-corner-d1#5 built truth pin=built -
 3456-chamfer-the-concave-edge-of-an-l-plate-alone-d1#5 built truth pin=built -
 3456-chamfer-the-convex-edge-of-an-l-plate-alone-d1#5 built truth pin=built -
 4047-chamfer-wall-edge-ending-on-a-cylinder-at-10-01-deg-d1#5 built truth pin=built -

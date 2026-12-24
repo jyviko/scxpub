@@ -247,6 +247,7 @@ pub(super) fn on_neighbour(
             sampled: tracer.sampled,
             exits: tracer.exits,
             exit_past_end: None,
+            to_crossing: [0.0; 2],
             proofs: tracer.proofs,
             creased: tracer.creased,
         };

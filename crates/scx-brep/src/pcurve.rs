@@ -74,9 +74,9 @@ use scx_surface::{
     Aim, Bracket, CurveKind, Definition, GapError, GapRoute, PcurveAim, PcurveError,
     PcurveFitError, Pole, Short, Standing, Surface, SurfaceKind, curve_surface_gap,
     flat_projection, is_chart_image, lifts_in_kind, pcurve_edge_gap, pcurve_edge_gap_then,
-    pcurve_gap_route, pcurve_gap_under, pcurve_of_projection, pcurve_seen_gap, pcurve_standing,
-    rounding_covers_radius, ruling_past_apex, samples_bound_a_turn, spline_off_plane,
-    spline_pcurve, standing_of, standing_rounding,
+    pcurve_gap_route, pcurve_gap_under, pcurve_net_proof, pcurve_of_projection, pcurve_seen_gap,
+    pcurve_standing, rounding_covers_radius, ruling_past_apex, samples_bound_a_turn,
+    spline_off_plane, spline_pcurve, standing_of, standing_rounding,
 };
 
 use crate::check::{dog_legs, jumps};
@@ -2491,7 +2491,6 @@ fn standing_off_bracket(
     zone: f64,
     re: f64,
 ) -> Result<Bracket, PcurveWriteError> {
-    let work = gap_work(pc, curve);
     let spline = matches!(curve, Curve::Nurbs(_))
         || matches!(surface, Surface::Nurbs(_) | Surface::Procedural(_));
     let read = |got: Result<Bracket, GapError>| match got {
@@ -2499,7 +2498,7 @@ fn standing_off_bracket(
         Err(cause) => Err(PcurveWriteError::Gap { edge, cause }),
     };
     let search = |aim| {
-        let (mut budget, stop) = (Budget::new(work), Stop::new());
+        let (mut budget, stop) = (gap_budget(surface, pc, curve, &interval), Stop::new());
         read(pcurve_edge_gap(
             surface,
             pc,
@@ -2518,10 +2517,13 @@ fn standing_off_bracket(
     // widened it twice, row PF2504), and only a gap proved within the reach is taken: the
     // wider bracket lets nothing further off through. A surface whose gap is read by its own
     // formula (`Procedural::gap_by_definition`, row PF1756) is held to no net's bound.
+    // A net that states an estimate is proved first, along the pcurve (row PF7877).
     if let Surface::Procedural(p) = surface
         && p.exact_net().is_none()
         && !p.gap_by_definition()
-        && 2.0 * p.bound() > fine
+        && let bound =
+            pcurve_net_proof(surface, pc, &interval).map_or_else(|| p.bound(), |(b, _)| b)
+        && 2.0 * bound > fine
     {
         let reach = zone.max(re);
         let mut gap = search(Aim::Decide {
@@ -2530,7 +2532,7 @@ fn standing_off_bracket(
         })?;
         // The widest bracket a search to `fine` ends at through the net, rounded as
         // `pcurve_edge_gap` widens the aim.
-        let ends_at = round_up(fine + round_up(2.0 * p.bound()));
+        let ends_at = round_up(fine + round_up(2.0 * bound));
         if gap.upper() > reach && gap.lower() <= reach && gap.width() > ends_at {
             gap = search(Aim::Width(fine))?;
         }
@@ -2555,7 +2557,7 @@ fn standing_off_bracket(
     // that one ends. A first search short of its aim is followed by a fresh second, as before.
     let wide = |g: Bracket| g.width() > fine;
     let (mut gap, narrow) = {
-        let (mut budget, stop) = (Budget::new(work), Stop::new());
+        let (mut budget, stop) = (gap_budget(surface, pc, curve, &interval), Stop::new());
         let both = (Aim::Against(zone), Aim::Width(fine));
         let once = pcurve_edge_gap_then(
             surface,
@@ -2652,8 +2654,16 @@ fn standing_off_under(
     })
 }
 
+/// The budget of a use's gap search: the points it evaluates at most ([`gap_work`]), and what
+/// the face's net is to be proved by first where it states an estimate
+/// ([`pcurve_net_proof`], row PF7877), which the search is charged too.
+pub(crate) fn gap_budget(surface: &Surface, pc: &Curve2, curve: &Curve, over: &Extent1d) -> Budget {
+    let proof = pcurve_net_proof(surface, pc, over).map_or(0, |(_, work)| work);
+    Budget::new(gap_work(pc, curve).saturating_add(proof))
+}
+
 /// The points a use's gap search evaluates at most.
-pub(crate) fn gap_work(pc: &Curve2, curve: &Curve) -> u64 {
+fn gap_work(pc: &Curve2, curve: &Curve) -> u64 {
     /// Points evaluated at most, besides `PER_KNOT`. Over the corpora the median search takes
     /// 29 and the longest 1028, a spline's as well: its spans are bounded in closed form. A
     /// search that runs out gives no bound.
@@ -2836,7 +2846,7 @@ fn searched(
         return found;
     }
     let search = |aim| {
-        let (mut budget, stop) = (Budget::new(gap_work(pc, curve)), Stop::new());
+        let (mut budget, stop) = (gap_budget(surface, pc, curve, &over), Stop::new());
         match pcurve_edge_gap(surface, pc, curve, &over, aim, &mut budget, &stop) {
             Ok(gap) | Err(GapError::Undecided { reached: gap, .. }) => Some(gap),
             Err(_) => None,
@@ -3217,7 +3227,7 @@ fn exact_throughout(image: Image<'_>, standing: Standing, zone: f64) -> Option<f
 /// by construction ([`exact_throughout`]), where the curve is proved near the surface (an import) or its edge
 /// records an accuracy.
 fn lift_gap((surface, pc, curve, over): Image<'_>, width: f64) -> Option<Length> {
-    let (mut budget, stop) = (Budget::new(gap_work(pc, curve)), Stop::new());
+    let (mut budget, stop) = (gap_budget(surface, pc, curve, &over), Stop::new());
     let gap = match pcurve_edge_gap(
         surface,
         pc,

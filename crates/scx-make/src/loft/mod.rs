@@ -37,6 +37,7 @@ mod points;
 mod rails;
 mod reverse;
 mod runs;
+mod scale;
 mod section;
 mod sheet;
 mod slab;
