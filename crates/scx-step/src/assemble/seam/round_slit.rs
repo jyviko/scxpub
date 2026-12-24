@@ -626,7 +626,7 @@ mod tests {
         };
         let (whole, half) = (net(0.0), net(0.5));
         for (what, n, from, dropped) in [
-            ("round u", whole.clone(), -5.0, false),
+            ("round u", whole.clone(), -5.0_f64, false),
             ("round v", whole.swapped(), -5.0, false),
             ("one pole", half, 3.0, true),
         ] {
