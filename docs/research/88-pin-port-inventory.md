@@ -157143,10 +157143,14 @@ two rounds are tangent to the top there, so to each other, and the mitre was ref
   the shared rails on the two sides of a split where the support changes surface, and the rails `r (1 / cos a - 1)` apart there, at most the pin's
   corner tolerance. Nothing is tried before or after it. The round is cut by the plane through both ends that holds the support's normal, where the
   pin joins the ends by a straight trim.
-- `plan::rails_cross_once`: two circle rounds may reach the split as far apart as that tolerance.
+- `turn::slight::turns` decides it once, in the plan (`Corner::slight`): one radius asked for both, at least one round a net, side rails that leave at
+  one point. Only then may the two rails reach the split as far apart as that tolerance (`plan::rails_cross_once`); every other pair keeps the
+  approximation tolerance, so its split stays a side edge where it did.
+- Both uses of the rib record how far it stands off the round as its face keeps it, proved over the whole rib, also inside the zone: the fit is made on
+  nets carried on past the rounds, and a closed form may be of a curve only near the rib.
 - `BlendFace::meet` (was `side_meet`): the second round's shared rail ends on the first's vertex there, its gap recorded, as the side rails do at
   the sharp edge since row PF4528.
 - Not exact: the true crossing of the two rails is `r a / 2` off the split (at most 9e-4 mm in the cases here); the rib ends at the split.
 - Result: the 21 slopes and radii the pin builds are built, Full clean (4 before). Their NURBS twins are all built at the same size; for six of
-  them the full check finds nothing wrong but does not decide a pair of faces almost tangent beside the vertex they share (`SsiRefused`).
+  them the full check finds nothing wrong but does not decide a pair of faces almost tangent beside the vertex they share (`SsiRefused`, row PF8004; the test names the pairs).
 - Tests: `slight_turn_smooth_end`. sampled: none. retries: none.
