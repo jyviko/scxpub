@@ -2223,3 +2223,115 @@ fn closing_a_rim_at_a_tangent_cut_does_not_keep_the_old_chord_end() {
         close(vol(&done.body), vol(&reference));
     }
 }
+
+#[test]
+fn a_flat_at_the_small_end_of_a_taper_heals_both_rims() {
+    let frame = Frame::new(Point3::new(0., 0., -8.5), Vec3::Z, Vec3::X).unwrap();
+    let taper = with_cx(|cx| scx_make::cone(&frame, [mm(11.), mm(10.)], mm(17.), cx))
+        .unwrap()
+        .body;
+    let clip = |x: f64| {
+        combine(
+            &taper,
+            &block_at([x, -15., -15.], [15. - x, 24.5, 30.]),
+            BooleanOp::Intersect,
+        )
+    };
+    let reference = clip(-15.);
+    let pick = |b: &Brep, n: Vec3| {
+        b.faces()
+            .find(|f| matches!(f.surface(), Surface::Plane(p) if p.frame().z().as_vec().dot(n).abs() > 0.99))
+            .unwrap()
+            .id()
+    };
+    for (x, k) in [
+        (-9.99, 1.),
+        (-10., 1.),
+        (-10.01, 1.),
+        (-10., 0.25),
+        (-10., 4.),
+    ] {
+        let mut draft = clip(x).edit();
+        let scale = scx_num::math::Affine::uniform_scaling(Point3::ORIGIN, k).unwrap();
+        draft.transform(&scale, &doc()).unwrap();
+        let stock = draft.finish(&doc()).unwrap().0;
+        let cap = stock
+            .faces()
+            .find(|f| {
+                matches!(f.surface(), Surface::Plane(p)
+                    if p.frame().z().as_vec().z.abs() > 0.99 && p.frame().origin().z > 0.)
+            })
+            .unwrap()
+            .id();
+        let cut = pick(&stock, Vec3::X);
+        let first = healed(&stock, &[cut], vol(&reference) * scx_num::fmath::powi(k, 3));
+        let kept = first.changes.faces.kept(cap);
+        assert_eq!(kept.len(), 1);
+        assert_eq!(
+            first.body.face(kept[0]).unwrap().surface(),
+            stock.face(cap).unwrap().surface()
+        );
+        assert_eq!(counts(&first.body), counts(&reference));
+        assert!(first.changes.faces.kept(cut).is_empty());
+        let other = pick(&first.body, Vec3::Y);
+        let whole = healed(
+            &first.body,
+            &[other],
+            vol(&taper) * scx_num::fmath::powi(k, 3),
+        );
+        assert_eq!(counts(&whole.body), [3, 3, 2]);
+        let solid = &whole.body;
+        let seam = solid
+            .edges()
+            .find(|e| {
+                let mut fins = e.fins();
+                matches!((fins.next(),fins.next()),(Some(a),Some(b)) if a.face==b.face)
+            })
+            .unwrap();
+        assert_ne!(seam.start().id(), seam.end().id());
+        assert!(
+            solid
+                .edges()
+                .filter(|e| e.id() != seam.id())
+                .all(|e| e.start().id() == e.end().id())
+        );
+    }
+}
+
+#[test]
+fn a_distant_flat_stays_clear_of_a_rotated_spherical_cap() {
+    let ball = with_cx(|cx| scx_make::sphere(&Frame::WORLD, mm(11.), cx))
+        .unwrap()
+        .body;
+    let first = combine(
+        &ball,
+        &block_at([-15., -15., -15.], [30., 24.5, 30.]),
+        BooleanOp::Intersect,
+    );
+    let tool = block_at([-9.75, -15., -15.], [24.75, 30., 30.]);
+    for a in [0., -0.47, 0.23] {
+        let m = scx_num::math::Affine::rotation(Point3::ORIGIN, Vec3::new(1., 2., 3.), a).unwrap();
+        let turn = |b: &Brep| {
+            let mut draft = b.edit();
+            draft.transform(&m, &doc()).unwrap();
+            draft.finish(&doc()).unwrap().0
+        };
+        let expected = turn(&first);
+        // Cut in the placed frame, as when the second flat is moved.
+        let part = combine(&expected, &turn(&tool), BooleanOp::Intersect);
+        let pick = |n: Vec3| {
+            part.faces().find(|f|matches!(f.surface(),Surface::Plane(t) if t.frame().z().as_vec().dot(m.apply_vec(n)).abs()>0.99)).unwrap().id()
+        };
+        let id = pick(Vec3::X);
+        let other = pick(Vec3::Y);
+        let made = healed(&part, &[id], vol(&expected));
+        assert_eq!(counts(&made.body), counts(&expected));
+        assert!(made.changes.faces.kept(id).is_empty());
+        let retained = made.changes.faces.kept(other);
+        assert_eq!(retained.len(), 1);
+        assert_eq!(
+            made.body.face(retained[0]).unwrap().surface(),
+            part.face(other).unwrap().surface()
+        );
+    }
+}
