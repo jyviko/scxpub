@@ -640,53 +640,73 @@ fn searched_off(
     }
 }
 
-/// The bound of a use joined from two pieces that run on, of the bounds `a` and `b` ([`larger`]).
-/// Where one states a length under `zone` and the other none ([`Recorded::larger_covers`]) the
-/// larger is no bound of the second, so it is raised to how far the joined image `pc` lies from
-/// the joined `curve` (row PF8402): at most `zone`, which the use without a figure had before,
-/// unless more is proved. `None` where neither has a record.
+/// No bound of a joined use is known to hold ([`joined_bound`]): the pieces stay two.
+pub(crate) struct Unbounded;
+
+/// The bound of a use joined from two pieces that run on, whose bounds are `a` and `b`.
+///
+/// Each is of its own piece's image and edge. Where `same` says that both go on in the joined use
+/// as they were, in one parameter, the larger ([`larger`]) holds of the whole, unless one piece
+/// states a length under `zone` and the other none ([`Recorded::larger_covers`]). Anywhere else
+/// neither says enough of the joined image, which may be the one piece's line carried on beside
+/// the other's (review 1266E: `2^-41` aside on a steep net, `2^-11` mm off): how far `pc` lies from
+/// `curve` over the whole `interval` is read anew (row PF8402). That is stated where it is more
+/// than the pieces state, and never made less. [`Unbounded`] where it is proved to be more than
+/// they allow (the larger, or `zone`), no search bounds it, or it is no accuracy.
 ///
 /// The sample site and arms are [`off_face`]'s, of the image alone.
 ///
-/// perf: PF8402: one gap search for each such use, only where the two records differ so.
+/// perf: PF8402: one gap search for each such use.
 pub(crate) fn joined_bound(
     [a, b]: [Option<&Arc<Recorded>>; 2],
+    same: bool,
     (surface, pc, curve, interval): (&Surface, &Curve2, &Curve, &Extent1d),
     zone: Length,
     proofs: Proofs,
-) -> Option<Arc<Recorded>> {
-    let kept = larger(a, b)?;
-    if Recorded::larger_covers(a.map(Arc::as_ref), b.map(Arc::as_ref), zone) {
-        return Some(kept);
+) -> Result<Option<Arc<Recorded>>, Unbounded> {
+    let kept = larger(a, b);
+    if same && Recorded::larger_covers(a.map(Arc::as_ref), b.map(Arc::as_ref), zone) {
+        return Ok(kept);
     }
-    let most = zone.mm();
+    let stated = kept.as_deref().and_then(Recorded::stated);
+    let allowed = stated.map_or(zone, |s| s.length().max(zone)).mm();
     let read = pcurve_gap_under(
         proofs,
         (surface, pc, curve, interval),
         zone,
         || {
-            let aim = Aim::Width(most / 1024.0);
+            let aim = Aim::Width(zone.mm() / 1024.0);
             let mut budget = gap_budget(surface, pc, curve, interval);
             let gap = pcurve_edge_gap(surface, pc, curve, interval, aim, &mut budget, &Stop::new());
-            Ok::<_, core::convert::Infallible>(reached(gap).map_or(most, |g| {
-                if g.exceeds(most) == Some(true) {
-                    g.upper()
-                } else {
-                    g.upper().min(most)
-                }
-            }))
+            // a search that ends short has proved its upper end all the same
+            Ok::<_, core::convert::Infallible>(
+                reached(gap)
+                    .filter(|g| g.exceeds(allowed) != Some(true))
+                    .map(|g| g.upper()),
+            )
         },
-        Length::mm,
+        |twice| Some(twice.mm()),
     );
     let Ok(read) = read;
     let (off, stamp) = read.into_parts();
-    // a distance that is no accuracy is no figure either
-    let acc = Accuracy::new(kept.acc.length().max(Length::from_mm(off))).unwrap_or(kept.acc);
-    let mut record = restated(&kept, acc);
-    if let Some(owed) = stamp.into_basis() {
+    let off = Accuracy::new(Length::from_mm(off.ok_or(Unbounded)?)).ok_or(Unbounded)?;
+    let owed = stamp.into_basis();
+    // two that state none are within the resolution, and so is the joined one, proved
+    let silent = [a, b].into_iter().flatten().all(|r| r.stated().is_none());
+    if silent && owed.is_none() && off.length() <= zone {
+        return Ok(kept);
+    }
+    let mut record = match &kept {
+        Some(k) => restated(k, if off > k.acc { off } else { k.acc }),
+        None => Recorded {
+            acc: off,
+            basis: Basis::Measured,
+        },
+    };
+    if let Some(owed) = owed {
         record.basis = record.basis.join(owed);
     }
-    Some(Arc::new(record))
+    Ok(Some(Arc::new(record)))
 }
 
 /// What two figures owe together, `None` where neither owes.

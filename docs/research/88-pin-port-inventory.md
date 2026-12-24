@@ -159608,3 +159608,25 @@ Instructions (user) of the move alone, release, one core, `examples/pole_beside_
 - `Candidates::cut` (scx-ssi `pieces.rs`) asked for 16 ulps more than its piece to make up for the cut; it asks for the piece now.
 - Pin: `BezierPatches::pieces_about` cuts at the same rounded share and widens it by 8 eps each way, which covers it.
 - sampled: none. retries: none. slow-downs: none expected, not measured. pin-shape: none.
+## PF8402: an edge made of two states no less than either piece stands off (12-24, area-mixed-record-1)
+
+- An edge or a use that states no length lies within the body's resolution (`1e-5` mm) of its faces, no nearer. Where two
+  pieces ran on into one, one stating a finer length and the other none, the Boolean's join stated the finer one for both.
+- Reached by a body: two blocks flush at x = 10, the front edge of one within 1e-9 and saying so, that of the other 4e-6 off
+  the front face and saying nothing (a valid body). Their union had one edge on the second one's line, 4e-6 off, stating 1e-9.
+- Edges (`join_plan`): the larger record goes through `Draft::joined_record`, which raises it to how far the piece without a
+  length lies from its faces, read as a healed pair's is (PF7512, `over_unstated`), and adds how far the kept line lies from
+  the piece it was not taken from, past the rounding of copies. No certificate is kept where either was needed. Two records
+  that both state a length on one curve, and two that state none, are as before.
+- Uses (`Draft::kept_run_on`, a seam used both ways): the pieces' records stand only where both images and edges go on as they
+  were, in one parameter to the bit. Elsewhere, and for the mixed pair, the joined image is read against the joined edge anew
+  (`joined_bound`); where it is proved farther than the pieces allow, or nothing bounds it, the pieces stay two (review 1266E:
+  lines 2^-41 apart on a steep net, taken as one, 2^-11 mm off under a record of 2e-5). The way taken for an edge used once (PF8167) still leaves such a pair to the writer.
+- Left: the uses a healed pair joins (`join_uses`, `join_chain_uses` in `draft/heal.rs`) still take the larger bound; PF6571
+  holds the rest (one certificate over a measured piece of a smaller length; two lines apart that both state nothing).
+- Tests: scx-boolean `a_joined_edge_states_no_less_than_either_piece_stands_off` (both operand orders, each edge stored either
+  way, either piece silent, with and without a debt); scx-brep
+  `a_joined_record_is_true_of_the_piece_that_states_nothing` (line and arc, Prove and Sample) and
+  `a_seam_s_piece_that_states_no_length_is_covered_by_the_joined_one`.
+- sampled: `BoundSite::PcurveEdgeGap` at two more callers, prove+sample. retries: none. slow-downs: one or two gap searches a
+  face for each such pair; not measured.
