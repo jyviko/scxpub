@@ -784,6 +784,7 @@ fn a_certificate_becomes_records_with_the_callers_keys() {
         definitions: None,
         walls: None,
         read: None,
+        displaced: false,
     };
     let curve = c.curve.cert(reads);
     assert_eq!(
@@ -868,6 +869,7 @@ mod plane;
 mod pole_floor;
 mod pole_limit;
 mod region;
+mod restated;
 mod rim_contact;
 mod rim_corner;
 mod rim_curves;

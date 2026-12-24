@@ -474,6 +474,15 @@
 //! and depth; else the pair is undecided. A finer ask that runs out of budget leaves the pair as
 //! any ask that does.
 //!
+//! **A crossing with no place** (row `PF7605`). A branch the surfaces cross along may claim its
+//! distance from both surfaces alone, as the surfaces traced stood off the stored ones
+//! ([`Withheld::Displaced`]): where they are nearly tangent that does not say where the stored ones
+//! cross, which may be any way along either. It is no touch, and there is no curve to score, so
+//! the pair is unsettled as above: the other branches' proved crossings are found, and none
+//! leaves the pair undecided, never clean. A branch through a crossing strip
+//! ([`Withheld::Strip`], PF3776) is not read so: the surfaces traced are the stored ones and the
+//! strip is a place within the coincidence of both, read as one place, as it was before the row.
+//!
 //! Every ask that names no shared piece is asked once, as before the row: asked
 //! finely at once, the rounds of ordinary bodies cost ten to thirty times as much.
 //!
@@ -690,7 +699,9 @@ use scx_nurbs::Approach;
 use scx_nurbs_surface::{Boundary, NurbsSurface, ParamAxis, closure};
 use scx_ssi::SsiError;
 use scx_ssi::analytic::{self, Contact, Intersection};
-use scx_ssi::general::{self, Away, Branch, CurveBound, March, OnSurface, SharedRegion, Traced};
+use scx_ssi::general::{
+    self, Away, Branch, CurveBound, March, OnSurface, SharedRegion, Traced, Withheld,
+};
 use scx_surface::certificate::{Analytic, Proof, on_analytic};
 use scx_surface::{
     Aim, Bracket, Closed, GapError, RecognizeKinds, Short, Surface, SurfaceError, curve_curve_gap,
@@ -3207,6 +3218,9 @@ fn pair<'n, 'b: 'n>(
     };
     // A crossing branch's 3D curve, as the curve kind the scores read, with its distance from
     // the intersection. A contact's bound is of the surfaces alone, and cannot widen a score.
+    // Nor can a crossing's whose place is not claimed: it leaves the pair unsettled (module doc,
+    // "A crossing with no place").
+    unsettled |= traced.iter().flat_map(|t| &t.branches).any(unplaced);
     let fitted: Vec<(Curve, &Branch, Length)> = traced
         .iter()
         .flat_map(|t| &t.branches)
@@ -3236,7 +3250,9 @@ fn pair<'n, 'b: 'n>(
         }
         for tr in &traced {
             for br in &tr.branches {
-                if let CurveBound::ToSurfaces(d) = br.certificate.curve {
+                if let CurveBound::ToSurfaces(d) = br.certificate.curve
+                    && !unplaced(br)
+                {
                     t.curves
                         .push((Curve::Nurbs(br.curve.clone()), d, br.curve.domain()));
                 }
@@ -3589,6 +3605,12 @@ fn pair<'n, 'b: 'n>(
         }),
     }
     Ok(())
+}
+
+/// Whether the stored surfaces cross along `b` at a place it does not claim (module doc, "A
+/// crossing with no place").
+fn unplaced(b: &Branch) -> bool {
+    b.withheld() == Some(Withheld::Displaced)
 }
 
 /// The answer an ask is read by once its finer one is in, and whether it leaves the place

@@ -60,6 +60,7 @@ mod patch;
 mod pieces;
 mod plane;
 mod region;
+mod restated;
 mod rim_curves;
 mod rim_point;
 mod rims;
@@ -87,7 +88,7 @@ pub use sampled::{
 };
 pub use traced::{
     Away, Branch, Certificate, CurveBound, Definitions, End, Ends, Node, NodeKind, OnSurface,
-    Reading, Rim, SharedRegion, Strip, Touch, Traced, WallSpans,
+    Reading, Rim, SharedRegion, Strip, Touch, Traced, WallSpans, Withheld,
 };
 pub use zeros::{
     Interrupted, RimSide, Stall, StallWhy, ZeroChain, ZeroRim, ZeroTrace, trace_zeros,
@@ -95,13 +96,13 @@ pub use zeros::{
 };
 
 use std::marker::PhantomData;
-use std::sync::Arc;
 
 use scx_curve::{Curve, Curve2};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Decision, DecisionSite, Owed, Proofs};
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
+use scx_num::interval::round_up;
 use scx_num::units::{Accuracy, Length, Resolution, coincident};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::Point3;
@@ -777,19 +778,45 @@ fn moved(
     };
     // Each surface's move into the frame is kept with the store for the pair's other asks
     // and later pairs in the same frame (row PF3625).
-    let mut moved_in = |l: &local::Local, s: &Surface| -> Option<Arc<Surface>> {
+    let mut moved_in = |l: &local::Local, s: &Surface| -> Option<local::Asked> {
         match store.as_deref_mut() {
             Some(st) => st
                 .moved
                 .entry(id(s, l.bits()))
-                .or_insert_with(|| l.surface(s).map(|(s, _)| Arc::new(s)))
+                .or_insert_with(|| l.asked(s))
                 .clone(),
-            None => l.surface(s).map(|(s, _)| Arc::new(s)),
+            None => l.asked(s),
         }
     };
-    let local =
-        local::Local::of(a, ae, b, be).and_then(|l| Some((l, moved_in(&l, a)?, moved_in(&l, b)?)));
-    let frame = local.as_ref().map_or([0; 3], |(l, _, _)| l.bits());
+    // Where a side kept a point stands off its stored place, both surfaces' displacements are in
+    // what is asked and answered (row PF7605): in the accuracies, in the gaps the definitions are
+    // proved with, and in every bound of the answer (`restated`). An accuracy that cannot hold
+    // its own declines the move: the pair is asked where it lies.
+    let local = local::Local::of(a, ae, b, be).and_then(|l| {
+        let (la, lb) = (moved_in(&l, a)?, moved_in(&l, b)?);
+        let off = if la.pole || lb.pole {
+            [la.off, lb.off]
+        } else {
+            [0.0; 2]
+        };
+        let wide = restated::accuracies(acc, off)?;
+        Some((l, [la.surface, lb.surface], off, wide))
+    });
+    let frame = local.as_ref().map_or([0; 3], |(l, ..)| l.bits());
+    let (acc, gaps) = match &local {
+        Some((_, _, off, wide)) => {
+            let [oa, ob] = *off;
+            let with = |[ga, gb]: [f64; 2]| {
+                if *off == [0.0; 2] {
+                    [ga, gb]
+                } else {
+                    [round_up(ga + oa), round_up(gb + ob)]
+                }
+            };
+            (*wide, gaps.map(with))
+        }
+        None => (acc, gaps),
+    };
     let mut keep: Keep<'_> = store.map(|st| (st, [id(a, frame), id(b, frame)]));
     let mut here = |a: &Surface, b: &Surface| {
         // A rim stretch with a touch on it is answered by the along reading, decided before
@@ -944,9 +971,12 @@ fn moved(
             t
         }
     };
-    if let Some((l, la, lb)) = local {
+    if let Some((l, [la, lb], off, _)) = local {
+        let s = [&*la, &*lb];
         let (t, owed) = here(&la, &lb).map_err(|e| l.error(e))?;
-        Ok((l.traced(compacted(t, [&*la, &*lb], budget))?, owed))
+        let t = compacted(t, s, budget);
+        let t = restated::restated(t, s, off, budget, stop)?;
+        Ok((l.traced(t)?, owed))
     } else {
         let (t, owed) = here(a, b)?;
         Ok((compacted(t, [a, b], budget), owed))
