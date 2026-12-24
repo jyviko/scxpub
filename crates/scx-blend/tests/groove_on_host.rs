@@ -459,10 +459,10 @@ fn a_turned_slits_bevels_that_run_round_are_decided() {
     }
 }
 
-/// Row `PF7435`: 2.4e-5 past the wrap a long rail of each bevel gets no band; at 5 degrees the
-/// union refuses the torus against a bevel.
+/// 2.4e-5 past the wrap a long rail of each bevel gets no band (row `PF7774`); at 5 degrees the
+/// union refuses the torus against a bevel (row `PF7775`).
 #[test]
-#[ignore = "PF7435: no band along a rail at 15 degrees, and a union refused at 5"]
+#[ignore = "PF7774, PF7775: no band along a rail at 15 degrees, and a union refused at 5"]
 fn turned_slits_whose_rails_nearly_touch_are_decided() {
     for (tilt, s, want) in [(15.0, 1.412_966, 69_019.163_01), (5.0, 1.5, 69_010.202)] {
         turned_at_union(tilt, (6.15, 5.0), s, Proofs::Sample, want);
