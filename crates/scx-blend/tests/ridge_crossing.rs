@@ -458,3 +458,41 @@ fn a_spent_budget_is_said_wherever_it_runs_out() {
         );
     }
 }
+
+/// A budget that runs out in the crossing test of the new faces is said (row `PF8245`): at every
+/// limit up to what the round spends with none, it is refused as spent, or built owing the proof
+/// on the walls it grew, never built without either. At 4347 units a pair of the round itself is
+/// lost, which no debt stood for: it was built there, and is refused. The round's own spend is not
+/// enough for it, each pair being granted its share of what is left; 16 times that is.
+#[test]
+fn a_budget_spent_in_the_crossing_test_is_said_at_every_limit() {
+    let b = crossed(60.0);
+    let edges = at_crossing(&b);
+    let owes = |b: &Brep| {
+        scx_brep::op::deferred(b)
+            .iter()
+            .any(|(_, owed)| *owed == scx_num::cert::Owed::CrossPairs)
+    };
+    for proofs in [Proofs::Sample, Proofs::Prove] {
+        let ask = |limit| round_with(&b, &edges, 1.0, proofs, Vec::new(), limit);
+        let (built, used) = ask(None);
+        assert!(!owes(&built.unwrap()), "{proofs:?}");
+        assert!(used > 4347, "{proofs:?}: {used}");
+        for limit in 4347..=used {
+            match ask(Some(limit)).0 {
+                Ok(out) => {
+                    assert!(limit > 4347, "{proofs:?}: built at {limit}");
+                    assert!(owes(&out), "{proofs:?}, {limit} of {used}: built, not said");
+                }
+                Err(e) => assert_eq!(
+                    e.kind(),
+                    scx_num::error::ErrorKind::Exhausted,
+                    "{proofs:?}, {limit} of {used}: {e}"
+                ),
+            }
+        }
+        let (ample, spent) = ask(Some(16 * used));
+        assert!(!owes(&ample.unwrap()), "{proofs:?}: 16 times {used}");
+        assert_eq!(spent, used, "{proofs:?}");
+    }
+}
