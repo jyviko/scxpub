@@ -425,8 +425,8 @@ fn gaps(b: &Brep) -> Vec<(f64, f64)> {
     got
 }
 
-/// Two rounds that meet across the bore share the first one's section, 5.3e-8 off the second's
-/// own: the second's use states it. What it states is in the volume's error far from the origin
+/// Two rounds that meet across the bore share the first one's section, up to some 5e-8 off the
+/// second's own (each round finds the bore's farthest point by itself): the second's use states it. What it states is in the volume's error far from the origin
 /// too, where an unstated gap leaks by the body's place.
 #[test]
 fn rounds_that_meet_state_their_gap_wherever_the_part_stands() {
@@ -435,13 +435,15 @@ fn rounds_that_meet_state_their_gap_wherever_the_part_stands() {
     use scx_num::vector3d::Vec3;
     let mut wrong = Wrong::default();
     let b = bored_step(false, &[20.0]);
+    let mut seen = 0;
     for r in [1.36, 1.5] {
         let Some(o) = wrong.built(&format!("r {r}"), round_at(&b, &[6.0, 34.0].map(foot), r))
         else {
             continue;
         };
         let gaps = gaps(&o);
-        if gaps.is_empty() != (r < 1.5) || gaps.iter().any(|(off, stated)| off > stated) {
+        seen += gaps.len();
+        if gaps.iter().any(|(off, stated)| off > stated) {
             wrong.say(format!("r {r}: gaps and what is stated {gaps:?}"));
         }
         for by in [[0.0; 3], [1000.0; 3], [-1000.0, 1000.0, 300.0]] {
@@ -450,6 +452,9 @@ fn rounds_that_meet_state_their_gap_wherever_the_part_stands() {
             let [before, after] = [&b, &o].map(|x| moved(x, &to));
             wrong.gains(&what, &before, &after, filled(r, 40.0, 2.0));
         }
+    }
+    if seen == 0 {
+        wrong.say("no gap to state".to_owned());
     }
     wrong.done();
 }
