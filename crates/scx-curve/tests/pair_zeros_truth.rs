@@ -1001,42 +1001,46 @@ fn a_crossing_is_placed_where_it_is_however_uneven_the_curves_run() {
     }
 }
 
-/// A line along a curve that runs so unevenly that Newton's steps for its parameter leap from end
-/// to end, from its middle to past its end: the ends of the run are the same places of both,
-/// whichever parameter runs faster, and what each curve is known within holds the whole of it and
-/// little more.
+/// A line along a curve that runs one way but so unevenly that Newton's steps for the curve's
+/// parameter where the line begins, from the middle of the run, end past the whole of it: the
+/// ends of the run are the same places of both, and what each curve is known within holds the
+/// whole of it and little more.
 #[test]
 fn the_ends_of_a_run_are_enclosed_however_uneven_the_curves_run() {
-    let b = uneven(0.0);
-    // the same line at two paces: `x` from 0.2 to 1.2
-    for pace in [1.0, 1e-3] {
-        let axis = Curve::Line(Line::new(p(0.2, 0.0, 0.0), Vec3::new(pace, 0.0, 0.0)).unwrap());
-        let (over, unit) = (ext(0.0, 1.0 / pace), ext(0.0, 1.0));
-        for (i, found) in [railed(&axis, over, &b, unit), railed(&b, unit, &axis, over)]
-            .into_iter()
-            .enumerate()
-        {
-            let [run] = found[..] else {
-                panic!("{pace} {i}: {found:?}")
-            };
-            let to = run.to.unwrap_or_else(|| panic!("no run: {run:?}"));
-            let curves = if i == 0 { [&axis, &b] } else { [&b, &axis] };
-            let x = |at: [f64; 2]| [curves[0].point(at[0]).x, curves[1].point(at[1]).x];
-            let mut ends = [x(run.at), x(to)];
-            ends.sort_by(|p, q| p[0].total_cmp(&q[0]));
-            // the spline ends at x = 1.01
-            for (end, truth) in ends.iter().zip([0.2, 1.01]) {
-                assert!(
-                    end.iter().all(|x| (x - truth).abs() < 2.5e-6),
-                    "{pace} {i}: {ends:?}"
-                );
-            }
-            for (c, within) in curves.iter().zip(run.within) {
-                let [lo, hi] = [within.min(), within.max()].map(|t| c.point(t).x);
-                assert!(
-                    lo <= 0.2 + 1e-12 && hi >= 1.01 - 1e-12 && lo > 0.19 && hi < 1.02,
-                    "{pace} {i}: {lo} {hi}"
-                );
+    let b = bezier(&[0.0, 0.001, 0.576, 0.583, 0.589, 0.933, 1.0].map(|x| [x, 0.0, 0.0]));
+    let unit = ext(0.0, 1.0);
+    for truth in [[0.003, 0.9], [0.003, 0.98], [0.2, 0.9]] {
+        // the line at three paces
+        for pace in [1e3, 1.0, 1e-3] {
+            let along = Vec3::new(pace, 0.0, 0.0);
+            let axis = Curve::Line(Line::new(p(truth[0], 0.0, 0.0), along).unwrap());
+            let over = ext(0.0, (truth[1] - truth[0]) / pace);
+            for (i, found) in [railed(&axis, over, &b, unit), railed(&b, unit, &axis, over)]
+                .into_iter()
+                .enumerate()
+            {
+                let [run] = found[..] else {
+                    panic!("{truth:?} {pace} {i}: {found:?}")
+                };
+                let to = run.to.unwrap_or_else(|| panic!("no run: {run:?}"));
+                let curves = if i == 0 { [&axis, &b] } else { [&b, &axis] };
+                let x = |at: [f64; 2]| [curves[0].point(at[0]).x, curves[1].point(at[1]).x];
+                let mut ends = [x(run.at), x(to)];
+                ends.sort_by(|p, q| p[0].total_cmp(&q[0]));
+                for (end, truth) in ends.iter().zip(truth) {
+                    assert!(
+                        end.iter().all(|x| (x - truth).abs() < 2.5e-6),
+                        "{pace} {i}: {ends:?}"
+                    );
+                }
+                for (c, within) in curves.iter().zip(run.within) {
+                    let [lo, hi] = [within.min(), within.max()].map(|t| c.point(t).x);
+                    let slack = [truth[0] - lo, hi - truth[1]];
+                    assert!(
+                        slack.iter().all(|s| (-1e-12..1e-5).contains(s)),
+                        "{truth:?} {pace} {i}: {lo} {hi}"
+                    );
+                }
             }
         }
     }
