@@ -532,10 +532,11 @@ pub(crate) fn read(
     for (i, rim) in rims.iter_mut().enumerate() {
         let edge = rim.uses.first().map(|u| u.edge).ok_or(Unlaid::Rims)?;
         let mut here = [false; 2];
-        for (k, z) in [ball.z, -ball.z].into_iter().enumerate() {
+        let poles = [ball.z, -ball.z].into_iter();
+        for ((z, on), holds) in poles.zip(&mut here).zip(&mut rim.holds) {
             match beside(draft, &rim.uses, &ball, z, zone).ok_or(Unlaid::PoleOnRim(edge))? {
-                Beside::On => here[k] = true,
-                Beside::Off { held } => rim.holds[k] = held,
+                Beside::On => *on = true,
+                Beside::Off { held } => *holds = held,
             }
         }
         if here != [false; 2] {
