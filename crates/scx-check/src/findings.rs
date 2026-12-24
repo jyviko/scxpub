@@ -86,7 +86,9 @@
 //!
 //! - [`Finding::SurfaceFlaw`]: the surface is a point or a curve, has an internal pole or a
 //!   degenerate control row, or its net doubles back. These are the pin's sampled tests,
-//!   not proved bounds, and say so in their `basis`.
+//!   not proved bounds, and say so in their `basis`. An offset surface whose sides run
+//!   together, or cross, no farther from a seam edge of its face than that edge records has
+//!   none there (`PF7493`).
 //!
 //! and by the nesting of each face's loops ([`crate::nest_loops`], the pin's face test 37):
 //!

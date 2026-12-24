@@ -270,6 +270,14 @@ pub enum TopologyCause {
         /// The face.
         face: FaceId,
     },
+    /// Possible interference: a moved face may pass another whole on its way, which the edit
+    /// would leave where it was. Read by heights, so the other may as well stand clear.
+    MayPass {
+        /// The moved face.
+        face: FaceId,
+        /// The one it may pass.
+        passed: FaceId,
+    },
 }
 
 /// What the offset executive does not do yet ([`OffsetError::Unsupported`]).

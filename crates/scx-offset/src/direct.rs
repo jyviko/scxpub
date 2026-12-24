@@ -36,6 +36,8 @@
 //! On a round bar with square ends, a shallow side flat can lose
 //! or recover a chord at either end, or disappear at the last one.
 //! Other flats must stay clear of its sweep.
+//! A cap that passes a whole conical band (a chamfer or a countersink)
+//! goes on along the cylinder behind it, short of its far rim (`rim`).
 //! Other inputs go to the local operator.
 //!
 //! Changes are relative to the original body, including re-created faces.
@@ -59,6 +61,7 @@ use crate::breakthrough::Read;
 mod end;
 mod feature;
 mod return_bevel;
+mod rim;
 mod separated;
 mod shoulder;
 mod slide;
@@ -641,6 +644,17 @@ fn bare(
     let mut budget = cx.budget();
     // A declined search also spends part of this call's allowance.
     let closes = vanish::all(body, faces, request, cx, &mut budget)?;
+    if !closes && let Some(mut healed) = rim::heal(body, faces, request, cx, &mut budget)? {
+        // Account for both searches and closing the old land once.
+        healed.report = scx_brep::op::Report {
+            work: budget.used(),
+            ..healed.report
+        };
+        let moved = cx.metered(&mut budget, |cx| {
+            construct(&healed.body, faces, request, false, cx)
+        })?;
+        return Ok(healed.then(moved));
+    }
     let scan = budget.used();
     let mut made = cx.metered(&mut budget, |cx| {
         construct(body, faces, request, closes, cx)
@@ -770,7 +784,7 @@ fn construct(
         return Ok(include(own(made), prior));
     }
     let prior = remaining.used();
-    let mut made = window::local(body, faces, request, cx, &mut remaining)?;
+    let mut made = window::local(body, faces, request, false, cx, &mut remaining)?;
     made.report = scx_brep::op::Report {
         work: remaining.used() - prior,
         ..made.report

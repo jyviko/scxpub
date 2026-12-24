@@ -1621,10 +1621,11 @@ pub(super) fn own_band(
         uses: vec![r_hi, r_lo],
         of: a.face,
     });
+    // In the frame the gate holds its boxes in, as every other closure's.
     let reach = made
         .body
         .face(made.faces)
-        .and_then(scx_brep::Face::bounding_box)
+        .and_then(|f| work.held.face(f, body.resolution().zone().mm()))
         .ok_or(LocalDefect::NoBox)?;
     Ok(Some(reach))
 }
@@ -1882,10 +1883,12 @@ pub(super) fn own_band_run(
     let ci = plan.edges.len();
     plan.edges.push((ccurve.clone(), civl, [x_own; 2]));
     let mut ends = vec![(mi, usize::from(mfwd)), (ci, 0), (ci, 1)];
+    // In the frame the gate holds its boxes in, as every other closure's.
+    let zone = body.resolution().zone().mm();
     let mut reach = made
         .body
         .face(made.faces)
-        .and_then(scx_brep::Face::bounding_box)
+        .and_then(|f| work.held.face(f, zone))
         .ok_or(LocalDefect::NoBox)?;
     let run_on = if let Some((x_b, (lcurve, livl, lfwd), grown)) = ext {
         let li = plan.edges.len();
@@ -1894,7 +1897,7 @@ pub(super) fn own_band_run(
         let g = grown
             .body
             .face(grown.faces)
-            .and_then(scx_brep::Face::bounding_box)
+            .and_then(|f| work.held.face(f, zone))
             .ok_or(LocalDefect::NoBox)?;
         reach = reach.union(g);
         Some((li, dir(lfwd)))
@@ -2159,10 +2162,11 @@ fn pole_run(
     plan.fresh.push((to.point, vec![(idx, pole_slot)]));
     let pole_idx = plan.poles.len();
     plan.poles.push((idx, pole_slot));
+    // In the frame the gate holds its boxes in, as every other closure's.
     let reach = made
         .body
         .face(made.faces)
-        .and_then(scx_brep::Face::bounding_box)
+        .and_then(|f| work.held.face(f, body.resolution().zone().mm()))
         .ok_or(LocalDefect::NoBox)?;
     Ok(Some(PoleRun {
         meridian: idx,
@@ -2508,7 +2512,7 @@ fn turned(
     // seamed ([`scx_make::face`]); the face then takes the whole extended surface, on which
     // the copied chain's pcurves stand (they may run below the band's own side, where the
     // gap's neighbours dip into it).
-    let made = if let Some(turn) = turn_of(&surface, closed_v) {
+    let (made, asked) = if let Some(turn) = turn_of(&surface, closed_v) {
         let across = Extent1d::new(lo, hi).ok_or(LocalDefect::NoBox)?;
         let band = if closed_v {
             Extent2d::from_intervals(across, turn)
@@ -2516,16 +2520,18 @@ fn turned(
             Extent2d::from_intervals(turn, across)
         };
         let piece = Surface::Nurbs(Arc::new(surface.to_nurbs(&band)?));
-        scx_make::face(&piece, &Trim::Box(band), cx)
-            .map_err(|e| LocalError::from(LocalCause::Boundary(e)))?
+        let made = scx_make::face(&piece, &Trim::Box(band), cx)
+            .map_err(|e| LocalError::from(LocalCause::Boundary(e)))?;
+        (made, None)
     } else {
         let ParamDomain::Periodic { period, base, .. } = surface.domain().u else {
             return Ok(None);
         };
         let band = Extent2d::from_corners(Point2::new(base, lo), Point2::new(base + period, hi))
             .ok_or(LocalDefect::NoBox)?;
-        scx_make::face(&surface, &Trim::Box(band), cx)
-            .map_err(|e| LocalError::from(LocalCause::Boundary(e)))?
+        let made = scx_make::face(&surface, &Trim::Box(band), cx)
+            .map_err(|e| LocalError::from(LocalCause::Boundary(e)))?;
+        (made, Some(band))
     };
     let seam_edge = body.edge(su.edge).ok_or_else(|| absent(su.edge.into()))?;
     let x = seam_edge.geometry().end(su.sense);
@@ -2556,6 +2562,11 @@ fn turned(
         return Err(LocalDefect::Boundary.into());
     };
     let mut draft = made.body.edit();
+    // A torus's band below the tube's seam (`v` under 0) comes back a whole period up, while
+    // the copied chain keeps the body's pcurves (row PF7686).
+    if let Some(band) = asked {
+        on_period(&mut draft, &made, &surface, band)?;
+    }
     if let (Some(acc), Some(v)) = (xv.accuracy(), draft.vertex_mut(corner)) {
         v.accuracy = Some(Arc::new(*acc));
     }

@@ -39,6 +39,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`capsule-shell-bridges-split-dome`](#capsule-shell-bridges-split-dome): shelling a capsule whose dome is two faces fills the dome's wall with a flat bridge.
 - [`shell-walls-square-at-a-law-round`](#shell-walls-square-at-a-law-round): a shell open at a prism's rounded edge ends its walls square at a round given as a law, and runs them on to the same round given as one radius.
 - [`round-opening-turns-on-its-split`](#round-opening-turns-on-its-split): a block shelled open at a rounded edge is refused, or given one of two bodies, by where the round's face is split.
+- [`elliptic-round-opening-cut-square`](#elliptic-round-opening-cut-square): a thin shell open at a round held as a net that is not quite a cylinder has its walls cut square instead of run on to the round, so it is up to 8.2 per cent too small.
 - [`capsule-cut-flat-wall-stops-short`](#capsule-cut-flat-wall-stops-short): the wall under a dome cut off flat, both open, ends at the tangent circle for a low cut and at the outside for a high one.
 - [`symmetric-thicken-past-a-bend-loses-the-bend`](#symmetric-thicken-past-a-bend-loses-the-bend): a bent sheet thickened symmetrically, its axis's side past the bend's radius, loses the bend's outer round when the thickness is given along the sheet's normal; given against it, the solid is right.
 - [`flat-cap-corner-filled`](#flat-cap-corner-filled): two cap rounds that meet over a rounded concave edge on a flat cap are joined by a filled patch, not by the ball rolling on round the edge, so the body is up to 0.456 mm3 off.
@@ -153,6 +154,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`window-round-corners-grown-by-radius-refused`](#window-round-corners-grown-by-radius-refused): a through window's round corners grown by exactly their radius are refused (Status 1001); the grown body has a closed form.
 - [`pin-sphere-box-mixed-corner-not-rolled`](#pin-sphere-box-mixed-corner-not-rolled): a box standing out of a sphere, every edge rounded in one blend, gets corners where its upright rounds meet the junction round that are not rounds of the asked radius (too full everywhere, a sharp V notch where the sphere's seam runs through the corner).
 - [`rail-passing-rail-balloons-the-loft`](#rail-passing-rail-balloons-the-loft): a closed loft on two rails, one rail's shorter way round the sections passing the other's place, balloons to 27 times the sections' size.
+- [`loft-on-one-rail-refused-from-its-level-end`](#loft-on-one-rail-refused-from-its-level-end): a shallow dish lofted on one rail is refused given bottom first and built given top first.
 - [`raster-ball-end-cut-refused-no-material`](#raster-ball-end-cut-refused-no-material): a plate machined by a ball-end mill in raster passes over a curved surface (each straight move swept, then cut) has the cut of its 199th move refused (`ResultBoundsNoMaterial`), though material is left.
 - [`cone-rod-ruling-union-drops-the-rod`](#cone-rod-ruling-union-drops-the-rod): a rod lying outside a cone along its ruling, past both of its ends and turned a hair about the ruling, united with the cone, gives the cone alone.
 - [`cone-rod-inside-subtract-uncut`](#cone-rod-inside-subtract-uncut): a cone less a rod lying inside it along its ruling, turned 4.714e-6 about the ruling, comes back uncut.
@@ -260,6 +262,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`end-tangent-at-interior-knot`](#end-tangent-at-interior-knot): an edge that is one span of a polyline curve reads its neighbour span's tangent at one end, so a round on it is taken to run on tangentially at a sharp corner and is refused as `ContinuesInto`.
 - [`loop-flatten-negative-zero`](#loop-flatten-negative-zero): nearly flat measured loops that share a corner come apart, or a loop is left open, where one of them writes a coordinate as -0.
 - [`circles-cross-near-centres`](#circles-cross-near-centres): two circles of nearly one radius with near centres are said to cross up to half the centres' distance off.
+- [`bridge-offset-inward-broken-loop`](#bridge-offset-inward-broken-loop): a sheet closed on itself with a slight corner across its seam, offset to the corner's hollow side, has a loop that does not close and no area.
 - [`offset-quadric-ignores-its-bases-lean`](#offset-quadric-ignores-its-bases-lean): an offset face whose base lies within the tolerance of a plane is taken for the plane's offset, though the base leans at its end and the offset lies 8e-4 from it, 160 times the tolerance.
 
 **Solver, boxes and queries**
@@ -380,6 +383,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`window-chamfer-as-wide-as-its-wall-refused`](#window-chamfer-as-wide-as-its-wall-refused): a chamfer exactly as wide as the wall is refused where the window's inner corners are filled, and built where they are whole.
 
 - [`leaning-floor-past-a-bore-refused`](#leaning-floor-past-a-bore-refused): SolidCraft refuses a pocket's floor moved past a bore, a slot or the underside where its walls are drafted or it turns; scx builds it.
+- [`tube-chamfers-both-off-refused`](#tube-chamfers-both-off-refused): both chamfers of a tube's top picked for Delete Face are refused, though without them the plain tube is left.
 - [`hole-wall-alone-takes-its-floor`](#hole-wall-alone-takes-its-floor): SolidCraft deletes a chamfered blind hole's floor with its wall when only the wall was picked; scx keeps the floor.
 
 **Suspected**
@@ -655,6 +659,17 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - scx: the truth for all three.
 - Evidence: `crates/scx-offset/tests/shell_open_round.rs`; the pin run 12-23 through `solidcore_ops::offset::shell`, every fix on.
 - Seen: pin 0711cd35e3.
+
+### `elliptic-round-opening-cut-square`
+
+**A block shelled open at a round that is an elliptic net has its walls cut square where the round begins, though they would run on to it before they meet.**
+
+- Input: a 30 x 16 x 14 block with a long edge rounded 5, stretched across the round by 2, 1.1, 1.0002 or 1.0000002 (the last two also twice as long), shelled open at the round, the round whole or split at 11.
+- Truth: closed form, each wall run on to the ellipse where the walls do not reach each other: stretched by 2, wall 1: 3102.0987; by 1.1, wall 1: 1990.2661; by 1.0002, wall 1.4: 4662.7034.
+- solidcore: 2946.5398, 1872.5969 and 4280.3967, its check clean; so in all 22 cases with such walls. Where the walls pass each other, and are to be cut square, it is right (50 cases).
+- It jumps at the exact cylinder: stretched only along the round, so that the net is one, walls 1 and 1.4 run on to it and are right (3400.3465, 4662.1276), and from 1.5 up it refuses with `EdgeVanishes`; stretched across by 1.0000002 as well, 1 and 1.4 are cut square (3163.2703, 4279.8424) and 1.5 up is right.
+- scx: the closed form with the round whole; split, it is right or refused; walls that pass each other are refused on a net that is not a cylinder (scx-offset `shell_open_net_round.rs::a_shell_open_at_a_net_round_is_never_closed_past_it`).
+- Row: none for the square cut (scx right, PF7518); the refused walls that pass are PF7671. Seen: current pin bce254529d.
 
 ### `chord-round-low-volume`
 
@@ -2744,6 +2759,16 @@ Evidence: `crates/scx-surfacing/tests/g2_corner_stitch.rs` `a_long_setback_keeps
 - solidcore (784a872481, `cad-geom` `loop_corner.rs::circles_cross`): x = 0, and x = l = 0.00006103515625 with the circles the other way round (the function compiled alone and run, 12-22). `(l - r)(l + r)` rounds to `-r^2`, and adding `r^2` leaves nothing. That form is right for a small circle beside a far larger one, which it was written for.
 - scx (PF5074): that form where the centres are at least the smaller radius apart, `l^2 + (rs - rl)(rs + rl)` where they are nearer: x = l/2 exactly, both ways round.
 - Evidence: scx-planar `loop_corner::circles_of_one_radius_cross_halfway_between_near_centres`, `loop_offset::a_nearly_round_lens_keeps_its_corners_halfway_between_its_centres`.
+
+### `bridge-offset-inward-broken-loop`
+
+**A sheet closed on itself with a slight corner across its seam, offset to the corner's hollow side, comes back as a body whose loop does not close and whose area is zero.**
+
+- Input: one B-spline face, a cubic through 41 stations round each of two rims of radius 8, straight up 10 between them, the two ends of its seam one line; it turns 1.4e-3 at the seam. Offset by -0.02.
+- Truth (closed form): `10 (2 pi 7.98 + 0.02 x 1.374e-3)` = 501.398, to the cubic's 4e-7 of the circle: the sheet's two sides stand 2.75e-5 apart at the seam.
+- solidcore (bce254529d, fixes on, release probe of `solidcore_ops::offset::offset_sheet`): builds one face with three edges, area 1.1e-13; `check(All)` fails three tests, among them `SmTrimmingTools::Test #0 Edge/Edge Gap` (offset 2.749e-5, tolerance 2e-5). A stitch at 0.01 changes nothing. By +0.02 it refuses.
+- scx: the sheet, area within 2e-6 of the truth, clean. Test: `crates/scx-offset/tests/offset_bridge_seam.rs` `a_bridge_between_imported_rims_is_offset`.
+- Row: PF7493. Seen: pin bce254529d.
 
 ### `offset-quadric-ignores-its-bases-lean`
 
@@ -5291,6 +5316,16 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - scx: its screw is exact, and its body after Thread1 measures 13955.215819697114, 2.9e-8 from the closed form (the same as Revolve1 measures from its own closed form, 3.1e-8).
 - Row: PF4798 (X).
 
+### `tube-chamfers-both-off-refused`
+
+**Both chamfers at a tube's top deleted in one pick: the pin refuses. The pick has a plain result, the tube before its chamfers.**
+
+- Input: a tube of radii 14 and 20, 60 high, both edges of its top chamfered 2; Delete Face on the two cones.
+- Truth: the walls and the top run on to their sharp edges: the plain tube, `pi (400 - 196) 60`, 4 faces.
+- solidcore (pin c72e97cac7): refuses with "no round or chamfer could be taken off with this selection" (`kernel-solidcore` `delete_face`; its own test `deleting_every_chamfer_of_a_tube_does_not_ask_for_more_round_faces` expects the refusal). Read from that test, not run here.
+- scx: builds the truth (`scx_local::delete_faces`).
+- Evidence: `scx-blend` `delete_picked_rounds::every_chamfer_of_a_tube_comes_off` (row PF7810).
+
 ### `delete-corner-round-of-tangent-chain-refused`
 
 **Deleting a pocket's upright corner round where it runs down onto a floor round, the pin refuses and asks for the whole tangent chain of rounds. The pick has a valid result: the body rounded at the floor edge alone.**
@@ -7407,6 +7442,7 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
   With one face bowed (a degree 2 net, by its middle) the fill stays where the bow is small, and past it the corner is rolled: beside the larger round right, beside the smaller one not.
   Top bowed out 1e-3 mm: 2, 2 and 3 take 71.2477224670 (right to first order in the bow), 2, 2 and 1 take 37.8373878524 for 37.7012. Side bowed out 1e-3 mm, 2, 2 and 3: 71.2426683505 (right).
   Bowed in by 1.5e-5 mm, 2, 2 and 3 are the fill: 72.2758357536 (top) and 72.2758788230 (side).
+  The side by 2e-5 mm, run on pin c72e97cac7: 71.2572656981, near the truth, in a body its own check calls not solid.
 - scx (PF7566, PF7638, PF7351): on nets the solid the planes give, or a refusal by name.
 - Evidence: crates/scx-blend/tests/unequal_nets.rs. Row: none (scx right). Seen: pin bce254529d.
 
@@ -7551,3 +7587,53 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - scx (PF7800): runs the walls on in every case. Where the walls meet each other before the round all the way they end square (PF7356), as in solidcore; over part of the height only, refused.
 - Evidence: crates/scx-offset/tests/shell_opened_at_law_round.rs.
 - Row: PF7800. Seen: pin c72e97cac7.
+
+
+### `strip-chamfers-each-stand-alone`
+
+**Both edges of a narrow strip chamfered wider than the strip come out as two planes meeting in a crease along it, not one chamfer across the corner.** An answer that differs on purpose (the owner's 12-14 ruling, rows PF4027 and PF4028), not a wrong volume.
+- Input: a 20 mm cube, one upright cut 0.2 back along both sides at 45 degrees, both edges of the cut chamfered 1.
+- solidcore (its own test `both_edges_of_a_strip_blended_wider_than_it_swallow_it`, and `run_out::plan_past_swallowed_edges`; not run here): what the two chamfers' prisms take off together, a section of 0.401766 mm2, 8 faces with a crease where the strip was.
+- scx: one plane set back 1 from the strip's own edges, a section of `1.2^2 / 2 - 0.2^2 / 2` = 0.7 mm2, 7 faces. The same where notches split the strip (row PF7422).
+- Unlike rounds on a strip differ in the same way: by its code solidcore lets each stand alone, and scx builds one round of the larger radius and names the smaller pick. Equal rounds are one round in both.
+- Evidence: crates/scx-blend/tests/swallowed.rs `a_split_strip_is_one_corner_as_a_whole_one_is`. Row: none. Seen: pin c72e97cac7.
+### `loft-on-one-rail-refused-from-its-level-end`
+
+**solidcore refuses or builds the same loft on one rail by which of its sections is given first.**
+
+- Input: four level squares at heights `rise (k/3)^3`, 10 half-side at the lowest, each corner 10 from the one below, one curve per section, one rail up a corner;
+  rise 0.5 and 0.9, capped, tolerance 1e-3 (`loft_rails_space`).
+- Truth: three frustums stacked, 1320.001268 and 2375.066214. The order the sections are given in is no part of the shape.
+- solidcore (c72e97cac7, release): given top first, built (1320.030834 and 2375.073530); given bottom first, refused, "two loft sections sit on top of each other", though the
+  sections are 0.0185 and more apart. On 2 and 4 rails, and at rise 5, it builds both ways. By reading, not traced: the loft's direction is the step of its middle over 1e-4 of
+  its parameter (`loft_rails.rs`, `middle`), about `rise 1e-12` at the level end, and too short a step is refused in those words.
+- scx: built in both orders within the loft's tolerance. Top first it refused all rail counts itself (`InsideOut`) until PF7735.
+- Evidence: scx-make `tests/sc_b14/rails.rs`, `rails_carry_a_dish_whose_middle_starts_level`.
+### `pin-changing-rounds-to-a-tangent-point-refused`
+
+**solidcore refuses a round of a small changing radius that runs into a point where the edge's two faces are tangent. Each of several edges with its own such radius in one feature it has no call for.**
+- Input (case lab `three_cylinders`): the common part of three cylinders of radius 5 along x, y and z. Each of its 24 edges runs from a point where its two walls are tangent, such as (5, 0, 0), to a corner. All 24 rounded, 2 mm at the tangent points to 1 mm at the corners, or 1 to 2; one edge, 0.2 to 0.1.
+- Truth, by an integral of the walls, the balls' envelopes and the corner spheres with no kernel in it: with the radius straight in the edge's length 582.787836410 (2 to 1) and 580.140849082 (1 to 2); in its parameter 582.712464606 and 580.242809781; one edge 0.2 to 0.1, 585.785396925 and 585.785376603. The ball fits everywhere and no ball folds over the next.
+- solidcore: `BlendFailed` for one edge, 0.2 to 0.1: that is the bug. All 24, each with its own law, is a feature it lacks: its call runs one law on through a chain. One edge 2 to 1 it builds, 585.64955 (truth 585.649919689 by length; the 3.7e-4 between is not traced).
+- scx (PF7169): builds them in Sample, 582.7878478, 580.1408486 and 585.7853965. In Prove the last 4096th before the tangent point is refused as undecided.
+- Evidence: scx-blend `tests/tangent_poles.rs`; research 88, "PF7169, PF7170 and PF7171 as built". Seen: pin 6fc7c8262c.
+
+### `pin-rounds-sharing-a-tangent-point-refused`
+
+**solidcore refuses to round, in one feature, several edges that all end at a point where their faces are tangent, though it rounds each of them alone.**
+- Input (case lab `spindles`, `valleys` all): three spindles through the origin 45 degrees apart; their six valleys end at (0, 3, 0) and (0, -3, 0), where every face is tangent. All six rounded 0.5 or 1 in one feature.
+- Truth: a round has no width at those points, so the six do not touch and one feature is the six in turn, 17 faces. By an integral over the balls' positions with no kernel in it: 582.703315175 at 0.5 and 585.411067444 at 1; two opposite valleys at 0.5, 582.085285023.
+- solidcore: `BlendFailed`.
+- scx (PF7170): builds both sizes, 582.7033195 and 585.4110660, and the opposite pair, 582.0852870.
+- Evidence: scx-blend `tests/tangent_poles.rs` `rounds_that_meet_at_a_tangent_point_are_built_together`; the lab's points. Seen: pin 6fc7c8262c.
+
+
+
+### `shell-ball-notch-ceiling-gone-refused`
+
+**Shelling half a ball with a round notch in its rim is refused where the wall is thick enough that the notch's ceiling leaves no inner face.**
+- Input (beside row PF7686's half torus): the half ball of radius 10 on z = 0, a notch of radius 1 about the upright axis at y = 10, its ceiling at z = 2; a closed shell with a wall of 2.
+- Truth: the ceiling's offset is empty from a wall of `sqrt(24) - 3`, 1.899, on, where the sunk ball stands no higher than it over the grown notch; the inner shell is then the floor, the notch's wall and the ball alone. By the body's slices square to the axis less its offset's: 1414.530113.
+- solidcore (pin bce254529d, every fix on): refuses, `OffsetRefused { face: 0, why: LoopGapUncertified }`. At a wall of 1, where the ceiling stays, it builds 821.253713, the truth. It builds the same notch in a half torus at every wall tried.
+- scx: builds 1414.530113, 7 faces, Full clean, and 821.253713 at 1.
+- Evidence: `a_notch_in_a_ball_loses_its_ceiling_too` in crates/scx-offset/tests/acid_shells.rs. Row: none (scx right). Seen: pin bce254529d.

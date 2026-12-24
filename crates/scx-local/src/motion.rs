@@ -282,7 +282,7 @@ pub fn move_faces(
     by: Motion,
     cx: &mut Cx<'_>,
 ) -> Result<Done<Moved>, LocalError> {
-    moved(body, faces, by, true, cx)
+    moved(body, faces, by, Sweep::Asked, cx)?.ok_or_else(|| LocalDefect::Boundary.into())
 }
 
 /// [`move_faces`] for a caller that reads the result's crossings itself (`scx-offset`'s direct
@@ -298,16 +298,65 @@ pub fn move_faces_unread(
     by: Motion,
     cx: &mut Cx<'_>,
 ) -> Result<Done<Moved>, LocalError> {
-    moved(body, faces, by, false, cx)
+    moved(body, faces, by, Sweep::Unread, cx)?.ok_or_else(|| LocalDefect::Boundary.into())
 }
 
+/// [`move_faces_unread`], each face only moved and the faces beside it met: no space a flat face
+/// sweeps is taken from the body or added to it, and no hollow or lump it reaches is put right. For
+/// a caller that has read what the face passes and cuts or closes it itself, or whose `body` is not
+/// yet a solid, its openings taken off to be made again.
+///
+/// # Errors
+///
+/// As [`move_faces_unread`].
+pub fn move_faces_alone(
+    body: &Brep,
+    faces: &[FaceId],
+    by: Motion,
+    cx: &mut Cx<'_>,
+) -> Result<Done<Moved>, LocalError> {
+    moved(body, faces, by, Sweep::Alone, cx)?.ok_or_else(|| LocalDefect::Boundary.into())
+}
+
+/// [`move_faces_unread`] where what the faces pass is known: taken with the space, or nothing but
+/// hollows and lumps apart, which are put right after. `None`, before any edit, where the space of
+/// one is not made ([`crate::moved_through`]) or a face closes or lands on the way, so that
+/// something could be passed whole and go unnamed.
+///
+/// # Errors
+///
+/// As [`move_faces_unread`].
+pub fn move_faces_through(
+    body: &Brep,
+    faces: &[FaceId],
+    by: Motion,
+    cx: &mut Cx<'_>,
+) -> Result<Option<Done<Moved>>, LocalError> {
+    moved(body, faces, by, Sweep::Known, cx)
+}
+
+/// What becomes of the space a flat face sweeps through faces it is not beside, and of a face
+/// that crosses another where that space is not made.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Sweep {
+    /// Taken where it is made; else a crossing is refused ([`move_faces`]).
+    Asked,
+    /// Taken where it is made; else a crossing is the caller's ([`move_faces_unread`]).
+    Unread,
+    /// Taken; one not made ends the move ([`move_faces_through`]).
+    Known,
+    /// Not read ([`move_faces_alone`]).
+    Alone,
+}
+
+/// The move with its swept space as `sweep` says: `None` only for [`Sweep::Known`].
 fn moved(
     body: &Brep,
     faces: &[FaceId],
     by: Motion,
-    ask: bool,
+    sweep: Sweep,
     cx: &mut Cx<'_>,
-) -> Result<Done<Moved>, LocalError> {
+) -> Result<Option<Done<Moved>>, LocalError> {
     if body.resolution() != cx.doc.resolution() {
         return Err(LocalRefusal::OtherDocument.into());
     }
@@ -361,9 +410,10 @@ fn moved(
     // the same distance make the same body. Chosen from the motion and the faces, up front.
     if let Some(asks) = level_asks(body, faces, by)? {
         match crate::passes::squeezed::<Moved>(body, &asks, cx).map_err(pass_error)? {
+            Some(_) if sweep == Sweep::Known => return Ok(None),
             Some(Squeezed::Landed(done)) => {
                 something_left(&done.body, faces)?;
-                return Ok(done);
+                return Ok(Some(done));
             }
             Some(Squeezed::Closed(pre)) => {
                 // The planes that landed are gone; the rest move on, on the body the passes
@@ -375,15 +425,15 @@ fn moved(
                     .collect();
                 if rest.is_empty() {
                     something_left(&pre.body, faces)?;
-                    return Ok(pre);
+                    return Ok(Some(pre));
                 }
-                let done = moved_as_given(&pre.body, &rest, (by, map), ask, cx)?;
-                return Ok(pre.then(done));
+                let done = moved_as_given(&pre.body, &rest, (by, map), sweep, cx)?;
+                return Ok(done.map(|done| pre.then(done)));
             }
             None => {}
         }
     }
-    moved_as_given(body, faces, (by, map), ask, cx)
+    moved_as_given(body, faces, (by, map), sweep, cx)
 }
 
 /// [`MoveRefusal::NoSolid`] naming `faces` where `made` has no face left.
@@ -528,14 +578,15 @@ fn swept(
 }
 
 /// [`move_faces`] on `faces` as given, after the passes: each face's moved surface given to
-/// the replacement, `map` the rigid motion's, `None` for an offset.
+/// the replacement, `map` the rigid motion's, `None` for an offset. `None` where `sweep` ends the
+/// move.
 fn moved_as_given(
     body: &Brep,
     faces: &[FaceId],
     (by, map): (Motion, Option<Affine>),
-    ask: bool,
+    sweep: Sweep,
     cx: &mut Cx<'_>,
-) -> Result<Done<Moved>, LocalError> {
+) -> Result<Option<Done<Moved>>, LocalError> {
     let moved: BTreeSet<FaceId> = faces.iter().copied().collect();
     let mut budget = cx.budget();
     let mut with: Vec<(FaceId, Surface)> = Vec::with_capacity(faces.len());
@@ -596,11 +647,11 @@ fn moved_as_given(
         .map(|(f, _)| *f)
         .collect();
     if changed.is_empty() {
-        return Ok(Done::new(
+        return Ok(Some(Done::new(
             body.clone(),
             scx_brep::Changes::default(),
             Report::empty(budget.used()),
-        ));
+        )));
     }
     let rigid = map.is_some();
     let torn = touches_blend(body, &changed, (&with, rigid), &mut budget, cx)?;
@@ -617,10 +668,12 @@ fn moved_as_given(
         .cloned()
         .collect();
     // The whole body moved as one stands to itself as it did.
-    let clear = rigid && with.len() == body.faces().len()
+    let clear = sweep == Sweep::Alone
+        || rigid && with.len() == body.faces().len()
         || match swept(body, &sweeps, by, map.as_ref(), cx)? {
-            Swept::Made(done) => return Ok(*done),
+            Swept::Made(done) => return Ok(Some(*done)),
             Swept::Clear => true,
+            Swept::Unread if sweep == Sweep::Known => return Ok(None),
             Swept::Unread => false,
         };
     // What the reading cost is the plain move's to report.
@@ -635,12 +688,7 @@ fn moved_as_given(
         if let Some(plan) = plan {
             let mut done = plan.apply(body, cx)?;
             done.report.work += read;
-            let done = crate::engulfed::without_engulfed(body, done, cx)?;
-            return if clear || !ask {
-                Ok(done)
-            } else {
-                asked(body, done, cx)
-            };
+            return settled(body, done, sweep, clear, cx).map(Some);
         }
     }
     // A rigid motion carries the edges and vertices between the faces it moves (LO3s).
@@ -655,9 +703,25 @@ fn moved_as_given(
     } else {
         Done::new(done.body, done.changes, Report::empty(done.report.work))
     };
-    // The hollows and lumps the faces passed or cut go with the space they swept (PF7269).
+    settled(body, done, sweep, clear, cx).map(Some)
+}
+
+/// The plain move `done` of `body` put right: the hollows and lumps the faces passed or cut go
+/// with the space they swept (PF7269), and a crossing is asked for where the way is not `clear`.
+/// A face moved alone is left as it is: its caller cuts what it reaches, and a hollow put right
+/// here too would be opened twice.
+fn settled(
+    body: &Brep,
+    done: Done<Moved>,
+    sweep: Sweep,
+    clear: bool,
+    cx: &mut Cx<'_>,
+) -> Result<Done<Moved>, LocalError> {
+    if sweep == Sweep::Alone {
+        return Ok(done);
+    }
     let done = crate::engulfed::without_engulfed(body, done, cx)?;
-    if clear || !ask {
+    if clear || sweep != Sweep::Asked {
         Ok(done)
     } else {
         asked(body, done, cx)

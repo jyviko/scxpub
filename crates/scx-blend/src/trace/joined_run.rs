@@ -284,6 +284,7 @@ fn march_joined(
         exits: first.exits,
         exit_past_end: first.exit_past_end,
         to_crossing: [0.0; 2],
+        fold: first.fold,
         proofs: first.proofs,
         creased: None,
     };

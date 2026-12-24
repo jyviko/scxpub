@@ -10610,7 +10610,7 @@ fn stretch(
     // weld's half (PF4075): the dip between them is the weld's lens, under the resolution.
     if let Some(w) = t
         && !weld
-        && (inside_between_crossings(line, w, other.face.surface(), reach)
+        && (inside_and_closed(ops, (side, ed), line, w, *other, reach, budget, stop)?
             || seam_inside(ops, (side, ed), line, w, other.face.surface(), reach)
             || net_inside_between_crossings(*other, line, *interval, w, reach, budget, stop)?)
     {
@@ -10804,7 +10804,7 @@ fn crossing_runs(
                     // parting of one and a half zones (a shank 1.5e-5 off its hole).
                     // A window between two crossings the edge is proved to make with the
                     // surface is inside it, not on it (PF2234).
-                    if inside_between_crossings(curve, over, other.face.surface(), reach)
+                    if inside_and_closed(ops, (side, ed), curve, over, other, reach, budget, stop)?
                         || seam_inside(ops, (side, ed), curve, over, other.face.surface(), reach)
                         || net_inside_between_crossings(
                             other, curve, *interval, over, reach, budget, stop,
@@ -11576,6 +11576,94 @@ fn inside_between_crossings(e: &Curve, t: Extent1d, s: &Surface, reach: f64) -> 
     };
     let mid = (0.5 * (lo.mid() + hi.mid())).clamp(t.min(), t.max());
     between && depth_in_cylinder(o + d * mid, c, z, r).lo > reach
+}
+
+/// [`inside_between_crossings`], and another curve closes the dip: PF7804.
+///
+/// The edge's two faces each meet the ball in a circle, and between the crossings the two arcs
+/// bound the piece of the ball past the edge. Where one of the faces cuts off a cap no deeper
+/// than the coincidence, the closed form reads the pair as one touch and makes no arc of it: the
+/// other face's circle then ended at both crossings with nothing between them, and the operand's
+/// inside and outside were one component (a block 1e-9 to 9e-6 short of the far point of a ball
+/// of 100, its top through the centre, refused `Seeds`). The edge is within that cap, so within
+/// the coincidence of the ball, and stands for the arc.
+///
+/// So each face of the edge is asked as stage 3 asks the pair: by the same closed form at the same
+/// accuracies ([`crate::contact::pair_accuracy`]), before either way is taken. A face with no closed form there
+/// is read as before.
+// perf: for a line proved to dip into a ball, one pair accuracy and one closed form per face of
+// the edge; nothing where it does not.
+#[expect(clippy::too_many_arguments, reason = "the stage's read-only context")]
+fn inside_and_closed(
+    ops: Operands<'_>,
+    (side, ed): (Side, Edge<'_>),
+    e: &Curve,
+    t: Extent1d,
+    other: Of<'_>,
+    reach: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, BooleanError> {
+    let ball = other.face;
+    if !inside_between_crossings(e, t, ball.surface(), reach) {
+        return Ok(false);
+    }
+    dip_closed(ops, (side, ed), ball, budget, stop)
+}
+
+/// Whether each face of `side`'s straight edge `ed`, which dips into `ball` between two crossings,
+/// makes a curve with it that closes the dip ([`inside_and_closed`]): `false` where one of them, a
+/// plane, is read as touching the ball or missing it, and the edge itself bounds the ball there.
+pub(crate) fn dip_closed(
+    ops: Operands<'_>,
+    (side, ed): (Side, Edge<'_>),
+    ball: Face<'_>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, BooleanError> {
+    // A cylinder's stretch passes deeper than the reach, so no plane through it only touches.
+    if !matches!(ball.surface(), Surface::Sphere(_)) {
+        return Ok(true);
+    }
+    let theirs = crate::contact::Parts::of(ball);
+    for fin in ed.fins() {
+        let Some(wall) = ops.of(side).face(fin.face) else {
+            continue;
+        };
+        let (Surface::Plane(_), Some(we), Some(be)) =
+            (wall.surface(), wall.uv_box(), ball.uv_box())
+        else {
+            continue;
+        };
+        let mine = crate::contact::Parts::of(wall);
+        let pair = match side {
+            Side::A => [(wall, &mine), (ball, &theirs)],
+            Side::B => [(ball, &theirs), (wall, &mine)],
+        };
+        let [p, q] = crate::contact::pair_accuracy(ops, pair, budget, stop)?;
+        let extents = match side {
+            Side::A => [&we, &be],
+            Side::B => [&be, &we],
+        };
+        let met = ops.closed_form(
+            pair.map(|(f, _)| f.surface()),
+            extents,
+            p,
+            q,
+            analytic::Rims::default(),
+        )?;
+        let open = match met {
+            Closed::Solved(Intersection::Empty) => true,
+            Closed::Solved(Intersection::Pieces { curves, .. }) => {
+                curves.iter().all(|c| c.contact == Contact::Tangent)
+            }
+            _ => false,
+        };
+        if open {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 /// PF6889: [`inside_between_crossings`] for a ball's seam `ed` of `side`, on the curve `e`,
