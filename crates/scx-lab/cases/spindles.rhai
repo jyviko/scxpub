@@ -57,7 +57,7 @@
 //
 // Known: PF7135 (at tilt 0.00045 to 0.045 the join of two spindles runs without an end, so no
 // test point stands there until it is bounded: run it by hand); PF7136 (at tilt 0.1 `one`, and
-// `crossed` at 0.045 and 1, are refused; so is a star `made` at 45, where the four spindles touch
+// `crossed` at 0.045, are refused; so is a star `made` at 45, where the four spindles touch
 // at one point off the coordinate axes). With `nurbs` on scx leaves a revolution as it is.
 
 describe("spindles", "Sharp-ended spindles through one point, crossed and in stars, combined with a copy turned about a spindle's own axis, exactly or a hair off it");

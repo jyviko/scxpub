@@ -161568,18 +161568,24 @@ as written, or at the net's own knots, for one span's. One test each, run on the
 - Fix (scx-ssi `general/march.rs`, `end_uv_from`): the end is taken at the copy the walk's own velocity leads to. Where that copy lies
   past a seam the end is not joined yet; an ordinary step meets the seam, the run is cut there as at any seam, and the walk comes to the
   end from the seam's other side. The same in Prove and Sample. An end on the seam is taken on the side the walk comes from.
-- Second fault, the rounds of two hole rims: with the walk cured, 9 of 202 spacings of the axes (8.01 to 9.99 by 0.01, and 9.995, 9.999,
-  9.9999) were refused, others whenever the code before them rounded otherwise. The circle a round ends on touches the other round's
-  torus where the two circles cross, exactly on the side of that torus's tube range. scx-surface `Target::uv_near` brings a point within
-  the tolerance of a side onto it, but not at a torus's tube side, so the last bit of the tube angle dropped the touch, no point was
-  made there and the crease ended loose (`LooseSection`, given as `TooLarge`).
+- Second fault, the rounds of two hole rims: before the row 70 of 202 spacings of the axes (8.01 to 9.99 by 0.01, and 9.995, 9.999,
+  9.9999) were refused, 5 below 9.37 and most above it; with the walk cured 9 still were, others whenever the code before them rounded
+  otherwise. The circle a round ends on touches the other round's torus where the two circles cross, exactly on the side of that
+  torus's tube range. scx-surface `Target::uv_near` brings a point beside a side onto it, but not at a torus's tube side, so the last
+  bit of the tube angle dropped the touch, no point was made there and the crease ended loose (`LooseSection`, given as `TooLarge`).
 - Fix (`Target::uv_near`): past a tube side a point is measured by its way round the tube to it; within the rounding of that way
   (64 ulps of the sizes in it) it is on the side. Not within the tolerance: a cone's rim beside a flat comes by such a side 4e-7 to
   5e-6 past it (`touching_flat`, radius 14), and points made there left an edge shorter than the resolution.
-- RIMSCAN
+- Now all 202 build, Prove and Sample alike, each its closed form within 1e-7, 10 faces (11 at 9.9999, not traced). Nearer the touch,
+  where the bands overlap by less than 1e-3 and the crease is under 1e-7 deep, 9.9991 to 9.9993, 9.9998, 9.99998 and 9.99999 build and
+  9.9994 to 9.9997 and 9.99991 to 9.99997 are refused (causes seen: the tori's section `Uncertified`, a face not classified); before the row all
+  of these but 9.99998 and 9.99999 were.
 - Still refused in Sample: the spindles with seams at 1, 2, 3 (first union, `pcurve_loop_winds`; Prove builds them). The seeded
   curve-surface search starts one solve per pair of a whole Bezier patch and a piece of the curve, and the seam comes in a quarter of
-  the patch from its middle. SPINLINE
+  the patch from its middle. The pin starts one a leaf of its surface tree. Those leaves alone cure these seams but lose two spindles
+  leaning 0.1 and 0.3 (lab `one_tilt_0_1`, `one_tilt_0_3`): a crossing 6e-4 from a corner of four leaves is missed from all of them.
+- Two crossed spindles leaning 1, joined with a copy turned 45 degrees (lab `crossed_tilt_1` and its twin), build with the first fix:
+  631.521522698, the pin's volume, whose own body does not pass its check.
 - Tests: scx-make `axes_spindles` `spindles_join_with_a_seam_beside_a_crossing`; scx-surface
   `a_circle_touching_a_torus_on_its_tube_side_is_found`; scx-blend
   `rounds_of_two_hole_rims_cross_in_a_crease_and_chamfers_are_refused`. sampled: none. retries: none.
