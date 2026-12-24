@@ -240,7 +240,9 @@ fn shadows(
                 shelves += trimmed(on, face, &its, band);
             } else {
                 if by_lean(on, surface, band, &all).is_some_and(|x| x <= 0.0) {
-                    // Square to the film: it shows it nothing, and ends no chain.
+                    // Square to the film: it shows it nothing here, and ends no chain. Asked
+                    // again where the box grows.
+                    left.push((face, its));
                     continue;
                 }
                 if all.are_disjoint(&its, past) || clear(surface, &near, past) {
