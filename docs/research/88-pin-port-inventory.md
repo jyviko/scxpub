@@ -160140,6 +160140,9 @@ it is and the net is not read as a sphere.
 - **As built.** The march carries each foot over a closed net's seam (`end_ball::solved`). `seam_joint` solves on the net unrolled and keeps a
   ball only where it touches both faces. A link whose joint's ball stands off the seam by more than the body's zone is traced on the net
   unrolled (`Cuts::across`).
+- **Over a pole.** The solve on the net unrolled also finds a ball whose foot stands across the net's pole from the edge. A net with a pole
+  is therefore read as it stands where a foot is more than a quarter of the way round from the edge's point (`over_a_pole`). The quarter
+  is chosen, not derived. Held by `a_band_that_cuts_beside_a_sphere_s_pole_is_found_on_its_net_too`, refused as `Folds` without it.
 - **Measured** (8 seams x 12 sizes, Sample, import check): nets 74 to 83 of 96, none lost; the plain body 89 before and after, the same places.
   The pin d917cbe37f refuses each net refused before this change as `TooLarge`.
 - **Still refused:** 13 nets. Seven are refused on the plain body too (135 and 225 r 6, 7 and 10.04; 45 r 10.04: row `PF8471`). Six have the seam at 30
