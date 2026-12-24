@@ -93,7 +93,7 @@ use scx_num::interval::Ivl;
 use scx_num::math::Affine;
 use scx_num::tol::within_coincidence_tol;
 use scx_num::units::{Accuracy, Length, Resolution};
-use scx_num::vector2d::{Point2, Vec2};
+use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, NurbsCurve};
 use scx_nurbs_surface::{Boundary, ParamAxis};
@@ -145,9 +145,9 @@ impl scx_brep::Located for ReplaceUnsupported {
 }
 
 #[cfg(test)]
-mod circle_cut_tests;
-#[cfg(test)]
 mod alike_tests;
+#[cfg(test)]
+mod circle_cut_tests;
 #[cfg(test)]
 mod closure_tests;
 mod continued;
@@ -3808,6 +3808,7 @@ impl Work<'_, '_> {
             face.surface(),
             &new,
             side_points(face),
+            || face.inner_point(),
             self.body.resolution().zone(),
             self.budget,
             self.stop,
@@ -6412,8 +6413,9 @@ pub(crate) fn side_points(face: Face<'_>) -> impl Iterator<Item = Point3> + '_ {
 /// point on the closing line has two normals, and it is passed over ([`creased`]). Where `new`
 /// ends on the point, that end may belong to a margin folded back to it, as PF4403's do, and
 /// any number of such points may agree and be wrong: they say nothing. Where they leave no other
-/// point to decide, one place inside is read, the mean of the points' places on `old`; where
-/// that has no foot along its normal either, the answer is `None`.
+/// point to decide, `inside` is read, a point known to lie inside the face
+/// ([`Face::inner_point`]); where that is missing or has no foot along its normal either, the
+/// answer is `None`.
 /// The replacement turns the new surface by the answer
 /// (`Work::orient`), and the seam step reads the new surface's material side by it
 /// ([`crate::seams`]).
@@ -6421,6 +6423,7 @@ pub(crate) fn faces_alike(
     old: &Surface,
     new: &Surface,
     points: impl IntoIterator<Item = Point3>,
+    inside: impl FnOnce() -> Option<Point3>,
     zone: Length,
     budget: &mut Budget,
     stop: &Stop,
@@ -6431,22 +6434,18 @@ pub(crate) fn faces_alike(
         (Surface::Torus(a), Surface::Torus(b)) => return Ok(Some(a.sense() == b.sense())),
         _ => {}
     }
-    let (mut sum, mut read, mut ended) = (Vec2::new(0.0, 0.0), 0.0, false);
+    let mut ended = false;
     for p in points {
-        let (at, reading) = side_at(old, new, p, zone, budget, stop)?;
-        match reading {
+        match side_at(old, new, p, zone, budget, stop)? {
             Reading::Side(alike) => return Ok(alike),
             Reading::Ended => ended = true,
             Reading::Nothing => {}
         }
-        sum += Vec2::new(at.x, at.y);
-        read += 1.0;
     }
-    if !ended {
+    let Some(p) = ended.then(inside).flatten() else {
         return Ok(None);
-    }
-    let inside = old.point(Point2::new(sum.x / read, sum.y / read));
-    Ok(match side_at(old, new, inside, zone, budget, stop)?.1 {
+    };
+    Ok(match side_at(old, new, p, zone, budget, stop)? {
         Reading::Side(alike) => alike,
         Reading::Ended | Reading::Nothing => None,
     })
@@ -6461,7 +6460,7 @@ enum Reading {
     Nothing,
 }
 
-/// The reading at `p`, and the parameters of its foot on `old`.
+/// The reading at `p`, a point of the face on `old`.
 fn side_at(
     old: &Surface,
     new: &Surface,
@@ -6469,7 +6468,7 @@ fn side_at(
     zone: Length,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<(Point2, Reading), LocalError> {
+) -> Result<Reading, LocalError> {
     let (io, inew) = (
         old.invert(p, None, None, budget, stop)?,
         new.invert(p, None, None, budget, stop)?,
@@ -6477,7 +6476,7 @@ fn side_at(
     let (fo, fn_) = (io.foot(), inew.foot());
     let (uo, un) = (fo.at, fn_.at);
     let (Some(no), Some(nn)) = (old.normal(uo, SIDES), new.normal(un, SIDES)) else {
-        return Ok((uo, Reading::Nothing));
+        return Ok(Reading::Nothing);
     };
     // a foot on an end of a surface's domain that the point stands off, not along the
     // normal there, is no foot along its normal: the normal says nothing of the side `p`
@@ -6491,16 +6490,16 @@ fn side_at(
         || creased(old, uo, no, zone)
         || creased(new, un, nn, zone)
     {
-        return Ok((uo, Reading::Nothing));
+        return Ok(Reading::Nothing);
     }
     if fn_.is_on(zone) && ends_at(new, un, p, zone) {
-        return Ok((uo, Reading::Ended));
+        return Ok(Reading::Ended);
     }
     if sideways(new, un, fn_.point, nn) {
-        return Ok((uo, Reading::Nothing));
+        return Ok(Reading::Nothing);
     }
     let d = no.as_vec().dot(nn.as_vec());
-    Ok((uo, Reading::Side((d.abs() > SQUARE).then_some(d > 0.0))))
+    Ok(Reading::Side((d.abs() > SQUARE).then_some(d > 0.0)))
 }
 
 /// Below this cosine the old and new normals, or an edge's old and new runs, are taken as
