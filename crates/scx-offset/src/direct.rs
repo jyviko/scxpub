@@ -62,6 +62,7 @@ use scx_surface::Surface;
 
 use crate::OffsetError;
 use crate::breakthrough::Read;
+use crate::error::something_left;
 
 mod end;
 mod feature;
@@ -450,14 +451,16 @@ fn replace_chain(
 
 /// The budget covers exactly this call, including the final crossing
 /// check. A prepared sample carries the heal's provenance and warnings
-/// without charging its work again.
+/// without charging its work again. Every edit of this module comes back
+/// through here, so one that leaves nothing is refused here, read off the
+/// body it made whatever route made it (row PF8394).
 fn evaluate<K>(
     cx: &mut Cx<'_>,
     op: impl FnOnce(&mut Cx<'_>) -> Result<Done<K>, OffsetError>,
 ) -> Result<Done<K>, OffsetError> {
     let mark = cx.scratch.owed_mark();
     let before = cx.scratch.charged();
-    let mut made = op(cx)?;
+    let mut made = something_left(op(cx)?)?;
     let report = &mut made.report;
     report.work = cx.scratch.charged().saturating_sub(before);
     made.settle(cx.scratch, mark);

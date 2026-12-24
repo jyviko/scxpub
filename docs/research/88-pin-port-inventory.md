@@ -160105,3 +160105,25 @@ Two balls of radius 6 on one centre, poles in different places, each less a wedg
   `a_seam_s_piece_that_states_no_length_is_covered_by_the_joined_one`.
 - sampled: `BoundSite::PcurveEdgeGap` at two more callers, prove+sample. retries: none. slow-downs: one or two gap searches a
   face for each such pair; not measured.
+### PF8394 and PF8395 as built (12-24)
+
+**An end pushed through its own body (PF8394).** On 3e3dc89396 a 20 rod's end offset in by 20 came back as `Ok` with no face. PF8079's cure already held for it on this
+base: rods (one wall, two walls, bored), cones both ways and a tapered block, plain and as nets, by 20 less 1e-6, 20, 20 plus 1e-6 and 24, are refused by every move,
+and by `offset_faces` as `NoRoom`, the pin's name for it (d917cbe37f, rod, cones and block). No route was found that still hands out nothing. What is new is where it is decided:
+
+- `scx_local`'s moves all come back through `moved`, `scx_offset::direct`'s edits through `evaluate`, and `offset_faces` through its public entry; each reads the finished body
+  there (`something_left`), so a route added later cannot give an empty body.
+- Where another lump is left, that lump is the body.
+
+**A lump's draft beside another lump (PF8395).** The four sides of a 10 x 20 x 30 block leant in by 0.5 rad meet in a ridge at 9.152 and the top goes (762.7032 mm3). The roof route
+(`scx_local::roof`) asked that the whole body be the prism, so any second lump sent the draft to the replacement, which refused the top's edges.
+
+- **Now** the prism is the lump the drafted faces bound: its one shell is read, and its edges and corners must be its own. A draft of several lumps' sides reads each by itself:
+  the roofs are built first, the lumps whose tops stay are drafted on what is left.
+- **Pin** (d917cbe37f): refuses 0.5 rad alone and beside (`EdgeVanishes`), builds 0.1 the same in both. So the cure is beyond the pin; the volumes are the closed form.
+- **Move and offset** do not share the cause: the block's sides and all its faces moved by -4 to 3, and its lid turned by 0.1 and 1.2 rad, give the same beside five kinds of lump as alone.
+- **Left:** a bar's flat drafted past its far rim (`draft/rim.rs`), which the pin builds beside another lump and we refuse;
+  and a lid turned past the far end by the direct move (row `PF8473`; `scx-offset` `direct/end.rs` `plan`): the block's by 1.3 rad is 2498.5408 alone and refused `EdgeVanishes` beside,
+  and the pin refuses that lid alone and beside.
+- perf: a lump whose top stays is read twice where another in the same draft is roofed.
+- sampled: none new. retries: none. Tests: `gone_whole.rs`.

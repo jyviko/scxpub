@@ -74,7 +74,7 @@ use scx_surface::{Procedural, SideMargins, Surface};
 use crate::breakthrough::Read;
 use crate::error::{
     NetWhy, OffsetError, OffsetFacesError, OffsetSurfaceError, OffsetUnsupported, TopologyCause,
-    WallContact,
+    WallContact, something_left,
 };
 use crate::faces::offsets_by;
 use crate::margin::{extension_margins, outward_sign};
@@ -110,7 +110,8 @@ impl scx_brep::op::NoSkips for Offset {
 ///
 /// The work in the report is the replacement's intersections plus the reach's units. A face
 /// used up on the way is said, once for each event (`FaceUsedUp`, row `PF7500`); the shells
-/// and thickens made of the same steps say nothing of it.
+/// and thickens made of the same steps say nothing of it. An offset that leaves nothing is
+/// refused, read off the body it made whatever route made it (row `PF8394`).
 ///
 /// # Errors
 ///
@@ -134,7 +135,8 @@ pub fn offset_faces(
     join: Join,
     cx: &mut Cx<'_>,
 ) -> Result<Done<Offset>, OffsetError> {
-    offset_unsaid(body, asks, join, cx).map(|done| done.say_used_up(body))
+    let done = something_left(offset_unsaid(body, asks, join, cx)?)?;
+    Ok(done.say_used_up(body))
 }
 
 /// [`offset_faces`], the faces used up on the way stated in the report and not yet said.
