@@ -485,7 +485,7 @@ mod tests {
     }
 
     /// The places of the rings `below` under the outer loops `above`, whose segments go on
-    /// from every piece whose carrier they share: the pieces are found by their middles.
+    /// from every piece whose carrier they share: found by the middle of either on the other.
     fn ended(below: &[Vec<Segment>], above: &[Vec<Segment>]) -> Vec<Point2> {
         let of: Vec<Vec<Vec<PlanRef>>> = above
             .iter()
@@ -501,7 +501,9 @@ mod tests {
                                     .enumerate()
                                     .map(move |(piece, b)| (PlanRef { ring, piece }, b))
                             })
-                            .filter(|(_, b)| stands_on(b, mid, TOL))
+                            .filter(|(_, b)| {
+                                stands_on(b, mid, TOL) || stands_on(s, b.point_at(0.5), TOL)
+                            })
                             .map(|(of, _)| of)
                             .collect()
                     })
