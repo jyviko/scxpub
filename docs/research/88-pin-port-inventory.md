@@ -157133,3 +157133,21 @@ refused and the test's own stage. Its description names the options that fail to
   some of the twins run for many minutes. Those recorded show their row: PF7833 (`acid_1_half_torus`), PF7834 (`acid_7_holed_cone`), PF7836 (`acid_2_spline_tray`,
   `acid_9_twisted_loft`, the drum's five rings), PF7739 and PF7742 (the drum). PF7835 has the time: the half torus with notch and rounds
   gives no answer in 15 minutes and is named at the failing step in its case; the drum's ring takes over a minute to be refused.
+
+## `PF8162` as built (2026-12-24): a charted spline trim is measured in its chart's frame
+
+- The case: a notch along a leaning wall, its bottom edge rounded, the short arc where the round meets the wall chamfered. The chamfer's
+  rail on the round is a spline that runs into the round's seam. `volume` gave up (`StepControl`) on 46 of 6,804 measures of 1,134 such
+  bodies, some only 100 mm from the origin.
+- The cause: a charted trim's uv is its chart's inverse of the 3-D point less the frame's origin. A spline's point was summed in the world,
+  so its angle rounded at the distance from the world's origin and fell on either side of the seam from sample to sample. A line, a circle
+  and an ellipse were already read about the chart's origin.
+- The change (`scx-mass`, `LocalTrim`, first by voki6 in PR #391 for a retry with an exact move): the control points are moved by the
+  frame's origin once, before the face is integrated, for every attempt. The stored numerators are moved, not the points. An axis along
+  which the points would grow stays in the chart. What the move rounds is one fixed displacement; the area it sweeps is in the stated error.
+- After: none of 6,708 measures on the same list gives up (that run's time ended 16 bodies sooner). On a rod, a cone, a ball and a ring each bored aslant, at eight placements, the worst stated
+  error at an accuracy of 1e-8 falls from 6.3e-7 to 3.7e-9: the trim's own noise used to pass a piece before it had converged.
+- Slow-down: by evaluations on those bored bodies 1.00 at 1e-6, 1.05 at 1e-8, 1.10 at 1e-10 and 1e-12.
+- Retries: none new. At 1e-12 and 1e4 mm out, seven notches now take the integral's own second attempt (`ScxRetry`), where the noise let
+  the first one pass at a stated 5e-10; at 1e-10 and 1e-12 eleven bored bodies no longer do.
+- Tests: `scx-mass` `a_charted_spline_*`, `scx-blend/tests/far_notch_volume.rs`. Sampled: none.
