@@ -2069,10 +2069,36 @@ fn shortened_in<'c>(ops: Operands<'_>, group: impl Iterator<Item = &'c Contact>)
             On::Face { face, .. } => mm(of.face(face).and_then(scx_brep::Face::accuracy)),
         }
     };
+    let group: Vec<&Contact> = group.collect();
+    // PF8382: the vertices two closed walls' corners were joined at past any contact's reach
+    // ([`coincident_corners`]), each with its point. An edge that crosses at its own such end
+    // crosses there as that corner: the piece from it to another crossing here is of the gap
+    // between the walls, whose film records it where one is removed.
+    let corners: Vec<(Side, VertexId, Point3)> = (group.iter())
+        .filter(|c| !c.banded && c.members[0].point.distance(c.members[1].point) > c.reach)
+        .flat_map(|c| Side::BOTH.map(|side| (side, member(c, side))))
+        .filter_map(|(side, m)| match m.on {
+            On::Vertex(v) => Some((side, v, m.point)),
+            _ => None,
+        })
+        .collect();
+    let zero = scx_num::tol::rounding_of_copies(ops.size()).mm();
+    let at_corner = |side: Side, edge: EdgeId, p: Point3| {
+        (corners.iter()).any(|&(s, v, q)| {
+            s == side
+                && q.distance(p) <= zero
+                && ops
+                    .of(side)
+                    .edge(edge)
+                    .is_some_and(|e| e.ends().contains(&v))
+        })
+    };
     let mut by_edge: BTreeMap<(Side, EdgeId), Crossings> = BTreeMap::new();
-    for c in group.filter(|c| !c.tangent) {
+    for c in group.into_iter().filter(|c| !c.tangent) {
         for side in Side::BOTH {
-            if let On::Edge { edge, .. } = member(c, side).on {
+            if let On::Edge { edge, .. } = member(c, side).on
+                && !at_corner(side, edge, member(c, side).point)
+            {
                 let theirs = member(c, side.other());
                 by_edge.entry((side, edge)).or_default().push((
                     member(c, side).point,
@@ -2408,9 +2434,84 @@ pub(crate) fn coincident_corners(
                         .filter_map(|&e| rests_on_rim(ops, side, (v, f), (e, g), reach)),
                 );
             }
+            if !matches!(wall, Surface::Cone(_)) {
+                continue;
+            }
+            for &s in &mine.edges {
+                for &e in &theirs.edges {
+                    let Some(c) = ruling_over_rim(ops, side, (s, f), e, reach) else {
+                        continue;
+                    };
+                    budget.charge(1)?;
+                    let met = |c: &Contact| {
+                        met_by(ops, side, s, member(c, side).on)
+                            && met_by(ops, side.other(), e, member(c, side.other()).on)
+                    };
+                    if !contacts.iter().chain(&out).any(met) {
+                        out.push(c);
+                    }
+                }
+            }
         }
     }
     Ok(out)
+}
+
+/// Whether `on` is the edge `e` of `side` or a vertex at an end of it.
+fn met_by(ops: Operands<'_>, side: Side, e: EdgeId, on: On) -> bool {
+    match on {
+        On::Edge { edge, .. } => edge == e,
+        On::Vertex(v) => ops
+            .of(side)
+            .edge(e)
+            .is_some_and(|ed| ed.ends().contains(&v)),
+        On::Face { .. } => false,
+    }
+}
+
+/// PF8382: the seam `s` of the cone wall `f` of `side` where it passes the round rim `e` of the
+/// coaxial cone wall it lies along, within `reach` of it. The contact stage reads the seam only
+/// where it crosses the level face the rim ends at, and that is outside the face by the gap over
+/// the cosine of the half angle: past the reach though the seam is not. A flat wall has no such
+/// line: its straight edges end faces, which the other's rim crosses.
+fn ruling_over_rim(
+    ops: Operands<'_>,
+    side: Side,
+    (s, f): (EdgeId, FaceId),
+    e: EdgeId,
+    reach: f64,
+) -> Option<Contact> {
+    let (seam, rim) = (ops.of(side).edge(s)?, ops.of(side.other()).edge(e)?);
+    let (
+        EdgeShape::Curve {
+            curve: ruling @ Curve::Line(line),
+            interval: along,
+        },
+        EdgeShape::Curve {
+            curve: ring @ Curve::Circle(_),
+            interval: round,
+        },
+    ) = (seam.shape(), rim.shape())
+    else {
+        return None;
+    };
+    if !seam.fins().all(|fin| fin.face == f) {
+        return None;
+    }
+    // The seam lies in one half-plane of the axis, so each point of it has one foot on the rim.
+    let (p, t) = rim_foot(ring, round, line.point(along.mid()), reach)?;
+    let (q, u) = rim_foot(ruling, along, p, reach)?;
+    (q.distance(p) <= reach).then(|| {
+        let mine = Member {
+            on: On::Edge { edge: s, t: u },
+            point: q,
+        };
+        let theirs = Member {
+            on: On::Edge { edge: e, t },
+            point: p,
+        };
+        Contact::of(side, mine, theirs, reach, false)
+    })
 }
 
 /// PF8382: the corner `v` of the wall `f` of `side`, on the rim `e` of the other side's wall `g`
