@@ -153,6 +153,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`window-round-corners-grown-by-radius-refused`](#window-round-corners-grown-by-radius-refused): a through window's round corners grown by exactly their radius are refused (Status 1001); the grown body has a closed form.
 - [`pin-sphere-box-mixed-corner-not-rolled`](#pin-sphere-box-mixed-corner-not-rolled): a box standing out of a sphere, every edge rounded in one blend, gets corners where its upright rounds meet the junction round that are not rounds of the asked radius (too full everywhere, a sharp V notch where the sphere's seam runs through the corner).
 - [`rail-passing-rail-balloons-the-loft`](#rail-passing-rail-balloons-the-loft): a closed loft on two rails, one rail's shorter way round the sections passing the other's place, balloons to 27 times the sections' size.
+- [`loft-on-one-rail-refused-from-its-level-end`](#loft-on-one-rail-refused-from-its-level-end): a shallow dish lofted on one rail is refused given bottom first and built given top first.
 - [`raster-ball-end-cut-refused-no-material`](#raster-ball-end-cut-refused-no-material): a plate machined by a ball-end mill in raster passes over a curved surface (each straight move swept, then cut) has the cut of its 199th move refused (`ResultBoundsNoMaterial`), though material is left.
 - [`cone-rod-ruling-union-drops-the-rod`](#cone-rod-ruling-union-drops-the-rod): a rod lying outside a cone along its ruling, past both of its ends and turned a hair about the ruling, united with the cone, gives the cone alone.
 - [`cone-rod-inside-subtract-uncut`](#cone-rod-inside-subtract-uncut): a cone less a rod lying inside it along its ruling, turned 4.714e-6 about the ruling, comes back uncut.
@@ -7549,3 +7550,15 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - scx: one plane set back 1 from the strip's own edges, a section of `1.2^2 / 2 - 0.2^2 / 2` = 0.7 mm2, 7 faces. The same where notches split the strip (row PF7422).
 - Unlike rounds on a strip differ in the same way: by its code solidcore lets each stand alone, and scx builds one round of the larger radius and names the smaller pick. Equal rounds are one round in both.
 - Evidence: crates/scx-blend/tests/swallowed.rs `a_split_strip_is_one_corner_as_a_whole_one_is`. Row: none. Seen: pin c72e97cac7.
+### `loft-on-one-rail-refused-from-its-level-end`
+
+**solidcore refuses or builds the same loft on one rail by which of its sections is given first.**
+
+- Input: four level squares at heights `rise (k/3)^3`, 10 half-side at the lowest, each corner 10 from the one below, one curve per section, one rail up a corner;
+  rise 0.5 and 0.9, capped, tolerance 1e-3 (`loft_rails_space`).
+- Truth: three frustums stacked, 1320.001268 and 2375.066214. The order the sections are given in is no part of the shape.
+- solidcore (c72e97cac7, release): given top first, built (1320.030834 and 2375.073530); given bottom first, refused, "two loft sections sit on top of each other", though the
+  sections are 0.0185 and more apart. On 2 and 4 rails, and at rise 5, it builds both ways. By reading, not traced: the loft's direction is the step of its middle over 1e-4 of
+  its parameter (`loft_rails.rs`, `middle`), about `rise 1e-12` at the level end, and too short a step is refused in those words.
+- scx: built in both orders within the loft's tolerance. Top first it refused all rail counts itself (`InsideOut`) until PF7735.
+- Evidence: scx-make `tests/sc_b14/rails.rs`, `rails_carry_a_dish_whose_middle_starts_level`.
