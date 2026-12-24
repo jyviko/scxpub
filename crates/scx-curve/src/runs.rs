@@ -52,10 +52,11 @@
 use scx_num::certified::gamma;
 use scx_num::extent1d::Extent1d;
 use scx_num::interval::Ivl;
+use scx_num::jet::CurveJet;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 
-use crate::{Curve, CurveJet, Line};
+use crate::{Curve, Line};
 
 /// The most pieces a range is cut into (the pin's `MAX_SLOPE_PIECES`, bounded work).
 const MAX_SLOPE_PIECES: u32 = 64;
