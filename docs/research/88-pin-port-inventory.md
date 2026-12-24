@@ -153322,26 +153322,6 @@ sampled: none. retries: none. slow-downs: none known. pin-shape: none. splits: n
   `a_leaning_mouth_beside_a_wall_or_under_a_shelf_cuts_only_itself` against the part rounded first.
 - sampled: none. retries: none. slow-downs: the hole down a wall, 2.6x (SD91's comment).
 
-  The hits past `tol` left are 1.002 to 1.011 `tol` off. That is the bound an overlap's end carries, stated on `CurveSurfaceHit::Overlap`:
-  every end the search gives is proved within `(1 + 1/64) tol` of the face (`near (1 + 1/64)` in `delta` keeps it so past a side too).
-  First the ends were placed by the width of their bracket, with a pad for the rounding of `t`: near `t = 1e6` that pad alone is 1.4e-8,
-  so an end could stand nearly two 64ths past, and no enclosure's width was in it (t2, 1231V). No line main answers rightly is lost: six runs along the rim end that
-  far past `tol`. The tests assert the bound, along the rim too.
-- Not fixed, the same on main: along a side of a leaning patch a search box at the floor whose feet's box proves nothing is undecided.
-- Tests: `nurbs_hits::` past a corner, past a side, a sheared patch, a round wall's side and corner and off its rim (radius 0.05,
-  1, 50), a line past a side the patch slows down past (0.5 to 3 `tol`, both directions), a line touching an edge at its corner (five roundings, both ends, both ways), a line along a side to a corner.
-  `a_curve_along_the_side_of_an_uneven_patch_overlaps_it_to_where_it_rises`: its upper bound was wrong. The curve rises as
-  `z = s^2`, so the overlap ends at `s = sqrt(sqrt(3) / 2 tol) = 9.306e-4`; the test had `sqrt(0.75e-6) = 8.66e-4`.
-  `faceface::loop_tests::a_whole_turn_between_near_ends_is_no_stub`; `an_open_section_whose_ends_meet_is_a_loop` now keeps the turn
-  read open, which it lost before.
-- Sampled: none. Retries: none. Slow-downs: a box at a side of the extent is read by its feet where the crossing test alone dropped it,
-  with three feet by Newton and the strips past the side; past a side the pieces are smaller, with one or two enclosures of the second
-  partials each. The tests both have, release, one core, millions of instructions, main / this branch: `nurbs_hits::` 31,797 / 37,447
-  (+17.8%), `nurbs_curve_hits::` 3,892 / 4,369 (+12.2%), `intersect_nurbs::` 149 / 156 (+4.9%), `line_nurbs_truth::` 1,949 / 2,012
-  (+3.2%), `nurbs_stretches::` 23,718 / 24,160 (+1.9%). Most of the first is two tests: a line tangent at a pole (11,264 / 14,313) and
-  a circle grazing an oblique cylinder (4,789 / 6,402).
-
-
 ## PF7421 as built (2026-12-23): a blend that ends on an arc that turned back
 
 - Input: solidcraft#33590's plate, 35 x 10 x 25, its left side the arc of 225 degrees through (0, 0), (-7.5, 5) and (0, 10); its bottom
@@ -153373,6 +153353,10 @@ sampled: none. retries: none. slow-downs: none known. pin-shape: none. splits: n
   rail to as far the other side of the end's own crossing. Where the trace stopped plays no part, a run that does not hold that crossing is
   a miss, and the crossing found is checked to be on its side. (First built by moving the stop and reading again, which could move it by nothing:
   a lobe leaning two ways has the two crossings 3 before and 3 behind the corner at size 1.)
+- With the window a round of 0.49 ends on a cylinder of radius 10.5 whose top line stands 0.5 over the picked edge (`run_out`,
+  `a_rail_passing_over_its_end_face_is_refused_naming_the_round_that_fits`); main refused it. So the refusal of a round of 2 there names 0.49
+  (PF3343 names a size only where it builds). 0.5, whose rail touches the top line, is refused.
+  The pin (bce254529d) builds 0.49 too, 5.297487839 added in both, and names the same 0.49000000000062294 for a round of 2.
 - Open, as on main: an arc a few degrees over a half turn (r 5.01) reads as running on smoothly from the edge and the blend ends square,
   as the pin's does below 10 degrees (PF7778, a choice of shape);
   a chamfer of 9 on the nose tilted 5 degrees is wrong: its rail passes the nose and leaves over the block's bottom (PF7728).
