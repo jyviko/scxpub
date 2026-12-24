@@ -196,7 +196,9 @@ pub(super) fn parallel(
                         i if i == count && y < u1 => runs.last()?,
                         _ => return None,
                     };
-                    leaves(sweep.generator, n, p0, room, *range, [x, y])?;
+                    if !leaves(sweep, n, p0, room, *range, [x, y]) {
+                        return None;
+                    }
                 }
                 ranges.extend(runs);
             }
@@ -1528,8 +1530,48 @@ fn lying(
     Some(runs)
 }
 
-/// The side of the plane `(n, p0)`, whether above it, on which the generator `c`, in the plane as
-/// stored over the whole spans of `range`, is off it all over `past`, the stretch from that range's end to where it stands
+/// A span: its ends and its weighted heights over a plane.
+type Span = (f64, f64, Vec<Hb>);
+
+/// The heights of `c` over the plane `(n, p0)`, span by span, from the points as stored, and how far off
+/// it a height within the rounding of the coordinates may be ([`rounding`], no more than `room`).
+/// `None` for a weight that is not positive.
+fn heights(c: &NurbsCurve<3>, n: Vec3, p0: Point3, room: f64) -> Option<(Vec<Span>, f64)> {
+    // weighted where the generator has weights
+    let stored = c.weighted_points().unwrap_or_else(|| c.points());
+    let net: Vec<Hb> = stored
+        .iter()
+        .enumerate()
+        .map(|(i, q)| {
+            let w = c.weights().map_or(Some(1.0), |w| w.get(i).copied())?;
+            Some(point(height((p0, n), q, w)?, w))
+        })
+        .collect::<Option<_>>()?;
+    let off = rounding(n, p0, c.points()).min(room);
+    Some((spans(c.knots(), c.degree(), &net), off))
+}
+
+/// The share of the span `next` of `c`, from the knot it has in common with the span `flat`, over which
+/// `c` is within the rounding of the plane `(n, p0)`, `flat` being in the plane as stored. `None` where
+/// `flat` is not, or `c` does not leave within `next`.
+fn level(
+    c: &NurbsCurve<3>,
+    (n, p0): (Vec3, Point3),
+    room: f64,
+    [flat, next]: [[f64; 2]; 2],
+) -> Option<f64> {
+    let (all, off) = heights(c, n, p0, room)?;
+    let back = next[1] <= flat[0];
+    let read = |[a, b]: [f64; 2]| {
+        let (_, _, net) = all.iter().find(|(s, t, _)| [*s, *t] == [a, b])?;
+        parting::Heights::new(net, back)
+    };
+    let (inside, beyond) = (read(flat)?, read(next)?);
+    (inside.within(1.0, off) && !beyond.within(1.0, off)).then(|| beyond.reach(off))
+}
+
+/// Whether the generator of `sweep`, in the plane `(n, p0)` as stored over the whole spans of
+/// `range`, is off it all over `past`, the stretch from that range's end to where it stands
 /// farther than the tolerance: the pin's departure certificate (`past_end`), read off the
 /// Bézier heights of the spans that meet `past`. The spans of `range` have every height within
 /// the rounding of the coordinates ([`rounding`], no more than `room`; the pin's
@@ -1539,39 +1581,31 @@ fn lying(
 /// matter: a cubic that leaves with equal curvature is within 1e-5 of the plane for hundredths
 /// of its length, and on it nowhere there.
 fn leaves(
-    c: &NurbsCurve<3>,
+    sweep: &Sweep<'_>,
     n: Vec3,
     p0: Point3,
     room: f64,
     range: [f64; 2],
     past: [f64; 2],
-) -> Option<bool> {
-    // the points as stored, weighted where the generator has weights
-    let stored = c.weighted_points().unwrap_or_else(|| c.points());
-    let net: Option<Vec<Hb>> = stored
-        .iter()
-        .enumerate()
-        .map(|(i, q)| {
-            let w = c.weights().map_or(Some(1.0), |w| w.get(i).copied())?;
-            Some(point(height((p0, n), q, w)?, w))
-        })
-        .collect();
-    let net = net?;
-    let off = rounding(n, p0, c.points()).min(room);
+) -> bool {
+    let c = sweep.generator;
+    let Some((all, off)) = heights(c, n, p0, room) else {
+        return false;
+    };
     let back = past[1] <= range[0];
-    let all = spans(c.knots(), c.degree(), &net);
     let over = |[a, b]: [f64; 2]| -> Option<Vec<parting::Heights>> {
         all.iter()
             .filter(|(s, t, _)| *s < b && *t > a)
             .map(|(_, _, net)| parting::Heights::new(net, back))
             .collect()
     };
-    let (inside, mut beyond) = (over(range)?, over(past)?);
+    let (Some(inside), Some(mut beyond)) = (over(range), over(past)) else {
+        return false;
+    };
     if back {
         beyond.reverse();
     }
-    let flat = !inside.is_empty() && inside.iter().all(|h| h.within(1.0, off));
-    flat.then(|| parts(&beyond, off)).flatten()
+    inside.iter().all(|h| h.within(1.0, off)) && parts(&beyond, off).is_some()
 }
 
 /// Whether every control point of the spans of `sweep`'s generator that meet its range is on

@@ -23,7 +23,7 @@ use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_surface::Plane;
 
 use super::fine::Fine;
-use super::{clip_line, leaves};
+use super::{clip_line, level};
 use crate::analytic::extruded::REL_SLACK;
 
 /// How often [`beside`] halves the generators, and the most pieces it keeps open.
@@ -333,18 +333,27 @@ impl Strip<'_> {
             .find_map(|&x| Some(place((x, self.may_meet(x)?))))
     }
 
-    /// What of `u` is left to ask about once each stretch from a knot to an end of `u` is taken out
-    /// where the span on the knot's other side lies in the plane as stored, both rows are
-    /// proved off the plane on one side past the knot ([`leaves`], the rule that ends such a strip at
-    /// its knot, PF7486), and the ruling at the knot is a curve's all along. The wall is then within
-    /// the rounding of the coordinates over one stretch from the knot and off the plane past it, so
-    /// the contact is the strip's end. A wall turned in space needs it: its heights in that
-    /// stretch, cubic in the way from the knot, are under the rounding for ten tolerances. The span
-    /// in the plane is read from the net, whether the extents keep it or not, and so is the knot: extents drawn
-    /// in by a tolerance stop short of it, and the curve on them is still within the tolerance of its
-    /// ruling.
-    // perf: a few heights a knot of the wall; a wall with no span in the plane reads one span at each.
+    /// What of `u` is left to ask about once the rounding beside each strip's end is taken out: the
+    /// stretch from a knot over which both rows are within the rounding of the coordinates ([`level`]),
+    /// where the span on the knot's other side is in the plane as stored on both and the ruling at the
+    /// knot is a curve's all along. The wall between the rows is within that rounding there too, so
+    /// the contact is the strip's end (PF7486). A wall turned in space needs it: its heights beside the
+    /// knot, cubic in the way from it, are under the rounding for ten tolerances.
+    ///
+    /// Past that stretch nothing is taken for granted: one row may leave and come back while the other
+    /// is still within the rounding, so where each ends up says nothing of the wall between them, and
+    /// the rest is asked as any other piece ([`Self::may_meet`]). A row within the rounding over the
+    /// whole next span is a strip of its own, and nothing is taken out; nor is anything where `u` runs
+    /// past the net's domain, whose spans alone are read. The knot and the span in the plane are
+    /// the net's, whether the extents keep them or not: extents drawn in by a tolerance stop
+    /// short of the knot, and the curve on them is still within the tolerance of its ruling.
+    // perf: a few heights a knot of the wall; a wall with no span in the plane reads two spans at each.
     fn parted(&self, [u0, u1]: [f64; 2]) -> Vec<[f64; 2]> {
+        let dom = self.nets[0].domain();
+        let mut left = vec![[u0, u1]];
+        if !(dom.min() <= u0 && u1 <= dom.max()) {
+            return left;
+        }
         let mut knots = self.nets[0].knots().to_vec();
         knots.dedup();
         let held = |k: f64| {
@@ -353,26 +362,27 @@ impl Strip<'_> {
             self.cut(p, q, reach)
                 .is_some_and(|over| self.beside([p, q], over, reach).is_empty())
         };
-        let (n, p0) = (*self.plane.frame().z(), self.plane.frame().origin());
-        let off = |range: [f64; 2], past: [f64; 2]| {
-            let [a, b] = self.nets.map(|c| leaves(c, n, p0, self.tol, range, past));
-            a.is_some() && a == b
+        let at = (*self.plane.frame().z(), self.plane.frame().origin());
+        let both = |flat: [f64; 2], next: [f64; 2]| {
+            let [a, b] = self.nets.map(|c| level(c, at, self.tol, [flat, next]));
+            Some(a?.min(b?))
         };
-        let (mut from, mut to) = (u0, u1);
         for w in knots.windows(3) {
             let &[a, k, b] = w else { continue };
-            if k < to && off([a, k], [k, u1]) && held(k) {
-                to = k;
-            }
-            if k > from && off([k, b], [u0, k]) && held(k) {
-                from = k;
+            let up = both([a, k], [k, b]).map(|l| [k, k + (b - k) * l]);
+            let down = both([k, b], [a, k]).map(|l| [k - (k - a) * l, k]);
+            for [lo, hi] in [up, down].into_iter().flatten() {
+                if hi <= u0 || lo >= u1 || !held(k) {
+                    continue;
+                }
+                left = left
+                    .into_iter()
+                    .flat_map(|[a, b]| [[a, b.min(lo)], [a.max(hi), b]])
+                    .filter(|[a, b]| a < b)
+                    .collect();
             }
         }
-        if from < to {
-            vec![[from, to]]
-        } else {
-            Vec::new()
-        }
+        left
     }
 
     /// The middle, 0 to 1 between the rows, of a stretch of the strip over `x` that may be on the plane

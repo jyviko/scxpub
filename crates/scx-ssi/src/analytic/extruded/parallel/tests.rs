@@ -2171,3 +2171,62 @@ fn a_line_that_ends_a_strip_answers_for_the_rounding_past_it() {
         }
     }
 }
+
+/// Two rows that leave the end of a strip at different places (t2's control, PF7402): over the span past
+/// it the first rises by `3 x^2 (1 - x)` and comes back to `e = 1e-15`, the second is at `-e`; both stay so
+/// over the next span and end high over the plane. Each row ends on the same side of it, and halfway
+/// between them the wall rises 0.22 and is on the plane again all over the third span. That is no
+/// rounding beside the strip's end: it is said that the wall may meet the plane there, whichever row
+/// comes first and whichever way along.
+#[test]
+fn rows_that_leave_a_strip_at_different_places_keep_the_doubt_between_them() {
+    let e = 1e-15;
+    let first = [0., 0., 0., 0., 0., 1., e, e, e, e, e, 1., 1.];
+    let second = [0., 0., 0., 0., 0., -e, -e, -e, -e, -e, -e, 1., 1.];
+    let floor = Plane::new(Frame::new(Point3::new(0.0, 0.0, 0.0), Vec3::Z, Vec3::X).unwrap());
+    for back in [false, true] {
+        for mut rows in [[first, second], [second, first]] {
+            let mut ends = (1.0, [1.0, 4.0]);
+            if back {
+                for r in &mut rows {
+                    r.reverse();
+                }
+                ends = (3.0, [0.0, 3.0]);
+            }
+            let (from, [u0, u1]) = ends;
+            let points = (0..13_u32)
+                .flat_map(|i| {
+                    let x = f64::from(i) / 3.0;
+                    let [h, k] = rows.map(|r| r[i as usize]);
+                    [[x, 0.0, h], [x, 1.0, k]]
+                })
+                .collect();
+            let across = [
+                0., 0., 0., 0., 1., 1., 1., 2., 2., 2., 3., 3., 3., 4., 4., 4., 4.,
+            ];
+            let net = scx_nurbs_surface::NurbsSurface::new(
+                KnotVector::new(3, across.to_vec()).unwrap(),
+                KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+                scx_nurbs_surface::Net::new(13, 2, points).unwrap(),
+                None,
+            )
+            .unwrap();
+            let line = NurbsCurve::new(
+                KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+                vec![[from, 0.0, 0.0], [from, 1.0, 0.0]],
+                None,
+            )
+            .unwrap();
+            let image = [[from, 0.0], [from, 1.0]];
+            let got = super::beside::beside(
+                &net,
+                &rect(u0, 0.0, u1, 1.0),
+                &floor,
+                &rect(-50.0, -50.0, 50.0, 50.0),
+                TOL,
+                &[(&line, &image)],
+            );
+            assert!(got.is_some(), "{back}");
+        }
+    }
+}
