@@ -294,3 +294,56 @@ fn a_loft_touching_a_blocks_face_at_two_corners_shares_both_points_with_it() {
         }
     }
 }
+
+/// A loft whose one base side is an arc leaving the corner `(-10, -10, 0)` along the block's
+/// face, inside the block past it: the two touch at that corner alone, to second order along
+/// the arc.
+#[test]
+fn a_loft_leaving_its_corner_along_a_blocks_face_is_never_left_touching_it() {
+    let corners =
+        [[-10.0, -10.0], [10.0, -6.0], [10.0, 10.0], [-10.0, 10.0]].map(|[x, y]| Point2::new(x, y));
+    let mut base: Vec<Segment> = (0..4)
+        .map(|k| Segment::line(corners[k], corners[(k + 1) % 4]))
+        .collect();
+    base[0] = Segment::arc(
+        Point2::new(-10.0, 42.0),
+        corners[0],
+        corners[1],
+        Sense::Forward,
+    );
+    let small =
+        [[-8.0, -8.0], [8.0, -8.0], [8.0, 8.0], [-8.0, 8.0]].map(|[x, y]| Point2::new(x, y));
+    let top = (0..4)
+        .map(|k| Segment::line(small[k], small[(k + 1) % 4]))
+        .collect();
+    let doc = Document::default();
+    let body = loft(
+        &[
+            Section::new(frame([0.0; 3]), base),
+            Section::new(frame([0.0, 0.0, 20.0]), top),
+        ],
+        &Loft::new(),
+        &mut PlainCx::new().cx(&doc),
+    )
+    .unwrap()
+    .body;
+    let block = block(
+        &frame([-40.0, -10.0, -5.0]),
+        [80.0, 40.0, 40.0].map(Length::from_mm),
+        &mut PlainCx::new().cx(&doc),
+    )
+    .unwrap()
+    .body;
+    for proofs in [Proofs::Sample, Proofs::Prove] {
+        let settings = Settings::new().with_proofs(proofs);
+        let mut scratch = Scratch::new();
+        let stop = Stop::new();
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let got = boolean(&block, &body, BooleanOp::Subtract, &mut cx).map(|d| d.body);
+        println!("{proofs:?}: {:?}", got.as_ref().map(volume));
+        if let Ok(out) = &got {
+            let full = scx_check::check(out, &mut cx, scx_check::Scope::Full).unwrap();
+            panic!("{:?} {:?}", full.list, full.undecided);
+        }
+    }
+}
