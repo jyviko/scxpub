@@ -68,6 +68,7 @@ use scx_brep::{
 use scx_make::{MakeError, Span, block, extrude};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Owed;
+use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
@@ -556,9 +557,9 @@ struct Cut {
 const PIECES: u32 = 64;
 
 impl Wall {
-    /// The plane: a point of it and its normal.
+    /// The plane: a point of it and its normal into the wall's material.
     fn plane(&self) -> (Point3, Vec3) {
-        (self.frame.origin(), Vec3::from(self.frame.z()))
+        (self.frame.origin(), -Vec3::from(self.frame.z()))
     }
 
     /// The wall through `at` with its normal `axis` into its material, the root along `root` and
@@ -763,52 +764,87 @@ impl Wall {
     }
 }
 
-/// Whether `made`, the chamfer `s` of the whole rim of the wall through `at` with normal `n` on
-/// `host`, holds its distance all
-/// along: at every station by itself, or by one offset where the rim's section changes so
-/// little ([`drift`]) that the distance that offset gives keeps to half the `zone` (the
-/// most the blend lets the offsets of a chain's links differ for one to serve them all,
-/// [`crate::wedge::unfold`]).
+/// Whether `made`, the chamfer `s` of the whole rim of `wall` (a point of its plane and the
+/// normal into its material) on `host`, holds its distance all along: at every station by itself,
+/// or by one pair of offsets that sets both feet back by `s` to within half the `zone`
+/// ([`setback_error`]).
 fn holds(host: &Surface, wall: (Point3, Vec3), made: &[MadeFace], s: f64, zone: f64) -> bool {
-    // written so that a drift that is not finite does not hold
-    made.iter().all(held) || drift(host, wall, s).is_some_and(|d| d <= 0.5 * zone)
+    use scx_surface::blend::Size;
+    made.iter().all(|m| {
+        held(m)
+            || m.blend.rolled().is_some_and(|b| {
+                let Size::Offsets(r) = b.size() else {
+                    return false;
+                };
+                let [mut on_wall, mut on_host] = r.map(Length::mm);
+                if b.supports()[0].surface() == host {
+                    core::mem::swap(&mut on_wall, &mut on_host);
+                }
+                // written so that an error that is not finite does not hold
+                setback_error(host, wall, [on_wall, on_host], s).is_some_and(|d| d <= 0.5 * zone)
+            })
+    })
 }
 
-/// How far the distance `s` drifts along the whole rim on a torus `host` where one offset is
-/// kept: nothing for a wall square to the ring's axis, whose rim is a parallel, and more the
-/// more it leans. `None` for another host, or a torus that meets itself.
+/// How far either foot's distance from the rim can be from `s`, anywhere along the whole rim of
+/// `wall` on a torus `host`, where the point the feet hang from keeps the offsets `on_wall` and
+/// `on_host` into the material. `None` for another host, a torus that meets itself, or where the
+/// rim or that point's path can reach a point at which the torus is square to its axis (the wall
+/// may be tangent there, and nothing bounds the setback).
 ///
-/// The wall's normal is `a A + h`, `A` the ring's axis and `h` square to it, and the wall `d`
-/// from the ring's centre. At the tube's angle `v` the torus's normal is `cos v` outwards and
-/// `sin v` along `A`; for a point on the wall `a r sin v` is `d` less `h` by the point's place
-/// from the axis, at most `|h| (R + r)`. So the cosine `q` between the two normals is within
-/// `|h| (R + r) / r + |h|` of `d / r`. One offset sets back by `sqrt((1 - q) / (1 + q))` of
-/// itself (its inverse for the other side, the same ratio), which gives the first term. The
-/// second is the host's bend in the section: `1 / r` across a parallel, and where the rim runs
-/// off the parallel by an angle whose sine is at most `|h| / sqrt(1 - q^2)`, off that by its
-/// square times what the torus's two bends differ by.
+/// Every curve here is a graph over the ring's angle, set beside a circle. With the ring's centre
+/// for origin, its axis `A`, and the wall `n . x = d`, `n = a A + h`: a point of the wall at most
+/// `R + r` from the axis stands within `e = |h| (R + r) / |a|` of the height `d / a`, and a point
+/// `w` into the material within `e` of `(d + w) / a`. On a tube of radius `m` about the ring, a
+/// point at a height within `e` of `z` is `sqrt(m^2 - z^2)` from the tube's middle to within
+/// `e t / sqrt(m^2 - t^2)`, `t = |z| + e`, so it is within the hypotenuse of the two of the circle
+/// at the height `z`: the rim on the tube `r`, the path on the tube `r - on_host`. The foot on
+/// the torus is the path scaled from the tube's middle by `r / (r - on_host)`, and the foot on the
+/// wall is the path less `w n`, whose part off the axis is `w |h|`.
 ///
-/// A wall that holds the axis has one wedge all along too, square, but the host bends one way
-/// across its rim on the ring's outside and the other way inside, so one offset holds no
-/// distance there: such a rim is asked for its stations like any other.
-fn drift(host: &Surface, (at, n): (Point3, Vec3), s: f64) -> Option<f64> {
+/// Between the circles the distance from a foot to the rim is one number. The distance from a
+/// point to a curve changes by no more than the point and the curve move, so the true distance is
+/// within the sum of the two moves of that number; and the rim's nearest point to a foot is the
+/// station whose section holds the foot, so it is the setback there.
+fn setback_error(
+    host: &Surface,
+    (at, n): (Point3, Vec3),
+    [on_wall, on_host]: [f64; 2],
+    s: f64,
+) -> Option<f64> {
     let Surface::Torus(t) = host else {
         return None;
     };
     let (major, minor) = (t.major().mm(), t.minor().mm());
-    if minor >= major {
+    let path = minor - on_host;
+    if minor >= major || path <= 0.0 || on_wall < 0.0 || on_host < 0.0 {
         return None;
     }
     let axis = Vec3::from(t.frame().z());
-    let h = n.cross(axis).length();
-    let d = (at - t.frame().origin()).dot(n) / minor;
-    let off = h * (major + minor) / minor + h;
-    let (lo, hi) = ((d - off).max(-1.0), (d + off).min(1.0));
-    let offset = |q: f64| ((1.0 + q) / (1.0 - q)).sqrt();
-    let most = lo.abs().max(hi.abs());
-    let square = 1.0 - most * most;
-    let bend = h * h / square * (1.0 / minor + 1.0 / (major - minor));
-    Some(s * (offset(hi) / offset(lo) - 1.0) + s * s * bend)
+    let (up, h) = (n.dot(axis), n.cross(axis).length());
+    let d = (at - t.frame().origin()).dot(n);
+    let lean = h * (major + minor) / up.abs();
+    // the circle on the tube `m` at height `z`: its distance out from the tube's middle, and how
+    // far the curve beside it can be
+    let ring = |m: f64, z: f64| {
+        let far = z.abs() + lean;
+        // (an infinite or undefined lean, a wall along the axis, is no less than `m`)
+        (far < m).then(|| {
+            let moved = lean * far / (m * m - far * far).sqrt();
+            ((m * m - z * z).sqrt(), fmath::hypot(lean, moved))
+        })
+    };
+    let (z_rim, z_path) = (d / up, (d + on_wall) / up);
+    let (rim, rim_moved) = ring(minor, z_rim)?;
+    let (mid, path_moved) = ring(path, z_path)?;
+    let grown = minor / path;
+    let feet = [
+        (mid, z_path - on_wall * up, path_moved + on_wall * h),
+        (mid * grown, z_path * grown, path_moved * grown),
+    ];
+    let off = feet
+        .map(|(out, z, moved)| (fmath::hypot(out - rim, z - z_rim) - s).abs() + rim_moved + moved);
+    Some(off[0].max(off[1]))
 }
 
 /// Whether the plane through `at` square to `n` takes `host` onto itself to within `zone`, over
@@ -1214,6 +1250,78 @@ mod tests {
         }
     }
 
+    /// The bound on one offset's setbacks against the setbacks themselves: each foot's distance from
+    /// the nearest point of the rim, read on the curves at 90 stations, for walls at heights up to
+    /// where the tube turns over and leans up to 0.6 degrees. It is never passed; and a wall the
+    /// rim or the feet's path can be tangent to gets no bound at all.
+    #[test]
+    fn the_setback_bound_holds_up_to_the_turn_over() {
+        use scx_num::fmath::{hypot, sin_cos};
+        let mm = Length::from_mm;
+        let host = Torus::new(Frame::WORLD, mm(35.0), mm(10.0), Sense::Forward);
+        let host = Surface::Torus(host.unwrap());
+        let (w, o) = (0.7, 0.5);
+        let mut worst = 0.0_f64;
+        for z in [0.0, 5.0, 8.0, 8.7] {
+            for lean in [0.0, 1e-7, 1e-4, 1e-2] {
+                let (sn, c) = sin_cos(lean);
+                // the material above the wall: the rim's tube turns over above it
+                let n = Vec3::new(sn, 0.0, c);
+                let at = Point3::new(0.0, 0.0, z);
+                // the point of the plane n . x = d on the tube of radius m, outside, at angle phi
+                let on = |m: f64, d: f64, phi: f64| {
+                    let (sp, cp) = sin_cos(phi);
+                    let mut h = d / c;
+                    for _ in 0..60 {
+                        let out = 35.0 + (m * m - h * h).sqrt();
+                        h = (d - sn * out * cp) / c;
+                    }
+                    let out = 35.0 + (m * m - h * h).sqrt();
+                    Point3::new(out * cp, out * sp, h)
+                };
+                let d = z * c;
+                let from_rim = |p: Point3, phi: f64| {
+                    let far = |x: f64| (p - on(10.0, d, x)).length();
+                    let (mut lo, mut hi) = (phi - 0.05, phi + 0.05);
+                    for _ in 0..80 {
+                        let (a, b) = (lo + (hi - lo) / 3.0, hi - (hi - lo) / 3.0);
+                        if far(a) < far(b) {
+                            hi = b;
+                        } else {
+                            lo = a;
+                        }
+                    }
+                    far(0.5 * (lo + hi))
+                };
+                let mut feet = Vec::new();
+                for i in 0..90 {
+                    let phi = f64::from(i) * core::f64::consts::PI / 45.0;
+                    let p = on(10.0 - o, d + w, phi);
+                    let middle = Point3::new(p.x, p.y, 0.0) - Point3::ORIGIN;
+                    let ring = Point3::ORIGIN + middle * (35.0 / hypot(p.x, p.y));
+                    feet.push(from_rim(p - n * w, phi));
+                    feet.push(from_rim(ring + (p - ring) * (10.0 / (10.0 - o)), phi));
+                }
+                let bound = setback_error(&host, (at, n), [w, o], 1.0);
+                let off = feet.iter().map(|f| (f - 1.0).abs()).fold(0.0, f64::max);
+                // 46 is how far out the wall is met, so how much the lean moves it there
+                let clear = z + w + 46.0 * lean < 9.5;
+                assert_eq!(bound.is_some(), clear, "z {z} lean {lean}: {bound:?}");
+                if let Some(b) = bound {
+                    assert!(off <= b + 1e-9, "z {z} lean {lean}: {off} past {b}");
+                    worst = worst.max(b - off);
+                }
+            }
+        }
+        assert!(worst > 0.0);
+        // on a parallel the bound is the error itself
+        let level = |z: f64| {
+            let at = Point3::new(0.0, 0.0, z);
+            setback_error(&host, (at, Vec3::Z), [w, o], 1.0)
+        };
+        assert!(level(8.7).is_some() && level(8.9).is_none() && level(10.0).is_none());
+    }
+
     /// One offset kept round a rim is its distance only where the rim's section stays the same:
     /// on a wall square to the ring's axis, not on one that leans, however little, nor on one that
     /// holds the axis or misses it by less than the zone. A chamfer held at every station holds on
@@ -1257,25 +1365,38 @@ mod tests {
         assert!(!one.is_empty() && !one.iter().any(held), "{one:?}");
         let square = wall(&ring, Point3::ORIGIN, -Vec3::Z, Vec3::Y, outer);
         assert!(holds(&host, square.plane(), &one, s, zone));
-        assert!(drift(&host, square.plane(), s).unwrap() < 1e-12);
+        let offsets = |m: &MadeFace| {
+            let b = m.blend.rolled().unwrap();
+            let scx_surface::blend::Size::Offsets(r) = b.size() else {
+                panic!("{:?}", b.size());
+            };
+            let r = r.map(Length::mm);
+            // the wall's first
+            let host_first = b.supports()[0].surface() == &host;
+            if host_first { [r[1], r[0]] } else { r }
+        };
+        let kept_at = offsets(&one[0]);
+        let off = |at: Point3, n: Vec3| setback_error(&host, (at, n), kept_at, s);
+        let exact = off(Point3::ORIGIN, -Vec3::Z);
+        assert!(exact.is_some_and(|d| d < 1e-9), "{exact:?} {kept_at:?}");
 
         for (what, at, n, kept) in [
             (
                 "leaning 1e-9",
                 Point3::ORIGIN,
-                Vec3::new(1e-9, 0.0, 1.0),
+                Vec3::new(1e-9, 0.0, -1.0),
                 true,
             ),
             (
                 "leaning 1e-5",
                 Point3::ORIGIN,
-                Vec3::new(1e-5, 0.0, 1.0),
+                Vec3::new(1e-5, 0.0, -1.0),
                 false,
             ),
             (
                 "leaning 5 degrees",
                 Point3::ORIGIN,
-                Vec3::new(0.0872, 0.0, 0.9962),
+                Vec3::new(0.0872, 0.0, -0.9962),
                 false,
             ),
             ("holding the axis", Point3::ORIGIN, Vec3::X, false),
@@ -1291,7 +1412,7 @@ mod tests {
                 holds(&host, (at, n), &one, s, zone),
                 kept,
                 "{what}: {:?}",
-                drift(&host, (at, n), s)
+                off(at, n)
             );
         }
 
