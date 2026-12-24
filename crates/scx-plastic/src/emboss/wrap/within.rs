@@ -11,7 +11,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use scx_bodyq::{BodyqError, ConvexAlong, convex_along};
 use scx_brep::op::Cx;
-use scx_brep::{Brep, Edge, EdgeId, EdgeShape, Face, FaceId, VertexId};
+use scx_brep::{Brep, Edge, EdgeId, Face, FaceId, VertexId};
+use scx_num::interval::Ivl;
 use scx_num::math::EFF_ZERO_RAD;
 use scx_num::vector3d::{Point3, Vec3};
 
@@ -160,45 +161,57 @@ pub(super) fn read(
     Ok(out)
 }
 
-/// Whether `face` is on the wall's cylinder within `tol` over all of its own length, its material on the same
-/// side.
+/// Whether `face` is on the wall's cylinder, its material on the same side: proved within `tol` over all of its own
+/// length, so that one not known to be is a floor.
 fn same_wall(body: &Brep, face: Face<'_>, w: &Wall, tol: f64) -> bool {
     let Some((o, axis, r, outside)) = cylinder_of(body, face.id()) else {
         return false;
     };
+    // The heights of a cylinder's uv are lengths along its axis from its origin, and the box of a face's holds its
+    // trims themselves, not the edges they may stand off.
     outside == w.outside
-        && length(face, o, axis).is_some_and(|along| apart(w, (o, axis, r), along) <= tol)
+        && face
+            .uv_box()
+            .is_some_and(|uv| apart(w, (o, axis, r), (uv.min().y, uv.max().y)) <= tol)
 }
 
-/// The least and the greatest distance from `o` along `axis` on a face of a cylinder about it: on its boundary.
-/// `None` for a boundary whose extent is not found.
-fn length(face: Face<'_>, o: Point3, axis: Vec3) -> Option<(f64, f64)> {
-    let mut along = (f64::INFINITY, f64::NEG_INFINITY);
-    for u in face.uses() {
-        let e = u.edge();
-        let EdgeShape::Curve { curve, interval } = e.shape() else {
-            return None;
-        };
-        let ends = curve.ends_along(interval.min(), interval.max(), axis)?;
-        for h in ends.map(|p| (p - o).dot(axis)) {
-            along = (along.0.min(h), along.1.max(h));
-        }
-    }
-    (along.0 <= along.1).then_some(along)
-}
-
-/// The most the cylinder of radius `r` about `axis` through `o` stands off the wall's, from `along.0` to
-/// `along.1` along it: what its axis stands off the wall's there, whose greatest is at an end; and what its
-/// circles, which lean with it, differ from the wall's in radius. The same however its axis is written.
+/// A bound, rounded up, on how far the cylinder of radius `r` about `axis` through `o` stands off the wall's from
+/// `along.0` to `along.1` along it: what its axis stands off the wall's there, whose greatest is at an end; and what
+/// its circles, which lean with it, differ from the wall's in radius. The same however its axis is written, and
+/// wherever the two stand: only the difference of the origins is read. Infinite where it cannot be told.
 fn apart(w: &Wall, (o, axis, r): (Point3, Vec3, f64), along: (f64, f64)) -> f64 {
+    let held = |v: Vec3| Vec3::new(Ivl::from(v.x), Ivl::from(v.y), Ivl::from(v.z));
+    let (a, b) = (held(axis), held(w.axis));
+    let between = Vec3::new(
+        Ivl::from(o.x) - Ivl::from(w.o.x),
+        Ivl::from(o.y) - Ivl::from(w.o.y),
+        Ivl::from(o.z) - Ivl::from(w.o.z),
+    );
     let off = |s: f64| {
-        let d = o + axis * s - w.o;
-        (d - w.axis * d.dot(w.axis)).length()
+        let travel = a.map(|c| c * Ivl::from(s));
+        let d = Vec3::new(
+            between.x + travel.x,
+            between.y + travel.y,
+            between.z + travel.z,
+        );
+        (d.cross(b).norm() / b.norm()).hi
     };
     // A leaning circle is seen along the wall's axis as an ellipse `r` by `r cos`; `1 - cos = sin^2 / (1 + cos)`.
-    let (sin, cos) = (axis.cross(w.axis).length(), axis.dot(w.axis).abs());
-    let short = r - r * sin * sin / (1.0 + cos);
-    off(along.0).max(off(along.1)) + (r - w.r).abs().max((short - w.r).abs())
+    let lengths = a.norm_squared() * b.norm_squared();
+    let sin2 = a.cross(b).norm_squared() / lengths;
+    let cos = (a.dot(b) / lengths.sqrt()).mig();
+    let wide = Ivl::from(r) - Ivl::from(w.r);
+    let short = wide - Ivl::from(r) * sin2 / (Ivl::from(1.0) + Ivl::from(cos));
+    // The frames' other axes are square to these, and unit, to rounding.
+    let frames = 8.0 * f64::EPSILON * (r + w.r);
+    let all = Ivl::from(off(along.0).max(off(along.1)))
+        + Ivl::from(wide.mag().max(short.mag()))
+        + Ivl::from(frames);
+    if all.is_finite() {
+        all.hi
+    } else {
+        f64::INFINITY
+    }
 }
 
 #[cfg(test)]
@@ -264,7 +277,7 @@ mod tests {
                     (-moved.1, -moved.0)
                 };
                 let again = apart(&w, (o + axis * shift, axis * way, r), ends);
-                assert!((again - got).abs() < 1e-12, "{what}: {again} for {got}");
+                assert!((again - got).abs() < 1e-11, "{what}: {again} for {got}");
             }
         }
     }

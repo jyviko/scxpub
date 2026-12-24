@@ -206,8 +206,8 @@ impl Shade {
 }
 
 /// Whether `face`, on the same cylinder as the wall `w`, lies inside the loop `lp` of the wall's face or outside it:
-/// proved of the whole of every edge of it, up to `tol` of the loop. `own` is the loop's edges: one that `face` shares
-/// has the wall on its other side. A profile that keeps clear of the loop by `tol` keeps clear of a face inside it.
+/// proved of the whole of every edge of it, up to `tol` of the loop. `own` is the loop's edges: one that only
+/// `face` shares has the wall on its other side. A profile that keeps clear of the loop by `tol` keeps clear of a face inside it.
 /// `None` where neither is proved: an edge on both sides, one that follows the loop, or one of no curve.
 pub(super) fn inside(
     face: Face<'_>,
@@ -223,7 +223,7 @@ pub(super) fn inside(
     let mut side = None;
     for u in face.uses() {
         let e = u.edge();
-        if own.contains(&e.id()) {
+        if own.contains(&e.id()) && e.fins().count() == 2 {
             if side == Some(false) {
                 return None;
             }
