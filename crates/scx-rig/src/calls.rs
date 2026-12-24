@@ -188,6 +188,7 @@ const ADDED_SINCE_CAPTURE: &[(&str, &str)] = &[
         ", faces: FaceModes { planar: Shaped, curved: Shaped }",
     ),
     ("opts", ", closed_models: Solids"),
+    ("opts", ", mixed_chamfers: FillFirst"),
 ];
 
 /// How a case's replay landed.
@@ -559,8 +560,8 @@ impl Loaded {
     #[allow(clippy::too_many_lines)]
     fn blend_args(&self, o: &Value) -> Read<(Vec<scx_blend::BlendAsk>, scx_blend::BlendOptions)> {
         use scx_blend::{
-            BlendAsk, BlendOptions, Chamfer, ChamferCorner, EdgeOverflow, EdgeTurn, Order2Fill,
-            SetBack, Size, TakenWhole, TurnChoice,
+            BlendAsk, BlendOptions, Chamfer, ChamferCorner, EdgeOverflow, EdgeTurn, MixedChamfers,
+            Order2Fill, SetBack, Size, TakenWhole, TurnChoice,
         };
         use scx_surface::blend::{NetFit, Rho, Section};
         let mut asks = Vec::new();
@@ -634,6 +635,14 @@ impl Loaded {
             &[ChamferCorner::Mitre, ChamferCorner::Facet],
             "chamfer_corner",
         )?;
+        // a call recorded before the choice (row PF7424) has no such option: the default
+        if !is_null(get(p, "mixed_chamfers")) {
+            opts.mixed_chamfers = by_debug(
+                word(get(p, "mixed_chamfers"), "mixed_chamfers")?,
+                &[MixedChamfers::FillFirst, MixedChamfers::Flat],
+                "mixed_chamfers",
+            )?;
+        }
         let turns = [
             TurnChoice::Mitre,
             TurnChoice::Swept,
