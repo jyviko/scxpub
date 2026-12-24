@@ -541,6 +541,66 @@ pub(crate) enum Missed {
     Unread,
 }
 
+/// Whether support `s`'s rail at `t` meets the line `curve` of a side edge off the edge, past the
+/// end at the vertex (`first`: its interval's start) by more than `tol`.
+fn off_near_end(
+    s: &Support,
+    curve: &Curve,
+    (first, interval): (bool, &Extent1d),
+    t: f64,
+    tol: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, Missed> {
+    let p = s.surface().point(s.rail().point(t));
+    match curve.invert_within(p, Some(interval), budget, stop) {
+        Ok(Inversion::Outside(_)) => {
+            let to = |x: f64| (p - curve.point(x)).length();
+            let (a, b) = (to(interval.min()), to(interval.max()));
+            let (near, far) = if first { (a, b) } else { (b, a) };
+            Ok(near < far && near > tol)
+        }
+        Ok(Inversion::Inside(_)) => Ok(false),
+        Err(CurveError::Exhausted(x)) => Err(Missed::Exhausted(x)),
+        Err(CurveError::Stopped) => Err(Missed::Stopped),
+        Err(_) => Err(Missed::Unread),
+    }
+}
+
+/// The first parameter of `[a, b]` where support `s`'s rail crosses the edge itself, within `tol`
+/// of a point of its interval; `None` where every crossing the scan sees is off it.
+fn crossing_on_edge(
+    s: &Support,
+    (curve, line, interval): (&Curve, Option<(usize, f64)>, &Extent1d),
+    [a, b]: [f64; 2],
+    tol: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<f64>, Missed> {
+    let side = |t: f64, budget: &mut Budget| side(s, (curve, line), t, budget, stop);
+    let mut lo = (a, side(a, budget)?.ok_or(Missed::NoCrossing)?);
+    for i in 1..=SCAN {
+        let t = a + (b - a) * (i as f64 / SCAN as f64);
+        let g = side(t, budget)?.ok_or(Missed::NoCrossing)?;
+        if g == 0.0 || (lo.1 != 0.0 && (g > 0.0) != (lo.1 > 0.0)) {
+            let at = if g == 0.0 {
+                t
+            } else {
+                bisect(lo.1 > 0.0, [lo.0, t], side, budget)?
+            };
+            let p = s.surface().point(s.rail().point(at));
+            match curve.invert_within(p, Some(interval), budget, stop) {
+                Ok(Inversion::Inside(f)) if f.distance <= tol => return Ok(Some(at)),
+                Err(CurveError::Exhausted(x)) => return Err(Missed::Exhausted(x)),
+                Err(CurveError::Stopped) => return Err(Missed::Stopped),
+                _ => {}
+            }
+        }
+        lo = (t, g);
+    }
+    Ok(None)
+}
+
 /// Row `PF7438`: what the plan proved of a run's end on an end face written as a net
 /// ([`crate::end_sheet`]); empty at every other end.
 #[derive(Clone, Copy)]
@@ -1020,6 +1080,35 @@ fn crossing_owing(
         None => {
             return Err(Missed::NoCrossing);
         }
+    };
+    // PF8269: a rail traced on its support continued past its face ([`Run::past`]) can cross a
+    // straight edge's line twice, once either side of the vertex: a circle about the round's
+    // axis meets the line tangent to the round as far off on both. The end is on the edge. On
+    // the line past the vertex there is no end face, and a face cut there folds over itself.
+    // perf: one more scan, only where such a rail's first crossing is off the edge.
+    let t = if end.past
+        && !touches
+        && curve.as_line().is_some()
+        && off_near_end(
+            s,
+            curve,
+            (ek.start().id() == v, interval),
+            t,
+            tol,
+            budget,
+            stop,
+        )?
+        && let Some(own) = crossing_on_edge(
+            s,
+            (curve, line, interval),
+            [start, reached],
+            tol,
+            budget,
+            stop,
+        )? {
+        own
+    } else {
+        t
     };
     end.admits(t, touches, budget, stop, retried)
 }

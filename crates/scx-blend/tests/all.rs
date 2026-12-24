@@ -8,6 +8,7 @@ mod apex_end_chamfer;
 mod apex_round_past_rim;
 mod apex_round_under_two_faces;
 mod apex_trim;
+mod arc_end_past_corner;
 mod arc_side_turn;
 mod arc_upright_turn;
 mod arcs_used_up;
