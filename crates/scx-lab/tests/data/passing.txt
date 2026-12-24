@@ -156,8 +156,6 @@ pin twisted_star_sweeps arc30_hole_vertex_nurbs
 pin twisted_star_sweeps arc30_root_vertex_nurbs
 pin two_cylinders seam_beside_corner_15
 pin two_cylinders seam_beside_corner_16
-pin two_ovals leaned_out_level
-pin two_ovals leaned_out_level_nurbs
 pin wedge_dimple_notch wide_round_1_5_nurbs
 pin wedge_dimple_notch wide_round_2_nurbs
 pin wedge_dimple_notch wide_round_2_prove_nurbs

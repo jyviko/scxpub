@@ -64,6 +64,11 @@ pub struct Traced {
     /// it and their crossing is left out. A caller that builds from the answer records each
     /// as removed.
     pub strips: Vec<Strip>,
+    /// Whether a meeting of two fitted nets beside a line they touch along was left out as their
+    /// fits' own errors, read at points (row PF7882): a result built from this answer owes
+    /// [`Owed::RimStripWidth`] for it. Apart from `owed`, which holds one debt and may be taken.
+    /// Only a caller that tells the nets' gaps ([`super::intersect_crossing_under`]) gets it.
+    pub by_fits: bool,
 }
 
 /// A sliver between a patch's side, taken as the curve, and the surfaces' crossing beside it
@@ -109,11 +114,14 @@ impl SharedRegion {
 }
 
 impl Traced {
-    /// Every proof a result built from this answer owes for the tracing: [`Self::owed`], and
-    /// [`Owed::StartUnheld`] where [`Self::start_unheld`].
+    /// Every proof a result built from this answer owes for the tracing: [`Self::owed`],
+    /// [`Owed::StartUnheld`] where [`Self::start_unheld`], and [`Owed::RimStripWidth`] where a
+    /// sliver was left out (`strips`) or a meeting was (`by_fits`), whatever `owed` holds.
     pub fn debts(&self) -> impl Iterator<Item = Owed> {
         let start = self.start_unheld.then_some(Owed::StartUnheld);
-        self.owed.into_iter().chain(start)
+        let read = !self.strips.is_empty() || self.by_fits;
+        let strip = Some(Owed::RimStripWidth).filter(|w| read && self.owed != Some(*w));
+        self.owed.into_iter().chain(start).chain(strip)
     }
 
     /// Whether the surfaces do not meet within the extents (proved).
@@ -163,6 +171,7 @@ impl Traced {
                 .collect(),
             owed: self.owed,
             start_unheld: self.start_unheld,
+            by_fits: self.by_fits,
             strips: self
                 .strips
                 .into_iter()

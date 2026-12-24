@@ -1418,8 +1418,11 @@ const COVERS: usize = 5;
 const EDGE_PARTS: f64 = 64.0;
 
 /// The farthest from the surface an overlap's end may stand for a coincidence of `tol`, a 64th
-/// of it more ([`EDGE_PARTS`]), rounded down: proved at each end ([`Search::end_placed`]).
-fn end_reach(tol: f64) -> f64 {
+/// of it more, rounded down: proved at each end of a certified [`crate::CurveSurfaceHit::Overlap`]
+/// on a NURBS surface. What takes such an end for within `tol` asks this of it.
+// The part is `EDGE_PARTS`', proved by `Search::end_placed`.
+#[must_use]
+pub fn end_reach(tol: f64) -> f64 {
     (Ivl::from(tol) * Ivl::from(1.0 + 1.0 / EDGE_PARTS)).lo
 }
 
