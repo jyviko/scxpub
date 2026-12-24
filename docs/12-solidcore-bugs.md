@@ -210,6 +210,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`step-offset-past-curvature`](#step-offset-past-curvature): a STEP offset surface that passes its basis's centre of curvature, and so folds, is read as a surface.
 - [`sphere-box-capped-foot-round-refused`](#sphere-box-capped-foot-round-refused): a box just above a sphere, its foot round wide enough to be capped by the box's top over most of a side, is refused (`TooLarge`); a little narrower it builds.
 - [`sphere-seam-loop-read-as-slit`](#sphere-seam-loop-read-as-slit): a ball less a cap, its sphere face's seam written pole to pole as a loop of its own beside the cap's hole, is read as the cap.
+- [`spline-seam-loop-round-v-read-as-slit`](#spline-seam-loop-round-v-read-as-slit): a closed spline ball less a cap, `v` going round and its seam a loop of its own, is read as the cap.
 - [`part21-grammar-accepted-or-garbled`](#part21-grammar-accepted-or-garbled): the STEP text reader accepts text the grammar forbids, and garbles some it allows.
 - [`iges-surface-altered-on-read`](#iges-surface-altered-on-read): reading an IGES spline surface can change its shape.
 - [`iges-empty-header-string-0h`](#iges-empty-header-string-0h): the IGES writer writes an empty author or organization as `0H`, which is not an IGES string.
@@ -2265,6 +2266,18 @@ Evidence: a probe of the current pin on the inputs above (12-10); research 88, "
 - scx: builds the truth, Full clean: the loop is a slit touching no other loop, so the seam pass completes the face along it. A seam loop whose two ends lie on two other loops (a cylinder's seam beside its rims) is spliced into them as the face's seam (PF3779); there scx and the pin agree (785.398).
 - Evidence: research 88, "step-import-3 slice 1 as built".
 - Seen: pin ba1011fe0d. Fixed in the pin by #34295 (`mark_seam_outer`, seen at bbb1e5b47b): a slit from pole to pole along a meridian clear of the other loops is made the outer bound and kept. scx ports that test (row PF5714, `seam_slit_outer`).
+
+### `spline-seam-loop-round-v-read-as-slit`
+
+**A closed spline ball less a cap, its seam written pole to pole as a loop of its own beside the cap's hole, is read as the cap where the spline's `v` goes round.**
+
+- Input: the exact rational B-spline of the ellipsoid of semi-axes 7.5, 5, 5 about (1, 2, 0), its poles along z, `v` going round, cut flat at x = -3.5: one spline face bounded by the cut's circle (radius 4, marked outer) and by the meridian through (8.5, 2, 0) out and back; one plane face.
+- Truth: `7.5 25 pi (4 / 3 - 0.4^2 2.6 / 3) = 703.7167544041135` (closed form).
+- solidcore: 81.681408993335 (the cap), with warnings only. The same body with `u` going round, or with the seam marked outer, reads right (703.716754404114).
+- Cause: `mark_seam_outer` keeps only frames whose `winds_in()` is 0, so a spline closed in `v` keeps its marks and `drop_inner_slits` takes the seam for a slit. For a spline closed in `u` it reads the seam's angle about the world's z axis (`spline_axis_in` gives the origin and z), which the spline need not go round.
+- scx: builds the truth, Full clean, in both orders and with either bound marked outer: the seam is a slit from pole to pole on one of the spline's meridians, proved clear of the other loops in space (`spline_seam_outer`, row PF8147).
+- Evidence: `scx-step` tests/analytic.rs `a_cut_spline_ellipsoid_with_its_seam_as_a_bound_of_its_own_is_the_large_side`.
+- Seen: pin c72e97cac7; same source at d917cbe37f.
 
 ### `part21-grammar-accepted-or-garbled`
 
