@@ -24,6 +24,7 @@ use scx_make::{Made, MakeError, PatchSide};
 use scx_mass::{RelAccuracy, area};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
+use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::{Length, Resolution};
 use scx_num::vector2d::Point2;
@@ -670,6 +671,8 @@ fn the_nearest_point_of_a_trimmed_conic_can_be_a_foot_of_its_own() {
 
 /// Four polynomials of degree two, `c[0] + c[1] t + c[2] t^2` each: x, y, z and the weight.
 type Quadratic = [[f64; 3]; 4];
+/// Two curves end to end at a height, each with where its range of length 1 starts.
+type Meeting<'a> = &'a dyn Fn(f64) -> [(Quadratic, f64); 2];
 
 /// The curve `q` over `[a, a + 1]` on knots that go on past both ends, so that it ends at none of
 /// its control points: they are its blossoms at neighbouring knots. And over the same range on the
@@ -733,20 +736,22 @@ fn pieces_that_end_at_no_control_point_meet_where_the_curves_do() {
         let [_, _, z, w] = parabola(z);
         [[0.0, 1.0, 0.0], [4.0, -4.0, 1.0], z, w]
     };
-    type Piece = (Quadratic, f64);
-    let shapes: [(&str, f64, usize, &dyn Fn(f64) -> [Piece; 2]); 3] = [
+    let shapes: [(&str, f64, usize, Meeting<'_>); 3] = [
         (
             "parabola",
-            17.0_f64.sqrt() + 4.0_f64.asinh() / 4.0,
+            17.0_f64.sqrt() + fmath::asinh(4.0) / 4.0,
             1,
             &|z| [(parabola(z), 0.0), (parabola(z), 1.0)],
         ),
         ("circle", core::f64::consts::PI, 1, &|z| {
             [(quarter(0, z), 0.0), (quarter(1, z), 0.0)]
         }),
-        ("corner", 5.0_f64.sqrt() + 2.0_f64.asinh() / 2.0, 2, &|z| {
-            [(parabola(z), 0.0), (mirrored(z), 1.0)]
-        }),
+        (
+            "corner",
+            5.0_f64.sqrt() + fmath::asinh(2.0) / 2.0,
+            2,
+            &|z| [(parabola(z), 0.0), (mirrored(z), 1.0)],
+        ),
     ];
     for (what, length, walls, curves) in shapes {
         for twin in [0, 1] {
