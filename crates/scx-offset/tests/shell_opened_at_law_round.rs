@@ -169,7 +169,7 @@ fn walls_run_on_to_a_round_of_two_radii_as_to_a_constant_one() {
 }
 
 /// Walls that meet each other before the round over the lower part of the opening only: no one
-/// end runs along it, and the shell is refused.
+/// end runs along it, and the shell is refused by name: the ends of the wall's edge pass each other.
 #[test]
 fn walls_that_meet_before_the_round_over_part_of_its_height_are_refused() {
     for radii in [[1.6, 5.576], [5.576, 1.6]] {
@@ -181,7 +181,7 @@ fn walls_that_meet_before_the_round_over_part_of_its_height_are_refused() {
         };
         for proofs in [Proofs::Prove, Proofs::Sample] {
             let e = p.shelled(proofs).unwrap_err();
-            assert!(e.contains("LoopCrossesItself"), "{radii:?} {proofs:?}: {e}");
+            assert!(e.contains("EndsPassed"), "{radii:?} {proofs:?}: {e}");
         }
     }
 }
