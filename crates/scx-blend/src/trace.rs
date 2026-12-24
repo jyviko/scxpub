@@ -6315,14 +6315,14 @@ fn run<R: Reach>(
             // which of the two a link is held from is decided here, once: the pin's station-wise
             // cases on a face that bends, from the curve its two faces meet in (row PF5548, below);
             // a link held only for its asked distances, from its edge's curve
-            on_meeting = bending && (held_chain || m.conflicting);
+            on_meeting = bending && (held_chain || m.conflicting || m.rounds);
             match crate::wedge::keeps_side(body, e, budget, stop) {
                 // row PF1992: a link held only for its asked distances is refused where the
                 // wedge is proved to turn over, not where the proof does not settle: a face with no
                 // enclosure of its normals (a wrapped pocket's wall) settles it at no width.
                 // The stations read each section's side on the edge's own faces
                 // ([`Blend::opening`]), and its faces owe the proof ([`Owed::WedgeKept`])
-                Err(TraceError::LeavesWedge { turns: false, .. }) if !on_meeting => {
+                Err(TraceError::LeavesWedge { turns: false, .. }) => {
                     edge_unproved = true;
                 }
                 r => {

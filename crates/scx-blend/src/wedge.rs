@@ -131,8 +131,10 @@ pub(crate) fn unfold(
     // station on every link ([`Size::held_law`]): no wedge of the chain's (its run's middle,
     // planar anchor, closed chain's narrowest station or unfolding) decides its section
     if asked.held_law(section) {
+        let rounds = chain.is_closed() && !measured.iter().any(|m| m.between_planes);
         for m in &mut measured {
             m.holds = true;
+            m.rounds = rounds;
         }
         return Ok(Retried::clean(measured));
     }

@@ -6,7 +6,7 @@
 //! Which of the two defines an edge is read from its faces, before anything is solved
 //! ([`crate::wedge::keeps_side`]): where they are proved to cross at a fold all along it, their
 //! own meeting; where the crease closes at an end the faces are tangent there and share no
-//! direction, and the edge's curve is all there is. On an edge whose faces cross, a meeting not
+//! direction, and the edge's curve is all there is; so it is where the proof settles neither. On an edge whose faces cross, a meeting not
 //! solved, or further from the edge than the edge's own accuracy, is an error: the edge's curve
 //! does not stand in for it.
 //!
@@ -81,9 +81,14 @@ fn written(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<(Option<Curve>, Option<MeetingOff>), TraceError> {
-    let closes = crate::wedge::keeps_side(body, e, budget, stop)?;
     let Curve::Nurbs(own) = curve else {
         return Ok((None, None));
+    };
+    let closes = match crate::wedge::keeps_side(body, e, budget, stop) {
+        // not settled either way: no crossing is proved, so the edge's curve is the spine
+        // (row PF1992; its run owes the wedge, `Owed::WedgeKept`)
+        Err(TraceError::LeavesWedge { turns: false, .. }) => true,
+        closes => closes?,
     };
     if closes {
         return Ok((None, None));

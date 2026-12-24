@@ -1437,6 +1437,10 @@ pub(crate) struct Measured {
     /// the link keeps its own wedge, and equal setbacks are held at every station
     /// ([`crate::wedge::unfold`]).
     pub(crate) varies: bool,
+    /// Held at its distances ([`crate::size::Size::held_law`]) on a closed chain with no link
+    /// between planes ([`crate::wedge::unfold`]): a hole's rim, whose bending links are held from
+    /// the curve their two faces meet in (row `PF5548`).
+    pub(crate) rounds: bool,
     /// The chain's sizes may be held at every station where it varies or conflicts (the
     /// pin's `equal_chamfer`, #34313, row PF5512): equal setbacks, or two that differ whose
     /// offsets are both positive at every link's own wedge ([`crate::wedge::unfold`]).
@@ -1557,6 +1561,7 @@ pub(crate) fn measure_chain(
                 wedge,
                 conflicting,
                 varies: false,
+                rounds: false,
                 holds: false,
                 between_planes: matches!(w, Some((_, true))),
                 chain_bend,
