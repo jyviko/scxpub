@@ -98,7 +98,7 @@ const LEVEL: f64 = 5.0;
 /// from there to the oval's end.
 fn bent(body: Brep, degrees: f64) -> Brep {
     let y = B * (1.0 - PASSES * PASSES / (A * A)).sqrt();
-    let g = 2.0 * (PASSES / (A * A)).hypot(y / (B * B));
+    let g = 2.0 * Vec2::new(PASSES / (A * A), y / (B * B)).length();
     let c = 1.0 / (scx_num::fmath::tan(degrees.to_radians()) * g * (PASSES - LEVEL));
     let (cap, plane) = body
         .faces()
@@ -115,29 +115,23 @@ fn bent(body: Brep, degrees: f64) -> Brep {
     let point = |u: f64, v: f64| {
         let q = o + ex * u + ey * v;
         let inside = 1.0 - q.x * q.x / (A * A) - q.y * q.y / (B * B);
-        [q.x, q.y, c * inside * (q.x - LEVEL)]
+        Vec3::new(q.x, q.y, c * inside * (q.x - LEVEL))
     };
     let third = |i: usize| half * (2.0 * i as f64 / 3.0 - 1.0);
-    let bezier = |f: [f64; 4]| {
+    let bezier = |f: [Vec3; 4]| {
         [
             f[0],
-            (-5.0 * f[0] + 18.0 * f[1] - 9.0 * f[2] + 2.0 * f[3]) / 6.0,
-            (2.0 * f[0] - 9.0 * f[1] + 18.0 * f[2] - 5.0 * f[3]) / 6.0,
+            (f[0] * -5.0 + f[1] * 18.0 - f[2] * 9.0 + f[3] * 2.0) * (1.0 / 6.0),
+            (f[0] * 2.0 - f[1] * 9.0 + f[2] * 18.0 - f[3] * 5.0) * (1.0 / 6.0),
             f[3],
         ]
     };
-    let mut net = vec![[0.0; 3]; 16];
-    for k in 0..3 {
-        let rows: Vec<[f64; 4]> = (0..4)
-            .map(|i| bezier([0, 1, 2, 3].map(|j| point(third(i), third(j))[k])))
-            .collect();
-        for j in 0..4 {
-            let column = bezier([0, 1, 2, 3].map(|i| rows[i][j]));
-            for i in 0..4 {
-                net[4 * i + j][k] = column[i];
-            }
-        }
-    }
+    let rows = [0, 1, 2, 3].map(|i| bezier([0, 1, 2, 3].map(|j| point(third(i), third(j)))));
+    let columns = [0, 1, 2, 3].map(|j| bezier(rows.map(|row| row[j])));
+    let net = (0..16)
+        .map(|k| columns[k % 4][k / 4])
+        .map(|q| [q.x, q.y, q.z])
+        .collect();
     let knots = || {
         let ends = [-half, half].into_iter();
         KnotVector::new(3, ends.flat_map(|k| [k; 4]).collect()).unwrap()
@@ -166,7 +160,7 @@ fn a_cap_bent_through_an_ovals_wall_is_found() {
             }
             EdgeShape::Collapsed => false,
         })
-        .map(|e| e.id())
+        .map(scx_brep::Edge::id)
         .collect();
     assert_eq!(rim.len(), 2);
     for proofs in [Proofs::Prove, Proofs::Sample] {
