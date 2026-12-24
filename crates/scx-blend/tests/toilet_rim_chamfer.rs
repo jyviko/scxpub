@@ -2245,6 +2245,59 @@ fn the_toilet_rim_chamfer_at_the_wall_height_is_cut_at_its_joints() {
     }
 }
 
+/// Rows `PF1992`, `PF5548`: which curve the rim's chamfer runs on turns at 4.330127, the rim's
+/// least radius of curvature (at `(5, 25, 8.660)`; it varies along the rim): its edge's below, the
+/// one its two faces meet in from there on. The solid does not jump there: 1 % and
+/// 0.001 mm to either side it is at the volume integrated apart from the kernel (each foot along its face's section in the plane square to the rim, by Gauss-Legendre over 48 and
+/// 96 stations, equal to the last digit given), to 1e-5.
+#[test]
+fn the_toilet_rim_chamfer_does_not_jump_at_the_rims_radius_of_curvature() {
+    let (b, rim) = toilet();
+    for (d, removed, on_meeting) in [
+        (4.286_8, 359.676_546_15, false),
+        (4.329, 367.512_725_47, false),
+        (4.331, 367.886_512_35, true),
+        (4.373_4, 375.862_115_94, true),
+    ] {
+        let size = Size::Chamfer(Chamfer::Equal(mm(d)));
+        let t = scx_blend::trace(
+            &b,
+            &scx_blend::Chain::new(&b, &rim).unwrap(),
+            &size,
+            Section::Chord,
+            mm(1e-6),
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap();
+        assert_eq!(
+            t.runs().iter().any(|r| r.rim().is_some()),
+            on_meeting,
+            "{d}"
+        );
+        for proofs in [Proofs::Sample, Proofs::Prove] {
+            let doc = Document::default();
+            let settings = Settings::new().with_proofs(proofs);
+            let (mut scratch, stop) = (Scratch::new(), Stop::new());
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            let ask = BlendAsk {
+                edges: rim.clone(),
+                size: size.clone(),
+                section: Section::Chord,
+            };
+            let made = blend_with(&b, &[ask], &BlendOptions::default(), &mut cx)
+                .unwrap_or_else(|e| panic!("{d} {proofs:?}: {e:?}"))
+                .done
+                .body;
+            let report = scx_check::check(&made, &mut cx, Scope::Full).unwrap();
+            assert!(report.is_clean(), "{d} {proofs:?}: {:?}", report.list);
+            let off = vol(&b) - vol(&made) - removed;
+            println!("{d} {proofs:?}: {off:e} off");
+            assert!(off.abs() < 1e-5, "{d} {proofs:?}: {off}");
+        }
+    }
+}
+
 /// Row `PF5548`: every run of the rim's chamfer that is held from the curve the hole and the round
 /// meet in, or runs on along it past a joint, says that the curve is measured and not bounded
 /// (`Owed::RimBetween`), whichever debt its faces come to name. 8 is past the rim's own radius of
