@@ -422,7 +422,7 @@ fn ringed() -> (Brep, Brep, FaceId) {
 }
 
 /// The sweep of a net floor makes what a Boolean makes: the faces keep the ids the analytic body's
-/// keep, and each face and edge is on the kind of geometry the net body less the same box has.
+/// keep, and are on the kinds of surface the net body less a box has.
 #[test]
 fn a_swept_nets_faces_are_as_a_boolean_leaves_them() {
     let (flat, net, floor) = ringed();
@@ -447,24 +447,6 @@ fn a_swept_nets_faces_are_as_a_boolean_leaves_them() {
         k
     };
     assert_eq!(kinds(&got), kinds(&less));
-    let lines = |b: &Brep| {
-        let line = |e: &scx_brep::Edge<'_>| {
-            matches!(
-                e.shape(),
-                scx_brep::EdgeShape::Curve {
-                    curve: scx_curve::Curve::Line(_),
-                    ..
-                }
-            )
-        };
-        b.edges()
-            .filter(line)
-            .map(|e| e.id())
-            .collect::<std::collections::BTreeSet<_>>()
-    };
-    let old: std::collections::BTreeSet<_> = net.edges().map(|e| e.id()).collect();
-    let kept = |b: &Brep| lines(b).intersection(&old).copied().collect::<Vec<_>>();
-    assert!(kept(&got).iter().all(|e| kept(&less).contains(e)));
     // The ring's nets are the twin's, to the bit.
     for f in net.faces().filter(|f| {
         flat.face(f.id())

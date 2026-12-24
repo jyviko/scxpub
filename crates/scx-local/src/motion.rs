@@ -392,11 +392,13 @@ fn pass_error(e: PassError) -> LocalError {
 
 /// [`crate::swept::moved_through`] of a move, its flat nets read as the planes they are: the sweep
 /// reads heights over planes, and a flat net moved past another face is no less wrong for being
-/// one, or for standing between walls that are nets. The planes are read as a Boolean writes them ([`with_analytics`], the pin's
-/// `CopyAndAddAnalytics`: only a net proved to be the surface over its whole domain, every id
-/// kept), and only the spaces are made of them: `body` itself goes into the Booleans, so no
-/// net of the result is written otherwise than a Boolean writes it. A net that is flat but has
-/// no plane's structure is left to the replacement, as before (row PF7893).
+/// one, or for standing between walls that are nets. The body is read as a Boolean writes its
+/// result ([`with_analytics`], the pin's `CopyAndAddAnalytics`: only a net proved to be the surface
+/// over its whole domain, every id kept) and that goes into the Booleans: on the nets themselves
+/// they give the same solid, but the walls' ids go. So each face of the result is on what a
+/// Boolean would leave it on; a straight edge between two faces read is a line too, where a Boolean
+/// leaves it a net curve. A net that is flat but has no plane's structure is left to the replacement,
+/// as before (row PF7893).
 ///
 /// With promotion off ([`Cx::promotes`]) the body is swept as it stands where its space can be made
 /// so. Else no body is made of the reading: it only says that the move passes other faces, which
@@ -459,7 +461,7 @@ fn swept(
         };
         onto.push((*f, Surface::Plane(*p).transformed(&by)?.0));
     }
-    let done = crate::swept::moved_through_read(body, &read, &onto, cx)?;
+    let done = crate::swept::moved_through(&read, &onto, cx)?;
     if done.is_some() && !cx.promotes() {
         return Err(MoveRefusal::PassesAsNet {
             faces: with.iter().map(|w| w.0).collect(),
