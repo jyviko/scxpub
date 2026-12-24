@@ -248,7 +248,9 @@ fn a_rod_under_a_wider_cut_ball_keeps_its_ring_under_it() {
     let ring = 5.0 * (13.0 - inside) + (21.0 * inside - 64.0) / 3.0 - 16.0 * (inside - 4.0);
     let want = PI * (9.0 + ring);
     let mut found = Vec::new();
-    for lean in [0.0, 0.3, 0.9] {
+    // the last two a ten-thousandth to either side of the rim, at asin(3 / 5)
+    let rim = FRAC_PI_2 - POLE_ON_RIM;
+    for lean in [0.0, 0.3, 0.9, rim - 1e-4, rim + 1e-4] {
         for cut in [15.0, 17.0] {
             let b = with_cx(|cx| {
                 let up = |z: f64| frame([0.0, 0.0, z], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
