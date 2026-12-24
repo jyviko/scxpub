@@ -781,7 +781,7 @@ fn a_ball_just_under_the_first_round_leaves_a_proved_solid() {
     let (wall, first) = (Wall::Hollow, First::Front);
     let one = round(&wall.part(), &[wall.edge(first)], 2.0).unwrap();
     let [_, m, b] = chain(wall, first, 2.0);
-    for (r, want) in [(1.85, 1592.4975), (1.9, 1592.1976)] {
+    for (r, want) in [(1.85, 1592.4975), (1.9, 1592.1976), (1.95, 1591.8930)] {
         let got = round(&one, &[m, b], r).unwrap_or_else(|e| panic!("{r}: {e}"));
         crate::sc::b3::full_clean(&got, &format!("{r}"));
         assert_eq!(got.faces().count(), 11, "{r}");
