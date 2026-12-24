@@ -540,6 +540,7 @@ dependencies = [
  "scx-mass",
  "scx-num",
  "scx-nurbs",
+ "scx-offset",
  "scx-paths",
  "scx-planar",
  "scx-record",
@@ -653,6 +654,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "scx-offset"
+version = "0.1.0"
+dependencies = [
+ "scx-algo",
+ "scx-blend",
+ "scx-bodyq",
+ "scx-boolean",
+ "scx-brep",
+ "scx-check",
+ "scx-curve",
+ "scx-local",
+ "scx-make",
+ "scx-mass",
+ "scx-num",
+ "scx-nurbs",
+ "scx-nurbs-surface",
+ "scx-planar",
+ "scx-ssi",
+ "scx-stitch",
+ "scx-surface",
+]
+
+[[package]]
 name = "scx-paths"
 version = "0.1.0"
 dependencies = [
@@ -739,6 +763,7 @@ dependencies = [
  "scx-algo",
  "scx-bodyq",
  "scx-brep",
+ "scx-check",
  "scx-curve",
  "scx-mass",
  "scx-num",

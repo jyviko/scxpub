@@ -116,6 +116,8 @@ pub fn no_body(case: &Case, n: &NotMade) -> (String, String) {
         Some(Node::Sheet(_)) => "Sheet",
         Some(Node::Trim { .. }) => "Trim",
         Some(Node::Split { .. }) => "Split",
+        Some(Node::Shell(_)) => "Shell",
+        Some(Node::Draft(_)) => "Draft",
         None => "Operation",
     };
     (
@@ -398,6 +400,8 @@ pub fn failed_inputs(case: &Case, failed: &NotMade, mode: Mode) -> Option<(Scene
         Node::Trim { body, tool, .. } | Node::Split { body, tool, .. } => {
             vec![(*body, "body", None), (*tool, "tool", Some(TOOL_TINT))]
         }
+        Node::Shell(s) => vec![(s.body, "body", None)],
+        Node::Draft(d) => vec![(d.body, "body", None)],
         _ => return None,
     };
     let mut parts = Vec::new();

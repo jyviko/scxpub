@@ -64,6 +64,7 @@ use crate::cells::{self, Labels, Membership, Partner, Rule, pick};
 use crate::classify::{Class, Classes, Joins, material_back};
 use crate::error::{BooleanDefect, BooleanError, BooleanRefusal, BooleanUnsupported};
 use crate::faceface::{FaceFace, one_run, poles};
+use crate::footprint::lump_volume;
 use crate::geom::{Operands, Side, passes_within, recorded};
 use crate::imprint::{Imprint, loops_error, on_loop, pole_use};
 use crate::own_crossing::OwnCrossings;
@@ -1304,7 +1305,7 @@ fn selected(
             m.draft.note_removed(Removed {
                 how,
                 area,
-                bound: area * ops.a.resolution().zone().mm(),
+                bound: lump_volume(ops, copies.faces(), area, ops.a.resolution().zone().mm()),
             });
         }
     }
@@ -1657,7 +1658,7 @@ fn selected(
         m.draft.note_removed(Removed {
             how: Removal::Opened,
             area,
-            bound: area * depth,
+            bound: lump_volume(ops, *faces, area, depth),
         });
     }
 
@@ -1778,7 +1779,7 @@ fn selected(
     // and a void one filled ([`crate::removed::strip_copies`]). Where no reading above named
     // a dropped copy (a dent's, PF3875, a tangent strip's, PF3006) or recorded the same pair
     // of faces, the dropped copies are named and the result records the lumps of each pair of
-    // faces once, their areas summed, bound area x zone. A removal named on another piece of
+    // faces once, their areas summed, the volume bounded as a film's (PF7598). A removal named on another piece of
     // either face (a corner's sliver, PF3279) does not stand for the lump.
     let mut lumps: BTreeMap<([FaceId; 2], Removal), (f64, Vec<FaceId>)> = BTreeMap::new();
     for copy in &strip_copies {
@@ -1809,7 +1810,7 @@ fn selected(
         m.draft.note_removed(Removed {
             how,
             area,
-            bound: area * zone,
+            bound: lump_volume(ops, faces, area, zone),
         });
     }
     let keeps = |faces: [FaceId; 2]| {

@@ -2113,7 +2113,7 @@ impl NetEnd {
 /// A mate's parameter is not found by inverting its point again (PF2388): that lands within
 /// rounding of the start's, but where it is not the same to the bit the side is no longer a
 /// constant-`u` line ([`in_params`]), and its image and the corner face built from it differ
-/// (`a_concave_nxn_corner_with_a_rail_leaving_past_it_on_a_cylinder_takes_the_pins_fill`: one
+/// (`a_concave_nxn_corner_with_a_rail_leaving_past_it_on_a_cylinder_is_the_rolled_ball`: one
 /// corner face of four mirror images had area 4.84454438 for the others' 4.84400619).
 pub(crate) fn net_patch(
     f: &BlendFace,

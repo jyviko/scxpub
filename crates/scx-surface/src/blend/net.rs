@@ -165,8 +165,13 @@ fn sampled_order(blend: &Blend, layout: Layout) -> usize {
 use ser::D1;
 pub(crate) use ser::Ser;
 
-/// The bisections below a first span, at most.
+/// The bisections below a first span, at most; a sampled span is halved on past them while that
+/// brings it nearer ([`decide`]).
 const MAX_DEPTH: usize = 12;
+
+/// The spans of a net past which no sampled span is halved below [`MAX_DEPTH`]: the pin's cap on
+/// a net's stations (`GN_MAX_STATIONS`, `blend::fillet_section::section`).
+const MAX_SPANS: usize = 4096;
 /// The factor a span's largest sampled distance is taken at as its estimate under
 /// [`How::Deferred`] (the pin's `SAMPLED_SAFETY`, `blend::fillet_section::section`, its
 /// `sampled_span_error` with "Certify geometry" off; row PF3494): a cubic Hermite span's error
@@ -2228,8 +2233,14 @@ fn knot_with(
         let origin = s.centre - Point3::ORIGIN;
         (s, x, origin)
     };
+    // Where a sampled net's foot stands on a crease of its wall its derivative along `t` takes
+    // two values, one on each piece, and each span reads its own (the pin's stations on a knot
+    // line, `sm_FeetOnKnots`, `solve_before`; rows PF7425, PF7466). Read on one side for both,
+    // the span on the other left its sections by the jump times its length however short it was
+    // cut: 1.2e-3 mm where a round of 9.995 meets the seam of a wall of least radius 10.
+    let two = at_spine || (!proved && breaks::on_a_crease(blend, x));
     let lines = |a| {
-        if at_spine {
+        if two {
             knot_lines(blend, t, a, x)
         } else {
             OFF_LINES
@@ -2240,13 +2251,14 @@ fn knot_with(
     // leaves out how they move with the feet, 2.4e-3 of the knot's derivative on the hell
     // rim's F20 chamfer. Under Sample such a knot is differenced as before PF5247, but
     // where a foot stands on a knot line at a spine knot (row PF4559); the series that
-    // carries the held distances' change is row PF5247's follow-up.
+    // carries the held distances' change is row PF5247's follow-up. On a crease of its wall
+    // elsewhere each side is differenced by itself.
     let held = matches!(blend.size(), Size::Chords(_));
     if held
         && !proved
         && !(at_spine && (on_a_line(lines(Approach::Above)) || on_a_line(lines(Approach::Below))))
     {
-        return sampled_knot(blend, layout, t, &near, x, memo, how);
+        return sampled_knot(blend, layout, t, (&near, x), two, memo, how);
     }
     let mut side = |a| {
         series_side(
@@ -2263,7 +2275,7 @@ fn knot_with(
         )
     };
     if let Some((q, after)) = side(Approach::Above) {
-        if !at_spine {
+        if !two {
             return Ok(Knot {
                 t,
                 x,
@@ -2282,7 +2294,7 @@ fn knot_with(
             });
         }
     }
-    sampled_knot(blend, layout, t, &near, x, memo, how)
+    sampled_knot(blend, layout, t, (&near, x), two, memo, how)
 }
 
 /// One side of the span end at `t` (feet `x`) from the station's series on `approach`'s
@@ -2365,9 +2377,9 @@ fn on_a_line(lines: Lines) -> bool {
 /// side the feet's derivative along `t` there moves them into, read from the series about
 /// the point ([`point_over`]); none where that is not reached.
 fn knot_lines(blend: &Blend, t: f64, approach: Approach, x: [f64; 4]) -> Lines {
-    station::feet_on_lines(blend, x, approach, KNOT_ORDER, || {
-        let ov = point_over(blend, t, approach, x, OFF_LINES)?;
-        let homes = station::homes_on(x, OFF_LINES);
+    station::feet_on_lines(blend, x, approach, KNOT_ORDER, |on| {
+        let ov = point_over(blend, t, approach, x, on)?;
+        let homes = station::homes_on(x, on);
         let spine = spine_series(blend, Ivl::from(t), approach);
         let rate = feet_series(blend, homes, &spine, &ov, 2).ok()?;
         Some(rate.map(|s| s.at(1).mid()))
@@ -2398,7 +2410,8 @@ fn point_over(
 
 /// The span end at `t` from the station `s` there in `f64`: the section's control points,
 /// with central differences along `t` of two more stations, solved as `how` decides spans
-/// ([`station_from_as`]; the pin's sampled fit reads no enclosure). Only where the
+/// ([`station_from_as`]; the pin's sampled fit reads no enclosure), or with `two` a
+/// one-sided difference on each side. Only where the
 /// station's series is not reached ([`knot`]).
 ///
 /// The two stations a step either side are Newton's continuation of this one: started at its
@@ -2412,8 +2425,8 @@ fn sampled_knot(
     blend: &Blend,
     layout: Layout,
     t: f64,
-    s: &FeetNear,
-    x: [f64; 4],
+    (s, x): (&FeetNear, [f64; 4]),
+    two: bool,
     memo: &mut SectionMemo,
     how: How,
 ) -> Result<Knot, NetError> {
@@ -2438,9 +2451,9 @@ fn sampled_knot(
             })
             .collect()
     };
-    if breaks::at_spine_knot(blend.spine(), t) {
-        // an interior knot of the spine: the two sides' series are of two polynomials
-        // (as `knot` reads them, `Approach::Above` and `Below`), so a central difference
+    if two {
+        // an interior knot of the spine, or a foot on a crease of its wall: the two sides'
+        // series are of two polynomials (as `knot` reads them, `Approach::Above` and `Below`), so a central difference
         // across it takes the mean of two derivatives, off each side's by half their jump,
         // and the span beside it then leaves its section by a distance proportional to its
         // length, which no halving brings under the allowance (row PF4398: 8.9e-6 halving
@@ -3299,6 +3312,58 @@ fn sampled(
     if most.is_nan() { f64::INFINITY } else { most }
 }
 
+/// The steps a span kept over its allowance is read in, along the spine and across.
+const KEPT_STEPS: [usize; 2] = [64, 16];
+
+/// How far the net stands from the blend on a span kept over its allowance: the largest distance
+/// on a grid of [`KEPT_STEPS`], and the largest difference between neighbours on it, for what
+/// lies between the points (the pin's 3 by 5 points ([`sampled`]) read such a span up to 1.44
+/// times low, row PF7425). Sampled, not a bound. Infinite where a station is not solved.
+// perf: 65 stations, only on a span no halving brought under its allowance
+fn kept_gap(
+    blend: &Blend,
+    layout: Layout,
+    a: &Knot,
+    b: &Knot,
+    memo: &mut SectionMemo,
+    how: How,
+) -> f64 {
+    let c = coefs(a, b);
+    let [n, m] = KEPT_STEPS;
+    #[allow(clippy::cast_precision_loss)]
+    let part = |i: usize, n: usize| i as f64 / n as f64;
+    let (mut most, mut step) = (0.0_f64, 0.0_f64);
+    let mut before: Option<Vec<f64>> = None;
+    for i in 0..=n {
+        let s = part(i, n);
+        let Ok(st) = station_as(blend, a.t + s * (b.t - a.t), how) else {
+            return f64::INFINITY;
+        };
+        let Ok(exact) = section_controls(blend, layout, &st, memo) else {
+            return f64::INFINITY;
+        };
+        let row = net_row(&c, s);
+        let gaps: Option<Vec<f64>> = (0..=m)
+            .map(|j| {
+                let tau = part(j, m);
+                let [p, q] = [&exact, &row].map(|r| eval_layout(layout, r, tau));
+                Some((p? - q?).length()).filter(|d| d.is_finite())
+            })
+            .collect();
+        let Some(gaps) = gaps else {
+            return f64::INFINITY;
+        };
+        let across = gaps.iter().zip(gaps.iter().skip(1));
+        let along = before.iter().flatten().zip(&gaps);
+        for (x, y) in across.chain(along) {
+            step = step.max((x - y).abs());
+        }
+        most = gaps.iter().copied().fold(most, f64::max);
+        before = Some(gaps);
+    }
+    most + step
+}
+
 // ------------------------------------------------------------------- a closing piece
 
 /// The spans a closing piece is cut into ([`BlendNet::closed`]).
@@ -3516,7 +3581,7 @@ fn closing_feet(blend: &Blend, c: &TangentClose, ts: Ivl) -> Option<station::Ser
     } else {
         Approach::Above
     };
-    let lines = station::feet_on_lines(blend, home, toward, 2, || Some(duv.map(Ivl::mid)));
+    let lines = station::feet_on_lines(blend, home, toward, 2, |_| Some(duv.map(Ivl::mid)));
     station::feet_over_run(blend, ts, uv, duv, home, lines)
 }
 
@@ -3796,9 +3861,12 @@ struct Open {
     hi: Knot,
     depth: usize,
     stall: Stall,
+    /// The creases of a wall the foot jumps over here, by the foot's unknown and the knot: no cut
+    /// there helps ([`crease_cut`]), in this span or in a part of it.
+    jumped: Vec<(usize, f64)>,
 }
 
-/// Under [`How::Deferred`], a span's parent's estimate (none for a span not halved from
+/// Of a net that samples its spans, a span's parent's estimate (none for a span not halved from
 /// another) and how many halvings in a row, its own included once estimated, left an estimate
 /// above half the parent's (the pin's `stalled` count, `sampled_span_error`'s refinement; row
 /// PF3494).
@@ -3828,6 +3896,7 @@ impl Open {
                 hi: hi.clone(),
                 depth: 0,
                 stall: Stall::default(),
+                jumped: Vec::new(),
             }))),
             _ => None,
         })
@@ -4690,27 +4759,48 @@ fn decide(
             // refinement refuses (`NotConverged`). Not a retry: the pin's adaptive
             // subdivision by a stated estimate.
             let s = estimate(blend, layout, &p.lo, &p.hi, memo, how);
-            let mut stall = Stall::default();
-            if how == How::Deferred {
-                let run = p.stall.after(s);
-                if !(s <= allow) && run >= MAX_STALLED_HALVINGS {
-                    return Err(NetError::Stalled {
-                        t: [p.lo.t, p.hi.t],
-                        estimate: s,
-                    });
-                }
-                stall = Stall {
+            let run = p.stall.after(s);
+            if how == How::Deferred && !(s <= allow) && run >= MAX_STALLED_HALVINGS {
+                return Err(NetError::Stalled {
+                    t: [p.lo.t, p.hi.t],
+                    estimate: s,
+                });
+            }
+            let over = !(s <= allow);
+            // this span is in neither list, and a cut makes one more of it
+            let room = done.len() + stack.len() + 1 < MAX_SPANS;
+            // A span over its allowance is halved, and one whose halving brought it little nearer
+            // is cut where a foot passes a crease of its wall. Halving takes a smooth stretch
+            // down by the fourth power of its length, to a sixteenth; one across a jump of the
+            // sections' rate by its length alone, to a half; one over the tip of a wall hardly
+            // wider than its ball not at all until a span end stands on the tip. A crease with
+            // none of these, a quadrant line of a circle's NURBS wall, needs no cut.
+            let slow = p.stall.parent.is_some_and(|before| !(s <= 0.25 * before));
+            let mut jumped = p.jumped.clone();
+            let crease = if over && room && slow {
+                crease_cut(blend, layout, &p, tolerance, &mut jumped, memo, how)
+            } else {
+                None
+            };
+            // The pin halves on while that brings the span nearer, whatever its depth: so does
+            // this past MAX_DEPTH, while no MAX_STALLED_HALVINGS halvings in a row each left
+            // more than half the distance (row PF7425: a round's start was one halving short)
+            let nearer = room && s.is_finite() && run < MAX_STALLED_HALVINGS;
+            let stall = match &crease {
+                Some(_) => Stall::default(),
+                None => Stall {
                     parent: Some(s),
                     run,
-                };
-            }
-            let over = !(s <= allow) && p.depth < MAX_DEPTH;
+                },
+            };
             if over
+                && (crease.is_some() || p.depth < MAX_DEPTH || nearer)
                 && bisect(
                     blend,
                     layout,
                     (p.lo.clone(), p.hi.clone()),
-                    (p.depth, stall),
+                    crease,
+                    (p.depth, stall, jumped),
                     &mut stack,
                     memo,
                     how,
@@ -4719,6 +4809,13 @@ fn decide(
             {
                 continue;
             }
+            // kept over its allowance: its gap is read again, closely, for the face to state
+            // ([`BlendNet::is_over_tolerance`])
+            let s = if s <= allow {
+                s
+            } else {
+                s.max(kept_gap(blend, layout, &p.lo, &p.hi, memo, how))
+            };
             done.push(Laid::of(
                 &p.lo,
                 &p.hi,
@@ -4784,7 +4881,8 @@ fn decide(
                             blend,
                             layout,
                             (p.lo.clone(), p.hi.clone()),
-                            (p.depth, Stall::default()),
+                            None,
+                            (p.depth, Stall::default(), Vec::new()),
                             &mut stack,
                             memo,
                             how,
@@ -4804,7 +4902,8 @@ fn decide(
                         blend,
                         layout,
                         (p.lo.clone(), p.hi.clone()),
-                        (p.depth, Stall::default()),
+                        None,
+                        (p.depth, Stall::default(), Vec::new()),
                         &mut stack,
                         memo,
                         how,
@@ -5126,24 +5225,140 @@ fn divide(
                 hi: b.clone(),
                 depth: deeper,
                 stall: Stall::default(),
+                jumped: Vec::new(),
             })));
         }
     }
     Some(())
 }
 
-/// The halves of `lo..hi` pushed, the lower on top; where the middle has no station, the
-/// span unproven at the floor.
+/// The spine parameter between `lo` and `hi` where the foot's `i`th unknown stands on the crease
+/// `k` it passes between them ([`breaks::crease_passed`]): the secant kept in its bracket, to the
+/// pin's `1e-12 (1 + |k|)` in its 60 rounds (`fillet_section::section`, "a station wherever a
+/// foot crosses a knot line of its face"). The pin places one at every knot line before it
+/// measures a span; here only a span is cut that is over its allowance and that halving brings
+/// little nearer ([`decide`]). Where the foot passes
+/// the line so fast that no parameter holds it to that, one that puts it on the line by the
+/// station's own margin ([`station::on_knot`]) is taken, the nearest tried: at a tip of radius
+/// 1e-4 one rounding of the parameter moves the foot 1e-11. Each trial is the station the net's
+/// end there will be ([`station_as`]): solved from feet halfway between the ends', as the pin's,
+/// it went to another root beside such a tip; and the bracket is halved after a secant that took
+/// less than half of it. `None` where a trial has no station, or the crossing is one station with
+/// either end ([`one_station`]).
+fn crease_station(
+    blend: &Blend,
+    (lo, hi): (&Knot, &Knot),
+    (i, k): (usize, f64),
+    tolerance: f64,
+    how: How,
+) -> Option<f64> {
+    let off = |x: [f64; 4]| x.get(i).map(|x| x - k);
+    let (mut a, mut b) = ((lo.t, off(lo.x)?), (hi.t, off(hi.x)?));
+    let mut nearest = (f64::INFINITY, lo.t);
+    let mut halved = true;
+    for _ in 0..60 {
+        let width = b.0 - a.0;
+        let cut = a.0 - a.1 * width / (b.1 - a.1);
+        let t = if halved && a.0 < cut && cut < b.0 {
+            cut
+        } else {
+            0.5 * (a.0 + b.0)
+        };
+        if !(a.0 < t && t < b.0) {
+            break; // the ends are neighbours
+        }
+        let d = off(feet_x(&station_as(blend, t, how).ok()?))?;
+        if d.abs() < nearest.0 {
+            nearest = (d.abs(), t);
+        }
+        if d.abs() <= 1.0e-12 * (1.0 + k.abs()) {
+            break;
+        }
+        if (d < 0.0) == (a.1 < 0.0) {
+            a = (t, d);
+        } else {
+            b = (t, d);
+        }
+        halved = b.0 - a.0 <= 0.5 * width;
+    }
+    let (dist, t) = nearest;
+    let apart = |end: f64| !one_station(blend.spine(), t, end, tolerance);
+    (dist <= station::on_knot(k) && apart(lo.t) && apart(hi.t)).then_some(t)
+}
+
+/// The span end a span is cut at: where a foot stands on a crease of its wall it passes
+/// ([`crease_station`]). A crease where the foot itself jumps ([`jumps_beside`]) is passed over and
+/// added to `jumped`. `None` where no other is passed, or it has no station.
+fn crease_cut(
+    blend: &Blend,
+    layout: Layout,
+    span: &Open,
+    tolerance: f64,
+    jumped: &mut Vec<(usize, f64)>,
+    memo: &mut SectionMemo,
+    how: How,
+) -> Option<Knot> {
+    let (lo, hi) = (&span.lo, &span.hi);
+    while let Some(line) = breaks::crease_passed(blend, lo.x, hi.x, jumped) {
+        let t = crease_station(blend, (lo, hi), line, tolerance, how)?;
+        if [lo.t, hi.t]
+            .into_iter()
+            .any(|end| jumps_beside(blend, (t, end), line, tolerance, how))
+        {
+            jumped.push(line);
+            continue;
+        }
+        return knot(blend, layout, t, memo, how).ok();
+    }
+    None
+}
+
+/// Whether the foot's `i`th unknown jumps beside `t`, where it stands on the crease `k`, toward
+/// `end`: a sampled probe, no proof, by two stations. The farther is a step off on the scale of
+/// [`one_station`] (its spine unit and parameter, without its distance guard); at a sixteenth of
+/// that step the foot is still more than half as far from the line, where one that moves on
+/// smoothly is a sixteenth as far. No cut helps there. The net runs on from one of the two feet, so a cut at
+/// the jump leaves the span beside it the whole jump off, and a span across it only half
+/// (row PF7425: 8.0e-3 against 4.3e-3 on a wall that turns by 0.08).
+// perf: two stations a side, only where a cut was found
+fn jumps_beside(
+    blend: &Blend,
+    (t, end): (f64, f64),
+    (i, k): (usize, f64),
+    tolerance: f64,
+    how: How,
+) -> bool {
+    let run = end - t;
+    let chord = (blend.spine().point(end) - blend.spine().point(t)).length();
+    let part = (tolerance / chord).max(SHORT_SPAN * (blend.spine().unit() + t.abs()) / run.abs());
+    let step = run * part.min(1.0);
+    let off = |t: f64| {
+        let x = feet_x(&station_as(blend, t, how).ok()?);
+        x.get(i).map(|x| (x - k).abs())
+    };
+    let (Some(far), Some(near)) = (off(t + step), off(t + step / 16.0)) else {
+        return false;
+    };
+    near > station::on_knot(k) && near > 0.5 * far
+}
+
+/// The two parts of `lo..hi` cut at `at`, else at its middle, pushed, the lower on top; where
+/// there is no station there, the span unproven at the floor. Only a halving counts toward
+/// [`MAX_DEPTH`]: a wall of many creases would else spend it on them (row PF7425: seven in a
+/// row left spans of 0.85 mm no halving).
+#[allow(clippy::too_many_arguments)]
 fn bisect(
     blend: &Blend,
     layout: Layout,
     (lo, hi): (Knot, Knot),
-    (depth, stall): (usize, Stall),
+    at: Option<Knot>,
+    (depth, stall, jumped): (usize, Stall, Vec<(usize, f64)>),
     stack: &mut Vec<Piece>,
     memo: &mut SectionMemo,
     how: How,
 ) -> Result<(), Option<SpanProof>> {
-    let mid = 0.5 * (lo.t + hi.t);
+    let halved = at.is_none();
+    let mid = at.as_ref().map_or(0.5 * (lo.t + hi.t), |m| m.t);
     if !(mid > lo.t && mid < hi.t) {
         let s = sampled(blend, layout, &lo, &hi, memo, how);
         return Err(Some(SpanProof::Unproven {
@@ -5151,24 +5366,27 @@ fn bisect(
             why: Undecided::Floor,
         }));
     }
-    let Ok(m) = knot(blend, layout, mid, memo, how) else {
+    let Ok(m) = at.map_or_else(|| knot(blend, layout, mid, memo, how), Ok) else {
         let s = sampled(blend, layout, &lo, &hi, memo, how);
         return Err(Some(SpanProof::Unproven {
             sampled: s,
             why: Undecided::Floor,
         }));
     };
+    let depth = depth + usize::from(halved);
     stack.push(Piece::Open(Box::new(Open {
         lo: m.clone(),
         hi,
-        depth: depth + 1,
+        depth,
         stall,
+        jumped: jumped.clone(),
     })));
     stack.push(Piece::Open(Box::new(Open {
         lo,
         hi: m,
-        depth: depth + 1,
+        depth,
         stall,
+        jumped,
     })));
     Ok(())
 }
@@ -6132,6 +6350,29 @@ impl BlendNet {
         })
     }
 
+    /// Whether the net is a sampled one ([`Self::sampled`], [`Self::deferred`]) with a span kept
+    /// over its allowance, where no more halvings brought it under: the caller records its gap
+    /// as `Owed::NetOverTolerance`.
+    #[must_use]
+    pub fn is_over_tolerance(&self) -> bool {
+        self.how.samples()
+            && self.spans.iter().any(|s| match s.proof {
+                SpanProof::Unproven { sampled, .. } => {
+                    let (a, b) = (s.along.min(), s.along.max());
+                    let allow = self.fit.allowance(self.tolerance, self.along, a, b);
+                    !(sampled <= allow)
+                }
+                SpanProof::Certified { .. } | SpanProof::Closing { .. } => false,
+            })
+    }
+
+    /// How far an over-tolerance net ([`Self::is_over_tolerance`]) stands from the blend, the
+    /// largest of its spans' sampled distances; `None` for one within its tolerance.
+    #[must_use]
+    pub fn overrun(&self) -> Option<f64> {
+        self.is_over_tolerance().then(|| self.largest_sampled())
+    }
+
     /// The largest of the spans' sampled distances (a certified span's bound where one is
     /// certified); infinite where one is not a number.
     fn largest_sampled(&self) -> f64 {
@@ -6481,6 +6722,7 @@ impl BlendNet {
                     hi,
                     depth: 0,
                     stall: Stall::default(),
+                    jumped: Vec::new(),
                 })));
             }
         }

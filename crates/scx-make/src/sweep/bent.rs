@@ -64,7 +64,7 @@ use crate::error::{Defect, MakeError, Refusal, Unsupported};
 use crate::extrude::{Arcs, one_curve_kinds};
 use crate::flat_side::{dot, flattened, level, lies_flat, onto_axis, sizes, square_to, touches};
 use crate::frames::{G1_TANGENTS, Path, Piece, Rotation, Station, Stop, frames};
-use crate::revolve::{AsDrawn, Lens, Notes, Turn, Wall, revolve_joined_lens};
+use crate::revolve::{AsDrawn, Notes, Turn, Wall, revolve_joined_noted};
 use scx_num::budget::Stopped;
 use scx_num::units::{Length, Resolution};
 
@@ -1503,12 +1503,7 @@ fn sides(
         // zone keeps the whole circle (the cut reads the lens as on the axis): cut it off
         // perf: the lens cut and the exact spindle pieces it leads to about double the op of
         // the horn torus main swept these with (4.8M -> 9.5M instructions, R100 r5 half turn)
-        let lens = if near && lone && bend.lens_under_zone(profile, zone) {
-            Lens::Exact
-        } else {
-            Lens::Horn
-        };
-        let cut = if lens == Lens::Exact {
+        let cut = if near && lone && bend.lens_under_zone(profile, zone) {
             cut.into_iter()
                 .map(|p| lens_cut(p, res))
                 .collect::<Result<Vec<_>, _>>()?
@@ -1525,7 +1520,7 @@ fn sides(
                 *basis = piece.basis;
             }
             let piece_joins = side_joins(profile, joins, &piece.region, &src);
-            let (made, left) = revolve_joined_lens(
+            let (made, left) = revolve_joined_noted(
                 &piece.region,
                 &piece_joins,
                 &frame,
@@ -1545,7 +1540,7 @@ fn sides(
                         to: turn,
                     }
                 },
-                (Arcs::Join, lens),
+                Arcs::Join,
                 Notes::Caller(&seen),
                 cx,
             )?;

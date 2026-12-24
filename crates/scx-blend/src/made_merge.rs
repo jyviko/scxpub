@@ -341,7 +341,7 @@ pub(crate) fn across_shared_nets(
                 // pcurves do not (refused for that, the draft unchanged) writes the faces'
                 // loops again, the one route the pin has, each use resolved once over the
                 // pass where its edge stays as it is (row PF3842)
-                match draft.join_edges_at(v, &BTreeSet::new()) {
+                match draft.join_edges_at(v, &BTreeSet::new(), cx.doc) {
                     Ok(j) => {
                         for k in kept.values_mut() {
                             k.forget(j.survivor);

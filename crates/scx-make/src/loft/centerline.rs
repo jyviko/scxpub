@@ -19,13 +19,12 @@
 //! each the plain loft there carried along the centerline by its rotation-minimising frame,
 //! and the skin goes through sections and stations.
 //!
-//! **The construction.** The centerline is a [`Path`] of lines and arcs meeting tangent. Each
-//! section's plane meets it ([`Path::plane_crossings`]) at a fraction `u_i` of its arc length:
+//! **The construction.** The centerline is a [`Centerline`] of lines, arcs and NURBS curves meeting
+//! tangent. Each section's plane meets it at a fraction `u_i` of its arc length:
 //! where the plane meets it more than once (the two ends of a U bend lie in one plane), at
 //! the crossing nearest the section's middle ([`centerline_crossings`]). The fractions run one
 //! way from the first section to the last. At a fraction `u` the path has its point `C(u)` and
-//! the rotation `R(u)` its rotation-minimising frame has turned through since the start
-//! ([`frames`]). Section `i` is moved to its **straightened** pose `X -> P + T s_i + R(u_i)^T
+//! the rotation `R(u)` its rotation-minimising frame has turned through since the start. Section `i` is moved to its **straightened** pose `X -> P + T s_i + R(u_i)^T
 //! (X - C(u_i))` ([`straightened`]), `P` and `T` the path's start and unit tangent there and
 //! `s_i = u_i L` the arc length to its crossing: where it would lie were the centerline pulled
 //! straight. There the sections stand one after another along `T`, as a plain loft's do, and
@@ -41,7 +40,7 @@
 //! its weights, so every station is an exact curve.
 //!
 //! **Where the stations go.** Each span between two sections gets as many stations as the
-//! sweep's convention puts on that stretch of the path ([`fractions`]: one per degree of the
+//! sweep's convention puts on that stretch of the path ([`spaced`]: one per degree of the
 //! tangent's turn, at least 16 on the whole path), at least one, evenly between the sections.
 //! The skin is the cubic interpolation through sections and stations at their chord lengths;
 //! its distance from the stations' law between them is not certified (as for a sweep's skin).
@@ -55,8 +54,11 @@
 //!
 //! [`FrameError::HelixCrossing`]: crate::FrameError::HelixCrossing
 
+mod along;
+
 use scx_brep::op::Cx;
-use scx_num::budget::Budget;
+use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Owed;
 use scx_num::frame::Frame;
 use scx_num::units::Resolution;
 use scx_num::vector2d::Point2;
@@ -72,8 +74,9 @@ use super::section::{Section, middle};
 use super::slab::skinned;
 use crate::Made;
 use crate::error::{Defect, MakeError};
-use crate::frames::{Path, Station, Stop, frames};
-use crate::sweep::{PathFrame, Shape, fractions};
+use crate::frames::Station;
+use crate::sweep::spaced;
+pub use along::{Centerline, CenterlinePiece};
 
 /// A section's plane and its middle, a point of the plane: where the plane meets the
 /// centerline more than once, the section is at the crossing nearest its middle.
@@ -89,7 +92,7 @@ pub struct CenterlinePlane {
 /// order: a section's middle and its plane's normal) meets it; a plane met more than once at
 /// the crossing nearest the middle.
 ///
-/// The work is one [`Path::plane_crossings`] per plane, and one station per crossing where a
+/// The work is one search of the centerline per plane, and one station per crossing where a
 /// plane is met more than once.
 ///
 /// # Errors
@@ -97,20 +100,21 @@ pub struct CenterlinePlane {
 /// [`MakeError::Loft`] refused for a centerline with a corner, a plane it does not meet or
 /// meets at two crossings as near the middle as each other (within `res`'s zone), and
 /// crossings that do not run one way; [`MakeError::Refused`] with the path's
-/// [`FrameError`](crate::FrameError) for a helix piece or a piece in a plane.
+/// [`FrameError`](crate::FrameError) for a helix piece or a piece in a plane; `budget`'s and
+/// `stop`'s, which a spline's search is held to.
 pub fn centerline_crossings(
-    centerline: &Path,
+    centerline: &Centerline,
     planes: &[(Point3, UnitVec3)],
     res: Resolution,
+    budget: &mut Budget,
+    stop: &Stop,
 ) -> Result<Vec<f64>, MakeError> {
-    if let Some(c) = centerline.corners().next() {
-        return Err(refused(LoftRefusal::CenterlineCorner {
-            fraction: c.fraction,
-        }));
+    if let Some(&fraction) = centerline.corners().first() {
+        return Err(refused(LoftRefusal::CenterlineCorner { fraction }));
     }
     let mut out = Vec::with_capacity(planes.len());
     for (section, &(middle, normal)) in planes.iter().enumerate() {
-        let met = centerline.plane_crossings(middle, normal.as_vec(), res)?;
+        let met = centerline.plane_crossings(middle, normal, res, budget, stop)?;
         if let [u] = *met.as_slice() {
             out.push(u);
             continue;
@@ -234,12 +238,14 @@ pub fn rail_through_middles(sections: &[Section], rail: &[Point3]) -> bool {
 ///
 /// As [`centerline_crossings`].
 pub fn straightened(
-    centerline: &Path,
+    centerline: &Centerline,
     planes: &[CenterlinePlane],
     res: Resolution,
+    budget: &mut Budget,
+    stop: &Stop,
 ) -> Result<Vec<CenterlinePlane>, MakeError> {
     let given: Vec<(Point3, UnitVec3)> = planes.iter().map(|p| (p.middle, p.frame.z())).collect();
-    let crossings = centerline_crossings(centerline, &given, res)?;
+    let crossings = centerline_crossings(centerline, &given, res, budget, stop)?;
     let line = Line::of(centerline)?;
     let stations = at(centerline, &crossings)?;
     planes
@@ -249,12 +255,15 @@ pub fn straightened(
         .map(|((p, &u), s)| {
             let back = s.turn.inverse();
             let moved = |x: Point3| line.at(u) + back.apply(x - s.at);
-            let frame = Frame::from_axes(
-                moved(p.frame.origin()),
-                back.apply(*p.frame.x()),
-                back.apply(*p.frame.z()),
-            )
-            .map_err(|_| MakeError::Defect(Defect::PlaneFrame))?;
+            let origin = moved(p.frame.origin());
+            let (x, z) = (back.apply(*p.frame.x()), back.apply(*p.frame.z()));
+            // A sampled turn's axes are made unit and square; a path's are, and kept bit for bit.
+            let frame = if centerline.is_sampled() {
+                Frame::new(origin, z, x)
+            } else {
+                Frame::from_axes(origin, x, z).ok()
+            }
+            .ok_or(MakeError::Defect(Defect::PlaneFrame))?;
             Ok(CenterlinePlane {
                 frame,
                 middle: moved(p.middle),
@@ -265,7 +274,7 @@ pub fn straightened(
 
 /// The solid lofted through `sections` (two or more, in order) that follows `centerline`, its
 /// skin cubic through the sections and the stations between them (the [module](self)'s
-/// construction).
+/// construction). A [`Path`](crate::Path) is a centerline as it is.
 ///
 /// The work is the plain loft's on the straightened sections, one station per degree the
 /// centerline's tangent turns (at least one per span), and the skin through every wire.
@@ -277,12 +286,12 @@ pub fn straightened(
 /// or a piece lying in a section's plane.
 pub fn loft_centerline(
     sections: &[Section],
-    centerline: &Path,
+    centerline: impl Into<Centerline>,
     cx: &mut Cx<'_>,
 ) -> Result<Made<LoftFaces>, MakeError> {
     let mark = cx.scratch.owed_mark();
     let mut budget = cx.budget();
-    let made = loft_centerline_within(sections, centerline, cx, &mut budget);
+    let made = loft_centerline_within(sections, &centerline.into(), cx, &mut budget);
     cx.scratch.note_charged(budget.used());
     crate::owing(made, cx, mark)
 }
@@ -296,12 +305,12 @@ pub fn loft_centerline(
 /// As [`loft_centerline`].
 pub fn loft_centerline_sheet(
     sections: &[Section],
-    centerline: &Path,
+    centerline: impl Into<Centerline>,
     cx: &mut Cx<'_>,
 ) -> Result<Made<LoftFaces>, MakeError> {
     let mark = cx.scratch.owed_mark();
     let mut budget = cx.budget();
-    let made = skin_along(sections, centerline, cx, &mut budget).and_then(|s| {
+    let made = skin_along(sections, &centerline.into(), cx, &mut budget).and_then(|s| {
         let (body, walls, cuts) = s.plan.sheet(cx, &s.surface)?;
         if let Some(owed) = cuts.owed {
             cx.scratch.owe(owed, None);
@@ -327,7 +336,7 @@ pub fn loft_centerline_sheet(
 /// [`loft_centerline`] under the caller's `budget`.
 fn loft_centerline_within(
     sections: &[Section],
-    centerline: &Path,
+    centerline: &Centerline,
     cx: &mut Cx<'_>,
     budget: &mut Budget,
 ) -> Result<Made<LoftFaces>, MakeError> {
@@ -354,7 +363,7 @@ fn loft_centerline_within(
 /// construction), its caps' planes back where the sections were given.
 fn skin_along(
     sections: &[Section],
-    centerline: &Path,
+    centerline: &Centerline,
     cx: &mut Cx<'_>,
     budget: &mut Budget,
 ) -> Result<Skin, MakeError> {
@@ -377,9 +386,9 @@ fn skin_along(
             })
         })
         .collect::<Result<_, LoftError>>()?;
-    let moved = straightened(centerline, &planes, res)?;
+    let moved = straightened(centerline, &planes, res, budget, stop)?;
     let given: Vec<(Point3, UnitVec3)> = planes.iter().map(|p| (p.middle, p.frame.z())).collect();
-    let crossings = centerline_crossings(centerline, &given, res)?;
+    let crossings = centerline_crossings(centerline, &given, res, budget, stop)?;
     let (Some(&first), Some(&last)) = (crossings.first(), crossings.last()) else {
         return Err(LoftError::Defect(LoftDefect::Matching).into());
     };
@@ -399,7 +408,10 @@ fn skin_along(
         .collect();
     let plain = plan.skin(&plan.curves, &along)?;
     // the stations' fractions, span by span: as many as the sweep's convention puts there
-    let dense = fractions(centerline, &PathFrame::Shaped(Shape::PLAIN), &doc)?;
+    let dense = spaced(centerline.tangent_turn(), 0, centerline.joints());
+    if centerline.is_sampled() {
+        cx.scratch.owe(Owed::SpineFrame, None);
+    }
     let line = Line::of(centerline)?;
     let section_at = at(centerline, &crossings)?;
     // the wires in order: each section back where it was given, then its span's stations
@@ -474,9 +486,8 @@ struct Line {
 }
 
 impl Line {
-    fn of(path: &Path) -> Result<Self, MakeError> {
-        let s = frames(path, &[Stop::At(0.0)])?;
-        let s = s.first().ok_or(LoftError::Defect(LoftDefect::Matching))?;
+    fn of(path: &Centerline) -> Result<Self, MakeError> {
+        let s = path.at(0.0)?;
         Ok(Self {
             start: s.at,
             tangent: s.tangent.as_vec(),
@@ -491,9 +502,8 @@ impl Line {
 }
 
 /// The centerline's stations at the fractions `us`.
-fn at(path: &Path, us: &[f64]) -> Result<Vec<Station>, MakeError> {
-    let stops: Vec<Stop> = us.iter().map(|&u| Stop::At(u)).collect();
-    Ok(frames(path, &stops)?)
+fn at(path: &Centerline, us: &[f64]) -> Result<Vec<Station>, MakeError> {
+    us.iter().map(|&u| path.at(u)).collect()
 }
 
 /// `c` with every control point moved by `to`, its weights kept.

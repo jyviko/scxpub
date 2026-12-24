@@ -449,6 +449,15 @@ pub trait SpanCertificate<const D: usize> {
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Vec<Certified>, Self::Error>;
+
+    /// How soon each span of the round last certified is to be halved, the largest first, where
+    /// that round was turned down for a rule of the certificate's own and not for a distance:
+    /// numbers for ranking only, no distance and no bound, so never a [`Certified::lower`].
+    /// One a span, not negative. Read only of a round with an infinite bound; `None`, as by
+    /// default: the spans rank by what they are known to reach.
+    fn priorities(&mut self) -> Option<Vec<f64>> {
+        None
+    }
 }
 
 /// One span's bound from a [`SpanCertificate`].
@@ -1362,12 +1371,27 @@ fn plugged<const D: usize, C: SpanCertificate<D>>(
     let past = bounds
         .iter()
         .any(|c| c.lower > within || c.bound == f64::INFINITY);
+    let own = if bounds.iter().any(|c| c.bound == f64::INFINITY) {
+        plug.priorities()
+    } else {
+        None
+    };
+    if own
+        .as_ref()
+        .is_some_and(|p| p.len() != bounds.len() || !p.iter().all(|&x| x >= 0.0))
+    {
+        return Err(FitError::Defect {
+            why: "a span certificate gives one priority a span, not negative",
+        }
+        .into());
+    }
     let ranks = bounds
         .iter()
-        .map(|c| match (past, c.bound <= within) {
+        .enumerate()
+        .map(|(i, c)| match (past, c.bound <= within) {
             (false, _) => c.bound,
             (true, true) => f64::NEG_INFINITY,
-            (true, false) => c.lower,
+            (true, false) => own.as_ref().and_then(|p| p.get(i)).map_or(c.lower, |&x| x),
         })
         .collect();
     let spans = extents

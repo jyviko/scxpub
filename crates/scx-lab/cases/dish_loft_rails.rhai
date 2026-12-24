@@ -14,6 +14,8 @@
 //          the order (-,-), (+,+), (+,-), (-,+). solidcore refuses one and two.
 //   wires  how a section is drawn: pieces, its four sides; nurbs, one NURBS curve round it.
 //   down   on: the sections given last to first, so the middle stands still at the last one.
+//   top, bot  the radius of a round on the edges of the last square and of the first, in that
+//          order, 0 for none (as in concave_square_loft; PF8142).
 //
 // Truth with four rails: a station is a square on a level plane with its corners on the rails,
 // so the solid is three frustums stacked,
@@ -22,6 +24,11 @@
 // rims between the frustums: the loft holds the rails, polylines that turn there, within its
 // tolerance (1e-4 of its size, some 9e-3 mm), and the volume comes out a little off (scx 2.50 mm3
 // at rise 0.5, solidcore 2.19).
+//
+// Rounds, truth: between plane walls a level section stays a square, 2 w(z) wide, w the wall's
+// profile with its rounds, so what they take off is the integral of 4 (wall^2 - w^2) over z:
+//   rise 5    top 0.5 (28 degrees)      159.145458     bot 1 (178.5 degrees)  0.0000599
+//   rise 0.5  top 0.1 (2.85 degrees)     88.367952   (solidcore refuses, bug:round-on-a-knife-edge-refused)
 //
 // Counts: each side makes one wall and two caps close them, 6 faces, 12 edges, however a
 // section is drawn: one nurbs curve round it is cut at the square's corners.
@@ -32,6 +39,8 @@ let rise  = param("rise", 0.5, #{ min: 0.05, max: 12.0, unit: "mm" });
 let rails = param("rails", 4.0, #{ min: 1.0, max: 4.0 });
 let wires = choice("wires", "pieces", ["pieces", "nurbs"]);
 let down  = choice("down", "off", ["off", "on"]);
+let top   = param("top", 0.0, #{ min: 0.0, max: 2.0, unit: "mm" });
+let bot   = param("bot", 0.0, #{ min: 0.0, max: 2.0, unit: "mm" });
 
 let up = [0.0, 0.0, 1.0];
 let ahead = [1.0, 0.0, 0.0];
@@ -67,8 +76,22 @@ let body = rail_loft(frames, squares, guides, #{ wires: wires });
 expect(body, #{ check: "clean", faces: 6, edges: 12 });
 show(body);
 
+if top > 0.0 || bot > 0.0 {
+    let out = body;
+    if top > 0.0 {
+        out = round(out, in_plane(out, [0.0, 0.0, z[3]], up), top);
+        expect(out, #{ check: "clean" });
+    }
+    if bot > 0.0 {
+        out = round(out, in_plane(out, [0.0, 0.0, 0.0], up), bot);
+        expect(out, #{ check: "clean" });
+    }
+    show(out);
+}
+
 sweep("rise", #{ rise: [0.1, 0.5, 0.9, 1.1, 2.0, 5.0], rails: [3.0, 4.0], wires: ["pieces", "nurbs"] });
 sweep("rails", #{ rails: [1.0, 2.0, 3.0, 4.0], rise: [0.5, 5.0], down: ["off", "on"] });
+sweep("rims", #{ top: [0.0, 0.5, 1.0], bot: [0.0, 1.0, 2.0], rise: [5.0, 12.0] });
 
 gate(#{});
 gate(#{ rise: 0.9 });
@@ -76,3 +99,4 @@ gate(#{ rise: 5.0 });
 gate(#{ down: "on" });
 gate(#{ wires: "nurbs" });
 gate(#{ wires: "nurbs", rise: 5.0 });
+gate(#{ rise: 5.0, top: 0.5, bot: 1.0 });            // both rims rounded (PF8142)

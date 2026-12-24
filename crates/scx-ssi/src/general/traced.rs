@@ -309,6 +309,18 @@ impl Branch {
         })
     }
 
+    /// Why it states no distance from the crossing it runs along: `None` where it states one, or
+    /// where the surfaces touch.
+    #[must_use]
+    pub const fn withheld(&self) -> Option<Withheld> {
+        let c = &self.certificate;
+        match (c.curve, &c.walls) {
+            (CurveBound::ToIntersection(_), _) | (_, None) => None,
+            _ if c.displaced => Some(Withheld::Displaced),
+            _ => Some(Withheld::Strip),
+        }
+    }
+
     /// How the surfaces meet along it: what its certificate claims. A branch through a
     /// crossing strip ([`Certificate::walls`]) claims only [`CurveBound::ToSurfaces`] (its
     /// spans proved against the walls are bound by their distance to both, PF3776), but the
@@ -420,7 +432,10 @@ pub struct Certificate {
     /// strip", option (A)), with the span's proved bound in mm (its residuals on both
     /// surfaces, rounding included). Points, not parameters, so they hold through a reversal.
     /// `None` where the branch has no such span; empty where a step that remade its curve
-    /// dropped them (the branch still runs through the strip: [`Branch::contact`]).
+    /// dropped them (the branch still runs through the strip: [`Branch::contact`]). A tube read at
+    /// its nodes marks so the pieces its selected crossing goes on through (`tube.rs`, "Crossings
+    /// of a pair so read"). In either case the mark says which curve goes on, not that the
+    /// surfaces are proved to cross there.
     pub walls: Option<WallSpans>,
     /// Where the march's sampled arm took the branch's spans by the pin's span test (the
     /// decision site `MarchCert` under `Proofs::Sample`, rows PF3784, PF3824): what that test
@@ -431,6 +446,21 @@ pub struct Certificate {
     /// where every span was proved, or the branch was built by another method: the bounds are
     /// what is judged.
     pub read: Option<Reading>,
+    /// The surfaces traced stood off the stored ones, and where the stored ones cross along this
+    /// branch is not proved ([`Withheld::Displaced`]).
+    pub displaced: bool,
+}
+
+/// Why a branch the surfaces cross along claims its distance from both alone
+/// ([`Branch::withheld`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Withheld {
+    /// It runs through a crossing strip, a place within the coincidence of both surfaces whose
+    /// spans are proved against the walls ([`Certificate::walls`], row PF3776).
+    Strip,
+    /// The surfaces were moved to be traced and stand off their stored places there, and beside a
+    /// near tangency the crossing of the stored ones may lie any way off (row PF7605).
+    Displaced,
 }
 
 /// What the pin's span test read of a branch whose spans the march's sampled arm took
@@ -693,6 +723,7 @@ mod tests {
             definitions: None,
             walls: None,
             read,
+            displaced: false,
         };
         let read = Reading {
             curve: mm(4e-7),

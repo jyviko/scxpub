@@ -506,6 +506,18 @@ impl BlendFace {
         self.proof
     }
 
+    /// How far the face's net stands from the blend where a span of it is over its tolerance
+    /// ([`scx_surface::blend::BlendNet::overrun`]).
+    pub(crate) fn net_overrun(&self) -> Option<f64> {
+        let Surface::Procedural(p) = &self.surface else {
+            return None;
+        };
+        let Definition::Blend(b) = p.definition() else {
+            return None;
+        };
+        b.base().overrun()
+    }
+
     /// What the rails' bounds owe where they are sampled rather than certified: a net far
     /// out whose certificate stopped at the bisection floor (row `MR1z`,
     /// `Owed::FarNetSpan`), or one in place that stopped there with its sampled distance within
@@ -5031,6 +5043,14 @@ fn cap_rule(
     Ok(out)
 }
 
+/// What the rails of a net with a span over its tolerance owe, where its run owes `run`: that and
+/// the overrun, sampled whatever the mode (row PF7425).
+pub(crate) fn with_overrun(run: Basis) -> Basis {
+    run.join(Basis::Sampled {
+        owed: Owed::NetOverTolerance,
+    })
+}
+
 /// The certified bound of `net` (built over `wide`) over the part a face on it keeps: the
 /// whole net, as [`BlendNet::bound`], or before its closing pieces where it has them
 /// ([`BlendNet::backward`]); where the trace ran on past an end of the run's own span
@@ -7372,8 +7392,10 @@ impl Ctx<'_> {
     /// marches the rib on its end face's extended surface and the face takes that surface
     /// (`fillet_corner/topology/nx1_end.rs`). A blend face past its section's feet is
     /// continued across them ([`scx_surface::extend`], row PF4972): a chamfer ending on an
-    /// earlier chamfer beside a cone wall. The rib as it is where its pcurve lies in the
-    /// domain, or the face's surface is analytic.
+    /// earlier chamfer beside a cone wall. A revolution's wall, round whose turn
+    /// nothing ends, is continued along its generator (row PF7310: a spline cap edge's round at the
+    /// twisted star's hole). The rib as it is where its pcurve lies in the domain, or the face's
+    /// surface is analytic.
     fn past_domain(&self, f: FaceId, rib: Rib) -> Rib {
         let Some(face) = self.body.face(f) else {
             return rib;
@@ -7389,15 +7411,18 @@ impl Ctx<'_> {
             return rib;
         }
         let d = fs.domain();
-        let (ParamDomain::Bounded(du), ParamDomain::Bounded(dv)) = (d.u, d.v) else {
-            return rib;
-        };
         let uv: Vec<Point2> = c.points().iter().map(|q| Point2::new(q[0], q[1])).collect();
         let Some(over) = bounds(&uv) else {
             return rib;
         };
         let inside = |o: Extent1d, d: Extent1d| d.min() <= o.min() && o.max() <= d.max();
         let (ou, ov) = (over.x_interval(), over.y_interval());
+        // a direction round a turn has no end to run past: held to the pcurve's own run
+        let held = |d: ParamDomain, o: Extent1d| match d {
+            ParamDomain::Bounded(b) => b,
+            _ => o,
+        };
+        let (du, dv) = (held(d.u, ou), held(d.v, ov));
         if inside(ou, du) && inside(ov, dv) {
             return rib;
         }
@@ -10881,6 +10906,12 @@ impl Ctx<'_> {
         // the rails' bounds then deferred
         let stated = net.sampled().or_else(|| net.deferred().map(|(s, _)| s));
         let (net_bound, sampled) = match (stated.zip(owed), net_bound) {
+            // one with a span no halving brought under its tolerance owes that beside what its
+            // run owes (row PF7425); under a decision the rail's own record states the gap too
+            // ([`BlendFace::net_overrun`])
+            (Some((s, basis)), _) if net.is_over_tolerance() => {
+                (Some(s), Some(with_overrun(basis)))
+            }
             (Some((s, basis)), _) => (Some(s), Some(basis)),
             // a certified net's bound on a run whose exits were sampled (ExitSamples) keeps
             // the run's mark; otherwise there is none

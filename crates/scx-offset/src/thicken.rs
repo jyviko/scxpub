@@ -2272,9 +2272,12 @@ impl Read {
                 // takes the closed-form arm below, as in `crate::sheets` (`fitted_on`).
                 (Kind::Rim(f) | Kind::Smooth(f), EdgeShape::Curve { curve, interval })
                     if let Some(place) = self.places.get(&id)
-                        && routes
-                            .get(&f)
-                            .is_none_or(|(route, _)| sheets_fitted_on(*route, curve)) =>
+                        && routes.get(&f).is_none_or(|(route, _)| match body.face(f) {
+                            Some(face) => {
+                                sheets_fitted_on(*route, face.surface(), curve, *interval, h)
+                            }
+                            None => true,
+                        }) =>
                 {
                     let image = match (faces.get(&f), routes.get(&f)) {
                         (Some(Surface::Nurbs(net)), _) => place
