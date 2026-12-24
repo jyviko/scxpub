@@ -19,8 +19,8 @@
 //! any other:
 //! - each wall's edge has rulings across from it over its whole length, with nothing of the face's
 //!   boundary between, and the two ways add up to the round there. What an edge covers is the
-//!   stretch between the heights its use ends at, each checked against its line's own end and
-//!   the gap taken off, never an enclosure of its pcurve, which can reach well past them;
+//!   stretch between the heights its line ends at, each checked against its use's end and its
+//!   vertex and the gap taken off, never an enclosure of its pcurve, which can reach well past them;
 //!   enclosures only say where the boundary may stand between, and what they leave open stands in
 //!   the way;
 //! - each of those, where its wall moves, is such an edge itself, so both walls end square or
@@ -88,8 +88,8 @@ struct Ruling {
     way: Way,
 }
 
-/// Where a ruling runs along the axis: between the heights its use ends at, each within `slop` of
-/// its line's own end (the largest gap measured between them and the edge's vertices).
+/// Where a ruling runs along the axis: between the heights its line ends at, its use's ends and its
+/// edge's vertices each within `slop` of them, the largest gap measured.
 #[derive(Debug, Clone, Copy)]
 struct Stretch {
     ends: [f64; 2],
@@ -157,11 +157,12 @@ fn ruling(
     if slop.is_nan() || slop > held {
         return None;
     }
-    let [a, b] = uv.map(|p| p.y);
+    // The gaps are measured from the line, so the stretch is the line's.
+    let [a, b] = ends.map(|p| about(c, p).1);
     Some(Run {
         angle: arcs.angle(curve.point(interval.mid()).x),
         // The face is on the left of a forward use, seen from the surface's front.
-        grows: (b > a) != (sense == Sense::Forward),
+        grows: (uv[1].y > uv[0].y) != (sense == Sense::Forward),
         stretch: Stretch {
             ends: [a.min(b), a.max(b)],
             slop,
@@ -194,6 +195,8 @@ fn about(c: &Cylinder, p: Point3) -> (f64, f64, f64) {
 
 /// A box `[turn, over]` of angles and heights on the cylinder `d`, as a box on `c`, which `d` is but
 /// for rounding and where its angles and heights start: wider by how far the two stand apart there.
+/// Over a long box a small tilt takes the axis of `d` far from that of `c`: past half a radius the
+/// angles are all of them.
 fn held_on(c: &Cylinder, d: &Cylinder, [turn, over]: Seen) -> Seen {
     let (f, g) = (c.frame(), d.frame());
     let (x, z) = (g.x().as_vec(), g.z().as_vec());
@@ -207,11 +210,16 @@ fn held_on(c: &Cylinder, d: &Cylinder, [turn, over]: Seen) -> Seen {
     let [(_, a, near), (_, b, far)] =
         over.map(|v| about(c, g.origin() + z * (v * d.sense().sign())));
     let tilt = z.cross(*f.z()).length() * d.radius().mm();
-    let wide = 2.0 * (near.max(far) + tilt) / c.radius().mm();
-    [
-        [turn[0] - wide, turn[1] + wide],
-        [a.min(b) - tilt, a.max(b) + tilt],
-    ]
+    // Seen across the axis of `c`, a point of `d` stands within `off` radii of the same one round it,
+    // at an angle of `asin(off)` at most, which is under `2 off` up to a half. Between the box's
+    // ends the axes stand no further apart than at one of them.
+    let off = (near.max(far) + tilt) / c.radius().mm().min(d.radius().mm());
+    let turn = if off <= 0.5 {
+        [turn[0] - 2.0 * off, turn[1] + 2.0 * off]
+    } else {
+        [0.0, TAU]
+    };
+    [turn, [a.min(b) - tilt, a.max(b) + tilt]]
 }
 
 /// [`ruling`] for a use `u` of a face not held as the cylinder `c` itself but proved on it: read
@@ -1007,6 +1015,69 @@ mod tests {
                     assert!(past <= seen[1] - seen[0] + 2e-12, "{way} {off} {turn}");
                     assert!(high[0] - 1e-12 <= height && height <= high[1] + 1e-12);
                 }
+            }
+        }
+    }
+
+    /// Two cylinders with one origin whose axes part by a sine of 4e-6 pass for one, and stand more
+    /// than a radius apart at a height of 275000: a box there holds its points on the other all the
+    /// same, and lower down it is still a narrow one.
+    #[test]
+    fn a_box_far_along_a_tilted_axis_holds_its_points() {
+        let radius = Length::from_mm(1.0);
+        let sine = 4e-6;
+        let c = Cylinder::new(Frame::WORLD, radius, Sense::Forward).unwrap();
+        let (z, x) = (Vec3::new(sine, 0.0, 1.0), Vec3::new(1.0, 0.0, -sine));
+        let frame = Frame::new(Point3::ORIGIN, z, x).unwrap();
+        let d = Cylinder::new(frame, radius, Sense::Forward).unwrap();
+        for v in [10.0, 1e4, 1.2e5, 1.3e5, 2.4e5, 2.75e5] {
+            for middle in 0..16 {
+                let middle = f64::from(middle) * PI / 8.0;
+                let [seen, high] = held_on(&c, &d, [[middle - 0.05, middle + 0.05], [v, v + 1.0]]);
+                let wide = seen[1] - seen[0];
+                assert!(v > 1e4 || wide < 0.3, "{v}: {wide}");
+                for turn in [middle - 0.05, middle, middle + 0.05] {
+                    for v in [v, v + 1.0] {
+                        let g = d.frame();
+                        let p = g.origin() + *g.z() * v + *g.x() * cos(turn) + *g.y() * sin(turn);
+                        let (angle, height, _) = about(&c, p);
+                        let past = (angle - seen[0] + 1e-9).rem_euclid(TAU);
+                        assert!(past <= wide + 2e-9, "{v} {turn}: {angle} in {seen:?}");
+                        assert!(high[0] - 1e-9 <= height && height <= high[1] + 1e-9);
+                    }
+                }
+            }
+        }
+    }
+
+    /// A use that runs past its line's end and a vertex short of it: the stretch sure to be there
+    /// ends at the vertex or before, the one that may be holds the use, read from the edge's line
+    /// run either way.
+    #[test]
+    fn a_ruling_is_sure_only_up_to_the_nearest_of_its_ends() {
+        let frame = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
+        let c = Cylinder::new(frame, Length::from_mm(5.0), Sense::Forward).unwrap();
+        let at = |v: f64| c.point(Point2::new(1.0, v));
+        let unit = Extent1d::new(0.0, 1.0).unwrap();
+        for d in [8e-6, -8e-6] {
+            let curve = along(1.0, [10.0, 20.0 + d], false);
+            for back in [false, true] {
+                let (mut ends, mut vertices) = ([at(10.0), at(20.0)], [at(10.0), at(20.0 - d)]);
+                if back {
+                    ends.reverse();
+                    vertices.reverse();
+                }
+                let used = (&curve, unit, Sense::Forward);
+                let run = ruling(&c, ends, vertices, used, 0.0, 1e-5).unwrap();
+                let ([_, sure], [_, most]) = (run.stretch.sure(), run.stretch.most());
+                let (low, high) = (20.0 - d.abs(), 20.0 + d.abs());
+                assert!(sure <= low + 1e-12 && most >= high - 1e-12, "{sure} {most}");
+                // 5e-6 more past the line's end is 13e-6 from the nearest of them: not covered.
+                let over = [11.0, 20.0 + 5e-6];
+                assert!(!covered(over, std::iter::once(run.stretch.sure()), 1e-5));
+                let ends = [at(10.0), at(20.0)];
+                let plain = ruling(&c, ends, ends, used, 0.0, 1e-5).unwrap();
+                assert_eq!(run.grows, plain.grows);
             }
         }
     }
