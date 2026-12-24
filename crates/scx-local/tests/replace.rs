@@ -2181,8 +2181,9 @@ fn a_wall_between_two_chamfers_moves_any_way_by_any_step() {
 
 /// A leaning post of radius 10 from -8.5 to 8.5 along its axis,
 /// both rims chamfered by 0.75, has one cap and its chamfer scaled together about the post's
-/// middle. The frames of the two scaled surfaces are the old ones, so the seam's angle is
-/// carried. The volume is the cylinder's and the two frusta's.
+/// middle. The chamfers' seams stand at an angle on their surfaces, as after a turn of the
+/// seam; the replacement carries that angle only between equal frames, and a scale leaves the
+/// frame as it was. The volume is the cylinder's and the two frusta's.
 #[test]
 fn a_cap_and_its_chamfer_scaled_together_keep_the_seam() {
     use scx_num::math::Affine;
@@ -2203,14 +2204,23 @@ fn a_cap_and_its_chamfer_scaled_together_keep_the_seam() {
         .zip(profile.iter().cycle().skip(1))
         .map(|(&a, &b)| Segment::line(a, b))
         .collect();
-    let axis = Vec3::new(0.025_f64.sin(), 0., 0.025_f64.cos());
+    let (s, c) = scx_num::fmath::sin_cos(0.025);
+    let axis = Vec3::new(s, 0., c);
     let out = Vec3::new(axis.z, 0., -axis.x);
     let body = with_cx(|cx| {
         let region = Region::new(sides, vec![], cx.doc.resolution()).unwrap();
         let frame = Frame::new(Point3::ORIGIN, out.cross(axis), out).unwrap();
-        scx_make::revolve(&region, &frame, scx_make::Turn::Full, cx)
-            .unwrap()
-            .body
+        let made = scx_make::revolve(&region, &frame, scx_make::Turn::Full, cx).unwrap();
+        let mut turned = made.body.edit();
+        for f in made.body.faces() {
+            if let Surface::Cone(c) = f.surface() {
+                let frame = c.frame().turned(-0.7).unwrap();
+                let cone = Cone::new(frame, c.radius(), c.half_angle(), c.sense()).unwrap();
+                turned.face_mut(f.id()).unwrap().surface = cone.into();
+                turned.write_pcurves(f.id(), cx.doc).unwrap();
+            }
+        }
+        turned.finish(cx.doc).map_err(|u| u.cause).unwrap().0
     });
     // half the post, its cap and chamfer scaled by `k`: the chamfer's cone passes radius 10
     // at `foot`
