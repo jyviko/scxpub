@@ -1486,8 +1486,8 @@ fn an_edge_hides_no_curve_where_monotone_or_within_the_coincidence() {
 fn two_roots_in_one_ends_window_keep_the_curve_between_them() {
     let b = 1.0 / f64::from(1_u32 << 19);
     for a in [0.0, 0.25 * b, -b / 4096.0] {
-        for power in [28, 34] {
-            let c = 2.0_f64.powi(power);
+        for steep in [1.0, 64.0] {
+            let c = steep * f64::from(1_u32 << 28);
             let along = [
                 c * a * b,
                 c * (a * b - 0.5 * (a + b)),
@@ -1500,7 +1500,7 @@ fn two_roots_in_one_ends_window_keep_the_curve_between_them() {
                     rows.reverse();
                 }
                 for (name, how, f) in readings(&rows, 0.0) {
-                    let name = format!("{a:e} 2^{power} far {far} {name}");
+                    let name = format!("{a:e} C {c:e} far {far} {name}");
                     let chains = unit_chains(f, how).unwrap_or_else(|at| panic!("{name}: {at:?}"));
                     assert_eq!(chains.len(), 1, "{name}: {chains:?}");
                     let chain: Vec<[f64; 2]> = chains[0]
@@ -1636,13 +1636,13 @@ fn a_piece_lost_beside_a_node_is_within_the_bound_of_its_chords() {
     let above = square_of(1, 0, 1, over(1.0, 0.5, 1.0));
     let verts = node_verts(over(2.0, 0.0, 1.0), uv, false, &[node], &[above]).unwrap();
     assert!(!verts.is_empty());
-    let node_box = 1e-6_f64.hypot(8e-6);
+    let node_box = (1e-12_f64 + 64e-12).sqrt();
     let mut past = false;
     for k in 0..=64 {
         let u = f64::from(k) / 64.0;
         let lost = [1e-6 * u, 1.6e-5 * (0.5 + 1.96 * u * (1.0 - u))];
         for (p, err) in &verts {
-            let off = (p.x - lost[0]).hypot(p.y - lost[1]);
+            let off = p.distance(Point2::new(lost[0], lost[1]));
             assert!(
                 off <= *err,
                 "{lost:?} is {off} from {p:?}, which states {err}"
@@ -1682,8 +1682,8 @@ fn a_group_reading_no_crossing_on_the_rim_is_dropped_only_within_the_tolerance()
 #[test]
 fn two_roots_at_each_end_of_an_edge_keep_both_curves() {
     let d = 1.0 / f64::from(1_u32 << 19);
-    for power in [28, 34] {
-        let c = 2.0_f64.powi(power);
+    for steep in [1.0, 64.0] {
+        let c = steep * f64::from(1_u32 << 28);
         let (p, q) = ([0.0, -0.5 * d, 1.0 - d], [1.0 - d, -0.5 * d, 0.0]);
         let along = [
             c * p[0] * q[0],
@@ -1695,20 +1695,19 @@ fn two_roots_at_each_end_of_an_edge_keep_both_curves() {
         let top = 0.25 * c * d * d;
         let rows: Vec<Vec<f64>> = along.iter().map(|&x| vec![x, x + 1.0]).collect();
         for (name, how, f) in readings(&rows, 0.0) {
-            let chains =
-                unit_chains(f, how).unwrap_or_else(|at| panic!("2^{power} {name}: {at:?}"));
-            assert_eq!(chains.len(), 2, "2^{power} {name}: {chains:?}");
+            let chains = unit_chains(f, how).unwrap_or_else(|at| panic!("C {c:e} {name}: {at:?}"));
+            assert_eq!(chains.len(), 2, "C {c:e} {name}: {chains:?}");
             let mut low = 0;
             for chain in &chains {
                 low += usize::from(chain[0][0] < 0.5);
                 let high = chain.iter().map(|p| p[1]).fold(0.0, f64::max);
                 assert!(
                     (top - high).abs() <= 2e-5,
-                    "2^{power} {name}: {high} of {top}"
+                    "C {c:e} {name}: {high} of {top}"
                 );
                 assert!(chain.iter().all(|p| p[0].min(1.0 - p[0]) <= d + 1e-9));
             }
-            assert_eq!(low, 1, "2^{power} {name}");
+            assert_eq!(low, 1, "C {c:e} {name}");
         }
     }
 }
