@@ -21,7 +21,8 @@
 //! - *`f` inside the face.* `p - f` is along the normal there, so `f` is under the piece
 //!   ([`Rim::under`]). Over a box of the parameters of every such `f` within `2 a` the piece lies on one
 //!   side of the surface, the same along every normal, and `t` has a part to that side along each. Or
-//!   that box lies outside the face, whose surface the edge may run on ([`Rim::beyond`]).
+//!   that box lies outside the face, whose surface the edge may run on ([`Rim::beyond`], and beside an
+//!   edge of a plane face at a small angle [`Rim::beside_the_face`]).
 //! - *`f` on an edge of the face from the same vertex.* With `T` a box of the edge's derivatives from the
 //!   vertex on and `U` one of the other's, `p` is `s T` and `f` is `u U` from the vertex, and `p - f` is
 //!   square to `U`. So `t . (p - f) / s` lies in `T.T - (T.U)(U.T) / (U.U)`, the square of the sine
@@ -676,7 +677,60 @@ impl Rim<'_, '_> {
                 return Ok(true);
             }
         }
-        self.beyond(uv)
+        Ok(self.beside_the_face(piece, uv)? || self.beyond(uv)?)
+    }
+
+    /// Whether no nearest point of the piece inside the face is on a plane face it runs beside, `uv`
+    /// holding them all. [`Rim::beyond`] keeps the face's edges off a ball about `uv`, which a long piece
+    /// at a small angle to one of them does not allow. On a plane the nearest points lie in what is
+    /// common to `uv` and, for each edge of the face, the slab square to the edge that holds the piece:
+    /// a convex part of the plane. Where every edge is off its own slab by more than its image may be off
+    /// it, no edge comes into that part, and one point of it outside the face puts all of it outside.
+    // perf: PF6547: two ranges and a lift for each edge of the face, only on a piece in or near the
+    // plane of a plane face.
+    fn beside_the_face(&self, piece: &Piece, uv: Extent2d) -> Result<bool, Halt> {
+        let (face, surface) = (self.other, self.other.surface());
+        if !matches!(surface, Surface::Plane(_)) || self.rims.is_empty() {
+            return Ok(false);
+        }
+        let Some(normal) = surface.normal_direction_over(uv) else {
+            return Ok(false);
+        };
+        let up = Vec3::new(normal.x.mid(), normal.y.mid(), normal.z.mid());
+        let far = 2.0 * self.allowed * (1.0 + ROUND);
+        let middle = surface.point(uv.mid());
+        let mut clear = f64::INFINITY;
+        for rim in self.rims {
+            let edge = Piece::of(rim.curve, rim.over.min(), rim.over.max());
+            let along = Vec3::new(edge.along.x.mid(), edge.along.y.mid(), edge.along.z.mid());
+            let Some(square) = up.cross(along).normalized() else {
+                return Ok(false);
+            };
+            let square = exactly(square.as_vec());
+            // A nearest point is off its own by no more than `2 a`, along the normal.
+            let pad = far * normal.dot(square).mag() / normal.dot(normal).lo.sqrt()
+                + ROUND * piece.mid.to_vec().length();
+            let slab = piece.range_along(square) + Ivl::new(-pad, pad);
+            let at = exactly(middle.to_vec()).dot(square);
+            let off = edge.range_along(square);
+            let gap = (off.lo - slab.hi).max(slab.lo - off.hi);
+            let within = slab.lo <= at.lo && at.hi <= slab.hi;
+            if !within || gap.is_nan() || gap <= 0.0 {
+                return Ok(false);
+            }
+            clear = clear.min(gap);
+        }
+        if face.contains_uv(uv.mid()) != Some(UvSide::Outside) {
+            return Ok(false);
+        }
+        // The face ends at its edges' images on the plane, not at the edges.
+        for e in face.uses() {
+            self.stop.check().map_err(|_| Halt::Cancelled)?;
+            if lift_to(e, 0.25 * clear).is_none_or(|off| off >= clear) {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 
     /// Whether the surface over `uv` lies wholly outside the face: its middle does, and no edge of the

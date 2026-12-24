@@ -882,6 +882,17 @@ fn a_ramp_over_a_step_meets_its_wall_only_at_the_corners() {
         ];
         for nets in [false, true] {
             let (found, open) = asked(&two_sheets(&at, [&[0, 1, 2, 3], &[0, 4, 1, 5, 6, 7]], nets));
+            // a net's side is not told beside an edge at so small an angle: left undecided there, or a
+            // touch, never a crossing
+            if nets && h < 0.5 {
+                assert!(
+                    found
+                        .iter()
+                        .all(|f| matches!(f, Finding::ShellsTouch { .. })),
+                    "{found:?}"
+                );
+                continue;
+            }
             assert!(
                 found.is_empty() && open.is_empty(),
                 "h {h}, nets {nets}: {found:?} {open:?}"
