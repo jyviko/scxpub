@@ -160127,3 +160127,17 @@ and by `offset_faces` as `NoRoom`, the pin's name for it (d917cbe37f, rod, cones
   and the pin refuses that lid alone and beside.
 - perf: a lump whose top stays is read twice where another in the same draft is roofed.
 - sampled: none new. retries: none. Tests: `gone_whole.rs`.
+
+## PF8441 as built (2026-12-24)
+
+Two spindles held as revolutions, the second turned about their axis by more than a radian and slid along it, were taken as one body
+(Union 309.235 for 379.248, Subtract nothing). Not a lost slide: `analytic::axis_touch::at_poles` (PF2641, PF3544) proves two
+revolutions on one axis apart where their faces cover apart angles about it, and `gap` read a face's `u`, which counts whole turns, as
+radians. A whole turn was an arc of 1, so two whole spindles with their seams further apart than that were answered as not meeting.
+- Cure: `gap` takes each face's angles from `scx_surface::Turning::angle`, for a whole turn and for a part of one, about either way of
+  the axis. Both ends are first moved by one number of whole turns to the base turn, so a face written many turns on keeps its
+  angles, and a gap within the angles' rounding is none (review 1266V). From 2^50 turns on the evaluator's own quarters are
+  rounded and a point stands elsewhere than its parameter says, so nothing is told apart there (review 1268A). One route, no other reading changed; a pair no longer proved apart goes on to the methods it went to at a smaller turn.
+- The tests of `at_poles` gave `u` in radians too, so they hid it: they now give angles and take the `u` from the surface.
+- The pin reads a revolve of an arc as its torus and is right on every slid case asked of it.
+- sampled: none new. retries: none new.

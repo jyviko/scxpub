@@ -358,6 +358,51 @@ fn a_spindle_less_itself_turned_is_nothing() {
     );
 }
 
+/// What two spindles on one axis share, the second slid along it by `by`: over the overlap of
+/// their heights each parallel is the narrower one's, the same on both sides of the middle:
+/// `2 pi` times the integral over `[by / 2, h]` of `(sqrt(R^2 - z^2) - c)^2`.
+fn shared_volume(by: f64) -> f64 {
+    let whole = |z: f64| {
+        let root = z * (R * R - z * z).sqrt() + R * R * fmath::asin(z / R);
+        (R * R + C * C) * z - z * z * z / 3.0 - C * root
+    };
+    2.0 * PI * (whole(H) - whole(0.5 * by))
+}
+
+/// PF8441: a spindle and its copy turned about their axis and slid along it are two bodies that
+/// cross in a circle, wherever the copy's seam stands: both orders, the copy also the other way
+/// up, on the origin and off it about an axis that leans. Read as apart round the axis, a copy
+/// turned by more than a radian lost the circle, and the two were joined as one.
+#[test]
+fn a_spindle_turned_and_slid_along_its_axis_crosses_itself() {
+    let doc = Document::default();
+    let one = spindle_volume();
+    assert!((shared_volume(0.0) - one).abs() <= 1e-9 * one);
+    let off = Point3::new(31.0, -17.0, 8.5);
+    for (at, lean, by, flip, spin) in [
+        (Point3::ORIGIN, 0.0, 2.5, 0.0, 90.0),
+        (Point3::ORIGIN, 0.0, 10.0, 180.0, 180.0),
+        (off, 33.0, 2.5, 0.0, 137.0),
+    ] {
+        let (sin, cos) = fmath::sin_cos(f64::to_radians(lean));
+        let (st, ct) = fmath::sin_cos(20.0_f64.to_radians());
+        let axis = Vec3::new(sin * ct, sin * st, cos);
+        let a = spindle(at, lean, 20.0, 0.0, doc);
+        let b = spindle(at + axis * by, lean + flip, 20.0, spin, doc);
+        let both = shared_volume(by);
+        for (p, q) in [(&a, &b), (&b, &a)] {
+            for (which, want) in [
+                (BooleanOp::Union, 2.0 * one - both),
+                (BooleanOp::Intersect, both),
+                (BooleanOp::Subtract, one - both),
+            ] {
+                let what = format!("{which:?} at {at:?} slid {by} flip {flip} spin {spin}");
+                is(&op(p, q, which, doc), 2, want, &what);
+            }
+        }
+    }
+}
+
 /// `a` turned `deg` degrees about z.
 fn turned(a: &Brep, deg: f64, doc: Document) -> Brep {
     let turn = Affine::rotation(Point3::ORIGIN, Vec3::Z, deg.to_radians()).unwrap();
