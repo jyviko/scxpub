@@ -13,6 +13,8 @@ use scx_brep::EdgeId;
 use scx_num::budget::{Budget, Stop};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs_surface::ParamAxis;
+use scx_surface::Surface;
 use scx_surface::blend::{StationError, Support};
 
 use super::radial::EndPlane;
@@ -96,11 +98,38 @@ pub(super) fn end_ball(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<EndBall>, Undecided> {
-    let (a, n) = plane;
+    let (a, _) = plane;
     let mut from = |feet: Option<[Point2; 2]>| {
-        let mut feet = feet?;
+        solved(supports, feet?, offsets, a, plane, scale, aim, budget, stop)
+    };
+    let found = [from(middle), from(own)];
+    pick(
+        supports, found, offsets, edge, plane, scale, aim, budget, stop,
+    )
+}
+
+/// The ball in `plane` found by [`centre_on`] from the centre `x` and the feet `feet`, its feet
+/// carried over a closed net's own seam: a search for a foot stops at the end of the net's
+/// domain, and an edge that starts on that seam can have its ball's foot just past it. A foot
+/// that stopped on an end whose other end is the same point is searched for again from there,
+/// and that ball is the one where its foot leaves the end.
+///
+/// perf: PF7410: one more centre solve where a foot stops on a closed net's seam.
+#[allow(clippy::too_many_arguments)]
+fn solved(
+    supports: &[Support; 2],
+    feet: [Point2; 2],
+    offsets: [f64; 2],
+    x: Point3,
+    (a, n): EndPlane,
+    scale: f64,
+    aim: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Option<EndBall> {
+    let mut from = |x: Point3, mut feet: [Point2; 2]| {
         let (centre, tangent) = centre_on(
-            supports, &mut feet, offsets, a, a, n, scale, aim, budget, stop,
+            supports, &mut feet, offsets, x, a, n, scale, aim, budget, stop,
         )?;
         Some(EndBall {
             centre,
@@ -108,10 +137,51 @@ pub(super) fn end_ball(
             feet,
         })
     };
-    let found = [from(middle), from(own)];
-    pick(
-        supports, found, offsets, edge, plane, scale, aim, budget, stop,
-    )
+    let mut ball = from(x, feet)?;
+    for (k, s) in supports.iter().enumerate() {
+        let Some(over) = ball
+            .feet
+            .get(k)
+            .and_then(|at| over_seam(s.surface(), *at, aim))
+        else {
+            continue;
+        };
+        let mut feet = ball.feet;
+        if let Some(slot) = feet.get_mut(k) {
+            *slot = over;
+        }
+        let across = from(ball.centre, feet).filter(|b| {
+            let foot = b.feet.get(k);
+            foot.is_some_and(|at| over_seam(s.surface(), *at, aim).is_none())
+        });
+        ball = across.unwrap_or(ball);
+    }
+    Some(ball)
+}
+
+/// The same point of a net from the other end of its domain, where `at` stands on an end and
+/// the net closes there (the two ends' points within `aim`); `None` elsewhere.
+fn over_seam(surface: &Surface, at: Point2, aim: f64) -> Option<Point2> {
+    let Surface::Nurbs(net) = surface else {
+        return None;
+    };
+    let other = |axis: ParamAxis, t: f64| {
+        let (lo, hi) = net.knot_vector(axis).ends();
+        let near = 4.0 * f64::EPSILON * lo.abs().max(hi.abs());
+        if (t - lo).abs() <= near {
+            Some(hi)
+        } else if (t - hi).abs() <= near {
+            Some(lo)
+        } else {
+            None
+        }
+    };
+    let ends = [
+        other(ParamAxis::U, at.x).map(|u| Point2::new(u, at.y)),
+        other(ParamAxis::V, at.y).map(|v| Point2::new(at.x, v)),
+    ];
+    let here = surface.point(at);
+    (ends.into_iter().flatten()).find(|to| (surface.point(*to) - here).length() <= aim)
 }
 
 /// [`end_ball`] of the balls the two seeds gave.
@@ -272,34 +342,25 @@ fn grown(
         let ahead = rate * (next - share);
         let guess = ball.centre + ahead;
         let (at, normal) = plane(next);
-        let mut uv = ball.feet;
         budget.charge(1).ok()?;
-        let taken = centre_on(
+        let taken = solved(
             supports,
-            &mut uv,
+            ball.feet,
             offsets.map(|o| o * next),
             guess,
-            at,
-            normal,
+            (at, normal),
             scale,
             aim,
             budget,
             stop,
         )
-        .and_then(|(centre, tangent)| {
-            let k = normals(supports, uv)?;
-            let follows = (centre - guess).length() <= OFF_STEP * ahead.length() + aim
-                && tangent.dot(ball.tangent) >= CENTRE_TURN
-                && tangent.dot(normal) * sense > 0.0
+        .and_then(|b| {
+            let k = normals(supports, b.feet)?;
+            let follows = (b.centre - guess).length() <= OFF_STEP * ahead.length() + aim
+                && b.tangent.dot(ball.tangent) >= CENTRE_TURN
+                && b.tangent.dot(normal) * sense > 0.0
                 && m.iter().zip(k).all(|(m, k)| m.dot(k) >= CENTRE_TURN);
-            follows.then_some((
-                EndBall {
-                    centre,
-                    tangent,
-                    feet: uv,
-                },
-                k,
-            ))
+            follows.then_some((b, k))
         });
         match taken {
             Some((b, k)) => {
@@ -325,8 +386,8 @@ mod tests {
     use scx_num::vector2d::Vec2;
     use scx_nurbs::KnotVector;
     use scx_nurbs_surface::{Net, NurbsSurface};
+    use scx_surface::Plane;
     use scx_surface::blend::Side;
-    use scx_surface::{Plane, Surface};
 
     use super::*;
 
@@ -550,6 +611,93 @@ mod tests {
                     let d = curve.jet::<1>(t, scx_nurbs::Approach::Above).d[0];
                     let off = (spine.point(t) - p).dot(d) / d.length();
                     assert!(off.abs() <= AIM, "{at}: {off} off the end plane");
+                }
+            }
+        }
+    }
+
+    /// Row PF7410 (20176-fillet-stem-foot-over-narrow-corner-rounds under Sample): an edge that
+    /// starts on a closed net's own seam, the ball's foot past it. A rod of radius 10 along z, a
+    /// net with its seam at (10, 0), against a plane through that point with the normal
+    /// (0, 0.6, 0.8), or its mirror image: the ball of 2 stands `2 n` and along x from the
+    /// point, on the cylinder of 12. One of the two feet lies over the seam from each end of the
+    /// net. Stopped there, the ball stood on the seam's tangent plane, 0.06 off.
+    #[test]
+    fn a_ball_s_foot_goes_on_over_a_closed_net_s_seam() {
+        let h = 0.5_f64.sqrt();
+        let ring = [
+            (1.0, 0.0),
+            (1.0, 1.0),
+            (0.0, 1.0),
+            (-1.0, 1.0),
+            (-1.0, 0.0),
+            (-1.0, -1.0),
+            (0.0, -1.0),
+            (1.0, -1.0),
+            (1.0, 0.0),
+        ];
+        let mut points = Vec::new();
+        let mut weights = Vec::new();
+        for (i, (x, y)) in ring.into_iter().enumerate() {
+            points.extend([[10.0 * x, 10.0 * y, -20.0], [10.0 * x, 10.0 * y, 20.0]]);
+            weights.extend([if i % 2 == 0 { 1.0 } else { h }; 2]);
+        }
+        let knots = vec![0.0, 0.0, 0.0, 1.0, 1.0, 2.0, 2.0, 3.0, 3.0, 4.0, 4.0, 4.0];
+        let u = KnotVector::new(2, knots).unwrap();
+        let v = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let rod = NurbsSurface::new(
+            u,
+            v,
+            Net::new(9, 2, points).unwrap(),
+            Some(Net::new(9, 2, weights).unwrap()),
+        )
+        .unwrap();
+        let on = |s: Surface| {
+            let rail = Line2::new(Point2::ORIGIN, Vec2::new(1.0, 0.0)).unwrap();
+            Support::new(Arc::new(s), Side::Front, Curve2::Line(rail))
+        };
+        let p = Point3::new(10.0, 0.0, 0.0);
+        for side in [1.0, -1.0] {
+            let n = Vec3::new(0.0, 0.6 * side, 0.8);
+            let wall = Plane::new(Frame::new(p, n, Vec3::X).unwrap());
+            let supports = [
+                on(Surface::Nurbs(Arc::new(rod.clone()))),
+                on(Surface::Plane(wall)),
+            ];
+            let truth = Point3::new((144.0 - 1.44_f64).sqrt(), 1.2 * side, 1.6);
+            let d = Vec3::X.cross(n);
+            let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+            let wall_foot = edge_feet(&supports, p, &mut budget, &stop).unwrap()[1];
+            // the edge's point is at both ends of the net: from each of them
+            for end in [0.0, 4.0] {
+                let own = [Point2::new(end, 0.5), wall_foot];
+                for d in [d, -d] {
+                    let got = end_ball(
+                        &supports,
+                        [None, Some(own)],
+                        [2.0, 2.0],
+                        (p, d),
+                        (p, d),
+                        10.0,
+                        AIM,
+                        &mut budget,
+                        &stop,
+                    );
+                    let c = got.unwrap().unwrap().centre;
+                    assert!((c - truth).length() <= AIM, "{side} from {end}: {c:?}");
+                    let one = solved(
+                        &supports,
+                        own,
+                        [2.0, 2.0],
+                        p,
+                        (p, d),
+                        10.0,
+                        AIM,
+                        &mut budget,
+                        &stop,
+                    );
+                    let c = one.unwrap().centre;
+                    assert!((c - truth).length() <= AIM, "{side} from {end}: {c:?}");
                 }
             }
         }
