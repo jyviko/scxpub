@@ -18,8 +18,8 @@
 //! - `sigma f` stands under zero by no more than the band allows, and
 //! - at its far end it is past the band,
 //!
-//! the band being the contact tolerance less how far the two axes, the wall's own surface and the
-//! uses stand from what is read. The faces then meet only within the contact tolerance beside
+//! the band being the contact tolerance less how far the two axes stand apart over the edge. The
+//! wall is read from its definition, not its net, so the net's bound is no part of it. The faces then meet only within the contact tolerance beside
 //! the edge, and part to `sigma` past it, as [`super::sides`] asks of a plane's two sides. The
 //! stretch is the longest of `v0`'s knot span, halved toward `v0`, that shows it. Closed form,
 //! nothing sampled.
@@ -134,8 +134,7 @@ fn side(
     };
     let (o, k) = (m.origin(), m.axis().as_vec());
     let radius = rod.radius().mm().abs();
-    // How far off the axis `rod` turns about stands over the edge, and the surfaces from what
-    // is read here.
+    // How far off the screw's axis the rod's stands over the edge.
     let z = rod.frame().z().as_vec();
     let rel = o - rod.frame().origin();
     let reach = [w.lo, s, w.hi]
@@ -144,8 +143,7 @@ fn side(
         .fold(0.0, f64::max)
         + w.curve.point(w.lo).distance(w.curve.point(w.hi));
     let off = (rel - z * rel.dot(z)).length() + z.cross(k).length() * reach;
-    let lift = w.legs.iter().map(|l| l.lift).fold(0.0, f64::max);
-    let band = contact - off - screw.bound() - 2.0 * lift;
+    let band = contact - off;
     if !(band > 0.0 && band < radius) {
         return None;
     }
