@@ -11469,6 +11469,21 @@ pub(crate) fn analytic_rail(run: &Run, s: &Support, over: Extent1d, tol: f64) ->
         Some(ExactRound::Cylinder(k)) => Some(*k.frame()),
         _ => None,
     };
+    // a run on its fitted centre curve at the edge's own angle (row PF7073): the rail is the
+    // circle about the round's axis itself, not a copy of the fit, so it is one circle with
+    // the rail of the round's next piece
+    if let (Some(f), Some(spine @ Curve::Nurbs(_))) = (about, single)
+        && !(run.rolls_on(0) || run.rolls_on(1))
+        && let Some(curve) = crate::closed::arc_about(
+            (f.origin(), f.z().as_vec()),
+            foot,
+            t0,
+            spine.point(over.max()) - spine.point(over.min()),
+        )
+        && holds(&curve)
+    {
+        return Some(curve);
+    }
     if let Some(f) = about
         && !(run.rolls_on(0) || run.rolls_on(1))
         && let Some(curve) = single.and_then(|s| {

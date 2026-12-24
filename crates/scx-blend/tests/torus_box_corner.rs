@@ -576,12 +576,14 @@ fn the_uprights_of_a_torus_box_s_twin_round_clean() {
 /// It is row `PF7176`'s negative control too: with the crossing onto the upright's round dropped as
 /// past an End's cap, the one pass built both sizes as clean solids of 27 faces, 3.26 and 0.27 mm3
 /// too large.
+/// The faces: the body's 5, one round an edge (12) and one patch a corner (8). The torus's own seam
+/// crosses two of the cut curves and parts neither round (row `PF7073`).
 #[test]
 fn every_edge_of_a_torus_box_s_twin_is_the_rolling_ball_s() {
     let (mut picks, uprights) = every_pick();
     picks.extend(uprights);
     for (r, truth) in [(1.0, 7_545.050_625_303), (0.5, 7_579.967_341_953)] {
-        on_twin(Proofs::Sample, 0.0, &picks, r, 27, truth);
+        on_twin(Proofs::Sample, 0.0, &picks, r, 25, truth);
     }
 }
 
@@ -621,7 +623,8 @@ fn bulging(m: f64) -> Brep {
 /// bulging walls ([`bulging`], axes 40 off) rounded 1, on the analytic body and on its NURBS
 /// twin with geometry promotion off, is the rolled ball's. The truth is [`every_edge`]'s integral
 /// with the walls' arcs for its lines (24, 48 and 96 points agree to 1e-10); the same integral
-/// gives the flat walls' two truths.
+/// gives the flat walls' two truths. The faces are 25 as in
+/// [`every_edge_of_a_torus_box_s_twin_is_the_rolling_ball_s`].
 #[test]
 fn every_edge_of_a_torus_cut_by_bulging_walls_is_the_rolling_ball_s() {
     let truth = 5_774.620_559_589;
@@ -668,7 +671,7 @@ fn every_edge_of_a_torus_cut_by_bulging_walls_is_the_rolling_ball_s() {
         let report = scx_check::check(&out, &mut cx, Scope::Full).unwrap();
         assert!(report.is_clean(), "{what}: {report:?}");
         assert_eq!(report.class, Class::Solid, "{what}");
-        assert_eq!(out.faces().count(), 27, "{what}");
+        assert_eq!(out.faces().count(), 25, "{what}");
         let v = vol(&out);
         assert!(
             (v - truth).abs() < 1e-8 * truth,

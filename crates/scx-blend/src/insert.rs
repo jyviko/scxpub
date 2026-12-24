@@ -15791,23 +15791,31 @@ fn creased(
             })
         };
         // the round's faces, each once: a face has a record for every edge it is over. One that
-        // another run's edge is over too is no strip of this run
-        let mut pieces: Vec<(FaceId, &Blend)> = Vec::new();
+        // another run's edge is over too is joined with that run's round, and its ball is its own
+        // net's: this run's covers only a part of it (row `PF7073`). It is read, never cut
+        let mut pieces: Vec<(FaceId, Blend)> = Vec::new();
+        let mut joined: Vec<FaceId> = Vec::new();
         for m in made.iter().filter(|m| run.covers(m.edge)) {
             if pieces.iter().any(|p| p.0 == m.face) {
                 continue;
             }
             let own = made.iter().all(|x| x.face != m.face || run.covers(x.edge));
-            let Some(blend) = m.blend.rolled().filter(|_| own) else {
-                return Err(refused());
+            let blend = if own {
+                m.blend.rolled().cloned()
+            } else {
+                joined.push(m.face);
+                crate::ball_crease::rolled_by(&draft, m.face)
             };
-            pieces.push((m.face, blend));
+            pieces.push((m.face, blend.ok_or_else(refused)?));
         }
         if pieces.is_empty() {
             return Err(refused());
         }
         let cut = crate::ball_crease::folding(&draft, &pieces, budget, cx.stop).and_then(
             |(face, rest)| {
+                if joined.contains(&face) {
+                    return Err(crate::ball_crease::NoCrease::Face);
+                }
                 let of = (face, rest.as_slice());
                 let half =
                     crate::ball_crease::cut(&mut draft, of, run, &runs, tol, budget, cx.stop)?;
