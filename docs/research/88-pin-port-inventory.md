@@ -153321,3 +153321,71 @@ sampled: none. retries: none. slow-downs: none known. pin-shape: none. splits: n
   `a_shelf_over_a_kept_hole_s_mouth_is_not_drilled`, `several_kept_cuts_open_each_at_its_own_mouth`, `a_kept_cut_leaves_a_concave_round_of_its_call_its_fill` against closed forms, and
   `a_leaning_mouth_beside_a_wall_or_under_a_shelf_cuts_only_itself` against the part rounded first.
 - sampled: none. retries: none. slow-downs: the hole down a wall, 2.6x (SD91's comment).
+## PF7262, first part, as built (2026-12-23): two uses of one edge on a net, and an end past its seam
+
+- `scx-brep` `draft/heal.rs` `step_between`, every merge of a pair of faces: two uses of one edge, read at one parameter of it, are in one
+  window of the surface's parameters where they are under half a wrap apart and either within 1e-7, as before, or joined by a way on the
+  surface proved no longer than the sum of their own bounds. It was the fixed 1e-7 alone, so two fits 8.6e-7 apart read as a seam crossing
+  and the merge refused.
+  - The way (`Surface::within_reach`, scx-surface) runs along `u` and then `v`, cut at the knots and arc breaks: on each piece its width times
+    an upper bound of the partial, in outward intervals. It stops at the piece that takes it over the bounds. What is not proved short is a
+    step apart: a partial with no enclosure, or one that holds zero.
+  - A net's period is proved with a gap allowed between its ends (1e-5 mm on a net 10 m out), and no partial counts the step there (review 1237W).
+    Where the way crosses the cut, or an end of it is on the cut, the most the ends are apart is counted too (`NurbsSurface::cut_gap`, the bound
+    of the period's own proof, weights included; nothing for end rows equal to the bit). The two parameters are taken into the net's domain as its
+    evaluation takes them, and the pieces are measured there.
+  - The gap is read from the control points and from the homogeneous points as stored, and the larger counts (review 1239J): numerators over one
+    weight may round to one control point and be two points, 1.6e-4 mm apart at 2^40 mm out.
+  - The speed at one place does not tell (review 1235A): a net that winds round a unit square with a side of 1e-6 in it is slow at both
+    uses, and the square lies between them. Nor does a chord, for the laps lie on each other.
+  - The 1e-7 is a length of the parameters. A seam is told from it by the half wrap in a domain of any width; a net that winds more than
+    once in a domain of a few 1e-7 is not. Uses within it are asked for no way.
+- `scx-brep` `pcurve.rs` `Seams::meet`, every loop on a closed net with no period: an end past the seam by no more than its own budget is put
+  on the seam, and the moved use proved against its edge over its whole interval as before. An end 1.03e-6 mm past, with 3.07e-5 allowed,
+  refused the last cut of 5.5 rounded 1 with the leaning bore's seam at 45 degrees.
+- Both read bounds already recorded; no tolerance is raised. sampled: none. retries: none.
+- Tests: scx-brep `two_fits_of_one_image_are_in_one_window`, `a_seam_crossing_is_not_one_window`,
+  `a_turn_between_two_slow_places_is_seen`, `the_way_between_two_uses_is_counted_piece_by_piece`, `a_seam_of_a_narrow_domain_is_not_one_window`,
+  `the_gap_where_a_nets_copies_meet_is_part_of_the_way` (gaps of 0, 5e-6 and, by a stated period, 5e-5; both orders; scx-nurbs-surface
+  `the_gap_at_a_cut_bounds_how_far_its_ends_are_apart`, `the_gap_at_a_cut_reads_the_homogeneous_points` and the same under unequal weights),
+  `a_rim_that_starts_past_a_closed_nets_seam_is_put_on_it_within_its_reach`.
+
+## PF7262 as built (2026-12-23): the same blend on walls written as NURBS surfaces
+
+- Fault: the bodies of PF7084 with smaller second bores, their faces written as nets, were refused (`blend_unrolled`), promotion on or off.
+  solidcore builds 5.5 rounded 1 (4734.450041) and 5.9 rounded 0.5 (4567.569714) and refuses 5.9 rounded 1.5 (`TooLarge`).
+- PF7084's columns take nets as they stand; no exact surface is put in their place, so the route is the same with promotion on or off.
+  - A net ends where its control points do. Each net wall is carried on by its own end pieces (`scx_surface::extend`) until no side of it
+    stands in a column's box (`past_face::carried_on`); the knots at the joint, where the surface is one polynomial piece, are taken out
+    within rounding (`joined_up`).
+  - A wall's material is its solid side in a box of the column and a point of the blended edge. The wall runs through that point, so it
+    crosses the box; the column alone it may pass by (a chamfer at 45 degrees below). A net that does not divide the box is refused.
+  - The face the blend passes is not asked whether it is a plane. A contact is past it where it is over every control point of the face
+    along a normal of it (`level`). A net wall is taken unless its control points all lie within the part's tolerance of one plane; one so
+    flat is no wall of this route, as a plane is none.
+- The two changes this needed in `scx-brep`, for every operation, are the section before this one.
+- A carried net is the wall's own within a certified bound, the continuation's rounding and what taking out the joint's knots moves
+  (`Draft::restate_surface`): every use of the wall grows by it, so the bound is on the result's edges. PF7071's debt does not arise: these walls
+  are nets by definition, not fits that state an estimate.
+- pin-shape: none. Pin route: the march runs on supports carried past their domains (`offset_surface::extend_toward`) and the overhang is cut
+  off by `trim_at_creases`. Not ported, as for PF7084.
+- sampled: the extent of the columns and of the carried nets (64 stations), and which faces are passed. A net sized too small does
+  not divide its box, and the blend is refused. A contact found past a face proves the pass. The highest found is no proved greatest height:
+  where it is level with the face the refusal (`RollWhy::Level`) says that level and past are not told apart, and a narrower peak between two
+  stations that is not seen gets no column (`a_narrow_peak_between_stations_is_met_or_left_unproved`), which leaves the plan's own refusal.
+  retries: none.
+- Tests: scx-blend `crossed_bores_lean` (nets, all three rounds and the chamfer in both modes, seam at 0 and 45, a dented
+  wall that is no cylinder, a net that stops short of its trim: within the resolution it builds, past it no body closes); scx-brep
+  `a_restated_surface_widens_its_uses_by_its_bound`; `a_bulge_between_a_nets_nine_points_is_seen`; the case lab's three `crossed_bores` twins.
+- slow-downs: on net walls only, the stations read twice, the net extended again a step at a time, and a prism, a split and a common part
+  per wall and column (`// perf:` at each). The blend alone (instructions:u, release, one machine), on nets and on the cylinders:
+
+  | second bore, round | Sample, nets | Sample, cylinders | Prove, nets | Prove, cylinders |
+  |---|---|---|---|---|
+  | 5.5, 1 | 10.45G | 4.87G | 50.84G | 49.64G |
+  | 5.9, 0.5 | 12.20G | 6.09G | 65.95G | 64.77G |
+  | 5.9, 1.5 | 12.32G | 7.43G | 61.12G | 62.12G |
+  | 5.5, 1, seam at 45 degrees | 13.34G | 5.03G | 58.33G | 53.95G |
+
+  solidcore's blend alone on the same nets (instructions:u, release, one core, up to its first volume read, less the same run without the
+  blend): 8.50G for 5.5 rounded 1 and 8.64G for 5.9 rounded 0.5. So Sample costs 1.2 and 1.4 times solidcore's.
