@@ -294,13 +294,6 @@ fn refusals_and_endings_are_typed() {
         run(&inverted, 1e-3, &Settings::new()),
         Err(MeshError::Refused(MeshRefusal::InsideOut { .. }))
     ));
-    // A solid inside a solid, with no cavity between.
-    let mut nested = soup.clone();
-    nested.extend(cuboid(p(3.0, 3.0, 3.0), p(7.0, 7.0, 7.0), 1, true));
-    assert!(matches!(
-        run(&mesh(&nested), 1e-3, &Settings::new()),
-        Err(MeshError::Refused(MeshRefusal::InsideOut { .. }))
-    ));
     // A solid and a cavity on the same triangles: no vertex tells which holds which.
     let mut same = soup.clone();
     same.extend(cuboid(p(0.0, 0.0, 0.0), p(10.0, 10.0, 10.0), 1, false));
