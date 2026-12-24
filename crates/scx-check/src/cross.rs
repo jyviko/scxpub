@@ -12306,4 +12306,57 @@ mod tests {
         };
         assert!(on_one_sphere(&a, &sphere(moved, Sense::Forward), reach).is_none());
     }
+
+    /// Row PF8328: a ball's net beside the ball, and beside the net of the same ball with its poles
+    /// elsewhere, is one surface with it, in both orders; not where a radius or a centre is apart by
+    /// more than the allowance, nor beside a cylinder's net.
+    #[test]
+    fn nets_of_one_ball_with_poles_apart_are_one_surface() {
+        use scx_testkit::bodies::made;
+        let (doc, mm) = (Document::default(), Length::from_mm);
+        let up = Vec3::new(0.0, 0.0, 1.0);
+        let level = Vec3::new(0.6, 0.8, 0.0);
+        let ball = |z: Vec3, x: f64, r: f64| {
+            let Some(f) = Frame::new(Point3::new(x, 0.0, 0.0), z, Vec3::new(-0.8, 0.6, 0.0)) else {
+                panic!("frame")
+            };
+            let Ok(made) = made::sphere(&f, mm(r), &doc) else {
+                panic!("ball")
+            };
+            made.body
+        };
+        let twin = |b: &Brep| {
+            let Ok(t) = scx_bodyq::nurbs_twin(b, &[]) else {
+                panic!("twin")
+            };
+            t.body
+        };
+        let asked = |a: &Brep, b: &Brep| {
+            let (Some(a), Some(b)) = (a.faces().next(), b.faces().next()) else {
+                panic!("a face")
+            };
+            let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+            one_ball([a, b], 1e-5, doc.resolution(), &stop, &mut budget)
+        };
+        let (own, net) = (ball(up, 0.0, 6.0), twin(&ball(up, 0.0, 6.0)));
+        let other = twin(&ball(level, 0.0, 6.0));
+        for (a, b) in [(&own, &other), (&net, &other)] {
+            for (a, b) in [(a, b), (b, a)] {
+                assert!(matches!(
+                    asked(a, b),
+                    Some((Intersection::Coincident(_), _, d)) if d < 1e-10
+                ));
+            }
+        }
+        let (wide, off) = (ball(level, 0.0, 6.0 + 2e-5), ball(level, 2e-5, 6.0));
+        for apart in [twin(&wide), twin(&off)] {
+            for from in [&own, &net] {
+                assert!(asked(from, &apart).is_none() && asked(&apart, from).is_none());
+            }
+        }
+        let Ok(rod) = made::cylinder(&Frame::WORLD, mm(6.0), mm(2.0), &doc) else {
+            panic!("rod")
+        };
+        assert!(asked(&other, &twin(&rod.body)).is_none());
+    }
 }

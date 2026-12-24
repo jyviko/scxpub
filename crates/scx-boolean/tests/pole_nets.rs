@@ -10,7 +10,7 @@ use core::f64::consts::PI;
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document};
-use scx_check::{Class, Scope};
+use scx_check::{Class, Findings, Scope, Undecided};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Proofs;
@@ -54,6 +54,16 @@ fn cut_ball(turns: [f64; 3], from: f64, proofs: Proofs) -> Brep {
 }
 
 fn joined(a: &Brep, b: &Brep, how: BooleanOp, proofs: Proofs) -> Result<Brep, String> {
+    let (got, report) = checked(a, b, how, proofs)?;
+    if report.is_clean() && report.class == Class::Solid {
+        Ok(got)
+    } else {
+        Err(format!("{report:?}"))
+    }
+}
+
+/// `a how b` and what the Full check says of it.
+fn checked(a: &Brep, b: &Brep, how: BooleanOp, proofs: Proofs) -> Result<(Brep, Findings), String> {
     let (doc, settings) = (Document::default(), Settings::new().with_proofs(proofs));
     let (mut scratch, stop) = (Scratch::new(), Stop::new());
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
@@ -61,11 +71,7 @@ fn joined(a: &Brep, b: &Brep, how: BooleanOp, proofs: Proofs) -> Result<Brep, St
         .map_err(|e| format!("{e:?}"))?
         .body;
     let report = scx_check::check(&got, &mut cx, Scope::Full).map_err(|e| format!("{e:?}"))?;
-    if report.is_clean() && report.class == Class::Solid {
-        Ok(got)
-    } else {
-        Err(format!("{report:?}"))
-    }
+    Ok((got, report))
 }
 
 fn vol(b: &Brep) -> f64 {
@@ -76,49 +82,63 @@ fn vol(b: &Brep) -> f64 {
         .value
 }
 
-#[test]
-fn look_pole_nets_sample() {
-    look(Proofs::Sample);
+/// The eight joins of turn `i`, each ball as itself and as its net, in both orders.
+fn joins(i: usize, proofs: Proofs) -> Vec<(String, Brep, Brep)> {
+    let (turns, [p, q], _) = TURNS[i];
+    let (a, b) = (cut_ball(turns, p, proofs), cut_ball([0.0; 3], q, proofs));
+    let twin = |x: &Brep| scx_bodyq::nurbs_twin(x, &[]).unwrap().body;
+    let (na, nb) = (twin(&a), twin(&b));
+    let sides = [("a", &a), ("net a", &na)];
+    let others = [("b", &b), ("net b", &nb)];
+    let mut out = Vec::new();
+    for (x, one) in sides {
+        for (y, other) in others {
+            let name = |x, y| format!("turn {i} {proofs:?}: {x} with {y}");
+            out.push((name(x, y), one.clone(), other.clone()));
+            out.push((name(y, x), other.clone(), one.clone()));
+        }
+    }
+    out
 }
 
-#[test]
-fn look_pole_nets_prove() {
-    look(Proofs::Prove);
+fn right(got: &Brep, i: usize, name: &str) {
+    let want = TURNS[i].2 * 0.8 * PI;
+    let v = vol(got);
+    assert!((v - want).abs() <= 1e-9 * want, "{name}: {v}, want {want}");
 }
 
-fn look(proofs: Proofs) {
-    {
-        for (i, (turns, [p, q], degrees)) in TURNS.into_iter().enumerate() {
-            let a = cut_ball(turns, p, proofs);
-            let b = cut_ball([0.0; 3], q, proofs);
-            let twin = |x: &Brep| scx_bodyq::nurbs_twin(x, &[]).unwrap().body;
-            let (na, nb) = (twin(&a), twin(&b));
-            for (name, x, y) in [
-                ("a b", &a, &b),
-                ("b a", &b, &a),
-                ("na b", &na, &b),
-                ("a nb", &a, &nb),
-                ("na nb", &na, &nb),
-                ("nb a", &nb, &a),
-                ("b na", &b, &na),
-                ("nb na", &nb, &na),
-            ] {
-                let at = std::time::Instant::now();
-                let got = joined(x, y, BooleanOp::Union, proofs);
-                let took = at.elapsed().as_secs_f64();
-                let want = degrees * 0.8 * PI;
-                match got {
-                    Ok(s) => println!(
-                        "LOOK {proofs:?} {i} {name}: rel {:e} faces {} {took:.1}s",
-                        vol(&s) / want - 1.0,
-                        s.faces().count()
-                    ),
-                    Err(e) => println!(
-                        "LOOK {proofs:?} {i} {name}: {} {took:.1}s",
-                        &e[..e.len().min(330)]
-                    ),
-                }
-            }
+/// Turns 1 to 5: every join builds a solid of the right volume, clean under the Full check.
+#[test]
+fn balls_and_their_nets_join_whatever_their_poles() {
+    for i in 1..TURNS.len() {
+        for (name, x, y) in joins(i, Proofs::Sample) {
+            let got = joined(&x, &y, BooleanOp::Union, Proofs::Sample);
+            right(&got.unwrap_or_else(|e| panic!("{name}: {e}")), i, &name);
+        }
+    }
+}
+
+/// The same under Prove. The upright ball's net has its poles where the other ball's wedge sides
+/// end: at turns 1 to 3 the Full check does not decide there whether the two balls' faces cross, by
+/// the distance to the net's own trims (it finds nothing). Every other join is clean.
+#[test]
+fn balls_and_their_nets_join_whatever_their_poles_proved() {
+    for i in 1..TURNS.len() {
+        for (name, x, y) in joins(i, Proofs::Prove) {
+            let (got, report) = checked(&x, &y, BooleanOp::Union, Proofs::Prove)
+                .unwrap_or_else(|e| panic!("{name}: {e}"));
+            right(&got, i, &name);
+            assert!(
+                report.list.is_empty() && report.class == Class::Solid,
+                "{name}: {report:?}"
+            );
+            let open = i <= 3 && name.contains("net b");
+            assert!(
+                report.undecided.is_empty()
+                    || open && matches!(report.undecided[..], [Undecided::FacesCross { .. }]),
+                "{name}: {:?}",
+                report.undecided
+            );
         }
     }
 }
