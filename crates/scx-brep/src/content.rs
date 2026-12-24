@@ -457,7 +457,12 @@ fn recorded(w: &mut dyn Words, r: Option<&Recorded>) {
     };
     w.word(1);
     w.f64(r.acc.length().mm());
-    match &r.basis {
+    basis(w, &r.basis);
+}
+
+/// A basis: its kind and what it holds; each debt of several, as a record owing it alone.
+fn basis(w: &mut dyn Words, b: &Basis) {
+    match b {
         Basis::Measured => w.word(0),
         Basis::Certified(c) => {
             w.word(1);
@@ -483,14 +488,8 @@ fn recorded(w: &mut dyn Words, r: Option<&Recorded>) {
         Basis::Several(debts) => {
             w.word(7);
             w.len(debts.iter().count());
-            for b in debts.iter() {
-                let (how, owed) = match b {
-                    Basis::Decided { owed } => (6, Some(owed)),
-                    Basis::Sampled { owed } => (4, Some(owed)),
-                    _ => (5, b.owes()),
-                };
-                w.word(how);
-                w.word(owed.map_or(u64::MAX, |o| o as u64));
+            for debt in debts.iter() {
+                basis(w, &debt);
             }
         }
     }
