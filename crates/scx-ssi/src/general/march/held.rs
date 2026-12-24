@@ -135,6 +135,14 @@ impl March<'_, '_> {
         if (0..2).any(|k| self.side(k).n.is_none()) {
             return Ok(held);
         }
+        // Outside from the node on by its direction: then first whether it is, over a graph that may
+        // go further than an arc held beside the edge can be followed.
+        if !self.inside(&ahead(at, vel, 2.0 * self.res))
+            && self.leaves_node(np, err, d, at, vel, far)?
+        {
+            held.left = true;
+            return Ok(held);
+        }
         let least = LEAST_CONE * self.res;
         let mut x = far;
         while x >= least {
@@ -157,8 +165,7 @@ impl March<'_, '_> {
             }
             x *= 0.5;
         }
-        held.left = self.leaves_node(np, err, d, at, vel, far)?;
-        held.stuck = !held.left;
+        held.stuck = true;
         Ok(held)
     }
 
@@ -168,7 +175,8 @@ impl March<'_, '_> {
     /// nearly alike is shown only from some way past the node on, for an arc square to the edge
     /// further than the coincidence.
     ///
-    /// perf: as [`Self::held_about`], for each doubling of the resolution to the first graph shown.
+    /// perf: two enclosures of second partials a doubling of the resolution, to the first graph shown
+    /// that is not all outside, or that ends a coincidence past the edge.
     fn leaves_node(
         &mut self,
         np: Point3,
