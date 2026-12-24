@@ -465,7 +465,11 @@
 //! wider), unless no common point lies in such a strip at all: past the inner
 //! disc each face lies between its trims, so where the sectors of the trims' own directions
 //! ([`Rims::clear`]) share no bin with the cone (outside the shared edges' cones, which then
-//! hold no other trim) the bound stays as it is.
+//! hold no other trim) the bound stays as it is. A face's other edges lie past the ball, but
+//! the strip beside one may reach into it: there the ball's bound takes its `t (1 + s)` too,
+//! or, past the allowance, the ball stops short of the strip ([`Rims::beside_far`]). A face
+//! read by its pole factor has no convex domain, and `p` is bounded there by its height:
+//! within `2 (t + H)` of `F`, `H` the most the face rises from the plane in its reach.
 //!
 //! **Verdict.** Where the cone shares no bin with both sectors, no point of both faces lies
 //! in the ball past the inner disc: every true crossing point of a piece within the ball
@@ -2573,6 +2577,8 @@ struct PoleRegion<'a> {
     /// The plane distance from `A'` within which the region at each distance is one arc
     /// between the bounding lines (the reach the face was read to, its face gap added).
     reach: f64,
+    /// How far, at most, a point of the face within `reach` lies from the plane through `V`.
+    rise: f64,
 }
 
 impl PoleRegion<'_> {
@@ -2678,6 +2684,8 @@ fn pole_regions<'a>(
             fan: &read.dirs,
             off,
             reach,
+            rise: ((read.kmax * reach + read.lean) * reach + read.gap + off)
+                * (1.0 + 16.0 * f64::EPSILON),
         })
     })
 }
@@ -2741,7 +2749,7 @@ fn edge_ball(
     // shared edges, a point of both faces past the inner disc lies beside one of them), with
     // the unshared edges' strips' where one may hold a common point (module doc, "A face ends
     // at its trims").
-    let bound = |slopes: [f64; 2]| -> Option<f64> {
+    let bound = |slopes: [f64; 2], r: f64| -> Option<(f64, f64)> {
         let band = edges.iter().try_fold(0.0_f64, |b, &(id, k)| {
             let x = edge_bound(
                 body,
@@ -2757,14 +2765,16 @@ fn edge_ball(
             )?;
             Some(b.max(x))
         })?;
+        let (r, far) = rims.beside_far(slopes, r, &m)?;
+        let band = band.max(far);
         if *clear.get_or_init(|| rims.clear(&ca, (&own, &slots), &m)) {
-            return Some(band);
+            return Some((r, band));
         }
-        Some(band.max(rims.bound(&slots, slopes, &m)?))
+        Some((r, band.max(rims.bound(&slots, slopes, &m)?)))
     };
-    let (r, inner) = match bound(m.slopes) {
-        Some(b) => (m.r, b),
-        None if m.least < m.r => (m.least, centred().and_then(bound)?),
+    let (r, inner) = match bound(m.slopes, m.r) {
+        Some(x) => x,
+        None if m.least < m.r => centred().and_then(|s| bound(s, m.least))?,
         None => return None,
     };
     Some(Local::Ball { at: m.v, r, inner })
@@ -2947,6 +2957,9 @@ struct Rims<'a> {
     ways: [Vec<(scx_brep::Use<'a>, scx_brep::Use<'a>)>; 2],
     /// Each pass's gap piece, in the order of `ways`.
     jumps: [Vec<Option<Jump>>; 2],
+    /// The faces' other edges, by face: each at least the ball's radius from the vertex, but
+    /// its trim may come nearer.
+    far: Vec<(usize, scx_brep::Use<'a>)>,
     /// Which way round each face's sector is swept ([`sector`]).
     ccw: [bool; 2],
     /// The plane's axes.
@@ -3123,6 +3136,62 @@ impl<'a> Rims<'a> {
             }
         }
         Some((widest + m.gap) * (1.0 + 16.0 * f64::EPSILON)).filter(|&b| b <= m.allowed)
+    }
+
+    /// The radius, at most `r`, and the bound a ball keeps beside the strips of the faces' other
+    /// edges (module doc, "A face ends at its trims"): a strip that may reach into it is within
+    /// the bound, or, where that is past the allowance, past the radius. `None` where the ball
+    /// then ends in its inner disc.
+    // perf: a certified box of each such edge per ball, halved where it lies within the ball's
+    // radius and the strip's width; a trim's distance only where the edge does.
+    fn beside_far(&self, slopes: [f64; 2], r: f64, m: &Reach<'_>) -> Option<(f64, f64)> {
+        // The faces are read this far from the vertex: a strip's point must reach its trim point
+        // within it.
+        let read = r + 2.0 * m.allowed;
+        let (mut r, mut widest) = (r, 0.0_f64);
+        for &(k, x) in &self.far {
+            let slope = *slopes.get(k)?;
+            // How far from the edge a point of its strip lies, for a trim within `t` of it. A
+            // face read by its pole factor has no convex domain for the slope: there the
+            // point's height and its trim point's are each within `rise` of the plane.
+            let region = m.pole_regions.get(k)?;
+            let width = |t: f64| {
+                let w = match region {
+                    None => t * (1.0 + slope),
+                    Some(p) => 2.0 * (t + p.rise),
+                };
+                w * (1.0 + 16.0 * f64::EPSILON)
+            };
+            let want = r + width(allowance(x, self.zone));
+            let off = match x.edge().shape() {
+                EdgeShape::Collapsed => (x.edge().start().point() - m.v).length(),
+                EdgeShape::Curve { curve, interval } => {
+                    let (lo, hi) = (interval.min(), interval.max());
+                    let p = curve.enclose_over(lo, hi);
+                    let off = edge_lower(m.v, curve, &[p.x, p.y, p.z]);
+                    if off > want {
+                        continue;
+                    }
+                    off.max(split_lower(m.v, curve, lo, hi, want, CAP_DEPTH))
+                }
+            };
+            if off > want {
+                continue;
+            }
+            let t = trim_bound(x, [None], self.zone)?;
+            let strip = width(t);
+            if strip <= m.allowed {
+                if off * (1.0 - 4.0 * f64::EPSILON) <= r + strip {
+                    widest = widest.max(strip);
+                }
+            } else {
+                // From a point of the strip to its trim point: along the face, or, on a face
+                // read by its pole factor at every plane distance within its reach, in the plane.
+                let way = if region.is_some() { t } else { t * slope };
+                r = r.min((off - strip).min(read - way) * (1.0 - 16.0 * f64::EPSILON));
+            }
+        }
+        (r > m.inner).then_some((r, widest))
     }
 }
 
@@ -3726,11 +3795,21 @@ pub(super) fn local(
                 j.rotate_left(i);
             }
         }
+        let away = |x: &scx_brep::Use<'_>| {
+            let e = x.edge();
+            e.start().id() != vertex && e.end().id() != vertex
+        };
+        let far = [a, b].into_iter().enumerate().flat_map(|(k, f)| {
+            let uses = f.loops().flat_map(scx_brep::Loop::uses);
+            uses.filter(away).map(move |x| (k, x))
+        });
+        let far = far.collect();
         Rims {
             vertex,
             surfaces: own_surfaces,
             ways,
             jumps,
+            far,
             ccw,
             axes: [e1, e2],
             zone: body.resolution().zone().mm(),
@@ -3744,7 +3823,10 @@ pub(super) fn local(
         *read_centred.get_or_init(|| {
             let [ca, cb] = [(sa, own[0], feet[0]), (sb, own[1], feet[1])].map(|(s, o, foot)| {
                 let off = (s.point(foot) - v).length();
-                centred_slope(s, o, foot, least_ball + off, [e1, e2, n])
+                // Past the ball by twice the allowance, as the chart is: a band's and a strip's
+                // segments end at a trim point up to that far out.
+                let past = (least_ball + off + 2.0 * allowed) * (1.0 + 16.0 * f64::EPSILON);
+                centred_slope(s, o, foot, past, [e1, e2, n])
             });
             ca.zip(cb).map(|(a, b)| [a, b])
         })
@@ -4107,15 +4189,21 @@ pub(super) fn local(
     // An empty cone leaves no common point past the inner disc, between an edge and its trim
     // neither.
     let strips = if cone_dirs.is_empty() {
-        Some(0.0)
+        Some((r, 0.0))
     } else if ca.meets(&sec_a, &sec_b) {
         None
-    } else if rims.clear(&ca, (&Dirs::none(), &[]), &reach) {
-        Some(0.0)
     } else {
-        rims.bound(&[], slopes, &reach)
+        let near = if rims.clear(&ca, (&Dirs::none(), &[]), &reach) {
+            Some(0.0)
+        } else {
+            rims.bound(&[], slopes, &reach)
+        };
+        near.and_then(|b| {
+            let (r, far) = rims.beside_far(slopes, r, &reach)?;
+            Some((r, b.max(far)))
+        })
     };
-    if let Some(strips) = strips {
+    if let Some((r, strips)) = strips {
         Local::Ball {
             at: v,
             r,
@@ -9903,6 +9991,7 @@ mod tests {
             fan: &read.dirs,
             off: 0.0,
             reach: 0.5 + read.gap,
+            rise: 0.0,
         };
         let (inner, r) = (0.05, 0.3);
         // the bending side's edge: its line's arcs, at most `sec θ` over their chords
@@ -9988,6 +10077,7 @@ mod tests {
             fan: &read.dirs,
             off: 0.0,
             reach: 0.5 + read.gap,
+            rise: 0.0,
         };
         let (inner, r) = (0.05, 0.3);
         let (band, t, fg, slope) = (1e-3_f64, 4e-4_f64, 2e-4_f64, 3.0_f64);
