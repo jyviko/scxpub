@@ -31,8 +31,9 @@
 //! - each square end stands clear of the other wall's inset.
 //!
 //! **A round held as a net** (row `PF7518`; a round stretched along its axis is written as one) is
-//! read as its cylinder where [`recognize_kinds`] proves every point of the face's box within the
-//! zone of one, a certified bound; no other net is read as a round. Its rulings are read from their
+//! read as its cylinder where [`scx_surface::recognize_kinds`] proves every point of the face's box within the
+//! zone of one, a certified bound; one proved an elliptic cylinder is read as the cylinder a stretch
+//! makes it ([`super::oval`], row `PF7671`); no other net is read as a round. Its rulings are read from their
 //! edges' lines, as its uv is not the cylinder's. Where its boundary runs is read from each use's
 //! image on the net ([`Image`]), never from the edge's stored curve: a trim may stand off that by
 //! all the accuracy the use states. The open pieces of one cylinder
@@ -40,7 +41,7 @@
 
 use core::f64::consts::TAU;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use scx_brep::{Edge, EdgeId, EdgeShape, FaceId, Use, UseGeom};
 use scx_curve::Curve2;
@@ -53,9 +54,10 @@ use scx_num::frame::Sense;
 use scx_num::interval::Ivl;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3, sqrt};
-use scx_surface::{Cylinder, RecognizeKinds, Surface, recognize_kinds};
+use scx_surface::{Cylinder, Surface};
 
 use super::flip::plane;
+use super::oval::{self, Oval};
 use super::step::Step;
 use super::{GapCause, SIDES, Work, absent, gap};
 use crate::error::{LocalDefect, LocalError};
@@ -66,11 +68,21 @@ enum Way {
     /// It stays, or is a piece of the round's own cylinder moved about the axis: the wall
     /// between the two runs along the ruling, straight in to the axis.
     Stays,
-    /// A plane tangent to the round there, moved in: how far from the axis it now stands,
-    /// towards the ruling.
-    In(f64),
+    /// A plane tangent to the round there, moved in.
+    In(Inset),
     /// Any other move.
     Unknown,
+}
+
+/// A plane tangent to a round along a ruling, moved in.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Inset {
+    /// How far from the axis it now stands, towards the ruling.
+    at: f64,
+    /// The way out from the axis to the ruling.
+    out: Vec3,
+    /// Where the wall's square end stands on it, from the axis.
+    foot: Vec3,
 }
 
 /// One ruling that bounds a round's face.
@@ -189,10 +201,11 @@ fn about(c: &Cylinder, p: Point3) -> (f64, f64, f64) {
 }
 
 /// [`ruling`] for a use `u` of a face not held as the cylinder `c` itself but proved on it: read
-/// from the edge's line, on which the use lies within the edge's stated accuracy.
+/// from the edge's line, on which the use lies within the edge's stated accuracy. Of an elliptic
+/// round, the surface and the ends given are the ones `oval` stretched.
 fn ruling_by_line(
     c: &Cylinder,
-    surface: &Surface,
+    (surface, oval): (&Surface, Option<&Oval>),
     u: &Use<'_>,
     ends: [Point3; 2],
     tol: f64,
@@ -201,7 +214,7 @@ fn ruling_by_line(
         return None;
     };
     let edge = u.edge();
-    let held = tol + stated(&edge);
+    let held = tol + stated(&edge) * oval.map_or(1.0, |o| o.widest);
     let [(turn, a, near), (_, b, far)] = ends.map(|p| about(c, p));
     let r = c.radius().mm();
     if (ends[1] - ends[0]).cross(*c.frame().z()).length() > held
@@ -221,9 +234,10 @@ fn ruling_by_line(
     // Where the ruling ends is measured: its line's ends against the use's and the vertices, not
     // taken as wide as the accuracy the edge states of its whole run.
     let gap = |by: [Point3; 2]| ends[0].distance(by[0]).max(ends[1].distance(by[1]));
-    let slop = gap(own)
-        .min(gap([own[1], own[0]]))
-        .max(gap([edge.start().point(), edge.end().point()]));
+    let slop =
+        gap(own).min(gap([own[1], own[0]])).max(gap(
+            [edge.start().point(), edge.end().point()].map(|p| oval.map_or(p, |o| o.point(p)))
+        ));
     if slop.is_nan() || slop > held {
         return None;
     }
@@ -476,6 +490,8 @@ const ROUNDING: f64 = 4096.0 * f64::EPSILON;
 struct Round {
     radius: f64,
     tol: f64,
+    /// How far apart two square ends stand at least.
+    apart: f64,
     rulings: Vec<Ruling>,
     others: Vec<Trace>,
 }
@@ -483,7 +499,11 @@ struct Round {
 impl Round {
     /// The boundary of the round `open` is a piece of; `None` where it is not proved a cylinder.
     fn read(work: &Work<'_, '_>, open: FaceId) -> Option<Self> {
-        let c = work.open_round(open)?;
+        let oval = work.rounds.get(&open).and_then(|r| r.oval.as_deref());
+        let c = match oval {
+            Some(_) => &work.rounds.get(&open)?.cylinder,
+            None => work.open_round(open)?,
+        };
         let pieces = work.round_pieces(open);
         let arcs = c.arcs();
         let (mut rulings, mut others) = (Vec::new(), Vec::new());
@@ -497,10 +517,16 @@ impl Round {
                 let Some(wall) = across.next() else {
                     continue;
                 };
+                // Another open piece an elliptic round goes on in is not read with it.
+                if oval.is_some() && work.open.contains(&wall) {
+                    return None;
+                }
                 let UseGeom::Pcurve { curve, interval } = u.geom() else {
                     return None;
                 };
-                let ends = line_ends(&e);
+                let line = line_ends(&e);
+                let ends = line.map(|ends| ends.map(|p| oval.map_or(p, |o| o.point(p))));
+                let surface = oval.map_or(face.surface(), |o| &o.net);
                 let (trace, run) = if own {
                     let near = curve.enclose_boxed_over(interval.min(), interval.max());
                     let turn = [arcs.angle(near.x.lo), arcs.angle(near.x.hi)];
@@ -509,12 +535,12 @@ impl Round {
                     });
                     (Trace::Held([turn, [near.y.lo, near.y.hi]]), run)
                 } else {
-                    let run =
-                        ends.and_then(|ends| ruling_by_line(c, face.surface(), &u, ends, work.tol));
-                    let image = Image::new(c, face.surface(), curve, *interval);
+                    let run = ends
+                        .and_then(|ends| ruling_by_line(c, (surface, oval), &u, ends, work.tol));
+                    let image = Image::new(c, surface, curve, *interval);
                     (Trace::Image(Box::new(image)), run)
                 };
-                let (Some(ends), Some(run), None) = (ends, run, across.next()) else {
+                let (Some(ends), Some(run), None) = (line, run, across.next()) else {
                     others.push(trace);
                     continue;
                 };
@@ -525,13 +551,14 @@ impl Round {
                     grows: run.grows,
                     stretch: run.stretch,
                     trace,
-                    way: way(work, c, wall, ends),
+                    way: way(work, (c, oval), wall, ends),
                 });
             }
         }
         Some(Self {
             radius: c.radius().mm(),
             tol: work.tol,
+            apart: work.tol * oval.map_or(1.0, |o| o.widest),
             rulings,
             others,
         })
@@ -559,18 +586,16 @@ impl Round {
         if between <= slack {
             between += TAU;
         }
-        let gone = |d: f64| acos((d / self.radius).clamp(-1.0, 1.0));
+        let gone = |d: Inset| acos((d.at / self.radius).clamp(-1.0, 1.0));
         let passed = match q.way {
             Way::Unknown => false,
             Way::Stays => gone(d) >= between - slack,
-            // Each square end's foot stands `d` from the axis at its ruling's angle: not in the
-            // other wall, nor on the other's foot.
+            // Each square end's foot is not in the other wall, nor on the other's foot.
             Way::In(e) => {
-                let c = cos(between);
                 gone(d) + gone(e) >= between - slack
-                    && d * c <= e
-                    && e * c <= d
-                    && sqrt((d * d + e * e - 2.0 * d * e * c).max(0.0)) > self.tol
+                    && d.foot.dot(e.out) <= e.at
+                    && e.foot.dot(d.out) <= d.at
+                    && (d.foot - e.foot).length() > self.apart
             }
         };
         let clear = |[turn, over]: Seen| {
@@ -629,21 +654,35 @@ fn covered(over: [f64; 2], by: impl Iterator<Item = [f64; 2]>, tol: f64) -> bool
     !by.is_empty() && reached >= over[1] - tol
 }
 
-/// How `wall` moves beside the cylinder `c` along the ruling with the ends `ends`.
-fn way(work: &Work<'_, '_>, c: &Cylinder, wall: FaceId, ends: [Point3; 2]) -> Way {
+/// How `wall` moves beside the cylinder `c`, the one `oval` stretches its round to where that is
+/// elliptic, along the ruling with the ends `ends`, not stretched.
+fn way(
+    work: &Work<'_, '_>,
+    (c, oval): (&Cylinder, Option<&Oval>),
+    wall: FaceId,
+    ends: [Point3; 2],
+) -> Way {
     let Some(new) = work.new.get(&wall) else {
         return Way::Stays;
     };
     let old = work.body.face(wall).map(scx_brep::Face::surface);
-    if let (Some(Surface::Cylinder(old)), Surface::Cylinder(new)) = (old, new)
+    if let (Some(Surface::Cylinder(old)), Surface::Cylinder(new), None) = (old, new, oval)
         && work.one_cylinder(old, c)
         && work.coaxial(c, new)
     {
         return Way::Stays;
     }
-    let (Some((_, before)), Some((at, after))) = (old.and_then(plane), plane(new)) else {
+    let (Some(old), Some(new)) = (old.and_then(plane), plane(new)) else {
         return Way::Unknown;
     };
+    // Where the wall's end, square to it, comes down on it: before any stretch.
+    let Some(up) = new.1.normalized() else {
+        return Way::Unknown;
+    };
+    let down = ends[0] - *up * (ends[0] - new.0).dot(*up);
+    let seen = |p: Point3| oval.map_or(p, |o| o.point(p));
+    let [(_, before), (at, after)] = [old, new].map(|p| oval.map_or(p, |o| o.plane(p)));
+    let (ends, down) = (ends.map(seen), seen(down));
     let (o, z) = (c.frame().origin(), *c.frame().z());
     let run = ends[1] - ends[0];
     let foot = o + z * (ends[0] - o).dot(z);
@@ -662,7 +701,11 @@ fn way(work: &Work<'_, '_>, c: &Cylinder, wall: FaceId, ends: [Point3; 2]) -> Wa
     }
     let d = (at - foot).dot(*after) / out.dot(*after);
     if d < c.radius().mm() - work.tol {
-        Way::In(d)
+        Way::In(Inset {
+            at: d,
+            out: *out,
+            foot: down - foot,
+        })
     } else {
         Way::Unknown
     }
@@ -676,57 +719,59 @@ impl Work<'_, '_> {
         changed: &BTreeSet<EdgeId>,
     ) -> Result<(), LocalError> {
         let body = self.body;
-        let mut nets = BTreeSet::new();
+        let mut nets: BTreeMap<FaceId, Vec3> = BTreeMap::new();
         for &e in changed {
             let edge = body.edge(e).ok_or_else(|| absent(e.into()))?;
-            if line_ends(&edge).is_some() {
-                nets.extend(edge.fins().map(|fin| fin.face).filter(|&f| {
-                    self.open.contains(&f)
+            if let Some([a, b]) = line_ends(&edge) {
+                for f in edge.fins().map(|fin| fin.face) {
+                    let net = self.open.contains(&f)
                         && !self.new.contains_key(&f)
                         && body
                             .face(f)
-                            .is_some_and(|x| matches!(x.surface(), Surface::Nurbs(_)))
-                }));
+                            .is_some_and(|x| matches!(x.surface(), Surface::Nurbs(_)));
+                    if net {
+                        nets.entry(f).or_insert(b - a);
+                    }
+                }
             }
         }
         // perf: one recognition per open net face beside a straight edge that moves, on every
-        // such shell; [`Work::widen`] makes the same one to continue the face.
-        for f in nets {
+        // such shell, and one more of it stretched where it is no cylinder but its section
+        // passes for an ellipse; [`Work::widen`] makes the first one to continue the face.
+        for (f, along) in nets {
             let face = body.face(f).ok_or_else(|| absent(f.into()))?;
             let Some(over) = face.uv_box() else {
                 continue;
             };
-            let found = recognize_kinds(
+            let found = oval::read(
                 face.surface(),
                 &over,
+                along,
                 self.res.zone_accuracy(),
-                RecognizeKinds::Cylinder,
                 self.budget,
                 self.stop,
             )
             .map_err(LocalDefect::Surface)?;
-            // What a stated exception left unread is no proof.
-            if let Some(found) = found
-                && found.owed.is_empty()
-                && let Surface::Cylinder(c) = found.surface
-            {
-                self.rounds.insert(f, c);
+            if let Some(found) = found {
+                self.rounds.insert(f, found);
             }
         }
         Ok(())
     }
 
-    /// The cylinder the shell's open face `f` is, its own or the one its net is proved to be.
+    /// The cylinder the shell's open face `f` is, its own or the one its net is proved to be;
+    /// `None` for an elliptic one.
     pub(super) fn open_round(&self, f: FaceId) -> Option<&Cylinder> {
         if !self.open.contains(&f) {
             return None;
         }
-        self.rounds
-            .get(&f)
-            .or_else(|| match self.body.face(f)?.surface() {
+        match self.rounds.get(&f) {
+            Some(round) => round.oval.is_none().then_some(&round.cylinder),
+            None => match self.body.face(f)?.surface() {
                 Surface::Cylinder(c) => Some(c),
                 _ => None,
-            })
+            },
+        }
     }
 
     /// The open faces of the round `open` is a piece of: those on its cylinder that it reaches
@@ -871,9 +916,16 @@ mod tests {
                 way,
             }
         };
+        let moved = |out: Vec3| {
+            Way::In(Inset {
+                at: 3.0,
+                out,
+                foot: out * 3.0,
+            })
+        };
         let mut rulings = vec![
-            side(0, 0.0, [0.0, 30.0], Way::In(3.0), cubic[0]),
-            side(1, quarter, middle, Way::In(3.0), cubic[1]),
+            side(0, 0.0, [0.0, 30.0], moved(Vec3::X), cubic[0]),
+            side(1, quarter, middle, moved(Vec3::Y), cubic[1]),
         ];
         for (face, rest) in [(2, [0.0, middle[0]]), (3, [middle[1], 30.0])] {
             if rest[1] > rest[0] {
@@ -884,6 +936,7 @@ mod tests {
         let round = Round {
             radius: 5.0,
             tol: 1e-6,
+            apart: 1e-6,
             rulings,
             others: [0.0, 30.0].map(|at| Trace::Held([turn, [at; 2]])).to_vec(),
         };

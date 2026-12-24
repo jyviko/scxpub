@@ -49,17 +49,19 @@
 //! too, is charged to the operation's budget ([`share`]).
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use scx_brep::op::Cx;
 use scx_brep::{Brep, Changes, EdgeId, Face, FaceId, KeptUses};
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Recorded;
 use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
 use scx_num::units::Length;
 use scx_surface::Surface;
 
 use crate::insert::{InsertError, MadeFace};
-use crate::own_splits::{BUDGET, one_point_set, put, round_off, rounding, side_alike};
+use crate::own_splits::{BUDGET, farther, one_point_set, put, round_off, rounding, side_alike};
 use crate::pole_fault::unfinished;
 
 /// `out` (the pass's result from `input`, with `changes`) with its blend faces on one surface
@@ -268,34 +270,49 @@ fn net_cover(
     })
 }
 
-/// `hi` put on the surface of `lo` run on over it, both faces of `draft` on NURBS surfaces: that
-/// surface, where every point of `hi` is proved to stand on it to three times the records' own
-/// rounding, read over the two faces' box `far`, with the same side out
-/// ([`Surface::continued_along`]). `lo` keeps its own surface, for
-/// the caller to put on the new one: the same points at the same parameters, so its pcurves
-/// stand. `None`, with the draft unchanged, where that is not proved, the work passes a fixed
-/// allowance, or a pcurve of `hi` has no proved gap there.
+/// `hi` put on the net of `lo` run on over it, both faces of `draft` on nets: that net, where
+/// `hi`'s is proved to be it at the same parameters to three times the records' own rounding,
+/// read over the two faces' box `far` ([`scx_nurbs_surface::NurbsSurface::run_on_over`], row
+/// `PF7670`). The pcurves of both stand, and what `hi`'s and its edges' records state grows by
+/// the bound. `lo` keeps its own net, for the caller to put on the new one. `None`, with the
+/// draft unchanged, where that is not proved.
 #[must_use]
 pub fn put_on_net(
     draft: &mut scx_brep::Draft,
     [lo, hi]: [FaceId; 2],
     far: &Extent3d,
-    cx: &Cx<'_>,
 ) -> Option<Surface> {
-    let mut budget = Budget::new(BUDGET);
     let (cover, apart) = {
-        let (a, b) = (draft.face(lo)?, draft.face(hi)?);
-        let (now, over) = (a.surface(), b.surface());
-        if !matches!((now, over), (Surface::Nurbs(_), Surface::Nurbs(_))) {
+        let (Surface::Nurbs(now), Surface::Nurbs(over)) =
+            (draft.face(lo)?.surface(), draft.face(hi)?.surface())
+        else {
+            return None;
+        };
+        let (net, apart) = now.run_on_over(over)?;
+        if apart > 3.0 * rounding(far)?.zone().mm() {
             return None;
         }
-        let within = 3.0 * rounding(far)?.zone().mm();
-        let on = now.continued_along(over, &b.uv_box()?, within, &mut budget, cx.stop);
-        let on = on.ok()??;
-        (on.surface, Length::from_mm(on.apart))
+        (Surface::Nurbs(Arc::new(net)), Length::from_mm(apart))
+    };
+    let more = |rec: &Option<Arc<Recorded>>| match rec {
+        Some(r) => farther(r, apart).map(|r| Some(Arc::new(r))),
+        None => Some(None),
     };
     let mut trial = draft.clone();
-    put(&mut trial, hi, &(cover.clone(), apart), &mut budget, cx)?;
+    let mut record = trial.face(hi)?.record().clone();
+    let mut edges = BTreeSet::new();
+    for u in record.loops.iter_mut().flat_map(|l| &mut l.uses) {
+        u.bound = more(&u.bound)?;
+        edges.insert(u.edge);
+    }
+    trial.edit_face(hi, |rec| {
+        rec.surface = cover.clone();
+        rec.loops = record.loops;
+    })?;
+    for e in edges {
+        let geom = trial.edge_mut(e)?;
+        geom.accuracy = more(&geom.accuracy)?;
+    }
     *draft = trial;
     Some(cover)
 }
@@ -349,7 +366,7 @@ pub(crate) fn across_shared_nets(
             draft.face(b).map(|f| f.surface().clone()),
         ) {
             (Some(Surface::Procedural(p)), Some(Surface::Procedural(q))) => {
-                std::sync::Arc::ptr_eq(&p, &q)
+                Arc::ptr_eq(&p, &q)
             }
             (Some(p), Some(q)) => p == q && one_group(),
             _ => false,

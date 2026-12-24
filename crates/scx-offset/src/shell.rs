@@ -860,7 +860,7 @@ fn fell_back(
 /// is left of the face; cylinders since row `PF7356`,
 /// nets since `PF7670`: [`one_nets`]).
 fn one_opening(body: &Brep, open: &[FaceId], cx: &Cx<'_>) -> Option<(Brep, Changes)> {
-    let nets = one_nets(body, open, cx);
+    let nets = one_nets(body, open);
     let ball = |f: FaceId| {
         nets.as_ref().and_then(|(_, on)| on.get(&f)).or_else(|| {
             open.contains(&f)
@@ -938,11 +938,7 @@ fn one_opening(body: &Brep, open: &[FaceId], cx: &Cx<'_>) -> Option<(Brep, Chang
 /// piece, over its own window of the one surface: the two records differ, the surface does not,
 /// proved and not sampled ([`scx_blend::put_on_net`]). The pin reads each net as its cylinder and
 /// compares those (`same_analytic_surface`); a net that is no cylinder it leaves split.
-fn one_nets(
-    body: &Brep,
-    open: &[FaceId],
-    cx: &Cx<'_>,
-) -> Option<(Draft, BTreeMap<FaceId, Surface>)> {
+fn one_nets(body: &Brep, open: &[FaceId]) -> Option<(Draft, BTreeMap<FaceId, Surface>)> {
     let net = |f: FaceId| {
         open.contains(&f)
             && body
@@ -976,7 +972,7 @@ fn one_nets(
                     .face(f)?
                     .bounding_box()?
                     .union(body.face(h)?.bounding_box()?);
-                let Some(cover) = scx_blend::put_on_net(d, [f, h], &far, cx) else {
+                let Some(cover) = scx_blend::put_on_net(d, [f, h], &far) else {
                     continue;
                 };
                 // the same points at the same parameters: the pcurves of those on it stand

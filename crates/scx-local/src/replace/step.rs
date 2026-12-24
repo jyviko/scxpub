@@ -862,7 +862,10 @@ impl Work<'_, '_> {
         }
         // An open net proved a cylinder is read as it, before and after: it stays.
         let seen = |f: FaceId, s: &Surface| match self.rounds.get(&f) {
-            Some(c) => self.support(&Surface::Cylinder(*c), at),
+            Some(r) => match &r.oval {
+                Some(oval) => oval.tangent(&r.cylinder, at[0]),
+                None => self.support(&Surface::Cylinder(r.cylinder), at),
+            },
             None => self.support(s, at),
         };
         let old = |f: FaceId| body.face(f).and_then(|x| seen(f, x.surface()));
@@ -1492,8 +1495,8 @@ impl Work<'_, '_> {
         let round = |f: FaceId| match self.body.face(f).map(scx_brep::Face::surface) {
             Some(Surface::Cylinder(c)) => Some(c.radius().mm()),
             Some(Surface::Torus(c)) => Some(c.minor().mm()),
-            // a shell's open net proved a cylinder (row PF7518)
-            _ => self.rounds.get(&f).map(|c| c.radius().mm()),
+            // a shell's open net proved a cylinder (row PF7518) or an elliptic one (row PF7671)
+            _ => self.rounds.get(&f).map(|r| r.cylinder.radius().mm()),
         };
         let shrinks = |f: FaceId, r: f64| match self.new.get(&f) {
             Some(Surface::Cylinder(c)) => c.radius().mm() < r - self.tol,
@@ -1514,7 +1517,11 @@ impl Work<'_, '_> {
         // A plane moved clear of a cylinder round that stays, parallel to where it was: the
         // pin's local operation steps it (`transform_face`, PF1430; `motion::beside_round`).
         let clear = |plane: FaceId, cyl: FaceId| {
-            let read = self.rounds.get(&cyl).map(|c| Surface::Cylinder(*c));
+            let round = self.rounds.get(&cyl);
+            if round.is_some_and(|r| r.oval.is_some()) {
+                return false;
+            }
+            let read = round.map(|r| Surface::Cylinder(r.cylinder));
             let (Some(at), Some(old), Some(new), Some(round)) = (
                 at,
                 self.body.face(plane).map(scx_brep::Face::surface),

@@ -93,6 +93,40 @@ impl NurbsSurface<3> {
         let gap = (apart * (1.0 + gamma(8)) + rounding) * (1.0 + gamma(2));
         gap.is_finite().then_some((domain, gap))
     }
+
+    /// This surface run on over `other`'s domain too, each end as its own end piece
+    /// ([`Self::extended`]), and a bound on how far `other` lies from it at any parameter of
+    /// `other`'s, certified: the restriction's distance ([`Self::distance`]) and its insertion
+    /// bound (the [module](self)). On its own domain it is this surface. Two windows of one
+    /// surface on one uv are rounding apart (row `PF7670`: the pieces of a split round, each
+    /// written as a net over its own box).
+    ///
+    /// `None` where either is periodic, the continuation has a weight that is not positive, or
+    /// there is no bound.
+    #[must_use]
+    pub fn run_on_over(&self, other: &Self) -> Option<(Self, f64)> {
+        let axes = [ParamAxis::U, ParamAxis::V];
+        if axes
+            .iter()
+            .any(|&a| self.period(a).is_some() || other.period(a).is_some())
+        {
+            return None;
+        }
+        let over = other.domain();
+        let whole = self.extended(self.domain().union(over)).ok()?;
+        let cut = whole.restrict(&over).ok()?;
+        // At most the degree's insertions at each end of the box, both ways.
+        let insertions: usize = axes.iter().map(|&a| 2 * whole.degree(a)).sum();
+        let least = whole
+            .weights()
+            .map_or(Some(1.0), |w| w.points().iter().copied().reduce(f64::min))?;
+        if least.is_nan() || least <= 0.0 {
+            return None;
+        }
+        let rounding = insertion_gap(&whole, insertions)? / least;
+        let gap = (cut.distance(other).ok()? + rounding) * (1.0 + gamma(2));
+        gap.is_finite().then_some((whole, gap))
+    }
 }
 
 #[cfg(test)]
@@ -178,6 +212,41 @@ mod tests {
             );
             let d = (0..3).map(|k| (a[k] - b[k]).abs()).fold(0.0, f64::max);
             assert!(d < 1e-12, "{u} {v}: {d}");
+        }
+    }
+
+    /// Two windows of one rational quarter round, a gap or an overlap between them: each runs on
+    /// over the other to rounding; one moved by 1e-7 is that far off.
+    #[test]
+    fn two_windows_of_one_round_run_on_over_each_other() {
+        let w = 0.5_f64.sqrt();
+        let round = |off: f64| {
+            let line = [[5.0, 0.0], [5.0, 5.0], [0.0, 5.0]];
+            let pts = line
+                .iter()
+                .flat_map(|[x, y]| [[*x, y + off, 0.0], [*x, y + off, 30.0]])
+                .collect();
+            NurbsSurface::new(
+                KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap(),
+                KnotVector::new(1, vec![0.0, 0.0, 30.0, 30.0]).unwrap(),
+                Net::new(3, 2, pts).unwrap(),
+                Some(Net::new(3, 2, vec![1.0, 1.0, w, w, 1.0, 1.0]).unwrap()),
+            )
+            .unwrap()
+        };
+        let window = |s: &NurbsSurface<3>, u: [f64; 2]| {
+            let over = scx_num::extent2d::Extent2d::from_bounds(u[0], 0.0, u[1], 30.0).unwrap();
+            s.restrict(&over).unwrap()
+        };
+        for (one, other) in [([0.0, 0.4], [0.38, 1.0]), ([0.0, 0.2], [0.7, 1.0])] {
+            for (one, other) in [(one, other), (other, one)] {
+                let on = window(&round(0.0), one);
+                let (whole, gap) = on.run_on_over(&window(&round(0.0), other)).unwrap();
+                assert!(gap < 2e-12, "{one:?} {other:?}: {gap}");
+                assert!(whole.domain().x_min() == 0.0 && whole.domain().x_max() == 1.0);
+                let (_, gap) = on.run_on_over(&window(&round(1e-7), other)).unwrap();
+                assert!((0.9e-7..1.2e-7).contains(&gap), "{one:?} {other:?}: {gap}");
+            }
         }
     }
 
