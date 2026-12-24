@@ -591,7 +591,7 @@ place leaves that table in the change that does.
 
 - Proof owed: the progress enclosed at that station (an upper bound not above zero), and the named radius enclosed.
 - Pin method: `solidcore::blend::fillet_executive::session::ball_regular::ball_is_regular` (`solidcore-blend/src/blend/fillet_executive/session/ball_regular.rs:2129`)
-- Sites: 2: `scx-blend/src/error.rs (basis)`, `scx-surface/src/blend/net.rs (BALLS_FOLD_BASIS)`
+- Sites: 3: `scx-blend/src/error.rs (basis)`, `scx-blend/src/trace.rs (run)`, `scx-surface/src/blend/net.rs (BALLS_FOLD_BASIS)`
 - Cases: none
 
 ### `RollSections`
@@ -1086,9 +1086,9 @@ place leaves that table in the change that does.
 
 ### `LoftNeck`
 
-- Proof owed: a vertex at a proved touch, and that any other neck is open, for sections of any shape.
+- Proof owed: the same answer for sections of any shape, and a vertex at a proved touch.
 - Pin method: none (no pin twin)
-- Sites: 2: `scx-make/src/loft/build.rs (uncapped_within)`, `scx-make/src/loft/crossing.rs (crossing)`
+- Sites: 1: `scx-make/src/loft/crossing.rs (of)`
 - Cases: none
 
 ### `HeightSlices`
