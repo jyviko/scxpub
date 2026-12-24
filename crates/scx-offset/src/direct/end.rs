@@ -3,8 +3,13 @@
 //! selected end beyond the entire requested section before cutting.
 use super::{Brep, Cx, Done, FaceId, Motion, Moved, OffsetError, Surface};
 use crate::OffsetDefect;
-use scx_brep::{FaceSide, Origin, Origins, PartError, op::Report};
+use scx_brep::{
+    Entity, FaceSide, Origin, Origins, PartError,
+    op::{Removed, Report, Warning, WarningKind},
+};
 use std::collections::BTreeSet;
+
+mod flat;
 
 fn plan(
     b: &Brep,
@@ -263,13 +268,7 @@ pub(super) fn recess(
     {
         return Ok(None);
     }
-    if d > 0. {
-        return super::return_bevel::restore(b, id, p, n, d, request, cx);
-    }
-    let mut budget = cx.budget();
-    if scan(cx, &mut budget, |tick| crosses(b, face, p, n, d, tick))?.is_none() {
-        return Ok(None);
-    }
+    // The plane asked for, as it will be stored.
     let translated;
     let target = if let super::Request::Supports([(_, target)]) = request {
         target
@@ -284,13 +283,85 @@ pub(super) fn recess(
     let Surface::Plane(plane) = target else {
         return Ok(None);
     };
-    let behind = plane.frame().z().as_vec().dot(n) > 0.;
-    let stock = Done::new(
-        b.clone(),
-        scx_brep::Changes::default(),
-        Report::empty(budget.used()),
+    let normal = plane.frame().z().as_vec();
+    let behind = normal.dot(n) > 0.;
+    let to = (
+        plane.frame().origin(),
+        if behind { normal } else { -normal },
     );
+    let mut budget = cx.budget();
+    let event = scan(cx, &mut budget, |tick| {
+        flat::event(b, id, (p, n), to, d, tick)
+    })?;
+    if event.is_none() {
+        if d > 0. {
+            return cx.metered(&mut budget, |cx| {
+                super::return_bevel::restore(b, id, p, n, d, request, cx)
+            });
+        }
+        if scan(cx, &mut budget, |tick| crosses(b, face, p, n, d, tick))?.is_none() {
+            return Ok(None);
+        }
+    }
+    let stock = if matches!(event, Some(flat::Event::Shorten | flat::Event::Gone(_))) {
+        // Rejoin the wall before cutting. The original plane would
+        // truncate the new section on the outward stroke.
+        let mut healed = super::stage(
+            cx,
+            &mut budget,
+            |cx| {
+                scx_local::delete_faces(b, &[id], cx)
+                    .map(Done::kind)
+                    .map_err(|e| match e {
+                        scx_local::LocalError::Stopped => OffsetError::Stopped,
+                        other => OffsetError::Local(other),
+                    })
+            },
+            |v| Some(&v.report),
+        )?;
+        if let Some(flat::Event::Gone(left)) = event {
+            if let Some(left) = left {
+                healed = without(healed, id, left, cx)?;
+            }
+            cx.metered(&mut budget, |cx| crate::join::gate(&healed.body, cx))?;
+            healed.report = Report {
+                work: budget.used(),
+                ..healed.report
+            };
+            return Ok(Some(healed));
+        }
+        healed
+    } else {
+        Done::new(
+            b.clone(),
+            scx_brep::Changes::default(),
+            Report::empty(budget.used()),
+        )
+    };
     section(stock, id, target, behind, cx, budget)
+}
+
+/// `healed` with the segment under the resolution that the moved flat
+/// `id` would still cut, recorded on the body and named in the report.
+fn without(
+    mut healed: Done<Moved>,
+    id: FaceId,
+    left: Removed,
+    cx: &mut Cx<'_>,
+) -> Result<Done<Moved>, OffsetError> {
+    // perf: only here, one edit that touches no entity.
+    let mut draft = healed.body.edit();
+    draft.note_removed(left);
+    healed.body = draft
+        .finish(cx.doc)
+        .map_err(|u| OffsetError::Defect(OffsetDefect::Finish(u.cause)))?
+        .0;
+    healed.report.warnings.push(Warning {
+        entity: Entity::Face(id),
+        kind: WarningKind::FeatureRemoved { how: left.how },
+    });
+    healed.report.warnings.sort();
+    Ok(healed)
 }
 
 fn crosses(
