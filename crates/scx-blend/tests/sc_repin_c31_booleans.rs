@@ -617,10 +617,10 @@ fn a_side_that_dips_through_a_box_is_cut_level_with_its_top() {
     points[4][1] = -1.0;
     let p = plate(&Frame::WORLD, &points, simple_knots(16, 5), 3.0, 2.0);
     let got = combined(&p, &under(16.0, 3.0), BooleanOp::Subtract);
-    let n = got.as_ref().map(faces);
+    let n = got.as_ref().map(faces).ok();
     none_of(vec![
         fault("cut", got, 89.999_717_181_382, 1e-6),
-        (n != Ok(7)).then(|| format!("{n:?} faces, not 7")),
+        (n != Some(7)).then(|| format!("{n:?} faces, not 7")),
     ]);
 }
 
