@@ -156229,3 +156229,15 @@ where a space's box comes on another face; such a move and a curved face's pay t
   (tube 0.041, lean 1.3) is refused before and after at 0.045.
 - sampled: no new site. retries: none. splits: none. slow-downs: the larger meshes, and up to 1.6 times the time where the mesh stays (the turn is now read of each triangle).
 - Tests: scx-boolean `thin_ring_slant_cut`, `spec::tests`, scx-tess `plan.rs` `a_thin_pin_turns_past_the_angle_only_where_it_sags_under_the_floor`.
+
+
+## PF7963 as built (2026-12-24): a rail carries a leaning profile along lines and arcs
+
+- `scx_make`'s skin by rails (`skin_route`) took only a profile square to the path; along a free-form span `scx_paths` already carried a leaning one. Now its plane need only cross the path at the start
+  (past `gamma(8)`), for a region and an open chain, along lines, arcs and helices. Off the start, or in a plane that holds the tangent, it is still refused `Placement`.
+- A rail that sizes both ways sizes only the part of a leaning profile square to the path, so its sections are stretched: circles are then held in halves, one closed wall (`skin::stretched`).
+- Along a line of 10, sized 1 to 2 by a straight rail, leaning `a`: `A cos a L (1 + k + k^2) / 3`, or `A cos a L (1 + k) / 2` sized across only. A disc, a square, and a square with a hole at 5, 30 and 60 degrees
+  have the closed form's volume and the pin's faces. The pin builds the same (disc of radius 1, both ways: 73.0249, 63.4830, 36.6519).
+- Sized faster than `1 / h` for a leading edge `h` ahead along the line, the sections pass one another and the wall from that edge starts behind the start cap's plane. The boundary is still simple (the
+  walls flare outside the smaller cap), the Full check is clean and the volume is the closed form's, so nothing is refused for it (`a_leaning_profile_sized_past_its_own_way_is_a_simple_body`).
+- sampled: no new site (PathSkin 37). retries: none. slow-downs: none; a square profile takes one comparison of its first section's axes a station.

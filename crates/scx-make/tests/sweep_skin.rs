@@ -291,6 +291,38 @@ fn a_leaning_disc_along_an_arc_keeps_its_size_beside_a_rail() {
     assert_eq!(made.body.faces().count(), 3);
 }
 
+/// A leaning profile sized so fast that its sections pass one another is still a body with a
+/// simple boundary. A square of side 1 leaning 60 degrees, sized by `1 + g s`: its leading edge is
+/// `h = sin 60 / 2` ahead along the line, and past `g = 1 / h = 2.31` the wall from that edge starts
+/// behind the start cap's plane. It flares outside the cap, a reflex edge, and crosses nothing: every
+/// wall point lies on the square's outline grown, so off the smaller cap and off every other wall.
+/// Both sides of that rate are the closed form, as the pin builds them.
+#[test]
+fn a_leaning_profile_sized_past_its_own_way_is_a_simple_body() {
+    let r = region(square(0.5), Vec::new());
+    for g in [2.0, 2.9] {
+        let k = 1.0 + g * L;
+        let frame = railed(p(1.0, 0.0, 0.0), p(k, 0.0, L), RailFit::Scale);
+        let cx = &mut PlainCx::new();
+        let made = sweep(&r, &leaning(60.0), &up(L), &frame, &mut cx.cx(&doc())).unwrap();
+        assert_closed(&made.body);
+        let want = 0.5 * L * (1.0 + k + k * k) / 3.0;
+        assert_rel(measure(&made.body).volume, want, 1e-9, "sized fast");
+        let report = scx_check::check(
+            &made.body,
+            &mut PlainCx::new().cx(&doc()),
+            scx_check::Scope::Full,
+        )
+        .unwrap();
+        assert!(
+            report.list.is_empty() && report.undecided.is_empty(),
+            "{g}: {:?} {:?}",
+            report.list,
+            report.undecided
+        );
+    }
+}
+
 /// A plane that holds the line sweeps nothing by a rail either, and a profile off the path's
 /// start is refused, leaning or not.
 #[test]
