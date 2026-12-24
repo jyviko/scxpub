@@ -38,6 +38,14 @@
 //! An added space is not asked at the outline: its side stands there by right where it closes the
 //! mouth of a bore in the wall beside it, or rises past the wall as a step the other way about.
 //!
+//! **A mouth in a wall beside the face.** A bore through a pocket's wall changes nothing of its own
+//! where the floor is raised past it: the space ends on the wall, and closes the bore there. But the
+//! wall is then two faces, what is left of it over the floor and the bore's end, which looks the
+//! other way, and the replacement keeps one with the mouth outside its outline (row PF8491). So
+//! where a wall beside the face has a loop on the way ([`passes_mouth`]) and a side of the space
+//! stands in the Boolean's body, the sweep is the move. Where a boss with a pin through it is cut
+//! below the pin, what stands is the pin's two ends, and the move is refused.
+//!
 //! **Landing.** A parallel face less than the zone past the new plane is landed on: the web
 //! between is no wall at the resolution. The two heights are compared as they are, their
 //! rounding enclosed: only a gap surely above nothing and under the zone over all of the space
@@ -130,6 +138,9 @@ struct Space {
     /// it, and where it cuts those its outline ends on. Such a face is all the wall there is, so
     /// nothing of these sides may stand in the result (module docs).
     gaps: BTreeSet<FaceId>,
+    /// Where it adds, its other sides on walls that run the way it goes, those the moved face's
+    /// outline ends on. One stands where the wall is open: over the mouth of a bore in it.
+    fills: BTreeSet<FaceId>,
 }
 
 /// A face the way ends less than the zone short of, over all of the way: its plane and the most
@@ -337,7 +348,7 @@ fn space(
     }
     let z = p.frame().z().as_vec();
     let add = (far > 0.0) == (out > 0.0);
-    let mut gaps = BTreeSet::new();
+    let (mut gaps, mut fills) = (BTreeSet::new(), BTreeSet::new());
     for (i, (lp, walls)) in face.loops().zip(&made.faces.walls).enumerate() {
         for (u, &side) in lp.uses().zip(walls) {
             let edge = u.edge();
@@ -353,8 +364,12 @@ fn space(
                 continue;
             }
             lies.insert(side, n);
-            if (i > 0 || !add) && runs_along(part, edge.id(), add) {
-                gaps.insert(side);
+            if runs_along(part, edge.id(), add) {
+                if i > 0 || !add {
+                    gaps.insert(side);
+                } else {
+                    fills.insert(side);
+                }
             }
             // The straight side is the neighbour's own surface, to rounding.
             let straight = match next {
@@ -407,7 +422,37 @@ fn space(
         add,
         web,
         gaps,
+        fills,
     }))
+}
+
+/// Whether a wall beside `f` has a mouth on the way of `f` from height `lo` to `hi` along the unit
+/// `z` over `from`: a loop inside it that `f` is not on, as a bore leaves in a pocket's wall. The
+/// replacement keeps such a loop where it is, and past it the wall no longer lies round it.
+fn passes_mouth(
+    body: &Brep,
+    f: FaceId,
+    from: Point3,
+    z: Vec3,
+    [lo, hi]: [f64; 2],
+    zone: f64,
+) -> bool {
+    let comes = |e: scx_brep::Edge<'_>| {
+        e.bounding_box().is_none_or(|b| {
+            let [a, b] = b.span_along(from, z);
+            b.min(hi) - a.max(lo) > zone
+        })
+    };
+    beside(body, f)
+        .into_iter()
+        .filter_map(|g| body.face(g))
+        .any(|g| {
+            g.loops().zip(&g.record().loops).any(|(lp, rec)| {
+                !lp.uses().any(|u| u.edge().fins().any(|x| x.face == f))
+                    && lp.uses().any(|u| comes(u.edge()))
+                    && rec.is_outer(g.surface()) != Some(true)
+            })
+        })
 }
 
 /// Whether the face across `edge` runs the way the moved face goes: into the material where the
@@ -537,6 +582,7 @@ fn in_turn<K>(
     let mut spaces: Vec<Space> = Vec::with_capacity(with.len());
     let mut rooms: Vec<Extent3d> = Vec::with_capacity(with.len());
     let mut passed = BTreeSet::new();
+    let mut mouth = false;
     let mut so_far: Option<Brep> = None;
     let mut size = largest_coordinate(body.bounding_box());
     for (i, (f, to)) in with.iter().enumerate() {
@@ -548,6 +594,13 @@ fn in_turn<K>(
             return Ok(Swept::Unread);
         };
         size = size.max(largest_coordinate([room]));
+        mouth |= on.face(*f).is_some_and(|face| match face.surface() {
+            Surface::Plane(p) => {
+                let (from, z) = (p.frame().origin(), p.frame().z().as_vec());
+                passes_mouth(on, *f, from, z, room.span_along(from, z), zone)
+            }
+            _ => false,
+        });
         // A step wall of a face moved before is no face of the body.
         s.lies.retain(|_, g| body.face(*g).is_some());
         let next = beside(on, *f);
@@ -587,7 +640,7 @@ fn in_turn<K>(
             Err(_) => return Ok(Swept::Unread),
         }
     }
-    if passed.is_empty() {
+    if passed.is_empty() && !mouth {
         return Ok(Swept::Unread);
     }
     off_loose_lumps(body, &moved, &mut spaces, cx)?;
@@ -595,16 +648,16 @@ fn in_turn<K>(
     let Some(order) = order(body, &spaces, cx)? else {
         return Ok(Swept::Unread);
     };
-    let Some((made, past)) = summed(body, &spaces, order, cx)? else {
+    let Some((made, stands)) = summed(body, &spaces, order, cx)? else {
         return Ok(Swept::Unread);
     };
     // The sweep runs through what is loose too: where it changes that, its body is the one.
     passed.extend(&loose);
-    if !touches(&made.changes.faces, &passed) {
+    if !touches(&made.changes.faces, &passed) && !(mouth && stands.any()) {
         cx.scratch.note_unreported(made.report.work);
         return Ok(Swept::Unread);
     }
-    sound(body, made, past, with, &spaces, cx).map(|d| Swept::Made(Box::new(d)))
+    sound(body, made, stands.past(), with, &spaces, cx).map(|d| Swept::Made(Box::new(d)))
 }
 
 /// Whether the box `b` of a face comes into the box `room` past the zone, or lies on it, within
@@ -683,6 +736,7 @@ fn through<K>(
     // The cheap reading first: a face past the moved one's plane, before its new one.
     let mut near: Vec<BTreeSet<FaceId>> = Vec::with_capacity(with.len());
     let mut land: Vec<Option<Landing>> = Vec::with_capacity(with.len());
+    let mut mouth = false;
     let mut ways: BTreeMap<FaceId, Extent3d> = BTreeMap::new();
     let mut size = largest_coordinate(body.bounding_box());
     let loose = match apart {
@@ -722,6 +776,7 @@ fn through<K>(
             return Ok(Swept::Unread);
         };
         ways.insert(*f, way);
+        mouth |= passes_mouth(body, *f, from, z, [lo, hi], zone);
         size = size.max(largest_coordinate([way]));
         let parallel = same_way(z, n) || same_way(z, -n);
         let ahead = if hi > -lo { 1.0 } else { -1.0 };
@@ -790,7 +845,7 @@ fn through<K>(
     }
     open.sort_unstable();
     open.dedup();
-    if open.is_empty() && near.iter().all(BTreeSet::is_empty) {
+    if open.is_empty() && !mouth && near.iter().all(BTreeSet::is_empty) {
         return Ok(Swept::Clear);
     }
     let mut spaces = Vec::with_capacity(with.len());
@@ -820,7 +875,7 @@ fn through<K>(
             passed.extend([f.0, g.0]);
         }
     }
-    if passed.is_empty() {
+    if passed.is_empty() && !mouth {
         return Ok(Swept::Clear);
     }
     off_loose_lumps(body, &moved, &mut spaces, cx)?;
@@ -839,16 +894,16 @@ fn through<K>(
         }
         return Ok(Swept::Clear);
     };
-    let Some((made, past)) = summed::<K>(body, &spaces, order, cx)? else {
+    let Some((made, stands)) = summed::<K>(body, &spaces, order, cx)? else {
         return Ok(Swept::Clear);
     };
     // The sweep runs through what is loose too: where it changes that, its body is the one.
     passed.extend(&loose);
-    if !touches(&made.changes.faces, &passed) {
+    if !touches(&made.changes.faces, &passed) && !(mouth && stands.any()) {
         cx.scratch.note_unreported(made.report.work);
         return Ok(Swept::Clear);
     }
-    sound(body, made, past, with, &spaces, cx).map(|d| Swept::Made(Box::new(d)))
+    sound(body, made, stands.past(), with, &spaces, cx).map(|d| Swept::Made(Box::new(d)))
 }
 
 /// The cut ones of `spaces` without the lumps of `body` loose in the air outside that no face of
@@ -895,22 +950,44 @@ fn off_loose_lumps(
     Ok(())
 }
 
-/// `body` with `spaces` added and cut in `order`, and whether a side of a gap in one of them stands
-/// in it, past the end of its hole; `None` where there is none.
+/// The faces of a sweep's result that hold a piece of a side its spaces have on a wall.
+#[derive(Default)]
+struct Stands {
+    /// Of [`Space::gaps`]: past the end of a hole.
+    gaps: BTreeSet<FaceId>,
+    /// Of [`Space::fills`]: over an opening of the wall.
+    fills: BTreeSet<FaceId>,
+}
+
+impl Stands {
+    /// Whether the end of a hole is passed.
+    fn past(&self) -> bool {
+        !self.gaps.is_empty()
+    }
+
+    fn any(&self) -> bool {
+        self.past() || !self.fills.is_empty()
+    }
+}
+
+/// `body` with `spaces` added and cut in `order`, and what stands in it of their sides on walls;
+/// `None` where there is none.
 fn summed<K>(
     body: &Brep,
     spaces: &[Space],
     order: Vec<usize>,
     cx: &mut Cx<'_>,
-) -> Result<Option<(Done<K>, bool)>, LocalError> {
+) -> Result<Option<(Done<K>, Stands)>, LocalError> {
     let mut made: Option<Done<K>> = None;
-    let mut past: BTreeSet<FaceId> = BTreeSet::new();
+    let mut stands = Stands::default();
     for s in order.into_iter().filter_map(|i| spaces.get(i)) {
         let from = made.as_ref().map_or(body, |d| &d.body);
         let step = joined(from, &s.body, s.add, cx)?;
         let mut changes = step.changes;
-        past = past.iter().flat_map(|&f| changes.faces.kept(f)).collect();
-        past.extend(made_of(&changes.faces, &s.gaps));
+        for (held, sides) in [(&mut stands.gaps, &s.gaps), (&mut stands.fills, &s.fills)] {
+            *held = held.iter().flat_map(|&f| changes.faces.kept(f)).collect();
+            held.extend(made_of(&changes.faces, sides));
+        }
         tool_faces_as(&mut changes, |g| {
             let f = *s.lies.get(&g)?;
             match &made {
@@ -924,7 +1001,7 @@ fn summed<K>(
             Some(d) => d.then(next),
         });
     }
-    Ok(made.map(|d| (d, !past.is_empty())))
+    Ok(made.map(|d| (d, stands)))
 }
 
 /// `made`, `body` with the faces of `with` moved by their `spaces`, where it is one body that
