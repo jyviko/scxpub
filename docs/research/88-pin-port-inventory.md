@@ -158744,7 +158744,10 @@ clean with no volume sign. Case: `still_ball.rs`'s hollow corner, the front edge
 - **Fix** (`offset_series` in `net.rs`, `station_columns` over a span in `station.rs`): the two are joined first, on the cylinder's axes. In nets only: with it in rails too, 1.97 to 1.99 were
   refused (`trace_station`) and four pin-test calls came to owe `TraceContraction`. No tolerance changed.
 - Spans of the still ball's band before and after, none unproved after: 1.85 2,590 / 114; 1.9 4,075 / 121; 1.95 8,370 / 132; 1.97 13,871 / 149; 1.98 17,782 / 155.
-- **Seven test bars moved.** The fit takes fewer spans, inside the same proved bound of 5e-6, so a point of the net is no longer the closed form to rounding: feet up to 1.5e-8 off (were
+- **Nine test bars moved.** The fit takes fewer spans, inside the same proved bound of 5e-6, so a point of the net is no longer the closed form to rounding: feet up to 1.5e-8 off (were
   under 1e-9), volumes up to 2.0e-8 (were under 5e-9). `end_rail_rollover.rs` holds the feet, and the balls' centres computed from them, to 1e-7; `roll_on.rs` holds the volume to 1e-7 of itself.
+  Two chamfer volumes went from 1e-9 to 1e-7 relative, their cause measured. The sloped boss (`oracles.rs`): the net's distance from the chords of its exact stations, taken over the face, is
+  8.837e-8 mm3 of a difference of 8.838e-8. The roof whose sides' cut is at the ridge's end (`seam_at_joint.rs`): 8.060e-7 mm3 under the volume, 7.6e-8 of it the nets' distance and 7.29e-7 at
+  the two mitres, where the nets' trims stand up to 4.4e-7 apart with no accuracy recorded and the volume takes the gap as it is (row PF8376, open).
 - The solids at 1.97, 1.98 and 1.99 need PF7374 as well (their rail's trace is refused here); the net's own test holds those sizes.
 - sampled: none new. retries: none. splits: none.
