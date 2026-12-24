@@ -25,20 +25,22 @@
 //! there. So a face is listed only as one of a ring ([`ring`]): across each of its two edges is
 //! the edge's one other use, whose face is drawn to a point at the same place on the edge, and so
 //! on from face to face until the first is reached by its other edge, every point of the ring within
-//! the zone of every other. A round wall is a ring by itself, its seam's two uses across from each
+//! the zone of every other. Two places on an edge are the same where they are one parameter, or
+//! where all of the edge between them is proved within the zone of both points ([`stays`]): an edge
+//! that goes away and comes back leaves two places, however near their points are. A round wall is a ring by itself, its seam's two uses across from each
 //! other. Two points of one face do not make a ring, however near, and an edge of more than two
 //! uses is not crossed. Then a closed curve round the wall is one point, with wall on both sides.
 //!
-//! The signs are proved in interval arithmetic; the sizes and the places on the edges are read in doubles. A wall not of one
-//! shape scaled, and one whose edges at the point are not straight in its parameters, is not asked.
+//! The signs and the stretches of edge are proved in interval arithmetic; the sizes and the places
+//! on the edges are read in doubles. A wall not of one shape scaled, and one whose edges at the point are not straight in its parameters, is not asked.
 //! Solidcore's check has no such test and calls these bodies valid.
 //!
 //! [`NurbsSurface::slice_scale`]: scx_nurbs_surface::NurbsSurface::slice_scale
 
-use scx_brep::{Brep, EdgeId, Face, FaceId, Fin, UseGeom};
-use scx_curve::Curve2;
+use scx_brep::{Brep, EdgeId, EdgeShape, Face, FaceId, Fin, UseGeom};
+use scx_curve::{Curve, Curve2};
 use scx_num::budget::{Budget, Stop};
-use scx_num::interval::Ivl;
+use scx_num::interval::{Ivl, norm3_upper};
 use scx_num::vector3d::Point3;
 use scx_nurbs::Approach;
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
@@ -95,9 +97,16 @@ pub(crate) fn run(
         }
     }
     let near = |p: &Pinch, q: &Pinch| p.at.distance(q.at) <= zone;
+    // perf: one enclosure of an edge for each hop between two places that are not one parameter.
+    let joined = |edge: EdgeId, places: [f64; 2], at: [Point3; 2]| {
+        body.edge(edge).is_some_and(|e| match e.shape() {
+            EdgeShape::Curve { curve, .. } => stays(curve, places, at, zone),
+            EdgeShape::Collapsed => false,
+        })
+    };
     Ok((0..found.len())
         .filter(|&k| {
-            let ring = ring(&found, k);
+            let ring = ring(&found, k, joined);
             ring.is_some_and(|all| all.iter().all(|p| all.iter().all(|q| near(p, q))))
         })
         .filter_map(|k| found.get(k))
@@ -106,6 +115,27 @@ pub(crate) fn run(
             at: p.at,
         })
         .collect())
+}
+
+/// Whether `places` on `curve` are one, or all of it between them is proved within `zone` of both
+/// points `at`; `false` is no answer.
+fn stays(curve: &Curve, [a, b]: [f64; 2], at: [Point3; 2], zone: f64) -> bool {
+    if a.total_cmp(&b).is_eq() {
+        return true;
+    }
+    let between = curve.enclose_over(a.min(b), a.max(b));
+    at.into_iter().all(|p| {
+        let far = |x: Ivl, p: f64| {
+            let by = x - Ivl::from(p);
+            by.lo.abs().max(by.hi.abs())
+        };
+        let off = [
+            far(between.x, p.x),
+            far(between.y, p.y),
+            far(between.z, p.z),
+        ];
+        norm3_upper(off) <= zone
+    })
 }
 
 /// The pinch of `all`, and which of its sides, that ends nearest on the edge to side `s` of pinch
@@ -124,8 +154,13 @@ fn nearest(all: &[Pinch], (k, s): (usize, usize)) -> Option<(usize, usize)> {
 
 /// The pinches met from pinch `k` across its second side and on, until it is reached again across
 /// its first; `None` where that does not happen. Two sides are across from each other where each is
-/// the [`nearest`] to the other.
-fn ring(all: &[Pinch], k: usize) -> Option<Vec<&Pinch>> {
+/// the [`nearest`] to the other, which only proposes them, and they are `joined`: at one place of
+/// their edge, given the two places and the two points.
+fn ring(
+    all: &[Pinch],
+    k: usize,
+    joined: impl Fn(EdgeId, [f64; 2], [Point3; 2]) -> bool,
+) -> Option<Vec<&Pinch>> {
     let mut out = Vec::new();
     let mut at = (k, 1);
     // Each side has one across from it at most, so no pinch is met twice before `k`.
@@ -133,6 +168,11 @@ fn ring(all: &[Pinch], k: usize) -> Option<Vec<&Pinch>> {
         out.push(all.get(at.0)?);
         let next = nearest(all, at)?;
         if nearest(all, next)? != at {
+            return None;
+        }
+        let (p, q) = (all.get(at.0)?, all.get(next.0)?);
+        let (s, t) = (p.sides.get(at.1)?, q.sides.get(next.1)?);
+        if !joined(s.edge, [s.place, t.place], [p.at, q.at]) {
             return None;
         }
         if next.0 == k {
@@ -239,4 +279,103 @@ fn beside(face: Face<'_>, as_is: bool, v: f64) -> Option<([Side; 2], [f64; 2])> 
     }
     let sides: [Side; 2] = sides.try_into().ok()?;
     Some((sides, ends))
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use scx_num::frame::Sense;
+    use scx_nurbs::{KnotVector, NurbsCurve};
+
+    use super::*;
+
+    const ZONE: f64 = 1e-5;
+
+    /// An edge that goes a millimetre away and comes back beside itself: between 0.1 and 0.9 it
+    /// moves half a zone in all.
+    fn detour() -> Curve {
+        let knots = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+        let x = 0.3125 * ZONE;
+        let points = vec![[0.0; 3], [x, 0.0, 2.0], [2.0 * x, 0.0, 0.0]];
+        Curve::Nurbs(NurbsCurve::new(knots, points, None).unwrap().into())
+    }
+
+    fn on(curve: &Curve, place: f64) -> Point3 {
+        let p = curve.point_over(Ivl::from(place));
+        Point3::new(p.x.mid(), p.y.mid(), p.z.mid())
+    }
+
+    /// Whether every pinch of `all` is in a ring, each edge being `curve`.
+    fn rings(all: &[Pinch], curve: &Curve) -> bool {
+        let joined = |_, places, at| stays(curve, places, at, ZONE);
+        (0..all.len()).all(|k| ring(all, k, joined).is_some_and(|r| r.len() == all.len()))
+    }
+
+    /// Faces 0 and 1 between edges 0 and 1, pinched where they are at `a` and at `b` on both.
+    fn two_faces(curve: &Curve, [a, b]: [f64; 2]) -> Vec<Pinch> {
+        let fin = |face: u32, edge: u32| {
+            let sense = if (face + edge).is_multiple_of(2) {
+                Sense::Forward
+            } else {
+                Sense::Reversed
+            };
+            Fin::new(FaceId::from_raw(face), sense)
+        };
+        let side = |face: u32, edge: u32, place: f64| Side {
+            edge: EdgeId::from_raw(edge),
+            fin: fin(face, edge),
+            across: Some(fin(1 - face, edge)),
+            place,
+        };
+        [(0, a), (1, b)]
+            .map(|(face, place)| Pinch {
+                face: FaceId::from_raw(face),
+                at: on(curve, place),
+                sides: [side(face, 0, place), side(face, 1, place)],
+            })
+            .into()
+    }
+
+    /// One face pinched across its seam, whose uses are at `a` and at `b`.
+    fn seam(curve: &Curve, [a, b]: [f64; 2]) -> Vec<Pinch> {
+        let face = FaceId::from_raw(0);
+        let [one, other] = [Sense::Forward, Sense::Reversed].map(|s| Fin::new(face, s));
+        let side = |fin, across, place| Side {
+            edge: EdgeId::from_raw(0),
+            fin,
+            across: Some(across),
+            place,
+        };
+        vec![Pinch {
+            face,
+            at: on(curve, a),
+            sides: [side(one, other, a), side(other, one, b)],
+        }]
+    }
+
+    /// Two places on an edge that goes away between them do not join, though their points are half
+    /// a zone apart and each is the only one there is for the other. One place does, and so do two
+    /// with a short residual of the edge between them. The same for a seam's two uses (PF7679).
+    #[test]
+    fn a_ring_is_joined_at_one_place_of_each_edge() {
+        let curve = detour();
+        let apart = on(&curve, 0.1).distance(on(&curve, 0.9));
+        assert!((apart - 0.5 * ZONE).abs() < 1e-3 * ZONE, "{apart}");
+        for (places, joins) in [
+            ([0.1, 0.9], false),
+            ([0.1, 0.1], true),
+            ([0.1, 0.1 + 1e-6], true),
+            ([0.1 + 1e-6, 0.1], true),
+            // 3.2e-5 mm of the edge, more than the zone.
+            ([0.1, 0.1 + 1e-5], false),
+        ] {
+            assert_eq!(
+                rings(&two_faces(&curve, places), &curve),
+                joins,
+                "{places:?}"
+            );
+            assert_eq!(rings(&seam(&curve, places), &curve), joins, "{places:?}");
+        }
+    }
 }
