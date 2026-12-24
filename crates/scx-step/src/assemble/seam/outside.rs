@@ -674,12 +674,8 @@ impl Assembler<'_> {
 /// Whether every point of either sphere is within `reach` of the other: their centres' distance
 /// and their radii's difference together, rounded up.
 fn same_sphere(a: &Sphere, b: &Sphere, reach: f64) -> bool {
-    let (p, q) = (a.frame().origin().to_array(), b.frame().origin().to_array());
-    let apart = [0, 1, 2]
-        .map(|i| (Ivl::from(p[i]) - Ivl::from(q[i])).square())
-        .into_iter()
-        .fold(Ivl::from(0.0), |sum, d| sum + d)
-        .sqrt();
+    let centre = |s: &Sphere| s.frame().origin().to_vec().map(Ivl::from);
+    let apart = (centre(a) - centre(b)).norm();
     let radii = Ivl::from(a.radius().mm()) - Ivl::from(b.radius().mm());
     (apart + Ivl::from(radii.mag())).hi <= reach
 }

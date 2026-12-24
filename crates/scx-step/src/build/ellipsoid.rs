@@ -67,23 +67,13 @@ pub(super) struct Ruled {
 #[derive(Clone, Copy, Debug)]
 struct Placed {
     height: Ivl,
-    off: [Ivl; 3],
+    off: Vec3<Ivl>,
     weight: Ivl,
 }
 
 /// The unit vector `v` is, to the rounding of its components.
-fn unit(v: Vec3) -> [Ivl; 3] {
-    v.to_array()
-        .map(|c| Ivl::new(c - f64::EPSILON, c + f64::EPSILON))
-}
-
-fn dot(a: [Ivl; 3], b: [Ivl; 3]) -> Ivl {
-    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
-}
-
-/// The length of `v`, enclosed.
-fn length(v: [Ivl; 3]) -> Ivl {
-    (v[0].square() + v[1].square() + v[2].square()).sqrt()
+fn unit(v: Vec3) -> Vec3<Ivl> {
+    v.map(|c| Ivl::new(c - f64::EPSILON, c + f64::EPSILON))
 }
 
 /// `a - b` rounded down: what of `a` is left.
@@ -91,13 +81,13 @@ fn less(a: f64, b: f64) -> f64 {
     (Ivl::from(a) - Ivl::from(b)).lo
 }
 
-fn placed(h: &[f64; 4], origin: Point3, axis: Vec3) -> Placed {
-    let (weight, o, axis) = (Ivl::from(h[3]), origin.to_array(), unit(axis));
-    let d = [0, 1, 2].map(|i| Ivl::from(h[i]) - weight * Ivl::from(o[i]));
-    let height = dot(d, axis);
+fn placed(&[x, y, z, w]: &[f64; 4], origin: Point3, axis: Vec3) -> Placed {
+    let (weight, axis) = (Ivl::from(w), unit(axis));
+    let d = Vec3::new(x, y, z).map(Ivl::from) - origin.to_vec().map(|c| weight * Ivl::from(c));
+    let height = d.dot(axis);
     Placed {
         height,
-        off: [0, 1, 2].map(|i| d[i] - axis[i] * height),
+        off: d - axis.map(|c| c * height),
         weight,
     }
 }
@@ -121,7 +111,7 @@ fn halves(piece: &[Placed]) -> [Vec<Placed>; 2] {
             .filter_map(|w| match w {
                 [a, b] => Some(Placed {
                     height: mid(a.height, b.height),
-                    off: [0, 1, 2].map(|i| mid(a.off[i], b.off[i])),
+                    off: (a.off + b.off).map(|c| c * half),
                     weight: mid(a.weight, b.weight),
                 }),
                 _ => None,
@@ -230,14 +220,9 @@ impl Ellipsoid {
         let v = unit(axis);
         // The sine of the angle it leans by.
         let lean = if a == b {
-            dot(unit(frame.z().as_vec()), v)
+            unit(frame.z().as_vec()).dot(v)
         } else {
-            let own = unit(own);
-            length([
-                own[1] * v[2] - own[2] * v[1],
-                own[2] * v[0] - own[0] * v[2],
-                own[0] * v[1] - own[1] * v[0],
-            ])
+            unit(own).cross(v).norm()
         };
         let lean = Ivl::from(lean.mag());
         // The chord of an angle of sine `s` up to a right one is at most `s (1 + s^2)`.
@@ -258,14 +243,14 @@ impl Ellipsoid {
     /// squared on it, less inside.
     fn share(&self, p: &Placed, q: &Placed) -> Ivl {
         let [along, across] = self.reach.map(|r| Ivl::from(r) * Ivl::from(r));
-        p.height * q.height / along + dot(p.off, q.off) / across
+        p.height * q.height / along + p.off.dot(q.off) / across
     }
 
     /// Whether a point is within `within` of it or inside it: past it by no more, along the line
     /// to its centre.
     fn holds_placed(&self, p: &Placed, within: f64) -> bool {
         let share = self.share(p, p) / p.weight.square();
-        let far = (p.height.square() + length(p.off).square()).sqrt() / p.weight;
+        let far = (p.height.square() + p.off.norm_squared()).sqrt() / p.weight;
         share.hi <= 1.0 || (far - far / share.sqrt()).hi <= within
     }
 
@@ -406,7 +391,7 @@ impl Ruled {
                     .iter()
                     .map(|p| (wall(p) / p.weight).hi)
                     .fold(0.0, f64::max);
-                shares(piece, |p, q| dot(p.off, q.off), |p, q| wall(p) * wall(q))
+                shares(piece, |p, q| p.off.dot(q.off), |p, q| wall(p) * wall(q))
                     .is_some_and(|share| near(share, size, within))
             })
         };
@@ -415,7 +400,7 @@ impl Ruled {
             self.tip.is_some()
                 && piece.iter().all(|p| {
                     let up = p.height / p.weight + r / k;
-                    let off = length(p.off) / p.weight;
+                    let off = p.off.norm() / p.weight;
                     (up.square() + off.square()).sqrt().hi <= within
                 })
         };
@@ -489,7 +474,7 @@ mod tests {
                     .collect();
                 let share = shares(
                     &piece,
-                    |p, q| super::dot(p.off, q.off),
+                    |p, q| p.off.dot(q.off),
                     |p, q| Ivl::from(25.0) * p.weight * q.weight,
                 )
                 .unwrap();
