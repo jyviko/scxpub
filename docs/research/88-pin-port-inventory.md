@@ -160771,3 +160771,15 @@ the face's chart where the pcurve is the curve's chart image, which is right onl
 - **Open.** 15 of the groupings are refused with nothing wrong in the file, as before this row: a C-shaped face, near or on a pole of its sphere, for which no seam is found.
 - Cost, instructions of reading, building and measuring one file, before and after: a ball in octants 148.0M / 147.9M, on a leaning frame 2184.5M / 2219.5M; a cut ball 50.4M / 50.5M, in halves 78.3M / 79.6M.
 - sampled: none. retries: none.
+### PF8409 as built (2026-12-24)
+
+- **What was wrong.** A rod whose foot stands 2.7e-14 mm past the end of the thread it touches was refused (`SsiPair` `Unresolved`): of fifty heights from 1.2e-14 to 6.1e-14 five were (union, Sample).
+  The rim stretch was trimmed one rounding past a knot of its curve and kept a span that wide. The search for a point's nearest place on a curve (`scx_surface::gap`) bounds a piece by its jets, which
+  are divided by the span's width; the bound was zero, no float lies inside the span to cut it at, and the distance of a point 1 mm off ended undecided.
+- **The cure.** A span no float lies inside is also bounded by the box of its control points (`Nearest::span_below`). For a rational curve the box also
+  holds each stored numerator over its weight, enclosed outward: at weights so small that `w P` underflows the control points alone do not hold the curve.
+- **Tried and dropped.** That bound for every piece too narrow to cut. Where the numbers are coarser than the width asked (faces at x = 2^36) the search ends on its first such piece; bounded better, it went on through
+  all the others, and two of scx-check's `faces_cross_unplaced` tests ran out of work.
+- **What it does not reach.** A point inside that box is undecided as before. At a full knot the box is as small as the span; at a simple knot it is about as wide as the span beside it.
+- **Test.** `a_curve_trimmed_a_rounding_from_a_knot_has_a_decided_distance` (4 of its 16 questions were undecided). `a_spans_hull_holds_a_curve_whose_numerators_underflow` holds the box. No test of the rod itself: which heights were refused was rounding alone.
+- sampled: none new. retries: none. slow-downs: one box for each span no float lies inside, and a span looked up for each piece no float can cut; not measured. splits: none.
