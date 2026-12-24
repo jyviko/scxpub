@@ -119,7 +119,13 @@ fn sides(b: &Brep) -> Vec<FaceId> {
 /// same under both proof modes.
 fn moved(b: &Brep, asks: &[(FaceId, f64)], want: f64) -> (Brep, Vec<Warning>) {
     let [proved, sampled] = [Proofs::Prove, Proofs::Sample].map(|p| moved_by(b, asks, want, p));
-    assert_eq!(proved.1, sampled.1);
+    // On nets the sampled meets say so (`Decided`), and that alone.
+    let said: Vec<_> = sampled
+        .1
+        .into_iter()
+        .filter(|w| !matches!(w.kind, WarningKind::Decided { .. }))
+        .collect();
+    assert_eq!(proved.1, said);
     proved
 }
 

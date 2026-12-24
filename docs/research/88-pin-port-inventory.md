@@ -161576,4 +161576,4 @@ Replaces two lines of slice 2 above: "refused by name (`EdgeVanishes`) at 4 and 
 - Tests (`scx-offset` `used_up.rs`, each body built under both proof modes with the same warnings, Full check clean): three to five sides, at 3.9, 4 and 9, on planes, with the floor or the top and bottom on nets, and with every face on one; the ridge; the
   walls moved in; the refusals.
 
-sampled: none. retries: none. slow-downs: each flat net beside a moved face has its control points read once or more per offset; not measured.
+sampled: none new; on nets the meets of walls and floor owe what they owed (`MarchCert`, `GateLiftSampled`) under Sample, nothing under Prove. retries: none. slow-downs: each flat net beside a moved face has its control points read once or more per offset; not measured.

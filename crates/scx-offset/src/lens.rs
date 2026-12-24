@@ -161,7 +161,7 @@ mod twin;
 use twin::Twin;
 
 /// `face`'s two neighbours where it is a lens (module docs; its convexity is read by
-/// [`convex`]).
+/// [`bends`]).
 fn lens_of(face: Face<'_>) -> Option<[FaceId; 2]> {
     let mut loops = face.loops();
     let (Some(lp), None) = (loops.next(), loops.next()) else {
@@ -434,7 +434,7 @@ fn section_top(
 }
 
 /// `face`'s two pairs of opposite neighbours where it is a strip (module docs; its convexity
-/// is read by [`convex`]).
+/// is read by [`bends`]).
 fn strip_of(face: Face<'_>) -> Option<[[FaceId; 2]; 2]> {
     let mut loops = face.loops();
     let (Some(lp), None) = (loops.next(), loops.next()) else {
@@ -824,7 +824,7 @@ fn length(v: [Ivl; 3]) -> Ivl {
 ///
 /// # Errors
 ///
-/// Those of [`convex`].
+/// Those of [`bends`].
 fn under_skin(body: &Brep, f: Face<'_>, hole: FaceId, cx: &Cx<'_>) -> Result<bool, OffsetError> {
     let mut budget = cx.budget();
     for u in f.loops().flat_map(scx_brep::Loop::uses) {
@@ -2467,10 +2467,13 @@ mod tests {
             .body;
         let face = b.faces().next().unwrap();
         let mut plain = PlainCx::new();
-        assert_eq!(convex(&b, face, &plain.cx(&doc)), Ok(true));
+        assert_eq!(
+            bends(&b, face, ConvexAlong::Convex, &plain.cx(&doc)),
+            Ok(true)
+        );
         let mut spent = PlainCx::with_budget(0);
         assert_eq!(
-            convex(&b, face, &spent.cx(&doc)),
+            bends(&b, face, ConvexAlong::Convex, &spent.cx(&doc)),
             Err(OffsetError::Exhausted)
         );
     }
