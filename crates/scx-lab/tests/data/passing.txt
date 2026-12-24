@@ -197,6 +197,8 @@ scx column_on_round round_9
 scx column_on_round round_9_nurbs
 scx concave_square_loft limited_sag2
 scx concave_square_loft limited_sag2_nurbs
+scx concave_square_loft loft
+scx concave_square_loft loft_nurbs
 scx concave_square_loft loft_unsplit
 scx concave_square_loft loft_unsplit_nurbs
 scx cone_flat_rim inside_round_10
@@ -559,16 +561,12 @@ scx wedge_dimple_notch wide_chamfer_2
 undecided acid_4_bored_cube pair
 undecided angled_corner_block rim_chamfer_0_25
 undecided angled_corner_block rim_chamfer_0_25_nurbs
-undecided concave_square_loft design
 undecided concave_square_loft design_base
 undecided concave_square_loft design_base_nurbs
-undecided concave_square_loft design_nurbs
-undecided concave_square_loft loft
-undecided concave_square_loft loft_nurbs
-undecided dish_loft_rails design
-undecided dish_loft_rails design_nurbs
 undecided concave_square_loft rims
 undecided concave_square_loft rims_nurbs
+undecided dish_loft_rails design
+undecided dish_loft_rails design_nurbs
 undecided groove_tip_in_sphere chamfer_both_nurbs
 undecided groove_tip_in_sphere chamfer_one_nurbs
 undecided ramp_pinched_round r6

@@ -29,13 +29,19 @@
 //          built they cross at the corners. solidcore has no such option and builds the same
 //          loft either way, its walls off the angle (at sag 4 its seams run out to 30.6 from a
 //          section that reaches 10).
+//   hold   all, the default: scx holds the angles at every point of both ends. points: at the
+//          sections' control points only, the rule before PF8131, which a design saved then keeps
+//          (Brett's D137; scx only: solidcore has this rule alone).
 //   leave  which ends take their angle: both, first (a0 only), last (a1 only), none.
 //
 // Truth: the loft has no closed form. With split off, at sag 2, it is 5177.184734411, the wall
 // that holds the asked angles all along both ends, integrated apart from both kernels; scx
-// builds it, solidcore 5278.116014 (docs/12 loft-leave-creases-circles). With split on the two
-// agree to 6.5e-6. The four seam rounds are far apart and independent (one removes a quarter
-// of what all four do). The sag of a square's side is at most
+// builds it, solidcore 5278.116014 (docs/12 loft-leave-creases-circles). With split on it is
+// 5158.620948, found the same way from the free loft's points. The four seam rounds are far apart and independent (one removes a quarter
+// of what all four do).
+// What a seam round takes has an integral with no kernel in it (PF6184): with both ends turned
+// 30.285762960 a seam unsplit, 30.392442119 split; with the base alone 33.517805773.
+// The sag of a square's side is at most
 // 10 (sqrt 2 - 1) = 4.1421: past it neighbouring arcs cross at their corner (refused by `arcs`);
 // from about 4.13 a corner's leave runs along its sides (scx: loft_end_along_side).
 // solidcore refuses the loft from 4.125.
@@ -55,6 +61,7 @@ let start   = param("start", 0.0, #{ min: 0.0, max: 3.0 });
 let cw      = choice("cw", "no", ["no", "yes"]);
 let leave   = choice("leave", "both", ["both", "first", "last", "none"]);
 let limit_swell = choice("limit_swell", "off", ["off", "on"]);
+let hold    = choice("hold", "all", ["all", "points"]);
 let a0      = param("a0", 15.0, #{ min: -85.0, max: 85.0, unit: "deg" });
 let a1      = param("a1", 30.0, #{ min: -85.0, max: 85.0, unit: "deg" });
 let side    = param("side", 0.0, #{ min: 0.0, max: 3.0, unit: "mm" });
@@ -74,7 +81,7 @@ let ends = if leave == "both" { [a0, a1] } else if leave == "first" { [a0, ()] }
            else if leave == "last" { [(), a1] } else { [(), ()] };
 let body = loft(frame([0.0, 0.0, 0.0], up, [1.0, 0.0, 0.0]), sq,
                 frame([0.0, 0.0, Z], up, [1.0, 0.0, 0.0]), disc([0.0, 0.0], RC),
-                #{ leave: ends, strength: [1.0, 1.0], limit_swell: limit_swell == "on" });
+                #{ leave: ends, strength: [1.0, 1.0], limit_swell: limit_swell == "on", hold: hold });
 let n = if split == "on" { 8 } else { 4 };
 expect(body, #{ check: "clean", faces: n + 2, edges: 3 * n });
 show(body);

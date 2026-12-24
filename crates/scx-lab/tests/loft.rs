@@ -177,9 +177,10 @@ fn a_free_loft_between_coaxial_discs_is_the_frustum() {
 fn loft_seams_round_the_four_corner_seams_only() {
     // unsplit, loop from -y: 4 walls, 2 caps, a round on each corner seam: 10 faces. The loft
     // alone is 5177.184734411, its walls at the asked angles all along both ends (scx-make
-    // `loft_leave`); a round takes from it. (On the walls turned at their control points each
-    // took 27.333723788, PF6184, integrated from that wall's net; that integral is not redone
-    // for these walls, so the rounds are held between 20 and 40 a seam.)
+    // `loft_leave`). Each round takes 30.285762960 (PF6184's integral on these walls): the area
+    // between the wall's section and the rolling ball's path, integrated over the height from the
+    // wall's control net alone. The allowance is the one four such rounds were given on the
+    // walls of before: the face within 2.4e-6 of the path over 65 mm2.
     let off = sample(
         CASE,
         &at(&[
@@ -189,12 +190,15 @@ fn loft_seams_round_the_four_corner_seams_only() {
     );
     assert!(off.not_made.is_none(), "{off:?}");
     assert_eq!(off.counts.map(|c| c[0]), Some(10), "{off:?}");
-    let taken = 5_177.184_734_411 - volume(&off);
-    assert!((80.0..160.0).contains(&taken), "{off:?}");
+    let truth = 5_177.184_734_411 - 4.0 * 30.285_762_960;
+    assert!((volume(&off) - truth).abs() <= 6.3e-4, "{off:?}");
     // split: 8 walls, but still 4 rounds (the smooth seams at the arcs' middles are not taken)
     let on = sample(CASE, &at(&[("side", Value::Num(2.0))]));
     assert!(on.not_made.is_none(), "{on:?}");
     assert_eq!(on.counts.map(|c| c[0]), Some(14), "{on:?}");
+    // each taking 30.392442119, found the same way, from the split loft
+    let truth = 5_158.620_948_095 - 4.0 * 30.392_442_119;
+    assert!((volume(&on) - truth).abs() <= 6.3e-4, "{on:?}");
 }
 
 /// PF6128: the case's `limit_swell`, off by default. At sag 2 the loft is 5177.184734411 (scx-make
@@ -225,6 +229,29 @@ fn a_limited_swell_is_an_option_of_the_loft() {
         let why = m.not_made.as_ref().map(|n| n.name.as_str());
         assert_eq!(why, Some("loft_walls_cross"), "{m:?}");
     }
-    let bad = CASE.replace("limit_swell == \"on\" }", "\"on\" }");
+    let bad = CASE.replace("limit_swell == \"on\", hold", "\"on\", hold");
+    assert_ne!(bad, CASE);
     assert!(load(&bad, &off(2.0)).is_err());
+}
+
+/// PF8131 (Brett's D137): the case's `hold`, `all` by default; `points` holds the angles as before,
+/// where the loft is solidcore's: 5278.116014 at sag 2 and 21135.135311 at sag 4, which is refused
+/// with them held all along (scx-make `loft_leave::the_rule_of_before_gives_the_lofts_of_before`).
+#[test]
+fn a_loft_saved_with_the_rule_of_before_keeps_its_shape() {
+    for (sag, want) in [(2.0, 5_278.116_014_025), (4.0, 21_135.135_311_334)] {
+        let m = sample(
+            CASE,
+            &at(&[
+                ("split", Value::Text("off".to_string())),
+                ("sag", Value::Num(sag)),
+                ("hold", Value::Text("points".to_string())),
+            ]),
+        );
+        assert!(m.not_made.is_none(), "{m:?}");
+        assert!((volume(&m) - want).abs() <= 1e-9 * want, "{m:?}");
+    }
+    let bad = CASE.replace("hold: hold }", "hold: \"some\" }");
+    assert_ne!(bad, CASE);
+    assert!(load(&bad, &at(&[])).is_err());
 }
