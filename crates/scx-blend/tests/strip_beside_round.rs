@@ -332,9 +332,9 @@ fn an_upright_whose_end_a_bore_opens_on_refuses() {
 }
 
 /// The strip plate with no strip: the cubic side starts at the end's own corner.
-fn bare_side_rounded(proofs: Proofs) -> Brep {
+fn bare_side_rounded(proofs: Proofs, poles: [[f64; 2]; 4]) -> Brep {
     let p = Point2::new;
-    let [a, b, c, d] = POLES.map(|q| p(q[0], q[1]));
+    let [a, b, c, d] = poles.map(|q| p(q[0], q[1]));
     let segs = vec![
         Segment::line(p(0.0, 0.0), p(a.x, 0.0)),
         Segment::line(p(a.x, 0.0), a),
@@ -343,7 +343,7 @@ fn bare_side_rounded(proofs: Proofs) -> Brep {
     ];
     let plate = swept(segs, 0.0, 10.0);
     let m = |i: usize| {
-        let [a, b, c, d] = POLES.map(|q| q[i]);
+        let [a, b, c, d] = poles.map(|q| q[i]);
         (a + 3.0 * b + 3.0 * c + d) / 8.0
     };
     let side = edge_at(&plate, [m(0), m(1), 10.0]);
@@ -495,7 +495,7 @@ fn a_bare_end_rounded_as_wide_as_its_side_builds() {
     let want = chain_truth();
     assert!((want - 10135.320652).abs() < 1e-5, "{want:.9}");
     for proofs in MODES {
-        let b = bare_side_rounded(proofs);
+        let b = bare_side_rounded(proofs, POLES);
         let out = round(proofs, &b, &bare_end(&b), R).unwrap_or_else(|e| panic!("{proofs:?}: {e}"));
         assert_solid(&out, &format!("{proofs:?}"));
         assert_eq!(out.faces().count(), 10, "{proofs:?}");
@@ -512,13 +512,33 @@ fn a_bare_end_rounded_as_wide_as_its_side_builds() {
 #[test]
 fn a_bare_end_s_top_edge_alone_builds_up_to_its_side_s_radius() {
     for proofs in MODES {
-        let b = bare_side_rounded(proofs);
+        let b = bare_side_rounded(proofs, POLES);
         for r in [1.0, 1.9, 2.0] {
             let what = format!("{proofs:?}, r {r}");
             let out =
                 round(proofs, &b, &bare_end(&b)[..1], r).unwrap_or_else(|e| panic!("{what}: {e}"));
             assert_no_fault(&out, &what);
             let (v, want) = (vol(&out), top_truth(r));
+            assert!((v - want).abs() < 2e-5, "{what}: {v:.9} against {want:.9}");
+        }
+    }
+}
+
+/// PF7913's own outline, whose side comes back down to the plate's far corner: the whole end and
+/// its top edge alone, at the side's own radius. The volumes are the same integrals as
+/// [`chain_truth`]'s and [`top_truth`]'s, over this side.
+#[test]
+fn a_bare_end_beside_an_arched_side_builds_as_wide_as_its_side() {
+    let poles = [[38.0, 20.0], [26.0, 29.0], [13.0, 30.0], [0.0, 20.0]];
+    for proofs in MODES {
+        let b = bare_side_rounded(proofs, poles);
+        for (n, faces, want) in [(3, 10, 9357.0173491), (1, 8, 9358.4437931)] {
+            let what = format!("{proofs:?}, {n} edges");
+            let out =
+                round(proofs, &b, &bare_end(&b)[..n], R).unwrap_or_else(|e| panic!("{what}: {e}"));
+            assert_no_fault(&out, &what);
+            assert_eq!(out.faces().count(), faces, "{what}");
+            let v = vol(&out);
             assert!((v - want).abs() < 2e-5, "{what}: {v:.9} against {want:.9}");
         }
     }

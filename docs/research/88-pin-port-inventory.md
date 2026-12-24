@@ -161572,12 +161572,14 @@ as written, or at the net's own knots, for one span's. One test each, run on the
 - **The chain between 1.8 and 2 is still refused** (`trace_station`), as before; solidcore builds it. The centre runs a quarter turn of a
   tube of `2 - r` about the side round's centre curve, which leans to the edge: no plane square to the arc's middle holds a centre.
   The pin (`point_on_plane_solve`) lets the plane move as it converges.
+- **Also left, both refused before:** on the lab case's fitted side the chain at 2 under Sample (`blend_rib`: a joint's section is not
+  taken on the next piece's face; Prove builds it), and the chain with every face stored as a net (`trace_station`).
 - **The top edge at 2.** Its other rail leaves through the end arc's foot, a corner of the side's wall and of its round.
   `leave::through_vertex` takes the wall. Where the first rail crosses a smooth seam onto a face that holds the corner too, that face
   is the end face of both (`plan::through_corners`), and cuts the round there as it does at every smaller radius.
 - Volumes against integrals made apart from any kernel (the tests' docs): within 5e-6 at 2 for the chain, at 1, 1.9 and 2 for the top
-  edge. For the outline of the row the integrals give solidcore's 9357.0173491, 9358.4437931 and 9360.0871973.
+  edge. For the outline of the row the integrals give solidcore's figures to 1e-6: 9357.0173491, 9358.4437931 and 9360.0871973.
 - Full finds no fault. Under Sample it leaves one pair undecided (`SsiRefused`): the top edge's round against the swept side wall, at every
   radius, as before.
 - sampled: `FocalSampled` (as before) on the still ball; no new site. retries: none. slow-downs: none.
-- Tests: scx-blend `strip_beside_round.rs`, the two `a_bare_end` tests; the lab case `spline_plate`, its option `end`.
+- Tests: scx-blend `strip_beside_round.rs`, the three `a_bare_end` tests; the lab case `spline_plate`, its option `end`.
