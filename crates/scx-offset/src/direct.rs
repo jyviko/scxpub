@@ -1002,13 +1002,17 @@ fn levels(b: &Brep, faces: &[FaceId], request: Request<'_>) -> Option<Vec<(FaceI
         Request::Supports(with) => with
             .iter()
             .map(|(f, new)| {
-                let (at, n) = plane(*f)?;
+                let (_, n) = plane(*f)?;
                 let Surface::Plane(to) = new else {
                     return None;
                 };
-                let d = n.dot(to.frame().origin() - at);
-                parallel_target(b, b.face(*f)?.surface(), new, n * d)
-                    .then_some((*f, Length::from_mm(d)))
+                // Read at the face. The new plane's origin may lie far off, where a turn
+                // too small to matter here has moved it by many zones.
+                let face = b.face(*f)?;
+                let at = face.uses().next()?.start().point();
+                let m = to.frame().z().as_vec();
+                let d = m.dot(to.frame().origin() - at) / m.dot(n);
+                parallel_target(b, face.surface(), new, n * d).then_some((*f, Length::from_mm(d)))
             })
             .collect(),
     }
