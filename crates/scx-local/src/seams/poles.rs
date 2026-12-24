@@ -61,7 +61,7 @@ pub(crate) fn clear(
             continue;
         };
         let mut draft = now.edit();
-        if cap.place(&mut draft, g, cx.doc).is_err() {
+        if cap.place(&mut draft, g, *cx.doc).is_err() {
             continue;
         }
         let Ok((made, changes)) = draft.finish(cx.doc) else {
@@ -116,7 +116,7 @@ pub fn poles_off_rims(body: &Brep, cx: &Cx<'_>) -> Option<(Brep, Changes, Vec<Fa
             continue;
         }
         let mut draft = now.edit();
-        if cap.place(&mut draft, g, cx.doc).is_err() {
+        if cap.place(&mut draft, g, *cx.doc).is_err() {
             continue;
         }
         let Ok((made, changes)) = draft.finish(cx.doc) else {
@@ -160,7 +160,7 @@ pub fn cap_run_on(
             let there = draft.remove_face(f);
             there.ok_or_else(|| LocalDefect::Absent(Absent { entity: f.into() }))?;
         }
-        cap.place(&mut draft, dome, cx.doc)?;
+        cap.place(&mut draft, dome, *cx.doc)?;
         let made = draft.finish(cx.doc);
         made.map_err(|un| LocalDefect::Finish(un.cause))
     };
@@ -329,7 +329,7 @@ pub fn restore_sphere_cap(
     for _ in 0..4 + 2 * cap.rim.len() + cap.gone.len() + cap.loose.len() {
         pay()?;
     }
-    cap.place(draft, face, doc).ok()?;
+    cap.place(draft, face, *doc).ok()?;
     if turn
         && cap.rim.len() == 1
         && let Ok(room) = scx_brep::seam::place(&hull, face)
@@ -570,7 +570,7 @@ impl Cap {
         &self,
         draft: &mut scx_brep::Draft,
         g: FaceId,
-        doc: &scx_brep::Document,
+        doc: scx_brep::Document,
     ) -> Result<(), LocalDefect> {
         let absent = |entity: Entity| LocalDefect::Absent(Absent { entity });
         let centre = self.sphere.frame().origin();
@@ -620,7 +620,7 @@ impl Cap {
         for &v in &self.loose {
             draft.remove_vertex(v).ok_or_else(|| absent(v.into()))?;
         }
-        draft.write_pcurves(g, doc).map_err(LocalDefect::Pcurves)
+        draft.write_pcurves(g, &doc).map_err(LocalDefect::Pcurves)
     }
 }
 
