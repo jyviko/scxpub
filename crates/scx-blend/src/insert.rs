@@ -15314,10 +15314,15 @@ fn once_routed(
                     .map_err(|cause| {
                         // rails that go all the way round their face without crossing have no
                         // mitre to find (row PF1992)
-                        let passed = matches!(cause, CornerError::Trace(_))
-                            .then(|| crate::turns_passed::uncrossed(body, &all, *v, reach))
-                            .flatten();
-                        solve(passed.map_or(cause, |face| CornerError::TurnsPassed { face }))
+                        if !matches!(cause, CornerError::Trace(_)) {
+                            return solve(cause);
+                        }
+                        match crate::turns_passed::uncrossed(body, &all, *v, reach, budget, cx.stop)
+                        {
+                            Ok(Some(face)) => solve(CornerError::TurnsPassed { face }),
+                            Ok(None) => solve(cause),
+                            Err(stopped) => stopped,
+                        }
                     })?,
                 );
             }
@@ -15437,7 +15442,7 @@ fn once_routed(
         }
     }
     // two turns that pass each other round a closed face leave no strip to trim (row PF1992)
-    if let Some((face, vertex)) = crate::turns_passed::passed(body, &all, reach) {
+    if let Some((face, vertex)) = crate::turns_passed::passed(body, &all, reach, budget, cx.stop)? {
         return Err(InsertError::CornerSolve {
             vertex,
             at: corner_point(body, vertex),
