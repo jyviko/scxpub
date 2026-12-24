@@ -161576,7 +161576,8 @@ as written, or at the net's own knots, for one span's. One test each, run on the
   taken on the next piece's face; Prove builds it), and the chain with every face stored as a net (`trace_station`).
 - **The top edge at 2.** Its other rail leaves through the end arc's foot, a corner of the side's wall and of its round.
   `leave::through_vertex` takes the wall. Where the first rail crosses a smooth seam onto a face that holds the corner too, that face
-  is the end face of both (`plan::through_corners`), and cuts the round there as it does at every smaller radius.
+  is the end face of both (`plan::through_corners`), and cuts the round there as it does at every smaller radius. A ball's round only:
+  a curvature round of 3 beside another of 3, picked without its tangent chain, stays refused as in solidcore.
 - Volumes against integrals made apart from any kernel (the tests' docs): within 5e-6 at 2 for the chain, at 1, 1.9 and 2 for the top
   edge. For the outline of the row the integrals give solidcore's figures to 1e-6: 9357.0173491, 9358.4437931 and 9360.0871973.
 - Full finds no fault. Under Sample it leaves one pair undecided (`SsiRefused`): the top edge's round against the swept side wall, at every

@@ -7121,7 +7121,13 @@ fn depth_under(first: f64, second: f64, span: f64) -> f64 {
 /// end first, an overflow; but the end face both rails reach cuts the round here
 /// ([`cut_at_seam`]), from the seam to that corner of its boundary: an end wall's top edge
 /// rounded as wide as the side round it runs into, whose end arc comes down to the wall's foot.
+/// A rolling ball's round only: a curvature round that runs on tangentially into one of its own
+/// size refuses by name, as the pin's does
+/// (`every-fillet-after-fillet-curvature-front-then-side-r3-partial-chain`).
 fn through_corners(body: &Brep, run: &Run, ls: &mut [Leave]) {
+    if !matches!(run.blend().section(), Section::Circle) {
+        return;
+    }
     let seams: Vec<Leave> = ls.iter().filter(|l| l.smooth()).copied().collect();
     for seam in &seams {
         for m in ls.iter_mut() {
