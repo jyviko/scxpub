@@ -16,7 +16,9 @@
 //!
 //! **The pockets.** A pocket is the faces reached across one loop of a face `F`, flooding
 //! without crossing `F`. It counts only when every edge it shares with the rest of the body
-//! lies on that loop, every such edge is convex along its whole length (the pocket opens
+//! lies on that loop, the loop is not `F`'s outer one (across which lies the rest of the body:
+//! read as a pocket, a block's sides took the bores in them along, row `PF7865`), every such
+//! edge is convex along its whole length (the pocket opens
 //! through `F`; a boss's rim is concave), something of the body stays beside `F`, and the
 //! pocket's deletion closes: it drops that loop from `F` (`scx_local`'s loop drop). A piece
 //! whose deletion refuses (the rest of a body beyond its rim) is not a pocket. `B` is `A \ body`, by one Boolean whatever the number of pockets (row
@@ -161,6 +163,10 @@ pub(crate) fn pockets(body: &Brep, cx: &Cx<'_>) -> Option<Vec<Feature>> {
         }
         let loops = f.loops().count();
         for lp in f.loops() {
+            // Beyond a face's outer loop is the rest of the body, never a pocket of the face.
+            if lp.record().is_outer(f.surface()) == Some(true) {
+                continue;
+            }
             let rim: BTreeSet<_> = lp.uses().map(|u| u.edge().id()).collect();
             let mut seeds: Vec<FaceId> = Vec::new();
             for u in lp.uses() {

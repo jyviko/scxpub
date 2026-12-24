@@ -12,7 +12,9 @@ use core::f64::consts::{FRAC_PI_2, PI};
 use scx_brep::Brep;
 use scx_num::fmath::{asin, cos, sin, tan};
 
-use crate::sc_b11::{block, cut, cylinder, rel, shelled, solid_shells, sound, union, vol};
+use crate::sc_b11::{
+    block, chamfer, cut, cylinder, fillet, rel, shelled, solid_shells, sound, union, vol,
+};
 
 /// The drum's radius and height, a hole's radius and depth, and the angle between neighbours.
 const R: f64 = 50.0;
@@ -168,4 +170,94 @@ fn a_boss_the_wall_fills_beside_holes_whose_grown_walls_meet() {
     let made = shelled(&union(&drum(0..3), &boss), &[], 2.0).unwrap();
     // the boss's side and top are on the skin alone
     holds("boss", &made, 20, truth(3, 2, 2.0) + 12.0 * PI);
+}
+
+/// What a block of 40 with two bores (radius 3, 18 deep, square to each other and apart, meeting
+/// once grown by the wall of 2) keeps as its closed shell of 2: `cut` is what a cut along one
+/// edge takes from a square corner, on the skin's edge of 40 and on the void's of 36.
+fn block_of_two(cut: [f64; 2]) -> f64 {
+    let (r, deep) = (HOLE + 2.0, 18.0);
+    // The first grown bore ends at 20 along x, the second's axis stands at 24, and starts at the
+    // first's axis: at `y` they share a rectangle `c - 4` by `c`, `c` the half chord, for `|y| < 3`.
+    let both = half_turn(|a| {
+        let y = 3.0 * sin(a);
+        let c = (r * r - y * y).sqrt();
+        (c - 4.0) * c * 3.0 * cos(a)
+    });
+    let skin = 64_000.0 - 2.0 * deep * PI * HOLE * HOLE - 40.0 * cut[0];
+    let void = 46_656.0 - 2.0 * deep * PI * r * r + both - 36.0 * cut[1];
+    skin - void
+}
+
+/// An edge of the block chamfered or rounded beside the two bores (row PF7865), just under, at
+/// and past the size at which the void keeps a cut of its own there. The void's round is smaller
+/// by the wall; its chamfer's leg by `2 (2 - sqrt 2)`, its plane moved in by the wall with the
+/// sides. With none of its own the void's corner is sharp.
+#[test]
+fn an_edge_cut_smaller_than_the_wall_beside_bores_whose_grown_walls_meet() {
+    let bores = [
+        cylinder([0.0, 20.0, 20.0], [1.0, 0.0, 0.0], HOLE, 18.0),
+        cylinder([24.0, 20.0, 40.0], [0.0, 0.0, -1.0], HOLE, 18.0),
+    ];
+    let part = bores
+        .iter()
+        .fold(block([0.0; 3], [40.0; 3]), |b, t| cut(&b, t));
+    let made = shelled(&part, &[], 2.0).unwrap();
+    holds("sharp", &made, 20, block_of_two([0.0; 2]));
+    let edge = [[0.0, 0.0, 20.0]];
+    for leg in [1.0, 1.1, 1.3, 2.0, 2.5] {
+        let inner = (leg - 2.0 * (2.0 - 2.0_f64.sqrt())).max(0.0);
+        let made = shelled(&chamfer(&part, &edge, leg), &[], 2.0).unwrap();
+        let faces = if inner > 0.0 { 22 } else { 21 };
+        let taken = [0.5 * leg * leg, 0.5 * inner * inner];
+        holds(&format!("chamfer {leg}"), &made, faces, block_of_two(taken));
+    }
+    for r in [1.0, 1.9, 2.0, 2.1, 5.0] {
+        let inner = (r - 2.0_f64).max(0.0);
+        let made = shelled(&fillet(&part, &edge, r), &[], 2.0).unwrap();
+        let faces = if inner > 0.0 { 22 } else { 21 };
+        let corner = 1.0 - 0.25 * PI;
+        let taken = [corner * r * r, corner * inner * inner];
+        holds(&format!("round {r}"), &made, faces, block_of_two(taken));
+    }
+}
+
+/// What the drum's bore at height 20 (radius `r`) and an upright one of its radius take
+/// together from a drum of radius `out` and top `top`, the first from
+/// `from` out along its axis and the second from `foot` up: at each `y` two strips of one width,
+/// whose overlap is counted once.
+fn crossed(r: f64, out: f64, from: f64, [foot, top]: [f64; 2]) -> f64 {
+    // From its foot to the other's axis the upright one is within the other for `|y| < kink`.
+    let kink = (r * r - (20.0 - foot) * (20.0 - foot)).max(0.0).sqrt();
+    let past = |y: f64| {
+        let c = (r * r - y * y).max(0.0).sqrt();
+        2.0 * c * ((top - 20.0 - c) + ((20.0 - foot) - c).max(0.0))
+    };
+    let part = |a: f64, b: f64| {
+        let (m, h) = (0.5 * (a + b), 0.5 * (b - a));
+        half_turn(|t| past(m + h * sin(t)) * h * cos(t))
+    };
+    taken(r, out, from) + 2.0 * (part(0.0, kink) + part(kink, r))
+}
+
+/// An upright bore that breaks into another of the same radius, 40 deep towards the drum's axis
+/// (row PF7863). The upright one ends on the other's axis, where their two walls touch at both
+/// sides and no floor is left; or below it, where its floor is left in two slivers or whole.
+#[test]
+fn an_upright_bore_that_ends_on_the_axis_of_another_of_its_radius() {
+    // (foot, faces): the floor stands in the void 2 lower than in the part, where there is one.
+    for (foot, faces) in [(20.0, 12), (19.0, 20), (17.0, 20), (14.0, 18)] {
+        let part = [
+            cylinder([R, 0.0, 20.0], [-1.0, 0.0, 0.0], HOLE, 40.0),
+            cylinder([15.0, 0.0, H], [0.0, 0.0, -1.0], HOLE, H - foot),
+        ]
+        .iter()
+        .fold(cylinder([0.0; 3], [0.0, 0.0, 1.0], R, H), |b, t| cut(&b, t));
+        let made = shelled(&part, &[], 2.0).unwrap();
+        let below = if foot < 20.0 { foot - 2.0 } else { 20.0 };
+        let (r, out) = (HOLE + 2.0, R - 2.0);
+        let body = PI * R * R * H - crossed(HOLE, R, R - 40.0, [foot, H]);
+        let void = PI * out * out * (H - 4.0) - crossed(r, out, R - 42.0, [below, H - 2.0]);
+        holds(&format!("foot at {foot}"), &made, faces, body - void);
+    }
 }
