@@ -158071,8 +158071,8 @@ scx built rounds of 2 to 6.2 and refused 6.3 and up; the largest ball that fits 
   the unused part y = 0.2 x + 3 instead, its ball has the wedge ball's own normals and sense. It is the ball the plane was given by, or the edge itself
   grown to the size: each ball from the one before, halving a step that jumps, turns past 60 degrees or changes the sign of `(m0 x m1) . n` (a fold).
   - A foot that stops on a closed net's own seam is searched for again from the other end of the domain (20176-fillet-stem-foot; a capped foot past a bent wall).
-  - The march must come to the far end's ball, solved in its plane. Its last centre within a step of the plane is an end only where the supports are
-    tangent at the edge there. A plane that holds no ball at all gives no spine, and the edge's own march decides (a ball that rolls over before the
+  - The march must come to the far end's ball, solved in its plane. A last centre a step from the plane is no end (review 1260D). A round
+    runs out where one ball touches both faces at the end's point (`touching_centre`); faces in line there otherwise, or feet a search did not find, are undecided. A plane that holds no ball at all gives no spine, and the edge's own march decides (a ball that rolls over before the
     edge's end: r 1.9 beside an earlier round of 2). Else the end is undecided: `TraceError::EndBall`, which names no size.
   - The growth is sampled. A run on a spine with a grown end, or on a section a seam's joint is cut in, owes `EndBallGrown` (39) in both modes. Its
     stations are proved as before; that they are the edge's branch is what is owed. A ball given by a section that was not grown owes nothing.

@@ -79,9 +79,6 @@ pub(super) enum End {
     /// the next face), so there is nothing to grow. It is the round's only where a march from a
     /// ball that is the round's comes to it.
     Near(EndBall),
-    /// The supports stand tangent at the edge there, to [`TANGENT`]: the plane holds no corner
-    /// of theirs, and the round runs out in it.
-    Tangent,
 }
 
 impl End {
@@ -89,15 +86,14 @@ impl End {
     pub(super) const fn ball(self) -> Option<EndBall> {
         match self {
             Self::Given(b) | Self::Grown(b) => Some(b),
-            Self::Near(_) | Self::Tangent => None,
+            Self::Near(_) => None,
         }
     }
 
-    /// The centre a march that ends in the plane must come to; `None` at a tangent end.
-    pub(super) const fn centre(self) -> Option<Point3> {
+    /// The centre a march that ends in the plane must come to.
+    pub(super) const fn centre(self) -> Point3 {
         match self {
-            Self::Given(b) | Self::Grown(b) | Self::Near(b) => Some(b.centre),
-            Self::Tangent => None,
+            Self::Given(b) | Self::Grown(b) | Self::Near(b) => b.centre,
         }
     }
 }
@@ -107,7 +103,7 @@ impl End {
 pub(super) enum NoEnd {
     /// No ball is found in it.
     Empty,
-    /// It holds one, and that it is the round's is not decided.
+    /// It holds one, and that it is the round's is not decided; or the edge could not be read.
     Undecided,
 }
 
@@ -261,21 +257,21 @@ fn pick(
         Err(stopped) => stopped,
     };
     match (stopped, own.or(middle)) {
-        (Stopped::Tangent, _) => Ok(End::Tangent),
+        // a search that failed or was cut short tells nothing of the plane, and one near a
+        // corner of no angle finds no ball whether or not the plane holds one
+        (Stopped::Unread | Stopped::InLine, _) | (Stopped::Lost, Some(_)) => Err(NoEnd::Undecided),
         (Stopped::OffEdge, Some(ball)) => Ok(End::Near(ball)),
-        (_, None) => Err(NoEnd::Empty),
-        (Stopped::Lost, Some(_)) => Err(NoEnd::Undecided),
+        (Stopped::OffEdge | Stopped::Lost, None) => Err(NoEnd::Empty),
     }
 }
 
 /// Where a march that crosses its last plane ends: at `found`, the ball solved there from the
 /// march's last one, where the centres' path (`sense` its way against `m0 x m1`, `tan` its
 /// tangent before) does not turn back and it is the ball `to` the link is to end on. `None`
-/// where no ball was solved, or it is another. `to` is `None` at an end where the supports turn
-/// tangent ([`End::Tangent`]).
+/// where no ball was solved, or it is another.
 pub(super) fn arrived(
     found: Option<EndBall>,
-    to: Option<Point3>,
+    to: Point3,
     sense: f64,
     tan: Vec3,
     aim: f64,
@@ -283,7 +279,7 @@ pub(super) fn arrived(
     let ball = found?;
     let t = ball.tangent * sense;
     // each within `aim` of the one centre
-    let there = to.is_none_or(|c| (ball.centre - c).length() <= 2.0 * aim);
+    let there = (ball.centre - to).length() <= 2.0 * aim;
     (there && t.dot(tan) >= 0.0).then_some((ball.centre, t))
 }
 
@@ -325,10 +321,15 @@ fn normals(supports: &[Support; 2], [u0, u1]: [Point2; 2]) -> Option<[Vec3; 2]> 
 /// Why [`grown`] gives no ball.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Stopped {
-    /// The edge's point is not on both supports.
+    /// The edge's point is found not to be on both supports.
     OffEdge,
-    /// The supports are tangent at it.
-    Tangent,
+    /// Its feet were not found, or the budget or a stop ended the growth.
+    Unread,
+    /// The supports stand in line at it, to [`TANGENT`], and no ball grows from it. That alone is
+    /// no runout: their normals may face each other, the ball far off (review 1260D). A round
+    /// runs out where one ball touches both at the end's point (`touching_centre`), which is
+    /// read before this.
+    InLine,
     /// The growth folds, or loses the ball, before the asked size.
     Lost,
 }
@@ -361,7 +362,7 @@ fn grown(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<EndBall, Stopped> {
-    use Stopped::{Lost, OffEdge, Tangent};
+    use Stopped::{InLine, Lost, OffEdge, Unread};
     let (d, n) = (
         d.normalized().ok_or(Lost)?.as_vec(),
         n.normalized().ok_or(Lost)?.as_vec(),
@@ -371,7 +372,7 @@ fn grown(
         return Err(Lost);
     }
     let size = offsets[0].abs().max(offsets[1].abs());
-    let feet = edge_feet(supports, p, budget, stop).ok_or(OffEdge)?;
+    let feet = edge_feet(supports, p, budget, stop).ok_or(Unread)?;
     // an end that is not on both supports is no edge of theirs: nothing to grow
     let on = |s: &Support, at: Point2| (s.surface().point(at) - p).length() <= FINEST * size;
     if !supports.iter().zip(feet).all(|(s, at)| on(s, at)) {
@@ -382,7 +383,7 @@ fn grown(
     let mut m = normals(supports, feet).ok_or(Lost)?;
     let along = m[0].cross(m[1]);
     if !(along.length() > TANGENT) {
-        return Err(Tangent);
+        return Err(InLine);
     }
     let along = along * (1.0 / along.length());
     let sense = if along.dot(d) < 0.0 { -1.0 } else { 1.0 };
@@ -410,7 +411,7 @@ fn grown(
         let ahead = rate * (next - share);
         let guess = ball.centre + ahead;
         let (at, normal) = plane(next);
-        budget.charge(1).map_err(|_| Lost)?;
+        budget.charge(1).map_err(|_| Unread)?;
         let taken = solved(
             supports,
             ball.feet,
@@ -435,7 +436,8 @@ fn grown(
                 (ball, m, share) = (b, k, next);
                 step = f64::min(2.0 * step, GROWN);
             }
-            None if step > FINEST && !stop.is_set() => step *= 0.5,
+            None if stop.is_set() => return Err(Unread),
+            None if step > FINEST => step *= 0.5,
             None => return Err(Lost),
         }
     }
@@ -447,7 +449,7 @@ fn grown(
 mod tests {
     use std::sync::Arc;
 
-    use scx_curve::{Circle, Curve, Curve2, Line, Line2};
+    use scx_curve::{Circle, Curve, Curve2, Ellipse, Line, Line2};
     use scx_num::fmath;
     use scx_num::frame::{Frame, Sense};
     use scx_num::units::Length;
@@ -675,14 +677,12 @@ mod tests {
         let supports = shifted(false);
         let [x, _, shift] = centres();
         let (right, wrong) = (ball_at(&supports, x, 7.0), ball_at(&supports, shift, 7.0));
-        let (to, t) = (Some(right.centre), right.tangent);
+        let (to, t) = (right.centre, right.tangent);
         assert_eq!(arrived(None, to, 1.0, t, AIM), None);
-        assert_eq!(arrived(None, None, 1.0, t, AIM), None);
         assert_eq!(arrived(Some(wrong), to, 1.0, t, AIM), None);
         assert_eq!(arrived(Some(right), to, 1.0, -t, AIM), None);
         let at = Some((right.centre, t));
         assert_eq!(arrived(Some(right), to, 1.0, t, AIM), at);
-        assert_eq!(arrived(Some(right), None, 1.0, t, AIM), at);
         assert_eq!(
             arrived(Some(right), to, -1.0, -t, AIM),
             Some((right.centre, -t))
@@ -804,6 +804,138 @@ mod tests {
             let edge = Curve::Line(Line::new(p, d).unwrap());
             let got = marched(&supports, &edge, [0.0, 40.0], (false, 2.0), 3.0);
             assert_eq!(got.err(), Some(NoSpine::Missed));
+        }
+    }
+
+    /// Review 1260D's section, the plane y = 0 and the plane y = 5e-7 x above it, their normals
+    /// into the narrow wedge between them, so facing each other: along the edge at the origin they
+    /// stand in line to [`TANGENT`], and the wedge's ball of 1 is 4e6 away. No end there is the
+    /// round's, whichever way the edge runs, and no march ends in its plane. Nor does a search that
+    /// was stopped, or had no budget, say that a point is off the edge.
+    #[test]
+    fn two_faces_in_line_whose_normals_face_each_other_are_no_runout() {
+        let on = |up: Vec3, side: Side| {
+            let rail = Line2::new(Point2::ORIGIN, Vec2::new(1.0, 0.0)).unwrap();
+            let plane = Plane::new(Frame::new(Point3::ORIGIN, up, Vec3::Z).unwrap());
+            Support::new(Arc::new(Surface::Plane(plane)), side, Curve2::Line(rail))
+        };
+        let tilted = Vec3::new(-5e-7, 1.0, 0.0);
+        let supports = [on(Vec3::Y, Side::Front), on(tilted, Side::Back)];
+        for (from, d) in [(0.0, Vec3::Z), (40.0, -Vec3::Z)] {
+            let p = Point3::new(0.0, 0.0, from);
+            let feet = edge_feet(&supports, p, &mut Budget::unlimited(), &Stop::new());
+            let [m0, m1] = normals(&supports, feet.unwrap()).unwrap();
+            assert!(m0.dot(m1) < 0.0 && m0.cross(m1).length() < TANGENT);
+            // solved by hand: [`centre_on`] asks a corner of more than [`TANGENT`]
+            let centre = Point3::new(4e6, 1.0, from);
+            let feet = edge_feet(&supports, centre, &mut Budget::unlimited(), &Stop::new());
+            let far = EndBall {
+                centre,
+                tangent: d,
+                feet: feet.unwrap(),
+            };
+            for found in [[None, None], [Some(far), None], [None, Some(far)]] {
+                let got = pick(
+                    &supports,
+                    found,
+                    [1.0, 1.0],
+                    (p, d),
+                    (p, d),
+                    40.0,
+                    AIM,
+                    &mut Budget::unlimited(),
+                    &Stop::new(),
+                );
+                assert_eq!(got.unwrap_err(), NoEnd::Undecided);
+            }
+            let edge = Curve::Line(Line::new(p, d).unwrap());
+            let got = marched(&supports, &edge, [0.0, 40.0], (false, 2.0), 1.0);
+            assert!(matches!(got, Err(NoSpine::End { .. })), "{:?}", got.err());
+        }
+    }
+
+    /// Beside it, a real runout: two rods of radius 5 along x and z, whose edge, the ellipse
+    /// `x = z`, comes to (0, 5, 0), where their normals are one. The ball of 2 outside both
+    /// touches both there, its centre at (0, 7, 0); every centre has `x = z` and
+    /// `x^2 + y^2 = 49`. The march ends on it, and starts from it.
+    #[test]
+    fn a_round_runs_out_where_one_ball_touches_both() {
+        let on = |along: Vec3| {
+            let rail = Line2::new(Point2::ORIGIN, Vec2::new(1.0, 0.0)).unwrap();
+            let frame = Frame::new(Point3::ORIGIN, along, Vec3::Y).unwrap();
+            let rod = Cylinder::new(frame, Length::from_mm(5.0), Sense::Forward).unwrap();
+            let rod = Arc::new(Surface::Cylinder(rod));
+            Support::new(rod, Side::Front, Curve2::Line(rail))
+        };
+        let supports = [on(Vec3::X), on(Vec3::Z)];
+        let frame = Frame::new(
+            Point3::ORIGIN,
+            Vec3::new(1.0, 0.0, -1.0),
+            Vec3::new(1.0, 0.0, 1.0),
+        );
+        let long = Length::from_mm(5.0 * core::f64::consts::SQRT_2);
+        let edge =
+            Ellipse::new(frame.unwrap(), long, Length::from_mm(5.0), Sense::Forward).unwrap();
+        let edge = Curve::Ellipse(edge);
+        // the ellipse's top, at a quarter turn or three
+        let top = [0.5, 1.5].map(|k| k * core::f64::consts::PI);
+        let top = top.into_iter().find(|&t| edge.point(t).y > 0.0).unwrap();
+        for span in [[top - 1.0, top], [top, top + 1.0]] {
+            let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+            let mid = edge.point(0.5 * (span[0] + span[1]));
+            let feet = edge_feet(&supports, mid, &mut budget, &stop).unwrap();
+            let got = super::super::open_centre_spine(
+                &edge,
+                span,
+                &supports,
+                feet,
+                [2.0, 2.0],
+                None,
+                [None, None],
+                false,
+                AIM,
+                &mut budget,
+                &stop,
+            );
+            let spine = got.unwrap_or_else(|no| panic!("{span:?}: {no:?}")).spine;
+            let end = spine.point(top);
+            assert!(
+                (end - Point3::new(0.0, 7.0, 0.0)).length() <= AIM,
+                "{end:?}"
+            );
+            for i in 0..=8 {
+                let c = spine.point(span[0] + f64::from(i) / 8.0);
+                let off = fmath::hypot(c.x, c.y) - 7.0;
+                assert!((c.x - c.z).abs() <= 1e-4 && off.abs() <= 1e-4, "{c:?}");
+            }
+        }
+    }
+
+    /// A stop, or a budget spent, while an edge's feet are searched for is no edge off its faces:
+    /// the net's end is undecided, where the seed's ball would else have been its target.
+    #[test]
+    fn a_search_cut_short_does_not_take_a_seed_s_ball() {
+        let supports = section(false);
+        let right = ball_at(&supports, centres()[0], 7.0);
+        let stopped = Stop::new();
+        stopped.set();
+        for (mut budget, stop) in [
+            (Budget::unlimited(), stopped),
+            (Budget::new(0), Stop::new()),
+        ] {
+            let p = Point3::new(0.0, 0.0, 7.0);
+            let got = pick(
+                &supports,
+                [Some(right), None],
+                [1.0, 1.0],
+                (p, Vec3::Z),
+                (p, Vec3::Z),
+                1.0,
+                AIM,
+                &mut budget,
+                &stop,
+            );
+            assert_eq!(got.unwrap_err(), NoEnd::Undecided);
         }
     }
 

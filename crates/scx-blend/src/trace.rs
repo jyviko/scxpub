@@ -9540,8 +9540,8 @@ struct Centres {
 /// the one at `tb`, by arc length over `[ta, tb]`. The march stops at the step that would
 /// pass the end plane, and the end's centre is found in that plane from the last centre. Where
 /// the supports touch at the end (the round vanishes there) it is the ball touching both at
-/// the end point ([`touching_centre`], row PF1800); where they turn tangent there otherwise,
-/// the last centre, within a step of the plane. Row PF5581, as the pin's `c3_trace_start`:
+/// the end point ([`touching_centre`], row PF1800); where they stand in line there otherwise,
+/// the end is undecided. Row PF5581, as the pin's `c3_trace_start`:
 /// where the supports touch at an end, the march starts there, on the touching ball, and
 /// steps first along the chord to the other end's centre (a vanishing last end reverses the
 /// march, its path put back in the edge's direction after), so the centres next to the
@@ -9643,8 +9643,8 @@ fn open_centre_spine(
     // back in the edge's direction after it
     let told =
         |h: Option<Result<End, NoEnd>>| h.is_some_and(|h| h.is_ok_and(|h| h.ball().is_some()));
-    let reverse = touch_hi.is_some()
-        || (matches!(held_lo, Some(Ok(End::Near(_) | End::Tangent))) && told(held_hi));
+    let reverse =
+        touch_hi.is_some() || (matches!(held_lo, Some(Ok(End::Near(_)))) && told(held_hi));
     let ((_, from_dir), (to_pt, to_dir)) = if reverse {
         ((end.point, -end.d[0]), (start.point, -start.d[0]))
     } else {
@@ -9664,10 +9664,9 @@ fn open_centre_spine(
     // none there is no spine, and one that is not told is not decided
     let first = match from_held {
         None => None,
-        Some(Ok(end)) => match (end.ball(), end) {
-            (Some(ball), _) => Some(ball),
-            (None, End::Tangent) => return Err(Missed),
-            (None, _) => return Err(NoSpine::End { t: from_t }),
+        Some(Ok(end)) => match end.ball() {
+            Some(ball) => Some(ball),
+            None => return Err(NoSpine::End { t: from_t }),
         },
         Some(Err(NoEnd::Empty)) => return Err(Missed),
         Some(Err(NoEnd::Undecided)) => return Err(NoSpine::End { t: from_t }),
@@ -9675,8 +9674,7 @@ fn open_centre_spine(
     // row `PF1138`: the `to` end's centre, so the march ends where it crosses that end's plane
     // at that centre. A link that turns back on itself (a loop's long link) has its end plane
     // facing its start, so the start already lies past it; the plane alone would end the march
-    // at its first step. Only where the supports turn tangent there does the plane
-    // alone end it, as below. Where the supports touch there, it is the touching ball (row
+    // at its first step. Where the supports touch there, it is the touching ball (row
     // PF1800): the march's last centre is up to a step short of it, a share of the edge's
     // length, and a closing piece run from that far off the end stood off tangent by a gap
     // that grew with the part. A plane that does not tell which ball is the round's is an end no
@@ -9684,7 +9682,7 @@ fn open_centre_spine(
     // march decides there (a ball that rolls over onto the next face before the edge's end has
     // no centre in the plane at it: `end_rail_rollover`, r 1.9 against an earlier round of 2)
     let to_centre = match (to_touch, to_held) {
-        (Some(c), _) => Some(c),
+        (Some(c), _) => c,
         (None, Some(Ok(end))) => end.centre(),
         (None, Some(Err(NoEnd::Undecided))) => return Err(NoSpine::End { t: to_t }),
         (None, Some(Err(NoEnd::Empty)) | None) => return Err(Missed),
@@ -9708,7 +9706,7 @@ fn open_centre_spine(
             return Err(Missed);
         };
         uv = feet;
-        let chord = to_centre.map(|o| o - c).filter(|d| d.length() > aim);
+        let chord = Some(to_centre - c).filter(|d| d.length() > aim);
         (c, chord.map_or_else(|| unit(from_dir), unit), None)
     };
     let uv_from = uv;
@@ -9716,19 +9714,16 @@ fn open_centre_spine(
     // chord between its end centres, which the path is no shorter than): the edge's length
     // is a ball's width round a centre curve that can be far shorter, and a step by it
     // leaves the centre curve at once
-    if chord && let Some(c) = to_centre {
-        let l = (c - x0).length();
+    if chord {
+        let l = (to_centre - x0).length();
         if l > 0.0 {
             h = l / CENTRE_STEPS;
         }
     }
     let past_end = |x: Point3, pred: Point3, h: f64| {
         let (a, b) = ((x - to_pt).dot(to_dir), (pred - to_pt).dot(to_dir));
-        b >= 0.0
-            && to_centre.is_none_or(|c| {
-                // the step's crossing of the end plane, within a step of the end's centre
-                a < 0.0 && (x + (pred - x) * (a / (a - b)) - c).length() <= h
-            })
+        // the step's crossing of the end plane, within a step of the end's centre
+        a < 0.0 && b >= 0.0 && (x + (pred - x) * (a / (a - b)) - to_centre).length() <= h
     };
     let mut path = vec![(0.0, x0, tan)];
     let (mut x, mut s) = (x0, 0.0);
@@ -9739,9 +9734,7 @@ fn open_centre_spine(
         if past_end(x, pred, h) {
             // the end's centre: where the supports touch at the end, the ball touching both
             // there; else the end's own ball, solved in its plane from the last one
-            // ([`end_ball::arrived`]). Only where the supports turn tangent there (a round
-            // running on into an earlier one) may none be found, and the last centre, within a
-            // step of that plane, is the end
+            // ([`end_ball::arrived`])
             if let Some(c) = to_touch {
                 s += (c - x).length();
                 path.push((s, c, unit(to_dir)));
@@ -9763,11 +9756,6 @@ fn open_centre_spine(
                 uv = last.map_or(uv, |b| b.feet);
                 s += (y - x).length();
                 path.push((s, y, t1));
-            } else if to_centre.is_none() && last.is_none() {
-                let off = (x - to_pt).dot(to_dir) / to_dir.length();
-                if !(off.abs() <= h) || path.len() < 2 {
-                    return Err(Missed);
-                }
             } else {
                 return Err(NoSpine::End { t: to_t });
             }
