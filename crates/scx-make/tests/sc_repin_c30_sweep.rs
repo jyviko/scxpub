@@ -16,7 +16,7 @@ use scx_make::{
     torus,
 };
 use scx_num::budget::{Budget, Stop};
-use scx_num::fmath::{acos, cos};
+use scx_num::fmath::{acos, cos, sin};
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
@@ -221,6 +221,29 @@ fn ring(big: f64, small: f64, axis: Vec3, x: Vec3) -> Brep {
     .body
 }
 
+/// What a ring of radii `big` and `small` slid `l` in its own plane fills, `l` shorter than its
+/// hole is wide everywhere: each slice's outer disc met by its move, a stadium, less the lens
+/// the hole's disc shares with itself moved by `l`. Over `z = small sin a`, where it is smooth
+/// (Simpson, 2000 steps).
+fn slid_short(big: f64, small: f64, l: f64) -> f64 {
+    let slice = |w: f64| {
+        let (out, hole) = (big + small * w, big - small * w);
+        let lens = 2.0 * hole * hole * acos(l / (2.0 * hole))
+            - l / 2.0 * (4.0 * hole * hole - l * l).sqrt();
+        PI * out * out + 2.0 * out * l - lens
+    };
+    let n = 2000;
+    let step = PI / f64::from(n);
+    let sum: f64 = (0..=n)
+        .map(|k| {
+            let c = sin(step * f64::from(k));
+            let weight = f64::from(if k == 0 || k == n { 1 } else { 2 + 2 * (k % 2) });
+            weight * slice(c) * c
+        })
+        .sum();
+    sum * small * step / 3.0
+}
+
 /// #36449: a ring slid past its hole in its own plane fills each height's stadium:
 /// `4 R r L + pi r^2 L + pi (2 R^2 r + pi R r^2 + 4 r^3 / 3)`; along its axis, itself and
 /// `4 pi R r L`.
@@ -244,12 +267,47 @@ fn a_torus_carried_along_a_line_keeps_its_holes_track() {
             whole(1.862, 0.514, 3.84),
             1e-9,
         ),
+        (3.0, 1.0, [2.5, 0.0, 0.0], 117.962_854_036_691_8, 1e-6),
+        (3.0, 1.0, [-1.5, 2.0, 0.0], 117.962_854_036_691_8, 1e-6),
+        (3.0, 1.0, [5.0, 0.0, 0.0], 165.925_114_690_665_9, 1e-6),
+        (40.0, 15.0, [60.0, 0.0, 0.0], 439_048.525_831_718_9, 1e-6),
         (3.0, 1.0, [0.0, 0.0, 4.0], axial(3.0, 1.0, 4.0), 1e-9),
         (3.0, 1.0, [0.0, 0.0, -0.5], axial(3.0, 1.0, 0.5), 1e-9),
+        (10.0, 1.0, [0.5, 0.0, 0.0], 237.389_825_574_840_1, 1e-6),
     ] {
         let tool = ring(big, r, Vec3::Z, Vec3::X);
         let motion = slide(by[0], by[1], by[2]);
         wrong.ask(&format!("{big} / {r} by {by:?}"), &tool, &motion, want, rel);
+    }
+    wrong.none();
+}
+
+/// #36449 and #36739: a ring standing on its edge, moved a little in its own plane.
+#[test]
+fn a_standing_ring_moved_a_little_is_whole() {
+    let known = slid_short(3.0, 1.0, 0.3);
+    assert!((known - 66.415_574_118).abs() < 1e-8, "{known}");
+    let mut wrong = Tally::default();
+    for (big, r, lengths) in [
+        (3.0, 1.0, &[0.1, 0.2, 0.3, 0.5, 1.0, 2.5][..]),
+        (2.0, 0.419, &[0.4]),
+        (3.0, 1.128, &[0.6]),
+        (3.0, 0.898, &[0.032]),
+        (2.0, 0.865, &[0.0276]),
+        (3.0, 1.172, &[0.0359]),
+    ] {
+        // The seam ahead of the move, and square to it.
+        for (seam, x) in [("y", Vec3::Y), ("z", Vec3::Z)] {
+            let tool = ring(big, r, Vec3::X, x);
+            for &l in lengths {
+                let want = slid_short(big, r, l);
+                for by in [[0.0, l, 0.0], [0.0, 0.0, -l], [0.0, 0.6 * l, 0.8 * l]] {
+                    let motion = slide(by[0], by[1], by[2]);
+                    let what = format!("{big} / {r}, seam {seam}, by {by:?}");
+                    wrong.ask(&what, &tool, &motion, want, 1e-6);
+                }
+            }
+        }
     }
     wrong.none();
 }
@@ -341,13 +399,25 @@ fn hollow_tools_carried_a_little_or_a_lot() {
     // The quarter turn's track: the disc of radius 3 and a quarter of the ring from 7 to 13.
     let quarter = turn_at([10.0, 0.0, 0.0], 1.0, FRAC_PI_2);
     let turned = 4.0 * (9.0 * PI + 30.0 * PI);
-    let long = 36.0 * PI + 216.0;
+    let (long, little) = (36.0 * PI + 216.0, 36.0 * PI + 24.0);
     let mut wrong = Tally::default();
     for (name, tool, motion, want) in [
         ("tube far", &tube, slide(9.0, 0.0, 0.0), long),
+        (
+            "tube near",
+            &tube,
+            slide(0.6, 0.8, 0.0),
+            little - 4.0 * lens(2.0, 1.0),
+        ),
         ("tube up", &tube, slide(0.0, 0.0, 2.0), 30.0 * PI),
         ("tube turned", &tube, quarter, turned),
         ("cup far", &cup, slide(9.0, 0.0, 0.0), long),
+        (
+            "cup near",
+            &cup,
+            slide(0.6, 0.8, 0.0),
+            little - 3.0 * lens(2.0, 1.0),
+        ),
         ("cup up", &cup, slide(0.0, 0.0, 2.0), 42.0 * PI),
         ("cup down", &cup, slide(0.0, 0.0, -2.0), 42.0 * PI),
         ("cup turned", &cup, quarter, turned),

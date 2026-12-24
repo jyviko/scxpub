@@ -28,8 +28,15 @@
 //! `T` is not `T'` (a torus's hole), `T` meets that circle in `[lo, hi]` less gaps, each no
 //! wider than the hole's reach `g` makes it (`2 asin(g / d)` about `A` at distance `d`, `2 g`
 //! along a slide); when every gap is no wider than the motion, each gap point is reached
-//! from the arc before it, so `T` sweeps what `T'` does. A motion shorter than a gap is
+//! from the arc before it, so `T` sweeps what `T'` does. A turn shorter than a gap is
 //! refused ([`SweepSolidUnsupported::Gap`]).
+//!
+//! **A slide shorter than a gap** (solidcore#36449, #36739: a ring moved less than its hole).
+//! Where the gap `H` holds every point of `T'` nearer `B` than its wall, a disc at each
+//! height, a point `q` of the filled sweep is missed when the whole segment `[q - v, q]` lies
+//! in `H`; a disc is convex, so that is when both its ends do. So `S` is the filled sweep less
+//! `H ∩ (H + v)`. A gap about the axis with material inside it (a ring groove in a face) has
+//! no such rule and stays refused.
 //!
 //! The pieces' walls are revolves and an extrusion of `M`'s lines and arcs (planes,
 //! cylinders, cones, spheres and tori), and they meet only along `M`'s boundary on `P0` and
@@ -163,6 +170,8 @@ struct Hull {
     reach: f64,
     /// The farthest `x` of a gap (`M` less `T`'s section), 0 when there is none.
     gap: f64,
+    /// The gaps.
+    gaps: Vec<Region>,
     /// The right chain, from its lowest point to its highest, each piece rising.
     chain: Vec<Segment>,
 }
@@ -478,8 +487,81 @@ fn hull(body: &Brep, frame: &Frame, cx: &mut Cx<'_>) -> Result<Hull, SweepSolidE
         half,
         reach,
         gap,
+        gaps: gaps.into_iter().map(|g| g.region).collect(),
         chain,
     })
+}
+
+/// The solid of revolution about `B` of one of `hull`'s gaps ([`Hull::gaps`]), run on past
+/// `T'` where the gap opens in its end plane, so cutting it out leaves no face on that plane.
+/// `None` when the gap is not a disc about `B` at every height.
+fn hollow(
+    gap: &Region,
+    hull: &Hull,
+    frame: &Frame,
+    cx: &mut Cx<'_>,
+) -> Result<Option<Brep>, SweepSolidError> {
+    let res = cx.doc.resolution();
+    let zone = res.zone().mm();
+    let (Some(bottom), Some(top)) = (
+        hull.chain.first().map(|s| s.start().y),
+        hull.chain.last().map(|s| s.end().y),
+    ) else {
+        return Ok(None);
+    };
+    let past = hull.reach;
+    let right = rect([0.0, 2.0 * past], [bottom - past, top + past], res)?;
+    let halves = planar(
+        core::slice::from_ref(gap),
+        &[&right],
+        RegionOp::Intersect,
+        cx,
+    )?;
+    let [half] = halves.as_slice() else {
+        return Ok(None);
+    };
+    if !half.holes().is_empty() {
+        return Ok(None);
+    }
+    let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
+    // Its height along the axis, and its wall counter-clockwise: rising only, so each height
+    // meets it once.
+    let mut axis = 0.0;
+    for seg in half.outer().segments() {
+        for piece in monotone(seg, zone)? {
+            let (a, b) = (piece.start(), piece.end());
+            lo = lo.min(a.y);
+            hi = hi.max(a.y);
+            if a.x <= zone && b.x <= zone && matches!(piece, Segment::Line { .. }) {
+                axis += a.y - b.y;
+            } else if b.y < a.y - zone {
+                return Ok(None);
+            }
+        }
+    }
+    if (axis - (hi - lo)).abs() > zone {
+        return Ok(None);
+    }
+    let mut parts = vec![half.clone()];
+    for (end, open, y) in [
+        (top, hi >= top - zone, [top, top + past]),
+        (bottom, lo <= bottom + zone, [bottom - past, bottom]),
+    ] {
+        let mut wide: f64 = 0.0;
+        for p in half.outer().segments().iter().map(Segment::start) {
+            if (p.y - end).abs() <= zone {
+                wide = wide.max(p.x);
+            }
+        }
+        if open && wide > zone {
+            parts.push(rect([0.0, wide], y, res)?);
+        }
+    }
+    let joined = planar(&parts, &[], RegionOp::Union, cx)?;
+    let [region] = joined.as_slice() else {
+        return Ok(None);
+    };
+    Ok(Some(revolve(region, frame, Turn::Full, cx)?.body))
 }
 
 /// `region` with every segment mapped by [`mapped`].
@@ -927,7 +1009,7 @@ pub(crate) fn slide(
 ///
 /// # Errors
 ///
-/// As [`slide`]'s, [`SweepSolidUnsupported::Gap`] for a hole about the axis wider than the
+/// As [`slide`]'s, [`SweepSolidUnsupported::Gap`] for a groove about the axis wider than the
 /// slide among them.
 pub(crate) fn across(
     body: &Brep,
@@ -963,8 +1045,22 @@ fn square(
     })?;
     let hull = hull(body, &frame_b, cx)?;
     let len = v.length();
-    if 2.0 * hull.gap > len {
-        return Err(SweepSolidError::Unsupported(SweepSolidUnsupported::Gap));
+    let end = Affine::translation(v);
+    // What the slide never reaches, a piece for each gap wider than it.
+    let mut missed: Vec<Brep> = Vec::new();
+    for gap in &hull.gaps {
+        let mut reach: f64 = 0.0;
+        for seg in gap.outer().segments() {
+            reach = reach.max(x_reach(seg)?);
+        }
+        if 2.0 * reach <= len {
+            continue;
+        }
+        let Some(hollow) = hollow(gap, &hull, &frame_b, cx)? else {
+            return Err(SweepSolidError::Unsupported(SweepSolidUnsupported::Gap));
+        };
+        let on = moved(&hollow, &end, doc)?;
+        missed.push(boolean_all(&hollow, &[&on], BooleanOp::Intersect, cx)?.body);
     }
     // The band: M extruded along the slide. In a frame whose z is the slide and x is `e`,
     // y is minus `B`'s direction.
@@ -974,8 +1070,18 @@ fn square(
     let band_region = region_mapped(&hull.full, true, 0.0, doc.resolution())?;
     let band = extrude_walls(&band_region, &frame_s, [0.0, len], doc)?;
     let [back, front] = halves(&hull, &frame_b, cx)?;
-    let front = moved(&front, &Affine::translation(v), doc)?;
-    stitched(&[back, band, front], cx)
+    let front = moved(&front, &end, doc)?;
+    let filled = stitched(&[back, band, front], cx)?;
+    if missed.is_empty() {
+        return Ok(filled);
+    }
+    let missed: Vec<&Brep> = missed.iter().collect();
+    let done = boolean_all(&filled.body, &missed, BooleanOp::Subtract, cx)?;
+    Ok(Swept {
+        body: done.body,
+        warnings: done.report.warnings,
+        ..filled
+    })
 }
 
 /// [`sweep_solid`](crate::sweep_solid)'s slide by `v` (unit `dir`) along the axis of a body
