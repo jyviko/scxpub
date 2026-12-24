@@ -1457,3 +1457,128 @@ fn the_halvings_by_weight_are_paid_for() {
         FitError::Exhausted(scx_num::budget::Exhausted { limit })
     );
 }
+
+/// A curve that says its knots are joints ([`CurveFn::joints`]).
+struct Jointed {
+    curve: NurbsCurve<2>,
+    joints: Vec<Joint>,
+}
+
+impl CurveFn<2> for Jointed {
+    fn domain(&self) -> Extent1d {
+        self.curve.domain()
+    }
+
+    fn breaks(&self) -> &[f64] {
+        self.curve.breaks()
+    }
+
+    fn eval<T: Trig>(&self, t: T) -> [T; 2] {
+        CurveFn::eval(&self.curve, t)
+    }
+
+    fn joints(&self) -> &[Joint] {
+        &self.joints
+    }
+}
+
+/// The certificate of a fit of [`Jointed`]: the largest distance at 17 parameters of a span.
+struct Seen17<'a>(&'a NurbsCurve<2>);
+
+impl SpanCertificate<2> for Seen17<'_> {
+    type Error = FitError;
+
+    fn certify(
+        &mut self,
+        fit: &NurbsCurve<2>,
+        spans: &[Extent1d],
+        _within: f64,
+        _budget: &mut Budget,
+        _stop: &Stop,
+    ) -> Result<Vec<Certified>, FitError> {
+        let seen = |s: &Extent1d| {
+            (0..17).fold(0.0, |most: f64, i| {
+                let t = s.min() + (s.max() - s.min()) * f64::from(i) / 16.0;
+                let [p, q] = [fit, self.0].map(|c| CurveFn::eval(c, t));
+                most.max((p[0] - q[0]).abs().max((p[1] - q[1]).abs()))
+            })
+        };
+        let of = |d: f64| Certified {
+            bound: d,
+            lower: d,
+            method: scx_num::cert::Method::Interval,
+            floor: false,
+        };
+        Ok(spans.iter().map(|s| of(seen(s))).collect())
+    }
+}
+
+/// Row PF8096: a fit that ends within 64 rounds is bit for bit the one of a source with no
+/// joints; one that needs more knots than that is cut at the joints from there on, and takes few
+/// more rounds where halving alone takes one a cut. Joints a rounding below where halvings cut
+/// leave no room for samples beside them: with those alone the long fit is met all the same.
+#[test]
+fn a_fit_of_up_to_64_rounds_is_the_same_with_joints_and_without() {
+    let mut rng = scx_num::hash::Rng::new(8_096);
+    let mut share = move || rng.next_f64();
+    for (spans, long) in [(1, false), (4, false), (9, false), (400, true)] {
+        // Gaps within a factor 4 of each other.
+        let mut inner = vec![0.0];
+        let mut total = 0.0;
+        for _ in 0..spans {
+            total += 1.0 + 3.0 * share();
+            inner.push(total);
+        }
+        for t in &mut inner {
+            *t /= total;
+        }
+        let mut knots = vec![0.0; 3];
+        knots.extend(&inner);
+        knots.extend([1.0; 3]);
+        let points = (0..spans + 3)
+            .map(|i| [i as f64 / (spans + 2) as f64, 1e-3 * share()])
+            .collect();
+        let curve = NurbsCurve::new(KnotVector::new(3, knots).unwrap(), points, None).unwrap();
+        let joints: Vec<Joint> = inner[1..spans]
+            .iter()
+            .map(|&at| Joint { at, times: 1 })
+            .collect();
+        let aim = FitAim {
+            within: 5e-5,
+            degree: 3,
+            start: None,
+            end: None,
+        };
+        let fit = |joints: &[Joint]| {
+            let source = Jointed {
+                curve: curve.clone(),
+                joints: joints.to_vec(),
+            };
+            let (mut seen, mut budget) = (Seen17(&curve), Budget::unlimited());
+            fit_within_by(&source, &aim, &mut seen, &mut budget, &Stop::new()).unwrap()
+        };
+        let (own, plain) = (fit(&joints), fit(&[]));
+        assert_eq!(own.ended, Ended::Within, "{spans}");
+        assert!(own.bound <= aim.within, "{spans}: {}", own.bound);
+        if long {
+            assert!(own.fits > 64 && own.fits <= 64 + 40, "{} rounds", own.fits);
+            assert!(plain.fits > 2 * own.fits, "{} rounds", plain.fits);
+            let beside: Vec<Joint> = (1..64)
+                .map(|i| (f64::from(i) / 64.0).next_down())
+                .map(|at| Joint { at, times: 1 })
+                .collect();
+            let halved = fit(&beside);
+            assert_eq!(halved.ended, Ended::Within);
+            assert!(halved.bound <= aim.within, "{}", halved.bound);
+        } else {
+            assert!(own.fits <= 64, "{spans}: {} rounds", own.fits);
+            assert_eq!(own.fits, plain.fits, "{spans}");
+            assert_eq!(own.bound.to_bits(), plain.bound.to_bits(), "{spans}");
+            let bits = |c: &NurbsCurve<2>| -> Vec<u64> {
+                let points = c.points().iter().flatten();
+                points.chain(c.knots()).map(|x| x.to_bits()).collect()
+            };
+            assert_eq!(bits(&own.curve), bits(&plain.curve), "{spans}");
+        }
+    }
+}

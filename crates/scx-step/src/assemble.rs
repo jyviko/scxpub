@@ -2088,6 +2088,15 @@ impl<'a> Assembler<'a> {
                             entity: face.entity,
                             waits: Waits::PcurveFit,
                         },
+                        // A search that ran out names the edge and what ran out.
+                        PcurveWriteError::Fit {
+                            edge,
+                            cause: cause @ FitCause::Missed { .. },
+                        } if fit.entities.contains_key(&edge) => BuildError::Unfitted {
+                            face: face.entity,
+                            edge: fit.entities.get(&edge).copied().unwrap_or(face.entity),
+                            cause,
+                        },
                         // A fit that fails waits for the fitter, as the pin's fit refusal
                         // does; a stop stays the caller's, and a budget that runs out is the
                         // caller's limit, not the fitter's refusal.

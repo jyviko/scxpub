@@ -67,7 +67,7 @@ use scx_num::math::EFF_ZERO;
 use scx_num::units::{Accuracy, Length, Resolution};
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::Point3;
-use scx_nurbs::fit::FitError;
+use scx_nurbs::fit::{Ended, FitError};
 use scx_nurbs::{Approach, NurbsCurve};
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_surface::{
@@ -4889,7 +4889,12 @@ pub enum FitCause {
     /// The caller stopped it.
     Stopped,
     /// The search ended with no finite bound.
-    Missed,
+    Missed {
+        /// What ran out.
+        ended: Ended,
+        /// The control points of the last fit made.
+        points: usize,
+    },
 }
 
 impl FitCause {
@@ -4908,7 +4913,10 @@ impl FitCause {
             PcurveFitError::Fit(f) => Self::Fit(f),
             PcurveFitError::Exhausted(x) => Self::Exhausted(x),
             PcurveFitError::Stopped => Self::Stopped,
-            PcurveFitError::Missed { .. } => Self::Missed,
+            PcurveFitError::Missed { ended, ref fit } => Self::Missed {
+                ended,
+                points: fit.pcurve.points().len(),
+            },
             // A pole crossing is the writer's own `CrossesPole`, mapped before this.
             PcurveFitError::CrossesPole { .. } => Self::Defect {
                 reason: "pole crossing past the exact writer",
@@ -4930,9 +4938,10 @@ impl FitCause {
             // limit, not a fault in the caller's topology (BO40a); so is a curve that leaves
             // the axis along it, whose angle the fit takes no limit of
             // (`PcurveFitError::PoleTangent`'s own kind, row `PF3739`).
-            Self::ProceduralFace | Self::Missed | Self::WideBand | Self::PoleTangent { .. } => {
-                ErrorKind::Unsupported
-            }
+            Self::ProceduralFace
+            | Self::Missed { .. }
+            | Self::WideBand
+            | Self::PoleTangent { .. } => ErrorKind::Unsupported,
             Self::Fit(e) => e.kind(),
             Self::Defect { .. } => ErrorKind::Defect,
             Self::Exhausted(_) => ErrorKind::Exhausted,
@@ -4956,7 +4965,7 @@ impl FitCause {
             Self::Fit(e) => e.name(),
             Self::Exhausted(_) => "fit_pcurve_exhausted",
             Self::Stopped => "fit_pcurve_stopped",
-            Self::Missed => "fit_pcurve_missed",
+            Self::Missed { .. } => "fit_pcurve_missed",
         }
     }
 }
@@ -4981,7 +4990,10 @@ impl fmt::Display for FitCause {
             Self::Fit(e) => write!(f, "{e}"),
             Self::Exhausted(_) => f.write_str("budget ran out with no certified span"),
             Self::Stopped => f.write_str("stopped"),
-            Self::Missed => f.write_str("search ended with no finite bound"),
+            Self::Missed { ended, points } => write!(
+                f,
+                "search ended with no finite bound at {points} control points: {ended}"
+            ),
         }
     }
 }
