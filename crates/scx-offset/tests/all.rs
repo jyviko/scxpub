@@ -214,6 +214,7 @@ mod shell_under_g2_corner;
 mod shell_walls_cross;
 mod slab_under_pole;
 mod slant_cut_round;
+mod spline_round_shell;
 mod split_pocket;
 mod step_fillet;
 mod step_frames;

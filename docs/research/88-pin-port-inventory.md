@@ -153581,3 +153581,17 @@ shared side any more (no span lies in a strip), so none of the above applies. Un
 - From #35872 only its lone chamfers are taken here, the upright held to D59 (docs/12 `chamfer-section-chord-setback`).
 - Tests: `scx-blend` `pin_c28_arc_ends`.
 - sampled: no new site. retries: none. splits: none.
+
+### PF7687 as built (2026-12-24): a round on a wall whose offset is creased moves in place
+
+- The case: a block with a closed spline outline, its rim rounded 3, its side drafted 3 degrees, hollowed. The drafted wall is a
+  quintic net once differentiable at the outline's old joints. The net fitted to its offset has a knot of its degree's multiplicity
+  at each (`joints`, the pin's `offset_knots`), and its two sides' tangent planes stand about 1e-6 apart there. The round rolled
+  again on that net stepped at a crease by more than the rail's tolerance, or its station there did not settle.
+- The rule (`blends::crosses_crease`): a constant circle asked with both its supports is moved in place (`Route::Moved`) where its
+  rail runs over a line of a support across which the support's offset is only continuous (`Offset::creased`: the fit's own decision,
+  read from the wall's knots before anything is fitted). Asked once, up front, the same in Prove and Sample; nothing is tried first.
+  Every other round takes the route it took.
+- The pin moves a round in place on every wall whose offset is no B-spline (`procedural_offset`, `replace_implicit_offsets`), so on
+  a smooth spline wall too. There scx makes the round again on the offset walls, as before.
+- sampled: `Owed::MovedRound`, in both modes. retries: none.
