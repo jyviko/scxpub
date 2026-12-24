@@ -153,7 +153,7 @@ pub(super) fn trim(
         },
         |d| Some(&d.report),
     )?;
-    section(raised, id, target, behind, cx, budget)
+    section(raised, id, target, behind, None, cx, budget)
 }
 
 fn section(
@@ -161,6 +161,7 @@ fn section(
     id: FaceId,
     target: &Surface,
     behind: bool,
+    request: Option<super::Request<'_>>,
     cx: &mut Cx<'_>,
     mut budget: scx_brep::op::StepBudget,
 ) -> Result<Option<Done<Moved>>, OffsetError> {
@@ -205,7 +206,16 @@ fn section(
     if !found || made.body.face(id).is_some() {
         return Err(super::topology(&[id]));
     }
+    // The cutter supplies its own plane frame. Reapply an explicit
+    // replacement to every retained cap before checking the result.
+    if let Some(request) = request {
+        made = super::support_chart(made, id, request, cx)?;
+    }
     cx.metered(&mut budget, |cx| crate::join::gate(&made.body, cx))?;
+    made.report = Report {
+        work: budget.used(),
+        ..made.report
+    };
     Ok(Some(made))
 }
 
@@ -295,22 +305,81 @@ pub(super) fn recess(
     })?;
     if event.is_none() {
         if d > 0. {
-            return cx.metered(&mut budget, |cx| {
+            let result = cx.metered(&mut budget, |cx| {
                 super::return_bevel::restore(b, id, p, n, d, request, cx)
-            });
+            })?;
+            return Ok(result.map(|mut made| {
+                made.report = Report {
+                    work: budget.used(),
+                    ..made.report
+                };
+                made
+            }));
         }
         if scan(cx, &mut budget, |tick| crosses(b, face, p, n, d, tick))?.is_none() {
             return Ok(None);
         }
     }
-    let stock = if matches!(event, Some(flat::Event::Shorten | flat::Event::Gone(_))) {
-        // Rejoin the wall before cutting. The original plane would
-        // truncate the new section on the outward stroke.
-        let mut healed = super::stage(
+    let lift = match &event {
+        Some(flat::Event::Lift(end) | flat::Event::Clear(end, ..)) => Some(*end),
+        _ => None,
+    };
+    let remove = lift.unwrap_or(id);
+    let stock =
+        if lift.is_some() || matches!(event, Some(flat::Event::Shorten | flat::Event::Gone(_))) {
+            // Rejoin the wall before cutting. The original plane would
+            // truncate the new section on the outward stroke.
+            let mut healed = super::stage(
+                cx,
+                &mut budget,
+                |cx| {
+                    scx_local::delete_faces(b, &[remove], cx)
+                        .map(Done::kind)
+                        .map_err(|e| match e {
+                            scx_local::LocalError::Stopped => OffsetError::Stopped,
+                            other => OffsetError::Local(other),
+                        })
+                },
+                |v| Some(&v.report),
+            )?;
+            if let Some(flat::Event::Gone(left)) = event {
+                if let Some(left) = left {
+                    healed = without(healed, id, left, cx)?;
+                }
+                cx.metered(&mut budget, |cx| crate::join::gate(&healed.body, cx))?;
+                healed.report = Report {
+                    work: budget.used(),
+                    ..healed.report
+                };
+                return Ok(Some(healed));
+            }
+            healed
+        } else {
+            Done::new(
+                b.clone(),
+                scx_brep::Changes::default(),
+                Report::empty(budget.used()),
+            )
+        };
+    // Lifting the fixed end reunites the chord on the axial
+    // side. Move the picked support there and trim it back to
+    // the original fixed plane.
+    if remove != id {
+        let kept = stock.changes.faces.kept(id);
+        let [picked] = kept.as_slice() else {
+            return Err(super::topology(&[id]));
+        };
+        // An end that goes altogether needs to travel no further than
+        // clear of the other plane.
+        let (target, left, goes) = match event {
+            Some(flat::Event::Clear(_, clear, left)) => (clear, left, true),
+            _ => (target.clone(), None, false),
+        };
+        let moved = super::stage(
             cx,
             &mut budget,
             |cx| {
-                scx_local::delete_faces(b, &[id], cx)
+                scx_local::replace_faces(&stock.body, &[(*picked, target.clone())], cx)
                     .map(Done::kind)
                     .map_err(|e| match e {
                         scx_local::LocalError::Stopped => OffsetError::Stopped,
@@ -319,26 +388,30 @@ pub(super) fn recess(
             },
             |v| Some(&v.report),
         )?;
-        if let Some(flat::Event::Gone(left)) = event {
-            if let Some(left) = left {
-                healed = without(healed, id, left, cx)?;
-            }
-            cx.metered(&mut budget, |cx| crate::join::gate(&healed.body, cx))?;
-            healed.report = Report {
-                work: budget.used(),
-                ..healed.report
-            };
-            return Ok(Some(healed));
+        let cap = b.face(remove).ok_or_else(|| super::topology(&[id]))?;
+        let made = section(
+            stock.then(moved),
+            remove,
+            cap.surface(),
+            cap.shell(FaceSide::Back).region().is_solid(),
+            None,
+            cx,
+            budget,
+        )?;
+        // The section only looks for the fixed plane it cuts at.
+        if goes
+            && made
+                .as_ref()
+                .is_some_and(|m| !m.changes.faces.kept(id).is_empty())
+        {
+            return Err(super::topology(&[id]));
         }
-        healed
-    } else {
-        Done::new(
-            b.clone(),
-            scx_brep::Changes::default(),
-            Report::empty(budget.used()),
-        )
-    };
-    section(stock, id, target, behind, cx, budget)
+        return match (made, left) {
+            (Some(made), Some(left)) => without(made, id, left, cx).map(Some),
+            (made, _) => Ok(made),
+        };
+    }
+    section(stock, id, target, behind, Some(request), cx, budget)
 }
 
 /// `healed` with the segment under the resolution that the moved flat
