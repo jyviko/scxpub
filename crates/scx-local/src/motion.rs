@@ -197,9 +197,9 @@ pub enum MoveRefusal {
         /// The faces moved.
         faces: Vec<FaceId>,
     },
-    /// A moved face would go past the floor of a hole in it, or the top of a boss on it, and past
-    /// other faces: what stood under the floor would be left as a step over the moved face, or a
-    /// pit over the boss.
+    /// A moved face would go past the floor of a hole in it, the top of a boss on it or, moved into
+    /// the material, the end of a wall at its outline, and past other faces: what stood under the
+    /// floor would be left as a step over the moved face, or a pit over the boss.
     PassesEnd {
         /// The faces moved.
         faces: Vec<FaceId>,

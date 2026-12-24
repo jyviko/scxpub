@@ -32,6 +32,11 @@
 //! Past the hole's floor the gap goes on, and the material under the floor would stand in it as a
 //! step over the moved face; past a boss's top it would be a pit. A move that leaves either is
 //! refused ([`MoveRefusal::PassesEnd`], row PF8465): the space made without the gap is the cure.
+//! So is one past the foot of a wall at the face's outer outline, a shelf or a notch in the part's
+//! side, whose foot would stand the same way. That takes a boss sunk into its plate too: its pocket
+//! would be right, but only a foot shown to run all round it in one plate would tell it from a shelf.
+//! An added space is not asked at the outline: its side stands there by right where it closes the
+//! mouth of a bore in the wall beside it, or rises past the wall as a step the other way about.
 //!
 //! **Landing.** A parallel face less than the zone past the new plane is landed on: the web
 //! between is no wall at the resolution. The two heights are compared as they are, their
@@ -101,8 +106,9 @@ struct Space {
     way: Vec3,
     /// The face it ends on.
     cap: FaceId,
-    /// Its sides in the holes of the face, on faces that run the way it goes. Such a face is all the
-    /// wall there is, so nothing of these sides may stand in the result (module docs).
+    /// Its sides on faces that run the way it goes: the walls of a hole in the face or of a boss on
+    /// it, and where it cuts those its outline ends on. Such a face is all the wall there is, so
+    /// nothing of these sides may stand in the result (module docs).
     gaps: BTreeSet<FaceId>,
 }
 
@@ -277,7 +283,7 @@ fn space(
                 continue;
             }
             lies.insert(side, n);
-            if i > 0 && runs_along(part, edge.id(), add) {
+            if (i > 0 || !add) && runs_along(part, edge.id(), add) {
                 gaps.insert(side);
             }
             // The straight side is the neighbour's own surface, to rounding.
@@ -390,7 +396,8 @@ fn touches(changes: &EntityChanges<FaceId>, faces: &BTreeSet<FaceId>) -> bool {
 /// [`MoveRefusal::Touches`] (or a face's loops touching, as [`replace_faces`]) where it would
 /// leave the body meeting itself along a line or at a point, [`MoveRefusal::SweepsOverlap`]
 /// where an added and a cut space overlap and the faces' targets do not say what is there,
-/// [`MoveRefusal::PassesEnd`] where a face would go past the floor of a hole in it,
+/// [`MoveRefusal::PassesEnd`] where a face would go past the floor of a hole in it or the foot of a
+/// wall at its outline,
 /// [`LocalError::Stopped`] when the stop flag was set, [`LocalError::Boolean`] where a space
 /// is made and its Boolean fails, and the defects of the body read.
 pub fn moved_through<K>(

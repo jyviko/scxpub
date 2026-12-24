@@ -1,5 +1,6 @@
 // Written for solidcorex. Apache-2.0.
-//! A flat face moved in past the floor of a blind hole in it, and past another face (row PF8465).
+//! A flat face moved in past the floor of a blind hole in it, or a shelf at its outline, and past
+//! another face (row PF8465).
 //! The space the face sweeps has a gap where the hole is, and the material under the floor stayed
 //! in the gap as a step over the moved face: 13536.9006 mm3 for 13533.6796, the body clean. The
 //! move is refused by name, in Offset Face and in the plain move; short of the floor it builds.
@@ -293,4 +294,86 @@ fn a_top_raised_past_a_pins_head_leaves_no_pit() {
         });
         assert!((got - 1600. * 15.).abs() < 1e-5, "{got}");
     }
+}
+
+/// A hole that breaks out through the part's side, and a shelf cut into it, are part of the top's
+/// outer outline: the material under the floor and under the shelf would stand in the same way.
+#[test]
+fn a_top_moved_past_a_shelf_or_an_open_notch_is_refused() {
+    let notch = less(&hollow(), &[rod([19., 0., 40.], 2.4, 25.)]);
+    let shelf = |void: &Brep| {
+        less(
+            &whole(),
+            &[block([12., -30., 40.], [20., 60., 40.]), void.clone()],
+        )
+    };
+    let shelves = [
+        shelf(&ball([0., 0., 50.], 3.)),
+        shelf(&block([-2., -2., 45.], [4., 4., 4.])),
+    ];
+    // The part of the disc past x = 12.
+    let past = 400. * acos(0.6) - 12. * 16.;
+    for b in &shelves {
+        // Past the void, short of the shelf.
+        let top = [level(b, 60.)];
+        builds(b, &top, -17., PI * 400. * 43. - 3. * past);
+    }
+    for b in shelves.iter().chain([&notch]) {
+        let top = [level(b, 60.)];
+        refused(b, &top, -20.5);
+        refused(b, &top, -30.);
+    }
+    // A pad on the back, under the top: the round wall's own side of the space stands there too.
+    let pad = joined(
+        &shelves[0],
+        &block([-22., -2., 0.], [4., 4., 35.]),
+        BooleanOp::Union,
+    );
+    refused(&pad, &[level(&pad, 60.)], -30.);
+}
+
+/// A boss sunk into its plate past a void. Of planes alone, Offset Face builds the pocket it leaves,
+/// whole or as a notch where the boss is flush with the plate's side. What is swept is refused with
+/// the shelves for now.
+#[test]
+fn a_boss_sunk_into_its_plate_past_a_void() {
+    let plate = block([0.; 3], [40., 40., 20.]);
+    let boss = |x: f64| joined(&plate, &block([x, 15., 20.], [10.; 3]), BooleanOp::Union);
+    for x in [15., 0.] {
+        for (z, by, volume) in [(12., -22., 30800.), (23., -14., 31600.)] {
+            let b = less(&boss(x), &[block([x + 3., 18., z], [4.; 3])]);
+            let top = level(&b, 30.);
+            for proofs in [Proofs::Prove, Proofs::Sample] {
+                let got = run(proofs, |cx| {
+                    let made = offset_faces(&b, &[(top, mm(by))], Join::Extend, cx).unwrap();
+                    clean_volume(&made.body, cx)
+                });
+                assert!((got - volume).abs() < 1e-5, "{x} {by}: {got} for {volume}");
+            }
+        }
+    }
+    let square = less(&boss(15.), &[ball([20., 20., 14.], 2.)]);
+    refused(&square, &[level(&square, 30.)], -22.);
+    let round = joined(&plate, &rod([20., 20., 20.], 6., 20.), BooleanOp::Union);
+    let round = less(&round, &[ball([20., 20., 30.], 3.)]);
+    refused(&round, &[level(&round, 40.)], -25.);
+}
+
+/// A step's lower face raised past the riser, a bar over the riser on the way: the step stands the
+/// other way about. The added side over the riser is no pit, so the outline of an add is not asked.
+#[test]
+fn a_step_raised_past_its_riser_stands_the_other_way_about() {
+    let step = joined(
+        &block([0.; 3], [40., 40., 20.]),
+        &block([0., 0., 20.], [20., 40., 20.]),
+        BooleanOp::Union,
+    );
+    let along = at([19., 20., 35.], Vec3::X, Vec3::Y);
+    let bar = made(|cx| scx_make::cylinder(&along, mm(2.), mm(26.), cx))
+        .unwrap()
+        .body;
+    let b = joined(&step, &bar, BooleanOp::Union);
+    // What stands out of the bar past the side at x = 40, 5 long.
+    let past = PI * 4. * 5.;
+    builds(&b, &[level(&b, 20.)], 25., 68000. + past);
 }
