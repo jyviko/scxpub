@@ -665,9 +665,9 @@ pub struct Expect {
     pub rails: Option<crate::law::Rails>,
     /// A corner's tangency gate (PF7097).
     pub smooth: Option<SmoothNear>,
-    /// How many of its edges lie inside one smooth surface (PF7701): proved G2 by
-    /// [`scx_bodyq::join`] at the tolerances SolidCraft hides an edge by, every other edge
-    /// proved a crease. An edge proved neither fails it.
+    /// How many of its curve edges are proved G2 (PF7701), by [`scx_bodyq::join`] at the
+    /// tolerances SolidCraft hides an edge by, with no crease above 1e-9 rad witnessed on them;
+    /// every other one has to be proved a crease. An edge proved neither fails it.
     pub seams: Option<usize>,
     /// Why the shape is held to less than its case's full gate (PF6354): shown with the
     /// report, never a failure.

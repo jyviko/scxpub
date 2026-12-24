@@ -209,8 +209,10 @@ fn point(q: Asked, sketch: &str, walls: &str) -> Point {
     p
 }
 
-/// Every solid of the case with A 10 high builds, with the integral's volume: each oval alone at each lean
-/// and place, cut by the other or not, and the joins.
+/// In Sample mode, B 20 and A 10 high: each oval alone, A also drawn 1 mm apart from B, and the
+/// join as drawn, of one sketch and of two, build with the integral's volume, untapered with a
+/// wall a piece and one wall an oval, and at both leans. Not A cut along B, other heights or
+/// the NURBS twins: those are the points'.
 #[test]
 fn each_solid_has_the_volume_of_its_section() {
     for (draft, walls) in [(0.0, "each"), (0.0, "one"), (5.0, "each"), (-5.0, "each")] {
@@ -242,4 +244,37 @@ fn each_solid_has_the_volume_of_its_section() {
             assert!((got - want).abs() <= 2.5e-3, "{got} for {want}: {m:?}");
         }
     }
+}
+
+/// A little under its drawn place B's upper crossings with A are still taken for the touch at
+/// A's top, so there is nothing to cut A at: a parameter error, not a missing index.
+#[test]
+fn a_cut_without_four_crossings_is_refused() {
+    let q = Asked {
+        lower: 1e-8,
+        cut: true,
+        ..DRAWN
+    };
+    let Err(e) = load(CASE, &point(q, "one", "each")) else {
+        panic!("a case");
+    };
+    assert!(e.message.contains("cross at four places"), "{}", e.message);
+}
+
+/// Drawn alone, A does not feel where B stands: one wall, its one seam read.
+#[test]
+fn lowering_the_other_oval_leaves_a_its_seam() {
+    let q = Asked {
+        lower: 1.0,
+        of: [true, false],
+        ..DRAWN
+    };
+    let case = load(CASE, &point(q, "two", "one")).unwrap_or_else(|e| panic!("{}", e.message));
+    assert!(case.expects.iter().any(|e| e.seams == Some(1)));
+    let report = run(&case, &[Mode::Sample]);
+    assert!(
+        report.modes.iter().all(|m| m.unmet.is_empty()),
+        "{:?}",
+        report.modes
+    );
 }
