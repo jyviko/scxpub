@@ -168,9 +168,10 @@ fn a_range_on_a_piece_one_unit_wide_is_in_that_piece() {
     let v = Ivl::new(0.25, 0.5);
     for (sense, on) in [(Sense::Forward, 1), (Sense::Reversed, 2)] {
         let using = NetUse::new(Form::of(&s).unwrap(), &p, ext(0.0, 1.0), sense, 1.0);
-        assert_eq!(using.cell([thin, v]), Some([2, 1]));
-        assert_eq!(using.part_cell([thin, v], [None, None]), Some([2, 1]));
-        assert_eq!(using.cell([Ivl::from(k1), v]), Some([on, 1]));
+        let run = using.stretch(0.0, 1.0).unwrap();
+        assert_eq!(using.cell(&run, [thin, v]), Some([2, 1]));
+        assert_eq!(using.part_cell(&run, [thin, v], [None, None]), Some([2, 1]));
+        assert_eq!(using.cell(&run, [Ivl::from(k1), v]), Some([on, 1]));
     }
 }
 
@@ -178,7 +179,7 @@ fn a_range_on_a_piece_one_unit_wide_is_in_that_piece() {
 /// rational one's as stored), and nothing over a stretch past its own domain.
 #[test]
 fn the_reach_of_a_pcurve_is_its_own() {
-    let exact = reach(&line([0.0, 0.5], [0.25, 0.0]), ext(0.0, 1.0));
+    let exact = reach(&line([0.0, 0.5], [0.25, 0.0]), 0.0, 1.0);
     assert_eq!(exact, [Ivl::new(0.0, 0.25), Ivl::from(0.5)]);
 
     let bow = |w: Option<Vec<f64>>| {
@@ -187,12 +188,147 @@ fn the_reach_of_a_pcurve_is_its_own() {
         Curve2::Nurbs(Arc::new(NurbsCurve::new(k, pts, w).unwrap()))
     };
     for w in [None, Some(vec![1.0, 0.7, 1.0])] {
-        let [u, v] = reach(&bow(w), ext(0.0, 1.0));
+        let [u, v] = reach(&bow(w), 0.0, 1.0);
         assert_eq!(u, Ivl::new(0.0, 0.25));
         assert!(
             v.lo == 0.0 && v.hi >= 0.3 && v.hi <= 0.3_f64.next_up(),
             "{v:?}"
         );
     }
-    assert_eq!(reach(&bow(None), ext(0.0, 1.5)), [Ivl::whole(); 2]);
+    assert_eq!(reach(&bow(None), 0.0, 1.5), [Ivl::whole(); 2]);
+}
+
+/// A net creased along `u = 1`: `(u, v, 0)` below the line and `(u, v, u - 1)` above it, for
+/// `v` in `[0, 2]`.
+fn creased() -> Surface {
+    let ku = KnotVector::new(1, vec![0.0, 0.0, 1.0, 2.0, 2.0]).unwrap();
+    let kv = KnotVector::new(1, vec![0.0, 0.0, 2.0, 2.0]).unwrap();
+    let pts: Vec<[f64; 3]> = [(0.0, 0.0), (1.0, 0.0), (2.0, 1.0)]
+        .iter()
+        .flat_map(|&(x, z)| [[x, 0.0, z], [x, 2.0, z]])
+        .collect();
+    Surface::Nurbs(Arc::new(
+        NurbsSurface::new(ku, kv, Net::new(3, 2, pts).unwrap(), None).unwrap(),
+    ))
+}
+
+/// A pcurve of degree one with a knot at every whole number.
+fn bent(points: Vec<[f64; 2]>, weights: Option<Vec<f64>>) -> Curve2 {
+    let last = points.len() - 1;
+    let mut knots: Vec<f64> = vec![0.0];
+    knots.extend((0..=last).map(|k| f64::from(u32::try_from(k).unwrap())));
+    knots.push(*knots.last().unwrap());
+    let k = KnotVector::new(1, knots).unwrap();
+    Curve2::Nurbs(Arc::new(NurbsCurve::new(k, points, weights).unwrap()))
+}
+
+/// The `x` of the unit normal a use reads at `t`, and over `[lo, hi]`.
+fn normal_x_at(using: &NetUse<'_>, t: f64) -> Option<Ivl> {
+    Some(using.normal(&using.read_at(t)?)?.x)
+}
+
+fn normal_x_over(using: &NetUse<'_>, lo: f64, hi: f64) -> Option<Ivl> {
+    let r = using.read_over(lo, hi, Ask::Normal)?;
+    Some(using.normal(&r)?.x.range())
+}
+
+/// The `x` of the creased net's unit normal above its line; below it is 0.
+const RISEN: f64 = -core::f64::consts::FRAC_1_SQRT_2;
+
+/// A pcurve that runs along a crease is read on the face's side of it, as the straight pcurve
+/// along it is, whatever its other pieces do: one that only comes up to the crease, or leaves
+/// it, on a piece outside the edge or inside it. Those pieces keep the side they lie on.
+#[test]
+fn a_run_along_a_crease_is_read_on_the_faces_side_of_it() {
+    let s = creased();
+    let use_of = |p, over, sense| NetUse::new(Form::of(&s).unwrap(), p, over, sense, 1.0);
+    let reads = |u: &NetUse<'_>, lo: f64, hi: f64, x: f64| {
+        for t in [lo, 0.5 * (lo + hi), hi] {
+            let r = normal_x_at(u, t).unwrap();
+            assert!(holds(r, x) && r.hi - r.lo < 1e-9, "{r:?} at {t} for {x}");
+        }
+        for (a, b) in [(lo, hi), (lo, 0.5 * (lo + hi)), (0.5 * (lo + hi), hi)] {
+            let r = normal_x_over(u, a, b).unwrap();
+            assert!(
+                holds(r, x) && r.hi - r.lo < 1e-9,
+                "{r:?} over {a}..{b} for {x}"
+            );
+        }
+    };
+    let straight = line([1.0, 2.0], [0.0, -1.0]);
+    // from below, and from above, onto the line and down it
+    let below = bent(vec![[0.0, 2.0], [1.0, 1.0], [1.0, 0.0]], None);
+    let above = bent(vec![[2.0, 2.0], [1.0, 1.0], [1.0, 0.0]], None);
+    for (sense, x) in [(Sense::Forward, RISEN), (Sense::Reversed, 0.0)] {
+        reads(&use_of(&straight, ext(1.25, 1.75), sense), 1.25, 1.75, x);
+        for (p, side) in [(&below, 0.0), (&above, RISEN)] {
+            for over in [ext(1.25, 1.75), ext(1.0, 2.0)] {
+                reads(&use_of(p, over, sense), over.min(), over.max(), x);
+            }
+            let whole = use_of(p, ext(0.25, 2.0), sense);
+            reads(&whole, 1.0, 2.0, x);
+            reads(&whole, 0.25, 0.75, side);
+            let r = normal_x_over(&whole, 0.75, 1.0).unwrap();
+            assert!(holds(r, side) && r.hi - r.lo < 1e-9, "{r:?}");
+            // over both pieces nothing is said: one of them runs along the line
+            assert!(whole.read_over(0.5, 1.5, Ask::Normal).is_none());
+        }
+        // down the line, then off it: the last piece is above the line at its first parameter
+        let off = bent(vec![[1.0, 2.0], [1.0, 1.0], [2.0, 0.0]], None);
+        let whole = use_of(&off, ext(0.0, 1.5), sense);
+        let r = normal_x_over(&whole, 0.0, 1.0).unwrap();
+        assert!(holds(r, x) && r.hi - r.lo < 1e-9, "{r:?}");
+        reads(&whole, 1.0, 1.5, RISEN);
+    }
+}
+
+/// A rational pcurve along the crease is on the face's side where its stored points hold the
+/// line exactly. Where one of them is a rounding off it, the pcurve lies beside the line and not
+/// on it: what is read holds both sides, so no claim rests on the one the rounding picked.
+#[test]
+fn a_run_rounded_off_a_crease_reads_both_sides() {
+    let s = creased();
+    let points = |u: f64| vec![[0.0, 2.0], [1.0, 1.0], [u, 0.0]];
+    let over = ext(1.25, 1.75);
+    for sense in [Sense::Forward, Sense::Reversed] {
+        let x = if sense == Sense::Forward { RISEN } else { 0.0 };
+        let on = bent(points(1.0), Some(vec![1.0, 0.7, 0.9]));
+        let using = NetUse::new(Form::of(&s).unwrap(), &on, over, sense, 1.0);
+        let r = normal_x_over(&using, 1.25, 1.75).unwrap();
+        assert!(holds(r, x) && r.hi - r.lo < 1e-9, "{r:?}");
+        for u in [1.0_f64.next_down(), 1.0_f64.next_up()] {
+            let off = bent(points(u), None);
+            let using = NetUse::new(Form::of(&s).unwrap(), &off, over, sense, 1.0);
+            for r in [normal_x_at(&using, 1.5), normal_x_over(&using, 1.25, 1.75)] {
+                assert!(r.is_none_or(|r| holds(r, RISEN) && holds(r, 0.0)), "{r:?}");
+            }
+        }
+    }
+}
+
+/// A box across a line of one coordinate, on a pcurve that runs along a line of the other,
+/// is read on the pieces on the face's side of the second line alone.
+#[test]
+fn a_run_along_one_crease_across_another_line_keeps_its_side() {
+    let ku = KnotVector::new(1, vec![0.0, 0.0, 1.0, 2.0, 2.0]).unwrap();
+    let pts: Vec<[f64; 3]> = [(0.0, 0.0), (1.0, 0.0), (2.0, 1.0)]
+        .iter()
+        .flat_map(|&(x, z)| [[x, 0.0, z], [x, 1.0, z], [x, 2.0, z]])
+        .collect();
+    let s = Surface::Nurbs(Arc::new(
+        NurbsSurface::new(ku.clone(), ku, Net::new(3, 3, pts).unwrap(), None).unwrap(),
+    ));
+    let p = bent(vec![[0.0, 2.0], [1.0, 1.5], [1.0, 0.5]], None);
+    for (sense, x) in [(Sense::Forward, RISEN), (Sense::Reversed, 0.0)] {
+        let using = NetUse::new(Form::of(&s).unwrap(), &p, ext(1.0, 2.0), sense, 1.0);
+        let on = using.stretch(1.0, 2.0).unwrap();
+        let jet = using
+            .over_box::<2>(&on, [Ivl::from(1.0), Ivl::new(0.75, 1.25)])
+            .unwrap();
+        let [_, _, rise] = jet.get(1, 0).unwrap();
+        let slope = if x == 0.0 { 0.0 } else { 1.0 };
+        assert!(holds(rise, slope) && rise.hi - rise.lo < 1e-9, "{rise:?}");
+        let r = normal_x_over(&using, 1.0, 2.0).unwrap();
+        assert!(holds(r, x), "{r:?}");
+    }
 }

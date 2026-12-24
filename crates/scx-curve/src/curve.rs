@@ -506,6 +506,29 @@ impl Curve {
     }
 }
 
+/// The coordinates the control points `at` of `n` all share, as real numbers ([`Curve2::held`]).
+fn held_by(n: &NurbsCurve<2>, at: core::ops::Range<usize>) -> [Option<f64>; 2] {
+    let held = |k: usize| {
+        let points = n.points().get(at.clone())?;
+        let first = points.first()?.get(k).copied()?;
+        let on = Expansion::of(first);
+        let all = match n.weighted_points().zip(n.weights()) {
+            None => points.iter().all(|p| p.get(k) == Some(&first)),
+            Some((q, w)) => q
+                .get(at.clone())?
+                .iter()
+                .zip(w.get(at.clone())?)
+                .all(|(q, w)| {
+                    q.get(k).is_some_and(|&q| {
+                        Expansion::of(q).sub(&on.mul(&Expansion::of(*w))).sign() == 0
+                    })
+                }),
+        };
+        all.then_some(first)
+    };
+    [held(0), held(1)]
+}
+
 impl Curve2 {
     /// The line this curve is, by the same parameter, as [`Curve::as_line`]: a
     /// [`Curve2::Line`] as it is, or a NURBS curve of degree 1 with two control points of one
@@ -542,23 +565,23 @@ impl Curve2 {
                 let (o, d) = (l.origin(), l.direction());
                 [(d.x == 0.0).then_some(o.x), (d.y == 0.0).then_some(o.y)]
             }
-            Self::Nurbs(n) => {
-                let held = |k: usize| {
-                    let first = n.points().first()?.get(k).copied()?;
-                    let on = Expansion::of(first);
-                    let all = match n.weighted_points().zip(n.weights()) {
-                        None => n.points().iter().all(|p| p.get(k) == Some(&first)),
-                        Some((q, w)) => q.iter().zip(w).all(|(q, w)| {
-                            q.get(k).is_some_and(|&q| {
-                                Expansion::of(q).sub(&on.mul(&Expansion::of(*w))).sign() == 0
-                            })
-                        }),
-                    };
-                    all.then_some(first)
-                };
-                [held(0), held(1)]
-            }
+            Self::Nurbs(n) => held_by(n, 0..n.points().len()),
             _ => [None, None],
+        }
+    }
+
+    /// The coordinates this curve holds exactly on the one polynomial piece `t` lies in, on
+    /// `side` of a knot: [`Curve2::held`] of that piece's own control points. A piece holds a
+    /// coordinate exactly where all of them share it, so `None` says the piece moves off every
+    /// line of the coordinate, but for single parameters: a curve can come up to a line on one
+    /// piece and run along it on the next.
+    #[must_use]
+    pub fn held_at(&self, t: f64, side: Approach) -> [Option<f64>; 2] {
+        match self {
+            Self::Nurbs(n) => n.knot_vector().span(t, side).map_or([None, None], |i| {
+                held_by(n, i.saturating_sub(n.degree())..i + 1)
+            }),
+            _ => self.held(),
         }
     }
 
