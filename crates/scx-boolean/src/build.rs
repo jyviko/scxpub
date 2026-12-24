@@ -3049,6 +3049,11 @@ fn on_seam(s: &Surface, p: Point2, q: Point2) -> bool {
 
 /// Whether `p` lies on `s`'s seam in a periodic direction: a period's start, to [`SAME_UV`].
 fn at_period_seam(s: &Surface, p: Point2) -> bool {
+    period_seams(s, p).contains(&true)
+}
+
+/// Whether `p` lies on the seam of `s` in `u`, and in `v`: a period's start, to [`SAME_UV`].
+fn period_seams(s: &Surface, p: Point2) -> [bool; 2] {
     let d = s.domain();
     let on = |x: &ParamDomain, a: f64| match *x {
         ParamDomain::Periodic { period, base, .. } => {
@@ -3057,7 +3062,7 @@ fn at_period_seam(s: &Surface, p: Point2) -> bool {
         }
         _ => false,
     };
-    on(&d.u, p.x) || on(&d.v, p.y)
+    [on(&d.u, p.x), on(&d.v, p.y)]
 }
 
 /// A use, by (face, loop, position).
@@ -3450,6 +3455,14 @@ fn spliced(
         let (Some(&p), Some(&q), 2) = (at.first(), at.get(1), at.len()) else {
             continue;
         };
+        // A kept seam piece its two faces place at one side of the seam (PF8328): one of them is
+        // charted a period on, so the loops are made again from the edges.
+        if through.contains(&e)
+            && let (Some(a), Some(b)) = (record(p), record(q))
+            && let (Some(a), Some(b)) = (use_mid(&a.geom), use_mid(&b.geom))
+        {
+            shifted |= a.distance(b) <= SAME_UV;
+        }
         // Uses on two faces of the group are twins; a collapsed edge's are the pole's
         // (below).
         if p.0 == q.0 || slits.contains(&e) || through.contains(&e) {
@@ -3831,6 +3844,15 @@ fn seam_through(
         let (a, b, c) = (at(interval.min()), at(interval.mid()), at(interval.max()));
         (a - b).abs() <= SAME_UV && (a - c).abs() <= SAME_UV
     };
+    // The parameter of whose seam line the use at `p` lies on (`true` for u): a period's start.
+    let on_line = |p: At| {
+        let mid = record(p).and_then(|u| use_mid(&u.geom))?;
+        let surface = m.draft.face(p.0)?.surface();
+        period_seams(surface, mid)
+            .into_iter()
+            .zip([true, false])
+            .find_map(|(on, along)| on.then_some(along))
+    };
     let ends = |e: EdgeId| m.draft.edge(e).map(|v| v.geometry().ends);
     let poles: BTreeSet<VertexId> = by_edge
         .keys()
@@ -3882,7 +3904,13 @@ fn seam_through(
             {
                 continue;
             }
-            let Some(along) = *read.entry(e).or_insert_with(|| apart(p, q)) else {
+            // Where the two faces place the piece at one side of the seam, a period of one face's
+            // chart from the other's (PF8328), its uses are not apart: it lies on the surface's own
+            // seam line all the same.
+            let Some(along) = *read
+                .entry(e)
+                .or_insert_with(|| apart(p, q).or_else(|| on_line(p)))
+            else {
                 continue;
             };
             // A seam piece runs along the seam, at one place in the parameter its uses lie

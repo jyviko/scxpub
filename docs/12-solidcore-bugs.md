@@ -159,6 +159,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`sector-mitred-bar-round-short`](#sector-mitred-bar-round-short): a bar swept round a sector of 285 to 296 degrees, mitred at its arc's corners, comes out short with no warning; from 298 degrees the pin errors.
 - [`arch-under-a-wide-bar-short`](#arch-under-a-wide-bar-short): a bar wider than an arch's half width, swept round the arch and its closing base, builds a body up to 43% short with no warning.
 - [`bands-past-the-other-edge-read-clear`](#bands-past-the-other-edge-read-clear): rounds of a slot's floor or a post's uprights past the face they share are refused naming no size, or a size that is refused too.
+- [`balls-with-poles-apart-joined-inside-out`](#balls-with-poles-apart-joined-inside-out): two balls of one size on one centre, poles apart, each less a wedge, join to a body whose loop is the wrong way round or that lacks most of the ball.
 - [`pole-touch-union-drops-a-ball`](#pole-touch-union-drops-a-ball): two equal balls overlapping by a few resolutions, one touching just off the other's pole, unite to one ball in one order, with a clean check.
 - [`window-round-corners-grown-by-radius-refused`](#window-round-corners-grown-by-radius-refused): a through window's round corners grown by exactly their radius are refused (Status 1001); the grown body has a closed form.
 - [`pin-sphere-box-mixed-corner-not-rolled`](#pin-sphere-box-mixed-corner-not-rolled): a box standing out of a sphere, every edge rounded in one blend, gets corners where its upright rounds meet the junction round that are not rounds of the asked radius (too full everywhere, a sharp V notch where the sphere's seam runs through the corner).
@@ -8043,3 +8044,13 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - Not looked for: the cause.
 - scx (PF8192): the closed-form volume and Full clean at six of the seven; the subtraction at `t = 1e-5`, `s` 0.4 is refused (PF8194).
 - Evidence: `crates/scx-boolean/tests/half_net_balls.rs` `a_cut_a_hair_past_a_net_balls_poles_turns_once_round_them` (cuts of this family; the pin's figures are from a probe). Seen: pin d917cbe37f.
+### `balls-with-poles-apart-joined-inside-out`
+
+**Two balls of one size on one centre, their poles in different places, each less a quarter, join to an invalid body in some turns and orders.**
+- Input: two balls of radius 6 at the origin, the first turned about z, y and z, the second upright; each less the quarter from an angle about z; united.
+  Turns and first angles: (90, 90, 40) with 60 and 160; (210, 90, 200) with 45 and 120; (300, 50, 200) with 45 and 135 degrees.
+- Truth: the ball less what both lack, 288 pi, 276 pi and 288 pi.
+- solidcore (pin c72e97cac7, the application's fixes on, run): the upright ball first at the first turn gives volume 0, at the second 6.90 for 867.08, both
+  "bad loop orientation" or a gap in uv, and the same with the turned ball as a net; at the third 380.06 for 904.78, whichever is a net. The other orders of the first two are right.
+- scx (PF7889, PF8328): right and Full clean at all of these, nets too, but the first turn with the turned ball's net first, which it refuses.
+- Evidence: crates/scx-boolean/tests/pole_nets.rs. Row: PF8328. Seen: pin c72e97cac7.
