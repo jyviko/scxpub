@@ -159952,3 +159952,29 @@ united into a body whose walls cross (two findings), or did not finish. As cylin
   `imprint_curves::a_line_the_zone_off_a_net_wall_is_undecided_not_off_the_face`; scx-boolean
   `line_join::acid_4_s_pair_as_nets_touches_under_the_zone_and_crosses_from_it`, the depth it left out now in it.
 - sampled: none. retries: none.
+
+
+
+
+## PF8075, PF8105 as built (12-24): a bevel moved sideways across its wall
+- Case: a round bar with a conical bevel at one end, the bevel (with or without its cap) moved sideways until the rim meets the wall,
+  crosses it, or leaves it again. PRs #381 and #384 by voki6; bounds, limits and tests are ours.
+- **How.** `direct/end/taper.rs`: the bevel is deleted, the cap put at its new place, the bar cut by the moved cone. `plan` decides up front, from the
+  input alone; a step that fails then ends the edit. `Rim::reach` encloses the rim's least and greatest distance from the wall's axis.
+- **Two patches.** On leaning stock the rim can cross the wall four times and leave two patches of one cone. Both are deleted, one after the other; the new
+  patches and arcs come from both old ones. `scx_local::delete` closes two rims that share one cone vertex, and only those.
+- **Contact** (upright stock). The ordinary move holds while the bevel's narrowest width, along its slope, is above one zone: at a slope `k` a gap
+  of `zone k / sqrt(1 + k^2)`. Measured without the change, it builds from between 2e-6 and 4e-6 mm at `k` 0.25 (2.4e-6), 7.0e-6 and 7.2e-6 at 1 (7.07e-6),
+  9.0e-6 and 9.9e-6 at 3 (9.5e-6). The contact begins there and ends where rounding no longer explains an overlap.
+- **The overlap** is read from the centre's distance and the radius alone (`Rim::upright`): where the cap's plane has its stored origin does not count. With a
+  margin that grew with that distance, a cap plane given 2^20 mm off let 3e-8 mm through to the split, and the body had a vertex that is not manifold.
+- **Refused by name:** an overlap above rounding and up to one zone. The split of a solid merges the two crossings there (PF8129): a vertex
+  that is not manifold at 3e-8 to 3e-7 mm. The pin builds it with the seams off the contact and refuses 1e-9 to 3e-7 with a seam on it.
+- **Truths.** Volumes from integrals outside the kernel, over four slopes, leans of 0 to 40 degrees, seams on, beside and off the contact, both picks, there and back.
+  Two integrals written apart agree with each other and with the kernel to 1e-8 mm^3 where a first count was 1e-5 off. Taken with the selector before the overlap was read so.
+- **Not cured, the same without the change:** on leaning stock the ordinary move can open a steep bevel into a wrong solid that the Full check passes (seen at `k` 0.25,
+  half angle 14 degrees, where the stock leans by more: 7.1e-3 mm^3 too much at 15 degrees and 0.01 mm past contact, 0.32 at 40 degrees and 0.2 mm). A revolved bar is refused
+  (`ClosedTraced`) for every move off its seam's direction that stays short of the wall.
+- **Cost,** instructions: an ordinary move +0.02 to +0.09%. A new edit 11 to 26 G under Prove and 16 to 46 G under Sample, nine tenths of it the check of the finished body. Taken with a
+  still earlier selector, whose contact began at a gap of one zone.
+- Tests: `scx-offset/tests/direct/taper.rs`. Sampled: none. Retries: none.

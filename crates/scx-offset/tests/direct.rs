@@ -29,6 +29,7 @@ mod rim;
 mod ringed;
 mod round;
 mod stops;
+mod taper;
 mod termination;
 mod unread_round;
 
