@@ -731,6 +731,26 @@ impl Arcs {
         (knots, ctrl)
     }
 
+    /// [`Arcs::bezier_near`], and an end that passes a break by more than those roundings opens no
+    /// span of its own either where the arc before, run on to it, stays within the angle `apart`
+    /// of `cos_sin` ([`Arcs::bezier_past`], each end by itself). A face's uv box encloses its
+    /// pcurves, so it can end past the arc by more than the parameter's and the points' own ulps:
+    /// a round r 3 ending on a corner's rib had a box `3.1e-13` past its quarter, against a slack
+    /// of `2.7e-13`, and its net a span that long whose normal was a rounding (the check's
+    /// `SurfaceFlaw` `Crease`; PF8396).
+    pub fn bezier_same(
+        self,
+        lo: f64,
+        hi: f64,
+        scale: f64,
+        apart: f64,
+    ) -> (Vec<f64>, Vec<(f64, f64, f64)>) {
+        let whole = hi - lo >= self.length() - self.slack(lo, hi);
+        let apart = if whole { 0.0 } else { apart };
+        let (knots, ctrl, _) = self.bezier_run_on(lo, hi, self.near_slack(scale), apart);
+        (knots, ctrl)
+    }
+
     /// [`Arcs::bezier`] for ends that may pass a break by a tolerance: an end whose arc before
     /// the break, run on to it, stays within the angle `apart` (radians) of `cos_sin` at every
     /// `t` ([`Arcs::run_on_angle`] of the length it passes the break by) opens no span of its
@@ -1212,6 +1232,39 @@ mod tests {
         assert_eq!(ctrl.len(), 9, "{knots:?}");
         // Past it by more than rounding, it does not fit.
         assert!(!a.fits(lo, hi + 1e-9));
+    }
+
+    /// Row PF8396: the boxes of quarter rounds r 3 that end on a corner's ribs, past their arcs by a little
+    /// more than the ulps of the parameter, are one span each, on the circle at the same
+    /// parameter to a rounding; an end past by a real part of the arc keeps its span.
+    #[test]
+    fn a_quarter_run_past_by_its_box_s_rounding_is_one_span() {
+        let a = Arcs::turn(2.0 * core::f64::consts::PI * 3.0);
+        let apart = 2.0 * f64::EPSILON;
+        for (lo, hi) in [
+            (14.137166941153934, 18.849555921539075),
+            (9.424777960768981, 14.137166941154256),
+        ] {
+            assert_eq!(a.bezier_near(lo, hi, 0.0).1.len(), 5);
+            let (knots, ctrl) = a.bezier_same(lo, hi, 0.0, apart);
+            assert_eq!((knots.len(), ctrl.len()), (6, 3));
+            for i in 0..=64 {
+                let x = f64::from(i) / 64.0;
+                let b = [(1.0 - x) * (1.0 - x), 2.0 * x * (1.0 - x), x * x];
+                let sum = |f: fn(&(f64, f64, f64)) -> f64| -> f64 {
+                    ctrl.iter().zip(b).map(|(p, b)| f(p) * b).sum()
+                };
+                let w = sum(|p| p.2);
+                let (c, s) = (sum(|p| p.0 * p.2) / w, sum(|p| p.1 * p.2) / w);
+                let t = lo + (hi - lo) * x;
+                let (c0, s0) = a.cos_sin(t, a.piece(t, Approach::Above));
+                let off = fmath::hypot(c - c0, s - s0);
+                assert!(off <= 16.0 * f64::EPSILON, "{t}: {off}");
+            }
+            assert_eq!(a.bezier_same(lo - 1e-6, hi, 0.0, apart).1.len(), 5);
+        }
+        // a whole turn closes on spans of its own
+        assert_eq!(a.bezier_same(0.0, a.length(), 0.0, apart).1.len(), 9);
     }
 
     /// The point a home arc's formula has past its end is the direction's own at the

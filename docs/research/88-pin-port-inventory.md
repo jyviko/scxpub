@@ -160367,3 +160367,19 @@ The proved mesh under a smallest angle refused a variable round's face with "a t
   resolution, which is refused.
 - Tests: `direct::arc`, closed-form volumes at three slopes, both modes; the two PRs' own test.
 - Sampled: none new. Retries: none.
+### PF8396 as built (12-24)
+
+The NURBS image of a cylinder could have a knot span a rounding long. A face's uv box is an enclosure: where a round ends on a corner's rib it ran `3.1e-13` past the end of a quarter arc, turned or not, and `Arcs::bezier_near`
+let an end pass a break by 64 ulps of the parameter only, `2.7e-13` there. The span past the break had no normal of its own, so the image itself failed the Full check (`SurfaceFlaw` `Crease`)
+before any operation. A chamfer beside it kept the face, and its body was invalid; on the body as drawn the blend was refused or did not end.
+
+- **Now.** `Surface::to_nurbs_about`, the image over a box that only encloses a trimmed region (the twin's), runs an analytic kind's arc before a break on to the box's end wherever that arc is
+  the kind at the same uv within `SAME_UV`, 4 ulps of a radian for both ends together (`Arcs::bezier_same`, on `run_on_angle`, the bound the torus's and the revolutions' images already use). That is an
+  end up to about `2e-8` of an arc past its break; one further past keeps its span. A whole turn still opens every span, so it closes.
+- **Tried first, dropped.** The same in `to_nurbs` itself, for every caller: the intersector then lost the crossing of a plane with the band of a torus `2e-14` short of its quarter (it answered
+  a lone touch, `rim_touch::a_larger_round_s_strip_curve_is_not_taken_for_its_touch`). A box asked for itself keeps its spans, and `to_nurbs` is unchanged.
+- **Truth.** `six_edge_vertex::a_rounded_twin_is_chamfered_*`: the image is sound and the chamfer takes `d^2 / 2 (14 + pi / 2 (r + d / 3))`, as drawn and turned. No smaller body
+  shows it: a rounded step ending square or on a slant opened no such span in any placement tried (1,080 each); the arcs alone are held in `scx-curve`.
+- **The row's case.** `six_edge_vertex`, wing y drafted in, NURBS inputs, Sample, the outer rib and the lines beside it chamfered 0.2267: 29 faces, 3826.513624 as drawn and turned; on planes 3826.513623.
+  solidcore gives 3827.015722 in every pose: the 0.502 is the six-sided corner patch's, which has no one shape (D104), and stood before the chamfer.
+- sampled: none new. retries: none.
