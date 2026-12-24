@@ -1873,8 +1873,11 @@ fn strip_boxes(body: &Brep, gone: &BTreeSet<FaceId>, plan: &Plan) -> Option<Vec<
         }
     }
     for lp in &plan.loops {
-        for &(i, _) in &lp.uses {
-            record(i, lp.face)?;
+        for (ins, _) in &lp.uses {
+            let Ins::New(i) = ins else {
+                return None;
+            };
+            record(*i, lp.face)?;
         }
     }
     let mut ridges = BTreeMap::new();
