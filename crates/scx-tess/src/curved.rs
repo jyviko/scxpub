@@ -2870,7 +2870,7 @@ pub(crate) fn gather(
             }
         }
         let to = s.uv.len();
-        strips(s, from, to, &chains, face.surface());
+        strips(s, from, to, &chains, face.surface(), zone);
         let uses: Vec<_> = lp.uses().collect();
         for &(u, k) in &starts {
             let Some(prev) = uses
@@ -4362,6 +4362,7 @@ fn strips(
     to: usize,
     chains: &[(Along<'_>, usize, Vec<f64>)],
     surface: &Surface,
+    zone: f64,
 ) {
     let n = chains.len();
     for (k, (curve_b, start_b, ts_b)) in chains.iter().enumerate() {
@@ -4399,7 +4400,7 @@ fn strips(
                 )
             })
             .collect();
-        if let Some(strip) = strip(s, (*curve_a, &a), (*curve_b, &b), surface) {
+        if let Some(strip) = strip(s, (*curve_a, &a), (*curve_b, &b), surface, zone) {
             s.strips.push(strip);
         }
     }
@@ -4413,6 +4414,7 @@ fn strip(
     a: (Along<'_>, &[(f64, usize)]),
     b: (Along<'_>, &[(f64, usize)]),
     surface: &Surface,
+    zone: f64,
 ) -> Option<Strip> {
     // Only a tangency pinches: chains leaving the vertex at an angle part at once.
     let out = |(c, ch): (Along<'_>, &[(f64, usize)])| {
@@ -4502,6 +4504,27 @@ fn strip(
                 ends: [m0.min(m1), m0.max(m1)],
                 at: (t - t0) / (t1 - t0),
             };
+            // The first point on one chain where the strip is resolved can
+            // face the interior of the other's chord there. Keeping both
+            // chords whole until their far ends can leave the first
+            // triangle facing backwards. Until the other chain has a
+            // resolved point of its own, walk the proposed station too, but
+            // only if the actual rung across the surface resolves the strip
+            // there and both pieces can be taken by stations. The part up to
+            // it stays protected.
+            let shortest = crate::shape::SHORTEST * zone;
+            let resolved = |w: &(bool, Point3, f64)| w.0 != second && w.2 >= zone;
+            if !strip.walked.iter().any(resolved)
+                && (q - p0).length() > shortest
+                && (p1 - q).length() > shortest
+                && let Some(d) = (p1 - p0).normalized()
+                && let Some(across) = normal.cross(d.as_vec()).normalized()
+            {
+                let width = (px - q).dot(across.as_vec()).abs();
+                if width >= zone {
+                    strip.walked.push((!second, q, width));
+                }
+            }
             strip.cuts.push((
                 cut,
                 [(q - p0).length(), (p1 - q).length()],

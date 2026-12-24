@@ -439,8 +439,8 @@ pub enum CornerRoute {
         /// vertex.
         edges: [EdgeId; 2],
     },
-    /// Every edge at the vertex rounded, of both convexities, where the wrap of the two-pass
-    /// blend (row `BL32`) cannot take the corner (row `PT67f`): the pin's concave N x N corner
+    /// Every edge at the vertex rounded, of both convexities, where the plan's order fills the
+    /// corner instead of wrapping it (`crate::mixed_order`): the pin's concave N x N corner
     /// (`FilletCornerKind::ConcaveNByN`; `fillet_corner::topology::concave_nxn` and the
     /// default corner patch), blended in one pass with all the rounds (row `PT67g'a`).
     /// Its corner face is one tangent Coons patch (rows `PT67g'b1`, `PT67g'b2`,
@@ -6999,13 +6999,14 @@ pub fn vertex_least_setback(
     }];
     let tolerance = cx.doc.resolution().approx();
     let mut budget = cx.budget();
-    let plan = crate::plan::plan_under(
+    let plan = crate::plan::plan_as(
         body,
         &asks,
         tolerance,
         &mut budget,
         cx.stop,
         cx.settings.proofs,
+        cx.promotes(),
     )
     .map_err(LeastSetbackError::Plan)?;
     let corner = plan
@@ -8115,6 +8116,7 @@ pub(crate) fn mitre(
 ) -> Result<Option<Owed>, CornerError> {
     // row PF5210: the smooth splits of the support the two rounds share, read as one support
     let seams = plan.corner(v).map_or(&[][..], Corner::turn_seams);
+    let slight = plan.corner(v).is_some_and(Corner::slight);
     let at = ends_at(all, v);
     let [a, b] = at.as_slice() else {
         return Err(CornerError::Faces);
@@ -8193,6 +8195,7 @@ pub(crate) fn mitre(
             seams,
             [a, b],
             (reach, within),
+            slight,
             res,
             budget,
             stop,
@@ -8224,6 +8227,7 @@ pub(crate) fn mitre(
                 seams,
                 [a, b],
                 (reach, reach),
+                slight,
                 res,
                 budget,
                 stop,

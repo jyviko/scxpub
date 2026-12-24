@@ -425,6 +425,21 @@ fn selected(
                 .map_err(|e| pin_error(i, &e))?
                 .map_err(|name| lab_refusal(i, name));
         }
+        Edges::At { ref points } => {
+            let opened = open(record.clone()).map_err(|_| lab_refusal(i, "lab_pick_unread"))?;
+            let picked = scx_lab::hollow::edges_at(&opened.body, points)
+                .map_err(|name| lab_refusal(i, name))?;
+            // the record's edges by the ids they opened as
+            return Ok((0..record.edges.len())
+                .filter(|&e| {
+                    opened
+                        .index
+                        .edges
+                        .get(e)
+                        .is_some_and(|x| picked.contains(x))
+                })
+                .collect());
+        }
         Edges::LoftSeams { of } => loft_seams(case, m, record, order, of),
         Edges::Swept { of, part, at } => {
             return swept_edges(case, m, record, order, of, (part, at))
@@ -945,8 +960,49 @@ fn build(
             joined_origins(&m, &pairs).map_err(|e| pin_error(i, &e))?;
             Ok(m)
         }
+        Some(Node::Shell(s)) => {
+            let m = get(s.body)?;
+            let (order, open) = faces_at(&m, i, &s.open)?;
+            // the wall inward: the pin's negative thickness, as scx's
+            ops::offset::shell(&m, &order, &open, -s.wall).map_err(|e| pin_error(i, &e))?;
+            Ok(m)
+        }
+        Some(Node::Draft(d)) => {
+            let m = get(d.body)?;
+            let f =
+                scx_lab::run::frame(&d.at).ok_or_else(|| lab_refusal(i, "lab_frame_degenerate"))?;
+            let (order, faces) = faces_at(&m, i, &d.faces)?;
+            let up = f.z().as_vec().to_array();
+            let angle = d.angle.to_radians();
+            ops::offset::draft(&m, &order, &faces, d.at.origin, up, up, angle)
+                .map_err(|e| pin_error(i, &e))?;
+            Ok(m)
+        }
         None => Err(lab_refusal(i, "lab_no_node")),
     }
+}
+
+/// The record order of `body` and its faces at `points`, by the lab's one rule
+/// ([`scx_lab::hollow::faces_at`]) on the record opened into scx; none for no points.
+fn faces_at(body: &Body, i: usize, points: &[[f64; 3]]) -> Result<(Order, Vec<usize>), NotMade> {
+    let (record, order) = body.to_record().map_err(|e| pin_error(i, &e))?;
+    if points.is_empty() {
+        return Ok((order, Vec::new()));
+    }
+    let count = record.faces.len();
+    let opened = open(record).map_err(|_| lab_refusal(i, "lab_pick_unread"))?;
+    let picked =
+        scx_lab::hollow::faces_at(&opened.body, points).map_err(|name| lab_refusal(i, name))?;
+    let faces = (0..count)
+        .filter(|&f| {
+            opened
+                .index
+                .faces
+                .get(f)
+                .is_some_and(|x| picked.contains(x))
+        })
+        .collect();
+    Ok((order, faces))
 }
 
 /// Every corner of `record` where three or more of `edges` meet, set `d` back.
@@ -1104,6 +1160,8 @@ fn needed(case: &Case) -> BTreeSet<usize> {
             Some(Node::Blend { body, .. }) => todo.push(*body),
             Some(Node::Turned(t)) => todo.push(t.body),
             Some(Node::Raised(r)) => todo.push(r.body),
+            Some(Node::Shell(s)) => todo.push(s.body),
+            Some(Node::Draft(d)) => todo.push(d.body),
             _ => {}
         }
     }

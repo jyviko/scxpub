@@ -2,9 +2,10 @@
 //! A body from a closed mesh (research 78 §3.6, task ME6): the recognised forms in order
 //! (R14), each accepted by the two-sided proof against a stated [`Fit`] (R13).
 //!
-//! A mesh with a cavity that touches another shell is first taken apart ([`crate::joined`]): each
-//! solid and that cavity is made by the forms below from its own triangles, and Booleans put them
-//! together (row `PF8001`).
+//! A mesh whose solids run into each other, or with a cavity that touches another shell, is first
+//! taken apart ([`crate::joined`]): each solid and that cavity is made by the forms below from its
+//! own triangles, and Booleans put them together, so the material the solids share counts once
+//! (rows `PF8001`, `PF8084`).
 //!
 //! 1. [`crate::extrusion`]: the mesh as one prism of lines and arcs.
 //! 2. [`crate::parts`]: the mesh cut at its planar shoulders into prisms, joined.

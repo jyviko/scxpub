@@ -213,4 +213,7 @@ owed_kinds! {
     WallFoot = 83, "wall_foot", "solidcore::blend::fillet_solver::p5::rails_fit::FilletSolver::rails_fit_their_faces_judged_with_ops", decision;
     NetOwnPlane = 31, "net_own_plane", "solidcore::blend::fillet_outline::decide", decision;
     NetPlaneUntold = 34, "net_plane_untold", "solidcore::blend::fillet_outline::decide", pending;
+    NetOverTolerance = 93, "net_over_tolerance", "solidcore::blend::fillet_section::section::GnSectionFsg::certify", pending;
+    BlendFaceFold = 43, "blend_face_fold", "none", pending;
+    StartUnheld = 94, "start_unheld", "solidcore::intersect::surface_intersector::p3::SurfaceIntersector::find_boundary_start_points_under", pending;
 }

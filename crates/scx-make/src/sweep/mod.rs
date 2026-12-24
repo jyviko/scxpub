@@ -1483,25 +1483,14 @@ pub fn fractions(path: &Path, frame: &PathFrame, doc: &Document) -> Result<Vec<f
         PathFrame::Railed { .. } => 0.0,
     };
     let turn = twist + path.tangent_turn() + path.corners().map(|c| c.angle).sum::<f64>();
+    let joined = path.joints().skip(1).map(|(_, at, _)| at);
     let rail_points = match frame {
         PathFrame::Shaped(_) => 0,
         PathFrame::Railed { rails, .. } => {
             rails.iter().map(Rail::control_points).max().unwrap_or(0)
         }
     };
-    let by_turn = (turn / (PI / 180.0)).ceil();
-    let by_turn = if by_turn.is_finite() && by_turn >= 0.0 {
-        by_turn as usize
-    } else {
-        MAX_SKIN_STATIONS
-    };
-    let n = by_turn
-        .max(rail_points.saturating_sub(1))
-        .clamp(MIN_SKIN_STATIONS, MAX_SKIN_STATIONS);
-    let mut out: Vec<f64> = (0..=n).map(|j| j as f64 / n as f64).collect();
-    out.extend(path.joints().skip(1).map(|(_, at, _)| at));
-    out.sort_by(f64::total_cmp);
-    out.dedup();
+    let out = spaced(turn, rail_points.saturating_sub(1), joined);
     // each helix covered by its own turns (PF5848), as `scx_paths`' skin covers its own
     let joints: Vec<(Piece, f64)> = path.joints().map(|(p, at, _)| (*p, at)).collect();
     let mut helices = Vec::new();
@@ -1527,6 +1516,26 @@ pub fn fractions(path: &Path, frame: &PathFrame, doc: &Document) -> Result<Vec<f
         });
     }
     cover_helices(out, &helices, doc.resolution().zone().mm()).map_err(MakeError::Refused)
+}
+
+/// The stations' fractions along a path whose frame turns `turn` radians in all: evenly, one per
+/// degree and at least `least`, from [`MIN_SKIN_STATIONS`] to [`MAX_SKIN_STATIONS`], and the
+/// `joints` where its pieces meet; in increasing order.
+pub(crate) fn spaced(turn: f64, least: usize, joints: impl IntoIterator<Item = f64>) -> Vec<f64> {
+    let by_turn = (turn / (PI / 180.0)).ceil();
+    let by_turn = if by_turn.is_finite() && by_turn >= 0.0 {
+        by_turn as usize
+    } else {
+        MAX_SKIN_STATIONS
+    };
+    let n = by_turn
+        .max(least)
+        .clamp(MIN_SKIN_STATIONS, MAX_SKIN_STATIONS);
+    let mut out: Vec<f64> = (0..=n).map(|j| j as f64 / n as f64).collect();
+    out.extend(joints);
+    out.sort_by(f64::total_cmp);
+    out.dedup();
+    out
 }
 
 /// The step, in radians of its own turn, a skin through stations takes along a helix of

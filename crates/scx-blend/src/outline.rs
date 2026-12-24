@@ -137,7 +137,7 @@ type Kept = (Brep, scx_brep::Changes, Vec<MadeFace>, Vec<MadeFill>);
 
 /// The sine of the angle two directions may make and still count as the same direction (the
 /// pin's `fillet_outline::DIR_TOL`, ported as it is).
-const DIR_TOL: f64 = 1.0e-9;
+pub(crate) const DIR_TOL: f64 = 1.0e-9;
 
 /// The tolerance a NURBS edge's curve is proved straight within (the pin's
 /// `fillet_outline::CURVE_TOL`, its `is_line` tolerance).
@@ -2296,7 +2296,13 @@ fn reach(body: &Brep, x: EdgeId, (o, a): (Point3, Vec3)) -> Option<[f64; 4]> {
 /// Arc `c` over `over` about the axis `(o, a)` (row `PF4981`): the angle of its start from the
 /// unit radial `r0` (right-handed about `a`) and its signed sweep, positive turning
 /// right-handed about `a`.
-fn arc_about(o: Point3, a: Vec3, r0: Vec3, c: &scx_curve::Circle, over: Extent1d) -> (f64, f64) {
+pub(crate) fn arc_about(
+    o: Point3,
+    a: Vec3,
+    r0: Vec3,
+    c: &scx_curve::Circle,
+    over: Extent1d,
+) -> (f64, f64) {
     let side = a.cross(r0);
     let d = c.point(over.min()) - o;
     let start = scx_num::fmath::atan2(d.dot(side), d.dot(r0));
@@ -2312,7 +2318,7 @@ fn arc_about(o: Point3, a: Vec3, r0: Vec3, c: &scx_curve::Circle, over: Extent1d
 
 /// Whether arc `x` covers arc `e`, each its start angle and signed sweep ([`arc_about`]), to
 /// within the angle `tol`.
-fn arc_covers((xs, xw): (f64, f64), (es, ew): (f64, f64), tol: f64) -> bool {
+pub(crate) fn arc_covers((xs, xw): (f64, f64), (es, ew): (f64, f64), tol: f64) -> bool {
     use core::f64::consts::TAU;
     let (lx, le) = (xw.abs(), ew.abs());
     // e's start along x from x's start, in x's way round, in [-tol, TAU - tol)

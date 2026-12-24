@@ -409,15 +409,17 @@ pub struct BlendFace {
     /// [`Leave`] owing one, row `PF1144`) and its gap from the edge it ends on: the end's
     /// vertex records it.
     pub(crate) ends_owed: [[Option<(Owed, f64)>; 2]; 2],
-    /// Per end, where a turn mitre's side rail ends on the one vertex both rounds' side rails
-    /// share at the side edge (row `PF1955`; the pin's `RailXEdgeuse` corner vertex, made by
-    /// topology and placed at the rails' crossing with the side edge,
-    /// `calc_rail_int_edgeuse`): that rail's index and the crossing. Set for sampled rails,
-    /// whose ends stand off the edge within their bounds, and for the second link's side rail
-    /// where the two reach the edge apart within the pin's corner tolerance (row `PF4528`,
-    /// the crossing then the first's) ([`crate::turn::net_mitre`]); insert makes the vertex
-    /// there and records each rail end's distance on it.
-    pub(crate) side_meet: [Option<(usize, Point3)>; 2],
+    /// Per end and rail, where a turn mitre's rail ends on the one vertex both rounds' rails
+    /// share there: the vertex's place. On the side edge (row `PF1955`; the pin's
+    /// `RailXEdgeuse` corner vertex, made by topology and placed at the rails' crossing with
+    /// the side edge, `calc_rail_int_edgeuse`), set for sampled side rails, whose ends stand
+    /// off the edge within their bounds, and for the second link's side rail where the two
+    /// reach the edge apart within the pin's corner tolerance (row `PF4528`, the crossing then
+    /// the first's); on a split of the shared support, for the second link's shared rail at a
+    /// slight turn, whose rib ends on the first's (row `PF7802`)
+    /// ([`crate::turn::net_mitre`]). Insert makes the vertex there and records each rail
+    /// end's distance on it.
+    pub(crate) meet: [[Option<Point3>; 2]; 2],
     /// Whether the face's parameter runs against its edge's own (row `PF2489`): a group's
     /// member read backwards on the joined spine its shared net is built on, its ends then in
     /// the spine's order, not its edge's. Insert turns the rails' uses that take its edge's
@@ -504,6 +506,18 @@ impl BlendFace {
     #[must_use]
     pub const fn proof(&self) -> Option<NetProof> {
         self.proof
+    }
+
+    /// How far the face's net stands from the blend where a span of it is over its tolerance
+    /// ([`scx_surface::blend::BlendNet::overrun`]).
+    pub(crate) fn net_overrun(&self) -> Option<f64> {
+        let Surface::Procedural(p) = &self.surface else {
+            return None;
+        };
+        let Definition::Blend(b) = p.definition() else {
+            return None;
+        };
+        b.base().overrun()
     }
 
     /// What the rails' bounds owe where they are sampled rather than certified: a net far
@@ -1028,6 +1042,25 @@ pub enum FaceEnd {
 }
 
 impl FaceEnd {
+    /// The ribs this end is made of, none where it ends on no curve of its own.
+    pub(crate) fn ribs_mut(&mut self) -> Vec<&mut Rib> {
+        match self {
+            Self::Cut { rib, .. } | Self::Rounded { rib, .. } | Self::Valley { rib, .. } => {
+                vec![rib]
+            }
+            Self::Cuts { cuts, .. } => cuts.iter_mut().map(|(_, rib)| rib).collect(),
+            Self::SideCut { ribs, .. } | Self::Crest { ribs, .. } => ribs.iter_mut().collect(),
+            Self::SideCuts { ribs, .. } => ribs.iter_mut().collect(),
+            Self::Lens { ribs, lens, .. } => ribs.iter_mut().chain([&mut lens.cut]).collect(),
+            Self::Mitred { ribs, .. } => ribs.iter_mut().map(|(_, rib)| rib).collect(),
+            Self::Join { .. }
+            | Self::Corner { .. }
+            | Self::Capped { .. }
+            | Self::Open { .. }
+            | Self::Seam { .. } => Vec::new(),
+        }
+    }
+
     /// Each face one of this end's cuts ran on past, with the box its surface was continued to
     /// for it ([`Rib::grown`]) and the cut.
     pub(crate) fn run_ons(&self) -> Vec<(FaceId, Extent2d, &Rib)> {
@@ -5031,6 +5064,14 @@ fn cap_rule(
     Ok(out)
 }
 
+/// What the rails of a net with a span over its tolerance owe, where its run owes `run`: that and
+/// the overrun, sampled whatever the mode (row PF7425).
+pub(crate) fn with_overrun(run: Basis) -> Basis {
+    run.join(Basis::Sampled {
+        owed: Owed::NetOverTolerance,
+    })
+}
+
 /// The certified bound of `net` (built over `wide`) over the part a face on it keeps: the
 /// whole net, as [`BlendNet::bound`], or before its closing pieces where it has them
 /// ([`BlendNet::backward`]); where the trace ran on past an end of the run's own span
@@ -7110,7 +7151,7 @@ impl Ctx<'_> {
             ends,
             turned: [None, None],
             ends_owed: [[None; 2]; 2],
-            side_meet: [None; 2],
+            meet: [[None; 2]; 2],
             against: false,
             surface_group: [None; 2],
             moved: 0.0,
@@ -7236,7 +7277,7 @@ impl Ctx<'_> {
             ends,
             turned: [None, None],
             ends_owed: [[None; 2]; 2],
-            side_meet: [None; 2],
+            meet: [[None; 2]; 2],
             against: false,
             surface_group: [None; 2],
             moved: 0.0,
@@ -7372,8 +7413,10 @@ impl Ctx<'_> {
     /// marches the rib on its end face's extended surface and the face takes that surface
     /// (`fillet_corner/topology/nx1_end.rs`). A blend face past its section's feet is
     /// continued across them ([`scx_surface::extend`], row PF4972): a chamfer ending on an
-    /// earlier chamfer beside a cone wall. The rib as it is where its pcurve lies in the
-    /// domain, or the face's surface is analytic.
+    /// earlier chamfer beside a cone wall. A revolution's wall, round whose turn
+    /// nothing ends, is continued along its generator (row PF7310: a spline cap edge's round at the
+    /// twisted star's hole). The rib as it is where its pcurve lies in the domain, or the face's
+    /// surface is analytic.
     fn past_domain(&self, f: FaceId, rib: Rib) -> Rib {
         let Some(face) = self.body.face(f) else {
             return rib;
@@ -7389,15 +7432,18 @@ impl Ctx<'_> {
             return rib;
         }
         let d = fs.domain();
-        let (ParamDomain::Bounded(du), ParamDomain::Bounded(dv)) = (d.u, d.v) else {
-            return rib;
-        };
         let uv: Vec<Point2> = c.points().iter().map(|q| Point2::new(q[0], q[1])).collect();
         let Some(over) = bounds(&uv) else {
             return rib;
         };
         let inside = |o: Extent1d, d: Extent1d| d.min() <= o.min() && o.max() <= d.max();
         let (ou, ov) = (over.x_interval(), over.y_interval());
+        // a direction round a turn has no end to run past: held to the pcurve's own run
+        let held = |d: ParamDomain, o: Extent1d| match d {
+            ParamDomain::Bounded(b) => b,
+            _ => o,
+        };
+        let (du, dv) = (held(d.u, ou), held(d.v, ov));
         if inside(ou, du) && inside(ov, dv) {
             return rib;
         }
@@ -10881,6 +10927,12 @@ impl Ctx<'_> {
         // the rails' bounds then deferred
         let stated = net.sampled().or_else(|| net.deferred().map(|(s, _)| s));
         let (net_bound, sampled) = match (stated.zip(owed), net_bound) {
+            // one with a span no halving brought under its tolerance owes that beside what its
+            // run owes (row PF7425); under a decision the rail's own record states the gap too
+            // ([`BlendFace::net_overrun`])
+            (Some((s, basis)), _) if net.is_over_tolerance() => {
+                (Some(s), Some(with_overrun(basis)))
+            }
             (Some((s, basis)), _) => (Some(s), Some(basis)),
             // a certified net's bound on a run whose exits were sampled (ExitSamples) keeps
             // the run's mark; otherwise there is none
@@ -11410,7 +11462,7 @@ impl Ctx<'_> {
             ends,
             turned: [None, None],
             ends_owed: [[None; 2]; 2],
-            side_meet: [None; 2],
+            meet: [[None; 2]; 2],
             against: false,
             surface_group: [None; 2],
             moved: 0.0,

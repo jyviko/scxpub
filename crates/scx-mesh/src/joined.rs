@@ -1,6 +1,12 @@
 // Written for solidcorex. Apache-2.0.
 //! A mesh taken apart into solids and cavities, and the bodies of those put together by Booleans
-//! (row `PF8001`).
+//! (rows `PF8001`, `PF8084`).
+//!
+//! A file can hold two parts run into each other, a bar through the wall of a hollow block, each a
+//! closed shell of its own. Together they are one solid, and the material they share is there
+//! once: each is made on its own, and the union joins them. (solidcore merges such solids only
+//! where its shoulder parts pass a volume test as loose as the fit: `docs/12`,
+//! `overlapping-mesh-solids-count-twice`.)
 //!
 //! A file can hold a pocket as a shell of its own, facing in, whose mouth lies on the outside of
 //! its solid. Kept as two shells, the body would have two faces on each other at the mouth, and no
@@ -9,7 +15,15 @@
 //! facets of the solidcore pin keep the two shells.)
 //!
 //! [`apart`] decides this from the mesh alone, before any body is made:
-//! - **Touching** is a triangle of each within the resolution of the other.
+//! - **Solids that share material** are joined: one's surface crosses the other's, or one lies
+//!   whole inside the other and not in a cavity of it, or they lie on each other, one solid twice.
+//! - **Solids that touch** are joined too (row `PF8083`): two parts that stand on each other are one
+//!   solid, with no face left between them. Kept apart, the body would have both faces there. Where
+//!   they meet along a line or at a point the union leaves both as they are. Solids clear of all
+//!   others, or in a cavity of another and clear of its wall, keep the path of a mesh without
+//!   overlaps where nothing else takes the mesh apart.
+//! - **Touching** is a triangle of each that cannot be shown to lie beyond the resolution of the
+//!   other. It only picks the pairs handed to the union, which decides what they have in common.
 //! - **Whose is a cavity.** The smallest solid that holds it whole. One that crosses a solid and
 //!   lies whole in no other is refused ([`MeshRefusal::ShellsCross`]); where it crosses one and
 //!   lies whole in another, it is the other's, and the solid it crosses is joined to that one.
@@ -24,14 +38,16 @@
 //! A cavity that touches neither its solid nor another cavity of it stays with it.
 //!
 //! Units of work charged: the shells' (one per triangle), those of [`crate::nesting`] for the
-//! cavities, and one per triangle a point is held against; then the Booleans' own.
+//! cavities and the solids whose boxes meet, and one per triangle a point is held against; then the Booleans' own.
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use scx_algo::box_tree::{BoxTree, Overlaps};
 use scx_boolean::BooleanOp;
 use scx_brep::Brep;
 use scx_brep::op::{Cx, Warning};
 use scx_num::budget::{Budget, Stop};
+use scx_num::extent3d::Extent3d;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
 
@@ -104,8 +120,8 @@ pub(crate) fn put_together<T>(
     })
 }
 
-/// The solids of the closed `mesh`, by their least triangle, where one of its cavities touches
-/// another shell (see the module); `None` where none does. `turned` are the triangles a needle
+/// The solids of the closed `mesh`, by their least triangle, where two of them share material or touch, or
+/// a cavity touches another shell (see the module); `None` where none do. `turned` are the triangles a needle
 /// was turned for, `zone` the resolution.
 pub(crate) fn apart(
     mesh: &TriMesh,
@@ -125,39 +141,78 @@ pub(crate) fn apart(
             .collect()
     };
     let (solids, cavities) = (facing(true), facing(false));
-    if cavities.is_empty() {
+    let slack = Slack::of(mesh, zone);
+    let pairs = meeting(&found, &solids, slack.touch, budget)?;
+    if cavities.is_empty() && pairs.is_empty() {
         return Ok(None);
     }
+    let paired: BTreeSet<usize> = pairs.iter().flat_map(|&(a, b)| [a, b]).collect();
+    let from: Vec<usize> = cavities.iter().copied().chain(paired).collect();
     let every: Vec<usize> = (0..found.members.len()).collect();
-    let slack = Slack::of(mesh, zone);
     let met = met_shells(
         mesh,
         &near,
         &found.members,
-        [&cavities, &every],
+        [&from, &every],
         slack,
         budget,
         stop,
     )?;
-    if met.iter().flat_map(BTreeMap::values).all(|b| !b.touches) {
-        return Ok(None);
-    }
+    let mut any = met.iter().flat_map(BTreeMap::values).any(|b| b.touches);
     let shells = Shells {
         mesh,
         found: &found,
-        met: cavities.iter().copied().zip(met).collect(),
+        met: from.into_iter().zip(met).collect(),
         slack: slack.deep,
     };
+    // Every pair is asked, whatever is known by then: one that cannot be told refuses the mesh, and
+    // may not go unseen for coming after another.
+    for &(a, b) in &pairs {
+        any |= shells.share(a, b, &cavities, budget, stop)?;
+    }
+    if !any {
+        return Ok(None);
+    }
     shells
         .apart(&solids, &cavities, turned, budget, stop)
         .map(Some)
+}
+
+/// The pairs of `solids` whose boxes are within `touch` of each other, each once.
+fn meeting(
+    found: &Components,
+    solids: &[usize],
+    touch: f64,
+    budget: &mut Budget,
+) -> Result<Vec<(usize, usize)>, MeshError> {
+    if solids.len() < 2 {
+        return Ok(Vec::new());
+    }
+    let (ids, boxes): (Vec<usize>, Vec<Extent3d>) = solids
+        .iter()
+        .filter_map(|&s| {
+            let [x, y, z, u, v, w] = *found.boxes.get(s)?;
+            let ends = [Point3 { x, y, z }, Point3 { x: u, y: v, z: w }];
+            Some((s, Extent3d::hull(ends)?))
+        })
+        .unzip();
+    let tree = BoxTree::new(&boxes);
+    let mut space = Overlaps::new();
+    let mut pairs = Vec::new();
+    for (&a, bounds) in ids.iter().zip(&boxes) {
+        let hits = tree.overlapping_in(bounds, touch, &mut space);
+        charge(budget, hits.len())?;
+        let later = hits.iter().filter_map(|&k| ids.get(k)).filter(|&&b| b > a);
+        pairs.extend(later.map(|&b| (a, b)));
+    }
+    Ok(pairs)
 }
 
 /// The shells, with what is known of the pairs that meet.
 struct Shells<'a> {
     mesh: &'a TriMesh,
     found: &'a Components,
-    /// Of each cavity, the shells it meets.
+    /// Of each cavity, and each solid whose box meets another's, the shells it meets.
     met: BTreeMap<usize, BTreeMap<usize, Beside>>,
     slack: f64,
 }
@@ -303,6 +358,35 @@ impl Shells<'_> {
             }
         }
         Ok(side)
+    }
+
+    /// Whether the solids `a` and `b` share material. Both ways and every cavity are asked, so a
+    /// refusal does not hang on their order.
+    // perf: PF8084, `lies` twice, and for a solid inside another twice more per cavity.
+    fn share(
+        &self,
+        a: usize,
+        b: usize,
+        cavities: &[usize],
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<bool, MeshError> {
+        let mut any = false;
+        for (inner, outer) in [(a, b), (b, a)] {
+            match self.lies(inner, outer, budget, stop)? {
+                Lies::Crosses => any = true,
+                Lies::Inside => {
+                    let mut hollow = false;
+                    for &c in cavities {
+                        hollow |= self.lies(inner, c, budget, stop)? == Lies::Inside
+                            && self.lies(c, outer, budget, stop)? == Lies::Inside;
+                    }
+                    any |= !hollow;
+                }
+                Lies::Outside => {}
+            }
+        }
+        Ok(any)
     }
 
     /// The mesh as its solids, each with its cavities (see the module).

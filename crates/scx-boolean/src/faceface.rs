@@ -91,6 +91,7 @@ use crate::own_crossing::OwnCrossings;
 use crate::points::{Point, VertexTouch};
 use crate::pole_join;
 use crate::reading::{Answer, Readings, Touching};
+use crate::rim_touch;
 use crate::sampled;
 
 /// The most halvings a sub-span's sample is refined by: `2^REFINE - 1` samples at most.
@@ -2987,27 +2988,15 @@ fn along_a_touch(
                         }) => return Err(BooleanError::Cancelled),
                         Ok(_) | Err(_) => continue,
                     }
-                    budget.charge(1)?;
-                    let g = other.face;
-                    let (sides, extents, accs) = match mine.side {
-                        Side::A => (
-                            [w.surface(), g.surface()],
-                            [&we, &ge],
-                            [w.accuracy(), g.accuracy()],
-                        ),
-                        Side::B => (
-                            [g.surface(), w.surface()],
-                            [&ge, &we],
-                            [g.accuracy(), w.accuracy()],
-                        ),
-                    };
-                    let [p, r] = accs;
-                    let rims = analytic::Rims::default();
-                    let met = ops.closed_form_lens(sides, extents, p, r, rims, lens)?;
-                    if let Closed::Solved(Intersection::Pieces { curves, points }) = met
-                        && !(curves.is_empty() && points.is_empty())
-                        && curves.iter().all(|c| c.contact == Contact::Tangent)
-                    {
+                    let met = rim_touch::walls(
+                        ops,
+                        mine.side,
+                        (w, &we),
+                        (other.face, &ge),
+                        lens,
+                        budget,
+                    )?;
+                    if matches!(met, rim_touch::Walls::Touch(_)) {
                         return Ok(Some((mine.side, e)));
                     }
                 }
@@ -3078,7 +3067,7 @@ fn leaves_over(
 
 /// An upper bound on how far any point of `curve` over `t` is from `p`: the start's distance and
 /// the length. `None` where the length has no finite bound.
-fn farthest(curve: &Curve, t: Extent1d, p: Point3) -> Option<f64> {
+pub(crate) fn farthest(curve: &Curve, t: Extent1d, p: Point3) -> Option<f64> {
     let start = curve.point(t.min()).distance(p);
     let length = curve.length_bracket(t, start).ok()?.upper;
     Some((start + length) * (1.0 + gamma(8))).filter(|x| x.is_finite())
@@ -7175,6 +7164,59 @@ impl Asked {
     }
 }
 
+/// A cylinder's and a cone's `v` is a height, a length. At a tangent contact on a rim the
+/// height of the section can stand past the separately placed rim by
+/// the rounding of the copies. Clipping the trace there turns a closed
+/// branch into one with two open ends, much farther apart than the
+/// rounding. Include that rounding in the search at the contacted end
+/// only, whatever the other face is. The periodic interval, real trims and contact tests stay
+/// put. The rim's own height would not do: the section's end is rounded apart from it too.
+///
+/// `wall` is the surface of the face `window` is of. A cone's window stops at its apex. A net
+/// ends at its knots and a sphere's or a torus's `v` is an angle: their windows are left as they
+/// are, as is every window of bodies so far out (2.8e9 mm at the usual resolution) that the
+/// rounding reaches the zone.
+/// perf: one height per tangent point of a pair with a cylinder or a cone.
+fn rim_window(
+    ops: Operands<'_>,
+    ix: &Index,
+    points: &[Point],
+    faces: [FaceId; 2],
+    wall: &Surface,
+    window: Extent2d,
+) -> Extent2d {
+    let (frame, sense) = match wall {
+        Surface::Cylinder(c) => (c.frame(), c.sense()),
+        Surface::Cone(c) => (c.frame(), c.sense()),
+        _ => return window,
+    };
+    let round = scx_num::tol::rounding_of_copies(ops.size()).mm();
+    if round >= ops.a.resolution().zone().mm() {
+        return window;
+    }
+    let z = frame.z().as_vec() * sense.sign();
+    let (mut lo, mut hi) = (window.y_min(), window.y_max());
+    for i in ix.through(faces[0], faces[1]) {
+        let Some(q) = points.get(i).filter(|q| q.tangent) else {
+            continue;
+        };
+        let h = (q.at - frame.origin()).dot(z);
+        if (h - window.y_min()).abs() <= round {
+            lo = window.y_min() - round;
+        }
+        if (h - window.y_max()).abs() <= round {
+            hi = window.y_max() + round;
+        }
+    }
+    // Never past the apex, unless the face's own box is.
+    match wall.domain().v {
+        ParamDomain::AtLeast { from, .. } => lo = lo.max(from.min(window.y_min())),
+        ParamDomain::AtMost { to, .. } => hi = hi.min(to.max(window.y_max())),
+        _ => {}
+    }
+    Extent2d::from_bounds(window.x_min(), lo, window.x_max(), hi).unwrap_or(window)
+}
+
 /// Stage 3's crossings of a rim of the face pair `faces` (`a`'s, `b`'s) with the other face's
 /// surface, for the general intersector (row PF3434, [`general::intersect_crossing`]): each
 /// of stage 3's merged points (`found`; not the points this stage adds) through both faces,
@@ -7733,6 +7775,8 @@ fn pairs<'o>(
                 let seams = [seams(face_a, wa), seams(face_b, wb)];
                 let within = res.approx();
                 let (na, nb) = (&*ta.0, &*tb.0);
+                let wa = rim_window(ops, &ix, &found.points, [fa, fb], sa, wa);
+                let wb = rim_window(ops, &ix, &found.points, [fa, fb], sb, wb);
                 // A side read through its net (an owned read; PF2656): the curves stand off the
                 // net by what the tracing states, and off the face's definition by the net's
                 // gap too, where that is a bound.
@@ -7802,8 +7846,10 @@ fn pairs<'o>(
                 out.sampled.extend(owed.map(|owed| ([fa, fb], owed)));
                 out.decided.extend(decided.map(|basis| ([fa, fb], basis)));
                 // The tracing's own retry (PF1216, `Owed::ScxRetry`), owed by the result
-                // built from the answer as a sampled answer's proof is.
-                out.sampled.extend(traced.owed.map(|owed| ([fa, fb], owed)));
+                // built from the answer as a sampled answer's proof is; and a start its curves
+                // do not hold (PF7637), each by itself.
+                out.sampled
+                    .extend(traced.debts().map(|owed| ([fa, fb], owed)));
                 // PF3006: a sliver left out is read at stations (`Owed::RimStripWidth`), owed
                 // by the result built from the answer.
                 if !traced.strips.is_empty() {

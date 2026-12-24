@@ -216,6 +216,7 @@ mod torus_touch;
 mod touch_at_end;
 mod touch_beside_corner;
 mod touch_lenses;
+mod touching_bevel;
 mod touching_cylinders_cut_meshes;
 mod tp_kernel_contact;
 mod tp_kernel_d;

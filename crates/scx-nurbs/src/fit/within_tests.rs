@@ -903,6 +903,59 @@ impl SpanCertificate<3> for LooseHull<'_> {
     }
 }
 
+/// FT1's hull bound, but a round with a span past the aim left unproved, no span known to reach
+/// anything, and the hull bounds given as priorities.
+struct Ranked<'a>(Hull<'a>, Option<Vec<f64>>);
+
+impl SpanCertificate<3> for Ranked<'_> {
+    type Error = FitError;
+
+    fn certify(
+        &mut self,
+        fit: &NurbsCurve<3>,
+        spans: &[Extent1d],
+        within: f64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Vec<Certified>, FitError> {
+        let mut out = self.0.certify(fit, spans, within, budget, stop)?;
+        self.1 = None;
+        if out.iter().any(|c| c.bound > within) {
+            self.1 = Some(out.iter().map(|c| c.bound).collect());
+            for c in &mut out {
+                (c.lower, c.bound) = (0.0, f64::INFINITY);
+            }
+        }
+        Ok(out)
+    }
+
+    fn priorities(&mut self) -> Option<Vec<f64>> {
+        self.1.take()
+    }
+}
+
+/// Row PF7719: a round turned down with priorities and no known distance is halved where the
+/// priority is largest: the same fits as the proved search, the same last fit.
+#[test]
+fn a_round_turned_down_ranks_by_its_priorities() {
+    let source = through(&analytic(Circle, 0.0, 2.0), 30);
+    let aim = FitAim {
+        within: 1e-5,
+        degree: 3,
+        start: None,
+        end: None,
+    };
+    let stop = Stop::new();
+    let own = fit_within(&source, &aim, &mut Budget::unlimited(), &stop).unwrap();
+    let mut ranked = Ranked(Hull(&source), None);
+    let plugged =
+        fit_within_by(&source, &aim, &mut ranked, &mut Budget::unlimited(), &stop).unwrap();
+    assert!(own.fits > 1);
+    assert_eq!(plugged.curve, own.curve);
+    assert_eq!((plugged.fits, plugged.ended), (own.fits, Ended::Within));
+    assert_eq!(plugged.spans, own.spans);
+}
+
 /// A round left unproved once a span is known past the aim ranks by what each span is known
 /// to reach: the same fits as the proved search, the same last fit.
 #[test]

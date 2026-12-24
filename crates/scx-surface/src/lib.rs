@@ -133,7 +133,6 @@ mod meet_curvature;
 mod net_crossing;
 pub mod no_width;
 mod normal_angle;
-mod normal_lean;
 mod normal_past;
 mod normal_range;
 mod nurbs_hits;
@@ -142,6 +141,7 @@ mod nurbs_ray;
 mod offset;
 mod one_plane;
 pub mod one_to_one;
+pub mod parting;
 pub mod patch;
 mod pcurve;
 mod pieces;
@@ -206,7 +206,7 @@ pub use extend::{
     extend_by_distance_at, extend_by_margin, extend_by_side_margins, extend_offset_across,
     extend_offset_by_distance, extend_ruled_by_margin, extend_ruled_past, extend_sides,
     extend_sides_over, extend_sides_over_by, extend_to_hold, extended_within, grown_by,
-    grown_by_sides, grown_to_hold,
+    grown_by_sides, grown_to_hold, swept_along_net,
 };
 pub use fit_pcurve::{
     FittedPcurve, PCURVE_DEGREE, PcurveAim, PcurveFit, PcurveFitError, fit_pcurve, spline_pcurve,
