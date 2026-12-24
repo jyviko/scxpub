@@ -23,11 +23,13 @@
 //!   on, a notch in the side. The face keeps its own footprint there and passes it by
 //!   (rulings D108 and D129, rows PF7508 and PF7643).
 //! - The stock seen through a hole that goes all through a post and ends where the post does:
-//!   a tube's end pushed into the plate cuts a ring (D129 again).
+//!   a tube's end pushed into the plate cuts a ring (D129 again). The post ends there only where
+//!   its whole foot does, all round: a wall that runs on down beside a tab makes no post of it.
 //! - Where the move adds, one reached through a window: from a wall's outline into a hole of that
 //!   wall. A slot through a boss is left as it is, passed or not.
 //! - One that has no part in the gap.
-//! - Where the move adds, one with material over all of it before the target: the floor of a
+//! - Where the move adds, one with material over all of it before the target (a hole in what is
+//!   over it is open): the floor of a
 //!   slot through a boss. The boss goes on over it, and the slot is left as a void, as a bore
 //!   is. Where the move cuts, what lies past the floor goes in any case.
 //!
@@ -44,7 +46,7 @@ use scx_num::extent3d::Extent3d;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
-use scx_num::vector3d::Vec3;
+use scx_num::vector3d::{Point3, Vec3};
 
 use super::{
     Arranged, Cover, In, SAME_DIR, SQUARE, arrange, clip, exhausted, get, inputs, sampled, wind,
@@ -253,26 +255,51 @@ impl<'b> Front<'b> {
         }
     }
 
-    /// Whether the move cuts and every wall at the moved face's outline ends at `own` on a
-    /// tread: the face is the end of a post, and what a hole through the post shows there is
-    /// the stock it stands on.
+    /// Whether the move cuts and every wall at the moved face's outline ends at `own` on
+    /// treads, along the whole of its line there: the face is the end of a post, and what a hole
+    /// through the post shows there is the stock it stands on.
     fn stands_on(&self, own: f64) -> bool {
-        let ends = |wall: Loop<'b>| {
-            wall.uses().flat_map(across).any(|l| {
-                self.ins.get(&l.face().id()).is_some_and(|g| {
-                    self.turn(g) == Turn::Tread
-                        && ((g.h - self.me.h) * self.way - own).abs() <= self.tol
-                })
+        self.way < 0.0
+            && self.face.loops().filter(|l| outer(*l)).all(|l| {
+                let foot = self.carried(l, own);
+                let next = foot.iter().cycle().skip(1);
+                l.uses()
+                    .zip(foot.iter().zip(next))
+                    .all(|(u, (&a, &b))| across(u).all(|wall| self.ends_along(wall, own, [a, b])))
+            })
+    }
+
+    /// Whether the edges of `wall` with a tread at `own` cover the line from `a` to `b` there.
+    fn ends_along(&self, wall: Loop<'b>, own: f64, [a, b]: [Point2; 2]) -> bool {
+        let long = (b - a).length();
+        if long <= self.tol {
+            return true;
+        }
+        let dir = (b - a) / long;
+        let tread = |l: Loop<'b>| {
+            self.ins.get(&l.face().id()).is_some_and(|g| {
+                self.turn(g) == Turn::Tread
+                    && ((g.h - self.me.h) * self.way - own).abs() <= self.tol
             })
         };
-        self.way < 0.0
-            && self
-                .face
-                .loops()
-                .filter(|l| outer(*l))
-                .flat_map(Loop::uses)
-                .flat_map(across)
-                .all(ends)
+        let mut parts: Vec<[f64; 2]> = wall
+            .uses()
+            .filter(|&u| across(u).any(tread))
+            .filter_map(|u| {
+                let ends = [u.start(), u.end()].map(|v| self.flat(v.point().to_vec()) - a);
+                let off = ends.iter().any(|e| dir.cross(*e).abs() > self.tol);
+                let [s, t] = ends.map(|e| dir.dot(e));
+                (!off).then(|| [s.min(t), s.max(t)])
+            })
+            .collect();
+        parts.sort_by(|p, q| p[0].total_cmp(&q[0]));
+        let reach = parts.iter().fold(
+            0.0,
+            |far: f64, &[s, t]| {
+                if s <= far + self.tol { far.max(t) } else { far }
+            },
+        );
+        reach >= long - self.tol
     }
 
     /// Notes the loops across the edges of `l`, each at the height the front, now at `level`,
@@ -323,10 +350,12 @@ impl<'b> Front<'b> {
         };
         let lines: Vec<&Outline> = tread.iter().chain([&room]).chain(&outline).collect();
         let cells = cells(&lines, &over, self.tol, budget, stop)?;
+        // A face is over `q` by all its loops together: a hole in it is open.
+        let open = |f: &[Cover], q: Point2| f.iter().map(|c| wind(&c.pts, q)).sum::<i32>() == 0;
         let on = |q: Point2| tread.iter().map(|l| wind(l, q)).sum::<i32>() != 0;
         let taken = cells
             .iter()
-            .any(|&q| on(q) && wind(&room, q) != 0 && over.iter().all(|c| wind(&c.pts, q) == 0));
+            .any(|&q| on(q) && wind(&room, q) != 0 && over.iter().all(|f| open(f, q)));
         if taken
             && cells
                 .iter()
@@ -337,8 +366,9 @@ impl<'b> Front<'b> {
         Ok(taken)
     }
 
-    /// The faces that look back at the front between `own` and its target, clipped to there.
-    fn over(&self, own: f64) -> Vec<Cover> {
+    /// The faces that look back at the front between `own` and its target, clipped to there,
+    /// each by its loops.
+    fn over(&self, own: f64) -> Vec<Vec<Cover>> {
         let mut covers = Vec::new();
         for face in self.body.faces() {
             let faces_back = self.ins.get(&face.id()).is_some_and(|g| {
@@ -348,6 +378,7 @@ impl<'b> Front<'b> {
             if !faces_back {
                 continue;
             }
+            let mut loops = Vec::new();
             for l in face.loops() {
                 let mut pts: Vec<Vec3> = l.uses().map(|u| u.start().point().to_vec()).collect();
                 for (level, above) in [(own, true), (self.travel, false)] {
@@ -362,15 +393,18 @@ impl<'b> Front<'b> {
                     pts = clip(&ids, &pts, &side, above).0;
                 }
                 if pts.len() >= 3 {
-                    covers.push(Cover::new(pts.iter().map(|&p| self.flat(p)).collect()));
+                    loops.push(Cover::new(pts.iter().map(|&p| self.flat(p)).collect()));
                 }
+            }
+            if !loops.is_empty() {
+                covers.push(loops);
             }
         }
         covers
     }
 
     /// The loop `l` of the moved face as it stands once the front is at `at`: each corner run
-    /// along the line its two walls meet in, or straight on where they are parallel.
+    /// along the line its two walls meet in, or straight up the wall where they are parallel.
     fn carried(&self, l: Loop<'b>, at: f64) -> Outline {
         let uses: Vec<Use<'b>> = l.uses().collect();
         let walls: Vec<Vec3> = uses
@@ -386,13 +420,14 @@ impl<'b> Front<'b> {
         uses.iter()
             .enumerate()
             .map(|(i, u)| {
-                let line = get(&walls, (i + k - 1) % k, self.me.n).cross(get(&walls, i, self.me.n));
-                let rise = line.dot(self.me.n) * self.way;
-                let step = if rise.abs() > SQUARE {
-                    line * (at / rise)
-                } else {
-                    self.me.n * (self.way * at)
-                };
+                let wall = get(&walls, i, self.me.n);
+                let line = get(&walls, (i + k - 1) % k, self.me.n).cross(wall);
+                let up = self.me.n - wall * wall.dot(self.me.n);
+                let step = [line, up]
+                    .into_iter()
+                    .map(|to| (to, to.dot(self.me.n) * self.way))
+                    .find(|(_, rise)| rise.abs() > SQUARE)
+                    .map_or(self.me.n * (self.way * at), |(to, rise)| to * (at / rise));
                 self.flat(u.start().point().to_vec() + step)
             })
             .collect()
@@ -449,8 +484,8 @@ fn outer(l: Loop<'_>) -> bool {
 }
 
 /// The inner loops of the plane face `f` whose gap a cut of its footprint leaves standing by right:
-/// a hole through a post that ends on the stock where every wall of the post does (as in
-/// [`Front::stands_on`], on any body whose walls there are square to the face).
+/// a hole through a post that ends on the stock, all round, where every wall of the post does (as
+/// in [`Front::stands_on`], on any body whose walls there are square to the face).
 pub(crate) fn stock_behind(body: &Brep, f: FaceId) -> Vec<Loop<'_>> {
     let tol = body.resolution().zone().mm();
     let Some((face, (p, out))) = body
@@ -459,28 +494,75 @@ pub(crate) fn stock_behind(body: &Brep, f: FaceId) -> Vec<Loop<'_>> {
     else {
         return Vec::new();
     };
-    // How deep each tread across `wall` lies.
-    let treads = |wall: Loop<'_>| -> Vec<f64> {
-        wall.face()
-            .uses()
-            .flat_map(across)
+    // How deep the treads across `u` lie.
+    let treads = |u: Use<'_>| -> Vec<f64> {
+        across(u)
             .filter(|l| l.face().id() != f)
             .filter_map(|l| crate::thin::outward_plane(l.face()))
             .filter(|(_, n)| (*n - out).max_dimension() <= SAME_DIR)
             .map(|(q, _)| (p - q).dot(out))
             .collect()
     };
-    let ends = |own: f64| {
-        face.loops()
-            .filter(|l| outer(*l))
-            .flat_map(Loop::uses)
-            .flat_map(across)
-            .all(|w| treads(w).iter().any(|z| (z - own).abs() <= tol))
+    let part = |u: Use<'_>, own: f64| {
+        let aside = |q: Point3| {
+            let d = q - u.start().point();
+            (d - out * d.dot(out)).length() <= tol
+        };
+        if across(u).any(|l| l.face().id() == f) {
+            Some(Part::Top)
+        } else if treads(u).iter().any(|z| (z - own).abs() <= tol) {
+            Some(Part::Foot)
+        } else if aside(u.end().point()) && u.edge().middle().is_some_and(aside) {
+            Some(Part::Side)
+        } else {
+            None
+        }
     };
+    // Whether `wall` is the strip between its edge on the face and its foot at `own`, and no more:
+    // one run of each, with sides straight down between them, or a loop of each.
+    let ends = |wall: Loop<'_>, own: f64| {
+        let mut runs = [0, 0];
+        for l in wall
+            .face()
+            .loops()
+            .filter(|l| at(*l) == at(wall) || outer(*l))
+        {
+            let Some(parts) = l.uses().map(|u| part(u, own)).collect::<Option<Vec<_>>>() else {
+                return false;
+            };
+            for (n, is) in runs.iter_mut().zip([Part::Top, Part::Foot]) {
+                let before = parts.iter().cycle().skip(parts.len().saturating_sub(1));
+                let begun = parts
+                    .iter()
+                    .zip(before)
+                    .filter(|(a, b)| **a == is && **b != is);
+                *n += begun
+                    .count()
+                    .max(usize::from(parts.iter().all(|a| *a == is)));
+            }
+        }
+        runs == [1, 1]
+    };
+    let all_end = |l: Loop<'_>, own: f64| l.uses().flat_map(across).all(|w| ends(w, own));
+    let post = |own: f64| face.loops().filter(|l| outer(*l)).all(|l| all_end(l, own));
     face.loops()
         .filter(|l| !outer(*l))
-        .filter(|l| l.uses().flat_map(across).flat_map(treads).any(ends))
+        .filter(|&l| {
+            l.uses()
+                .flat_map(across)
+                .flat_map(|w| w.face().uses())
+                .flat_map(treads)
+                .any(|own| all_end(l, own) && post(own))
+        })
         .collect()
+}
+
+/// What an edge of a wall square to a face is to it: on the face, on a tread, or straight down.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Part {
+    Top,
+    Foot,
+    Side,
 }
 
 /// The solid `face` bounds.
@@ -496,7 +578,7 @@ fn solid_of(face: Face<'_>) -> Option<RegionId> {
 /// slivers the arrangement joins.
 fn cells(
     lines: &[&Outline],
-    over: &[Cover],
+    over: &[Vec<Cover>],
     tol: f64,
     budget: &mut Budget,
     stop: &Stop,
@@ -505,7 +587,7 @@ fn cells(
     let segs: Vec<[Point2; 2]> = lines
         .iter()
         .copied()
-        .chain(over.iter().map(|c| &c.pts))
+        .chain(over.iter().flatten().map(|c| &c.pts))
         .flat_map(|l| (0..l.len()).map(|i| [get(l, i, none), get(l, (i + 1) % l.len(), none)]))
         .collect();
     let Arranged { pieces, .. } = arrange(&segs, tol, budget, stop)?;

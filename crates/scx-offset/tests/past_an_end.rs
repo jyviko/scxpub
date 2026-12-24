@@ -299,6 +299,64 @@ fn what_is_beside_the_outline_stays() {
     moved(&step, 20., 25., 800. * 45. + 800. * 40.);
 }
 
+/// A bridge over the boss with an opening round it: the boss's top is open to above, whether the
+/// bridge is one piece with a hole or bars round the opening, at one height or two.
+#[test]
+fn a_boss_under_an_opening_leaves_no_pit() {
+    let leg = block([6., 6., 20.], [10., 10., 42.]);
+    let slab = less(
+        &block([5., 5., 42.], [35., 35., 48.]),
+        &[block([13., 13., 40.], [27., 27., 50.])],
+    );
+    let bars = |low: f64| {
+        [
+            block([5., 5., 42.], [35., 13., 48.]),
+            block([5., 27., 42.], [35., 35., 48.]),
+            block([5., 13., low], [13., 27., 48.]),
+            block([27., 13., low], [35., 27., 48.]),
+        ]
+    };
+    let legged = with(&bossed(), &[leg]);
+    let volume = 1600. * 45. + (900. - 196.) * 3.;
+    moved(&with(&legged, &[slab]), 20., 25., volume);
+    for low in [42., 43.] {
+        moved(&with(&legged, &bars(low)), 20., 25., volume);
+    }
+}
+
+/// Stock beside the block up to the hole's floor. Tabs, or a collar with a gap, leave the block's
+/// walls running on down: it is no post, and the floor goes along. A whole collar makes it one, and
+/// what the hole shows is the stock it stands on (D129).
+#[test]
+fn a_block_is_a_post_only_on_its_whole_foot() {
+    let hole = [block([8., 8., 40.], [14., 14., 70.])];
+    let tabs = [
+        block([18., -3., 0.], [22., 0., 40.]),
+        block([18., 30., 0.], [22., 33., 40.]),
+        block([-3., 13., 0.], [0., 17., 40.]),
+        block([40., 13., 0.], [43., 17., 40.]),
+    ];
+    let tabbed = with(&stock(), &tabs);
+    moved(&less(&tabbed, &hole), 60., -30., 1200. * 30. + 48. * 40.);
+    let collar = with(&stock(), &[block([-3., -3., 0.], [43., 33., 40.])]);
+    let whole = 46. * 36. * 40. - 1200. * 10.;
+    moved(&less(&collar, &hole), 60., -30., whole + 36. * 10.);
+    let gap = less(&collar, &[block([20., -3., 0.], [21., 0., 40.])]);
+    moved(&less(&gap, &hole), 60., -30., whole - 3. * 40.);
+    // A round hole beside the tabs: neither command can tell its floor to go along yet.
+    let rod = |o: [f64; 3], r: f64, h: f64| {
+        let at = Frame::new(Point3::new(o[0], o[1], o[2]), Vec3::Z, Vec3::X).unwrap();
+        run(Proofs::Prove, |cx| {
+            scx_make::cylinder(&at, mm(r), mm(h), cx)
+        })
+        .unwrap()
+        .body
+    };
+    refused(&less(&tabbed, &[rod([15., 15., 40.], 3., 30.)]), 60., -30.);
+    let tube = less(&bossed(), &[rod([20., 20., 20.], 3., 30.)]);
+    moved(&tube, 40., -25., 1600. * 20. - (100. - PI * 9.) * 5.);
+}
+
 /// The plate and the boss's top asked together: the boss's top goes on with the plate only
 /// where the plate comes past where it was sent.
 #[test]

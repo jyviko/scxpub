@@ -161207,6 +161207,12 @@ Not cured: the drill less the solid, two solids that meet at the point (PF8609).
   36000). A cut is now refused, `PassesEnd`, where a side it made in a hole of the face still stands after it, so
   a chamber under the hole and a drill's tip are found too, until the hole's end goes along (PF8500).
   A hole through a post that ends where the post does is not asked: its pin stays (D129).
+- **What makes a post.** Every wall of its outline, and for the footprint cut of the hole too, ends at the
+  floor's height along its whole line. Four tabs beside a block that reach the floor's height are not that: the
+  walls run on down between them, and the floor goes along (36000 and the tabs, no pin of 360). With a
+  round hole the cut is refused there. A collar all round is one, and the pin stays.
+- **What is over a boss's top** is read by faces, each with its loops together: under an opening in a
+  bridge the top is open to above and joins, as between bars.
 - **Supersedes PF8465's refusal for Offset Face** where the face passes a step beside it: a shelf or
   an open notch on its outer loop, or the plate under a boss, stays and the face cuts its own footprint (D129).
   `scx_local::move_faces` still refuses the shelf and the notch, `PassesEnd` (PF8482). It builds the sunk boss:
@@ -161223,4 +161229,5 @@ Not cured: the drill less the solid, two solids that meet at the point (PF8609).
   one face, and that face goes on. It was so before PF7643's single cut; 14 rows of PF8465's map were
   lost by that, a round, a square and a stepped hole beside a void among them. Offset Face does not take it yet.
 - **Open (PF8500).** The round hole's end itself, and a plate raised past a round boss in
-  `direct::move_faces`: 71607.3009 for 72000, silent. Offset Face refuses that one.
+  `direct::move_faces`: 71607.3009 for 72000, silent. Offset Face refuses that one. A leaning round hole passed by
+  Offset Face: 56341.3226 for 56454.4200, silent, as before.
