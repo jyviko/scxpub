@@ -152688,7 +152688,7 @@ stations, so that was square in them at each place. PF7656 leaves out the spans 
 - The pair's own frame (`general::local`): far from the origin both surfaces are moved before they are traced, and the stated
   node was not. 2000 along x it was read 1024 mm off them and never taken, at any size, since PF6586. It is moved with them now,
   and the refusals `NodeArms` and `Ceiling` name their points in the world.
-- Coverage (12-24, review): the disc and the strip are enclosed over uv boxes proved to hold them (`touch_end::chart_box`). A box is
+- Coverage (12-24, review): the disc and the strip are enclosed over uv boxes proved to hold them (`cover::chart_box`). A box is
   twice what the rates at the foot give, as before; the inverse rates are then enclosed over it, and no parameter can leave it on the
   way out if the greatest of them times the disc's reach (and the foot's own offset) stays inside. Else it is widened to what they ask
   for and read again, six times at most. A net whose `u` slows tenfold beside the touch took four times the old box, and a ridge of two
@@ -152698,6 +152698,16 @@ stations, so that was square in them at each place. PF7656 leaves out the spans 
   disc, on its sheets (`TouchEnd::takes`; a larger pair is halved), and where no side of the extents crosses the disc but those the end
   stands on. The march then finds each arm that leads into the extents at the rim, once, or refuses (`March::one_by_each`). In Sample an
   answer read after that refusal stands only if its own curves cross the rim once by each arm (`by_arms`).
+- The sides in the disc (12-24, review of 1246I): the rim does not show a piece that a side cuts out of a curve with both its ends on
+  it (a side that dips past the lower curve beside the touch and comes back, or runs straight just past the top of it). No curve over
+  the disc is closed, so what it holds is known by its ends: `touch_end::sides::ends` counts those on the extents' sides, from the
+  sign of the heights' difference, or of its derivative along the side, over pieces of it. Where the count is not proved (a side that
+  touches a curve, a crossing at the rim or at a corner of the extents) the disc has no chart and no square is left to the end. Where
+  it is, the march finds as many arcs ending there or refuses, and `by_arms` asks as many of an answer.
+- A crossing of the rim is an arm's only where all it was found within is nearer that arm (`AtRim::arm`): halved on, or refused, else.
+  An answer's own crossings are all found, by halving its pieces until each lies inside, outside, or only nears or leaves the end
+  (`Branch::crosses`); it was read at its knots and halfway before.
+- The box over a disc is `cover::chart_box`, shared with PF7997, rounded outwards.
 
 ## PF7480 as built (2026-12-23): a boss run up to the crest of a round held as a net ends on it
 

@@ -699,6 +699,7 @@ fn a_crossing_with_one_end_off_the_patch_is_refused_there() {
                 by: 1e-3,
                 held: 0.0,
                 chart: None,
+                crossed: 0,
                 owes: false,
             });
         }
