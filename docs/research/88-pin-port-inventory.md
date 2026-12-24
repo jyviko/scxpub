@@ -161083,3 +161083,27 @@ Other readers of a second derivative over a range were read for the corner gap. 
 Mapping: `solidcore::curve::curve::p8::touch_is_alone`, `touch_is_alone_against` -> `scx_curve::runs::Curve::one_run` (replaced).
 
 Tests: `one_run_truth.rs`; `what_is_proved_one_run_is_one_run_at_many_points` holds the answer against distances worked out apart from it on 864 pairs.
+## PF8131 as built (2026-12-24): a loft holds its end angle all along the end
+
+From PR #388 by jyviko, with the rule of before kept as an option (Brett's D137: new lofts hold the angle, saved ones keep their shape).
+
+- **The rule.** `LeaveRule::AlongEnd`, the default: on an end of lines and circular arcs the wall's tangent plane is the free wall's
+  turned by the asked angle at every point (`scx-make/src/loft/leave/along.rs`; the rows are multiplied by the end's weights and raised, so
+  the wall is exact). `LeaveRule::ControlPoints`: the control points alone are turned (`leave.rs` `turned_field`, the port of the pin's
+  `skin_leaving`). Both go through `leave::left`; the old field is the one code for its own option and for the ends below.
+- **Where it is asked.** `Loft::with_leave_rule`, and `Leaves::with_rule` in `loft_sheet`'s `leaves`, which takes a plain `[Leave; 2]` too.
+- **Ends that cannot hold it.** An end with a piece that is neither a line nor a circular arc (its unit tangent is not rational), and both
+  turned ends where the raised rows would pass degree 31. They are turned at their control points and the result says so:
+  `WarningKind::LeaveAngleOff` with the end, the largest angle seen off (33 places a span) and where. It is a figure seen, not a bound.
+- **Crossing walls.** At a narrow corner of bent sides the walls cross once the angle is held; `WallsCross` refuses the loft
+  (`crossing.rs` reads
+  each rail on the grid it had, 16 places a span, and then searches two Bernstein forms of it for a change the grid steps over, as one near a
+  section; a search, no proof that there is none). `Swell::Limited` (D99) works under both rules; it does not undo such a crossing.
+- **Pin parity.** solidcore has the old rule only. `docs/12` `loft-leave-creases-circles`, `loft-swells-at-a-narrow-corner` and
+  `loft-changes-at-a-smooth-split` hold both kernels' figures.
+- **Tests.** `scx-make/tests/loft_leave.rs`: `the_rule_of_before_gives_the_lofts_of_before` (the bits of the lofts built before this change),
+  `the_rules_differ_only_where_an_angle_is_asked`, `an_end_off_its_angle_says_so`,
+  `the_end_frames_are_the_free_lofts_and_the_wall_leaves_in_them_turned`; `leave/along_tests.rs`.
+- **Cost** (user instructions of the loft alone, release, one core; a bowed square to a circle, the same with its sides split, two circles):
+  the new rule is four to eight times the old, and about 0.3, 1.5 and 0.35 times the pin. Its walls have a higher degree along the
+  sections; products of Bernstein forms are the first entry of a flat profile. Not traced further.

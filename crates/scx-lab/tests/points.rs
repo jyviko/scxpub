@@ -721,6 +721,8 @@ fn a_body_with_evidence_against_it_is_in_neither_list() {
                 "seams_base_nurbs",
                 "leave_first",
                 "leave_first_nurbs",
+                "design",
+                "design_nurbs",
             ],
             Passing::Neither,
         ),
@@ -747,7 +749,7 @@ fn a_body_with_evidence_against_it_is_in_neither_list() {
         // their loft, and their analytic twins, are not judged
         (
             "concave_square_loft",
-            &["design", "design_nurbs", "design_base", "design_base_nurbs"],
+            &["design_base", "design_base_nurbs"],
             Passing::Undecided,
         ),
         (
