@@ -155554,8 +155554,12 @@ sampled: none. retries: none. slow-downs: one division a piece, and four split p
   where that is within the tolerance (a chamfer is held to the same sine by its setback, and a law by its largest size, neither of which is a width). Nothing along the edge comes into it, so neither its length nor a split of it. At a pole a face has no normal of
   its own, and a net's pole stored a rounding off one point (PF6850's ball) gives any direction for one: there it is the limit the edge comes in to,
   on the parameter its pcurve ends at (`end_read`; `NurbsSurface::pole_normal`, which now carries a bound on its error; a cone's apex and a turned face's end in closed form).
-  A net creased along a knot has two limits at a pole on it, and the edge's is the one over the piece its pcurve comes in from (`end_read::sides`; review 1238S): along the crease, the
-  piece its face lies on; where neither says and the two differ, or where a limit of the second order or more turns with the line in, the normal is not read. An edge's own direction at an end is taken from inside its interval.
+  A net creased along a knot has two limits at a pole on it, and the edge's is the one over the piece its pcurve is proved to come in from (`end_read::Leg::run`; reviews 1238S and 1242F): a stretch
+  of the pcurve from the end, the whole or a half, a quarter and so on, lies on one side of the crease by its enclosure, and its far end stands off by more than the tolerance. Of an edge proved to run
+  along the crease (the whole within the tolerance by the enclosures of the pcurve and of the net's partial across, or a stretch longer than the tolerance on it to rounding) it is the
+  piece its face lies on. Where neither is proved both limits are read, and one that differs, or a limit of the second order or more that turns with the line in, leaves the normal unread. The pcurve's
+  middle alone decides nothing: a cubic may be back on the crease there, and an interval one ulp long has its middle at an end. An edge's own direction at an end is taken from inside its interval, by the
+  distances to its two ends.
   Controls, in each of the eight ways a net can be stored: `end_read::tests`.
   Where the normals do not decide (a pole of higher order, or an opening at the tolerance to the last places), both modes refuse (`trace_closing_undecided`, with the vertex);
   `plan::closing_tests` holds one body of each kind. A hint for Sample, the faces a 1024th of the edge in, stood here on the branch with a debt of its own and was taken out: on
