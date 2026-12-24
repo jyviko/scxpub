@@ -154739,3 +154739,18 @@ projection, `1 / s^2` the heights: the generators ran `3.3e-4` off the plane (a 
   `rows_in_the_plane_whose_stored_numerators_leave_it_prove_nothing`, `rational_rows_in_the_plane_near_the_origin_are_proved_clear`;
   `scx-blend` `plate_extended_up`; the case lab's `spline_plate` points `arch_curvature` and `s_curvature`, now a match with solidcore in volume
   and area, 8 faces for its 9. The arch's NURBS twin builds with 11 faces (PF7546); the `s` plate's is still refused (PF7771).
+## PF7595 as built (2026-12-24)
+
+PR #325 by voki6. `scx-offset` `direct/window.rs`: a planar side moved across an inward ball closes the ball's window and opens it again, and so does the ball moved or
+resized behind the side. The old circle comes off both faces, the local edit moves the supports, and the circle is intersected anew on them. Faces keep their
+names throughout; a rim keeps its name while it is there, and one made where there was none comes from its two faces. `scx-local` `restore_sphere_cap` gives a ball's face
+whose seam the window had cut a new seam.
+- **One route, read from the geometry** (`direct/end.rs` `crosses`): in place only when every other edge of the ball's face, its seam and poles included, stays clear of the
+  cut and the recess still hangs on the body with its windows off; else the section. A refusal is final. The seam decides the route, never the solid.
+- **First contact** on a seam or a pole reads as near the boundary, or as nothing. It is inside the face (`end.rs` `holds`) where the seam or pole the
+  face keeps is nearer to it than every edge shared with another face, so that no such edge lies between. What that does not show either goes to the
+  section, or, in an edit in place, is refused by the two faces' names.
+- **Refused by name:** a buried ball closed again (its wall would be a new shell; solidcore refuses too); a window over a seam or a pole when several faces move at once.
+- solidcore refuses every closing (docs/12 `plane-moved-past-a-round-recess-refused`).
+
+sampled: none. retries: none.

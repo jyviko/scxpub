@@ -7336,3 +7336,13 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - scx (row PF7921): builds both, the top as two faces, Full clean. Exactly at the touch it refuses the pair too.
 - Evidence: crates/scx-offset/tests/direct.rs `a_cap_split_by_a_recess_and_the_far_end_moved_together_have_the_closed_volume`.
 - Row: none. Seen: pin bce254529d.
+
+### `plane-moved-past-a-round-recess-refused`
+
+**A side moved out past the top of a round recess behind its window is refused, though the window just closes.**
+
+- Input: the block x -20..20, y -12..4.88, z -10..10 less the ball of radius 5 about (0, 0, 8); the side at y = 4.88 moved out by 1.12, to y = 6.
+- Truth: the ball ends at y = 5, so the side is whole again: the same ball cut from the block to y = 6.
+- solidcore (bce254529d, the application's fixes on, run): refused, "the face would move past the curved face beside it; keep the distance below 0.12 mm in magnitude". It builds the way in, from y = 6 to a window.
+- scx (PF7595): builds it, and the window again on the way back.
+- Row: none (scx right). Evidence: crates/scx-offset/tests/direct.rs `the_same_window_crosses_a_seam_or_a_pole_and_returns`.

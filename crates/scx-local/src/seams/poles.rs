@@ -61,7 +61,7 @@ pub(crate) fn clear(
             continue;
         };
         let mut draft = now.edit();
-        if cap.place(&mut draft, g, cx).is_err() {
+        if cap.place(&mut draft, g, *cx.doc).is_err() {
             continue;
         }
         let Ok((made, changes)) = draft.finish(cx.doc) else {
@@ -116,7 +116,7 @@ pub fn poles_off_rims(body: &Brep, cx: &Cx<'_>) -> Option<(Brep, Changes, Vec<Fa
             continue;
         }
         let mut draft = now.edit();
-        if cap.place(&mut draft, g, cx).is_err() {
+        if cap.place(&mut draft, g, *cx.doc).is_err() {
             continue;
         }
         let Ok((made, changes)) = draft.finish(cx.doc) else {
@@ -160,7 +160,7 @@ pub fn cap_run_on(
             let there = draft.remove_face(f);
             there.ok_or_else(|| LocalDefect::Absent(Absent { entity: f.into() }))?;
         }
-        cap.place(&mut draft, dome, cx)?;
+        cap.place(&mut draft, dome, *cx.doc)?;
         let made = draft.finish(cx.doc);
         made.map_err(|un| LocalDefect::Finish(un.cause))
     };
@@ -260,6 +260,86 @@ fn frame_of(p: &Plane) -> (Point3, Vec3) {
     (p.frame().origin(), p.frame().z().as_vec())
 }
 
+/// Restore a spherical cap after circular cuts have been removed from adjacent faces.
+/// The surviving arcs must chain round one circle. Retire the omitted edges, old
+/// meridians and poles with their loose vertices. Rebuild just the cap on its new axis.
+/// The caller has already removed the opposite uses of the omitted edges from the
+/// draft and must discard the draft on failure.
+/// Ask `pay` before each unit of rim work. A refused step aborts
+/// the draft just like a failed geometric construction.
+pub fn restore_sphere_cap(
+    body: &Brep,
+    draft: &mut scx_brep::Draft,
+    face: FaceId,
+    removed: &BTreeSet<scx_brep::EdgeId>,
+    doc: &scx_brep::Document,
+    pay: &mut dyn FnMut() -> Option<()>,
+) -> Option<()> {
+    let zone = doc.resolution().zone().mm();
+    let mut cap = Cap::remaining(body, body.face(face)?, &BTreeSet::new(), removed, zone, pay)?;
+    if removed.is_empty() || !cap.poles_clear(body, zone)? {
+        return None;
+    }
+    for &id in removed {
+        pay()?;
+        if !cap.gone.contains(&id) || draft.edge(id)?.fins().any(|f| f.face != face) {
+            return None;
+        }
+    }
+    for &v in &cap.loose {
+        for e in body.vertex(v)?.edges() {
+            pay()?;
+            if !cap.gone.contains(&e.id()) {
+                return None;
+            }
+        }
+    }
+    // A cut may reopen on the next edit. Choose an existing rim
+    // vertex clear of the missing arcs when possible. A one-edge
+    // circular rim can also be started at a new longitude.
+    let origin = cap.sphere.frame().origin();
+    let mut hull = scx_brep::seam::Hull::new();
+    let d = cap.seam_end.1 - origin;
+    let frame = Frame::new(origin, cap.axis, d - cap.axis * d.dot(cap.axis))?;
+    for &id in removed {
+        pay()?;
+        let EdgeShape::Curve { curve, interval } = body.edge(id)?.shape() else {
+            return None;
+        };
+        hull.add_curve(&frame, curve, *interval, zone);
+    }
+    let turn = hull.holds(0.);
+    if turn && cap.rim.len() > 1 {
+        for (i, u) in cap.rim.iter().enumerate().skip(1) {
+            pay()?;
+            let [a, b] = body.edge(u.edge)?.geometry().ends;
+            let v = if u.sense == Sense::Forward { a } else { b };
+            let p = body.vertex(v)?.point();
+            let d = p - origin;
+            let t = scx_num::fmath::atan2(d.dot(frame.y().as_vec()), d.dot(frame.x().as_vec()));
+            if !hull.holds(t / core::f64::consts::TAU) {
+                cap.seam_end = (v, p);
+                cap.rim.rotate_left(i);
+                break;
+            }
+        }
+    }
+    // Reserve the whole placement before it writes: the placement itself, each rim use taken and
+    // written, the new seam and pole's uses, and each edge and vertex that goes.
+    for _ in 0..4 + 2 * cap.rim.len() + cap.gone.len() + cap.loose.len() {
+        pay()?;
+    }
+    cap.place(draft, face, *doc).ok()?;
+    if turn
+        && cap.rim.len() == 1
+        && let Ok(room) = scx_brep::seam::place(&hull, face)
+    {
+        pay()?;
+        scx_brep::seam::turn_seam(draft, face, &room, doc).ok()?;
+    }
+    Some(())
+}
+
 /// A cap read off its face: the sphere, the rim's uses in loop order, the edges that go, the
 /// new placement's axis and the rim vertex the new seam ends at.
 struct Cap {
@@ -347,6 +427,25 @@ impl Cap {
     /// those edges chain end to start round one loop. The edges it shares with the faces
     /// `without` go as the seam does. `None` for any other face.
     fn rims(body: &Brep, face: Face<'_>, without: &BTreeSet<FaceId>, zone: f64) -> Option<Self> {
+        Self::remaining(
+            body,
+            face,
+            without,
+            &BTreeSet::new(),
+            zone,
+            &mut || Some(()),
+        )
+    }
+
+    /// [`Cap::rims`] where the edges `removed` go too, asking `pay` before each step.
+    fn remaining(
+        body: &Brep,
+        face: Face<'_>,
+        without: &BTreeSet<FaceId>,
+        removed: &BTreeSet<scx_brep::EdgeId>,
+        zone: f64,
+        pay: &mut dyn FnMut() -> Option<()>,
+    ) -> Option<Self> {
         let Surface::Sphere(sphere) = face.surface() else {
             return None;
         };
@@ -356,6 +455,7 @@ impl Cap {
         for lp in &face.record().loops {
             let mut here: Vec<EdgeUse> = Vec::new();
             for u in &lp.uses {
+                pay()?;
                 let edge = body.edge(u.edge)?;
                 let geom = edge.geometry();
                 match &geom.shape {
@@ -369,6 +469,9 @@ impl Cap {
                             .fins()
                             .all(|f| f.face == face.id() || without.contains(&f.face)) =>
                     {
+                        gone.insert(u.edge);
+                    }
+                    EdgeShape::Curve { .. } if removed.contains(&u.edge) => {
                         gone.insert(u.edge);
                     }
                     EdgeShape::Curve { .. } => here.push(u.clone()),
@@ -396,6 +499,7 @@ impl Cap {
             })
         };
         for (i, u) in rim.iter().enumerate() {
+            pay()?;
             let c = circle_of(body.edge(u.edge)?.geometry())?;
             let on = (c.frame().origin() - rc).length() <= zone
                 && (c.radius().mm() - rr).abs() <= zone
@@ -411,17 +515,20 @@ impl Cap {
         let axis = rz * (ring.sense().sign() * first.sense.sign() * sphere.sense().sign());
         let start = ends(first)?[0];
         let seam_end = (start, body.vertex(start)?.point());
-        let held: BTreeSet<VertexId> = rim
-            .iter()
-            .filter_map(|u| body.edge(u.edge).map(|e| e.geometry().ends))
-            .flatten()
-            .collect();
-        let loose = gone
-            .iter()
-            .filter_map(|&e| body.edge(e).map(|e| e.geometry().ends))
-            .flatten()
-            .filter(|v| !held.contains(v))
-            .collect();
+        let mut held = BTreeSet::new();
+        for u in &rim {
+            pay()?;
+            held.extend(body.edge(u.edge)?.geometry().ends);
+        }
+        let mut loose = BTreeSet::new();
+        for &e in &gone {
+            pay()?;
+            for v in body.edge(e)?.geometry().ends {
+                if !held.contains(&v) {
+                    loose.insert(v);
+                }
+            }
+        }
         Some(Self {
             sphere: *sphere,
             rim,
@@ -463,7 +570,7 @@ impl Cap {
         &self,
         draft: &mut scx_brep::Draft,
         g: FaceId,
-        cx: &Cx<'_>,
+        doc: scx_brep::Document,
     ) -> Result<(), LocalDefect> {
         let absent = |entity: Entity| LocalDefect::Absent(Absent { entity });
         let centre = self.sphere.frame().origin();
@@ -513,7 +620,7 @@ impl Cap {
         for &v in &self.loose {
             draft.remove_vertex(v).ok_or_else(|| absent(v.into()))?;
         }
-        draft.write_pcurves(g, cx.doc).map_err(LocalDefect::Pcurves)
+        draft.write_pcurves(g, &doc).map_err(LocalDefect::Pcurves)
     }
 }
 

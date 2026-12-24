@@ -64,6 +64,7 @@ mod shoulder;
 mod slide;
 mod step_bevel;
 mod vanish;
+mod window;
 
 /// Move a selection as one operation, preserving the sizes of recognised
 /// adjacent rounds. Use the same input for each sample of a drag.
@@ -760,18 +761,11 @@ fn construct(
         return Ok(include(own(made), prior));
     }
     let prior = remaining.used();
-    let mut made = stage(
-        cx,
-        &mut remaining,
-        |cx| {
-            match request {
-                Request::Motion(by) => scx_local::move_faces(body, faces, by, cx),
-                Request::Supports(with) => scx_local::replace_faces(body, with, cx).map(Done::kind),
-            }
-            .map_err(OffsetError::Local)
-        },
-        |d| Some(&d.report),
-    )?;
+    let mut made = window::local(body, faces, request, cx, &mut remaining)?;
+    made.report = scx_brep::op::Report {
+        work: remaining.used() - prior,
+        ..made.report
+    };
     // The local edit keeps the topology it is given, so a moved face can pass through a face
     // it shares no edge with (row PF6377: a chamfer moved past the rim of a spherical recess
     // cuts the recess behind it). A level move into the material is read for that first, as
@@ -1009,6 +1003,36 @@ fn writing_one_chart_and_finishing_the_draft_cost_two_steps() {
     }
 }
 
+/// The faces read up to the first sphere, and nothing more where there is none. Then one
+/// stationary tree and a moving plane. Count the three pick
+/// scans, the new trim, all visited nodes and every inspected leaf
+/// entry, including boxes rejected before the surface query.
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+fn window_work(before: &Brep, face: scx_brep::Face<'_>) -> u64 {
+    let bx = face.bounding_box().unwrap();
+    let index = before.face_tree();
+    let ball = before
+        .faces()
+        .position(|f| matches!(f.surface(), Surface::Sphere(_)));
+    let Some(ball) = ball else {
+        return before.faces().count() as u64;
+    };
+    let mut visits =
+        ball + 1 + 3 + face.loops().len() + face.uses().count() + index.unboxed().len();
+    let mut pending: Vec<_> = index.root().into_iter().collect();
+    while let Some(node) = pending.pop() {
+        visits += 1;
+        if !node.bounding_box().are_disjoint(&bx, 0.) {
+            match node.children() {
+                Some(pair) => pending.extend(pair),
+                None => visits += node.faces().len(),
+            }
+        }
+    }
+    visits as u64
+}
+
 /// Inspect the report before evaluate replaces it with the scratch delta.
 #[test]
 #[allow(clippy::unwrap_used, clippy::panic)]
@@ -1068,7 +1092,11 @@ fn a_declined_strip_is_charged_before_the_local_edit() {
         panic!("the small move breaks through nothing");
     };
     crate::join::gate_since(&cut, &mut local.body, &pairs, &clear, &mut gate.cx(&doc)).unwrap();
-    assert_eq!(report, &local.report.plus_work(prior + gate.charged()));
+    let discovery = window_work(&cut, local.body.face(id).unwrap());
+    assert_eq!(
+        report,
+        &local.report.plus_work(prior + gate.charged() + discovery)
+    );
     // One unit short of the local edit there is no body. Nor is there one short only of the
     // gate's search, which owes no pair the caller's budget left open: the budget sweeps in
     // `tests/recess_breakthrough.rs`.
@@ -1079,8 +1107,8 @@ fn a_declined_strip_is_charged_before_the_local_edit() {
     ));
 }
 
-/// Row PF6377: a chamfer of a plain block moved in pays for the local edit and no search of
-/// face pairs after it, as before the gate.
+/// Row PF6377: a chamfer of a plain block moved in pays for the local edit and window
+/// discovery, with no additional pair gate.
 #[test]
 #[allow(clippy::unwrap_used)]
 fn a_plain_chamfer_moved_in_pays_for_no_gate() {
@@ -1121,5 +1149,9 @@ fn a_plain_chamfer_moved_in_pays_for_no_gate() {
     assert!(strip.is_none() && end.is_none() && recess.is_none());
     let mut edit = PlainCx::new();
     let made = bare(&cut, &[id], request, &mut edit.cx(&doc)).unwrap();
-    assert_eq!(made.report, local.report.plus_work(scan.charged()));
+    let discovery = window_work(&cut, local.body.face(id).unwrap());
+    assert_eq!(
+        made.report,
+        local.report.plus_work(scan.charged() + discovery)
+    );
 }
