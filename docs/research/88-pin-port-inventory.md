@@ -158066,12 +158066,15 @@ scx built rounds of 2 to 6.2 and refused 6.3 and up; the largest ball that fits 
   10.04 the centres' loop is 6.3 long and the edge 209. An end's plane can hold several balls that
   touch both supports: here the band's and its mirror image across the hole. A net's search from the link's middle feet gave the far one, so
   every net of this body was refused, r 2 too.
-- **Which ball is an end's** (`trace/end_ball.rs`, at both ends; review 1237X). Not the nearest: between y = 0 and a graph y = 0.2 x that turns up as
-  y = -x - 0.12 past x = -0.1, the unit ball in the wedge stands 10.1 from the edge and one outside it 2.5. It is the ball the plane was given by
-  (a section two links share); or the one the middle's and the end's own feet both give, on the same feet and with `m0 x m1` the edge's way;
-  or the edge itself grown to the size, each ball from the one before, halving a step that jumps, turns past 60 degrees or changes the sign of
-  `(m0 x m1) . n` (a fold). None of these: the link refuses at that end (`Undecided`). The march keeps the sense of `m0 x m1` and must
-  come to the far end's own ball. The growth's steps are sampled.
+- **Which ball is an end's** (`trace/end_ball.rs`, at both ends; reviews 1237X, 1248V). Not the nearest: between y = 0 and a graph y = 0.2 x that turns up
+  as y = -x - 0.12 past x = -0.1, the unit ball in the wedge stands 10.1 from the edge and one outside it 2.5. Nor the one two seeds agree on: with
+  the unused part y = 0.2 x + 3 instead, its ball has the wedge ball's own normals and sense. It is the ball the plane was given by, or the edge itself
+  grown to the size: each ball from the one before, halving a step that jumps, turns past 60 degrees or changes the sign of `(m0 x m1) . n` (a fold).
+  - A foot that stops on a closed net's own seam is searched for again from the other end of the domain (20176-fillet-stem-foot; a capped foot past a bent wall).
+  - The march must come to the far end's ball, solved in its plane. Its last centre within a step of the plane is an end only where the supports are
+    tangent at the edge there. Else the end is undecided: `TraceError::EndBall`, which names no size.
+  - The growth is sampled. A run on a spine with a grown end, or on a section a seam's joint is cut in, owes `EndBallGrown` (39) in both modes. Its
+    stations are proved as before; that they are the edge's branch is what is owed. A ball given by a section that was not grown owes nothing.
 - **The size named.** `corner_leaves_face` sizes a corner of two rounds where their balls agree. Two links on the same two faces are one ball,
   which agrees everywhere, so the first boundary point read was named (0.1136, 0, 4.45). Such a pair is no corner and names nothing.
 - **Pin route** (#34223). `seam_inside_band` asks in closed form whether a cylinder's seam lies in the band and turns the seam away. Not ported:

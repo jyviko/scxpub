@@ -9645,7 +9645,7 @@ fn open_centre_spine(
         |h: Option<Result<End, NoEnd>>| h.is_some_and(|h| h.is_ok_and(|h| h.ball().is_some()));
     let reverse = touch_hi.is_some()
         || (matches!(held_lo, Some(Ok(End::Near(_) | End::Tangent))) && told(held_hi));
-    let ((from_pt, from_dir), (to_pt, to_dir)) = if reverse {
+    let ((_, from_dir), (to_pt, to_dir)) = if reverse {
         ((end.point, -end.d[0]), (start.point, -start.d[0]))
     } else {
         ((start.point, start.d[0]), (end.point, end.d[0]))

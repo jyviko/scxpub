@@ -155,7 +155,7 @@ pub(super) fn end_ball(
 ///
 /// perf: PF7410: one more centre solve where a foot stops on a closed net's seam.
 #[allow(clippy::too_many_arguments)]
-fn solved(
+pub(super) fn solved(
     supports: &[Support; 2],
     feet: [Point2; 2],
     offsets: [f64; 2],
