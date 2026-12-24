@@ -701,8 +701,8 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - Truth: closed form, each wall run on to the ellipse where the walls do not reach each other: stretched by 2, wall 1: 3102.0987; by 1.1, wall 1: 1990.2661; by 1.0002, wall 1.4: 4662.7034.
 - solidcore: 2946.5398, 1872.5969 and 4280.3967, its check clean; so in all 22 cases with such walls. Where the walls pass each other, and are to be cut square, it is right (50 cases).
 - It jumps at the exact cylinder: stretched only along the round, so that the net is one, walls 1 and 1.4 run on to it and are right (3400.3465, 4662.1276), and from 1.5 up it refuses with `EdgeVanishes`; stretched across by 1.0000002 as well, 1 and 1.4 are cut square (3163.2703, 4279.8424) and 1.5 up is right.
-- scx: the closed form with the round whole; split, it is right or refused; walls that pass each other are refused on a net that is not a cylinder (scx-offset `shell_open_net_round.rs::a_shell_open_at_a_net_round_is_never_closed_past_it`).
-- Row: none for the square cut (scx right, PF7518); the refused walls that pass are PF7671. Seen: current pin bce254529d.
+- scx: the closed form at every wall, the round whole or split (scx-offset `shell_open_net_round.rs::a_shell_open_at_a_net_round_is_never_closed_past_it`).
+- Row: none for the square cut (scx right, PF7518, PF7670, PF7671). Seen: current pin bce254529d.
 
 ### `chord-round-low-volume`
 

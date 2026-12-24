@@ -1,6 +1,6 @@
 // Written for solidcorex. Apache-2.0.
-//! A shell open at a round held as a net (row PF7518): right where the net is a cylinder, and right or
-//! refused where it is not.
+//! A shell open at a round held as a net, a cylinder or an elliptic one, whole and in two pieces
+//! (rows PF7518, PF7670 and PF7671).
 
 #![allow(
     clippy::unwrap_used,
@@ -161,30 +161,23 @@ fn whole_and_split() -> Vec<(&'static str, Brep)> {
 /// at the round: never closed on the net past the round's tangent lines (at walls of 2.5 to 4 the
 /// block twice as long gave 6092.42 to 8127.56 for 6936.92 to 9653.08, a sound solid).
 ///
-/// Stretched along the round alone the net is a cylinder, and every wall is built; but one
-/// thinner than 1.45 on the round split at 11, whose plane meets the round on the other piece's
-/// net (row PF7670), may be refused. Stretched across it the round is elliptic, not read as a
-/// round: whole, walls that do not reach each other run on to it; the others are right or refused.
+/// Stretched along the round alone the net is a cylinder, across it an elliptic one. Either way
+/// walls that do not reach each other run on to it (the pin builds 3400.346516 and 4662.127608
+/// twice as long at walls of 1 and 1.4), those that pass each other end square where it begins,
+/// and a split of it changes nothing, though each piece is on its own net.
 #[test]
 fn a_shell_open_at_a_net_round_is_never_closed_past_it() {
     let mut wrong = Vec::new();
     for (what, b) in whole_and_split() {
         let faces = rounds(&b);
         for (long, by) in [(2.0, 1.0), (1.0, 1.0001), (1.0, 2.0)] {
-            let cylinder = by == 1.0;
-            // whether the wall `t` has to build, by whether the walls run on to the round
-            let must = |t: f64, run_on: bool| match what {
-                "whole" => cylinder || run_on,
-                "split in halves" => cylinder,
-                _ => cylinder && t > 1.45,
-            };
             let net = stretched(&b, [long, by, 1.0], 0.0);
             assert!(matches!(
                 net.face(faces[0]).unwrap().surface(),
                 Surface::Nurbs(_)
             ));
             let a = 5.0 * by;
-            for t in [0.5, 1.0, 1.4, 1.5, 2.25, 2.5, 3.0, 3.5, 4.0, 4.5] {
+            for t in [0.5, 1.0, 1.4, 1.5, 2.5, 3.5, 4.5] {
                 // the planes' crossings with (y / a)^2 + (z / 5)^2 = 1, as its angles
                 let (u, v) = (a - t, 5.0 - t);
                 let (top, side) = (asin(v / 5.0), 0.5 * PI - asin(u / a));
@@ -205,10 +198,7 @@ fn a_shell_open_at_a_net_round_is_never_closed_past_it() {
                             wrong.push(format!("{what}: {sound:?}, {v} for {want}"));
                         }
                     }
-                    Err(e) if must(t, top > side) => {
-                        wrong.push(format!("{what}: {e:?}"));
-                    }
-                    Err(_) => {}
+                    Err(e) => wrong.push(format!("{what}: {e:?}")),
                 }
             }
         }

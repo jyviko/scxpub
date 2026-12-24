@@ -18,9 +18,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use scx_brep::op::Cx;
-use scx_brep::{Brep, Edge, EdgeId, EdgeShape, Entity, Face, FaceId, UvSide, VertexId};
+use scx_brep::{Brep, Edge, EdgeId, EdgeShape, Entity, Face, FaceId, UseGeom, UvSide, VertexId};
 use scx_curve::circle_gap::{one_circle, one_hyperbola};
-use scx_curve::{Curve, Line, PairEquations, PropertyError};
+use scx_curve::{Curve, Curve2, Line, PairEquations, PropertyError};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Decision, DecisionSite, Mark, MarkSampled, Owed, Proofs, Site};
 use scx_num::domain::ParamDomain;
@@ -4295,6 +4295,19 @@ fn on_face(
                 sampling.keep_mark(seeds, faces);
                 found
             }
+            Some(_)
+                if !is_read
+                    && let Some(t) = on_own_net(
+                        ed,
+                        fc.surface(),
+                        uv_box,
+                        (reach, ops.a.resolution()),
+                        budget,
+                        stop,
+                    ) =>
+            {
+                (vec![CurveSurfaceHit::Overlap { t }], false)
+            }
             Some(lies) => {
                 let hits =
                     match curve_on_surface(curve, interval, &surface, uv_box, res, budget, stop)
@@ -5403,6 +5416,97 @@ pub(crate) fn own_edge(
             && interval.max() - t.max() <= ends(interval.max());
         (whole && distance_within(k, m, [t.min(), t.max()]).is_ok_and(|d| d <= reach)).then_some(t)
     })
+}
+
+/// All of the edge `ed`, where a face it bounds is on the net `net` itself and the edge
+/// stays by the box `over` there: it lies on that face within its use's own allowance, by what a
+/// body is, so on a face of the other operand on the same net too (row `PF7671`: a wall's end cut
+/// across the open net its body shares, where the search for the edge's feet on the net is
+/// undecided). The nets are compared record by record, never point by point, and nothing is
+/// sampled. `None` where no such face is, or where the edge is not shown within `reach` of the net
+/// over that box at every parameter ([`past_box`]), and the caller searches.
+pub(crate) fn on_own_net(
+    ed: Edge<'_>,
+    net: &Surface,
+    over: &Extent2d,
+    (reach, res): (f64, Resolution),
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Option<Extent1d> {
+    if !matches!(net, Surface::Nurbs(_)) {
+        return None;
+    }
+    let EdgeShape::Curve { curve: own, .. } = ed.shape() else {
+        return None;
+    };
+    let u = ed
+        .uses_on(|f| f.surface() == net)
+        .find(|u| matches!(u.geom(), UseGeom::Pcurve { .. }))?;
+    let UseGeom::Pcurve { curve, interval } = u.geom() else {
+        return None;
+    };
+    let past = past_box(net, curve, interval, over)?;
+    let holds = |lift: f64| (Ivl::from(lift) + Ivl::from(past)).hi <= reach;
+    // The use's own allowance, which may be more than its edge's: a resolution at the least.
+    let zone = res.zone().mm();
+    let allowed = recorded(u.bound()).map_or(zone, |a| a.length().mm().max(zone));
+    if holds(allowed) {
+        return Some(*interval);
+    }
+    // perf: the lift measured only where the allowance alone is too much
+    let aim = Aim::Decide {
+        allowance: (reach - past).max(0.0),
+        width: LIFT_WIDTH * zone,
+    };
+    scx_surface::pcurve_edge_gap(net, curve, own, interval, aim, budget, stop)
+        .is_ok_and(|lift| holds(lift.upper()))
+        .then_some(*interval)
+}
+
+/// How narrow, in resolutions, a lift is searched where it straddles what is left for it: a choice
+/// of method, the bound holds at any width.
+const LIFT_WIDTH: f64 = 0.0625;
+
+/// How far, at most, a point of `net` on `pcurve` over `run` lies from the net's own point at the
+/// nearest place of the box `over`, in mm: 0 where the pcurve's enclosure is in the box, else the
+/// steps back into it, along `u` and along `v`, times the net's slopes over all they cross. In mm and never in
+/// parameters: a step that is rounding of one direction's numbers can be a whole mm of the other's.
+/// `None` where that has no bound.
+pub(crate) fn past_box(
+    net: &Surface,
+    pcurve: &Curve2,
+    run: &Extent1d,
+    over: &Extent2d,
+) -> Option<f64> {
+    let at = pcurve.enclose_held_over(run.min(), run.max());
+    let step = |x: Ivl, lo: f64, hi: f64| {
+        let below = (Ivl::from(lo) - Ivl::from(x.lo)).hi;
+        let above = (Ivl::from(x.hi) - Ivl::from(hi)).hi;
+        match (x.lo < lo, x.hi > hi) {
+            (false, false) => 0.0,
+            (true, false) => below,
+            (false, true) => above,
+            (true, true) => below.max(above),
+        }
+    };
+    let steps = [
+        step(at.x, over.x_min(), over.x_max()),
+        step(at.y, over.y_min(), over.y_max()),
+    ];
+    if steps == [0.0; 2] {
+        return Some(0.0);
+    }
+    let crossed = Extent2d::from_bounds(at.x.lo, at.y.lo, at.x.hi, at.y.hi)?.union(*over);
+    let slopes = net.along_form(crossed)?;
+    let mut far = [0.0_f64; 3];
+    for (far, axis) in far.iter_mut().zip([Vec3::X, Vec3::Y, Vec3::Z]) {
+        let slope = slopes.along(axis)?;
+        let [u, v] = [(slope.du, steps[0]), (slope.dv, steps[1])]
+            .map(|(d, step)| Ivl::from(d.mag()) * Ivl::from(step));
+        *far = (u + v).hi;
+    }
+    let past = scx_num::interval::norm3_upper(far);
+    past.is_finite().then_some(past)
 }
 
 /// What of a face's boundary lies within coincidence of a point.

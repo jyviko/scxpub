@@ -156596,6 +156596,7 @@ slow-downs: none on what built before; the cases above were refused. One blend a
 - The guard's own limit, apart from that proof: `Work::runs_past_tangent` reads a new edge at its ends and middle, skips edges a step ends, and only refuses. A new edge off the face between
   those three points is not seen by it, and its silence proves nothing.
 - Control: with either wall's step dropped the edit is refused at that wall's edge, on a cylinder and on a net (`replace.rs::a_wall_passed_on_a_round_without_its_step_is_refused`).
+
 ## PF7169, PF7170 and PF7171 as built (2026-12-23): rounds that close on a point where their faces are tangent
 
 - **The user's shapes.** Three crossed cylinders whose 24 edges run from a point where the two walls are tangent, rounded by a radius that
@@ -158829,3 +158830,30 @@ chamfer and without ("no room could be shown"). 15 and 16 were not asked of it.
 Left: ends offset by different distances in one call keep the older route, so a chamfer among them is not taken out first. A chamfer around a post of plane walls is not read here.
 
 sampled: none. retries: none. slow-downs: a face offset inward reads the end's round edges once more; not measured.
+
+## PF7670 and PF7671 as built (12-24): a net round open in pieces, and an elliptic one
+
+- Fault 1 (PF7670): a round split in two and then stretched has a net for each piece, written over its own window of the one surface (`Draft::transform`). The two records differ, so
+  `shell::one_opening` did not see one surface, and a wall whose plane meets the round on the other piece was refused: walls under 1.45 on the round split at 11.
+- Now `shell::one_nets` puts the open net faces that meet on one net, the first one's run on over the others (`scx_blend::OneNet`), where every one of them, the first too, is proved that net: a
+  certified bound at equal parameters over the face's own uv box (`NurbsSurface::apart_over`), not over its whole net, since a window that ends past a quarter's end has another pace there (7e-5 to
+  1e-3 mm). A trim past a net's last knot is compared with what the net goes on as there. Each is compared as the body holds it, so moves do not add up. The bound was 4e-12 to 8e-12, most of it the
+  comparison's own rounding. It may be a thousandth of the resolution, the share `draft::curve_join` moves an unrecorded edge by.
+- Room for the move: a record of a resolution or more grows by it. One that states less, or nothing, allows a whole resolution before and after, so there the use's lift is measured
+  (`pcurve_edge_gap`) and has to leave the move free, or the pieces stay apart. The rim, two curves of two windows, is made one again (`join_curves_at`).
+- The pin (`open_splits::join`) reads each net as its cylinder and compares those, and keeps the split in what is left of the face; scx does not keep it, as on cylinders since PF7356.
+- Fault 2 (PF7671): walls that pass each other before the round end square only where the open net was read as a cylinder. An elliptic cylinder stretched along its short axis is one too, and a
+  stretch keeps planes, tangents, the order round the axis and the heights along it, so `across` asks its questions there (`replace/oval.rs`). A square end is placed before the stretch. The stretch
+  is a guess from five points; `recognize_kinds` on the stretched net proves it.
+  The stretched net is stored rounded: how far it is from the exact stretch of the stored homogeneous points (`NurbsSurface::transformed_within`) is taken off the zone the cylinder is proved in
+  and added to what the uses are kept clear by.
+- Fault 3, behind it: the cavity's end arc on the open net the body shares was left undecided by the search for its feet on that net. An edge that bounds a face on the same net lies on it by what
+  a body is, so stage 2 takes it whole (`contact.rs::on_own_net`), for the pairs a stated fact covers, where what its pcurve runs past the other face's box, in mm (`past_box`: the steps back in times
+  the net's slopes), and its use's allowance or measured lift together stay within the reach. A slack in parameters does not say that: beside a `v` near 1e13 its rounding is a third of a `u` that is 10 mm long.
+  What is not shown so goes to the search as before.
+- The pin (bce254529d, run 12-24, 72 stretched cases): the 50 whose walls pass are at the closed form scx is held to (stretched by 2, wall 4: 9218.1593; by 1.1, wall 3: 4589.3907); the other 22 it cuts square
+  (`bug:elliptic-round-opening-cut-square`), not ported.
+- Tests: `shell_open_net_round.rs` (every wall built, at its closed form, whole and split, stretched along the round, and across it by 1.0001 and 2), `oval.rs::an_elliptic_round_is_drawn_out_to_a_cylinder`,
+  `slice_gap.rs::two_windows_of_one_round_run_on_over_each_other` and `a_net_is_compared_past_its_last_knot`, scx-boolean `tests/own_net.rs` (in the box, past it at both `v`, and a pair a stated wall implies). Sampled: none new. Retries: none new.
+- Cost: for each open net face joined, one net comparison of every face in its group, and a lift for each of their uses with no record of a resolution; one more recognition per open net that is no cylinder.
+- Not joined: nets of one surface on different parameters. An elliptic net with another open piece across an edge that could not be joined is not read as a round, and is refused as before.
