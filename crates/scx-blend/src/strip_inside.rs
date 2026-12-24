@@ -75,6 +75,10 @@ impl Straight {
     pub(crate) const fn along(self) -> Vec3 {
         self.along
     }
+
+    pub(crate) const fn long(self) -> f64 {
+        self.long
+    }
 }
 
 /// An edge the ask put within the zone of the straight one, and where along that. As built it may

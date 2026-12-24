@@ -840,6 +840,49 @@ fn a_wedge_s_end_that_bulges_inside_its_strip_is_not_given_to_the_round() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
+/// What came of `b`'s edge at `at` rounded by `r`, where it is not refused at `b`'s end for what lies
+/// inside the strip there.
+fn not_refused_inside(b: &Brep, at: Point3, r: f64, proofs: Proofs) -> Option<String> {
+    let ask = BlendAsk {
+        edges: vec![edge_at(b, at)],
+        size: Size::Radius(Length::from_mm(r)),
+        section: Section::Circle,
+    };
+    match with_cx(Settings::new().with_proofs(proofs), |cx| {
+        blend(b, &[ask], cx)
+    }) {
+        Err(InsertError::StripInside { face }) if Some(face) == end_of(b) => None,
+        Err(e) => Some(format!("{e:?}")),
+        Ok(_) => Some("built".to_owned()),
+    }
+}
+
+/// Row `PF7923`: the same bulge where both short sides collapse (slopes 0, 1/2 and 1, no longer
+/// than the reach), so the rail and the far edge are left as a pair and made one edge: refused at the
+/// end by name. It was lost in a Full-clean body. A bulge of 1e-7 goes with the strip.
+#[test]
+fn a_bulge_between_two_edges_made_one_is_not_lost() {
+    let w = 9e-6;
+    let mut wrong = Vec::new();
+    for s in [0.0, 0.5, 1.0] {
+        let twin = scx_bodyq::nurbs_twin(&wedge(s), &[]).unwrap().body;
+        let at = Point3::new(100.0, 10.0, 10.0 * s + 10.0);
+        for h in [1e-3, -1e-3, 1e-7, -1e-7] {
+            let b = bulged_end(&twin, s, w, h, [0.25, 0.75]);
+            for proofs in [Proofs::Prove, Proofs::Sample] {
+                let what = format!("slope {s} h {h:e} {proofs:?}");
+                if h.abs() < 1e-6 {
+                    let want = [wedge_rounded(s, w), (20.0 * s + 20.0) * 10.0 * w];
+                    sound(&b, &[(at, 10.0 - w)], proofs, [6, 12, 8], want, &what);
+                } else if let Some(x) = not_refused_inside(&b, at, 10.0 - w, proofs) {
+                    wrong.push(format!("{what}: {x}"));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
 /// A strip wider than the zone, with no side that collapses, is face and keeps its width, though
 /// all of it is within the reach of the far edge.
 #[test]

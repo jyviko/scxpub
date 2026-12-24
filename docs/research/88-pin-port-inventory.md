@@ -160208,6 +160208,10 @@ and by `offset_faces` as `NoRoom`, the pin's name for it (d917cbe37f, rod, cones
     room is `Insert::far_room`, the resolution, and the rail's fit more beside the stretch the ask decided.
   - The ball at a rail's end is read on the pieces of the net between the rail and the way square to it on the face's side, told by the edge, the
     feet and the ball's side, not by which way uv counts. A side that leaves the end at more than a right angle has the face on more pieces, which are not read here.
+- **The same bulge between two edges made one (PF7923).** Where both short sides of the strip collapse, the rail and the far edge are left as a pair
+  (`Strip::Pair`, `Insert::one_edge`), and the bulge between them was lost in a Full-clean body on every main so far. The face is now read as a round's
+  strip is (`Insert::pair_flat`), against the longer edge and within the reach the pair is made one at, before the rail is left whole and again where a
+  collapse leaves a pair nobody asked for; else `StripInside`. Open: a pair that is not straight is not asked.
 - **A round down to the block's bottom edge (PF6884, 3314#5).** Cured by row PF6447 (`Insert::rest_on_edges`); a test here holds it
   on the twin with geometry promotion disabled.
 - **A ball pocket's rim chamfered (PF6876, 32020): open, with row PF6008.** Both are one rule, a chamfer's size on a net whose section

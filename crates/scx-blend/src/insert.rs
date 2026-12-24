@@ -30245,6 +30245,15 @@ impl Insert<'_> {
             {
                 continue;
             }
+            // row PF7923: two edges that are one bound no face, so what bulges between them has none
+            // to stay on. One left whole for this was asked then
+            let asked = self.strips.iter().any(paired);
+            if let Some(p) = pair
+                && !asked
+                && !self.pair_flat(whole.get(&face).unwrap_or(&rec), p, budget)?
+            {
+                return Err(InsertError::StripInside { face });
+            }
             let Some(pair) = pair else {
                 // a face that kept its width: a refusal only where it is a strip with more
                 // loops in it
@@ -30586,7 +30595,8 @@ impl Insert<'_> {
                 && !self.rail_apart(pair, budget)?
                 && self.on_one_curve(pair, budget)? == Some(true)
                 // row PF7192: one whose edge would be off the round stays
-                && !self.strip_stands(face, pair, new_edges, budget)?;
+                && !self.strip_stands(face, pair, new_edges, budget)?
+                && self.pair_flat(whole, pair, budget)?;
             return Ok(one.then_some(Strip::Pair(pair)));
         }
         match self.strip_of(face, [&rec, whole], stood, budget)? {
@@ -30624,6 +30634,34 @@ impl Insert<'_> {
         sides.map_or(Ok(false), |sides| {
             flat_inside(&whole.surface, &sides, line, room, budget)
         })
+    }
+
+    /// Row `PF7923`: whether the face `whole`, each of its sides still in it, stands within the reach
+    /// of the longer edge of `pair` all over, as the two edges do that are to be made one
+    /// ([`Insert::coincident`]). A plane's does.
+    // Owed: a pair that is not straight is not asked, and its face is taken as its edges are
+    // perf: a net face between a straight pair is read as a round's strip is ([`flat_inside`])
+    fn pair_flat(
+        &self,
+        whole: &FaceRecord,
+        pair: [EdgeId; 2],
+        budget: &mut Budget,
+    ) -> Result<bool, InsertError> {
+        let line = |e: EdgeId| match self.draft.edge(e)?.shape()? {
+            EdgeShape::Curve { curve, interval } => Straight::of(curve, *interval, self.res),
+            EdgeShape::Collapsed => None,
+        };
+        let lines = pair.into_iter().filter_map(line);
+        let Some(line) = lines.max_by(|a, b| a.long().total_cmp(&b.long())) else {
+            return Ok(true);
+        };
+        let room = Room {
+            within: self.reach,
+            asked: &[],
+            fit: 0.0,
+            past: self.res.approx().mm(),
+        };
+        self.flat_whole(whole, line, room, budget)
     }
 
     /// Whether edges `p` and `q` have the same ends once each edge of `leaves` has its two ends
