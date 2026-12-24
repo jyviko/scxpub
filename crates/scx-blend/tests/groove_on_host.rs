@@ -589,16 +589,16 @@ fn each_half_of_a_back_seam_in_two_is_told_from_the_other() {
         sound(&what, &two);
         let (u, c) = accounted(&what, (15.0, 0.3), &two);
         for old in [back, half] {
-            let (curve, over) = circle(&two, old);
+            let (_, over) = circle(&two, old);
             // the length of it that what it became takes up, and nothing beside it
             let became = c.edges.kept(old);
             let mut length = 0.0;
             for &e in &became {
                 for p in points(&u, e) {
-                    let near = curve
-                        .invert_within(p, Some(&over), &mut Budget::unlimited(), &Stop::new())
-                        .unwrap();
-                    assert!(near.foot().distance < 1e-9, "{what}: {old:?} became {e:?}");
+                    assert!(
+                        from_edge(&two, old, p) < 1e-9,
+                        "{what}: {old:?} became {e:?}"
+                    );
                 }
                 length += circle(&u, e).1.length();
             }
@@ -697,6 +697,23 @@ fn accounted(what: &str, (tilt, s): (f64, f64), body: &Brep) -> (Brep, Changes) 
     (out.done.body, out.done.changes)
 }
 
+/// How far `p` is from the edge `e` of `body`: from its curve where the nearest point there is the
+/// edge's, else from its nearer end.
+fn from_edge(body: &Brep, e: EdgeId, p: Point3) -> f64 {
+    let edge = body.edge(e).unwrap();
+    let EdgeShape::Curve { curve, interval } = edge.shape() else {
+        return f64::INFINITY;
+    };
+    let near = curve
+        .invert_within(p, Some(interval), &mut Budget::unlimited(), &Stop::new())
+        .unwrap();
+    if near.is_inside() {
+        return near.foot().distance;
+    }
+    let ends = [interval.min(), interval.max()].map(|t| curve.point(t).distance(p));
+    ends[0].min(ends[1])
+}
+
 /// Every edge and vertex of `u`, `body` with its `rim` chamfered, read back to where it came from:
 /// one of `body`'s own id lies on that one, and a new one on each face, edge and vertex of `body`
 /// its record names, or, where that is a rim edge, on a bevel made from it. A split edge's pieces
@@ -709,14 +726,7 @@ fn comes_from_where_it_lies(
     u: &Brep,
     c: &Changes,
 ) {
-    let near = |p: Point3, e: EdgeId| match body.edge(e).unwrap().shape() {
-        EdgeShape::Curve { curve, interval } => {
-            let mut budget = Budget::unlimited();
-            let near = curve.invert_within(p, Some(interval), &mut budget, &Stop::new());
-            near.unwrap().foot().distance
-        }
-        EdgeShape::Collapsed => f64::INFINITY,
-    };
+    let near = |p: Point3, e: EdgeId| from_edge(body, e, p);
     let off = |p: Point3, o: Origin| match o {
         Origin::Face(f) => match body.face(f).unwrap().surface() {
             Surface::Plane(s) => (p - s.frame().origin())
