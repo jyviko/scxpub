@@ -1326,7 +1326,7 @@ fn fills_round_the_well(solid: &Brep, sheets: &[Brep], floor: f64, inside: usize
 
 /// A hood's well that goes on through the top of the cube it stands on crosses only that top, the
 /// face the fill would take out: filled, it would leave 1476 and so take 4 out of the cube, where
-/// a fill only adds. Clear of the top it fills.
+/// a fill only adds (`bug:sheet-crossing-its-solid-stitched-valid`). Clear of the top it fills.
 #[test]
 fn a_hoods_well_into_its_own_cube_is_refused() {
     for at in At::all() {
