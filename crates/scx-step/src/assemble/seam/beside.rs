@@ -290,14 +290,6 @@ impl Assembler<'_> {
             .any(|&gi| self.runs_right(gi, &rim) == Some(true))
     }
 
-    /// Face `fi` is contradicted: where its loops say it is the outside of them, it is turned over
-    /// when it is written, as a face whose bound is marked as the outer one is.
-    pub(super) fn contradicted(&mut self, fi: usize) {
-        if let Some(f) = self.faces.get_mut(fi) {
-            f.bounded = true;
-        }
-    }
-
     /// The faces sharing an edge with `mine` of face `fi` that are its kin on one and the same
     /// surface, each with its loops about the natural normal.
     pub(super) fn kin_on_surface(&self, fi: usize, mine: &[(EdgeId, Sense)]) -> Vec<Seen> {
