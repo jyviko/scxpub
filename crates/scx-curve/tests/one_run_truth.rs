@@ -511,7 +511,7 @@ fn what_is_proved_one_run_is_one_run_at_many_points() {
     const STEPS: u32 = 400;
     let one = ext(0.0, 1.0);
     let axis = line(p(-1.0, 0.0), p(0.0, 0.0));
-    let to_axis = |q: Point3| (q.x.max(0.0).powi(2) + q.y * q.y + q.z * q.z).sqrt();
+    let to_axis = |q: Point3| Vec3::new(q.x.max(0.0), q.y, q.z).length();
     // about (-2, 0) with half axes 2 and 1, and about (-1, 0) with radius 1: up from the origin
     let round = |a: f64| {
         let f = Frame::new(p(-a, 0.0), Vec3::Z, Vec3::X).unwrap();
@@ -581,10 +581,5 @@ fn what_is_proved_one_run_is_one_run_at_many_points() {
         }
     }
     // most of the single runs are proved, and the shapes hold double ones
-    println!(
-        "proved {} of {}, double {two}",
-        proved[1],
-        proved[0] + proved[1]
-    );
     assert!(proved[1] > 9 * proved[0] && two > 30, "{proved:?} {two}");
 }
