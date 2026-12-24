@@ -276,9 +276,9 @@ pub use procedural::{
 pub use project::{ProjectError, Projected, drop_curve, project_curve};
 pub use read::{one_period, read_as, read_stated};
 pub use recognize::{
-    Candidate, NormalSide, RecognizeKinds, Recognized, RevolvedShape, RuledShape, Rulings,
-    SurfaceShape, Written, candidates, normals_oppose, recognize, recognize_kinds,
-    recognize_revolution, recognize_written, surface_shape,
+    Candidate, NormalSide, RecognizeKinds, Recognized, RepairedPole, RepairedSide, RevolvedShape,
+    RuledShape, Rulings, SurfaceShape, Written, candidates, normals_oppose, recognize,
+    recognize_kinds, recognize_revolution, recognize_written, repaired_side, surface_shape,
 };
 pub use revolution::{Profile, Turned};
 pub use same::{same_surface, uv_twin_gap};

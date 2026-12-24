@@ -10320,15 +10320,17 @@ fn is_beyond(plan: &Plan, o: &Overflow) -> bool {
 fn flattened(
     body: &Brep,
     asks: &[BlendAsk],
-    crate::flat::CornerFlats {
-        vertex,
-        replaces,
-        with,
-    }: &crate::flat::CornerFlats,
+    flats: &crate::flat::CornerFlats,
     opts: &BlendOptions,
     budget: &Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Blended>, InsertError> {
+    let crate::flat::CornerFlats {
+        vertex,
+        replaces,
+        with,
+        ..
+    } = flats;
     if with.is_empty() {
         return Ok(None);
     }
@@ -10349,6 +10351,7 @@ fn flattened(
             });
         }
     };
+    flats.note_repairs(cx);
     match on_edited(&flat, first, asks, opts, cx, budget) {
         Ok(made) => Ok(Some(made)),
         Err(e)
@@ -35024,6 +35027,7 @@ mod tests {
                 vertex,
                 replaces: false,
                 with: vec![(wall, Surface::Cylinder(s))],
+                repairs: Vec::new(),
             };
             let (doc, mut scratch) = (Document::default(), Scratch::new());
             let cx = &mut Cx::new(&doc, settings, &mut scratch, stop, &NoTrace);
