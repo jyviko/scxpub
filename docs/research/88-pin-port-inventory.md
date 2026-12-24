@@ -161585,10 +161585,10 @@ as written, or at the net's own knots, for one span's. One test each, run on the
   with the tolerance between them it is `Undecided`: a circle on the torus but 8e-6 off its axis was kept or dropped whole by the way
   its own frame turned.
 - Now all of these but 9.9999 build, Prove and Sample alike, each its closed form within 1e-7, 10 faces. Nearer the touch, where the
-  bands overlap by less than 1e-3 and the crease is under 1e-7 deep, 9.9991 to 9.9993, 9.9998, 9.99992, 9.99993, 9.99998 and 9.99999 build
-  and 9.9994 to 9.9997, 9.9999, 9.99991 and 9.99994 to 9.99997 are refused (causes seen: the tori's section `Uncertified`, a face not
+  bands overlap by less than 1e-3 and the crease is under 1e-7 deep, 9.9991 to 9.9993, 9.9998, 9.99998 and 9.99999 build and
+  9.9994 to 9.9997, 9.9999 and 9.99991 to 9.99997 are refused (causes seen: the tori's section `Uncertified`, a face not
   classified); before the row all of these but 9.99998 and 9.99999 were. Which of them are refused moves with the rounding of the code
-  before them: on an earlier base 9.9999 built and 9.99992 and 9.99993 did not.
+  before them: on earlier bases 9.9999 built, or 9.99992 and 9.99993 did.
 - Still refused in Sample: the spindles with seams at 1, 2, 3 (first union, `pcurve_loop_winds`; Prove builds them). The seeded
   curve-surface search starts one solve per pair of a whole Bezier patch and a piece of the curve, and the seam comes in a quarter of
   the patch from its middle. The pin starts one a leaf of its surface tree. Those leaves alone cure these seams but lose two spindles
