@@ -29,6 +29,10 @@ pub(super) const FINEST: f64 = 1.0 / 4096.0;
 /// step: a choice of method (a longer way off is a step to halve, or another ball).
 const OFF_STEP: f64 = 0.5;
 
+/// The least cosine between two balls' normals at a support for their feet to be one: a choice
+/// of method.
+const ONE_FOOT: f64 = 1.0 - 1e-6;
+
 /// The least sine between the supports' normals the edge's sense is read at, as [`centre_on`]'s
 /// corner asks.
 const TANGENT: f64 = 1e-6;
@@ -242,7 +246,17 @@ fn pick(
         return Ok(End::Given(known));
     }
     let stopped = match grown(supports, offsets, edge, plane, scale, aim, budget, stop) {
-        Ok(ball) => return Ok(End::Grown(ball)),
+        Ok(ball) => {
+            // the same ball as a seed solved it, the middle's first: near the wall's own radius
+            // of curvature its feet are ill-conditioned, and the march goes on from them (the
+            // crossed ellipses at 9.99)
+            let seeds = [middle, own].into_iter().flatten();
+            let mut same = seeds.filter(|b| {
+                (b.centre - ball.centre).length() <= 2.0 * aim
+                    && same_feet(supports, b.feet, ball.feet)
+            });
+            return Ok(End::Grown(same.next().unwrap_or(ball)));
+        }
         Err(stopped) => stopped,
     };
     match (stopped, own.or(middle)) {
@@ -289,6 +303,14 @@ fn edge_feet(
             .at;
     }
     Some(feet)
+}
+
+/// Whether two balls of one centre touch both supports at the same feet, by their normals.
+fn same_feet(supports: &[Support; 2], x: [Point2; 2], y: [Point2; 2]) -> bool {
+    match (normals(supports, x), normals(supports, y)) {
+        (Some(a), Some(b)) => a.iter().zip(b).all(|(m, k)| m.dot(k) >= ONE_FOOT),
+        _ => false,
+    }
 }
 
 /// The supports' unit normals toward the ball at `feet`.
