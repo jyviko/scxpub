@@ -153613,7 +153613,7 @@ Row: a regular 50-sided prism (radius 24, height 20), 49 of its 50 top edges cha
     Why these and not others is not traced: the band's reach alone does not tell them apart.
   - 20 of the prisms (`BandsCross` 18, `Unrolled` 2), a band passing two sides at turns under 10 degrees. main refuses 15 and gives 5 wrong by about 1e-4 with a
     sliver face; solidcore refuses all 20. For `BandsCross`, read and not traced: such a run is one tangent chain, which `insert::crossing_in_turns` does not split.
-- **Order of the picks.** 11 of the 862 are right in one order and not in the other (main 88): 10 refused in one (`Unrolled`), one over by the free end's amount. An
+- **Order of the picks.** 11 of the 862 are right in one order and not in the other (main 88): 10 refused in one (`Unrolled`), one builds both ways, 0.153 mm3 apart: the half-spaces, or with a free end's cap. An
   example is 32 corners, each second edge, 0.8, r 0.08. Not traced; a row of its own.
 - Rounds are not planned by this and give the bodies they gave. NURBS twins do not reach the planner, as before.
 - **Cost**, op only, instructions, Prove / Sample: 30 sides by 0.782, main 194.6M / 139.4M, here 194.4M / 139.2M, solidcore 679M; the row's case 436M / 298M
