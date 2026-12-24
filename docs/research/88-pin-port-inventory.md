@@ -154298,6 +154298,9 @@ and a foot not read in closed form is judged, never passed by. This slice adds t
   and a piece kept with such a side goes to the later closures. A turned ruled piece is bounded by its rim (`gap_box`).
 - Ours: every kept piece is bounded by `gap_box`, in world coordinates too. That box is never larger than the stored one, and it is proved:
   a coordinate on a ruled piece takes its extremes on the rim, a net with positive weights lies in its points' box.
+- The author's second commit keeps a spline piece on its surface bound: a net of degree one bends at its interior knots, so its rim need not
+  hold it. That fault was main's, in `ruled`, which the deleted faces' boxes and a loop's cover read too; it is cured there (one span asked), and
+  a bent net is bounded by its points. Test: `delete/tests.rs` `a_degree_one_net_that_bends_inside_is_not_bounded_by_its_rim`, red on main.
 - Ours: the clearance test's touch. Two boxes that only touch overlap by the zones and by the recorded accuracy of the rims they hold. The
   test allowed four zones, whatever the record, so the same body scaled by 4 was refused `MeetsOtherFaces`. Where every edge of the deleted
   faces records more than a zone, the least of those records counts in place of a zone, on both sides. A body whose edges record a zone or less is tested as before.
