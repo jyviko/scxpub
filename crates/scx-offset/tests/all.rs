@@ -184,6 +184,7 @@ mod screw_flank;
 mod seamed_circle_bodies;
 mod shallow_hole_wall;
 mod shell_barrel_open_rim;
+mod shell_bores_meet;
 mod shell_by_shell;
 mod shell_cavity_certs;
 mod shell_chamfer_corner;

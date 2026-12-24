@@ -80,7 +80,7 @@ point every_second
   expect match
 
 point ring
-  note Both kernels build it, scx slowly (PF7690): the shell goes hole by hole. Derived volume 125681.495.
+  note A whole ring of bores, each running into the next once grown: one void all round. Derived volume 125681.495.
   mode sample
   param bosses no
   param holes ring
@@ -90,7 +90,7 @@ point ring
   expect match
 
 point ring_nurbs
-  note NURBS twin of ring. With nurbs on: scx refuses the shell, the pin builds it. Of the body with nurbs off: Both kernels build it, scx slowly (PF7690): the shell goes hole by hole. Derived volume 125681.495.
+  note NURBS twin of ring. With nurbs on: scx refuses the shell, the pin builds it. Of the body with nurbs off: A whole ring of bores, each running into the next once grown: one void all round. Derived volume 125681.495.
   row PF7835
   mode sample
   param bosses no
@@ -104,21 +104,21 @@ point ring_nurbs
   equivalence required the exact NURBS twin is the same solid, so its shell is the same void
 
 point five_rings_bosses
-  note Measured failure: scx refuses the shell, the pin builds it. The acid test's stage 5: refused after minutes as if no wall of 2 fitted, which is wrong: the void exists. Derived volume 217298.662, allowance 0.05.
-  row PF7690
+  note The acid test's stage 5: five rings of bores and seven bosses. scx refused it before PF7690 as if no wall of 2 fitted. Derived volume 217298.662, allowance 0.05.
   mode sample
+  runs full
   param bosses yes
   param holes five_rings
   param nurbs off
   param wall 2.0
   pin {"area":209966.25995504044,"edges":1247,"faces":500,"outcome":"valid","rank":4,"vertices":748,"volume":217298.6583790841}
-  expect known
-  scx {"area":null,"kind":"refused","name":"offset_wall_too_thin","node":255,"outcome":"offset_wall_too_thin","rank":0,"volume":null}
+  expect match
 
 point five_rings_bosses_nurbs
-  note NURBS twin of five_rings_bosses. With nurbs on: Both kernels refuse the shell. Of the body with nurbs off: Measured failure: scx refuses the shell, the pin builds it. The acid test's stage 5: refused after minutes as if no wall of 2 fitted, which is wrong: the void exists. Derived volume 217298.662, allowance 0.05.
+  note NURBS twin of five_rings_bosses. With nurbs on: Both kernels refuse the shell. Of the body with nurbs off: The acid test's stage 5: five rings of bores and seven bosses. Derived volume 217298.662, allowance 0.05.
   row PF7836
   mode sample
+  runs full
   param bosses yes
   param holes five_rings
   param nurbs on
@@ -126,6 +126,7 @@ point five_rings_bosses_nurbs
   pin {"area":null,"kind":"pin","name":"OffsetRefused","node":255,"outcome":"OffsetRefused","rank":0,"volume":null}
   expect known
   scx {"area":null,"kind":"refused","name":"offset_wall_too_thin","node":255,"outcome":"offset_wall_too_thin","rank":0,"volume":null}
+  twin scx PF7836 verdict right=analytic
   twin pin PF7836 verdict right=analytic
   equivalence required the exact NURBS twin is the same solid, so its shell is the same void
 
