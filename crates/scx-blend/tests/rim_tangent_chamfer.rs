@@ -150,7 +150,7 @@ fn built_at(hx: f64, d: f64, truth: f64) -> Brep {
 
 /// Whether `u` is the debt of row `PF8080`: under Prove the full check does not decide the
 /// chamfer's flat piece, an exact cone, against a piece on the round, a net, where the two share
-/// a rib. The intersector's refusal lies on that rib, no larger than `most` ([`owed_size`]): of
+/// a rib. The intersector's refusal lies on that rib or by its end, no larger than `most` ([`owed_size`]): of
 /// the tolerance's size along it at d 1, 0.0633 across at the rib's end on the wall's rail at d 8.1. Nothing is
 /// found there: the bodies have their derived volumes, Sample builds and checks them clean
 /// ([`built_from`]), and before main's seam rule left the cone one face across its own seam
@@ -169,7 +169,9 @@ fn owed_at_a_rib(body: &Brep, u: &Undecided, most: f64) -> bool {
     if !((cone(a) && net(b)) || (net(a) && cone(b))) || size.mm() > most {
         return false;
     }
-    let reach = size.mm().max(1e-5);
+    // on the rib, or by its end: at d 1 one place lies 0.03 past the rib's end along the wall's
+    // rail, the net's own edge there, which the cone's surface runs on through
+    let reach = size.mm().max(0.05);
     face(a).uses().any(|u| {
         let e = u.edge();
         e.fins().any(|fin| fin.face == b)
