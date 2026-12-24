@@ -93,10 +93,10 @@ fn quadratic() -> KnotVector {
     KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap()
 }
 
-/// A hairpin: `x = 0.1 t`, `z = 10 (1 - 2 t)^2`, drawn out along `y`. Its two legs, at `t` and
-/// `1 - t`, are under 0.1 apart.
-fn hairpin() -> Surface {
-    let rows = [[0.0, 10.0], [0.05, -10.0], [0.1, 10.0]];
+/// A hairpin: `x = w t`, `z = 10 (1 - 2 t)^2`, drawn out along `y`. Its two legs, at `t` and
+/// `1 - t`, are under `w` apart.
+fn hairpin(w: f64) -> Surface {
+    let rows = [[0.0, 10.0], [0.5 * w, -10.0], [w, 10.0]];
     let points = rows
         .iter()
         .flat_map(|&[x, z]| [[x, 0.0, z], [x, 1.0, z]])
@@ -137,7 +137,10 @@ fn a_foot_along_a_run_crosses_to_another_sheet_and_over_a_cusp() {
     let r = 12.0 * 0.95 * 0.05;
     let (c, s) = (r * 0.6, r * 0.8);
     let tip = [Point3::new(c, s, 9.0), Point3::new(-c, -s, 9.0)];
-    for (name, on, [p, q]) in [("hairpin", hairpin(), legs), ("cusp", sharp_spindle(), tip)] {
+    for (name, on, [p, q]) in [
+        ("hairpin", hairpin(0.1), legs),
+        ("cusp", sharp_spindle(), tip),
+    ] {
         let budget = &mut Budget::unlimited();
         let from = on.foot_along(p, None, within, budget, &stop).unwrap();
         assert!((on.point(from) - p).length() < 1e-9, "{name}: {from:?}");
@@ -146,5 +149,36 @@ fn a_foot_along_a_run_crosses_to_another_sheet_and_over_a_cusp() {
         assert!((on.point(alone) - q).length() > 1e-3, "{name}: {alone:?}");
         let at = on.foot_along(q, Some(from), within, budget, &stop).unwrap();
         assert!((on.point(at) - q).length() < 1e-9, "{name}: {at:?}");
+    }
+}
+
+/// A hairpin with legs 3.2e-6 apart: a point of one leg is within 1e-5 of the other, where
+/// Newton from the last sample's foot stays. `foot_along` takes that foot; `invert_along` does
+/// not, its nearest being on the point's own leg. A run along one leg is proved foot by foot
+/// and gives the search's feet; so does one over a spindle's cusp.
+#[test]
+fn an_inversion_along_a_run_is_the_searched_one_beside_a_narrow_fold() {
+    let stop = Stop::new();
+    let budget = &mut Budget::unlimited();
+    let fold = hairpin(4e-6);
+    let (p, q) = (Point3::new(4e-7, 0.5, 6.4), Point3::new(3.6e-6, 0.5, 6.4));
+    let from = fold.invert_along(p, None, budget, &stop).unwrap();
+    assert!((from.x - 0.1).abs() < 1e-6, "{from:?}");
+    let kept = fold.foot_along(q, Some(from), 1e-5, budget, &stop).unwrap();
+    assert!(kept.x < 0.5, "the premise: {kept:?}");
+    let at = fold.invert_along(q, Some(from), budget, &stop).unwrap();
+    assert!((at.x - 0.9).abs() < 1e-6, "{at:?}");
+
+    let tip = sharp_spindle();
+    let mut last = None;
+    for i in 0..=40 {
+        // the spindle's own points up a meridian, over its cusp and down the other side
+        let s = f64::from(i) / 20.0 - 1.0;
+        let t = 1.0 - 0.3 * s.abs();
+        let r = 12.0 * t * (1.0 - t) * s.signum();
+        let p = Point3::new(0.6 * r, 0.8 * r, 20.0 * t - 10.0);
+        let at = tip.invert_along(p, last, budget, &stop).unwrap();
+        assert!((tip.point(at) - p).length() < 1e-9, "{i}: {at:?}");
+        last = Some(at);
     }
 }
