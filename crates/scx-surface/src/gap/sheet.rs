@@ -62,6 +62,11 @@
 //! **Two nets** are composed instead ([`difference`]), a cell of many knot spans at once, and
 //! cut one direction at a time.
 //!
+//! **The end of a period.** A net is read at the high end of its period as at the low end, and where the
+//! period is only stated the two rows may stand apart. A cell of `from` that comes to that end from
+//! inside is bounded with the row its points there are read from: between nets composed, by a block
+//! of its own; else by the step between the two rows ([`Sheet::step`]).
+//!
 //! **A witness** is a point proved inside the region. The largest gap is often on the region's
 //! boundary (a face that runs on past the end of `to`), where no point is proved inside, so from
 //! such a corner a point a little way into the cell is asked instead ([`Sheet::witness`]):
@@ -100,7 +105,7 @@ mod difference;
 
 use difference::{Block, Difference, Walk, composes, differences};
 
-use super::nurbs::{chain, homed, partials, point_over, shifted, short};
+use super::nurbs::{chain, homed, partials, point_over, read_at, shifted, short, wraps};
 use super::{
     About, Bracket, Dist, GapError, Kind, Loc, Short, arcs_of, bracket_of, eval_ivl, eval_jet,
     extrusion_arcs, kind_of, sub3, through_net,
@@ -286,6 +291,18 @@ struct Corner {
     upper: f64,
     /// Whether its lower bound was looked at yet.
     tried: bool,
+}
+
+impl Corner {
+    /// The corner of a point within `step` of this one's: every distance read here changes by no more
+    /// than the point moves.
+    fn within(mut self, step: f64) -> Self {
+        let by = Ivl::new(-step, step);
+        self.g = self.g + by;
+        self.perp = self.perp + by;
+        self.p = self.p.map(|x| x + by);
+        self
+    }
 }
 
 /// A cell waiting to be quartered, keyed by its bound.
@@ -701,7 +718,7 @@ impl Sheet<'_> {
         };
         for k in 1..STRIDES {
             let p = at + (uv - at) * (f64::from(k) / f64::from(STRIDES));
-            let q = mid3(point_at(self.from, p));
+            let q = mid3(read(self.from, p));
             let near = self.allowance / 64.0;
             let found = nurbs_invert::foot_within(n.to, q, foot, near, budget, stop);
             if let Some((f, _)) = found.map_err(short)? {
@@ -748,7 +765,7 @@ impl Sheet<'_> {
             return Ok(*c);
         }
         budget.charge(1).map_err(Short::Exhausted)?;
-        let p = point_at(self.from, uv);
+        let p = read(self.from, uv);
         let whole = Ivl::whole();
         let c = match &self.to {
             To::Kind { kind, about } => {
@@ -868,7 +885,7 @@ impl Sheet<'_> {
             return Ok(None);
         }
         let point = if self.coaxial.is_some() {
-            mid3(point_at(self.from, at))
+            mid3(read(self.from, at))
         } else {
             mid3(c.p)
         };
@@ -882,7 +899,7 @@ impl Sheet<'_> {
     /// The point from the corner `c` at `uv` toward `into`, half as far along `from` as `c` is past
     /// the allowance.
     fn toward(&self, uv: Point2, c: &Corner, into: Point2) -> Option<Point2> {
-        let all = (mid3(point_at(self.from, into)) - mid3(c.p)).length();
+        let all = (mid3(read(self.from, into)) - mid3(c.p)).length();
         let part = 0.5 * (c.upper - self.allowance) / all;
         let near = uv + (into - uv) * part.min(1.0);
         (part > 0.0 && near != uv).then_some(near)
@@ -898,6 +915,11 @@ impl Sheet<'_> {
             None => (Ivl::new(lo.x, hi.x), Ivl::new(lo.y, hi.y)),
         };
         let h = (round_up(u.hi - u.lo), round_up(hi.y - lo.y));
+        // The jets are of the cell's inside and its limits; a corner read across a cut is within the
+        // step there of the limit, and so is every point read across it.
+        let step = self.step((u, v));
+        let stepped = c.map(|c| c.within(step));
+        let c = if step > 0.0 { &stepped } else { c };
         let mut b = match &self.to {
             To::Kind { kind, about } => self.kind_bound(*kind, about, (u, v), h, c),
             To::Feet(t) => self.feet_bound(t, (u, v), h, c),
@@ -905,10 +927,39 @@ impl Sheet<'_> {
         if let Some(pad) = self.coaxial {
             b.upper = round_up(b.upper + pad);
         }
+        if step > 0.0 {
+            b.upper = round_up(b.upper + step);
+        }
         if b.upper.is_nan() {
             b.upper = f64::INFINITY;
         }
         b
+    }
+
+    /// How far the points of `from` read at the cell's high sides may be from the limits there of the
+    /// points inside: the gap between a net's two end rows where the cell comes to the end of a
+    /// period ([`wraps`]), both directions' at a corner; infinite where it has no bound. Zero
+    /// between nets composed, where the row has a block of its own ([`difference`]).
+    fn step(&self, (u, v): (Ivl, Ivl)) -> f64 {
+        let Surface::Nurbs(n) = self.from else {
+            return 0.0;
+        };
+        if self.nets.is_some() {
+            return 0.0;
+        }
+        let one = |axis: ParamAxis, t: Ivl| {
+            if wraps(n, axis, t) {
+                n.cut_gap(axis).unwrap_or(f64::INFINITY)
+            } else {
+                0.0
+            }
+        };
+        let (a, b) = (one(ParamAxis::U, u), one(ParamAxis::V, v));
+        if a == 0.0 || b == 0.0 {
+            a.max(b)
+        } else {
+            round_up(a + b)
+        }
     }
 
     /// The jets of `from` along `u` (`v` held) and along `v` (`u` held) over the box, `None`
@@ -1734,6 +1785,19 @@ fn formula_box(s: &Surface, u: Ivl, v: Ivl) -> Option<[Ivl; 3]> {
 /// `S(uv)` enclosed; whole where it cannot be.
 fn point_at(s: &Surface, uv: Point2) -> [Ivl; 3] {
     box_of(s, Ivl::from(uv.x), Ivl::from(uv.y)).unwrap_or([Ivl::whole(); 3])
+}
+
+/// The point of `from` that `uv` is, enclosed as [`Surface::point`] reads it: at the end of a net's
+/// period the first row's, not the limit [`point_at`] gives there.
+fn read(from: &Surface, uv: Point2) -> [Ivl; 3] {
+    let uv = match from {
+        Surface::Nurbs(n) => Point2::new(
+            read_at(n, ParamAxis::U, uv.x),
+            read_at(n, ParamAxis::V, uv.y),
+        ),
+        _ => uv,
+    };
+    point_at(from, uv)
 }
 
 /// `from`'s knots (a NURBS surface) or arc breaks and knots (a formula) strictly inside `cell`,

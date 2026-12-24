@@ -115,8 +115,9 @@ pub(super) type Part = (Ivl, Ivl, usize);
 /// [`parts`] of that box kept within the domain, and whether every line crossed keeps the
 /// surface C1 (the cut is taken as not, where the box crosses it). A direction without a
 /// period, or a box in the domain, has the one shift zero and [`parts`] of `t` itself (an
-/// end span continued past the domain). `None` where `t` is not finite, or a period wide
-/// or wider.
+/// end span continued past the domain): at the domain's high end that is the limit from
+/// inside, where the surface is evaluated at the low end ([`wraps`]). `None` where `t` is not
+/// finite, or a period wide or wider.
 pub(super) fn homed(n: &NurbsSurface<3>, axis: ParamAxis, t: Ivl) -> Option<(Vec<Part>, bool)> {
     homed_by(n, axis, t, n.period(axis))
 }
@@ -152,6 +153,26 @@ pub(super) fn homed_by(
         out.extend(parts);
     }
     (shifts > 0).then_some((out, c1 && shifts == 1))
+}
+
+/// `t` along `axis` as the surface is evaluated there ([`Approach::Above`]): the domain's start where
+/// [`NurbsSurface::home`] takes it there, as it does the high end of a period; else `t` itself.
+pub(super) fn read_at(n: &NurbsSurface<3>, axis: ParamAxis, t: f64) -> f64 {
+    let a = n.knot_vector(axis).ends().0;
+    if n.home(axis, t, Approach::Above).0 == a {
+        a
+    } else {
+        t
+    }
+}
+
+/// Whether the surface at the high end of `t` is read at the domain's start ([`read_at`]), so that
+/// the row there is not the limit of the box's own points: the two end rows of a net whose period
+/// is stated may stand apart ([`NurbsSurface::with_stated_period`]). [`homed`] of such a box may
+/// hold that limit alone.
+pub(super) fn wraps(n: &NurbsSurface<3>, axis: ParamAxis, t: Ivl) -> bool {
+    let a = n.knot_vector(axis).ends().0;
+    t.hi != a && read_at(n, axis, t.hi) == a
 }
 
 /// The partials of `n` to order `N` over the box `uv`, hulled over its pieces, and whether

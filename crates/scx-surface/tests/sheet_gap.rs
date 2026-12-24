@@ -651,3 +651,78 @@ fn a_strip_over_the_opening_of_a_stated_period_is_off() {
         0.6 * g,
     );
 }
+
+/// Row `PF7584`: a cell that ends at the high end of a stated period from inside. The net's points
+/// there are its first row's, `g` past the end of the net measured against, though all of the
+/// cell's inside is on it. Off with the row in the region; undecided, and never within, where no
+/// point of the row is proved in it.
+#[test]
+fn the_row_at_the_end_of_a_stated_period_is_the_first() {
+    let g = 1e-8;
+    let xz = [
+        [g, 0.0],
+        [1.0 + g, 0.0],
+        [1.0, 1.0],
+        [-1.0, 1.0],
+        [-1.0, 0.0],
+        [0.0, 0.0],
+    ];
+    let line = || KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+    let sheet = |u: KnotVector, xz: &[[f64; 2]]| {
+        let points = xz.iter().flat_map(|&[x, z]| [[x, 0.0, z], [x, 1.0, z]]);
+        let net = Net::new(xz.len(), 2, points.collect()).unwrap();
+        NurbsSurface::new(u, line(), net, None).unwrap()
+    };
+    let u = KnotVector::new(1, vec![0.0, 0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 5.0]).unwrap();
+    let from = Surface::from(sheet(u, &xz).with_stated_period(ParamAxis::U).unwrap());
+    let to = Surface::from(sheet(line(), &[[-1.0, 0.0], [0.0, 0.0]]));
+    row_at_the_end(&from, &to, cell(4.9, 0.25, 5.0, 0.75), g);
+}
+
+/// The same, measured against a plane, and with the two rows apart only between the cell's corners:
+/// the first row bows `g / 2` off the plane the last lies in.
+#[test]
+fn a_first_row_bowed_off_a_plane_is_found_at_the_end_of_its_stated_period() {
+    let g = 1e-8;
+    let xz = [
+        [0.0, 0.0],
+        [1.0, 0.0],
+        [1.0, 1.0],
+        [-1.0, 1.0],
+        [-1.0, 0.0],
+        [0.0, 0.0],
+    ];
+    let points = xz.iter().enumerate().flat_map(|(i, &[x, z])| {
+        let bow = if i == 0 { g } else { 0.0 };
+        [[x, 0.0, z], [x, 0.5, z + bow], [x, 1.0, z]]
+    });
+    let u = KnotVector::new(1, vec![0.0, 0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 5.0]).unwrap();
+    let v = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+    let net = Net::new(6, 3, points.collect()).unwrap();
+    let from = NurbsSurface::new(u, v, net, None).unwrap();
+    let from = Surface::from(from.with_stated_period(ParamAxis::U).unwrap());
+    row_at_the_end(&from, &plane_z(0.0), cell(4.9, 0.0, 5.0, 1.0), 0.5 * g);
+}
+
+/// `from` over `c`, whose high side in `u` is the end of a stated period, `far` off `to` in the
+/// middle of that side and on it everywhere inside.
+fn row_at_the_end(from: &Surface, to: &Surface, c: Extent2d, far: f64) {
+    let r = gap(from, c, to, 1e-9);
+    let Ok(SheetGap::Exceeds { uv, point, .. }) = r else {
+        panic!("not exceeding: {r:?}");
+    };
+    exceeds(r, far, 1e-9);
+    assert_eq!(uv.x, c.max().x);
+    assert!((point - from.point(uv)).length() <= 1e-14, "{point:?}");
+    within(gap(from, c, to, 5.0 * far), far, 5.0 * far);
+    let r = sheet_surface_gap(
+        from,
+        c,
+        &mut Within(c),
+        to,
+        1e-9,
+        &mut Budget::new(1 << 10),
+        &Stop::new(),
+    );
+    assert!(matches!(r, Err(GapError::Undecided { .. })), "{r:?}");
+}

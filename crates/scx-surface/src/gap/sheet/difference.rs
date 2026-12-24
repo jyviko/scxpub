@@ -34,10 +34,11 @@ use scx_algo::bernstein::{Bernstein2, Bounded, binomial};
 use scx_num::interval::{Ivl, round_down, round_up};
 use scx_num::jet::norm;
 use scx_num::vector2d::Point2;
+use scx_nurbs::Approach;
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 
 use super::super::compose::{MOST, box_net};
-use super::super::nurbs::{homed, homed_by};
+use super::super::nurbs::{Part as Span, homed, homed_by, wraps};
 
 /// The most blocks a cell is composed over; a cell of more is cut first.
 const BLOCKS: usize = 24;
@@ -133,7 +134,7 @@ fn closes(n: &NurbsSurface<3>, axis: ParamAxis, size: f64) -> bool {
             ParamAxis::U => [x, y],
             ParamAxis::V => [y, x],
         };
-        n.point(uv, [scx_nurbs::Approach::Above; 2]).ok()
+        n.point(uv, [Approach::Above; 2]).ok()
     };
     (0..=4).all(|k| {
         let y = c + (d - c) * f64::from(k) / 4.0;
@@ -202,8 +203,8 @@ fn places(
     feet: &[Point2; 4],
     walk: &Walk,
 ) -> Option<Vec<Place>> {
-    let (us, _) = homed(from, ParamAxis::U, u)?;
-    let (vs, _) = homed(from, ParamAxis::V, v)?;
+    let us = read_over(from, ParamAxis::U, u)?;
+    let vs = read_over(from, ParamAxis::V, v)?;
     // A corner's place in the cell, `[0, 1]` in each direction, and `phi` there.
     let part = |x: f64, c: Ivl| {
         if c.lo < c.hi {
@@ -223,9 +224,9 @@ fn places(
     };
     let [near_u, near_v] = walk.near;
     let mut out = Vec::new();
-    for &(ou, bu, su) in &us {
-        for &(ov, bv, sv) in &vs {
-            let whole = [within(back(bu, ou), u), within(back(bv, ov), v)];
+    for &((ou, _, su), in_u) in &us {
+        for &((ov, _, sv), in_v) in &vs {
+            let whole = [in_u, in_v];
             let over = corners(whole, |x, y| phi(part(x, u), part(y, v)));
             let met = |axis: ParamAxis, x: Ivl, turn: Option<f64>, e: f64| {
                 // `phi` is taken no closer than `near`, so what is past a line by less is on it.
@@ -251,8 +252,8 @@ fn places(
                         at = [meet(at[0], along(u, s)), meet(at[1], along(v, t))];
                     }
                     // A box of no width is in its neighbours' closure, where `from`'s part has
-                    // width. A part of none is the cell's touching a wrapped end of `from`: the
-                    // other end's points there may be others, so it is kept.
+                    // width. A part of none is the cell's touching an end of `from` that wraps:
+                    // the other end's points there may be others, so it is kept.
                     let gone = |x: Ivl, w: Ivl| x.lo > x.hi || (x.lo == x.hi && w.lo < w.hi);
                     if gone(at[0], whole[0]) || gone(at[1], whole[1]) {
                         continue;
@@ -285,6 +286,26 @@ fn places(
                 }
             }
         }
+    }
+    Some(out)
+}
+
+/// The parts of `from` along `axis` over the cell's side `t`, each with its box in the cell's own
+/// parameters. Where the cell comes to an end that wraps from inside ([`wraps`]), the row its
+/// points there are read from is a part of no width.
+fn read_over(from: &NurbsSurface<3>, axis: ParamAxis, t: Ivl) -> Option<Vec<(Span, Ivl)>> {
+    let (parts, _) = homed(from, axis, t)?;
+    let a = from.knot_vector(axis).ends().0;
+    let has = parts.iter().any(|&(_, x, _)| x.lo == a);
+    let mut out: Vec<(Span, Ivl)> = parts
+        .into_iter()
+        .map(|(o, x, s)| ((o, x, s), within(back(x, o), t)))
+        .collect();
+    // perf: end rows equal to the bit are one curve, and the parts' closure holds it.
+    if !has && wraps(from, axis, t) && from.cut_gap(axis) != Some(0.0) {
+        let row = from.knot_vector(axis).span(a, Approach::Above).ok()?;
+        let (end, a) = (Ivl::from(t.hi), Ivl::from(a));
+        out.push(((end - a, a, row), end));
     }
     Some(out)
 }
@@ -726,5 +747,59 @@ mod tests {
         let blocks = differences(&from, &to, (Ivl::new(-0.1, 0.0), v), &over, &walk).unwrap();
         let far = blocks.iter().map(|b| b.on.most(|x| norm(x).mag()).0);
         assert!(far.fold(0.0, f64::max) >= 0.999 * G);
+    }
+
+    /// A cell that ends at the high end of a stated period from inside: the net's points on that side
+    /// are the first row's, `G` off a net that ends with the last.
+    #[test]
+    fn the_row_read_at_the_end_of_a_stated_period_is_measured_from_inside() {
+        let (from, v) = (stated(), Ivl::new(0.25, 0.75));
+        let to = fence(&[[-1.0, 0.0], [0.0, 0.0]], &[0.0, 1.0]);
+        let walk = Walk::of(&to, 1e-9);
+        let over = feet((0.9, 1.0), (0.25, 0.75));
+        let blocks = differences(&from, &to, (Ivl::new(4.9, 5.0), v), &over, &walk).unwrap();
+        assert_eq!(blocks.len(), 2);
+        let far = blocks.iter().map(|b| b.on.most(|x| norm(x).mag()).0);
+        assert!(far.fold(0.0, f64::max) >= 0.999 * G);
+    }
+
+    /// Both periods stated, the end rows apart by `G` along x in the one and along z in the other: the
+    /// corner of the cell is read at the first row of both, `sqrt(2) G` off, farther than any point
+    /// of its sides.
+    #[test]
+    fn a_corner_at_the_ends_of_two_stated_periods_is_measured() {
+        let turn = [
+            [0.0, 0.0],
+            [1.0, 0.0],
+            [1.0, 1.0],
+            [-1.0, 1.0],
+            [-1.0, 0.0],
+            [0.0, 0.0],
+        ];
+        let knots = || KnotVector::new(1, vec![0.0, 0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 5.0]).unwrap();
+        let points = (0..36).map(|k| {
+            let (i, j) = (k / 6, k % 6);
+            let ([a, b], [c, d]) = (turn[i], turn[j]);
+            let (x, z) = (if i == 0 { G } else { 0.0 }, if j == 0 { G } else { 0.0 });
+            [a + x, c, b + d + z]
+        });
+        let net = Net::new(6, 6, points.collect()).unwrap();
+        let from = NurbsSurface::new(knots(), knots(), net, None)
+            .unwrap()
+            .with_stated_period(ParamAxis::U)
+            .unwrap()
+            .with_stated_period(ParamAxis::V)
+            .unwrap();
+        let line = || KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let flat = [[-1.0, -1.0], [-1.0, 0.0], [0.0, -1.0], [0.0, 0.0]];
+        let flat = flat.map(|[x, y]| [x, y, 0.0]).to_vec();
+        let to = NurbsSurface::new(line(), line(), Net::new(2, 2, flat).unwrap(), None).unwrap();
+        let walk = Walk::of(&to, 1e-9);
+        let side = Ivl::new(4.9, 5.0);
+        let over = feet((0.9, 1.0), (0.9, 1.0));
+        let blocks = differences(&from, &to, (side, side), &over, &walk).unwrap();
+        assert_eq!(blocks.len(), 4);
+        let far = blocks.iter().map(|b| b.on.most(|x| norm(x).mag()).0);
+        assert!(far.fold(0.0, f64::max) >= 1.414 * G);
     }
 }
