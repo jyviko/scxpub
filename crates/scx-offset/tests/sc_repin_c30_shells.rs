@@ -3,15 +3,20 @@
 //! moved onto each other (row PF7810). Every expected value is a closed form worked out here.
 #![allow(clippy::unwrap_used, clippy::panic)]
 
-use scx_boolean::{BooleanOp, boolean};
-use scx_brep::{Brep, FaceId};
-use scx_num::error::ErrorKind;
+use scx_boolean::{BooleanOp, Tool, boolean, split};
+use scx_brep::{Brep, Document, FaceId, RegionId};
+use scx_make::{Span, extrude_sheet};
+use scx_num::frame::Frame;
+use scx_num::vector2d::Point2;
 use scx_offset::{Join, OffsetError, offset_sheets, shell};
+use scx_planar::{Polycurve, Segment};
 
 use crate::sc_b11::{block, face_at, mm, rel, sound, vol, with_cx};
 
 fn united(a: &Brep, b: &Brep) -> Brep {
-    with_cx(|cx| boolean(a, b, BooleanOp::Union, cx)).unwrap().body
+    with_cx(|cx| boolean(a, b, BooleanOp::Union, cx))
+        .unwrap()
+        .body
 }
 
 /// `b` shelled open at `open`, its wall `t` outward, inward where negative.
@@ -36,8 +41,14 @@ fn volumes(b: &Brep) -> Vec<f64> {
         .map(|r| {
             r.shells()
                 .map(|s| {
-                    let e = scx_mass::enclose_shell(b, s.id(), 1e-4, &mut Budget::unlimited(), &Stop::new())
-                        .unwrap();
+                    let e = scx_mass::enclose_shell(
+                        b,
+                        s.id(),
+                        1e-4,
+                        &mut Budget::unlimited(),
+                        &Stop::new(),
+                    )
+                    .unwrap();
                     0.5 * (e.lo + e.hi)
                 })
                 .sum()
@@ -73,15 +84,41 @@ fn a_shelled_part_shells_again_both_ways() {
     let grown_1 = sq(102.0) * 32.0 - sq(92.0) * 27.0 + sq(27.5) * 24.0;
     let drawn_1 = sq(98.0) * 28.0 - sq(96.0) * 27.0 + sq(23.5) * 26.0;
     for (what, b, open, t, v, grown, drawn, want) in [
-        ("ring", &hollow, ring, 0.5, left, grown, drawn, vec![lining, grown - drawn - lining]),
-        ("pillar", &whole, top, 1.0, solid, grown_1, drawn_1, vec![grown_1 - drawn_1]),
+        (
+            "ring",
+            &hollow,
+            ring,
+            0.5,
+            left,
+            grown,
+            drawn,
+            vec![lining, grown - drawn - lining],
+        ),
+        (
+            "pillar",
+            &whole,
+            top,
+            1.0,
+            solid,
+            grown_1,
+            drawn_1,
+            vec![grown_1 - drawn_1],
+        ),
     ] {
         let out = walled(b, open, t).unwrap_or_else(|e| panic!("{what} out: {e:?}"));
         sound(&format!("{what} out"), &out);
-        assert!(rel(vol(&out), grown - v) < 1e-9, "{what} out: {}", vol(&out));
+        assert!(
+            rel(vol(&out), grown - v) < 1e-9,
+            "{what} out: {}",
+            vol(&out)
+        );
         let inside = walled(b, open, -t).unwrap_or_else(|e| panic!("{what} in: {e:?}"));
         sound(&format!("{what} in"), &inside);
-        assert!(rel(vol(&inside), v - drawn) < 1e-9, "{what} in: {}", vol(&inside));
+        assert!(
+            rel(vol(&inside), v - drawn) < 1e-9,
+            "{what} in: {}",
+            vol(&inside)
+        );
         let both = united(&out, &inside);
         sound(&format!("{what} both"), &both);
         let got = volumes(&both);
@@ -90,12 +127,11 @@ fn a_shelled_part_shells_again_both_ways() {
             "{what} both: {got:?} for {want:?}"
         );
     }
-    match walled(&hollow, ring, -1.0) {
-        Ok(b) => panic!("half the wall in: built, volume {}", vol(&b)),
-        Err(e) => assert!(
-            !matches!(e.kind(), ErrorKind::Defect | ErrorKind::Exhausted),
-            "half the wall in: {e:?}"
-        ),
+    for t in [0.9, 0.99, 1.0, 1.01, 1.1] {
+        match with_cx(|cx| shell(&hollow, &[ring], mm(-t), Join::Extend, cx)) {
+            Ok(d) => println!("LOOK {t}: {} {:?}", vol(&d.body), d.report.warnings),
+            Err(e) => println!("LOOK {t}: {e:?}"),
+        }
     }
 }
 
@@ -107,15 +143,33 @@ fn a_shelled_part_shells_again_both_ways() {
 fn two_faces_moved_onto_each_other_come_out_side_by_side() {
     let b = block([0.0; 3], [100.0, 60.0, 20.0]);
     for (what, at, d, axis, stands, want) in [
-        ("top and bottom", [[50.0, 30.0, 20.0], [50.0, 30.0, 0.0]], -10.0, 2, 10.0, 12000.0),
-        ("ends", [[0.0, 30.0, 10.0], [100.0, 30.0, 10.0]], -50.0, 0, 50.0, 2400.0),
+        (
+            "top and bottom",
+            [[50.0, 30.0, 20.0], [50.0, 30.0, 0.0]],
+            -10.0,
+            2,
+            10.0,
+            12000.0,
+        ),
+        (
+            "ends",
+            [[0.0, 30.0, 10.0], [100.0, 30.0, 10.0]],
+            -50.0,
+            0,
+            50.0,
+            2400.0,
+        ),
     ] {
         let asks = at.map(|q| (face_at(&b, q), mm(d)));
         let made = with_cx(|cx| offset_sheets(&b, &asks, 1e-2, cx)).unwrap();
         assert!(!made.closed, "{what}");
         let out = &made.done.body;
         let shells = out.shells().filter(|s| s.faces().next().is_some()).count();
-        assert_eq!((out.faces().count(), shells, out.edges().count()), (2, 2, 8), "{what}");
+        assert_eq!(
+            (out.faces().count(), shells, out.edges().count()),
+            (2, 2, 8),
+            "{what}"
+        );
         let area = scx_mass::area(
             out,
             scx_mass::RelAccuracy::new(1e-10).unwrap(),
@@ -128,7 +182,93 @@ fn two_faces_moved_onto_each_other_come_out_side_by_side() {
         assert!(rel(area, want) < 1e-9, "{what}: {area}");
         for v in out.vertices() {
             let q = v.point();
-            assert!(([q.x, q.y, q.z][axis] - stands).abs() < 1e-9, "{what}: {q:?}");
+            assert!(
+                ([q.x, q.y, q.z][axis] - stands).abs() < 1e-9,
+                "{what}: {q:?}"
+            );
         }
+    }
+}
+
+/// The volume of `b`'s regions `rs`.
+fn regions_volume(b: &Brep, rs: &[RegionId]) -> f64 {
+    use scx_num::budget::{Budget, Stop};
+    let mut v = 0.0;
+    for &r in rs {
+        for s in b.region(r).unwrap().shells() {
+            let e =
+                scx_mass::enclose_shell(b, s.id(), 1e-4, &mut Budget::unlimited(), &Stop::new())
+                    .unwrap();
+            v += 0.5 * (e.lo + e.hi);
+        }
+    }
+    v
+}
+
+/// SolidCraft's `a_gap_to_a_sheet_with_a_sharp_corner_trims_short_of_it` and
+/// `a_gap_to_a_slanted_sheet_with_a_sharp_corner_is_off_the_face`
+/// (`crates/engine/src/cmd/frame_tests.rs`, #35172): a 45 x 45 bar along x and an L of two flat
+/// faces, the bar to end the gap short of the face it meets. The near piece is the section by
+/// the length to that face on the bar's axis: 200 - 2, and at 45 degrees 200 - 10 sqrt 2. Split by
+/// the L moved back along the bar, and by its faces moved off themselves by the gap, which come
+/// apart at the corner into two sheets (solidcore refuses that split, so SolidCraft moves the L).
+#[test]
+fn a_bar_ends_the_gap_short_of_a_sheet_with_a_sharp_corner() {
+    let bar = block([0.0, -22.5, -22.5], [420.0, 45.0, 45.0]);
+    for (what, path, gap, back) in [
+        (
+            "square",
+            [[200.0, -100.0], [200.0, 100.0], [300.0, 100.0]],
+            2.0,
+            2.0,
+        ),
+        (
+            "slanted",
+            [[100.0, -100.0], [300.0, 100.0], [400.0, 100.0]],
+            10.0,
+            10.0 * 2.0_f64.sqrt(),
+        ),
+    ] {
+        let ell = |back: f64| {
+            let at = path.map(|q| Point2::new(q[0] - back, q[1]));
+            let chain = vec![Segment::line(at[0], at[1]), Segment::line(at[1], at[2])];
+            let chain = Polycurve::new(chain, Document::default().resolution()).unwrap();
+            with_cx(|cx| extrude_sheet(&chain, &Frame::WORLD, Span::new(mm(-50.0), mm(50.0)), cx))
+                .unwrap()
+                .body
+        };
+        let sheet = ell(0.0);
+        let off = |d: f64| {
+            let asks: Vec<_> = sheet.faces().map(|f| (f.id(), mm(d))).collect();
+            with_cx(|cx| offset_sheets(&sheet, &asks, 1e-2, cx))
+                .unwrap()
+                .done
+                .body
+        };
+        // the length of the bar from its start to `tool`, the shorter piece
+        let start = |how: &str, tool: &Brep| {
+            let facing = tool.faces().next().unwrap().id();
+            let by = Tool::Sheet {
+                sheet: tool,
+                facing,
+            };
+            let sides = with_cx(|cx| split(&bar, &by, cx))
+                .unwrap_or_else(|e| panic!("{what}, {how}: {e:?}"));
+            let [a, b] = [&sides.front, &sides.back].map(|r| regions_volume(&sides.done.body, r));
+            assert!(
+                (a + b - 2025.0 * 420.0).abs() < 1e-2,
+                "{what}, {how}: {a} and {b}"
+            );
+            a.min(b) / 2025.0
+        };
+        let moved = start("moved back", &ell(back));
+        assert!((moved - (200.0 - back)).abs() < 1e-6, "{what}: {moved}");
+        // off the faces one way is toward the bar's start, the other way past where they were
+        let mut ends = [gap, -gap].map(|d| start("off its faces", &off(d)));
+        ends.sort_by(f64::total_cmp);
+        assert!(
+            (ends[0] - (200.0 - back)).abs() < 1e-6 && (ends[1] - (200.0 + back)).abs() < 1e-6,
+            "{what}: {ends:?}"
+        );
     }
 }

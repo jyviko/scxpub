@@ -14,7 +14,6 @@ use scx_check::{Class, Scope};
 use scx_local::{DeleteRefusal, LocalError, LocalRefusal, delete_faces};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
-use scx_num::fmath::sqrt;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
@@ -71,7 +70,11 @@ fn edge(b: &Brep, at: [f64; 3]) -> EdgeId {
 
 fn blended(b: &Brep, at: &[[f64; 3]], size: Size, section: Section) -> Brep {
     let edges = at.iter().map(|&q| edge(b, q)).collect();
-    let ask = BlendAsk { edges, size, section };
+    let ask = BlendAsk {
+        edges,
+        size,
+        section,
+    };
     with_cx(|cx| blend(b, &[ask], cx)).unwrap().done.body
 }
 
@@ -89,9 +92,15 @@ fn on(b: &Brep, f: impl Fn(&Surface) -> bool) -> Vec<FaceId> {
 #[test]
 fn every_chamfer_of_a_tube_comes_off() {
     let f = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
-    let can = |r: f64| with_cx(|cx| scx_make::cylinder(&f, mm(r), mm(60.0), cx)).unwrap().body;
+    let can = |r: f64| {
+        with_cx(|cx| scx_make::cylinder(&f, mm(r), mm(60.0), cx))
+            .unwrap()
+            .body
+    };
     let cut = scx_boolean::BooleanOp::Subtract;
-    let tube = with_cx(|cx| scx_boolean::boolean(&can(20.0), &can(14.0), cut, cx)).unwrap().body;
+    let tube = with_cx(|cx| scx_boolean::boolean(&can(20.0), &can(14.0), cut, cx))
+        .unwrap()
+        .body;
     let plain = PI * (400.0 - 196.0) * 60.0;
     sound(&tube, plain, "tube");
     let top = [[14.0, 0.0, 60.0], [20.0, 0.0, 60.0]];
@@ -114,17 +123,29 @@ fn every_chamfer_of_a_tube_comes_off() {
 #[test]
 fn two_of_three_tangent_rounds_come_off_or_name_the_third() {
     let f = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
-    let plate = with_cx(|cx| scx_make::block(&f, [40.0, 30.0, 10.0].map(mm), cx)).unwrap().body;
-    let cornered = blended(&plate, &[[40.0, 0.0, 5.0]], Size::Radius(mm(8.0)), Section::Circle);
+    let plate = with_cx(|cx| scx_make::block(&f, [40.0, 30.0, 10.0].map(mm), cx))
+        .unwrap()
+        .body;
+    let cornered = blended(
+        &plate,
+        &[[40.0, 0.0, 5.0]],
+        Size::Radius(mm(8.0)),
+        Section::Circle,
+    );
     let sharp = 12_000.0 - 640.0 * (1.0 - PI / 4.0);
     sound(&cornered, sharp, "cornered");
-    let d = 8.0 / sqrt(2.0);
-    let top = [[20.0, 0.0, 10.0], [32.0 + d, 8.0 - d, 10.0], [40.0, 20.0, 10.0]];
+    let d = 8.0 / 2.0_f64.sqrt();
+    let top = [
+        [20.0, 0.0, 10.0],
+        [32.0 + d, 8.0 - d, 10.0],
+        [40.0, 20.0, 10.0],
+    ];
     let rounded = blended(&cornered, &top, Size::Radius(mm(2.0)), Section::Circle);
     let corner = on(&rounded, |s| matches!(s, Surface::Torus(_)));
-    let straight = on(&rounded, |s| {
-        matches!(s, Surface::Cylinder(c) if (c.radius() - 2.0).abs() < 1e-9)
-    });
+    let straight = on(
+        &rounded,
+        |s| matches!(s, Surface::Cylinder(c) if (c.radius().mm() - 2.0).abs() < 1e-9),
+    );
     assert_eq!((corner.len(), straight.len()), (1, 2));
     match with_cx(|cx| delete_faces(&rounded, &straight, cx)) {
         Err(LocalError::Refused(LocalRefusal::Delete(DeleteRefusal::IncompleteChain { face }))) => {
@@ -141,14 +162,21 @@ fn two_of_three_tangent_rounds_come_off_or_name_the_third() {
             let t = PI / 2.0 * f64::from(k) / f64::from(n);
             let (s, c) = (scx_num::fmath::sin(t), scx_num::fmath::cos(t));
             let y = 2.0 * (1.0 - c);
-            let long = side + sqrt(64.0 - (8.0 - y) * (8.0 - y));
+            let long = side + (64.0 - (8.0 - y) * (8.0 - y)).sqrt();
             (2.0 - 2.0 * s) * (long - past) * 2.0 * s
         };
-        let sum: f64 = (1..n).map(|k| if k % 2 == 1 { 4.0 * at(k) } else { 2.0 * at(k) }).sum();
+        let sum: f64 = (1..n)
+            .map(|k| if k % 2 == 1 { 4.0 * at(k) } else { 2.0 * at(k) })
+            .sum();
         (at(0) + sum + at(n)) * (PI / 2.0) / (3.0 * f64::from(n))
     };
     for &left in &straight {
-        let picked: Vec<FaceId> = straight.iter().chain(&corner).copied().filter(|&g| g != left).collect();
+        let picked: Vec<FaceId> = straight
+            .iter()
+            .chain(&corner)
+            .copied()
+            .filter(|&g| g != left)
+            .collect();
         let along_x = matches!(rounded.face(left).unwrap().surface(),
             Surface::Cylinder(c) if c.frame().z().as_vec().x.abs() > 0.5);
         let side = if along_x { 32.0 } else { 22.0 };

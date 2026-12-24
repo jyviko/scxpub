@@ -13,7 +13,7 @@ use scx_check::{Class, Scope};
 use scx_mass::RelAccuracy;
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Proofs;
-use scx_num::fmath::{atan2, sqrt};
+use scx_num::fmath::atan2;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
@@ -81,7 +81,7 @@ fn the_edge_of_a_coils_end_is_rounded() {
         .collect();
     assert_eq!(edges.len(), 1);
     let (big, r) = (22.0_f64, 0.5_f64);
-    let x = sqrt((big - r) * (big - r) - r * r);
+    let x = ((big - r) * (big - r) - r * r).sqrt();
     let turn = atan2(r, x);
     let corner = big * big * turn / 2.0 - x * r / 2.0 - r * r * (PI / 2.0 + turn) / 2.0;
     for proofs in [Proofs::Prove, Proofs::Sample] {
