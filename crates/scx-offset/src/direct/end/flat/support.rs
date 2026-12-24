@@ -341,10 +341,12 @@ mod tests {
             let clipped = |s, w| wall.clipped(cap, plane, (s, w));
             let facing = clipped(Point3::new(7., -2., 5.), Vec3::X).unwrap();
             assert!(facing.lo <= 3. && 3. <= facing.hi && facing.hi - facing.lo < 1e-13);
-            // The flat at 45 degrees: 8 / sqrt 2 along X, and half its chord over sqrt 2.
-            let foot = Point3::new(-1., 1. + 8. * 2_f64.sqrt(), 0.);
-            let slanted = clipped(foot, Vec3::new(1., 1., 0.)).unwrap();
-            let want = (8. + 57_f64.sqrt()) / 2_f64.sqrt() - 5.;
+            // One at 45 degrees, 6 from the centre: 6 / sqrt 2 along X, and half its chord over
+            // sqrt 2. At 8 it misses the furthest point, which is 7.78 along its normal.
+            let foot = |h: f64| Point3::new(-1., 1. + h * 2_f64.sqrt(), 0.);
+            let slanted = clipped(foot(6.), Vec3::new(1., 1., 0.)).unwrap();
+            let want = (6. + 85_f64.sqrt()) / 2_f64.sqrt() - 5.;
+            assert!(clipped(foot(8.), Vec3::new(1., 1., 0.)).is_none());
             assert!((slanted.mid() - want).abs() < 1e-14 * 11. && slanted.hi - slanted.lo < 1e-13);
             assert!(clipped(Point3::new(0., 9., 0.), Vec3::Y).is_none());
             assert!(clipped(Point3::new(-9., 1., 0.), -Vec3::X).is_none());
