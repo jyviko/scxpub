@@ -80,7 +80,7 @@ fn a_net_that_crosses_itself_meets_itself_between_two_extents() {
         (&flat, [0.0, 0.5], [1.2, 1.9]),
         (&bent, [0.0, 0.5], [1.0, 2.0]),
     ] {
-        let straight = std::ptr::eq(s, &flat);
+        let straight = *s == flat;
         let cut = |e: &Extent2d| Surface::from(s.to_nurbs(e).unwrap());
         for vs in [[0.0, 0.5], [0.0, 1.0], [0.25, 0.75]] {
             let (ea, eb) = (over(first, vs), over(last, vs));
