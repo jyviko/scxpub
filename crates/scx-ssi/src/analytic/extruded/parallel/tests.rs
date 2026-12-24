@@ -1915,3 +1915,95 @@ fn a_wall_a_little_off_an_extrusion_loses_no_crossing_beside_its_contact() {
         }
     }
 }
+
+/// A curve found answers for its own length alone (PF7402, t2's control of review 1246T): the wall
+/// `(x, x^2 + g(z), z)`, `x` from -1 to 1, straight between the rows `z` = 0 to 4 at `g` = 0, 0, 1/16,
+/// 0 and `-2^-40`, against the plane `y = 0` at a coincidence of 1e-5. It touches the plane along
+/// `x = 0` from `z` = 0 to 1, leaves it by a sixteenth, touches it again at `z = 3` and crosses it past
+/// there, at `z = 4` at `x = 2^-20` to each side. All of that is within the coincidence of the line
+/// `x = 0`, and 2 mm and more from the segment of it from 0 to 1.
+#[test]
+fn a_tangent_curve_answers_for_its_own_length_alone() {
+    let knots = |d: usize, k: Vec<f64>| KnotVector::new(d, k).unwrap();
+    let heights = [0.0, 0.0, 0.0625, 0.0, -(0.5_f64.powi(40))];
+    let points: Vec<[f64; 3]> = [(-1.0, 1.0), (0.0, -1.0), (1.0, 1.0)]
+        .iter()
+        .flat_map(|&(x, y)| {
+            (0_u8..)
+                .zip(heights)
+                .map(move |(z, g)| [x, y + g, f64::from(z)])
+        })
+        .collect();
+    let bent = knots(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]);
+    let rows = knots(1, vec![0.0, 0.0, 1.0, 2.0, 3.0, 4.0, 4.0]);
+    let net = scx_nurbs_surface::Net::new(3, 5, points.clone()).unwrap();
+    let along =
+        scx_nurbs_surface::NurbsSurface::new(bent.clone(), rows.clone(), net, None).unwrap();
+    // the same wall with its rows the other parameter
+    let turned = (0..5)
+        .flat_map(|j| (0..3).map(move |i| (i, j)))
+        .map(|(i, j)| points[5 * i + j])
+        .collect();
+    let net = scx_nurbs_surface::Net::new(5, 3, turned).unwrap();
+    let across = scx_nurbs_surface::NurbsSurface::new(rows, bent, net, None).unwrap();
+    let Surface::Plane(p) = plane(Point3::ORIGIN, Vec3::Y, Vec3::Z) else {
+        panic!("a plane")
+    };
+    // the plane's uv is `(z, x)`; its box keeps `z` up to `top`
+    let upto = |top: f64| rect(-5.0, -5.0, top, 5.0);
+    // `x = bow (1 - t^2)` over the segment from `z0` to `z1`, and its image on the wall
+    let found = |[z0, z1]: [f64; 2], bow: f64| {
+        let c = [
+            [0.0, 0.0, z0],
+            [2.0 * bow, 0.0, 0.5 * (z0 + z1)],
+            [0.0, 0.0, z1],
+        ];
+        let k = knots(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]);
+        let image = c.map(|[x, _, z]| [0.5 * (x + 1.0), z]);
+        (NurbsCurve::new(k, c.to_vec(), None).unwrap(), image)
+    };
+    let doubted = |segments: &[[f64; 2]], bow: f64, [v0, v1]: [f64; 2], top: f64| {
+        let curves: Vec<_> = segments.iter().map(|&s| found(s, bow)).collect();
+        let answers = [false, true].map(|swapped| {
+            let images: Vec<_> = curves
+                .iter()
+                .map(|(_, i)| i.map(|[u, v]| if swapped { [v, u] } else { [u, v] }))
+                .collect();
+            let curves: Vec<super::beside::Found<'_>> = curves
+                .iter()
+                .zip(&images)
+                .map(|((c, _), i)| (c, &i[..]))
+                .collect();
+            let (n, e) = if swapped {
+                (&across, rect(v0, 0.0, v1, 1.0))
+            } else {
+                (&along, rect(0.0, v0, 1.0, v1))
+            };
+            super::beside::beside(n, &e, &p, &upto(top), 1e-5, &curves)
+        });
+        assert_eq!(answers[0].is_some(), answers[1].is_some(), "{segments:?}");
+        answers[0]
+    };
+    let whole = [0.0, 4.0];
+    for one in [[0.0, 1.0], [1.0, 0.0]] {
+        // the control, and the wall's far strip alone, whole and in part
+        for over in [whole, [3.0, 4.0], [3.5, 4.0]] {
+            let at = doubted(&[one], 0.0, over, 5.0).unwrap();
+            assert!(at.z > 2.9 && at.x.abs() < 1e-3, "{one:?} {over:?}: {at:?}");
+        }
+        // cut where the curve ends, by the wall's extent or by the plane's: it is the whole contact
+        assert_eq!(doubted(&[one], 0.0, [0.0, 1.0], 5.0), None, "{one:?}");
+        assert_eq!(doubted(&[one], 0.0, whole, 1.0), None, "{one:?}");
+        // the plane cut past the far touch
+        assert!(doubted(&[one], 0.0, whole, 3.5).is_some(), "{one:?}");
+    }
+    // curves over the whole contact, in one piece and in two that end inside a strip, either way round
+    for all in [&[[0.0, 4.0]][..], &[[4.0, 0.0]], &[[0.0, 3.5], [4.0, 3.5]]] {
+        assert_eq!(doubted(all, 0.0, whole, 5.0), None, "{all:?}");
+        assert_eq!(doubted(all, 1e-6, whole, 5.0), None, "{all:?}");
+        // one that strays as far as the coincidence covers nothing
+        assert!(doubted(all, 1.1e-5, whole, 5.0).is_some(), "{all:?}");
+    }
+    // a gap between two of them where the wall still crosses
+    assert!(doubted(&[[0.0, 3.2], [3.4, 4.0]], 0.0, whole, 5.0).is_some());
+}

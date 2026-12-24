@@ -46,10 +46,13 @@ pub struct Traced {
     /// plane test kept the rims' meetings as the pin's search finds them, unproved (`plane`);
     /// [`Owed::BandNode`] where a node square was read on a field made again about it that
     /// lies within its exact band, unless a proved crossing tangency covers it and no tangent
-    /// floor joins the answer (row PF2450); [`Owed::BesideTangent`] where the branches are tangent
-    /// curves alone and the wall may meet the plane beside them (row PF7402).
+    /// floor joins the answer (row PF2450); [`Owed::BesideTangent`] where [`Traced::beside`] is all it owes.
+    /// One kind: all of them are [`Traced::debts`].
     /// A caller holding the operation's `cx` notes it there (`scx_brep::op::Scratch::owe`).
     pub owed: Option<Owed>,
+    /// Whether the branches are tangent curves alone and the wall may meet the plane beside them
+    /// ([`Owed::BesideTangent`], row PF7402), whatever else the tracing owes.
+    pub beside: bool,
     /// The strips thinner than the resolution that a branch along a patch's side stands in
     /// for (row PF3006): where a side lies along the other patch within the coincidence and
     /// the surfaces cross beside it, not on it, the side is the curve and the sliver between
@@ -101,6 +104,20 @@ impl SharedRegion {
 }
 
 impl Traced {
+    /// Every proof the answer owes, each once: the tracing's own ([`Traced::owed`]), and that the
+    /// surfaces meet nowhere beside its tangent curves ([`Traced::beside`]). Neither hides the other.
+    pub fn debts(&self) -> impl Iterator<Item = Owed> + use<> {
+        let beside = self.beside.then_some(Owed::BesideTangent);
+        let own = self.owed.filter(|&o| Some(o) != beside);
+        own.into_iter().chain(beside)
+    }
+
+    /// Notes that the surfaces may meet beside the tangent curves; what is owed already stays.
+    pub(super) fn may_meet_beside(&mut self) {
+        self.beside = true;
+        self.owed = self.owed.or(Some(Owed::BesideTangent));
+    }
+
     /// Whether the surfaces do not meet within the extents (proved).
     #[must_use]
     pub fn is_empty(&self) -> bool {
@@ -147,6 +164,7 @@ impl Traced {
                 .map(SharedRegion::turned)
                 .collect(),
             owed: self.owed,
+            beside: self.beside,
             strips: self
                 .strips
                 .into_iter()
@@ -723,5 +741,27 @@ mod tests {
             turned.read.map(|r| r.on_surface),
             Some([mm(2e-7), mm(1e-7)])
         );
+    }
+
+    /// Row PF7402: the doubt beside the tangent curves and what the tracing owes itself are both
+    /// told, whichever kind comes first, and stay so with the operands turned.
+    #[test]
+    fn a_doubt_beside_the_curves_is_told_whatever_the_tracing_owes() {
+        for own in [Owed::BoundaryCurve, Owed::InteriorStart, Owed::SampledNode] {
+            let mut t = Traced {
+                owed: Some(own),
+                ..Traced::default()
+            };
+            assert!(t.debts().eq([own]));
+            t.may_meet_beside();
+            assert!(t.debts().eq([own, Owed::BesideTangent]), "{t:?}");
+            assert_eq!(t.owed, Some(own));
+            assert!(t.turned().is_some_and(|t| t.beside));
+        }
+        let mut t = Traced::default();
+        assert_eq!(t.debts().count(), 0);
+        t.may_meet_beside();
+        assert!(t.debts().eq([Owed::BesideTangent]));
+        assert_eq!(t.owed, Some(Owed::BesideTangent));
     }
 }

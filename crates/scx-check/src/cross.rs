@@ -3159,10 +3159,7 @@ fn pair<'n, 'b: 'n>(
                 Ok(t) => {
                     // The tangent curves are read as they stand; that the faces may meet beside
                     // them is listed, not passed over (row PF7402).
-                    if t.owed == Some(Owed::BesideTangent) {
-                        out.owed
-                            .extend([ia, ib].map(|f| (Entity::Face(f), Owed::BesideTangent)));
-                    }
+                    out.owed.extend(beside_owed(&t, [ia, ib]));
                     // perf: two box enclosures per ask that finds a shared piece.
                     let images = if t.coincident.is_empty() {
                         [None, None]
@@ -4280,6 +4277,14 @@ fn grown(accs: [Accuracy; 2], pads: [f64; 2]) -> Result<[Accuracy; 2], usize> {
         (None, _) => Err(0),
         (_, None) => Err(1),
     }
+}
+
+/// What the pair `faces` owes where its answer `t` leaves open whether they meet beside its tangent
+/// curves ([`Traced::beside`], row PF7402), each face once, whatever else the tracing owes.
+fn beside_owed(t: &Traced, faces: [FaceId; 2]) -> impl Iterator<Item = (Entity, Owed)> + use<> {
+    let owes = t.beside.then_some(faces);
+    let owes = owes.into_iter().flatten();
+    owes.map(|f| (Entity::Face(f), Owed::BesideTangent))
 }
 
 /// `t` with each branch's bound (a crossing branch's distance from the intersection, or a
@@ -11654,5 +11659,41 @@ mod tests {
             panic!("frame")
         };
         assert!(on_one_sphere(&a, &sphere(moved, Sense::Forward), reach).is_none());
+    }
+
+    /// Row PF7402: a tracing that owes a proof of its own, before or after this one in the order of
+    /// the kinds, does not hide that the faces may meet beside its tangent curves.
+    #[test]
+    fn a_tracing_that_owes_already_still_leaves_both_faces_unchecked() {
+        let draft = generate(Kind::Cylinder, 0, 1).map(|g| g.draft);
+        let done = draft.ok().and_then(|d| d.finish(&Document::default()).ok());
+        let Some((body, _)) = done else {
+            panic!("a cylinder is made")
+        };
+        let ids: Vec<FaceId> = body.faces().map(|f| f.id()).collect();
+        let &[a, b, ..] = ids.as_slice() else {
+            panic!("{ids:?}")
+        };
+        let doc = Document::default();
+        let mut plain = scx_brep::op::PlainCx::new();
+        let mut cx = plain.cx(&doc);
+        for own in [
+            None,
+            Some(Owed::InteriorStart),
+            Some(Owed::ScxRetry),
+            Some(Owed::BesideTangent),
+        ] {
+            for beside in [false, true] {
+                let mut t = Traced::default();
+                (t.owed, t.beside) = (own, beside);
+                let unchecked: Vec<_> = super::beside_owed(&t, [a, b]).collect();
+                let want = [a, b].map(|f| (Entity::Face(f), Owed::BesideTangent));
+                assert_eq!(unchecked, if beside { &want[..] } else { &[] }, "{own:?}");
+                let mut found = crate::faces_cross(&body, &mut cx).unwrap();
+                found.unchecked = unchecked;
+                assert!(found.is_clean());
+                assert_eq!(found.is_proved(), !beside, "{own:?}");
+            }
+        }
     }
 }

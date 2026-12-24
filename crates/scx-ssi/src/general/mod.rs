@@ -751,8 +751,8 @@ fn crossing_by(
 /// [`moved_in`]'s answer, owing [`Owed::BesideTangent`] where it is tangent curves alone for a wall
 /// along a plane that may meet the plane beside them (PF7402): a tangent curve claims to be near both
 /// surfaces, not that no crossing is beyond the coincidence from it ([`CurveBound::ToSurfaces`]), and
-/// the wall's own heights tell where one may be ([`analytic::beside_tangents`]). Where the tracing owes
-/// too, the lesser kind is kept, one record an answer ([`sampled_seeds`]).
+/// the wall's own heights tell where one may be ([`analytic::beside_tangents`]). What the tracing owes
+/// too stays beside it ([`Traced::may_meet_beside`]).
 ///
 /// [`CurveBound::ToSurfaces`]: traced::CurveBound::ToSurfaces
 fn moved(
@@ -793,10 +793,7 @@ fn moved(
     if !t.branches.is_empty() && t.coincident.is_empty() && t.branches.iter().all(tangent) {
         let tol = coincident(res, acc[0], acc[1]);
         if analytic::beside_tangents([a, b], [ae, be], tol, &t.branches).is_some() {
-            t.owed = Some(
-                t.owed
-                    .map_or(Owed::BesideTangent, |o| o.min(Owed::BesideTangent)),
-            );
+            t.may_meet_beside();
         }
     }
     Ok((t, owed))
@@ -1404,6 +1401,7 @@ fn leaves_marched(
         touches: m.grazed,
         coincident: Vec::new(),
         owed: sampled_seeds(m.owed, rule, false, found),
+        beside: false,
         strips: Vec::new(),
     })
 }
@@ -2095,6 +2093,7 @@ fn settled(
                 .into_iter()
                 .chain((!sampled_nodes.is_empty()).then_some(Owed::SampledNode))
                 .min(),
+            beside: false,
             strips: Vec::new(),
         },
         searched,

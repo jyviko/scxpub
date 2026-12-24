@@ -18,7 +18,7 @@ use scx_num::interval::Ivl;
 use scx_num::math::EFF_ZERO_SQRT;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_nurbs::NurbsCurve;
+use scx_nurbs::{Approach, NurbsCurve};
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_surface::Plane;
 
@@ -60,14 +60,23 @@ const fn at([x, y, z]: [f64; 3]) -> Point3 {
     Point3::new(x, y, z)
 }
 
+/// The point the share `l` of the way from `p` to `q`.
+fn between(p: Point3, q: Point3, l: f64) -> Point3 {
+    p + (q - p) * l
+}
+
 /// A place where the net `n` over `se`, of degree one along one parameter, may be on `plane` over
 /// `pe` farther than `tol` from each of the `curves` it was found to touch it along; `None` where
-/// there is none, or a weight is not positive. Asked of a wall whose first ruling runs along the plane, and of any whose curves
-/// each run along one of its rulings within `tol`: elsewhere a curve crosses the rulings, each of
-/// them is on the plane somewhere, and their heights tell nothing.
+/// there is none, or a weight is not positive.
+///
+/// Asked of a wall whose first ruling runs along the plane, and of any whose curves each run along
+/// one of its rulings within `tol`. Of any other it is not asked, and `None` is then no proof:
+/// a curve crosses the rulings there, each of them is on the plane somewhere, and their heights tell
+/// nothing.
 ///
 /// A piece whose rows are proved on one side of the plane, or on no place the extents keep, holds no
-/// meeting; and what of it lies within `tol` of a curve's line is that curve's.
+/// meeting; and what of it lies within `tol` of a curve is that curve's. A curve answers for its own
+/// length alone, and nothing past its ends ([`Line`]).
 // perf: asked only of tangent curves the general method found; two hundred heights or so for two rows.
 pub(crate) fn beside(
     n: &NurbsSurface<3>,
@@ -114,7 +123,7 @@ pub(crate) fn beside(
     if !(along || curves.iter().all(ruled)) {
         return None;
     }
-    let lines: Vec<Line> = curves.iter().map(|(c, _)| Line::of(c)).collect();
+    let lines: Vec<Line> = curves.iter().filter_map(|(c, _)| Line::of(c)).collect();
     read.windows(2)
         .zip(rows.windows(2))
         .zip(places.windows(2))
@@ -208,31 +217,75 @@ fn kept([a, b]: [&NurbsCurve<3>; 2], [g0, g1]: [f64; 2], [v0, v1]: [f64; 2]) -> 
     (from <= to).then_some([from, to])
 }
 
-/// A curve found, as the line through its ends, and how far it strays from it.
+/// A curve found, as the segment between its ends, and how far it strays from the segment's line.
+///
+/// The curve is continuous, so it passes every station of the segment, there within `stray` of it: a
+/// point within `d` of the segment is within `d + stray` of the curve. The line past the ends says
+/// nothing of the curve.
 struct Line {
-    points: Vec<Point3>,
     from: Point3,
-    along: Option<Vec3>,
+    along: Vec3,
+    length: f64,
     stray: f64,
 }
 
 impl Line {
-    fn of(c: &NurbsCurve<3>) -> Self {
-        let points: Vec<Point3> = c.points().iter().map(|&p| at(p)).collect();
-        let from = points.first().copied().unwrap_or(Point3::ORIGIN);
-        let along = points
-            .last()
-            .and_then(|&q| (q - from).normalized())
-            .map(|e| *e);
-        let stray = along.map_or(f64::INFINITY, |e| {
-            points.iter().map(|&p| off(p, from, e)).fold(0.0, f64::max)
-        });
-        Self {
-            points,
+    /// `None` for a curve whose ends are one point: it covers nothing here.
+    fn of(c: &NurbsCurve<3>) -> Option<Self> {
+        let over = c.domain();
+        let from = at(c.point(over.min(), Approach::Above).ok()?);
+        let to = at(c.point(over.max(), Approach::Below).ok()?);
+        let along = *(to - from).normalized()?;
+        let stray = c.points().iter().map(|&p| off(at(p), from, along));
+        Some(Self {
             from,
             along,
-            stray,
+            length: (to - from).length(),
+            stray: stray.fold(0.0, f64::max),
+        })
+    }
+
+    /// How far along the segment's line `q` is.
+    fn station(&self, q: Point3) -> f64 {
+        (q - self.from).dot(self.along)
+    }
+
+    /// The distance of `q` from the segment.
+    fn away(&self, q: Point3) -> f64 {
+        let s = self.station(q).clamp(0.0, self.length);
+        (q - (self.from + self.along * s)).length()
+    }
+
+    /// The shares of the way from `p` to `q`, within `over`, proved within `room` of the segment. The
+    /// distance from a segment is convex: between two places it is at most their own two, mixed. The
+    /// places are the ends of `over` and those beside the segment's own ends, where the distance turns.
+    fn covers(&self, [p, q]: [Point3; 2], over: [f64; 2], room: f64) -> Option<[f64; 2]> {
+        let (sp, sq) = (self.station(p), self.station(q));
+        let mut turns = [0.0, self.length].map(|s| {
+            let l = (s - sp) / (sq - sp);
+            if l.is_finite() {
+                l.clamp(over[0], over[1])
+            } else {
+                over[0]
+            }
+        });
+        turns.sort_by(f64::total_cmp);
+        let places =
+            [over[0], turns[0], turns[1], over[1]].map(|l| (l, self.away(between(p, q, l))));
+        let mut held: Option<[f64; 2]> = None;
+        for w in places.windows(2) {
+            let &[(a, da), (b, db)] = w else { continue };
+            // the share of the way from the near place to the far one
+            let part = |near: f64, far: f64| (room - near) / (far - near) * (1.0 - REL_SLACK);
+            let [lo, hi] = match (da <= room, db <= room) {
+                (true, true) => [a, b],
+                (true, false) => [a, a + (b - a) * part(da, db)],
+                (false, true) => [b - (b - a) * part(db, da), b],
+                (false, false) => continue,
+            };
+            held = Some(held.map_or([lo, hi], |[l, h]| [l.min(lo), h.max(hi)]));
         }
+        held
     }
 }
 
@@ -250,44 +303,44 @@ struct Strip<'a> {
 impl Strip<'_> {
     /// A place of a piece that stays open, the generators halved.
     fn open(&self, u: [f64; 2]) -> Option<Point3> {
-        let place = |[a, b]: [f64; 2]| {
-            let m = 0.5 * (a + b);
-            let [p, q] = self.rows.map(|r| r.curve.point(m));
-            p + (q - p) * (0.5 * (self.kept[0] + self.kept[1]))
+        let place = |([a, b], l): ([f64; 2], f64)| {
+            let [p, q] = self.rows.map(|r| r.curve.point(0.5 * (a + b)));
+            between(p, q, l)
         };
-        let mut open = vec![u];
+        let mut left = vec![u];
         for _ in 0..HALVINGS {
-            open.retain(|&x| self.may_meet(x));
+            let open: Vec<([f64; 2], f64)> = left
+                .iter()
+                .filter_map(|&x| Some((x, self.may_meet(x)?)))
+                .collect();
             let first = *open.first()?;
             if open.len() > PIECES {
                 return Some(place(first));
             }
-            open = open
+            left = open
                 .into_iter()
-                .flat_map(|[a, b]| {
+                .flat_map(|([a, b], _)| {
                     let m = 0.5 * (a + b);
                     [[a, m], [m, b]]
                 })
                 .collect();
         }
-        open.first().map(|&x| place(x))
+        left.iter()
+            .find_map(|&x| Some(place((x, self.may_meet(x)?))))
     }
 
-    /// Whether the strip over `x` may be on the plane where the extents keep it, beside the curves.
-    fn may_meet(&self, x: [f64; 2]) -> bool {
+    /// Where between the rows, 0 to 1, the strip over `x` may be on the plane where the extents keep
+    /// it, beside the curves; `None` where it is not.
+    fn may_meet(&self, x: [f64; 2]) -> Option<f64> {
         let m = 0.5 * (x[0] + x[1]);
         let [p, q] = self.rows.map(|r| r.curve.point(m));
         let [rp, rq] = self.rows.map(|r| r.reach(x));
         let size = p.to_vec().length().max(q.to_vec().length());
         let reach = rp.max(rq) + REL_SLACK * size;
-        if !self.cut(p, q, reach) {
-            return false;
-        }
-        let Some([from, to]) = self.beside([p, q], reach) else {
-            return false;
-        };
+        let beside = self.beside([p, q], self.cut(p, q, reach)?, reach);
+        let &[from, to] = beside.first()?;
         let [Some(h), Some(k)] = self.rows.map(|r| r.fine.over(x)) else {
-            return true;
+            return Some(0.5 * (from + to));
         };
         let height = |l: f64| {
             if l == 0.0 {
@@ -299,13 +352,15 @@ impl Strip<'_> {
                 h * (Ivl::from(1.0) - l) + k * l
             }
         };
-        let all = height(from).hull(height(to));
-        !(all.lo > 0.0 || all.hi < 0.0)
+        beside.into_iter().find_map(|[from, to]| {
+            let all = height(from).hull(height(to));
+            (!(all.lo > 0.0 || all.hi < 0.0)).then_some(0.5 * (from + to))
+        })
     }
 
-    /// Whether the plane's extent may keep a point of the strip within `reach` of the ruling from `p`
-    /// to `q`.
-    fn cut(&self, p: Point3, q: Point3, reach: f64) -> bool {
+    /// How much of the strip within `reach` of the ruling from `p` to `q` the extents may keep; `None`
+    /// where nothing.
+    fn cut(&self, p: Point3, q: Point3, reach: f64) -> Option<[f64; 2]> {
         let f = self.plane.frame();
         let uv = |p: Point3| {
             let d = p - f.origin();
@@ -317,33 +372,30 @@ impl Strip<'_> {
             Point2::new(hi.x + reach, hi.y + reach),
         );
         let (a, b) = (uv(p), uv(q));
-        grown.is_none_or(|e| clip_line(a, b - a, self.kept, &e, self.tol).is_some())
+        match grown {
+            Some(e) => clip_line(a, b - a, self.kept, &e, self.tol),
+            None => Some(self.kept),
+        }
     }
 
-    /// How much of the strip within `reach` of the ruling from `p` to `q` is not proved within the
-    /// tolerance of a curve; `None` where all of it is. A distance from a line is convex, so between
-    /// the rows it is at most their own two, mixed.
-    fn beside(&self, [p, q]: [Point3; 2], reach: f64) -> Option<[f64; 2]> {
-        let [mut from, mut to] = self.kept;
-        let e = (q - p).normalized();
+    /// What of `over` of the strip within `reach` of the ruling from `p` to `q` is not proved within
+    /// the tolerance of a curve, in order.
+    fn beside(&self, ruling: [Point3; 2], over: [f64; 2], reach: f64) -> Vec<[f64; 2]> {
+        let mut left = vec![over];
         for l in self.lines {
-            if let Some(e) = e
-                && l.points.iter().all(|&c| off(c, p, *e) + reach <= self.tol)
-            {
-                return None;
-            }
-            let Some(e) = l.along else { continue };
             let room = (self.tol - l.stray - reach) * (1.0 - REL_SLACK);
-            let (dp, dq) = (off(p, l.from, e), off(q, l.from, e));
-            match (dp <= room, dq <= room) {
-                (true, true) => return None,
-                (true, false) => from = from.max((room - dp) / (dq - dp) * (1.0 - REL_SLACK)),
-                (false, true) => {
-                    to = to.min(1.0 - (room - dq) / (dp - dq) * (1.0 - REL_SLACK));
-                }
-                (false, false) => {}
-            }
+            let Some([lo, hi]) = l.covers(ruling, over, room) else {
+                continue;
+            };
+            left = left
+                .into_iter()
+                .flat_map(|[a, b]| {
+                    let before = (a < lo).then_some([a, b.min(lo)]);
+                    let after = (hi < b).then_some([a.max(hi), b]);
+                    before.into_iter().chain(after)
+                })
+                .collect();
         }
-        (from <= to).then_some([from, to])
+        left
     }
 }
