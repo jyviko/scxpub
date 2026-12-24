@@ -6693,7 +6693,7 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 
 **A round whose radius varies along a half-cylinder's arc is refused.**
 
-- Input (case lab `variable_fillets`, points `arc_split_two`, `arc_split_smooth`, `arc_whole_two`, `ratio_arc_2`, `ratio_arc_5`, `ratio_arc_closed`): the body above with the laws 2 -> 3, 1 -> 2, 1 -> 5, 2 -> 0 (linear) and, the arc in two edges, 2 -> 3 -> 2 (smooth).
+- Input (case lab `variable_fillets`, points `arc_split_two`, `arc_split_smooth`, `arc_whole_two`, `ratio_arc_5`, `ratio_arc_closed`): the body above with the laws 2 -> 3, 1 -> 5, 2 -> 0 (linear) and, the arc in two edges, 2 -> 3 -> 2 (smooth).
 - Truth: the integral above gives 1530.56387 for 2 -> 3 and 1507.59968 for 1 -> 5 (1530.56387 and 1507.59970 with the law carried on past its ends).
 - solidcore: `BlendFailed`, with the arc in one edge (2 -> 3) or two.
 - scx: 1530.563833 and 1507.599651, the rails at the law's radius at 32 samples inside each rail edge, the ends left out, to 1e-5 mm plus the edge's own accuracy (sampled: it does not certify that the rails cover the whole arc). The NURBS twins build the same (row PF6407), where solidcore refuses.
