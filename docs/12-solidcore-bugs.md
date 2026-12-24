@@ -22,6 +22,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`step-ring-in-patches-all-reversed-seven-fold`](#step-ring-in-patches-all-reversed-seven-fold): a STEP ring in eight patches, every loop written the wrong way round, comes in as a solid of seven times its volume.
 - [`step-squashed-ball-half-by-where-its-ellipse-starts`](#step-squashed-ball-half-by-where-its-ellipse-starts): a STEP ball squashed along its axis with a hole or a cut comes in as the piece cut away where the file starts its ellipse on the other side.
 - [`sheet-crossing-its-solid-stitched-valid`](#sheet-crossing-its-solid-stitched-valid): a sheet stitched onto a solid's shared edges that runs into the solid, or through a second such sheet, gives a solid that lacks material or counts it twice, and passes the check.
+- [`pin-short-wall-all-on-nets-shelled-thin`](#pin-short-wall-all-on-nets-shelled-thin): a plate with a slot run into a hole, every face on its net, shelled past the distance where the short wall between them closes, comes out with too little wall and is called valid.
 - [`pin-torus-box-corner-folded-round`](#pin-torus-box-corner-folded-round): every edge of a torus cut by a box rounded past the size where the ball folds at the corner gives corner rounds that cross themselves, passed as sound.
 - [`pin-torus-box-one-curve-folded-patch`](#pin-torus-box-one-curve-folded-patch): one upright edge and one cut curve of a torus cut by a box, rounded 0.75 or 1 in one blend, meet in a corner patch that turns over against both rounds, passed as sound.
 - [`oblong-pyramid-apex-filled`](#oblong-pyramid-apex-filled): four equal rounds at the apex of a pyramid on an oblong base get a fill, not the two balls and the ridge's round a rolling ball leaves.
@@ -474,6 +475,16 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - scx (row PF6547): the faces are asked before any is removed. A solid is refused with the sheet's face named (`SolidFault::Crossing`; through printed edges `NestingPending::Touching`), and the sheets are left joined and unfilled where a solid is not asked for.
 - Evidence: `crates/scx-make/tests/stitch_onto_solid.rs` `a_hoods_well_into_its_own_cube_is_refused`, `a_hoods_well_through_edges_printed_on_the_cube_is_not_filled`, `two_hoods_of_one_solid_fill_only_where_they_do_not_cross` (a smaller second hood than B's).
 - Row: none for the crossings (scx right). Seen: pin bce254529d.
+
+### `pin-short-wall-all-on-nets-shelled-thin`
+
+**A plate with a slot run into a hole, every face on its net, is shelled with too little wall, and the result is called valid.**
+
+- Input: the plate 60 x 60 x 12 about the origin, a hole of radius 8 about (-0.3, 3.7) and a slot over x 7.1 to 14.1, y 0 to 13.1, both through it; every face put on its net (`turn_to_nurbs`, the hole a rational net); shelled 3.6 inward with the top open. Also the same plate on a slab 70 x 60 x 10 that is 10 longer to one side, so that the part is no prism.
+- Truth, by the areas of the cuts and of the cuts grown by 3.6: 21318.484139, and 37034.851761 on the slab.
+- solidcore (pin d917cbe37f, every fix on, a release probe of `solidcore_ops::offset::shell`): builds 21222.347032 and 36824.265716, `check(All)` valid. The same bodies as made, or with the short wall, the slot's next side or both on nets, are right; so are the whole nets at a wall of 0.1, where the short wall stays. The hole alone on a net was not tried: the record's import reads it back as a cylinder.
+- scx (PF7975, PF8119): right on both, 21318.484139 and 37034.851761, with geometry promotion on; with it off, right or refused by name.
+- Row: none (scx right). Evidence: `a_short_side_all_on_nets_leaves_the_whole_wall` and `a_short_side_among_nets_leaves_the_whole_wall` in crates/scx-offset/tests/shell_short_wall.rs. Seen: pin d917cbe37f.
 
 ### `pin-torus-box-corner-folded-round`
 
