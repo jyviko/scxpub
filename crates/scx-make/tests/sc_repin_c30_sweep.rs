@@ -310,8 +310,8 @@ fn a_standing_ring_moved_a_little_is_whole() {
 }
 
 /// #36739's own rings, moved a hundredth of their size: the two walls of what the hole keeps
-/// lie close beside each other, and one sweep takes up to a minute and a half in a release
-/// build (PF8280). Not here: the ring of radii 3 and 1.172, its seam along y, moved by
+/// lie close beside each other, and the three sweeps with their Full checks take 25 s on CI
+/// (PF8280). Not here: the ring of radii 3 and 1.172, its seam along y, moved by
 /// (0, 0.02154, 0.02872), refused since two of its tori's walls are left unresolved (PF8279).
 #[test]
 #[ignore = "several minutes in a debug build (three sweeps and their Full checks): CI's slow tier"]
@@ -360,6 +360,34 @@ fn a_ring_slid_by_the_width_of_its_hole_touches_itself_at_a_point() {
     assert_eq!(v, vertex);
     let off = Point3::from_array(at).distance(Point3::new(0.0, 0.15, 0.0));
     assert!(off < 1e-5, "{at:?}");
+}
+
+/// The same drum with one straight lip: its step falls outwards by 2^-14, six zones, from the
+/// bore's edge to radius 1.125 and is level from there. Refused where it stands about the z axis
+/// and as far as 2^27 along x, which no height depends on.
+#[test]
+fn a_stepped_bore_with_a_lip_is_refused_wherever_it_stands() {
+    let low = 1.0 - 1.0 / 16_384.0;
+    let lip = [
+        [1.0, 0.0],
+        [5.0, 0.0],
+        [5.0, 2.0],
+        [4.0, 2.0],
+        [4.0, low],
+        [1.125, low],
+        [1.0, 1.0],
+    ];
+    for x in [0.0, 134_217_728.0] {
+        let drum = turned(lines(&lip), &at([x, 0.0, 0.0], -Vec3::Y, Vec3::X));
+        let made = sweep(&drum, &slide(2.5, 0.0, 0.0)).map(|m| volume(&m.body));
+        assert!(
+            matches!(
+                made,
+                Err(SweepSolidError::Unsupported(SweepSolidUnsupported::Gap))
+            ),
+            "at x = {x}: {made:?}"
+        );
+    }
 }
 
 /// The profile `corners` (radius, height) turned whole about the z axis.

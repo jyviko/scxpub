@@ -53,7 +53,7 @@ use scx_brep::op::{Cx, Mm, Warning, WarningKind};
 use scx_brep::{Brep, Entity, FaceId, FaceSide, PcurveWriteError};
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
-use scx_num::math::{Affine, EFF_ZERO};
+use scx_num::math::Affine;
 use scx_num::units::Resolution;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
@@ -494,10 +494,49 @@ fn hull(body: &Brep, frame: &Frame, cx: &mut Cx<'_>) -> Result<Hull, SweepSolidE
     })
 }
 
+/// The heights a gap's right half (`x >= 0` in `frame`, `y` along `B`) reaches from and to, where
+/// it is a disc about `B` at every height between. `None` where that is not shown: the wall falls
+/// somewhere, by more in all than a level shelf's heights can be rounded apart, or the axis does
+/// not bound the gap all along.
+///
+/// A height is `(p - o) . y`, for the frame's origin `o` and direction `y`. Each term is rounded
+/// by a few units in the last place of `p` and `o` times its component of `y`, and `y`'s own
+/// rounding acts on the section alone. So a place far off across the axis lets nothing through.
+/// Where the heights are so large that this passes a hundredth of the zone, a hundredth is all
+/// that is let through.
+fn disc_at_every_height(
+    half: &Region,
+    frame: &Frame,
+    zone: f64,
+) -> Result<Option<[f64; 2]>, SweepSolidError> {
+    let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
+    // The height along the axis, and the wall counter-clockwise: rising or level throughout, so
+    // each height meets it once. The falls are added up over the whole wall: many short ones,
+    // each under the zone, make a lip with the hollow on both its sides.
+    let (mut axis, mut falls, mut size) = (0.0, 0.0, 0.0_f64);
+    for seg in half.outer().segments() {
+        for piece in monotone(seg, 0.0)? {
+            let (a, b) = (piece.start(), piece.end());
+            lo = lo.min(a.y);
+            hi = hi.max(a.y);
+            size = size.max(a.x.abs()).max(a.y.abs());
+            if a.x <= zone && b.x <= zone && matches!(piece, Segment::Line { .. }) {
+                axis += a.y - b.y;
+            } else {
+                falls += (a.y - b.y).max(0.0);
+            }
+        }
+    }
+    let (o, y) = (frame.origin(), frame.y().as_vec());
+    let along = (o.x * y.x).abs() + (o.y * y.y).abs() + (o.z * y.z).abs();
+    let rounding = (64.0 * f64::EPSILON * (along + size)).min(zone / 100.0);
+    let disc = falls <= rounding && (axis - (hi - lo)).abs() <= zone;
+    Ok(disc.then_some([lo, hi]))
+}
+
 /// The solid of revolution about `B` of one of `hull`'s gaps ([`Hull::gaps`]), run on past
 /// `T'` where the gap opens in its end plane, so cutting it out leaves no face on that plane.
-/// `None` when the gap is not a disc about `B` at every height: when its wall falls anywhere, by
-/// more in all than the rounding of its heights ([`EFF_ZERO`] of the coordinates they come from).
+/// `None` when the gap is not a disc about `B` at every height ([`disc_at_every_height`]).
 fn hollow(
     gap: &Region,
     hull: &Hull,
@@ -526,29 +565,9 @@ fn hollow(
     if !half.holes().is_empty() {
         return Ok(None);
     }
-    let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
-    // Its height along the axis, and its wall counter-clockwise: rising or level throughout, so
-    // each height meets it once. The falls are added up over the whole wall: many short ones,
-    // each under the zone, make a lip with the hollow on both its sides.
-    let mut axis = 0.0;
-    let mut falls = 0.0;
-    let mut size = (frame.origin() - Point3::ORIGIN).length();
-    for seg in half.outer().segments() {
-        for piece in monotone(seg, 0.0)? {
-            let (a, b) = (piece.start(), piece.end());
-            lo = lo.min(a.y);
-            hi = hi.max(a.y);
-            size = size.max(a.x.abs()).max(a.y.abs());
-            if a.x <= zone && b.x <= zone && matches!(piece, Segment::Line { .. }) {
-                axis += a.y - b.y;
-            } else {
-                falls += (a.y - b.y).max(0.0);
-            }
-        }
-    }
-    if falls > EFF_ZERO * size || (axis - (hi - lo)).abs() > zone {
+    let Some([lo, hi]) = disc_at_every_height(half, frame, zone)? else {
         return Ok(None);
-    }
+    };
     let mut parts = vec![half.clone()];
     for (end, open, y) in [
         (top, hi >= top - zone, [top, top + past]),
@@ -1249,7 +1268,54 @@ pub(crate) fn along(
 
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::unwrap_used)]
     use super::*;
+
+    /// A hollow of radius 1 to half its height and 4 above is a disc at every height where the
+    /// step is level, and is not where it falls by 2^-14, by less than the zone, or by a fiftieth
+    /// of it. Where the drum stands does not matter: at the origin, 2^27 off across the axis, 2^40
+    /// off along it (there a fall of a fiftieth of the zone is less than the heights' rounding),
+    /// or leaning.
+    #[test]
+    fn a_falling_step_is_no_disc_wherever_the_body_stands() {
+        let res = scx_brep::Document::default().resolution();
+        let zone = res.zone().mm();
+        let across = 134_217_728.0;
+        let up = across * 8192.0;
+        let upright = |o: [f64; 3]| Frame::new(Point3::from_array(o), -Vec3::Y, Vec3::X).unwrap();
+        let leaning = Frame::new(
+            Point3::new(70.0, -30.0, 20.0),
+            Vec3::new(0.0, -0.8, 0.6),
+            Vec3::X,
+        )
+        .unwrap();
+        for frame in [
+            upright([0.0; 3]),
+            upright([across, 0.0, 0.0]),
+            upright([0.0, 0.0, up]),
+            leaning,
+        ] {
+            for fall in [0.0, 1.0 / 16_384.0, zone / 2.0, zone / 50.0] {
+                let corners = [
+                    (0.0, 0.0),
+                    (1.0, 0.0),
+                    (1.0, 1.0),
+                    (1.125, 1.0 - fall),
+                    (4.0, 1.0 - fall),
+                    (4.0, 2.0),
+                    (0.0, 2.0),
+                ]
+                .map(|(x, y)| Point2::new(x, y));
+                let next = corners.iter().cycle().skip(1);
+                let sides = corners.iter().zip(next);
+                let sides = sides.map(|(a, b)| Segment::line(*a, *b)).collect();
+                let half = Region::new(sides, Vec::new(), res).unwrap();
+                let got = disc_at_every_height(&half, &frame, zone).unwrap();
+                let want = (fall == 0.0).then_some([0.0, 2.0]);
+                assert_eq!(got, want, "{fall} at {:?}", frame.origin());
+            }
+        }
+    }
 
     /// PF1260: a hull segment the turned route does not read is refused naming its kind, not
     /// as a defect.
