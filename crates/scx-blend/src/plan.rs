@@ -6985,9 +6985,7 @@ fn past_end_face(
     if f != g || sa == sb {
         return Ok(Retried::clean(None));
     }
-    // row PF1992: an end face held on a net is the plane its whole net is, as the rail on a flat
-    // net runs on as far as on its plane (`room::flat_past`)
-    let plane_first = match crate::flat::whole_plane(body, f, tol, budget, stop)? {
+    let plane_first = match end_plane(body, run, f, tol, budget, stop)? {
         Some(plane) => {
             let n = Vec3::from(plane.normal(Point2::ORIGIN));
             let at = vertex.point();
@@ -7028,6 +7026,33 @@ fn past_end_face(
         value: seam.value.then_some(Past::Seam),
         retried: seam.retried,
     })
+}
+
+/// The plane of end face `f` of `run` where the run is cut by it as by a plane: `f` stored as one,
+/// or, for a held chamfer with a curved wall, the plane its whole net is (row `PF1992`: its rail on
+/// a flat net runs on as far as on the plane, `room::flat_past`). A round past a net is cut by the
+/// crossing proved on the net itself (row `PF7438`), and a blend between nets that are planes is
+/// made on those planes ([`crate::flat::corner_flats`]).
+fn end_plane(
+    body: &Brep,
+    run: &Run,
+    f: FaceId,
+    tol: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Plane>, PlanError> {
+    if let Some(Surface::Plane(plane)) = body.face(f).map(scx_brep::Face::surface) {
+        return Ok(Some(plane.clone()));
+    }
+    if !run.blend().held_along() {
+        return Ok(None);
+    }
+    for wall in run.faces() {
+        if crate::flat::whole_plane(body, wall, tol, budget, stop)?.is_none() {
+            return Ok(crate::flat::whole_plane(body, f, tol, budget, stop)?);
+        }
+    }
+    Ok(None)
 }
 
 /// How a leave lies past its end face ([`past_end_face`]).
