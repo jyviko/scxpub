@@ -23,7 +23,8 @@ use std::sync::Arc;
 use scx_bodyq::nurbs_twin;
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, Mm, NoTrace, Report, Scratch, Settings, WarningKind};
-use scx_brep::{Brep, Document, Entity};
+use scx_brep::{Brep, Document, Entity, Face, UseGeom};
+use scx_curve::{Curve2, Line2};
 use scx_make::{Span, extrude};
 use scx_mass::RelAccuracy;
 use scx_num::budget::{Budget, Stop};
@@ -33,6 +34,7 @@ use scx_num::units::{Accuracy, Length};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::{Region, Segment};
+use scx_surface::{Plane, Surface};
 use scx_testkit::bodies::made::{block, cylinder};
 
 const LONG: f64 = 1000.0;
@@ -219,27 +221,49 @@ fn the_touch<C: core::fmt::Debug>(done: &Report<C>) -> (f64, f64, Option<f64>, f
     said[0]
 }
 
-/// The block `|x| <= 3` under `y = 0`, its top a plane whose origin is `far` along `-x`; turned
-/// about the z axis, `up` its normal.
-fn base_from_afar(far: f64, up: Vec3) -> Brep {
-    // x of the plane is the block's x, its y is -z
+/// The block `|x| <= 3` under `y = 0`, turned about the z axis so that `up` is its top's normal, the
+/// top's plane stored with its origin [`FAR`] back along its own x.
+fn base_from_afar(up: Vec3) -> Brep {
+    // x of the sketch is the block's x, its y is -z
     let x = Vec3::new(up.y, -up.x, 0.0);
-    let at = Frame::new(Point3::ORIGIN - x * far, up, x).unwrap();
-    let corner = |x: f64, z: f64| Point2::new(far + x, -z);
-    let c = [
-        corner(-3.0, 501.0),
-        corner(3.0, 501.0),
-        corner(3.0, -1.0),
-        corner(-3.0, -1.0),
-    ];
+    let at = Frame::new(Point3::ORIGIN, up, x).unwrap();
+    let c =
+        [(-3.0, -501.0), (3.0, -501.0), (3.0, 1.0), (-3.0, 1.0)].map(|(x, y)| Point2::new(x, y));
     let sides = (0..4)
         .map(|i| Segment::line(c[i], c[(i + 1) % 4]))
         .collect();
     let region = Region::new(sides, vec![], Document::default().resolution()).unwrap();
     let span = Span::new(Length::from_mm(-1.0), Length::from_mm(0.0));
-    under(Proofs::Prove, |cx| extrude(&region, &at, span, cx))
+    let near = under(Proofs::Prove, |cx| extrude(&region, &at, span, cx))
         .unwrap()
-        .body
+        .body;
+
+    let on_top = |f: &Face<'_>| {
+        let p = f.surface().point(f.uv_box().unwrap().mid());
+        p.to_vec().dot(up).abs() < 1e-9
+    };
+    let top = near.faces().find(on_top).unwrap().id();
+    let mut d = near.edit();
+    let face = d.face_mut(top).unwrap();
+    let Surface::Plane(plane) = &face.surface else {
+        panic!("a cap is a plane")
+    };
+    let f = *plane.frame();
+    let far = Frame::from_axes(f.origin() - *f.x() * FAR, *f.x(), *f.z()).unwrap();
+    face.surface = Surface::Plane(Plane::new(far));
+    face.made_over = None;
+    for u in face.loops.iter_mut().flat_map(|l| &mut l.uses) {
+        let UseGeom::Pcurve {
+            curve: Curve2::Line(l),
+            ..
+        } = &mut u.geom
+        else {
+            panic!("a straight side's image is a line")
+        };
+        let o = l.origin();
+        *l = Line2::new(Point2::new(o.x + FAR, o.y), l.direction()).unwrap();
+    }
+    d.finish(&Document::default()).unwrap().0
 }
 
 /// A plane whose origin is `2^30` away along itself, and a lowest ruling at `x = 2^-23`, which the
@@ -251,7 +275,7 @@ fn the_gap_over_a_plane_with_a_far_origin_is_the_height() {
     let beside = Frame::new(Point3::new(1.0 / 8_388_608.0, 2.0, 0.0), axis, Vec3::X).unwrap();
     let [r, h] = [2.0, LONG].map(Length::from_mm);
     let rod = cylinder(&beside, r, h, &Document::default()).unwrap().body;
-    let b = base_from_afar(FAR, Vec3::Y);
+    let b = base_from_afar(Vec3::Y);
     let volumes = 6.0 * 502.0 + LONG * 4.0 * PI;
     for proofs in [Proofs::Prove, Proofs::Sample] {
         let done = under(proofs, |cx| boolean(&b, &rod, BooleanOp::Union, cx)).unwrap();
@@ -274,7 +298,7 @@ fn a_touch_nearer_the_resolution_than_its_bound_is_not_proved() {
     let leaning = Frame::new(at, Vec3::Z + up * 3e-8, Vec3::X).unwrap();
     let [r, h] = [2.0, LONG].map(Length::from_mm);
     let rod = cylinder(&leaning, r, h, &Document::default()).unwrap().body;
-    let b = base_from_afar(FAR, up);
+    let b = base_from_afar(up);
     let volumes = 6.0 * 502.0 + LONG * 4.0 * PI;
     for proofs in [Proofs::Prove, Proofs::Sample] {
         let done = under(proofs, |cx| boolean(&b, &rod, BooleanOp::Union, cx)).unwrap();

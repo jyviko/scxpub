@@ -265,6 +265,16 @@ impl Pair<'_> {
         let (enclosed, on_inside) = self
             .enclosed(uv, at, &foot)
             .map_or((None, false), |(d, inside)| (Some(d), inside));
+        // The foot on a net is the nearest point of its own patch: one well to the side of the place
+        // is on the patch's end, and the face is not under it.
+        let beside = enclosed.is_some_and(|d| {
+            !matches!(self.on.surface(), Surface::Plane(_))
+                && (Ivl::from(foot.distance).square() - Ivl::from(d.lo).square()).lo
+                    > self.reach * self.reach
+        });
+        if beside {
+            return Ok(Met::Clear);
+        }
         let inside = on_inside && sides == [Some(UvSide::Inside); 2];
         let Some((gap, bound, proved)) = told(foot.distance, enclosed, inside, self.reach) else {
             return Ok(Met::Clear);
