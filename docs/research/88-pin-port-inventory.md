@@ -160427,3 +160427,17 @@ radians. A whole turn was an arc of 1, so two whole spindles with their seams fu
 - The tests of `at_poles` gave `u` in radians too, so they hid it: they now give angles and take the `u` from the surface.
 - The pin reads a revolve of an arc as its torus and is right on every slid case asked of it.
 - sampled: none new. retries: none new.
+
+## PF8120 as built (2026-12-24): a round rolled past a side beside a net a few micrometres from its plane
+
+- The row's three faults were gone from its base: the short figure (6.800e-7 stated, 6.836e-7 measured) by PF8316, `GapDoesNotClose` for an end out by up to 9e-6 by PF8011 (test of PF8484), here also at 1e-5. No
+  `FacesCross` is left undecided on this prism; under Prove a few pairs are `Stalled` instead (PF8538), nothing found wrong.
+- What was left: with promotion on, a TOP bowed by 3.4e-6 to 7.3e-6 was refused `NotExact`, whatever the end. The net is read as a plane 0.68 of the bow off its edges, but the round's section was read from the net's
+  tangent plane at the edge, so its foot stood 1.48 of the bow off that plane, past the tolerance the foot's pcurve is held to.
+- Two changes. The section reads a net taken as a plane from that plane (`Reading::stand_on`). And a round of one straight edge, off its face, is traced on the net from the start where that plane stands more than
+  `tol / 2` off the edge (`off_its_plane`): a face put on it cannot keep its edges, which `flat::edges_stay` holds to `tol / 2`. The same traced route as where the net is no plane; decided before either is run, no second try.
+- Swept: tops 0, 3e-6, 3.5e-6, 5e-6, 7e-6 and ends 0, 1e-7, 3e-6, 1e-5, all signs, both proof modes, promotion on and off, 252 bodies: all build, `Solid`, nothing found, no edge short of its measured distance (65 points an
+  edge). With the first change alone 32 were refused `GapDoesNotClose`.
+- The pin (d917cbe37f, all fixes on) builds the tops of 3e-6, 5e-6 and 9e-6: 7246.420473 at 5e-6, the closed form of the bowed net, and now this kernel's with promotion on too. It refuses the end 1e-5 out (`TooLarge`).
+- Left: where the net is still read as the plane (a bow up to 3.7e-6) the ball touches at the edge's height, not the net's, so the volume is short of the net's by 413 mm^3 per mm of bow (1.2e-3 mm^3 at 3e-6); it was over by 519.
+- Tests: `net_runoff::a_round_on_a_net_read_as_a_plane_stands_on_that_plane`; `faces_and_an_end_too_far_from_their_planes_together_do_not_pass_the_far_edge` no longer takes `NotExact`. sampled: none. retries: none.
