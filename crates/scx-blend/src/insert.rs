@@ -32450,7 +32450,7 @@ mod tests {
                     let first = ends[0].edge;
                     let met = [(ends[0].vertex, ends[0].pieces[0], ends[1].vertex)];
                     let other = [(ends[0].vertex, ends[0].pieces[1], ends[1].vertex)];
-                    let ask = |facing: &[FacingCrest]| {
+                    let ask = |facing: &[super::FacingCrest]| {
                         nothing_between(b, &ends, facing, &mut Budget::unlimited(), &Stop::new())
                     };
                     // ends that meet on one section are no gap's (row PF7422), whatever is left
