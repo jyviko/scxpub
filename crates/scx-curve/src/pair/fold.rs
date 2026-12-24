@@ -437,6 +437,7 @@ impl<'a> Graphs<'a> {
             within: extents(ranges)?,
             proved,
             to: None,
+            sure: [None; 2],
         })
     }
 }

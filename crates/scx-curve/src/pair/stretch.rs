@@ -44,14 +44,15 @@
 
 use std::cmp::Ordering;
 
+use scx_num::extent1d::Extent1d;
 use scx_num::interval::Ivl;
 use scx_num::jet::CurveJet;
 use scx_num::vector3d::Point3;
 
 use super::diff::{self, Dual2, derivs3};
 use super::{
-    POLISH_STEPS, PairEquations, PairZero, Seen, Sys, cross, dot, extents, holds_zero, ivl3, meet,
-    pt, spread, square, square_pair, sub, sum_sq, vc,
+    POLISH_STEPS, PairEquations, PairZero, Seen, Sys, cross, diameter, dot, extents, holds_zero,
+    ivl3, meet, pt, square, square_pair, sub, sum_sq, vc,
 };
 
 /// The steps an end of a stretch is enclosed in, at most: each at least halves what is left, and
@@ -71,8 +72,20 @@ pub(super) struct Piece {
     /// Ranges proved to hold the whole of it: the box, or tighter where its ends are enclosed
     /// ([`stretch`]).
     cover: [[f64; 2]; 2],
+    /// The range of each parameter proved to lie on it, where its ends are enclosed: all of the
+    /// running one's, and of the other's what lies between the two enclosures.
+    sure: [Option<[f64; 2]>; 2],
     /// Whether it is proved to the tolerance asked, not a wider one it was left at.
     exact: bool,
+}
+
+/// What [`settle`] is told of the places of the two curves, for the stretches of crossings.
+#[derive(Clone, Copy)]
+pub(super) struct Places<'a> {
+    /// Whether an undecided place is too long to be the end of a stretch.
+    pub(super) long: &'a dyn Fn(&PairZero) -> bool,
+    /// Whether a range of the first curve (0) or the second is no longer than the rounding.
+    pub(super) shut: &'a dyn Fn(usize, [f64; 2]) -> bool,
 }
 
 impl Piece {
@@ -244,8 +257,8 @@ pub(super) enum Stretch {
 /// isolated (module docs).
 ///
 /// Its ends are where Newton's steps from its middle lead, as near as they come; for `ends`,
-/// they are enclosed, each to a place no longer than that, or no stretch is given, and so is all
-/// it covers.
+/// they are enclosed, no two points of the place of one farther apart than that, or no stretch is
+/// given, and so are all it covers and what is sure to be on it.
 pub(super) fn stretch(
     sys: &Sys<'_>,
     ranges: [[f64; 2]; 2],
@@ -386,7 +399,7 @@ fn along(
         let along_v = if by_s { other } else { this };
         if [a, b]
             .iter()
-            .any(|&[lo, hi]| spread(along_v.point_over(Ivl::new(lo, hi))) > most)
+            .any(|&[lo, hi]| diameter(along_v.point_over(Ivl::new(lo, hi))) > most)
         {
             return None;
         }
@@ -400,6 +413,14 @@ fn along(
         } else {
             ends
         };
+        // `v` takes every value between its ends', so all between the two enclosures
+        let between = if a[1] <= b[0] {
+            Some([a[1], b[0]])
+        } else if b[1] <= a[0] {
+            Some([b[1], a[0]])
+        } else {
+            None
+        };
         let end = |uu: f64, [lo, hi]: [f64; 2]| {
             let v = lo + (hi - lo) / 2.0;
             let [[s, _], [t, _]] = place([uu, uu], [v, v]);
@@ -411,6 +432,11 @@ fn along(
             to: end(u[1], b),
             within: boxed,
             cover: place(u, [all.lo, all.hi]),
+            sure: if by_s {
+                [Some(u), between]
+            } else {
+                [between, Some(u)]
+            },
             exact: true,
         });
     }
@@ -438,20 +464,23 @@ fn along(
         to: end(u[1]),
         within: boxed,
         cover: boxed,
+        sure: [None; 2],
         exact: true,
     })
 }
 
 /// The pieces joined where they connect, each group one stretch, and the small unproved pairs
 /// `near` holding a stretch's end taken as its ends; the rest of `near` as they are. Where
-/// `long` says which places are too long to be an end, one that reaches past the pieces it lies
-/// on, along them or across, is not dropped, and a stretch that takes a long one is not proved:
-/// it covers that place, and its ends stay where they were proved.
+/// `places` says which are too long to be an end, one that reaches past the pieces it lies on,
+/// along them or across, is not dropped, and a stretch that takes a long one is not proved: it
+/// covers that place, and its ends stay where they were proved. What is sure to be on a stretch
+/// is what its pieces prove, and nothing of the places taken with it.
 pub(super) fn settle(
     mut pieces: Vec<Piece>,
     near: Vec<PairZero>,
-    long: Option<&dyn Fn(&PairZero) -> bool>,
+    places: Option<Places<'_>>,
 ) -> Vec<PairZero> {
+    let long = places.map(|p| p.long);
     // a small pair on a piece's curve is part of it
     let near: Vec<PairZero> = near
         .into_iter()
@@ -500,8 +529,8 @@ pub(super) fn settle(
         active.push(i);
     }
     let mut stretches: Vec<(usize, Piece)> = Vec::new();
-    for (i, p) in pieces.iter().enumerate() {
-        let r = find(&mut root, i);
+    let roots: Vec<usize> = (0..pieces.len()).map(|i| find(&mut root, i)).collect();
+    for (p, &r) in pieces.iter().zip(&roots) {
         match stretches.iter_mut().find(|(k, _)| *k == r) {
             Some((_, group)) => {
                 group.exact &= p.exact;
@@ -509,6 +538,15 @@ pub(super) fn settle(
                 *group = join(*group, p.to, p.within, p.cover);
             }
             None => stretches.push((r, *p)),
+        }
+    }
+    if let Some(Places { shut, .. }) = places {
+        for (r, group) in &mut stretches {
+            let of = || pieces.iter().zip(&roots).filter(|(_, k)| *k == r);
+            group.sure = [
+                unbroken(of().filter_map(|(p, _)| p.sure[0]), &|gap| shut(0, gap)),
+                unbroken(of().filter_map(|(p, _)| p.sure[1]), &|gap| shut(1, gap)),
+            ];
         }
     }
     let mut stretches: Vec<Piece> = stretches.into_iter().map(|(_, p)| p).collect();
@@ -539,10 +577,32 @@ pub(super) fn settle(
                 within,
                 proved: p.exact,
                 to: Some(p.to),
+                sure: p
+                    .sure
+                    .map(|r| r.and_then(|[a, b]| Extent1d::spanning(a, b))),
             });
         }
     }
     out
+}
+
+/// The longest range `ranges` hold without a break, a gap that is `shut` being none. Pieces of
+/// one stretch that follow different equations may leave one between them.
+fn unbroken(
+    ranges: impl Iterator<Item = [f64; 2]>,
+    shut: &dyn Fn([f64; 2]) -> bool,
+) -> Option<[f64; 2]> {
+    let mut ranges: Vec<_> = ranges.collect();
+    ranges.sort_by(|p, q| p[0].total_cmp(&q[0]));
+    let mut runs: Vec<[f64; 2]> = Vec::new();
+    for [a, b] in ranges {
+        match runs.last_mut() {
+            Some([_, end]) if a <= *end || shut([*end, a]) => *end = end.max(b),
+            _ => runs.push([a, b]),
+        }
+    }
+    runs.into_iter()
+        .max_by(|p, q| (p[1] - p[0]).total_cmp(&(q[1] - q[0])))
 }
 
 /// Whether pieces of `on`, which `z` lies on, run over the whole of it one after another.
@@ -619,4 +679,68 @@ fn join(mut p: Piece, x: [f64; 2], r: [[f64; 2]; 2], cover: [[f64; 2]; 2]) -> Pi
     p.within = both(p.within, r);
     p.cover = both(p.cover, cover);
     p
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A piece of the line `t = s` over `[a, b]`, its parameter `t` known to be on it over `t`.
+    const fn piece(a: f64, b: f64, t: [f64; 2]) -> Piece {
+        Piece {
+            by_s: true,
+            from: [a, a],
+            to: [b, b],
+            within: [[a, b], [a - 1.0, b + 1.0]],
+            cover: [[a, b], [a, b]],
+            sure: [Some([a, b]), Some(t)],
+            exact: true,
+        }
+    }
+
+    fn sure_of(pieces: Vec<Piece>, near: Vec<PairZero>, long: bool) -> [Option<[f64; 2]>; 2] {
+        let places = Places {
+            long: &|_| long,
+            shut: &|_, [lo, hi]| hi - lo <= 1e-3,
+        };
+        let out = settle(pieces, near, Some(places));
+        let [run] = out[..] else {
+            unreachable!("{out:?}")
+        };
+        run.sure.map(|r| r.map(|r| [r.min(), r.max()]))
+    }
+
+    /// An undecided place moves the end of a stretch, not what is sure to be on it.
+    #[test]
+    fn an_undecided_place_at_an_end_is_not_sure() {
+        let place = PairZero {
+            at: [1.01, 1.01],
+            within: extents([[0.99, 1.03], [0.99, 3.0]]).unwrap_or_else(|| unreachable!()),
+            proved: false,
+            to: None,
+            sure: [None; 2],
+        };
+        let on = piece(0.0, 1.0, [0.1, 0.9]);
+        for long in [false, true] {
+            assert_eq!(
+                sure_of(vec![on], vec![place], long),
+                [Some([0.0, 1.0]), Some([0.1, 0.9])]
+            );
+        }
+    }
+
+    /// Of a parameter with a gap between its pieces the longest part without one is sure.
+    #[test]
+    fn a_gap_between_pieces_is_not_sure() {
+        let [a, b] = [piece(0.0, 1.0, [0.0, 0.9]), piece(1.0, 3.0, [1.1, 3.0])];
+        assert_eq!(
+            sure_of(vec![a, b], Vec::new(), false),
+            [Some([0.0, 3.0]), Some([1.1, 3.0])]
+        );
+        let b = piece(1.0, 3.0, [0.9005, 3.0]);
+        assert_eq!(
+            sure_of(vec![b, a], Vec::new(), false),
+            [Some([0.0, 3.0]); 2]
+        );
+    }
 }

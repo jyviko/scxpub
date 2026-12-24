@@ -385,6 +385,13 @@ fn spread(p: Point3<Ivl>) -> f64 {
     cmax(cmax(w.x, w.y), w.z)
 }
 
+/// How far apart two points of an enclosure can be, bounded: its diagonal.
+fn diameter(p: Point3<Ivl>) -> f64 {
+    let side = |x: Ivl| Ivl::from(x.hi).sub_ulp(Ivl::from(x.lo));
+    let r = sum_sq([side(p.x), side(p.y), side(p.z)]).sqrt();
+    Ivl::outward_ulp(r.lo, r.hi).hi
+}
+
 /// `x²` enclosed, never below zero.
 fn square(x: Ivl) -> Ivl {
     let m = Ivl::new(x.mig(), x.mag());
@@ -494,6 +501,10 @@ pub struct PairZero {
     /// tolerance (as [`Curve::pair_zeros`] scales it). Its ends are known within the
     /// tolerance. `None` for one answer.
     pub to: Option<[f64; 2]>,
+    /// For a stretch of [`Curve::pair_crossings`], the range of each curve proved to lie on it,
+    /// where one is: no farther than the near side of either end's enclosure, and without the
+    /// undecided places its ends are taken to. `None` for every other answer.
+    pub sure: [Option<Extent1d>; 2],
 }
 
 impl Curve {
@@ -571,9 +582,12 @@ impl Curve {
     /// ends, so a run that ends elsewhere is a contact of high order. That one, and one left at
     /// `tol`, is not `proved`: any number of crossings may lie in it.
     ///
-    /// A stretch's ends are each on both curves to within `tol`, and its `within` is proved to
-    /// hold the whole of it, with every undecided place taken as part of it, which may reach past
-    /// its ends.
+    /// Each end of a stretch is a point of the place it is known in: one proved to hold the end,
+    /// no two points of either curve over it farther apart than `tol`, or an undecided place taken
+    /// as the end. How far the two curves are from each other there is known only as seen along
+    /// `view`, not along it. What needs a curve to be on the stretch reads [`PairZero::sure`]; what
+    /// needs all the stretch may be reads `within`, proved to hold the whole of it with every
+    /// undecided place taken as part of it, which may reach past its ends.
     ///
     /// Two crossings whose ranges meet are given as one only where the two curves are proved to
     /// cross no more than once over both; else both are given, and may be one.
@@ -747,6 +761,7 @@ fn zero_search(
                         within,
                         proved: true,
                         to: None,
+                        sure: [None; 2],
                     });
                 }
             }
@@ -812,6 +827,15 @@ fn zero_search(
         let [s, t] = z.within;
         spread(this, s) > tol || spread(other, t) > tol
     };
+    // a gap between two pieces of one stretch no longer than the rounding is none
+    let shut = |curve: usize, [lo, hi]: [f64; 2]| {
+        let c = if curve == 0 { this } else { other };
+        folds.is_some_and(|f| diameter(c.point_over(Ivl::new(lo, hi))) <= f.exact)
+    };
+    let places = stretch::Places {
+        long: &long,
+        shut: &shut,
+    };
     // the ends of the pieces of either curve that are one analytic curve each
     let ends = [(this, over), (other, other_over)]
         .into_iter()
@@ -827,7 +851,7 @@ fn zero_search(
             ends.iter().any(|&e| c.point(e).distance(p) <= tol)
         })
     };
-    for mut z in stretch::settle(pieces, joined(near), Some(&long)) {
+    for mut z in stretch::settle(pieces, joined(near), Some(places)) {
         if let Some(to) = z.to {
             z.proved = z.proved && at_end(z.at) && at_end(to);
         }
@@ -1184,6 +1208,7 @@ fn joined(mut near: Vec<[[f64; 2]; 2]>) -> Vec<PairZero> {
                 within,
                 proved: false,
                 to: None,
+                sure: [None; 2],
             });
         }
     }

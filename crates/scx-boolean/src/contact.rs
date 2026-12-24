@@ -3628,7 +3628,7 @@ enum OnRails {
 #[derive(Default)]
 struct Railed {
     /// The proved crossings.
-    met: Vec<Contact>,
+    met: Vec<Crossed>,
     /// The places left open, each no longer than the reach (a longer one is refused,
     /// [`rails_undecided`]).
     open: Vec<Place>,
@@ -3637,6 +3637,15 @@ struct Railed {
     /// Whether a rail is one the search does not take: what else the edge does there is the
     /// ordinary query's alone.
     unread: bool,
+}
+
+/// A crossing proved and placed.
+#[derive(Clone, Copy, Debug)]
+struct Crossed {
+    /// The contact at it, where the search puts it.
+    contact: Contact,
+    /// The edge's parameters it is proved to lie within.
+    over: Extent1d,
 }
 
 /// A place an edge may cross a rail.
@@ -3657,10 +3666,11 @@ struct Place {
 /// A stretch of an edge that stays within the reach of a rail.
 #[derive(Clone, Copy)]
 struct Run {
-    /// The edge's parameters from one end to the other, each end on both within a quarter of the
-    /// reach.
-    t: Extent1d,
-    /// The parameters proved to hold the whole of it, and of every undecided place taken with it.
+    /// The edge's parameters proved to lie on it, if any: what may be claimed of a crossing for
+    /// its being on the run is claimed from these.
+    sure: Option<Extent1d>,
+    /// The parameters proved to hold the whole of it, and of every undecided place taken with it:
+    /// what the face is asked to hold.
     over: Extent1d,
     /// The reach of the edge and this rail, in mm.
     reach: f64,
@@ -3771,10 +3781,10 @@ fn on_rails(
             let (p, q) = (ec.point(t), rc.point(u));
             let [over_e, over_r] = z.within;
             // the two run along each other: judged before any end, as a stretch may begin at one
-            if let Some([to, _]) = z.to {
+            if z.to.is_some() {
+                let [sure, _] = z.sure;
                 out.runs.push(Run {
-                    t: Extent1d::spanning(t.min(to), t.max(to))
-                        .ok_or_else(|| rails_undecided(side, e))?,
+                    sure,
                     over: over_e,
                     reach,
                     shared: z.proved,
@@ -3803,7 +3813,7 @@ fn on_rails(
                 });
                 continue;
             }
-            out.met.push(Contact::of(
+            let contact = Contact::of(
                 side,
                 Member {
                     on: On::Edge { edge: e, t },
@@ -3815,7 +3825,11 @@ fn on_rails(
                 },
                 reach,
                 false,
-            ));
+            );
+            out.met.push(Crossed {
+                contact,
+                over: over_e,
+            });
         }
     }
     let Railed {
@@ -3826,7 +3840,7 @@ fn on_rails(
         ..
     } = &out;
     Ok(if open.is_empty() && runs.is_empty() && !unread {
-        OnRails::At(out.met)
+        OnRails::At(out.met.into_iter().map(|m| m.contact).collect())
     } else if met.is_empty() && open.is_empty() && runs.iter().all(|r| r.shared) {
         OnRails::Ordinary
     } else {
@@ -3847,7 +3861,8 @@ const fn rails_undecided(side: Side, e: EdgeId) -> BooleanError {
 /// Whether the ordinary query's `found` and `spans` are an answer the rails leave open:
 ///
 /// - each proved crossing has a contact within its reach, or lies where the edge is found on the
-///   face and runs along a rail; a span past the rail's run does not answer for it;
+///   face and runs along a rail, wherever in its place it is; a span past what is proved of the
+///   rail's run does not answer for it;
 /// - crossings share a contact only where every two of them are within the reach of either's rail;
 /// - each stretch only near a rail ([`Run::shared`]) is found on the face, all it may cover;
 /// - a contact is at a crossing, in an open place, on a run or a span, or at an end of the edge;
@@ -3920,13 +3935,17 @@ fn agrees(
         })
     };
     // whether the face holds the edge all over a crossing's place, and one rail runs along it
-    // there: a crossing past the run's end is on it only as one place with that end, for the
-    // reach of the run and of the crossing both
+    // there: past what is proved of the run, all from its end to the far side of the crossing's
+    // place has to be one place, for the reach of the run and of the crossing both
     let along = |over: Extent1d, reach: f64| {
         let (from, to) = (over.min(), over.max());
         let held = |r: &Run, t: f64| {
             let most = reach.min(r.reach);
-            r.t.contains_value(t, 0.0) || short(t, r.t.min(), most) || short(t, r.t.max(), most)
+            r.sure.is_some_and(|sure| {
+                sure.contains_value(t, 0.0)
+                    || short(t, sure.min(), most)
+                    || short(t, sure.max(), most)
+            })
         };
         on.iter().any(|&[a, b]| a <= from && to <= b)
             && (rails.runs.iter()).any(|r| held(r, from) && held(r, to))
@@ -3938,7 +3957,7 @@ fn agrees(
     };
     let stray = |c: &Contact| {
         let (p, t) = (mine(c), t_of(c));
-        !(rails.met.iter().any(|m| mine(m).distance(p) <= m.reach)
+        !((rails.met.iter()).any(|m| mine(&m.contact).distance(p) <= m.contact.reach)
             || (rails.open.iter()).any(|o| o.at.distance(p) <= o.wide + c.reach)
             || ends(p, c.reach)
             || on_run(t)
@@ -3961,15 +3980,13 @@ fn agrees(
         return false;
     }
     // the proved crossings a contact is asked of
-    let met = rails.met.iter().filter_map(|m| {
-        let t = t_of(m);
-        let due = Due {
-            at: mine(m),
+    let met = (rails.met.iter())
+        .filter(|m| !along(m.over, m.contact.reach))
+        .map(|m| Due {
+            at: mine(&m.contact),
             wide: 0.0,
-            reach: m.reach,
-        };
-        (!Extent1d::new(t, t).is_some_and(|over| along(over, m.reach))).then_some(due)
-    });
+            reach: m.contact.reach,
+        });
     let crossed = (rails.open.iter())
         .filter(|o| o.crossed && !along(o.over, o.reach))
         .map(|o| Due {
@@ -6492,16 +6509,18 @@ mod on_rails_tests {
                 unreachable!("a run and a crossing")
             };
             assert!(
-                matches!(got.met[..], [m] if (m.members[0].point.x - 2.0).abs() < 1e-9),
+                matches!(got.met[..], [m] if (m.contact.members[0].point.x - 2.0).abs() < 1e-9),
                 "{:?}",
                 got.met
             );
-            assert!(
-                matches!(got.runs[..], [r] if r.shared && (r.t.min() - 0.6).abs() < 1e-6
-                    && (r.t.max() - 0.9).abs() < 1e-6)
-            );
+            assert!(matches!(
+                got.runs[..],
+                [Run { sure: Some(t), shared: true, .. }]
+                    if (0.0..1e-6).contains(&(t.min() - 0.6 + 1e-12))
+                        && (0.0..1e-6).contains(&(0.9 + 1e-12 - t.max()))
+            ));
             // each its own rail's reach, in either order
-            assert!(got.met[0].reach >= 2e-5 && got.runs[0].reach < 1.5e-5);
+            assert!(got.met[0].contact.reach >= 2e-5 && got.runs[0].reach < 1.5e-5);
             assert!(got.open.is_empty() && !got.unread);
         }
     }
@@ -6555,7 +6574,7 @@ mod on_rails_tests {
         };
         let ok = |found: &[Contact], met: &[Contact], open: &[Place]| {
             let rails = Railed {
-                met: met.to_vec(),
+                met: met.iter().map(placed).collect(),
                 open: open.to_vec(),
                 ..Railed::default()
             };
@@ -6605,6 +6624,17 @@ mod on_rails_tests {
         assert!(ok(&[hit(7.0 + 4e-6), hit(7.0 - 1.5e-5)], &met, &[]));
     }
 
+    /// A crossing known to a point of the edge of side `A`.
+    fn placed(contact: &Contact) -> Crossed {
+        let On::Edge { t, .. } = contact.members[0].on else {
+            unreachable!()
+        };
+        Crossed {
+            contact: *contact,
+            over: Extent1d::new(t, t).unwrap_or_else(|| unreachable!()),
+        }
+    }
+
     /// Where an edge runs along a rail its other crossings are still asked for, and a run only
     /// near the rail stands only where the face says the edge lies on it.
     #[test]
@@ -6637,9 +6667,9 @@ mod on_rails_tests {
         };
         let ok = |found: &[Contact], spans: &[Span], met: &[Contact], shared: bool| {
             let rails = Railed {
-                met: met.to_vec(),
+                met: met.iter().map(placed).collect(),
                 runs: vec![Run {
-                    t: ext(0.2, 0.5),
+                    sure: Some(ext(0.2, 0.5)),
                     over: ext(0.2, 0.5),
                     reach: 1e-5,
                     shared,
@@ -6688,7 +6718,7 @@ mod on_rails_tests {
         // a rail not read excuses a span, no crossing of the one that is
         let unread = |found: &[Contact], spans: &[Span]| {
             let rails = Railed {
-                met: vec![hit(7.0)],
+                met: vec![placed(&hit(7.0))],
                 unread: true,
                 ..Railed::default()
             };
@@ -6700,7 +6730,7 @@ mod on_rails_tests {
         // a gap in the spans is judged by the reach of the run it is in, not of another
         let gap = |near: f64, far: f64, shared: bool| {
             let run = |a: f64, b: f64, reach: f64| Run {
-                t: ext(a, b),
+                sure: Some(ext(a, b)),
                 over: ext(a, b),
                 reach,
                 shared,
@@ -6721,7 +6751,7 @@ mod on_rails_tests {
         // a run left at the tolerance is asked for all over what it may cover
         let rails = |over: Extent1d| Railed {
             runs: vec![Run {
-                t: ext(0.2, 0.5),
+                sure: Some(ext(0.2, 0.5)),
                 over,
                 reach: 1e-5,
                 shared: false,
@@ -6732,5 +6762,100 @@ mod on_rails_tests {
         let whole = |over| agrees(ops, Side::A, e, &[], &spans, &rails(over));
         assert!(whole(ext(0.2, 0.5)));
         assert!(!whole(ext(0.2, 0.52)), "an end cut short");
+    }
+
+    /// A run answers for a crossing past its end only from what is proved to lie on it, and only
+    /// where the crossing is within the reach of that wherever in its own place it lies. On a
+    /// 10 mm edge a run from 2 ends somewhere in [5, 5 + 2e-6], and the reach is 1e-5.
+    #[test]
+    fn a_run_answers_for_a_crossing_from_its_proved_end_alone() {
+        let plate = block([0.0; 3], [10.0; 3]);
+        let e = edge(&plate.0, [5.0, 0.0, 10.0]);
+        let ops = Operands {
+            a: &plate.0,
+            b: &plate.0,
+        };
+        for reflected in [false, true] {
+            let at = |x: f64| if reflected { 10.0 - x } else { x };
+            let ext = |x: f64, y: f64| {
+                let (t, u) = (0.1 * at(x), 0.1 * at(y));
+                Extent1d::new(t.min(u), t.max(u)).unwrap_or_else(|| unreachable!())
+            };
+            let hit = |x: f64| {
+                let m = Member {
+                    on: On::Edge {
+                        edge: e,
+                        t: 0.1 * at(x),
+                    },
+                    point: Point3::new(at(x), 0.0, 10.0),
+                };
+                Contact::of(Side::A, m, m, 1e-5, false)
+            };
+            let span = |x: f64, y: f64| Span {
+                side: Side::A,
+                edge: e,
+                face: plate.1.top,
+                t: ext(x, y),
+                ranged: false,
+                read: 1e-5,
+                bridged: None,
+            };
+            let whole = vec![span(2.0, 8.0)];
+            let cut = vec![span(2.0, 5.0 + 1e-6), span(5.0 + 1e-6, 8.0)];
+            // a crossing at `x`, known to `over`, placed or not, with the run's `sure`
+            let ok = |found: &[Contact], sure, x: f64, over: [f64; 2]| {
+                let over = ext(over[0], over[1]);
+                let answers = [&whole, &cut].map(|spans| {
+                    [true, false].map(|placed| {
+                        let mut rails = Railed {
+                            runs: vec![Run {
+                                sure,
+                                over: ext(2.0, 5.0 + 2e-6),
+                                reach: 1e-5,
+                                shared: false,
+                            }],
+                            ..Railed::default()
+                        };
+                        if placed {
+                            rails.met.push(Crossed {
+                                contact: hit(x),
+                                over,
+                            });
+                        } else {
+                            rails.open.push(Place {
+                                at: hit(x).members[0].point,
+                                over,
+                                wide: 2e-6,
+                                reach: 1e-5,
+                                crossed: true,
+                            });
+                        }
+                        agrees(ops, Side::A, e, found, spans, &rails)
+                    })
+                });
+                let [[one, ..], ..] = answers;
+                assert_eq!(answers, [[one; 2]; 2], "{x} {over:?} {reflected}");
+                one
+            };
+            let sure = Some(ext(2.0, 5.0));
+            // within the reach of the far end of the end's enclosure, and of its middle, but
+            // 1.05e-5 from the near one
+            let past = 5.0 + 1.05e-5;
+            assert!(!ok(&[], sure, past, [past; 2]), "an end taken on trust");
+            assert!(ok(&[hit(past)], sure, past, [past; 2]));
+            let middle = Some(ext(2.0, 5.0 + 1e-6));
+            assert!(ok(&[], middle, past, [past; 2]), "the end is what decides");
+            let near = 5.0 + 9e-6;
+            assert!(ok(&[], sure, near, [near; 2]));
+            // the crossing's own place counts to its far side
+            assert!(ok(&[], sure, near, [near - 2e-6, near + 5e-7]));
+            assert!(
+                !ok(&[], sure, near, [near - 2e-6, near + 2e-6]),
+                "a crossing taken to be at the middle of its place"
+            );
+            // nothing of the run is proved
+            assert!(!ok(&[], None, 3.0, [3.0; 2]));
+            assert!(ok(&[], sure, 3.0, [3.0; 2]));
+        }
     }
 }

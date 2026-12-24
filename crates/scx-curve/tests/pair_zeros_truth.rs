@@ -1041,7 +1041,41 @@ fn the_ends_of_a_run_are_enclosed_however_uneven_the_curves_run() {
                         "{truth:?} {pace} {i}: {lo} {hi}"
                     );
                 }
+                // and what is sure to be on the run ends short of it, by little
+                for (c, sure) in curves.iter().zip(run.sure) {
+                    let sure = sure.unwrap_or_else(|| panic!("nothing sure: {run:?}"));
+                    let [lo, hi] = [sure.min(), sure.max()].map(|t| c.point(t).x);
+                    let slack = [lo - truth[0], truth[1] - hi];
+                    assert!(
+                        slack.iter().all(|s| (-1e-12..2.5e-6).contains(s)),
+                        "{truth:?} {pace} {i}: sure {lo} {hi}"
+                    );
+                }
             }
+        }
+    }
+}
+
+/// An arc on its own circle: what is sure to be on the run is the arc on both, though the
+/// equation a piece follows changes as the two turn.
+#[test]
+fn what_is_sure_of_a_run_round_a_circle_is_all_of_the_arc() {
+    let c = circle(10.0);
+    let (part, all) = (ext(0.1, 2.5), ext(0.0, 3.0));
+    for (i, found) in [railed(&c, part, &c, all), railed(&c, all, &c, part)]
+        .into_iter()
+        .enumerate()
+    {
+        let [run] = found[..] else {
+            panic!("{i}: {found:?}")
+        };
+        for sure in run.sure {
+            let sure = sure.unwrap_or_else(|| panic!("nothing sure: {run:?}"));
+            let slack = [sure.min() - 0.1, 2.5 - sure.max()];
+            assert!(
+                slack.iter().all(|s| (-1e-13..2.5e-7).contains(s)),
+                "{i}: {sure:?}"
+            );
         }
     }
 }
