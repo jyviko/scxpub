@@ -143789,9 +143789,14 @@ Retries: none.
   `s*`). The union refused six untilted slits that main builds right under Sample, the torus against a bevel ("no closed
   form yet"), so a mirrored slit keeps the bisector. These are not the figures of the code as it stands.
 
-  As built (@BASE@), the same slits against `union_truth.py` (right: within 2e-3; clean: the full check):
+  As built (on main 1044a3ad73), the same slits against `union_truth.py` (right: within 2e-3; clean: the full check):
 
-@TABLE@
+  | Mode, slits | Main: right and clean | right, undecided | wrong | refused | Now: right and clean | right, undecided | wrong | refused |
+  |---|---|---|---|---|---|---|---|---|
+  | Sample, 36 not turned | 35 | 0 | 0 | 1 | 35 | 0 | 0 | 1 |
+  | Sample, 396 turned | 0 | 0 | 128 | 268 | 138 | 106 | 0 | 152 |
+  | Prove, 36 not turned | 29 | 1 | 0 | 6 | 29 | 1 | 0 | 6 |
+  | Prove, 396 turned | 0 | 0 | 128 | 268 | 229 | 35 | 0 | 132 |
 
   No slit that main has right is lost in either mode, and the six are right. No body has a finding, and none has an edge
   that ends past the zone from a vertex that does not say so. At a turn of 0.001 degrees the truth is that slit's own (200
@@ -143806,7 +143811,9 @@ Retries: none.
   a loop beside the slit (s 1.2) as the torus's cut instead. The missing stretches of the torus's own seams are now imprinted
   on the united body and what stood in for them is taken out; one that does not come out is refused (`Seam`). Where the bevels
   close the ring's way themselves, their rails are the torus's edges and that circle may go. Test
-  `a_turned_slit_leaves_the_toruss_own_seams`.
+  `a_turned_slit_leaves_the_toruss_own_seams`. A wall's chamfer may turn the torus's frame about the ring's axis to keep its seam
+  off the band; the united faces are first written on the part's own frame again (`seated`). In the grid every edge with
+  the torus on both sides lies on one of its own two circles.
 
   One pair of offsets round a rim (`setback_error`): held where both feet are within half a zone of `s` from the rim, along the
   wall and along the torus. The bound is on the feet themselves: rim, path and feet are set beside circles, so it holds up to where
