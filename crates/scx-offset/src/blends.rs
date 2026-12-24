@@ -1145,6 +1145,7 @@ fn analytic(
             .iter()
             .copied()
             .filter(|g| moves == Moves::Offset || !asked.contains_key(g))
+            .filter(|&g| moves == Moves::Offset || g == f || !stands_on(body, g, chain.faces()))
             .collect();
         // Rounds meeting in balls run on as one chain round every edge at the corner. Only
         // those on a moved face come off, with the balls they end on: a rim's rounds, not the
@@ -1451,6 +1452,34 @@ pub(crate) fn rail_normal(
         .normal(foot.foot().at, [Approach::Above; 2])
         .map(scx_num::math::UnitVec3::as_vec)
         .ok_or_else(no_section)
+}
+
+/// Whether the torus `g` is a second round on the end of a cylinder of `chain`: it touches that
+/// round along one of its own circles, and none of the chain runs on from its two ends. It is
+/// tangent to the round as the next of a chain is, but stands on it. The torus of a rim, rolled
+/// on an upright round, has the rim's rounds at its ends and is of their chain.
+fn stands_on(body: &Brep, g: FaceId, chain: &[FaceId]) -> bool {
+    let Some(torus) = body.face(g) else {
+        return false;
+    };
+    if !matches!(torus.surface(), Surface::Torus(_)) {
+        return false;
+    }
+    let mut on = false;
+    for e in torus.uses().map(scx_brep::Use::edge) {
+        let mut peers = e
+            .fins()
+            .filter(|n| n.face != g && chain.contains(&n.face))
+            .filter_map(|n| body.face(n.face));
+        if !rules(torus.surface(), e.shape()) {
+            if peers.next().is_some() {
+                return false;
+            }
+        } else if peers.any(|p| matches!(p.surface(), Surface::Cylinder(_))) {
+            on = true;
+        }
+    }
+    on
 }
 
 /// Whether an edge of a round runs along it, as its contacts do: a line of a cylinder, a
