@@ -12,7 +12,7 @@
 use core::f64::consts::{FRAC_PI_2, PI};
 
 use scx_brep::{Edge, Face, FaceId, Use, UseGeom, UvSide};
-use scx_curve::{Circle, Curve2};
+use scx_curve::{Circle, Curve, Curve2};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
@@ -27,6 +27,7 @@ use scx_surface::Surface;
 
 use crate::error::BodyqError;
 
+use super::cylinder::curve_radii;
 use super::{
     Cell, Entity, Of, Part, Piece, ROUND, Spot, piece, proved_gap, range, scale, whole_edge,
 };
@@ -373,6 +374,18 @@ impl<'a> Trim<'a> {
             })
     }
 
+    /// The least and greatest distance from the line through `o` along the unit `d` over the stretch, for the image of
+    /// a NURBS curve through a cylinder's chart; `None` for any other trim.
+    ///
+    /// That image is the curve moved square to the cylinder onto it, `P = C + (r - rho) e` for `rho` the distance of
+    /// `C` from the cylinder's axis and `e` the way from it. The distance `g` from the line is convex, with the unit
+    /// slope `n` at `C`, so `g(P) >= g(C) + (r - rho) (n . e)`, and it is at most `g(C) + |r - rho|`. The ranges of
+    /// `rho` and `g` are as narrow as they are however long the stretch ([`curve_radii`]), and the move is a fit's
+    /// error, so its product with the spread of `n . e` closes at once: a cope's rims against the tube it goes round.
+    pub(super) fn radii(&self, o: Point3, d: Vec3) -> Option<(f64, f64)> {
+        charted_radii(self.face().surface(), self.curve, [self.t0, self.t1], o, d)
+    }
+
     /// The point of the face at the parameter `t`.
     fn point(&self, t: f64) -> Point3 {
         self.face().surface().point(self.curve.point(t))
@@ -432,6 +445,53 @@ impl<'a> Trim<'a> {
     }
 }
 
+/// [`Trim::radii`] of the image of `curve` on `s` over `t0..t1`.
+fn charted_radii(
+    s: &Surface,
+    curve: &Curve2,
+    [t0, t1]: [f64; 2],
+    o: Point3,
+    d: Vec3,
+) -> Option<(f64, f64)> {
+    let (Surface::Cylinder(own), Curve2::OnChart(c)) = (s, curve) else {
+        return None;
+    };
+    let Curve::Nurbs(n) = c.curve() else {
+        return None;
+    };
+    if s.chart().as_ref() != Some(c.chart()) {
+        return None;
+    }
+    // the stretch at the curve's own parameter
+    let [from, .., to] = n.knots() else {
+        return None;
+    };
+    let at = Ivl::new(t0, t1) * Ivl::from(c.shift().stretch()) - Ivl::from(c.shift().by());
+    let (a, b) = (at.lo.max(*from), at.hi.min(*to));
+    let of = piece(
+        Of::Probe(c.curve(), Extent1d::new(a, b)?),
+        Some((c.curve(), a, b)),
+    )?;
+    let (oc, dc) = (own.frame().origin(), own.frame().z().as_vec());
+    let (g0, g1) = curve_radii(&of, &of.bx, o, d)?;
+    let (r0, r1) = curve_radii(&of, &of.bx, oc, dc)?;
+    let off = Ivl::from(own.radius().mm()) - Ivl::new(r0, r1);
+    let hull = c.curve().enclose_over(a, b);
+    let across = |o: Point3, d: Vec3| {
+        let (o, d) = (o.map(Ivl::from), d.map(Ivl::from));
+        let w = Vec3::new(hull.x - o.x, hull.y - o.y, hull.z - o.z);
+        w - d * w.dot(d)
+    };
+    let turn = across(o, d).dot(across(oc, dc)) / (Ivl::new(g0, g1) * Ivl::new(r0, r1));
+    let turn = if turn.is_finite() {
+        Ivl::new(turn.lo.clamp(-1.0, 1.0), turn.hi.clamp(-1.0, 1.0))
+    } else {
+        Ivl::new(-1.0, 1.0)
+    };
+    let (lo, hi) = (g0 + (off * turn).lo, g1 + off.mag());
+    (lo.is_finite() && hi.is_finite()).then_some((lo.max(0.0), hi))
+}
+
 /// `r`, a range along `n`, over points within `g` of those it holds.
 fn widened(r: Ivl, g: f64, n: Vec3) -> Option<Ivl> {
     let pad = g * n.length() * (1.0 + ROUND) + ROUND * (r.lo.abs() + r.hi.abs());
@@ -447,7 +507,11 @@ fn across(bx: Extent3d, n: Vec3) -> Ivl {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Arc;
+
     use scx_brep::Document;
+    use scx_nurbs::{KnotVector, NurbsCurve};
+    use scx_surface::{Cylinder, pcurve_of_projection};
     use scx_testkit::bodies::{Kind, generate};
 
     /// The box and the ranges of a stretch hold the face's points along it, down to a sixteenth of the trim,
@@ -500,5 +564,47 @@ mod tests {
             }
         }
         assert!(stretches > 100 && round > 50, "{stretches} {round}");
+    }
+
+    /// The image on a cylinder of radius 20 of a cubic near where one of radius 22 about a line square to its axis
+    /// crosses it, on it, outside it and inside it by 2e-3: its distance from that line is held, over all of it and
+    /// over a quarter, and no looser than the cubic stands off the cylinder.
+    #[test]
+    fn an_image_s_distance_from_an_axis_holds_its_points() {
+        let own = Cylinder::new(Frame::WORLD, Length::from_mm(20.0), Sense::Forward).unwrap();
+        let s = Surface::Cylinder(own);
+        let (from, to) = (0.3, 0.7);
+        let at = |a: f64, k: f64| {
+            let (sin, cos) = scx_num::fmath::sin_cos(a);
+            let z = (22.0 * 22.0 - 400.0 * sin * sin).sqrt();
+            let p = Point3::new(20.0 * k * cos, 20.0 * k * sin, z);
+            let v = Vec3::new(-20.0 * k * sin, 20.0 * k * cos, -400.0 * sin * cos / z);
+            (p, v * ((to - from) / 3.0))
+        };
+        for k in [1.0, 1.0 + 1e-4, 1.0 - 1e-4] {
+            let ((p, v), (q, w)) = (at(from, k), at(to, k));
+            let net = [p, p + v, q - w, q].map(|p| [p.x, p.y, p.z]).to_vec();
+            let knots = KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]).unwrap();
+            let cubic = Curve::Nurbs(Arc::new(NurbsCurve::new(knots, net, None).unwrap()));
+            let over = Extent1d::new(0.0, 1.0).unwrap();
+            let res = Document::default().resolution();
+            let within = Length::from_mm(0.1);
+            let pc = pcurve_of_projection(&cubic, &s, over, res, within).unwrap();
+            assert!(matches!(pc, Curve2::OnChart(_)));
+            for [a, b] in [[0.0, 1.0], [0.25, 0.5]] {
+                let (lo, hi) = charted_radii(&s, &pc, [a, b], Point3::ORIGIN, Vec3::X).unwrap();
+                let (mut least, mut most, mut off) = (f64::INFINITY, 0.0_f64, 0.0_f64);
+                for i in 0..=64 {
+                    let t = a + (b - a) * f64::from(i) / 64.0;
+                    let (p, c) = (s.point(pc.point(t)), cubic.point(t));
+                    let g = scx_num::fmath::hypot(p.y, p.z);
+                    (least, most) = (least.min(g), most.max(g));
+                    off = off.max((scx_num::fmath::hypot(c.x, c.y) - 20.0).abs());
+                }
+                let what = format!("{k}, {a} to {b}: {least} to {most} in {lo} to {hi}, off {off}");
+                assert!(lo <= least + 1e-12 && most <= hi + 1e-12, "{what}");
+                assert!(least - lo <= 2.0 * off, "{what}");
+            }
+        }
     }
 }

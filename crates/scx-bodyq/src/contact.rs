@@ -1369,7 +1369,7 @@ fn band_gap(r: &Part<'_>, x: &Part<'_>) -> Option<f64> {
 /// own axis ([`band`]) moved onto this one ([`axis_spread`]: exact for one axis, as a coil
 /// about a post), for a piece of a NURBS edge by its curve's certified range of distances
 /// ([`cylinder::curve_radii`]: tight on a rim cut by a cylinder about this axis, which no
-/// box of it is, PF6170), and for a plane cell by its face's edges (the distance from a line is
+/// box of it is, PF6170), for a stretch of a trim by its own ([`Trim::radii`]), and for a plane cell by its face's edges (the distance from a line is
 /// convex, so over a plane face it is greatest on the face's boundary: its trims, each within
 /// its use's [`proved_gap`] of the edge; not narrowed where a use has none).
 fn part_reach(x: &Part<'_>, xb: &Extent3d, o: Point3, d: Vec3) -> Option<(f64, f64)> {
@@ -1384,6 +1384,13 @@ fn part_reach(x: &Part<'_>, xb: &Extent3d, o: Point3, d: Vec3) -> Option<(f64, f
     {
         m0 = m0.max(s0);
         m1 = m1.min(s1);
+    }
+    if let Part::Trim(t) = x
+        && let Some((s0, s1)) = t.radii(o, d)
+    {
+        let round = ROUND * (scale(xb) + o.to_vec().max_dimension());
+        m0 = m0.max(s0 - round);
+        m1 = m1.min(s1 + round);
     }
     if let Part::Cell(c) = x
         && let Surface::Plane(_) = c.face.surface()

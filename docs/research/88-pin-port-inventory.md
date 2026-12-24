@@ -157433,7 +157433,7 @@ as a wall's, and the route into the walls plans no circular foot. solidcore buil
 - The image of a NURBS edge through a cylinder's chart is that edge moved square to the cylinder, `P = C + (r - rho) e`. The distance `g` from another
   axis is convex, so `g(P) >= g(C) + (r - rho) (n . e)` with `n` its slope at `C` (`Trim::radii`). Both ranges come from the edge's own Bernstein
   coefficients (PF6170's), and the move is the fit's error, so a cope's rims round a tube close in some hundreds of stretches. By ranges along one
-  direction they took 41 000 and ran out of 200000 units; the straight cope now takes about 45000, the leaning one 56000. Any other trim keeps the bounds above.
+  direction they took 41 000 and ran out of 200000 units; the straight cope now takes 43000, the leaning one 56000. Any other trim keeps the bounds above.
 - Tests: the gap proved whatever the record; the disc and the wall, both orders, with a mark, an estimate and a proof, to 1e-8 and against 2 - 2.75e-7; a trim's bounds over generated bodies; an image's distance from an axis, for a cubic on, outside and inside its cylinder.
 - sampled: none. retries: none. slow-downs: up to three pieces for one along an edge whose uses carry a gap or no proof, near the least distance, and one
   proof of the gap for each edge with a mark or an estimate that comes near it. A trim whose gap is wider than the answer asked for, and that is
