@@ -281,12 +281,20 @@ fn lids_on_both_ends_of_a_hole_fill_it() {
 
 /// A ramp up a step: its foot on the low top's far edge, its head on the step's edge, a side
 /// sheet at each end. The step's riser and the low top both go, the edge between them too.
+/// At 22 degrees, and at half a degree, where the ramp stays close to the step's side from the corner.
 #[test]
 fn a_ramp_up_a_step_takes_the_riser_and_the_tread() {
     let at = At::all()[0];
+    for h in [2.0f64, 0.05] {
+        ramp_up(&at, h);
+    }
+}
+
+/// The ramp up a step of `h`.
+fn ramp_up(at: &At, h: f64) {
     let halves = [
         at.block([0.0; 3], [5.0, 10.0, 10.0]),
-        at.block([5.0, 0.0, 0.0], [5.0, 10.0, 8.0]),
+        at.block([5.0, 0.0, 0.0], [5.0, 10.0, 10.0 - h]),
     ];
     let step = boolean(
         &halves[0],
@@ -297,7 +305,7 @@ fn a_ramp_up_a_step_takes_the_riser_and_the_tread() {
     .unwrap()
     .body;
     // a roof from the high edge at x = 5, z = 10 down to the low far edge, with its two sides
-    let (h, w) = (2.0f64, 5.0f64);
+    let w = 5.0f64;
     let slope = (h * h + w * w).sqrt();
     let roof = at.rect(
         [5.0, 0.0, 10.0],
@@ -310,19 +318,20 @@ fn a_ramp_up_a_step_takes_the_riser_and_the_tread() {
             .map(|i| Segment::line(ring[i], ring[(i + 1) % 3]))
             .collect();
         let r = Region::new(ring, vec![], doc().resolution()).unwrap();
-        let f = at.frame([5.0, y, 8.0], [0.0, -1.0, 0.0], [1.0, 0.0, 0.0]);
+        let f = at.frame([5.0, y, 10.0 - h], [0.0, -1.0, 0.0], [1.0, 0.0, 0.0]);
         scx_make::sheet(&[r], &f, &mut PlainCx::new().cx(&doc()))
             .unwrap()
             .body
     };
     let sheets = [roof, side(0.0), side(10.0)];
     let s = sewn(&refs(&step, &sheets), Want::Solid).unwrap();
-    // the step's wall and its low top go: 500 + 400 and the wedge's 50
+    // the step's wall and its low top go: 500, the low half and the wedge
     assert_eq!(s.report.inside.len(), 2);
     let b = &s.done.body;
     let found = scx_check::check(b, &mut PlainCx::new().cx(&doc()), Scope::Full).unwrap();
     assert!(found.is_clean() && found.class == Class::Solid, "{found:?}");
-    assert!((vol(b) - 950.0).abs() < 1e-7, "{}", vol(b));
+    let want = 500.0 + 50.0 * (10.0 - h) + 25.0 * h;
+    assert!((vol(b) - want).abs() < 1e-7, "{} vs {want}", vol(b));
 }
 
 /// The cap's front wall in two sheets, each edge on part of the cube's: the cube's edge is cut

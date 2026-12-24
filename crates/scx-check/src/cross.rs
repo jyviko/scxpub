@@ -824,8 +824,9 @@ pub(crate) enum Touching {
     Unasked,
     /// Those with no shell in common: shells of one body meet only on topology they share.
     ShellsApart,
-    /// Every one, whatever its shells: for a caller whose shells are not a body's yet (row
-    /// `PF6547`).
+    /// Every one, whatever its shells, each vertex the two share holding what is about it
+    /// ([`held_wide`]): for a caller joining bodies, to know whether one face runs along an
+    /// edge of the other (row `PF6547`).
     Any,
 }
 
@@ -2176,6 +2177,14 @@ fn pair<'n, 'b: 'n>(
     let ((bounds_a, box_a, rim_a), (bounds_b, box_b, rim_b)) = (kept_face(a), kept_face(b));
     let rimmed = [(a, &*rim_a), (b, &*rim_b)];
     let corners_of = || corners_kept.get_or_init(|| corners_in(body, rimmed));
+    // The same as a touch reads them ([`Touching`]).
+    let holds_kept: OnceCell<Vec<Corner>> = OnceCell::new();
+    let holds_of = || {
+        holds_kept.get_or_init(|| match touch {
+            Touching::Any => held_wide(body, [a, b], corners_of()),
+            _ => corners_of().clone(),
+        })
+    };
     // Each face's accuracy joined with the records of the rim edges and vertices near where
     // the two may meet ([`records_near_in`]): the pair may cross by such an entity's miss.
     let near = records_near_in(rimmed, [box_a, box_b], body.resolution().zone().mm());
@@ -2322,7 +2331,7 @@ fn pair<'n, 'b: 'n>(
         }
         Ok(true) if check_contact => {
             let (rims, at) = ([&**ba, &**bb], [allowed, size]);
-            return rims_touch(body, [a, b], rims, corners_of(), at, budget, stop, out);
+            return rims_touch(body, [a, b], rims, holds_of(), at, budget, stop, out);
         }
         Ok(true) => return Ok(()),
         Ok(false) => {}
@@ -2690,7 +2699,7 @@ fn pair<'n, 'b: 'n>(
                 // everywhere.
                 if check_contact {
                     let (rims, at) = ([&**ba, &**bb], [allowed, size]);
-                    return rims_touch(body, [a, b], rims, corners_of(), at, budget, stop, out);
+                    return rims_touch(body, [a, b], rims, holds_of(), at, budget, stop, out);
                 }
                 return Ok(());
             };
@@ -3539,7 +3548,7 @@ fn pair<'n, 'b: 'n>(
         None
     } else {
         let (rims, at) = (edges.each_ref().map(|b| &***b), [allowed, size]);
-        match rims::ask(body, [a, b], rims, corners_of(), at, budget, stop) {
+        match rims::ask(body, [a, b], rims, holds_of(), at, budget, stop) {
             Ok(r) => Some(r),
             Err(h) => return halt(h, touch_open, out),
         }
@@ -3577,7 +3586,7 @@ fn pair<'n, 'b: 'n>(
     }
     let pair = Pair {
         offset: 2.0 * allowed,
-        kept: kept(corners_of(), allowed),
+        kept: kept(holds_of(), allowed),
         ..pair
     };
     let touched = pair.touch(&items, &touch.points, budget, stop)?;
@@ -4365,6 +4374,40 @@ fn apart_shells(a: Face<'_>, b: Face<'_>) -> bool {
     let of = |f: Face<'_>| [FaceSide::Front, FaceSide::Back].map(|s| f.shell(s).id());
     let sb = of(b);
     of(a).iter().all(|s| !sb.contains(s))
+}
+
+/// `corners` of the faces `faces`, each reaching at least half way to the nearest other end of
+/// an edge of the two that ends there. Two faces that leave a shared vertex at a small angle are
+/// within the allowance of each other for some way, which is no touch but the vertex's. Where one
+/// runs along an edge of the other, each point of the edge is at least half its ends' distance
+/// from one of them, so a point past the reach is found however the edge is shared out between
+/// faces. A closed edge says nothing.
+fn held_wide(body: &Brep, faces: [Face<'_>; 2], corners: &[Corner]) -> Vec<Corner> {
+    let half = |c: &Corner| {
+        faces
+            .iter()
+            .flat_map(|f| &f.record().loops)
+            .flat_map(|l| &l.uses)
+            .filter_map(|u| body.edge(u.edge))
+            .filter_map(|e| {
+                let (s, t) = (e.start(), e.end());
+                let ends = s.id() != t.id() && (s.id() == c.vertex || t.id() == c.vertex);
+                ends.then(|| 0.5 * (t.point() - s.point()).length())
+            })
+            .fold(f64::INFINITY, f64::min)
+    };
+    corners
+        .iter()
+        .map(|c| {
+            let half = half(c);
+            let reach = if half.is_finite() {
+                c.reach.max(half)
+            } else {
+                c.reach
+            };
+            Corner { reach, ..*c }
+        })
+        .collect()
 }
 
 /// The vertices faces `a` and `b` both use (a point loop's, or a vertex of two regions,

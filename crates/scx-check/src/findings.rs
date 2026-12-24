@@ -1478,7 +1478,9 @@ fn pairs_asked(
 
 /// [`faces_cross_pairs`], and of each pair that shares no edge and does not cross, whether it
 /// touches where no vertex the two share holds it, whatever their shells: the test [`check`]
-/// makes of shells apart ([`Finding::ShellsTouch`], [`Undecided::ShellsTouch`]). For a caller
+/// makes of shells apart ([`Finding::ShellsTouch`], [`Undecided::ShellsTouch`]), but that a
+/// shared vertex holds what is within half its shortest edge of it, so that two faces leaving it
+/// at a small angle do not touch. For a caller
 /// joining bodies, to which faces that meet only on the boundary of one tell that one runs into
 /// the other (a sheet down through an edge of a solid, row `PF6547`).
 ///

@@ -156613,7 +156613,8 @@ slow-downs: none on what built before; the cases above were refused. One blend a
   - Two faces that lie on each other over an area cross, as in that check; faces that meet in a line or a point do not. A sheet can enter the solid in
     such a line: a well down through the edges round a face printed on the cube's top. So of a sheet's face and a solid's of one set that share no
     edge it is also asked whether they touch where no vertex they share holds it (`scx_check::faces_touch_pairs`, new: the check's test of shells
-    apart, whatever the shells): `Touching`. A sheet that only touches its own solid so is refused as well.
+    apart, whatever the shells; a shared vertex holds what is within half its shortest edge, so a ramp that leaves a wall's corner at a small
+    angle does not touch it): `Touching`. A sheet that only touches its own solid so is refused as well.
   - A well whose floor lies flat on the cube's top is refused by the first rule, though its union, 1480, is sound; the pin builds it. Its walls
     standing on edges printed there, with no floor of their own, join and fill.
   - Not looked for: crossings between closed sheets where no solid is among them (PF7837), and faces of one supplied solid that cross.
