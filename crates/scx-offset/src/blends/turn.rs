@@ -6,6 +6,7 @@ use super::{
 };
 use scx_curve::Curve;
 
+pub(super) mod mixed;
 mod stop;
 
 /// A fixed selection during a drag. The original body stays borrowed by
@@ -14,6 +15,7 @@ mod stop;
 pub(crate) struct Turn {
     carried: Vec<Carried>,
     sharp: Done<scx_local::Deleted>,
+    corner: Option<mixed::Corner>,
 }
 
 pub(crate) fn prepare_turn(
@@ -25,12 +27,17 @@ pub(crate) fn prepare_turn(
     let mark = cx.scratch.owed_mark();
     let asks: Vec<_> = faces.iter().map(|&id| (id, Length::ZERO)).collect();
     let mut budget = cx.budget();
+    let picks = if chamfers.is_empty() {
+        mixed::candidate(body, faces)
+    } else {
+        Picks::Not
+    };
     let mut carried = cx.metered(&mut budget, |cx| {
         found(
             body,
             &asks,
             Moves::Turned,
-            (Picks::Not, &std::collections::BTreeSet::new()),
+            (picks, &std::collections::BTreeSet::new()),
             cx,
         )
     })?;
@@ -40,25 +47,136 @@ pub(crate) fn prepare_turn(
         }
         carried.push(bevel(body, id, faces).ok_or_else(|| unsupported(id, BlendWhy::Size))?);
     }
+    if let Picks::Corner { round, .. } = picks
+        && !carried.iter().any(|r| r.face == round)
+    {
+        return Err(unsupported(round, BlendWhy::NotExact));
+    }
     if carried.is_empty() {
         return Ok(None);
+    }
+    if chamfers.is_empty()
+        && let Some(mut turn) = mixed::prepare(body, faces, &carried, cx, &mut budget)?
+    {
+        turn.sharp.settle(cx.scratch, mark);
+        return Ok(Some(turn));
+    }
+    if let Picks::Corner { patch, .. } = picks {
+        return Err(unsupported(patch, BlendWhy::Chain));
     }
     let (outer, _) = stop::layers(body, &carried);
     let mut gone = swept_ends(body, outer);
     stop::include(body, outer, faces, &mut gone)?;
-    let mut sharp = crate::direct::stage(
-        cx,
-        &mut budget,
-        |cx| scx_local::delete_faces(body, &gone, cx).map_err(OffsetError::Local),
-        |d| Some(&d.report),
-    )?;
+    let mut remove = |b: &Brep, ids: &[FaceId]| {
+        crate::direct::stage(
+            cx,
+            &mut budget,
+            |cx| scx_local::delete_faces(b, ids, cx).map_err(OffsetError::Local),
+            |d| Some(&d.report),
+        )
+    };
+    let mut sharp = if let Some((rim, side)) = meeting_rounds(body, outer, &gone) {
+        let first = remove(body, &[rim])?;
+        let kept = first.changes.faces.kept(side);
+        let [next] = kept.as_slice() else {
+            return Err(unsupported(side, BlendWhy::Supports));
+        };
+        let second = remove(&first.body, &[*next])?;
+        first.then(second)
+    } else {
+        remove(body, &gone)?
+    };
     if gone.len() > 1 {
         cx.metered(&mut budget, |cx| {
             stop::uncover(body, &sharp.body, &mut carried, &asks, cx)
         })?;
     }
     sharp.settle(cx.scratch, mark);
-    Ok(Some(Turn { carried, sharp }))
+    Ok(Some(Turn {
+        carried,
+        sharp,
+        corner: None,
+    }))
+}
+
+// A rim round running into a round along the flat of a cylinder.
+// Taken together their boundary has five runs (the flat occurs twice).
+// Taking off the rim first exposes the end of the upright round on
+// the cap. Each removal can then extend the original supports.
+fn meeting_rounds(body: &Brep, outer: &[Carried], gone: &[FaceId]) -> Option<(FaceId, FaceId)> {
+    let [a, b] = outer else { return None };
+    if gone.len() != 2
+        || !a.linked
+        || !b.linked
+        || !gone.contains(&a.face)
+        || !gone.contains(&b.face)
+    {
+        return None;
+    }
+    let (AskSize::Radius(r), AskSize::Radius(s)) = (&a.size, &b.size) else {
+        return None;
+    };
+    if r != s {
+        return None;
+    }
+    let (rim, side) = if matches!(body.face(a.face)?.surface(), Surface::Torus(_)) {
+        (a, b)
+    } else {
+        (b, a)
+    };
+    let Surface::Torus(t) = body.face(rim.face)?.surface() else {
+        return None;
+    };
+    if t.major() <= t.minor() || !matches!(body.face(side.face)?.surface(), Surface::Cylinder(_)) {
+        return None;
+    }
+    let supports = |c: &Carried| {
+        let [x, y] = c.supports;
+        match (body.face(x)?.surface(), body.face(y)?.surface()) {
+            (Surface::Cylinder(_), Surface::Plane(_)) => Some((x, y)),
+            (Surface::Plane(_), Surface::Cylinder(_)) => Some((y, x)),
+            _ => None,
+        }
+    };
+    let (wall, cap) = supports(rim)?;
+    let (shared, flat) = supports(side)?;
+    if wall != shared || cap == flat {
+        return None;
+    }
+    // Match the openings by incidence, independently of sense and loop start.
+    let neighbours = |id, n| {
+        let f = body.face(id)?;
+        if f.loops().len() != 1 || f.loops().next()?.len() != n {
+            return None;
+        }
+        f.uses()
+            .map(|u| {
+                let e = u.edge();
+                if e.fins().len() != 2 {
+                    return None;
+                }
+                Some(e.fins().find(|k| k.face != id)?.face)
+            })
+            .collect::<Option<Vec<_>>>()
+    };
+    let mut around = neighbours(rim.face, 5)?;
+    let mut expected = [wall, cap, flat, flat, side.face];
+    expected.sort_unstable();
+    around.sort_unstable();
+    if around != expected {
+        return None;
+    }
+    let end = neighbours(side.face, 4)?;
+    let stop = *end
+        .iter()
+        .find(|&&id| ![wall, flat, rim.face].contains(&id))?;
+    if stop == cap
+        || !matches!(body.face(stop)?.surface(), Surface::Plane(_))
+        || ![wall, flat, rim.face].iter().all(|id| end.contains(id))
+    {
+        return None;
+    }
+    Some((rim.face, side.face))
 }
 
 // A swept corner can end both neighbouring cylinders at a single point.
@@ -142,13 +260,13 @@ impl Turn {
         cx: &mut Cx<'_>,
         step: impl FnOnce(&Brep, &mut Cx<'_>) -> Result<Done<scx_local::Moved>, OffsetError>,
     ) -> Result<Done<scx_local::Moved>, OffsetError> {
-        apply_turn(
+        move_turn(
             body,
             &self.carried,
-            self.sharp.clone().kind(),
-            &[],
+            self.sharp.clone(),
+            self.corner,
             cx,
-            |b, cx| step(b, cx).map(Some),
+            step,
         )
     }
 
@@ -158,10 +276,32 @@ impl Turn {
         cx: &mut Cx<'_>,
         step: impl FnOnce(&Brep, &mut Cx<'_>) -> Result<Done<scx_local::Moved>, OffsetError>,
     ) -> Result<Done<scx_local::Moved>, OffsetError> {
-        apply_turn(body, &self.carried, self.sharp.kind(), &[], cx, |b, cx| {
-            step(b, cx).map(Some)
-        })
+        move_turn(body, &self.carried, self.sharp, self.corner, cx, step)
     }
+}
+
+fn move_turn(
+    body: &Brep,
+    carried: &[Carried],
+    sharp: Done<scx_local::Deleted>,
+    corner: Option<mixed::Corner>,
+    cx: &mut Cx<'_>,
+    step: impl FnOnce(&Brep, &mut Cx<'_>) -> Result<Done<scx_local::Moved>, OffsetError>,
+) -> Result<Done<scx_local::Moved>, OffsetError> {
+    let patch = corner.map(|c| c.patch);
+    let mut out = apply_turn(
+        body,
+        carried,
+        sharp.kind(),
+        patch.as_slice(),
+        cx,
+        |b, cx| step(b, cx).map(Some),
+    )?;
+    if let Some(c) = corner {
+        c.restore(&mut out)
+            .ok_or_else(|| unsupported(c.patch, BlendWhy::Supports))?;
+    }
+    Ok(out)
 }
 
 /// A valid sharp crease is still a failed direct edit. Require the

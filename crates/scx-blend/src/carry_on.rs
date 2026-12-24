@@ -19,17 +19,13 @@
 //!
 //! [`carry_on`] then carries each section along its edge's line as a prism longer than the
 //! part each way. On a convex edge the piece of the part's material within the prism that
-//! holds the plan's inside point is cut away ([`carried`]); any other piece the prism meets
+//! holds the plan's inside point is cut away ([`cut`]); any other piece the prism meets
 //! further along the line is kept. On a concave edge the like piece of the air within it is
-//! added ([`backed`]), as far as the part, with the faces at the edge's ends carried on, stands
+//! added ([`fill`]), as far as the part, with the faces at the edge's ends carried on, stands
 //! behind it: where the part within a slab just behind one of the edge's faces is a uniform
 //! prism along that face's normal ([`slab_is_prism`]), that slab moved past the face by its
 //! depth ([`slab_fill`]); else each of the edge's faces moved out by the reach, the faces round
 //! it extended or trimmed to meet it ([`moved_faces_fill`]).
-//!
-//! Where the prism's piece reaches another edge on the edge's line that is not picked, past a
-//! bore, a rib or a notch, it ends square at its picks' end on that side instead, and that edge
-//! stays sharp ([`bound_run`], the pin's #34776, row `PF7422`).
 //!
 //! Every step that gives nothing (a plan not made, a Boolean, a prism, a move or a piece not
 //! found) leaves the blend's own refusal standing; a stop, the budget or a defect of a step
@@ -45,7 +41,7 @@ use scx_bodyq::{
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, Done, Report, settle};
 use scx_brep::{
-    Brep, Changes, EdgeId, EdgeShape, Entity, FaceId, FaceSide, Origin, Origins, RegionId, VertexId,
+    Brep, Changes, EdgeId, EdgeShape, Entity, FaceId, Origin, Origins, RegionId, VertexId,
 };
 use scx_curve::{Curve, Line, Meeting};
 use scx_make::Span;
@@ -145,27 +141,6 @@ pub(crate) struct RunOut {
     pub(crate) normals: [Vec3; 2],
     /// How far the section reaches from the edge along each face.
     pub(crate) reach: f64,
-    /// Where the prism ends on each side if it reaches an unpicked edge on the line beyond
-    /// ([`bound_run`]).
-    pub(crate) stops: [Option<PickEnd>; 2],
-    /// For a concave edge, `stops` with the edges of loose solids on the line counted too,
-    /// where they differ ([`RunOut::short_of_loose`]).
-    loose_stops: Option<[Option<PickEnd>; 2]>,
-    /// The pick this prism is for, along x × y from the origin.
-    picks: [f64; 2],
-    /// Whether an earlier pick's prism can have carried the same section across this edge.
-    shared: bool,
-    /// The distance the plan's points and lines are read within: a billionth of the part's size.
-    tolerance: f64,
-}
-
-/// An end of a run-out at its pick (the pin's `Stop`): the prism ends at `end` where the piece it
-/// takes reaches an edge on its line within `range`, one the caller did not pick. Both are along
-/// `x × y` from the run-out's origin.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) struct PickEnd {
-    end: f64,
-    range: [f64; 2],
 }
 
 /// A slab of the part behind one of a concave edge's faces, square to that face's outward
@@ -425,7 +400,6 @@ pub(crate) fn plan(
     // each prism runs on past its edge's ends by the part's size more
     for p in &mut plans {
         p.span = [p.span[0] - size, p.span[1] + size];
-        p.tolerance = tolerance;
     }
     for (i, ((a, pa), &(_, da))) in wedges.iter().zip(&plans).zip(each).enumerate() {
         for ((c, pc), &(_, dc)) in wedges.iter().zip(&plans).zip(each).skip(i + 1) {
@@ -442,9 +416,6 @@ pub(crate) fn plan(
         if !ends_convex(body, w, d, budget, cx)? {
             return Ok(None);
         }
-    }
-    for (p, w) in plans.iter_mut().zip(&wedges) {
-        bound_run(body, &wedges, w, p);
     }
     Ok(Some(plans))
 }
@@ -572,265 +543,7 @@ fn one(w: &Wedge, kind: Kind, d: f64) -> Option<RunOut> {
         faces: [f0, f1],
         normals: [n0, n1],
         reach,
-        stops: [None; 2],
-        loose_stops: None,
-        picks: [0.0, length],
-        shared: false,
-        tolerance: 0.0,
     })
-}
-
-/// The span along unit `along` from `origin` of the edge `e` where it lies on that line whole,
-/// within `tol` ([`crate::flat::line_of`]; the pin's `line_span`); `None` for any other edge.
-fn span_on(body: &Brep, e: EdgeId, origin: Point3, along: Vec3, tol: f64) -> Option<[f64; 2]> {
-    let edge = body.edge(e)?;
-    let EdgeShape::Curve { curve, interval } = edge.shape() else {
-        return None;
-    };
-    let (u, v) = (edge.start().point() - origin, edge.end().point() - origin);
-    if !(u.cross(along).length() <= tol && v.cross(along).length() <= tol) {
-        return None;
-    }
-    crate::flat::line_of(curve, *interval, tol)?;
-    let (a, z) = (u.dot(along), v.dot(along));
-    (a != z).then(|| [a.min(z), a.max(z)])
-}
-
-/// The one solid the edge `e` bounds; `None` where it bounds none or several (the pin's
-/// `material`).
-fn material(body: &Brep, e: EdgeId) -> Option<RegionId> {
-    let mut solid = None;
-    for f in body.edge(e)?.fins().filter_map(|f| body.face(f.face)) {
-        for side in [FaceSide::Front, FaceSide::Back] {
-            let region = f.shell(side).region();
-            if region.is_solid() {
-                if solid.is_some_and(|s| s != region.id()) {
-                    return None;
-                }
-                solid = Some(region.id());
-            }
-        }
-    }
-    solid
-}
-
-/// The nearest unpicked edge on a run-out's line on either side of its pick (the pin's
-/// `RunEnds`).
-#[derive(Clone, Copy)]
-struct Beside {
-    before: f64,
-    after: f64,
-    stops: [Option<PickEnd>; 2],
-}
-
-impl Beside {
-    /// The unpicked edge over `[a, z]` counted, for the pick over `[0, length]` of `p`.
-    fn keep(&mut self, p: &RunOut, length: f64, [a, z]: [f64; 2]) {
-        // an unpicked edge can begin before the pick ends (a corner carried on virtually): a
-        // prism stopped there no longer covers its pick and is not built
-        let overlaps = z > p.tolerance && a < length - p.tolerance;
-        if z <= p.tolerance && z > self.before {
-            self.before = z;
-            self.stops[0] = Some(PickEnd {
-                end: 0.0,
-                range: [p.span[0], z],
-            });
-        } else if (overlaps || a >= length - p.tolerance) && a < self.after {
-            self.after = a;
-            self.stops[1] = Some(PickEnd {
-                end: if overlaps { a } else { length },
-                range: [a, p.span[1]],
-            });
-        }
-    }
-
-    /// The prism carried on over the pick `[a, z]` where it lies between those edges; whether it
-    /// does.
-    fn include(&mut self, [a, z]: [f64; 2]) -> bool {
-        let mid = 0.5 * (a + z);
-        if !(self.before < mid && mid < self.after) {
-            return false;
-        }
-        if let Some(stop) = &mut self.stops[0] {
-            stop.end = stop.end.min(a);
-        }
-        if let Some(stop) = &mut self.stops[1] {
-            stop.end = stop.end.max(z);
-        }
-        true
-    }
-}
-
-/// Where the run-out `p` of `w` ends with its picks (the pin's `bound_run`, #34776): a bore or a
-/// rib can split one straight edge into several, and the prism that runs on past the picked one
-/// rounds the others too. The first unpicked edge on the line on either side is found, then every
-/// pick between them, which carries the same section ([`one_prism`]) in any order. An edge of
-/// another solid does not stop it; a fill keeps the shorter ends too, for where it would weld
-/// that solid on.
-fn bound_run(body: &Brep, wedges: &[Wedge], w: &Wedge, p: &mut RunOut) {
-    let length = (w.end - w.start).length();
-    let along = p.x.cross(p.y);
-    let own = material(body, w.edge);
-    let apart = |e| matches!((own, material(body, e)), (Some(l), Some(r)) if l != r);
-    let on_line = |e| span_on(body, e, p.origin, along, p.tolerance);
-    let mut ends = Beside {
-        before: p.span[0],
-        after: p.span[1],
-        stops: [None; 2],
-    };
-    let mut short = p.concave.then_some(ends);
-    // perf: PF7422: a run-out reads each edge of the part once, its two ends against the line;
-    // only one lying on it is read further
-    for e in body.edges().map(scx_brep::Edge::id) {
-        if e == w.edge {
-            continue;
-        }
-        let Some(span) = on_line(e) else {
-            continue;
-        };
-        if !apart(e) {
-            if wedges.iter().any(|q| q.edge == e) {
-                continue;
-            }
-            ends.keep(p, length, span);
-        }
-        if let Some(short) = &mut short {
-            short.keep(p, length, span);
-        }
-    }
-    let mut earlier = true;
-    let mut shared = false;
-    for q in wedges {
-        if q.edge == w.edge {
-            earlier = false;
-            continue;
-        }
-        let Some(span) = on_line(q.edge).filter(|_| !apart(q.edge)) else {
-            continue;
-        };
-        shared |= ends.include(span) && earlier;
-        if let Some(short) = &mut short {
-            short.include(span);
-        }
-    }
-    p.shared = shared;
-    p.stops = ends.stops;
-    p.loose_stops = short.map(|s| s.stops).filter(|s| *s != p.stops);
-}
-
-impl RunOut {
-    /// Whether an unpicked edge lies on the prism's line.
-    fn has_stops(&self) -> bool {
-        self.stops.iter().any(Option::is_some)
-    }
-
-    /// Whether the prism over `[from, to]` takes the whole pick (the pin's `covers_picks`).
-    fn covers_pick(&self, [from, to]: [f64; 2]) -> bool {
-        from <= self.picks[0] + self.tolerance && to >= self.picks[1] - self.tolerance
-    }
-
-    /// The same run-out with the edges of loose solids on its line as stops too, for a fill
-    /// that would weld such a solid on (the pin's `short_of_loose`); `None` where they change
-    /// nothing.
-    fn short_of_loose(&self) -> Option<Self> {
-        self.loose_stops.map(|stops| Self {
-            stops,
-            loose_stops: None,
-            shared: false,
-            ..*self
-        })
-    }
-
-    /// The edges of `body` on the line past each stop, by their spans and their middles (the
-    /// pin's `limits`).
-    fn protected(&self, body: &Brep) -> [Vec<([f64; 2], Point3)>; 2] {
-        let along = self.x.cross(self.y);
-        self.stops.map(|stop| {
-            let Some(PickEnd { range: [u, v], .. }) = stop else {
-                return Vec::new();
-            };
-            body.edges()
-                .filter_map(|e| {
-                    let [a, z] = span_on(body, e.id(), self.origin, along, self.tolerance)?;
-                    let mid = self.origin + along * (0.5 * (a + z));
-                    (a >= u && z <= v).then_some(([a, z], mid))
-                })
-                .collect()
-        })
-    }
-
-    /// Where the prism ends: on each side at its picks' end where `piece`, what the whole prism
-    /// takes, reaches one of `past`, else where it ran to (the pin's `extent_for`). An opening
-    /// that parts the material parts the piece too, and what lies past it is not reached.
-    fn extent(
-        &self,
-        piece: &Brep,
-        past: &[Vec<([f64; 2], Point3)>; 2],
-        cx: &mut Cx<'_>,
-    ) -> Result<Option<[f64; 2]>, InsertError> {
-        let mut span = self.span;
-        for ((end, stop), past) in span.iter_mut().zip(self.stops).zip(past) {
-            let Some(stop) = stop else { continue };
-            for &(_, probe) in past {
-                let mut budget = cx.budget();
-                cx.rest_on_nets(piece);
-                match classify_point_under(piece, probe, cx.settings.proofs, &mut budget, cx.stop) {
-                    Ok(PointClass::In(r))
-                        if !piece.region(r).is_some_and(scx_brep::Region::is_solid) => {}
-                    Ok(_) => {
-                        *end = stop.end;
-                        break;
-                    }
-                    Err(e) => {
-                        failed(e, self.edge, cx)?;
-                        return Ok(None);
-                    }
-                }
-            }
-        }
-        Ok(Some(span))
-    }
-
-    /// Whether `out` still holds each edge of `past` whole on the line (the pin's
-    /// `preserves_stops`), which `before` held at least as much of: a neighbour's blend can have
-    /// taken its end already.
-    fn preserves(&self, before: &Brep, out: &Brep, past: &[Vec<([f64; 2], Point3)>; 2]) -> bool {
-        let along = self.x.cross(self.y);
-        let spans = |b: &Brep| {
-            let mut spans: Vec<[f64; 2]> = b
-                .edges()
-                .filter_map(|e| span_on(b, e.id(), self.origin, along, self.tolerance))
-                .collect();
-            spans.sort_unstable_by(|a, b| a[0].total_cmp(&b[0]));
-            spans
-        };
-        let left = spans(out);
-        let covered = |u: f64, v: f64| {
-            let mut through = u;
-            for &[a, z] in &left {
-                if a > through {
-                    break;
-                }
-                through = through.max(z);
-            }
-            through >= v
-        };
-        let had = spans(before);
-        past.iter().flatten().all(|&([u, v], _)| {
-            had.iter().all(|&[a, z]| {
-                if z <= u || a >= v {
-                    return true;
-                }
-                // a piece wholly within an end's tolerance is kept whole too
-                let (lo, hi) = (a.max(u + self.tolerance), z.min(v - self.tolerance));
-                if lo < hi {
-                    covered(lo, hi)
-                } else {
-                    covered(a.max(u), z.min(v))
-                }
-            })
-        })
-    }
 }
 
 /// Whether a face at one of `w`'s ends that is not one of its two faces is curved (the pin's
@@ -1458,108 +1171,50 @@ pub(crate) fn piece(within: &Brep, held: RegionId, cx: &mut Cx<'_>) -> Step {
     }
 }
 
-/// [`carry_on`]'s cut or fill of one edge: `out` less the piece of `source`'s material within the
-/// prism that holds the run-out's inside point, or for a concave edge with the like piece of the
-/// air within it added, counted only where the part stands behind it ([`backed`]). Where that
-/// piece reaches an unpicked edge on the line beyond, the prism ends square at its pick's end on
-/// that side (the pin's `blend_running_out`, #34776). `None` where a step gives nothing, the
-/// prism so ended does not cover its pick, or an edge past a stop would not be left as it was.
-fn carried(
+/// [`carry_on`]'s cut of one convex edge (the pin's `cut_running_out`): `out` less the piece
+/// of its material within the prism that holds the run-out's inside point.
+fn cut(
     out: &Brep,
-    source: &Brep,
-    body: &Brep,
     p: &RunOut,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Done<scx_boolean::NoItems>>, InsertError> {
-    let within = if p.concave {
-        backed(source, p, cx)?
-    } else {
-        let Some(prism) = p.prism(cx)? else {
-            return Ok(None);
-        };
-        op(source, &prism, BooleanOp::Intersect, p.edge, cx)?.map(|d| d.body)
-    };
-    let Some(within) = within else {
+    let Some(prism) = p.prism(cx)? else {
         return Ok(None);
     };
-    let Some(mut piece) = piece_holding(&within, p.inside, p.edge, cx)? else {
+    let Some(within) = op(out, &prism, BooleanOp::Intersect, p.edge, cx)? else {
         return Ok(None);
     };
-    let how = if p.concave {
-        BooleanOp::Union
-    } else {
-        BooleanOp::Subtract
-    };
-    if !p.has_stops() {
-        return op(out, &piece, how, p.edge, cx);
-    }
-    let past = p.protected(body);
-    let Some(span) = p.extent(&piece, &past, cx)? else {
+    let Some(piece) = piece_holding(&within.body, p.inside, p.edge, cx)? else {
         return Ok(None);
     };
-    if span != p.span {
-        if !p.covers_pick(span) {
-            return Ok(None);
-        }
-        let Some(prism) = RunOut { span, ..*p }.prism(cx)? else {
-            return Ok(None);
-        };
-        let Some(limited) = op(&within, &prism, BooleanOp::Intersect, p.edge, cx)? else {
-            return Ok(None);
-        };
-        let Some(held) = piece_holding(&limited.body, p.inside, p.edge, cx)? else {
-            return Ok(None);
-        };
-        piece = held;
-    }
-    let Some(done) = op(out, &piece, how, p.edge, cx)? else {
-        return Ok(None);
-    };
-    Ok(p.preserves(out, &done.body, &past).then_some(done))
+    op(out, &piece, BooleanOp::Subtract, p.edge, cx)
 }
 
-/// Whether `out` already holds the blend of `p`: an earlier pick's prism ran on across its edge
-/// (the pin's `RunOut::shared`).
-fn built_already(out: &Brep, p: &RunOut, cx: &mut Cx<'_>) -> Result<bool, InsertError> {
-    let mut budget = cx.budget();
-    cx.rest_on_nets(out);
-    let filled = match classify_point_under(out, p.inside, cx.settings.proofs, &mut budget, cx.stop)
-    {
-        Ok(PointClass::In(r)) => out.region(r).is_some_and(scx_brep::Region::is_solid),
-        Ok(_) => return Ok(false),
-        Err(e) => {
-            failed(e, p.edge, cx)?;
-            return Ok(false);
-        }
+/// [`carry_on`]'s fill of one concave edge (the pin's `fill_running_out`): `out` with the
+/// piece of the air within the prism that holds the run-out's inside point added, the air
+/// counted only where the part, with the faces at the edge's ends carried on, stands behind
+/// it. Where the part behind one of the edge's faces is a uniform prism along its normal
+/// ([`backing_slab`]), that slab moved past the face ([`slab_fill`]); else, or where that fill
+/// gives nothing, the faces moved out ([`moved_faces_fill`]).
+fn fill(
+    out: &Brep,
+    p: &RunOut,
+    cx: &mut Cx<'_>,
+) -> Result<Option<Done<scx_boolean::NoItems>>, InsertError> {
+    let backed = match backing_slab(out, p, cx)? {
+        Some((slab, behind)) => match slab_fill(p, &slab, &behind, cx)? {
+            Some(f) => Some(f),
+            None => moved_faces_fill(out, p, cx)?,
+        },
+        None => moved_faces_fill(out, p, cx)?,
     };
-    if filled != p.concave {
-        return Ok(false);
-    }
-    match classify_point_under(out, p.face_point, cx.settings.proofs, &mut budget, cx.stop) {
-        Ok(at) => Ok(matches!(at, PointClass::On(_))),
-        Err(e) => {
-            failed(e, p.edge, cx)?;
-            Ok(false)
-        }
-    }
-}
-
-fn solids(b: &Brep) -> usize {
-    b.regions().filter(|r| r.is_solid()).count()
-}
-
-/// The air within the prism of `p` where `source`, with the faces at the edge's ends carried on,
-/// stands behind it (the pin's `backed_fill`). Where the part behind one of the edge's faces is a
-/// uniform prism along its normal ([`backing_slab`]), that slab moved past the face
-/// ([`slab_fill`]); else, or where that fill gives nothing, the faces moved out
-/// ([`moved_faces_fill`]).
-fn backed(source: &Brep, p: &RunOut, cx: &mut Cx<'_>) -> Step {
-    if let Some((slab, behind)) = backing_slab(source, p, cx)?
-        && let Some(fill) = slab_fill(p, &slab, &behind, cx)?
-    {
-        return Ok(Some(fill));
-    }
-    moved_faces_fill(source, p, cx)
+    let Some(backed) = backed else {
+        return Ok(None);
+    };
+    let Some(piece) = piece_holding(&backed, p.inside, p.edge, cx)? else {
+        return Ok(None);
+    };
+    op(out, &piece, BooleanOp::Union, p.edge, cx)
 }
 
 /// The slab of the part behind the first of the concave edge's faces that is a uniform prism
@@ -1800,32 +1455,15 @@ fn build(
     }
     let mut out = body.clone();
     let mut changes: Option<Changes> = None;
-    // the next run-out is last
-    let mut runs: Vec<RunOut> = plans.iter().rev().copied().collect();
-    while let Some(p) = runs.pop() {
-        if p.shared && built_already(&out, &p, cx)? {
-            continue;
-        }
-        // an earlier fill on the same line can have changed what stands behind this one
-        let source = if p.concave && (p.has_stops() || p.shared) {
-            body
+    for p in plans {
+        let step = if p.concave {
+            fill(&out, p, cx)?
         } else {
-            &out
+            cut(&out, p, cx)?
         };
-        let Some(done) = carried(&out, source, body, &p, cx)? else {
+        let Some(done) = step else {
             return Ok(None);
         };
-        // a fill never welds a loose solid on: it ends with its picks short of that solid's
-        // edge instead, or is not built
-        if p.concave && solids(&done.body) < solids(&out) {
-            let Some(short) = p.short_of_loose() else {
-                return Ok(None);
-            };
-            // the pin's own retry: the welding fill is built, then built again shorter
-            cx.scratch.owe(Owed::PinRetry, None);
-            runs.push(short);
-            continue;
-        }
         changes = Some(match changes {
             None => done.changes,
             Some(c) => c.then(done.changes, &done.body, |o| o),
@@ -2430,7 +2068,7 @@ mod tests {
     #[test]
     fn a_defect_in_a_step_of_a_slab_fill_is_its_answer() {
         let (ell, p) = ell_run_out();
-        let filled = |cx: &mut Cx<'_>| carried(&ell, &ell, &ell, &p, cx);
+        let filled = |cx: &mut Cx<'_>| fill(&ell, &p, cx);
         assert!(with_cx(filled).unwrap().is_some());
         let [boolean, make, _, transform] = faults();
         // the slab, the part within it, that part moved, the prism, the prism within it
