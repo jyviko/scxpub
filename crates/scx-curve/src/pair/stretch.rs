@@ -43,7 +43,9 @@
 //! and is still answered as a short stretch about it.
 
 use std::cmp::Ordering;
+use std::collections::BTreeMap;
 
+use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
 use scx_num::interval::Ivl;
 use scx_num::jet::CurveJet;
@@ -51,8 +53,8 @@ use scx_num::vector3d::Point3;
 
 use super::diff::{self, Dual2, derivs3};
 use super::{
-    POLISH_STEPS, PairEquations, PairZero, Seen, Sys, cross, diameter, dot, extents, holds_zero,
-    ivl3, meet, pt, square, square_pair, sub, sum_sq, vc,
+    POLISH_STEPS, PairEquations, PairZero, Result, Seen, Sys, compared, cross, diameter, dot,
+    extents, grouped, holds_zero, ivl3, meet, pt, square, square_pair, sub, sum_sq, vc,
 };
 
 /// The steps an end of a stretch is enclosed in, at most: each at least halves what is left, and
@@ -479,66 +481,48 @@ pub(super) fn settle(
     mut pieces: Vec<Piece>,
     near: Vec<PairZero>,
     places: Option<Places<'_>>,
-) -> Vec<PairZero> {
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Vec<PairZero>> {
     let long = places.map(|p| p.long);
     // a small pair on a piece's curve is part of it
-    let near: Vec<PairZero> = near
-        .into_iter()
-        .filter(|z| {
-            let mut on = pieces.iter().filter(|p| across(p, z));
-            let Some(long) = long else {
-                return on.next().is_none();
-            };
+    let mut due = 0;
+    let mut apart: Vec<PairZero> = Vec::new();
+    for z in near {
+        compared(&mut due, pieces.len(), budget, stop)?;
+        let mut on = pieces.iter().filter(|p| across(p, &z));
+        let part = match long {
+            None => on.next().is_some(),
             // across a piece's box every answer is on the piece, past it none need be
-            let long = long(z);
-            !covered(&on.filter(|p| !long || holds(p, z)).collect::<Vec<_>>(), z)
-        })
-        .collect();
-    // union-find over the pieces, swept in order of `s` so only pieces whose `s` ranges
-    // overlap are compared
-    pieces.sort_by(|p, q| p.within[0][0].total_cmp(&q.within[0][0]));
-    let mut root: Vec<usize> = (0..pieces.len()).collect();
-    let find = |root: &mut Vec<usize>, mut i: usize| {
-        while let Some(&r) = root.get(i) {
-            if r == i {
-                break;
+            Some(long) => {
+                let long = long(&z);
+                covered(
+                    &on.filter(|p| !long || holds(p, &z)).collect::<Vec<_>>(),
+                    &z,
+                )
             }
-            let up = root.get(r).copied().unwrap_or(r);
-            if let Some(slot) = root.get_mut(i) {
-                *slot = up;
-            }
-            i = r;
+        };
+        if !part {
+            apart.push(z);
         }
-        i
-    };
-    let mut active: Vec<usize> = Vec::new();
-    for (i, p) in pieces.iter().enumerate() {
-        active.retain(|&j| {
-            pieces
-                .get(j)
-                .is_some_and(|q| q.within[0][1] >= p.within[0][0])
-        });
-        for &j in &active {
-            if pieces.get(j).is_some_and(|q| connected(p, q)) {
-                let (ri, rj) = (find(&mut root, i), find(&mut root, j));
-                if let Some(slot) = root.get_mut(ri) {
-                    *slot = rj;
-                }
-            }
-        }
-        active.push(i);
     }
-    let mut stretches: Vec<(usize, Piece)> = Vec::new();
-    let roots: Vec<usize> = (0..pieces.len()).map(|i| find(&mut root, i)).collect();
-    for (p, &r) in pieces.iter().zip(&roots) {
-        match stretches.iter_mut().find(|(k, _)| *k == r) {
-            Some((_, group)) => {
+    pieces.sort_by(|p, q| p.within[0][0].total_cmp(&q.within[0][0]));
+    let boxes: Vec<[[f64; 2]; 2]> = pieces.iter().map(|p| p.within).collect();
+    let meet = |i: usize, j: usize| match (pieces.get(i), pieces.get(j)) {
+        (Some(p), Some(q)) => connected(p, q),
+        _ => false,
+    };
+    let roots = grouped(&boxes, meet, budget, stop)?;
+    let mut stretches: BTreeMap<usize, Piece> = BTreeMap::new();
+    for (p, &root) in pieces.iter().zip(&roots) {
+        stretches
+            .entry(root)
+            .and_modify(|group| {
                 group.exact &= p.exact;
                 *group = join(*group, p.from, p.within, p.cover);
                 *group = join(*group, p.to, p.within, p.cover);
-            }
-            None => stretches.push((r, *p)),
-        }
+            })
+            .or_insert(*p);
     }
     if let Some(Places { shut, .. }) = places {
         for (r, group) in &mut stretches {
@@ -549,9 +533,10 @@ pub(super) fn settle(
             ];
         }
     }
-    let mut stretches: Vec<Piece> = stretches.into_iter().map(|(_, p)| p).collect();
+    let mut stretches: Vec<Piece> = stretches.into_values().collect();
     let mut out = Vec::new();
-    for z in near {
+    for z in apart {
+        compared(&mut due, stretches.len(), budget, stop)?;
         let r = z.within.map(|e| [e.min(), e.max()]);
         // a small pair holding a stretch's end continues it
         let ends_in = |x: [f64; 2]| {
@@ -583,7 +568,7 @@ pub(super) fn settle(
             });
         }
     }
-    out
+    Ok(out)
 }
 
 /// The longest range `ranges` hold without a break, a gap that is `shut` being none. Pieces of
