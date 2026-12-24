@@ -143784,21 +143784,34 @@ Retries: none.
   own whole rim, five Booleans. A slit whose bisector mirrors the torus keeps the bisector's trim, eight Booleans:
   the same body, chosen by the slit's shape before anything is cut (`groove_tip::host::mirrors`).
 
-  Why both: 432 slits (half 5 and 10; zA 6.15, 7, 8; twelve tilts from -15 to 20; s at 0.2, 0.6, 0.95, 0.9999,
-  1.00005 and 1.0615 of `s*`), main against the union for all, each against `union_truth.py` at 100 500 (right:
-  within 2e-3; clean: the full check):
+  Why both (measured before the trim was split, the union for every slit, on main 2942fa090e): 432 slits a mode
+  (half 5 and 10; zA 6.15, 7, 8; twelve tilts from -15 to 20; s at 0.2, 0.6, 0.95, 0.9999, 1.00005 and 1.0615 of
+  `s*`). The union refused six untilted slits that main builds right under Sample, the torus against a bevel ("no closed
+  form yet"), so a mirrored slit keeps the bisector. These are not the figures of the code as it stands.
 
-  | | main right and clean | union right and clean | right, check undecided | union refuses |
-  |---|---|---|---|---|
-  | Sample, untilted (36) | 35 | 30 | 0 | 6 |
-  | Sample, turned (396) | 0 | 155 | 120 | 121 |
-  | Prove, untilted (36) | 30 | 30 | 0 | 6 |
-  | Prove, turned (396) | 0 | 227 | 37 | 132 |
+  As built (@BASE@), the same slits against `union_truth.py` (right: within 2e-3; clean: the full check):
 
-  The six untilted ones are refused in the union, the torus against a bevel ("no closed form yet"), and are the
-  only right bodies of main's that it lost. Of the undecided bodies 35 under Sample and 28 under Prove had bevels
-  that a rule by shape did not owe, so every united body owes the pair (`EditPairs`). At a turn of 0.001 degrees 7
-  bodies under Sample and 8 under Prove also have an edge up to 1.1e-5 off its faces (`LooseEdge`, zone 1e-5).
+@TABLE@
+
+  No slit that main has right is lost in either mode, and the six are right. No body has a finding, and none has an edge
+  that ends past the zone from a vertex that does not say so. At a turn of 0.001 degrees the truth is that slit's own (200
+  1000; it is within 1e-6 of the untilted one's). At 100 500 the truth is good to about 1.5e-3.
+
+  A corner's record: an edge of the union can end past the zone from its corner (1.6e-5 at a turn of 0.001, `0.9999 s*`, Prove).
+  The first grid had 15 such bodies with nothing on the corner to say so (`LooseEdge`); since PF7510 the Boolean gives the
+  corner the measured distance, and the edge's own record is not widened. Test `a_corner_a_bevel_ends_off_says_how_far`.
+
+  The torus's seams (`groove_tip::host_seam`): each wall's cut goes right through the tube, so in its part the circle at the
+  back of the ring cuts nothing open and goes. The union closed the ring again with a piece of a rail (tilt 15, s 0.3) or
+  a loop beside the slit (s 1.2) as the torus's cut instead. The missing stretches of the torus's own seams are now imprinted
+  on the united body and what stood in for them is taken out; one that does not come out is refused (`Seam`). Where the bevels
+  close the ring's way themselves, their rails are the torus's edges and that circle may go. Test
+  `a_turned_slit_leaves_the_toruss_own_seams`.
+
+  One pair of offsets round a rim (`setback_error`): held where both feet are within half a zone of `s` from the rim, along the
+  wall and along the torus. The bound is on the feet themselves: rim, path and feet are set beside circles, so it holds up to where
+  the rim or the path reaches the tube's turn-over, and gives nothing there. It replaces a bound on how the wedge
+  and the bend vary, which said nothing about the setback near tangency.
 
   Build wall s of the whole case (`scx-lab-pin --timing`, release, best of 3 on a shared host, one host), turned 20,
   s 1.5, zA 7.2, half 32.5: Sample 0.12 -> 1.52, Prove 0.17 -> 2.19 (main's body was 11.68 off; the pin refuses).
