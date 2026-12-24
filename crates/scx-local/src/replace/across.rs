@@ -357,11 +357,12 @@ impl Image {
             (x.lo >= lo - off && x.hi <= hi + off).then(|| {
                 // Wider than the rounding of a patch's cut at a parameter, which goes with the
                 // patch's length and not with where it lies, so that the cut patches hold the box,
-                // and one that only touches the wider box holds nothing of it.
+                // and one that only touches the wider box holds nothing of it. What is all past an end keeps
+                // the end.
                 let pad = (hi - lo) * ROUNDING;
                 [
-                    (x.lo - pad).next_down().max(lo),
-                    (x.hi + pad).next_up().min(hi),
+                    (x.lo.min(hi) - pad).next_down().max(lo),
+                    (x.hi.max(lo) + pad).next_up().min(hi),
                 ]
             })
         };
