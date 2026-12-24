@@ -82,8 +82,8 @@ pub enum Crossed {
     /// One flat wall that turns round, its own two rails changing places: what is beside it was
     /// not looked at.
     Width,
-    /// The whole wall, which runs through its own centre between two sections and is turned
-    /// round until it comes back (PF7644).
+    /// The whole wall, which runs through its own centre between two sections and back through
+    /// it: a lobe between that no section asks for (PF7644).
     Centre,
 }
 
@@ -466,9 +466,9 @@ pub enum LoftRefusal {
     BackThroughEnd,
     /// A solid loft thins to nothing between its ends: a whole slice across it is within the zone
     /// of a line, along which its wall would meet itself; or, of a loft to a point that only its
-    /// sections' heights can place, within the zone of a point (PF6872); or it comes down to a
-    /// point and opens again, which is built as two lobes that share a vertex (PF7206), but not
-    /// with a wall left out, nor where the sections share a corner.
+    /// sections' heights can place, within the zone of a point (PF6872); or its wall goes through
+    /// one point, which is built as two lobes that share a vertex (PF7206), but not with a wall
+    /// left out, nor where the sections share a corner.
     Pinched {
         /// Where across the sections, in the skin's parameter.
         at: f64,
@@ -1191,7 +1191,7 @@ impl fmt::Display for LoftError {
                 ),
                 Crossed::Centre => write!(
                     f,
-                    "the loft wall runs through its own centre between sections and comes back turned round, near v = {v}"
+                    "the loft wall runs through its own centre and back between sections, near v = {v}"
                 ),
             },
             Self::Refused(LoftRefusal::InsideOut) => write!(

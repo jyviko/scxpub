@@ -628,8 +628,8 @@ fn a_loft_that_goes_back_inside_itself_is_sound() {
 }
 
 /// No good solid: between the last two circles, of radius 1.54 and 2.89, the wall's radius runs down
-/// through 0 to -1.52 and back up. So it is drawn to a point at v = 0.6274 and at 0.9197, and is
-/// inside out between them: refused by name, with the first of the two places (row `PF7644`).
+/// through 0 to -1.52 and back up. So it is drawn to a point at v = 0.6274 and at 0.9197, with a
+/// lobe between that no section asks for: refused by name, at the first of the two (row `PF7644`).
 ///
 /// `loft_capped` through the same circles asks nothing of the kind and builds it, with solidcore's
 /// volume. The full check does not call that body clean (row `PF7027`); that the wall passes

@@ -1,10 +1,11 @@
 // Written for solidcorex. Apache-2.0.
 //! Lofts whose wall runs through its own axis between the sections (PF7644): squares or circles
 //! on one axis with a narrow one near the first. The skin's width is one cubic in the
-//! parameter up the loft. Where it goes through 0 and back the wall is turned round between, and
-//! it is refused by name. Where it only comes down to 0 the body is two lobes that share one
-//! vertex, with a warning there (PF7206). One that stays wider than that, however little, is built
-//! whole.
+//! parameter up the loft. Where it goes through 0 and back it is refused by name. Where it comes
+//! down to 0 to the last digit nothing tells whether the wall touches itself, and it is built and
+//! owes its neck. One that stays wider than that, however little, is a loft like another. Where the
+//! sections are turned half round to each other the body is two lobes that share one vertex, with a
+//! warning there (PF7206).
 
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
@@ -187,9 +188,10 @@ fn a_square_waist_that_runs_through_its_axis_is_refused() {
     }
 }
 
-/// The width that just comes down to 0, and goes up again on the same side.
+/// The width that comes down to 0 to the last digit, and goes up again on the same side: whether it
+/// touches, misses or crosses is not told, so it is built and says so.
 #[test]
-fn a_square_waist_that_touches_its_axis_is_two_lobes() {
+fn a_square_waist_that_touches_its_axis_owes_its_neck() {
     let (mut shut, mut open) = (10.0, 12.0);
     for _ in 0..60 {
         let mid = f64::midpoint(shut, open);
@@ -199,14 +201,11 @@ fn a_square_waist_that_touches_its_axis_is_two_lobes() {
             open = mid;
         }
     }
-    let w = [40.0, open, 36.0];
-    let c = cubic(w, middle(w));
-    let t = (-2.0 * c[2] + (4.0 * c[2] * c[2] - 12.0 * c[3] * c[1]).sqrt()) / (6.0 * c[3]);
-    let up = at(cubic(HEIGHTS, middle(w)), t);
-    for angle in [0.0, 0.3] {
-        let m = whole(&[0, 1, 2].map(|k| square(HEIGHTS[k], w[k], angle))).unwrap();
-        pinched_at(&m, Point3::new(0.0, 0.0, up), truth(w), 10);
-    }
+    let waist = [40.0, open, 36.0];
+    let body = squares(waist, 0.0).unwrap();
+    let got = volume_of(&body);
+    assert!((got - truth(waist)).abs() < 1e-6, "{got} {}", truth(waist));
+    assert!(owes_its_neck(&body), "{:?}", body.noted());
     // Narrower by a millionth it crosses, and wider by one it is open and a loft like another:
     // neither is taken for a point because it is small.
     let past = squares([40.0, open - 1e-6, 36.0], 0.3).err();
@@ -221,9 +220,17 @@ fn a_square_waist_that_touches_its_axis_is_two_lobes() {
     for more in [1e-6, 2e-3] {
         let wide = [40.0, open + more, 36.0];
         assert!(narrowest(wide) > 0.4 * more, "{}", narrowest(wide));
-        let got = volume_of(&squares(wide, 0.0).unwrap());
+        let body = squares(wide, 0.0).unwrap();
+        let got = volume_of(&body);
         assert!((got - truth(wide)).abs() < 1e-6, "{got} {}", truth(wide));
+        assert!(!owes_its_neck(&body), "{more} {:?}", body.noted());
     }
+}
+
+fn owes_its_neck(body: &Brep) -> bool {
+    body.noted().contains(&Basis::Sampled {
+        owed: Owed::LoftNeck,
+    })
 }
 
 fn circle(z: f64, r: f64) -> Section {

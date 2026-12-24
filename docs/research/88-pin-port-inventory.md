@@ -152180,6 +152180,26 @@ A pipe's corner is refused no more where its end circle touches the next bend be
 where it is (Brett's D108 read for direct moves of a solid: 13500 on the 30 x 20 x 20 block with half cut to 10, raised 15; 15000 before). solidcore refuses that
 move (`EdgeVanishes`, docs/12 `tread-raised-past-the-upper-top-refused`). A support pulled back into the stock is unchanged here.
 
+## PF7500 slice 1 as built (2026-12-23)
+
+Brett's D128 (`warn`): where a face is used up by an operation, or an end asked for is not reached, the body is built and one located warning per event says so.
+Kinds: `WarningKind::EndedShort` (where, reached, asked, the lost face, and what ends: `Ended::Part`, `Arm`, `Opening`) and `WarningKind::FaceUsedUp` (where, after
+what distance, how far the body stands back). The operation states the closure; nothing is guessed from a missing id. An unknown distance is `None`.
+
+- Draft (`scx-local` `roof.rs`): the roof always loses the top. Once, at the highest apex or the middle of a level stretch of ridge from the highest vertex,
+  whatever lower peaks there are. On the top within the zone it is `FaceUsedUp`, under it `EndedShort`. The middle of all the peaks is not used: over an L's ridge,
+  which turns, it stood off the body.
+- Tapered extrusion (`scx-taper` `extrude/ended.rs`), read off the planned stages. No cap at the span's end: one `Part`, at the highest place. A cap there: an `Arm`
+  (inward) or `Opening` (outward) for each place that ends. What the regions above an event leave out is a net of lines and arcs, cut at every joint on it and held
+  once though two walls run along it. What lies on a simple path from one region to another is a neck, whose end splits in two caps, and is not named, bent or cut at a
+  joint or not, one bridge or several. All else ends: what hangs by one node, a closed frame at the end of an arm too, and what leaves one region and comes back to it
+  (a tray's thin sides, a ring through a pad). Arcs are read by the angle turned, not along the chord. A place is shown at the middle of its longest stretch. `TaperFaces` and `FootedFaces` hold the warnings.
+  Limits, of the warning and not of the body: an arc that comes full turn at the very event where it meets another wall is read as one that ran out, and is not named,
+  since joints that meet do not prove an arc shrank to a point; and two copies of one ridge are known by their ends and their middles within twice the resolution, which
+  bounds nothing along the rest of an arc.
+
+Not yet: face move, face offset, direct moves; the refused rows of D128.
+
 sampled: none. retries: none.
 
 

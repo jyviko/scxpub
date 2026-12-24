@@ -18,13 +18,13 @@
 //!   both ends and longer than a point. The closed curve runs along it there and back, so two parts
 //!   of the wall meet all along it ([`LoftRefusal::Pinched`], [`super::slices`]).
 //! - **Shrunk through the centre.** Where every slice is one shape scaled, the scale is followed
-//!   from section to section ([`super::scale`]). Where it goes through 0 and back, the whole wall runs
-//!   through its centre and is turned round between ([`LoftRefusal::WallsCross`]). Where it comes
-//!   down to 0 and is not turned round, or is by the sections themselves, two solids share a point
-//!   and nothing else: each is written with its own walls up to one vertex there, which is warned of
-//!   ([`WarningKind::Pinched`](scx_brep::op::WarningKind::Pinched), PF7206). A narrow neck is built,
-//!   and one that is not proved to be any of these is too, and owes [`Owed::LoftNeck`] (PF7644). A neck of one point
-//!   is a solid that touches itself there, and is built.
+//!   from section to section ([`super::scale`]). Where it goes through 0 and back, the whole wall
+//!   runs through its centre twice, for a lobe between that no section asks for
+//!   ([`LoftRefusal::WallsCross`]). Where the sections themselves are turned half round to each
+//!   other it goes through 0 once, and two solids share a point and nothing else: each is written
+//!   with its own walls up to one vertex there, which is warned of
+//!   ([`WarningKind::Pinched`](scx_brep::op::WarningKind::Pinched), PF7206). A narrow neck is
+//!   built, and one that is not told from a point is too, and owes [`Owed::LoftNeck`] (PF7644).
 //!
 //! The pin builds such bodies, and its own check calls most of them valid
 //! (`bug:loft-walls-cross-between-sections`).
