@@ -29,16 +29,18 @@
 //!   ends, may be where the curve runs along the face's edge, which the pin reads by its
 //!   boundary-iso coincidence check: such a call is answered by the certified search.
 //! - **Reading** (the combining): roots within `tol` of each other are one; two neighbours along
-//!   the curve whose middle lies within `tol` of the surface are one run. A run of more than one
-//!   root that reaches the curve's ends at both ends is an overlap, one that reaches one of them
-//!   a touch at its nearest root; a lone root at the curve's end is a crossing there, any other,
-//!   and the nearest root of any other run, a crossing where the curve's side of the surface differs either side of it, a touch
-//!   where it does not. Each side is read where the curve's slope against the surface on that side
-//!   of the root takes it twice `tol` off, or at the middle to the neighbour there (or the
-//!   curve's end) where that is nearer, as for a touch, whose slope is none; at the next
-//!   parameter where the step rounds away. Where a side is not established (no parameter
-//!   between, no foot or normal, a distance no larger than its rounding), the call is left to
-//!   the certified search.
+//!   the curve whose middle lies within `tol` of the surface are one run, on a closed curve
+//!   across its start too. A run of more than one root that reaches the curve's ends at both
+//!   ends is an overlap, one that reaches one of them a touch at its nearest root; a lone root
+//!   at the curve's end is a crossing there. Any other run is one place, its nearest root: a
+//!   crossing where the curve's side of the surface differs either side of the run, a touch
+//!   where it does not. The side before is read from the run's first root, the side after from
+//!   its last: where the curve's slope against the surface on that side of the root takes it
+//!   twice `tol` off, or at the middle to the neighbouring run (or the curve's end) where that
+//!   is nearer, as for a touch, whose slope is none; at the next parameter where the step rounds
+//!   away. Where a side is not established (no parameter between, no foot or normal, a distance
+//!   no larger than its rounding, or than `tol` beside a run of more than one root), the call is
+//!   left to the certified search.
 //!
 //! [`Owed::CurveSurfaceSeeds`]: scx_num::cert::Owed::CurveSurfaceSeeds
 
@@ -917,6 +919,45 @@ impl Search<'_> {
         lines
     }
 
+    /// Joins a closed curve's last run to its first where they are one across its start, as
+    /// [`Search::answer`] joins its runs there: the last run's roots, a turn back, before the
+    /// first's, the start itself (read at both ends of the turn) once.
+    // perf: one foot more a closed curve whose roots are two runs or more
+    fn join_across_start(
+        &self,
+        runs: &mut Vec<Vec<Root>>,
+        budget: &mut Budget,
+    ) -> Result<(), Halt> {
+        let (Some(last), [head, .., tail]) = (runs.len().checked_sub(1), runs.as_slice()) else {
+            return Ok(());
+        };
+        let (Some(h), Some(l)) = (head.first().copied(), tail.last().copied()) else {
+            return Ok(());
+        };
+        let l = Root { t: l.t - TAU, ..l };
+        let same = (self.c.point(l.t) - self.c.point(h.t)).length() <= self.tol;
+        if !same && !self.one_run(l.t, l.uv, h.t, h.uv, budget)? {
+            return Ok(());
+        }
+        let mut merged: Vec<Root> = runs
+            .remove(last)
+            .into_iter()
+            .map(|r| Root { t: r.t - TAU, ..r })
+            .collect();
+        if let Some(head) = runs.first_mut() {
+            if same {
+                if l.gap < h.gap {
+                    head.remove(0);
+                } else {
+                    merged.pop();
+                }
+            }
+            merged.append(head);
+            *head = merged;
+        }
+        Ok(())
+    }
+
     /// The pin's combining of the roots, read as the certified answer reads its runs (module
     /// docs).
     fn read_roots(&self, mut roots: Vec<Root>, budget: &mut Budget) -> Result<Reading, Halt> {
@@ -938,19 +979,17 @@ impl Search<'_> {
         // Neighbours whose middle lies within `tol` of the surface are one run.
         let mut runs: Vec<Vec<Root>> = Vec::new();
         for r in one {
-            let mut joined = false;
-            if let Some(l) = runs.last().and_then(|run| run.last()) {
-                self.tick(budget)?;
-                let tm = 0.5 * (l.t + r.t);
-                let um = Point2::new(0.5 * (l.uv.x + r.uv.x), 0.5 * (l.uv.y + r.uv.y));
-                joined = self
-                    .float_foot(tm, um.to_array())
-                    .is_some_and(|f| self.gap(Point2::new(f[0], f[1]), tm) <= self.tol);
-            }
+            let joined = match runs.last().and_then(|run| run.last()) {
+                Some(l) => self.one_run(l.t, l.uv, r.t, r.uv, budget)?,
+                None => false,
+            };
             match runs.last_mut() {
                 Some(run) if joined => run.push(r),
                 _ => runs.push(vec![r]),
             }
+        }
+        if self.closed {
+            self.join_across_start(&mut runs, budget)?;
         }
         let (lo_end, hi_end) = (self.ce.min(), self.ce.max());
         let touch = TOUCH_REL * (lo_end.abs().max(hi_end.abs()) + 1.0);
@@ -987,57 +1026,43 @@ impl Search<'_> {
                 }
             }
             // The other roots of a run may be the same place found from the next cell, where a
-            // solve stops at the cell's wall within `tol` of the surface: a shallow crossing
-            // beside a wall. They say nothing of the curve's sides.
+            // solve stops at the cell's wall within `tol` of the surface (a shallow crossing
+            // beside a wall), or the other side of a dip under `tol`.
             let r = nearest;
             if at_lo(r) || at_hi(r) {
                 hits.extend(self.point_hit(r.t, r.uv, Contact::Crossing));
                 continue;
             }
-            // The curve's side of the surface beside the root, each way: where its slope there
-            // takes it off the surface, no farther than half way to the neighbouring run or the
-            // curve's end. Half way alone may be far past the extent, where the curve has come
-            // back to the side it left (a bore's rim across a thread's flank, PF6294). A closed
-            // curve's first and last runs are neighbours across its start (the same place read at
-            // both ends of the turn is no neighbour of itself).
-            let apart = |q: &Root| {
-                let d = self.c.point(q.t) - self.c.point(r.t);
-                d.length() > self.tol
-            };
-            let around =
-                |q: Option<&Root>, turn: f64| self.closed.then(|| q.map_or(r.t, |q| q.t) + turn);
-            let before = i
-                .checked_sub(1)
-                .and_then(|j| runs.get(j)?.last())
-                .map(|p| p.t)
-                .or_else(|| {
-                    around(
-                        runs.iter()
-                            .rev()
-                            .filter_map(|n| n.last())
-                            .find(|q| apart(q)),
-                        -TAU,
-                    )
-                })
-                .map_or(lo_end, |t| 0.5 * (t + r.t));
-            let after = runs
-                .get(i + 1)
-                .and_then(|n| n.first())
-                .map(|n| n.t)
-                .or_else(|| {
-                    around(
-                        runs.iter().filter_map(|n| n.first()).find(|q| apart(q)),
-                        TAU,
-                    )
-                })
-                .map_or(hi_end, |t| 0.5 * (t + r.t));
+            // The curve's side of the surface before the run's first root and after its last:
+            // where its slope there takes it off the surface, no farther than half way to the
+            // neighbouring run or the curve's end. Half way alone may be far past the extent,
+            // where the curve has come back to the side it left (a bore's rim across a thread's
+            // flank, PF6294). A closed curve's first and last runs are neighbours across its
+            // start, a lone run its own.
+            let before = match i.checked_sub(1) {
+                Some(j) => runs.get(j).and_then(|n| n.last()).map(|n| n.t),
+                None if self.closed => runs.last().and_then(|n| n.last()).map(|n| n.t - TAU),
+                None => None,
+            }
+            .map_or(lo_end, |t| 0.5 * (t + first.t));
+            let after = match runs.get(i + 1) {
+                Some(n) => n.first().map(|n| n.t),
+                None if self.closed => runs.first().and_then(|n| n.first()).map(|n| n.t + TAU),
+                None => None,
+            }
+            .map_or(hi_end, |t| 0.5 * (t + last.t));
+            // Within `tol` of the surface the curve has not left a run of several roots.
+            let least = if run.len() > 1 { self.tol } else { 0.0 };
             self.tick(budget)?;
-            let read = |side, limit| {
-                self.beside(r, side, limit)
-                    .and_then(|t| self.side_at(t, r.uv))
+            let read = |from: &Root, side, limit| {
+                self.beside(from, side, limit)
+                    .and_then(|t| self.side_at(t, from.uv))
+                    .filter(|d| d.abs() > least)
             };
-            let (Some(a), Some(b)) = (read(Approach::Below, before), read(Approach::Above, after))
-            else {
+            let (Some(a), Some(b)) = (
+                read(first, Approach::Below, before),
+                read(last, Approach::Above, after),
+            ) else {
                 return Ok(Reading::Undecided);
             };
             let contact = if (a > 0.0) == (b > 0.0) {
@@ -1045,7 +1070,13 @@ impl Search<'_> {
             } else {
                 Contact::Crossing
             };
-            hits.extend(self.point_hit(r.t, r.uv, contact));
+            // A run joined across a closed curve's start holds roots a turn back.
+            let t = if self.closed && r.t < lo_end {
+                r.t + TAU
+            } else {
+                r.t
+            };
+            hits.extend(self.point_hit(t, r.uv, contact));
         }
         hits.sort_by(order);
         dedup(&mut hits, self.tol);
@@ -1542,7 +1573,17 @@ mod tests {
 
     /// The reading of the roots `ts` of `c` with the flat sheet, one place wanted: `None` where
     /// undecided.
-    fn reading((c, ce): &(Curve, Extent1d), ts: &[f64]) -> Option<(Point3, Contact)> {
+    fn reading(c: &(Curve, Extent1d), ts: &[f64]) -> Option<(Point3, Contact)> {
+        let places = places(c, ts)?;
+        match places.as_slice() {
+            [place] => Some(*place),
+            _ => panic!("one point wanted: {places:?}"),
+        }
+    }
+
+    /// The reading of the roots `ts` of `c` with the flat sheet, points alone wanted: `None`
+    /// where undecided.
+    fn places((c, ce): &(Curve, Extent1d), ts: &[f64]) -> Option<Vec<(Point3, Contact)>> {
         let s = sheet(0.0);
         let Surface::Nurbs(n) = &s else { panic!() };
         let hulls = s.hulls().unwrap();
@@ -1558,10 +1599,19 @@ mod tests {
         };
         let roots = ts.iter().map(root).collect();
         match search.read_roots(roots, &mut Budget::unlimited()).unwrap() {
-            Reading::Hits(hits) => match hits.as_slice() {
-                [CurveSurfaceHit::Point { point, contact, .. }] => Some((*point, *contact)),
-                _ => panic!("one point wanted: {hits:?}"),
-            },
+            Reading::Hits(hits) => Some(
+                hits.iter()
+                    .map(|h| match h {
+                        CurveSurfaceHit::Point {
+                            t, point, contact, ..
+                        } => {
+                            assert!(ce.min() <= *t && *t <= ce.max(), "{h:?}");
+                            (*point, *contact)
+                        }
+                        CurveSurfaceHit::Overlap { .. } => panic!("points wanted: {hits:?}"),
+                    })
+                    .collect(),
+            ),
             Reading::Undecided => None,
             Reading::SideRun => panic!("no run"),
         }
@@ -1614,17 +1664,77 @@ mod tests {
     }
 
     /// Two roots of a curve that stays on one side of the sheet but for less than the
-    /// tolerance between them are one touch.
+    /// tolerance between them are one touch, whichever of them is the nearer. At the deepest
+    /// dip a step from one root to twice the tolerance off, by the slope there, ends short of
+    /// the other root, inside the dip.
     #[test]
     fn two_roots_of_a_dip_under_the_tolerance_are_a_touch() {
         for up in [1.0, -1.0] {
-            for dip in [0.0, 5e-7] {
+            for (dip, r) in [(0.0, 7e-4), (5e-7, 7e-4), (6.4e-7, 8e-4)] {
                 let z = [0.25 - dip, -0.25 - dip, 0.25 - dip].map(|z| up * z);
                 let c = over(2, &z, 0.0, 0.5, 2.0);
-                let (_, contact) = reading(&c, &[-7e-4, 7e-4]).unwrap();
-                assert_eq!(contact, Contact::Tangent, "{up} {dip}");
+                for ts in [[-r, r], [-r, r + 1e-6], [-r - 1e-6, r]] {
+                    let got = reading(&c, &ts).map(|(_, contact)| contact);
+                    assert_eq!(got, Some(Contact::Tangent), "{up} {dip} {ts:?}");
+                }
             }
         }
+    }
+
+    /// A run past which the curve goes no farther than the tolerance from the sheet before it
+    /// ends has no side there, and nothing is claimed.
+    #[test]
+    fn a_run_whose_side_is_not_past_the_tolerance_is_undecided() {
+        for up in [1.0, -1.0] {
+            let after = over(1, &[-up, 0.0, up * 5e-7], 0.0, 1.0, 2.0);
+            assert_eq!(reading(&after, &[0.0, 0.5]), None, "{up}");
+            let before = over(1, &[up * 5e-7, 0.0, -up], 0.0, 1.0, 2.0);
+            assert_eq!(reading(&before, &[-0.5, 0.0]), None, "{up}");
+        }
+    }
+
+    /// A circle of radius 2 from `origin` along `x`, turning towards `y`, over `[0, TAU]`.
+    fn circle(origin: Point3, x: Vec3, y: Vec3) -> (Curve, Extent1d) {
+        let frame = Frame::new(origin, x.cross(y), x).unwrap();
+        let c = Circle::new(frame, Length::from_mm(2.0), Sense::Forward).unwrap();
+        (Curve::from(c), Extent1d::new(0.0, TAU).unwrap())
+    }
+
+    /// Roots on both sides of a circle's start are one run across it: a shallow crossing there
+    /// with a root beside it is one crossing, and a dip under the tolerance one touch. A circle
+    /// lying in the sheet has no side past its run.
+    #[test]
+    fn a_run_goes_on_across_a_circles_start() {
+        let mid = Point3::new(4.0, 4.0, 0.0);
+        for up in [1.0, -1.0] {
+            let tilted = Vec3::new(0.0, fmath::cos(0.1), up * fmath::sin(0.1));
+            let c = circle(mid, Vec3::X, tilted);
+            let half = 0.5 * TAU;
+            for ts in [
+                vec![0.0, half, TAU - 4e-6, TAU],
+                vec![0.0, half, TAU - 4e-6],
+                vec![0.0, 4e-6, half, TAU],
+                vec![4e-6, half, TAU],
+            ] {
+                let got = places(&c, &ts).unwrap();
+                assert_eq!(got.len(), 2, "{ts:?}: {got:?}");
+                for (p, contact) in got {
+                    assert_eq!(contact, Contact::Crossing, "{ts:?}");
+                    assert!(p.z.abs() < 1e-9, "{ts:?}: {p:?}");
+                }
+            }
+            // z = up (2 - 2 cos t - dip), its lowest place at the start
+            let dip = 6.4e-7;
+            let z = Vec3::new(0.0, 0.0, up);
+            let c = circle(mid + z * (2.0 - dip), -z, Vec3::X);
+            for ts in [[8e-4, TAU - 8e-4], [8.01e-4, TAU - 8e-4]] {
+                let got = reading(&c, &ts).map(|(_, contact)| contact);
+                assert_eq!(got, Some(Contact::Tangent), "{up} {ts:?}");
+            }
+        }
+        let flat = circle(mid, Vec3::X, Vec3::new(0.0, 1.0, 0.0));
+        let quarters = [0.0, 0.25, 0.5, 0.75, 1.0].map(|f| f * TAU);
+        assert_eq!(places(&flat, &quarters), None);
     }
 
     /// A corner of the curve on the sheet, steep on one side and shallow on the other, both
