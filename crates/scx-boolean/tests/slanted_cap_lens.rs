@@ -68,15 +68,20 @@ fn volume(b: &Brep) -> f64 {
 /// `slope` a unit towards the axis (away from it where negative), its seam `turn` round from the
 /// line the other rod touches it along; and its volume.
 fn capped(slope: f64, turn: f64) -> (Brep, f64) {
+    capped_toward(slope, 0.0, turn)
+}
+
+/// [`capped`], the cap climbing towards `heading` round from the axis.
+fn capped_toward(slope: f64, heading: f64, turn: f64) -> (Brep, f64) {
     let foot = -10.0 - 10.0 * slope.abs();
     let whole = rod(0.0, foot, TALL + 25.0 * slope.abs(), turn);
     let l = slope.hypot(1.0);
-    let (up, along) = (
-        Vec3::new(slope / l, 0.0, 1.0 / l),
-        Vec3::new(1.0 / l, 0.0, -slope / l),
-    );
+    let (h, k) = (heading.cos(), heading.sin());
+    let up = Vec3::new(slope * h / l, slope * k / l, 1.0 / l);
+    let along = Vec3::new(h / l, k / l, -slope / l);
+    let side = up.cross(along);
     let half = 200.0;
-    let corner = Point3::new(R, 0.0, LEVEL) - along * half - Vec3::Y * half;
+    let corner = Point3::new(R, 0.0, LEVEL) - along * half - side * half;
     let over = made::block(
         &Frame::new(corner, up, along).unwrap(),
         [mm(2.0 * half); 3],
@@ -86,7 +91,7 @@ fn capped(slope: f64, turn: f64) -> (Brep, f64) {
     .body;
     let cut = run(&whole, &over, BooleanOp::Subtract).body;
     // The cap's height over the axis times the section.
-    (cut, PI * R * R * (LEVEL + R * slope - foot))
+    (cut, PI * R * R * (LEVEL + R * slope * h - foot))
 }
 
 /// The area two circles of radius `R` sunk `d` into each other share: twice the segment of
@@ -104,53 +109,92 @@ fn a_slanted_cap_under_the_zone_leaves_the_rods_apart() {
             let vb = PI * R * R * TALL;
             for d in [1e-6, 5e-6, 8e-6, 9.99e-6] {
                 let b = rod(2.0 * R - d, 0.0, TALL, 0.0);
-                for (p, q, op, how, solids, left) in [
-                    (&a, &b, BooleanOp::Union, Removal::Collapsed, 2, va + vb),
-                    (&b, &a, BooleanOp::Union, Removal::Collapsed, 2, va + vb),
-                    (&a, &b, BooleanOp::Subtract, Removal::Closed, 1, va),
-                    (&b, &a, BooleanOp::Subtract, Removal::Closed, 1, vb),
-                    (&a, &b, BooleanOp::Intersect, Removal::Opened, 0, 0.0),
-                    (&b, &a, BooleanOp::Intersect, Removal::Opened, 0, 0.0),
-                ] {
-                    let tag = format!("{degrees} degrees, seam {turn}, {d}, {op:?}");
-                    let done = run(p, q, op);
-                    let body = &done.body;
-                    let found = body.regions().filter(|r| r.is_solid()).count();
-                    assert_eq!(found, solids, "{tag}");
-                    let [r] = body.removed() else {
-                        panic!("{tag}: removed {:?}", body.removed());
-                    };
-                    assert_eq!(r.how, how, "{tag}");
-                    // Each side of the lens is wider than its chord, over the rods' common height.
-                    let chord = 2.0 * (R * d - 0.25 * d * d).sqrt();
-                    assert!(chord * LEVEL <= r.area, "{tag}: area {}", r.area);
-                    assert!(lens(d) * LEVEL <= r.bound, "{tag}: bound {}", r.bound);
-                    assert!(
-                        (done.report.warnings.iter()).any(
-                            |w| matches!(w.kind, WarningKind::FeatureRemoved { how } if how == r.how)
-                        ),
-                        "{tag}: not named"
-                    );
-                    if solids > 0 {
-                        let v = volume(body);
-                        assert!((v - left).abs() <= 1e-12 * left, "{tag}: {v} for {left}");
-                        let f = full(body);
-                        assert!(f.is_clean(), "{tag}: {f:?}");
-                    }
+                left_out(
+                    (&a, va),
+                    (&b, vb),
+                    d,
+                    &format!("{degrees} degrees, seam {turn}"),
+                );
+            }
+        }
+    }
+}
+
+/// With the plain rod's own seam in the lens, on the line the rods touch along or beside it, the
+/// seam meets the cap past its rim: up to 1.1e-4 for a cap at 85 degrees. It leaves the capped rod at the
+/// rim, where the rods' touch ends, and the operations answer as they do with the seam elsewhere (PF7776).
+#[test]
+fn a_seam_in_the_lens_leaves_the_capped_rod_at_its_rim() {
+    for (degrees, heading) in [
+        (-73.0_f64, 0.0_f64),
+        (45.0, 0.0),
+        (73.0, 0.0),
+        (73.0, 40.0),
+        (85.0, 0.0),
+        (85.0, 40.0),
+    ] {
+        for turn in [0.0, 1.0] {
+            let slope = degrees.to_radians().tan();
+            let (a, va) = capped_toward(slope, heading.to_radians(), turn);
+            let vb = PI * R * R * TALL;
+            for d in [1e-6, 5e-6, 8e-6, 9.99e-6] {
+                for off in [0.0, 3e-4] {
+                    let b = rod(2.0 * R - d, 0.0, TALL, PI + off);
+                    let of = format!("{degrees} degrees towards {heading}, seams {turn} {off}");
+                    left_out((&a, va), (&b, vb), d, &of);
                 }
             }
         }
     }
 }
 
-/// Past the resolution the rods cross under a slanted cap as under a square one.
+/// Every operation on the rods `a` and `b`, of volumes `va` and `vb`, sunk `d` into each other, leaves
+/// the lens out, named and recorded, in both orders.
+fn left_out((a, va): (&Brep, f64), (b, vb): (&Brep, f64), d: f64, of: &str) {
+    for (p, q, op, how, solids, left) in [
+        (a, b, BooleanOp::Union, Removal::Collapsed, 2, va + vb),
+        (b, a, BooleanOp::Union, Removal::Collapsed, 2, va + vb),
+        (a, b, BooleanOp::Subtract, Removal::Closed, 1, va),
+        (b, a, BooleanOp::Subtract, Removal::Closed, 1, vb),
+        (a, b, BooleanOp::Intersect, Removal::Opened, 0, 0.0),
+        (b, a, BooleanOp::Intersect, Removal::Opened, 0, 0.0),
+    ] {
+        let tag = format!("{of}, {d}, {op:?}");
+        let done = run(p, q, op);
+        let body = &done.body;
+        let found = body.regions().filter(|r| r.is_solid()).count();
+        assert_eq!(found, solids, "{tag}");
+        let [r] = body.removed() else {
+            panic!("{tag}: removed {:?}", body.removed());
+        };
+        assert_eq!(r.how, how, "{tag}");
+        // Each side of the lens is wider than its chord, over the rods' common height.
+        let chord = 2.0 * (R * d - 0.25 * d * d).sqrt();
+        assert!(chord * LEVEL <= r.area, "{tag}: area {}", r.area);
+        assert!(lens(d) * LEVEL <= r.bound, "{tag}: bound {}", r.bound);
+        assert!(
+            (done.report.warnings.iter())
+                .any(|w| matches!(w.kind, WarningKind::FeatureRemoved { how } if how == r.how)),
+            "{tag}: not named"
+        );
+        if solids > 0 {
+            let v = volume(body);
+            assert!((v - left).abs() <= 1e-12 * left, "{tag}: {v} for {left}");
+            let f = full(body);
+            assert!(f.is_clean(), "{tag}: {f:?}");
+        }
+    }
+}
+
+/// Past the resolution the rods cross under a slanted cap as under a square one, and the plain
+/// rod's seam in the lens, or away from it, crosses the cap.
 #[test]
 fn a_slanted_cap_past_the_zone_keeps_the_lens() {
     for degrees in [17.0_f64, 45.0, 85.0] {
         let (a, va) = capped(degrees.to_radians().tan(), 1.0);
         let vb = PI * R * R * TALL;
-        for d in [1.1e-5, 3e-5] {
-            let b = rod(2.0 * R - d, 0.0, TALL, 0.0);
+        for (d, seam) in [(1.1e-5, 0.0), (1.1e-5, PI), (3e-5, 0.0), (3e-5, PI)] {
+            let b = rod(2.0 * R - d, 0.0, TALL, seam);
             // The cap falls by the slope over the lens's depth: under `d` of its height.
             let shared = lens(d) * LEVEL;
             for (op, left) in [
@@ -158,7 +202,7 @@ fn a_slanted_cap_past_the_zone_keeps_the_lens() {
                 (BooleanOp::Subtract, va - shared),
                 (BooleanOp::Intersect, shared),
             ] {
-                let tag = format!("{degrees} degrees, {d}, {op:?}");
+                let tag = format!("{degrees} degrees, {d}, seam {seam}, {op:?}");
                 let body = run(&a, &b, op).body;
                 assert!(body.removed().is_empty(), "{tag}: {:?}", body.removed());
                 assert_eq!(body.regions().filter(|r| r.is_solid()).count(), 1, "{tag}");
