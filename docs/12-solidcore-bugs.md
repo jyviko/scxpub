@@ -8033,3 +8033,13 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (pin 4ea5c83307, fixes on, `Engine::Port`): four curves of length 0 at -3.1e-6 and two at each of the others, and no error. At `g` = 0 it answers the whole arc (0.571092). Its other engine (`Engine::Ssi`) answers it at all six. Its Booleans still build the cube at that size at the exact volume, 7672.90367.
 - scx (main 90597165b5): one curve at -3.1e-6 and 0 in both modes and at 3.1e-6 under Sample; under Prove it refuses 3.1e-6 (`Unresolved`). The other three windows were not asked with both tori cut there.
 - Row: none (the pin's answer only). Seen: pin 4ea5c83307.
+### `net-ball-cut-a-hair-past-its-poles`
+
+**A ball given as a net, its centre on a block's top and its axis turned a hair off it, is cut from the block or joined to it at a wrong volume, at some places of its seam.**
+- Input: the block 5 x 5 x 5 under `z = 0`, a ball of radius 0.975 about the middle of its top, turned to a net (`turn_to_nurbs`), its axis `(cos t, 0, sin t)`, its seam turned `s` about the axis from `+y`.
+- Truth: 125 less or plus `2 pi 0.975^3 / 3 = 1.94121`.
+- solidcore (pin d917cbe37f, the application's fixes on, run): joined at `t = 2e-5`: 1.941 short at `s` 0 and pi, 1.915 short at -pi/2, 1.222 short at 2.0; at `t = 1e-5`, `s` -pi/2, 1.915 short. Subtracted: 3.882 too much
+  left at `t = 1e-5`, `s` 0.4; 2.237 too little at `t = 6e-5`, `s` 0. Its own check has findings on each of the seven. Of 84 such cuts it refuses two more and gives one whose volume it cannot read.
+- Not looked for: the cause.
+- scx (PF8192): the closed-form volume and Full clean at six of the seven; the subtraction at `t = 1e-5`, `s` 0.4 is refused (PF8194).
+- Evidence: `crates/scx-boolean/tests/half_net_balls.rs` `a_cut_a_hair_past_a_net_balls_poles_turns_once_round_them` (cuts of this family; the pin's figures are from a probe). Seen: pin d917cbe37f.
