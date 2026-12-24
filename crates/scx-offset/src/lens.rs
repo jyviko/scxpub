@@ -1320,7 +1320,7 @@ fn spline_lens(
             (None, None) => return Ok(None),
         },
     };
-    let Some(uv) = f.uv_box().and_then(|b| b.intersect(net.domain())) else {
+    let Some(uv) = f.net_cover() else {
         return Ok(None);
     };
     let least = keep - tol;
@@ -1879,7 +1879,7 @@ fn far(face: Face<'_>, about: About) -> Option<f64> {
             if !positive {
                 return None;
             }
-            let uv = face.uv_box()?.intersect(s.domain())?;
+            let uv = face.net_cover()?;
             for p in net_hull(s, uv, 1)? {
                 most = most.max(about.from(p));
             }

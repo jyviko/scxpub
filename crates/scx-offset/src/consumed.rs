@@ -153,7 +153,7 @@ pub(crate) fn extent_from(face: Face<'_>, from: Point3, u: Vec3) -> Option<(f64,
             if !positive {
                 return None;
             }
-            let uv = face.uv_box()?.intersect(s.domain())?;
+            let uv = face.net_cover()?;
             for p in net_hull(s, uv, 1)? {
                 take(u.dot(p - from), 0.0);
             }

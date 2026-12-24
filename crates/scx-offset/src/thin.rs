@@ -237,7 +237,7 @@ fn thin_feature(
                 let positive = s
                     .weights()
                     .is_none_or(|w| w.points().iter().all(|&x| x > 0.0));
-                let uv = face.uv_box()?.intersect(s.domain())?;
+                let uv = face.net_cover()?;
                 if !positive {
                     return None;
                 }

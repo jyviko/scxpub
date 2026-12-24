@@ -161576,4 +161576,11 @@ Replaces two lines of slice 2 above: "refused by name (`EdgeVanishes`) at 4 and 
 - Tests (`scx-offset` `used_up.rs`, each body built under both proof modes with the same warnings, Full check clean): three to five sides, at 3.9, 4 and 9, on planes, with the floor or the top and bottom on nets, and with every face on one; the ridge; the
   walls moved in; the refusals.
 
+- **Past a net's end (12-25, t2 1272Q).** The control points enclose a net over its own parameters alone; past an open end it goes on as its last span's polynomial. `Face::net_cover` gives the
+  parameters that hold the whole face, and none for a face that runs past an open end by more than a billionth of the end span (times the least weight over the largest). It reads the loops' own box: the uv box and `uv_cover` are cut to an open end, and hide what runs past it. `outward_flat` reads it, with the stored
+  homogeneous points of a net with weights. So do the bounds of a net face in `scx-offset` (`consumed::extent`, `lens::far`, the lens on a net, `thin`'s net faces), which cut the face's box to the
+  net's domain before and so left out what ran past it, or past the cut of a period.
+- Tests, `scx-local` `delete.rs`: `a_lid_on_a_flat_net_over_five_walls_closes_as_on_a_plane` (plain deletion) and `a_face_that_runs_on_past_the_end_of_a_flat_net_is_not_read_as_flat` (last row 6e-9
+  up, 5e-7 half a zone past the end, as far as a finished body lets a face run on with no bound recorded).
+
 sampled: none new; on nets the meets of walls and floor owe what they owed (`MarchCert`, `GateLiftSampled`) under Sample, nothing under Prove. retries: none. slow-downs: each flat net beside a moved face has its control points read once or more per offset; not measured.
