@@ -156686,6 +156686,11 @@ slow-downs: none on what built before; the cases above were refused. One blend a
 - The class is read where the wall's rail runs (`seed_param`, as for a stand-in, PF6347). Read at the spine circle's own middle, half a
   turn off the run, the rail had left the wall and the ball's centre was taken at the circles' other crossing, 38.8 off: `holes` and
   `along` at rp 9, which built before, were refused `geom_pcurve`.
+- What counts as an arc (`spindle::nurbs_circle`, 12-24): control triples are Bezier triples only with the knots at the domain's ends
+  doubled as the inner ones are. With `[0,0,0,1,2,3]` a quarter arc's points and weights draw a curve that agrees with the circle at one
+  end, position and tangent, and leaves it by 1.8e-3 a little on; it read as a spindle and is declined now, both ways round. A
+  joint's tangents are held to the coordinates' rounding over the legs' own lengths, no longer over the distance from the origin
+  squared: a kink of half a degree passed 1e6 away. Holds for every caller of `Revolution::spindle`.
 - The reading is not kept: `Blend::stood_over`, the only way into a `BlendNet`, drops it, so a body reads back from its record with
   the same surfaces. No record version moves.
 - Bodies against volumes integrated without a kernel, Sample:
