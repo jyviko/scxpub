@@ -659,6 +659,57 @@ fn a_barely_turned_slits_rails_cross_once_at_the_root() {
     }
 }
 
+/// Row `PF8339`: slits turned by a thousandth of a degree the one way, at and past the wrap. Both
+/// bevels close on themselves and their seams stand 9e-6 apart along the curve they meet in,
+/// which was closed on the wrong side of the second seam and refused. Turned the other way the
+/// seams come in the other order, and that built. Volumes by the ray integral of
+/// [`a_turned_slits_rail_that_leaves_the_toruss_window_is_united`].
+#[test]
+fn a_hair_turned_slits_bevels_meet_across_both_their_seams() {
+    for proofs in [Proofs::Sample, Proofs::Prove] {
+        turned_at_union(-0.001, (8.0, 10.0), 3.174_044, proofs, 68_845.620_217);
+        turned_at_union(-0.001, (8.0, 10.0), 3.369_080, proofs, 68_808.042_491);
+    }
+    turned_at_union(
+        -0.001,
+        (7.0, 10.0),
+        3.181_909,
+        Proofs::Prove,
+        68_810.430_888,
+    );
+}
+
+/// The third slit of [`a_hair_turned_slits_bevels_meet_across_both_their_seams`] under Sample: at its
+/// volume, with nothing found wrong. The full check may leave one pair undecided, the torus against
+/// a bevel, as close as it allows; it does so turned either way.
+#[test]
+fn a_hair_turned_slit_under_sample_leaves_the_torus_and_a_bevel_at_most() {
+    let (half, s) = (10.0, 3.181_909);
+    let body = grooved_turned(true, 7.0, half, -0.001, Proofs::Sample);
+    let (out, _) = chamfer_under(&body, &rims(&body), s, Proofs::Sample).unwrap();
+    of_volume("turned -0.001, zA 7", &out, half, s, 68_810.430_888);
+    let report = with_cx(|cx| scx_check::check(&out, cx, scx_check::Scope::Full).unwrap());
+    assert!(report.list.is_empty(), "{report:?}");
+    assert_eq!(report.class, scx_check::Class::Solid);
+    let torus = |f| matches!(out.face(f).unwrap().surface(), Surface::Torus(_));
+    let bevel = |f| matches!(out.face(f).unwrap().surface(), Surface::Procedural(_));
+    match report.undecided.as_slice() {
+        [] => {}
+        [
+            scx_check::Undecided::FacesCross {
+                a,
+                b,
+                why: scx_check::Why::AtAllowance,
+                ..
+            },
+        ] => assert!(
+            (torus(*a) && bevel(*b)) || (torus(*b) && bevel(*a)),
+            "{report:?}"
+        ),
+        _ => panic!("{report:?}"),
+    }
+}
+
 /// [`a_turned_slits_bevels_trim_each_other_where_they_meet`]'s slit at 15 degrees, past the wrap,
 /// cut and chamfered under Prove.
 #[test]
