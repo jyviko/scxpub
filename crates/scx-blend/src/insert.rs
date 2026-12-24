@@ -770,10 +770,11 @@ pub enum InsertError {
         /// The edge that meets it, or whose rail does (the piece itself where no one edge does).
         edge: EdgeId,
     },
-    /// A corner of one round and two of one radius that bend the other way whose ball is not
-    /// rolled (row `PF6656`, [`crate::corner`]'s rolled corner): its rounds are built in two
-    /// passes, and here they cannot be. The one pass's patch is no round of the asked radius
-    /// there, so none is built.
+    /// A corner of one round and two of one radius whose ball is not rolled: the two bend the
+    /// other way (row `PF6656`, [`crate::corner`]'s rolled corner), or all three bend alike and
+    /// the one lies between leaning walls (row `PF8003`, [`corner::leaning_rim`]). Its rounds are
+    /// built in two passes, and here they cannot be. The one pass's patch is no round of the
+    /// asked radius there, so none is built.
     RollRefused {
         /// The corner's vertex.
         vertex: VertexId,
@@ -1922,8 +1923,8 @@ impl fmt::Display for InsertError {
             ),
             Self::RollRefused { why, .. } => write!(
                 f,
-                "the corner's ball is not rolled round the odd round and along the two beside it: \
-                 {why} (row PF6656)"
+                "the corner's ball is not rolled along the corner's rounds in two passes: \
+                 {why} (rows PF6656, PF8003)"
             ),
             Self::ClosedTurn { cause, .. } => write!(
                 f,
@@ -3448,7 +3449,8 @@ fn mixed_setback_checked(
     }
 }
 
-/// Why a corner's ball is not rolled ([`InsertError::RollRefused`], row `PF6656`).
+/// Why a corner's ball is not rolled ([`InsertError::RollRefused`], rows `PF6656` and
+/// `PF8003`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum RollRefusedWhy {
@@ -3459,7 +3461,9 @@ pub enum RollRefusedWhy {
     /// The odd round is built and leaves each edge of the pair its piece, but no run of edges
     /// between that round and the face the two share joins the pieces: the round ends off that
     /// face, or something else lies between; or, beside nets, the run turns where it meets a
-    /// piece by more than the second pass rolls on over. The first pass's own refusals, an
+    /// piece by more than the second pass rolls on over. Between leaning walls (row `PF8003`):
+    /// the two equal rounds are built, and leave no one mitre from the wall edge's piece to the
+    /// face they share. The first pass's own refusals, an
     /// intersection not decided among them, are never this: they are returned as they are.
     NoArc,
     /// An edge of the pair comes back to the corner: it has no far end.
@@ -3490,7 +3494,9 @@ impl fmt::Display for RollRefusedWhy {
             Self::NoRoom => {
                 "the round built first leaves an edge beside it too little established room"
             }
-            Self::NoArc => "the round built first leaves no arc between the edges beside it",
+            Self::NoArc => {
+                "what is built first leaves no arc or mitre for the other rounds to run along"
+            }
             Self::Closed => "an edge beside the round built first comes back to the corner",
             Self::Shared => {
                 "the round to be built first runs on to a corner that cannot be built after it"
@@ -12479,7 +12485,12 @@ fn saddle_first(
     // for want of room comes after the first pass. The decision reads the whole plan, whose edges each pass
     // traces again: a tenth of a net's blend
     let rolled = corner::saddle::rolled(body, plan, asks, opts, &held)?;
-    let Some(saddle) = rolled.or(saddle) else {
+    // then a smaller round between two leaning walls (row PF8003, the pin's order): the rim it
+    // runs into first, and along that rim's mitre; a selection with a corner above keeps those
+    let Some(saddle) = rolled
+        .or(saddle)
+        .or_else(|| corner::leaning_rim::leaning_rim(body, plan, asks, opts))
+    else {
         return Ok(None);
     };
     // beside nets a smaller odd round goes second, along the crease of the larger two (row
@@ -12491,19 +12502,37 @@ fn saddle_first(
             why: SetbackWhy::UnequalSizes,
         }
     })?;
-    let done = saddle_passes(body, plan, asks, opts, &saddle, cx, budget)?;
+    let done = match saddle_passes(body, plan, asks, opts, &saddle, cx, budget)? {
+        Passed::Built(done) => *done,
+        // the rim left no one mitre at a wall: the setback would take off more than the ball,
+        // without a word (the pin refuses it too)
+        Passed::NoMitre(vertex) => {
+            return Err(InsertError::RollRefused {
+                vertex,
+                why: RollRefusedWhy::NoArc,
+            });
+        }
+    };
     // what the choice of the passes rests on, on the body: each pass traced its rounds again
     let mark = cx.scratch.owed_mark();
     for &owed in &saddle.owed {
         cx.scratch.rest_on(owed);
     }
-    Ok(done.map(|b| settled(b, cx, mark)))
+    Ok(Some(settled(done, cx, mark)))
+}
+
+/// What the two passes of a saddle answer ([`saddle_passes`]).
+enum Passed {
+    /// Both passes built.
+    Built(Box<Blended>),
+    /// The first pass built and left no one mitre to run on along at the corner of this vertex.
+    NoMitre(VertexId),
 }
 
 /// The two passes of `saddle` ([`saddle_first`], [`rim_passes`]): its first edges,
 /// then what they left of the others with what they left at each corner
-/// ([`corner::saddle::Along`]). `None` only where a rim's mitre is not found after a first pass
-/// that built (its turn there was not mitred).
+/// ([`corner::saddle::Along`]). [`Passed::NoMitre`] names the first corner whose rim's mitre is
+/// not found after a first pass that built (its turn there was not mitred).
 ///
 /// # Errors
 ///
@@ -12516,7 +12545,7 @@ fn saddle_passes(
     saddle: &corner::saddle::Saddle,
     cx: &mut Cx<'_>,
     budget: &mut Budget,
-) -> Result<Option<Blended>, InsertError> {
+) -> Result<Passed, InsertError> {
     // the asks split by edge: the odd edges first, each part keeping its ask's size and section
     let part = |odd: bool| -> (Vec<BlendAsk>, Vec<usize>) {
         let mut out = Vec::new();
@@ -12626,18 +12655,24 @@ fn saddle_passes(
                 // was swept or filled, as its options may ask, so the passes do not apply
                 corner::saddle::Along::Mitre { plane, rim } => {
                     let planes = first.done.changes.faces.kept(plane);
-                    let mitre = body
+                    let run = body
                         .vertex(c.vertex)
                         .and_then(|v| corner::curved_rim::wall_top(at, &pieces[0], v.point()))
-                        .and_then(|top| {
-                            corner::curved_rim::wall_mitre(at, &first.made, rim, top, &planes)
+                        .map_or_else(Vec::new, |top| {
+                            corner::leaning_rim::run_on(
+                                at,
+                                &first.made,
+                                rim,
+                                &pieces[0],
+                                top,
+                                &planes,
+                            )
                         });
-                    match mitre {
-                        Some(mitre) => vec![mitre],
-                        // beside nets the one pass is another solid (row PF7351)
-                        None if c.nets => Vec::new(),
-                        None => return Ok(None),
+                    // beside nets the one pass is another solid (row PF7351)
+                    if run.is_empty() && !c.nets {
+                        return Ok(Passed::NoMitre(c.vertex));
                     }
+                    run
                 }
             };
             // Neither can happen once the first pass built (the pin's `NoRoom` here is never
@@ -12817,9 +12852,10 @@ fn saddle_passes(
     let report = reported(&out, budget.used() + work);
     let built = Blended::new(Done::new(out, changes, report), made, fills);
     if swallowed.is_empty() {
-        return Ok(Some(built));
+        return Ok(Passed::Built(Box::new(built)));
     }
-    settle_swallowed(body, plan, asks, opts, &swallowed, taken, built, cx).map(Some)
+    settle_swallowed(body, plan, asks, opts, &swallowed, taken, built, cx)
+        .map(|done| Passed::Built(Box::new(done)))
 }
 
 /// A blend's rim and walls as [`corner::curved_rim`] takes them in two passes.
@@ -12967,10 +13003,12 @@ fn rim_passes(
     let noted = cx.scratch.owed_mark();
     let made = saddle_passes(body, &rim.plan, asks, opts, &rim.saddle, cx, &mut budget);
     cx.scratch.note_charged(budget.used());
-    if !matches!(made, Ok(Some(_))) {
+    if !matches!(made, Ok(Passed::Built(_))) {
         drop(cx.scratch.take_warnings(noted));
     }
     match made {
+        Ok(Passed::Built(made)) => Ok(Some(*made)),
+        Ok(Passed::NoMitre(_)) => Ok(None),
         Err(e)
             if !matches!(
                 e.kind(),
@@ -12979,7 +13017,7 @@ fn rim_passes(
         {
             Ok(None)
         }
-        made => made,
+        Err(e) => Err(e),
     }
 }
 

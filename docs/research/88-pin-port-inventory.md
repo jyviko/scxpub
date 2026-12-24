@@ -160198,3 +160198,25 @@ and by `offset_faces` as `NoRoom`, the pin's name for it (d917cbe37f, rod, cones
 - **Open.** The body itself: the space made without the gap gives it. The direct move of the offset crate (`direct::move_faces`) builds these by a cut with the whole plane.
 - **Solidcore** (d917cbe37f) refuses a block's top moved past the floor of a square blind hole, in both commands.
 - **slow-downs:** one convexity reading per edge of a hole of the moved face or its outline, only where the space is made. **retries:** none. **sampled:** none.
+
+## PF8003 as built (12-24): a smaller round between leaning walls runs on along the rim's mitre (pin #36890)
+
+The narrow face of a frustum has its rim rounded `R` and the edges between its walls rounded `r < R`. One pass filled the corner with a setback,
+which takes off more than the ball does: 10.635 for 9.003 mm3 at 25 degrees, `R` 2, `r` 1.
+
+- `corner::leaning_rim` (pin `mixed_saddle::{leaning_rim_plan, rim_corner, picks_joined_to_pairs, wall_mitre, mitres_at}`): the rim's rounds first,
+  then the wall edge's round on along their mitre to the point where the rails cross. Chosen from the plan before anything is built. Where the walls
+  lean apart, the short edge the farther-reaching round cuts in the other wall joins the two (`run_on`). A corner without the room, or whose edges are joined
+  another way too, keeps its setback, as in the pin.
+- The joint (`trace`, own): on the mitre the ball's centre is the mitre scaled towards the axes' meeting, so at the wall edge's end it touches both
+  rounds on their rails. Where the walls stand square to the rim that ball is also in the section square to the wall edge; where they lean it
+  is not, and the two links ended on two balls (`InsertError::Rib`). The wall edge's link now runs on to the section that holds the mitre's ball,
+  the route a turned joint already takes. Only between a mitre of two equal cylinders and a link that is none; the short edge
+  between walls that lean apart is met the same way at both its ends.
+- `insert::rim` took every concave edge at a rim's rounds for an inside corner, to be rounded before the rim. In a pocket the floor's rounds are
+  hollow and bend as the wall edge does, so a rim of 4 was asked round a corner of 1 (`TooTight`). It now asks which way the rounds bend. Beside convex rounds a concave edge is an inside corner as before.
+- A first pass that leaves no such mitre is refused (`RollRefused NoArc`) at the corner that lacks it, not filled: the fill is another solid.
+- Result: 0.001, 5, 15 and 25 degrees, six pairs of radii, one, two and four corners, in one blend and with the rim rounded first: each takes off what
+  an integral over the ball's centres gives (no kernel in it), Full clean: 144 cells, run before the joint rule took in a
+  marched mitre; the tests ran on the final rule. Walls leaning 20 and 5 degrees: 2.683136, by a count of points 2.6835 (0.0012). The pin refuses `R` 8, `r` 6 at 5 and 15 degrees.
+- Tests: `leaning_rim`. sampled: none added. retries: none. slow-downs: two passes in place of one at these corners only.

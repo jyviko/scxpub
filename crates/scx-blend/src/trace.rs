@@ -2047,7 +2047,24 @@ fn trace_links(
         } else {
             edge.start().id()
         };
-        if settled(k, next) || still(a) || still(b) || !chain.turns_at(v) {
+        // row PF8003: a smooth joint of a link on its centre curve (a mitre of two rounds): the
+        // ball there touches both rounds on their rails, and where the walls lean it is not in
+        // the next link's section square to its edge
+        let centred = |r: &Run| -> Result<bool, TraceError> {
+            let spine = r.blend().spine().single();
+            let rounds = r.blend().supports().each_ref().map(|s| match s.surface() {
+                Surface::Cylinder(c) => Some(c.radius()),
+                _ => None,
+            });
+            Ok(
+                matches!(rounds, [Some(a), Some(b)] if (a - b).mm().abs() <= r.tolerance())
+                    && matches!(spine, Some(Curve::Ellipse(_) | Curve::Nurbs(_)))
+                    && spine != Some(curve_of(body, r.sole())?.0),
+            )
+        };
+        let on_centre = [centred(a)?, centred(b)?];
+        let turns = chain.turns_at(v);
+        if settled(k, next) || still(a) || still(b) || !(turns || on_centre[0] != on_centre[1]) {
             continue;
         }
         let (ea, eb) = (usize::from(la.is_forward()), usize::from(!lb.is_forward()));
@@ -2066,7 +2083,13 @@ fn trace_links(
             continue;
         }
         let mut moved = None;
-        for (from, fe, to, te, j) in [(a, ea, b, eb, next), (b, eb, a, ea, k)] {
+        for (from, fe, to, te, j, leads) in [
+            (a, ea, b, eb, next, on_centre[0]),
+            (b, eb, a, ea, k, on_centre[1]),
+        ] {
+            if !turns && !leads {
+                continue;
+            }
             let Some((c, _)) = centre::end_ball(body, from, fe, budget)? else {
                 continue;
             };

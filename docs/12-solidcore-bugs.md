@@ -8054,3 +8054,12 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
   "bad loop orientation" or a gap in uv, and the same with the turned ball as a net; at the third 380.06 for 904.78, whichever is a net. The other orders of the first two are right.
 - scx (PF7889, PF8328): right and Full clean at all of these, nets too, but the first turn with the turned ball's net first, which it refuses.
 - Evidence: crates/scx-boolean/tests/pole_nets.rs. Row: PF8328. Seen: pin c72e97cac7.
+
+### `square-corner-takes-more-than-the-ball`
+
+**Where a smaller round runs into two equal rounds of a rim square to it, solidcore's corner takes off more than the ball does.**
+- Input: a block 50 x 30 x 14, its top's rim rounded `R` and its four upright edges `r`: `R` 4 or 8, `r` 3, in one blend.
+- Truth: an integral over the ball's centres, no kernel in it: the uprights take off 97.575330 and 86.142011 mm3 more than the rim alone.
+- solidcore (c72e97cac7, its own test's figures): 97.858437 and 87.557549.
+- scx: 97.575330 and 86.142011, Full clean.
+- Evidence: `crates/scx-blend/tests/leaning_rim.rs` `a_square_corner_and_a_larger_round_keep_their_corners`. Row: none (scx right).
