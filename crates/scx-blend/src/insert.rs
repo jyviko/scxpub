@@ -34147,7 +34147,45 @@ fn against_rib(
                     Err(side)
                 }
             }),
+        // an exact round whose edge a neighbour made off it by less than the reach
+        (Err(PcurveError::NoClosedForm { .. }), exact) => section_along(
+            exact,
+            &rib.on_blend().reversed(),
+            -mid(span),
+            (curve, over),
+            res,
+        )
+        .map(|geom| (geom, None))
+        .ok_or(side),
         (Err(_), _) => Err(side),
+    })
+}
+
+/// The middle of an interval.
+fn mid(e: Extent1d) -> f64 {
+    0.5 * (e.min() + e.max())
+}
+
+/// A join's section on an exact round, `line`, its middle at the parameter `middle`, as the
+/// pcurve of the join's edge: the same line with its middle at the edge's. The edge is the
+/// neighbour's section there, which an exact round holds only where the two sections are one;
+/// a neighbour whose spine is fitted puts its ball off this one's by the fit (row `PF7913`:
+/// 3.3e-6 mm, past the resolution, where the spine of a sampled run is), and the edge is then
+/// no curve of the round's though its ends met. `None` where the line is seen farther from the
+/// edge than the intersection tolerance a join's section is held to, at its ends or between;
+/// what gap there is [`Insert::owe_between`] reads and records with the use.
+fn section_along(
+    surface: &Surface,
+    line: &Curve2,
+    middle: f64,
+    (curve, over): (&Curve, Extent1d),
+    res: Resolution,
+) -> Option<UseGeom> {
+    let shift = scx_curve::ParamShift::try_affine(mid(over) - middle, 1.0)?;
+    let pc = line.reparametrized(shift)?;
+    seen_within(surface, (&pc, curve, over), res.xsect()).then_some(UseGeom::Pcurve {
+        curve: pc,
+        interval: over,
     })
 }
 
@@ -34227,6 +34265,10 @@ fn with_rib(
                     stop,
                 )
             })
+        }
+        (Err(PcurveError::NoClosedForm { .. }), exact) if !own => {
+            section_along(exact, rib.on_blend(), mid(rib.over()), (curve, over), res)
+                .map(|geom| Ok((geom, None)))
         }
         (Err(_), _) => None,
     };
@@ -36321,6 +36363,47 @@ mod tests {
             panic!("{:?}", read(&thin));
         };
         assert!(gap.mm() >= zone.mm() / 4100.0, "{gap:?}");
+    }
+
+    /// Row `PF7913`: a join's edge a neighbour made just off an exact round, over an
+    /// interval of its own, takes the round's own section with the middles one; one farther off
+    /// than a join's sections may stand takes none.
+    #[test]
+    fn a_section_on_an_exact_round_follows_an_edge_just_off_it() {
+        use super::{UseGeom, section_along};
+        use scx_curve::{Circle, Curve};
+        use scx_num::extent1d::Extent1d;
+        use scx_num::frame::{Frame, Sense};
+        use scx_num::units::{Length, Resolution};
+        use scx_num::vector3d::{Point3, Vec3};
+        use scx_surface::{Cylinder, Surface, pcurve_of};
+
+        let res = Resolution::default();
+        let r = Length::from_mm(2.0);
+        let arc = |x: f64, turn: f64| {
+            let (s, c) = fmath::sin_cos(turn);
+            let at = Frame::new(Point3::new(x, 0.0, 0.0), Vec3::Z, Vec3::new(c, s, 0.0));
+            Curve::Circle(Circle::new(at.unwrap(), r, Sense::Forward).unwrap())
+        };
+        let round = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
+        let round = Surface::Cylinder(Cylinder::new(round, r, Sense::Forward).unwrap());
+        // the round's own section from half a radian on
+        let own = Extent1d::new(0.5, 1.5).unwrap();
+        let line = pcurve_of(&arc(0.0, 0.0), &round, own, res).unwrap();
+        // the same arc from its own start, off the round by `x`
+        let over = Extent1d::new(0.0, 1.0).unwrap();
+        let read = |x: f64| section_along(&round, &line, 1.0, (&arc(x, 0.5), over), res);
+        let off = 0.75 * res.xsect().mm();
+        assert!(pcurve_of(&arc(off, 0.5), &round, over, res).is_err());
+        let Some(UseGeom::Pcurve { curve, interval }) = read(off) else {
+            panic!("{:?}", read(off));
+        };
+        assert_eq!(interval, over);
+        for t in [0.0, 0.3, 1.0] {
+            let gap = (round.point(curve.point(t)) - arc(off, 0.5).point(t)).length();
+            assert!((gap - off).abs() < 1e-9, "{t}: {gap:e}");
+        }
+        assert!(read(3.0 * res.xsect().mm()).is_none());
     }
 
     #[test]

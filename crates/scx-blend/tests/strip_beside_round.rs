@@ -575,13 +575,19 @@ fn a_bare_end_rounded_a_little_narrower_than_its_side_builds() {
     }
 }
 
-/// The same on a spline side of three pieces, whose first leaves the wall steeper. Volumes as in
+/// The same on a spline side of three pieces, whose first leaves the wall steeper, and at the
+/// side's own radius, where the arc's round is the still ball's sphere and a sampled neighbour's
+/// section stands a few millionths off it. Volumes as in
 /// [`a_bare_end_rounded_a_little_narrower_than_its_side_builds`].
 #[test]
-fn a_bare_end_beside_a_fitted_side_builds_a_little_narrower() {
+fn a_bare_end_beside_a_fitted_side_builds_up_to_its_side_s_radius() {
     for proofs in MODES {
         let (b, end) = fitted_side_rounded(proofs);
-        for (r, want) in [(1.7, 10922.687011233), (1.9, 10919.541918885)] {
+        for (r, want) in [
+            (1.7, 10922.687011233),
+            (1.9, 10919.541918885),
+            (2.0, 10917.831526621),
+        ] {
             let what = format!("{proofs:?}, r {r}");
             let out = round(proofs, &b, &end, r).unwrap_or_else(|e| panic!("{what}: {e}"));
             assert_no_fault(&out, &what);

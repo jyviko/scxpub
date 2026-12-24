@@ -161579,8 +161579,11 @@ as written, or at the net's own knots, for one span's. One test each, run on the
   beside exact rounds only; its rail's crossing of the seam goes with it, so that the next link ends at the ball and not at the
   old corner's plane. The crossing's bound is a stretch of the seam past whose ends the ball stands off the wall's offset to either side.
   Only at a joined end whose plane misses both balls. The pin (`point_on_plane_solve`) lets the plane move as it converges.
-- **Also left, both refused before:** on the lab case's fitted side the chain at 2 under Sample (`blend_rib`: a joint's section is not
-  taken on the next piece's face; Prove builds it), and the chain with every face stored as a net (`trace_station`).
+- **The chain at 2 beside a fitted side, under Sample** (`blend_rib`; Prove built it). The still ball's face is a sphere, and the joint's
+  edge is its neighbour's section: under Sample the neighbour's fitted spine puts it 3.3e-6 mm off the sphere, past the resolution
+  that makes a curve one of the sphere's. The use then takes the sphere's own section, its middle at the edge's
+  (`insert::section_along`), where every sample is within the intersection tolerance, and the gap is recorded with it as any
+  joint's is. One route in both modes; under Prove the two sections are one.
 - **The top edge at 2.** Its other rail leaves through the end arc's foot, a corner of the side's wall and of its round.
   `leave::through_vertex` takes the wall. Where the first rail crosses a smooth seam onto a face that holds the corner too, that face
   is the end face of both (`plan::through_corners`), and cuts the round there as it does at every smaller radius. Where it shares more
