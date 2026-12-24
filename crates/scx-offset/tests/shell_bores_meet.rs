@@ -10,6 +10,7 @@
 use core::f64::consts::{FRAC_PI_2, PI};
 
 use scx_brep::Brep;
+use scx_num::cert::Owed;
 use scx_num::fmath::{asin, cos, sin, tan};
 
 use crate::sc_b11::{
@@ -189,10 +190,18 @@ fn block_of_two(cut: [f64; 2]) -> f64 {
     skin - void
 }
 
+/// `b` with nothing owed to a second route: the split was chosen from the body, or from the
+/// cavity's source with the cut dropped, before any offset.
+fn chosen(case: &str, b: &Brep) {
+    let retried = b.noted().iter().any(|n| n.owed() == Some(Owed::ScxRetry));
+    assert!(!retried, "{case}: ScxRetry");
+}
+
 /// An edge of the block chamfered or rounded beside the two bores (row PF7865), just under, at
 /// and past the size at which the void keeps a cut of its own there. The void's round is smaller
 /// by the wall; its chamfer's leg by `2 (2 - sqrt 2)`, its plane moved in by the wall with the
-/// sides. With none of its own the void's corner is sharp.
+/// sides. With none of its own the void's corner is sharp. The split is chosen up front but
+/// beside a round the void keeps, which is tangent to its sides.
 #[test]
 fn an_edge_cut_smaller_than_the_wall_beside_bores_whose_grown_walls_meet() {
     let bores = [
@@ -204,13 +213,16 @@ fn an_edge_cut_smaller_than_the_wall_beside_bores_whose_grown_walls_meet() {
         .fold(block([0.0; 3], [40.0; 3]), |b, t| cut(&b, t));
     let made = shelled(&part, &[], 2.0).unwrap();
     holds("sharp", &made, 20, block_of_two([0.0; 2]));
+    chosen("sharp", &made);
     let edge = [[0.0, 0.0, 20.0]];
     for leg in [1.0, 1.1, 1.3, 2.0, 2.5] {
         let inner = (leg - 2.0 * (2.0 - 2.0_f64.sqrt())).max(0.0);
         let made = shelled(&chamfer(&part, &edge, leg), &[], 2.0).unwrap();
         let faces = if inner > 0.0 { 22 } else { 21 };
         let taken = [0.5 * leg * leg, 0.5 * inner * inner];
-        holds(&format!("chamfer {leg}"), &made, faces, block_of_two(taken));
+        let case = format!("chamfer {leg}");
+        holds(&case, &made, faces, block_of_two(taken));
+        chosen(&case, &made);
     }
     for r in [1.0, 1.9, 2.0, 2.1, 5.0] {
         let inner = (r - 2.0_f64).max(0.0);
@@ -218,7 +230,11 @@ fn an_edge_cut_smaller_than_the_wall_beside_bores_whose_grown_walls_meet() {
         let faces = if inner > 0.0 { 22 } else { 21 };
         let corner = 1.0 - 0.25 * PI;
         let taken = [corner * r * r, corner * inner * inner];
-        holds(&format!("round {r}"), &made, faces, block_of_two(taken));
+        let case = format!("round {r}");
+        holds(&case, &made, faces, block_of_two(taken));
+        if inner <= 0.0 {
+            chosen(&case, &made);
+        }
     }
 }
 

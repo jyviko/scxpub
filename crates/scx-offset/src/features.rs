@@ -16,8 +16,8 @@
 //!
 //! **The pockets.** A pocket is the faces reached across one loop of a face `F`, flooding
 //! without crossing `F`. It counts only when every edge it shares with the rest of the body
-//! lies on that loop, the loop is not `F`'s outer one (across which lies the rest of the body:
-//! read as a pocket, a block's sides took the bores in them along, row `PF7865`), every such
+//! lies on that loop, the loop is not proved `F`'s outer one (deleting what lies across that leaves
+//! `F` no boundary: read as a pocket, a block's sides took the bores in them along, row `PF7865`), every such
 //! edge is convex along its whole length (the pocket opens
 //! through `F`; a boss's rim is concave), something of the body stays beside `F`, and the
 //! pocket's deletion closes: it drops that loop from `F` (`scx_local`'s loop drop). A piece
@@ -163,7 +163,7 @@ pub(crate) fn pockets(body: &Brep, cx: &Cx<'_>) -> Option<Vec<Feature>> {
         }
         let loops = f.loops().count();
         for lp in f.loops() {
-            // Beyond a face's outer loop is the rest of the body, never a pocket of the face.
+            // A proved outer loop cannot start this pocket flood: the face stays, and needs it.
             if lp.record().is_outer(f.surface()) == Some(true) {
                 continue;
             }
@@ -648,9 +648,14 @@ impl Bore {
     /// features: within the grown radius, and, for a bore ended by a single flat floor square
     /// to it, on the open side of the floor moved on by the wall. A bore that is a whole
     /// feature run through has no floor. `None` where the feature that holds the face is
-    /// neither.
+    /// neither, or is not the only one that does.
     fn grown(&self, body: &Brep, found: &[Feature], wall: f64) -> Option<Vec<Limit>> {
-        let f = found.iter().find(|f| f.faces.contains(&self.face))?;
+        // In two features (one a flood that took this one in), neither is read as the bore: the
+        // larger one's other faces are sides of the body without it.
+        let mut holds = found.iter().filter(|f| f.faces.contains(&self.face));
+        let (Some(f), None) = (holds.next(), holds.next()) else {
+            return None;
+        };
         let (at, along) = self.axis;
         let mut limits = vec![Limit::Round {
             at,
@@ -1050,26 +1055,35 @@ mod tests {
         ));
     }
 
-    /// The box of 40 about the origin with a bore of radius 2 from its left side along x to a
-    /// flat floor at x = 0, and one of radius 2 through it along z at (`off`, 0).
-    fn floored_beside_through(off: f64, cx: &mut Cx<'_>) -> Brep {
-        let frame = |p: Point3, z: Vec3, x: Vec3| Frame::new(p, z, x).unwrap();
-        let corner = frame(Point3::new(-20.0, -20.0, -20.0), Vec3::Z, Vec3::X);
-        let blk = scx_make::block(&corner, [40.0; 3].map(mm), cx)
+    /// The block [0, 40]^3 less a bore for each of `bores`, in their order: from a point along
+    /// a direction, its radius and depth.
+    fn drilled(bores: &[([f64; 3], Vec3, f64, f64)], cx: &mut Cx<'_>) -> Brep {
+        let blk = scx_make::block(&Frame::WORLD, [40.0; 3].map(mm), cx)
             .unwrap()
             .body;
-        let floored = frame(Point3::new(0.0, 0.0, 0.0), -Vec3::X, Vec3::Y);
-        let through = frame(Point3::new(off, 0.0, -30.0), Vec3::Z, Vec3::X);
-        [(floored, 30.0), (through, 60.0)]
-            .into_iter()
-            .fold(blk, |body, (at, deep)| {
-                let tool = scx_make::cylinder(&at, mm(2.0), mm(deep), cx).unwrap().body;
-                boolean(&body, &tool, BooleanOp::Subtract, cx).unwrap().body
-            })
+        bores.iter().fold(blk, |body, &(from, along, r, deep)| {
+            // Square to the direction, which is along an axis.
+            let x = Vec3::new(along.y.abs(), along.z.abs(), along.x.abs());
+            let at = Frame::new(from.into(), along, x).unwrap();
+            let tool = scx_make::cylinder(&at, mm(r), mm(deep), cx).unwrap().body;
+            boolean(&body, &tool, BooleanOp::Subtract, cx).unwrap().body
+        })
     }
 
-    /// Row PF7690: under a wall of 2 the floored bore grows to x = 2 and the other begins at
-    /// `off - 4`. At 7 a millimetre lies between them, though their axes end 7 apart and the
+    /// A bore of radius 2 along x to a flat floor at the block's middle, x = 20, and one of
+    /// radius 2 through it along z, `off` past that floor.
+    fn floored_beside_through(off: f64, cx: &mut Cx<'_>) -> Brep {
+        drilled(
+            &[
+                ([0.0, 20.0, 20.0], Vec3::X, 2.0, 20.0),
+                ([20.0 + off, 20.0, 0.0], Vec3::Z, 2.0, 40.0),
+            ],
+            cx,
+        )
+    }
+
+    /// Row PF7690: under a wall of 2 the floored bore grows 2 past its floor and the other begins
+    /// `off - 4` past it. At 7 a millimetre lies between them, though their axes end 7 apart and the
     /// grown radii add to 8; at 5 they share the millimetre from 1 to 2. At 6 they touch, and
     /// a tenth to either side of that they overlap or do not.
     #[test]
@@ -1086,7 +1100,7 @@ mod tests {
         ] {
             let body = floored_beside_through(off, cx);
             let got = bores_meet(&body, &BTreeSet::new(), -2.0, cx).unwrap();
-            assert_eq!(got, want, "second axis at x = {off}");
+            assert_eq!(got, want, "second axis {off} past the floor");
         }
     }
 
@@ -1115,14 +1129,79 @@ mod tests {
         let none = BTreeSet::new();
         let body = floored_beside_through(5.0, cx);
         for (corner, size) in [
-            ([10.0, 10.0, 10.0], 20.0),
-            ([10.0, 10.0, 10.0], 5.0),
-            ([2.0, -3.0, 8.0], 6.0),
+            ([30.0, 30.0, 30.0], 20.0),
+            ([30.0, 30.0, 30.0], 5.0),
+            ([22.0, 17.0, 28.0], 6.0),
         ] {
             let at = Frame::new(corner.into(), Vec3::Z, Vec3::X).unwrap();
             let tool = scx_make::block(&at, [mm(size); 3], cx).unwrap().body;
             let cut = boolean(&body, &tool, BooleanOp::Subtract, cx).unwrap().body;
             assert!(!bores_meet(&cut, &none, -2.0, cx).unwrap(), "{corner:?}");
+        }
+    }
+
+    /// Rows PF7690, PF7865: two bores of radius 3 and 18 deep, the second's axis 6 past the
+    /// first's floor and its own floor 2 above the first's axis, share a point once grown by 2.
+    /// Half way between the two floors is none: it is past the first's moved floor. Both are
+    /// pockets whichever of the two drilled faces is read first, and whichever bore is cut
+    /// first.
+    #[test]
+    fn both_bores_are_pockets_whichever_drilled_face_is_read_first() {
+        let doc = Document::default();
+        let mut plain = PlainCx::new();
+        let cx = &mut plain.cx(&doc);
+        let none = BTreeSet::new();
+        // The pair, and its images with x and z changed over and drilled from the far sides.
+        let pairs = [
+            [
+                ([0.0, 20.0, 20.0], Vec3::X, 3.0, 18.0),
+                ([24.0, 20.0, 40.0], -Vec3::Z, 3.0, 18.0),
+            ],
+            [
+                ([20.0, 20.0, 0.0], Vec3::Z, 3.0, 18.0),
+                ([40.0, 20.0, 24.0], -Vec3::X, 3.0, 18.0),
+            ],
+            [
+                ([40.0, 20.0, 20.0], -Vec3::X, 3.0, 18.0),
+                ([16.0, 20.0, 0.0], Vec3::Z, 3.0, 18.0),
+            ],
+        ];
+        for [a, b] in pairs {
+            for bores in [[a, b], [b, a]] {
+                let body = drilled(&bores, cx);
+                let found = pockets(&body, cx).unwrap();
+                let sizes: Vec<_> = found.iter().map(|f| (f.faces.len(), f.through)).collect();
+                assert_eq!(sizes, [(2, false); 2], "{bores:?}");
+                assert!(bores_meet(&body, &none, -2.0, cx).unwrap(), "{bores:?}");
+            }
+        }
+    }
+
+    /// Row PF7865: a bore run through leaves by a hole of the far side, and is one pocket of
+    /// its wall alone beside a floored one, whichever of them is cut first and whichever side
+    /// it is drilled from.
+    #[test]
+    fn a_bore_run_through_is_a_pocket_beside_a_floored_one() {
+        let doc = Document::default();
+        let mut plain = PlainCx::new();
+        let cx = &mut plain.cx(&doc);
+        let floored = ([0.0, 20.0, 20.0], Vec3::X, 2.0, 20.0);
+        for through in [
+            ([25.0, 20.0, 0.0], Vec3::Z, 2.0, 40.0),
+            ([25.0, 20.0, 40.0], -Vec3::Z, 2.0, 40.0),
+            ([25.0, 0.0, 20.0], Vec3::Y, 2.0, 40.0),
+        ] {
+            for bores in [[floored, through], [through, floored]] {
+                let body = drilled(&bores, cx);
+                let found = pockets(&body, cx).unwrap();
+                let mut sizes: Vec<_> = found.iter().map(|f| (f.faces.len(), f.through)).collect();
+                sizes.sort_unstable();
+                assert_eq!(sizes, [(1, true), (2, false)], "{bores:?}");
+                assert!(
+                    bores_meet(&body, &BTreeSet::new(), -2.0, cx).unwrap(),
+                    "{bores:?}"
+                );
+            }
         }
     }
 }

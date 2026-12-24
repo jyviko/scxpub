@@ -157449,7 +157449,8 @@ as a wall's, and the route into the walls plans no circular foot. solidcore buil
 - `drop::hollow_dropped` now asks `features::bores_meet` of the source, as `shell::hollow_choosing` asks it of the body, and takes the split
   on the same proof, before any offset. No second route after it.
 - `features::pockets` read what lies across a face's outer loop as a pocket of the face: from the block's side the other sides and the bore
-  in them were one "pocket", so that bore was no bore to the proof. Beyond an outer loop is the rest of the body, and it is passed over. The
+  in them were one "pocket", so that bore was no bore to the proof. A proved outer loop cannot start this pocket flood: the split keeps the
+  face, which needs that loop. This is about pockets only; a cut may still be bounded by an outer edge (the notches are searched apart). The
   sharp block is now proved too: it takes the split up front and owes no `ScxRetry`.
 - Volumes, scx, closed form and solidcore alike: sharp 19133.907479; chamfer 1, 1.9, 2, 2.1: 19113.907479, 19071.258389, 19066.260726,
   19061.223064; round 1, 1.9, 2, 2.1, 5: 19125.323406, 19102.918974, 19099.571185, 19096.128972, 18988.836638. The void keeps a round past the
@@ -157463,7 +157464,7 @@ as a wall's, and the route into the walls plans no circular foot. solidcore buil
 - NURBS twins: refused, and not by the cut: one bore held as a net in a plain block is refused `Replace(Seam)` with no cut at all, and a
   round of 1 as a net `WallTooThin`, room 1. solidcore builds every twin run (the block with no bore, one and two, sharp and cut by 1, and
   the drum), the volumes above. The proof reads stored cylinders only.
-- Cost: instructions of the shell alone, release, one core, millions (Prove, Sample, solidcore): sharp block 43, 45, 1718 (829 before, by the
-  refused offset and the split after it); chamfer 1: 44, 46, 1738; round 1: 44, 46, 2780 (both refused before); one bore and a
+- Cost: instructions of the shell alone, release, one core, millions (Prove, Sample, solidcore): sharp block 43, 45, 1718 (829 on this
+  stack with the old pocket reading, by the refused offset and the split after it); chamfer 1: 44, 46, 1738; round 1: 44, 46, 2780 (both refused before); one bore and a
   chamfer of 1: 8, 8, unchanged; the drum 4260, 4158, 6126, unchanged.
 - sampled: none. retries: none new. pin-shape: the choice is made from the source up front, the pin from its trimmed offsets.
