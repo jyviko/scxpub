@@ -259,7 +259,10 @@ fn slots_end(stood: &Frame) {
 /// Taken off, integrated apart from the kernel (each wall foot 1 along the cylinder's own section in
 /// the plane square to the rim; the same to 1e-10 over 24, 48 and 80 stations, and with a level top
 /// the closed form above): over the arc 1.8036751510, past its end down to the side's plane
-/// 0.4910465671, and along the straight side `(8 sqrt(1.09) + 0.1) / 2`.
+/// 0.4910465671, and along the straight side `(8 sqrt(1.09) + 0.1) / 2`. A wall foot stands
+/// `0.3 / sqrt(1.09)` further along the slot than its station, so beside the arc's ends the wall
+/// it is on is the cylinder's and no more the side's plane: 0.0012233760 less on the picked side,
+/// and 0.0010909085 more past the open end.
 #[test]
 fn a_held_chamfer_s_rail_ends_past_its_run_on_a_sloping_top() {
     let (r, d, straight, k) = (0.9, 1.0, 8.0, 0.3);
@@ -294,7 +297,8 @@ fn a_held_chamfer_s_rail_ends_past_its_run_on_a_sloping_top() {
     let whole = 400.0 * (10.0 - 8.0 * k)
         - 2.0 * r * (10.0 * straight - 0.5 * k * straight * straight)
         - (5.0 * PI * r * r + k * 2.0 * r * r * r / 3.0);
-    let want = whole - 1.803_675_151_0 - 0.491_046_567_1 - 0.5 * (straight * q + k / 3.0);
+    let side = 0.5 * (straight * q + k / 3.0) - 0.001_223_376_0;
+    let want = whole - 1.803_675_151_0 - (0.491_046_567_1 + 0.001_090_908_5) - side;
     let area = (straight * q + PI * (r + d) * q) * d * 2.0_f64.sqrt();
     let room = body.resolution().approx().mm() * area;
     assert!(room < 1e-3, "{room}");
