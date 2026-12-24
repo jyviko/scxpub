@@ -159283,3 +159283,24 @@ clean with no volume sign. Case: `still_ball.rs`'s hollow corner, the front edge
 - Tests: `planes_beside_a_round_about_a_post_move_with_their_corner` (pin volumes of the moved block rounded afresh), `planes_beside_a_rolling_round_in_two_pieces_move_with_their_corner` (the reproduction's walls, against scx's own
   fresh round). Sampled: none new (`MixedCorner`, `ThreeTwoRib` as before). Retries: none. Work added: a walk over the faces beside each round of the chain. Not measured.
 - Left: with the post leaning 0.05 off the block scx refuses the round itself (`ThreeTwo`, no crossing found), and the pin builds it, 7154.6384.
+
+## PF8011 as built (12-24): an edge keeps its record when its body is turned, moved or scaled
+
+- Case: a rounded body whose blend's edge stands 1e-6 off its faces and says so. The volume closes the faces onto an edge only where a record says there is a gap
+  (`scx-mass` `closing`). `Bounds::map` made a certificate it could not follow onto a blend's definition `Unproven`, and dropped it when it was inside the resolution. With no
+  record there is no gap to close, so the volume moved with the point it is taken about: 2.3e-3 mm^3 for a point 1000 mm away, against 1.2e-6 stated.
+- Measured on eight lab bodies (`tapered_stadium` raised fillets on nets, `variable_fillets` smooth loops and corners), as made, moved, turned, halved, doubled, and turned and
+  halved. Under Prove 22 of the 32 moved, turned or halved poses leaked, and none of the others: doubling gives every edge a record. Under Sample none did: a debt was never
+  dropped. Now none of the 96 does, the worst shift 0.0006 of what is stated, and no check finds more.
+- Now an edge keeps its record at any size. A vertex, which no integral reads, still drops one inside the resolution.
+- `Recorded::beyond(zone)`: whether a record says more than none does, a length past the resolution or a proof owed. The readers that chose a route by whether there is a
+  record ask that instead: `flat::wall` and `kept_lines`, the tight box's edges, `motion::ends`, `direct::slide`, `rim::local`.
+- `Insert::owe_between` measures an edge's uses where its length is inside the resolution with no proof behind it: that length was read on the edge's old faces. A certified length and
+  a debt are passed over as before.
+- A body scaled up and back now has the resolution on its edges, as its uses had before. It is edited as the body never scaled (`scaled_up_and_back`).
+- The pin drops a tolerance a scale takes inside its resolution (`transform_scales_each_tolerance_wr507`, ported as `recorded_bounds_ride_isometries_and_scale_with_similarities`); here
+  the edge's stays, and that test says so.
+- Not changed: `scx-local` `replace` and the boolean's `on_own_faces` still read any record on an edge; a turned body takes the route the unturned one takes there.
+- Tests: `mass_pose::a_turned_or_scaled_body_keeps_its_edges_records` (a pocket's four floor edges at a varying radius; fails before), `mended::an_edge_keeps_the_length_of_a_proof_the_map_does_not_follow`,
+  `scaled_up_and_back`, `an_edge_that_records_more_than_the_resolution_is_met_again`.
+- sampled: none. retries: none. splits: none.
