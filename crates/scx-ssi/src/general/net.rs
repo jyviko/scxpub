@@ -27,7 +27,11 @@ pub(crate) struct Net {
     pub(crate) h: [Bernstein2; 3],
     /// The weight, positive over the square.
     pub(crate) w: Bernstein2,
-    /// A bound of `|H / W - S|` at every uv of the piece, `S` the surface's own point.
+    /// A bound of `|H / W - S|` at every uv of the piece, `S` the surface's own point there in exact
+    /// arithmetic, on whichever copy of a closed net `uv` lies. It covers no evaluated point. Its
+    /// readers compare exact surfaces: the field path's signs (`field::Bounds`) and the boxes of
+    /// its overlaps, `Implicit::planar`, `same_place`'s gap and a closed form's image
+    /// (`rim_curves::image`).
     pub(crate) delta: f64,
     /// A bound of the distance of each coefficient of `h` and of `w` from the surface's own;
     /// infinite where the surface is not one polynomial over the piece ([`strayed`]).
@@ -253,7 +257,7 @@ fn way(n: &NurbsSurface<3>, spans: &Extent2d, by: [f64; 2]) -> Option<(f64, [f64
         let (mut least, mut far) = (f64::INFINITY, 0.0_f64);
         for (h, w) in &about {
             least = least.min(w.lo);
-            far = far.max(size(h) / w.lo);
+            far = cmax(up(size(h) / w.lo), far);
         }
         let (mut step, mut each) = (0.0, [0.0_f64; 2]);
         let ways = [(p, q + 1), (q, 1)].into_iter().zip(by).zip(held.widths);
@@ -269,7 +273,7 @@ fn way(n: &NurbsSurface<3>, spans: &Extent2d, by: [f64; 2]) -> Option<(f64, [f64
                 }
                 if let Some((g, v)) = about.get(k + stride) {
                     let d = [g[0] - h[0], g[1] - h[1], g[2] - h[2]];
-                    turn = turn.max(size(&d) + far * (*v - *w).mag());
+                    turn = cmax(up(size(&d) + up(far * (*v - *w).mag())), turn);
                     if let (Some((a, _)), Some((b, _))) =
                         (held.net.get(k), held.net.get(k + stride))
                     {
@@ -280,15 +284,20 @@ fn way(n: &NurbsSurface<3>, spans: &Extent2d, by: [f64; 2]) -> Option<(f64, [f64
                     turns[1] = turns[1].max((*v - *w).mag());
                 }
             }
-            step += by * (degree as f64) * turn / (least * width.lo);
+            // The step over the span's width and the turn over the weight first: neither ratio has
+            // the scale of the parameters or of the weights, where the product of the two divisors
+            // can leave the doubles and take the term with it. Each is rounded up past underflow,
+            // and one that overflows gives no bound.
+            let share = up(up(by / width.lo) * (degree as f64));
+            step = up(step + up(share * up(turn / least)));
             for (each, turn) in each.iter_mut().zip(turns) {
-                *each += by * (degree as f64) * turn / width.lo;
+                *each = up(*each + up(share * turn));
             }
         }
         // the new bound first: one that is no number is kept
-        most = cmax(up(up(step)), most);
+        most = cmax(step, most);
         for (part, each) in parts.iter_mut().zip(each) {
-            *part = cmax(up(up(each)), *part);
+            *part = cmax(each, *part);
         }
     }
     (most.is_finite() && parts.iter().all(|x| x.is_finite())).then_some((most, parts))
@@ -296,8 +305,12 @@ fn way(n: &NurbsSurface<3>, spans: &Extent2d, by: [f64; 2]) -> Option<(f64, [f64
 
 /// How far a net cut from the window `from` of `n` and read over `uv` lies from the surface over
 /// `uv`, beside what the cut rounds ([`way`]'s bounds): 0 where the two windows are exactly a whole
-/// number of periods apart (row PF7345). The two maps of the piece onto the domain are affine, so
-/// they are farthest apart at an end of it, and the way between them may cross a knot: it is
+/// number of periods apart (row PF7345). The surface is the exact periodic one, its parameter
+/// taken back by whole periods without rounding, and so is the one [`Net::delta`] covers: a point
+/// the evaluator returns past the domain is that surface's at a parameter it has rounded once more
+/// (`NurbsSurface::home`), which nothing here pays for.
+///
+/// The two maps of the piece onto the domain are affine, so they are farthest apart at an end of it, and the way between them may cross a knot: it is
 /// bounded over every whole span it reaches. The surface is then no one polynomial over the piece,
 /// and nothing bounds the coefficients: infinite. `None` where it reaches past the domain, or a
 /// knot where the surface may part.

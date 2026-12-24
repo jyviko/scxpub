@@ -805,52 +805,63 @@ fn a_corner_that_dips_through_a_wall_is_not_called_nothing() {
     }
 }
 
-/// A triangular tube of height 1, closed along u with period 1: its corners at 0, `a` and `b`.
-fn tube(a: f64, b: f64) -> Surface {
-    let u = KnotVector::new(1, vec![0.0, 0.0, a, b, 1.0, 1.0]).unwrap();
+/// A triangular tube of height 1, closed along u with period 1: its corners at 0, `a` and `b`. The
+/// knots along u are multiplied by `wide`, and every weight is `heavy`: the same surface.
+fn tube([a, b]: [f64; 2], [wide, heavy]: [f64; 2]) -> Surface {
+    let u = [0.0, 0.0, a, b, 1.0, 1.0].map(|t| t * wide);
+    let u = KnotVector::new(1, u.to_vec()).unwrap();
     let v = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
     let corners = [[0.0, 0.0], [0.0, 1.0], [1.0, 1.0], [0.0, 0.0]];
     let points = corners
         .iter()
         .flat_map(|&[x, y]| [[x, y, 0.0], [x, y, 1.0]]);
     let net = Net::new(4, 2, points.collect()).unwrap();
-    let n = NurbsSurface::new(u, v, net, None).unwrap();
+    let weights = Net::new(4, 2, vec![heavy; 8]).unwrap();
+    let n = NurbsSurface::new(u, v, net, Some(weights)).unwrap();
     Surface::Nurbs(n.with_period(ParamAxis::U).unwrap().into())
 }
 
-/// Row PF7345 (review 1265F): on the next copy of a closed net the knot `a = 1/16 + 2^-53` is the
-/// number 17/16, and the piece over `[17/16, 1 + b]` is cut from `[a, b]`, not from `[1/16, b]`. Its
-/// middle is halfway up the steep side, `x = 1/2`; the tube's own place there is
+/// Row PF7345 (reviews 1265F, 1268F): on the next copy of a closed net the knot `a = 1/16 + 2^-53`
+/// is the number 17/16, and the piece over `[17/16, 1 + b]` is cut from `[a, b]`, not from
+/// `[1/16, b]`. Its middle is halfway up the steep side, `x = 1/2`; the tube's own place there is
 /// `(h/2 - e) / (h - e)` for `h = b - 1/16`, `e = 2^-53`: 5.8e-11 off for `h = 2^-20`, and 1.5e-5
-/// for `2^-38`.
+/// for `2^-38`. With the parameters 2^550 and the weights 2^500 times as large the surface is the
+/// same, and the product of a weight and a width is no double.
 #[test]
 fn a_piece_on_another_copy_counts_the_shift_that_rounded() {
     use super::super::net::Net as Piece;
     let e = f64::EPSILON / 2.0;
-    for (h, least) in [
-        (1.0 / 1_048_576.0, 5.8e-11),
-        (1.0 / 274_877_906_944.0, 1.5e-5),
-    ] {
-        let uv = window([1.0625, 0.0, 1.0625 + h, 1.0]);
-        let off = (0.5 - (0.5 * h - e) / (h - e)).abs();
-        assert!(off > least, "{off:e}");
-        let made = Piece::of(&tube(0.0625 + e, 0.0625 + h), &uv).unwrap();
-        assert!(made.delta >= off, "{:e} under {off:e}", made.delta);
-        // It crosses the knot: no one polynomial there, so no bound of coefficients.
-        assert_eq!(made.err, [f64::INFINITY; 2]);
-        assert!(made.delta <= 4.0 * off, "{:e} for {off:e}", made.delta);
-        // Shifted exactly, the piece holds as closely as the one on the net's own copy.
-        let plain = tube(0.0625, 0.0625 + h);
-        let there = Piece::of(&plain, &uv).unwrap();
-        let here = Piece::of(&plain, &window([0.0625, 0.0, 0.0625 + h, 1.0])).unwrap();
-        assert_eq!((there.delta, there.err), (here.delta, here.err));
-        assert!(there.delta < 1e-13, "{:e}", there.delta);
+    let two = |k: u64| f64::from_bits((1023 + k) << 52);
+    for scale in [[1.0, 1.0], [two(550), two(500)]] {
+        let [wide, _] = scale;
+        let over = |lo: f64, hi: f64| window([lo * wide, 0.0, hi * wide, 1.0]);
+        for (h, least) in [
+            (1.0 / 1_048_576.0, 5.8e-11),
+            (1.0 / 274_877_906_944.0, 1.5e-5),
+        ] {
+            let uv = over(1.0625, 1.0625 + h);
+            let off = (0.5 - (0.5 * h - e) / (h - e)).abs();
+            assert!(off > least, "{off:e}");
+            let made = Piece::of(&tube([0.0625 + e, 0.0625 + h], scale), &uv).unwrap();
+            assert!(
+                made.delta >= off,
+                "{wide:e}: {:e} under {off:e}",
+                made.delta
+            );
+            assert!(made.delta <= 4.0 * off, "{:e} for {off:e}", made.delta);
+            // It crosses the knot: no one polynomial there, so no bound of coefficients.
+            assert_eq!(made.err, [f64::INFINITY; 2]);
+            // Shifted exactly, the piece holds as closely as the one on the net's own copy.
+            let plain = tube([0.0625, 0.0625 + h], scale);
+            let there = Piece::of(&plain, &uv).unwrap();
+            let here = Piece::of(&plain, &over(0.0625, 0.0625 + h)).unwrap();
+            assert_eq!((there.delta, there.err), (here.delta, here.err));
+            assert!(there.delta < 1e-13, "{:e}", there.delta);
+        }
+        // An end that rounds inside one span, where the tube is not steep, costs only rounding.
+        let made = Piece::of(&tube([0.0625, 0.5], scale), &over(-0.1, -0.05)).unwrap();
+        assert!(made.delta < 1e-13, "{:e}", made.delta);
+        let [_, heavy] = scale;
+        assert!(made.err[0] < 1e-13 * heavy, "{:e}", made.err[0]);
     }
-    // An end that rounds inside one span, where the tube is not steep, costs no more than rounding.
-    let made = Piece::of(&tube(0.0625, 0.5), &window([-0.1, 0.0, -0.05, 1.0])).unwrap();
-    assert!(
-        made.delta < 1e-13 && made.err[0] < 1e-13,
-        "{:e}",
-        made.delta
-    );
 }

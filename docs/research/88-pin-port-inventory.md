@@ -160494,7 +160494,10 @@ steep span 2^-20 wide the piece lay 5.8e-11 off a bound under 1e-13 (1.5e-5 at 2
 window, `Net::of` reads the stored numbers there, and `strayed` adds how far the surface moves over the two windows' distance, measured
 exactly and bounded over every whole span it reaches. An exact shift adds nothing. Where a knot is crossed the surface is no one
 polynomial over the piece, and no bound of its coefficients is stated, so no slopes are proved from it. Where the distance reaches past the
-domain's end there is no net.
+domain's end there is no net. The speed is taken as ratios free of the parameters' and the weights' scale: their
+product overflowed with parameters of 2^550 and weights of 2^500, and the term came out 0 (t2, 1268F). `Net::delta` covers the exact
+periodic surface, not a point the evaluator returns past the domain, whose parameter `NurbsSurface::home` rounds once more; no reader of
+`delta` takes it for one.
 
 **Nothing found between two parameters** (`net::grain`). In the same control the wall's places at neighbouring parameters
 stand 6.1e-5 mm apart, with the sheet between two of them. No parameter names the crossing, so the trace found nothing and said so.
