@@ -160507,3 +160507,40 @@ NURBS twin. It builds now, 7783.013723 as the pin and the closed form, in Prove 
   and two slides that `.._claims_no_crossing_at_a_node`) and the module's own.
 - The pin (d917cbe37f, every upstream fix on) builds the like boolean, the ring's hole and itself moved in common, at the case's slide and at
   0.1, 0.5 and 2.4 along y, each on the closed volume to 1e-13 of it. The whole slide was not run on it.
+
+## PF8174 as built (2026-12-24): a touch along a sweep is placed where the surfaces come deepest
+
+- A lone round wider than the wall beside it, every face a net, KeepEdges, was refused at some sizes: `KeptEdge`, the
+  Boolean's `Defect(Piece)`. A block 8 x 8 x 2 built at 2.4 and 4, not at 2.5 and 3; on planes every size built.
+- Cause: `scx-ssi/src/analytic/swept.rs`, a net proved a sweep against a cylinder. A tangent touch was placed at the nearest
+  of the run's sampled points: 2.44921875 for 2.44948974, 2.7e-4 along the net and only 1.5e-8 off the ball. The section's
+  open end then made a second point beside the round's own end and cut the net's border there, not the ball's. Whether a
+  size failed hung on where the samples fell. The blend hands the Boolean nothing wrong.
+- Now: from the deepest sample, downhill, the zero of `h'` is held between two points where the sign of `h'` is past its
+  rounding. A bracket within the resolution along the surface: its middle is the touch. A touch of order 4 has a wide one:
+  the zero of `h'''` places it, only inside that bracket and within the resolution along the surface of its middle.
+- Neither, no sign of `h'` past rounding on both sides, or an extremum shallower than the sample: the sample stands, as before.
+- Each slope and its rounding are read by the knot span they lie in, from inside the bracket: read by the next span, of
+  another speed, a slope drowns in the rounding and the sample stands.
+- Neighbouring parameters further apart along the surface than the resolution place nothing: the closed form is left (t2 1265O).
+- A first form took the zero of `h'''` wherever its depth was within the slack. Depth does not limit the way along the
+  surface: on `2^-17 x^2 ((x + a)^2 + a^2)`, `a = 1/64`, that is `0.0078` beside the one touch, off a narrow face (t2 1264V).
+- The rule, shared with two sweeps' touches (`pair.rs`, PF8248), which are solved apart: first where the touch is, by a
+  bracket of the slope or facing feet; then whether a lens is deep enough for two crossings.
+- It moves the touch for every shape that takes this route: a net that is a sweep or a revolution against a cylinder, and
+  a sweep's net against a plane along it. Two sweeps (`pair.rs`, PF7702) place their own touches and are not changed.
+- Tests: `scx-ssi` `swept::tests::a_touch_is_placed_where_the_profile_is_deepest`,
+  `a_touch_of_order_four_is_placed_by_the_third_derivative`,
+  `a_touch_is_not_moved_to_a_zero_of_the_third_derivative_beside_it`,
+  `a_touch_is_not_given_where_the_parameter_does_not_place_it`,
+  `a_touch_is_placed_beside_spans_of_another_speed`; `scx-blend/tests/net_walls_sized.rs`
+  `a_kept_edge_on_nets_is_built_wherever_the_foot_falls`.
+- The pin (d917cbe37f, KeepEdges) builds the 14 sizes asked on 8 x 8 x 2, 40 x 20 x 5, 30 x 40 x 3 and 30 x 60 x 16, on
+  planes and on nets, each within 1e-15 of the kept section's volume, 6 faces: the same bodies.
+- `scx-blend/src/touching_faces.rs`: at a vertex where two faces only touch, a sliver is cut off before the chain is rounded.
+  On nets with promotion off that cut left other faces (`Touching`, `OtherMaterial`), its touch being misplaced; now it is
+  clean, and the chain's ball stands still on the cylinder just cut. That is `Touching` too, with the cause `StandsStill`:
+  the bare trace refusal named an edge and a face of the cut body, which the caller does not have. Only a stand-still on
+  such a cylinder is renamed. Held by `arcs_used_up::blends_on_nets_meet_as_on_the_ball_they_are_where_promoted`, unchanged.
+- Not cured, another fault (PF8354): a kept round along the closed parameter of a net top is refused, `Defect(Build)`.
+- Sampled: none. Retries: none. Slow-downs: a few hundred derivative readings for each tangent run, not measured.

@@ -49,9 +49,19 @@
 //!   axis, from the profile's derivatives by Leibniz's rule), for `k` 3 or 5, where that
 //!   changes sign over the run, the zero is simple and `d` there is within the slack (row
 //!   PF2036).
-//! - **A run between clear pieces on one side** is one tangent ruling at its deepest point
-//!   (the least `|d|` among the run's piece ends and middles). The surfaces part there by no
-//!   more than the tolerance. Contact: `Tangent`.
+//! - **A run between clear pieces on one side** is one tangent ruling at its deepest point,
+//!   the extremum of `d` away from that side. The run's own samples are not the touch: `d` is
+//!   flat there, so one within `tol / 1000` of the surface may stand `sqrt(tol r / 500)` along
+//!   it from the touch, far past the tolerance, and an edge ending at the touch then has two
+//!   ends (row PF8174). From the deepest of the run's piece ends and middles, downhill, the
+//!   zero of `h'` is held between two points where its sign is past rounding. Where that
+//!   bracket is within the resolution along the surface its middle is the touch. At a touch of
+//!   order 4 the bracket is wide, and the zero of the third derivative places it, but only
+//!   inside the bracket and within the resolution of its middle: that derivative has zeros
+//!   that are no touch, and a depth within the slack does not say how far along the surface a
+//!   point stands. Where neither places it, or the extremum is shallower than the sample, the
+//!   sample stands; where the parameter's own steps are wider than the resolution there, the
+//!   form is left. The surfaces part there by no more than the tolerance. Contact: `Tangent`.
 //! - **A run that reaches an end of the window** is a crossing only when `d` at that end is
 //!   clearly (past `w`) on the side opposite the run's other neighbour; otherwise it is one
 //!   ruling at its deepest point, a crossing (`Transversal`) where the normals there stand
@@ -113,6 +123,10 @@ use crate::one_place;
 
 /// The relative rounding allowed each bound's terms, as [`super::extruded`]'s.
 const REL_SLACK: f64 = 1e-12;
+
+/// The rounding of a point of a profile relative to the numbers it is computed from: 32 units
+/// in the last place, for a de Boor evaluation of moderate degree.
+const ROUNDING: f64 = 32.0 * f64::EPSILON;
 
 /// The most pieces one profile may be cut into; past it the pair falls through.
 const MAX_PIECES: usize = 4096;
@@ -369,6 +383,46 @@ impl Other<'_> {
         }
     }
 
+    /// A bound of what [`Self::power`] is off by for derivatives each off by `e`.
+    fn power_noise(self, g: &[Vec3], e: &[f64], m: usize) -> Option<f64> {
+        match self {
+            Self::Plane(_) => e.get(m).copied(),
+            Self::Cylinder(c) => {
+                let r = |i: usize| -> Option<f64> {
+                    let v = *g.get(i)?;
+                    Some(if i == 0 {
+                        radial(c, Point3::new(v.x, v.y, v.z)).length()
+                    } else {
+                        v.length()
+                    })
+                };
+                let mut sum = 0.0;
+                let mut binom = 1.0;
+                for i in 0..=m {
+                    sum += 2.0 * binom * r(i)? * *e.get(m - i)?;
+                    binom = binom * (m - i) as f64 / (i + 1) as f64;
+                }
+                Some(sum)
+            }
+        }
+    }
+
+    /// The size of the numbers `d` is computed from over a profile of `points` moved by
+    /// `shift`: on a plane the terms of the heights alone, all that its derivatives read.
+    fn size(self, points: &[[f64; 3]], shift: Vec3) -> f64 {
+        let of = |p: &[f64; 3]| {
+            let p = vc(*p) + shift;
+            match self {
+                Self::Plane(k) => {
+                    let z = Vec3::from(k.frame().z());
+                    (z.x * p.x).abs() + (z.y * p.y).abs() + (z.z * p.z).abs()
+                }
+                Self::Cylinder(_) => self.scale() + p.x.abs() + p.y.abs() + p.z.abs(),
+            }
+        };
+        points.iter().map(of).fold(0.0, f64::max)
+    }
+
     /// The scale of the surface's own data, for the rounding.
     fn scale(self) -> f64 {
         let (o, r) = match self {
@@ -463,7 +517,15 @@ pub(super) fn revolution(
         };
         Some(Vec3::from(ns.normal(uv(start, p), sides)?))
     };
-    let rulings = find(&nr.meridian, Vec3::ZERO, &normal, other, [p0, p1], w, tol)?;
+    let rulings = find(
+        &nr.meridian,
+        Vec3::ZERO,
+        &normal,
+        other,
+        [p0, p1],
+        w,
+        [tol, res],
+    )?;
     let axes = Axes::new(c.frame(), Sense::Forward);
     let angle = |q: Point3| {
         let [x, y, _] = axes.local(q);
@@ -613,7 +675,7 @@ fn meet(
         other,
         [p0, p1],
         w,
-        tol,
+        [tol, res],
     )?;
     let rulings = one_each(&sw.profile, shift, other, rulings, close, tol)?;
     let mut curves = Vec::new();
@@ -703,7 +765,7 @@ fn find(
     other: Other<'_>,
     [p0, p1]: [f64; 2],
     w: f64,
-    tol: f64,
+    [tol, res]: [f64; 2],
 ) -> Option<Vec<Ruling>> {
     // The profile at the middle of the sweep, and the distance there.
     let g = |p: f64| -> Option<Point3> { Some(pt(curve.point(p, Approach::Above).ok()?) + shift) };
@@ -741,7 +803,8 @@ fn find(
     // is simple (`h^(k)` of one sign there and at the ends, and not small at it) and `d`
     // there is within `w`; else it is left at the root of `d`.
     let power = |q: f64, m: usize| -> Option<f64> {
-        let d: [[f64; 3]; 6] = curve.derivs::<6>(q, Approach::Above).ok()?;
+        // from inside the window, as the normals below
+        let d: [[f64; 3]; 6] = curve.derivs::<6>(q, read_side(q, [p0, p1])).ok()?;
         let mut v = d.map(vc);
         if let Some(v0) = v.first_mut() {
             *v0 += shift;
@@ -783,9 +846,98 @@ fn find(
         }
         Some((p, Contact::Tangent))
     };
+    // `h^(m)` at `q` read from `side`, and its rounding there: each derivative of the profile is
+    // a combination of its points' differences over the knot span read, `2 n / span` of its size
+    // for each order.
+    let size = other.size(curve.points(), shift);
+    let degree = curve.degree() as f64;
+    let read = |q: f64, m: usize, side: Approach| -> Option<[f64; 2]> {
+        let knots = curve.knots();
+        let i = match side {
+            Approach::Above => knots.partition_point(|&k| k <= q),
+            Approach::Below => knots.partition_point(|&k| k < q),
+        };
+        let span = *knots.get(i)? - *knots.get(i.checked_sub(1)?)?;
+        let d: [[f64; 3]; 6] = curve.derivs::<6>(q, side).ok()?;
+        let mut v = d.map(vc);
+        if let Some(v0) = v.first_mut() {
+            *v0 += shift;
+        }
+        let mut e = [0.0; 6];
+        let mut of = ROUNDING * size;
+        for x in &mut e {
+            *x = of;
+            of *= 2.0 * degree / span;
+        }
+        Some([other.power(&v, m)?, other.power_noise(&v, &e, m)?])
+    };
+    // A touch: the extremum of `d` beside `at`, the sample where `d` is deepest away from the
+    // side `positive`, between the samples `a` and `b` either side of it (module docs).
+    // perf: a few hundred readings of the profile's derivatives a tangent run.
+    let touch = |[a, at, b]: [f64; 3], positive: bool| -> Option<f64> {
+        // the sign of `h^(m)` where past its rounding, turned so that `d` is least at the touch
+        let sign = |q: f64, m: usize, side: Approach| -> Option<bool> {
+            let [h, e] = read(q, m, side)?;
+            (h.abs() > e).then_some((h > 0.0) == positive)
+        };
+        // downhill from the sample, and both ways where it is level there. The sample may be a
+        // knot, whose two spans run at speeds of their own: each side is read by its own span
+        let before = (at > a).then(|| sign(at, 1, Approach::Below)).flatten();
+        let after = (at < b).then(|| sign(at, 1, Approach::Above)).flatten();
+        let [a, b] = match [before, after] {
+            [Some(true), _] => [a, at],
+            [_, Some(false)] => [at, b],
+            [Some(false), Some(true)] => return Some(at),
+            _ => [a, b],
+        };
+        // from inside `[a, b]`
+        let within = |q: f64| {
+            if q < b {
+                Approach::Above
+            } else {
+                Approach::Below
+            }
+        };
+        let slope = |q: f64| sign(q, 1, within(q));
+        if slope(a) != Some(false) {
+            return Some(at);
+        }
+        let Some([lo, hi]) = bracket(&slope, a, b) else {
+            return Some(at);
+        };
+        let mid = 0.5 * (lo + hi);
+        let foot = g(mid)?;
+        // along the surface, not in height: `d` is flat here
+        let here = |q: f64| g(q).map(|x| (x - foot).length() <= res);
+        // a touch of order 4: `h'` is flat at its zero and the third derivative is not. Only a
+        // zero of that inside the bracket can be the same point
+        let placed = if here(lo)? && here(hi)? {
+            mid
+        } else if mid <= lo || mid >= hi {
+            // neighbouring numbers further apart than the resolution: no parameter places the
+            // touch, the sample's no more than another
+            return None;
+        } else {
+            match bracket(&|q| sign(q, 3, within(q)), lo, hi) {
+                Some([x, y]) if here(x)? && here(y)? => 0.5 * (x + y),
+                _ => return Some(at),
+            }
+        };
+        // an extremum shallower than the sample is not the one the sample stands beside
+        let above = if positive {
+            f(placed)? - f(at)?
+        } else {
+            f(at)? - f(placed)?
+        };
+        Some(if above <= REL_SLACK * (1.0 + size) {
+            placed
+        } else {
+            at
+        })
+    };
     let pieces = cut(curve, p0, p1, &classify)?;
     let pieces = settle(pieces, (p1 - p0) * MIN_SPLIT, &classify)?;
-    rulings(&pieces, [p0, p1], &f, w, &crossing, &tangent_at)
+    rulings(&pieces, [p0, p1], &f, w, &crossing, &touch, &tangent_at)
 }
 
 /// The rulings of `found`, each with the run it was read from, where one stands for all the run
@@ -970,6 +1122,7 @@ fn rulings(
     f: &dyn Fn(f64) -> Option<f64>,
     w: f64,
     crossing_at: &dyn Fn(f64, f64) -> Option<(f64, Contact)>,
+    touch_at: &dyn Fn([f64; 3], bool) -> Option<f64>,
     tangent_at: &dyn Fn(f64) -> Option<bool>,
 ) -> Option<Vec<Ruling>> {
     let side = |i: Option<usize>| match i.and_then(|i| pieces.get(i)) {
@@ -1020,12 +1173,10 @@ fn rulings(
         let (at, contact) = if let Some((a, b)) = crossing {
             crossing_at(a, b)?
         } else {
-            // The run lies within the band (`|d| <= w` over every piece of it), so each of its
-            // points is a contact within the tolerance; the ruling is placed at the least
-            // `|d|` among the run's samples (`deepest`: the nearest sampled, not a proved
-            // minimum, which the band makes enough), which need not be where `d` changes sign
-            // (a touch has none).
-            let q = deepest(pieces.get(start..i)?, f)?;
+            // Every point of the run is a contact within the tolerance; the ruling is placed
+            // at the touch, the extremum of `d` beside the deepest of the run's samples.
+            let positive = left.or(right)?;
+            let q = touch_at(deepest(pieces.get(start..i)?, f, positive)?, positive)?;
             // A run at the window's end the surfaces cross at with their normals apart (past
             // the tangent angle, read from inside the window) is a crossing there, on the end
             // (row `PF5879`: an offset cubic starting square to the floor's offset, met at its
@@ -1062,18 +1213,75 @@ fn root(f: &dyn Fn(f64) -> Option<f64>, mut a: f64, mut b: f64) -> Option<f64> {
     Some(0.5 * (a + b))
 }
 
-/// The point of the run's piece ends and middles where `|f|` is least.
-fn deepest(run: &[([f64; 2], Class)], f: &dyn Fn(f64) -> Option<f64>) -> Option<f64> {
-    let mut best: Option<(f64, f64)> = None;
-    for ([a, b], _) in run {
-        for p in [*a, 0.5 * (a + b), *b] {
-            let d = f(p)?.abs();
-            if best.is_none_or(|(_, bd)| d < bd) {
-                best = Some((p, d));
+/// The part of `[a, b]` a zero lies in for certain: `sign` reads a side only where the
+/// function is past its rounding, and the two ends returned are read so, one each way. `None`
+/// where `a` and `b` are not.
+fn bracket(sign: &dyn Fn(f64) -> Option<bool>, mut a: f64, mut b: f64) -> Option<[f64; 2]> {
+    let from = sign(a)?;
+    if sign(b)? == from {
+        return None;
+    }
+    // Both ends close in until a point has no sign; from there each comes up to it alone.
+    let mut level = None;
+    for _ in 0..BISECTIONS {
+        let m = 0.5 * (a + b);
+        if m <= a || m >= b {
+            break;
+        }
+        match sign(m) {
+            Some(x) if x == from => a = m,
+            Some(_) => b = m,
+            None => {
+                level = Some(m);
+                break;
             }
         }
     }
-    best.map(|(p, _)| p)
+    let Some(level) = level else {
+        return Some([a, b]);
+    };
+    let up_to = |mut end: f64, is: bool| {
+        let mut near = level;
+        for _ in 0..BISECTIONS {
+            let m = 0.5 * (end + near);
+            if m == end || m == near {
+                break;
+            }
+            if sign(m) == Some(is) {
+                end = m;
+            } else {
+                near = m;
+            }
+        }
+        end
+    };
+    Some([up_to(a, from), up_to(b, !from)])
+}
+
+/// The point of the run's piece ends and middles where `f` is deepest, the least where the
+/// surfaces part on the side `positive` and else the greatest, between the points either side of
+/// it (itself at an end of the run).
+fn deepest(
+    run: &[([f64; 2], Class)],
+    f: &dyn Fn(f64) -> Option<f64>,
+    positive: bool,
+) -> Option<[f64; 3]> {
+    let mut at: Vec<f64> = Vec::with_capacity(2 * run.len() + 1);
+    at.extend(run.first().map(|([a, _], _)| *a));
+    for ([a, b], _) in run {
+        at.extend([0.5 * (a + b), *b]);
+    }
+    let mut best: Option<(usize, f64)> = None;
+    for (i, &p) in at.iter().enumerate() {
+        let d = if positive { f(p)? } else { -f(p)? };
+        if best.is_none_or(|(_, bd)| d < bd) {
+            best = Some((i, d));
+        }
+    }
+    let (i, _) = best?;
+    let p = *at.get(i)?;
+    let beside = |k: Option<usize>| k.and_then(|k| at.get(k)).copied().unwrap_or(p);
+    Some([beside(i.checked_sub(1)), p, beside(i.checked_add(1))])
 }
 
 mod pair;
