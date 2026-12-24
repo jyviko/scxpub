@@ -485,12 +485,27 @@ pub(super) fn settle(
     stop: &Stop,
 ) -> Result<Vec<PairZero>> {
     let long = places.map(|p| p.long);
-    // a small pair on a piece's curve is part of it
+    pieces.sort_by(|p, q| p.within[0][0].total_cmp(&q.within[0][0]));
+    // the farthest any piece up to each reaches in `s`
+    let mut far = f64::NEG_INFINITY;
+    let reach: Vec<f64> = pieces
+        .iter()
+        .map(|p| {
+            far = far.max(p.within[0][1]);
+            far
+        })
+        .collect();
+    // A small pair on a piece's curve is part of it. It is on none whose range of `s` its own does
+    // not meet ([`across`]), so it is compared only with those from the first that reaches it to
+    // the last that starts by its end.
     let mut due = 0;
     let mut apart: Vec<PairZero> = Vec::new();
     for z in near {
-        compared(&mut due, pieces.len(), budget, stop)?;
-        let mut on = pieces.iter().filter(|p| across(p, &z));
+        let first = reach.partition_point(|&end| end < z.within[0].min());
+        let last = pieces.partition_point(|p| p.within[0][0] <= z.within[0].max());
+        let by = pieces.get(first..last).unwrap_or_default();
+        compared(&mut due, by.len(), budget, stop)?;
+        let mut on = by.iter().filter(|p| across(p, &z));
         let part = match long {
             None => on.next().is_some(),
             // across a piece's box every answer is on the piece, past it none need be
@@ -506,7 +521,6 @@ pub(super) fn settle(
             apart.push(z);
         }
     }
-    pieces.sort_by(|p, q| p.within[0][0].total_cmp(&q.within[0][0]));
     let boxes: Vec<[[f64; 2]; 2]> = pieces.iter().map(|p| p.within).collect();
     let meet = |i: usize, j: usize| match (pieces.get(i), pieces.get(j)) {
         (Some(p), Some(q)) => connected(p, q),
