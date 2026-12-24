@@ -1273,3 +1273,63 @@ fn blends_on_nets_meet_as_on_the_ball_they_are() {
         }
     }
 }
+
+/// Where the rounds of two circles only just cross, the lens between them no deeper than two zones,
+/// they are refused by name before anything is cut, on the ball and planes and on their nets, in
+/// both modes (row PF7547): 1.792 to 1.8 gave a body that is not a manifold. The depth is the closed
+/// form's: 2e-5 is reached at 1.801208, and the refusal ends there.
+#[test]
+fn rounds_that_only_just_cross_are_refused_by_name() {
+    let at = |s: f64, proofs: Proofs, net: bool| {
+        let b = capped(13.4, [0.0; 3]);
+        let edges = all_of(&b);
+        let b = if net {
+            let all: Vec<FaceId> = b.faces().map(scx_brep::Face::id).collect();
+            nurbs_twin_of(&b, &all).unwrap().body
+        } else {
+            b
+        };
+        let doc = Document::default();
+        let mut settings = Settings::new().with_proofs(proofs);
+        settings.disable_geometry_promotion = net;
+        let got = blend(
+            &b,
+            &[round(edges.clone(), s)],
+            &mut Cx::new(&doc, &settings, &mut Scratch::new(), &Stop::new(), &NoTrace),
+        );
+        (got, edges)
+    };
+    let shallow = |got: &Result<Blended, InsertError>, edges: &[EdgeId]| match got {
+        Err(InsertError::Unrolled {
+            why: RollWhy::LensUnresolved { edge, other },
+            ..
+        }) => {
+            assert!(edge != other && edges.contains(edge) && edges.contains(other));
+            true
+        }
+        _ => false,
+    };
+    for proofs in [Proofs::Sample, Proofs::Prove] {
+        for net in [false, true] {
+            for s in [1.7917, 1.792, 1.7925, 1.795, 1.7975, 1.7984, 1.8, 1.8012] {
+                let (got, edges) = at(s, proofs, net);
+                assert!(
+                    shallow(&got, &edges),
+                    "{s} {proofs:?} nets {net}: {:?}",
+                    got.map(|g| listed(&g.done.body))
+                );
+            }
+        }
+    }
+    let (past, edges) = at(1.80122, Proofs::Sample, false);
+    assert!(!shallow(&past, &edges), "past two zones it is not this one");
+    // apart, each round is a ring of its own
+    let (apart, edges) = at(1.7916, Proofs::Sample, false);
+    let apart = apart.unwrap();
+    assert_eq!(apart.done.body.faces().count(), 13);
+    assert!(
+        edges
+            .iter()
+            .all(|e| apart.made.iter().any(|m| m.edge() == *e))
+    );
+}

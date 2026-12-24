@@ -207,10 +207,10 @@ fn meeting(
     for (i, a) in circles.iter().enumerate() {
         for (j, b) in circles.iter().enumerate().skip(i + 1) {
             budget.charge(1)?;
-            let Some(overflow) = crossing(body, &nets, a, b, zone, tol) else {
+            let Some((overflow, why)) = crossing(body, &nets, a, b, zone, tol) else {
                 continue;
             };
-            met.push((overflow, None));
+            met.push((overflow, why));
             for (k, face) in [(i, b.plane), (j, a.plane)] {
                 if let Some(r) = reached.get_mut(k) {
                     r.push(face);
@@ -972,7 +972,7 @@ fn crossing(
     b: &Circle1,
     zone: f64,
     tol: f64,
-) -> Option<Overflow> {
+) -> Option<(Overflow, Option<RollWhy>)> {
     let whole = |c: &Circle1| c.arcs.iter().all(|x| x.picked.is_some());
     let (x, y) = (a.arcs.first()?, b.arcs.first()?);
     if !(whole(a) && whole(b) && one_ball(body, nets, x.ball, y.ball, tol)) {
@@ -983,13 +983,45 @@ fn crossing(
     };
     let (o, r) = (ball.frame().origin(), ball.radius().mm());
     let beside = a.round.start - a.round.turned?.centre;
-    let at = run_together(&seen(a, o)?, &seen(b, o)?, zone / r, beside)?;
-    Some(Overflow::Crosses {
-        chain: x.picked?.0,
-        other: y.picked?.0,
-        face: x.ball,
-        at: o + at * r,
-    })
+    let (sa, sb) = (seen(a, o)?, seen(b, o)?);
+    let at = run_together(&sa, &sb, zone / r, beside)?;
+    let shallow =
+        lens(&sa, &sb, [a.round.circle, b.round.circle], r).is_some_and(|deep| deep <= 2.0 * zone);
+    Some((
+        Overflow::Crosses {
+            chain: x.picked?.0,
+            other: y.picked?.0,
+            face: x.ball,
+            at: o + at * r,
+        },
+        shallow.then_some(RollWhy::LensUnresolved {
+            edge: x.edge,
+            other: y.edge,
+        }),
+    ))
+}
+
+/// How deep the lens between two rounds of a ball of radius `r` is that run together
+/// ([`run_together`]), row `PF7547`: how far the rim of the one stands off the other round, the
+/// less of the two; 0 where the rims do not pass each other. `None` for a section with no ball:
+/// a chamfer crosses the ball at an angle, and the wedge of two is as deep as it is wide.
+///
+/// Each round is tangent to the ball at its rim, so on the great circle through both axes a point
+/// of the ball at the angle `w` past the rim of a round of radius `s` is
+/// `sqrt(s^2 + 4 r (r - s) sin^2(w / 2)) - s` off it. Each round is where it is to within a zone: a
+/// lens no deeper than two is not told from a touch. The Boolean then takes ends of the tori's own
+/// seams onto the other torus and leaves the sharp line out: of 40 sizes from 1e-6 to 1.6e-5 deep,
+/// ball radii 12.6 to 14.1 in the cube of side 20, 22 gave a body that is not a manifold, 18 were
+/// refused and none was sound; at 2e-5 and deeper none was unsound.
+fn lens(a: &Seen, b: &Seen, circles: [Option<(Vec3, f64)>; 2], r: f64) -> Option<f64> {
+    let past = (a.foot + b.foot - between(a.axis, b.axis)).max(0.0);
+    let half = fmath::sin(0.5 * past);
+    let off = |s: f64| {
+        let q = 4.0 * r * (r - s) * half * half;
+        q / ((s * s + q).sqrt() + s)
+    };
+    let [(_, s), (_, t)] = [circles[0]?, circles[1]?];
+    Some(off(s).min(off(t)))
 }
 
 /// The plane faces cut off `c`'s ball, none of `picked`, whose rims `c`'s round reaches over the
