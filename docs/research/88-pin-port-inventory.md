@@ -156672,3 +156672,32 @@ slow-downs: none on what built before; the cases above were refused. One blend a
 - sampled: none. retries: none. splits: none. slow-downs: the shells are found once more for each mesh, a sort of the sides and one pass over the triangles, and the pairs of
   triangles whose boxes meet per cavity; `speaker` and `Shells::lies` cost the shell's points times the other's triangles where no point is clear, or where a crossing is shallow. Not measured on this tip.
 - Tests: scx-mesh `tests/faceted.rs` (`a_cavity_*`, `a_pocket_*`), `nesting::tests`, `joined::tests`.
+
+
+
+## PF7776 as built (2026-12-24): a seam on the line two rods touch along, under a slanted cap
+
+- Case: PF6397's rods (radius 5, sunk under the resolution, one ending in a slanted cap between the other's ends), the plain
+  rod's seam on the line they touch along. From a cap of 45 degrees up, 74 of the slant sweep's cases failed: two rods
+  joined into one solid, `Defect(Build)`, `Unsupported(Nesting)`, `Refused(ShorterThanResolution)`.
+- Cause: the seam lies on the capped rod's wall up to the cap's rim, and crosses the cap's plane past the rim, by the overlap over the
+  sine of the cap's angle to the wall (5e-6 at 73 degrees: 1.7e-5; 1e-5 at 85: 1.1e-4). Under the resolution that
+  crossing merged with the rim's point. Past it the two were two places, and the cap's section with the other wall, which
+  PF6397 reads along the rim where it runs from rim to rim, was cut at the second.
+- Built: `rim_touch::fold`, on the merged points once the operation is known. A point where one edge alone crosses a face or its
+  rim goes where a tangent point of the same edge stands on that rim, with none between; the edge lies on the wall across the
+  rim over the whole piece between them (stage 2's span, not a sampled one); and every face at the edge touches that wall
+  or stays apart from it by the closed form, one of them touching. The box the wall is asked over holds the piece. How two
+  walls meet is asked in one place now, `rim_touch::walls`, for this and for `faceface::along_a_touch`.
+- The seam is not turned away: its crossing is read as the end of the touch it is.
+- Sweep: caps 0, 5, 17, 45, 73, 85 and -73 degrees, headings 0, 40, 90, the capped rod's seam on the touch and a radian off, the
+  plain rod's likewise, overlaps 1e-6 to 1.1e-5, three operations, both orders. Every case with the plain rod's seam at
+  either place has the right solids and volume. The sweep did not read the removal records.
+- Left: with both seams on the touch line and a cap of 5 to 45 degrees, 42 of 576 operations read for their records
+  also record the seam's piece past the rim, 1632.5 mm2 by the resolution, beside the lens (0.57 mm2). They did before this change (PF8060).
+- Not covered: walls that lean (a union keeps their lens, so nothing is folded there), a wall parted into two faces on the touch line, and a
+  body whose walls are nets. A seam beside the touch line, inside the lens, still fails, under a level cap too.
+- Tests: `scx-boolean/tests/slanted_cap_lens.rs`, `a_seam_on_the_touch_leaves_the_capped_rod_at_its_rim`; past the resolution the same seam
+  crosses the cap, `a_slanted_cap_past_the_zone_keeps_the_lens`. Sampled: none. Retries: none.
+- Work added: one pass over the merged points for each point of one edge and one face or rim, and a closed form for each face at the edge only where
+  the edge lies on the wall and has a tangent point on the rim. Instruction counts not measured.
