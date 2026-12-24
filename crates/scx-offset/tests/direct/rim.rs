@@ -320,3 +320,61 @@ fn a_band_moved_with_the_cap_or_its_wall_stays() {
     assert!((valid(&made.body, cx) - want).abs() < 1e-7);
     assert_eq!(made.changes.faces.kept(land), [land]);
 }
+
+/// A shaft of radius 10 from -10 to 0, and on it a land `r = 10 - 32 z` up to the cap of radius
+/// 6 at 1/8. The planes are `z = at - 2^-47 x`, each written through an origin on the axis and
+/// through one `2^28` out: the same plane. How far the cap has travelled is read over
+/// the circle the land ends on, so it cannot depend on that origin. A plane that stops short
+/// of any of the circle by more than rounding leaves the land.
+#[test]
+fn a_replacement_plane_is_the_same_through_any_of_its_points() {
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    let b = turned(
+        &[[0., -10.], [10., -10.], [10., 0.], [6., 0.125], [0., 0.125]],
+        cx,
+    );
+    let cap = b
+        .faces()
+        .find(|f| matches!(f.surface(), Surface::Plane(p) if p.frame().origin().z == 0.125))
+        .unwrap()
+        .id();
+    let (lean, far) = (scx_num::fmath::powi(2., -47), scx_num::fmath::powi(2., 28));
+    let zone = b.resolution().zone().mm();
+    // Faces and volume, or a refusal.
+    let disc = |at: f64| 100. * core::f64::consts::PI * (10. + at);
+    let short = far * lean;
+    let cut = 10. - 32. * short;
+    let cases = [
+        // Short of the circle by 2^-19: 6e-5 of radius, and the land stays.
+        (short, Some((4, disc(0.) + frustum(10., cut, short)))),
+        // Across the circle: which side holds is within rounding, so it is refused.
+        (0., None),
+        // Touches the circle at its highest point, and well past it.
+        (-10. * lean, Some((3, disc(0.)))),
+        (-0.25, Some((3, disc(-0.25)))),
+        // The far rim: just clear of it, and nearer than the resolution.
+        (-10. + 1.1 * zone, Some((3, disc(-10. + 1.1 * zone)))),
+        (-10. + 0.9 * zone, None),
+    ];
+    for (at, want) in cases {
+        for (x, z) in [(0., at), (far, at - short)] {
+            let to = Frame::new(Point3::new(x, 0., z), Vec3::new(lean, 0., 1.), Vec3::Y).unwrap();
+            let asked = Surface::Plane(scx_surface::Plane::new(to));
+            let made = direct::replace_faces(&b, &[(cap, asked.clone())], cx);
+            let Some((faces, volume)) = want else {
+                assert!(made.is_err(), "{at:e} from {x}");
+                continue;
+            };
+            let made = made.unwrap();
+            assert_eq!(made.body.faces().len(), faces, "{at:e} from {x}");
+            assert!(
+                (valid(&made.body, cx) - volume).abs() < 1e-6,
+                "{at:e} from {x}"
+            );
+            assert_eq!(made.body.face(cap).unwrap().surface(), &asked);
+            no_tool(&made.changes);
+        }
+    }
+}

@@ -4,19 +4,76 @@
 //! area left. Remove it before asking for a topology-preserving move.
 use super::{Brep, Cx, Done, FaceId, Moved, OffsetError, Request, Surface};
 use scx_brep::{EdgeId, EdgeShape, Face};
+use scx_curve::Circle;
+use scx_num::interval::{Ivl, norm3_upper};
 use scx_num::vector3d::{Point3, Vec3};
 use std::collections::BTreeSet;
 
 const EPS: f64 = 64. * f64::EPSILON;
 
+/// The plane a cap is asked to go to: through `at` pushed `by` along `out`, which points
+/// away from the material as the cap's own normal does.
+struct Target {
+    at: Point3,
+    out: Vec3,
+    by: f64,
+}
+
+impl Target {
+    /// How far the plane stands proud of the points of `ring`, over all of it: the value at
+    /// the centre, and to either side what the plane's tilt makes of the radius. Every step
+    /// is rounded outward, so the same plane through another origin reads the same but for
+    /// the width of that rounding.
+    fn above(&self, ring: &Circle) -> Ivl {
+        let frame = ring.frame();
+        let from = frame.origin();
+        let out = self.out;
+        let gap = |a: f64, b: f64| Ivl::from(a) - Ivl::from(b);
+        let centre = gap(self.at.x, from.x) * Ivl::from(out.x)
+            + gap(self.at.y, from.y) * Ivl::from(out.y)
+            + gap(self.at.z, from.z) * Ivl::from(out.z)
+            + Ivl::from(self.by);
+        let lean = |v: Vec3| {
+            let along = Ivl::from(v.x) * Ivl::from(out.x)
+                + Ivl::from(v.y) * Ivl::from(out.y)
+                + Ivl::from(v.z) * Ivl::from(out.z);
+            along.mag()
+        };
+        let lean = norm3_upper([lean(frame.x().as_vec()), lean(frame.y().as_vec()), 0.]);
+        let swing = (Ivl::from(ring.radius().mm()) * Ivl::from(lean)).hi;
+        centre + Ivl::new(-swing, swing)
+    }
+}
+
+/// The plane face `id`, number `index` of the request, is asked to go to from the plane
+/// through `p` with outward normal `n`. `None` for a turn and for a plane not parallel to
+/// the old one to rounding.
+fn target(request: Request<'_>, index: usize, id: FaceId, p: Point3, n: Vec3) -> Option<Target> {
+    // Along the old normal, and at the new plane's own origin: right for a motion, and for
+    // a new plane only the test that it is parallel.
+    let by = super::vanish::distance(request, index, p, n)?;
+    let Request::Supports(with) = request else {
+        return Some(Target { at: p, out: n, by });
+    };
+    let (key, Surface::Plane(asked)) = with.get(index)? else {
+        return None;
+    };
+    let z = asked.frame().z().as_vec();
+    (*key == id).then(|| Target {
+        at: asked.frame().origin(),
+        out: if z.dot(n) < 0. { -z } else { z },
+        by: 0.,
+    })
+}
+
 // Read a complete band. A seam has two uses on this face. A real
 // lateral trim, a hole or a split parallel rules out this construction.
-fn other_end(
-    face: Face<'_>,
+fn other_end<'a>(
+    face: Face<'a>,
     from: EdgeId,
     n: Vec3,
     tick: &mut dyn FnMut() -> Option<()>,
-) -> Option<(EdgeId, FaceId, Point3)> {
+) -> Option<(EdgeId, FaceId, &'a Circle)> {
     let mut end = None;
     for u in face.uses() {
         tick()?;
@@ -44,7 +101,7 @@ fn other_end(
                 return None;
             }
             let next = if a == face.id() { b } else { a };
-            end = Some((edge.id(), next, c.frame().origin()));
+            end = Some((edge.id(), next, c));
         }
     }
     end
@@ -61,8 +118,8 @@ fn passed(
         tick()?;
         let cap = body.face(id)?;
         let (p, n) = crate::thin::outward_plane(cap)?;
-        let depth = -super::vanish::distance(request, i, p, n)?;
-        if !depth.is_finite() || depth <= 0. {
+        let target = target(request, i, id, p, n)?;
+        if target.by > 0. {
             continue;
         }
         for u in cap.uses() {
@@ -82,12 +139,14 @@ fn passed(
             if cone.frame().z().as_vec().cross(n).length() > EPS {
                 continue;
             }
-            let Some((rim, wall, q)) = other_end(land, edge.id(), n, tick) else {
+            let Some((rim, wall, ring)) = other_end(land, edge.id(), n, tick) else {
                 continue;
             };
+            let q = ring.frame().origin();
             let reach = (p - q).dot(n);
             let zone = body.resolution().zone().mm();
-            if !reach.is_finite() || reach <= zone || reach - depth > zone {
+            let above = target.above(ring);
+            if !reach.is_finite() || reach <= zone || !above.is_finite() || above.hi > zone {
                 continue;
             }
             let wall = body.face(wall)?;
@@ -100,20 +159,24 @@ fn passed(
             // Subtracting transformed origins can lose one representable
             // step in the travel direction. Never use a modelling zone
             // of travel, or absorb a resolvable radial change on a steep cone.
+            // The highest point of the asked plane over the circle decides: a
+            // plane that may stop short of any of it leaves the band.
             let step = |t: f64| t.abs().next_up() - t.abs();
             let space = step(q.x) * n.x.abs() + step(q.y) * n.y.abs() + step(q.z) * n.z.abs();
             let noise = (EPS * c.radius().mm()).max(space).min(zone * 1e-4);
-            if (reach - depth) * cone.slope().abs().max(1.) > noise {
+            if above.hi * cone.slope().abs().max(1.) > noise {
                 continue;
             }
             if let Request::Supports(with) = request {
-                let (key, target) = with.get(i)?;
-                if *key != id || !super::parallel_target(body, cap.surface(), target, -n * depth) {
+                let (_, asked) = with.get(i)?;
+                let travel = n * (above.mid() - reach);
+                if !super::parallel_target(body, cap.surface(), asked, travel) {
                     return None;
                 }
             }
             let (_, _, stop) = other_end(wall, rim, n, tick)?;
-            if (p - stop).dot(n) <= depth + zone {
+            let left = target.above(stop);
+            if !left.is_finite() || left.lo <= zone {
                 return None;
             }
             gone.insert(other);
