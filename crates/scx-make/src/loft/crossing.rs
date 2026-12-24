@@ -11,10 +11,10 @@
 //!   from the one wall to the other. Where it changes sign with `a` and `b` on one side of the
 //!   rail the angle goes through 0, not through a half turn: beside the rail the one wall is
 //!   above the other before that place and below it after, so between the two they cross
-//!   ([`LoftRefusal::WallsCross`]). The rail is read whole: `det(t, a, b)` and the side are
-//!   polynomials along it, and a stretch is halved until each has one sign by its coefficients
-//!   (read at 16 places a span, a change nearer a section than the stretch between two of
-//!   them could be narrowed to was lost).
+//!   ([`LoftRefusal::WallsCross`]). It is looked for between the places of a grid along
+//!   the rail, and then by `det(t, a, b)` and the side as polynomials along it, halved where they
+//!   may hold a change: the grid steps over one that goes there and back between two places, and
+//!   cannot be narrowed to one very near a section.
 //! - **A straight wall that turns round**, its two neighbours proved to go through each other
 //!   beside it ([`LoftRefusal::WallsCross`], [`super::reverse`]).
 //! - **Shrunk to a segment.** A whole slice across the loft is within the zone of a line, clear of
@@ -63,10 +63,16 @@ use crate::error::MakeError;
 /// How many parts of each stretch between two of the skin's own places are looked at, along the
 /// sections for a wall that nears an end face.
 const PARTS: u32 = 16;
+/// How many parts of each span across the sections a rail is looked at in.
+const RAIL_PARTS: u32 = 16;
+/// How often the stretch in which two walls change places is halved to prove them on one side of
+/// the rail all along it.
+const HALVED: u32 = 4;
 /// How often a stretch of a rail is halved at most: the 52 that take a span to single steps of
 /// its parameter.
 const STEPS: u32 = 52;
-/// How near its own section a wall is looked at that runs along the end face, in halvings.
+/// How often the stretch in which two walls change places is halved toward the change, and how
+/// near its own section a wall is looked at that runs along the end face.
 const NEARER: usize = 12;
 
 /// A loft's walls, as they are asked whether they cross.
@@ -90,9 +96,10 @@ pub(super) struct Walls<'a> {
 ///
 /// `caps` are the unit normals of the end faces the walls may not come through, and `level` that of
 /// the first section; a skin whose rows are not level in it is not read for turning over.
-// perf: the heights of the skin's inner control points over each end plane, and two forms a
-// span for each rail, halved only where one changes sign; more only for a skin that reaches an end
-// plane between the sections (PF6872), and there only its spans near the end face (PF7656).
+// perf: the heights of the skin's inner control points over each end plane, and for each rail
+// three curves read at `RAIL_PARTS` places a span and one form a span; more only for a skin that
+// reaches an end plane between the sections (PF6872), and there only its spans near the end face
+// (PF7656).
 pub(super) fn crossing(
     walls: &Walls<'_>,
     curves: &CompatibleCurves<3>,
@@ -530,12 +537,101 @@ struct Rail {
     prev: NurbsCurve<3>,
 }
 
+/// The forms of one span of a [`Rail`], or of a stretch of one ([`Rail::turns`]).
+struct Turn {
+    /// The stretch's ends along the rail.
+    ends: [f64; 2],
+    order: Bounded,
+    /// The tangent and the ways to the two lines, that `beside` is made of.
+    along: Bounded3,
+    a: Bounded3,
+    b: Bounded3,
+    /// The weights of the rail and of the lines `a` and `b` go to.
+    weights: [Bounded; 3],
+}
+
+impl Turn {
+    /// `(a·b)(t·t) − (a·t)(b·t)`.
+    fn beside(&self) -> Option<Bounded> {
+        let Self { along, a, b, .. } = self;
+        let leaves = a.dot(along).ok()?.mul(&b.dot(along).ok()?).ok()?;
+        let square = along.dot(along).ok()?;
+        a.dot(b).ok()?.mul(&square).ok()?.sub(&leaves).ok()
+    }
+
+    /// The two halves, that meet at `mid`.
+    fn halves(&self, mid: f64) -> [Self; 2] {
+        let three = |p: &Bounded3| {
+            let ([x0, x1], [y0, y1], [z0, z1]) = (p.x.halves_u(), p.y.halves_u(), p.z.halves_u());
+            [Poly3::new(x0, y0, z0), Poly3::new(x1, y1, z1)]
+        };
+        let [lo, hi] = self.ends;
+        let [o0, o1] = self.order.halves_u();
+        let ([t0, t1], [a0, a1], [b0, b1]) = (three(&self.along), three(&self.a), three(&self.b));
+        let [w, wa, wb] = &self.weights;
+        let ([w0, w1], [p0, p1], [q0, q1]) = (w.halves_u(), wa.halves_u(), wb.halves_u());
+        let half = |ends, order, along, a, b, weights| Self {
+            ends,
+            order,
+            along,
+            a,
+            b,
+            weights,
+        };
+        [
+            half([lo, mid], o0, t0, a0, b0, [w0, p0, q0]),
+            half([mid, hi], o1, t1, a1, b1, [w1, p1, q1]),
+        ]
+    }
+
+    /// A lower bound over the stretch of what the order must pass for [`Rail::sign`] to call the
+    /// walls clear: `zone |t| max(|a|, |b|)` times the weights the order has.
+    fn least(&self, zone: f64) -> f64 {
+        let short = |p: &Bounded3| {
+            let near = |f: &Bounded| Ivl::from(enclosed(f).mig());
+            length([near(&p.x), near(&p.y), near(&p.z)])
+        };
+        let [w, wa, wb] = (self.weights.each_ref()).map(|w| Ivl::from(enclosed(w).lo.max(0.0)));
+        let wide = (short(&self.a) * w * wb)
+            .lo
+            .max((short(&self.b) * w * wa).lo);
+        (Ivl::from(zone) * short(&self.along) * Ivl::from(wide.max(0.0)))
+            .lo
+            .max(0.0)
+    }
+}
+
+/// The values of `f` over its stretch, from its coefficients and its bound.
+fn enclosed(f: &Bounded) -> Ivl {
+    let err = Ivl::from(f.err);
+    let (lo, hi) = (f.f.min_coefficient(), f.f.max_coefficient());
+    Ivl::new((Ivl::from(lo) - err).lo, (Ivl::from(hi) + err).hi)
+}
+
+/// Whether a coefficient of `f` is past its bound downward, and one upward.
+fn past(f: &Bounded) -> (bool, bool) {
+    (
+        f.f.min_coefficient() < -f.err,
+        f.f.max_coefficient() > f.err,
+    )
+}
+
 impl Rail {
     /// The rail's tangent at `v`, from `side` at a knot, and the ways to the lines beside it.
     fn frame(&self, v: Ivl, side: Approach) -> [[Ivl; 3]; 3] {
         let (p, [t]) = self.on.jet_over::<Ivl, 1>(v, side);
         let to = |c: &NurbsCurve<3>| less(c.point_over(v, side), p);
         [t, to(&self.next), to(&self.prev)]
+    }
+
+    /// Roughly how far the ends of the narrower wall stand off the other at `v`, signed: the
+    /// sine of the angle between them times its width.
+    fn off(&self, v: f64, side: Approach) -> Option<f64> {
+        let [p, t] = self.on.derivs::<2>(v, side).ok()?.map(Vec3::from);
+        let to = |c: &NurbsCurve<3>| Some(Vec3::from(c.point(v, side).ok()?) - p);
+        let (a, b) = (to(&self.next)?, to(&self.prev)?);
+        let off = t.triple_product(a, b) / (t.length() * a.length().max(b.length()));
+        off.is_finite().then_some(off)
     }
 
     /// Which way round the rail the walls stand at `v`, proved clear of each other: the sign of
@@ -562,7 +658,7 @@ impl Rail {
     /// lines, each times positive weights. `order = det(t~, a~, b~)` has the sign of the angle
     /// from the one wall to the other; `beside = (a~·b~)(t~·t~) − (a~·t~)(b~·t~)` is above 0
     /// where the walls leave the rail less than a quarter turn apart.
-    fn turns(&self) -> Option<Vec<([f64; 2], Bounded, Bounded)>> {
+    fn turns(&self) -> Option<Vec<Turn>> {
         let ends: Vec<f64> = self
             .on
             .knot_vector()
@@ -609,108 +705,192 @@ impl Rail {
                 };
                 let (a, b) = (to(xn, wn)?, to(xp, wp)?);
                 let order = along.dot(&a.cross(&b).ok()?).ok()?;
-                let beside = a
-                    .dot(&b)
-                    .ok()?
-                    .mul(&along.dot(&along).ok()?)
-                    .ok()?
-                    .sub(&a.dot(&along).ok()?.mul(&b.dot(&along).ok()?).ok()?)
-                    .ok()?;
-                Some(([lo, hi], order, beside))
+                Some(Turn {
+                    ends: [lo, hi],
+                    order,
+                    along,
+                    a,
+                    b,
+                    weights: [w.clone(), wn.clone(), wp.clone()],
+                })
             })
             .collect()
+    }
+
+    /// Whether the two walls are proved to be on one side of the rail all along `v`: the parts of
+    /// `a` and `b` square to the tangent less than a quarter turn apart. `v` is wider than a
+    /// point, so no side is taken at its ends.
+    fn together(&self, v: Ivl, halvings: u32) -> bool {
+        let [t, a, b] = self.frame(v, Approach::Above);
+        let along = dot(a, b) * dot(t, t) - dot(a, t) * dot(b, t);
+        if along.lo > 0.0 {
+            return true;
+        }
+        if along.hi <= 0.0 || halvings == 0 {
+            return false;
+        }
+        let mid = v.mid();
+        self.together(Ivl::new(v.lo, mid), halvings - 1)
+            && self.together(Ivl::new(mid, v.hi), halvings - 1)
+    }
+
+    /// The place between the two of `on` at which the walls are proved to change places through an
+    /// angle of 0: clear of each other either side of it, the way of `before` at the first, and
+    /// on one side of the rail from the one to the other. The walls may turn right round the rail
+    /// close by, so the stretch is halved toward the change while that is not proved. Both places
+    /// are of one span, each read from inside it: at a corner of the rail the walls turn at once.
+    fn through(&self, on: [f64; 2], before: f64, zone: f64) -> Option<f64> {
+        let [mut from, mut to] = on;
+        for _ in 0..NEARER {
+            if self.together(Ivl::new(from, to), HALVED) {
+                let changed = self.sign(from, Approach::Above, zone)
+                    * self.sign(to, Approach::Below, zone)
+                    < 0.0;
+                return changed.then(|| f64::midpoint(from, to));
+            }
+            let mid = f64::midpoint(from, to);
+            let off = self.off(mid, Approach::Above).filter(|o| o.abs() > zone)?;
+            if off * before > 0.0 {
+                from = mid;
+            } else {
+                to = mid;
+            }
+        }
+        None
+    }
+
+    /// Where along the rail the walls are proved to change places through an angle of 0, from
+    /// [`RAIL_PARTS`] places a span.
+    fn on_grid(&self, zone: f64) -> Option<f64> {
+        let ends: Vec<f64> = self
+            .on
+            .knot_vector()
+            .breakpoints()
+            .map(|(t, _)| t)
+            .collect();
+        ends.windows(2).find_map(|w| {
+            // The last place at which the walls stood clear of each other, in this span: the
+            // rail has one tangent inside it.
+            let mut last: Option<(f64, f64)> = None;
+            let places = parts(w, RAIL_PARTS).map(|v| (v, Approach::Above));
+            for (v, side) in places.chain(w.last().map(|&v| (v, Approach::Below))) {
+                let Some(off) = self.off(v, side).filter(|o| o.abs() > zone) else {
+                    continue;
+                };
+                if let Some((from, before)) = last
+                    && before * off < 0.0
+                    && let Some(at) = self.through([from, v], before, zone)
+                {
+                    return Some(at);
+                }
+                last = Some((v, off));
+            }
+            None
+        })
     }
 
     /// Where along the rail the walls are proved to change places through an angle of 0: clear
     /// of each other at two places ([`sign`](Self::sign)), the other way round at the second,
     /// and on one side of the rail all the way between them.
     ///
-    /// Each span is read whole, from its two forms' coefficients ([`turns`](Self::turns)): a
-    /// stretch is halved until each form has one sign over it (every coefficient past its
-    /// bound), or is 0 to its rounding, or the stretch is one step of the parameter. So a change
-    /// is found however near a span's end it is, and where neither form changes sign the span
-    /// is one stretch.
-    ///
-    /// The work is bounded: no stretch is halved more than [`STEPS`] times, and only one that
-    /// holds a change of sign of a form is halved, so a span has at most `2 STEPS` stretches for
-    /// each root of its two forms, of degrees `6 q − 1` and `8 q − 2` for a rail of degree `q`.
+    /// The rail is read at places of a grid ([`on_grid`](Self::on_grid)), and what is found there
+    /// stands. The [search by its forms](Self::read) is asked after it, for a change the grid
+    /// steps over or cannot narrow down to, as one close to a section. Neither proves that there is
+    /// none.
     fn changes(&self, zone: f64) -> Option<f64> {
-        self.read(zone).0
+        self.on_grid(zone).or_else(|| self.read(zone).0)
     }
 
-    /// [`changes`](Self::changes), with the number of stretches read.
+    /// A change of places by the rail's forms, with the number of stretches read.
+    ///
+    /// Each span is read whole, from its two forms' coefficients ([`turns`](Self::turns)), and
+    /// halved only as far as it takes. A way round is ruled out over a stretch where the order,
+    /// its rounding added, stays within what [`sign`](Self::sign) asks for ([`Turn::least`]): there
+    /// is no clear place to find there. A stretch is halved
+    ///
+    /// - while both ways are open, or `beside` is above 0 over a part of it;
+    /// - while one way is open and neither of its ends is clear, until a clear place is found or
+    ///   the order is within 9/8 of what is asked for. That is a limit on the work alone: a
+    ///   place clear by less may be passed over.
+    ///
+    /// A span with one way ruled out has no change, and `beside` is not made. No stretch is halved
+    /// more than [`STEPS`] times, nor one whose order is all within its rounding for a clear place.
+    // perf: `beside` is made and stretches are halved only for a span that may be clear both ways:
+    // halving a rail that ends smoothly 52 times to its end took more than the rest of the loft.
     fn read(&self, zone: f64) -> (Option<f64>, usize) {
         let mut stretches = 0;
         let Some(turns) = self.turns() else {
             return (None, 0);
         };
-        let at = turns.into_iter().find_map(|(ends, order, beside)| {
+        let at = turns.into_iter().find_map(|t| {
+            let (open, least) = (enclosed(&t.order), t.least(zone));
+            if open.lo >= -least || open.hi <= least {
+                stretches += 1;
+                return None;
+            }
             let mut seen = Seen {
                 last: None,
                 stretches: &mut stretches,
             };
-            self.change(&order, &beside, ends, 0, zone, &mut seen)
+            self.change(&t, &t.beside()?, 0, zone, &mut seen)
         });
         (at, stretches)
     }
 
-    /// [`changes`](Self::changes) over the stretch `[a, b]` of a span, `order` and `beside`
-    /// the span's forms over it, after the stretches before it left `seen`.
+    /// [`changes`](Self::changes) over the stretch `turn` of a span, `beside` the span's form over
+    /// it, after the stretches before it left `seen`.
     fn change(
         &self,
-        order: &Bounded,
+        turn: &Turn,
         beside: &Bounded,
-        [a, b]: [f64; 2],
         halvings: u32,
         zone: f64,
         seen: &mut Seen<'_>,
     ) -> Option<f64> {
-        // 1 or -1 where every coefficient is past the bound that way, 0 where all are within
-        // it; `None` where the form may change sign.
-        let sign = |f: &Bounded| -> Option<f64> {
-            let (lo, hi) = (f.f.min_coefficient(), f.f.max_coefficient());
-            if lo > f.err {
-                Some(1.0)
-            } else if hi < -f.err {
-                Some(-1.0)
-            } else if lo >= -f.err && hi <= f.err {
-                Some(0.0)
-            } else {
-                None
-            }
-        };
+        let [a, b] = turn.ends;
+        let (order, least) = (enclosed(&turn.order), turn.least(zone));
+        let (down, up) = (order.lo < -least, order.hi > least);
+        let blind = past(&turn.order) == (false, false);
+        let above = beside.f.min_coefficient() > beside.err;
         let mid = f64::midpoint(a, b);
-        let (turn, side) = (sign(order), sign(beside));
-        if (turn.is_none() || side.is_none()) && halvings < STEPS && a < mid && mid < b {
-            let ([o0, o1], [s0, s1]) = (order.halves_u(), beside.halves_u());
+        // A change needs the walls on one side of the rail all the way: where they are proved so
+        // nowhere there is none to look for.
+        let more = past(beside).1 && halvings < STEPS && a < mid && mid < b;
+        let ends = [(a, Approach::Above), (b, Approach::Below)];
+        // The one way that is open has no witness yet.
+        let hidden = || {
+            (down || up)
+                && order.mag() > 1.125 * least
+                && ends
+                    .iter()
+                    .all(|&(v, from)| self.sign(v, from, zone) == 0.0)
+        };
+        if more && (!above || (!blind && ((down && up) || hidden()))) {
+            let ([t0, t1], [s0, s1]) = (turn.halves(mid), beside.halves_u());
             return self
-                .change(&o0, &s0, [a, mid], halvings + 1, zone, seen)
-                .or_else(|| self.change(&o1, &s1, [mid, b], halvings + 1, zone, seen));
+                .change(&t0, &s0, halvings + 1, zone, seen)
+                .or_else(|| self.change(&t1, &s1, halvings + 1, zone, seen));
         }
         *seen.stretches += 1;
-        // A place where the walls stand clear: a change where they stood clear the other way
-        // round before it and on one side of the rail since.
-        let at = |last: &mut Option<(f64, f64, bool)>, v: f64, from: Approach| -> Option<f64> {
+        for (v, from) in ends {
             let now = self.sign(v, from, zone);
-            if now == 0.0 {
-                return None;
+            if now != 0.0 {
+                // A change where they stood clear the other way round before it and on one side of
+                // the rail since.
+                if let Some((before, was, true)) = seen.last
+                    && was * now < 0.0
+                {
+                    return Some(f64::midpoint(before, v));
+                }
+                seen.last = Some((v, now, true));
             }
-            if let Some((before, was, together)) = *last
-                && together
-                && was * now < 0.0
+            if v < b
+                && let Some((_, _, together)) = seen.last.as_mut()
             {
-                return Some(f64::midpoint(before, v));
+                *together &= above;
             }
-            *last = Some((v, now, true));
-            None
-        };
-        if let Some(found) = at(&mut seen.last, a, Approach::Above) {
-            return Some(found);
         }
-        if let Some((_, _, together)) = seen.last.as_mut() {
-            *together &= side == Some(1.0);
-        }
-        at(&mut seen.last, b, Approach::Below)
+        None
     }
 }
 
@@ -807,6 +987,127 @@ mod tests {
             at.unwrap() < 1.0e-5 && stretches <= 2 + 2 * 52,
             "{at:?} {stretches}"
         );
+    }
+
+    /// A rail straight up of one span, the one wall's line at `(1, t)` off it and the other's at
+    /// `(1, t + f(t))`, `f` by its Bezier coefficients; the other way about where `turned`.
+    fn bowed(f: &[f64], turned: bool) -> Rail {
+        let q = f.len() - 1;
+        let ends = [vec![0.0; q + 1], vec![1.0; q + 1]].concat();
+        let knots = KnotVector::new(q, ends).unwrap();
+        let n = f64::from(u32::try_from(q).unwrap());
+        let line = |x: f64, y: &dyn Fn(f64, f64) -> f64| {
+            let points = (0u32..).zip(f).map(|(i, &c)| {
+                let z = f64::from(i) / n;
+                [x, y(z, c), z]
+            });
+            NurbsCurve::new(knots.clone(), points.collect(), None).unwrap()
+        };
+        let (one, other) = (line(1.0, &|z, _| z), line(1.0, &|z, c| z + c));
+        let (next, prev) = if turned { (other, one) } else { (one, other) };
+        Rail {
+            on: line(0.0, &|_, _| 0.0),
+            next,
+            prev,
+        }
+    }
+
+    /// The order is `f`. Walls that pass each other and come back stand clear the other way only
+    /// between two places where they touch: `k (t - 1/4)(t - 1/2)` is 0 at 1/4 and at 1/2, places
+    /// a halving falls on, and `-k/64` between them. It is a change while that is past the
+    /// zone (times the width, under 1.3 there) and none once it is within it.
+    #[test]
+    fn walls_clear_the_other_way_only_between_two_touches_change_places() {
+        let zone = 1.0e-5;
+        let lobe = |k: f64| [k / 8.0, -k / 4.0, 3.0 * k / 8.0];
+        for turned in [false, true] {
+            for depth in [1.0 / 64.0, 1.0e-3, 1.0e-4, 2.0e-5] {
+                let (at, stretches) = bowed(&lobe(64.0 * depth), turned).read(zone);
+                assert!(
+                    at.is_some_and(|v| (0.0..0.5).contains(&v)) && stretches < 256,
+                    "{turned} {depth}: {at:?} {stretches}"
+                );
+            }
+            for depth in [0.9e-5, 0.0] {
+                let (at, stretches) = bowed(&lobe(64.0 * depth), turned).read(zone);
+                assert!(
+                    at.is_none() && stretches < 256,
+                    "{turned} {depth}: {at:?} {stretches}"
+                );
+            }
+            // clear one way in the open half before 1/2 alone, touching at the end itself
+            let (at, _) = bowed(&[0.0, 0.25, -0.5], turned).read(zone);
+            assert!(
+                at.is_some_and(|v| (0.0..1.0).contains(&v)),
+                "{turned}: {at:?}"
+            );
+        }
+    }
+
+    /// The order over the zone is `12 (t - 1/8)^2 - 1.05`: clear the other way by a twentieth, about
+    /// 1/8, a place of the grid. The search by the forms stops short of it.
+    #[test]
+    fn a_change_between_places_of_the_grid_is_found_however_little_past_the_zone() {
+        let zone = 1.0e-5;
+        let f = [-0.8625, -2.3625, 8.1375].map(|c| c * zone);
+        for turned in [false, true] {
+            let at = bowed(&f, turned).changes(zone);
+            assert!(
+                at.is_some_and(|v| (0.1..0.6).contains(&v)),
+                "{turned}: {at:?}"
+            );
+        }
+    }
+
+    /// Spans of degree 2 and 5 with orders from a tenth of the zone to ten thousand of it: what the
+    /// grid finds is found, and what is found is so, the order past the zone both ways. The forms
+    /// add some that the grid has not.
+    #[test]
+    fn a_rails_changes_are_those_of_the_grid_and_more() {
+        let zone = 1.0e-5;
+        let mut state = 0x9e37_79b9_7f4a_7c15_u64;
+        let mut unit = || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            f64::from(u32::try_from(state >> 32).unwrap()) / f64::from(u32::MAX) * 2.0 - 1.0
+        };
+        let (mut grid, mut more) = (0, 0);
+        for i in 0..6000 {
+            let size = [0.1, 1.0, 1.5, 3.0, 10.0, 1.0e4][i % 6] * zone;
+            let f: Vec<f64> = (0..if i % 4 < 2 { 3 } else { 6 })
+                .map(|_| size * unit())
+                .collect();
+            let rail = bowed(&f, i % 2 == 0);
+            let (on_grid, all) = (rail.on_grid(zone), rail.changes(zone));
+            if on_grid.is_some() {
+                grid += 1;
+                assert_eq!(all, on_grid, "{f:?}");
+            } else if all.is_some() {
+                more += 1;
+            }
+            if all.is_some() {
+                let form = Bernstein2::new(f.len() - 1, 0, f.clone()).unwrap();
+                let at = (0..=4096).map(|k| form.eval(f64::from(k) / 4096.0, 0.0));
+                let (lo, hi) = at.fold((0.0f64, 0.0f64), |(l, h), x| (l.min(x), h.max(x)));
+                assert!(lo < -0.9 * zone && hi > 0.9 * zone, "{f:?}: {lo} {hi}");
+            }
+        }
+        assert!(grid > 500 && more > 0, "{grid} {more}");
+    }
+
+    /// Orders about what the zone asks for all along the rail, where no stretch is plainly clear or
+    /// plainly not: the search ends, and soon.
+    #[test]
+    fn walls_that_part_by_the_zone_all_along_are_read_soon() {
+        let zone = 1.0e-5;
+        for part in [0.5, 0.9, 1.0, 1.05, 1.2, 1.5, 2.0] {
+            let p = part * zone;
+            for f in [[p, p, p], [p, -p, p], [p, -3.0 * p, p], [-p, 0.0, p]] {
+                let (at, stretches) = bowed(&f, false).read(zone);
+                assert!(stretches < 512, "{part} {f:?}: {at:?} {stretches}");
+            }
+        }
     }
 
     /// A square tube of straight spans up from its end face, over, down beside the face and
