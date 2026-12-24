@@ -107,7 +107,7 @@ impl Held {
 
 impl March<'_, '_> {
     /// The arc from the node at `at`, its point `np`, along `d` before any piece of it: shown
-    /// within the extents to the greatest halving of `far` over which it is one graph
+    /// within the extents to the greatest halving of `far` (or of twice the resolution) over which it is one graph
     /// ([`Self::cone`]) and that graph is within them, or no further than the coincidence from
     /// the node.
     ///
@@ -163,7 +163,15 @@ impl March<'_, '_> {
                     return Ok(held);
                 }
             }
-            x *= 0.5;
+            // Twice the resolution is one of the lengths, wherever `far`'s halvings fall: a graph
+            // that starts just short of the resolution and an edge just past it leave no room for
+            // another.
+            let two = 2.0 * self.res;
+            x = if x > two && 0.5 * x < two {
+                two
+            } else {
+                0.5 * x
+            };
         }
         held.stuck = true;
         Ok(held)

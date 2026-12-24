@@ -6578,6 +6578,39 @@ mod node_tests {
         }
     }
 
+    /// Two bowls that differ by `x y / 60`, their crossing hidden by the rounding to 7.9e-6 from the
+    /// node, and an edge 1.15e-5 down the arm: it is walked to that edge. Its graph is shown over 1.6
+    /// to 2.1 resolutions alone, which the first step's halvings may pass by.
+    #[test]
+    fn an_arm_that_ends_just_past_the_resolution_is_there() {
+        let r = 1e-5;
+        let (bowl, near) = (
+            raised(0.25, 0.0, 0.25, 10.0),
+            raised(0.25, 0.016, 0.25, 10.0),
+        );
+        let (cut, whole) = (above(-1.15 * r), above(-1.0));
+        for (s, e) in [
+            ([&bowl, &near], [&cut, &whole]),
+            ([&near, &bowl], [&whole, &cut]),
+        ] {
+            for far in [1.48, 1.6, 1.95] {
+                let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+                let mut m = March::new(s, e, &[], r, r, None, &mut budget, &stop);
+                m.hmax = 1024.0 * far * r;
+                m.nodes.push(NodeRec {
+                    point: Point3::new(0.0, 0.0, 10.0),
+                    uv: AT,
+                    slots: [(-Vec3::Y, false); 4],
+                    err: r,
+                });
+                let mut from = AT;
+                let q = m.first_station(0, -Vec3::Y, &mut from).unwrap();
+                let (q, _, h) = q.unwrap();
+                assert!(m.inside(&q.uv) && h >= r && h <= 1.15 * r, "{far}: {q:?}");
+            }
+        }
+    }
+
     /// The floor and `z = x y`, the floor cut off at `y = 0`: the arms along the edge are walked on
     /// it, the one across it in, its mate not. Cut off a tenth of the coincidence past the node,
     /// the arms along it are neither within the window nor shown to leave it: undecided, and
