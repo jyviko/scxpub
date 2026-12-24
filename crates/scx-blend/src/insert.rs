@@ -13886,9 +13886,9 @@ fn into_material(
     wall_foot: WallFoot,
     budget: &mut Budget,
     cx: &mut Cx<'_>,
-) -> Result<Option<Owed>, InsertError> {
+) -> Result<(Option<Owed>, Vec<crate::crease::Floor>), InsertError> {
     // a rail off its face from the start whose band runs over a wall's foot (row PF5527)
-    let (owed, unread) = off_into_material(body, plan, asks, wall_foot, budget, cx)?;
+    let (owed, unread, floors) = off_into_material(body, plan, asks, wall_foot, budget, cx)?;
     for u in unread {
         unread_foot(body, plan, asks, &u, budget, cx)?;
     }
@@ -13957,7 +13957,7 @@ fn into_material(
             });
         }
     }
-    Ok(owed)
+    Ok((owed, floors))
 }
 
 /// [`into_material`] for a rail off its face ([`Overflow::Off`], no trace to leave from: the
@@ -13985,10 +13985,11 @@ fn off_into_material(
     wall_foot: WallFoot,
     budget: &mut Budget,
     cx: &Cx<'_>,
-) -> Result<(Option<Owed>, Vec<UnreadFoot>), InsertError> {
+) -> Result<Feet, InsertError> {
     let tol = cx.doc.resolution().approx().mm();
     let mut owed = None;
     let mut unread = Vec::new();
+    let mut floors = Vec::new();
     let mut flats = crate::flat::Flats::default();
     for o in plan.overflows() {
         let Overflow::Off { chain, edge, face } = *o else {
@@ -14040,6 +14041,17 @@ fn off_into_material(
             if character != crate::plan::Character::Sharp(Bend::Concave) {
                 continue;
             }
+            // a rim's chamfer over a foot about its own axis: its section is cut at the floor
+            // there, no wall's column needed (row PF7856)
+            let floor = crate::crease::Floor {
+                edge,
+                face,
+                foot: g.id(),
+            };
+            if planned.chain().links().len() == 1 && rim_floor(body, ask, floor, tol) {
+                floors.push(floor);
+                continue;
+            }
             if holds.is_none() {
                 unread.push(UnreadFoot {
                     chain,
@@ -14057,7 +14069,35 @@ fn off_into_material(
             });
         }
     }
-    Ok((owed, unread))
+    Ok((owed, unread, floors))
+}
+
+/// What [`off_into_material`] reads: a retry owed, the feet it does not read in closed form, and
+/// those a chamfer's section stops on.
+type Feet = (Option<Owed>, Vec<UnreadFoot>, Vec<crate::crease::Floor>);
+
+/// Whether `ask`, a chamfer of one size along its edge, stops on the floor `f`
+/// ([`crate::crease::coaxial_floor`]).
+fn rim_floor(body: &Brep, ask: &BlendAsk, f: crate::crease::Floor, tol: f64) -> bool {
+    if !matches!(
+        (&ask.size, ask.section),
+        (crate::Size::Chamfer(_), scx_surface::blend::Section::Chord)
+    ) {
+        return false;
+    }
+    let Some(EdgeShape::Curve {
+        curve: Curve::Circle(c),
+        interval,
+    }) = body.edge(f.edge).map(scx_brep::Edge::shape)
+    else {
+        return false;
+    };
+    let about = (
+        c.frame().origin(),
+        c.frame().z().into(),
+        c.point(interval.min()),
+    );
+    crate::crease::coaxial_floor(body, f, about, tol).is_some()
 }
 
 /// A wall's foot, a concave edge `foot` of `face`, that [`off_into_material`] does not read in
@@ -15054,7 +15094,8 @@ fn once(
 ) -> Result<(Brep, Changes, Vec<MadeFace>, Vec<MadeFill>), InsertError> {
     // a convex round whose rail leaves its face into the material, beyond a wall (the pin's
     // `RoundIntoMaterial`, PF1375): refused before any overflow is built
-    if let Some(owed) = into_material(body, plan, asks, opts.wall_foot, budget, cx)? {
+    let (owed, floors) = into_material(body, plan, asks, opts.wall_foot, budget, cx)?;
+    if let Some(owed) = owed {
         cx.scratch.owe(owed, None);
     }
     // a chamfer that fills the whole of a floor its body's outer wall closes round (row PF5114,
@@ -15063,7 +15104,8 @@ fn once(
     // perf: PF5114: a concave straight chamfer reads its two faces' neighbours up to the first
     // that differs; only beside a floor one cylinder closes, its section and the floor's rims
     if let Some(overflow) = crate::crease::floor_gone(body, plan, asks, budget, cx)? {
-        let made = crate::crease::crease(body, plan, asks, overflow, budget, cx)?;
+        let cut = (&[][..], &floors[..]);
+        let made = crate::crease::crease_stopped(body, plan, asks, overflow, cut, budget, cx)?;
         crate::room::room(&made.0, &made.1, &made.2, &made.3, budget, cx)?;
         return Ok(made);
     }
@@ -15162,12 +15204,38 @@ fn once(
             let ends: Vec<VertexId> = pasts.iter().map(|p| p.vertex).collect();
             refuse_corners(body, plan, asks, opts, &with_ends_cut(routes, &ends))?;
             let o = first.overflow;
-            let made = crate::crease::crease_stopped(body, plan, asks, o, &stops, budget, cx)?;
+            let made =
+                crate::crease::crease_stopped(body, plan, asks, o, (&stops, &floors), budget, cx)?;
             crate::room::room(&made.0, &made.1, &made.2, &made.3, budget, cx)?;
             return Ok(made);
         }
     }
     refuse_corners(body, plan, asks, opts, routes)?;
+    // a rim's chamfer that stops on the floor past a short face (row PF7856): the crease trim
+    // alone cuts its section there, so no other route is asked; a plan it is not for is refused
+    // by the foot's name
+    if let Some(f) = floors.first() {
+        let Some(overflow) = crate::crease::leaves(body, plan) else {
+            let off = plan.overflows().iter().copied().find(
+                |o| matches!(o, Overflow::Off { edge, face, .. } if (*edge, *face) == (f.edge, f.face)),
+            );
+            return Err(match off {
+                Some(o) => InsertError::Unrolled {
+                    overflow: Box::new(o),
+                    why: RollWhy::WallFoot { edge: f.foot },
+                },
+                None => InsertError::IntoMaterial {
+                    edge: f.edge,
+                    across: f.foot,
+                    face: f.face,
+                },
+            });
+        };
+        let cut = (&[][..], &floors[..]);
+        let made = crate::crease::crease_stopped(body, plan, asks, overflow, cut, budget, cx)?;
+        crate::room::room(&made.0, &made.1, &made.2, &made.3, budget, cx)?;
+        return Ok(made);
+    }
     // a closed concave round at a tangent cliff whose rail on the wall is proved clear of the
     // cliff (row FC12-1): its region turned whole, cut by the cliff's plane and added, as the
     // pin's crease trim builds it; decided from the geometry before anything is built (a rail

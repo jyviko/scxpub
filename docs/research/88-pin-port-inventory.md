@@ -156646,3 +156646,22 @@ slow-downs: none on what built before; the cases above were refused. One blend a
   `shell-ball-notch-ceiling-gone-refused`).
 - Not built: a NURBS skin and bore (refused as before; the pin builds the notch alone so, 4407.812021 at 0.6 and 1523.751411 at 0.2).
 - Tests: `scx-offset/tests/acid_shells.rs`. Sampled: none. Retries: none.
+
+
+
+## PF7856 as built (2026-12-24): a rim's chamfer past the short face beside it (#35133)
+
+A low boss's or a shallow counterbore's rim chamfered wider than its side is high. scx refused it: PF6951 judges the side's circular foot
+as a wall's, and the route into the walls plans no circular foot. solidcore builds it (`rim_run_out`).
+
+- Change: `insert::off_into_material` passes a foot that is a concave circle about the rim's own axis, the face across it a plane square
+  to the axis or a coaxial cylinder or cone (`crease::coaxial_floor`), and names it as a `Floor`. The crease trim, asked alone and up
+  front, cuts the chord's section along that floor; a floor it cannot cut so is refused. Only under `EdgeOverflow::RollPast` and
+  `WallFoot::Stop`, for a chamfer on one rim edge of its own chain; under the default (KeepEdges) it is refused as before until PF7858; cut under keeps the whole triangle (d7).
+- The foot and the floor are held to lengths about the whole turn, not to directions alone (review 1241X): the floor's axis offset, its
+  lean times the farthest place of the section's floor line, and the foot's distance off it, over the sine at which the chord meets it
+  (`ReadFloor::strays`), within the approximation tolerance. A floor leaning 8e-10 under a rim of radius 1e5 is refused.
+- Tests: `rim_chamfer_past_wall`: boss, counterbore, half a boss, straight step; five sizes, equal and two distances; both overflow and
+  both wall-foot settings; closed forms by Pappus, each Full clean.
+- Not held: rims written as nets are refused with the size that fits, as before (row PF7912); solidcore's default keeps the far edge (PF7858).
+- retries: none. slow-downs: not measured; one read of each concave foot of a face a chamfer's rail is off.

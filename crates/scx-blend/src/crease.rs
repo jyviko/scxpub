@@ -199,6 +199,7 @@ mod tip;
 use crate::chain::{decide_sides, read};
 use crate::crease_end::{Band, EndSolid, EndWall, Foot};
 use crate::flat::{Flats, line_of};
+use crate::outline::{DIR_TOL, arc_about, arc_covers};
 use crate::overflow::past_cap;
 use crate::region_writer::RegionError;
 use crate::room::touched;
@@ -326,6 +327,10 @@ struct Round {
     /// face the plan names off, and the other judged by the pin's own judge
     /// ([`turned_off`]). Unread for other rounds.
     off: [bool; 2],
+    /// For a turned chamfer that stops on a [`Floor`] past a short face, that face's far point
+    /// and where the chord meets the floor there, from the edge ([`chord_floors`], row `PF7856`),
+    /// in the order of `feet`: the section stops at the floor.
+    floors: [Option<[Vec3; 2]>; 2],
     /// The warning on a chamfer beside a wall that bends, its faces bending on an exact
     /// section but read on the straight section at other sizes than asked
     /// ([`crate::chamfer_section::Exact::note`], row `PF4830`): noted on the operation only
@@ -626,11 +631,11 @@ pub(crate) fn crease(
     budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Creased, InsertError> {
-    crease_stopped(body, plan, asks, overflow, &[], budget, cx)
+    crease_stopped(body, plan, asks, overflow, (&[], &[]), budget, cx)
 }
 
 /// [`crease`] with each round's region kept on the open side of the walls `stops` gives it
-/// ([`PastSide::stop`], row PF4948).
+/// ([`PastSide::stop`], row PF4948), a chamfer's section cut at its `floors` ([`Floor`]).
 ///
 /// # Errors
 ///
@@ -640,12 +645,20 @@ pub(crate) fn crease_stopped(
     plan: &Plan,
     asks: &[BlendAsk],
     overflow: Overflow,
-    stops: &[(EdgeId, StopWall)],
+    (stops, floors): (&[(EdgeId, StopWall)], &[Floor]),
     budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Creased, InsertError> {
     let entry = Entry::Overflow;
-    let ready = match prepare(body, plan, asks, overflow, (entry, stops), budget, cx) {
+    let ready = match prepare(
+        body,
+        plan,
+        asks,
+        overflow,
+        (entry, stops, floors),
+        budget,
+        cx,
+    ) {
         Ok(r) => r,
         // a round on a plane and a cone wall, decided from the geometry in closed form before
         // any march, with no cause to refuse or with its centres folding back past an end of
@@ -779,7 +792,15 @@ pub(crate) fn meet(
     let Some(overflow) = met_ends(body, plan, tol, gap) else {
         return Ok(None);
     };
-    let ready = prepare(body, plan, asks, overflow, (Entry::Meet, &[]), budget, cx)?;
+    let ready = prepare(
+        body,
+        plan,
+        asks,
+        overflow,
+        (Entry::Meet, &[], &[]),
+        budget,
+        cx,
+    )?;
     take(body, plan, asks, ready, budget, cx).map(Some)
 }
 
@@ -836,7 +857,7 @@ pub(crate) fn walled_fill(
         plan,
         asks,
         overflow,
-        (Entry::Overflow, &[]),
+        (Entry::Overflow, &[], &[]),
         budget,
         cx,
     )?;
@@ -1999,7 +2020,7 @@ pub(crate) fn beyond_refused(
         plan,
         asks,
         overflow,
-        (Entry::Overflow, &[]),
+        (Entry::Overflow, &[], &[]),
         budget,
         cx,
     ) {
@@ -2062,7 +2083,7 @@ fn cut_rounds(
     plan: &Plan,
     asks: &[BlendAsk],
     overflow: Overflow,
-    (entry, stops): (Entry, &[(EdgeId, StopWall)]),
+    (entry, stops, cut_at): (Entry, &[(EdgeId, StopWall)], &[Floor]),
     budget: &mut Budget,
     cx: &Cx<'_>,
 ) -> Result<Cuts, InsertError> {
@@ -2159,6 +2180,10 @@ fn cut_rounds(
             }
             if r.turned.is_some() {
                 r.off = turned_off(body, plan, &r, ask, budget, cx)?;
+                match chord_floors(body, &r, cut_at, tol) {
+                    Some(cut) => r.floors = cut,
+                    None => return Err(refuse(RollWhy::Section)),
+                }
             }
             // a concave turned round is taken only where its rail runs off a plane square to
             // the axis across convex rims onto planar walls, which trim it (row PF2225, the
@@ -2364,7 +2389,7 @@ fn prepare(
     plan: &Plan,
     asks: &[BlendAsk],
     overflow: Overflow,
-    (entry, stops): (Entry, &[(EdgeId, StopWall)]),
+    (entry, stops, floors): (Entry, &[(EdgeId, StopWall)], &[Floor]),
     budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Ready, InsertError> {
@@ -2380,7 +2405,15 @@ fn prepare(
         flats,
         fill,
         near,
-    } = cut_rounds(body, plan, asks, overflow, (entry, stops), budget, cx)?;
+    } = cut_rounds(
+        body,
+        plan,
+        asks,
+        overflow,
+        (entry, stops, floors),
+        budget,
+        cx,
+    )?;
     // entered by [`meet`]'s test, every two regions are proved apart or meet back to back
     let near = near.or_else(|| (entry == Entry::Meet).then_some(overflow_chain(&overflow)));
     let gap = cx.doc.resolution().zone().mm();
@@ -4233,6 +4266,7 @@ fn section(
         walls,
         taper,
         off: [false; 2],
+        floors: [None; 2],
         note,
         arcs: Vec::new(),
         across: Vec::new(),
@@ -7459,6 +7493,103 @@ fn turned_off(
     Ok(off)
 }
 
+/// A floor a turned chamfer stops on (row `PF7856`): a concave circle about the axis of the
+/// picked edge's own, the far side of a face shorter than the chamfer reaches (the foot of a low
+/// boss, of a shallow counterbore's wall). [`coaxial_floor`] reads it; the judgement of a wall's
+/// foot under [`crate::WallFoot::Stop`] names it, and the section is cut there.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Floor {
+    /// The picked edge.
+    pub(crate) edge: EdgeId,
+    /// Its short face.
+    pub(crate) face: FaceId,
+    /// The face's far circle, where the floor starts.
+    pub(crate) foot: EdgeId,
+}
+
+/// `f`'s far point in the half plane through `start`, from `start`, and the floor's outward
+/// normal there. `None` unless the picked edge and the foot are circles about the axis
+/// `(centre, axis)`, the foot whole or covering the edge's turn, and the face across the foot is
+/// a plane square to that axis, or a cylinder or a cone about it, that faces back up the face.
+pub(crate) fn coaxial_floor(
+    body: &Brep,
+    f: Floor,
+    (centre, axis, start): (Point3, Vec3, Point3),
+    tol: f64,
+) -> Option<(Vec3, Vec3)> {
+    let w = start - centre;
+    let x0 = unit(w - axis * w.dot(axis))?;
+    let parallel = |z: Vec3| z.cross(axis).length() <= DIR_TOL;
+    let on_axis = |o: Point3| {
+        let d = o - centre;
+        (d - axis * d.dot(axis)).length() <= tol
+    };
+    // an edge's circle about the axis: its radius, its height and its turn
+    let turn_of = |e: scx_brep::Edge<'_>| match e.shape() {
+        EdgeShape::Curve {
+            curve: Curve::Circle(c),
+            interval,
+        } if parallel(c.frame().z().into()) && on_axis(c.frame().origin()) => Some((
+            c.radius().mm(),
+            (c.frame().origin() - centre).dot(axis),
+            arc_about(centre, axis, x0, c, *interval),
+        )),
+        _ => None,
+    };
+    let (_, _, own) = turn_of(body.edge(f.edge)?)?;
+    let x = body.edge(f.foot)?;
+    let (rho, h, turn) = turn_of(x)?;
+    let whole = x.start().id() == x.end().id();
+    if !(rho > tol && (whole || arc_covers(turn, own, tol / rho))) {
+        return None;
+    }
+    let far = x0 * rho + axis * h - w;
+    let g = x.fins().map(|u| u.face).find(|g| *g != f.face)?;
+    let about = match body.face(g)?.surface() {
+        Surface::Plane(p) => parallel(p.frame().z().into()),
+        Surface::Cylinder(c) => parallel(c.frame().z().into()) && on_axis(c.frame().origin()),
+        Surface::Cone(c) => parallel(c.frame().z().into()) && on_axis(c.frame().origin()),
+        _ => false,
+    };
+    let n = crate::cliff::outward_at(body, g, start + far)?;
+    (about && n.dot(unit(far)?) < -DIR_TOL).then_some((far, n))
+}
+
+/// Where the section of the turned chamfer `r` is cut by `floors`, for each of its faces the far
+/// circle's point and the chord's point on the floor, from the edge at its start. `None` where a
+/// floor it reaches does not cut it so, or two leave nothing of the chord.
+fn chord_floors(
+    body: &Brep,
+    r: &Round,
+    floors: &[Floor],
+    tol: f64,
+) -> Option<[Option<[Vec3; 2]>; 2]> {
+    let mut cut = [None; 2];
+    let mut at = [0.0, 1.0];
+    let t = r.turned.as_ref()?;
+    for f in floors.iter().filter(|f| f.edge == r.edge) {
+        let k = r.faces.iter().position(|x| *x == f.face)?;
+        let foot = *r.feet.get(k)?;
+        let (into, reach) = (unit(foot)?, foot.length());
+        let (far, n) = coaxial_floor(body, *f, (t.centre, t.axis, r.start), tol)?;
+        let width = far.dot(into);
+        if width >= reach - tol {
+            continue; // the chamfer ends on the face, short of the floor
+        }
+        let [fa, fb] = r.feet;
+        let (a, b) = ((fa - far).dot(n), (fb - far).dot(n));
+        let on_face = width > tol && (far - into * width).length() <= tol;
+        if !(on_face && *r.off.get(k)? && a * b < 0.0) {
+            return None;
+        }
+        let s = a / (a - b);
+        *cut.get_mut(k)? = Some([far, fa + (fb - fa) * s]);
+        *at.get_mut(k)? = s;
+    }
+    let [a, b] = at;
+    (a < b).then_some(cut)
+}
+
 /// Whether the plan has `r`'s chain off its `k`th face: the face the plan names off, or one
 /// it runs on into smoothly at a plain join of the chain's links (row `PF1299`, #10843: the
 /// plan names one face of a closed outline's walls, the first link's, and the ball is off
@@ -9728,7 +9859,30 @@ fn turned_profile(
         }
         None => Segment::line(from, to),
     };
-    let segs = vec![side(0, p, a), mid, side(1, b, p)];
+    let mut segs = Vec::with_capacity(5);
+    if r.floors == [None; 2] {
+        segs.extend([side(0, p, a), mid, side(1, b, p)]);
+    } else {
+        // the chord cut off at a floor (row `PF7856`): along the floor from the face's far side
+        // to the chord
+        let [fl0, fl1] = r.floors.map(|f| f.map(|f| f.map(|v| local(w + v))));
+        let from = if let Some([far, q]) = fl0 {
+            segs.extend([Segment::line(p, far), Segment::line(far, q)]);
+            q
+        } else {
+            segs.push(side(0, p, a));
+            a
+        };
+        if let Some([far, q]) = fl1 {
+            segs.extend([
+                Segment::line(from, q),
+                Segment::line(q, far),
+                Segment::line(far, p),
+            ]);
+        } else {
+            segs.extend([Segment::line(from, b), side(1, b, p)]);
+        }
+    }
     let reg =
         Region::new(segs, Vec::new(), doc.resolution()).map_err(|e| CreaseError::Make(e.into()))?;
     Ok(Some((reg, frame, x0)))
@@ -10172,6 +10326,7 @@ mod tests {
             walls: [None; 2],
             taper: None,
             off: [false; 2],
+            floors: [None; 2],
             note: None,
             arcs: Vec::new(),
             across: Vec::new(),
@@ -10873,6 +11028,7 @@ mod tests {
             walls: [None; 2],
             taper: None,
             off: [false; 2],
+            floors: [None; 2],
             note: None,
             arcs: Vec::new(),
             across: Vec::new(),
