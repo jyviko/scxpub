@@ -2,21 +2,24 @@
 //! Lofts whose wall runs through its own axis between the sections (PF7644): squares or circles
 //! on one axis with a narrow one near the first. The skin's width is one cubic in the
 //! parameter up the loft. Where it goes through 0 and back the wall is turned round between, and
-//! where it only comes down to 0 the body is two solids that share a point: both are refused by
-//! name. One that stays wider than that, however little, is built.
+//! it is refused by name. Where it only comes down to 0 the body is two lobes that share one
+//! vertex, with a warning there (PF7206). One that stays wider than that, however little, is built
+//! whole.
 
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
 use core::f64::consts::{PI, SQRT_2};
 
-use scx_brep::op::{PlainCx, Scratch};
-use scx_brep::{Brep, Document};
-use scx_check::{Scope, check};
-use scx_make::MakeError;
-use scx_make::loft::{Crossed, Loft, LoftError, LoftRefusal, Section, loft, loft_uncapped};
+use scx_brep::op::{Outcome as _, PlainCx, Scratch, WarningKind};
+use scx_brep::{Brep, Document, Entity};
+use scx_check::{Finding, Scope, check};
+use scx_make::loft::{
+    Crossed, Loft, LoftEnd, LoftError, LoftFaces, LoftRefusal, Section, loft, loft_to_point,
+    loft_uncapped,
+};
+use scx_make::{Made, MakeError};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
-use scx_num::cert::{Basis, Owed};
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::vector2d::{Point2, Vec2};
@@ -42,12 +45,45 @@ fn square(z: f64, wide: f64, angle: f64) -> Section {
 }
 
 fn made(sections: &[Section]) -> Result<Brep, LoftRefusal> {
+    whole(sections).map(|m| m.body)
+}
+
+fn whole(sections: &[Section]) -> Result<Made<LoftFaces>, LoftRefusal> {
     let doc = Document::default();
     match loft(sections, &Loft::new(), &mut PlainCx::new().cx(&doc)) {
-        Ok(m) => Ok(m.body),
+        Ok(m) => Ok(m),
         Err(MakeError::Loft(LoftError::Refused(r))) => Err(r),
         Err(e) => unreachable!("{e:?}"),
     }
+}
+
+/// `m` is two lobes that share a vertex at `at` and nothing else: warned of there, and the one
+/// thing the full check finds. Its volume is `truth`, a sum of parts none of which is below 0, so
+/// neither lobe is inside out.
+fn pinched_at(m: &Made<LoftFaces>, at: Point3, truth: f64, faces: usize) {
+    let named: Vec<(Entity, Point3)> = m
+        .warnings()
+        .iter()
+        .filter_map(|w| match w.kind {
+            WarningKind::Pinched { at: [x, y, z] } => {
+                Some((w.entity, Point3::new(x.mm(), y.mm(), z.mm())))
+            }
+            _ => None,
+        })
+        .collect();
+    let [(Entity::Vertex(v), p)] = named[..] else {
+        unreachable!("{:?}", m.warnings())
+    };
+    assert!(p.distance(at) < 1e-5, "{p:?} {at:?}");
+    assert_eq!(m.body.vertex(v).unwrap().point(), p);
+    assert_eq!(m.body.faces().len(), faces);
+    let got = volume_of(&m.body);
+    assert!((got - truth).abs() < 1e-6, "{got} {truth}");
+    let doc = Document::default();
+    let found = check(&m.body, &mut PlainCx::new().cx(&doc), Scope::Full).unwrap();
+    assert!(found.undecided.is_empty(), "{:?}", found.undecided);
+    let only = matches!(found.list[..], [Finding::VertexNotManifold { vertex, .. }] if vertex == v);
+    assert!(only, "{:?}", found.list);
 }
 
 fn squares(widths: [f64; 3], angle: f64) -> Result<Brep, LoftRefusal> {
@@ -153,7 +189,7 @@ fn a_square_waist_that_runs_through_its_axis_is_refused() {
 
 /// The width that just comes down to 0, and goes up again on the same side.
 #[test]
-fn a_square_waist_that_touches_its_axis_is_refused() {
+fn a_square_waist_that_touches_its_axis_is_two_lobes() {
     let (mut shut, mut open) = (10.0, 12.0);
     for _ in 0..60 {
         let mid = f64::midpoint(shut, open);
@@ -163,8 +199,14 @@ fn a_square_waist_that_touches_its_axis_is_refused() {
             open = mid;
         }
     }
-    let got = squares([40.0, open, 36.0], 0.0).err();
-    assert!(matches!(got, Some(LoftRefusal::Pinched { .. })), "{got:?}");
+    let w = [40.0, open, 36.0];
+    let c = cubic(w, middle(w));
+    let t = (-2.0 * c[2] + (4.0 * c[2] * c[2] - 12.0 * c[3] * c[1]).sqrt()) / (6.0 * c[3]);
+    let up = at(cubic(HEIGHTS, middle(w)), t);
+    for angle in [0.0, 0.3] {
+        let m = whole(&[0, 1, 2].map(|k| square(HEIGHTS[k], w[k], angle))).unwrap();
+        pinched_at(&m, Point3::new(0.0, 0.0, up), truth(w), 10);
+    }
     // Narrower by a millionth it crosses, and wider by one it is open and a loft like another:
     // neither is taken for a point because it is small.
     let past = squares([40.0, open - 1e-6, 36.0], 0.3).err();
@@ -218,10 +260,9 @@ fn a_round_waist_that_runs_through_its_axis_is_refused() {
 }
 
 /// A circle that starts on the other side is matched half a turn round: the scale of the slices
-/// goes from 1 to less than 0 once, through one point, with a solid on either side of it. It is
-/// built, with no vertex at the point yet, and says so (PF7206).
+/// goes from 1 to less than 0 once, through one point, with a lobe on either side of it.
 #[test]
-fn a_circle_turned_half_round_is_built_and_owes_its_neck() {
+fn a_circle_turned_half_round_is_two_lobes() {
     for (r, first, last) in [
         ([20.0, 15.0, -18.0], 1.0, -1.0),
         ([20.0, -15.0, -18.0], -1.0, -1.0),
@@ -236,7 +277,7 @@ fn a_circle_turned_half_round_is_built_and_owes_its_neck() {
             round(20.0, 15.0, first),
             round(40.0, 18.0, last),
         ];
-        let body = made(&sections).unwrap();
+        let m = whole(&sections).unwrap();
         // The middle section is at the mean, over the net's five points on a circle and its four
         // corners off it, of the first step's share.
         let share = |out: f64| {
@@ -257,11 +298,51 @@ fn a_circle_turned_half_round_is_built_and_owes_its_neck() {
         // Of degree 5: exact by three Gauss points.
         let x = 0.5 * 0.6_f64.sqrt();
         let truth = (5.0 * of(0.5 - x) + 8.0 * of(0.5) + 5.0 * of(0.5 + x)) / 18.0;
-        let got = volume_of(&body);
-        assert!((got - truth).abs() < 1e-6, "{got} {truth}");
-        let owed = Basis::Sampled {
-            owed: Owed::LoftNeck,
-        };
-        assert!(body.noted().contains(&owed), "{:?}", body.noted());
+        // Where the width goes through 0.
+        let root = (wide[1] * wide[1] - 4.0 * wide[2] * wide[0]).sqrt();
+        let t = [root, -root]
+            .map(|q| 0.5 * (q - wide[1]) / wide[2])
+            .into_iter()
+            .find(|t| (0.0..1.0).contains(t))
+            .unwrap();
+        let up = high[0] + t * (high[1] + t * high[2]);
+        pinched_at(&m, Point3::new(0.0, 0.0, up), truth, 4);
+    }
+}
+
+/// On to a point through a neck, by the sections' heights: the scale is `(1 - v)(1 - 141 v / 125)`,
+/// 0 at `v = 125 / 141` too, and the lobe past it ends in the point. The slices of area `A`
+/// hold `12 A` times the integral of the scale squared.
+#[test]
+fn a_loft_through_a_neck_to_a_point_is_two_lobes() {
+    let k: f64 = 141.0 / 125.0;
+    // The integral of (1 - v)^2 (1 - k v)^2.
+    let share = 1.0 / 3.0 - k / 6.0 + k * k / 30.0;
+    let to = Point3::new(40.0, 0.0, 12.0);
+    let rect = |z: f64, a: f64| {
+        let p = [(a, 0.5 * a), (-a, 0.5 * a), (-a, -0.5 * a), (a, -0.5 * a)]
+            .map(|(x, y)| Point2::new(x, y));
+        Section::new(
+            level(z),
+            (0..4)
+                .map(|i| Segment::line(p[i], p[(i + 1) % 4]))
+                .collect(),
+        )
+    };
+    for (sections, area, faces) in [
+        ([rect(0.0, 10.0), rect(10.0, 0.1)], 200.0, 9),
+        ([circle(0.0, 10.0), circle(10.0, 0.1)], 100.0 * PI, 3),
+    ] {
+        let doc = Document::default();
+        let m = loft_to_point(&sections, to, LoftEnd::Free, &mut PlainCx::new().cx(&doc)).unwrap();
+        // The middle goes from 0 at both sections, 5/6 of the way for the second, to 40.
+        let v = 1.0 / k;
+        let x = 40.0 * v * (v - 5.0 / 6.0) * 6.0;
+        pinched_at(
+            &m,
+            Point3::new(x, 0.0, 12.0 * v),
+            12.0 * area * share,
+            faces,
+        );
     }
 }

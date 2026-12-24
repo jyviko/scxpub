@@ -20,11 +20,10 @@
 //! - **Shrunk through the centre.** Where every slice is one shape scaled, the scale is followed
 //!   from section to section ([`super::scale`]). Where it goes through 0 and back, the whole wall runs
 //!   through its centre and is turned round between ([`LoftRefusal::WallsCross`]). Where it comes
-//!   down to 0 and is not turned round, two solids share a point; that needs a vertex there, which
-//!   is not written yet, and is refused as [`LoftRefusal::Pinched`]. A narrow neck is built. So is
-//!   the point between two sections turned half round to each other, still with no vertex, and a
-//!   neck that is not proved to be any of these: both owe [`Owed::LoftNeck`] (PF7644). On the way
-//!   to a point only the last is asked. A neck of one point
+//!   down to 0 and is not turned round, or is by the sections themselves, two solids share a point
+//!   and nothing else: each is written with its own walls up to one vertex there, which is warned of
+//!   ([`WarningKind::Pinched`](scx_brep::op::WarningKind::Pinched), PF7206). A narrow neck is built,
+//!   and one that is not proved to be any of these is too, and owes [`Owed::LoftNeck`] (PF7644). A neck of one point
 //!   is a solid that touches itself there, and is built.
 //!
 //! The pin builds such bodies, and its own check calls most of them valid
@@ -72,12 +71,12 @@ const NEARER: usize = 12;
 /// ([`LoftRefusal::BackThroughEnd`]), to shrink to a segment between them ([`LoftRefusal::Pinched`]),
 /// to turn inside out between level sections ([`LoftRefusal::TurnsOver`]),
 /// or to have neighbouring walls that cross at the rail they share, or a wall that runs through its
-/// own centre ([`LoftRefusal::WallsCross`]); the [module](self) has the rules. Says whether the
-/// loft has a neck that is not decided or has no vertex, for the caller to owe [`Owed::LoftNeck`].
+/// own centre ([`LoftRefusal::WallsCross`]); the [module](self) has the rules. Gives the
+/// loft's necks: where it is to be two solids that share a point, and what it owes.
 // perf: the heights of the skin's inner control points over each end plane, and three curves
 // read at `RAIL_PARTS` places a span for each rail; more only for a skin that reaches an end
 // plane between the sections (PF6872), and there only its spans near the end face (PF7656).
-pub(super) fn crossing(plan: &Plan, zone: f64, stop: &Stop) -> Result<Option<Owed>, LoftError> {
+pub(super) fn crossing(plan: &Plan, zone: f64, stop: &Stop) -> Result<Necks, LoftError> {
     let skin = &plan.plain.surface;
     let lost = || LoftError::Defect(LoftDefect::Matching);
     let ends = [
@@ -101,8 +100,7 @@ pub(super) fn crossing(plan: &Plan, zone: f64, stop: &Stop) -> Result<Option<Owe
     // The first section's level; a skin whose rows are not level in it is not read for turning over.
     let level = plan.placed.first().map(|on| on.n);
     let us = plan.cuts(skin).us;
-    let copies = plan.apex.is_none().then(|| centred(skin, plan, &us, zone));
-    let copies = copies.transpose()?.flatten();
+    let copies = centred(plan, &us, zone)?;
     let neck = match faulty(skin, level, zone) {
         Some(Fault::Pinched(pinch)) if pinch.along => {
             return Err(LoftError::Refused(LoftRefusal::Pinched { at: pinch.at }));
@@ -120,30 +118,44 @@ pub(super) fn crossing(plan: &Plan, zone: f64, stop: &Stop) -> Result<Option<Owe
             how: Crossed::Walls,
         }));
     }
-    let owed = match copies {
-        Some(Scale::Open) => false,
-        Some(_) => true,
-        None => neck,
-    };
-    Ok(owed.then_some(Owed::LoftNeck))
+    Ok(Necks::of(copies, neck))
+}
+
+/// The necks of a loft that is not refused for them.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub(super) struct Necks {
+    /// Where across the sections the whole wall is one point, in order.
+    pub(super) at: Vec<f64>,
+    /// [`Owed::LoftNeck`] where one is left that is not decided.
+    pub(super) owed: Option<Owed>,
+}
+
+impl Necks {
+    /// What the scale says, or `seen`, whether a slice was found within the zone of a point where
+    /// there is no scale to ask.
+    pub(super) fn of(copies: Option<Scale>, seen: bool) -> Self {
+        let (at, open) = match copies {
+            Some(Scale::Points(at)) => (at, false),
+            Some(Scale::Unsure(_)) => (Vec::new(), true),
+            Some(_) => (Vec::new(), false),
+            None => (Vec::new(), seen),
+        };
+        Self {
+            at,
+            owed: open.then_some(Owed::LoftNeck),
+        }
+    }
 }
 
 /// What the scale of the slices of `skin` does between the sections of `plan`, where they are
-/// copies of one shape; refused where the wall is proved to run through its centre or to touch
-/// itself there.
-pub(super) fn centred(
-    skin: &NurbsSurface<3>,
-    plan: &Plan,
-    us: &[f64],
-    zone: f64,
-) -> Result<Option<Scale>, LoftError> {
-    let found = scale(skin, &plan.v, zone);
+/// copies of one shape; refused where the wall is proved to run through its centre and back.
+pub(super) fn centred(plan: &Plan, us: &[f64], zone: f64) -> Result<Option<Scale>, LoftError> {
+    let found = scale(&plan.plain.surface, &plan.v, plan.apex.is_some(), zone);
     match found {
         Some(Scale::Crosses(v)) => Err(LoftError::Refused(LoftRefusal::WallsCross {
             at: [us.first().copied().unwrap_or(0.0), v],
             how: Crossed::Centre,
         })),
-        Some(Scale::Touches(at)) => Err(LoftError::Refused(LoftRefusal::Pinched { at })),
         _ => Ok(found),
     }
 }

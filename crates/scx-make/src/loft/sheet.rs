@@ -53,7 +53,7 @@ use super::connect::{Connector, SectionPoint, along_open, one_or_two, pinned, sp
 use super::crossing::named;
 use super::draft::DraftEnd;
 use super::error::{DraftMiss, End, LoftDefect, LoftError, LoftRefusal};
-use super::grid::{Cap, Flat, Grid, Points, cap_face, finish_solid, mean, met_at, one_point};
+use super::grid::{Cap, Flat, Grid, Points, Tip, cap_face, finish_solid, mean, met_at, one_point};
 use super::leave::{Leave, Swell, leaves_of, left, plane_of};
 use super::nurbs::{self, Ends};
 use super::pair::Mark;
@@ -2025,7 +2025,7 @@ pub(super) fn points(s: &NurbsSurface<3>, [round, across]: [bool; 2], zone: f64)
     let open = |i: usize| if round { None } else { column(i) };
     let end = |j: usize| if across { None } else { row(j) };
     Points {
-        rows: [end(0), end(net.ncols() - 1)],
+        rows: [end(0), end(net.ncols() - 1)].map(|p| p.map(Tip::At)),
         columns: [open(0), open(net.nrows() - 1)],
         inner: Vec::new(),
     }

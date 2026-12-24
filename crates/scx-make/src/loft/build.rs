@@ -64,11 +64,14 @@
 
 use core::ops::Range;
 
-use scx_brep::op::{Cx, Warning};
-use scx_brep::{Brep, Document, EdgeId, FaceId};
+use std::borrow::Cow;
+
+use scx_brep::op::{Cx, Warning, WarningKind};
+use scx_brep::{Brep, Document, EdgeId, Entity, FaceId, VertexId};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Owed;
 use scx_num::extent2d::Extent2d;
+use scx_num::units::Mm;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::fit::End as Held;
 use scx_nurbs::fit::averaging_repeated;
@@ -81,17 +84,16 @@ use scx_surface::certificate::{Node, SpanBound};
 use scx_surface::{creased_at, net_turns_back};
 
 use super::connect::SectionPoint;
-use super::crossing::{centred, crossing, named, turned_round};
+use super::crossing::{Necks, centred, crossing, named, turned_round};
 use super::draft::DraftEnd;
 use super::error::{Crossed, End, LoftDefect, LoftError, LoftRefusal};
 use super::grid::{
-    Cap, Cells, Flat, Grid, Points, cap_face, finish_solid, met_columns, snapped_met,
+    Cap, Flat, Grid, Points, Tip, cap_face, finish_solid, mean, met_columns, snapped_met,
 };
 use super::leave::{self, Leave, LimitedSwell, Swell};
 use super::lies_back::lies_back;
 use super::nurbs;
 use super::rails::Crossing;
-use super::scale::Scale;
 use super::section::{Holds, Matched, Placed, Section, Way, matched};
 use super::sheet::returns;
 use super::slab::{ChordEnds, SectionPlane, skinned};
@@ -511,10 +513,10 @@ fn uncapped_within(
         plan.turn(leaves, how.swell, zone, cx.stop)?;
     }
     let zone = cx.doc.resolution().zone().mm();
+    let us = plan.cuts(&plan.plain.surface).us;
+    let found = Necks::of(centred(&plan, &us, zone)?, false);
+    plan.neck(found, cx);
     let skin = &plan.plain.surface;
-    let us = plan.cuts(skin).us;
-    let neck = centred(skin, &plan, &us, zone)?.is_some_and(|s| s != Scale::Open);
-    owe_neck(neck.then_some(Owed::LoftNeck), cx);
     if let Some(at) = turned_round(skin, &us, zone) {
         return Err(LoftError::Refused(LoftRefusal::WallsCross {
             at,
@@ -554,21 +556,26 @@ fn loft_within(
         }
         Ok(plan)
     };
-    let plan = planned(Way::Step, cx, budget)?;
+    let mut plan = planned(Way::Step, cx, budget)?;
     let zone = doc.resolution().zone().mm();
     lies_back(&plan, &how.folds, zone, budget, stop)?;
     // A loft asked for with its folds may cross itself where they are.
     let marked = how.folds.iter().any(|f| !f.is_empty());
     let crossed = |plan: &Plan| {
         if marked {
-            Ok(None)
+            Ok(Necks::default())
         } else {
             crossing(plan, zone, stop)
         }
     };
-    let first = crossed(&plan);
-    if let Some(made) = super::flat::flat(&plan, cx)? {
-        owe_neck(first?, cx);
+    let mut first = crossed(&plan);
+    if let Ok(found) = &mut first {
+        plan.neck(core::mem::take(found), cx);
+    }
+    if plan.necks.is_empty()
+        && let Some(made) = super::flat::flat(&plan, cx)?
+    {
+        first?;
         return Ok(made);
     }
     let inside_out = |e: &MakeError| {
@@ -580,10 +587,11 @@ fn loft_within(
     match made(&plan, cx) {
         // The first step runs against the rest of the loft (the module's rule).
         Err(e) if inside_out(&e) => {
-            let plan = planned(Way::Back, cx, budget)?;
+            let mut plan = planned(Way::Back, cx, budget)?;
             // Matched anew, its sections may lie back where the first plan's did not.
             lies_back(&plan, &how.folds, zone, budget, stop)?;
-            owe_neck(crossed(&plan)?, cx);
+            let found = crossed(&plan)?;
+            plan.neck(found, cx);
             let back = made(&plan, cx)?;
             // Owed::ScxRetry (PF1227, G10): scx's own retry, which the pin does not have (it
             // returns the inside-out loft): the loft refused InsideOut and is made again the
@@ -594,7 +602,7 @@ fn loft_within(
         }
         // Only now: a loft that is inside out may cross itself this way round and not the other.
         other => {
-            owe_neck(first?, cx);
+            first?;
             other
         }
     }
@@ -650,19 +658,21 @@ fn loft_to_point_within(
 ) -> Result<Made<LoftFaces>, MakeError> {
     // Several walls are not refused: they meet only where they are built to (the doc above,
     // PF1047).
-    let plan = Plan::to_apex(sections, apex, start, *cx.doc, budget, cx.stop)?;
+    let mut plan = Plan::to_apex(sections, apex, start, *cx.doc, budget, cx.stop)?;
     plan.owe(cx);
-    owe_neck(
-        crossing(&plan, cx.doc.resolution().zone().mm(), cx.stop)?,
-        cx,
-    );
+    let found = crossing(&plan, cx.doc.resolution().zone().mm(), cx.stop)?;
+    plan.neck(found, cx);
     made(&plan, cx)
 }
 
-/// Records [`Owed::LoftNeck`] where [`crossing`] left a neck open or without its vertex.
-fn owe_neck(owed: Option<Owed>, cx: &mut Cx<'_>) {
-    if let Some(owed) = owed {
-        cx.scratch.owe(owed, None);
+impl Plan {
+    /// Takes what [`crossing`] read of the necks: the places to end a lobe at, and
+    /// [`Owed::LoftNeck`] where it left one open.
+    fn neck(&mut self, found: Necks, cx: &mut Cx<'_>) {
+        self.necks = found.at;
+        if let Some(owed) = found.owed {
+            cx.scratch.owe(owed, None);
+        }
     }
 }
 
@@ -685,7 +695,10 @@ fn made(plan: &Plan, cx: &mut Cx<'_>) -> Result<Made<LoftFaces>, MakeError> {
             start: faces.start,
             end: faces.end,
             walls: faces.walls,
-            sources: banded(faces.cuts.sources(&plan.sources), plan.corners.len() + 1),
+            sources: banded(
+                faces.cuts.sources(&plan.sources),
+                plan.corners.len() + plan.necks.len() + 1,
+            ),
             collapsed: faces.collapsed,
             certificate: LoftCertificate {
                 through: plan.plain.through,
@@ -694,7 +707,17 @@ fn made(plan: &Plan, cx: &mut Cx<'_>) -> Result<Made<LoftFaces>, MakeError> {
                 held: Vec::new(),
                 limited: plan.limited,
             },
-            warnings: plan.warnings.clone(),
+            warnings: plan
+                .warnings
+                .iter()
+                .cloned()
+                .chain(faces.necks.iter().map(|&(v, at)| Warning {
+                    entity: Entity::Vertex(v),
+                    kind: WarningKind::Pinched {
+                        at: at.to_array().map(Mm::new),
+                    },
+                }))
+                .collect(),
         },
     })
 }
@@ -746,6 +769,11 @@ pub(super) struct Plan {
     pub(super) warnings: Vec<Warning>,
     /// The sections the walls turn a corner at ([`Loft::with_corners`]).
     corners: Vec<usize>,
+    /// Where across the sections the whole wall comes down to one point, in order, once
+    /// [`crossing`] has read the skin: the loft is a lobe on either side of each, and the two
+    /// share a vertex there and nothing else (PF7206). They stay one lump of one shell, as
+    /// faces joined at a vertex do everywhere.
+    necks: Vec<f64>,
     /// The walls alone, no caps ([`loft_uncapped`]).
     uncapped: bool,
     /// Uncapped, and the last section is the first again: the walls close on themselves.
@@ -762,6 +790,8 @@ pub(super) struct Written {
     pub(super) cuts: Cuts,
     /// The walls collapsed onto an edge the caps share ([`LoftFaces::collapsed`]).
     pub(super) collapsed: Vec<(usize, EdgeId)>,
+    /// The vertices two lobes of the loft share alone, and where they are ([`Plan::necks`]).
+    pub(super) necks: Vec<(VertexId, Point3)>,
 }
 
 /// Where a skin's walls are cut into faces: at every wall's ends and inside a wall where the
@@ -996,6 +1026,7 @@ impl Plan {
             owed,
             warnings,
             corners: to.corners.to_vec(),
+            necks: Vec::new(),
             uncapped: to.uncapped,
             across,
             res,
@@ -1101,27 +1132,85 @@ impl Plan {
                     .any(|s| s.get(j).is_some_and(|w| w.len() > 1))
             })
             .collect();
-        let Cells {
-            faces: walls,
-            rows,
-            gone,
-            omitted,
-        } = Grid {
-            skin,
-            us: &cuts.us,
-            vs: &vs,
-            round: true,
-            across: self.across,
-            shift: 0,
-            points: Points {
-                rows: [None, self.apex],
-                columns: [None, None],
-                inner,
-            },
-            flat,
-            own_length: &own_length,
+        let pinched = |at| MakeError::from(LoftError::Refused(LoftRefusal::Pinched { at }));
+        if let Some(&at) = self.necks.first()
+            && !inner.is_empty()
+        {
+            // Two lobes that share a line of the sections too, not the point alone.
+            return Err(pinched(at));
         }
-        .write(&mut asm, cx)?;
+        let lobes = lobes(skin, &self.necks)?;
+        let (mut start, mut end, mut necks) = (None, None, Vec::new());
+        let (mut gone, mut omitted) = (Vec::new(), Vec::new());
+        let mut faces: Vec<(usize, Vec<FaceId>)> = Vec::new();
+        let count = lobes.len();
+        for (k, lobe) in lobes.into_iter().enumerate() {
+            let before = necks.last().copied().map(|(v, _)| Tip::On(v));
+            let on = lobe.skin.domain();
+            let inside = |v: &f64| on.y_min() < *v && *v < on.y_max();
+            let vs: Vec<f64> = core::iter::once(on.y_min())
+                .chain(vs.iter().copied().filter(inside))
+                .chain(core::iter::once(on.y_max()))
+                .collect();
+            let made = Grid {
+                skin: &lobe.skin,
+                us: &cuts.us,
+                vs: &vs,
+                round: true,
+                across: self.across,
+                shift: 0,
+                points: Points {
+                    rows: [before, lobe.tip.or(self.apex).map(Tip::At)],
+                    columns: [None, None],
+                    inner: inner.clone(),
+                },
+                flat,
+                own_length: &own_length,
+            }
+            .write(&mut asm, cx)?;
+            if let Some(p) = lobe.tip {
+                necks.push((
+                    made.tips[1].ok_or(LoftError::Defect(LoftDefect::Matching))?,
+                    p,
+                ));
+            }
+            if count > 1
+                && let (false, Some(&at)) = (made.omitted.is_empty(), self.necks.first())
+            {
+                return Err(pinched(at));
+            }
+            let cap = |p: &Placed, out: Vec3| Cap {
+                origin: p.origin,
+                out,
+                x: p.a,
+            };
+            if k == 0 && !self.uncapped {
+                let cap = cap(first, -first.n);
+                start = Some(cap_face(&mut asm, cap, false, &[&made.rows[0]])?);
+            }
+            if k + 1 == count && self.apex.is_none() && !self.uncapped {
+                end = Some(cap_face(
+                    &mut asm,
+                    cap(last, last.n),
+                    true,
+                    &[&made.rows[1]],
+                )?);
+            }
+            faces.push((vs.len() - 1, made.faces));
+            gone.extend(made.gone);
+            omitted = made.omitted;
+        }
+        // Column after column, each from the first band to the last, across the lobes.
+        let walls = match faces.as_mut_slice() {
+            [(_, only)] => core::mem::take(only),
+            lobes => (0..cuts.of.len())
+                .flat_map(|j| {
+                    lobes
+                        .iter()
+                        .flat_map(move |(n, faces)| faces.iter().skip(j * n).take(*n).copied())
+                })
+                .collect(),
+        };
         // A collapsed wall has no face, and is left out of the sources too; its pick carries to
         // the edge in its place, where the caps leave one.
         let collapsed = gone
@@ -1133,37 +1222,20 @@ impl Plan {
             k += 1;
             !omitted.contains(&(k - 1))
         });
-        if self.uncapped {
-            let written = Written {
-                start: None,
-                end: None,
-                walls,
-                cuts,
-                collapsed,
-            };
-            return Ok((asm.finish()?, written));
-        }
-        let cap = |p: &Placed, out: Vec3| Cap {
-            origin: p.origin,
-            out,
-            x: p.a,
+        let body = if self.uncapped {
+            asm.finish()?
+        } else {
+            finish_solid(asm)?
         };
-        let start = cap_face(&mut asm, cap(first, -first.n), false, &[&rows[0]])?;
-        let end = match self.apex {
-            Some(_) => None,
-            None => Some(cap_face(&mut asm, cap(last, last.n), true, &[&rows[1]])?),
+        let written = Written {
+            start,
+            end,
+            walls,
+            cuts,
+            collapsed,
+            necks,
         };
-        let body = finish_solid(asm)?;
-        Ok((
-            body,
-            Written {
-                start: Some(start),
-                end,
-                walls,
-                cuts,
-                collapsed,
-            },
-        ))
+        Ok((body, written))
     }
 }
 
@@ -1189,7 +1261,7 @@ impl Plan {
             across: false,
             shift: 0,
             points: Points {
-                rows: [None, self.apex],
+                rows: [None, self.apex.map(Tip::At)],
                 columns: [None, None],
                 inner: Vec::new(),
             },
@@ -1233,6 +1305,62 @@ impl Plan {
         }
         Cuts { us, of, owed }
     }
+}
+
+/// A loft's skin from one end or neck to the next.
+struct Lobe<'a> {
+    skin: Cow<'a, NurbsSurface<3>>,
+    /// The point its last row is, where it ends in a neck.
+    tip: Option<Point3>,
+}
+
+/// `skin` cut at each of `necks`, its rows there collapsed on the point they are but for the
+/// rounding of its slices.
+fn lobes<'a>(skin: &'a NurbsSurface<3>, necks: &[f64]) -> Result<Vec<Lobe<'a>>, MakeError> {
+    if necks.is_empty() {
+        return Ok(vec![Lobe {
+            skin: Cow::Borrowed(skin),
+            tip: None,
+        }]);
+    }
+    let dom = skin.domain();
+    let ends: Vec<f64> = core::iter::once(dom.y_min())
+        .chain(necks.iter().copied())
+        .chain(core::iter::once(dom.y_max()))
+        .collect();
+    let failed = |e| MakeError::from(LoftError::from(e));
+    let mut out: Vec<Lobe<'a>> = Vec::with_capacity(necks.len() + 1);
+    for w in ends.windows(2) {
+        let &[a, b] = w else { continue };
+        let on = Extent2d::from_bounds(dom.x_min(), a, dom.x_max(), b)
+            .ok_or(MakeError::Defect(Defect::Interval))?;
+        let piece = skin.restrict(&on).map_err(failed)?;
+        let mut net = piece.points().clone();
+        let last = net.ncols().saturating_sub(1);
+        let row: Vec<Point3> = net
+            .column(last)
+            .into_iter()
+            .flatten()
+            .copied()
+            .map(Point3::from_array)
+            .collect();
+        let tip = (b < dom.y_max()).then(|| mean(&row));
+        let before = out.last().and_then(|l| l.tip);
+        for i in 0..net.nrows() {
+            let Some(line) = net.row_mut(i) else { continue };
+            if let (Some(p), Some(x)) = (before, line.first_mut()) {
+                *x = p.to_array();
+            }
+            if let (Some(p), Some(x)) = (tip, line.last_mut()) {
+                *x = p.to_array();
+            }
+        }
+        out.push(Lobe {
+            skin: Cow::Owned(piece.with_points(net).map_err(failed)?),
+            tip,
+        });
+    }
+    Ok(out)
 }
 
 /// How many times [`refined_across`] halves every span across the sections at most: the pin's

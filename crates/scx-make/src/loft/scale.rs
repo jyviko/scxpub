@@ -18,19 +18,18 @@
 //! - **Crossed.** Between two sections the sign changes and changes back, or between two of one
 //!   sign at all: the wall runs through its centre and is turned round from there to the next
 //!   change.
-//! - **Touched.** The sign is the same on both sides of a place where it is not proved: two solids
-//!   that share a point.
-//! - **Turned.** The sections either side are themselves turned half round to each other, and the
-//!   sign changes once between them: two solids that share a point as well, the wall going the
-//!   other way round past it.
+//! - **One point.** The sign is the same on both sides of a place where it is not proved; or it
+//!   changes once between two sections turned half round to each other, or between the last section
+//!   and the point the loft ends in, which asks for neither sign. Two solids share a point there,
+//!   and each is a loft of its own that ends in it.
 //!
 //! A neck wider than the margin, however narrow, is open, and one that goes past 0 by more is
 //! crossed: neither is a touch.
 
 use scx_num::interval::Ivl;
 use scx_num::vector3d::Vec3;
-use scx_nurbs::NurbsCurve;
 use scx_nurbs::bezier::{bezier_spans, split};
+use scx_nurbs::{Approach, NurbsCurve};
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 
 use super::crossing::{length, less};
@@ -40,18 +39,18 @@ use super::slices::stored;
 const ROUNDING: f64 = 1.0e-12;
 /// How often a span is halved toward a zero: to 6e-8 of it.
 const HALVED: u32 = 24;
+/// How near the point a loft ends in the scale may be without a sign, over the whole way.
+const NEAR_END: f64 = 1.0e-6;
 
 /// What the scale of a skin's slices does between its sections.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(super) enum Scale {
     /// It is proved clear of 0 all along.
     Open,
     /// It goes through 0 where the sections do not ask for it, first about here.
     Crosses(f64),
-    /// It comes down to 0 here, as near as the skin is written, and the wall is not turned round.
-    Touches(f64),
-    /// It goes through 0 once here, between two sections turned half round to each other.
-    Turns(f64),
+    /// It is 0 at these places alone, in order, as near as the skin is written: one point each.
+    Points(Vec<f64>),
     /// It is not proved clear of 0 here, on a skin whose slices are copies only to within more
     /// than its rounding.
     Unsure(f64),
@@ -59,35 +58,55 @@ pub(super) enum Scale {
 
 /// What the scale of the slices of `skin` does between its sections at `stations`, in order;
 /// `None` where its slices are not proved copies of one shape to an eighth of `zone`.
+///
+/// `point`: the last station is the point the loft ends in, where the scale is 0.
 // perf: every control point read twice in interval arithmetic; the halving only where the rows'
 // own scales come near 0 (PF7644).
-pub(super) fn scale(skin: &NurbsSurface<3>, stations: &[f64], zone: f64) -> Option<Scale> {
+pub(super) fn scale(
+    skin: &NurbsSurface<3>,
+    stations: &[f64],
+    point: bool,
+    zone: f64,
+) -> Option<Scale> {
     let copies = Copies::of(skin)?;
     if copies.off > 0.125 * zone {
         return None;
     }
-    let cells = copies.signs()?;
+    let mut cells = copies.signs()?;
+    if point && cells.last()?.sign.is_none() {
+        // Down to the point it ends in: no further off it than a simple zero is told from none.
+        let end = cells.pop()?;
+        let whole = end.to - cells.first()?.from;
+        if end.to - end.from > NEAR_END * whole {
+            return None;
+        }
+    }
     let exact = copies.off <= ROUNDING * copies.reach;
     // An end that has no sign is a section shrunk to nothing.
     cells.first()?.sign?;
     cells.last()?.sign?;
-    let sign_at = |v: f64| cells.iter().find(|c| v <= c.to).and_then(|c| c.sign);
-    let (mut near, mut turns) = (None, None);
+    let sign_at = |v: f64| {
+        let at = cells.iter().find(|c| v <= c.to).or(cells.last());
+        at.and_then(|c| c.sign)
+    };
+    let (mut necks, mut unsure) = (Vec::new(), None);
     for pair in stations.windows(2) {
         let &[from, to] = pair else { continue };
         let (a, b) = (sign_at(from)?, sign_at(to)?);
         // From a section that has a sign on: where it changes, and where it has none.
-        let (mut last, mut open) = (a, None);
-        let (mut changes, mut none) = (Vec::new(), None);
+        let (mut last, mut last_from, mut open) = (a, from, None::<f64>);
+        let mut changes = Vec::new();
         for c in cells.iter().filter(|c| from < c.to && c.from < to) {
             match c.sign {
                 None => open = Some(f64::midpoint(c.from, c.to)),
                 Some(sign) => {
-                    if sign == last {
-                        none = none.or(open);
-                    } else {
-                        changes.push(open.unwrap_or(c.from));
+                    if sign != last {
+                        changes.push(copies.zero([last_from, c.to], sign));
+                    } else if let Some(v) = open {
+                        necks.push(v);
+                        unsure = unsure.or(open.filter(|_| !exact));
                     }
+                    last_from = c.from;
                     (last, open) = (sign, None);
                 }
             }
@@ -96,13 +115,13 @@ pub(super) fn scale(skin: &NurbsSurface<3>, stations: &[f64], zone: f64) -> Opti
         if changes.len() > forced {
             return changes.first().map(|&v| Scale::Crosses(v));
         }
-        near = near.or(none);
-        turns = turns.or_else(|| changes.first().copied());
+        necks.append(&mut changes);
     }
-    Some(match near {
-        None => turns.map_or(Scale::Open, Scale::Turns),
-        Some(v) if exact => Scale::Touches(v),
+    necks.sort_by(f64::total_cmp);
+    Some(match unsure {
         Some(v) => Scale::Unsure(v),
+        None if necks.is_empty() => Scale::Open,
+        None => Scale::Points(necks),
     })
 }
 
@@ -204,6 +223,22 @@ impl Copies {
         })
     }
 
+    /// Where the scale changes to `sign` for good within `ends`, to the last bit.
+    fn zero(&self, [mut from, mut to]: [f64; 2], sign: bool) -> f64 {
+        loop {
+            let mid = f64::midpoint(from, to);
+            if mid <= from || mid >= to {
+                return mid;
+            }
+            let at = self.scale.point(mid, Approach::Above);
+            if at.is_ok_and(|[s]| (s > 0.0) == sign) {
+                to = mid;
+            } else {
+                from = mid;
+            }
+        }
+    }
+
     /// The signs of the scale from the first section to the last, neighbours of one sign as one.
     /// It has one where a slice is proved more than twice [`off`](Self::off) from a point.
     fn signs(&self) -> Option<Vec<Cell>> {
@@ -259,7 +294,7 @@ fn signs(
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used, clippy::panic)]
+#[allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 mod tests {
     use scx_num::fmath;
     use scx_nurbs::KnotVector;
@@ -320,11 +355,12 @@ mod tests {
     fn a_touch_is_neither_a_neck_nor_a_crossing() {
         for angle in [0.0, 0.3] {
             for knots in [&[][..], &[0.5], &[A], &[A, A], &[0.2, A, 0.7]] {
-                let of = |e: f64| scale(&skin(e, angle, knots, 0.0), &[0.0, 1.0], ZONE).unwrap();
-                let Scale::Touches(at) = of(0.0) else {
+                let of =
+                    |e: f64| scale(&skin(e, angle, knots, 0.0), &[0.0, 1.0], false, ZONE).unwrap();
+                let Scale::Points(at) = of(0.0) else {
                     panic!("{angle} {knots:?} {:?}", of(0.0));
                 };
-                assert!((at - A).abs() < 1.0e-5, "{at}");
+                assert!(at.len() == 1 && (at[0] - A).abs() < 1.0e-6, "{at:?}");
                 for e in [1.0e-9, 1.0e-6, 1.0e-3] {
                     assert_eq!(of(e), Scale::Open, "{angle} {knots:?} {e}");
                     let Scale::Crosses(at) = of(-e) else {
@@ -340,12 +376,12 @@ mod tests {
     /// of a narrower one nothing is said.
     #[test]
     fn a_neck_within_what_the_slices_differ_by_is_undecided() {
-        let of = |e: f64| scale(&skin(e, 0.3, &[0.5], 1.0e-7), &[0.0, 1.0], ZONE);
+        let of = |e: f64| scale(&skin(e, 0.3, &[0.5], 1.0e-7), &[0.0, 1.0], false, ZONE);
         assert!(matches!(of(0.0), Some(Scale::Unsure(_))), "{:?}", of(0.0));
         assert_eq!(of(1.0e-6), Some(Scale::Open));
         assert!(matches!(of(-1.0e-6), Some(Scale::Crosses(_))));
         let rough = skin(-1.0e-2, 0.0, &[], 1.0e-4);
-        assert_eq!(scale(&rough, &[0.0, 1.0], ZONE), None);
+        assert_eq!(scale(&rough, &[0.0, 1.0], false, ZONE), None);
     }
 
     /// The same skin read with a section between the two zeros: that section is turned half round
@@ -353,14 +389,13 @@ mod tests {
     #[test]
     fn sections_turned_half_round_change_its_sign_once() {
         let s = skin(-0.04, 0.0, &[], 0.0);
-        let at = |v: Option<Scale>, want: f64| {
-            let Some(Scale::Turns(v)) = v else {
-                panic!("{v:?}")
-            };
-            assert!((v - want).abs() < 1.0e-6, "{v}");
+        let Some(Scale::Points(at)) = scale(&s, &[0.0, A, 1.0], false, ZONE) else {
+            panic!("no points")
         };
-        at(scale(&s, &[0.0, A, 1.0], ZONE), A - 0.2);
-        let crossed = scale(&s, &[0.0, 1.0], ZONE);
+        assert_eq!(at.len(), 2);
+        assert!((at[0] - (A - 0.2)).abs() < 1.0e-12, "{at:?}");
+        assert!((at[1] - (A + 0.2)).abs() < 1.0e-12, "{at:?}");
+        let crossed = scale(&s, &[0.0, 1.0], false, ZONE);
         assert!(matches!(crossed, Some(Scale::Crosses(_))), "{crossed:?}");
     }
 }
