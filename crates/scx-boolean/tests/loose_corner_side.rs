@@ -17,7 +17,7 @@ use std::sync::Arc;
 
 use scx_boolean::{BooleanOp, Tool, boolean, split};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
-use scx_brep::{Brep, Document, VertexId};
+use scx_brep::{Brep, Document, RegionId, VertexId};
 use scx_mass::RelAccuracy;
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Basis, Proofs, Recorded};
@@ -31,9 +31,11 @@ use scx_testkit::bodies::made::{Region, Segment, Span, extrude};
 
 type Xy = [f64; 2];
 
-/// The loose corner as drawn, and where its vertex is put: 0.0045 off its edges' ends.
+/// The loose corner as drawn, 0.009 under the plane.
 const LOOSE: Xy = [3.0, -0.009];
-const MOVED: Xy = [3.0, -0.0045];
+/// Where its vertex is put: half way up to the plane, or on it.
+const HALF_UP: Xy = [3.0, -0.0045];
+const ON_PLANE: Xy = [3.0, 0.0];
 /// How far the vertex answers for its edges' ends.
 const HELD: f64 = 0.0097;
 /// The prism's height.
@@ -84,19 +86,25 @@ struct Shape {
     name: &'static str,
     outer: Vec<Xy>,
     hole: Vec<Xy>,
+    /// Where the loose corner's vertex is put.
+    moved: Xy,
 }
 
-fn shapes() -> [Shape; 4] {
-    let of = |name, outer: &[Xy], hole: &[Xy]| Shape {
+/// The material under the edge, then over it.
+fn shapes() -> [Shape; 6] {
+    let of = |name, outer: &[Xy], hole: &[Xy], moved| Shape {
         name,
         outer: outer.to_vec(),
         hole: hole.to_vec(),
+        moved,
     };
     [
-        of("notch", &NOTCH, &[]),
-        of("over", &OVER, &[]),
-        of("hole over", &PLATE, &HOLE_OVER),
-        of("hole under", &PLATE, &HOLE_UNDER),
+        of("notch", &NOTCH, &[], HALF_UP),
+        of("notch on plane", &NOTCH, &[], ON_PLANE),
+        of("hole over", &PLATE, &HOLE_OVER, HALF_UP),
+        of("hole over on plane", &PLATE, &HOLE_OVER, ON_PLANE),
+        of("over on plane", &OVER, &[], ON_PLANE),
+        of("hole under on plane", &PLATE, &HOLE_UNDER, ON_PLANE),
     ]
 }
 
@@ -126,15 +134,15 @@ fn prism(outer: Vec<Segment>, hole: &[Xy], span: Xy) -> Brep {
     extrude(&region, &Frame::WORLD, span, &doc).unwrap().body
 }
 
-/// `body` with its two vertices on [`LOOSE`] put on [`MOVED`], held to [`HELD`].
-fn loosened(body: &Brep) -> Brep {
+/// `body` with its two vertices on [`LOOSE`] put at `to`, held to [`HELD`].
+fn loosened(body: &Brep, to: Xy) -> Brep {
     let mut d = body.edit();
     let at: Vec<(VertexId, Point3)> = body.vertices().map(|v| (v.id(), v.point())).collect();
     let mut moved = 0;
     for (id, p) in at {
         if (p.x - LOOSE[0]).abs() < 1e-9 && (p.y - LOOSE[1]).abs() < 1e-9 {
             let v = d.vertex_mut(id).unwrap();
-            v.point = Point3::new(MOVED[0], MOVED[1], p.z);
+            v.point = Point3::new(to[0], to[1], p.z);
             v.accuracy = Some(Arc::new(Recorded {
                 acc: Accuracy::new(Length::from_mm(HELD)).unwrap(),
                 basis: Basis::Measured,
@@ -170,13 +178,26 @@ fn volume(body: &Brep) -> f64 {
     .value
 }
 
-/// What is wrong with `body` against the volume `want`. The corner's ball of radius [`HELD`]
-/// is all that is not settled: the cut's end is anywhere in it, over the height, twice where
+/// The volume a cut's end anywhere in the corner's ball may move, over the height, twice where
 /// the edges of both operands end there.
+fn held() -> f64 {
+    2.0 * core::f64::consts::PI * HELD * HELD * H
+}
+
+/// A region's volume: the midpoints of its shells' enclosures.
+fn region_volume(b: &Brep, r: RegionId) -> f64 {
+    let e =
+        |s| scx_mass::enclose_shell(b, s, 1e-5, &mut Budget::unlimited(), &Stop::new()).unwrap();
+    let shells = b.region(r).unwrap().shells();
+    shells.map(|s| e(s.id())).map(|e| 0.5 * (e.lo + e.hi)).sum()
+}
+
+/// What is wrong with `body` against the volume `want`. The corner's ball of radius [`HELD`]
+/// is all that is not settled ([`held`]).
 fn wrong(body: &Brep, want: f64, cx: &mut Cx<'_>) -> Option<String> {
     let r = scx_check::check(body, cx, scx_check::Scope::Full).unwrap();
     let v = volume(body);
-    let held = 2.0 * core::f64::consts::PI * HELD * HELD * H;
+    let held = held();
     let list: String = format!("{:?}", r.list).chars().take(400).collect();
     (!r.is_clean() || (v - want).abs() > held).then(|| {
         format!(
@@ -217,15 +238,18 @@ fn cuts(name: &str, body: &Brep, [up, down]: [f64; 2]) -> Vec<String> {
         let (mut scratch, stop) = (Scratch::new(), Stop::new());
         let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
         let mut take = |what: &str, w: Option<String>| {
-            println!(
-                "TS1 {name} {proofs:?} {what}: {}",
-                w.as_deref().unwrap_or("ok")
-            );
             bad.extend(w.map(|w| format!("{name} {proofs:?} {what}: {w}")));
         };
         let got = match split(body, &Tool::Surface(&plane), &mut cx) {
             Ok(s) if s.front.is_empty() || s.back.is_empty() => Some("one side empty".into()),
-            Ok(s) => wrong(&s.done.body, up + down, &mut cx),
+            // the two sides share the cut as walls, so the body is no one solid: each side's
+            // volume, by its regions
+            Ok(s) => [(&s.front, up), (&s.back, down)]
+                .into_iter()
+                .find_map(|(side, want)| {
+                    let v: f64 = side.iter().map(|&r| region_volume(&s.done.body, r)).sum();
+                    ((v - want).abs() > held()).then(|| format!("side {v} against {want}"))
+                }),
             Err(e) => Some(format!("{e:?}")),
         };
         take("split", got);
@@ -256,7 +280,7 @@ fn cuts(name: &str, body: &Brep, [up, down]: [f64; 2]) -> Vec<String> {
 fn a_cut_beside_an_edge_is_kept_on_the_faces_side_alone() {
     let mut bad = Vec::new();
     for s in shapes() {
-        let body = loosened(&prism(lines(&s.outer), &s.hole, [0.0, H]));
+        let body = loosened(&prism(lines(&s.outer), &s.hole, [0.0, H]), s.moved);
         bad.extend(cuts(s.name, &body, s.sides()));
     }
     assert!(bad.is_empty(), "{}", bad.join("\n"));
@@ -266,7 +290,10 @@ fn a_cut_beside_an_edge_is_kept_on_the_faces_side_alone() {
 fn a_cut_beside_an_edge_is_kept_on_the_faces_side_alone_on_nets() {
     let mut bad = Vec::new();
     for s in shapes() {
-        let body = on_nets(&loosened(&prism(lines(&s.outer), &s.hole, [0.0, H])));
+        let body = on_nets(&loosened(
+            &prism(lines(&s.outer), &s.hole, [0.0, H]),
+            s.moved,
+        ));
         bad.extend(cuts(s.name, &body, s.sides()));
     }
     assert!(bad.is_empty(), "{}", bad.join("\n"));
@@ -297,8 +324,82 @@ fn a_cut_over_a_curved_edge_beside_a_loose_corner_stops_at_it() {
             }
         })
         .collect();
-    let body = loosened(&prism(outer, &[], [0.0, H]));
+    let body = loosened(&prism(outer, &[], [0.0, H]), HALF_UP);
     let want = [H * area(&NOTCH, true), H * (area(&NOTCH, false) - segment)];
     let bad = cuts("round floor", &body, want);
+    assert!(bad.is_empty(), "{}", bad.join("\n"));
+}
+
+/// `p` where its coordinate `k` is at least `from`.
+fn past(p: &[Xy], k: usize, from: f64) -> Vec<Xy> {
+    let mut kept = Vec::new();
+    for (a, b) in p.iter().zip(p.iter().cycle().skip(1)) {
+        let (da, db) = (a[k] - from, b[k] - from);
+        if da >= 0.0 {
+            kept.push(*a);
+        }
+        if da * db < 0.0 {
+            kept.push([0, 1].map(|i| a[i] + (b[i] - a[i]) * da / (da - db)));
+        }
+    }
+    kept
+}
+
+/// The notch's loose corner put up to 0.0045 off its edges' ends, and a box with its own corner
+/// there. Under the floor's end the box's corner stands 0.0045 inside the part; the box and the
+/// part go on under the notch's rising side, so the intersection is one body with the closed
+/// form's volume. Before PF7494 it was refused `ThinnerThanResolution`: the corner was read as
+/// a lump of its own between the box and the floor, which ends at that corner.
+#[test]
+fn a_box_with_its_corner_on_a_loose_corner_cuts_meets_and_joins() {
+    let mut bad = Vec::new();
+    for off in [
+        [0.0, -0.0045],
+        [0.002, -0.0045],
+        [-0.002, -0.0045],
+        [0.0045, 0.0],
+        [0.0, 0.003],
+        [0.0, 0.0045],
+    ] {
+        let at = [LOOSE[0] + off[0], LOOSE[1] + off[1]];
+        let body = loosened(&prism(lines(&NOTCH), &[], [0.0, H]), at);
+        let block = [at, [9.0, at[1]], [9.0, 7.0], [at[0], 7.0]];
+        let tool = prism(lines(&block), &[], [-1.0, 2.0]);
+        let part = H * twice(&NOTCH) / 2.0;
+        let boxed = 3.0 * twice(&block) / 2.0;
+        let common = H * twice(&past(&past(&NOTCH, 0, at[0]), 1, at[1])) / 2.0;
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            let doc = Document::default();
+            let settings = Settings::new().with_proofs(proofs);
+            let (mut scratch, stop) = (Scratch::new(), Stop::new());
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            for (what, op, x, y, want) in [
+                ("met", BooleanOp::Intersect, &body, &tool, common),
+                ("box met", BooleanOp::Intersect, &tool, &body, common),
+                ("cut", BooleanOp::Subtract, &body, &tool, part - common),
+                ("box cut", BooleanOp::Subtract, &tool, &body, boxed - common),
+                (
+                    "joined",
+                    BooleanOp::Union,
+                    &body,
+                    &tool,
+                    part + boxed - common,
+                ),
+                (
+                    "box joined",
+                    BooleanOp::Union,
+                    &tool,
+                    &body,
+                    part + boxed - common,
+                ),
+            ] {
+                let got = match boolean(x, y, op, &mut cx) {
+                    Ok(d) => wrong(&d.body, want, &mut cx),
+                    Err(e) => Some(format!("{e:?}")),
+                };
+                bad.extend(got.map(|w| format!("{off:?} {proofs:?} {what}: {w}")));
+            }
+        }
+    }
     assert!(bad.is_empty(), "{}", bad.join("\n"));
 }

@@ -1411,7 +1411,9 @@ fn thinner(faces: [FaceId; 2]) -> BooleanError {
 ///
 /// An edge beside a face that is the face's coincident partner, on the face within
 /// rounding, not convex, with a face beside it falling away from the face (its material
-/// reaching deeper than the edge), or with a face that is not a plane is not asked here.
+/// reaching deeper than the edge), or with a face that is not a plane is not asked here. Nor
+/// is one along the face's boundary edge where the two operands' material runs on past that
+/// edge ([`runs_on_past`], PF7494): it is no lump.
 ///
 /// Its work is nothing where the selection keeps the lump's cell or one beside it either
 /// way the face could stand; else a foot on the face, and where the edge dips past rounding,
@@ -1531,9 +1533,12 @@ fn dipped_corner(
         let w = tangent.cross(o);
         if w.dot(other) > 0.0 { -w } else { w }
     };
-    if [away(o0, o1), away(o1, o0)]
-        .iter()
-        .any(|w| w.dot(up) < -NORMAL_ROUNDING)
+    let aways = [away(o0, o1), away(o1, o0)];
+    if aways.iter().any(|w| w.dot(up) < -NORMAL_ROUNDING) {
+        return Ok(None);
+    }
+    if l.along
+        .is_some_and(|e| runs_on_past(other, (l.face, e), at, (up, depth), aways))
     {
         return Ok(None);
     }
@@ -1563,6 +1568,64 @@ fn dipped_corner(
         _ => f64::INFINITY,
     };
     Ok(Some((pair(f0), deepest)))
+}
+
+/// Whether the wedge under the plane of `body`'s face `f` that a corner of the other operand
+/// makes at `at`, `depth` under the plane against `up`, its two faces leaving the corner along
+/// `aways`, runs on past `f`'s straight boundary edge `e` into material of `body` that rises
+/// over the plane there (PF7494): the face beyond `e` leaves it level with the plane or over
+/// it, and at the plane's height the wedge reaches past `e` on the side `f` does not lie on.
+/// Both materials then stand just past `e` at the plane's height, so what is between the corner
+/// and the face is one piece with them and no lump. A box whose corner is put 0.0045 under a
+/// notch's floor at the floor's end, where the notch's side rises: the floor stops at the
+/// corner and the box and the part go on under the side.
+///
+/// `false` for an edge that is not straight or not between two planar faces.
+// perf: a few products, only for a corner that dips through a face along the face's edge.
+fn runs_on_past(
+    body: &Brep,
+    (f, e): (FaceId, EdgeId),
+    at: Point3,
+    (up, depth): (Vec3, f64),
+    aways: [Vec3; 2],
+) -> bool {
+    let Some(edge) = body.edge(e) else {
+        return false;
+    };
+    let EdgeShape::Curve { curve, .. } = edge.shape() else {
+        return false;
+    };
+    let line = curve.as_line();
+    let Some((o, d)) = line.and_then(|l| Some((l.origin(), l.direction().normalized()?.as_vec())))
+    else {
+        return false;
+    };
+    // The way each face beside the edge leaves it, square to it ([`Beside`]).
+    let (mut own, mut beyond) = (None, None);
+    for fin in edge.fins() {
+        let Some(Surface::Plane(p)) = body.face(fin.face).map(scx_brep::Face::surface) else {
+            return false;
+        };
+        let leaves = p.frame().z().as_vec().cross(d) * fin.sense.sign();
+        let way = if fin.face == f { &mut own } else { &mut beyond };
+        if way.replace(leaves).is_some() {
+            return false;
+        }
+    }
+    let (Some(own), Some(beyond)) = (own, beyond) else {
+        return false;
+    };
+    let on = o + d * (at - o).dot(d);
+    // Where the wedge's sides stand at the plane's height, from the edge into the face.
+    let past = aways.iter().any(|w| {
+        let rise = w.dot(up);
+        if rise > NORMAL_ROUNDING {
+            (at + *w * (depth / rise) - on).dot(own) < -depth
+        } else {
+            w.dot(own) < 0.0
+        }
+    });
+    past && beyond.dot(up) >= -NORMAL_ROUNDING
 }
 
 /// How far the planar face `f` stands from the plane `of` at most, with rounding, where that
