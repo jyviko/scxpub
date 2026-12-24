@@ -154724,6 +154724,7 @@ Prove, both faces listed as owing `CrossPairs` under Sample.
 `a_strip_that_reaches_the_coincidence_at_an_angle_is_a_crossing`, `half_a_degree_tells_a_piece_from_a_crossing`,
 `sheets_that_pass_at_an_angle_in_a_small_window_are_no_coincident_piece`, `sheets_that_lie_together_in_a_small_window_are_coincident`,
 `a_loft_s_strips_beside_a_pleat_are_no_coincident_piece`.
+
 ## PF7881 as built (2026-12-24): a round beside a curved net does not pass a far edge that is to be kept
 
 - What was wrong: a lone constant round on a straight edge, wider than a side face that is a curved net, rolled past the face's far edge
@@ -160883,3 +160884,101 @@ it is and the net is not read as a sphere.
 - The pin (d917cbe37f, all fixes on) builds the tops of 3e-6, 5e-6 and 9e-6: 7246.420473 at 5e-6, the closed form of the bowed net, and now this kernel's with promotion on too. It refuses the end 1e-5 out (`TooLarge`).
 - Left: where the net is still read as the plane (a bow up to 3.7e-6) the ball touches at the edge's height, not the net's, so the volume is short of the net's by 413 mm^3 per mm of bow (1.2e-3 mm^3 at 3e-6); it was over by 519.
 - Tests: `net_runoff::a_round_on_a_net_read_as_a_plane_stands_on_that_plane`; `faces_and_an_end_too_far_from_their_planes_together_do_not_pass_the_far_edge` no longer takes `NotExact`. sampled: none. retries: none.
+
+## PF7345 and PF7251 as built (12-23): a pair is proved in the frame it is given in, or in one it moves to exactly
+
+**The frame.** A pair far from the origin is proved in a frame of its own. Main moved both surfaces there and dropped
+what the move rounded, so what was proved held for surfaces a little beside those given: two sheets could be shown to
+cross, or not to. `Local::within` now takes, along each axis, the pair's middle on a grid of four times its size, or on
+the first doubling of that grid from which both surfaces move exactly, down to 0 (not moved). `Room` proposes the
+origin from the last places of the stored numbers; `Local::exactly` reads the move itself and takes only a bound of 0.
+
+**What the exact frame leaves open** (PF8343). A rational net far from the origin has no digits left to be moved exactly, and is
+proved where it stands. The torus on its net less a block that touches its hole, 16384 mm out under Prove, keeps its body, and
+the check leaves one pair of its faces undecided that main decides (`figure_eight_far.rs`). Main proved it of a net moved
+with rounding, whose move it did not count. The cure is to move with rounding and charge the move's bound to what is
+proved in that frame, as PF7605 does for a pair with a side written as one point. That pair keeps PF7605's frame and its charge
+where the finest frame rounds; every other pair takes the finest frame it moves to exactly.
+
+**A flat sheet in a tiny window.** With the frame exact, eight asks of a pleated loft (booleans
+`ladder/04-spline-profiles/011-crossing-pleated-loft-skins-joined#6`) changed their answer; five of them stalled. Their
+windows are a few 1e-6 mm wide, 111 mm out. `Implicit::planar` held a patch's distance from its plane to 1e-11 of the
+patch's size, and the last places of its points alone are up to 4e-9 of that size there. So neither sheet was a plane,
+the field path did not start, and the march's first step was under the resolution. The distance is now held to 1e-11
+of the size and what the rounding of the clipped points can add (`Net::delta`, a bound that was already there: 1.6e-12 mm
+at 111 mm). The form's slack is the distance of the sheet's own polynomials over the window, enclosed from its stored
+`w P` and `w` (`Held`); the clipped points round apart from them. The test of the normals is unchanged.
+
+**The part of a long wall near a tiny sheet** (`general/near.rs`). Once a strip under 1e-5 mm wide is a plane, it is the
+field side, and the field path traced that plane's zeros over the whole of the other sheet, up to 15 mm long, and then kept
+what lay on the strip. That cost 2000 to 4800 units where the pair had cost 19 to 124, and a crossing of 1.8e-6 mm fell between
+the places a chord millimetres long was read at: the answer was nothing. The net side is now cut, before the survey, to the
+part that can come within twice the coincidence of the strip's box; with none left the answer is nothing. Decided from the form alone (`Implicit::by_rounding`), so every other form is traced as it was. The cut changes
+results: without it eight crossings of this loft are lost.
+
+**What a clip loses** (t2, batch 1248). A net cut in floating point is another net, and its own size does not bound what
+cancelled in the cut: a wall whose far side stands 2^40 mm off, asked over its last 2^-35, stood 6e-5 mm from itself, and
+the cut called a real crossing empty. So the cut reads both sides, over each part anew, from the stored numbers with every
+rounding of the restriction enclosed (`patches_within`, shared with PF7639), across a closed net's seam too. Where that
+cannot be read, the last part proved stands and no miss is said. `Net::of` had the same fault: `delta`, and the bounds of the
+coefficients, are now no less than how far the cut coefficients lie from the surface's own, enclosed the same way
+(`cut_error`). Where that is not read they count the size of the stored numbers (`stored_size`), and a net whose least weight
+is not twice that rounding is none. That size alone is too coarse for every piece: beside a touch it is up to 58 times what
+the cut lost, and it left a loft hinged at a touch undecided.
+
+**A piece on another copy** (t2, 1265F). Past a closed net's domain a piece is cut from the window its ends are taken back to, and it
+bears the ends asked for. That shift rounds, and with it the parameter: a knot at 1/16 + 2^-53 is 17/16 on the next copy, and on a
+steep span 2^-20 wide the piece lay 5.8e-11 off a bound under 1e-13 (1.5e-5 at 2^-38). `restricted_from` (scx-surface) now names the
+window, `Net::of` reads the stored numbers there, and `strayed` adds how far the surface moves over the two windows' distance, measured
+exactly and bounded over every whole span it reaches. An exact shift adds nothing. Where a knot is crossed the surface is no one
+polynomial over the piece, and no bound of its coefficients is stated, so no slopes are proved from it. Where the distance reaches past the
+domain's end there is no net. The speed is taken as ratios free of the parameters' and the weights' scale: their
+product overflowed with parameters of 2^550 and weights of 2^500, and the term came out 0 (t2, 1268F). A span whose enclosed width is not positive (parameters of 2^-960) gives no figure at all (1269Y). `Net::delta` covers the exact
+periodic surface, not a point the evaluator returns past the domain, whose parameter `NurbsSurface::home` rounds once more; no reader of
+`delta` takes it for one.
+
+**Nothing found between two parameters** (`net::grain`). In the same control the wall's places at neighbouring parameters
+stand 6.1e-5 mm apart, with the sheet between two of them. No parameter names the crossing, so the trace found nothing and said so.
+Where the survey leaves pairs, the trace finds nothing, and the next parameter of a net side can stand farther off than the
+coincidence, the pair is now refused at its place (`SsiError::Unresolved`). This holds for every form the field path takes.
+The spacing is bounded over whole knot spans: over a sliver of one, 5e-324 wide at a closed net's seam, the enclosed
+differences are rounding alone, and divided by its width they refused ordinary pairs.
+
+**The eight answers**, against exact arithmetic on the stored numbers, with PF7642:
+- Second, third, fifth: the sheets cross over 1.25e-6 mm. One touch, on an end of that crossing, as on main.
+- First, fourth: they cross at 88.6 degrees over 1.1e-8 mm. One touch, where main gives three coincident pieces.
+- Sixth, seventh: they miss each other by 7.4e-8 mm at 88.6 degrees. Nothing or one touch, where main gives a coincident piece.
+- Eighth: nothing, on both; they miss by 2.3e-7 mm.
+
+**A corner that dips through a wall.** Once the stalls are answered, one shape of this loft, in four mirrored copies, was
+answered "nothing" though the sheets cross: a sheet's corner dips through a wall over 6.9e-8 mm, about a five-hundredth of
+the chord it is read on, and none of the 63 places tried on that chord lay inside. Main stalls before it gets there. PF7608, under
+this row, finds the place by distance; without it this row must not stand.
+
+**The whole case** (`011-crossing-pleated-loft-skins-joined`, all its calls, Sample). The body is not clean on main either.
+
+| | base, with PF7608 | and this row |
+|---|---|---|
+| asks | 4038 | 4521 |
+| units of those asks | 413,625 | 676,252 |
+| units of the check's 3361 pairs | 1,540,247 | 1,794,160 |
+| asks out of budget | 36 | 47 |
+| stalled | 76 | 16 |
+| pairs left undecided | 115 | 66 |
+| undecided that the base decides | | 0 |
+
+The findings are the same. Each ask of the base's run was repeated with this row's rules. With the room it had left there, 63
+answers change: 60 stalls and 2 that ran out are now answered, and one empty answer runs out (279 units, where the base took 240
+of the 251 left). In the run itself that ask is answered, and its pair, open on the base, is decided. Given 500,000 units, 60
+change, all stalls; by exact arithmetic on the stored numbers each is a crossing under the resolution, and each is now one
+touch. `net::grain`'s rule changes none of these. Asks that did not change were not all judged.
+
+**Tests** (`general/tests/short_crossings.rs`, `general/local.rs`, `general/tests.rs`):
+`a_crossing_shorter_than_the_resolution_is_one_touch_on_it`, `eight_tiny_windows_of_a_loft_are_answered_without_a_branch`,
+`a_crossing_just_past_the_resolution_is_one_branch` (2.6e-5 mm long), `a_tiny_sheet_is_flat_by_its_shape_not_by_where_it_stands`
+(a flat sheet and one bowed by ten times the rounding bound, at 0, 111, 1000 and 16384 mm),
+`a_frame_is_on_the_finest_grid_its_surfaces_move_to_exactly`, `a_pair_is_proved_in_a_frame_only_where_it_moves_there_exactly`,
+`a_stated_node_is_found_far_from_the_origin`, `a_strip_that_crosses_a_long_wall_under_the_resolution_touches_it`,
+`a_strip_that_passes_a_long_wall_is_not_traced_along_it`, `the_part_kept_holds_what_lies_near_the_sheet_and_little_else`,
+`a_place_the_clip_of_the_net_rounds_away_is_near`, `a_crossing_the_clip_of_a_net_rounds_away_is_not_called_nothing`,
+`a_corner_that_dips_through_a_wall_is_not_called_nothing` (the last two in both orders).

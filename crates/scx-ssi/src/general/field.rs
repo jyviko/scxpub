@@ -5662,6 +5662,7 @@ pub(crate) fn trace(
         found,
         surfaces,
         extents,
+        field_side(surfaces, extents, found.tolerance()),
         (floor, bar),
         crossings,
         Rule::CERTIFIED,
@@ -5670,13 +5671,14 @@ pub(crate) fn trace(
     )
 }
 
-/// [`trace`] with the march's `rule` for the branches it proves through a run's vertices
+/// [`trace`] over the field side and form `side` ([`field_side`]) with the march's `rule` for the branches it proves through a run's vertices
 /// ([`proved`]; the decision site `DecisionSite::MarchCert`, row PF3302).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn trace_by(
     found: &Candidates<'_>,
     surfaces: [&Surface; 2],
     extents: [&Extent2d; 2],
+    side: Option<(usize, Implicit)>,
     (floor, bar): (f64, f64),
     crossings: &[super::RimCrossing],
     rule: Rule,
@@ -5684,7 +5686,7 @@ pub(crate) fn trace_by(
     stop: &Stop,
 ) -> Result<Option<Traced>, SsiError> {
     let tol = found.tolerance();
-    let Some((f, form)) = field_side(surfaces, extents, tol) else {
+    let Some((f, form)) = side else {
         return Ok(None);
     };
     let nside = 1 - f;

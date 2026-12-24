@@ -51,6 +51,7 @@ use scx_surface::{AlongPart, Hull, Hulls, Surface};
 
 use super::field;
 use super::implicit::Implicit;
+use super::local::Room;
 use super::net::Net;
 use super::patch::ByBox;
 use crate::error::SsiError;
@@ -180,6 +181,9 @@ pub(crate) struct CellStore {
     /// same move gives the same bits. With each, how far it stands
     /// off its exact place ([`Local::asked`](super::local)).
     pub(super) moved: BTreeMap<SideId, Option<super::local::Asked>>,
+    /// How far each surface can be moved exactly ([`Room`]), by its place; `None` for a kind that
+    /// is not moved.
+    pub(super) rooms: BTreeMap<usize, Option<Room>>,
 }
 
 impl CellStore {

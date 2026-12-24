@@ -169,7 +169,8 @@ fn a_faces_closure_reads_the_same_on_both_sides_of_the_switch() {
                 let about = closure::surface_about(face.surface(), shift);
                 let net = || Local::of(face.surface(), reference(b.mid(), b.max_length()));
                 moved[0] += usize::from(about.is_some());
-                moved[1] += usize::from(net().is_some_and(|l| l.off > 0.0));
+                // moved at all: about a reference on so coarse a grid these moves round nothing
+                moved[1] += usize::from(net().is_some());
                 let read = |on_face: bool, edges: bool| {
                     let near = Near {
                         net: on_face.then(net).flatten(),

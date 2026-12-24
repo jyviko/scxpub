@@ -645,6 +645,127 @@ fn kept_moves_and_windows_give_the_same_answer() {
     }
 }
 
+/// Row PF7345: a pair is proved in a frame only where both surfaces move into it exactly. A
+/// cylinder of radius 1004 along `-y` read over a millimetre at its top, `z0 + 1004`, against a
+/// flat net that crosses it at half a right angle, one `1e-4` under the top (which crosses it at
+/// `4.5e-4`) and one `1e-3` over it (which does not meet it). The net is 1.5 wide, the
+/// longest side of the pair's box, so the frame's grid is `4 * 2 = 8`, and its origin is the
+/// middle of the box, about `(x0, 0, z0 + 1004)`, cut to the grid towards 0: 1000 along `z`, and
+/// along `x` 4096 for `x0 = 4100` and 0 for 0. The 1004 and the 4100 lie halfway between grid
+/// points, where no rounding of the box decides.
+/// - `z0 = 0`: the cylinder's origin moves exactly, and the frame is used along every axis.
+/// - `z0 = 0.1`: `0.1 - 1000` rounds by up to `5.7e-14`. The frame leaves `z` where it is, so the
+///   answer is to the bit the one made with no frame, or with a frame along `x` alone.
+///
+/// The same with a store as without one. The frame used the rounded copy, and proved the answer
+/// of it.
+#[test]
+fn a_pair_is_proved_in_a_frame_only_where_it_moves_there_exactly() {
+    let (far, grid) = (4100.0, 4096.0);
+    let along = |x: f64, z: f64| [x, 0.0, z].map(f64::to_bits);
+    let bits = |t: &Traced| {
+        points(t)
+            .iter()
+            .flat_map(|p| [p.x.to_bits(), p.y.to_bits(), p.z.to_bits()])
+            .collect::<Vec<_>>()
+    };
+    let unit = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
+    // the arc length at the top, a quarter turn from `x`
+    let top = 251.0 * TAU;
+    let window = Extent2d::from_bounds(top - 0.5, -0.5, top + 0.5, 0.5).unwrap();
+    for (x0, z0) in [(0.0, 0.0), (0.0, 0.1), (far, 0.0), (far, 0.1)] {
+        let wall = Cylinder::new(
+            frame([x0, 0.0, z0], [0.0, -1.0, 0.0], [1.0, 0.0, 0.0]),
+            mm(1004.0),
+            Sense::Forward,
+        );
+        let wall = Surface::Cylinder(wall.unwrap());
+        // `rise` per millimetre along x, `up` over the top in its middle
+        for (rise, up, curves) in [
+            (1.0, 0.0, Some(1)),
+            (0.0, -1e-4, Some(2)),
+            (0.0, 1e-3, None),
+        ] {
+            let at = |x: f64, y: f64| [x0 + x, y, z0 + 1004.0 + up + rise * x];
+            let kv = || scx_nurbs::KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+            let net = vec![
+                at(-0.75, -0.75),
+                at(-0.75, 0.75),
+                at(0.75, -0.75),
+                at(0.75, 0.75),
+            ];
+            let net = scx_nurbs_surface::Net::new(2, 2, net).unwrap();
+            let flat = scx_nurbs_surface::NurbsSurface::new(kv(), kv(), net, None).unwrap();
+            let flat: Surface = flat.into();
+            let mut kept = super::KeptCells::new();
+            let ask = |kept: Option<&mut super::KeptCells<'_>>| {
+                super::moved(
+                    &wall,
+                    &window,
+                    &flat,
+                    &unit,
+                    acc(),
+                    None,
+                    &[],
+                    res(),
+                    zone(),
+                    false,
+                    false,
+                    kept.map(|k| &mut k.store),
+                    super::Rule::CERTIFIED,
+                    &mut Budget::unlimited(),
+                    &Stop::new(),
+                )
+                .unwrap_or_else(|e| panic!("{x0} {z0} {rise} {up}: {e:?}"))
+                .0
+            };
+            let (plain, stored) = (ask(None), ask(Some(&mut kept)));
+            assert_eq!(plain, stored);
+            assert_eq!(plain.branches.len(), curves.unwrap_or(0), "{x0} {z0} {up}");
+            // the frame the store was asked in, none where it is the world's: one tried first that a
+            // surface does not move into exactly is kept too, and not used
+            let moved = &kept.store.moved;
+            let used = |frame: [u64; 3]| {
+                (moved.iter())
+                    .filter(|(k, _)| k.frame == frame)
+                    .all(|(_, at)| at.as_ref().is_some_and(|at| at.off == 0.0))
+            };
+            let frames: Vec<_> = moved.keys().map(|k| k.frame).filter(|f| used(*f)).collect();
+            let want = match (x0 == far, z0 == 0.0) {
+                (x, true) => vec![along(if x { grid } else { 0.0 }, 1000.0); 2],
+                (true, false) => vec![along(grid, 0.0); 2],
+                (false, false) => vec![],
+            };
+            assert_eq!(frames, want, "{x0} {z0}");
+            if frames.is_empty() {
+                let world = super::intersect_here(
+                    &wall,
+                    &window,
+                    &flat,
+                    &unit,
+                    super::tube::stored(&wall, &flat),
+                    acc(),
+                    None,
+                    &[],
+                    res(),
+                    zone(),
+                    None,
+                    super::Rule::CERTIFIED,
+                    &mut Budget::unlimited(),
+                    &Stop::new(),
+                )
+                .unwrap();
+                let bar = zone().mm().min(res().approx().mm());
+                let budget = &mut Budget::unlimited();
+                let on = [&wall, &flat];
+                let world = super::compact::compacted(world, on, bar, None, budget, &Stop::new());
+                assert_eq!(bits(&plain), bits(&world), "{rise} {up}");
+                assert_eq!(plain, world);
+            }
+        }
+    }
+}
+
 #[test]
 fn swapping_the_operands_gives_the_same_points() {
     // NURBS against NURBS is marched in one order of the operands: the same points either
@@ -859,6 +980,7 @@ mod corner_clip;
 mod corner_graze;
 mod curve_kind;
 mod extrusion_corner;
+mod far_net;
 mod field;
 mod form_runs;
 mod interior;
@@ -895,6 +1017,7 @@ mod seam_cut_span;
 mod seam_tangency;
 mod seam_touch;
 mod shared;
+mod short_crossings;
 mod shoulder_off;
 mod slot_corner;
 mod stated_node;
