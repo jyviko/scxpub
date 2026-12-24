@@ -22,12 +22,16 @@ use std::collections::BTreeSet;
 
 use scx_brep::op::Cx;
 use scx_brep::record::{EdgeGeom, EdgeShape, EdgeUse, Fin, LoopRecord, UseGeom, VertexRecord};
-use scx_brep::{Absent, Brep, Changes, Draft, EdgeId, Entity, Face, FaceId, SplitError, VertexId};
+use scx_brep::{
+    Absent, Brep, Changes, Draft, EdgeId, Entity, Face, FaceId, SplitError, VertexId,
+    least_pole_reach,
+};
 use scx_curve::{Circle, Curve};
 use scx_num::consts::PARALLEL_ANGLE_RAD;
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath::{acos, atan2, cos, sin};
 use scx_num::frame::{Frame, Sense};
+use scx_num::units::Resolution;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::{Sphere, Surface};
@@ -330,7 +334,7 @@ pub fn ball_run_on(
         return Ok(None);
     };
     let mut draft = body.edit();
-    let Ok(laying) = read(&draft, &[dome], &own, zone) else {
+    let Ok(laying) = read(&draft, &[dome], &own, cx.doc.resolution()) else {
         return Ok(None);
     };
     let edit = || -> Result<(), LocalDefect> {
@@ -397,7 +401,7 @@ pub fn ball_in_one(
     let (Some(own), Some(&g)) = (between(draft, pieces), faces.first()) else {
         return Ok(false);
     };
-    let Ok(laying) = read(draft, &faces, &own, zone) else {
+    let Ok(laying) = read(draft, &faces, &own, cx.doc.resolution()) else {
         return Ok(false);
     };
     let edit = || -> Result<(), LocalDefect> {
@@ -458,9 +462,9 @@ fn own_with(body: &Brep, dome: FaceId, flats: &BTreeSet<FaceId>) -> Option<BTree
     let mut own = BTreeSet::new();
     for &f in flats {
         for u in body.face(f)?.uses() {
+            // their senses say nothing: the two surfaces need not face the same way out
             let edge = u.edge();
-            let ours = goes(edge.geometry(), edge.fins(), |g| g == dome || g == f)?;
-            if !ours || !edge.fins().any(|n| n.face == dome) {
+            if edge.fins().len() != 2 || !edge.fins().any(|n| n.face == dome) {
                 return None;
             }
             own.insert(edge.id());
@@ -494,8 +498,9 @@ pub(crate) fn read(
     draft: &Draft,
     on: &[FaceId],
     own: &BTreeSet<EdgeId>,
-    zone: f64,
+    res: Resolution,
 ) -> Result<Laying, Unlaid> {
+    let zone = res.zone().mm();
     let mut ball = None;
     let mut real: Vec<EdgeUse> = Vec::new();
     for &g in on {
@@ -534,7 +539,7 @@ pub(crate) fn read(
         let mut here = [false; 2];
         let poles = [ball.z, -ball.z].into_iter();
         for ((z, on), holds) in poles.zip(&mut here).zip(&mut rim.holds) {
-            match beside(draft, &rim.uses, &ball, z, zone).ok_or(Unlaid::PoleOnRim(edge))? {
+            match beside(draft, &rim.uses, &ball, z, res).ok_or(Unlaid::PoleOnRim(edge))? {
                 Beside::On => *on = true,
                 Beside::Off { held } => *holds = held,
             }
@@ -637,8 +642,16 @@ enum Beside {
 /// arcs, measured to the circle itself: the pole's height over the circle's plane is less by the
 /// sine of the rim's angle from its axis, much less for a small rim. Off it, the side is read on the ball,
 /// `r (phi - theta)`, with `phi` the rim's angle from its axis and `theta` the pole's. It is told where
-/// it is more than that allowance and the arc's recorded accuracy, and the same for every arc.
-fn beside(draft: &Draft, uses: &[EdgeUse], ball: &Ball, z: Vec3, zone: f64) -> Option<Beside> {
+/// it is more than the arc's recorded accuracy and than [`least_pole_reach`], and the same for every arc:
+/// nearer the pole than that a body's check takes a use as at it, whichever side it passes.
+fn beside(
+    draft: &Draft,
+    uses: &[EdgeUse],
+    ball: &Ball,
+    z: Vec3,
+    res: Resolution,
+) -> Option<Beside> {
+    let zone = res.zone().mm();
     let pole = ball.centre + z * ball.r;
     if place_at(draft, uses, pole, zone).ok()?.is_some() {
         return Some(Beside::On);
@@ -659,7 +672,7 @@ fn beside(draft: &Draft, uses: &[EdgeUse], ball: &Ball, z: Vec3, zone: f64) -> O
         let accuracy = geom.accuracy.as_ref().and_then(|a| a.stated());
         let told = accuracy
             .map_or(0.0_f64, |a| a.length().mm())
-            .max(ALLOWANCE * zone);
+            .max(least_pole_reach(res));
         let held = past > 0.0;
         if past.abs() <= told || *side.get_or_insert(held) != held {
             return None;

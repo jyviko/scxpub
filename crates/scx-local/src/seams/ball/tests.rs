@@ -211,7 +211,7 @@ fn a_moved_wall_leaves_a_free_rim_of_the_ball() {
 /// off the smaller by 0.001 a place is 2e-6 over its plane.
 #[test]
 fn a_pole_is_on_a_rim_only_where_the_rim_can_be_cut_at_it() {
-    let zone = Document::default().resolution().zone().mm();
+    let res = Document::default().resolution();
     for rim in [4.0_f64, 0.01] {
         let height = (25.0 - rim * rim).sqrt();
         let b = cut(&ball(0.0), height);
@@ -225,15 +225,16 @@ fn a_pole_is_on_a_rim_only_where_the_rim_can_be_cut_at_it() {
             .flat_map(|l| l.uses.iter().cloned())
             .filter(|u| !own.contains(&u.edge))
             .collect();
-        for off in [0.0, 4e-6, 6e-6, 1e-5, 1e-3] {
+        for off in [0.0, 4e-6, 6e-6, 1e-5, 2.1e-5, 1e-3] {
             for side in [1.0, -1.0] {
                 // a place `off` from the rim, over it where the ball is cut away or under it
                 let a = atan2(rim, height) + side * off / 5.0;
                 let z = Vec3::new(0.0, sin(a), cos(a));
-                let found = beside(&b.edit(), &uses, &of, z, zone).unwrap();
-                let right = match found {
-                    Beside::On => off < 5e-6,
-                    Beside::Off { held } => off > 5e-6 && held == (side > 0.0),
+                // nearer than a check tells a use from the pole, it is on neither side
+                let right = match beside(&b.edit(), &uses, &of, z, res) {
+                    Some(Beside::On) => off < 5e-6,
+                    None => off > 5e-6 && off < 2e-5,
+                    Some(Beside::Off { held }) => off > 2e-5 && held == (side > 0.0),
                 };
                 assert!(right, "rim {rim}, {off} to {side}");
             }

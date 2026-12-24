@@ -1670,7 +1670,7 @@ fn replace_core(
     for (&g, ball) in &balls {
         let zone = res.zone().mm();
         let laying =
-            crate::seams::ball::read(&draft, &[g], &ball.own, zone).map_err(|why| match why {
+            crate::seams::ball::read(&draft, &[g], &ball.own, res).map_err(|why| match why {
                 Unlaid::PoleOnRim(edge) => ReplaceUnsupported::Collapsed { edge },
                 Unlaid::Rims => ReplaceUnsupported::Seam { face: g },
             })?;
