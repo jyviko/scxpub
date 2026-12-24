@@ -7293,3 +7293,12 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - scx (PF7192, PF7388): keeps the face where the edge would be off the blend by more than the resolution, no finding at check. Narrower or better held strips go in both.
 - Evidence: scx-blend `tests/narrow_wall_strip.rs` and `tests/rim_full_width.rs`; research 88, "PF7387 and PF7388 as built".
 - Row: none for the pin (scx right). Seen: pin bce254529d.
+
+### `rounds-beside-chamfer-deleted-volume-short`
+
+**Two small rounds deleted beside a chamfer whose cone reaches its apex: the solid built can have the wrong volume.**
+- Input: a block 20 x 22.5 x 20.5, two bottom edges that meet rounded r, the arc on the side face chamfered r/2, the two rounds deleted. r 0.15 and r 0.3, at the size as made.
+- Truth: the block less the integral over `[0, r]^2` of `max(hypot(x, y) - r/2, 0)`: 1.005e-3 missing at r 0.15, 8.044e-3 at r 0.3.
+- solidcore (pin c72e97cac7, all fixes on): a solid of 10 faces whose volume is off by 9.1e-5 and 7.3e-4, a tenth of what is missing. The same bodies scaled by 0.25, 4 or 16, and r 0.6, come out right.
+- scx (row PF7969): builds all of them, 9 faces, to the closed form.
+- Evidence: scx-offset `tests/direct/apex.rs`. Seen: pin c72e97cac7.

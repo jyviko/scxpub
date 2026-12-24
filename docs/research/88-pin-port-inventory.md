@@ -154289,3 +154289,21 @@ and a foot not read in closed form is judged, never passed by. This slice adds t
   `a_run_goes_on_across_a_circles_start`; scx-make `thread_out_of_end.rs`, red without the reading; scx-make `axes_spindles.rs`; the points `axes_seams_30_60_45` and
   `one_tilt_0_1`, a spindle and its copy leaning 0.1 mm, which now has the pin's 4 faces.
 - The ray fire uses the same solve. sampled: no new site (`CurveSurfaceSeeds`). retries: the pin's second solve and saddle seeds, inside one local solve.
+## PF7969 as built (2026-12-24, outside PR #366 by voki6): two rounds deleted beside a chamfer whose cone reaches its apex
+
+- What was wrong: a block with two bottom rounds that meet, the arc one of them leaves on a side chamfered. Deleting the two rounds
+  runs the chamfer's cone on to its apex, and `extended::trimmed` ended in `LocalDefect::Boundary`: it wanted a curve on every side of every
+  piece of the cut ring, the pieces to be dropped too. solidcore builds it at every size tried (0.25, 1, 4, 16).
+- The author's: a side that is a point is noted, not read as a curve. A gap edge is a curve of positive length, so a point covers none of it,
+  and a piece kept with such a side goes to the later closures. A turned ruled piece is bounded by its rim (`gap_box`).
+- Ours: every kept piece is bounded by `gap_box`, in world coordinates too. That box is never larger than the stored one, and it is proved:
+  a coordinate on a ruled piece takes its extremes on the rim, a net with positive weights lies in its points' box.
+- Ours: the clearance test's touch. Two boxes that only touch overlap by the zones and by the recorded accuracy of the rims they hold. The
+  test allowed four zones, whatever the record, so the same body scaled by 4 was refused `MeetsOtherFaces`. Where every edge of the deleted
+  faces records more than a zone, the least of those records counts in place of a zone, on both sides. A body whose edges record a zone or less is tested as before.
+- Sweep: six sizes, four scales, four turns, two places, both orders: 384 deletes, none built before, all built now with the closed form's volume, Full clean.
+- NURBS twins (r 2, h 1): the cone alone as a net builds with the right volume; turned, the Full check leaves the net's apex undecided (`FaceFolds`).
+  With the rounds as nets too it builds along the axes; turned, it is refused by name (`MeetsOtherFaces`), as before.
+- Tests: scx-offset `direct.rs` `a_discarded_cone_apex_does_not_block_removing_two_rounds` (the author's),
+  `direct/apex.rs` `two_rounds_beside_a_chamfer_go_at_every_size_and_turn`; scx-local `delete.rs` `a_ball_in_the_way_of_a_scaled_heal_is_still_refused`.
+- sampled: none. retries: none. No pin function was ported.

@@ -739,6 +739,29 @@ fn a_ball_through_the_healing_cylinder_is_refused_by_name() {
     );
 }
 
+/// On a body scaled up, whose edges record more than a zone, the heal still stops at a face
+/// it reaches: the clearance test allows for the record, not for a face in the way.
+#[test]
+fn a_ball_in_the_way_of_a_scaled_heal_is_still_refused() {
+    let (body, groove) = grooved_shaft();
+    for (x, why) in [(4.0, "swallowed"), (5.0, "through"), (4.5, "touching")] {
+        let (b, ball) = with_ball(&body, [x, 0.0, 6.0], 0.5);
+        for by in [4.0, 40.0] {
+            let d = doc();
+            let mut draft = b.edit();
+            let scale = scx_num::math::Affine::uniform_scaling(Point3::ORIGIN, by).unwrap();
+            draft.transform(&scale, &d).unwrap();
+            let big = draft.finish(&d).unwrap().0;
+            let got = refusal(&big, &groove);
+            assert!(
+                got == DeleteRefusal::PatchIntersectsFace { face: ball }
+                    || got == DeleteRefusal::PatchEnclosesFace { face: ball },
+                "{why}, by {by}: {got:?}"
+            );
+        }
+    }
+}
+
 #[test]
 fn a_ball_wholly_inside_the_missing_material_is_refused_as_swallowed() {
     let (body, groove) = grooved_shaft();
