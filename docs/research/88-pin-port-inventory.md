@@ -160198,3 +160198,15 @@ and by `offset_faces` as `NoRoom`, the pin's name for it (d917cbe37f, rod, cones
 - **Open.** The body itself: the space made without the gap gives it. The direct move of the offset crate (`direct::move_faces`) builds these by a cut with the whole plane.
 - **Solidcore** (d917cbe37f) refuses a block's top moved past the floor of a square blind hole, in both commands.
 - **slow-downs:** one convexity reading per edge of a hole of the moved face or its outline, only where the space is made. **retries:** none. **sampled:** none.
+## PF8354 as built (2026-12-24): the corners of a shared region on a closed net's cut
+
+- Case: a block 8 x 8 x 2 on nets, its top on a net closed along one parameter, the top's trims ending on the net's cut or a little past
+  it. A round wider than the wall, on the top edge that runs along that parameter, keeps the wall's far edge: `Defect(Build)`.
+- Cause: the strip the top shares with the cutter's flat top is found on the planes the two nets are read as, and its corners are carried
+  back to the nets by their feet (`scx-boolean` `reading.rs`, `own_uv`). A foot is given on the net's own knots, so a corner on the cut came
+  back at the first knot while the face lies before the last. The strip's middle, where the two sides are compared, then lay on the part
+  of the net that runs round behind the block: the sides read opposite, and the strip was kept with an edge of one face.
+- Cure: where the polygon is made. Each foot is taken on the copy of the net's uv nearest the face's own trims (`in_cover`, from
+  `Face::uv_cover`), so a region that crosses the cut runs on across it. A net that closes without a recorded period has its two ends only:
+  the other end is taken where it is nearer the trims and is the same point. No reader of the polygon changed.
+- sampled: none. retries: none. splits: none.

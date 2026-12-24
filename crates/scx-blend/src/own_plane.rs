@@ -213,18 +213,21 @@ pub(crate) mod tests {
             .id()
     }
 
-    /// A block's top face on a net closed along `axis`: flat over the face and a tenth of its
+    /// The top face of a block of this `size` on a net closed along `axis`: flat over the face and a tenth of its
     /// width past it, then round behind. The cut runs through the face's middle, the knots
     /// starting `turns` periods from there, so the face lies on both sides of it. `bow` raises
     /// the half before the cut (0) or past it (1) by so much at its middle, the half's border
     /// where it was.
-    fn closed(axis: ParamAxis, turns: f64, bow: Option<(usize, f64)>) -> (Brep, FaceId) {
+    fn closed(
+        size: [f64; 3],
+        axis: ParamAxis,
+        turns: f64,
+        bow: Option<(usize, f64)>,
+    ) -> (Brep, FaceId) {
         let doc = Document::default();
-        let block = made::block(&Frame::WORLD, [mm(10.0); 3], &doc)
-            .unwrap()
-            .body;
+        let block = made::block(&Frame::WORLD, size.map(mm), &doc).unwrap().body;
         let body = scx_bodyq::nurbs_twin(&block, &[]).unwrap().body;
-        let id = top(&body, 10.0);
+        let id = top(&body, size[2]);
         let f = body.face(id).unwrap();
         let (s, over) = (f.surface().clone(), f.uv_box().unwrap());
         let (x, y) = (over.x_interval(), over.y_interval());
@@ -425,7 +428,7 @@ pub(crate) mod tests {
         for axis in [ParamAxis::U, ParamAxis::V] {
             for turns in [-2.0, -1.0, 0.0, 1.0] {
                 let read = |bow| {
-                    let (body, id) = closed(axis, turns, bow);
+                    let (body, id) = closed([10.0; 3], axis, turns, bow);
                     let at = body.face(id).unwrap().uses().next().unwrap();
                     let at = at.edge().start().point();
                     of_net(&body, id, at, None, Vec3::Z, tol()).unwrap()
@@ -444,6 +447,117 @@ pub(crate) mod tests {
                 }
             }
         }
+    }
+
+    /// Row `PF8354`: a round wider than the wall beside it, on a top edge that runs along the
+    /// closed parameter of the top's net, keeps the wall's far edge as on planes, whether the
+    /// top's trims end on the net's cut, run a little past it or lie half on either side.
+    /// The strip the kept edge's Boolean finds on the cutter's top has two corners on the cut:
+    /// the Boolean wrote them at the net's first knot, the face lying before the last, and read
+    /// the strip's side at their middle, behind the block.
+    ///
+    /// The section taken is over the arc of the ball that touches the top and goes through the
+    /// far edge, `c = sqrt(r^2 - (r - 2)^2)` in from the wall: `r c - (c (r - 2) + r^2 asin(c /
+    /// r)) / 2`. The one finding is the net's own, on the block already: its crease behind the block.
+    #[test]
+    fn a_kept_edge_along_a_closed_nets_parameter_is_built() {
+        use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
+        use scx_check::{Finding, Scope};
+        use scx_num::budget::{Budget, Stop};
+        use scx_surface::Flaw;
+        let doc = Document::default();
+        let h = 2.0;
+        let settings: Vec<(String, Settings)> = [Proofs::Prove, Proofs::Sample]
+            .into_iter()
+            .flat_map(|p| [false, true].map(|off| (p, off)))
+            .map(|(p, off)| {
+                let s = Settings::new()
+                    .with_proofs(p)
+                    .with_geometry_promotion_disabled(off);
+                (format!("{p:?} promotion off {off}"), s)
+            })
+            .collect();
+        let size = [8.0, 8.0, h];
+        let mut bodies = Vec::new();
+        for axis in [ParamAxis::U, ParamAxis::V] {
+            for past in [0.0, 1.0 / 128.0] {
+                let what = format!("{axis:?} past {past}");
+                bodies.push((what, axis, passing(size, axis, 0.0, past, 0.0).0));
+            }
+            // the cut through the middle of the strip, its corners on both sides
+            for turns in [-1.0, 0.0] {
+                let what = format!("{axis:?} across the cut, {turns} turns on");
+                bodies.push((what, axis, closed(size, axis, turns, None).0));
+            }
+        }
+        let mut wrong = Vec::new();
+        for (of, axis, body) in &bodies {
+            let along = match axis {
+                ParamAxis::U => Point3::new(4.0, 0.0, h),
+                ParamAxis::V => Point3::new(0.0, 4.0, h),
+            };
+            let edge = body
+                .edges()
+                .find(|e| {
+                    let m = e.start().point().lerp(e.end().point(), 0.5);
+                    (m - along).length() < 1e-9
+                })
+                .unwrap()
+                .id();
+            for r in [2.2, 3.0, 4.7] {
+                let c = (r * r - (r - h) * (r - h)).sqrt();
+                let cut = r * c - 0.5 * (c * (r - h) + r * r * scx_num::fmath::asin(c / r));
+                let want = 8.0 * (8.0 * h - cut);
+                for (name, s) in &settings {
+                    let what = format!("{of} r {r} {name}");
+                    let (mut scratch, stop) = (Scratch::new(), Stop::new());
+                    let cx = &mut Cx::new(&doc, s, &mut scratch, &stop, &NoTrace);
+                    let ask = crate::BlendAsk {
+                        edges: vec![edge],
+                        section: scx_surface::blend::Section::Circle,
+                        size: crate::Size::Radius(mm(r)),
+                    };
+                    let built = match crate::blend(body, &[ask], cx) {
+                        Ok(b) => b.done.body,
+                        Err(e) => {
+                            wrong.push(format!("{what}: {e:?}"));
+                            continue;
+                        }
+                    };
+                    let v = scx_mass::volume(
+                        &built,
+                        scx_mass::RelAccuracy::new(1e-12).unwrap(),
+                        &mut Scratch::new(),
+                        &mut Budget::unlimited(),
+                        &Stop::new(),
+                    )
+                    .unwrap()
+                    .value;
+                    let check = scx_check::check(&built, cx, Scope::Full).unwrap();
+                    if (v - want).abs() > 1e-9 * want
+                        || built.faces().count() != 6
+                        || !matches!(
+                            check.list.as_slice(),
+                            [Finding::SurfaceFlaw {
+                                flaw: Flaw::Crease { .. },
+                                ..
+                            }]
+                        )
+                        || !check.undecided.is_empty()
+                    {
+                        wrong.push(format!(
+                            "{what}: {v} for {want}, {} faces, {check:?}",
+                            built.faces().count()
+                        ));
+                    }
+                }
+            }
+        }
+        let some: Vec<String> = wrong
+            .iter()
+            .map(|w| w.chars().take(300).collect())
+            .collect();
+        assert!(wrong.is_empty(), "{} wrong: {some:#?}", wrong.len());
     }
 
     /// A half disc has two vertices, both on its straight edge: its arc gives the plane.

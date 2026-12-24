@@ -27,6 +27,7 @@ use scx_brep::{EdgeId, Entity, Face, FaceId, UvSide};
 use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
 use scx_num::domain::ParamDomain;
+use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
 use scx_num::frame::Frame;
@@ -408,12 +409,12 @@ impl Readings {
 /// The overlap of two surfaces that are one in the faces' own uv, vertex for vertex. A
 /// corner of a flat net's box that the net does not reach (its image need not fill the box)
 /// moves to the net's nearest point, so every vertex lies on both faces' surfaces, over their
-/// uv boxes. Where one side is a net that goes half way round a cylinder or more, its polygon
+/// uv boxes, each on the copy of a closed net's uv the face lies on ([`in_cover`]). Where one side is a net that goes half way round a cylinder or more, its polygon
 /// is walked into the net's uv by [`round_pieces`], and a piece across the net's seam is cut
 /// there; where the net cannot be walked, the region is points inside both faces. `None`
 /// where both sides are such nets, or where a vertex is not on both.
 fn own_uv(
-    faces: [Face<'_>; 2],
+    faces @ [fa, fb]: [Face<'_>; 2],
     [a, b]: [&Sided<'_>; 2],
     own: [&Extent2d; 2],
     pieces: &[Overlap],
@@ -452,8 +453,16 @@ fn own_uv(
             };
             // A face that is its own surface keeps the uv it was given: across a seam the
             // foot's may be a period away.
-            own.on_a.push(if a.read || flat { ua } else { qa });
-            own.on_b.push(if b.read || flat { ub } else { qb });
+            own.on_a.push(if a.read || flat {
+                in_cover(fa, ua, reach)
+            } else {
+                qa
+            });
+            own.on_b.push(if b.read || flat {
+                in_cover(fb, ub, reach)
+            } else {
+                qb
+            });
         }
         out.push(own);
     }
@@ -1103,6 +1112,71 @@ fn on_both(
     Ok(None)
 }
 
+/// `uv`, a point's foot on `face`'s surface, on the copy of the surface's uv the face lies on
+/// (row `PF8354`). A closed net's foot is given on the net's own knots, so a corner on the cut
+/// may be written at either end of them, and one past the cut a whole period from the face: a
+/// polygon with corners on both copies has its middle on the part of the net that runs round
+/// behind the face. The copy is the one nearest the face's own trims ([`Face::uv_cover`], which
+/// runs on past the cut where the face does), so the corners of a region that crosses the cut
+/// run on across it.
+///
+/// A net that closes without a recorded period has no copies, only two ends on one line: the
+/// other end is taken where it is nearer the trims and its point is the foot's, within `reach`.
+fn in_cover(face: Face<'_>, uv: Point2, reach: f64) -> Point2 {
+    match (face.surface(), face.uv_cover()) {
+        (s @ Surface::Nurbs(net), Some(cover)) => copy_near(s, net, cover, uv, reach),
+        _ => uv,
+    }
+}
+
+/// [`in_cover`] over the trims' box `cover`, on the surface `s`, which is `net`.
+fn copy_near(
+    s: &Surface,
+    net: &NurbsSurface<3>,
+    cover: Extent2d,
+    uv: Point2,
+    reach: f64,
+) -> Point2 {
+    let dom = s.domain();
+    // The copy of `x` nearest `e`, itself inside it.
+    let nearest = |x: f64, e: Extent1d, period: f64| {
+        if e.min() <= x && x <= e.max() {
+            return x;
+        }
+        let above = x + period * ((e.min() - x) / period).ceil();
+        let below = above - period;
+        if e.min() - below < above - e.max() {
+            below
+        } else {
+            above
+        }
+    };
+    let along = |axis: ParamAxis, d: ParamDomain, x: f64, e: Extent1d| {
+        if let Some(p) = d.period() {
+            return nearest(x, e, p);
+        }
+        // perf: a net's closure is asked only for a foot off the face's trims.
+        if (e.min() <= x && x <= e.max()) || !net.closes(axis) {
+            return x;
+        }
+        let (a, b) = net.knot_vector(axis).ends();
+        let other = nearest(x, e, b - a).clamp(a, b);
+        let at = match axis {
+            ParamAxis::U => Point2::new(other, uv.y),
+            ParamAxis::V => Point2::new(uv.x, other),
+        };
+        if s.point(at).distance(s.point(uv)) <= reach {
+            other
+        } else {
+            x
+        }
+    };
+    Point2::new(
+        along(ParamAxis::U, dom.u, uv.x, cover.x_interval()),
+        along(ParamAxis::V, dom.v, uv.y, cover.y_interval()),
+    )
+}
+
 /// The plane, cylinder, torus or ball `face`, a NURBS face, is within [`Resolution::approx`] over
 /// its uv box.
 fn read(
@@ -1199,7 +1273,7 @@ fn placed(s: &Surface, uv: Extent2d, on: &Surface) -> Option<(Surface, Extent2d,
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used)]
+#[allow(clippy::unwrap_used, clippy::float_cmp)]
 mod tests {
     use scx_brep::UvSide;
     use scx_num::frame::Sense;
@@ -1207,6 +1281,96 @@ mod tests {
     use scx_surface::Cylinder;
 
     use super::*;
+
+    /// Row `PF8354`: a foot on a closed net is taken on the copy the face's trims lie on: at the
+    /// cut on the trims' side of it, past the cut where the trims run past it, and a rounding
+    /// short of the trims where it is, not a period on. A net that closes without a recorded
+    /// period has its two ends only, and a foot between them stays.
+    #[test]
+    fn a_foot_on_a_closed_net_is_written_on_the_trims_side() {
+        // A square tube round z, closed along `axis`, its corners a quarter apart.
+        let tube = |axis: ParamAxis, base: f64, periodic: bool| {
+            let ring = [
+                [1.0, 1.0],
+                [-1.0, 1.0],
+                [-1.0, -1.0],
+                [1.0, -1.0],
+                [1.0, 1.0],
+            ];
+            let round = [0.0, 0.0, 0.25, 0.5, 0.75, 1.0, 1.0]
+                .map(|k| base + k)
+                .to_vec();
+            let round = scx_nurbs::KnotVector::new(1, round).unwrap();
+            let up = scx_nurbs::KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+            let at = |[x, y]: [f64; 2], z: f64| [x, y, z];
+            let net = |n, m, p| scx_nurbs_surface::Net::new(n, m, p).unwrap();
+            let net = match axis {
+                ParamAxis::U => {
+                    let p = ring.iter().flat_map(|&q| [at(q, 0.0), at(q, 1.0)]);
+                    NurbsSurface::new(round, up, net(5, 2, p.collect()), None)
+                }
+                ParamAxis::V => {
+                    let p = [0.0, 1.0].iter().flat_map(|&z| ring.map(|q| at(q, z)));
+                    NurbsSurface::new(up, round, net(2, 5, p.collect()), None)
+                }
+            }
+            .unwrap();
+            if periodic {
+                net.with_period(axis).unwrap()
+            } else {
+                net
+            }
+        };
+        let far = fmath::powi(2.0, 34);
+        let short = 0.75 - 2.0 * f64::EPSILON;
+        for axis in [ParamAxis::U, ParamAxis::V] {
+            for base in [0.0, far, -far] {
+                let read = |periodic, [lo, hi]: [f64; 2], x: f64| {
+                    let net = tube(axis, base, periodic);
+                    let put = |x: f64, y: f64| match axis {
+                        ParamAxis::U => Point2::new(base + x, y),
+                        ParamAxis::V => Point2::new(y, base + x),
+                    };
+                    let cover = Extent2d::spanning(put(lo, 0.0), put(hi, 1.0)).unwrap();
+                    let s = Surface::Nurbs(std::sync::Arc::new(net.clone()));
+                    let got = copy_near(&s, &net, cover, put(x, 0.5), 1e-6);
+                    let (got, across) = match axis {
+                        ParamAxis::U => (got.x, got.y),
+                        ParamAxis::V => (got.y, got.x),
+                    };
+                    assert_eq!(across, 0.5);
+                    got - base
+                };
+                let what = format!("{axis:?} from {base}");
+                for (trims, x, want) in [
+                    ([0.75, 1.0], 0.0, 1.0),
+                    ([0.75, 1.0], 1.0, 1.0),
+                    ([0.75, 1.0], 0.75, 0.75),
+                    ([0.0, 0.25], 1.0, 0.0),
+                    ([0.75, 1.25], 0.0, 1.0),
+                    ([0.75, 1.25], 0.125, 1.125),
+                    ([0.75, 1.25], 0.875, 0.875),
+                    ([-0.25, 0.25], 0.75, -0.25),
+                    ([2.75, 3.0], 0.0, 3.0),
+                    ([0.0, 1.0], 1.0, 1.0),
+                ] {
+                    assert_eq!(read(true, trims, x), want, "{what}: {x} by {trims:?}");
+                }
+                if base == 0.0 {
+                    assert_eq!(read(true, [0.75, 1.0], short), short, "{what}");
+                }
+                for (trims, x, want) in [
+                    ([0.75, 1.0], 0.0, 1.0),
+                    ([0.0, 0.25], 1.0, 0.0),
+                    ([0.75, 1.0], 0.125, 0.125),
+                    ([0.25, 0.5], 0.0, 0.0),
+                ] {
+                    let got = read(false, trims, x);
+                    assert_eq!(got, want, "{what}, no period: {x} by {trims:?}");
+                }
+            }
+        }
+    }
 
     /// The box of a cylinder read holds the net on it, whichever way its axis runs and
     /// however the net stands along it.
