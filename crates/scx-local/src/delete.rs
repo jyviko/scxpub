@@ -128,6 +128,7 @@ pub(crate) use held::Held;
 
 pub(crate) mod extended;
 mod flat;
+mod frustum;
 mod held;
 mod lens;
 mod mouths;
@@ -1602,7 +1603,9 @@ fn plan(
                 })
             };
             let core = || added.core.as_ref().zip(b.as_ref());
-            if within(0.0) && !core().is_some_and(|(c, b)| c.holds(&held.corners(b), work.tol)) {
+            if within(0.0)
+                && !core().is_some_and(|(c, b)| c.clears(f.surface(), &held.corners(b), work.tol))
+            {
                 near.push(f.id());
                 if within(touch) {
                     meets.push(f.id());
@@ -3026,7 +3029,7 @@ struct Reach {
     /// The parts hold the deleted faces too (a ring's spans, [`ring_pieces`]), so they stand
     /// for the deleted faces' boxes as well.
     fine: bool,
-    /// The middle of a shaft nothing the closure adds or takes off reaches.
+    /// The middle of a shaft, and what is beside it, nothing the closure adds or takes off reaches.
     core: Option<mouths::Core>,
     /// The patch's own faces, where the closure builds them as faces of their own (the
     /// extended rings' kept pieces, [`extended`]): a plane the boxes name is apart from the
@@ -3715,6 +3718,14 @@ fn close(
             r => r,
         };
     };
+    if reach.is_empty()
+        && let Some((patch, core)) = frustum::close(work, faces, c, plan)?
+    {
+        return Ok(Reach {
+            core: Some(core),
+            ..Reach::whole(patch)
+        });
+    }
     if let Some(patch) = round_ends(work, faces, c, reach, plan)? {
         return Ok(Reach::whole(patch));
     }
