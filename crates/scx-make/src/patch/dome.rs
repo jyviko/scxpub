@@ -400,7 +400,7 @@ impl Row {
             let (Some(a), Some(b)) = (u.rows.get(du), v.rows.get(dv)) else {
                 continue;
             };
-            for (chunk, wv) in values.chunks_exact_mut(ALIVE).zip(b) {
+            for (chunk, wv) in values.as_chunks_mut::<ALIVE>().0.iter_mut().zip(b) {
                 for (slot, wu) in chunk.iter_mut().zip(a) {
                     *slot += wu * wv;
                 }
