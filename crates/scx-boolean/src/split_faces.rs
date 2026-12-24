@@ -238,55 +238,52 @@ pub(crate) struct Own {
     pub(crate) owes: BTreeSet<Owed>,
 }
 
-/// `over` of `curve` as `stretches` cover it: its parts in order, each with the stretches (by
-/// index) that hold all of it. A gap between two stretches, or before the first or past the last,
-/// counts as covered only where the curve is proved to stay within `reach` of the gap's start all
-/// through it, never by its ends alone, which a curve that runs away and comes back brings
-/// together; nor is a stretch left out as nothing by less. `None` where some gap is not.
+/// `over` of `curve` as `stretches` cover it: its held parts in order, each with the stretches
+/// (by index) that hold all of it, however short, as what is held there may only touch. A gap
+/// between two held parts, or before the first or past the last, is in none of them and counts
+/// as covered only where the curve is proved to stay within `reach` of a held part's tip beside
+/// it all through the gap, never by its ends alone, which a curve that runs away and comes back
+/// brings together. `None` where some gap is not, or nothing is held.
 fn covered(
     curve: &Curve,
     over: Extent1d,
     stretches: &[Extent1d],
     reach: f64,
 ) -> Option<Vec<(Extent1d, Vec<usize>)>> {
-    let still = |a: f64, b: f64| curve.stays_within(a, b, curve.point(a), reach);
+    let still = |tip: f64, to: f64| curve.stays_within(tip, to, curve.point(tip), reach);
     let (start, end) = (over.min(), over.max());
-    let clipped = stretches.iter().enumerate().filter_map(|(i, s)| {
-        let (lo, hi) = (s.min().max(start), s.max().min(end));
-        (lo < hi).then_some((lo, hi, i))
-    });
-    if still(start, end) {
-        // An edge that is one place is on what any of it is.
-        let on: Vec<usize> = clipped.map(|c| c.2).collect();
-        return (!on.is_empty()).then(|| vec![(over, on)]);
-    }
-    let kept: Vec<(f64, f64, usize)> = clipped.filter(|&(lo, hi, _)| !still(lo, hi)).collect();
-    let mut at: Vec<f64> = kept.iter().flat_map(|&(lo, hi, _)| [lo, hi]).collect();
+    let held: Vec<(f64, f64, usize)> = stretches
+        .iter()
+        .enumerate()
+        .map(|(i, s)| (s.min().max(start), s.max().min(end), i))
+        .filter(|(lo, hi, _)| lo < hi)
+        .collect();
+    let mut at: Vec<f64> = held.iter().flat_map(|&(lo, hi, _)| [lo, hi]).collect();
     at.extend([start, end]);
     at.sort_by(f64::total_cmp);
     at.dedup();
     let mut out = Vec::new();
     for w in at.windows(2) {
         let &[a, b] = w else { continue };
-        let on: Vec<usize> = kept
+        let on: Vec<usize> = held
             .iter()
             .filter(|&&(lo, hi, _)| lo <= a && b <= hi)
-            .map(|k| k.2)
+            .map(|h| h.2)
             .collect();
-        if still(a, b) {
-            continue;
-        }
-        if on.is_empty() {
+        if !on.is_empty() {
+            out.push((Extent1d::new(a, b)?, on));
+        } else if !(a > start && still(a, b) || b < end && still(b, a)) {
+            // An end of a gap inside `over` is a held part's tip.
             return None;
         }
-        out.push((Extent1d::new(a, b)?, on));
     }
     (!out.is_empty()).then_some(out)
 }
 
 /// Each edge of `cut`, the body imprinted, that `own`'s stretches cover between two different
 /// faces, once for each part of it on other faces of the tools ([`Own::cut`]'s `t` the part): the
-/// tool may pass through at one and only touch at the next. A piece they are not shown to cover
+/// tool may pass through at one and only touch at the next. Two parts on the same faces are one
+/// only where they meet: a gap between them is in neither. A piece they are not shown to cover
 /// whole ([`covered`]) parts nothing.
 pub(crate) fn own_lines(cut: &Done<NoItems>, own: &[Own], coin: f64) -> Vec<(EdgeId, Own)> {
     let mut by: BTreeMap<EdgeId, Vec<&Own>> = BTreeMap::new();
@@ -323,7 +320,9 @@ pub(crate) fn own_lines(cut: &Done<NoItems>, own: &[Own], coin: f64) -> Vec<(Edg
                     line.join(o);
                 }
                 match out.last_mut() {
-                    Some((e, last)) if *e == id && last.alike(&line) => {
+                    Some((e, last))
+                        if *e == id && last.cut.t.max() == t.min() && last.alike(&line) =>
+                    {
                         last.cut.t = last.cut.t.union(t);
                         last.owes.extend(line.owes);
                     }
@@ -1799,6 +1798,82 @@ mod tests {
         assert_eq!(covered(&round, turn, &[short], coin), None);
     }
 
+    /// In units of the coincidence r the join x = 4.2 t^2 - 3.4 t, y = 0.3 t, held over [1, 2]:
+    /// all of [0, 1] is within r of its unheld end t = 0, but at t = 0.4 it is 1.49 r in x from
+    /// the held tip and from all the tool holds. Not covered, whichever way it runs. With
+    /// [-0.5, 0] held as well, t = 0 is a held tip, near all of the gap: covered, both ways.
+    #[test]
+    fn a_gap_is_read_from_a_held_tip_whichever_way_the_join_runs() {
+        let r = 1e-5;
+        let (lo, hi) = (-0.5_f64, 2.0_f64);
+        let x = |s: f64, t: f64| r * (4.2 * s * t - 3.4 * 0.5 * (s + t));
+        let y = |s: f64, t: f64| r * 0.3 * 0.5 * (s + t);
+        let points: Vec<[f64; 3]> = [(lo, lo), (lo, hi), (hi, hi)]
+            .into_iter()
+            .map(|(s, t)| [x(s, t), y(s, t), 0.0])
+            .collect();
+        let curve = |points: Vec<[f64; 3]>| {
+            let knots = KnotVector::new(2, [vec![lo; 3], vec![hi; 3]].concat()).unwrap();
+            Curve::Nurbs(NurbsCurve::new(knots, points, None).unwrap().into())
+        };
+        let forth = curve(points.clone());
+        // `forth` at 1.5 - t
+        let back = curve(points.into_iter().rev().collect());
+        assert!(forth.stays_within(0.0, 1.0, forth.point(0.0), r));
+        assert!(forth.point(0.4).distance(forth.point(1.0)) > 1.4 * r);
+        let (tail, head) = (span(1.0, hi), span(lo, 0.0));
+        assert_eq!(covered(&forth, span(0.0, hi), &[tail], r), None);
+        let (tail_back, head_back) = (span(lo, 0.5), span(1.5, hi));
+        assert_eq!(covered(&back, span(lo, 1.5), &[tail_back], r), None);
+        let all = span(lo, hi);
+        assert_eq!(
+            covered(&forth, all, &[tail, head], r),
+            Some(vec![(head, vec![1]), (tail, vec![0])])
+        );
+        assert_eq!(
+            covered(&back, all, &[tail_back, head_back], r),
+            Some(vec![(tail_back, vec![0]), (head_back, vec![1])])
+        );
+    }
+
+    /// In units of the coincidence, a straight join over [0, 20] held over [0, 8] and [11.75, 20]
+    /// and between them by three stretches that overlap, or by one: every part between is
+    /// shorter than the coincidence, and each stays, with what holds it.
+    #[test]
+    fn a_held_part_stays_however_short() {
+        let r = 1e-5;
+        let line = scx_curve::Line::new(Point3::ORIGIN, Vec3::X * r).unwrap();
+        let line = Curve::Line(line);
+        let all = span(0.0, 20.0);
+        let (from, to) = (span(0.0, 8.0), span(11.75, 20.0));
+        let three = [
+            from,
+            span(8.0, 10.25),
+            span(8.75, 11.0),
+            span(9.5, 11.75),
+            to,
+        ];
+        assert_eq!(
+            covered(&line, all, &three, r),
+            Some(vec![
+                (from, vec![0]),
+                (span(8.0, 8.75), vec![1]),
+                (span(8.75, 9.5), vec![1, 2]),
+                (span(9.5, 10.25), vec![1, 2, 3]),
+                (span(10.25, 11.0), vec![2, 3]),
+                (span(11.0, 11.75), vec![3]),
+                (to, vec![4]),
+            ])
+        );
+        let middle = span(8.0, 11.75);
+        assert_eq!(
+            covered(&line, all, &[from, middle, to], r),
+            Some(vec![(from, vec![0]), (middle, vec![1]), (to, vec![2])])
+        );
+        // Held by none, 3.75 of it is no small gap.
+        assert_eq!(covered(&line, all, &[from, to], r), None);
+    }
+
     /// A join lying on a tool along the tool's own free edge owes what each side does: the
     /// target's sampled place on the face, and the samples or the retry its run along the
     /// tool's edge rests on; both reach the lines a result is parted along, whichever stretch
@@ -1882,6 +1957,30 @@ mod tests {
         let (e, line) = &lines[0];
         assert_eq!((*e, line.cut.t, line.cut.open), (edge, t, false));
         assert_eq!(line.owes, both);
+        // What holds a part shorter than the coincidence is a line there still, with its debt.
+        let at = |f: f64| t.min() + f * (t.max() - t.min());
+        let coin = 0.05 * join.start().point().distance(join.end().point());
+        ff.lying = vec![
+            lying(span(t.min(), at(0.4)), None),
+            lying(span(at(0.4), at(0.42)), Some(free)),
+            lying(span(at(0.42), t.max()), None),
+        ];
+        let own = own_joins(ops, &ff, &asked, 0).unwrap();
+        let lines = own_lines(&same(), &own, coin);
+        let got: Vec<_> = lines.iter().map(|l| (l.1.cut.t, l.1.cut.open)).collect();
+        let parts = [
+            (span(t.min(), at(0.4)), false),
+            (span(at(0.4), at(0.42)), true),
+            (span(at(0.42), t.max()), false),
+        ];
+        assert_eq!(got, parts);
+        assert_eq!(lines[1].1.owes, both);
+        // Held by nothing, it is in neither line beside it, though both are on one face.
+        ff.lying.remove(1);
+        let own = own_joins(ops, &ff, &asked, 0).unwrap();
+        let lines = own_lines(&same(), &own, coin);
+        let got: Vec<_> = lines.iter().map(|l| (l.1.cut.t, l.1.cut.open)).collect();
+        assert_eq!(got, [parts[0], parts[2]]);
         // Half of the join alone is no line.
         ff.lying.truncate(1);
         let own = own_joins(ops, &ff, &asked, 0).unwrap();

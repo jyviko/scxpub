@@ -1243,16 +1243,18 @@ impl Line<'_> {
         let (curve, _) = self.stretch()?;
         let step = (over.max() - over.min()) / f64::from(STRETCH_PARTS);
         let mut out: Option<Extent3d> = None;
-        for i in 0..STRETCH_PARTS {
-            let a = over.min() + step * f64::from(i);
-            let b = if i + 1 == STRETCH_PARTS {
+        let mut a = over.min();
+        for i in 1..=STRETCH_PARTS {
+            // Each part starts where the last ended, so that none is left out by rounding.
+            let b = if i == STRETCH_PARTS {
                 over.max()
             } else {
-                a + step
+                over.min() + step * f64::from(i)
             };
             let p = curve.enclose_over(a, b);
             let part = Extent3d::from_bounds(p.x.lo, p.y.lo, p.z.lo, p.x.hi, p.y.hi, p.z.hi)?;
             out = Some(out.map_or(part, |x| x.union(part)));
+            a = b;
         }
         Some((out?, [curve.point(over.min()), curve.point(over.max())]))
     }

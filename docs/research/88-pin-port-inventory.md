@@ -159938,8 +159938,8 @@ united into a body whose walls cross (two findings), or did not finish. As cylin
   them as lines beside the cuts. `grazing::crossing` judges both alike, so a ridge that only touches the plane is still no cut (`OnlyTouches`);
   the pin cuts there (docs/12 `trim-cuts-at-a-touch`). A join beside a face that shares a region with the tool is left as a join, as before.
 - A join is a line only where the tool is shown to hold it whole: a gap between the stretches stage 4 found counts as held only where the
-  curve is proved to stay within the coincidence all through it (`split_faces::covered`, by `Curve::stays_within`), not by its ends, which a
-  curve that runs away and comes back brings together. Where it lies on one tool face and then on another, `grazing::crossing` judges each part
+  curve is proved to stay within the coincidence of a held stretch's tip all through it (`split_faces::covered`, by `Curve::stays_within`), not
+  by its ends, which a curve that runs away and comes back brings together. A held stretch is kept however short, with what it owes. Where it lies on one tool face and then on another, `grazing::crossing` judges each part
   over its own stretch, and a join only touched at some part is no line.
 - `split_sheet` and `trim_to` share the step, so they part at such a join too.
 - `trim::without`: a removed face joins the regions on its two sides. A closed sheet the cut does not open keeps the empty space inside it;

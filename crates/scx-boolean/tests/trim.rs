@@ -2340,17 +2340,27 @@ fn a_join_is_a_cut_only_where_the_sheet_goes_through_all_along_it() {
         let by = scx_boolean::Tool::Sheet { sheet: t, facing };
         run(|cx| scx_boolean::trim_to(&sheet, by, &picks, cx))
     };
+    let unsplit = |t: &Brep| match split(&sheet, t) {
+        Err(BooleanError::Refused(BooleanRefusal::Trim(why))) => why,
+        other => panic!("{other:?}"),
+    };
     for (m, parts) in [(0.6, false), (-0.2, true)] {
         let t = tool(m);
         let got = trimmed(&sheet, &t, &keep);
         if parts {
             close(area(&got.unwrap().body), want, "through both");
+            let halves = pieces(&sheet, &t);
+            assert_eq!(halves.len(), 2);
+            close(halves[0].0, want, "the right half");
+            close(halves[1].0, 50.0, "the left half");
         } else {
             assert_eq!(refusal(got), TrimRefusal::DoesNotCut, "m = {m}");
+            assert_eq!(unsplit(&t), TrimRefusal::DoesNotCut, "split, m = {m}");
         }
         close(area(&to(&t).unwrap().body), want, "stopped");
     }
     for got in [trimmed(&sheet, &slit, &keep), to(&slit)] {
         assert_eq!(refusal(got), TrimRefusal::DoesNotCut, "a slit");
     }
+    assert_eq!(unsplit(&slit), TrimRefusal::DoesNotCut, "split by a slit");
 }
