@@ -635,16 +635,16 @@ fn comes_from_where_it_lies(
         };
         // or `x` crosses the bevel from where the edge `o` runs into a wall's whole rim, asked or
         // below the groove, or from the vertex `o`: no point of it is further than the chamfer
-        // from there
+        // from there (nor where the other bevel has taken this one's place: a piece of its rail
+        // may stay on the torus, as the face's own cut)
         let from = match o {
             Origin::Edge(e) => meets_walls(e),
             Origin::Vertex(v) => vec![body.vertex(v).unwrap().point()],
             _ => Vec::new(),
         };
-        let across = rim.iter().any(|&r| on_bevel(r))
-            && from
-                .iter()
-                .any(|&q| points.iter().all(|&p| (p - q).length() <= s + 2e-5));
+        let across = from
+            .iter()
+            .any(|&q| points.iter().all(|&p| (p - q).length() <= s + 2e-5));
         let named = match o {
             Origin::Edge(e) if rim.contains(&e) => on_bevel(e),
             _ => across,
