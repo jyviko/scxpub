@@ -1,5 +1,5 @@
 points 1
-pin bce254529d
+pin c72e97cac7
 
 point unblended
   note The groove, no blend.
@@ -56,7 +56,7 @@ point rims_chamfer
   param rs 0.0
   param s 1.0
   param seam 0.0
-  pin {"area":2040.8001447741733,"edges":103,"faces":37,"outcome":"valid","rank":4,"vertices":68,"volume":5570.447046077724}
+  pin {"area":2040.8001447741728,"edges":103,"faces":37,"outcome":"valid","rank":4,"vertices":68,"volume":5570.447046077724}
   pin_wrong equal-chamfer-distance-held-at-one-station truth 5566.97985
   expect known
   scx {"area":2040.4452819090377,"edges":103,"faces":37,"outcome":"warned","rank":3,"vertices":68,"volume":5569.615788716592}
@@ -79,7 +79,7 @@ point rims_chamfer_nurbs
   param rs 0.0
   param s 1.0
   param seam 0.0
-  pin {"area":2043.743511333734,"edges":103,"faces":37,"outcome":"valid","rank":4,"vertices":68,"volume":5576.149247113646}
+  pin {"area":2043.7435113337342,"edges":103,"faces":37,"outcome":"valid","rank":4,"vertices":68,"volume":5576.149247113646}
   pin_wrong equal-chamfer-distance-held-at-one-station truth 5566.97985
   expect known
   scx {"area":2040.4452813621674,"edges":103,"faces":37,"outcome":"warned","rank":3,"vertices":68,"volume":5569.615786881767}
@@ -123,7 +123,7 @@ point rims_round_nurbs
   param rs 0.0
   param s 1.0
   param seam 0.0
-  pin {"area":2065.2763412008067,"edges":103,"faces":37,"outcome":"valid","rank":4,"vertices":68,"volume":5614.330337321243}
+  pin {"area":2065.276341200806,"edges":103,"faces":37,"outcome":"valid","rank":4,"vertices":68,"volume":5614.330337321243}
   expect match
 
 point flat_faces_chamfer
@@ -188,7 +188,7 @@ point flat_faces_round
   param rs 0.0
   param s 1.0
   param seam 0.0
-  pin {"area":2077.212956234674,"edges":79,"faces":29,"outcome":"valid","rank":4,"vertices":52,"volume":5619.934880472669}
+  pin {"area":2077.2129562346736,"edges":79,"faces":29,"outcome":"valid","rank":4,"vertices":52,"volume":5619.934880472669}
   expect match
 
 point flat_faces_round_nurbs
@@ -830,7 +830,7 @@ point after_rim_round_1
   expect ahead
 
 point with_rim_round_0_6687
-  note The upper rim and the junction in one round 0.6687, just inside the size 0.6687369 where their contacts meet (5.7e-5 mm of band left at the cube-face middles). The pin builds 0.668 and refuses here: docs/12 round-refused-just-before-two-rounds-meet.
+  note The upper rim and the junction in one round 0.6687, just inside the size 0.6687369 where their contacts meet (5.7e-5 mm of band left at the cube-face middles). The pin builds it since c72e97cac7 (34 faces to 31, the volumes 1.2e-6 mm3 apart); it refused before.
   row PF6361
   mode sample
   param blend round
@@ -846,8 +846,8 @@ point with_rim_round_0_6687
   param rs 10.0
   param s 1.0
   param seam 0.0
-  pin {"area":null,"kind":"pin","name":"NotSolidBecause","node":7,"outcome":"NotSolidBecause","rank":0,"volume":null}
-  expect ahead
+  pin {"area":2120.0919034403737,"edges":88,"faces":34,"outcome":"valid","rank":4,"vertices":56,"volume":6546.722416955524}
+  expect match
 
 point with_rim_round_0_669
   note The upper rim and the junction in one round 0.669, just past the size 0.6687369 where their contacts meet: the junction goes first and the rim's ball rolls on its round.

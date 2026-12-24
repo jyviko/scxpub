@@ -1,5 +1,5 @@
 points 1
-pin bce254529d
+pin c72e97cac7
 
 point tapered
   note Both ovals tapered 5 degrees. The volume is right; the Full check leaves the order of the faces round an edge undecided.
@@ -353,7 +353,7 @@ point one_wall_two
   param show both
   param sketch two
   param walls one
-  pin {"area":3460.7667203808455,"edges":12,"faces":6,"outcome":"valid","rank":4,"vertices":8,"volume":11845.90591822278}
+  pin {"area":3460.7667203808446,"edges":12,"faces":6,"outcome":"valid","rank":4,"vertices":8,"volume":11845.90591822278}
   expect match
 
 point one_wall_two_nurbs
@@ -368,7 +368,7 @@ point one_wall_two_nurbs
   param show both
   param sketch two
   param walls one
-  pin {"area":3460.7665682909033,"edges":12,"faces":6,"outcome":"valid","rank":4,"vertices":8,"volume":11845.905918222776}
+  pin {"area":3460.766568290903,"edges":12,"faces":6,"outcome":"valid","rank":4,"vertices":8,"volume":11845.905918222774}
   expect match
   twin scx PF4787 faces:5/6 right=analytic
   equivalence required the NURBS twin is the same solid as the analytic input, and both joins have the same volume and area; only the faces of one plane or wall are cut otherwise
