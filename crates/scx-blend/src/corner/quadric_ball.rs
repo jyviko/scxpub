@@ -47,6 +47,12 @@
 //! touches them all, and the corner is not this module's. The corner is the sphere between
 //! all the rounds' arcs.
 //!
+//! **Four or more faces with a free one** (row `PF7984`): the ball of the first three is
+//! proved as above, and so is the ball of the first two with each further face. All of them
+//! have to have one centre, within the approximation tolerance; else (a pyramid on an oblong
+//! base, whose offsets meet in a ridge) no one ball touches them all, and the corner is not this
+//! module's. No face is read as a plane for it. The pin puts such faces on their planes first.
+//!
 //! **What holds it to the rounds.** Each foot is looked for on the rails of the two rounds that
 //! touch its face, within their runs, and has to be within the corner's reach of both. A rail's
 //! run is the part of its trace on the face's own trimmed region, so a foot off the face, or a
@@ -115,8 +121,11 @@ struct Faces {
     /// like them, with their spheres about the vertex; the ball's centre, found from the
     /// first three, has to lie on each one's offset too.
     more: Vec<(FaceId, Quadric)>,
+    /// Four or more supports, one of them free (row `PF7984`): each face past the first
+    /// three, as the third of a corner with the first two, whose ball has to be this one.
+    through: Vec<Faces>,
     /// The approximation tolerance, within which a further sphere's offset has to hold the
-    /// centre (the pin's `tol`).
+    /// centre (the pin's `tol`), and a further free corner's ball has to have it.
     tol: f64,
 }
 
@@ -331,24 +340,30 @@ impl Faces {
             }))
         };
         let kinds = [of(0, a)?, of(1, b)?, of(2, c)?];
-        // four or more (the pin's `classify_ball`, row `PF5326`): all spheres; four or more
-        // planes are `super::ball`'s own (BL29b)
-        let mut more = Vec::with_capacity(faces.len().saturating_sub(3));
+        let mut rest = Vec::with_capacity(faces.len().saturating_sub(3));
         for (i, &f) in faces.iter().enumerate().skip(3) {
-            match of(i, f)? {
-                Support::Quadric(q @ Quadric::Sphere { .. }) => more.push((f, q)),
-                _ => return None,
-            }
+            rest.push((f, of(i, f)?));
         }
-        let sphere = |k: &Support| matches!(k, Support::Quadric(Quadric::Sphere { .. }));
-        if !more.is_empty() && (!free.is_empty() || !kinds.iter().all(sphere)) {
-            return None;
+        // four or more (the pin's `classify_ball`, row `PF5326`): all spheres, or a free face
+        // among them (row `PF7984`); four or more planes are `super::ball`'s own (BL29b)
+        let mut more = Vec::with_capacity(rest.len());
+        if free.is_empty() {
+            for &(f, k) in &rest {
+                match k {
+                    Support::Quadric(q @ Quadric::Sphere { .. }) => more.push((f, q)),
+                    _ => return None,
+                }
+            }
+            let sphere = |k: &Support| matches!(k, Support::Quadric(Quadric::Sphere { .. }));
+            if !more.is_empty() && !kinds.iter().all(sphere) {
+                return None;
+            }
         }
         let by = match bend {
             Bend::Convex => -r,
             Bend::Concave => r,
         };
-        let further = more.iter().map(|(_, q)| Support::Quadric(*q));
+        let further = rest.iter().map(|(_, k)| *k);
         if !kinds
             .iter()
             .copied()
@@ -357,29 +372,82 @@ impl Faces {
         {
             return None;
         }
-        let [n0, n1, n2] = kinds.map(|k| k.normal(Vec3::new(0.0, 0.0, 0.0)));
-        if !(n0?.dot(n1?.cross(n2?)).abs() > INDEPENDENT) {
+        let independent = |kinds: [Support; 3]| {
+            let [n0, n1, n2] = kinds.map(|k| k.normal(Vec3::new(0.0, 0.0, 0.0)));
+            Some(n0?.dot(n1?.cross(n2?)).abs() > INDEPENDENT)
+        };
+        if !independent(kinds)? {
             return None;
+        }
+        // the free faces of the corner of faces 0, 1 and `k`, its third in the place of 2
+        let frees = |k: usize| -> Vec<(usize, Free)> {
+            free.iter()
+                .filter(|(i, _)| *i < 2 || *i == k)
+                .map(|(i, f)| (if *i == k { 2 } else { *i }, f.clone()))
+                .collect()
+        };
+        let mut through = Vec::with_capacity(rest.len());
+        if more.is_empty() {
+            for (k, &(f, kind)) in rest.iter().enumerate() {
+                let kinds = [kinds[0], kinds[1], kind];
+                if !independent(kinds)? {
+                    return None;
+                }
+                through.push(Self {
+                    on: [a, b, f],
+                    kinds,
+                    by,
+                    free: frees(k + 3),
+                    more: Vec::new(),
+                    through: Vec::new(),
+                    tol,
+                });
+            }
         }
         let found = Self {
             on,
             kinds,
             by,
-            free,
+            free: frees(2),
             more,
+            through,
             tol,
         };
         // the pin's `spherical_offsets_meet`: the further offsets hold the centre the first
-        // three's proves, else no ball (a setback)
-        if !found.more.is_empty() && found.ball().is_none() {
+        // three's proves, else no ball (a setback); and so with each further free corner's.
+        // perf: PF7984: beside a net among four or more faces, each corner of three is proved
+        // here, at each reading of the route, and once more where the ball is placed
+        if !(found.more.is_empty() && found.through.is_empty()) && found.ball().is_none() {
             return None;
         }
         Some(found)
     }
 
-    /// The ball's centre and its feet on the faces, `on`'s and then `more`'s, about the
-    /// vertex.
+    /// The faces, `on`'s, then `more`'s, then `through`'s.
+    fn faces(&self) -> impl Iterator<Item = FaceId> + Clone + '_ {
+        let further = self.through.iter().map(|t| t.on[2]);
+        self.on
+            .iter()
+            .copied()
+            .chain(self.more.iter().map(|(f, _)| *f))
+            .chain(further)
+    }
+
+    /// The ball's centre and its feet on the faces ([`Faces::faces`]), about the vertex.
     fn ball(&self) -> Option<(Vec3, Vec<Vec3>)> {
+        let (c, mut feet) = self.first_ball()?;
+        for t in &self.through {
+            let (d, on) = t.first_ball()?;
+            if !((d - c).length() <= self.tol) {
+                return None;
+            }
+            feet.push(*on.get(2)?);
+        }
+        Some((c, feet))
+    }
+
+    /// [`Faces::ball`] of `on`'s faces and `more`'s.
+    fn first_ball(&self) -> Option<(Vec3, Vec<Vec3>)> {
         let three = match self.free.as_slice() {
             [] => None,
             [(i, free)] => Some(self.ball_beside(*i, free)),
@@ -979,12 +1047,12 @@ pub(super) fn solve(
     let point = body.vertex(v).ok_or(CornerError::Faces)?.point();
     let (c, feet) = found.ball().ok_or(CornerError::NoBall)?;
     let (centre, r) = (point + c, found.by.abs());
-    let faces = found.on.iter().chain(found.more.iter().map(|(f, _)| f));
+    let faces = found.faces();
     let foot = |f: FaceId| {
         faces
             .clone()
             .zip(&feet)
-            .find_map(|(g, p)| (*g == f).then_some(point + *p))
+            .find_map(|(g, p)| (g == f).then_some(point + *p))
             .ok_or(CornerError::Faces)
     };
     let dirs: Vec<Vec3> = feet.iter().map(|p| *p - c).collect();

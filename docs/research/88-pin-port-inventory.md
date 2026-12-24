@@ -154943,7 +154943,7 @@ Cases are NURBS twins with geometry promotion off, unless said otherwise: no fac
 - That holds for rounds alone. For chamfers too it built two groove tips refused before (`groove_tip_in_sphere` narrow and shallow, nets) at the
   pin's volumes, 4182.792779 and 4141.659857, where the truths are 4182.861817 and 4145.513905: a chamfer's size on nets is wrong (PF6008), and no finding says so.
 - The L's inside turn of two rounds is swept on nets as on planes, 47857.835856, since PF7014; the pin mitres it, 47856.519123.
-- Left: the apex of a pyramid with four equal rounds of 1.5 is filled on a twin (1324.380988, 17 faces; the planes give 1325.079051, 10). Not from this change.
+- Left: the apex of a pyramid with four equal rounds of 1.5 is filled on a twin (1324.380988, 17 faces; the planes give 1325.079051, 10). Not from this change; row PF7984.
 - Tests: `line_turn_twins`, `turn::tests::a_mixed_apex_stands_on_the_side_both_the_pairs_rails_are_on`,
   `rail::tests::a_bound_passed_over_leaves_the_others_of_its_support`.
 - sampled: none added. retries: none. slow-downs: the flatness proof, at a corner of three chamfers of both convexities beside a net; not measured. splits: none.
@@ -155297,3 +155297,19 @@ sampled: none new. retries: none. pin-shape: none.
 - Open: on NURBS supports at 45 degrees one rail is still in two pieces (26, 56, 31). At 16 degrees, with PF7074, two rails are.
 - Tests: `sphere_box_one_round.rs`, `ring_over_ball_seam.rs`, `chart.rs`, the points of `box_sphere_cap`.
 - sampled: none new. retries: none. splits: none. pin-shape: departs, the pin keeps the split.
+
+## PF7984 as built (2026-12-24): a pyramid's apex on nets is the ball its planes have
+
+- A square pyramid, base 20, height 10, its four apex edges rounded 1.5: on a NURBS twin Auto filled the corner, promotion on or off (1324.380988, 17 faces), and RollingBall was
+  refused `Shape`. The planes, the pin (planes and twin) and the closed form give one ball, 1325.079051. Cause: four or more rounds beside nets went to the setback as `Crowded`, which
+  `flat::flattens` does not take, and `quadric_ball` took more than three faces only between spheres.
+- **Promotion on**: such a corner's faces go on their planes first (`corner::apex_on_nets`, asked by `flat::corner_flats`) and are rounded as planes are: one ball, two and a ridge, or a fill.
+- **Promotion off**: the ball is solved on the nets (`quadric_ball`, `Faces::through`). The first three faces' ball is proved by Krawczyk's test as before, and so is
+  the ball of the first two with each further face; all their centres have to be one within the approximation tolerance. No face is read as a plane. The pin puts such faces on their planes.
+- Where they are not one, Auto keeps the fill and RollingBall is refused `NotPlanar` (row PF7985). The oblong pyramid 20 x 12 x 8, `r` 1.5: 631.851681 filled, which is also the pin's answer on
+  planes and twin; two balls and a ridge are 631.765288 (`bug:oblong-pyramid-apex-filled`), which the twin now is with promotion on.
+- A setback asked is the same fill as before, on planes and twin.
+- The same code takes four or more faces with any free face among them, a curved net or a plane beside nets; only flat nets are tested.
+- Tests: `line_turn_twins::a_pyramids_apex_on_its_twin_is_the_planes_ball` (square base at 0.5, 1.5, 3, and a five-sided one, closed form) and `an_oblong_pyramids_apex_on_its_twin_is_the_planes_ridge`.
+- sampled: none. retries: none. slow-downs: each corner of three is proved at each reading of the route and again when the ball is placed; not measured. splits: none added; planes and nets still
+  differ at a ridge with promotion off (PF7985).
