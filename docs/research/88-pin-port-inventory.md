@@ -157414,3 +157414,21 @@ as a wall's, and the route into the walls plans no circular foot. solidcore buil
 - The NURBS twins are refused at these sizes and at 1.5, before and after: option F takes analytic hosts and walls only
   (PF6337). Their test is there, ignored under that row.
 - Sampled: none new. Retries: none. Slow-downs: none.
+
+## PF8275 as built (12-24)
+
+- A body with a closed void, cut through the void: `scx_brep::Brep::part` refused one of the halves (`sides_disagree`). The void
+  was given one lump, the nearest the outside and then the least id, and stayed a closed space wherever that lump was kept, though
+  the removed lump had been one of its walls: the void's faces and the cut's then met in edges with two spaces between them.
+- Now the regions that are not kept are flooded across the faces between them, which are the faces the part removes: each flood is one
+  space, the outside where it reaches it, else the void nearest the outside. No tolerance and no geometry is read. This replaces the walk
+  from container to container (`Nesting::{container, space_of}`), so there is one rule for lumps, voids and lumps nested in voids.
+- Two more answers change by the same rule. A plug between two voids can be removed, and they are then one void: it was refused as
+  `Uncontained`, being no farther from the outside, counted in faces, than its voids. Nor is a removed lump `Uncontained` any more where
+  only a removed neighbour of it reaches a space. One that kept lumps surround is refused as before, as in the pin.
+- `scx_boolean::split` needs no change: its body holds both halves and the closed void, and is right. Only the part taken of it was wrong.
+- Tests: `scx-boolean/tests/void_cut.rs`, each part with its volume and its number of voids, and under the full
+  check but where a cut stays as a wall between two kept lumps: a drum cut at six
+  heights (through the void, through its floor and lid, on its floor), by a sheet, with one bore and two, its NURBS twin, two voids of
+  which one is cut, voids joined by a removed plug, a hollow lump in a cut void, a hollow lump that touches the removed one.
+- Sampled: none. Retries: none. Slow-downs: none expected (one flood in place of one walk a region); not measured.
