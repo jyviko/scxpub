@@ -156680,7 +156680,7 @@ of a chamfer face and a corner patch undecided (`SsiRefused`, `Unresolved`), up 
   stored surfaces). Only the first unsettles a pair.
 - The census found five clean bodies near the origin made undecided by that, each a crossing the new proof could have placed and did
   not. Four cut ellipsoids: a pcurve across the seam of a net with a period was read as past its domain, on the end piece continued,
-  where the net repeats; it is now read where it repeats (`Moved::firsts`). A pipe past a lone bend's axis: a span microns from a pole
+  where the net repeats; it is now read where it repeats (`Moved::firsts`), on both nets of the pair, moved or not. A pipe past a lone bend's axis: a span microns from a pole
   was tested at the whole branch's residual; a halved span's residual is now proved over the span. What still closes at no size, where
   the curve all but meets the pole, is bound from the proved span beside it by its own reach, only within the bound the trace states.
 - An empty answer stays a proof: pieces are dropped only where they are apart by more than the coincidence.

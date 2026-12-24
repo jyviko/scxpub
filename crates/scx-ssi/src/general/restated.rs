@@ -243,7 +243,7 @@ fn reached(
                 }
             };
             // No span further on shortens it.
-            if from_ends(&curve, run, [lo, hi], scale).is_none_or(|r| r > d) && run[0] > lo {
+            if from_ends(&curve, run, [lo, hi]).is_none_or(|r| r > d) && run[0] > lo {
                 return Ok(None);
             }
             continue;
@@ -258,7 +258,7 @@ fn reached(
     }
     let mut to = worst;
     for run in open {
-        match from_ends(&curve, run, [lo, hi], scale) {
+        match from_ends(&curve, run, [lo, hi]) {
             Some(r) if r <= d => to = to.max(up(worst + r)),
             _ => return Ok(None),
         }
@@ -267,16 +267,14 @@ fn reached(
 }
 
 /// How far at most the curve over `run` goes from its nearer end inside `dom`, where a proved span
-/// ends; `None` where neither end is.
-fn from_ends(curve: &Curve, run: [f64; 2], dom: [f64; 2], scale: f64) -> Option<f64> {
+/// ends; `None` where neither end is. Both the run and its end are enclosed, and the length is the
+/// upper end of theirs.
+fn from_ends(curve: &Curve, run: [f64; 2], dom: [f64; 2]) -> Option<f64> {
     let [t0, t1] = run;
     let e = curve.enclose_over(t0, t1);
     let from = |t: f64| {
-        let p = curve.point(t);
-        let far = |x: Ivl, p: f64| (x.hi - p).max(p - x.lo);
-        let (x, y, z) = (far(e.x, p.x), far(e.y, p.y), far(e.z, p.z));
-        // the point's own rounding with it
-        up(up((x * x + y * y + z * z).sqrt()) + 16.0 * f64::EPSILON * scale)
+        let p = curve.enclose_over(t, t);
+        Vec3::new(e.x - p.x, e.y - p.y, e.z - p.z).norm().hi
     };
     [(t0, t0 > dom[0]), (t1, t1 < dom[1])]
         .into_iter()
@@ -455,7 +453,7 @@ impl Displaced {
 struct Moved<'a> {
     s: &'a Surface,
     off: f64,
-    /// Of a moved net.
+    /// Of a net, moved or not: its seams are read by it either way.
     net: Option<Spread>,
 }
 
@@ -482,7 +480,7 @@ struct Axis {
 impl<'a> Moved<'a> {
     fn of(s: &'a Surface, off: f64) -> Self {
         let net = match s {
-            Surface::Nurbs(n) if off != 0.0 => {
+            Surface::Nurbs(n) => {
                 let weights = n.weights().map_or([1.0; 2], |w| {
                     w.points()
                         .iter()
@@ -500,14 +498,31 @@ impl<'a> Moved<'a> {
     }
 
     /// The most the displacement comes to along the pcurve `p` over `[t0, t1]`: `off` itself where
-    /// the net's domain holds each of its control points, and so its image (an enclosure of the
-    /// image rounds out past a side the pcurve ends on); infinite where nothing bounds it.
+    /// the net's domain holds the hull of its control points, and so its image (an enclosure of the
+    /// image rounds out past a side the pcurve ends on); infinite where nothing bounds it. A
+    /// rational curve's control points are what its stored numerators stand for, divided outward: the points
+    /// it was written from may be a rounding off them.
     fn along(&self, p: &Curve2, [t0, t1]: [f64; 2]) -> f64 {
         let Some(Spread { axes: [u, v], .. }) = self.net else {
             return self.off;
         };
+        if self.off == 0.0 {
+            return 0.0;
+        }
         if let Curve2::Nurbs(n) = p
-            && n.points().iter().all(|&[x, y]| u.holds(x) && v.holds(y))
+            && n.domain().min() <= t0
+            && t1 <= n.domain().max()
+            && match (n.weights(), n.weighted_points()) {
+                (Some(w), Some(h)) => w.iter().zip(h).all(|(&w, h)| {
+                    let [x, y] = h.map(|h| Ivl::from(h) / Ivl::from(w));
+                    w > 0.0 && u.holds(x) && v.holds(y)
+                }),
+                (None, None) => {
+                    let at = |&[x, y]: &[f64; 2]| u.holds(Ivl::from(x)) && v.holds(Ivl::from(y));
+                    n.points().iter().all(at)
+                }
+                _ => false,
+            }
         {
             return self.off;
         }
@@ -548,6 +563,12 @@ impl<'a> Moved<'a> {
     /// frame origin's, the same everywhere.
     fn over(&self, [u, v]: [Ivl; 2]) -> Option<Displaced> {
         let off = self.off;
+        if off == 0.0 {
+            return Some(Displaced {
+                at: 0.0,
+                rate: [0.0; 2],
+            });
+        }
         let Some(Spread {
             weights: [least, most],
             axes: [au, av],
@@ -600,9 +621,9 @@ impl Axis {
         }
     }
 
-    fn holds(&self, t: f64) -> bool {
+    fn holds(&self, t: Ivl) -> bool {
         let [lo, hi] = self.domain;
-        self.repeats || (lo..=hi).contains(&t)
+        self.repeats || (lo <= t.lo && t.hi <= hi)
     }
 
     /// The parts of the domain `t` is read on: itself, or where the net repeats the parts a
@@ -740,12 +761,150 @@ mod tests {
         let c = Curve::Nurbs(std::sync::Arc::new(
             NurbsCurve::new(kv, points, None).unwrap(),
         ));
-        let r = |run: [f64; 2]| from_ends(&c, run, [0.0, 3.0], 2.0);
+        let r = |run: [f64; 2]| from_ends(&c, run, [0.0, 3.0]);
         for (run, want) in [([0.0, 0.5], 0.5), ([2.5, 3.0], 0.5), ([1.25, 2.0], 0.75)] {
             let got = r(run).unwrap();
             assert!(got >= want && got < want + 1e-12, "{run:?}: {got}");
         }
         assert_eq!(r([0.0, 3.0]), None);
+    }
+
+    /// A rational pcurve written from points on the net's side, whose first numerator rounds down: the
+    /// curve as stored runs past the side, and the bound holds what the surfaces stand apart there.
+    #[test]
+    fn a_rational_pcurve_is_held_by_its_stored_numerators() {
+        let (off, delta) = (1e-3, 1.0 / 16_384.0);
+        let far = 274_877_906_944.0 + delta;
+        let kv = |a: f64, b: f64| KnotVector::new(1, vec![a, a, b, b]).unwrap();
+        let points = vec![[0.0; 3], [0.0, 1.0, 0.0], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0]];
+        let net = NurbsSurface::new(
+            kv(far, far + 1.0),
+            kv(0.0, 1.0),
+            Net::new(2, 2, points).unwrap(),
+            Some(Net::new(2, 2, vec![1.0, 1.0, 2.0, 2.0]).unwrap()),
+        );
+        let s: Surface = net.unwrap().into();
+        let weights = Some(vec![1.375, 1.0]);
+        let p = NurbsCurve::new(kv(0.0, 1.0), vec![[far, 0.0], [far, 1.0]], weights).unwrap();
+        // `11/8 far` less its last `3/8 delta`
+        let stored = p.weighted_points().unwrap()[0][0];
+        assert_eq!(stored, 1.375 * 274_877_906_944.0 + delta);
+        // halfway the weight is `19/16`, and the strip's own there is `1 - e`
+        let e = 3.0 * delta / 19.0;
+        let apart = off * (1.0 + 3.0 * e) / (1.0 - e);
+        let by = Moved::of(&s, off).along(&Curve2::Nurbs(std::sync::Arc::new(p)), [0.0, 1.0]);
+        assert!(by >= apart && by < 2.0 * off, "{by} {apart}");
+    }
+
+    /// A wall along z on a closed outline that turns at its seam from `(1, -1/8)` to `(1, 1/8)`, its
+    /// period recorded.
+    fn turning_at_its_seam() -> Surface {
+        let outline = [
+            [0.0, 0.0],
+            [1.0, 0.125],
+            [0.0, 2.0],
+            [-1.0, 0.125],
+            [0.0, 0.0],
+        ];
+        let points = outline
+            .iter()
+            .flat_map(|&[x, y]| [-1.0, 1.0].map(|z| [x, y, z]))
+            .collect();
+        let ku = KnotVector::new(1, vec![0.0, 0.0, 1.0, 2.0, 3.0, 4.0, 4.0]).unwrap();
+        let kv = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        NurbsSurface::new(ku, kv, Net::new(5, 2, points).unwrap(), None)
+            .unwrap()
+            .with_period(ParamAxis::U)
+            .unwrap()
+            .into()
+    }
+
+    /// The partials over a box across the seam hold those on both its sides, whether the net was moved
+    /// off its place or not: past the domain the net repeats, it does not run on.
+    #[test]
+    fn a_box_across_a_seam_holds_the_partials_of_both_sides() {
+        let s = turning_at_its_seam();
+        let v = Ivl::new(0.4, 0.6);
+        for off in [0.0, 1e-6] {
+            let m = Moved::of(&s, off);
+            for u in [Ivl::new(3.9, 4.1), Ivl::new(-0.1, 0.1), Ivl::new(7.9, 8.1)] {
+                let j = m.firsts([u, v], &mut Budget::unlimited()).unwrap().unwrap();
+                for side in [Ivl::new(3.9, 4.0), Ivl::new(0.0, 0.1)] {
+                    let mut budget = Budget::unlimited();
+                    let one = Patch::jet1_over_pieces(&s, side, v, &mut budget);
+                    let one = one.unwrap().unwrap();
+                    let h = j.hull(&one);
+                    for (h, j) in [(h.p, j.p), (h.su, j.su), (h.sv, j.sv)] {
+                        for (h, j) in [(h.x, j.x), (h.y, j.y), (h.z, j.z)] {
+                            assert!(h.lo == j.lo && h.hi == j.hi, "{off} {u:?} {side:?}");
+                        }
+                    }
+                }
+                assert!(j.su.y.lo <= -0.125 && j.su.y.hi >= 0.125, "{off} {u:?}");
+            }
+        }
+    }
+
+    /// A pair with one net kept a point and moved, the other one a net with a seam that did not
+    /// move: the branch across the seam is proved again, either way round.
+    #[test]
+    fn a_branch_across_an_unmoved_nets_seam_is_restated() {
+        let d = Length::from_mm(1e-9);
+        let off = 1e-6;
+        let wall = turning_at_its_seam();
+        let one = || KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let points = vec![
+            [-2.0, -2.0, 0.0],
+            [-2.0, 2.0, 0.0],
+            [2.0, -2.0, 0.0],
+            [2.0, 2.0, 0.0],
+        ];
+        let flat = NurbsSurface::new(one(), one(), Net::new(2, 2, points).unwrap(), None);
+        let flat: Surface = flat.unwrap().into();
+        let kv = || KnotVector::new(1, vec![0.0, 0.0, 0.5, 1.0, 1.0]).unwrap();
+        let at = [[-0.5, 0.0625], [0.0, 0.0], [0.5, 0.0625]];
+        let curve = NurbsCurve::new(kv(), at.map(|[x, y]| [x, y, 0.0]).to_vec(), None).unwrap();
+        let on_flat = at.map(|[x, y]| [0.25 * x + 0.5, 0.25 * y + 0.5]).to_vec();
+        let on_flat = NurbsCurve::new(kv(), on_flat, None).unwrap();
+        let on_flat = Curve2::Nurbs(std::sync::Arc::new(on_flat));
+        let line = Line2::new(Point2::new(3.5, 0.5), Vec2::new(1.0, 0.0)).unwrap();
+        let sides = [(&flat, on_flat, off), (&wall, Curve2::Line(line), 0.0)];
+        for order in [[0, 1], [1, 0]] {
+            let [a, b] = order.map(|k| &sides[k]);
+            let t = Traced {
+                branches: vec![Branch {
+                    curve: std::sync::Arc::new(curve.clone()),
+                    pcurves: [a.1.clone(), b.1.clone()],
+                    ends: Ends::Closed,
+                    certificate: Certificate {
+                        curve: CurveBound::ToIntersection(d),
+                        on_surface: [OnSurface::Within(d); 2],
+                        away: None,
+                        definitions: None,
+                        walls: None,
+                        read: None,
+                        displaced: false,
+                    },
+                }],
+                ..Traced::default()
+            };
+            let (budget, stop) = (&mut Budget::unlimited(), Stop::new());
+            let t = restated(t, [a.0, b.0], [a.2, b.2], budget, &stop).unwrap();
+            let c = &t.branches[0].certificate;
+            let CurveBound::ToIntersection(to) = c.curve else {
+                panic!("{order:?}: {c:?}");
+            };
+            assert!(to.mm() >= off && to.mm() < 1e-5, "{order:?}: {to:?}");
+            for (o, by) in c.on_surface.iter().zip([a.2, b.2]) {
+                let OnSurface::Within(l) = o else {
+                    panic!("{order:?}: {o:?}");
+                };
+                assert!(
+                    l.mm() >= by + 1e-9 && l.mm() < by + 1.1e-9,
+                    "{order:?}: {o:?}"
+                );
+            }
+        }
     }
 
     /// What a branch of each kind says once its surfaces are known to stand off: a crossing with no
