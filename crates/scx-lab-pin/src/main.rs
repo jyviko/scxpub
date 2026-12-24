@@ -14,9 +14,10 @@
 //!                                                             test point, rebuilt (PF5896)
 //! scx-lab-pin points add CASE.rhai FILE.points NAME [k=v ...] [--note T] [--row PFxxxx]
 //!                        [--signature S] [--mode M] [--known] [--pin SHA] [--owners F]
-//!                                                             a new test point, its
+//!                        [--no-twin]                          a new test point, its
 //!                                                             expectation what scx does, and
-//!                                                             its NURBS twin (PF5997)
+//!                                                             its NURBS twin (PF5997), left
+//!                                                             owed with `--no-twin`
 //! scx-lab-pin points twins CASE.rhai FILE.points [--write] [--owners F]   the NURBS twin of
 //!                                                             every point without one, both
 //!                                                             kernels' twin gates
@@ -254,6 +255,7 @@ fn points_cmd(rest: &[String]) -> Result<bool, String> {
     let (mut sha, mut note, mut row, mut signature) = (None, None, None, None);
     let mut mode = Mode::Sample;
     let mut known = false;
+    let mut twin = true;
     let mut write = false;
     let mut owners: Option<String> = None;
     let mut name = None;
@@ -266,6 +268,7 @@ fn points_cmd(rest: &[String]) -> Result<bool, String> {
             "--write" => write = true,
             "--owners" => owners = Some(value("--owners")?),
             "--known" => known = true,
+            "--no-twin" if sub == "add" => twin = false,
             "--note" => note = Some(value("--note")?),
             "--row" => row = Some(value("--row")?),
             "--signature" => signature = Some(value("--signature")?),
@@ -326,6 +329,10 @@ fn points_cmd(rest: &[String]) -> Result<bool, String> {
                 known,
             )?;
             println!("added {} (expect {})", p.name, p.expect.word());
+            if !twin {
+                std::fs::write(file, parsed.to_text()).map_err(|e| format!("{file}: {e}"))?;
+                return Ok(true);
+            }
             // and its NURBS twin, by default (PF5997): every point is gated against it
             let owners = match &owners {
                 Some(o) => points::parse_owners(

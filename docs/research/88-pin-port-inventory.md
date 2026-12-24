@@ -155514,3 +155514,24 @@ sampled: none. retries: none. slow-downs: one division a piece, and four split p
 - What is left is elsewhere: `fit_pcurve` (95 % of box less a cylinder, PF6840), `invert_gapped` (69 % and 75 % of the ball and
   the crossing cylinders), and in the round the merge, the interferences and the inside test, no one of them over a third.
 - sampled: none. retries: none. slow-downs: none measured.
+
+## PF7686 to PF7690 as built (12-23): the case lab's shells, drafts and the first five CAD acid tests
+
+Five stages of the CAD acid tests (github.com/theironchef/cad-acid-tests, Apache-2.0) that were refused or slow when measured are case lab
+cases (PF7687 and PF7688 are fixed since: the drafted round tray and the rounded holed cone build, their NURBS twins do not), made again
+from their dimensions: `acid_1_half_torus`, `acid_2_spline_tray`, `acid_7_holed_cone`, `acid_8_drum`, `acid_9_twisted_loft`. No kernel
+file changes and no fix is in it. Each case opens on a quick body that builds; its options add the features one by one up to the smallest body
+refused and the test's own stage. Its description names the options that fail today with their rows, and a failing point shows its row when chosen.
+
+- New in the lab, on both kernels: `shell`, `draft`, `edges_at` (`scx_lab::hollow`) and the profile `closed_spline`. A face or an edge is
+  picked by a point: the nearest one, within 0.001 mm of it and ahead of the runner-up by at least 0.001 mm, one rule for both kernels'
+  bodies; else the pick is refused.
+- A closed spline is one curve, so its straight extrusion has one side wall, as SolidCraft joins it (`extrude_joined`, the pin's
+  `join_profile_pieces`). With a wall for each of its eight spans, both kernels refuse the round's shell: another body.
+- The volumes in the cases' headers are derived from the dimensions, not taken from a kernel. Two were worked out a second time by other
+  integrals: the drafted and rounded tray (22263.864) and the drum's ring at walls 2, 1.9 and 1.5.
+- The holed cone's holes have their seams outside the rim, or one of them (`one_inside`) in the middle of its arc.
+- `scx-lab-pin points add --no-twin` leaves a point's NURBS twin owed. Four of the five cases are on `TWINS_OWED`, all but the holed cone:
+  some of the twins run for many minutes. Those recorded show their row: PF7833 (`acid_1_half_torus`), PF7834 (`acid_7_holed_cone`), PF7836 (`acid_2_spline_tray`,
+  `acid_9_twisted_loft`, the drum's five rings), PF7739 and PF7742 (the drum). PF7835 has the time: the half torus with notch and rounds
+  gives no answer in 15 minutes and is named at the failing step in its case; the drum's ring takes over a minute to be refused.
