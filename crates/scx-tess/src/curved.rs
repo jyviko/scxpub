@@ -1625,9 +1625,10 @@ const TUBE_LINES: u32 = 32;
 /// (PF7259, a bend of radius 50 on a tube of 31 at chord 0.05). The other way round, the centre
 /// at the outside, the lattice's own steps are held to the chart ([`WIDE`]).
 ///
-/// A `sampled` face's triangles are split in place, with no point put into the triangulation:
-/// it keeps the scale, and the display its triangles.
-fn chart_of(rules: &Rules, lo: Point2, hi: Point2, (su, sv): (f64, f64), sampled: bool) -> Chart {
+/// A display face is mapped the same way: its triangles are split in place, but its first
+/// triangulation is made here, and at one scale a narrow hole joins points far apart round the
+/// outside.
+fn chart_of(rules: &Rules, lo: Point2, hi: Point2, (su, sv): (f64, f64)) -> Chart {
     let scaled = Chart::Scaled(su, sv);
     let (
         Kind::Round {
@@ -1643,7 +1644,7 @@ fn chart_of(rules: &Rules, lo: Point2, hi: Point2, (su, sv): (f64, f64), sampled
         return scaled;
     };
     let middle = centre + tube * cos(v.angle(0.5 * (lo.y + hi.y)));
-    if sampled || centre <= 0.0 || widest(rules, (lo.y, hi.y)) <= SQUEEZED * middle {
+    if centre <= 0.0 || widest(rules, (lo.y, hi.y)) <= SQUEEZED * middle {
         return scaled;
     }
     // The lattice's steps, as [`lattice`] lays them: across the tube one angle everywhere.
@@ -2715,7 +2716,7 @@ pub(crate) fn curved_face(
         mesh,
         face,
         s,
-        &chart_of(rules, lo, hi, scale, sampled),
+        &chart_of(rules, lo, hi, scale),
         chord,
         bound,
         &side,
