@@ -11,7 +11,7 @@ use core::f64::consts::PI;
 
 use scx_blend::{BlendAsk, Size, blend};
 use scx_boolean::{BooleanOp, boolean};
-use scx_brep::op::{Cx, Outcome, PlainCx};
+use scx_brep::op::{Cx, Outcome, PlainCx, Warning, WarningKind};
 use scx_brep::{Brep, Document, FaceId};
 use scx_local::Motion;
 use scx_num::fmath::asin;
@@ -100,6 +100,8 @@ fn footed(b: &Brep, foot: impl Fn(Point3) -> bool) -> Brep {
 struct Made {
     body: Brep,
     kept: Vec<usize>,
+    /// What the offset said.
+    said: Vec<Warning>,
 }
 
 /// The ends `picks` of `b` pulled back by `by` in both operations ([`pulled_to`]), an end
@@ -107,11 +109,13 @@ struct Made {
 fn pulled(b: &Brep, picks: &[FaceId], by: f64) -> Made {
     let z = |f: &FaceId| b.face(*f).unwrap().uses().next().unwrap().start().point().z;
     let highest = picks.iter().map(z).fold(f64::NEG_INFINITY, f64::max);
-    pulled_to(b, picks, by, -10. - highest)
+    let made = pulled_to(b, picks, by, -10. - highest);
+    assert!(made.said.is_empty(), "by {by}: {:?}", made.said);
+    made
 }
 
 /// The ends `picks` of `b` pulled back by `by` in both operations: one body and history, the
-/// full check clean, and nothing said. The bodies are the same to the bit, ids included, once
+/// full check clean, and nothing said by the move. The bodies are the same to the bit, ids included, once
 /// an end has met a parallel face, `flush` on: both operations then come by one rule. Short of
 /// it each has its own route, as before: the ids, surfaces and vertices are the same there too,
 /// not the record of every edge beside the end.
@@ -134,10 +138,11 @@ fn pulled_to(b: &Brep, picks: &[FaceId], by: f64, flush: f64) -> Made {
         picks.iter().map(|&f| c.faces.kept(f).len()).collect()
     };
     assert_eq!(kept(&moved.changes), kept(&offset.changes));
-    assert!(moved.warnings().is_empty() && offset.warnings().is_empty());
+    assert!(moved.warnings().is_empty(), "by {by}");
     let c = run(|cx| scx_check::check(&moved.body, cx, scx_check::Scope::Full)).unwrap();
     assert!(c.list.is_empty(), "by {by}: {:?}", c.list);
     Made {
+        said: offset.warnings().to_vec(),
         kept: kept(&moved.changes),
         body: moved.body,
     }
@@ -304,8 +309,20 @@ fn a_leaning_side_runs_on_into_the_pocket() {
         assert_eq!(made.changes.faces.kept(end[0]).len(), 1);
         let want = 8000. - 6. * (5. * (by - 7.) + (by * by - 49.) / 14.);
         near(volume(&made.body), want, &format!("by {by}"));
-        // the pocket's walls are the post's, run on
-        assert!(made.warnings().is_empty(), "by {by}");
+        // Flush, the post's four sides are gone, and that is said once (row PF7500). Past it
+        // the pocket's walls are the post's, run on: none is used up.
+        assert_eq!(made.warnings(), offset.warnings(), "by {by}");
+        let said = made.warnings();
+        let sides = said.iter().map(|w| match w.kind {
+            WarningKind::FaceUsedUp {
+                after: Some(after),
+                others,
+                ..
+            } if (after.mm() - 7.).abs() < 1e-8 => others + 1,
+            _ => panic!("by {by}: {w:?}"),
+        });
+        let want = if by > 7. { vec![] } else { vec![4] };
+        assert_eq!(sides.collect::<Vec<_>>(), want, "by {by}");
     }
 }
 
@@ -618,6 +635,7 @@ fn a_block_pushed_through_itself_leaves_another_lump_whole() {
             near(volume(&made.body), 64., &format!("{lo:?} by {by}"));
             assert_eq!(made.body.faces().len(), 6, "{lo:?} by {by}");
             assert_eq!(made.kept, [0], "{lo:?} by {by}");
+            assert!(made.said.is_empty(), "{lo:?} by {by}: {:?}", made.said);
         }
         let made = pulled_to(&b, &at(&b, -10.), 19., 20.);
         near(volume(&made.body), 464., &format!("{lo:?} by 19"));
@@ -661,6 +679,7 @@ fn turned(profile: &[[f64; 2]]) -> Brep {
 /// A stud of radius 5 stands 10 out of a plate of radius 20, 5 thick. Its end has a chamfer of
 /// a half (row PF7789). Once the end is past the chamfer the stud is the sharp one: the plate
 /// keeps its `2000 PI` and loses `25 PI` for each mm the end is past flush, 5 at the most.
+/// Short of flush the offset says the chamfer is used up after its own half (row PF7500).
 #[test]
 fn a_chamfered_studs_end_pulls_back_as_the_sharp_one_does() {
     let plate = [[0., 0.], [20., 0.], [20., 5.], [5., 5.]];
@@ -678,6 +697,16 @@ fn a_chamfered_studs_end_pulls_back_as_the_sharp_one_does() {
             let made = pulled_to(b, &at(b, 15.), by, 10.);
             near(volume(&made.body), v, &format!("the stud's end by {by}"));
             assert_eq!(made.kept[0], usize::from(by < 15.), "{by}");
+            let used = made.said.iter().map(|w| match w.kind {
+                WarningKind::FaceUsedUp {
+                    after: Some(after),
+                    others: 0,
+                    ..
+                } => (after.mm() - 0.5).abs() < 1e-8,
+                _ => false,
+            });
+            let want = vec![true; usize::from(by < 10. && b.faces().len() == blunt.faces().len())];
+            assert_eq!(used.collect::<Vec<_>>(), want, "{by}: {:?}", made.said);
         }
     }
 }
