@@ -5,6 +5,7 @@ use super::{
     Picks, Section, Surface, found, rebuild, unsupported,
 };
 use scx_curve::Curve;
+use scx_local::Offsetting;
 
 pub(super) mod mixed;
 mod stop;
@@ -331,12 +332,19 @@ fn apply_turn<K>(
     step: impl FnOnce(&Brep, &mut Cx<'_>) -> Result<Option<Done<K>>, OffsetError>,
 ) -> Result<Done<K>, OffsetError> {
     let (outer, inner) = stop::layers(body, carried);
-    let mut out = rebuild(body, outer, sharp, bridges, cx, |stock, cx| {
-        if inner.is_empty() {
-            return step(stock, cx);
-        }
-        super::follow(stock, inner, cx, step).map(Some)
-    })?;
+    let mut out = rebuild(
+        body,
+        outer,
+        sharp,
+        (bridges, Offsetting::Faces),
+        cx,
+        |stock, cx| {
+            if inner.is_empty() {
+                return step(stock, cx);
+            }
+            super::follow(stock, inner, Offsetting::Faces, cx, step).map(Some)
+        },
+    )?;
     for c in carried {
         stop::restore(body, c, &mut out)?;
         let mut found = false;

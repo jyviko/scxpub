@@ -762,6 +762,58 @@ fn a_round_a_hair_off_its_cylinder_opens_right_or_not_at_all() {
     table.done();
 }
 
+/// That round opened alone, with the cap beside it, and with the flat it runs into (row PF8490). The
+/// cylinder stands off its edges, so a wall moved in meets it on both sides of the old edge. The
+/// near crossing is the one off the round: the cavity ran on past the edge to it, up to the wall's
+/// outside, a sound solid of 1463.10 for 1700.17 at wall 1 with the cap open, 1.2e-5 off.
+#[test]
+fn no_wall_runs_past_a_round_a_hair_off_its_cylinder() {
+    let mut table = Table::default();
+    let mut built = 0;
+    for delta in [3e-6, 5e-6, 1e-5, 1.2e-5, 2e-5, 3e-5] {
+        let b = conic_block(delta);
+        let round = on(&b, |s| !matches!(s, Surface::Plane(_)));
+        let cap = flat(&b, [0.0, 0.0, 30.0], [0.0, 0.0, 1.0]);
+        let side = flat(&b, [0.0, 14.0, 0.0], [0.0, 1.0, 0.0]);
+        assert_eq!([round.len(), cap.len(), side.len()], [1, 1, 1]);
+        // Each wall reaches the round before the other.
+        for t in [0.5, 1.0, 1.4] {
+            let (part, whole) = conic_corner(delta, t);
+            let (d, w, h) = (5.0 - t, 16.0 - 2.0 * t, 14.0 - 2.0 * t);
+            let inside = w * h - d * d + part;
+            // With the flat open one wall alone cuts the corner: half of what both cut.
+            let to_side = w * (14.0 - t) - 5.0 * d + 0.5 * (whole + part);
+            let block = 30.0 * (16.0 * 14.0 - 25.0 + whole);
+            for (with, open, cavity) in [
+                ("alone", round.clone(), (30.0 - 2.0 * t) * inside),
+                (
+                    "and the cap",
+                    [round.clone(), cap.clone()].concat(),
+                    (30.0 - t) * inside,
+                ),
+                (
+                    "and the flat",
+                    [round.clone(), side.clone()].concat(),
+                    (30.0 - 2.0 * t) * to_side,
+                ),
+            ] {
+                let Ok(made) = shelled(&b, &open, t) else {
+                    continue;
+                };
+                built += 1;
+                let (v, want) = (vol(&made), block - cavity);
+                if class(&made, Scope::Full) != Class::Solid || (v - want).abs() > 1e-3 {
+                    table
+                        .0
+                        .push(format!("off {delta}, wall {t}, {with}: {v} for {want}"));
+                }
+            }
+        }
+    }
+    assert!(built > 0);
+    table.done();
+}
+
 /// A corner with its three edges rounded 5, open at the ball alone: the rounds keep their walls,
 /// each ending in the plane of the ball's arc, and the ball's octant is open. Closed form; the
 /// pin 0711cd35e3 gives the same five volumes (1857.7854 at wall 1 to 5305.6548 at 4).

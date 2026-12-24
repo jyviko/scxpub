@@ -707,7 +707,7 @@ fn construct(
             },
             |d| Some(&d.report),
         )?;
-        cx.metered(&mut budget, |cx| crate::join::gate(&made.body, cx))?;
+        cx.metered(&mut budget, |cx| crate::join::gate_moved(&made.body, cx))?;
         // The local report counts intersections. The shared meter also
         // covers planning, fitting and the final crossing check.
         made.report = scx_brep::op::Report {
@@ -884,7 +884,7 @@ fn construct(
                 let opened = stage(
                     cx,
                     &mut remaining,
-                    |cx| crate::breakthrough::opened(body, &asks, through, cx),
+                    |cx| crate::breakthrough::opened(body, &asks, &through, cx),
                     |d| Some(&d.report),
                 )?;
                 return Ok(include(followed(opened.kind()), prior));
