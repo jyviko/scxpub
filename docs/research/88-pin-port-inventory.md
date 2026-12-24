@@ -157564,3 +157564,38 @@ as a wall's, and the route into the walls plans no circular foot. solidcore buil
 - Cost: 173 bodies stored in the crates' tests, a chord of 0.002 of the size, display mesh, release: 49,114 M instructions before and
   after, none more than 0.1 % apart; 172 keep their triangle count, the PR's own body goes from 396 to 406.
 - sampled: none. retries: none. slow-downs: none.
+
+### PF7719 as built (12-24): the twenty Boolean form twins lost since the pole and touch work
+
+All twenty were still lost on fc7b2c950e: the calls rebuilt with their inputs as nets made a body, and the Full check under Prove did not
+clear it. All twenty hold on this branch. Three causes:
+
+- **A net ball's pole on a wall** (17 cuts; and the two touches). The ball's pole is some `1e-6` off the cylinder's wall, the two nets meet
+  there in a corner, and the general method could not tell whether the curve is in the box (`Unresolved`). The check now asks a net proved a
+  ball against a cylinder, or a net proved one, as sphere and cylinder (`ball_on_wall`, `scx-check` `cross.rs`), on charts whose poles and cut are off
+  the curve. It asks so only where the two are proved, before the trace, to cross at 30 degrees or more all along and to keep clear of the new poles
+  (`WallMeet`); any other pair is asked as before. What the nets may be off, over the sine, is added to the traced curve's claim. A
+  refusal of the trace, or a touch reported where a crossing was proved, leaves the pair undecided: nothing is asked again.
+- **A ball and a post of one radius on one axis** (`pt-a9280080`, the ladder's bowl) touch along a circle. Where all the two share is
+  proved to lie in a strip along the axis no wider than the allowance, that is a contact at most, and no crossing. The bound is on that width and not on how far
+  the ball reaches past the wall, and it does not prove them tangent: a ball of radius 1 that reaches `8e-12` past a coaxial wall meets it in circles `4e-6` to either
+  side of its centre, and passes.
+- **A trim that passes a pole** (`pt-55a0298e`; a definite finding, `TrimShape` `Sharp`, `1.007e-6` for `1.273e-4`). The curve is the trim of
+  edge 15 on the ball's net, face 8: a ball of radius 0.975, its axis turned `1e-5`, cut by the plane through its centre, so the section passes the pole
+  `9.75e-6` away. The writer held the trim only to the 3-D aim, `7.6e-6` there, so near the pole it could take any turn, and swung.
+  It is now held to the edge's foot too, within `r^2 / (50 L)` (`PastPole`, `scx-surface` `fit_pcurve.rs`), where the edge passes the pole
+  between one and eight aims off. Within one aim, which way round the edge goes is not said.
+  The foot target is a sampled refinement rule: it says where the search halves next (`SpanCertificate::priorities`, a rank and never a distance), and it rests on the 65-point search,
+  its refinement, a rounding guard and a local foot found. The certificate of the trim returned is of the 3-D gap alone.
+- Cost, one run each on CI: the 17 took 10.7 to 15.0 s before and 8.8 to 11.7 s after; `pt-55a0298e` 1.3 and 1.9 s. Held at any distance from the pole
+  the rule made the check of a cut `2e-4` past one some six to nine times slower, hence the eight aims.
+- Tests: `a_net_ball_centred_just_off_a_wall_is_checked_at_its_poles`, `a_net_ball_on_a_net_post_of_its_radius_is_clean_along_their_touch`,
+  `a_cut_a_hair_past_a_net_balls_poles_turns_once_round_them` (`scx-boolean`, closed-form volumes);
+  `a_balls_net_crosses_a_wall_where_both_run_over_their_curve` and `a_walls_points_near_a_ball_are_within_the_bounds_stated`;
+  `a_ball_hardly_past_a_wall_is_a_contact_by_the_width_of_what_they_share` (`scx-check`); `a_swing_beside_a_pole_is_ranked_and_never_stated_as_a_distance` (`scx-surface`);
+  `a_round_turned_down_ranks_by_its_priorities` (`scx-nurbs`).
+- **Open.** (1) `PF8192`: the same ball turned `3e-5`, its seam a quarter turn round: `Sharp` still, `2.1e-5` to `3.3e-5` for `4.5e-5`, as on main. The trim crosses the net's knot
+  line beside the pole, and its pieces join there in place only (`CornerKnot`). (2) `PF8194`: turned `1e-5` with the seam 0.4 round, both cuts are refused
+  (`fit_pcurve_jumps`), and the union with the seam at 0 is refused as non-manifold. The pin was not asked. (3) `PF8193`: a ball centred `1e-7` off a wall:
+  of 28 cuts 6 keep a `Sharp` trim and 2 are refused (main: 4 clean, 22 undecided, 2 refused).
+- retries: none. sampled: `PastPole` finds the pole from 65 points of the edge; a pole missed leaves the aim alone, as before. pin-shape: none.
