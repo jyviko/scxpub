@@ -152962,7 +152962,10 @@ pin-shape: none.
   A span is made from the control points it hangs on by de Boor's triangle (`rail::nurbs_spans`), each share from its own knot difference and
   its rounding carried from those numbers through every step, not read off what comes out: a control point 2^36 off holds a share of 2^-54
   of a short span, and moves it by sixteen times its length. Headings, crossings' places and `beside_line` are charged with it too. A
-  span between knots of full multiplicity is its control points to the bit, with nothing to charge.
+  span between knots of full multiplicity is its control points, times one power of two, with nothing to charge. The rows of a span are
+  brought near one together (`scx_nurbs::homogeneous_near_one`) before that and before they are seen from the knot, so weights of 2^-1060
+  are weights of 1; where weights lie too far apart for it, nothing is told. The search for a crossing reads a control point as on the
+  plane by the same rounding (`rail::distances`).
 - The rounding of the rates themselves (the path's curvature, a rail's crossing and heading, the quotients they go through) is
   carried into the bound, each allowance derived where it is taken: a turn hidden in it is cut. How many cuts were not told is on the result (`PathSwept::untold`).
 - A ramp's end that is no joint is read, under a law or a rail, and keeps a station where the walls step there or their turn is not
