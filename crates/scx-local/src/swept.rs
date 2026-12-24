@@ -45,7 +45,12 @@
 //! ([`moved_through`]), so a move past one is the Boolean's. The moves of this crate do not count
 //! it ([`Apart::Left`]): they end by taking out and putting back what they passed of it
 //! ([`crate::engulfed`]). Where another face is passed too, the Boolean with the swept space cuts
-//! the shell with the rest.
+//! a hollow, and what lies in it, with the rest.
+//!
+//! A lump loose in the air outside, with no moved face on it or in it, shares nothing with a face
+//! that takes material away: a boss pushed back through its block and on into a box standing over it
+//! leaves the box whole. So a cut space is taken without such lumps, for every caller
+//! ([`off_loose_lumps`]). One that an added space reaches is joined.
 //!
 //! perf: a move past a face whose box only comes near pays the space and one Boolean before the
 //! replacement.
@@ -481,6 +486,7 @@ fn in_turn<K>(
     if passed.is_empty() {
         return Ok(Swept::Unread);
     }
+    off_loose_lumps(body, &moved, &mut spaces, cx)?;
     // An overlap the targets do not settle: the replacement is made, and refused if it crosses.
     let Some(order) = order(body, &spaces, cx)? else {
         return Ok(Swept::Unread);
@@ -705,6 +711,7 @@ fn through<K>(
     if passed.is_empty() {
         return Ok(Swept::Clear);
     }
+    off_loose_lumps(body, &moved, &mut spaces, cx)?;
     let Some(order) = order(body, &spaces, cx)? else {
         // Two sweeps whose overlap the targets do not settle. Where neither passes anything the
         // plain move is the body, as ever.
@@ -728,6 +735,49 @@ fn through<K>(
         return Ok(Swept::Clear);
     }
     sound(body, made, with, &spaces, cx).map(|d| Swept::Made(Box::new(d)))
+}
+
+/// The cut ones of `spaces` without the lumps of `body` loose in the air outside that no face of
+/// `moved` is on or in (module docs). The lumps are then no operand of the cut that changes them,
+/// and keep their ids.
+///
+/// perf: one Boolean more for each cut space whose box comes near such a lump.
+fn off_loose_lumps(
+    body: &Brep,
+    moved: &BTreeSet<FaceId>,
+    spaces: &mut [Space],
+    cx: &mut Cx<'_>,
+) -> Result<(), LocalError> {
+    let zone = cx.doc.resolution().zone().mm();
+    let rooms: Vec<Extent3d> = spaces
+        .iter()
+        .filter(|s| !s.add)
+        .filter_map(|s| s.body.bounding_box())
+        .collect();
+    if rooms.is_empty() {
+        return Ok(());
+    }
+    let Some(lumps) = crate::engulfed::loose_lumps(body, moved, &rooms, zone, cx)? else {
+        return Ok(());
+    };
+    for s in spaces.iter_mut().filter(|s| !s.add) {
+        if let (Some(a), Some(b)) = (s.body.bounding_box(), lumps.bounding_box())
+            && a.are_disjoint(&b, zone)
+        {
+            continue;
+        }
+        let done = both(&s.body, &lumps, BooleanOp::Subtract, cx)?;
+        cx.scratch.note_unreported(done.report.work);
+        // A face of the space cut in pieces stands for what it stood for.
+        let faces = &done.changes.faces;
+        s.lies = s
+            .lies
+            .iter()
+            .flat_map(|(&g, &f)| faces.kept(g).into_iter().map(move |g| (g, f)))
+            .collect();
+        s.body = done.body;
+    }
+    Ok(())
 }
 
 /// `body` with `spaces` added and cut in `order`; `None` where there is none.

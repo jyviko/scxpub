@@ -1258,3 +1258,40 @@ fn a_gap_of_the_zone_is_closed_and_named_and_none_is_no_web() {
         assert!(said >= lost, "{under}: {said} of {lost}");
     }
 }
+
+/// A block with a boss out of its bottom and a box standing apart over it. The boss's end pushed
+/// up by 35 takes the boss off and a hole through the block, and goes on into the box, which shares
+/// nothing with the face that moved: it stays whole. In planes, and in their exact NURBS image.
+#[test]
+fn a_boss_pushed_through_its_block_leaves_a_box_standing_apart_whole() {
+    let block_and_boss = union(
+        &block([-10.0; 3], [10.0; 3]),
+        &block([-3.0, -3.0, -17.0], [3.0, 3.0, -10.0]),
+    );
+    let flat = union(
+        &block_and_boss,
+        &block([-4.0, -4.0, 12.0], [4.0, 4.0, 18.0]),
+    );
+    let all: Vec<FaceId> = flat.faces().map(scx_brep::Face::id).collect();
+    let net = nurbs_twin_of(&flat, &all).unwrap().body;
+    let below = |f: &scx_brep::Face<'_>| f.uses().all(|u| u.start().point().z < -16.9);
+    // Into the box, onto its far side, and past it.
+    for by in [30.0, 35.0, 40.0] {
+        for (name, b) in [("planes", &flat), ("nets", &net)] {
+            let end = b.faces().find(below).unwrap().id();
+            let made = with_cx(|cx| move_faces(b, &[end], down(by), cx))
+                .unwrap_or_else(|e| panic!("{name} {by}: {e:?}"));
+            assert!(made.body.removed().is_empty(), "{name} {by}");
+            // The block less a hole of 6 by 6, and the box.
+            holds(&made.body, 8000.0 - 720.0 + 384.0, 10 + 6);
+            assert!(made.changes.faces.kept(end).is_empty(), "{name} {by}");
+            // The box is the same six faces.
+            let of_box = |f: &scx_brep::Face<'_>| f.uses().all(|u| u.start().point().z > 11.0);
+            let six = |b: &Brep| -> Vec<FaceId> {
+                b.faces().filter(of_box).map(scx_brep::Face::id).collect()
+            };
+            assert_eq!(six(&made.body), six(b), "{name} {by}");
+            assert_eq!(six(b).len(), 6);
+        }
+    }
+}

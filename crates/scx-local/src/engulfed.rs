@@ -178,6 +178,52 @@ pub(crate) fn loose(body: &Brep, moved: &BTreeSet<FaceId>) -> BTreeSet<FaceId> {
     faces_of(&sets, &candidates(&sets, |f| !moved.contains(&f)))
 }
 
+/// The lumps of `body` loose in the air outside it that no face of `moved` is on or in, with all
+/// that lies in them, whose boxes come within `zone` of one of `rooms`: a body of their own, or
+/// `None` where there are none.
+///
+/// perf: reads the shells of a body with more than one closed shell, and copies those lumps.
+pub(crate) fn loose_lumps(
+    body: &Brep,
+    moved: &BTreeSet<FaceId>,
+    rooms: &[Extent3d],
+    zone: f64,
+    cx: &Cx<'_>,
+) -> Result<Option<Brep>, LocalError> {
+    if body.shells().len() <= 2 {
+        return Ok(None);
+    }
+    let sets = sets(body);
+    let still = candidates(&sets, |f| !moved.contains(&f));
+    let near = |f: &FaceId| {
+        body.face(*f)
+            .and_then(scx_brep::Face::bounding_box)
+            .is_none_or(|b| rooms.iter().any(|r| !b.are_disjoint(r, zone)))
+    };
+    let first: BTreeSet<usize> = still
+        .iter()
+        .copied()
+        .filter(|&k| {
+            sets.get(k).is_some_and(|s| {
+                s.within.is_none() && in_solid(body, s) == Some(false) && s.faces.iter().any(near)
+            })
+        })
+        .collect();
+    if first.is_empty() {
+        return Ok(None);
+    }
+    let round = first
+        .iter()
+        .filter_map(|&k| sets.get(k).and_then(|s| s.round))
+        .collect();
+    let with = still
+        .iter()
+        .copied()
+        .filter(|&k| first.contains(&k) || holders(&sets, k).any(|h| first.contains(&h)))
+        .collect();
+    alone(body, &faces_of(&sets, &with), &round, false, cx).map(Some)
+}
+
 /// The faces of the sets `of`.
 fn faces_of(sets: &[Set], of: &BTreeSet<usize>) -> BTreeSet<FaceId> {
     of.iter()
