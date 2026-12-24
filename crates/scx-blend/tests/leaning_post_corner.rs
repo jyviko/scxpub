@@ -51,46 +51,58 @@ fn picked(e: &Edge) -> bool {
     top && (foot || (b.max().x < 0.01 && b.max().y < 0.))
 }
 
+/// The body with those edges rounded at 0.5, mitred where they turn, under the Full check.
+fn rounded(sharp: &Brep, cx: &mut Cx<'_>) -> Brep {
+    let ask = BlendAsk {
+        edges: sharp.edges().filter(|e| picked(e)).map(Edge::id).collect(),
+        size: Size::Radius(mm(0.5)),
+        section: Section::Circle,
+    };
+    let options = BlendOptions {
+        turn: TurnChoice::Mitre,
+        ..BlendOptions::default()
+    };
+    let body = blend_with(sharp, &[ask], &options, cx).unwrap().done.body;
+    let full = scx_check::check(&body, cx, Scope::Full).unwrap();
+    assert!(full.is_clean(), "{full:?}");
+    body
+}
+
+/// What the rounds add to a post leaning `lean`, whose seam stands `seam` round from x.
+fn added(lean: f64, seam: f64, cx: &mut Cx<'_>) -> f64 {
+    let sharp = sharp(lean, seam, cx);
+    vol(&rounded(&sharp, cx)) - vol(&sharp)
+}
+
+/// The round about a post that leans is a rolling blend, so its rail on the side is a fitted
+/// curve, no line or circle. The corner was refused `CornerSolve`, no crossing found.
+///
+/// **Truth.** The corner patch has no closed form. What the rounds add is smooth in the lean,
+/// and its mean over a lean and the opposite one is even in it: `a + b lean^2 + ..`. So the
+/// means at 0.025 and 0.05 give the upright post's `a` to the fourth order, and that post's
+/// round is an exact torus, met by the route that was there before (solidcore's volume there is
+/// within 4e-6 of it). solidcore's own leaning volumes miss its own upright one by 1.6e-3 that
+/// way, so they are held to 2e-3 alone.
 #[test]
 fn a_round_about_a_leaning_post_meets_the_side_s_round() {
     let doc = Document::default();
     let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
     let cx = &mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-    for lean in [0., 0.05, -0.05, 0.2] {
-        for seam in [core::f64::consts::PI, 0., 0.4] {
-            let body = sharp(lean, seam, cx);
-            let ask = BlendAsk {
-                edges: body.edges().filter(|e| picked(e)).map(Edge::id).collect(),
-                size: Size::Radius(mm(0.5)),
-                section: Section::Circle,
-            };
-            let options = BlendOptions {
-                turn: TurnChoice::Mitre,
-                ..BlendOptions::default()
-            };
-            match blend_with(&body, &[ask], &options, cx) {
-                Ok(m) => {
-                    let b = m.done.body;
-                    let full = scx_check::check(&b, cx, Scope::Full).unwrap();
-                    println!(
-                        "LEAN {lean} seam {seam}: {:.9} of {:.9}, {} faces {} edges clean {} {}",
-                        vol(&b),
-                        vol(&body),
-                        b.faces().len(),
-                        b.edges().len(),
-                        full.is_clean(),
-                        if full.is_clean() {
-                            String::new()
-                        } else {
-                            format!("{full:?}").chars().take(600).collect()
-                        }
-                    );
-                }
-                Err(e) => println!(
-                    "LEAN {lean} seam {seam}: {}",
-                    format!("{e:?}").chars().take(500).collect::<String>()
-                ),
-            }
+    let back = core::f64::consts::PI;
+    let mut mean = |lean: f64| 0.5 * (added(lean, back, cx) + added(-lean, back, cx));
+    let (upright, near, far) = (mean(0.), mean(0.025), mean(0.05));
+    let limit = (4. * near - far) / 3.;
+    assert!((limit - upright).abs() < 5e-6, "{limit} {upright}");
+
+    for (lean, solidcore) in [(0.05, 7_154.638_426), (0.2, 7_144.712_899)] {
+        // The seam cuts the round in two at 0 and at 0.4, and stands off it at the back.
+        let whole = rounded(&sharp(lean, back, cx), cx);
+        assert_eq!((whole.faces().len(), whole.edges().len()), (12, 29));
+        assert!((vol(&whole) - solidcore).abs() < 2e-3, "{}", vol(&whole));
+        for seam in [0., 0.4] {
+            let cut = rounded(&sharp(lean, seam, cx), cx);
+            assert_eq!((cut.faces().len(), cut.edges().len()), (13, 32));
+            assert!((vol(&cut) - vol(&whole)).abs() < 1e-6, "{}", vol(&cut));
         }
     }
 }

@@ -405,8 +405,9 @@ fn planes_beside_a_rolling_round_in_two_pieces_move_with_their_corner() {
 }
 
 /// PF8439: the same body as a version before PF7352 left it, the patch between the two rounds
-/// up to 0.025 mm from today's. It is the kernel's own, so each move gives what it gives on
-/// today's body: the moved block rounded afresh.
+/// up to 0.025 mm from today's. It is the kernel's own, so the side beside the corner moves, and
+/// the corner is laid as today's: the moved block rounded afresh. The end moves too; it does not
+/// reach the corner, whose patch stays as recorded.
 #[test]
 fn a_corner_an_older_version_made_moves_as_today_s() {
     let doc = Document::default();
@@ -418,14 +419,21 @@ fn a_corner_an_older_version_made_moves_as_today_s() {
     // The two patches do differ, or the test shows nothing.
     let apart = (volume(&body) - today).abs();
     assert!(apart > 1e-6 && apart < 1e-2, "{apart}");
-    for (n, at, by, to) in [
+    for (n, at, by, to, then) in [
         (
             Vec3::new(-0.999_775_7, 0., -0.021_178_5),
             Point3::new(-10.54, 0., 9.87),
             -0.5,
             [0.5, 0.],
+            MixedPatch::Current,
         ),
-        (Vec3::Y, Point3::new(0., -11., 0.), 0.5, [0., 0.5]),
+        (
+            Vec3::Y,
+            Point3::new(0., -11., 0.),
+            0.5,
+            [0., 0.5],
+            MixedPatch::PlaneRib,
+        ),
     ] {
         let face = body
             .faces()
@@ -440,7 +448,7 @@ fn a_corner_an_older_version_made_moves_as_today_s() {
             .transformed(&Affine::translation(n * by))
             .unwrap();
         let moved = direct::replace_faces(&body, &[(face.id(), surface)], cx).unwrap();
-        let truth = volume(&leaning_block_and_post(to, MixedPatch::Current, cx));
+        let truth = volume(&leaning_block_and_post(to, then, cx));
         let v = volume(&moved.body);
         assert!((v - truth).abs() < 1e-6, "{to:?}: {v} {truth}");
         let full = scx_check::check(&moved.body, cx, scx_check::Scope::Full).unwrap();
