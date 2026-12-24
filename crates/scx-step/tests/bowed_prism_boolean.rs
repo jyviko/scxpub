@@ -13,13 +13,12 @@
 use std::fmt::Write as _;
 
 use scx_boolean::{BooleanOp, boolean};
-use scx_brep::op::PlainCx;
+use scx_brep::op::{PlainCx, Scratch};
 use scx_brep::{Brep, Document};
 use scx_check::{Class, Scope};
 use scx_mass::RelAccuracy;
 use scx_num::budget::{Budget, Stop};
 use scx_num::frame::Frame;
-use scx_num::scratch::Scratch;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_step::{ReadOptions, import};
