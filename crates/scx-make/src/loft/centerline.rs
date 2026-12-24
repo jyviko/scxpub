@@ -12,7 +12,8 @@
 // them is the plain loft's skin there, read in each station's frame; a section's middle is
 // the centroid of the area its loop bounds (the plain loft's), not of its curves' length; a
 // point is on a plane within the resolution's zone, the rule by which the centerline's pieces
-// meet; the skin's parameters are the plain loft's chord lengths; the body is always a solid.
+// meet; stations are added wherever a step turns too far, not only where the pin's skin would wind
+// the section after it the other way, a rule this skin does not have; the skin's parameters are the plain loft's chord lengths; the body is always a solid.
 // Errors are typed.
 
 //! [`loft_centerline`]: a loft that follows a centerline. Between its sections are stations,
@@ -42,6 +43,10 @@
 //! **Where the stations go.** Each span between two sections gets as many stations as the
 //! sweep's convention puts on that stretch of the path ([`spaced`]: one per degree of the
 //! tangent's turn, at least 16 on the whole path), at least one, evenly between the sections.
+//! A bend much shorter than that even step gets stations of its own: a step along which the
+//! tangent turns by more than ten degrees is halved until none is left, stations standing on the
+//! joints of the centerline's pieces between those sections ([`stations_between`]). The
+//! skin through sections on both sides of a hairpin and none inside would cut the bend off.
 //! The skin is the cubic interpolation through sections and stations at their chord lengths;
 //! its distance from the stations' law between them is not certified (as for a sweep's skin).
 //!
@@ -76,6 +81,7 @@ use crate::Made;
 use crate::error::{Defect, MakeError};
 use crate::frames::Station;
 use crate::sweep::spaced;
+use along::Reached;
 pub use along::{Centerline, CenterlinePiece};
 
 /// A section's plane and its middle, a point of the plane: where the plane meets the
@@ -412,6 +418,7 @@ fn skin_along(
     if centerline.is_sampled() {
         cx.scratch.owe(Owed::SpineFrame, None);
     }
+    let mut retried = centerline.is_retried();
     let line = Line::of(centerline)?;
     let section_at = at(centerline, &crossings)?;
     // the wires in order: each section back where it was given, then its span's stations
@@ -428,16 +435,18 @@ fn skin_along(
         };
         let (lo, hi) = (a.min(b), a.max(b));
         let n = dense.iter().filter(|&&g| lo < g && g < hi).count().max(1);
-        let us: Vec<f64> = (1..=n)
-            .map(|j| a + (b - a) * (j as f64 / (n + 1) as f64))
-            .collect();
-        for (&u, s) in us.iter().zip(at(centerline, &us)?) {
+        let (between, again) = stations_between(centerline, i, [a, b], n, stop)?;
+        retried |= again;
+        for (u, s) in between {
             let row = plain
                 .surface
                 .iso(ParamAxis::V, (u - first) / (last - first))
                 .map_err(LoftError::from)?;
             wires.push(placed(&row, |x| s.at + s.turn.apply(x - line.at(u)))?);
         }
+    }
+    if retried {
+        cx.scratch.owe(Owed::PinRetry, None);
     }
     // the caps' planes back where they were given
     for ((p, s), &u) in plan.placed.iter_mut().zip(&section_at).zip(&crossings) {
@@ -468,6 +477,107 @@ fn skin_along(
             limited: None,
         },
     })
+}
+
+/// The most the tangent turns from one station to the next: 10 degrees (the pin's `MOST_TURN`).
+const MOST_TURN: f64 = core::f64::consts::PI / 18.0;
+
+/// The most times an even step is halved for a bend: a millionth of the step is left (the pin's).
+const MOST_HALVINGS: u32 = 20;
+
+/// The longest a step may be against the one beside it: twice, and the rounding of a halving.
+const MOST_RATIO: f64 = 2.0 + 1e-6;
+
+/// The stations between sections `span` and `span + 1`, which are at the fractions `a` and `b`, each
+/// with its fraction: `n`, evenly spaced; then each step along which the tangent turns by more than
+/// [`MOST_TURN`] is halved until none is left, and so is a step more than twice as long as
+/// one beside it, so the skin's parameters do not jump at the bend (the pin's
+/// `stations_in_bends`). Before the halving, and only where a step turns too far, a station is moved
+/// onto each joint of the centerline's pieces: a joint inside a step is where the skin strays most.
+/// The turn is what the tangent goes through on the way, so a step that ends as it began, round a
+/// small loop, is seen. Also whether the frame of one of them, or of either section, owes the pin's
+/// retry.
+fn stations_between(
+    centerline: &Centerline,
+    span: usize,
+    [a, b]: [f64; 2],
+    n: usize,
+    stop: &Stop,
+) -> Result<(Vec<(f64, Station)>, bool), MakeError> {
+    // Each step: the fraction it ends at, the station there, how often it was halved.
+    let mut steps: Vec<(f64, Reached, u32)> = Vec::with_capacity(n + 1);
+    for j in 1..=n {
+        let u = a + (b - a) * (j as f64 / (n + 1) as f64);
+        steps.push((u, centerline.turned_at(u)?, 0));
+    }
+    steps.push((b, centerline.turned_at(b)?, 0));
+    let at_start = centerline.turned_at(a)?;
+    let start = (a, at_start.turned);
+    let mut from = at_start.turned;
+    let turns = steps.iter().any(|(_, s, _)| {
+        let too_far = (s.turned - from).abs() > MOST_TURN;
+        from = s.turned;
+        too_far
+    });
+    if turns {
+        // The curvature jumps at a joint: the nearest station that is not on one already moves there.
+        let mut on: Vec<f64> = vec![a, b];
+        let least = (b - a).abs() / (n + 1) as f64 / f64::from(1_u32 << MOST_HALVINGS);
+        for u in centerline.joints() {
+            let next = steps.partition_point(|s| (s.0 - u) * (b - a) < 0.0);
+            let inside = (u - a) * (b - a) > 0.0 && next < steps.len();
+            if !inside || on.iter().any(|at| (at - u).abs() <= least) {
+                continue;
+            }
+            let here = (u, centerline.turned_at(u)?, 0);
+            let free = [Some(next), next.checked_sub(1)].into_iter().flatten();
+            let nearest = free
+                .filter_map(|i| Some((i, steps.get(i)?.0)))
+                .filter(|(_, at)| !on.contains(at))
+                .min_by(|p, q| (p.1 - u).abs().total_cmp(&(q.1 - u).abs()));
+            match nearest.and_then(|(i, _)| steps.get_mut(i)) {
+                Some(step) => *step = here,
+                None => steps.insert(next, here),
+            }
+            on.push(u);
+        }
+    }
+    loop {
+        stop.check()?;
+        let mut from = start;
+        let mut before = None;
+        let mut next = Vec::with_capacity(steps.len());
+        for (i, &(u, station, halved)) in steps.iter().enumerate() {
+            let long = (u - from.0).abs();
+            let after = steps.get(i + 1).map(|s| (s.0 - u).abs());
+            let beside = [before, after]
+                .into_iter()
+                .flatten()
+                .any(|other| long > MOST_RATIO * other);
+            let turns = (station.turned - from.1).abs() > MOST_TURN;
+            if turns && halved >= MOST_HALVINGS {
+                return Err(refused(LoftRefusal::CenterlineBend { span }));
+            }
+            if turns || beside {
+                let middle = 0.5 * (from.0 + u);
+                next.push((middle, centerline.turned_at(middle)?, halved + 1));
+                next.push((u, station, halved + 1));
+            } else {
+                next.push((u, station, halved));
+            }
+            before = Some(long);
+            from = (u, station.turned);
+        }
+        let done = next.len() == steps.len();
+        steps = next;
+        if done {
+            break;
+        }
+    }
+    let retried = at_start.retried || steps.iter().any(|(_, s, _)| s.retried);
+    steps.pop();
+    let between = steps.into_iter().map(|(u, s, _)| (u, s.station));
+    Ok((between.collect(), retried))
 }
 
 /// A centerline loft's plan with its caps' planes back where they were given, its skin and

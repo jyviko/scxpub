@@ -66,7 +66,11 @@ fn along(curve: &Arc<NurbsCurve<3>>) -> Centerline {
 /// The circle of radius `r` about `at`, square to `along`.
 fn circle(at: [f64; 3], along: Vec3, r: f64) -> Section {
     let z = along.normalized().unwrap().as_vec();
-    let side = if z.x.abs() < 0.6 { Vec3::X } else { Vec3::Y };
+    circle_from(at, z, if z.x.abs() < 0.6 { Vec3::X } else { Vec3::Y }, r)
+}
+
+/// [`circle`], its two edges' ends to the side `side` of its middle and across from there.
+fn circle_from(at: [f64; 3], z: Vec3, side: Vec3, r: f64) -> Section {
     let x = (side - z * z.dot(side)).normalized().unwrap().as_vec();
     let frame = Frame::new(Point3::from_array(at), z, x).unwrap();
     let p = |x: f64| Point2::new(x, 0.0);
@@ -215,6 +219,188 @@ fn an_arc_written_as_a_spline_is_followed_as_the_arc() {
                 "{what} {run}: {got}, want {want}"
             );
         }
+    }
+}
+
+/// The natural cubic spline through `points` in the plane z = 0, by chord length: a knot span of its
+/// own per piece, the pieces' lengths found one by one.
+fn natural(points: &[[f64; 2]]) -> (Arc<NurbsCurve<3>>, f64) {
+    let n = points.len() - 1;
+    let of = |i: usize| Vec3::new(points[i][0], points[i][1], 0.0);
+    let h: Vec<f64> = (0..n).map(|i| (of(i + 1) - of(i)).length()).collect();
+    // The second derivatives, 0 at the ends: the tridiagonal system, eliminated down and back.
+    let (mut upper, mut right) = (vec![0.0; n + 1], vec![Vec3::ZERO; n + 1]);
+    for i in 1..n {
+        let slope = |j: usize| (of(j + 1) - of(j)) * (1.0 / h[j]);
+        let pivot = 2.0 * (h[i - 1] + h[i]) - h[i - 1] * upper[i - 1];
+        upper[i] = h[i] / pivot;
+        right[i] = ((slope(i) - slope(i - 1)) * 6.0 - right[i - 1] * h[i - 1]) * (1.0 / pivot);
+    }
+    let mut second = vec![Vec3::ZERO; n + 1];
+    for i in (1..n).rev() {
+        second[i] = right[i] - second[i + 1] * upper[i];
+    }
+    let (mut knots, mut net, mut total, mut t) = (vec![0.0; 4], vec![[0.0; 3]; 0], 0.0, 0.0);
+    net.push([points[0][0], points[0][1], 0.0]);
+    for i in 0..n {
+        let (a, b, k) = (of(i), of(i + 1), h[i]);
+        let chord = (b - a) * (1.0 / k);
+        let leaves = chord - (second[i] * 2.0 + second[i + 1]) * (k / 6.0);
+        let arrives = chord + (second[i] + second[i + 1] * 2.0) * (k / 6.0);
+        let own = [a, a + leaves * (k / 3.0), b - arrives * (k / 3.0), b].map(|p| [p.x, p.y, p.z]);
+        total += length(&bezier(&own));
+        net.extend(&own[1..]);
+        t += k;
+        knots.extend([t; 3]);
+    }
+    knots.push(t);
+    (nurbs(3, &knots, &net, None), total)
+}
+
+/// Solidcore's `circles_loft_along_a_spline_with_five_sharp_turns_back` and
+/// `circles_lofted_round_a_hairpin_turn_with_it` (#37374): natural cubics that turn back sharply,
+/// the last two in hairpins of radius 0.0067 and 0.0079 mm, far shorter than an even step. A tube
+/// that fits in them holds its area times the spline's length; one that does not crosses itself,
+/// which the full check finds. The tubes' edges run above and below the bends: one along the inside
+/// of the 0.0067 bend has a radius of 0.0017 there, less than a ten-thousandth of its own size, which
+/// the check's radius test (solidcore's) takes for a kink.
+#[test]
+fn a_tube_turns_round_with_a_spline_s_sharp_bends() {
+    let turns = [
+        [0.0, 0.0],
+        [31.1728, -13.025],
+        [47.8445, 20.8353],
+        [80.8704, -21.7718],
+        [102.7454, 16.9063],
+        [119.3102, -7.326],
+        [142.7284, 14.8866],
+        [170.8974, -17.6658],
+    ];
+    let there_and_back = [
+        [0.0, 0.0],
+        [34.8661, 3.3404],
+        [0.0, 2.2175],
+        [37.7619, 5.4543],
+    ];
+    let above = |curve: &NurbsCurve<3>, r: f64| {
+        let d = curve.domain();
+        [(d.min(), Approach::Above), (d.max(), Approach::Below)].map(|(t, side)| {
+            let [p, v] = curve.derivs::<2>(t, side).unwrap();
+            let z = Vec3::from_array(v).normalized().unwrap().as_vec();
+            circle_from(p, z, Vec3::Z, r)
+        })
+    };
+    let once = [[2.6716, 0.0], [26.481, 1.0182], [0.5225, 1.5043]];
+    for (what, points, r, exact) in [
+        ("turns", turns.as_slice(), 0.5922, 287.175_277_837),
+        ("there and back", &there_and_back, 0.005, 110.194_703_096),
+        ("once", &once, 0.005, 49.836_707_163),
+    ] {
+        let (curve, long) = natural(points);
+        assert!((long - exact).abs() < 1e-8, "{what}: {long} long");
+        let sections = above(&curve, r);
+        let made = solid(&sections, along(&curve)).unwrap_or_else(|e| panic!("{what}: {e}"));
+        let want = PI * r * r * exact;
+        let got = volume(what, &made.body);
+        assert!(
+            (got - want).abs() < 1e-5 * want,
+            "{what}: {got}, want {want}"
+        );
+    }
+    let (curve, _) = natural(&once);
+    if let Ok(made) = solid(&above(&curve, 2.5), along(&curve)) {
+        let doc = Document::default();
+        let full = scx_check::check(&made.body, &mut PlainCx::new().cx(&doc), Scope::Full).unwrap();
+        assert!(!full.is_clean(), "a tube thicker than its bend");
+    }
+}
+
+/// Lines and arcs whose bends are far shorter than an even step: five straights of 66.217 joined by
+/// four half turns of radius 0.12864, all in one plane (the tube of solidcore's `loft-hairpins`
+/// fixture, #37374), and a corner rounded by a quarter turn of 0.1 between straights of 50, which
+/// a station each side of it would cut off. The area times the length, each.
+#[test]
+fn a_tube_turns_round_with_bends_shorter_than_a_step() {
+    let res = Document::default().resolution();
+    let line = |from: Point3, to: Point3| Piece::Line { from, to };
+    let arc = |centre: Point3, start: Point3, axis: Vec3, angle: f64| Piece::Arc {
+        centre,
+        axis: axis.normalized().unwrap(),
+        start,
+        angle,
+    };
+    let (long, r) = (66.217, 0.12864);
+    let mut hairpins = Vec::new();
+    for i in 0..5u32 {
+        let y = 2.0 * r * f64::from(i);
+        let (from, to) = if i % 2 == 0 { (0.0, long) } else { (long, 0.0) };
+        hairpins.push(line(Point3::new(from, y, 0.0), Point3::new(to, y, 0.0)));
+        if i < 4 {
+            let axis = if i % 2 == 0 { Vec3::Z } else { -Vec3::Z };
+            let centre = Point3::new(to, y + r, 0.0);
+            hairpins.push(arc(centre, Point3::new(to, y, 0.0), axis, PI));
+        }
+    }
+    let corner = vec![
+        line(Point3::new(-50.0, 0.0, 0.0), Point3::ORIGIN),
+        arc(
+            Point3::new(0.0, 0.1, 0.0),
+            Point3::ORIGIN,
+            Vec3::Z,
+            FRAC_PI_2,
+        ),
+        line(Point3::new(0.1, 0.1, 0.0), Point3::new(0.1, 50.1, 0.0)),
+    ];
+    // Bends an even step already follows, 90 of them over 90 degrees: no station is added or moved,
+    // and the two joints are in the count they always were.
+    let gentle = [
+        line(Point3::new(-10.0, 0.0, 0.0), Point3::ORIGIN),
+        arc(
+            Point3::new(0.0, 10.0, 0.0),
+            Point3::ORIGIN,
+            Vec3::Z,
+            FRAC_PI_2,
+        ),
+        line(Point3::new(10.0, 10.0, 0.0), Point3::new(10.0, 20.0, 0.0)),
+    ];
+    let ends = [
+        circle([-10.0, 0.0, 0.0], Vec3::X, 1.0),
+        circle([10.0, 20.0, 0.0], Vec3::Y, 1.0),
+    ];
+    let made = solid(&ends, Path::new(&gentle, res).unwrap()).unwrap();
+    assert_eq!(made.faces.certificate.wires, 93);
+    let quarters = 4.0 * PI * r;
+    for (what, pieces, thick, length, end, leaves) in [
+        (
+            "hairpins",
+            hairpins,
+            0.038_592,
+            5.0 * long + quarters,
+            [long, 8.0 * r, 0.0],
+            Vec3::X,
+        ),
+        (
+            "corner",
+            corner,
+            0.03,
+            100.0 + 0.05 * PI,
+            [0.1, 50.1, 0.0],
+            Vec3::Y,
+        ),
+    ] {
+        let from = if what == "corner" { -50.0 } else { 0.0 };
+        let sections = [
+            circle([from, 0.0, 0.0], Vec3::X, thick),
+            circle(end, leaves, thick),
+        ];
+        let made = solid(&sections, Path::new(&pieces, res).unwrap())
+            .unwrap_or_else(|e| panic!("{what}: {e}"));
+        let want = PI * thick * thick * length;
+        let got = volume(what, &made.body);
+        assert!(
+            (got - want).abs() < 1e-5 * want,
+            "{what}: {got}, want {want}"
+        );
     }
 }
 

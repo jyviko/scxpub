@@ -686,6 +686,12 @@ pub enum LoftRefusal {
         /// The piece, as given.
         piece: usize,
     },
+    /// A loft along a centerline with a bend between two sections so short that no station is found
+    /// inside it.
+    CenterlineBend {
+        /// The span: the bend is between sections `span` and `span + 1`.
+        span: usize,
+    },
     /// A loft along a centerline that does not reach section `section`'s plane.
     CenterlineMissesPlane {
         /// The section.
@@ -916,6 +922,7 @@ impl LoftError {
             Self::Refused(LoftRefusal::CenterlineCorner { .. }) => "loft_centerline_corner",
             Self::Refused(LoftRefusal::CenterlineStops { .. }) => "loft_centerline_stops",
             Self::Refused(LoftRefusal::CenterlineFrame { .. }) => "loft_centerline_frame",
+            Self::Refused(LoftRefusal::CenterlineBend { .. }) => "loft_centerline_bend",
             Self::Refused(LoftRefusal::CenterlineMissesPlane { .. }) => {
                 "loft_centerline_misses_plane"
             }
@@ -1378,6 +1385,11 @@ impl fmt::Display for LoftError {
             Self::Refused(LoftRefusal::CenterlineFrame { piece }) => write!(
                 f,
                 "the length of piece {piece} of the centerline, or the turn of the section along it, could not be found accurately enough"
+            ),
+            Self::Refused(LoftRefusal::CenterlineBend { span }) => write!(
+                f,
+                "the centerline bends too sharply between sections {span} and {} for a section to turn round",
+                span + 1
             ),
             Self::Refused(LoftRefusal::CenterlineMissesPlane { section }) => write!(
                 f,
