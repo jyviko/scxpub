@@ -685,7 +685,7 @@ fn extend_resolved_gated(
     // anything is built. It ends on its own gate.
     if matches!(offsetting, Offsetting::Faces)
         && rounds.is_empty()
-        && let Some(done) = crate::direct::pull::past_flush(body, asks, cx)?
+        && let Some(done) = crate::direct::pull::offset_past_flush(body, asks, cx)?
     {
         return Ok(Gated::passed(done.kind()));
     }

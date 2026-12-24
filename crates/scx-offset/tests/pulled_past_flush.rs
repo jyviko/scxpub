@@ -17,6 +17,7 @@ use scx_local::Motion;
 use scx_num::fmath::asin;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
+use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_offset::{Join, direct, offset_faces};
 use scx_surface::Surface;
@@ -637,5 +638,46 @@ fn a_rounded_foot_keeps_to_its_lump() {
         let want = 8384. - 36. * (f64::min(by, 27.) - 7.);
         near(volume(&made.body), want, &format!("by {by}"));
         assert_eq!(made.kept, [usize::from(by < 27.)], "by {by}");
+    }
+}
+
+/// The profile `(radius, height)` turned about the z axis.
+fn turned(profile: &[[f64; 2]]) -> Brep {
+    let f = Frame::new(Point3::ORIGIN, -Vec3::Y, Vec3::X).unwrap();
+    let points = profile.iter().map(|&[r, z]| Point2::new(r, z));
+    let sides = points
+        .clone()
+        .zip(points.cycle().skip(1))
+        .map(|(p, q)| scx_planar::Segment::line(p, q))
+        .collect();
+    run(|cx| {
+        let region = scx_planar::Region::new(sides, Vec::new(), cx.doc.resolution()).unwrap();
+        scx_make::revolve(&region, &f, scx_make::Turn::Full, cx)
+    })
+    .unwrap()
+    .body
+}
+
+/// A stud of radius 5 stands 10 out of a plate of radius 20, 5 thick. Its end has a chamfer of
+/// a half (row PF7789). Once the end is past the chamfer the stud is the sharp one: the plate
+/// keeps its `2000 PI` and loses `25 PI` for each mm the end is past flush, 5 at the most.
+#[test]
+fn a_chamfered_studs_end_pulls_back_as_the_sharp_one_does() {
+    let plate = [[0., 0.], [20., 0.], [20., 5.], [5., 5.]];
+    let stud = turned(&[&plate[..], &[[5., 15.], [0., 15.]]].concat());
+    let blunt = turned(&[&plate[..], &[[5., 14.5], [4.5, 15.], [0., 15.]]].concat());
+    for (by, v) in [
+        (6., 2100. * PI),
+        (10., 2000. * PI),
+        (10.01, 1999.75 * PI),
+        (11., 1975. * PI),
+        (15., 1875. * PI),
+        (16., 1875. * PI),
+    ] {
+        for b in [&stud, &blunt] {
+            let made = pulled_to(b, &at(b, 15.), by, 10.);
+            near(volume(&made.body), v, &format!("the stud's end by {by}"));
+            assert_eq!(made.kept[0], usize::from(by < 15.), "{by}");
+        }
     }
 }

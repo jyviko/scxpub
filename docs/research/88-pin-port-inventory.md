@@ -158816,3 +158816,16 @@ A flat on a taper that touches the rim at the taper's other end in one point. Mo
 - **Law.** Each foot `d` along its face (D59), so 5819.897066 at 2.2 against the pin's chord 5819.833548 (docs/12
   `chamfer-section-chord-setback`); the same integral gives both.
 - sampled: none added (a wide chamfer still owes the older `RailBand` check). retries: none.
+## PF7789, PF7936 as built (2026-12-24)
+
+A post on a round wall whose end has a chamfer, pulled back to or past the face it stands on, cuts its footprint as the same post with a sharp end does (PF7643), by the direct move and the
+face offset. `direct/rim.rs` took a used-up chamfer out only while the end stopped short of the wall's far rim; that limit is gone. The face offset takes it out by the same reading, only where the
+end reaches that rim (`direct::pull::offset_past_flush`, `rim::heal` asked for those `beyond` alone); short of it the offset keeps its own route.
+
+Stud of radius 5, 10 high, chamfer 0.5, on a plate of radius 20, 5 thick, both ends alike, by hand: 2100 PI at 6, 2000 PI at 10 (flush), 1999.75 PI at 10.01, 1975 PI at 11, 1875 PI at 15 and
+16 (through the plate, the end gone). Test: `pulled_past_flush::a_chamfered_studs_end_pulls_back_as_the_sharp_one_does`. Beyond the pin: solidcore builds 6 and refuses 10, 10.01 and 11, with the
+chamfer and without ("no room could be shown"). 15 and 16 were not asked of it.
+
+Left: ends offset by different distances in one call keep the older route, so a chamfer among them is not taken out first. A chamfer around a post of plane walls is not read here.
+
+sampled: none. retries: none. slow-downs: a face offset inward reads the end's round edges once more; not measured.

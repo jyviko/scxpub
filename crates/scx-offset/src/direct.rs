@@ -651,7 +651,8 @@ fn bare(
     let mut budget = cx.budget();
     // A declined search also spends part of this call's allowance.
     let closes = vanish::all(body, faces, request, cx, &mut budget)?;
-    if !closes && let Some(mut healed) = rim::heal(body, faces, request, cx, &mut budget)? {
+    if !closes && let Some(mut healed) = rim::heal(body, faces, (request, false), cx, &mut budget)?
+    {
         // Account for both searches and closing the old land once.
         healed.report = scx_brep::op::Report {
             work: budget.used(),
