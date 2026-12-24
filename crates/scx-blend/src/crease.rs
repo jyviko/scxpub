@@ -3810,7 +3810,7 @@ fn section(
                     // straight edge, under a round: continued past its face as itself, the
                     // round's region traced (PF1302, [`crate::cone_wall`])
                     Some(s @ (Surface::Nurbs(_) | Surface::Procedural(_)))
-                        if matches!(ask.section, Section::Circle) =>
+                        if matches!(ask.section, Section::Circle | Section::Chord) =>
                     {
                         traced.get_or_insert(f);
                         Some(s.clone())
@@ -3842,10 +3842,7 @@ fn section(
     // ([`crate::cone_wall`], which writes a chamfer's chord as it does on a plane and a cone,
     // PF1290, PF1996), decided here from the supports' kinds
     let other_cone = cone.filter(|&(k, _, _)| !matches!(on.get(1 - k), Some(Surface::Plane(_))));
-    if let Some(face) = traced
-        .filter(|_| matches!(ask.size, Size::Radius(_)))
-        .or_else(|| other_cone.map(|(_, f, _)| f))
-    {
+    if let Some(face) = traced.or_else(|| other_cone.map(|(_, f, _)| f)) {
         return Ok(Err(RollWhy::TracedWall { face }));
     }
     if let Some((k, f, c)) = cone {
@@ -10378,6 +10375,19 @@ pub(crate) fn own_region(
             edge: None,
         }],
     )
+}
+
+/// [`own`], operand `i + 1`'s round given as one face or its pieces, made along its edge.
+pub(crate) fn own_pieces(c: Changes, table: &[(&[FaceId], EdgeId)]) -> (Changes, BTreeSet<FaceId>) {
+    let table: Vec<Owned> = table
+        .iter()
+        .map(|&(rounds, e)| Owned {
+            rounds: rounds.iter().map(|&round| (round, e)).collect(),
+            others: BTreeMap::new(),
+            edge: Some(e),
+        })
+        .collect();
+    own_tools(c, &table)
 }
 
 /// One Boolean operand's faces by the edge each is made along ([`own_tools`]): its round faces,

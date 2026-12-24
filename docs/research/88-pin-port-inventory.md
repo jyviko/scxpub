@@ -154406,10 +154406,18 @@ Prove, both faces listed as owing `CrossPairs` under Sample.
   that fits where one is found. `RollPast` builds as before.
 - Truth, in `tests/curved_side_edge.rs`: a disc on the top pushed against the side's profile, no kernel code.
 - Not taken: a flat face passed beside a curved support still rolls past under both settings, as before PF6003 and as in the pin
-  (`a_round_on_a_traced_wall_takes_the_true_corner`, r 2: 118.379448). A net proved a plane still rolls past by default (row PF7157); a law, a chamfer and several edges do so on planes too.
-- Open, another fault (row PF7920): over a side creased outward by 22.6 degrees, rounds of 5.5 and 6 are built 45.15 and 91.75 mm3 too large under both
-  settings, before PF6003 too. The ball rolls on the half beside the edge and cuts into the other. The Full check names that crease on the block itself.
-- sampled: none. retries: none. slow-downs: one proof of a net as a plane on a lone round wider than that net. No pin function
+  (`a_round_on_a_traced_wall_takes_the_true_corner`, r 2: 118.379448). A law, a chamfer and several edges do so on planes too.
+- A face left by a cut in it is not its far edge passed. Where the side is one curve moved along the edge (`extruded`: its rows apart by one
+  vector to the last bit) and the other face a plane, the ball is solved once. A rim is not named that its foot is short of, square to the move,
+  where the ball touching the side on the rim stands off the plane, the same way over all of the trimmed rim, by more than the zone and the
+  foot's own error (`extruded_foot`, `Foot::short_of`). The rim is read at its own parameters: in a sheared net it lies elsewhere along the edge than
+  the foot's. Rows that only lean by less than 1e-9 do not serve: over a knot span of 0.006 a point moved by 3e-8 turns the side by 2e-5.
+  Any other side stays refused. What the ball's reading owes is noted where the refusal is withdrawn on it.
+- No fault (row PF7920): over a side creased outward by 22.6 degrees, rounds of 5.5 and 6 end on the half beside the edge, short of the crease,
+  tangent at both rails: 8038.944742 and 8008.330932 by the closed form and in the pin. The ball stands out past the lower half, into air.
+  Wider rounds (6.5 to 8) differ from the pin's: it has a real edge at the crease, which it keeps; scx has one face there.
+- sampled: none. retries: none. slow-downs: on a lone round off a net, one proof of the net as a
+  plane and one station of the ball. No pin function
   was ported.
 
 ## PF4788 as built, the Full check of a net at its pole (2026-12-24)
@@ -158043,3 +158051,75 @@ that is no iso line.
   formula), `a_split_lofted_tubes_face_is_thickened_and_moved_on` (the area by an integral over the splines, made outside the program),
   `a_turned_walls_pieces_joined_along_an_arc_are_refused` (a revolution's pieces, the arc's pcurve exact, a polyline, or a polyline with a bump).
 - sampled: none. retries: none.
+
+
+## PF7157 as built (2026-12-23): a round past a side face, on a body of nets
+
+A prism 40 long, 10 high, its wedge 96 degrees, every face a net and geometry promotion off; a law 1 to 14 along the
+edge, the ball's rail off the side face from about r 11 on. Refused `blend_unrolled` before, in every mode.
+
+- `crease::section`: a law and a chord on a net or procedural support go where a constant round went, the traced region
+  taken from the body (`cone_wall`).
+- An end face that is no plane: PF6026's region runs on past the end and the Boolean cuts it, where the body is proved to
+  have nothing there. Where it has (an end bowed out, another part of the body), the region is first cut back by the end
+  face's own surface, a plane or a net continued and proved a graph (`carried_end`); a sphere or any other kind is refused.
+  Proved first, on the continued net itself: every line along the edge crosses it exactly once (its projection along the
+  edge has a derivative within 1/2 of one linear map over a convex box), and it reaches across the whole region. The
+  region's sides lean by at most `m`; over every piece of the sheet they can meet, past the trim as inside it, the slope
+  is at most `h`, and `h m < 1`, so no side leaves twice. A piece that is not decided is quartered, five times at most.
+- What is charged: the supports' continuations, the rails' distances and the end's move are built within half the zone
+  together (5e-6). The edges the Boolean then makes state their own march's distance and that sum added
+  (`carried_end::restated`), and are refused past the zone (1e-5). The march alone may use the half: 5.13e-6 and 5.19e-6 on
+  two edges of the end bowed out by 3 (14 to 5, Sample), so the half would refuse that body for the Boolean's own share. The
+  pin fits to half the zone and lets a finished edge's tolerance grow to what is proved
+  (`boolean/merge/p4.rs`, `set_tolerance`). A use's bound is measured on the face the body keeps and takes nothing.
+- Which parts are proved. In both modes: how far a support or the end's net was moved by carrying it on
+  (`extended_ruled_bounded`), a net from the plane swept through the edge (`departs`, enclosed over the face; not its distance from the plane fitted to it), and the move of the end's crossing. The rails' distances: enclosed under
+  Prove, read at stations with the pin's gain under Sample. The Boolean's own distance: what its record says, a certificate or a
+  debt. A sum with a sampled part is recorded sampled, with that part's debt, in either mode, and never as a certificate; the body
+  is built. (`W` states the rails' debt on its uses only: an earlier form read its edges alone, and could have written a
+  sampled sum as proved.)
+- A side net with a real crease along the edge is refused by the trace itself, `BallsFold`, where the rail comes to the crease: drawn out or in,
+  from 22.6 degrees sharp down to 1.1, the law rising or falling, both modes. A knot as heavy as the degree with no crease builds.
+- Two regions in one call (row PF6003) each carry their own end cut and what it owes. A boss on the end face in a region's way was
+  refused; it now stands, at 10774.5 (`a_boss_on_the_end_face_in_a_regions_way_stands`).
+- `outline`: the far edge kept (the default) is decided as PF7782 has it, by a half-zone test of the plane
+  through each net's own corners, under its rules for ledges and for a narrow wall; a net proved off that plane is not kept, and
+  a round that then rolls past says so (`EdgeRolledPast`). Both readings take all of a face past a closed net's cut (`flat::cover`). This row counts what the nets stand off
+  those planes: the round's two faces' together (`departs`), and of the ends the one that moves the round's end the more. An
+  edge made that states a figure states that sum with it (`carried_end::restated`); on a plain prism with square ends none does, the rim of a turned square hole in the round's
+  strip states 3.094e-6 under a top bowed by 3e-6 and 3.6e-13 under a flat one, and
+  an edge without a figure is within the zone. A decided ball whose nets are together past the zone is refused
+  naming the edge (`RollWhy::FarEdge`): a top and a side 3.7e-6 off with an end 4e-6 off. A constant round 12 is one body on
+  planes and on nets: 7255.909685 kept, 7246.417158 rolled past.
+
+| case, nets | scx Sample and Prove | independent | pin 6fc7c8262c |
+|---|---|---|---|
+| law 1 to 14, and 14 to 1 | 7752.892460 | 7752.892460 | BlendFailed |
+| law 1 to 14 onto an end bowed out by 3 | 7742.518711 | 7742.518691 | not asked |
+| constant 12, far edge kept | 7255.909685 | 7255.909685 | 7255.909685 |
+| constant 12, rolled past | 7246.417158 | 7246.417158 | 7246.417158 |
+| chamfer 11 | 5821.225030 | 5821.2250 | 5821.225030 |
+
+- Independent: a quadrature in polar form about the edge, in `tests/net_runoff.rs`; the kept far edge in closed form.
+- Refused still, by the same name: a ball that shrinks to nothing less past the edge's end than the end face stands out
+  (14 to 1 onto an end bowed out by 3); a chain of several links, so a law of several stations.
+- sampled: the round's net under Sample (the kinds `BlendFace::sampled` names; Prove beside it). Under Prove the Boolean
+  still owes `NurbsEdgeFoot` and `NetGap`, both pending sites of its own. retries: none. splits: none.
+- slow-downs: none for a body built before. The operation alone, release, instructions, scx main, this row, and the pin bce254529d,
+  measured before PF7005 and PF7782:
+
+| case | mode | main | this row | pin |
+|---|---|---|---|---|
+| constant 5 on nets, no run-off | Sample | 0.241 G | 0.241 G | 7.080 G |
+| constant 12 on nets | Sample | 1.535 G (rolled past) | 1.150 G | 0.208 G |
+| constant 12 on nets | Prove | 1.643 G (rolled past) | 1.160 G | |
+| law 1 to 14 on planes | Sample | 0.080 G | 0.080 G | 0.558 G |
+| law 1 to 14 on nets | Sample, Prove | refused, 0.058 G, 0.083 G | 1.603 G, 1.831 G | refused, 0.142 G |
+| the same on the box, end bowed out by 3 | Sample, Prove | refused | 7.818 G, 9.798 G | not asked |
+| the same, bowed in by 3 | Sample, Prove | refused | 2.134 G, 2.395 G | not asked |
+
+  So the constant round past a net side costs 5.5 times the pin's (7.4 times before this row), and a net end the body reaches past costs
+  five times a flat one: five rounds of 64 enclosures of its first partials, the region's faces and edges enclosed, a net
+  fitted to half the tolerance, and one more cut.
+- Built now as well, on nets, at the volume of the body on planes: case-lab `ratio_edge_20` 6919.590447.

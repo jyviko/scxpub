@@ -486,6 +486,9 @@ scx variable_fillets edge_four_t50_linear_nurbs
 scx variable_fillets edge_four_t50_smooth_nurbs
 scx variable_fillets edge_four_t70_linear_nurbs
 scx variable_fillets edge_four_t70_smooth_nurbs
+scx variable_fillets edge_past_side_90_r14_nurbs
+scx variable_fillets edge_past_side_96_r12_nurbs
+scx variable_fillets edge_past_side_96_r14_nurbs
 scx variable_fillets edge_t25_linear_nurbs
 scx variable_fillets edge_t25_smooth_nurbs
 scx variable_fillets edge_t50_linear_nurbs
@@ -520,6 +523,7 @@ scx variable_fillets ratio_arc_5
 scx variable_fillets ratio_arc_5_nurbs
 scx variable_fillets ratio_arc_closed
 scx variable_fillets ratio_arc_closed_nurbs
+scx variable_fillets ratio_edge_20_nurbs
 scx variable_fillets ratio_edge_5_nurbs
 scx variable_fillets ratio_edge_closed_nurbs
 scx variable_fillets ratio_step_2_nurbs
