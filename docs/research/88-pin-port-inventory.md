@@ -153041,6 +153041,58 @@ test of each open plane face, not measured on other shells.
 - **Scope**: only an answer that is empty or of touches alone, after the sides' reading failed. **Not covered**: an answer that has a curve but misses another start is still taken (row PF7637). Where the sides and the fitted form both answer with touches alone, the two are not compared. A point whose kind cannot be decided leaves no start.
 - Tests: scx-ssi `general/tests/rim_lost.rs`, `general/tests/rim_contact.rs`, `general/rims/rise.rs` `reach_tests`. sampled: none added. retries: none. pin-shape: none.
 - Cost, not measured: a pair the sides give no answer for has its points classified again, and one next to a stretch pays a pcurve and up to some hundreds of enclosures; a pair whose fitted form gives touches alone pays the sides' reading.
+
+## PF7632 as built (12-23, area-window-raise-1): a window inside a profile on a partial wall stays open
+
+- The exact wrap (`emboss_cylinder`) found a profile on a partial wall by one point of it and never asked whether a window lay inside it.
+  Raised it built across the window; sunk it was refused, since the window's own space counted as breaking out of the body. The pin
+  (bce254529d) answers the same way, and its raised body fails its own check (docs/12 `emboss-wrap-covers-a-window-in-the-wall`).
+- `outline::lies` now says which loops of the face lie inside the profile (`Lies::On { turn, round }`), and is `Unknown` where a loop is told
+  to be neither in nor out.
+- Raised, such a profile is bent past both ends of the slab over the wall and met with it. The slab is the one `emboss` cuts its pieces
+  from (`slab::slab`), so an opening goes on the same way in both routes: square to the wall. It is made once, and only for such a profile.
+- Sunk, the tool is the whole profile as before. What it holds outside the body may be bounded by the wall and by the faces at the sides of
+  the windows it is drawn round, read from the Boolean's lineage; any other face of the body there is still `Meets`. So a profile sunk deeper
+  than a pocket is refused at the pocket's floor, as before and as at the pin.
+- Each face at the window's sides is named by a `ProfileClipped`, as in `emboss`.
+- A loop inside a profile is not always a window (`wrap/within.rs`). The face across each of its edges says which: it falls away from the wall
+  (`convex_along` convex, proved along the whole edge) at an opening, and rises from it (concave) at the foot of something standing. An edge that is
+  neither, a tangent one, is `Unsettled`. Only a window's sides may bound what a sunk profile holds outside the body.
+- Sunk round a boss, the profile is bent past both ends of the slab over the wall and met with it, as raised round a window; the slab has its windows
+  closed (`slab::slab`, `shut`) and leaves out the bosses. So the land under a boss's foot stays, square to the wall, and a window beside it is still cut
+  with its own sides. The boss's sides are named by `ProfileClipped`. Before, on main too, the cut ran under the boss and cut it off the body.
+- Refused up front as `Meets`: raised round a boss (as before, by a Boolean); sunk round a boss and a window that share a rim.
+- Other faces of the wall inside a profile, a printed patch or the land in a groove or a hollow boss, are the wall: raised and sunk with it, and a printed
+  outline names nothing.
+- Such a face is the wall only where that is bounded and proved (area-lab-window-raise-5). `apart`: the centre's offset at either end of the
+  face's own length along its axis, and the radius's difference with what the lean takes off it, added; within the tolerance or it is no wall. The
+  offset is convex along the axis, so the ends bound it, and it does not depend on which point of the axis or which way along it the cylinder is written
+  with. Before, the axes were compared at one origin with a dot product above `1 - 1e-8`: a pocket's floor leaning 1e-4 rad, 0.6 to 0.9 um under the
+  wall, passed for wall. The bound is rounded up, in intervals from the difference of the two origins, so a drift a rounding past the tolerance is seen
+  far from the origin too; the length is the box of the face's own trims in uv, whose height is the length along the axis (against it on a reversed cylinder, whose `v` runs down its frame's z), so nothing is searched.
+  What is not proved within the tolerance is a floor. `outline::inside`: every edge of it, whole, is a side of the loop the profile is drawn round or inside that loop, in boxes halved until
+  each is clear of the loop or within the tolerance of it. The profile's boundary is proved clear of the loop by the same tolerance, so it is clear of the
+  face. An edge on both sides of the loop, or one that follows it unshared, is `Unsettled`. An edge shared with the
+  loop says which side the face is on only where the two are all it bounds. A floor that is no wall bounds the sink: `Meets`.
+- Unchanged: a profile across a window's side is `CrossesEdge`.
+- Tests (`emboss_wrap`): one window in a rod, a tube, a bore and with slanted ends, raised and sunk, on two turns, each against its closed
+  volume, clean under the full check and open at three depths; two windows, one of them in the profile's own hole; a pocket shallower
+  than the depth and a thin tube.
+  A boss alone and beside a window, on a rod, a tube and in a bore, on two turns: one lump, closed volume, solid under the foot, eight or four sides
+  named; beside a shallow pocket, a thin tube's window, or a window on the same rim, `Meets`. A printed patch, a groove round land, a hollow boss.
+  A pocket's floor of the wall's radius leaning 1e-4 rad under it, written three ways: sunk by 1 `Meets`, raised by 1 the closed volume. Land parted from the
+  wall by a groove 0.01 wide, straight, raised and
+  sunk by 0.5, and slanted, sunk: closed volumes (raised over slanted land the slab's offset is refused, at any width of groove). Units: `apart` at the origin and 2^24 from it, either lean;
+  `apart`
+  against sampled points of leaning, offset cylinders; `inside` on a printed patch in, beside, across and along a loop.
+  Reversed cylinders (area-lab-window-raise-8): `same_wall` on one leaning patch written forward and, mirrored, reversed, past the zone and within it;
+  and a leaning pocket's floor on a mirrored rod, sunk `Meets`, raised the closed volume, as on the rod itself.
+- Not done: more of the wall that lies where the sketch touches it is still `AmbiguousWall`, as at the pin.
+- sampled: none new. retries: none. slow-downs: a raised profile round a window makes the slab and one more Boolean (not measured: main's
+  answer there was wrong); every profile on a partial wall asks where one point of each loop lies.
+  Sunk round a boss, the same slab and Boolean. Round any loop, each edge of it is asked how it turns, and each edge of another face on the
+  wall's cylinder is placed against each loop the profile is drawn round.
+
 ## PF7319 as built (12-23): the plan's reads at a chain's end are proofs in Prove
 
 The plan reads where a rail crosses a smooth seam near its chain's end, and decides whether the cap cuts the rail, the ball rolls on, or
