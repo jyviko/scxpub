@@ -24105,7 +24105,16 @@ impl Insert<'_> {
     ) -> Result<Vec<FaceId>, InsertError> {
         // each face, the box of its plain cuts, that with the gaps' cuts, and where the gaps lie
         let mut asked: Vec<(FaceId, Option<Extent2d>, Extent2d, Vec<Extent2d>)> = Vec::new();
-        for end in all.iter().flatten().flat_map(BlendFace::ends) {
+        let plan = self.plan;
+        let ends = all.iter().enumerate().flat_map(|(chain, faces)| {
+            let trace = plan.chains().get(chain).and_then(|c| c.trace());
+            faces.iter().flat_map(move |f| {
+                let mut runs = trace.into_iter().flat_map(|t| t.runs());
+                let held = runs.any(|r| r.covers(f.sole()) && r.blend().held_along());
+                f.ends().iter().map(move |end| (held, end))
+            })
+        });
+        for (held, end) in ends {
             let gap = match end {
                 FaceEnd::SideCut {
                     gap: Some(SideGap::Patch { at }),
@@ -24118,16 +24127,16 @@ impl Insert<'_> {
                     Some(at) => Some(self.gap_box(all, face, at, cut, b, budget)?),
                     None => None,
                 };
-                // row PF1992: no more of the face than the cut uses. The box the cut was searched
-                // in is wide of it by up to the wall's own size, where a wall that narrows (a
-                // loft's) folds
+                // row PF1992: a held chamfer's cut takes no more of the face than it uses. The box
+                // it was searched in is wide of it by up to the wall's own size, where a wall that
+                // narrows (a loft's) folds
                 let own = &self
                     .draft
                     .face(face)
                     .ok_or(InsertError::Loop { face })?
                     .record()
                     .surface;
-                let used = cut.on_face().and_then(|c| {
+                let used = cut.on_face().filter(|_| held).and_then(|c| {
                     let b = c.enclose_boxed_over(cut.over().min(), cut.over().max());
                     Extent2d::from_bounds(b.x.lo, b.y.lo, b.x.hi, b.y.hi)
                 });
