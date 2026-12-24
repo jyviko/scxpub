@@ -114,7 +114,7 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, NurbsCurve};
 use scx_nurbs_surface::patch_tree::patch_box;
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
-use scx_ssi::analytic::Contact;
+use scx_ssi::analytic::{Contact, IntersectionCurve};
 use scx_surface::{Cylinder, Plane, Surface, SurfaceError};
 
 use crate::error::{LocalCause, LocalDefect, LocalError, LocalRefusal};
@@ -2511,30 +2511,70 @@ fn off_tube(faces: &[(scx_brep::Face<'_>, Vec<Point3>)], other: &Cylinder, tol: 
 
 /// Whether the whole of NURBS face `face`'s surface `net` over its uv box keeps further from
 /// the axis of the hole `faces` ([`tube_of`]) than its radius, both faces' accuracies and the
-/// tolerance ([`filled_clear`]). A piece is outside when all its control points lie past one
-/// plane that far from the axis (they hold the piece, [`Hull::range_along`], rounded
-/// outward), the plane square to the way from the axis to the piece's middle; a piece not shown
-/// so is halved both ways. A point of the surface found nearer, or a piece no longer than the
-/// tolerance still undecided, is not shown (`false`). Each piece charges one unit of the
-/// operation's budget.
-///
-/// [`Hull::range_along`]: scx_nurbs_surface::hull::Hull::range_along
+/// tolerance ([`filled_clear`]): [`net_keeps_off`] over the box. Each piece read charges one
+/// unit of the operation's budget.
 fn net_off_tube(
     work: &mut Work<'_, '_>,
     face: scx_brep::Face<'_>,
     net: &NurbsSurface<3>,
     faces: &[(scx_brep::Face<'_>, Vec<Point3>)],
 ) -> Result<bool, LocalError> {
+    let (Some(tube), Some(over)) = (tube_of(faces), face.uv_box()) else {
+        return Ok(false);
+    };
+    let own = |f: scx_brep::Face<'_>| Ivl::from(f.accuracy().map_or(0.0, |a| a.length().mm()));
+    let bored = faces.iter().map(|(g, _)| own(*g).hi).fold(0.0, f64::max);
+    let reach = Ivl::from(bored) + own(face) + Ivl::from(tube.radius) + Ivl::from(work.tol);
+    let tol = work.tol;
+    net_keeps_off(net, over, &tube, reach, tol, &mut || {
+        if work.stop.check().is_err() {
+            return Err(LocalError::Stopped);
+        }
+        Ok(work.budget.charge(1).map_err(CurveError::Exhausted)?)
+    })
+}
+
+/// The part of `net`'s own domain along `axis` that a trim over `lo..=hi` reads, and how far
+/// the rows at the domain's two ends may stand apart where the trim takes both for one line.
+/// A trim that reaches or passes the cut of a net that repeats along `axis` is read a whole
+/// period, for every point past the cut is evaluated at its image in the domain; `None` for one
+/// that leaves a domain that does not repeat, or whose cut's gap has no bound.
+fn read_along(net: &NurbsSurface<3>, axis: ParamAxis, lo: f64, hi: f64) -> Option<(f64, f64, f64)> {
+    let d = net.knot_vector(axis).domain();
+    let (a, b) = (d.min(), d.max());
+    if net.period(axis).is_none() {
+        (a <= lo && hi <= b).then_some((lo, hi, 0.0))
+    } else if a < lo && hi < b {
+        Some((lo, hi, 0.0))
+    } else {
+        Some((a, b, net.cut_gap(axis)?))
+    }
+}
+
+/// Whether `net` over the trim box `over` keeps further than `reach` from `tube`'s axis, over
+/// the tube's length. A piece is outside when all its control points lie past one plane that far
+/// from the axis (they hold the piece, [`Hull::range_along`]), the plane square to the way from
+/// the axis to the piece's middle, both sides of the comparison rounded outward; a piece not
+/// shown so is halved both ways. A point of the surface found nearer, or a piece no longer than
+/// `tol` still undecided, is not shown (`false`). `charge` is asked once a piece.
+///
+/// [`Hull::range_along`]: scx_nurbs_surface::hull::Hull::range_along
+fn net_keeps_off(
+    net: &NurbsSurface<3>,
+    over: Extent2d,
+    tube: &Tube,
+    reach: Ivl,
+    tol: f64,
+    charge: &mut dyn FnMut() -> Result<(), LocalError>,
+) -> Result<bool, LocalError> {
     use scx_nurbs_surface::{bezier::patch_on, hull::Hull};
-    let Some(tube) = tube_of(faces) else {
+    let (Some((ulo, uhi, ugap)), Some((vlo, vhi, vgap))) = (
+        read_along(net, ParamAxis::U, over.x_min(), over.x_max()),
+        read_along(net, ParamAxis::V, over.y_min(), over.y_max()),
+    ) else {
         return Ok(false);
     };
-    let Some(over) = face.uv_box().and_then(|b| b.intersect(net.domain())) else {
-        return Ok(false);
-    };
-    let own = |f: scx_brep::Face<'_>| f.accuracy().map_or(0.0, |a| a.length().mm());
-    let reach =
-        faces.iter().map(|(g, _)| own(*g)).fold(0.0, f64::max) + own(face) + tube.radius + work.tol;
+    let reach = reach + Ivl::from(ugap) + Ivl::from(vgap);
     // The box cut at the net's knots: each piece on one span both ways.
     let cells = |axis: ParamAxis, lo: f64, hi: f64| -> Vec<(usize, f64, f64)> {
         let t = net.knots(axis);
@@ -2545,8 +2585,7 @@ fn net_off_tube(
             .filter(|(_, a, b)| a < b)
             .collect()
     };
-    let us = cells(ParamAxis::U, over.x_min(), over.x_max());
-    let vs = cells(ParamAxis::V, over.y_min(), over.y_max());
+    let (us, vs) = (cells(ParamAxis::U, ulo, uhi), cells(ParamAxis::V, vlo, vhi));
     let mut todo: Vec<_> = us
         .iter()
         .flat_map(|u| vs.iter().map(move |v| (*u, *v)))
@@ -2554,34 +2593,40 @@ fn net_off_tube(
     if todo.is_empty() {
         return Ok(false);
     }
+    let dot = |x: Vec3, y: Vec3| {
+        Ivl::from(x.x) * Ivl::from(y.x)
+            + Ivl::from(x.y) * Ivl::from(y.y)
+            + Ivl::from(x.z) * Ivl::from(y.z)
+    };
+    let o = Vec3::new(tube.o.x, tube.o.y, tube.o.z);
+    // The axis runs this far from `o` at most, the ends' own rounding within a `reach`.
+    let run = Ivl::from(tube.t0.abs().max(tube.t1.abs())) + reach;
     while let Some(((su, u0, u1), (sv, v0, v1))) = todo.pop() {
-        if work.stop.check().is_err() {
-            return Err(LocalError::Stopped);
-        }
-        work.budget.charge(1).map_err(CurveError::Exhausted)?;
+        charge()?;
         let Some(hull) = patch_on(net, su, sv, Point2::new(u0, v0), Point2::new(u1, v1))
             .and_then(|p| Hull::of(&p, 0.0))
         else {
             return Ok(false);
         };
         let (um, vm) = (0.5 * (u0 + u1), 0.5 * (v0 + v1));
-        let off = face.surface().point(Point2::new(um, vm)) - tube.o;
+        let Ok(mid) = net.point([um, vm], [Approach::Above; 2]) else {
+            return Ok(false);
+        };
+        let off = Point3::from_array(mid) - tube.o;
         let Some((far, way)) = (off - tube.a * off.dot(tube.a)).length_and_unit() else {
             return Ok(false);
         };
-        if far.is_nan() || far <= reach {
+        if far.is_nan() || far <= reach.lo {
             return Ok(false);
         }
+        // `way` is any direction: its own length and its lean along the axis are counted.
         let way = way.as_vec();
-        let level = Ivl::from(way.x) * Ivl::from(tube.o.x)
-            + Ivl::from(way.y) * Ivl::from(tube.o.y)
-            + Ivl::from(way.z) * Ivl::from(tube.o.z);
-        // `way` is square to the axis only to its rounding, over the tube's own length.
-        let lean = way.dot(tube.a).abs() * tube.t0.abs().max(tube.t1.abs());
-        if (hull.range_along(way) - level).lo > reach + lean {
+        let lean = Ivl::from(dot(way, tube.a).mag()) * run;
+        let tube_top = dot(way, o) + lean + dot(way, way).sqrt() * reach;
+        if hull.range_along(way).lo > tube_top.hi {
             continue;
         }
-        let small = hull.bbox().is_none_or(|b| b.max_length() <= work.tol);
+        let small = hull.bbox().is_none_or(|b| b.max_length() <= tol);
         if small || !(u0 < um && um < u1 && v0 < vm && vm < v1) {
             return Ok(false);
         }
@@ -5149,9 +5194,9 @@ fn enclose_arc(
 /// The piece within its reach of every point of `on`, each given with that reach.
 fn piece_through<'p>(
     work: &mut Work<'_, '_>,
-    pieces: &'p [scx_ssi::analytic::IntersectionCurve],
+    pieces: &'p [IntersectionCurve],
     on: &[(Point3, f64)],
-) -> Option<&'p scx_ssi::analytic::IntersectionCurve> {
+) -> Option<&'p IntersectionCurve> {
     pieces.iter().find(|pc| {
         on.iter().all(|&(p, reach)| {
             work.foot_on(&pc.curve, p)
@@ -5236,10 +5281,10 @@ fn arc_between(
 
 /// The closed piece nearest `at`.
 fn closed_near(
-    pieces: &[scx_ssi::analytic::IntersectionCurve],
+    pieces: &[IntersectionCurve],
     at: Point3,
-) -> Result<Option<&scx_ssi::analytic::IntersectionCurve>, LocalError> {
-    let mut best: Option<(f64, &scx_ssi::analytic::IntersectionCurve)> = None;
+) -> Result<Option<&IntersectionCurve>, LocalError> {
+    let mut best: Option<(f64, &IntersectionCurve)> = None;
     for pc in pieces {
         if pc.curve.domain().period().is_none() {
             continue;
@@ -5492,7 +5537,7 @@ fn ring_chain(
     };
     // The closed piece nearest the first junction.
     let m0 = mid(nth(&chain.joins, 0)?)?;
-    let mut best: Option<(f64, &scx_ssi::analytic::IntersectionCurve)> = None;
+    let mut best: Option<(f64, &IntersectionCurve)> = None;
     for pc in &pieces {
         if pc.curve.domain().period().is_none() {
             continue;
@@ -7830,7 +7875,11 @@ fn band_try(
         let s = work.surface_of(*f)?;
         let nurbs = matches!(s, Surface::Nurbs(_));
         let round = is_blend(s);
-        if !(nurbs || round || is_analytic(s)) || matches!(s, Surface::Torus(_)) {
+        // A sphere only in an open chain: a closed one may go round its pole or over its seam.
+        if !(nurbs || round || is_analytic(s))
+            || matches!(s, Surface::Torus(_))
+            || (cap.is_some() && matches!(s, Surface::Sphere(_)))
+        {
             return Ok(None);
         }
         if nurbs {
@@ -7983,7 +8032,7 @@ fn band_try(
             return Ok(None);
         }
         let gap = gap_edge(body, r)?;
-        let NewCurve::Pieces(mut pieces, _) = work.section(gap, r.face, cap_face, &corners)? else {
+        let NewCurve::Pieces(pieces, _) = work.section(gap, r.face, cap_face, &corners)? else {
             return Ok(None);
         };
         // Feet by the operation's inversion, which a traced (NURBS) piece needs.
@@ -8001,17 +8050,18 @@ fn band_try(
             }
         }
         // No one piece holds both ends where the cap's or side's own seam cuts the section
-        // between them (a ball's seam under a wall's lobe, row PF7689): the pieces joined there.
-        let section = if let Some(pc) = through {
-            pc.curve.clone()
+        // between them (a ball's seam under a wall's lobe, row PF7689): an open chain takes the
+        // two pieces joined there, where nothing else goes on from the seam.
+        let found = if let Some(pc) = through {
+            side_arc(work, r, &pc.curve, pa, pb)?
+                .map(|(run, against)| (pc.curve.clone(), run, against))
+        } else if cap.is_none() {
+            let supports = [work.surface_of(r.face)?.clone(), cap_s.clone()];
+            arc_over_seam(work, r, &pieces, &supports, [pa, pb])?
         } else {
-            pieces.retain(|pc| pc.contact != Contact::Tangent);
-            let Some((joint, _)) = work.across_joint(&pieces, [pa, pb]) else {
-                return Ok(None);
-            };
-            joint
+            None
         };
-        let Some((run, against)) = side_arc(work, r, &section, pa, pb)? else {
+        let Some((section, run, against)) = found else {
             return Ok(None);
         };
         let Some((curve, ivl)) = run.build(work)? else {
@@ -8053,6 +8103,123 @@ fn band_try(
         places,
         spokes: extended,
     }))
+}
+
+/// Side `r`'s new edge between `ends` where a seam of one of `supports` cuts its section with
+/// the cap between them: the section's two pieces joined at the cut, the run on them, and
+/// whether it goes against them. The two pieces of a loop the seam cuts twice, joined at either
+/// cut, are the loop whole, and its arc is chosen as on a loop left whole ([`side_arc`]).
+/// `None` where [`only_joints`] finds no cut, or where a cut is on no seam ([`on_seam`]).
+fn arc_over_seam(
+    work: &mut Work<'_, '_>,
+    r: &Run,
+    pieces: &[IntersectionCurve],
+    supports: &[Surface; 2],
+    ends: [Point3; 2],
+) -> Result<Option<(Curve, ArcRun, bool)>, LocalError> {
+    let tol = work.tol;
+    let mut near = |pc: &IntersectionCurve, p: Point3| -> Result<bool, LocalError> {
+        let foot = work.foot_within(&pc.curve, p, Some(&pc.span))?;
+        Ok(foot.foot().distance <= tol)
+    };
+    let cuts = only_joints(pieces, ends, tol, &mut near)?;
+    for (_, cut) in &cuts {
+        let mut seam = false;
+        for s in supports {
+            let (uv, _) = work.foot(s, *cut)?;
+            seam |= on_seam(s, uv, *cut, tol);
+        }
+        if !seam {
+            return Ok(None);
+        }
+    }
+    let Some(([x, y], _)) = cuts.first() else {
+        return Ok(None);
+    };
+    let (Curve::Nurbs(first), Curve::Nurbs(then)) = (&x.curve, &y.curve) else {
+        return Ok(None);
+    };
+    // Only a piece taken over the whole of its curve is joined at its curve's end.
+    let whole = |n: &NurbsCurve<3>, span: Extent1d| {
+        let near = |a: f64, b: f64| (a - b).abs() <= f64::EPSILON * (1.0 + a.abs());
+        near(n.domain().min(), span.min()) && near(n.domain().max(), span.max())
+    };
+    if !(whole(first, x.span) && whole(then, y.span)) {
+        return Ok(None);
+    }
+    let Ok(joint) = first.joined(then, tol) else {
+        return Ok(None);
+    };
+    let joint = Curve::Nurbs(Arc::new(joint));
+    let arc = side_arc(work, r, &joint, ends[0], ends[1])?;
+    Ok(arc.map(|(run, against)| (joint, run, against)))
+}
+
+/// The two of `pieces` that hold `ends`, in the order one runs into the other, and the point
+/// where it does, for each cut they meet at: one, or the two of a loop. Empty unless each end is
+/// on one piece alone (a tangent one holds none), the two are different, they meet only end to
+/// start, and no other piece, tangent or not, comes within `tol` of a cut: what goes on from a
+/// cut is then the only thing that does, whatever order the pieces come in. `near` answers
+/// whether a piece comes within the tolerance of a point.
+fn only_joints<'p>(
+    pieces: &'p [IntersectionCurve],
+    ends: [Point3; 2],
+    tol: f64,
+    near: &mut dyn FnMut(&IntersectionCurve, Point3) -> Result<bool, LocalError>,
+) -> Result<Vec<([&'p IntersectionCurve; 2], Point3)>, LocalError> {
+    let mut at: [Vec<usize>; 2] = [Vec::new(), Vec::new()];
+    for (k, pc) in pieces.iter().enumerate() {
+        for (end, held) in ends.iter().zip(&mut at) {
+            if pc.contact != Contact::Tangent && near(pc, *end)? {
+                held.push(k);
+            }
+        }
+    }
+    let ([a], [b]) = (&at[0][..], &at[1][..]) else {
+        return Ok(Vec::new());
+    };
+    if a == b {
+        return Ok(Vec::new());
+    }
+    let tips = |pc: &IntersectionCurve| [pc.span.min(), pc.span.max()].map(|t| pc.curve.point(t));
+    let (pa, pb) = (nth(pieces, *a)?, nth(pieces, *b)?);
+    let ([a0, a1], [b0, b1]) = (tips(pa), tips(pb));
+    let meet = |p: Point3, q: Point3| p.distance(q) <= tol;
+    // Start to start or end to end, or a piece closed on itself: no one way on.
+    if meet(a0, b0) || meet(a1, b1) || meet(a0, a1) || meet(b0, b1) {
+        return Ok(Vec::new());
+    }
+    let mut cuts = Vec::with_capacity(2);
+    if meet(a1, b0) {
+        cuts.push(([pa, pb], a1));
+    }
+    if meet(b1, a0) {
+        cuts.push(([pb, pa], b1));
+    }
+    for (k, pc) in pieces.iter().enumerate() {
+        for (_, cut) in &cuts {
+            if k != *a && k != *b && near(pc, *cut)? {
+                return Ok(Vec::new());
+            }
+        }
+    }
+    Ok(cuts)
+}
+
+/// Whether `p`, at `uv` on `s`, is within `tol` of a seam of `s`: the line a direction that
+/// repeats starts at.
+fn on_seam(s: &Surface, uv: Point2, p: Point3, tol: f64) -> bool {
+    let d = s.domain();
+    let start = |d: ParamDomain| match d {
+        ParamDomain::Periodic { base, .. } => Some(base),
+        _ => None,
+    };
+    let lines = [
+        start(d.u).map(|u| Point2::new(u, uv.y)),
+        start(d.v).map(|v| Point2::new(uv.x, v)),
+    ];
+    let mut lines = lines.into_iter().flatten();
+    lines.any(|q| s.point(q).distance(p) <= tol)
 }
 
 /// A band side's new edge on its section `c` with the cap, from `from` to `to`: of the two arcs

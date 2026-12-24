@@ -161627,12 +161627,19 @@ A mirrored cone's face could not be moved at all: `replace::placed_within` read 
   20 cos(pi/8) = 18.4776 of the bore's axis.
 - **Rounds.** They are not kept past their radius, so they come off the cavity's source as open bands. Three refusals: a stored round's
   rails were not known as its supports; a band's cap or side could not be a sphere; and a wall's section with the ball comes in two pieces
-  where the ball's own seam cuts it. The pieces are now joined there (`Work::across_joint`); no seam is moved.
+  where the ball's own seam cuts it. The pieces are now joined there (`arc_over_seam`), only where the cut is on a seam of one of the two
+  faces and no third piece comes to it, whatever order the pieces come in; no seam is moved. Here the seam cuts the loop twice, and the
+  joined loop's arc is chosen as on a loop left whole. A ball bounds an open band only: a closed one could go round its pole.
 - **Bore.** The features are split off and the bore filled, which asked for proof that the fill stays clear of the walls; none was
   given for a net. `net_off_tube` bounds the wall's distance from the axis over the whole of its uv box by the control hulls of its
-  halved pieces, against the radius, both accuracies and the tolerance. A wall not shown clear is refused as before.
+  halved pieces, against the radius, both accuracies and the tolerance, both sides rounded outward. A trim that reaches the cut of a net
+  that repeats is read over the whole turn, with the gap at the cut counted. A wall not shown clear is refused as before.
 - Volumes, scx | by integral | pin: rounds 16280.214754 | 16280.2160 | 16280.201; rounds at 1.5 24033.875952 | 24033.8765 | not run;
   bore and ball 20912.224579 | 20912.2250 | 20912.219; bore alone 20905.984046 | 20905.9866 | not run.
+- The two bore-only volumes stand 2.6e-3 under the integral. The integral is not the cause (8000 heights and the limit differ by 4e-5)
+  and nor is the mass (stated error 2e-6 with the ball). Over the walls it is some 2e-7 of depth, under the tolerance their offsets
+  are fitted to, and Prove's and Sample's bodies with bore and ball differ by 3.8e-3 between them. So the fit is the likely
+  cause; it is not proved.
 - Bores by their distance from the waists, no ball: 0.01 inside builds, 20919.191847 (by integral 20919.1944); 5e-7 inside, touching and
   0.001 across are refused (`TopologyChanges`, `NonManifold`, `ClosedTraced`).
 - Tests: `scx-offset/tests/acid_tower_shells.rs`. Sampled: none new. Retries: none.

@@ -5636,7 +5636,7 @@ impl Work<'_, '_> {
     /// against its root, row PF3146: one piece per turn, the edge running over several). Each
     /// joint is C0 at the shared point; the joined curve's deviation is the largest of its
     /// pieces' where they were sampled. `None` where no such run holds both ends.
-    pub(crate) fn across_joint(
+    fn across_joint(
         &mut self,
         pieces: &[IntersectionCurve],
         ends: [Point3; 2],

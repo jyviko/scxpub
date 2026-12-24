@@ -140,6 +140,7 @@ fn a_bore_not_shown_clear_of_the_walls_is_refused_or_right() {
                 (v - want).abs() <= 5e-3,
                 "past by {past}: {v:.9}, {want:.9}"
             );
+            sound(&format!("past by {past}"), &s);
         }
     }
 }

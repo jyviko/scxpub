@@ -1990,9 +1990,11 @@ enum Side {
         uv: Extent2d,
         keep: f64,
     },
-    /// A notch's ceiling ([`ceiling_lens`]): the grown bore meets the moved skin below the
-    /// moved ceiling all over, in closed form, so there is no material for the ceiling to
-    /// bound and nothing of the result is left to read.
+    /// A notch's ceiling ([`ceiling_lens`]): in closed form, the moved skin stands over the
+    /// grown bore no higher than the section tolerance above the moved ceiling. An upper excess
+    /// of zero or less proves that there is no material for the ceiling to bound; one above zero,
+    /// up to that tolerance, is a remnant allowed to go, not one shown to be absent. Either way
+    /// nothing of the result is left to read.
     Ceiling,
 }
 

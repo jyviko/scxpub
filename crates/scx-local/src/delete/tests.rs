@@ -18,19 +18,22 @@ use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
+use scx_num::interval::Ivl;
 use scx_num::math::Affine;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{KnotVector, NurbsCurve};
-use scx_nurbs_surface::ParamAxis;
+use scx_nurbs_surface::{NurbsSurface, ParamAxis};
+use scx_ssi::analytic::{Contact, IntersectionCurve};
 use scx_surface::{Cone, Cylinder, Plane, Sphere, Surface, Torus};
 
 use super::Held;
 use super::flat::Flat;
 use super::{
-    Band, Distances, Plan, RING_PIECES, Stretch, anchored, arc_between, keeps_out, misses_boxes,
-    nearest_run, net_apart, outside_trim, planning, surface_pieces, within,
+    Band, Distances, Plan, RING_PIECES, Stretch, Tube, anchored, arc_between, keeps_out,
+    misses_boxes, nearest_run, net_apart, net_keeps_off, on_seam, only_joints, outside_trim,
+    planning, surface_pieces, within,
 };
 use crate::error::{LocalDefect, LocalError};
 
@@ -1754,7 +1757,7 @@ fn a_degree_one_net_that_bends_inside_is_not_bounded_by_its_rim() {
         })
         .collect();
     let points = scx_nurbs_surface::Net::new(3, 3, points).unwrap();
-    let net = scx_nurbs_surface::NurbsSurface::new(kv.clone(), kv, points, None).unwrap();
+    let net = NurbsSurface::new(kv.clone(), kv, points, None).unwrap();
     assert!(!super::ruled(&Surface::Nurbs(Arc::new(net.clone()))));
     let sheet = scx_make::nurbs_sheet(net, None, &mut PlainCx::new().cx(&Document::default()))
         .unwrap()
@@ -1831,4 +1834,176 @@ fn bezier2(points: &[[f64; 2]]) -> Curve2 {
     Curve2::Nurbs(Arc::new(
         NurbsCurve::new(knots, points.to_vec(), None).unwrap(),
     ))
+}
+
+/// A wall up `z` from 0 to 10 over the circle of radius 2 about `(5, 0)`, a net that repeats
+/// every 1 in `u`, whose cut stands at the angle `cut` (radians) round the circle.
+fn closed_wall(cut: f64) -> NurbsSurface<3> {
+    let knots = |t: &[f64], p| KnotVector::new(p, t.to_vec()).unwrap();
+    let h = std::f64::consts::FRAC_1_SQRT_2;
+    let (mut points, mut weights) = (Vec::new(), Vec::new());
+    for k in 0..9 {
+        let a = cut + f64::from(k % 8) * std::f64::consts::FRAC_PI_4;
+        let (r, w) = if k % 2 == 0 { (2.0, 1.0) } else { (2.0 / h, h) };
+        for z in [0.0, 10.0] {
+            points.push([5.0 + r * fmath::cos(a), r * fmath::sin(a), z]);
+            weights.push(w);
+        }
+    }
+    let u = [
+        0.0, 0.0, 0.0, 0.25, 0.25, 0.5, 0.5, 0.75, 0.75, 1.0, 1.0, 1.0,
+    ];
+    NurbsSurface::new(
+        knots(&u, 2),
+        knots(&[0.0, 0.0, 1.0, 1.0], 1),
+        scx_nurbs_surface::Net::new(9, 2, points).unwrap(),
+        Some(scx_nurbs_surface::Net::new(9, 2, weights).unwrap()),
+    )
+    .unwrap()
+    .with_period(ParamAxis::U)
+    .unwrap()
+}
+
+/// A trim that runs over the cut of a closed net has its nearest part past the cut: a hole
+/// that touches the wall there, or clears it by less than the tolerance, is never shown clear,
+/// wherever the net is cut (1253W on row PF7689: the box cut to the domain dropped that part).
+#[test]
+fn a_trim_over_the_cut_of_a_closed_wall_is_read_past_it() {
+    let clear = |net: &NurbsSurface<3>, trim: [f64; 2], r: f64, from: f64| {
+        let over = Extent2d::from_bounds(trim[0], 0.0, trim[1], 1.0).unwrap();
+        let tube = Tube {
+            o: Point3::new(0.0, 0.0, from),
+            a: Vec3::new(0.0, 0.0, 1.0),
+            radius: r,
+            t0: -1.0 - from,
+            t1: 11.0 - from,
+        };
+        let reach = Ivl::from(r) + Ivl::from(1e-6);
+        net_keeps_off(net, over, &tube, reach, 1e-6, &mut || Ok(())).unwrap()
+    };
+    // The same part of the wall, three quarters of a turn about the point (3, 0) nearest the
+    // axis: over the cut at (7, 0), and clear of a cut a quarter turn before it.
+    let pi = std::f64::consts::PI;
+    let over_cut = (closed_wall(0.0), [0.875, 1.625]);
+    let beside = (closed_wall(1.5 * pi), [0.125, 0.875]);
+    for (net, trim) in [&over_cut, &beside] {
+        for from in [0.0, 3e4] {
+            for r in [3.0 - 5e-7, 3.0, 3.001] {
+                assert!(!clear(net, *trim, r, from), "{trim:?}, r {r}, from {from}");
+            }
+            assert!(clear(net, *trim, 2.9, from), "{trim:?}, from {from}");
+        }
+    }
+    // Far from the axis and clear of the cut, the trim alone is read; up to the cut or past
+    // it, the whole turn.
+    let net = &over_cut.0;
+    assert!(clear(net, [0.8, 0.95], 3.2, 0.0));
+    assert!(!clear(net, [0.8, 1.0], 3.2, 0.0));
+    assert!(!clear(net, [0.8, 1.05], 3.2, 0.0));
+    // A trim past the end of a net that does not repeat is not read at all.
+    let open = net.clone().opened([true, false]);
+    assert!(clear(&open, [0.8, 1.0], 3.2, 0.0));
+    assert!(!clear(&open, [0.8, 1.05], 2.0, 0.0));
+}
+
+/// The straight piece from `p` to `q`.
+fn straight(p: [f64; 3], q: [f64; 3], contact: Contact) -> IntersectionCurve {
+    let knots = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+    IntersectionCurve {
+        curve: Curve::Nurbs(Arc::new(NurbsCurve::new(knots, vec![p, q], None).unwrap())),
+        span: Extent1d::new(0.0, 1.0).unwrap(),
+        contact,
+        near: mm(0.0),
+        on_surfaces: None,
+        pcurves: [None, None],
+    }
+}
+
+/// Two pieces are joined at a cut only where nothing else goes on from it, whichever order the
+/// pieces come in (1253W on row PF7689).
+#[test]
+fn a_section_goes_on_over_a_cut_by_its_only_continuation() {
+    let (o, at) = ([0.0; 3], [1.0, 0.0, 0.0]);
+    let ends = [Point3::new(0.5, 0.0, 0.0), Point3::new(1.5, 0.0, 0.0)];
+    let joined = |pieces: &[&IntersectionCurve], ends: [Point3; 2]| {
+        let pieces: Vec<IntersectionCurve> = pieces.iter().map(|p| (*p).clone()).collect();
+        let mut near = |pc: &IntersectionCurve, p: Point3| {
+            let foot = pc.curve.invert_within(
+                p,
+                Some(&pc.span),
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )?;
+            Ok(foot.foot().distance <= 1e-6)
+        };
+        only_joints(&pieces, ends, 1e-6, &mut near)
+            .unwrap()
+            .into_iter()
+            .map(|(pair, cut)| (pair.map(|pc| pc.curve.point(0.5)), cut))
+            .collect::<Vec<_>>()
+    };
+    let joint = |pieces: &[&IntersectionCurve]| joined(pieces, ends);
+    let cross = Contact::Transversal;
+    let a = straight(o, at, cross);
+    let b = straight(at, [2.0, 0.0, 0.0], cross);
+    let want = vec![(ends, Point3::new(1.0, 0.0, 0.0))];
+    assert_eq!(joint(&[&a, &b]), want);
+    assert_eq!(joint(&[&b, &a]), want);
+    // Another piece leaving the cut, running into it, running through it, or touching it.
+    let others = [
+        straight(at, [1.0, 1.0, 0.0], cross),
+        straight([1.0, 1.0, 0.0], at, cross),
+        straight([1.0, -1.0, 0.0], [1.0, 1.0, 0.0], cross),
+        straight([1.0, -1.0, 0.0], [1.0, 1.0, 0.0], Contact::Tangent),
+    ];
+    for c in &others {
+        for order in [[&a, &b, c], [&a, c, &b], [c, &a, &b], [&b, c, &a]] {
+            assert_eq!(joint(&order), vec![]);
+        }
+    }
+    // One further off does not count.
+    let far = straight([1.0, 0.1, 0.0], [1.0, 1.0, 0.0], cross);
+    assert_eq!(joint(&[&far, &a, &b]), want);
+    // An end on two pieces, on none but a tangent one, and two pieces that start at the cut.
+    assert_eq!(joint(&[&a, &b, &b]), vec![]);
+    let touching = straight(at, [2.0, 0.0, 0.0], Contact::Tangent);
+    assert_eq!(joint(&[&a, &touching]), vec![]);
+    // A loop cut twice goes on at each cut; a third piece at either leaves no way.
+    let bent = |mid: [f64; 3]| {
+        let mut pc = straight(o, at, cross);
+        let knots = KnotVector::new(1, vec![0.0, 0.0, 0.5, 1.0, 1.0]).unwrap();
+        let points = vec![[2.0, 0.0, 0.0], mid, o];
+        pc.curve = Curve::Nurbs(Arc::new(NurbsCurve::new(knots, points, None).unwrap()));
+        pc
+    };
+    let to = [2.0, 0.0, 0.0];
+    let long = straight(o, to, cross);
+    let round = bent([1.0, 1.0, 0.0]);
+    let over = [Point3::new(1.0, 0.0, 0.0), Point3::new(1.0, 1.0, 0.0)];
+    let cuts = |pieces: &[&IntersectionCurve]| -> Vec<Point3> {
+        let found = joined(pieces, over);
+        found.into_iter().map(|(_, cut)| cut).collect()
+    };
+    let (far_cut, near_cut) = (Point3::from_array(to), Point3::from_array(o));
+    assert_eq!(cuts(&[&long, &round]), vec![far_cut, near_cut]);
+    assert_eq!(cuts(&[&round, &long]), vec![far_cut, near_cut]);
+    let third = straight(o, [-1.0, 0.0, 0.0], cross);
+    assert_eq!(cuts(&[&long, &round, &third]), vec![]);
+    assert_eq!(cuts(&[&third, &round, &long]), vec![]);
+    let back = straight(at, o, cross);
+    assert_eq!(joint(&[&back, &b]), vec![]);
+}
+
+/// A ball's seam is the meridian its turns start at, and no other line on it.
+#[test]
+fn a_cut_is_on_a_balls_seam_only_at_the_start_of_its_turn() {
+    let ball = Surface::Sphere(Sphere::new(upright(), mm(5.0), Sense::Forward).unwrap());
+    let (base, period) = match ball.domain().u {
+        scx_num::domain::ParamDomain::Periodic { base, period, .. } => (base, period),
+        d => panic!("{d:?}"),
+    };
+    for (turn, want) in [(0.0, true), (1e-3, false), (0.5, false), (1.0, true)] {
+        let uv = Point2::new(base + turn * period, 0.1);
+        assert_eq!(on_seam(&ball, uv, ball.point(uv), 1e-6), want, "{turn}");
+    }
 }
