@@ -2178,3 +2178,87 @@ fn a_wall_between_two_chamfers_moves_any_way_by_any_step() {
         }
     }
 }
+
+/// A leaning post of radius 10 from -8.5 to 8.5 along its axis,
+/// both rims chamfered by 0.75, has one cap and its chamfer scaled together about the post's
+/// middle. The chamfers' seams stand at an angle on their surfaces, as after a turn of the
+/// seam; the replacement carries that angle only between equal frames, and a scale leaves the
+/// frame as it was. The volume is the cylinder's and the two frusta's.
+#[test]
+fn a_cap_and_its_chamfer_scaled_together_keep_the_seam() {
+    use scx_num::math::Affine;
+    use scx_num::vector2d::Point2;
+    use scx_planar::{Region, Segment};
+
+    let q = Point2::new;
+    let profile = [
+        q(0., -8.5),
+        q(9.25, -8.5),
+        q(10., -7.75),
+        q(10., 7.75),
+        q(9.25, 8.5),
+        q(0., 8.5),
+    ];
+    let sides = profile
+        .iter()
+        .zip(profile.iter().cycle().skip(1))
+        .map(|(&a, &b)| Segment::line(a, b))
+        .collect();
+    let (s, c) = scx_num::fmath::sin_cos(0.025);
+    let axis = Vec3::new(s, 0., c);
+    let out = Vec3::new(axis.z, 0., -axis.x);
+    let body = with_cx(|cx| {
+        let region = Region::new(sides, vec![], cx.doc.resolution()).unwrap();
+        let frame = Frame::new(Point3::ORIGIN, out.cross(axis), out).unwrap();
+        let made = scx_make::revolve(&region, &frame, scx_make::Turn::Full, cx).unwrap();
+        let mut turned = made.body.edit();
+        for f in made.body.faces() {
+            if let Surface::Cone(c) = f.surface() {
+                let frame = c.frame().turned(-0.7).unwrap();
+                let cone = Cone::new(frame, c.radius(), c.half_angle(), c.sense()).unwrap();
+                turned.face_mut(f.id()).unwrap().surface = cone.into();
+                turned.write_pcurves(f.id(), cx.doc).unwrap();
+            }
+        }
+        turned.finish(cx.doc).map_err(|u| u.cause).unwrap().0
+    });
+    // half the post, its cap and chamfer scaled by `k`: the chamfer's cone passes radius 10
+    // at `foot`
+    let half = |k: f64| {
+        let (foot, top, r) = (17.75 * k - 10., 8.5 * k, 9.25 * k);
+        PI * (100. * foot + (top - foot) * (100. + 10. * r + r * r) / 3.)
+    };
+    close(vol(&body), 2. * half(1.));
+    let along = |f: &scx_brep::Face<'_>| {
+        let (sum, n) = f.uses().fold((0., 0.), |(s, n), u| {
+            (s + (u.start().point() - Point3::ORIGIN).dot(axis), n + 1.)
+        });
+        sum / n
+    };
+    for end in [-1., 1.] {
+        let mut picked: Vec<_> = body
+            .faces()
+            .filter(|f| !matches!(f.surface(), Surface::Cylinder(_)) && along(f) * end > 0.)
+            .map(|f| (f.id(), f.surface().clone()))
+            .collect();
+        assert_eq!(picked.len(), 2);
+        for k in [0.9875, 0.995, 0.998, 0.999, 1.001, 1.002, 1.005, 1.0125] {
+            let by = Affine::uniform_scaling(Point3::ORIGIN, k).unwrap();
+            picked.reverse();
+            let scaled: Vec<_> = picked
+                .iter()
+                .map(|(f, s)| (*f, s.transformed(&by).unwrap().0))
+                .collect();
+            let made = replace(&body, &scaled).unwrap_or_else(|e| panic!("{end} {k}: {e:?}"));
+            close(vol(&made.body), half(1.) + half(k));
+            let back = replace(&made.body, &picked).unwrap_or_else(|e| panic!("{end} {k}: {e:?}"));
+            close(vol(&back.body), vol(&body));
+            for b in [&made.body, &back.body] {
+                assert_eq!(b.vertices().len(), body.vertices().len());
+                let check = with_cx(|cx| scx_check::check(b, cx, Scope::Full).unwrap());
+                assert!(check.is_clean(), "{end} {k}: {check:?}");
+                assert_eq!(check.class, Class::Solid);
+            }
+        }
+    }
+}
