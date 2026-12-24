@@ -893,6 +893,7 @@ mod seam_tangency;
 mod shared;
 mod shoulder_off;
 mod slot_corner;
+mod stated_node;
 mod survey_ceiling;
 mod tangent;
 mod through_share;

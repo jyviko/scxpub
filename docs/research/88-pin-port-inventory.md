@@ -152718,6 +152718,60 @@ stations, so that was square in them at each place. PF7656 leaves out the spans 
   twice). slow-downs: an oblique sweep whose path the rough bounds do not prove clear of itself is read twice. No pin function was
   ported.
 
+## PF7109 as built (12-23): a round of 0.25 at the touch, its section ended at the stated node
+
+- Case: PF6586's body at d = 50, both edges rounded 0.25. The two rounds' nets stand 2e-6 off each other where their surfaces
+  touch, at the crossing of their rails, so the nets' own section is a hyperbola that passes that point 2.7e-3 by and leaves
+  the round 3e-3 short of it. PF6586 stated the crossing as a node, but took it only with the nets' touch within the resolution
+  of it; here that touch is 1.9e-5 away, and the blend was refused (`blend_crease`). The pin rolls the ball over the touch.
+- `touch_end::stated_node`: the end is the point stated, where both surfaces hold it within the resolution, and has two lengths.
+  `by`, how far off the curve may pass, from the gap, the planes' angle and the relative second form enclosed over the disc
+  (`passes`); `held`, the disc about it over which the surfaces are proved within the resolution of each other.
+- `March::tie`: a crossing of an extent's side inside `held` is where the curve passes the end. The arc is cut outside the disc
+  and carried on to the end by one span. The touch's form says how many arms leave the end into the extents and along which
+  directions: crossings and arms match one to one, or the pair is refused by name (`SsiError::NodeArms`).
+- `touch_end::Strip`: the arc is left only where one curve alone is proved to run into the disc: over a strip the heights'
+  difference has opposite signs along the two sides and one sign of its slope across. The span stays over that strip or in the
+  disc, read down to the points' rounding: the two overlap by 3e-7 mm at d 49.9 round 7, which parts no shorter than the
+  resolution cannot tell (refused at the origin, built 500 along x, by where the halves fell), and is recorded by its own distance from both surfaces, enclosed over its length, in either mode. No check was widened.
+- `touch_end::by_stated`: an undecided square of the survey wholly inside a stated node's disc is that node's, and makes no
+  end of its own size.
+- `Past`: only a stated tangency is read on a side up to the resolution past it. For the survey's own touches that costs 22 of
+  the 260 sizes.
+- The pair's own frame (`general::local`): far from the origin both surfaces are moved before they are traced, and the stated
+  node was not. 2000 along x it was read 1024 mm off them and never taken, at any size, since PF6586. It is moved with them now,
+  and the refusals `NodeArms` and `Ceiling` name their points in the world.
+- Coverage (12-24, review): the disc and the strip are enclosed over uv boxes proved to hold them (`cover::chart_box`). A box is
+  twice what the rates at the foot give, as before; the inverse rates are then enclosed over it, and no parameter can leave it on the
+  way out if the greatest of them times the disc's reach (and the foot's own offset) stays inside. Else it is widened to what they ask
+  for and read again, six times at most. A net whose `u` slows tenfold beside the touch took four times the old box, and a ridge of two
+  resolutions there went unseen. Past a domain's side the box holds the end pieces continued.
+- Accounting (12-24, review): a stated end has a disc only where the surfaces' curves are proved to cross its rim four times
+  (`four_ways`), one crossing an arm. The survey leaves an undecided square to the end only once the whole pair of pieces lies over the
+  disc, on its sheets (`TouchEnd::takes`; a larger pair is halved), and where no side of the extents crosses the disc but those the end
+  stands on. The curves the march answers then cross the rim by each arm that leads into the extents, once, or it refuses
+  (`March::all_by_each`). In Sample an answer read after that refusal stands only if its own curves do too (`by_arms`).
+- The sides in the disc (12-24, review of 1246I): the rim does not show a piece that a side cuts out of a curve with both its ends on
+  it (a side that dips past the lower curve beside the touch and comes back, or runs straight just past the top of it). No curve over
+  the disc is closed, so what it holds is known by its ends: `touch_end::sides::ends` counts those on the extents' sides, from the
+  sign of the heights' difference, or of its derivative along the side, over pieces of it. Where the count is not proved (a side that
+  touches a curve, a crossing at the rim or at a corner of the extents) the disc has no chart and no square is left to the end. Where
+  it is, the march finds as many arcs ending there, before it carries any on to the node, or refuses, and `by_arms` asks as many of an
+  answer.
+- A curve's end at the node pays for none of these in `by_arms` (12-24, review of 1251O): two halves of the upper curve, each run into
+  the node, stood for the lower piece's two ends. No reading asked after the refusal is told of the node, so none has an end there that is
+  known to stand for one on a side. Such an end is taken only where the count is 0.
+- A crossing of the rim is an arm's only where the ball that holds it, about the control points of the piece it was halved to, is
+  nearer that arm than any other (`AtRim`). All crossings are found, in the march's curves and in an answer's, by halving their pieces
+  until each lies inside, outside, or only nears or leaves the end, by its control points (`Branch::crosses`). The march was read at its
+  vertices before, with half a chord assumed for how far the curve stands off it between two. What is bounded is the curve answered;
+  that it is the surfaces' own is each span's certificate, proved in Prove and sampled in Sample (`Owed::MarchCert`), as everywhere.
+- Which side of the rim a point is on is read off its enclosed distance (12-24, review of 1255R). Where that does not tell, the pieces
+  that near or leave the end are read on as one until it does, over a knot too; a curve that starts, ends or turns there has no answer.
+- A pair refused for any other cause while a stated end is owed its arms is refused as `NodeArms` (`touch_end::owing`), the budget and
+  the stop apart: an answer read in its place in Sample is then held to `by_arms` too, for every stated end with a disc.
+- The box over a disc is `cover::chart_box`, shared with PF7997, rounded outwards.
+
 ## PF7480 as built (2026-12-23): a boss run up to the crest of a round held as a net ends on it
 
 - Fault: an extrude to the next face takes a face as its stop when every normal of it is at most a quarter turn (and 1e-7) from the way

@@ -696,11 +696,16 @@ fn a_crossing_with_one_end_off_the_patch_is_refused_there() {
                 point: vs[0].p,
                 uv: [vs[0].uv, vs[0].q],
                 err: 1e-3,
+                by: 1e-3,
+                held: 0.0,
+                chart: None,
+                crossed: 0,
+                owes: false,
             });
         }
         let end = vs[4].p;
         let ends = [super::End::Rim(crate::general::Rim::A); 2];
-        let got = super::branch(&o, vs, ends, false, &c, claim, nodes);
+        let got = super::branch(&o, vs, ends, false, &c, claim, &nodes);
         let past = x > 1001.2;
         match got {
             Ok(Some(b)) => {
