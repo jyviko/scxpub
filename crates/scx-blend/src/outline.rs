@@ -34,6 +34,15 @@
 //! (row `PF6378`), a cylinder the round ends beside on the plane tangent to it there (a lip's
 //! rounded nose, [`crate::free_cap::ledge_plane`]).
 //!
+//! **Nets** (row `PF7782`). Along a straight edge a face written as a net is read on the plane
+//! its own corners span ([`crate::own_plane`]), with nothing recognized in the net, so it and
+//! the plane it stands for are one answer with geometry promotion on or off. A net proved off
+//! that plane is a curved face: the round rolls past, as beside a curved face of any kind, and
+//! warns that the rim was not kept ([`NotHonoured::EdgeRolledPast`]). One proved neither rolls
+//! past with that warning too under Prove, the proof owed ([`Owed::NetPlaneUntold`]); under
+//! Sample it keeps the rim where every point tried on the net is within the tolerance, decided at
+//! the site [`DecisionSite::NetOwnPlane`].
+//!
 //! **Built** as the edge roll's ball ([`crate::on_edge`], the concave twin: the ball resting on
 //! the kept face and touching a sharp edge, recorded as [`MadeBlend::OnEdge`]): the section
 //! region `P F (arc) Q`, `P` on the edge, `F` the ball's foot on the kept face and `Q` the rim,
@@ -78,8 +87,8 @@
 //! the ball's torus, recorded as the rolled blend between the two faces continued.
 //!
 //! **Not taken here** (rolled past, as on main): a round of several edges, a chamfer or a law,
-//! a NURBS face or rim, an open circular edge other than above, an end vertex of more than
-//! three edges. But a lone round along a straight edge, wider than a face beside it that is a
+//! a NURBS face about an axis, a NURBS rim, an open circular edge other than above, an end vertex of more
+//! than three edges. But a lone round along a straight edge, wider than a face beside it that is a
 //! net not proved a plane, up to a rim of that face as above, is refused under [`EdgeOverflow::KeepEdges`]
 //! ([`RollWhy::FarEdge`], row `PF7881`): the ball that touches the rim is not built beside a
 //! curved face, and the one rolled past is not what was asked. (Wider than a flat face beside a
@@ -100,6 +109,7 @@ use scx_brep::{Brep, EdgeId, EdgeShape, Entity, FaceId, FaceSide, VertexId};
 use scx_curve::{Curve, Line};
 use scx_make::{Span, Turn, extrude, revolve};
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::{DecisionSite, Owed};
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::{Frame, Sense};
 use scx_num::interval::Ivl;
@@ -112,10 +122,13 @@ use scx_surface::{Surface, pcurve_of};
 use crate::chain::{decide_sides, read};
 use crate::crease::CreaseError;
 use crate::on_edge::{EndCut, RolledPast, Sect, Swept, Touch, face_edges, faces_of};
+use crate::own_plane::OwnPlane;
 use crate::{
     Bend, BlendAsk, BlendOptions, EdgeOverflow, EdgeRoll, InsertError, MadeBlend, MadeFace,
     MadeFill, Overflow, Plan, RollWhy,
 };
+
+mod sampled;
 
 /// What [`keep`] answers: the body, its changes, the made faces and fills (none).
 type Kept = (Brep, scx_brep::Changes, Vec<MadeFace>, Vec<MadeFill>);
@@ -906,10 +919,10 @@ fn from_axis(curve: &Curve, (lo, hi): (f64, f64), (o, a): (Point3, Vec3)) -> Ivl
     if l <= h { Ivl::new(l, h) } else { boxed }
 }
 
-/// The ball of `plan`'s lone round touching a face's far edge, where the round keeps it
-/// (module docs: **Decided**); `None` where it rolls past. The band check
-/// ([`crate::band_cut`]) is not read for such a round: as the pin's, it reads the kept
-/// round's rails, which do not run past the face.
+/// Whether `plan`'s lone round touches a face's far edge and keeps it (module docs:
+/// **Decided**); `false` where it rolls past. The band check ([`crate::band_cut`]) is not read
+/// for a kept round: as the pin's, it reads the kept round's rails, which do not run past the
+/// face.
 ///
 /// # Errors
 ///
@@ -919,10 +932,71 @@ pub(crate) fn decided(
     plan: &Plan,
     asks: &[BlendAsk],
     opts: &BlendOptions,
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<bool, InsertError> {
+    let settled = settled(body, plan, asks, opts, budget, cx)?;
+    Ok(matches!(settled, Some(Settled::Kept(_))))
+}
+
+/// [`taken`] with a net told neither on nor off its plane decided.
+enum Settled {
+    /// The round keeps the rim its ball touches.
+    Kept(Box<Touch>),
+    /// The round rolls past the rim of this edge's round and says so; `untold` where a net was
+    /// told neither way and no point tried decided it, so that the choice owes its proof.
+    Past { edge: EdgeId, untold: bool },
+}
+
+/// [`taken`], a net proved neither on nor off its plane (row `PF7782`) decided at the site's one
+/// fork: Sample by the points tried; Prove rolls past.
+fn settled(
+    body: &Brep,
+    plan: &Plan,
+    asks: &[BlendAsk],
+    opts: &BlendOptions,
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<Option<Settled>, InsertError> {
+    let (t, seen) = match taken(body, plan, asks, opts, cx.promotes(), budget, cx.stop)? {
+        Some(Taken::Kept(t)) => return Ok(Some(Settled::Kept(t))),
+        Some(Taken::Past(edge)) => {
+            return Ok(Some(Settled::Past {
+                edge,
+                untold: false,
+            }));
+        }
+        Some(Taken::Untold(t, seen)) => (t, seen),
+        None => return Ok(None),
+    };
+    let asked = cx.fork_decision(
+        DecisionSite::NetOwnPlane,
+        seen,
+        |_, _| Ok::<_, InsertError>(false),
+        |_, lic, seen| sampled::keeps(lic, seen),
+    )?;
+    let untold = !asked.is_sampled();
+    Ok(Some(if cx.settle(asked, None) {
+        Settled::Kept(t)
+    } else {
+        Settled::Past {
+            edge: t.edge,
+            untold,
+        }
+    }))
+}
+
+/// What the round is taken for, read once and with nothing noted; `None` where the outline does
+/// not take it.
+fn taken(
+    body: &Brep,
+    plan: &Plan,
+    asks: &[BlendAsk],
+    opts: &BlendOptions,
     promotes: bool,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Option<Touch>, InsertError> {
+) -> Result<Option<Taken>, InsertError> {
     if opts.edge_overflow != EdgeOverflow::KeepEdges {
         return Ok(None);
     }
@@ -994,6 +1068,18 @@ pub(crate) fn curved_side(
     }))
 }
 
+/// What the outline takes a round for ([`touch`]).
+enum Taken {
+    /// The ball touches the rim: the round keeps it.
+    Kept(Box<Touch>),
+    /// It would, were each face the plane its corners span, but a net is proved off that plane
+    /// (row `PF7782`): the round rolls past, as beside any curved face, and says so.
+    Past(EdgeId),
+    /// The same with a net proved neither on nor off its plane: the ball that touches the rim if
+    /// it is on it, and whether every point tried on such nets is ([`OwnPlane::Untold`]).
+    Untold(Box<Touch>, bool),
+}
+
 /// The edge and radius of `plan`'s round where it is a lone constant circular convex round off
 /// a face (the pin's `edges.len() == 1`, its session's one solver, a `ConstantRadius` solver of
 /// a `Circular` section); `None` otherwise.
@@ -1031,9 +1117,19 @@ pub(crate) fn keep(
     budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Kept>, InsertError> {
-    let Some(t) = decided(body, plan, asks, opts, cx.promotes(), budget, cx.stop)? else {
-        cx.stop.check()?;
-        return Ok(None);
+    let t = match settled(body, plan, asks, opts, budget, cx)? {
+        Some(Settled::Kept(t)) => *t,
+        Some(Settled::Past { edge, untold }) => {
+            if untold {
+                cx.scratch.rest_on(Owed::NetPlaneUntold);
+            }
+            rolled_past(edge, cx);
+            return Ok(None);
+        }
+        None => {
+            cx.stop.check()?;
+            return Ok(None);
+        }
     };
     let (e, r) = (t.edge, t.r);
     let res = cx.doc.resolution();
@@ -1156,14 +1252,19 @@ pub(crate) fn roll_past(
     }
     // asked to keep the far edge, the round rolled past it: the pick is named (row `PF5959`)
     if opts.edge_overflow == EdgeOverflow::KeepEdges {
-        cx.scratch.note_warning(Warning {
-            entity: Entity::Edge(e),
-            kind: WarningKind::PickNotHonoured {
-                why: NotHonoured::EdgeRolledPast,
-            },
-        });
+        rolled_past(e, cx);
     }
     Ok(Some((done, changes, made, Vec::new())))
+}
+
+/// Notes that the round of edge `e`, asked to keep the far edge, rolls past it.
+fn rolled_past(e: EdgeId, cx: &mut Cx<'_>) {
+    cx.scratch.note_warning(Warning {
+        entity: Entity::Edge(e),
+        kind: WarningKind::PickNotHonoured {
+            why: NotHonoured::EdgeRolledPast,
+        },
+    });
 }
 
 /// The rolled-past round's definition (row `PF5931`): the ball rolling between the kept face
@@ -1217,6 +1318,9 @@ struct Setup {
     c2: Point2,
     ends3: [Point3; 2],
     rims: [Vec<Point2>; 2],
+    /// The nets among the round's two faces and its ends, each with how it stands to the plane
+    /// its own corners span, which the section is read on (row `PF7782`).
+    nets: Vec<(FaceId, OwnPlane)>,
 }
 
 /// The section of the round of radius `r` on convex edge `e` where the outline reads one
@@ -1256,8 +1360,13 @@ fn setup(
     let arc = matches!(curve, Curve::Circle(_));
     let mut ends: Vec<FaceId> = Vec::new();
     let mut ledges = [None, None];
+    let mut nets: Vec<(FaceId, OwnPlane)> = Vec::new();
+    // how near its plane a net is held: closer than the zone the section is read to
+    let held = body.resolution().approx().mm();
+    let chord = ed.end().point() - ed.start().point();
     if !closed {
-        for (v, ledge) in [vs, ve].into_iter().zip(&mut ledges) {
+        let at = [(ed.start(), chord), (ed.end(), -chord)];
+        for ((v, ledge), (vertex, inward)) in [vs, ve].into_iter().zip(&mut ledges).zip(at) {
             let others: Vec<FaceId> = faces_at(body, v)
                 .into_iter()
                 .filter(|f| f != fa && f != fb)
@@ -1275,7 +1384,18 @@ fn setup(
                 // through the vertex (rows PF6133, PF6378): cut by that plane, as the free
                 // cap and the crease trim cut a round there, so the end is one law whether
                 // the round fits its face or keeps the far edge
-                *ledge = crate::free_cap::ledge_plane(body, plan, v, e);
+                let own = crate::own_plane::of_net(body, *g, vertex.point(), None, inward, held);
+                let on = |own: &OwnPlane| matches!(own, OwnPlane::On { .. });
+                if !own.as_ref().is_some_and(on) {
+                    *ledge = crate::free_cap::ledge_plane(body, plan, v, e);
+                }
+                // a net end: the plane its own corners span through the vertex (row PF7782)
+                if ledge.is_none()
+                    && let Some(own) = own
+                {
+                    *ledge = Some(own.plane());
+                    nets.push((*g, own));
+                }
                 if ledge.is_none() {
                     return Ok(None);
                 }
@@ -1313,12 +1433,23 @@ fn setup(
         };
         (Spine::Straight { du }, spine_curve, over)
     };
-    let Ok(rd) = read(body, e, interval.min(), budget, stop) else {
+    let Ok(mut rd) = read(body, e, interval.min(), budget, stop) else {
         return Ok(None);
     };
     let Ok((sides, _)) = decide_sides(body, e, &rd, r) else {
         return Ok(None);
     };
+    // a net along a straight edge: the section is read on the plane the edge and the face's own
+    // corners span, whatever the net's normal at the edge's start (row PF7782)
+    if let Spine::Straight { du } = spine {
+        for (face, n) in rd.faces.iter().zip(&mut rd.n) {
+            let Some(own) = crate::own_plane::of_net(body, *face, p3, Some(du), *n, held) else {
+                continue;
+            };
+            *n = own.plane().1;
+            nets.push((*face, own));
+        }
+    }
     let sect = match spine {
         Spine::Straight { du } => {
             let x = rd.n[0] - du * rd.n[0].dot(du);
@@ -1361,7 +1492,9 @@ fn setup(
             return Ok(None);
         };
         let takes = match (spine, s) {
-            (Spine::Straight { du }, Surface::Plane(_)) => n.dot(du).abs() <= DIR_TOL,
+            (Spine::Straight { du }, Surface::Plane(_) | Surface::Nurbs(_)) => {
+                n.dot(du).abs() <= DIR_TOL
+            }
             (Spine::Turned { a, .. }, Surface::Plane(_)) => n.cross(a).length() <= DIR_TOL,
             (Spine::Turned { o, a }, Surface::Cylinder(cy)) => {
                 let za: Vec3 = cy.frame().z().into();
@@ -1424,6 +1557,7 @@ fn setup(
         c2,
         ends3,
         rims,
+        nets,
     }))
 }
 
@@ -1444,7 +1578,7 @@ fn touch(
     promotes: bool,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Option<Touch>, InsertError> {
+) -> Result<Option<Taken>, InsertError> {
     let Some(Setup {
         tol,
         closed,
@@ -1463,6 +1597,7 @@ fn touch(
         c2,
         ends3,
         rims,
+        nets,
     }) = setup(body, plan, e, r, budget, stop)?
     else {
         return Ok(None);
@@ -1620,10 +1755,22 @@ fn touch(
             },
         ),
     };
-    let Some(kept_as) = body.face(kept).map(|f| f.surface().clone()) else {
+    if nets
+        .iter()
+        .any(|(_, own)| matches!(own, OwnPlane::Off { .. }))
+    {
+        return Ok(Some(Taken::Past(e)));
+    }
+    // a net kept is rested on as the plane its corners span, which holds it
+    let own = nets.iter().find(|(f, _)| *f == kept).map(|(_, own)| own);
+    let kept_as = match own.map(OwnPlane::plane) {
+        Some((at, normal)) => crate::own_plane::surface(at, normal),
+        None => body.face(kept).map(|f| f.surface().clone()),
+    };
+    let Some(kept_as) = kept_as else {
         return Ok(None);
     };
-    Ok(Some(Touch {
+    let touch = Box::new(Touch {
         edge: e,
         kept,
         kept_as,
@@ -1650,6 +1797,15 @@ fn touch(
         r,
         kept_centre: None,
         kept_side: side_k,
+    });
+    // whether a net is proved neither on nor off its plane, and all its points tried are on it
+    let mut untold = nets.iter().filter_map(|(_, own)| match own {
+        OwnPlane::Untold { seen, .. } => Some(*seen),
+        OwnPlane::On { .. } | OwnPlane::Off { .. } => None,
+    });
+    Ok(Some(match untold.next() {
+        None => Taken::Kept(touch),
+        Some(first) => Taken::Untold(touch, first && untold.all(|seen| seen)),
     }))
 }
 
@@ -1689,6 +1845,8 @@ fn rolled(
         c2,
         ends3: _,
         rims,
+        // (none about an axis)
+        nets: _,
     }) = setup(body, plan, e, r, budget, stop)?
     else {
         return Ok(None);

@@ -216,6 +216,7 @@ scx cylinder_out_of_nowhere f2_20_nurbs
 scx cylinder_out_of_nowhere f2_3
 scx cylinder_out_of_nowhere f2_30
 scx cylinder_out_of_nowhere f2_35
+scx cylinder_out_of_nowhere f2_35_nurbs
 scx cylinder_out_of_nowhere f2_3_nurbs
 scx cylinder_out_of_nowhere f2_8
 scx cylinder_out_of_nowhere f2_8_nurbs
@@ -223,6 +224,7 @@ scx cylinder_out_of_nowhere f2_9_5
 scx cylinder_out_of_nowhere f2_9_5_nurbs
 scx cylinder_out_of_nowhere lip12_f2_28
 scx cylinder_out_of_nowhere lip12_f2_29
+scx cylinder_out_of_nowhere lip12_f2_29_nurbs
 scx cylinder_out_of_nowhere top_used_t10_h30
 scx cylinder_out_of_nowhere top_used_t10_h30_nurbs
 scx cylinder_out_of_nowhere union_f2_9

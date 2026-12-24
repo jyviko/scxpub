@@ -155360,3 +155360,27 @@ well, were still refused as a thin wall.
 - Truths: `swept/pair/tests.rs` (the ellipses' crossing at `y = 1` and touch at `y = 15` in closed form, seams on it and 1e-9 to 0.3 off it,
   both orders, whole closed walls); `scx-make/tests/walls_on_one_sweep.rs` (the union's volume by the ellipses' segments).
 - retries: none. sampled: none. pin-shape: none.
+
+
+## PF7782 as built (12-24)
+
+A lone convex round bigger than the wall beside it keeps the wall's far edge (PF3892) on nets as on
+stored planes. `scx_blend::outline::setup` read its section on stored planes alone, so on nets the
+round rolled past the edge and said nothing: seven recorded calls, 9296.0766 for 9313.0480,
+9205.0174 for 9262.6659 and 9337.6759 for 9342.3571.
+
+- `scx_blend::own_plane::of_net` makes a plane from the body's own points (the asked edge's line, or
+  a vertex, and the face's other vertices) and bounds the net's control points from it by the
+  resolution. Nothing is looked for in the net, so the geometry promotion switch changes nothing.
+- On the plane: the section is read there and the round keeps the edge. Off it, by a point proved
+  off it and inside the face's loops: the round rolls past as beside any curved face, now with the
+  `EdgeRolledPast` warning. Neither: Prove rolls past with the warning and owes `NetPlaneUntold`;
+  Sample keeps the edge where every point tried is within the resolution, decided at the site
+  `NetOwnPlane` (31).
+- Straight edges only. A net about an axis is read as before: a disc with a bite written as nets
+  is refused (`NotPlane`), and closed rims on nets are refused at the seam (`trace_at_seam`).
+- The case lab's `f2_35_nurbs` and `lip12_f2_29_nurbs` (PF7094), refused before, build the ledge:
+  130677.550054 and 126241.952967, the closed forms and the planes' own. PF7094's two points as
+  wide as the end cap stay refused.
+- Test change: `net_end_overflow` and `overflow`'s round past a wall written as nets expected the
+  round rolled past by default; they ask for `RollPast` now, their sizes unchanged.
