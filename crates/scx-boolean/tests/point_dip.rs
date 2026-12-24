@@ -683,9 +683,8 @@ fn a_rim_dipping_past_the_resolution_builds_wherever_its_seam_stands() {
 
 /// A cube wholly inside a block or a cylinder, its one corner on the other's skin from within
 /// (PF7363, review 1241P): the difference keeps the skin and the cavity's walls both, meeting
-/// at that point, one vertex they share, on a flat face and on a curved one. Before, neither
-/// held the other's point and the Full check found the two touching (`ShellsTouch`). The other
-/// operations keep one of the two boundaries and hold no touch.
+/// at that point, one vertex they share, on a flat face and on a curved one. The other operations
+/// keep one of the two boundaries and hold no touch.
 #[test]
 fn a_cavitys_corner_on_the_skin_from_within_is_one_vertex_of_both() {
     let at = [10.0, 10.0, 10.0];

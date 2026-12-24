@@ -18,8 +18,10 @@
 //! **The narrow loft** has half-size 8 at the top: its wall `y = -10 + (1 - s) d(t) + 2 s` meets
 //! the plane at the two corners `(+-10, -10, 0)` alone. The block past the plane less the loft
 //! keeps the plane and the cavity's walls both, meeting at those two points: each is one
-//! vertex the two share. Before, neither held the other's point, and the Full check found the
-//! cavity and the skin touching at both (`ShellsTouch`, review 1241P).
+//! vertex the two share, and the block before it united with the loft shares them too. The
+//! Full check named the first two as touching (`ShellsTouch`, review 1241P): the cavity's walls
+//! leave the plane at so small an angle that they are within its allowance for longer than the
+//! shared vertex reaches. The union did not share them: neither side held the other's point.
 
 #![allow(
     clippy::unwrap_used,
@@ -31,7 +33,6 @@
 use std::collections::BTreeSet;
 
 use scx_boolean::{BooleanOp, boolean};
-
 use scx_brep::op::{Cx, NoTrace, PlainCx, Proofs, Scratch, Settings};
 use scx_brep::{Brep, Document};
 use scx_check::Contacts;
