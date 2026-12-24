@@ -149860,6 +149860,7 @@ A cylinder of radius 10, its wall ending at `y = s`; a bar whose square ridge to
 
 
 
+
 ## PF6944 as built (12-22, area-cone-reach-4): a face that leaves out the ruling a cone and a rod share
 
 Row PF6944 (tier S). A cone and a rod turned a hair about a shared ruling cross on it and once more beside it, with a crescent under the tolerance between. Where a face ended between the two, the closed form still named the ruling for the touch, clipped it away and answered `Empty`, which the full check reads as "these faces do not meet". Section at radius 2.5, turn 1e-3: the walls' distance changes sign 1.47e-3 off the ruling.
@@ -154881,12 +154882,6 @@ and a foot not read in closed form is judged, never passed by. This slice adds t
   with a round hole elsewhere (the pin refuses both).
   scx-offset `a_riser_the_zone_tall_to_one_ulp_builds_decided`: a tread moved to 4e-11 of a zone short of leaving a riser of the zone lands on
   the top with its warning, as Offset Face does; the move refused `GapDoesNotClose`.
-- **The Boolean's own record of such a gap, until PF7541.** It states the area on one face times the zone, short where the space's walls
-  lean (2.5e-10 mm3 of 0.0039 between walls 39 wide at 1:4). `swept.rs` `raise_films` raises every record a sweep's Boolean adds
-  (`Draft::raise_removed`) to `film_bound`: the space made longer along its end's own normal, outward, by twice the film's depth; its box
-  along the end, times that depth. The depth is the coincidence reach (largest coordinate and largest record of either body) and the tilt
-  against the end of any flat face within that reach of it, over the box of the body, the space and the result. For a flat end against a
-  flat face only: not a film at a face that is not flat or leans more than 1e-3, or along the space's sides. PF7541 bounds these in the Boolean and takes the function away.
 - **Flat nets.** The sweep reads heights over planes, and passed over a moved face that is a flat net: the same wrong body, without an error. Where
   a moved face or one beside it is a net (between net walls the space did not close, and a plane floor ended in a defect) the body is read as a
   Boolean writes its result (`scx_boolean::with_analytics`, the pin's `CopyAndAddAnalytics`, every id kept) and swept (`motion.rs` `swept`). On the
@@ -155645,10 +155640,10 @@ well, were still refused as a thin wall.
 
 - **Closed form** (`scx-ssi` `analytic/extruded/parallel.rs`): a wall's crossings of a plane along it are each kept, however near, unless one line is proved, as the extents cut it, to stand for the others within the tolerance. `parallel/fine.rs` reads a height whose side of the plane doubles do not tell on pairs of doubles, with a proved bound: one answer, more digits, on what is left of the same budget. A search that spent its budget or refused is not asked again. A rational wall is read from the numerators it is evaluated from (`w P` as stored, not taken again from its control points), and its heights are widened by how far its other rows' are from the first's moved along the sweep: a side told is every ruling's, whole, but for the sweep's climb, which the drift holds.
 - **All of a ruling** (t2 1224X): a height told holds along its whole ruling: it is widened by what the sweep climbs (`climb`) and by how far another row's points, weights included, are from the first's (`lean`). A place where the wall only comes near the plane is read where its height is least (`least`), since the search answers only where the plane may be met.
-- **The other readers** (PF7402): `swept::plane` is not asked about a net the closed form reads as an extrusion along the plane; for any other net a ruling stands only where all of its run not proved off the plane is within the tolerance of it (`one_meeting`). Tangent curves alone from the general method stand, and the answer owes `Owed::BesideTangent` (97) where a meeting beside them is not ruled out (`parallel/beside.rs`). That is read from the net's own rows, for any net of degree one along one parameter: every point between two rows is at a height between theirs, each read by `Fine`, so no net has to be near an extrusion and no limit parts one kind of wall from another. A stretch is in doubt where the rows are proved on neither side of the plane, farther than the tolerance from every curve. The Full check lists both faces of such a pair in `Findings::unchecked`: clean, and not proved. A curve answers for its own length alone (t2 1246T): what of the wall lies within the tolerance, the curve's stray charged, of the finite segment between its ends is that curve's, and nothing past them. The doubt is kept by itself (`Traced::beside`), so another debt of the tracing does not hide it; the check and the Boolean read all of an answer's debts (`Traced::debts`).
+- **The other readers** (PF7402): `swept::plane` is not asked about a net the closed form reads as an extrusion along the plane; for any other net a ruling stands only where all of its run not proved off the plane is within the tolerance of it (`one_meeting`). Tangent curves alone from the general method stand, and the answer owes `Owed::BesideTangent` (97) where a meeting beside them is not ruled out (`parallel/beside.rs`). That is read from the net's own rows, for any net of degree one along one parameter: every point between two rows is at a height between theirs, each read by `Fine`, so no net has to be near an extrusion and no limit parts one kind of wall from another. A stretch is in doubt where the rows are proved on neither side of the plane, farther than the tolerance from every curve. The Full check lists both faces of such a pair in `Findings::unchecked`: clean, and not proved. A curve answers for its own length alone (t2 1246T): what of the wall lies within the tolerance, the curve's stray charged, of the finite segment between its ends is that curve's, and nothing past them. This is a screen in working precision with stated slack, not an outward-rounded certificate: the cut by the plane's extent in particular is ordinary arithmetic. The doubt is kept by itself (`Traced::beside`), so another debt of the tracing does not hide it; the check and the Boolean read all of an answer's debts (`Traced::debts`).
 - **Not asked, and nothing owed**: a wall that passes neither test of `beside`: its first ruling does not run along the plane, and one at least of its tangent curves leaves each single ruling by more than the tolerance. Where a curve crosses the rulings each of them is on the plane somewhere, so the rows' heights tell nothing. The tangent curves stand as on main, and that no crossing is beside them is neither proved nor stated.
 - **Nothing found** (`scx_ssi::intersect`): a net wall within the tolerance of an extrusion and a plane that may meet, for which the general method finds nothing, is `Unresolved`. The Boolean calls the closed form and the general method itself and does not ask this yet: a pair left open there still comes back empty with no word.
-- **One place** (`scx-boolean` `classify::strips`, `net_gap`): between two crossings of a dip under the coincidence, a net's strip and the plane's are read as one place, as a cylinder's are. The bound is proved over the whole strip, by cells, at the reach stage 4 read the crossings at (rim records near the piece included), and so is that the net faces one way along the plane's normal all over it: one that folds over is no strip.
+- **One place** (`scx-boolean` `classify::strips`, `bent_gap`): between two crossings of a dip under the coincidence, a net's strip and the plane's are read as one place, as a cylinder's are. The bound is proved over the whole strip, by cells, at the reach stage 4 read the crossings at (rim records near the piece included), and so is that the net faces one way along the plane's normal all over it: one that folds over is no strip. Joined 12-24 with PF7411's reading of the same pairs: one function reads every surface but a plane, a cylinder and a ball against a plane, with the fold check, at that reach, whatever the number of loops. A piece not proved to face one way (folded, or up to a cone's apex) is no strip; PF7411's own, one box and the normal at its middle, took it.
 - **What the result states**: a strip left out is recorded at its area times its own proved gap where that is past the zone (`Classes::strip_gaps`), for every kind of strip. A strip proved under the zone may be a whole intersection, which is then empty and recorded, as the analytic cylinder's is.
 - Measured, a cylinder on nets, radius 2, 5e-6 into a block's top (lump 2.98e-7 mm3): the union exact; the difference off by the lump, 8.9e-7 stated (main stated nothing); the intersection empty, the lump's bound stated (main stated nothing).
 - Instructions of the operation (release, Sample, M; main f21d5371fe / this / pin bce254529d): touch, radius 20, union 15.0 / 17.0 / 102; dip 5e-6, radius 2, union refused / 50.6 / 74.1, difference 24.3 / 48.0 / 68.7; dip 5e-6, radius 200, union 16.1 / 53.6 (pin 0711cd35e3: 169), difference 14.6 / 48.7 (171); dip 1e-3, radius 20, union 16.3 / 18.7 / 120; 1 mm off, radius 200, union 9.8 / 10.3. Prove adds the same amounts.
@@ -155963,6 +155958,7 @@ planar partner. Its second part, `decide_live_faces`, classes the faces left wit
   quotient by the distance from that edge holds that curve alone. It is asked where `off_rim` finds the quotient not strictly
   signed: the two are disjoint cases of one division. Before, the two zeros of a column stood under one floor and the pair was
   refused `Uncertified`.
+- (Joined with PF6749's 12-24: read by cells, and only where the piece is proved to face one way; see there.)
 - `scx-boolean` `classify::bent_gap`: a strip of any surface against a plane, by `plane_far`'s mean value over the piece in the
   plane's own frame, with the two normals agreeing at the middle. Cylinders keep `strip_gap`, balls `ball_gap` (PF7302).
 - `scx-bodyq` `side::sides_on`: where a point recorded as a tangency is one of two crossings, the side towards the other one is clear
@@ -156091,3 +156087,144 @@ sampled: none. retries: none. slow-downs: two evaluations of a segment's polynom
   **A saved design with such a rim changes shape when it is rebuilt.**
 - Tests: `scx-repair` `round_rim` (six). sampled: none new. retries: none. slow-downs: one certified fit for each ring side (`// perf:` at the call), on loops that take the ring
   only. pin-shape: the ring's stretches are the pin's.
+## PF7541 as built (2026-12-23): a film's record bounds its whole footprint
+
+- `Removed::bound` promises the most volume a removed film held. For a coincident or lying pair (`crate::removed::films`, its dents too) it was the
+  area on one face times the zone. A pocket 39 mm wide at a plate's underside, its walls leaning in, holds `390 m - 2.5 m^2` in the web `m` thick under
+  its floor; the record read the floor, 0.0038999995 for 0.00389999975 mm3. Thicker than the zone by one unit in the last place it was short too.
+- Now (`footprint.rs`): a line along the film's normal ends on both faces, over what they share, or on something else in the film. So the film lies
+  over the shared area and the shadows of those: `shared x the most the faces part there + the sum of the shadows x the film's height`, at
+  least the zone, rounded up. A face that lies as the film does (a shelf past a step) shows its trimmed area. Any other is a wall, read as its whole
+  surface in the box of all the film can lie over, both faces and the shelves; its trim is not asked, as a gap's or a web's walls run on past it. A
+  shadow is closed for planes, cylinders, cones and balls over a plane (lean times level lines, at most `pi` times that box's diagonal; a rod along the
+  plane: both its sides over all of its length in the box), for a flat wall and a parallel rod over a rod; a torus and any other rod by cells
+  of the whole surface; a net wall has no bound, and the shadows together are no more than what the box shows the face.
+  Which faces: a chain from the shared region; a wall square to the film shows nothing and does not end it. `Removed::area` is what it was.
+- On a cylinder or a ball the same, with the area's growth off the surface. On any other surface (cone, torus, net) only the thickness is
+  bounded, not the footprint.
+- Not changed: the other records of `build.rs` (parted copies, mouths, welds, lost and pinched pairs, strips, slivers, lumps) and of
+  `lump`, `wafer`, `wedge`, `lens`: each an area bounded over a face's or a piece's box times the zone or a proved width.
+- Tests: scx-boolean `removed_features.rs`, `a_film_between_leaning_walls_*` and `a_film_between_round_walls_*`: webs and gaps of half the zone, the
+  zone and one unit either side, against closed frusta and ball segments rounded up. scx-local `sc_b36_through.rs`: the two that allowed a short record.
+  Three helpers that asked for area times zone exactly now ask for at least that: `thin_at_the_zone.rs` (a pair is read at the zone and its rounding,
+  1.4e-9 of it more; a capsule's balls lie in the film too, 7 times the rod's own), `line_join.rs` (areas compared between two orders, as the walls
+  beside a film go with the order; a touching pin shows a film 0.1 long the 0.56 it stands: 18.6 times the area's own), `removed_features.rs` (a film's own tilt).
+- sampled: none. retries: none. slow-downs: a box test and a closed form per wall beside a film left out, 256 boxes and normals for a wall that is a
+  net or a torus near it, and where a wall near it leans a box test per face of both operands (`// perf:`). A 60 x 50 x 20 plate cut half a zone short
+  of through: 3.91 -> 3.92 M instructions, leaning walls 3.98 -> 4.02; with 80 bores 30.87 -> 31.00 and 31.03 -> 31.31 (1 %). Without a film nothing changes.
+- Replaced (t2 1234X): a first rule widened the shared area by the walls' drift along its rim and charged each corner by a reach. It missed a rod that
+  comes into the film over new lengths as the height changes, and a curved corner's path, longer than its box and in two branches. Both are tests in
+  `footprint/tests.rs`, against counted volumes. The rod's whole Boolean leaves its film out as a lens, on another record, which holds the counted
+  volume (`removed_features.rs`, `a_rod_that_gains_length_*`). The new bound is looser where a wall is much longer than the film beside it. No body depends on it: only the record,
+  the mass report and warnings read it.
+- Still stated too small, as before: films on a cone, a torus or a net (the footprint is the shared area alone), until PF7597.
+- Replaced again (t2 1238D): a flat wall's trimmed area was put against the bound of its run-on; a rod's end was given a length not proved; a shelf
+  behind an upright step was not asked. Every figure is now for the same region, and those three are tests: `a_flat_wall_that_flares_*`,
+  `a_rod_is_read_over_all_the_film_can_reach`, `a_shelf_past_an_upright_step_is_in_the_film`, and a union under a flaring post.
+
+## PF7269 as built (12-23): a hollow or a loose lump a moved face passes whole
+
+A hole's wall grown or moved over a hollow in the material left the hollow's shell standing in the hole's air: a void inside a void, its volume
+taken off a second time, and the full check found nothing, since no face crosses another. One picked face was enough. A loose lump that a
+raised face takes in was counted twice the same way.
+
+- `scx_local::without_engulfed` (`engulfed.rs`), after the replacement in both routes: `move_faces` and `scx_offset`'s direct edit. The faces
+  joined by edges and vertices are one set, and the regions say which set lies in which. A closed set (each face parts two regions) the
+  edit left as it was, with nothing changed in it, is a candidate; what holds a changed face, the skin round a cavity whose wall moved
+  among it, stays where it is.
+- The edit is made on the body without the candidates its faces come near (boxes), and they are put back by a Boolean: the lumps loose in
+  its air added, the hollows in its material cut out, each with what lies in it. A face that takes space away takes material of that body, so
+  it can cut a hollow and a lump in that hollow (the lump is what cutting the hollow's air out leaves, so the cut goes through it too), and
+  no loose lump. A face that adds space can take in a loose lump and a hollow in it, and no hollow of the body. No point of a set stands for
+  the rest of it: the Boolean settles contacts at edges, at vertices and along faces.
+- Nothing of a set left: it is removed. All of every set left: the edit stands as it was, ids and all. Part of one left (a hollow the wall
+  opens, a lump that stands out of the raised roof): the Boolean's body is the answer. A set goes with all that holds it and lies in it:
+  a group whose sets are all whole is left in place and keeps its ids, a group with a cut or passed set is made anew, what in it is not cut
+  too, and the changes name one successor of each entity there; where the Boolean removed a feature under the resolution, every group near is
+  made anew. This closes the partly cut hollow and lump of PF7238 too.
+- A flat face that passes nothing but such shells is moved by the replacement and this step; PF7149's swept space counts the faces of the moved
+  faces' own shell only (`swept::Apart::Left`). `scx_offset::offset_faces` has no such step after its sweep, so its sweep (the public
+  `moved_through`) counts those shells, whole or cut (t2 1228R). Taken by the swept space, a roof stopped where two parts of a lump meet was a Boolean's
+  `Defect(Build)`, and a hollow it did not reach got new ids.
+- A web or a cap thinner than the resolution that goes with a set is on the Boolean's record and in its warnings, and the edit carries both.
+- The Boolean refuses: its refusal is the edit's, in both routes. An open sheet near the edit stands and owes `Owed::EditPairs`. A changed
+  shell that leaves the hollow it lies in whole (a loose lump moved out through the material) is not asked (PF7238).
+- Open (PF4173): a cap thinner than the resolution that a ball stands over a flat face goes without a warning, as in any union or subtract.
+- `offset_faces` was right already: its join and its winding count the hollow.
+- The pin on the same four inputs: the hole grown is right, the hole moved wrong (12, `moved-hole-keeps-swallowed-hollow`), the floor with a
+  wall and the flat on a ball refused.
+
+Tests: scx-offset `tests/swallowed_hollow.rs`, closed forms, both routes, Full clean. Sampled: none. Retries: none.
+Cost: a body of one closed shell, whatever holes it has, reads its shell count and stops. One of more shells reads its sets and boxes. A
+candidate near the moved faces pays the body without the candidates and one Boolean for the lumps, one for the hollows, twice where one shell
+is cut and another not.
+Measured (instructions:u, release, this step alone, a plate 100 x 100 x 20 whose hole grows from 3 to 3.3, or to 3.9 to cut a hollow): 49 holes
+and no hollow 2.2k beside a replacement of 5.7M; a hollow in the far corner 0.18M and one 0.3 clear of the wall 0.28M beside 0.96M; a
+hollow the wall cuts 200M, one hole or 49, nearly all of it the Boolean of the ball and the wall. That move gave a crossing body before.
+- **A loose lump beyond the body a cut runs through (row PF8040, 12-24).** Where the move passes other faces of its own lump the sweep's Boolean was cut from the
+  whole body, a separate lump too: a 20 block with a 6 x 6 boss 7 out of its bottom, the boss pushed 35 into a box standing over the block, gave 7448 for
+  7664. A cut space is now taken without the lumps loose in the outside air that no moved face is on or in (`swept.rs` `off_loose_lumps`,
+  `engulfed.rs` `loose_lumps`); they keep their ids. An added space still joins what it reaches, and a lump inside a hollow the cut opens is still cut with it.
+  Test: scx-local `a_boss_pushed_through_its_block_leaves_a_box_standing_apart_whole`, planes and nets. The pin at c72e97cac7 refuses that
+  body pushed 30 and 35, its face offset and its face transform both. One Boolean more where a cut's box
+  comes near such a lump.
+- **A boss pushed into a hollow (12-24).** The loose shells are not counted as passed, so a boss's end pushed through its foot's plane into the hollow passed only
+  that plane, which stays as it was, and the replacement, which cannot turn a boss into a pit, refused what main built. The sweep's body is now also taken where it
+  changes a loose shell. Test: scx-local `a_boss_pushed_into_a_hollow_opens_it_through_the_bottom`.
+  With a loose lump in that hollow the pin refuses the move too.
+- **A move that leaves nothing (row PF8079, 12-24).** A 20 block's face pushed 20 or more into the block swept the whole of it away, and the move, the direct
+  edit with it, gave back a body with no face. It is refused: `MoveRefusal::NoSolid`, and `OffsetError::NoSolid` from scx-offset. Where another lump is left that
+  lump is the body, the moved face kept by nothing. Tests: scx-local `a_block_pushed_right_through_itself_is_no_solid` (planes and nets), scx-offset
+  `a_lone_blocks_top_edited_past_its_bottom_is_no_solid`.
+
+## PF7238 as built (12-23), first part: a moved face that crosses another is refused by name; flat ones are swept in turn
+
+`scx_local::move_faces` gave a wrong body with no error where the swept space of PF7149 was not made: moved faces beside one another, and
+curved ones. A pocket's floor and wall moved together through the underside gave 55680 for 56400.
+
+- Flat faces beside one another: each sweeps its space on the body the faces before it moved in (`swept::in_turn`), and the spaces count as
+  PF7149's do. Of two beside one another, one adding and one cutting, the adding one goes first at a concave edge and the cutting one at a
+  convex edge, so their spaces lie beside each other. Chosen before the move is made: a space must come on a face that is not beside its own,
+  and the Boolean must change one. Otherwise the plain move is made.
+- `moved_through` says whether the way is clear or was not read (`swept::Swept`). Where it was not read, the plain move is asked whether a
+  face it changed crosses another (`motion::asked`, the pairs of `scx_check::pairs_since`, proved in both modes). No crossing: it is the
+  answer. A pair left undecided, or the search's budget spent: it stands and owes `Owed::EditPairs`. A crossing: `MoveRefusal::PassesThrough`
+  with the two faces. A hole's wall grown past a bore across it is one.
+- A face that slides in its own plane sweeps nothing, so a whole pocket moved down is its floor's move.
+- `move_faces_unread` is the same without that question, for callers that read crossings themselves: `scx-offset`'s direct edit, which opens
+  or names them, and the two places in `scx-blend` that carry a boss.
+- No retry: be1bb24375 made the plain move, found it crossing and then swept (t2 1232F). The crossing search now only refuses.
+- `scx_offset::direct::move_faces` builds flat faces beside one another that pass a third the same way; it refused them (`TopologyChanges`).
+
+Tests: scx-local `tests/moved_beside.rs`, against bodies made of plain solids, both orders of the picks, Full clean.
+Open: curved walls through a bore are refused, not built; a changed shell that leaves the hollow it lies in is not asked; a direct edit given
+planes (`replace_faces`) does not sweep. Sampled: none. Retries: none.
+Slow-down: flat faces beside one another pay a space each and one replacement less than there are faces before the move, and one Boolean each
+where a space's box comes on another face; such a move and a curved face's pay the search of the changed pairs. Not measured yet.
+## PF6401 as built (12-24): a round of changing radius where its edge runs on smooth
+
+- Case: the PF6400 chain (a line and two arcs of radius 5) on the whole plate, whose top rim runs on smooth past both ends of the picked edges. Refused `geom_rolling_ball_law`.
+- The end is the pin's End at a smooth vertex (`make_end_at_smooth_vertex`): a cap on the plane through the vertex square to the edge. scx had that cap for a ball of one size, whose touch
+  circle lies in that plane. A ball whose radius changes touches along a circle that leans off it, through the same two feet, so no section of the round is the cap's edge.
+- Now `geom`'s ends give such a round `EndAt::Square`, as the ends whose rails cross the cap apart from the vertex (PF973): the cap's edge is the plane's cut of the cone or the net.
+- Under Sample the straight law 2 to 3 to 2 leaves 15832.174686, 1.9e-5 under the truth (its nets are sampled); the lab holds that point to 1e-4, as its other truth points on a law.
+- What happens past the picked end: nothing. No wall draws back there, so D132 (a blend that does not fit follows a recess, with a warning) has no part in it; the constant round ends the same way in both kernels.
+- Truth: the volumes of the short plate plus the 14000 behind y = 5; for the line alone, one cone between two square planes, its section's area integrated apart from both kernels.
+- The pin c72e97cac7 builds the law 2 to 3 to 2 straight, 0.53 mm^3 off (docs/12 `variable-round-law-by-parameter-speed`), and refuses the other two.
+- Tests: `tests/law_chain.rs` `a_law_along_a_chain_whose_rim_runs_on_ends_square_to_it`, `a_law_on_a_line_whose_rim_runs_on_round_arcs_ends_square_to_it`; the lab's `chain_runs_on_*` points.
+- sampled: none added. retries: none. slow-downs: none for a round of one size; these cases were refused before. splits: none.
+
+## PF7800 as built (12-24), #37586: a shell's side walls run on to an open round of two radii
+
+- Case: solidcore's test of #37586, a prism's sharp upright edge rounded by a law and shelled open at the round. A constant round and a law of equal ends were
+  built, the walls running on to the round; a law of two radii was refused (`EdgeVanishes`, `LoopCrossesItself`).
+- Rule (ruled 12-24): each side wall keeps its inner plane until it meets the round, the same for one radius and for a law.
+- Cause: the plane moved in meets the round on both sides of the ruling it was tangent to. On a cylinder cut square the two are as near the old corner as
+  each other and the tie went to the round's side. On the cone of a law they are not, and the nearer was taken, off the face.
+  `replace/beside.rs` reads the side the round stands on, up front; the hits on the other side give way.
+  Only at a ruling the wall is tangent along: half the width of the old cut there is within the tolerance, however long the ruling. A plane that crossed the
+  round there keeps the ordinary order (`chord_moved.rs`, a cylinder and a cone, 0.005 and 5 high).
+- Differs from the pin, docs/12 `shell-walls-square-at-a-law-round`.
+- Closed form: the ball leaves a cone; its section across the edge is an ellipse, the corner's area closed, the height by Simpson's rule.
+- Tests: `shell_opened_at_law_round.rs`: nine shells, both modes, and walls that meet before the round over part of its height, refused by name (`EndsPassed`).
+  Sampled: none. Retries: none. Slow-downs: none.

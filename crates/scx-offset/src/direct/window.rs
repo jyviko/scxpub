@@ -551,10 +551,12 @@ fn supports(
         budget,
         |cx| {
             match request {
-                Request::Motion(by) => scx_local::move_faces(body, ids, by, cx),
-                Request::Supports(with) => scx_local::replace_faces(body, with, cx).map(Done::kind),
+                Request::Motion(by) => scx_local::move_faces_unread(body, ids, by, cx),
+                Request::Supports(with) => scx_local::replace_faces(body, with, cx)
+                    .and_then(|d| scx_local::without_engulfed(body, d, cx))
+                    .map(Done::kind),
             }
-            .map_err(OffsetError::Local)
+            .map_err(OffsetError::of_move)
         },
         |out| Some(&out.report),
     )

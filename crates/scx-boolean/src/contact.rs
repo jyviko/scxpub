@@ -6744,6 +6744,7 @@ mod on_rails_tests {
             t: ext(a, b),
             ranged: false,
             read: 1e-5,
+            stub: 1e-5,
             bridged: None,
         };
         let ok = |found: &[Contact], spans: &[Span], met: &[Contact], shared: bool| {
@@ -6879,6 +6880,7 @@ mod on_rails_tests {
                 t: ext(x, y),
                 ranged: false,
                 read: 1e-5,
+                stub: 1e-5,
                 bridged: None,
             };
             let whole = vec![span(2.0, 8.0)];

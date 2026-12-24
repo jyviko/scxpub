@@ -972,6 +972,18 @@ impl OffsetError {
     }
 }
 
+impl OffsetError {
+    /// A move's error as the offset's: a move that leaves nothing is [`Self::NoSolid`].
+    pub(crate) fn of_move(e: LocalError) -> Self {
+        match e {
+            LocalError::Refused(scx_local::LocalRefusal::Move(
+                scx_local::MoveRefusal::NoSolid { .. },
+            )) => Self::NoSolid,
+            e => Self::Local(e),
+        }
+    }
+}
+
 impl fmt::Display for OffsetError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {

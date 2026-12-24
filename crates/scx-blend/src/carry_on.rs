@@ -1612,7 +1612,7 @@ fn moved_faces_fill(out: &Brep, p: &RunOut, cx: &mut Cx<'_>) -> Step {
     let mut fill: Option<Brep> = None;
     for (face, n) in p.faces.into_iter().zip(p.normals) {
         let motion = scx_local::Motion::Translate(n * p.reach);
-        let moved = scx_local::move_faces(out, &[face], motion, cx);
+        let moved = scx_local::move_faces_unread(out, &[face], motion, cx);
         // where it does not move, the pin's next face (RD8, PF1205)
         let Some(moved) = step(moved, p.edge, cx)?.map(|done| done.body) else {
             continue;

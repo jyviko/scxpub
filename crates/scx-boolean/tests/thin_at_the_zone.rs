@@ -217,6 +217,12 @@ fn crescent(r: f64, e: f64, delta: f64) -> f64 {
 /// covering how far the lost volume `lost` stands from the exact `want`, and a face named
 /// left out; else nothing recorded and the volume exact.
 fn opened_within(done: &Done<NoItems>, lost: f64, want: f64, tag: &str) -> bool {
+    opened_beside(done, lost, want, 0.0, tag)
+}
+
+/// [`opened_within`], the bound over at most `beside` mm² more than the area: what a wall that
+/// runs along the film, and is within the zone too, may add to it (PF7541).
+fn opened_beside(done: &Done<NoItems>, lost: f64, want: f64, beside: f64, tag: &str) -> bool {
     let named = done.report.warnings.iter().any(|w| {
         matches!(
             w.kind,
@@ -235,15 +241,12 @@ fn opened_within(done: &Done<NoItems>, lost: f64, want: f64, tag: &str) -> bool 
         }
         [r] => {
             assert_eq!(r.how, Removal::Opened, "{tag}");
-            // The wall is as thick as the zone, or as the strip it was read as proves it to be:
-            // that is within the coincidence, past the zone by the rounding of the copies at most
-            // (no part here is farther out than 40; PF6749).
-            let thick = r.bound / r.area;
-            let copies = scx_num::tol::rounding_of_copies(40.0).mm();
+            // At least the zone thick, and no more than the reach the pair was read at (PF7541).
+            let least = r.area * ZONE;
             assert!(
-                thick >= ZONE * (1.0 - 1e-15) && thick <= (ZONE + copies) * (1.0 + 1e-15),
-                "{tag}: {:e} past the zone, {copies:e} allowed",
-                thick - ZONE
+                r.bound >= least && r.bound <= (least + beside * ZONE) * (1.0 + 1e-4),
+                "{tag}: bound {} against {least}",
+                r.bound
             );
             assert!(
                 (lost - want).abs() <= r.bound,
@@ -1399,7 +1402,10 @@ fn a_capsule_whose_ball_poles_sit_at_its_touch_opens_as_one_turned_does() {
             let tag = format!("d {d} poles up {up}");
             let got = done(&blk, &capsule(d, up), BooleanOp::Subtract);
             lost[k] = whole - volume(&got.body);
-            let opened = opened_within(&got, lost[k], want, &tag);
+            // The balls run on from the rod under the block's top: their tips are in the film. A
+            // cap of a ball of 2 twice the film deep is under 0.026 across, all round a film 10
+            // long and under 0.02 wide.
+            let opened = opened_beside(&got, lost[k], want, 20.1 * 0.026, &tag);
             assert_eq!(opened, -ZONE < d && d < ZONE, "{tag}");
         }
         assert!((lost[0] - lost[1]).abs() <= 1e-9 * want, "d {d}: {lost:?}");

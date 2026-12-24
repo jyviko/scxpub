@@ -196,3 +196,84 @@ fn a_floor_offset_until_it_meets_a_tunnel_along_an_edge_is_the_joins() {
         offset(&b, by, want, 16);
     }
 }
+
+/// Row PF7238: the direct edit of a pocket's floor and the wall beside it, out through the
+/// underside or past the bore, in both orders of the picks. It refused these.
+#[test]
+fn a_floor_and_the_wall_beside_it_are_edited_past_other_faces() {
+    let b = pocketed(&[20.0]);
+    for (b, by, want) in [
+        (b.clone(), [4.0, 0.0, -9.0], 60_000.0 - 14.0 * 10.0 * 20.0),
+        (
+            bored(&b),
+            [5.0, 0.0, -4.0],
+            60_000.0 - 15.0 * 10.0 * 19.0 - 45.0 * PI,
+        ),
+    ] {
+        let wall = b.faces().find(|f| {
+            matches!(f.surface(), Surface::Plane(p)
+                if p.frame().z().x.abs() > 0.5 && (p.frame().origin().x - 30.0).abs() < 1e-9)
+        });
+        let mut picks = floors(&b);
+        picks.push(wall.unwrap().id());
+        for _ in 0..2 {
+            picks.reverse();
+            let d = Document::default();
+            let by = scx_local::Motion::Translate(Vec3::new(by[0], by[1], by[2]));
+            let done =
+                scx_offset::direct::move_faces(&b, &picks, by, &mut PlainCx::new().cx(&d)).unwrap();
+            let v = vol(&done.body);
+            assert!((v - want).abs() < 1e-7 * want, "{v} against {want}");
+            let full = scx_check::check(
+                &done.body,
+                &mut PlainCx::new().cx(&d),
+                scx_check::Scope::Full,
+            );
+            assert!(full.unwrap().is_clean());
+        }
+    }
+}
+
+/// Row PF8079: the top of a lone block, plain or drilled through, edited onto the bottom or past
+/// it, leaves nothing: refused by name. It came back as a body with no face.
+#[test]
+fn a_lone_blocks_top_edited_past_its_bottom_is_no_solid() {
+    let plain = block([0.0; 3], [20.0; 3]);
+    let drilled = less(&plain, &block([5.0, 5.0, -1.0], [9.0, 9.0, 21.0]));
+    for (name, b) in [("plain", plain), ("drilled", drilled)] {
+        let top = b
+            .faces()
+            .find(|f| f.uses().all(|u| u.start().point().z > 19.9));
+        let top = top.unwrap().id();
+        for by in [-20.0, -21.0, -30.0] {
+            let d = Document::default();
+            for motion in [
+                scx_local::Motion::Translate(Vec3::new(0.0, 0.0, by)),
+                scx_local::Motion::Offset(mm(by)),
+            ] {
+                let e =
+                    scx_offset::direct::move_faces(&b, &[top], motion, &mut PlainCx::new().cx(&d));
+                assert!(
+                    matches!(e, Err(OffsetError::NoSolid)),
+                    "{name} {by}: {:?}",
+                    e.map(|x| x.body.faces().len())
+                );
+            }
+            let e = offset_faces(
+                &b,
+                &[(top, mm(by))],
+                Join::Extend,
+                &mut PlainCx::new().cx(&d),
+            );
+            assert!(
+                matches!(
+                    e,
+                    // The join names the room there is: the block's own 20.
+                    Err(OffsetError::NoSolid | OffsetError::NoRoom { .. })
+                ),
+                "{name} {by}: {:?}",
+                e.map(|x| x.body.faces().len())
+            );
+        }
+    }
+}

@@ -11,7 +11,7 @@ use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_surface::{Cylinder, Plane, Sphere, Surface};
+use scx_surface::{Cone, Cylinder, Plane, Sphere, Surface};
 
 use super::{
     Turned, ball_gap, bent_gap, far_from, piece_reach, plane_far, radii, strip_gap, turned_box_far,
@@ -401,6 +401,31 @@ fn a_disc_folded_over_within_the_reach_is_no_strip() {
             assert!(plane_far(&s, uv, &Surface::Plane(plane)).unwrap() < 1e-5);
             let got = bent_gap(&s, uv, &plane, 1e-5);
             assert_eq!(got.map(|(_, with)| with), want, "{fold} {flip}: {got:?}");
+        }
+    }
+}
+
+/// A cone's strip along the plane it touches (PF6749, PF7411): `rho h^2 / 2` off it at the strip's
+/// sides, `h` its half width in angle, the way its own normal says whichever way that points. A strip
+/// that runs up to the apex, where the cone faces no way, is not read.
+#[test]
+fn a_cones_strip_beside_its_tangent_plane_is_read_the_way_it_faces() {
+    let (angle, h) = (0.5_f64, 2e-3);
+    let apex = -1.0 / fmath::tan(angle);
+    for sense in [Sense::Forward, Sense::Reversed] {
+        let cone = Cone::new(world(), Length::from_mm(1.0), angle, sense).unwrap();
+        let s = Surface::Cone(cone);
+        let mid = Point2::new(0.0, 0.5);
+        let n = s.normal(mid, [scx_nurbs::Approach::Above; 2]).unwrap();
+        for turn in [1.0, -1.0] {
+            let along = Vec3::new(0.0, 1.0, 0.0);
+            let plane = Plane::new(Frame::new(s.point(mid), n.as_vec() * turn, along).unwrap());
+            let uv = |from: f64| Extent2d::from_bounds(-h, from, h, 1.0).unwrap();
+            let (gap, with) = bent_gap(&s, uv(0.0), &plane, 1e-5).unwrap();
+            let most = (1.0 + fmath::tan(angle)) * h * h / 2.0 * fmath::cos(angle);
+            assert!(gap >= most * (1.0 - 1e-5) && gap <= 1e-5, "{gap} {most}");
+            assert_eq!(with, turn > 0.0, "{sense:?}");
+            assert!(bent_gap(&s, uv(apex), &plane, 1e-5).is_none());
         }
     }
 }

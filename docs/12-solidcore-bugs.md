@@ -37,6 +37,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`drafted-cylinder-loses-radial-hole`](#drafted-cylinder-loses-radial-hole): drafting a drilled, rounded cylinder silently removes the hole.
 - [`drafted-notch-split-low-volume`](#drafted-notch-split-low-volume): a drafted extrusion whose notch splits the section in two is too small.
 - [`capsule-shell-bridges-split-dome`](#capsule-shell-bridges-split-dome): shelling a capsule whose dome is two faces fills the dome's wall with a flat bridge.
+- [`shell-walls-square-at-a-law-round`](#shell-walls-square-at-a-law-round): a shell open at a prism's rounded edge ends its walls square at a round given as a law, and runs them on to the same round given as one radius.
 - [`round-opening-turns-on-its-split`](#round-opening-turns-on-its-split): a block shelled open at a rounded edge is refused, or given one of two bodies, by where the round's face is split.
 - [`capsule-cut-flat-wall-stops-short`](#capsule-cut-flat-wall-stops-short): the wall under a dome cut off flat, both open, ends at the tangent circle for a low cut and at the outside for a high one.
 - [`symmetric-thicken-past-a-bend-loses-the-bend`](#symmetric-thicken-past-a-bend-loses-the-bend): a bent sheet thickened symmetrically, its axis's side past the bend's radius, loses the bend's outer round when the thickness is given along the sheet's normal; given against it, the solid is right.
@@ -54,6 +55,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`pin-tight-corner-not-a-ball`](#pin-tight-corner-not-a-ball): a round past a corner that is rounded smaller gets a patch there that is no ball's and cuts up to 0.13 mm too deep.
 - [`unequal-corner-on-nets-filled`](#unequal-corner-on-nets-filled): rounds of 2, 2 and 3 (or 1) at a cube's corner whose faces are stored as nets are closed by a setback fill, another solid than on planes, with nothing said.
 - [`variable-law-corner-stretched-law`](#variable-law-corner-stretched-law): three variable radius laws at a block's corner are held at their vertex values and stretched over the trimmed rounds, so each round misses its asked law.
+- [`variable-round-law-by-parameter-speed`](#variable-round-law-by-parameter-speed): a radius law along a chain of a line and arcs is laid out by the curves' end speeds, not by length, so the radius is off all along it.
 - [`variable-round-on-a-line-and-arc-chain-refused`](#variable-round-on-a-line-and-arc-chain-refused): a variable-radius round along a line and two arcs that meet it smoothly is refused.
 - [`thin-step-shell-cavity-too-big`](#thin-step-shell-cavity-too-big): a shell over a step thinner than about 2e-5 gets a cavity that is too big.
 - [`shell-rib-at-its-width-relate-conflict`](#shell-rib-at-its-width-relate-conflict): a chamfered rib shelled open at a side by exactly its width fails in the Boolean, though thinner and thicker walls build.
@@ -790,6 +792,17 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - Rails ending apart on two or three faces (ledger-blend-60, 12-06): `[1, 1.5]`, `[1, 2]`, `[1.5, 2.5]` ends each round at the farther of its crossings (1.6080, 1.6162, 1.1616 along x, y and down z), a five-sided corner; solidcore takes 15.921412613 with a four-sided patch on its held radii, scx 17.441456 (the n-sided fill tangent to the three cones and the faces, `scx_blend::law_hole`), inside the asked laws' quadrature bounds 15.657 to 18.632. `[1, 2]`, `[2, 1]`, `[1.5, 1.5]`: solidcore refuses (`ExecutiveStepFailed`, valid input), scx 15.064994, inside 12.296 to 17.359.
 - Evidence: `crates/scx-blend/tests/law_turn.rs` `three_variable_laws_ending_on_one_ball_are_its_sphere`, `three_variable_laws_with_end_balls_apart_meet_a_coons_corner`, `law_corners_with_rails_apart_on_two_faces_take_the_n_sided_fill`; research 88, "blend-rounds3 slice 1 as built", "blend-rounds4 slice 1 as built", "ledger-blend-53 slice 2 as built", "ledger-blend-60 port slice 1 as built".
 - Seen: pin 303f928276 (blend-rounds3's probe, 12-06).
+
+### `variable-round-law-by-parameter-speed`
+
+**A radius law along a chain of a line and arcs is laid out by the speed of the edges' curves at their ends, not by length, so the radius is off all along the chain.**
+
+- Input: a plate 40 x 40 x 10 with its two front upright edges rounded 5; its front top line (30 long) and the two arcs (7.853982 each), one tangent chain, rounded by a rolling-ball law 2 to 3 at the middle to 2, straight, along the chain. The top rim runs on smooth past both ends.
+- Truth: the radius where the line meets an arc is 2 + 2 x 7.853982 / 45.707963 = 2.343659. Each end is cut square to the edge, so the round takes what it takes of the plate cut off at y = 5: 60.524377, which leaves 15832.174705. Over each point near the edge the plate is left up to the highest ball of the law (carried on straight past both ends), integrated apart from both kernels at 160, 320 and 640 divisions and extrapolated; the same integral of a constant 2 gives its closed form.
+- solidcore: 15832.705238, 14 faces, its check passes; it takes 59.993844, 0.53 too little. Its rails, read off the body, are 2.3204 from the edge where the line meets an arc, and under the law everywhere but at the middle and the two ends. `FilletLaw::chain_of_radii` gives each edge its parameter interval stretched so that the curves' speeds agree where two edges meet. A quarter circle written as one rational quadratic span has the end speed `sqrt(2) R`, so it counts for 7.071068 of its 7.853982: 2 + 2 x 7.071068 / 44.142136 = 2.320377, the radius found. The share of an edge so depends on how its curve is written.
+- scx: lays the law out by length and builds the truth: within 1e-5 proved, 1.9e-5 under it with sampled nets (row PF6401).
+- Evidence: `crates/scx-blend/tests/law_chain.rs` `a_law_along_a_chain_whose_rim_runs_on_ends_square_to_it`; the case lab's `variable_fillets` point `chain_runs_on_linear`; research 88, "PF6401 as built".
+- Seen: pin c72e97cac7 (12-24). It refuses the same chain with the law 2 to 3 and with the smooth cubic (`NotSolidBecause`).
 
 ### `variable-round-on-a-line-and-arc-chain-refused`
 
@@ -3565,6 +3578,16 @@ Evidence: scx-blend tests/u_rim_roll_on.rs `brett_s_u_rim_round_takes_off_the_ro
 - SolidCraft (as at the pin 6fc7c8262c, `delete_faces_grown`): grows the pick by the floor, and says so.
 - scx: the floor was not picked, so it stays. With both picked the two agree.
 - Row: none (scx differs on purpose). Evidence: scx-local `tests/sc_b36_through.rs` `deleting_the_wall_alone_keeps_the_holes_floor`. Seen: pin 6fc7c8262c.
+
+### `moved-hole-keeps-swallowed-hollow`
+
+**A hole's wall moved over a hollow in the material leaves the hollow's shell standing in the hole, and its volume is counted extra.**
+
+- Input: a plate 60 x 50 x 20 with a hole of radius 5 through it at (20, 25) and a ball-shaped hollow of radius 1.5 at (20, 33, 10); the wall moved 8 along y (`transform_face`).
+- Truth: the hollow lies wholly in the moved hole: the plate less one hole, 60000 - 500 pi = 58429.203673, 7 faces.
+- solidcore (pin 6fc7c8262c, run through solidcraft-kernel-solidcore, fixes on, certified and fast alike): 58443.340840, 8 faces, reported as a manifold solid. The ball's 4.5 pi is counted as if it were material. The same wall grown 7 by `offset_faces` is right; a floor and wall offset past a hollow, and a flat on a ball moved past one, are refused.
+- scx (PF7269): the hollow goes with the space round it, in all four, at the closed forms.
+- Row: PF7269. Evidence: scx-offset `tests/swallowed_hollow.rs` `a_hollow_a_holes_wall_passes_is_gone`. Seen: pin 6fc7c8262c.
 
 ## Suspected
 
@@ -6624,6 +6647,7 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - Truth: the same solid in either form, so the same rounded body.
 - solidcore: `BlendFailed` (`Unported` for the constant law on the arc) on the twin of 31 points whose analytic form it builds.
 - scx: builds most of the twins as the analytic form; those it refuses are known failures with rows in `variable_fillets.points`.
+- solidcore (pin c72e97cac7): the twin of `chain_runs_on_linear` is refused too (`Unported`), where it builds the analytic form (wrongly, [`variable-round-law-by-parameter-speed`](#variable-round-law-by-parameter-speed)); scx builds both.
 - solidcore (pin 4ea5c83307): it now builds 15 of them, each agreeing with its analytic form in the case lab; 16 points are still refused.
 - solidcore (pin 0711cd35e3): the 15 are refused again (`BlendFailed`), so all 31 are. The change behind it was not traced.
 - Row: none for the pin. Seen: pin 784a872481; 4ea5c83307 and 6fc7c8262c (fewer points); 0711cd35e3.
@@ -7516,3 +7540,14 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (pin c72e97cac7, all fixes on): a solid of 10 faces whose volume is off by 9.1e-5 and 7.3e-4, a tenth of what is missing. The same bodies scaled by 0.25, 4 or 16, and r 0.6, come out right.
 - scx (row PF7969): builds these and the quarter size, 9 faces, to the closed form. Scaled by 4 and more it refuses them, `MeetsOtherFaces`.
 - Evidence: scx-offset `tests/direct/apex.rs`. Seen: pin c72e97cac7.
+
+### `shell-walls-square-at-a-law-round`
+
+**A shell open at a rounded edge has other walls when the round was given as a law, even one of equal ends.**
+
+- Input: a prism of two sides 60 at 28.63 degrees, 12 high, its upright edge rounded 4.3025 or 7.8807 as one radius, as a law of two equal ends, or from one to the other; shelled 2.5591 inward, open at the round. Two more prisms, 37.71 and 41.24 degrees (its own test of #37586).
+- Truth: a side wall keeps its thickness and its inner plane, so it runs on to the round: 6194.2112577 and 5162.6047072 for the two radii, 5823.9856528 for the law between them, either way up.
+- solidcore (c72e97cac7, run): the same two for one radius; square ends where the round begins, at the round's rails, for every law: 6094.4448462 and 5020.9625695 for equal ends, 5650.3340982 between them. The volume jumps by 1.6 and 2.8 % where a radius is written as a law of equal ends. Read from its code, not traced: it runs a wall on only where it certifies the crossing with a plane, a cylinder, a cone, a sphere or the like.
+- scx (PF7800): runs the walls on in every case. Where the walls meet each other before the round all the way they end square (PF7356), as in solidcore; over part of the height only, refused.
+- Evidence: crates/scx-offset/tests/shell_opened_at_law_round.rs.
+- Row: PF7800. Seen: pin c72e97cac7.

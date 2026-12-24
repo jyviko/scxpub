@@ -1364,10 +1364,13 @@ fn selected(
         m.draft.note_removed(Removed {
             how: film.how,
             area: film.area,
-            bound: film.area
-                * strip_depth
+            // the strips' own gap where a face's accuracy widens it past what the film is
+            // read to (PF6749)
+            bound: film.volume.max(
+                strip_depth
                     .get(&film.faces)
-                    .map_or(zone, |&gap| gap.max(zone)),
+                    .map_or(0.0, |&gap| film.area * gap),
+            ),
         });
         filmed.insert(film.faces);
     }
@@ -1426,7 +1429,7 @@ fn selected(
             m.draft.note_removed(Removed {
                 how: Removal::Closed,
                 area: dent.area,
-                bound: dent.area * zone,
+                bound: dent.volume,
             });
         }
     }

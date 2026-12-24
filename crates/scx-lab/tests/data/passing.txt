@@ -145,7 +145,6 @@ pin two_cylinders seam_beside_corner_15
 pin two_cylinders seam_beside_corner_16
 pin two_ovals leaned_out_level
 pin two_ovals leaned_out_level_nurbs
-pin variable_fillets chain_runs_on_linear
 pin wedge_dimple_notch wide_round_1_5_nurbs
 pin wedge_dimple_notch wide_round_2_nurbs
 pin wedge_dimple_notch wide_round_2_prove_nurbs
@@ -444,6 +443,12 @@ scx variable_fillets chain_b_smooth
 scx variable_fillets chain_b_smooth_nurbs
 scx variable_fillets chain_b_two
 scx variable_fillets chain_b_two_nurbs
+scx variable_fillets chain_runs_on_linear
+scx variable_fillets chain_runs_on_linear_nurbs
+scx variable_fillets chain_runs_on_smooth
+scx variable_fillets chain_runs_on_smooth_nurbs
+scx variable_fillets chain_runs_on_two
+scx variable_fillets chain_runs_on_two_nurbs
 scx variable_fillets corner3_equal_concave_nurbs
 scx variable_fillets corner3_equal_convex_nurbs
 scx variable_fillets corner3_unequal_concave_nurbs

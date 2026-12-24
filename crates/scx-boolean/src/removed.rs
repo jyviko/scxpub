@@ -31,6 +31,7 @@ use crate::cells::{Labels, Membership, Rule, pick};
 use crate::classify::{Class, material_back};
 use crate::error::{BooleanDefect, BooleanError};
 use crate::faceface::{Coincidence, FaceFace, Section};
+use crate::footprint::{Shared, film_volume};
 use crate::geom::{Operands, Side, surface_foot};
 use crate::guard::{Seat, feet_rounding, slab};
 
@@ -41,6 +42,8 @@ pub(crate) struct Film {
     pub(crate) faces: [FaceId; 2],
     /// How the result leaves it out.
     pub(crate) how: Removal,
+    /// An upper bound on the volume it holds ([`crate::footprint::film_volume`]).
+    pub(crate) volume: f64,
     /// An upper bound on its area, in mm²: of the pair's shared region on `a`'s surface.
     pub(crate) area: f64,
     /// Where `a`'s face is planar and the film is left out this way on one side of the
@@ -61,6 +64,8 @@ pub(crate) struct Film {
 pub(crate) struct Dent {
     /// `a`'s face, then `b`'s.
     pub(crate) faces: [FaceId; 2],
+    /// An upper bound on the volume of its lumps ([`crate::footprint::film_volume`]).
+    pub(crate) volume: f64,
     /// An upper bound on the pair's area, in mm².
     pub(crate) area: f64,
     /// For `b`'s surface at or past `a`'s along `a`'s normal (`s >= 0`), then behind it: the
@@ -212,10 +217,11 @@ pub(crate) fn films(
                 *slot = slot.or(dent(s, toward));
             }
         }
-        let area = match ask.area {
-            Area::Shared(c) => area(c, face_a),
-            Area::Bound(a) => a,
+        let shared = match ask.area {
+            Area::Shared(c) => shared_by(c, face_a),
+            Area::Bound(s) => s,
         };
+        let area = shared.area;
         let normal = match face_a.surface() {
             Surface::Plane(pl) => Some(pl.frame().z().as_vec()),
             _ => None,
@@ -225,6 +231,7 @@ pub(crate) fn films(
         if crossing == [true; 2] && owner.iter().any(Option::is_some) {
             dents.push(Dent {
                 faces: ask.faces,
+                volume: film_volume(ops, ask.faces, &shared, None),
                 area,
                 owner,
                 normal,
@@ -247,6 +254,7 @@ pub(crate) fn films(
                 out.push(Film {
                     faces: ask.faces,
                     how,
+                    volume: film_volume(ops, ask.faces, &shared, toward),
                     area,
                     toward,
                 });
@@ -261,33 +269,36 @@ pub(crate) fn films(
 /// summed (the film lies under the pieces of each side; PF2887: an opened bore's two pieces
 /// either side of its seam under one piece of a hole's end).
 fn lone_asks<'f>(lone: &[Lone], paired: &[[FaceId; 2]]) -> Vec<Ask<'f>> {
-    let mut asks: Vec<(Ask<'f>, [f64; 2])> = Vec::new();
+    let mut asks: Vec<(Ask<'f>, [Shared; 2])> = Vec::new();
     for l in lone.iter().filter(|l| !paired.contains(&l.faces)) {
         let at = l.at.iter().map(|&p| (None, Some(p)));
-        let i = usize::from(!l.of_a);
+        let add = |sums: &mut [Shared; 2]| {
+            if let Some(s) = sums.get_mut(usize::from(!l.of_a)) {
+                s.area += l.area;
+            }
+        };
         if let Some((ask, sums)) = asks.iter_mut().find(|(a, _)| a.faces == l.faces) {
             ask.at.extend(at);
-            if let Some(s) = sums.get_mut(i) {
-                *s += l.area;
-            }
+            add(sums);
             continue;
         }
-        let mut sums = [0.0; 2];
-        if let Some(s) = sums.get_mut(i) {
-            *s = l.area;
-        }
+        let mut sums = [Shared::default(), Shared::default()];
+        add(&mut sums);
         let ask = Ask {
             faces: l.faces,
             same: None,
             film: 0.0,
             at: at.collect(),
-            area: Area::Bound(0.0),
+            area: Area::Bound(Shared::default()),
         };
         asks.push((ask, sums));
     }
     asks.into_iter()
         .map(|(mut ask, [a, b])| {
-            ask.area = Area::Bound(a.max(b));
+            ask.area = Area::Bound(Shared {
+                area: a.area.max(b.area),
+                corners: Vec::new(),
+            });
             ask
         })
         .collect()
@@ -306,10 +317,10 @@ struct Ask<'f> {
 
 /// Where an [`Ask`]'s area comes from.
 enum Area<'f> {
-    /// A coincident pair's shared polygons ([`area`]).
+    /// A coincident pair's shared polygons ([`shared_by`]).
     Shared(&'f Coincidence),
     /// A bound already found.
-    Bound(f64),
+    Bound(Shared),
 }
 
 /// Where a pair is asked, in `a`'s uv: each shared polygon's corners and centroid, and each
@@ -374,27 +385,32 @@ fn offset(
 /// over its uv box ([`Surface::normal_over`], certified). A region given by points, or a
 /// polygon whose area element cannot be enclosed, counts the whole of `a`'s face over its uv
 /// box the same way; failing that the result is infinite (no bound is claimed).
-fn area(c: &Coincidence, face_a: Face<'_>) -> f64 {
+///
+/// With it the pieces' corners, for what the walls beside it add across the
+/// film's thickness ([`film_volume`]).
+fn shared_by(c: &Coincidence, face_a: Face<'_>) -> Shared {
     let surface = face_a.surface();
-    let face_bound = || {
-        face_a
-            .uv_box()
-            .map_or(f64::INFINITY, |b| area_over(surface, b))
-    };
-    let mut total = 0.0;
-    for r in &c.shared {
-        let piece = match r {
-            SharedRegion::Polygon(o) => Extent2d::hull(o.on_a.iter().copied())
-                .and_then(|b| element(surface, b))
-                .map(|e| e * shoelace(&o.on_a)),
-            SharedRegion::InBothFaces(_) => None,
-        };
-        match piece {
-            Some(a) => total += a,
-            None => return face_bound(),
+    let whole = || {
+        let b = face_a.uv_box();
+        Shared {
+            area: b.map_or(f64::INFINITY, |b| area_over(surface, b)),
+            corners: Vec::new(),
         }
+    };
+    let mut total = Shared::default();
+    for r in &c.shared {
+        let SharedRegion::Polygon(o) = r else {
+            return whole();
+        };
+        let Some(e) = Extent2d::hull(o.on_a.iter().copied()).and_then(|b| element(surface, b))
+        else {
+            return whole();
+        };
+        total.area += e * shoelace(&o.on_a);
+        total.corners.extend(o.on_a.iter().copied());
     }
-    total * (1.0 + gamma(4))
+    total.area *= 1.0 + gamma(4);
+    total
 }
 
 /// An upper bound on the area of `surface` over the uv box `b`: the box's area times the
