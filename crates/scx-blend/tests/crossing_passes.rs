@@ -710,3 +710,52 @@ fn the_faces_made_in_passes_name_the_edges_asked() {
     let picks = [(0, 2.0), (1, 2.0), (2, 2.0), (3, 2.0)];
     tops_chamfered(&c, &picks, less_half_spaces(&c, 10.0, &picks));
 }
+
+/// The corners of the regular polygon of `n` sides in the circle of radius 24.
+fn regular(n: usize) -> Vec<P> {
+    (0..n)
+        .map(|k| {
+            let (s, c) = scx_num::fmath::sin_cos(std::f64::consts::TAU * k as f64 / n as f64);
+            [24.0 * c, 24.0 * s]
+        })
+        .collect()
+}
+
+/// Row `PF7768`: every top edge of a 50-sided prism but one. The chamfers beside the edge left
+/// pass each other across it, so one of them goes in a later turn, and its neighbour in the run
+/// goes on past their corner to it: a turn of 7.2 degrees there is no smooth end.
+#[test]
+fn all_but_one_top_edge_of_a_many_sided_prism_are_chamfered() {
+    let c = regular(50);
+    let picks: Vec<(usize, f64)> = (0..49).map(|i| (i, 0.25)).collect();
+    let want = less_half_spaces(&c, 10.0, &picks);
+    // slice by slice: the full ring's cut, and what the side left keeps of it, a trapezium to
+    // the depth where its top edge is gone and a triangle below
+    assert!((want - 18_043.345_642_795).abs() < 1e-6, "{want}");
+    tops_chamfered(&c, &picks, want);
+    // the kept side in the middle of the order
+    let picks: Vec<(usize, f64)> = (20..69).map(|i| (i % 50, 0.25)).collect();
+    tops_chamfered(&c, &picks, want);
+}
+
+/// The two edges beside one side alone: the side turns from each by 9 degrees or less, and the
+/// rail along the top runs on past the vertex, further than the edge's own march, to that side.
+#[test]
+fn a_rail_runs_on_past_a_nearly_straight_vertex_to_the_other_chamfer() {
+    for (n, d) in [(40, 0.441_853), (50, 0.25), (60, 0.25)] {
+        let c = regular(n);
+        let picks: Vec<(usize, f64)> = (0..n).filter(|i| i % 2 == 0).map(|i| (i, d)).collect();
+        tops_chamfered(&c, &picks, less_half_spaces(&c, 10.0, &picks));
+    }
+}
+
+/// The edge that goes alone has the run's next chamfer at its other end, whose band covers it
+/// whole: the turns are built apart and intersected, as where a band across a side covers it.
+#[test]
+fn an_edge_covered_by_the_next_chamfer_of_the_run_is_still_built() {
+    for (n, d) in [(12, 6.8), (20, 2.5524), (50, 0.45)] {
+        let c = regular(n);
+        let picks: Vec<(usize, f64)> = (0..n - 1).map(|i| (i, d)).collect();
+        tops_chamfered(&c, &picks, less_half_spaces(&c, 10.0, &picks));
+    }
+}
