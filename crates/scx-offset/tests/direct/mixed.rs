@@ -4,12 +4,13 @@ use super::{Affine, mm};
 use scx_blend::{BlendAsk, BlendOptions, Chamfer, MixedPatch, Size, TurnChoice, blend_with};
 use scx_brep::{
     Brep, Document, EdgeId, FaceId,
-    op::{Cx, NoTrace, Scratch, Settings},
+    op::{Cx, Event, NoTrace, PlainCx, Scratch, Settings, Trace},
 };
 use scx_local::Motion;
 use scx_num::{
     budget::{Budget, Stop},
     cert::Proofs,
+    error::ErrorKind,
     frame::Frame,
     vector3d::{Point3, Vec3},
 };
@@ -454,4 +455,63 @@ fn a_corner_an_older_version_made_moves_as_today_s() {
         let full = scx_check::check(&moved.body, cx, scx_check::Scope::Full).unwrap();
         assert!(full.is_clean(), "{to:?}: {full:?}");
     }
+}
+
+/// Cancels the operation where it goes on to the older construction of a corner.
+struct StopAtOlder<'a>(&'a Stop);
+
+impl Trace for StopAtOlder<'_> {
+    fn event(&self, event: Event) {
+        if event == Event::Phase("older corner") {
+            self.0.set();
+        }
+    }
+}
+
+/// PF8439: a cancel, or a budget that runs out, while the older construction is laid beside the
+/// recorded patch comes back as that, not as a patch that could not be reproduced.
+#[test]
+fn a_stop_or_a_limit_inside_the_older_construction_is_itself() {
+    let doc = Document::default();
+    let body = |by| leaning_block_and_post([0., 0.], by, &mut PlainCx::new().cx(&doc));
+    let (today, older) = (body(MixedPatch::Current), body(MixedPatch::PlaneRib));
+    let side = |b: &Brep| {
+        let lean = Vec3::new(-0.999_775_7, 0., -0.021_178_5);
+        let at = Point3::new(-10.54, 0., 9.87);
+        b.faces()
+            .find(|f| {
+                matches!(f.surface(), Surface::Plane(p)
+                    if p.frame().z().as_vec().dot(lean).abs() > 1. - 1e-6
+                        && (p.frame().origin() - at).dot(lean).abs() < 1e-6)
+            })
+            .unwrap()
+            .id()
+    };
+    let kind = |cx: &mut Cx<'_>| {
+        direct::prepare(&older, &[side(&older)], cx)
+            .err()
+            .map(|e| e.kind())
+    };
+
+    // Today's body needs the one construction, the older body both.
+    let (mut one, mut both) = (PlainCx::new(), PlainCx::new());
+    direct::prepare(&today, &[side(&today)], &mut one.cx(&doc)).unwrap();
+    assert_eq!(kind(&mut both.cx(&doc)), None);
+    let (one, both) = (one.charged(), both.charged());
+    assert!(both > one + 1000, "{one} {both}");
+    for eighth in [1, 3, 5, 7] {
+        let limit = one + (both - one) * eighth / 8;
+        let short = kind(&mut PlainCx::with_budget(limit).cx(&doc));
+        assert_eq!(
+            short,
+            Some(ErrorKind::Exhausted),
+            "{limit} of {one}..{both}"
+        );
+    }
+
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let sink = StopAtOlder(&stop);
+    let stopped = kind(&mut Cx::new(&doc, &settings, &mut scratch, &stop, &sink));
+    assert!(stop.is_set());
+    assert_eq!(stopped, Some(ErrorKind::Cancelled));
 }

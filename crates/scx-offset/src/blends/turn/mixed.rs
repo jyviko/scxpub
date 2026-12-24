@@ -9,7 +9,9 @@ use super::{
 };
 use crate::direct::stage;
 use scx_blend::MixedPatch;
+use scx_brep::op::Event;
 use scx_num::budget::Budget;
+use scx_num::error::ErrorKind;
 use scx_num::interval::Ivl;
 use scx_nurbs_surface::ParamAxis;
 
@@ -549,6 +551,19 @@ fn two_laws(body: &Brep, run: &[FaceId]) -> bool {
     })
 }
 
+/// The phase named on the trace before a corner is laid by the older construction (`PF8439`).
+const OLDER_CORNER: &str = "older corner";
+
+/// What a failure `e` of the older construction says of the recorded patch: it lays none here,
+/// so the patch is not its. A cancel, a limit run out and a defect say nothing of the patch and
+/// go on as they are, whatever step wrapped them.
+fn not_laid(e: OffsetError) -> Result<bool, OffsetError> {
+    match e.kind() {
+        ErrorKind::Refused | ErrorKind::Unsupported => Ok(false),
+        ErrorKind::Cancelled | ErrorKind::Exhausted | ErrorKind::Defect => Err(e),
+    }
+}
+
 /// Whether the corner's patch, made again on the original supports by the construction `by`,
 /// is the recorded one.
 fn recreated(
@@ -684,13 +699,9 @@ pub(super) fn prepare(
     // the sharp body before it is moved or refused; today's costs none.
     let mut known = recreated(body, &c, &carried, &sharp, MixedPatch::Current, cx, budget)?;
     if !known && two_laws(body, &run) {
+        cx.trace.event(Event::Phase(OLDER_CORNER));
         let older = MixedPatch::PlaneRib;
-        known = match recreated(body, &c, &carried, &sharp, older, cx, budget) {
-            Err(e @ (OffsetError::Stopped | OffsetError::Exhausted)) => return Err(e),
-            // the older one builds none here, so the patch is not its
-            Err(_) => false,
-            Ok(same) => same,
-        };
+        known = recreated(body, &c, &carried, &sharp, older, cx, budget).or_else(not_laid)?;
     }
     if !known {
         return Err(unsupported(c.patch, BlendWhy::OtherPatch));
@@ -811,7 +822,9 @@ pub(crate) fn same_roll(a: &Surface, b: &Surface, tol: f64) -> bool {
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
-    use super::{Budget, OffsetError, Surface, same_patch};
+    use super::{
+        BlendWhy, Budget, ErrorKind, OffsetError, Surface, not_laid, same_patch, unsupported,
+    };
     use scx_brep::{Document, op::PlainCx};
     use scx_nurbs::KnotVector;
     use scx_nurbs_surface::{Net, NurbsSurface};
@@ -844,5 +857,23 @@ mod tests {
             same_patch(&old, &old, tol, cx, &mut Budget::new(7)),
             Err(OffsetError::Exhausted)
         ));
+    }
+
+    // PF8439: only a refusal of the geometry says that the patch is not the older one's.
+    #[test]
+    fn a_failure_that_is_no_refusal_says_nothing_of_the_patch() {
+        let face = scx_brep::FaceId::from_raw(0);
+        assert!(!not_laid(unsupported(face, BlendWhy::Chain)).unwrap());
+        assert!(!not_laid(OffsetError::NotSolid).unwrap());
+        for (e, kind) in [
+            (OffsetError::Stopped, ErrorKind::Cancelled),
+            (OffsetError::Exhausted, ErrorKind::Exhausted),
+            (
+                OffsetError::Defect(crate::OffsetDefect::Geometry),
+                ErrorKind::Defect,
+            ),
+        ] {
+            assert_eq!(not_laid(e).unwrap_err().kind(), kind);
+        }
     }
 }

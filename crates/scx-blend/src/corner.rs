@@ -647,12 +647,13 @@ pub struct BlendOptions {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum MixedPatch {
-    /// Today's, the pin's (row `PF7352`). Every blend a user asks for takes it.
+    /// Today's, the pin's (row `PF7352`), and the default.
     #[default]
     Current,
     /// The one before it, whose rib on the round that runs past the vertex was the round's cut
     /// by a plane. Its patch can fold. It is here so that a patch in a body recorded then is
-    /// known for the kernel's own, not one shaped by hand: nothing is to be made with it.
+    /// known for the kernel's own, not one shaped by hand (scx-offset's check before an edit). The
+    /// option lets any caller ask for it; a new body has no reason to.
     PlaneRib,
 }
 

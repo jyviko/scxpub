@@ -1314,7 +1314,8 @@ fn on_side_line(
         .collect())
 }
 
-/// Every crossing of round `r`'s side rail with face `other`'s surface `s` ([`across_side`]).
+/// The crossings found of round `r`'s side rail with face `other`'s surface `s` within the search
+/// window ([`across_side`]): the window is no proof that a fitted rail has no other beyond it.
 fn side_hits(
     body: &Brep,
     r: &Round,
