@@ -359,11 +359,8 @@ impl fmt::Display for SetbackWhy {
             Self::SpindleTorus => "the torus of the small ball would be a spindle torus",
             Self::AtEnd => "a setback was asked where its round ends, not at a corner",
             Self::RailsNotApart => "the rounds' rails at the vertex are not proved apart",
-            Self::ChamfersMeetAlong { face } => {
-                return write!(
-                    f,
-                    "the two chamfers run into each other along {face:?} where its wall and the next turn tangent"
-                );
+            Self::ChamfersMeetAlong { .. } => {
+                "the two chamfers run into each other along a face where its wall and the next turn tangent"
             }
             Self::SetbackStyle => "the setback corner was asked",
         })

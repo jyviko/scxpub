@@ -1,3 +1,4 @@
+// Written for solidcorex. Apache-2.0.
 //! Row `PF1992`: two chamfers along the two sides of a slit, turned into each other at both its
 //! tips, whose turns pass each other round the closed face the slit is cut in.
 //!
