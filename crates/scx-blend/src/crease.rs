@@ -7507,33 +7507,72 @@ pub(crate) struct Floor {
     pub(crate) foot: EdgeId,
 }
 
-/// `f`'s far point in the half plane through `start`, from `start`, and the floor's outward
-/// normal there. `None` unless the picked edge and the foot are circles about the axis
+/// A floor read by [`coaxial_floor`] in the half plane through the picked edge's start.
+pub(crate) struct ReadFloor {
+    /// The foot there, from the edge's start.
+    far: Vec3,
+    /// The floor's outward normal there.
+    n: Vec3,
+    /// How far the foot stands off the floor's own surface.
+    gap: f64,
+    /// How far the floor's axis stands off the edge's, and the sine of the angle between them.
+    shift: f64,
+    lean: f64,
+    /// The edge's start, from the point of the floor's axis it leans about.
+    from: Vec3,
+}
+
+impl ReadFloor {
+    /// The most the floor stands, anywhere about the axis, from what the section's straight line
+    /// out of the foot along the floor to `to` (from the edge's start) sweeps.
+    ///
+    /// The floor is a surface of revolution `S` about the edge's axis moved rigidly, by `shift`
+    /// and a turn of `lean` about a point: a place `x` of it by at most `shift + lean |x|`, `x`
+    /// from that point. The line starts within `gap` of the floor and leans off the meridian of
+    /// `S` by at most `lean`; the floor about the axis is off `S` by the same bound once more.
+    fn strays(&self, to: Vec3) -> f64 {
+        let far = (self.from + self.far)
+            .length()
+            .max((self.from + to).length());
+        self.gap + 2.0 * (self.shift + self.lean * far) + self.lean * (to - self.far).length()
+    }
+}
+
+/// `f`'s far point in the half plane through `start` and the floor there. `None` unless the picked edge and the foot are circles about the axis
 /// `(centre, axis)`, the foot whole or covering the edge's turn, and the face across the foot is
 /// a plane square to that axis, or a cylinder or a cone about it, that faces back up the face.
+/// Directions alike to [`DIR_TOL`] do not make two circles one about the axis: at a radius of
+/// 1e5 a floor leaning by 8e-10 is 8e-5 mm off a quarter turn away. So the foot's circle and the
+/// floor beside it are held to `tol` as lengths, about the whole turn ([`ReadFloor::strays`]).
 pub(crate) fn coaxial_floor(
     body: &Brep,
     f: Floor,
     (centre, axis, start): (Point3, Vec3, Point3),
     tol: f64,
-) -> Option<(Vec3, Vec3)> {
+) -> Option<ReadFloor> {
     let w = start - centre;
     let x0 = unit(w - axis * w.dot(axis))?;
-    let parallel = |z: Vec3| z.cross(axis).length() <= DIR_TOL;
-    let on_axis = |o: Point3| {
+    let lean_of = |z: Vec3| z.cross(axis).length();
+    let parallel = |z: Vec3| lean_of(z) <= DIR_TOL;
+    let off_axis = |o: Point3| {
         let d = o - centre;
-        (d - axis * d.dot(axis)).length() <= tol
+        (d - axis * d.dot(axis)).length()
     };
     // an edge's circle about the axis: its radius, its height and its turn
     let turn_of = |e: scx_brep::Edge<'_>| match e.shape() {
         EdgeShape::Curve {
             curve: Curve::Circle(c),
             interval,
-        } if parallel(c.frame().z().into()) && on_axis(c.frame().origin()) => Some((
-            c.radius().mm(),
-            (c.frame().origin() - centre).dot(axis),
-            arc_about(centre, axis, x0, c, *interval),
-        )),
+        } if parallel(c.frame().z().into())
+            && off_axis(c.frame().origin()) + lean_of(c.frame().z().into()) * c.radius().mm()
+                <= tol =>
+        {
+            Some((
+                c.radius().mm(),
+                (c.frame().origin() - centre).dot(axis),
+                arc_about(centre, axis, x0, c, *interval),
+            ))
+        }
         _ => None,
     };
     let (_, _, own) = turn_of(body.edge(f.edge)?)?;
@@ -7545,14 +7584,43 @@ pub(crate) fn coaxial_floor(
     }
     let far = x0 * rho + axis * h - w;
     let g = x.fins().map(|u| u.face).find(|g| *g != f.face)?;
-    let about = match body.face(g)?.surface() {
-        Surface::Plane(p) => parallel(p.frame().z().into()),
-        Surface::Cylinder(c) => parallel(c.frame().z().into()) && on_axis(c.frame().origin()),
-        Surface::Cone(c) => parallel(c.frame().z().into()) && on_axis(c.frame().origin()),
-        _ => false,
+    let foot = start + far;
+    // the floor's axis, the point it leans about, how far that stands off the edge's axis and
+    // how far the foot is off the floor
+    let radial = |o: Point3, z: Vec3| {
+        let d = foot - o;
+        let v = d.dot(z);
+        ((d - z * v).length(), v)
     };
-    let n = crate::cliff::outward_at(body, g, start + far)?;
-    (about && n.dot(unit(far)?) < -DIR_TOL).then_some((far, n))
+    let (z, o, shift, gap): (Vec3, _, _, _) = match body.face(g)?.surface() {
+        Surface::Plane(p) => {
+            let (z, o) = (p.frame().z().as_vec(), p.frame().origin());
+            // a plane turns about where it meets the axis
+            let on = centre + axis * ((o - centre).dot(z) / axis.dot(z));
+            (z, on, 0.0, (foot - o).dot(z).abs())
+        }
+        Surface::Cylinder(c) => {
+            let (z, o) = (c.frame().z().as_vec(), c.frame().origin());
+            (z, o, off_axis(o), (radial(o, z).0 - c.radius().mm()).abs())
+        }
+        Surface::Cone(c) => {
+            let (z, o) = (c.frame().z().as_vec(), c.frame().origin());
+            let (across, v) = radial(o, z);
+            let there = (c.radius().mm() + c.slope() * v).abs();
+            (z, o, off_axis(o), (across - there).abs())
+        }
+        _ => return None,
+    };
+    let n = crate::cliff::outward_at(body, g, foot)?;
+    let read = ReadFloor {
+        far,
+        n,
+        gap,
+        shift,
+        lean: lean_of(z),
+        from: start - o,
+    };
+    (parallel(z) && read.strays(far) <= tol && n.dot(unit(far)?) < -DIR_TOL).then_some(read)
 }
 
 /// Where the section of the turned chamfer `r` is cut by `floors`, for each of its faces the far
@@ -7571,7 +7639,8 @@ fn chord_floors(
         let k = r.faces.iter().position(|x| *x == f.face)?;
         let foot = *r.feet.get(k)?;
         let (into, reach) = (unit(foot)?, foot.length());
-        let (far, n) = coaxial_floor(body, *f, (t.centre, t.axis, r.start), tol)?;
+        let floor = coaxial_floor(body, *f, (t.centre, t.axis, r.start), tol)?;
+        let (far, n) = (floor.far, floor.n);
         let width = far.dot(into);
         if width >= reach - tol {
             continue; // the chamfer ends on the face, short of the floor
@@ -7583,7 +7652,14 @@ fn chord_floors(
             return None;
         }
         let s = a / (a - b);
-        *cut.get_mut(k)? = Some([far, fa + (fb - fa) * s]);
+        let to = fa + (fb - fa) * s;
+        // where the chord meets the floor moves along the chord by what the floor strays over the
+        // sine between the two
+        let held = floor.strays(to) <= tol * unit(fb - fa)?.dot(n).abs();
+        if !held {
+            return None;
+        }
+        *cut.get_mut(k)? = Some([far, to]);
         *at.get_mut(k)? = s;
     }
     let [a, b] = at;

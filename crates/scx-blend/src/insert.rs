@@ -13883,12 +13883,12 @@ fn into_material(
     body: &Brep,
     plan: &Plan,
     asks: &[BlendAsk],
-    wall_foot: WallFoot,
+    opts: &BlendOptions,
     budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<(Option<Owed>, Vec<crate::crease::Floor>), InsertError> {
     // a rail off its face from the start whose band runs over a wall's foot (row PF5527)
-    let (owed, unread, floors) = off_into_material(body, plan, asks, wall_foot, budget, cx)?;
+    let (owed, unread, floors) = off_into_material(body, plan, asks, opts, budget, cx)?;
     for u in unread {
         unread_foot(body, plan, asks, &u, budget, cx)?;
     }
@@ -13905,7 +13905,7 @@ fn into_material(
         if planned.bend() != Bend::Convex
             || asks
                 .get(planned.ask())
-                .is_none_or(|a| !leaves_judged(a, wall_foot))
+                .is_none_or(|a| !leaves_judged(a, opts.wall_foot))
             || leave.smooth()
         {
             continue;
@@ -13982,7 +13982,7 @@ fn off_into_material(
     body: &Brep,
     plan: &Plan,
     asks: &[BlendAsk],
-    wall_foot: WallFoot,
+    opts: &BlendOptions,
     budget: &mut Budget,
     cx: &Cx<'_>,
 ) -> Result<Feet, InsertError> {
@@ -14008,7 +14008,7 @@ fn off_into_material(
         // chamfer (its distance in, row PF5612); a chamfer cut under the wall's foot keeps
         // the owner's ruling d7 (2026-10-30): built as if the walls went on, what it takes
         // cut from the body (the pocket rim past its floor, the pin's WR-631 step)
-        let Some(size) = wall_judged(ask, wall_foot) else {
+        let Some(size) = wall_judged(ask, opts.wall_foot) else {
             continue;
         };
         let read = WallBand::of(body, edge, face, ask, size, &mut flats, budget, cx)?;
@@ -14041,14 +14041,18 @@ fn off_into_material(
             if character != crate::plan::Character::Sharp(Bend::Concave) {
                 continue;
             }
-            // a rim's chamfer over a foot about its own axis: its section is cut at the floor
-            // there, no wall's column needed (row PF7856)
+            // a rim's chamfer rolled past a foot about its own axis: its section is cut at the
+            // floor there, no wall's column needed (row PF7856). Where the far edge is to be kept
+            // (`EdgeOverflow::KeepEdges`) the blend fitted to it is another (row PF7858)
             let floor = crate::crease::Floor {
                 edge,
                 face,
                 foot: g.id(),
             };
-            if planned.chain().links().len() == 1 && rim_floor(body, ask, floor, tol) {
+            if opts.edge_overflow == crate::EdgeOverflow::RollPast
+                && planned.chain().links().len() == 1
+                && rim_floor(body, ask, floor, tol)
+            {
                 floors.push(floor);
                 continue;
             }
@@ -15094,7 +15098,7 @@ fn once(
 ) -> Result<(Brep, Changes, Vec<MadeFace>, Vec<MadeFill>), InsertError> {
     // a convex round whose rail leaves its face into the material, beyond a wall (the pin's
     // `RoundIntoMaterial`, PF1375): refused before any overflow is built
-    let (owed, floors) = into_material(body, plan, asks, opts.wall_foot, budget, cx)?;
+    let (owed, floors) = into_material(body, plan, asks, opts, budget, cx)?;
     if let Some(owed) = owed {
         cx.scratch.owe(owed, None);
     }

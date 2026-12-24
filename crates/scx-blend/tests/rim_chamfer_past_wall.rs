@@ -5,8 +5,9 @@
 //! into it.
 //!
 //! In the section, `a` along the kept face and `b` down the short one, `h` high, `b > h`: at `u`
-//! from the wall the chamfer is `b (1 - u / a)` deep. Rolled past the far side it takes that down to
-//! the floor; keeping the far side it is the line to it, `h (1 - u / a)` deep. Turned about the axis
+//! from the wall the chamfer is `b (1 - u / a)` deep. Rolled past the far side
+//! ([`EdgeOverflow::RollPast`]) it takes that down to the floor; under the default a rim's is
+//! refused until it can keep the far side (row `PF7858`); keeping the far side it is the line to it, `h (1 - u / a)` deep. Turned about the axis
 //! at radius `R -+ u`, integrated in closed form.
 #![allow(
     clippy::unwrap_used,
@@ -16,13 +17,23 @@
     clippy::indexing_slicing
 )]
 
-use core::f64::consts::PI;
+use core::f64::consts::{PI, TAU};
 
 use scx_blend::{BlendAsk, BlendOptions, Chamfer, EdgeOverflow, Size, WallFoot, blend_with};
-use scx_brep::{Brep, EdgeId, FaceId};
+use scx_brep::{
+    Brep, Document, Draft, EdgeGeom, EdgeId, EdgeShape, FaceId, FaceRecord, RegionId, ShellRecord,
+    VertexId, VertexRecord,
+};
 use scx_check::{Class, Scope};
-use scx_surface::Surface;
+use scx_curve::{Circle, Curve, Line};
+use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Proofs;
+use scx_num::extent1d::Extent1d;
+use scx_num::fmath;
+use scx_num::frame::{Frame, Sense};
+use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::blend::Section;
+use scx_surface::{Cylinder, Plane, Surface};
 
 use crate::sc::{arc, block, cut, cylinder, edge_at, extrude_xy, line, mm, union, vol, with_cx};
 
@@ -152,7 +163,13 @@ fn a_chamfer_wider_than_the_short_face_beside_it_stops_at_the_floor() {
                     }
                 };
                 let case = format!("{what} h {h} chamfer {a} x {b} {over:?} {foot:?}");
+                // the blend that keeps a rim's far edge is row PF7858's: refused till then, the size
+                // that fits named
+                let refused =
+                    what != "step" && (over, foot) == (EdgeOverflow::KeepEdges, WallFoot::Stop);
                 match chamfered(&body, e, size, over, foot) {
+                    Err(e) if refused && e.contains("too large; it builds up to") => {}
+                    Ok(_) if refused => wrong.push(format!("{case}: built")),
                     Err(e) => wrong.push(format!("{case}: {e}")),
                     Ok(o) => {
                         let took = vol(&body) - vol(&o);
@@ -178,8 +195,8 @@ fn a_chamfer_past_a_short_net_face_stops_at_the_floor_or_is_refused() {
     let mut wrong = Vec::new();
     for (what, body, e, turned) in parts(0.2) {
         let p = match body.edge(e).unwrap().shape() {
-            scx_brep::EdgeShape::Curve { curve, interval } => curve.point(interval.mid()),
-            scx_brep::EdgeShape::Collapsed => unreachable!(),
+            EdgeShape::Curve { curve, interval } => curve.point(interval.mid()),
+            EdgeShape::Collapsed => unreachable!(),
         };
         let net = scx_bodyq::nurbs_twin(&body, &[]).unwrap().body;
         let e = edge_at(&net, [p.x, p.y, p.z]);
@@ -212,4 +229,173 @@ fn a_chamfer_past_the_axis_of_a_low_boss_is_refused() {
             "{over:?}: {why}"
         );
     }
+}
+
+/// A ledge narrower than the chamfer reaches along it: a disc of radius 5 with a post of radius
+/// 4.8 standing on it, the disc's rim chamfered. Rolled past, the chamfer stops on the post, a
+/// floor along the axis, with the section's two sides exchanged: at `u` from the rim, up to the
+/// ledge's width `w`, it is `b (1 - u / a)` deep.
+#[test]
+fn a_chamfer_wider_than_the_ledge_beside_it_stops_at_the_post() {
+    let (r, w) = (5.0, 0.2);
+    let up = [0.0, 0.0, 1.0];
+    let body = union(
+        &cylinder([0.0; 3], up, r, 10.0),
+        &cylinder([0.0, 0.0, 9.0], up, r - w, 4.0),
+    );
+    let e = edge_at(&body, [0.0, r, 10.0]);
+    let along = flat_beside(&body, e);
+    let mut wrong = Vec::new();
+    for (a, b) in [(1.0, 1.0), (1.0, 2.0), (2.0, 1.0), (0.5, 1.5)] {
+        // the depth and the depth times `u`, over the ledge
+        let depth = b * (w - w * w / (2.0 * a));
+        let moment = b * (w * w / 2.0 - w * w * w / (3.0 * a));
+        let takes = TAU * (r * depth - moment);
+        let size = Chamfer::Distances {
+            first: mm(a),
+            second: mm(b),
+            along,
+        };
+        match chamfered(&body, e, size, EdgeOverflow::RollPast, WallFoot::Stop) {
+            Err(e) => wrong.push(format!("{a} x {b}: {e}")),
+            Ok(o) => {
+                let took = vol(&body) - vol(&o);
+                let report = with_cx(|cx| scx_check::check(&o, cx, Scope::Full).unwrap());
+                let clean = report.is_clean() && report.class == Class::Solid;
+                if !clean || (took - takes).abs() > 1e-8 {
+                    wrong.push(format!(
+                        "{a} x {b}: took {took}, not {takes}, clean {clean}"
+                    ));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// A boss of radius `r`, 0.2 high over its centre, on a round plate whose top leans by `lean`
+/// about the x axis: the boss's foot is a circle of the plate's own frame, its rim square to the
+/// boss.
+fn boss_on_a_leaning_plate(r: f64, lean: f64) -> Brep {
+    let doc = Document::default();
+    let mut d = Draft::new();
+    let outside = d.add_shell(ShellRecord::new(RegionId::OUTSIDE)).unwrap();
+    let region = d.add_region(true).unwrap();
+    let solid = d.add_shell(ShellRecord::new(region)).unwrap();
+    let x = Vec3::new(1.0, 0.0, 0.0);
+    let up = Vec3::new(0.0, 0.0, 1.0);
+    let leant = Vec3::new(0.0, -fmath::sin(lean), fmath::cos(lean));
+    let at = |z: Vec3, h: f64| Frame::new(Point3::ORIGIN + z * h, z, x).unwrap();
+    let circle = |d: &mut Draft, f: Frame, r: f64| {
+        let p = f.origin() + x * r;
+        let v = d.add_vertex(VertexRecord::new(p)).unwrap();
+        let shape = EdgeShape::Curve {
+            curve: Curve::Circle(Circle::new(f, mm(r), Sense::Forward).unwrap()),
+            interval: Extent1d::new(0.0, TAU).unwrap(),
+        };
+        (d.add_edge(EdgeGeom::new(shape, [v, v])).unwrap(), v, p)
+    };
+    let seam =
+        |d: &mut Draft, low: (EdgeId, VertexId, Point3), high: (EdgeId, VertexId, Point3)| {
+            let shape = EdgeShape::Curve {
+                curve: Curve::Line(Line::new(low.2, high.2 - low.2).unwrap()),
+                interval: Extent1d::new(0.0, 1.0).unwrap(),
+            };
+            d.add_edge(EdgeGeom::new(shape, [low.1, high.1])).unwrap()
+        };
+    let wide = 1.5 * r;
+    let (cap, floor, base) = (at(up, 0.2), at(leant, 0.0), at(leant, -10.0));
+    let rim = circle(&mut d, cap, r);
+    let foot = circle(&mut d, floor, r);
+    let edge = circle(&mut d, floor, wide);
+    let under = circle(&mut d, base, wide);
+    let (boss_seam, plate_seam) = (seam(&mut d, foot, rim), seam(&mut d, under, edge));
+    let side = |low: EdgeId, s: EdgeId, high: EdgeId| {
+        vec![vec![
+            (low, Sense::Forward),
+            (s, Sense::Forward),
+            (high, Sense::Reversed),
+            (s, Sense::Reversed),
+        ]]
+    };
+    let down = Frame::new(base.origin(), -leant, x).unwrap();
+    let faces = [
+        (
+            Surface::Plane(Plane::new(cap)),
+            vec![vec![(rim.0, Sense::Forward)]],
+        ),
+        (
+            Surface::Cylinder(Cylinder::new(at(up, 0.0), mm(r), Sense::Forward).unwrap()),
+            side(foot.0, boss_seam, rim.0),
+        ),
+        (
+            Surface::Plane(Plane::new(floor)),
+            vec![
+                vec![(edge.0, Sense::Forward)],
+                vec![(foot.0, Sense::Reversed)],
+            ],
+        ),
+        (
+            Surface::Cylinder(Cylinder::new(base, mm(wide), Sense::Forward).unwrap()),
+            side(under.0, plate_seam, edge.0),
+        ),
+        (
+            Surface::Plane(Plane::new(down)),
+            vec![vec![(under.0, Sense::Reversed)]],
+        ),
+    ];
+    for (surface, loops) in faces {
+        let (records, _) = d
+            .fitted_loops(
+                &surface,
+                &loops,
+                &[],
+                &doc,
+                Proofs::Prove,
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )
+            .unwrap();
+        d.add_face(FaceRecord::new(surface, [outside, solid], records))
+            .unwrap();
+    }
+    d.finish(&doc).expect("a closed body").0
+}
+
+/// The foot and the floor are about the rim's axis as lengths, not only as directions: at a radius
+/// of 1e5 a floor leaning by 8e-10 is 8e-5 mm off the turned section's stop a quarter turn from
+/// its start, eight times the resolution, and the chamfer is refused. On the level floor, and on
+/// one whose lean is 2e-7 mm there, it is cut.
+#[test]
+fn a_floor_that_leans_off_a_large_rims_axis_is_not_taken_for_one_about_it() {
+    let r = 1e5;
+    let [s, m] = section(0.2, 1.0, 1.0, false);
+    let takes = TAU * (r * s - m);
+    let ask = |lean: f64| {
+        let body = boss_on_a_leaning_plate(r, lean);
+        let report = with_cx(|cx| scx_check::check(&body, cx, Scope::Full).unwrap());
+        assert!(report.is_clean(), "{lean}: {report:.400?}");
+        let e = edge_at(&body, [0.0, r, 0.2]);
+        chamfered(
+            &body,
+            e,
+            Chamfer::Equal(mm(1.0)),
+            EdgeOverflow::RollPast,
+            WallFoot::Stop,
+        )
+        .map(|o| {
+            let report = with_cx(|cx| scx_check::check(&o, cx, Scope::Full).unwrap());
+            assert!(report.is_clean(), "{lean}: {report:.400?}");
+            vol(&body) - vol(&o)
+        })
+    };
+    for lean in [0.0, 2e-12] {
+        let took = ask(lean).unwrap();
+        println!("lean {lean}: took {took}, {takes}");
+        // two volumes near 7e11, each to a part in 1e12, and a part of 2e5
+        assert!((took - takes).abs() < 2.0, "{lean}: {took}, not {takes}");
+    }
+    let why = ask(8e-10).unwrap_err();
+    println!("lean 8e-10: {why}");
+    assert!(why.starts_with("refused"), "{why}");
 }
