@@ -1014,7 +1014,7 @@ fn settle(lines: [&ChainLine<'_>; 2], cuts: &mut [Cut]) -> Result<(), BridgeErro
             .collect::<Result<Vec<_>, BridgeError>>()?;
         for (k, (cut, vertex)) in cuts.iter_mut().zip(&set).enumerate() {
             let round = |edge: usize| line.closed().then_some(edge);
-            let before = k.checked_sub(1).or(round(n - 1));
+            let before = k.checked_sub(1).or_else(|| round(n - 1));
             let after = if k + 1 < n { Some(k + 1) } else { round(0) };
             let shared = [before, after]
                 .into_iter()
