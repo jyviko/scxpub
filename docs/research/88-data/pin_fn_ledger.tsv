@@ -45170,7 +45170,7 @@ solidcore::eval::spline::EvalCurve::strays_from_chord	solidcore-kernel	eval/spli
 solidcore::eval::spline::euclid	solidcore-kernel	eval/spline.rs	418	3	surface	unmapped			PI-ledger	new at pin c72e97cac7 (repin-c30)
 solidcore::eval::spline::to_segment	solidcore-kernel	eval/spline.rs	423	10	surface	unmapped			PI-ledger	new at pin c72e97cac7 (repin-c30)
 solidcore::eval::spline::halves	solidcore-kernel	eval/spline.rs	436	19	surface	unmapped			PI-ledger	new at pin c72e97cac7 (repin-c30)
-solidcore::eval::surface::SurfaceEval::match_side	solidcore-kernel	eval/surface.rs	975	267	surface	unmapped			PI-ledger	new at pin c72e97cac7 (repin-c30)
+solidcore::eval::surface::SurfaceEval::match_side	solidcore-kernel	eval/surface.rs	975	267	surface	ported	scx_surface::match_side	PORTED	PI-ledger	PF6087 (12-24): stations weighed by the side's length, where the pin counts them alike
 solidcore::geom::check_memo::Stars::is_face_clean	solidcore-kernel	geom/check_memo.rs	232	6	core	unmapped			PI-ledger	new at pin c72e97cac7 (repin-c30)
 solidcore::geom::check_memo::Stars::is_face_tolerances_clean	solidcore-kernel	geom/check_memo.rs	239	6	core	unmapped			PI-ledger	new at pin c72e97cac7 (repin-c30)
 solidcore::geom::check_memo::Stars::is_edge_clean	solidcore-kernel	geom/check_memo.rs	246	6	core	unmapped			PI-ledger	new at pin c72e97cac7 (repin-c30)
@@ -45632,7 +45632,7 @@ solidcore_ops::boolean::Held::of	solidcore-ops	boolean.rs	867	11	ops	unmapped			
 solidcore_ops::boolean::Held::on_another	solidcore-ops	boolean.rs	881	9	ops	unmapped			PI-ledger	new at pin c72e97cac7 (repin-c30)
 solidcore_ops::boolean::Held::refute	solidcore-ops	boolean.rs	893	21	ops	unmapped			PI-ledger	new at pin c72e97cac7 (repin-c30)
 solidcore_ops::boolean::trim_and_union	solidcore-ops	boolean.rs	963	20	ops	unmapped			PI-ledger	new at pin c72e97cac7 (repin-c30)
-solidcore_ops::eval_surface::ExactSurface::match_side	solidcore-ops	eval_surface.rs	245	8	ops	unmapped			PI-ledger	new at pin c72e97cac7 (repin-c30)
+solidcore_ops::eval_surface::ExactSurface::match_side	solidcore-ops	eval_surface.rs	245	8	ops	ported	scx_surface::match_side	PORTED	PI-ledger	PF6087 (12-24): stations weighed by the side's length, where the pin counts them alike
 solidcore_ops::face_pair::Body::full_round_section	solidcore-ops	face_pair.rs	96	41	ops	unmapped			PI-ledger	new at pin c72e97cac7 (repin-c30)
 solidcore_ops::face_surface::passes_its_own_check	solidcore-ops	face_surface.rs	502	6	ops	unmapped			PI-ledger	new at pin c72e97cac7 (repin-c30)
 solidcore_ops::flat_cap::v	solidcore-ops	flat_cap.rs	18	3	ops	unmapped			PI-ledger	new at pin c72e97cac7 (repin-c30)
@@ -45760,36 +45760,36 @@ solidcore_step::assembly::walked_twice	solidcore-step	assembly.rs	3390	7	io	repl
 solidcore_step::topology::joined_tolerance	solidcore-step	topology.rs	344	4	io	unmapped			PI-ledger	new at pin c72e97cac7 (repin-c30)
 solidcore_step::topology::resolving_tolerance	solidcore-step	topology.rs	425	10	io	unmapped			PI-ledger	new at pin c72e97cac7 (repin-c30)
 solidcore_step::topology::shortest_face_edge	solidcore-step	topology.rs	446	15	io	unmapped			PI-ledger	new at pin c72e97cac7 (repin-c30)
-solidcore_nurbs::loop_dome::Level::lighter	solidcore-nurbs	loop_dome.rs	58	6	num	unmapped			PI-ledger	new at pin c72e97cac7 (repin-c30)
-solidcore_nurbs::loop_dome::level	solidcore-nurbs	loop_dome.rs	66	7	num	unmapped			PI-ledger	new at pin c72e97cac7 (repin-c30)
-solidcore_nurbs::loop_dome::dome_loop	solidcore-nurbs	loop_dome.rs	135	65	num	unmapped			PI-ledger	new at pin c72e97cac7 (repin-c30)
-solidcore_nurbs::loop_dome::fit	solidcore-nurbs	loop_dome.rs	212	42	num	unmapped			PI-ledger	new at pin c72e97cac7 (repin-c30)
-solidcore_nurbs::loop_dome::sample	solidcore-nurbs	loop_dome.rs	256	16	num	unmapped			PI-ledger	new at pin c72e97cac7 (repin-c30)
-solidcore_nurbs::loop_dome::extent	solidcore-nurbs	loop_dome.rs	274	11	num	unmapped			PI-ledger	new at pin c72e97cac7 (repin-c30)
-solidcore_nurbs::loop_dome::Plan::new	solidcore-nurbs	loop_dome.rs	300	65	num	unmapped			PI-ledger	new at pin c72e97cac7 (repin-c30)
-solidcore_nurbs::loop_dome::Plan::project	solidcore-nurbs	loop_dome.rs	367	9	num	unmapped			PI-ledger	new at pin c72e97cac7 (repin-c30)
-solidcore_nurbs::loop_dome::Row::new	solidcore-nurbs	loop_dome.rs	393	17	num	unmapped			PI-ledger	new at pin c72e97cac7 (repin-c30)
-solidcore_nurbs::loop_dome::Row::terms	solidcore-nurbs	loop_dome.rs	412	8	num	unmapped			PI-ledger	new at pin c72e97cac7 (repin-c30)
-solidcore_nurbs::loop_dome::Equations::add	solidcore-nurbs	loop_dome.rs	431	12	num	unmapped			PI-ledger	new at pin c72e97cac7 (repin-c30)
-solidcore_nurbs::loop_dome::Equations::solve	solidcore-nurbs	loop_dome.rs	444	3	num	unmapped			PI-ledger	new at pin c72e97cac7 (repin-c30)
-solidcore_nurbs::loop_dome::knots	solidcore-nurbs	loop_dome.rs	457	6	num	unmapped			PI-ledger	new at pin c72e97cac7 (repin-c30)
-solidcore_nurbs::loop_dome::Axis::new	solidcore-nurbs	loop_dome.rs	465	7	num	unmapped			PI-ledger	new at pin c72e97cac7 (repin-c30)
-solidcore_nurbs::loop_dome::Axis::step	solidcore-nurbs	loop_dome.rs	474	3	num	unmapped			PI-ledger	new at pin c72e97cac7 (repin-c30)
-solidcore_nurbs::loop_dome::Axis::count	solidcore-nurbs	loop_dome.rs	479	3	num	unmapped			PI-ledger	new at pin c72e97cac7 (repin-c30)
-solidcore_nurbs::loop_dome::Axis::basis	solidcore-nurbs	loop_dome.rs	483	14	num	unmapped			PI-ledger	new at pin c72e97cac7 (repin-c30)
-solidcore_nurbs::loop_dome::Axis::lattice	solidcore-nurbs	loop_dome.rs	499	8	num	unmapped			PI-ledger	new at pin c72e97cac7 (repin-c30)
-solidcore_nurbs::loop_dome::Axis::jumps	solidcore-nurbs	loop_dome.rs	510	18	num	unmapped			PI-ledger	new at pin c72e97cac7 (repin-c30)
-solidcore_nurbs::loop_dome::Axis::averages	solidcore-nurbs	loop_dome.rs	530	7	num	unmapped			PI-ledger	new at pin c72e97cac7 (repin-c30)
-solidcore_nurbs::loop_dome::Grid::new	solidcore-nurbs	loop_dome.rs	548	8	num	unmapped			PI-ledger	new at pin c72e97cac7 (repin-c30)
-solidcore_nurbs::loop_dome::Grid::loop_counts	solidcore-nurbs	loop_dome.rs	558	16	num	unmapped			PI-ledger	new at pin c72e97cac7 (repin-c30)
-solidcore_nurbs::loop_dome::Grid::at	solidcore-nurbs	loop_dome.rs	575	3	num	unmapped			PI-ledger	new at pin c72e97cac7 (repin-c30)
-solidcore_nurbs::loop_dome::Grid::read	solidcore-nurbs	loop_dome.rs	580	7	num	unmapped			PI-ledger	new at pin c72e97cac7 (repin-c30)
-solidcore_nurbs::loop_dome::Grid::value	solidcore-nurbs	loop_dome.rs	588	4	num	unmapped			PI-ledger	new at pin c72e97cac7 (repin-c30)
-solidcore_nurbs::loop_dome::Grid::equations	solidcore-nurbs	loop_dome.rs	595	25	num	unmapped			PI-ledger	new at pin c72e97cac7 (repin-c30)
-solidcore_nurbs::loop_dome::Grid::dome	solidcore-nurbs	loop_dome.rs	623	94	num	unmapped			PI-ledger	new at pin c72e97cac7 (repin-c30)
-solidcore_nurbs::loop_dome::Grid::peak	solidcore-nurbs	loop_dome.rs	720	22	num	unmapped			PI-ledger	new at pin c72e97cac7 (repin-c30)
-solidcore_nurbs::loop_dome::Grid::folds	solidcore-nurbs	loop_dome.rs	745	27	num	unmapped			PI-ledger	new at pin c72e97cac7 (repin-c30)
-solidcore_nurbs::loop_dome::Grid::surface	solidcore-nurbs	loop_dome.rs	774	18	num	unmapped			PI-ledger	new at pin c72e97cac7 (repin-c30)
+solidcore_nurbs::loop_dome::Level::lighter	solidcore-nurbs	loop_dome.rs	58	6	num	ported	scx_make::patch::dome::Level::lighter	PORTED	PI-ledger	PF7307 (12-24): the dome over a loop, function by function
+solidcore_nurbs::loop_dome::level	solidcore-nurbs	loop_dome.rs	66	7	num	ported	scx_make::patch::dome::level	PORTED	PI-ledger	PF7307 (12-24): the dome over a loop, function by function
+solidcore_nurbs::loop_dome::dome_loop	solidcore-nurbs	loop_dome.rs	135	65	num	ported	scx_make::patch::dome::dome_loop	PORTED	PI-ledger	PF7307 (12-24): the dome over a loop, function by function
+solidcore_nurbs::loop_dome::fit	solidcore-nurbs	loop_dome.rs	212	42	num	ported	scx_make::patch::dome::fit	PORTED	PI-ledger	PF7307 (12-24): the dome over a loop, function by function
+solidcore_nurbs::loop_dome::sample	solidcore-nurbs	loop_dome.rs	256	16	num	ported	scx_make::patch::dome::sample	PORTED	PI-ledger	PF7307 (12-24): the dome over a loop, function by function
+solidcore_nurbs::loop_dome::extent	solidcore-nurbs	loop_dome.rs	274	11	num	ported	scx_make::patch::dome::extent	PORTED	PI-ledger	PF7307 (12-24): the dome over a loop, function by function
+solidcore_nurbs::loop_dome::Plan::new	solidcore-nurbs	loop_dome.rs	300	65	num	ported	scx_make::patch::dome::Plan::new	PORTED	PI-ledger	PF7307 (12-24): the dome over a loop, function by function
+solidcore_nurbs::loop_dome::Plan::project	solidcore-nurbs	loop_dome.rs	367	9	num	ported	scx_make::patch::dome::Plan::project	PORTED	PI-ledger	PF7307 (12-24): the dome over a loop, function by function
+solidcore_nurbs::loop_dome::Row::new	solidcore-nurbs	loop_dome.rs	393	17	num	ported	scx_make::patch::dome::Row::new	PORTED	PI-ledger	PF7307 (12-24): the dome over a loop, function by function
+solidcore_nurbs::loop_dome::Row::terms	solidcore-nurbs	loop_dome.rs	412	8	num	ported	scx_make::patch::dome::Row::terms	PORTED	PI-ledger	PF7307 (12-24): the dome over a loop, function by function
+solidcore_nurbs::loop_dome::Equations::add	solidcore-nurbs	loop_dome.rs	431	12	num	ported	scx_make::patch::dome::Equations::add	PORTED	PI-ledger	PF7307 (12-24): the dome over a loop, function by function
+solidcore_nurbs::loop_dome::Equations::solve	solidcore-nurbs	loop_dome.rs	444	3	num	ported	scx_make::patch::dome::Equations::solve	PORTED	PI-ledger	PF7307 (12-24): the dome over a loop, function by function
+solidcore_nurbs::loop_dome::knots	solidcore-nurbs	loop_dome.rs	457	6	num	ported	scx_make::patch::dome::knots	PORTED	PI-ledger	PF7307 (12-24): the dome over a loop, function by function
+solidcore_nurbs::loop_dome::Axis::new	solidcore-nurbs	loop_dome.rs	465	7	num	ported	scx_make::patch::dome::Axis::new	PORTED	PI-ledger	PF7307 (12-24): the dome over a loop, function by function
+solidcore_nurbs::loop_dome::Axis::step	solidcore-nurbs	loop_dome.rs	474	3	num	ported	scx_make::patch::dome::Axis::step	PORTED	PI-ledger	PF7307 (12-24): the dome over a loop, function by function
+solidcore_nurbs::loop_dome::Axis::count	solidcore-nurbs	loop_dome.rs	479	3	num	ported	scx_make::patch::dome::Axis::count	PORTED	PI-ledger	PF7307 (12-24): the dome over a loop, function by function
+solidcore_nurbs::loop_dome::Axis::basis	solidcore-nurbs	loop_dome.rs	483	14	num	ported	scx_make::patch::dome::Axis::basis	PORTED	PI-ledger	PF7307 (12-24): the dome over a loop, function by function
+solidcore_nurbs::loop_dome::Axis::lattice	solidcore-nurbs	loop_dome.rs	499	8	num	ported	scx_make::patch::dome::Axis::lattice	PORTED	PI-ledger	PF7307 (12-24): the dome over a loop, function by function
+solidcore_nurbs::loop_dome::Axis::jumps	solidcore-nurbs	loop_dome.rs	510	18	num	ported	scx_make::patch::dome::Axis::jumps	PORTED	PI-ledger	PF7307 (12-24): the dome over a loop, function by function
+solidcore_nurbs::loop_dome::Axis::averages	solidcore-nurbs	loop_dome.rs	530	7	num	ported	scx_make::patch::dome::Axis::averages	PORTED	PI-ledger	PF7307 (12-24): the dome over a loop, function by function
+solidcore_nurbs::loop_dome::Grid::new	solidcore-nurbs	loop_dome.rs	548	8	num	ported	scx_make::patch::dome::Grid::new	PORTED	PI-ledger	PF7307 (12-24): the dome over a loop, function by function
+solidcore_nurbs::loop_dome::Grid::loop_counts	solidcore-nurbs	loop_dome.rs	558	16	num	ported	scx_make::patch::dome::Grid::loop_counts	PORTED	PI-ledger	PF7307 (12-24): the dome over a loop, function by function
+solidcore_nurbs::loop_dome::Grid::at	solidcore-nurbs	loop_dome.rs	575	3	num	ported	scx_make::patch::dome::Grid::at	PORTED	PI-ledger	PF7307 (12-24): the dome over a loop, function by function
+solidcore_nurbs::loop_dome::Grid::read	solidcore-nurbs	loop_dome.rs	580	7	num	ported	scx_make::patch::dome::Grid::read	PORTED	PI-ledger	PF7307 (12-24): the dome over a loop, function by function
+solidcore_nurbs::loop_dome::Grid::value	solidcore-nurbs	loop_dome.rs	588	4	num	ported	scx_make::patch::dome::Grid::value	PORTED	PI-ledger	PF7307 (12-24): the dome over a loop, function by function
+solidcore_nurbs::loop_dome::Grid::equations	solidcore-nurbs	loop_dome.rs	595	25	num	ported	scx_make::patch::dome::Grid::equations	PORTED	PI-ledger	PF7307 (12-24): the dome over a loop, function by function
+solidcore_nurbs::loop_dome::Grid::dome	solidcore-nurbs	loop_dome.rs	623	94	num	ported	scx_make::patch::dome::Grid::dome	PORTED	PI-ledger	PF7307 (12-24): the dome over a loop, function by function
+solidcore_nurbs::loop_dome::Grid::peak	solidcore-nurbs	loop_dome.rs	720	22	num	ported	scx_make::patch::dome::Grid::peak	PORTED	PI-ledger	PF7307 (12-24): the dome over a loop, function by function
+solidcore_nurbs::loop_dome::Grid::folds	solidcore-nurbs	loop_dome.rs	745	27	num	ported	scx_make::patch::dome::Grid::folds	PORTED	PI-ledger	PF7307 (12-24): the dome over a loop, function by function
+solidcore_nurbs::loop_dome::Grid::surface	solidcore-nurbs	loop_dome.rs	774	18	num	ported	scx_make::patch::dome::Grid::surface	PORTED	PI-ledger	PF7307 (12-24): the dome over a loop, function by function
 solidcore_nurbs::ordered_solve::subtract_four	solidcore-nurbs	ordered_solve.rs	387	15	num	unmapped			PI-ledger	new at pin c72e97cac7 (repin-c30)
 solidcore_nurbs::plan::uv::distance_with	solidcore-nurbs	plan/uv.rs	312	12	curve	unmapped			PI-ledger	new at pin c72e97cac7 (repin-c30)
 solidcore_nurbs::plan::uv::nearest	solidcore-nurbs	plan/uv.rs	326	60	curve	unmapped			PI-ledger	new at pin c72e97cac7 (repin-c30)

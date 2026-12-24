@@ -158348,3 +158348,17 @@ node missed a bump that way. The other users, each asked whether it must hold a 
 - Tests: scx-blend `side_edges.rs` `a_round_past_a_short_level_edge_ends_on_the_slanted_plane_beside_it` (split bodies too),
   `a_round_past_a_short_level_edge_ends_on_the_level_plane_beside_it`,
   `a_round_on_a_split_tilted_plane_goes_by_the_rail_that_leaves_its_side`.
+
+## PF7307 and PF6087 (match_side) as built (2026-12-24)
+
+- `scx_repair::crown_sheet` (the pin's `crown_loop_sheet`, #34060, #37444): the one face of a flat sheet becomes the dome over its own loop,
+  on the sheet's own edges, facing the way it did. `scx_make::dome_loop` is the pin's `loop_dome::dome_loop`, function by function.
+- `scx_surface::match_side` (#35139): which side of a face a surface match moves to meet a picked chain. Its stations count for the length of
+  side round them; the pin counts them alike, and then the answer depends on how the side is parametrized.
+- Cost of `dome_loop` alone, crown 0.25, tangent contact (instructions:u, release, one core, pin d917cbe37f): square 68.6M against the pin's
+  61.3M (1.12x), circle of four arcs 8.63G against 7.91G (1.09x), 100 x 5 slab 27.5G against 25.5G (1.08x), triangle 4.84G against 6.07G
+  (0.80x). Heights agree to every printed digit; on the triangle the two kernels end on different fits (deviation 1.2e-5 against 5.2e-6 mm,
+  both within the 2.8e-5 asked).
+
+sampled: `Owed::MatchedFill` on the dome's face (pending; each edge's gap is certified). retries: where no dome is found the crowned height
+field fills the loop, owing `Owed::PinRetry`, the pin's own (RD111).
