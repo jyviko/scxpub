@@ -398,8 +398,36 @@ fn a_round_beside_a_thin_arm_stops_short_of_it_at_any_turn() {
     wrong.done();
 }
 
-/// Two rounds that meet across the bore, far from the origin: what their sections stand apart is
-/// in the volume's stated error there too, where an unstated gap leaks by the body's place.
+/// How far each use of an edge with no record of its own stands from it, at 201 places, and what
+/// the use states, its rounding with it, where that is more than rounding.
+fn gaps(b: &Brep) -> Vec<(f64, f64)> {
+    let mut got = Vec::new();
+    for e in b.edges().filter(|e| e.accuracy().is_none()) {
+        let scx_brep::EdgeShape::Curve { curve, interval } = e.shape() else {
+            continue;
+        };
+        for u in e.uses() {
+            let scx_brep::UseGeom::Pcurve { curve: pc, .. } = u.geom() else {
+                continue;
+            };
+            let surface = u.face().surface();
+            let off = (0..=200)
+                .map(|i| interval.min() + interval.length() * f64::from(i) / 200.0)
+                .map(|t| (surface.point(pc.point(t)) - curve.point(t)).length())
+                .fold(0.0, f64::max);
+            let rounding = 8.0 * scx_surface::standing_rounding(curve, surface, *interval);
+            if off > rounding {
+                let stated = u.bound().map_or(0.0, |r| r.acc.length().mm());
+                got.push((off, stated + rounding));
+            }
+        }
+    }
+    got
+}
+
+/// Two rounds that meet across the bore share the first one's section, 5.3e-8 off the second's
+/// own: the second's use states it. What it states is in the volume's error far from the origin
+/// too, where an unstated gap leaks by the body's place.
 #[test]
 fn rounds_that_meet_state_their_gap_wherever_the_part_stands() {
     use crate::sc::b5::moved;
@@ -412,6 +440,10 @@ fn rounds_that_meet_state_their_gap_wherever_the_part_stands() {
         else {
             continue;
         };
+        let gaps = gaps(&o);
+        if gaps.is_empty() != (r < 1.5) || gaps.iter().any(|(off, stated)| off > stated) {
+            wrong.say(format!("r {r}: gaps and what is stated {gaps:?}"));
+        }
         for by in [[0.0; 3], [1000.0; 3], [-1000.0, 1000.0, 300.0]] {
             let to = Affine::translation(Vec3::new(by[0], by[1], by[2]));
             let what = format!("r {r}, moved by {by:?}");
