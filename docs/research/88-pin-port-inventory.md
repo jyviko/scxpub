@@ -153799,3 +153799,13 @@ Prove, both faces listed as owing `CrossPairs` under Sample.
 `a_strip_that_reaches_the_coincidence_at_an_angle_is_a_crossing`, `half_a_degree_tells_a_piece_from_a_crossing`,
 `sheets_that_pass_at_an_angle_in_a_small_window_are_no_coincident_piece`, `sheets_that_lie_together_in_a_small_window_are_coincident`,
 `a_loft_s_strips_beside_a_pleat_are_no_coincident_piece`.
+
+## PF7887 as built (2026-12-24): a ring a hair wide on a face has a point inside it
+
+- The case (the pin's #36984): a hole 2e-5 to 1e-4 inside a face's round edge at a radius of 12200. The Boolean refused `Defect(Classify)`: a point inside the ring was
+  looked for between chords of its two circles, 4096 to a circle at the most, which stand up to 3.6e-3 off them.
+- `scx_brep::inner`: from the second sampling density on, a scan line's crossing is read on the edge's image in uv, halved between the two samples about it, not on
+  their chord. The middle of the run is still proved by the face's own test. The first density, which answers nearly every face, is as it was.
+- `scx_check::loops`: two circles whose radii differ by more than the distance between their centres do not meet. The search by halving parted no such pair of rims at
+  that radius and told `LoopsCross` undecided (`Ceiling`), at 1e-4 too.
+- sampled: none. retries: none new (the densities are main's). splits: none. No pin function was ported.
