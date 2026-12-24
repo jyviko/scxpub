@@ -84,7 +84,7 @@ use scx_brep::{Brep, EdgeId, FaceId, FaceSide, ShellId, VertexId};
 use scx_curve::{AngleAxis, AngleLine2, Circle, Curve, Curve2, CurveError, Line, Line2};
 use scx_num::budget::{Budget, Exhausted, Stop, Stopped};
 use scx_num::cert::{
-    Basis, BoundSite, Cert, Claim, DecisionSite, Method, Owed, Proofs, Reads, Recorded, Site,
+    Basis, BoundSite, Cert, Claim, Debts, DecisionSite, Method, Owed, Proofs, Reads, Recorded, Site,
 };
 use scx_num::certified::{UNIT, gamma};
 use scx_num::domain::ParamDomain;
@@ -6074,11 +6074,10 @@ struct CutPiece {
     /// cut through it is refused, not built.
     loose: bool,
     /// A traced piece's certificate (its curve's bound from both surfaces, which the rib's
-    /// edge records, [`Rib::sampled`]; row PF1568) and, where the tracing took a retry
-    /// (PF1216: [`Owed::ScxRetry`], the branch written by the dense cubic after the march's
-    /// proof of it refused, [`scx_ssi::general::Traced::owed`]), what the rib owes. `None`
-    /// for a closed form's piece.
-    traced_bound: Option<(CurveBound, Option<Owed>)>,
+    /// edge records, [`Rib::sampled`]; row PF1568) and what the rib owes for the tracing
+    /// ([`scx_ssi::general::Traced::debts`]; PF1216: [`Owed::ScxRetry`], the branch written by
+    /// the dense cubic after the march's proof of it refused). `None` for a closed form's piece.
+    traced_bound: Option<(CurveBound, Debts)>,
     /// Where the tracing's sampled arm ran (the decision site `MarchCert`, row PF3784, under
     /// [`Proofs::Sample`]): the basis its mark records, `Basis::Decided` owing
     /// [`Owed::MarchCert`], which the rib's edge records ([`Rib::sampled`]).
@@ -10017,10 +10016,8 @@ impl Ctx<'_> {
                 Some((bound, owed)) => Some(Arc::new(Recorded {
                     acc: Accuracy::new(bound.to_surfaces()).ok_or(GeomError::Tolerance)?,
                     basis: {
-                        let basis = match owed {
-                            Some(owed) => Basis::Sampled { owed },
-                            None => Basis::Certified(bound.cert(Reads::NONE)),
-                        };
+                        let proved = || Basis::Certified(bound.cert(Reads::NONE));
+                        let basis = owed.basis().unwrap_or_else(proved);
                         piece.decided.map_or(basis, |d| d.join(basis))
                     },
                 })),
@@ -10488,7 +10485,7 @@ impl Ctx<'_> {
                     },
                 })?;
                 let mut out = Vec::with_capacity(traced.branches.len());
-                let retried = traced.owed;
+                let owed = crate::retried::trace_owes(&traced);
                 for b in traced.branches {
                     let c = &b.certificate;
                     // judged by what the pin's span test read where the sampled arm took the
@@ -10516,7 +10513,7 @@ impl Ctx<'_> {
                         curve: Curve::Nurbs(b.curve),
                         traced: Some(b.pcurves),
                         loose,
-                        traced_bound: Some((c.curve, retried)),
+                        traced_bound: Some((c.curve, owed)),
                         decided,
                         stands: Some(Length::from_mm(stands)),
                         walls: None,

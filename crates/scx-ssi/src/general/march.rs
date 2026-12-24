@@ -477,10 +477,6 @@ fn iv(x: f64) -> Ivl {
     Ivl::from(x)
 }
 
-/// A net repeated across its seams stands for the surface where it is within this share of the
-/// coincidence of it: the share a solved point of an arm is from the arc by.
-const SEAM_GAP: f64 = 1.0 / 64.0;
-
 /// One surface as the march reads it.
 struct Side<'a> {
     s: &'a Surface,
@@ -509,9 +505,9 @@ impl<'a> Side<'a> {
     /// points of the piece on the seam's other side, and the end piece continued says nothing of
     /// them: there it is the net repeated across the seam, one continuous surface whose cut is a
     /// knot line like another. `None` where there is no NURBS form, or the box passes a seam the
-    /// net is not proved to close across ([`Self::repeated`]), or by more than the seam's period:
+    /// net does not repeat across exactly ([`Self::repeated`]), or by more than the seam's period:
     /// nothing is shown over it.
-    fn net_over(&self, uv: [Ivl; 2], tol: f64) -> Option<&NurbsSurface<3>> {
+    fn net_over(&self, uv: [Ivl; 2]) -> Option<&NurbsSurface<3>> {
         let n = self.n.as_deref()?;
         let mut past = false;
         for (axis, t) in uv.into_iter().enumerate() {
@@ -527,19 +523,19 @@ impl<'a> Side<'a> {
         if !past {
             return Some(n);
         }
-        self.around.get_or_init(|| self.repeated(n, tol)).as_ref()
+        self.around.get_or_init(|| self.repeated(n)).as_ref()
     }
 
-    /// `n` repeated once each way across each seam: `None` where an extent's seam is not the end of
-    /// the net's domain, its two end rows are not proved one curve to the rounding scale
-    /// ([`NurbsSurface::with_period`]), or the repeated net is not shown to be the surface to a
-    /// small share of the coincidence `tol`. Its cuts take one of the two rows for both, so it is
-    /// continuous there, and off the surface by their rounding.
+    /// `n` repeated once each way across each seam, where that is the surface itself: `None` where
+    /// an extent's seam is not the end of the net's domain, the net's two end rows are not equal to
+    /// the bit, or a knot moved by a period is rounded. A row or a knot moved by no more than
+    /// rounding is no small thing to the partials the arcs are held by: over a narrow span the row's
+    /// move is divided by the span, and a crease moved past a point gives the piece on its other
+    /// side ([`scx_nurbs_surface::closure::Repeated`]).
     ///
     /// perf: nine copies of a net closed both ways, three of one closed one way, once a surface.
-    fn repeated(&self, n: &NurbsSurface<3>, tol: f64) -> Option<NurbsSurface<3>> {
+    fn repeated(&self, n: &NurbsSurface<3>) -> Option<NurbsSurface<3>> {
         let mut net = n.clone();
-        let mut gap = 0.0;
         for (axis, along) in [ParamAxis::U, ParamAxis::V].into_iter().enumerate() {
             if !self.seam.get(axis).copied().unwrap_or(false) {
                 continue;
@@ -551,10 +547,13 @@ impl<'a> Side<'a> {
                 net = net.with_period(along).ok()?;
             }
             let long = net.repeated(along, -1..=1)?;
-            gap += long.gap;
+            let [by_u, by_v] = long.slopes;
+            if [long.gap, by_u, by_v, long.twist, long.shift] != [0.0; 5] {
+                return None;
+            }
             net = long.surface;
         }
-        (gap <= SEAM_GAP * tol).then_some(net)
+        Some(net)
     }
 
     fn lo(&self, axis: usize) -> f64 {
@@ -7025,8 +7024,15 @@ mod node_tests {
     /// The floor, and a net of degree 7 by 1 closed in `u`: `z = x (y - g) / 100`, `g` a polynomial of
     /// degree 6 in `t`, first over `x` from `c` to `c + long` (`first`, `t` along it), then a way
     /// round, then over `x` from `c - 1/2` to `c` (`last`, `t` along it), its seam at `x = c`.
-    /// They cross at the origin along the `y` axis and `y = g`.
-    fn closed(c: f64, long: f64, first: [f64; 7], last: [f64; 7]) -> ([Surface; 2], [f64; 2]) {
+    /// They cross at the origin along the `y` axis and `y = g`. Its last row is its first, raised by
+    /// `off`.
+    fn closed(
+        c: f64,
+        long: f64,
+        first: [f64; 7],
+        last: [f64; 7],
+        off: f64,
+    ) -> ([Surface; 2], [f64; 2]) {
         const P: usize = 7;
         const K: f64 = 0.01;
         const CHOOSE: [[f64; 8]; 8] = {
@@ -7071,7 +7077,7 @@ mod node_tests {
             }));
         }
         rows.extend(last);
-        let row = rows[0];
+        let row = rows[0].map(|[x, y, z]| [x, y, z + off]);
         *rows.last_mut().unwrap() = row;
         let u = [0.0, long, long + 1.0, long + 1.5];
         let knots = [vec![u[0]; 8], vec![u[1]; 7], vec![u[2]; 7], vec![u[3]; 8]].concat();
@@ -7132,9 +7138,10 @@ mod node_tests {
         for deep in [0.0, 10.0 * long] {
             // `-deep (4 t (1 - t))^3`.
             let dip = [0.0, 0.0, 0.0, -1.0, 3.0, -3.0, 1.0].map(|g| 64.0 * deep * g);
-            let s = closed(c, long, dip, [0.0; 7]);
+            let s = closed(c, long, dip, [0.0; 7], 0.0);
             for swap in [false, true] {
                 let held = held_across(&s, c, 4.0 * long, far, swap);
+                assert!(!held.read, "{swap}: {held:?}");
                 if deep == 0.0 {
                     assert!(held.to >= far, "{swap}: {held:?}");
                 } else {
@@ -7148,6 +7155,47 @@ mod node_tests {
         }
     }
 
+    /// A net whose copies are not itself to the bit is not proved over by them, however small the
+    /// step: a last row off the first by rounding, with a first span so short that the end row in
+    /// the first one's place turns the partial there by ten thousand times that, and a knot of full
+    /// multiplicity that a period moves with a rounding, so a crease of the copies is not where the
+    /// net's is. The arm past the seam is read, and says so. The same nets with exact copies are
+    /// held (and [`an_arm_that_dips_out_past_a_seam_is_not_held_over_the_dip`]).
+    #[test]
+    fn an_arm_past_a_seam_with_rounded_copies_is_read() {
+        let c = 1.0 / 512.0;
+        let (e, short) = (f64::EPSILON, 1.0 / 16384.0);
+        let wide = 1.0 / 128.0;
+        for (long, off, exact) in [
+            (short, 0.0, true),
+            (short, 0.125 * e, false),
+            // An ulp of its own, half a hundredth of one of the period.
+            (wide * (1.0 + e), 0.0, false),
+        ] {
+            let s = closed(c, long, [0.0; 7], [0.0; 7], off);
+            let Surface::Nurbs(net) = &s.0[1] else {
+                panic!("a net");
+            };
+            let net = net.as_ref().clone().with_period(ParamAxis::U).unwrap();
+            let copies = net.repeated(ParamAxis::U, -1..=1).unwrap();
+            // Nothing the points say: far within a 64th of the coincidence.
+            assert!(copies.gap < 1e-12, "{}", copies.gap);
+            assert_eq!(copies.slopes == [0.0; 2], exact);
+            assert_eq!(copies.shift > 0.0, long > wide);
+            if off > 0.0 {
+                assert!(copies.slopes[0] > 1e4 * off, "{:?}", copies.slopes);
+            }
+            let far = c + 0.5 * long;
+            for swap in [false, true] {
+                let held = held_across(&s, c, 1.0, far, swap);
+                assert!(
+                    held.read != exact && held.to >= far,
+                    "{long} {off} {swap}: {held:?}"
+                );
+            }
+        }
+    }
+
     /// The piece the node is on bends down, and goes on out of the floor's window past the seam; the
     /// piece that is there runs level within it. So the arm is not shown to leave.
     #[test]
@@ -7157,7 +7205,7 @@ mod node_tests {
         let from = c - 0.5;
         let bend = [-8.0 * from * from, -8.0 * from, -2.0, 0.0, 0.0, 0.0, 0.0];
         let level = [-8.0 * c * c, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
-        let s = closed(c, long, level, bend);
+        let s = closed(c, long, level, bend, 0.0);
         for swap in [false, true] {
             // The bend is there at `x = c sqrt 2`.
             let held = held_across(&s, c, 16.0 * c * c, c + long, swap);

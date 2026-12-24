@@ -7,6 +7,9 @@ points. The reading solves the arc's points on eight sections up to the resoluti
 of an extent by more than the coincidence, and takes its pieces from there by the pin's span test
 (`SurfaceIntersector::test_span_accuracy`). A way read past an edge is not taken as an arc that has
 left: the march stalls at the node. A graph that is shown, within or out, always decides.
+An arc that passes a periodic seam is read from there on too where the surface's net does not repeat
+across the seam exactly (end rows equal to the bit, knots moved by a period without rounding): nothing
+encloses the surface over a box that passes such a seam.
 The Prove arm for such a node is pending: Prove takes the reading too. The answer owes this code
 and the node it is owed at carries it (`Node::owed`).
 Owed: that the arc from the node to its first step is connected and within both extents (an

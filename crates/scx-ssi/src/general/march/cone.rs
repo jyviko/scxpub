@@ -313,7 +313,7 @@ impl March<'_, '_> {
                 ddh,
             })
         };
-        let n = self.side(k).net_over(over, self.tol)?;
+        let n = self.side(k).net_over(over)?;
         let pieces = certify::pieces_about(n, at, over)?;
         let split = pieces.len() > 1;
         let mut all: Option<Part> = None;
@@ -356,7 +356,7 @@ impl March<'_, '_> {
         let [a, _] = at;
         let mid = [0, 1].map(|axis| iv(coord(&st.uv, 0, axis)));
         let on = [a[0].hull(mid[0]), a[1].hull(mid[1])];
-        let Some(n) = self.side(0).net_over(on, self.tol) else {
+        let Some(n) = self.side(0).net_over(on) else {
             return false;
         };
         let (Some([p, ..]), Some([su, sv])) = (certify::tangents(n, mid), certify::firsts(n, *a))

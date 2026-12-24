@@ -152265,9 +152265,13 @@ back beside itself. The full check has refused that since PF6521 (`EdgesOverlap`
   there, and what is past the cut may take the arc over an edge across the other parameter, or bring it back from one. Such a box is
   enclosed on the net repeated once each way across its seams (`NurbsSurface::repeated`): one continuous surface, the cut a knot line of
   full multiplicity, read piece by piece like a circle's quarters, in the graph from the node, the sections' roots, the rates between
-  them (`tangent_about`, now also by pairs of pieces) and both tests at an edge. The repeated net takes one of its two end rows for
-  both, and must be the surface to a 64th of the coincidence. A seam closed only to the tolerance, or one that is not the end of the
-  net's domain, has no such net: nothing is shown over a box that passes it.
+  them (`tangent_about`, now also by pairs of pieces) and both tests at an edge. The repeated net
+  must be the surface itself (1261F): its two end rows equal to the bit and every knot moved by a period without rounding, which
+  `Repeated`'s bounds say by being 0. A point's gap below any share of the coincidence says nothing of the partials the arcs are held
+  by: over a first span `h` a row moved by `d` turns them by `degree d / h`, and a full knot moved by a rounding has the piece on its
+  other side at a point between. A seam that is not so, or is not the end of the net's domain, has no such net: nothing is shown over
+  a box that passes it, and the arc is read from there on (`hold`), the node owing `Owed::NodeArmRead`. To carry the bounds through
+  the tests instead would be the proof for such nets.
 - **An arm nothing is shown of is read** (`read_about`, `Owed::NodeArmRead` 38, pending). Where no graph is shown at any length, neither
   within nor out, the arm's points on eight sections up to the resolution are solved, none past an edge by more than the
   coincidence, and its pieces from there are taken by the pin's span test. Prove takes the reading too: it builds what main builds,
@@ -152317,8 +152321,10 @@ back beside itself. The full check has refused that since PF6521 (`EdgesOverlap`
   alone (`Draft::note`), as a whole body's note recorded on the next free edge moved the marks of a shell's seam. A wafer's edge
   (scx-boolean `build/wafer.rs`) and a thickened body's crease (scx-offset `thicken.rs`) owe it in their own record, beside a refit's
   own; a projected run carries it (`OnFace::owes`). Before, all but the Boolean dropped it. scx-local's draft reads a trace only to
-  refuse a wall that breaks through, and builds nothing from it. scx-blend's `turn.rs`, `geom.rs` and `corner.rs` keep one debt, the
-  answer's own.
+  refuse a wall that breaks through, and builds nothing from it. In scx-blend a turn's mitre (`turn.rs`, `turn/slight.rs`) hands every
+  debt up to the corner's operation, a cap's spoke (`corner.rs`) to the insert's, and a rib (`geom.rs`) holds them all in its edge's
+  record. The two routes there that decline a trace that owes anything (`turn.rs` `traced_rounds`, `mixed/three_two.rs`) look
+  at all of them.
 - Tests: `march.rs` `node_tests`, `held::tests`, `scx-ssi` `ring_corner` and the unit tests of `loops.rs`; `scx-blend` `ring_regions` and
   `arcs_used_up`; `scx-make` `rounds_cross_beside_edges` (a knife-edged cutter whose round crosses the hole's 5e-7 to 5e-5 under the top, volumes by quadrature). On the first form of the code (af382052a1) the dip within a first step, the skew root, the corner and the failed
   coordinate fail; the section crossed twice the same way was refused there too.

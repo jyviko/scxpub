@@ -26,7 +26,7 @@ use scx_num::extent1d::Extent1d;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector3d::Point3;
-use scx_num::{Accuracy, Resolution};
+use scx_num::{Accuracy, Owed, Resolution};
 use scx_nurbs::Approach;
 use scx_surface::blend::ExactRound;
 use scx_surface::{
@@ -132,7 +132,7 @@ pub(super) fn mitre(
     res: Resolution,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Retried<Mitre>, CornerError> {
+) -> Result<Retried<Mitre, Vec<Owed>>, CornerError> {
     let [[a0, a1], [b0, b1]] = n.rails;
     let (c, gap) = crossing(a0, b0, n.x, budget, stop)?;
     let within = reach.max(corner_tol(n.body, n.edges));
@@ -267,11 +267,11 @@ fn cut(
     res: Resolution,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<(Curve, Option<scx_num::Owed>), CornerError> {
+) -> Result<(Curve, Vec<Owed>), CornerError> {
     let tol = res.approx();
     if let Some(round) = faces.into_iter().find_map(|f| f.exact.as_ref()) {
         return side_cut(round, plane, ends[0], tol.mm())
-            .map(|c| (c, None))
+            .map(|c| (c, Vec::new()))
             .ok_or(CornerError::Shape);
     }
     let size = 4.0 * (ends[1] - ends[0]).length();
@@ -292,6 +292,7 @@ fn cut(
         scx_ssi::SsiError::Stopped => CornerError::Stopped,
         cause => CornerError::Trace(cause),
     })?;
+    let owed = traced.debts().collect();
     for branch in traced.branches {
         let curve = Curve::Nurbs(branch.curve);
         let mut near = true;
@@ -299,7 +300,7 @@ fn cut(
             near &= curve_foot(&curve, p, budget, stop)?.1 <= reach;
         }
         if near {
-            return Ok((curve, traced.owed));
+            return Ok((curve, owed));
         }
     }
     Err(CornerError::Trace(scx_ssi::SsiError::Untraced { at: n.x }))

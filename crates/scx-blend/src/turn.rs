@@ -1309,7 +1309,7 @@ pub(crate) fn net_mitre(
     budget: &mut Budget,
     stop: &Stop,
     proofs: Proofs,
-) -> Result<Option<Owed>, CornerError> {
+) -> Result<Vec<Owed>, CornerError> {
     // the net first: the rib ends on its shared rail's row; an analytic chamfer beside it
     // is read on its own surface over its face's box (SolidCraft #19691)
     let [a, b] = if face(all, a)?.exact.is_some() {
@@ -1389,7 +1389,7 @@ pub(crate) fn net_mitre(
             v,
             edges: [fa.sole(), fb.sole()],
         };
-        Retried::clean(
+        Retried::owing_none(
             section_mitre(&nets, &sections, from, reach, res, budget, stop)?
                 .map_err(|reason| CornerError::SectionMitre { reason })?,
         )
@@ -1899,7 +1899,7 @@ pub(crate) fn net_side_turn(
     budget: &mut Budget,
     stop: &Stop,
     proofs: Proofs,
-) -> Result<Option<Owed>, CornerError> {
+) -> Result<Vec<Owed>, CornerError> {
     // the net first, as [`net_mitre`] reads them
     let [a, b] = if face(all, a)?.exact.is_some() {
         [b, a]
@@ -2368,12 +2368,12 @@ fn traced_or_marched(
     res: Resolution,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Retried<Mitre>, CornerError> {
+) -> Result<Retried<Mitre, Vec<Owed>>, CornerError> {
     if !pin {
         return certified_first(n, reach, res, budget, stop);
     }
     match two_point_or_marched(n, reach, res, budget, stop)? {
-        Some(rib) => Ok(Retried::clean(rib)),
+        Some(rib) => Ok(Retried::owing_none(rib)),
         None => traced_mitre(n, reach, res, budget, stop),
     }
 }
@@ -2394,14 +2394,14 @@ fn certified_first(
     res: Resolution,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Retried<Mitre>, CornerError> {
+) -> Result<Retried<Mitre, Vec<Owed>>, CornerError> {
     match traced_mitre(n, reach, res, budget, stop) {
         Err(CornerError::Trace(cause)) => {
             let marched = two_point_or_marched(n, reach, res, budget, stop)?
                 .ok_or(CornerError::Trace(cause))?;
             Ok(Retried {
                 value: marched,
-                retried: Some(Owed::ScxRetry),
+                retried: vec![Owed::ScxRetry],
             })
         }
         found => found,
@@ -2475,14 +2475,14 @@ struct Mitre {
 
 /// [`net_mitre`]'s rib by the general intersector, certified to the resolution's
 /// approximation tolerance, owing what the intersector's answer owes for its own retry
-/// ([`scx_ssi::general::Traced::owed`], PF1216).
+/// and for a node it read ([`scx_ssi::general::Traced::debts`], PF1216, PF8202).
 fn traced_mitre(
     n: &Nets<'_>,
     reach: f64,
     res: Resolution,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Retried<Mitre>, CornerError> {
+) -> Result<Retried<Mitre, Vec<Owed>>, CornerError> {
     let within = res.approx();
     let traced = scx_ssi::general::intersect(
         n.s[0],
@@ -2502,7 +2502,7 @@ fn traced_mitre(
     })?;
     // the branch through the side point with an end on both shared rails: the rib is its
     // arc between the two
-    let owed = traced.owed;
+    let owed = traced.debts().collect();
     let mut found = None;
     for branch in traced.branches {
         let curve = Curve::Nurbs(branch.curve.clone());
@@ -4397,7 +4397,7 @@ fn traced_rounds(
         Err(SsiError::Stopped) => return Err(CornerError::Stopped),
         Err(_) => return Ok(None),
     };
-    if traced.owed.is_some() {
+    if traced.debts().next().is_some() {
         return Ok(None);
     }
     let [x, c] = ends;

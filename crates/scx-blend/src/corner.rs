@@ -5729,7 +5729,7 @@ pub(crate) fn spoke_curve(
         curve,
         over,
         traced: None,
-        owed: None,
+        owed: Vec::new(),
     };
     if let (SpokeKind::Lean, Surface::Cylinder(c), Surface::Plane(p)) = (kind, support, plane) {
         let axis = Vec3::from(c.frame().z());
@@ -5796,11 +5796,11 @@ pub(crate) struct SpokePiece {
     pub(crate) over: Extent1d,
     /// The traced pcurve on the support (its exact net for a round, the same `uv`).
     pub(crate) traced: Option<Curve2>,
-    /// What the edge made from the spoke owes for a retry its tracing took, `None` where it
-    /// took none ([`scx_ssi::general::Traced::owed`]: [`Owed::ScxRetry`] where the branch was
-    /// written by the dense cubic after the march's proof of it refused, row PF1216). The
-    /// caller holding the operation's `cx` notes it there.
-    pub(crate) owed: Option<Owed>,
+    /// What the edge made from the spoke owes for its tracing, empty where that owes nothing
+    /// ([`scx_ssi::general::Traced::debts`]: [`Owed::ScxRetry`] where the branch was written by
+    /// the dense cubic after the march's proof of it refused, row PF1216). The caller holding
+    /// the operation's `cx` notes each there.
+    pub(crate) owed: Vec<Owed>,
 }
 
 /// `e` met with `domain`'s bounded directions (a periodic or open one is left as it is);
@@ -5847,7 +5847,7 @@ fn section_spoke(
     let near = res.approx().mm();
     let (se, pe) = section_windows(ps, point, support, at, res, &mut budget, &stop)?;
     let fine = Resolution::new(res.approx()).unwrap_or(res);
-    let (curves, owed): (Vec<(Curve, Option<Curve2>)>, Option<Owed>) =
+    let (curves, owed): (Vec<(Curve, Option<Curve2>)>, Vec<Owed>) =
         match scx_ssi::analytic::section_by_plane(support, &se, plane, &pe, fine) {
             scx_surface::Closed::Solved(scx_ssi::analytic::Intersection::Pieces {
                 curves, ..
@@ -5857,7 +5857,7 @@ fn section_spoke(
                     .filter(|c| c.near == Length::ZERO)
                     .map(|c| (c.curve, None))
                     .collect(),
-                None,
+                Vec::new(),
             ),
             scx_surface::Closed::Solved(_) => return None,
             _ => {
@@ -5876,8 +5876,8 @@ fn section_spoke(
                 )
                 .ok()?;
                 let within = res.approx();
-                // the tracing's own retry (PF1216), owed by the spoke's edge
-                let owed = traced.owed;
+                // what the tracing owes (PF1216, PF8202), owed by the spoke's edge
+                let owed: Vec<Owed> = traced.debts().collect();
                 let curves = traced
                     .branches
                     .into_iter()
@@ -8113,9 +8113,10 @@ fn shares_support(all: &mut [Vec<BlendFace>], [a, b]: [At; 2]) -> Result<bool, C
 /// Solves a mitre at `v`: trims both rounds' rails at their bisector plane and ends both on
 /// the one ellipse they meet in there; two plane rounds of unequal radii on one support,
 /// whose axes pass apart, on their intersection ([`crate::turn::exact_mitre`], row `PF933`).
-/// Answers the proof owed where two nets' mitre is the march's after the intersector declined
-/// ([`crate::turn::net_mitre`], [`Owed::ScxRetry`], RD48), for the caller to note on its
-/// operation; `None` otherwise.
+/// Answers the proofs owed where two nets' mitre is the march's after the intersector declined
+/// ([`crate::turn::net_mitre`], [`Owed::ScxRetry`], RD48) or the intersector's own answer owes
+/// them ([`scx_ssi::general::Traced::debts`]), for the caller to note on its operation; none
+/// otherwise.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn mitre(
     body: &Brep,
@@ -8127,7 +8128,7 @@ pub(crate) fn mitre(
     budget: &mut Budget,
     stop: &Stop,
     proofs: Proofs,
-) -> Result<Option<Owed>, CornerError> {
+) -> Result<Vec<Owed>, CornerError> {
     // row PF5210: the smooth splits of the support the two rounds share, read as one support
     let seams = plan.corner(v).map_or(&[][..], Corner::turn_seams);
     let slight = plan.corner(v).is_some_and(Corner::slight);
@@ -8140,10 +8141,10 @@ pub(crate) fn mitre(
     let edges = [face_at(all, a)?.sole(), face_at(all, b)?.sole()];
     if let Some(ring) = crate::end_face::ring(body, v, edges) {
         return crate::end_face::mitre(body, all, v, [a, b], &ring, reach, res, budget, stop)
-            .map(|()| None);
+            .map(|()| Vec::new());
     }
     if let (Some(pa), Some(pb)) = (plane_of(face_at(all, a)?), plane_of(face_at(all, b)?)) {
-        return chord_mitre(body, all, v, [a, b], [pa, pb], reach, res).map(|()| None);
+        return chord_mitre(body, all, v, [a, b], [pa, pb], reach, res).map(|()| Vec::new());
     }
     // two nets (chamfers or chords on curved supports, row `BL9n`); two that share no
     // support, stepped (row `PF1192` a, the pin's `calc_rail_limited_fillet_pair`)
@@ -8200,7 +8201,7 @@ pub(crate) fn mitre(
                 stop,
                 proofs,
             )
-            .map(|()| None);
+            .map(|()| Vec::new());
         }
         return crate::turn::net_mitre(
             body,
@@ -8225,7 +8226,7 @@ pub(crate) fn mitre(
         && (xa - xb).length() <= reach
     {
         return crate::turn::plane_mitre(body, all, v, [a, b], reach, res, budget, stop)
-            .map(|()| None);
+            .map(|()| Vec::new());
     }
     // an analytic chamfer and a net: met on the analytic one's surface where their side
     // rails leave at one point (SolidCraft #19691), else stepped where they share no
@@ -8279,7 +8280,7 @@ pub(crate) fn mitre(
             stop,
             proofs,
         )
-        .map(|()| None);
+        .map(|()| Vec::new());
     }
     // two analytic chamfers, or two analytic rounds on one curved support (rows `PF901`,
     // `NP1`), or two tori on one plane support (row `PF1595`, [`crate::turn::exact_turn`])
@@ -8291,7 +8292,8 @@ pub(crate) fn mitre(
         || (matches!((&ea, &eb), (ExactRound::Torus(_), ExactRound::Torus(_)))
             && plane_shared(body, all, [a, b])?))
     {
-        return crate::turn::exact_mitre(body, all, v, [a, b], reach, res, budget, stop);
+        return crate::turn::exact_mitre(body, all, v, [a, b], reach, res, budget, stop)
+            .map(|owed| owed.into_iter().collect());
     }
     // a cylinder and a torus on one plane support (row `BL54d`); where their side rails
     // leave apart, the torus cut by the cylinder's side face ([`crate::turn::exact_turn`])
@@ -8306,10 +8308,11 @@ pub(crate) fn mitre(
         if let Ok([xa, xb]) = crate::turn::side_ends(body, v, seams, all, [a, b])
             && !((xa - xb).length() <= reach)
         {
-            return crate::turn::exact_mitre(body, all, v, [a, b], reach, res, budget, stop);
+            return crate::turn::exact_mitre(body, all, v, [a, b], reach, res, budget, stop)
+                .map(|owed| owed.into_iter().collect());
         }
         return crate::turn::plane_mitre(body, all, v, [a, b], reach, res, budget, stop)
-            .map(|()| None);
+            .map(|()| Vec::new());
     }
     let (ca, ua) = axis(face_at(all, a)?, a.2)?;
     let (cb, ub) = axis(face_at(all, b)?, b.2)?;
@@ -8326,7 +8329,8 @@ pub(crate) fn mitre(
         // apart and they meet in a quartic, not an ellipse; the pin's mitre, the two
         // surfaces' intersection
         if shares_support(all, [a, b])? {
-            return crate::turn::exact_mitre(body, all, v, [a, b], reach, res, budget, stop);
+            return crate::turn::exact_mitre(body, all, v, [a, b], reach, res, budget, stop)
+                .map(|owed| owed.into_iter().collect());
         }
         return Err(CornerError::AxesApart { gap });
     }
@@ -8388,7 +8392,7 @@ pub(crate) fn mitre(
             budget,
             stop,
         )
-        .map(|()| None);
+        .map(|()| Vec::new());
     };
     let gap = (shared.0 - shared.1).length();
     if !(gap <= reach) {
@@ -8414,9 +8418,9 @@ pub(crate) fn mitre(
             budget,
             stop,
         )
-        .map(|()| None);
+        .map(|()| Vec::new());
     }
-    ends_rounded(all, v, [a, b], &ellipse, shared.0, side.0, res).map(|()| None)
+    ends_rounded(all, v, [a, b], &ellipse, shared.0, side.0, res).map(|()| Vec::new())
 }
 
 /// A crossed turn of two equal plane rounds (row `PF35`), each rail of `a` meeting a rail of
@@ -10639,16 +10643,17 @@ mod spokes {
                 &Stop::new(),
             )
             .unwrap();
+            let owed: Vec<Owed> = traced.debts().collect();
             let kept: Vec<_> = traced
                 .branches
                 .into_iter()
                 .filter(|b| spoke_traced(b, within))
                 .collect();
-            (kept, traced.owed)
+            (kept, owed)
         };
         let (refitted, owed) = kept(false);
         assert!(!refitted.is_empty());
-        assert_eq!(kept(true), (refitted.clone(), owed));
+        assert_eq!(kept(true), (refitted.clone(), owed.clone()));
         let Surface::Plane(p) = &plane else { panic!() };
         let piece = section_spoke(p, &plane, point, &support, foot, res()).unwrap();
         assert!(

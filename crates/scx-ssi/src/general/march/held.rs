@@ -83,7 +83,9 @@ pub(super) struct Held {
     pub(super) left: bool,
     /// Not decided past `to`.
     stuck: bool,
-    /// No graph is shown from the node: the way is read, not proved ([`March::read_about`]).
+    /// The way is read, not proved, from `to` on at the latest: no graph is shown from the node
+    /// ([`March::read_about`]), or the arc passes a seam nothing is enclosed across
+    /// ([`March::hold`]).
     pub(super) read: bool,
     /// Followed to here: past `to` where it runs on neither shown within the coincidence of an
     /// edge nor past it by more.
@@ -153,12 +155,12 @@ impl March<'_, '_> {
         let mut x = far;
         while x >= least {
             let ends = ahead(at, vel, x).map(|q| [iv(q.x), iv(q.y)]);
-            if x <= self.res || self.within_coincidence(&ends) {
+            if x <= self.res || self.within_coincidence(&ends, false) {
                 self.budget.charge(1)?;
                 self.stop.check()?;
                 if let Some(cone) = self.cone(np, d, at, x)
                     && self.stands_for(&cone, err)
-                    && (self.within_coincidence(&cone.on) || self.about_node(at, &cone.on))
+                    && (self.within_coincidence(&cone.on, false) || self.about_node(at, &cone.on))
                     && let Some(st) = self.arc_point(np, d, ahead(at, vel, x), x)
                     && let Some(root) = self.root(np, d, x, &st)
                     && self.in_cone(&cone, &root.st, &root.at, x)
@@ -299,7 +301,7 @@ impl March<'_, '_> {
     /// `uv` beside it.
     fn moves(&self, k: usize, b: [Ivl; 2], uv: Point2, off: [Ivl; 2]) -> Option<f64> {
         let over = [b[0].hull(iv(uv.x)), b[1].hull(iv(uv.y))];
-        let [su, sv] = certify::firsts(self.side(k).net_over(over, self.tol)?, over)?;
+        let [su, sv] = certify::firsts(self.side(k).net_over(over)?, over)?;
         Some((su * off[0] + sv * off[1]).norm().hi)
     }
 
@@ -324,7 +326,7 @@ impl March<'_, '_> {
         // One net for the point and its boxes: they are read against each other.
         let net = |k: usize, uv: Point2, b: &[Ivl; 2]| {
             let on = [b[0].hull(iv(uv.x)), b[1].hull(iv(uv.y))];
-            self.side(k).net_over(on, self.tol)
+            self.side(k).net_over(on)
         };
         let (na, nb) = (net(0, ua, oa)?, net(1, ub, ob)?);
         let [pa, au, av] = certify::tangents(na, [iv(ua.x), iv(ua.y)])?;
@@ -486,6 +488,10 @@ impl March<'_, '_> {
     /// Takes `held`, of the arc from node `n` at `at` along `d` with the uv velocities `vel`,
     /// on to `to`, or to where the arc leaves or nothing is shown.
     ///
+    /// Where the way passes a seam that its net does not repeat across exactly
+    /// ([`super::Side::net_over`]), no enclosure says what is there, however short the piece: from
+    /// there on the arc is read as [`Self::read_about`] reads one, and the node owes it.
+    ///
     /// perf: a crossing proved and two enclosures of second partials a piece, about two pieces a
     /// doubling of the distance from the node; none where the arm's first graph reaches `to`.
     pub(super) fn hold(
@@ -524,7 +530,7 @@ impl March<'_, '_> {
                     held.left = true;
                     continue;
                 }
-                if !on_edge && self.within_coincidence(&on) {
+                if !on_edge && self.within_coincidence(&on, held.read) {
                     held.pieces.push(piece);
                     (held.to, held.seen) = (x, x);
                     held.share = (2.0 * held.share).min(0.5);
@@ -544,11 +550,40 @@ impl March<'_, '_> {
                     continue;
                 }
             }
-            held.at = Some(p);
             held.share *= 0.5;
             held.stuck = held.share < LEAST_SHARE;
+            if held.stuck && !held.read && self.meets_open_seam(&p.st, d, x - held.seen) {
+                (held.stuck, held.read, held.share) = (false, true, 0.5);
+            }
+            held.at = Some(p);
         }
         Ok(())
+    }
+
+    /// Whether the boxes a piece of length `dx` from `st` along `d` is shown over may pass a seam that
+    /// no net encloses ([`super::Side::net_over`]): four times the way, the room beside it and what
+    /// the tests at an edge look at.
+    fn meets_open_seam(&self, st: &State, d: Vec3, dx: f64) -> bool {
+        let Some(f) = frame(st) else {
+            return false;
+        };
+        let along = f.t.dot(d).abs();
+        if along == 0.0 {
+            return false;
+        }
+        (0..2).any(|k| {
+            let sd = self.side(k);
+            let on = [0, 1].map(|axis| {
+                let near = self.coincidence(st, k, axis);
+                let v = f
+                    .vel
+                    .get(k)
+                    .map_or(0.0, |v| if axis == 0 { v.x } else { v.y }.abs());
+                let r = 4.0 * (near + dx * (near / self.tol + v / along));
+                iv(coord(&st.uv, k, axis)) + Ivl::new(-r, r)
+            });
+            sd.n.is_some() && sd.net_over(on).is_none()
+        })
     }
 
     /// The first point of an arc of surfaces with no NURBS form to enclose, under the sampled rule
@@ -701,7 +736,7 @@ impl March<'_, '_> {
         let bx = on.boxes(&p.uv);
         let first = |k: usize| {
             let b = *bx.get(k)?;
-            certify::firsts(self.side(k).net_over(b, self.tol)?, b)
+            certify::firsts(self.side(k).net_over(b)?, b)
         };
         let (sa, sb) = (first(0)?, first(1)?);
         let t = match self.tangent_about(on, p) {
@@ -751,7 +786,7 @@ impl March<'_, '_> {
         let bx = on.boxes(&p.uv);
         let pieces = |k: usize| {
             let (b, uv) = (*bx.get(k)?, *p.uv.get(k)?);
-            certify::pieces_about(self.side(k).net_over(b, self.tol)?, uv, b)
+            certify::pieces_about(self.side(k).net_over(b)?, uv, b)
         };
         let (of_a, of_b) = (pieces(0)?, pieces(1)?);
         let mut all: Option<Vec3<Ivl>> = None;
@@ -808,8 +843,9 @@ impl March<'_, '_> {
 
     /// Whether no point of the surfaces in the boxes `on` is past an edge by more than the
     /// coincidence: the point of the extent beside it, each parameter held at the edge it is past,
-    /// is that near, both parameters' parts together. A seam is no edge.
-    fn within_coincidence(&self, on: &Boxes) -> bool {
+    /// is that near, both parameters' parts together. A seam is no edge. `read`: of a way that is
+    /// read, so where nothing is enclosed the speeds are too.
+    fn within_coincidence(&self, on: &Boxes, read: bool) -> bool {
         on.iter().enumerate().all(|(k, b)| {
             let sd = self.side(k);
             let mut off = [iv(0.0); 2];
@@ -827,7 +863,8 @@ impl March<'_, '_> {
             if off.iter().all(|o| o.lo == 0.0 && o.hi == 0.0) {
                 return true;
             }
-            if sd.n.is_none() {
+            let net = sd.net_over(held);
+            if sd.n.is_none() || (read && net.is_none()) {
                 // Read, not enclosed: by the speeds at the box's middle.
                 let mid = Point2::new(b[0].mid(), b[1].mid());
                 return sd.eval(mid).is_some_and(|j| {
@@ -837,8 +874,7 @@ impl March<'_, '_> {
                     ) <= self.tol
                 });
             }
-            sd.net_over(held, self.tol)
-                .and_then(|n| certify::firsts(n, held))
+            net.and_then(|n| certify::firsts(n, held))
                 .is_some_and(|[su, sv]| (su * off[0] + sv * off[1]).norm().hi <= self.tol)
         })
     }
@@ -891,7 +927,7 @@ impl March<'_, '_> {
                         b[0].hull(iv(uv.x) + off[0]).hull(b[0] + off[0]),
                         b[1].hull(iv(uv.y) + off[1]).hull(b[1] + off[1]),
                     ];
-                    sd.net_over(over, self.tol)
+                    sd.net_over(over)
                         .and_then(|n| certify::firsts(n, over))
                         .is_some_and(|[su, sv]| (su * off[0] + sv * off[1]).norm().lo > self.tol)
                 })
@@ -1013,7 +1049,7 @@ mod tests {
         for (off, within) in [(0.6, true), (0.8, false)] {
             let x = iv(1.0 + off * TOL);
             let on: Boxes = [[x, x], [iv(0.0), iv(0.0)]];
-            assert_eq!(m.within_coincidence(&on), within, "{off}");
+            assert_eq!(m.within_coincidence(&on, false), within, "{off}");
         }
     }
 
@@ -1037,7 +1073,7 @@ mod tests {
             let st = m.state([Point2::new(x, 0.0), Point2::new(x, 0.0)]).unwrap();
             let root = m.root(Point3::new(0.0, 0.0, 0.0), Vec3::X, x, &st).unwrap();
             assert_eq!(m.past_coincidence(&root), out);
-            assert!(!m.within_coincidence(&root.at) || !out);
+            assert!(!m.within_coincidence(&root.at, false) || !out);
         }
     }
 
