@@ -381,6 +381,11 @@ pub enum ThinLens {
     /// it (the 12-14 ruling on sub-resolution lenses by operation: removing the lens there
     /// breaks the union into two solids at the line).
     Cross,
+    /// A cone and a cylinder on parallel axes that the caller has decided to cross: the
+    /// lens of two crossing walls closes on them past a rim, where it is as deep as the walls'.
+    /// Read alone they touch there by the depth rule ([`quadric`]'s parallel walls, against the
+    /// reach); told so, their section, never a touch. As [`Self::Cross`] for any other pair.
+    Closing,
 }
 
 /// Each surface's [`Rim`], where it is a planar face its caller read by its boundary.
@@ -949,7 +954,8 @@ fn lens_by(
                 Closed::Solved,
             )
         }
-        (Surface::Cylinder(_), Surface::Cylinder(_)) => {
+        (Surface::Cylinder(_) | Surface::Cone(_), Surface::Cylinder(_))
+        | (Surface::Cylinder(_), Surface::Cone(_)) => {
             coaxial::coaxial_lens(a, ae, b, be, tol, res.zone().mm(), lens)
         }
         _ => coaxial::coaxial(a, ae, b, be, tol, res.zone().mm()),
