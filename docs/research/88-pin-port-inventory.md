@@ -158769,3 +158769,30 @@ A flat on a taper that touches the rim at the taper's other end in one point. Mo
   800 units; the whole post by `contact`), and `wall_edges_off.rs` in scx-step (the wall as read).
 - sampled: none. retries: none. slow-downs: a side with an edge whose gap has no proof has all its edges searched from the start for any width;
   the copes, the hollow shells and a rod past a cone take the same test times to 3%.
+
+## PF8277 as built (12-24, area-near-pairs-6): a tube coped close round another is its gap away in few pairs
+
+- The certified distance (`faces_contact`, and `faces_nearest` under Prove) from a tube to one coped round it with a gap of 0.01 took 2M units and more: an
+  outer radius of 12 closed after 1.96M, one of 20 was still at [0.0046, 0.01] there, and SolidCraft's test of the four bodies ran past 300 s. The walls the rim bounds reach past it, into the other tube; a cell astride the rim was set aside for the
+  edges (`no_inner_least`) only once it and the other's cell were smaller than the gap.
+- `contact/ruled.rs`: two cylinder faces `F` and `G` whose nearest points cannot both lie inside them are set aside for the edges of both, at their first
+  cells. Proved once for the two faces, over `F`'s edges: along `F`'s rulings the distance from `G`'s axis changes one way, and `F` keeps to one side of
+  `G`'s cylinder. The module's docs have the proof. Where it is not shown (a wall that touches, crosses or runs along the other, a use with no proved gap), the search is as
+  it was.
+- Instructions of a call, Prove, width a 64th of the resolution, coped tube second / first:
+
+| outer radius, gap | before | now | solidcore's certified search |
+|---|---|---|---|
+| 20, 2 | 13.9G / 19.9G | 5.1G / 7.0G | 58.9G / 59.0G, undecided |
+| 20, 0.01 | out of 2M units at 556G / 568G | 9.6G / 12.4G | 39.1G / 38.6G, undecided |
+| 12, 2 | 1.9G / 9.1G | 1.3G / 2.1G | 36.8G / 37.2G, undecided |
+| 12, 0.01 | 378G / 391G | 3.0G / 2.8G | 36.3G / 63.9G, undecided |
+
+- Other pairs, before and now: a tee coped 2 off 10.4G and 8.2G, a leaning cope 48.3G and 13.3G; blocks, a ball, rods by, over and along a plate, parallel rods
+  and a rod in its bore the same to 0.2%.
+- What is left is spent bounding the rim, a spline of many spans, over its pieces: about 3M instructions a unit.
+- The sampled arm is unchanged: 6M to 0.36G here, solidcore's 0.27G to 0.40G.
+- Tests: scx-make `near_pairs` (the four bodies, both orders, two frames, each in 20000 units; a rod across a bore, whose rim is nearest from inside);
+  scx-bodyq `contact::ruled` (where the rule holds and where it must not).
+- sampled: none. retries: none. slow-downs: up to 2048 edge pieces bounded, once for two cylinder faces a search meets astride an edge, ended at the first
+  piece whose middle shows the rule does not hold.

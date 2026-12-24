@@ -101,6 +101,7 @@ mod cylinder;
 mod planar;
 mod probe;
 mod profile;
+mod ruled;
 mod sampled;
 mod trim;
 
@@ -2198,6 +2199,7 @@ fn search_within<'a>(
     let mut aside = [false, false];
     // the pairs the search starts from
     let started = (tops_a.len() * tops_b.len()) as u64;
+    let (mut ruled_a, mut ruled_b) = (ruled::Ruled::default(), ruled::Ruled::default());
     let mut push = |heap: &mut Queue<'a>,
                     aside: &mut [bool; 2],
                     pa: Part<'a>,
@@ -2227,6 +2229,18 @@ fn search_within<'a>(
             }
         }
         if lo >= best.upper {
+            return None;
+        }
+        // two cylinders' cells of which one lies astride its face's edges, where the faces are nearest at an edge
+        // of one or the other: the edges of both stand for them ([`ruled`], row PF8277)
+        if (lo <= enough || seq >= started)
+            && let (Part::Cell(x), Part::Cell(y)) = (&pa, &pb)
+            && ((x.side == UvSide::Near && ruled_a.edges_nearest(x.face, y.face))
+                || (y.side == UvSide::Near && ruled_b.edges_nearest(y.face, x.face)))
+            && rims_a().is_some()
+            && rims_b().is_some()
+        {
+            *aside = [true; 2];
             return None;
         }
         if lo <= enough {
