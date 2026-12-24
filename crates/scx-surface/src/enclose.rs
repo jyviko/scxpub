@@ -1205,7 +1205,11 @@ impl<'s> AlongKept<'s> {
 
 /// The parts [`Surface::over_pieces_by`] cuts `uv` into on the NURBS surface `n`, pushed onto
 /// `out`: taken into its periods, then cut at its knot lines. `None` where it cannot cut.
-fn nurbs_jet_parts(n: &NurbsSurface<3>, uv: Extent2d, out: &mut Vec<(Ivl, Ivl)>) -> Option<()> {
+pub(crate) fn nurbs_jet_parts(
+    n: &NurbsSurface<3>,
+    uv: Extent2d,
+    out: &mut Vec<(Ivl, Ivl)>,
+) -> Option<()> {
     if let Some(dom) = nurbs_domain(n)
         && let Periods::Over(r) = over_periods(dom, uv, |e| nurbs_jet_parts(n, e, out), |(), ()| ())
     {

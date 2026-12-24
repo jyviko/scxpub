@@ -21,12 +21,13 @@ use scx_nurbs_surface::ParamAxis;
 use super::breaks;
 use super::corrected::Wall;
 use super::rail::{KnotCrossing, KnotLine};
-use super::{Blend, FeetNear, Measure, Size, Station, StationError, Support};
-use crate::Surface;
+use super::{Blend, ChordError, FeetNear, Measure, Size, Station, StationError, Support};
 use crate::patch::Jet;
 use crate::procedural::dual::D1;
+use crate::{Surface, SurfaceError};
 
 mod chord;
+mod cover;
 
 /// Both directions' pieces from above: a foot on a knot line takes the piece above it, as
 /// [`Patch::at`] picks its home.
@@ -293,23 +294,42 @@ const GAUSS8: [(f64, f64); 8] = [
     (0.980_144_928_248_768_2, 0.050_614_268_145_188_13),
 ];
 
+/// Its four.
+const GAUSS4: [(f64, f64); 4] = [
+    (0.069_431_844_202_973_71, 0.173_927_422_568_726_93),
+    (0.330_009_478_207_571_87, 0.326_072_577_431_273_07),
+    (0.669_990_521_792_428_1, 0.326_072_577_431_273_07),
+    (0.930_568_155_797_026_3, 0.173_927_422_568_726_93),
+];
+
+/// Its three.
+const GAUSS3: [(f64, f64); 3] = [
+    (0.112_701_665_379_258_31, 5.0 / 18.0),
+    (0.5, 8.0 / 18.0),
+    (0.887_298_334_620_741_7, 5.0 / 18.0),
+];
+
 /// The length along the section of `s` by the station's plane (through `c`, square to `d`)
 /// from `from`, a point of that section, to the foot at `uv` (row `PF5145`, Brett's ruling
-/// D59). The section is read as a graph over the chord `e = F - from`: at each of
-/// [`GAUSS8`]'s nodes `tau` its point `P` solves `(P - c) . d = 0`, `(P - from) . e = tau
+/// D59). The section is read as a graph over the chord `e = F - from`, on each span of `s` it runs
+/// over by itself ([`cover`]): at each of Gauss's nodes `tau` its point `P` solves `(P - c) . d = 0`, `(P - from) . e = tau
 /// |e|^2` on `s` by Newton, seeded from the foot's end by the last node's tangent, and the
 /// length is the sum of the weighted speeds `|S_u u' + S_v v'|`, `(u', v')` from the same
 /// system's Jacobian. A plane's section is its chord (`// perf:` the same length, no solve).
 /// Where the two are one point to its rounding the length is their distance. `None` where a jet
 /// is missing or the system is singular (the section turns square to its chord, past any
-/// chamfer's bend). Sampled: the quadrature has no enclosure
+/// chamfer's bend), where the spans it runs over are not known, and where `work` ended. Sampled:
+/// the quadrature has no enclosure
 /// (`Owed::ChamferAlong`).
-pub(super) fn section_arc(s: &Surface, c: Vec3, d: Vec3, from: Vec3, uv: Point2) -> Option<f64> {
-    let jet = |uv: Point2| {
-        let j = s.jet::<1>(uv, ABOVE);
-        Some((j.get(0, 0)?, j.get(1, 0)?, j.get(0, 1)?))
-    };
-    let (f, _, _) = jet(uv)?;
+pub(super) fn section_arc(
+    s: &Surface,
+    c: Vec3,
+    d: Vec3,
+    from: Vec3,
+    uv: Point2,
+    work: &mut Work<'_>,
+) -> Option<f64> {
+    let f = s.jet::<0>(uv, ABOVE).get(0, 0)?;
     let ee = (f - from).dot(f - from);
     // the chord of two readings of one point is their rounding, in any direction (along `d` on
     // the slanted strip's round, at a foot on its seam: the system below is singular): its
@@ -319,95 +339,162 @@ pub(super) fn section_arc(s: &Surface, c: Vec3, d: Vec3, from: Vec3, uv: Point2)
         return Some(ee.sqrt());
     }
     let mut len = 0.0;
-    let mut weights = GAUSS8.iter().rev().map(|&(_, w)| w);
-    let nodes = GAUSS8.iter().rev().map(|&(node, _)| node);
-    walk_section(s, (c, d), from, uv, nodes, |_, along| {
-        len += weights.next().unwrap_or(0.0) * along.length();
+    walk_section(s, (c, d), from, uv, work, |_, weight, _, along| {
+        len += weight * along.length();
     })?;
     len.is_finite().then_some(len)
 }
 
-/// How far, in millimetres, a node of [`walk_section`] may stand from its two planes: Newton's own
-/// ending is far under it, and a start in another part of the net does not come near it.
-const WALKED: f64 = 1e-9;
+/// The nodes a stretch of a section `width` of its chord long is read at: as many as leave no more
+/// error on it than [`GAUSS8`] on the whole, whose error falls with the width to the power of twice
+/// their number.
+const fn nodes_for(width: f64) -> &'static [(f64, f64)] {
+    if width > 0.3 {
+        &GAUSS8
+    } else if width > 0.0625 {
+        &GAUSS4
+    } else {
+        &GAUSS3
+    }
+}
 
-/// The units the inversion of one node's point may charge ([`walk_section`]): a fixed allowance, as
-/// the walk has no budget of its caller's.
-const REREAD: u64 = 1 << 20;
-
-/// The section [`section_arc`] measures, read at each of `nodes` in turn, the first nearest the
-/// foot: `see` takes its point `P(tau)` and `dP/dtau`. The parameters of the last node's point;
-/// `None` as [`section_arc`], and where a node's point is not found: Newton along the parameters
-/// first, then from the point a step in space comes to.
+/// The section [`section_arc`] measures, read from the foot back to its start: at Gauss's nodes on
+/// each span of the surface it runs over ([`cover::cover`]), and at the foot and both sides of each
+/// line it crosses with no weight. `see` takes `tau`, the weight, the point `P(tau)` and `dP/dtau`.
+/// The parameters of the last node's point; `None` as [`section_arc`], where a node's point is not
+/// found, and where the spans the section runs over are not known.
 fn walk_section(
     s: &Surface,
-    (c, d): (Vec3, Vec3),
+    at: (Vec3, Vec3),
     from: Vec3,
     uv: Point2,
-    nodes: impl IntoIterator<Item = f64>,
-    mut see: impl FnMut(Vec3, Vec3),
+    work: &mut Work<'_>,
+    mut see: impl FnMut(f64, f64, Vec3, Vec3),
 ) -> Option<Point2> {
-    let jet = |uv: Point2| {
-        let j = s.jet::<1>(uv, ABOVE);
-        Some((j.get(0, 0)?, j.get(1, 0)?, j.get(0, 1)?))
-    };
-    // the chord in the section's plane: a foot off it, as one of Newton's starts is, would else
-    // ask for nodes the surface has no point at
-    let e = jet(uv)?.0 - from;
-    let e = e - d * (e.dot(d) / d.dot(d));
-    let ee = e.dot(e);
-    // the system at `uv` for the node `tau`: its value and its Jacobian's inverse
-    let at = |uv: Point2, tau: f64| {
-        let (p, su, sv) = jet(uv)?;
-        let g = [(p - c).dot(d), (p - from).dot(e) - tau * ee];
-        let (a, b, cc, dd) = (su.dot(d), sv.dot(d), su.dot(e), sv.dot(e));
-        let det = a * dd - b * cc;
-        (det != 0.0 && det.is_finite()).then_some((
-            g,
-            [dd / det, -b / det, -cc / det, a / det],
-            p,
-            su,
-            sv,
-        ))
-    };
-    // Newton from `x` onto the node's point, and the system there; `None` where it does not
-    // settle
-    let settled = |mut x: Point2, node: f64| {
-        for _ in 0..8 {
-            let (g, inv, ..) = at(x, node)?;
-            let du = inv[0] * g[0] + inv[1] * g[1];
-            let dv = inv[2] * g[0] + inv[3] * g[1];
-            x = Point2::new(x.x - du, x.y - dv);
-            if du.abs() + dv.abs() <= f64::EPSILON * (1.0 + x.x.abs() + x.y.abs()) {
-                break;
+    let graph = cover::Graph::new(s, at, from, uv)?;
+    let places = cover::cover(&graph, uv, work)?;
+    // the side of a line the span towards `to` is on
+    let side = |at: Point2, to: Option<Point2>| {
+        let to = to.unwrap_or(at);
+        [(at.x, to.x), (at.y, to.y)].map(|(a, b)| {
+            if b < a {
+                Approach::Below
+            } else {
+                Approach::Above
             }
-        }
-        let (g, inv, p, su, sv) = at(x, node)?;
-        let off = (g[0].abs() / d.length()).max(g[1].abs() / ee.sqrt());
-        let along = su * (inv[1] * ee) + sv * (inv[3] * ee);
-        (off <= WALKED + 64.0 * f64::EPSILON * p.length()).then_some((x, inv, p, along))
+        })
     };
-    let (_, inv, p, su, sv) = at(uv, 1.0)?;
-    let mut now = (uv, inv, p, su * (inv[1] * ee) + sv * (inv[3] * ee));
-    let mut tau = 1.0;
-    for node in nodes {
-        // predictor along the section's tangent, then Newton onto the node's point
-        let (x, inv, p, along) = now;
-        let step = node - tau;
-        let next = Point2::new(x.x + inv[1] * step * ee, x.y + inv[3] * step * ee);
-        // where the section passes beside a pole of a net, the parameters of the two nodes on
-        // either side are far apart: the step taken in space is read on the surface instead
-        now = if let Some(found) = settled(next, node) {
-            found
-        } else {
-            let near = Point3::ORIGIN + p + along * step;
-            let read = s.invert(near, None, None, &mut Budget::new(REREAD), &Stop::new());
-            settled(read.ok()?.foot().at, node)?
+    let mut last = uv;
+    for (k, ends) in places.windows(2).enumerate() {
+        let &[(far, far_uv), (near, near_uv)] = ends else {
+            return None;
         };
-        tau = node;
-        see(now.2, now.3);
+        let far_uv = far_uv?;
+        let towards = if k == 0 {
+            [ABOVE[0], ABOVE[1]]
+        } else {
+            side(far_uv, near_uv)
+        };
+        let read = graph.read(far_uv, far, towards)?;
+        see(far, 0.0, read.p, graph.along(&read));
+        let mut now = (far, far_uv, read);
+        let width = far - near;
+        for &(node, weight) in nodes_for(width).iter().rev() {
+            now = graph.node(&now, near + width * node, work)?;
+            see(now.0, width * weight, now.2.p, graph.along(&now.2));
+        }
+        last = now.1;
+        if near > 0.0
+            && let Some(at) = near_uv
+        {
+            let read = graph.read(at, near, side(at, Some(far_uv)))?;
+            see(near, 0.0, read.p, graph.along(&read));
+        }
     }
-    Some(now.0)
+    Some(last)
+}
+
+/// The units the reads of one station may take ([`alone`]).
+const STATION_WORK: u64 = 1 << 16;
+
+/// The work of reading a held chamfer's sections: the caller's budget and stop. The first that ends
+/// it is kept and every read after it has no answer, so a reader that says only that a section has
+/// none is asked [`Work::why`] before that is taken for the geometry's.
+pub(super) struct Work<'a> {
+    budget: &'a mut Budget,
+    stop: &'a Stop,
+    end: Option<ChordError>,
+}
+
+impl<'a> Work<'a> {
+    pub(super) const fn new(budget: &'a mut Budget, stop: &'a Stop) -> Self {
+        Self {
+            budget,
+            stop,
+            end: None,
+        }
+    }
+
+    /// Why the work ended, where it did.
+    const fn why(&self) -> Option<ChordError> {
+        self.end
+    }
+
+    /// Whether the work ended.
+    const fn ended(&self) -> bool {
+        self.end.is_some()
+    }
+
+    /// Charges `units` and reads the stop; `None` once the work has ended.
+    fn charge(&mut self, units: u64) -> Option<()> {
+        if self.ended() {
+            return None;
+        }
+        let charged = self.budget.charge(units).map_err(ChordError::from);
+        let polled = charged.and_then(|()| Ok(self.stop.check()?));
+        polled.map_err(|e| self.end = Some(e)).ok()
+    }
+
+    /// What an inversion gave, its end by the budget or the stop kept.
+    fn took<T>(&mut self, read: Result<T, SurfaceError>) -> Option<T> {
+        match read {
+            Err(SurfaceError::Exhausted(e)) => self.end = Some(e.into()),
+            Err(SurfaceError::Stopped) => self.end = Some(ChordError::Stopped),
+            Ok(found) => return Some(found),
+            Err(_) => {}
+        }
+        None
+    }
+
+    /// The parameters of the point of `s` nearest `p`, searched for over the whole of it.
+    fn foot(&mut self, s: &Surface, p: Point3) -> Option<Point2> {
+        self.charge(0)?;
+        let found = s.invert(p, None, None, self.budget, self.stop);
+        self.took(found).map(|f| f.foot().at)
+    }
+
+    /// The parameters of the point of `s` nearest `p`, from `seed` on.
+    fn point_near(&mut self, s: &Surface, p: Point3, seed: Point2) -> Option<Point2> {
+        self.charge(0)?;
+        let found = s.point_near(p, seed, self.budget, self.stop);
+        self.took(found)?
+    }
+}
+
+/// `read` with the work of one station: its readers have no budget of a caller's and no stop, so
+/// what they take is bounded here ([`STATION_WORK`]) and a station past it says so
+/// ([`StationError::Exhausted`]).
+pub(super) fn alone<R>(read: impl FnOnce(&mut Work<'_>) -> R) -> R {
+    let (mut budget, stop) = (Budget::new(STATION_WORK), Stop::new());
+    read(&mut Work::new(&mut budget, &stop))
+}
+
+/// Support `support`'s section has no answer at the station at `t`: the work's end where that is why.
+const fn unread(t: f64, support: usize, work: &Work<'_>) -> StationError {
+    match work.why() {
+        Some(ChordError::Exhausted(e)) => StationError::Exhausted { t, limit: e.limit },
+        _ => StationError::NoSection { t, support },
+    }
 }
 
 /// `size` read at the feet `uv` at spine parameter `t` (row `PF5145`, Brett's ruling D59): a
@@ -428,14 +515,15 @@ fn held_at<T: Ring>(
     d: Vec3,
     uv: [Point2; 2],
     held: Held,
+    work: &mut Work<'_>,
 ) -> Result<SizeAt<T>, usize> {
     let SizeAt::Chords(d1, d2) = size else {
         return Ok(size);
     };
-    let lengths = held_lengths(blend, t, c, d, uv)?;
+    let lengths = held_lengths(blend, t, c, d, uv, work)?;
     let [(h1, _), (h2, _)] = lengths;
     let bind = match held {
-        Held::Read => taper_bind(blend, t, c, d, uv, lengths),
+        Held::Read => taper_bind(blend, t, c, d, uv, lengths, work),
         Held::Chords => None,
         Held::Tapered(bind) => Some(bind),
     };
@@ -459,13 +547,16 @@ fn held_lengths(
     c: Vec3,
     d: Vec3,
     uv: [Point2; 2],
+    work: &mut Work<'_>,
 ) -> Result<[(f64, Vec3); 2], usize> {
     let [s1, s2] = blend.supports();
-    let short = |k: usize, s: &Support, uv: Point2| -> Result<(f64, Vec3), usize> {
+    let mut short = |k: usize, s: &Support, uv: Point2| -> Result<(f64, Vec3), usize> {
         let f = s.surface().jet::<0>(uv, ABOVE).get(0, 0).ok_or(k)?;
         let length = match s.lead_at(t) {
-            None => section_arc(s.surface(), c, d, c, uv).zip(arc_slope(s.surface(), d, c, uv)),
-            Some(lead) => led_arc(lead, s.surface(), t, c, d, uv),
+            None => {
+                section_arc(s.surface(), c, d, c, uv, work).zip(arc_slope(s.surface(), d, c, uv))
+            }
+            Some(lead) => led_arc(lead, s.surface(), t, c, d, uv, work),
         };
         length.map(|(l, g)| (l - (f - c).length(), g)).ok_or(k)
     };
@@ -519,8 +610,10 @@ pub(super) fn held_to(
     }
     let (c, d) = heading(blend, t);
     match s.lead_at(t) {
-        None => section_arc(s.surface(), c, d, c, uv),
-        Some(lead) => led_arc(lead, s.surface(), t, c, d, uv).map(|(length, _)| length),
+        None => alone(|work| section_arc(s.surface(), c, d, c, uv, work)),
+        Some(lead) => {
+            alone(|work| led_arc(lead, s.surface(), t, c, d, uv, work)).map(|(length, _)| length)
+        }
     }
 }
 
@@ -590,11 +683,12 @@ fn taper_bind(
     d: Vec3,
     uv: [Point2; 2],
     held: [(f64, Vec3); 2],
+    work: &mut Work<'_>,
 ) -> Option<usize> {
     if blend.narrows() == [false; 2] {
         return None;
     }
-    let w = wedge_read(blend, t, c, d, uv, held)?;
+    let w = wedge_read(blend, t, c, d, uv, held, work)?;
     if w.convex {
         return None;
     }
@@ -653,6 +747,7 @@ fn wedge_read(
     d: Vec3,
     uv: [Point2; 2],
     held: [(f64, Vec3); 2],
+    work: &mut Work<'_>,
 ) -> Option<Wedge> {
     let Size::Chords([l1, l2]) = blend.size() else {
         return None;
@@ -674,10 +769,13 @@ fn wedge_read(
     let [(h1, g1), (h2, g2)] = held;
     let d = unit(d)?;
     let legs = [
-        first_leg_of(s1, t, c, d, k1)?,
-        first_leg_of(s2, t, c, d, k2)?,
+        first_leg_of(s1, t, c, d, k1, work)?,
+        first_leg_of(s2, t, c, d, k2, work)?,
     ];
-    let [q1, q2] = [outgoing(legs[0], c, d)?, outgoing(legs[1], c, d)?];
+    let [q1, q2] = [
+        outgoing(legs[0], c, d, work)?,
+        outgoing(legs[1], c, d, work)?,
+    ];
     let (first, u1) = turn(q1, q2, d);
     let w = if first.abs() > u1 {
         first
@@ -688,7 +786,7 @@ fn wedge_read(
         if second.abs().partial_cmp(&u2) != Some(std::cmp::Ordering::Greater) {
             return None;
         }
-        let from = approaching(blend, t, uv, ask[0] + ask[1])?;
+        let from = approaching(blend, t, uv, ask[0] + ask[1], work)?;
         if from.signum() != second.signum() {
             return None;
         }
@@ -737,16 +835,17 @@ fn unit(v: Vec3) -> Option<Vec3> {
 /// The surface a section of support `s` leaves the spine's point on ([`first_leg`]: a lead's
 /// face, the earliest of a chain, or `s` itself), the far end of that leg (the seam's point or
 /// the foot at `uv`) and a seed on the surface near the spine's point.
-fn first_leg_of(
-    s: &Support,
+fn first_leg_of<'a>(
+    s: &'a Support,
     t: f64,
     c: Vec3,
     d: Vec3,
     uv: Point2,
-) -> Option<(&Surface, Vec3, Point2)> {
+    work: &mut Work<'_>,
+) -> Option<(&'a Surface, Vec3, Point2)> {
     match s.lead_at(t) {
         None => Some((s.surface(), s.surface().jet::<0>(uv, ABOVE).get(0, 0)?, uv)),
-        Some(lead) => first_leg(lead, s.surface(), t, c, d, uv),
+        Some(lead) => first_leg(lead, s.surface(), t, c, d, uv, work),
     }
 }
 
@@ -771,23 +870,33 @@ fn turn(q1: Leaving, q2: Leaving, d: Vec3) -> (f64, f64) {
 /// along: no wedge approaches) or the two sides differ (the turn passing through the station:
 /// no side is the wedge's). `// perf:` up to twenty tangent reads, only at a station whose
 /// sections leave the edge in line.
-fn approaching(blend: &Blend, t: f64, uv: [Point2; 2], scale: f64) -> Option<f64> {
+fn approaching(
+    blend: &Blend,
+    t: f64,
+    uv: [Point2; 2],
+    scale: f64,
+    work: &mut Work<'_>,
+) -> Option<f64> {
     let [s1, s2] = blend.supports();
     let speed = heading(blend, t).1.length();
     if !(speed > 0.0 && speed.is_finite()) {
         return None;
     }
-    let read = |t: f64| -> Option<f64> {
+    let mut read = |t: f64| -> Option<f64> {
         let (c, d) = heading(blend, t);
         let d = unit(d)?;
         let legs = [
-            first_leg_of(s1, t, c, d, uv[0])?,
-            first_leg_of(s2, t, c, d, uv[1])?,
+            first_leg_of(s1, t, c, d, uv[0], work)?,
+            first_leg_of(s2, t, c, d, uv[1], work)?,
         ];
-        let (first, u1) = turn(outgoing(legs[0], c, d)?, outgoing(legs[1], c, d)?, d);
+        let (first, u1) = turn(
+            outgoing(legs[0], c, d, work)?,
+            outgoing(legs[1], c, d, work)?,
+            d,
+        );
         (first.abs() > u1).then(|| first.signum())
     };
-    let side = |way: f64| {
+    let mut side = |way: f64| {
         [1e-6, 1e-4, 1e-2, 1e-1, 1.0]
             .iter()
             .find_map(|k| read(t + way * k * scale / speed))
@@ -826,7 +935,13 @@ struct Leaving {
 /// and near a focal point of the surface the nearest point's error is not bounded by it; it is
 /// read in `f64` under the held chamfer's `Owed::ChamferAlong` as the rest of the wedge is.
 /// `None` where the point, normal or curvature is not read or the heading is along the normal.
-fn leaving(surface: &Surface, c: Vec3, d: Vec3, seed: Point2) -> Option<Leaving> {
+fn leaving(
+    surface: &Surface,
+    c: Vec3,
+    d: Vec3,
+    seed: Point2,
+    work: &mut Work<'_>,
+) -> Option<Leaving> {
     let eps = f64::EPSILON;
     if matches!(surface, Surface::Plane(_)) {
         let normal = Vec3::from(surface.normal(seed, ABOVE)?);
@@ -840,11 +955,7 @@ fn leaving(surface: &Surface, c: Vec3, d: Vec3, seed: Point2) -> Option<Leaving>
             err: 8.0 * eps / len,
         });
     }
-    let mut budget = Budget::unlimited();
-    let stop = Stop::new();
-    let at = surface
-        .point_near(Point3::ORIGIN + c, seed, &mut budget, &stop)
-        .ok()??;
+    let at = work.point_near(surface, Point3::ORIGIN + c, seed)?;
     let p = surface.jet::<0>(at, ABOVE).get(0, 0)?;
     let normal = Vec3::from(surface.normal(at, ABOVE)?);
     let t = normal.cross(d);
@@ -877,8 +988,13 @@ fn leaving(surface: &Surface, c: Vec3, d: Vec3, seed: Point2) -> Option<Leaving>
 /// the sense is not resolved, `|T . (X - c)|` within the tangent's bound times `|X - c|` and
 /// the rounding of the difference. `// perf:` a nearest point per support on curved faces at
 /// each read of the wedge, as the held lengths' quadrature is.
-fn outgoing((surface, end, seed): (&Surface, Vec3, Point2), c: Vec3, d: Vec3) -> Option<Leaving> {
-    let q = leaving(surface, c, d, seed)?;
+fn outgoing(
+    (surface, end, seed): (&Surface, Vec3, Point2),
+    c: Vec3,
+    d: Vec3,
+    work: &mut Work<'_>,
+) -> Option<Leaving> {
+    let q = leaving(surface, c, d, seed, work)?;
     let e = end - c;
     let sense = q.tangent.dot(e);
     let bound = q.err * e.length() + 4.0 * f64::EPSILON * (c.length() + e.length());
@@ -896,7 +1012,14 @@ fn outgoing((surface, end, seed): (&Surface, Vec3, Point2), c: Vec3, d: Vec3) ->
 /// their joint's end: -0.018 at the chamfer, +0.019 at its mirror root). A section that starts on
 /// a support with leads itself, not on a face it rolled off, is not read: the support is then
 /// the face rolled onto, whose normal may be turned.
-fn leaves_behind(blend: &Blend, t: f64, c: Vec3, d: Vec3, uv: [Point2; 2]) -> bool {
+fn leaves_behind(
+    blend: &Blend,
+    t: f64,
+    c: Vec3,
+    d: Vec3,
+    uv: [Point2; 2],
+    work: &mut Work<'_>,
+) -> bool {
     let Some(d) = unit(d) else {
         return false;
     };
@@ -905,13 +1028,13 @@ fn leaves_behind(blend: &Blend, t: f64, c: Vec3, d: Vec3, uv: [Point2; 2]) -> bo
         let Some(into) = into else {
             return false;
         };
-        let Some(leg) = first_leg_of(s, t, c, d, uv) else {
+        let Some(leg) = first_leg_of(s, t, c, d, uv, work) else {
             return false;
         };
         if !s.leads().is_empty() && core::ptr::eq(leg.0, s.surface()) {
             return false;
         }
-        outgoing(leg, c, d).is_some_and(|q| (q.normal.cross(d).dot(q.tangent) > 0.0) != into)
+        outgoing(leg, c, d, work).is_some_and(|q| (q.normal.cross(d).dot(q.tangent) > 0.0) != into)
     })
 }
 
@@ -926,20 +1049,32 @@ pub(super) fn heading_at(blend: &Blend, t: f64) -> Vec3 {
 /// side (the crease running out, read as [`approaching`] reads it, by magnitude: the feet at
 /// the spine's point sense no tangent). `false` where the faces are tangent all along, or a
 /// leg or tangent is not read.
-fn runs_out(blend: &Blend, t: f64, c: Vec3, d: Vec3, uv: [Point2; 2], scale: f64) -> bool {
+fn runs_out(
+    blend: &Blend,
+    t: f64,
+    c: Vec3,
+    d: Vec3,
+    uv: [Point2; 2],
+    scale: f64,
+    work: &mut Work<'_>,
+) -> bool {
     let [s1, s2] = blend.supports();
     let [k1, k2] = uv;
     let Some(du) = unit(d) else {
         return false;
     };
     // each station's own legs, as [`approaching`] reads them
-    let in_line = |t: f64, c: Vec3, d: Vec3| -> Option<bool> {
+    let mut in_line = |t: f64, c: Vec3, d: Vec3| -> Option<bool> {
         let d = unit(d)?;
         let (l1, l2) = (
-            first_leg_of(s1, t, c, d, k1)?,
-            first_leg_of(s2, t, c, d, k2)?,
+            first_leg_of(s1, t, c, d, k1, work)?,
+            first_leg_of(s2, t, c, d, k2, work)?,
         );
-        let (first, u1) = turn(leaving(l1.0, c, d, l1.2)?, leaving(l2.0, c, d, l2.2)?, d);
+        let (first, u1) = turn(
+            leaving(l1.0, c, d, l1.2, work)?,
+            leaving(l2.0, c, d, l2.2, work)?,
+            d,
+        );
         Some(first.abs() <= u1)
     };
     let speed = d.length();
@@ -1108,11 +1243,12 @@ fn wedge_accepts(
     d: Vec3,
     uv: [Point2; 2],
     held: [(f64, Vec3); 2],
+    work: &mut Work<'_>,
 ) -> bool {
     let Size::Chords([d1, d2]) = blend.size() else {
         return false;
     };
-    if leaves_behind(blend, t, c, d, uv) {
+    if leaves_behind(blend, t, c, d, uv, work) {
         return false;
     }
     let (d1, d2) = (d1.mm(), d2.mm());
@@ -1121,7 +1257,7 @@ fn wedge_accepts(
         // the distances hold: each length its ask, on the wedge's side of the edge (the
         // mirror root across it lies behind both faces). A chord that comes out of one face
         // is the run's to refuse, by the face ([`super::Blend::chord_crosses`]).
-        let behind = wedge_read(blend, t, c, d, uv, held).is_some_and(|w| {
+        let behind = wedge_read(blend, t, c, d, uv, held, work).is_some_and(|w| {
             let [g1, g2] = w.gap;
             g1 < -tol && g2 < -tol
         });
@@ -1129,7 +1265,7 @@ fn wedge_accepts(
             && lengths(blend, c, uv, held)
                 .is_some_and(|[l1, l2]| (l1 - d1).abs() <= tol && (l2 - d2).abs() <= tol);
     }
-    let Some(w) = wedge_read(blend, t, c, d, uv, held) else {
+    let Some(w) = wedge_read(blend, t, c, d, uv, held, work) else {
         // the zero-width end: tapered to nothing at a known tangent run-out, both held
         // lengths (leads included) gone to zero; the law holds whatever the wedge's sides
         let [s1, s2] = blend.supports();
@@ -1141,7 +1277,7 @@ fn wedge_accepts(
                 .get(0, 0)
                 .is_some_and(|p| ((p - c).length() + h).abs() <= tol)
         };
-        return gone(s1, k1, h1) && gone(s2, k2, h2) && runs_out(blend, t, c, d, uv, d1 + d2);
+        return gone(s1, k1, h1) && gone(s2, k2, h2) && runs_out(blend, t, c, d, uv, d1 + d2, work);
     };
     let [l1, l2] = w.len;
     let [g1, g2] = w.gap;
@@ -1157,9 +1293,9 @@ fn wedge_accepts(
     // the taper's root: at nothing only at a verified tangent run-out; else a touch whose
     // clearance closes as the fraction grows (t2 1218zzGF: the zero root of an opening wedge
     // touches both faces and is no limit)
-    let limited = || {
+    let mut limited = || {
         if l1 <= tol && l2 <= tol {
-            return runs_out(blend, t, c, d, uv, d1 + d2);
+            return runs_out(blend, t, c, d, uv, d1 + d2, work);
         }
         let shut = closes(blend, d, uv, &w, held);
         [g1, g2]
@@ -1199,7 +1335,7 @@ pub(super) fn short_of_asks(blend: &Blend, t: f64, uv: [Point2; 2], tol: f64) ->
 /// ([`Blend::held_lengths_at`]).
 pub(super) fn lengths_at(blend: &Blend, t: f64, uv: [Point2; 2]) -> Option<[f64; 2]> {
     let (c, d) = heading(blend, t);
-    let held = held_lengths(blend, t, c, d, uv).ok()?;
+    let held = alone(|work| held_lengths(blend, t, c, d, uv, work)).ok()?;
     lengths(blend, c, uv, held)
 }
 
@@ -1228,16 +1364,17 @@ fn led_arc(
     c: Vec3,
     d: Vec3,
     uv: Point2,
+    work: &mut Work<'_>,
 ) -> Option<(f64, Vec3)> {
-    let Crossing::At(x, x_uv, s_at) = seam_crossing(lead, s, t, c, d, uv)? else {
-        return section_arc(s, c, d, c, uv).zip(arc_slope(s, d, c, uv));
+    let Crossing::At(x, x_uv, s_at) = seam_crossing(lead, s, t, c, d, uv, work)? else {
+        return section_arc(s, c, d, c, uv, work).zip(arc_slope(s, d, c, uv));
     };
     let f = s.jet::<0>(uv, ABOVE).get(0, 0)?;
     let on = lead_on(lead, x_uv, s_at, d)?;
     // the slope's sense at the seam is the section's own way across it ([`lead_on`]), as the
     // length's below: the chord `X - c` has no direction where the plane meets the seam at the
     // spine's point
-    let slope = led_slope(&lead.surface, x_uv, s, uv, d, (x, on))?;
+    let slope = led_slope(&lead.surface, x_uv, s, uv, d, (x, on), work)?;
     let x = x - Point3::ORIGIN;
     // row PF1992: a lead rolled off an earlier lead's face measures over that one first (the
     // spine's `t`: the seam's own parameter was read here once, shadowing it)
@@ -1247,12 +1384,12 @@ fn led_arc(
         // rolled off: its part is read back, negative, as a foot short of the seam is. Signed by
         // the chord `X - c`, whose direction is rounding only where its length is.
         None => {
-            let arc = section_arc(&lead.surface, c, d, c, x_uv)?;
+            let arc = section_arc(&lead.surface, c, d, c, x_uv, work)?;
             if (x - c).dot(on) >= 0.0 { arc } else { -arc }
         }
-        Some(earlier) => led_arc(earlier, &lead.surface, t, c, d, x_uv)?.0,
+        Some(earlier) => led_arc(earlier, &lead.surface, t, c, d, x_uv, work)?.0,
     };
-    let after = section_arc(s, c, d, x, uv)?;
+    let after = section_arc(s, c, d, x, uv, work)?;
     // `before` reads only the spine's point and the seam's: the foot moves `after` alone
     // signed: a foot short of the seam (the surface rolled onto read on back past it, as a
     // support is) shortens the length, so the length runs on through the seam with no fold
@@ -1324,7 +1461,7 @@ pub(super) fn lead_side(
         let (c, d) = heading(blend, t);
         let uv = support.rail().point(t);
         let Some(Crossing::At(x, x_uv, s_at)) =
-            seam_crossing(&forward, support.surface(), t, c, d, uv)
+            alone(|work| seam_crossing(&forward, support.surface(), t, c, d, uv, work))
         else {
             continue;
         };
@@ -1366,16 +1503,12 @@ fn seam_crossing(
     c: Vec3,
     d: Vec3,
     uv: Point2,
+    work: &mut Work<'_>,
 ) -> Option<Crossing> {
     let Some((x, s_at)) = seam_met(lead, s, t, c, d, uv)? else {
         return Some(Crossing::Own);
     };
-    let mut budget = Budget::unlimited();
-    let stop = Stop::new();
-    let x_uv = lead
-        .surface
-        .point_near(x, lead.seed, &mut budget, &stop)
-        .ok()??;
+    let x_uv = work.point_near(&lead.surface, x, lead.seed)?;
     Some(Crossing::At(x, x_uv, s_at))
 }
 
@@ -1507,8 +1640,9 @@ fn first_leg<'a>(
     c: Vec3,
     d: Vec3,
     uv: Point2,
+    work: &mut Work<'_>,
 ) -> Option<(&'a Surface, Vec3, Point2)> {
-    match seam_crossing(lead, s, t, c, d, uv)? {
+    match seam_crossing(lead, s, t, c, d, uv, work)? {
         Crossing::Own => Some((s, s.jet::<0>(uv, ABOVE).get(0, 0)?, uv)),
         // a seam's point on the spine's to within its difference's rounding: nothing of the
         // section lies on the face rolled off, it leaves the edge on `s` (row PF5703: its
@@ -1530,7 +1664,7 @@ fn first_leg<'a>(
         }
         Crossing::At(x, x_uv, _) => match lead.before.as_deref().filter(|b| b.holds(t)) {
             None => Some((&lead.surface, x - Point3::ORIGIN, x_uv)),
-            Some(earlier) => first_leg(earlier, &lead.surface, t, c, d, x_uv),
+            Some(earlier) => first_leg(earlier, &lead.surface, t, c, d, x_uv, work),
         },
     }
 }
@@ -1564,6 +1698,7 @@ fn led_slope(
     uv: Point2,
     d: Vec3,
     (x, out): (Point3, Vec3),
+    work: &mut Work<'_>,
 ) -> Option<Vec3> {
     // the section's unit tangent `n x d` on `surface` at `uv` (in the plane square to `d`), in
     // the sense of the surface's own normal
@@ -1577,9 +1712,7 @@ fn led_slope(
     let at_x = tangent(lead, x_uv)?;
     let at_x = if at_x.dot(out) < 0.0 { -at_x } else { at_x };
     // `s`'s own sense at the seam, read once against the lead's forward tangent there
-    let mut budget = Budget::unlimited();
-    let stop = Stop::new();
-    let x_on_s = s.point_near(x, uv, &mut budget, &stop).ok()??;
+    let x_on_s = work.point_near(s, x, uv)?;
     let sense = tangent(s, x_on_s)?.dot(at_x);
     if !(sense != 0.0 && sense.is_finite()) {
         return None;
@@ -1646,7 +1779,7 @@ pub(super) fn held_near<T: Ring>(
         return Ok(size);
     }
     let (c, d) = heading(blend, t);
-    held_at(blend, size, t, c, d, uv, held)
+    alone(|work| held_at(blend, size, t, c, d, uv, held, work))
 }
 
 /// The system [`held_at`] picks at the feet `x` at `t` ([`Held::Read`] for any other size,
@@ -1759,7 +1892,19 @@ pub(super) fn feet_at(blend: &Blend, t: f64, uv: [Point2; 2]) -> Option<Placed> 
     let a = foot(&jet_at(s1.surface(), u1)?, s1.side().sign());
     let b = foot(&jet_at(s2.surface(), u2)?, s2.side().sign());
     let (c, d) = heading(blend, t);
-    let held = held_at(blend, size_at(blend.size(), t), t, c, d, uv, Held::Read).ok()?;
+    let held = alone(|work| {
+        held_at(
+            blend,
+            size_at(blend.size(), t),
+            t,
+            c,
+            d,
+            uv,
+            Held::Read,
+            work,
+        )
+    })
+    .ok()?;
     let v = system(&a, &b, held, c, d);
     let [c1, c2] = v.centres;
     let all = [a.p, b.p, a.m, b.m, c1, c2];
@@ -1821,6 +1966,7 @@ fn root_near(
     start: [f64; 4],
     (c, d): (Vec3, Vec3),
     settle: Settle,
+    work: &mut Work<'_>,
 ) -> Result<[f64; 4], StationError> {
     let [s1, s2] = blend.supports();
     let surfaces = [s1.surface(), s2.surface()];
@@ -1868,7 +2014,7 @@ fn root_near(
             let v = system(&a, &b, at, c, d);
             return Ok(value_finite(&v).then_some((v.f, v.columns, 0)));
         };
-        let [(short1, g1), (short2, g2)] = match held_lengths(blend, t, c, d, uvs(x)) {
+        let [(short1, g1), (short2, g2)] = match held_lengths(blend, t, c, d, uvs(x), work) {
             Ok(held) => held,
             Err(k) => {
                 no_section = Some(k);
@@ -1877,7 +2023,7 @@ fn root_near(
         };
         // row PF5703: where the wedge limits the chord the iterate solves the taper's
         // equations ([`taper_bind`], as [`held_at`] picks them)
-        if let Some(bind) = taper_bind(blend, t, c, d, uvs(x), [(short1, g1), (short2, g2)]) {
+        if let Some(bind) = taper_bind(blend, t, c, d, uvs(x), [(short1, g1), (short2, g2)], work) {
             let at = SizeAt::Tapered {
                 d: [d1, d2],
                 short: [short1, short2],
@@ -1893,6 +2039,9 @@ fn root_near(
         held_columns(&mut v.columns, [(&a, h1, g1, 0), (&b, h2, g2, 2)], c);
         Ok(value_finite(&v).then_some((v.f, v.columns, 1)))
     });
+    if work.ended() {
+        return Err(unread(t, no_section.unwrap_or(0), work));
+    }
     if let Some(support) = no_foot {
         return Err(StationError::NoFoot { t, support });
     }
@@ -1903,9 +2052,13 @@ fn root_near(
     // row PF5703 (t2 1218zzEJ): a held chamfer's root is the wedge's law's, not only its
     // chosen system's
     if matches!(size, Size::Chords(_)) {
-        let held = held_lengths(blend, t, c, d, uvs(root))
-            .map_err(|support| StationError::NoSection { t, support })?;
-        if !wedge_accepts(blend, t, c, d, uvs(root), held) {
+        let held = held_lengths(blend, t, c, d, uvs(root), work)
+            .map_err(|support| unread(t, support, work))?;
+        let accepted = wedge_accepts(blend, t, c, d, uvs(root), held, work);
+        if work.ended() {
+            return Err(unread(t, 0, work));
+        }
+        if !accepted {
             return Err(StationError::Undecided { t, residual: None });
         }
     }
@@ -1966,15 +2119,18 @@ fn value_at(
     let [h1, h2] = uvs(x);
     let a = foot(&jet_at(s1.surface(), h1)?, s1.side().sign());
     let b = foot(&jet_at(s2.surface(), h2)?, s2.side().sign());
-    let held = held_at(
-        blend,
-        size_at(blend.size(), t),
-        t,
-        c,
-        d,
-        [h1, h2],
-        Held::Read,
-    )
+    let held = alone(|work| {
+        held_at(
+            blend,
+            size_at(blend.size(), t),
+            t,
+            c,
+            d,
+            [h1, h2],
+            Held::Read,
+            work,
+        )
+    })
     .ok()?;
     let v = system(&a, &b, held, c, d);
     let [v1, v2] = v.centres;
@@ -2081,7 +2237,7 @@ fn feet_until(
         return Err(StationError::ParamNotFinite { t });
     }
     let (c, d) = heading(blend, t);
-    let x = root_near(blend, t, start, (c, d), settle)?;
+    let x = alone(|work| root_near(blend, t, start, (c, d), settle, work))?;
     let undecided = StationError::Undecided { t, residual: None };
     let (feet, centre, v) = value_at(blend, t, x, c, d).ok_or(undecided)?;
     if !value_finite(&v) || other_root(blend.size(), v.radii) {
@@ -2241,18 +2397,21 @@ fn proved_from(
     let (c, d) = heading(blend, t);
     let (ci, di) = heading_over(blend, Ivl::from(t), Approach::Above);
 
-    let x = root_near(blend, t, start, (c, d), Settle::Step)?;
+    let x = alone(|work| root_near(blend, t, start, (c, d), Settle::Step, work))?;
 
     // row PF5145: a chamfer held from the edge read at Newton's feet
-    let at_t = held_at(
-        blend,
-        size_at(size, Ivl::from(t)),
-        t,
-        c,
-        d,
-        uvs(x),
-        Held::Read,
-    )
+    let at_t = alone(|work| {
+        held_at(
+            blend,
+            size_at(size, Ivl::from(t)),
+            t,
+            c,
+            d,
+            uvs(x),
+            Held::Read,
+            work,
+        )
+    })
     .map_err(|support| StationError::NoSection { t, support })?;
     // the proof: each support's patch homed at Newton's foot, enclosed over boxes
     let [h1, h2] = uvs(x);
@@ -2999,7 +3158,7 @@ pub(super) fn beside(
     let b = on(&w2, d2.as_ref(), u2, v2, s2.side().sign())?;
     let (cm, dm) = heading(blend, ts.mid());
     let size = size_at(blend.size(), ts);
-    let held = held_at(blend, size, ts.mid(), cm, dm, uvs(x), ov.held).ok()?;
+    let held = alone(|work| held_at(blend, size, ts.mid(), cm, dm, uvs(x), ov.held, work)).ok()?;
     let fixed = |r: Ivl| scalar(r, zero);
     let held = match held {
         SizeAt::Radii(p, q) => SizeAt::Radii(fixed(p), fixed(q)),
@@ -3051,7 +3210,19 @@ fn system_over_on(
     let (cm, dm) = heading(blend, ts.mid());
     // row PF5703: in the system `held` names, else the one picked there, which the box's
     // answer carries ([`Over::held`])
-    let held = held_at(blend, size_at(size, ts), ts.mid(), cm, dm, uvs(x), held).ok()?;
+    let held = alone(|work| {
+        held_at(
+            blend,
+            size_at(size, ts),
+            ts.mid(),
+            cm,
+            dm,
+            uvs(x),
+            held,
+            work,
+        )
+    })
+    .ok()?;
     let read = held_of(&held);
     let value = move |y: [Ivl; 4]| -> Tried {
         let [u1, v1, u2, v2] = y;
@@ -3526,15 +3697,18 @@ fn pinned_system(
         let d = Vec3::new(dual(d0.x, d1.x), dual(d0.y, d1.y), dual(d0.z, d1.z));
         // row PF5145: a chamfer held from the edge read at the knot line's feet
         let (cm, dm) = heading(blend, t.mid());
-        let Ok(held) = held_at(
-            blend,
-            size_at(size, D1::u(t)),
-            t.mid(),
-            cm,
-            dm,
-            homes,
-            Held::Read,
-        ) else {
+        let Ok(held) = alone(|work| {
+            held_at(
+                blend,
+                size_at(size, D1::u(t)),
+                t.mid(),
+                cm,
+                dm,
+                homes,
+                Held::Read,
+                work,
+            )
+        }) else {
             return Ok(None);
         };
         let v = system(&fixed(&a), &fixed(&b), held, c, d);

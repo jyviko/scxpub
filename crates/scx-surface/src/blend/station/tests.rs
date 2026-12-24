@@ -1579,8 +1579,8 @@ fn a_held_chamfer_s_switch_to_its_taper_lies_off_its_span_s_middle() {
     for t in [2.5, 2.7, 3.7, 4.9] {
         let (near, held) = station(t);
         let (c, d) = heading(&b, t);
-        let lengths = held_lengths(&b, t, c, d, near.uv).unwrap();
-        let wedge = wedge_read(&b, t, c, d, near.uv, lengths).unwrap();
+        let lengths = super::alone(|work| held_lengths(&b, t, c, d, near.uv, work)).unwrap();
+        let wedge = super::alone(|work| wedge_read(&b, t, c, d, near.uv, lengths, work)).unwrap();
         let s = [wedge.len[0] / wedge.ask[0], wedge.len[1] / wedge.ask[1]];
         match held {
             Held::Tapered(0) => {
@@ -2133,7 +2133,7 @@ fn led_len(
     d: Vec3,
     uv: Point2,
 ) -> Option<f64> {
-    super::led_arc(lead, s, t, c, d, uv).map(|(l, _)| l)
+    super::alone(|work| super::led_arc(lead, s, t, c, d, uv, work)).map(|(l, _)| l)
 }
 
 /// Compare the factored cylinder derivative on a box to the general
@@ -2184,12 +2184,15 @@ fn the_length_to_a_foot_on_the_seam_is_none_of_the_round() {
     let foot = round.point(uv) - Point3::ORIGIN;
     for by in [0.0, 4.4e-16, -4.4e-16, 1e-14] {
         let from = foot + Vec3::Z * by;
-        let len = super::section_arc(&round, foot, Vec3::Z * 10.0, from, uv).unwrap();
+        let len =
+            super::alone(|work| super::section_arc(&round, foot, Vec3::Z * 10.0, from, uv, work))
+                .unwrap();
         assert!(len <= 1.1e-14, "{by}: {len}");
     }
     // and just past it the arc, its chord's length to the chord's cube over 24 radii squared
     let from = round.point(Point2::new(0.3 - 1e-6, 2.5)) - Point3::ORIGIN;
-    let len = super::section_arc(&round, foot, Vec3::Z * 10.0, from, uv).unwrap();
+    let len = super::alone(|work| super::section_arc(&round, foot, Vec3::Z * 10.0, from, uv, work))
+        .unwrap();
     let chord = (foot - from).length();
     assert!(chord > 1e-7 && (len - chord).abs() < 1e-14, "{len} {chord}");
 }
@@ -2350,5 +2353,164 @@ fn a_step_halved_back_onto_the_face_is_no_missing_foot() {
             none,
             Err(super::super::StationError::NoFoot { t, support: 0 })
         );
+    }
+}
+
+/// The face `y = h(x)` along `z`, `h` the cubic B-spline bump on the knots 0.45, 0.475, 0.5, 0.525,
+/// 0.55 with `peak` at 0.5, over `x` in `[0, 1]`: as a sweep of its curve and as a net.
+fn rib(peak: f64) -> [Surface; 2] {
+    let inner = [0.45, 0.475, 0.5, 0.525, 0.55];
+    let knots: Vec<f64> = [0.0; 4].into_iter().chain(inner).chain([1.0; 4]).collect();
+    // the point over each basis function at its Greville abscissa, so `x` is the parameter
+    let points: Vec<[f64; 3]> = (0..9)
+        .map(|i| {
+            let x = (knots[i + 1] + knots[i + 2] + knots[i + 3]) / 3.0;
+            [x, if i == 4 { 1.5 * peak } else { 0.0 }, 0.0]
+        })
+        .collect();
+    let kv = KnotVector::new(3, knots).unwrap();
+    let curve = scx_nurbs::NurbsCurve::new(kv.clone(), points.clone(), None).unwrap();
+    let range = scx_num::extent1d::Extent1d::new(0.0, 1.0).unwrap();
+    let up = scx_num::extent1d::Extent1d::new(-2.0, 2.0).unwrap();
+    let swept = crate::Extrusion::new(&Curve::Nurbs(Arc::new(curve)), range, Vec3::Z, up).unwrap();
+    let swept = Surface::Procedural(Arc::new(crate::Procedural::new(swept).unwrap()));
+    let net = points
+        .iter()
+        .flat_map(|&[x, y, _]| [[x, y, -2.0], [x, y, 2.0]]);
+    let net = Net::new(9, 2, net.collect()).unwrap();
+    let across = KnotVector::new(1, vec![-2.0, -2.0, 2.0, 2.0]).unwrap();
+    let net = NurbsSurface::new(kv, across, net, None).unwrap();
+    [swept, Surface::Nurbs(Arc::new(net))]
+}
+
+/// t2 1245A point 1: a rib between two of the nodes a section's length was read at. Its two sides
+/// count: the length to `(1, 0)` past a rib 0.2 high on a foot 0.1 wide is 1.33, not 1, by the
+/// bump's own closed slope summed apart from any surface. And a rib 0.6 high comes through the
+/// chord from `(1, 0)` to `(0, 1)`, which one 0.2 high does not reach.
+#[test]
+fn a_rib_between_two_nodes_is_part_of_the_section() {
+    let (o, up) = (Vec3::ZERO, Vec3::Z);
+    // the slope of the bump of height 1 at `x`, by the cardinal cubic spline's two pieces
+    let slope = |x: f64| {
+        let s = (x - 0.5) / 0.025;
+        let a = s.abs();
+        let by = if a < 1.0 {
+            2.0 * a - 1.5 * a * a
+        } else {
+            0.5 * (2.0 - a) * (2.0 - a)
+        };
+        -1.5 * by * s.signum() / 0.025
+    };
+    let truth = |peak: f64| {
+        let n = 4000;
+        let h = 0.1 / f64::from(n);
+        let speed = |k: i32| scx_num::fmath::hypot(peak * slope(0.45 + h * f64::from(k)), 1.0);
+        let inner: f64 = (1..n)
+            .map(|k| speed(k) * if k % 2 == 0 { 2.0 } else { 4.0 })
+            .sum();
+        0.9 + (speed(0) + speed(n) + inner) * h / 3.0
+    };
+    assert!(truth(0.2) > 0.9 + 2.0 * scx_num::fmath::hypot(0.05, 0.2));
+    let side = Frame::new(Point3::ORIGIN, Vec3::X, Vec3::Z).unwrap();
+    let side = Surface::Plane(Plane::new(side));
+    for (peak, crossed) in [(0.2, false), (0.6, true)] {
+        for face in rib(peak) {
+            let foot = Point2::new(1.0, 0.0);
+            let len = super::alone(|w| super::section_arc(&face, o, up, o, foot, w)).unwrap();
+            let want = truth(peak);
+            assert!((len - want).abs() < 2e-3 * want, "{peak}: {len} for {want}");
+            let on_side = side.invert(
+                Point3::new(0.0, 1.0, 0.0),
+                None,
+                None,
+                &mut scx_num::budget::Budget::unlimited(),
+                &scx_num::budget::Stop::new(),
+            );
+            let feet = [foot, on_side.unwrap().foot().at];
+            let b = Blend::new(
+                [face, side.clone()].map(|s| Support::new(Arc::new(s), Side::Front, rail())),
+                Curve::Line(Line::new(Point3::ORIGIN, Vec3::Z).unwrap()),
+                Size::Chords([want, 1.0].map(Length::from_mm)),
+                Section::Chord,
+            )
+            .unwrap();
+            let cross = b
+                .chord_crosses(
+                    0.0,
+                    feet,
+                    1e-9,
+                    &mut scx_num::budget::Budget::unlimited(),
+                    &scx_num::budget::Stop::new(),
+                )
+                .unwrap();
+            assert_eq!(cross.map(|c| c.support), crossed.then_some(0), "{peak}");
+        }
+    }
+}
+
+/// t2 1245A point 1, a span entered and left again between two nodes: the face is flat up to its
+/// knot line and rises at `steep` beyond it, and its parameters are bent so that the section passes
+/// the line by 0.00064 over the 0.08 about its middle, where no node of the whole stands. Its length
+/// is the flat part's and twice a parabola's arm.
+#[test]
+fn a_span_touched_between_two_nodes_is_part_of_the_section() {
+    let (o, d) = (Vec3::ZERO, Vec3::Y);
+    let (line, steep) = (0.09936, 100.0);
+    // `y = v - 0.4 u (1 - u)`, `z = steep (v - line)` past the line
+    let bend = [0.0, 0.2, 0.0];
+    let rows = [(-0.5, 0.0), (line, 0.0), (0.6, steep * (0.6 - line))];
+    let net = [0.0, 0.5, 1.0]
+        .into_iter()
+        .zip(bend)
+        .flat_map(|(x, q)| rows.map(|(v, z)| [x, v - q, z]));
+    let net = Net::new(3, 3, net.collect()).unwrap();
+    let us = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+    let vs = KnotVector::new(1, vec![-0.5, -0.5, line, 0.6, 0.6]).unwrap();
+    let face = Surface::Nurbs(Arc::new(NurbsSurface::new(us, vs, net, None).unwrap()));
+    let len =
+        super::alone(|w| super::section_arc(&face, o, d, o, Point2::new(1.0, 0.0), w)).unwrap();
+    // z' = steep * 0.4 (1 - 2u): from the middle out, the slope runs from 0 to `most`
+    let half = 0.04;
+    let most: f64 = steep * 0.8 * half;
+    let edge = scx_num::fmath::hypot(most, 1.0);
+    let arm = 0.5 * half * (edge + scx_num::fmath::ln(most + edge) / most);
+    let want = 1.0 - 2.0 * half + 2.0 * arm;
+    assert!(want > 1.07, "{want}");
+    // four nodes on the bent part, which the quadrature reads to 1.1e-3
+    assert!((len - want).abs() < 2e-3, "{len} for {want}");
+}
+
+/// A section along a knot line, and one on a slant over many, are read as on the one span the same
+/// face is with no lines: a bent sheet `z = x (1 - x)` cut into spans.
+#[test]
+fn a_section_along_a_knot_line_reads_as_on_one_span() {
+    let sheet = |cuts: usize| {
+        let us = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+        let vs = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let net = [[0.0, 0.0], [0.5, 0.5], [1.0, 0.0]];
+        let net = net.iter().flat_map(|&[x, z]| [[x, -1.0, z], [x, 1.0, z]]);
+        let net = Net::new(3, 2, net.collect()).unwrap();
+        let mut n = NurbsSurface::new(us, vs, net, None).unwrap();
+        for k in 1..cuts {
+            let k = k as f64 / cuts as f64;
+            for axis in [ParamAxis::U, ParamAxis::V] {
+                n = n.insert_knot(axis, k, 1).unwrap();
+            }
+        }
+        Surface::Nurbs(Arc::new(n))
+    };
+    for (d, to) in [
+        (Vec3::Y, Point2::new(1.0, 0.5)),
+        (Vec3::new(-0.7, 1.0, 0.0), Point2::new(1.0, 0.85)),
+    ] {
+        let read = |cuts: usize| {
+            let s = sheet(cuts);
+            super::alone(|w| super::section_arc(&s, Vec3::ZERO, d, Vec3::ZERO, to, w)).unwrap()
+        };
+        let whole = read(1);
+        for cuts in [2, 8] {
+            let len = read(cuts);
+            assert!((len - whole).abs() < 1e-7, "{cuts}: {len} for {whole}");
+        }
     }
 }

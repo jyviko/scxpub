@@ -956,7 +956,7 @@ fn a_held_foot_at_the_other_root_of_its_square_is_no_station() {
     );
     let foot = [Point2::new(0.5, 1.0), Point2::new(0.5, 0.2)];
     let o = Vec3::new(0.0, 0.0, 0.0);
-    let long = station::section_arc(&bulge, o, Vec3::X, o, foot[0]).unwrap();
+    let long = station::alone(|w| station::section_arc(&bulge, o, Vec3::X, o, foot[0], w)).unwrap();
     // the parabola's length, by its closed form: sqrt(17) / 2 + asinh(4) / 8
     let exact = 17.0_f64.sqrt() / 2.0 + scx_num::fmath::ln(4.0 + 17.0_f64.sqrt()) / 8.0;
     assert!((long - exact).abs() < 0.01, "{long} {exact}");

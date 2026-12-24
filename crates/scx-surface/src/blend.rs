@@ -1343,6 +1343,14 @@ pub enum StationError {
         /// Which support, 0 or 1.
         support: usize,
     },
+    /// The work one station's sections may take ran out while they were read (row `PF1992`, t2
+    /// 1245A): nothing is said of the sections, as [`Self::NoSection`] does.
+    Exhausted {
+        /// The spine parameter.
+        t: f64,
+        /// The station's units.
+        limit: u64,
+    },
     /// Newton settled, but a support's point and partials are not enclosed over a box about
     /// its foot, so the root cannot be proved there (a surface kind with no enclosure, or a
     /// value not finite over the box).
@@ -1388,6 +1396,7 @@ impl StationError {
     pub const fn kind(&self) -> ErrorKind {
         match self {
             Self::ParamNotFinite { .. } => ErrorKind::Refused,
+            Self::Exhausted { .. } => ErrorKind::Exhausted,
             Self::NoFoot { .. }
             | Self::NoSection { .. }
             | Self::NotEnclosed { .. }
@@ -1403,6 +1412,7 @@ impl StationError {
             Self::ParamNotFinite { .. } => "station_param_not_finite",
             Self::NoFoot { .. } => "station_no_foot",
             Self::NoSection { .. } => "station_no_section",
+            Self::Exhausted { .. } => "station_exhausted",
             Self::NotEnclosed { .. } => "station_not_enclosed",
             Self::Undecided { .. } => "station_undecided",
             Self::SideOffPiece { .. } => "station_side_off_piece",
@@ -1420,6 +1430,10 @@ impl fmt::Display for StationError {
             Self::NoSection { t, support } => write!(
                 f,
                 "support {support} has no section length to its foot at t = {t}"
+            ),
+            Self::Exhausted { t, limit } => write!(
+                f,
+                "the {limit} units of work of the station at t = {t} ran out"
             ),
             Self::NotEnclosed { t, support } => write!(
                 f,
