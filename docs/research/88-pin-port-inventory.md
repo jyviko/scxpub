@@ -161417,13 +161417,16 @@ as written, or at the net's own knots, for one span's. One test each, run on the
 - A boundary side far round a narrow hole can hold the chord and cross the hole: its triangle faces away at an end however many points go in, until a centroid repeats (`Folded`). Such
   a side, the triangle's longest, is cut (`side_faces_away`). A ring of hole 0.2 less a rod of 0.8 at chords 0.25 and 0.4 is meshed again as on main.
 - Tube 1.3, chord 0.05, hole 0.023: whole ring proved 482,588 triangles before and 1,060 after, a quarter foot round 13,390 and 54.
-- 3,000 random rings and pin foots, whole or cut by a block, rod or ball, holes 0.012 to 2.5 of the tube, main and branch at the same chords. Proved, NARROW: none refused (main 3), none past
-  the chord, open or folded, 2.7 million triangles for 120.7 million; the 456 with a hole as wide as the tube keep every bit. Display without a fault: 3,234 of 3,313 under Sample (main
-  2,722), 3,252 of 3,312 under Defer (main 2,749).
+- 3,000 random rings and pin foots, whole or cut by a block, rod or ball, holes 0.012 to 2.5 of the tube, main and branch at the same chords. Proved: of the 2,302 plain bodies with a
+  hole narrower than the tube none is refused (main 3), none past the chord, open or folded, 2.7 million triangles for 120.7 million; the 456 with a hole as wide as the tube keep
+  their triangle counts; 14 spline twins are refused as on main. Display without a fault, where both gave a result: 3,193 of 3,276 under Sample (main 2,696), 3,215 of 3,275 under
+  Defer (main 2,722). Clean on main and not here: 39 under Sample (5 refused, the rest triangles facing away or a sag up to 1.15 of the chord), 29 under Defer (1 refused).
 - Ours on top, `face::meet`: a chord across an edge's corner that is a side of both faces' triangles was split once. A face meshed again for one chord could lie on another, and one
   meshed again for a fold forgot the chords split and could make new ones; both ended as `Doubled`. The coarser torus met this where main did not. The chords are now split until none
   is shared, at most `CUT_ROUNDS` times, all asks kept, and again after the folds. It runs only where a chord is shared or a fold is left.
-- Left: under Sample a fold that halving the edge does not mend is halved to the last round, so two bodies main draws are refused and four run past 40 s (main: 100 of the 3,000 did,
-  now 9); a foot round of hole 0.025 whose face touches itself is `Doubled` in both display modes; holes under 0.0015 of the tube can end as `Refinement` (30 of 1,114; main gave no
-  mesh of any of them in 60 s and 8 GB); a ring of hole 0.2 less a rod of 0.8 is `Folded` at chords 0.25 and 0.4 (main 3,702 triangles).
+- Left: under Sample a fold that halving the edge does not mend is halved to the last round: a ring less a ball that main draws clean is refused, and four rings cut by a block take
+  minutes or the whole budget. Three more, drawn folded on main, are refused. A foot round of hole 0.025 whose face touches itself is `Doubled` in both display modes (clean on main).
+  Holes under 0.0015 of the tube can end as `Refinement` (30 of 1,114; main gave no mesh of any of them in 60 s and 8 GB).
+- A grid of 3,600 proved meshes (a ring of tube 1, hole 0.2 to 1.5, and a rod across it, chords 0.1 to 0.4): none main makes is lost, 13 it refuses as `Doubled` are made, 4 are
+  refused on both (`Duplicate`); 864,364 triangles for 3,387,764.
 - sampled: no new site. Tests: `tight_ring_mesh`, `tight_ring_slant_cut`, `the_sag_bounded_apart_holds_a_torus_with_a_narrow_hole` (the author's), `ring_and_rod_coarse` (ours).
