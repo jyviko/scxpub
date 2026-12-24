@@ -11875,6 +11875,21 @@ impl<'a> Tracer<'a> {
                     return self.close(&cur, dir, leg, back.as_ref(), err, budget, stop);
                 }
             };
+            // row PF7460: a span that leaves a knot line behind is as short as the line was
+            // near, which says nothing of a limit point (below). A run past an end starts a
+            // hair past the end wall's own last line (1.5e-7 of its parameter on a cubic
+            // side's), its first span, halved until its box clears the line, is 2.4e-7 where
+            // the step rule asks 0.042, and those after grow from it ([`grow`]); read as
+            // creeping, the round was not run on past its end at all. Only a span that carries
+            // a foot 1.5 times as far from the line is let off, so at most 90 in a row are
+            // ([`Blend::leaves_line_behind`]): a rail that nears a line, or runs along it, in
+            // spans whose feet each move less than the tolerance ends the leg, and so does a
+            // limit point past the line. The pin reads its points across a knot line as
+            // anywhere, and none shortens its step.
+            // perf: a run that ended here is now marched and its net built to the leg's limit,
+            // also where the cut did not need it: the lobe rounds of `end_seam.rs` cost 6.9%
+            // more, checks included, for the same bodies; the corpora's slowest, 0.1% at most.
+            let left_a_line = here.blend.leaves_line_behind(cur.near().uv, knot.near().uv);
             shorter = None;
             // row `PF1087` (a): past the edge's end, a rail already off its face, the edge's
             // planes can turn tangent to the centre's path short of the leg's limit (a limit
@@ -11925,6 +11940,7 @@ impl<'a> Tracer<'a> {
                 && leg.exits.iter().any(Option::is_some);
             if (!here.inside_edge(knot.t()) || settled)
                 && off_face
+                && !left_a_line
                 && cur
                     .near()
                     .feet
@@ -16982,6 +16998,133 @@ mod tests {
         for limit in 0..all.used() {
             let got = march(&mut Budget::new(limit));
             assert_eq!(got, Err(TraceError::Exhausted(Exhausted { limit })));
+        }
+    }
+
+    /// A ball of 1 on the plane z = 0, outside the cylinder of 1 about (4, 0), its planes
+    /// through the z axis: its centre goes round (4, 0) at 2, so the planes turn tangent to
+    /// its path at 30 degrees either side of x (a limit point of the sections). The wall is
+    /// held as a NURBS surface with a knot line more at each of `lines`, of its parameter.
+    fn round_a_post<'a>(body: &'a Brep, lines: &[f64], sampled: Option<Owed>) -> Tracer<'a> {
+        use scx_curve::{Circle, Line2};
+        use scx_num::frame::Sense;
+        use scx_surface::{Cylinder, Plane};
+        let on = |s: Surface| {
+            let rail = Line2::new(Point2::ORIGIN, Vec2::new(1.0, 0.0)).unwrap();
+            Support::new(Arc::new(s), Side::Front, Curve2::Line(rail))
+        };
+        let mm = Length::from_mm;
+        let axis = Frame::new(Point3::new(4.0, 0.0, 0.0), Vec3::Z, Vec3::X).unwrap();
+        // from 100 to 260 degrees, its own line at 180
+        let over = Extent2d::from_corners(
+            Point2::new(100_f64.to_radians(), -1.0),
+            Point2::new(260_f64.to_radians(), 3.0),
+        )
+        .unwrap();
+        let mut wall = Cylinder::new(axis, mm(1.0), Sense::Forward)
+            .unwrap()
+            .to_nurbs(&over)
+            .unwrap();
+        for &u in lines {
+            wall = wall.insert_knot(ParamAxis::U, u, 1).unwrap();
+        }
+        let blend = Blend::new(
+            [
+                on(Surface::Plane(Plane::new(Frame::WORLD))),
+                on(Surface::Nurbs(Arc::new(wall))),
+            ],
+            Curve::Circle(Circle::new(Frame::WORLD, mm(2.0), Sense::Forward).unwrap()),
+            DefSize::Constant(mm(1.0)),
+            Section::Circle,
+        )
+        .unwrap();
+        let face = body.faces().next().unwrap().id();
+        Tracer {
+            edge_t: [-0.1, 0.1],
+            past: [true; 2],
+            sampled,
+            ..bare(body, face, blend)
+        }
+    }
+
+    /// Row `PF7460`: a run past an edge's end that creeps toward a limit point of the sections
+    /// ends there, wherever a knot line of a support stands about it: well before it, a hair
+    /// before it (the first spans past the line leave it behind, each half as far again from
+    /// it, and are let off: few), at it, or a hair past it (a rail that nears a line for good).
+    /// It ends where the planes turn tangent, at 30 degrees, toward either end, certified and
+    /// sampled: stalled, as with no line, or refused at a line that stands at the limit
+    /// itself. A sampled run reads across a line at no cost. A certified one's extra work is
+    /// the line's own: 2 to 6 times the run's 524 units where the line is
+    /// crossed before the end (as much with no span let off), and 9 times it at the limit,
+    /// which the rail nears for good: its spans shorten with the way left to the line, until
+    /// one halved [`JOINT_HALVINGS`] times still has a box that meets it. Creeping on to
+    /// [`MAX_SPANS`] would be over a thousand times it.
+    #[test]
+    fn a_run_past_an_end_stops_at_a_limit_point_beside_a_knot_line() {
+        let body = a_cylinder();
+        let stop = Stop::new();
+        for dir in [1.0, -1.0] {
+            for sampled in [None, Some(Owed::SampledTrace)] {
+                let run = |lines: &[f64]| {
+                    let t = round_a_post(&body, lines, sampled);
+                    let mut budget = Budget::unlimited();
+                    // the ball's centre at 160 (200) degrees about the post
+                    let a = (180.0 - dir * 20.0_f64).to_radians();
+                    let (x, y) = (4.0 + 2.0 * fmath::cos(a), 2.0 * fmath::sin(a));
+                    let t0 = fmath::atan2(y, x);
+                    let seed = [Point2::new(x, y), Point2::new(a, 0.0)];
+                    let st = t.blend.station_from(t0, seed).unwrap();
+                    let k0 = t.rail_knot(&st, Approach::Above).unwrap();
+                    match t.march(&k0, dir, dir * 0.7, None, false, &mut budget, &stop) {
+                        Err(TraceError::Stalled { t, .. }) => (t, budget.used()),
+                        // a line at the limit itself: no span's box clears it
+                        Err(TraceError::Rail {
+                            cause: RailError::KnotLine { t: [lo, hi] },
+                            ..
+                        }) => (if dir > 0.0 { lo } else { hi }, budget.used()),
+                        other => panic!(
+                            "{dir} {sampled:?} {lines:?}: {:?}",
+                            other.map(|l| l.reached)
+                        ),
+                    }
+                };
+                let (end, work) = run(&[]);
+                let limit = dir * core::f64::consts::FRAC_PI_6;
+                // the centre's rate grows without bound toward the limit: the march ends a
+                // little short of it
+                let short = |t: f64| (limit - t) * dir;
+                assert!((0.0..1e-4).contains(&short(end)), "{end} for {limit}");
+                // the wall's parameter where its foot stands with the planes at `t`
+                let foot = |t: f64| {
+                    let (sn, cs) = (fmath::sin(t), fmath::cos(t));
+                    let out = 4.0 * cs - (4.0 - 16.0 * sn * sn).max(0.0).sqrt();
+                    let about = |x: f64, y: f64| fmath::atan2(-y, 4.0 - x);
+                    let want = about(out * cs, out * sn);
+                    let wall = round_a_post(&body, &[], None);
+                    let (mut lo, mut hi) = (1.75, 4.53);
+                    for _ in 0..80 {
+                        let u = 0.5 * (lo + hi);
+                        let q = wall.blend.supports()[1]
+                            .surface()
+                            .point(Point2::new(u, 0.0));
+                        if about(q.x, q.y) > want {
+                            hi = u;
+                        } else {
+                            lo = u;
+                        }
+                    }
+                    lo
+                };
+                let (last, tangent) = (foot(end), foot(limit));
+                let near = [1e-2, 1e-4, 1e-6, 1e-8, 0.0, -1e-8, -1e-6, -1e-4, -1e-2];
+                let lines = near.map(|d| last + dir * d);
+                for line in lines.into_iter().chain([tangent]) {
+                    let (t, used) = run(&[line]);
+                    let at = format!("{dir} {sampled:?}, {:e} past the line", (line - last) * dir);
+                    assert!((0.0..1e-4).contains(&short(t)), "{at}: {t}");
+                    assert!(used <= 12 * work, "{at}: {used} for {work}");
+                }
+            }
         }
     }
 
