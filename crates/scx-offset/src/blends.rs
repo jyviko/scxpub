@@ -288,14 +288,15 @@ fn found(
             Surface::Torus(t) if !asked.contains_key(&f) => {
                 analytic(body, f, t.minor(), (&asked, moves, &mut linked, false), cx)?
             }
-            // the ball of a chain: gone with its rounds, whose blend makes it again
+            // the ball of a chain, gone with its rounds
             Surface::Sphere(s) if linked.contains(&f) => {
+                let (supports, route) = ball(body, f, &asked, &linked)?;
                 out.push(Carried {
                     face: f,
-                    supports: [f, f],
+                    supports,
                     size: AskSize::Radius(s.radius()),
                     section: Section::Circle,
-                    route: Route::Exact(None),
+                    route,
                     linked: true,
                     picked: false,
                     stretches: None,
@@ -1260,6 +1261,40 @@ fn analytic(
         return Err(unsupported(f, BlendWhy::Supports));
     };
     Ok(Some(([s1, s2], AskSize::Radius(radius), Section::Circle)))
+}
+
+/// The ball `f` where rounds of a chain meet, taken off with those that are `linked`: its
+/// supports and how it is made again (row `PF7800`). Beside a round that stays it was the blend
+/// of the edge between that round and the moved face, and is made again there. Beside none its
+/// rounds' blend makes it, at their corner.
+fn ball(
+    body: &Brep,
+    f: FaceId,
+    asked: &BTreeMap<FaceId, Length>,
+    linked: &BTreeSet<FaceId>,
+) -> Result<([FaceId; 2], Route), OffsetError> {
+    let beside = |g: FaceId| -> BTreeSet<FaceId> {
+        body.face(g)
+            .into_iter()
+            .flat_map(|h| h.uses().flat_map(|u| u.edge().fins().map(|n| n.face)))
+            .filter(|n| *n != g)
+            .collect()
+    };
+    let (gone, stay): (BTreeSet<FaceId>, BTreeSet<FaceId>) =
+        beside(f).into_iter().partition(|g| linked.contains(g));
+    if stay.is_empty() {
+        return Ok(([f, f], Route::Exact(None)));
+    }
+    let moved: BTreeSet<FaceId> = gone
+        .iter()
+        .flat_map(|g| beside(*g))
+        .filter(|g| asked.contains_key(g))
+        .collect();
+    let (mut stay, mut moved) = (stay.into_iter(), moved.into_iter());
+    match (moved.next(), moved.next(), stay.next(), stay.next()) {
+        (Some(m), None, Some(s), None) => Ok(([m, s], Route::Reblend)),
+        _ => Err(unsupported(f, BlendWhy::Chain)),
+    }
 }
 
 /// A NURBS face beside an asked face read as a round at samples, the pin's way (its
