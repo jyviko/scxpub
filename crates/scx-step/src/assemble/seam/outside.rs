@@ -35,7 +35,7 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 use scx_surface::{Sphere, Surface};
 
-use super::about::{Blocked, Perpendicular, Piece, Sweep, bezier_spans, sweep};
+use super::about::{Blocked, Perpendicular, Piece, Sweep, sweep};
 use super::{Lifted, TURN, meridian, poles, revolution};
 use crate::ShellRole;
 use crate::assemble::{Assembler, reversed};
@@ -607,23 +607,6 @@ impl Assembler<'_> {
     /// its edges ([`Self::fine_pieces`]).
     fn sweep(&self, about: &Perpendicular, l: &[(EdgeId, Sense)]) -> Option<Sweep> {
         sweep(&self.fine_pieces(about, l)?, self.allowance())
-    }
-
-    /// The Bezier pieces of edge `e`'s exact NURBS form over its interval, one a knot span: each
-    /// piece's homogeneous control points, its weights positive. `None` where it has no such
-    /// form.
-    pub(crate) fn edge_beziers(&self, e: EdgeId) -> Option<Vec<Vec<[f64; 4]>>> {
-        let (curve, over) = self.edge_run(e)?;
-        let form = curve.nurbs_form(over).ok()?;
-        let pieces: Vec<Vec<[f64; 4]>> = bezier_spans(&form.curve)?
-            .into_iter()
-            .map(|(_, piece)| piece)
-            .collect();
-        pieces
-            .iter()
-            .flatten()
-            .all(|h| h[3] > 0.0)
-            .then_some(pieces)
     }
 
     /// Whether loop `l`, which does not go round the axis through `centre` along `axis`, runs

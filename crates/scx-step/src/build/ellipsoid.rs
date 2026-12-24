@@ -3,7 +3,7 @@
 //! it and on it, for the half of the conic a face is on ([`Reading::ellipsoid_half`]).
 //!
 //! An edge is on a surface here where each point of it is within the allowance of it, decided
-//! on its exact NURBS form: on an ellipsoid, a cylinder or a cone a point's share of the
+//! on the Bezier pieces of its NURBS form ([`beziers`]): on an ellipsoid, a cylinder or a cone a point's share of the
 //! surface's size squared (1 on it) is a ratio of two polynomials along a Bezier piece, the
 //! lower positive, so between the least and the greatest ratio of their Bernstein coefficients
 //! ([`shares`]). For a circle or an ellipse written about the surface's axis the ratios are all
@@ -11,11 +11,15 @@
 //! cone's wall radius is proved positive first, and its tip is told by the distance to it
 //! ([`Ruled::holds_pieces`]).
 //!
-//! All of it is in intervals rounded outward, and what the edge's form may be off its curve by
-//! ([`rounding`]) comes off the allowance: a gap the arithmetic cannot tell from the allowance
+//! All of it is in intervals rounded outward, from the form's own knots and control points on:
+//! the edge's ends and the form's knots are cut at without rounding a point to a number. What
+//! the form of a line or a conic may be off its curve by ([`rounding`]) comes off the allowance; a
+//! spline is its own form. So a gap the arithmetic cannot tell from the allowance
 //! is not within it.
 //!
 //! [`Reading::ellipsoid_half`]: super::Reading::ellipsoid_half
+
+use std::sync::Arc;
 
 use scx_brep::EdgeId;
 use scx_curve::Curve;
@@ -24,6 +28,7 @@ use scx_num::interval::{Ivl, norm3_upper};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::arc_length::point_rounding;
 use scx_nurbs::bezier::product_matrix;
+use scx_nurbs::piece_bounds::enclosed_piece;
 use scx_surface::Surface;
 
 use crate::assemble::Assembler;
@@ -62,6 +67,9 @@ pub(super) struct Ruled {
     tip: Option<(Point3, f64)>,
 }
 
+/// A homogeneous control point `(w P, w)`, enclosed.
+type Control = [Ivl; 4];
+
 /// A homogeneous control point about an origin and an axis: its height, its offset from the
 /// axis and its weight, each times the weight, enclosed.
 #[derive(Clone, Copy, Debug)]
@@ -81,9 +89,9 @@ fn less(a: f64, b: f64) -> f64 {
     (Ivl::from(a) - Ivl::from(b)).lo
 }
 
-fn placed(&[x, y, z, w]: &[f64; 4], origin: Point3, axis: Vec3) -> Placed {
-    let (weight, axis) = (Ivl::from(w), unit(axis));
-    let d = Vec3::new(x, y, z).map(Ivl::from) - origin.to_vec().map(|c| weight * Ivl::from(c));
+fn placed(&[x, y, z, weight]: &Control, origin: Point3, axis: Vec3) -> Placed {
+    let axis = unit(axis);
+    let d = Vec3::new(x, y, z) - origin.to_vec().map(|c| weight * Ivl::from(c));
     let height = d.dot(axis);
     Placed {
         height,
@@ -93,8 +101,8 @@ fn placed(&[x, y, z, w]: &[f64; 4], origin: Point3, axis: Vec3) -> Placed {
 }
 
 /// A point as a homogeneous control point.
-fn point(p: Point3) -> [f64; 4] {
-    [p.x, p.y, p.z, 1.0]
+fn point(p: Point3) -> Control {
+    [p.x, p.y, p.z, 1.0].map(Ivl::from)
 }
 
 /// The two halves of a Bezier piece (de Casteljau's midpoints).
@@ -166,9 +174,65 @@ fn near(share: Ivl, size: f64, within: f64) -> bool {
     share.lo >= 0.0 && (Ivl::from(size) * (share.sqrt() - Ivl::from(1.0))).mag() <= within
 }
 
+/// The Bezier pieces of `curve`'s NURBS form over `over`, one a knot span, their weights proved
+/// positive. Each control point encloses the exact one, read off the control points and knots
+/// of the whole form ([`enclosed_piece`]): a spline is not cut to `over` first, for how far that
+/// rounds a point cannot be told from the piece it leaves. `None` where the curve has no form
+/// over `over`.
+fn beziers(curve: &Curve, over: Extent1d) -> Option<Vec<Vec<Control>>> {
+    let (form, over) = if let Curve::Nurbs(c) = curve {
+        (Arc::clone(c), over)
+    } else {
+        let form = curve.nurbs_form(over).ok()?.curve;
+        let over = form.domain();
+        (form, over)
+    };
+    let (lo, hi) = (over.min(), over.max());
+    if lo < form.domain().min() || hi > form.domain().max() {
+        return None;
+    }
+    let one = Ivl::from(1.0);
+    let points: Vec<Control> = match form.weights().zip(form.weighted_points()) {
+        // The numbers `P`, `w` and `w P` of a rational form agree to a rounding: all are held.
+        Some((weights, weighted)) => form
+            .points()
+            .iter()
+            .zip(weights)
+            .zip(weighted)
+            .map(|((&[x, y, z], &w), &[wx, wy, wz])| {
+                let w = Ivl::from(w);
+                let held = |c: f64, wc: f64| (w * Ivl::from(c)).hull(Ivl::from(wc));
+                [held(x, wx), held(y, wy), held(z, wz), w]
+            })
+            .collect(),
+        None => form
+            .points()
+            .iter()
+            .map(|&[x, y, z]| [Ivl::from(x), Ivl::from(y), Ivl::from(z), one])
+            .collect(),
+    };
+    let knots = form.knot_vector();
+    let mut cuts = vec![lo];
+    cuts.extend(
+        knots
+            .breakpoints()
+            .map(|(k, _)| k)
+            .filter(|&k| k > lo && k < hi),
+    );
+    cuts.push(hi);
+    cuts.windows(2)
+        .map(|w| match *w {
+            [a, b] => enclosed_piece(knots, &points, a, b)
+                .filter(|piece| piece.iter().all(|h| h[3].is_positive())),
+            _ => None,
+        })
+        .collect()
+}
+
 /// How far the control points `pieces` of `curve`'s form over `over` may be off the exact
 /// ones': the rounding of points of their degree and of the size of what they are made from.
-fn rounding(curve: &Curve, over: Extent1d, pieces: &[Vec<[f64; 4]>]) -> f64 {
+/// Nothing for a spline, whose own [`beziers`] encloses.
+fn rounding(curve: &Curve, over: Extent1d, pieces: &[Vec<Control>]) -> f64 {
     let made_from = match curve {
         Curve::Line(l) => {
             norm3_upper(l.point(0.0).to_array())
@@ -182,13 +246,13 @@ fn rounding(curve: &Curve, over: Extent1d, pieces: &[Vec<[f64; 4]>]) -> f64 {
         Curve::Hyperbola(k) => {
             norm3_upper(k.frame().origin().to_array()) + k.semi_x().mm() + k.semi_y().mm()
         }
-        Curve::Nurbs(_) => 0.0,
+        Curve::Nurbs(_) => return 0.0,
         _ => return f64::INFINITY,
     };
     let reach = pieces
         .iter()
         .flatten()
-        .flat_map(|h| [h[0], h[1], h[2]].map(|c| (c / h[3]).abs()))
+        .flat_map(|h| [h[0], h[1], h[2]].map(|c| (c / h[3]).mag()))
         .fold(0.0, f64::max);
     let degree = pieces.iter().map(Vec::len).max().unwrap_or(0);
     point_rounding(degree, made_from + reach)
@@ -247,8 +311,12 @@ impl Ellipsoid {
     }
 
     /// Whether a point is within `within` of it or inside it: past it by no more, along the line
-    /// to its centre.
+    /// to its centre. Never where less than nothing is left of the allowance: a point inside may
+    /// be out by what was spent past it.
     fn holds_placed(&self, p: &Placed, within: f64) -> bool {
+        if within.is_nan() || within < 0.0 {
+            return false;
+        }
         let share = self.share(p, p) / p.weight.square();
         let far = (p.height.square() + p.off.norm_squared()).sqrt() / p.weight;
         share.hi <= 1.0 || (far - far / share.sqrt()).hi <= within
@@ -262,10 +330,16 @@ impl Ellipsoid {
         })
     }
 
-    /// Whether it holds edge `e`, to its `within`: its Bezier pieces' control points, whose hull
-    /// holds the curve, a piece they reach out of halved.
+    /// Whether it holds edge `e`, to its `within`.
     pub(super) fn holds_edge(&self, asm: &Assembler<'_>, e: EdgeId) -> bool {
-        let Some((pieces, within)) = read(asm, e, self.within) else {
+        asm.edge_run(e)
+            .is_some_and(|(curve, over)| self.holds_curve(curve, over))
+    }
+
+    /// Whether it holds `curve` over `over`: its Bezier pieces' control points, whose hull holds
+    /// the curve, a piece they reach out of halved.
+    fn holds_curve(&self, curve: &Curve, over: Extent1d) -> bool {
+        let Some((pieces, within)) = read(curve, over, self.within) else {
             return false;
         };
         let mut todo: Vec<(Vec<Placed>, u32)> =
@@ -284,17 +358,13 @@ impl Ellipsoid {
 
     /// Whether edge `e` and its written ends are on it, to its `within`.
     pub(super) fn has_on_it(&self, asm: &Assembler<'_>, e: EdgeId) -> bool {
-        let (Some((pieces, within)), Some(ends)) = (read(asm, e, self.within), asm.edge_ends(e))
-        else {
-            return false;
-        };
-        ends.iter()
-            .all(|&p| self.has_piece(&[point(p)], self.within))
-            && pieces.iter().all(|piece| self.has_piece(piece, within))
+        on_it(asm, e, self.within, |piece, within| {
+            self.has_piece(piece, within)
+        })
     }
 
     /// Whether every point of a Bezier piece is within `within` of it.
-    fn has_piece(&self, piece: &[[f64; 4]], within: f64) -> bool {
+    fn has_piece(&self, piece: &[Control], within: f64) -> bool {
         shares(
             &self.placed(piece),
             |p, q| self.share(p, q),
@@ -304,7 +374,7 @@ impl Ellipsoid {
         .is_some_and(|share| near(share, self.reach[0].max(self.reach[1]), within))
     }
 
-    fn placed(&self, piece: &[[f64; 4]]) -> Vec<Placed> {
+    fn placed(&self, piece: &[Control]) -> Vec<Placed> {
         piece
             .iter()
             .map(|h| placed(h, self.centre, self.axis))
@@ -312,12 +382,27 @@ impl Ellipsoid {
     }
 }
 
-/// The Bezier pieces of edge `e`'s form, and what [`rounding`] leaves of `within`.
-fn read(asm: &Assembler<'_>, e: EdgeId, within: f64) -> Option<(Vec<Vec<[f64; 4]>>, f64)> {
-    let pieces = asm.edge_beziers(e)?;
-    let (curve, over) = asm.edge_run(e)?;
+/// The [`beziers`] of `curve` over `over`, and what their [`rounding`] leaves of `within`.
+fn read(curve: &Curve, over: Extent1d, within: f64) -> Option<(Vec<Vec<Control>>, f64)> {
+    let pieces = beziers(curve, over)?;
     let within = less(within, rounding(curve, over, &pieces));
     Some((pieces, within))
+}
+
+/// Whether edge `e` and its written ends are on a surface to `within`, where `has_piece` tells
+/// whether a Bezier piece is, to what it is given.
+fn on_it(
+    asm: &Assembler<'_>,
+    e: EdgeId,
+    within: f64,
+    has_piece: impl Fn(&[Control], f64) -> bool,
+) -> bool {
+    let (Some((curve, over)), Some(ends)) = (asm.edge_run(e), asm.edge_ends(e)) else {
+        return false;
+    };
+    ends.iter().all(|&p| has_piece(&[point(p)], within))
+        && read(curve, over, within)
+            .is_some_and(|(pieces, within)| pieces.iter().all(|piece| has_piece(piece, within)))
 }
 
 impl Ruled {
@@ -357,13 +442,9 @@ impl Ruled {
 
     /// Whether edge `e` and its written ends are on it, to the assembler's allowance.
     pub(super) fn has_on_it(&self, asm: &Assembler<'_>, e: EdgeId) -> bool {
-        let allowance = asm.allowance();
-        let (Some((pieces, within)), Some(ends)) = (read(asm, e, allowance), asm.edge_ends(e))
-        else {
-            return false;
-        };
-        ends.iter().all(|&p| self.has_piece(&[point(p)], allowance))
-            && pieces.iter().all(|piece| self.has_piece(piece, within))
+        on_it(asm, e, asm.allowance(), |piece, within| {
+            self.has_piece(piece, within)
+        })
     }
 
     /// Whether every point of a Bezier piece is within `within` of it.
@@ -373,7 +454,7 @@ impl Ruled {
     /// not, and the squares of the two say nothing there. A piece whose control points are all
     /// near the tip is on the cone. One that is neither is halved, towards the tip, while both
     /// its ends are on the cone by the same two rules; else it is not on it, or not proved so.
-    fn has_piece(&self, piece: &[[f64; 4]], within: f64) -> bool {
+    fn has_piece(&self, piece: &[Control], within: f64) -> bool {
         let piece: Vec<Placed> = piece
             .iter()
             .map(|h| placed(h, self.origin, self.axis))
@@ -430,25 +511,33 @@ impl Ruled {
 
 #[cfg(test)]
 mod tests {
-    use super::{Ellipsoid, Placed, Ruled, near, placed, shares};
-    use scx_curve::{Curve, Ellipse};
+    use super::{Control, Ellipsoid, Placed, Ruled, beziers, near, placed, read, shares};
+    use scx_curve::{Circle, Curve, Ellipse};
+    use scx_num::extent1d::Extent1d;
     use scx_num::frame::{Frame, Sense};
     use scx_num::interval::Ivl;
     use scx_num::units::Length;
     use scx_num::vector3d::{Point3, Vec3};
+    use scx_nurbs::{KnotVector, NurbsCurve};
+    use std::sync::Arc;
 
     /// The rational quadratic Bezier of a quarter circle of `radius` at height `h` about z.
-    fn arc(radius: f64, h: f64) -> Vec<[f64; 4]> {
+    fn arc(radius: f64, h: f64) -> Vec<Control> {
         let w = core::f64::consts::FRAC_1_SQRT_2;
         vec![
             [radius, 0.0, h, 1.0],
             [radius * w, radius * w, h * w, w],
             [0.0, radius, h, 1.0],
         ]
+        .into_iter()
+        .map(|h| h.map(Ivl::from))
+        .collect()
     }
 
-    fn line(a: [f64; 3], b: [f64; 3]) -> Vec<[f64; 4]> {
-        [a, b].map(|[x, y, z]| [x, y, z, 1.0]).to_vec()
+    fn line(a: [f64; 3], b: [f64; 3]) -> Vec<Control> {
+        [a, b]
+            .map(|[x, y, z]| [x, y, z, 1.0].map(Ivl::from))
+            .to_vec()
     }
 
     /// About z, of radius `r` at z = 0, growing by `k`.
@@ -545,7 +634,7 @@ mod tests {
             ),
             ("a circle on it", arc(3.0, 2.0), true),
             ("a circle as wide, beyond the tip", arc(3.0, -4.0), false),
-            ("the tip", vec![[0.0, 0.0, -1.0, 1.0]], true),
+            ("the tip", vec![[0.0, 0.0, -1.0, 1.0].map(Ivl::from)], true),
         ] {
             assert_eq!(wall(1.0, 1.0).has_piece(&piece, 1e-5), on, "{case}");
         }
@@ -582,6 +671,99 @@ mod tests {
             (3e-6, 0.6e-6, 3e-6, true),
         ] {
             assert_eq!(on(off, lean, gap), want, "{off} {lean} {gap}");
+        }
+    }
+
+    /// 2^-`k`.
+    fn half_to(k: i32) -> f64 {
+        scx_num::fmath::powi(0.5, k)
+    }
+
+    fn spline(degree: usize, knots: Vec<f64>, points: Vec<[f64; 3]>) -> Curve {
+        let knots = KnotVector::new(degree, knots).unwrap();
+        Curve::Nurbs(Arc::new(NurbsCurve::new(knots, points, None).unwrap()))
+    }
+
+    /// The parameter `1 - 2^-35 - 2^-53`: of [-1, 1], exactly `2^-36 + 2^-54` is left past it.
+    /// Its distance from -1 is a tie, and rounds to leave `2^-36`.
+    fn late() -> f64 {
+        1.0 - half_to(35) - half_to(53)
+    }
+
+    /// A spline from far off a plane to a point of it, cut 2.7e-11 past the allowance from the
+    /// plane. Cutting it rounds its new end to 1.1e-11 inside the allowance, and nothing of the
+    /// short piece left says how large what it was cut from was (t2 1240C).
+    #[test]
+    fn a_spline_is_as_far_off_as_before_it_was_cut() {
+        let plane = Ruled {
+            origin: Point3::ORIGIN,
+            axis: Vec3::Z,
+            round: None,
+            tip: None,
+        };
+        let over = Extent1d::new(late(), 1.0).unwrap();
+        for (height, cut_reads, on) in [(687_194.0, true, false), (687_190.0, true, true)] {
+            let far = [half_to(-27), 0.0, height];
+            let curve = spline(1, vec![-1.0, -1.0, 1.0, 1.0], vec![far, [0.0; 3]]);
+            let cut = curve.nurbs_form(over).unwrap().curve;
+            assert_eq!(cut.points()[0][2] < 1e-5, cut_reads, "{height}");
+            let (pieces, within) = read(&curve, over, 1e-5).unwrap();
+            assert_eq!(pieces.len(), 1);
+            assert_eq!(plane.has_piece(&pieces[0], within), on, "{height}");
+        }
+    }
+
+    /// The same rounding where a spline is split at a knot of its own: the point of a quadratic
+    /// at its simple knot, `2^-36 + 2^-54` of the way back to a control point 687194 up, is
+    /// enclosed in both pieces that meet there, polynomial or with weights of a half.
+    #[test]
+    fn a_knot_is_split_at_with_its_rounding_enclosed() {
+        let far = [half_to(-27), 0.0, 687_194.0];
+        let u = late();
+        let knots = vec![-1.0, -1.0, -1.0, u, 1.0, 1.0, 1.0];
+        let curve = spline(2, knots.clone(), vec![far, far, [0.0; 3], [0.0; 3]]);
+        let Curve::Nurbs(plain) = &curve else {
+            unreachable!()
+        };
+        let knots = KnotVector::new(2, knots).unwrap();
+        let halved = NurbsCurve::new(knots, plain.points().to_vec(), Some(vec![0.5; 4])).unwrap();
+        let halved = Curve::Nurbs(Arc::new(halved));
+        for (curve, weight) in [(&curve, 1.0), (&halved, 0.5)] {
+            let pieces = beziers(curve, Extent1d::new(-1.0, 1.0).unwrap()).unwrap();
+            assert_eq!(pieces.len(), 2);
+            // The exact height is the sum of these two.
+            let (most, rest) = (687_194.0 * half_to(36), 687_194.0 * half_to(54));
+            for h in [pieces[0][2], pieces[1][0]] {
+                let left = h[2] / h[3] - Ivl::from(most);
+                assert!(left.lo <= rest && rest <= left.hi, "{h:?}");
+                assert!(left.lo > 0.99 * rest, "{h:?}");
+                assert!(h[3].lo <= weight && weight <= h[3].hi, "{h:?}");
+            }
+        }
+    }
+
+    /// Where rounding may have taken more than the allowance, nothing is proved inside the
+    /// ellipsoid by its computed place alone: not a cone's tip, nor an arc a ten-thousandth of a
+    /// micron in.
+    #[test]
+    fn a_spent_allowance_holds_nothing() {
+        let ball = |within: f64| Ellipsoid {
+            centre: Point3::ORIGIN,
+            axis: Vec3::Z,
+            reach: [5.0, 5.0],
+            within,
+        };
+        let mut cone = wall(1.0, 1.0);
+        for (off, held) in [(0.0, true), (5e-6, true), (2e-5, false)] {
+            cone.tip = Some((Point3::new(4.999_999, 0.0, 0.0), off));
+            assert_eq!(ball(1e-5).holds_tip(&cone), held, "{off}");
+        }
+        let frame = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
+        let inside = Length::from_mm(5.0 - 1e-7);
+        let circle = Curve::Circle(Circle::new(frame, inside, Sense::Forward).unwrap());
+        let over = Extent1d::new(0.0, 0.01).unwrap();
+        for (within, held) in [(1e-5, true), (1e-17, false)] {
+            assert_eq!(ball(within).holds_curve(&circle, over), held, "{within}");
         }
     }
 }
