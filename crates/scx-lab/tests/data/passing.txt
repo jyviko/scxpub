@@ -17,6 +17,10 @@ doubt concave_square_loft design_base_nurbs
 doubt concave_square_loft design_nurbs
 doubt concave_square_loft leave_first
 doubt concave_square_loft leave_first_nurbs
+doubt concave_square_loft limited_near_cusp
+doubt concave_square_loft limited_near_cusp_nurbs
+doubt concave_square_loft near_cusp
+doubt concave_square_loft near_cusp_nurbs
 doubt concave_square_loft seams_base
 doubt concave_square_loft seams_base_nurbs
 doubt concave_square_loft seams_from_mx
@@ -191,8 +195,10 @@ scx column_on_round chamfer_9_nurbs
 scx column_on_round round_10
 scx column_on_round round_9
 scx column_on_round round_9_nurbs
-scx concave_square_loft limited_near_cusp
-scx concave_square_loft limited_near_cusp_nurbs
+scx concave_square_loft limited_sag2
+scx concave_square_loft limited_sag2_nurbs
+scx concave_square_loft loft_unsplit
+scx concave_square_loft loft_unsplit_nurbs
 scx cone_flat_rim inside_round_10
 scx cone_flat_rim inside_round_5
 scx cone_flat_rim outside_round_10
@@ -561,6 +567,8 @@ undecided concave_square_loft loft
 undecided concave_square_loft loft_nurbs
 undecided dish_loft_rails design
 undecided dish_loft_rails design_nurbs
+undecided concave_square_loft rims
+undecided concave_square_loft rims_nurbs
 undecided groove_tip_in_sphere chamfer_both_nurbs
 undecided groove_tip_in_sphere chamfer_one_nurbs
 undecided ramp_pinched_round r6
