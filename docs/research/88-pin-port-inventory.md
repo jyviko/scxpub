@@ -155570,3 +155570,36 @@ sampled: none. retries: none. slow-downs: one division a piece, and four split p
   `a_curved_end_put_on_a_bends_axis_records_what_the_sweep_moves`. Also t2's two leftovers of PF7446: the far removed fin has two `Collapsed` records and its `Opened`
   one holds the fin alone, and the 1.4e-9 mm3 there is called an allowance.
 - sampled: none. retries: none. splits: none added.
+### PF7494: a section's piece beside an edge is a cut on the face's side of it alone, as built (12-24)
+
+- Case: a plane over the floor of a notch 0.009 deep, whose far corner is a vertex recorded to 0.0097. The section meets the floor's line at one end and
+  that vertex at the other, and runs in the notch between them. A trace of main showed PF4202's rule (`turns_off`, `settle_turns`) keep the piece, because
+  the section goes on past the vertex into the material. The face's loop then did not close: `Trace`.
+- `settle_turns` now asks on which side of the edge the piece lies (`turned_inside`) where the section goes on: kept on the face's side, dropped off it. The
+  side is the offset of the piece's end from the edge's line against the way into the face, and must pass the operands' own accuracies. It is read on a
+  plane and on a net proved flat within that accuracy with its normals on one side. Undecided, and on any other face: kept as before, and the edge owes the proof
+  (`Index::owe_run`). Prove and Sample take the same route.
+- "Flat within that accuracy" (`flat_within`) is read with enclosed distances, of the net's control points and of a rational net's stored numerators
+  over their weights, which the two forms' rounding sets apart.
+- A box whose corner stands 0.0045 under the notch's floor at the loose corner was refused `ThinnerThanResolution`. That was not this rule:
+  `guard::dipped_corner` (PF2867) read the corner under the floor's plane as a lump of its own. It is none where the common material is proved to go on from the
+  corner past the floor's edge and over its plane (`runs_on_past`). solidcore builds this one at the closed form.
+  - The proof is a straight run from the corner to a point over the plane by twice the records of the two edges and the resolution: no face of either
+    operand cuts it (`clear_of`: a sign on the face's plane, or boxes apart, or everywhere the crossing can be proved outside the face's loops, the heights,
+    the fraction of the run and the plane's parameters all enclosed: one rounded crossing point is wrong for a plane with a far origin), and the point is classified inside both.
+    Its direction lies midway between those that bound it: the wedge's sides, the plane, the way to the floor's edge, and the face beyond that edge.
+  - Anything not proved keeps the refusal. A floor split along the corner is one: the face beyond the split is level with the floor, so nothing stands over it. A
+    first form of the rule that let a level face pass was measured on it: the lump under the resolution was no longer recorded as taken out (`Opened`), and at 0.0045
+    the refusal became `EmptyRefuted`. A blade 0.002 wide at the corner is another: it ends before it is over the plane by the run's height.
+- Tests: scx-boolean `loose_corner_side`, volumes by clipping the drawn polygon in the test. Notches, holes and their opposites, the vertex half way up and on
+  the plane, PF4202's short edge, planes and nets, a round floor, both operand orders, Prove and Sample; the box, a blade 0.3 and 0.002 wide, and a wedge that dips
+  through a whole and a split floor. PF4202's two cases in `rim_turn` hold.
+- Left open, the same before and after, with solidcore's answers (row PF7957):
+  - Material over the edge at a loose corner, on nets: `Trace`. solidcore builds it, the sliver of 0.0135 between the edge and the plane on the wrong side in the
+    split and the common part (26.0135 against 26); its unions are exact.
+  - A hole under the plane with its vertex on it, split or taken from the box: `Build`. solidcore builds both at the closed form.
+  - A box joined over a short notch or hole, on nets: `NonManifold`. solidcore builds both, valid, with the edges recorded to 1e-5.
+  - A wedge 0.0045 through a loosely held split floor, the floor given first: `EmptyRefuted`; with the wedge first it is refused by name. solidcore refuses both (1001).
+- The full check calls the floor and the cut one surface where both are kept, since it takes the loose vertex's 0.0097 as the pair's coincidence (`FacesCross`).
+- sampled: `turned_inside` undecided, under RunAlongSampled. retries: none. slow-downs: one normal per piece judged so; for a corner that dips along a face's
+  edge, a sign or a box for each face of both operands and two point classifications. Not measured. pin-shape: ours. forgone: none. splits: none. solidcore bugs: none.
