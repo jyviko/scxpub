@@ -768,6 +768,26 @@ pub fn intersect_lens_under(
         .map(|()| closed)
 }
 
+/// Where two NURBS nets meet that are extrusions along one line: along the rulings through
+/// their profiles' crossings and touches (row PF7702), [`intersect`]'s own answer for them.
+/// `None` for any other pair, and for profiles that run together.
+#[must_use]
+pub fn one_sweep(
+    a: &Surface,
+    ae: &Extent2d,
+    b: &Surface,
+    be: &Extent2d,
+    acc: [Accuracy; 2],
+    res: Resolution,
+) -> Option<Intersection> {
+    let (Surface::Nurbs(x), Surface::Nurbs(y)) = (a, b) else {
+        return None;
+    };
+    let [acc_a, acc_b] = acc;
+    let tol = coincident(res, acc_a, acc_b);
+    swept::pair(x, ae, y, be, tol.mm(), res.zone().mm())
+}
+
 /// How [`lens_by`] certifies two NURBS nets one surface over their extents.
 type Certify<'c> = dyn FnMut(&NurbsSurface<3>, &Extent2d, &NurbsSurface<3>, &Extent2d) -> Option<Vec<Overlap>>
     + 'c;
@@ -830,13 +850,30 @@ fn lens_by(
         (Surface::Nurbs(x), Surface::Nurbs(y)) if let Some(o) = certify(x, ae, y, be) => {
             Closed::Solved(Intersection::Coincident(o))
         }
+        // Two nets proved one revolution wherever each starts its turn, or one and a record (row
+        // PF6060): the pin's nets of a body and its turned copy are one surface too. perf: one
+        // pass over each net of degree 2 one way, for a pair [`certify`] left.
+        (Surface::Nurbs(_), Surface::Nurbs(_) | Surface::Procedural(_))
+        | (Surface::Procedural(_), Surface::Nurbs(_))
+            if let Some(o) = twin::one_turned(a, ae, b, be, tol.mm()) =>
+        {
+            Closed::Solved(o)
+        }
+        // Two extrusions along one line (row PF7702): their profiles' crossings, a problem of
+        // two plane curves, as the pin takes it (`sm_IntersectGenerators`). perf: the first
+        // net's rows compared, the second's where the first is an extrusion.
+        (Surface::Nurbs(x), Surface::Nurbs(y))
+            if let Some(o) = swept::pair(x, ae, y, be, tol.mm(), res.zone().mm()) =>
+        {
+            Closed::Solved(o)
+        }
         // Twin walls (rows PF1560, PF1577, PF1939): two patches of one procedural record, or
         // revolutions or screws (one screw) of one line, or screws of pieces of one level line or circle, are one surface with one `u` ([`twin`]); walls of
         // one screw on a profile face's edges that meet at a corner ([`screw_corner`], BB2).
         (Surface::Procedural(x), Surface::Procedural(y)) => {
             twin::equal((a, x), ae, (b, y), be, tol.mm())
             .or_else(|| twin::one_line(x, ae, y, be, tol.mm()))
-            .or_else(|| twin::one_turned(x, ae, y, be, tol.mm()))
+            .or_else(|| twin::one_turned(a, ae, b, be, tol.mm()))
             .or_else(|| twin::one_screwed_line(x, ae, y, be, tol.mm()))
             .or_else(|| twin::one_screw_by_phase(x, ae, y, be, tol.mm()))
             .or_else(|| twin::one_screwed_level(x, ae, y, be, tol.mm()))

@@ -496,9 +496,24 @@ const DIFFERS: [(&str, &str); 40] = [
 ///
 /// With the chord's turn each form gives the pin's recorded volume to 1e-9.
 ///
+/// Three pin tests' calls whose Sampled builds the pin's volume cannot judge (row `PF7569`), as it
+/// has another law or refuses them:
+/// - `pt-68829d71fe5d5c98#0` and `pt-e2e8f591029a1450#0`, the pin's
+///   `chamfer_ends_at_a_pole_of_a_narrow_sphere_slice` at d 0.5 and 1: the slice, by Pappus
+///   `(pi / 6) (125 (1 - c) + 343 (1 + c)) / 3`, `c = cos 136.398 deg`, less scx-blend
+///   `tests/pole_chamfer.rs`'s `chamfer_at_pole_volume` with the foot `d` round the ball (D59), 800
+///   Simpson panels each way: 52.707112691 and 48.745648277. A net's cut meets them to 2.4e-6 mm3,
+///   so they are held to 1e-7.
+/// - `pt-6d530d9364573fab#0`: the narrowing wall's part, `32 (70 - (9 - 9 pi / 4) - 10 (2 + 3.6) / 2)` =
+///   1282.194671058, less what the rolling ball takes off by `rollover.rs`'s integral, 1.100133998
+///   (the pin refuses it, bug:roll-over-across-end-face-refused).
+///
 /// `core3433-fillet-four-box-edges-full-round-on-a-loft-top-r35` holds no truth here: its calls
 /// are [`AMBIGUOUS`].
-const TRUTHS: [(&str, usize, f64, f64); 78] = [
+const TRUTHS: [(&str, usize, f64, f64); 81] = [
+    ("pt-68829d71fe5d5c98", 0, 52.707112691, 1e-7),
+    ("pt-e2e8f591029a1450", 0, 48.745648277, 1e-7),
+    ("pt-6d530d9364573fab", 0, 1281.094537061, ACCURACY),
     (
         "20515-chamfer-rounded-block-top-loop-past-the-corner-radius-d3",
         6,
@@ -1107,12 +1122,21 @@ const PROVED_VOLUMES: &[(&str, usize, f64)] = &[
     ),
 ];
 
+/// Named open sheets whose area is compared with the one recorded under Prove, in the place of the
+/// pin's, which differs by a listed bug: `(case, call, area)`. `sampled` on such a line says that
+/// Sample agrees with that area and with the pin's holes, and nothing of whether the area is right.
+const PROVED_AREAS: &[(&str, usize, f64)] = &[
+    // the pin: 1841.318129, its shared corner weight (bug:g2-setback-fill-hooks, in [`DIFFERS`])
+    ("cov-fillet-g2-oblique-three-edge-corner", 3, 1_839.490_138),
+];
+
 /// The verdict on scx's landing beside the pin's: a Sampled build lands `sampled` where it
 /// meets its truth or, with no truth, the pin's volume ([`sampled::passes`]), and `MISSED`
 /// otherwise, so the gate fails it as a built body missing its truth.
 fn judged(c: &Call, scx: &Land, pin: &Land) -> Verdict {
     let v = verdict(c, scx);
-    // a Sampled open sheet: sampled where its area is the pin's and its holes as many
+    // a Sampled open sheet: sampled where its area is the pin's (or the recorded one, [`PROVED_AREAS`]) and
+    // its holes as many
     if let Land::Opened {
         area,
         holes,
@@ -1125,7 +1149,12 @@ fn judged(c: &Call, scx: &Land, pin: &Land) -> Verdict {
                 area: Ok(p),
                 holes: h,
                 ..
-            } if h == holes => Some(*p),
+            } if h == holes => Some(
+                PROVED_AREAS
+                    .iter()
+                    .find(|(case, call, _)| *case == c.case && *call == c.index)
+                    .map_or(*p, |&(.., a)| a),
+            ),
             _ => None,
         };
         return if !c.refusal_expected
@@ -3120,6 +3149,53 @@ fn the_drafted_peg_s_rounds_together_build_through_the_cusp() {
     );
 }
 
+/// For each three-sided corner patch of `b` (a NURBS face with one side collapsed to a point)
+/// and each of its other sides, how many of 999 points of the side have the patch's outward
+/// normal against the neighbour's. The patch is smooth across every side.
+fn turned_sides(b: &Brep) -> Vec<Vec<usize>> {
+    use scx_brep::{EdgeShape, UseGeom};
+    use scx_num::vector3d::Vec3;
+    // the surface's normal points out of the body where the shell behind the face is solid's
+    let out = |f: scx_brep::Face<'_>| {
+        let [front, _] = f.record().sides;
+        let region = b.shell(front).and_then(|s| b.region(s.record().region));
+        if region.is_some_and(scx_brep::Region::is_solid) {
+            -1.0
+        } else {
+            1.0
+        }
+    };
+    let normal = |u: scx_brep::Use<'_>, f: f64| {
+        let UseGeom::Pcurve { curve, interval } = u.geom() else {
+            unreachable!("a side with no pcurve");
+        };
+        let at = curve.point(interval.min() + f * (interval.max() - interval.min()));
+        let above = [scx_nurbs::Approach::Above; 2];
+        Vec3::from(u.face().surface().normal(at, above).unwrap()) * out(u.face())
+    };
+    b.faces()
+        .filter(|f| matches!(f.surface(), scx_surface::Surface::Nurbs(_)))
+        .filter(|f| f.uses().count() == 4)
+        .filter(|f| {
+            f.uses()
+                .any(|u| matches!(u.edge().shape(), EdgeShape::Collapsed))
+        })
+        .map(|f| {
+            f.uses()
+                .filter(|u| !matches!(u.edge().shape(), EdgeShape::Collapsed))
+                .map(|u| {
+                    let mut others = u.edge().uses().filter(|o| o.face().id() != f.id());
+                    let other = others.next().unwrap();
+                    let at = |i: u32| f64::from(i) / 1000.0;
+                    (1..1000)
+                        .filter(|&i| normal(u, at(i)).dot(normal(other, at(i))) <= 0.0)
+                        .count()
+                })
+                .collect()
+        })
+        .collect()
+}
+
 /// Row PF1602 (BPT5-2): `pt-72731fcb88060fbd` and `pt-7985d5007c939fb5`, whose round on
 /// edge 13 runs on before its start across the domain's end of a NURBS support with a period.
 /// The rail spans were enclosed on the first piece's polynomial continued past that end, a
@@ -3127,20 +3203,34 @@ fn the_drafted_peg_s_rounds_together_build_through_the_cusp() {
 /// refused as off its support (`geom_rail_off`). The support is now unrolled across its
 /// period, the end a knot line the march crosses, and the rail lies on the surface. Both now
 /// reach the mixed corner at v8 and build there (row PF1683: the ribs' plane is the pin's and
-/// a marched rib is refitted on even spans), keeping scx's contract.
+/// a marched rib is refitted on even spans), keeping scx's contract. The extended round's rib is
+/// the straight line in its parameters (row PF7352, as the pin's here: its ends differ by under
+/// 1% of the domain), which puts the volumes on the pin's; a plane left them 0.02 and 0.008 off.
+/// Volumes that near do not show a short strip turned over, so the patch's normal is read
+/// against its neighbours' all along its sides ([`turned_sides`]).
 #[test]
 fn a_rail_run_on_across_a_periodic_net_s_end_stays_on_it() {
     let dir = pt_corpus();
     if !dir.is_dir() {
         return;
     }
-    for key in ["pt-72731fcb88060fbd", "pt-7985d5007c939fb5"] {
+    for (key, pin) in [
+        ("pt-72731fcb88060fbd", 367_488.184_467),
+        ("pt-7985d5007c939fb5", 367_485.567_712),
+    ] {
         let cs = calls_in(&dir, |n| n.contains(key));
         let c = cs.first().expect("the case is in the pin tests' corpus");
-        let land = scx_run(c);
+        let (land, turned) = scx_run_read(c, |b, _| turned_sides(b));
         assert_eq!(land.category(), "built", "{key}: {}", land.why());
-        if let Land::Built { contract, .. } = &land {
+        // two patches of three sides, none turned over anywhere
+        assert_eq!(turned, Some(vec![vec![0; 3]; 2]), "{key}");
+        if let Land::Built {
+            contract, volume, ..
+        } = &land
+        {
             assert!(contract.is_ok(), "{key}: {contract:?}");
+            let v = volume.as_ref().unwrap();
+            assert!((v - pin).abs() < 1e-3, "{key}: {v} against {pin}");
         }
     }
 }

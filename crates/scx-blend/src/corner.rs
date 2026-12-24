@@ -942,6 +942,40 @@ fn on_nets(body: &Brep, edges: &[EdgeId]) -> bool {
     }) && nets
 }
 
+/// Whether `corner`, routed `route`, is one of four or more equal ball rounds of one convexity
+/// along lines, every edge there rounded, beside NURBS faces, that no asked setback sends to its
+/// fill (row `PF7984`): [`crate::flat::corner_flats`] puts it on its planes where its nets are
+/// planes, and it is rounded as they are, by one ball, by two and their ridge's round, or
+/// filled ([`Apex`]). Where one is not proved a plane or promotion is off it is left to `route`: the
+/// one ball touching the nets ([`quadric_ball`]), or the fill.
+pub(crate) fn apex_on_nets(
+    body: &Brep,
+    plan: &Plan,
+    asks: &[BlendAsk],
+    corner: &Corner,
+    route: &CornerRoute,
+) -> bool {
+    let blended = corner.blended();
+    matches!(
+        route,
+        CornerRoute::Built(CornerEvent::Ball)
+            | CornerRoute::ViaSetback {
+                event: CornerEvent::Setback,
+                why: SetbackWhy::Crowded,
+                ..
+            }
+            | CornerRoute::ViaSetback {
+                event: CornerEvent::Ball,
+                why: SetbackWhy::NotPlanar,
+                ..
+            }
+    ) && matches!(corner.kind(), CornerKind::Meet { bend: Some(_) })
+        && blended.len() >= 4
+        && corner.others().is_empty()
+        && equal_sizes(plan, asks, blended)
+        && line_rounds_on_nets(body, plan, asks, corner)
+}
+
 /// Whether `route`, to the setback fill, is only for want of a closed form on the NURBS faces
 /// at `corner`, whose planes would round it by a ball or a torus (row `PF7379`):
 /// refused by name ([`SetbackWhy::NotPlanar`]), never filled, which is another body. A corner
@@ -1131,6 +1165,8 @@ fn styled(
 ///   the nets. Where it gets as far as the fill with neither done it is refused
 ///   [`SetbackWhy::NotPlanar`] ([`fill_of_another_corner`]); it may be refused for another
 ///   cause before that;
+/// - so is one of four or more such rounds that no one ball proved on the nets touches
+///   ([`apex_on_nets`], row `PF7984`): its planes may have two balls and a ridge;
 /// - any other route (the setback fill): no rolling ball builds it, refused
 ///   [`RollingBallWhy::Shape`].
 ///
@@ -1175,6 +1211,15 @@ fn rolling_ball_route(
     ) && line_rounds_on_nets(body, plan, asks, corner)
     {
         return route;
+    }
+    if matches!(route, CornerRoute::ViaSetback { .. })
+        && apex_on_nets(body, plan, asks, corner, &route)
+    {
+        return CornerRoute::ViaSetback {
+            event: CornerEvent::Ball,
+            why: SetbackWhy::NotPlanar,
+            fallback: None,
+        };
     }
     // laws ending on one common ball are that ball's sphere (row `PF1244`), whatever their
     // sizes along the edges (t2 1218zz); laws ending on different balls are not
@@ -1663,7 +1708,8 @@ fn auto_route(
             chord_corner(body, plan, asks, corner, opts)
         }
         // four or more equal rounds between spheres whose offsets meet in one point, and no
-        // other edge (row `PF5326`): the pin's `classify_ball` ([`quadric_ball`])
+        // other edge (row `PF5326`): the pin's `classify_ball` ([`quadric_ball`]); or beside
+        // nets one ball touches (row `PF7984`)
         CornerKind::Meet { bend: Some(_) }
             if blended.len() >= 4 && quadric_ball::takes(body, plan, asks, corner) =>
         {
@@ -2906,7 +2952,25 @@ fn chord_corner(
 
 /// A size scaled by `k`; `None` for a law, which has no one scale.
 pub(crate) fn scaled_size(size: &Size, k: f64) -> Option<Size> {
-    let by = |l: Length| Length::from_mm(l.mm() * k);
+    sized(size, |l| Length::from_mm(l.mm() * k))
+}
+
+/// `size` in its ratios with its largest length ([`Size::scale`]) at `to` itself, not at it
+/// divided and multiplied back: `1.0 / 49.0 * 49.0` is not 1. `None` as of [`scaled_size`].
+pub(crate) fn size_at(size: &Size, to: f64) -> Option<Size> {
+    let scale = size.scale().mm();
+    sized(size, |l| {
+        Length::from_mm(if l.mm() == scale {
+            to
+        } else {
+            // a rounding does not take a smaller length past the largest
+            (l.mm() * (to / scale)).min(to)
+        })
+    })
+}
+
+/// `size` with each of its lengths `by` of it; `None` for a law.
+fn sized(size: &Size, by: impl Fn(Length) -> Length) -> Option<Size> {
     match *size {
         Size::Radius(l) => Some(Size::Radius(by(l))),
         Size::ChordWidth(l) => Some(Size::ChordWidth(by(l))),
@@ -7487,6 +7551,20 @@ pub enum CornerError {
     /// The general intersector refuses the two nets, or no branch joins the mitre's ends
     /// certified to the resolution's approximation tolerance (row `BL9n`).
     Trace(SsiError),
+    /// Where a rail meets a face at the corner is not decided: the curve-surface intersector
+    /// certifies no answer near the rail's parameter `t`
+    /// ([`SurfaceError::Undecided`](scx_surface::SurfaceError::Undecided), row `PF6368`).
+    MeetingUndecided {
+        /// The rail's parameter there.
+        t: f64,
+    },
+    /// The curve-surface intersector refuses a rail and a face at the corner for another
+    /// cause: its name ([`SurfaceError::name`](scx_surface::SurfaceError::name), row `PF6368`;
+    /// the name, not the error, which would put this enum past the size an error may have).
+    MeetingRefused {
+        /// The intersector's cause.
+        cause: &'static str,
+    },
     /// The mitre of a cylinder and a torus round on one plane support (row `BL54d`) is not
     /// fitted within half the resolutions approximation tolerance: the fits certified
     /// bound, in mm (infinite where the fit refused).
@@ -7597,6 +7675,13 @@ impl fmt::Display for CornerError {
                  its size there is not held yet"
             ),
             Self::Trace(c) => write!(f, "the mitre of two nets is not traced: {c}"),
+            Self::MeetingUndecided { t } => write!(
+                f,
+                "where a rail meets the face at the corner is not decided near its parameter {t}"
+            ),
+            Self::MeetingRefused { cause } => {
+                write!(f, "a rail is not met with the face at the corner: {cause}")
+            }
             Self::Fit { bound } => write!(
                 f,
                 "the mitre of two rounds is fitted only within {bound:e} mm"
@@ -10234,6 +10319,8 @@ impl scx_brep::Located for CornerError {
             | Self::Shape
             | Self::Pcurve(..)
             | Self::OverPole { .. }
+            | Self::MeetingUndecided { .. }
+            | Self::MeetingRefused { .. }
             | Self::Fit { .. }
             | Self::TeeUnanswered
             | Self::TeeRuns { .. }

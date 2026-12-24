@@ -133,13 +133,17 @@ use crate::tag::{SlotKind, Tag};
 ///   domain. Earlier versions wrote only the path's own range, so their layout and meaning are
 ///   the same. Versions 29 and 30 are reserved for formats this reader does not know
 ///   ([`UNKNOWN_VERSIONS`]).
-pub const FORMAT_VERSION: u16 = 31;
+/// - 33: adds the basis tag 7, `several` (row PF7569: an edge, vertex or use that owes more than
+///   one proof, `Basis::Several`), with the list of its proofs, each how it is owed and its
+///   `owed` kind. Earlier versions wrote the leading one alone, so their layout is the same and
+///   their records read as they were written. Version 32 is reserved as 29 and 30 are.
+pub const FORMAT_VERSION: u16 = 33;
 
-/// Versions below [`FORMAT_VERSION`] this reader does not know: 29 (row PF1992) and 30 (row
-/// PF5361), reserved for formats not in this code yet. A record of either is
+/// Versions below [`FORMAT_VERSION`] this reader does not know: 29 (row PF1992), 30 (row
+/// PF5361) and 32 (row PF7730), reserved for formats not in this code yet. A record of one is
 /// [`ReadCause::BadVersion`], kind `Unsupported`. The row that adds its format takes its number
 /// off this list.
-pub(crate) const UNKNOWN_VERSIONS: [u16; 2] = [29, 30];
+pub(crate) const UNKNOWN_VERSIONS: [u16; 3] = [29, 30, 32];
 
 /// Who wrote a record, where the caller knows it. A record names its format version, not the
 /// code that wrote it, and under format version 23 the two decide different things: a support

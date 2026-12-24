@@ -3038,20 +3038,27 @@ fn fin_on_tube(cs: &mut Vec<Case>) {
 
 /// `blend.fillet_executive_p3`'s six `box_diff_cyl` goldens rows (#18640): a 10 mm cube about
 /// the origin less a 2.5 mm cylinder along x on the top face's centre line, 5 mm long, every
-/// edge rounded. The opening's four corners are mixed (two convex edges, one concave), where
-/// the pin builds its WR-613 face-sided corner patch. No closed form holds for those corners,
-/// so each row is judged against the pin's volume at its mass record's accuracy (1e-4). The
+/// edge rounded. The opening's four corners are mixed (two convex edges, one concave), on the
+/// flat top: the ball rolls round the concave edge's round there (row `PF6826`), where the pin
+/// builds its WR-613 face-sided corner patch, up to 0.456 mm3 off (docs/12
+/// `flat-cap-corner-filled`; its volumes: 950.647935, 949.276354, 944.477109, 925.949013).
+///
+/// Each volume is derived: with `q = (1 - pi/4) r^2` and `m = r^3 (5/6 - pi/4)`, the rounded
+/// cube `1000 - 12 (10 - 2 r) q - 8 (1 - pi/6) r^3`, less the half cylinder `125 pi / 8` with
+/// its two end edges rounded, `2 pi (2.5 q - m)` each, halved, less what the ball takes off the
+/// opening's rim: 0.041577, 0.248346, 0.923752 and 3.164331, an integral over slices level with
+/// the top made without the kernel. The
 /// `curve-sih` rows set the pin's curve-blend smoothing step, which scx has no ask for, so
 /// `r0.1`, `step2` and `source-file` ask the same round here.
 fn box_diff_cyl(cs: &mut Vec<Case>) {
     let id = "blend_fillet_executive_p3::box_diff_cyl_all_edges";
     for (row, r, v) in [
-        ("curve-sih-r0.1", 0.1, 950.647_934_614_294_3),
-        ("curve-sih-r0.25", 0.25, 949.276_353_552_611_3),
-        ("curve-sih-r0.5", 0.5, 944.477_109_231_439),
-        ("curve-sih-r1.0", 1.0, 925.949_013_406_605_9),
-        ("curve-sih-step2", 0.1, 950.647_934_614_294_3),
-        ("source-file", 0.1, 950.648_098_797_075_1),
+        ("curve-sih-r0.1", 0.1, 950.648_263),
+        ("curve-sih-r0.25", 0.25, 949.281_659),
+        ("curve-sih-r0.5", 0.5, 944.523_303),
+        ("curve-sih-r1.0", 1.0, 926.405_070),
+        ("curve-sih-step2", 0.1, 950.648_263),
+        ("source-file", 0.1, 950.648_263),
     ] {
         case(cs, format!("{id}#{row}"), move || {
             go(|| {
@@ -3074,7 +3081,7 @@ fn box_diff_cyl(cs: &mut Vec<Case>) {
                     &b,
                     &[round(&all, r)],
                     &BlendOptions::default(),
-                    &Want::Volume(v, 1e-4),
+                    &Want::Volume(v, 1e-7),
                 ))
             })
         });
@@ -4418,20 +4425,19 @@ fn leaning_step(
     .map_err(|e| format!("{:?}", e.map(|e| format!("{e:?}"))))
 }
 
-/// Row `PF1288` (test-gaps line): the concave N x N corner's side on `T` as the pin's
-/// interpolant on built corners. Leaning the step's walls alike (about `(1, -1, 0)`) makes `A`
-/// and `B` mirror images, so the side is the circular arc (a rational quadratic); leaning one
-/// wall (about `x`) gives the parabola (a plain quadratic). Each body is a solid with no
-/// findings and its volume is within `1e-5` of the pin's: the side and the rounds are the
-/// pin's, the corner face's interior is not (module docs of `mixed::concave_nxn`; arc 9.2e-6,
-/// parabola 9.1e-7 of the pin). No constructed case reaches the cubic Hermite (the rails'
-/// meeting behind an end): it stays in coord's test gaps.
+/// Row `PF6826`: every edge of the leaning step rounded. The top `z = 5` is flat and the ball
+/// rolls round `K`'s round on it, where main filled the corner as the pin does (row `PF1288`).
+/// A volume is the pin's own body (4ea5c83307, SolidCraft's fixes on) put right at that corner
+/// by what the pin's two cap rounds take there past an integral made without either kernel
+/// (`scx-blend leaning_walls`): `pin + (its corner - the integral)`. At -15 degrees with `K`
+/// 1.0 the pin rolls the ball too, 3e-6 off it. At `K` 0.3 it fills, 6.6e-3 mm3 too much
+/// (docs/12 `flat-cap-corner-filled`).
 #[test]
-fn a_concave_nxn_corner_takes_the_pins_arc_or_parabola_on_its_plane_face() {
-    // (lean, axis, K, rest, rational, the pin's volume)
-    for (th, ax, k, r, rational, pin) in [
-        (-15.0, -1.0, 1.0, 0.5, true, 813.627_690_156_889),
-        (15.0, 0.0, 0.3, 0.5, false, 897.575_262_748_241),
+fn a_leaning_concave_corner_on_a_plane_rolls_the_ball_round_it() {
+    // (lean, axis, K, rest, the pin's volume, its corner, the integral)
+    for (th, ax, k, r, pin, corner, ball) in [
+        (-15.0, -1.0, 1.0, 0.5, 813.638_366, 0.818_069, 0.818_072),
+        (15.0, 0.0, 0.3, 0.5, 897.585_207, 0.411_366, 0.404_718),
     ] {
         let done = leaning_step(th, ax, k, r, round).unwrap_or_else(|e| panic!("{th}: {e}"));
         let doc = Document::default();
@@ -4440,28 +4446,8 @@ fn a_concave_nxn_corner_takes_the_pins_arc_or_parabola_on_its_plane_face() {
         assert_eq!(f.class, scx_check::Class::Solid, "{th}");
         assert!(f.is_clean(), "{th}: {f:?}");
         let v = scx_volume(&done).unwrap();
-        assert!(
-            (v - pin).abs() <= 1e-5 * pin,
-            "{th}: {v} against the pin's {pin}"
-        );
-        // the corner's side: the one curved edge on the top z = 5 near the step's corner
-        let sides: Vec<(usize, bool)> = done
-            .edges()
-            .filter_map(|e| match e.shape() {
-                EdgeShape::Curve {
-                    curve: scx_curve::Curve::Nurbs(n),
-                    interval,
-                } => {
-                    let c = scx_curve::Curve::Nurbs(n.clone());
-                    let (p, q) = (c.point(interval.min()), c.point(interval.max()));
-                    let near =
-                        |p: Point3| (p.z - 5.0).abs() < 1e-9 && p.x.abs() < 2.0 && p.y.abs() < 2.0;
-                    (near(p) && near(q)).then(|| (n.degree(), n.weights().is_some()))
-                }
-                _ => None,
-            })
-            .collect();
-        assert_eq!(sides, [(2, rational)], "{th}");
+        let want = pin + (corner - ball);
+        assert!((v - want).abs() <= 1e-7 * want, "{th}: {v} against {want}");
     }
 }
 
@@ -5246,10 +5232,12 @@ fn curved_t_step(cy: f64, r: f64) -> Brep {
 /// at 303f928276: 47 faces, valid).
 #[test]
 fn a_three_two_corner_split_across_the_mixed_passes_on_a_curved_t_builds() {
-    // (the wall's centre y, its radius, the pin's volume)
-    for (cy, r, pin) in [
-        (-5.0, 6.0, 874.919_134_669_850),
-        (-11.0, 12.0, 885.889_082_107_734),
+    // the wall's centre y, its radius, the pin's volume, and what its two rounds on the top
+    // `z = 5` take where the wall reaches it, against the integral: that corner's shared face
+    // is flat, so the ball rolls round it (row PF6826); the pin fills it at the small radius
+    for (cy, r, pin, corner, ball) in [
+        (-5.0, 6.0, 874.919_135, 0.348_168, 0.331_445),
+        (-11.0, 12.0, 885.889_082, 0.352_805, 0.352_806),
     ] {
         let b = curved_t_step(cy, r);
         let kk = edge_at(&b, [2.5, 1.0, 0.0]).ok().unwrap();
@@ -5275,9 +5263,10 @@ fn a_three_two_corner_split_across_the_mixed_passes_on_a_curved_t_builds() {
         assert!(f.is_clean(), "{cy} {r}: {f:?}");
         assert_eq!(done.faces().count(), 47, "{cy} {r}: the pin's face count");
         let v = scx_volume(&done).unwrap();
+        let want = pin + (corner - ball);
         assert!(
-            (v - pin).abs() <= 1e-5 * pin,
-            "{cy} {r}: {v} against the pin's {pin}"
+            (v - want).abs() <= 1e-6 * want,
+            "{cy} {r}: {v} against {want}"
         );
     }
 }
@@ -5630,16 +5619,16 @@ fn a_concave_nxn_corner_beside_a_net_round_takes_the_pins_route() {
 /// incoming rail tangent; scx turned it toward `V`, which reversed it there (a conic of negative
 /// weight: `concave_nxn_patch` `Table`; a side that folded back: `Finish` `SidesDisagree`; the
 /// side not the pin's and a fill that folded: a check finding about `x`).
-/// Built, a solid with no findings, near the pin's volume (the corner face's interior is not
-/// the pin's; with `r` 1 main already sits 7.6e-5 off the pin about `(1, -3, 0)`).
+/// Built, a solid with no findings. Since row `PF6826` no side is drawn here: the top is flat,
+/// so the ball rolls round `K`'s round, and the volumes are that body's.
 #[test]
 fn a_concave_nxn_corner_whose_mate_lies_past_the_vertex_builds() {
-    // (lean, axis, K, rest, the pin's volume, relative bound)
-    for (th, ax, k, r, pin, rel) in [
-        (-25.0, -1.0, 0.2, 0.5, 759.767_913_926_005, 2e-5),
-        (-25.0, -3.0, 0.2, 0.5, 773.811_178_188_267, 2e-5),
-        (-20.0, -1.0, 0.1, 1.0, 768.775_183_094_849, 1e-4),
-        (-25.0, 0.0, 0.2, 0.5, 797.059_030_342_390, 2e-5),
+    // (lean, axis, K, rest, the pin's volume, its corner, the integral)
+    for (th, ax, k, r, pin, corner, ball) in [
+        (-25.0, -1.0, 0.2, 0.5, 759.767_914, 1.103_427, 1.101_396),
+        (-25.0, -3.0, 0.2, 0.5, 773.821_666, 1.073_437, 1.068_071),
+        (-20.0, -1.0, 0.1, 1.0, 768.951_220, 3.993_170, 3.980_948),
+        (-25.0, 0.0, 0.2, 0.5, 797.070_861, 0.999_694, 0.993_636),
     ] {
         let done = leaning_step(th, ax, k, r, round).unwrap_or_else(|e| panic!("{th} {ax}: {e}"));
         let doc = Document::default();
@@ -5648,9 +5637,11 @@ fn a_concave_nxn_corner_whose_mate_lies_past_the_vertex_builds() {
         assert_eq!(f.class, scx_check::Class::Solid, "{th} {ax}");
         assert!(f.is_clean(), "{th} {ax}: {f:?}");
         let v = scx_volume(&done).unwrap();
+        // as `a_leaning_concave_corner_on_a_plane_rolls_the_ball_round_it`
+        let want = pin + (corner - ball);
         assert!(
-            (v - pin).abs() <= rel * pin,
-            "{th} {ax}: {v} against the pin's {pin}"
+            (v - want).abs() <= 1e-7 * want,
+            "{th} {ax}: {v} against {want}"
         );
     }
 }

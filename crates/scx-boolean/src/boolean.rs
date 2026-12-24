@@ -431,7 +431,7 @@ pub(crate) fn staged(
     }
     let mut budget = cx.budget();
     let ops = Operands { a, b };
-    let mut sampling = Sampling::new(cx.settings.proofs);
+    let mut sampling = Sampling::new(cx.settings.proofs).promoting(cx.promotes());
     let (met, found) = meet_sampling(
         ops,
         facts,
@@ -570,13 +570,13 @@ fn rim_marks(body: &Brep, id: FaceId) -> impl Iterator<Item = Marks> + '_ {
 /// Whether an edge of one of `pieces`, what is left of an operand's face, says already that it
 /// owes the proof `owed` of the face's net (row PF7071).
 fn net_said(body: &Brep, pieces: &[FaceId], owed: Owed) -> bool {
-    (pieces.iter()).any(|&id| rim_marks(body, id).any(|m| m.deferred == Some(owed)))
+    (pieces.iter()).any(|&id| rim_marks(body, id).any(|m| m.0.deferred().any(|o| o == owed)))
 }
 
 /// Where a result owes the proof of an operand's net, `pieces` what is left of its face: the
 /// first with an edge that owes nothing, else the first, else the whole body (`None`).
 fn net_slot(body: &Brep, pieces: &[FaceId]) -> Option<FaceId> {
-    let free = |m: Marks| (m.sampled.or(m.deferred).or(m.decided)).is_none();
+    let free = |m: Marks| m.0.is_empty();
     let open = (pieces.iter().copied()).find(|&id| rim_marks(body, id).any(free));
     open.or_else(|| pieces.first().copied())
 }

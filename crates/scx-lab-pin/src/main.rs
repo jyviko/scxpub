@@ -11,7 +11,10 @@
 //!                                                             then a summary line
 //! scx-lab-pin gate CASE.rhai [--mode M]                       the points proposed for pinning
 //! scx-lab-pin points refresh CASE.rhai FILE.points --pin SHA  the pin's recorded answers at every
-//!                                                             test point, rebuilt (PF5896)
+//!                                                             test point, rebuilt (PF5896);
+//!                                                             `--regular`: only at the points not
+//!                                                             marked `runs full` (PF8070), a look
+//!                                                             that leaves the file as it is
 //! scx-lab-pin points add CASE.rhai FILE.points NAME [k=v ...] [--note T] [--row PFxxxx]
 //!                        [--signature S] [--mode M] [--known] [--pin SHA] [--owners F]
 //!                                                             a new test point, its
@@ -245,7 +248,7 @@ fn wall() -> f64 {
 /// `points refresh|add ...` (module docs): the test points file rewritten in place.
 fn points_cmd(rest: &[String]) -> Result<bool, String> {
     use scx_lab::points::PointFile;
-    let usage = "usage: scx-lab-pin points refresh CASE.rhai FILE.points --pin SHA | points add CASE.rhai FILE.points NAME [k=v ...] [--note T] [--row PFxxxx] [--signature S] [--mode M] [--pin SHA] | points twins CASE.rhai FILE.points [--write] [--owners FILE]";
+    let usage = "usage: scx-lab-pin points refresh CASE.rhai FILE.points --pin SHA [--regular] | points add CASE.rhai FILE.points NAME [k=v ...] [--note T] [--row PFxxxx] [--signature S] [--mode M] [--pin SHA] | points twins CASE.rhai FILE.points [--write] [--owners FILE]";
     let [sub, case, file, args @ ..] = rest else {
         return Err(usage.to_string());
     };
@@ -255,6 +258,7 @@ fn points_cmd(rest: &[String]) -> Result<bool, String> {
     let mut mode = Mode::Sample;
     let mut known = false;
     let mut write = false;
+    let mut regular = false;
     let mut owners: Option<String> = None;
     let mut name = None;
     let mut values = Point::new();
@@ -264,6 +268,7 @@ fn points_cmd(rest: &[String]) -> Result<bool, String> {
         match a.as_str() {
             "--pin" => sha = Some(value("--pin")?),
             "--write" => write = true,
+            "--regular" if sub == "refresh" => regular = true,
             "--owners" => owners = Some(value("--owners")?),
             "--known" => known = true,
             "--note" => note = Some(value("--note")?),
@@ -292,11 +297,15 @@ fn points_cmd(rest: &[String]) -> Result<bool, String> {
             let sha = sha.ok_or("refresh: --pin SHA, the pin commit the answers are taken at")?;
             let text = text.ok_or_else(|| format!("{file}: not readable"))?;
             let parsed = PointFile::parse(&text).map_err(|e| format!("{file}: {e}"))?;
-            let (out, lines, stands) = points::refresh(&source, &parsed, &sha)?;
+            // the file names one pin commit for all its answers, so a part is never written
+            let asked = if regular { parsed.regular() } else { parsed };
+            let (out, lines, stands) = points::refresh(&source, &asked, &sha)?;
             for l in lines {
                 println!("{l}");
             }
-            std::fs::write(file, out.to_text()).map_err(|e| format!("{file}: {e}"))?;
+            if !regular {
+                std::fs::write(file, out.to_text()).map_err(|e| format!("{file}: {e}"))?;
+            }
             Ok(stands)
         }
         "add" => {

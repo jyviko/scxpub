@@ -756,6 +756,15 @@ struct Search<F: Field> {
     held: Option<Held>,
 }
 
+/// The work past which a search for [`Aim::Against`] is asked, each time its work has doubled,
+/// whether its bracket still narrows ([`Search::run`], row PF7383).
+const LONG: u64 = 1 << 16;
+
+/// The least extra work a search held by a point's own upper end is given to find a witness
+/// ([`Search::run`], row PF7383), in budget units: far more cuts than a peak past the allowance
+/// needs, each halving the piece it lies in.
+const WITNESS: u64 = 1 << 12;
+
 /// A carried run's guard ([`staged`], row PF3550): each time the work since the search
 /// began has doubled, the bracket must be narrower than it was the last time, else the run
 /// ends [`Short::Precision`]. A bracket held by its points' own enclosures (a NURBS point's
@@ -900,6 +909,9 @@ impl<F: Field> Search<F> {
         } = self;
         // a further aim's allowance is its own
         *held_since = None;
+        let mut by_point: Option<Held> = None;
+        let mut long = LONG;
+        let mut last = f64::INFINITY;
         loop {
             let top = heap
                 .peek()
@@ -951,6 +963,46 @@ impl<F: Field> Search<F> {
                 let used = budget.used();
                 n.width = now.width();
                 n.next = used.saturating_add((used - n.began).max(1));
+            }
+            // An allowance rounding cannot reach (row PF7383: a seam's touch 2e-15 past a wall,
+            // asked against the 7e-14 two copies may differ by): the search has to end on it.
+            // A point's own upper end past the allowance holds the bracket's there for good, so
+            // only a witness can meet the aim: none is left where no piece is bounded past the
+            // allowance, else it is looked for while the bounds close on it, as under `stuck`
+            // below, whose own rule runs as it did. And a search that long has cut its largest
+            // pieces, whichever hold it: one whose bracket is not a quarter narrower for twice
+            // the work is stopped as too slow, at its rounding or not.
+            // perf: no work of its own; the first ends after about `WITNESS` units more, the
+            // second within twice the work at which the bracket stopped, `LONG` at least.
+            if let Aim::Against(a) = aim {
+                let used = budget.used();
+                if *upper_pts > a {
+                    let over = largest - a;
+                    let slow = match by_point {
+                        None => false,
+                        Some(h) if used < h.next => false,
+                        Some(h) => !(over.is_finite() && over <= 0.5 * h.over),
+                    };
+                    if largest <= a || slow {
+                        return Err(undecided(Short::Precision));
+                    }
+                    if by_point.is_none_or(|h| used >= h.next) {
+                        let more = used.saturating_sub(*began).max(WITNESS);
+                        by_point = Some(Held {
+                            next: used.saturating_add(more),
+                            over,
+                        });
+                    }
+                }
+                let spent = used.saturating_sub(*began);
+                if spent >= long {
+                    let width = now.width();
+                    if !(width.is_finite() && width <= 0.75 * last) {
+                        return Err(undecided(Short::Precision));
+                    }
+                    last = width;
+                    long = spent.saturating_mul(2);
+                }
             }
             // Where no piece left is bounded above `stuck`, the largest bound of a piece too
             // narrow to cut, no cut lowers the bracket's upper end: the search used to end

@@ -884,6 +884,36 @@ pub(super) fn off_rim(g: &Bounded, k: usize) -> Option<Bounded> {
     in_square(h, k)
 }
 
+/// `g` divided by the distance from its edge `k`, where `g` is zero along that edge to its
+/// rounding and exactly one curve crosses the square's columns beside it, none leaving it
+/// (row PF7411): the quotient is strictly signed along the edge, strictly the other way along
+/// the opposite one, and strictly monotone between. The edge lies on both surfaces and is
+/// answered as a rim run; the quotient's zeros are the other curve, one graph over the edge.
+/// `None` otherwise.
+///
+/// A spline wall that leaves its rim on a plane upwards and turns down through it a hair on (a
+/// flare's top, 3e-6 high over 6e-3): on `g` itself the two zeros of each column stand within
+/// the coincidence of one floor between them, so neither a crossing nor a valley's end could be
+/// told there, while the quotient holds the crossing alone, as well placed as any.
+pub(super) fn beside_rim(g: &Bounded, k: usize) -> Option<Bounded> {
+    let (first, h) = quotient(g, k)?;
+    if first.iter().any(|x| x.abs() > g.err) {
+        return None;
+    }
+    let (n, m) = h.f.degrees();
+    let side = |i: usize| {
+        strict_sign(&Bounded {
+            f: Bernstein2::new(0, m, row(&h.f, i)).ok()?,
+            err: h.err,
+        })
+    };
+    if side(0)? == side(n)? {
+        return None;
+    }
+    strict_sign(&h.deriv_u())?;
+    in_square(h, k)
+}
+
 /// `g` divided by the distances from two adjacent edges of the square, `k` (`s = 0` or
 /// `s = 1`) and `k2` (`t = 0` or `t = 1`), where `g` is zero along both to its rounding and
 /// that double quotient `H` is strictly signed past its rounding (row PF1858): both edges lie

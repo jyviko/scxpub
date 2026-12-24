@@ -9,6 +9,10 @@
 //! stated bound, so the body may not tell them apart: these are its volume, its faces and what
 //! the Full check finds and leaves undecided.
 //!
+//! Viviani's pair with both bodies on nets 1000 mm out is not held to that: the four branches
+//! may end further than the coincidence from one another about the touch, and the pair is then
+//! refused by name ([`vivianis_solid_on_two_nets_is_right_or_refused_by_name`], row PF4788).
+//!
 //! - Viviani: a ball of radius 2 and a post of radius 1 touching its inside at `(2, 0, 0)`; the
 //!   common part is `(2 / 3) 2^3 (pi - 4 / 3)` (`nodal_mass.rs`).
 //! - The torus of radii 3 and 1 about `z` by the box `y >= 2`, whose side touches its hole at
@@ -22,7 +26,7 @@
 use core::f64::consts::PI;
 use std::sync::Arc;
 
-use scx_boolean::{BooleanOp, boolean};
+use scx_boolean::{BooleanError, BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
 use scx_brep::{Brep, Document, FaceId};
 use scx_mass::RelAccuracy;
@@ -115,15 +119,18 @@ fn torus(far: f64) -> [Brep; 2] {
 }
 
 /// `a op b` on the surfaces as they are given (no net read as the quadric it may be).
-fn cut([a, b]: &[Brep; 2], op: BooleanOp, proofs: Proofs, label: &str) -> Brep {
+fn cut(pair: &[Brep; 2], op: BooleanOp, proofs: Proofs, label: &str) -> Brep {
+    try_cut(pair, op, proofs).unwrap_or_else(|e| panic!("{label}: {e:?}"))
+}
+
+/// [`cut`], or why there is none.
+fn try_cut([a, b]: &[Brep; 2], op: BooleanOp, proofs: Proofs) -> Result<Brep, BooleanError> {
     let settings = Settings::new()
         .with_proofs(proofs)
         .with_geometry_promotion_disabled(true);
     let (doc, mut scratch, stop) = (Document::default(), Scratch::new(), Stop::new());
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-    boolean(a, b, op, &mut cx)
-        .unwrap_or_else(|e| panic!("{label}: {e:?}"))
-        .body
+    Ok(boolean(a, b, op, &mut cx)?.body)
 }
 
 /// The volume of `body` and its faces.
@@ -305,4 +312,35 @@ fn vivianis_node_is_read_on_a_ring_wider_than_the_tolerance() {
             }
         }
     }
+}
+
+/// Viviani's pair with both bodies on nets, 1000 mm out, the post's seam through the ball's poles,
+/// off everything, and through the touch: the body at its closed volume, or the pair refused by
+/// name, never a section left with a loose end. The ball is centred on the post's wall with its seam
+/// tangent to it, so the curves leave its poles along the seam.
+#[test]
+fn vivianis_solid_on_two_nets_is_right_or_refused_by_name() {
+    let doc = Document::default();
+    let far = 1000.0;
+    let common = 16.0 / 3.0 * (PI - 4.0 / 3.0);
+    let mut wrong = Vec::new();
+    for x in [[-1.0, 0.0, 0.0], [0.6, 0.8, 0.0], [1.0, 0.0, 0.0]] {
+        let ball = made::sphere(&frame([0.0; 3], [0.0, 1.0, 0.0], far), mm(2.0), &doc);
+        let post = made::cylinder(&frame([1.0, 0.0, -3.0], x, far), mm(1.0), mm(6.0), &doc);
+        let pair = [net(&ball.unwrap().body), net(&post.unwrap().body)];
+        for (op, proofs, want) in [
+            (BooleanOp::Intersect, Proofs::Prove, common),
+            (BooleanOp::Intersect, Proofs::Sample, common),
+            (BooleanOp::Subtract, Proofs::Prove, 32.0 * PI / 3.0 - common),
+        ] {
+            match try_cut(&pair, op, proofs).map(|body| size(&body)) {
+                Ok((volume, _)) if (volume - want).abs() <= 1e-8 => {}
+                Err(BooleanError::Unsupported(_)) => {}
+                other => wrong.push(format!(
+                    "post's seam at {x:?}, {op:?} {proofs:?}: {other:?}"
+                )),
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }

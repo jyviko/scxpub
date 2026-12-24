@@ -65,6 +65,7 @@ use scx_num::units::{Accuracy, Length};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_nurbs::Approach;
+use scx_nurbs_surface::ParamAxis;
 use scx_ssi::general::CurveBound;
 use scx_surface::{Aim, Bracket, GapError, Short, Surface, curve_surface_gap_then};
 
@@ -73,6 +74,7 @@ use crate::contact::On;
 use crate::error::{BooleanDefect, BooleanError, BooleanUnsupported};
 use crate::faceface::FaceFace;
 use crate::geom::{Operands, Side, accuracy_near};
+use pole_pass::Poles;
 use scx_curve::circle_gap::distance_range;
 
 /// Two directions closer than this, in radians, are one: the chords decide.
@@ -2667,19 +2669,13 @@ impl Build<'_> {
             };
             vec![(lr, true)]
         } else {
-            let mut poles = BTreeMap::new();
-            for l in &loops {
-                for (p, s, _) in l {
-                    // Two collapsed edges at one vertex (a horn torus's pole): the loop's
-                    // use of the vertex is not named by the vertex alone.
-                    if p.t.is_none() && poles.insert(p.ends[0], (p.edge, *s)).is_some() {
-                        return Err(BooleanError::Unsupported(BooleanUnsupported::HornPole {
-                            operand,
-                            face: f,
-                        }));
-                    }
-                }
-            }
+            // Collapsed edges on two sides of the chart at one vertex (a horn torus's pole): the
+            // loop's use of the vertex is not named by the vertex alone. On one side they are
+            // passes of one pole (a ball cut through its pole, its seam between the two:
+            // PF7889), and each cycle takes the pass its own uses stand beside ([`Poles::pass`]).
+            let poles = Poles::of(view.surface(), &loops).ok_or(BooleanError::Unsupported(
+                BooleanUnsupported::HornPole { operand, face: f },
+            ))?;
             // A pole's own pcurve runs its whole collapsed line, the face's while it was
             // whole. A cut that ends at the pole splits that line: each traced cycle there
             // holds only the part between where it arrives and where it leaves, which the
@@ -2692,11 +2688,7 @@ impl Build<'_> {
                 .filter_map(|&c| self.geometry(c))
                 .flat_map(|g| g.ends)
                 .collect();
-            given.retain(|g| {
-                !poles
-                    .iter()
-                    .any(|(v, &(e, _))| e == g.edge && cut_at.contains(v))
-            });
+            given.retain(|g| poles.vertex(g.edge).is_none_or(|v| !cut_at.contains(&v)));
             let boundary: Vec<(EdgeId, Sense)> = loops
                 .iter()
                 .flatten()
@@ -2754,7 +2746,7 @@ impl Build<'_> {
         boundary: &[(EdgeId, Sense)],
         cuts: &[EdgeId],
         pinches: &BTreeSet<VertexId>,
-        poles: &BTreeMap<VertexId, (EdgeId, Sense)>,
+        poles: &Poles,
         given: &[Given],
         operand: scx_brep::Operand,
         f: FaceId,
@@ -2822,16 +2814,19 @@ impl Build<'_> {
             self.walked_cycles(surface, &halves, poles, operand, f, budget, stop)?
         }
         .ok_or_else(trace_err)?;
-        // Each cycle in uv: its uses (a pole it passes gets the face's collapsed edge, a
-        // pole it passes again a new one: [`pole_use`]).
+        // Each cycle in uv: its uses (a pole it passes gets the face's collapsed edge
+        // there, one it has already a new one: [`pole_use`]).
         let mut seqs: Vec<Vec<(EdgeId, Sense)>> = Vec::with_capacity(cycles.len());
         for cycle in &cycles {
             let mut uses = Vec::with_capacity(cycle.len() + 1);
             let mut passed = BTreeSet::new();
-            for &h in cycle {
+            let after = cycle.iter().cycle().skip(1);
+            for (&h, &next) in cycle.iter().zip(after) {
                 let x = halves.get(h).ok_or_else(trace_err)?;
+                let y = halves.get(next).ok_or_else(trace_err)?;
                 uses.push((x.edge, x.sense));
-                if let Some(&(edge, sense)) = poles.get(&x.to) {
+                let pass = poles.pass(x.to, (x.edge, x.sense), (y.edge, y.sense));
+                if let Some((edge, sense)) = pass {
                     uses.push((pole_use(&mut self.draft, &mut passed, edge, sense)?, sense));
                 }
             }
@@ -2987,7 +2982,7 @@ impl Build<'_> {
         &self,
         surface: &Surface,
         halves: &[Half],
-        poles: &BTreeMap<VertexId, (EdgeId, Sense)>,
+        poles: &Poles,
         operand: scx_brep::Operand,
         f: FaceId,
         budget: &mut Budget,
@@ -3021,7 +3016,7 @@ impl Build<'_> {
             // At a pole of the face, only a normal proved over the whole pole line (a
             // sphere's) orders the half-edges: the foot of a cone's apex has the normal along
             // one generator.
-            let pole = poles.contains_key(&v);
+            let pole = poles.stands_at(v);
             let n = if pole {
                 pole_normal(surface, p)
             } else {
@@ -4421,7 +4416,24 @@ impl Fan {
     /// elsewhere, `off` the uv point of some point a little along a half-edge leaving it.
     fn new(surface: &Surface, point: Point3, at: Point2, pole: bool, off: Option<Point2>) -> Self {
         let domain = surface.domain();
-        let seams = [domain.u.period(), domain.v.period()];
+        // A net that closes across its ends without recording a period has a seam all the same:
+        // a curve tangent to it at the pole has its tangent's place at one end of the domain
+        // and its chord's at the other (row PF4788, a ball's net).
+        // perf: such a net's closure is proved once more for each such vertex.
+        let net = match surface {
+            Surface::Nurbs(net) => Some(&**net),
+            Surface::Procedural(p) => p.exact_net(),
+            _ => None,
+        };
+        let closed = |axis| {
+            let net = net.filter(|n| n.closes(axis))?;
+            let (a, b) = net.knot_vector(axis).ends();
+            Some(b - a)
+        };
+        let seams = [
+            domain.u.period().or_else(|| closed(ParamAxis::U)),
+            domain.v.period().or_else(|| closed(ParamAxis::V)),
+        ];
         let mut fan = Self {
             point,
             at,
@@ -4622,6 +4634,7 @@ impl ChordFrame {
 mod doubled;
 mod ends_off;
 mod paired;
+mod pole_pass;
 
 #[cfg(test)]
 mod lens_tests;
@@ -4923,5 +4936,57 @@ mod loops_error_tests {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod pole_fans {
+    use scx_num::vector2d::Point2;
+    use scx_num::vector3d::Point3;
+    use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
+    use scx_surface::Surface;
+
+    use super::Fan;
+
+    /// A closed double cone's half on a net, apex at the origin: a square of side 2 at `z = 1`
+    /// drawn to a point, closed across `u` with no period recorded.
+    fn tent() -> Surface {
+        let ring = [
+            [1.0, 1.0],
+            [-1.0, 1.0],
+            [-1.0, -1.0],
+            [1.0, -1.0],
+            [1.0, 1.0],
+        ];
+        let points = ring
+            .iter()
+            .flat_map(|&[x, y]| [[0.0, 0.0, 0.0], [x, y, 1.0]])
+            .collect();
+        let u = scx_nurbs::KnotVector::new(1, vec![0.0, 0.0, 0.25, 0.5, 0.75, 1.0, 1.0]).unwrap();
+        let v = scx_nurbs::KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let net = NurbsSurface::new(u, v, Net::new(5, 2, points).unwrap(), None).unwrap();
+        assert!(net.period(ParamAxis::U).is_none(), "no period is recorded");
+        Surface::from(net)
+    }
+
+    /// Places either side of the seam of a net that closes without a period are near each other
+    /// round the pole: a curve tangent to the seam has its tangent's place at one end of the
+    /// domain and its chord's at the other.
+    #[test]
+    fn a_closed_nets_places_wrap_at_its_seam() {
+        let fan = Fan::new(
+            &tent(),
+            Point3::ORIGIN,
+            Point2::ORIGIN,
+            true,
+            Some(Point2::new(0.0, 0.1)),
+        );
+        assert_eq!(fan.period, Some(1.0));
+        let (past, before) = (fan.key(0.004, 0.996).1, fan.key(0.996, 0.004).1);
+        let (near, far) = (past.min(before), past.max(before));
+        assert!(
+            (near - 0.008).abs() < 1e-12 && (far - 0.992).abs() < 1e-12,
+            "{near} {far}"
+        );
     }
 }

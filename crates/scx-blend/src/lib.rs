@@ -150,6 +150,7 @@ mod open_corners;
 mod open_end;
 mod outline;
 mod overflow;
+mod own_plane;
 mod own_splits;
 mod past_ends;
 mod past_opening;
@@ -203,6 +204,7 @@ mod unroll;
 mod vertex_chamfer;
 mod wedge;
 mod whole_rim;
+mod wrap_cap;
 
 pub use band_cut::BAND_CUT_BASIS;
 pub use capped_foot::{CappedFootError, FootPart};

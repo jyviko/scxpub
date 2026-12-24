@@ -52,7 +52,7 @@ use scx_num::extent3d::Extent3d;
 use scx_num::frame::Sense;
 use scx_num::tol::rounding_of_copies;
 use scx_num::units::{Accuracy, Length};
-use scx_num::vector2d::Point2;
+use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::Point3;
 use scx_nurbs::Approach;
 use scx_ssi::analytic::{self, Intersection};
@@ -3619,10 +3619,32 @@ fn spliced(
         let fitted = fits && matches!(got, Err(PcurveWriteError::NeedsFit { .. }));
         if fitted {
             let mut given: Vec<scx_brep::Given> = Vec::new();
+            // A pole's pcurve on a piece runs its line from where the piece's loop came to it
+            // to where it left. The joined loop comes and leaves elsewhere, so the writer
+            // places the pole from the uses either side, as it does an elementary surface's
+            // whatever is given (row PF6060: a spindle's net, its two wedges at the tip
+            // joined across the other copy's seam). That takes a period along the pole's own
+            // line: a pole with none there, a period across it or not, has no turn to choose,
+            // and keeps what was written (the writer's own way for one that is not given is
+            // `open_pole`'s straight step along the side, where the net is proved collapsed).
+            let domain = surface.domain();
+            let placed = |e, line: Vec2| {
+                let along = if line.x.abs() >= line.y.abs() {
+                    domain.u
+                } else {
+                    domain.v
+                };
+                line != Vec2::ZERO && along.period().is_some() && is_collapsed(m, e)
+            };
             for &f in faces.iter().filter(|&&f| one_face || f == survivor) {
                 let view = m.draft.face(f).ok_or_else(defect)?;
                 for u in view.record().loops.iter().flat_map(|l| &l.uses) {
-                    if let UseGeom::Pcurve { curve, interval } = &u.geom {
+                    if let UseGeom::Pcurve { curve, interval } = &u.geom
+                        && !placed(
+                            u.edge,
+                            curve.point(interval.max()) - curve.point(interval.min()),
+                        )
+                    {
                         given.push(scx_brep::Given {
                             edge: u.edge,
                             sense: u.sense,
@@ -5224,7 +5246,7 @@ mod circle_join_tests {
         Ok(r.map(|r| *r))
     }
 
-    /// Two pieces sampled at different sites are one edge that owes one of the two proofs and
+    /// Two pieces sampled at different sites are one edge that owes both proofs (row PF7569) and
     /// states the larger length, the same in either order; so is a sampled piece beside an
     /// exact, a measured or a certified one. None of them claims a bound.
     #[test]
@@ -5233,12 +5255,14 @@ mod circle_join_tests {
             sampled(2e-6, Owed::TraceMargin),
             sampled(3e-6, Owed::MarchCert),
         );
-        let owed = Owed::TraceMargin.min(Owed::MarchCert);
         for (a, b) in [(p, q), (q, p)] {
-            assert_eq!(
-                joined(Some(&a), Some(&b), 0.0),
-                Ok(Some(sampled(3e-6, owed)))
-            );
+            let got = joined(Some(&a), Some(&b), 0.0).unwrap().unwrap();
+            assert_eq!(got.acc, q.acc);
+            let mut owed: Vec<_> = got.basis.debts().sampled().collect();
+            owed.sort_unstable();
+            let mut want = [Owed::TraceMargin, Owed::MarchCert];
+            want.sort_unstable();
+            assert_eq!(owed, want);
         }
         for other in [
             None,
