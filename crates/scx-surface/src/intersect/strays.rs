@@ -188,6 +188,8 @@ pub(super) struct Motion<'a> {
 /// ball's seam a hair past a cone's wall is parted where it passes the axis ([`Turns::over_axis`]): 8 %
 /// more. A circle told by its side of a torus's wall ([`Turns::settle`]): 5 to 11 % more, and 50 %
 /// (167 k to 251 k instructions) where both crossings are found by halving, the equation's being lost.
+/// A line along the axis of a horn torus, which touches it at the pole: 1.59 M instructions, 5.8 times
+/// the 275 k before such stretches were read; one that leans through the pole, 822 k for 144 k.
 ///
 /// # Errors
 ///
