@@ -1338,7 +1338,8 @@ fn helical(path: &Path) -> bool {
 }
 
 /// The skinned route's checks, then its skin (module `skin`): the profile at the path's
-/// start (square to it but for a parallel profile, which only starts on it); a shape's
+/// start (square to it but for a parallel profile, which only starts on it, and for a profile
+/// guided by rails, whose plane need only cross the path there: PF7963); a shape's
 /// orientation limits over every piece in closed form and, for a profile square to the path,
 /// every arc's and helix's centre of curvature beyond its reach at its largest, and every
 /// piece moving the profile farther than the resolution (`along`'s rules); every arc under a
@@ -1373,7 +1374,12 @@ fn skin_route(
     } else {
         (*plane.z() - first.tangent.as_vec()).length()
     };
-    if offset > zone || tilt > crate::frames::G1_TANGENTS {
+    // Rails carry a leaning profile from where it lies, as the pin's controlled sweep and
+    // `scx_paths`' sweep along a free-form path do (PF7963): each station's map takes the
+    // profile as drawn. A plane that holds the path's start, to its rounding, sweeps nothing.
+    let leans = matches!(frame, PathFrame::Railed { .. })
+        && plane.z().dot(*first.tangent).abs() > scx_num::certified::gamma(8);
+    if offset > zone || !(tilt <= crate::frames::G1_TANGENTS || leans) {
         return Err(MakeError::Refused(Refusal::Placement { offset, tilt }));
     }
     // a piece shorter than the resolution is refused by name, as on the exact route
@@ -1391,7 +1397,9 @@ fn skin_route(
         PathFrame::Railed { fit, .. } => {
             let reach = along::Reach::Every(walls::farthest(profile.outer()));
             along::clear_of_axes(path, &reach, false, zone)?;
-            *fit == RailFit::Stretch
+            // a rail that sizes both ways sizes only a leaning profile's part square to the
+            // path: its sections are stretched too
+            *fit == RailFit::Stretch || placed.iter().any(|p| skin::stretched(plane, p))
         }
     };
     skin::build(profile, joins, plane, placed, stretch, cx)
@@ -1848,7 +1856,8 @@ fn screwed(
 ///   axis outside it in a section that is not rigid; a [`Defect`](crate::Defect) when the body does not finish, or
 ///   [`MakeError::Full`].
 /// - Rails or a helix piece along a smooth open path: those of [`placements`] at every
-///   station, [`Refusal::Placement`], a shape's [`Refusal::Law`] between the stations,
+///   station, [`Refusal::Placement`] (by rails, only off the path's start or for a plane that
+///   holds its tangent), a shape's [`Refusal::Law`] between the stations,
 ///   [`Refusal::TightArc`] (an arc's axis or a helix's centre of curvature within the
 ///   profile's reach, for a profile square to the path), [`Refusal::ArcTurn`], and the
 ///   skin's ([`skin`]: [`Unsupported::Segment`], the loft's, [`Unsupported::SkinHole`]).

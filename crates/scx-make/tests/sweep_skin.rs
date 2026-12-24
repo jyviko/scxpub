@@ -203,6 +203,111 @@ fn a_stretching_rail_makes_a_circle_an_ellipse() {
     );
 }
 
+/// The frame at the origin whose plane leans by `deg` from square to z, about x.
+fn leaning(deg: f64) -> Frame {
+    let (s, c) = fmath::sin_cos(deg.to_radians());
+    Frame::new(p(0.0, 0.0, 0.0), Vec3::new(0.0, -s, c), Vec3::X).unwrap()
+}
+
+/// A profile leaning by `a` along a line, sized from 1 to 2 by a straight rail (PF7963; refused
+/// `Placement` before). A point `w` of it goes to `s t + (w . t) t + m(s) w'`, `w'` its part square
+/// to the line, sized both ways or only across: the volume element is the size's (`k^2` or `k`)
+/// times `cos a`, and a term linear in `w` that is nothing over a profile centred on the path. So
+/// the volume is `A cos a L (1 + k + k^2) / 3`, or `A cos a L (1 + k) / 2`. The sections go
+/// linearly along the line, which the skin reproduces. The pin builds the same.
+#[test]
+fn a_leaning_profile_is_sized_by_a_rail_along_a_line() {
+    let circle = |r: f64| vec![Segment::circle(Point2::new(0.0, 0.0), r, Sense::Forward)];
+    let shapes = [
+        ("disc", region(circle(1.0), Vec::new()), PI, 3),
+        ("square", region(square(1.0), Vec::new()), 4.0, 6),
+        (
+            "square with a hole",
+            region(square(1.0), vec![circle(0.5)]),
+            4.0 - 0.25 * PI,
+            7,
+        ),
+    ];
+    let k = 2.0;
+    let fits = [
+        (RailFit::Scale, (1.0 + k + k * k) / 3.0),
+        (RailFit::Stretch, (1.0 + k) / 2.0),
+    ];
+    for deg in [5.0_f64, 30.0, 60.0] {
+        for (name, profile, area, faces) in &shapes {
+            for (fit, grown) in fits {
+                let what = format!("{name} at {deg} degrees, {fit:?}");
+                let frame = railed(p(3.0, 0.0, 0.0), p(6.0, 0.0, L), fit);
+                let cx = &mut PlainCx::new();
+                let made = sweep(profile, &leaning(deg), &up(L), &frame, &mut cx.cx(&doc()))
+                    .unwrap_or_else(|e| panic!("{what}: {e:?}"));
+                assert_closed(&made.body);
+                let want = area * fmath::cos(deg.to_radians()) * L * grown;
+                assert_rel(measure(&made.body).volume, want, 1e-9, &what);
+                assert_eq!(made.faces.basis, SKIN, "{what}");
+                assert_eq!(made.body.faces().count(), *faces, "{what}");
+            }
+        }
+    }
+}
+
+/// A disc leaning 30 degrees round a quarter of an arc of radius 10, a rail beside it at one
+/// distance: it is turned rigidly about the arc's axis, so the volume is its area times the
+/// centroid's way along its normal, `pi cos 30 R angle` (Pappus), to the skin's bound between
+/// the stations.
+#[test]
+fn a_leaning_disc_along_an_arc_keeps_its_size_beside_a_rail() {
+    let (r, angle) = (10.0, 0.5 * PI);
+    let arc = path(&[Piece::Arc {
+        centre: p(r, 0.0, 0.0),
+        axis: UnitVec3::Y,
+        start: p(0.0, 0.0, 0.0),
+        angle,
+    }]);
+    let frame = PathFrame::Railed {
+        rails: Rails::One(Rail::Arc {
+            centre: p(r, 0.0, 0.0),
+            axis: UnitVec3::Y,
+            start: p(-3.0, 0.0, 0.0),
+            angle,
+        }),
+        fit: RailFit::Scale,
+    };
+    let disc = region(
+        vec![Segment::circle(Point2::new(0.0, 0.0), 1.0, Sense::Forward)],
+        Vec::new(),
+    );
+    let made = sweep(
+        &disc,
+        &leaning(30.0),
+        &arc,
+        &frame,
+        &mut PlainCx::new().cx(&doc()),
+    )
+    .unwrap();
+    assert_closed(&made.body);
+    let want = PI * fmath::cos(PI / 6.0) * r * angle;
+    assert_rel(measure(&made.body).volume, want, 1e-7, "leaning elbow");
+    assert_eq!(made.body.faces().count(), 3);
+}
+
+/// A plane that holds the line sweeps nothing by a rail either, and a profile off the path's
+/// start is refused, leaning or not.
+#[test]
+fn a_profile_along_the_line_or_off_its_start_is_refused_by_a_rail() {
+    let frame = railed(p(3.0, 0.0, 0.0), p(6.0, 0.0, L), RailFit::Scale);
+    let r = region(square(1.0), Vec::new());
+    let off = |f: Frame| Frame::new(p(0.0, 0.5, 0.0), f.z().as_vec(), Vec3::X).unwrap();
+    let held = Frame::new(p(0.0, 0.0, 0.0), Vec3::new(0.0, -1.0, 0.0), Vec3::X).unwrap();
+    for plane in [held, off(base()), off(leaning(30.0))] {
+        let e = sweep(&r, &plane, &up(L), &frame, &mut PlainCx::new().cx(&doc())).unwrap_err();
+        assert!(
+            matches!(e, MakeError::Refused(Refusal::Placement { .. })),
+            "{plane:?}: {e:?}"
+        );
+    }
+}
+
 /// A disc of radius 1 along one and a half turns of a helix of radius 10 rising `5 / 2 pi`
 /// per radian: the volume is `pi` times the helix's length `angle sqrt(a^2 + b^2)`.
 #[test]
