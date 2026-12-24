@@ -12193,7 +12193,60 @@ impl<'a> Tracer<'a> {
         }
         let [d1, d2] = j.d;
         let speed = d1.length_squared();
-        points.any(|(p, at)| !(speed - (p - j.point).dot(d2) > 0.0) && on_face(at))
+        points.any(|(p, at)| {
+            let runs_on = speed - (p - j.point).dot(d2) > 0.0;
+            !(runs_on || at.is_some() && self.runs_back_within_tol(p, t)) && on_face(at)
+        })
+    }
+
+    /// Whether the held foot `p` of the station at `t`, read as running back there, runs back by no
+    /// more than the tolerance over the whole stretch of the edge on which it does. Its rate along
+    /// the spine is `1 - (P - C) . K`. From `t` both ways, in eighths of the way it takes to cover
+    /// the tolerance at the rate read at `t`, the ways back are added up until the foot runs on or
+    /// the edge ends; a stretch not at its end by then runs back further. `p` is taken as at rest,
+    /// which it is to within the tolerance on such a stretch.
+    ///
+    /// A foot nearly at rest is read as running back by the spine's own rounding: the rim of a hole
+    /// through a round, a curve of the intersector's, is bent by 0.1 per mm at its two ends, where a
+    /// foot 9.999 off moves on at the rate 1e-4, and the curve's second derivative there gives 2e-5
+    /// and -9e-5 (row PF7147's body).
+    fn runs_back_within_tol(&self, p: Point3, t: f64) -> bool {
+        const STEPS: u32 = 8;
+        let rate = |t: f64, side: Approach| {
+            let j = self.blend.spine().jet::<2>(t, side);
+            let [d1, d2] = j.d;
+            let speed = d1.length_squared();
+            (1.0 - (p - j.point).dot(d2) / speed, speed.sqrt())
+        };
+        let (at, speed) = rate(t, Approach::Above);
+        let step = self.tol / (at.abs() * speed) / f64::from(STEPS);
+        // at no rate at all nothing says how far the foot runs
+        if !step.is_finite() {
+            return false;
+        }
+        let mut back = 0.0;
+        for (dir, side) in [(-1.0, Approach::Above), (1.0, Approach::Below)] {
+            let mut ended = false;
+            for i in 1..=STEPS {
+                let to = t + dir * step * f64::from(i);
+                if !self.inside_edge(to) {
+                    ended = true;
+                    break;
+                }
+                let (r, speed) = rate(to, side);
+                if r > 0.0 {
+                    ended = true;
+                    break;
+                }
+                back -= r * speed * step;
+            }
+            if !ended {
+                return false;
+            }
+            // the last part of a step, at the rate read at `t`
+            back += at.abs() * speed * step;
+        }
+        back <= self.tol
     }
 
     fn inside_edge(&self, t: f64) -> bool {
