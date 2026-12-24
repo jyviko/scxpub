@@ -3532,9 +3532,9 @@ fn closed_up(n: &NurbsCurve<3>, span: Extent1d) -> Option<(NurbsCurve<3>, f64)> 
 /// The pieces of the curve over `span` between the cuts (parameter, point index), each
 /// with its end points; `closed` for a closed curve whose parameter runs on by `period`
 /// past its start (a conic's whole turn, or a closed B-spline [`turned`] to its first cut).
-/// A stub at an open end that is within `reach` of the next cut is dropped (the cut is the
-/// end): a span's `reach` is the distance it was read at ([`Span::read`]), past which the
-/// window's end says nothing.
+/// A stub at an open end proved to stay within `reach` of the next cut is dropped (the cut is
+/// the end): a span's `reach` is [`Span::stub`]. Ends within `reach` of each other are not
+/// enough: a whole turn open by less is no stub (PF2812).
 fn pieces(
     curve: &Curve,
     span: Extent1d,
@@ -3578,14 +3578,14 @@ fn pieces(
     }
     let mut at = (span.min(), None);
     for &(t, i) in cuts {
-        let stub = at.1.is_none() && curve.point(at.0).distance(curve.point(t)) <= reach;
+        let stub = at.1.is_none() && curve.stays_within(t, at.0, curve.point(t), reach);
         if !stub && let Some(e) = piece(at.0, t) {
             out.push((e, [at.1, Some(i)]));
         }
         at = (t, Some(i));
     }
     let end = span.max();
-    let stub = at.1.is_some() && curve.point(at.0).distance(curve.point(end)) <= reach;
+    let stub = at.1.is_some() && curve.stays_within(at.0, end, curve.point(at.0), reach);
     if !stub && let Some(e) = piece(at.0, end) {
         out.push((e, [at.1, None]));
     }
@@ -10471,6 +10471,7 @@ fn stretch(
         ranged: false,
         // Both of its ends are points: nothing is read by a window's end.
         read: reach,
+        stub: reach,
         bridged: None,
     }))
 }
@@ -10684,6 +10685,7 @@ fn crossing_runs(
                             t: over,
                             ranged: false,
                             read: reach,
+                            stub: reach,
                             bridged: None,
                         });
                     }
@@ -13716,6 +13718,7 @@ fn edge_end(
                             t,
                             ranged: false,
                             read: reach,
+                            stub: reach,
                             bridged: None,
                         })
                         .collect(),
@@ -14317,7 +14320,7 @@ fn lying(
         }
         t.translated(k * period).unwrap_or(t)
     };
-    for (t, ends) in pieces(curve, span.t, false, TAU, &cuts, span.read) {
+    for (t, ends) in pieces(curve, span.t, false, TAU, &cuts, span.stub) {
         let t = home(t);
         let at = ends.map(|i| i.and_then(|i| merged(points, i)));
         // A piece between two points the merge holds, one in a ball of a wider vertex of the
@@ -14998,17 +15001,19 @@ mod loop_tests {
         )
     }
 
-    /// PF1741: a NURBS section open by less than the reach, cut once at its joint, is read
-    /// open as two stubs and nothing kept; read as the loop it is, it closes to the bit, owes
-    /// the move as its `near`, and is one piece from the cut round to the cut.
+    /// PF1741: a NURBS section open by less than the reach, cut once at its joint, read open is
+    /// one piece with no point at its end (PF2812: it was taken for two stubs and lost); read as
+    /// the loop it is, it closes to the bit, owes the move as its `near`, and is one piece from
+    /// the cut round to the cut.
     #[test]
     fn an_open_section_whose_ends_meet_is_a_loop() {
         let gap = 1e-9;
         let n = circle(gap);
         let c = section(Curve::Nurbs(Arc::new(n.clone())), [0.0, 4.0]);
         let cuts = [(0.0, 7)];
-        // The drop the guard stands before: both stubs, no piece.
-        assert!(pieces(&c.curve, c.span, false, TAU, &cuts, REACH).is_empty());
+        // The open end the guard stands before.
+        let open = pieces(&c.curve, c.span, false, TAU, &cuts, REACH);
+        assert_eq!(open, [(c.span, [Some(7), None])]);
         let Loop::Closed(l) = loop_of(&c, REACH) else {
             panic!("a loop");
         };
@@ -15036,6 +15041,27 @@ mod loop_tests {
         );
         assert_eq!(got.len(), 1);
         assert_eq!(got[0].1, [Some(3), Some(3)]);
+    }
+
+    /// PF2812: a turn whose ends lie nearer each other than a span's stub is long is no stub, at
+    /// a net's distances off its face (coincidence 1e-5, the net's gap 2e-6) as at any other; the
+    /// scrap past a cut that stays within the length is, at either end.
+    #[test]
+    fn a_whole_turn_between_near_ends_is_no_stub() {
+        let (reach, gap) = (1e-5, 2e-6);
+        let turn = Curve::Nurbs(Arc::new(circle(1.3e-5)));
+        let span = Extent1d::new(0.0, 4.0).unwrap();
+        for far in [reach, reach + gap, reach + 2.0 * gap, 1e-3] {
+            let got = pieces(&turn, span, false, TAU, &[(0.0, 7)], far);
+            assert_eq!(got, [(span, [Some(7), None])], "{far}");
+            let got = pieces(&turn, span, false, TAU, &[(4.0, 7)], far);
+            assert_eq!(got, [(span, [None, Some(7)])], "{far}");
+        }
+        // The arc's speed at its ends is sqrt(2): 5e-6 of the parameter is 7.1e-6 long.
+        let cuts = [(5e-6, 1), (4.0 - 5e-6, 2)];
+        let got = pieces(&turn, span, false, TAU, &cuts, reach);
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].1, [Some(1), Some(2)]);
     }
 
     /// PF1769: a closed B-spline's last piece, `[t_n, t_0 + length]`, ends within its turned

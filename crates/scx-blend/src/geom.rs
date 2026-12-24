@@ -8880,8 +8880,29 @@ impl Ctx<'_> {
                     return Ok(false);
                 };
                 for h in hits {
-                    let CurveSurfaceHit::Point { point, .. } = h else {
-                        return Ok(false);
+                    let point = match h {
+                        CurveSurfaceHit::Point { point, .. } => point,
+                        // the rail runs along the cut's surface there, as a round as wide as
+                        // its wall ends along the wall's far edge, on the face across it: the
+                        // cut, on that surface too, is clear where the two are proved to come
+                        // near each other at the rail's end alone (row `PF7063`)
+                        // perf: one search of the cut against the rail's stretch
+                        CurveSurfaceHit::Overlap { t } => {
+                            let (run, cut) = (rail.curve(), rib.curve());
+                            match run.meets_only_at(
+                                t,
+                                cut,
+                                rib.over(),
+                                reach,
+                                l,
+                                2.0 * reach,
+                                self.stop,
+                            ) {
+                                Ok(true) => continue,
+                                Ok(false) => return Ok(false),
+                                Err(_) => return Err(GeomError::Stopped),
+                            }
+                        }
                     };
                     if (point - l).length() <= reach {
                         continue;
