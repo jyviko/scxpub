@@ -9,6 +9,44 @@ fn sloped(face: &scx_brep::Face<'_>) -> bool {
     vertical > 0.1 && vertical < 0.99
 }
 
+/// `out`, a move of `lost` alone by `asked`, says one thing: the walls met at `at` after
+/// `after`. On the plane asked for the face is used up, short of it the part ends there.
+fn says(out: &Done<Moved>, lost: FaceId, at: [f64; 3], after: f64, asked: f64) {
+    let near = |x: Option<Mm>, want: f64| (x.unwrap().mm() - want).abs() < 1e-8;
+    let said = |w: &Warning| match w.kind {
+        WarningKind::FaceUsedUp {
+            at: p,
+            after: a,
+            clear,
+            others: 0,
+        } if asked - after < 1e-8 => {
+            assert_eq!(w.entity, Entity::Face(lost));
+            assert!(near(a, after) && near(clear, 0.), "{w:?}");
+            p
+        }
+        WarningKind::EndedShort {
+            at: p,
+            reached,
+            asked: a,
+            lost: l,
+            what: Ended::Part,
+        } if asked - after > 1e-8 => {
+            assert_eq!(l, Some(lost));
+            assert!(near(reached, after) && near(Some(a), asked), "{w:?}");
+            p
+        }
+        _ => panic!("{w:?}"),
+    };
+    let places: Vec<_> = out.report.warnings.iter().map(said).collect();
+    let [p] = places[..] else {
+        panic!("{:?}", out.report.warnings)
+    };
+    for (got, want) in p.iter().zip(at) {
+        assert!((got.mm() - want).abs() < 1e-7, "{p:?} is not {at:?}");
+    }
+    assert_eq!(out.report.closed, []);
+}
+
 #[test]
 fn parallel_motion_reaches_the_sharp_edge_and_stops_there() {
     let d = Document::default();
@@ -88,6 +126,14 @@ fn parallel_motion_reaches_the_sharp_edge_and_stops_there() {
             for &id in &ids {
                 assert_eq!(out.changes.faces.kept(id).is_empty(), factor >= 1.);
             }
+            // each bevel is said once, on the middle of its sharp edge (row PF7500)
+            if factor < 1. {
+                assert_eq!(out.report.warnings, []);
+            } else if let [id] = ids[..] {
+                says(&out, id, [0., -10., 10.], h, factor * h);
+            } else {
+                assert_eq!(out.report.warnings.len(), 2, "{:?}", out.report.warnings);
+            }
         }
     }
 }
@@ -137,7 +183,234 @@ fn the_end_of_a_triangular_frustum_can_reach_its_apex() {
         ] {
             assert_eq!(out.body.faces().len(), 4);
             assert!((valid(&out.body, cx) - 500. / 3.).abs() < 1e-7);
+            says(&out, lid, [0., 0., 10.], 4., dz);
         }
+    }
+}
+
+/// A 6 x 6 boss 5 high on a 20 cube, its top pulled down onto the cube and 2 past it, a pocket: its four
+/// sides go at one distance and touch, so one warning, after 5, names the first of them.
+#[test]
+fn the_sides_of_a_boss_pulled_into_its_stock_are_said_once() {
+    let d = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&d);
+    let boss = scx_make::block(&frame(-3., -3., 5.), [mm(6.), mm(6.), mm(10.)], cx)
+        .unwrap()
+        .body;
+    let b = scx_boolean::boolean(&cube(cx), &boss, scx_boolean::BooleanOp::Union, cx)
+        .unwrap()
+        .body;
+    let all = |f: &scx_brep::Face<'_>, z: fn(f64) -> bool| f.uses().all(|u| z(u.start().point().z));
+    let top = b.faces().find(|f| all(f, |z| z > 14.9)).unwrap().id();
+    let sides = b
+        .faces()
+        .filter(|f| {
+            f.id() != top && all(f, |z| z > 9.9) && f.uses().any(|u| u.start().point().z > 14.9)
+        })
+        .map(scx_brep::Face::id)
+        .min()
+        .unwrap();
+    for (down, want) in [(4., 8036.), (5., 8000.), (7., 7928.)] {
+        let out = direct::move_faces(&b, &[top], Motion::Offset(mm(-down)), cx).unwrap();
+        assert!((valid(&out.body, cx) - want).abs() < 1e-7, "{down}");
+        if down < 5. {
+            assert_eq!(out.report.warnings, []);
+            continue;
+        }
+        let [w] = &out.report.warnings[..] else {
+            panic!("{down}: {:?}", out.report.warnings)
+        };
+        let WarningKind::FaceUsedUp {
+            at,
+            after: Some(after),
+            others: 3,
+            ..
+        } = w.kind
+        else {
+            panic!("{down}: {w:?}")
+        };
+        assert_eq!(w.entity, Entity::Face(sides));
+        assert!((after.mm() - 5.).abs() < 1e-8 && (at[2].mm() - 10.).abs() < 1e-8);
+    }
+}
+
+/// Two 10 cubes 10 apart, the top of one pushed 15 down: that cube is gone and the other is the
+/// result, with one warning at the middle of what is gone (row PF7500).
+#[test]
+fn a_piece_pushed_away_whole_is_said() {
+    let d = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&d);
+    let [one, two] = [0., 20.].map(|x| {
+        scx_make::block(&frame(x, 0., 0.), [mm(10.); 3], cx)
+            .unwrap()
+            .body
+    });
+    let b = scx_boolean::boolean(&one, &two, scx_boolean::BooleanOp::Union, cx)
+        .unwrap()
+        .body;
+    let top = b
+        .faces()
+        .find(|f| {
+            f.uses().all(|u| {
+                let p = u.start().point();
+                p.z > 9.9 && p.x < 11.
+            })
+        })
+        .unwrap()
+        .id();
+    let by = Motion::Offset(mm(-15.));
+    let outs = [
+        direct::move_faces(&b, &[top], by, cx).unwrap(),
+        scx_local::move_faces(&b, &[top], by, cx).unwrap(),
+    ];
+    for out in outs {
+        assert!((valid(&out.body, cx) - 1000.).abs() < 1e-7);
+        let [w] = &out.report.warnings[..] else {
+            panic!("{:?}", out.report.warnings)
+        };
+        assert_eq!(w.entity, Entity::Face(top));
+        let WarningKind::PieceGone { at, faces: 6 } = w.kind else {
+            panic!("{w:?}")
+        };
+        assert!(at.iter().all(|x| (x.mm() - 5.).abs() < 1e-9), "{at:?}");
+    }
+}
+
+/// The frustum beside a post 20 high, by a move and by a prepared one: its top asked to 11 ends at
+/// 10, and as the post goes on what ends is an arm (row PF7500).
+#[test]
+fn a_top_beside_a_higher_post_ends_an_arm() {
+    let d = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&d);
+    let p = Point3::new;
+    let boss = scx_make::polyhedron(
+        &[
+            p(0., 0., 0.),
+            p(10., 0., 0.),
+            p(0., 10., 0.),
+            p(0., 0., 6.),
+            p(4., 0., 6.),
+            p(0., 4., 6.),
+        ],
+        &[
+            vec![0, 2, 1],
+            vec![3, 4, 5],
+            vec![0, 1, 4, 3],
+            vec![1, 2, 5, 4],
+            vec![2, 0, 3, 5],
+        ],
+        cx,
+    )
+    .unwrap()
+    .body;
+    let mut b = scx_make::block(&frame(-5., -5., -5.), [mm(30.), mm(20.), mm(5.)], cx)
+        .unwrap()
+        .body;
+    let post = scx_make::block(&frame(15., 0., 0.), [mm(5.), mm(5.), mm(20.)], cx)
+        .unwrap()
+        .body;
+    for part in [boss, post] {
+        b = scx_boolean::boolean(&b, &part, scx_boolean::BooleanOp::Union, cx)
+            .unwrap()
+            .body;
+    }
+    let top = b
+        .faces()
+        .find(|f| f.uses().all(|u| (u.start().point().z - 6.).abs() < 1e-8))
+        .unwrap()
+        .id();
+    let by = Motion::Offset(mm(5.));
+    let outs = [
+        direct::move_faces(&b, &[top], by, cx).unwrap(),
+        direct::prepare(&b, &[top], cx)
+            .unwrap()
+            .apply(by, cx)
+            .unwrap(),
+    ];
+    for out in outs {
+        assert!((valid(&out.body, cx) - (3500. + 500. / 3.)).abs() < 1e-7);
+        let [w] = &out.report.warnings[..] else {
+            panic!("{:?}", out.report.warnings)
+        };
+        let WarningKind::EndedShort {
+            at,
+            reached: Some(reached),
+            asked,
+            lost,
+            what: Ended::Arm,
+        } = w.kind
+        else {
+            panic!("{w:?}")
+        };
+        assert_eq!(lost, Some(top));
+        assert!((reached.mm() - 4.).abs() < 1e-8 && (asked.mm() - 5.).abs() < 1e-12);
+        for (got, want) in at.iter().zip([0., 0., 10.]) {
+            assert!((got.mm() - want).abs() < 1e-7, "{at:?}");
+        }
+    }
+}
+
+/// The same frustum upside down as a pocket in a block, its walls meeting 10 deep: the floor, 6
+/// deep, pushed 5 deeper ends 1 short, and what ends is the opening (row PF7500).
+#[test]
+fn a_pocket_floor_pushed_past_its_point_ends_the_opening() {
+    let d = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&d);
+    let p = Point3::new;
+    let tool = scx_make::polyhedron(
+        &[
+            p(0., 0., 0.),
+            p(10., 0., 0.),
+            p(0., 10., 0.),
+            p(0., 0., -6.),
+            p(4., 0., -6.),
+            p(0., 4., -6.),
+        ],
+        &[
+            vec![0, 1, 2],
+            vec![3, 5, 4],
+            vec![0, 3, 4, 1],
+            vec![1, 4, 5, 2],
+            vec![2, 5, 3, 0],
+        ],
+        cx,
+    )
+    .unwrap()
+    .body;
+    let block = scx_make::block(&frame(-5., -5., -20.), [mm(20.); 3], cx)
+        .unwrap()
+        .body;
+    let b = scx_boolean::boolean(&block, &tool, scx_boolean::BooleanOp::Subtract, cx)
+        .unwrap()
+        .body;
+    let floor = b
+        .faces()
+        .find(|f| f.uses().all(|u| (u.start().point().z + 6.).abs() < 1e-8))
+        .unwrap()
+        .id();
+    let out = direct::move_faces(&b, &[floor], Motion::Offset(mm(-5.)), cx).unwrap();
+    assert!((valid(&out.body, cx) - (8000. - 500. / 3.)).abs() < 1e-7);
+    let [w] = &out.report.warnings[..] else {
+        panic!("{:?}", out.report.warnings)
+    };
+    let WarningKind::EndedShort {
+        at,
+        reached: Some(reached),
+        asked,
+        lost,
+        what: Ended::Opening,
+    } = w.kind
+    else {
+        panic!("{w:?}")
+    };
+    assert_eq!(lost, Some(floor));
+    assert!((reached.mm() - 4.).abs() < 1e-8 && (asked.mm() - 5.).abs() < 1e-12);
+    for (got, want) in at.iter().zip([0., 0., -10.]) {
+        assert!((got.mm() - want).abs() < 1e-7, "{at:?}");
     }
 }
 
@@ -661,13 +934,7 @@ fn two_rings(cx: &mut Cx<'_>, slope: f64, shear: f64, e: f64, start: usize) -> (
     (b, lid)
 }
 
-fn advance(
-    b: &Brep,
-    id: FaceId,
-    d: f64,
-    route: u8,
-    cx: &mut Cx<'_>,
-) -> scx_brep::op::Done<scx_local::Moved> {
+fn advance(b: &Brep, id: FaceId, d: f64, route: u8, cx: &mut Cx<'_>) -> Done<Moved> {
     let by = Motion::Offset(mm(d));
     match route {
         0 => direct::move_faces(b, &[id], by, cx).unwrap(),

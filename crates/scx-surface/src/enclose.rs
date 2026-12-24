@@ -127,7 +127,7 @@ impl Surface {
             // A closed net's other copies have their own knots, and one copy meets the
             // next at its cut (PF826).
             Self::Nurbs(n) if n.period(axis).is_some() => {
-                return Some(n.knot_lines(axis, lo, hi).map(|k| k.at).collect());
+                return Some(n.knot_lines(axis, lo, hi)?.map(|k| k.at).collect());
             }
             Self::Nurbs(n) => {
                 let parts = knot_parts(n.knot_vector(axis), lo, hi)?;

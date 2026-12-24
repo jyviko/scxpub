@@ -26,7 +26,7 @@ mod reverse;
 mod split;
 mod transform;
 
-pub(crate) use heal::{joined_geom, larger};
+pub(crate) use heal::{joined_bound, joined_geom, larger};
 
 use std::collections::BTreeSet;
 use std::sync::Arc;

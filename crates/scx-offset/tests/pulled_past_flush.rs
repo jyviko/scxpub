@@ -11,7 +11,7 @@ use core::f64::consts::PI;
 
 use scx_blend::{BlendAsk, Size, blend};
 use scx_boolean::{BooleanOp, boolean};
-use scx_brep::op::{Cx, Outcome, PlainCx, Warning, WarningKind};
+use scx_brep::op::{Cx, Mm, Outcome, PlainCx, WarningKind};
 use scx_brep::{Brep, Document, FaceId};
 use scx_local::Motion;
 use scx_num::fmath::asin;
@@ -100,8 +100,9 @@ fn footed(b: &Brep, foot: impl Fn(Point3) -> bool) -> Brep {
 struct Made {
     body: Brep,
     kept: Vec<usize>,
-    /// What the offset said.
-    said: Vec<Warning>,
+    /// What was used up (row PF7500): after how far, and how many faces. A lump gone whole is
+    /// said once, at no distance.
+    used: Vec<(Option<f64>, usize)>,
 }
 
 /// The ends `picks` of `b` pulled back by `by` in both operations ([`pulled_to`]), an end
@@ -109,13 +110,11 @@ struct Made {
 fn pulled(b: &Brep, picks: &[FaceId], by: f64) -> Made {
     let z = |f: &FaceId| b.face(*f).unwrap().uses().next().unwrap().start().point().z;
     let highest = picks.iter().map(z).fold(f64::NEG_INFINITY, f64::max);
-    let made = pulled_to(b, picks, by, -10. - highest);
-    assert!(made.said.is_empty(), "by {by}: {:?}", made.said);
-    made
+    pulled_to(b, picks, by, -10. - highest)
 }
 
 /// The ends `picks` of `b` pulled back by `by` in both operations: one body and history, the
-/// full check clean, and nothing said by the move. The bodies are the same to the bit, ids included, once
+/// full check clean, and the same said of the faces the end passed, each once. The bodies are the same to the bit, ids included, once
 /// an end has met a parallel face, `flush` on: both operations then come by one rule. Short of
 /// it each has its own route, as before: the ids, surfaces and vertices are the same there too,
 /// not the record of every edge beside the end.
@@ -138,11 +137,19 @@ fn pulled_to(b: &Brep, picks: &[FaceId], by: f64, flush: f64) -> Made {
         picks.iter().map(|&f| c.faces.kept(f).len()).collect()
     };
     assert_eq!(kept(&moved.changes), kept(&offset.changes));
-    assert!(moved.warnings().is_empty(), "by {by}");
+    assert_eq!(moved.warnings(), offset.warnings(), "by {by}");
     let c = run(|cx| scx_check::check(&moved.body, cx, scx_check::Scope::Full)).unwrap();
     assert!(c.list.is_empty(), "by {by}: {:?}", c.list);
+    let said = moved.warnings();
+    let used = said.iter().map(|w| match w.kind {
+        WarningKind::FaceUsedUp { after, others, .. } => (after.map(Mm::mm), others + 1),
+        WarningKind::PieceGone { faces, .. } => (None, faces),
+        _ => panic!("by {by}: {w:?}"),
+    });
+    let mut used: Vec<_> = used.collect();
+    used.sort_by(|a, b| a.partial_cmp(b).unwrap());
     Made {
-        said: offset.warnings().to_vec(),
+        used,
         kept: kept(&moved.changes),
         body: moved.body,
     }
@@ -164,8 +171,20 @@ fn near(got: f64, want: f64, what: &str) {
     assert!((got - want).abs() < 1e-6, "{what}: {got} for {want}");
 }
 
+/// The events of `made` are `want`: each after how far, and how many faces.
+fn used(made: &Made, want: &[(f64, usize)], what: &str) {
+    assert_eq!(made.used.len(), want.len(), "{what}: {:?}", made.used);
+    for (got, want) in made.used.iter().zip(want) {
+        assert!(
+            got.0.is_some_and(|a| (a - want.0).abs() < 1e-8) && got.1 == want.1,
+            "{what}: {got:?} for {want:?}"
+        );
+    }
+}
+
 /// Beside the block: 48 of the end's 144 mm2 is under it. The outer part of the post ends at
-/// 20. Exactly flush was refused by the offset (PF7636).
+/// 20. Exactly flush was refused by the offset (PF7636). The wall under the block is used up at 7,
+/// the other three and the far end at 20.
 #[test]
 fn a_post_beside_the_block_cuts_a_step() {
     let b = with(&[side_post()]);
@@ -183,11 +202,14 @@ fn a_post_beside_the_block_cuts_a_step() {
         let made = pulled(&b, &end, by);
         near(volume(&made.body), v, &format!("by {by}"));
         assert_eq!(made.kept, [usize::from(by < 27.)], "by {by}");
+        let want = [(7., 1), (20., 4)];
+        let passed = usize::from(by >= 7.) + usize::from(by >= 20.);
+        used(&made, &want[..passed], &format!("by {by}"));
     }
 }
 
 /// Under the middle: a pocket of the end's 36 mm2, and at 27 a hole through the block, the
-/// end gone.
+/// end gone. The boss's four walls are used up at 7, in one event.
 #[test]
 fn a_boss_under_the_block_cuts_a_pocket() {
     let b = with(&[boss()]);
@@ -205,6 +227,8 @@ fn a_boss_under_the_block_cuts_a_pocket() {
         near(volume(&made.body), v, &format!("by {by}"));
         assert_eq!(made.body.faces().len(), faces, "by {by}");
         assert_eq!(made.kept, [usize::from(by < 27.)], "by {by}");
+        let want = [(7., 4)];
+        used(&made, &want[..usize::from(by >= 7.)], &format!("by {by}"));
     }
 }
 
@@ -258,7 +282,7 @@ fn round_posts_cut_round_pockets() {
 }
 
 /// Two ends picked, one 7 and one 5 out: each cuts its own 24 mm2 from its own flush, and in
-/// either order.
+/// either order. The four walls of each are used up at its own flush, said apart.
 #[test]
 fn two_ends_each_cut_their_own_area() {
     for far in [-17., -15.] {
@@ -273,8 +297,12 @@ fn two_ends_each_cut_their_own_area() {
             let want = 8000. + 24. * (7. - by) + 24. * (-10. - far - by);
             let made = pulled(&b, &picks, by);
             near(volume(&made.body), want, &format!("{far} by {by}"));
+            let mut walls = vec![(-10. - far, 4), (7., 4)];
+            walls.retain(|w| by >= w.0);
+            used(&made, &walls, &format!("{far} by {by}"));
             picks.reverse();
             let again = pulled(&b, &picks, by);
+            assert_eq!(again.used, made.used, "{far} by {by}, reversed");
             near(
                 volume(&again.body),
                 want,
@@ -393,7 +421,9 @@ fn a_post_of_nets_is_read_as_its_planes() {
 /// A pull that goes on from an earlier one's body gives the body of the whole pull. The boss's
 /// end is a pocket's floor by then, whose walls reach no face ahead: taken on through the
 /// block's top the offset opens it and the direct move refuses, as for any blind pocket, so the
-/// boss stops short of 27 here.
+/// boss stops short of 27 here. At 20 the post's three walls outside the block and its far end are
+/// used up, as in one pull: the step's sides, on the same planes, face the other way. The
+/// pocket's walls run on (row PF7500).
 #[test]
 fn a_second_pull_goes_on_from_the_first() {
     for (post, area, outer) in [(boss(), 36., 0.), (side_post(), 48., 96.)] {
@@ -408,7 +438,9 @@ fn a_second_pull_goes_on_from_the_first() {
                 let made = pulled_to(&half, &at(&half, first - 17.), by - first, far - first);
                 let want = 8000. - area * (by.min(27.) - 7.) + outer * (20. - by).max(0.);
                 near(volume(&made.body), want, &format!("by {first}, to {by}"));
-                assert!(made.said.is_empty(), "by {first}, to {by}: {:?}", made.said);
+                let gone = [(20. - first, 4)];
+                let gone = &gone[..usize::from(outer > 0. && by >= 20.)];
+                used(&made, gone, &format!("by {first}, to {by}"));
                 assert_eq!(made.kept, [usize::from(by < 27.)]);
             }
         }
@@ -416,7 +448,8 @@ fn a_second_pull_goes_on_from_the_first() {
 }
 
 /// The foot of an L, 5 thick, its top pushed down to its bottom and past it: the foot goes, the
-/// upright 5 x 20 x 20 stays.
+/// upright 5 x 20 x 20 stays. The foot's end wall is used up at 5 (row PF7500); its sides and its
+/// bottom are the upright's too.
 #[test]
 fn a_foot_pushed_through_leaves_the_upright() {
     let foot = block([0., 0., 0.], [30., 20., 5.]);
@@ -427,7 +460,11 @@ fn a_foot_pushed_through_leaves_the_upright() {
         let made = pulled_to(&b, &top, by, 5.);
         near(volume(&made.body), v, &format!("by {by}"));
         assert_eq!(made.kept, [kept], "by {by}");
-        assert!(made.said.is_empty(), "by {by}: {:?}", made.said);
+        used(
+            &made,
+            &[(5., 1)][..usize::from(by >= 5.)],
+            &format!("by {by}"),
+        );
     }
 }
 
@@ -637,11 +674,11 @@ fn a_block_pushed_through_itself_leaves_another_lump_whole() {
             near(volume(&made.body), 64., &format!("{lo:?} by {by}"));
             assert_eq!(made.body.faces().len(), 6, "{lo:?} by {by}");
             assert_eq!(made.kept, [0], "{lo:?} by {by}");
-            assert!(made.said.is_empty(), "{lo:?} by {by}: {:?}", made.said);
+            assert_eq!(made.used, [(None, 6)], "{lo:?} by {by}");
         }
         let made = pulled_to(&b, &at(&b, -10.), 19., 20.);
         near(volume(&made.body), 464., &format!("{lo:?} by 19"));
-        assert!(made.said.is_empty(), "{lo:?} by 19: {:?}", made.said);
+        used(&made, &[], &format!("{lo:?} by 19"));
     }
 }
 
@@ -682,7 +719,7 @@ fn turned(profile: &[[f64; 2]]) -> Brep {
 /// A stud of radius 5 stands 10 out of a plate of radius 20, 5 thick. Its end has a chamfer of
 /// a half (row PF7789). Once the end is past the chamfer the stud is the sharp one: the plate
 /// keeps its `2000 PI` and loses `25 PI` for each mm the end is past flush, 5 at the most.
-/// Short of flush the offset says the chamfer is used up after its own half (row PF7500).
+/// The chamfer is used up after its own half, the stud's wall at flush (row PF7500).
 #[test]
 fn a_chamfered_studs_end_pulls_back_as_the_sharp_one_does() {
     let plate = [[0., 0.], [20., 0.], [20., 5.], [5., 5.]];
@@ -700,16 +737,10 @@ fn a_chamfered_studs_end_pulls_back_as_the_sharp_one_does() {
             let made = pulled_to(b, &at(b, 15.), by, 10.);
             near(volume(&made.body), v, &format!("the stud's end by {by}"));
             assert_eq!(made.kept[0], usize::from(by < 15.), "{by}");
-            let used = made.said.iter().map(|w| match w.kind {
-                WarningKind::FaceUsedUp {
-                    after: Some(after),
-                    others: 0,
-                    ..
-                } => (after.mm() - 0.5).abs() < 1e-8,
-                _ => false,
-            });
-            let want = vec![true; usize::from(by < 10. && b.faces().len() == blunt.faces().len())];
-            assert_eq!(used.collect::<Vec<_>>(), want, "{by}: {:?}", made.said);
+            let mut want = vec![(0.5, 1), (10., 1)];
+            want.truncate(1 + usize::from(by >= 10.));
+            let sharp = b.faces().len() == stud.faces().len();
+            used(&made, &want[usize::from(sharp)..], &format!("by {by}"));
         }
     }
 }

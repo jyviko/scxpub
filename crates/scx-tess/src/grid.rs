@@ -3169,6 +3169,7 @@ impl Grid {
             }
         }
         let index = CreaseIndex::of(&self.creases);
+        let mut beside: Option<Vec<[u32; 2]>> = None;
         for &c in &self.creases {
             let span = match c.axis {
                 ParamAxis::U => self.hi.x - self.lo.x,
@@ -3183,19 +3184,22 @@ impl Grid {
                     .filter(|(p, _)| c.across(**p) == c.at)
                     .map(|(_, at)| *at)
                     .collect();
-            for ((((p, at), mesh), pole), by_pole) in
-                s.uv.iter_mut()
-                    .zip(&s.at)
-                    .zip(&s.mesh)
-                    .zip(&s.pole)
-                    .zip(&by_pole)
-            {
-                if c.across(*p) == c.at {
+            for i in 0..s.uv.len() {
+                let (Some(&p), Some(at), Some(mesh), Some(pole), Some(by_pole)) = (
+                    s.uv.get(i),
+                    s.at.get(i),
+                    s.mesh.get(i),
+                    s.pole.get(i),
+                    by_pole.get(i),
+                ) else {
+                    return Err(());
+                };
+                if c.across(p) == c.at {
                     continue;
                 }
-                let foot = c.point(c.along(*p));
-                if (c.across(*p) - c.at).abs() <= tol {
-                    *p = foot;
+                let foot = c.point(c.along(p));
+                if (c.across(p) - c.at).abs() <= tol {
+                    *s.uv.get_mut(i).ok_or(())? = foot;
                     continue;
                 }
                 // A boundary point whose foot on the crease is its own place to the zone is
@@ -3218,15 +3222,43 @@ impl Grid {
                 // it to one place, so there every foot is the point's place to the zone and
                 // says nothing of an edge along the crease; moved, its segment to the pole
                 // runs off its edge across the face (PF3866).
-                if mesh.is_none() || *pole || *by_pole || self.past(&index, c, *p) {
+                //
+                // Nor a point beside the one where the boundary crosses the crease
+                // ([`Grid::crosses_beside`]): the edge is not along it. Where it crosses at a
+                // small angle and is sampled finely, moved it bends the boundary by more than
+                // the edge bends between its samples, and every triangle of it there folds,
+                // whatever is added (PF8454).
+                //
+                // A lattice's point too (PF8206): a row laid a rounding off a knot line left two
+                // rows of points at one place, and the needles between them, facing away, stand
+                // on the crease's stretches, which no flip may turn. It is the surface's own
+                // point, so it takes the foot's place.
+                if *pole || *by_pole || self.past(&index, c, p) {
                     continue;
                 }
                 let place = surface.point(foot);
                 if (place - *at).length() <= self.zone
                     && on.iter().all(|q| (place - *q).length() > self.zone)
                 {
-                    *p = foot;
-                    on.push(*at);
+                    let beside = beside.get_or_insert_with(|| {
+                        let mut b: Vec<[u32; 2]> = s
+                            .segments
+                            .iter()
+                            .flat_map(|&[a, b]| [[a, b], [b, a]])
+                            .collect();
+                        b.sort_unstable();
+                        b
+                    });
+                    if self.crosses_beside(surface, s, beside, (c, tol), i as u32) {
+                        continue;
+                    }
+                    if mesh.is_none() {
+                        on.push(place);
+                        *s.at.get_mut(i).ok_or(())? = place;
+                    } else {
+                        on.push(*at);
+                    }
+                    *s.uv.get_mut(i).ok_or(())? = foot;
                 }
             }
         }
@@ -3371,6 +3403,58 @@ impl Grid {
         s.creases.extend(slits);
         s.sided = true;
         Ok(())
+    }
+
+    /// Whether the boundary through the point `i`, within the zone of the crease `c`, crosses
+    /// it once at a point on it already: followed both ways from `i` until it is farther than
+    /// the zone from the crease, it leaves on opposite sides, never turns back across it, and
+    /// has a point on it (within `tol` in the crease's parameter, what a sample at a crossing
+    /// is off it by). `beside` is each boundary segment both ways round, sorted. A
+    /// boundary that ends, branches or closes within the zone does not cross.
+    fn crosses_beside(
+        &self,
+        surface: &Surface,
+        s: &Points,
+        beside: &[[u32; 2]],
+        (c, tol): (Crease, f64),
+        i: u32,
+    ) -> bool {
+        let next = |k: u32| {
+            let from = beside.partition_point(|b| b[0] < k);
+            let mut two = beside.iter().skip(from).take_while(move |b| b[0] == k);
+            match (two.next(), two.next(), two.next()) {
+                (Some(a), Some(b), None) => Some([a[1], b[1]]),
+                _ => None,
+            }
+        };
+        let off = |k: u32| s.uv.get(k as usize).map(|p| c.across(*p) - c.at);
+        // The side the boundary leaves the crease on, going from `i` to `to`, and whether it
+        // meets a point on the crease before.
+        let leave = |to: u32| -> Option<(bool, bool)> {
+            let (mut from, mut at, mut last) = (i, to, off(i)?);
+            let mut up = None;
+            let mut met = false;
+            while at != i {
+                let x = off(at)?;
+                if x != last && *up.get_or_insert(x > last) != (x > last) {
+                    return None;
+                }
+                met |= x.abs() <= tol;
+                let foot = surface.point(c.point(c.along(*s.uv.get(at as usize)?)));
+                if (foot - *s.at.get(at as usize)?).length() > self.zone {
+                    let up = up?;
+                    return (up == (x > 0.0)).then_some((up, met));
+                }
+                last = x;
+                let [a, b] = next(at)?;
+                (from, at) = (at, if a == from { b } else { a });
+            }
+            None
+        };
+        let Some([a, b]) = next(i) else {
+            return false;
+        };
+        matches!((leave(a), leave(b)), (Some((x, m)), Some((y, n))) if x != y && (m || n))
     }
 
     /// Whether a crease of `c`'s axis other than `c` lies between `p` and `c`, ends included:

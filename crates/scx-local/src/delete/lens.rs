@@ -66,6 +66,7 @@ use scx_ssi::analytic::Contact;
 use scx_surface::{Cone, Surface};
 use std::collections::{BTreeMap, BTreeSet};
 
+use super::ball_gap::{self, Closed};
 use super::{
     Cut, DeleteUnsupported, Ins, NewEdge, Plan, Run, arc_near, bound_use, collapse_reach,
     edge_middle, extend, face_curves, gap_edge, grown_reach, growth, nth, on_axis, piece_through,
@@ -88,6 +89,12 @@ pub(super) fn close(
     let [r0, r1] = runs else { return Ok(None) };
     if r0.face == r1.face {
         return Err(DeleteUnsupported::RepeatedNeighbour { face: r0.face }.into());
+    }
+    // A ball's gap beside another flat, its seam or a pole in it.
+    match ball_gap::close(work, faces, runs, given.0, plan)? {
+        Closed::Patch(patch) => return Ok(Some(patch)),
+        Closed::Tie => return Ok(None),
+        Closed::Other => {}
     }
     for r in runs {
         let s = body

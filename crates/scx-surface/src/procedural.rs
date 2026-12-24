@@ -672,12 +672,6 @@ fn arc_controls<T: Ring>(o: Point3<T>, a: Vec3, b: Vec3, range: Extent1d) -> Con
 /// ([`Arcs::bezier`]: a handful of `f64` operations on values of at most 2): 16 roundings.
 const ARC_PAD: f64 = 16.0 * f64::EPSILON;
 
-/// The most, in radians, the arcs of a net run on past their breaks may be off the definition at
-/// the same parameter, along one direction, both ends of it together ([`Arcs::runs_on`]). It is
-/// an allowance for that angle alone, given to each direction by itself; the rounding of
-/// evaluating the arc comes on top of it.
-const SAME_UV: f64 = 4.0 * f64::EPSILON;
-
 impl Profile {
     /// The generator `curve` over `range` (in the curve's own parameter: radians for a
     /// conic).
@@ -3612,8 +3606,9 @@ impl Procedural {
     /// rounding at either end, so that the arc before the break runs on to that end
     /// ([`Arcs::runs_on`]). Cut out of whole quarter arcs, such an end would keep a span of its
     /// own a few ulps long, on which no Newton step or box test can place a point. Only where the
-    /// net then keeps the definition's points at the same uv ([`SAME_UV`]): many turns from zero
-    /// the ulps of the parameter are a real part of an arc, and the quarter arcs stay.
+    /// net then keeps the definition's points at the same uv ([`crate::to_nurbs::SAME_UV`]): many
+    /// turns from zero the ulps of the parameter are a real part of an arc, and the quarter arcs
+    /// stay.
     fn runs_on(&self, axis: ParamAxis, want: Extent1d, pd: ParamDomain) -> bool {
         let (min, max) = (want.min(), want.max());
         let inside = match pd {
@@ -3625,7 +3620,7 @@ impl Procedural {
             && min.abs().max(max.abs()) < 1e9
             && self
                 .arcs_along(axis)
-                .is_some_and(|a| a.runs_on(min, max, SAME_UV))
+                .is_some_and(|a| a.runs_on(min, max, crate::to_nurbs::SAME_UV))
     }
 
     /// The quarter arcs the exact net is made of along `axis`: a revolution's turn, and a

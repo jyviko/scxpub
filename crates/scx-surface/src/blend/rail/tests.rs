@@ -15,7 +15,9 @@ use scx_nurbs::{Approach, KnotVector, NurbsCurve};
 use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
 
 use super::super::{Blend, Section, Side, Size, Support};
-use super::{KnotLine, RailError, RailJoint, RailKnot, RailSpan, secant, station};
+use super::{
+    KnotLine, RailError, RailJoint, RailKnot, RailSpan, SURFACE_EXTENSION, secant, station,
+};
 use crate::{Cone, Cylinder, Plane, Surface};
 
 const UP: Vec3 = Vec3::new(0.0, 0.0, 1.0);
@@ -797,15 +799,18 @@ fn a_supports_trace_domain_is_its_own_grown_by_half_its_size() {
             NurbsSurface::new(ku, kv, Net::new(2, 2, points).unwrap(), None).unwrap(),
         ))
     };
-    assert_eq!(extended(&sheet(false)), [[0.0, 8.0], [-0.5, 1.5]]);
+    assert_eq!(
+        extended(&sheet(false), SURFACE_EXTENSION),
+        [[0.0, 8.0], [-0.5, 1.5]]
+    );
     let tri = sheet(true);
     assert!(tri.collapsed_side(scx_nurbs_surface::Boundary::UMin));
-    assert_eq!(extended(&tri), [[2.0, 8.0], [-0.5, 1.5]]);
+    assert_eq!(extended(&tri, SURFACE_EXTENSION), [[2.0, 8.0], [-0.5, 1.5]]);
     let plane = Surface::Plane(Plane::new(
         Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap(),
     ));
     let all = [f64::NEG_INFINITY, f64::INFINITY];
-    assert_eq!(extended(&plane), [all, all]);
+    assert_eq!(extended(&plane, SURFACE_EXTENSION), [all, all]);
 }
 
 /// Row PF5642: the pin's `ClipLine` on one axis of `[0, 8]`. A step whose end stays inside
@@ -1018,7 +1023,7 @@ fn a_piece_cut_at_a_knot_line_is_traced_over_its_whole_supports_domain() {
     let (b, line, _) = wall_round(0.3);
     let all = [f64::NEG_INFINITY, f64::INFINITY];
     let whole = [[[-4.0, 4.0], [-0.5, 1.5]], [all, all]];
-    assert_eq!(b.trace_domains(), whole);
+    assert_eq!(b.trace_domains(SURFACE_EXTENSION), whole);
     for below in [true, false] {
         let piece = b.piece(line, below).unwrap();
         let Surface::Nurbs(n) = piece.supports()[0].surface() else {
@@ -1026,7 +1031,81 @@ fn a_piece_cut_at_a_knot_line_is_traced_over_its_whole_supports_domain() {
         };
         let d = n.domain();
         assert_eq!(d.min().x, if below { -2.0 } else { 0.0 }, "{d:?}");
-        assert_eq!(piece.trace_domains(), whole);
+        assert_eq!(piece.trace_domains(SURFACE_EXTENSION), whole);
+    }
+}
+
+/// Row `PF7502`: a piece of a net with a period, cut at a knot line or at the cut on any copy, is
+/// the net as points are read on it, up to the cuts either side of it. The net's end rows are
+/// `2e-8` apart, so a row put in the other's place would show. A second cut keeps the first.
+#[test]
+fn a_piece_of_a_periodic_net_is_the_net_up_to_its_cuts() {
+    let ring = [
+        [2.0, 0.0],
+        [2.0, 3.0],
+        [-2.0, 3.0],
+        [-2.0, 0.0],
+        [2.0 + 2e-8, 0.0],
+    ];
+    let points = ring
+        .iter()
+        .flat_map(|&[x, y]| [0.0, 1.0].map(|z| [x, y, z]));
+    let n = NurbsSurface::new(
+        KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 2.0, 3.0, 3.0, 3.0]).unwrap(),
+        KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+        Net::new(5, 2, points.collect()).unwrap(),
+        None,
+    )
+    .unwrap()
+    .with_stated_period(ParamAxis::U)
+    .unwrap();
+    let (b, _, _) = wall_round(0.3);
+    let mut supports = b.supports().clone();
+    supports[0] = Support::new(
+        Arc::new(Surface::Nurbs(Arc::new(n.clone()))),
+        supports[0].side(),
+        supports[0].rail().clone(),
+    );
+    let b = Blend::new(supports, b.spine().clone(), b.size().clone(), b.section()).unwrap();
+    let line = |knot: f64| KnotLine {
+        support: 0,
+        axis: ParamAxis::U,
+        knot,
+    };
+    let is_the_net = |piece: &Blend, lo: f64, hi: f64| {
+        let Surface::Nurbs(p) = piece.supports()[0].surface() else {
+            panic!("the piece is a NURBS surface");
+        };
+        for k in 0..=64 {
+            let at = [lo + (hi - lo) * f64::from(k) / 64.0, 0.5];
+            let side = if k == 64 {
+                Approach::Below
+            } else {
+                Approach::Above
+            };
+            let sides = [side, Approach::Above];
+            let (p, q) = (p.point(at, sides).unwrap(), n.point(at, sides).unwrap());
+            let off = (0..3).map(|i| (p[i] - q[i]).abs()).fold(0.0, f64::max);
+            assert!(off < 1e-14, "{lo}..{hi} at {at:?}: {off:e}");
+        }
+        p.knot_vector(ParamAxis::U).ends()
+    };
+    for lap in [-6.0, -3.0, 0.0, 3.0, 6.0] {
+        // the cut that starts the copy, then a line inside it, and the cut that ends it
+        let start = b.piece(line(lap), false).unwrap();
+        assert_eq!(is_the_net(&start, lap, lap + 3.0).0, lap);
+        let on = b.piece(line(lap + 1.0), false).unwrap();
+        assert_eq!(is_the_net(&on, lap + 1.0, lap + 3.0).0, lap + 1.0);
+        let end = b.piece(line(lap + 3.0), true).unwrap();
+        assert_eq!(is_the_net(&end, lap, lap + 3.0).1, lap + 3.0);
+        // cut again, at the end of the copy from below and across the cut from above
+        let both = on.piece(line(lap + 3.0), true).unwrap();
+        let ends = is_the_net(&both, lap + 1.0, lap + 3.0);
+        assert_eq!(ends, (lap + 1.0, lap + 3.0));
+        let next = on.piece(line(lap + 3.0), false).unwrap();
+        assert_eq!(is_the_net(&next, lap + 3.0, lap + 6.0).0, lap + 3.0);
+        let back = end.piece(line(lap), true).unwrap();
+        assert_eq!(is_the_net(&back, lap - 3.0, lap).1, lap);
     }
 }
 

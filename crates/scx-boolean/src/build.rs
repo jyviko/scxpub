@@ -2872,9 +2872,8 @@ fn joined_of(m: &Imprint, faces: &[FaceId], survivor: FaceId) -> Joined {
 
 /// Whether the surfaces of two kept faces' operand faces coincide over their uv boxes.
 ///
-/// The merge does not depend on which face is met first. For two planes the closed form
-/// (`section::plane_plane`) finds them one place where either face's box lies on the other
-/// plane (PF3191), so each box is also tested on the other plane: two planes a hair apart in
+/// The merge does not depend on which face is met first. For two planes each face's box is
+/// tested on the other's plane: two planes a hair apart in
 /// angle are one over a short face's box and apart over a long one's (PF2592, a sweep's run
 /// carried 0.008 mm past a corner of 2.3e-5 rad beside the next run's 30 mm wall, 6.9e-4 mm
 /// off at its far end), and one merged face would be written on the survivor's plane and
@@ -2893,21 +2892,12 @@ fn coincide(ops: Operands<'_>, k0: Kept, k1: Kept) -> Result<bool, BooleanError>
         return Ok(false);
     };
     let (s0, s1, a0, a1) = (f0.surface(), f1.surface(), f0.accuracy(), f1.accuracy());
-    let coincident = |x| matches!(x, Closed::Solved(Intersection::Coincident(_)));
-    if !coincident(ops.closed_form(
-        [s0, s1],
-        [&u0, &u1],
-        a0,
-        a1,
-        crate::geom::rims([f0, f1], ops.a.resolution()),
-    )?) {
-        return Ok(false);
-    }
-    // Two planes: the closed form finds them one place where either face's box lies on the
-    // other plane, as two faces meeting are one place wherever they overlap (PF3191). A merge
-    // writes both faces on one plane, so it needs each box on the other plane (PF2592: a
-    // 0.008 mm lead wall 2.3e-5 rad off a 30 mm wall, 6.9e-4 mm apart at its far edge, stays
-    // two faces). perf: eight corner heights per pair of plane faces found coincident.
+    // Two planes: a merge writes both faces on one plane, so it needs each box on the other
+    // plane (PF2592: a 0.008 mm lead wall 2.3e-5 rad off a 30 mm wall, 6.9e-4 mm apart at its
+    // far edge, stays two faces). The closed form is not asked: it finds two planes one place
+    // only where the faces overlap (PF3191), and two that a closed gap brought together end
+    // short of each other by the width of its rim (PF8382). They share an edge of the result,
+    // which is what makes them neighbours. perf: eight corner heights per pair of plane faces.
     if let (Surface::Plane(p0), Surface::Plane(p1)) = (s0, s1) {
         // Nor may a corner move: an edge of the absorbed face goes where its other face meets the
         // survivor's plane, its height off that plane over the sine of the angle between the two,
@@ -2918,6 +2908,16 @@ fn coincide(ops: Operands<'_>, k0: Kept, k1: Kept) -> Result<bool, BooleanError>
             && box_on(p1, &u1, p0, tol)
             && corners_stay(ops.of(k0.side), f0, p1, tol)
             && corners_stay(ops.of(k1.side), f1, p0, tol));
+    }
+    let coincident = |x| matches!(x, Closed::Solved(Intersection::Coincident(_)));
+    if !coincident(ops.closed_form(
+        [s0, s1],
+        [&u0, &u1],
+        a0,
+        a1,
+        crate::geom::rims([f0, f1], ops.a.resolution()),
+    )?) {
+        return Ok(false);
     }
     // Other kinds both ways round, so the answer does not hang on which face is met first.
     // perf: a second closed form per pair of faces met across an edge, asked only when the
@@ -4715,7 +4715,8 @@ struct Join {
     interval: Extent1d,
     ends: [VertexId; 2],
     faces: Vec<FaceId>,
-    /// The joined edge's accuracy ([`joined_accuracy`]).
+    /// The joined edge's accuracy ([`joined_accuracy`]), true of both pieces
+    /// ([`Draft::joined_record`](scx_brep::Draft::joined_record)).
     accuracy: Option<Arc<Recorded>>,
     /// Whether `gone` was read [`backwards`]: its uses' pcurves run the other way.
     turned: bool,
@@ -4839,8 +4840,10 @@ fn join_plan(ops: Operands<'_>, m: &Imprint, v: VertexId, e0: EdgeId, e1: EdgeId
     if beside {
         return None;
     }
-    // What the joined edge claims covers both pieces ([`joined_accuracy`]).
+    // The larger of what the pieces claim ([`joined_accuracy`]), and how far the joined curve
+    // lies from the piece it was not taken from.
     let accuracy;
+    let mut by = 0.0;
     let one_curve = !turned
         && c0 == c1
         && Recorded::larger_covers(
@@ -4867,14 +4870,41 @@ fn join_plan(ops: Operands<'_>, m: &Imprint, v: VertexId, e0: EdgeId, e1: EdgeId
         // One line within the edges' coincidence: every end of both pieces lies that near
         // the kept line, so the absorbed piece runs along it nowhere farther (a near-coplanar
         // front merged across its jog, §14.42). The joined edge claims the larger of the two
-        // pieces' accuracies ([`joined_accuracy`]), so it covers each (PF1179: a joined top's
-        // run, one piece on the plane, the other recorded its gap off it).
+        // pieces' accuracies ([`joined_accuracy`]; PF1179: a joined top's run, one piece on the
+        // plane, the other recorded its gap off it) and the distance between the lines, which
+        // is in neither (row PF8402): past the rounding of copies, as for circles.
         let reach = ops.coincidence(recorded(first.accuracy()), recorded(second.accuracy()));
         let (line, i) = lines_run_on((l0, *i0), (l1, *i1), runs_in, reach)?;
         accuracy = joined_accuracy(first.accuracy(), second.accuracy());
+        let (gone, over) = if runs_in { (l1, i1) } else { (l0, i0) };
+        by = [over.min(), over.max()]
+            .map(|t| {
+                (gone.point(t) - line.origin())
+                    .cross(line.direction())
+                    .length()
+            })
+            .into_iter()
+            .fold(0.0, f64::max)
+            / line.direction().length();
+        if by <= rounding_of_copies(ops.size()).mm() {
+            by = 0.0;
+        }
         (Curve::Line(line), i)
     } else {
         return None;
+    };
+    let mut faces: Vec<FaceId> = fa.into_iter().map(|f| f.0).collect();
+    faces.dedup();
+    // A length stated is one of both pieces. A pair that states none lies within the resolution.
+    let accuracy = match accuracy {
+        Some(r) if r.stated().is_some() => Some(m.draft.joined_record(
+            r,
+            [keep.id(), gone.id()],
+            &faces,
+            Length::from_mm(by),
+            (ops.a.resolution().zone(), m.proofs),
+        )?),
+        r => r,
     };
     Some(Join {
         keep: keep.id(),
@@ -4882,7 +4912,7 @@ fn join_plan(ops: Operands<'_>, m: &Imprint, v: VertexId, e0: EdgeId, e1: EdgeId
         curve,
         interval,
         ends,
-        faces: fa.into_iter().map(|f| f.0).collect(),
+        faces,
         accuracy,
         turned,
         one_curve,
@@ -4922,9 +4952,10 @@ fn circles_run_on(
     Some((run, accuracy))
 }
 
-/// The accuracy an edge joined from two pieces of one curve claims: the larger of theirs,
-/// so it covers each piece, Sampled where either is ([`Basis::join`]); `None` only where
-/// both are exact.
+/// The larger of the accuracies two pieces of one curve claim, Sampled where either is
+/// ([`Basis::join`]); `None` only where neither has a record. Beside a piece that states none it
+/// is a claim of the other alone: [`join_plan`] raises it to what is true of both
+/// ([`Draft::joined_record`](scx_brep::Draft::joined_record)).
 fn joined_accuracy(a: Option<&Recorded>, b: Option<&Recorded>) -> Option<Arc<Recorded>> {
     match (a, b) {
         (None, None) => None,
@@ -4956,8 +4987,7 @@ fn apply_join(
     doc: Document,
     uses: &mut BTreeMap<FaceId, KeptUses>,
 ) -> Result<bool, BooleanError> {
-    let mut faces = j.faces.clone();
-    faces.dedup();
+    let faces = j.faces.clone();
     for &f in &faces {
         let view = m.draft.face(f).ok_or_else(defect)?;
         if turns_past_check(view.surface(), &j.curve, j.interval, doc.resolution()) {
@@ -5011,7 +5041,7 @@ fn apply_join(
                 j.keep,
                 j.gone,
                 j.one_curve,
-                &doc,
+                (&doc, m.proofs),
             );
         }
         taken.push((f, pieces));

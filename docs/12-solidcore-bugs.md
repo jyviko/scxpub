@@ -263,6 +263,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`deform-rational-end-tangent-weighted`](#deform-rational-end-tangent-weighted): moving a rational spline's end with a tangent asked gives another tangent.
 - [`spline-corner-side`](#spline-corner-side): the closest point of a control spline at a corner gets its side from whichever span was searched first.
 - [`check-folds-from-closed-net`](#check-folds-from-closed-net): the surface check calls a closed spline surface folded wherever its control net turns back, though the surface does not.
+- [`sharp-seam-read-through-its-gap`](#sharp-seam-read-through-its-gap): whether a closed spline surface that doubles back at its seam is called folded depends on which way its end rows miss each other by rounding.
 - [`curve-check-end-pair-reads-start-pair`](#curve-check-end-pair-reads-start-pair): the curve check's test for coincident last control points reads the first pair, so it never fails on its own.
 - [`line-test-reads-rounded-poles`](#line-test-reads-rounded-poles): the exact line test of a rational curve rounds each pole's quotient, so far from the origin a curve is called straight at a tolerance it does not keep.
 - [`straight-seam-zero-speed-radius`](#straight-seam-zero-speed-radius): the curve check fails a straight line on its radius at a stopped tangent end, though a line has no curvature.
@@ -1047,7 +1048,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - Input: the case lab's `angled_corner_block` with `corner_size` 10, `hole` chamfer, `hole_size` 1 (row `PF6697`, from PR #282 by @N3MI-DG): a bore of radius 9 through a block's corner, cut back by two planes leaning 24.095 degrees whose shared edge is rounded 15. The bore's rim is an open chain of three edges, on a plane, the round and the other plane. The faces' normals part by 72.9 degrees at its ends and 26.6 in its middle.
 - Truth (ruling D59, each foot the size along its own face at every station): the chamfer removes 8.785122 from 71458.787131, leaving 71450.002010. Integrated without a kernel in two ways, the wedge swept along the rim (8.785121401) and the chamfer's face seen from above (8.785121856). The two share the feet and the clip at the corner's round. On a level top both give the closed form `(pi / 2) (s^2 / 2) (9 + s / 3)` a quarter, 7.330382858.
 - solidcore (pin 54472e42f5): 71454.228797, removing 4.558334, 0.52 of the truth, valid. `two_offsets.rs` holds a single open edge at every station (T-7073) and leaves a chain of more than one at one offset (`on_chain.len() > 1`), marked there as a compromise.
-- scx: the same fault on main, 71454.228525 (4.558606), reported clean; the two kernels' agreement is no check here. scx also keeps one pair of offsets on a single open edge, where the pin does not: at `corner_size` 15 the rim is one edge, and size 0.5 removes 1.521704 in truth, 1.526278 in the pin and 6.253822 in scx. Size 1 removes 6.388563 in truth; the pin refuses it (`TooLarge`) and scx removes 27.070406. With every face as NURBS the pin refuses size 0.5 as well (`BlendFailed`), and scx refuses size 1 (`blend_too_large`). Row `PF1992` holds the size at every station.
+- scx: the same fault on main, 71454.228525 (4.558606), reported clean; the two kernels' agreement is no check here. scx also keeps one pair of offsets on a single open edge, where the pin does not: at `corner_size` 15 the rim is one edge, and size 0.5 removes 1.521704 in truth, 1.526278 in the pin and 6.253822 in scx. Size 1 removes 6.388563 in truth, leaving 71386.890398; the pin refuses it (`TooLarge`) and scx removes 27.070406. With every face as NURBS the pin refuses size 0.5 as well (`BlendFailed`), and scx refuses size 1 (`blend_too_large`). Row `PF1992` holds the size at every station.
 - Second input (row PF7384, from PR #315 by @N3MI-DG): the case lab's `spindles` with `bodies` `axes`, three spindles 40 long and 10 across on x, y and z, joined; the twelve valleys between them chamfered 1 in one call. The wedge between two spindles opens from 102.8 degrees at a valley's middle to 127.6 at its corners, where three valleys meet. Truth (D59 at every station, the chamfers mitred at the corners): 3808.8956, that is 43.9658 over the join's 3764.929775500. Integrated without a kernel in two ways that share no code, sections square to the valley (3808.895621) and slices level with one axis (3808.895602 on the finest grid). solidcore (0711cd35e3): valid, 3799.180043 with the x spindle's seam turned 90 degrees and 3799.943247 with every seam at 0, though a seam moves nothing: 9.72 and 8.95 short. scx: 3796.124559, 12.77 short, built with warnings; one fixed offset of 1.2835 along each valley gives 3795.971 (row PF1992). Which offsets solidcore took was not traced.
 - Evidence: `crates/scx-lab/tests/angled_corner_block.rs`; the case's points `rim_chamfer_*`.
 - Seen: pin 54472e42f5.
@@ -8054,3 +8055,32 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
   "bad loop orientation" or a gap in uv, and the same with the turned ball as a net; at the third 380.06 for 904.78, whichever is a net. The other orders of the first two are right.
 - scx (PF7889, PF8328): right and Full clean at all of these, nets too, but the first turn with the turned ball's net first, which it refuses.
 - Evidence: crates/scx-boolean/tests/pole_nets.rs. Row: PF8328. Seen: pin c72e97cac7.
+
+### `crossing-ball-flat-refused-beside-a-hair-of-a-flat`
+
+**One of two crossing flats on a ball cannot be deleted at some places where a tiny flat barely crosses the other, though its neighbours can.**
+- Input: a ball of radius 11 about the origin, its pole on +z; a flat 10.9999 from the centre and one at 8, 0 or -3, their rims crossing by 1e-3 rad. The first
+  flat leans 0, 57 or 90 degrees from the pole toward the seam, the second stands in the seam's plane. Deleted: the tiny flat where the other is at 0 or -3, the
+  flat at 8 where that is the other.
+- Truth: the ball less the cap of the flat that stays, 5575.27976 less pi (11 - d)^2 (22 + d) / 3 mm3.
+- solidcore (pin d917cbe37f, the application's fixes on, run): refused in 14 of 864 deletes swept, 13 of them with the second flat in the seam's plane; the other 850 right.
+- Not looked for: the cause.
+- scx (PF8300): builds all 14, right volume.
+- Row: none (scx right). Seen: pin d917cbe37f.
+### `sharp-seam-read-through-its-gap`
+
+**Whether the surface check calls a closed spline surface that doubles back at its seam folded depends on which way rounding moved its last row off its first.**
+- Input: a cubic wall 4 high over the closed section (0, 0), (2, 0), (6, -2), (8, 1), (5, 3), (2, 0), (0, 0), inner knots 0.25, 0.5, 0.75; its last row moved by 5e-12 in the section's plane.
+- Truth: the section leaves its seam along x and comes back to it nearly along -x: a turn of 180 degrees without the 5e-12, and still over 170 with it.
+- solidcore (d917cbe37f, read; its rule was copied and run on nets of this kind, solidcore itself was not run): with the end rows equal, or the gap along the section, folded; with the gap across it, sound. Its `seam_turns_back` wants a reversal between the two steps beside the seam and one read through the gap as well, so that passing over the gap refuses nothing more than before.
+- scx (PF8404): folded each time. The closing gap gives no direction, and the last and the first step beside it are compared as they are.
+- Row: none (scx right). Evidence: crates/scx-surface/src/health/tests.rs `a_closed_net_that_doubles_back_at_its_seam_is_flagged`.
+### `steep-leaning-gap-union-status`
+
+**solidcore fails to unite some blocks a thin leaning gap apart where the wall leans far over, and one of them in one operand order only.**
+
+- Input: a block `x >= 3 z` and a block `x <= 3 z - d` over heights 0 to 3 (the walls 72 degrees from upright), the gap 0.9 of the resolution square to the walls. The right block is 5 deep. The left one is 3 deep and stands inside that depth; or 5 deep, shifted by 2; or 6 deep and 2 high, overlapping at a corner. The union.
+- Truth: the gap is under the resolution and closes: one solid, its volume the two blocks' and the gap's.
+- solidcore (d917cbe37f, every fix on, run): `Status(1001)` for the first in both orders and for the other two with the right block first. With the left block first those two are built, 12 faces, valid. At 0.99 of the resolution it builds all of them.
+- scx (PF8382): builds all of them in both orders, 12 faces, clean under the Full check.
+- Row: none (scx right). Evidence: a probe of both programs on the same numbers; the shapes at 45 and 11 degrees, which both build, are in crates/scx-boolean/tests/leaning_gap.rs.

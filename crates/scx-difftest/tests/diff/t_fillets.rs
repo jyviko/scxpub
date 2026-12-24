@@ -4150,7 +4150,7 @@ fn the_size_named_beside_the_bore_s_strip_builds() {
 /// (`trace::centre::mitre`), and the run on it is closed form (`closed::mitre`, slice 2):
 /// each rail the spine's affine image, so `R` just below `r` (`pt-2b540f49`, `pt-c8f98506`)
 /// no longer marches toward the seam's vanishing top. Each builds the pin's volume and counts,
-/// a solid with no Full-check finding and no owed tag; the check leaves the two legs' cylinders against the
+/// a solid with no Full-check finding, owing only its net's floor spans (row PF8087); the check leaves the two legs' cylinders against the
 /// seam's net round undecided (the general intersector refuses a procedural operand), row
 /// PF2335, except where the corner pole read decides them (PF2643, below).
 #[expect(
@@ -4204,7 +4204,8 @@ fn a_spline_mitre_round_runs_on_the_centre_ellipse(name: &str, pin: f64, nets: u
         panic!("{name}: {} {}", land.category(), land.why());
     };
     assert_eq!(contract, &Ok(()), "{name}");
-    assert_eq!(*owed, None, "{name}");
+    // row PF8087: the net's spans that stopped at the bisection floor, said on its rails
+    assert_eq!(*owed, Some(Owed::NetSpanFloor), "{name}");
     let v = volume.clone().expect("the volume");
     assert!(
         (v - pin).abs() <= 1e-9 * pin,

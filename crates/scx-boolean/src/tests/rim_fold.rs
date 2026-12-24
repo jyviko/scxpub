@@ -17,7 +17,10 @@ use scx_surface::Surface;
 use scx_testkit::bodies::made::{block, cylinder};
 
 use super::{pt, run};
+use crate::boolean::Interference;
+use crate::cells::Rule;
 use crate::geom::Operands;
+use crate::mouth::Pinch;
 use crate::rim_touch::fold;
 use crate::{BooleanOp, boolean};
 
@@ -83,6 +86,14 @@ fn points(a: &Brep, b: &Brep) -> [usize; 2] {
     [before, met.points.len()]
 }
 
+fn area(b: &Brep) -> f64 {
+    let acc = scx_mass::RelAccuracy::new(1e-12).unwrap();
+    let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+    scx_mass::area(b, acc, &mut Scratch::new(), &mut budget, &stop)
+        .unwrap()
+        .value
+}
+
 /// A rod capped by the plane, falling away from the rod beside it as in the row.
 fn capped() -> Brep {
     cut(&rod(0.0, -20.0, 90.0, 1.0), &above(), BooleanOp::Subtract)
@@ -94,17 +105,69 @@ fn a_whole_rods_cap_takes_the_seams_crossing_in() {
     assert_eq!(before, after + 1);
 }
 
-/// A slanted patch outside a post, open but for one arc on the post's own open wall. The near
-/// seam of a rod 5e-6 off the post crosses it 1.6e-5 under the arc, and the rod cuts it all the way
-/// round, clear of its free edges.
-#[test]
-fn an_open_aprons_crossing_stays() {
+/// A block under the slanted plane with a groove, the post's place, down its side: the local geometry of a post and
+/// its flange, with the material on the other side of both.
+fn grooved() -> Brep {
     let under = cut(
         &upright([0.0, -40.0, -400.0], [60.0, 80.0, 500.0]),
         &above(),
         BooleanOp::Subtract,
     );
-    let grooved = cut(&under, &rod(0.0, -500.0, 700.0, 2.0), BooleanOp::Subtract);
+    cut(&under, &rod(0.0, -500.0, 700.0, 2.0), BooleanOp::Subtract)
+}
+
+/// A rod 5e-6 off the groove stands in the block's material: no crevice, but a wall of 5e-6 between two voids'
+/// places. The union keeps the seam's crossing of the slanted top, and adds the rod above it alone.
+#[test]
+fn a_seams_crossing_of_a_grooved_top_stays_in_a_union() {
+    let block = grooved();
+    let (d, top) = (5e-6, 40.0);
+    let slope = fmath::tan(73.0_f64.to_radians());
+    let added = PI * R * R * (top - LEVEL + (R + d) * slope);
+    let whole = volume(&block) + added;
+    for seam in [PI, 1.0] {
+        let b = rod(2.0 * R + d, -60.0, top + 60.0, seam);
+        for (x, y) in [(&block, &b), (&b, &block)] {
+            let mut met = run(x, y).unwrap();
+            let crossings = |m: &Interference| -> Vec<Point3> {
+                (m.points.iter().filter(|p| !p.tangent))
+                    .map(|p| p.at)
+                    .collect()
+            };
+            let before = crossings(&met);
+            assert!(!before.is_empty());
+            met.pinch = Pinch::of(&Rule::of(BooleanOp::Union));
+            let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+            fold(
+                Operands { a: x, b: y },
+                &mut met,
+                ThinLens::Cross,
+                &mut budget,
+                &stop,
+            )
+            .unwrap();
+            assert_eq!(before, crossings(&met), "seam {seam}");
+            let one = cut(x, y, BooleanOp::Union);
+            let off = volume(&one) - whole;
+            assert!(off.abs() < 1e-11 * whole, "seam {seam}: {off}");
+        }
+    }
+}
+
+fn volume(b: &Brep) -> f64 {
+    let acc = scx_mass::RelAccuracy::new(1e-13).unwrap();
+    let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+    scx_mass::volume(b, acc, &mut Scratch::new(), &mut budget, &stop)
+        .unwrap()
+        .value
+}
+
+/// A slanted patch outside a post, open but for one arc on the post's own open wall. The near
+/// seam of a rod 5e-6 off the post crosses it 1.6e-5 under the arc, and the rod cuts it all the way
+/// round, clear of its free edges.
+#[test]
+fn an_open_aprons_crossing_stays() {
+    let grooved = grooved();
     let apron = sheet(&grooved, |s| match s {
         Surface::Cylinder(_) => true,
         Surface::Plane(p) => p.frame().z().x.abs() > 0.1 && p.frame().z().z.abs() > 0.1,
@@ -117,10 +180,26 @@ fn an_open_aprons_crossing_stays() {
     assert_eq!(flat.loops().count(), 1);
     assert!(flat.uses().any(|u| u.edge().fins().count() == 1));
     let b = rod(2.0 * R + 5e-6, -60.0, 100.0, PI);
-    let [before, after] = points(&apron, &b);
-    assert_eq!(before, after);
-    let [before, after] = points(&b, &apron);
-    assert_eq!(before, after);
+    // the seam's touch on the arc goes (PF8128), its crossing of the patch does not
+    for (x, y) in [(&apron, &b), (&b, &apron)] {
+        let ops = Operands { a: x, b: y };
+        let mut met = run(x, y).unwrap();
+        let crossings = |m: &Interference| -> Vec<Point3> {
+            (m.points.iter().filter(|p| !p.tangent))
+                .map(|p| p.at)
+                .collect()
+        };
+        let before = crossings(&met);
+        assert!(!before.is_empty());
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        fold(ops, &mut met, ThinLens::Touch, &mut budget, &stop).unwrap();
+        assert_eq!(before, crossings(&met));
+    }
+    // the rod takes a whole ellipse out of the patch, and nothing of the wall
+    let left = cut(&apron, &b, BooleanOp::Subtract);
+    let gone = area(&apron) - area(&left);
+    let ellipse = PI * R * R / fmath::cos(73.0_f64.to_radians());
+    assert!((gone - ellipse).abs() < 1e-6, "{gone} for {ellipse}");
 }
 
 /// Half a rod's wall, open along the line it touches the capped rod: that edge is no seam, and its

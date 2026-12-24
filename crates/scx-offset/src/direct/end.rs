@@ -132,7 +132,7 @@ pub(super) fn trim(
             return Ok(Some(done));
         }
     }
-    let raised = super::stage(
+    let mut raised = super::stage(
         cx,
         &mut budget,
         |cx| {
@@ -154,7 +154,234 @@ pub(super) fn trim(
         },
         |d| Some(&d.report),
     )?;
+    // Raised past the end asked for: what closed on the way there may stand past it.
+    raised.report.closed.clear();
     section(raised, id, target, behind, None, cx, budget)
+}
+
+/// A disconnected boss can project above the new plane as well.
+/// Locate the offcut against the original bevel, or the ridge exposed
+/// by healing it. Reject missing or ambiguous ownership.
+fn offcut(
+    original: &Brep,
+    stock: &Done<Moved>,
+    id: FaceId,
+    cut: &scx_boolean::Sides,
+    front: &[scx_brep::RegionId],
+    tick: &mut dyn FnMut() -> Option<()>,
+) -> Option<scx_brep::RegionId> {
+    let mut owner = None;
+    let mut note = |face: FaceId| {
+        let f = cut.done.body.face(face)?;
+        for side in [FaceSide::Front, FaceSide::Back] {
+            let part = f.shell(side).region().id();
+            if front.binary_search(&part).is_ok()
+                && owner.replace(part).is_some_and(|old| old != part)
+            {
+                return None;
+            }
+        }
+        Some(())
+    };
+    if stock.body.face(id).is_some() {
+        for fid in cut.done.changes.faces.kept(id) {
+            tick()?;
+            note(fid)?;
+        }
+    } else {
+        for (edge, _) in &stock.changes.edges.created {
+            tick()?;
+            for next in cut.done.changes.edges.kept(*edge) {
+                tick()?;
+                for fin in cut.done.body.edge(next)?.fins() {
+                    tick()?;
+                    note(fin.face)?;
+                }
+            }
+        }
+    }
+    let part = owner?;
+    // A bridge above the cutter can connect the waste to another
+    // post. Even a unique owner need not be local to this bevel.
+    let (local, sides) = bevel_faces(original, id, stock, cut, tick)?;
+    let zone = original.resolution().zone().mm();
+    let mut section = false;
+    for face in cut.done.body.faces() {
+        tick()?;
+        let [a, b] = [FaceSide::Front, FaceSide::Back].map(|s| face.shell(s).region());
+        let other = if a.id() == part {
+            b
+        } else if b.id() == part {
+            a
+        } else {
+            continue;
+        };
+        if other.is_solid() {
+            if section || front.binary_search(&other.id()).is_ok() {
+                return None;
+            }
+            section = true;
+        } else if !local.contains(&face.id()) && !behind_all(face, sides.as_deref()?, zone, tick)? {
+            return None;
+        }
+    }
+    section.then_some(part)
+}
+
+/// A point of a face's plane and its outward normal.
+type OutwardPlane = (scx_num::vector3d::Point3, scx_num::vector3d::Vec3);
+
+/// Whether all of `face` is behind every plane of `sides`: a bore through
+/// the corner that goes, and not a boss standing out of it. The planes hold
+/// a convex part of the corner, so its edges speak for a flat or ruled face.
+fn behind_all(
+    face: scx_brep::Face<'_>,
+    sides: &[OutwardPlane],
+    zone: f64,
+    tick: &mut dyn FnMut() -> Option<()>,
+) -> Option<bool> {
+    // Height peaks on the edges of a plane and of a ruled wall.
+    let ruled = matches!(
+        face.surface(),
+        Surface::Plane(_) | Surface::Cylinder(_) | Surface::Cone(_)
+    );
+    for &(p, n) in sides {
+        if !ruled {
+            charge_trim(face, tick)?;
+            if face.bounding_box()?.span_along(p, n)[1] > zone {
+                return Some(false);
+            }
+        }
+        for u in face.uses() {
+            tick()?;
+            if edge_top(u.edge(), p, n)? > zone {
+                return Some(false);
+            }
+        }
+    }
+    Some(true)
+}
+
+/// The plane through the two outermost rails of a round, given as points of
+/// lines along `u`. What is behind it and behind the round's flanks is inside
+/// the round; between it and the flanks a boss can stand outside the round.
+fn chord(
+    rails: &[scx_num::vector3d::Point3],
+    u: scx_num::vector3d::Vec3,
+    out: scx_num::vector3d::Vec3,
+) -> Option<OutwardPlane> {
+    let across = |a, b| {
+        let w: scx_num::vector3d::Vec3 = b - a;
+        w - u * w.dot(u)
+    };
+    let from = |a| {
+        rails.iter().copied().max_by(|&x, &y| {
+            let [x, y] = [x, y].map(|q| across(a, q).length());
+            x.total_cmp(&y)
+        })
+    };
+    let a = from(*rails.first()?)?;
+    let n = across(a, from(a)?).cross(u).normalized()?.as_vec();
+    let side = n.dot(out);
+    (side != 0.).then(|| (a, n * side.signum()))
+}
+
+/// The bevel, its supports and the flanks across the round's rulings
+/// bound the waste, with what lies behind all of their planes and each
+/// round's chord. Without a chord to read there are no planes, and nothing
+/// else may go. Follow the faces through both the optional healing step and
+/// the split, including pieces with a new identity.
+fn bevel_faces(
+    original: &Brep,
+    id: FaceId,
+    stock: &Done<Moved>,
+    cut: &scx_boolean::Sides,
+    tick: &mut dyn FnMut() -> Option<()>,
+) -> Option<(BTreeSet<FaceId>, Option<Vec<OutwardPlane>>)> {
+    let mut walls = BTreeSet::from([id]);
+    let mut chords = Some(Vec::new());
+    // A boss on the bevel or on the round meets it in a corner that opens
+    // outwards: its side is no side of the stock.
+    let stands = |e: scx_brep::Edge<'_>| {
+        let turn = scx_bodyq::convex_mid(original, e.id(), scx_num::math::EFF_ZERO_RAD).ok()?;
+        Some(!matches!(
+            turn,
+            scx_bodyq::Convexity::Convex | scx_bodyq::Convexity::Tangent
+        ))
+    };
+    for u in original.face(id)?.uses() {
+        tick()?;
+        let wall = u.edge().fins().find(|fin| fin.face != id)?.face;
+        if stands(u.edge())? {
+            continue;
+        }
+        if walls.insert(wall)
+            && matches!(
+                original.face(wall)?.surface(),
+                Surface::Cylinder(_) | Surface::Nurbs(_)
+            )
+        {
+            let round = original.face(wall)?;
+            let mut rails = Vec::new();
+            let mut along = None;
+            let mut out = scx_num::vector3d::Vec3::ZERO;
+            for v in round.uses() {
+                tick()?;
+                if let scx_brep::EdgeShape::Curve {
+                    curve: scx_curve::Curve::Line(line),
+                    ..
+                } = v.edge().shape()
+                {
+                    // A bore's own seam has no face across it.
+                    let Some(flank) = v.edge().fins().map(|fin| fin.face).find(|&f| f != wall)
+                    else {
+                        continue;
+                    };
+                    let Some((_, m)) = crate::thin::outward_plane(original.face(flank)?) else {
+                        continue;
+                    };
+                    if stands(v.edge())? {
+                        continue;
+                    }
+                    walls.insert(flank);
+                    rails.push(v.edge().start().point());
+                    along = Some(line.direction());
+                    out += m;
+                }
+            }
+            // Nothing stands outside a bore but the stock.
+            let bore = matches!(round.surface(), Surface::Cylinder(c)
+                if round.shell(FaceSide::Front).region().is_solid() == (c.sense().sign() > 0.));
+            if !bore {
+                let plane = along.and_then(|u| chord(&rails, u, out));
+                chords = chords.zip(plane).map(|(mut all, one)| {
+                    all.push(one);
+                    all
+                });
+            }
+        }
+    }
+    // Healing takes the bevel off: the corner then runs on past its plane.
+    let healed = stock.body.face(id).is_none();
+    let mut sides = Vec::new();
+    let mut local = BTreeSet::new();
+    for wall in walls {
+        tick()?;
+        if !(healed && wall == id) {
+            sides.extend(crate::thin::outward_plane(original.face(wall)?));
+        }
+        for raised in stock.changes.faces.kept(wall) {
+            tick()?;
+            local.extend(cut.done.changes.faces.kept(raised));
+        }
+    }
+    Some((
+        local,
+        chords.map(|chords| {
+            sides.extend(chords);
+            sides
+        }),
+    ))
 }
 
 fn section(
@@ -162,10 +389,11 @@ fn section(
     id: FaceId,
     target: &Surface,
     behind: bool,
-    request: Option<super::Request<'_>>,
+    cap: Option<(super::Request<'_>, Option<&Brep>)>,
     cx: &mut Cx<'_>,
     mut budget: scx_brep::op::StepBudget,
 ) -> Result<Option<Done<Moved>>, OffsetError> {
+    let (request, isolated) = cap.map_or((None, None), |(ask, local)| (Some(ask), local));
     let cut = super::stage(
         cx,
         &mut budget,
@@ -175,18 +403,47 @@ fn section(
         },
         |s| Some(&s.done.report),
     )?;
-    let keep = if behind { &cut.back } else { &cut.front };
+    let (keep, front) = if behind {
+        (&cut.back, &cut.front)
+    } else {
+        (&cut.front, &cut.back)
+    };
     if keep.is_empty() {
         return Err(OffsetError::NoSolid);
     }
-    let (part, changes) = cut.done.body.part(keep, cx.doc).map_err(|e| match e {
+    // Selecting both sides of a remote cut would leave an internal
+    // partition. Only subtract the solid attached to this selection.
+    let selected;
+    let take = if let Some(original) = isolated {
+        selected = [scan(cx, &mut budget, |tick| {
+            offcut(original, &raised, id, &cut, front, tick)
+        })?
+        .ok_or_else(|| super::topology(&[id]))?];
+        &selected[..]
+    } else {
+        keep.as_slice()
+    };
+    let (part, changes) = cut.done.body.part(take, cx.doc).map_err(|e| match e {
         PartError::TableFull(t) => OffsetError::Defect(OffsetDefect::Table(t)),
         PartError::Unfinished(u) => OffsetError::Defect(OffsetDefect::Finish(u.cause)),
         _ => OffsetError::NoSolid,
     })?;
-    let mut made = raised
-        .then(cut.done.kind())
-        .then(Done::new(part, changes, Report::empty(0)));
+    let mut made = if isolated.is_some() {
+        let clipped = super::stage(
+            cx,
+            &mut budget,
+            |cx| {
+                scx_boolean::boolean(&raised.body, &part, scx_boolean::BooleanOp::Subtract, cx)
+                    .map_err(OffsetError::Boolean)
+            },
+            |d| Some(&d.report),
+        )?;
+        raised.then(clipped.kind())
+    } else {
+        raised
+            .then(cut.done.kind())
+            .then(Done::new(part, changes, Report::empty(0)))
+    };
     // A cut creates its own surface. It replaces the original support
     // even when one top loop separates into several islands.
     let mut found = false;
@@ -417,7 +674,7 @@ fn with_cap(
                 .is_some())
         {
             let made = cx.metered(&mut budget, |cx| {
-                super::construct(&stock, &[id], request, false, cx)
+                super::construct(&stock, &[id], request, None, cx)
             })?;
             let mut made = Done::<Moved>::new(stock, changes, Report::empty(0)).then(made);
             made.report = Report {
@@ -558,67 +815,70 @@ fn with_cap(
             return Ok(Some(made));
         }
     }
+    let isolated = matches!(event, Some(flat::Event::Isolated));
     let lift = match &event {
         Some(flat::Event::Lift(end) | flat::Event::Clear(end, ..)) => Some(*end),
         _ => None,
     };
     let remove = lift.unwrap_or(id);
-    let stock =
-        if lift.is_some() || matches!(event, Some(flat::Event::Shorten | flat::Event::Gone(_))) {
-            // Rejoin the wall before cutting. The original plane would
-            // truncate the new section on the outward stroke.
-            let mut healed = super::stage(
+    let stock = if lift.is_some()
+        || (isolated && d > 0.)
+        || matches!(event, Some(flat::Event::Shorten | flat::Event::Gone(_)))
+    {
+        // Rejoin the wall before cutting. The original plane would
+        // truncate the new section on the outward stroke.
+        let mut healed = super::stage(
+            cx,
+            &mut budget,
+            |cx| {
+                scx_local::delete_faces(b, &[remove], cx)
+                    .map(Done::kind)
+                    .map_err(|e| match e {
+                        scx_local::LocalError::Stopped => OffsetError::Stopped,
+                        other => OffsetError::Local(other),
+                    })
+            },
+            |v| Some(&v.report),
+        )?;
+        if let Some((end, target)) = cap {
+            let kept = healed.changes.faces.kept(*end);
+            let [e] = kept.as_slice() else {
+                return Err(super::topology(&[id, *end]));
+            };
+            let shifted = super::stage(
                 cx,
                 &mut budget,
                 |cx| {
-                    scx_local::delete_faces(b, &[remove], cx)
+                    scx_local::replace_faces(&healed.body, &[(*e, target.clone())], cx)
                         .map(Done::kind)
                         .map_err(|e| match e {
                             scx_local::LocalError::Stopped => OffsetError::Stopped,
                             other => OffsetError::Local(other),
                         })
                 },
-                |v| Some(&v.report),
+                |done| Some(&done.report),
             )?;
-            if let Some((end, target)) = cap {
-                let kept = healed.changes.faces.kept(*end);
-                let [e] = kept.as_slice() else {
-                    return Err(super::topology(&[id, *end]));
-                };
-                let shifted = super::stage(
-                    cx,
-                    &mut budget,
-                    |cx| {
-                        scx_local::replace_faces(&healed.body, &[(*e, target.clone())], cx)
-                            .map(Done::kind)
-                            .map_err(|e| match e {
-                                scx_local::LocalError::Stopped => OffsetError::Stopped,
-                                other => OffsetError::Local(other),
-                            })
-                    },
-                    |done| Some(&done.report),
-                )?;
-                healed = healed.then(shifted);
+            healed = healed.then(shifted);
+        }
+        if let Some(flat::Event::Gone(left)) = event {
+            if let Some(left) = left {
+                healed = without(healed, id, left, cx)?;
             }
-            if let Some(flat::Event::Gone(left)) = event {
-                if let Some(left) = left {
-                    healed = without(healed, id, left, cx)?;
-                }
-                cx.metered(&mut budget, |cx| crate::join::gate(&healed.body, cx))?;
-                healed.report = Report {
-                    work: budget.used(),
-                    ..healed.report
-                };
-                return Ok(Some(healed));
-            }
-            healed
-        } else {
-            Done::new(
-                b.clone(),
-                scx_brep::Changes::default(),
-                Report::empty(budget.used()),
-            )
-        };
+            cx.metered(&mut budget, |cx| crate::join::gate(&healed.body, cx))?;
+            healed.report = Report {
+                work: budget.used(),
+                ..healed.report
+            };
+            return Ok(Some(healed));
+        }
+        healed
+    } else {
+        Done::new(
+            b.clone(),
+            scx_brep::Changes::default(),
+            Report::empty(budget.used()),
+        )
+    };
     // Lifting the fixed support reunites the chord on the axial
     // side. Move the picked support there and trim it back to
     // the original fixed surface.
@@ -669,7 +929,15 @@ fn with_cap(
             (made, _) => Ok(made),
         };
     }
-    section(stock, id, target, behind, Some(request), cx, budget)
+    section(
+        stock,
+        id,
+        target,
+        behind,
+        Some((request, isolated.then_some(b))),
+        cx,
+        budget,
+    )
 }
 
 /// `healed` with the segment under the resolution that the moved flat

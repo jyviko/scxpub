@@ -1375,7 +1375,7 @@ pub(super) fn on_knot(k: f64) -> f64 {
 
 /// Which feet of the station `x` stand on a knot line of their support, and the side each is
 /// read on (the pin's `sm_FeetOnKnots`, c5b6bb7): a coordinate within the pin's margin
-/// `1e-9 (1 + |k|)` of an interior knot `k` where the support's partials to `order` differ on
+/// `1e-9 (1 + |k|)` of a knot line `k` ([`breaks::knots`]) where the support's partials to `order` differ on
 /// the line's two sides (it is `C^(p - multiplicity)` there) is taken on the piece it moves
 /// into as `t` grows (the sign of `rate`'s, the feet's derivative along `t`, read only where
 /// some foot is on such a line), or with `approach` [`Approach::Below`] the one it comes
@@ -1399,19 +1399,11 @@ pub(super) fn feet_on_lines(
             let Some(xq) = x.get(q).copied() else {
                 continue;
             };
-            let kv = n.knot_vector(axis);
-            let dom = kv.domain();
-            let all = kv.knots();
-            let near = all
-                .iter()
-                .copied()
-                .find(|&k| k > dom.min() && k < dom.max() && (xq - k).abs() <= on_knot(k));
-            let Some(k) = near else {
+            let Some(line) = breaks::lines_near(n, axis, xq).next() else {
                 continue;
             };
-            let mult = all.iter().filter(|&&kj| kj == k).count();
-            if order + mult > kv.degree() {
-                on.push((s, c, q, k));
+            if order + line.times > n.degree(axis) {
+                on.push((s, c, q, line.at));
             }
         }
     }
@@ -1444,8 +1436,19 @@ pub(super) fn feet_on_lines(
 /// formula does, so a rail can be traced past a face that fills its patch and be seen to
 /// leave it. Only an interior knot bounds a piece.
 pub(super) fn in_piece(s: &Surface, home: Point2, u: Ivl, v: Ivl) -> bool {
-    !breaks::leaves_piece(s, home, Point2::new(u.lo, v.lo))
-        && !breaks::leaves_piece(s, home, Point2::new(u.hi, v.hi))
+    in_piece_but(s, home, u, v, None)
+}
+
+/// [`in_piece`] for a box read on both sides of the line `beside` ([`breaks::leaves_piece_but`]).
+fn in_piece_but(
+    s: &Surface,
+    home: Point2,
+    u: Ivl,
+    v: Ivl,
+    beside: Option<(ParamAxis, f64)>,
+) -> bool {
+    let leaves = |to| breaks::leaves_piece_but(s, home, to, [false; 2], beside);
+    !leaves(Point2::new(u.lo, v.lo)) && !leaves(Point2::new(u.hi, v.hi))
 }
 
 /// The farthest any point of the enclosure `b` lies from `p`, rounded up.
@@ -2206,7 +2209,11 @@ fn pinned_system(
         let (t, xs) = line.feet(y, Ivl::from(line.knot));
         let [h1, h2] = homes;
         let [u1, v1, u2, v2] = xs;
-        if !(in_piece(surfaces[0], h1, u1, v1) && in_piece(surfaces[1], h2, u2, v2)) {
+        // the line's support is read on both its sides, so its box may stand on the line
+        let beside = |s: usize| (s == line.support).then_some((line.axis, line.knot));
+        if !(in_piece_but(surfaces[0], h1, u1, v1, beside(0))
+            && in_piece_but(surfaces[1], h2, u2, v2, beside(1)))
+        {
             return Err(Miss::KnotLine);
         }
         let foot_of = |s: usize, u, v| -> Option<Foot<Ivl>> {
@@ -2308,13 +2315,15 @@ pub(super) fn crossing_feet(
             ParamAxis::U => Point2::new(k, home.y),
             ParamAxis::V => Point2::new(home.x, k),
         };
+        // both sides are read over the whole box below, so ending on the line is no matter
         let part = |lo: f64, hi: f64| -> bool {
             let side = Ivl::new(lo, hi);
             let h = 0.5 * (lo + hi);
-            match line.axis {
-                ParamAxis::U => in_piece(surface, Point2::new(h, home.y), side, v),
-                ParamAxis::V => in_piece(surface, Point2::new(home.x, h), u, side),
-            }
+            let (from, u, v) = match line.axis {
+                ParamAxis::U => (Point2::new(h, home.y), side, v),
+                ParamAxis::V => (Point2::new(home.x, h), u, side),
+            };
+            in_piece_but(surface, from, u, v, Some((line.axis, k)))
         };
         let below_ok = across.lo >= k || part(across.lo, k);
         let above_ok = part(k, across.hi.max(k));

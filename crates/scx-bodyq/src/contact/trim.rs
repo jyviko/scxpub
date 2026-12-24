@@ -29,7 +29,8 @@ use crate::error::BodyqError;
 
 use super::cylinder::curve_radii;
 use super::{
-    Cell, Entity, Of, Part, Piece, ROUND, Spot, piece, proved_gap, range, scale, whole_edge,
+    Cell, Entity, Of, Part, Piece, ROUND, Spot, piece, proved_gap, range, scale, surface_astray,
+    whole_edge,
 };
 
 /// The steps a point is moved along a trim towards the foot of another.
@@ -415,7 +416,15 @@ impl<'a> Trim<'a> {
     }
 
     fn spot(&self, t: f64) -> Spot {
-        Spot::body(Entity::Face(self.face().id()), self.point(t))
+        let q = self.point(t);
+        Spot::body(Entity::Face(self.face().id()), q, self.rounding(t, q))
+    }
+
+    /// The most the computed point `q` at `t` may lie from the stored one, the curve's rounding on
+    /// the surface and the surface's own; infinite where they are not enclosed ([`surface_astray`]).
+    fn rounding(&self, t: f64, q: Point3) -> f64 {
+        let uv = self.curve.point_over(Ivl::from(t));
+        surface_astray(self.face().surface(), [uv.x, uv.y], self.curve.point(t), q)
     }
 
     /// The point at its middle.

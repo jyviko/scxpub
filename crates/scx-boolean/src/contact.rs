@@ -200,7 +200,13 @@ pub(crate) struct Contact {
 
 impl Contact {
     /// The contact with `mine` on `side` and `theirs` on the other.
-    const fn of(side: Side, mine: Member, theirs: Member, reach: f64, tangent: bool) -> Self {
+    pub(crate) const fn of(
+        side: Side,
+        mine: Member,
+        theirs: Member,
+        reach: f64,
+        tangent: bool,
+    ) -> Self {
         let members = match side {
             Side::A => [mine, theirs],
             Side::B => [theirs, mine],
@@ -285,8 +291,10 @@ pub(crate) struct Span {
     /// the net a procedural face is read through ([`read_as`]), once for the reading, taken
     /// that much wider so none is missed, and once for the net's own distance from the face
     /// (row PF2812: a box's edge out of a screwed wall stood 1.57e-5 off the wall where its
-    /// span was read to 1.32e-5 off the net). Only an open end of the span is judged by it
-    /// (`faceface::left_at_rim`, `PF745`).
+    /// span was read to 1.32e-5 off the net). A stretch stage 4 proves between two merged points
+    /// is proved to the coincidence distance and the wider of their gaps, and carries that. An
+    /// open end of the span is judged by it (`faceface::left_at_rim`, `PF745`), and whether the
+    /// rim's point is the edge's (`rim_touch`).
     pub(crate) read: f64,
     /// How far from a point on it, all along, the scrap of the span past that point may lie
     /// and be the point: the coincidence distance and the gap once, by which the net's window
@@ -2519,7 +2527,11 @@ fn plane_run(ops: Operands<'_>, side: Side, e: EdgeId, f: FaceId) -> bool {
 /// `miss` (the same gap read once more, by the pcurve writer's sample) spread no wider than
 /// the rounding of copies, and the nearest is within `reach` by no more than that rounding,
 /// a tie the contact stage counted as touching ([`run_within`]). The gap is the farthest of
-/// the three reads. `None` for another surface, or a line that is not such a run.
+/// the three. The ends' are read as bounds on where the stored line stands over the stored
+/// plane ([`off_plane`]), so the gap bounds the true one, however the line is parameterised
+/// (PF8382: a wall's rim read 2.4e-17 short was recorded nearer the other wall than it stands).
+/// `None` for another surface, or a line that is not such a run or whose bounds are too wide to
+/// tell.
 pub(crate) fn plane_run_gap(
     line: &Line,
     interval: &Extent1d,
@@ -2530,12 +2542,28 @@ pub(crate) fn plane_run_gap(
     let Surface::Plane(pl) = surface else {
         return None;
     };
-    let (p, q) = (line.point(interval.min()), line.point(interval.max()));
-    let (o, n) = (pl.frame().origin(), pl.frame().z());
-    let d = [(p - o).dot(*n).abs(), (q - o).dot(*n).abs(), miss];
-    let rounding = rounding_of_copies(size_of(&[p, q, o])).mm();
-    (run_within(&d, size_of(&[p, q, o]), reach + rounding) == Some(true))
+    let ends = [interval.min(), interval.max()];
+    let [p, q] = ends.map(|t| line.point(t));
+    let [h, k] = ends.map(|t| off_plane(line, t, pl));
+    let d = [h, k, miss];
+    if !d.iter().all(|x| x.is_finite()) {
+        return None;
+    }
+    let size = size_of(&[p, q, pl.frame().origin()]);
+    (run_within(&d, size, reach + rounding_of_copies(size).mm()) == Some(true))
         .then(|| d.into_iter().fold(0.0, f64::max))
+}
+
+/// A certified bound on how far the point of `line` at `t` stands from the plane through the
+/// origin of `plane` along its x and y axes, in outward-rounded intervals: not finite, or a NaN,
+/// where there is none.
+fn off_plane(line: &Line, t: f64, plane: &scx_surface::Plane) -> f64 {
+    let f = plane.frame();
+    let [x, z] = [f.x(), f.z()].map(|d| d.as_vec().map(Ivl::from));
+    // The y axis is not stored: it is `z` across `x`, and the two need not be square to a rounding.
+    let n = x.cross(z.cross(x));
+    let from = line.point_over(Ivl::from(t)) - f.origin().map(Ivl::from);
+    (from.dot(n) / n.dot(n).sqrt()).mag()
 }
 
 /// Whether an edge at the vertex `v` of `side` runs along `theirs` (a straight run, as

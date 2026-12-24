@@ -52,7 +52,7 @@ use scx_num::trig::Ranged;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, KnotVector, NurbsCurve};
-use scx_nurbs_surface::ParamAxis;
+use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 
 use super::breaks;
 use super::net::{FOURTH, Unenclosed, feet_coefficients, feet_coefficients_on};
@@ -930,6 +930,63 @@ pub enum JointContact {
     Unsided,
 }
 
+/// The piece of the whole support `n` along `axis` that the `cuts` made there leave, each a line
+/// and whether the piece kept is below it, the last one the piece's newest end: between the
+/// nearest line kept above and the nearest kept below.
+///
+/// Along a direction with a period the surface runs on past its domain's ends, and the piece
+/// with it: it is cut from the copies either side of the newest line
+/// ([`NurbsSurface::copies_about`]), so a rail that leaves it at a knot or at a cut further on
+/// meets a knot line there, not the end span's polynomial carried on (row `PF7502`). It reaches a
+/// period or more from the line, which a rail of one edge does not pass.
+///
+/// The copy on the newest line's kept side keeps both its end rows, so the piece is the surface
+/// itself up to that copy's cuts, whether or not the net's end rows are equal to the bit. Past a
+/// cut nothing is proved on it: the cut is a knot line, whose joint makes its two pieces from the
+/// whole support again. Its knots may round; proofs read `n`'s own formula
+/// ([`NurbsSurface::as_piece_of`]).
+fn between(n: &NurbsSurface<3>, axis: ParamAxis, cuts: &[(f64, bool)]) -> Option<NurbsSurface<3>> {
+    let Some(&(line, below)) = cuts.last() else {
+        return Some(n.clone());
+    };
+    let (mut lo, mut hi) = (None, None);
+    for &(k, below) in cuts {
+        if below {
+            hi = Some(k);
+            lo = lo.filter(|&l| l < k);
+        } else {
+            lo = Some(k);
+            hi = hi.filter(|&h| h > k);
+        }
+    }
+    let mut piece = if n.period(axis).is_some() && n.knot_vector(axis).is_clamped() {
+        let side = if below {
+            Approach::Below
+        } else {
+            Approach::Above
+        };
+        let turns = n.copy_span(axis, line, side)?.turns;
+        // a rail is a few laps from the net's own copy at most
+        let m = (-1e6..=1e6).contains(&turns).then_some(turns as i32)?;
+        // one copy past the line too, for the line to stand inside the net
+        n.copies_about(axis, m - 1..=m + 1, m)?
+    } else {
+        n.clone()
+    };
+    // an older line outside the copies cuts nothing; the newest one has to cut
+    let outside = |piece: &NurbsSurface<3>, k: f64| {
+        let d = piece.knot_vector(axis).domain();
+        k != line && !(d.min() < k && k < d.max())
+    };
+    if let Some(k) = hi.filter(|&k| !outside(&piece, k)) {
+        piece = piece.split(axis, k).ok()?.0;
+    }
+    if let Some(k) = lo.filter(|&k| !outside(&piece, k)) {
+        piece = piece.split(axis, k).ok()?.1;
+    }
+    Some(piece)
+}
+
 impl Blend {
     /// This blend with `line`'s support cut to one piece of it, `below` the line or above
     /// it ([`scx_nurbs_surface::NurbsSurface::split`]); `None` for a support that is not a
@@ -941,8 +998,30 @@ impl Blend {
         let Surface::Nurbs(n) = s.surface() else {
             return None;
         };
-        let (lo, hi) = n.split(line.axis, line.knot).ok()?;
-        let cut = if below { lo } else { hi };
+        let whole = self.whole_supports().get(line.support)?.surface();
+        let cut = match whole {
+            Surface::Nurbs(w)
+                if [ParamAxis::U, ParamAxis::V]
+                    .iter()
+                    .any(|&a| w.period(a).is_some()) =>
+            {
+                let earlier = self.uncut.iter().flat_map(|u| &u.cuts);
+                let on = |axis: ParamAxis| -> Vec<(f64, bool)> {
+                    let cuts = earlier.clone().copied().chain([(line, below)]);
+                    cuts.filter(|(l, _)| l.support == line.support && l.axis == axis)
+                        .map(|(l, below)| (l.knot, below))
+                        .collect()
+                };
+                let along_u = between(w, ParamAxis::U, &on(ParamAxis::U))?;
+                let piece = between(&along_u, ParamAxis::V, &on(ParamAxis::V))?;
+                // proofs read the whole surface's own formula, not the copied knots'
+                piece.as_piece_of(w.clone())
+            }
+            _ => {
+                let (lo, hi) = n.split(line.axis, line.knot).ok()?;
+                if below { lo } else { hi }
+            }
+        };
         *s = Support::new(
             Arc::new(Surface::Nurbs(Arc::new(cut))),
             s.side(),
@@ -1055,7 +1134,7 @@ impl Blend {
             [k] => *k,
             _ => return Err(refuse(pt)),
         };
-        let ts = p_box.t.hull(Ivl::from(tj));
+        let mut ts = p_box.t.hull(Ivl::from(tj));
         let radius: [f64; 4] = core::array::from_fn(|i| {
             sweep(
                 0.5 * (at4i(p_box.x, i).hi - at4i(p_box.x, i).lo),
@@ -1082,6 +1161,36 @@ impl Blend {
             rates(&below, p_box.t, radius).ok_or_else(|| refuse(pt))?,
             rates(&above, p_box.t, radius).ok_or_else(|| refuse(pt))?,
         );
+        // A copy's line rounds as written, and the surface's pieces meet at its exact place
+        // (row PF7502): `T` holds the rails' crossing of both, so what is proved over it on either
+        // piece holds for the ball whichever of the two it has crossed.
+        let slip = match self
+            .whole_supports()
+            .get(line.support)
+            .map(Support::surface)
+        {
+            Some(Surface::Nurbs(n)) if n.period(line.axis).is_some() => {
+                n.line_off(line.axis, line.knot).ok_or_else(|| refuse(pt))?
+            }
+            _ => 0.0,
+        };
+        let late = |rb: [Ivl; 4], ra: [Ivl; 4]| {
+            let least = at4i(rb, index).mig().min(at4i(ra, index).mig());
+            (Ivl::from(slip) / Ivl::from(least)).hi
+        };
+        let mut room = 0.0;
+        if slip > 0.0 {
+            room = 2.0 * late(rb, ra);
+            if !room.is_finite() {
+                return Err(refuse(pt));
+            }
+            let by = Ivl::new(-room, room);
+            ts = ts.hull(p_box.t + by);
+            let breaks = breaks::net_breaks(self.spine(), ts.lo.next_down(), ts.hi.next_up());
+            if breaks.iter().any(|&k| k != tj) {
+                return Err(refuse(pt));
+            }
+        }
         if ts != p_box.t {
             // over `T` the feet move from P.x by at most the rates over P.t times the
             // step past it: the box the search starts from (`over_box` widens it where
@@ -1100,6 +1209,9 @@ impl Blend {
                 rates(&below, ts, grown).ok_or_else(|| refuse(pt))?,
                 rates(&above, ts, grown).ok_or_else(|| refuse(pt))?,
             );
+        }
+        if slip > 0.0 && !(late(rb, ra) <= room) {
+            return Err(refuse(pt));
         }
         let (cb, ca) = (at4i(rb, index), at4i(ra, index));
         let sign = if cb.lo > 0.0 && ca.lo > 0.0 {
@@ -2002,7 +2114,17 @@ impl Blend {
                     for (bit, &(i, k)) in cand.iter().enumerate() {
                         put(&mut lines, i, piece_of(pick, bit), k);
                     }
-                    station::offsets_on(self, t, x, lines)
+                    let mut offs = station::offsets_on(self, t, x, lines)?;
+                    // a line that rounds as written tells a foot only past its rounding
+                    for &(i, k) in &cand {
+                        let off = breaks::slip(self, i, k);
+                        if off > 0.0
+                            && let Some(o) = offs.get_mut(i)
+                        {
+                            *o = *o + Ivl::new(-off, off);
+                        }
+                    }
+                    Some(offs)
                 })
                 .collect();
             // Newton's feet, which every pick's offsets are taken from
@@ -2376,7 +2498,7 @@ impl Blend {
     /// that would cut the step to one `left_out` holds of is passed over: that bound alone,
     /// so another of the same support, further on, still cuts the step (row PF7426).
     ///
-    /// The extended domain is the whole support's, grown by [`SURFACE_EXTENSION`] of its
+    /// The extended domain is the whole support's, grown by `share` of its
     /// size at each corner: the pin grows its base surface's natural domain
     /// (`SetupOffsetExtension` on `natural_uv_domain_if_built`), the face's whole surface.
     /// A piece the march cut at a knot line ([`Blend::piece`]) is part of that surface,
@@ -2385,6 +2507,9 @@ impl Blend {
     /// on the F20 chamfer's net (u over 13.93..15.716) leave its face at 15.5297 on the
     /// piece over 15.700..15.716, whose own box ends 0.008 past the face, where the pin's
     /// ends 0.89 past it (row PF5642).
+    ///
+    /// `share` is the growth's share of the domain, per march: [`SURFACE_EXTENSION`], or the
+    /// whole domain on a run traced on to where a rail ends (row PF6877).
     ///
     /// The clip also names the bound that cut the step last ([`ExtensionLimit`]), as the pin
     /// keeps the surface index and the iso side its clipped step lands on: support 0's axes
@@ -2396,19 +2521,21 @@ impl Blend {
         h: f64,
         which: [bool; 2],
         left_out: impl Fn(f64) -> bool,
+        share: f64,
     ) -> ExtensionClip {
         let at = k.near().uv.map(|p| [p.x, p.y]);
         let ahead = k.ahead(h).map(|q| [q.x, q.y]);
-        clip_to_domains(self.trace_domains(), at, ahead, h, which, left_out)
+        clip_to_domains(self.trace_domains(share), at, ahead, h, which, left_out)
     }
 
     /// Each support's extended domain, `[u, v]` each `[lo, hi]` ([`Blend::clip_to_extension`]):
     /// the whole support's (before any cut at a knot line), grown as the pin grows its base
     /// surface's natural domain ([`extended`]).
-    fn trace_domains(&self) -> [[[f64; 2]; 2]; 2] {
+    #[must_use]
+    pub fn trace_domains(&self, share: f64) -> [[[f64; 2]; 2]; 2] {
         self.whole_supports()
             .each_ref()
-            .map(|s| extended(s.surface()))
+            .map(|s| extended(s.surface(), share))
     }
 
     /// The proved station of the knot `k`: its own, or for a knot solved by Newton alone
@@ -2973,11 +3100,11 @@ mod tests;
 pub const SURFACE_EXTENSION: f64 = 0.5;
 
 /// `s`'s extended domain along each axis, `[lo, hi]` ([`Blend::clip_to_extension`]): its own
-/// domain grown at each corner by [`SURFACE_EXTENSION`] of its size, infinite where a
+/// domain grown at each corner by `share` of its size, infinite where a
 /// direction holds every value. At a corner where a side of constant `u` collapses only `v`
 /// grows; where only a side of constant `v` collapses only `u` grows (the pin's corner
 /// `IsSingularity` test).
-fn extended(s: &Surface) -> [[f64; 2]; 2] {
+fn extended(s: &Surface, share: f64) -> [[f64; 2]; 2] {
     use scx_num::domain::ParamDomain;
     use scx_nurbs_surface::Boundary::{UMax, UMin, VMax, VMin};
     let d = s.domain();
@@ -2988,7 +3115,7 @@ fn extended(s: &Surface) -> [[f64; 2]; 2] {
     let (lo, hi) = (corner(UMin, VMin), corner(UMax, VMax));
     let axis = |p: ParamDomain, grow_lo: bool, grow_hi: bool| match p {
         ParamDomain::Bounded(e) => {
-            let by = SURFACE_EXTENSION * e.length();
+            let by = share * e.length();
             [
                 if grow_lo { e.min() - by } else { e.min() },
                 if grow_hi { e.max() + by } else { e.max() },

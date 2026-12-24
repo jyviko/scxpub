@@ -4301,8 +4301,58 @@ fn law_held(law: &Law, end: f64, limit: f64, floor: f64) -> f64 {
     good
 }
 
+/// The box of each support, `[u, v]`, over which one pair of offsets is proved to be the chamfer
+/// asked by distances ([`crate::square_run::square_over`]), and the supports it is proved on.
+struct Proved {
+    on: [Support; 2],
+    boxes: [[[f64; 2]; 2]; 2],
+}
+
+impl Proved {
+    /// Whether `blend` is on the supports the boxes are proved on: a support swapped or unrolled
+    /// is another surface, of which nothing is proved.
+    fn stands_for(&self, blend: &Blend) -> bool {
+        let same = |(a, b): (&Support, &Support)| {
+            Arc::ptr_eq(a.shared(), b.shared()) || a.surface() == b.surface()
+        };
+        self.on.iter().zip(blend.whole_supports()).all(same)
+    }
+}
+
+/// A leg as it stood at the bound of the shorter reach, and what is proved of the supports past it.
+struct Short<'a> {
+    leg: Leg,
+    dir: f64,
+    proved: &'a Proved,
+}
+
+impl Short<'_> {
+    /// Whether the spans of `on` past this leg's end are all proved to stay in the boxes, between
+    /// their stations too.
+    fn holds(&self, on: &[RailSpan]) -> bool {
+        let past = |s: &&RailSpan| {
+            let [a, b] = s.t();
+            (if self.dir > 0.0 { b } else { a } - self.leg.reached) * self.dir > 0.0
+        };
+        let cells = on.iter().filter(past).map(RailSpan::cells);
+        crate::square_run::inside(cells, self.proved.boxes)
+    }
+
+    /// The march's answer where it went on from here and came to `on`: that leg where it is proved
+    /// ([`Self::holds`]), else this one, which stands without what followed. A leg closed at a
+    /// tangent end is not proved: its closing piece has no box.
+    fn or_on(self, on: Result<Leg, TraceError>) -> Result<Leg, TraceError> {
+        match on {
+            Err(x @ (TraceError::Exhausted(_) | TraceError::Stopped)) => Err(x),
+            Ok(leg) if leg.close.is_none() && self.holds(&leg.spans) => Ok(leg),
+            _ => Ok(self.leg),
+        }
+    }
+}
+
 /// One edge's leg in one direction: its spans in march order, each rail's exit, and the
 /// last parameter reached.
+#[derive(Clone)]
 struct Leg {
     spans: Vec<RailSpan>,
     exits: [Option<[f64; 2]>; 2],
@@ -4494,6 +4544,18 @@ struct Tracer<'a> {
     /// ([`closed::Rims::to_ends`]): a march toward it that stalls after a rail left its face
     /// runs out there ([`Run::stall`]) instead of being refused.
     runs_out: [bool; 2],
+    /// Per end, the share of a support's domain the trace may run past it on
+    /// ([`Blend::clip_to_extension`]): half, and all of it toward an end the trace runs on to for
+    /// a rail to reach its side edge ([`crate::runout::run_on`]), as the pin doubles its extension
+    /// where a rail's end is not found (row PF6877). Clipped at half there too, the run traced on
+    /// stopped where the first one had: the slot's half-circle net at 57 degrees past its end,
+    /// short of the crossing 62 degrees past it. Half as well for a chamfer by distances
+    /// that one pair of offsets stands for, unless [`crate::square_run::square_over`].
+    extension: [f64; 2],
+    /// Toward the edge's start and end, where a chamfer by distances is proved right further on: a
+    /// march that has come to the bound of `extension` goes on from there to all of its supports'
+    /// domains, inside the boxes proved ([`Self::march`]).
+    proved: [Option<&'a Proved>; 2],
     /// Whether the plan settles a stall after a rail left its face toward either end
     /// ([`closed::Rims::settles_stalls`], row `PF1602`): the march runs out there as toward
     /// `runs_out`'s ends, and the plan rolls on past the crossing or refuses the stall.
@@ -5991,6 +6053,45 @@ fn run<R: Reach>(
         seeds = feet;
     }
     let grown = grown.is_some();
+    // row PF6877: distances asked and stood for by one pair of offsets are the chamfer asked only
+    // where the wedge is one all along. The longer run-on would build row PF6697's wrong body where
+    // the shorter one refuses, so such a run keeps the shorter share unless the pair is proved
+    // right over the box the longer one may use. Offsets asked as such, sizes held at every station and balls are right
+    // wherever they run
+    let mut proved = None;
+    let short = match asked {
+        _ if on.iter().all(Option::is_none)
+            || matches!(size, DefSize::Setbacks(_) | DefSize::Chords(_)) =>
+        {
+            false
+        }
+        Size::Chamfer(crate::Chamfer::Offsets { .. }) => false,
+        Size::Chamfer(_) => {
+            let [r0, r1] = at.offsets;
+            let measured = asked
+                .held(e, reading.faces)
+                .map_err(size_err)?
+                .is_some_and(|held| {
+                    let [d0, d1] = held.map(Length::mm);
+                    (r1 - d0).abs() <= 0.5 * tol && (r0 - d1).abs() <= 0.5 * tol
+                });
+            // the box is the longer run's own, with room for the step whose predicted feet are
+            // cut there and land past it: the march is held to it ([`Tracer::march`]). A
+            // support run on past its face from the start is not cut at any box
+            // ([`Tracer::past`]), so no box is proved for it
+            let boxes = seed_blend.trace_domains(BOX_ROOM * crate::runout::REACH);
+            let [a, b] = seed_blend.whole_supports().each_ref().map(Support::surface);
+            proved = (measured
+                && !reading.faces.iter().any(|f| past.contains(f))
+                && crate::square_run::square_over([a, b], boxes, r0.max(r1), 0.5 * tol))
+            .then(|| Proved {
+                on: seed_blend.whole_supports().clone(),
+                boxes,
+            });
+            true
+        }
+        _ => false,
+    };
     let mut tracer = Tracer {
         sides: Sides::default(),
         inward: [Vec2::default(); 2],
@@ -6010,6 +6111,14 @@ fn run<R: Reach>(
         continued,
         zeros: [None, None],
         runs_out: [false; 2],
+        extension: on.map(|o| {
+            if o.is_some() && !short {
+                crate::runout::REACH
+            } else {
+                scx_surface::blend::SURFACE_EXTENSION
+            }
+        }),
+        proved: on.map(|o| proved.as_ref().filter(|_| o.is_some())),
         settles: false,
         // a net with its period needs no unrolling, but its certified rails and net cost tens
         // of times the pin's (research 88, `PF717`), so the round is the pin's sampled one too
@@ -9093,6 +9202,11 @@ const LINE_CLEAR: f64 = 1e-9;
 /// where its step is empty ([`Tracer::cross`]): the probe's length.
 const JOINT_REACH: f64 = 1.0 / 1024.0;
 
+/// The share of the longer run's box ([`crate::runout::REACH`]) over which its chamfer is
+/// proved ([`crate::square_run`]): a clip is made on the predicted feet, and the corrected ones
+/// may land a little past it.
+const BOX_ROOM: f64 = 1.25;
+
 /// How many times a march halves a step whose span meets a knot line it cannot cross
 /// there before the refusal stands: the span's box is wider than the rails' path, so a
 /// line it touches may be met only closer in, or crossed only from closer to it.
@@ -11959,6 +12073,31 @@ impl<'a> Tracer<'a> {
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Leg, TraceError> {
+        let mut short = None;
+        let on = self.march_on(&mut short, k0, dir, limit, join, plain, budget, stop);
+        match short {
+            Some(short) => short.or_on(on),
+            None => on,
+        }
+    }
+
+    /// [`Self::march`]. Row PF6877 (t2 1262W, 1268E): where the march comes to the bound of the
+    /// shorter reach and what lies past it is proved ([`Tracer::proved`]), the leg so far is kept in
+    /// `short` and the same march goes on from there by the longer reach. A clip stops the
+    /// predicted feet, not the corrected ones, so each span past there is read against the boxes
+    /// as it is found, and the march ends at the first not proved in them.
+    #[allow(clippy::too_many_arguments)]
+    fn march_on(
+        &self,
+        short: &mut Option<Short<'a>>,
+        k0: &RailKnot,
+        dir: f64,
+        limit: f64,
+        join: Option<VertexId>,
+        plain: bool,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Leg, TraceError> {
         let mut here = Tracer {
             blend: self.blend.clone(),
             sides: self.sides.clone(),
@@ -11999,8 +12138,16 @@ impl<'a> Tracer<'a> {
         // row PF5642: the bound (support, axis, side) whose cut step's knot `cur` is, which the
         // pin's clipped step lands on (`StepSolve`'s point on that support's iso boundary)
         let mut at_bound: Option<ExtensionLimit> = None;
+        // how many of the leg's spans have been read against the boxes of `short`
+        let mut inside = 0;
         while open.iter().any(|&o| o) && (limit - cur.t()) * dir > 0.0 {
             stop.check()?;
+            if let Some(short) = short.as_ref() {
+                if !short.holds(leg.spans.get(inside..).unwrap_or_default()) {
+                    return Ok(leg);
+                }
+                inside = leg.spans.len();
+            }
             if let Some(whole) = &chords
                 && open == [true; 2]
                 && held.iter().all(Option::is_none)
@@ -12134,11 +12281,36 @@ impl<'a> Tracer<'a> {
                         && !open.get(j).copied().unwrap_or(true)
                 }),
                 |h| here.before_crossing(cur.t() + h, dir),
+                here.extension
+                    .get(usize::from(dir > 0.0))
+                    .copied()
+                    .unwrap_or(scx_surface::blend::SURFACE_EXTENSION),
             );
             let bound = clip.limit.map(|l| (cur.t() + clip.h, l));
             if asked * dir > 0.0
                 && bound.is_some_and(|(b, l)| (b - cur.t()) * dir <= 0.0 || at_bound == Some(l))
             {
+                let toward = usize::from(dir > 0.0);
+                if short.is_none()
+                    && let Some(&Some(proved)) = here.proved.get(toward)
+                    && proved.stands_for(&here.blend)
+                {
+                    let kept = Leg {
+                        handed: true,
+                        ..leg.clone()
+                    };
+                    *short = Some(Short {
+                        leg: kept,
+                        dir,
+                        proved,
+                    });
+                    inside = leg.spans.len();
+                    if let Some(x) = here.extension.get_mut(toward) {
+                        *x = crate::runout::REACH;
+                    }
+                    at_bound = None;
+                    continue;
+                }
                 leg.handed = true;
                 break;
             }
@@ -14906,6 +15078,8 @@ mod tests {
                 vanish: [None, None],
                 zeros: [None, None],
                 runs_out: [false; 2],
+                extension: [scx_surface::blend::SURFACE_EXTENSION; 2],
+                proved: [None, None],
                 settles: false,
                 past: [true, true],
                 unrolled: [None, None],
@@ -16282,6 +16456,8 @@ mod tests {
             entry: None,
             vanish: [None; 2],
             runs_out: [false; 2],
+            extension: [scx_surface::blend::SURFACE_EXTENSION; 2],
+            proved: [None, None],
             settles: false,
             past: [false; 2],
             unrolled: [None; 2],
@@ -16298,6 +16474,122 @@ mod tests {
             proofs: Proofs::Prove,
             creased: None,
         }
+    }
+
+    /// Row PF6877 (t2 1262W, 1268E): on a step whose floor ends at x 10 under a wall 30 long, both
+    /// nets, the floor's rail runs out of its face at 10 and to the shorter reach's bound at 15.
+    /// The same march goes on from there to 20 where the boxes proved hold it. Where they end at
+    /// 17, or are proved of other supports, the leg is the one that ends at 15, bit for bit, and
+    /// the march has not been made twice: it cost no more than the one that went on, and one on
+    /// other supports no more than one with nothing proved.
+    #[test]
+    fn a_march_past_the_shorter_reach_goes_on_once_and_only_where_it_is_proved() {
+        use scx_boolean::{BooleanOp, boolean};
+        use scx_brep::op::PlainCx;
+        use scx_num::frame::Frame;
+
+        let mm = Length::from_mm;
+        let doc = scx_brep::Document::default();
+        let slab = |o: [f64; 3], size: [f64; 3]| {
+            let at = Frame::new(Point3::new(o[0], o[1], o[2]), Vec3::Z, Vec3::X).unwrap();
+            scx_make::block(&at, size.map(mm), &mut PlainCx::new().cx(&doc))
+                .unwrap()
+                .body
+        };
+        let step = boolean(
+            &slab([0.0, 0.0, -1.0], [10.0, 10.0, 1.0]),
+            &slab([0.0, -1.0, -1.0], [30.0, 1.0, 11.0]),
+            BooleanOp::Union,
+            &mut PlainCx::new().cx(&doc),
+        )
+        .unwrap()
+        .body;
+        let body = scx_bodyq::nurbs_twin(&step, &[]).unwrap().body;
+        let on = |p: Point3| p.y.abs() < 1e-9 && p.z.abs() < 1e-9;
+        let edge = body
+            .edges()
+            .find(|e| on(e.start().point()) && on(e.end().point()))
+            .unwrap();
+        let stop = Stop::new();
+        // the floor's foot at y 1, the wall's at z 0.5
+        let feet = |x: f64| [Point3::new(x, 1.0, 0.0), Point3::new(x, 0.0, 0.5)];
+        let uv = |f: &scx_brep::Face<'_>, p: Point3| {
+            let inv = f
+                .surface()
+                .invert(p, None, None, &mut Budget::unlimited(), &stop);
+            inv.unwrap().foot().at
+        };
+        let mut faces: Vec<_> = edge.uses().map(scx_brep::Use::face).collect();
+        let up = |f: &scx_brep::Face<'_>| {
+            let n = f
+                .surface()
+                .normal(uv(f, Point3::ORIGIN), [Approach::Above; 2]);
+            Vec3::from(n.unwrap())
+        };
+        faces.sort_by(|a, b| up(b).z.abs().total_cmp(&up(a).z.abs()));
+        let faces = [faces[0], faces[1]];
+        let support = |k: usize| {
+            let f = &faces[k];
+            let out = [Vec3::Z, Vec3::Y][k];
+            let side = if up(f).dot(out) > 0.0 {
+                Side::Front
+            } else {
+                Side::Back
+            };
+            let rail = placeholder(uv(f, feet(5.0)[k])).unwrap();
+            Support::new(Arc::new(f.surface().clone()), side, rail)
+        };
+        let spine = Curve::Line(scx_curve::Line::new(Point3::ORIGIN, Vec3::X).unwrap());
+        let blend = Blend::new(
+            [support(0), support(1)],
+            spine,
+            DefSize::Offsets([mm(0.5), mm(1.0)]),
+            Section::Chord,
+        )
+        .unwrap();
+        let proved = |on: [Support; 2], share: f64| Proved {
+            on,
+            boxes: blend.trace_domains(share),
+        };
+        let march = |proved: Option<&Proved>| {
+            let mut t = bare(&body, faces[0].id(), blend.clone());
+            t.edge = edge.id();
+            t.faces = faces.map(scx_brep::Face::id);
+            t.edge_t = [0.0, 10.0];
+            t.proved = [None, proved];
+            let seeds = [0, 1].map(|k| uv(&faces[k], feet(5.0)[k]));
+            let first = t.blend.station_from(5.0, seeds).unwrap();
+            let k0 = t.rail_knot(&first, Approach::Above).unwrap();
+            let mut budget = Budget::unlimited();
+            let leg = t
+                .march(&k0, 1.0, 29.0, None, false, &mut budget, &stop)
+                .unwrap();
+            (leg, budget.used())
+        };
+        let own = blend.whole_supports().clone();
+        let [floor, wall] = own.clone();
+        let (short, least) = march(None);
+        assert!(short.handed && (short.reached - 15.0).abs() < 1e-6);
+
+        let wide = proved(own.clone(), 1.25);
+        let (long, most) = march(Some(&wide));
+        assert!(long.handed && (long.reached - 20.0).abs() < 1e-6);
+        assert_eq!(long.spans[..short.spans.len()], short.spans[..]);
+
+        let same = |leg: &Leg| {
+            assert_eq!(leg.spans, short.spans);
+            assert_eq!((leg.reached, leg.exits), (short.reached, short.exits));
+            assert!(leg.handed && !leg.out && leg.close.is_none());
+        };
+        // the boxes end at 17, short of where the march goes: it is found out as it goes on
+        let (leg, cost) = march(Some(&proved(own, 0.7)));
+        same(&leg);
+        assert!(least < cost && cost <= most, "{least} {cost} {most}");
+        assert!(cost < 2 * least, "{least} {cost}");
+        // proved of other supports: it does not go on at all
+        let (leg, cost) = march(Some(&proved([wall, floor], 1.25)));
+        same(&leg);
+        assert_eq!(cost, least);
     }
 
     /// Row PF5355: a seam ball bounds two cylinders' meeting (row PF5143) only on the trace the
@@ -17764,6 +18056,8 @@ mod tests {
             swapped: [None; 2],
             zeros: [None; 2],
             runs_out: [false; 2],
+            extension: [scx_surface::blend::SURFACE_EXTENSION; 2],
+            proved: [None, None],
             settles: false,
             sampled: None,
             exits: None,
@@ -17834,6 +18128,34 @@ mod tests {
         let before = close(least, leg(n - 1), None).unwrap().close.unwrap();
         let size = length(&t.blend, &last);
         assert!(size > least && length(&t.blend, &before) > size);
+
+        // row PF6877: a leg that closes past the shorter reach has a piece no box is proved for, and
+        // one refused there is no leg: the leg kept at that reach is the answer. A stop is not
+        let everywhere = Proved {
+            on: t.blend.whole_supports().clone(),
+            boxes: [[[f64::NEG_INFINITY, f64::INFINITY]; 2]; 2],
+        };
+        let went_on = |on: Result<Leg, TraceError>| {
+            Short {
+                leg: leg(long),
+                dir: 1.0,
+                proved: &everywhere,
+            }
+            .or_on(on)
+        };
+        assert_eq!(went_on(Ok(leg(n))).unwrap().spans.len(), n);
+        let closed = Leg {
+            close: Some(last),
+            ..leg(n)
+        };
+        for on in [Ok(closed), Err(refused())] {
+            let kept = went_on(on).unwrap();
+            assert_eq!((kept.spans.len(), kept.close), (long, None));
+        }
+        assert!(matches!(
+            went_on(Err(TraceError::Stopped)),
+            Err(TraceError::Stopped)
+        ));
 
         // under, at and over the resolution: the remainder stands where it is as long
         for r in [size.next_down(), size] {

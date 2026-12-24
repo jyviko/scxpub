@@ -1123,7 +1123,7 @@ fn heal(
         write.plan.loops.push(NewLoop {
             face: crown.face,
             first: crown.lp == 0,
-            uses: vec![(ring_edge, sense.reversed())],
+            uses: vec![(Ins::New(ring_edge), sense.reversed())],
         });
     }
     if let Some(b) = &bite {
@@ -1178,7 +1178,11 @@ fn heal(
             write.plan.loops.push(NewLoop {
                 face: l.on,
                 first: false,
-                uses: e.against(),
+                uses: e
+                    .against()
+                    .into_iter()
+                    .map(|(i, s)| (Ins::New(i), s))
+                    .collect(),
             });
         }
         write.plan.touched.insert(l.on);

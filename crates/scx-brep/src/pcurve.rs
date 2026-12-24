@@ -718,7 +718,9 @@ impl Draft {
     /// `pieces` (`keep`'s, as [`KeptUses::take`] took them) and `gone`'s, are one iso line of
     /// the surface whose intervals run on, as [`Draft::join_edges_at`] joins a face's two uses.
     /// Other held pieces (a joined top's, a coil's crest) are left to the writer, which leaves
-    /// those vertices as the pin does. The joined use's bound is the larger of the two: on an end
+    /// those vertices as the pin does. The joined use's bound is the larger of the two where
+    /// both images and edges go on as they were, else how far the joined image is from the edge
+    /// (row PF8402), and the uses are left where nothing bounds that: on an end
     /// of the surface each piece's bound must already be about the joined pcurve and the joined
     /// curve, so there the pieces are one pcurve to the bit, their intervals meet and end where
     /// `keep`'s does to the bit, and `one_curve` says both edges were one parametrized curve, the
@@ -738,12 +740,12 @@ impl Draft {
         keep: EdgeId,
         gone: EdgeId,
         one_curve: bool,
-        doc: &Document,
+        (doc, proofs): (&Document, Proofs),
     ) {
         let Some(edge) = self.edge(keep) else {
             return;
         };
-        let Some(EdgeShape::Curve { interval, .. }) = edge.shape() else {
+        let Some(EdgeShape::Curve { curve, interval }) = edge.shape() else {
             return;
         };
         if !kept.held {
@@ -806,15 +808,25 @@ impl Draft {
             if iso_at(&pc, 0).is_none() && iso_at(&pc, 1).is_none() {
                 return;
             }
-            on_end = one_curve
-                && is_one_run(first, then, *interval)
+            // Each piece's image and edge go on as they were, in one parameter.
+            let same = one_curve && is_one_run(first, then, *interval);
+            on_end = same
                 && is_at_end(surface, &pc)
                 && Recorded::larger_covers(ba.as_deref(), bb.as_deref(), doc.resolution().zone());
+            let Ok(bound) = crate::draft::joined_bound(
+                [ba.as_ref(), bb.as_ref()],
+                same,
+                (surface, &pc, curve, &over),
+                doc.resolution().zone(),
+                proofs,
+            ) else {
+                return;
+            };
             let kind = Kind::Curve {
                 pc,
                 interval: over,
                 projected: false,
-                bound: crate::draft::larger(ba.as_ref(), bb.as_ref()),
+                bound,
                 proof: None,
             };
             let sense = if forward {
@@ -1131,6 +1143,11 @@ impl Draft {
                 .cloned(),
             _ => None,
         };
+        // A given use that states no length and only owes a proof still owes it where its exact
+        // form is written afresh with nothing to record (row PF8087).
+        let debt = (given.as_ref())
+            .and_then(|g| g.bound.clone())
+            .filter(|r| r.stated().is_none());
         // The face's own tolerance, the pin's tau_f of Edge test 13: a given trim is held to
         // the edge's reach plus it ([`given_bound`]); the zone where the caller states none.
         let face = match &*mode {
@@ -1361,6 +1378,7 @@ impl Draft {
                         (Err(cause), _) => return Err(refusal(edge, cause, re)),
                     }
                 };
+                let bound = bound.or(debt);
                 Kind::Curve {
                     pc,
                     interval,
@@ -5585,7 +5603,7 @@ mod side_runs {
     use std::sync::Arc;
 
     use scx_curve::{Curve, Curve2, Line, Line2};
-    use scx_num::cert::{Basis, Owed, Recorded};
+    use scx_num::cert::{Basis, Owed, Proofs, Recorded};
     use scx_num::extent1d::Extent1d;
     use scx_num::frame::Sense;
     use scx_num::units::{Accuracy, Length};
@@ -5603,16 +5621,21 @@ mod side_runs {
     /// How far `u` the second piece's pcurve stands: within what two lines of one pcurve may.
     const ASIDE: f64 = 1.0 / (1_u64 << 41) as f64;
 
-    /// `S(u, v) = (v, 2^16 u + 2^30 (u - ASIDE) h(v), 0)`, `u` in `[0, 2^-27]`, `h` linear
+    /// `S(u, v) = (v, 2^16 u + 2^30 rise (u - ASIDE) h(v), 0)`, `rise` 1 here, `u` in `[0, 2^-27]`, `h` linear
     /// between 0, 0, 1, 0 at `v` = 0, 1, 1.5, 2. Its side `u = 0` is on the line `(t, 0, 0)` up
     /// to `t` = 1 and leaves it after; `u = ASIDE` stays `2^-25` from it all along.
     fn steep() -> Surface {
+        steep_by(1.0)
+    }
+
+    /// [`steep`] with another `rise`; at 0 both lines stay within `2^-25` of the edge.
+    fn steep_by(rise: f64) -> Surface {
         let wide = 1.0 / f64::from(1 << 27);
         let points = [0.0, wide]
             .into_iter()
             .flat_map(|u| {
                 [(0.0, 0.0), (1.0, 0.0), (1.5, 1.0), (2.0, 0.0)].map(|(v, h)| {
-                    let y = f64::from(1 << 16) * u + f64::from(1 << 30) * (u - ASIDE) * h;
+                    let y = f64::from(1 << 16) * u + f64::from(1 << 30) * rise * (u - ASIDE) * h;
                     [v, y, 0.0]
                 })
             })
@@ -5660,10 +5683,23 @@ mod side_runs {
         Arc::new(Recorded { acc, basis })
     }
 
-    /// The joined use's record where [`Draft::kept_run_on`] joins two uses, used one way, of the
+    /// The joined use's record where [`Draft::kept_run_on`] joins two uses, used in `senses`
+    /// (one, or both as a seam is), of the
     /// line `(t, 0, 0)` over `[0, 1]` and `[from, 2]` with the records `bounds`, the first at
-    /// `u = 0`, the second at `u = aside`; `None` where it leaves them.
+    /// `u = 0`, the second at `u = aside`; `None` where it leaves them. Used both ways the two
+    /// senses give one record.
     fn run_on(
+        surface: &Surface,
+        at: (f64, f64),
+        bounds: [Record; 2],
+        one_curve: bool,
+    ) -> Option<Record> {
+        run_on_in(&[true], Proofs::Prove, surface, at, bounds, one_curve)
+    }
+
+    fn run_on_in(
+        senses: &[bool],
+        proofs: Proofs,
         surface: &Surface,
         (aside, from): (f64, f64),
         [first, second]: [Record; 2],
@@ -5684,23 +5720,30 @@ mod side_runs {
         };
         let keep = draft.add_edge(EdgeGeom::new(shape, ends)).unwrap();
         let gone = EdgeId::from_raw(keep.raw() + 1);
-        let held = |edge, u: f64, interval, bound| {
-            let kind = Kind::Curve {
+        let held = |edge, u: f64, interval, bound: Record| {
+            let kind = || Kind::Curve {
                 pc: Curve2::Line(Line2::new(Point2::new(u, 0.0), Vec2::new(0.0, 1.0)).unwrap()),
                 interval,
                 projected: false,
-                bound,
+                bound: bound.clone(),
                 proof: None,
             };
-            let item = Item {
-                edge,
-                sense: Sense::Forward,
-                kind,
-                start_budget: 1e-5,
-                end_budget: 1e-5,
+            let item = |&forward: &bool| {
+                let item = Item {
+                    edge,
+                    sense: if forward {
+                        Sense::Forward
+                    } else {
+                        Sense::Reversed
+                    },
+                    kind: kind(),
+                    start_budget: 1e-5,
+                    end_budget: 1e-5,
+                };
+                ((edge, forward), item)
             };
             KeptUses {
-                items: [((edge, true), item)].into(),
+                items: senses.iter().map(item).collect(),
                 held: true,
                 ..KeptUses::new()
             }
@@ -5708,12 +5751,25 @@ mod side_runs {
         let pieces = held(keep, 0.0, over(0.0, 1.0), first);
         let mut kept = held(gone, aside, over(from, 2.0), second);
         let doc = Document::default();
-        draft.kept_run_on(surface, &mut kept, &pieces, keep, gone, one_curve, &doc);
-        let joined = kept.items.remove(&(keep, true))?;
-        let Kind::Curve { bound, .. } = joined.kind else {
-            panic!("{joined:?}");
-        };
-        Some(bound)
+        draft.kept_run_on(
+            surface,
+            &mut kept,
+            &pieces,
+            keep,
+            gone,
+            one_curve,
+            (&doc, proofs),
+        );
+        let mut records = senses.iter().map(|&forward| {
+            let joined = kept.items.remove(&(keep, forward))?;
+            let Kind::Curve { bound, .. } = joined.kind else {
+                panic!("{joined:?}");
+            };
+            Some(bound)
+        });
+        let first = records.next().unwrap();
+        assert!(records.all(|r| r == first));
+        first
     }
 
     /// Two pieces along the end of a net join only where each one's bound is about the joined
@@ -5780,6 +5836,85 @@ mod side_runs {
             let wide = Some(record(2.0 * zone, Basis::Stated));
             assert_eq!(run(wide.clone(), None), Some(wide.clone()));
             assert_eq!(run(wide, debt()), Some(Some(record(2.0 * zone, owed))));
+        }
+    }
+
+    /// The two pieces of a seam, used both ways, are one edge whatever they state (row PF8402). A
+    /// piece that states no length, `2^-18` from its edge here, does not take the other's
+    /// `2^-24`, whichever of them it is: the joined use states the distance itself, no proof kept
+    /// and every debt kept.
+    #[test]
+    fn a_seam_s_piece_that_states_no_length_is_covered_by_the_joined_one() {
+        let owed = Basis::Decided {
+            owed: Owed::TangentTrace,
+        };
+        let fine = 1.0 / f64::from(1 << 24);
+        let zone = Document::default().resolution().zone().mm();
+        for (at, unstated_first) in [(0.5, true), (1.5, false)] {
+            let net = bumped(at);
+            let off = net.point(Point2::new(0.0, at)).y.abs();
+            assert!(off > 60.0 * fine);
+            for proofs in [Proofs::Prove, Proofs::Sample] {
+                let run = |stated: Record, unstated: Record| {
+                    let both = if unstated_first {
+                        [unstated, stated]
+                    } else {
+                        [stated, unstated]
+                    };
+                    run_on_in(&[true, false], proofs, &net, (0.0, 1.0), both, true).unwrap()
+                };
+                for length in [fine, 0.0] {
+                    let stated = || Some(record(length, Basis::Stated));
+                    let bare = run(stated(), None).unwrap();
+                    let marked = run(stated(), Some(record(0.0, owed))).unwrap();
+                    for r in [&bare, &marked] {
+                        let told = r.acc.length().mm();
+                        assert!((off..=zone).contains(&told), "{proofs:?} {at}: {r:?}");
+                    }
+                    assert!(marked.basis.debts().iter().any(|b| b == owed), "{marked:?}");
+                }
+                assert_eq!(run(None, None), None);
+                let wide = Some(record(2.0 * zone, Basis::Stated));
+                assert_eq!(run(wide.clone(), None), wide);
+            }
+        }
+    }
+
+    /// Review 1266E: two pieces of a seam whose lines are `ASIDE` apart are taken as one line, the
+    /// first's, and there a record says nothing of the second piece: on the steep net the joined
+    /// use would be `2^-11` from the edge where the records allow `2e-5`. The pieces stay two,
+    /// whichever of them states a length, and where both or neither do. On the plain net the same
+    /// lines join, on what is read of the joined use.
+    #[test]
+    fn a_seam_s_pieces_on_two_lines_join_only_on_what_the_joined_one_stands_off() {
+        let zone = Document::default().resolution().zone().mm();
+        let wide = || Some(record(2.0 * zone, Basis::Stated));
+        let (net, plain) = (steep(), steep_by(0.0));
+        let off = net.point(Point2::new(0.0, 1.5)).y.abs();
+        assert!(off > 24.0 * 2.0 * zone, "{off}");
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            for bounds in [
+                [wide(), None],
+                [None, wide()],
+                [wide(), wide()],
+                [None, None],
+            ] {
+                let what = format!("{proofs:?} {bounds:?}");
+                let run = |net: &Surface| {
+                    let at = (ASIDE, 1.0);
+                    run_on_in(&[true, false], proofs, net, at, bounds.clone(), true)
+                };
+                assert_eq!(run(&net), None, "{what}");
+                let joined = run(&plain).unwrap();
+                let stated = bounds.iter().flatten().next().is_some();
+                match joined.as_deref() {
+                    Some(r) if stated => {
+                        assert!(r.acc.length().mm() >= 2.0 * zone, "{what}: {r:?}");
+                    }
+                    Some(r) => assert!(r.basis.owes().is_some(), "{what}: {r:?}"),
+                    None => assert!(!stated, "{what}"),
+                }
+            }
         }
     }
 }

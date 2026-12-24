@@ -127,6 +127,7 @@ use crate::turns::{from_on, holds_step, negligible, past, whole_turn};
 pub(crate) use held::Held;
 
 mod across_seam;
+mod ball_gap;
 mod chord;
 pub(crate) mod extended;
 mod flat;
@@ -1234,14 +1235,13 @@ struct LoopEdit {
     new: BTreeMap<usize, Vec<(Ins, Sense)>>,
 }
 
-/// A new loop of `face`, of new edges alone (each by its index in [`Plan::edges`], with its
-/// sense, read the way out).
+/// A new loop of `face`, each edge with its sense, read the way out.
 #[derive(Clone, Debug)]
 struct NewLoop {
     face: FaceId,
     /// It goes round the face's first loop and takes its place in the face's loop order.
     first: bool,
-    uses: Vec<(usize, Sense)>,
+    uses: Vec<(Ins, Sense)>,
 }
 
 /// Everything the draft is given.
@@ -1322,6 +1322,9 @@ struct Plan {
     /// Where a face's own seam was run on along its curve ([`across_seam`]): the pieces are one
     /// seam again, whatever their pcurves' last bits.
     seams: BTreeSet<VertexId>,
+    /// Loops written anew whole ([`ball_gap`]), each with how many of its uses its own gap took:
+    /// no other gap may be on one.
+    whole: BTreeMap<(FaceId, usize), usize>,
 }
 
 /// A new edge's pcurve on one of its faces as the section was traced: the face's uses of the
@@ -1761,6 +1764,16 @@ fn plan(
         meets.retain(|f| !clear.contains(f));
         if !meets.is_empty() {
             return Err(DeleteUnsupported::MeetsOtherFaces { faces: meets }.into());
+        }
+    }
+    for (&(face, lp), &own) in &plan.whole {
+        if bounds
+            .iter()
+            .filter(|b| b.face == face && b.lp == lp)
+            .count()
+            != own
+        {
+            return Err(DeleteUnsupported::Interacting { face }.into());
         }
     }
     Ok(plan)
@@ -4031,10 +4044,16 @@ fn close(
         Err(LocalError::Unsupported(LocalCause::Delete(DeleteUnsupported::NeighbourCount {
             faces: f,
             count: 2,
-        }))) => match extended::close(work, faces, c, limits, plan, cx)? {
-            Some(reach) => Ok(reach),
-            None => Err(DeleteUnsupported::NeighbourCount { faces: f, count: 2 }.into()),
-        },
+        }))) => {
+            // The rebuild takes no pole into the gap.
+            let refused = || DeleteUnsupported::NeighbourCount { faces: f, count: 2 }.into();
+            if let Some(runs) = runs_of(c)
+                && ball_gap::holds_pole(work, faces, &runs)?
+            {
+                return Err(refused());
+            }
+            extended::close(work, faces, c, limits, plan, cx)?.ok_or_else(refused)
+        }
         // A collapse whose new edge's surfaces meet tangent (each pair parallel or touching)
         // has no exact closure: the pin's extended-surface rebuild, as above
         // (extended_surface_8_LShape_II: a slot's two floors parallel, its walls tangent).
@@ -6017,6 +6036,14 @@ fn collapse(
         && let Some(patch) = lens::close(work, faces, &runs, given, plan)?
     {
         return Ok(Reach::whole(patch));
+    }
+    // A pole of the ball in a gap that no closure here puts back (three flats and more).
+    if k > 2 && ball_gap::holds_pole(work, faces, &runs)? {
+        return Err(DeleteUnsupported::NeighbourCount {
+            faces: faces.to_vec(),
+            count: k,
+        }
+        .into());
     }
     // A stack of faces each met twice round the cycle, between two caps (a shaft's flat
     // whose wall is split across it, PF3200): read from the faces alone ([`stack_at`]). Its
@@ -10288,8 +10315,12 @@ fn apply(
             }
         }
         let mut lp = Vec::with_capacity(run.len());
-        for (idx, sense) in run {
-            let e = *nth(&new_ids, idx)?;
+        for (ins, sense) in run {
+            let e = match ins {
+                Ins::New(idx) => *nth(&new_ids, idx)?,
+                Ins::Old(e) => e,
+                Ins::Pole(k) => *nth(&pole_ids, k)?,
+            };
             lp.push(EdgeUse::new(e, sense, UseGeom::Point(Point2::ORIGIN)));
         }
         draft
@@ -10334,6 +10365,14 @@ fn apply(
     for e in plan.kept.iter().chain(&plan.left).copied().chain(capped) {
         edges.remove(&e);
         kept_ends.extend(body.edge(e).ok_or_else(|| absent(e.into()))?.ends());
+    }
+    // A new edge's own vertex stays, though all its old edges go.
+    for (idx, (.., ends)) in plan.edges.iter().enumerate() {
+        for (slot, v) in ends.iter().enumerate() {
+            if !fresh_ends.contains_key(&(idx, slot)) {
+                kept_ends.insert(*v);
+            }
+        }
     }
     let mut vertices = BTreeSet::new();
     for &e in &edges {
