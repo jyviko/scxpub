@@ -157414,3 +157414,18 @@ as a wall's, and the route into the walls plans no circular foot. solidcore buil
 - The NURBS twins are refused at these sizes and at 1.5, before and after: option F takes analytic hosts and walls only
   (PF6337). Their test is there, ignored under that row.
 - Sampled: none new. Retries: none. Slow-downs: none.
+
+## PF8089 as built (2026-12-24, area-lab-pr382-land-1): a point's distance from a spline far from the origin
+
+- Outside PR #382 (voki6), taken unchanged. `Nearest::at` (scx-surface `gap.rs`) read the curve at a point with the basis summed in world
+  coordinates, so the enclosure of one point was as wide as the roundings of the curve's distance from the origin, and halving never
+  narrowed it. `NurbsCurve::point_enclosed_at` sums about the piece's first control point, coordinate by coordinate where that is the
+  smaller. The piece bound is as before.
+- Measured, a parabola and a point exactly 1 from it, asked for 2.5e-9 mm, instructions a call: at the origin 2.92 M before and 2.43 M
+  now; at 1e6 mm 200,000 points without an answer before, 60 points and 2.40 M now. Up to 1e5 mm both answer, now about 1/6 cheaper.
+- Truths: `eval_over.rs` `a_point_enclosed_far_away_holds_the_exact_curve` (rationals, weights from 1e-3 to 41, clamped and not, at 0,
+  1e3, 1e5 and 1e6 mm); `gap_curves_tp.rs` `a_far_spline_is_as_quick_to_measure_from_as_a_near_one` and
+  `a_far_closed_spline_is_measured_across_its_seam` (closed forms).
+- Left as they were: the other readers of a spline at one point, `vertex_curve_gap`, the pcurve gap and the outer curve of
+  `curve_curve_gap`. Two parabolas at 1e6 mm are still undecided at 2.5e-9 mm (bracket 7e-9 wide).
+- retries: none. sampled: none. pin-shape: none.
