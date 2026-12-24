@@ -222,6 +222,7 @@ mod sew;
 mod sheet_joined;
 mod sheet_side;
 mod slot_ends_on_spline_wall;
+mod spindle_nets;
 mod spire;
 mod spline_body;
 mod spline_bump;
