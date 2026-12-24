@@ -151702,7 +151702,7 @@ Two chamfers of a flat face's edges that meet across a short side not picked (`c
   accuracy or the blend's angle there, where the place is a joint already, on either side of the spine, or where either curve would be cut or run on by more than the zone. The disc cut off at 2.6 of 3, analytic, is clean in both modes and at the ball's volume (9601.831492 at uprights 0.5,
   9601.969088 at 1; main clean and 0.0023 and 0.0045 off), and the quarter disc at uprights 1 builds under Sample (9812.236741061 against
   9812.236741429; main clean at 9811.692948, the pin 9811.936454).
-- Left refused by name, with main's body wrong: the quarter disc under Prove (a rail step not enclosed, `Rail`), and at uprights from 1.2 up to
+- Left refused by name, with main's body wrong: the quarter disc under Prove (a rail step not enclosed, `Rail`; built since PF7288, below), and at uprights from 1.2 up to
   the limit (`NoCrossing` on the short piece left under Sample, `Rail` under Prove); the pin refuses those from 1.2 too.
 - sampled: none new; the traces are the plan's own. retries: none. slow-downs: the net corners now take two blends.
 
@@ -153066,3 +153066,62 @@ the corner), `cross/rims.rs` (an edge that comes back to the face, both ways alo
 Retries: none. perf: interval tests on an edge that leaves, a distance search or two where one does not. A check of the ten-faced void with
 one bowed face goes from 3090 to 2164 units of work, with two from 53419 to 11806: branches that lie beside departing edges are no longer
 scored. The belt, whose rims are tangent to the other face, goes from 218 to 337 thousand. A body with no such pair pays nothing.
+
+## PF7288 as built (2026-12-23): a link's spine keeps no knot an inner pole from its edge's end
+- **The case.** The slit torus of the case lab's `groove_tip_in_sphere` (host torus, zA 8, half 45,
+  s 0.3, both rims) moved to x 2000, under Prove: 7 faces and a `CurveShape` `InnerPoles` finding
+  on a bevel's rail. At the origin 9 faces and no finding; under Sample 5 in both places.
+- **The cause.** Each wall's rim is three links. Under Prove the section curve of the wall and the
+  torus has a double knot 1.255e-8 (wall a) or 8.14e-9 (wall b) inside the edge's end at the
+  groove's tip. The spine kept both as breaks. Wall a's three links joined into one net, which ended
+  a span at each; a certified net may not drop a spine knot. Wall b's joined march left just past
+  the pair, so its three links kept a net and a face each, as both walls' did at the origin.
+- **The pin's rule.** `FilletExecutive::create_smooth_edge_sequence` trims each edge's curve before
+  it joins them, and the trim lands an end on an interior knot whose piece to it is an inner pole
+  (`knot_within_pole`); the trimmed curve is then stretched onto the edge's interval.
+  `trace::own_piece` ends at a knot of full multiplicity within two ulps, as before. Beside any
+  other knot inside the interval that `NurbsCurve::pole_free_cut` (the port of that rule) lands
+  on, it now drops the knot: the span on the edge's side is lengthened to the end by its own
+  polynomial (`NurbsCurve::lengthened`). `trace::join_link` takes the next link's piece the same way.
+- **Not the pin's stretch.** Naming the knot by the edge's end keeps the control points and changes
+  the basis over every span the end knots reach. On a curve of uneven speed that moves points far
+  from the end: degree 2, knots 0 0 0 1 2 3 3 3, controls at x 0, 0.5, 1.5, 8000, 8000, cut at 1
+  for an end at 1 - 5e-8, the point at 2.5 moves 2.5e-5 (found by review, evaluated directly).
+- **When the knot may go.** The piece is on the edge's parameter and is its curve up to the knot.
+  Past it all three must hold, else the knot is kept, as before the row:
+  - *each coordinate to its own rounding* (`scx_nurbs::deviation::rounding_apart`): on every span
+    the control points of the piece and of the edge's curve agree, coordinate by coordinate, to the
+    rounding of that coordinate among the control points they are read from. The first form gave all
+    three the rounding of the largest: with `x` at 2^31 a corner 2^-21 before the end, its far side
+    1.5e-5 off in `z`, passed for rounding (t2 1227L);
+  - *no further than the edge has left*: the same function's bound of the distance, all rounding in it, is within two zones
+    (the pin's intersection tolerance, which a joint of links is held to) less the edge's accuracy. One
+    zone for an edge with nothing recorded, nothing for one that has recorded two;
+  - *one direction* (`chain::one_direction`): the curve either side of the knot within 1e-9, and the
+    piece and the curve so at the end, the rounding of each direction counted against it. A direction is
+    read from differences of the stored points alone (`scx_nurbs::deviation::heading`), so its rounding has
+    their size and not the curve's place; where it leaves the question open the knot stays. Agreement in
+    place says nothing of a direction: a curve that all but stops at the end can turn 45 degrees there
+    within the rounding of its place, which the form before let pass (t2 1232S). A piece of one span is
+    asked at both its ends, as lengthening that span moves the points beside each. The curve's own bend
+    between knot and end, 1.2e-9 on the slit torus, is no part of it.
+  So a chamfer held from the edge (PF5145) measures from the edge's own points.
+- **Result.** 5 faces, no finding, in both places and both modes. Prove: 69059.89578154705 at
+  x 2000, 69059.8957815472 at the origin (truth 69059.895782). Sample's bodies are unchanged there.
+  The quarter disc's hole of PF7282 (uprights 1, curves 0.5) builds under Prove too, where it was
+  refused: 9812.236741429, the rolling ball's to 1e-9, Full clean, 19 faces as under Sample
+  (`torus_hole_corner::a_hole_whose_cut_curve_has_a_knot_at_the_corner_is_clean`). Its NURBS twin
+  builds under Sample and stays refused by name under Prove (`Rail`, a knot line).
+- **Cost** (instructions:u, release, the whole case with its volume and Full check, one core, three
+  runs each within 0.2 %). Prove at the origin 95.7 G -> 112.2 G (17 % dearer, declared at
+  `join_link`), at x 2000 128.5 G -> 116.8 G; Sample 100.2 G and 97.3 G, both as before. An
+  ordinary rim of three links (the case lab's `hole_rim_over_round`, chamfer 8) is as before, 15.3 G
+  and 14.4 G, and so is one closed edge (`two_cylinders`, lean 35), 84.2 G and 21.5 G.
+- **Tests.** `trace::tests::a_links_piece_is_its_edges_curve_with_no_knot_an_inner_pole_from_its_end`,
+  `a_corner_an_inner_pole_from_a_links_end_is_kept`, `a_corner_is_kept_however_far_out_its_curve_lies`,
+  `an_edge_with_no_room_left_keeps_its_knot`, `a_turn_at_a_slow_end_is_kept_however_well_the_places_agree`,
+  `a_piece_of_one_span_runs_as_its_curve_does_at_both_ends`, `a_spine_run_on_along_a_link_reads_the_links_own_points`,
+  `a_bend_a_few_roundings_of_the_parameter_long_stays_in_the_spine`,
+  `a_knot_a_few_roundings_inside_an_edges_end_is_no_break_of_its_piece`,
+  `toilet_rim_chamfer::the_toilet_rim_chamfer_is_the_same_with_knots_beside_its_edges_ends`,
+  `groove_on_host::a_slit_torus_has_one_bevel_a_wall_far_from_the_origin` and `.._at_the_origin`.
