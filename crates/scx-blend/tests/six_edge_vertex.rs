@@ -714,7 +714,7 @@ fn nets_with_a_wing_drafted_in_round_as_their_planes() {
 /// `16 c_k s (1 - s) t (1 - t)` along the normal, a net of degree 2, `c_k = c (1 + 0.3 k)`: no two alike, so
 /// no symmetry makes two sides of a corner agree. It adds `16 c_k A / 36` of its area `A`, out
 /// of the material or into it. At `V`, a corner of the rectangle, its bend is all twist.
-fn bowed(body: &Brep, c: f64) -> (Brep, f64) {
+fn bowed(body: &Brep, c: f64, least: u8) -> (Brep, f64) {
     let v = vertex_at(body, Point3::new(5.0, 5.0, 10.0));
     let twin = scx_bodyq::nurbs_twin(body, &[]).unwrap().body;
     let mut draft = twin.edit();
@@ -774,7 +774,7 @@ fn bowed(body: &Brep, c: f64) -> (Brep, f64) {
         .unwrap();
         draft.face_mut(f.id()).unwrap().surface = Surface::Nurbs(std::sync::Arc::new(s));
     }
-    assert!(any >= 2, "{any} faces bowed");
+    assert!(any >= least, "{any} faces bowed");
     (draft.finish(&Document::default()).unwrap().0, added)
 }
 
@@ -886,7 +886,7 @@ fn flux(b: &Brep, cut: u32) -> f64 {
 /// them ([`a_rib_off_its_round_between_its_ends_is_refused_by_name`]).
 fn bowed_walls_round(deg: [f64; 3], c: f64, proofs: Proofs) -> Brep {
     let flat = drafted(deg);
-    let (body, added) = bowed(&flat, c);
+    let (body, added) = bowed(&flat, c, 3);
     let sharp = vol(&flat) + added;
     let read = flux(&body, 0);
     assert!((read - sharp).abs() <= 1e-8 * sharp, "{read} {sharp}");
@@ -1012,17 +1012,17 @@ fn distance_to(s: &Surface, over: scx_num::extent2d::Extent2d, c: Point3) -> f64
 }
 
 /// Row `PF7126`: the one concave round of 3 along (5, 5, 10)-(5, -5, 10) of a box with a tower
-/// on it and a wing beside it, their walls bowed, certified and sampled. Its rib on the bowed
-/// face at `y = 5` runs past the round's end. The body is a solid with no finding, its volume
-/// the quadrature's, and its round the ball's: 3 in from each of its points along the normal
-/// stands a centre 3 from the tower's wall and 3 from the wing's top.
+/// on it and a wing beside it, the tower's wall and the wing's top bowed, certified and sampled.
+/// Its rib on the end net at `y = 5` runs past the round's end. The body is a solid with no
+/// finding, its volume the quadrature's, and its round the ball's: 3 in from each of its
+/// points along the normal stands a centre 3 from the tower's wall and 3 from the wing's top.
 #[test]
-fn a_round_whose_rib_runs_past_a_bowed_end_face_builds() {
+fn a_round_between_bowed_walls_whose_rib_runs_past_its_end_builds() {
     let (x, y, z) = (Vec3::X, Vec3::Y, Vec3::Z);
     let core = frustum(Point3::ORIGIN, [x, y], [5.0, 5.0], 10.0, 0.0);
     let tower = frustum(Point3::new(0.0, 0.0, 10.0), [x, y], [5.0, 5.0], 10.0, 0.0);
     let wing = frustum(Point3::new(5.0, 0.0, 5.0), [y, z], [5.0, 5.0], 10.0, 0.0);
-    let (body, _) = bowed(&union(&union(&core, &tower), &wing), 0.02);
+    let (body, _) = bowed(&union(&union(&core, &tower), &wing), 0.02, 2);
     let ends = [5.0, -5.0].map(|y| vertex_at(&body, Point3::new(5.0, y, 10.0)));
     let edge = edges_at(&body, ends[0])
         .into_iter()
@@ -1100,7 +1100,7 @@ fn a_round_whose_rib_runs_past_a_bowed_end_face_builds() {
 /// The corner at `(5, 5, 10)` on walls [`bowed`] by `c` is refused as unsupported, and for a rib
 /// off its round, named by an edge that was asked for.
 fn a_rib_is_off_its_round(deg: [f64; 3], c: f64) {
-    let (body, _) = bowed(&drafted(deg), c);
+    let (body, _) = bowed(&drafted(deg), c, 3);
     let v = vertex_at(&body, Point3::new(5.0, 5.0, 10.0));
     let asks = all_six(&body);
     let settings = Settings::new().with_proofs(Proofs::Sample);

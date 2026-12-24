@@ -11881,7 +11881,7 @@ impl<'a> Tracer<'a> {
             // side's), its first span, halved until its box clears the line, is 2.4e-7 where
             // the step rule asks 0.042, and those after grow from it ([`grow`]); read as
             // creeping, the round was not run on past its end at all. Only a span that carries
-            // a foot 1.5 times as far from the line is let off, so at most 90 in a row are
+            // a foot 1.5 times as far from the line is let off
             // ([`Blend::leaves_line_behind`]): a rail that nears a line, or runs along it, in
             // spans whose feet each move less than the tolerance ends the leg, and so does a
             // limit point past the line. The pin reads its points across a knot line as
