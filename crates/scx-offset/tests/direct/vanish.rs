@@ -141,11 +141,8 @@ fn the_end_of_a_triangular_frustum_can_reach_its_apex() {
     }
 }
 
-#[test]
-fn the_rail_can_end_on_a_cylinder() {
-    let d = Document::default();
-    let mut pc = PlainCx::new();
-    let cx = &mut pc.cx(&d);
+/// A block with a boss through its side, and the same with a bevel from the block's corner to it.
+fn post_end(cx: &mut Cx<'_>) -> (Brep, Brep) {
     let slab = scx_make::block(&frame(-10., -11., -9.), [mm(20.), mm(22.), mm(18.)], cx)
         .unwrap()
         .body;
@@ -179,6 +176,15 @@ fn the_rail_can_end_on_a_cylinder() {
     .body
     .compact()
     .0;
+    (stock, b)
+}
+
+#[test]
+fn the_rail_can_end_on_a_cylinder() {
+    let d = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&d);
+    let (stock, b) = post_end(cx);
     let id = b.faces().find(sloped).unwrap().id();
     for delta in [0.5, std::f64::consts::FRAC_1_SQRT_2, 0.9] {
         for route in 0..3 {
@@ -189,6 +195,72 @@ fn the_rail_can_end_on_a_cylinder() {
             } else {
                 assert_eq!(out.body.faces().len(), stock.faces().len());
                 assert!((volume - valid(&stock, cx)).abs() < 1e-7);
+            }
+        }
+    }
+}
+
+/// `b` with the plane of face `id` drawn from an origin `by` further along Y, its pcurves moved
+/// to match: the same solid.
+fn recharted(b: &Brep, id: FaceId, by: f64) -> Brep {
+    let mut draft = b.edit();
+    draft
+        .edit_face(id, |r| {
+            let Surface::Plane(plane) = &r.surface else {
+                panic!()
+            };
+            let f = plane.frame();
+            let (x, y, z) = (f.x().as_vec(), f.y().as_vec(), f.z().as_vec());
+            let m = [-by * x.y, -by * y.y];
+            let origin = f.origin() + Vec3::Y * by;
+            r.surface = Surface::Plane(scx_surface::Plane::new(Frame::new(origin, z, x).unwrap()));
+            for u in r.loops.iter_mut().flat_map(|l| &mut l.uses) {
+                let scx_brep::UseGeom::Pcurve { curve, .. } = &mut u.geom else {
+                    panic!()
+                };
+                *curve = if let scx_curve::Curve2::Ellipse(e) = &*curve {
+                    let at = e.frame();
+                    let by = scx_num::vector2d::Vec2::new(m[0], m[1]);
+                    let at = at.moved_to(at.origin() + by);
+                    scx_curve::Curve2::Ellipse(
+                        scx_curve::Ellipse2::new(at.unwrap(), e.semi_x(), e.semi_y(), e.sense())
+                            .unwrap(),
+                    )
+                } else {
+                    scx_brep::pcurve::shifted(curve, m, [Some(1.); 2]).unwrap()
+                };
+            }
+        })
+        .unwrap();
+    draft.finish(&Document::default()).unwrap().0
+}
+
+/// A bevel from a block's corner to a boss, its short ridge on -x + z = 19 near y = 10. The asked
+/// plane is turned by 1.2e-14 and stops 1.6e-5 short of the whole ridge, yet 2^31 out along Y,
+/// where the bevel's own origin may lie, it stands past it. Only the ridge counts.
+#[test]
+fn a_bevel_ending_on_a_cylinder_is_measured_at_its_ridge() {
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    let (stock, near) = post_end(cx);
+    let id = near.faces().find(sloped).unwrap().id();
+    let far = recharted(&near, id, f64::from(1u32 << 31));
+    let want = valid(&stock, cx);
+    let short = 3. / f64::from(1 << 17);
+    for (chart, b) in [("near", &near), ("far", &far)] {
+        for (tilt, gap) in [(1.2e-14, short), (0., short), (1.2e-14, 0.), (0., 0.)] {
+            let n = Vec3::new(-1., 0., 1.) / 2f64.sqrt() - Vec3::Y * tilt;
+            let q = Point3::new(-10., 0., 9. - gap);
+            let frame = Frame::new(q, n, Vec3::X).unwrap();
+            let target = Surface::Plane(scx_surface::Plane::new(frame));
+            let made = direct::replace_faces(b, &[(id, target)], cx)
+                .unwrap_or_else(|e| panic!("{chart} {tilt} {gap}: {e:?}"));
+            let left = made.body.faces().filter(sloped).count();
+            assert_eq!(left, usize::from(gap > 0.), "{chart} {tilt} {gap}");
+            if gap == 0. {
+                assert_eq!(made.body.faces().len(), stock.faces().len());
+                assert!((valid(&made.body, cx) - want).abs() < 1e-7);
             }
         }
     }
