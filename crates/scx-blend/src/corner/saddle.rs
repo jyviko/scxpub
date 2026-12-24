@@ -77,7 +77,7 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Owed;
 use scx_num::certified::gamma;
 use scx_num::units::Length;
-use scx_num::vector3d::{Point3, Vec3};
+use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_nurbs::Approach;
 use scx_surface::Surface;
 
@@ -1322,7 +1322,7 @@ fn away_at(body: &Brep, e: EdgeId, v: VertexId) -> Option<Vec3> {
     } else {
         -curve.jet::<1>(interval.max(), Approach::Below).d[0]
     };
-    dir.normalized().map(|d| d.as_vec())
+    dir.normalized().map(UnitVec3::as_vec)
 }
 
 /// The unit direction of `e` at its end `v`, along the edge, and its two faces, each stored as
@@ -2044,6 +2044,7 @@ mod tests {
                 radius: 1.0,
                 along: Along::Arc,
                 nets: false,
+                beside: false,
             },
             needs: true,
             ends: Some(Ok(ends)),
