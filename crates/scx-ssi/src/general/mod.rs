@@ -45,6 +45,7 @@ pub mod axial;
 mod closed_walk;
 mod coincide;
 mod compact;
+mod cover;
 mod field;
 mod flat;
 mod form_runs;
