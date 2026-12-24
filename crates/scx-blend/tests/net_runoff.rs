@@ -931,7 +931,7 @@ fn a_round_rolls_past_beside_an_end_that_stands_out_of_its_plane() {
         let u = (z + 5.0) / 20.0;
         sum + wide * (4.0 * u * (1.0 - u) - 0.75) * 2.0 * HIGH * w / f64::from(n)
     });
-    for end in [1e-7, 1e-6, 9e-6, -9e-6] {
+    for end in [1e-7, 1e-6, 9e-6, -9e-6, 1e-5] {
         let p = prism_ended([0.0; 2], end);
         for proofs in PROOFS {
             let size = Size::Radius(Length::from_mm(r));
@@ -1076,8 +1076,7 @@ fn faces_and_an_end_too_far_from_their_planes_together_do_not_pass_the_far_edge(
             } => {}
             e => panic!("{proofs:?}: {e:?}"),
         }
-        // asked to roll past the edge, it does where the nets are kept, and with promotion on it is
-        // refused as no exact cylinder, never as the far edge's
+        // asked to roll past the edge, it does, with promotion on or off
         for promote in [false, true] {
             let p = Prism {
                 promote,
@@ -1085,14 +1084,8 @@ fn faces_and_an_end_too_far_from_their_planes_together_do_not_pass_the_far_edge(
             };
             let got = p.blended(size(), proofs, EdgeOverflow::RollPast);
             println!("past, promote {promote} {proofs:?}: {got:?} against {past}");
-            match got {
-                Ok(got) => assert!((got.0 - past).abs() < 5e-3, "{} against {past}", got.0),
-                Err(InsertError::Unrolled {
-                    why: RollWhy::NotExact,
-                    ..
-                }) if promote => {}
-                Err(e) => panic!("past, promote {promote} {proofs:?}: {e:?}"),
-            }
+            let got = got.unwrap_or_else(|e| panic!("past, promote {promote} {proofs:?}: {e:?}"));
+            assert!((got.0 - past).abs() < 5e-3, "{} against {past}", got.0);
         }
     }
 }
@@ -1164,6 +1157,52 @@ fn a_round_past_the_side_of_two_bowed_nets_overstates_no_edge() {
         for proofs in PROOFS {
             let got = p.blended(size.clone(), proofs, EdgeOverflow::RollPast);
             assert!(got.is_ok(), "{top:e} {end:e} {proofs:?}: {got:?}");
+        }
+    }
+}
+
+/// Row `PF8120`: the top's net, bowed, is read as a plane 0.68 of its bow over the edge. From a bow
+/// of 3.4e-6 to 7.3e-6 the round was refused (`NotExact`): its section was read from the net's
+/// tangent plane at the edge, whose foot stood 1.48 of the bow off that plane. The section is read
+/// from the plane now, and where the plane stands more than 2.5e-6 off the edge (a bow of 3.7e-6)
+/// the round is traced on the net itself, as it is where the net is no plane at all.
+#[test]
+fn a_round_on_a_net_read_as_a_plane_stands_on_that_plane() {
+    let r = 12.0;
+    let touch = r / 48.0_f64.to_radians().tan();
+    // a top higher by `b` at the foot moves the ball by (b / tan 84, b), along the side; the arc
+    // from the foot to the floor sweeps the chord's normal times that
+    let floor = touch - (r * r - (HIGH - r).powi(2)).sqrt();
+    let swept = (touch - floor) - HIGH * 6.0_f64.to_radians().tan();
+    // the net's bow over y, whole at y = 10: at the foot, and over what is left of the top
+    let w = touch / 10.0 - 1.0;
+    let foot = 1.0 - w * w;
+    let left = 10.0 * ((1.0 - w) - (1.0 - w.powi(3)) / 3.0);
+    for bow in [1e-6, 3e-6, 3.5e-6, 5e-6, -5e-6, 7e-6, 9e-6] {
+        for promote in [true, false] {
+            let p = Prism {
+                promote,
+                ..prism_ended([bow, 0.0], 0.0)
+            };
+            // where the net is read as the plane the ball touches at the edge's own height, not
+            // at the net's over the foot
+            let off = if promote && bow.abs() < 3.6e-6 {
+                foot * bow.abs() * swept * LONG
+            } else {
+                0.0
+            };
+            for proofs in PROOFS {
+                let size = Size::Radius(Length::from_mm(r));
+                let (v, faces, edges) = p
+                    .blended(size, proofs, EdgeOverflow::RollPast)
+                    .unwrap_or_else(|e| panic!("top {bow:e} {promote} {proofs:?}: {e:?}"));
+                let truth = kept_beside(touch, r) + LONG * (left + foot * swept) * bow;
+                assert!(
+                    (v - truth).abs() < 1.05 * off + 4e-6,
+                    "top {bow:e} {promote} {proofs:?}: {v} against {truth}, {off:e} allowed"
+                );
+                assert_eq!((faces, edges), (6, 12), "top {bow:e} {promote} {proofs:?}");
+            }
         }
     }
 }
