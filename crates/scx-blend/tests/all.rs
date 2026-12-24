@@ -271,7 +271,6 @@ mod pf37_crossed_chamfers;
 mod pin_c16_blends;
 mod pin_c28_ends;
 mod pin_c28_low_step;
-mod pin_c28_run_out;
 mod pin_fixes_ng11;
 mod pin_move_pm1_2c;
 mod pin_move_pm1_3a;
