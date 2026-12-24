@@ -16040,29 +16040,20 @@ fn creased(
 /// point alone, so each is a face of its own ([`scx_local::split_lobes`]). Left as one face, the
 /// faces round the vertex fall into two pieces (`VertexNotManifold`). A loop that passed the
 /// vertex twice before the blend is not the blend's, and stays; so does one that passes twice a
-/// vertex whose faces are connected all the same ([`links_broken`]: a seam's end). A face may also
-/// stay whole (two holes that touch). Gives each vertex asked about with its face and point: where
+/// vertex whose faces are connected all the same ([`links_broken`]), as a seam's end is through the
+/// seam, seen on the loop alone. A face may also stay whole (two holes that touch). Gives each vertex asked about with its face and point: where
 /// the finished draft's faces round it are still not connected, the blend is refused
 /// ([`InsertError::Pinched`]). That covers a disconnected link at a newly repeated vertex only; it
 /// is read before the made faces are merged and the creases cut.
 ///
-/// **Cost.** One walk of the supports' loops; one of the draft where a loop passes a new vertex
-/// twice; one of the finished body where the faces round such a vertex are not connected.
+/// **Cost.** One walk of the supports' loops, not charged; one of the draft where a loop passes a new vertex
+/// twice with no edge of its own between the passes; one of the finished body where the faces round such a vertex are not connected.
 fn supports_parted(
     body: &Brep,
     draft: &mut Draft,
     plan: &Plan,
     budget: &mut Budget,
 ) -> Result<BTreeMap<VertexId, (FaceId, Point3)>, InsertError> {
-    // the vertices a loop passes twice
-    fn twice(starts: impl Iterator<Item = Vec<VertexId>>) -> BTreeSet<VertexId> {
-        let mut out = BTreeSet::new();
-        for l in starts {
-            let mut seen = BTreeSet::new();
-            out.extend(l.into_iter().filter(|v| !seen.insert(*v)));
-        }
-        out
-    }
     let mut found: Vec<(VertexId, FaceId)> = Vec::new();
     let supports: BTreeSet<FaceId> = plan
         .chains()
@@ -16072,25 +16063,22 @@ fn supports_parted(
         .flat_map(super::trace::Run::faces)
         .collect();
     for f in supports {
-        budget.charge(1)?;
-        let Some(now) = draft.face(f).map(|x| {
-            twice(
-                x.loops()
-                    .map(|l| l.uses().filter_map(|u| Some(u.start()?.id())).collect()),
-            )
-        }) else {
+        let Some(face) = draft.face(f) else {
             continue;
         };
-        if now.is_empty() {
-            continue;
+        for l in face.loops() {
+            let mut rings = Rings::new();
+            corners(l, |v, ends| join(&mut rings, v, ends));
+            for (v, _) in rings.into_iter().filter(|(_, r)| r.len() > 1) {
+                let before = body.face(f).is_some_and(|x| {
+                    x.loops()
+                        .any(|l| l.uses().filter(|u| u.start().id() == v).count() > 1)
+                });
+                if !before {
+                    found.push((v, f));
+                }
+            }
         }
-        let before = body.face(f).map_or_else(BTreeSet::new, |x| {
-            twice(
-                x.loops()
-                    .map(|l| l.uses().map(|u| u.start().id()).collect()),
-            )
-        });
-        found.extend(now.difference(&before).map(|v| (*v, f)));
     }
     let mut asked = BTreeMap::new();
     if found.is_empty() {
@@ -16109,60 +16097,74 @@ fn supports_parted(
     Ok(asked)
 }
 
+/// An edge's end: its start is `false`.
+type EdgeEnd = (EdgeId, bool);
+
+/// At each vertex, the groups of edge ends that face corners there join.
+type Rings = BTreeMap<VertexId, Vec<BTreeSet<EdgeEnd>>>;
+
+/// Hands `each` the corners of a draft's loop: the vertex, with the ends of the two edges the loop
+/// comes in and goes out by. An edge that is a point is passed over.
+fn corners(
+    l: scx_brep::Loop<'_, scx_brep::Drafting<'_>>,
+    mut each: impl FnMut(VertexId, [EdgeEnd; 2]),
+) {
+    let uses: Vec<_> = l
+        .uses()
+        .filter(|u| {
+            !matches!(
+                u.edge().and_then(scx_brep::Edge::shape),
+                Some(EdgeShape::Collapsed)
+            )
+        })
+        .collect();
+    for (u, next) in uses.iter().zip(uses.iter().cycle().skip(1)) {
+        if let (Some(v), Some(a), Some(b)) = (next.start(), u.edge(), next.edge()) {
+            let ends = [
+                (a.id(), u.sense() == Sense::Forward),
+                (b.id(), next.sense() == Sense::Reversed),
+            ];
+            each(v.id(), ends);
+        }
+    }
+}
+
+/// Joins a corner's two edge ends at `v`, and every group either is in.
+fn join(rings: &mut Rings, v: VertexId, ends: [EdgeEnd; 2]) {
+    let mut joined = BTreeSet::from(ends);
+    let at = rings.entry(v).or_default();
+    at.retain_mut(|g| {
+        let apart = g.is_disjoint(&joined);
+        if !apart {
+            joined.append(g);
+        }
+        apart
+    });
+    at.push(joined);
+}
+
 /// Which vertices of `of` have faces round them that are not connected through the edges there, in
-/// `draft` as it stands: the rule of [`scx_check::pinched`], read before the finish. An end of a
-/// closed wall's own seam, which the wall's loop passes twice, is connected through the seam.
+/// `draft` as it stands: the face part of [`scx_check::pinched`] (that also reads loose wires),
+/// before the finish.
 fn links_broken(
     draft: &Draft,
     of: &BTreeSet<VertexId>,
     budget: &mut Budget,
 ) -> Result<BTreeSet<VertexId>, InsertError> {
-    // an edge's end: its start is `false`
-    type End = (EdgeId, bool);
-    // at each vertex, the groups of edge ends that its faces' corners join
-    let mut groups: BTreeMap<VertexId, Vec<BTreeSet<End>>> = BTreeMap::new();
+    let mut rings = Rings::new();
     for f in draft.faces() {
         budget.charge(1)?;
         for l in f.loops() {
-            let uses: Vec<_> = l
-                .uses()
-                .filter(|u| {
-                    !matches!(
-                        u.edge().and_then(scx_brep::Edge::shape),
-                        Some(EdgeShape::Collapsed)
-                    )
-                })
-                .collect();
-            for (u, next) in uses.iter().zip(uses.iter().cycle().skip(1)) {
-                let Some(v) = next
-                    .start()
-                    .map(scx_brep::Vertex::id)
-                    .filter(|v| of.contains(v))
-                else {
-                    continue;
-                };
-                let (Some(a), Some(b)) = (u.edge(), next.edge()) else {
-                    continue;
-                };
-                let mut joined = BTreeSet::from([
-                    (a.id(), u.sense() == Sense::Forward),
-                    (b.id(), next.sense() == Sense::Reversed),
-                ]);
-                let at = groups.entry(v).or_default();
-                at.retain_mut(|g| {
-                    let apart = g.is_disjoint(&joined);
-                    if !apart {
-                        joined.append(g);
-                    }
-                    apart
-                });
-                at.push(joined);
-            }
+            corners(l, |v, ends| {
+                if of.contains(&v) {
+                    join(&mut rings, v, ends);
+                }
+            });
         }
     }
-    Ok(groups
+    Ok(rings
         .into_iter()
-        .filter_map(|(v, g)| (g.len() > 1).then_some(v))
+        .filter_map(|(v, r)| (r.len() > 1).then_some(v))
         .collect())
 }
 
