@@ -157910,3 +157910,19 @@ sampled: none new (a pole that is itself read from samples owes `SplinePoleSampl
 - With `K` 1 and foot edges 0.5 on that body the cap is right too (1.104930), and the foot corner is the setback fill, 0.0532 mm3 over: row PF8191. `corner::saddle::saddle` lets `K` go
   first only where its other end is a saddle corner too, and reads none under a curved cap. The foot is as far off without this row.
 - sampled: none new. retries: one fewer (`ScxRetry` in `insert.rs`). Tests: `pass_order::a_round_wraps_a_concave_corner_under_a_bowed_top`, `pass_order::a_half_pipe_in_a_cylinder_is_rolled_round_its_floor`, `leaning_walls::a_cap_bowed_within_the_resolution_is_rolled_round_as_a_plane`.
+
+## PF7645 as built (2026-12-24, area-lab-radial-order-2): two faces tangent along a ruling and bending to one side
+
+- **Before:** a rod inside a cone, tangent along a ruling, taken off it (or the cone off the rod) leaves an edge of four fins on the ruling, the two walls leaving it in pairs of one direction. `radial::sides` (PF3355) ordered such
+  a pair only where the walls lie on different sides of their shared tangent plane; both on one side was undecided, `RadialOrder` with `Why::Tangent`, under Prove and Sample. 91 bodies of the cone-and-rod grid ended so, volumes right.
+- **Now** (`scx-check` `radial/sides.rs`, one reading for both): in the plane square to the ruling a cylinder's or a cone's section is exactly a conic, `c0 + 2 cy y + 2 cz z + yy y^2 + 2 yz y z + zz z^2 = 0`, `y` along the leaving
+  direction and `z` along the normal. Two sections part by `N y^2 / (2 cz_a cz_b)`, `N = yy_b cz_a - yy_a cz_b`, and terms bounded by `c + b y + r y^2`. `N` is linear along the ruling, so its two ends bound it. The pair is ordered where
+  the leading term is proved to win from some `y*` on, and nowhere before it do the walls stand the other way round by more than the contact tolerance (at most `c + b^2 / 4 q`). Outward interval arithmetic, no sampling, no tolerance of its own.
+- **Not ordered:** curvatures that cannot be told apart, or a band past the contact tolerance: `Why::Tangent`, as before.
+- **Wrong orders:** where `N` changes sign along the ruling the walls pass through each other; the edge is read at places inside it, and one that shows the wrong order is the finding, there. An order is a fault only where both faces are there to
+  show it: at some place on the ruling, past the edge's own trims and within the ball that no other boundary of the edge's faces enters (each boundary taken less what its use's own bound lets the trim lie off, for the older reader too), the two sections' own roots are proved past the contact tolerance apart in that order. Otherwise (a face trimmed to a thin strip beside the
+  ruling) the fault stays undecided. The bends alone order the pairs; that is a convention for a tie, not a proof of a fault.
+- **The older reader** (`radial/sections.rs`): its touch reading (the pin's, #24264) orders faces that never part past the contact tolerance inside their trims by their curvatures. That is the same convention: a ring out of order by such a pair alone is undecided, not a fault.
+- **Also read now:** a plane tangent to a cone along a ruling. The wall of a frustum slid across its axis (`scx-make` `sweep_selected`) had four such edges undecided and has none.
+- **Pin:** solidcore reads the order of such an edge by sampled directions 20 edge tolerances into the faces (WR-540). Not ported: this is a proof, the same in both modes.
+- sampled: none. retries: none. splits: none.

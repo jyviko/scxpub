@@ -531,8 +531,10 @@ pub enum Finding {
     /// Two consecutive faces round the edge pass through each other along it (74 §3.3,
     /// `CF2c`): the angle between the directions they leave the edge in crosses zero inside
     /// `at`, a bracket on the edge's parameter, while it is clear of zero at the middle.
-    /// `fins` is `None` when the order is already wrong at the middle (`at` is then that
-    /// point).
+    /// `fins` is `None` when the order was found wrong without such a change: `at` is then one
+    /// place where it is wrong. That is the middle where the order is one all along the
+    /// edge or was read there, not always where the faces were seen apart; and it may be off
+    /// the middle where faces tangent along the edge change their order along it.
     RadialOrder {
         /// The edge.
         edge: EdgeId,
