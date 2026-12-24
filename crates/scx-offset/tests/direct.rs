@@ -5142,7 +5142,7 @@ fn channel_wall(b: &Brep, axis: Vec3, at: f64) -> FaceId {
 }
 
 #[test]
-fn a_pocket_wall_stops_at_the_first_open_side() {
+fn a_pocket_wall_opens_the_side_it_comes_out_of() {
     let doc = Document::default();
     let mut pc = PlainCx::new();
     let cx = &mut pc.cx(&doc);
