@@ -18,6 +18,7 @@ use scx_offset::direct;
 use scx_surface::{Surface, blend::Section};
 
 mod bar;
+mod flats;
 mod mixed;
 mod post;
 mod ringed;
