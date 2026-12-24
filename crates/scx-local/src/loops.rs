@@ -2062,6 +2062,57 @@ mod tests {
         assert_eq!(advance_mask(Vec2::new(y, y)), 0);
     }
 
+    /// Halves run in the loop's order whichever way the edge is used, keep the whole periods
+    /// their piece was lifted by, and join each other; the joint after a piece stays its own.
+    #[test]
+    fn a_halved_piece_keeps_its_order_its_lift_and_its_joint() {
+        let line = Line2::new(Point2::new(0.0, 0.0), Vec2::new(1.0, 0.0)).unwrap();
+        let curve = Curve2::Line(line);
+        let ring = |b: f64| Ring {
+            pieces: [(false, 0.0), (true, 2.0 * PI), (false, -2.0 * PI)]
+                .into_iter()
+                .map(|(rev, by)| {
+                    let (e, off) = (EdgeId::from_raw(0), Vec2::new(by, 0.0));
+                    piece(e, &curve, [1.0, b], rev, off, [1.0; 2], 0.0)
+                })
+                .collect(),
+            joined: vec![false, true, false],
+            turn: [0; 2],
+        };
+        let mut rings = [ring(2.0)];
+        assert!(bisect(
+            &mut rings,
+            vec![vec![true, true, false]],
+            [1.0; 2],
+            0.0
+        ));
+        let got: Vec<_> = rings[0]
+            .pieces
+            .iter()
+            .map(|p| (p.a, p.b, p.rev, p.off.x))
+            .collect();
+        let want = [
+            (1.0, 1.5, false, 0.0),
+            (1.5, 2.0, false, 0.0),
+            (1.5, 2.0, true, 2.0 * PI),
+            (1.0, 1.5, true, 2.0 * PI),
+            (1.0, 2.0, false, -2.0 * PI),
+        ];
+        assert_eq!(got, want);
+        assert_eq!(rings[0].joined, [true, false, true, true, false]);
+        for p in &rings[0].pieces {
+            assert!(p.bx.x0 <= p.a + p.off.x && p.b + p.off.x <= p.bx.x1);
+        }
+        // No number lies between the ends: no halves, and so no proof.
+        let mut thin = [ring(1.0_f64.next_up())];
+        assert!(!bisect(
+            &mut thin,
+            vec![vec![true, false, false]],
+            [1.0; 2],
+            0.0
+        ));
+    }
+
     #[test]
     fn runs_through_the_seam_keep_both_directions() {
         let line = Line2::new(Point2::new(0.0, 0.0), Vec2::new(1.0, 0.0)).unwrap();
