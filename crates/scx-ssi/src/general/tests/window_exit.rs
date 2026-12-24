@@ -8,6 +8,7 @@ use std::sync::Arc;
 
 use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
+use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
 use scx_num::units::{Accuracy, Length};
 use scx_num::vector2d::Point2;
@@ -208,6 +209,83 @@ fn a_second_curve_beside_a_stretch_s_end_is_its_own() {
             // an explicit refusal is as good
             if let Ok(Ok((t, _))) = t {
                 assert_eq!(t.branches.len(), 2, "{:?}", t.branches);
+            }
+        }
+    }
+}
+
+/// Where the one meeting's foot is over the wall at `x`, in tolerances ([`crossed`]).
+fn rising(x: f64) -> f64 {
+    0.2 + 0.03 * (x + 1000.0)
+}
+
+/// Lengths in tolerances: the floor over `y` from 0, and the wall
+/// `(x, 0.0002 x + v, 0.004 (v - rising(x)))` over `x` from -1100 to 1200 and `v` from 0 to `wide`.
+/// Its foot comes onto the floor at `x = 0` and stays within half a tolerance of it from there on.
+fn crossed(f: &scx_num::frame::Frame, wide: f64) -> [Patch; 2] {
+    let wall = patch(
+        f,
+        [-1100.0 * TOL, 1200.0 * TOL],
+        [0.0, wide * TOL],
+        |i, j| {
+            let (x, v) = (line([-1100.0, 1200.0], i), line([0.0, wide], j));
+            [x, 0.0002 * x + v, 0.004 * (v - rising(x))].map(|c| c * TOL)
+        },
+    );
+    let flat = floor(f, [-2000.0 * TOL, 2000.0 * TOL], [0.0, 2000.0 * TOL], 0.0);
+    [wall, flat]
+}
+
+/// The wall leans from the floor by so little that all of it is within the tolerance, and the sides
+/// found on it are not its foot's alone; so the foot's stretch is given to the rule here.
+///
+/// t2 1271V: the wall and the floor meet once at each `x`, along `v = rising(x)`, and that curve
+/// starts on the floor's side at `x = -1000`, within the tolerance of the wall's foot and going to
+/// the foot's stretch. It leaves the wall by its far side at `v = 20`, `x = -340`, and there is no
+/// meeting at the stretch's end. On a wall wide enough to hold it, it goes by that end 30
+/// tolerances off. Neither is the stretch's: its start is no end of it, in either order.
+#[test]
+fn a_curve_that_leaves_by_the_far_side_before_the_stretch_is_not_its() {
+    for f in frames() {
+        for wide in [20.0, 100.0] {
+            let [wall, flat] = crossed(&f, wide);
+            for own in [0, 1] {
+                let (s, e) = (
+                    ordered(own, [&wall.0, &flat.0]),
+                    ordered(own, [&wall.1, &flat.1]),
+                );
+                let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+                let zone = Length::from_mm(TOL);
+                let prove = scx_num::cert::Proofs::Prove;
+                let found = rims(s, e, res(), zone, prove, &mut budget, &stop)
+                    .unwrap()
+                    .unwrap();
+                // the foot's stretch as the rule reads it: its side, range, kind and ends
+                let mut stretch = found.stretches[0].clone();
+                stretch.on = (own, Side::VLow);
+                stretch.kind = Kind::Crossing;
+                stretch.over = Extent1d::new(0.0, 1200.0 * TOL).unwrap();
+                stretch.ends[0].corner = false;
+                stretch.ends[1].corner = true;
+                let x = -1000.0;
+                let p = RimPoint {
+                    on: (1 - own, Side::VLow),
+                    t: x * TOL,
+                    point: place(&f, [x * TOL, 0.0, 0.0]),
+                    uv: ordered(
+                        own,
+                        [Point2::new(x * TOL, 0.2 * TOL), Point2::new(x * TOL, 0.0)],
+                    ),
+                    gap: Length::ZERO,
+                    meets: true,
+                    contact: Contact::Crossing,
+                    on_both: false,
+                };
+                let off = (wall.0.point(Point2::new(x * TOL, 0.2 * TOL)) - p.point).length();
+                assert!(off < 1e-6 * TOL, "{off}");
+                let end = is_an_end((s, e), &p, &stretch, (res(), zone), &mut budget, &stop)
+                    .is_ok_and(|end| end);
+                assert!(!end, "{own} {wide}");
             }
         }
     }
