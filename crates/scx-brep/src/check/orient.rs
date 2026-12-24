@@ -96,34 +96,50 @@ struct Level {
     groups: usize,
     /// The pieces a smooth curve (a trim or an edge) is cut into.
     curve_parts: usize,
+    /// The most knots of a net along one direction of one integral it is cut at: of its corners,
+    /// or, past [`MAX_CORNERS`], of all its knots.
+    cuts: usize,
 }
 
 /// The tries in turn, each only where the one before could not decide a sign. The first is
 /// the cheap one a body of simple faces and a clear volume passes on.
-const LEVELS: [Level; 4] = [
+const LEVELS: [Level; 5] = [
     Level {
         rules: [GAUSS2, GAUSS4],
         split: 1,
         groups: 2,
         curve_parts: 2,
+        cuts: MAX_CORNERS,
     },
     Level {
         rules: [GAUSS4, GAUSS6],
         split: 1,
         groups: 6,
         curve_parts: 8,
+        cuts: MAX_CORNERS,
     },
     Level {
         rules: [GAUSS6, GAUSS10],
         split: 4,
         groups: 6,
         curve_parts: 32,
+        cuts: MAX_CORNERS,
     },
     Level {
         rules: [GAUSS6, GAUSS10],
         split: 16,
         groups: 6,
         curve_parts: 128,
+        cuts: MAX_CORNERS,
+    },
+    // Even pieces miss what a net does within a few of its hundreds of uneven spans (a thin tube
+    // round a hairpin). perf: only a shell that every level above leaves undecided gets here.
+    Level {
+        rules: [GAUSS6, GAUSS10],
+        split: 1,
+        groups: 1,
+        curve_parts: 128,
+        cuts: 1024,
     },
 ];
 
@@ -906,7 +922,7 @@ impl<'a> Net<'a> {
     /// The break lines across direction `dir` (0 for `u`) strictly inside `(lo, hi)`, in
     /// order. A net with a corner at every span (a polyline, a chain of arcs) would cost a
     /// piece each: a spread of them is kept, and the two rules say if that was enough.
-    fn breaks(&self, dir: usize, lo: f64, hi: f64) -> Vec<f64> {
+    fn breaks(&self, dir: usize, lo: f64, hi: f64, cuts: usize) -> Vec<f64> {
         let domain = self.surface.domain();
         let arcs = match (self.surface, dir) {
             (
@@ -916,11 +932,16 @@ impl<'a> Net<'a> {
             (Surface::Sphere(_), _) => Some(Arcs::half()),
             (Surface::Torus(_), _) => domain.v.period().map(Arcs::turn),
             (Surface::Nurbs(_) | Surface::Procedural(_), _) => {
-                let all = self.corners.get(dir).map_or(&[][..], Vec::as_slice);
+                let from = if cuts > MAX_CORNERS {
+                    &self.knots
+                } else {
+                    &self.corners
+                };
+                let all = from.get(dir).map_or(&[][..], Vec::as_slice);
                 let from = all.partition_point(|&k| k <= lo);
                 let to = all.partition_point(|&k| k < hi);
                 let inside = all.get(from..to).unwrap_or(&[]);
-                let step = inside.len().div_ceil(MAX_CORNERS).max(1);
+                let step = inside.len().div_ceil(cuts).max(1);
                 return inside.iter().copied().step_by(step).collect();
             }
             _ => None,
@@ -992,7 +1013,7 @@ fn panels(
                 let mut at: Vec<f64> = if dv == 0.0 {
                     Vec::new()
                 } else {
-                    s.breaks(1, p.y.min(q.y), p.y.max(q.y))
+                    s.breaks(1, p.y.min(q.y), p.y.max(q.y), level.cuts)
                         .into_iter()
                         .map(|k| x + (y - x) * (k - p.y) / dv)
                         .collect()
@@ -1150,7 +1171,7 @@ fn curved_flux(face: &FaceRecord, c: Vec3, rule: Rule, level: Level) -> Option<f
                         return Some(0.0);
                     }
                     let (lo, hi) = (uref.min(p.x), uref.max(p.x));
-                    let cuts = net.breaks(0, lo, hi);
+                    let cuts = net.breaks(0, lo, hi, level.cuts);
                     let mut inner = 0.0;
                     let parts = level.split * net.parts(0, lo, hi, cuts.len() + 1, level.groups);
                     for (s0, s1) in cut(lo, hi, &cuts, parts) {
@@ -1270,5 +1291,86 @@ mod tests {
             assert!(lo <= 1.0 && high <= hi, "{what}: {lo} {hi}");
             assert!(lo > -2.0 && hi < 4.0, "{what}: {lo} {hi}");
         }
+    }
+
+    /// A wall 1 wide over a profile of 40 even spans and, about a hairpin a hundredth of a unit wide
+    /// at 0.37, forty more shrinking to 2^-20. The last level's two rules agree on its flux and hold
+    /// the integral taken span by span here (each span's integrand is a polynomial of degree 5 there);
+    /// the level before it, of 96 even pieces, misses by more than the hairpin's own share.
+    #[test]
+    fn the_last_level_reads_a_net_of_uneven_spans() {
+        use crate::id::EdgeId;
+        use crate::record::{EdgeUse, LoopRecord};
+        use scx_curve::Line2;
+        use scx_num::extent1d::Extent1d;
+        use scx_num::vector2d::Vec2;
+        use scx_nurbs::KnotVector;
+        use scx_nurbs_surface::{Net, NurbsSurface};
+        let turn = 0.37;
+        let mut inner: Vec<f64> = (1..40).map(|i| f64::from(i) / 40.0).collect();
+        let mut off = 1.0 / 64.0;
+        for _ in 6..=20 {
+            inner.extend([turn - off, turn + off]);
+            off /= 2.0;
+        }
+        inner.push(turn);
+        inner.sort_by(f64::total_cmp);
+        let spans: Vec<f64> = [&[0.0][..], &inner, &[1.0]].concat();
+        let knots = [&[0.0; 4][..], &inner, &[1.0; 4]].concat();
+        let along = KnotVector::new(3, knots.clone()).unwrap();
+        let n = along.point_count();
+        let points = (0..2)
+            .flat_map(|x| (0..n).map(move |j| (x, j)))
+            .map(|(x, j)| {
+                let at = knots[j + 1..j + 4].iter().sum::<f64>() / 3.0;
+                let up = if at < turn { 0.0 } else { 0.01 };
+                [f64::from(x), 100.0 * (turn - (at - turn).abs()), up]
+            })
+            .collect();
+        let across = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let net = Net::new(2, n, points).unwrap();
+        let surface = Surface::Nurbs(std::sync::Arc::new(
+            NurbsSurface::new(across, along, net, None).unwrap(),
+        ));
+        let c = Vec3::new(0.5, 20.0, 3.0);
+        let mut want = 0.0;
+        for w in spans.windows(2) {
+            want += gauss(Rule(GAUSS4), w[0], w[1], |v| {
+                let jet = surface.jet::<1>(Point2::new(0.5, v), [Approach::Above; 2]);
+                let normal = jet.get(1, 0)?.cross(jet.get(0, 1)?);
+                Some((jet.point() - c).dot(normal))
+            })
+            .unwrap();
+        }
+        let corners = [
+            ((0.0, 0.0), (1.0, 0.0)),
+            ((1.0, 0.0), (0.0, 1.0)),
+            ((1.0, 1.0), (-1.0, 0.0)),
+            ((0.0, 1.0), (0.0, -1.0)),
+        ];
+        let uses = corners.into_iter().zip(0..).map(|(((u, v), (du, dv)), i)| {
+            let line = Line2::new(Point2::new(u, v), Vec2::new(du, dv)).unwrap();
+            let geom = UseGeom::Pcurve {
+                curve: Curve2::Line(line),
+                interval: Extent1d::new(0.0, 1.0).unwrap(),
+            };
+            EdgeUse::new(EdgeId::from_raw(i), Sense::Forward, geom)
+        });
+        let shell = ShellId::from_raw(0);
+        let rec = FaceRecord::new(
+            surface,
+            [shell, shell],
+            vec![LoopRecord::new(uses.collect())],
+        );
+        let read = |level: Level| {
+            level
+                .rules
+                .map(|r| curved_flux(&rec, c, Rule(r), level).unwrap())
+        };
+        let [coarse, fine] = read(LEVELS[4]);
+        assert!((coarse - fine).abs() < 1e-10, "{coarse} {fine}");
+        assert!((fine - want).abs() < 1e-10, "{fine}, want {want}");
+        let [_, even] = read(LEVELS[3]);
+        assert!((even - want).abs() > 1e-6, "{even}, want {want}");
     }
 }
