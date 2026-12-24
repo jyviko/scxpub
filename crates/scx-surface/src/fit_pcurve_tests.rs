@@ -2042,3 +2042,86 @@ fn a_bend_is_ranked_and_never_stated_as_a_distance_and_ends_by_its_rounds() {
     assert!(last.iter().all(|c| c.bound <= within), "{last:?}");
     assert_eq!(gap.priorities(), None);
 }
+
+/// The flat face `(x(u), y(v))` over `[-1, 1]^2`, each coordinate straight either side of zero, at
+/// the speeds `x` and `y` (before, after).
+fn creased_plane(x: [f64; 2], y: [f64; 2]) -> NurbsSurface<3> {
+    let knots = || KnotVector::new(1, vec![-1.0, -1.0, 0.0, 1.0, 1.0]).unwrap();
+    let at = |s: [f64; 2]| [-s[0], 0.0, s[1]];
+    let points = at(x)
+        .iter()
+        .flat_map(|&x| at(y).map(|y| [x, y, 0.0]))
+        .collect();
+    NurbsSurface::new(knots(), knots(), Net::new(3, 3, points).unwrap(), None).unwrap()
+}
+
+/// The direction [`InverseSource::along`] holds a trim of `curve` on `net` to at `t`.
+fn held_direction(
+    curve: &Curve,
+    net: &NurbsSurface<3>,
+    over: Extent1d,
+    t: f64,
+) -> Option<[f64; 2]> {
+    let face = Surface::Nurbs(Arc::new(net.clone()));
+    let stop = Stop::new();
+    let source = InverseSource::new(
+        curve,
+        &face,
+        net,
+        over,
+        (1e-9, 1e-9),
+        &Budget::unlimited(),
+        &stop,
+    )
+    .unwrap();
+    source.along(t).unwrap()
+}
+
+/// An edge that crosses both creases of a flat face at once, `u` up while `v` goes down, is read in
+/// the two quadrants it runs through: held where its uv is straight there, and not where only the
+/// quadrants it does not enter would make it so.
+#[test]
+fn a_reversed_crossing_is_read_in_the_quadrants_the_edge_runs_through() {
+    let line =
+        Curve::Line(Line::new(Point3::new(0.0, 0.0, 0.0), Vec3::new(1.0, -1.0, 0.0)).unwrap());
+    let over = span(-0.5, 0.5);
+    // Before the crossing (u below, v above) both speeds are 1, after it both are 2.
+    let straight = held_direction(&line, &creased_plane([1.0, 2.0], [2.0, 1.0]), over, 0.0);
+    let [u, v] = straight.expect("the uv runs straight on");
+    let h = core::f64::consts::FRAC_1_SQRT_2;
+    assert!((u - h).abs() < 1e-12 && (v + h).abs() < 1e-12, "{u} {v}");
+    // Speeds 1 and 2 before it, 2 and 1 after it: the uv turns by 0.64.
+    let turned = held_direction(&line, &creased_plane([1.0, 2.0], [1.0, 2.0]), over, 0.0);
+    assert_eq!(turned, None);
+}
+
+/// The edge `(99.5, 0)`, `(100, 0)` and on from there turned by `turn`, its middle knot at 0.5 and
+/// one more `leg` on.
+fn turned_at_a_knot(turn: f64, leg: f64) -> Curve {
+    let to = |r: f64| [100.0 + r * fmath::cos(turn), r * fmath::sin(turn), 0.0];
+    let points = vec![[99.5, 0.0, 0.0], [100.0, 0.0, 0.0], to(leg), to(0.5)];
+    let knots = KnotVector::new(1, vec![0.0, 0.0, 0.5, 0.5 + leg, 1.0, 1.0]).unwrap();
+    Curve::Nurbs(Arc::new(NurbsCurve::new(knots, points, None).unwrap()))
+}
+
+/// A real corner of an edge beside a knot `1e-12` on, a hundred from the origin: that leg's own
+/// direction is had to 1.4 rad only, which would let the corner of 1 rad pass for a straight run. It
+/// is no direction to hold, asked at the corner or at a line of the face crossed `1e-12` beside it.
+/// An edge that runs straight on over the same knots is held to its direction in all three.
+#[test]
+fn a_corner_beside_a_close_knot_is_not_held_to_one_direction() {
+    let plane = Plane::new(world())
+        .to_nurbs(&Extent2d::from_bounds(-200.0, -200.0, 200.0, 200.0).unwrap())
+        .unwrap();
+    for leg in [1e-12, 0.25] {
+        for t in [0.5 - 1e-12, 0.5, 0.5 + 2e-12] {
+            let held = |turn: f64| {
+                let edge = turned_at_a_knot(turn, leg);
+                held_direction(&edge, &plane, span(0.0, 1.0), t)
+            };
+            assert_eq!(held(1.0), None, "leg {leg} at {t}");
+            let [u, v] = held(0.0).unwrap_or_else(|| panic!("straight on, leg {leg} at {t}"));
+            assert!((u - 1.0).abs() < 1e-12 && v.abs() < 1e-12, "{u} {v}");
+        }
+    }
+}

@@ -159967,6 +159967,12 @@ The NURBS twin of the body above was refused as too large where its plain body b
 - `PF8194`: the union with the seam at 0 builds clean on this base without this change. With the seam 0.4 round both are still refused (`fit_pcurve_jumps`); the pin's subtraction is 3.88 mm3 off,
   its union right in volume with two `Sharp` trims. Beyond the pin.
 - Tests: `a_cut_a_hair_past_a_net_balls_poles_turns_once_round_them` (`scx-boolean`), eight more cuts and the union at `1e-5`, closed-form volumes.
+- **The estimate, tightened (12-24, with `PF8299`).** It only asks the fit for a common tangent, where it permits one; it clears no corner finding. It is now
+  - not used where its rounding is not finite or past `1e-6` rad (near parallel partials, a tiny span), which would let any corner pass;
+  - read in the quadrants the edge runs through: an edge with `u` up and `v` down was read in the two it does not enter;
+  - read before the first and after the last of the edge's knots within `KINK_ROOM` of the joint, each over its whole span. A net's line crossed `1e-12` beside a knot took that distance as the
+    edge's leg, a rounding of up to 94 rad (18 of the 200,726 readings of the test below); beside a real corner it was read on one side of it alone.
+  - Tests (`scx-surface`): `a_corner_beside_a_close_knot_is_not_held_to_one_direction`, `a_reversed_crossing_is_read_in_the_quadrants_the_edge_runs_through`.
 - sampled: none new (`PastPole` as before). retries: none. pin-shape: none. slow-downs: a foot and two jets a joint of such an edge; not measured.
 ## PF8248, the lens at the zone as built (12-24): two nets that overlap by the zone cross twice
 

@@ -1663,6 +1663,11 @@ fn lifts(
 /// before it calls the jump [`PcurveFitError::Jumps`].
 const JUMP_HALVINGS: usize = 40;
 
+/// The rounding, as an angle in uv, past which an estimated direction is not one to hold a fit to
+/// ([`InverseSource::along`]): the two sides' may differ by twice it. A trim beside a pole is read
+/// to `1e-8`.
+const HELD_ROUNDING: f64 = 1e-6;
+
 /// The largest step of a walk on a NURBS face, as a part of the domain's width in each
 /// direction: a longer one is halved.
 const JUMP: f64 = 0.125;
@@ -2436,10 +2441,10 @@ impl<'a> InverseSource<'a> {
     /// knot says corner). The pieces fitted on either side are held to it where the edge passes a
     /// pole ([`PastPole`], row `PF8192`): each on its own leaves the kink at any angle the aim
     /// allows, a corner. `None` on the domain's own bounds, and where the two sides' directions
-    /// differ by more than the estimate of their rounding. That estimate only asks the fit for a
-    /// common tangent: it proves neither that the source has one nor that the speeds agree, and it
-    /// is loose where the partials are near parallel or the leg beside a knot is tiny. Never clear
-    /// a corner finding with it.
+    /// differ by more than the estimate of their rounding, and where that estimate is not finite or
+    /// is past [`HELD_ROUNDING`] (near parallel partials, a tiny span): it would let
+    /// any corner pass. The estimate only asks the fit for a common tangent: it proves neither that
+    /// the source has one nor that the speeds agree. Never clear a corner finding with it.
     // perf: PF8192: a foot and two jets a kink of an edge that passes a pole.
     fn along(&self, t: f64) -> Result<Option<[f64; 2]>, PcurveFitError> {
         let q = self.curve.point(t);
@@ -2447,9 +2452,38 @@ impl<'a> InverseSource<'a> {
         if !self.inside(uv) {
             return Ok(None);
         }
-        let side = |side: Approach| {
-            let d = self.curve.jet::<1>(t, side).d[0];
-            let jet = self.surface.jet::<1>(uv, [side; 2]);
+        // Where the edge is read on one side of `t`, and the length of its span there. The kinks
+        // within [`KINK_ROOM`] of each other are one, so an edge's knots that near `t` are of this
+        // kink: the edge is read before the first and after the last. (A net's line crossed `1e-12`
+        // beside a corner of the edge would else be read on one side of the corner.)
+        let near = KINK_ROOM * (self.over.max() - self.over.min());
+        let beside = |side: Approach| {
+            let Curve::Nurbs(n) = self.curve else {
+                return (t, f64::INFINITY);
+            };
+            let knots = n.knots();
+            let before = |at: f64| knots.iter().rev().copied().find(|&k| k < at);
+            let after = |at: f64| knots.iter().copied().find(|&k| k > at);
+            let at = match side {
+                Approach::Below => knots.iter().copied().find(|k| (t - near..=t).contains(k)),
+                Approach::Above => {
+                    let mut back = knots.iter().rev().copied();
+                    back.find(|k| (t..=t + near).contains(k))
+                }
+            };
+            let (from, to) = match (at, side) {
+                (Some(at), Approach::Below) => (before(at), Some(at)),
+                (Some(at), Approach::Above) => (Some(at), after(at)),
+                (None, _) => (before(t), after(t)),
+            };
+            let span = from.zip(to).map_or(f64::INFINITY, |(a, b)| b - a);
+            (at.unwrap_or(t), span / n.degree() as f64)
+        };
+        // The direction on one side of `t`, the face read in `quadrant`.
+        let read = |side: Approach, quadrant: [Approach; 2]| {
+            let (at, span) = beside(side);
+            let d = self.curve.jet::<1>(at, side).d[0];
+            let jet = self.surface.jet::<1>(uv, quadrant);
             let (u, v) = (jet.get(1, 0)?, jet.get(0, 1)?);
             let (uu, uv, vv) = (u.dot(u), u.dot(v), v.dot(v));
             let (du, dv) = (u.dot(d), v.dot(d));
@@ -2457,20 +2491,33 @@ impl<'a> InverseSource<'a> {
             let len = fmath::hypot(x[0], x[1]);
             // A partial is had to the rounding of the net's points over its own length.
             let least = uu.min(vv).sqrt();
-            // So is the edge's own direction, over its leg at a knot: a span's share of its degree.
-            let leg = match self.curve {
-                Curve::Nurbs(n) => {
-                    let to = match side {
-                        Approach::Below => n.knots().iter().rev().find(|&&k| k < t),
-                        Approach::Above => n.knots().iter().find(|&&k| k > t),
-                    };
-                    to.map_or(f64::INFINITY, |k| (k - t).abs() / n.degree() as f64) * d.length()
-                }
-                _ => f64::INFINITY,
-            };
+            // So is the edge's own direction, over its span's share of the degree.
+            let leg = span * d.length();
             let size = q.to_vec().length();
-            let rounding = 64.0 * f64::EPSILON * (1.0 + size / least + size / leg);
-            (len > 0.0 && len.is_finite()).then(|| (x.map(|c| c / len), rounding))
+            // The squared sine between the partials: what solving for `du`, `dv` divides by.
+            let open = 1.0 - (uv / uu) * (uv / vv);
+            let rounding = 64.0 * f64::EPSILON * (1.0 + size / least + size / leg) / open;
+            // (written to accept: a NaN fails)
+            (len > 0.0 && len.is_finite() && (0.0..=HELD_ROUNDING).contains(&rounding))
+                .then(|| (x.map(|c| c / len), rounding))
+        };
+        // The face is read where the edge runs: before `t` that is below a coordinate that rises
+        // along the edge and above one that falls.
+        let side = |side: Approach| {
+            let other = match side {
+                Approach::Below => Approach::Above,
+                Approach::Above => Approach::Below,
+            };
+            let (first, _) = read(side, [side; 2])?;
+            let quadrant = first.map(|x| if x < 0.0 { other } else { side });
+            let (at, rounding) = read(side, quadrant)?;
+            // Partials that turn the edge back out of the quadrant they are read in tell nothing.
+            let within =
+                |(&x, &q): (&f64, &Approach)| (x < 0.0) == (q == other) || x.abs() <= rounding;
+            at.iter()
+                .zip(&quadrant)
+                .all(within)
+                .then_some((at, rounding))
         };
         let (Some((a, ra)), Some((b, rb))) = (side(Approach::Below), side(Approach::Above)) else {
             return Ok(None);
