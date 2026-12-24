@@ -7375,3 +7375,12 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - Not claimed below 0.75: at 0.7, 0.65, 0.6, 0.55, 0.5 and 0.25 no point is turned over.
 - scx: at 1 refused by name (`blend_corner_solve`, folded) in both forms, at 0.75 on the analytic body. The nets build at 0.75, volume 7586.572127, no point of the patch's sides turned over at 999 points a side. At 0.5 and 0.25 both forms build and their volumes agree with the pin's within 1e-4.
 - Row: PF7352. Seen: pin bce254529d.
+
+### `rounds-beside-chamfer-deleted-volume-short`
+
+**Two small rounds deleted beside a chamfer whose cone reaches its apex: the solid built can have the wrong volume.**
+- Input: a block 20 x 22.5 x 20.5, two bottom edges that meet rounded r, the arc on the side face chamfered r/2, the two rounds deleted. r 0.15 and r 0.3, at the size as made.
+- Truth: the block less the integral over `[0, r]^2` of `max(hypot(x, y) - r/2, 0)`: 1.005e-3 missing at r 0.15, 8.044e-3 at r 0.3.
+- solidcore (pin c72e97cac7, all fixes on): a solid of 10 faces whose volume is off by 9.1e-5 and 7.3e-4, a tenth of what is missing. The same bodies scaled by 0.25, 4 or 16, and r 0.6, come out right.
+- scx (row PF7969): builds these and the quarter size, 9 faces, to the closed form. Scaled by 4 and more it refuses them, `MeetsOtherFaces`.
+- Evidence: scx-offset `tests/direct/apex.rs`. Seen: pin c72e97cac7.

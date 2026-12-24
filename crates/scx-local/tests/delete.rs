@@ -21,8 +21,10 @@ use scx_local::{
 use scx_make::Span;
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::{Basis, Recorded};
 use scx_num::extent3d::Extent3d;
 use scx_num::frame::{Frame, Sense};
+use scx_num::units::Accuracy;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::{Region, Segment};
@@ -737,6 +739,93 @@ fn a_ball_through_the_healing_cylinder_is_refused_by_name() {
         refusal(&b, &groove),
         DeleteRefusal::PatchIntersectsFace { face: ball }
     );
+}
+
+/// `b` with the edges of `faces` recording `acc` where it is given.
+fn with_records(b: &Brep, faces: &[FaceId], acc: Option<f64>) -> Brep {
+    let Some(acc) = acc.and_then(|a| Accuracy::new(mm(a))) else {
+        return b.clone();
+    };
+    let edges: BTreeSet<_> = faces
+        .iter()
+        .flat_map(|&f| b.face(f).unwrap().uses().map(|u| u.record().edge))
+        .collect();
+    let mut d = b.edit();
+    for e in edges {
+        d.edge_mut(e).unwrap().accuracy = Some(std::sync::Arc::new(Recorded {
+            acc,
+            basis: Basis::Measured,
+        }));
+    }
+    d.finish(&doc()).unwrap().0
+}
+
+/// A sharp blade reaching six zones into the material a groove's heal adds is in the way
+/// whatever the groove's edges record: a coarse record is no room for another face. Its mate
+/// as far clear of the shaft is healed beside; with coarse records the boxes may not tell it
+/// from the blade, and then it is refused by name, never built wrong.
+#[test]
+fn a_blade_into_the_fill_is_refused_whatever_the_rims_record() {
+    let zone = doc().resolution().zone().mm();
+    let (body, groove) = grooved_shaft();
+    for (side, clear) in [(-6.0, false), (6.0, true)] {
+        let p = |x: f64, y: f64| Point2::new(x, y);
+        let tip = [p(0.0, 0.0), p(4.0, -1.0), p(4.0, 1.0)];
+        let segs = (0..3)
+            .map(|i| Segment::line(tip[i], tip[(i + 1) % 3]))
+            .collect();
+        let at = [5.0 + side * zone, -1.0, 6.0];
+        let blade = extrude_on(segs, at, [0.0, 1.0, 0.0], [1.0, 0.0, 0.0], 2.0);
+        let b = combine(&body, &blade, BooleanOp::Union);
+        for acc in [None, Some(4.0 * zone), Some(16.0 * zone)] {
+            let b = with_records(&b, &groove, acc);
+            match delete(&b, &groove) {
+                Ok(done) => {
+                    assert!(
+                        clear,
+                        "a blade into the fill was passed over, records {acc:?}"
+                    );
+                    close(vol(&done.body), core::f64::consts::PI * 300.0 + 8.0);
+                }
+                Err(e) => assert!(
+                    !(clear && acc.is_none())
+                        && matches!(
+                            e,
+                            LocalError::Refused(LocalRefusal::Delete(
+                                DeleteRefusal::PatchIntersectsFace { .. }
+                                    | DeleteRefusal::PatchEnclosesFace { .. }
+                            )) | LocalError::Unsupported(LocalCause::Delete(
+                                DeleteUnsupported::MeetsOtherFaces { .. }
+                            ))
+                        ),
+                    "clear {clear}, records {acc:?}: {e:?}"
+                ),
+            }
+        }
+    }
+}
+
+/// On a body scaled up, whose edges record more than a zone, the heal still stops at a face
+/// it reaches.
+#[test]
+fn a_ball_in_the_way_of_a_scaled_heal_is_still_refused() {
+    let (body, groove) = grooved_shaft();
+    for (x, why) in [(4.0, "swallowed"), (5.0, "through"), (4.5, "touching")] {
+        let (b, ball) = with_ball(&body, [x, 0.0, 6.0], 0.5);
+        for by in [4.0, 40.0] {
+            let d = doc();
+            let mut draft = b.edit();
+            let scale = scx_num::math::Affine::uniform_scaling(Point3::ORIGIN, by).unwrap();
+            draft.transform(&scale, &d).unwrap();
+            let big = draft.finish(&d).unwrap().0;
+            let got = refusal(&big, &groove);
+            assert!(
+                got == DeleteRefusal::PatchIntersectsFace { face: ball }
+                    || got == DeleteRefusal::PatchEnclosesFace { face: ball },
+                "{why}, by {by}: {got:?}"
+            );
+        }
+    }
 }
 
 #[test]

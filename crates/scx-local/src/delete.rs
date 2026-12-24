@@ -5339,8 +5339,9 @@ pub(crate) fn on_axis(f: &Frame, g: &Frame) -> Option<bool> {
 }
 
 /// Whether every point of `s` lies on a segment of `s` along which each coordinate is linear:
-/// a plane, cylinder or cone, or a NURBS surface of degree one in `u` or `v` whose weights are
-/// positive (a rational segment is still a segment). Over any region of such a surface a
+/// a plane, cylinder or cone, or a NURBS surface of degree one and one span in `u` or `v` whose
+/// weights are positive (a rational segment is still a segment; one of several spans can bend
+/// at the knots between them, and peak there). Over any region of such a surface a
 /// coordinate (in any frame) takes its extremes on the region's boundary: from a point
 /// inside, the segment through it runs on to the boundary without lowering it one way.
 fn ruled(s: &Surface) -> bool {
@@ -5348,7 +5349,8 @@ fn ruled(s: &Surface) -> bool {
         Surface::Plane(_) | Surface::Cylinder(_) | Surface::Cone(_) => true,
         Surface::Nurbs(n) => {
             let positive = |w: &f64| w.partial_cmp(&0.0) == Some(std::cmp::Ordering::Greater);
-            (n.degree(ParamAxis::U) == 1 || n.degree(ParamAxis::V) == 1)
+            let straight = |a| n.degree(a) == 1 && n.knot_vector(a).span_count() == 1;
+            (straight(ParamAxis::U) || straight(ParamAxis::V))
                 && n.weights().is_none_or(|w| w.points().iter().all(positive))
         }
         _ => false,

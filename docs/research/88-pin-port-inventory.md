@@ -155441,3 +155441,26 @@ well, were still refused as a thin wall.
 - **Open.** The two forms' patches take different rates from the cross round's rib (not traced). A cross round's rib whose ends differ by under 1% is a line in the pin and a plane in scx.
 - **Left undecided by the check** (both bodies stay `known` in the case lab): on the nets one `LoopsCross` where the cut curve's round ends at y = -16, there with that curve rounded alone too; on the analytic body from r 0.2 to 0.35 `FaceFolds` on the corner patch, the search (PF7027) spending all its work on cells beside the point side. It proves no fold, and the patch's normals on a 100 x 100 grid turn by at most 18 degrees between neighbours. The lab point at 0.25 fails on main's own patch as well.
 - sampled: `ThreeTwoRib`, `MixedCorner` (existing), and what `extend_sides` owes. retries: none.
+## PF7969 as built (2026-12-24, outside PR #366 by voki6): two rounds deleted beside a chamfer whose cone reaches its apex
+
+- What was wrong: a block with two bottom rounds that meet, the arc one of them leaves on a side chamfered. Deleting the two rounds
+  runs the chamfer's cone on to its apex, and `extended::trimmed` ended in `LocalDefect::Boundary`: it wanted a curve on every side of every
+  piece of the cut ring, the pieces to be dropped too. solidcore builds it at every size tried (0.25, 1, 4, 16).
+- The author's: a side that is a point is noted, not read as a curve. A gap edge is a curve of positive length, so a point covers none of it,
+  and a piece kept with such a side goes to the later closures. A turned ruled piece is bounded by its rim (`gap_box`).
+- Ours: every kept piece is bounded by `gap_box`, in world coordinates too. That box is never larger than the stored one, and it is proved:
+  a coordinate on a ruled piece takes its extremes on the rim, a net with positive weights lies in its points' box.
+- The author's second commit keeps a spline piece on its surface bound: a net of degree one bends at its interior knots, so its rim need not
+  hold it. That fault was main's, in `ruled`, which the deleted faces' boxes and a loop's cover read too; it is cured there (one span asked), and
+  a bent net is bounded by its points. Test: `delete/tests.rs` `a_degree_one_net_that_bends_inside_is_not_bounded_by_its_rim`, red on main.
+- Sweep: six sizes, four scales, four turns, two places, both orders: 384 deletes, none built before. The 192 at scales 0.25 and 1 build with the
+  closed form's volume, Full clean. The 192 at 4 and 16 are refused `MeetsOtherFaces`, where solidcore builds them.
+- Open, the scaled body: a scaling multiplies the accuracy the edges record, the boxes the clearance test compares grow with it, and two faces that
+  only touch the gap overlap by more than the four zones allowed. Allowing the record in the zones' place is wrong: a record on the gap's edges pads no other face's box, so a
+  sharp face truly inside the fill would pass (`a_blade_into_the_fill_is_refused_whatever_the_rims_record`). It wants a test of the geometry, apart from the records.
+- NURBS twins (r 2, h 1): the cone alone as a net builds with the right volume; turned, the Full check leaves the net's apex undecided (`FaceFolds`).
+  With the rounds as nets too it builds along the axes; turned, it is refused by name (`MeetsOtherFaces`), as before.
+- Tests: scx-offset `direct.rs` `a_discarded_cone_apex_does_not_block_removing_two_rounds` (the author's),
+  `direct/apex.rs` `two_rounds_beside_a_chamfer_go_however_they_are_turned`; scx-local `delete.rs` `a_ball_in_the_way_of_a_scaled_heal_is_still_refused`,
+  `a_blade_into_the_fill_is_refused_whatever_the_rims_record`.
+- sampled: none. retries: none. No pin function was ported.
