@@ -528,24 +528,24 @@ fn what_is_proved_one_run_is_one_run_at_many_points() {
             })
             .fold(f64::INFINITY, f64::min)
     };
-    let steps = [-3.0, -0.6, 0.2, 2.0];
     let (mut proved, mut two) = ([0, 0], 0);
     let mut shapes = Vec::new();
-    for x1 in [1.0, 6.0] {
-        for x2 in steps {
-            for y0 in [-1.2, 0.3] {
-                for y1 in [0.1, 3.0] {
-                    for y2 in steps {
-                        for z in [0.0, 0.7] {
-                            shapes.push([x1, x2, y0, y1, y2, z]);
+    for x0 in [-3.0, 0.4, 5.0] {
+        for x1 in [0.1, 6.0] {
+            for x2 in [-4.8, 0.2] {
+                for y0 in [-1.2, 0.3] {
+                    for y1 in [0.1, 3.0] {
+                        for y2 in [-3.0, 0.2, 2.0] {
+                            for z in [0.0, 0.7] {
+                                shapes.push([x0, x1, x2, y0, y1, y2, z]);
+                            }
                         }
                     }
                 }
             }
         }
     }
-    for shape @ [x1, x2, y0, y1, y2, z] in shapes {
-        let x0 = 0.4;
+    for shape @ [x0, x1, x2, y0, y1, y2, z] in shapes {
         let s = quadratic(&|a, b| {
             let (m, q) = ((a + b) / 2.0, a * b);
             [
@@ -586,5 +586,5 @@ fn what_is_proved_one_run_is_one_run_at_many_points() {
         proved[1],
         proved[0] + proved[1]
     );
-    assert!(proved[1] > 9 * proved[0] && two > 10, "{proved:?} {two}");
+    assert!(proved[1] > 9 * proved[0] && two > 30, "{proved:?} {two}");
 }

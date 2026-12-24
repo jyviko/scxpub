@@ -19,9 +19,8 @@
 //! does not prove is sampled ([`Meetings::owed`]).
 //!
 //! Steps 2 and 3 are found, not proved, except where no overlap is found and in every place
-//! left one curve is proved to come near the other in one run ([`Curve::one_run`], the
-//! pin's WR-647 conic and touch certificates, and a conic's touch):
-//! each place then holds one meeting. Two ways
+//! left one curve is proved to come near the other in one run ([`Curve::one_run`], for the
+//! pin's WR-647 conic and touch certificates): each place then holds one meeting. Two ways
 //! they can be wrong are known: an overlap could part by more than the reach between two
 //! samples, and a run within the reach that no break of either curve bounds (a touch, or two
 //! fits of one curve) is given as one point.

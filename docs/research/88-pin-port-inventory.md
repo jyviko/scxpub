@@ -160580,23 +160580,28 @@ NURBS twin. It builds now, 7783.013723 as the pin and the closed form, in Prove 
 
 ## PF8438 as built (12-24)
 
-`Curve::one_run`'s line branch (curve port slice 19, the pin's `touch_is_alone`) answered "one run" from the sign of a second derivative alone. Four things were left out, the first two of which the pin asks, and each could give `Curve::meetings` `proved: true` with a meeting lost:
+`Curve::one_run` (curve port slice 19, the pin's `touch_is_alone` and `conic_parts`) answered "one run" from a function that every point near the line or conic keeps small. That gives an interval of parameters *holding* the near ones, and two near runs fit in one interval, so `Curve::meetings` could say `proved: true` with a meeting lost. Found wrong:
 
-- **Corners.** At a knot repeated as often as the degree the slope may jump. Two parabola bowls with a peak of twice the reach between them, against the line that touches both, were one proved point. The touch of a circle or an ellipse (`Curve::one_touch`) had the same gap. The pin refuses every curve that is not C1 inside its stretch.
-- **The bound below.** Where the offset `g` from the line is convex, the points with `g ≤ d` are one run, but those with `|g| ≤ d` are two where `g` dips below `−d` between them: a parabola crossing a line twice, three reaches deep, 20 to 200 reaches between the crossings, was one proved point. The pin asks `least >= -eps`.
-- **The other directions.** `g`, and a conic's `G`, read the curve in one plane. A cubic with a shallow bowl across the line in y crosses the line three times in z, 3.8 reaches beside it between: one proved point. The pin's `touch_is_alone` reads one direction too, but certifies only a run no longer than the tolerance.
-- **The ends.** Both arguments read the line or the conic whole. A curve that runs along a line past its end and turns back has two runs near the line.
+- two parabola bowls with a corner between them, twice the reach high, against the line that touches both;
+- a parabola crossing a line twice, three reaches deep (the pin asks `least >= -eps`);
+- a cubic that leaves to the side of the direction read and comes back;
+- a curve that rounds an end of the line, wholly past that end too;
+- a circle over `[a, 2π − a]` and the chord between its ends;
+- a curve within the reach in each of two directions and past it in both together.
 
-`Curve::one_run` is now the one certificate, with the reach and the range of the line or conic (`one_touch` is gone):
+`Curve::one_run` now reads the squared distance to the line's segment or the conic's arc itself, ends and all, and is the one certificate (`one_touch` is gone). The other curve's range is halved until each piece is proved past the reach, within it, coming nearer all along or going farther all along. A curve that comes nearer again once it may have left has no proof. At most 256 pieces are read; then nothing is proved and the search's answer stands, not proved, as before.
 
-- a conic's monotone `G` needs no care at a corner: it is continuous and its slope keeps its sign on both sides;
-- at each corner inside the range the one-sided slopes are read. Where the function may go from rising to falling, it must be proved within the bound there, else no proof. That is enough: a largest value past the bound between two points of the run could only be at such a corner. A circle held as a NURBS curve and touched at a joint keeps its proof without a test of its tangents: its slopes there are nought to the rounding, and so is its offset.
-- between corners the function lies above its tangents: its least place is closed in on by halving, and the tangent there bounds it below, for a line and a conic alike. A range at an end of which `g` is already past the line by more than the reach (a crossing at a small angle) holds one run with no such bound, where no corner has a peak.
-- a conic's bound is `2ρ − ρ²`, `ρ = d / max(a, b)`: in its plane a point with `|G|` within it is within `d` of the conic. It was `2ρ + ρ²` with the lesser axis, which let an ellipse's flat end take a dip of `a / b` reaches for a touch. Two circles that touch, off the seams and in a leaning plane, are proved one meeting now, where the enclosure over a piece was too wide before; a walk of `scx-local` `crossing::through` that meets such a touch first is no walk, where it was undecided.
-- the curve must also keep within an eighth of the reach of the conic's plane (of the plane through the line along the bend), or move one way through it; and at an end of the line or conic keep to one side, keep by the plane there as closely, or move one way past it. Otherwise no proof: the search's answer stands, not proved.
+- One reach is asked of one distance, so nothing is lost between directions.
+- Where the foot may be off the arc the distances to both ends are read beside it, and every reading that may be within the reach must go the same way: the proof holds across the switch from foot to end.
+- As deep in a conic as its least radius of curvature, about its centre and axis, no foot is read: such a piece is past the reach or not known. A reach as great as that radius proves nothing.
+- Only an arc of a whole turn is without ends. Ends near each other close nothing.
+- A foot is solved for in floats and then bounded: its error widens the offset and the normal. The rest is rounded outward. A conic's axes are taken as square to their rounding, which widens both too.
+- A corner needs no care: the distance is continuous and the slope is enclosed on both sides.
+
+Places newly proved, all with one meeting: two lines at an angle, a circle over a whole turn against its tangent, two ellipses that touch over a whole turn, two circles that touch. A walk of `scx-local` `crossing::through` that meets such a touch first is no walk, where it was undecided.
 
 Other readers of a second derivative over a range were read for the corner gap. Cut at the knots, asked for none inside, or told of one: `scx-brep` `seam::read` and `seam::read::walk`, `scx-check` `loops`, `scx-surface` `nurbs_invert::sole_foot` (the nets' counterpart: its box is in one span each way) and `gap`, `scx-curve` `pair` and its searches, `scx-curve` `proximity::derivs`, `scx-weld` `foot`. Over one smooth segment: `scx-plastic` `emboss::footprint`. Not guarded, and right only while the edge has no corner (the body check calls one of over a degree a fault): `scx-blend` `turned_back`, `tangent_split` and `wedge`, `scx-local` `delete` (the bound on how far a span lies). No case of theirs was tried.
 
-Mapping: `solidcore::curve::curve::p8::touch_is_alone`, `touch_is_alone_against` -> `scx_curve::runs::Curve::one_run` (ported).
+Mapping: `solidcore::curve::curve::p8::touch_is_alone`, `touch_is_alone_against` -> `scx_curve::runs::Curve::one_run` (replaced).
 
-Tests (`one_run_truth.rs`): `a_curve_that_leaves_to_the_side_and_comes_back_is_not_one_run`, `a_curve_that_rounds_an_end_of_the_line_is_not_one_run`, `a_touch_in_a_leaning_plane_keeps_its_proof`, `two_bowls_with_a_corner_between_them_are_not_one_touch`, `a_bowl_that_dips_through_the_line_is_not_one_touch`, `a_corner_that_leaves_one_run_is_still_one_touch`, `a_nurbs_circle_touched_at_a_joint_of_its_arcs_keeps_its_proof`, `a_circle_touching_another_from_within_is_one_run`.
+Tests: `one_run_truth.rs`; `what_is_proved_one_run_is_one_run_at_many_points` holds the answer against distances worked out apart from it on 864 pairs.
