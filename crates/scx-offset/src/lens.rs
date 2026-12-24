@@ -2499,8 +2499,7 @@ mod tests {
     /// every face of the result is under the asked plane (row `PF7962`). An arm that stands 8 to 12
     /// up: the deletion of the top is refused. One whose underside comes down from 12 to 8: clear
     /// before the move, and only the finished body shows it in the tip. The post without an arm,
-    /// and an underside that stops at 11, are clear. Of a top of three sides under an arm the
-    /// deletion is refused wherever the arm stands, also clear of the tip.
+    /// and an underside that stops at 11, are clear.
     ///
     /// The moves join a crossing arm to the walls, and the tip has no corner of its own left. So
     /// [`Lens::tip_clear`] alone is also asked of an arm laid into the finished body unjoined, the
@@ -2552,16 +2551,8 @@ mod tests {
             let cases = [
                 (b.clone(), None, Some([true, true])),
                 (join(&b, &low), None, None),
-                (
-                    join(&b, &high),
-                    Some(4.0),
-                    (sides > 3).then_some([true, false]),
-                ),
-                (
-                    join(&b, &high),
-                    Some(1.0),
-                    (sides > 3).then_some([true, true]),
-                ),
+                (join(&b, &high), Some(4.0), Some([true, false])),
+                (join(&b, &high), Some(1.0), Some([true, true])),
             ];
             for (i, (b, down, want)) in cases.into_iter().enumerate() {
                 // the plate's own underside out by 1, so that something always moves
