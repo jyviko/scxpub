@@ -58,7 +58,7 @@ use super::region::{Region, may_share};
 use super::rim_point::{Class, classify};
 use super::rims::{
     ALL_SIDES, Cut, Kind, RimPoint, Rims, SideSet, Stretch, StretchEnd, are_parallel, in_contact,
-    normal, on_stretch, ordered, rims, rims_on, sides_touch,
+    is_within, normal, on_stretch, ordered, rims, rims_on, sides_touch,
 };
 use super::shared::{line_on, slope};
 use super::touch_end::height_hessian;
@@ -130,7 +130,7 @@ pub(super) fn trace(
             Err(Cut::End(e)) => return Err(e),
         }
     };
-    let shared = region.as_ref().map(Region::witness);
+    let shared = region.as_ref().and_then(Region::witness);
     match (
         pair.answer_beside(found.clone(), region, budget, stop),
         shared,
@@ -312,7 +312,7 @@ pub(super) fn rim_stretch(
         };
         let at = region
             .as_ref()
-            .map_or_else(|| pair.touching(&found), |r| Some(r.witness()));
+            .map_or_else(|| pair.touching(&found), Region::witness);
         let Some(at) = at else {
             sides.found = Found::Apart(found);
             return Ok(Err(sides));
@@ -598,15 +598,7 @@ impl Pair<'_> {
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Option<Region<'_>>, Cut> {
-        Region::of(
-            self.s,
-            self.e,
-            &found.stretches,
-            self.res,
-            self.own,
-            budget,
-            stop,
-        )
+        Region::of(self.s, self.e, found, self.res, self.own, budget, stop)
     }
 
     /// The answer from the sides `found`, the region beside them decided here.
@@ -629,11 +621,31 @@ impl Pair<'_> {
         if let Some(r) = &region {
             found.stretches = r.others(found.stretches);
         }
+        let films = region.as_ref().map_or(&[][..], Region::films);
         let (mut touches, mut starts) = (Vec::new(), Vec::new());
         for p in &found.points {
             match classify(self.s, self.e, p, tol, budget, stop)? {
-                Class::Touch => touches.push(self.touch(p)),
-                Class::Start if !self.in_strip(p.uv, &found.stretches) => starts.push(*p),
+                // A touch on a film is one place with it, on the film's own sheet.
+                Class::Touch => {
+                    let shared = match &region {
+                        Some(r) => r.is_on_film(p.point, p.uv, tol, budget, stop)?,
+                        None => false,
+                    };
+                    if !shared {
+                        touches.push(self.touch(p));
+                    }
+                }
+                Class::Start if !self.in_strip(p.uv, &found.stretches) => {
+                    // A side closing the shared region may pass through the other patch's
+                    // reading of it: no curve leaves there ([`Region::reaches`]).
+                    let shared = match &region {
+                        Some(r) => r.reaches(p.uv, budget, stop)?,
+                        None => false,
+                    };
+                    if !shared {
+                        starts.push(*p);
+                    }
+                }
                 Class::Start | Class::Beside => {}
             }
         }
@@ -665,7 +677,9 @@ impl Pair<'_> {
         }
         for b in &out.branches {
             let mid = b.curve_at_middle();
-            if on_stretch(mid, &beside, tol, budget, stop)? {
+            if on_stretch(mid, &beside, tol, budget, stop)?
+                || on_stretch(mid, films, tol, budget, stop)?
+            {
                 return Err(Cut::Undecided);
             }
         }
@@ -674,9 +688,30 @@ impl Pair<'_> {
                 return Err(Cut::Undecided);
             }
         }
+        // A crossing the region's sides could not rule out is one of the curves found, or the
+        // pair is refused there: a side of its own beside it is no answer to it.
+        if let Some(r) = &region {
+            let curves = out.branches.iter().filter_map(|b| {
+                let (lo, hi) = b.curve.knot_vector().ends();
+                Some((self.turned(b.pcurves.each_ref()), Extent1d::new(lo, hi)?))
+            });
+            if let Some(at) = r.unmet(&curves.collect::<Vec<_>>(), self.proofs(), budget, stop)? {
+                return Err(Cut::End(SsiError::Unresolved {
+                    at,
+                    size: self.res.zone(),
+                }));
+            }
+        }
         let mut kept = Vec::new();
         for t in out.touches {
-            if !on_stretch(t.point, &beside, tol, budget, stop)? {
+            // On a film as the sides' own touches are: by the pair of parameters, in this
+            // pair's order.
+            let shared = is_within(t.point, &beside, tol, budget, stop)?
+                || match &region {
+                    Some(r) => r.is_on_film(t.point, self.turned(t.uv), tol, budget, stop)?,
+                    None => false,
+                };
+            if !shared {
                 kept.push(t);
             }
         }
@@ -1751,7 +1786,7 @@ mod once_tests {
             assert_eq!(pair.touching(&found).is_some(), to_rim, "{case}");
             let region = pair.region(&found, &mut once, &stop).ok().flatten();
             let region = region.unwrap_or_else(|| panic!("no region: {case}"));
-            let at = region.witness();
+            let at = region.witness().unwrap();
             let built = pair.answer_beside(found, Some(region), &mut once, &stop);
             assert_eq!(matches!(built, Err(Cut::Undecided)), dips, "{case}");
             assert_eq!(built.is_ok(), !dips, "{case}");
