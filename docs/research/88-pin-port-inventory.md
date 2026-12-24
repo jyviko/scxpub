@@ -161579,7 +161579,11 @@ as written, or at the net's own knots, for one span's. One test each, run on the
   made there left an edge shorter than the resolution. Far off that rounding outgrows the tolerance, so the point must also be within
   the zone of the patch's own point there, its distance from the full torus and past the sides taken together (`away`), and
   one the error leaves open is `Undecided`: 2^30 mm off, a circle on the torus 1.81e-5 past the side, and one 8e-6 outside it and
-  7.9e-6 past, are both clear.
+  7.9e-6 past, are both clear. Where the side decides a piece of
+  a curve (`Path::clip`), one point does not stand for it: the least and the most of that distance over the piece decide
+  (`Path::off_circle`; a conic's from the closed forms of its distance from the axis and its height, else what its speed allows), and
+  with the tolerance between them it is `Undecided`: a circle on the torus but 8e-6 off its axis was kept or dropped whole by the way
+  its own frame turned.
 - Now all of these but 9.9999 build, Prove and Sample alike, each its closed form within 1e-7, 10 faces. Nearer the touch, where the
   bands overlap by less than 1e-3 and the crease is under 1e-7 deep, 9.9991 to 9.9993, 9.9998, 9.99992, 9.99993, 9.99998 and 9.99999 build
   and 9.9994 to 9.9997, 9.9999, 9.99991 and 9.99994 to 9.99997 are refused (causes seen: the tori's section `Uncertified`, a face not

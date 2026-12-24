@@ -1814,3 +1814,41 @@ fn a_circle_past_a_torus_s_tube_side_is_clear_of_it_wherever_it_stands() {
         }
     }
 }
+
+/// Review 1268Y of row PF7507: a circle of the torus's outer equator's radius, `8e-6` off its
+/// axis, and a tube range that starts `7.9e-6` above the equator: part of the circle is within
+/// the tolerance of the patch and part is not. `2^30` mm off, where the side is not told from
+/// the equator, that is undecided whichever way the circle's own frame turns (its middle point
+/// is near or far by it), never the whole turn or none. A range that starts within a hair of the
+/// equator has the whole circle within the tolerance, both ways.
+#[test]
+fn a_circle_partly_near_a_torus_s_tube_side_is_not_decided_by_its_middle() {
+    let off = f64::from(1 << 30);
+    let at = Frame::new(Point3::new(off, 0.0, 0.0), Vec3::Z, Vec3::X).unwrap();
+    let s = Surface::from(Torus::new(at, len(5.0), len(2.0), Sense::Forward).unwrap());
+    for x in [Vec3::X, Vec3::Y, -Vec3::X, -Vec3::Y] {
+        let turned = Frame::new(Point3::new(off, 8e-6, 0.0), Vec3::Z, x).unwrap();
+        let c = Curve::from(Circle::new(turned, len(7.0), Sense::Forward).unwrap());
+        let hits = |from: f64| {
+            intersect_curve(
+                &c,
+                &Extent1d::new(0.0, TAU).unwrap(),
+                &s,
+                &Extent2d::from_bounds(0.0, from, 1.0, 0.125).unwrap(),
+                zone(1e-5),
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )
+        };
+        let part = hits(7e-7);
+        assert!(
+            matches!(part, Err(SurfaceError::Undecided { .. })),
+            "{x:?}: {part:?}"
+        );
+        let on = hits(1e-9).unwrap();
+        assert!(
+            matches!(on.as_slice(), [CurveSurfaceHit::Overlap { t }] if t.length() > TAU - 1e-9),
+            "{x:?}: {on:?}"
+        );
+    }
+}

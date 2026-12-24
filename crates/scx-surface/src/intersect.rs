@@ -1620,6 +1620,48 @@ impl Path {
         (p.to_array(), err)
     }
 
+    /// The least and the most distance from a torus's side `[radius, height]`, a circle about its
+    /// axis (its arc over the patch's `u`), over the piece `half` either way of a point `at` from
+    /// it: `at` give or take how far the curve goes, and for a conic `inside` the `u` sides, where
+    /// the distance is that in the meridian plane, no more than the ranges of its distance
+    /// from the axis and its height allow. So a circle about the axis has the one distance.
+    fn off_circle(
+        &self,
+        target: &Target,
+        half: f64,
+        [radius, height]: [f64; 2],
+        inside: bool,
+        at: f64,
+    ) -> [f64; 2] {
+        let moved = self.speed() * half;
+        let near = [(at - moved).max(0.0), at + moved];
+        let (path, _) = self.in_axes(target);
+        let PathKind::Conic { centre, a, b } = path.kind else {
+            return near;
+        };
+        if !inside {
+            return near;
+        }
+        // rho^2 = |c|^2 + (|a|^2 + |b|^2)/2 + 2 c.(a cos t + b sin t)
+        //       + (|a|^2 - |b|^2)/2 cos 2t + a.b sin 2t, in the plane across the axis.
+        let dot = |p: [f64; 2], q: [f64; 2]| p[0] * q[0] + p[1] * q[1];
+        let (c, p, q) = ([centre.x, centre.y], [a.x, a.y], [b.x, b.y]);
+        let (cc, pp, qq) = (dot(c, c), dot(p, p), dot(q, q));
+        let middle = cc + 0.5 * (pp + qq);
+        let swing = 2.0 * fmath::hypot(dot(c, p), dot(c, q))
+            + fmath::hypot(0.5 * (pp - qq), dot(p, q))
+            + ROUNDING * (cc + pp + qq);
+        let rho = [middle - swing, middle + swing].map(|r| r.max(0.0).sqrt() - radius);
+        let rise = fmath::hypot(a.z, b.z);
+        let z = [centre.z - rise, centre.z + rise].map(|z| z - height);
+        let least = |[lo, hi]: [f64; 2]| lo.max(-hi).max(0.0);
+        let most = |[lo, hi]: [f64; 2]| hi.max(-lo);
+        [
+            near[0].max(fmath::hypot(least(rho), least(z))),
+            near[1].min(fmath::hypot(most(rho), most(z))),
+        ]
+    }
+
     /// No less than the curve's speed in its parameter anywhere on the extent.
     fn speed(&self) -> f64 {
         let s = self.extent.min().abs().max(self.extent.max().abs());
@@ -1737,8 +1779,9 @@ impl Path {
     /// ([`Target::in_along`]). A side with no one way in (a torus's tube angle) is cut at as
     /// before.
     ///
-    /// [`SurfaceError::Undecided`] where a middle is not told from past a torus's tube side
-    /// ([`Target::uv_near`]).
+    /// Where a torus's tube side decides a piece, one point does not stand for it: the distance
+    /// can pass the tolerance between two cuts. [`SurfaceError::Undecided`] where neither all of
+    /// the piece nor none of it is within ([`Target::uv_near_over`]).
     fn clip(
         &self,
         c: &Curve,
@@ -1785,7 +1828,16 @@ impl Path {
             // gave a wrong body.
             let inside = if along.is_empty() {
                 target
-                    .uv_near(mid, &|| self.placed(target, t), se, slack, tol)
+                    .uv_near_over(
+                        mid,
+                        &|| self.placed(target, t),
+                        &|circle, inside, at| {
+                            self.off_circle(target, 0.5 * (b - a), circle, inside, at)
+                        },
+                        se,
+                        slack,
+                        tol,
+                    )
                     .map_err(|Unresolved| SurfaceError::Undecided { t })?
                     .is_some()
             } else {
@@ -1952,7 +2004,6 @@ enum Shape {
     },
 }
 
-/// The surface's axes, equation and uv.
 /// Where a point lies round a torus's tube against an extent ([`Target::tube_side`]).
 #[derive(Clone, Copy, Debug)]
 enum Tube {
@@ -1979,6 +2030,7 @@ struct SidePlane {
     inward: Option<f64>,
 }
 
+/// The surface's axes, equation and uv.
 #[derive(Clone, Copy, Debug)]
 struct Target {
     axes: Axes,
@@ -2469,6 +2521,23 @@ impl Target {
         tol: f64,
         zone: f64,
     ) -> Result<Option<Point2>, Unresolved> {
+        self.uv_near_over(p, placed, &|_, _, at| [at, at], se, tol, zone)
+    }
+
+    /// [`Self::uv_near`] of the middle `p` of a piece of a curve, for the whole piece. A torus's
+    /// tube-angle side takes the piece where every point of it is within `zone` of the patch's
+    /// point there and leaves it where none is; else [`Unresolved`]. `over` gives the least and
+    /// the most of that distance over the piece, from the side's circle (its radius and height in
+    /// the axes), whether the piece is inside the `u` sides, and the distance at `p`.
+    fn uv_near_over(
+        &self,
+        p: Point3,
+        placed: &dyn Fn() -> ([f64; 3], [f64; 3]),
+        over: &dyn Fn([f64; 2], bool, f64) -> [f64; 2],
+        se: &Extent2d,
+        tol: f64,
+        zone: f64,
+    ) -> Result<Option<Point2>, Unresolved> {
         let within = self.uv_in(p, se);
         if let Shape::Torus { big, small } = self.shape
             && se.max().y - se.min().y < 1.0
@@ -2495,11 +2564,15 @@ impl Target {
             // Far off the rounding outgrows the zone: the point must lie within it of the patch's
             // own point, its distance from the full torus and past either side together.
             let (u, _) = self.uv_raw((l[0], l[1], l[2]));
-            let to = Point2::new(onto(u.x, Some(1.0), se.min().x, se.max().x), v);
-            let (away, error) = away((l, err), [big, small], to);
-            return if away + error <= zone {
-                Ok(Some(Point2::new(uv.x, v)))
-            } else if away - error > zone {
+            let (lo, hi) = (se.min().x, se.max().x);
+            let to = Point2::new(onto(u.x, Some(1.0), lo, hi), v);
+            let (at, error) = away((l, err), [big, small], to);
+            let phi = TURN.angle(v);
+            let circle = [big + small * fmath::cos(phi), small * fmath::sin(phi)];
+            let [least, most] = over(circle, wrap(u.x, Some(1.0), lo, hi).is_some(), at);
+            return if most + error <= zone {
+                Ok(Some(to))
+            } else if least - error > zone {
                 Ok(None)
             } else {
                 Err(Unresolved)
