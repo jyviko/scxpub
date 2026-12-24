@@ -145271,8 +145271,8 @@ the pin, docs/12 `trim-cuts-at-a-touch`).
 - The proof halves uv boxes and encloses each one's distance from a plane, cylinder, cone, sphere or
   torus to second order (`heights`), widened by what the rounded directions are from orthonormal;
   none about an axis or centre, or on a cone's far half.
-- `BooleanUnsupported::TouchDepth`, with a point of the line, where neither shows: a NURBS or
-  procedural tool on a NURBS or procedural target.
+- `BooleanUnsupported::TouchDepth`, with a point of the line, where neither shows. (A net on a
+  net is read from the nets since PF6666, below.)
 - `trim_to` is `trim_by` for a target that runs up to the tool: an extension (`scx_surfacing`
   `law_up_to`) stops where it first comes to its target, so there a touch is still an end, as in
   the pin.
@@ -149674,6 +149674,56 @@ Tests and evidence only; no kernel code.
 - Two links, runs or blend faces are the same when their whole ordered span is, up to reversal (`same`), and exclude each other when any edge is common (`meets`). A blend face's history names every edge it is over. Each link still holds one edge, so no result changes.
 - Before a link may hold several edges: the readers that take a direction or an end from one edge (`wedge::measured`, `plan::beyond_the_end`, `insert::is_piece`, `after_chained`), closed runs' starting edge, and `sole()` in release builds.
 - sampled: none. retries: none.
+## PF6666 as built (12-23): a dip between two nets is proved from the nets
+
+- Case: the case lab's `trim_touch`, five NURBS twins: a round sheet resting on a flat one along a line, or 9e-6 past it (the coincidence is
+  1e-5), trim and split. scx refused `touch_depth`, "how far the tool dips is not proved"; the same sheets as a cylinder and a plane were
+  already refused `trim_only_touches`.
+- Cause: `grazing::heights` had closed forms for the elementary surfaces only, so two nets left `no_deeper` with nothing to enclose.
+- Now: `Beside` encloses the distance from a net over a whole uv box of the other surface. From a point stepped to near the foot of the
+  box's middle it takes the net's partials and their dual vectors, finds a uv box of the net that holds the feet of every point (Miranda's
+  theorem on the dual products), and reads the difference along the direction square to the two. Where the net ends short of a foot by more
+  than the reach, the depth is unproved there.
+- Which sheet (review 1228Q): a net may come back near itself outside its face, and a foot on the whole net may land there: a dip of 1.5
+  coincidences was then a touch. Each box is now read from the sheet at the cut. The partials' dual products, enclosed over the uv box, make
+  only matrices with a positive diagonal and determinant, so the net is one graph there; the first box holds a place of the cut, by its foot
+  on each face, and each one after touches a box already read and has that proved over the uv boxes of both. No chain to a point of the face: unproved.
+- The charge for a net's own end reads the lengths dual to the two stored vectors, and the stored direction's own lean, by intervals.
+- The answer is the elementary surfaces' own: touches and dips within the coincidence are refused `trim_only_touches`, a dip of 1.1e-5 cuts
+  at both lines, and a dip beside a crossing leaves the crossing alone.
+- The pin cuts there (docs/12 `trim-cuts-at-a-touch`): `trim_sheet` and `split_sheet` hand every common edge to `sheet_regions`, no depth
+  asked. That is its fault, so nothing is ported.
+- Tests: scx-boolean `trim.rs`: `two_nets_touch_and_dip_as_the_kinds_they_are_the_images_of`,
+  `a_dip_within_the_coincidence_leaves_the_crossing_beside_it`, `a_depth_past_the_tools_own_end_is_refused_as_unproved` (these for two that
+  held the old refusal), `a_dip_is_read_from_the_face_not_from_its_nets_hidden_return`. Lab: the five points now expect the refusal by name.
+- A point past the reach is read from the same sheet, so the foot on the whole net, which may be the part outside the face, does not decide it.
+- A point past the reach is a witness only with two proofs (review 1234C): its height on the side asked of, enclosed along one direction from
+  that sheet, and `Against::clear`: no point of the faces beside the cut, or of those reached from them over near joins of two faces, is within
+  the reach of it, their uv boxes halved until each is farther or off the face. An edge of three or more faces is no join here: a face only past
+  one is not read. The height alone is not enough: a sheet that rises beside the foot by 1.05 coincidences
+  within half of one comes within 0.75 of a point 1.1 over it. A point that fails goes unused and the search goes on; none left is unproved.
+  The elementary surfaces' witnesses take the same second proof, which matters for a tool of several faces.
+- A face over a join is left out of that proof only where the join is proved farther than twice the height (review 1236O): boxes of the edge's
+  parts, rounded down, past the records of the edge, its images and its ends (`near_edge`, `Sheet::spare`). The foot search used before gives
+  none for a foot beside a curve's end, leaving it to the vertex, which may stand off the curve by its record: the face past such a join was
+  dropped. A join not told in 256 parts counts as near. The rounding a point is evaluated with counts in its clearance (`rounding_at`).
+- A box is off a face only where the face's trims are proved to stay clear of it with the whole of it outside (`off_face`, by `side_of_cell`; reviews
+  1236O and 1239W). It was read from its middle, outside the trim, and the edges, farther than its corners: a trim may stand off its edge by its
+  record, or end short of the next one, and a box over that part of the face was dropped with any dip there. A box not told is halved.
+- The first box's place on the tool needs evidence that it is on the face: the foot shown inside, or, near the boundary, the image of an edge of
+  the face within the reach (`place_on`). A foot whose side is not told is none.
+- Cost, instructions of a whole lab run in G, release, main then this, Sample (Prove): `flat_touch_nurbs` 0.425, 0.430 (0.425, 0.430);
+  `flat_touch_split_nurbs` 0.425, 0.430 (0.424, 0.430); `flat_dip_9e6_nurbs` 0.443, 0.535 (0.440, 0.534); `round_dip_9e6_nurbs` 0.400, 0.402
+  (1.223, 1.225); a dip of 3e-5, which cuts, 0.399, 0.399. The first build took 2.096 for the first: a certified foot for each box, and a
+  box on the net at least a fixed part of the other direction wide. The foot is now a guess stepped to from the neighbour's, and the box
+  grows by what it is short.
+- Cost of a witness, the split alone, G, main then this: a dip that deepens along the line to 1.5e-5, two nets, 0.308, 0.763 (the flat cut) and
+  0.424, 0.936 (the tube cut): main shows no depth there and is told by a walk from another place. With the flat's net coming back beyond its
+  face, the tube cut: main refuses at 0.348, this cuts at 0.962. Planes over a fold (`a_shallow_strip_is_read_on_over_its_join`, eight
+  operations with their set-up): 0.042, 0.138; 62 points near the fold are found within the reach of another face, 29 to 41 boxes each.
+- sampled: none. retries: none. slow-downs: 21% on `flat_dip_9e6_nurbs`, up to 1.3% on the other refusals; 2.2 to 3.3 times where a witness is
+  sought.
+
 ## PF7191 as built (12-23): a re-trace keeps its end at a node on a side both surfaces share
 
 - Case: a loft from a circle (r 100) to a slot 600 x 80 lifted 300, and a cone tapered 6 degrees off the same circle (the pin's
