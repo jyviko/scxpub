@@ -154374,9 +154374,17 @@ Prove, both faces listed as owing `CrossPairs` under Sample.
 - Truth, in `tests/curved_side_edge.rs`: a disc on the top pushed against the side's profile, no kernel code.
 - Not taken: a flat face passed beside a curved support still rolls past under both settings, as before PF6003 and as in the pin
   (`a_round_on_a_traced_wall_takes_the_true_corner`, r 2: 118.379448). A law, a chamfer and several edges do so on planes too.
-- Open, another fault (row PF7920): over a side creased outward by 22.6 degrees, rounds of 5.5 and 6 are built 45.15 and 91.75 mm3 too large under both
-  settings, before PF6003 too. The ball rolls on the half beside the edge and cuts into the other. The Full check names that crease on the block itself.
-- sampled: none. retries: none. slow-downs: one proof of a net as a plane on a lone round wider than that net. No pin function
+- A face left by a cut in it is not its far edge passed. Where the side is one curve moved along the edge (`extruded`: its rows apart by one
+  vector to the last bit) and the other face a plane, the ball is solved once. A rim is not named that its foot is short of, square to the move,
+  where the ball touching the side on the rim stands off the plane, the same way over all of the trimmed rim, by more than the zone and the
+  foot's own error (`extruded_foot`, `Foot::short_of`). The rim is read at its own parameters: in a sheared net it lies elsewhere along the edge than
+  the foot's. Rows that only lean by less than 1e-9 do not serve: over a knot span of 0.006 a point moved by 3e-8 turns the side by 2e-5.
+  Any other side stays refused. What the ball's reading owes is noted where the refusal is withdrawn on it.
+- No fault (row PF7920): over a side creased outward by 22.6 degrees, rounds of 5.5 and 6 end on the half beside the edge, short of the crease,
+  tangent at both rails: 8038.944742 and 8008.330932 by the closed form and in the pin. The ball stands out past the lower half, into air.
+  Wider rounds (6.5 to 8) differ from the pin's: it has a real edge at the crease, which it keeps; scx has one face there.
+- sampled: none. retries: none. slow-downs: on a lone round off a net, one proof of the net as a
+  plane and one station of the ball. No pin function
   was ported.
 
 ## PF4788 as built, the Full check of a net at its pole (2026-12-24)

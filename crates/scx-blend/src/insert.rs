@@ -15058,7 +15058,7 @@ fn once(
     }
     // the same beside a curved net, whose kept edge is not built: refused, not rolled past (row
     // PF7881)
-    if let Some(refused) = crate::outline::curved_side(body, plan, asks, opts, budget, cx.stop)? {
+    if let Some(refused) = crate::outline::curved_side(body, plan, asks, opts, budget, cx)? {
         return Err(refused);
     }
     // a lone convex round on an open arc rolled past its face's far rim (row PF5931, the
