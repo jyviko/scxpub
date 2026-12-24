@@ -287,11 +287,10 @@ fn a_third_blend_is_seen_at_either_end_of_a_round() {
     });
 }
 
-/// A named chamfer on a top edge, a round between it and the next wall, and a named chamfer on
-/// that wall's top edge, which stops on the round. With both walls moved the round stands on
-/// the first chamfer, and the last chamfer on the round, by its end alone: three layers.
+/// Three layers follow (`nested`): a chamfer, a round that stands on it, a chamfer that stops on
+/// the round. One more chamfer, on the far end of the last, is a fourth, and it is named.
 #[test]
-fn a_named_chamfer_at_the_end_of_a_second_layer_is_a_third() {
+fn a_chamfer_on_a_third_layer_is_refused_by_name() {
     in_both(|cx| {
         let cube = scx_make::block(&Frame::WORLD, [mm(20.); 3], cx)
             .unwrap()
@@ -300,25 +299,30 @@ fn a_named_chamfer_at_the_end_of_a_second_layer_is_a_third() {
             plane(&cube, Vec3::X, Point3::ORIGIN),
             plane(&cube, Vec3::Y, Point3::ORIGIN),
             plane(&cube, Vec3::Z, Point3::new(0., 0., 20.)),
+            plane(&cube, Vec3::X, Point3::new(20., 0., 0.)),
         ];
         let bevel = |d| (Size::Chamfer(Chamfer::Equal(mm(d))), Section::Chord);
-        let (b, front, [x, y, top]) = put(&cube, shared(&cube, ids[0], ids[2]), bevel(4.), ids, cx);
+        let edge = shared(&cube, ids[0], ids[2]);
+        let (b, front, [x, y, top, far]) = put(&cube, edge, bevel(4.), ids, cx);
         let round = (Size::Radius(mm(1.)), Section::Circle);
         let edge = shared(&b, y, front);
-        let (b, _, ids) = put(&b, edge, round, [x, y, top, front], cx);
+        let (b, _, ids) = put(&b, edge, round, [x, y, top, far, front], cx);
         let edge = shared(&b, ids[1], ids[2]);
-        let (b, last, [x, y, _, front]) = put(&b, edge, bevel(0.5), ids, cx);
+        let (b, last, [x, y, top, far, front]) = put(&b, edge, bevel(2.), ids, cx);
+        let edge = shared(&b, last, far);
+        let ids = [x, y, top, far, front, last];
+        let (b, fourth, [x, y, top, far, front, last]) = put(&b, edge, bevel(0.2), ids, cx);
         valid(&b, cx);
-        for named in [[front, last], [last, front]] {
-            let made = direct::prepare_with_chamfers(&b, &[x, y], &named, cx)
-                .and_then(|p| p.apply(Motion::Translate(Vec3::new(-0.1, -0.1, 0.)), cx));
+        for named in [[front, last, fourth], [fourth, last, front]] {
+            let made = direct::prepare_with_chamfers(&b, &[x, y, top, far], &named, cx)
+                .and_then(|p| p.apply(Motion::Translate(Vec3::new(0.1, 0.1, 0.05)), cx));
             assert!(
                 matches!(
                     made,
                     Err(OffsetError::Unsupported(OffsetUnsupported::Blend {
                         face,
                         why: BlendWhy::Chain,
-                    })) if face == last
+                    })) if face == fourth
                 ),
                 "{:?}",
                 made.map(|m| valid(&m.body, cx))
