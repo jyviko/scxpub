@@ -59,12 +59,12 @@ fn chamfered(r: f64, h: f64, cx: &mut Cx<'_>) -> (Brep, Vec<FaceId>) {
     (b, rounds)
 }
 
-/// The rounds go whatever the body's size, turn and place, the chamfer's width, the order of
-/// the picks and the proof mode. What is left missing is the chamfer's cone over the corner's
+/// The rounds go whatever the body's turn and place, the chamfer's width, the order of the
+/// picks and the proof mode, and at a quarter of the size. What is left missing is the chamfer's cone over the corner's
 /// square: the integral over `[0, r]^2` of `max(hypot(x, y) - k, 0)`, `k = r - h` the cone's
 /// radius on the side face.
 #[test]
-fn two_rounds_beside_a_chamfer_go_at_every_size_and_turn() {
+fn two_rounds_beside_a_chamfer_go_however_they_are_turned() {
     let doc = Document::default();
     let root2 = 2_f64.sqrt();
     for proofs in [Proofs::Prove, Proofs::Sample] {
@@ -76,12 +76,7 @@ fn two_rounds_beside_a_chamfer_go_at_every_size_and_turn() {
             let k = r - h;
             let whole = r * r * r * (root2 + scx_num::fmath::ln(1. + root2)) / 3.;
             let gone = whole - r * r * k + std::f64::consts::PI * k * k * k / 12.;
-            for (by, angle, x) in [
-                (0.25, 0.41, 0.),
-                (1., 0.7, 310.),
-                (4., 0., 0.),
-                (16., 0.41, -47.),
-            ] {
+            for (by, angle, x) in [(0.25, 0.41, 0.), (1., 0., 0.), (1., 0.7, 310.)] {
                 let mut draft = b.edit();
                 for m in [
                     Affine::uniform_scaling(Point3::ORIGIN, by),

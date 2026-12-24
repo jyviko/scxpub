@@ -154301,12 +154301,14 @@ and a foot not read in closed form is judged, never passed by. This slice adds t
 - The author's second commit keeps a spline piece on its surface bound: a net of degree one bends at its interior knots, so its rim need not
   hold it. That fault was main's, in `ruled`, which the deleted faces' boxes and a loop's cover read too; it is cured there (one span asked), and
   a bent net is bounded by its points. Test: `delete/tests.rs` `a_degree_one_net_that_bends_inside_is_not_bounded_by_its_rim`, red on main.
-- Ours: the clearance test's touch. Two boxes that only touch overlap by the zones and by the recorded accuracy of the rims they hold. The
-  test allowed four zones, whatever the record, so the same body scaled by 4 was refused `MeetsOtherFaces`. Where every edge of the deleted
-  faces records more than a zone, the least of those records counts in place of a zone, on both sides. A body whose edges record a zone or less is tested as before.
-- Sweep: six sizes, four scales, four turns, two places, both orders: 384 deletes, none built before, all built now with the closed form's volume, Full clean.
+- Sweep: six sizes, four scales, four turns, two places, both orders: 384 deletes, none built before. The 192 at scales 0.25 and 1 build with the
+  closed form's volume, Full clean. The 192 at 4 and 16 are refused `MeetsOtherFaces`, where solidcore builds them.
+- Open, the scaled body: a scaling multiplies the accuracy the edges record, the boxes the clearance test compares grow with it, and two faces that
+  only touch the gap overlap by more than the four zones allowed. Allowing the record in the zones' place is wrong: a record on the gap's edges pads no other face's box, so a
+  sharp face truly inside the fill would pass (`a_blade_into_the_fill_is_refused_whatever_the_rims_record`). It wants a test of the geometry, apart from the records.
 - NURBS twins (r 2, h 1): the cone alone as a net builds with the right volume; turned, the Full check leaves the net's apex undecided (`FaceFolds`).
   With the rounds as nets too it builds along the axes; turned, it is refused by name (`MeetsOtherFaces`), as before.
 - Tests: scx-offset `direct.rs` `a_discarded_cone_apex_does_not_block_removing_two_rounds` (the author's),
-  `direct/apex.rs` `two_rounds_beside_a_chamfer_go_at_every_size_and_turn`; scx-local `delete.rs` `a_ball_in_the_way_of_a_scaled_heal_is_still_refused`.
+  `direct/apex.rs` `two_rounds_beside_a_chamfer_go_however_they_are_turned`; scx-local `delete.rs` `a_ball_in_the_way_of_a_scaled_heal_is_still_refused`,
+  `a_blade_into_the_fill_is_refused_whatever_the_rims_record`.
 - sampled: none. retries: none. No pin function was ported.
