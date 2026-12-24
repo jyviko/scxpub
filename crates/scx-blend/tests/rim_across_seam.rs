@@ -684,15 +684,55 @@ fn a_mark_alone_stays_on_an_edge_of_a_bottom_put_on_its_plane() {
 }
 
 /// Row PF8011: a length a turn of the body left of a proof, inside the resolution, keeps no bottom on
-/// its net, as no record does not, and stays on the edge for the volume to close its faces by.
+/// its net, as no record does not. The edge still has it, for the volume to close its faces by,
+/// now as its distance from each of them: the plane is not where they met.
 #[test]
 fn a_length_left_of_a_proof_stays_on_an_edge_of_a_bottom_put_on_its_plane() {
-    let basis = Basis::Unproven(on_the_intersection());
-    let (b, e) = mouth_recorded(1e-6, basis);
+    let left = |claim| {
+        Basis::Unproven(Cert {
+            claim,
+            bound: mm(1e-6),
+            ..on_the_intersection()
+        })
+    };
+    let (b, e) = mouth_recorded(1e-6, left(Claim::CurveToIntersection));
     let out = blended_beside_the_pocket("left of a proof", &b, Ask::Round(5.0, KEEP));
     assert!(!bottom_is_a_net(&out));
     let r = out.edge(e).unwrap().accuracy().unwrap();
-    assert_eq!((r.acc.length(), r.basis), (mm(1e-6), basis));
+    assert_eq!(
+        (r.acc.length(), r.basis),
+        (mm(1e-6), left(Claim::CurveOnSurfaces))
+    );
+}
+
+/// Row PF8011: a turn leaves a certified zero unproven beside a procedural round, and the zero stays on the
+/// edge. The bottom, which goes on its plane as made, is then left on its net, and the rim is
+/// rounded the same.
+#[test]
+fn a_certified_zero_a_turn_leaves_unproven_keeps_the_bottom_on_its_net() {
+    let (b, e) = mouth_recorded(0.0, Basis::Certified(on_the_intersection()));
+    // about the pocket's own axis, so the mouth and the rim are found where they were
+    let axis = Point3::new(-20.0, 10.0, 0.0);
+    let turn = scx_num::math::Affine::rotation(axis, Vec3::Z, 0.7).unwrap();
+    let mut d = b.edit();
+    d.transform(&turn, &Document::default()).unwrap();
+    let b = d
+        .finish(&Document::default())
+        .map_err(|u| u.cause)
+        .unwrap()
+        .0;
+    // of each surface: the map's rounding moves where they meet
+    let zero = Recorded {
+        acc: Accuracy::ZERO,
+        basis: Basis::Unproven(Cert {
+            claim: Claim::CurveOnSurfaces,
+            ..on_the_intersection()
+        }),
+    };
+    assert_eq!(b.edge(e).unwrap().accuracy(), Some(&zero));
+    let out = blended_beside_the_pocket("turned", &b, Ask::Round(5.0, KEEP));
+    assert!(bottom_is_a_net(&out));
+    assert_eq!(out.edge(e).unwrap().accuracy(), Some(&zero));
 }
 
 /// t2 1253F: a stated zero says the edge lies on the net exactly. The plane the net is proved to

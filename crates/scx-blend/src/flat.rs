@@ -35,15 +35,16 @@
 
 use core::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use scx_brep::op::{Cx, Mm, Warning, WarningKind};
 use scx_brep::{
-    Brep, Changes, EdgeId, EdgeShape, Entity, Face, FaceId, FitCause, PcurveWriteError, VertexId,
+    Brep, Changes, Edge, EdgeId, EdgeShape, Entity, Face, FaceId, FitCause, PcurveWriteError, VertexId,
 };
 use scx_curve::{Curve, CurveError, Line};
 use scx_local::{LocalDefect, LocalError, LocalRefusal, ReplaceUnsupported};
 use scx_num::budget::{Budget, Exhausted, Stop};
-use scx_num::cert::{Basis, Claim, Owed, Recorded};
+use scx_num::cert::{Basis, Cert, Claim, Owed, Reads, Recorded};
 use scx_num::domain::ParamDomain;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
@@ -1053,34 +1054,84 @@ impl Flats {
 fn edges_stay(f: Face<'_>, s: &Surface, tol: f64, zone: Length) -> bool {
     f.uses().all(|u| {
         let e = u.edge();
-        e.accuracy().is_none_or(|r| record_allows(r, zone))
-            && match (e.shape(), s) {
-                (
-                    EdgeShape::Curve {
-                        curve: Curve::Nurbs(c),
-                        ..
-                    },
-                    Surface::Plane(p),
-                ) => hull_on(c, p, tol),
-                (EdgeShape::Curve { curve, interval }, _) => stays_on(curve, *interval, s, tol),
-                // the pole, which the frame was turned to
-                (EdgeShape::Collapsed, Surface::Sphere(b)) => {
-                    let d = e.start().point() - b.frame().origin();
-                    (d.length() - b.radius().mm()).abs() <= tol
-                }
-                (EdgeShape::Collapsed, _) => false,
-            }
+        e.accuracy().is_none_or(|r| record_allows(r, zone)) && edge_on(e, s, tol)
     })
+}
+
+/// Whether the edge `e` is proved within `tol` of `s`, as [`edges_stay`] asks of each.
+fn edge_on(e: Edge<'_>, s: &Surface, tol: f64) -> bool {
+    match (e.shape(), s) {
+        (
+            EdgeShape::Curve {
+                curve: Curve::Nurbs(c),
+                ..
+            },
+            Surface::Plane(p),
+        ) => hull_on(c, p, tol),
+        (EdgeShape::Curve { curve, interval }, _) => stays_on(curve, *interval, s, tol),
+        // the pole, which the frame was turned to
+        (EdgeShape::Collapsed, Surface::Sphere(b)) => {
+            let d = e.start().point() - b.frame().origin();
+            (d.length() - b.radius().mm()).abs() <= tol
+        }
+        (EdgeShape::Collapsed, _) => false,
+    }
 }
 
 /// Whether an edge recorded as `r` may stay where a face of it is put on another surface within
 /// the tolerance: a mark alone, which states no accuracy and keeps its debt, or a zero
-/// [`put_on`] can retire ([`exact_on_its_faces`]). So may a length a turn of the body left of a
-/// proof inside its resolution `zone` ([`Recorded::tells`]), which says no more here than no
-/// record does and stays on the edge, whose other face's gap the volume closes by it (row
-/// PF8011); an unproven zero may not. Any other record is of the surface it was taken on.
+/// [`put_on`] can retire ([`exact_on_its_faces`]), or a length it can state again
+/// ([`left_of_a_proof`], `zone` the body's resolution). Any other record is of the surface it was
+/// taken on.
 fn record_allows(r: &Recorded, zone: Length) -> bool {
-    r.stated().is_none() || exact_on_its_faces(r) || (r.acc > Accuracy::ZERO && !r.tells(zone))
+    r.stated().is_none() || exact_on_its_faces(r) || left_of_a_proof(r, zone).is_some()
+}
+
+/// The certificate of `r` where it is a length inside the resolution `zone` whose proof no longer
+/// holds, as a turn of the body leaves (row PF8011), and says how far the edge is from its faces'
+/// surfaces: `None` for any other record, and for an unproven zero.
+fn left_of_a_proof(r: &Recorded, zone: Length) -> Option<Cert> {
+    match r.basis {
+        Basis::Unproven(c)
+            if r.acc > Accuracy::ZERO
+                && !r.tells(zone)
+                && matches!(c.claim, Claim::CurveToIntersection | Claim::CurveOnSurfaces) =>
+        {
+            Some(c)
+        }
+        Basis::Unproven(_)
+        | Basis::Certified(_)
+        | Basis::Measured
+        | Basis::Stated
+        | Basis::Sampled { .. }
+        | Basis::Deferred { .. }
+        | Basis::Decided { .. }
+        | Basis::Several(_) => None,
+    }
+}
+
+/// What the edge `e`, which records the length `r` left of the proof `c` ([`left_of_a_proof`]),
+/// records once a face of it is on `s`, `tol` the tolerance [`edges_stay`] proved half of: how far it is from each of its
+/// faces' surfaces, no longer from where they meet, which moved with the face. The old length
+/// still holds for the other faces, and for `s` too where the edge is proved within half of it;
+/// else it is `tol` where that is more. Either is twice what is proved, which holds the rounding.
+/// Unproven as it was: nothing here proves the other faces' part.
+fn stated_again(e: Edge<'_>, r: &Recorded, c: Cert, s: &Surface, tol: Accuracy) -> Recorded {
+    let old = r.acc.length();
+    let acc = if old >= tol.length() || edge_on(e, s, 0.5 * old.mm()) {
+        r.acc
+    } else {
+        tol
+    };
+    Recorded {
+        acc,
+        basis: Basis::Unproven(Cert {
+            claim: Claim::CurveOnSurfaces,
+            bound: acc.length(),
+            method: c.method,
+            reads: Reads::NONE,
+        }),
+    }
 }
 
 /// Whether `r` states that its edge lies on its faces' surfaces exactly: a zero measured, given,
@@ -1220,7 +1271,7 @@ pub(crate) fn ends_on_openings(
     // the picked edges' vertices, each with how many of their ends it is and the last's edge
     let mut at: BTreeMap<VertexId, (usize, EdgeId)> = BTreeMap::new();
     for &e in asks.iter().flat_map(|a| &a.edges) {
-        for v in body.edge(e).into_iter().flat_map(scx_brep::Edge::ends) {
+        for v in body.edge(e).into_iter().flat_map(Edge::ends) {
             let seen = at.entry(v).or_insert((0, e));
             *seen = (seen.0 + 1, e);
         }
@@ -1736,8 +1787,9 @@ pub(crate) fn flatten(
 ///
 /// An edge that stated it lay on its faces exactly ([`exact_on_its_faces`]) did so of the net:
 /// off the new surface by up to half the tolerance, it is left with no record, which says it is
-/// within the body's resolution. A mark alone stays, with its debt, and so does what a turn left of a
-/// proof (`record_allows`): the pcurves written here carry their own bounds on the new surface.
+/// within the body's resolution. A mark alone stays, with its debt. A length a turn left of a proof,
+/// which the volume closes the edge's other faces by, is stated again to hold for the new surface
+/// too ([`stated_again`]).
 ///
 /// # Errors
 ///
@@ -1750,6 +1802,8 @@ pub(crate) fn put_on(
     cx: &mut Cx<'_>,
 ) -> Result<(Brep, Changes), LocalError> {
     let mut budget = cx.budget();
+    let zone = body.resolution().zone();
+    let tol = cx.doc.resolution().approx();
     let mut d = body.edit();
     for (face, s) in walls {
         d.face_mut(*face)
@@ -1757,10 +1811,17 @@ pub(crate) fn put_on(
             .surface = s.clone();
         for u in body.face(*face).into_iter().flat_map(Face::uses) {
             let e = u.edge();
-            if e.accuracy().is_some_and(exact_on_its_faces)
-                && let Some(edge) = d.edge_mut(e.id())
-            {
+            let Some(edge) = d.edge_mut(e.id()) else {
+                continue;
+            };
+            // as the draft has it: another wall of the edge may have stated it again
+            let Some(r) = edge.accuracy.as_deref().copied() else {
+                continue;
+            };
+            if exact_on_its_faces(&r) {
                 edge.accuracy = None;
+            } else if let (Some(c), Some(tol)) = (left_of_a_proof(&r, zone), Accuracy::new(tol)) {
+                edge.accuracy = Some(Arc::new(stated_again(e, &r, c, s, tol)));
             }
         }
         d.write_pcurves_fitting(*face, cx.doc, cx.settings.proofs, &mut budget, cx.stop)
@@ -1911,7 +1972,7 @@ fn hull_on(c: &NurbsCurve<3>, p: &Plane, tol: f64) -> bool {
 /// Whether the curve of `e` is proved within `zone` of the surface of every face it bounds
 /// ([`scx_brep::need::face_gap`]), whatever the edge records. `false` too where the search ends
 /// early: the edge is then met again, as one that records any other accuracy.
-fn on_its_faces(e: scx_brep::Edge<'_>, zone: f64, budget: &mut Budget, stop: &Stop) -> bool {
+fn on_its_faces(e: Edge<'_>, zone: f64, budget: &mut Budget, stop: &Stop) -> bool {
     // perf: PF7037: one certified search per face, for an edge that records a sampled foot
     let gap = scx_brep::need::face_gap(e, 0.5 * zone, 0.0, budget, stop);
     matches!(gap, Ok(Some(g)) if g <= zone)
@@ -2035,8 +2096,6 @@ fn edge_stays(before: &Brep, after: &Brep, edge: EdgeId, tol: f64) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
-
     use super::*;
     use scx_brep::op::{NoTrace, Scratch, Settings};
     use scx_brep::{Document, UseGeom};
@@ -2117,7 +2176,7 @@ mod tests {
         let edges = twin
             .edges()
             .filter(|e| e.fins().any(|f| f.face == made.faces.top))
-            .map(scx_brep::Edge::id)
+            .map(Edge::id)
             .collect();
         let id = side.id();
         let mut d = twin.into_draft();
@@ -2539,6 +2598,124 @@ mod tests {
         assert_eq!(e.accuracy(), old.accuracy());
         let with = [(top, Surface::Plane(level(10.0)))];
         assert!(kept_lines(&body, &with, TOL, &mut Budget::unlimited(), &stop).is_empty());
+    }
+
+    /// Row PF8011 (t2 1260F): the block 10 x 10 x 10, its top the net z = 10 + d (1 - (x / 10)^2), level
+    /// along x = 0, and the edge there on the net and the side x = 0 exactly, `d` over the plane
+    /// z = 10. It records `r`. The body, its top and the edge.
+    fn crowned(d: f64, r: Recorded) -> (Brep, FaceId, EdgeId) {
+        let doc = Document::default();
+        let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let made = scx_make::block(&Frame::WORLD, [Length::from_mm(10.0); 3], &mut cx).unwrap();
+        let top = made.faces.top;
+        let edge = made
+            .body
+            .edges()
+            .find(|e| {
+                e.fins().any(|f| f.face == top)
+                    && [e.start(), e.end()]
+                        .iter()
+                        .all(|v| v.point().x.abs() < 1e-9)
+            })
+            .unwrap()
+            .id();
+        let faces: Vec<_> = made.body.faces().map(Face::id).collect();
+        let mut draft = made.body.into_draft();
+        let bow = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+        let along = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let net = [(0.0, d), (5.0, d), (10.0, 0.0)]
+            .into_iter()
+            .flat_map(|(x, h)| [[x, 0.0, 10.0 + h], [x, 10.0, 10.0 + h]])
+            .collect();
+        let net = NurbsSurface::new(bow, along, Net::new(3, 2, net).unwrap(), None).unwrap();
+        draft.face_mut(top).unwrap().surface = Surface::Nurbs(Arc::new(net));
+        let g = draft.edge_mut(edge).unwrap();
+        let EdgeShape::Curve { curve, interval } = &g.shape else {
+            panic!("the block's edge has a curve");
+        };
+        let ends = [interval.min(), interval.max()].map(|t| {
+            let q = curve.point(t);
+            Point3::new(q.x, q.y, 10.0 + d)
+        });
+        g.shape = EdgeShape::Curve {
+            curve: Curve::Line(Line::through(ends[0], ends[1]).unwrap()),
+            interval: Extent1d::new(0.0, 1.0).unwrap(),
+        };
+        g.accuracy = Some(Arc::new(r));
+        for f in faces {
+            draft
+                .write_pcurves_fitting(
+                    f,
+                    &doc,
+                    scx_brep::op::Proofs::Prove,
+                    &mut Budget::unlimited(),
+                    &stop,
+                )
+                .unwrap();
+        }
+        (
+            draft.finish(&doc).map_err(|u| u.cause).unwrap().0,
+            top,
+            edge,
+        )
+    }
+
+    /// Row PF8011 (t2 1260F): an edge exactly on its net and its side, and 1e-6 off the plane the net is put on. What
+    /// a turn left of its proof is less than that, so it is stated again to hold for the plane;
+    /// where it already does, it stays. Either way it no longer speaks of where the faces meet.
+    #[test]
+    fn a_length_left_of_a_proof_is_stated_again_for_the_new_surface() {
+        let doc = Document::default();
+        let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let (d, zone) = (1e-6, doc.resolution().zone());
+        let unproven = |claim, a: f64| Recorded {
+            acc: Accuracy::new(Length::from_mm(a)).unwrap(),
+            basis: Basis::Unproven(Cert {
+                claim,
+                bound: Length::from_mm(a),
+                method: scx_num::cert::Method::Interval,
+                reads: Reads::NONE,
+            }),
+        };
+        let plane = Surface::Plane(level(10.0));
+        for claim in [Claim::CurveOnSurfaces, Claim::CurveToIntersection] {
+            for (a, states) in [
+                (0.1 * d, TOL),
+                (1.5 * d, TOL),
+                (3.0 * d, 3.0 * d),
+                (8.0 * d, 8.0 * d),
+            ] {
+                let (body, top, edge) = crowned(d, unproven(claim, a));
+                assert!(edges_stay(body.face(top).unwrap(), &plane, 0.5 * TOL, zone));
+                let (out, _) = put_on(&body, &[(top, plane.clone())], &mut cx).unwrap();
+                let e = out.edge(edge).unwrap();
+                let r = e.accuracy().unwrap();
+                assert_eq!(
+                    *r,
+                    unproven(Claim::CurveOnSurfaces, states),
+                    "{claim:?} {a}"
+                );
+                let gap = scx_brep::need::face_gap(e, 1e-9, 0.0, &mut Budget::unlimited(), &stop);
+                let gap = gap.unwrap().unwrap();
+                assert!(
+                    gap > 0.99 * d && gap <= r.acc.length().mm(),
+                    "{claim:?} {a}: {gap}"
+                );
+            }
+        }
+        // a zero, and a claim of something else, keep the net
+        let end = Claim::EndsAtVertex(scx_num::cert::EdgeEnd::End);
+        for r in [unproven(Claim::CurveOnSurfaces, 0.0), unproven(end, d)] {
+            let (body, top, _) = crowned(d, r);
+            assert!(!edges_stay(
+                body.face(top).unwrap(),
+                &plane,
+                0.5 * TOL,
+                zone
+            ));
+        }
     }
 
     #[test]

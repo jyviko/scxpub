@@ -159296,8 +159296,10 @@ clean with no volume sign. Case: `still_ball.rs`'s hollow corner, the front edge
 - `Recorded::beyond(zone)`: whether a record says more than none does, a length past the resolution or a proof owed. The readers that chose a route by whether there is a
   record ask that instead: `flat::kept_lines`, `motion::ends`, `direct::slide`, `rim::local`.
 - `Recorded::tells(zone)`: any record but a length inside the resolution left of a proof that no longer holds (`Unproven`). `Insert::owe_between` measures such an edge's uses, and the
-  trace's `fit_open_end` starts at the edge's middle, both as for no record. `flat::record_allows` lets such a
-  length stay where a net is put on its plane, cylinder or sphere; an unproven zero still keeps the net. Without `fit_open_end`'s, one chamfer built on a turned body today was refused.
+  trace's `fit_open_end` starts at the edge's middle, both as for no record. `flat::record_allows` lets a net
+  with such a length on an edge go on its plane, cylinder or sphere, and `flat::stated_again` states the length again: the edge's distance from each face's surface, the old figure where it is
+  proved to hold for the new surface, else the approximation tolerance. An unproven zero keeps the net, so a certified zero that a turn leaves unproven does too, where the body as made goes on
+  its plane (`a_certified_zero_a_turn_leaves_unproven_keeps_the_bottom_on_its_net`). Without `fit_open_end`'s, one chamfer built on a turned body today was refused.
 - What builds on a turned body: 39 bodies found to lose a proof in a turn under Prove, in 14 of 40 parts of the lab, none
   of them searched to its end (time ran out, so there are more). On 34 of them, and part of the other five, their edges rounded and chamfered, faces offset
   and moved, and a cut, 801 operations, with the records kept and with them taken off as main leaves them. 26 differed before `fit_open_end` asked `tells`, all blends of an edge
@@ -159313,5 +159315,6 @@ clean with no volume sign. Case: `still_ball.rs`'s hollow corner, the front edge
   the edge's stays, and that test says so.
 - Not changed: `scx-local` `replace` and the boolean's `on_own_faces` still read any record on an edge; a turned body takes the route the unturned one takes there.
 - Tests: `mass_pose::a_turned_or_scaled_body_keeps_its_edges_records` (a pocket's four floor edges at a varying radius; fails before), `mended::an_edge_keeps_the_length_of_a_proof_the_map_does_not_follow`,
-  `scaled_up_and_back`, `an_edge_that_records_more_than_the_resolution_is_met_again`.
+  `scaled_up_and_back`, `an_edge_that_records_more_than_the_resolution_is_met_again`,
+  `a_length_left_of_a_proof_is_stated_again_for_the_new_surface`.
 - sampled: none. retries: none. splits: none.
