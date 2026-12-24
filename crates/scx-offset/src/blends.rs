@@ -304,10 +304,9 @@ fn found(
                 continue;
             }
             // A NURBS round beside a moved face follows it as the pin's offset follows one
-            // (row `PF1448`); only under an offset, and never asked itself.
-            Surface::Nurbs(_) if moves == Moves::Offset && !asked.contains_key(&f) => {
-                sampled(body, f, &asked, cx)?
-            }
+            // (row `PF1448`), and as an analytic one follows a turn (row `PF8350`); never asked
+            // itself.
+            Surface::Nurbs(_) if !asked.contains_key(&f) => sampled(body, f, &asked, cx)?,
             _ => None,
         };
         let Some((supports, size, section)) = read else {
@@ -1370,7 +1369,8 @@ fn at_an_angle([n1, n2]: [Vec3; 2]) -> bool {
 /// whose supports are not two, and a half round between parallel faces (the pin's
 /// `at_an_angle`, which skips it too). The pin refuses the chains and other sections
 /// (`OffsetFacesRefusal::Unsupported`); scx keeps its ordinary offset there, so no case that
-/// built before refuses.
+/// built before refuses. A direct move refuses it instead where it is smooth with
+/// the moved face and another ([`BlendWhy::Unread`], row `PF8350`).
 ///
 /// **Cost.** Only a NURBS face across an edge of an asked face is read: `identify`'s sampled
 /// test (its rails' tangency proofs and its ribs at the knots), and for a round two
@@ -1405,6 +1405,11 @@ fn sampled(
         return Ok(None);
     };
     if *g != f || !(asked.contains_key(&s1) || asked.contains_key(&s2)) {
+        return Ok(None);
+    }
+    // Two supports that are smooth with each other have no edge to blend: the net and one of
+    // them are pieces of one wall (a bar of two nets) that the other all but touches.
+    if scx_local::blend::smooth_between(body, s1, s2, cx).map_err(OffsetError::Local)? {
         return Ok(None);
     }
     if !at_an_angle([rail_normal(body, f, s1, cx)?, rail_normal(body, f, s2, cx)?]) {
