@@ -39,6 +39,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`capsule-shell-bridges-split-dome`](#capsule-shell-bridges-split-dome): shelling a capsule whose dome is two faces fills the dome's wall with a flat bridge.
 - [`shell-walls-square-at-a-law-round`](#shell-walls-square-at-a-law-round): a shell open at a prism's rounded edge ends its walls square at a round given as a law, and runs them on to the same round given as one radius.
 - [`round-opening-turns-on-its-split`](#round-opening-turns-on-its-split): a block shelled open at a rounded edge is refused, or given one of two bodies, by where the round's face is split.
+- [`elliptic-round-opening-cut-square`](#elliptic-round-opening-cut-square): a thin shell open at a round held as a net that is not quite a cylinder has its walls cut square instead of run on to the round, so it is up to 8.2 per cent too small.
 - [`capsule-cut-flat-wall-stops-short`](#capsule-cut-flat-wall-stops-short): the wall under a dome cut off flat, both open, ends at the tangent circle for a low cut and at the outside for a high one.
 - [`symmetric-thicken-past-a-bend-loses-the-bend`](#symmetric-thicken-past-a-bend-loses-the-bend): a bent sheet thickened symmetrically, its axis's side past the bend's radius, loses the bend's outer round when the thickness is given along the sheet's normal; given against it, the solid is right.
 - [`flat-cap-corner-filled`](#flat-cap-corner-filled): two cap rounds that meet over a rounded concave edge on a flat cap are joined by a filled patch, not by the ball rolling on round the edge, so the body is up to 0.456 mm3 off.
@@ -655,6 +656,17 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - scx: the truth for all three.
 - Evidence: `crates/scx-offset/tests/shell_open_round.rs`; the pin run 12-23 through `solidcore_ops::offset::shell`, every fix on.
 - Seen: pin 0711cd35e3.
+
+### `elliptic-round-opening-cut-square`
+
+**A block shelled open at a round that is an elliptic net has its walls cut square where the round begins, though they would run on to it before they meet.**
+
+- Input: a 30 x 16 x 14 block with a long edge rounded 5, stretched across the round by 2, 1.1, 1.0002 or 1.0000002 (the last two also twice as long), shelled open at the round, the round whole or split at 11.
+- Truth: closed form, each wall run on to the ellipse where the walls do not reach each other: stretched by 2, wall 1: 3102.0987; by 1.1, wall 1: 1990.2661; by 1.0002, wall 1.4: 4662.7034.
+- solidcore: 2946.5398, 1872.5969 and 4280.3967, its check clean; so in all 22 cases with such walls. Where the walls pass each other, and are to be cut square, it is right (50 cases).
+- It jumps at the exact cylinder: stretched only along the round, so that the net is one, walls 1 and 1.4 run on to it and are right (3400.3465, 4662.1276), and from 1.5 up it refuses with `EdgeVanishes`; stretched across by 1.0000002 as well, 1 and 1.4 are cut square (3163.2703, 4279.8424) and 1.5 up is right.
+- scx: the closed form with the round whole; split, it is right or refused; walls that pass each other are refused on a net that is not a cylinder (scx-offset `shell_open_net_round.rs::a_shell_open_at_a_net_round_is_never_closed_past_it`).
+- Row: none for the square cut (scx right, PF7518); the refused walls that pass are PF7671. Seen: current pin bce254529d.
 
 ### `chord-round-low-volume`
 
