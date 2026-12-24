@@ -405,6 +405,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 
 **Suspected**
 
+- [`leaning-post-corner-jumps-off-the-upright-one`](#leaning-post-corner-jumps-off-the-upright-one): where a straight round meets the round about a post, the volume jumps by 0.0015 mm3 as soon as the post leans.
 - [`loft-swells-at-a-narrow-corner`](#loft-swells-at-a-narrow-corner): a loft with an end angle swells far outside its sections where a section has a very narrow corner, on solidcore and scx alike.
 - [`loft-changes-at-a-smooth-split`](#loft-changes-at-a-smooth-split): a smooth vertex in the middle of a section's side changes a loft, most with an end angle, on solidcore and scx alike.
 - [`loft-section-crosses-itself`](#loft-section-crosses-itself): a loft of an outline that crosses itself is built as a body whose walls cross.
@@ -3803,6 +3804,16 @@ Evidence: scx-blend tests/u_rim_roll_on.rs `brett_s_u_rim_round_takes_off_the_ro
 ## Suspected
 
 solidcore looks wrong here, but there is no independent truth yet, or the claim comes from reading code.
+
+### `leaning-post-corner-jumps-off-the-upright-one`
+
+**Where a straight round meets the round about a post, the corner's volume jumps as soon as the post leans at all.** The error is 0.0015 mm3 at a round of 0.5: nobody sees it, but a comparison with solidcore does.
+
+- Input: the block 20 x 30 x 10 with a post of radius 7 up the middle of its side, leaning along that side; the top's edge along the side and the post's foot rounded together at 0.5, mitred.
+- Truth: none in closed form for the corner patch. What the rounds add must be smooth in the lean, and its mean over a lean and the opposite one is even in it, so the means at 0.025 and 0.05 give the upright value to the fourth order.
+- solidcore (d917cbe37f, every fix on, run): the rounds add 0.769139 upright and 0.770795 at a lean of 0.001; the limit from 0.025 and 0.05 is 0.770779, 1.6e-3 off its own upright value. Every body is valid. The cause was not traced.
+- scx (PF8440): 0.769142 upright, 0.769160 at 0.001, limit 0.769143.
+- Row: none (scx right by its own limit). Evidence: crates/scx-blend/tests/leaning_post_corner.rs.
 
 ### `groove-rim-and-junction-rounds-refused-where-they-meet`
 

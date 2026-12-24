@@ -680,6 +680,8 @@ pub(super) fn prepare(
     // the original supports before allowing any edit: as today's
     // construction lays it, else as the one before did (PF8439), so
     // that a body recorded then moves too. The edit lays it as today's.
+    // perf: PF8439: a patch that is not today's costs a second round of
+    // the sharp body before it is moved or refused; today's costs none.
     if !recreated(body, &c, &carried, &sharp, MixedPatch::Current, cx, budget)?
         && !(two_laws(body, &run)
             && match recreated(body, &c, &carried, &sharp, MixedPatch::PlaneRib, cx, budget) {

@@ -61,6 +61,8 @@
 //!
 //! **Exactness.** On a straight `Eu` and a plane `T` the vertices are closed-form crossings
 //! of lines and circles (`fv0`, `fv2` with `Eu`'s line, `fv1` in `T`).
+//! A side rail that is neither (the round about a post that leans, row `PF8440`) meets `Eu`'s
+//! line where it crosses the other side face ([`on_side_line`]).
 //!
 //! **A curved `Eu` or `T` (`PF1683`).** `Eu` may be a conic between two analytic faces: their
 //! meeting continued past `V` is the conic itself, the pin's `calc_edge_on_extended_edge`
