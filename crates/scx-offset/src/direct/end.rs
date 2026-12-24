@@ -320,8 +320,8 @@ pub(super) fn recess(
             return Ok(None);
         }
     }
-    let lift = match event {
-        Some(flat::Event::Lift(end) | flat::Event::Clear(end, ..)) => Some(end),
+    let lift = match &event {
+        Some(flat::Event::Lift(end) | flat::Event::Clear(end, ..)) => Some(*end),
         _ => None,
     };
     let remove = lift.unwrap_or(id);
@@ -371,15 +371,9 @@ pub(super) fn recess(
         };
         // An end that goes altogether needs to travel no further than
         // clear of the other plane.
-        let (target, left) = match event {
-            Some(flat::Event::Clear(_, by, left)) => (
-                face.surface()
-                    .transformed(&scx_num::math::Affine::translation(n * by))
-                    .map_err(|_| super::topology(&[id]))?
-                    .0,
-                left,
-            ),
-            _ => (target.clone(), None),
+        let (target, left, goes) = match event {
+            Some(flat::Event::Clear(_, clear, left)) => (clear, left, true),
+            _ => (target.clone(), None, false),
         };
         let moved = super::stage(
             cx,
@@ -404,6 +398,14 @@ pub(super) fn recess(
             cx,
             budget,
         )?;
+        // The section only looks for the fixed plane it cuts at.
+        if goes
+            && made
+                .as_ref()
+                .is_some_and(|m| !m.changes.faces.kept(id).is_empty())
+        {
+            return Err(super::topology(&[id]));
+        }
         return match (made, left) {
             (Some(made), Some(left)) => without(made, id, left, cx).map(Some),
             (made, _) => Ok(made),
