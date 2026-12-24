@@ -158521,3 +158521,18 @@ ring or ball. Module `scx-local/src/delete/across_seam.rs`.
 - **Cost** (instructions:u a delete, release, mean of 20, Prove and Sample alike; pin c72e97cac7): the flat across the seam 0.93M (pin 3,026M), clear of it 1.95M (pin 1,142M),
   one of two flats 4.0M (pin 1,418M).
 - sampled: none. retries: none.
+
+## PF7952 and PF7953 as built (2026-12-24)
+
+A flat on a taper that touches the rim at the taper's other end in one point. Module `scx-local/src/delete/touched_rim.rs`; the pin's route is PF7951's
+(`ext_surface_rebuild`, `trim_patches`).
+
+- **One flat alone** (PF7952, taper 11 to 10, 17 high, less `x > 10`): the wall is one face, slit from the crossed end up to the point. The end's rim runs on over the gap and
+  the wall goes round whole again, its seam the ruling from the point down. Was `NeighbourCount` 2. 5892.580620583.
+- **Beside another flat** (PF7953, taper 12 to 5, 17 high, less `x > 5` and `y > 4.75`, the first deleted): the other flat and the crossed end run on to the corner they make
+  with the wall, the rim on to it too, and the wall's two parts become one. Was the internal error `Surface(Undecided)`: the older closure looked for the wall's meeting with itself. 3328.900379905.
+- Chosen up front from the runs, on a cone with plane ends and circle rims; anything else goes on to the older closures as before.
+  So does a flat alone whose point stands over an end of the rim's run, or within the working tolerance of one (`parted`): there is no room there for the new vertex.
+- **Cost** (as PF7951's): alone 0.95M (pin 6,569M); beside another flat 1,316M (pin 7,736M), all of it the shared pcurve writer's certificate for the other flat's
+  hyperbola edges (`standing_off_under`), run again for each writing of a face that has one.
+- sampled: none. retries: none.

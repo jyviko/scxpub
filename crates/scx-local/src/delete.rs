@@ -183,6 +183,7 @@ impl scx_brep::Located for DeleteUnsupported {
 #[cfg(test)]
 mod tests;
 mod tips;
+mod touched_rim;
 
 /// Nothing is skipped by a deletion: the type of the cause of its skipped items.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -3751,6 +3752,11 @@ fn close(
         && let Some(reach) = across_seam::rest_of_ball(work, faces, c, limits, plan, cx)?
     {
         return Ok(reach);
+    }
+    if let [c] = cycles
+        && let Some(patch) = touched_rim::close(work, faces, c, limits, plan)?
+    {
+        return Ok(Reach::whole(patch));
     }
     if let [c0, c1] = cycles
         && let ([b0], [b1]) = (&c0[..], &c1[..])
