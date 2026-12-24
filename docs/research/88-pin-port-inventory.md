@@ -154289,3 +154289,21 @@ and a foot not read in closed form is judged, never passed by. This slice adds t
   `a_run_goes_on_across_a_circles_start`; scx-make `thread_out_of_end.rs`, red without the reading; scx-make `axes_spindles.rs`; the points `axes_seams_30_60_45` and
   `one_tilt_0_1`, a spindle and its copy leaning 0.1 mm, which now has the pin's 4 faces.
 - The ray fire uses the same solve. sampled: no new site (`CurveSurfaceSeeds`). retries: the pin's second solve and saddle seeds, inside one local solve.
+## PF7922 as built (2026-12-24): a net's closure is proved on its homogeneous points too
+
+- `ends_within`, and with it `closed_exactly`, `closed_exactly_axis`, `with_period(s)`, `with_smooth_periods`, `with_stated_period` and `closes`
+  (scx-nurbs-surface `closure.rs`), compared the end rows' control points and weights. A net keeps its homogeneous points as well, and
+  evaluation reads those: numerators `1.5 C + d` and `1.5 C + 2 d` over 1.5, `C = 2^40`, `d = 2^-12`, store one control point and are
+  `d / 1.5` apart. Such a prism was "closed with no gap at all" (review 1241F).
+- All of them now ask `NurbsSurface::cut_gap` (PF7262), the one measure: the larger of the control points' and the stored quotients'
+  reading, rounded up. At tolerance 0 the end rows are the same as stored. A period's scale is not overclaimed at its edge: ends `s + 2^-90`
+  apart, which rounds to the scale `s`, take no period.
+- Between two weights the quotients' difference is `(a - b) / w + b (v - w) / (w v)`, which is tight at any distance from the origin where
+  the weights differ by rounding, the case a period allows. It was the difference of two enclosed quotients, loose by a float's spacing there.
+- `NurbsSurface::repeated` puts the homogeneous points as stored in its copies (they were made again from `P` and `w`, which rounds) and
+  states `cut_gap`. Where the end rows' weights differ, which a period's proof allows, its bounds count what the weights move; they were
+  taken to stay, so ends with equal points and unequal weights stated 0.
+- sampled: none. retries: none. slow-downs: none (no end iso curve is made any more; the net's rows are read in place).
+- Tests: scx-nurbs-surface `a_closure_is_proved_on_the_homogeneous_points` (both orders, both sides of the origin, both axes; the same
+  numerators closed exactly), `ends_a_rounding_apart_take_the_period_and_are_not_closed_exactly`,
+  `ends_apart_by_a_hair_more_than_the_scale_take_no_period`, `the_copies_bounds_hold_where_the_ends_are_apart` (weights apart).
