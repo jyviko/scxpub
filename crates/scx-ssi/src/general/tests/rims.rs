@@ -384,11 +384,15 @@ fn a_range_a_tenth_of_a_tolerance_from_a_hundredth_is_read_by_its_own_length() {
                         "{past}: {s:?}"
                     );
                 }
-                let points: Vec<_> = r.points.iter().filter(|p| p.on == foot).collect();
-                assert_eq!(points.len(), 1 - stretches, "{past}: {r:?}");
-                for p in points {
-                    let ends = [4.0, 4.0 + width].map(|x| place(f, [x, 0.0, 0.0]));
+                // the floor's own sides cross the wall at the range's two ends, and asked first
+                // they are the points named
+                assert_eq!(r.points.len(), 2 * (1 - stretches), "{past}: {r:?}");
+                let ends = [4.0, 4.0 + width].map(|x| place(f, [x, 0.0, 0.0]));
+                for p in &r.points {
                     assert!(ends.iter().any(|q| near(p.point, *q, 2.0 * TOL)), "{p:?}");
+                }
+                if stretches == 0 && first == 0 {
+                    assert_eq!(r.points[0].on, foot);
                 }
             },
         );
