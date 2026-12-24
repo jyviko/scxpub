@@ -235,9 +235,10 @@ pub fn joined_pieces(pieces: &[NurbsCurve<3>], gap: f64) -> Result<NurbsCurve<3>
 
 /// The columns of curves, `columns[k][s]` section `s`'s curve in column `k`, each on one degree and
 /// one knot vector over `[0, 1]`, with knots that nearly agree shared. A curve changes its
-/// parameter, and its shape by no more than roundings of its own size and place, at most 1e-6 mm
-/// ([`allowance`]). The curves of a column that already share their degree and knots come back as
-/// they are.
+/// parameter. Taking knots out changes its shape by no more than roundings of its own size and
+/// place, at most 1e-6 mm ([`allowance`]); the few roundings of raising a degree, clamping and
+/// putting knots in are not counted in that. The curves of a column that already share their degree
+/// and knots come back as they are.
 ///
 /// # Errors
 ///
@@ -254,7 +255,7 @@ pub(super) struct Unified {
     pub curves: Vec<NurbsCurve<3>>,
     /// A bound (mm) of how far taking knots out moved any of them, at the parameter its breaks'
     /// move takes a point to: 0 for curves that came back as they were. The few roundings of
-    /// raising a degree and putting knots in are not counted.
+    /// raising a degree, clamping and putting knots in are not counted.
     pub moved: f64,
 }
 

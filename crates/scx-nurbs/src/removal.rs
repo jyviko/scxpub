@@ -91,8 +91,8 @@ impl<const D: usize> NurbsCurve<D> {
     ///
     /// # Errors
     ///
-    /// As [`NurbsCurve::remove_knot`]. A `drawn` on another domain gives no bound: nothing is
-    /// removed.
+    /// As [`NurbsCurve::remove_knot`]. A `drawn` whose domain has another start or end is not an
+    /// error: nothing is removed, and the curve comes back as it is.
     pub fn remove_knot_against(
         &self,
         drawn: &Self,
@@ -111,6 +111,10 @@ impl<const D: usize> NurbsCurve<D> {
             removed: 0,
             bound: 0.0,
         };
+        // The bound over a window takes any two curves that both cover it, so it does not tell.
+        if self.domain() != drawn.domain() {
+            return Ok(best);
+        }
         for _ in 0..times {
             let Ok(candidate) = best.curve.remove_one(u) else {
                 break;
