@@ -1553,7 +1553,7 @@ point log_f2_18_keep
 
 point log_f2_18_keep_nurbs
   note NURBS twin of log_f2_18_keep: the final operation's inputs exact NURBS first. Block 16 wide on a log (page D120), Fillet2 18, the far edge kept (the default): log_f2_18_roll less (r - sqrt(32 r - 256)) 1120/3.
-  row PF7094
+  row PF8174
   mode sample
   param ext 0.0
   param fillet1 full
@@ -1568,8 +1568,8 @@ point log_f2_18_keep_nurbs
   param t 10.0
   pin {"area":null,"kind":"pin","name":"BlendFailed","node":4,"outcome":"BlendFailed","rank":0,"volume":null}
   expect known
-  scx {"area":null,"kind":"unsupported","name":"blend_unrolled","node":4,"outcome":"blend_unrolled","rank":0,"volume":null}
-  twin scx PF7094 verdict right=analytic
+  scx {"area":null,"kind":"defect","name":"blend_kept_edge","node":4,"outcome":"blend_kept_edge","rank":0,"volume":null}
+  twin scx PF8174 verdict right=analytic
   equivalence required the exact NURBS inputs are the same solid as the analytic ones, so Fillet2 must give the same body on both
 
 point log_f2_27_roll
@@ -1645,7 +1645,5 @@ point log_f2_27_keep_nurbs
   param surface tangent
   param t 10.0
   pin {"area":null,"kind":"pin","name":"BlendFailed","node":4,"outcome":"BlendFailed","rank":0,"volume":null}
-  expect known
-  scx {"area":null,"kind":"unsupported","name":"blend_unrolled","node":4,"outcome":"blend_unrolled","rank":0,"volume":null}
-  twin scx PF7094 verdict right=analytic
+  expect truth 78232.517898 tol 0.00001 bug pin-round-end-follows-nose-cylinder
   equivalence required the exact NURBS inputs are the same solid as the analytic ones, so Fillet2 must give the same body on both
