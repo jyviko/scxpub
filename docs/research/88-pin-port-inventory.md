@@ -159368,5 +159368,11 @@ The NURBS twin of the body above was refused as too large where its plain body b
   sphere. The rule only leaves a section unjudged, as on the exact sphere, so it can add no refusal.
 - **A real cut beside a pole is still found**: a bridge over a slot with the pole in the middle of its top, on the sphere and on its net, in
   both modes, refused at 5 and not at 3 (`a_band_that_cuts_beside_a_sphere_s_pole_is_found_on_its_net_too`).
+- **Measured** (the net, promotion off, Sample, import check, the sphere's seam at 0, 30, 45, 90, 135, 180, 225 and 270, twelve sizes from 2 to 10.04): 55 of 96 built
+  before, 76 after, none lost and none refused as too large. Full check clean at seam 0 r 9 and seam 90 r 6 in both modes, and seam 0 r 8 in
+  Sample. The whole run of seam 0 r 8, instructions: net Sample 6.07G to 5.90G, net Prove 6.99G to 6.29G, plain 3.902G either way.
+- **Still refused, another cause, not found** (20 of the 96): `Order` at seam 90 r 8.5, 135 r 6, 225 r 6, 270 r 8 and 8.5; `Folds` at 30 r 6.5,
+  180 r 7, 10 and 10.04, and 45, 90, 135 and 225 r 10.04; `Undecided` at 90 r 8 and 270 r 10.04; `LoopOpenInUv` by one whole turn at 30
+  r 6, 7, 7.5, 9 and 9.5. Of these the plain body is refused too at 135 and 225 r 6, and at 45, 135 and 225 r 10.04.
 - Tests: `the_nurbs_twin_s_round_is_not_judged_by_a_ball_past_its_pole`, `a_point_past_a_net_s_pole_is_past_the_sphere_s`, and the control.
   sampled: none new (`BandCutSections` covers the sections left unjudged, as before). retries: none. pin-shape: none.
