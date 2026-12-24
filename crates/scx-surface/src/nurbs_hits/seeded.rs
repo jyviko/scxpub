@@ -1469,6 +1469,82 @@ mod tests {
         }
     }
 
+    /// Row PF8448: the seam of a spindle 20 long and 6 across, on an equal spindle whose axis
+    /// leans a hair from its own through the same middle. Each stands off its axis by the height
+    /// along it alone, so they meet where a point's two heights are equal or opposite: the seam
+    /// crosses the other spindle near its middle and near a tip, at under two degrees to its
+    /// surface. Near the middle the crossing lies by a corner of four of the surface's leaves,
+    /// and at some leans no solve held in its own leaf comes to it (nor does the pin's). Every
+    /// crossing the certified search finds is found, once, on both, and no other.
+    #[test]
+    fn a_seam_crosses_a_spindle_that_leans_a_hair_beside_a_corner_of_leaves() {
+        let (major, minor) = (91.0 / 6.0, 109.0 / 6.0);
+        let res = Resolution::new(Length::from_mm(1e-5)).unwrap();
+        let tol = res.zone().mm();
+        let knots = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+        let place = |tilt: f64, turn: f64| {
+            let (st, ct) = fmath::sin_cos(turn.to_radians());
+            let (sa, ca) = (tilt / 10.0, (1.0 - tilt * tilt / 100.0).sqrt());
+            let axis = Vec3::new(sa * ct, sa * st, ca);
+            (axis, Vec3::new(ca * ct, ca * st, -sa))
+        };
+        for tilt in [0.05, 0.1, 0.2, 0.3, 0.5, 1.0] {
+            let (axis, out) = place(tilt, 0.0);
+            let at = |r: f64, z: f64| (out * r + axis * z).to_array();
+            let arc = vec![at(0.0, -10.0), at(600.0 / 91.0, 0.0), at(0.0, 10.0)];
+            let arc = NurbsCurve::new(knots.clone(), arc, Some(vec![1.0, 91.0 / 109.0, 1.0]));
+            let c = (Curve::from(arc.unwrap()), Extent1d::new(0.0, 1.0).unwrap());
+            for turn in [20.0, 45.0, 77.0, 90.0, 135.0, 200.0, 315.0] {
+                let (axis2, out2) = place(tilt, turn);
+                let frame = Frame::new(Point3::ORIGIN, axis2, out2).unwrap();
+                let lemon = SpindlePart::new(
+                    &frame,
+                    Length::from_mm(major),
+                    Length::from_mm(minor),
+                    TorusPart::Lemon,
+                )
+                .unwrap();
+                let s = Surface::Nurbs(Arc::new(lemon.to_nurbs().unwrap()));
+                let over = lemon.over();
+                let points = |hits: &[CurveSurfaceHit]| -> Vec<(Point3, Contact)> {
+                    let point = |h: &CurveSurfaceHit| match h {
+                        CurveSurfaceHit::Point { point, contact, .. } => (*point, *contact),
+                        CurveSurfaceHit::Overlap { .. } => panic!("{tilt} {turn}: {h:?}"),
+                    };
+                    hits.iter().map(point).collect()
+                };
+                let got = points(&seeded(&c, &s, &over, res));
+                let mut units = Budget::unlimited();
+                let want =
+                    intersect_curve_ranged(&c.0, &c.1, &s, &over, res, &mut units, &Stop::new());
+                let want = points(&want.unwrap().0);
+                assert_eq!(
+                    got.len(),
+                    want.len(),
+                    "{tilt} {turn}: {got:?} want {want:?}"
+                );
+                for ((g, gc), (w, wc)) in got.iter().zip(&want) {
+                    assert_eq!(gc, wc, "{tilt} {turn}: {got:?} want {want:?}");
+                    let (h, h2) = (g.to_vec().dot(axis), g.to_vec().dot(axis2));
+                    let off = (h - h2).abs().min((h + h2).abs());
+                    // the heights part by the lean over the seam's way
+                    assert!(off <= 10.0 * tol, "{tilt} {turn}: {g:?} is off by {off}");
+                    assert!(
+                        (*g - *w).length() * tilt / 10.0 <= 10.0 * tol,
+                        "{g:?} {w:?}"
+                    );
+                }
+                let middle =
+                    |(g, _): &&(Point3, Contact)| g.to_vec().dot(axis + axis2).abs() < 1e-3;
+                assert_eq!(
+                    got.iter().filter(middle).count(),
+                    1,
+                    "{tilt} {turn}: {got:?}"
+                );
+            }
+        }
+    }
+
     /// Row PF3756: on a wavy sheet of 64 patches the pin's seeds and Newton
     /// (`Search::seeded`) find the meetings the certified search finds: crossings where a
     /// curve passes through the sheet, a touch where it rests on a crest, its end on the
