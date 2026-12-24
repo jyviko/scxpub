@@ -267,35 +267,35 @@ fn a_crowned_sheet_with_an_arc_side_keeps_its_edges() {
     }
 }
 
-/// TEMPORARY look: which loops have no dome.
+/// A strip 100 x 0.2 has no dome (no grid follows its long sides within the tolerance), so it gets
+/// the crowned height field, as in the pin, and says so ([`Owed::PinRetry`], RD111). A spike 1 mm
+/// wide has no room for that either, and is refused by name.
 #[test]
-fn look_which_loops_have_no_dome() {
-    let slab = |w: f64| polygon(&[[0.0, 0.0], [100.0, 0.0], [100.0, w], [0.0, w]]);
-    let spike = |w: f64| polygon(&[[0.0, 0.0], [100.0, 0.0], [0.0, w]]);
-    let ell = |w: f64| {
-        polygon(&[
-            [0.0, 0.0],
-            [100.0, 0.0],
-            [100.0, w],
-            [w, w],
-            [w, 100.0],
-            [0.0, 100.0],
-        ])
-    };
-    for w in [20.0, 5.0, 1.0, 0.5, 0.2, 0.05] {
-        for (what, outline) in [("slab", slab(w)), ("spike", spike(w)), ("ell", ell(w))] {
-            for contact in [Continuity::G1, Continuity::G2] {
-                let said = with_cx(|cx| crown_sheet(&flat(outline.clone(), 1.0), 0.1, contact, cx));
-                match said {
-                    Ok(m) => println!(
-                        "LOOK {what} {w} {contact:?} {:?} {:?} {:?}",
-                        m.holes[0].fill, m.holes[0].matched, m.done.report.warnings
-                    ),
-                    Err(e) => println!("LOOK {what} {w} {contact:?} refused {e}"),
-                }
+fn a_loop_no_dome_is_found_for_takes_the_crowned_height_field() {
+    let strip = flat(
+        polygon(&[[0.0, 0.0], [100.0, 0.0], [100.0, 0.2], [0.0, 0.2]]),
+        1.0,
+    );
+    let made = with_cx(|cx| crown_sheet(&strip, 0.1, Continuity::G1, cx)).unwrap();
+    assert_eq!(made.holes[0].fill, Fill::Matched);
+    let owed = |w: &scx_brep::op::Warning| {
+        matches!(
+            w.kind,
+            scx_brep::op::WarningKind::Sampled {
+                owed: scx_num::cert::Owed::PinRetry
             }
-        }
-    }
+        )
+    };
+    assert!(made.done.report.warnings.iter().any(owed));
+    let spike = flat(polygon(&[[0.0, 0.0], [100.0, 0.0], [0.0, 1.0]]), 1.0);
+    let refused = with_cx(|cx| crown_sheet(&spike, 0.1, Continuity::G1, cx)).unwrap_err();
+    assert!(
+        matches!(
+            refused,
+            RepairError::Cause(RepairCause::Patch(PatchCause::Patch { .. }))
+        ),
+        "{refused}"
+    );
 }
 
 /// What cannot be crowned is refused by name.
