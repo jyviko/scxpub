@@ -69,7 +69,9 @@ use scx_nurbs::Approach;
 use scx_nurbs_surface::ParamAxis;
 use scx_ssi::analytic::Contact;
 use scx_ssi::general::CurveBound;
-use scx_surface::{Aim, Bracket, GapError, Short, Surface, curve_surface_gap_then};
+use scx_surface::{
+    Aim, Bracket, GapError, Short, Surface, curve_surface_gap, curve_surface_gap_then,
+};
 
 use crate::boolean::Interference;
 use crate::contact::On;
@@ -2043,6 +2045,30 @@ impl Build<'_> {
         }
     }
 
+    /// [`record_left_off`], a gap no search tells from the edge's reach recorded with the
+    /// certificate the loops writer gives such a one ([`Build::on_own_faces`]).
+    fn record_left<'u>(
+        &mut self,
+        uses: impl IntoIterator<Item = &'u EdgeUse>,
+        fitted: &[FittedUse],
+        surface: &Surface,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<(), BooleanError> {
+        let zone = self.doc.resolution().zone().mm();
+        for l in left_off(&self.draft, uses, fitted, surface, zone, budget, stop)? {
+            let shape = self.draft.edge(l.edge).map(|v| v.geometry().shape.clone());
+            let Some(EdgeShape::Curve { curve, interval }) = shape else {
+                continue;
+            };
+            match self.on_own_faces(l.edge, &curve, interval, l.mm, l.held, budget, stop)? {
+                Some(cert) => self.record_cert(l.edge, cert)?,
+                None => self.record_gap(l.edge, l.mm)?,
+            }
+        }
+        Ok(())
+    }
+
     /// The certificate of a draft `edge` the loops writer found `mm` off a face, its bracket
     /// `held`: carried on to the search's own resolution, from the zone or under it
     /// ([`Build::write_loops`], PF3550). [`Claim::CurveOnSurfaces`] at `mm`, where the
@@ -2089,14 +2115,7 @@ impl Build<'_> {
             return Ok(None);
         }
         for s in faces {
-            match scx_surface::curve_surface_gap(
-                curve,
-                &interval,
-                s,
-                Aim::Against(mm),
-                budget,
-                stop,
-            ) {
+            match curve_surface_gap(curve, &interval, s, Aim::Against(mm), budget, stop) {
                 Ok(gap) if gap.exceeds(mm) == Some(false) => {}
                 Err(GapError::Undecided {
                     why: Short::Stopped,
@@ -2814,6 +2833,8 @@ impl Build<'_> {
                     )
                     .map_err(|e| self.on_rim(e, side, f, rec, &cuts))?;
                 certified(&fitted, operand, f)?;
+                let uses = lr.iter().flat_map(|l| &l.uses);
+                self.record_left(uses, &fitted, view.surface(), budget, stop)?;
                 lr
             } else {
                 loops
@@ -3022,6 +3043,8 @@ impl Build<'_> {
                 d.fitted_loops_alone(surface, &seqs, given, doc, proofs, budget, stop)
             })?;
         certified(&fitted, operand, f)?;
+        let uses = alone.iter().flat_map(|l| &l.record().uses);
+        self.record_left(uses, &fitted, surface, budget, stop)?;
         // Each cycle alone as a face: whether it runs counter-clockwise (a piece) or
         // clockwise (a hole), proved by the certified signed area (EC2: a sampled polygon's
         // area turns where a chord's sag outweighs a thin loop's area), and the point test
@@ -4034,6 +4057,114 @@ fn record_gap(draft: &mut Draft, edge: EdgeId, mm: f64) -> Result<(), BooleanErr
         .map_or(Basis::Measured, |r| Basis::Measured.join(r.basis));
     let r = measured(mm).ok_or_else(unbounded)?;
     g.accuracy = Some(Arc::new(Recorded { basis, ..*r }));
+    Ok(())
+}
+
+/// An edge a fitting writer left farther off a face than the edge's reach says ([`left_off`]).
+pub(crate) struct LeftOff {
+    edge: EdgeId,
+    /// A bound on how far off it stands (mm).
+    mm: f64,
+    /// Whether the gap is the reach itself as far as the search can tell, `mm` its upper end at
+    /// the search's own resolution; else it is proved past the reach.
+    held: bool,
+}
+
+/// The edges of the `uses` just written on `surface` that are not proved within their reach
+/// (their accuracy, at least the `zone`) of it, each with what it should record. The exact
+/// writer hands an edge off the surface to the fitting one where its own rounded reading is
+/// within that reach, so a gap a rounding past it is stated on the use alone, and the Full check
+/// finds the edge off its face (PF8515: a wall's rim left 1.0000000000011e-5 off the leaning wall
+/// it runs along, read 9.999999999843e-6). A use whose bound is within the reach says the edge
+/// is; of the others, those on a plane and those on the curve's exact projection (`fitted` with
+/// no fits, its bound the gap itself) are asked.
+///
+/// A gap told from the reach is stated as the loops writer states one ([`Build::write_loops`]):
+/// to its search's width, which the check's own search can confirm, or as the use's certified
+/// bound where that is less.
+// perf: one certified curve-surface gap for each such use, whose bound is past the edge's reach.
+pub(crate) fn left_off<'u>(
+    draft: &Draft,
+    uses: impl IntoIterator<Item = &'u EdgeUse>,
+    fitted: &[FittedUse],
+    surface: &Surface,
+    zone: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Vec<LeftOff>, BooleanError> {
+    let mut left: Vec<LeftOff> = Vec::new();
+    for u in uses {
+        let Some(stated) = u.bound.as_deref() else {
+            continue;
+        };
+        let Some(g) = draft.edge(u.edge).map(scx_brep::Edge::geometry) else {
+            continue;
+        };
+        let EdgeShape::Curve { curve, interval } = &g.shape else {
+            continue;
+        };
+        let reach = crate::geom::recorded(g.accuracy.as_deref())
+            .map_or(zone, |a| a.length().mm().max(zone));
+        let bound = stated.acc.length().mm();
+        let projected = || fitted.iter().any(|f| f.edge == u.edge && f.fits == 0);
+        if bound <= reach
+            || !(matches!(surface, Surface::Plane(_)) || projected())
+            || left.iter().any(|l| l.edge == u.edge)
+        {
+            continue;
+        }
+        let scale = [interval.min(), interval.max()]
+            .map(|t| curve.point(t))
+            .iter()
+            .map(|p| p.x.abs().max(p.y.abs()).max(p.z.abs()))
+            .fold(0.0, f64::max);
+        let aim = Aim::finest(scale);
+        let gap = match curve_surface_gap(curve, interval, surface, aim, budget, stop) {
+            Ok(gap) => gap,
+            Err(GapError::Undecided {
+                why: Short::Stopped,
+                ..
+            }) => return Err(BooleanError::Cancelled),
+            Err(GapError::Undecided { reached, .. }) => reached,
+            Err(_) => continue,
+        };
+        let held = match gap.exceeds(reach) {
+            Some(false) => continue,
+            Some(true) => false,
+            None => true,
+        };
+        let wide = gap.upper() + zone / 64.0;
+        let mm = if held {
+            gap.upper()
+        } else if matches!(stated.basis, Basis::Certified(_)) {
+            wide.min(bound)
+        } else {
+            wide
+        };
+        if mm.is_finite() {
+            left.push(LeftOff {
+                edge: u.edge,
+                mm,
+                held,
+            });
+        }
+    }
+    Ok(left)
+}
+
+/// Records on each edge [`left_off`] finds how far it stands off `surface`.
+pub(crate) fn record_left_off<'u>(
+    draft: &mut Draft,
+    uses: impl IntoIterator<Item = &'u EdgeUse>,
+    fitted: &[FittedUse],
+    surface: &Surface,
+    zone: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(), BooleanError> {
+    for l in left_off(draft, uses, fitted, surface, zone, budget, stop)? {
+        record_gap(draft, l.edge, l.mm)?;
+    }
     Ok(())
 }
 

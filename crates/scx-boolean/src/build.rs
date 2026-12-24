@@ -266,6 +266,7 @@ fn slit(
             got => break got,
         }
     };
+    let mut fits = Vec::new();
     let mut written = match first {
         Ok(w) => w,
         Err(PcurveWriteError::NeedsFit { .. }) => {
@@ -273,7 +274,10 @@ fn slit(
                 .draft
                 .fitted_loops(&surface, &loops, &[], &doc, m.proofs, budget, stop)
             {
-                Ok((w, fit)) if fit.iter().all(|u| u.proved && u.raise.is_none()) => w,
+                Ok((w, fit)) if fit.iter().all(|u| u.proved && u.raise.is_none()) => {
+                    fits = fit;
+                    w
+                }
                 // A fit's budget running out is the Boolean's, and a stop its cancel.
                 Err(PcurveWriteError::Fit {
                     cause: FitCause::Exhausted(x),
@@ -344,6 +348,8 @@ fn slit(
             u.geom = g;
         }
     }
+    let zone = doc.resolution().zone().mm();
+    crate::imprint::record_left_off(&mut m.draft, &lr.uses, &fits, &surface, zone, budget, stop)?;
     budget.charge(1)?;
     m.draft
         .edit_face(p, |r| match at {
@@ -3788,6 +3794,17 @@ fn spliced(
             {
                 Ok((mut alone, fit)) => {
                     crate::imprint::certified(&fit, operand, survivor)?;
+                    let uses = alone.iter().flat_map(|l| &l.record().uses);
+                    let zone = doc.resolution().zone().mm();
+                    crate::imprint::record_left_off(
+                        &mut m.draft,
+                        uses,
+                        &fit,
+                        &surface,
+                        zone,
+                        budget,
+                        stop,
+                    )?;
                     if let Some(k) = outer_to_front(&alone, |lp| lp.record().is_outer(&surface))
                         && let Some(head) = alone.get_mut(..=k)
                     {
