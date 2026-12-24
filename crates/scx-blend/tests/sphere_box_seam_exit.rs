@@ -168,7 +168,7 @@ fn bored() -> f64 {
     let turn = 2.0 * core::f64::consts::PI;
     let ball = |q: f64| (R * R - q * q).sqrt();
     let (mid, h) = (2.0, ((R - 1.0) * (R - 1.0) - 4.0).sqrt());
-    let bore = turn * ((R * R * R - ball(1.0).powi(3)) / 3.0 - 1.5);
+    let bore = turn * ((R * R * R - ball(1.0) * ball(1.0) * ball(1.0)) / 3.0 - 1.5);
     // over the ball's section, by the angle about its middle from the bore's wall
     let last = fmath::acos(mid - mid * R / (R - 1.0));
     let n = 2000_i32;
