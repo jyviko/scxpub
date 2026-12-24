@@ -20,7 +20,8 @@ pub(crate) struct Turn {
 }
 
 /// The blends that follow a move of `faces`, taken off. A net round beside them that is not
-/// among those is refused by name: as an ordinary face it would stay where it is.
+/// among those is refused by name: as an ordinary face it would stay where it is. With geometry
+/// promotion off no net is read as a round, and that plain cut is the answer (row `PF8350`).
 pub(crate) fn prepare_turn(
     body: &Brep,
     faces: &[FaceId],
@@ -30,7 +31,9 @@ pub(crate) fn prepare_turn(
     let mut budget = cx.budget();
     let turn = cx.metered(&mut budget, |cx| take_off(body, faces, chamfers, cx))?;
     let carried = turn.as_ref().map_or(&[][..], |t| &t.carried);
-    cx.metered(&mut budget, |cx| all_read(body, faces, carried, cx))?;
+    if cx.promotes() {
+        cx.metered(&mut budget, |cx| all_read(body, faces, carried, cx))?;
+    }
     Ok(turn)
 }
 

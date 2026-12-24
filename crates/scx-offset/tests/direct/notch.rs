@@ -5,6 +5,8 @@ use super::bar::in_both;
 use super::*;
 use scx_blend::Chamfer;
 use scx_boolean::{BooleanOp, boolean};
+use scx_brep::op::Proofs;
+use scx_num::extent2d::Extent2d;
 use scx_offset::{BlendWhy, OffsetError, OffsetUnsupported};
 
 /// A corner along Z at the origin less a unit round about (-1, -1): the round opens to a cone
@@ -373,6 +375,196 @@ fn a_chamfer_between_two_rounds_of_its_size_follows_the_wall() {
                 });
                 let back = go(&made.body, wall, last, -d, cx);
                 assert!((valid(&back.body, cx) - before).abs() < 1e-6);
+            }
+        }
+    });
+}
+
+/// `b` with each curved face on the net of its surface, over the face's own box widened by
+/// `past` of its length on every side.
+fn on_nets(b: &Brep, past: f64, cx: &Cx<'_>) -> Brep {
+    let mut draft = b.edit();
+    for f in b
+        .faces()
+        .filter(|f| !matches!(f.surface(), Surface::Plane(_)))
+    {
+        let over = f.uv_box().unwrap();
+        let (u, v) = (over.x_interval(), over.y_interval());
+        let (a, h) = (u.length() * past, v.length() * past);
+        let over =
+            Extent2d::from_bounds(u.min() - a, v.min() - h, u.max() + a, v.max() + h).unwrap();
+        let net = f.surface().to_nurbs(&over).unwrap();
+        draft.face_mut(f.id()).unwrap().surface = Surface::Nurbs(std::sync::Arc::new(net));
+        draft
+            .write_pcurves_fitting(
+                f.id(),
+                cx.doc,
+                Proofs::Prove,
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )
+            .unwrap();
+    }
+    draft.finish(cx.doc).unwrap().0
+}
+
+/// The edge of an L-shaped bottom, or of the floor of a step, rounded by 1: the body, and its
+/// floor and wall with the area each has where the round's edge is sharp.
+fn rounded_corner(step: bool, cx: &mut Cx<'_>) -> (Brep, FaceId, [(FaceId, f64); 2], FaceId) {
+    let cube = scx_make::block(&Frame::WORLD, [mm(20.); 3], cx)
+        .unwrap()
+        .body;
+    let at = if step {
+        frame(-5., 8., 8.)
+    } else {
+        frame(12., 12., -2.)
+    };
+    let tool = scx_make::block(&at, [mm(35.); 3], cx).unwrap().body;
+    let stock = boolean(&cube, &tool, BooleanOp::Subtract, cx).unwrap().body;
+    // the step: floor 20 x 12, wall 20 x 12; the notch: bottom 400 - 64, wall 8 x 20
+    let (floor, side, areas) = if step {
+        (Point3::new(1., 9., 8.), 8., [240., 240.])
+    } else {
+        (Point3::new(1., 1., 0.), 12., [336., 160.])
+    };
+    let end = if step { 0. } else { 12. };
+    let ids = [
+        plane(&stock, Vec3::Z, floor),
+        plane(&stock, Vec3::Y, Point3::new(15., side, 15.)),
+        plane(&stock, Vec3::X, Point3::new(end, 15., 15.)),
+    ];
+    let edge = shared(&stock, ids[0], ids[1]);
+    let first = (Size::Radius(mm(1.)), Section::Circle);
+    let (b, round, ids) = put(&stock, edge, first, ids, cx);
+    let faces = [(ids[0], areas[0]), (ids[1], areas[1])];
+    (b, round, faces, ids[2])
+}
+
+/// A round on a net keeps its size and stays tangent when its floor or its wall moves, as the
+/// cylinder does: the face of area `a` moved by `d` adds `a d`. Left where it was and cut by
+/// the moved face, it gave 6676.956 where the rounded body has 6676.283 (the bottom moved by
+/// -0.125, row PF8350).
+#[test]
+fn a_round_on_a_net_follows_its_floor_and_its_wall() {
+    in_both(|cx| {
+        for step in [false, true] {
+            let (b, round, faces, _) = rounded_corner(step, cx);
+            let b = on_nets(&b, 0., cx);
+            assert!(matches!(
+                b.face(round).unwrap().surface(),
+                Surface::Nurbs(_)
+            ));
+            let before = valid(&b, cx);
+            for (face, area) in faces {
+                for d in [0.125, -0.125, 0.5, -0.7] {
+                    let out = direct::move_faces(&b, &[face], Motion::Offset(mm(d)), cx).unwrap();
+                    no_tool(&out.changes);
+                    let volume = valid(&out.body, cx);
+                    assert!(
+                        (volume - before - area * d).abs() < 1e-6,
+                        "{step} {d}: {volume}"
+                    );
+                    assert_eq!(out.body.faces().len(), b.faces().len());
+                    assert_eq!(out.changes.faces.kept(round).len(), 1);
+                }
+            }
+        }
+    });
+}
+
+/// A round on a net that is not read as one, because the net goes on past the face, is
+/// named. It is never left behind by the face it is tangent to.
+#[test]
+fn a_round_on_a_net_that_is_not_read_is_refused_by_name() {
+    in_both(|cx| {
+        for step in [false, true] {
+            let (b, round, faces, end) = rounded_corner(step, cx);
+            let wide = on_nets(&b, 0.1, cx);
+            valid(&wide, cx);
+            for (face, _) in faces {
+                for d in [0.125, -0.125] {
+                    let made = direct::move_faces(&wide, &[face], Motion::Offset(mm(d)), cx);
+                    assert!(
+                        matches!(
+                            made,
+                            Err(OffsetError::Unsupported(OffsetUnsupported::Blend {
+                                face,
+                                why: BlendWhy::Unread
+                            })) if face == round
+                        ),
+                        "{step} {d}: {:?}",
+                        made.map(|m| valid(&m.body, cx))
+                    );
+                }
+            }
+            // The round's end is no rail: its wall moves as before.
+            direct::move_faces(&wide, &[end], Motion::Offset(mm(0.1)), cx).unwrap();
+        }
+    });
+}
+
+/// With geometry promotion off a net is no round but the face it is: it stays, and the moved
+/// face cuts it. The bottom moved in by `d` meets the unit round's circle `s` from its rail, so
+/// the body is the rounded one less all that lies under the new bottom.
+#[test]
+fn a_round_on_a_net_stays_and_is_cut_with_promotion_off() {
+    in_both(|cx| {
+        let settings = cx.settings.with_geometry_promotion_disabled(true);
+        let cx = &mut Cx::new(cx.doc, &settings, cx.scratch, cx.stop, cx.trace);
+        let (b, round, faces, _) = rounded_corner(false, cx);
+        let b = on_nets(&b, 0., cx);
+        let before = valid(&b, cx);
+        let (bottom, area) = faces[0];
+        for d in [0.125_f64, 0.7] {
+            let out = direct::move_faces(&b, &[bottom], Motion::Offset(mm(-d)), cx).unwrap();
+            // at the height z the round is 1 - sqrt(1 - (1 - z)^2) inside the wall, over 8 mm
+            let u = 1. - d;
+            let half = |u: f64| (u * (1. - u * u).sqrt() + scx_num::fmath::asin(u)) / 2.;
+            let missing = d - (half(1.) - half(u));
+            let volume = valid(&out.body, cx);
+            assert!(
+                (volume - (before - area * d + 8. * missing)).abs() < 1e-6,
+                "{d}: {volume}"
+            );
+            let kept = out.changes.faces.kept(round);
+            assert!(matches!(
+                out.body.face(kept[0]).unwrap().surface(),
+                Surface::Nurbs(_)
+            ));
+        }
+    });
+}
+
+/// A chamfer on the arc where a round on a net ends is not read, whether it is a cone or a net
+/// too. The move is refused, naming the round: taken off alone, it came back beside the old
+/// chamfer (the step's floor moved by -0.125 gave 4584.275 for 4584.138).
+#[test]
+fn a_round_on_a_net_with_a_chamfer_on_its_end_is_refused_by_name() {
+    in_both(|cx| {
+        for step in [false, true] {
+            for d in [0.3, 0.66] {
+                let (b, round, faces, end) = rounded_corner(step, cx);
+                let chamfer = (Size::Chamfer(Chamfer::Equal(mm(d))), Section::Chord);
+                let ids = [round, faces[0].0, faces[1].0];
+                let (b, _, [round, floor, side]) =
+                    put(&b, shared(&b, round, end), chamfer, ids, cx);
+                let b = on_nets(&b, 0., cx);
+                for face in [floor, side] {
+                    for by in [0.125, -0.125] {
+                        let made = direct::move_faces(&b, &[face], Motion::Offset(mm(by)), cx);
+                        assert!(
+                            matches!(
+                                made,
+                                Err(OffsetError::Unsupported(OffsetUnsupported::Blend {
+                                    face,
+                                    why: BlendWhy::Chain | BlendWhy::Unread
+                                })) if face == round
+                            ),
+                            "{step} {d} {by}: {:?}",
+                            made.map(|m| valid(&m.body, cx))
+                        );
+                    }
+                }
             }
         }
     });

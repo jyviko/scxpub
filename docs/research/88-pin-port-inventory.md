@@ -160749,3 +160749,17 @@ the face's chart where the pcurve is the curve's chart image, which is right onl
 - Tests: scx-boolean `an_edge_given_another_wall_states_how_far_it_stands_off_it` (both orders, two depths, two ends, read from the rod's axis and radius, the length and the certificate each) and
   `a_certificate_is_not_kept_for_another_wall` (each kind of record); scx-brep
   `a_record_of_another_wall_is_not_the_chart_images_gap`.
+
+## PF8350 as built (2026-12-24): a round on a net follows a moved face
+
+A direct move read cylinders, tori and stored blends as rounds, and a net only under an offset (PF1448). So a round written as a net stayed where it was: the
+moved face cut it, or the gap did not close. The body was the exact plain cut, but not what a user expects of a round.
+
+- With geometry promotion on (the default) `blends::found` reads a net under a turn as it does under an offset (`sampled`), and the round is made again at its size.
+  Drafts use the same reading. The notch's bottom moved by -0.125, r 1: 6676.283185307, as with a cylinder; before 6676.956173480.
+- With promotion off nothing changes: the net is the face it is, it stays and is cut (6676.956173480 has a closed form, in the test).
+- Refused by name: `BlendWhy::Unread` for a net that runs on smoothly into the moved face and into another one that is not smooth with it, but is not read as a round of one radius
+  (its net goes on past the face, a chain, another section); `BlendWhy::Chain` for a net round that ends on what may be a second blend (a cone, torus, net or stored blend).
+- Two nets of one wall that a flat all but touches are no round and its support: `sampled` asks that the two supports are not smooth with each other.
+
+sampled: `Owed::FilletRibs` at the existing site (`blends::rebuild`), now also reached under a turn. retries: none.

@@ -304,9 +304,21 @@ fn found(
                 continue;
             }
             // A NURBS round beside a moved face follows it as the pin's offset follows one
-            // (row `PF1448`), and as an analytic one follows a turn (row `PF8350`); never asked
-            // itself.
-            Surface::Nurbs(_) if !asked.contains_key(&f) => sampled(body, f, &asked, cx)?,
+            // (row `PF1448`), and as an analytic one follows a turn, unless geometry promotion
+            // is off: a turn then moves the net as the plain face it is (row `PF8350`). Never
+            // asked itself.
+            Surface::Nurbs(_)
+                if !asked.contains_key(&f) && (moves == Moves::Offset || cx.promotes()) =>
+            {
+                let read = sampled(body, f, &asked, cx)?;
+                if moves == Moves::Turned
+                    && let Some((supports, ..)) = &read
+                    && ends_on_a_blend(body, f, *supports)
+                {
+                    return Err(unsupported(f, BlendWhy::Chain));
+                }
+                read
+            }
             _ => None,
         };
         let Some((supports, size, section)) = read else {
@@ -1369,8 +1381,8 @@ fn at_an_angle([n1, n2]: [Vec3; 2]) -> bool {
 /// whose supports are not two, and a half round between parallel faces (the pin's
 /// `at_an_angle`, which skips it too). The pin refuses the chains and other sections
 /// (`OffsetFacesRefusal::Unsupported`); scx keeps its ordinary offset there, so no case that
-/// built before refuses. A direct move refuses it instead where it is smooth with
-/// the moved face and another ([`BlendWhy::Unread`], row `PF8350`).
+/// built before refuses. A direct move that may promote geometry refuses it instead where it is
+/// smooth with the moved face and another ([`BlendWhy::Unread`], row `PF8350`).
 ///
 /// **Cost.** Only a NURBS face across an edge of an asked face is read: `identify`'s sampled
 /// test (its rails' tangency proofs and its ribs at the knots), and for a round two
@@ -1420,6 +1432,23 @@ fn sampled(
         AskSize::Radius(Length::from_mm(*radius)),
         Section::Circle,
     )))
+}
+
+/// Whether the net round `f` ends on a face that may be a second blend: a stored one, or a cone,
+/// a torus or a net, which one can be written as. What stands on a net is not read as a blend
+/// (`turn::stop` reads those on a cylinder), and left in place while its round comes off it is
+/// joined to the wrong round (row `PF8350`: 4584.275 for 4584.138).
+fn ends_on_a_blend(body: &Brep, f: FaceId, supports: [FaceId; 2]) -> bool {
+    body.face(f)
+        .into_iter()
+        .flat_map(|x| x.uses().flat_map(|u| u.edge().fins()))
+        .filter(|n| n.face != f && !supports.contains(&n.face))
+        .filter_map(|n| body.face(n.face))
+        .any(|g| match g.surface() {
+            Surface::Cone(_) | Surface::Torus(_) | Surface::Nurbs(_) => true,
+            Surface::Procedural(p) => matches!(p.definition(), Definition::Blend(_)),
+            _ => false,
+        })
 }
 
 /// The pin's offset rail tangency, degrees (`offset_faces::TANGENCY_TOL_DEG`).
