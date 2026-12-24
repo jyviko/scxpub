@@ -3384,7 +3384,7 @@ fn bounds_a_crossing(ix: &Index, side: Side, ed: Edge<'_>, f: FaceId) -> bool {
 /// the foot there is outside the edge's interval, the end vertex's own coincidence, so
 /// [`edge_foot`] does not give it; `p` is on the edge all the same. `None` for a collapsed
 /// edge or with neither end within `reach`.
-fn end_within(ed: Edge<'_>, p: Point3, reach: f64) -> Option<f64> {
+pub(crate) fn end_within(ed: Edge<'_>, p: Point3, reach: f64) -> Option<f64> {
     let EdgeShape::Curve { curve, interval } = ed.shape() else {
         return None;
     };
