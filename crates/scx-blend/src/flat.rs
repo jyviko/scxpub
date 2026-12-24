@@ -1619,18 +1619,38 @@ pub(crate) fn corner_flats<R>(
     }
     // row PF7241: a rim on a ball that is a net. Its blend past the face is no closed form's
     // while the ball is a net, and the traced sheet has no certified net over the ball; on
-    // the sphere it is the analytic rim. Other walls keep the traced sheet (row PF6115)
+    // the sphere it is the analytic rim. Row PF8422: nor is it while the plate's planes are nets
+    // beside a wall that is a quadric or torus already, and the sheet of a cylinder that is a net
+    // is not taken past the plate's side: where every face of the rim is one of these or a
+    // plane, the blend is the analytic rim's
     let rim = leaving_rim(body, plan);
+    let mut on_rim: BTreeMap<FaceId, Wall> = BTreeMap::new();
+    let (mut curved, mut exact) = (false, true);
     for face in faces_beside(body, &rim) {
-        if let Some(s @ (Surface::Sphere(_), _)) = Flats::wall(body, face, budget, cx)? {
-            walls.insert(face, s);
-            edges.extend(rim.iter().copied());
-            if let Some(e) = rim.first().and_then(|e| body.edge(*e)) {
-                from.push((e.start().id(), true));
+        budget.charge(1)?;
+        match body.face(face).map(Face::surface) {
+            Some(Surface::Nurbs(_)) => {
+                if let Some(s) = Flats::wall(body, face, budget, cx)? {
+                    curved = true;
+                    on_rim.insert(face, s);
+                } else if flats.plane(body, face, 0, budget, cx)?.is_none() {
+                    exact = false;
+                }
             }
+            Some(Surface::Plane(_)) => {}
+            Some(
+                Surface::Cylinder(_) | Surface::Cone(_) | Surface::Sphere(_) | Surface::Torus(_),
+            ) => curved = true,
+            _ => exact = false,
         }
     }
-    if !with.is_empty() || !walls.is_empty() {
+    on_rim.retain(|_, (s, _)| exact || matches!(s, Surface::Sphere(_)));
+    let ringed = (exact && curved) || !on_rim.is_empty();
+    walls.extend(on_rim);
+    if ringed {
+        edges.extend(rim.iter().copied());
+    }
+    if ringed || !with.is_empty() || !walls.is_empty() {
         flats.at_ends(body, &edges, &mut with, budget, cx)?;
         for face in faces_at_ends(body, &edges) {
             if !with.contains_key(&face)
@@ -1643,7 +1663,7 @@ pub(crate) fn corner_flats<R>(
     }
     // a rim's blend runs over the plate's sides and to their far edges, each read by the crease
     // trim: the planes beside the rim's faces and beside the faces its rails leave onto
-    if !rim.is_empty() && !walls.is_empty() {
+    if ringed || (!rim.is_empty() && !walls.is_empty()) {
         let mut beside = faces_beside(body, &rim);
         beside.extend(plan.overflows().iter().filter_map(|o| match o {
             crate::Overflow::Leaves { leave, .. } => Some(leave.onto()),
@@ -1655,6 +1675,13 @@ pub(crate) fn corner_flats<R>(
             .flat_map(|f| f.uses().map(|u| u.record().edge).collect::<Vec<_>>())
             .collect();
         flats.planes_of(body, faces_beside(body, &edges), &mut with, budget, cx)?;
+    }
+    // an analytic part has nothing to put, and is blended as it is
+    if ringed
+        && !(with.is_empty() && walls.is_empty())
+        && let Some(e) = rim.first().and_then(|e| body.edge(*e))
+    {
+        from.push((e.start().id(), true));
     }
     let mut on = surfaces(with);
     let mut repairs = Vec::new();

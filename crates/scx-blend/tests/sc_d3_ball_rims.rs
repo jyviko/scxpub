@@ -15,7 +15,7 @@ use core::f64::consts::PI;
 
 use scx_blend::{BlendAsk, Chamfer, InsertError, PlanError, Size, SizeError, TraceError, blend};
 use scx_boolean::BooleanOp;
-use scx_brep::op::{Cx, NoTrace, Scratch, Settings, WarningKind};
+use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings, WarningKind};
 use scx_brep::{Brep, EdgeId, EdgeShape};
 use scx_num::budget::Stop;
 use scx_num::fmath;
@@ -311,6 +311,193 @@ fn a_tilted_ball_pocket_s_chamfer_runs_past_the_side_across_its_seam() {
                 .filter(|w| matches!(w.kind, WarningKind::PolesMadePoints { .. }))
                 .count();
             assert_eq!(made, usize::from(form == "NURBS"), "{case}");
+        }
+    }
+}
+
+/// What a blend takes off the plate about a hole whose wall is `hole(h)` from its axis at the
+/// depth `h`, and `made(h)` once blended, down to `depth`, both cut off at the side `gap` away: the
+/// discs summed by Simpson's rule over `s`, `h = depth s^2` (a round leaves the top along it).
+fn taken_past_a_side(
+    gap: f64,
+    depth: f64,
+    hole: impl Fn(f64) -> f64,
+    made: impl Fn(f64) -> f64,
+) -> f64 {
+    let disc = |rho: f64| {
+        let past = if rho > gap {
+            rho * rho * fmath::acos(gap / rho) - gap * (rho * rho - gap * gap).sqrt()
+        } else {
+            0.0
+        };
+        PI * rho * rho - past
+    };
+    let n = 200_000_u32;
+    (0..=n)
+        .map(|i| {
+            let weight = match i {
+                _ if i == 0 || i == n => 1.0,
+                _ if i % 2 == 1 => 4.0,
+                _ => 2.0,
+            };
+            let s = f64::from(i) / f64::from(n);
+            let h = depth * s * s;
+            weight * 2.0 * depth * s / (3.0 * f64::from(n)) * (disc(made(h)) - disc(hole(h)))
+        })
+        .sum()
+}
+
+/// The holes of radius 5 at the top of a plate of [`a_rim_s_blend_past_the_side_is_the_analytic_one_on_nets`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Hole {
+    /// A ball about a point of the top, its axis along this.
+    Ball([f64; 3]),
+    /// A bore square to the top.
+    Bore,
+    /// A cone's pocket narrowing 3 across for 4 down.
+    Cone,
+}
+
+impl Hole {
+    fn tool(self) -> Brep {
+        let (z, x) = ([0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+        with_cx(|cx| match self {
+            Self::Ball(axis) => {
+                scx_make::sphere(&frame([0.0; 3], axis, [1.0, 0.2, 0.0]), mm(5.0), cx)
+                    .unwrap()
+                    .body
+            }
+            Self::Bore => {
+                scx_make::cylinder(&frame([0.0, 0.0, -20.0], z, x), mm(5.0), mm(40.0), cx)
+                    .unwrap()
+                    .body
+            }
+            Self::Cone => {
+                scx_make::cone(
+                    &frame([0.0, 0.0, -4.0], z, x),
+                    [mm(2.0), mm(8.0)],
+                    mm(8.0),
+                    cx,
+                )
+                .unwrap()
+                .body
+            }
+        })
+    }
+
+    /// What a chamfer or a round `d` of the rim takes off, the side `gap` from the axis: in the
+    /// section through the axis, a chamfer's line from `d` along the top to `d` along the wall
+    /// (ruling D59), a round's circle about the point `d` off both.
+    fn taken(self, gap: f64, round: bool, d: f64) -> f64 {
+        let r = 5.0;
+        let ball = |h: f64| (r * r - h * h).sqrt();
+        let arc = |a: f64, h: f64| a - (d * d - (d - h) * (d - h)).max(0.0).sqrt();
+        match (self, round) {
+            (Self::Ball(_), false) => {
+                let (s, c) = (fmath::sin(d / r), fmath::cos(d / r));
+                taken_past_a_side(gap, r * s, ball, |h| r + d + (r * c - r - d) * h / (r * s))
+            }
+            (Self::Ball(_), true) => {
+                let a = (r * r + 2.0 * r * d).sqrt();
+                taken_past_a_side(gap, d * r / (r + d), ball, |h| arc(a, h))
+            }
+            (Self::Bore, false) => taken_past_a_side(gap, d, |_| r, |h| r + d - h),
+            (Self::Bore, true) => taken_past_a_side(gap, d, |_| r, |h| arc(r + d, h)),
+            (Self::Cone, false) => {
+                taken_past_a_side(gap, 0.8 * d, |h| r - 0.75 * h, |h| r + d - 2.0 * h)
+            }
+            (Self::Cone, true) => {
+                taken_past_a_side(gap, 0.4 * d, |h| r - 0.75 * h, |h| arc(r + 0.5 * d, h))
+            }
+        }
+    }
+}
+
+/// Rows `PF8422` and `PF8469`: a 40 x 30 x 10 plate with a hole of radius 5 in its top, 5.5 or 6 from
+/// its side, the whole rim chamfered or rounded 2, so past the side. It takes off the closed form
+/// whatever is a net: the plate's planes with the wall kept, the wall alone, or both. A ball leaning in
+/// an upright plate stays a sphere in the twin of the whole part. The
+/// wall left as it is stays what it was. With geometry promotion disabled no net is read as a
+/// plane, and the blend is refused.
+#[test]
+fn a_rim_s_blend_past_the_side_is_the_analytic_one_on_nets() {
+    let cases = [
+        (Hole::Ball([0.3, -0.4, 0.86]), 6.0),
+        (Hole::Ball([-0.5, 0.2, 0.7]), 5.5),
+        (Hole::Ball([0.0, 0.0, 1.0]), 6.0),
+        (Hole::Bore, 6.0),
+        (Hole::Bore, 5.5),
+        (Hole::Cone, 5.5),
+    ];
+    // row PF8469: solidcore builds the bore so too, chamfered 2 at 6 from the side
+    assert!((Hole::Bore.taken(6.0, false, 2.0) - 69.286_654).abs() < 1e-6);
+    let ball = Hole::Ball([0.0, 0.0, 1.0]).taken(6.0, false, 2.0);
+    assert!((ball - 62.128_810_801).abs() < 1e-7, "{ball}");
+    for (hole, gap) in cases {
+        let plate = block([-20.0, gap - 30.0, -10.0], [40.0, 30.0, 10.0]);
+        let plain = cut(&plate, &hole.tool());
+        let wall: Vec<_> = (plain.faces())
+            .filter(|f| !matches!(f.surface(), Surface::Plane(_)))
+            .map(scx_brep::Face::id)
+            .collect();
+        let kept = scx_bodyq::nurbs_twin(&plain, &wall).unwrap().body;
+        let mut forms = vec![("planes", kept)];
+        // a cone that is a net is not put on its cone
+        if hole != Hole::Cone {
+            let all = scx_bodyq::nurbs_twin(&plain, &[]).unwrap();
+            let leans = matches!(hole, Hole::Ball([x, ..]) if x != 0.0);
+            assert_eq!(!all.kept.is_empty(), leans, "{hole:?}: {:?}", all.kept);
+            forms.push(("all", all.body));
+        }
+        if hole == Hole::Bore {
+            let one = scx_bodyq::nurbs_twin_of(&plain, &wall).unwrap();
+            forms.push(("wall", one.body));
+        }
+        for (nets, b) in &forms {
+            let edges = rim(b, 5.0);
+            for round in [false, true] {
+                let want = hole.taken(gap, round, 2.0);
+                for (proofs, promoted) in [
+                    (Proofs::Sample, true),
+                    (Proofs::Prove, true),
+                    (Proofs::Sample, false),
+                ] {
+                    let case = format!(
+                        "{hole:?} {gap} from the side, nets {nets}, round {round}, {proofs:?}, promotion {promoted}"
+                    );
+                    let doc = scx_brep::Document::default();
+                    let settings = Settings::new()
+                        .with_proofs(proofs)
+                        .with_geometry_promotion_disabled(!promoted);
+                    let (mut scratch, stop) = (Scratch::new(), Stop::new());
+                    let cx = &mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+                    let (size, section) = if round {
+                        (Size::Radius(mm(2.0)), Section::Circle)
+                    } else {
+                        (Size::Chamfer(Chamfer::Equal(mm(2.0))), Section::Chord)
+                    };
+                    let edges = edges.clone();
+                    let done = blend(
+                        b,
+                        &[BlendAsk {
+                            edges,
+                            size,
+                            section,
+                        }],
+                        cx,
+                    );
+                    let done = done.map(|b| b.done.body);
+                    if !promoted {
+                        let e = refused(done);
+                        assert_eq!(e.name(), "blend_unrolled", "{case}: {e:?}");
+                        continue;
+                    }
+                    let after = done.unwrap_or_else(|e| panic!("{case}: {e:?}"));
+                    sound(&case, &after);
+                    let taken = vol(b) - vol(&after);
+                    assert!((taken - want).abs() < 1e-7, "{case}: {taken} for {want}");
+                }
+            }
         }
     }
 }
