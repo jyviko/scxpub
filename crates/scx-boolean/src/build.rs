@@ -791,6 +791,9 @@ fn selected(
     let wedges = wedge::find(ops, &m, cls, ops.a.resolution().zone().mm());
     // A spur folded at a wedge's end is that wedge's, recorded with it.
     m.spurs.retain(|(ends, _, _)| !wedges.ends.contains(ends));
+    // PF6815: the films between matched pieces of two nets read as one place, proved piece
+    // against piece before the selection removes any.
+    let nets = crate::film::net_films(ops, ff, &m, cls, rule, labels, budget, stop)?;
     // PF2783: each lone piece lying on a face of the other side, and each strip, read before
     // the selection removes it: where it is a side of a film, its vertices and its area.
     // A strip's pair of pieces ([`Classes::strips`]) is asked the same way, at `a`'s piece.
@@ -1172,6 +1175,10 @@ fn selected(
                             off.insert(g, bound);
                             continue;
                         }
+                        if let Some(bound) = nets.of_piece(side, f, g).filter(|&b| b < zone) {
+                            off.insert(g, bound);
+                            continue;
+                        }
                         // PF3987: a procedural piece or face across, by the certified sheet
                         // bound: the lens strips of a thread turned 1e-9 into a rod, dropped
                         // as a pair, within 2.8e-6 of the other's face.
@@ -1311,7 +1318,14 @@ fn selected(
             // The lump on this side of the crossing is no thicker than the resolution (else
             // it is no film of the pair).
             let toward = dent.normal.map(|n| if i == 0 { n } else { -n });
-            if crate::guard::pair_depth(ops, dent.faces, toward) >= zone {
+            let other = match side {
+                Side::A => dent.faces[1],
+                Side::B => dent.faces[0],
+            };
+            let by_piece = on
+                .iter()
+                .all(|&p| nets.of_piece(side, p, other).is_some_and(|b| b < zone));
+            if !by_piece && crate::guard::pair_depth(ops, dent.faces, toward) >= zone {
                 continue;
             }
             let named = |p: &FaceId| warnings.iter().any(|w| w.entity == Entity::Face(*p));
@@ -1402,6 +1416,7 @@ fn selected(
         labels,
         &solid_cell,
         &cls.strip_edges,
+        &nets,
         budget,
         stop,
     )?;

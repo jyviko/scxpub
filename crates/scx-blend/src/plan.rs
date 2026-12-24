@@ -2788,6 +2788,9 @@ pub struct Plan {
     /// ([`past_end_face`]), overflows here, run out in [`plan_run_out`]'s plan.
     /// each with whether that face is a plane as written or a net (row `PF7438`).
     beyond: Vec<(usize, usize, Leave, bool)>,
+    /// Row `PF7421`: the ends read on a cylinder whose arc turned back from a rail
+    /// ([`crate::runout::turned_away`]): the vertex, the end face and its side edge there.
+    turned: Vec<(VertexId, FaceId, EdgeId)>,
     /// Row `BL16u`: whether a run lies off its edge's own faces (on a smooth neighbour) or a
     /// roll-on rolls on again, which the insert does not take yet.
     neighbours: bool,
@@ -2844,6 +2847,12 @@ impl Plan {
     /// ([`Owed::EndReads`]), where they were sampled.
     pub(crate) const fn ends_owed(&self) -> Option<Owed> {
         self.ends_owed
+    }
+
+    /// Whether a blend's end at `v` was read on `face`, a cylinder whose arc, side edge `x`,
+    /// turned back (row `PF7421`).
+    pub(crate) fn turned(&self, v: VertexId, face: FaceId, x: EdgeId) -> bool {
+        self.turned.contains(&(v, face, x))
     }
 
     /// The ledge class of the round of `e` ending at `v` ([`crate::free_cap::ledges`]).
@@ -3619,6 +3628,7 @@ fn plan_body(
     let mut chains = Vec::new();
     let mut overflows = Vec::new();
     let mut beyond = Vec::new();
+    let mut turned = Vec::new();
     // every face's edges, listed once for all the chains (`closed` module docs)
     // Row PF80: the sides of the asked edges that roll over a smooth far edge onto the face
     // beyond (the `tangent_roll` module docs); the trace puts their supports there.
@@ -4259,7 +4269,15 @@ fn plan_body(
                                     stop,
                                 )?
                                 .owing(&mut retried),
-                                None => None,
+                                // row PF7421: one onto the far side of a cylinder whose arc
+                                // turned back runs out at its near side
+                                None => match v.filter(|_| !l.smooth()) {
+                                    Some(v) => {
+                                        crate::runout::turned_away(body, run, l, v, budget, stop)?
+                                            .map(Past::Turned)
+                                    }
+                                    None => None,
+                                },
                             },
                         );
                     }
@@ -4272,6 +4290,12 @@ fn plan_body(
                         let (at_face, exit) = match past {
                             Past::EndFace(exit) => (true, exit),
                             Past::Seam => (false, None),
+                            Past::Turned(side) => {
+                                if let Some(&v) = ev.get(l.end()) {
+                                    turned.push((v, l.onto(), side));
+                                }
+                                (false, None)
+                            }
                         };
                         if at_face {
                             beyond.push((index, k, *l, exit.is_none()));
@@ -4691,6 +4715,7 @@ fn plan_body(
         corners,
         overflows,
         beyond,
+        turned,
         neighbours: *tried,
         bridges,
         rolled_over,
@@ -7013,6 +7038,9 @@ enum Past {
     EndFace(Option<Arc<crate::end_sheet::SheetExit>>),
     /// Past a tangent seam's continuation on its support ([`past_tangent_seam`], row `PF1160`).
     Seam,
+    /// On the far side of a cylinder whose arc turned back ([`crate::runout::turned_away`], row
+    /// `PF7421`): the rail runs out there instead. Its side edge there.
+    Turned(EdgeId),
 }
 
 /// Row `PF1160` (tangency-labs/solidcraft#17715, the pin's

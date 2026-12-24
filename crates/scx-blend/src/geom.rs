@@ -1983,6 +1983,15 @@ impl From<scx_surface::one_to_one::Halted> for GeomError {
     }
 }
 
+impl From<crate::flat::Halt> for GeomError {
+    fn from(h: crate::flat::Halt) -> Self {
+        match h {
+            crate::flat::Halt::Exhausted(e) => Self::Exhausted(e),
+            crate::flat::Halt::Stopped => Self::Stopped,
+        }
+    }
+}
+
 impl From<Stopped> for GeomError {
     fn from(_: Stopped) -> Self {
         Self::Stopped
@@ -3492,7 +3501,9 @@ fn ready(
                         *sq = Some(*p.frame());
                     }
                     true
-                } else if let Some(cap) = crate::corner::missed_side_cap(body, plan, v, e) {
+                } else if let Some(cap) =
+                    crate::corner::missed_side_cap(body, plan, v, e, budget, stop)?
+                {
                     let at_v = tv.get(end).copied();
                     if let Surface::Plane(p) = &cap.plane
                         && cap.spokes.iter().any(|s| Some(s.t) != at_v)
