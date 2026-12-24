@@ -2075,7 +2075,8 @@ fn to_other_mouths(
         let Some(face) = body.face(f) else {
             continue;
         };
-        for e in face.uses().map(|u| u.edge()) {
+        for u in face.uses() {
+            let e = u.edge();
             if rims.contains(&e.id()) {
                 continue;
             }
