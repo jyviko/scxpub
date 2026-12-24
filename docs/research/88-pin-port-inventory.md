@@ -155360,3 +155360,45 @@ well, were still refused as a thin wall.
 - Truths: `swept/pair/tests.rs` (the ellipses' crossing at `y = 1` and touch at `y = 15` in closed form, seams on it and 1e-9 to 0.3 off it,
   both orders, whole closed walls); `scx-make/tests/walls_on_one_sweep.rs` (the union's volume by the ellipses' segments).
 - retries: none. sampled: none. pin-shape: none.
+
+
+## PF7569 as built (12-24): a record states every proof it owes
+
+- **The case.** A mitre's vertex is marked `RailEnd` by one step and `RailBand` by another. `Basis::join` kept one of the two, so
+  the finished body stated one debt and hid the other. The same held for every edge, vertex and use that two steps marked. Faces
+  hold no record; what is owed for one is a note on the body, and those were never joined.
+- **What was hidden.** Finished bodies of the difftest suites, counted before the change:
+
+  | suite | bodies | owe / hide a debt on a record / lose one from the whole body, Prove | the same, Sample |
+  |---|---|---|---|
+  | fillets | 370 | 57 / 0 / 0 | 364 / 102 / 101 |
+  | fillets_pin_tests | 1536 | 253 / 1 / 1 | 1533 / 316 / 313 |
+  | fillets_bt | 178 | 16 / 0 / 0 | 176 / 38 / 38 |
+  | blend | 279 | 14 / 0 / 0 | 259 / 29 / 28 |
+  | booleans | 382 | 42 / 1 / 1 | 360 / 72 / 55 |
+  | booleans_pin_tests | 1324 | 196 / 16 / 1 | 1211 / 217 / 139 |
+  | rig | 1070 | 134 / 5 / 4 | 799 / 169 / 144 |
+
+  Each body that hid a debt stated another: none goes from owing nothing to owing something.
+- **The rule.** Two different debts that meet on a record are both kept: `Basis::Several(Debts)`, made by `join` alone. A kind
+  owed in two ways is listed once, as the stronger (Decided, then Sampled, then Deferred). `Debts` is two bits for each kind, so a
+  join allocates nothing and its order does not matter. A certificate joined with a debt is dropped, as before.
+- **What decides as before.** `owes`, `owed`, `decided` and `deferred` answer with the leading debt, the one the old join kept, so
+  no route reads another answer than it did. `debts` gives them all; the operation's warnings, the finish's lists, the check's
+  own deferrals and the STEP provenance read that.
+- **Two drops that were no join.** `remeasured` rewrote a vertex's whole record with the debt it measured again, and a moved
+  crease tip was written anew without what it owed. Both keep the other debts now.
+- **The record.** Format 33 adds the basis tag `several`, its debts in one order only; any other order, a kind twice or a list of
+  fewer than two is refused. A body with no such record is written as before but for the version, and older files read the same.
+- **Sample lines.** 217 lines of the Sample files name another debt, or name one where they named none: the line shows Sampled
+  debts, and there a decision had hidden it. No body, volume or refusal changes.
+- **Four of them were never judged.** A Sampled build must meet a truth or the pin's volume; these did not show as Sampled, so
+  nothing was asked, and the pin's figure is not the right one for them. Two chamfers at a ball's pole (`pt-68829d71fe5d5c98`,
+  `pt-e2e8f591029a1450`) and a roll-over the pin refuses (`pt-6d530d9364573fab`) now carry their truths from the tests that worked
+  them out, and meet them. An open sheet at a G2 corner (`cov-fillet-g2-oblique-three-edge-corner`) has no truth: its area is held to
+  Prove's, as `17224-...-r6`'s volume is.
+- **Stated twice.** `Brep::owe` still moves a deferral that a decision covers to the body's notes, so such a debt can be stated
+  by the record and by the body. PF7749 removes the move.
+- tests: `a_mitre_that_owes_two_proofs_states_both`, `every_debt_of_a_record_is_stated`,
+  `a_record_that_owes_several_proofs_keeps_them`, `a_set_holds_every_kind_each_way`, `a_record_is_ten_words`.
+- sampled: no new site. retries: none. pin-shape: the pin records no debts.
