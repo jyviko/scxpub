@@ -17,6 +17,7 @@ use scx_surface::Surface;
 use scx_testkit::bodies::made::{block, cylinder};
 
 use super::{pt, run};
+use crate::boolean::Interference;
 use crate::geom::Operands;
 use crate::rim_touch::fold;
 use crate::{BooleanOp, boolean};
@@ -83,6 +84,14 @@ fn points(a: &Brep, b: &Brep) -> [usize; 2] {
     [before, met.points.len()]
 }
 
+fn area(b: &Brep) -> f64 {
+    let acc = scx_mass::RelAccuracy::new(1e-12).unwrap();
+    let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+    scx_mass::area(b, acc, &mut Scratch::new(), &mut budget, &stop)
+        .unwrap()
+        .value
+}
+
 /// A rod capped by the plane, falling away from the rod beside it as in the row.
 fn capped() -> Brep {
     cut(&rod(0.0, -20.0, 90.0, 1.0), &above(), BooleanOp::Subtract)
@@ -117,10 +126,26 @@ fn an_open_aprons_crossing_stays() {
     assert_eq!(flat.loops().count(), 1);
     assert!(flat.uses().any(|u| u.edge().fins().count() == 1));
     let b = rod(2.0 * R + 5e-6, -60.0, 100.0, PI);
-    let [before, after] = points(&apron, &b);
-    assert_eq!(before, after);
-    let [before, after] = points(&b, &apron);
-    assert_eq!(before, after);
+    // the seam's touch on the arc goes (PF8128), its crossing of the patch does not
+    for (x, y) in [(&apron, &b), (&b, &apron)] {
+        let ops = Operands { a: x, b: y };
+        let mut met = run(x, y).unwrap();
+        let crossings = |m: &Interference| -> Vec<Point3> {
+            (m.points.iter().filter(|p| !p.tangent))
+                .map(|p| p.at)
+                .collect()
+        };
+        let before = crossings(&met);
+        assert!(!before.is_empty());
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        fold(ops, &mut met, ThinLens::Touch, &mut budget, &stop).unwrap();
+        assert_eq!(before, crossings(&met));
+    }
+    // the rod takes a whole ellipse out of the patch, and nothing of the wall
+    let left = cut(&apron, &b, BooleanOp::Subtract);
+    let gone = area(&apron) - area(&left);
+    let ellipse = PI * R * R / fmath::cos(73.0_f64.to_radians());
+    assert!((gone - ellipse).abs() < 1e-6, "{gone} for {ellipse}");
 }
 
 /// Half a rod's wall, open along the line it touches the capped rod: that edge is no seam, and its
