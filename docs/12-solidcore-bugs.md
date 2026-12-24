@@ -19,6 +19,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 
 **Wrong solids**
 
+- [`step-ring-in-patches-all-reversed-seven-fold`](#step-ring-in-patches-all-reversed-seven-fold): a STEP ring in eight patches, every loop written the wrong way round, comes in as a solid of seven times its volume.
 - [`step-squashed-ball-half-by-where-its-ellipse-starts`](#step-squashed-ball-half-by-where-its-ellipse-starts): a STEP ball squashed along its axis with a hole or a cut comes in as the piece cut away where the file starts its ellipse on the other side.
 - [`sheet-crossing-its-solid-stitched-valid`](#sheet-crossing-its-solid-stitched-valid): a sheet stitched onto a solid's shared edges that runs into the solid, or through a second such sheet, gives a solid that lacks material or counts it twice, and passes the check.
 - [`pin-torus-box-corner-folded-round`](#pin-torus-box-corner-folded-round): every edge of a torus cut by a box rounded past the size where the ball folds at the corner gives corner rounds that cross themselves, passed as sound.
@@ -7602,6 +7603,17 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
   of two corners where what it spans across the domain is within that too. At `2^26` that is 6.7e-5, so every `Su` is zero and the strip is a curve.
 - scx (row PF7499): the net against 1e-6 mm wherever it stands; rounding counts against the finding. Until then it had the pin's allowance.
 - Row: none. Evidence: scx-surface `health/tests.rs` `a_narrow_strip_is_no_curve_wherever_it_stands`.
+
+### `step-ring-in-patches-all-reversed-seven-fold`
+
+**A STEP ring whose faces are all patches of its torus, all with their loops the wrong way round, comes in as each patch's complement: a closed solid of seven times the volume.**
+- Input: the ring of radii 30 and 8 in eight faces (four bends of 90 degrees, two faces round the tube in each), no other face, each face's one loop clockwise about the normal its `same_sense` gives. Any order of the faces.
+- Truth: by Pappus `pi 8^2 * 2 pi 30`, 37899.2809. Each face read as the torus less its patch gives eight such faces that overlap, so no solid; read as its patch, the eight are the ring.
+- solidcore (c72e97cac7, run through `read_solids_with`): 265294.966, with no failure reported. `assembly/seams.rs` `patch_beside` takes a neighbour on a torus as confirming a loop where the run of such faces agrees with the faces beside it (`kin_agree`), and in a closed ring of patches there is no other face to disagree. The 255 other sets of reversed loops read right.
+- A ball of radius 5 in its eight octants, all reversed, is the same fault: 3665.191 for 523.599. Where the sphere's frame leans along (0.48, 0.6, 0.64), two octants hold a pole of it, and a loop round a pole is taken to run the right way: seven reversed (all but the one towards (1, 1, -1)) give -523.599, and one or two reversed, the one towards (-1, -1, -1) among them, are refused ("the repaired shell's volume sign is not certified").
+- scx (row PF8051): the ring, and the ball on an upright frame. Two faces that meet on one torus or sphere are not both the rest of it. Before the row scx gave the pin's volume for the ring. Not the ball where a reversed octant holds a pole of its sphere: refused for the same one or two octants, and for seven or eight a closed body with the ball's volume and 2.5 times its area, no finding.
+- Evidence: `crates/scx-step/tests/bent_tube.rs` `a_ring_in_patches_imports_whole_whichever_loops_disagree`, `tp_step.rs` `a_ball_in_eight_patches_is_the_ball_whichever_loops_disagree`.
+- Row: none.
 
 ### `step-squashed-ball-half-by-where-its-ellipse-starts`
 

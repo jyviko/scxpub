@@ -439,6 +439,8 @@ pub struct Assembler<'a> {
     /// The meridian each piece of such an edge runs on, on its sphere, with its certified
     /// gap ([`Self::pole_meridians`]).
     meridians: Vec<Meridian>,
+    /// The faces as they were before the seam pass, for what lies beside each ([`seam`]).
+    neighbours: seam::Neighbours,
 }
 
 /// A piece of an edge split at a pole it passes off it, on a sphere face: the sphere's
@@ -525,6 +527,7 @@ impl<'a> Assembler<'a> {
             held: None,
             pole_vertices: Vec::new(),
             meridians: Vec::new(),
+            neighbours: seam::Neighbours::default(),
             kept_past: None,
             split: Vec::new(),
             body: None,
