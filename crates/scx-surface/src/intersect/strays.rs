@@ -1163,21 +1163,32 @@ impl Cell {
     ///
     /// The squares of the two differ by `A^2 + 4 big^2 (z^2 - s^2)`, `A = S - 2 big^2`, exactly.
     /// By that no term is larger than `(big s)^2` near the tube, where `S^2` is `4 big^4`: at
-    /// `big = 1e6`, `small = 0.01` its rounding is `1e9`, and a tolerance of `1e-5` is `1e6`.
+    /// `big = 1e6`, `small = 0.01` its rounding is `1e9`, and a tolerance of `1e-5` is `1e6`. Beside
+    /// the axis of a tube that comes near it, it is the other way about: `S` and `rho` are next to
+    /// nothing there, and `A^2` is `(2 big^2)^2`. So a cell is read by the terms that are smaller.
     fn by_torus(&self, big: f64, small: f64) -> Result<Side, SurfaceError> {
         let one = Ivl::from;
         let h2 = square(&self.h)?;
         let z2 = square(&self.z)?;
         let far2 = defect(self.rad2.add(&z2))?;
         let big2 = one(big).square();
+        let most = |f: &Bounded| f.f.max_abs_coefficient();
         // `S` and `S^2 - (2 big rho)^2`.
         let past = |s: Ivl| {
             let s2 = s.square();
+            let near = times(&h2, (one(big) - s) * (one(big) + s));
+            let near = defect(far2.add(&near))?;
+            let (sum, across) = (most(&near), 2.0 * big * most(&self.rad2).sqrt());
+            if sum.max(across) < big * s.lo {
+                let rho2 = times(&defect(self.rad2.mul(&h2))?, one(4.0) * big2);
+                let gap = defect(square(&near)?.sub(&rho2))?;
+                return Ok::<_, SurfaceError>((near, gap));
+            }
             let a = defect(far2.sub(&times(&h2, big2 + s2)))?;
             let level = defect(z2.sub(&times(&h2, s2)))?;
             let gap = times(&defect(level.mul(&h2))?, one(4.0) * big2);
             let gap = defect(square(&a)?.add(&gap))?;
-            Ok::<_, SurfaceError>((defect(a.add(&times(&h2, one(2.0) * big2)))?, gap))
+            Ok((defect(a.add(&times(&h2, one(2.0) * big2)))?, gap))
         };
         let (sum, over) = past(one(small) + one(self.tol))?;
         let within = over.scale(-1.0);
