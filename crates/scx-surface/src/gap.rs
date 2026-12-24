@@ -63,7 +63,7 @@
 //! | `curve_gap::curve_face_gap_bound` (ops' `GapCurve` wrapper) | [`curve_surface_gap`] on a [`Curve`] directly |
 //! | none: vertex distances are sampled in the checker | [`vertex_curve_gap`] |
 //! | none: curve-to-curve distance (the stitcher's pairing) by samples | [`curve_curve_gap`]: the one-sided Hausdorff distance, bracketed |
-//! | `seam_bound::seam_angle_enclosure`, `_within`, `_lower_bound`: a seam's largest normal angle | [`seam_angle`]: a bracket, `Aim::Against` for `_within`, the bracket's lower end for `_lower_bound` ([`seam`]) |
+//! | `seam_bound::seam_angle_enclosure`, `_within`, `_lower_bound`: a seam's largest normal angle | [`seam_angle`]: a bracket, [`seam_proved_within`] for `_within`, the bracket's lower end for `_lower_bound` ([`seam`]) |
 //! | `MAX_PIECES = 1 << 15`, `MAX_PATCHES = 4096` | the caller's [`Budget`]: one unit per point evaluated |
 //!
 //! **A NURBS surface** (77 FT4, [`nurbs`]): the same search, a piece's bound through the
@@ -5540,10 +5540,11 @@ pub fn seam_proved_within(
     let field = seam::Seam::new(curve, sides, aim.fine());
     let cuts = cuts_of(lo, hi, &knots3(curve));
     let mut search = Search::start(&field, &[cuts], None, budget, stop)?;
-    // The upper end at the stations can only rise. Once it exceeds
-    // the allowance no cut can establish the requested upper bound.
-    // perf: a nearly collapsed end of a blend otherwise keeps the
-    // search cutting for a counterexample that the caller never uses.
+    // A station is evaluated once and the bracket's upper end is never under the largest of
+    // the stations' ([`Search::run`]), whichever station holds it: once that is past the
+    // limit no cut can end the search with the angle proved within it.
+    // perf: a nearly collapsed end of a blend otherwise keeps the search cutting for a
+    // counterexample that the caller never uses.
     if search.upper_pts > limit {
         return Ok(false);
     }
