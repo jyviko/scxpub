@@ -2320,6 +2320,15 @@ impl<'a> Assembler<'a> {
             if FaceRecord::new(f.surface.clone(), sides, records.clone()).is_bounded_region()
                 == Some(false)
             {
+                // A sphere's face whose side is settled has its loops right: it is the outside of
+                // them, and no seam was found for it. Turned over it would be laid over the faces
+                // beside it.
+                if self.neighbours.settled(fi) {
+                    return Err(BuildError::Pending {
+                        entity: f.entity,
+                        waits: Waits::Seamless,
+                    });
+                }
                 f.natural = !f.natural;
                 Written {
                     records,

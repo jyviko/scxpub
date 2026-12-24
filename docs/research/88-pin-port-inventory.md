@@ -159354,3 +159354,19 @@ scx built rounds of 2 to 6.2 and refused 6.3 and up; the largest ball that fits 
   suspected there, not confirmed.
 - **Lab.** `bar_through_sphere`, its points beside bce254529d. Not published: the full check of the nets at 6.5 and 10 takes many minutes each.
 - `sphere_box`'s point `edges_all_seam_15` builds with this change alone too; main builds it since PF7074.
+
+## PF8246 as built (2026-12-24, area-lab-pole-import-1): a STEP sphere face's side is read from the faces beside it, wherever its poles are
+
+- The fault: a sphere face with one loop round the sphere's axis went to the pole on its loop's left (`seam_to_pole`) and no face beside it was asked, and a loop off the poles was read as the side that holds none. So the same solid
+  read differently with its sphere's frame: a ball in octants, the frame leaning and both pole octants reversed, came in closed with area 785.398 for 314.159 and no finding. The pin does the same (`bug:step-sphere-face-round-a-pole-unasked`).
+- **Runs on one sphere** (`assemble/seam/sphere_run.rs`, `settle_sphere_runs`, before the seam pass). Discs (one loop that nowhere meets itself) joined by edges only they use, looking the same way, each within the reader's allowance of the
+  first one's sphere. Shared edges run against each other, so the run has two readings; a run whose edges disagree round a cycle is left alone. A reading is ruled out where its areas are certainly more than the sphere's, or where two of
+  its discs certainly hold one point. Only where one reading is ruled out and the other is not are faces turned, each with `Note::TurnedFace`. Two discs that share all their edges are the whole sphere by topology. The areas are certified
+  sweeps about the best of seven axes, not samples.
+- **A rim beside a flat, a cylinder or a cone** (`rim_contradicted`): on a sphere every rim is asked, not only a clockwise one off the poles. A face right in itself says which side the body is. This replaces the pin's expectation that such
+  a sphere face stays the patch (#25090): a right flat under +z takes the rest of the ball, 448 pi / 3.
+- **A flat that contradicts itself** (its loop against its own normal, no right face beside the rim): the sphere's loop is believed and the flat is the face turned, one mistake explaining the file.
+- **Refused by name**: two faces of one shell on one sphere on the same side of an edge only they use, `BuildError::Folded` (`step_folded_faces`).
+- A settled face for which no seam is found is refused as waiting for one (`step_waits_seamless`), and never turned over when it is written: turned, it lay over the faces beside it and a right file was refused as folded.
+- Not changed: holed and slit faces, loose points, a lone face, tori, revolutions, spheres written as NURBS.
+- `kin_overlaps` is gone from the sphere route; the run's point test takes its place.

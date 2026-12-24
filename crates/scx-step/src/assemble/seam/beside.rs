@@ -78,7 +78,7 @@ impl Neighbours {
     }
 
     /// Whether face `fi`, on a sphere, has its side settled: its loops are right.
-    pub(super) fn settled(&self, fi: usize) -> bool {
+    pub(in crate::assemble) fn settled(&self, fi: usize) -> bool {
         self.settled.contains(&fi)
     }
 
