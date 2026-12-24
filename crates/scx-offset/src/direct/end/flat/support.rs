@@ -289,12 +289,12 @@ mod tests {
     /// axis is a hair over unit length, and the ends 16 apart along it to 1e-13.
     #[test]
     fn a_segment_is_as_long_as_the_bar_with_the_origin_past_either_end() {
-        let a = 2_f64.powi(-26);
-        let t = 2_f64.powi(-50);
-        let near = 1.875 * 2_f64.powi(30);
+        let a = scx_num::fmath::powi(2., -26);
+        let t = scx_num::fmath::powi(2., -50);
+        let near = 1.875 * scx_num::fmath::powi(2., 30);
         let c = std::f64::consts::FRAC_1_SQRT_2;
         let (x, z) = (Vec3::new(0., c, -c), Vec3::new(1., a, a));
-        let depth = 2_f64.powi(-17);
+        let depth = scx_num::fmath::powi(2., -17);
         let flat = 2. * (depth * (2. - depth)).sqrt() * 16.;
         for axis in [z, -z] {
             let wall = Wall::new(&Frame::from_axes(Point3::ORIGIN, x, axis).unwrap(), 1.);
