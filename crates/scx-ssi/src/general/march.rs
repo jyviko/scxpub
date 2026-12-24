@@ -3878,7 +3878,8 @@ impl March<'_, '_> {
                     verts.push(Self::vert(&next, &nfr, sign));
                     crossed = None;
                 }
-                Some((k, axis)) => {
+                Some(edge) => {
+                    let (k, axis) = self.rim_beside(&next, &nfr, sign, edge).unwrap_or(edge);
                     let seam = self.side(k).seam.get(axis).copied().unwrap_or(false);
                     // Moved across a seam, the walk leaves by that seam again at once, short
                     // of the least step it takes inside: the tangent's uv velocity points out
@@ -4472,6 +4473,39 @@ impl March<'_, '_> {
             }
         }
         out
+    }
+
+    /// Where a walk reaches the seam `(k, axis)` at `st` and leaves an extent there too, across an
+    /// edge that is no seam, within the coincidence along the curve: that edge. Which of the two a
+    /// step meets first is the rounding's. Moved across the seam, the walk stood on the other
+    /// edge with no step left to take, and stalled (row PF5548: two bevels of a slit torus, one
+    /// closed on itself, the other ending where the first's seam is).
+    fn rim_beside(
+        &self,
+        st: &State,
+        fr: &Frame,
+        sign: f64,
+        (k, axis): (usize, usize),
+    ) -> Option<(usize, usize)> {
+        if !self.side(k).seam.get(axis).copied().unwrap_or(false) {
+            return None;
+        }
+        [(0, 0), (0, 1), (1, 0), (1, 1)]
+            .into_iter()
+            .find(|&(k2, o)| {
+                let (Some(low), Some(v)) = (self.on_edge(st, k2, o), fr.vel.get(k2)) else {
+                    return false;
+                };
+                let (sd, x) = (self.side(k2), coord(&st.uv, k2, o));
+                let c = sign * if o == 0 { v.x } else { v.y };
+                let (out, depth) = if low {
+                    (-c, x - sd.lo(o))
+                } else {
+                    (c, sd.hi(o) - x)
+                };
+                // an edge the curve runs along is none it leaves by, as in [`Self::inward`]
+                out > 1e-9 * (v.x.abs() + v.y.abs()) && depth <= out * self.tol
+            })
     }
 
     /// The first extent edge `uv` is exactly on: surface, axis.

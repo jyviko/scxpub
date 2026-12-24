@@ -157910,3 +157910,45 @@ sampled: none new (a pole that is itself read from samples owes `SplinePoleSampl
 - With `K` 1 and foot edges 0.5 on that body the cap is right too (1.104930), and the foot corner is the setback fill, 0.0532 mm3 over: row PF8191. `corner::saddle::saddle` lets `K` go
   first only where its other end is a saddle corner too, and reads none under a curved cap. The foot is as far off without this row.
 - sampled: none new. retries: one fewer (`ScxRetry` in `insert.rs`). Tests: `pass_order::a_round_wraps_a_concave_corner_under_a_bowed_top`, `pass_order::a_half_pipe_in_a_cylinder_is_rolled_round_its_floor`, `leaning_walls::a_cap_bowed_within_the_resolution_is_rolled_round_as_a_plane`.
+
+
+
+
+
+## PF5548 as built (12-24): a hole's rim chamfered by its wall's whole height
+
+`hole_rim_over_round`: a hole r 5 over a round r 10 in a plate 10 thick, its whole rim chamfered `d`. At 10 the foot on the
+wall reaches the bottom, and on the round it stands still where the round leaves the top (its rate is `1 - d k`, `k = 1/10`).
+
+- **The rim.** The edge's fitted curve is within tolerance in position and off in curvature by a part in ten thousand, which is
+  the whole of that rate. The chamfer's spine is written from the two faces instead (`scx_surface::blend::rim`): at its places it has
+  their point, direction and curvature, and it is a quintic between. It is read in a frame near the edge, so that a body far from the
+  origin has the same rim, and kept on the body (`Brep::edge_meeting`): written once a blend.
+- **Measured, not bounded.** Between two places it is held against the faces' own meeting at five stations, in every mode, and the span
+  halved while it is off by more than the aim and long enough to say more of the faces than of rounding (`Owed::RimBetween`; a face records
+  the lesser of its debts, so it is named only where the face has no other). A bend wholly between two stations is missed (row `PF7971`).
+  A missed aim is kept with the curve (`MeetingOff::missed`) and refuses nothing. An interval bound of the same curve was built first. Nothing
+  read it but its own refusal: what runs on the spine is sampled in both modes (`Owed::ChamferAlong`), and the sheet is asked afterwards
+  whether it turns back. That refusal took fourteen tests' bodies that main builds.
+- **Places too near.** An edge's knots and ends come within 1e-14 to 6e-8 of a face's quarter turn. An analytic face has no place there
+  now: only its parameter changes. A NURBS face's knot line is one, and places nearer than a span can be read over are made one before
+  anything is written (`Edge::apart`), each side read on its own piece of the edge, and of the faces: read on the line and carried from it to
+  the place by their third derivatives (`Side::carried`).
+- **A walk that reaches one face's seam where the other face ends** (scx-ssi `March::rim_beside`) ends there. Which of the two a step met
+  first was the rounding's; across the seam first it had no step left and stalled. Main's slit torus did so at 6 of 12 sizes from 1.42 to 1.6
+  (slit cut under Sample, chamfer under Prove); the rim's new rounding moved it onto others.
+- **Refused by name:** faces with no common point beside the edge, and a meeting further from the edge than the edge's accuracy.
+- **The wall.** Where the foot is on the floor or past it all round, within the tolerance and the net's own error, the wall goes
+  whole and the chamfer ends on the floor (`crease_sheet::spent_wall`), decided before any cut in both modes.
+- **The row it ends at.** That row stands still, so the net's own error can turn it back. `BlendNet::kept_forward` writes the knot's
+  rate again there, only where the sheet between that row and the other rail is then shown to turn back nowhere (`regular`); the move is charged
+  to the span. A sheet still not shown so refuses the blend.
+- Results (Sample, Full check, the cut and the round each made under Prove and under Sample; hole or round first, as drawn, turned and
+  at x 2000): 5 to 9.9999, 9.999995, 10 and to 12 clean at the truth;
+  9.999985 and 9.99999, and 9.99998 turned, are refused (a wall 1e-5 to 2e-5 tall is left). The pin refuses 9.7 to 10.2.
+- sampled: `Owed::RimBetween` (35, pending) at `trace/rim.rs`; the nets stay `Owed::ChamferAlong`. retries: none. The part written beside a knot doubles until the sheet is regular.
+- slow-downs (instructions, op alone, against main 6666c0e414, the cut and the round made under Sample): Sample 1.19G to 1.33G at 5, 5.72G to
+  6.45G at 9.9, 4.43G to 6.74G at 9.999, 4.52G to 7.27G at 9.9999 (1.61 times, the most), 6.31G to 6.78G at 10; 20.99G to 10.10G at 10.0001.
+  Prove 5.18G to 5.37G, 10.46G to 11.75G, 8.05G to 12.06G, 8.23G to 12.80G, 16.55G to 18.96G; 20.52G to 12.64G at 10.0001. The pin takes 23.7G at 5.
+- Under Prove no fault is found at any size built; 9.9999, 10 and 10.0001 leave the check undecided, and 9.999 and 10.001 do where the body
+  is turned (row `PF7791`). 9.99999 is refused.

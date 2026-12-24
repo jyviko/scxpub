@@ -122,6 +122,7 @@ fn march_joined(
     let mut maps = Vec::with_capacity(links.len());
     // the faces whose own seam a joint is on (row PF2703): the rails cross it there
     let mut at_seam = [false; 2];
+    let mut on_rim = first.rim;
     for &next in links {
         let shared = body
             .edge(link)
@@ -130,8 +131,17 @@ fn march_joined(
             .get(at_end)
             .copied()
             .ok_or(TraceError::NoEdge { edge: link })?;
+        // row PF5548: a chamfer held from the edge runs on along each link's own meeting
+        let rim = match first.blend.size() {
+            scx_surface::blend::Size::Chords([a, b]) => {
+                super::next_rim(body, next, a.mm().max(b.mm()), budget, stop)?
+            }
+            _ => None,
+        };
+        on_rim = on_rim.or_else(|| rim.is_some().then_some(Owed::RimBetween));
+        let rim = rim.as_ref();
         let Some((joined, far)) =
-            join_link(body, link, &spine, joint, shared, end == 1, next, size)?
+            join_link(body, link, &spine, joint, shared, end == 1, next, rim, size)?
         else {
             return Ok(None);
         };
@@ -285,6 +295,7 @@ fn march_joined(
         exit_past_end: first.exit_past_end,
         to_crossing: [0.0; 2],
         fold: first.fold,
+        rim: on_rim,
         proofs: first.proofs,
         creased: None,
     };

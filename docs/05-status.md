@@ -311,7 +311,7 @@ place leaves that table in the change that does.
 
 - Proof owed: a bound of the marched curve's distance from the true section between its stations.
 - Pin method: `solidcore::blend::fillet_corner::topology::mixed_3x2::FilletCorner::make_3x2_mixed_corner_topology` (`solidcore-blend/src/blend/fillet_corner/topology/mixed_3x2.rs:132`)
-- Sites: 1: `scx-blend/src/mixed/three_two.rs (rib)`
+- Sites: 2: `scx-blend/src/mixed/three_two.rs (line_image)`, `scx-blend/src/mixed/three_two.rs (rib)`
 - Cases: 2: fillets_pin_tests_count: pt-72731fcb88060fbd#0, fillets_pin_tests_count: pt-7985d5007c939fb5#0
 
 ### `GeodesicOffset`
@@ -1124,6 +1124,13 @@ place leaves that table in the change that does.
 - Proof owed: the distances compared by bounds over the whole foot, or a route that builds in either order. Twin: scx-blend::low_step_chamfers::a_low_step_s_rounds_and_mixed_blends_follow_the_same_rule
 - Pin method: none (no pin twin)
 - Sites: 1: `scx-blend/src/round_into_wall.rs (all_into_walls)`
+- Cases: none
+
+### `RimBetween`
+
+- Proof owed: a bound of the curve against the faces' meeting all along each span (Krawczyk on the two faces and the station's plane over the span, with `S(u(t)) - R(t)` and its first two derivatives by Taylor's formula), row `PF7971`.
+- Pin method: none (no pin twin)
+- Sites: 2: `scx-blend/src/trace/joined_run.rs (march_joined)`, `scx-blend/src/trace.rs (run)`
 - Cases: none
 
 ## Deferred proofs and sample sites (research 99, 105)

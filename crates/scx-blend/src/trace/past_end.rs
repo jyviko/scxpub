@@ -115,6 +115,7 @@ fn march_past(
         exit_past_end: run.exit_past_end,
         to_crossing: [0.0; 2],
         fold: run.fold,
+        rim: run.rim,
         proofs: run.proofs,
         creased: None,
     };

@@ -828,7 +828,13 @@ fn march_piece(
     // `Recovery::segments` recalculates a piece on the current support pair
     // (`recovery.rs` 1433-1490); on the edge's own curve the run's planes are the edge's and
     // the piece keeps them unless both seams are crossed (row PF5535)
-    let centred_run = own.spine().single() != Some(edge_curve);
+    // Row `PF5548`: a chamfer held from the edge runs on the curve the edge's faces meet in
+    // ([`super::rim`]): its planes are the edge's.
+    let on_rim = matches!(own.size(), Size::Chords(_))
+        && own.spine().is_single()
+        && edge_curve.as_line().is_none()
+        && super::edge_piece(body, e, edge_curve, edge_t).is_none();
+    let centred_run = own.spine().single() != Some(edge_curve) && !on_rim;
     // Row `PF5771`: a ball of one radius off a centred run toward the join the run ends at
     // the edge's own end (the ordinary join, not moved to hold the next link's ball: its
     // `limit` the edge's parameter at the join vertex) runs on the edge's own curve instead,
@@ -990,6 +996,7 @@ fn march_piece(
         exit_past_end: None,
         to_crossing: [0.0; 2],
         fold: None,
+        rim: run.rim(),
         proofs: run.proofs(),
         entry: None,
         past: [false, false],
@@ -1198,6 +1205,7 @@ fn march_piece(
             exits: tracer.exits,
             exit_past_end: None,
             fold: None,
+            rim: tracer.rim,
             proofs: tracer.proofs,
             // a roll-on piece runs from its seam to its target: nothing past either
             lims: lo_hi(last),

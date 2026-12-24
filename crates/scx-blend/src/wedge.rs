@@ -758,6 +758,11 @@ impl<'a> Sides<'a> {
         })
     }
 
+    /// `of` the two faces, each with the edge's pcurve on it.
+    pub(crate) fn meeting<T>(&self, of: impl FnOnce([(&Surface, &Curve2); 2]) -> T) -> T {
+        of(self.faces)
+    }
+
     /// The wedge's cosine enclosed over the edge's parameters `[a, z]` (at `a` alone where
     /// `z <= a`), from the faces' normals over the box their pcurves reach there; `[-1, 1]`
     /// where a normal is not enclosed clear of zero length. One budget unit, two where the
@@ -863,7 +868,8 @@ const LEAST_PIECE: f64 = 1.0 / 67_108_864.0;
 /// Halved where a piece does not settle the sign, until [`MAX_PIECES`] are read or a piece is
 /// [`LEAST_PIECE`] of the edge. At an end where the crease closes the product falls to zero, and
 /// no enclosure settles its sign there: such a piece is settled by its slope
-/// ([`Sides::closing`]), never by how short it is.
+/// ([`Sides::closing`]), never by how short it is. Whether an end was: where none is, the faces
+/// are proved to cross at every point of the edge.
 ///
 /// # Errors
 ///
@@ -875,7 +881,7 @@ pub(crate) fn keeps_side(
     e: EdgeId,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<(), TraceError> {
+) -> Result<bool, TraceError> {
     let sides = Sides::of(body, e)?;
     let (curve, _) = curve_of(body, e)?;
     let edge = body.edge(e).ok_or(TraceError::NoEdge { edge: e })?;
@@ -895,8 +901,9 @@ impl Sides<'_> {
         ([v0, v1], zone): ([Point3; 2], f64),
         budget: &mut Budget,
         stop: &Stop,
-    ) -> Result<(), TraceError> {
+    ) -> Result<bool, TraceError> {
         let [t0, t1] = self.t;
+        let mut closes = false;
         let least = LEAST_PIECE * (t1 - t0);
         let leaves = |t, turns| TraceError::LeavesWedge { edge: e, t, turns };
         let mut side: Option<bool> = None;
@@ -916,6 +923,7 @@ impl Sides<'_> {
                 budget.charge(3)?;
                 let (ends, vertex) = if a == t0 { ([a, z], v0) } else { ([z, a], v1) };
                 sign = self.closing(curve, ends, vertex, zone);
+                closes |= sign.is_some();
             }
             match (sign, side) {
                 (Some(s), Some(first)) if s != first => return Err(leaves([a, z], true)),
@@ -932,7 +940,7 @@ impl Sides<'_> {
             }
         }
         // read last: a turn proved elsewhere on the edge refuses the input
-        unsettled.map_or(Ok(()), |t| Err(leaves(t, false)))
+        unsettled.map_or(Ok(closes), |t| Err(leaves(t, false)))
     }
 
     /// The side the wedge keeps over the piece from the edge's end `end` to `inner`, where the
@@ -1954,7 +1962,9 @@ mod tests {
         let e = EdgeId::from_raw(0);
         let budget = &mut Budget::unlimited();
         tilted(length, root, |sides, curve| {
-            sides.keep_side(e, curve, (ends, zone), budget, &Stop::new())
+            sides
+                .keep_side(e, curve, (ends, zone), budget, &Stop::new())
+                .map(drop)
         })
     }
 
