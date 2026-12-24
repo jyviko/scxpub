@@ -65,9 +65,10 @@ pub(crate) fn prepare_turn(
     if let Picks::Corner { patch, .. } = picks {
         return Err(unsupported(patch, BlendWhy::Chain));
     }
+    stop::collect_bevels(body, faces, &mut carried);
     let (outer, _) = stop::layers(body, &carried);
-    let mut gone = swept_ends(body, outer);
-    stop::include(body, outer, faces, &mut gone)?;
+    let mut gone = swept_ends(body, &outer);
+    stop::include(body, &outer, faces, &mut gone)?;
     let mut remove = |b: &Brep, ids: &[FaceId]| {
         crate::direct::stage(
             cx,
@@ -76,7 +77,7 @@ pub(crate) fn prepare_turn(
             |d| Some(&d.report),
         )
     };
-    let mut sharp = if let Some((rim, side, flat, over)) = meeting_rounds(body, outer, &gone) {
+    let mut sharp = if let Some((rim, side, flat, over)) = meeting_rounds(body, &outer, &gone) {
         // The upright round runs up to the cap and the rim round ends on it: the flat's own
         // move would swap which of them passes the other, and is not built (row PF7933).
         if !over && faces.contains(&flat) {
@@ -334,7 +335,7 @@ fn apply_turn<K>(
     let (outer, inner) = stop::layers(body, carried);
     let mut out = rebuild(
         body,
-        outer,
+        &outer,
         sharp,
         (bridges, Offsetting::Faces),
         cx,
@@ -342,7 +343,7 @@ fn apply_turn<K>(
             if inner.is_empty() {
                 return step(stock, cx);
             }
-            super::follow(stock, inner, Offsetting::Faces, cx, step).map(Some)
+            super::follow(stock, &inner, Offsetting::Faces, cx, step).map(Some)
         },
     )?;
     for c in carried {
