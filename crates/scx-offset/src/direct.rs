@@ -735,7 +735,7 @@ fn construct(
     if let Some(asks) = levels(body, faces, request)
         && let Some(made) = cx.metered(&mut remaining, |cx| pull::past_flush(body, &asks, cx))?
     {
-        let parted = pull::parted(body, &asks, &made);
+        let parted = cx.metered(&mut remaining, |cx| pull::parted(body, &asks, &made, cx))?;
         if !parted.is_empty() {
             return Err(OffsetError::Local(
                 LocalRefusal::Move(MoveRefusal::Separates { faces: parted }).into(),

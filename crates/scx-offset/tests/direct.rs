@@ -5805,3 +5805,97 @@ fn a_sliver_beside_a_bore_does_not_come_back_on_the_far_side() {
         }
     }
 }
+
+/// The rest of what pull request #412 asks: past an opening that takes the wall whole the push
+/// goes on by the distance asked for, and past a landing it met it keeps the width picked (D129).
+#[test]
+fn a_pocket_wall_pushed_past_an_opening_keeps_its_width_and_distance() {
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    let base = channel_stock(-1., false, false, cx);
+    let cut = |tool: &Brep, cx: &mut Cx<'_>| {
+        scx_boolean::boolean(&base, tool, scx_boolean::BooleanOp::Subtract, cx)
+            .unwrap()
+            .body
+    };
+    let bore = scx_make::cylinder(&frame(22., 10., -1.), mm(4.), mm(7.), cx)
+        .unwrap()
+        .body;
+    // The part of the bore between the pocket's sides, 3 off its axis.
+    let within = 2. * (3. * 7_f64.sqrt() + 16. * scx_num::fmath::asin(0.75));
+    let start = 2820. - 80. * core::f64::consts::PI;
+    let b = cut(&bore, cx);
+    pushed(
+        &b,
+        wall_at_14(&b),
+        &[
+            (8., 0, 1, start - 5. * (48. - within / 2.)),
+            (14., 1, 1, start - 5. * (84. - within)),
+            (16., 0, 1, start - 5. * (96. - within)),
+            (30., 0, 1, start - 5. * (96. - within)),
+        ],
+    );
+    // An opening from the pocket's middle line out past its side, 19 to 25.
+    let wide = scx_make::block(&frame(19., 10., -1.), [mm(6.), mm(6.), mm(7.)], cx)
+        .unwrap()
+        .body;
+    let b = cut(&wide, cx);
+    pushed(
+        &b,
+        wall_at_14(&b),
+        &[
+            (8., 1, 1, 2445.),
+            (11., 1, 1, 2400.),
+            (12., 1, 1, 2370.),
+            (16., 0, 1, 2250.),
+        ],
+    );
+}
+
+/// A slot 4 wide leaves a pocket's wall in two strips of 1. Picked again, together or alone, each
+/// cuts its own strip by the distance asked for, past the slot's end and out through the plate, and
+/// the stock between them that nobody picked stays: at the end as a piece of its own (row PF8425).
+#[test]
+fn the_pieces_of_a_split_wall_each_cut_their_own_strip() {
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    let b = channel_stock(-1., true, false, cx);
+    let wall = wall_at_14(&b);
+    let first = direct::move_faces(&b, &[wall], Motion::Offset(mm(-8.)), cx).unwrap();
+    let start = 2560.;
+    assert!((valid(&first.body, cx) - start).abs() < 1e-7);
+    let saved = scx_record::write_text(&first.body).unwrap();
+    let read = scx_record::read_text(&saved, &doc, scx_record::Limits::default()).unwrap();
+    let nets = scx_bodyq::nurbs_twin(&first.body, &[]).unwrap().body;
+    for (b, what) in [(&first.body, "made"), (&read, "read"), (&nets, "nets")] {
+        let [one, two] = walls_at(b, 22.)[..] else {
+            panic!("{what}: two strips");
+        };
+        for picks in [&[one, two][..], &[two, one], &[one], &[two]] {
+            // Flush with the slot's end at 1, and through the outside at 8.
+            for d in [0.5_f64, 1., 1.5, 6., 7.9, 8., 9.] {
+                let tag = format!("{what}, {} picked, {d}", picks.len());
+                let volume = start - 5. * d.min(8.) * picks.len() as f64;
+                let lumps = if d >= 8. && picks.len() == 2 { 2 } else { 1 };
+                let moved = direct::move_faces(b, picks, Motion::Offset(mm(-d)), cx)
+                    .unwrap_or_else(|e| panic!("{tag}: {e:?}"));
+                let asks: Vec<_> = picks.iter().map(|&f| (f, mm(-d))).collect();
+                let offset = scx_offset::offset_faces(b, &asks, scx_offset::Join::Extend, cx)
+                    .unwrap_or_else(|e| panic!("offset, {tag}: {e:?}"));
+                for (body, changes) in [
+                    (&moved.body, &moved.changes),
+                    (&offset.body, &offset.changes),
+                ] {
+                    let got = valid(body, cx);
+                    assert!((got - volume).abs() < 1e-6, "{tag}: {got} for {volume}");
+                    assert_eq!(body.lumps().count(), lumps, "{tag}");
+                    for &f in picks {
+                        assert_eq!(changes.faces.kept(f).is_empty(), d >= 8., "{tag}");
+                    }
+                }
+            }
+        }
+    }
+}

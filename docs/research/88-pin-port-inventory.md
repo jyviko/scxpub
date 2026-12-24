@@ -161418,3 +161418,17 @@ as written, or at the net's own knots, for one span's. One test each, run on the
 - **Limits.** Faces that turn, and curved faces, are not followed. A corner with more than one edge off the face is
   not read. A net's open arc is followed to its end alone.
 - **solidcore** gives the same wrong body for one sliver: docs/12 `sliver-closes-and-comes-back-past-a-bore`.
+
+## PF8425 as built (2026-12-24): the pieces of a wall an opening split (pull request #412)
+
+- **What it does.** Pieces of one wall, picked together, each cut their own strip by the distance asked for (D129), in
+  the direct move as in the face offset. A 4 wide slot leaves strips of 1: from 2560, both pushed 6 give 2500, and 9
+  gives 2480 in two lumps, the stock between them that nobody picked. The direct move refused from 1.5 on.
+- **How.** `past_flush` took ends whose walls lead to one another as moving together. Ends in one plane, facing one way,
+  now each go their own way. `parted` reads a net body as its planes, so the direct move takes the strips of nets too.
+- **Not taken from #412**: its section read from the wall opposite, which cuts what no picked face covers (PF8435); its
+  stop at an opening that takes the wall whole; its joined width past a wider landing. Main goes on by the distance
+  asked for and keeps the width picked.
+- **Refused by name**: pieces that end on a round bore, a cone or a ball, pushed on past where they close.
+- **solidcore** (d917cbe37f): builds the strips up to the slot's end at 1, the same volumes, and refuses what was tried
+  past it, 1.5 to 9.
