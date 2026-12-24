@@ -155514,3 +155514,19 @@ sampled: none. retries: none. slow-downs: one division a piece, and four split p
 - What is left is elsewhere: `fit_pcurve` (95 % of box less a cylinder, PF6840), `invert_gapped` (69 % and 75 % of the ball and
   the crossing cylinders), and in the round the merge, the interferences and the inside test, no one of them over a third.
 - sampled: none. retries: none. slow-downs: none measured.
+
+## PF7199 as built (2026-12-24): a blend's face is asked for folds
+
+- Fault: `scx_check::fold` asked faces on a stored net only (PF7027). A blend's face, whose points are a net's exactly (`exact_net`), was not asked:
+  a ball rolled round a bend tighter than itself read clean. No pin counterpart.
+- The check now asks both. `NotFound` stays no proof, and what the search cannot settle is `Undecided::FaceFolds`, as in PF7027.
+- A fault of the search itself, found by a sound round it left undecided (a pin of radius 2 on a slope of 60 degrees, its foot rounded at 2.0, the
+  largest size a refusal names; the rail stalls there and the net never turns back). The cone of a cell's normals took their directions by `Vec3::normalized`, which has none for a vector under
+  1e-12. A cell's normal is as long as the cell is wide times how long it is, so every cell under about 1e-12 mm^2 had no cone at any halving, though its normals were known to
+  2 parts in 10,000. The direction is now the vector over its length, its error counted as before.
+- That face: undecided at its limit of 770,320 units before (and after 3,604,261 with none), no fold found at 514,991 now. 411,000 of those are eight slabs
+  about the stall, four places each asked from both sides. The ten folds and nine sound sheets of PF7027's family read as they did.
+- Tests: `a_ball_rolled_round_a_bend_tighter_than_itself_folds` (r 1 round an ellipse whose least radius is 1/2; r 0.4 is clear),
+  `the_cone_of_short_normals_is_that_of_long_ones`; `a_round_at_a_pin_on_a_slope_folds_past_two` holds the sound round `Full` clean.
+- Cost: the replayed SolidCraft calls 1,800,635 M without blends and 1,800,322 M with, instructions, before the cone was mended; no outcome changed. A round beside a stall is dear: the
+  one above. sampled: none. retries: none. pin-shape: none.
