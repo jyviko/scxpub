@@ -156667,6 +156667,6 @@ slow-downs: none on what built before; the cases above were refused. One blend a
 - tests: `crates/scx-brep/tests/heal.rs`, `two_pieces_of_one_curve_join_with_what_the_unrecorded_one_stands_off` (line, arc and spline, either
   order, with and without a use bound of `4.1e-6`, one join, new pcurves, a chain) and
   `unrecorded_pieces_of_one_curve_join_with_their_gap_and_their_distance`. sampled: none. retries: none. slow-downs: one or two gap searches
-  a face for each piece that states nothing, where another states less than the resolution; none where the use's own certificate is within
-  the figure in hand. Whole delete tests against main, instructions: level with 420 joins; +0.3 %, +2.9 % and +7.4 % (2.7 M) on the three
-  that search most.
+  a face for each piece that states nothing, where another states less than the resolution or the run-on leaves a gap. The delete
+  tests: 1.8 ms over 1,092 joins, 0.12 ms the longest. The progress corpora under Sample: 13 ms over the 118 joins whose pieces all state
+  nothing.
