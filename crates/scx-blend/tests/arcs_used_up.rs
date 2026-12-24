@@ -1216,90 +1216,176 @@ fn an_off_centre_balls_seams_end_at_corners() {
     }
 }
 
-/// On nets: a ball's net is its ball and a cube face's its plane, read so once by certificate, and
-/// the body is the one built from the analytic faces, past the edges' end, at the touch and below
-/// it (rows PF6508, PF6451), whether the nets stay nets or are written as what they are.
+/// How main answers a plan the ring route does not take, by what stops the ordinary route.
+#[derive(Debug, PartialEq, Eq)]
+enum Stops {
+    CornerSolve,
+    NotPlane,
+    TooLarge,
+    ClosesToPoint,
+    Touching,
+}
+
+/// The faces of `b` as nets, its edges as they are.
+fn nets_of(b: &Brep) -> Brep {
+    let all: Vec<FaceId> = b.faces().map(scx_brep::Face::id).collect();
+    nurbs_twin_of(b, &all).unwrap().body
+}
+
+fn promoting(b: &Brep, ask: BlendAsk, proofs: Proofs, on: bool) -> Result<Blended, InsertError> {
+    let doc = Document::default();
+    let settings = Settings::new()
+        .with_proofs(proofs)
+        .with_geometry_promotion_disabled(!on);
+    blend(
+        b,
+        &[ask],
+        &mut Cx::new(&doc, &settings, &mut Scratch::new(), &Stop::new(), &NoTrace),
+    )
+}
+
+/// On nets the setting for geometry promotion chooses the route (rows PF6508, PF6451, PF6194).
+/// With it on, a ball's net is its ball and a cube face's its plane, read so once by certificate,
+/// and the body is the one built from the analytic faces, past the edges' end, at the touch and
+/// below it. With it off a net is a net: the ring route does not take the plan, and the ordinary
+/// route's refusal stands, one of its own and none of the ring route's.
 #[test]
-fn blends_on_nets_meet_as_on_the_ball_they_are() {
-    for (ask, r, s, truth, [faces, lines, corners]) in [
-        (round as Ask, 14.2, 1.5, 7_720.732_413_355, [20, 48, 30]),
-        (chamfer, 15.0, 2.0, 7_652.154_258_649, [12, 24, 14]),
-        (chamfer, 13.8, 1.0, 7_478.351_285_184, [20, 48, 30]),
-        (chamfer, 14.0, 1.0, 7_559.811_157_221, [20, 48, 30]),
-        (chamfer, touch(), 1.0, 7_612.480_663_415, [20, 48, 30]),
-        (round, touch(), 1.0, 7_712.815_612_454, [20, 48, 30]),
-        (round, touch(), 0.25, 7_720.063_541_951, [20, 48, 30]),
-        (round, 14.0, 1.0, 7_665.846_737_604, [20, 48, 30]),
-        (round, 13.4, 2.0, 7_378.600_553_305, [20, 48, 30]),
-        (chamfer, 14.1, 2.5, 7_125.115_509_699, [12, 24, 14]),
+fn blends_on_nets_meet_as_on_the_ball_they_are_where_promoted() {
+    for (ask, r, s, truth, [faces, lines, corners], stops) in [
+        (
+            round as Ask,
+            14.2,
+            1.5,
+            7_720.732_413_355,
+            [20, 48, 30],
+            Stops::CornerSolve,
+        ),
+        (
+            chamfer,
+            15.0,
+            2.0,
+            7_652.154_258_649,
+            [12, 24, 14],
+            Stops::CornerSolve,
+        ),
+        (
+            chamfer,
+            13.8,
+            1.0,
+            7_478.351_285_184,
+            [20, 48, 30],
+            Stops::NotPlane,
+        ),
+        (
+            chamfer,
+            14.0,
+            1.0,
+            7_559.811_157_221,
+            [20, 48, 30],
+            Stops::NotPlane,
+        ),
+        (
+            chamfer,
+            touch(),
+            1.0,
+            7_612.480_663_415,
+            [20, 48, 30],
+            Stops::ClosesToPoint,
+        ),
+        (
+            round,
+            touch(),
+            1.0,
+            7_712.815_612_454,
+            [20, 48, 30],
+            Stops::Touching,
+        ),
+        (
+            round,
+            touch(),
+            0.25,
+            7_720.063_541_951,
+            [20, 48, 30],
+            Stops::Touching,
+        ),
+        (
+            round,
+            14.0,
+            1.0,
+            7_665.846_737_604,
+            [20, 48, 30],
+            Stops::NotPlane,
+        ),
+        (
+            round,
+            13.4,
+            2.0,
+            7_378.600_553_305,
+            [20, 48, 30],
+            Stops::TooLarge,
+        ),
+        (
+            chamfer,
+            14.1,
+            2.5,
+            7_125.115_509_699,
+            [12, 24, 14],
+            Stops::NotPlane,
+        ),
     ] {
-        // written as what they are: once above the touch, once at it and twice below it
-        let both = [(14.2, 1.5), (touch(), 1.0), (14.0, 1.0), (14.1, 2.5)].contains(&(r, s));
-        for keep in [true, false].into_iter().take(1 + usize::from(both)) {
-            let what = format!("R {r} s {s} nets kept {keep}");
-            // made under Sample, as the blend is: the touch's rounds are refused on the nets of
-            // the body made under Prove (PF7874)
-            let b = capped_under(Proofs::Sample, r, [0.0; 3]);
-            let edges = all_of(&b);
-            let all: Vec<FaceId> = b.faces().map(scx_brep::Face::id).collect();
-            let b = nurbs_twin_of(&b, &all).unwrap().body;
-            let doc = Document::default();
-            let mut settings = Settings::new().with_proofs(Proofs::Sample);
-            settings.disable_geometry_promotion = keep;
-            let got = blend(
-                &b,
-                &[ask(edges.clone(), s)],
-                &mut Cx::new(&doc, &settings, &mut Scratch::new(), &Stop::new(), &NoTrace),
-            )
+        let what = format!("R {r} s {s}");
+        // made under Sample, as the blend is: the touch's rounds are refused on the nets of
+        // the body made under Prove (PF7874)
+        let b = capped_under(Proofs::Sample, r, [0.0; 3]);
+        let edges = all_of(&b);
+        let b = nets_of(&b);
+        let got = promoting(&b, ask(edges.clone(), s), Proofs::Sample, true)
             .unwrap_or_else(|e| panic!("{what}: {e}"));
-            holds(&got, truth, WITHIN, &edges, &what);
-            let out = &got.done.body;
-            assert_eq!(
-                [
-                    out.faces().count(),
-                    out.edges().count(),
-                    out.vertices().count()
-                ],
-                [faces, lines, corners],
-                "{what}:\n{}",
-                listed(out)
-            );
-            assert_eq!(
-                out.faces()
-                    .any(|f| matches!(f.surface(), Surface::Nurbs(_))),
-                keep,
-                "{what}: the nets"
-            );
-        }
+        holds(&got, truth, WITHIN, &edges, &what);
+        let out = &got.done.body;
+        assert_eq!(
+            [
+                out.faces().count(),
+                out.edges().count(),
+                out.vertices().count()
+            ],
+            [faces, lines, corners],
+            "{what}:\n{}",
+            listed(out)
+        );
+        let off = match promoting(&b, ask(edges, s), Proofs::Sample, false) {
+            Err(InsertError::CornerSolve { .. }) => Stops::CornerSolve,
+            Err(InsertError::Unrolled {
+                why: RollWhy::NotPlane { .. },
+                ..
+            }) => Stops::NotPlane,
+            Err(InsertError::TooLarge { .. }) => Stops::TooLarge,
+            Err(InsertError::FaceClosesToPoint { .. }) => Stops::ClosesToPoint,
+            Err(InsertError::Touching { .. }) => Stops::Touching,
+            other => panic!("{what}: {:?}", other.map(|g| listed(&g.done.body))),
+        };
+        assert_eq!(off, stops, "{what}, not promoted");
     }
 }
 
 /// Where the rounds of two circles only just cross, the lens between them no deeper than two zones,
-/// they are refused by name before anything is cut, on the ball and planes and on their nets, in
-/// both modes (row PF7547): 1.792 to 1.8 gave a body that is not a manifold. The depth is the closed
-/// form's: 2e-5 is reached at 1.801208, and the refusal ends there.
+/// they are refused by name before anything is cut, on the ball and planes and on nets read as
+/// them, in both modes (row PF7547): 1.792 to 1.8 gave a body that is not a manifold. The depth is
+/// the closed form's: 2e-5 is reached at 1.801208, and the refusal ends there.
 #[test]
 fn rounds_that_only_just_cross_are_refused_by_name() {
-    let at = |s: f64, proofs: Proofs, net: bool| {
-        let b = capped(13.4, [0.0; 3]);
-        let edges = all_of(&b);
-        let b = if net {
-            let all: Vec<FaceId> = b.faces().map(scx_brep::Face::id).collect();
-            nurbs_twin_of(&b, &all).unwrap().body
-        } else {
-            b
-        };
-        let doc = Document::default();
-        let mut settings = Settings::new().with_proofs(proofs);
-        settings.disable_geometry_promotion = net;
-        let got = blend(
-            &b,
-            &[round(edges.clone(), s)],
-            &mut Cx::new(&doc, &settings, &mut Scratch::new(), &Stop::new(), &NoTrace),
-        );
-        (got, edges)
+    let b = capped(13.4, [0.0; 3]);
+    let edges = all_of(&b);
+    let nets = nets_of(&b);
+    let at = |s: f64, proofs: Proofs, net: bool, on: bool| {
+        promoting(
+            if net { &nets } else { &b },
+            round(edges.clone(), s),
+            proofs,
+            on,
+        )
     };
-    let shallow = |got: &Result<Blended, InsertError>, edges: &[EdgeId]| match got {
+    let shallow = |got: &Result<Blended, InsertError>| match got {
         Err(InsertError::Unrolled {
             why: RollWhy::LensUnresolved { edge, other },
             ..
@@ -1312,24 +1398,66 @@ fn rounds_that_only_just_cross_are_refused_by_name() {
     for proofs in [Proofs::Sample, Proofs::Prove] {
         for net in [false, true] {
             for s in [1.7917, 1.792, 1.7925, 1.795, 1.7975, 1.7984, 1.8, 1.8012] {
-                let (got, edges) = at(s, proofs, net);
+                let got = at(s, proofs, net, true);
                 assert!(
-                    shallow(&got, &edges),
+                    shallow(&got),
                     "{s} {proofs:?} nets {net}: {:?}",
                     got.map(|g| listed(&g.done.body))
                 );
             }
         }
     }
-    let (past, edges) = at(1.80122, Proofs::Sample, false);
-    assert!(!shallow(&past, &edges), "past two zones it is not this one");
-    // apart, each round is a ring of its own
-    let (apart, edges) = at(1.7916, Proofs::Sample, false);
-    let apart = apart.unwrap();
-    assert_eq!(apart.done.body.faces().count(), 13);
+    let past = at(1.801_22, Proofs::Sample, false, true);
+    assert!(!shallow(&past), "past two zones it is not this one");
+    // nets not read as the ball have no such lens: the ordinary route says what fits
+    let net = at(1.795, Proofs::Sample, true, false);
     assert!(
-        edges
-            .iter()
-            .all(|e| apart.made.iter().any(|m| m.edge() == *e))
+        matches!(net, Err(InsertError::TooLarge { .. })),
+        "{:?}",
+        net.map(|g| listed(&g.done.body))
     );
+}
+
+/// Rounds that stop short of each other by less than a zone, or whose rims just meet, do not cross:
+/// they are built in both modes, never refused as a lens (row PF7547). Their rims meet at the round
+/// `(10 - R / sqrt 2) / (1 - 1 / sqrt 2)`, the size a refusal of a larger one says fits. Truth:
+/// closed form ([`ringed`]).
+#[test]
+fn rounds_that_just_meet_or_stand_a_hair_apart_are_built() {
+    let half = std::f64::consts::FRAC_1_SQRT_2;
+    for r in [12.6, 13.4, 14.0] {
+        let b = capped(r, [0.0; 3]);
+        let edges = all_of(&b);
+        let meet = (10.0 - r * half) / (1.0 - half);
+        for apart in [0.0, 1e-9, 1e-6, 5e-6, 1e-5, 2e-5] {
+            let s = meet - apart;
+            for proofs in [Proofs::Sample, Proofs::Prove] {
+                let what = format!("R {r}, {apart:e} short of meeting, {proofs:?}");
+                let got = built(&b, &[round(edges.clone(), s)], proofs)
+                    .unwrap_or_else(|e| panic!("{what}: {e}"));
+                holds(&got, ringed(r, s), WITHIN, &edges, &what);
+            }
+        }
+    }
+}
+
+/// The volume of the cube of half side 10 and the ball of radius `r` in common, below the touch,
+/// with its six rims rounded by `s`: the ball less six caps, each cut at the round's centre
+/// height `10 - s` instead and given back its slab under the face, whose radius at the height
+/// `h` over the centre's is `ring + sqrt(s^2 - h^2)`, and the ball up to where the round leaves it.
+fn ringed(r: f64, s: f64) -> f64 {
+    use std::f64::consts::PI;
+    let (low, d) = (10.0 - s, r - s);
+    let ring = (d * d - low * low).sqrt();
+    // the round leaves the ball at the height `foot`, on the line through both centres
+    let foot = low * r / d;
+    let cap = PI * (r - foot) * (r - foot) * (2.0 * r + foot) / 3.0;
+    // pi times the integral of (ring + sqrt(s^2 - h^2))^2 for h from foot - low to s
+    let part = |h: f64| {
+        let q = (s * s - h * h).max(0.0).sqrt();
+        let arc = 0.5 * (h * q + s * s * fmath::atan2(h, q));
+        ring * ring * h + 2.0 * ring * arc + s * s * h - h * h * h / 3.0
+    };
+    let slab = PI * (part(s) - part(foot - low));
+    4.0 / 3.0 * PI * r * r * r - 6.0 * (cap - slab)
 }

@@ -1003,8 +1003,10 @@ fn crossing(
 
 /// How deep the lens between two rounds of a ball of radius `r` is that run together
 /// ([`run_together`]), row `PF7547`: how far the rim of the one stands off the other round, the
-/// less of the two; 0 where the rims do not pass each other. `None` for a section with no ball:
-/// a chamfer crosses the ball at an angle, and the wedge of two is as deep as it is wide.
+/// less of the two. `None` where there is none: where the rims do not pass each other by more than
+/// the angles' own rounding, for [`run_together`] also answers for rounds up to a zone short of
+/// each other and for rims that just meet, whose bodies are built; and for a section with no ball,
+/// as a chamfer crosses the ball at an angle, and the wedge of two is as deep as it is wide.
 ///
 /// Each round is tangent to the ball at its rim, so on the great circle through both axes a point
 /// of the ball at the angle `w` past the rim of a round of radius `s` is
@@ -1014,7 +1016,11 @@ fn crossing(
 /// ball radii 12.6 to 14.1 in the cube of side 20, 22 gave a body that is not a manifold, 18 were
 /// refused and none was sound; at 2e-5 and deeper none was unsound.
 fn lens(a: &Seen, b: &Seen, circles: [Option<(Vec3, f64)>; 2], r: f64) -> Option<f64> {
-    let past = (a.foot + b.foot - between(a.axis, b.axis)).max(0.0);
+    let past = a.foot + b.foot - between(a.axis, b.axis);
+    // three angles under a half turn, each of a few roundings
+    if past <= 16.0 * f64::EPSILON {
+        return None;
+    }
     let half = fmath::sin(0.5 * past);
     let off = |s: f64| {
         let q = 4.0 * r * (r - s) * half * half;
