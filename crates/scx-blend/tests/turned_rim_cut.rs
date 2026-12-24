@@ -474,11 +474,13 @@ fn owes_what_is_known(what: &str, made: &Brep, joint: Point3, nurbs: bool, proof
         }
     }
     assert_eq!((folds, slow), (1, 1), "{what}: {:?}", report.list);
+    // the width is where along the line the reading stopped halving, 9e-13 to 1.5e-11 by the place
+    // the body stands in; it is no gap
     let (mut line, mut bands, mut end) = (0, 0, 0);
     for u in &report.undecided {
         match u {
             Undecided::RadialOrder { edge, at, .. }
-                if at.hi - at.lo < 1e-11 && near(on(*edge, at.lo), 2e-5) =>
+                if at.hi - at.lo < 1e-10 && near(on(*edge, at.lo), 2e-5) =>
             {
                 line += 1;
             }

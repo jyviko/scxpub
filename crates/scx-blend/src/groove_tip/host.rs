@@ -1503,9 +1503,8 @@ mod tests {
             );
         }
 
-        // the slit's own wall, which leans 5 degrees: cut into the whole ring its rim is one
-        // closed edge, whose chamfer keeps one offset (row PF1992); on the slit's part it is
-        // three links of different wedges, held at every station
+        // the slit's own wall, which leans 5 degrees: its rim is held at every station (row
+        // PF1992), one closed edge on the whole ring as well as three links on the slit's part
         let lean = 5.0_f64.to_radians();
         let slit = slit_wall(&ring, lean);
         let rim_of = |body: &Brep, budget: &mut Budget| {
@@ -1521,9 +1520,9 @@ mod tests {
             })
         };
         let (cut, rim) = rim_of(&ring, &mut budget);
-        let short = chamfer(&cut, rim);
-        assert!(!short.is_empty() && !short.iter().any(held), "{short:?}");
-        assert!(!holds(&host, slit.plane(), &short, s, zone));
+        let whole = chamfer(&cut, rim);
+        assert!(!whole.is_empty() && whole.iter().all(held), "{whole:?}");
+        assert!(holds(&host, slit.plane(), &whole, s, zone));
         let air = |lean: f64, cx: &mut Cx<'_>, budget: &mut Budget| {
             let (sn, c) = fmath::sin_cos(lean);
             let n = Vec3::new(c, 0.0, sn);
