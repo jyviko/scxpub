@@ -1047,7 +1047,7 @@ fn selected(
         .chain(parted_b.iter().map(|&(pb, pa, _)| (pb, (pa, true))))
         .collect();
     let a_gives: BTreeSet<FaceId> = b_stands.values().map(|&(pa, _)| pa).collect();
-    // PF6526: the pieces of the operands' own walls, between two solid regions of one.
+    // PF6526: the pieces at the operands' own walls, between two solid regions of one.
     let partitions = partition::walls(ops, &m, cls, rule, labels)?;
     for (&f, &(side, of)) in order.chain(lone_last) {
         if wedges.gone.contains(&f) {
@@ -1081,22 +1081,26 @@ fn selected(
             }
             continue;
         }
-        if let Some(&stays) = partitions.get(&f) {
-            if let Some(cell) = stays {
+        let place = partitions.get(&f).copied();
+        match place {
+            Some(partition::Place::Stays(cell)) => {
                 kept.insert(
                     f,
                     Kept {
                         side,
                         of,
                         back: false,
-                        both: Some(true),
+                        both: Some((rule.solid)(cell)),
                         cells: [cell, cell],
                     },
                 );
-            } else {
-                m.draft.remove_face(f);
+                continue;
             }
-            continue;
+            Some(partition::Place::Goes) => {
+                m.draft.remove_face(f);
+                continue;
+            }
+            Some(partition::Place::Between(_)) | None => {}
         }
         let back = material_back(ops.of(side), of)?;
         let sides = match (cls.lying.get(&f).filter(|_| out_of_wedge.is_none()), c) {
@@ -1122,6 +1126,10 @@ fn selected(
                 None => labels.sides(ops, side, of, c, back)?,
             },
             _ => labels.sides(ops, side, of, c, back)?,
+        };
+        let sides = match place {
+            Some(partition::Place::Between(cells)) => Some(cells),
+            _ => sides,
         };
         // PF3958: a strip's copy of `b` standing for it takes `a`'s piece's cells.
         let sides = if a_gives.contains(&f) {
