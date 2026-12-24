@@ -153935,3 +153935,38 @@ Prove, both faces listed as owing `CrossPairs` under Sample.
   | the hinged loft test, 18 lofts and their checks (test build) | 312.58 | 312.57 (545.39 in the first form) | 1.00 |
 - Tried and not taken: going round only past the end the shared edge leaves at, and only to the net's next knot or half way to it. Same answers, 1% cheaper at best (65.70 and 34.97 on the first two bodies).
 - sampled: none. retries: none. slow-downs: the two bodies above that were undecided, 1.10 and 1.16 times (`// perf:` in `cross.rs`).
+
+## PF7499 as built (12-24): a spline edge's blend is sound whatever its parameter's speed
+
+One block's spline edge, 20 long, on knots of length `L` from 1e-6 to 1e9, rounded and chamfered by 1. Two causes, one of them the check's.
+
+- **The check, long knots (`L` 1e8 and 1e9, Sample).** `is_curve` (scx-surface `health.rs`, the pin's `IsDegenerateCurve`) held the partial itself to the net's
+  tolerance, a length, and called a sound round a curve. The pin's own test reads the partial. What the partial spans across the domain is no width either:
+  a flat strip that runs 20 mm in one short span between the 13 points spans `5e-7` at each of them. So the width is read off the net (`is_thin`): along `u` or `v`
+  every control point stands within the tolerance of its line's first, and the weights keep their ratios. That bounds the surface over every
+  span, so a surface called thin is thin. The other way round it can miss: a net of high degree stands wider than its surface by a factor of the degree, and a surface
+  that much under the tolerance goes on to the other checks. "All partials parallel" is still read at the 13 points, and the verdict stays sampled.
+- **The body, short knots.** Where a net's or a rail's knot has no proved series its derivative is a difference, and the step was a share of `max(1, |t|)`.
+  At `L` = 1e-5 the net's step was 23.3 mm of the edge and the row at the edge's end turned by 0.18 rad (`TrimShape` Sharp, `CurveShape`
+  Radius); at 1e-4 it was 2 mm and 0.041 rad, which the check did not find; at 1e-6 the sampled rail stalled and the round was refused.
+- **`Spine::unit`**, what the steps are a share of: 1 as before, but on a NURBS spine at most its whole knot length and at least the parameter that runs
+  0.01 mm of it, the whole knot length the last word (a curve shorter than 0.01 mm). It is an average, by the length of the control polygon: it bounds nothing about the
+  travel near one parameter, and where the knots are very uneven a step in a fast span can still pass its end, as on main. Used by `sampled_knot` and `one_station` (`net.rs`), `sampled_dx` (`rail.rs`) and `rails_cross` (scx-blend `trace.rs`).
+- **`one_station` asks the points too.** Near in parameter is not near on a NURBS spine: in a first span `2e-6` of the knots long that runs 10 mm, or on knots from 1000 to
+  1000.001, a station 5 mm from every cut was taken for one (on main too) and a mitre's row dropped. There the two points must also stand within `2 p SHORT_SPAN` of the control
+  polygon's length (`p` the degree), what the parameter test allows at the end of a curve on even knots and legs over `[0, 1]`: 8e-3 mm on a cubic 222 long. Without the
+  `p` a cap's station 4e-3 mm from the end knot of a clamped cubic (`pt-a3ca5c9db72efdf6#0`) became a row of its own, and a round proved on main was sampled. Stations nearer than the tolerance are one, as before.
+- **Two other laws were tried over the difftest rows and left out.** A share of the whole knot length at every speed lost `pt-859a93d35e74df8c#0` under Sample
+  (`trace_roll_on`). A share of the parameter that runs 1 mm lost it too, and turned `25836-round-tangent-chain-after-a-round-across-a-split-face#1`
+  (`PcurveOffEdge`), `pt-5cba2cbe32c758ab#0` (`TrimShape` Sharp) and `pt-a3ca5c9db72efdf6#0` (proved, then sampled). Those rows hold only at main's step.
+- **What moved**, 2362 built fillet and replay bodies a mode, main against this: no body lost, no count changed. Prove: 2 volumes, by 6e-11 mm3 at most.
+  Sample: 3 volumes, by 3e-11 mm3 at most. Work: 29778695 to 29778556 (Prove), 25985977 to 25983856 (Sample).
+- The block's volume is one to 1.3e-6 mm3 at every `L` under Sample, and to 2e-6 under Prove where it builds.
+- **The check and the 0.041 rad curl.** The rail's radius at its end was 4.2e-3 mm, and test 14's tolerance there is 2.4e-3 (the pin's), so it passes; the edge
+  recorded the 2.9e-5 mm it was off. A turn of more than a degree within that tolerance of arc would find it, and falls on ten built bodies of the
+  difftest rows too: 20980 (r2 and r4), 24512, 25836 and six pin tests. The six pin tests' and 24512's radii are the crossing's own to 6%, 25836's to 14%;
+  20980's are 1.8 to 5 times tighter than the crossing's. Not added here.
+- tests: `a_spline_edges_blend_is_sound_whatever_its_parameters_speed` (Sample), `a_curve_is_told_by_its_width_whatever_the_knots`,
+  `the_unit_is_neither_longer_than_the_curve_nor_lost_in_rounding`, `a_fast_span_between_the_points_read_counts`, `a_net_thin_but_for_its_weights_is_no_curve`,
+  `a_station_apart_on_the_spine_is_not_a_cut_near_in_parameter`.
+- sampled: no new site. retries: none. Left: Prove refuses at 1e8 and 1e9 (`KnotLine`).
