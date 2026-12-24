@@ -84,6 +84,21 @@ pub(super) struct Sweep {
     pub(super) error: f64,
 }
 
+impl Sweep {
+    /// Which ends of the axis, first the one it points to, the region of a sphere about a point of
+    /// it on the left of the loop (about the outward normal) certainly holds. A loop that runs
+    /// round the axis has one end on its left; one that does not has both there or neither, both
+    /// where it runs clockwise. `None` where the area it encloses does not tell.
+    pub(super) fn ends_held(&self) -> Option<[bool; 2]> {
+        match self.turns {
+            0 => (self.area.abs() > self.error).then_some([self.area < 0.0; 2]),
+            1 => Some([true, false]),
+            -1 => Some([false, true]),
+            _ => None,
+        }
+    }
+}
+
 /// How a monotone piece's angle meets the angle of a seam ([`Perpendicular::meet`]).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(super) enum Meet {

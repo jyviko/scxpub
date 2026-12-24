@@ -20,6 +20,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 **Wrong solids**
 
 - [`step-ring-in-patches-all-reversed-seven-fold`](#step-ring-in-patches-all-reversed-seven-fold): a STEP ring in eight patches, every loop written the wrong way round, comes in as a solid of seven times its volume.
+- [`step-sphere-face-round-a-pole-unasked`](#step-sphere-face-round-a-pole-unasked): a STEP sphere face whose loop is the wrong way round and goes round a pole of its sphere comes in as the rest of the sphere.
 - [`step-squashed-ball-half-by-where-its-ellipse-starts`](#step-squashed-ball-half-by-where-its-ellipse-starts): a STEP ball squashed along its axis with a hole or a cut comes in as the piece cut away where the file starts its ellipse on the other side.
 - [`sheet-crossing-its-solid-stitched-valid`](#sheet-crossing-its-solid-stitched-valid): a sheet stitched onto a solid's shared edges that runs into the solid, or through a second such sheet, gives a solid that lacks material or counts it twice, and passes the check.
 - [`pin-short-wall-all-on-nets-shelled-thin`](#pin-short-wall-all-on-nets-shelled-thin): a plate with a slot run into a hole, every face on its net, shelled past the distance where the short wall between them closes, comes out with too little wall and is called valid.
@@ -7792,8 +7793,18 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - Truth: by Pappus `pi 8^2 * 2 pi 30`, 37899.2809. Each face read as the torus less its patch gives eight such faces that overlap, so no solid; read as its patch, the eight are the ring.
 - solidcore (c72e97cac7, run through `read_solids_with`): 265294.966, with no failure reported. `assembly/seams.rs` `patch_beside` takes a neighbour on a torus as confirming a loop where the run of such faces agrees with the faces beside it (`kin_agree`), and in a closed ring of patches there is no other face to disagree. The 255 other sets of reversed loops read right.
 - A ball of radius 5 in its eight octants, all reversed, is the same fault: 3665.191 for 523.599. Where the sphere's frame leans along (0.48, 0.6, 0.64), two octants hold a pole of it, and a loop round a pole is taken to run the right way: seven reversed (all but the one towards (1, 1, -1)) give -523.599, and one or two reversed, the one towards (-1, -1, -1) among them, are refused ("the repaired shell's volume sign is not certified").
-- scx (row PF8051): the ring, and the ball on an upright frame. Two faces that meet on one torus or sphere are not both the rest of it. Before the row scx gave the pin's volume for the ring. Not the ball where a reversed octant holds a pole of its sphere: refused for the same one or two octants, and for seven or eight a closed body with the ball's volume and 2.5 times its area, no finding.
+- scx (rows PF8051, PF8246): the ring, and the ball wherever its sphere's poles are. Before PF8051 scx gave the pin's volume for the ring.
 - Evidence: `crates/scx-step/tests/bent_tube.rs` `a_ring_in_patches_imports_whole_whichever_loops_disagree`, `tp_step.rs` `a_ball_in_eight_patches_is_the_ball_whichever_loops_disagree`.
+- Row: none.
+
+### `step-sphere-face-round-a-pole-unasked`
+
+**A STEP face on a sphere whose loop is written the wrong way round is read by where the sphere's frame has its poles: round a pole it comes in as the rest of the sphere, whatever lies beside it.**
+- Input, a sphere of radius 5: (a) its eight octants, the frame along (0.48, 0.6, 0.64), the two octants that hold a pole reversed; (b) the ball cut flat at -1 along that frame's axis, the part below, its one sphere face reversed and the flat right; (c) the ball cut flat at 2 along (0.8, -0.6, 0), the part below, on that frame, the sphere in two halves, both reversed, the flat right.
+- Truth: (a) `500 pi / 3`, 523.598776; (b) `pi 4^2 11 / 3`, 184.306769; (c) `pi 7^2 8 / 3`, 410.501440. Faces of one body do not overlap, so of the two ways to read a run of them only one leaves their areas within the sphere's; a flat that is right in itself says which side of it the body is.
+- solidcore (d917cbe37f, run through `read_solids_with`): (a) -523.598776, (b) 339.292007, (c) 636.696111, with no failure reported. `assembly/seams.rs` `seam_faces` joins a loop round the axis to the pole on its left (`pole_seam`) and asks no face beside it; (c) is `patch_beside`, which takes each half as confirming the other.
+- scx (row PF8246): right. Before the row, the pin's bodies.
+- Evidence: `crates/scx-step/tests/tp_step.rs` `a_ball_in_eight_patches_is_the_ball_whichever_loops_disagree`, `a_ball_cut_flat_in_halves_is_the_ball_less_its_cap_whichever_disagree`; `sc_b18_step.rs` `a_flat_that_is_right_says_which_side_of_it_a_ball_is`.
 - Row: none.
 
 ### `step-squashed-ball-half-by-where-its-ellipse-starts`

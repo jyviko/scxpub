@@ -407,6 +407,7 @@ fn as_surfaces(
             | BuildError::NotOrientable { .. }
             | BuildError::Flat { .. }
             | BuildError::EitherHalf { .. }
+            | BuildError::Folded { .. }
             | BuildError::Mass { .. }
             | BuildError::Stitch(_)
     );

@@ -78,6 +78,7 @@ mod lump;
 mod merge;
 mod mouth;
 mod nary;
+mod near_touch;
 mod own_crossing;
 mod pairs;
 mod pinch;

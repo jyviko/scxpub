@@ -2324,8 +2324,17 @@ fn cut_rounds(
             if r.turned.is_some() {
                 r.off = turned_off(body, plan, &r, ask, budget, cx)?;
                 match chord_floors(body, &r, cut_at, tol) {
-                    Some(cut) => r.floors = cut,
+                    Some(Chord::Cut(cut)) => r.floors = cut,
+                    // nothing of the chamfer is left between the two walls (row `PF8362`)
+                    Some(Chord::Gone(foot)) => {
+                        return Err(refuse(RollWhy::WallFoot { edge: foot }));
+                    }
                     None => return Err(refuse(RollWhy::Section)),
+                }
+                // a face the section is cut at the floor of is used up, though the plan names the
+                // other alone (row `PF8362`)
+                for (off, cut) in r.off.iter_mut().zip(&r.floors) {
+                    *off |= cut.is_some();
                 }
             }
             // a concave turned round is taken only where its rail runs off a plane square to
@@ -8702,16 +8711,21 @@ pub(crate) fn coaxial_floor(
     (read.strays(far) <= tol && up_the_face).then_some(read)
 }
 
-/// Where the section of the turned chamfer `r` is cut by `floors`, for each of its faces the far
-/// circle's point and the chord's point on the floor, from the edge at its start. `None` where a
-/// floor it reaches does not cut it so, or two leave nothing of the chord.
-fn chord_floors(
-    body: &Brep,
-    r: &Round,
-    floors: &[Floor],
-    tol: f64,
-) -> Option<[Option<[Vec3; 2]>; 2]> {
+/// What the floors leave of a turned chamfer's chord ([`chord_floors`]).
+enum Chord {
+    /// For each face whose floor cuts it, the face's far circle's point and the chord's on the
+    /// floor, from the edge at its start.
+    Cut([Option<[Vec3; 2]>; 2]),
+    /// Nothing: it lies past the corner the two floors meet in, or through it. The foot of
+    /// one is named.
+    Gone(EdgeId),
+}
+
+/// Where the section of the turned chamfer `r` is cut by `floors`. `None` where a floor it
+/// reaches does not cut it so.
+fn chord_floors(body: &Brep, r: &Round, floors: &[Floor], tol: f64) -> Option<Chord> {
     let mut cut = [None; 2];
+    let mut last = None;
     let mut at = [0.0, 1.0];
     let t = r.turned.as_ref()?;
     for f in floors.iter().filter(|f| f.edge == r.edge) {
@@ -8724,16 +8738,20 @@ fn chord_floors(
         if width >= reach - tol {
             continue; // the chamfer ends on the face, short of the floor
         }
-        let on_face = width > tol && (far - into * width).length() <= tol;
-        if !(on_face && *r.off.get(k)?) {
+        if !(width > tol && (far - into * width).length() <= tol) {
             return None;
         }
         let (s, to) = floor.meets(r.feet, tol)?;
         *cut.get_mut(k)? = Some([far, to]);
         *at.get_mut(k)? = s;
+        last = Some(f.foot);
     }
-    let [a, b] = at;
-    (a < b).then_some(cut)
+    // a strip no wider than the tolerance is none: the chord through the floors' own corner
+    let ([a, b], [fa, fb]) = (at, r.feet);
+    match last {
+        Some(f) if (b - a) * (fb - fa).length() <= tol => Some(Chord::Gone(f)),
+        _ => Some(Chord::Cut(cut)),
+    }
 }
 
 /// Whether the plan has `r`'s chain off its `k`th face: the face the plan names off, or one

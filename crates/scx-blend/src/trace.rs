@@ -1856,7 +1856,10 @@ fn trace_links(
             .copied()
             .unwrap_or([None; 2])
     };
-    let crossings = Crossings::default();
+    let crossings = Crossings {
+        across: cut.across,
+        ..Crossings::default()
+    };
     let whole = ChainSamples {
         body,
         chain,
@@ -2515,7 +2518,7 @@ fn trace_links(
         }
     }
     // row PF7410: a link cut at a seam's joint ends on a ball grown to its size
-    for k in cut {
+    for k in cut.links {
         if let Some(r) = runs.get_mut(k) {
             r.grown = true;
         }
@@ -6024,6 +6027,8 @@ fn run<R: Reach>(
     // (crate::unroll, research 80 BL45f); one that does not close exactly is refused below
     let seam_face = seam_crossed(body, e, reading.faces)
         .or_else(|| seam_at_joint(body, e, reading.faces, joins, asked.scale().mm()))
+        // or the ball at the seam's own joint stands off it (row PF8037), told before the trace
+        .or_else(|| crossings.and_then(|c| c.across_of(e, reading.faces)))
         .or_else(|| seam_at_turn(body, e, reading.faces, joins, rims, asked.scale().mm()));
     // the edge's ends its run goes on past (row PF1602)
     let open_ends: Vec<Point3> = [(ta, Approach::Above), (tb, Approach::Below)]
@@ -8857,7 +8862,12 @@ fn planes_may_fold(
 /// same link, [`started`]) takes the first search's answer instead of searching again. A
 /// search stopped or out of budget is not kept.
 #[derive(Default)]
-struct Crossings(std::sync::Mutex<Vec<(CrossingsKey, Kept)>>);
+struct Crossings {
+    kept: std::sync::Mutex<Vec<(CrossingsKey, Kept)>>,
+    /// The links' edges whose rail on a closed net may cross its seam at their joint there
+    /// ([`seam_joint::Cuts::across`]).
+    across: Vec<(EdgeId, FaceId)>,
+}
 
 /// A [`Crossings`] answer: [`planes_may_fold`]'s search's, `None` where it found none it
 /// could use.
@@ -8878,6 +8888,11 @@ struct CrossingsKey {
 }
 
 impl Crossings {
+    /// The face of `faces` whose seam `e`'s rail may cross at its joint ([`Self::across`]).
+    fn across_of(&self, e: EdgeId, faces: [FaceId; 2]) -> Option<FaceId> {
+        faces.into_iter().find(|f| self.across.contains(&(e, *f)))
+    }
+
     /// The answer kept for `key`, if one was.
     fn get(&self, key: &CrossingsKey) -> Option<Kept> {
         self.read()
@@ -8892,7 +8907,7 @@ impl Crossings {
     }
 
     fn read(&self) -> std::sync::MutexGuard<'_, Vec<(CrossingsKey, Kept)>> {
-        self.0
+        self.kept
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
@@ -11275,12 +11290,23 @@ fn open_centre_spine(
             break;
         }
         let from = uv;
-        let next = centre_on(
-            supports, &mut uv, offsets, pred, pred, tan, scale, aim, budget, stop,
+        // each foot is carried over a closed net's seam (row PF8037): a march that starts on
+        // the seam starts with its foot at either end of the domain, and may go on from the other
+        let next = end_ball::solved(
+            supports,
+            uv,
+            offsets,
+            pred,
+            (pred, tan),
+            scale,
+            aim,
+            budget,
+            stop,
         )
-        .map(|(y, t1)| {
-            let kept = sense.unwrap_or_else(|| facing(t1, tan));
-            (y, t1 * kept, kept)
+        .map(|ball| {
+            uv = ball.feet;
+            let kept = sense.unwrap_or_else(|| facing(ball.tangent, tan));
+            (ball.centre, ball.tangent * kept, kept)
         });
         // row PF5581: where the supports touch at the end, their offsets meet tangentially at
         // the touching ball, so the centre curve has no corner to correct onto within a step
@@ -11383,13 +11409,22 @@ fn open_centre_spine(
                     continue;
                 }
                 let pred = *x + *tan * h;
-                let Some((y, t1)) = centre_on(
-                    supports, uv, offsets, pred, pred, *tan, scale, aim, budget, stop,
+                let Some(ball) = end_ball::solved(
+                    supports,
+                    *uv,
+                    offsets,
+                    pred,
+                    (pred, *tan),
+                    scale,
+                    aim,
+                    budget,
+                    stop,
                 ) else {
                     *live = false;
                     continue;
                 };
-                let t1 = if t1.dot(*tan) < 0.0 { -t1 } else { t1 };
+                *uv = ball.feet;
+                let (y, t1) = (ball.centre, ball.tangent * facing(ball.tangent, *tan));
                 if (y - other).length() <= 1.5 * h {
                     *live = false;
                     if let Some(o) = fronts.get_mut(1 - k) {
