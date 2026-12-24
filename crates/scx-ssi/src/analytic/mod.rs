@@ -28,6 +28,8 @@
 //!   sphere (Miller-Goldman, two cylinders of one radius whose axes meet among them), and two
 //!   cones sharing an apex (generators through it): the off-axis pairs below (research 73
 //!   §4.2);
+//! - two nearly equal cylinders whose axes are not parallel: their section as proved cubics
+//!   (`crossing.rs`, row PF7179);
 //! - a cone and a cylinder sharing a generator (the cylinder's axis along it, its radius the
 //!   generator's distance), where the rest of their quartic, a cubic, misses both extents:
 //!   the generator (`generator.rs`, row PF1996);
@@ -91,6 +93,8 @@
 //! lines when they lie within the tolerance of the true ellipse over the extent's height,
 //! a cone's near-parabolic ellipse or hyperbola is a parabola when it lies within the
 //! tolerance of it over the extent's height.
+//! Two crossing cylinders' ellipses are kept as they are (`section::cylinder_exact`, PF7179): what those curves
+//! state is their distance from the section, and a simpler curve's own is not in it.
 //!
 //! One rule decides tangency, here and in the coaxial sections: two crossings whose surfaces
 //! part by no more than the tolerance between them (a cap, a lens or a strip no deeper than
@@ -138,6 +142,7 @@
 //! | a cone and a cone or cylinder, axes parallel | the touch points at the ends of the shared heights, the tangent generator between them, or empty | the overlap across a cut past the tolerance or greatest between the ends, a negative radius, shared heights no longer than the tolerance, a gap between the tolerance and its slack |
 //! | two cones, axes parallel, walls sloping alike (either way) | one conic, `a`'s section by the plane their equations differ by, clipped | a tilt or a change of slope moving a point past the tolerance, the axes one, a section grazing `a` |
 //! | two cylinders or cones about one inscribed sphere | `a`'s sections by the two planes `L_a = +- L_b` (conics), cut at the branch points where the circles of contact cross, each a `Tangent` point | the axes' distance plus the spheres' radii apart past the tolerance; a section holding a tangent piece or a touch; the circles of contact touching |
+//! | two cylinders, axes not parallel, radii and axes at most two tolerances apart together, branches more than the tolerance apart | the section as cubics stating their distance, or empty | a neck, or the walls' overlap, within the tolerance |
 //!
 //! | a sphere and a cylinder or ring torus | the touch point where the centre stands the radii's sum from the spine (or, the sphere inside, their difference), or empty past it | every crossing (a quartic) |
 //! | a ring torus and a cylinder, axes parallel, extents on opposite sides of the plane through the axes | the rulings' crossings and touches of the meridians on that plane, or empty | a tilt moving a point past the tolerance, a miss between the tolerance and its slack, extents on one side (a quartic) |
@@ -156,6 +161,7 @@ mod band;
 mod bend;
 mod clip;
 mod coaxial;
+mod crossing;
 mod extruded;
 mod flat;
 mod generator;
@@ -224,6 +230,12 @@ pub struct IntersectionCurve {
     /// pair with the exact one's curve and proves it: a plane nearly touching a ring torus's
     /// inner equator. Zero everywhere else. An edge made of the curve records it.
     pub near: Length,
+    /// How far the curve as written may stand from either surface over its whole length, proved in
+    /// intervals, where the closed form reads that apart from [`near`](Self::near): surfaces at a
+    /// small angle meet far from a curve that is on both to a rounding. `None` where it does not:
+    /// `near` bounds this too. It says nothing of a pcurve, which may part from the curve along
+    /// the surface.
+    pub on_surfaces: Option<Length>,
     /// The curve's pcurves where the closed form knows them, in the first and the second
     /// surface's uv (the order the pair was asked in): a plane against a screw-swept line
     /// wall gives both (PF1577). `None` where the closed form gives none: the caller fits one.
@@ -251,6 +263,7 @@ impl IntersectionCurve {
             span,
             contact,
             near: Length::ZERO,
+            on_surfaces: None,
             pcurves: [None, None],
         }
     }

@@ -192,7 +192,7 @@ impl Assembler<'_> {
                         continue;
                     };
                     // Builds nothing where it gives no seam.
-                    let Some(seam) = self.whole_sphere(&seated, &mut Vec::new(), u)? else {
+                    let Some(seam) = self.whole_meridian(&seated, &mut Vec::new(), u)? else {
                         continue;
                     };
                     seam

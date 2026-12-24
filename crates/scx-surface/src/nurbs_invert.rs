@@ -363,6 +363,19 @@ pub(crate) fn local_foot(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<(Point2, f64)>, SurfaceError> {
+    foot_within(n, p, start, 0.0, budget, stop)
+}
+
+/// [`local_foot`] stopped once the distance or Newton's last step is within `enough`: any point
+/// that near, for a caller to whom the nearest is worth no more.
+pub(crate) fn foot_within(
+    n: &NurbsSurface<3>,
+    p: Point3,
+    start: Point2,
+    enough: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<(Point2, f64)>, SurfaceError> {
     if !(p.x.is_finite() && p.y.is_finite() && p.z.is_finite()) {
         return Ok(None);
     }
@@ -379,7 +392,7 @@ pub(crate) fn local_foot(
         stop,
         seq: 0,
     };
-    search.newton(start, budget)?;
+    search.newton_within(start, enough, budget)?;
     Ok(search
         .best_sq
         .is_finite()
@@ -1696,6 +1709,17 @@ impl Search<'_> {
     /// Projected Newton on `|S - q|^2 / 2` from `start`, keeping only decreases; the
     /// incumbent takes every point it reaches.
     fn newton(&mut self, start: Point2, budget: &mut Budget) -> Result<(), Halt> {
+        self.newton_within(start, 0.0, budget)
+    }
+
+    /// [`Self::newton`], stopped once the distance or the last step's length on the surface is
+    /// within `enough` (after so short a step Newton is off by its square).
+    fn newton_within(
+        &mut self,
+        start: Point2,
+        enough: f64,
+        budget: &mut Budget,
+    ) -> Result<(), Halt> {
         let mut uv = self.domain.clamp_point(start);
         for _ in 0..NEWTON_STEPS {
             self.tick(budget)?;
@@ -1710,6 +1734,9 @@ impl Search<'_> {
             let r = s - Vec3::new(self.q.x, self.q.y, self.q.z);
             let f = r.length_squared();
             self.take(f, uv);
+            if f <= enough * enough {
+                return Ok(());
+            }
             let (su, sv) = (v(1, 0), v(0, 1));
             let (g0, g1) = (su.dot(r), sv.dot(r));
             let (ga, gb, gc) = (su.dot(su), su.dot(sv), sv.dot(sv));
@@ -1769,8 +1796,9 @@ impl Search<'_> {
             let size = 1.0 + uv.x.abs().max(uv.y.abs());
             let small =
                 (next.x - uv.x).abs().max((next.y - uv.y).abs()) <= 4.0 * f64::EPSILON * size;
+            let by = su * (next.x - uv.x) + sv * (next.y - uv.y);
             uv = next;
-            if small {
+            if small || (enough > 0.0 && by.length() <= enough) {
                 return Ok(());
             }
         }

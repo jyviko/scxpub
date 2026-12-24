@@ -438,7 +438,7 @@ fn a_joint_a_sliver_from_a_spines_knot_is_at_it() {
 #[test]
 fn a_sampled_knot_by_a_turning_spine_knot_reads_its_own_side() {
     let b = corner(knotted(2, 1.0));
-    let d = super::SAMPLED_STEP * 2.0;
+    let d = super::SAMPLED_STEP * (b.spine().unit() + 1.0);
     let mut turned = 0.0_f64;
     for (t, side) in [
         (1.0, Approach::Below),
@@ -499,7 +499,7 @@ fn a_sampled_rail_reads_the_proved_stations_values() {
     for t in ts {
         let s = station::solve(&b, t).unwrap();
         let k = b.rail_knot_sampled(&s, Approach::Above).unwrap();
-        let d = super::SAMPLED_STEP * (1.0 + t.abs());
+        let d = super::SAMPLED_STEP * (b.spine().unit() + t.abs());
         let (lo, hi) = (proved(t - d, x(&s)), proved(t + d, x(&s)));
         for i in 0..4 {
             let dx = (hi[i] - lo[i]) / (2.0 * d);

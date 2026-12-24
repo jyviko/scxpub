@@ -1,5 +1,5 @@
 points 1
-pin bce254529d
+pin c72e97cac7
 
 point sweep_twisted
   note The unrounded design: V = A L = 1206.779667 at any twist, 18 faces.
@@ -979,7 +979,7 @@ point arc10_tips_nurbs
   param turns 0.5
   param twist 0.0
   param w 2.0
-  pin {"area":1423.1119889478737,"edges":56,"faces":21,"outcome":"valid","rank":4,"vertices":37,"volume":1892.3584035024319}
+  pin {"area":1423.1119889478737,"edges":56,"faces":21,"outcome":"valid","rank":4,"vertices":37,"volume":1892.3584035024323}
   expect match
 
 point arc10_roots
@@ -1823,7 +1823,7 @@ point arc30_cap1_nurbs
   param turns 0.5
   param twist 0.0
   param w 2.0
-  pin {"area":3877.214599963386,"edges":94,"faces":34,"outcome":"valid","rank":4,"vertices":62,"volume":5686.154964069163}
+  pin {"area":3877.214599963386,"edges":94,"faces":34,"outcome":"valid","rank":4,"vertices":62,"volume":5686.154964069162}
   expect match
   twin scx PF7124 verdict right=nurbs
   equivalence required the images are the same faces, so the rounded body is one solid: scx builds it from the images, as the pin does from both, and refuses the analytic faces

@@ -50,6 +50,7 @@ use scx_algo::krawczyk::{Invert, krawczyk_region, solve4};
 use scx_num::budget::{Budget, Stop};
 use scx_num::domain::ParamDomain;
 use scx_num::extent2d::Extent2d;
+use scx_num::fmath;
 use scx_num::interval::Ivl;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
@@ -446,6 +447,230 @@ fn proved_tangency([a, b]: [&Surface; 2], uv: [Point2; 2]) -> Option<[Extent2d; 
     boxes(&proved.root)
 }
 
+/// The rounding allowed a computed point `p` (the march's allowance, as the contact test's).
+pub(crate) fn rounding(p: Point3) -> f64 {
+    1024.0 * f64::EPSILON * p.x.abs().max(p.y.abs()).max(p.z.abs())
+}
+
+/// The sectors about a crossing node of `a` and `b` that hold one branch each (row PF7503):
+/// the quadrants between two axes of the common tangent plane, along the first of which the
+/// height of `a` over `b` curves up and along the second down, everywhere within a reach.
+struct Sectors {
+    axes: [Vec3; 2],
+    /// The least curvature along either axis, a lower bound.
+    least: f64,
+    /// The most the height's slope is off the form's along a ray from the node: the common
+    /// normals' own turn and each surface's jumps at the knot lines within the reach.
+    slope: f64,
+    /// The most the two heights are apart over the node's point, their rounding with it.
+    gap: f64,
+    /// The uv box on each surface that is a chart of it over the reach.
+    charts: [Extent2d; 2],
+}
+
+impl Sectors {
+    /// The sectors about `end` within `reach`, `None` where they are not proved, to be read
+    /// from `nearest` outward.
+    ///
+    /// The relative second fundamental form is enclosed over all of both surfaces within the
+    /// reach, each knot piece by its own formula ([`Surface::jet_over`]'s hull): the axes'
+    /// signs so hold in every pair of pieces that meets there, not in the one the node was
+    /// found from. That form bounds the height between pieces but for the jump of its gradient
+    /// across their knot line, which is bounded from both pieces and kept (`slope`).
+    ///
+    /// The box read on each surface ([`ball_box`]'s, a guess from the partials at the node
+    /// alone) must be proved a chart of the surface over the whole disc of the reach about the
+    /// node ([`covers`]): a piece past a knot whose parameter runs slower would reach beyond
+    /// the box, and what it does there would go unread. Where it is not, none is proved.
+    /// A box cut by a side of its extent would leave pieces past a seam unread: none is
+    /// proved. A node on a seam stays refused for its branches too: those that reach it from
+    /// the seam's far side would be cut there as seam ends beside the node.
+    fn of(
+        [a, b]: [&Surface; 2],
+        [ae, be]: [&Extent2d; 2],
+        end: &TouchEnd,
+        reach: f64,
+        nearest: f64,
+    ) -> Option<Self> {
+        let [ua, ub] = end.uv;
+        let t = turn(a, ua)?;
+        let e1 = Vec3::from(t.su.normalized()?);
+        let frame @ [_, e2, _] = [e1, t.n.cross(e1), t.n];
+        let around = |s: &Surface, e: &Extent2d, uv: Point2| {
+            ball_box(s, uv, reach).filter(|bx| bx.is_contained_by(e, 0.0))
+        };
+        let (ba, bb) = (around(a, ae, ua)?, around(b, be, ub)?);
+        // The feet lie off the node's point by this in the plane.
+        let feet = [a.point(ua), b.point(ub)];
+        let slack = rounding(end.point);
+        let aside = |p: Point3| {
+            let d = p - end.point;
+            fmath::hypot(d.dot(e1), d.dot(e2))
+        };
+        let off = aside(feet[0]).max(aside(feet[1])) + slack;
+        if !(covers(a, ba, ua, frame, reach + off) && covers(b, bb, ub, frame, reach + off)) {
+            return None;
+        }
+        let ha = height_hessian_over(a, ba, frame)?;
+        let hb = height_hessian_over(b, bb, frame)?;
+        let m = [ha[0] - hb[0], ha[1] - hb[1], ha[2] - hb[2]];
+        // The middle form's own axes.
+        let [m0, m1, m2] = m.map(Ivl::mid);
+        let turned = 0.5 * fmath::atan2(2.0 * m1, m0 - m2);
+        let (c, s) = (fmath::cos(turned), fmath::sin(turned));
+        let along = |x: f64, y: f64| {
+            let (x, y) = (Ivl::from(x), Ivl::from(y));
+            x * x * m[0] + Ivl::from(2.0) * x * y * m[1] + y * y * m[2]
+        };
+        let (up, down) = (along(c, s), along(-s, c));
+        let least = up.lo.min(-down.hi);
+        if least.is_nan() || least <= 0.0 {
+            return None;
+        }
+        let want = least * nearest / 64.0;
+        let normal = |s: &Surface, uv: Point2| s.normal(uv, [Approach::Above; 2]);
+        // Two unit normals' heights differ in gradient by at most this in the plane across
+        // `t.n` ([`corner::creased`]'s jump).
+        let apart = |p: Vec3, q: Vec3| {
+            let den = (p.dot(t.n) * q.dot(t.n)).abs();
+            (den > 0.0).then(|| p.cross(q).length() / den + 64.0 * f64::EPSILON)
+        };
+        let (na, nb) = (normal(a, ua)?.as_vec(), normal(b, ub)?.as_vec());
+        // The gradients are the feet's: over the node's point each is off by its form's most
+        // over that step, and the heights by the slopes'.
+        let most = |h: [Ivl; 3]| h[0].mag() + 2.0 * h[1].mag() + h[2].mag();
+        let slope = apart(na, nb)?
+            + (most(ha) + most(hb)) * off
+            + corner::creased(a, ba, t.n, want)?
+            + corner::creased(b, bb, t.n, want)?;
+        let gap = (feet[0] - feet[1]).length()
+            + slack
+            + off * (apart(na, t.n)? + apart(nb, t.n)? + slope);
+        Some(Self {
+            axes: [e1 * c + e2 * s, e2 * c - e1 * s],
+            least,
+            slope,
+            gap,
+            charts: [ba, bb],
+        })
+    }
+
+    /// The sector the vector `d` from the node lies in, `None` where one within `err` of it
+    /// may lie on an axis.
+    fn holds(&self, d: Vec3, err: f64) -> Option<[bool; 2]> {
+        let x = self.axes.map(|a| d.dot(a));
+        x.iter().all(|x| x.abs() > err).then(|| x.map(|x| x > 0.0))
+    }
+
+    /// The distance from the node past which no curve crosses an axis: along one the height
+    /// is `least r^2 / 2` at least, less the gap and the slope the node was proved within.
+    fn clear(&self) -> f64 {
+        (self.slope + (self.slope * self.slope + 2.0 * self.least * self.gap).sqrt()) / self.least
+    }
+}
+
+/// Whether the uv box `bx` about `uv` on `s` is a chart of `s` over the whole disc of radius
+/// `r` about `s(uv)` in the plane of `frame`'s first two axes: every point of the disc is
+/// under one point of `s` with parameters in the box.
+///
+/// Over the box the plane's coordinates have the Jacobian `A`, enclosed over every piece at
+/// once. Between any two parameters of the box they differ by a mean of it, a matrix of that
+/// enclosure whichever knot lines lie between, and all of those are regular
+/// ([`plane_inverse`]): no two share a place. A place within `r` of the node's is a step
+/// `A^-1` of it away in the parameters, bounded here short of every side: the box's boundary
+/// lies off the disc, so the disc, which holds the node's place, lies in the box's image.
+fn covers(s: &Surface, bx: Extent2d, uv: Point2, frame: [Vec3; 3], r: f64) -> bool {
+    let Some(inv) = s.jet_over(bx).and_then(|j| plane_inverse(&j, frame)) else {
+        return false;
+    };
+    let step = |x: Ivl, y: Ivl| r * fmath::hypot(x.mag(), y.mag()) * (1.0 + 16.0 * f64::EPSILON);
+    let within = |x: f64, lo: f64, hi: f64, step: f64| step < (x - lo).min(hi - x);
+    within(uv.x, bx.x_min(), bx.x_max(), step(inv[0], inv[2]))
+        && within(uv.y, bx.y_min(), bx.y_max(), step(inv[1], inv[3]))
+}
+
+/// A point of an arm of a node ([`one_each`]): its parameters on the first surface, its place
+/// and its distance bound to the intersection.
+pub(crate) type ArmPoint = (Point2, Point3, f64);
+
+/// Whether the curves `arms`, each its points outward from the crossing node `end` with
+/// their bounds, are its four branches: one in each of the four sectors about it
+/// ([`Sectors`]). An arm is told by its first point past the crowd (`far`) and past the
+/// distance the node's own gap leaves its branches unparted, where it is surely in one
+/// sector; the sectors are then proved out to the farthest such point. The arm must run on
+/// the two sheets they are proved for: its parameters lie in the first surface's chart up to
+/// that point, and the point's foot on the second lies in that one's, within its bound. (A
+/// sheet of either surface that passes the same place elsewhere holds other curves.)
+///
+/// # Errors
+///
+/// [`SsiError::Budget`] and [`SsiError::Stopped`] from the feet's inversions.
+pub(crate) fn one_each(
+    s: [&Surface; 2],
+    e: [&Extent2d; 2],
+    end: &TouchEnd,
+    far: f64,
+    arms: &[Vec<ArmPoint>],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, SsiError> {
+    let slack = rounding(end.point);
+    let Some(near) = Sectors::of(s, e, end, end.err, end.err) else {
+        return Ok(false);
+    };
+    let from = far.max(near.clear());
+    // Each arm up to its witness, that point the last.
+    let first = |a: &Vec<ArmPoint>| {
+        let k = a.iter().position(|&(_, p, err)| {
+            let (d, err) = (p - end.point, err + slack);
+            d.length() > from + err && near.holds(d, err).is_some()
+        })?;
+        a.get(..=k).map(<[ArmPoint]>::to_vec)
+    };
+    let Some(runs) = arms.iter().map(first).collect::<Option<Vec<_>>>() else {
+        return Ok(false);
+    };
+    let witnesses: Vec<ArmPoint> = runs.iter().filter_map(|r| r.last().copied()).collect();
+    let points: Vec<(Vec3, f64)> = (witnesses.iter())
+        .map(|&(_, p, err)| (p - end.point, err + slack))
+        .collect();
+    let reach = (points.iter()).fold(far, |m, (d, err)| m.max(d.length() + err));
+    let nearest = (points.iter()).fold(reach, |m, (d, err)| m.min(d.length() - err));
+    let Some(whole) = Sectors::of(s, e, end, reach, nearest) else {
+        return Ok(false);
+    };
+    let [ca, cb] = whole.charts;
+    let on_first = (runs.iter().flatten()).all(|&(uv, _, _)| ca.contains_point(uv, 0.0));
+    if !(nearest > whole.clear() && four(&whole, &points) && on_first) {
+        return Ok(false);
+    }
+    for (_, p, err) in witnesses {
+        let foot = match s[1].invert(p, None, Some(e[1]), budget, stop) {
+            Ok(f) => f.into_foot().at,
+            Err(SurfaceError::Exhausted(x)) => return Err(SsiError::Budget(x)),
+            Err(SurfaceError::Stopped) => return Err(SsiError::Stopped),
+            // No foot: the arm is not shown to run on the sheet.
+            Err(_) => return Ok(false),
+        };
+        let near = (s[1].point(foot) - p).length() <= err + slack;
+        if !(near && cb.contains_point(foot, 0.0)) {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// Whether `points`, vectors from the node with their bounds, are four, one a sector.
+fn four(sectors: &Sectors, points: &[(Vec3, f64)]) -> bool {
+    let held: Option<Vec<[bool; 2]>> = (points.iter())
+        .map(|&(d, err)| sectors.holds(d, err))
+        .collect();
+    held.is_some_and(|mut held| {
+        held.sort_unstable();
+        held == [[false; 2], [false, true], [true, false], [true; 2]]
+    })
+}
+
 /// A uv box about `uv` on `s` that holds every point of the surface within `reach` of
 /// `s(uv)`, from the first form `G` of the parameters there: to first order the steps that
 /// move the point by at most `reach` are the ellipse `dᵀ G d <= reach²`, whose box has the
@@ -501,27 +726,37 @@ pub fn height_hessian_over(s: &Surface, bx: Extent2d, frame: [Vec3; 3]) -> Optio
     height_hessian_of(&s.jet_over(bx)?, frame)
 }
 
-/// [`height_hessian_over`] from the enclosed jet `j` of a surface over a box (one piece's
-/// polynomial continued past it, [`scx_surface::patch::Patch::jet`], as well as the
-/// surface's own).
-pub(crate) fn height_hessian_of(
-    j: &scx_surface::patch::Jet,
-    [e1, e2, n]: [Vec3; 3],
-) -> Option<[Ivl; 3]> {
-    let iv = |v: Vec3| Vec3::new(Ivl::from(v.x), Ivl::from(v.y), Ivl::from(v.z));
-    let (e1, e2, n) = (iv(e1), iv(e2), iv(n));
-    // A = [[Su.e1, Su.e2], [Sv.e1, Sv.e2]] and its inverse.
+/// A vector as intervals.
+fn over(v: Vec3) -> Vec3<Ivl> {
+    Vec3::new(Ivl::from(v.x), Ivl::from(v.y), Ivl::from(v.z))
+}
+
+/// The inverse of `A = [[S_u . e1, S_u . e2], [S_v . e1, S_v . e2]]`, row by row, over the
+/// enclosed jet `j`; `None` where a matrix of the enclosure may be singular.
+fn plane_inverse(j: &scx_surface::patch::Jet, [e1, e2, _]: [Vec3; 3]) -> Option<[Ivl; 4]> {
+    let (e1, e2) = (over(e1), over(e2));
     let (a11, a12, a21, a22) = (j.su.dot(e1), j.su.dot(e2), j.sv.dot(e1), j.sv.dot(e2));
     let det = a11 * a22 - a12 * a21;
     if !(det.lo > 0.0 || det.hi < 0.0) {
         return None;
     }
-    let inv = [
+    Some([
         a22 / det,
         Ivl::from(0.0) - a12 / det,
         Ivl::from(0.0) - a21 / det,
         a11 / det,
-    ];
+    ])
+}
+
+/// [`height_hessian_over`] from the enclosed jet `j` of a surface over a box (one piece's
+/// polynomial continued past it, [`scx_surface::patch::Patch::jet`], as well as the
+/// surface's own).
+pub(crate) fn height_hessian_of(
+    j: &scx_surface::patch::Jet,
+    frame @ [e1, e2, n]: [Vec3; 3],
+) -> Option<[Ivl; 3]> {
+    let inv = plane_inverse(j, frame)?;
+    let (e1, e2, n) = (over(e1), over(e2), over(n));
     let (gu, gv) = (j.su.dot(n), j.sv.dot(n));
     let y1 = inv[0] * gu + inv[1] * gv;
     let y2 = inv[2] * gu + inv[3] * gv;
@@ -780,6 +1015,208 @@ mod tests {
         assert_eq!(c, Contact::Crossing);
     }
 
+    /// The saddle `z = k x y` over `|x|, |y| <= 1` in four bilinear pieces that meet at the
+    /// node, the one over `x, y > 0` with the slope `bend` in place of `k`.
+    fn pieced_saddle(k: f64, bend: f64) -> Surface {
+        let mut pts = Vec::new();
+        for x in [-1.0, 0.0, 1.0] {
+            for y in [-1.0, 0.0, 1.0] {
+                let k = if x > 0.0 && y > 0.0 { bend } else { k };
+                pts.push([x, y, k * x * y]);
+            }
+        }
+        let knots = || KnotVector::new(1, vec![0.0, 0.0, 0.5, 1.0, 1.0]).unwrap();
+        let net = Net::new(3, 3, pts).unwrap();
+        Surface::Nurbs(Arc::new(
+            NurbsSurface::new(knots(), knots(), net, None).unwrap(),
+        ))
+    }
+
+    /// Row PF7503: the four branches of a crossing node lie one in each sector its form
+    /// gives, the sectors read in every knot piece that meets there. The section of the
+    /// saddle `z = x y` with the ground is the two axes. A missing arm, a fifth, or two in
+    /// one sector are no such four, and nor is any where one piece bends the other way:
+    /// `z = -x y` there, which the piece the node is found from does not show.
+    #[test]
+    fn a_node_s_branches_lie_one_in_each_sector_of_every_piece() {
+        let e = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
+        let end = TouchEnd {
+            point: Point3::new(0.0, 0.0, 0.0),
+            uv: [Point2::new(0.5, 0.5), Point2::new(0.0, 0.0)],
+            err: RES,
+        };
+        let arm = |x: f64, y: f64| {
+            let at = |t: f64| {
+                let (x, y) = (x * t, y * t);
+                let uv = Point2::new(0.5 * (x + 1.0), 0.5 * (y + 1.0));
+                (uv, Point3::new(x, y, 0.0), 1e-9)
+            };
+            vec![at(0.0), at(1e-7), at(1e-3), at(1e-2)]
+        };
+        let judged = |bend: f64, arms: &[Vec<ArmPoint>]| {
+            one_each(
+                [&pieced_saddle(1.0, bend), &ground()],
+                [&e, &plane_extent()],
+                &end,
+                1e-7,
+                arms,
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )
+            .unwrap()
+        };
+        let four = [arm(1.0, 0.0), arm(0.0, 1.0), arm(-1.0, 0.0), arm(0.0, -1.0)];
+        assert!(judged(1.0, &four));
+        assert!(!judged(1.0, &four[..3]), "a branch missing");
+        let mut five = four.to_vec();
+        five.push(arm(1.0, 0.1));
+        assert!(!judged(1.0, &five), "a fifth");
+        let mut twice = four.to_vec();
+        twice[3] = arm(1.0, 0.1);
+        assert!(!judged(1.0, &twice), "two in one sector");
+        assert!(!judged(-1.0, &four), "a piece that bends the other way");
+        // The same places reached at parameters far from the node's: another sheet's.
+        let mut away = four;
+        for (uv, _, _) in &mut away[0] {
+            uv.x += 0.4;
+        }
+        assert!(!judged(1.0, &away), "an arm on another sheet");
+    }
+
+    /// `S(u, v) = (x(u), v, g(x(u)) v)` over `|u|, |v| <= 1` in bilinear pieces, `x = u` for
+    /// `u >= 0` and `speed u` below; `g(x) = x` down to `x = bend_at`, and on from there with
+    /// the slope `then`.
+    fn two_speeds(speed: f64, bend_at: f64, then: f64) -> Surface {
+        let mut pts = Vec::new();
+        for x in [-speed, bend_at, 0.0, 1.0] {
+            let g = if x < bend_at {
+                bend_at + then * (x - bend_at)
+            } else {
+                x
+            };
+            pts.extend([-1.0, 1.0].map(|v| [x, v, g * v]));
+        }
+        let us = KnotVector::new(1, vec![-1.0, -1.0, bend_at / speed, 0.0, 1.0, 1.0]).unwrap();
+        let vs = KnotVector::new(1, vec![-1.0, -1.0, 1.0, 1.0]).unwrap();
+        let net = Net::new(4, 2, pts).unwrap();
+        Surface::Nurbs(Arc::new(NurbsSurface::new(us, vs, net, None).unwrap()))
+    }
+
+    /// The sectors are read over a uv box that must hold the whole reach on the surface. The
+    /// saddle `z = g(x) y` runs at 3/8 the speed past its knot line through the node, and
+    /// `g` turns back at `x = -0.007875`, so the section with the ground has a second
+    /// crossing at `x = -0.008859375`, within the reach of witnesses 0.01 out. The box made
+    /// from the partials on the node's fast side is 0.02 to each side, short of `u = -0.021`
+    /// where `g` turns: it shows neither the turn nor that it stops short. The join is
+    /// withheld, for a `g` that goes on straight as well, whose box shows the same. Where the
+    /// box holds the reach (one speed, or 0.8 of it) the turn is read, and the plain saddle's
+    /// four branches are taken.
+    #[test]
+    fn a_node_s_sectors_are_read_over_the_whole_reach_past_a_change_of_speed() {
+        let e = Extent2d::from_bounds(-1.0, -1.0, 1.0, 1.0).unwrap();
+        let end = TouchEnd {
+            point: Point3::ORIGIN,
+            uv: [Point2::new(0.0, 0.0); 2],
+            err: RES,
+        };
+        let judged = |speed: f64, then: f64| {
+            let s = two_speeds(speed, -0.007_875, then);
+            let arm = |x: f64, y: f64| {
+                let at = |t: f64| {
+                    let (x, y) = (x * t, y * t);
+                    let u = if x < 0.0 { x / speed } else { x };
+                    let p = Point3::new(x, y, 0.0);
+                    assert!((s.point(Point2::new(u, y)) - p).length() < 0.02);
+                    (Point2::new(u, y), p, 1e-9)
+                };
+                vec![at(0.0), at(1e-7), at(0.01)]
+            };
+            one_each(
+                [&s, &ground()],
+                [&e, &plane_extent()],
+                &end,
+                1e-7,
+                &[arm(1.0, 0.0), arm(0.0, 1.0), arm(-1.0, 0.0), arm(0.0, -1.0)],
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )
+            .unwrap()
+        };
+        assert!(!judged(0.375, -8.0), "a second crossing past the box");
+        assert!(!judged(0.375, 1.0), "a box not shown to hold the reach");
+        assert!(!judged(1.0, -8.0), "a second crossing in the box");
+        assert!(!judged(0.8, -8.0), "a second crossing in the box");
+        assert!(judged(1.0, 1.0));
+        assert!(judged(0.8, 1.0));
+        // The box alone withholds them, before any arm is looked at.
+        let read = |speed: f64| {
+            let s = two_speeds(speed, -0.007_875, 1.0);
+            let e = [&e, &plane_extent()];
+            Sectors::of([&s, &ground()], e, &end, 0.01, 0.01).is_some()
+        };
+        assert!(read(0.8) && !read(0.375));
+    }
+
+    /// The roof `z = max(0, u)` on a net sheared into a zigzag, `x = u + w(v)` with `w`
+    /// turning between -0.1 and 0.1 at every knot: its ridge `u = 0` crosses the straight
+    /// line `x = 0` once in each of its pieces. The slope of the height along that line jumps
+    /// at each of them and at the knots between, and [`corner::creased`] bounds all of it.
+    #[test]
+    fn a_zigzag_ridge_jumps_the_slope_once_a_piece() {
+        const TURNS: usize = 8;
+        let vs: Vec<f64> = (0..=TURNS).map(|k| k as f64 / TURNS as f64).collect();
+        let shear = |k: usize| if k.is_multiple_of(2) { -0.1 } else { 0.1 };
+        let mut pts = Vec::new();
+        for u in [-1.0_f64, 0.0, 1.0] {
+            pts.extend((vs.iter().enumerate()).map(|(k, v)| [u + shear(k), *v, u.max(0.0)]));
+        }
+        let us = KnotVector::new(1, vec![-1.0, -1.0, 0.0, 1.0, 1.0]).unwrap();
+        let ends = |v: &[f64]| [&[0.0], v, &[1.0]].concat();
+        let s = Surface::Nurbs(Arc::new(
+            NurbsSurface::new(
+                us,
+                KnotVector::new(1, ends(&vs)).unwrap(),
+                Net::new(3, TURNS + 1, pts).unwrap(),
+                None,
+            )
+            .unwrap(),
+        ));
+        // The height over (0, v): z = max(0, -w(v)), a tooth of slope 0.2 TURNS a piece.
+        let slope = 0.2 * TURNS as f64;
+        let teeth = |v: f64| {
+            let t = v * TURNS as f64;
+            let k = (t.floor() as usize).min(TURNS - 1);
+            let w = shear(k) + (t - k as f64) * (shear(k + 1) - shear(k));
+            (-w).max(0.0)
+        };
+        let n = 1000 * TURNS;
+        let at = |i: usize| teeth(i as f64 / n as f64);
+        let jumps: f64 = (1..n)
+            .map(|i| (at(i + 1) - 2.0 * at(i) + at(i - 1)).abs() * n as f64)
+            .sum();
+        assert!(jumps > slope * TURNS as f64, "{jumps}");
+        let bx = Extent2d::from_bounds(-0.5, 0.0, 0.5, 1.0).unwrap();
+        let bound = corner::creased(&s, bx, Vec3::new(0.0, 0.0, 1.0), 1e-3).unwrap();
+        assert!(bound >= jumps, "{bound} for {jumps}");
+    }
+
+    /// Two planes of slopes 0 and 1 that meet along a knot line: the height's slope jumps by
+    /// 1 there, where the sine of the normals' turn is 0.707.
+    #[test]
+    fn a_ridge_s_jump_is_its_slopes_difference() {
+        let pts = [-1.0_f64, 0.0, 1.0]
+            .iter()
+            .flat_map(|x| [[*x, 0.0, x.max(0.0)], [*x, 1.0, x.max(0.0)]])
+            .collect();
+        let us = KnotVector::new(1, vec![-1.0, -1.0, 0.0, 1.0, 1.0]).unwrap();
+        let vs = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let net = Net::new(3, 2, pts).unwrap();
+        let s = Surface::Nurbs(Arc::new(NurbsSurface::new(us, vs, net, None).unwrap()));
+        let bx = Extent2d::from_bounds(-0.5, 0.0, 0.5, 1.0).unwrap();
+        let jump = corner::creased(&s, bx, Vec3::new(0.0, 0.0, 1.0), 1e-3).unwrap();
+        assert!((1.0..1.0 + 1e-9).contains(&jump), "{jump}");
+    }
+
     /// At a patch's domain corner the ball's box lies mostly past the domain, where the
     /// patch's extension folds: `x(u) = u + u^2` read past `u = 0` turns back at
     /// `u = -1/2`, so the xy plane is no chart over the whole box. Cut to the domain (as a
@@ -820,7 +1257,7 @@ mod tests {
             on_ground(&roller(1.0 + 3.0 * RES), &turn_extent(), at),
             None
         );
-        let (s, c) = scx_num::fmath::sin_cos(10f64.to_radians());
+        let (s, c) = fmath::sin_cos(10f64.to_radians());
         let tilted = Surface::Plane(Plane::new(
             Frame::new(
                 Point3::ORIGIN,
@@ -844,7 +1281,7 @@ mod tests {
             Cone::new(
                 Frame::WORLD,
                 Length::from_mm(50.0),
-                scx_num::fmath::atan(0.5),
+                fmath::atan(0.5),
                 Sense::Forward,
             )
             .unwrap(),
