@@ -94,7 +94,9 @@
 //! do not cross. Every other far pair is asked as before, from the pass's whole budget.
 //!
 //! **Not decided here.** A pair the crossing test leaves undecided is not a refusal (the
-//! blend is built, as before the check; a grown wall's pair is owed). A cavity or a loose solid wholly inside the region a
+//! blend is built, as before the check; a grown wall's pair is owed), unless the caller's budget
+//! is what ran out on it: with no crossing found, that is said ([`InsertError::Exhausted`]). A
+//! grown wall's pair is owed then too. A cavity or a loose solid wholly inside the region a
 //! round takes crosses no face: its place is asked of the finished blend ([`crate::nested`],
 //! row PF7378).
 
@@ -106,7 +108,7 @@ use scx_brep::{
     Brep, Changes, EdgeId, EdgeShape, Entity, Face, FaceId, FaceRecord, FaceSide, LoopRecord,
     Region, RegionId, UseGeom, UvSide, VertexId,
 };
-use scx_check::{CheckError, Finding, Undecided};
+use scx_check::{CheckError, Finding, Undecided, Why};
 use scx_curve::{Curve, CurveError, Inversion};
 use scx_num::budget::{Budget, Exhausted, Stop};
 use scx_num::cert::{DecisionSite, Owed};
@@ -816,9 +818,12 @@ pub(crate) fn breaks(
         cx.settle(asked, None)
     };
     // a wall a round grew is clear of what lies beside it only where that is proved
-    for pair in &open {
+    let mut spent = false;
+    for (pair, lost) in &open {
         if let Some(&(wall, _)) = grown.get(pair) {
             cx.defer_at(Owed::CrossPairs, Some(Entity::Face(wall)));
+        } else {
+            spent |= lost;
         }
     }
     if !near.is_empty() {
@@ -869,7 +874,14 @@ pub(crate) fn breaks(
             .find_map(|&(a, b, at, depth)| grown.get(&(a, b)).map(|&(_, by)| (a, by, at, depth)))
     };
     let Some((face, by, at, depth)) = own.or_else(walls) else {
-        return Ok(());
+        // a pair no debt stands for, lost to the caller's budget: a larger one asks it again
+        return if spent {
+            Err(InsertError::Exhausted(Exhausted {
+                limit: budget.limit(),
+            }))
+        } else {
+            Ok(())
+        };
     };
     let across: Vec<FaceId> = crossed
         .iter()
@@ -1010,13 +1022,29 @@ fn grown_pairs(
     pairs
 }
 
-/// What [`far_crossings`] found, and the pairs it left undecided.
-type Crossings = (Vec<Finding>, Vec<(FaceId, FaceId)>);
+/// What [`far_crossings`] found, and the pairs it left undecided, each with whether the caller's
+/// budget is what ran out on it.
+type Crossings = (Vec<Finding>, Vec<((FaceId, FaceId), bool)>);
+
+/// The pair `u` leaves undecided, and whether for the budget it was asked with
+/// ([`Why::Exhausted`]: a larger one grants it more).
+fn left_open(u: &Undecided) -> Option<((FaceId, FaceId), bool)> {
+    match *u {
+        Undecided::FacesCross { a, b, why, .. } | Undecided::ShellsTouch { a, b, why, .. } => {
+            Some(((a, b), why == Why::Exhausted))
+        }
+        Undecided::SsiRefused { a, b, .. } | Undecided::FacesTangent { a, b, .. } => {
+            Some(((a, b), false))
+        }
+        _ => None,
+    }
+}
 
 /// The crossings of the far pairs `far` (from the pass's whole budget) and the partner pairs
 /// `partners` (at most `NEIGHBOUR_WORK` each on average, module docs, row NP1) of `out`,
 /// asked with the general intersector's march `march`: the far pairs' findings, then the
-/// partner pairs'; and the pairs of `far` left undecided.
+/// partner pairs'; and the pairs of `far` left undecided, with those of `partners` that what was
+/// left of the budget, not their own cap, cut short.
 fn far_crossings(
     out: &Brep,
     far: &[(FaceId, FaceId)],
@@ -1027,24 +1055,19 @@ fn far_crossings(
 ) -> Result<Crossings, InsertError> {
     let (mut found, undecided) =
         scx_check::faces_cross_pairs_marched(out, far, march, budget, stop).map_err(lift)?;
-    let open = undecided
-        .iter()
-        .filter_map(|u| match *u {
-            Undecided::FacesCross { a, b, .. }
-            | Undecided::ShellsTouch { a, b, .. }
-            | Undecided::SsiRefused { a, b, .. }
-            | Undecided::FacesTangent { a, b, .. } => Some((a, b)),
-            _ => None,
-        })
-        .collect();
+    let mut open: Vec<_> = undecided.iter().filter_map(left_open).collect();
     if !partners.is_empty() {
         let cap = NEIGHBOUR_WORK
             .saturating_mul(partners.len() as u64)
             .min(budget.remaining());
         let mut share = Budget::new(cap);
-        let (more, _undecided) =
+        let (more, undecided) =
             scx_check::faces_cross_pairs_marched(out, partners, march, &mut share, stop)
                 .map_err(lift)?;
+        // under its own cap the share is what was left of the caller's budget
+        if cap < NEIGHBOUR_WORK.saturating_mul(partners.len() as u64) {
+            open.extend(undecided.iter().filter_map(left_open).filter(|o| o.1));
+        }
         // the share is at most what was left, so this charge fits
         budget.record(share.used());
         found.extend(more);
@@ -1396,26 +1419,34 @@ mod tests {
                     .any(|(&(a, b), &(wall, _))| (a == end || b == end) && bored(wall)),
                 "turn {turn}: {pairs:?}"
             );
-            // asked, every pair is decided; with no work to ask them each grown wall owes the
-            // proof, on itself, and nothing else does
-            let owed = |mut budget: Budget| -> BTreeSet<FaceId> {
+            // asked, every pair is decided; with no work to ask them the pairs of the round itself
+            // say so, and each grown wall owes the proof, on itself, and nothing else does
+            let owed = |mut budget: Budget| -> (Result<(), InsertError>, BTreeSet<FaceId>) {
                 let mut plain = scx_brep::op::PlainCx::new();
                 let mut cx = plain.cx(&doc);
                 let mark = cx.scratch.owed_mark();
                 let changes = &done.done.changes;
-                breaks(out, changes, &done.made, &done.fills, &mut budget, &mut cx).unwrap();
+                let said = breaks(out, changes, &done.made, &done.fills, &mut budget, &mut cx);
                 let notes = cx.scratch.take_owed(mark);
-                notes
+                let walls = notes
                     .iter()
                     .map(|n| match (n.owed, n.at) {
                         (Owed::CrossPairs, Some(Entity::Face(f))) => f,
                         _ => panic!("turn {turn}: {n:?}"),
                     })
-                    .collect()
+                    .collect();
+                (said, walls)
             };
             let walls: BTreeSet<FaceId> = pairs.values().map(|&(wall, _)| wall).collect();
-            assert_eq!(owed(Budget::unlimited()), BTreeSet::new(), "turn {turn}");
-            assert_eq!(owed(Budget::new(0)), walls, "turn {turn}");
+            let (said, owing) = owed(Budget::unlimited());
+            said.unwrap();
+            assert_eq!(owing, BTreeSet::new(), "turn {turn}");
+            let (said, owing) = owed(Budget::new(0));
+            assert!(
+                matches!(said, Err(InsertError::Exhausted(_))),
+                "turn {turn}: {said:?}"
+            );
+            assert_eq!(owing, walls, "turn {turn}");
         }
     }
 

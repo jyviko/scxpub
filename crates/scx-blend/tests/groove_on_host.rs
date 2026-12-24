@@ -21,6 +21,7 @@
 )]
 
 use core::f64::consts::PI;
+use std::sync::Arc;
 
 use scx_blend::{BlendAsk, Chamfer, InsertError, Size, blend};
 use scx_boolean::{BooleanOp, boolean};
@@ -31,6 +32,7 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Owed, Proofs};
 use scx_num::fmath;
 use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs_surface::{Net, ParamAxis};
 use scx_surface::Surface;
 use scx_surface::blend::Section;
 
@@ -447,20 +449,152 @@ fn a_turned_slit_leaves_the_toruss_own_seams() {
     }
 }
 
-/// Row `PF7435`: the turned slits at and past the wrap. The volumes come out within 2.6e-4 of the truth, but the
-/// torus against a bevel whose rail closes is not decided: by the full check at 15 and 20 degrees,
-/// and at 5 by the union itself or the check, whichever slab the walls were cut by. Untilted
-/// ([`a_slit_torus_past_the_closing_size_is_decided_under_sample`]) the same pair is decided.
+/// Row `PF7435`: the turned slits past the wrap. The torus face left is 1.02 turns long, since the
+/// slit's sides lean past each other, and is asked over one turn of it: a rail past that turn's end
+/// was met again at the other, with no band there, and the torus against its bevel was undecided.
 #[test]
-#[ignore = "PF7435: the torus against a turned slit's closing bevel is left undecided"]
 fn a_turned_slits_bevels_that_run_round_are_decided() {
+    turned_at_union(15.0, (6.15, 5.0), 1.5, Proofs::Sample, 69_010.530_02);
+}
+
+/// 2.4e-5 past the wrap a long rail of each bevel gets no band (row `PF7774`); at 5 degrees the
+/// union refuses the torus against a bevel (row `PF7775`); at 20 the long rail's band needs more
+/// pieces than are tried (row `PF8294`).
+#[test]
+#[ignore = "PF7774, PF7775, PF8294: no band along a rail at 15 and 20 degrees, a union refused at 5"]
+fn the_other_turned_slits_whose_bevels_run_round_are_decided() {
     for (tilt, s, want) in [
         (15.0, 1.412_966, 69_019.163_01),
         (5.0, 1.5, 69_010.202),
-        (15.0, 1.5, 69_010.530_02),
         (20.0, 1.5, 69_010.710_35),
     ] {
         turned_at_union(tilt, (6.15, 5.0), s, Proofs::Sample, want);
+    }
+}
+
+/// Row `PF7435`, the control: the slit at 15 degrees with a fold of one bevel, from under its rail,
+/// put up through the torus face 0.7 mm from the rail and back, where the face is asked a turn over from the
+/// rail's band. The crossing is found there.
+#[test]
+fn a_bevel_bent_through_the_torus_a_turn_over_from_its_band_is_found() {
+    // the fold's corners, off the rail along the ring and out of the tube
+    const FOLD: [[f64; 2]; 3] = [[-0.3, -0.8], [-1.0, 0.6], [-0.5, -1.4]];
+    let body = grooved_turned(true, 6.15, 5.0, 15.0, Proofs::Sample);
+    let (out, _) = chamfer_under(&body, &rims(&body), 1.5, Proofs::Sample).unwrap();
+    let torus = out
+        .faces()
+        .find(|f| matches!(f.surface(), Surface::Torus(_)))
+        .unwrap();
+    // the ring's turn at p from the torus's frame, and the unit steps along the ring and out of
+    // the tube
+    let turn = |p: Point3| fmath::atan2(p.x, -(p.y + 35.0)).rem_euclid(2.0 * PI) / (2.0 * PI);
+    let steps = |p: Point3| {
+        let (s, c) = fmath::sin_cos(turn(p) * 2.0 * PI);
+        let ring = Point3::new(35.0 * s, -35.0 - 35.0 * c, 0.0);
+        (
+            Vec3::new(c, s, 0.0),
+            (p - ring).normalized().unwrap().as_vec(),
+        )
+    };
+    // the strip asked a turn over: the window's turns past its first
+    let window = torus.uv_box().unwrap();
+    let strip = (window.x_min(), window.x_max() - 1.0);
+    assert!(strip.0 < strip.1, "{window:?}");
+    // the rail points at the tube's top near y = 3, each with its bevel: there the bevel runs down
+    // to its wall, where past y = 8 it ends on the other bevel. The torus lies at lower turns of
+    // the rail with the greater x
+    let (rail, bevel) = torus
+        .uses()
+        .filter_map(|u| {
+            let e = u.edge();
+            let other = e.fins().find(|f| f.face != torus.id())?.face;
+            let EdgeShape::Curve { curve, interval } = e.shape() else {
+                return None;
+            };
+            (0..=512)
+                .map(|i| curve.point(interval.min() + interval.length() * f64::from(i) / 512.0))
+                .filter(|p| p.z > 0.0)
+                .min_by(|p, q| (p.y - 3.0).abs().total_cmp(&(q.y - 3.0).abs()))
+                .filter(|p| (p.y - 3.0).abs() < 0.1)
+                .map(|p| (p, other))
+        })
+        .max_by(|(p, _), (q, _)| p.x.total_cmp(&q.x))
+        .unwrap();
+    // (the window may start at any turn)
+    let into = |t: f64| strip.0 + (t - strip.0).rem_euclid(1.0);
+    let (torus, rail_at) = (torus.id(), into(turn(rail)));
+    assert!(
+        strip.0 < rail_at && rail_at < strip.1,
+        "{rail_at} {strip:?}"
+    );
+
+    let twin = scx_bodyq::nurbs_twin_of(&out, &[bevel]).unwrap().body;
+    let Surface::Nurbs(net) = twin.face(bevel).unwrap().surface().clone() else {
+        panic!("no net");
+    };
+    // the bevel's chords cut in five; the fifth beside the rail stays, and its band with it
+    let across = net.domain().y_interval();
+    let net = [1.0, 2.0, 3.0, 4.0].iter().fold((*net).clone(), |n, k| {
+        n.insert_knot(ParamAxis::V, across.min() + across.length() * k / 5.0, 1)
+            .unwrap()
+    });
+    let cols = net.points().row(0).unwrap().len();
+    assert_eq!((net.degree(ParamAxis::V), cols), (1, 6));
+    let mut points = net.points().points().to_vec();
+    let at = |p: [f64; 3]| Point3::new(p[0], p[1], p[2]);
+    let off = |p: Point3| {
+        let r = fmath::hypot(p.x, p.y + 35.0) - 35.0;
+        (fmath::hypot(r, p.z) - 10.0).abs()
+    };
+    let bent = points
+        .chunks_mut(cols)
+        .map(|row| {
+            // the row's end on the torus first
+            let turned = off(at(row[0])) > off(at(row[5]));
+            if turned {
+                row.reverse();
+            }
+            let foot = at(row[0]);
+            let near = (1.0 - (foot - rail).length() / 2.5).max(0.0);
+            let (along, up) = steps(foot);
+            for (k, [x, y]) in (2..).zip(FOLD) {
+                let to = foot + along * x + up * y;
+                let p = at(row[k]) + (to - at(row[k])) * near;
+                row[k] = [p.x, p.y, p.z];
+            }
+            if turned {
+                row.reverse();
+            }
+            near
+        })
+        .fold(0.0, f64::max);
+    assert!(bent > 0.5, "{bent}");
+    let points = Net::new(points.len() / cols, cols, points).unwrap();
+    let mut d = twin.edit();
+    d.edit_face(bevel, |f| {
+        f.surface = Surface::Nurbs(Arc::new(net.with_points(points).unwrap()));
+    })
+    .unwrap();
+    let doc = Document::with_resolution(twin.resolution());
+    let planted = d.finish(&doc).map_err(|u| u.cause).unwrap().0;
+
+    for proofs in [Proofs::Sample, Proofs::Prove] {
+        let settings = Settings::new().with_proofs(proofs);
+        let (mut scratch, stop) = (Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let found = scx_check::check(&planted, &mut cx, scx_check::Scope::Full).unwrap();
+        let hit = found.list.iter().find_map(|f| match *f {
+            scx_check::Finding::FacesCross { a, b, witness, .. }
+                if [a, b].contains(&torus) && [a, b].contains(&bevel) =>
+            {
+                Some(witness)
+            }
+            _ => None,
+        });
+        let hit = hit.unwrap_or_else(|| panic!("{proofs:?}: {found:?}"));
+        let on = into(turn(hit));
+        assert!(strip.0 < on && on < strip.1, "{proofs:?}: {hit:?} at {on}");
+        assert!((hit - rail).length() > 0.1, "{proofs:?}: {hit:?}");
     }
 }
 
@@ -493,6 +627,23 @@ fn a_slit_torus_is_chamfered_at_option_f_under_prove() {
     torus_at_option_f(6.15, 5.0, 1.41, Proofs::Prove, 69019.201669);
     torus_at_option_f(6.15, 5.0, 1.42, Proofs::Prove, 69018.243199);
     torus_at_option_f(6.15, 5.0, 1.5, Proofs::Prove, 69010.15243);
+}
+
+/// Row `PF5548`: past the closing size one bevel closes on itself, and the other ends on that
+/// bevel's seam, within 1e-8 of it. The walk along the two bevels' meeting was moved across the
+/// seam first and stalled at the other's end with no step left to take, at 6 of 12 sizes from 1.42
+/// to 1.6 where the slit was cut under Sample and chamfered under Prove. These are two of them, and
+/// 1.55, a larger wrap. The volumes are those the same sizes had with both made under Prove, not an
+/// integrator's.
+#[test]
+fn a_slit_torus_s_bevels_meet_to_the_seam_of_one_and_the_end_of_the_other() {
+    for (s, want) in [
+        (1.46, 69014.291643),
+        (1.52, 69008.012717),
+        (1.55, 69004.715829),
+    ] {
+        torus_cut_under(Proofs::Sample, (6.15, 5.0), s, Proofs::Prove, want);
+    }
 }
 
 /// Row `PF7288`: the slit torus is one body wherever it stands and under either mode: the host,

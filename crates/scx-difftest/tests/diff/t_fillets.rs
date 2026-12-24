@@ -4680,7 +4680,19 @@ fn blend_on(
 /// Two pin-test chamfer pairs asked to mitre beside a far wall land as on their bodies on the NURBS twins (the mitre's clear gate read the far wall's surface kind and built the pair flush).
 #[test]
 fn saddle_mitres_beside_a_far_wall_hold_on_the_nurbs_twin() {
-    let keys = ["pt-0056cfff6f7efc83", "pt-3e02f0036037c067"];
+    hold_on_the_nurbs_twin(&["pt-0056cfff6f7efc83", "pt-3e02f0036037c067"]);
+}
+
+/// Row PF8248: a round and a chamfer of 1 along the curve two crossed cylinders meet in, which the other
+/// cylinder's seam cuts in two, run on past the seam on the nets as on the cylinders. The foot of the
+/// point on the seam is found at the net's other end from the edge's, which refused them.
+#[test]
+fn blends_over_the_other_cylinders_seam_hold_on_the_nurbs_twin() {
+    hold_on_the_nurbs_twin(&["pt-088ce3ee5229fc10", "pt-1eb2438bd17c225e"]);
+}
+
+/// Asserts that the pin-test blends `keys` land on the NURBS twins as on their bodies.
+fn hold_on_the_nurbs_twin(keys: &[&str]) {
     let watch = crate::form_twin::Watch::new(crate::form_twin::CALL_LIMIT);
     let cs: Vec<Call> = pt_calls()
         .into_iter()

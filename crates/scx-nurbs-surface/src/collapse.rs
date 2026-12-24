@@ -53,7 +53,9 @@ use scx_num::interval::Ivl;
 use scx_num::math::EFF_ZERO_SQ;
 use scx_nurbs::{Approach, MAX_DEGREE};
 
-use crate::{About, Boundary, CollapseCause, NurbsSurface, NurbsSurfaceError, ParamAxis, Result};
+use crate::{
+    About, Boundary, CollapseCause, Net, NurbsSurface, NurbsSurfaceError, ParamAxis, Result,
+};
 
 /// The directions a surface is collapsed along at a parameter point.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -462,33 +464,11 @@ impl<const D: usize> NurbsSurface<D> {
     /// product leaves the range its error is exact in.
     #[must_use]
     pub fn one_point_exactly(&self, axis: ParamAxis, at: f64) -> bool {
-        let across = self.knot_vector(other(axis));
-        let (p, n) = (across.degree(), across.point_count());
-        let k = across.knots();
-        // the row whose basis function is one at `at`, every other zero, on each nonempty span
-        // of the domain that ends there: `at` fills the row's inner knots, the span's own among them
-        #[allow(clippy::float_cmp)] // a row of the net is met at the knot itself
-        let row_of = |span: usize| -> Option<Option<usize>> {
-            let (lo, hi) = (*k.get(span)?, *k.get(span + 1)?);
-            if !(lo < hi && (lo == at || hi == at)) {
-                return None;
-            }
-            let row = if lo == at { span - p } else { span };
-            let inner = k.get(row + 1..=row + p)?;
-            Some((!inner.is_empty() && inner.iter().all(|&x| x == at)).then_some(row))
-        };
-        let mut rows = (p..n).filter_map(row_of);
-        let Some(Some(row)) = rows.next() else {
+        let Some(row) = self.row_at(axis, at) else {
             return false;
         };
-        if rows.any(|r| r != Some(row)) {
-            return false;
-        }
         let homogeneous = |j: usize| -> Option<([f64; D], f64)> {
-            let (i, j) = match axis {
-                ParamAxis::U => (j, row),
-                ParamAxis::V => (row, j),
-            };
+            let (i, j) = along(axis, row, j);
             match self.weighted_points().zip(self.weights()) {
                 Some((wp, w)) => Some((*wp.get(i, j)?, *w.get(i, j)?)),
                 None => Some((*self.points().get(i, j)?, 1.0)),
@@ -506,6 +486,96 @@ impl<const D: usize> NurbsSurface<D> {
         })
     }
 
+    /// The row of the net along `axis` the iso-line at `at` across it is, where it is one
+    /// ([`Self::one_point_exactly`]).
+    fn row_at(&self, axis: ParamAxis, at: f64) -> Option<usize> {
+        let across = self.knot_vector(other(axis));
+        let (p, n) = (across.degree(), across.point_count());
+        let k = across.knots();
+        // the row whose basis function is one at `at`, every other zero, on each nonempty span
+        // of the domain that ends there: `at` fills the row's inner knots, the span's own among them
+        #[allow(clippy::float_cmp)] // a row of the net is met at the knot itself
+        let row_of = |span: usize| -> Option<Option<usize>> {
+            let (lo, hi) = (*k.get(span)?, *k.get(span + 1)?);
+            if !(lo < hi && (lo == at || hi == at)) {
+                return None;
+            }
+            let row = if lo == at { span - p } else { span };
+            let inner = k.get(row + 1..=row + p)?;
+            Some((!inner.is_empty() && inner.iter().all(|&x| x == at)).then_some(row))
+        };
+        let mut rows = (p..n).filter_map(row_of);
+        let row = rows.next()??;
+        rows.all(|r| r == Some(row)).then_some(row)
+    }
+
+    /// What rounding the products left on the rows the iso-lines along `axis` at `ats` are
+    /// ([`Self::one_point_exactly`] says which), where the stored homogeneous points `H` of each are one
+    /// point's products rounded (row `PF7505`): there is a `Q` with `H = fl(w Q)`, bit for bit, at every
+    /// control of the row. Each coordinate of `Q` is looked for alone, among the numbers within two of
+    /// the first control's quotient. It is read off the stored numbers and says nothing of how
+    /// the net was made; and nothing of the side of the stored surface, which may turn beside such a row.
+    ///
+    /// `None` for a net with no weights, where a line is no row, a row has no such `Q`, or a product
+    /// leaves the range its error is exact in.
+    #[must_use]
+    pub fn rows_rounding(&self, axis: ParamAxis, ats: &[f64]) -> Option<RowsRounding<D>> {
+        let (w, h) = (self.weights()?, self.weighted_points()?);
+        let count = self.knot_vector(axis).point_count();
+        let (nr, nc) = (h.nrows(), h.ncols());
+        let mut errors = vec![[0.0; D]; nr * nc];
+        let mut points = Vec::with_capacity(ats.len());
+        let mut by = 0.0_f64;
+        for &at in ats {
+            let row = self.row_at(axis, at)?;
+            let controls = (0..count)
+                .map(|j| {
+                    let (i, j) = along(axis, row, j);
+                    Some((i * nc + j, h.get(i, j)?, *w.get(i, j)?))
+                })
+                .collect::<Option<Vec<_>>>()?;
+            let &(_, first, w0) = controls.first()?;
+            let mut q = [0.0; D];
+            for (d, (q, h0)) in q.iter_mut().zip(first).enumerate() {
+                let x = h0 / w0;
+                let (up, down) = (x.next_up(), x.next_down());
+                #[allow(clippy::float_cmp)] // the stored product itself, not one near it
+                let makes = |x: f64| {
+                    controls.iter().all(|&(_, h, w)| {
+                        product_and_error(x, w)
+                            .zip(h.get(d))
+                            .is_some_and(|((p, _), &h)| p == h)
+                    })
+                };
+                *q = [x, up, down, up.next_up(), down.next_down()]
+                    .into_iter()
+                    .find(|&x| makes(x))?;
+            }
+            for (k, _, w) in controls {
+                let e = errors.get_mut(k)?;
+                for (e, &q) in e.iter_mut().zip(&q) {
+                    // `H - w Q`, exactly: `w Q` is its rounded product `H` and that product's error
+                    *e = -product_and_error(q, w)?.1;
+                }
+                let far = e
+                    .iter()
+                    .map(|&e| (Ivl::from(e) / Ivl::from(w)).square())
+                    .fold(Ivl::from(0.0), |a, b| a + b);
+                by = by.max(far.sqrt().hi);
+            }
+            points.push(q);
+        }
+        let net = Self::from_homogeneous(
+            self.knot_vector(ParamAxis::U).clone(),
+            self.knot_vector(ParamAxis::V).clone(),
+            Net::new(nr, nc, errors).ok()?,
+            w.clone(),
+        )
+        .ok()?
+        .with_periods_of(self.periods());
+        by.is_finite().then_some(RowsRounding { net, by, points })
+    }
+
     /// [`Self::boundary_collapsed`], worked out.
     fn side_collapsed(&self, side: Boundary, reach: f64) -> Result<bool> {
         let (lo, hi) = (self.domain().min(), self.domain().max());
@@ -518,18 +588,44 @@ impl<const D: usize> NurbsSurface<D> {
     }
 }
 
+/// What [`NurbsSurface::rows_rounding`] finds on a net's rows.
+#[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
+pub struct RowsRounding<const D: usize> {
+    /// The net whose homogeneous points are the products' errors `H - w Q`, exact, on those rows and
+    /// zero elsewhere, on the same knots and weights. The surface less this one has the point `Q` on each
+    /// row, exactly, and every other homogeneous point as stored.
+    pub net: NurbsSurface<D>,
+    /// An upper bound of the length of any point of [`RowsRounding::net`]: each is a mean of the
+    /// quotients `(H - w Q) / w` by positive weights.
+    pub by: f64,
+    /// Each row's `Q`, in the order asked.
+    pub points: Vec<[f64; D]>,
+}
+
+/// The index in the net of the `j`th point of its row `row` along `axis`.
+const fn along(axis: ParamAxis, row: usize, j: usize) -> (usize, usize) {
+    match axis {
+        ParamAxis::U => (j, row),
+        ParamAxis::V => (row, j),
+    }
+}
+
+/// `a b` as its rounded product and that product's error, exactly; `None` where the product is so
+/// large or so small that its error may not be a number of the format.
+fn product_and_error(a: f64, b: f64) -> Option<(f64, f64)> {
+    let (p, e) = two_prod(a, b);
+    let whole = a == 0.0 || b == 0.0 || (1e-280..=1e280).contains(&p.abs());
+    whole.then_some((p, e))
+}
+
 /// Whether `a b = c d` as real numbers. `false` where a product is so large or so small that its
 /// rounding error may not be a number of the format.
 #[allow(clippy::float_cmp)] // the two parts of an exact product are compared as numbers
 fn same_product([a, b]: [f64; 2], [c, d]: [f64; 2]) -> bool {
-    let exact = |a: f64, b: f64| {
-        let (p, e) = two_prod(a, b);
-        let whole = a == 0.0 || b == 0.0 || (1e-280..=1e280).contains(&p.abs());
-        whole.then_some((p, e))
-    };
     // the rounded product and its error are one pair for one real number
-    exact(a, b)
-        .zip(exact(c, d))
+    product_and_error(a, b)
+        .zip(product_and_error(c, d))
         .is_some_and(|((p, e), (q, f))| p == q && e == f)
 }
 

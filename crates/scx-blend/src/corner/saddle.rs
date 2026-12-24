@@ -365,7 +365,7 @@ pub(crate) fn rolled(
         let Some((run, leaves)) = crate::runout::run_at(plan, c.corner.odd, c.corner.vertex) else {
             continue;
         };
-        let marks = [run.sampled(), run.exits(), run.exit_past_end()];
+        let marks = [run.sampled(), run.exits(), run.exit_past_end(), run.rim()];
         for o in marks
             .into_iter()
             .chain(leaves.iter().map(crate::Leave::owed))

@@ -271,8 +271,7 @@ fn a_lip_past_one_wall_leaves_a_ball_through_another_to_the_winding_route() {
 
 /// The recess opens through the wall at x = 10.5 before the move, by its lip or under the top.
 /// Where it still does afterwards the lip crosses the other wall as ever. Where the ball draws
-/// back, that opening closes, which is not the lip route's: the ordinary move builds it right
-/// or says that a face may pass another.
+/// back, that opening closes, which is not the lip route's: the ordinary move builds it.
 #[test]
 fn a_lip_crosses_a_wall_beside_an_opening_that_stays_or_closes() {
     each_mode(|cx, doc| {
@@ -304,9 +303,6 @@ fn a_lip_crosses_a_wall_beside_an_opening_that_stays_or_closes() {
             for swap in [false, true] {
                 let b = match case.run(cx, doc, swap) {
                     Ok((b, ..)) => b,
-                    Err(scx_offset::OffsetError::Unsupported(
-                        scx_offset::OffsetUnsupported::TopologyChanges { .. },
-                    )) if from + aside + R < 10.5 => continue,
                     Err(e) => panic!("{at}: {e:?}"),
                 };
                 let got = valid(&b, cx);

@@ -74,7 +74,8 @@ const SHARE_PASSES: usize = 16;
 /// A loft section as its pieces, end to end, and which of them come from one drawn curve.
 #[derive(Debug, Clone, PartialEq)]
 pub struct RunSection {
-    /// The pieces in the order the loft takes them.
+    /// The pieces in the order the loft takes them. One that is not clamped is clamped first, so two
+    /// of them meet where the curves do, whatever their control points past the ends.
     pub pieces: Vec<NurbsCurve<3>>,
     /// `joins[i]`: piece `i` goes on the curve of piece `i - 1`. A missing entry is `false`, and
     /// the first is not read: every section starts with a run of its own.
@@ -89,7 +90,7 @@ pub struct SectionRun {
     pub curve: NurbsCurve<3>,
     /// The section's pieces it covers, in order.
     pub pieces: Vec<usize>,
-    /// The piece it is, unchanged but for its parameter.
+    /// The piece it is, clamped, and otherwise unchanged but for its parameter.
     pub given: Option<usize>,
 }
 
@@ -122,12 +123,26 @@ pub fn section_runs(
     closed: bool,
     gap: f64,
 ) -> Result<Vec<Vec<SectionRun>>, LoftError> {
-    strip_runs(sections, &[], closed, gap)
+    let sections = sections
+        .iter()
+        .map(|s| {
+            Ok(RunSection {
+                pieces: s
+                    .pieces
+                    .iter()
+                    .map(NurbsCurve::clamped)
+                    .collect::<Result<_, _>>()?,
+                joins: s.joins.clone(),
+            })
+        })
+        .collect::<Result<Vec<_>, LoftError>>()?;
+    strip_runs(&sections, &[], closed, gap)
 }
 
 /// [`section_runs`] where the open sections are held together at `strips`: for each section the
 /// pieces that start a run there, in order, as many as the others have. Between two of them the
-/// sections are brought to one count of runs as they are between their ends.
+/// sections are brought to one count of runs as they are between their ends. Every piece is clamped:
+/// its ends are read at its first and last control points.
 pub(super) fn strip_runs(
     sections: &[RunSection],
     strips: &[Vec<usize>],

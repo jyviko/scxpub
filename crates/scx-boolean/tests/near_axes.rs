@@ -11,7 +11,7 @@
 // The operands' geometry, not code under test.
 #![allow(clippy::disallowed_methods)]
 
-use core::f64::consts::{FRAC_PI_4, PI};
+use core::f64::consts::{FRAC_PI_4, FRAC_PI_8, PI};
 use std::sync::Arc;
 
 use scx_boolean::{BooleanOp, boolean};
@@ -239,4 +239,343 @@ fn rods_on_nearly_one_axis_join_far_out_proved() {
 #[test]
 fn rods_on_nearly_one_axis_join_as_nets() {
     all(0.0, Proofs::Sample, true);
+}
+
+/// `rod`, its seam turned `spin` from its lean.
+fn seamed([lean, turn, r, x, spin]: [f64; 5], doc: Document) -> Brep {
+    let z = Vec3::new(lean.sin() * turn.cos(), lean.sin() * turn.sin(), lean.cos());
+    let ex = Vec3::new((turn + spin).cos(), (turn + spin).sin(), 0.0);
+    let f = Frame::new(Point3::new(x, 0.0, 0.0) - z * 10.0, z, ex).unwrap();
+    cylinder(&f, Length::from_mm(r), Length::from_mm(20.0), &doc)
+        .unwrap()
+        .body
+}
+
+/// How [`built`] says a body was built that the Full check faults.
+const FAULTED: &str = "a faulted body:";
+
+/// The seams of both rods turned by each of these from their leans: where the crescents of
+/// equal rods are widest is 1.1781 for the first; 0.393 is 9e-4 mm from the walls' section.
+const SPINS: [f64; 6] = [0.0, 0.393, 0.6, 1.1781, 1.6, 2.4];
+
+/// `op` on the rods of `[lean, dr]` at `x` with their seams turned by `spin`, `b` first where
+/// `swap`: its faces and volume, held to the Full check. An error is a line saying what is wrong.
+fn built(
+    [lean, dr, x, spin]: [f64; 4],
+    op: BooleanOp,
+    proofs: Proofs,
+    swap: bool,
+) -> Result<(usize, f64, usize), String> {
+    let doc = Document::default();
+    let mut a = seamed([lean, 0.0, 3.0, x, spin], doc);
+    let mut b = seamed([lean, FRAC_PI_4, 3.0 + dr, x, spin], doc);
+    if swap {
+        core::mem::swap(&mut a, &mut b);
+    }
+    // Equal rods: a tenth of what the search of the rims' crossings alone would spend (PF7794).
+    let budget = if dr == 0.0 { 400_000 } else { 1 << 22 };
+    let settings = Settings::new().with_budget(budget).with_proofs(proofs);
+    let (mut scratch, stop) = (Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let tag = format!("lean {lean:e} dr {dr:e} x {x} spin {spin} {op:?} {proofs:?} swap {swap}");
+    let done = boolean(&a, &b, op, &mut cx).map_err(|e| format!("{tag}: {e}"))?;
+    // The check's own proof of walls this near spends its budget on each pair (its cost, and
+    // what it leaves open, are `rods_on_nearly_one_axis_join_proved`'s): sampled here.
+    let proofs = Proofs::Sample;
+    let settings = Settings::new().with_budget(1 << 22).with_proofs(proofs);
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let found = scx_check::check(&done.body, &mut cx, scx_check::Scope::Full)
+        .map_err(|e| format!("{tag}: check {e:?}"))?;
+    // Two loops of an end closer than the resolution at a crescent's tip are left open.
+    let left: Vec<String> = found
+        .list
+        .iter()
+        .map(|f| format!("{f:?}"))
+        .chain(found.undecided.iter().map(|f| format!("undecided {f:?}")))
+        .filter(|f| !f.starts_with("undecided LoopsCross ") && !open(f, dr, proofs))
+        .collect();
+    if !left.is_empty() {
+        return Err(format!("{tag}: {FAULTED} {:.300}", left.join(" | ")));
+    }
+    let v = scx_mass::volume(
+        &done.body,
+        scx_mass::RelAccuracy::new(1e-10).unwrap(),
+        &mut Scratch::new(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap();
+    let removed = done
+        .report
+        .warnings
+        .iter()
+        .filter(|w| matches!(w.kind, scx_brep::op::WarningKind::FeatureRemoved { .. }))
+        .count();
+    Ok((done.body.faces().len(), v.value, removed))
+}
+
+/// Holds `op` to the volume `want` within `slack` at each of `spins`, in both orders, and proving at the
+/// first (a pair past the closed form is traced: 5 s each).
+fn holds(
+    [lean, dr, x]: [f64; 3],
+    op: BooleanOp,
+    spins: &[f64],
+    (want, slack): (f64, f64),
+    wrong: &mut Vec<String>,
+) {
+    for &spin in spins {
+        for (proofs, swap) in [
+            (Proofs::Sample, false),
+            (Proofs::Sample, true),
+            (Proofs::Prove, false),
+        ] {
+            let proving = proofs == Proofs::Prove;
+            if (swap && op == BooleanOp::Subtract) || (proving && Some(&spin) != spins.first()) {
+                continue;
+            }
+            match built([lean, dr, x, spin], op, proofs, swap) {
+                Err(e) => wrong.push(e),
+                Ok((_, v, _)) if (v - want).abs() > slack + 1e-13 * x * 400.0 => wrong.push(format!(
+                    "lean {lean:e} dr {dr:e} x {x} spin {spin} {op:?} {proofs:?} swap {swap}: off {:e}",
+                    v - want
+                )),
+                Ok(_) => {}
+            }
+        }
+    }
+}
+
+/// Equal rods whose walls stand nowhere farther apart than the resolution are one rod (PF7794):
+/// 10 mm from their crossing the axes are 20 sin(lean) sin(22.5 degrees) apart, 1e-5 at a lean of 1.3066e-6.
+/// Joined or in common they are the one rod; less the other nothing is left, with a warning.
+#[test]
+fn equal_rods_within_the_resolution_are_one() {
+    let mut wrong = Vec::new();
+    for lean in [5e-7, 1e-6, 1.25e-6] {
+        for op in [BooleanOp::Union, BooleanOp::Intersect] {
+            holds([lean, 0.0, 0.0], op, &SPINS, (PI * 180.0, 1e-9), &mut wrong);
+        }
+        for swap in [false, true] {
+            match built(
+                [lean, 0.0, 0.0, 0.0],
+                BooleanOp::Subtract,
+                Proofs::Sample,
+                swap,
+            ) {
+                Ok((0, _, removed)) if removed > 0 => {}
+                other => wrong.push(format!("lean {lean:e} swap {swap}: {other:?}")),
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// Past that lean each rod has a crescent outside the other, up to 2.5e-5 deep, wherever the
+/// seams lie in it (PF7794: refused where one was shallower than 1e-5 along a seam, after up to
+/// ten minutes). The volumes are the integral's but for the ends: their planes part by
+/// less than the resolution over the rods, so they are one plane, and the wedges between them
+/// (`2/3 r^3` times the axes' angle at each end) are not in the union, and in the common part.
+#[test]
+fn equal_rods_just_past_it_join_wherever_their_seams_are() {
+    let mut wrong = Vec::new();
+    for [lean, union, common] in [
+        [1.31e-6, 565.487_315_319, 565.486_039_973],
+        [1.5e-6, 565.487_407_806, 565.485_947_486],
+        [2.0e-6, 565.487_651_192, 565.485_704_100],
+        [2.8e-6, 565.488_040_610, 565.485_314_682],
+    ] {
+        let wedges = 2.0 * 18.0 * 2.0 * lean * (0.5 * FRAC_PI_4).sin();
+        for x in [0.0, 2000.0] {
+            let spins = if x == 0.0 { &SPINS[..] } else { &SPINS[..1] };
+            for (op, want) in [
+                (BooleanOp::Union, union - wedges),
+                (BooleanOp::Intersect, common + wedges),
+            ] {
+                holds([lean, 0.0, x], op, spins, (want, 5e-9), &mut wrong);
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// A seam on the walls' section, through the node where its branches cross, is no seam in a
+/// crescent: read as before, these build.
+#[test]
+fn a_seam_through_the_sections_node_builds() {
+    let mut wrong = Vec::new();
+    for lean in [1e-4, 1e-3] {
+        let common = built(
+            [lean, 0.0, 0.0, 1.1781],
+            BooleanOp::Intersect,
+            Proofs::Sample,
+            false,
+        );
+        let (_, want, _) = common.unwrap();
+        for spin in [FRAC_PI_8, FRAC_PI_8 + 1e-6] {
+            holds(
+                [lean, 0.0, 0.0],
+                BooleanOp::Intersect,
+                &[spin],
+                (want, 5e-9),
+                &mut wrong,
+            );
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// Rods all but equal with the first's seam up to 0.17 from the rims' crossing (PF7793): the rims'
+/// crossing and the first rim's crossing of the second's end plane are two points then, 0.04 apart, and
+/// the rims are one between them.
+#[test]
+fn a_seam_near_the_rims_crossing_builds() {
+    let mut wrong = Vec::new();
+    for [lean, dr, union, common] in [
+        [8.222e-6, 1.376e-6, 565.490_950_117, 565.482_923_916],
+        [1e-5, 1e-6, 565.491_738_979, 565.481_993_304],
+    ] {
+        for (op, want) in [(BooleanOp::Union, union), (BooleanOp::Intersect, common)] {
+            let spins = [0.3928, 0.395, 0.41, 0.45, 0.5];
+            for spin in spins {
+                for swap in [false, true] {
+                    if swap && spin > spins[0] {
+                        continue;
+                    }
+                    match built([lean, dr, 0.0, spin], op, Proofs::Sample, swap) {
+                        Err(e) => wrong.push(e),
+                        Ok((_, v, _)) if (v - want).abs() > 5e-9 => wrong.push(format!(
+                            "lean {lean:e} spin {spin} {op:?} swap {swap}: off {:e}",
+                            v - want
+                        )),
+                        Ok(_) => {}
+                    }
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// Refused or sound, never a body the Full check faults (PF7793): a seam 3e-5 from the section's
+/// node, whose loops would cross; ends whose planes part by 1.003 of the resolution at the rims, where
+/// a rim would be read as lying in the other end; and equal rods far out, whose section turns by the
+/// node on a radius under the resolution.
+#[test]
+fn a_seam_too_near_a_node_gives_no_faulted_body() {
+    let mut wrong = Vec::new();
+    for ([lean, dr, x, spin], op) in [
+        ([1.5713e-6, 0.0, 0.0, 0.392_709_76], BooleanOp::Union),
+        ([1.7102e-6, 0.0, 0.0, 0.392_707_005], BooleanOp::Intersect),
+        (
+            [4.3679e-6, 4.9259e-9, 0.0, 2.763_635_83],
+            BooleanOp::Intersect,
+        ),
+        ([4.36e-6, 0.0, 0.0, 2.75], BooleanOp::Intersect),
+        ([2.0502e-5, 0.0, 2000.0, 0.392_658_02], BooleanOp::Intersect),
+        (
+            [1.4195e-5, 0.0, 2000.0, 0.392_616_493],
+            BooleanOp::Intersect,
+        ),
+        (
+            [3.5552e-4, 0.0, 2000.0, 0.391_096_884],
+            BooleanOp::Intersect,
+        ),
+    ] {
+        if let Err(e) = built([lean, dr, x, spin], op, Proofs::Sample, false)
+            && e.contains(FAULTED)
+        {
+            wrong.push(e);
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// A crescent less than the resolution deep along a rod's seam, and deeper beside it (PF7793):
+/// the seam crosses the other wall where its line does, and does not lie on it from there to the
+/// rod's end. Refused (`pcurve_loop_winds`) with the seams at 0; the same body at every angle of
+/// `spins`, both orders at the first.
+fn shallow([lean, dr, union, common]: [f64; 4], ops: &[BooleanOp], spins: &[f64]) {
+    let mut wrong = Vec::new();
+    for &op in ops {
+        let want = match op {
+            BooleanOp::Union => union,
+            BooleanOp::Intersect => common,
+            BooleanOp::Subtract => PI * 180.0 - common,
+        };
+        for &spin in spins {
+            for swap in [false, true] {
+                if swap && (op == BooleanOp::Subtract || Some(&spin) != spins.first()) {
+                    continue;
+                }
+                match built([lean, dr, 0.0, spin], op, Proofs::Sample, swap) {
+                    Err(e) => wrong.push(e),
+                    Ok((_, v, _)) if (v - want).abs() > 5e-9 => {
+                        wrong.push(format!(
+                            "spin {spin} {op:?} swap {swap}: off {:e}",
+                            v - want
+                        ));
+                    }
+                    Ok(_) => {}
+                }
+            }
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "lean {lean:e} dr {dr:e}: {}",
+        wrong.join("\n")
+    );
+}
+
+const ALL: [BooleanOp; 3] = [BooleanOp::Union, BooleanOp::Intersect, BooleanOp::Subtract];
+
+#[test]
+fn a_crescent_shallow_along_a_seam_is_kept() {
+    shallow(
+        [7e-6, 2e-5, 565.495_276_194, 565.485_618_946],
+        &ALL,
+        &[0.0, 0.1, 0.6, 1.1],
+    );
+}
+
+#[test]
+fn a_crescent_shallow_along_a_seam_is_kept_traced() {
+    shallow(
+        [1e-5, 2.3e-5, 565.497_287_314, 565.484_738_808],
+        &ALL[..2],
+        &[0.0, 0.6],
+    );
+}
+
+#[test]
+fn a_crescent_shallow_along_a_seam_is_kept_higher() {
+    shallow(
+        [1.4e-5, 3.2e-5, 565.501_472_711, 565.483_946_362],
+        &ALL[..1],
+        &[0.0, 1.1],
+    );
+}
+
+/// The same proving, and far out.
+#[test]
+fn a_crescent_shallow_along_a_seam_is_kept_proved() {
+    let mut wrong = Vec::new();
+    for x in [0.0, 2000.0] {
+        holds(
+            [7e-6, 2e-5, x],
+            BooleanOp::Union,
+            &[0.0],
+            (565.495_276_194, 5e-9),
+            &mut wrong,
+        );
+    }
+    let traced = built(
+        [1e-5, 2.3e-5, 0.0, 0.0],
+        BooleanOp::Union,
+        Proofs::Prove,
+        false,
+    );
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    let (_, v, _) = traced.unwrap();
+    assert!((v - 565.497_287_314).abs() < 5e-9, "{v}");
 }

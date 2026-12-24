@@ -791,8 +791,15 @@ pub(crate) use self::band::speeds;
 /// against another curved surface can move a branch endpoint at a
 /// contact or a pole. Preserve those domains and ordinary line trims.
 /// perf: the pcurve extents are cached per face.
-fn asked_box(f: Face<'_>, against_plane: bool) -> Option<Extent2d> {
-    let bx = f.uv_box()?;
+fn asked_box(
+    f: Face<'_>,
+    against_plane: bool,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Extent2d>, CheckError> {
+    let Some(bx) = f.uv_box() else {
+        return Ok(None);
+    };
     // a turn is 1 in both directions; past it by more than its rounding
     let past = |w: f64| w - 1.0 > 1e-9;
     let loose = match f.surface() {
@@ -810,9 +817,15 @@ fn asked_box(f: Face<'_>, against_plane: bool) -> Option<Extent2d> {
         _ => false,
     };
     if loose {
-        return f.uv_enclosure().or(Some(bx));
+        return match f.uv_enclosure_within(budget, stop) {
+            Ok(tight) => Ok(tight.or(Some(bx))),
+            Err(CurveError::Stopped) => Err(CheckError::Cancelled),
+            // Do not retry a spent search with the loose box. The pair
+            // driver names the caller or pair limit from the failed charge.
+            Err(_) => Ok(None),
+        };
     }
-    Some(bx)
+    Ok(Some(bx))
 }
 
 /// The most work units one pair of faces may spend, whatever the check's budget (whose default
@@ -2561,8 +2574,8 @@ fn pair<'n, 'b: 'n>(
         why,
     };
     let (Some(ea), Some(eb), Some(ba), Some(bb)) = (
-        asked_box(a, matches!(b.surface(), Surface::Plane(_))),
-        asked_box(b, matches!(a.surface(), Surface::Plane(_))),
+        asked_box(a, matches!(b.surface(), Surface::Plane(_)), budget, stop)?,
+        asked_box(b, matches!(a.surface(), Surface::Plane(_)), budget, stop)?,
         bounds_a,
         bounds_b,
     ) else {
@@ -3180,15 +3193,41 @@ fn pair<'n, 'b: 'n>(
             });
             return Ok(());
         }
-        let rest = band::beyond_all(bands.iter().map(|(_, [s, _])| s), ia_box);
+        // A face whose box is longer than a period is asked over one period of it, and each band's
+        // part past that lies in it a period over (`band` module doc, "Windows longer than a
+        // period", row PF7435): taken out there too, and asked with the band.
+        // perf: such a pair's asks run to their end where the first refused before.
+        let periods = [&nets[0], &nets[1]].map(|n| {
+            let d = n.domain();
+            [d.u.period(), d.v.period()]
+        });
+        let laps: Vec<[Vec<Extent2d>; 2]> = bands
+            .iter()
+            .map(|(_, [band_a, band_b])| {
+                [
+                    band_a.laps(ea, ia_box, periods[0]),
+                    band_b.laps(eb, ib_box, periods[1]),
+                ]
+            })
+            .collect();
+        let rest = band::beyond_all(
+            bands
+                .iter()
+                .zip(&laps)
+                .map(|((_, [s, _]), [lap, _])| (s, lap.as_slice())),
+            ia_box,
+        );
         // The box pairs asked: the first face's rest against the second's box, then each
         // band's pieces against the second face's box less that band (`asks`).
         let mut asked = asks::Asks::new(
-            core::iter::once((rest, vec![ib_box])).chain(
-                bands
-                    .iter()
-                    .map(|(_, [band_a, band_b])| (band_a.within(ia_box), band_b.beyond(ib_box))),
-            ),
+            core::iter::once((rest, vec![ib_box])).chain(bands.iter().zip(&laps).map(
+                |((_, [band_a, band_b]), [lap_a, lap_b])| {
+                    let mut within = band_a.within(ia_box);
+                    within.extend_from_slice(lap_a);
+                    let other = core::iter::once((band_b, lap_b.as_slice()));
+                    (within, band::beyond_all(other, ib_box))
+                },
+            )),
         );
         // A blend face is asked as its net, whose points it is (module doc, "Blend faces"),
         // except beside a slow parting whose bands are not proved: decided from the pair's
@@ -3404,6 +3443,11 @@ fn pair<'n, 'b: 'n>(
                     }
                 }
                 hs.extend(run);
+                // Each hole a period over too, where the face is asked over one period of a longer
+                // box (row PF7435), as its bands are.
+                if let (Some(&asked), Some(&turns)) = ([ia_box, ib_box].get(j), periods.get(j)) {
+                    hs.extend(band::laps(&hs, uv, asked, turns));
+                }
                 hs
             });
             let less = |bx: Extent2d, hs: &[Extent2d]| match hs {
@@ -10368,6 +10412,40 @@ mod tests {
         assert!(v < -0.49 * r && v >= -0.5 * r, "{v} for radius {r}");
         let inside = segment(at(-0.1 * r, 0.0), at(0.1 * r, 0.0));
         assert_eq!(bound(&inside), None);
+    }
+
+    /// The plane pair pays for the search of the wall's charted rims: with nothing left it has no
+    /// box to ask over, and another pair of the same wall, asked over the loose box, pays nothing.
+    #[test]
+    fn the_plane_pair_must_fund_the_charted_search() {
+        let body = scx_record::read_text(
+            include_str!("../tests/data/tilted_chamfer.scx.txt"),
+            &Document::default(),
+            scx_record::Limits::default(),
+        )
+        .unwrap();
+        let wall = body
+            .faces()
+            .find(|f| matches!(f.surface(), Surface::Cylinder(_)))
+            .unwrap();
+        let stop = Stop::new();
+        let mut none = Budget::new(0);
+        assert_eq!(
+            asked_box(wall, false, &mut none, &stop).unwrap(),
+            wall.uv_box()
+        );
+        assert_eq!(none.used(), 0);
+        assert_eq!(asked_box(wall, true, &mut none, &stop).unwrap(), None);
+        assert_eq!(none.used(), 1);
+        let mut all = Budget::unlimited();
+        let tight = asked_box(wall, true, &mut all, &stop).unwrap();
+        assert_eq!(tight, wall.uv_enclosure());
+        assert!(all.used() > 1);
+        stop.set();
+        assert!(matches!(
+            asked_box(wall, true, &mut all, &stop),
+            Err(CheckError::Cancelled)
+        ));
     }
 
     /// Row PF6377: a pair is granted its share of the caller's budget or the cap, the less, and

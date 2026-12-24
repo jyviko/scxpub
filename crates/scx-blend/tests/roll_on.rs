@@ -298,6 +298,11 @@ fn inserted_under(body: &Brep, ask: &BlendAsk, proofs: Proofs) -> Result<Brep, I
     Ok(out)
 }
 
+/// The relative bar of the volume a traced round takes off (row PF8113): its net is fitted within
+/// a proved 5e-6 of the round, half the body's resolution of 1e-5, so the volume is the closed
+/// value's to that fit and not to rounding.
+const FIT_VOL: f64 = 1e-7;
+
 fn vol(b: &Brep) -> f64 {
     scx_mass::volume(
         b,
@@ -323,7 +328,7 @@ fn two_edges_end_on_a_cap_that_cuts_the_round_along_its_ruling() {
             let body = leaning(lean);
             let out = inserted(&body, &front(&body, &which)).unwrap();
             let got = vol(&body) - vol(&out);
-            assert!((got - off).abs() < 5e-9, "{lean} {which:?}: {got}");
+            assert!((got - off).abs() < FIT_VOL * off, "{lean} {which:?}: {got}");
             assert!(scx_brep::op::sampled_warnings(&out).is_empty(), "{lean}");
             let counts = (
                 out.faces().count(),
@@ -355,7 +360,7 @@ fn a_join_meets_at_its_crossing_where_the_run_ends_on_a_cap() {
             assert_eq!(read, 0, "{lean} {which:?}");
             let out = inserted(&body, &ask).unwrap();
             let got = vol(&body) - vol(&out);
-            assert!((got - off).abs() < 5e-9, "{lean} {which:?}: {got}");
+            assert!((got - off).abs() < FIT_VOL * off, "{lean} {which:?}: {got}");
             assert!(scx_brep::op::sampled_warnings(&out).is_empty(), "{lean}");
             let counts = (
                 out.faces().count(),
@@ -473,7 +478,7 @@ fn a_cap_past_the_rails_smooth_crossing_rolls_on_over_the_top() {
             );
             let out = inserted(&body, &ask).unwrap();
             let got = vol(&body) - vol(&out);
-            assert!((got - off).abs() < 5e-9, "{lean} {which:?}: {got}");
+            assert!((got - off).abs() < FIT_VOL * off, "{lean} {which:?}: {got}");
             assert!(scx_brep::op::sampled_warnings(&out).is_empty(), "{lean}");
             let counts = (
                 out.faces().count(),

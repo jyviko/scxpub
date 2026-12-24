@@ -303,6 +303,7 @@ fn answer(
     out.touches = touches;
     out.coincident = rest.coincident;
     out.owed = out.owed.or(rest.owed);
+    out.by_fits |= rest.by_fits;
     Ok(out)
 }
 
