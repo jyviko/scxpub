@@ -158657,3 +158657,15 @@ A flat on a taper that touches the rim at the taper's other end in one point. Mo
 - PF6696 is PF6587's fault on the same input (slope -0.2, cut under), by the printed trace: the pin's retry plans both sides' columns, the first fill stops the blend at one end, the second column is then read on the filled part and left unfilled, and the edge runs from y = -15 to the wall's end at y = 30. Stop plans the same columns and gives back the material of both, which hid it. PF6714 (another unplanned wall inside the return box) is not covered.
 - A third wall in the far stretch the larger box takes: `wall_foot_setting` `a_wall_past_the_one_the_edge_ends_on_is_left_as_it_is`.
 - Tests: scx-blend `window_blend_ends.rs`; `past_part.rs` and `insert.rs` unit tests; `chamfer_past_slivers.rs` (filled corners, default stop, no longer refused).
+
+## PF8088 as built (2026-12-24): loft sections whose curves end at none of their control points
+
+A curve whose knots go on past its domain is not clamped: it ends at none of its control points. A loft's sections read their curves' ends
+there: whether neighbours meet, whether a section closes, how it is turned and what is joined. So two such pieces of one curve were refused
+`Gap`, and two whose control points met while the curves did not went through that check.
+
+`Chain::read` (sections in space, `loft_sheet`) and `section_runs` now clamp each piece on entry, by its own blossoms (`NurbsCurve::clamped`).
+A clamped piece is taken as before, to the bit. The pin refuses every curve that is not clamped (`runs::check`), so this is beyond it.
+Rails, and the whole sections given to `loft_rails_space`, are still asked for clamped.
+
+sampled: none. retries: none.
