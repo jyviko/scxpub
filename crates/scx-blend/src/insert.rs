@@ -16110,6 +16110,7 @@ fn once_routed(
         rail_ends: Vec::new(),
         leave_ends: Vec::new(),
         seams_ended: Vec::new(),
+        exit_verts: Vec::new(),
         retried: Vec::new(),
         stood: Vec::new(),
         run_past: Vec::new(),
@@ -17352,6 +17353,9 @@ struct Insert<'a> {
     /// The rails' ends a seam was ended at, up to the zone off its own curve (row `PF7074`): each
     /// records its certified distance from what ends there, whether or not it owes a proof.
     seams_ended: Vec<VertexId>,
+    /// The vertices made where a seam leaves the strip inside a rail (row `PF7074`): no other
+    /// point is taken for one of them, however near.
+    exit_verts: Vec<VertexId>,
     /// The retries the edges made took on the way: a spoke traced by the general intersector
     /// whose answer owes PF1216's [`Owed::ScxRetry`] ([`corner::SpokePiece::owed`]).
     retried: Vec<Owed>,
@@ -18144,6 +18148,7 @@ impl Insert<'_> {
         self.valley_owners = valley::owners(all);
         // rows PF7121, PF7144: the seams whose feet another edge's rail takes
         let feet = self.foot_cuts(all, &facing, budget)?;
+        let feet = self.feet_beside_exits(feet, all)?;
         for (chain, got) in all.iter().enumerate() {
             let mut olds = Vec::with_capacity(got.len());
             for f in got {
@@ -20064,25 +20069,16 @@ impl Insert<'_> {
                             None => seam_ends.push((k, h)),
                         }
                     }
-                    *unproved = self
-                        .exits
-                        .unproved_at(*v)
-                        .or_else(|| found.unproved.then_some(Owed::RailEnd));
+                    *unproved = found.unproved.then_some(Owed::RailEnd);
                 }
-                cuts.extend(
-                    feet.iter()
-                        .filter(|c| {
-                            c.rail == [chain, i, j] && self.exits.of(c.seam, c.foot).is_none()
-                        })
-                        .map(|c| {
-                            let cut = Cut {
-                                t: c.t,
-                                gap: 0.0,
-                                proved: c.owed.is_none(),
-                            };
-                            (cut, c.foot, Some(c.seam), c.owed)
-                        }),
-                );
+                cuts.extend(feet.iter().filter(|c| c.rail == [chain, i, j]).map(|c| {
+                    let cut = Cut {
+                        t: c.t,
+                        gap: 0.0,
+                        proved: c.owed.is_none(),
+                    };
+                    (cut, c.foot, Some(c.seam), c.owed)
+                }));
                 // row PF7074: a seam that leaves the strip across this rail, whichever join
                 // of the chain it ends at
                 for e in self.exits.across([chain, i, j]) {
@@ -20125,13 +20121,19 @@ impl Insert<'_> {
                 };
                 let mut inner = Vec::with_capacity(cuts.len());
                 for (Cut { t, gap, proved }, v, seam, owed) in cuts {
-                    let id = self.vertex_within(
-                        v,
-                        r.curve().point(t),
-                        Some(r.face()),
-                        self.end_reach(chain, f, (j, r), t, is_piece),
-                        None,
-                    )?;
+                    // a seam's exit inside a rail is no rail end's, however near one
+                    // (row PF7074)
+                    let id = if seam.is_some_and(|x| self.exits.of(x, v).is_some()) {
+                        self.exit_vertex(v, r.curve().point(t), r.face())?
+                    } else {
+                        self.vertex_within(
+                            v,
+                            r.curve().point(t),
+                            Some(r.face()),
+                            self.end_reach(chain, f, (j, r), t, is_piece),
+                            None,
+                        )?
+                    };
                     if !proved {
                         self.owe(id, gap, owed.unwrap_or(Owed::RailEnd));
                     }
@@ -24714,7 +24716,7 @@ impl Insert<'_> {
         let near = self
             .verts
             .iter_mut()
-            .filter(|n| n.at == at || n.at == across)
+            .filter(|n| (n.at == at || n.at == across) && !self.exit_verts.contains(&n.id))
             .map(|n| ((n.point - p).length(), n))
             .filter(|(d, n)| within(n, *d))
             .min_by(|a, b| a.0.total_cmp(&b.0));
@@ -24738,6 +24740,7 @@ impl Insert<'_> {
             .verts
             .iter()
             .filter(|n| n.at != at && n.at != across && Some(n.id) != apart)
+            .filter(|n| !self.exit_verts.contains(&n.id))
             .map(|n| ((n.point - p).length(), n))
             .filter(|(d, n)| within(n, *d))
             .map(|(d, n)| (d, n.id, n.point))
@@ -24766,6 +24769,30 @@ impl Insert<'_> {
             faces: vec![face],
             local,
         });
+        Ok(id)
+    }
+
+    /// The vertex where a seam ending at old vertex `at` leaves the strip inside a rail on
+    /// `face`, at `p`: always its own (row `PF7074`). The insert's reach takes two ends made at one
+    /// old vertex for one point; the exit was read against the rail's ends already, and one
+    /// within the zone of the seam is taken as its end ([`seam_exit::At::End`]).
+    fn exit_vertex(
+        &mut self,
+        at: VertexId,
+        p: Point3,
+        face: FaceId,
+    ) -> Result<VertexId, InsertError> {
+        let id = self.draft.add_vertex(VertexRecord::new(p))?;
+        self.draft.derive(id, Origin::Vertex(at))?;
+        self.pass_on(at, id);
+        self.verts.push(NewVertex {
+            at,
+            id,
+            point: p,
+            faces: vec![face],
+            local: None,
+        });
+        self.exit_verts.push(id);
         Ok(id)
     }
 

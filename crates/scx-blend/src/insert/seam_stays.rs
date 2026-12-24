@@ -295,20 +295,35 @@ fn a_mitre_ending_where_a_seam_left_in_place_was_carried_is_decided() {
     }
 }
 
-/// Row PF7569: the same mitre's vertex owes two proofs, its rail end's and its band's, and the
-/// finished body states both of the one vertex. It kept only the lesser, `RailEnd`.
+/// Review of row `PF7074`: the seam between the zone (1e-5) and the insert's reach for one
+/// vertex (four times that) off the Turn's mitre, on either side of it. The rails' end is not on
+/// the seam, so the seam ends at its own crossing of the rail there, a vertex of its own beside
+/// the mitre's, and is never moved to it: the counts are those of a seam farther off
+/// ([`a_seam_left_in_place_beside_the_mitre_crosses_one_rail_proved`]). In both pick orders and
+/// on both sides of the box's face, where the rails run the other way.
 #[test]
-fn a_mitre_that_owes_two_proofs_states_both() {
-    let turn = fmath::atan2(14.0 * 0.724_470_957_035_081_2, 0.5);
-    for reversed in [false, true] {
-        let out = blended((0.5, 14.0, turn), 0.1, Proofs::Prove, reversed);
-        let stated = sampled_warnings(&out);
-        let owes = |at, owed| {
-            let kind = WarningKind::Sampled { owed };
-            stated.iter().any(|w| w.entity == at && w.kind == kind)
-        };
-        let both = out.vertices().map(|v| Entity::Vertex(v.id()));
-        let both = both.filter(|&v| owes(v, Owed::RailEnd) && owes(v, Owed::RailBand));
-        assert_eq!(both.count(), 1, "reversed {reversed}: {stated:?}");
+fn a_seam_between_the_zone_and_the_reach_of_the_mitre_ends_at_its_own_crossing() {
+    let (w, d, r) = (2.0, 8.0, 0.5);
+    // how far off the mitre a step of `a` puts the seam, all but linear so near it
+    let per = off_the_mitre(w, d, 0.751, r) / 0.001;
+    for off in [1.5e-5, 3e-5] {
+        for a in [0.75 - off / per, 0.75 + off / per] {
+            let truly = off_the_mitre(w, d, a, r);
+            assert!((truly - off).abs() < 0.01 * off, "{truly}");
+            for (sign, reversed) in [(1.0, false), (1.0, true), (-1.0, false), (-1.0, true)] {
+                for proofs in [Proofs::Prove, Proofs::Sample] {
+                    let at =
+                        format!("{off} off, a {a}, sign {sign}, reversed {reversed}, {proofs:?}");
+                    let (counts, v, owed, record) =
+                        rounded((w, d, on_face(a, sign)), r, proofs, reversed);
+                    assert_eq!(counts, [10, 27, 18], "{at}");
+                    same_solid(v, 4_242.176_211_169_4);
+                    assert!(!owed, "{at}: a rail end owed");
+                    // on the seam to within the zone, not the distance to the mitre
+                    let far = record.map_or(0.0, |x| x.acc.length().mm());
+                    assert!(far <= 1e-5, "{at}: {far}");
+                }
+            }
+        }
     }
 }
