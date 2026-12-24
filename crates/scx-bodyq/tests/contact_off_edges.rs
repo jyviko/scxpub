@@ -17,6 +17,7 @@ use scx_curve::{Circle, Circle2, Curve, Curve2, Line};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Basis, Cert, Claim, Method, Reads, Recorded};
 use scx_num::frame::Frame;
+use scx_num::math::Affine;
 use scx_num::units::{Accuracy, Length};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::{Aim, Surface};
@@ -249,4 +250,54 @@ fn a_post_meets_what_its_seam_touches() {
             assert_eq!(c.meets(ALLOWED), Some(meets), "{gap}: {c:?}");
         }
     }
+}
+
+/// Two such walls side by side, their axes 10 apart: their surfaces are 6 apart and their rims 5.999. Asked at the
+/// surfaces' own gap, where the faces alone can narrow no further, and either side of it and of the rims': every
+/// bracket holds the rims' gap, wherever the budget ends, and every question is settled.
+#[test]
+fn two_walls_are_as_near_as_their_rims() {
+    let (a, wall) = post(R + OFF, false);
+    let mut d = a.edit();
+    let doc = Document::default();
+    d.transform(&Affine::translation(Vec3::new(6.0, 8.0, 0.0)), &doc)
+        .unwrap();
+    let (b, _) = d.finish(&doc).map_err(|u| u.cause).unwrap();
+    let other = b
+        .faces()
+        .find(|f| matches!(f.surface(), Surface::Cylinder(_)))
+        .unwrap()
+        .id();
+    let gap = 10.0 - 2.0 * (R + OFF);
+    let width = 1e-9;
+    let mut wrong = Vec::new();
+    for allowance in [gap - 1e-4, gap + 1e-4, 6.0, 6.0 + 1e-4] {
+        for aim in [
+            Aim::Width(width),
+            Aim::Against(allowance),
+            Aim::Decide { allowance, width },
+        ] {
+            for (x, f, y, g) in [(&a, wall, &b, other), (&b, other, &a, wall)] {
+                for work in (0..64).chain([500, 5000, 20_000, 100_000]) {
+                    let mut budget = Budget::new(work);
+                    let got = faces_contact(x, &[f], y, &[g], aim, &mut budget, &Stop::new());
+                    let (br, settled) = match got {
+                        Ok(found) => (found.gap, true),
+                        Err(ContactError::Short { reached, .. }) => (reached.gap, false),
+                        Err(e) => panic!("{aim:?}: {e}"),
+                    };
+                    let held = br.lower() <= gap + SLACK && gap <= br.upper() + SLACK;
+                    if !held || (work == 100_000 && !settled) {
+                        wrong.push(format!("{aim:?}, {work} units, settled {settled}: {br:?}"));
+                    }
+                }
+            }
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "{} wrong:\n{}",
+        wrong.len(),
+        wrong.join("\n")
+    );
 }

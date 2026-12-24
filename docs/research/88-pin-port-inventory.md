@@ -157454,6 +157454,8 @@ as a wall's, and the route into the walls plans no circular foot. solidcore buil
 - Added here: where the aim is a width under what the edges may stand off (`trim::stray`), no search of the faces alone can meet it, so the edges join
   at the start. Before, they waited for the faces to close, which a net does slowly: a net wall with its edges at 1.9995 beside a box touching the seam from
   inside ran out of 100000 units, and takes 21.
+- Together with PF8118: a search it ends (a bracket held at its rounding, or no room for more pairs) states its bracket lowered for the edges that are not
+  in the search yet, and a held one has them brought in first. The watch starts once a witness is found.
 - A vertex stored off the end of its edge's curve is read at the curve's end, as before (PF6524); both ends of a bracket agree there.
 - Cost of a yes/no at 1e-5, in units: a cylinder wall 21 where it touches and 0 at a gap of 1e-3; a net wall with its edges outside the same, one with
   its edges inside up to 8500.

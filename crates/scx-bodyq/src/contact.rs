@@ -2379,7 +2379,24 @@ fn search_within<'a>(
         // narrow is as narrow as this arithmetic makes it, and cutting finer only adds pairs
         let finest = now.gap.upper().is_finite()
             && now.gap.width() <= 4.0 * ROUND * (reach + now.gap.upper());
-        if met(aim, &now.gap) || finest || (heap.pairs.is_empty() && !heap.spilled.is_finite()) {
+        let over =
+            met(aim, &now.gap) || finest || (heap.pairs.is_empty() && !heap.spilled.is_finite());
+        // nor does it narrow where a bound's own rounding holds it wider than that (watched once a witness is found)
+        let mut stays = false;
+        if !over
+            && now.gap.upper().is_finite()
+            && now.gap.width() <= NEAR_ROUNDING * ROUND * (reach + now.gap.upper())
+        {
+            let used = budget.used().saturating_sub(began);
+            let next = used.saturating_mul(4).max(used.saturating_add(HELD_FIRST));
+            let width = now.gap.width();
+            let compared = held.get_or_insert(Held { next, width });
+            if used >= compared.next {
+                stays = width > 0.75 * compared.width;
+                *compared = Held { next, width };
+            }
+        }
+        if over || stays {
             let proved = with_edges(now);
             if met(aim, &proved.gap) {
                 return Ok(proved);
@@ -2396,7 +2413,11 @@ fn search_within<'a>(
             }
             if more {
                 match add_rims(&mut heap, &mut aside, &mut push, &best, &mut axis, budget) {
-                    Ok(()) => continue,
+                    Ok(()) => {
+                        // (the bracket is another one with them, and is watched afresh)
+                        held = None;
+                        continue;
+                    }
                     // (`now` holds none of the edges queued since: what was proved without them stands)
                     Err(e) => return Err(cut(e, proved)),
                 }
@@ -2405,22 +2426,6 @@ fn search_within<'a>(
                 reached: proved,
                 why: Short::Precision,
             });
-        }
-        // nor does it narrow where a bound's own rounding holds it wider than that
-        if now.gap.width() <= NEAR_ROUNDING * ROUND * (reach + now.gap.upper()) {
-            let used = budget.used().saturating_sub(began);
-            let next = used.saturating_mul(4).max(used.saturating_add(HELD_FIRST));
-            let width = now.gap.width();
-            let compared = held.get_or_insert(Held { next, width });
-            if used >= compared.next {
-                if width > 0.75 * compared.width {
-                    return Err(ContactError::Short {
-                        reached: with_edges(now),
-                        why: Short::Precision,
-                    });
-                }
-                *compared = Held { next, width };
-            }
         }
         if heap.spilled.is_finite() {
             let limit = u64::try_from(most).unwrap_or(u64::MAX);
@@ -3376,6 +3381,80 @@ mod tests {
                 gap.lower() <= want && want <= gap.upper() + 1e-12,
                 "{most}: {gap:?}"
             );
+        }
+    }
+
+    /// A search that ends for want of room before the edges are in it states no more than is proved of them: a wall of
+    /// radius 20 with its seam 5.5e-7 out, and a box touching the seam. The wall's own cells are 5.5e-7 from the box,
+    /// which was the lower end given (rows PF8118 and PF7697 joined, PF8153).
+    #[test]
+    fn a_full_heap_s_bracket_holds_the_edges_not_in_the_search() {
+        let doc = Document::default();
+        let [_, _, (_, proof)] = records();
+        let inner = post(20.0);
+        let wall = inner
+            .faces()
+            .find(|f| matches!(f.surface(), Surface::Cylinder(_)))
+            .unwrap()
+            .id();
+        let seam = inner
+            .edges()
+            .find(|e| {
+                let EdgeShape::Curve { curve, .. } = e.shape() else {
+                    return false;
+                };
+                matches!(curve, Curve::Line(_))
+            })
+            .unwrap()
+            .id();
+        let mut d = inner.edit();
+        let EdgeShape::Curve { curve, .. } = &mut d.edge_mut(seam).unwrap().shape else {
+            panic!("the seam is a line");
+        };
+        let far = Point3::new(20.0 + OFF, 0.0, 0.0);
+        *curve = Curve::Line(Line::new(far, Vec3::Z).unwrap());
+        let uses = d.face_mut(wall).unwrap().loops.iter_mut();
+        for u in uses.flat_map(|l| &mut l.uses).filter(|u| u.edge == seam) {
+            u.bound = Some(Arc::new(proof));
+        }
+        let (inner, _) = d.finish(&doc).unwrap();
+        let at = Frame::new(Point3::new(20.0 + OFF, -0.5, 4.0), Vec3::Z, Vec3::X).unwrap();
+        let beside = block(&at, [1.0; 3].map(Length::from_mm), &doc)
+            .unwrap()
+            .body;
+        let (f, g) = ([wall], beside.faces().map(Face::id).collect::<Vec<_>>());
+        let (ta, tb) = (
+            tops(&inner, Some(&f)).unwrap(),
+            tops(&beside, Some(&g)).unwrap(),
+        );
+        let strays = [(&inner, f.as_slice()), (&beside, g.as_slice())].map(|(x, faces)| Strays {
+            body: Some(x),
+            faces: Some(faces),
+        });
+        assert!(strays[0].off() >= OFF);
+        for most in [1, 2, 4] {
+            let mut budget = Budget::new(1_000_000);
+            let ended = search_within(
+                Some(&inner),
+                &beside,
+                &ta,
+                &tb,
+                &|| rims(&inner, Some(&f)),
+                &|| rims(&beside, Some(&g)),
+                strays,
+                Aim::Against(1.5 * OFF),
+                &mut budget,
+                &Stop::new(),
+                most,
+            );
+            let Err(ContactError::Short {
+                reached,
+                why: Short::Exhausted(_),
+            }) = ended
+            else {
+                panic!("{most} pairs are not enough");
+            };
+            assert!(reached.gap.lower() <= 1e-13, "{most}: {:?}", reached.gap);
         }
     }
 
