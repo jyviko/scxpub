@@ -599,45 +599,9 @@ const RING: Cross<'static> = Cross {
 /// `cross` with the cuts' edges rounded `r` and the post's seam `seam` degrees round. Four shallow
 /// slots, 90 degrees apart, meet every full-height ruling, so the seam is in pieces.
 fn crossed(cross: &Cross<'_>, seam: f64, r: f64) -> Result<Brep, String> {
-    let (s, c) = fmath::sin_cos(seam.to_radians());
     with_cx(|cx| {
-        let post = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::new(c, s, 0.0)).unwrap();
-        let mut b = scx_make::cylinder(&post, mm(10.0), mm(cross.height), cx)
-            .unwrap()
-            .body;
-        for (k, z) in [(0_i32, 0.0), (1, 1.0), (2, 0.0), (3, 1.0)] {
-            let (s, c) = fmath::sin_cos((56.0 + 90.0 * f64::from(k)).to_radians());
-            let out = Vec3::new(c, s, 0.0);
-            // From its chord plane, 7.01 from the axis, outward; 24 long and 0.6 high.
-            let from =
-                Point3::new(0.0, 0.0, cross.slots + z) + out * 7.01 - Vec3::Z.cross(out) * 12.0;
-            let at = Frame::new(from, Vec3::Z, out).unwrap();
-            let slot = scx_make::block(&at, [mm(10.0), mm(24.0), mm(0.6)], cx)
-                .unwrap()
-                .body;
-            b = boolean(&b, &slot, BooleanOp::Subtract, cx).unwrap().body;
-        }
-        for &z in cross.cuts {
-            let at = Frame::new(Point3::new(10.0, -15.0, z), Vec3::Y, Vec3::X).unwrap();
-            let tool = scx_make::cylinder(&at, mm(10.0), mm(30.0), cx)
-                .unwrap()
-                .body;
-            b = boolean(&b, &tool, BooleanOp::Subtract, cx).unwrap().body;
-        }
-        let edges = b
-            .faces()
-            .filter(|f| {
-                matches!(f.surface(), Surface::Cylinder(c)
-                    if c.frame().z().as_vec().dot(Vec3::Y).abs() > 0.5)
-            })
-            .flat_map(|f| {
-                f.loops()
-                    .flat_map(|l| l.uses().map(|u| u.edge().id()).collect::<Vec<_>>())
-                    .collect::<Vec<_>>()
-            })
-            .collect::<std::collections::BTreeSet<_>>()
-            .into_iter()
-            .collect();
+        let b = cut_post(cross, seam, cx);
+        let edges = cut_edges(&b);
         let asks = [BlendAsk {
             edges,
             size: Size::Radius(mm(r)),
@@ -647,6 +611,51 @@ fn crossed(cross: &Cross<'_>, seam: f64, r: f64) -> Result<Brep, String> {
             .map(|b| b.done.body)
             .map_err(|e| format!("{e:?}"))
     })
+}
+
+/// The post of [`crossed`] before its round.
+fn cut_post(cross: &Cross<'_>, seam: f64, cx: &mut Cx<'_>) -> Brep {
+    let (s, c) = fmath::sin_cos(seam.to_radians());
+    let post = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::new(c, s, 0.0)).unwrap();
+    let mut b = scx_make::cylinder(&post, mm(10.0), mm(cross.height), cx)
+        .unwrap()
+        .body;
+    for (k, z) in [(0_i32, 0.0), (1, 1.0), (2, 0.0), (3, 1.0)] {
+        let (s, c) = fmath::sin_cos((56.0 + 90.0 * f64::from(k)).to_radians());
+        let out = Vec3::new(c, s, 0.0);
+        // From its chord plane, 7.01 from the axis, outward; 24 long and 0.6 high.
+        let from = Point3::new(0.0, 0.0, cross.slots + z) + out * 7.01 - Vec3::Z.cross(out) * 12.0;
+        let at = Frame::new(from, Vec3::Z, out).unwrap();
+        let slot = scx_make::block(&at, [mm(10.0), mm(24.0), mm(0.6)], cx)
+            .unwrap()
+            .body;
+        b = boolean(&b, &slot, BooleanOp::Subtract, cx).unwrap().body;
+    }
+    for &z in cross.cuts {
+        let at = Frame::new(Point3::new(10.0, -15.0, z), Vec3::Y, Vec3::X).unwrap();
+        let tool = scx_make::cylinder(&at, mm(10.0), mm(30.0), cx)
+            .unwrap()
+            .body;
+        b = boolean(&b, &tool, BooleanOp::Subtract, cx).unwrap().body;
+    }
+    b
+}
+
+/// The edges of a post's cuts.
+fn cut_edges(b: &Brep) -> Vec<EdgeId> {
+    b.faces()
+        .filter(|f| {
+            matches!(f.surface(), Surface::Cylinder(c)
+            if c.frame().z().as_vec().dot(Vec3::Y).abs() > 0.5)
+        })
+        .flat_map(|f| {
+            f.loops()
+                .flat_map(|l| l.uses().map(|u| u.edge().id()).collect::<Vec<_>>())
+                .collect::<Vec<_>>()
+        })
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
+        .collect()
 }
 
 /// Two cylinders through a post, both open at its ends.
@@ -834,5 +843,76 @@ fn a_seam_with_a_gap_beside_the_round_is_turned_into_it() {
         let out = crossed(&RING, seam, r).unwrap_or_else(|e| panic!("{r}, {seam}: {e}"));
         let heights = [[0.0, slot], [slot + 0.6, 20.0]];
         assert_cut(&out, far, (18, 39, 26), &heights);
+    }
+}
+
+/// [`crossed`] of [`RING`] with a box 3 by 3 standing out of the post's side to 13 from its axis, `at`
+/// degrees round and its middle 5 up, all its edges rounded 0.5 in the same blend.
+fn crossed_with_a_box(seam: f64, r: f64, at: f64) -> Result<Brep, String> {
+    let (s, c) = fmath::sin_cos(at.to_radians());
+    let (out, side) = (Vec3::new(c, s, 0.0), Vec3::new(-s, c, 0.0));
+    let b = with_cx(|cx| {
+        let from = Point3::new(0.0, 0.0, 3.5) + out * 7.0 - side * 1.5;
+        let at = Frame::new(from, Vec3::Z, out).unwrap();
+        let stood = scx_make::block(&at, [mm(6.0), mm(3.0), mm(3.0)], cx)
+            .unwrap()
+            .body;
+        boolean(&cut_post(&RING, seam, cx), &stood, BooleanOp::Union, cx)
+            .unwrap()
+            .body
+    });
+    let boxed = b
+        .edges()
+        .filter(|e| {
+            let on: Vec<_> = e.fins().map(|f| f.face).collect();
+            matches!(on[..], [a, b] if a != b)
+                && [e.start(), e.end()].iter().all(|v| {
+                    let p = v.point();
+                    let p = Vec3::new(p.x, p.y, p.z);
+                    p.dot(out) > 9.0 && p.dot(side).abs() < 1.6 && (p.z - 5.0).abs() < 1.6
+                })
+        })
+        .map(scx_brep::Edge::id)
+        .collect();
+    let ask = |edges, r| BlendAsk {
+        edges,
+        size: Size::Radius(mm(r)),
+        section: Section::Circle,
+    };
+    let asks = [ask(cut_edges(&b), r), ask(boxed, 0.5)];
+    with_cx(|cx| {
+        blend_with(&b, &asks, &BlendOptions::default(), cx)
+            .map(|b| b.done.body)
+            .map_err(|e| format!("{e:?}"))
+    })
+}
+
+/// One seam that leaves one blend across a corner's rail (row `PF7074`) and loses its other end with
+/// the foot of a cut's round (row `PF7121`): it runs from the one to the other. The box's top edge
+/// meets the seam 0.975 and 1.25 from its middle: short of the corner's round, where the rail of
+/// the top's own round has ended already, and under the corner.
+#[test]
+fn a_seam_with_an_exit_at_one_end_and_its_foot_gone_at_the_other() {
+    let (r, seam) = (2.0, 95.0);
+    for off in [0.975_f64, 1.25] {
+        for side in [1.0, -1.0] {
+            let at = seam + side * fmath::asin(off / 10.0).to_degrees();
+            let what = format!("{off}, side {side}");
+            let far = crossed_with_a_box(180.0, r, at).unwrap_or_else(|e| panic!("{what}: {e}"));
+            let out = crossed_with_a_box(seam, r, at).unwrap_or_else(|e| panic!("{what}: {e}"));
+            let report = with_cx(|cx| scx_check::check(&out, cx, Scope::Full)).unwrap();
+            assert!(report.list.is_empty(), "{what}: {:?}", report.list);
+            assert_eq!(out.faces().count(), far.faces().count(), "{what}");
+            let (v, want) = (vol(&out), vol(&far));
+            assert!((v - want).abs() <= 1e-4, "{what}: {v}, {want}");
+            let heights = heights_of(&out);
+            let last = heights.last().unwrap();
+            // from above the box's round to the rail of the cut's
+            assert!(last[0] > 6.5 && last[0] < 7.0 + 1e-6, "{what}: {heights:?}");
+            assert!(
+                (last[1] - (15.0 - rail_over(seam, r))).abs() < 1e-4,
+                "{what}: {heights:?}"
+            );
+        }
     }
 }
