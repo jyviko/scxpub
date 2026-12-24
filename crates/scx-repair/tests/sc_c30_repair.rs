@@ -497,3 +497,199 @@ fn a_face_with_holes_comes_in_the_order_of_its_lowest_edge() {
     let want = 2000.0 * PI - 45.0 * PI + 64.0;
     assert!((volume(&made.done.body) - want).abs() < 1e-9 * want);
 }
+
+/// `body` with an edge from `a` to `b` lying in its face `f` as a loop there and back; with
+/// `first` that loop heads the face's list.
+fn with_slit(body: &Brep, f: FaceId, [a, b]: [Point3; 2], first: bool) -> Brep {
+    use scx_brep::{EdgeGeom, EdgeShape, EdgeUse, LoopRecord, UseGeom, VertexRecord};
+    let d = Document::default();
+    let mut t = body.edit();
+    let ends = [a, b].map(|p| t.add_vertex(VertexRecord::new(p)).unwrap());
+    let along = scx_curve::Curve::Line(scx_curve::Line::through(a, b).unwrap());
+    let over = scx_num::extent1d::Extent1d::new(0.0, (b - a).length()).unwrap();
+    let e = t
+        .add_edge(EdgeGeom::new(
+            EdgeShape::Curve {
+                curve: along,
+                interval: over,
+            },
+            ends,
+        ))
+        .unwrap();
+    let blank = || UseGeom::Point(scx_num::vector2d::Point2::new(0.0, 0.0));
+    let slit = LoopRecord::new(
+        [
+            scx_num::frame::Sense::Forward,
+            scx_num::frame::Sense::Reversed,
+        ]
+        .map(|s| EdgeUse::new(e, s, blank()))
+        .to_vec(),
+    );
+    // The face anew, so that its edges have its new uses.
+    let mut rec = t.remove_face(f).unwrap();
+    let at = if first { 0 } else { rec.loops.len() };
+    rec.loops.insert(at, slit);
+    let f = t.add_face(rec).unwrap();
+    let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+    t.write_pcurves_projecting(f, &d, d.resolution().zone(), &mut budget, &stop)
+        .unwrap();
+    t.finish(&d).map_err(|u| u.cause).unwrap().0
+}
+
+/// SolidCraft's `a_face_loop_of_no_area_is_removed_and_the_part_passes_the_check` (#34376, issue
+/// #34348): a loop there and back along an edge no other face uses goes with its edge and ends;
+/// the block is the block again. Its own face's outer loop is first again too. The same on the
+/// block's faces as nets.
+#[test]
+fn a_face_loop_of_no_area_is_taken_out() {
+    use scx_repair::{RepairCause, RepairError, Step, repair};
+    let d = Document::default();
+    let block = cuboid([0.0; 3], [10.0; 3]);
+    let nets = scx_bodyq::nurbs_twin(&block, &[]).unwrap().body;
+    for (what, block) in [("planes", block), ("nets", nets)] {
+        let top = faces_at(
+            &block,
+            Vec3::new(0.0, 0.0, 1.0),
+            10.0,
+            &[Point3::new(0.0, 0.0, 10.0)],
+        )[0];
+        let ends = [Point3::new(3.0, 5.0, 10.0), Point3::new(7.0, 5.0, 10.0)];
+        for first in [false, true] {
+            let bad = with_slit(&block, top, ends, first);
+            let check = |b: &Brep| with_cx(&d, |cx| scx_check::check(b, cx, Scope::Full)).unwrap();
+            assert!(!check(&bad).is_clean(), "{what}: the check names the slit");
+            let done = with_cx(&d, |cx| {
+                repair(&bad, &[Step::Loops], OnItemFailure::Collect, cx)
+            })
+            .unwrap();
+            assert!(done.report.skipped.is_empty(), "{what}");
+            let fixed = done.body;
+            assert_eq!(
+                [
+                    fixed.faces().len(),
+                    fixed.edges().len(),
+                    fixed.vertices().len()
+                ],
+                [6, 12, 8],
+                "{what}, first {first}"
+            );
+            assert!(check(&fixed).is_clean(), "{what}, first {first}");
+            assert!((volume(&fixed) - 1000.0).abs() < 1e-9);
+            let again = with_cx(&d, |cx| {
+                repair(&fixed, &[Step::Loops], OnItemFailure::Collect, cx)
+            });
+            assert!(matches!(
+                again,
+                Err(RepairError::Cause(RepairCause::NothingToRepair))
+            ));
+        }
+    }
+}
+
+/// The slit that runs in from a corner, out and back in the face's own outline, goes too, where the
+/// pin leaves it to fail the check: the block again.
+#[test]
+fn a_slit_that_runs_in_from_the_outline_is_taken_out() {
+    use scx_brep::{EdgeGeom, EdgeShape, EdgeUse, UseGeom, VertexRecord};
+    let d = Document::default();
+    let block = cuboid([0.0; 3], [10.0; 3]);
+    let corner = Point3::new(0.0, 0.0, 10.0);
+    let top = faces_at(&block, Vec3::new(0.0, 0.0, 1.0), 10.0, &[corner])[0];
+    let from = block.vertices().find(|v| v.point() == corner).unwrap().id();
+    let tip = Point3::new(3.0, 3.0, 10.0);
+    let mut t = block.edit();
+    let to = t.add_vertex(VertexRecord::new(tip)).unwrap();
+    let line = scx_curve::Line::through(corner, tip).unwrap();
+    let interval = scx_num::extent1d::Extent1d::new(0.0, (tip - corner).length()).unwrap();
+    let shape = EdgeShape::Curve {
+        curve: scx_curve::Curve::Line(line),
+        interval,
+    };
+    let e = t.add_edge(EdgeGeom::new(shape, [from, to])).unwrap();
+    let mut rec = t.remove_face(top).unwrap();
+    let at = rec.loops[0]
+        .uses
+        .iter()
+        .position(|u| {
+            let ends = block.edge(u.edge).unwrap().ends();
+            ends[usize::from(u.sense == scx_num::frame::Sense::Reversed)] == from
+        })
+        .unwrap();
+    let blank = || UseGeom::Point(scx_num::vector2d::Point2::new(0.0, 0.0));
+    for s in [
+        scx_num::frame::Sense::Reversed,
+        scx_num::frame::Sense::Forward,
+    ] {
+        rec.loops[0].uses.insert(at, EdgeUse::new(e, s, blank()));
+    }
+    let f = t.add_face(rec).unwrap();
+    let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+    t.write_pcurves_projecting(f, &d, d.resolution().zone(), &mut budget, &stop)
+        .unwrap();
+    let bad = t.finish(&d).map_err(|u| u.cause).unwrap().0;
+    let check = |b: &Brep| with_cx(&d, |cx| scx_check::check(b, cx, Scope::Full)).unwrap();
+    assert!(!check(&bad).is_clean());
+    let done = with_cx(&d, |cx| {
+        scx_repair::heal_loops(&bad, OnItemFailure::Collect, cx)
+    })
+    .unwrap();
+    let b = done.body;
+    assert_eq!([b.edges().len(), b.vertices().len()], [12, 8]);
+    assert!(check(&b).is_clean());
+    assert!((volume(&b) - 1000.0).abs() < 1e-9);
+}
+
+/// `solid` with every region void: a surface that closes on itself, as a full-turn surface
+/// revolve makes one.
+fn emptied(solid: &Brep) -> Brep {
+    let mut d = solid.edit();
+    let ids: Vec<scx_brep::RegionId> = solid.regions().map(scx_brep::Region::id).collect();
+    for r in ids {
+        d.region_mut(r).unwrap().solid = false;
+    }
+    d.finish(&Document::default()).unwrap().0
+}
+
+/// SolidCraft's `fill_closed_shells` (`an_emptied_solid_is_filled_as_it_was`, #37086): the box of
+/// 30 with a cavity of 10 and a box of 4 in that, emptied, is material, empty and material again:
+/// 27000 - 1000 + 64. Its faces and regions are the ones it had.
+#[test]
+fn an_emptied_solid_is_filled_as_it_was() {
+    let doc = Document::default();
+    let hollow = cut(&cuboid([0.0; 3], [30.0; 3]), &cuboid([10.0; 3], [10.0; 3]));
+    let nested = combined(&hollow, &cuboid([13.0; 3], [4.0; 3]), BooleanOp::Union);
+    let want = 27000.0 - 1000.0 + 64.0;
+    assert!((volume(&nested) - want).abs() < 1e-9 * want);
+    let empty = emptied(&nested);
+    assert!(!empty.regions().any(scx_brep::Region::is_solid));
+    let filled = empty.fill_closed_shells(&doc).unwrap();
+    assert!((volume(&filled) - want).abs() < 1e-9 * want);
+    for (a, b) in filled.faces().zip(nested.faces()) {
+        assert_eq!((a.id(), a.record().sides), (b.id(), b.record().sides));
+    }
+    for (a, b) in filled.regions().zip(nested.regions()) {
+        assert_eq!((a.id(), a.is_solid()), (b.id(), b.is_solid()));
+    }
+}
+
+/// The closed box beside an open one, both holding nothing: the closed one is filled, 1000, and the
+/// open one is the sheet of 500 it was. Alone, the open one has nothing to fill.
+#[test]
+fn a_closed_shell_is_filled_beside_an_open_one() {
+    let doc = Document::default();
+    let up = Vec3::new(0.0, 0.0, 1.0);
+    let closed = emptied(&cuboid([0.0; 3], [10.0; 3]));
+    let far = cuboid([20.0, 0.0, 0.0], [10.0; 3]);
+    let lid = faces_at(&far, up, 10.0, &[Point3::new(20.0, 0.0, 10.0)]);
+    let open = without(&far, |f| lid.contains(&f.id()), &doc);
+    assert!((area(&open) - 500.0).abs() < 1e-9);
+    let alone = open.fill_closed_shells(&doc).unwrap();
+    assert!(!alone.regions().any(scx_brep::Region::is_solid));
+    let both = with_cx(&doc, |cx| scx_stitch::gather(&[&open, &closed], cx))
+        .unwrap()
+        .body;
+    let filled = both.fill_closed_shells(&doc).unwrap();
+    assert!((volume(&filled) - 1000.0).abs() < 1e-9);
+    assert!((area(&filled) - 1100.0).abs() < 1e-9);
+    assert_eq!(filled.regions().filter(|r| r.is_solid()).count(), 1);
+}

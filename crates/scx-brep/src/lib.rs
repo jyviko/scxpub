@@ -33,6 +33,7 @@ mod cross_proof;
 mod document;
 mod draft;
 pub mod error;
+mod fill_shells;
 pub mod finish;
 pub mod id;
 mod inner;

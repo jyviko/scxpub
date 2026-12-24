@@ -91,6 +91,8 @@ pub enum RepairCause {
     Hold(HoldCause),
     /// A cusp item: an edge whose curve fails the radius test, not mended (PF2083).
     Cusps(CuspCause),
+    /// A loops item: a face whose loops are not put right (solidcore #34376).
+    Loops(LoopCause),
 }
 
 /// Why a hole is not patched. Edges are the input body's, in the hole's loop order.
@@ -407,6 +409,46 @@ pub enum CuspCause {
         /// The finish's cause.
         cause: Box<FinishCause>,
     },
+}
+
+/// Why a face's loops are not put right by [`heal_loops`](crate::heal_loops).
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum LoopCause {
+    /// Taking the slits out would leave the face's loops undecided: a cut between two loops
+    /// whose turns do not say which bounds the face.
+    SlitKept {
+        /// The face.
+        face: FaceId,
+        /// The slits.
+        edges: Vec<EdgeId>,
+    },
+}
+
+impl LoopCause {
+    /// The kind.
+    #[must_use]
+    pub const fn kind(&self) -> ErrorKind {
+        ErrorKind::Refused
+    }
+
+    /// A stable name.
+    #[must_use]
+    pub const fn name(&self) -> &'static str {
+        match self {
+            Self::SlitKept { .. } => "loop_slit_kept",
+        }
+    }
+}
+
+impl fmt::Display for LoopCause {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::SlitKept { face, edges } => {
+                write!(f, "{face}: its {} slits cannot be taken out", edges.len())
+            }
+        }
+    }
 }
 
 impl CuspCause {
@@ -1145,6 +1187,7 @@ impl RepairCause {
             Self::Centre(c) => c.kind(),
             Self::Hold(c) => c.kind(),
             Self::Cusps(c) => c.kind(),
+            Self::Loops(c) => c.kind(),
         }
     }
 
@@ -1162,6 +1205,7 @@ impl RepairCause {
             Self::Centre(c) => c.name(),
             Self::Hold(c) => c.name(),
             Self::Cusps(c) => c.name(),
+            Self::Loops(c) => c.name(),
             Self::NothingToRepair => "nothing_to_repair",
         }
     }
@@ -1314,6 +1358,7 @@ impl fmt::Display for RepairCause {
             Self::Centre(c) => c.fmt(f),
             Self::Hold(c) => c.fmt(f),
             Self::Cusps(c) => c.fmt(f),
+            Self::Loops(c) => c.fmt(f),
             Self::Gap { gap, limit, zone } => {
                 write!(
                     f,
@@ -1473,6 +1518,18 @@ impl scx_brep::Located for CentreCause {
     }
 }
 
+impl scx_brep::Located for LoopCause {
+    fn loci(&self) -> Vec<scx_brep::Locus> {
+        match self {
+            Self::SlitKept { face, edges } => {
+                let mut out = face.loci();
+                out.extend(edges.iter().flat_map(|e| e.loci()));
+                out
+            }
+        }
+    }
+}
+
 impl scx_brep::Located for CuspCause {
     fn loci(&self) -> Vec<scx_brep::Locus> {
         match self {
@@ -1576,6 +1633,7 @@ impl scx_brep::Located for RepairCause {
             Self::Centre(c0) => c0.loci(),
             Self::Hold(c0) => c0.loci(),
             Self::Cusps(c0) => c0.loci(),
+            Self::Loops(c0) => c0.loci(),
             Self::OtherDocument | Self::Gap { .. } | Self::Stitch(..) | Self::NothingToRepair => {
                 Vec::new()
             }
