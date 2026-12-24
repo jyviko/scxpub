@@ -158447,6 +158447,45 @@ two rounds are tangent to the top there, so to each other, and the mitre was ref
 - Result: the 21 slopes and radii the pin builds are built, Full clean (4 before). Their NURBS twins are all built at the same size; for six of
   them the full check finds nothing wrong but does not decide a pair of faces almost tangent beside the vertex they share (`SsiRefused`, row PF8004; the test names the pairs).
 - Tests: `slight_turn_smooth_end`. sampled: none. retries: none.
+
+### PF7802 slice 2 as built (12-24): a round whose rail lies past its edge's end (pin #36708)
+
+A wall stands on a floor between two barrels, its foot from the bore (20) to the outside (25). A round of `r` has its rail on the floor from
+`sqrt(400 - r^2)` to `sqrt(625 - r^2)`: past the middle of the foot from r 11, wholly past its end from r 15. Main refused r 14 and up
+(`Unrolled Off, Crowded`); the pin builds r 10 to 20, both feet together and with the barrel's seam turned.
+
+- `enters_past_end::rail_middle` (pin `clear_rails_entering_face_past_ends`, `trace_reach.rs`): the pin steps a ball past both ends, 32 stations; between two
+  planes the rail is a line, so the side edges from the foot's two ends are followed to their first meeting with it, exactly. A part of the floor
+  no side edge leads to does not count. Where the rail lies between the two, meets no edge of the floor on the way (a hole drilled there)
+  and is on the floor at its middle, the round is traced on the floor carried on past its face.
+  Not where that stretch holds the foot's own middle: there something on the floor holds the rail off (a wall across it), and it is trimmed as before.
+- `geom`: the rail's end at either side is looked for from its own middle. From the far end of the trace the far side of the bore came first.
+- `runout::one_wall`, `shape`: two end faces at the vertex are one plain end only where they are a plane and a cylinder tangent along the straight edge
+  between them whose two stored images are straight chart lines that follow it over the body's whole size past the vertex, each within its record (checked
+  again over the edge's new interval where it is handed on: only the intervals change, no image is made anew.
+  A cylinder's `u` is the chart's parameter, so a use that turns is charged the radius times the arcs' largest rate; every number is enclosed); the face beside the rail that runs out cuts the round. Faces that merely agree at the
+  vertex may part above it, where the body does not show it, and keep main's reading; `smooth_seam`: the edge between the two runs on to the wall's rail.
+- `runout::one_end`: a round is traced past its edge only where both its ends are such an end or one end face.
+- Result: the pin's nine cases at the integral's volume, Full clean (1 before). Nothing is claimed for other end faces. As NURBS nets the parts are refused at every size, r 10 included, as on main.
+- Tests: `round_past_edge_end_barrels`, `runout::as_stored_tests`. sampled: none. retries: none.
+
+### PF7802 slice 3 as built (12-24): a foot blended higher than the dip of its wall's top (pin #37816)
+
+A chamfer at the foot of a wall whose top dips to 8.036 was refused from 8.03 up (`Unrolled Off, Crowded`, told as `TooLarge` 8.026): its rail on the
+wall leaves over the top and comes back. The pin's own fault was another (a crease piece past its sheet's corner taken for a crossing, `stays_out_of_sheet_face`).
+
+- `crease::square_rim`: the face across a rim the rail passes, a hollow cylinder about the wall's normal, trims the round where it is
+  carried on over it, as `line_fill_walls` does past a rim along the whole edge. Only where the edge and the other rail lie behind it and the rim
+  runs along all that the rail passes: a top in several pieces under one rail is refused as before,
+  and so is a sloping top, naming the size whose rail stays on the wall, as in the pin.
+- `crease::short_face`: the wall is a hair wider at its top than the plate, so at the edge's end the rail on the plate meets both side planes at one
+  place. The other rail then decides, and the round ends on the side face of its own support; the plate's side would cut it 5e-5 short of the wall's edge.
+  Only where material is added: a wedge closing at a wall's foot meets its planes the same way, and that refusal hands it to the into-wall route.
+  The round is capped on the stored plane, so the tie is of the rails' meetings with the two stored planes, enclosed, each rail up to the edge's accuracy aside
+  (`crease::tied_end`; one place is the body's zone): the vertex may lie off a plane, and planes moved through it can tie where the stored ones are many tolerances apart. Not shown: refused.
+- Result: solidcore's four sizes (one before), dished and scalloped tops, chamfers and rounds, at the integral's volume and Full clean.
+- Tests: `dished_wall_foot`, `crease::tied_end`. sampled: none. retries: none.
+
 ## PF7637 as built (12-24): an answer with a curve is held to the starts its curves miss
 
 - **Before.** Where the general method refused a pair, an answer of a later step was taken as soon as it held one curve, though the sides had found the start of another. A fitted form's curves were taken before the sides were read at all.

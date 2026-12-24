@@ -4036,9 +4036,33 @@ fn plan_body(
                     _ => false,
                 }
         };
+        // row PF7802: so too a round between two planes whose rail enters that face past an end
+        // of the edge, where the end faces cut it (pin #36708: a wall on a floor between two
+        // barrels)
+        let past_an_end = match (&traced, &a.size, chain.links()) {
+            (Err(TraceError::StartsOutside { edge, face }), Size::Radius(r), [_])
+                if past == TracePast::No
+                    && !neighbours
+                    && same.is_none()
+                    && !chain.is_closed()
+                    && bend == Bend::Concave
+                    && a.section == Section::Circle
+                    && body.edge(*edge).is_some_and(|x| {
+                        x.ends()
+                            .iter()
+                            .all(|&v| crate::runout::one_end(body, *edge, v))
+                    }) =>
+            {
+                crate::enters_past_end::rail_middle(body, *edge, *face, r.mm(), budget, stop)
+                    .map_err(|cause| PlanError::trace(ask, cause))?
+                    .is_some()
+            }
+            _ => false,
+        };
         let traced = match traced {
             Err(TraceError::StartsOutside { edge, face })
                 if past == TracePast::Off
+                    || past_an_end
                     || (off_plane(face)
                         // row PF1953: not a chain the edge roll takes (its far edge sharp and
                         // convex, the ball on it): the pin decides that (`sharp`) before its

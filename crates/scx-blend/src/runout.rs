@@ -38,15 +38,17 @@
 
 use std::borrow::Cow;
 
-use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, FaceSide, VertexId};
-use scx_curve::{Curve, CurveError, Inversion};
+use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, FaceSide, UseGeom, VertexId};
+use scx_curve::{Curve, Curve2, CurveError, Inversion, Line};
 use scx_num::budget::{Budget, Exhausted, Stop};
+use scx_num::cert::Recorded;
 use scx_num::consts::PARALLEL_ANGLE_RAD;
+use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
 use scx_num::fmath;
-use scx_num::interval::Ivl;
-use scx_num::units::Accuracy;
+use scx_num::interval::{Ivl, norm3_upper};
+use scx_num::units::{Accuracy, Resolution};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
@@ -225,6 +227,26 @@ fn shape(
             if sa == sb || fa == fb || !(c.contains(&fa) && c.contains(&fb)) {
                 return None;
             }
+            // row PF7802: two end faces that run on into each other along a generator they share
+            // (a barrel and the web tangent to it, [`one_wall`]) are one end, plain: a rail runs out on its own
+            // support, and the face on that support's side edge cuts it
+            let across = others
+                .iter()
+                .copied()
+                .find(|&e| faces(e).is_some_and(|f| f == c));
+            if across.is_some_and(|e| one_wall(body, v, e, [fa, fb])) {
+                let mut cut = None;
+                for (j, ends) in traced.iter().enumerate() {
+                    let s = *supports.get(j)?;
+                    let mine = if s == sa { fa } else { fb };
+                    match (left_onto(j), ends.get(end)?) {
+                        (Some(onto), _) if onto == mine => {}
+                        (None, TraceEnd::RunsOut { .. }) if cut.is_none() => cut = Some(mine),
+                        _ => return None,
+                    }
+                }
+                return cut.map(|f| (f, None));
+            }
             // one rail leaves onto its side's face (the end face), the other runs out
             let mut shape = None;
             for (j, ends) in traced.iter().enumerate() {
@@ -251,6 +273,176 @@ fn shape(
         }
         _ => None,
     }
+}
+
+/// The edge between the two end faces of a plain end at `v` ([`shape`]) that share it as a
+/// generator ([`one_wall`], row `PF7802`), and the support whose side edge is on the one that
+/// does not cut the round: the edge runs on between the two to the end of that support's rail.
+pub(crate) fn smooth_seam(
+    body: &Brep,
+    plan: &Plan,
+    v: VertexId,
+    e: EdgeId,
+) -> Option<(EdgeId, FaceId)> {
+    let others = plan.corner(v)?.others();
+    if others.len() != 3 {
+        return None;
+    }
+    let cut = plain_end_face(body, plan, v, e)?;
+    let supports = run_at(plan, e, v)?.0.faces();
+    let on = |x: EdgeId| -> Vec<FaceId> {
+        body.edge(x)
+            .map_or_default(|x| x.fins().map(|f| f.face).collect())
+    };
+    let (seam, other) = others.iter().find_map(|&x| match on(x)[..] {
+        [f, g]
+            if (f == cut || g == cut)
+                && !supports.contains(&f)
+                && !supports.contains(&g)
+                && one_wall(body, v, x, [f, g]) =>
+        {
+            Some((x, if f == cut { g } else { f }))
+        }
+        _ => None,
+    })?;
+    let support = supports.into_iter().find(|s| {
+        others
+            .iter()
+            .any(|&x| on(x).contains(s) && on(x).contains(&other))
+    })?;
+    Some((seam, support))
+}
+
+/// Whether the straight edge `e`'s end `v` is one a round past its own edge can be cut at (row
+/// `PF7802`): one end face across it, or two that are one wall ([`one_wall`]). Any other end is
+/// left to the routes that read it before.
+pub(crate) fn one_end(body: &Brep, e: EdgeId, v: VertexId) -> bool {
+    let on = |x: EdgeId| -> Vec<FaceId> {
+        body.edge(x)
+            .map_or_default(|x| x.fins().map(|f| f.face).collect())
+    };
+    let Some(vertex) = body.vertex(v) else {
+        return false;
+    };
+    let supports = on(e);
+    let others: Vec<EdgeId> = vertex
+        .edges()
+        .map(scx_brep::Edge::id)
+        .filter(|&x| x != e)
+        .collect();
+    match others.len() {
+        2 => true,
+        3 => others.iter().any(|&x| match on(x)[..] {
+            [f, g] => {
+                !supports.contains(&f) && !supports.contains(&g) && one_wall(body, v, x, [f, g])
+            }
+            _ => false,
+        }),
+        _ => false,
+    }
+}
+
+/// Whether `faces` are a plane and a cylinder tangent to it along the straight edge `x` between
+/// them, with the material on one side of both at `x`'s end `v`, and `x` can be carried on past
+/// `v` as it is stored: both its uses run along it ([`runs_as_stored`]) as far past `v` as the
+/// body reaches. The line `x` lies on is then in both surfaces there. Any other pair, however
+/// smooth at `v`, may part beyond it, and so may any other image of `x`: neither is one wall.
+fn one_wall(body: &Brep, v: VertexId, x: EdgeId, faces: [FaceId; 2]) -> bool {
+    let surface = |f| body.face(f).map(scx_brep::Face::surface);
+    if !matches!(
+        faces.map(surface),
+        [Some(Surface::Plane(_)), Some(Surface::Cylinder(_))]
+            | [Some(Surface::Cylinder(_)), Some(Surface::Plane(_))]
+    ) {
+        return false;
+    }
+    let Some(edge) = body.edge(x) else {
+        return false;
+    };
+    let EdgeShape::Curve {
+        curve: Curve::Line(line),
+        interval,
+    } = edge.shape()
+    else {
+        return false;
+    };
+    let Some(size) = body.bounding_box().map(|b| (b.max() - b.min()).length()) else {
+        return false;
+    };
+    // the line's own point, which `v` may stand off
+    let past = size / line.direction().length();
+    let (at, over) = match edge.ends() {
+        [a, b] if a == b => return false,
+        [a, _] if a == v => (
+            interval.min(),
+            Extent1d::new(interval.min() - past, interval.max()),
+        ),
+        [_, b] if b == v => (
+            interval.max(),
+            Extent1d::new(interval.min(), interval.max() + past),
+        ),
+        _ => return false,
+    };
+    let at = line.point(at);
+    let [Some(m), Some(n)] = faces.map(|f| crate::cliff::outward_at(body, f, at)) else {
+        return false;
+    };
+    over.is_some_and(|over| {
+        let uses = edge
+            .uses()
+            .map(|u| (u.face().surface(), u.geom(), u.bound()));
+        runs_as_stored(line, uses, &over, body.resolution())
+    }) && m.dot(n) > 0.0
+        && m.cross(n).length() <= crate::crease::SMOOTH * m.length() * n.length()
+}
+
+/// Whether an edge on the line `line` may be read over `over` with its `uses` (each its face's
+/// surface, its image and its record) as they are stored: each is a straight line in the chart
+/// of a plane or a cylinder, and its point there is within its record (the approximation
+/// accuracy where it has none) of the line's at every parameter of `over`. On a plane the gap
+/// between the two is linear in the parameter, so its ends bound it. On a cylinder so is the
+/// gap of the use with its `u` held at the start of `over`, and the use leaves that one by no
+/// more than the radius times the arcs' largest rate ([`scx_curve::arcs::Arcs::rates_most`]; `u` is
+/// the chart's parameter, not an angle) times how far its `u` goes. Every number is enclosed,
+/// and a gap with no finite bound is not within anything.
+pub(crate) fn runs_as_stored<'a>(
+    line: &Line,
+    uses: impl IntoIterator<Item = (&'a Surface, &'a UseGeom, Option<&'a Recorded>)>,
+    over: &Extent1d,
+    res: Resolution,
+) -> bool {
+    let all = Ivl::new(over.min(), over.max());
+    uses.into_iter().all(|(surface, geom, record)| {
+        let UseGeom::Pcurve {
+            curve: Curve2::Line(image),
+            ..
+        } = geom
+        else {
+            return false;
+        };
+        let held = image.point(over.min());
+        let aside = match surface {
+            Surface::Plane(_) => Ivl::from(0.0),
+            Surface::Cylinder(c) => {
+                let most = (image.point_over(all).x - Ivl::from(held.x)).mag();
+                Ivl::from(c.radius().mm()) * Ivl::from(c.arcs().rates_most()[0]) * Ivl::from(most)
+            }
+            _ => return false,
+        };
+        let within = record.map_or_else(|| res.approx().mm(), |r| r.acc.length().mm());
+        [over.min(), over.max()].into_iter().all(|t| {
+            let t = Ivl::from(t);
+            let uv = image.point_over(t);
+            let p = match surface {
+                Surface::Plane(s) => s.eval(uv.x, uv.y, held),
+                Surface::Cylinder(s) => s.eval(Ivl::from(held.x), uv.y, held),
+                _ => return false,
+            };
+            let gap = p - line.point_over(t);
+            let most = Ivl::from(norm3_upper([gap.x.mag(), gap.y.mag(), gap.z.mag()])) + aside;
+            most.is_finite() && most.mag() <= within
+        })
+    })
 }
 
 /// Whether the side edge at the end's vertex `v` between support `s` and end face `f` ends
@@ -963,9 +1155,9 @@ pub(crate) fn on_side_chain(
 /// trim on along the surface's parameter line. `None` for any other curve.
 pub(crate) fn seam_continued(
     curve: &Curve,
-    interval: scx_num::extent1d::Extent1d,
+    interval: Extent1d,
     tol: f64,
-) -> Option<(Cow<'_, Curve>, scx_num::extent1d::Extent1d)> {
+) -> Option<(Cow<'_, Curve>, Extent1d)> {
     match curve {
         Curve::Line(_) | Curve::Circle(_) | Curve::Ellipse(_) => {
             Some((Cow::Borrowed(curve), interval))
@@ -998,9 +1190,9 @@ fn seam_run_on(
     };
     let domain = n.domain();
     let past = if near < far {
-        scx_num::extent1d::Extent1d::new(domain.min(), near)
+        Extent1d::new(domain.min(), near)
     } else {
-        scx_num::extent1d::Extent1d::new(near, domain.max())
+        Extent1d::new(near, domain.max())
     };
     let Some(past) = past.filter(|x| x.length() > 0.0) else {
         return Ok(None);
@@ -2798,7 +2990,7 @@ mod tests {
             scx_nurbs::NurbsCurve::new(knots.clone(), points.clone(), Some(vec![1.0, w, 1.0]))
                 .unwrap(),
         ));
-        let over = scx_num::extent1d::Extent1d::new(0.0, 1.0).unwrap();
+        let over = Extent1d::new(0.0, 1.0).unwrap();
         let (circle, angles) = seam_continued(&arc, over, 1e-9).unwrap();
         assert!(matches!(circle.as_ref(), Curve::Circle(_)));
         assert!((angles.length() - core::f64::consts::FRAC_PI_2).abs() < 1e-12);
@@ -2918,6 +3110,58 @@ mod side_tests {
             (v(0.0, -1.0), false),
         ] {
             assert_eq!(on_foot_side(u, n, foot), meets, "{n:?}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod as_stored_tests {
+    use super::*;
+    use scx_curve::Line2;
+    use scx_num::frame::{Frame, Sense};
+    use scx_num::units::Length;
+    use scx_num::vector2d::Vec2;
+    use scx_surface::Cylinder;
+
+    /// A use on a cylinder of radius 0.1 whose `u` is `3.5e-6 z`, on the line up its +X side,
+    /// against the 5e-6 a body allows it (review 1262E). `u` is the chart's parameter, so the
+    /// use leaves the line by 3.15e-6 at z = 1 and by 6.3e-6 at z = 2. The first is within the
+    /// accuracy and the second is not, nor is any end past it, a use run far enough out for its
+    /// height to round, or one with no finite end.
+    #[test]
+    fn a_use_turning_on_a_thin_cylinder_is_charged_what_it_leaves_the_line_by() {
+        let r = 0.1;
+        let thin = Cylinder::new(Frame::WORLD, Length::from_mm(r), Sense::Forward).unwrap();
+        let up = Line::new(Point3::new(r, 0.0, 0.0), Vec3::new(0.0, 0.0, 1.0)).unwrap();
+        let turning = |rate: f64| UseGeom::Pcurve {
+            curve: Curve2::Line(Line2::new(Point2::new(0.0, 0.0), Vec2::new(rate, 1.0)).unwrap()),
+            interval: Extent1d::new(0.0, 1.0).unwrap(),
+        };
+        let miss =
+            |z: f64| (thin.point(Point2::new(3.5e-6 * z, z)) - Point3::new(r, 0.0, z)).length();
+        assert!((miss(1.0) - 3.15e-6).abs() < 1e-8, "{}", miss(1.0));
+        assert!((miss(2.0) - 6.3e-6).abs() < 1e-8, "{}", miss(2.0));
+        let thin = Surface::Cylinder(thin);
+        let res = Resolution::default();
+        assert!((res.approx().mm() - 5e-6).abs() < 1e-12);
+        for (rate, z, kept) in [
+            (0.0, 1.0, true),
+            (0.0, 4.0, true),
+            (3.5e-6, 1.0, true),
+            (3.5e-6, 2.0, false),
+            (3.5e-6, 4.0, false),
+            (-3.5e-6, 2.0, false),
+            (0.0, 1e12, false),
+            (0.0, f64::MAX, false),
+        ] {
+            let geom = turning(rate);
+            let got = runs_as_stored(
+                &up,
+                [(&thin, &geom, None)],
+                &Extent1d::new(0.0, z).unwrap(),
+                res,
+            );
+            assert_eq!(got, kept, "u = {rate} z to z = {z}");
         }
     }
 }

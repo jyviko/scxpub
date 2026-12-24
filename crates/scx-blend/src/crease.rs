@@ -215,6 +215,9 @@ mod own_seam;
 pub(crate) use nets::Nets;
 mod rings;
 pub(crate) use rings::{rims_touch, rings, rings_meet};
+mod square_rim;
+mod tied_end;
+use square_rim::{SquareRim, square_rim};
 pub(crate) use tip::Tip;
 
 /// Why a crease trim the checks took did not finish.
@@ -5001,7 +5004,7 @@ fn rail(
 
 /// The least sine of the angle between two faces' normals across an edge that is not
 /// smooth.
-const SMOOTH: f64 = 1e-6;
+pub(crate) const SMOOTH: f64 = 1e-6;
 
 /// An edge of `face` other than `rounded` across which the face runs on smoothly into the
 /// next (normals parallel at the edge's middle, the faces continuing each other). An edge at
@@ -5389,8 +5392,29 @@ fn end_cut(
                     // runs on, every edge at `v` convex (checked by [`cut_rounds`])
                     let (g, n, flat) = match short {
                         Some(Short::Crossed) => return run_on(r, body, v, at, *f0),
+                        // on the face's own plane, not the parallel one through `v`: the
+                        // region's end is that face carried on
+                        Some(Short::Beside(g))
+                            if plan
+                                .chains()
+                                .get(r.chain)
+                                .is_some_and(|c| c.bend() == Bend::Concave) =>
+                        {
+                            let crowded = RollWhy::Crowded { vertex: v };
+                            let Some(Surface::Plane(p)) = body.face(g).map(scx_brep::Face::surface)
+                            else {
+                                return Err(crowded);
+                            };
+                            let n = Vec3::from(p.frame().z());
+                            let foot = at - n * (at - p.frame().origin()).dot(n);
+                            return plane_cap(r, v, foot, g, n).ok_or(crowded);
+                        }
                         Some(Short::First(g, n, flat)) => (g, n, flat),
-                        None => return Err(RollWhy::Crowded { vertex: v }),
+                        // (a round that takes away is the into-wall route's there, which reads
+                        // this refusal: a wedge closing at a wall's foot)
+                        Some(Short::Beside(_)) | None => {
+                            return Err(RollWhy::Crowded { vertex: v });
+                        }
                     };
                     let other = if g == *f0 { *f1 } else { *f0 };
                     let curved = !matches!(
@@ -5839,8 +5863,15 @@ fn flat_pieces_cap(body: &Brep, es: &[EdgeId], r: &Round, v: VertexId, tol: f64)
 /// Where both faces are planar and each rail reaches the other's plane first, more than `tol`
 /// before its own (a pyramid's apex, row PF4499), [`Short::Crossed`]: no one face ends the
 /// round, its rails run on past `v` across the edges there, and the pin's sheet continued
-/// past the vertex is trimmed where it meets the faces beyond ([`run_on`]). `None` where a
-/// rail runs along a plane, or the rails reach the planes within `tol` of each other.
+/// past the vertex is trimmed where it meets the faces beyond ([`run_on`]). Where one rail
+/// reaches both planes within `tol`, and the two stored planes at one place and the other rail
+/// does not ([`tied_end::telling_rail`]), it ends at the same place on either, and the round ends on
+/// the face beside the other rail's own support, planar both ([`Short::Beside`], taken for a
+/// round that adds material, row `PF7802`,
+/// pin #37816: a chamfer at the foot of a wall a hair wider at its top than the plate it stands
+/// on): that rail then ends on its support's own edge, where the other plane would cut it short
+/// of that edge and leave a strip. `None` where a rail runs along a plane, or both reach the two
+/// planes within `tol`.
 fn short_face(
     body: &Brep,
     r: &Round,
@@ -5884,6 +5915,34 @@ fn short_face(
     match first {
         [Some(0), Some(0)] => Some(Short::First(faces[0], n0, flat0)),
         [Some(1), Some(1)] => Some(Short::First(faces[1], n1, flat1)),
+        [Some(_), None] | [None, Some(_)] if flat0 && flat1 => {
+            // the round is capped on the stored plane, so the tie has to be of the stored two
+            let stored = |f: FaceId| match body.face(f)?.surface() {
+                Surface::Plane(p) => Some((p.frame().origin(), Vec3::from(p.frame().z()))),
+                _ => None,
+            };
+            let told = tied_end::telling_rail(
+                [r.rail(0), r.rail(1)],
+                [stored(faces[0])?, stored(faces[1])?],
+                body.edge(r.edge)?
+                    .accuracy()
+                    .map_or(tol, |a| a.acc.length().mm().max(tol)),
+                body.resolution().zone().mm(),
+            )?;
+            first.get(told).copied().flatten()?;
+            let support = *r.faces.get(told)?;
+            let mut beside = faces.into_iter().filter(|&g| {
+                body.vertex(v).is_some_and(|x| {
+                    x.edges().any(|e| {
+                        e.fins().any(|f| f.face == g) && e.fins().any(|f| f.face == support)
+                    })
+                })
+            });
+            match (beside.next(), beside.next()) {
+                (Some(g), None) => Some(Short::Beside(g)),
+                _ => None,
+            }
+        }
         [Some(a), Some(b)] if a != b && flat0 && flat1 => Some(Short::Crossed),
         _ => None,
     }
@@ -5894,6 +5953,8 @@ fn short_face(
 enum Short {
     /// The face both rails reach first, its plane's normal and whether it is planar.
     First(FaceId, Vec3, bool),
+    /// The planar face beside the support of the one rail that tells the two apart.
+    Beside(FaceId),
     /// Two planar faces, each reached first by one rail.
     Crossed,
 }
@@ -10662,7 +10723,9 @@ fn rim_ends(
 /// ([`Continued`]) and holding the edge's direction, the rail's line reaches past. The edge's
 /// line and the other foot's lie wholly behind each such wall (the rim is convex and the
 /// round stands on the face where it starts), and the region is kept behind them, continued
-/// up into the void. Faces across that do not hold the edge's direction are the ends', which
+/// up into the void. A face across that does not hold the edge's direction trims the region too
+/// where it is a hollow cylinder square to the round's face whose rim runs along all that the
+/// rail passes ([`square_rim`]: a wall's dished top); any other such face is an end's, which
 /// the end cuts take. `None` (the region as before) where a wall the rail reaches is not so,
 /// or no wall is reached. As [`fill_walls`], read up front from the face's own edges: no
 /// retry.
@@ -10686,6 +10749,15 @@ fn line_fill_walls(body: &Brep, r: &Round, tol: f64) -> Option<Vec<FillWall>> {
             for g in body.edge(e)?.fins().map(|x| x.face) {
                 if g == *f || walls.iter().any(|w| w.face == g) {
                     continue;
+                }
+                // a dished rim the rail crosses, or may (row PF7802, pin #37816)
+                match square_rim(body, r, k, (e, g), tol) {
+                    Some(SquareRim::Clear) => continue,
+                    Some(SquareRim::Wall(w)) => {
+                        walls.push(w);
+                        continue;
+                    }
+                    None => {}
                 }
                 // (a cone does not hold the edge's direction: not read, the region as before)
                 let wall = Continued::of(body, g, r.dir).filter(Continued::ruled);
