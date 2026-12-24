@@ -197,6 +197,13 @@ pub enum MoveRefusal {
         /// The faces moved.
         faces: Vec<FaceId>,
     },
+    /// A moved face would go past the floor of a hole in it, or the top of a boss on it, and past
+    /// other faces: what stood under the floor would be left as a step over the moved face, or a
+    /// pit over the boss.
+    PassesEnd {
+        /// The faces moved.
+        faces: Vec<FaceId>,
+    },
     /// A moved face, or one beside it, is a net, the move passes other faces, and geometry promotion is
     /// off ([`Cx::promotes`]): the space it sweeps is made only of analytic faces, and the plain move would
     /// leave a wrong body.
@@ -888,6 +895,7 @@ impl scx_brep::Located for MoveRefusal {
             | Self::Separates { faces }
             | Self::Touches { faces }
             | Self::SweepsOverlap { faces }
+            | Self::PassesEnd { faces }
             | Self::PassesAsNet { faces } => faces.loci(),
             Self::LooseTangentEdge { edge, .. } => edge.loci(),
             Self::NotFinite => Vec::new(),

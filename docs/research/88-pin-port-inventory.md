@@ -154696,3 +154696,12 @@ off the origin; the search told a bracket out of reach only at 32 roundings, 1.6
 - Tests: `contact_line.rs` (closed forms, unit ceilings, rods of radius 0.05, 5 and 5000 near and far), `profile.rs`, `contact.rs` (a full heap).
 - Left: walls that are NURBS twins of parallel cylinders still close by cells only.
 - sampled: none. retries: none. slow-downs: none measured.
+
+## PF8465 as built (2026-12-24): a flat face moved past the floor of a hole in it
+
+- **Fault.** A cylinder r 20, 60 high, shelled 2.4 inward, with a blind hole r 2.4 at x = 17 down to z = 40: its top moved down 20.5 gave 13536.9006 for 13533.6796, by 30 it gave 10904.8760 for 10840.4550, with no warning and a clean full check, in Offset Face and in `scx_local::move_faces`. A solid part did it in `move_faces` once the move also passed a bore or a void.
+- **Cause.** The space a face sweeps (`scx_local::moved_through`, PF7149) is the face's own region carried along, so it has a gap where the face has a hole. Past the hole's floor the gap goes on, and the material under the floor stays in it as a step over the moved face. Raised past the top of a boss on it, a face leaves a pit over the boss the same way (23858.63 for 24000 by the plain move).
+- **Cure for now: refused by name**, `MoveRefusal::PassesEnd`. The sides of the space in the face's holes, on faces that run the way it goes (the edge between them convex where the move cuts, concave where it adds), are followed through the Booleans; where one still stands in the result, or a face of the body took a piece of one in, the move is refused. Not asked: a wall within 0.001 rad of tangent at the middle of the edge; a round the plane steps clear of (`Beside::Step`). A boss the face moves down along, a pin in a hole whose floor is not reached, and a hole whose floor moves too are built as before.
+- **Open.** The body itself: the space made without the gap gives it. The direct move of the offset crate (`direct::move_faces`) builds these by a cut with the whole plane.
+- **Solidcore** (d917cbe37f) refuses a block's top moved past the floor of a square blind hole, in both commands.
+- **slow-downs:** one convexity reading per edge of a hole of the moved face, only where the space is made. **retries:** none. **sampled:** none.

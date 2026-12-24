@@ -1,0 +1,296 @@
+// Written for solidcorex. Apache-2.0.
+//! A flat face moved in past the floor of a blind hole in it, and past another face (row PF8465).
+//! The space the face sweeps has a gap where the hole is, and the material under the floor stayed
+//! in the gap as a step over the moved face: 13536.9006 mm3 for 13533.6796, the body clean. The
+//! move is refused by name, in Offset Face and in the plain move; short of the floor it builds.
+#![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
+
+use core::f64::consts::PI;
+
+use scx_boolean::{BooleanOp, boolean};
+use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+use scx_brep::{Brep, Document, FaceId};
+use scx_local::{LocalError, LocalRefusal, Motion, MoveRefusal, move_faces};
+use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Proofs;
+use scx_num::fmath::acos;
+use scx_num::frame::Frame;
+use scx_num::units::Length;
+use scx_num::vector3d::{Point3, Vec3};
+use scx_offset::{Join, OffsetError, offset_faces, shell};
+use scx_surface::Surface;
+
+fn mm(x: f64) -> Length {
+    Length::from_mm(x)
+}
+
+fn run<T>(proofs: Proofs, f: impl FnOnce(&mut Cx<'_>) -> T) -> T {
+    let doc = Document::default();
+    let settings = Settings::new().with_proofs(proofs);
+    let (mut scratch, stop) = (Scratch::new(), Stop::new());
+    f(&mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace))
+}
+
+fn made<T>(f: impl FnOnce(&mut Cx<'_>) -> T) -> T {
+    run(Proofs::Prove, f)
+}
+
+fn at([x, y, z]: [f64; 3], way: Vec3, along: Vec3) -> Frame {
+    Frame::new(Point3::new(x, y, z), way, along).unwrap()
+}
+
+/// An upright cylinder of radius `r` from the middle of its foot.
+fn rod(foot: [f64; 3], r: f64, h: f64) -> Brep {
+    made(|cx| scx_make::cylinder(&at(foot, Vec3::Z, Vec3::X), mm(r), mm(h), cx))
+        .unwrap()
+        .body
+}
+
+fn ball(middle: [f64; 3], r: f64) -> Brep {
+    made(|cx| scx_make::sphere(&at(middle, Vec3::Z, Vec3::X), mm(r), cx))
+        .unwrap()
+        .body
+}
+
+fn block(o: [f64; 3], size: [f64; 3]) -> Brep {
+    made(|cx| scx_make::block(&at(o, Vec3::Z, Vec3::X), size.map(mm), cx))
+        .unwrap()
+        .body
+}
+
+fn joined(a: &Brep, b: &Brep, op: BooleanOp) -> Brep {
+    made(|cx| boolean(a, b, op, cx)).unwrap().body
+}
+
+fn less(a: &Brep, tools: &[Brep]) -> Brep {
+    tools
+        .iter()
+        .fold(a.clone(), |a, t| joined(&a, t, BooleanOp::Subtract))
+}
+
+/// The cylinder r 20, 60 high.
+fn whole() -> Brep {
+    rod([0.; 3], 20., 60.)
+}
+
+/// [`whole`] shelled 2.4 inward, nothing open.
+fn hollow() -> Brep {
+    made(|cx| shell(&whole(), &[], mm(-2.4), Join::Extend, cx))
+        .unwrap()
+        .body
+}
+
+/// The flat face at the height `z`.
+fn level(b: &Brep, z: f64) -> FaceId {
+    let all: Vec<FaceId> = b
+        .faces()
+        .filter(|f| {
+            matches!(f.surface(), Surface::Plane(p)
+                if p.frame().z().z.abs() > 0.5 && (p.frame().origin().z - z).abs() < 1e-9)
+        })
+        .map(scx_brep::Face::id)
+        .collect();
+    assert_eq!(all.len(), 1, "{z}");
+    all[0]
+}
+
+fn clean_volume(b: &Brep, cx: &mut Cx<'_>) -> f64 {
+    let c = scx_check::check(b, cx, scx_check::Scope::Full).unwrap();
+    assert!(c.is_clean() && c.class == scx_check::Class::Solid, "{c:?}");
+    scx_mass::volume(
+        b,
+        scx_mass::RelAccuracy::new(1e-10).unwrap(),
+        &mut Scratch::new(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap()
+    .value
+}
+
+/// The upward faces `picks` moved up by `by` (down where it is negative), by Offset Face and by
+/// the plain move, under both proof modes: the volumes.
+fn both(b: &Brep, picks: &[FaceId], by: f64) -> Vec<f64> {
+    let asks: Vec<_> = picks.iter().map(|&f| (f, mm(by))).collect();
+    let mut all = Vec::new();
+    for proofs in [Proofs::Prove, Proofs::Sample] {
+        all.push(run(proofs, |cx| {
+            let made = offset_faces(b, &asks, Join::Extend, cx);
+            let made = made.unwrap_or_else(|e| panic!("{by}: {e:?}"));
+            clean_volume(&made.body, cx)
+        }));
+        all.push(run(proofs, |cx| {
+            let made = move_faces(b, picks, Motion::Translate(Vec3::Z * by), cx);
+            let made = made.unwrap_or_else(|e| panic!("{by}: {e:?}"));
+            clean_volume(&made.body, cx)
+        }));
+    }
+    all
+}
+
+fn builds(b: &Brep, picks: &[FaceId], by: f64, volume: f64) {
+    for got in both(b, picks, by) {
+        assert!((got - volume).abs() < 1e-5, "{by}: {got} for {volume}");
+    }
+}
+
+/// Neither command builds it. The plain move names the end it would pass; Offset Face names that,
+/// the band that closes first, or the room there is where it is asked for more.
+fn refused(b: &Brep, picks: &[FaceId], by: f64) {
+    let asks: Vec<_> = picks.iter().map(|&f| (f, mm(by))).collect();
+    for proofs in [Proofs::Prove, Proofs::Sample] {
+        let moved = run(proofs, |cx| {
+            move_faces(b, picks, Motion::Translate(Vec3::Z * by), cx).map(|m| m.body)
+        });
+        assert!(
+            matches!(
+                &moved,
+                Err(LocalError::Refused(LocalRefusal::Move(MoveRefusal::PassesEnd { faces })))
+                    if faces == picks
+            ),
+            "{by}: {:?}",
+            moved.map(|b| b.faces().count())
+        );
+        let offset = run(proofs, |cx| {
+            offset_faces(b, &asks, Join::Extend, cx).map(|m| m.body)
+        });
+        assert!(
+            matches!(
+                &offset,
+                Err(OffsetError::FaceCloses { .. }
+                    | OffsetError::NoRoom { .. }
+                    | OffsetError::Local(LocalError::Refused(LocalRefusal::Move(
+                        MoveRefusal::PassesEnd { .. }
+                    ))))
+            ),
+            "{by}: {:?}",
+            offset.map(|b| b.faces().count())
+        );
+    }
+}
+
+/// The area two circles of radii `a` and `b` share, their middles `d` apart.
+fn lens(a: f64, b: f64, d: f64) -> f64 {
+    let k = (d * d + a * a - b * b) / (2. * d);
+    let part = |r: f64, k: f64| r * r * acos(k / r) - k * (r * r - k * k).sqrt();
+    part(a, k) + part(b, d - k)
+}
+
+/// The hole breaks into the cavity's side, and part of its floor lies in the wall.
+#[test]
+fn a_hollow_parts_top_moved_past_a_holes_floor_is_refused() {
+    let b = less(&hollow(), &[rod([17., 0., 40.], 2.4, 25.)]);
+    let top = [level(&b, 60.)];
+    let floor = PI * 2.4 * 2.4 - lens(17.6, 2.4, 17.);
+    let cup = |h: f64| PI * (400. * h - 17.6 * 17.6 * (h - 2.4));
+    builds(&b, &top, -10., cup(50.) - 10. * floor);
+    builds(&b, &top, -19.5, cup(40.5) - 0.5 * floor);
+    refused(&b, &top, -20.5);
+    refused(&b, &top, -30.);
+}
+
+/// The plain move of a solid part, once it passes a bore too: Offset Face names the band that
+/// closes before it asks what the face sweeps.
+#[test]
+fn a_solid_parts_top_moved_past_a_holes_floor_and_a_bore_leaves_no_step() {
+    let along = at([10., -30., 50.], Vec3::Y, Vec3::X);
+    let bore = made(|cx| scx_make::cylinder(&along, mm(3.), mm(60.), cx))
+        .unwrap()
+        .body;
+    let blind = less(&whole(), &[rod([-10., 0., 40.], 2.4, 25.), bore]);
+    let ledge = less(
+        &whole(),
+        &[
+            rod([-10., 0., 50.], 4., 25.),
+            rod([-10., 0., 20.], 2., 45.),
+            ball([10., 0., 54.], 2.5),
+        ],
+    );
+    let top = [level(&blind, 60.)];
+    builds(&blind, &top, -15., PI * (400. * 45. - 5.76 * 5.));
+    let on = [level(&ledge, 60.)];
+    builds(&ledge, &on, -9., PI * (400. * 51. - 4. * 30. - 16.));
+    for by in [-20.5, -30.] {
+        refused(&blind, &top, by);
+    }
+    for by in [-15., -45.] {
+        refused(&ledge, &on, by);
+    }
+}
+
+/// Past the floor of a square hole the sweep opens a void round the post under it: the sides of the
+/// step go on into the post's own, one face with them.
+#[test]
+fn a_step_that_joins_the_walls_of_a_void_is_refused() {
+    let ring = less(
+        &block([-6., -6., 20.], [12., 12., 15.]),
+        &[block([-2., -2., 10.], [4., 4., 40.])],
+    );
+    let b = less(&whole(), &[block([-2., -2., 40.], [4., 4., 30.]), ring]);
+    let top = level(&b, 60.);
+    builds(&b, &[top], -10., PI * 400. * 50. - 16. * 10. - 128. * 15.);
+    refused(&b, &[top], -30.);
+}
+
+/// What a gap is right for: a boss the face is moved down along, a pin standing in a hole whose
+/// floor is not reached, and a hole whose floor goes down with the face.
+#[test]
+fn a_gap_that_ends_nowhere_on_the_way_is_built() {
+    let void = ball([10., 0., 50.], 3.);
+    let part = less(&whole(), core::slice::from_ref(&void));
+    let boss = joined(&part, &rod([-10., 0., 60.], 3., 10.), BooleanOp::Union);
+    builds(
+        &boss,
+        &[level(&boss, 60.)],
+        -15.,
+        PI * (400. * 45. + 9. * 25.),
+    );
+    let pin = joined(
+        &less(&part, &[rod([-10., 0., 40.], 4., 25.)]),
+        &rod([-10., 0., 40.], 1., 15.),
+        BooleanOp::Union,
+    );
+    builds(
+        &pin,
+        &[level(&pin, 60.)],
+        -15.,
+        PI * (400. * 45. - 15. * 5. + 10.),
+    );
+    let blind = less(&part, &[rod([-10., 0., 40.], 2.4, 25.)]);
+    let (top, floor) = (level(&blind, 60.), level(&blind, 40.));
+    for picks in [[top, floor], [floor, top]] {
+        builds(&blind, &picks, -30., PI * (400. * 30. - 5.76 * 20.));
+    }
+}
+
+/// The other way about: a plate's top raised past the head of a pin on it. The space keeps the pin's
+/// gap, and above the head it would be a pit of 45 pi: the plain move is refused. Offset Face
+/// takes the pin off first and builds the block.
+#[test]
+fn a_top_raised_past_a_pins_head_leaves_no_pit() {
+    let plate = block([-20., -20., 0.], [40., 40., 5.]);
+    let b = joined(&plate, &rod([0., 0., 5.], 3., 3.), BooleanOp::Union);
+    let b = joined(&b, &rod([0., 0., 8.], 6., 2.), BooleanOp::Union);
+    let top = [level(&b, 5.)];
+    builds(&b, &top, 2., 1600. * 7. + PI * 81.);
+    builds(&b, &top, 4., 1600. * 9. + PI * 36.);
+    for proofs in [Proofs::Prove, Proofs::Sample] {
+        let moved = run(proofs, |cx| {
+            move_faces(&b, &top, Motion::Translate(Vec3::Z * 10.), cx).map(|m| m.body)
+        });
+        assert!(
+            matches!(
+                &moved,
+                Err(LocalError::Refused(LocalRefusal::Move(MoveRefusal::PassesEnd { faces })))
+                    if *faces == top
+            ),
+            "{:?}",
+            moved.map(|b| b.faces().count())
+        );
+        let got = run(proofs, |cx| {
+            let made = offset_faces(&b, &[(top[0], mm(10.))], Join::Extend, cx).unwrap();
+            clean_volume(&made.body, cx)
+        });
+        assert!((got - 1600. * 15.).abs() < 1e-5, "{got}");
+    }
+}

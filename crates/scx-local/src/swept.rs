@@ -28,6 +28,11 @@
 //! side of it somewhere over the face; two that have no height over each other, only where
 //! their spaces share a solid ([`passes`]).
 //!
+//! **The end of a hole.** The space has a gap where the face has a hole, or a boss stands on it.
+//! Past the hole's floor the gap goes on, and the material under the floor would stand in it as a
+//! step over the moved face; past a boss's top it would be a pit. A move that leaves either is
+//! refused ([`MoveRefusal::PassesEnd`], row PF8465): the space made without the gap is the cure.
+//!
 //! **Landing.** A parallel face less than the zone past the new plane is landed on: the web
 //! between is no wall at the resolution. The two heights are compared as they are, their
 //! rounding enclosed: only a gap surely above nothing and under the zone over all of the space
@@ -50,6 +55,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use scx_bodyq::Convexity;
 use scx_boolean::{BooleanError, BooleanOp};
 use scx_brep::op::{Cx, Done, Removal, Removed, Warning, WarningKind};
 use scx_brep::{Brep, EdgeId, Entity, EntityChanges, Face, FaceId, Origin, VertexId};
@@ -78,6 +84,9 @@ const SQUARE: f64 = 1e-9;
 /// The least cosine between two moved planes for one to be read as a height over the other.
 const STEEP: f64 = 1e-3;
 
+/// The angle, rad, under which two faces read as tangent have no inside corner between them.
+const SMOOTH: f64 = 1e-3;
+
 /// The space a face sweeps.
 struct Space {
     body: Brep,
@@ -92,6 +101,9 @@ struct Space {
     way: Vec3,
     /// The face it ends on.
     cap: FaceId,
+    /// Its sides in the holes of the face, on faces that run the way it goes. Such a face is all the
+    /// wall there is, so nothing of these sides may stand in the result (module docs).
+    gaps: BTreeSet<FaceId>,
 }
 
 /// A face the way ends less than the zone short of, over all of the way: its plane and the most
@@ -239,6 +251,7 @@ fn space(
     } else {
         made.faces.start
     };
+    let part = body;
     let mut lies = BTreeMap::from([(made.faces.start, f), (made.faces.end, f)]);
     let mut with: Vec<(FaceId, Surface)> = Vec::new();
     if let Some((onto, _)) = land {
@@ -247,7 +260,9 @@ fn space(
         with.push((cap, to.clone()));
     }
     let z = p.frame().z().as_vec();
-    for (lp, walls) in face.loops().zip(&made.faces.walls) {
+    let add = (far > 0.0) == (out > 0.0);
+    let mut gaps = BTreeSet::new();
+    for (i, (lp, walls)) in face.loops().zip(&made.faces.walls).enumerate() {
         for (u, &side) in lp.uses().zip(walls) {
             let edge = u.edge();
             let mut across = edge.fins().map(|x| x.face).filter(|&n| n != f);
@@ -262,6 +277,9 @@ fn space(
                 continue;
             }
             lies.insert(side, n);
+            if i > 0 && runs_along(part, edge.id(), add) {
+                gaps.insert(side);
+            }
             // The straight side is the neighbour's own surface, to rounding.
             let straight = match next {
                 Surface::Plane(s) => s.frame().z().as_vec().dot(z).abs() <= 4.0 * f64::EPSILON,
@@ -276,7 +294,6 @@ fn space(
             }
         }
     }
-    let part = body;
     let body = if with.is_empty() {
         made.body
     } else {
@@ -291,7 +308,6 @@ fn space(
             Err(_) => return Ok(None),
         }
     };
-    let add = (far > 0.0) == (out > 0.0);
     let way = if far > 0.0 { z } else { -z };
     let web = match land {
         Some((Surface::Plane(past), _)) => {
@@ -316,7 +332,38 @@ fn space(
         web,
         way,
         cap,
+        gaps,
     }))
+}
+
+/// Whether the face across `edge` runs the way the moved face goes: into the material where the
+/// move cuts (`add` false), out of it where it adds. One that cannot be read counts as doing so.
+fn runs_along(body: &Brep, edge: EdgeId, add: bool) -> bool {
+    match scx_bodyq::convex_mid(body, edge, SMOOTH) {
+        Ok(Convexity::Convex) => !add,
+        Ok(Convexity::Concave) => add,
+        Ok(Convexity::Tangent) => false,
+        _ => true,
+    }
+}
+
+/// The faces of a Boolean's result that hold a piece of the tool's faces `of`: made of one, or one
+/// of the body's that took such a piece in. What else such a face holds is not told apart, so while
+/// it stands the piece is read as standing.
+fn made_of(changes: &EntityChanges<FaceId>, of: &BTreeSet<FaceId>) -> BTreeSet<FaceId> {
+    let tool = scx_brep::Operand::from_raw(1);
+    let named = |o: &Origin| matches!(o, Origin::Operand(op, Entity::Face(f)) if *op == tool && of.contains(f));
+    let created = changes.created.iter();
+    let merged = changes.merged.iter();
+    created
+        .filter(|(_, os)| os.iter().any(named))
+        .map(|c| c.0)
+        .chain(
+            merged
+                .filter(|m| m.taken.iter().any(named))
+                .map(|m| m.survivor),
+        )
+        .collect()
 }
 
 /// Whether `changes` touch one of `faces`.
@@ -343,6 +390,7 @@ fn touches(changes: &EntityChanges<FaceId>, faces: &BTreeSet<FaceId>) -> bool {
 /// [`MoveRefusal::Touches`] (or a face's loops touching, as [`replace_faces`]) where it would
 /// leave the body meeting itself along a line or at a point, [`MoveRefusal::SweepsOverlap`]
 /// where an added and a cut space overlap and the faces' targets do not say what is there,
+/// [`MoveRefusal::PassesEnd`] where a face would go past the floor of a hole in it,
 /// [`LocalError::Stopped`] when the stop flag was set, [`LocalError::Boolean`] where a space
 /// is made and its Boolean fails, and the defects of the body read.
 pub fn moved_through<K>(
@@ -517,6 +565,8 @@ fn through<K>(
         return Ok(None);
     };
     let mut made: Option<Done<K>> = None;
+    // The sides of a gap run on past the end of its hole, while they stand.
+    let mut past: BTreeSet<FaceId> = BTreeSet::new();
     for i in order {
         let Some(s) = spaces.get(i) else {
             continue;
@@ -525,6 +575,8 @@ fn through<K>(
         let mut step = joined(from, &s.body, s.add, cx)?;
         raise_films(&mut step, from, s, cx)?;
         let mut changes = step.changes;
+        past = past.iter().flat_map(|&f| changes.faces.kept(f)).collect();
+        past.extend(made_of(&changes.faces, &s.gaps));
         tool_faces_as(&mut changes, |g| {
             let f = *s.lies.get(&g)?;
             match &made {
@@ -544,6 +596,12 @@ fn through<K>(
     if !touches(&made.changes.faces, &passed) {
         cx.scratch.note_unreported(made.report.work);
         return Ok(None);
+    }
+    if !past.is_empty() {
+        return Err(MoveRefusal::PassesEnd {
+            faces: moved.into_iter().collect(),
+        }
+        .into());
     }
     if made.body.lumps().count() > body.lumps().count() {
         return Err(MoveRefusal::Separates {
