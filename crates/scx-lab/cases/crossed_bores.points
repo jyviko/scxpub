@@ -183,7 +183,7 @@ point lean63_5_chamfer1_5
   scx {"area":null,"kind":"unsupported","name":"blend_via_setback","node":5,"outcome":"blend_via_setback","rank":0,"volume":null}
 
 point lean63_5_chamfer1_5_nurbs
-  note NURBS twin of lean63_5_chamfer1_5: Equal bores leaning 63.5 chamfered 1.5: the chamfers meet at the bores' corner, which scx refuses (blend_via_setback, PF8082) since each foot stands its distance at every station (PF1992). A failure: it can be built, its volume not derived yet; 4496.844443 was the one-station law's.
+  note NURBS twin of lean63_5_chamfer1_5: Equal bores leaning 63.5 chamfered 1.5: the chamfers meet at the bores' corner, which scx refuses (trace_station, PF8082) since each foot stands its distance at every station (PF1992). A failure: it can be built, its volume not derived yet; 4496.844443 was the one-station law's.
   row PF8082
   mode sample
   param blend chamfer
@@ -193,7 +193,7 @@ point lean63_5_chamfer1_5_nurbs
   param rb 6.0
   pin {"area":null,"kind":"pin","name":"CornerUnsupported","node":5,"outcome":"CornerUnsupported","rank":0,"volume":null}
   expect known
-  scx {"area":null,"kind":"unsupported","name":"blend_via_setback","node":5,"outcome":"blend_via_setback","rank":0,"volume":null}
+  scx {"area":null,"kind":"unsupported","name":"trace_station","node":5,"outcome":"trace_station","rank":0,"volume":null}
 
 point rb5_9_lean63_5_round0_5
   note A smaller second bore leaning 63.5 rounded 0.5: one contact runs past the top face; the pin builds it.

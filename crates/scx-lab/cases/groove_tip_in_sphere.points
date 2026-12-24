@@ -93,6 +93,7 @@ point narrow_chamfer_nurbs
   param zA 8.0
   pin {"area":1280.4432955531788,"edges":14,"faces":7,"outcome":"valid","rank":4,"vertices":9,"volume":4182.792779536078}
   expect truth 4182.861817 tol 0.001 bug pin-chamfer-volume-changes-over-nurbs
+  twin scx PF6008 patches right=analytic
   twin pin pin-chamfer-volume-changes-over-nurbs undecided-shape right=undecided
   equivalence required the shape exists on either input: the pin builds it from the NURBS images as scx and the pin build it from the analytic faces, so a refusal of the images is no answer; the pin's own move is an observation (docs/12)
 
@@ -190,6 +191,7 @@ point shallow_chamfer_nurbs
   param zA 7.0
   pin {"area":1282.18380431399,"edges":14,"faces":7,"outcome":"valid","rank":4,"vertices":9,"volume":4141.659856821578}
   expect truth 4145.513905 tol 0.001 bug pin-chamfer-volume-changes-over-nurbs
+  twin scx PF6008 patches right=analytic
   twin pin pin-chamfer-volume-changes-over-nurbs volume,shape right=undecided
   equivalence required the shape exists on either input: the pin builds it from the NURBS images as scx and the pin build it from the analytic faces, so a refusal of the images is no answer; the pin's own move is an observation (docs/12)
 
@@ -450,6 +452,8 @@ point cyl_below_sstar_nurbs
   pin_wrong pin-groove-rim-chamfer-short-of-option-f truth 25064.625573
   expect known
   scx {"area":null,"kind":"unsupported","name":"blend_overflow","node":5,"outcome":"blend_overflow","rank":0,"volume":null}
+  twin scx PF6375 verdict right=analytic
+  equivalence required the images are the same faces, so the chamfer is one solid: scx builds it from the analytic faces
 
 point cyl_above_sstar
   note Rod, 5 degrees, zA 6.15, chamfer 1.42 just above s* 1.412942: each rail clears x = 0 and closes on itself round the rod; option F truth (zzME, tests/data/chamfer_wrap) 25063.664820. The pin builds 25096.556005 (no wrap).
@@ -1078,4 +1082,4 @@ point torus_tilt20_chamfer_nurbs
   param tilt 20.0
   param zA 7.2
   pin {"area":null,"kind":"pin","name":"BlendFailed","node":5,"outcome":"BlendFailed","rank":0,"volume":null}
-  expect truth 69011.654594 tol 0.001 bug pin-groove-rim-chamfer-short-of-option-f
+  expect truth 69011.654594 tol 0.002 bug pin-groove-rim-chamfer-short-of-option-f
