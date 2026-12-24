@@ -911,6 +911,9 @@ pub enum InsertError {
         vertex: VertexId,
         /// The pass's refusal.
         cause: Box<InsertError>,
+        /// Whether the end had to be on the one end face that holds the other's short side edge
+        /// (row `PF6974`), and that face does not close it: the blend is not carried on past it.
+        held: bool,
     },
     /// An asked edge that an earlier pass of the same blend took away whole (a round wider
     /// than its faces going first, or a saddle corner's odd rounds) whose own round is not
@@ -4890,7 +4893,8 @@ const fn corner_refusal(e: &InsertError) -> bool {
 /// coordinator 12-06, RD47): a refusal or a case not supported, never a defect, the budget,
 /// the stop, an end no surface closes (the pin's `CornerUnsupported`, which it does not carry on
 /// after: carried on, the fill follows one side's end face and hangs past the other's, row
-/// PF6777), or the caller's own argument (the pin's `Argument`: a body of another document,
+/// PF6777, or one a short side edge's holding surface does not close, row PF6974), or the
+/// caller's own argument (the pin's `Argument`: a body of another document,
 /// no edges, an edge asked twice, a ring with no vertex, a sweep that is no round, a setback
 /// with no corner).
 fn carries_on(e: &InsertError) -> bool {
@@ -4908,7 +4912,8 @@ fn carries_on(e: &InsertError) -> bool {
                     | PlanError::SweptNotRound { .. }
             )
     );
-    !argument && matches!(e.kind(), ErrorKind::Refused | ErrorKind::Unsupported)
+    let held = matches!(e, InsertError::EndFaces { held: true, .. });
+    !argument && !held && matches!(e.kind(), ErrorKind::Refused | ErrorKind::Unsupported)
 }
 
 /// (pin #25477, #23551) The asked edges of one round that have no length at its radius: a
@@ -15072,9 +15077,14 @@ fn once(
         .iter()
         .all(|(_, r)| matches!(r, CornerRoute::Built(_)));
     let mut rolled = None;
+    // a rail run on past a short side edge that a curved end face's surface holds (row PF6974):
+    // the crease trim ends the round on that surface, whatever the outline is split into
+    let short = crate::free_cap::past_short_side(body, plan);
     if built
-        && let Some(overflow) = crate::crease::leaves(body, plan)
-        && two.is_none_or(|v| off_ends_at(body, plan, &overflow, v))
+        && let Some(overflow) = short.map(|s| s.overflow).or_else(|| {
+            crate::crease::leaves(body, plan)
+                .filter(|o| two.is_none_or(|v| off_ends_at(body, plan, o, v)))
+        })
     {
         // a round wider than a face all across beside one curved (NURBS) edge, rolled off
         // it (row PF1986): the analytic roll and the crease trim take straight edges only, so
@@ -15133,6 +15143,17 @@ fn once(
             // off ([`off_no_room`], row PF4500): refused by class where the trim had let a
             // rail fill its face
             let made = match crate::crease::crease(body, plan, asks, overflow, budget, cx) {
+                // no later route: carried on past its ends, the fill follows one wing's end face
+                // and hangs past the other's ([`carries_on`])
+                Err(refused @ (InsertError::Unrolled { .. } | InsertError::Crease { .. }))
+                    if let Some(s) = short =>
+                {
+                    return Err(InsertError::EndFaces {
+                        vertex: s.vertex,
+                        cause: Box::new(refused),
+                        held: true,
+                    });
+                }
                 Err(refused @ InsertError::Unrolled { .. }) => {
                     return Err(
                         off_retried(body, plan, asks, &overflow, budget, cx)?.unwrap_or(refused)
@@ -15203,6 +15224,7 @@ fn once(
         (Some(vertex), _) if e.kind() == ErrorKind::Unsupported => InsertError::EndFaces {
             vertex,
             cause: Box::new(e),
+            held: false,
         },
         (None, Some(vertex)) if e.kind() == ErrorKind::Unsupported => InsertError::ViaSetback {
             vertex,
@@ -33050,7 +33072,7 @@ impl scx_brep::Located for InsertError {
             .concat(),
             Self::TurnRefused { vertex, why } => [vertex.loci(), why.loci()].concat(),
             Self::ViaSetback { vertex, event, .. } => [vertex.loci(), event.loci()].concat(),
-            Self::EndFaces { vertex, cause } => [vertex.loci(), cause.loci()].concat(),
+            Self::EndFaces { vertex, cause, .. } => [vertex.loci(), cause.loci()].concat(),
             Self::Swallowed { edge, cause } => [edge.loci(), cause.loci()].concat(),
             Self::OverOpening { wall, .. } => wall.loci(),
             Self::Fill { vertex, cause } => [vertex.loci(), cause.loci()].concat(),
@@ -35521,6 +35543,7 @@ mod tests {
             rolled: Some(Box::new(InsertError::EndFaces {
                 vertex,
                 cause: no_edges(1),
+                held: false,
             })),
         };
         let InsertError::RailsCross {
