@@ -4824,17 +4824,12 @@ impl Work<'_, '_> {
                     continue;
                 }
                 let s = self.surface_of(t)?.clone();
-                let run = run.as_ref().filter(|_| {
-                    !self.new.contains_key(&t)
-                        || !parallel_circle_cut(
-                            c,
-                            body.face(t).map(Face::surface),
-                            &s,
-                            old,
-                            self.tol,
-                        )
-                });
-                match self.hit_contact(c, &s, (old, run), (&prefer, &touching, &into), corners) {
+                // a cut that crossed the circle here runs on along its own branch
+                let across = self.new.contains_key(&t)
+                    && parallel_circle_cut(c, body.face(t).map(Face::surface), &s, old, self.tol);
+                let run = run.as_ref().filter(|_| !across);
+                let into = if across { &[] } else { into.as_slice() };
+                match self.hit_contact(c, &s, (old, run), (&prefer, &touching, into), corners) {
                     Ok(Some((at, p, HitContact::Crossing))) => {
                         found = Some(p);
                         // The crossing's own parameter, on the run itself: no other occurrence
@@ -6533,6 +6528,14 @@ fn gap(faces: Vec<FaceId>, cause: GapCause) -> ReplaceRefusal {
     ReplaceRefusal::GapDoesNotClose { faces, cause }
 }
 
+/// The sine two unit normals may differ by and still be one plane's, moved parallel to itself.
+const SAME_DIRECTION: f64 = 64. * f64::EPSILON;
+
+/// Whether unit `a` and `b` are parallel to rounding.
+fn same_direction(a: Vec3, b: Vec3) -> bool {
+    a.cross(b).length() <= SAME_DIRECTION
+}
+
 /// Parallel plane cuts of a circle have two branches on opposite sides
 /// of a fixed diameter. At a transverse junction the nearer hit continues
 /// the old branch, even past the trim. Preferring a far hit on the old
@@ -6551,9 +6554,8 @@ fn parallel_circle_cut(
     };
     let n = from.frame().z().as_vec();
     let side = n.cross(circle.frame().z().as_vec());
-    let eps = 64. * f64::EPSILON;
-    n.cross(to.frame().z().as_vec()).length() <= eps
-        && side.length() > eps
+    same_direction(n, to.frame().z().as_vec())
+        && side.length() > SAME_DIRECTION
         && (old - circle.frame().origin()).dot(side).abs() > tol * side.length()
 }
 
