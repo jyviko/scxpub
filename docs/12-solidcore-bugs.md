@@ -7877,6 +7877,15 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - scx (rows PF7600, PF7601): the right volume for each. A face neither its rims nor its shell settles is refused (`EitherHalf`).
 - Evidence: `crates/scx-step/tests/sc_b17_step.rs` `a_squashed_ball_with_a_round_hole_in_its_side_imports_whole`, `a_squashed_ball_cut_by_a_leaning_plane_imports_whole` and `a_bowl_of_a_squashed_ball_with_a_flat_floor_imports_whole`.
 - Row: none.
+### `step-line-from-a-vertex-to-itself-refused`
+
+**A STEP body with a straight edge from a vertex to itself in a loop is refused, though the edge has no length and the loop is whole without it.**
+- Input: the block 20 x 30 x 10 with one more `EDGE_CURVE` on a `LINE` at a corner, both its ends the corner's one `VERTEX_POINT`.
+- Truth: 6000 mm3, 6 faces, 12 edges. A line meets a point once.
+- solidcore (d917cbe37f, by reading, not run): `topology.rs` `line_of_no_length` asks for two different `VERTEX_POINT`s at one point, so this edge goes on to be read as a closed edge on a line, which is refused. With two vertices it leaves the edge out.
+- scx (row PF8572, PR #473): left out in both cases, with `Note::EdgeCollapsed`.
+- Evidence: `crates/scx-step/tests/no_length_edges.rs` `a_line_from_a_vertex_to_itself_is_left_out`.
+- Row: none.
 ### `pin-torus-box-one-curve-folded-patch`
 
 **The patch between a concave round and a convex one, their third edge sharp, turns over against both of them, and the body passes as a sound solid.**
