@@ -156926,3 +156926,73 @@ of a chamfer face and a corner patch undecided (`SsiRefused`, `Unresolved`), up 
   a face for each piece that states nothing, where another states less than the resolution or the run-on leaves a gap. The delete
   tests: 1.8 ms over 1,092 joins, 0.12 ms the longest. The progress corpora under Sample: 13 ms over the 118 joins whose pieces all state
   nothing.
+## PF6547 as built (2026-12-23): a sheet stitched onto edges a solid's faces already share
+
+- Ported: the second pass of the pin's `solidcore-ops/src/stitch.rs` (0711cd35e3): `close_onto_shared_edges`, `remove_faces`,
+  `faces_between_material`, `material_sides`, `material_change`, `spine_edges`, as `scx_stitch`'s `orient/fill.rs`. For `Want::Solid` and
+  `Want::Closed`, a space a sheet closes off with a solid's faces becomes material and the faces left inside go (`StitchReport::inside`).
+- The pin stitches twice, the second time onto shared edges. scx's edge stage already joins a sheet's edge onto a solid's in radial order, so
+  only the reading of the spaces is new:
+  - Face sides that meet across a sector of an edge are one class. A sheet that closes nothing has both its sides in one class.
+  - One class of a connected set bounds the outside. The certified sign of the volume (`solid_sign`) says which, under Prove and Sample alike;
+    the pin sets its void flags by nesting from the infinite region.
+  - A face with new material on one side and material on the other goes. A partition the body came with stays.
+- All of it is done on copies: where nothing closes, the stitched draft is as it was.
+- Nothing is sewn wider than the caller's gap: no padding.
+- The signs settle one connected set of faces. Between sets, a space is filled only where every other set is proved outside it, the sets
+  with a space of their own to fill among them: by boxes that do not meet; else every face of the set is proved clear of the space's faces
+  (PF7604, `orient/skin.rs`), and one vertex then stands for the set, past the space's box or classified against the space. A box
+  is an enclosure, so one that reaches past the space's box proves nothing. The nesting of sheets alone had the same fault on main (a turned
+  cylinder's sheet in a box of sheets gave 1000 + pi, both solid) and takes the same test: 1000 - pi.
+- A set of faces or a loose piece counts whatever region it is in: the regions of bodies stitched together say nothing of where one lies against
+  another, so a lone vertex or a wall of another void (a closed sheet about the solid, a hollow block's cavity) may be in the space. That void itself
+  stays as it was: the stitch joins only the regions the removed faces parted (`Voids::Kept`).
+- A lone vertex or a wire is no set of faces, so each is put outside a space on its own (`orient/loose.rs`), or the space is left
+  unfilled. A vertex is classified, within its own record. A wire is classified so at both its ends, for a vertex may stand off the curve's end by both
+  their records, and its whole curve proved clear of the space's faces, for one with both ends outside may cross it: a part is held in a ball, or between its ends where straight, and halved until a certified lower bound of the
+  distance to every face is more than the records, or 4096 parts are spent. In the space: `NestingPending::Buried`; not proved clear:
+  `NestingPending::Touching`. `Want::Solid` refuses any wire or lone vertex before it fills (`SolidFault::Wire`, `LoneVertex`).
+- A vertex whose recorded accuracy reaches the boundary is no witness for its set, and the next is taken; with none, `Touching`.
+- PF7604: operands come as separate bodies, so nothing says their faces do not cross: a free sheet through two walls of the space has every corner outside.
+  Two faces whose boxes meet are clear only where a certified lower bound of the distance between them (`scx_bodyq::faces_contact`) is past four times the
+  largest record of each and its rim (an edge off the face, a vertex off the edge's end by two, the vertex's own reach), within 65536 units of work a pair;
+  else `Touching`. So a free body that touches the space from outside also leaves it unfilled: touching and crossing are not told apart.
+- The faces a fill brings together are proved not to cross before it is taken (`orient/crossed.rs`), as they stand before any is removed: every pair
+  whose boxes meet with one face in a set that has a space to fill, but for two faces one solid came with, is asked of
+  `scx_check::faces_cross_pairs`, the full check's test, which takes out the edges and vertices two faces share. Proved crossing:
+  `SolidFault::Crossing`; not settled: `NestingPending::Touching`. Either leaves every space unfilled, under Prove and Sample alike.
+  - The faces due to go are asked too. A hood whose roof has a well down through the cube's top to z = 9 crosses that top alone; filled, it would
+    leave 1476 and take 4 out of the cube, where a fill only adds.
+  - Two faces that lie on each other over an area cross, as in that check; faces that meet in a line or a point do not. A sheet can enter the solid in
+    such a line: a well down through the edges round a face printed on the cube's top. So of a sheet's face and a solid's of one set that share no
+    edge it is also asked whether they touch where no vertex they share holds it (`scx_check::faces_touch_pairs`, new: the check's test of shells
+    apart, whatever the shells): `Touching`. Two faces that leave a shared vertex at a small angle (a ramp from a wall's corner) are excused only
+    where every edge of the two is proved to leave the other face (`cross/rims.rs`), which the check now asks of its closed forms too.
+    A sheet's face that shares an edge with the solid's face is not asked the touch: one that also runs along another edge of that face is not seen. A sheet that only touches its own solid so is refused as well.
+  - A well whose floor lies flat on the cube's top is refused by the first rule, though its union, 1480, is sound; the pin builds it. Its walls
+    standing on edges printed there, with no floor of their own, join and fill.
+  - Not looked for: crossings between closed sheets where no solid is among them (PF7837), and faces of one supplied solid that cross.
+  - The pin fills all of these: docs/12 `sheet-crossing-its-solid-stitched-valid`.
+- `Want::Solid` gives no face with material on neither side: a sheet that closes on its own beside the solid is refused (`SolidFault::Sheet`), whether or not another
+  space fills; it was `SolidOperand` naming the solid.
+- Differs from the pin: a body in the closed space is refused (`NestingPending::Buried`); a sheet in a solid's material or cavity is
+  refused at its join (`RegionsMeet`), as before this row.
+- The faces are removed by `Draft::remove_faces`, which `scx_local::remove_faces` uses too (PF7385).
+- Tests: `scx-make` `tests/stitch_onto_solid.rs` (the pin's tests are listed there), `scx-stitch` `tests/sew.rs`
+  `a_cap_beside_a_partition_leaves_it`, `scx-surfacing` `tests/sc_b11_blend_shell.rs` `two_whole_cylinders_joined_by_a_blend_stitch_to_one_solid`.
+- sampled: none. retries: none. slow-downs: `Want::Solid` with a solid and an open sheet now runs the edge stage before it can refuse; it was
+  refused on sight. A filled stitch finishes one trial body besides its result, and asks the pairs above of the crossing test and, for a
+  sheet's face beside a solid's, whether they touch.
+  Instructions for one stitch, release, Sample, `Want::Closed`, against the crossing test without the faces due to go and without the touches: 1 / 8 / 32
+  capped cubes 4.81 / 42.8 / 177 M to 6.69 / 57.8 / 237 M (+34 to 39%); beside 8 / 32 free cubes 11.9 / 33.7 M to 13.8 / 35.6 M; a hood with a well clear of
+  the cube 9.19 to 11.1 M; the well that goes into it, filled wrongly before, 9.19 M, left unfilled now, 23.7 M; a sheet that closes nothing 0.340 M, unchanged.
+
+## PF7385 as built (2026-12-23): one rule for faces removed with the gap left open
+
+- `scx_brep` `draft/open.rs`: `Draft::remove_faces` (the pin's `DeleteFace` with region nesting, and its split of a shell in pieces), with
+  `Draft::reshell` for a draft that removed faces in its own way and `Draft::split_shells`. The code was `scx_local::remove`'s; the stitch had
+  its own copy in `orient/fill.rs`, which is gone. `scx_local::remove_faces`, `untrim` and `delete` (loops left open) call it.
+- Only shells on a removed face, in a region joined to another, or named by the caller are read again; the others are passed over.
+- What becomes of two voids a face left parts is the caller's (`Voids`). `scx_local`'s operations join them, everywhere in the body, as they did: they
+  leave sheets, whose form is one void. The stitch keeps them: the faces it removes part solids only, so it opens no void.
+- No result changes. sampled: none. retries: none.
