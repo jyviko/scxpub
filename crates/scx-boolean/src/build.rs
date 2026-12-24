@@ -34,7 +34,7 @@ use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use scx_brep::op::{MergeFaces, Raise, Removal, Removed, Trace, Warning, WarningKind};
+use scx_brep::op::{MergeFaces, Mm, Raise, Removal, Removed, Trace, Warning, WarningKind};
 use scx_brep::pcurve::{moved_by_periods, pole_segment};
 use scx_brep::{
     Brep, Changes, Document, Draft, EdgeId, EdgeShape, EdgeUse, Entity, FaceId, FaceRecord,
@@ -2045,6 +2045,23 @@ fn selected(
         warnings.extend(done.warnings);
         (done.raised, done.across)
     };
+    // PF7300: a contact along a wall's ruling the result does not join is said, on a face of it.
+    for t in &ff.near {
+        let pieces = kept
+            .iter()
+            .filter_map(|(&f, k)| Some((m.draft.face(f)?, k.side, k.of)));
+        if let Some(entity) = t.named(pieces, budget, stop)? {
+            warnings.push(Warning {
+                entity,
+                kind: WarningKind::TouchNotJoined {
+                    at: [t.at.x, t.at.y, t.at.z].map(Mm::new),
+                    gap: Mm::new(t.gap),
+                    bound: Mm::new(t.bound),
+                    proved: t.proved,
+                },
+            });
+        }
+    }
     // The tool's features left out on its way, and its sampled decisions and retries, are
     // the result's too (`a`'s come with its draft).
     m.draft.carry_operand(ops.b, Side::B.operand());

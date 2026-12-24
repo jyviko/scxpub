@@ -655,6 +655,7 @@ pub(crate) fn meet_sampling(
             imprinted.draft.rest_on(owed);
         }
     }
+    ff.near = crate::near_touch::find(ops, &mut found, &ff, budget, stop)?;
     let met = Meet {
         imprinted,
         classes,

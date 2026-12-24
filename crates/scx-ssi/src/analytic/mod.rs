@@ -209,6 +209,47 @@ use scx_surface::{Closed, Cylinder, Plane, Procedural, Sphere, Surface};
 /// `deg2rad(2.0)` with `is_perpendicular_to`), for the extrusion routes' crossings.
 const TANGENT_SINE: f64 = 0.034_899_496_702_500_97;
 
+/// A stretch of a wall's straight rulings within a tolerance of a plane ([`near_rulings`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct NearRuling {
+    /// The wall's parameter across its rulings: at the ruling nearest the plane, and at one to
+    /// either side of it still within the tolerance.
+    pub across: [f64; 3],
+    /// The wall's parameters across its rulings between which it is within the tolerance, where
+    /// the nearest ruling is nearest the plane.
+    pub strip: [f64; 2],
+    /// The wall's parameters along the ruling, from the start of the stretch to its end.
+    pub along: [f64; 2],
+    /// Whether the rulings run along `u`, not `v`.
+    pub swapped: bool,
+    /// How far across the wall reaches from the ruling within the tolerance, in mm.
+    pub width: f64,
+}
+
+impl NearRuling {
+    /// The wall's uv at `across` its rulings and `along` them.
+    #[must_use]
+    pub const fn uv(&self, across: f64, along: f64) -> Point2 {
+        if self.swapped {
+            Point2::new(along, across)
+        } else {
+            Point2::new(across, along)
+        }
+    }
+}
+
+/// Where `wall` over `se`, a cylinder or an extrusion (a net that is one included), is within
+/// `tol` mm of `plane` along its rulings, each stretch longer than the wall is wide there
+/// (PF7300). Asked where the two have no section: a wall leaning a hair from the plane is within
+/// the tolerance over a part of its length, and its section says nothing of it.
+///
+/// The turns of an extrusion's generator are searched for only where its control points are not
+/// all farther than the tolerance; where the search ends early the answer is none.
+#[must_use]
+pub fn near_rulings(wall: &Surface, se: &Extent2d, plane: &Plane, tol: f64) -> Vec<NearRuling> {
+    extruded::near_rulings(wall, se, plane, tol)
+}
+
 /// How the surfaces meet along a piece.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Contact {

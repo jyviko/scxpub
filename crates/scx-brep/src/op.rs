@@ -1534,6 +1534,21 @@ pub enum WarningKind {
         /// How many faces it had.
         faces: usize,
     },
+    /// A Boolean's two operands touch along a line at the entity, a face of one of them, and the
+    /// result does not join them there: a long wall leaning a hair from a flat face is within the
+    /// resolution of it over a part of its length only, and the solids are built as standing
+    /// apart. The body is right to the resolution. One for each contact.
+    TouchNotJoined {
+        /// A place of the contact, x, y and z, on the curved wall.
+        at: [Mm; 3],
+        /// How far the flat face is from there.
+        gap: Mm,
+        /// How far `gap` may be from the true distance.
+        bound: Mm,
+        /// Whether the contact is proved; `false` where neither it nor clearance is, so that the
+        /// two may touch.
+        proved: bool,
+    },
 }
 
 /// What ends short ([`WarningKind::EndedShort`]).

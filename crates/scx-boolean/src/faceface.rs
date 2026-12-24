@@ -466,6 +466,9 @@ pub(crate) struct FaceFace {
     /// The walls decided to cross in two lines, as stage 2 decided them (PF6253): the build
     /// reads no crevice between the two ([`crate::build`]'s lenses).
     pub(crate) crossings: OwnCrossings,
+    /// The contacts along a wall's rulings no section, lying edge or point here holds
+    /// ([`crate::near_touch`], PF7300), read once every pair is known: the build says each.
+    pub(crate) near: Vec<crate::near_touch::NearTouch>,
 }
 
 impl FaceFace {

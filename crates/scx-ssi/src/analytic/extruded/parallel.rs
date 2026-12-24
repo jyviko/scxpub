@@ -1611,7 +1611,7 @@ fn leaves(
 /// Whether every control point of the spans of `sweep`'s generator that meet its range is on
 /// one side of the plane `(n, p0)`, more than `gap` from it (positive weights: the generator
 /// lies in their hull).
-fn apart(sweep: &Sweep<'_>, n: Vec3, p0: Point3, gap: f64) -> bool {
+pub(super) fn apart(sweep: &Sweep<'_>, n: Vec3, p0: Point3, gap: f64) -> bool {
     let c = sweep.generator;
     let [u0, u1] = sweep.u;
     let p = c.degree();
