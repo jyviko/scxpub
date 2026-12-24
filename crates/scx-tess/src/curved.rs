@@ -3341,7 +3341,11 @@ pub(crate) fn refine(
     // face with a pole (whose middles, taken off the pole, may fall on an edge through it and
     // leave the first triangulation's slivers there) or one shaped after (which reads a
     // Delaunay triangulation): those take points into the triangulation, as before.
-    let in_place = cap.is_some() && s.shape.is_none() && !s.pole.iter().any(|&p| p);
+    // So are a sampled spline face's (`rims`) without a cap (PF8206): in the Delaunay
+    // triangulation a centroid turned the lattice's next cell into a triangle two columns long,
+    // which failed in its turn, a column a round along a wall, past the rounds.
+    let spline = rims && matches!(surface, Surface::Nurbs(_) | Surface::Procedural(_));
+    let in_place = (cap.is_some() || spline) && s.shape.is_none() && !s.pole.iter().any(|&p| p);
     let mut unfolds = 0;
     let mut leaning: Vec<[u32; 3]> = Vec::new();
     let mut cuts: Vec<[u32; 2]> = Vec::new();
@@ -3577,16 +3581,7 @@ pub(crate) fn refine(
                         // bisect that side on both incident faces.
                         if round > 0 && cap.is_none() && s.cut_folds && s.unresolved.is_empty() {
                             let on = l.boundary.get_or_insert_with(|| boundary_sides(s));
-                            for (p, q, r) in [(t0, t1, t2), (t1, t2, t0), (t2, t0, t1)] {
-                                if s.mesh.get(r as usize).is_some_and(Option::is_none)
-                                    && let Some(ends) = crate::shape::cuttable(s, p, q, zone)
-                                    && on.binary_search(&[p.min(q), p.max(q)]).is_ok()
-                                    && sags_past(s, surface, [p, q], s.at.get(r as usize).copied())
-                                        .ok_or_else(lost)?
-                                {
-                                    cuts.push(ends);
-                                }
-                            }
+                            chords_past(s, surface, on, *t, zone, &mut cuts).ok_or_else(lost)?;
                         }
                         // A fold against a crease needs the chord split (PF2880). The same
                         // obstruction can persist on a forward-facing patch after a centroid
@@ -3750,11 +3745,7 @@ pub(crate) fn refine(
             // split first: the face is kept as [`split_sides`] leaves it, and a chord left whole
             // would stay a side of both faces' triangles (PF5275: a cylinder's wall and a cross
             // cylinder's touching it, both cutting the edge's corner by one triangle).
-            if room.is_some()
-                && in_place
-                && !s.apart.is_empty()
-                && split_apart(s, &tris, surface).ok_or_else(lost)?
-            {
+            if in_place && !s.apart.is_empty() && split_apart(s, &tris, surface).ok_or_else(lost)? {
                 live = None;
                 continue;
             }
@@ -3772,10 +3763,32 @@ pub(crate) fn refine(
                     SplitWork {
                         id,
                         room,
+                        flips: in_place && room.is_none(),
                         budget,
                         stop,
                     },
                 )?;
+                // As in the rounds above: a chord of an edge that sags past the corner of a
+                // triangle left failing on it is halved, for both faces.
+                if in_place
+                    && room.is_none()
+                    && !done.failing.is_empty()
+                    && s.cut_folds
+                    && s.unresolved.is_empty()
+                {
+                    let on = boundary_sides(s);
+                    for &t in &done.failing {
+                        chords_past(s, surface, &on, t, zone, &mut cuts).ok_or_else(lost)?;
+                    }
+                    if !cuts.is_empty() {
+                        cuts.sort_unstable();
+                        cuts.dedup();
+                        s.splits
+                            .extend(cuts.drain(..).map(|ends| Split { ends, at: 0.5 }));
+                        s.awaiting.push(id);
+                        break 'mesh;
+                    }
+                }
                 if room.is_none() && !done.failing.is_empty() {
                     return Err(defect(TessDefect::Refinement {
                         face: face_index(id),
@@ -4876,6 +4889,29 @@ fn sags_past(s: &Points, surface: &Surface, [p, q]: [u32; 2], far: Option<Point3
     Some(sag * ab.length() > off)
 }
 
+/// Adds to `cuts` the boundary sides (`on`, sorted) of the failing triangle `t` whose chord sags
+/// past the corner facing it, that corner inside the face: no point inside mends it (PF8024).
+/// `None` for an index out of range.
+fn chords_past(
+    s: &Points,
+    surface: &Surface,
+    on: &[[u32; 2]],
+    [t0, t1, t2]: [u32; 3],
+    zone: f64,
+    cuts: &mut Vec<[u32; 2]>,
+) -> Option<()> {
+    for (p, q, r) in [(t0, t1, t2), (t1, t2, t0), (t2, t0, t1)] {
+        if s.mesh.get(r as usize).is_some_and(Option::is_none)
+            && let Some(ends) = crate::shape::cuttable(s, p, q, zone)
+            && on.binary_search(&[p.min(q), p.max(q)]).is_ok()
+            && sags_past(s, surface, [p, q], s.at.get(r as usize).copied())?
+        {
+            cuts.push(ends);
+        }
+    }
+    Some(())
+}
+
 /// Adds to `s` the surface's point at the `uv` middle of each of `sides`, cutting a crease's
 /// segment on it there. `None` for an index out of range.
 pub(crate) fn split(s: &mut Points, sides: &[[u32; 2]], surface: &Surface) -> Option<()> {
@@ -5886,6 +5922,81 @@ fn read_once<T: Copy>(slot: Option<&mut Option<T>>, read: impl FnOnce() -> T) ->
     }
 }
 
+/// Whether triangle `c` faces away from `surface` at its middle.
+fn faces_from(surface: &Surface, c: &Corners) -> bool {
+    let [a, b, d] = c.at;
+    surface
+        .normal(middle(c.uv, c.pole), [Approach::Above; 2])
+        .is_some_and(|n| n.as_vec().dot((b - a).cross(d - a)) <= 0.0)
+}
+
+/// Two triangles on one side, joined the other way ([`flip_for`]).
+struct Flip {
+    /// The triangle across the side.
+    across: u32,
+    /// What the triangle and the one across become.
+    tris: [[u32; 3]; 2],
+    /// The side they shared, and the one they share after.
+    old: (u32, u32),
+    new: (u32, u32),
+    /// The side the triangle takes from the one across, and the one it gives.
+    taken: (u32, u32),
+    given: (u32, u32),
+}
+
+/// The flip that turns triangle `ti`, facing away from `surface`, the surface's way, or `None`
+/// (the pin's `mesher::sag::flip_with_pos`, its folded case): its longest side first (`len`, side
+/// `k` from corner `k`), of those `free`, whose two triangles joined the other way both keep their
+/// turn in `uv` and face as the surface does. The chord of the new triangles is `reader`'s to
+/// hold: they are read as any other.
+fn flip_for(
+    s: &Points,
+    surface: &Surface,
+    tris: &[[u32; 3]],
+    sides: &HashMap<(u32, u32), Vec<u32>, BuildHasherDefault<crate::shape::SideHasher>>,
+    free: &dyn Fn((u32, u32)) -> bool,
+    ti: u32,
+    len: [f64; 3],
+) -> Option<Flip> {
+    let t = *tris.get(ti as usize)?;
+    let mut order = [0, 1, 2].map(|k| (k, len.get(k).copied().unwrap_or(0.0)));
+    order.sort_by(|x, y| y.1.total_cmp(&x.1));
+    order.into_iter().find_map(|(k, _)| {
+        let [a, b, c] = rotated(t, k);
+        let old = side_of(a, b);
+        if !free(old) {
+            return None;
+        }
+        let across = sides.get(&old)?.iter().copied().find(|&o| o != ti)?;
+        let other = *tris.get(across as usize)?;
+        let d = other.into_iter().find(|&x| x != a && x != b)?;
+        let new = side_of(c, d);
+        if c == d || sides.contains_key(&new) {
+            return None;
+        }
+        let made = [[a, d, c], [d, b, c]];
+        let turn = |t: [u32; 3]| {
+            let [Some(x), Some(y), Some(z)] = t.map(|i| s.uv.get(i as usize).copied()) else {
+                return None;
+            };
+            Some(scx_num::predicates::orient2d(x, y, z).is_gt())
+        };
+        let kept = turn(other)?;
+        made.iter()
+            .all(|&t| {
+                turn(t) == Some(kept) && corners(s, t).is_some_and(|c| !faces_from(surface, &c))
+            })
+            .then_some(Flip {
+                across,
+                tris: made,
+                old,
+                new,
+                taken: side_of(a, d),
+                given: side_of(b, c),
+            })
+    })
+}
+
 /// What [`split_sides`] leaves of a face: the most its triangles were read off the surface
 /// (those that hold), the ones that lean, the ones still failing, and whether it stopped at its
 /// points or with a triangle failing.
@@ -5916,6 +6027,8 @@ const FLAT_AREA: f64 = 1e-6;
 struct SplitWork<'a> {
     id: FaceId,
     room: Option<usize>,
+    /// Whether a triangle facing away is turned by a flip ([`flip_for`]), not split.
+    flips: bool,
     budget: &'a mut Budget,
     stop: &'a Stop,
 }
@@ -5951,6 +6064,12 @@ impl SplitWork<'_> {
 /// cells long along the way a face hardly bends stay long. Whether a triangle holds is
 /// `reader`'s, as for any other face (the pin reads the same points, [`sampled_bound`],
 /// [`crate::grid`]). `known` are triangles read before that held.
+///
+/// Where `work.flips` (a sampled spline face without a cap, PF8206) a triangle facing away from
+/// the surface whose chord asks no split is laid down by a flip ([`flip_for`], the pin's
+/// `mesher::sag::flip_with_pos`): three points of one lattice row, a rounding apart across it,
+/// make a needle whose halves are needles too. One that cannot be flipped yet is tried again
+/// once its neighbours changed, as the pin asks the sides round a flip again.
 fn split_sides(
     s: &mut Points,
     tris: &mut Vec<[u32; 3]>,
@@ -6023,10 +6142,21 @@ fn split_sides(
         .collect();
     let mut boundary = None;
     let mut capped = false;
+    // The triangles facing away that no flip turned, and whether any triangle changed since.
+    let mut stuck: Vec<u32> = Vec::new();
+    let mut changed = false;
     let length = |s: &Points, (a, b): (u32, u32)| {
         Some((*s.at.get(a as usize)? - *s.at.get(b as usize)?).length())
     };
-    while let Some(ti) = queue.pop() {
+    loop {
+        let Some(ti) = queue.pop() else {
+            // Each pass follows a flip or a split; both end.
+            if stuck.is_empty() || !std::mem::take(&mut changed) {
+                break;
+            }
+            queue.append(&mut stuck);
+            continue;
+        };
         work.step()?;
         if limit.is_some_and(|n| s.uv.len() >= n) {
             capped = true;
@@ -6060,7 +6190,35 @@ fn split_sides(
         // sampled sag can pass where the proved bound still fails (a
         // rung across the thread in a bore). Bisect the longest inner
         // side in that case, as in the other longest-side refinement.
-        let split = if room.is_none() {
+        let split = if work.flips && faces_from(surface, &c) {
+            let asked = crate::sampled::pin_split(surface, &c, chord, len);
+            if asked.is_none() {
+                let free = |e| inner(&sides, e) && !segments.contains(&e);
+                if let Some(f) = flip_for(s, surface, tris, &sides, &free, ti, len) {
+                    for (i, t) in [(ti, f.tris[0]), (f.across, f.tris[1])] {
+                        *tris.get_mut(i as usize).ok_or_else(lost)? = t;
+                        *read.get_mut(i as usize).ok_or_else(lost)? = None;
+                    }
+                    sides.remove(&f.old);
+                    for (e, from, to) in [(f.taken, f.across, ti), (f.given, ti, f.across)] {
+                        for x in sides
+                            .entry(e)
+                            .or_default()
+                            .iter_mut()
+                            .filter(|x| **x == from)
+                        {
+                            *x = to;
+                        }
+                    }
+                    sides.insert(f.new, vec![ti, f.across]);
+                    queue.extend([ti, f.across]);
+                    changed = true;
+                } else {
+                    stuck.push(ti);
+                }
+            }
+            asked
+        } else if room.is_none() {
             longest_inner(&c).filter(|&k| len.get(k).is_some_and(|&l| l > shortest))
         } else {
             crate::sampled::pin_split(surface, &c, chord, len)
@@ -6135,6 +6293,7 @@ fn split_sides(
             queue.push(ti);
         }
         let mi = u32::try_from(s.uv.len()).map_err(|_| lost())?;
+        changed = true;
         s.push(m, at_m, None, false);
         if segments.remove(&split) {
             cut_at(s, [p, q], mi);
