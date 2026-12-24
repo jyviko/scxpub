@@ -10294,9 +10294,9 @@ fn blend_metered(
     // comes in `create_fillet_brep` after its trace and corners refuse
     // (a lone round keeping a face's far edge, row PF3892, is not read here: the pin's check
     // reads the kept round's rails, which stay on the face)
-    if !crate::outline::decided(body, &plan, asks, opts, budget, cx)?
-        && let Some(refused) = crate::band_cut::cuts_the_part(body, asks, cx)?
-    {
+    let (keeps, sampled) = crate::outline::decided(body, &plan, asks, opts, budget, cx)?;
+    let plan = plan.with_net_sampled(sampled);
+    if !keeps && let Some(refused) = crate::band_cut::cuts_the_part(body, asks, cx)? {
         return Err(refused);
     }
     // the rounds wider than their faces go first, the others round what they leave (row

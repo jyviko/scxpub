@@ -36,11 +36,12 @@
 //!
 //! **Nets** (row `PF7782`). Along a straight edge a face written as a net is read on the plane
 //! its own corners span ([`crate::own_plane`]), with nothing recognized in the net, so it and
-//! the plane it stands for are one answer with geometry promotion on or off. A net proved off
+//! the plane it stands for are one answer with geometry promotion on or off. The net is held to
+//! half the body's zone ([`Resolution::approx`]), in place alone. A net proved off
 //! that plane is a curved face: the round rolls past, as beside a curved face of any kind, and
 //! warns that the rim was not kept ([`NotHonoured::EdgeRolledPast`]). One proved neither rolls
 //! past with that warning too under Prove, the proof owed ([`Owed::NetPlaneUntold`]); under
-//! Sample it keeps the rim where every point tried on the net is within the tolerance, decided at
+//! Sample it keeps the rim where every point tried on the net is that near, decided at
 //! the site [`DecisionSite::NetOwnPlane`].
 //!
 //! **Built** as the edge roll's ball ([`crate::on_edge`], the concave twin: the ball resting on
@@ -922,7 +923,8 @@ fn from_axis(curve: &Curve, (lo, hi): (f64, f64), (o, a): (Point3, Vec3)) -> Ivl
 /// Whether `plan`'s lone round touches a face's far edge and keeps it (module docs:
 /// **Decided**); `false` where it rolls past. The band check ([`crate::band_cut`]) is not read
 /// for a kept round: as the pin's, it reads the kept round's rails, which do not run past the
-/// face.
+/// face. With it what the points tried on a net decided, for the plan to carry to [`keep`]
+/// ([`Plan::with_net_sampled`]).
 ///
 /// # Errors
 ///
@@ -934,22 +936,36 @@ pub(crate) fn decided(
     opts: &BlendOptions,
     budget: &mut Budget,
     cx: &mut Cx<'_>,
-) -> Result<bool, InsertError> {
-    let settled = settled(body, plan, asks, opts, budget, cx)?;
-    Ok(matches!(settled, Some(Settled::Kept(_))))
+) -> Result<(bool, Option<bool>), InsertError> {
+    Ok(match settled(body, plan, asks, opts, budget, cx)? {
+        Some(Settled::Kept { sampled, .. }) => (true, sampled.then_some(true)),
+        Some(Settled::Past { by, .. }) => (false, matches!(by, PastBy::Points).then_some(false)),
+        None => (false, None),
+    })
 }
 
 /// [`taken`] with a net told neither on nor off its plane decided.
 enum Settled {
-    /// The round keeps the rim its ball touches.
-    Kept(Box<Touch>),
-    /// The round rolls past the rim of this edge's round and says so; `untold` where a net was
-    /// told neither way and no point tried decided it, so that the choice owes its proof.
-    Past { edge: EdgeId, untold: bool },
+    /// The round keeps the rim its ball touches; `sampled` where points tried on a net say so.
+    Kept { touch: Box<Touch>, sampled: bool },
+    /// The round rolls past the rim of this edge's round and says so.
+    Past { edge: EdgeId, by: PastBy },
+}
+
+/// What has a round roll past.
+#[derive(Clone, Copy)]
+enum PastBy {
+    /// A net proved off its plane.
+    Proof,
+    /// The points tried on a net told neither way (the sampled arm).
+    Points,
+    /// A net told neither way and no point tried for it, so that the choice owes its proof.
+    Untold,
 }
 
 /// [`taken`], a net proved neither on nor off its plane (row `PF7782`) decided at the site's one
-/// fork: Sample by the points tried; Prove rolls past.
+/// fork: Sample by the points tried; Prove rolls past. The plan carries what the points decided
+/// to the second call of a blend, which asks the site no more.
 fn settled(
     body: &Brep,
     plan: &Plan,
@@ -959,31 +975,39 @@ fn settled(
     cx: &mut Cx<'_>,
 ) -> Result<Option<Settled>, InsertError> {
     let (t, seen) = match taken(body, plan, asks, opts, cx.promotes(), budget, cx.stop)? {
-        Some(Taken::Kept(t)) => return Ok(Some(Settled::Kept(t))),
+        Some(Taken::Kept(touch)) => {
+            let sampled = false;
+            return Ok(Some(Settled::Kept { touch, sampled }));
+        }
         Some(Taken::Past(edge)) => {
-            return Ok(Some(Settled::Past {
-                edge,
-                untold: false,
-            }));
+            let by = PastBy::Proof;
+            return Ok(Some(Settled::Past { edge, by }));
         }
         Some(Taken::Untold(t, seen)) => (t, seen),
         None => return Ok(None),
     };
+    let decided = |sampled, keeps| {
+        if keeps {
+            return Some(Settled::Kept { touch: t, sampled });
+        }
+        let by = if sampled {
+            PastBy::Points
+        } else {
+            PastBy::Untold
+        };
+        Some(Settled::Past { edge: t.edge, by })
+    };
+    if let Some(keeps) = plan.net_sampled() {
+        return Ok(decided(true, keeps));
+    }
     let asked = cx.fork_decision(
         DecisionSite::NetOwnPlane,
         seen,
         |_, _| Ok::<_, InsertError>(false),
         |_, lic, seen| sampled::keeps(lic, seen),
     )?;
-    let untold = !asked.is_sampled();
-    Ok(Some(if cx.settle(asked, None) {
-        Settled::Kept(t)
-    } else {
-        Settled::Past {
-            edge: t.edge,
-            untold,
-        }
-    }))
+    let sampled = asked.is_sampled();
+    Ok(decided(sampled, cx.settle(asked, None)))
 }
 
 /// What the round is taken for, read once and with nothing noted; `None` where the outline does
@@ -1118,9 +1142,9 @@ pub(crate) fn keep(
     cx: &mut Cx<'_>,
 ) -> Result<Option<Kept>, InsertError> {
     let t = match settled(body, plan, asks, opts, budget, cx)? {
-        Some(Settled::Kept(t)) => *t,
-        Some(Settled::Past { edge, untold }) => {
-            if untold {
+        Some(Settled::Kept { touch, .. }) => *touch,
+        Some(Settled::Past { edge, by }) => {
+            if matches!(by, PastBy::Untold) {
                 cx.scratch.rest_on(Owed::NetPlaneUntold);
             }
             rolled_past(edge, cx);
@@ -1361,7 +1385,7 @@ fn setup(
     let mut ends: Vec<FaceId> = Vec::new();
     let mut ledges = [None, None];
     let mut nets: Vec<(FaceId, OwnPlane)> = Vec::new();
-    // how near its plane a net is held: closer than the zone the section is read to
+    // how near its plane a net is held: half the zone the section is read to
     let held = body.resolution().approx().mm();
     let chord = ed.end().point() - ed.start().point();
     if !closed {
@@ -1440,11 +1464,18 @@ fn setup(
         return Ok(None);
     };
     // a net along a straight edge: the section is read on the plane the edge and the face's own
-    // corners span, whatever the net's normal at the edge's start (row PF7782)
+    // corners span, whatever the net's normal at the edge's start (row PF7782); a net whose
+    // corners span no plane has no section here, and the outline does not take the round
     if let Spine::Straight { du } = spine {
         for (face, n) in rd.faces.iter().zip(&mut rd.n) {
-            let Some(own) = crate::own_plane::of_net(body, *face, p3, Some(du), *n, held) else {
+            if !matches!(
+                body.face(*face).map(scx_brep::Face::surface),
+                Some(Surface::Nurbs(_))
+            ) {
                 continue;
+            }
+            let Some(own) = crate::own_plane::of_net(body, *face, p3, Some(du), *n, held) else {
+                return Ok(None);
             };
             *n = own.plane().1;
             nets.push((*face, own));

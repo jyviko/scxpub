@@ -155370,17 +155370,20 @@ round rolled past the edge and said nothing: seven recorded calls, 9296.0766 for
 9205.0174 for 9262.6659 and 9337.6759 for 9342.3571.
 
 - `scx_blend::own_plane::of_net` makes a plane from the body's own points (the asked edge's line, or
-  a vertex, and the face's other vertices) and bounds the net's control points from it by the
-  resolution. Nothing is looked for in the net, so the geometry promotion switch changes nothing.
+  a vertex, the face's other vertices and points of its curved edges) and bounds the net's control
+  points from it by `resolution.approx()`, half the zone (5e-6 at the default 1e-5): place alone, not
+  normals. A face over the cut of a closed net is bounded on both sides of it
+  (`NurbsSurface::visit_hulls_over` takes its box into the knots by whole periods). A net whose
+  points span no plane is not taken. Nothing is looked for in the net, so the geometry promotion switch changes nothing.
 - On the plane: the section is read there and the round keeps the edge. Off it, by a point proved
   off it and inside the face's loops: the round rolls past as beside any curved face, now with the
   `EdgeRolledPast` warning. Neither: Prove rolls past with the warning and owes `NetPlaneUntold`;
-  Sample keeps the edge where every point tried is within the resolution, decided at the site
-  `NetOwnPlane` (31).
+  Sample keeps the edge where every point tried is within that half zone, decided once a blend at
+  the site `NetOwnPlane` (31).
 - Straight edges only. A net about an axis is read as before: a disc with a bite written as nets
   is refused (`NotPlane`), and closed rims on nets are refused at the seam (`trace_at_seam`).
 - The case lab's `f2_35_nurbs` and `lip12_f2_29_nurbs` (PF7094), refused before, build the ledge:
   130677.550054 and 126241.952967, the closed forms and the planes' own. PF7094's two points as
   wide as the end cap stay refused.
 - Test change: `net_end_overflow` and `overflow`'s round past a wall written as nets expected the
-  round rolled past by default; they ask for `RollPast` now, their sizes unchanged.
+  round rolled past by default; the wider ones ask for `RollPast` now, their sizes unchanged.

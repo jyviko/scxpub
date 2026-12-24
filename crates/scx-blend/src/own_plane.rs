@@ -7,13 +7,17 @@
 //! looked for in the net. The plane is made here from the body's own points, a vertex or an
 //! edge's line and the face's other vertices, and the net is only measured against it.
 
-use scx_brep::{Brep, FaceId, UvSide};
+use scx_brep::{Brep, EdgeShape, FaceId, UvSide};
+use scx_curve::Curve;
 use scx_num::extent2d::Extent2d;
 use scx_num::frame::Frame;
 use scx_num::interval::Ivl;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::{Plane, Surface};
+
+/// The points of a curved edge taken with a face's vertices, as shares of its range.
+const ON_CURVE: [f64; 3] = [0.25, 0.5, 0.75];
 
 /// The points tried along each parameter for one of the face proved off the plane.
 const TRIED: u32 = 8;
@@ -46,9 +50,10 @@ impl OwnPlane {
     }
 }
 
-/// The plane through `at` that `face`'s vertices span: with the direction `along` (a straight
-/// edge of the face through `at`) and the vertex farthest from that line, or where it is `None`
-/// with the farthest vertex and the one farthest from the line to it. Its normal is turned to
+/// The plane through `at` that `face`'s vertices span, points of its curved edges with them (a
+/// half disc has two vertices, both on its straight edge): with the direction `along` (a straight
+/// edge of the face through `at`) and the point farthest from that line, or where it is `None`
+/// with the farthest point and the one farthest from the line to it. Its normal is turned to
 /// `toward`'s side. `None` where they span none.
 fn spanned(
     body: &Brep,
@@ -62,7 +67,14 @@ fn spanned(
         .uses()
         .flat_map(|u| {
             let e = u.edge();
-            [e.start().point(), e.end().point()]
+            let on = match e.shape() {
+                EdgeShape::Curve { curve, interval } if !matches!(curve, Curve::Line(_)) => {
+                    ON_CURVE.map(|k| Some(curve.point(interval.evaluate(k))))
+                }
+                _ => [None; 3],
+            };
+            let ends = [e.start().point(), e.end().point()];
+            ends.into_iter().chain(on.into_iter().flatten())
         })
         .collect();
     let farthest = |by: &dyn Fn(Vec3) -> Vec3| {
@@ -87,7 +99,9 @@ fn spanned(
 /// within `tol`. `None` for a face that is no net, or whose corners span no plane.
 ///
 /// On it where the control points of the net's knot spans over the face's uv box are, by the
-/// hull property, their rounding counted. Off it only where a point proved inside the face's
+/// hull property, their rounding counted; along a direction the net repeats in, over the box
+/// as the net is read there, past its cut on both sides of it
+/// ([`scx_nurbs_surface::NurbsSurface::visit_hulls_over`]). Off it only where a point proved inside the face's
 /// loops is, so a net that leaves the plane outside its face is not called curved: that is
 /// [`OwnPlane::Untold`].
 ///
@@ -162,4 +176,167 @@ pub(crate) fn of_net(
 pub(crate) fn surface(at: Point3, normal: Vec3) -> Option<Surface> {
     let frame = Frame::toward_first(at, normal, &[Vec3::X, Vec3::Y, Vec3::Z])?;
     Some(Surface::Plane(Plane::new(frame)))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use scx_boolean::{BooleanOp, boolean};
+    use scx_brep::Document;
+    use scx_brep::op::PlainCx;
+    use scx_num::units::Length;
+    use scx_nurbs::KnotVector;
+    use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
+    use scx_testkit::bodies::made;
+
+    use super::*;
+
+    /// How near its plane a net is held by the outline: half the zone.
+    fn tol() -> f64 {
+        Document::default().resolution().approx().mm()
+    }
+
+    fn mm(x: f64) -> Length {
+        Length::from_mm(x)
+    }
+
+    /// The face of `body` in the plane `z = 10`.
+    fn top(body: &Brep) -> FaceId {
+        body.faces()
+            .find(|f| (f.surface().point(f.uv_box().unwrap().mid()).z - 10.0).abs() < 1e-9)
+            .unwrap()
+            .id()
+    }
+
+    /// A block's top face on a net closed along `axis`: flat over the face and a tenth of its
+    /// width past it, then round behind. The cut runs through the face's middle, the knots
+    /// starting `turns` periods from there, so the face lies on both sides of it. `bow` raises
+    /// the half before the cut (0) or past it (1) by so much at its middle, the half's border
+    /// where it was.
+    fn closed(axis: ParamAxis, turns: f64, bow: Option<(usize, f64)>) -> (Brep, FaceId) {
+        let doc = Document::default();
+        let block = made::block(&Frame::WORLD, [mm(10.0); 3], &doc)
+            .unwrap()
+            .body;
+        let body = scx_bodyq::nurbs_twin(&block, &[]).unwrap().body;
+        let id = top(&body);
+        let f = body.face(id).unwrap();
+        let (s, over) = (f.surface().clone(), f.uv_box().unwrap());
+        let (x, y) = (over.x_interval(), over.y_interval());
+        let (run, across) = match axis {
+            ParamAxis::U => (x, y),
+            ParamAxis::V => (y, x),
+        };
+        let (mid, w) = (run.evaluate(0.5), run.length());
+        // the net's pieces from the cut, in widths of the face: the half past the cut, the flat
+        // margin, the way round behind, the other margin, the half before the cut
+        let lines = [0.0, 0.5, 0.6, 1.4, 1.5, 2.0];
+        let mut knots = vec![lines[0]; 3];
+        knots.extend(lines[1..5].iter().flat_map(|&k| [k, k]));
+        knots.extend([lines[5]; 3]);
+        let start = mid + 2.0 * w * turns;
+        let knots = knots.into_iter().map(|k| start + w * k).collect();
+        let on = |k: f64, c: f64| {
+            let t = if k < 1.0 {
+                mid + w * k
+            } else {
+                mid + w * (k - 2.0)
+            };
+            let q = across.evaluate(c);
+            s.point(match axis {
+                ParamAxis::U => Point2::new(t, q),
+                ParamAxis::V => Point2::new(q, t),
+            })
+            .to_array()
+        };
+        let mut rows: Vec<[[f64; 3]; 3]> = Vec::new();
+        for (piece, ends) in lines.windows(2).enumerate() {
+            let cs = [0.0, 0.5, 1.0];
+            if piece == 0 {
+                rows.push(cs.map(|c| on(ends[0], c)));
+            }
+            let mut middle = cs.map(|c| on(0.5 * (ends[0] + ends[1]), c));
+            if piece == 2 {
+                middle = middle.map(|[x, y, _]| [x, y, -30.0]);
+            }
+            if let Some((half, by)) = bow
+                && piece == [4, 0][half]
+            {
+                // the middle control point's share at the half's middle is a quarter
+                middle[1][2] += 4.0 * by;
+            }
+            rows.push(middle);
+            rows.push(cs.map(|c| on(ends[1], c)));
+        }
+        let (e, n) = (across, rows.len());
+        let cross = vec![e.min(), e.min(), e.min(), e.max(), e.max(), e.max()];
+        let [knots, cross] = [knots, cross].map(|k| KnotVector::new(2, k).unwrap());
+        let net = match axis {
+            ParamAxis::U => {
+                let net = Net::new(n, 3, rows.concat()).unwrap();
+                NurbsSurface::new(knots, cross, net, None)
+            }
+            ParamAxis::V => {
+                let points = (0..3)
+                    .flat_map(|j| rows.iter().map(move |r| r[j]))
+                    .collect();
+                NurbsSurface::new(cross, knots, Net::new(3, n, points).unwrap(), None)
+            }
+        };
+        let net = net.unwrap().with_period(axis).unwrap();
+        let mut d = body.into_draft();
+        d.face_mut(id).unwrap().surface = Surface::Nurbs(Arc::new(net));
+        (d.finish(&doc).unwrap().0, id)
+    }
+
+    /// A face over the cut of a closed net is read on both sides of the cut, along either
+    /// parameter and whole periods away (t2 1241G: a face over `[0.75, 1.25]` of a net of
+    /// period 1, bowed in `[0, 0.25]`, was proved on its plane by the net's flat end alone).
+    #[test]
+    fn a_bow_past_the_cut_of_a_closed_net_is_seen() {
+        for axis in [ParamAxis::U, ParamAxis::V] {
+            for turns in [-2.0, -1.0, 0.0, 1.0] {
+                let read = |bow| {
+                    let (body, id) = closed(axis, turns, bow);
+                    let at = body.face(id).unwrap().uses().next().unwrap();
+                    let at = at.edge().start().point();
+                    of_net(&body, id, at, None, Vec3::Z, tol()).unwrap()
+                };
+                let on = |own| matches!(own, OwnPlane::On { .. });
+                let what = format!("{axis:?} {turns}");
+                assert!(on(read(None)), "{what}: flat");
+                for half in [0, 1] {
+                    // its control point 4e-6 off, less than half the zone
+                    assert!(on(read(Some((half, 1e-6)))), "{what}: half {half}, small");
+                    let own = read(Some((half, 1e-3)));
+                    assert!(
+                        matches!(own, OwnPlane::Off { .. }),
+                        "{what}: half {half}: {own:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// A half disc has two vertices, both on its straight edge: its arc gives the plane.
+    #[test]
+    fn a_half_disc_is_read_by_its_arc() {
+        let doc = Document::default();
+        let disc = made::cylinder(&Frame::WORLD, mm(5.0), mm(10.0), &doc)
+            .unwrap()
+            .body;
+        let at = Frame::new(Point3::new(-10.0, -10.0, -1.0), Vec3::Z, Vec3::X).unwrap();
+        let half = made::block(&at, [mm(10.0), mm(20.0), mm(12.0)], &doc)
+            .unwrap()
+            .body;
+        let mut cx = PlainCx::new();
+        let body = boolean(&disc, &half, BooleanOp::Subtract, &mut cx.cx(&doc))
+            .unwrap()
+            .body;
+        let body = scx_bodyq::nurbs_twin(&body, &[]).unwrap().body;
+        let (id, at) = (top(&body), Point3::new(0.0, -5.0, 10.0));
+        let own = of_net(&body, id, at, Some(Vec3::Y), Vec3::Z, tol());
+        assert!(matches!(own, Some(OwnPlane::On { .. })), "{own:?}");
+    }
 }

@@ -201,10 +201,10 @@ fn a_round_past_a_wall_on_nets_keeps_the_far_edge() {
     }
 }
 
-/// A net bowed less than the resolution, its control points too, is on its plane: the far edge is
+/// A net bowed less than half the zone, its control points too, is on its plane: the far edge is
 /// kept, and the body's own records hold the bow (a Full check finds nothing).
 #[test]
-fn a_net_bowed_within_the_resolution_keeps_the_far_edge() {
+fn a_net_bowed_within_half_the_zone_keeps_the_far_edge() {
     let want = volume_less(kept_section(5.0));
     for (face, q, out) in FACES {
         for bow in [1e-6, -1e-6] {
@@ -248,13 +248,20 @@ fn a_net_not_told_from_its_plane_is_named_and_owed() {
         assert!((v - want).abs() <= 1e-3, "{name}: {v} != {want}");
         assert_eq!(says_past(&b), !kept, "{name}: {:?}", b.done.report);
         assert_eq!(owes(&b), [kept, !kept], "{name}: {:?}", b.done.report);
+        // the site is asked once a blend, not again where the round is built
+        let decided = WarningKind::Decided {
+            owed: Owed::NetOwnPlane,
+        };
+        let warned = &b.done.report.warnings;
+        let marks = warned.iter().filter(|w| w.kind == decided).count();
+        assert_eq!(marks, usize::from(kept), "{name}: {warned:?}");
     }
 }
 
 /// A net proved off its plane, bowed either way, never gives another size with nothing said: the
 /// round rolls past and names the edge, or is refused.
 #[test]
-fn a_net_bowed_past_the_resolution_is_never_silent() {
+fn a_net_bowed_past_half_the_zone_is_never_silent() {
     let mut built = 0;
     for (face, q, out) in FACES {
         for bow in [1e-4, -1e-4, 1e-2, -1e-2, 0.2, -0.2] {

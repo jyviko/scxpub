@@ -1,5 +1,6 @@
 A lone convex round rolled past the far edge of the face beside it because a net there is proved
-neither on nor off the plane its face's own corners span (row `PF7782`; `scx_blend::outline`'s
+neither within nor farther than half the zone (`Resolution::approx`) of the plane its face's own
+corners span (row `PF7782`; `scx_blend::outline`'s
 `keep`), where that plane would have the round keep the edge: another body. The doubt the site
 `NetOwnPlane` decides by points under `Proofs::Sample`, as it stands under `Proofs::Prove` and
 `Proofs::Defer`, where no point tried decides it; the `EdgeRolledPast` warning names the edge.
