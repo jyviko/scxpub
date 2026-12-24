@@ -7511,7 +7511,8 @@ pub(crate) struct Floor {
 pub(crate) struct ReadFloor {
     /// The foot there, from the edge's start.
     far: Vec3,
-    /// The floor's outward normal there.
+    /// The outward normal there of the floor moved onto the edge's axis ([`ReadFloor::about`]):
+    /// square to its generator in the half plane, which is the section's line.
     n: Vec3,
     /// How far the foot stands off the floor's own surface.
     gap: f64,
@@ -7523,18 +7524,97 @@ pub(crate) struct ReadFloor {
 }
 
 impl ReadFloor {
-    /// The most the floor stands, anywhere about the axis, from what the section's straight line
-    /// out of the foot along the floor to `to` (from the edge's start) sweeps.
+    /// The floor `surface` about the edge's circle `(centre, axis, start)`, at the foot `far` from
+    /// `start` in that half plane, `outward` the floor's own normal there. `None` for a surface
+    /// that is no plane, cylinder or cone, or one that does not lie along the axis.
     ///
-    /// The floor is a surface of revolution `S` about the edge's axis moved rigidly, by `shift`
-    /// and a turn of `lean` about a point: a place `x` of it by at most `shift + lean |x|`, `x`
-    /// from that point. The line starts within `gap` of the floor and leans off the meridian of
-    /// `S` by at most `lean`; the floor about the axis is off `S` by the same bound once more.
+    /// The section's line is the generator of the floor's surface moved rigidly onto the edge's
+    /// axis, never the floor's own normal at the foot: beside its axis a cone's normal turns out of
+    /// the half plane, by the offset over the foot's radius, and the line square to it there
+    /// leans off every generator, however parallel the axes are.
+    fn about(
+        surface: &Surface,
+        (centre, axis, start): (Point3, Vec3, Point3),
+        far: Vec3,
+        outward: Vec3,
+    ) -> Option<Self> {
+        let w = start - centre;
+        let x0 = unit(w - axis * w.dot(axis))?;
+        let foot = start + far;
+        let off_axis = |o: Point3| {
+            let d = o - centre;
+            (d - axis * d.dot(axis)).length()
+        };
+        let radial = |o: Point3, z: Vec3| {
+            let d = foot - o;
+            let v = d.dot(z);
+            ((d - z * v).length(), v)
+        };
+        // the floor's axis, the point it leans about, how far that stands off the edge's axis,
+        // how far the foot is off the floor, and the normal of the floor about the edge's axis
+        let (z, o, shift, gap, n): (Vec3, _, _, _, _) = match surface {
+            Surface::Plane(p) => {
+                let (z, o) = (p.frame().z().as_vec(), p.frame().origin());
+                // a plane turns about where it meets the axis
+                let on = centre + axis * ((o - centre).dot(z) / axis.dot(z));
+                (z, on, 0.0, (foot - o).dot(z).abs(), axis)
+            }
+            Surface::Cylinder(c) => {
+                let (z, o) = (c.frame().z().as_vec(), c.frame().origin());
+                let gap = (radial(o, z).0 - c.radius().mm()).abs();
+                (z, o, off_axis(o), gap, x0)
+            }
+            Surface::Cone(c) => {
+                let (z, o) = (c.frame().z().as_vec(), c.frame().origin());
+                let (across, v) = radial(o, z);
+                let there = c.radius().mm() + c.slope() * v;
+                // how fast its radius grows along the edge's axis, on the nappe the foot is on
+                let grows = c.slope() * z.dot(axis).signum() * there.signum();
+                let n = unit(x0 - axis * grows)?;
+                (z, o, off_axis(o), (across - there.abs()).abs(), n)
+            }
+            _ => return None,
+        };
+        let lean = z.cross(axis).length();
+        (lean <= DIR_TOL).then_some(Self {
+            far,
+            n: if n.dot(outward) < 0.0 { -n } else { n },
+            gap,
+            shift,
+            lean,
+            from: start - o,
+        })
+    }
+
+    /// The most the floor stands, anywhere about the axis, from what the section's straight line
+    /// out of the foot along `S`'s generator to `to` (from the edge's start) sweeps.
+    ///
+    /// `S` is the floor's surface moved rigidly onto the edge's axis, by `shift` and a turn of
+    /// `lean` about a point: a place `x` from that point by at most `shift + lean |x|`. So the
+    /// foot, `gap` off the floor, is within `gap + shift + lean |x|` of `S`, and the line, along
+    /// `S`'s own generator, keeps that distance from it over its whole length. The floor is off
+    /// `S` by the same bound once more, at the farther of the line's ends.
     fn strays(&self, to: Vec3) -> f64 {
         let far = (self.from + self.far)
             .length()
             .max((self.from + to).length());
-        self.gap + 2.0 * (self.shift + self.lean * far) + self.lean * (to - self.far).length()
+        // a place turned about the edge's axis, and its own on `S`, stand this much farther
+        let far = far + 2.0 * self.shift + self.gap;
+        self.gap + 2.0 * (self.shift + self.lean * far)
+    }
+
+    /// Where the chord from `fa` to `fb` (from the edge's start) meets the section's line, as its
+    /// share of the chord and its place. `None` where it does not cross the line, or the floor
+    /// itself may meet the chord farther than `tol` from there: the floor keeps within
+    /// [`Self::strays`] of the line, so the chord meets it within that over the sine between them.
+    fn meets(&self, [fa, fb]: [Vec3; 2], tol: f64) -> Option<(f64, Vec3)> {
+        let (a, b) = ((fa - self.far).dot(self.n), (fb - self.far).dot(self.n));
+        if a * b >= 0.0 {
+            return None;
+        }
+        let s = a / (a - b);
+        let to = fa + (fb - fa) * s;
+        (self.strays(to) <= tol * unit(fb - fa)?.dot(self.n).abs()).then_some((s, to))
     }
 }
 
@@ -7585,42 +7665,9 @@ pub(crate) fn coaxial_floor(
     let far = x0 * rho + axis * h - w;
     let g = x.fins().map(|u| u.face).find(|g| *g != f.face)?;
     let foot = start + far;
-    // the floor's axis, the point it leans about, how far that stands off the edge's axis and
-    // how far the foot is off the floor
-    let radial = |o: Point3, z: Vec3| {
-        let d = foot - o;
-        let v = d.dot(z);
-        ((d - z * v).length(), v)
-    };
-    let (z, o, shift, gap): (Vec3, _, _, _) = match body.face(g)?.surface() {
-        Surface::Plane(p) => {
-            let (z, o) = (p.frame().z().as_vec(), p.frame().origin());
-            // a plane turns about where it meets the axis
-            let on = centre + axis * ((o - centre).dot(z) / axis.dot(z));
-            (z, on, 0.0, (foot - o).dot(z).abs())
-        }
-        Surface::Cylinder(c) => {
-            let (z, o) = (c.frame().z().as_vec(), c.frame().origin());
-            (z, o, off_axis(o), (radial(o, z).0 - c.radius().mm()).abs())
-        }
-        Surface::Cone(c) => {
-            let (z, o) = (c.frame().z().as_vec(), c.frame().origin());
-            let (across, v) = radial(o, z);
-            let there = (c.radius().mm() + c.slope() * v).abs();
-            (z, o, off_axis(o), (across - there).abs())
-        }
-        _ => return None,
-    };
-    let n = crate::cliff::outward_at(body, g, foot)?;
-    let read = ReadFloor {
-        far,
-        n,
-        gap,
-        shift,
-        lean: lean_of(z),
-        from: start - o,
-    };
-    (parallel(z) && read.strays(far) <= tol && n.dot(unit(far)?) < -DIR_TOL).then_some(read)
+    let outward = crate::cliff::outward_at(body, g, foot)?;
+    let read = ReadFloor::about(body.face(g)?.surface(), (centre, axis, start), far, outward)?;
+    (read.strays(far) <= tol && read.n.dot(unit(far)?) < -DIR_TOL).then_some(read)
 }
 
 /// Where the section of the turned chamfer `r` is cut by `floors`, for each of its faces the far
@@ -7640,25 +7687,16 @@ fn chord_floors(
         let foot = *r.feet.get(k)?;
         let (into, reach) = (unit(foot)?, foot.length());
         let floor = coaxial_floor(body, *f, (t.centre, t.axis, r.start), tol)?;
-        let (far, n) = (floor.far, floor.n);
+        let far = floor.far;
         let width = far.dot(into);
         if width >= reach - tol {
             continue; // the chamfer ends on the face, short of the floor
         }
-        let [fa, fb] = r.feet;
-        let (a, b) = ((fa - far).dot(n), (fb - far).dot(n));
         let on_face = width > tol && (far - into * width).length() <= tol;
-        if !(on_face && *r.off.get(k)? && a * b < 0.0) {
+        if !(on_face && *r.off.get(k)?) {
             return None;
         }
-        let s = a / (a - b);
-        let to = fa + (fb - fa) * s;
-        // where the chord meets the floor moves along the chord by what the floor strays over the
-        // sine between the two
-        let held = floor.strays(to) <= tol * unit(fb - fa)?.dot(n).abs();
-        if !held {
-            return None;
-        }
+        let (s, to) = floor.meets(r.feet, tol)?;
         *cut.get_mut(k)? = Some([far, to]);
         *at.get_mut(k)? = s;
     }
@@ -11576,5 +11614,65 @@ mod tests {
             Some(absorbed)
         );
         assert!(changed_on((&body, None), absorbed, &step));
+    }
+
+    /// A cone beside the rim's axis (review 1244I): the rim about Z, the foot 100 tolerances out,
+    /// the floor a cone of slope 2 (its radius grows by 2 a height of 1) on the parallel axis a
+    /// tenth of a tolerance over, through the foot. Its normal at the foot leans off the half
+    /// plane, and the line square to that normal there leaves the cone by nearly 9 tolerances at
+    /// the chord's crossing 4e7 out; the generator about the rim's axis stays within a tenth.
+    #[test]
+    fn a_cone_beside_the_axis_is_followed_along_its_generator() {
+        let tol = 1e-5;
+        let a = 1e8 * tol; // both setbacks
+        let (rho, off) = (100.0 * tol, 0.1 * tol);
+        let foot = Point3::new(rho, 0.0, 0.0);
+        let start = Point3::new(rho, 0.0, 0.8 * a);
+        let feet = [Vec3::new(0.0, 0.0, -a), Vec3::new(a, 0.0, 0.0)];
+        let far = foot - start;
+        let radius = fmath::hypot(rho, off);
+        // the distance off a cone of slope 2 about the line along Z at that y
+        let from_cone = |p: Point3, y: f64| {
+            ((fmath::hypot(p.x, p.y - y) - radius - 2.0 * p.z) / 5f64.sqrt()).abs()
+        };
+        let outward = unit(Vec3::new(-rho / radius, off / radius, 2.0)).unwrap();
+        let read = |z: Vec3, y: f64| {
+            let turned = fmath::atan(2.0) * z.z.signum();
+            let frame = Frame::new(Point3::new(0.0, y, 0.0), z, Vec3::X).unwrap();
+            let r = Length::from_mm(radius);
+            let cone = scx_surface::Cone::new(frame, r, turned, Sense::Reversed).unwrap();
+            let about = (Point3::ORIGIN, Vec3::Z, start);
+            ReadFloor::about(&Surface::Cone(cone), about, far, outward)
+        };
+        for z in [Vec3::Z, -Vec3::Z] {
+            let floor = read(z, off).unwrap();
+            // the generator climbs by 1 in 2
+            let along = Vec3::new(2.0, 0.0, 1.0);
+            assert!(floor.n.dot(along).abs() < 1e-14, "{:?}", floor.n);
+            let (s, to) = floor.meets(feet, tol).unwrap();
+            // the chord z = x - a / 5 and the generator z = x / 2
+            assert!((s - 0.4).abs() < 1e-9, "{s}");
+            let p = start + to;
+            for k in 0..16 {
+                let (sin, cos) = fmath::sin_cos(f64::from(k) * PI / 8.0);
+                let r = p.x;
+                let turned = Point3::new(r * cos, r * sin, p.z);
+                let d = from_cone(turned, off);
+                assert!(d < 0.101 * tol, "{k}: {d}");
+            }
+        }
+        // the floor's own normal, as it was read before: off by nearly 9 tolerances
+        let n = outward;
+        let (fa, fb) = ((feet[0] - far).dot(n), (feet[1] - far).dot(n));
+        let to = feet[0] + (feet[1] - feet[0]) * (fa / (fa - fb));
+        let d = from_cone(start + to, off);
+        assert!(d > 8.5 * tol && d < 9.0 * tol, "{d}");
+        // farther over than the sine between chord and floor (1 / sqrt 10) leaves: refused
+        assert!(read(Vec3::Z, 2.0 * off).unwrap().meets(feet, tol).is_none());
+        // on the axis but leaning, over the 447 mm to the crossing, to a tenth of the tolerance:
+        // 1e-10 is 4.5e-8 mm and taken, 9e-10 is 4e-7 mm and refused
+        let lean = |by: f64| read(unit(Vec3::new(0.0, by, 1.0)).unwrap(), 0.0).unwrap();
+        assert!(lean(1e-10).meets(feet, tol / 10.0).is_some());
+        assert!(lean(9e-10).meets(feet, tol / 10.0).is_none());
     }
 }

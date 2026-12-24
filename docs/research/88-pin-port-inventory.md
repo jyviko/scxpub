@@ -156661,6 +156661,10 @@ as a wall's, and the route into the walls plans no circular foot. solidcore buil
 - The foot and the floor are held to lengths about the whole turn, not to directions alone (review 1241X): the floor's axis offset, its
   lean times the farthest place of the section's floor line, and the foot's distance off it, over the sine at which the chord meets it
   (`ReadFloor::strays`), within the approximation tolerance. A floor leaning 8e-10 under a rim of radius 1e5 is refused.
+- The section's line is the generator of the floor's surface moved onto the rim's axis, not the line square to the floor's own normal at the
+  foot (review 1244I): beside the axis a cone's normal turns out of the half plane, and that line left the cone by 9 tolerances at a crossing
+  4e7 tolerances out with no lean at all. The generator keeps the foot's distance from the moved surface over its whole length, so the
+  bound is the foot's gap and twice the displacement at the farther end (`crease::tests::a_cone_beside_the_axis_is_followed_along_its_generator`).
 - Tests: `rim_chamfer_past_wall`: boss, counterbore, half a boss, straight step; five sizes, equal and two distances; both overflow and
   both wall-foot settings; closed forms by Pappus, each Full clean.
 - Not held: rims written as nets are refused with the size that fits, as before (row PF7912); solidcore's default keeps the far edge (PF7858).
