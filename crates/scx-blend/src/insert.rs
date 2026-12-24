@@ -469,6 +469,98 @@ fn side_of(
     Ok((offset != 0.0 && offset.is_finite()).then_some(offset > 0.0))
 }
 
+/// Row `PF8010`: the place of the touch `hit` read on `across`, the face the edge parts from the
+/// rail's support: the rail's parameter, the edge's at its foot, and the gap there. The edge is
+/// where the two faces meet, so the rail, which lies on the support, touches it where its
+/// distance from `across` turns: a zero of the rail's slope along that face's normal, which
+/// moves by the slope's error over the rail's bend. The curves' nearest approach is not placed so
+/// well: at a touch it is flat, so what the edge's own curve is off by, within its accuracy,
+/// moves it by the square root of that. A pocket's rim `7.5e-7` off had two nearest places
+/// `7.8e-3` either side of the touch.
+///
+/// The turn nearest the hit is taken, looked for within `between` (the rail's parameters on both
+/// sides of the hit). `None` where the slope does not change sign there, or a foot or a normal is
+/// not read.
+// perf: some 60 feet on the face across per touch the curves do not prove
+fn touch_across(
+    rail: &Curve,
+    between: [f64; 2],
+    hit: &Hit,
+    across: &Surface,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<[f64; 3]>, InsertError> {
+    /// The doublings from the first step out from the hit to the whole of `between`.
+    const OUT: i32 = 10;
+    /// The halvings of a step: to rounding.
+    const HALVE: usize = 48;
+    let mut slope = |t: f64| -> Result<Option<f64>, InsertError> {
+        let at = rail.jet::<1>(t, Approach::Above);
+        let uv = match across.invert(at.point, None, None, budget, stop) {
+            Ok(inv) => inv.foot().at,
+            Err(SurfaceError::Exhausted(x)) => return Err(InsertError::Exhausted(x)),
+            Err(SurfaceError::Stopped) => return Err(InsertError::Stopped),
+            Err(_) => return Ok(None),
+        };
+        let n = across.normal(uv, [Approach::Above; 2]);
+        Ok(n.map(|n| n.as_vec().dot(at.d[0])).filter(|s| s.is_finite()))
+    };
+    let mut ends = None;
+    for k in (0..=OUT).rev() {
+        let out = between.map(|t| hit.tr + (t - hit.tr) / f64::from(1_u32 << k));
+        let [Some(a), Some(b)] = [slope(out[0])?, slope(out[1])?] else {
+            return Ok(None);
+        };
+        if (a > 0.0) != (b > 0.0) {
+            ends = Some((out, a > 0.0));
+            break;
+        }
+    }
+    let Some(([mut lo, mut hi], rising)) = ends else {
+        return Ok(None);
+    };
+    for _ in 0..HALVE {
+        let mid = 0.5 * (lo + hi);
+        let Some(s) = slope(mid)? else {
+            return Ok(None);
+        };
+        if (s > 0.0) == rising {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    let t = 0.5 * (lo + hi);
+    match hit
+        .curve
+        .invert_within(rail.point(t), Some(&hit.interval), budget, stop)
+    {
+        Ok(Inversion::Inside(f)) => Ok(Some([t, f.at, f.distance])),
+        Err(CurveError::Exhausted(x)) => Err(InsertError::Exhausted(x)),
+        Err(CurveError::Stopped) => Err(InsertError::Stopped),
+        Ok(Inversion::Outside(_)) | Err(_) => Ok(None),
+    }
+}
+
+/// Row `PF8010`: whether the places `at` on two curves (each with its range and the parameter
+/// there) are further than `reach` from every one of the two edges' vertices `ends` and from
+/// both ends of each curve's range. A foot on a trimmed curve may be its very end
+/// ([`Curve::invert_within`]), where the edge cannot be split, and a split within the reach of
+/// an end leaves a piece that is a point.
+fn clear_of_ends(
+    at: [(&Curve, Extent1d, f64); 2],
+    ends: impl IntoIterator<Item = Point3>,
+    reach: f64,
+) -> bool {
+    let points = at.map(|(c, _, t)| c.point(t));
+    let stored = at
+        .into_iter()
+        .flat_map(|(c, over, _)| [over.min(), over.max()].map(|t| c.point(t)));
+    ends.into_iter()
+        .chain(stored)
+        .all(|e| points.iter().all(|p| p.distance(e) > reach))
+}
+
 /// Row `PF7372`: whether the loop of `hit`'s edge, a loop of the face `rec` that rail `r` (its
 /// curve and range `rail`) is not on, touches the rail from the side the blend takes: read as
 /// [`side_of`] with the two curves changed over, at the middles between this touch and the
@@ -16810,71 +16902,14 @@ fn once_routed(
     let mut made = Vec::new();
     let mut filled = Vec::with_capacity(setbacks.len());
     let mut ins = Insert {
-        draft: &mut draft,
-        body,
-        plan,
-        asks,
-        rolls: &rolls,
-        cleared: Cleared::default(),
-        reach,
-        join: reach,
-        tol,
-        res,
-        caps: &caps,
-        verts: Vec::new(),
-        ribs: Vec::new(),
-        splits: Vec::new(),
-        gone: Vec::new(),
-        railed: Vec::new(),
         rests: Mutex::new(rests),
-        at_zone: Vec::new(),
-        pieces: Vec::new(),
-        collapsed: Vec::new(),
-        trims: Vec::new(),
-        kept: Vec::new(),
-        bared: Vec::new(),
-        strips: Vec::new(),
-        rings: Vec::new(),
-        handed: Vec::new(),
-        free_pieces: Vec::new(),
-        past: Vec::new(),
-        grown: Vec::new(),
-        grown_ribs: Vec::new(),
-        refitted: Vec::new(),
-        on_grown: Vec::new(),
-        gaps_gone: Vec::new(),
-        feet_shared: Vec::new(),
-        capped: Vec::new(),
         crowded,
-        cut_seams: Vec::new(),
-        exits: seam_exit::SeamExits::default(),
         open,
-        continued: Vec::new(),
-        rail_ends: Vec::new(),
-        leave_ends: Vec::new(),
-        seams_ended: Vec::new(),
-        exit_verts: Vec::new(),
-        retried: Vec::new(),
-        stood: Vec::new(),
-        run_past: Vec::new(),
-        rails_off: Vec::new(),
-        held: Vec::new(),
-        cornered: Vec::new(),
-        bendable: Vec::new(),
-        strip_rails: Vec::new(),
-        asked_runs: Vec::new(),
-        stripped: Vec::new(),
-        joined: Vec::new(),
-        met_at: Vec::new(),
-        joined_ends: Vec::new(),
-        valleys: Vec::new(),
-        valley_owners: Vec::new(),
-        planar: Vec::new(),
-        stepped: Vec::new(),
         met,
         proofs: cx.settings.proofs,
-        stop: cx.stop,
         limit: cx.budget().limit(),
+        tol,
+        ..Insert::over(&mut draft, body, plan, asks, &rolls, &caps, reach, cx.stop)
     };
     ins.whole_spokes()?;
     // a Mixed corner's vertices off its rails, before any edge finds its ends (row BL65)
@@ -18859,6 +18894,90 @@ type EndKey = (usize, usize, usize);
 /// One chain's rails, each its pieces in increasing spine parameter (one, except where a
 /// closed edge's rail is split at a seam).
 type Rails = Vec<[Vec<Piece>; 2]>;
+
+impl<'a> Insert<'a> {
+    /// An insert into `draft` of `body` that has done nothing yet, under [`Proofs::Prove`].
+    #[allow(clippy::too_many_arguments)]
+    fn over(
+        draft: &'a mut Draft,
+        body: &'a Brep,
+        plan: &'a Plan,
+        asks: &'a [BlendAsk],
+        rolls: &'a OverflowPlan,
+        caps: &'a [Cap],
+        reach: f64,
+        stop: &'a Stop,
+    ) -> Self {
+        let res = body.resolution();
+        Self {
+            draft,
+            body,
+            plan,
+            asks,
+            rolls,
+            cleared: Cleared::default(),
+            reach,
+            join: reach,
+            tol: res.approx().mm(),
+            res,
+            caps,
+            verts: Vec::new(),
+            ribs: Vec::new(),
+            splits: Vec::new(),
+            gone: Vec::new(),
+            railed: Vec::new(),
+            rests: Mutex::new(Vec::new()),
+            at_zone: Vec::new(),
+            pieces: Vec::new(),
+            collapsed: Vec::new(),
+            trims: Vec::new(),
+            kept: Vec::new(),
+            bared: Vec::new(),
+            strips: Vec::new(),
+            rings: Vec::new(),
+            handed: Vec::new(),
+            free_pieces: Vec::new(),
+            past: Vec::new(),
+            grown: Vec::new(),
+            grown_ribs: Vec::new(),
+            refitted: Vec::new(),
+            on_grown: Vec::new(),
+            gaps_gone: Vec::new(),
+            feet_shared: Vec::new(),
+            capped: Vec::new(),
+            crowded: Vec::new(),
+            cut_seams: Vec::new(),
+            exits: seam_exit::SeamExits::default(),
+            open: Vec::new(),
+            continued: Vec::new(),
+            rail_ends: Vec::new(),
+            leave_ends: Vec::new(),
+            seams_ended: Vec::new(),
+            exit_verts: Vec::new(),
+            retried: Vec::new(),
+            stood: Vec::new(),
+            run_past: Vec::new(),
+            rails_off: Vec::new(),
+            held: Vec::new(),
+            cornered: Vec::new(),
+            bendable: Vec::new(),
+            strip_rails: Vec::new(),
+            asked_runs: Vec::new(),
+            stripped: Vec::new(),
+            joined: Vec::new(),
+            met_at: Vec::new(),
+            joined_ends: Vec::new(),
+            valleys: Vec::new(),
+            valley_owners: Vec::new(),
+            planar: Vec::new(),
+            stepped: Vec::new(),
+            met: None,
+            proofs: Proofs::Prove,
+            stop,
+            limit: 0,
+        }
+    }
+}
 
 impl Insert<'_> {
     /// Inserts every chain's faces in plan order, then the corners' faces: all rails first,
@@ -21869,6 +21988,34 @@ impl Insert<'_> {
         })
     }
 
+    /// The surface of the face across `edge` from its use by `face`, where the two meet at a
+    /// crease; `None` where they touch along the edge (a rail near it is off both alike) or the
+    /// edge does not have the two faces.
+    fn crease_across(
+        &self,
+        edge: EdgeId,
+        face: FaceId,
+        budget: &mut Budget,
+    ) -> Result<Option<Surface>, InsertError> {
+        let across = self.draft.edge(edge).and_then(|e| {
+            let mut fins = e.fins();
+            match (fins.next(), fins.next(), fins.next()) {
+                (Some(a), Some(b), None) if a.face == face && b.face != face => Some(b.face),
+                (Some(a), Some(b), None) if b.face == face && a.face != face => Some(a.face),
+                _ => None,
+            }
+        });
+        let Some(across) = across.filter(|_| self.body.edge(edge).is_some()) else {
+            return Ok(None);
+        };
+        match crate::chain::tangent(self.body, edge, 1.0, budget, self.stop) {
+            Ok(false) => Ok(self.draft.face(across).map(|f| f.record().surface.clone())),
+            Err(crate::TraceError::Exhausted(x)) => Err(InsertError::Exhausted(x)),
+            Err(crate::TraceError::Stopped) => Err(InsertError::Stopped),
+            Ok(true) | Err(_) => Ok(None),
+        }
+    }
+
     /// Row `PF3143`: a rail that touches another edge of its support at one point inside
     /// both, within the reach, leaves the support pinched there to a point: a chamfer as
     /// deep as its pocket's wall where the wall is lowest (the rail tangent to the rim from
@@ -21888,6 +22035,12 @@ impl Insert<'_> {
     /// gap is within the coincidence at the body's resolution
     /// ([`scx_num::tol::within_coincidence_tol`]): a rail that passes the rim by more (a
     /// chamfer just short of the wall's depth) leaves the wall whole, as it is.
+    ///
+    /// A meeting the curves do not prove is placed on the face across the edge
+    /// ([`touch_across`], row `PF8010`): a boolean against that face finds the rail's touch
+    /// there, and it is this vertex only within the coincidence along the rail too.
+    /// Where that place is within the reach of an end of either ([`clear_of_ends`]) the meeting
+    /// stays where it was found, clear of them.
     // perf: one box pair per rail and old support edge, and a meetings search where the
     // boxes come within the reach (row PF3143)
     fn touch_edges_across(
@@ -21914,6 +22067,12 @@ impl Insert<'_> {
         let boxed = |c: &Curve, over: Extent1d| {
             let p = c.enclose_over(over.min(), over.max());
             [p.x, p.y, p.z].map(|i| (i.lo, i.hi))
+        };
+        let coincide = |gap: f64, p: &Point3| {
+            let size = [p.x, p.y, p.z]
+                .into_iter()
+                .fold(0.0_f64, |m, c| m.max(c.abs()));
+            scx_num::tol::within_coincidence_tol(res, gap, Accuracy::ZERO, Accuracy::ZERO, size)
         };
         // (rail, its parameter, edge, its parameter, gap, proved, support)
         let mut found: Vec<(EdgeId, f64, EdgeId, f64, f64, bool, FaceId)> = Vec::new();
@@ -21987,16 +22146,7 @@ impl Insert<'_> {
                             continue;
                         };
                         let point = ec.point(te);
-                        let size = [point.x, point.y, point.z]
-                            .into_iter()
-                            .fold(0.0_f64, |m, c| m.max(c.abs()));
-                        if !scx_num::tol::within_coincidence_tol(
-                            res,
-                            gap,
-                            Accuracy::ZERO,
-                            Accuracy::ZERO,
-                            size,
-                        ) {
+                        if !coincide(gap, &point) {
                             continue;
                         }
                         let near = |q: &Point3| (point - *q).length() <= reach;
@@ -22026,8 +22176,9 @@ impl Insert<'_> {
                         .map(|o| o.tr)
                         .filter(|&t| t > h.tr)
                         .fold(ri.max(), f64::min);
-                    let sides = [0.5 * (before + h.tr), 0.5 * (h.tr + after)]
-                        .map(|t| side_of(&rc, t, h, &rec.surface, budget, self.stop));
+                    let between = [0.5 * (before + h.tr), 0.5 * (h.tr + after)];
+                    let sides =
+                        between.map(|t| side_of(&rc, t, h, &rec.surface, budget, self.stop));
                     if let [Ok(Some(a)), Ok(Some(b))] = sides
                         && a != b
                     {
@@ -22049,7 +22200,21 @@ impl Insert<'_> {
                             loops: rec.loops.len(),
                         });
                     }
-                    found.push((r, h.tr, h.edge, h.te, h.gap, h.proved, face));
+                    let mut at = [h.tr, h.te, h.gap];
+                    if !h.proved
+                        && let Some(across) = self.crease_across(h.edge, face, budget)?
+                        && let Some(on) = touch_across(&rc, between, h, &across, budget, self.stop)?
+                        && coincide(on[2], &h.curve.point(on[1]))
+                        && clear_of_ends(
+                            [(&rc, ri, on[0]), (&h.curve, h.interval, on[1])],
+                            rail_ends.iter().copied().chain(ends_of(self.draft, h.edge)),
+                            reach,
+                        )
+                    {
+                        at = on;
+                    }
+                    let [tr, te, gap] = at;
+                    found.push((r, tr, h.edge, te, gap, h.proved, face));
                 }
             }
         }
@@ -38537,5 +38702,262 @@ mod cap_tests {
         stop.set();
         let halted = cap(&sides, end, &mut b, &stop);
         assert!(matches!(halted, Err(InsertError::Stopped)), "{halted:?}");
+    }
+}
+
+/// Row `PF8010`: where a touch is placed ([`touch_across`]).
+#[cfg(test)]
+mod touch_place_tests {
+    #![allow(clippy::unwrap_used, clippy::panic)]
+    use super::*;
+    use scx_brep::Document;
+    use scx_num::frame::{Frame, Sense};
+    use scx_nurbs::{KnotVector, NurbsCurve};
+    use scx_surface::Plane;
+    use scx_testkit::bodies::made::{self, Region, Segment, Span};
+
+    /// The Bezier curve `x = 2 t - 1`, `z = 0` over `t` from 0 to 1 with the `y` controls `y`.
+    fn bezier(y: &[f64]) -> Curve {
+        let degree = y.len() - 1;
+        let mut knots = vec![0.0; degree + 1];
+        knots.resize(2 * degree + 2, 1.0);
+        let points = (0_u32..)
+            .zip(y)
+            .map(|(i, &y)| [2.0 * f64::from(i) / degree as f64 - 1.0, y, 0.0])
+            .collect();
+        let knots = KnotVector::new(degree, knots).unwrap();
+        Curve::Nurbs(Arc::new(NurbsCurve::new(knots, points, None).unwrap()))
+    }
+
+    /// A rail `y = -k (x - a)^2` under a rim that is the line `y = 0` to `h`, its curve
+    /// `y = h (1 - x^2)^2` a fit: the nearest approach stands 0.6 off the touch at `x = a`, where
+    /// the rail turns along the plane `y = 0`. The touch is read there, from a hit on either side.
+    #[test]
+    fn a_touch_under_a_rim_with_a_bump_is_placed_where_the_rail_turns() {
+        let (k, h) = (1e-6, 1e-6);
+        let over = Extent1d::new(0.0, 1.0).unwrap();
+        let rim = bezier(&[0.0, 0.0, 16.0 / 6.0 * h, 0.0, 0.0]);
+        let across = Surface::Plane(Plane::new(
+            Frame::new(Point3::ORIGIN, Vec3::Y, Vec3::X).unwrap(),
+        ));
+        for a in [0.1, 0.0, -0.1] {
+            let at = |x: f64| -k * (x - a) * (x - a);
+            let rail = bezier(&[at(-1.0), -k * (a * a - 1.0), at(1.0)]);
+            let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+            let apart = |t: f64| rim.point(t).distance(rail.point(t));
+            let near = (0..=1000_u32)
+                .map(|i| f64::from(i) / 1000.0)
+                .min_by(|s, t| apart(*s).total_cmp(&apart(*t)))
+                .unwrap();
+            assert!((2.0 * near - 1.0 - a).abs() > 0.5, "{a}: nearest at {near}");
+            for tr in [near, 0.5 * (1.0 + a) - 0.2, 0.5 * (1.0 + a) + 0.3] {
+                let hit = Hit {
+                    tr,
+                    te: tr,
+                    edge: EdgeId::from_raw(0),
+                    curve: rim.clone(),
+                    interval: over,
+                    gap: apart(tr),
+                    proved: false,
+                    inside: true,
+                };
+                let between = [0.5 * tr, 0.5 * (1.0 + tr)];
+                let [t, s, gap] = touch_across(&rail, between, &hit, &across, &mut budget, &stop)
+                    .unwrap()
+                    .unwrap();
+                let want = 0.5 * (1.0 + a);
+                assert!((t - want).abs() < 1e-8, "{a} from {tr}: {t}");
+                assert!((s - want).abs() < 1e-8, "{a} from {tr}: {s}");
+                let bump = h * (1.0 - a * a) * (1.0 - a * a);
+                assert!((gap - bump).abs() < 1e-14, "{a} from {tr}: {gap}");
+            }
+            // a rail that does not turn between the bounds has no touch there
+            let hit = Hit {
+                tr: 0.8,
+                te: 0.8,
+                edge: EdgeId::from_raw(0),
+                curve: rim.clone(),
+                interval: over,
+                gap: apart(0.8),
+                proved: false,
+                inside: true,
+            };
+            let none = touch_across(&rail, [0.7, 0.9], &hit, &across, &mut budget, &stop);
+            assert_eq!(none.unwrap(), None, "{a}");
+        }
+    }
+
+    /// A plate 1 deep whose front wall lies between the straight top edge `z = 0` and a rim of
+    /// radius 40 that is highest, `1.15e-5` below it, at `y = turn` and is trimmed at `y = 0`,
+    /// where the wall's side falls away steeply. The rim's stored curve is up to `9.6e-6` above
+    /// the arc, within the resolution, and comes nearest the top edge near `y = 0.01`.
+    /// `mirrored` turns the plate over in `y`, so the rim runs the other way.
+    /// Returned with the top edge and the rim.
+    fn plate(turn: f64, mirrored: bool) -> (Brep, EdgeId, EdgeId) {
+        const GAP: f64 = 1.15e-5;
+        const RADIUS: f64 = 40.0;
+        const LONG: f64 = 0.1;
+        let doc = Document::default();
+        let flip = if mirrored { -1.0 } else { 1.0 };
+        let arc = |y: f64| {
+            let d = y - turn;
+            -GAP - d * d / (RADIUS + (RADIUS * RADIUS - d * d).sqrt())
+        };
+        let p = |y: f64, z: f64| Point2::new(flip * y, z);
+        let (a, b) = (p(0.0, arc(0.0)), p(LONG, arc(LONG)));
+        let centre = p(turn, -GAP - RADIUS);
+        let mut sides = vec![
+            Segment::line(p(-1.0, 0.0), p(-1.0, -1.0)),
+            Segment::line(p(-1.0, -1.0), a),
+            Segment::arc(centre, a, b, Sense::Reversed),
+            Segment::line(b, p(LONG, 0.0)),
+            Segment::line(p(LONG, 0.0), p(-1.0, 0.0)),
+        ];
+        if mirrored {
+            sides = vec![
+                Segment::line(p(-1.0, 0.0), p(LONG, 0.0)),
+                Segment::line(p(LONG, 0.0), b),
+                Segment::arc(centre, b, a, Sense::Reversed),
+                Segment::line(a, p(-1.0, -1.0)),
+                Segment::line(p(-1.0, -1.0), p(-1.0, 0.0)),
+            ];
+        }
+        let region = Region::new(sides, vec![], doc.resolution()).unwrap();
+        let mm = Length::from_mm;
+        let body = made::extrude(&region, &Frame::WORLD, Span::new(mm(0.0), mm(1.0)), &doc)
+            .unwrap()
+            .body;
+        let find = |y: [f64; 2], top: bool| {
+            body.edges()
+                .find(|e| {
+                    let q = [e.start().point(), e.end().point()];
+                    let has = |y: f64| q.iter().any(|q| (q.x - flip * y).abs() < 1e-9);
+                    q.iter().all(|q| q.z == 0.0 && (q.y == 0.0) == top) && y.into_iter().all(has)
+                })
+                .unwrap()
+                .id()
+        };
+        let (rail, rim) = (find([-1.0, LONG], true), find([0.0, LONG], false));
+        // the stored fit: the arc and `(4e-6 + s y) (1 - y / LONG)^2`, through its own points
+        let fit = |y: f64| {
+            let l = 1.0 - y / LONG;
+            arc(y) + (4e-6 + 5.1e-4 * y) * l * l
+        };
+        let forward = body.edge(rim).unwrap().start().point().x.abs() < 1e-9;
+        let y = |i: u32| {
+            let t = f64::from(i) / 3.0;
+            LONG * if forward { t } else { 1.0 - t }
+        };
+        let q = [0, 1, 2, 3].map(|i| fit(y(i)));
+        let inner = [
+            (-5.0 * q[0] + 18.0 * q[1] - 9.0 * q[2] + 2.0 * q[3]) / 6.0,
+            (2.0 * q[0] - 9.0 * q[1] + 18.0 * q[2] - 5.0 * q[3]) / 6.0,
+        ];
+        let points = (0..4)
+            .zip([q[0], inner[0], inner[1], q[3]])
+            .map(|(i, z)| [flip * y(i), z, 0.0])
+            .collect();
+        let knots = KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]).unwrap();
+        let curve = NurbsCurve::new(knots, points, None).unwrap();
+        let mut draft = body.edit();
+        draft.edge_mut(rim).unwrap().shape = EdgeShape::Curve {
+            interval: curve.domain(),
+            curve: Curve::Nurbs(Arc::new(curve)),
+        };
+        // the top edge as a rail is stored, a fit `1e-8` off straight: the meeting of a line with
+        // a rim that bends away from it all along would be proved, and stay where it is found
+        let [p, q] = body
+            .edge(rail)
+            .unwrap()
+            .ends()
+            .map(|v| body.vertex(v).unwrap().point());
+        let points = [(0.0, 0.0), (1.0, -1e-8), (2.0, -1e-8), (3.0, 0.0)]
+            .map(|(i, z)| {
+                let at = p + (q - p) * (i / 3.0);
+                [at.x, at.y, at.z + z]
+            })
+            .to_vec();
+        let knots = KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]).unwrap();
+        let line = NurbsCurve::new(knots, points, None).unwrap();
+        draft.edge_mut(rail).unwrap().shape = EdgeShape::Curve {
+            interval: line.domain(),
+            curve: Curve::Nurbs(Arc::new(line)),
+        };
+        for f in body.faces() {
+            draft
+                .write_pcurves_fitting(
+                    f.id(),
+                    &doc,
+                    Proofs::Prove,
+                    &mut Budget::unlimited(),
+                    &Stop::new(),
+                )
+                .unwrap();
+        }
+        (draft.finish(&doc).unwrap().0, rail, rim)
+    }
+
+    /// The top edge of [`plate`] touches the rim, and the rail turns along the rim's own face at
+    /// the rim's end, `5e-6` past it or `5e-6` inside. A touch placed there cannot split the
+    /// rim, or leaves a piece shorter than the reach. The touch stays at the nearest approach,
+    /// both edges are split there at one vertex, and the vertex owes the meeting's proof.
+    #[test]
+    fn a_touch_that_turns_at_the_rims_end_is_left_where_it_was_found() {
+        let mut wrong = Vec::new();
+        for mirrored in [false, true] {
+            for turn in [-5e-6, 0.0, 5e-6] {
+                let said = format!("turn at {turn}, mirrored {mirrored}");
+                let (body, rail, rim) = plate(turn, mirrored);
+                let far = body
+                    .edges()
+                    .find(|e| {
+                        [e.start().point(), e.end().point()]
+                            .iter()
+                            .all(|q| (q.x.abs() - 1.0).abs() < 1e-9 && q.y < -0.5)
+                    })
+                    .unwrap()
+                    .id();
+                let asks = [BlendAsk {
+                    edges: vec![far],
+                    size: crate::Size::Radius(Length::from_mm(0.1)),
+                    section: scx_surface::blend::Section::Circle,
+                }];
+                let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+                let tol = body.resolution().approx();
+                let plan = crate::plan::plan(&body, &asks, tol, &mut budget, &stop).unwrap();
+                let rolls = OverflowPlan::default();
+                let mut draft = body.edit();
+                let (mut touched, mut made) = (Vec::new(), Vec::new());
+                Insert::over(
+                    &mut draft,
+                    &body,
+                    &plan,
+                    &asks,
+                    &rolls,
+                    &[],
+                    vertex_reach(tol.mm(), 0.0),
+                    &stop,
+                )
+                .touch_edges_across(&[rail], &mut touched, &mut made, &mut budget)
+                .unwrap();
+                let shared: Vec<_> = {
+                    let [a, b] = [rail, rim].map(|e| draft.edge(e).unwrap().ends());
+                    let v = a.into_iter().filter(|v| b.contains(v));
+                    v.map(|v| draft.vertex(v).unwrap()).collect()
+                };
+                let right = shared.len() == 1
+                    && made.len() == 1
+                    && shared.iter().all(|v| {
+                        (0.005..0.02).contains(&v.point().x.abs())
+                            && v.edges().count() == 4
+                            && v.accuracy().and_then(|r| r.basis.owed()) == Some(Owed::RailMeetings)
+                    });
+                if !right {
+                    let at: Vec<_> = shared.iter().map(|v| (v.point(), v.accuracy())).collect();
+                    wrong.push(format!("{said}: {} splits, met at {at:?}", made.len()));
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
     }
 }

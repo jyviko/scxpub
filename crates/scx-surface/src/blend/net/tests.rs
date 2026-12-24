@@ -4816,3 +4816,96 @@ fn a_row_that_stands_still_at_a_knot_goes_forward() {
     assert!(keep_forward(&mut now, FOOT, 5e-6));
     assert!(now.iter().all(|s| regular(s, FOOT)));
 }
+
+/// The round of the edge a plane leaning by `a` cuts across the end of a rod of radius `big`
+/// about the x axis, from the inside: a ball of `r`, its centre on the ellipse where the cylinder
+/// of radius `big - r` meets the plane moved in by `r`.
+fn rod_end(big: f64, r: f64, a: f64) -> Blend {
+    use core::f64::consts::FRAC_PI_2;
+    use scx_curve::Ellipse;
+
+    let (s, c) = fmath::sin_cos(a);
+    let (d, f) = (big - r, Sense::Forward);
+    let rod = Cylinder::new(
+        Frame::new(Point3::ORIGIN, Vec3::X, Vec3::Y).unwrap(),
+        mm(big),
+        f,
+    )
+    .unwrap();
+    let end = Plane::new(Frame::new(Point3::ORIGIN, Vec3::new(-c, 0.0, s), Vec3::Y).unwrap());
+    // the edge at t is `big / c` cos t up the lean and `big` sin t along -y
+    let edge = Ellipse::new(
+        Frame::new(Point3::ORIGIN, Vec3::new(c, 0.0, -s), Vec3::new(s, 0.0, c)).unwrap(),
+        mm(big / c),
+        mm(big),
+        f,
+    )
+    .unwrap();
+    let along_rod = Line2::new(Point2::new(big * FRAC_PI_2, r / c), Vec2::new(big, 0.0)).unwrap();
+    let on_end = Circle2::new(
+        Frame2::new(Point2::new(0.0, -r * s / c), Vec2::new(0.0, -1.0)).unwrap(),
+        mm(d),
+        Sense::Reversed,
+    )
+    .unwrap();
+    Blend::new(
+        [
+            Support::new(
+                Arc::new(Surface::Cylinder(rod)),
+                Side::Back,
+                Curve2::Line(along_rod),
+            ),
+            Support::new(
+                Arc::new(Surface::Plane(end)),
+                Side::Back,
+                Curve2::Circle(on_end),
+            ),
+        ],
+        Curve::Ellipse(edge),
+        Size::Constant(mm(r)),
+        Section::Circle,
+    )
+    .unwrap()
+}
+
+/// Row `PF8010`: a ball nearly as wide as the round it rolls inside has a proved net: at 1.85 and
+/// 1.9 inside 2 none of its spans was before, and from 1.97 to 1.99 it takes hundreds
+/// of spans, not thousands (row `PF8113`; 109 at 1.0, 351 at 1.99). Every point of it is the ball's radius from the curve
+/// its centre runs on, known in closed form. The end leans less than `(big - r) / r`: past that the
+/// ball leaves the section's plane, and there is no round.
+#[test]
+fn a_ball_nearly_as_wide_as_its_round_has_a_proved_net() {
+    let (big, a) = (2.0, 0.004);
+    for r in [1.0, 1.85, 1.9, 1.95, 1.97, 1.98, 1.99] {
+        let b = rod_end(big, r, a);
+        let n = net(&b, run(0.2, 1.4), 1e-6);
+        assert!(
+            n.bound().is_some_and(|b| b <= 1e-6),
+            "r {r}: {:?}",
+            n.bound()
+        );
+        assert!(n.spans().len() <= 512, "r {r}: {} spans", n.spans().len());
+        let ((s, c), d) = (fmath::sin_cos(a), big - r);
+        let centre = |f: f64| {
+            let (sf, cf) = fmath::sin_cos(f);
+            Point3::new((r + s * d * sf) / c, d * cf, d * sf)
+        };
+        for (p, bound) in grid(&n, 3) {
+            let to = |f: f64| (p - centre(f)).length();
+            let near = (0..=72)
+                .map(|i| f64::from(i) * core::f64::consts::TAU / 72.0)
+                .min_by(|x, y| to(*x).total_cmp(&to(*y)))
+                .unwrap();
+            // the nearest of the curve's points, by halving the step about the nearest of 72
+            let (mut at, mut step) = (near, core::f64::consts::TAU / 72.0);
+            while step > 1e-9 {
+                match [at - step, at + step].into_iter().find(|f| to(*f) < to(at)) {
+                    Some(f) => at = f,
+                    None => step *= 0.5,
+                }
+            }
+            let off = (to(at) - r).abs();
+            assert!(off <= bound + 1e-9, "r {r}: {off} > {bound} at {p:?}");
+        }
+    }
+}

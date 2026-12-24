@@ -159185,3 +159185,60 @@ analytic pocket does; before, it was refused `blend_unrolled`.
 - Case lab: `groove_tip_in_sphere` `torus_tilt_wrap` is at its truth, 69010.53002, and among the points scx alone passes; `torus_tilt_between` stays
   undecided (PF7774).
 - sampled: none. retries: none. slow-downs: more asks on a pair that was refused before (`// perf:` in `cross.rs`).
+
+## PF8010 as built (2026-12-24): a net's span is proved by the centred form a rail's step uses
+
+Under Prove, a ball nearly as wide as the round it rolls inside got a net of tens of thousands of spans, thousands of them unproved, and the solid came back
+clean with no volume sign. Case: `still_ball.rs`'s hollow corner, the front edge rounded 2, then its end curve and the upright in one call at 1.9.
+
+- **Cause.** The box test of a span (`station.rs`, `over_met_on`) enclosed the spine's point and its tangent over the span apart. For a ball of `r` inside a round of `R` the
+  station's plane row moves at `1 - r / R` of the spine's speed, the difference of those two, and the near singular system magnifies what is lost by `1 / (R - r)`. At 1.9 no span over
+  3e-5 long passed; 12 halvings then ended at the floor.
+- **Fix** (`centred_value`). The system at the middle's feet is read as the tighter of that enclosure and `F(x, t_m) + F_t(x, ts) (ts - t_m)`, as `centred_start` has done for a
+  rail's step since row BL6. Not where the spine has a knot inside the span: its direction may jump there.
+- Figures, that corner under Prove, before and after (checks at the scope named):
+
+  | | 1.85 | 1.9 |
+  |---|---:|---:|
+  | spans of the band | 17,610 / 2,590 | 39,701 (2,327 unproved) / 4,075 (none) |
+  | work charged | 307,924 / 81,002 (Feature) | 2,694,660 / 314,797 (Full) |
+  | build, wall time, one run | 50 s / 11 s | 76 s / 20 s |
+
+  Ordinary rounds of the same part: the front edge at 1.6, 12,924 and 12,924; the corner at 1.0, 56,879 and 56,879.
+- solidcore builds none of the sizes asked (1.6, 1.8, 1.9 `BlendFailed`; 1.95, 1.98, 1.99 `NoRoom`). The volumes are checked by a column integral without a kernel: 1592.4975 at 1.85, 1592.1976
+  at 1.9, good to 1e-3; scx has 1592.49667 and 1592.19756.
+- Tests: `net/tests.rs` `a_ball_nearly_as_wide_as_its_round_has_a_proved_net`; `still_ball.rs` `a_ball_just_under_the_first_round_leaves_a_proved_solid`.
+- A body written with such a net is certified again when read, so a build without this row refuses the file (`NotCertified`).
+- Open: it is not a cure at every size. Of the same corner's band at 1.97, 578 of 13,871 spans still end at the floor, and under Prove the body is then called clean with nothing owed and no
+  warning, as main's was at 1.9. The volume's sign is decided there. At 1.95 all 8,370 spans are proved.
+- sampled: none new; the floor's spans above carry no tag. retries: none. splits: none.
+- **The corner where a rail only touches an edge** (`scx_blend::insert`, `touch_across`). The new net made `scx-plastic`'s
+  `a_wider_band_keeps_the_same_full_depth_chamfered_round_pocket` refuse (`Nurbs`, `AfterFoot(Build)`). The chamfer's rail touches the pocket's rim, and the wall is split
+  there (row PF3143) at the two curves' nearest approach. The rim's curve is 7.5e-7 off at the touch, inside its recorded 1.17e-5, so there are two nearest places, 7.8e-3
+  either side of it. The net before was even about the touch, and the search stood still between the two; the new one is not quite. No stated bound was false:
+  the corner lies on both curves within 6.3e-7. But the cut finds the rail's touch with the rod's cylinder at its true place: with the corner moved by hand it
+  built at up to 1e-5 off the touch and refused from 1e-4.
+  A touch the curves do not prove is now placed where the rail turns along the face across the edge (3e-10 off there). The nearest approach stands, as before, where the
+  edge's faces touch along it, where the rail does not turn there, or where the gap at the turn is past the coincidence.
+  It stands too where the new place is not clear, by the reach, of the ends of the rail and of the edge (`clear_of_ends`). At a trimmed edge's end the foot is the end itself: the edge could
+  not be split and the split and its debt were lost, or a piece shorter than the reach was left (`a_touch_that_turns_at_the_rims_end_is_left_where_it_was_found`, the turn at the end
+  and 5e-6 either side, the rim both ways; each case fails without the test of the ends).
+- Not cured: the same pocket with its outline's arcs meeting at 0.01 and 3.15 radians. The code before refused the cut (`LoopSense`). It builds now because the new net's rail and rim are
+  read as one line over a stretch, so no corner is made. With the net of before and the corner placed right to 1e-9 the cut still refused (`AfterFoot(Build)`); why is not found.
+- Refused before and after, by the chamfer's trace (`Rail`, `NoBox`): the same circle drawn as arcs meeting at 0.4 and 3.6 radians, or as three to five uneven arcs.
+- solidcore builds the outline from 0.01 and 3.15 and the one from 0.4 and 3.6, valid, each band 0.04457 (asked at d917cbe37f).
+
+## PF8113 as built (2026-12-24): a net's span joins the ball's centre on the cylinder's axes
+
+- **Cause.** The ball's centre was enclosed as foot + `r` * normal. Inside a round of `R` that is a difference of `R` and `r`, whose enclosures lose `R - r` over a span: in the station's
+  Jacobian and in every coefficient of the net's series.
+- **Fix** (`offset_series` in `net.rs`, `station_columns` over a span in `station.rs`): the two are joined first, on the cylinder's axes. In nets only: with it in rails too, 1.97 to 1.99 were
+  refused (`trace_station`) and four pin-test calls came to owe `TraceContraction`. No tolerance changed.
+- Spans of the still ball's band before and after, none unproved after: 1.85 2,590 / 114; 1.9 4,075 / 121; 1.95 8,370 / 132; 1.97 13,871 / 149; 1.98 17,782 / 155.
+- **Nine test bars moved.** The fit takes fewer spans, inside the same proved bound of 5e-6, so a point of the net is no longer the closed form to rounding: feet up to 1.5e-8 off (were
+  under 1e-9), volumes up to 2.0e-8 (were under 5e-9). `end_rail_rollover.rs` holds the feet, and the balls' centres computed from them, to 1e-7; `roll_on.rs` holds the volume to 1e-7 of itself.
+  Two chamfer volumes went from 1e-9 to 1e-7 relative, their cause measured. The sloped boss (`oracles.rs`): the net's distance from the chords of its exact stations, taken over the face, is
+  8.837e-8 mm3 of a difference of 8.838e-8. The roof whose sides' cut is at the ridge's end (`seam_at_joint.rs`): 8.060e-7 mm3 under the volume, 7.6e-8 of it the nets' distance and 7.29e-7 at
+  the two mitres, where the nets' trims stand up to 4.4e-7 apart with no accuracy recorded and the volume takes the gap as it is (row PF8376, open).
+- The solids at 1.97, 1.98 and 1.99 need PF7374 as well (their rail's trace is refused here); the net's own test holds those sizes.
+- sampled: none new. retries: none. splits: none.
