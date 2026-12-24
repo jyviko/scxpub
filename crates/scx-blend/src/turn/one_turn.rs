@@ -53,21 +53,43 @@ fn cut_to_turn(spine: &Spine, over: Extent1d, at: f64, zone: f64) -> Option<Exte
     // the run's first turn and its last
     let first = Extent1d::new(run.min(), on(run.min())?.min(run.max()))?;
     let last = Extent1d::new(back(run.max())?.max(run.min()), run.max())?;
-    // half a turn on from `at`, or back from it, is one end, and that place's other pass the other
-    let turn = if let Some(next) = on(at) {
-        let end = 0.5 * (at + next);
-        back(end).map_or(Some(first), |start| Extent1d::new(start, end))?
-    } else if let Some(before) = back(at) {
-        let start = 0.5 * (before + at);
-        on(start).map_or(Some(last), |end| Extent1d::new(start, end))?
+    // one end stands half a turn on from `at`, as far as the run goes, and that place's pass before it
+    // is the other: `at`'s own next pass lies past the end, so the stretch holds it
+    let end = on(at).map_or(at + 0.5 * first.length(), |next| 0.5 * (at + next));
+    let turn = if end >= run.max() {
+        last
     } else {
-        first
+        back(end).map_or(Some(first), |start| Extent1d::new(start, end))?
     };
-    (turn.min() <= at
+    if !(turn.min() <= at
         && at <= turn.max()
         && repeats(spine, [turn.max(), run.max()], turn.min(), zone)
         && repeats(spine, [turn.min(), run.min()], turn.max(), zone))
-    .then_some(turn)
+    {
+        return None;
+    }
+    Some(with_end(spine, over, run, turn, at))
+}
+
+/// `turn`, a turn of `run`, with the net's continuation past the spine's end where it ends there and
+/// `at` stands in that half of it: a mitre may run on over the net's end. The continuation passes
+/// again, near enough, what the turn's other end starts with, so that much is left out there.
+fn with_end(spine: &Spine, over: Extent1d, run: Extent1d, turn: Extent1d, at: f64) -> Extent1d {
+    let speed = |t: f64| spine.jet::<1>(t, Approach::Above).d[0].length();
+    let high = at > turn.mid();
+    let (end, limit, start) = if high {
+        (run.max(), over.max(), turn.min())
+    } else {
+        (run.min(), over.min(), turn.max())
+    };
+    let reached = if high { turn.max() } else { turn.min() };
+    let from = start + (limit - end) * speed(end) / speed(start);
+    let grown = if high {
+        Extent1d::new(from, limit).filter(|g| g.min() <= at)
+    } else {
+        Extent1d::new(limit, from).filter(|g| at <= g.max())
+    };
+    grown.filter(|_| reached == end).unwrap_or(turn)
 }
 
 /// Whether the spine from `left[0]` to `left[1]` passes again, in order and the same way, what it
@@ -247,6 +269,50 @@ mod tests {
         // no more than a lap is left as it is
         let short = Extent1d::new(0.0, 0.99 * lap).unwrap();
         assert_eq!(cut_to_turn(&spine, short, 1.0, ZONE), None);
+    }
+
+    /// Row `PF1992`: on a run of a turn and a half the corner stands well inside the stretch wherever it
+    /// stands in the run, so a mitre that starts there and runs either way is not cut: a corner just
+    /// under a turn in had the first turn, which ends beside it. At the run's own end the net's
+    /// continuation past the spine is kept, and the stretch is no longer for it.
+    #[test]
+    fn a_corner_stands_inside_its_turn_and_keeps_the_nets_continuation() {
+        let (spine, starts) = slot();
+        let run = Extent1d::new(0.0, *starts.last().unwrap()).unwrap();
+        for k in 1..20 {
+            let at = run.max() * (f64::from(k) / 20.0);
+            let kept = cut_to_turn(&spine, run, at, ZONE).unwrap();
+            // a tenth of a turn's length either side, or the run's own end
+            let along = |a: f64, b: f64| {
+                (0..2000)
+                    .map(|i| {
+                        let t = |i: i32| a + (b - a) * f64::from(i) / 2000.0;
+                        spine.point(t(i)).distance(spine.point(t(i + 1)))
+                    })
+                    .sum::<f64>()
+            };
+            let tenth = 0.1 * (8.0 + 2.0 * core::f64::consts::PI);
+            assert!(
+                kept.min() == run.min() || along(kept.min(), at) > tenth,
+                "{at}: {kept:?}"
+            );
+            assert!(
+                kept.max() == run.max() || along(at, kept.max()) > tenth,
+                "{at}: {kept:?}"
+            );
+        }
+        // the first lap of a run whose spine ends with it, its net carried 0.05 past the end
+        let turn = Extent1d::new(1.0, 3.0).unwrap();
+        let run = Extent1d::new(0.0, 3.0).unwrap();
+        let over = Extent1d::new(-0.05, 3.05).unwrap();
+        let line = Line::new(Point3::ORIGIN, Vec3::X).unwrap();
+        let line = Spine::from(Curve::Line(line));
+        let kept = |at: f64| with_end(&line, over, run, turn, at);
+        assert_eq!(
+            (kept(2.9).min(), kept(2.9).max()),
+            (1.0 + (3.05 - 3.0), 3.05)
+        );
+        assert_eq!(kept(1.5), turn);
     }
 
     /// Row `PF1992` (t2 1245D): a line that goes round a circle touching it and on passes the touch
