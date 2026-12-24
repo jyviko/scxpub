@@ -46,6 +46,11 @@
 //! the face crosses `T`. The pin proves nothing here (it builds the cap and checks the body);
 //! a face neither proved clear nor crossing within the cells is not proved and refused.
 //!
+//! **Along a curve** (row `PF7662`). A spoke may be a piece of a curved edge in the cap's plane, or
+//! a curved support's section by it, and `C` then reaches past `T` by the lens between that curve
+//! and its chord. Such a cap is proved over the hull of its spokes' curves instead of `T`
+//! ([`Footprint`]).
+//!
 //! **On an end face's plane** (row `PF922`). Where two plane end faces meet at the end and
 //! neither side edge lies along the other's end face, the cap is on the squarer end face's
 //! plane instead of the plane square to the edge ([`end_plane`]): each rail runs to that
@@ -62,8 +67,9 @@
 
 use scx_brep::UseGeom;
 use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, FaceSide, VertexId};
-use scx_curve::Curve2;
+use scx_curve::{Curve, Curve2};
 use scx_num::budget::{Budget, Stop};
+use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::{Extent2d, Hull2d};
 use scx_num::extent3d::Extent3d;
 use scx_num::fmath;
@@ -71,7 +77,7 @@ use scx_num::frame::Sense;
 use scx_num::interval::Ivl;
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
-use scx_nurbs::Approach;
+use scx_nurbs::{Approach, NurbsCurve};
 use scx_surface::{OnSurface, Surface, SurfaceError, curve_on_surface};
 
 use crate::corner::{self, Cap, EndPlane, Spoke, SpokeKind};
@@ -978,13 +984,14 @@ fn plain_end(body: &Brep, e: EdgeId, others: &[EdgeId]) -> Option<(FaceId, [Face
     Some((end, supports))
 }
 
-/// The ledge where a plain end's end face `F` is a cylinder tangent to the cap's plane `P`
-/// (through the vertex, square to the edge) all along a support's side edge, and lying on
+/// The ledge where a plain end's end face `F` is tangent to the cap's plane `P` (through the
+/// vertex, square to the edge) all along a support's side edge, a line or (row `PF7662`) a
+/// curve that stays in `P`, as a cylinder is along a generator, and lying on
 /// `P`'s far side from the round (row `PF6133`, t2 1220zzLT): the free cap on `P`, its spoke
 /// on that support the side edge's piece to the foot, the other a new line across its support.
 ///
-/// **Why the end is `P` and not `F` run on.** The side edge is a line of `F`'s axis direction
-/// in `P` (a generator), so `F`'s tangent plane is `P` along the whole of it, and `F` lies on
+/// **Why the end is `P` and not `F` run on.** `F` is tangent to `P` along the side edge, which
+/// lies in `P`, so `F`'s tangent plane is `P` along the whole of it, and `F` lies on
 /// the closed side of `P` away from the round: `F` meets `P` in that line only, on the cap's
 /// side between the vertex and the foot. Every face is then proved clear of the cap's open
 /// triangle ([`proved`]), as for any free cap: the body's material is the same on both sides
@@ -1009,8 +1016,8 @@ fn plain_end(body: &Brep, e: EdgeId, others: &[EdgeId]) -> Option<(FaceId, [Face
 ///
 /// # Errors
 ///
-/// The end face, where the end is of this class (`F` a cylinder tangent to `P` along the side
-/// edge, past `P`) but the cap is not built or not proved clear: refused, never the cut by
+/// The end face, where the end is of this class (`F` tangent to `P` along the side edge, past
+/// `P`) but the cap is not built or not proved clear: refused, never the cut by
 /// `F` instead.
 pub(crate) fn on_tangent_plane(
     body: &Brep,
@@ -1130,8 +1137,8 @@ pub(crate) fn ledges(
 ///
 /// Read from `F`'s surface as it is stored, whatever its kind (row `PF6272`), so a cylinder and
 /// its exact NURBS image answer alike; no surface is recognized as another kind. The topology
-/// first: the side edge `L` a line of `F` in `P`, on a support `F` meets sharply at `v`, and
-/// `F`'s trace on the other support leaving on the wall's open side. Then `F`'s geometry over
+/// first: the side edge `L` a line or a curve of `F` in `P`, on a support `F` meets sharply at
+/// `v`, and `F`'s trace on the other support leaving on the wall's open side. Then `F`'s geometry over
 /// the cap's reach, the ball about `v` holding the cap's triangle (its farthest foot), or the
 /// whole face where the plan has no cap at `v`:
 ///
@@ -1169,9 +1176,7 @@ fn tangent_class(
     let Some((end, supports)) = plain_end(body, e, others) else {
         return Ok(Ledge::Not);
     };
-    let (Some(face), Some(leave), Some(vertex)) =
-        (body.face(end), leaving(body, e, v), body.vertex(v))
-    else {
+    let (Some(face), Some(leave)) = (body.face(end), leaving(body, e, v)) else {
         return Ok(Ledge::Not);
     };
     // perf: an exact plane is within the resolution of P wherever it is tangent to it, so
@@ -1180,20 +1185,78 @@ fn tangent_class(
         return Ok(Ledge::Not);
     }
     let out = -leave;
-    let point = vertex.point();
     // the side edge: a line of F in P, on a support with a sharp edge there, the support's
     // normal at the vertex off P's (a support F runs on from smoothly, an earlier round's
     // tangent face, is no such end: the round ends on F as before)
     let in_plane = |y: EdgeId| {
         body.edge(y).is_some_and(|g| {
-            is_line(g, tol)
+            matches!(g.shape(), EdgeShape::Curve { .. })
                 && g.fins().any(|f| f.face == end)
                 && leaving(body, y, v).is_some_and(|d| d.dot(out).abs() <= corner::FLUSH)
         })
     };
-    let Some(junction) = others.iter().copied().find(|&y| in_plane(y)) else {
+    let straight = |y: EdgeId| body.edge(y).is_some_and(|g| is_line(g, tol));
+    let at = End {
+        face: end,
+        out,
+        supports,
+    };
+    let lines = others.iter().copied().find(|&y| straight(y) && in_plane(y));
+    if let Some(junction) = lines {
+        return class_along(body, plan, v, e, others, at, junction, budget, stop);
+    }
+    // or, where no line is, a curve of F in P (row PF7662): a rounded plate's contact line
+    // bends with the plate's side and lies in its flat top all the way. F's edge on the other
+    // support leaves the vertex in P too where F is tangent to P, and falls away from it, so
+    // which of the two stays there is read ([`stays_on`])
+    let mut class = Ledge::Not;
+    for junction in others.iter().copied().filter(|&y| in_plane(y)) {
+        match class_along(body, plan, v, e, others, at, junction, budget, stop)? {
+            Ledge::On(y, n) => return Ok(Ledge::On(y, n)),
+            Ledge::Open(f) => class = Ledge::Open(f),
+            Ledge::Not => {}
+        }
+    }
+    Ok(class)
+}
+
+/// A plain end as [`tangent_class`] reads it: its end face `F`, the unit direction the edge
+/// runs out past the vertex, and the edge's two supports.
+#[derive(Debug, Clone, Copy)]
+struct End {
+    face: FaceId,
+    out: Vec3,
+    supports: [FaceId; 2],
+}
+
+/// [`tangent_class`] of the end `at` with the side edge `junction`, one that leaves the vertex
+/// in `P`.
+///
+/// # Errors
+///
+/// As [`tangent_class`].
+#[allow(clippy::too_many_arguments)]
+fn class_along(
+    body: &Brep,
+    plan: &Plan,
+    v: VertexId,
+    e: EdgeId,
+    others: &[EdgeId],
+    at: End,
+    junction: EdgeId,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Ledge, SurfaceError> {
+    let End {
+        face: end,
+        out,
+        supports,
+    } = at;
+    let tol = body.resolution().approx().mm();
+    let (Some(face), Some(vertex)) = (body.face(end), body.vertex(v)) else {
         return Ok(Ledge::Not);
     };
+    let point = vertex.point();
     let mut wall = None;
     for f in body
         .edge(junction)
@@ -1258,10 +1321,21 @@ fn tangent_class(
     // its end face ([`on_tangent_plane`], no cap to build), as is one the reads leave open
     let s = face.surface();
     let rho = if let Some(cap) = corner::cap(body, plan, v, e) {
-        cap.spokes
-            .iter()
-            .map(|s| (s.foot - point).length())
-            .fold(0.0, f64::max)
+        // a curved spoke may run farther from the vertex than its foot (row PF7662)
+        match bows(body, &cap) {
+            Some(bows) if bows.iter().any(Option::is_some) => {
+                let Some(c) = Footprint::of(body, &cap, &bows) else {
+                    return Ok(Ledge::Open(end));
+                };
+                c.reach
+            }
+            Some(_) => cap
+                .spokes
+                .iter()
+                .map(|s| (s.foot - point).length())
+                .fold(0.0, f64::max),
+            None => return Ok(Ledge::Open(end)),
+        }
     } else {
         let Some(bx) = face.uv_box().and_then(|uv| s.box_over(uv)) else {
             return Ok(Ledge::Open(end));
@@ -1291,7 +1365,14 @@ fn tangent_class(
     else {
         return Ok(Ledge::Open(end));
     };
-    let along = tangent_along(s, &pcurve, [over.min(), over.max()], reach, budget, stop)?;
+    let Some(EdgeShape::Curve { curve, interval }) = body.edge(junction).map(scx_brep::Edge::shape)
+    else {
+        return Ok(Ledge::Open(end));
+    };
+    let along = match stays_on(curve, *interval, reach, budget, stop)? {
+        Reading::Holds => tangent_along(s, &pcurve, [over.min(), over.max()], reach, budget, stop)?,
+        other => other,
+    };
     let past = match along {
         Reading::Holds => match face.uv_box() {
             Some(uv) => {
@@ -1391,6 +1472,64 @@ const HALVINGS: usize = 24;
 /// uncounted: where the enclosures do not shrink, or the region decides no cell, the cells
 /// would run to `2^24` and past it, and a caller's budget may be unlimited.
 const PIECES: usize = 1 << 16;
+
+/// Whether the side edge `curve` stays on the plane `P` of `r`, to the resolution, wherever
+/// it lies in the reach (row `PF7662`): a rounded plate's contact line bends with the plate's
+/// side and lies in its flat top all the way. Each piece's certified box gives its distance
+/// from `P`; a piece past the reach is not read, one neither proved on `P` nor off it is
+/// halved. A line that leaves the vertex in `P` to the kernel's angle stays there.
+///
+/// # Errors
+///
+/// [`SurfaceError::Exhausted`] when `budget` (one unit per piece) runs out,
+/// [`SurfaceError::Stopped`] when `stop` is set.
+fn stays_on(
+    curve: &Curve,
+    over: Extent1d,
+    r: Reach,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Reading, SurfaceError> {
+    if crate::flat::line_of(curve, over, r.tol).is_some() {
+        return Ok(Reading::Holds);
+    }
+    let mut stack = vec![(over.min(), over.max(), 0_usize)];
+    let mut open = false;
+    let mut read = 0_usize;
+    while let Some((a, b, depth)) = stack.pop() {
+        stop.check().map_err(|_| SurfaceError::Stopped)?;
+        budget.charge(1).map_err(SurfaceError::Exhausted)?;
+        if read == PIECES {
+            return Ok(Reading::Open);
+        }
+        read += 1;
+        let p = curve.enclose_over(a, b);
+        let image = Extent3d::from_corners(
+            Point3::new(p.x.lo, p.y.lo, p.z.lo),
+            Point3::new(p.x.hi, p.y.hi, p.z.hi),
+        );
+        if image.is_some_and(|bx| !r.meets(&bx)) {
+            continue;
+        }
+        let along = |x: Ivl, o: f64, n: f64| (x - Ivl::from(o)) * Ivl::from(n);
+        let h =
+            along(p.x, r.o.x, r.out.x) + along(p.y, r.o.y, r.out.y) + along(p.z, r.o.z, r.out.z);
+        let held = image.is_some_and(|bx| r.holds(&bx));
+        let m = 0.5 * (a + b);
+        if h.lo >= -r.tol && h.hi <= r.tol {
+            continue;
+        }
+        if held && (h.lo > r.tol || h.hi < -r.tol) {
+            return Ok(Reading::Fails);
+        } else if depth < HALVINGS && m > a && m < b {
+            stack.push((a, m, depth + 1));
+            stack.push((m, b, depth + 1));
+        } else {
+            open = true;
+        }
+    }
+    Ok(if open { Reading::Open } else { Reading::Holds })
+}
 
 /// Whether `s` is tangent to the plane `P` of `r` along the side edge's pcurve `pcurve` over
 /// `t` (where it lies in the reach), to the resolution over the reach.
@@ -2080,8 +2219,17 @@ fn proved(body: &Brep, e: EdgeId, cap: &Cap) -> bool {
 }
 
 /// [`proved`], `bounded` whether a face is proved clear within its edges too: a cap on an end
-/// face's plane, which another end face's surface crosses past the face.
+/// face's plane, which another end face's surface crosses past the face. A cap with a spoke along
+/// a curve is proved over the hull of its spokes ([`Footprint`], row `PF7662`), any other over its
+/// triangle.
 fn proved_by(body: &Brep, e: EdgeId, cap: &Cap, bounded: bool) -> bool {
+    let Some(bows) = bows(body, cap) else {
+        return false;
+    };
+    if bows.iter().any(Option::is_some) {
+        return Footprint::of(body, cap, &bows)
+            .is_some_and(|c| spokes_alone(body, e, cap, bounded, &bows) && c.clear(body));
+    }
     let chained = cap
         .spokes
         .iter()
@@ -2275,7 +2423,7 @@ impl ArcWall {
         g.id() == self.wall
             || matches!(
                 g.shape(),
-                EdgeShape::Curve { curve: scx_curve::Curve::Circle(c), .. }
+                EdgeShape::Curve { curve: Curve::Circle(c), .. }
                     if Vec3::from(c.frame().z()).cross(self.axis).length() <= ALONG
                         && (c.frame().origin() - self.centre).length() <= tol
                         && (c.radius().mm() - self.radius).abs() <= tol
@@ -2301,7 +2449,7 @@ fn arc_wall(
 ) -> Option<([f64; 2], ArcWall)> {
     let tol = tri.tol;
     let EdgeShape::Curve {
-        curve: scx_curve::Curve::Circle(c),
+        curve: Curve::Circle(c),
         interval,
     } = wall.shape()
     else {
@@ -2419,25 +2567,11 @@ fn clear(body: &Brep, tri: &Triangle, bounded: bool) -> bool {
 }
 
 /// The cap's triangle, once each spoke that is no edge is clear of its support's other
-/// edges: their boxes, or where `bounded` ([`proved_by`]) the lines themselves ([`beside`]).
+/// edges ([`spokes_alone`]); `None` too where a spoke bends out of it ([`bows`]).
 fn triangle(body: &Brep, e: EdgeId, cap: &Cap, bounded: bool) -> Option<Triangle> {
-    let tol = body.resolution().approx().mm();
-    // a spoke that is no edge runs across its support from the vertex to the foot: no other
-    // edge of that face may come near it (row BL38a)
-    for s in cap.spokes.iter().filter(|s| s.kind == SpokeKind::Lean) {
-        let seg = Extent3d::hull([cap.point, s.foot])?.expanded(tol)?;
-        let face = body.face(s.face)?;
-        for u in face.loops().flat_map(scx_brep::Loop::uses) {
-            let g = u.edge();
-            if g.id() == e || g.id() == s.next {
-                continue;
-            }
-            if g.bounding_box().is_none_or(|b| b.intersect(seg).is_some())
-                && !(bounded && beside(face, [cap.point, s.foot], g, tol))
-            {
-                return None;
-            }
-        }
+    let bows = bows(body, cap)?;
+    if bows.iter().any(Option::is_some) || !spokes_alone(body, e, cap, bounded, &bows) {
+        return None;
     }
     let Surface::Plane(p) = &cap.plane else {
         return None;
@@ -2449,36 +2583,425 @@ fn triangle(body: &Brep, e: EdgeId, cap: &Cap, bounded: bool) -> Option<Triangle
         u: Vec3::from(frame.x()),
         w: Vec3::from(frame.y()),
         feet: cap.spokes.map(|s| s.foot),
-        tol,
+        tol: body.resolution().approx().mm(),
     })
 }
 
-/// Whether line edge `g` of face `f` stays farther than `tol` from the spoke across it along the
-/// segment `seg`: one of the two lies wholly on one side of the other's line, seen along the
-/// normal of `f`, a plane or a net lying along one ([`near_plane`], row `PF7781`). Points are no
-/// nearer than they look so. On a net the spoke is the net's section by the cap's plane, which
-/// strays from `seg` by up to twice the tolerance ([`sections_straight`], asked beside this).
-fn beside(f: scx_brep::Face<'_>, seg: [Point3; 2], g: scx_brep::Edge<'_>, tol: f64) -> bool {
-    if !is_line(g, tol) {
-        return false;
-    }
-    let (n, tol) = match f.surface() {
-        Surface::Plane(p) => (Vec3::from(p.frame().z()), tol),
-        Surface::Nurbs(_) => match near_plane(f, tol) {
-            // and the edge's curve from its chord by up to the tolerance
-            Some((_, n, _)) => (n, 4.0 * tol),
+/// Whether each spoke of `cap` that is no edge, which runs across its support from the vertex to
+/// the foot, is clear of that face's other edges (row BL38a): their boxes, or where `bounded`
+/// ([`proved_by`]) and the spoke is straight the edges themselves ([`beside`]).
+fn spokes_alone(body: &Brep, e: EdgeId, cap: &Cap, bounded: bool, bows: &[Option<Bow>; 2]) -> bool {
+    let tol = body.resolution().approx().mm();
+    // a net's section by the cap's plane is held to its spoke only by this (row PF7781)
+    let straight = bounded && sections_straight(body, cap);
+    let alone = |s: &Spoke, bow: &Option<Bow>| {
+        let ends = [cap.point, s.foot];
+        let (points, reach) = match bow {
+            Some(b) => (b.points.as_slice(), tol + b.sag),
+            None => (ends.as_slice(), tol),
+        };
+        let seg = Extent3d::hull(points.iter().copied())?.expanded(reach)?;
+        let face = body.face(s.face)?;
+        let alone = face.loops().flat_map(scx_brep::Loop::uses).all(|u| {
+            let g = u.edge();
+            g.id() == e
+                || g.id() == s.next
+                || g.bounding_box().is_some_and(|b| b.intersect(seg).is_none())
+                || (bounded && bow.is_none() && beside(face, ends, &u, tol, straight))
+        });
+        Some(alone)
+    };
+    cap.spokes
+        .iter()
+        .zip(bows)
+        .filter(|(s, _)| s.kind == SpokeKind::Lean)
+        .all(|(s, bow)| alone(s, bow) == Some(true))
+}
+
+/// Whether the edge of use `u` of face `f` stays farther than `tol` from the spoke across it along
+/// the segment `seg`: a line of `f`'s plane, along the one or square to the other, parts the two.
+/// `f` is a plane, or where `straight` a net lying along one ([`near_plane`], row `PF7781`): there
+/// the spoke is the net's section by the cap's plane, which strays from `seg` by up to twice the
+/// tolerance where [`sections_straight`] holds of the cap (`straight`).
+///
+/// The edge is all of it: its curve ([`curve_hull`]) and its end vertices, grown by the largest
+/// of its own record, theirs and the use's. Points stand no nearer than they look along a unit
+/// direction, whichever is taken.
+fn beside(
+    f: scx_brep::Face<'_>,
+    seg: [Point3; 2],
+    u: &scx_brep::Use<'_>,
+    tol: f64,
+    straight: bool,
+) -> bool {
+    let (n, stray) = match f.surface() {
+        Surface::Plane(p) => (Vec3::from(p.frame().z()), 0.0),
+        Surface::Nurbs(_) if straight => match near_plane(f, tol) {
+            Some((_, n, _)) => (n, 2.0 * tol),
             None => return false,
         },
         _ => return false,
     };
-    let other = [g.start().point(), g.end().point()];
-    let off = |[a, b]: [Point3; 2], q: [Point3; 2]| {
-        n.cross(b - a).normalized().is_some_and(|m| {
-            let d = q.map(|x| (x - a).dot(m.as_vec()));
-            d.iter().all(|&x| x > tol) || d.iter().all(|&x| x < -tol)
-        })
+    let g = u.edge();
+    let Some(mut held) = curve_hull(g) else {
+        return false;
     };
-    off(seg, other) || off(other, seg)
+    let ends = [g.start(), g.end()];
+    held.extend(ends.iter().map(|v| v.point()));
+    let by = |r: Option<&scx_num::cert::Recorded>| r.map_or(0.0, |r| r.acc.length().mm());
+    let grow = [
+        g.accuracy(),
+        u.bound(),
+        ends[0].accuracy(),
+        ends[1].accuracy(),
+    ]
+    .into_iter()
+    .map(by)
+    .fold(0.0, f64::max);
+    let room = tol + stray + grow;
+    let chord = [ends[0].point(), ends[1].point()];
+    let span = |q: &[Point3], m: Vec3| {
+        q.iter()
+            .map(|&x| (x - seg[0]).dot(m))
+            .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), x| {
+                (lo.min(x), hi.max(x))
+            })
+    };
+    [seg, chord].into_iter().any(|[a, b]| {
+        n.cross(b - a).normalized().is_some_and(|m| {
+            let ((a, b), (x, y)) = (span(&seg, m.as_vec()), span(&held, m.as_vec()));
+            x - b > room || a - y > room
+        })
+    })
+}
+
+/// Points whose hull holds the curve of edge `g` over its interval: a line's ends, a spline of
+/// positive weights' control points for that piece, else its box's corners. `None` for an edge
+/// with no curve or no box.
+fn curve_hull(g: scx_brep::Edge<'_>) -> Option<Vec<Point3>> {
+    let EdgeShape::Curve { curve, interval } = g.shape() else {
+        return None;
+    };
+    match curve {
+        Curve::Line(_) => Some(
+            [interval.min(), interval.max()]
+                .map(|t| curve.point(t))
+                .to_vec(),
+        ),
+        Curve::Nurbs(n) => control_hull(&n.trimmed(*interval).ok()?),
+        _ => Some(g.curve_box()?.corners().to_vec()),
+    }
+}
+
+/// The control points of a spline of positive weights, whose hull holds it.
+fn control_hull(n: &NurbsCurve<3>) -> Option<Vec<Point3>> {
+    n.weights()
+        .is_none_or(|w| w.iter().all(|&x| x > 0.0))
+        .then(|| {
+            n.points()
+                .iter()
+                .map(|p| Point3::new(p[0], p[1], p[2]))
+                .collect()
+        })
+}
+
+/// A cap's spoke that runs along a curve (row `PF7662`): points on it from the vertex to the foot,
+/// and how far it is proved to stray from the chords between them.
+#[derive(Debug, Clone)]
+struct Bow {
+    points: Vec<Point3>,
+    sag: f64,
+}
+
+/// The most chords one spoke's curve is read by ([`Bow`]).
+const CHORDS: usize = 4096;
+
+impl Bow {
+    /// `curve` over `over` by chords it is proved to stray from by at most half of `tol`: a
+    /// piece of a spline of positive weights lies in the hull of its control points, so no
+    /// farther from its chord than the farthest of them. `None` where it is not proved so within
+    /// [`CHORDS`] chords.
+    fn along(curve: &Curve, over: Extent1d, tol: f64) -> Option<Self> {
+        // the curve's own points, its parameter apart: only where they lie is read
+        let whole = curve.nurbs_over(over).ok()?;
+        let over = whole.domain();
+        let mut stack = vec![(over.min(), over.max())];
+        let (mut points, mut sag) = (Vec::new(), 0.0_f64);
+        while let Some((a, b)) = stack.pop() {
+            let held = control_hull(&whole.trimmed(Extent1d::new(a, b)?).ok()?)?;
+            let ends = [*held.first()?, *held.last()?];
+            let off = held
+                .iter()
+                .map(|&q| off_segment(q, ends))
+                .fold(0.0, f64::max);
+            if off <= 0.5 * tol {
+                sag = sag.max(off);
+                points.extend(ends);
+                continue;
+            }
+            let m = a.midpoint(b);
+            if !(a < m && m < b) || points.len() / 2 + stack.len() >= CHORDS {
+                return None;
+            }
+            stack.push((m, b));
+            stack.push((a, m));
+        }
+        Some(Self { points, sag })
+    }
+}
+
+/// How far `q` lies from the segment between `ends`.
+fn off_segment(q: Point3, [a, b]: [Point3; 2]) -> f64 {
+    let d = b - a;
+    let len2 = d.dot(d);
+    let k = if len2 > 0.0 {
+        ((q - a).dot(d) / len2).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    (q - (a + d * k)).length()
+}
+
+/// Each spoke's curve where it is no line: along its next edge, the edge's piece from the vertex
+/// to the foot; across a curved support, the support's section by the cap's plane
+/// ([`corner::spoke_curve`], the curve the cap is built on). A net's own section is a line to the
+/// tolerance or no cap's ([`sections_straight`]). `None` where a curve is not read.
+///
+/// perf: a curved support's section is drawn here and again where the cap is built.
+fn bows(body: &Brep, cap: &Cap) -> Option<[Option<Bow>; 2]> {
+    let tol = body.resolution().approx().mm();
+    let read = |s: &Spoke| -> Option<Option<Bow>> {
+        let (curve, over) = match s.kind {
+            SpokeKind::Split | SpokeKind::Whole => {
+                let g = body.edge(s.next)?;
+                if is_line(g, tol) {
+                    return Some(None);
+                }
+                let EdgeShape::Curve { curve, interval } = g.shape() else {
+                    return None;
+                };
+                let at_start = (g.start().point() - cap.point).length()
+                    <= (g.end().point() - cap.point).length();
+                let from = if at_start {
+                    interval.min()
+                } else {
+                    interval.max()
+                };
+                let to = corner::foot_on_next(curve, *interval, s.foot, tol)?;
+                (curve.clone(), Extent1d::new(from.min(to), from.max(to))?)
+            }
+            SpokeKind::Lean => {
+                let support = body.face(s.face)?.surface();
+                if matches!(support, Surface::Plane(_) | Surface::Nurbs(_)) {
+                    return Some(None);
+                }
+                let res = body.resolution();
+                let drawn =
+                    corner::spoke_curve(&cap.plane, cap.point, s.kind, support, s.foot, res)?;
+                if crate::flat::line_of(&drawn.curve, drawn.over, tol).is_some() {
+                    return Some(None);
+                }
+                (drawn.curve, drawn.over)
+            }
+            SpokeKind::Short { .. } | SpokeKind::Chain { .. } => return Some(None),
+        };
+        Bow::along(&curve, over, tol).map(Some)
+    };
+    let [a, b] = &cap.spokes;
+    Some([read(a)?, read(b)?])
+}
+
+/// The region a cap with a curved spoke is proved over (row `PF7662`): the hull, in the cap's
+/// plane, of the vertex, the feet and the points of its spokes' curves ([`Bow`]).
+///
+/// The cap lies between its rib and its spokes, and the rib between the two supports' sections,
+/// so all of it is in that hull but for the curves' stray from their chords (`sag`). A face is
+/// clear where nothing of it in the plane lies deeper in the hull than the tolerance less that
+/// stray, so than the tolerance in the cap itself, as a triangle's faces are read
+/// ([`Triangle`]). A spoke bowed into the triangle is still held by the hull, whose own support
+/// then stands in it: that cap is not proved.
+#[derive(Debug, Clone)]
+struct Footprint {
+    o: Point3,
+    n: Vec3,
+    /// Each side of the hull: a unit direction into it and how far along that, from `o`, a face
+    /// may reach.
+    sides: Vec<(Vec3, f64)>,
+    /// A box of the region, for the faces near it.
+    bx: Extent3d,
+    /// The farthest the region reaches from `o`.
+    reach: f64,
+    tol: f64,
+}
+
+impl Footprint {
+    /// The footprint of `cap` with its curved spokes `bows`; `None` for a cap on no plane, or one
+    /// whose hull has no inside.
+    fn of(body: &Brep, cap: &Cap, bows: &[Option<Bow>; 2]) -> Option<Self> {
+        let Surface::Plane(p) = &cap.plane else {
+            return None;
+        };
+        let (o, frame) = (cap.point, p.frame());
+        let [n, u, w] = [frame.z(), frame.x(), frame.y()].map(Vec3::from);
+        let tol = body.resolution().approx().mm();
+        let curved = || bows.iter().flatten();
+        let sag = curved().map(|b| b.sag).fold(0.0, f64::max);
+        let points: Vec<Point3> = [cap.point]
+            .into_iter()
+            .chain(cap.spokes.iter().map(|s| s.foot))
+            .chain(curved().flat_map(|b| b.points.iter().copied()))
+            .collect();
+        let flat = points
+            .iter()
+            .map(|&q| [(q - o).dot(u), (q - o).dot(w)])
+            .collect();
+        let round = hull_round(flat);
+        if round.len() < 3 {
+            return None;
+        }
+        // rounded outward: the least any of the points reaches along the side's direction, and
+        // the most a face may
+        let sides = round
+            .iter()
+            .zip(round.iter().cycle().skip(1))
+            .filter_map(|(a, b)| {
+                let m = (u * (a[1] - b[1]) + w * (b[0] - a[0]))
+                    .normalized()?
+                    .as_vec();
+                let least = points
+                    .iter()
+                    .map(|&q| reach_along(m, q, o).lo)
+                    .fold(f64::INFINITY, f64::min);
+                Some((m, (Ivl::from(least) + Ivl::from(tol) - Ivl::from(sag)).lo))
+            })
+            .collect();
+        let far = points.iter().map(|&q| (q - o).length()).fold(0.0, f64::max);
+        Some(Self {
+            o,
+            n,
+            sides,
+            bx: Extent3d::hull(points)?.expanded(tol + sag)?,
+            reach: far + sag,
+            tol,
+        })
+    }
+
+    /// Whether every face whose box meets the region's is proved clear of it.
+    fn clear(&self, body: &Brep) -> bool {
+        body.faces_meeting(self.bx).all(|f| self.clear_of(f))
+    }
+
+    /// Whether face `f` is clear of the region, decided over cells of its uv box: a cell is
+    /// where the surface over it, grown by the face's accuracy, is off the plane, or no deeper
+    /// past one side of the region than is given it, or where the face is proved off it. Both are read by the
+    /// surface's enclosures along the plane's normal and into the side ([`Surface::along_form`]),
+    /// which beside a side that leans to the coordinates are as narrow as the surface is there. A
+    /// cell proved in the face, wholly over the region, with points on both sides of the plane
+    /// is a witness that it is not. Another is halved across the way it runs farthest into the
+    /// side, at most [`CELLS`] in all; a face not decided within them is not clear.
+    fn clear_of(&self, f: scx_brep::Face<'_>) -> bool {
+        let Some(uv) = f.uv_box() else {
+            return false;
+        };
+        let s = f.surface();
+        let grow = Ivl::from(f.accuracy().map_or(0.0, |x| x.length().mm()));
+        let grow = grow * Ivl::from(1.0 + 4.0 * f64::EPSILON);
+        let from = |m: Vec3, along: Ivl| along - reach_along(m, self.o, Point3::ORIGIN);
+        let mut place = f.cell_sides();
+        let mut cells = vec![uv];
+        let mut left = CELLS;
+        while let Some(cell) = cells.pop() {
+            if left == 0 {
+                return false;
+            }
+            left -= 1;
+            let Some(form) = s.along_form(cell) else {
+                return false;
+            };
+            let Some(up) = form.along(self.n) else {
+                return false;
+            };
+            let h = from(self.n, up.range);
+            if (h - grow).lo > 0.0 || (h + grow).hi < 0.0 {
+                continue;
+            }
+            // the side the cell's middle is farthest past
+            let mid = s.point(cell.mid()) - self.o;
+            let past = |&(m, give): &(Vec3, f64)| mid.dot(m) - give;
+            let Some(&(m, give)) = self.sides.iter().min_by(|a, b| past(a).total_cmp(&past(b)))
+            else {
+                return false;
+            };
+            let Some(into) = form.along(m) else {
+                return false;
+            };
+            if (from(m, into.range) + grow).hi <= give {
+                continue;
+            }
+            let side = place.side_of(cell);
+            if side == Some(scx_brep::UvSide::Outside) {
+                continue;
+            }
+            let (lo, hi) = (cell.min(), cell.max());
+            if side == Some(scx_brep::UvSide::Inside)
+                && self
+                    .sides
+                    .iter()
+                    .all(|&(m, give)| form.range_along(m).is_some_and(|r| from(m, r).lo > give))
+            {
+                let at = [(lo.x, lo.y), (hi.x, lo.y), (hi.x, hi.y), (lo.x, hi.y)]
+                    .map(|(x, y)| (s.point(Point2::new(x, y)) - self.o).dot(self.n));
+                if at.iter().any(|&d| d > self.tol) && at.iter().any(|&d| d < -self.tol) {
+                    return false;
+                }
+            }
+            let run =
+                |a: scx_surface::Along| [a.du.mag() * (hi.x - lo.x), a.dv.mag() * (hi.y - lo.y)];
+            // all but level with the side, it is the plane it has still to leave
+            let [x, y] = match run(into) {
+                [x, y] if x.max(y) > 0.25 * self.tol => [x, y],
+                _ => run(up),
+            };
+            let at = if x >= y {
+                (0, lo.x.midpoint(hi.x))
+            } else {
+                (1, lo.y.midpoint(hi.y))
+            };
+            match cut_cells(cell, [at]) {
+                Some(two) if two.len() > 1 => cells.extend(two),
+                _ => return false,
+            }
+        }
+        true
+    }
+}
+
+/// `m . (q - o)`, rounded outward.
+fn reach_along(m: Vec3, q: Point3, o: Point3) -> Ivl {
+    let one = |q: f64, o: f64, m: f64| (Ivl::from(q) - Ivl::from(o)) * Ivl::from(m);
+    one(q.x, o.x, m.x) + one(q.y, o.y, m.y) + one(q.z, o.z, m.z)
+}
+
+/// The corners of the points' convex hull, turning left.
+fn hull_round(mut points: Vec<[f64; 2]>) -> Vec<[f64; 2]> {
+    points.sort_by(|a, b| a[0].total_cmp(&b[0]).then(a[1].total_cmp(&b[1])));
+    points.dedup();
+    let chain = |points: &mut dyn Iterator<Item = [f64; 2]>| {
+        let mut kept: Vec<[f64; 2]> = Vec::new();
+        for p in points {
+            while let [.., a, b] = kept.as_slice()
+                && !((b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0]) > 0.0)
+            {
+                kept.pop();
+            }
+            kept.push(p);
+        }
+        kept.pop();
+        kept
+    };
+    let mut round = chain(&mut points.iter().copied());
+    round.extend(chain(&mut points.iter().rev().copied()));
+    round
 }
 
 /// Whether `g` is a line edge, or a NURBS one proved within `tol` of a line
@@ -2704,7 +3227,7 @@ fn runs_on(body: &Brep, v: VertexId, next: EdgeId) -> bool {
         let line = matches!(
             o.shape(),
             EdgeShape::Curve {
-                curve: scx_curve::Curve::Line(_),
+                curve: Curve::Line(_),
                 ..
             }
         );
@@ -2955,7 +3478,7 @@ fn sweep(body: &Brep, e: EdgeId, cap: &Cap) -> Sweep {
             matches!(
                 us.edge().shape(),
                 EdgeShape::Curve {
-                    curve: scx_curve::Curve::Line(_),
+                    curve: Curve::Line(_),
                     ..
                 }
             )
@@ -4526,10 +5049,11 @@ mod tests {
             });
             let body = trimmed(&net, &[[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]], &[]);
             let f = body.faces().next().expect("face");
-            let slanted = body
-                .edges()
-                .find(|g| {
-                    let [a, b] = [g.start().point(), g.end().point()];
+            let slanted = f
+                .loops()
+                .flat_map(scx_brep::Loop::uses)
+                .find(|u| {
+                    let [a, b] = [u.edge().start().point(), u.edge().end().point()];
                     (a.x - b.x).abs() > 1.0 && (a.z - b.z).abs() > 1.0
                 })
                 .expect("the slanted edge");
@@ -4544,12 +5068,156 @@ mod tests {
                 let k = 5.0 - short * core::f64::consts::FRAC_1_SQRT_2;
                 let spoke = [Point3::new(0.0, 0.0, 0.0), Point3::new(k, 0.0, k)];
                 assert_eq!(
-                    beside(f, spoke, slanted, tol),
+                    beside(f, spoke, &slanted, tol, true),
                     clear && flat,
                     "bow {bow}, {short} short of the edge"
                 );
+                assert!(
+                    !beside(f, spoke, &slanted, tol, false),
+                    "a net whose section is not held to the spoke"
+                );
             }
         }
+    }
+
+    /// Row `PF7781`: a spoke across a plane is read against all of an edge there. One bowed toward
+    /// the spoke by less than the tolerance, a line to the tolerance, leaves less than that between
+    /// them though its ends stand farther; so does one whose curve stands off its vertices within
+    /// its record. The same edge straight and on its vertices is clear at the same place.
+    #[test]
+    fn a_spoke_across_a_plane_is_read_against_the_whole_of_an_edge() {
+        use scx_brep::Document;
+        use scx_num::cert::{Basis, Recorded};
+        use scx_num::units::{Accuracy, Length};
+        use scx_testkit::bodies::made;
+        use std::sync::Arc;
+        let doc = Document::default();
+        let plain = made::block(
+            &scx_num::frame::Frame::WORLD,
+            [Length::from_mm(10.0); 3],
+            &doc,
+        )
+        .unwrap()
+        .body;
+        let tol = plain.resolution().approx().mm();
+        let g = plain.edges().next().unwrap();
+        let (id, a, b) = (g.id(), g.start().point(), g.end().point());
+        let face = g.fins().next().unwrap().face;
+        let read = |body: &Brep, m: Vec3, off: f64| {
+            let f = body.face(face).unwrap();
+            let u = f
+                .loops()
+                .flat_map(scx_brep::Loop::uses)
+                .find(|u| u.edge().id() == id)
+                .unwrap();
+            beside(
+                f,
+                [a + m * (off * tol), b + m * (off * tol)],
+                &u,
+                tol,
+                false,
+            )
+        };
+        // into the face from the edge
+        let mid = plain.face(face).unwrap().surface_box().unwrap();
+        let d = (b - a) * 0.1;
+        let to = mid.min().midpoint(mid.max()) - a;
+        let m = (to - d * to.dot(d)).normalized().unwrap().as_vec();
+        assert!(read(&plain, m, 1.1), "straight");
+        assert!(!read(&plain, m, 0.9), "straight, too near");
+        let with = |points: [Point3; 3], record: Option<f64>| {
+            let knots = scx_nurbs::KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+            let points = points.map(|p| [p.x, p.y, p.z]).to_vec();
+            let mut draft = plain.edit();
+            let g = draft.edge_mut(id).unwrap();
+            g.shape = EdgeShape::Curve {
+                curve: Curve::Nurbs(Arc::new(NurbsCurve::new(knots, points, None).unwrap())),
+                interval: Extent1d::new(0.0, 1.0).unwrap(),
+            };
+            g.accuracy = record.map(|r| {
+                Arc::new(Recorded {
+                    acc: Accuracy::new(Length::from_mm(r * tol)).unwrap(),
+                    basis: Basis::Measured,
+                })
+            });
+            draft.finish(&doc).map_err(|u| u.cause).unwrap().0
+        };
+        let half = a + (b - a) * 0.5;
+        // the middle 0.45 of the tolerance nearer, 0.65 from the spoke at 1.1
+        let bowed = with([a, half + m * (0.9 * tol), b], None);
+        assert!(!read(&bowed, m, 1.1), "bowed toward the spoke");
+        assert!(read(&bowed, m, 2.0), "bowed, clear all along");
+        // the curve 1.8 tolerances nearer than its vertices, 0.7 from the spoke at 2.5
+        let shift = m * (1.8 * tol);
+        let moved = with([a + shift, half + shift, b + shift], Some(1.8));
+        assert!(read(&plain, m, 2.5), "on its vertices");
+        assert!(!read(&moved, m, 2.5), "off its vertices");
+        assert!(!read(&moved, m, 4.5), "off its vertices, within its record");
+        assert!(
+            read(&moved, m, 5.0),
+            "off its vertices, clear by its record too"
+        );
+    }
+
+    /// Row `PF7662`: a cap whose spoke is the arc of the rounded plate it stands on is proved over
+    /// the arc's lens too. A blind bore from below that opens on the cap in that lens, off the
+    /// triangle of the vertex and the feet, leaves the cap unproved and the end refused by its end
+    /// face; without the bore, or with it beside the cap, the cap holds.
+    #[test]
+    fn a_bore_in_the_lens_of_a_curved_spoke_leaves_the_cap_unproved() {
+        use crate::corner::missed_side_halts::{nearest, stood_on_a_round};
+        use crate::{BlendAsk, Size};
+        use scx_brep::Document;
+        use scx_num::units::Length;
+        let doc = Document::default();
+        let radius = 2.0;
+        let bored = |at: Option<[f64; 2]>, nets: bool| {
+            let mut b = stood_on_a_round(doc, nets);
+            if let Some([x, y]) = at {
+                let region = scx_planar::Region::new(
+                    vec![scx_planar::Segment::circle(
+                        Point2::new(x, y),
+                        0.001,
+                        Sense::Forward,
+                    )],
+                    vec![],
+                    doc.resolution(),
+                )
+                .unwrap();
+                let span = scx_make::Span::new(Length::from_mm(-10.0), Length::from_mm(0.05));
+                let mut own = scx_brep::op::PlainCx::new();
+                let cx = &mut own.cx(&doc);
+                let frame = scx_num::frame::Frame::WORLD;
+                let tool = scx_make::extrude(&region, &frame, span, cx).unwrap().body;
+                let cut = scx_boolean::BooleanOp::Subtract;
+                b = scx_boolean::boolean(&b, &tool, cut, cx).unwrap().body;
+            }
+            let e = nearest(&b, Point3::new(38.0, 304.0_f64.sqrt(), 5.0));
+            let ask = BlendAsk {
+                edges: vec![e],
+                size: Size::Radius(Length::from_mm(radius)),
+                section: scx_surface::blend::Section::Circle,
+            };
+            let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+            let tol = b.resolution().approx();
+            let plan = crate::plan::plan(&b, &[ask], tol, &mut budget, &stop).unwrap();
+            let edge = b.edge(e).unwrap();
+            let v = [edge.start(), edge.end()]
+                .into_iter()
+                .find(|v| v.point().z.abs() < 1e-6)
+                .unwrap()
+                .id();
+            on_tangent_plane(&b, &plan, v, e)
+        };
+        let lens = [37.620_731_01, 17.751_406_44];
+        for nets in [false, true] {
+            let whole = bored(None, nets);
+            assert!(matches!(whole, Ok(Some(_))), "nets {nets}: {whole:?}");
+        }
+        let across = bored(Some(lens), false);
+        assert!(across.is_err(), "{across:?}");
+        let beside = bored(Some([34.0, 17.0]), false);
+        assert!(matches!(beside, Ok(Some(_))), "{beside:?}");
     }
 
     /// Row `PF6955`: a net that folds over in its own plane reaches past its edges, onto the triangle

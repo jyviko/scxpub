@@ -154076,3 +154076,21 @@ sampled: none. retries: none.
   bodies; why they differ in this is not looked into. Promotion on or off gives the same: by reading, `crowded_nets`, by which
   the planes would be taken instead, leaves out an end whose two end faces share an edge.
 - sampled: none new. retries: none.
+
+## PF7662 slice 2 and PF7781 as corrected (12-24): a cap is proved over all of its region, against all of an edge
+
+- **Case.** A plate standing on the flat top of a rounded one: a round of its end's upright gave no answer in 45 s where the lower round's faces are nets, and where they are a torus it was built on the torus carried on,
+  below the flat it stands on (radius 0.5: 0.073439274 mm3 taken for 0.073435062).
+- **The ledge.** PF6133 and PF6272 asked a line for the ledge's side edge. Here it is the lower round's contact line, a curve in the flat top. It may now be a curve proved to stay in the end's tangent plane over the cap's reach (`stays_on`); a line is taken first, as before.
+- **The region.** A cap was proved over the triangle of its vertex and feet, and a spoke along a curve bows out of it: by 0.0053 mm at radius 2 on the arc of 23. A bore opening in that lens was not seen.
+  Such a cap, a ledge's or a crowded end's, is now proved over the hull of its spokes' curves (`Footprint`): each curve by chords it is proved to stray from by at most half the tolerance (`Bow`), that stray taken off what a face is allowed at a side.
+  Every face near the hull, the end's own faces among them, is read over cells by its enclosures along the plane's normal and into the hull's nearest side, rounded outward. The reach of the ledge's reads holds the hull too.
+  A cap not proved so is refused by its end face (`EndPlane`). A cap whose curved support is cut by its plane is read by the same curve it is drawn with. Two caps of one turn with such a spoke are refused.
+- **The edges beside a spoke** (PF7781, corrected). A spoke across a support was held off the chord of an edge's vertices. It is now held off the edge's curve by its control points, and its vertices, grown by the edge's, the vertices' and the use's records, on planes and nets alike.
+  A net's spoke is given the two tolerances of its section only where `sections_straight` holds of the cap.
+- **Truth.** The corner between a line, an arc and the round's arc, times the height: uprights of 0.5, 1 and 2 within 1e-6 mm3, Full clean, Prove and Sample.
+- **Tests.** scx-blend `strip_beside_round` (the upright; a blind bore of radius 0.001 opening in the lens refused, one beside the end harmless); `free_cap::tests::a_bore_in_the_lens_of_a_curved_spoke_leaves_the_cap_unproved`,
+  `a_spoke_across_a_plane_is_read_against_the_whole_of_an_edge`, `a_spoke_across_a_net_is_read_against_the_lines_of_its_edges`.
+- **Not built.** A spoke bowed into the triangle: the hull holds it, its own support then stands in it, and the end is refused.
+
+sampled: none new. retries: none. pin-shape: none.
