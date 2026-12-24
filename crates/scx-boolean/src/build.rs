@@ -2045,7 +2045,8 @@ fn selected(
         warnings.extend(done.warnings);
         (done.raised, done.across)
     };
-    // PF7300: a contact found along a wall's ruling that the result does not join is said, on a face of it.
+    // PF7300: a contact found along a wall's ruling that the result does not join is said, on a
+    // face of it.
     for t in &ff.near {
         let pieces = kept
             .iter()
