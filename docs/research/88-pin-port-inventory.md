@@ -158685,3 +158685,16 @@ without a word (522.5965921 for 522.3286475; flat -8, radius 0.3).
   (`InsertError::Pinched`); a disconnected link elsewhere is not looked for.
 - **Open** (row PF8264). The same part with the boss's wall one closed face is refused, before this
   row too.
+
+## PF7792 and PF7933 as built (2026-12-24)
+
+- **PF7792** (PR #345 by voki6): a cylinder with a flat, its rim and one upright edge of the flat
+  rounded: moving either plane or both takes the rim's torus off first, then the upright round.
+- **Tilted cap.** Two rounds that touch one support cross there in a hook of radius 1e-5, a kink of
+  the nets' fit, which Prove's certified branch followed. A branch reading a radius under the
+  sharp-end threshold in the half at the crossing (`scx_curve::turns_sharp`, sampled) is taken as not
+  certified, and the march already there closes on the touch, owed `RibTangentEnd`. Of 144 bodies in
+  each mode 77 were faulted under Prove before and none after. Other shapes were not swept.
+- **PF7933.** Where the flat passes the axis, or nearly, the upright round runs up to the cap and the
+  rim round ends on it. The cap's move builds, to the volumes worked out. The flat's own move, alone
+  or with the cap, is refused by name (`BlendWhy::Chain`).
