@@ -530,11 +530,11 @@ fn a_record_of_version_18_reads_unchanged() {
     for kind in Kind::ALL {
         let b = body(kind, 1, 1);
         let bytes = encode(&b).unwrap();
-        let old = common::as_version(&bytes, 18);
+        let old = as_version(&bytes, 18);
         let back = dec(&old).unwrap();
         assert_eq!(encode(&back).unwrap(), bytes, "{}", kind.name());
         let text = write_text(&b).unwrap();
-        let back = dec_text(&common::as_version_text(&text, 18)).unwrap();
+        let back = dec_text(&as_version_text(&text, 18)).unwrap();
         assert_eq!(write_text(&back).unwrap(), text, "{} text", kind.name());
     }
 }
@@ -548,11 +548,11 @@ fn a_record_before_the_removed_list_reads_with_none() {
     let bytes = encode(&b).unwrap();
     assert!(bytes.ends_with(&[0, 0, 0, 0, 1, 0, 0, 0, 0]));
     for v in [1, 14] {
-        let back = dec(&common::as_version(&bytes, v)).unwrap();
+        let back = dec(&as_version(&bytes, v)).unwrap();
         assert!(back.removed().is_empty());
         assert_eq!(encode(&back).unwrap(), bytes, "version {v}");
         let text = write_text(&b).unwrap();
-        let back = dec_text(&common::as_version_text(&text, v)).unwrap();
+        let back = dec_text(&as_version_text(&text, v)).unwrap();
         assert_eq!(write_text(&back).unwrap(), text, "version {v} text");
     }
     // Version 15's list is not optional, and an older record does not take one.
@@ -791,7 +791,7 @@ fn notes_round_trip_in_order() {
     }
     let b = body(Kind::Holed, 1, 1);
     let bytes = encode(&b).unwrap();
-    let back = dec(&common::as_version(&bytes, 17)).unwrap();
+    let back = dec(&as_version(&bytes, 17)).unwrap();
     assert!(back.noted().is_empty());
     assert_eq!(encode(&back).unwrap(), bytes);
     // version 18's list is not optional, and version 17 takes none
@@ -938,10 +938,10 @@ fn a_claim_that_the_sides_hold_is_proved_on_read() {
     assert!(!dec(&old).unwrap().sides_hold());
     old[at] = 1;
     assert!(is_orientation(&invalid(dec(&old))));
-    let old_text = common::as_version_text(&claims_text, 25);
+    let old_text = as_version_text(&claims_text, 25);
     assert!(is_orientation(&invalid(dec_text(&old_text))));
     // The held body as version 25 wrote it reads, checked, holding its sides.
-    let back = dec(&common::as_version(&encode(&held).unwrap(), 25)).unwrap();
+    let back = dec(&as_version(&encode(&held).unwrap(), 25)).unwrap();
     assert!(back.sides_hold());
     let mut bad = bytes.clone();
     bad[at] = 2;
@@ -1026,8 +1026,8 @@ fn the_writer_decides_nothing_of_a_bodys_sides() {
     let at = flag(&claims);
     claims[at] = 1;
     let claims_text = with_flag(&write_text(&twin).unwrap(), "true");
-    let old = common::as_version(&claims, 25);
-    let old_text = common::as_version_text(&claims_text, 25);
+    let old = as_version(&claims, 25);
+    let old_text = as_version_text(&claims_text, 25);
     for (bytes, text) in [(claims, claims_text), (old, old_text)] {
         for back in read(&bytes, &text).into_iter().flatten() {
             assert!(is_orientation(&invalid(back)));
