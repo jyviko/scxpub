@@ -1247,6 +1247,81 @@ fn a_hole_widening_by_a_hair_is_not_filled_at_its_sloping_exit() {
     }
 }
 
+/// A slot 1.2 x 1.5 through the body with a tongue left in its end, half a cone of 0.5 that narrows by
+/// 1.5e-5 for each unit down, out through an underside that slopes from 0.5 to 12.5 deep: the slot widens
+/// round the tongue, and nothing of that is filled. Told by the volume (1.9e-4 lies out there) and by a
+/// point 4 deep there, alone and beside a leaning hole, for which all that the deletion filled is taken
+/// away.
+#[test]
+fn a_slot_round_a_narrowing_tongue_is_not_filled_there() {
+    let step = op(
+        &the_block(),
+        &block([0.0, 0.0, 20.0], [40.0, 10.0, 10.0]),
+        BooleanOp::Union,
+    );
+    let across = Frame::new(
+        Point3::new(20.0, 13.0, 20.0),
+        Vec3::new(0.0, -1.0, 0.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    let outline = [
+        [-1.5, -20.5],
+        [2.5, -20.5],
+        [2.5, -13.5],
+        [1.3, -13.5],
+        [-0.03, -0.2],
+        [-1.5, -0.2],
+    ]
+    .map(|[x, z]| Point2::new(x, z));
+    let sides = (0..6)
+        .map(|i| Segment::line(outline[i], outline[(i + 1) % 6]))
+        .collect();
+    let doc = Document::default();
+    let region = Region::new(sides, Vec::new(), doc.resolution()).unwrap();
+    let under = made::extrude(&region, &across, Span::new(mm(0.0), mm(2.0)), &doc)
+        .unwrap()
+        .body;
+    let foot = Frame::new(
+        Point3::new(20.0, 12.0, 6.0),
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(-1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    let radii = [0.499_79, 0.500_015].map(mm);
+    let tongue = made::cone(&foot, radii, mm(15.0), &doc).unwrap().body;
+    let slot = block([20.0, 11.25, 6.0], [1.2, 1.5, 15.0]);
+    let tool = op(&slot, &tongue, BooleanOp::Subtract);
+    let beside = cylinder(
+        [5.0 + 0.28 * 5.0, 12.0, 20.0 - 0.96 * 5.0],
+        [-0.28, 0.0, 0.96],
+        0.5,
+        9.0,
+    );
+    let other = op(&step, &beside, BooleanOp::Subtract);
+    let rounded = |b: &Brep| {
+        round(b, vec![pick(b, [20.0, 10.0, 20.0])], 3.0)
+            .unwrap()
+            .done
+            .body
+    };
+    let fill =
+        1.2 * simpson(|u| 3.0 - (9.0 - u * u).sqrt(), 0.25, 1.75, 400) - fill_over_disc() / 2.0;
+    for plain in [&step, &other] {
+        let plate = op(plain, &under, BooleanOp::Subtract);
+        let b = op(&plate, &tool, BooleanOp::Subtract);
+        let out = rounded(&b);
+        sound(&out);
+        let added = volume_of(&rounded(plain)) - volume_of(plain);
+        let (v, want) = (volume_of(&out), volume_of(&b) + added - fill);
+        assert!((v - want).abs() < 5e-5, "{v} against {want}");
+        let p = Point3::new(20.499_97, 12.0, 16.0);
+        let class =
+            scx_bodyq::classify_point(&out, p, &mut Budget::unlimited(), &Stop::new()).unwrap();
+        assert_eq!(class, scx_bodyq::PointClass::In(RegionId::OUTSIDE));
+    }
+}
+
 /// A boss the concave round's fill covers in part stands through it as a boss clear of the
 /// fill does (ruled 12-05: one re-apply rule for every kept boss): the step, its fill, and
 /// the boss's part above the fill. Where the fill covers the boss's foot, it meets the boss's

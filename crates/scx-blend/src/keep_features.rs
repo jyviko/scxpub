@@ -2524,7 +2524,7 @@ fn mirror_y(s: Segment) -> Segment {
 }
 
 /// Whether boss face `f` keeps inside its footprint's column (module docs): a wall a plane,
-/// a cylinder or a NURBS extruded along `up`, or a cone about it narrowing away from the support; any other face a
+/// a cylinder or a NURBS extruded along `up`, or a cone about it, the only wall, narrowing away from the support; any other face a
 /// plane square to `up` bounded by walls and such planes alone.
 fn inside_column(
     body: &Brep,
@@ -2554,7 +2554,10 @@ fn inside_column(
         // a wall the Boolean makes as a NURBS swept along `up` (an elliptic wall)
         Surface::Nurbs(n) => walls.contains(&f) && swept_along(n, along),
         Surface::Cone(c) => {
-            if !walls.contains(&f) || !along(c.frame().z().into()) {
+            // The one wall of its foot or mouth, all the way round: the feature is on the axis's side
+            // of it. Beside other walls it may be on the far side (a tongue left in a slot's end),
+            // and then the feature widens where the cone narrows: not told.
+            if !walls.contains(&f) || walls.len() > 1 || !along(c.frame().z().into()) {
                 return false;
             }
             // narrowing away from the support: its apex on the side of the support's plane the
@@ -3937,44 +3940,116 @@ impl scx_brep::Located for KeepError {
 mod tests {
     use super::*;
 
+    /// The block 40 x 30 x 20 under z = 0, with the outline `under`, in x from 20 and z, taken away
+    /// for `half` to each side of y = 15.
+    fn plate(under: &[[f64; 2]; 6], half: f64, cx: &mut Cx<'_>) -> Brep {
+        let mm = Length::from_mm;
+        let low = Frame::new(Point3::new(0.0, 0.0, -20.0), Vec3::Z, Vec3::X).unwrap();
+        let block = scx_make::block(&low, [40.0, 30.0, 20.0].map(mm), cx)
+            .unwrap()
+            .body;
+        let at = Point3::new(20.0, 15.0 + half, 0.0);
+        let across = Frame::new(at, -Vec3::Y, Vec3::X).unwrap();
+        let p = |i: usize| Point2::new(under[i % 6][0], under[i % 6][1]);
+        let sides = (0..6).map(|i| Segment::line(p(i), p(i + 1))).collect();
+        let region = Region::new(sides, Vec::new(), cx.doc.resolution()).unwrap();
+        let under = extrude(&region, &across, Span::new(mm(0.0), mm(2.0 * half)), cx)
+            .unwrap()
+            .body;
+        boolean(&block, &under, BooleanOp::Subtract, cx)
+            .unwrap()
+            .body
+    }
+
+    /// A slot with a tongue left in its end, half a cone that narrows by 1.5e-5 for each unit down
+    /// and so widens the slot, out through a sloping underside: the wall's corners move less than a
+    /// zone, the middle of the tongue 8 of them. It is not inside the mouth's prism. With a straight
+    /// tongue it is.
+    #[test]
+    fn a_cut_on_the_far_side_of_a_narrowing_cone_is_not_inside_its_mouth_s_prism() {
+        let doc = scx_brep::Document::default();
+        let mut plain = scx_brep::op::PlainCx::new();
+        let mut cx = plain.cx(&doc);
+        let mm = Length::from_mm;
+        let slope = [
+            [-1.5, -20.5],
+            [2.5, -20.5],
+            [2.5, -13.5],
+            [1.3, -13.5],
+            [-0.03, -0.2],
+            [-1.5, -0.2],
+        ];
+        let plate = plate(&slope, 1.0, &mut cx);
+        let deep = Frame::new(Point3::new(20.0, 14.25, -14.0), Vec3::Z, Vec3::X).unwrap();
+        let slot = scx_make::block(&deep, [1.2, 1.5, 15.0].map(mm), &mut cx)
+            .unwrap()
+            .body;
+        let foot = Frame::new(Point3::new(20.0, 15.0, -14.0), Vec3::Z, -Vec3::X).unwrap();
+        for straight in [false, true] {
+            let tongue = if straight {
+                scx_make::cylinder(&foot, mm(0.5), mm(15.0), &mut cx)
+                    .unwrap()
+                    .body
+            } else {
+                let radii = [0.5 - 14.0 * 1.5e-5, 0.5 + 1.5e-5].map(mm);
+                scx_make::cone(&foot, radii, mm(15.0), &mut cx)
+                    .unwrap()
+                    .body
+            };
+            let tool = boolean(&slot, &tongue, BooleanOp::Subtract, &mut cx)
+                .unwrap()
+                .body;
+            let b = boolean(&plate, &tool, BooleanOp::Subtract, &mut cx)
+                .unwrap()
+                .body;
+            let near = |p: Point3| p.z.abs() < 1e-9 && (p.x - 20.6).abs() < 1.0;
+            let rims: BTreeSet<_> = b
+                .edges()
+                .filter(|e| near(e.start().point()) && near(e.end().point()))
+                .map(scx_brep::Edge::id)
+                .collect();
+            let walls: BTreeSet<_> = b
+                .edges()
+                .filter(|e| rims.contains(&e.id()))
+                .flat_map(|e| e.fins().map(|n| n.face).collect::<Vec<_>>())
+                .filter(|&f| match b.face(f).unwrap().surface() {
+                    Surface::Plane(p) => p.frame().z().as_vec().z.abs() < 0.5,
+                    _ => true,
+                })
+                .collect();
+            assert_eq!((rims.len(), walls.len()), (6, 6));
+            let footbox =
+                Extent3d::hull([Point3::new(20.0, 14.25, 0.0), Point3::new(21.2, 15.75, 0.0)])
+                    .unwrap();
+            let top = Frame::new(Point3::new(0.0, 0.0, 0.0), Vec3::Z, Vec3::X).unwrap();
+            let cut = (&walls, &rims);
+            let inside = cut_inside(&b, &walls, cut, (Vec3::Z, &top), footbox, 1e-5);
+            assert_eq!(inside, straight);
+        }
+    }
+
     /// A hole of 0.5 whose walls widen by 1.5e-5 for each unit down, out through a sloping
     /// underside 0.5 deep on one side of it and 5.5 on the other. Its exit is one closed edge, 7.5e-6
     /// wider than the mouth at the shallow side and 8 zones at the deep one: it is not inside the
     /// mouth's prism whichever side its one vertex is on. Narrowing as much, it is.
     #[test]
     fn a_cone_that_widens_past_its_exit_s_vertex_is_not_inside_its_mouth_s_prism() {
-        use scx_boolean::{BooleanOp, boolean};
         let doc = scx_brep::Document::default();
         let mut plain = scx_brep::op::PlainCx::new();
         let mut cx = plain.cx(&doc);
         let mm = Length::from_mm;
         let (up, x) = (Vec3::new(0.0, 0.0, 1.0), Vec3::new(1.0, 0.0, 0.0));
         let top = Frame::new(Point3::new(0.0, 0.0, 0.0), up, x).unwrap();
-        let low = Frame::new(Point3::new(0.0, 0.0, -20.0), up, x).unwrap();
-        let block = scx_make::block(&low, [40.0, 30.0, 20.0].map(mm), &mut cx)
-            .unwrap()
-            .body;
         let (mid, mid_y) = (20.0, 15.0);
-        let across = Frame::new(Point3::new(mid, mid_y + 0.8, 0.0), -Vec3::Y, x).unwrap();
-        let outline = [
+        let slope = [
             [-1.5, -21.0],
             [1.5, -21.0],
             [1.5, -5.7],
             [0.54, -5.7],
             [-0.54, -0.3],
             [-1.5, -0.3],
-        ]
-        .map(|[a, b]| Point2::new(a, b));
-        let sides = (0..6)
-            .map(|i| Segment::line(outline[i], outline[(i + 1) % 6]))
-            .collect();
-        let region = Region::new(sides, Vec::new(), doc.resolution()).unwrap();
-        let under = extrude(&region, &across, Span::new(mm(0.0), mm(1.6)), &mut cx)
-            .unwrap()
-            .body;
-        let plate = boolean(&block, &under, BooleanOp::Subtract, &mut cx)
-            .unwrap()
-            .body;
+        ];
+        let plate = plate(&slope, 0.8, &mut cx);
         for grows in [1.5e-5, -1.5e-5] {
             for seam in [-1.0, 1.0] {
                 let foot = Frame::new(Point3::new(mid, mid_y, -10.0), up, x * seam).unwrap();
