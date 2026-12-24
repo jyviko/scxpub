@@ -42,6 +42,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`equal-radius-round-end-groin`](#equal-radius-round-end-groin): a round run on into a round of its own radius meets it in a sharp groin, not the corner ball.
 - [`lone-bend-near-axis-refused-or-short`](#lone-bend-near-axis-refused-or-short): a section within about 1.5e-5 of a lone bend's axis is refused, and a tip past the axis wider than the zone is built up to 1.1e-4 short.
 - [`sector-sweep-depends-on-start`](#sector-sweep-depends-on-start): a bar swept round a 296 to 302 degree sector, the path started in the middle of its arc, builds about 2 short; started at a corner it is refused.
+- [`blend-between-strays-at-corners`](#blend-between-strays-at-corners): a blend between two chains of edges that turn corners strays from the edges beside each corner and is sewn over the gap.
 - [`constant-law-corner-coons-patch`](#constant-law-corner-coons-patch): three rounds by constant radius laws at a block's corner meet in a Coons patch, not the corner ball.
 - [`convex-nxn-patch-creased-at-its-rounds`](#convex-nxn-patch-creased-at-its-rounds): six rounds at one vertex, three convex and three concave, meet a corner patch that leaves every round at up to 6.5 degrees, not tangent.
 - [`pin-step-edge-on-a-curved-wall-not-rolled`](#pin-step-edge-on-a-curved-wall-not-rolled): a step's concave edge rounded with its neighbours gets a patch that is no ball's where it ends on a sphere, a torus or a twisted wall.
@@ -659,6 +660,15 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - scx: the same as solidcore, 6.483777411795 (parity, row PF1094 for the ball).
 - Evidence: `crates/scx-blend/tests/notch_equal_rounds.rs`; research 88, "blend-feet port slice 26 as built".
 - Seen: current pin.
+
+### `blend-between-strays-at-corners`
+
+**A blend between two chains of edges that turn corners strays from the edges beside each corner and is sewn over the gap.**
+- Input: boxes 40 x 40 x 20 and 24 x 24 x 20 on one axis, 20 apart, blended G1 from the lower's top rim to the upper's bottom rim, 41 stations, stitched (SolidCraft's `solid-loop` and `tube-unstitch`).
+- Truth: the blend's boundaries are the rims, so four faces that meet in an edge at each corner, 14 faces in all; the volume is a closed form (`two_square_rims_blend_with_a_face_to_each_side`).
+- solidcore (pin a04dce878a, as SolidCraft ran it): one cubic through evenly spaced stations, up to 0.3314 mm from the rims beside the corners, sewn within that distance: 11 faces, 25 edges.
+- scx: a station and a face's end at each corner, the boundaries within the resolution of the rims: 14 faces, 28 edges, Full clean.
+- Row: PF3349. Seen: pin a04dce878a; the source at bce254529d (`bridge.rs` `blend_between`) still spaces its stations evenly over the whole chain.
 
 ### `constant-law-corner-coons-patch`
 
