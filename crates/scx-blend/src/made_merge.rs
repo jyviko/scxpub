@@ -52,11 +52,12 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use scx_brep::op::Cx;
-use scx_brep::{Brep, Changes, EdgeId, Face, FaceId, KeptUses};
+use scx_brep::{Brep, Changes, EdgeId, EdgeShape, Face, FaceId, KeptUses, Use, UseGeom};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Recorded;
 use scx_num::extent2d::Extent2d;
-use scx_num::units::{Length, Resolution};
+use scx_num::interval::round_up;
+use scx_num::units::Length;
 use scx_surface::Surface;
 
 use crate::insert::{InsertError, MadeFace};
@@ -275,51 +276,135 @@ fn net_cover(
 /// the limit is not one in ulps.
 const ONE_NET: f64 = 1e-3;
 
-/// `hi` put on the net of `lo` run on over it, both faces of `draft` on nets: that net, where
-/// `hi`'s is proved to be it at the same parameters over the whole face to [`ONE_NET`] of the
-/// resolution `res` ([`scx_nurbs_surface::NurbsSurface::run_on_over`], row `PF7670`). The pcurves of both stand, and what `hi`'s and its edges' records state grows by
-/// the bound. `lo` keeps its own net, for the caller to put on the new one. `None`, with the
-/// draft unchanged, where that is not proved.
-#[must_use]
-pub fn put_on_net(
-    draft: &mut scx_brep::Draft,
-    [lo, hi]: [FaceId; 2],
-    res: Resolution,
-) -> Option<Surface> {
-    let (cover, apart) = {
-        let there = draft.face(hi)?;
-        let (Surface::Nurbs(now), Surface::Nurbs(over)) =
-            (draft.face(lo)?.surface(), there.surface())
-        else {
-            return None;
-        };
-        let (net, apart) = now.run_on_over(over, there.uv_box()?.intersect(over.domain())?)?;
-        if apart > ONE_NET * res.zone().mm() {
-            return None;
+/// How narrow, in resolutions, a use's lift is searched for the room it leaves: a choice of
+/// method, the bound holds at any width.
+const ROOM_WIDTH: f64 = 0.25;
+
+/// Faces of a body on nets of one surface, and the one net that goes on over them all: the first
+/// face's ([`OneNet::of`], row `PF7670`).
+#[derive(Debug, Clone)]
+pub struct OneNet {
+    /// The first face's net, run on over the others' domains.
+    net: Surface,
+    /// How far, at most, each face's own net lies from it over the face.
+    apart: BTreeMap<FaceId, f64>,
+}
+
+impl OneNet {
+    /// The net of the first of `faces` run on over the others, where each face's own net, the
+    /// first's too, is proved to be it at the same parameters over that whole face, to
+    /// [`ONE_NET`] of the resolution ([`scx_nurbs_surface::NurbsSurface::apart_over`]). Each is
+    /// compared as `body` holds it, however many there are, so no move adds to another.
+    ///
+    /// `None` where that is not proved, or a use or an edge of the faces may have no room for the
+    /// move: a record less than the resolution, or none, allows a trim a whole resolution, and its
+    /// lift, measured, has to leave the move free. One that states more grows by the move instead.
+    #[must_use]
+    pub fn of(body: &Brep, faces: &[FaceId]) -> Option<Self> {
+        let zone = body.resolution().zone().mm();
+        let nets = faces
+            .iter()
+            .map(|&f| {
+                let face = body.face(f)?;
+                let Surface::Nurbs(n) = face.surface() else {
+                    return None;
+                };
+                Some((face, n, face.uv_box()?))
+            })
+            .collect::<Option<Vec<_>>>()?;
+        let (_, first, _) = nets.first()?;
+        let to = nets
+            .iter()
+            .fold(first.domain(), |to, (_, n, _)| to.union(n.domain()));
+        let net = first.extended(to).ok()?;
+        let mut apart = BTreeMap::new();
+        for (face, own, over) in nets {
+            let gap = net.apart_over(own, over)?;
+            if gap > ONE_NET * zone || !face.uses().all(|u| has_room(u, gap, zone)) {
+                return None;
+            }
+            apart.insert(face.id(), gap);
         }
-        (Surface::Nurbs(Arc::new(net)), Length::from_mm(apart))
-    };
-    let more = |rec: &Option<Arc<Recorded>>| match rec {
-        Some(r) => farther(r, apart).map(|r| Some(Arc::new(r))),
-        None => Some(None),
-    };
-    let mut trial = draft.clone();
-    let mut record = trial.face(hi)?.record().clone();
-    let mut edges = BTreeSet::new();
-    for u in record.loops.iter_mut().flat_map(|l| &mut l.uses) {
-        u.bound = more(&u.bound)?;
-        edges.insert(u.edge);
+        let net = Surface::Nurbs(Arc::new(net));
+        Some(Self { net, apart })
     }
-    trial.edit_face(hi, |rec| {
-        rec.surface = cover.clone();
-        rec.loops = record.loops;
-    })?;
-    for e in edges {
-        let geom = trial.edge_mut(e)?;
-        geom.accuracy = more(&geom.accuracy)?;
+
+    /// The one net.
+    #[must_use]
+    pub const fn net(&self) -> &Surface {
+        &self.net
     }
-    *draft = trial;
-    Some(cover)
+
+    /// The faces put on the one net in `draft`, an edit of the body they were read from: their
+    /// pcurves stand, and what their uses' and edges' records state grows by the move. `None`,
+    /// with the draft unchanged, where the draft no longer has them.
+    #[must_use]
+    pub fn put(&self, draft: &mut scx_brep::Draft) -> Option<()> {
+        let mut trial = draft.clone();
+        let mut edges: BTreeMap<EdgeId, f64> = BTreeMap::new();
+        for (&f, &apart) in &self.apart {
+            let mut loops = trial.face(f)?.record().loops.clone();
+            for u in loops.iter_mut().flat_map(|l| &mut l.uses) {
+                u.bound = moved(u.bound.as_ref(), apart)?;
+                let most = edges.entry(u.edge).or_insert(0.0);
+                *most = most.max(apart);
+            }
+            trial.edit_face(f, |rec| {
+                rec.surface = self.net.clone();
+                rec.loops = loops;
+            })?;
+        }
+        for (e, apart) in edges {
+            let geom = trial.edge_mut(e)?;
+            geom.accuracy = moved(geom.accuracy.as_ref(), apart)?;
+        }
+        *draft = trial;
+        Some(())
+    }
+}
+
+/// A record once a face of its entity has moved by up to `apart`: what it states grows by that; one
+/// that states nothing stays, and the allowance it leaves was shown to have the room
+/// ([`has_room`]).
+#[expect(clippy::option_option, reason = "no record, or no accuracy that wide")]
+fn moved(rec: Option<&Arc<Recorded>>, apart: f64) -> Option<Option<Arc<Recorded>>> {
+    match rec {
+        Some(r) if r.stated().is_some() => {
+            Some(Some(Arc::new(farther(r, Length::from_mm(apart))?)))
+        }
+        rec => Some(rec.cloned()),
+    }
+}
+
+/// Whether the use `u` still lies within what it and its edge are allowed once its face moves by up
+/// to `apart`. A record of the resolution `zone` or more grows with the move ([`moved`]); a
+/// smaller one, or none, allows a whole resolution before and after, and then the lift itself has
+/// to leave the move free.
+// perf: one lift measured for each use without such a record, on open net faces side by side alone.
+fn has_room(u: Use<'_>, apart: f64, zone: f64) -> bool {
+    let grows = |r: Option<&Recorded>| {
+        r.and_then(Recorded::stated)
+            .is_some_and(|a| a.length().mm() >= zone)
+    };
+    let edge = u.edge();
+    if apart == 0.0 || (grows(u.bound()) && grows(edge.accuracy())) {
+        return true;
+    }
+    let (EdgeShape::Curve { curve, interval }, UseGeom::Pcurve { curve: pc, .. }) =
+        (edge.shape(), u.geom())
+    else {
+        return false;
+    };
+    scx_surface::pcurve_edge_gap(
+        u.face().surface(),
+        pc,
+        curve,
+        interval,
+        scx_surface::Aim::Width(ROOM_WIDTH * zone),
+        &mut Budget::new(BUDGET),
+        &Stop::new(),
+    )
+    .is_ok_and(|lift| round_up(lift.upper() + apart) <= zone)
 }
 
 /// Row `PF2489`: each plain Join's rib (an edge of `joined`) between two faces on one shared

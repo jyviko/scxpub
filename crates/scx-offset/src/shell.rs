@@ -106,7 +106,7 @@ use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::frame::Sense;
-use scx_num::units::{Length, Resolution};
+use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::Point3;
 use scx_nurbs::Approach;
@@ -860,7 +860,7 @@ fn fell_back(
 /// is left of the face; cylinders since row `PF7356`,
 /// nets since `PF7670`: [`one_nets`]).
 fn one_opening(body: &Brep, open: &[FaceId], cx: &Cx<'_>) -> Option<(Brep, Changes)> {
-    let nets = one_nets(body, open, cx.doc.resolution());
+    let nets = one_nets(body, open);
     let ball = |f: FaceId| {
         nets.as_ref().and_then(|(_, on)| on.get(&f)).or_else(|| {
             open.contains(&f)
@@ -951,13 +951,9 @@ fn one_opening(body: &Brep, open: &[FaceId], cx: &Cx<'_>) -> Option<(Brep, Chang
 /// group put on one net, the first face's run on over the others, and that net by face; `None`
 /// where there is none (row `PF7670`). A round split in two and then stretched has a net for each
 /// piece, over its own window of the one surface: the two records differ, the surface does not,
-/// proved and not sampled ([`scx_blend::put_on_net`]). The pin reads each net as its cylinder and
+/// proved and not sampled ([`scx_blend::OneNet`]). The pin reads each net as its cylinder and
 /// compares those (`same_analytic_surface`); a net that is no cylinder it leaves split.
-fn one_nets(
-    body: &Brep,
-    open: &[FaceId],
-    res: Resolution,
-) -> Option<(Draft, BTreeMap<FaceId, Surface>)> {
+fn one_nets(body: &Brep, open: &[FaceId]) -> Option<(Draft, BTreeMap<FaceId, Surface>)> {
     let net = |f: FaceId| {
         open.contains(&f)
             && body
@@ -973,12 +969,14 @@ fn one_nets(
     let seeds: BTreeSet<FaceId> = open.iter().copied().filter(|&f| net(f)).collect();
     let mut on: BTreeMap<FaceId, Surface> = BTreeMap::new();
     let mut draft: Option<Draft> = None;
-    // perf: one proof for each open net face beside another, on every shell open at two or more
+    // perf: one proof for each open net face beside another and for those before it in the group, on
+    // every shell open at two or more
     for f in seeds {
         if on.contains_key(&f) {
             continue;
         }
         let mut group = vec![f];
+        let mut one = None;
         let mut next = 0;
         while let Some(&g) = group.get(next) {
             next += 1;
@@ -986,20 +984,16 @@ fn one_nets(
                 if group.contains(&h) || on.contains_key(&h) {
                     continue;
                 }
-                let d = draft.get_or_insert_with(|| body.edit());
-                let Some(cover) = scx_blend::put_on_net(d, [f, h], res) else {
-                    continue;
-                };
-                // the same points at the same parameters: the pcurves of those on it stand
-                for &x in &group {
-                    d.edit_face(x, |rec| rec.surface = cover.clone())?;
-                }
                 group.push(h);
+                match scx_blend::OneNet::of(body, &group) {
+                    Some(more) => one = Some(more),
+                    None => _ = group.pop(),
+                }
             }
         }
-        if group.len() > 1 {
-            let whole = draft.as_ref()?.face(f)?.surface().clone();
-            on.extend(group.into_iter().map(|g| (g, whole.clone())));
+        if let Some(one) = one {
+            one.put(draft.get_or_insert_with(|| body.edit()))?;
+            on.extend(group.into_iter().map(|g| (g, one.net().clone())));
         }
     }
     (!on.is_empty()).then_some(())?;

@@ -214,7 +214,7 @@ fn ruling_by_line(
         return None;
     };
     let edge = u.edge();
-    let held = tol + stated(&edge) * oval.map_or(1.0, |o| o.widest);
+    let held = tol + oval.map_or(0.0, |o| o.off) + stated(&edge) * oval.map_or(1.0, |o| o.widest);
     let [(turn, a, near), (_, b, far)] = ends.map(|p| about(c, p));
     let r = c.radius().mm();
     if (ends[1] - ends[0]).cross(*c.frame().z()).length() > held
@@ -334,7 +334,7 @@ impl Image {
     /// box of the pcurve, a net by the control points of its patches there, which on a round's rim
     /// and rulings are no wider than the image. `None` where it cannot be enclosed.
     fn boxes(&self, [a, b]: [f64; 2]) -> Option<Vec<Seen>> {
-        let near = self.near([a, b]);
+        let near = self.curve.enclose_held_over(a, b);
         let Surface::Nurbs(net) = &self.surface else {
             let uv = Extent2d::from_bounds(near.x.lo, near.y.lo, near.x.hi, near.y.hi)?;
             let seen = self.seen(uv.mid(), |along| self.surface.range_along(along, uv))?;
@@ -356,39 +356,6 @@ impl Image {
             }
         }
         (!boxes.is_empty()).then_some(boxes)
-    }
-
-    /// A box of the pcurve over `run`: its enclosure, and no wider than what its own numbers say
-    /// exactly, so that a pcurve along the net's end is not taken past it by an enclosure's
-    /// rounding. A NURBS curve with no weights keeps within its control points, a line at the
-    /// coordinate it does not move along. A rational curve is its weighted points over its
-    /// weights, and those products are rounded where it is made, so its control points do not
-    /// bound it: its enclosure stands.
-    fn near(&self, [a, b]: [f64; 2]) -> Point2<Ivl> {
-        let near = self.curve.enclose_boxed_over(a, b);
-        let [x, y] = match &self.curve {
-            Curve2::Line(line) => {
-                let (o, d) = (line.origin(), line.direction());
-                [(o.x, d.x), (o.y, d.y)].map(|(o, d)| (d == 0.0).then_some(Ivl::from(o)))
-            }
-            Curve2::Nurbs(n)
-                if n.domain().min() <= a && b <= n.domain().max() && !n.is_rational() =>
-            {
-                let over = |k: usize| {
-                    let at = n.points().iter().filter_map(|p| p.get(k)).copied();
-                    Extent1d::hull(at).map(|e| Ivl::new(e.min(), e.max()))
-                };
-                [over(0), over(1)]
-            }
-            _ => [None, None],
-        };
-        let meet = |x: Ivl, exact: Option<Ivl>| {
-            exact.map_or(x, |e| {
-                let (lo, hi) = (x.lo.max(e.lo), x.hi.min(e.hi));
-                if lo <= hi { Ivl::new(lo, hi) } else { x }
-            })
-        };
-        Point2::new(meet(near.x, x), meet(near.y, y))
     }
 
     /// [`Image::boxes`] of the net over `u x v`: its patches cut to what lies in `domain`, and what
@@ -557,8 +524,9 @@ impl Round {
         }
         Some(Self {
             radius: c.radius().mm(),
-            tol: work.tol,
-            apart: work.tol * oval.map_or(1.0, |o| o.widest),
+            // The stretched net the images are read on is its own rounding off the exact stretch.
+            tol: work.tol + oval.map_or(0.0, |o| o.off),
+            apart: work.tol * oval.map_or(1.0, |o| o.widest) + oval.map_or(0.0, |o| o.off),
             rulings,
             others,
         })

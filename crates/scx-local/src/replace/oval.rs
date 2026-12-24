@@ -11,14 +11,17 @@
 //!
 //! The stretch is a guess: the conic through five points of the net's section across the ruling. What
 //! proves it is the stretched net, every point of which [`recognize_kinds`] must hold within the
-//! zone of one cylinder; the net itself is then as near to the ellipse.
+//! zone of one cylinder, less what the stretched net's own rounding takes of it: the net itself is then
+//! as near to the ellipse.
+
+use std::sync::Arc;
 
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath::{atan2, cos, sin};
 use scx_num::math::Affine;
 use scx_num::matrix::Matrix;
-use scx_num::units::Accuracy;
+use scx_num::units::{Accuracy, Length};
 use scx_num::vector3d::{Point3, Vec3, sqrt};
 use scx_surface::{Cylinder, RecognizeKinds, Surface, SurfaceError, recognize_kinds};
 
@@ -42,6 +45,8 @@ pub(crate) struct Oval {
     pub(crate) widest: f64,
     /// The net, stretched, at its own parameters.
     pub(crate) net: Surface,
+    /// How far, at most, `net` lies from the exact stretch of the face's own net.
+    pub(crate) off: f64,
 }
 
 impl Oval {
@@ -75,34 +80,46 @@ pub(super) fn read(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<OpenRound>, SurfaceError> {
-    let mut cylinder = |s: &Surface| -> Result<Option<Cylinder>, SurfaceError> {
-        let kinds = RecognizeKinds::Cylinder;
-        let found = recognize_kinds(s, over, accuracy, kinds, budget, stop)?;
-        // What a stated exception left unread is no proof.
-        Ok(found
-            .filter(|found| found.owed.is_empty())
-            .and_then(|found| match found.surface {
-                Surface::Cylinder(c) => Some(c),
-                _ => None,
-            }))
-    };
-    if let Some(cylinder) = cylinder(net)? {
+    let mut cylinder =
+        |s: &Surface, accuracy: Accuracy| -> Result<Option<Cylinder>, SurfaceError> {
+            let kinds = RecognizeKinds::Cylinder;
+            let found = recognize_kinds(s, over, accuracy, kinds, budget, stop)?;
+            // What a stated exception left unread is no proof.
+            Ok(found
+                .filter(|found| found.owed.is_empty())
+                .and_then(|found| match found.surface {
+                    Surface::Cylinder(c) => Some(c),
+                    _ => None,
+                }))
+        };
+    if let Some(cylinder) = cylinder(net, accuracy)? {
         let oval = None;
         return Ok(Some(OpenRound { cylinder, oval }));
     }
     let Some((map, normals, widest)) = stretch(net, over, along) else {
         return Ok(None);
     };
-    let Ok((net, _)) = net.transformed(&map) else {
+    // What the check reads is the stretched net as it is stored, rounded where it is made: how far
+    // that is from the exact stretch is taken off what the cylinder may be apart by.
+    let Surface::Nurbs(own) = net else {
         return Ok(None);
     };
-    Ok(cylinder(&net)?.map(|cylinder| OpenRound {
+    let Ok((net, Some(off))) = own.transformed_within(&map) else {
+        return Ok(None);
+    };
+    let left = (accuracy.length().mm() - off).next_down();
+    let Some(left) = Accuracy::new(Length::from_mm(left)).filter(|a| *a > Accuracy::ZERO) else {
+        return Ok(None);
+    };
+    let net = Surface::Nurbs(Arc::new(net));
+    Ok(cylinder(&net, left)?.map(|cylinder| OpenRound {
         cylinder,
         oval: Some(Box::new(Oval {
             map,
             normals,
             widest,
             net,
+            off,
         })),
     }))
 }
@@ -177,10 +194,7 @@ fn stretch(net: &Surface, over: &Extent2d, along: Vec3) -> Option<(Affine, Affin
 mod tests {
     #![allow(clippy::unwrap_used)]
 
-    use std::sync::Arc;
-
     use scx_num::fmath::hypot;
-    use scx_num::units::Length;
     use scx_nurbs::KnotVector;
     use scx_nurbs_surface::{Net, NurbsSurface};
 
@@ -231,6 +245,17 @@ mod tests {
         }
         let circle = drawn([[5.0, 0.0], [5.0, 5.0], [0.0, 5.0]], half);
         assert!(read_as_round(&circle).unwrap().oval.is_none());
+        // What the stretched net's rounding may be is taken off the cylinder's allowance.
+        let near = |a: f64| {
+            let net = drawn([[1.0e9, 0.0], [1.0e9, 5.0e8], [0.0, 5.0e8]], half);
+            let over = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
+            let near = Accuracy::new(Length::from_mm(a)).unwrap();
+            let budget = &mut Budget::unlimited();
+            read(&net, &over, Vec3::Z, near, budget, &Stop::new()).unwrap()
+        };
+        let off = near(1.0).unwrap().oval.unwrap().off;
+        assert!((1e-8..1e-3).contains(&off), "{off}");
+        assert!(near(0.9 * off).is_none());
         let parabola = drawn([[5.0, 0.0], [5.0, 5.0], [0.0, 5.0]], 1.0);
         assert!(read_as_round(&parabola).is_none());
     }
