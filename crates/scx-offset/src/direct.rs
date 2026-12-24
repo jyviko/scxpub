@@ -730,6 +730,15 @@ fn construct(
             return Ok(include(own(made), prior));
         }
     }
+    // A pair with a face moved out; the next takes only pairs moved in.
+    if let [a, b] = faces {
+        let prior = remaining.used();
+        if let Some(made) = cx.metered(&mut remaining, |cx| {
+            end::paired(body, [*a, *b], request, cx)
+        })? {
+            return Ok(include(own(made), prior));
+        }
+    }
     if faces.len() == 2 {
         // perf: read for every pair of planes moved in. On a plain block
         // 0.6% of the edit, where a recess stays clear 0.2%.
@@ -869,7 +878,23 @@ fn support_chart(
                 }
             })
             .ok_or_else(invalid)?;
-        draft.write_pcurves(piece, cx.doc).map_err(|_| invalid())?;
+        // Beside a rim a section can keep an edge that lies on the plane
+        // within the resolution only. Its pcurve is a proved fit.
+        let before = budget.used();
+        let fit = draft
+            .write_pcurves_fitting(piece, cx.doc, scx_brep::op::Proofs::Prove, budget, cx.stop)
+            .map_err(|e| match e {
+                scx_brep::PcurveWriteError::Fit { cause, .. } => match cause {
+                    scx_brep::FitCause::Stopped => OffsetError::Stopped,
+                    scx_brep::FitCause::Exhausted(_) => OffsetError::Exhausted,
+                    _ => invalid(),
+                },
+                _ => invalid(),
+            });
+        cx.scratch.note_charged(budget.used() - before);
+        if !fit?.iter().all(|u| u.proved && u.raise.is_none()) {
+            return Err(invalid());
+        }
     }
     tick(cx, budget)?;
     let (body, changes) = draft.finish(cx.doc).map_err(|_| invalid())?;

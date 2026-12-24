@@ -537,7 +537,8 @@ fn farther(rec: &Recorded, by: Length) -> Option<Recorded> {
             | Basis::Stated
             | Basis::Sampled { .. }
             | Basis::Deferred { .. }
-            | Basis::Decided { .. }) => basis,
+            | Basis::Decided { .. }
+            | Basis::Several(_)) => basis,
         },
     })
 }

@@ -14,7 +14,7 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::{Cylinder, Plane, Sphere, Surface};
 
 use super::{
-    Turned, ball_gap, far_from, net_gap, piece_reach, plane_far, radii, strip_gap, turned_box_far,
+    Turned, ball_gap, bent_gap, far_from, piece_reach, plane_far, radii, strip_gap, turned_box_far,
 };
 
 fn corners(lo: [f64; 3], hi: [f64; 3]) -> [Point3; 8] {
@@ -363,9 +363,9 @@ fn a_nets_strip_between_its_crossings_is_as_far_from_the_plane_as_it_dips() {
         let uv = Extent2d::from_bounds(0.0, 0.0, 10.0, 1.0).unwrap();
         let whole = plane_far(&s, uv, &Surface::Plane(plane)).unwrap();
         assert!(whole > 2.9 * d, "{d}: {whole}");
-        let (gap, _) = net_gap(&s, uv, &plane, 1e-5).unwrap();
+        let (gap, _) = bent_gap(&s, uv, &plane, 1e-5).unwrap();
         assert!(gap >= d && gap <= 1e-5, "{d}: {gap}");
-        assert!(net_gap(&s, uv, &plane, 0.9 * d).is_none(), "{d}");
+        assert!(bent_gap(&s, uv, &plane, 0.9 * d).is_none(), "{d}");
     }
 }
 
@@ -399,7 +399,7 @@ fn a_disc_folded_over_within_the_reach_is_no_strip() {
             let s = Surface::Nurbs(std::sync::Arc::new(net));
             let uv = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
             assert!(plane_far(&s, uv, &Surface::Plane(plane)).unwrap() < 1e-5);
-            let got = net_gap(&s, uv, &plane, 1e-5);
+            let got = bent_gap(&s, uv, &plane, 1e-5);
             assert_eq!(got.map(|(_, with)| with), want, "{fold} {flip}: {got:?}");
         }
     }

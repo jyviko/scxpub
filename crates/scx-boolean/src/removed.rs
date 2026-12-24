@@ -1003,7 +1003,17 @@ pub(crate) fn lenses(
         let Some(read) = read_at(face_a, face_b, at, budget, stop)? else {
             continue;
         };
-        let s = read.s;
+        // PF7624: along a line the walls may stand clear at its middle and overlap at one end.
+        // The bounds hold the lens all along the line; only its depth is read at that end.
+        let s = match &along {
+            Some(sec)
+                if rods(face_a.surface(), face_b.surface())
+                    && !ff.dips.iter().any(|d| d.faces == faces) =>
+            {
+                overlap_at_ends([face_a, face_b], sec, &read, budget, stop)?.unwrap_or(read.s)
+            }
+            _ => read.s,
+        };
         let rounding = feet_rounding([face_a, face_b], at);
         if s.abs() <= rounding {
             continue;
@@ -1052,8 +1062,8 @@ pub(crate) fn lenses(
             Some(sigma * bend(face_b, read.uv[1], d)? - bend(face_a, read.uv[0], d)?)
         };
         // Walls that part along the line leave a lens only where they bend back towards each
-        // other across it: a rod leaning off a face stands clear of it at the line's middle, a
-        // gap that widens, whatever its rim dips (PF3522's rods, their dip recorded at its point).
+        // other across it: a rod leaning off a face, clear of it to both ends, leaves none, and one
+        // whose rim's dip is recorded at its point has it there (PF3522's rods).
         if let Some(sec) = &along {
             let Some(tangent) = sec.curve.tangent_dir(sec.t.mid(), Approach::Above) else {
                 continue;
@@ -1115,6 +1125,54 @@ pub(crate) fn lenses(
         });
     }
     Ok(out)
+}
+
+/// `b`'s offset from `a` at the end of the straight contact `sec` where the walls overlap most,
+/// where they stand clear of each other at its middle (`mid`, read there); `None` where they
+/// overlap at the middle or at neither end. They bend away from each other across the line the same
+/// way all along, as at the middle. A rod or a cone and a plane part along it by an offset that is
+/// linear, so an overlap clear of the middle is greatest at an end. Two skew rods' offset need not
+/// run one way: an end that overlaps shows that there is a lens, not how deep it is, and one that
+/// lies between the three places read is not found here.
+///
+/// perf: two normal curvatures per lens along a line, and four feet where its middle is clear.
+fn overlap_at_ends(
+    [face_a, face_b]: [Face<'_>; 2],
+    sec: &Along<'_>,
+    mid: &Read,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<f64>, BooleanError> {
+    let (Curve::Line(_), Some(tangent)) = (
+        sec.curve,
+        sec.curve.tangent_dir(sec.t.mid(), Approach::Above),
+    ) else {
+        return Ok(None);
+    };
+    let across = mid.na.cross(tangent.as_vec());
+    let bend = |face: Face<'_>, uv: Point2| match face.surface() {
+        Surface::Plane(_) => Some(0.0),
+        surface => surface
+            .normal_curvature(uv, [Approach::Above; 2], across)
+            .map(|b| b.along),
+    };
+    let (Some(ka), Some(kb)) = (bend(face_a, mid.uv[0]), bend(face_b, mid.uv[1])) else {
+        return Ok(None);
+    };
+    let k = if mid.na.dot(mid.nb) > 0.0 { kb } else { -kb } - ka;
+    if mid.s * k < 0.0 {
+        return Ok(None);
+    }
+    let mut most: Option<f64> = None;
+    for t in [sec.t.min(), sec.t.max()] {
+        let Some(end) = read_at(face_a, face_b, sec.curve.point(t), budget, stop)? else {
+            continue;
+        };
+        if end.s * k < 0.0 && most.is_none_or(|s| end.s.abs() > s.abs()) {
+            most = Some(end.s);
+        }
+    }
+    Ok(most)
 }
 
 /// The pair's tangent sections and lying pieces that lie on `curve`, a line or a circle, all along

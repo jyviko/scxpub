@@ -74,6 +74,7 @@ use crate::contact::On;
 use crate::error::{BooleanDefect, BooleanError, BooleanUnsupported};
 use crate::faceface::FaceFace;
 use crate::geom::{Operands, Side, accuracy_near};
+use pole_pass::Poles;
 use scx_curve::circle_gap::distance_range;
 
 /// Two directions closer than this, in radians, are one: the chords decide.
@@ -2668,19 +2669,13 @@ impl Build<'_> {
             };
             vec![(lr, true)]
         } else {
-            let mut poles = BTreeMap::new();
-            for l in &loops {
-                for (p, s, _) in l {
-                    // Two collapsed edges at one vertex (a horn torus's pole): the loop's
-                    // use of the vertex is not named by the vertex alone.
-                    if p.t.is_none() && poles.insert(p.ends[0], (p.edge, *s)).is_some() {
-                        return Err(BooleanError::Unsupported(BooleanUnsupported::HornPole {
-                            operand,
-                            face: f,
-                        }));
-                    }
-                }
-            }
+            // Collapsed edges on two sides of the chart at one vertex (a horn torus's pole): the
+            // loop's use of the vertex is not named by the vertex alone. On one side they are
+            // passes of one pole (a ball cut through its pole, its seam between the two:
+            // PF7889), and each cycle takes the pass its own uses stand beside ([`Poles::pass`]).
+            let poles = Poles::of(view.surface(), &loops).ok_or(BooleanError::Unsupported(
+                BooleanUnsupported::HornPole { operand, face: f },
+            ))?;
             // A pole's own pcurve runs its whole collapsed line, the face's while it was
             // whole. A cut that ends at the pole splits that line: each traced cycle there
             // holds only the part between where it arrives and where it leaves, which the
@@ -2693,11 +2688,7 @@ impl Build<'_> {
                 .filter_map(|&c| self.geometry(c))
                 .flat_map(|g| g.ends)
                 .collect();
-            given.retain(|g| {
-                !poles
-                    .iter()
-                    .any(|(v, &(e, _))| e == g.edge && cut_at.contains(v))
-            });
+            given.retain(|g| poles.vertex(g.edge).is_none_or(|v| !cut_at.contains(&v)));
             let boundary: Vec<(EdgeId, Sense)> = loops
                 .iter()
                 .flatten()
@@ -2755,7 +2746,7 @@ impl Build<'_> {
         boundary: &[(EdgeId, Sense)],
         cuts: &[EdgeId],
         pinches: &BTreeSet<VertexId>,
-        poles: &BTreeMap<VertexId, (EdgeId, Sense)>,
+        poles: &Poles,
         given: &[Given],
         operand: scx_brep::Operand,
         f: FaceId,
@@ -2823,16 +2814,19 @@ impl Build<'_> {
             self.walked_cycles(surface, &halves, poles, operand, f, budget, stop)?
         }
         .ok_or_else(trace_err)?;
-        // Each cycle in uv: its uses (a pole it passes gets the face's collapsed edge, a
-        // pole it passes again a new one: [`pole_use`]).
+        // Each cycle in uv: its uses (a pole it passes gets the face's collapsed edge
+        // there, one it has already a new one: [`pole_use`]).
         let mut seqs: Vec<Vec<(EdgeId, Sense)>> = Vec::with_capacity(cycles.len());
         for cycle in &cycles {
             let mut uses = Vec::with_capacity(cycle.len() + 1);
             let mut passed = BTreeSet::new();
-            for &h in cycle {
+            let after = cycle.iter().cycle().skip(1);
+            for (&h, &next) in cycle.iter().zip(after) {
                 let x = halves.get(h).ok_or_else(trace_err)?;
+                let y = halves.get(next).ok_or_else(trace_err)?;
                 uses.push((x.edge, x.sense));
-                if let Some(&(edge, sense)) = poles.get(&x.to) {
+                let pass = poles.pass(x.to, (x.edge, x.sense), (y.edge, y.sense));
+                if let Some((edge, sense)) = pass {
                     uses.push((pole_use(&mut self.draft, &mut passed, edge, sense)?, sense));
                 }
             }
@@ -2988,7 +2982,7 @@ impl Build<'_> {
         &self,
         surface: &Surface,
         halves: &[Half],
-        poles: &BTreeMap<VertexId, (EdgeId, Sense)>,
+        poles: &Poles,
         operand: scx_brep::Operand,
         f: FaceId,
         budget: &mut Budget,
@@ -3022,7 +3016,7 @@ impl Build<'_> {
             // At a pole of the face, only a normal proved over the whole pole line (a
             // sphere's) orders the half-edges: the foot of a cone's apex has the normal along
             // one generator.
-            let pole = poles.contains_key(&v);
+            let pole = poles.stands_at(v);
             let n = if pole {
                 pole_normal(surface, p)
             } else {
@@ -4640,6 +4634,7 @@ impl ChordFrame {
 mod doubled;
 mod ends_off;
 mod paired;
+mod pole_pass;
 
 #[cfg(test)]
 mod lens_tests;

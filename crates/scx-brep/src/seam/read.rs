@@ -134,7 +134,8 @@ impl Bound {
                 | Basis::Stated
                 | Basis::Sampled { .. }
                 | Basis::Deferred { .. }
-                | Basis::Decided { .. } => Self::Sampled(gap),
+                | Basis::Decided { .. }
+                | Basis::Several(_) => Self::Sampled(gap),
             }
         })
     }

@@ -19,12 +19,13 @@ use std::sync::Arc;
 use scx_blend::rolling_corner::RollingBallWhy;
 use scx_blend::{
     BlendAsk, BlendOptions, Chamfer, CornerChoice, CornerError, FillError, InsertError, SetBack,
-    Size, TurnChoice, blend_with,
+    SetbackWhy, Size, TurnChoice, blend_with,
 };
 use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId};
 use scx_check::{Class, Scope};
 use scx_num::budget::Stop;
+use scx_num::fmath;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::Point3;
 use scx_nurbs::KnotVector;
@@ -763,6 +764,205 @@ fn chamfers_of_both_convexities_at_a_round_wall_take_what_the_slices_say() {
                 let (a, b) = if a.y < b.y { (a, b) } else { (b, a) };
                 assert!((a.y - 20.0).abs() < 1e-9, "{label}: {a:?}");
                 held(&label, &got, 11, bent_chamfered(d, a.x, [b.x, b.y]));
+            }
+        }
+    }
+}
+
+/// The pyramid on the base corners `base` at `z = 0`, in order, its apex at `(0, 0, h)`.
+fn pyramid(base: &[[f64; 2]], h: f64) -> Brep {
+    let n = base.len();
+    let mut at: Vec<_> = base.iter().map(|[x, y]| Point3::new(*x, *y, 0.0)).collect();
+    at.push(Point3::new(0.0, 0.0, h));
+    let mut rings = vec![(0..n).rev().collect::<Vec<_>>()];
+    rings.extend((0..n).map(|i| vec![i, (i + 1) % n, n]));
+    crate::corner_style::solid(&at, &rings)
+}
+
+/// `n` corners of a regular base about the origin, its sides `d` from it.
+fn regular(n: usize, d: f64) -> Vec<[f64; 2]> {
+    let step = PI / n as f64;
+    (0..n)
+        .map(|i| {
+            let (s, c) = fmath::sin_cos(step * (2 * i + 1) as f64);
+            [d / fmath::cos(step) * c, d / fmath::cos(step) * s]
+        })
+        .collect()
+}
+
+/// The apex edges of [`pyramid`] rounded `r` with the corner style `corner`.
+fn apex_rounded(
+    (on, base, h): (&Brep, &[[f64; 2]], f64),
+    r: f64,
+    corner: CornerChoice,
+    proofs: Proofs,
+    promote: bool,
+) -> Result<Brep, InsertError> {
+    let edges = base
+        .iter()
+        .map(|[x, y]| edge_at(on, [0.5 * x, 0.5 * y, 0.5 * h]))
+        .collect();
+    let asks = [BlendAsk {
+        edges,
+        size: Size::Radius(mm(r)),
+        section: Section::Circle,
+    }];
+    let opts = BlendOptions {
+        corner,
+        ..BlendOptions::default()
+    };
+    asked(on, &asks, &opts, proofs, promote)
+}
+
+/// What rounding the apex edges of a pyramid by `r` leaves, its base a regular `n`-gon with
+/// sides `h` from the centre, `h` its height (so its sides lean 45 degrees). One ball touches all
+/// the sides, `r sqrt(2)` under the apex. Past the planes square to the edges through its centre,
+/// each edge loses the strip between its two sides and the round, to the base, which cuts it at
+/// a slant (so its length is the one at the strip's centroid). Nearer the apex the sides' kites
+/// about the ball stand on its centre, `r / 3` times their area, less the ball's part, `r^3 / 3`
+/// times the spherical polygon of the sides' normals.
+fn rounded_pyramid(n: usize, h: f64, r: f64) -> f64 {
+    let half = PI / n as f64;
+    let base = n as f64 * h * h * fmath::tan(half);
+    // the edges' lean: `h` high over the base's corners, `h / cos(half)` out
+    let out = h / fmath::cos(half);
+    let edge = (h * h + out * out).sqrt();
+    // half the turn of the normal over an edge
+    let turn = fmath::asin(fmath::sin(half) / 2.0_f64.sqrt());
+    let (kite, sector) = (fmath::tan(turn), turn);
+    // the centroid's distance in from the edge, over the kite less the sector
+    let deep = 1.0 / fmath::cos(turn);
+    let of_kite = (deep + fmath::tan(turn) * fmath::sin(turn)) / 3.0;
+    let of_sector = deep - 2.0 * fmath::sin(turn) / (3.0 * turn);
+    let strip = (kite - sector) * r * r;
+    let inward = (kite * of_kite - sector * of_sector) / (kite - sector) * r;
+    // from the edge's foot of the ball's centre to the base
+    let first = r * 2.0_f64.sqrt() * h / edge;
+    let long = edge - first - inward * out / h;
+    // each side's kite has its right angles at the feet on the edges
+    let foot = r * kite;
+    let kites = n as f64 * first * foot;
+    // the angle of each side at the apex, and the polygon's
+    let angle = 2.0 * fmath::asin(h * fmath::tan(half) / edge);
+    let polygon = 2.0 * PI - n as f64 * angle;
+    let apex = r / 3.0 * kites - r * r * r / 3.0 * polygon;
+    base * h / 3.0 - n as f64 * strip * long - apex
+}
+
+/// A pyramid's apex, all its edges rounded alike, on a twin (row `PF7984`): one ball touches all
+/// the sides, so Auto and the rolling ball give it on the nets as on planes, promotion or not.
+/// Before, Auto filled the twin's corner (17 faces, 1324.380988 for the square base of 20 and
+/// `r` 1.5) and the rolling ball was refused there for its shape.
+#[test]
+fn a_pyramids_apex_on_its_twin_is_the_planes_ball() {
+    for (n, r) in [(4, 0.5), (4, 1.5), (4, 3.0), (5, 1.5)] {
+        let (base, h) = (regular(n, 10.0), 10.0);
+        let body = pyramid(&base, h);
+        let net = twin(&body);
+        let want = rounded_pyramid(n, h, r);
+        for corner in [CornerChoice::Auto, CornerChoice::RollingBall] {
+            for proofs in [Proofs::Sample, Proofs::Prove] {
+                for (on, promote) in [(&body, true), (&net, true), (&net, false)] {
+                    let label = format!("{n} sides, r {r}, {corner:?}, {proofs:?}, {promote}");
+                    let got = apex_rounded((on, &base, h), r, corner, proofs, promote)
+                        .unwrap_or_else(|e| panic!("{label}: {e}"));
+                    held(&label, &got, 2 * n + 2, want);
+                }
+            }
+        }
+    }
+}
+
+/// The pyramid on an oblong base has no one ball: two and the round of the ridge between them,
+/// 631.765288105 by the edges' strips, the sides' prisms on the two centres and the ridge's axis,
+/// and the balls' sectors, with no kernel (`bug:oblong-pyramid-apex-filled`: the pin fills it),
+/// on planes and on a twin put on its planes (row `PF7984`). On the nets themselves they are not
+/// built (row `PF7985`): the rolling ball is refused there for the nets, not given the fill. The
+/// setback asked is the same fill everywhere.
+#[test]
+fn an_oblong_pyramids_apex_on_its_twin_is_the_planes_ridge() {
+    let (base, h) = (
+        [[10.0, 6.0], [-10.0, 6.0], [-10.0, -6.0], [10.0, -6.0]],
+        8.0,
+    );
+    let body = pyramid(&base, h);
+    let net = twin(&body);
+    for proofs in [Proofs::Sample, Proofs::Prove] {
+        let run = |on, corner, promote| apex_rounded((on, &base, h), 1.5, corner, proofs, promote);
+        let ridge = run(&body, CornerChoice::Auto, true).unwrap();
+        let fill = run(&body, CornerChoice::Setback, true).unwrap();
+        held("planes", &ridge, 12, 631.765_288_105);
+        assert!((vol(&ridge) - vol(&fill)).abs() > 0.05);
+        for corner in [CornerChoice::Auto, CornerChoice::RollingBall] {
+            let got = run(&net, corner, true).unwrap();
+            held("ridge", &got, 12, 631.765_288_105);
+        }
+        let refused = run(&net, CornerChoice::RollingBall, false);
+        assert!(
+            matches!(
+                refused,
+                Err(InsertError::ViaSetback {
+                    why: SetbackWhy::NotPlanar,
+                    ..
+                })
+            ),
+            "{proofs:?}: {:?}",
+            refused.map(|b| vol(&b))
+        );
+        for promote in [true, false] {
+            let got = run(&net, CornerChoice::Setback, promote).unwrap();
+            held("fill", &got, fill.faces().count(), vol(&fill));
+        }
+    }
+}
+
+/// Which face of the body is first does not decide what an apex is (row `PF7984`, t2 1247Y): the
+/// square pyramid with one side leaning more by `near` times about the tolerance, its sides made in every
+/// order of a first and a last, on nets, and with two of them left planes. One ball at `near` 1;
+/// at 40 the setback's fill, as before, and the rolling ball refused for the nets.
+#[test]
+fn an_apexs_ball_does_not_depend_on_the_order_of_its_faces() {
+    let (h, r) = (10.0, 1.0);
+    let approx = Document::default().resolution().approx().mm();
+    for near in [1.0, 40.0] {
+        let a = 1.0 + near * 1.08 * 2.0_f64.sqrt() * approx;
+        let base = [[h, -a * h], [h, h], [-h, h], [-h, -a * h]];
+        let mut at = base.map(|[x, y]| Point3::new(x, y, 0.0)).to_vec();
+        at.push(Point3::new(0.0, 0.0, h));
+        let mut first = None;
+        for (k, order) in [[0, 1, 2, 3], [2, 3, 1, 0], [1, 3, 0, 2], [3, 0, 2, 1]]
+            .into_iter()
+            .enumerate()
+        {
+            let mut rings: Vec<_> = order.map(|i| vec![i, (i + 1) % 4, 4]).to_vec();
+            rings.push(vec![3, 2, 1, 0]);
+            let body = crate::corner_style::solid(&at, &rings);
+            let planes: Vec<_> = body.faces().map(scx_brep::Face::id).take(2).collect();
+            for keep in [vec![], planes] {
+                let on = scx_bodyq::nurbs_twin(&body, &keep).unwrap().body;
+                for proofs in [Proofs::Sample, Proofs::Prove] {
+                    let run = |corner| apex_rounded((&on, &base, h), r, corner, proofs, false);
+                    let label = format!("{near}, order {k}, {} planes, {proofs:?}", keep.len());
+                    let got = run(CornerChoice::Auto).unwrap_or_else(|e| panic!("{label}: {e}"));
+                    let v = *first.get_or_insert_with(|| vol(&got));
+                    held(&label, &got, if near == 1.0 { 10 } else { 17 }, v);
+                    let ball = run(CornerChoice::RollingBall);
+                    if near == 1.0 {
+                        held(&label, &ball.unwrap(), 10, v);
+                    } else {
+                        assert!(
+                            matches!(
+                                ball,
+                                Err(InsertError::ViaSetback {
+                                    why: SetbackWhy::NotPlanar,
+                                    ..
+                                })
+                            ),
+                            "{label}: {:?}",
+                            ball.map(|b| vol(&b))
+                        );
+                    }
+                }
             }
         }
     }

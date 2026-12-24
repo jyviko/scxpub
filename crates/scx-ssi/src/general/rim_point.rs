@@ -26,6 +26,7 @@
 //! curve it runs beside is marched from its own starts or found by the search.
 
 use scx_num::budget::{Budget, Stop};
+use scx_num::certified::gamma;
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
 use scx_num::math::{EFF_ZERO, EFF_ZERO_RAD, EFF_ZERO_SQRT};
@@ -208,10 +209,8 @@ pub(super) fn classify(
     // curve stays on that patch is told by how the two bend apart, which the walk reads.
     if goes_through(&a, &b, p)
         && [&a, &b].iter().all(|h| {
-            h.walls().is_some_and(|w| {
-                w.iter()
-                    .all(|(_, along)| along.cross(dir).length() > SQUARE)
-            })
+            h.walls()
+                .is_some_and(|w| w.iter().all(|&(_, along)| runs_across(along, dir)))
         })
     {
         return Ok(Class::Start);
@@ -252,6 +251,14 @@ pub(super) fn classify(
         }
     }
     Ok(if beside { Class::Beside } else { Class::Start })
+}
+
+/// Whether two surfaces whose unit normals' cross product is `across` cut across a side with the
+/// tangent `along`: they do not run along it within the pin's limit ([`SQUARE`]). The product must
+/// outweigh its own rounding for that, and no more: the direction of a crossing far under
+/// `EFF_ZERO_RAD`, where the normals are taken for parallel, is still read.
+pub(super) fn runs_across(along: Vec3, across: Vec3) -> bool {
+    along.cross(across).length() > along.length() * (SQUARE * across.length() + gamma(64))
 }
 
 /// Whether the side `p` is on meets the other surface at `p`, to the rounding of their

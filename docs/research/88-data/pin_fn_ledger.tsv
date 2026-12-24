@@ -2015,7 +2015,7 @@ solidcore::topology::brep::dome::cross	solidcore-kernel	topology/brep/dome.rs	55
 solidcore::topology::brep::dome::cap_point	solidcore-kernel	topology/brep/dome.rs	568	18	brep	ported	scx_local::dome::dome	MEASURED	PI-brep	scx-local dome (LO9): planar face raised into rational cap on its own edges, same #19532 shape
 solidcore::topology::brep::dome::smooth_runs	solidcore-kernel	topology/brep/dome.rs	591	42	brep	ported	scx_local::dome::dome	MEASURED	PI-brep	scx-local dome (LO9): planar face raised into rational cap on its own edges, same #19532 shape
 solidcore::topology::brep::dome::meridian_curve	solidcore-kernel	topology/brep/dome.rs	636	13	brep	ported	scx_local::dome::cap::meridian_curve	JUDGED	R8	distinct name elsewhere in scx
-solidcore::topology::brep::dome::join_pieces	solidcore-kernel	topology/brep/dome.rs	656	77	brep	partial	scx_local::dome::dome	MEASURED	PI-brep	scx-local dome (LO9): planar face raised into rational cap on its own edges, same #19532 shape; changed at pin c72e97cac7 (repin-c30): port of the old behaviour, #35646
+solidcore::topology::brep::dome::join_pieces	solidcore-kernel	topology/brep/dome.rs	656	77	brep	ported	scx_local::dome::spline::join	JUDGED	PI-brep	PF7806: #35646 ported, a later piece's weighted points are scaled to the end weight before it; scx-local dome (LO9): planar face raised into rational cap on its own edges, same #19532 shape; changed at pin c72e97cac7 (repin-c30): port of the old behaviour, #35646
 solidcore::topology::brep::dome::full_knots	solidcore-kernel	topology/brep/dome.rs	735	8	brep	ported	scx_local::dome::dome	MEASURED	PI-brep	scx-local dome (LO9): planar face raised into rational cap on its own edges, same #19532 shape
 solidcore::topology::brep::dome::rational	solidcore-kernel	topology/brep/dome.rs	745	12	brep	ported	scx_local::dome::dome	MEASURED	PI-brep	scx-local dome (LO9): planar face raised into rational cap on its own edges, same #19532 shape
 solidcore::topology::brep::dome::uv_line	solidcore-kernel	topology/brep/dome.rs	770	17	brep	ported	scx_local::dome::dome	MEASURED	PI-brep	scx-local dome (LO9): planar face raised into rational cap on its own edges, same #19532 shape
@@ -44717,11 +44717,11 @@ solidcore_step::kernel::curves_apart	solidcore-step	kernel.rs	133	24	io	unmapped
 solidcore_step::topology::<IntersectionTrims as Trims>::trims	solidcore-step	topology.rs	269	3	io	unmapped			PI-ledger	new at pin 0711cd35e3 (repin-c28)
 solidcore_step::topology::<IntersectionTrims as Trims>::takes	solidcore-step	topology.rs	273	4	io	unmapped			PI-ledger	new at pin 0711cd35e3 (repin-c28)
 solidcore_step::topology::own_file	solidcore-step	topology.rs	853	3	io	replaced	scx_step::ReadOptions::closed_models	JUDGED	PI-ledger	PF7473 12-23: the caller says how a model of closed shells is read; the kernel does not look at who wrote the file | was: new at pin 0711cd35e3 (repin-c28)
-solidcore_nurbs::form_fill::ring::RingEdge::domain	solidcore-nurbs	form_fill/ring.rs	42	6	?	unmapped			PI-ledger	new at pin 0711cd35e3 (repin-c28)
-solidcore_nurbs::form_fill::ring::ring_sides	solidcore-nurbs	form_fill/ring.rs	73	158	?	unmapped			PI-ledger	new at pin 0711cd35e3 (repin-c28)
-solidcore_nurbs::form_fill::ring::length_tables	solidcore-nurbs	form_fill/ring.rs	234	26	?	unmapped			PI-ledger	new at pin 0711cd35e3 (repin-c28)
-solidcore_nurbs::form_fill::ring::length_at	solidcore-nurbs	form_fill/ring.rs	262	16	?	unmapped			PI-ledger	new at pin 0711cd35e3 (repin-c28)
-solidcore_nurbs::spline_space::embedding	solidcore-nurbs	spline_space.rs	680	19	?	unmapped			PI-ledger	new at pin 0711cd35e3 (repin-c28)
+solidcore_nurbs::form_fill::ring::RingEdge::domain	solidcore-nurbs	form_fill/ring.rs	42	6	?	ported	scx_make::patch::ring::RingEdge::at	JUDGED	PI-ledger	PF7479: the ring fill of a loop of fewer than three corners; new at pin 0711cd35e3 (repin-c28)
+solidcore_nurbs::form_fill::ring::ring_sides	solidcore-nurbs	form_fill/ring.rs	73	158	?	ported	scx_make::patch::ring::ring_breaks	JUDGED	PI-ledger	PF7479: the ring fill of a loop of fewer than three corners; new at pin 0711cd35e3 (repin-c28)
+solidcore_nurbs::form_fill::ring::length_tables	solidcore-nurbs	form_fill/ring.rs	234	26	?	ported	scx_make::patch::ring::lengths	JUDGED	PI-ledger	PF7479: the ring fill of a loop of fewer than three corners; new at pin 0711cd35e3 (repin-c28)
+solidcore_nurbs::form_fill::ring::length_at	solidcore-nurbs	form_fill/ring.rs	262	16	?	ported	scx_make::patch::ring::between	JUDGED	PI-ledger	PF7479: the ring fill of a loop of fewer than three corners; new at pin 0711cd35e3 (repin-c28)
+solidcore_nurbs::spline_space::embedding	solidcore-nurbs	spline_space.rs	680	19	?	ported	scx_make::patch::iso::embedding	JUDGED	PI-ledger	PF7479: the ring fill of a loop of fewer than three corners; new at pin 0711cd35e3 (repin-c28)
 cad_geom::chain::tangent_chain_order_with	cad-geom	chain.rs	60	71	?	unmapped			PI-ledger	new at pin 0711cd35e3 (repin-c28)
 cad_geom::extrude::WallSection::draft_plane	cad-geom	extrude.rs	30	18	make	unmapped			PI-ledger	new at pin 0711cd35e3 (repin-c28)
 cad_geom::helix_mesh::rot	cad-geom	helix_mesh.rs	10	3	?	unmapped			PI-ledger	new at pin 0711cd35e3 (repin-c28)
@@ -44757,16 +44757,16 @@ solidcore::kernel::WorkCounters::add_inner_shell_ray_solve	solidcore-kernel	kern
 solidcore::topology::brep::p5::drop_shared_edges	solidcore-kernel	topology/brep/p5.rs	4058	6	brep	unmapped			PI-ledger	new at pin bce254529d (repin-c29)
 solidcore::topology::brep::p9::face_patch_box	solidcore-kernel	topology/brep/p9.rs	3101	30	brep	unmapped			PI-ledger	new at pin bce254529d (repin-c29)
 solidcore::topology::brep::validation::assert_valid::base::Index::for_local	solidcore-kernel	topology/brep/validation/assert_valid/base.rs	115	24	check	unmapped			PI-ledger	new at pin bce254529d (repin-c29)
-solidcore::topology::proto_topology::p2::ProtoTopologyManager::existing_edge_for_face_def	solidcore-kernel	topology/proto_topology/p2.rs	1649	32	boolean	unmapped			PI-ledger	new at pin bce254529d (repin-c29)
-solidcore::topology::proto_topology::p2::ProtoTopologyManager::reconcile_mirror_edge	solidcore-kernel	topology/proto_topology/p2.rs	1698	101	boolean	unmapped			PI-ledger	new at pin bce254529d (repin-c29)
+solidcore::topology::proto_topology::p2::ProtoTopologyManager::existing_edge_for_face_def	solidcore-kernel	topology/proto_topology/p2.rs	1649	32	boolean	replaced	scx_boolean::imprint	JUDGED	PI-ledger	PF7411 (12-23): the draft holds one edge for both operands, so no edge is looked up a side at a time | new at pin bce254529d (repin-c29)
+solidcore::topology::proto_topology::p2::ProtoTopologyManager::reconcile_mirror_edge	solidcore-kernel	topology/proto_topology/p2.rs	1698	101	boolean	not-needed	scx_boolean::imprint	JUDGED	PI-ledger	PF7411 (12-23): with one draft edge for both operands the two sides cannot decide differently (a_lens_twice_the_coincidence_deep_is_built_at_every_scale) | new at pin bce254529d (repin-c29)
 solidcore::topology::topology_traverser::ray_targets	solidcore-kernel	topology/topology_traverser.rs	2085	16	brep	unmapped			PI-ledger	new at pin bce254529d (repin-c29)
 solidcore::topology::topology_traverser::ray_hits	solidcore-kernel	topology/topology_traverser.rs	2104	21	brep	unmapped			PI-ledger	new at pin bce254529d (repin-c29)
 solidcore::topology::topology_traverser::RayCount::decides	solidcore-kernel	topology/topology_traverser.rs	2138	10	brep	unmapped			PI-ledger	new at pin bce254529d (repin-c29)
 solidcore::boolean::merge::p2::remove_first_occurrences	solidcore-kernel	boolean/merge/p2.rs	1797	18	boolean	unmapped			PI-ledger	new at pin bce254529d (repin-c29)
-solidcore::boolean::merge::p4::face_gap_to_plane	solidcore-kernel	boolean/merge/p4.rs	803	100	boolean	unmapped			PI-ledger	new at pin bce254529d (repin-c29)
-solidcore::boolean::merge::p4::spline_patch_gap_to_plane	solidcore-kernel	boolean/merge/p4.rs	910	26	boolean	unmapped			PI-ledger	new at pin bce254529d (repin-c29)
-solidcore::boolean::merge::p4::decide_live_faces	solidcore-kernel	boolean/merge/p4.rs	3031	132	boolean	unmapped			PI-ledger	new at pin bce254529d (repin-c29)
-solidcore::boolean::merge::p4::interior_face_sides	solidcore-kernel	boolean/merge/p4.rs	3164	46	boolean	unmapped			PI-ledger	new at pin bce254529d (repin-c29)
+solidcore::boolean::merge::p4::face_gap_to_plane	solidcore-kernel	boolean/merge/p4.rs	803	100	boolean	ported	scx_boolean::classify::bent_gap	JUDGED	PI-ledger	PF7411 (12-23): a strip of any surface but a cylinder or a plane against a plane, by plane_far over the piece's uv enclosure; cones and cylinders keep turned_far and strip_gap | new at pin bce254529d (repin-c29)
+solidcore::boolean::merge::p4::spline_patch_gap_to_plane	solidcore-kernel	boolean/merge/p4.rs	910	26	boolean	replaced	scx_boolean::classify::plane_far	JUDGED	PI-ledger	PF7411 (12-23): the mean value over the piece in the plane's own frame, certified, in place of the restricted net's world box | new at pin bce254529d (repin-c29)
+solidcore::boolean::merge::p4::decide_live_faces	solidcore-kernel	boolean/merge/p4.rs	3031	132	boolean	not-needed	scx_boolean::classify::by_point	JUDGED	PI-ledger	PF7411 (12-23): every component scx's seeds leave undecided already goes to by_point, in every operation; none is left without a class | new at pin bce254529d (repin-c29)
+solidcore::boolean::merge::p4::interior_face_sides	solidcore-kernel	boolean/merge/p4.rs	3164	46	boolean	not-needed	scx_boolean::classify::lies_on	JUDGED	PI-ledger	PF7411 (12-23): helper of decide_live_faces; lies_on reads the two normals at the piece's inside point and its foot | new at pin bce254529d (repin-c29)
 solidcore::boolean::topology_intersector::p1::record_coincident_survivor	solidcore-kernel	boolean/topology_intersector/p1.rs	330	23	boolean	unmapped			PI-ledger	new at pin bce254529d (repin-c29)
 solidcore::boolean::topology_intersector::p3::<SqueezedIndex as Default>::default	solidcore-kernel	boolean/topology_intersector/p3.rs	2237	8	boolean	unmapped			PI-ledger	new at pin bce254529d (repin-c29)
 solidcore::boolean::topology_intersector::p3::SqueezedIndex::sync_edges	solidcore-kernel	boolean/topology_intersector/p3.rs	2248	8	boolean	unmapped			PI-ledger	new at pin bce254529d (repin-c29)
@@ -44905,10 +44905,10 @@ solidcore_ops::body::judged_between_calls	solidcore-ops	body.rs	1631	13	ops	unma
 solidcore_ops::body::judged_apart	solidcore-ops	body.rs	1647	31	ops	unmapped			PI-ledger	new at pin bce254529d (repin-c29)
 solidcore_ops::body::make_point	solidcore-ops	body.rs	1943	4	ops	unmapped			PI-ledger	new at pin bce254529d (repin-c29)
 solidcore_ops::body::make_wire	solidcore-ops	body.rs	1957	14	ops	unmapped			PI-ledger	new at pin bce254529d (repin-c29)
-solidcore_ops::boolean::cusps_healed	solidcore-ops	boolean.rs	934	9	ops	unmapped			PI-ledger	new at pin bce254529d (repin-c29)
+solidcore_ops::boolean::cusps_healed	solidcore-ops	boolean.rs	934	9	ops	not-needed	scx_make::sweep_solid	JUDGED	PI-ledger	PF7411 (12-23): #34506's creased bar builds without a heal (sweep_turn_planes::the_creased_bar_turned_is_the_slice_truth) | new at pin bce254529d (repin-c29)
 solidcore_ops::curve_fit::ep_curve_with_end_derivatives	solidcore-ops	curve_fit.rs	167	44	ops	unmapped			PI-ledger	new at pin bce254529d (repin-c29)
 solidcore_ops::curve_fit::closed_ep_curve	solidcore-ops	curve_fit.rs	227	33	ops	unmapped			PI-ledger	new at pin bce254529d (repin-c29)
-solidcore_ops::error::Error::generic_status	solidcore-ops	error.rs	769	7	ops	unmapped			PI-ledger	new at pin bce254529d (repin-c29)
+solidcore_ops::error::Error::generic_status	solidcore-ops	error.rs	769	7	ops	not-needed	scx_boolean::BooleanError::name	JUDGED	PI-ledger	PF7411 (12-23): #34805 names one bare status; scx's refusals are typed and have no status numbers | new at pin bce254529d (repin-c29)
 solidcore_ops::error::reads_alike	solidcore-ops	error.rs	2336	3	ops	unmapped			PI-ledger	new at pin bce254529d (repin-c29)
 solidcore_ops::fuel::counting	solidcore-ops	fuel.rs	106	11	ops	unmapped			PI-ledger	new at pin bce254529d (repin-c29)
 solidcore_ops::fuel::counting::<Restore as Drop>::drop	solidcore-ops	fuel.rs	110	7	ops	unmapped			PI-ledger	new at pin bce254529d (repin-c29)

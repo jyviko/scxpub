@@ -694,7 +694,7 @@ fn thickened(
     let owed: BTreeSet<Owed> = [&kept_layer, &new_layer]
         .iter()
         .flat_map(|l| l.records.values())
-        .filter_map(|r| match r.basis {
+        .filter_map(|r| match r.basis.lead() {
             Basis::Sampled { owed } => Some(owed),
             // a Deferred or Decided layer record was made by a fork or deferral of this op,
             // whose note is already in the scratch (research 105 §3.2.1)
@@ -703,7 +703,8 @@ fn thickened(
             | Basis::Unproven(_)
             | Basis::Stated
             | Basis::Deferred { .. }
-            | Basis::Decided { .. } => None,
+            | Basis::Decided { .. }
+            | Basis::Several(_) => None,
         })
         .collect();
     for o in owed {

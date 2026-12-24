@@ -176,7 +176,7 @@ point f2_35
   expect ahead
 
 point f2_35_nurbs
-  note NURBS twin of f2_35: the final operation's inputs exact NURBS first. scx blend_unrolled where nurbs off builds the ledge (PF7094: as wide as the end cap or wider; narrower rounds build on it since PF6272). Should build f2_35's intended body, 130677.550054 (the ledge).
+  note NURBS twin of f2_35: the final operation's inputs exact NURBS first. scx the ledge since PF7782 (the cap's far edge kept on nets), the pin BlendFailed. Should build f2_35's intended body, 130677.550054 (the ledge).
   row PF7094
   mode sample
   param fillet1 full
@@ -188,9 +188,7 @@ point f2_35_nurbs
   param nurbs on
   param t 10.0
   pin {"area":null,"kind":"pin","name":"BlendFailed","node":4,"outcome":"BlendFailed","rank":0,"volume":null}
-  expect known
-  scx {"area":null,"kind":"unsupported","name":"blend_unrolled","node":4,"outcome":"blend_unrolled","rank":0,"volume":null}
-  twin scx PF7094 verdict right=analytic
+  expect ahead
   equivalence required the exact NURBS nose is the same solid as the analytic one, so Fillet2 must give the same body on both (the ledge)
 
 point lip12_f2_28
@@ -242,7 +240,7 @@ point lip12_f2_29
   expect ahead
 
 point lip12_f2_29_nurbs
-  note NURBS twin of lip12_f2_29: the final operation's inputs exact NURBS first. scx blend_unrolled where nurbs off builds the ledge (PF7094: as wide as the end cap or wider; narrower rounds build on it since PF6272). Should build lip12_f2_29's intended body, 126241.952967 (the ledge).
+  note NURBS twin of lip12_f2_29: the final operation's inputs exact NURBS first. scx the ledge since PF7782 (the cap's far edge kept on nets), the pin TooLarge at Fillet1. Should build lip12_f2_29's intended body, 126241.952967 (the ledge).
   row PF7094
   mode sample
   param fillet1 radius
@@ -254,9 +252,7 @@ point lip12_f2_29_nurbs
   param nurbs on
   param t 12.0
   pin {"area":null,"kind":"pin","name":"TooLarge","node":3,"outcome":"TooLarge","rank":0,"volume":null}
-  expect known
-  scx {"area":null,"kind":"unsupported","name":"blend_unrolled","node":4,"outcome":"blend_unrolled","rank":0,"volume":null}
-  twin scx PF7094 verdict right=analytic
+  expect ahead
   equivalence required the exact NURBS nose is the same solid as the analytic one, so Fillet2 must give the same body on both (the ledge)
 
 point ledge_9_99

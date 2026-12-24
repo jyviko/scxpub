@@ -373,7 +373,8 @@ pub(super) fn near_trim(
     // net's greatest height. Reverse both signs for the upper bound.
     // As in hulls_in_domain, a continued or wrapped net cannot
     // be bounded by the patches in its original domain alone.
-    let uv = patch.uv_box()?;
+    // (with what of the face passes a closed net's cut by less than the uv box tells)
+    let uv = patch.uv_cover()?;
     let d = net.domain();
     if !(d.min().x <= uv.min().x
         && uv.max().x <= d.max().x

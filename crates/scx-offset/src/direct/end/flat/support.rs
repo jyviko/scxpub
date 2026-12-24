@@ -163,7 +163,14 @@ impl Wall {
     /// The end is an ellipse where the plane is not quite square to the axis. A point `r e`
     /// off the axis then stands `-r e.m / z.m` along it, which turns `u` into
     /// `u - m (z.u) / z.m` for the rim.
-    fn top(&self, (q, m): Side, u: V) -> [Ivl; 2] {
+    fn top(&self, cap: Side, u: V) -> [Ivl; 2] {
+        let (centre, w) = self.end(cap, u);
+        [centre, self.across(w)]
+    }
+
+    /// `u` on the end `cap`: its value where the axis meets the plane, and the direction that
+    /// gives its change from there to the rim.
+    fn end(&self, (q, m): Side, u: V) -> (Ivl, V) {
         let mut m = stored(m);
         if dot(self.z, m).hi < 0. {
             m = m.map(neg);
@@ -171,7 +178,7 @@ impl Wall {
         let (along, square) = (dot(self.z, u), dot(self.z, m));
         let station = dot(between(self.o, q), m).div_ulp(square);
         let w = plus(u, scaled(m, neg(along.div_ulp(square))));
-        [mul(along, station), self.across(w)]
+        (mul(along, station), w)
     }
 
     /// How far the end `cap` reaches past the plane `side`, and how far its rim reaches past
@@ -181,6 +188,38 @@ impl Wall {
         let [centre, rim] = self.top(cap, n);
         let h = add(add(centre, dot(between(p, self.o), n)), rim);
         [h, rim].map(|x| x.div_ulp(length(n)))
+    }
+
+    /// As [`Self::height`], for the part of the end `cap` on the inner side of the plane
+    /// `flat`. None unless that plane is known to cut the rim and to take away the point that
+    /// reaches furthest: the furthest one left is then an end of the chord it cuts.
+    pub(super) fn clipped(&self, cap: Side, (p, n): Side, (s, w): Side) -> Option<Ivl> {
+        let (n, w) = (stored(n), stored(w));
+        let (centre, a) = self.end(cap, n);
+        let base = add(centre, dot(between(p, self.o), n));
+        let (centre, b) = self.end(cap, w);
+        let room = neg(add(centre, dot(between(s, self.o), w)));
+        // Points of the unit circle with e.b r <= room: the most of e.a is on the chord.
+        let most = |a: V, b: V| {
+            let size = length(b);
+            let t = room.div_ulp(mul(self.r, size));
+            let along = dot(a, b).div_ulp(size);
+            if t.mag() < 1. && along.lo > mul(t, length(a)).hi {
+                let square = mul(Ivl::new(t.mig(), t.mag()), Ivl::new(t.mig(), t.mag()));
+                let half = sqrt(sub(1_f64.into(), square));
+                let off = length(cross(a, b)).div_ulp(size);
+                Some(mul(self.r, add(mul(t, along), mul(half, off))))
+            } else {
+                None
+            }
+        };
+        // The two readings of the wall, as in `across`.
+        let on = |u: V| [dot(self.x, u), dot(self.y, u), 0_f64.into()];
+        let size = length(self.z);
+        let from_axis = |u: V| cross(self.z, u).map(|x| x.div_ulp(size));
+        let rim = most(on(a), on(b))?.hull(most(from_axis(a), from_axis(b))?);
+        let h = add(base, rim).div_ulp(length(n));
+        h.is_finite().then_some(h)
     }
 
     /// Whether nothing of the bar at `cap` lies past both planes, by more than `clear`. A
@@ -200,27 +239,38 @@ impl Wall {
     }
 
     /// Upper bounds for what lies between the end `cap` and a plane of normal `n` that it
-    /// reaches past by no more than `left`: the area of its face on that plane, and its
-    /// volume. A wedge over a segment of the disk, no deeper than the segment across the
-    /// axis and no higher than `left` along it.
-    pub(super) fn wedge(&self, left: Ivl, cap: Side, n: Vec3) -> [f64; 2] {
+    /// reaches past by no more than `left`, and by `full` where side flats take nothing from
+    /// it: the area of its face on that plane, and its volume. A wedge over a segment of the
+    /// disk, no deeper than `left` allows across the axis and no higher than that along it,
+    /// and no wider than the whole disk is past the plane. `n` may point either way along the
+    /// stored axis. None where no bound is known.
+    pub(super) fn wedge(&self, [left, full]: [Ivl; 2], cap: Side, n: Vec3) -> Option<[f64; 2]> {
         let n = stored(n);
         let left = Ivl::new(left.lo.max(0.), left.hi);
         let size = length(n);
         let [_, rim] = self.top(cap, n);
         // The rim is the radius times how fast the gap closes across the axis.
-        let depth = mul(mul(left, size), self.r).div_ulp(rim);
+        let deep = |x: Ivl| mul(mul(x, size), self.r).div_ulp(rim);
+        let depth = deep(left);
+        // Past the middle of the disk its width no longer grows.
+        let most = deep(Ivl::new(full.lo.max(0.), full.hi));
+        let most = Ivl::new(most.lo.min(self.r.lo), most.hi.min(self.r.hi));
         let two = Ivl::from(2.);
-        let chord = mul(two, sqrt(mul(depth, sub(mul(two, self.r), depth))));
-        let slope = dot(self.z, n).div_ulp(mul(size, length(self.z)));
+        let chord = mul(two, sqrt(mul(most, sub(mul(two, self.r), most))));
+        let slope = dot(self.z, n);
+        let slope = Ivl::new(slope.mig(), slope.mag()).div_ulp(mul(size, length(self.z)));
+        if slope.lo <= 0. {
+            return None;
+        }
         let area = mul(chord, depth).div_ulp(slope);
-        [area.hi, mul(area, left).hi]
+        known([area.hi, mul(area, left).hi])
     }
 
     /// Upper bounds for a segment of the wall no higher than `left` past a plane of normal
     /// `n`, from one end of the bar to the other: the area of its flat, and its volume. It
-    /// lies in the rectangle of its deepest chord and its depth at every station.
-    pub(super) fn segment(&self, left: Ivl, n: Vec3, caps: [Side; 2]) -> [f64; 2] {
+    /// lies in the rectangle of its deepest chord and its depth at every station. None where no
+    /// bound is known.
+    pub(super) fn segment(&self, left: Ivl, n: Vec3, caps: [Side; 2]) -> Option<[f64; 2]> {
         let n = stored(n);
         let tilt = length(cross(self.z, n)).div_ulp(mul(length(self.z), length(n)));
         let depth = Ivl::new(left.lo.max(0.), left.hi).div_ulp(tilt);
@@ -240,8 +290,16 @@ impl Wall {
         }
         let long = mul(long, length(self.z));
         let area = mul(chord, long).div_ulp(tilt);
-        [area.hi, mul(mul(chord, depth), long).hi]
+        known([area.hi, mul(mul(chord, depth), long).hi])
     }
+}
+
+/// The upper bounds of an area and a volume, where they are ones.
+fn known(bounds: [f64; 2]) -> Option<[f64; 2]> {
+    bounds
+        .iter()
+        .all(|x| x.is_finite() && *x >= 0.)
+        .then_some(bounds)
 }
 
 #[cfg(test)]
@@ -277,10 +335,69 @@ mod tests {
                     assert_eq!(wall.height(cap, side), [left, 11.].map(Ivl::from));
                 }
             }
-            let [area, bound] = wall.segment(1e-5.into(), -Vec3::X, caps);
+            let [area, bound] = wall.segment(1e-5.into(), -Vec3::X, caps).unwrap();
             let chord = 2. * (1e-5 * (22. - 1e-5_f64)).sqrt();
             assert!(area >= chord * 17. && area < chord * 17. * (1. + 1e-12));
             assert!(bound >= area * 1e-5 && bound < area * 1e-5 * (1. + 1e-12));
+        }
+    }
+
+    /// The end is the disk of radius 11 about (-1, 1). A flat 8 from its centre leaves 8 where it
+    /// faces the plane, and the end of its chord where it stands across it; one that leaves the
+    /// furthest point says nothing.
+    #[test]
+    fn a_side_flat_shortens_the_reach_of_an_end() {
+        for z in [0., 1e8] {
+            let at = Frame::new(Point3::new(-1., 1., z), Vec3::Z, Vec3::X).unwrap();
+            let wall = Wall::new(&at, 11.);
+            let cap = (Point3::new(0., 0., z + 16.), Vec3::Z);
+            let plane = (Point3::new(4., 9., 3.), Vec3::X);
+            let clipped = |s, w| wall.clipped(cap, plane, (s, w));
+            let facing = clipped(Point3::new(7., -2., 5.), Vec3::X).unwrap();
+            assert!(facing.lo <= 3. && 3. <= facing.hi && facing.hi - facing.lo < 1e-13);
+            // One at 45 degrees, 6 from the centre: 6 / sqrt 2 along X, and half its chord over
+            // sqrt 2. At 8 it misses the furthest point, which is 7.78 along its normal.
+            let foot = |h: f64| Point3::new(-1., 1. + h * 2_f64.sqrt(), 0.);
+            let slanted = clipped(foot(6.), Vec3::new(1., 1., 0.)).unwrap();
+            let want = (6. + 85_f64.sqrt()) / 2_f64.sqrt() - 5.;
+            assert!(clipped(foot(8.), Vec3::new(1., 1., 0.)).is_none());
+            assert!((slanted.mid() - want).abs() < 1e-14 * 11. && slanted.hi - slanted.lo < 1e-13);
+            assert!(clipped(Point3::new(0., 9., 0.), Vec3::Y).is_none());
+            assert!(clipped(Point3::new(-9., 1., 0.), -Vec3::X).is_none());
+        }
+    }
+
+    /// PF7683. What an oblique plane leaves of a unit disk behind a side flat, 5e-6 of it, is
+    /// bounded from above whichever way the wall's axis is stored. The piece is a triangle on the
+    /// disk to 1e-4 of itself: the flat `x + y = 0.6` and the circle close at its tip.
+    #[test]
+    fn a_wedge_has_the_same_bounds_whichever_way_the_axis_points() {
+        let tip = (0.6 + 1.64_f64.sqrt()) / 2.;
+        let left = 5e-6;
+        let n = Vec3::new(0.2, 0., 1.);
+        let long = left * 1.04_f64.sqrt() / 0.2;
+        let across = 1. + tip / (1. - tip * tip).sqrt();
+        let area = across * long * long / 2. * 1.04_f64.sqrt();
+        let volume = across * 0.2 * long * long * long / 6.;
+        let cap = (Point3::new(0., 0., 10.), Vec3::Z);
+        let plane = (Point3::new(tip - long, 0., 10.), n);
+        let side = (Point3::new(0.6, 0., 0.), Vec3::new(1., 1., 0.));
+        let said = [(0., Vec3::Z), (10., -Vec3::Z)].map(|(z, axis)| {
+            let at = Frame::new(Point3::new(0., 0., z), axis, Vec3::X).unwrap();
+            let wall = Wall::new(&at, 1.);
+            let [full, _] = wall.height(cap, plane);
+            let clipped = wall.clipped(cap, plane, side).unwrap();
+            assert!((clipped.mid() - left).abs() < 1e-12 && full.lo > 0.0117);
+            let [a, v] = wall.wedge([clipped, full], cap, n).unwrap();
+            assert!(a >= area * 0.999 && v >= volume * 0.999, "{a} {v}");
+            // Its rectangle is as wide as the whole disk is past the plane.
+            assert!(a < 1e-4 && v < 1e-9, "{a} {v}");
+            // A plane along the axis leaves no wedge over the disk.
+            assert!(wall.wedge([clipped, full], cap, Vec3::X).is_none());
+            [a, v]
+        });
+        for (up, down) in said[0].iter().zip(&said[1]) {
+            assert!((up - down).abs() <= 1e-6 * up, "{said:?}");
         }
     }
 
@@ -306,7 +423,7 @@ mod tests {
                     ),
                     (Point3::new(s * (near + 16.), 0., 0.), z * s),
                 ];
-                let [area, bound] = wall.segment(depth.into(), x, caps);
+                let [area, bound] = wall.segment(depth.into(), x, caps).unwrap();
                 assert!(area >= flat * (1. - 1e-12), "{area} {flat}");
                 assert!(area <= flat * (1. + 1e-6), "{area} {flat}");
                 assert!(bound >= flat * depth * (1. - 1e-12));

@@ -1197,3 +1197,75 @@ fn a_wide_groups_ring_is_read_unsplit() {
     assert_eq!(ring(true, &[]), "read [0, 1]");
     assert_eq!(ring(true, &[1]), "refused");
 }
+
+/// Row PF7021: `(2s - 1)^2 - (1 - n) + 0.36 t`, `n = 4e-4`, a graph over `s` that crosses `t = 0` a distance
+/// 1e-4 from either corner, inside the window a crossing there may be taken at the corner in, and
+/// `t = 1` near `s = 0.1` and `0.9`; between those it is past the square. Its zeros in the square are
+/// two arcs, one at each side. They were lost, and the two crossings of `t = 1` joined along it, where
+/// the field is `-0.64` in the middle. The square turned over and its axes changed, either sign.
+#[test]
+fn a_graph_that_crosses_a_side_beside_both_its_corners_is_two_arcs() {
+    let s = flat_square();
+    let over = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
+    let tol = Length::from_mm(1e-3);
+    let n = 4e-4;
+    let value = |x: f64, y: f64| (2.0 * x - 1.0) * (2.0 * x - 1.0) - (1.0 - n) + 0.36 * y;
+    let mut wrong = Vec::new();
+    for case in 0..8 {
+        let (flip, swap, sign) = (
+            case & 1 != 0,
+            case & 2 != 0,
+            if case & 4 == 0 { 1.0 } else { -1.0 },
+        );
+        // (2s - 1)^2 in Bernstein form is [1, -1, 1].
+        let rows = [1.0, -1.0, 1.0].map(|q: f64| {
+            let row = [q - (1.0 - n), q - (1.0 - n) + 0.36].map(|c| sign * c);
+            if flip { [row[1], row[0]] } else { row }
+        });
+        let g = field(rows, 1e-15);
+        let g = if swap { transpose(&g).unwrap() } else { g };
+        let got = trace_zeros(
+            &s,
+            &over,
+            [(over, g)],
+            tol,
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap()
+        .unwrap();
+        let back = |uv: Point2| {
+            let (x, y) = if swap { (uv.y, uv.x) } else { (uv.x, uv.y) };
+            (x, if flip { 1.0 - y } else { y })
+        };
+        // The slope of the field along `t` is 0.36, across it at most 4: a point within the
+        // tolerance of the zeros has no larger a value.
+        let near = got
+            .iter()
+            .flat_map(|c| &c.verts)
+            .map(|v| back(v.0))
+            .all(|(x, y)| value(x, y).abs() <= 5.0 * tol.mm());
+        let mut spans: Vec<[f64; 2]> = got
+            .iter()
+            .map(|c| {
+                let [p, q] = [c.verts.first(), c.verts.last()].map(|v| back(v.unwrap().0));
+                assert!(!c.closed);
+                assert!((p.1 - q.1).abs() > 1.0 - 2e-3, "{case}: {p:?} {q:?}");
+                [p.0.min(q.0), p.0.max(q.0)]
+            })
+            .collect();
+        spans.sort_by(|a, b| a[0].total_cmp(&b[0]));
+        let half = 0.5 * (0.64_f64 - n).sqrt();
+        let want = [[1e-4, 0.5 - half], [0.5 + half, 1.0 - 1e-4]];
+        let right = spans.len() == 2
+            && spans
+                .iter()
+                .flatten()
+                .zip(want.iter().flatten())
+                .all(|(a, b)| (a - b).abs() <= tol.mm());
+        if !(near && right) {
+            wrong.push((case, near, spans));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:?}");
+}

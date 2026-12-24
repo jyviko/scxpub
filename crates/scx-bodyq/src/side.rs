@@ -26,7 +26,9 @@
 //! - **A tangency** ([`Contact::Tangent`], SS4's one tangent piece where the surfaces part by
 //!   no more than the tolerance): the sign of `b` on both sides. A sample decides when `b`
 //!   is clear of rounding against the two curvatures; when it is not, the surfaces agree to
-//!   second order across the curve and no side is read.
+//!   second order across the curve and no side is read. Where the point is one of two crossings
+//!   the tangency stands for and a face ends before the surfaces part by coincidence past the
+//!   other, that side is not clear, and the other one is.
 //!
 //! Samples are taken at the span's middle, then its quarters, then its eighths (at most 7,
 //! as BO2's); the first that decides answers. None deciding is
@@ -80,6 +82,10 @@ pub struct Sides {
     pub left: RegionId,
     /// The other body's region the face lies in on its right.
     pub right: RegionId,
+    /// Whether each side, left then right, is clear. One is not where a face ends before the two
+    /// surfaces part there (the module's note on a tangency): the region is then the one past
+    /// where they part, which the face may not reach.
+    pub clear: [bool; 2],
 }
 
 /// The sample fractions of a span, in order: the middle, the quarters, the eighths (BO2's).
@@ -114,9 +120,13 @@ pub fn sides_along<S: Stage>(
     let f = Sheet::of(face)?;
     let g = Sheet::of(other)?;
     match sides_on(&f, &g, along, budget, stop)? {
-        Some([left, right]) => Ok(Sides {
+        Some(Read {
+            sides: [left, right],
+            clear,
+        }) => Ok(Sides {
             left: other.shell(left).region().id(),
             right: other.shell(right).region().id(),
+            clear,
         }),
         None => Err(no_clear_side(face, other)),
     }
@@ -196,11 +206,27 @@ impl<'a> Sheet<'a> {
             .into_foot();
         Ok(Local::at(self.surface, foot.at))
     }
+
+    /// Whether the window runs on from `at` along the tangent vector `t` to its end, to first
+    /// order (a window of a whole turn runs on past its seam).
+    fn runs_on(&self, at: &Local, t: Vec3) -> bool {
+        let [du, dv] = at.in_partials(t);
+        let d = self.surface.domain();
+        let within = |d: ParamDomain, w: Extent1d, x: f64| {
+            w.contains_value(x, 0.0)
+                || matches!(d, ParamDomain::Periodic { period, .. } if w.length() >= period)
+        };
+        self.window.as_ref().is_none_or(|w| {
+            within(d.u, w.x_interval(), at.at.x + du) && within(d.v, w.y_interval(), at.at.y + dv)
+        })
+    }
 }
 
 /// A surface's normal and second fundamental form at a point.
 #[derive(Debug, Clone, Copy)]
 struct Local {
+    /// The foot, in the surface's uv.
+    at: Point2,
     /// The natural unit normal.
     n: Vec3,
     su: Vec3,
@@ -226,7 +252,7 @@ impl Local {
         let n = s.normal(uv, ABOVE)?.as_vec();
         Self::form(s, uv).or_else(|| {
             let shape = Self::form(s, inward(s, uv))?;
-            Some(Self { n, ..shape })
+            Some(Self { at: uv, n, ..shape })
         })
     }
 
@@ -242,6 +268,7 @@ impl Local {
             return None;
         }
         Some(Self {
+            at: uv,
             n,
             su,
             sv,
@@ -255,11 +282,18 @@ impl Local {
         })
     }
 
+    /// The tangent vector `t` in the partials (its part along the normal is ignored).
+    fn in_partials(&self, t: Vec3) -> [f64; 2] {
+        let (tu, tv) = (t.dot(self.su), t.dot(self.sv));
+        [
+            (self.g * tu - self.f * tv) / self.det,
+            (self.e * tv - self.f * tu) / self.det,
+        ]
+    }
+
     /// `II(t, t)` for a tangent vector `t` (its part along the normal is ignored).
     fn second(&self, t: Vec3) -> f64 {
-        let (tu, tv) = (t.dot(self.su), t.dot(self.sv));
-        let alpha = (self.g * tu - self.f * tv) / self.det;
-        let beta = (self.e * tv - self.f * tu) / self.det;
+        let [alpha, beta] = self.in_partials(t);
         alpha * alpha * self.l + 2.0 * alpha * beta * self.m + beta * beta * self.nn
     }
 }
@@ -289,15 +323,23 @@ const fn side_of(positive: bool) -> FaceSide {
     }
 }
 
-/// The side of `g` that `f` lies on, left then right, along `along`; `None` when no sample
-/// decides.
+/// The sides of `g` that a face lies on, left then right, and whether each is clear
+/// ([`Sides::clear`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Read {
+    pub(crate) sides: [FaceSide; 2],
+    pub(crate) clear: [bool; 2],
+}
+
+/// The side of `g` that `f` lies on, left then right, along `along`, and whether each is
+/// clear ([`Sides::clear`]); `None` when no sample decides.
 pub(crate) fn sides_on(
     f: &Sheet<'_>,
     g: &Sheet<'_>,
     along: &Along<'_>,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Option<[FaceSide; 2]>, BodyqError> {
+) -> Result<Option<Read>, BodyqError> {
     let c = along.coincidence.mm().max(0.0);
     let (t0, len) = (along.span.min(), along.span.length());
     for k in SAMPLES {
@@ -328,13 +370,32 @@ pub(crate) fn sides_on(
             // that clearly crosses at the sample is read as the crossing it is.
             Contact::Transversal | Contact::Tangent if clear => {
                 let left = side_of(a > 0.0);
-                return Ok(Some([left, left.other()]));
+                return Ok(Some(Read {
+                    sides: [left, left.other()],
+                    clear: [true; 2],
+                }));
             }
             Contact::Transversal => {}
             Contact::Tangent => {
+                // PF7411: a sample past what the point's error turns the normals by is one
+                // crossing of two that part by no more than `c` between them. Towards the
+                // second the side is `b`'s only past it, where the surfaces part by `c`: where a
+                // face ends before that (a spline wall whose rim is the second crossing) that
+                // side is not clear. Away from it the surfaces part at once, `b`'s way.
+                let mut clear = [true; 2];
+                if a.abs() > curvature * c && b != 0.0 {
+                    let past = -0.5 * a / b * (1.0 + (1.0 + 4.0 * b.abs() * c / (a * a)).sqrt());
+                    if !f.runs_on(&lf, w * past) || !g.runs_on(&lg, wg * past) {
+                        // `w` points to the left
+                        clear = [past < 0.0, past > 0.0];
+                    }
+                }
                 if b.abs() > ROUNDING * curvature {
                     let both = side_of(b > 0.0);
-                    return Ok(Some([both, both]));
+                    return Ok(Some(Read {
+                        sides: [both; 2],
+                        clear,
+                    }));
                 }
             }
         }

@@ -1507,9 +1507,11 @@ fn own_deferrals(body: &Brep, only: Option<&[EdgeId]>) -> Vec<(Entity, Owed)> {
         if only.is_some_and(|only| !only.contains(&e.id())) {
             continue;
         }
-        if let Some(owed) = e.accuracy().and_then(|r| r.basis.deferred()) {
-            out.push((Entity::Edge(e.id()), owed));
-        }
+        let owed = e
+            .accuracy()
+            .into_iter()
+            .flat_map(|r| r.basis.debts().deferred());
+        out.extend(owed.map(|owed| (Entity::Edge(e.id()), owed)));
         ends.insert(e.start().id());
         ends.insert(e.end().id());
     }
@@ -1517,9 +1519,11 @@ fn own_deferrals(body: &Brep, only: Option<&[EdgeId]>) -> Vec<(Entity, Owed)> {
         if only.is_some() && !ends.contains(&v.id()) {
             continue;
         }
-        if let Some(owed) = v.accuracy().and_then(|r| r.basis.deferred()) {
-            out.push((Entity::Vertex(v.id()), owed));
-        }
+        let owed = v
+            .accuracy()
+            .into_iter()
+            .flat_map(|r| r.basis.debts().deferred());
+        out.extend(owed.map(|owed| (Entity::Vertex(v.id()), owed)));
     }
     out
 }

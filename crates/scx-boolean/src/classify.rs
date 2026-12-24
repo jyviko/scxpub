@@ -428,6 +428,7 @@ fn classify_pieces(
     }
     // Seeds.
     let mut parts: [BTreeMap<FaceId, Parts>; 2] = Default::default();
+    let mut unclear: Vec<(FaceId, Class)> = Vec::new();
     for (s, &edge) in ff.sections.iter().zip(&m.sections) {
         // A section folded into the lying piece it doubled (`PF2794`) is that piece's edge
         // now, which seeds nothing (below); so is a weld's curve (PF2785).
@@ -495,12 +496,31 @@ fn classify_pieces(
             };
             let other = ops.of(side.other());
             for f in mine_fins {
-                let r = match f.sense {
-                    Sense::Forward => sides.left,
-                    Sense::Reversed => sides.right,
+                let [left, right] = sides.clear;
+                let (r, clear) = match f.sense {
+                    Sense::Forward => (sides.left, left),
+                    Sense::Reversed => (sides.right, right),
                 };
-                put(&mut answer, &owner, &mut set, f.face, class_of(other, r))?;
+                let class = class_of(other, r);
+                if clear {
+                    put(&mut answer, &owner, &mut set, f.face, class)?;
+                } else {
+                    unclear.push((f.face, class));
+                }
             }
+        }
+    }
+    // PF7411: a side the faces end on before they part there seeds only a component that no clear
+    // side does (two walls whose own seams are their touch). A classifiable edge midpoint can
+    // contradict it below, as it can any seed; where there is none, nothing does.
+    let seeded: BTreeSet<FaceId> = unclear
+        .iter()
+        .map(|&(f, _)| set.root(f))
+        .filter(|r| answer.contains_key(r))
+        .collect();
+    for (f, class) in unclear {
+        if !seeded.contains(&set.root(f)) {
+            put(&mut answer, &owner, &mut set, f, class)?;
         }
     }
     // Each seeded component checked by one point (§14.35): a seed that reads the wrong
@@ -1994,8 +2014,8 @@ fn strips(
                 let (Some(sa), Some(sb)) = (ops.a.face(ga), ops.b.face(gb)) else {
                     continue;
                 };
-                // A cylinder against a plane or a cylinder, a net or a ball against a plane, or both
-                // planes, read before the edges: no other pair is a strip.
+                // One of the two a cylinder, or one a plane, read before the edges: no other
+                // pair is a strip.
                 let read = match (sa.surface(), sb.surface()) {
                     (Surface::Cylinder(c), s @ (Surface::Cylinder(_) | Surface::Plane(_))) => {
                         Read::Wall(c, pa, s)
@@ -2011,8 +2031,8 @@ fn strips(
                         continue;
                     }
                     (Surface::Plane(p), Surface::Plane(q)) => Read::Flat(pa, p, q),
-                    (s @ Surface::Nurbs(_), Surface::Plane(p)) => Read::Net(s, pa, p),
-                    (Surface::Plane(p), s @ Surface::Nurbs(_)) => Read::Net(s, pb, p),
+                    (s, Surface::Plane(p)) => Read::Bent(s, pa, p),
+                    (Surface::Plane(p), s) => Read::Bent(s, pb, p),
                     _ => continue,
                 };
                 if edges(pa) != edges(pb) {
@@ -2021,7 +2041,7 @@ fn strips(
                 // Over the piece's own uv enclosure, not its pcurves' box: a rim charted on
                 // the cylinder through turned frames boxes 16 times wider than the 4e-3 strip
                 // it bounds, a gap of 3e-4 for 3.8e-6 (`PF2716`, SolidCraft's fuzz seed 185).
-                // A net's strip is read at the reach its crossings were: the records of the
+                // A bent piece's strip is read at the reach its crossings were: the records of the
                 // rims beside the piece count too, as stage 4 counted them ([`piece_reach`]).
                 // Read at the faces' own, a dip past the zone under a rim recorded wider was
                 // no strip, and went with no record (PF6749).
@@ -2033,15 +2053,10 @@ fn strips(
                         .and_then(|f| strip_gap(walk, &f.uv_enclosure()?, to)),
                     Read::Flat(piece, own, to) => flat_gap(&m.draft, piece, own, to),
                     Read::Ball(pieces, plane, ball) => ball_gap(&m.draft, pieces, plane, ball),
-                    Read::Net(s, piece, to) => m.draft.face(piece).and_then(|f| {
-                        // one loop each: a disc over a disc (`net_gap`)
-                        let disc = |p: FaceId| m.draft.face(p).map(|f| f.loops().len()) == Some(1);
-                        if !(disc(pa) && disc(pb)) {
-                            return None;
-                        }
+                    Read::Bent(s, piece, to) => m.draft.face(piece).and_then(|f| {
                         let uv = f.uv_enclosure()?;
                         reach = piece_reach(ops, sa, sb, &s.box_over(uv)?);
-                        net_gap(s, uv, to, reach)
+                        bent_gap(s, uv, to, reach)
                     }),
                 };
                 let Some((gap, with)) = gap else {
@@ -2085,13 +2100,13 @@ type ApartPairs = BTreeSet<([FaceId; 2], usize)>;
 type StripGaps = BTreeMap<[FaceId; 2], f64>;
 
 /// How a pair of pieces is read as a strip: a cylinder's piece against a plane or a
-/// cylinder, a plane's piece against a plane, a net's piece against a plane, or a plane's piece
-/// and a ball's.
+/// cylinder, a plane's piece against a plane, a plane's piece and a ball's, or a piece of any other
+/// surface against a plane.
 enum Read<'a> {
     Wall(&'a Cylinder, FaceId, &'a Surface),
     Flat(FaceId, &'a Plane, &'a Plane),
-    Net(&'a Surface, FaceId, &'a Plane),
     Ball([FaceId; 2], &'a Plane, &'a Sphere),
+    Bent(&'a Surface, FaceId, &'a Plane),
 }
 
 /// The farthest any point of the plane's piece lies from the ball `ball`, and whether the two
@@ -2216,8 +2231,8 @@ fn from_point(l: &Line, t: f64, p: Point3) -> [Ivl; 3] {
     })
 }
 
-/// The cells a net's strip is read over at most ([`net_gap`]).
-const NET_CELLS: usize = 256;
+/// The cells a bent piece is read over at most ([`bent_gap`]).
+const BENT_CELLS: usize = 256;
 
 /// `(su x sv) . n` of `s` over `uv`, enclosed: of one sign where `s` faces one way along `n` there.
 fn facing_over(s: &Surface, uv: Extent2d, n: Vec3) -> Option<Ivl> {
@@ -2229,26 +2244,32 @@ fn facing_over(s: &Surface, uv: Extent2d, n: Vec3) -> Option<Ivl> {
     Some(x * Ivl::from(n.x) + y * Ivl::from(n.y) + z * Ivl::from(n.z))
 }
 
-/// The farthest any point of the net `s` over `uv` lies from the plane `to`, and whether their
-/// normals agree; `None` where that is not proved within `reach`, or the net is not proved to face
-/// one way along the plane's normal all over `uv`.
+/// The farthest any point of `s` over `uv` lies from the plane `to`, and whether their normals
+/// agree; `None` where that is not proved within `reach`, or `s` is not proved to face one way
+/// along the plane's normal all over `uv`. For every surface but a plane, a cylinder and a ball,
+/// which have readings of their own: a net, a cone, a torus, a blend. The pin's `face_gap_to_plane`
+/// (#17118, and #25632 for a spline patch and a revolution) bounds the net cut to the face's extent
+/// and asks nothing of its folds.
 ///
 /// A wall that dips into a plane by less than the coincidence and leaves it again crosses it in
 /// two lines, and between them the wall's strip and the plane's are one place, as a cylinder's
-/// are ([`strip_gap`]; PF6749: a cylinder on nets 5e-6 into a block's top). The bound is
+/// are ([`strip_gap`]; PF6749: a cylinder on nets 5e-6 into a block's top). So are they between a
+/// spline wall's rim in the plane and its crossing beside it (PF7411). The bound is
 /// [`plane_far`]'s over each cell of `uv`, a cell halved across the direction it changes its
 /// height more along until it is within `reach`: over one box it is up to three times a dip's
 /// depth, over cells the depth itself but for the last cell's width.
 ///
-/// It bounds the plane's strip from the net's too. The two have the same edges, and the net's strip
-/// is read only with one loop, a disc. Facing one way everywhere (`su x sv` against the normal,
-/// enclosed over each cell), the net set straight down on the plane folds nowhere, and its boundary
-/// goes once round the plane's strip: it covers that strip once, a point of the net's over each
-/// point of it, no farther than the bound (but for the edges' own recorded gaps). A disc within the
+/// It bounds the plane's strip from the wall's too, the two having the same edges. Facing one way
+/// everywhere (`su x sv` against the normal, enclosed over each cell), the wall set straight down
+/// on the plane folds nowhere, so each point of the plane has as many of the wall's over it as its
+/// boundary turns round it: none outside the plane's strip, one in it, and none or two in each of
+/// its holes. Counted by Euler's characteristic, `1 - k` for a piece with `k` holes, a hole with two
+/// over it leaves the wall more than a piece with those edges can have. So the wall covers the strip
+/// once, no farther off than the bound (but for the edges' own recorded gaps). A disc within the
 /// reach that folds over covers part of the plane three times, and the way it faces at one point says
 /// nothing of the rest (PF6749).
-// perf: one partials box a cell, for a net's piece and a plane's bounded by the same edges.
-fn net_gap(s: &Surface, uv: Extent2d, to: &Plane, reach: f64) -> Option<(f64, bool)> {
+// perf: one partials box a cell, for a bent piece and a plane's bounded by the same edges.
+fn bent_gap(s: &Surface, uv: Extent2d, to: &Plane, reach: f64) -> Option<(f64, bool)> {
     let plane = Surface::Plane(*to);
     let normal = to.frame().z();
     let mut cells = vec![uv];
@@ -2259,7 +2280,7 @@ fn net_gap(s: &Surface, uv: Extent2d, to: &Plane, reach: f64) -> Option<(f64, bo
     };
     while let Some(cell) = cells.pop() {
         read += 1;
-        if read > NET_CELLS {
+        if read > BENT_CELLS {
             return None;
         }
         let (far, j) = (plane_far(s, cell, &plane)?, s.jet1_over(cell)?);
