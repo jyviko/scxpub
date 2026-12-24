@@ -638,6 +638,7 @@ fn draft_made(
         finish: Finish::Oriented,
         open: BTreeSet::new(),
         inverts: false,
+        passing: false,
         reaches: BTreeMap::new(),
         pinches: crate::replace::Pinches::Part,
         definitions: Vec::new(),
@@ -1545,6 +1546,7 @@ fn break_through(
         held: crate::delete::Held::WORLD,
         open: BTreeSet::new(),
         inverts: false,
+        passing: false,
         cut: BTreeSet::new(),
         distances: crate::delete::Distances::Automatic,
     };

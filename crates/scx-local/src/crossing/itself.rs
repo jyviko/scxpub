@@ -371,6 +371,7 @@ fn resolve_face(
         held: crate::delete::Held::WORLD,
         open: BTreeSet::new(),
         inverts: false,
+        passing: false,
         cut: BTreeSet::new(),
         distances: crate::delete::Distances::Automatic,
     };

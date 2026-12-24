@@ -815,6 +815,7 @@ fn planning<'a, 'b>(
         held: Held::WORLD,
         open: BTreeSet::new(),
         inverts: false,
+        passing: false,
         cut: BTreeSet::new(),
         distances,
     }

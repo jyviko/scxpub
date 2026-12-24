@@ -110,7 +110,8 @@ pub(super) fn plane(s: &Surface) -> Option<(Point3, Vec3)> {
 }
 
 impl Work<'_, '_> {
-    /// The squeezes and flips of the touched edges, `vertices` their ends' new places
+    /// The squeezes and flips of the touched edges, or of the changed ones alone
+    /// ([`Work::passing`]), `vertices` their ends' new places
     /// (module docs). A flip's ends are moved to `p` and `q` in `vertices`.
     pub(super) fn reshape(
         &self,
@@ -122,7 +123,7 @@ impl Work<'_, '_> {
         let body = self.body;
         let mut out = Reshape::default();
         let mut flips: Vec<Flip> = Vec::new();
-        for &e in touched {
+        for &e in if self.passing { touched } else { changed } {
             let edge = body.edge(e).ok_or_else(|| absent(e.into()))?;
             let [v0, v1] = edge.geometry().ends;
             // An end another change places (a split or a step) is decided there.

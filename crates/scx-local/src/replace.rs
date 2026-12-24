@@ -732,6 +732,7 @@ fn replace_judged(
         finish,
         open,
         inverts,
+        passing: true,
         reaches,
         pinches,
         definitions,
@@ -888,6 +889,7 @@ pub fn replace_faces_given(
         finish: Finish::Oriented,
         open: BTreeSet::new(),
         inverts: false,
+        passing: true,
         reaches: BTreeMap::new(),
         pinches: Pinches::Part,
         definitions: Vec::new(),
@@ -917,6 +919,9 @@ pub(crate) struct Known {
     /// Whether an edge whose new ends come in the other order runs the other way
     /// ([`Work::inverts`]).
     pub(crate) inverts: bool,
+    /// Whether an edge the change leaves on its line may close or flip as well
+    /// ([`Work::passing`]).
+    pub(crate) passing: bool,
     /// The margins the caller sizes its faces' sections by ([`replace_faces_opened`]).
     pub(crate) reaches: BTreeMap<FaceId, f64>,
     /// Whether a replaced face's touches are parted up front ([`Offsetting`]).
@@ -978,6 +983,7 @@ pub(crate) fn replace_carrying(
         finish: Finish::Oriented,
         open: BTreeSet::new(),
         inverts: false,
+        passing: true,
         reaches: BTreeMap::new(),
         pinches: Pinches::Part,
         definitions: Vec::new(),
@@ -1439,6 +1445,7 @@ fn replace_core(
         // kept for another run (the seams' second try, `seams_turned_clear`)
         open: known.open.clone(),
         inverts: known.inverts,
+        passing: known.passing,
         cut: BTreeSet::new(),
         distances: crate::delete::Distances::Automatic,
         wide: BTreeMap::new(),
@@ -2381,6 +2388,10 @@ pub(crate) struct Work<'a, 'b> {
     /// (`crate::resolve_plane_loops_crossing_themselves`). Elsewhere such an edge does not
     /// close the gap, as before.
     pub(crate) inverts: bool,
+    /// Whether an edge between two faces that stay is looked at too where one of its ends
+    /// passes the other ([`flip`]). Not for a draft: it takes rounds off first and lays them
+    /// on the drafted edges again, and those are then not the edges they were on.
+    pub(crate) passing: bool,
     /// The vertices placed where neighbours' new surfaces cut an edge's section (the pin's
     /// trim points that are cuts), not carried, capped, split or kept ([`Work::inverts`]).
     pub(crate) cut: BTreeSet<VertexId>,
@@ -7431,6 +7442,7 @@ mod reach_extent_tests {
             held: crate::delete::Held::WORLD,
             open: BTreeSet::from([open]),
             inverts: false,
+            passing: false,
             cut: BTreeSet::new(),
             distances: crate::delete::Distances::Automatic,
         }
@@ -7786,6 +7798,7 @@ mod reach_extent_tests {
             held: crate::delete::Held::WORLD,
             open: BTreeSet::new(),
             inverts: false,
+            passing: false,
             cut: BTreeSet::new(),
             distances: crate::delete::Distances::Automatic,
         };
