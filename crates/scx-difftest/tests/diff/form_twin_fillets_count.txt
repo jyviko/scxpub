@@ -7,6 +7,8 @@
 # PF7313: pt/pt-12643e9c2fce47b2#0 (held until PF6562; faces 1 and 2 undecided, the body is right)
 # PF7781: pt/pt-2c58aabc3a03bb86#0 pt/pt-2d619fe3a9a5b5b1#0 pt/pt-4fb114c9a10ba060#0 pt/pt-5c23c79e0e38e0be#0 pt/pt-d3a6d89a7f2474f8#0 (built at a wrong area until 12-23)
 # PF7783: 4055-chamfer-bar-edge-over-joined-pin#3 (built at a wrong volume until 12-24)
+# PF8090: pt/pt-27e0da6e3b34640f#0 report-peg-concave-round-then-front-round-r2#3 (the same bodies as when they read held: the exact ones became Full-clean with PF7317, which shows the nets' one undecided pair; the volumes are right)
+# PF8091: bt/20176-fillet-stem-foot-over-narrow-corner-rounds-r1-998#8 (no prior record, refused on every revision checked, as its r 1.9)
 # differs PF6008: 11991-chamfer-cylinder-edge-ending-on-a-round-tangent-line#0 cov-fillet-section-chamfer-pipe-on-plate-2#3 pt/pt-2a9feb56ac5daa17#0 pt/pt-4952074070b19a50#0 pt/pt-7185e676043b4b4c#0 pt/pt-ac68784778b51b6f#0 pt/pt-fb315feef96198d4#0
 # differs PF6876: 32020-chamfer-ball-pocket-ends-meet-at-side-x-plus#4 32020-chamfer-ball-pocket-ends-meet-at-side-y-minus#4 32020-chamfer-ball-pocket-ends-meet-at-side-y-plus#4 32020-chamfer-ball-pocket-ends-meet-beside-seam#4
 # differs PF6877: pt/pt-a324a057b28c50aa#0
@@ -318,6 +320,7 @@ bt/19949-fillet-stem-foot-over-narrow-corner-rounds-r8#5 held
 bt/20176-fillet-stem-foot-over-narrow-corner-rounds-r1-9#5 held
 bt/20176-fillet-stem-foot-over-narrow-corner-rounds-r1-9#8 refuses trace_station (along the edge: the station at t = 0.08503505705593914 is not proved (residual 0.46259475274100403))
 bt/20176-fillet-stem-foot-over-narrow-corner-rounds-r1-998#5 held
+bt/20176-fillet-stem-foot-over-narrow-corner-rounds-r1-998#8 refuses trace_station (along the edge: the station at t = 0.08503505705593914 is not proved (residual 0.4900203181246462))
 bt/20515-chamfer-bar-top-end-edge-over-a-pocket-d5#11 held
 bt/20515-chamfer-bar-top-end-edge-over-a-pocket-d5#14 held
 bt/20515-chamfer-bar-top-end-edge-over-a-pocket-d5#17 held
@@ -725,7 +728,7 @@ pt/pt-273d782601099a86#0 held
 pt/pt-279bbc6fd03917da#0 invalid 1 undecided, first SsiRefused { a: FaceId(7), b: FaceId(11), cause: Unresolved { at: Point3 { x: -36.00000000000116, y: -89.99999667261002, z: 9.999974729987247 }, size: Length(5.0540025506862...
 pt/pt-27a2c0d4b7dd15a1#0 refuses blend_loop
 pt/pt-27df67a7ad206b58#0 held (kept 1 faces)
-pt/pt-27e0da6e3b34640f#0 held (base not Full-clean)
+pt/pt-27e0da6e3b34640f#0 invalid 1 undecided, first SsiRefused { a: FaceId(7), b: FaceId(11), cause: Unresolved { at: Point3 { x: -36.00000000000119, y: -89.99999659807476, z: 9.999974729987247 }, size: Length(5.0540025506862...
 pt/pt-281f098ab365385c#0 held
 pt/pt-2843158d623f9f68#0 held
 pt/pt-2858c1a450fa4a54#0 invalid 2 undecided, first SsiRefused { a: FaceId(6), b: FaceId(7), cause: Unresolved { at: Point3 { x: -0.8111063029930217, y: -0.33323953735744716, z: 0.42624286033526326 }, size: Length(9.999899234...
@@ -2076,7 +2079,7 @@ report-fillet-corner-after-round-running-into-cylinder-solver-residues#3 refuses
 report-fillet-edge-tangent-at-one-end-into-cylinder#3 held
 report-peg-concave-chamfer-d2#3 held
 report-peg-concave-round-r3-then-front-round-r1-5#3 invalid 1 undecided, first SsiRefused { a: FaceId(4), b: FaceId(9), cause: Unresolved { at: Point3 { x: 39.999975723384374, y: 7.366570328558814e-11, z: 12.999977392689065 }, size: Length(4.8553231266...
-report-peg-concave-round-then-front-round-r2#3 held (base not Full-clean)
+report-peg-concave-round-then-front-round-r2#3 invalid 1 undecided, first SsiRefused { a: FaceId(4), b: FaceId(9), cause: Unresolved { at: Point3 { x: 39.999975723384374, y: 7.365859785823055e-11, z: 11.999974865923537 }, size: Length(5.0268152923...
 report-peg-front-and-concave-chamfers-together-d2#3 invalid 1 undecided, first SsiRefused { a: FaceId(5), b: FaceId(8), cause: Unresolved { at: Point3 { x: 33.44255175175658, y: 3.417438219578007, z: 11.999999998075548 }, size: Length(9.830475944383466...
 report-peg-front-and-concave-rounds-together-r2#5 refuses blend_rails_cross
 report-peg-front-and-concave-rounds-together-r5#5 refuses blend_corner_solve
