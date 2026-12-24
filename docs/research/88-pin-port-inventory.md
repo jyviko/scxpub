@@ -152805,4 +152805,7 @@ pin-shape: none.
   and all the surface outside is farther, the foot's rounding counted.
 - Newton ends where its step is small beside the longer parameter, so beside a `v` of 2^50 it stopped 4.96e-4 off the foot. That rule is shared with the fits and the hits
   and stays; such a foot is not proved, and the whole surface is searched.
+- The search's halving labels a piece's middle by the midpoint rounded and halves its net at exactly 1/2, and a piece with no floating point value inside becomes its two edges. On a knot span
+  three values long that dropped a point of the surface, and a foot 1/16 off was proved the nearest. The proof keeps intervals that hold where each piece's net ends (`Ends`) and
+  gives up at a piece that would become its edges (`Piece::collapses`). The other searches that halve so are as they were: PF7831.
 - sampled: none new. retries: none; the whole search where the proof fails. splits: none. No pin function was ported.

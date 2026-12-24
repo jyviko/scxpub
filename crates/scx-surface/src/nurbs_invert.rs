@@ -90,6 +90,7 @@ use scx_algo::bernstein::{Bernstein2, Bounded};
 use scx_num::budget::{Budget, Exhausted, Stop};
 use scx_num::cert::Licence;
 use scx_num::certified::gamma;
+use scx_num::eft::two_sum;
 use scx_num::extent2d::Extent2d;
 use scx_num::interval::{Ivl, norm3_upper};
 use scx_num::jet::SurfaceJet;
@@ -444,7 +445,9 @@ const FOOT_OFF: f64 = 1e-9;
 ///   enclosed over the box, make a positive definite matrix), so it has one minimum there;
 /// - `uv` is at that minimum ([`Convex::settled`]): where Newton stopped is not taken for it;
 /// - every point of the surface outside the box is farther from `p` than the point at `uv` is,
-///   its rounding included (the bounds of the search), so the minimum is the surface's.
+///   its rounding included (the bounds of the search), so the minimum is the surface's. A part
+///   of it is in the box where all its parameters are ([`Ends`]), and one that may be as near
+///   and has no floating point parameter to halve it at is not shown farther.
 ///
 /// `false` proves nothing: beside a pole, a fold, a seam or a crease one or the other fails.
 fn sole_foot(
@@ -494,7 +497,6 @@ fn sole_foot(
         return Ok(false);
     };
     let [u, v] = convex.over;
-    let inside = |b: &Piece| u.lo <= b.lo.x && b.hi.x <= u.hi && v.lo <= b.lo.y && b.hi.y <= v.hi;
 
     let tree = n.patch_tree();
     if tree.nodes().is_empty() {
@@ -524,14 +526,15 @@ fn sole_foot(
             if work.len() >= SOLE_PIECES {
                 return Ok(false);
             }
-            work.push(Piece::of_patch(&patch, p)?);
+            let piece = Piece::of_patch(&patch, p)?;
+            work.push((Ends::of_patch(&piece), piece));
         }
     }
     let mut tested = 0_usize;
-    while let Some(piece) = work.pop() {
+    while let Some((ends, piece)) = work.pop() {
         budget.charge(1).map_err(Halt::Exhausted)?;
         stop.check().map_err(|_| Halt::Stopped)?;
-        if piece.lb_sq > d_sq || inside(&piece) {
+        if piece.lb_sq > d_sq || ends.within(convex.over) {
             continue;
         }
         tested += 1;
@@ -539,16 +542,81 @@ fn sole_foot(
         let nearer = |&(sq, at): &(f64, Point2)| {
             sq <= d_sq && !(u.lo <= at.x && at.x <= u.hi && v.lo <= at.y && at.y <= v.hi)
         };
-        if tested > SOLE_PIECES || piece.corners().iter().any(nearer) {
+        // A piece that would collapse leaves out all it holds between its two edges.
+        if tested > SOLE_PIECES || piece.collapses() || piece.corners().iter().any(nearer) {
             return Ok(false);
         }
         let parts = piece.split()?;
         if parts.is_empty() {
             return Ok(false);
         }
-        work.extend(parts);
+        work.extend(
+            parts
+                .into_iter()
+                .map(|part| (ends.of_part(&piece, &part), part)),
+        );
     }
     Ok(true)
+}
+
+/// Where a piece's ends are in `u` and `v`. Its net is halved at exactly 1/2 and its `lo` and
+/// `hi` at the midpoint rounded, so past one inexact halving they are not where the net ends:
+/// these enclose that.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Ends {
+    lo: [Ivl; 2],
+    hi: [Ivl; 2],
+}
+
+impl Ends {
+    /// A patch ends at its knots.
+    fn of_patch(b: &Piece) -> Self {
+        let at = |t: f64| Ivl::new(t, t);
+        Self {
+            lo: [at(b.lo.x), at(b.lo.y)],
+            hi: [at(b.hi.x), at(b.hi.y)],
+        }
+    }
+
+    /// The ends of `part`, one of the parts `whole`, of these ends, is split to by halving
+    /// (not to its edges, [`Piece::collapses`]): an end it does not share with `whole` is the
+    /// middle.
+    fn of_part(&self, whole: &Piece, part: &Piece) -> Self {
+        // Exact unless the sum was rounded, or its half was (in the subnormals).
+        let middle = |a: Ivl, b: Ivl| {
+            let ((s, e), (t, f)) = (two_sum(a.lo, b.lo), two_sum(a.hi, b.hi));
+            let (lo, hi) = (0.5 * s, 0.5 * t);
+            let (under, over) = (e < 0.0 || 2.0 * lo > s, f > 0.0 || 2.0 * hi < t);
+            Ivl {
+                lo: if under { lo.next_down() } else { lo },
+                hi: if over { hi.next_up() } else { hi },
+            }
+        };
+        let (mu, mv) = (
+            middle(self.lo[0], self.hi[0]),
+            middle(self.lo[1], self.hi[1]),
+        );
+        let or = |same: bool, end: Ivl, mid: Ivl| if same { end } else { mid };
+        Self {
+            lo: [
+                or(part.lo.x == whole.lo.x, self.lo[0], mu),
+                or(part.lo.y == whole.lo.y, self.lo[1], mv),
+            ],
+            hi: [
+                or(part.hi.x == whole.hi.x, self.hi[0], mu),
+                or(part.hi.y == whole.hi.y, self.hi[1], mv),
+            ],
+        }
+    }
+
+    /// Whether all between the ends is in the box `over`.
+    fn within(&self, over: [Ivl; 2]) -> bool {
+        let [u, v] = over;
+        u.lo <= self.lo[0].lo
+            && self.hi[0].hi <= u.hi
+            && v.lo <= self.lo[1].lo
+            && self.hi[1].hi <= v.hi
+    }
 }
 
 /// A box over which half the squared distance from a point to a surface's piece is proved
@@ -1030,6 +1098,21 @@ impl Piece {
         .collect())
     }
 
+    /// The midpoint of the piece's `uv` rectangle, rounded, and whether it is inside it in `u`
+    /// and in `v`: where it is not the parameter is not halved.
+    fn middle(&self) -> (Point2, [bool; 2]) {
+        let m = Point2::new(0.5 * (self.lo.x + self.hi.x), 0.5 * (self.lo.y + self.hi.y));
+        let u = self.lo.x < m.x && m.x < self.hi.x;
+        (m, [u, self.lo.y < m.y && m.y < self.hi.y])
+    }
+
+    /// Whether [`Self::split`] would leave only the piece's two edges in a parameter, and
+    /// nothing of what the surface holds between them.
+    fn collapses(&self) -> bool {
+        let (_, [u, v]) = self.middle();
+        (!u && self.lo.x < self.hi.x) || (!v && self.lo.y < self.hi.y)
+    }
+
     /// The piece halved in the parameter along which its control polygon is more than twice
     /// as long as along the other, else quartered. A parameter whose interval holds no
     /// floating point value inside is not halved: the piece is its two edges in that
@@ -1041,9 +1124,7 @@ impl Piece {
 
     /// [`Self::split`]'s parts [`Self::below`] `target_sq`: a part dropped would not be.
     fn split_below(&self, target_sq: Option<f64>) -> Result<Vec<Self>, Halt> {
-        let m = Point2::new(0.5 * (self.lo.x + self.hi.x), 0.5 * (self.lo.y + self.hi.y));
-        let mut su = self.lo.x < m.x && m.x < self.hi.x;
-        let mut sv = self.lo.y < m.y && m.y < self.hi.y;
+        let (m, [mut su, mut sv]) = self.middle();
         if !su && self.lo.x < self.hi.x {
             return self.edges(true, target_sq);
         }
