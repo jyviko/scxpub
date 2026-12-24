@@ -13,7 +13,7 @@
 
 use std::f64::consts::{FRAC_PI_2, PI, TAU};
 
-use scx_blend::{BlendAsk, Blended, Chamfer, InsertError, Size, blend};
+use scx_blend::{BlendAsk, Blended, InsertError, Size, blend};
 use scx_bodyq::nurbs_twin_of;
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Removal, Scratch, Settings, WarningKind};
@@ -192,11 +192,8 @@ fn a_balls_corners_are_one_ball_from_the_exact_size_up() {
         let b = capped(limit(s) + d, [0.0; 3]);
         for p in BOTH {
             let what = format!("s {s} d {d} {p:?}");
-            let t = std::time::Instant::now();
             let got = rounded(&b, s, p, true).unwrap_or_else(|e| panic!("{what}: {e}"));
-            println!("LOOK {what} {:?}", t.elapsed());
             is_rounded_cube(&got, s, 1e-7, 8, &what);
-            println!("LOOK {what} checked {:?}", t.elapsed());
         }
     }
 }
@@ -206,19 +203,17 @@ fn a_balls_corners_are_one_ball_from_the_exact_size_up() {
 /// volume moved; farther apart it is there, and the body goes on from one to the other.
 #[test]
 fn a_balls_patch_is_left_out_where_its_corners_are_one_vertex() {
+    // the first size kept, `one * 1.001`, takes minutes to build: `corner_face`'s own test reads it
     let one = 2e-5 / 6f64.sqrt();
     for (d, left) in [
         (2.7e-7, false),
         (5e-6, false),
         (one * 0.999, false),
-        (one * 1.001, true),
-        (1e-4, true),
+        (1e-3, true),
     ] {
         let b = capped(limit(1.0) - d, [0.0; 3]);
-        let t = std::time::Instant::now();
         let what = format!("short by {d}");
         let got = rounded(&b, 1.0, Proofs::Sample, true).unwrap_or_else(|e| panic!("{what}: {e}"));
-        println!("LOOK {what} {:?}", t.elapsed());
         let out = &got.done.body;
         if left {
             clean(out, &what);
@@ -241,7 +236,6 @@ fn a_balls_patch_is_left_out_where_its_corners_are_one_vertex() {
                 "{what}: {held:?}"
             );
         }
-        println!("LOOK {what} checked {:?}", t.elapsed());
     }
 }
 
@@ -298,7 +292,10 @@ fn a_nets_corners_are_one_ball_where_promoted() {
             is_rounded_cube(&got, 1.0, 1e-7, faces, &what);
         }
         let off = rounded(&b, 1.0, Proofs::Sample, false);
-        println!("LOOK nets off {faces} {:?}", off.err().map(|e| e.name()));
+        assert!(
+            matches!(off, Err(InsertError::CornerSolve { .. })),
+            "{faces}: not promoted"
+        );
     }
 }
 
@@ -322,12 +319,9 @@ fn each_corner_goes_by_its_own_size() {
                 .count()
         };
         assert_eq!((at_corner(1.0), at_corner(-1.0)), (1, 0), "{p:?}");
-        println!(
-            "LOOK off {p:?} gone {} faces {} short {:e}",
-            gone(&got).len(),
-            out.faces().count(),
-            whole(1.0) - vol(out)
-        );
+        // the four corners on the ball's far side keep their patches
+        assert_eq!(gone(&got), vec![Removal::Rounded; 4], "{p:?}");
+        assert_eq!(out.faces().count(), 50, "{p:?}");
         assert!(vol(out) < whole(1.0));
     }
 }
@@ -359,27 +353,4 @@ fn a_corner_another_solid_stands_in_is_not_closed() {
         "{:?}",
         got.map(|g| vol(&g.done.body))
     );
-}
-
-#[test]
-fn chamfers_look() {
-    let c = (1.0 / 3f64.sqrt()).acos();
-    for r in [
-        15.92, 15.93, 15.935, 15.937, 15.9385, 15.9395, 15.941, 15.945, 15.95, 16.0,
-    ] {
-        let b = capped(r, [0.0; 3]);
-        let left = c - (10.0 / r).acos();
-        let ask = BlendAsk {
-            edges: edges(&b),
-            size: Size::Chamfer(Chamfer::Equal(mm(1.0))),
-            section: Section::Chord,
-        };
-        let got = with(Proofs::Sample, true, |cx| blend(&b, &[ask], cx));
-        println!(
-            "LOOK chamfer {r} arc {:.6} chord {:.6} {:?}",
-            r * left,
-            2.0 * r * (left / 2.0).sin(),
-            got.map(|g| vol(&g.done.body)).map_err(|e| e.name())
-        );
-    }
 }

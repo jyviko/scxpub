@@ -544,3 +544,43 @@ pub(crate) fn warnings(found: &[CornerFace]) -> impl Iterator<Item = Warning> + 
         kind: WarningKind::FeatureRemoved { how: c.removed.how },
     })
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use scx_boolean::{BooleanOp, boolean};
+    use scx_brep::Document;
+    use scx_brep::op::{NoTrace, Scratch, Settings};
+    use scx_num::budget::Stop;
+    use scx_num::frame::Frame;
+    use scx_num::units::Length;
+
+    use super::*;
+
+    /// A ball's patches on a cube's corners are used up while the balls at their vertices, `sqrt(6) d`
+    /// apart at `d` short of the size where they are one, are no farther than twice the resolution.
+    #[test]
+    fn a_patch_is_kept_from_where_its_corners_are_two_vertices() {
+        let doc = Document::default();
+        let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+        let cx = &mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let mm = Length::from_mm;
+        let at = |x: f64| Frame::new(Point3::new(x, x, x), Vec3::Z, Vec3::X).unwrap();
+        let one = 2.0 * doc.resolution().zone().mm() / 6f64.sqrt();
+        for (d, used_up) in [(-0.1, 8), (0.0, 8), (one * 0.999, 8), (one * 1.001, 0)] {
+            let r = 1.0 + 9.0 * 3f64.sqrt() - d;
+            let cube = scx_make::block(&at(-10.0), [mm(20.0); 3], cx).unwrap().body;
+            let ball = scx_make::sphere(&at(0.0), mm(r), cx).unwrap().body;
+            let b = boolean(&cube, &ball, BooleanOp::Intersect, cx)
+                .unwrap()
+                .body;
+            let ask = BlendAsk {
+                edges: b.edges().map(scx_brep::Edge::id).collect(),
+                size: Size::Radius(mm(1.0)),
+                section: Section::Circle,
+            };
+            let (found, nets) = find(&b, &[ask], cx).unwrap();
+            assert_eq!((found.len(), nets.len()), (used_up, 0), "{d}");
+        }
+    }
+}

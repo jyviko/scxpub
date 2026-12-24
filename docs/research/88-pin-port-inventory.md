@@ -161573,6 +161573,7 @@ the corner step refused it (`blend_corner_solve`, `blend_finish`, `blend_too_lar
 - Just short of that size the three balls stand apart. Up to twice the resolution (2e-5 mm) apart, the distance within which the draft makes two vertices one, the patch is left out as
   `FeatureRemoved { Collapsed }` with a bound on the volume moved, `2 pi r^2` times the farthest ball's shift. Before, those sizes failed (`blend_finish`, `blend_pinched`); wider ones build with the patch as before.
 - Not taken: other than three edges, a curved side, a scooped face, unequal radii, corner styles, setbacks and turn rules, another face in the space. The refusals stand.
+- With geometry promotion off a net `P` is not read, as at the ring rounds (PF6508), so the lab's twin `corner_ball_nurbs` stays refused; with it on the nets build the same body.
 - Chamfers are not covered: a chamfer is set back along each face and is no ball's reach, so the arcs' own chamfers take more than the sharp corner's and the body is another one.
 - Sampled: none new. Retries: none. Slow-downs: none; the faces beside asked edges are counted for edges, and only a face of three, all asked at one radius, is read further.
 - Tests: `scx-blend/tests/corner_face_taken.rs`; lab `box_sphere_cap` `corner_ball`, `corner_ball_nurbs`, `corner_ball_past`.
