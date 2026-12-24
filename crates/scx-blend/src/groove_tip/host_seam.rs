@@ -146,7 +146,7 @@ fn stand_ins(body: &Brep, host: &Surface, own: &[Seam]) -> Vec<EdgeId> {
             EdgeShape::Curve { curve, .. } => !own.iter().any(|s| one_circle(&s.curve, curve)),
             EdgeShape::Collapsed => false,
         })
-        .map(|e| e.id())
+        .map(Edge::id)
         .collect()
 }
 
@@ -269,7 +269,8 @@ pub(super) fn put_back(
 ///
 /// # Errors
 ///
-/// [`GrooveTipError::Seam`] where one does not come out.
+/// [`GrooveTipError::Seam`] where one does not come out, and [`GrooveTipError::Boolean`] where the
+/// budget or a stop ends it.
 fn taken_out(
     body: &Brep,
     host: &Surface,
@@ -288,8 +289,7 @@ fn taken_out(
     for &e in &stand {
         let sides: Vec<FaceId> = draft
             .edge(e)
-            .map(|e| e.fins().map(|x| x.face).collect())
-            .unwrap_or_default();
+            .map_or_else(Vec::new, |e| e.fins().map(|x| x.face).collect());
         // (an edge a merge before this one took is no edge any more)
         if let &[a, b] = sides.as_slice()
             && a != b
@@ -318,7 +318,16 @@ fn taken_out(
             draft.remove_vertex(v);
         } else if at == 2 {
             // two lines that are not one curve stay two: `v` is then a corner of the body
-            let _ = draft.join_curves_at_fitting(v, cx.doc, cx.settings.proofs, budget, cx.stop);
+            let join = draft.join_curves_at_fitting(v, cx.doc, cx.settings.proofs, budget, cx.stop);
+            if join.is_err() {
+                // one the budget or a stop cut short was not refused
+                budget
+                    .charge(0)
+                    .map_err(|e| GrooveTipError::Boolean(e.into()))?;
+                cx.stop
+                    .check()
+                    .map_err(|e| GrooveTipError::Boolean(e.into()))?;
+            }
         }
     }
     let (out, changes) = draft
