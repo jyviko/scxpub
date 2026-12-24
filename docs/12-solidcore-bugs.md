@@ -168,6 +168,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`plane-saddle-node-extra-curves`](#plane-saddle-node-extra-curves): a plane through a NURBS saddle's node answers six curves, one of them 0.37 off both surfaces, with or without a knot line through the node.
 - [`pin-chamfer-on-nurbs-faces-cuts-short`](#pin-chamfer-on-nurbs-faces-cuts-short): the chamfered rim of a dimple and notch on exact NURBS faces is built valid with up to 12.7 mm³ too little cut away, where the plain faces build it right.
 - [`pin-edge-between-two-rounds-past-its-resolution`](#pin-edge-between-two-rounds-past-its-resolution): the edge where the two rounds of a cut corner meet leaves both by up to 2.4e-5, past the 1e-5 the body is built to.
+- [`wide-round-nicks-a-peg-on-the-step-side`](#wide-round-nicks-a-peg-on-the-step-side): a round wider than a low step leaves a peg on the step's side loose, and cuts a nick out of the peg.
 
 - [`close-plane-crossings-of-a-path-merged`](#close-plane-crossings-of-a-path-merged): a path that crosses a plane twice within the resolution, as a corner a hair past it does, is said to cross once.
 
@@ -7096,3 +7097,11 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (pin 6fc7c8262c, every fix on, about the origin and at x 2000, the same at both): at L 4.5e-5 refuses all three operations at `dr` 1e-7 and 1e-5 (`Status(1001)`, `NotSolid`); at L 1e-5 refuses all at every `dr` tried, 0 to 1e-3. At L 4.5e-4 and `dr` 1e-5 the union and the difference have the right volume and fail its own check 8 and 4 times ("Face has partially Coincident Edges"). From L 4.5e-4 up it is right everywhere else.
 - scx (PF7179): builds every one at the truth's volume: `crates/scx-boolean/tests/near_axes.rs`.
 - Row: none for the pin (scx right). Seen: pin 6fc7c8262c.
+### `wide-round-nicks-a-peg-on-the-step-side`
+
+**A round wider than a low step, rolled past its foot, leaves a peg on the step's side loose, and its cutting tool takes a nick out of the peg, which the round does not reach.**
+- Input (solidcore's own test `what_stands_on_a_low_step_within_a_wide_blend_stays_joined`, #36355, case "pin, peg"): the step 0.2 high (x 0 to 10, top y = 10.2, z 0 to 20) on the floor y = 10; a pin on its top, x 9.1 to 9.5, z 5 to 5.4; a peg through its side, x 9.9 to 10.5, y 10.05 to 10.15, z 14 to 15. The step's top edge rounded 1, `RollPast`.
+- Truth: the round takes nothing past the side wall x = 10. The strip it takes is 2.364988912067155, the column kept under the pin 0.008610937476341. With the peg let go it would take 2.356377974590815. What stands on a face the blend takes keeps the material under it, within its own sides carried on (the owner's D69, Stop by default for rounds and chamfers, with D113, `slope`), so the 0.056938637941884 behind the peg stays: 2.299439336648931, one solid.
+- solidcore (pin 0711cd35e3, source and the volume its test asserts): takes 2.364055644120479 and leaves two solids, the peg loose. That is 0.007677669529664 more than the strip less the column: the round's tool closes 0.1 past the side wall and cuts that much out of the peg.
+- scx (Prove and Sample): takes 2.299439336649, one solid, the peg joined, Full clean.
+- Evidence: crates/scx-blend/tests/pin_c28_low_step.rs. Row: none (scx right; PF7423). Seen: pin 0711cd35e3.
