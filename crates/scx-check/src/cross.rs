@@ -64,10 +64,15 @@
 //! narrow, since a wider cut only moves the search's cell edges there. A side
 //! a collapsed edge's point or a seam comes within the wide strip of is cut **narrow**,
 //! [`RIM`]` allowed / 3`, and kept whole where one comes within that. The exception is a
-//! seam running from side to side no wider across than the other direction's narrow strip
-//! (a cylinder's or cone's): a point of a narrow strip reaching it first is within
+//! seam running into a side, no wider across than the other direction's narrow strip and
+//! with an end at that side (a cylinder's or cone's, at both its sides): a point of that
+//! side's narrow strip reaching it first is within
 //! `2 RIM allowed / 3` along it of its end, a vertex of curve edges, so its `sd` is at most
-//! `RIM allowed`, inside the band the verdict leaves to [`Why::AtAllowance`]. A side is also
+//! `RIM allowed`, inside the band the verdict leaves to [`Why::AtAllowance`]. Only the end at
+//! the strip's own side is read, so the side is cut the same where the seam stops short of
+//! the far side (row `PF1992`: a chamfer closed round a tube, its seam cut off by the next
+//! chamfer at 0.64 of its width; its side along the rail was kept whole, and the two faces'
+//! crossing ran along the ask's own boundary past the corner's ball). A side is also
 //! kept whole on a face with no loop and across a closed direction the box spans a whole
 //! period of, where the box is cut to one period (it is an outward enclosure, longer by its
 //! rounding). A face wholly in its strips has nothing deeper to cross with.
@@ -4551,8 +4556,8 @@ fn inner(
     }
     // The seams' pcurves and the collapsed edges' points narrow the sides whose wide strip
     // they come within, and keep whole those whose narrow strip they come within, but for a
-    // seam running from one side to the other of a direction no wider across it than the
-    // other direction's narrow strip: a point of a narrow strip of that direction reaching
+    // seam running into a side of a direction, no wider across it than the other direction's
+    // narrow strip and ending at that side: a point of that side's narrow strip reaching
     // the seam first is within `narrow` of it, the seam point within `2 narrow` of the
     // seam's end in that strip, and that end is a vertex of curve edges (module doc).
     // A pcurve whose enclosure is not finite (a chart's turn over a closed run of its curve)
@@ -4587,21 +4592,30 @@ fn inner(
                 let wide_near = [along.lo <= x.min() + w[0], along.hi >= x.max() - w[1]];
                 let at_low = |i: Ivl| i.hi <= x.min() + h;
                 let at_high = |i: Ivl| i.lo >= x.max() - h;
-                let through = across.hi - across.lo <= h_across
-                    && ends.and_then(|e| e.get(d).copied()).is_some_and(|(p, q)| {
-                        (at_low(p) && at_high(q)) || (at_low(q) && at_high(p))
+                // Per side, whether the seam runs into it: no wider across than the other
+                // direction's narrow strip, with an end at that side. The proof reads the end
+                // at the strip's own side alone, so a seam that stops short of the far side
+                // (a chamfer closed round a tube and trimmed by its neighbour) is one at the
+                // side it starts from (row `PF1992`).
+                let thin = across.hi - across.lo <= h_across;
+                let runs_in = ends
+                    .and_then(|e| e.get(d).copied())
+                    .map_or([false; 2], |(p, q)| {
+                        [
+                            thin && (at_low(p) || at_low(q)),
+                            thin && (at_high(p) || at_high(q)),
+                        ]
                     });
                 let held = held.get(d).copied().unwrap_or_default();
-                for ((cut, wide_near), held) in side.iter_mut().zip(wide_near).zip(held) {
-                    if wide_near && *cut == Cut::Wide && !(through && held) {
+                for (((cut, wide_near), held), runs_in) in
+                    side.iter_mut().zip(wide_near).zip(held).zip(runs_in)
+                {
+                    if wide_near && *cut == Cut::Wide && !(runs_in && held) {
                         *cut = Cut::Narrow;
                     }
                 }
-                if through {
-                    continue;
-                }
-                for (cut, narrow_near) in side.iter_mut().zip(near(h)) {
-                    if narrow_near {
+                for ((cut, narrow_near), runs_in) in side.iter_mut().zip(near(h)).zip(runs_in) {
+                    if narrow_near && !runs_in {
                         *cut = Cut::Whole;
                     }
                 }
