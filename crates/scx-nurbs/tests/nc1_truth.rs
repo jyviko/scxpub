@@ -459,6 +459,28 @@ fn an_unclamped_curve_clamps_to_itself() {
     }
 }
 
+/// A last span of half a rounding of its end, 1: as long a step past the end comes back to it. The
+/// end lies 1/3 of the way from the last point but one to the last, the span's share of it and the
+/// one after; so does the start of the curve turned round about 0.
+#[test]
+fn an_unclamped_end_after_half_a_rounding_is_clamped() {
+    let (e, h) = (f64::EPSILON, 1.0 - 0.5 * f64::EPSILON);
+    let at = [[0.0, 0.0], [1.0, 1.0], [2.0, 0.0], [3.0, 0.0], [4.0, 0.0]];
+    let knots = [0.0, 0.0, 0.0, h, h, 1.0, 1.0 + e, 2.0];
+    let c = NurbsCurve::new(kv(2, &knots), at.to_vec(), None).unwrap();
+    let k = c.clamped().unwrap();
+    assert_eq!(k.knots(), [0.0, 0.0, 0.0, h, h, 1.0, 1.0, 1.0]);
+    assert!(dist(*k.points().last().unwrap(), [3.0 + 1.0 / 3.0, 0.0]) <= 4e-15);
+    let turned = knots.iter().rev().map(|&k| -k).collect::<Vec<_>>();
+    let points = at.iter().rev().copied().collect();
+    let k = NurbsCurve::new(kv(2, &turned), points, None)
+        .unwrap()
+        .clamped()
+        .unwrap();
+    assert_eq!(k.knots(), [-1.0, -1.0, -1.0, -h, -h, 0.0, 0.0, 0.0]);
+    assert!(dist(k.points()[0], [3.0 + 1.0 / 3.0, 0.0]) <= 4e-15);
+}
+
 /// A trim `1e-7` beside the middle knot of a radius-16 half circle keeps the short span
 /// (`trimmed` removes no span), and the piece stays on the circle.
 #[test]

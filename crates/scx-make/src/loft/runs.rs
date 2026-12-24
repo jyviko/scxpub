@@ -749,6 +749,7 @@ fn length(c: &NurbsCurve<3>) -> Result<f64, LoftError> {
 mod tests {
     use core::f64::consts::{FRAC_1_SQRT_2, TAU};
 
+    use scx_num::extent1d::Extent1d;
     use scx_num::fmath;
     use scx_num::vector2d::Point2;
     use scx_planar::spline::{Closure, fit_beziers};
@@ -1450,6 +1451,56 @@ mod tests {
             line(p(-a, b - r), p(-a, -b + r)),
             arc(p(-a + r, -b + r), p(-a, -b + r), p(-a + r, -b)),
         ])
+    }
+
+    /// The review of the change to `unit`: a piece that is not clamped, its last span ending halfway
+    /// between its last two control points because of a knot outside the domain, which comes to the
+    /// domain's end on `[0, 1]`. Its run is the piece itself, still ending halfway; so too turned
+    /// round, and where the last span is half a rounding of its end.
+    #[test]
+    fn a_piece_shaped_by_a_knot_outside_its_domain_keeps_its_ends() {
+        let points = [
+            [0.0, 0.0, 0.0],
+            [1.0, 1.0, 0.0],
+            [2.0, 0.0, 0.0],
+            [3.0, 0.0, 0.0],
+            [4.0, 0.0, 0.0],
+        ];
+        let ulp = f64::EPSILON;
+        for (from, last, next) in [(-1.0, ulp, ulp), (0.0, 0.5 * ulp, ulp)] {
+            let h = 1.0 - last;
+            let knots = [from, from, from, h, h, 1.0, 1.0 + next, 2.0];
+            // The end by the basis: the last two points in the ratio of the span to the two spans.
+            let share = last / (last + next);
+            let end_at = Point3::new(3.0 + share, 0.0, 0.0);
+            let there = curve(&knots, &points, None);
+            for piece in [there.clone(), there.reversed()] {
+                let turned = piece.points()[0] != points[0];
+                let section = RunSection {
+                    pieces: vec![piece.clone()],
+                    joins: vec![false],
+                };
+                let runs = section_runs(&[section], false, GAP).unwrap();
+                let run = &runs[0][0];
+                assert_eq!(run.given, Some(0));
+                assert_eq!(run.curve.domain(), Extent1d::new(0.0, 1.0).unwrap());
+                // Where a curve ends, not its last points: it may still not be clamped.
+                let ends = |c: &NurbsCurve<3>| {
+                    let d = c.domain();
+                    [(d.min(), Approach::Above), (d.max(), Approach::Below)]
+                        .map(|(u, side)| Point3::from_array(c.point(u, side).unwrap()))
+                };
+                let got = ends(&run.curve);
+                let mut want = [Point3::ORIGIN, end_at];
+                if turned {
+                    want.reverse();
+                }
+                for ((got, was), want) in got.iter().zip(ends(&piece)).zip(want) {
+                    let off = got.distance(want).max(was.distance(want));
+                    assert!(off < 1e-14, "{from}, turned {turned}: an end is {off} off");
+                }
+            }
+        }
     }
 
     /// Every joint of a line and an arc is tangent in each section, with a ratio of speeds of its

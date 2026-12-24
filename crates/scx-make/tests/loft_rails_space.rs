@@ -961,7 +961,10 @@ fn a_section_with_spans_too_short_for_the_unit_range_is_not_bent() {
         ) {
             Ok(made) => made,
             Err(e) => {
-                if !matches!(e, LoftError::Refused(LoftRefusal::SpansTooShort)) {
+                // On `[-4, 4]` a step is half a rounding of 8, and one step short of 4 comes to 1
+                // as 4 does. No other two of the five curves' knots come to one number.
+                let collides = (from, steps) == (-4.0, 1.0);
+                if !(collides && matches!(e, LoftError::Refused(LoftRefusal::SpansTooShort))) {
                     bad.push(format!("{from} {steps}: {e:?}"));
                 }
                 continue;

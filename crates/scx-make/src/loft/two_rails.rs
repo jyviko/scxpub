@@ -304,29 +304,35 @@ impl Guides for Birail<'_> {
 /// round, which bends the curve where a span is only some roundings long: a curve with a span
 /// whose length changes by more than [`REMOVAL`] roundings of it, the share a removed knot may
 /// move a curve by, has its spans taken apart first ([`spans_apart`]), so that a knot that moves
-/// changes the parameter and not the shape.
+/// changes the parameter and not the shape. The knots outside the domain of a curve that is not
+/// clamped shape its end spans too, so the spans between them are held alike; taken apart, the
+/// curve is clamped on its own parameters and has no such knots.
 ///
 /// # Errors
 ///
-/// [`LoftRefusal::SpansTooShort`] where two knots come to one number.
-// perf: one pass over the knots' distinct values.
+/// [`LoftRefusal::SpansTooShort`] where two knots of the domain come to one number.
+// perf: one pass over the knots and one over the domain's distinct ones; a curve taken apart has
+// up to its degree of copies put in at each inner knot.
 pub(super) fn unit(c: &NurbsCurve<3>) -> Result<NurbsCurve<3>, LoftError> {
     let d = c.domain();
     let (a, w) = (d.min(), d.max() - d.min());
     let at = |k: f64| (k - a) / w;
     let breaks: Vec<f64> = c.knot_vector().breakpoints().map(|(k, _)| k).collect();
-    let spans = || {
-        breaks
-            .windows(2)
-            .filter_map(|s| Some((*s.first()?, *s.last()?)))
-    };
-    if spans().any(|(lo, hi)| at(lo) >= at(hi)) {
+    let one = |s: &[f64]| matches!(s, [lo, hi] if at(*lo) >= at(*hi));
+    if breaks.windows(2).any(one) {
         return Err(LoftError::Refused(LoftRefusal::SpansTooShort));
     }
-    let bent = spans().any(|(lo, hi)| {
-        ((at(hi) - at(lo)) * w - (hi - lo)).abs() > REMOVAL * f64::EPSILON * (hi - lo)
-    });
-    let apart = if bent { Some(spans_apart(c)?) } else { None };
+    // Every knot's step to the next, those outside the domain too: the basis is ratios of sums of
+    // them. A step that overflows is not held.
+    let held = |s: &[f64]| {
+        matches!(s, [lo, hi]
+            if ((at(*hi) - at(*lo)) * w - (hi - lo)).abs() <= REMOVAL * f64::EPSILON * (hi - lo))
+    };
+    let apart = if c.knots().windows(2).all(held) {
+        None
+    } else {
+        Some(spans_apart(c)?)
+    };
     let c = apart.as_ref().unwrap_or(c);
     let knots = c.knots().iter().map(|&k| at(k)).collect();
     let kv = KnotVector::new(c.degree(), knots)?;

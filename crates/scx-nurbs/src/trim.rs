@@ -106,13 +106,14 @@ impl<const D: usize> NurbsCurve<D> {
         let mut curve = self.clone();
         if !high_clamped {
             let below = knots.iter().rev().find(|&&k| k < b).copied().unwrap_or(a);
-            let past = b + (b - below);
+            // A span under half a rounding of `b` still continues past it.
+            let past = (b + (b - below)).max(b.next_up());
             let wider = Extent1d::new(a, past).ok_or(MISSING_POINT)?;
             curve = curve.extended(wider)?.split(b)?.0;
         }
         if !low_clamped {
             let above = knots.iter().find(|&&k| k > a).copied().unwrap_or(b);
-            let past = a - (above - a);
+            let past = (a - (above - a)).min(a.next_down());
             let wider = Extent1d::new(past, b).ok_or(MISSING_POINT)?;
             curve = curve.extended(wider)?.split(a)?.1;
         }
