@@ -156570,3 +156570,24 @@ slow-downs: none on what built before; the cases above were refused. One blend a
   the rail, within its estimate of 3.5e-6.
 - **Tests.** `lean_boss_round_past_rod_end` (marks in all modes, vertices too;
   `a_rail_grazing_the_disc_s_plane_crosses_it_where_the_ball_does`), `loft_boss_foot_round`.
+
+
+## PF8130 as built (2026-12-24): a rail proof ends at a station that already rules it out (outside PR #387)
+
+- **What it was.** The blend recognizer (`scx_local::blend`, `nurbs::tangent`) asks one thing of an edge beside a spline face: is it proved tangent within 5 degrees. It asked by
+  the two-sided search, which also looks for a proved crease. Where one station has no bound (a side's end row extremely short but not collapsed: `[0, π/2]`) that search went on for a
+  witness nobody reads. On the author's base an edge took over 10 million units; since PF7383 the search gives up by itself, after 4 to 9 thousand.
+- **Now** `scx_surface::seam_proved_within` answers no as soon as the first stations rule the proof out, else runs the same search. It is the pin's `seam_bound::seam_angle_within` in
+  what it promises: no says nothing about the angle.
+- **Why no proof is lost.** The bracket's upper end is the largest of the pieces' bounds, the stations' upper ends and the lower end. A station is read once and its upper end is only
+  ever joined by `max`, so once one is past the limit no later bracket is within it. This holds for every station, the end row or an inner knot. A station found open only
+  later, by a cut, is left to PF7383's rule.
+- **What moves.** Yes is yes as before. A search that ended undecided (`Precision`), which was already read as not tangent, ends sooner. A search that would have run out of budget *after*
+  its stations were read now says not tangent, the answer an ample budget gives. Out of budget or stopped while the stations are read is an error as before.
+- **Both routes side by side** on every rail proof of the blend, offset and local fixtures the filters took (599): yes 409 and 409, the same units each; not tangent
+  618,623 units before and 20,975 now on 122 (the largest 9,004 and 464); the 31 that ran out before and say no now are all `a_budget_short_anywhere_never_shortens_a_nurbs_chain`, whose
+  reading still ends out of budget. No lab body of the three run through reaches a spline rail.
+- Tests: the author's `a_station_can_preclude_a_rail_proof_without_proving_a_crease`; `a_rail_proof_is_yes_exactly_where_the_full_search_bounds_the_angle` (42 seams: an open station at
+  the start, the end and the middle knot, angles on both sides of the limit).
+
+sampled: none. retries: none. slow-downs: none. pin-shape: none. splits: none.
