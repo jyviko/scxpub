@@ -348,7 +348,7 @@ mod tests {
         let u = KnotVector::new(1, vec![0.0, 0.0, 0.3, 1.0, 1.0]).unwrap();
         let mut points = Vec::new();
         let (v, weights) = if bent {
-            let half = fmath::sqrt(0.5);
+            let half = 0.5_f64.sqrt();
             for (x, y) in profile {
                 let rho = AXIS + x;
                 points.extend([[x, y, 0.0], [x, y, rho], [-AXIS, y, rho]]);
@@ -398,7 +398,7 @@ mod tests {
     /// The wedge's own centre and the other one, by x: both have y = 1, and 1 from each piece.
     fn centres() -> [f64; 2] {
         [
-            (1.0 + fmath::sqrt(1.04)) / 0.2,
+            (1.0 + 1.04_f64.sqrt()) / 0.2,
             -1.12 - core::f64::consts::SQRT_2,
         ]
     }
@@ -536,12 +536,12 @@ mod tests {
                 for i in 0..=64 {
                     let c = spine.point(span[0] + (span[1] - span[0]) * f64::from(i) / 64.0);
                     let across = if bent {
-                        fmath::hypot(c.x() + AXIS, c.z()) - AXIS
+                        fmath::hypot(c.x + AXIS, c.z) - AXIS
                     } else {
-                        c.x()
+                        c.x
                     };
                     assert!(
-                        (across - x).abs() <= 3.0 * AIM && (c.y() - 1.0).abs() <= 3.0 * AIM,
+                        (across - x).abs() <= 3.0 * AIM && (c.y - 1.0).abs() <= 3.0 * AIM,
                         "{at}: {c:?}"
                     );
                 }

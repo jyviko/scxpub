@@ -40,13 +40,18 @@ fn cut() -> Brep {
 
 /// The sphere, on `frame`, less the cylinder.
 fn cut_with_sphere(frame: &Frame) -> Brep {
+    cut_along(frame, 1.0)
+}
+
+/// The sphere, on `frame`, less the cylinder with its axis run along `way` (1 or -1) times y.
+fn cut_along(frame: &Frame, way: f64) -> Brep {
     let doc = Document::default();
     let ball = sphere(frame, mm(25.0), &mut PlainCx::new().cx(&doc))
         .unwrap()
         .body;
     let axis = Frame::new(
-        Point3::new(0.0, -30.0, 10.1),
-        Vec3::new(0.0, 1.0, 0.0),
+        Point3::new(0.0, -30.0 * way, 10.1),
+        Vec3::new(0.0, way, 0.0),
         Vec3::new(1.0, 0.0, 0.0),
     )
     .unwrap();
@@ -477,6 +482,66 @@ fn the_round_at_8_does_not_depend_on_the_sphere_s_seam() {
         .chain([Vec3::new(half, half, 0.0), Vec3::new(-half, half, 0.0)]);
     for seam in turns {
         rounds_to_the_opening_by(seam, 8.0);
+    }
+}
+
+/// The sphere's frame with its seam at `turn` degrees round `way` (1 or -1) times z.
+fn turned(turn: f64, way: f64) -> Frame {
+    let a = turn.to_radians();
+    let seam = Vec3::new(fmath::cos(a), fmath::sin(a), 0.0);
+    Frame::new(Point3::ORIGIN, Vec3::new(0.0, 0.0, way), seam).unwrap()
+}
+
+/// Row `PF7410` (review 1237X): on both sides of the size the joints change their section at
+/// (about 6.19), with the sphere's seam elsewhere on the loop, the ends' balls stay the edge's.
+#[test]
+fn the_round_by_the_switch_does_not_depend_on_the_sphere_s_seam() {
+    for turn in [30.0, 90.0, 180.0] {
+        for r in [6.15, 6.2, 6.275] {
+            let ((v, bar), truth) = (
+                rounded_with_bar(&cut_with_sphere(&turned(turn, 1.0)), r),
+                opened_volume(r),
+            );
+            assert!(
+                (v - truth).abs() <= bar,
+                "seam {turn} r {r}: {v} != {truth}"
+            );
+        }
+    }
+}
+
+/// Row `PF7410` (review 1237X): just under the largest ball, 10.05, with the seam elsewhere.
+#[test]
+fn the_round_near_the_largest_ball_does_not_depend_on_the_sphere_s_seam() {
+    for turn in [90.0, 180.0] {
+        for r in [10.03, 10.04] {
+            let ((v, bar), truth) = (
+                rounded_with_bar(&cut_with_sphere(&turned(turn, 1.0)), r),
+                opened_volume(r),
+            );
+            assert!(
+                (v - truth).abs() <= bar,
+                "seam {turn} r {r}: {v} != {truth}"
+            );
+        }
+    }
+}
+
+/// Row `PF7410` (review 1237X): the solid built with the bar's axis, the sphere's, or both run
+/// the other way, so the loop is travelled the other way round: the same round.
+#[test]
+fn the_round_does_not_depend_on_which_way_the_loop_runs() {
+    for (bar_way, ball_way) in [(-1.0, 1.0), (1.0, -1.0), (-1.0, -1.0)] {
+        for r in [2.0, 6.2, 8.0, 10.04] {
+            let ((v, bar), truth) = (
+                rounded_with_bar(&cut_along(&turned(0.0, ball_way), bar_way), r),
+                opened_volume(r),
+            );
+            assert!(
+                (v - truth).abs() <= bar,
+                "ways {bar_way} {ball_way} r {r}: {v} != {truth}"
+            );
+        }
     }
 }
 

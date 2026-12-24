@@ -9610,7 +9610,7 @@ fn open_centre_spine(
         Some(c) => Some(c),
         None => ball_at(to_feet, to_edge, (to_pt, to_dir), to_t, budget)?.map(|b| b.centre),
     };
-    let mut uv = uv_seed;
+    let mut uv;
     // the pin's WR-603: a trace whose first through point is a tangent point starts toward
     // the next through point, along the chord between them (here the `to` end's centre): the
     // offsets touch there, so the centre curve has no corner to correct onto at it, and the
