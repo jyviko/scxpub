@@ -375,6 +375,11 @@ pub enum BlendWhy {
     /// - a smooth round (G2 or higher): it parts from its supports so slowly beside its rails
     ///   that the check can't tell a moved net from one that crosses them (row `PF918`).
     NotExact,
+    /// The face is the patch of a corner between two rounds that bend opposite ways, and it is
+    /// not the one the kernel lays between them, today or by its last construction (row
+    /// `PF8439`): it was shaped by hand, or made by an older version still. The edit would
+    /// replace it. With the rounds taken off and made again the same edit builds.
+    OtherPatch,
     /// The blend meets another blend (a chain or a corner), and they are not a chain of rounds
     /// that all follow the asked faces.
     Chain,
@@ -594,6 +599,12 @@ impl fmt::Display for OffsetUnsupported {
             }
             Self::Shell(_) => "this shell is not built yet",
             Self::Sheet(_) => "this sheet is not built yet",
+            Self::Blend {
+                why: BlendWhy::OtherPatch,
+                ..
+            } => {
+                "the patch where two rounds meet is not the one these rounds make: it was made by an older version or changed since; remove the rounds, make them again, and repeat the edit"
+            }
             Self::Blend { .. } => "a blend cannot be carried through the offset",
         })
     }
@@ -1167,6 +1178,7 @@ impl scx_brep::Located for BlendWhy {
             Self::RunsOn { edge } | Self::NotTangent { edge } => edge.loci(),
             Self::Distance
             | Self::NotExact
+            | Self::OtherPatch
             | Self::Chain
             | Self::Supports
             | Self::Size

@@ -635,6 +635,25 @@ pub struct BlendOptions {
     /// What a blend does where its band reaches a closed cavity inside the part (row
     /// `PF7217`): opens the cavity into its face (the default) or is refused.
     pub voids: crate::Voids,
+    /// Which construction lays the patch of a corner of three edges, two rounds that bend
+    /// opposite ways and one edge left sharp (row `PF8439`): today's, but to read a recorded
+    /// body.
+    pub mixed_patch: MixedPatch,
+}
+
+/// The constructions of the patch between two rounds that bend opposite ways and one sharp
+/// edge ([`BlendOptions::mixed_patch`], row `PF8439`). They differ where a round of the corner
+/// is stored by its definition, by up to 0.025 mm.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum MixedPatch {
+    /// Today's, the pin's (row `PF7352`). Every blend a user asks for takes it.
+    #[default]
+    Current,
+    /// The one before it, whose rib on the round that runs past the vertex was the round's cut
+    /// by a plane. Its patch can fold. It is here so that a patch in a body recorded then is
+    /// known for the kernel's own, not one shaped by hand: nothing is to be made with it.
+    PlaneRib,
 }
 
 /// What a convex blend does where its band, from the edge to its contact or setback line on a

@@ -17226,7 +17226,17 @@ fn once_routed(
             CornerRoute::ThreeTwo { edges } => {
                 budget.charge(1)?;
                 let solved = crate::mixed::three_two::corner(
-                    body, plan, asks, &mut all, *v, *edges, tolerance, res, &mut rests, budget,
+                    body,
+                    plan,
+                    asks,
+                    &mut all,
+                    *v,
+                    *edges,
+                    tolerance,
+                    res,
+                    &mut rests,
+                    budget,
+                    opts.mixed_patch,
                     cx.stop,
                 )
                 .map_err(solve)?;
@@ -17248,7 +17258,17 @@ fn once_routed(
             CornerRoute::Built(CornerEvent::End(EndKind::OnRound { round })) => {
                 budget.charge(1)?;
                 let solved = crate::mixed::three_two::after(
-                    body, plan, asks, &mut all, *v, *round, tolerance, res, &mut rests, budget,
+                    body,
+                    plan,
+                    asks,
+                    &mut all,
+                    *v,
+                    *round,
+                    tolerance,
+                    res,
+                    &mut rests,
+                    budget,
+                    opts.mixed_patch,
                     cx.stop,
                 )
                 .map_err(solve)?;

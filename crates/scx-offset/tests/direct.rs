@@ -4177,7 +4177,7 @@ fn carry_both_rounds_across_a_mixed_corner() {
         direct::prepare(&other, &[pick], cx),
         Err(scx_offset::OffsetError::Unsupported(
             scx_offset::OffsetUnsupported::Blend {
-                why: scx_offset::BlendWhy::NotExact,
+                why: scx_offset::BlendWhy::OtherPatch,
                 ..
             }
         ))
@@ -4434,7 +4434,7 @@ fn carry_a_mixed_corner_on_a_post() {
         direct::prepare(&other, &[FaceId::from_raw(8)], cx),
         Err(scx_offset::OffsetError::Unsupported(
             scx_offset::OffsetUnsupported::Blend {
-                why: scx_offset::BlendWhy::NotExact,
+                why: scx_offset::BlendWhy::OtherPatch,
                 ..
             }
         ))

@@ -8,6 +8,7 @@ use super::{
     Surface, Turn, apply_turn, found, unsupported,
 };
 use crate::direct::stage;
+use scx_blend::MixedPatch;
 use scx_num::budget::Budget;
 use scx_num::interval::Ivl;
 use scx_nurbs_surface::ParamAxis;
@@ -539,6 +540,45 @@ pub(crate) fn same_patch(
     Ok(bound.is_finite() && bound.hi <= tol * 0.5)
 }
 
+/// Whether the two constructions of the patch differ on these rounds: on a cylinder and a
+/// torus they lay the same rib ([`MixedPatch`]).
+fn two_laws(body: &Brep, run: &[FaceId]) -> bool {
+    run.iter().any(|&id| {
+        body.face(id)
+            .is_some_and(|f| matches!(f.surface(), Surface::Procedural(_)))
+    })
+}
+
+/// Whether the corner's patch, made again on the original supports by the construction `by`,
+/// is the recorded one.
+fn recreated(
+    body: &Brep,
+    c: &Corner,
+    carried: &[Carried],
+    sharp: &Done<scx_local::Deleted>,
+    by: MixedPatch,
+    cx: &mut Cx<'_>,
+    budget: &mut Budget,
+) -> Result<bool, OffsetError> {
+    let mut proof = cx.metered(budget, |cx| {
+        apply_turn(
+            body,
+            carried,
+            sharp.clone(),
+            (&[c.patch], by),
+            cx,
+            |_, _| Ok(None),
+        )
+    })?;
+    let lost = || unsupported(c.patch, BlendWhy::Chain);
+    let patch = c.restore(&mut proof).ok_or_else(lost)?;
+    let (Some(old), Some(new)) = (body.face(c.patch), proof.body.face(patch)) else {
+        return Err(lost());
+    };
+    let tol = body.resolution().zone().mm();
+    same_patch(old.surface(), new.surface(), tol, cx, budget)
+}
+
 pub(super) fn prepare(
     body: &Brep,
     selected: &[FaceId],
@@ -637,26 +677,19 @@ pub(super) fn prepare(
     let mut sharp = a.then(d);
     let before = budget.used();
     // A sculpted saddle may have the same topology. Recreate it on
-    // the original supports before allowing any edit.
-    let mut proof = cx.metered(budget, |cx| {
-        apply_turn(body, &carried, sharp.clone(), &[c.patch], cx, |_, _| {
-            Ok(None)
-        })
-    })?;
-    let Some(patch) = c.restore(&mut proof) else {
-        return Err(lost());
-    };
-    let (Some(old), Some(new)) = (body.face(c.patch), proof.body.face(patch)) else {
-        return Err(lost());
-    };
-    if !same_patch(
-        old.surface(),
-        new.surface(),
-        body.resolution().zone().mm(),
-        cx,
-        budget,
-    )? {
-        return Err(unsupported(c.patch, BlendWhy::NotExact));
+    // the original supports before allowing any edit: as today's
+    // construction lays it, else as the one before did (PF8439), so
+    // that a body recorded then moves too. The edit lays it as today's.
+    if !recreated(body, &c, &carried, &sharp, MixedPatch::Current, cx, budget)?
+        && !(two_laws(body, &run)
+            && match recreated(body, &c, &carried, &sharp, MixedPatch::PlaneRib, cx, budget) {
+                Err(e @ (OffsetError::Stopped | OffsetError::Exhausted)) => return Err(e),
+                // the older one builds none here, so the patch is not its
+                Err(_) => false,
+                Ok(same) => same,
+            })
+    {
+        return Err(unsupported(c.patch, BlendWhy::OtherPatch));
     }
     sharp.report = sharp.report.plus_work(budget.used() - before);
     Ok(Some(Turn {

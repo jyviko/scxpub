@@ -127,7 +127,7 @@ use crate::corner::{At, Contact, CornerError, CornerFace, SidesFrom, ends_at, fa
 use crate::plan::{Bend, Character};
 use crate::pole_fault::over_pole;
 use crate::rib_march::Miss;
-use crate::{FaceEnd, Plan, Rib};
+use crate::{FaceEnd, MixedPatch, Plan, Rib};
 
 /// One of the 3x2 corner's vertices, as the module docs name them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -365,6 +365,7 @@ pub(crate) fn corner(
     res: Resolution,
     owed: &mut Vec<Owed>,
     budget: &mut Budget,
+    patch: MixedPatch,
     stop: &Stop,
 ) -> Result<Solved, CornerError> {
     let tol = tolerance.mm();
@@ -576,10 +577,30 @@ pub(crate) fn corner(
     // the ribs, each from fv1: the cross round's to fv0, the extended one's to fv2; the pin's
     // on a cylinder or torus round, else the round's section by the pin's plane through the
     // rib's ends (module docs)
-    let (side_c, rec_c, on_c) =
-        rib_from(plan, RibOf::Cross, &rc, fv0, fv1, tol, res, budget, stop)?;
-    let (side_e, rec_e, on_e) =
-        rib_from(plan, RibOf::Extended, &re, fv2, fv1, tol, res, budget, stop)?;
+    let (side_c, rec_c, on_c) = rib_from(
+        plan,
+        RibOf::Cross,
+        patch,
+        &rc,
+        fv0,
+        fv1,
+        tol,
+        res,
+        budget,
+        stop,
+    )?;
+    let (side_e, rec_e, on_e) = rib_from(
+        plan,
+        RibOf::Extended,
+        patch,
+        &re,
+        fv2,
+        fv1,
+        tol,
+        res,
+        budget,
+        stop,
+    )?;
 
     // the face: the pin's three-sided patch with its point side at fv0 (module docs), its
     // sides rib e fv1 to fv2 (v = 0), the point fv0 (v = 1), rib c fv1 to fv0 (u = 0) and
@@ -648,7 +669,7 @@ pub(crate) fn corner(
     .map_err(fill)?;
     // refined and its side rows projected into the sides' tangent planes, as the pin's
     // WR-547 (`PF1119`)
-    let face = Surface::Nurbs(Arc::new(tangent_to_sides(&srf, &on).map_err(fill)?));
+    let face = Surface::Nurbs(Arc::new(tangent_to_sides(&srf, &on, patch).map_err(fill)?));
     // perf: the new route over a curved Eu or T bounds the patch's normal against each side's
     // support on each of its pieces, where a straight Eu on a plane T keeps its old work
     if frame.is_none() || un.line().is_none() {
@@ -2266,6 +2287,7 @@ pub(crate) fn after(
     res: Resolution,
     owed: &mut Vec<Owed>,
     budget: &mut Budget,
+    patch: MixedPatch,
     stop: &Stop,
 ) -> Result<Solved, CornerError> {
     let tol = tolerance.mm();
@@ -2486,8 +2508,18 @@ pub(crate) fn after(
     // the ribs from fv1: on the convex round to fv2 (the pin's on a cylinder or torus, else
     // its section by the pin's plane), on the finished round to fv0
     let section = |e: EdgeId| refuse(ThreeTwoStep::Section { edge: e });
-    let (side_e, rec_e, on_e) =
-        rib_from(plan, RibOf::Extended, &re, fv2, fv1, tol, res, budget, stop)?;
+    let (side_e, rec_e, on_e) = rib_from(
+        plan,
+        RibOf::Extended,
+        patch,
+        &re,
+        fv2,
+        fv1,
+        tol,
+        res,
+        budget,
+        stop,
+    )?;
     let side_c = oriented(
         Some(pin_rib_on(&round_surface, edge, [fv0, fv1], &round_rim)?),
         fv1,
@@ -2550,7 +2582,7 @@ pub(crate) fn after(
     )
     .map_err(fill)?;
     // refined and its side rows projected into the sides' tangent planes (WR-547, PF1119)
-    let face = Surface::Nurbs(Arc::new(tangent_to_sides(&srf, &on).map_err(fill)?));
+    let face = Surface::Nurbs(Arc::new(tangent_to_sides(&srf, &on, patch).map_err(fill)?));
     // perf: as [`corner`]'s, a curved Eu or a traced convex round bounds the patch's normal
     // against each side's support on each of its pieces; the plane wall keeps its old work
     let straight = un.line().is_some() && !matches!(re.rails[1].0, Curve::Nurbs(_));
@@ -2661,13 +2693,15 @@ enum RibOf {
 /// the cross round's is its section by the pin's plane through the rib's ends ([`rib`]), and
 /// so is a cone's; the extended round's is the straight line in the round's parameters
 /// ([`line_image`], row `PF7352`): the pin's plane there needs the spine's tangent stored at
-/// the rail's end, and `calc_rail_int_extended_edgeuse` stores the point alone. A sampled
+/// the rail's end, and `calc_rail_int_extended_edgeuse` stores the point alone. The older
+/// construction `patch` can name cut both ribs by a plane (row `PF8439`). A sampled
 /// rib comes with its record and its pcurve on the round moved onto the rib's `[0, 1]` from
 /// `fv1`.
 #[allow(clippy::too_many_arguments)]
 fn rib_from(
     plan: &Plan,
     of: RibOf,
+    patch: MixedPatch,
     r: &Round,
     end: Point3,
     fv1: Point3,
@@ -2681,7 +2715,10 @@ fn rib_from(
         (Some(c), None, None)
     } else {
         let ends = [end, fv1];
-        let m = if of == RibOf::Cross || matches!(r.surface, Surface::Cone(_)) {
+        let m = if of == RibOf::Cross
+            || patch == MixedPatch::PlaneRib
+            || matches!(r.surface, Surface::Cone(_))
+        {
             rib(r, ends, tol, res, budget, stop)?
         } else {
             let uv = rib_feet(r, ends, tol, budget, stop)?;

@@ -1,7 +1,7 @@
 // Written for solidcorex. Apache-2.0.
 //! Moved corners between two rounds of opposite convexity, against solidcore's volumes.
 use super::{Affine, mm};
-use scx_blend::{BlendAsk, BlendOptions, Chamfer, Size, TurnChoice, blend_with};
+use scx_blend::{BlendAsk, BlendOptions, Chamfer, MixedPatch, Size, TurnChoice, blend_with};
 use scx_brep::{
     Brep, Document, EdgeId, FaceId,
     op::{Cx, NoTrace, Scratch, Settings},
@@ -298,8 +298,9 @@ fn planes_beside_a_round_about_a_post_move_with_their_corner() {
 }
 
 /// The block whose side and top lean, `side` and `end` moved in by so much, with an upright post
-/// out of the side; the top's edges with the post and with the side below it rounded at 0.5.
-fn leaning_block_and_post([side, end]: [f64; 2], cx: &mut Cx<'_>) -> Brep {
+/// out of the side; the top's edges with the post and with the side below it rounded at 0.5, the
+/// patch where the two rounds meet laid by the construction `by`.
+fn leaning_block_and_post([side, end]: [f64; 2], by: MixedPatch, cx: &mut Cx<'_>) -> Brep {
     let lean_side = Vec3::new(-0.999_775_7, 0., -0.021_178_5);
     let lean_top = Vec3::new(0., 0.011_506_7, 0.999_933_8);
     let make = |f: &Frame, c: [f64; 3], cx: &mut Cx<'_>| scx_make::block(f, c.map(mm), cx).unwrap();
@@ -347,10 +348,11 @@ fn leaning_block_and_post([side, end]: [f64; 2], cx: &mut Cx<'_>) -> Brep {
         size: Size::Radius(mm(0.5)),
         section: Section::Circle,
     };
-    blend_with(&sharp, &[ask], &BlendOptions::default(), cx)
-        .unwrap()
-        .done
-        .body
+    let options = BlendOptions {
+        mixed_patch: by,
+        ..BlendOptions::default()
+    };
+    blend_with(&sharp, &[ask], &options, cx).unwrap().done.body
 }
 
 /// PF8238, the walls of outside PR #387's reproduction: the top leans against the post, so the bent
@@ -362,7 +364,7 @@ fn planes_beside_a_rolling_round_in_two_pieces_move_with_their_corner() {
     let settings = Settings::new();
     let (mut scratch, stop) = (Scratch::new(), Stop::new());
     let cx = &mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-    let body = leaning_block_and_post([0., 0.], cx);
+    let body = leaning_block_and_post([0., 0.], MixedPatch::Current, cx);
     let bent = |f: &scx_brep::Face<'_>| matches!(f.surface(), Surface::Procedural(_));
     assert_eq!(body.faces().filter(bent).count(), 2);
     let plane = |n: Vec3, at: Point3| {
@@ -392,11 +394,55 @@ fn planes_beside_a_rolling_round_in_two_pieces_move_with_their_corner() {
             })
             .collect();
         let moved = direct::replace_faces(&body, &with, cx).unwrap();
-        let fresh = leaning_block_and_post(to, cx);
+        let fresh = leaning_block_and_post(to, MixedPatch::Current, cx);
         let (v, truth) = (volume(&moved.body), volume(&fresh));
         assert!((v - truth).abs() < 1e-6, "{to:?}: {v} {truth}");
         assert_eq!(moved.body.faces().len(), fresh.faces().len());
         assert_eq!(moved.body.edges().len(), fresh.edges().len());
+        let full = scx_check::check(&moved.body, cx, scx_check::Scope::Full).unwrap();
+        assert!(full.is_clean(), "{to:?}: {full:?}");
+    }
+}
+
+/// PF8439: the same body as a version before PF7352 left it, the patch between the two rounds
+/// up to 0.025 mm from today's. It is the kernel's own, so each move gives what it gives on
+/// today's body: the moved block rounded afresh.
+#[test]
+fn a_corner_an_older_version_made_moves_as_today_s() {
+    let doc = Document::default();
+    let settings = Settings::new();
+    let (mut scratch, stop) = (Scratch::new(), Stop::new());
+    let cx = &mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let today = volume(&leaning_block_and_post([0., 0.], MixedPatch::Current, cx));
+    let body = leaning_block_and_post([0., 0.], MixedPatch::PlaneRib, cx);
+    // The two patches do differ, or the test shows nothing.
+    let apart = (volume(&body) - today).abs();
+    assert!(apart > 1e-6 && apart < 1e-2, "{apart}");
+    for (n, at, by, to) in [
+        (
+            Vec3::new(-0.999_775_7, 0., -0.021_178_5),
+            Point3::new(-10.54, 0., 9.87),
+            -0.5,
+            [0.5, 0.],
+        ),
+        (Vec3::Y, Point3::new(0., -11., 0.), 0.5, [0., 0.5]),
+    ] {
+        let face = body
+            .faces()
+            .find(|f| {
+                matches!(f.surface(), Surface::Plane(p)
+                    if p.frame().z().as_vec().dot(n).abs() > 1. - 1e-6
+                        && (p.frame().origin() - at).dot(n).abs() < 1e-6)
+            })
+            .unwrap();
+        let (surface, _) = face
+            .surface()
+            .transformed(&Affine::translation(n * by))
+            .unwrap();
+        let moved = direct::replace_faces(&body, &[(face.id(), surface)], cx).unwrap();
+        let truth = volume(&leaning_block_and_post(to, MixedPatch::Current, cx));
+        let v = volume(&moved.body);
+        assert!((v - truth).abs() < 1e-6, "{to:?}: {v} {truth}");
         let full = scx_check::check(&moved.body, cx, scx_check::Scope::Full).unwrap();
         assert!(full.is_clean(), "{to:?}: {full:?}");
     }
