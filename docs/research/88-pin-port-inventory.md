@@ -156186,3 +156186,15 @@ Open: curved walls through a bore are refused, not built; a changed shell that l
 planes (`replace_faces`) does not sweep. Sampled: none. Retries: none.
 Slow-down: flat faces beside one another pay a space each and one replacement less than there are faces before the move, and one Boolean each
 where a space's box comes on another face; such a move and a curved face's pay the search of the changed pairs. Not measured yet.
+## PF6401 as built (12-24): a round of changing radius where its edge runs on smooth
+
+- Case: the PF6400 chain (a line and two arcs of radius 5) on the whole plate, whose top rim runs on smooth past both ends of the picked edges. Refused `geom_rolling_ball_law`.
+- The end is the pin's End at a smooth vertex (`make_end_at_smooth_vertex`): a cap on the plane through the vertex square to the edge. scx had that cap for a ball of one size, whose touch
+  circle lies in that plane. A ball whose radius changes touches along a circle that leans off it, through the same two feet, so no section of the round is the cap's edge.
+- Now `geom`'s ends give such a round `EndAt::Square`, as the ends whose rails cross the cap apart from the vertex (PF973): the cap's edge is the plane's cut of the cone or the net.
+- Under Sample the straight law 2 to 3 to 2 leaves 15832.174686, 1.9e-5 under the truth (its nets are sampled); the lab holds that point to 1e-4, as its other truth points on a law.
+- What happens past the picked end: nothing. No wall draws back there, so D132 (a blend that does not fit follows a recess, with a warning) has no part in it; the constant round ends the same way in both kernels.
+- Truth: the volumes of the short plate plus the 14000 behind y = 5; for the line alone, one cone between two square planes, its section's area integrated apart from both kernels.
+- The pin c72e97cac7 builds the law 2 to 3 to 2 straight, 0.53 mm^3 off (docs/12 `variable-round-law-by-parameter-speed`), and refuses the other two.
+- Tests: `tests/law_chain.rs` `a_law_along_a_chain_whose_rim_runs_on_ends_square_to_it`, `a_law_on_a_line_whose_rim_runs_on_round_arcs_ends_square_to_it`; the lab's `chain_runs_on_*` points.
+- sampled: none added. retries: none. slow-downs: none for a round of one size; these cases were refused before. splits: none.
