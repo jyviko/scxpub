@@ -161410,9 +161410,14 @@ as written, or at the net's own knots, for one span's. One test each, run on the
   enclosing circle) plus `2 d sin^2(span / 4)`, `d` its widest ring, as a horn torus's already was. The lattice's rows, edges along parallels and cut boundary sides use the same two
   parts, and a triangle faces the surface at each corner. A display torus is triangulated in the chart that is even along its tube.
 - The bound, checked apart from the PR's test: 420,000 random triangles on 7 holes (0 to 0.99 of the tube), at the origin and 300 and 100,000 mm off, many across the inner equator and
-  the seam: none past it, the tightest at 1.0000 of it. A corner off the surface by its edge's gap adds that gap, as before (PF4016).
+  the seam: none past it, the tightest at 1.0000 of it. That is the triangle through the surface's own points. At an edge the mesh's corners are off them by the edge's gap, so the
+  circle is taken round the surface's points and the farthest gap added once (PF4016 took it round the mesh's: radii 1.2 and 1, two corners 8e-6 inside, stated 0.133980331 where the
+  side's middle is 0.133981524 off). It holds for every torus and sphere, in the display modes too, where the closed form's gap was not added at all; a corner with no surface point
+  states nothing.
+- A boundary side far round a narrow hole can hold the chord and cross the hole: its triangle faces away at an end however many points go in, until a centroid repeats (`Folded`). Such
+  a side, the triangle's longest, is cut (`side_faces_away`). A ring of hole 0.2 less a rod of 0.8 at chords 0.25 and 0.4 is meshed again as on main.
 - Tube 1.3, chord 0.05, hole 0.023: whole ring proved 482,588 triangles before and 1,060 after, a quarter foot round 13,390 and 54.
-- 3,000 random rings and pin foots, whole or cut by a block, rod or ball, holes 0.012 to 2.5 of the tube, main and branch at the same chords. Proved: none refused (main 3), none past
+- 3,000 random rings and pin foots, whole or cut by a block, rod or ball, holes 0.012 to 2.5 of the tube, main and branch at the same chords. Proved, NARROW: none refused (main 3), none past
   the chord, open or folded, 2.7 million triangles for 120.7 million; the 456 with a hole as wide as the tube keep every bit. Display without a fault: 3,234 of 3,313 under Sample (main
   2,722), 3,252 of 3,312 under Defer (main 2,749).
 - Ours on top, `face::meet`: a chord across an edge's corner that is a side of both faces' triangles was split once. A face meshed again for one chord could lie on another, and one
