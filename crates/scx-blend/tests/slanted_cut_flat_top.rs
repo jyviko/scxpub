@@ -9,11 +9,23 @@
 //! lies below the flat all the way round: the flat's own rim is gone and the band is one ring,
 //! cut by the flat's plane. Every size from there on was refused.
 //!
-//! The volumes are integrals apart from any kernel: over the normal planes of the ball's centre
-//! curve (the whole ellipse where the wall and the cut, each moved in by the ball's radius,
-//! meet), what lies past the ball, or past its chord, and under the flat's plane; and the
-//! crease's own band by its chords along the crease inside that body. A chamfer's ball is the
-//! one its size gives at the wall edge's middle, `x = 0`, `y > 0`.
+//! The volumes are integrals apart from any kernel. For a round: over the normal planes of the
+//! ball's centre curve (the whole ellipse where the wall and the cut, each moved in by the ball's
+//! radius, meet), what lies past the ball and under the flat's plane; and the crease's own band by
+//! its chords along the crease inside that body.
+//!
+//! A chamfer's feet stand its distance `d` along each face from the edge, everywhere on the edge
+//! (D59, D70 = B, row `PF1992`). So over the planes square to the whole ellipse: the region between
+//! the edge, the point `d` along the cut's line, the point where the wall's section is `d` long,
+//! and their chord, clipped by the flat's plane and by the crease's chamfer; its area is summed
+//! along the edge, each piece weighted by `1 - k . r` (`k` the edge's curvature, `r` the way to
+//! the piece's centre, Pappus). What the crease's plane leaves of the body is an integral over
+//! `z` of cut discs. 4000 and 16000 planes agree to 1e-5. The same sum over the ball's planes gives
+//! the volumes that stood here while the size was read at the edge's middle alone.
+//!
+//! In a chamfer's plane at the back (`x = 0`, `y < 0`) the wall's section is its ruling, so the
+//! flat's rim is gone from `d = 3.1376` at `h` 25, `t` 0.3: the edge is 2.9484 over the flat there,
+//! over the cosine of 20 degrees.
 
 #![allow(clippy::unwrap_used, clippy::panic)]
 
@@ -22,7 +34,8 @@ use scx_blend::{
     blend_with,
 };
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
-use scx_brep::{Brep, Document, EdgeId, Origin};
+use scx_brep::{Brep, Document, EdgeId, FaceId, Origin};
+use scx_check::{Class, Findings, Scope, Undecided, check};
 use scx_num::budget::Stop;
 use scx_num::cert::Proofs;
 use scx_num::fmath;
@@ -168,8 +181,9 @@ fn the_same_body_either_side_of_the_rims_end() {
         for (how, truth) in [
             (ball(3.3), 18_965.878_95),
             (ball(3.35), 18_964.931_01),
-            (flat(1.66), 18_904.921_71),
-            (flat(1.68), 18_902.322_36),
+            (flat(1.66), 18_937.048_75),
+            (flat(3.1), 18_785.264_93),
+            (flat(3.18), 18_773.483_93),
         ] {
             let name = format!("seam {seam} {how:?}");
             let out = built(&name, &s.body, s.around(), how, Proofs::Sample);
@@ -180,28 +194,29 @@ fn the_same_body_either_side_of_the_rims_end() {
 }
 
 /// Past it, both edges: the ring, and whether some of the flat is left between it and the crease's
-/// band (none at chamfer 4.5 and `h` 25, nor from round 2 at `h` 22).
+/// band (none at `h` 22, at chamfer 4.5 or from round 2). At `h` 23, `t` 0.8 a chamfer of 3 leaves the
+/// flat's rim, which goes at 5.54.
 #[test]
 fn both_edges_past_the_rims_end() {
     for (post, h, t, how, truth, flat_left) in [
-        (Post::Cone, 25.0, 0.3, flat(4.5), 17_951.643_16, false),
+        (Post::Cone, 25.0, 0.3, flat(4.5), 18_519.261_23, true),
         (Post::Cone, 25.0, 0.3, ball(4.5), 18_936.355_43, true),
         (Post::Cone, 25.0, 0.3, ball(8.0), 18_745.202_92, true),
         (Post::Cone, 25.0, 0.3, ball(11.0), 18_437.257_07, true),
         (Post::Cone, 22.0, 0.3, ball(2.0), 17_934.349_56, false),
         (Post::Cone, 22.0, 0.3, ball(8.0), 17_500.344_10, false),
-        (Post::Cone, 22.0, 0.3, flat(4.5), 16_578.366_38, false),
+        (Post::Cone, 22.0, 0.3, flat(4.5), 17_297.921_86, false),
         (Post::Cone, 23.0, 0.3, ball(2.0), 18_367.689_74, true),
         (Post::Cone, 23.0, 0.3, ball(6.0), 18_154.494_11, false),
         (Post::Cone, 26.0, 0.3, ball(4.5), 19_129.414_06, true),
         (Post::Cone, 27.0, 0.3, ball(6.0), 19_213.454_50, true),
         (Post::Cone, 21.0, 0.5, ball(2.0), 17_266.214_87, true),
         (Post::Cone, 21.0, 0.8, ball(3.5), 16_619.685_37, true),
-        (Post::Cone, 23.0, 0.8, flat(3.0), 14_910.483_1, false),
+        (Post::Cone, 23.0, 0.8, flat(3.0), 17_298.162_47, true),
         (Post::Cone, 25.0, 0.1, ball(2.0), 19_187.209_46, true),
         (Post::Cone, 25.0, 0.8, ball(6.0), 18_128.448_79, true),
         (Post::Cylinder, 40.0, 0.3, ball(4.0), 12_255.759_14, true),
-        (Post::Cylinder, 40.0, 0.3, flat(4.0), 11_724.726_13, true),
+        (Post::Cylinder, 40.0, 0.3, flat(4.0), 12_030.946_07, true),
     ] {
         let s = slanted(post, h, t, 0.0);
         let name = format!("h {h} t {t} {how:?}");
@@ -242,6 +257,40 @@ fn the_ring_with_its_seam_at_the_creases_end() {
     }
 }
 
+/// The full check of `b` under `proofs`.
+fn checked(b: &Brep, proofs: Proofs) -> Findings {
+    let doc = Document::default();
+    let settings = Settings::new().with_proofs(proofs);
+    let (mut scratch, stop) = (Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    check(b, &mut cx, Scope::Full).unwrap()
+}
+
+/// A debt (row `PF8080`): with the wall's seam 9 to 15 degrees past the crease's old end the proving
+/// check leaves the wall and the ring's band undecided beside the rail they share. Nothing else is
+/// open, nothing is found, and the check that samples is clean.
+fn wall_and_ring_owed(name: &str, b: &Brep) {
+    let sampled = checked(b, Proofs::Sample);
+    assert!(
+        sampled.is_clean() && sampled.class == Class::Solid,
+        "{name}: {sampled:?}"
+    );
+    let proved = checked(b, Proofs::Prove);
+    assert!(
+        proved.list.is_empty() && proved.class == Class::Solid,
+        "{name}: {proved:?}"
+    );
+    let on = |f: FaceId| b.face(f).unwrap().surface();
+    let [Undecided::SsiRefused { a, b: ring, .. }] = proved.undecided.as_slice() else {
+        panic!("{name}: {:?}", proved.undecided);
+    };
+    assert!(
+        matches!(on(*a), Surface::Cone(_)) && matches!(on(*ring), Surface::Procedural(_)),
+        "{name}: {:?}",
+        proved.undecided
+    );
+}
+
 /// The ring is one closed edge whatever the wall's seam is near: the crease's old ends parted the
 /// rim, and with the seam just past one of them (181, 350 degrees) a link shorter than the rail's
 /// own step round the wall was refused `blend_trim`, as was a cylinder's at `h` 41.
@@ -250,8 +299,14 @@ fn the_ring_at_every_seam() {
     for seam in [0.0, 1.0, 10.0, 90.0, 181.0, 190.0, 270.0, 350.0, 359.0] {
         let s = slanted(Post::Cone, 25.0, 0.3, seam);
         let name = format!("seam {seam}");
-        let out = built(&name, &s.body, s.around(), flat(4.5), Proofs::Sample);
-        near(&name, &out, 17_951.643_16, 1e-3);
+        let made = run(&s.body, s.around(), flat(4.5), Proofs::Sample);
+        let out = made.unwrap_or_else(|e| panic!("{name}: {e:?}")).done.body;
+        near(&name, &out, 18_519.261_23, 1e-3);
+        if seam == 190.0 || seam == 350.0 {
+            wall_and_ring_owed(&name, &out);
+        } else {
+            sound(&name, &out);
+        }
     }
     let s = slanted(Post::Cylinder, 41.0, 0.3, 0.0);
     let out = built("cylinder", &s.body, s.around(), ball(6.0), Proofs::Sample);
@@ -403,9 +458,9 @@ fn a_corner_pick_keeps_the_corners_path() {
 #[test]
 fn chamfers_whose_rails_cross_twice_when_run_on() {
     for (h, d, truth) in [
-        (27.0, 2.31, 19_174.563_9),
-        (27.0, 2.4, 19_165.957_1),
-        (26.9, 2.4, 19_154.731_4),
+        (27.0, 2.31, 19_195.876_36),
+        (27.0, 2.4, 19_190.518_23),
+        (26.9, 2.4, 19_181.509_18),
     ] {
         let s = slanted(Post::Cone, h, 0.3, 0.0);
         let out = built("run on", &s.body, s.around(), flat(d), Proofs::Sample);
@@ -431,10 +486,10 @@ fn past_the_slanted_face_is_refused_by_size() {
     let (rim, turn) = (s.wall[1], fmath::cos(fmath::atan(0.3)));
     let most = rim / (2.0 * turn);
     assert!((most - 6.388).abs() < 5e-4, "{most}");
-    // under it the ball passes the tightest bend of the ellipse, where planes square to the edge
+    // under it the round's ball passes the tightest bend of the ellipse, where planes square to the edge
     // stop cutting the band one to one, and the band is traced on the ball's centre ellipse (row
     // PF7256). Volumes by the integral
-    for (how, truth) in [(flat(6.0), 17_088.498_0), (ball(12.0), 18_304.105_9)] {
+    for (how, truth) in [(flat(6.0), 18_109.939_72), (ball(12.0), 18_304.105_9)] {
         for proofs in MODES {
             let out = built("large", &s.body, s.around(), how.clone(), proofs);
             let v = vol(&out);
