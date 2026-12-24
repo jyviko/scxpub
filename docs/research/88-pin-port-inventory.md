@@ -155555,7 +155555,8 @@ sampled: none. retries: none. slow-downs: one division a piece, and four split p
   parameters' own places in it, on both sides of the cut. A pcurve along the end is not taken past it by its enclosure's rounding: its control points, or a line's unmoving coordinate, say exactly where it lies (`Image::near`).
   The widening for a patch's cut goes with the net's length alone, as the cut's rounding does; at 2^30 it hid a rim on the end too.
   Tests: `across.rs::a_rim_past_the_net_s_end_is_seen_past_it`, a rim on the end beside it, which clears; `a_use_across_a_closed_net_s_cut_is_seen_on_both_sides`.
-  Cost of all the enclosures on a 60 mm block shelled at a net round split in halves (instructions, release, shell only, against none taken): +0.10 per cent of 3.4G at wall 2.5, +0.11 of 2.8G at wall 1.
+  Cost of all the enclosures on a 60 mm block shelled at a net round split in halves (instructions, release, shell only, against none taken, middle of five):
+  +0.12 per cent of 3.4G at wall 2.5, +0.10 of 2.8G at wall 1.
 - The guard's own limit, apart from that proof: `Work::runs_past_tangent` reads a new edge at its ends and middle, skips edges a step ends, and only refuses. A new edge off the face between
   those three points is not seen by it, and its silence proves nothing.
 - Control: with either wall's step dropped the edit is refused at that wall's edge, on a cylinder and on a net (`replace.rs::a_wall_passed_on_a_round_without_its_step_is_refused`).
