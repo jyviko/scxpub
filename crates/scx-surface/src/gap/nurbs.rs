@@ -104,7 +104,7 @@ fn parts(kv: &KnotVector, t: Ivl, o: Ivl) -> Option<(Vec<Part>, bool)> {
 }
 
 /// A part of a box: the whole periods taken off, the part's box, and its span.
-type Part = (Ivl, Ivl, usize);
+pub(super) type Part = (Ivl, Ivl, usize);
 
 /// One direction of a uv box taken into the surface's domain by whole periods: for each
 /// shift `o` (an enclosure of `k` periods) whose box `t - o` meets the domain, `o` with
@@ -113,10 +113,21 @@ type Part = (Ivl, Ivl, usize);
 /// period, or a box in the domain, has the one shift zero and [`parts`] of `t` itself (an
 /// end span continued past the domain). `None` where `t` is not finite, or a period wide
 /// or wider.
-fn homed(n: &NurbsSurface<3>, axis: ParamAxis, t: Ivl) -> Option<(Vec<Part>, bool)> {
+pub(super) fn homed(n: &NurbsSurface<3>, axis: ParamAxis, t: Ivl) -> Option<(Vec<Part>, bool)> {
+    homed_by(n, axis, t, n.period(axis))
+}
+
+/// [`homed`] with `period` in place of the direction's own: the domain's length, where a
+/// bounded direction is walked round as if it closed.
+pub(super) fn homed_by(
+    n: &NurbsSurface<3>,
+    axis: ParamAxis,
+    t: Ivl,
+    period: Option<f64>,
+) -> Option<(Vec<Part>, bool)> {
     let kv = n.knot_vector(axis);
     let (a, b) = kv.ends();
-    let Some(p) = n.period(axis).filter(|_| !(a <= t.lo && t.hi <= b)) else {
+    let Some(p) = period.filter(|_| !(a <= t.lo && t.hi <= b)) else {
         return parts(kv, t, Ivl::from(0.0));
     };
     if !(t.lo.is_finite() && t.hi.is_finite() && t.hi - t.lo < p) {
@@ -176,7 +187,7 @@ pub(super) fn point_over(n: &NurbsSurface<3>, uv: [Ivl; 2]) -> Option<[Ivl; 3]> 
 }
 
 /// `j` with `o` taken off its value (exactly when `o` is zero).
-fn shifted(j: Jet2, o: Ivl) -> Jet2 {
+pub(super) fn shifted(j: Jet2, o: Ivl) -> Jet2 {
     if o.lo == 0.0 && o.hi == 0.0 {
         return j;
     }

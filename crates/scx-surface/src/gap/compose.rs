@@ -461,10 +461,20 @@ fn basis_of(x: &[Ivl], w: Option<&[Ivl]>, m: usize) -> Option<Vec<Scaled>> {
 /// The surface's homogeneous Bernstein net over the knot cell `(su, sv)`, `[i][j]` with `i`
 /// along `u`: each row's piece over the cell in `v`, then each column's in `u`.
 fn cell_net(n: &NurbsSurface<3>, (su, sv): (usize, usize)) -> Option<Vec<Vec<[Ivl; 4]>>> {
+    let ends = |k: &[f64], s: usize| Some((Ivl::from(*k.get(s)?), Ivl::from(*k.get(s + 1)?)));
+    let (ku, kv) = (n.knots(ParamAxis::U), n.knots(ParamAxis::V));
+    box_net(n, (su, sv), (ends(ku, su)?, ends(kv, sv)?))
+}
+
+/// [`cell_net`]'s polynomial over the box `cu` by `cv` (each its two ends) in place of the knot
+/// cell: a part of the cell, or past it (the cell's polynomial continued).
+pub(super) fn box_net(
+    n: &NurbsSurface<3>,
+    (su, sv): (usize, usize),
+    (cu, cv): ((Ivl, Ivl), (Ivl, Ivl)),
+) -> Option<Vec<Vec<[Ivl; 4]>>> {
     let (m, q) = (n.degree(ParamAxis::U), n.degree(ParamAxis::V));
     let (ku, kv) = (n.knots(ParamAxis::U), n.knots(ParamAxis::V));
-    let ends = |k: &[f64], s: usize| Some((Ivl::from(*k.get(s)?), Ivl::from(*k.get(s + 1)?)));
-    let (cu, cv) = (ends(ku, su)?, ends(kv, sv)?);
     let (pts, ws, wp) = (n.points(), n.weights(), n.weighted_points());
     let point = |i: usize, j: usize| -> Option<[f64; 4]> {
         let w = ws.map_or(Some(1.0), |w| w.get(i, j).copied())?;

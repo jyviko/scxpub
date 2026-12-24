@@ -154289,3 +154289,18 @@ and a foot not read in closed form is judged, never passed by. This slice adds t
   `a_run_goes_on_across_a_circles_start`; scx-make `thread_out_of_end.rs`, red without the reading; scx-make `axes_spindles.rs`; the points `axes_seams_30_60_45` and
   `one_tilt_0_1`, a spindle and its copy leaning 0.1 mm, which now has the pin's 4 faces.
 - The ray fire uses the same solve. sampled: no new site (`CurveSurfaceSeeds`). retries: the pin's second solve and saddle seeds, inside one local solve.
+
+## PF7584 as built (12-24, area-lab-blend-gap-3): the gap between two nets, composed
+
+A saved blend face is a plain net; scx's own blend evaluates as a net too, with another parametrisation and far more knots. `sheet_surface_gap` (PF6250) between the two ran out of any budget: a cell was cut at every knot, and the second partials of `S` and `T(phi)` were enclosed apart and subtracted (far wider than their difference). No pin function: the pin samples.
+
+- A procedural surface that is exactly its net is read as that net. For two nets (degree sum up to `MOST`, read up front) `gap/sheet/difference.rs` forms `S - T(phi)` over a block as one rational Bernstein polynomial, the numerator before anything is bounded; a cell is composed in blocks where `phi` crosses `to`'s knot lines and at `from`'s, up to 24 of them, else cut first. Higher degrees and formula surfaces keep the jets.
+- A bounded direction of `to` whose two ends read as one curve is walked round; that is a choice of route and proves nothing (`phi` less the domain's length is a point of `to` whether the ends meet or not).
+- The slide: the foot straight across, by Brouwer (module docs). The box it is looked for in is solved for from the partials over `phi`'s box and then verified; twice each aim, as first written, failed wherever a long slide one way asks for a short one the other, which was every cell of a chamfer's face.
+- Feet: one Newton from `phi` of the cell cut, stopped at a 64th of the allowance; past the allowance too, as far as the neighbours are, within 16 allowances. The nearest is searched for beyond that, and by a witness always.
+- Cuts: one way, the one `phi` misses more of or the difference varies more along; both ways where neither lowers the bound. Always one way, a strip along the face's end off by more than the allowance was cut at random and the search never came to a point of the face in it.
+- Witness: from a corner on the region's boundary, a point half as far into the cell as the corner is past the allowance.
+- What a bound covers: each point of the region, its boundary with it, to the nearest point of the whole of `to`; never less than the largest such distance, and it may be more, since cells are cut only until they are within the allowance.
+- Units at allowance 1e-5 (one per cell, corner, Newton step and block), on the bodies of the tests, both ways, Prove and Sample: a chamfer round a leaning rounded corner 2,356 to 2,812 (3,484 to 4,162 with the slide's box twice each aim), of two distances 2,288 to 2,650 (3,657 to 4,052), round a leaning hole with the seams apart 527 to 1,103; each moved by 2e-5, off within 614.
+- Tests: `scx-surface` `sheet_gap` (nets of one cylinder cut at other angles; a net 1.5e-5 and 3e-5 longer, off only at its end; 0.8e-5 longer, within, its bound no less; whole cylinders with their seams apart, 2e-5 wider found off across the seam) and `difference::the_box_holds_every_point_in_the_aim`; `scx-blend` `chamfer_corner_net` (the corner's chamfer, two distances, a leaning hole's closed rim from another seam, each both ways under both proof modes, and moved by 2e-5 found off), with caps on the units.
+- sampled: none; floating point chooses cuts and starts, never a bound. retries: none.
