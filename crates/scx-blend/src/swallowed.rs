@@ -33,6 +33,8 @@
 use scx_brep::op::{Cx, Mm, NotHonoured, Removal, Removed, Warning, WarningKind};
 use scx_brep::{Brep, Changes, EdgeId, EdgeShape, Entity, FaceId, VertexId};
 use scx_num::budget::Budget;
+use scx_num::interval::Ivl;
+use scx_num::units::Resolution;
 use scx_num::vector3d::{Point3, Vec3};
 
 use crate::BlendAsk;
@@ -449,7 +451,6 @@ impl Corner {
         p.cut_together = true;
         p.strip = Some(Strip {
             face: self.strip,
-            width: line_distance(a.start, a.along, c.start, c.along),
             smaller,
             stops: [p.line_stops(); 2],
         });
@@ -482,33 +483,89 @@ impl Corner {
     }
 }
 
-/// The strips of `plans` no part of which the blend left, each with its record: at most its width
-/// by its reach along the picks, and bound 0, since the result is exact.
-pub(crate) fn gone(body: &Brep, plans: &[RunOut], changes: &Changes) -> Vec<(FaceId, Removed)> {
+/// The strips of `plans` no part of which the blend left, each with its record: its area at most
+/// [`area_within`]'s, and bound 0, since the result is exact. `None` where an area cannot be
+/// bounded: no record is made that could be false.
+pub(crate) fn gone(
+    body: &Brep,
+    plans: &[RunOut],
+    changes: &Changes,
+    resolution: Resolution,
+) -> Option<Vec<(FaceId, Removed)>> {
     let mut out: Vec<(FaceId, Removed)> = Vec::new();
     for p in plans {
         let Some(strip) = p.strip else { continue };
         if out.iter().any(|g| g.0 == strip.face) || !changes.faces.kept(strip.face).is_empty() {
             continue;
         }
-        let Some(face) = body.face(strip.face) else {
-            continue;
-        };
-        let along = p.x.cross(p.y);
-        let (lo, hi) = face
-            .uses()
-            .map(|u| (u.start().point() - p.origin).dot(along))
-            .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), t| {
-                (lo.min(t), hi.max(t))
-            });
         let removed = Removed {
             how: Removal::Rounded,
-            area: strip.width * (hi - lo),
+            area: area_within(body, strip.face, p.x.cross(p.y), resolution)?,
             bound: 0.0,
         };
         out.push((strip.face, removed));
     }
-    out
+    Some(out)
+}
+
+/// The parts a curved edge is enclosed in, each by its own box: a box is wider than its part by at
+/// most about the part's length.
+const PARTS: u32 = 32;
+
+/// An upper bound on the area of the plane face `face`: the rectangle along `along` and across it
+/// that holds its whole boundary, its product rounded up. A straight edge is held by its ends, any
+/// other by certified boxes of its parts, so a trim's farthest point between its ends (under a dome,
+/// on a hump) is inside, and so is one past the picks' lines. The boundary is let stand off its
+/// curves by the resolution or the rim's recorded accuracy, and off a line read for one by the
+/// tolerance of that read. `None` where the face is no plane or a box is not finite.
+fn area_within(body: &Brep, face: FaceId, along: Vec3, resolution: Resolution) -> Option<f64> {
+    let across = crate::runout::outward(body, face)?.cross(along);
+    let face = body.face(face)?;
+    let from = face.uses().next()?.start().point();
+    let mut reach: [Option<Ivl>; 2] = [None; 2];
+    let tol = resolution.approx().mm();
+    let rim = face.rim_accuracy().map_or(0.0, |a| a.length().mm());
+    let off = rim.max(resolution.zone().mm()) + tol;
+    let mut hold = |p: Point3<Ivl>| {
+        for (r, d) in reach.iter_mut().zip([along, across]) {
+            let t = (p.x - Ivl::from(from.x)) * Ivl::from(d.x)
+                + (p.y - Ivl::from(from.y)) * Ivl::from(d.y)
+                + (p.z - Ivl::from(from.z)) * Ivl::from(d.z)
+                + Ivl::new(-off, off);
+            *r = Some(r.map_or(t, |r| r.hull(t)));
+        }
+    };
+    for u in face.uses() {
+        let edge = u.edge();
+        for v in [edge.start(), edge.end()] {
+            let p = v.point();
+            let p = Point3::new(Ivl::from(p.x), Ivl::from(p.y), Ivl::from(p.z));
+            hold(p);
+        }
+        let EdgeShape::Curve { curve, interval } = edge.shape() else {
+            continue;
+        };
+        if crate::flat::line_of(curve, *interval, tol).is_some() {
+            continue;
+        }
+        let (lo, hi) = (interval.min(), interval.max());
+        let at = |i: u32| {
+            if i == PARTS {
+                hi
+            } else {
+                lo + (hi - lo) * (f64::from(i) / f64::from(PARTS))
+            }
+        };
+        for i in 0..PARTS {
+            hold(curve.enclose_over(at(i), at(i + 1)));
+        }
+    }
+    let [Some(a), Some(b)] = reach else {
+        return None;
+    };
+    let side = |r: Ivl| Ivl::from(r.hi) - Ivl::from(r.lo);
+    let area = (side(a) * side(b)).hi;
+    area.is_finite().then_some(area)
 }
 
 /// What the run-outs `plans` did to the picks: each strip of `gone` reported removed, and a

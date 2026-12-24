@@ -1252,6 +1252,25 @@ fn within_the_round(body: &Brep) -> Brep {
     boolean(body, &column, BooleanOp::Intersect)
 }
 
+/// The record of the flat 0.3 back at the corner (10, 10) of `body`, standing on `z` 0: an upper
+/// bound on its area, so at least the rectangle under the chord of its top edge and `above` over it,
+/// and no more than a tenth past the rectangle.
+fn flat_record_holds(body: &Brep, got: &scx_blend::Blended, above: f64) {
+    let [removed] = got.done.body.removed() else {
+        panic!("{:?}", got.done.body.removed());
+    };
+    let picked = edge_at(body, Point3::new(10.0, 9.7, 2.5));
+    let picked = body.edge(picked).unwrap();
+    let ends = [picked.start(), picked.end()].map(|v| v.point().z);
+    let rectangle = 0.3 * 2.0_f64.sqrt() * (ends[0] - ends[1]).abs();
+    assert!(
+        removed.area >= rectangle + above && removed.area < 1.1 * rectangle,
+        "{} for a rectangle of {rectangle}",
+        removed.area
+    );
+    assert!(removed.bound == 0.0, "{removed:?}");
+}
+
 #[test]
 fn a_dome_whose_pole_stands_over_the_corner_is_rounded() {
     // a sphere dome whose pole stands over the virtual corner: the deletion's face carried
@@ -1272,6 +1291,12 @@ fn a_dome_whose_pole_stands_over_the_corner_is_rounded() {
     sound(&got.done.body);
     assert!(rounded(&got));
     close(vol(&got.done.body), vol(&within_the_round(&body)));
+    // over the middle half of the flat's width the sphere stands above the chord: at its ends
+    // sqrt(400 - 0.09), there sqrt(400 - 0.05625) or more, both less 15
+    let above = (400.0_f64 - 0.05625).sqrt() - (400.0_f64 - 0.09).sqrt();
+    let above = 0.15 * 2.0_f64.sqrt() * above;
+    assert!(above > 1.7e-4, "{above}");
+    flat_record_holds(&body, &got, above);
 }
 
 /// The 10 x 10 corner block cut back 0.3, up to `z` 8, with a coin of radius `rho` and
@@ -1417,4 +1442,6 @@ fn a_revolved_dome_whose_pole_stands_over_the_corner_is_rounded() {
     sound(&got.done.body);
     assert!(rounded(&got));
     close(vol(&got.done.body), vol(&within_the_round(&body)));
+    // the dome falls away from its pole on every side: its top edge is over the chord
+    flat_record_holds(&body, &got, 0.0);
 }

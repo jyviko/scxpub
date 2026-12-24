@@ -173,8 +173,6 @@ pub(crate) struct RunOut {
 pub(crate) struct Strip {
     /// The strip.
     pub(crate) face: FaceId,
-    /// How far its picks lie apart.
-    pub(crate) width: f64,
     /// The smaller round's pick, the radius asked on it and the larger one built.
     pub(crate) smaller: Option<(EdgeId, f64, f64)>,
     /// Where each pick's own line stops the prism, the ends in the run-out's frame.
@@ -2132,7 +2130,9 @@ fn build(
     }
     let mut changes = own(changes, &made);
     // a strip taken whole is reported gone, with its record
-    let gone = crate::swallowed::gone(body, plans, &changes);
+    let Some(gone) = crate::swallowed::gone(body, plans, &changes, cx.doc.resolution()) else {
+        return Ok(None);
+    };
     if !gone.is_empty() {
         let mut draft = out.edit();
         for &(_, removed) in &gone {
@@ -2654,6 +2654,80 @@ mod tests {
                 "step {at}: {blend} against {run_out}"
             );
             assert!(owes, "step {at}");
+        }
+    }
+
+    /// Row `PF7422`: a step of a swallowed chain's prisms refused leaves the blend to answer, as the
+    /// pin (RD110), and the built body says so: it owes [`Owed::PinRetry`]. Built by its own prisms
+    /// it owes nothing, and a defect in a step is the answer, with no other route tried.
+    #[test]
+    fn a_swallowed_chain_a_step_refuses_owes_the_retry() {
+        // a cube of 20, one upright cut 0.2 back: its top's front, cut and right edges
+        let b = extruded(
+            &Frame::WORLD,
+            &[
+                [0.0, 0.0],
+                [19.8, 0.0],
+                [20.0, 0.2],
+                [20.0, 20.0],
+                [0.0, 20.0],
+            ],
+            [0.0, 20.0],
+        );
+        let edges: Vec<EdgeId> = [[10.0, 0.0, 20.0], [19.9, 0.1, 20.0], [20.0, 10.0, 20.0]]
+            .map(|p| edge_at(&b, Point3::new(p[0], p[1], p[2])))
+            .to_vec();
+        let ask = BlendAsk {
+            edges: edges.clone(),
+            size: Size::Radius(mm(1.0)),
+            section: Section::Circle,
+        };
+        let round = |cx: &mut Cx<'_>| crate::blend(&b, std::slice::from_ref(&ask), cx);
+        let told = |made: &Blended| {
+            made.done.report.warnings.iter().any(|w| {
+                matches!(
+                    w.kind,
+                    scx_brep::op::WarningKind::Sampled {
+                        owed: Owed::PinRetry
+                    }
+                )
+            })
+        };
+        let volume = |body: &Brep| {
+            let accuracy = scx_mass::RelAccuracy::new(1e-12).unwrap();
+            with_cx(|cx| {
+                scx_mass::volume(
+                    body,
+                    accuracy,
+                    cx.scratch,
+                    &mut Budget::unlimited(),
+                    cx.stop,
+                )
+            })
+            .unwrap()
+            .value
+        };
+        let own = with_cx(round).unwrap();
+        assert!(!told(&own), "{:?}", own.done.report.warnings);
+        let want = volume(&own.done.body);
+        let [boolean, make, ..] = faults();
+        // the first pick's prism, its part of the body, the cut
+        for (at, [defect, refusal]) in [(0, make), (1, boolean.clone()), (2, boolean)] {
+            let (got, _) = failing(at, defect.clone(), round);
+            assert!(
+                matches!(&got, Err(InsertError::RunOutDefect { edge, cause })
+                    if edges.contains(edge) && **cause == defect),
+                "step {at}: {:?}",
+                got.map(|_| ())
+            );
+            let (got, _) = failing(at, refusal, round);
+            let got = got.unwrap();
+            assert!(told(&got), "step {at}: {:?}", got.done.report.warnings);
+            let v = volume(&got.done.body);
+            assert!(
+                (v - want).abs() < 1e-9 * want,
+                "step {at}: {v} against {want}"
+            );
         }
     }
 
