@@ -511,8 +511,9 @@ together, and that a record which does not write asks for no edition, are in
 ## Slice 12: what the reader does not keep is named (12-24, scx issue 421)
 
 A record that was read used to drop in silence what it has no field for: a projected zone, a
-free state, a statistical size. Nothing more is kept now, but everything the reader comes across
-and leaves out is named. The code is `pmi/losses.rs`.
+free state, a statistical size. Nothing more is kept now, but the kinds of thing listed here are
+named where the reader leaves them out. What it still leaves out unsaid is at the end of this slice.
+The code is `pmi/losses.rs`.
 
 - **`Read::partial`.** One `Partial { entity, lost }` for each thing a record that was read does
   not hold: the record's entity and a `Loss`, with the numbers where the file has some. `Loss` has
@@ -538,6 +539,11 @@ and leaves out is named. The code is `pmi/losses.rs`.
   the two between non-equidistant lines or surfaces are a width. A form named `unknown`, or with
   no name, is `Zone::Unknown` with no entry, as the file says no more. The writer writes
   `Zone::Unknown` as `unknown`.
+- **A range of values.** The limits a dimension states as values (`lower limit`, `upper limit`) are a
+  `Loss::ValueRange` unless its deviations give the same limits, to 1e-6 mm or radians. Deviations
+  that give others, a fit, or a tolerance the reader does not know leave them named.
+- **Affected planes.** By the name or the description of the relationship, from the zone or the
+  toleranced feature to the plane, or from the plane to the zone.
 - **Tolerance principle.** Only the two names of RP 4.1 Table 5 are one (`Loss::TolerancePrinciple`).
   Any other name of a dimension's value is a label, as CAD systems give their records, and no entry.
 - **Datums by entity.** `PartPmi::ids` has the file's `DATUM` of each datum, of each datum reference
@@ -559,7 +565,7 @@ and leaves out is named. The code is `pmi/losses.rs`.
   is bounded too: a read looks at 16 times as many members of the lists that records share, so
   4000 tolerances on one zone of 4000 definitions are not 16 million looks.
 
-What the 17 AP242 files of NIST have, all named now
+What the 17 AP242 files of NIST have of these kinds
 (`the_nist_files_say_what_the_records_do_not_hold` checks each file):
 
 | what | number | files |
@@ -585,8 +591,10 @@ entities skipped before: 12 centres of several faces, 5 without a value, 4 witho
 
 Not named: the description text of a tolerance (stc_07 has 7 such as `4 COPLANAR SURFACES`), the
 angle selection of an `ANGULAR_LOCATION`, the general tolerances of a file (RP 4.1 §4.1, §6.3),
-the qualification of a limit (`MEASURE_QUALIFICATION`), and annotations outside a callout (the
-tessellated ones of the ftc_08 `-tg` file).
+the qualification of a limit (`MEASURE_QUALIFICATION`), annotations outside a callout (the
+tessellated ones of the ftc_08 `-tg` file), an affected plane whose relationship leads from the
+plane to a toleranced feature, and all but the last of several `PLUS_MINUS_TOLERANCE`s of one
+dimension.
 
 ## Left for later
 - `equivalent unicode string` and `number of PMI presentation elements`, with presentation PMI.

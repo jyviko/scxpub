@@ -46,7 +46,10 @@ pub enum Loss {
     /// A zone that is not of one width all along (RP 4.1 §6.9.2.3), by its definition or by its
     /// form's name.
     NonUniformZone,
-    /// An intersection or orientation plane the zone lies by (RP 4.1 §6.9.2.1).
+    /// An intersection or orientation plane the zone lies by (RP 4.1 §6.9.2.1). Found where the
+    /// relationship leads from the zone or the toleranced feature to the plane, as the practice has
+    /// it, or from the plane to the zone. One from the plane to a toleranced feature is not told from
+    /// that feature's own and is not named.
     AffectedPlane {
         /// The plane's shape aspect.
         aspect: u64,
@@ -888,8 +891,9 @@ pub(super) fn defined_zone(e: &Instance) -> Option<u64> {
         .as_ref_id()
 }
 
-/// Whether a `SHAPE_ASPECT_RELATIONSHIP` of the attributes `p` relates a tolerance zone to a
-/// plane it lies by (RP 4.1 §6.9.2.1).
+/// Whether a `SHAPE_ASPECT_RELATIONSHIP` of the attributes `p` relates a tolerance zone or a
+/// toleranced feature to a plane it lies by (RP 4.1 §6.9.2.1): its description says so, or its
+/// name.
 pub(super) fn affected_plane(p: &[Param]) -> bool {
     p.iter().take(2).any(|x| {
         x.as_str()

@@ -126,6 +126,13 @@ fn each_thing_a_record_does_not_hold_is_one_entry_and_the_record_stays() {
             lost(43, Loss::Entity(word("RUNOUT_ZONE_DEFINITION")))),
         ("", "", "#60=SHAPE_ASPECT_RELATIONSHIP('affected plane association',$,#45,#22);",
             lost(43, Loss::AffectedPlane { aspect: 22 })),
+        ("", "", "#60=SHAPE_ASPECT_RELATIONSHIP('','affected plane association',#45,#22);",
+            lost(43, Loss::AffectedPlane { aspect: 22 })),
+        ("", "", "#60=SHAPE_ASPECT_RELATIONSHIP('','affected plane association',#20,#24);",
+            lost(43, Loss::AffectedPlane { aspect: 24 })),
+        // From the plane to the zone, against the practice; #22 is a flatness's feature too.
+        ("", "", "#60=SHAPE_ASPECT_RELATIONSHIP('','affected plane association',#22,#45);",
+            lost(43, Loss::AffectedPlane { aspect: 22 })),
         ("TOLERANCE_ZONE('',$,#1,.F.,(#43),#44)",
             "DIRECTED_TOLERANCE_ZONE('',$,#1,.F.,(#43),#44,.PARALLEL.)", "",
             lost(43, Loss::Entity(word("DIRECTED_TOLERANCE_ZONE")))),
@@ -175,6 +182,17 @@ fn each_thing_a_record_does_not_hold_is_one_entry_and_the_record_stays() {
         }
         assert_eq!(parts, whole.parts, "{new} {more}");
     }
+}
+
+/// A relationship from the plane to the toleranced feature, against the practice, is not named:
+/// which of the two features is the plane is not told. The records are as without it.
+#[test]
+fn an_affected_plane_related_to_its_feature_the_other_way_round_is_not_named() {
+    let whole = changed("", "", "");
+    let more = "#60=SHAPE_ASPECT_RELATIONSHIP('','affected plane association',#24,#20);";
+    let got = changed("", "", more);
+    assert_eq!((&got.skipped, &got.partial), (&vec![], &vec![]));
+    assert_eq!(got.parts, whole.parts);
 }
 
 /// Each single entity the reader has no record for is one entry with its kind; the file's notes
@@ -1497,6 +1515,25 @@ MEASURE_WITH_UNIT(LENGTH_MEASURE({v:?}),#5)REPRESENTATION_ITEM('{name}'))"
         let want: Vec<_> = want.into_iter().map(|l| lost(50, l)).collect();
         assert_eq!(got.partial, want, "{held} {a:?} {b:?}");
     }
+    // A tolerance of a kind the reader does not know: the dimension is skipped, its limits said.
+    let more = format!(
+        "#60={};\n#61={};\n#62=PLUS_MINUS_TOLERANCE(#63,#50);\n#63=SOME_RANGE();",
+        measure(9.5, low),
+        measure(10.25, high),
+    );
+    let got = changed(
+        "SHAPE_DIMENSION_REPRESENTATION('',(#51),$)",
+        "SHAPE_DIMENSION_REPRESENTATION('',(#51,#60,#61),$)",
+        &more,
+    );
+    assert_eq!(got.partial, vec![]);
+    let skipped: Vec<_> = got.skipped.iter().map(|s| (s.entity, &s.why)).collect();
+    assert_eq!(skipped, [(50, &Skip::RangeKind)]);
+    let stated = range(Some(9.5), Some(10.25));
+    assert_eq!(
+        got.skipped[0].lost.iter().collect::<Vec<_>>(),
+        [stated.as_ref().unwrap()]
+    );
 }
 
 /// A standard and a stated count are of an id's first definition too.

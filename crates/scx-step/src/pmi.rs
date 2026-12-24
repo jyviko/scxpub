@@ -1302,6 +1302,7 @@ impl<'a> Reader<'a> {
             target_features: BTreeMap::new(),
         };
         let all = ex.in_id_order();
+        let mut planes = Vec::new();
         for (id, e) in all.iter() {
             // A kind of one of these has its attributes in that record where it is written as
             // a complex instance.
@@ -1365,12 +1366,11 @@ impl<'a> Reader<'a> {
                 }
                 "SHAPE_ASPECT_RELATIONSHIP" => {
                     if let (Some(a), Some(b)) = (at(2), at(3)) {
-                        let to = if losses::affected_plane(p) {
-                            &mut r.planes
+                        if losses::affected_plane(p) {
+                            planes.push((a, b));
                         } else {
-                            &mut r.related
-                        };
-                        to.entry(a).or_default().push(b);
+                            r.related.entry(a).or_default().push(b);
+                        }
                     }
                 }
                 "SHAPE_ASPECT_DERIVING_RELATIONSHIP" => {
@@ -1403,6 +1403,12 @@ impl<'a> Reader<'a> {
         }
         r.names = losses::names(&all, &r.values);
         r.all = all;
+        for (a, b) in planes {
+            // A zone is no plane: written the other way round, it is the second.
+            let zone = |id| r.find(id).is_some_and(|e| losses::zone_params(e).is_some());
+            let (of, plane) = if zone(b) && !zone(a) { (b, a) } else { (a, b) };
+            r.planes.entry(of).or_default().push(plane);
+        }
         r
     }
 
