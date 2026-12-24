@@ -6567,20 +6567,25 @@ mod node_tests {
         let (big, r, d) = (0.6, 0.03, 1e-5);
         let mm = Length::from_mm;
         let (out, z) = (Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, 0.0, 1.0));
-        let at = |x: f64| Frame::new(Point3::new(x, 0.0, 0.0), z, out).unwrap();
-        let ring = scx_surface::Torus::new(at(0.0), mm(big), mm(r), Sense::Forward);
-        let ball = scx_surface::Sphere::new(at(big + d), mm(r + d), Sense::Forward);
-        let (ring, ball) = (
-            Surface::Torus(ring.unwrap()),
-            Surface::Sphere(ball.unwrap()),
-        );
+        let at = |x: f64, u0: Vec3| Frame::new(Point3::new(x, 0.0, 0.0), z, u0).unwrap();
+        let ring = scx_surface::Torus::new(at(0.0, -out), mm(big), mm(r), Sense::Forward);
+        let ball = scx_surface::Sphere::new(at(big + d, out), mm(r + d), Sense::Forward);
+        let (ring, ball) = (ring.unwrap(), ball.unwrap());
         let pi = core::f64::consts::PI;
-        let at = [Point2::new(0.0, pi), Point2::new(pi, 0.0)];
-        let about = |c: Point2, lo: f64| {
-            Extent2d::from_bounds(c.x - 0.1, c.y + lo, c.x + 0.1, c.y + 0.1).unwrap()
-        };
-        let ea = about(at[0], -0.1);
-        for (eb, arms) in [(about(at[1], -0.1), 4), (about(at[1], 0.0), 2)] {
+        // By angle, away from the seams: the ball's from its latitude `low` up.
+        let ends = |x: f64, y: [f64; 2]| [Point2::new(x - 0.1, y[0]), Point2::new(x + 0.1, y[1])];
+        let [e0, e1] = ends(pi, [pi - 0.1, pi + 0.1]).map(|p| ring.from_step(p));
+        let ea = Extent2d::spanning(e0, e1).unwrap();
+        let [eb, half] = [-0.1, 0.0].map(|low| {
+            let [e0, e1] = ends(pi, [low, 0.1]).map(|p| ball.from_step(p));
+            Extent2d::spanning(e0, e1).unwrap()
+        });
+        let at = [
+            ring.from_step(Point2::new(pi, pi)),
+            ball.from_step(Point2::new(pi, 0.0)),
+        ];
+        let (ring, ball) = (Surface::Torus(ring), Surface::Sphere(ball));
+        for (eb, arms) in [(eb, 4), (half, 2)] {
             let (mut budget, stop) = (Budget::unlimited(), Stop::new());
             let (s, e) = ([&ring, &ball], [&ea, &eb]);
             let mut m = March::new(s, e, &[], 1e-5, 1e-5, None, &mut budget, &stop);
