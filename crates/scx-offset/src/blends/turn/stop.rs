@@ -206,12 +206,12 @@ pub(super) fn restore<K>(b: &Brep, c: &Carried, out: &mut Done<K>) -> Result<(),
     Ok(())
 }
 
+/// The blends taken off first and put back last, and those they stand on.
+type Layers<'a> = (Cow<'a, [Carried]>, Cow<'a, [Carried]>);
+
 // When the adjacent round must follow too, its rail defines the
 // stopping vertex. Restore that round before laying out the bevel.
-pub(super) fn layers<'a>(
-    body: &Brep,
-    carried: &'a [Carried],
-) -> (Cow<'a, [Carried]>, Cow<'a, [Carried]>) {
+pub(super) fn layers<'a>(body: &Brep, carried: &'a [Carried]) -> Result<Layers<'a>, OffsetError> {
     if let [round, bevel] = carried
         && matches!(round.size, AskSize::Radius(_))
         && matches!(bevel.size, AskSize::Chamfer(_))
@@ -219,10 +219,10 @@ pub(super) fn layers<'a>(
             .iter()
             .any(|end| end.wall == round.face)
     {
-        return (
+        return Ok((
             Cow::Borrowed(core::slice::from_ref(bevel)),
             Cow::Borrowed(core::slice::from_ref(round)),
-        );
+        ));
     }
     // A stored blend can sit on a round that follows the same edit. Taking
     // both off in one pass loses the edge between the round and the other
@@ -275,18 +275,21 @@ pub(super) fn layers<'a>(
             .filter(|c| depends(c))
             .map(|c| c.face)
             .collect();
-        // Only two independent layers. A cycle or a third level cannot
-        // be solved by the single inner pass.
-        if !top.is_empty()
-            && !carried
-                .iter()
-                .any(|c| c.supports.iter().any(|f| top.contains(f)))
+        // Only two layers. A blend that stands on a dependent one (a third
+        // level, or a cycle) loses that support whichever pass takes it
+        // off, so it can never be put back: it is named here.
+        if let Some(c) = carried
+            .iter()
+            .find(|c| c.supports.iter().any(|&f| f != c.face && top.contains(&f)))
         {
+            return Err(unsupported(c.face, BlendWhy::Chain));
+        }
+        if !top.is_empty() {
             let (outer, inner) = carried.iter().cloned().partition(|c| top.contains(&c.face));
-            return (Cow::Owned(outer), Cow::Owned(inner));
+            return Ok((Cow::Owned(outer), Cow::Owned(inner)));
         }
     }
-    (Cow::Borrowed(carried), Cow::Borrowed(&[]))
+    Ok((Cow::Borrowed(carried), Cow::Borrowed(&[])))
 }
 
 // The square stop can split the tangent rail between the support

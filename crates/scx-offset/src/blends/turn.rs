@@ -66,7 +66,7 @@ pub(crate) fn prepare_turn(
         return Err(unsupported(patch, BlendWhy::Chain));
     }
     stop::collect_bevels(body, faces, &mut carried);
-    let (outer, _) = stop::layers(body, &carried);
+    let (outer, _) = stop::layers(body, &carried)?;
     let mut gone = swept_ends(body, &outer);
     stop::include(body, &outer, faces, &mut gone)?;
     let mut remove = |b: &Brep, ids: &[FaceId]| {
@@ -332,7 +332,7 @@ fn apply_turn<K>(
     cx: &mut Cx<'_>,
     step: impl FnOnce(&Brep, &mut Cx<'_>) -> Result<Option<Done<K>>, OffsetError>,
 ) -> Result<Done<K>, OffsetError> {
-    let (outer, inner) = stop::layers(body, carried);
+    let (outer, inner) = stop::layers(body, carried)?;
     let mut out = rebuild(
         body,
         &outer,
@@ -510,6 +510,11 @@ pub(crate) fn heal(
     let mut turn = cx
         .metered(&mut budget, |cx| prepare_turn(body, &caps, &[], cx))?
         .ok_or_else(lost)?;
+    // The rims must be off already. Where a blend stands on one of them
+    // only that blend is, and the heal below would meet the round itself.
+    if !stop::layers(body, &turn.carried)?.1.is_empty() {
+        return Err(unsupported(wall, BlendWhy::Chain));
+    }
     let mut patches = Vec::new();
     for &cap in &caps {
         let mut ends = turn
