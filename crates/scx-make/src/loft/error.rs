@@ -467,7 +467,8 @@ pub enum LoftRefusal {
     /// A solid loft thins to nothing between its ends: a whole slice across it is within the zone
     /// of a line, along which its wall would meet itself; or, of a loft to a point that only its
     /// sections' heights can place, within the zone of a point (PF6872); or it comes down to a
-    /// point and opens again, two solids that share it (PF7644).
+    /// point and opens again, which is built as two lobes that share a vertex (PF7206), but not
+    /// with a wall left out, nor where the sections share a corner.
     Pinched {
         /// Where across the sections, in the skin's parameter.
         at: f64,
