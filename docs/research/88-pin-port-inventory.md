@@ -160282,3 +160282,19 @@ both rails have closed forms on their supports nothing was said.
 sampled: a join stage 2 placed by sampling owes `CoincidentRange` or `NurbsEdgeFoot`; one that runs along the tool's own edge owes besides what
 that run rests on (`RunAlongSampled`, `PinRetry`, `ScxRetry`, or the decision site of a run read at the pin's samples), all of them, the kinds
 of those sites. retries: none of its own.
+
+## PF8446 as built (12-24, PR #413 by jyviko): a round at a narrowed end, where the narrow part is chamfered or curved
+
+- PF8133 stops a blend wider than the slanted wall its edge ends on at that wall's foot. Two shapes of the narrow part past the foot were not read by it, and main built wrong bodies there with no
+  message, or refused, by the size.
+- The narrow part's bottom edge chamfered first. PF2702's rule 3 leaves this end to the cut on the slanted wall's plane, and no corner is left past the foot for a stop to keep: the chamfer ends
+  on that same plane, from its other side, so the two cuts share no volume. This is no exception to PF8133. The cut itself (`crease.rs` `line_cap`) ran the round on through the bar's end where the rail
+  leaves the bottom before it meets the plane. The PR's change reads that end as the trace route does (`turned_back::stops_at`, `ended_past_side`): the support goes on beside the side edge's line, the
+  end face stops there. Slant 4 x 4, narrow part 2 long, one side, r 6: 473.91931 taken before, 473.89396 now, the closed form and the pin's.
+- The narrow part's wall curved. `run_out` asked the face past the foot for a plane and gave no cap. It now reads a curved one by its outward normal at the foot, from its own surface and side, and gives it
+  the square stop alone (rule 2), a chamfer too, as the pin does. A face that rounds the narrow part's bottom edge is tangent to the bottom: it bevels it, and the plane's cut stands (rule 3). A face that runs on smoothly from the slanted wall (`crease::SMOOTH`) is not read: a rounded foot is row PF8462.
+- Flat narrow walls: 168 rounds and chamfers on seven bars give the same volumes and vertices, to the bit, before and after.
+- Not cured: the chamfered narrow end written as nets, promotion on. `ended_past_side` and `corner::reflex_at` read stored lines and planes only, so the round still runs on through the end there, and so
+  does a chamfer (round 9 beside a narrow part 6 long takes 1086.700833 for 1077.909665), as before. Curved walls written as nets do stop at the foot.
+- sampled: none. retries: none. slow-downs: none measured; one normal and one edge tangent at an end whose far face is curved. splits: none added.
+- Tests: `scx-blend/tests/round_past_narrowed_end.rs`, the PR's bar, with its walls curved, and with its narrow edges chamfered or rounded; closed forms.
