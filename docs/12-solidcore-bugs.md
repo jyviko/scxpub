@@ -446,6 +446,10 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`rods-on-nearly-one-axis-refused`](#rods-on-nearly-one-axis-refused): two rods crossing on axes under 1e-4 rad apart are refused, or fail solidcore's own check.
 - [`rings-with-tight-corners-refused`](#rings-with-tight-corners-refused): a tube between two rounded rectangles is refused once their corners are tight.
 
+**Looked at and not bugs** (application API gap, no kernel comparison)
+
+- [`no-round-with-a-law-for-each-chain`](#no-round-with-a-law-for-each-chain): solidcore's application operations have no call that rounds several edges or chains in one feature, each by a law of its own.
+
 ## Wrong solids
 
 ### `sheet-crossing-its-solid-stitched-valid`
@@ -6774,7 +6778,7 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 
 **A round whose radius varies along a half-cylinder's arc is refused.**
 
-- Input (case lab `variable_fillets`, points `arc_split_two`, `arc_split_smooth`, `arc_whole_two`, `ratio_arc_2`, `ratio_arc_5`, `ratio_arc_closed`): the body above with the laws 2 -> 3, 1 -> 2, 1 -> 5, 2 -> 0 (linear) and, the arc in two edges, 2 -> 3 -> 2 (smooth).
+- Input (case lab `variable_fillets`, points `arc_split_two`, `arc_split_smooth`, `arc_whole_two`, `ratio_arc_5`, `ratio_arc_closed`): the body above with the laws 2 -> 3, 1 -> 5, 2 -> 0 (linear) and, the arc in two edges, 2 -> 3 -> 2 (smooth).
 - Truth: the integral above gives 1530.56387 for 2 -> 3 and 1507.59968 for 1 -> 5 (1530.56387 and 1507.59970 with the law carried on past its ends).
 - solidcore: `BlendFailed`, with the arc in one edge (2 -> 3) or two.
 - scx: 1530.563833 and 1507.599651, the rails at the law's radius at 32 samples inside each rail edge, the ends left out, to 1e-5 mm plus the edge's own accuracy (sampled: it does not certify that the rails cover the whole arc). The NURBS twins build the same (row PF6407), where solidcore refuses.
@@ -7904,3 +7908,12 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (d917cbe37f, the application's fixes on, run): undecided in all eight, after 36 to 64 thousand million instructions. It ends at [0.90, 2] and [1.17, 2] for the gap of 2, and at [0, 0.01] for 0.01. The application asks for a sampled distance from the display meshes, which is right to 3e-6 in all eight (0.27 to 0.40 thousand million).
 - scx (PF8277): closes all eight to the width asked, in 1.3 to 12.4 thousand million, and samples in 0.01 to 0.36.
 - Row: none (scx right). Evidence: crates/scx-make/tests/near_pairs.rs `a_tube_coped_close_round_another_is_its_gap_away`.
+
+### `no-round-with-a-law-for-each-chain`
+
+**solidcore's application operations have no call that rounds several edges or tangent chains in one feature, each by a radius law of its own.** A missing call, not a wrong answer: nothing was asked of solidcore's kernel, and no body of its is judged here.
+- Input (case lab `variable_fillets`): the pocket's floor loop or the box's top loop, 4 to 6 to 4 on each edge from corner to corner; two chains of a line, an arc and a line; a cube's three edges at a corner.
+- Truth, by integrals of the balls with no kernel in them: the pocket 78458.966127 (linear), 78534.666141 (smooth), 78437.986104 (4 to 6), 78683.460086 (two chains); the box 100687.213714 and 100565.745829; the cube's corner, 2 to 3 on each edge, 63841.536905.
+- solidcore (d917cbe37f, read): `fillet_variable_ordered` takes one edge and `fillet_variable_chain_from` one chain, each with one law and one start. The lab asks them where the round is one edge or one chain, and else records its own `lab_no_call_law_on_each_chain`, with the comparison undecided. Its kernel's fillet session takes a law per edge (`variable-law-corner-stretched-law`); the lab does not run it. The four edges one feature after another are another shape, each law stretched over what the last round left: 78425.091045.
+- scx (PF8126): builds the cases above in one blend. Other groups are still open (PF8159, PF8160, PF8161).
+- Row: none. Evidence: crates/scx-lab/tests/variable_fillets.rs `a_law_on_each_chain_fills_the_balls_volume`, `three_law_rounds_at_once_end_on_one_ball`.
