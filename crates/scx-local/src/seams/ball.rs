@@ -620,6 +620,11 @@ pub(crate) fn read(
                 continue;
             };
             for a in [*a, *b] {
+                // a vertex so near a pole that a check takes the uses ending at it as at the pole
+                let edge = rim.uses.first().map(|u| u.edge).ok_or(Unlaid::Rims)?;
+                if a.min(core::f64::consts::PI - a) * ball.r <= least_pole_reach(res) {
+                    return Err(Unlaid::PoleOnRim(edge));
+                }
                 let place = place_at(draft, &rim.uses, ball.seam(a), zone);
                 place.ok().flatten().ok_or(Unlaid::Rims)?;
             }
@@ -642,8 +647,9 @@ enum Beside {
 /// arcs, measured to the circle itself: the pole's height over the circle's plane is less by the
 /// sine of the rim's angle from its axis, much less for a small rim. Off it, the side is read on the ball,
 /// `r (phi - theta)`, with `phi` the rim's angle from its axis and `theta` the pole's. It is told where
-/// it is more than the arc's recorded accuracy and than [`least_pole_reach`], and the same for every arc:
-/// nearer the pole than that a body's check takes a use as at it, whichever side it passes.
+/// it is more than the zone, within which a body's check takes a use that passes a pole as through it,
+/// and than the arc's recorded accuracy, and is the same for every arc; and where no vertex of the rim
+/// is within [`least_pole_reach`], where the check takes a use's end as at the pole.
 fn beside(
     draft: &Draft,
     uses: &[EdgeUse],
@@ -659,6 +665,11 @@ fn beside(
     let mut side = None;
     for u in uses {
         let geom = draft.edge(u.edge)?.geometry();
+        for v in geom.ends {
+            if (draft.vertex(v)?.point() - pole).length() <= least_pole_reach(res) {
+                return None;
+            }
+        }
         let EdgeShape::Curve {
             curve: Curve::Circle(c),
             ..
@@ -670,9 +681,7 @@ fn beside(
         let phi = atan2(c.radius().mm(), (c.frame().origin() - ball.centre).dot(n));
         let past = ball.r * (phi - atan2(z.cross(n).length(), z.dot(n)));
         let accuracy = geom.accuracy.as_ref().and_then(|a| a.stated());
-        let told = accuracy
-            .map_or(0.0_f64, |a| a.length().mm())
-            .max(least_pole_reach(res));
+        let told = accuracy.map_or(0.0_f64, |a| a.length().mm()).max(zone);
         let held = past > 0.0;
         if past.abs() <= told || *side.get_or_insert(held) != held {
             return None;
