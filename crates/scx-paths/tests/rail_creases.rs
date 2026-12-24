@@ -351,6 +351,48 @@ fn a_short_step_of_a_rail_is_never_smoothed_away() {
     }
 }
 
+/// PF6801 (t2 1240N): the step of 2^-18 is as high however far from the origin the setup lies, 2^28
+/// along y, where the world's rounding is 6e-8 and every coordinate is still exact: a section of half
+/// width 10 is refused there as at the origin, and one of a quarter is the bar without the step.
+#[test]
+fn a_short_step_far_from_the_origin_is_no_rounding() {
+    let d = scx_num::rational::scale_by_pow2(1.0, -18);
+    for far in [0.0, scx_num::rational::scale_by_pow2(1.0, 28)] {
+        let to = Vec3::Y * far;
+        let rail = nurbs(
+            1,
+            vec![0.0, 0.0, 1.0, 2.0, 3.0, 3.0],
+            &[
+                p3(0.0, far, 1.0),
+                p3(4.0, far, 1.0),
+                p3(4.0 + d, far, 1.0 + d),
+                p3(8.0, far, 1.0 + d),
+            ],
+        );
+        let frame = railed(Rails::One(rail), RailFit::Scale);
+        let along = path(&[[0.0, 1.0, 2.0, 3.0].map(|k| p3(k * 8.0 / 3.0, 0.0, 0.0) + to)]);
+        let plane = Frame::new(Point3::ORIGIN + to, Vec3::X, Vec3::Z).unwrap();
+        for proofs in BOTH {
+            let what = format!("{far} {proofs:?}");
+            let e = sweep(&square(10.0), &plane, &along, &frame, proofs).unwrap_err();
+            assert!(
+                matches!(
+                    e,
+                    PathSweepCause::Make(MakeError::Refused(Refusal::Law(LawFault::Rail {
+                        rail: 0,
+                        fault: scx_make::RailFault::Crowded,
+                        ..
+                    })))
+                ),
+                "{what}: {e:?}"
+            );
+            let (b, _, _) = sweep(&square(0.25), &plane, &along, &frame, proofs).unwrap();
+            assert_eq!(b.faces().count(), 6, "{what}");
+            near(vol(&b), 0.25 * (8.0 + 8.0 * d), 1e-6, &what);
+        }
+    }
+}
+
 /// A rail of `n` legs beside the path, no two of them in line by a hair: the bar is the one it
 /// is by a straight rail, and its knots cost it no more than their number.
 #[test]
