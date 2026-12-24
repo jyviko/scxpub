@@ -44,8 +44,14 @@ fn volume(b: &Brep) -> f64 {
 }
 
 /// SolidCraft's call on the inner half (edges 14 and 20) at `size`, `section` and `turn`:
-/// one made face, Full-clean; the body and that face.
-fn inner_half(size: Size, section: Section, turn: TurnChoice, what: &str) -> (Brep, FaceId) {
+/// `count` made faces, Full-clean; the body and those faces.
+fn inner_half(
+    size: Size,
+    section: Section,
+    turn: TurnChoice,
+    count: usize,
+    what: &str,
+) -> (Brep, Vec<FaceId>) {
     let doc = Document::default();
     let ask = BlendAsk {
         edges: vec![EdgeId::from_raw(14), EdgeId::from_raw(20)],
@@ -65,12 +71,12 @@ fn inner_half(size: Size, section: Section, turn: TurnChoice, what: &str) -> (Br
     let mut faces: Vec<_> = done.made.iter().map(scx_blend::MadeFace::face).collect();
     faces.sort_unstable();
     faces.dedup();
-    assert_eq!(faces.len(), 1, "{what}: made {faces:?}");
+    assert_eq!(faces.len(), count, "{what}: made {faces:?}");
     let report =
         scx_check::check(&done.done.body, &mut PlainCx::new().cx(&doc), Scope::Full).unwrap();
     assert_eq!(report.class, Class::Solid, "{what}: {report:?}");
     assert!(report.list.is_empty(), "{what}: {:?}", report.list);
-    (done.done.body, faces[0])
+    (done.done.body, faces)
 }
 
 /// The concave lens between the capture's faces and the `fill` of an r `rho` round on its
@@ -86,6 +92,7 @@ fn the_inner_half_of_solidcrafts_elbow_rounds_as_one_face() {
         Size::Radius(Length::from_mm(5.0)),
         Section::Circle,
         TurnChoice::Mitre,
+        1,
         "r 5 round",
     );
     // 2e-14 of the volume on 12-12 (1.9e-8 mm^3)
@@ -108,14 +115,16 @@ const TAPER_REL: f64 = 2e-5;
 /// The pin keeps the offsets read at the middle (#27115's test; pin probe 12-12: 166.666666666
 /// added, its feet `2.5 |cos t|` down each tube). Every rail point on tube A lies within 2.5 of
 /// the joint's plane's trace on it along the section, so within 2.5 of the joint, and the
-/// middle's at 2.5 along it.
+/// middle's at 2.5 along it. Its rails turn a corner where it starts to narrow, so an edge
+/// stands there towards either end: three faces.
 #[test]
-fn the_inner_half_of_solidcrafts_elbow_chamfers_as_one_face() {
+fn the_inner_half_of_solidcrafts_elbow_chamfers_as_one_face_up_to_where_it_narrows() {
     let elbow = volume(&body());
-    let (done, face) = inner_half(
+    let (done, faces) = inner_half(
         Size::Chamfer(Chamfer::Equal(Length::from_mm(2.5))),
         Section::Chord,
         TurnChoice::Auto,
+        3,
         "2.5 chamfer",
     );
     let want = 64.0 * 5.169_344_722_8;
@@ -132,7 +141,7 @@ fn the_inner_half_of_solidcrafts_elbow_chamfers_as_one_face() {
     // x + z = 80 at (40 cos t, 40 sin t, 80 - 40 cos t)): no farther than 2.5 from the joint
     let mut seen = 0;
     let mut far = 0.0_f64;
-    for u in done.face(face).unwrap().uses() {
+    for u in faces.iter().flat_map(|&f| done.face(f).unwrap().uses()) {
         let EdgeShape::Curve { curve, interval } = u.edge().geometry().shape.clone() else {
             continue;
         };

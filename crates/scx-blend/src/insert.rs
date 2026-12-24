@@ -2795,8 +2795,20 @@ struct NamedSize {
 }
 
 impl NamedSize {
-    /// The size `refused` names of `asks`; `None` where it names none under the size asked.
+    /// The size `refused` names of `asks` for a build to try; `None` where it names none under the
+    /// size asked, or one that stands without a build.
     fn of(asks: &[BlendAsk], refused: &InsertError) -> Option<Self> {
+        // row PF1992: the length along its face from the edge to where a held chamfer's rail may not
+        // pass is read from the geometry and named as it is. A build that fails there is that
+        // size's own defect, which its own ask shows; dropping the size hid both
+        let from_geometry = matches!(refused, InsertError::Geom { cause, .. }
+        if radius_fit(cause).is_some_and(|(edge, _)| {
+            (asks.iter().find(|a| a.edges.contains(&edge)))
+                .is_some_and(|a| a.size.held_law(a.section))
+        }));
+        if from_geometry {
+            return None;
+        }
         // the ask's size and the size its fit is named in
         let one = |s: &crate::Size| match s {
             crate::Size::Radius(l) => Some((FitIn::Radius, l.mm())),
@@ -2886,17 +2898,6 @@ fn checked(
 /// ball turns tighter). Any other refusal names one size of the whole request, so every ask is
 /// taken at it, and `None` where they have no one size.
 fn at_named_fit(asks: &[BlendAsk], refused: &InsertError) -> Option<Vec<BlendAsk>> {
-    // row PF1992: the length along its face from the edge to where a held chamfer's rail may not
-    // pass is read from the geometry and named as it is. A build that fails there is that
-    // size's own defect, which its own ask shows; dropping the size hid both
-    let from_geometry = matches!(refused, InsertError::Geom { cause, .. }
-    if radius_fit(cause).is_some_and(|(edge, _)| {
-        (asks.iter().find(|a| a.edges.contains(&edge)))
-            .is_some_and(|a| a.size.held_law(a.section))
-    }));
-    if from_geometry {
-        return None;
-    }
     let named = NamedSize::of(asks, refused)?;
     Some(named.asks(asks, named.fits))
 }

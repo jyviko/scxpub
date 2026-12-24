@@ -408,7 +408,7 @@ fn a_chamfer_between_nets_that_bend_keeps_its_distances() {
             // open: a rim that runs over the block's own side, beside a wall that is a curved net,
             // is refused by name, as on main; its truth stands in the table above
             let open = kind == "slit" && d == 3.0;
-            let named = matches!(&got, Err(e) if e.contains("Unrolled") && e.contains("NotPlane"));
+            let named = matches!(&got, Err(e) if e.contains("Unrolled") && e.contains("TracedWall"));
             if got.is_err() && !(open && named) {
                 wrong.push(format!("{kind} {r} {d} {proofs:?}: {got:?}"));
             }
