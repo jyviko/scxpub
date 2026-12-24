@@ -143,20 +143,11 @@ fn along_blend(
 }
 
 /// Whether the walks in u and in v run along `q`: its v, or its u, is
-/// one constant exactly. Any other curve is taken to cross both.
+/// one constant exactly ([`Curve2::held`]). Any other curve is taken to
+/// cross both.
 fn runs_along(q: &Curve2) -> [bool; 2] {
-    match q {
-        Curve2::Line(l) => [l.direction().y == 0., l.direction().x == 0.],
-        Curve2::Nurbs(n) => {
-            let held = |of: fn(&[f64; 2]) -> f64| {
-                let mut all = n.points().iter().map(of);
-                let first = all.next();
-                all.all(|x| Some(x) == first)
-            };
-            [held(|p| p[1]), held(|p| p[0])]
-        }
-        _ => [false; 2],
-    }
+    let [u, v] = q.held();
+    [v.is_some(), u.is_some()]
 }
 
 /// The parameter at which the loop leaves `u` (`last`) or enters it.

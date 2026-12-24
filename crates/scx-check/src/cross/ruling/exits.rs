@@ -285,4 +285,19 @@ fn only_an_exactly_held_coordinate_runs_along() {
     };
     assert_eq!(runs_along(&net(TAU)), [false, true]);
     assert_eq!(runs_along(&net(TAU - 0.01)), [false, false]);
+    // Rational, with one stored u: the middle numerator 3k rounds up by
+    // 2^-52, so the curve stands 2^-52 / 3 off k at the middle knot.
+    let rational = |k: f64, swap: bool| {
+        let knots = KnotVector::new(1, vec![0., 0., 1., 2., 2.]).unwrap();
+        let at = |v| if swap { [v, k] } else { [k, v] };
+        let points = vec![at(0.), at(1.), at(2.)];
+        assert!(points.iter().all(|p| p[usize::from(swap)] == k));
+        let n = NurbsCurve::new(knots, points, Some(vec![1., 3., 1.])).unwrap();
+        runs_along(&Curve2::Nurbs(n.into()))
+    };
+    let off = 1. + f64::EPSILON;
+    assert_eq!(rational(1., false), [false, true]);
+    assert_eq!(rational(1., true), [true, false]);
+    assert_eq!(rational(off, false), [false, false]);
+    assert_eq!(rational(off, true), [false, false]);
 }
