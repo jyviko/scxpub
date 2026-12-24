@@ -157446,8 +157446,9 @@ edge, the ball's rail off the side face from about r 11 on. Refused `blend_unrol
   from 22.6 degrees sharp down to 1.1, the law rising or falling, both modes. A knot as heavy as the degree with no crease builds.
 - Two regions in one call (row PF6003) each carry their own end cut and what it owes. A boss on the end face in a region's way was
   refused; it now stands, at 10774.5 (`a_boss_on_the_end_face_in_a_regions_way_stands`).
-- `outline`: the far edge kept (the default) is decided as PF7782 has it, on the planes the nets' own corners span, each net
-  held within half the zone; a net proved off its plane rolls past with the warning. This row counts what the nets stand off
+- `outline`: the far edge kept (the default) is decided as PF7782 has it, by a half-zone test of the plane
+  through each net's own corners, under its rules for ledges and for a narrow wall; a net proved off that plane is not kept, and
+  a round that then rolls past says so (`EdgeRolledPast`). Both readings take all of a face past a closed net's cut (`flat::cover`). This row counts what the nets stand off
   those planes: the round's two faces' together (`departs`), and of the ends the one that moves the round's end the more. An
   edge made that states a figure states that sum with it (`carried_end::restated`); on a prism with square ends none does, and
   an edge without a figure is within the zone. A decided ball whose nets are together past the zone is refused

@@ -21,8 +21,10 @@ use scx_blend::{
     BlendAsk, BlendOptions, Chamfer, EdgeLaw, EdgeOverflow, InsertError, RollWhy, Size, blend_with,
 };
 use scx_boolean::{BooleanOp, boolean};
-use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings, sampled_warnings};
-use scx_brep::{Brep, Document, EdgeId, EdgeShape, UseGeom, VertexId};
+use scx_brep::op::{
+    Cx, NoTrace, NotHonoured, Proofs, Scratch, Settings, WarningKind, sampled_warnings,
+};
+use scx_brep::{Brep, Document, EdgeId, EdgeShape, Entity, UseGeom, VertexId};
 use scx_check::{Class, Scope};
 use scx_curve::{Curve, Curve2};
 use scx_make::{Span, extrude};
@@ -832,6 +834,40 @@ fn a_round_on_a_bowed_top_states_no_less_than_its_distance_from_the_plane_throug
             println!("bow {bow} {proofs:?}: {states} against {off}");
             assert!(states >= off, "bow {bow} {proofs:?}: {states} under {off}");
         }
+    }
+}
+
+/// The top bowed by 6e-6, more than half the body's resolution off the plane through its corners and
+/// less than all of it: not held to that plane, so the round rolls past the far edge, and says so.
+#[test]
+fn a_top_over_half_the_resolution_off_its_plane_rolls_past_with_a_warning() {
+    let past = plain(96.0, 12.0, 12.0, false);
+    for proofs in PROOFS {
+        let p = prism_bowed(96.0, 0.0, true, [6e-6, 0.0]);
+        let size = Size::Radius(Length::from_mm(12.0));
+        let (_, v) = p
+            .made(vec![(p.edge, size)], proofs, EdgeOverflow::KeepEdges)
+            .unwrap_or_else(|e| panic!("{proofs:?}: {e:?}"));
+        assert!((v - past).abs() < 4e-3, "{proofs:?}: {v} against {past}");
+        let (mut scratch, stop) = (Scratch::new(), Stop::new());
+        let settings = Settings::new()
+            .with_proofs(proofs)
+            .with_geometry_promotion_disabled(true);
+        let cx = &mut Cx::new(&p.doc, &settings, &mut scratch, &stop, &NoTrace);
+        let ask = BlendAsk {
+            edges: vec![p.edge],
+            section: Section::Circle,
+            size: Size::Radius(Length::from_mm(12.0)),
+        };
+        let got = blend_with(&p.body, &[ask], &BlendOptions::default(), cx).unwrap();
+        let said = got.done.report.warnings.iter().any(|w| {
+            w.entity == Entity::Edge(p.edge)
+                && w.kind
+                    == WarningKind::PickNotHonoured {
+                        why: NotHonoured::EdgeRolledPast,
+                    }
+        });
+        assert!(said, "{proofs:?}: {:?}", got.done.report.warnings);
     }
 }
 

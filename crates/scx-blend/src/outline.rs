@@ -37,7 +37,8 @@
 //! **Nets** (row `PF7782`). Along a straight edge a face written as a net is read on the plane
 //! its own corners span ([`crate::own_plane`]), with nothing recognized in the net, so it and
 //! the plane it stands for are one answer with geometry promotion on or off. The net is held to
-//! half the body's zone ([`Resolution::approx`]), in place alone. A net proved off
+//! half the body's zone ([`Resolution::approx`]), in place alone: a test of the corner plane, where
+//! the rules for ledges above and for a narrow wall below let it be asked. A net proved off
 //! that plane is a curved face: the round rolls past, as beside a curved face of any kind, and
 //! warns that the rim was not kept ([`NotHonoured::EdgeRolledPast`]). One proved neither rolls
 //! past with that warning too under Prove, the proof owed ([`Owed::NetPlaneUntold`]); under
@@ -2503,6 +2504,120 @@ mod tests {
         Line2 {
             n: Vec2::new(n[0], n[1]),
             c,
+        }
+    }
+
+    /// `body` with the plane net of `face` raised off itself by `by` at its middle alone, linearly from
+    /// its border: a net whose poles lie on it, so it is held where it stands `by` off its plane.
+    fn peaked(body: Brep, face: FaceId, by: f64) -> Brep {
+        use scx_nurbs::KnotVector;
+        use scx_nurbs_surface::{Net, NurbsSurface};
+        let f = body.face(face).unwrap();
+        let s = f.surface();
+        let Surface::Nurbs(net) = s else {
+            panic!("a net")
+        };
+        let over = net.domain();
+        let n = s
+            .normal(over.mid(), [scx_nurbs::Approach::Above; 2])
+            .unwrap()
+            .as_vec();
+        let mut points = Vec::new();
+        for i in [0.0, 0.5, 1.0] {
+            for j in [0.0, 0.5, 1.0] {
+                let q = Point2::new(over.x_interval().evaluate(i), over.y_interval().evaluate(j));
+                let up = if i == 0.5 && j == 0.5 { by } else { 0.0 };
+                points.push((s.point(q) + n * up).to_array());
+            }
+        }
+        let knots = |e: Extent1d| {
+            let k = vec![e.min(), e.min(), e.evaluate(0.5), e.max(), e.max()];
+            KnotVector::new(1, k).unwrap()
+        };
+        let net = NurbsSurface::new(
+            knots(over.x_interval()),
+            knots(over.y_interval()),
+            Net::new(3, 3, points).unwrap(),
+            None,
+        );
+        let mut d = body.into_draft();
+        d.face_mut(face).unwrap().surface = Surface::Nurbs(Arc::new(net.unwrap()));
+        d.finish(&scx_brep::Document::default()).unwrap().0
+    }
+
+    /// The three contributors together, one of them seen past the cut of a closed net only (t2 1254T):
+    /// a round of 3 beside a wall 2 high, the wall 4.9e-6 off its plane and an end 4.6e-6, and the top
+    /// bowed by 1e-6 in the first span past the cut. The two are within the zone and the three are not:
+    /// refused, with the knots from 0 and from `2^34`. With the top flat the count
+    /// lets the round through, to the Boolean.
+    #[test]
+    fn a_bow_past_a_cut_counts_with_the_wall_and_the_end() {
+        use scx_brep::op::{NoTrace, Proofs, Scratch, Settings};
+        use scx_nurbs_surface::ParamAxis;
+        let doc = scx_brep::Document::default();
+        let far = scx_num::fmath::powi(2.0, 34);
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            for axis in [ParamAxis::U, ParamAxis::V] {
+                for (base, bow) in [0.0, far, -far]
+                    .into_iter()
+                    .flat_map(|b| [(b, 1e-6), (b, 0.0)])
+                {
+                    let what = format!("{axis:?} from {base}, bow {bow}, {proofs:?}");
+                    let (body, _) = crate::own_plane::tests::passing(
+                        [8.0, 8.0, 2.0],
+                        axis,
+                        base,
+                        1.0 / 128.0,
+                        bow,
+                    );
+                    let on = |body: &Brep, at: Point3| {
+                        body.faces()
+                            .find(|f| {
+                                let s = f.surface();
+                                (s.point(f.uv_box().unwrap().mid()) - at).length() < 1e-4
+                            })
+                            .unwrap()
+                            .id()
+                    };
+                    let (wall, end) = (
+                        on(&body, Point3::new(4.0, 0.0, 1.0)),
+                        on(&body, Point3::new(0.0, 4.0, 1.0)),
+                    );
+                    let body = peaked(peaked(body, wall, 4.9e-6), end, 4.6e-6);
+                    let edge = body
+                        .edges()
+                        .find(|e| {
+                            let m = e.start().point() + (e.end().point() - e.start().point()) * 0.5;
+                            (m - Point3::new(4.0, 0.0, 2.0)).length() < 1e-9
+                        })
+                        .unwrap()
+                        .id();
+                    let settings = Settings::new().with_proofs(proofs);
+                    let (mut scratch, stop) = (Scratch::new(), Stop::new());
+                    let cx = &mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+                    let ask = BlendAsk {
+                        edges: vec![edge],
+                        section: Section::Circle,
+                        size: crate::Size::Radius(Length::from_mm(3.0)),
+                    };
+                    let got = crate::blend_with(&body, &[ask], &BlendOptions::default(), cx);
+                    println!("{what}: {:?}", got.as_ref().map(|_| "built"));
+                    match got {
+                        Ok(_) => assert!(bow == 0.0, "{what}: built"),
+                        // (the far edge's refusal, with the size that fits where one is found)
+                        Err(InsertError::TooLarge { fits, .. }) => {
+                            assert!(bow > 0.0 && (1.9..2.0).contains(&fits), "{what}: {fits}");
+                        }
+                        Err(InsertError::Unrolled {
+                            why: RollWhy::FarEdge { .. },
+                            ..
+                        }) if bow > 0.0 => {}
+                        // (the Boolean refuses these nets: the ball was decided and counted before it)
+                        Err(InsertError::KeptEdge { .. }) if bow == 0.0 => {}
+                        Err(e) => panic!("{what}: {e:?}"),
+                    }
+                }
+            }
         }
     }
 

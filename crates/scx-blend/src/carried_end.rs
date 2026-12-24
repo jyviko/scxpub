@@ -168,7 +168,7 @@ impl Swath {
             }
         }
         for f in w.faces().filter(|f| !caps.contains(&f.id())) {
-            let (s, uv) = (f.surface(), f.uv_box()?);
+            let (s, uv) = (f.surface(), f.uv_cover()?);
             lean = lean.max(tilts(s, uv, &self.axes, lean)?);
             // a plane goes farthest on its edges
             if matches!(s, Surface::Plane(_)) {
@@ -498,7 +498,8 @@ fn first(n: &NurbsSurface<3>, uv: [Ivl; 2], axes: &[Vec3; 3]) -> Option<[[Ivl; 3
 }
 
 /// How far the net of `face` is, at most, from the plane through `p` square to the unit `n`, over
-/// the face's uv box: `0` for a surface that is no net, `None` where the net is not enclosed.
+/// all of the face ([`crate::flat::cover`], the box [`crate::own_plane::of_net`] reads, on both sides
+/// of a closed net's cut): `0` for a surface that is no net, `None` where the net is not enclosed.
 // perf: 64 enclosures of a net along `n`
 pub(crate) fn departs(face: Face<'_>, p: Point3, n: Vec3) -> Option<f64> {
     let s = face.surface();
@@ -507,7 +508,7 @@ pub(crate) fn departs(face: Face<'_>, p: Point3, n: Vec3) -> Option<f64> {
     }
     let at = dot([p.x, p.y, p.z].map(Ivl::from), n);
     let mut most: f64 = 0.0;
-    for c in cells(crate::flat::patch(face)?)? {
+    for c in cells(crate::flat::cover(face)?)? {
         most = most.max((s.range_along(n, c)? - at).mag());
     }
     most.is_finite().then_some(most * (1.0 + ROOM))
@@ -586,6 +587,44 @@ mod tests {
 
     use super::*;
     use crate::on_edge::Reach;
+
+    /// A net held to its plane past the cut of a closed net is read there by [`departs`] too, however far
+    /// the knots are (t2 1254T): bowed by 1e-6 in the first span past the cut, its poles 4e-6 off, and
+    /// flat before it. Where the trims end on the cut the bow is not the face's.
+    #[test]
+    fn a_bow_a_little_past_the_cut_is_counted_however_far_the_knots_are() {
+        use crate::own_plane::{OwnPlane, of_net, tests::passing};
+        use scx_nurbs_surface::ParamAxis;
+        let (far, tol) = (scx_num::fmath::powi(2.0, 34), 5e-6);
+        for axis in [ParamAxis::U, ParamAxis::V] {
+            for base in [0.0, far, -far] {
+                for (past, bow) in [(1.0 / 128.0, 1e-6), (1.0 / 128.0, 0.0), (0.0, 1e-6)] {
+                    let what = format!("{axis:?} from {base}, {past} past, bow {bow}");
+                    let (body, id) = passing([8.0; 3], axis, base, past, bow);
+                    let f = body.face(id).unwrap();
+                    let at = f.uses().next().unwrap().edge().start().point();
+                    let own = of_net(&body, id, at, None, Vec3::Z, tol).unwrap();
+                    assert!(matches!(own, OwnPlane::On { .. }), "{what}: {own:?}");
+                    let (at, n) = own.plane();
+                    let off = departs(f, at, n).unwrap();
+                    // the net itself in the middle of the first span
+                    let over = f.uv_cover().unwrap();
+                    let (run, mid) = (base + 1.0 / 256.0, over.mid());
+                    let q = match axis {
+                        ParamAxis::U => scx_num::vector2d::Point2::new(run, mid.y),
+                        ParamAxis::V => scx_num::vector2d::Point2::new(mid.x, run),
+                    };
+                    let there = (f.surface().point(q) - at).dot(n).abs();
+                    assert!((there - bow).abs() < 1e-9, "{what}: the net is {there} off");
+                    if past > 0.0 {
+                        assert!(there <= off + 1e-12 && off <= tol, "{what}: {off}, {there}");
+                    } else {
+                        assert!(off < 1e-9, "{what}: {off}");
+                    }
+                }
+            }
+        }
+    }
 
     /// The sheet over y in [-10, 10] and v in [0, 1] of the cubic Bezier `c` in (x, z).
     fn swept(c: [[f64; 2]; 4]) -> Surface {

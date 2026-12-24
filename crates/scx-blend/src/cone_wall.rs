@@ -735,7 +735,7 @@ const PARTS: usize = 1024;
 /// no face of the body, the end face and the supports among them, comes into that part, so it
 /// is all material or all empty, and `inside`, a point of it, is outside the body.
 ///
-/// Each face's uv box is halved until each part is enclosed before the end or clear of the
+/// Each face's box ([`scx_brep::Face::uv_cover`]) is halved until each part is enclosed before the end or clear of the
 /// box; a part that stays in it is no proof, also where the face's trim leaves it out.
 ///
 /// # Errors
@@ -757,7 +757,7 @@ fn nothing_past(
     let end = at.to_vec().dot(out) + zone;
     let end = end - 16.0 * f64::EPSILON * (at.to_vec().length() + within.size().length());
     for f in body.faces() {
-        let (s, Some(whole)) = (f.surface(), f.uv_box()) else {
+        let (s, Some(whole)) = (f.surface(), f.uv_cover()) else {
             return Ok(false);
         };
         let mut open = vec![whole];

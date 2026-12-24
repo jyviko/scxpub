@@ -1107,8 +1107,13 @@ mod tests {
         let least = scx_brep::Document::default().resolution().approx().mm();
         for base in [0.0, scx_num::fmath::powi(2.0, 34)] {
             let sag = |bow| {
-                let (body, f) =
-                    crate::own_plane::tests::passing(ParamAxis::U, base, 1.0 / 128.0, bow);
+                let (body, f) = crate::own_plane::tests::passing(
+                    [8.0; 3],
+                    ParamAxis::U,
+                    base,
+                    1.0 / 128.0,
+                    bow,
+                );
                 let level = level(&body, f, &mut Budget::unlimited()).unwrap();
                 level.unwrap().sag
             };
