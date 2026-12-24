@@ -153323,3 +153323,24 @@ sampled: none. retries: none. slow-downs: none known. pin-shape: none. splits: n
   a size that builds, 1.2315 cut) and at half 16.5 toward the largest ball that stands (0.9 cut, 0.95 refused with a size that builds), volumes by a
   search over the balls. `ball_crease`: a reversed speck under the tolerance is seen; a part that keeps the fold is refused; a level that comes back is seen;
   the centre is held where its series puts it, and over every station piece a box meets.
+## PF7677 as built (12-24): a lens crossing on a net's rail
+
+- `lens` (scx-blend `touch`) asked `Curve::invert` for the foot of a crossing on the other rail. That call refuses every NURBS curve of degree 2 or more, and
+  the refusal was read as "no crossing": one meeting was taken where the rails cross twice, and the loops crossed.
+- It now asks `nearest_within`, the certified search `rail_in_band` already had, with the budget and stop of `meetings`; running out is an error, never "no crossing".
+- `runs_along` keeps `Curve::invert`: it is reached only for two lines or two circles, whose closed form answers.
+- Test: `a_nets_rail_crosses_at_both_ends_of_a_lens` (a line and a circle, either or both as nets, against `y = sqrt(d (2R - d))`); with the old call it fails.
+
+## PF7719 as built (12-24): the Full check asks a plane and a ball's net as their circle
+
+- Since PF6664 a Boolean keeps a ball's net where the face runs to a pole that is one point by rounding only. The Full check then asked that net against its
+  neighbours by the general method, and left the pair undecided: 63 recorded Boolean twins were held on 9a9661d956 and lost on 5ff55f6bea, all 63 run on both.
+- Against a plane, two causes. The cut runs along the net's own `u` line, which is a side of the box asked over (`StallWhy::AlongRim`). Or it is traced, and the
+  trace beside the pole is certified to 1.4e-5 up to 1.2e-3 mm only, too wide for an allowance of 1e-5 (`Why::AtAllowance`). No bound was left out of either answer.
+- `ball_section` (scx-check `cross`) asks such a pair as plane and sphere where the net is proved within `d` of the sphere over the face's box. The circle carries
+  `d` as `ring` bounds it, so every claim read from it does. The body is only read: the net stays the face's surface and keeps its `RoundedPole` debt, which is
+  about its side and not about where it lies. A cut so shallow that the closed form calls it a touch is asked as before.
+- Tests: scx-check `a_balls_net_crosses_a_plane_past_the_arc_they_share` (a true crossing is still found, to its depth) and
+  `a_planes_points_near_a_sphere_are_within_the_ring`; scx-boolean `half_net_balls` (the halved ball is undecided on main's check; the one-pole cut is a guard).
+- Not cured here: 17 net balls centred on a cylinder's wall, two balls touching a cylinder all along a circle, and one sampled `TrimShape` (`Sharp`).
+- sampled: none new. retries: none.
