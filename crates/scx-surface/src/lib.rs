@@ -141,6 +141,7 @@ mod nurbs_ray;
 mod offset;
 mod one_plane;
 pub mod one_to_one;
+pub mod parting;
 pub mod patch;
 mod pcurve;
 mod pieces;
@@ -205,7 +206,7 @@ pub use extend::{
     extend_by_distance_at, extend_by_margin, extend_by_side_margins, extend_offset_across,
     extend_offset_by_distance, extend_ruled_by_margin, extend_ruled_past, extend_sides,
     extend_sides_over, extend_sides_over_by, extend_to_hold, extended_within, grown_by,
-    grown_by_sides, grown_to_hold,
+    grown_by_sides, grown_to_hold, swept_along_net,
 };
 pub use fit_pcurve::{
     FittedPcurve, PCURVE_DEGREE, PcurveAim, PcurveFit, PcurveFitError, fit_pcurve, spline_pcurve,
@@ -217,7 +218,7 @@ pub use gap::{
     edge_face_sample_params, knot_span_sample_params, pcurve_edge_gap, pcurve_edge_gap_then,
     pcurve_gap_route, pcurve_gap_under, pcurve_net_proof, pcurve_seen_gap, pcurve_trim_seen_gap,
     point_curve_gap, point_patch_reach, sampled_curve_curve_gap, sampled_curve_surface_gap,
-    seam_angle, sheet_surface_gap, vertex_curve_gap, wave_gap,
+    seam_angle, seam_proved_within, sheet_surface_gap, vertex_curve_gap, wave_gap,
 };
 pub use geodesic_offset::{
     EXIT_HALVINGS, GeodesicOffset, GeodesicOffsetError, MAX_STATIONS, MAX_STEPS, Side,
@@ -225,8 +226,8 @@ pub use geodesic_offset::{
     spans_period,
 };
 pub use health::{
-    Flaw, Health, NET_TOL, SECTION_TOL, crease, creased_at, flat_corner_params, flat_corners,
-    internal_pole_of, net_turns_back, nurbs_health, partials_flat, procedural_health,
+    Flaw, Health, NET_TOL, SECTION_TOL, crease, creased_at, crossings_beside, flat_corner_params,
+    flat_corners, internal_pole_of, net_turns_back, nurbs_health, partials_flat, procedural_health,
     step_has_direction, step_rounding, step_turns_back,
 };
 pub use hull::{BezierPatch, Hull, Hulls};

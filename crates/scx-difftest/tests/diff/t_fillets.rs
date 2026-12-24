@@ -496,9 +496,24 @@ const DIFFERS: [(&str, &str); 40] = [
 ///
 /// With the chord's turn each form gives the pin's recorded volume to 1e-9.
 ///
+/// Three pin tests' calls whose Sampled builds the pin's volume cannot judge (row `PF7569`), as it
+/// has another law or refuses them:
+/// - `pt-68829d71fe5d5c98#0` and `pt-e2e8f591029a1450#0`, the pin's
+///   `chamfer_ends_at_a_pole_of_a_narrow_sphere_slice` at d 0.5 and 1: the slice, by Pappus
+///   `(pi / 6) (125 (1 - c) + 343 (1 + c)) / 3`, `c = cos 136.398 deg`, less scx-blend
+///   `tests/pole_chamfer.rs`'s `chamfer_at_pole_volume` with the foot `d` round the ball (D59), 800
+///   Simpson panels each way: 52.707112691 and 48.745648277. A net's cut meets them to 2.4e-6 mm3,
+///   so they are held to 1e-7.
+/// - `pt-6d530d9364573fab#0`: the narrowing wall's part, `32 (70 - (9 - 9 pi / 4) - 10 (2 + 3.6) / 2)` =
+///   1282.194671058, less what the rolling ball takes off by `rollover.rs`'s integral, 1.100133998
+///   (the pin refuses it, bug:roll-over-across-end-face-refused).
+///
 /// `core3433-fillet-four-box-edges-full-round-on-a-loft-top-r35` holds no truth here: its calls
 /// are [`AMBIGUOUS`].
-const TRUTHS: [(&str, usize, f64, f64); 78] = [
+const TRUTHS: [(&str, usize, f64, f64); 81] = [
+    ("pt-68829d71fe5d5c98", 0, 52.707112691, 1e-7),
+    ("pt-e2e8f591029a1450", 0, 48.745648277, 1e-7),
+    ("pt-6d530d9364573fab", 0, 1281.094537061, ACCURACY),
     (
         "20515-chamfer-rounded-block-top-loop-past-the-corner-radius-d3",
         6,
@@ -1107,12 +1122,21 @@ const PROVED_VOLUMES: &[(&str, usize, f64)] = &[
     ),
 ];
 
+/// Named open sheets whose area is compared with the one recorded under Prove, in the place of the
+/// pin's, which differs by a listed bug: `(case, call, area)`. `sampled` on such a line says that
+/// Sample agrees with that area and with the pin's holes, and nothing of whether the area is right.
+const PROVED_AREAS: &[(&str, usize, f64)] = &[
+    // the pin: 1841.318129, its shared corner weight (bug:g2-setback-fill-hooks, in [`DIFFERS`])
+    ("cov-fillet-g2-oblique-three-edge-corner", 3, 1_839.490_138),
+];
+
 /// The verdict on scx's landing beside the pin's: a Sampled build lands `sampled` where it
 /// meets its truth or, with no truth, the pin's volume ([`sampled::passes`]), and `MISSED`
 /// otherwise, so the gate fails it as a built body missing its truth.
 fn judged(c: &Call, scx: &Land, pin: &Land) -> Verdict {
     let v = verdict(c, scx);
-    // a Sampled open sheet: sampled where its area is the pin's and its holes as many
+    // a Sampled open sheet: sampled where its area is the pin's (or the recorded one, [`PROVED_AREAS`]) and
+    // its holes as many
     if let Land::Opened {
         area,
         holes,
@@ -1125,7 +1149,12 @@ fn judged(c: &Call, scx: &Land, pin: &Land) -> Verdict {
                 area: Ok(p),
                 holes: h,
                 ..
-            } if h == holes => Some(*p),
+            } if h == holes => Some(
+                PROVED_AREAS
+                    .iter()
+                    .find(|(case, call, _)| *case == c.case && *call == c.index)
+                    .map_or(*p, |&(.., a)| a),
+            ),
             _ => None,
         };
         return if !c.refusal_expected
@@ -4664,6 +4693,65 @@ fn saddle_mitres_beside_a_far_wall_hold_on_the_nurbs_twin() {
         let l =
             crate::form_twin::judge(&c.case, std::slice::from_ref(&o.body), run, &watch).unwrap();
         assert!(l.text.starts_with("held"), "{}: {}", c.case, l.text);
+    }
+}
+
+/// Two rounds that vanish at a touch, on the NURBS twins of their bodies (row PF8090): the shape's
+/// volume, and a named debt. The Full check leaves one pair of nets undecided where they vanish into
+/// each other, the peg's at (40, 0, 12) and the arm's at (-36, -90, 10), which it decides on the
+/// exact bodies since PF7317 (until then neither body was clean). Nothing else is undecided and
+/// nothing is found wrong.
+///
+/// The peg's volume is integrated apart from any kernel (`rails_cross`'s own, 9404.789 811 5, and
+/// again over the sections square to the ball centre's path, 9404.789 810 2); the arm's is the pin's,
+/// within the 1e-4 `arm_foot_corner` holds the exact arm to (both kernels trace its rails). Built under
+/// Prove, whatever the run asks: Sample's arm holds its volume too, with a second pair undecided
+/// 1.4 from the touch.
+#[test]
+fn rounds_that_vanish_at_a_touch_hold_their_volumes_on_the_nurbs_twin() {
+    use scx_check::Undecided;
+    use scx_ssi::SsiError;
+    let stop = Stop::new();
+    for (case, index, set, (volume, within), tip) in [
+        (
+            "report-peg-concave-round-then-front-round-r2",
+            3,
+            calls(),
+            (9_404.789_810_2, 2e-5),
+            Point3::new(40.0, 0.0, 12.0),
+        ),
+        (
+            "pt-27e0da6e3b34640f",
+            0,
+            pt_calls(),
+            (31_595.915_759_355, 1e-4),
+            Point3::new(-36.0, -90.0, 10.0),
+        ),
+    ] {
+        let c = set
+            .into_iter()
+            .find(|c| c.case == case && c.index == index)
+            .unwrap();
+        let o = open(&c.record).unwrap();
+        let (twin, rewritten, _) = crate::form_twin::twins(std::slice::from_ref(&o.body)).unwrap();
+        assert!(rewritten > 0, "{case}");
+        let b = crate::proofs::under(scx_brep::op::Proofs::Prove, || {
+            blend_on(&c, &twin[0], &o.index, &stop).unwrap()
+        });
+        let v = relations::measure(&b).unwrap().volume;
+        assert!((v - volume).abs() < within, "{case}: {v}");
+        let doc = Document::with_resolution(b.resolution());
+        let settings = crate::proofs::settings(u64::MAX).with_proofs(scx_brep::op::Proofs::Prove);
+        let mut scratch = Scratch::new();
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let f = scx_check::check(&b, &mut cx, scx_check::Scope::Full).unwrap();
+        assert!(f.list.is_empty(), "{case}: {:?}", f.list);
+        let there = |u: &Undecided| {
+            matches!(u, Undecided::SsiRefused { cause: SsiError::Unresolved { at, .. }, .. }
+                if (*at - tip).length() < 1e-4)
+        };
+        assert!(f.undecided.iter().all(there), "{case}: {:?}", f.undecided);
+        assert!(f.undecided.len() <= 1, "{case}: {:?}", f.undecided);
     }
 }
 

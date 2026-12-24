@@ -248,6 +248,7 @@ pub(super) fn on_neighbour(
             exits: tracer.exits,
             exit_past_end: None,
             to_crossing: [0.0; 2],
+            fold: None,
             proofs: tracer.proofs,
             creased: tracer.creased,
         };

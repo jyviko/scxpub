@@ -83,6 +83,7 @@ mod thin;
 mod thread_separator;
 pub mod under;
 mod unsplit;
+mod used_up;
 
 pub use draft::draft_faces;
 pub use error::{

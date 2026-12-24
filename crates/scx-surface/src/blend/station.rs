@@ -33,18 +33,18 @@ const ABOVE: [Approach; 2] = [Approach::Above, Approach::Above];
 
 /// One support's foot: its point, its partials, the unit normal towards the ball and that
 /// normal's partials.
-struct Foot<T> {
-    p: Vec3<T>,
+pub(super) struct Foot<T> {
+    pub(super) p: Vec3<T>,
     su: Vec3<T>,
     sv: Vec3<T>,
-    m: Vec3<T>,
+    pub(super) m: Vec3<T>,
     mu: Vec3<T>,
     mv: Vec3<T>,
 }
 
 /// The foot of the jet `j`, the ball on the side `sign` of it: `m = sign n / |n|` with
 /// `n = S_u x S_v`, and `m_u = sign (n_u - n (n . n_u) / (n . n)) / |n|`, likewise in `v`.
-fn foot<T: Trig>(j: &Jet<T>, sign: f64) -> Foot<T> {
+pub(super) fn foot<T: Trig>(j: &Jet<T>, sign: f64) -> Foot<T> {
     let n = j.su.cross(j.sv);
     let nu = j.suu.cross(j.sv) + j.su.cross(j.suv);
     let nv = j.suv.cross(j.sv) + j.su.cross(j.svv);
@@ -1373,13 +1373,15 @@ pub(super) fn on_knot(k: f64) -> f64 {
 /// the line's two sides (it is `C^(p - multiplicity)` there) is taken on the piece it moves
 /// into as `t` grows (the sign of `rate`'s, the feet's derivative along `t`, read only where
 /// some foot is on such a line), or with `approach` [`Approach::Below`] the one it comes
-/// from. [`OFF_LINES`] where no foot is, or `rate` gives nothing.
+/// from. [`OFF_LINES`] where no foot is, or `rate` gives nothing. `rate` is asked on the lines
+/// the feet stand on, each read from above: read off them, a solve whose steps cross the line
+/// by a rounding leaves its piece and gives no rate (row PF7425).
 pub(super) fn feet_on_lines(
     blend: &Blend,
     x: [f64; 4],
     approach: Approach,
     order: usize,
-    rate: impl FnOnce() -> Option<[f64; 4]>,
+    rate: impl FnOnce(Lines) -> Option<[f64; 4]>,
 ) -> Lines {
     let mut on = Vec::new();
     for (s, support) in blend.supports().iter().enumerate() {
@@ -1410,18 +1412,22 @@ pub(super) fn feet_on_lines(
     if on.is_empty() {
         return OFF_LINES;
     }
-    let Some(dx) = rate() else {
+    let sided = |side: &dyn Fn(usize) -> Approach| {
+        let mut lines = OFF_LINES;
+        for &(s, c, q, k) in &on {
+            if let Some(slot) = lines.get_mut(s).and_then(|l| l.get_mut(c)) {
+                *slot = Some((side(q), k));
+            }
+        }
+        lines
+    };
+    let Some(dx) = rate(sided(&|_| Approach::Above)) else {
         return OFF_LINES;
     };
-    let mut lines = OFF_LINES;
-    for (s, c, q, k) in on {
+    sided(&|q| {
         let up = (dx.get(q).copied().unwrap_or(0.0) >= 0.0) == (approach == Approach::Above);
-        let side = if up { Approach::Above } else { Approach::Below };
-        if let Some(slot) = lines.get_mut(s).and_then(|l| l.get_mut(c)) {
-            *slot = Some((side, k));
-        }
-    }
-    lines
+        if up { Approach::Above } else { Approach::Below }
+    })
 }
 
 /// Whether the box `u x v` lies in the piece of `s` that holds `home`: always for an

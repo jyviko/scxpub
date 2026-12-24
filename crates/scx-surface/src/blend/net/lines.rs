@@ -182,13 +182,7 @@ pub(super) fn one_branch(blend: &Blend, t: f64, before: &Proved, after: &Proved,
         let Some((below, feet)) = feet() else {
             return false;
         };
-        // a foot past its piece's line stands on the next piece
-        let past = (lines.iter().flatten().zip(&feet)).any(|(line, foot)| match line {
-            Some((Approach::Below, k)) => foot.lo > *k,
-            Some((Approach::Above, k)) => foot.hi < *k,
-            None => false,
-        });
-        if past {
+        if past_line(*lines, &feet) {
             continue;
         }
         met = true;
@@ -215,6 +209,41 @@ pub(super) fn one_branch(blend: &Blend, t: f64, before: &Proved, after: &Proved,
         }
     }
     met
+}
+
+/// Whether the feet at `t`, an end of the span `span`, are proved to lie in the box `y`: on every
+/// piece of the span they may stand on, of which there has to be one. Membership only: the box
+/// may hold other feet at `t` too, and says nothing of the run past it.
+pub(super) fn feet_within(blend: &Blend, t: f64, span: &Proved, y: [Ivl; 4]) -> bool {
+    let mut met = false;
+    for (lines, x, ov) in &span.pieces {
+        let feet = || -> Option<[Ivl; 4]> {
+            let x = station::point_root_on(blend, t, Approach::Above, *x, *lines)?;
+            let root = station::over_point(blend, t, Approach::Above, x, *lines)?.root;
+            breaks::within(root, ov.region).then_some(root)
+        };
+        let Some(feet) = feet() else {
+            return false;
+        };
+        if past_line(*lines, &feet) {
+            continue;
+        }
+        met = true;
+        if !breaks::within(feet, y) {
+            return false;
+        }
+    }
+    met
+}
+
+/// Whether one of the feet `feet` is proved past its piece's line, so that it stands on the
+/// next piece.
+fn past_line(lines: Lines, feet: &[Ivl; 4]) -> bool {
+    (lines.iter().flatten().zip(feet)).any(|(line, foot)| match line {
+        Some((Approach::Below, k)) => foot.lo > *k,
+        Some((Approach::Above, k)) => foot.hi < *k,
+        None => false,
+    })
 }
 
 /// The knot spans of the pieces the feet `x` on `lines` are read on, by unknown; `None` for an

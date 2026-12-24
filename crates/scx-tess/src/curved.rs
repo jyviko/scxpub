@@ -124,7 +124,7 @@ pub(crate) struct Rules {
     /// The resolution's zone: points closer are one.
     pub(crate) zone: f64,
     angle: Option<f64>,
-    /// The sag below which `angle` does not bind ([`TessSpec::angle_floor`]); `0.0` for none.
+    /// The sag that widens `angle` at a small radius ([`TessSpec::angle_floor`]); `0.0` for none.
     floor: f64,
     edge: Option<f64>,
     /// The spec's size field ([`TessSpec::size_field`]).
@@ -341,7 +341,7 @@ impl Rules {
         self.angle_at(rho).map_or(step, |a| step.min(a))
     }
 
-    /// The turning bound at radius `rho`: none where a turn sags no more than the floor.
+    /// The turning bound at radius `rho`, no narrower than the turn that sags the floor.
     fn angle_at(&self, rho: f64) -> Option<f64> {
         crate::spec::turn_at(self.angle, self.floor, rho)
     }
@@ -1262,7 +1262,10 @@ fn net_limit(
     off: Point2,
     reach: f64,
 ) -> Result<(Vec3, Point2, usize), NurbsSurfaceError> {
-    let collapse = net.collapse(on_net(net, uv, [off.x - uv.x, off.y - uv.y]), reach)?;
+    let collapse = net.collapse(
+        net.on_range(uv.to_array(), [off.x - uv.x, off.y - uv.y]),
+        reach,
+    )?;
     let foot = if collapse.along(ParamAxis::U) {
         Point2::new(off.x, uv.y)
     } else if collapse.along(ParamAxis::V) {
@@ -1271,38 +1274,9 @@ fn net_limit(
         uv
     };
     let dir = [off.x - foot.x, off.y - foot.y];
-    let n = net.pole_normal(on_net(net, foot, dir), dir, reach)?;
+    let n = net.pole_normal(net.on_range(foot.to_array(), dir), dir, reach)?;
     let [x, y, z] = n.normal;
     Ok((Vec3::new(x, y, z), foot, n.order))
-}
-
-/// `p`, a point of a face's own chart, as the net's parameters: a parameter along a direction
-/// the net repeats in ([`NurbsSurface::period`]) that lies past the knots' range (a face across
-/// a closed net's end runs on past it) is moved by whole periods onto the range, to the end the
-/// way in `dir` leaves from where it lands on one. A parameter on the range is kept as it is.
-/// The pin's `limit_normal` asks its evaluator at the same point of the net.
-fn on_net(net: &NurbsSurface<3>, p: Point2, dir: [f64; 2]) -> [f64; 2] {
-    let (lo, hi) = (net.domain().min(), net.domain().max());
-    let wrap = |x: f64, d: f64, (a, b): (f64, f64), axis: ParamAxis| {
-        let Some(period) = net.period(axis) else {
-            return x;
-        };
-        if (a..=b).contains(&x) || !(period > 0.0 && x.is_finite()) {
-            return x;
-        }
-        let y = (x - ((x - a) / period).floor() * period).clamp(a, b);
-        if y == a && d < 0.0 {
-            b
-        } else if y == b && d > 0.0 {
-            a
-        } else {
-            y
-        }
-    };
-    [
-        wrap(p.x, dir[0], (lo.x, hi.x), ParamAxis::U),
-        wrap(p.y, dir[1], (lo.y, hi.y), ParamAxis::V),
-    ]
 }
 
 /// Gives each corner of `averaged` (a triangle's index in `mesh`, the mesh index of its pole
@@ -2896,7 +2870,7 @@ pub(crate) fn gather(
             }
         }
         let to = s.uv.len();
-        strips(s, from, to, &chains, face.surface());
+        strips(s, from, to, &chains, face.surface(), zone);
         let uses: Vec<_> = lp.uses().collect();
         for &(u, k) in &starts {
             let Some(prev) = uses
@@ -3499,6 +3473,23 @@ pub(crate) fn refine(
                         // edge's sampling holds them) or from a bend no point mends.
                         if cap.is_some() && inner_sides_short(&c, chord.mm()) {
                             continue;
+                        }
+                        // An interior point cannot shorten a fixed chord.
+                        // When a failing triangle already has an interior
+                        // corner closer than the boundary side's sag,
+                        // bisect that side on both incident faces.
+                        if round > 0 && cap.is_none() && s.cut_folds && s.unresolved.is_empty() {
+                            let on = l.boundary.get_or_insert_with(|| boundary_sides(s));
+                            for (p, q, r) in [(t0, t1, t2), (t1, t2, t0), (t2, t0, t1)] {
+                                if s.mesh.get(r as usize).is_some_and(Option::is_none)
+                                    && let Some(ends) = crate::shape::cuttable(s, p, q, zone)
+                                    && on.binary_search(&[p.min(q), p.max(q)]).is_ok()
+                                    && sags_past(s, surface, [p, q], s.at.get(r as usize).copied())
+                                        .ok_or_else(lost)?
+                                {
+                                    cuts.push(ends);
+                                }
+                            }
                         }
                         // A fold against a crease needs the chord split (PF2880). The same
                         // obstruction can persist on a forward-facing patch after a centroid
@@ -4371,6 +4362,7 @@ fn strips(
     to: usize,
     chains: &[(Along<'_>, usize, Vec<f64>)],
     surface: &Surface,
+    zone: f64,
 ) {
     let n = chains.len();
     for (k, (curve_b, start_b, ts_b)) in chains.iter().enumerate() {
@@ -4408,7 +4400,7 @@ fn strips(
                 )
             })
             .collect();
-        if let Some(strip) = strip(s, (*curve_a, &a), (*curve_b, &b), surface) {
+        if let Some(strip) = strip(s, (*curve_a, &a), (*curve_b, &b), surface, zone) {
             s.strips.push(strip);
         }
     }
@@ -4422,6 +4414,7 @@ fn strip(
     a: (Along<'_>, &[(f64, usize)]),
     b: (Along<'_>, &[(f64, usize)]),
     surface: &Surface,
+    zone: f64,
 ) -> Option<Strip> {
     // Only a tangency pinches: chains leaving the vertex at an angle part at once.
     let out = |(c, ch): (Along<'_>, &[(f64, usize)])| {
@@ -4511,6 +4504,27 @@ fn strip(
                 ends: [m0.min(m1), m0.max(m1)],
                 at: (t - t0) / (t1 - t0),
             };
+            // The first point on one chain where the strip is resolved can
+            // face the interior of the other's chord there. Keeping both
+            // chords whole until their far ends can leave the first
+            // triangle facing backwards. Until the other chain has a
+            // resolved point of its own, walk the proposed station too, but
+            // only if the actual rung across the surface resolves the strip
+            // there and both pieces can be taken by stations. The part up to
+            // it stays protected.
+            let shortest = crate::shape::SHORTEST * zone;
+            let resolved = |w: &(bool, Point3, f64)| w.0 != second && w.2 >= zone;
+            if !strip.walked.iter().any(resolved)
+                && (q - p0).length() > shortest
+                && (p1 - q).length() > shortest
+                && let Some(d) = (p1 - p0).normalized()
+                && let Some(across) = normal.cross(d.as_vec()).normalized()
+            {
+                let width = (px - q).dot(across.as_vec()).abs();
+                if width >= zone {
+                    strip.walked.push((!second, q, width));
+                }
+            }
             strip.cuts.push((
                 cut,
                 [(q - p0).length(), (p1 - q).length()],

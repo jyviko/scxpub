@@ -49,7 +49,7 @@ use scx_num::units::{Accuracy, Length, Resolution};
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::fit::{CurveFn, Ended, FitAim, FitError, fit_within};
-use scx_nurbs::{Approach, NurbsCurve};
+use scx_nurbs::{Approach, NurbsCurve, less_point};
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_ssi::SsiError;
 use scx_ssi::analytic::{self, Intersection};
@@ -70,6 +70,7 @@ use crate::{BlendFace, Corner, FaceEnd, FaceRail, Plan, Rib, Run, SideGap};
 mod closing;
 mod rail_x;
 mod sampled;
+pub(crate) mod slight;
 
 /// The traced run of edge `e`.
 fn run_of(plan: &Plan, e: EdgeId) -> Option<&Run> {
@@ -508,7 +509,10 @@ fn sides(body: &Brep, plan: &Plan, corner: &Corner) -> Option<Sides> {
 /// side rails leave at one point [`net_mitre`] meets them, the net first and the analytic
 /// round on its own surface, as it meets a net and an analytic chamfer (#19691); where they
 /// leave apart, [`net_side_turn`] (the pin's `FilletXSideFace`: the box in a torus, an
-/// upright round beside a torus round, row `PF1144`).
+/// upright round beside a torus round, row `PF1144`). So too where that support runs on
+/// smoothly from the one round's face into the other's at the turn (row `PF7802`, pin #37495:
+/// a flat top running on into a round just where the wall below turns), as two nets there
+/// ([`closes`]), where the rib is the line on both rounds ([`slight`]).
 pub(crate) fn mixed_round_turn(body: &Brep, plan: &Plan, corner: &Corner) -> bool {
     let Some(s) = sides(body, plan, corner) else {
         return false;
@@ -519,7 +523,7 @@ pub(crate) fn mixed_round_turn(body: &Brep, plan: &Plan, corner: &Corner) -> boo
         [None, Some(e)] if round(&e) => corner.blended().first(),
         _ => return false,
     };
-    s.shared[0] == s.shared[1]
+    (s.shared[0] == s.shared[1] || (s.close && corner.slight()))
         && net
             .and_then(|e| run_of(plan, *e))
             .is_some_and(|r| r.blend().section() == Section::Circle)
@@ -1198,20 +1202,7 @@ fn form_stands(
         })
     };
     let (net, curve, moved) = beside(net, curve, over).ok_or_else(unproved)?;
-    let aim = Aim::Width(scx_surface::NEAR * res.approx().mm());
-    let upper = match pcurve_edge_gap(&net, pc, &curve, &over, aim, budget, stop) {
-        Ok(b) => b.upper(),
-        Err(GapError::Undecided {
-            why: Short::Exhausted(e),
-            ..
-        }) => return Err(CornerError::Exhausted(e)),
-        Err(GapError::Undecided {
-            why: Short::Stopped,
-            ..
-        }) => return Err(CornerError::Stopped),
-        Err(GapError::Undecided { reached, .. }) => reached.upper(),
-        Err(_) => f64::INFINITY,
-    };
+    let upper = lift_upper(&net, pc, &curve, over, res, budget, stop)?;
     let upper = (upper + moved) * (1.0 + f64::EPSILON);
     if !upper.is_finite() {
         return Err(unproved());
@@ -1219,36 +1210,71 @@ fn form_stands(
     Ok(Length::from_mm(upper))
 }
 
+/// How far `curve` stands from the image of `pc` on `surface` at most, searched over `over` to
+/// [`scx_surface::NEAR`] of the tolerance; infinite where no bound is proved.
+fn lift_upper(
+    surface: &Surface,
+    pc: &Curve2,
+    curve: &Curve,
+    over: Extent1d,
+    res: Resolution,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<f64, CornerError> {
+    let aim = Aim::Width(scx_surface::NEAR * res.approx().mm());
+    match pcurve_edge_gap(surface, pc, curve, &over, aim, budget, stop) {
+        Ok(b) => Ok(b.upper()),
+        Err(GapError::Undecided {
+            why: Short::Exhausted(e),
+            ..
+        }) => Err(CornerError::Exhausted(e)),
+        Err(GapError::Undecided {
+            why: Short::Stopped,
+            ..
+        }) => Err(CornerError::Stopped),
+        Err(GapError::Undecided { reached, .. }) => Ok(reached.upper()),
+        Err(_) => Ok(f64::INFINITY),
+    }
+}
+
 /// The NURBS surface `net` and `curve`, a line or a spline, moved together so that the curve's
 /// middle over `over` is the origin, and at most how much the move's rounding changes their
-/// distance at a parameter. Each stored coordinate is moved by one subtraction, which rounds by a
-/// unit of the difference; a point of either is a mean of its control points (their weights are
-/// above zero) or a line's origin and a step the move leaves as it is. So each side moves by at
-/// most `sqrt 3` units of its largest difference. `None` for another kind of curve, or an
-/// overflow.
+/// distance at a parameter: the sum of how far each lies from its exact place. The stored
+/// numerators are moved, never made again from the points ([`NurbsSurface::less`],
+/// [`NurbsCurve::less`]): far from the origin the rounding of a stored `w P` is all of a small
+/// distance, and the moved net would be another one. A line's origin moves and its direction
+/// stays. `None` for another kind of curve, or an overflow.
 fn beside(net: &Surface, curve: &Curve, over: Extent1d) -> Option<(Surface, Curve, f64)> {
-    let to = Point3::ORIGIN - curve.point(f64::midpoint(over.min(), over.max()));
-    let by = Affine::translation(to);
+    let mid = curve.point(f64::midpoint(over.min(), over.max()));
+    let c = [mid.x, mid.y, mid.z];
     let Surface::Nurbs(n) = net else {
         return None;
     };
-    let far = |p: Point3| (p + to - Point3::ORIGIN).length();
-    let on_curve = match curve {
-        Curve::Line(l) => far(l.origin()),
-        Curve::Nurbs(c) => c
-            .points()
-            .iter()
-            .fold(0.0, |m: f64, &p| m.max(far(p.into()))),
+    let (curve, on_curve) = match curve {
+        Curve::Line(l) => {
+            let o = l.origin();
+            let (to, off) = less_point([o.x, o.y, o.z], None, c);
+            let by = Affine::translation(Point3::ORIGIN - mid);
+            let (moved, _) = curve.transformed(&by).ok()?;
+            let Curve::Line(m) = &moved else {
+                return None;
+            };
+            if m.origin() != Point3::from(to) || m.direction() != l.direction() {
+                return None;
+            }
+            (moved, off)
+        }
+        Curve::Nurbs(k) => {
+            let (moved, off) = k.less(c).ok()?;
+            (Curve::Nurbs(Arc::new(moved)), off)
+        }
         _ => return None,
     };
-    let on_net = n
-        .points()
-        .points()
-        .iter()
-        .fold(0.0, |m: f64, &p| m.max(far(p.into())));
-    let (net, _) = net.transformed(&by).ok()?;
-    let (curve, _) = curve.transformed(&by).ok()?;
-    Some((net, curve, 2.0 * f64::EPSILON * (on_curve + on_net)))
+    let (net, on_net) = n.less(c).ok()?;
+    let moved = (on_curve + on_net).next_up();
+    moved
+        .is_finite()
+        .then(|| (Surface::Nurbs(Arc::new(net)), curve, moved))
 }
 
 /// Solves the turn mitre at `v` of two net faces `[a, b]` (the module docs): the nets'
@@ -1260,7 +1286,7 @@ fn beside(net: &Surface, curve: &Curve, over: Extent1d) -> Option<(Surface, Curv
 ///
 /// `within` is how far apart the side rails' ends may stand and still close: `reach`, or the
 /// pin's corner tolerance ([`corner_tol`]) for two nets on one plane support (row
-/// `PF4528`).
+/// `PF4528`). `line` where the plan reads the turn as [`slight`]'s ([`Corner::slight`]).
 ///
 /// # Errors
 ///
@@ -1278,6 +1304,7 @@ pub(crate) fn net_mitre(
     seams: &[EdgeId],
     [a, b]: [At; 2],
     (reach, within): (f64, f64),
+    line: bool,
     res: Resolution,
     budget: &mut Budget,
     stop: &Stop,
@@ -1395,29 +1422,35 @@ pub(crate) fn net_mitre(
             v,
             edges: [fa.sole(), fb.sole()],
         };
-        // a leaning pair on the pin's route, the pin's two-point trace first; the others,
-        // the intersector. Row PF5256: so too a pair whose shared rails lie on the two
-        // pieces of a split support (a turn seam, row PF5210): the pin's rails hit the split
-        // edge there (`RailXEdgeuse`) and its `srf_srf_intersection` traces the rib between
-        // the two fillet vertices (`two_pnts_intersection`); the intersector's branch is cut
-        // on A's shared row, which the nets cross nearly tangent past A's piece, so its end
-        // there stands off the crossing along the split (by 2.7e-4 mm at 3 degrees)
-        let split = a0.face != b0.face;
-        // rows PF6005, PF6006: two rounds that both touch the shared support along their rails
-        // meet tangentially where those cross, an end the intersector meets as a valley of
-        // the two nets (a sphere's two rim rounds at a groove's tip) and does not trace: on
-        // the pin's route, the pin's march between the side point and its X (the one ball
-        // both hold, [`rail_x`]), as the kept round of a stepped mitre reads its crossing off
-        // the rails (row PF3781). Chosen from the faces up front.
-        let touching = touches_support(fa) && touches_support(fb);
-        traced_or_marched(
-            &nets,
-            pin && (leaning || split || touching),
-            reach,
-            res,
-            budget,
-            stop,
-        )?
+        // a slight turn just where the shared support bends: the line on both rounds (row
+        // PF7802, the pin's `line_on_both_fillets`), chosen by the plan, no trace before it
+        if line {
+            slight::mitre(&nets, [fa, fb], reach, res, budget, stop)?
+        } else {
+            // a leaning pair on the pin's route, the pin's two-point trace first; the others,
+            // the intersector. Row PF5256: so too a pair whose shared rails lie on the two
+            // pieces of a split support (a turn seam, row PF5210): the pin's rails hit the split
+            // edge there (`RailXEdgeuse`) and its `srf_srf_intersection` traces the rib between
+            // the two fillet vertices (`two_pnts_intersection`); the intersector's branch is cut
+            // on A's shared row, which the nets cross nearly tangent past A's piece, so its end
+            // there stands off the crossing along the split (by 2.7e-4 mm at 3 degrees)
+            let split = a0.face != b0.face;
+            // rows PF6005, PF6006: two rounds that both touch the shared support along their rails
+            // meet tangentially where those cross, an end the intersector meets as a valley of
+            // the two nets (a sphere's two rim rounds at a groove's tip) and does not trace: on
+            // the pin's route, the pin's march between the side point and its X (the one ball
+            // both hold, [`rail_x`]), as the kept round of a stepped mitre reads its crossing off
+            // the rails (row PF3781). Chosen from the faces up front.
+            let touching = touches_support(fa) && touches_support(fb);
+            traced_or_marched(
+                &nets,
+                pin && (leaning || split || touching),
+                reach,
+                res,
+                budget,
+                stop,
+            )?
+        }
     };
     let first = |f: &BlendFace, g: &BlendFace| {
         let [r0, _] = &f.rails;
@@ -1428,7 +1461,10 @@ pub(crate) fn net_mitre(
     // the pin's one side vertex at the side edge (`RailXEdgeuse`): sampled side rails end
     // on it at their crossing `x`, each within its bound; certified ones end there already,
     // but where they reach the edge apart within the corner tolerance (`one_vertex`)
-    let side_meet = on_edge && (fa.sampled.is_some() || fb.sampled.is_some());
+    let sampled_side = on_edge && (fa.sampled.is_some() || fb.sampled.is_some());
+    // row PF7802: at a slight turn the rib ends on the first's shared rail, and the second's
+    // reaches the split up to the corner tolerance from there
+    let split_x = line.then(|| a0.curve.point(ts_a[0]));
     for (at, shared_first, ts, on_blend) in [(a, sh_a, ts_a, on_a), (b, sh_b, ts_b, on_b)] {
         let f = all
             .get_mut(at.0)
@@ -1450,9 +1486,16 @@ pub(crate) fn net_mitre(
         }
         // the second link's side rail ending on the first's crossing (row PF4528, certified
         // or sampled), or a sampled side rail standing off the edge (row PF1955)
-        let meets = (one_vertex && at == b) || (side_meet && f.sampled.is_some());
-        if meets && let Some(m) = f.side_meet.get_mut(at.2) {
-            *m = Some((usize::from(shared_first), x));
+        let on_side = (one_vertex && at == b) || (sampled_side && f.sampled.is_some());
+        if let Some(meet) = f.meet.get_mut(at.2) {
+            let [m0, m1] = meet;
+            let (shared, side) = if shared_first { (m0, m1) } else { (m1, m0) };
+            if on_side {
+                *side = Some(x);
+            }
+            if at == b && split_x.is_some() {
+                *shared = split_x;
+            }
         }
         if let Some(e) = f.ends.get_mut(at.2) {
             *e = FaceEnd::Rounded {
@@ -1483,6 +1526,10 @@ pub(crate) fn net_mitre(
 /// face's end leaves the face's edges at the corner undecided against its neighbours. The
 /// pin's net, over the face's run, has no joint there. A net that does not take it again is
 /// kept as it is.
+///
+/// The face's ribs were measured on the net it had: each that says how far it stands off it
+/// ([`Rib::stands`]) is measured again on the new one, and says the larger. Where no bound is
+/// proved there, the face keeps the net its ribs were measured on.
 ///
 /// # Errors
 ///
@@ -1559,10 +1606,55 @@ fn hold_end_joint(
     let Ok(placed) = BlendSurface::placed(held, s.place(), s.flip()) else {
         return Ok(());
     };
-    if let Ok(p) = Procedural::new(Definition::Blend(placed)) {
-        f.surface = Surface::Procedural(Arc::new(p));
+    let Ok(p) = Procedural::new(Definition::Blend(placed)) else {
+        return Ok(());
+    };
+    let had = core::mem::replace(&mut f.surface, Surface::Procedural(Arc::new(p)));
+    match stand_again(f, res, budget, stop) {
+        Ok(ends) => {
+            f.ends = ends;
+            Ok(())
+        }
+        Err(CornerError::Stopped) => Err(Stopped),
+        Err(_) => {
+            f.surface = had;
+            Ok(())
+        }
     }
-    Ok(())
+}
+
+/// Face `f`'s ends, each rib and cut that says how far it stands off the face's surface saying
+/// at least how far it stands off the one the face has now.
+///
+/// # Errors
+///
+/// Those of [`slight::off_stored`].
+// perf: one certified gap for each such rib of a face whose net was taken again, else none
+fn stand_again(
+    f: &BlendFace,
+    res: Resolution,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<[FaceEnd; 2], CornerError> {
+    let mut ends = f.ends.clone();
+    for end in &mut ends {
+        if let FaceEnd::SideCut { ribs, off, .. } = end {
+            let ([_, cut], [on_blend, _]) = (&**ribs, off);
+            if let Some(had) = on_blend {
+                let now =
+                    slight::off_stored(f, &cut.on_blend, &cut.curve, cut.over, res, budget, stop)?;
+                *had = had.max(now);
+            }
+        }
+        for rib in end.ribs_mut() {
+            if let Some(had) = rib.stands {
+                let now =
+                    slight::off_stored(f, &rib.on_blend, &rib.curve, rib.over, res, budget, stop)?;
+                rib.stands = Some(Length::from_mm(had.mm().max(now)));
+            }
+        }
+    }
+    Ok(ends)
 }
 
 /// The ends at the turn of the rails beside the sharp edge of the faces at `a` and `b`
@@ -1606,7 +1698,8 @@ pub(crate) fn side_ends(
 /// pin's side-face turn, row `PF1631`) has no crossing on it, and reads as its own end, not as
 /// the edge's end its foot is clamped to. Where no one edge at `v` has the two side rails'
 /// faces (they share a face, or no edge joins them), the rails' own ends, as [`side_ends`].
-/// The flag says whether both were read on the side edge.
+/// The flag says whether both were read on the side edge: a choice of the turn's shape, not a
+/// proof that either rail ends there ([`ends_on_side_edge`]).
 ///
 /// # Errors
 ///
@@ -1649,6 +1742,47 @@ pub(crate) fn side_ends_on_edge(
     match (on_edge(xa, off(a1))?, on_edge(xb, off(b1))?) {
         (Some(fa), Some(fb)) => Ok(([fa, fb], true)),
         (fa, fb) => Ok(([fa.unwrap_or(xa), fb.unwrap_or(xb)], false)),
+    }
+}
+
+/// Whether side rail `rail` ends at its end `k` on the side edge `edge` (row `PF6368`), read on
+/// its support: the point its support pcurve ends at stands within `reach` of the trimmed edge.
+/// How far the rail's own curve stands off that point is another matter, held apart to `reach`
+/// and the rail's bound: the bound is the rail's distance from its support, and none of it is
+/// room along the support toward the edge. A rail that ends short of the edge, or runs past
+/// it or past its end, does not end on it.
+///
+/// # Errors
+///
+/// [`CornerError::Exhausted`] and [`CornerError::Stopped`] from the foot search on a NURBS side
+/// edge; [`CornerError::Shape`] where it has no foot.
+fn ends_on_side_edge(
+    rail: &FaceRail,
+    k: usize,
+    support: &Surface,
+    (curve, interval): (&Curve, &Extent1d),
+    reach: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, CornerError> {
+    let t = if k == 0 {
+        rail.over.min()
+    } else {
+        rail.over.max()
+    };
+    let on_support = support.point(rail.on_support.point(t));
+    let lift = reach + rail.bound.filter(|b| b.is_finite()).unwrap_or(0.0);
+    if !((rail.end_point(k) - on_support).length() <= lift) {
+        return Ok(false);
+    }
+    match curve.invert_within(on_support, Some(interval), budget, stop) {
+        Ok(i) => {
+            let foot = curve.foot_within(interval, on_support, i).point;
+            Ok((foot - on_support).length() <= reach)
+        }
+        Err(CurveError::Exhausted(x)) => Err(CornerError::Exhausted(x)),
+        Err(CurveError::Stopped) => Err(CornerError::Stopped),
+        Err(_) => Err(CornerError::Shape),
     }
 }
 
@@ -1922,24 +2056,45 @@ pub(crate) fn net_side_turn(
         );
         (side_f.surface().clone(), past, None)
     };
-    // where the large side rail runs past the side face's edge (traced past the plane end
-    // face, row `PF1631`), its cut ends where it crosses the side face's surface, nearest its
-    // end at the turn (the pin's large rail's `FilletXSideFace` vertex on the extended side
-    // surface); else at its end on the sharp edge (row `PF1144`)
+    // the large round's cut ends at its side rail's end where that is on the sharp edge, the
+    // side face's own boundary ([`ends_on_side_edge`], row `PF1144`; the pin's `new_vert_l`, `adjust_concave_corner_
+    // topology`: the rail's crossing with the side edge, read on the edge, no surface met
+    // again; row `PF6368`, a twisted side wall). Where the rail runs past the edge (traced past
+    // the plane end face, row `PF1631`), at its crossing with the side face's surface nearest
+    // its end at the turn (the pin's large rail's `FilletXSideFace` vertex on the extended
+    // side surface); one that crosses it nowhere ends at its own end
     let large_end = end(large_side, large.2);
-    // a rail that crosses the side surface only at its end on the sharp edge (its end the
-    // meeting, found at its start by no search) ends there
-    let (low_t, low) = match first_meeting(
-        &large_side.curve,
-        large_side.over,
-        large_end,
-        (&side, past),
-        res,
-        budget,
-        stop,
-    )? {
+    let large_on_edge = match side_edge_at(body, v, [a1.face, b1.face]) {
+        Some((curve, interval)) => {
+            let support = body.face(large_side.face).ok_or(CornerError::Faces)?;
+            ends_on_side_edge(
+                large_side,
+                large.2,
+                support.surface(),
+                (&curve, &interval),
+                reach,
+                budget,
+                stop,
+            )?
+        }
+        None => false,
+    };
+    let met = if large_on_edge {
+        None
+    } else {
+        first_meeting(
+            &large_side.curve,
+            large_side.over,
+            large_end,
+            (&side, past),
+            res,
+            budget,
+            stop,
+        )?
+    };
+    let (low_t, low) = match met {
         Some((t, p, _)) => (t, p),
-        None if !runs_on => (large_end, large_side.curve.point(large_end)),
+        None if large_on_edge || !runs_on => (large_end, large_side.curve.point(large_end)),
         None => return Err(apart),
     };
     let large_surface = if large_face.exact.is_some() {
@@ -2311,9 +2466,10 @@ struct Mitre {
     on: [Curve2; 2],
     ts: [[f64; 2]; 2],
     sampled: Option<Arc<Recorded>>,
-    /// How far the rib's pcurves stand off it where that is past the zone: a two-point
-    /// trace ended on the pin's X between nets that part there (row PF4598), both of the
-    /// rib's uses recording it ([`Rib::stands`](crate::geom::Rib)).
+    /// How far the rib's pcurves stand off it, both of the rib's uses recording it
+    /// ([`Rib::stands`](crate::geom::Rib)): of a two-point trace ended on the pin's X between
+    /// nets that part there, where that is past the zone (row PF4598); of a slight turn's line
+    /// ([`slight::mitre`], row PF7802), always.
     stands: Option<Length>,
 }
 
@@ -3967,11 +4123,7 @@ fn meets_ring(
             budget,
             stop,
         )
-        .map_err(|e| match e {
-            SurfaceError::Exhausted(x) => CornerError::Exhausted(x),
-            SurfaceError::Stopped => CornerError::Stopped,
-            _ => CornerError::Shape,
-        })?;
+        .map_err(meeting_refused)?;
         let away = |h: &CurveSurfaceHit| match h {
             CurveSurfaceHit::Point { point, .. } => {
                 ends.iter().all(|e| !((*point - *e).length() <= reach))
@@ -5568,12 +5720,16 @@ pub(crate) fn first_meeting(
 }
 
 /// The refusal of a rail's meeting search ([`first_meeting`]): the budget's, the stop's, else
-/// [`CornerError::Shape`].
+/// the intersector's own cause ([`CornerError::MeetingUndecided`],
+/// [`CornerError::MeetingRefused`]).
 fn meeting_refused(e: SurfaceError) -> CornerError {
     match e {
         SurfaceError::Exhausted(x) => CornerError::Exhausted(x),
         SurfaceError::Stopped => CornerError::Stopped,
-        _ => CornerError::Shape,
+        SurfaceError::Undecided { t } => CornerError::MeetingUndecided { t },
+        cause => CornerError::MeetingRefused {
+            cause: cause.name(),
+        },
     }
 }
 
@@ -6860,12 +7016,13 @@ mod held_tests {
     use core::f64::consts::{FRAC_1_SQRT_2, FRAC_PI_2};
     use std::sync::Arc;
 
-    use scx_curve::{Circle, Curve, Curve2, Line};
+    use scx_curve::{Circle, Curve, Curve2, Line, Line2};
     use scx_num::budget::{Budget, Stop};
     use scx_num::extent1d::Extent1d;
     use scx_num::fmath;
     use scx_num::frame::{Frame, Sense};
     use scx_num::units::{Length, Resolution};
+    use scx_num::vector2d::{Point2, Vec2};
     use scx_num::vector3d::{Point3, Vec3};
     use scx_nurbs::{KnotVector, NurbsCurve};
     use scx_nurbs_surface::{Net, NurbsSurface};
@@ -6988,6 +7145,43 @@ mod held_tests {
                 let width = scx_surface::NEAR * Resolution::DEFAULT.approx().mm();
                 assert!(off <= up + width + 1e-12, "{x} {h}: {off} for {up}");
             }
+        }
+    }
+
+    /// Far from the origin a rational net's stored `w x` rounds: here `w (2^30 + 1)` loses the
+    /// `2^-25` of the weight, so the row stands `2^-25 / w` off the spline its points lie on. The
+    /// distance said holds that: it is of the net as stored, not of one made again from its points.
+    #[test]
+    fn a_row_off_its_points_by_its_stored_products_says_so() {
+        let x = 1_073_741_825.0;
+        let lost = 1.0 / 33_554_432.0;
+        let w = 0.75 + lost;
+        let line = || KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let points = vec![[x, 0.0, 0.0], [x, 1.0, 0.0], [x, 0.0, 1.0], [x, 1.0, 1.0]];
+        let net = NurbsSurface::new(
+            line(),
+            line(),
+            Net::new(2, 2, points).unwrap(),
+            Some(Net::new(2, 2, vec![w, w, 1.0, 1.0]).unwrap()),
+        );
+        let net = Surface::Nurbs(Arc::new(net.unwrap()));
+        let from = Point3::new(x, 0.0, 0.0);
+        let along = Vec3::new(0.0, 1.0, 0.0);
+        let ends = vec![[x, 0.0, 0.0], [x, 1.0, 0.0]];
+        let edges = [
+            Curve::Nurbs(Arc::new(NurbsCurve::new(line(), ends, None).unwrap())),
+            Curve::Line(Line::new(from, along).unwrap()),
+        ];
+        let over = Extent1d::new(0.0, 1.0).unwrap();
+        let pc = Curve2::Line(Line2::new(Point2::new(0.0, 0.0), Vec2::new(0.0, 1.0)).unwrap());
+        let (res, stop) = (Resolution::DEFAULT, Stop::new());
+        for curve in &edges {
+            let budget = &mut Budget::unlimited();
+            let off = super::form_stands(&net, &pc, curve, over, res, budget, &stop).unwrap();
+            let (off, up) = (off.mm(), lost / w);
+            assert!(up * (1.0 - 1e-6) <= off, "{off} under {up}");
+            let width = scx_surface::NEAR * res.approx().mm();
+            assert!(off <= up + width + 1e-12, "{off} for {up}");
         }
     }
 
@@ -7186,7 +7380,7 @@ mod tee_tests {
             ends: [end.clone(), end],
             turned: [None, None],
             ends_owed: [[None; 2]; 2],
-            side_meet: [None; 2],
+            meet: [[None; 2]; 2],
             against: false,
             surface_group: [None; 2],
             moved: 0.0,
@@ -7379,6 +7573,63 @@ mod nearest_meeting_tests {
             bound: None,
             pole: false,
         }
+    }
+
+    /// Row `PF6368`: a side rail ends on the side edge where its support point stands within
+    /// the reach of it, whatever its bound: the edge is `x = 0`, `y` in `[0, 1]` on the plane
+    /// `z = 0`, and the rail runs to `(-short, y)` on it, its own curve `lift` above, from
+    /// either side in parameter.
+    #[test]
+    fn a_side_rail_ends_on_the_edge_by_its_support_point_not_its_bound() {
+        let reach = 1e-3;
+        let support = Surface::Plane(Plane::new(
+            Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap(),
+        ));
+        let edge = Curve::Line(Line::new(Point3::ORIGIN, Vec3::Y).unwrap());
+        let span = Extent1d::new(0.0, 1.0).unwrap();
+        let ends = |short: f64, y: f64, lift: f64, bound: Option<f64>| {
+            let mut read = [0, 1].map(|k: usize| {
+                // the rail's end `k` at its parameter 0, the rail running in from `-x`
+                let way = if k == 0 { -1.0 } else { 1.0 };
+                let over = if k == 0 { [0.0, 1.0] } else { [-1.0, 0.0] };
+                let mut rail = face_rail(
+                    Curve::Line(
+                        Line::new(Point3::new(-short, y, lift), Vec3::new(way, 0.0, 0.0)).unwrap(),
+                    ),
+                    Extent1d::new(over[0], over[1]).unwrap(),
+                );
+                rail.on_support =
+                    Curve2::Line(Line2::new(Point2::new(-short, y), Vec2::new(way, 0.0)).unwrap());
+                rail.bound = bound;
+                super::ends_on_side_edge(
+                    &rail,
+                    k,
+                    &support,
+                    (&edge, &span),
+                    reach,
+                    &mut Budget::unlimited(),
+                    &Stop::new(),
+                )
+                .unwrap()
+            });
+            read.sort_unstable();
+            assert_eq!(read[0], read[1]);
+            read[0]
+        };
+        // on the edge, its curve off the support by a rail's fit
+        assert!(ends(0.0, 0.5, 0.0, None));
+        assert!(ends(0.5 * reach, 0.5, 0.4 * reach, Some(0.5 * reach)));
+        assert!(ends(0.0, 0.5, 1.4 * reach, Some(0.5 * reach)));
+        // short of the edge or past it by more than the reach: a loose bound is no room
+        for short in [1.25 * reach, -1.25 * reach] {
+            for bound in [None, Some(0.5 * reach), Some(100.0 * reach)] {
+                assert!(!ends(short, 0.5, 0.0, bound), "{short} {bound:?}");
+            }
+        }
+        // past the edge's own end
+        assert!(!ends(0.0, 1.0 + 1.25 * reach, 0.0, Some(0.5 * reach)));
+        // a curve farther off its support than its bound says is no record of an end there
+        assert!(!ends(0.0, 0.5, 1.6 * reach, Some(0.5 * reach)));
     }
 
     /// The cubic Bezier rail with x running -8 to 8 and y's controls `ys` (z 0), reversed
@@ -7974,7 +8225,7 @@ mod generator_tests {
             ends: [end.clone(), end],
             turned: [None, None],
             ends_owed: [[None; 2]; 2],
-            side_meet: [None; 2],
+            meet: [[None; 2]; 2],
             against: false,
             surface_group: [None; 2],
             moved: 0.0,

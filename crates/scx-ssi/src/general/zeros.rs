@@ -884,6 +884,36 @@ pub(super) fn off_rim(g: &Bounded, k: usize) -> Option<Bounded> {
     in_square(h, k)
 }
 
+/// `g` divided by the distance from its edge `k`, where `g` is zero along that edge to its
+/// rounding and exactly one curve crosses the square's columns beside it, none leaving it
+/// (row PF7411): the quotient is strictly signed along the edge, strictly the other way along
+/// the opposite one, and strictly monotone between. The edge lies on both surfaces and is
+/// answered as a rim run; the quotient's zeros are the other curve, one graph over the edge.
+/// `None` otherwise.
+///
+/// A spline wall that leaves its rim on a plane upwards and turns down through it a hair on (a
+/// flare's top, 3e-6 high over 6e-3): on `g` itself the two zeros of each column stand within
+/// the coincidence of one floor between them, so neither a crossing nor a valley's end could be
+/// told there, while the quotient holds the crossing alone, as well placed as any.
+pub(super) fn beside_rim(g: &Bounded, k: usize) -> Option<Bounded> {
+    let (first, h) = quotient(g, k)?;
+    if first.iter().any(|x| x.abs() > g.err) {
+        return None;
+    }
+    let (n, m) = h.f.degrees();
+    let side = |i: usize| {
+        strict_sign(&Bounded {
+            f: Bernstein2::new(0, m, row(&h.f, i)).ok()?,
+            err: h.err,
+        })
+    };
+    if side(0)? == side(n)? {
+        return None;
+    }
+    strict_sign(&h.deriv_u())?;
+    in_square(h, k)
+}
+
 /// `g` divided by the distances from two adjacent edges of the square, `k` (`s = 0` or
 /// `s = 1`) and `k2` (`t = 0` or `t = 1`), where `g` is zero along both to its rounding and
 /// that double quotient `H` is strictly signed past its rounding (row PF1858): both edges lie
@@ -2405,8 +2435,50 @@ impl<R: Rules> Cell<'_, R> {
                 _ => return None,
             }
         };
+        let (c0, c1) = (e.first()?.abs(), e.last()?.abs());
+        // Where a crossing in the window of end `k` is taken: that end, or its own place.
+        // At a corner of the traced extent (the segment and the side through that end
+        // both on its rim) the end is no grid point another square shares along this
+        // line, and the crossing of the side through it is a second end there: taken
+        // at the corner, an arc clipping the corner would have both its ends at one
+        // point and no length (PF2290, the PF2280 corner clip over a net face). The
+        // one root in the window is then taken where it lies. So it is where the field
+        // at that end is signed past four times its rounding (PF3941): the end's sign is
+        // then sure, no segment of this line or of the line across it has a root at the
+        // end, and the root lies inside the segment. Taken at the end, a curve within
+        // the window of a cell's side all along it (a plane 1e-7 beside a dome's seam)
+        // had its crossings moved onto the side, so far from the curve that its arcs'
+        // ends missed half the bar, and each assembly split one more square along the
+        // side, without end. Not at a corner of a square whose zero set is a span of
+        // the rim: the traced chain continues the rim run at that corner
+        // (`join_rim_runs`), and one ending beside it would leave the run's end loose.
+        let place = |k: usize| {
+            let (small, end, x_end) = if k == 0 { (c0, a, 0.0) } else { (c1, b, 1.0) };
+            match near.get(k) {
+                Some(&(1, x))
+                    if (small > 4.0 * err && at_rim_run.get(k) == Some(&false))
+                        || self.rim_corner(horizontal, line, end) =>
+                {
+                    x
+                }
+                _ => x_end,
+            }
+        };
+        // Whether the field just past the window of end `k` is proved of the other sign than the end.
+        let turned = |k: usize, x: f64| {
+            let v = eval1(&e, x);
+            v.abs() > 4.0 * err && ends.get(k).is_some_and(|&up| up != (v > 0.0))
+        };
+        // A crossing in the window of each end: the ends' signs agree with the rest whether both are
+        // counted or neither, but the field between them is of the other sign. Both dropped, the zero
+        // set's other crossings of the square were joined to each other, along a rim the curve is
+        // past, and the arcs that end in the windows were lost (row PF7021: a thin lens whose two
+        // crossings of a strip's side lie 2e-7 from its corners).
+        if local.len() % 2 == usize::from(parity) && turned(0, w) && turned(1, 1.0 - w) {
+            local.insert(0, place(0));
+            local.push(place(1));
+        }
         if local.len() % 2 != usize::from(parity) {
-            let (c0, c1) = (e.first()?.abs(), e.last()?.abs());
             let at_start = match near_end {
                 [true, false] => true,
                 [false, true] => false,
@@ -2416,32 +2488,7 @@ impl<R: Rules> Cell<'_, R> {
             if !(near_end[0] || near_end[1] || small <= 4.0 * err) {
                 return None;
             }
-            // At a corner of the traced extent (the segment and the side through that end
-            // both on its rim) the end is no grid point another square shares along this
-            // line, and the crossing of the side through it is a second end there: taken
-            // at the corner, an arc clipping the corner would have both its ends at one
-            // point and no length (PF2290, the PF2280 corner clip over a net face). The
-            // one root in the window is then taken where it lies. So it is where the field
-            // at that end is signed past four times its rounding (PF3941): the end's sign is
-            // then sure, no segment of this line or of the line across it has a root at the
-            // end, and the root lies inside the segment. Taken at the end, a curve within
-            // the window of a cell's side all along it (a plane 1e-7 beside a dome's seam)
-            // had its crossings moved onto the side, so far from the curve that its arcs'
-            // ends missed half the bar, and each assembly split one more square along the
-            // side, without end. Not at a corner of a square whose zero set is a span of
-            // the rim: the traced chain continues the rim run at that corner
-            // (`join_rim_runs`), and one ending beside it would leave the run's end loose.
-            let k = usize::from(!at_start);
-            let x = match near.get(k) {
-                Some(&(1, x))
-                    if (small > 4.0 * err && at_rim_run.get(k) == Some(&false))
-                        || self.rim_corner(horizontal, line, if at_start { a } else { b }) =>
-                {
-                    x
-                }
-                _ if at_start => 0.0,
-                _ => 1.0,
-            };
+            let x = place(usize::from(!at_start));
             if at_start {
                 local.insert(0, x);
             } else {

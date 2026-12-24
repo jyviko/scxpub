@@ -63,7 +63,7 @@
 //! | `curve_gap::curve_face_gap_bound` (ops' `GapCurve` wrapper) | [`curve_surface_gap`] on a [`Curve`] directly |
 //! | none: vertex distances are sampled in the checker | [`vertex_curve_gap`] |
 //! | none: curve-to-curve distance (the stitcher's pairing) by samples | [`curve_curve_gap`]: the one-sided Hausdorff distance, bracketed |
-//! | `seam_bound::seam_angle_enclosure`, `_within`, `_lower_bound`: a seam's largest normal angle | [`seam_angle`]: a bracket, `Aim::Against` for `_within`, the bracket's lower end for `_lower_bound` ([`seam`]) |
+//! | `seam_bound::seam_angle_enclosure`, `_within`, `_lower_bound`: a seam's largest normal angle | [`seam_angle`]: a bracket, [`seam_proved_within`] for `_within`, the bracket's lower end for `_lower_bound` ([`seam`]) |
 //! | `MAX_PIECES = 1 << 15`, `MAX_PATCHES = 4096` | the caller's [`Budget`]: one unit per point evaluated |
 //!
 //! **A NURBS surface** (77 FT4, [`nurbs`]): the same search, a piece's bound through the
@@ -756,6 +756,15 @@ struct Search<F: Field> {
     held: Option<Held>,
 }
 
+/// The work past which a search for [`Aim::Against`] is asked, each time its work has doubled,
+/// whether its bracket still narrows ([`Search::run`], row PF7383).
+const LONG: u64 = 1 << 16;
+
+/// The least extra work a search held by a point's own upper end is given to find a witness
+/// ([`Search::run`], row PF7383), in budget units: far more cuts than a peak past the allowance
+/// needs, each halving the piece it lies in.
+const WITNESS: u64 = 1 << 12;
+
 /// A carried run's guard ([`staged`], row PF3550): each time the work since the search
 /// began has doubled, the bracket must be narrower than it was the last time, else the run
 /// ends [`Short::Precision`]. A bracket held by its points' own enclosures (a NURBS point's
@@ -900,6 +909,9 @@ impl<F: Field> Search<F> {
         } = self;
         // a further aim's allowance is its own
         *held_since = None;
+        let mut by_point: Option<Held> = None;
+        let mut long = LONG;
+        let mut last = f64::INFINITY;
         loop {
             let top = heap
                 .peek()
@@ -951,6 +963,46 @@ impl<F: Field> Search<F> {
                 let used = budget.used();
                 n.width = now.width();
                 n.next = used.saturating_add((used - n.began).max(1));
+            }
+            // An allowance rounding cannot reach (row PF7383: a seam's touch 2e-15 past a wall,
+            // asked against the 7e-14 two copies may differ by): the search has to end on it.
+            // A point's own upper end past the allowance holds the bracket's there for good, so
+            // only a witness can meet the aim: none is left where no piece is bounded past the
+            // allowance, else it is looked for while the bounds close on it, as under `stuck`
+            // below, whose own rule runs as it did. And a search that long has cut its largest
+            // pieces, whichever hold it: one whose bracket is not a quarter narrower for twice
+            // the work is stopped as too slow, at its rounding or not.
+            // perf: no work of its own; the first ends after about `WITNESS` units more, the
+            // second within twice the work at which the bracket stopped, `LONG` at least.
+            if let Aim::Against(a) = aim {
+                let used = budget.used();
+                if *upper_pts > a {
+                    let over = largest - a;
+                    let slow = match by_point {
+                        None => false,
+                        Some(h) if used < h.next => false,
+                        Some(h) => !(over.is_finite() && over <= 0.5 * h.over),
+                    };
+                    if largest <= a || slow {
+                        return Err(undecided(Short::Precision));
+                    }
+                    if by_point.is_none_or(|h| used >= h.next) {
+                        let more = used.saturating_sub(*began).max(WITNESS);
+                        by_point = Some(Held {
+                            next: used.saturating_add(more),
+                            over,
+                        });
+                    }
+                }
+                let spent = used.saturating_sub(*began);
+                if spent >= long {
+                    let width = now.width();
+                    if !(width.is_finite() && width <= 0.75 * last) {
+                        return Err(undecided(Short::Precision));
+                    }
+                    last = width;
+                    long = spent.saturating_mul(2);
+                }
             }
             // Where no piece left is bounded above `stuck`, the largest bound of a piece too
             // narrow to cut, no cut lowers the bracket's upper end: the search used to end
@@ -5465,6 +5517,38 @@ pub fn seam_angle(
         budget,
         stop,
     ))
+}
+
+/// Whether the proof in [`seam_angle`] establishes that the largest acute
+/// angle is at most `limit` radians. A negative answer does not certify a
+/// crease. Use [`seam_angle`] when a witness to exceeding the limit matters.
+///
+/// # Errors
+///
+/// As [`seam_angle`] with [`Aim::Against`], including cancellation and
+/// exhaustion. An inconclusive initial point bound gives `Ok(false)`.
+pub fn seam_proved_within(
+    curve: &Curve,
+    over: &Extent1d,
+    sides: [&NurbsSurface<3>; 2],
+    limit: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, GapError> {
+    let aim = Aim::Against(limit).check()?;
+    let (lo, hi) = range(over)?;
+    let field = seam::Seam::new(curve, sides, aim.fine());
+    let cuts = cuts_of(lo, hi, &knots3(curve));
+    let mut search = Search::start(&field, &[cuts], None, budget, stop)?;
+    // A station is evaluated once and the bracket's upper end is never under the largest of
+    // the stations' ([`Search::run`]), whichever station holds it: once that is past the
+    // limit no cut can end the search with the angle proved within it.
+    // perf: a nearly collapsed end of a blend otherwise keeps the search cutting for a
+    // counterexample that the caller never uses.
+    if search.upper_pts > limit {
+        return Ok(false);
+    }
+    Ok(search.run(aim, budget, stop)?.0.exceeds(limit) == Some(false))
 }
 
 pub use sheet::{CellPlace, Region, SheetGap, WholeCell, sheet_surface_gap};

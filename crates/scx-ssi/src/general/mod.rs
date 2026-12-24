@@ -45,6 +45,7 @@ pub mod axial;
 mod closed_walk;
 mod coincide;
 mod compact;
+mod cover;
 mod field;
 mod flat;
 mod form_runs;
@@ -60,6 +61,7 @@ mod patch;
 mod pieces;
 mod plane;
 mod region;
+mod restated;
 mod rim_curves;
 mod rim_point;
 mod rims;
@@ -87,7 +89,7 @@ pub use sampled::{
 };
 pub use traced::{
     Away, Branch, Certificate, CurveBound, Definitions, End, Ends, Node, NodeKind, OnSurface,
-    Reading, Rim, SharedRegion, Strip, Touch, Traced, WallSpans,
+    Reading, Rim, SharedRegion, Strip, Touch, Traced, WallSpans, Withheld,
 };
 pub use zeros::{
     Interrupted, RimSide, Stall, StallWhy, ZeroChain, ZeroRim, ZeroTrace, trace_zeros,
@@ -95,13 +97,13 @@ pub use zeros::{
 };
 
 use std::marker::PhantomData;
-use std::sync::Arc;
 
 use scx_curve::{Curve, Curve2};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Decision, DecisionSite, Owed, Proofs};
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
+use scx_num::interval::round_up;
 use scx_num::units::{Accuracy, Length, Resolution, coincident};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::Point3;
@@ -109,6 +111,7 @@ use scx_nurbs::Approach;
 use scx_surface::{Surface, SurfaceError};
 
 use crate::error::{Refusal, SingularKind, SsiError};
+pub use cover::{ball_cover, image_slack};
 use march::Rule;
 pub(crate) use march::solve4;
 use pieces::{CellStore, Keep, SideId, turned};
@@ -442,11 +445,21 @@ pub fn intersect_within_under(
 /// ring tori of one size on parallel axes with level centres (the `ring_pair` module, PF2205). The
 /// form holds the whole curves, so such a pair is answered over any extents, a crease's
 /// coincident strip included; asked at the tolerances [`intersect`] reads (`res`, `within`).
-/// Decided from the surfaces alone.
+/// Decided from the surfaces, and from the extents only where a pair is the form's to its numbers'
+/// rounding at one crossing of its axes and not at the other (PF7390): any smaller extents are
+/// then answered so too.
 #[must_use]
-pub fn in_closed_form(a: &Surface, b: &Surface, res: Resolution, within: Length) -> bool {
+pub fn in_closed_form(
+    a: &Surface,
+    ae: &Extent2d,
+    b: &Surface,
+    be: &Extent2d,
+    res: Resolution,
+    within: Length,
+) -> bool {
     let bar = within.mm().min(res.approx().mm());
-    tube::tangent(a, b, res.approx().mm(), bar).is_some() || ring_pair::tangent(a, b)
+    tube::tangent(a, ae, b, be, (res.approx().mm(), tube::stored(a, b)), bar).is_some()
+        || ring_pair::tangent(a, b)
 }
 
 /// [`intersect`], and where that refuses two NURBS patches, the pin's boundary-curve step (row
@@ -777,20 +790,47 @@ fn moved(
     };
     // Each surface's move into the frame is kept with the store for the pair's other asks
     // and later pairs in the same frame (row PF3625).
-    let mut moved_in = |l: &local::Local, s: &Surface| -> Option<Arc<Surface>> {
+    let mut moved_in = |l: &local::Local, s: &Surface| -> Option<local::Asked> {
         match store.as_deref_mut() {
             Some(st) => st
                 .moved
                 .entry(id(s, l.bits()))
-                .or_insert_with(|| l.surface(s).map(|(s, _)| Arc::new(s)))
+                .or_insert_with(|| l.asked(s))
                 .clone(),
-            None => l.surface(s).map(|(s, _)| Arc::new(s)),
+            None => l.asked(s),
         }
     };
-    let local =
-        local::Local::of(a, ae, b, be).and_then(|l| Some((l, moved_in(&l, a)?, moved_in(&l, b)?)));
-    let frame = local.as_ref().map_or([0; 3], |(l, _, _)| l.bits());
+    // Where a side kept a point stands off its stored place, both surfaces' displacements are in
+    // what is asked and answered (row PF7605): in the accuracies, in the gaps the definitions are
+    // proved with, and in every bound of the answer (`restated`). An accuracy that cannot hold
+    // its own declines the move: the pair is asked where it lies.
+    let local = local::Local::of(a, ae, b, be).and_then(|l| {
+        let (la, lb) = (moved_in(&l, a)?, moved_in(&l, b)?);
+        let off = if la.pole || lb.pole {
+            [la.off, lb.off]
+        } else {
+            [0.0; 2]
+        };
+        let wide = restated::accuracies(acc, off)?;
+        Some((l, [la.surface, lb.surface], off, wide))
+    });
+    let frame = local.as_ref().map_or([0; 3], |(l, ..)| l.bits());
+    let (acc, gaps) = match &local {
+        Some((_, _, off, wide)) => {
+            let [oa, ob] = *off;
+            let with = |[ga, gb]: [f64; 2]| {
+                if *off == [0.0; 2] {
+                    [ga, gb]
+                } else {
+                    [round_up(ga + oa), round_up(gb + ob)]
+                }
+            };
+            (*wide, gaps.map(with))
+        }
+        None => (acc, gaps),
+    };
     let mut keep: Keep<'_> = store.map(|st| (st, [id(a, frame), id(b, frame)]));
+    let stored = tube::stored(a, b);
     let mut here = |a: &Surface, b: &Surface| {
         // A rim stretch with a touch on it is answered by the along reading, decided before
         // the survey from the sides alone (row PF3007, `rim_curves::rim_stretch`): never
@@ -815,7 +855,7 @@ fn moved(
         }
         let keep = keep.take();
         match intersect_here(
-            a, ae, b, be, acc, gaps, crossings, res, within, keep, rule, budget, stop,
+            a, ae, b, be, stored, acc, gaps, crossings, res, within, keep, rule, budget, stop,
         ) {
             Ok(t) => Ok((t, None)),
             // A crossing found and not placed is not asked of the readings below, which may
@@ -862,9 +902,24 @@ fn moved(
                     Some(algebraic::Formed::Refuted(r)) => (None, Some(r)),
                     None => (None, None),
                 };
+                let tol = coincident(res, acc[0], acc[1]).mm();
+                let joined = |start: &rim_curves::Start,
+                              branches: &[Branch],
+                              budget: &mut Budget| {
+                    rim_curves::joined([a, b], [ae, be], (res, tol), start, branches, budget, stop)
+                };
                 let fitted = match fitted {
-                    Some(t) if !(t.branches.is_empty() && t.coincident.is_empty()) => {
+                    Some(t) if !t.coincident.is_empty() => {
                         return Ok((t, Some(Owed::FittedForm)));
+                    }
+                    // An answer with a curve is held to the sides' starts: a form fitted to a
+                    // patch may give one of two curves (row PF7637).
+                    Some(t) if !t.branches.is_empty() => {
+                        let left =
+                            rim_curves::starts([a, b], [ae, be], acc, res, kept, budget, stop)?;
+                        return rim_curves::held(t, &left, tol, joined, budget, stop)?
+                            .map(|t| (t, Some(Owed::FittedForm)))
+                            .ok_or(e);
                     }
                     pointed => pointed,
                 };
@@ -896,24 +951,22 @@ fn moved(
                 if let Some(r) = refuted {
                     return Err(r.error());
                 }
-                // A start the sides found is a meeting of the surfaces: an answer below with
-                // no curve or region, and no touch at each of them, has lost one, and the pair
-                // keeps its refusal (row PF7324: a crossing a quarter of the resolution off a
-                // flat patch's side, whose march from the start stalled, was answered as no
+                // An answer below that has lost a start the sides found is none, and the pair
+                // keeps its refusal (rows PF7324, PF7637: a crossing a quarter of the resolution
+                // off a flat patch's side, whose march from the start stalled, was answered as no
                 // intersection).
-                let tol = coincident(res, acc[0], acc[1]).mm();
-                let loses = |t: &Traced| rim_curves::loses(t, &left, tol);
+                let held = |t: Traced, budget: &mut Budget| {
+                    rim_curves::held(t, &left, tol, joined, budget, stop)
+                };
                 if let Some(t) = fitted {
-                    return if loses(&t) {
-                        Err(e)
-                    } else {
-                        Ok((t, Some(Owed::FittedForm)))
-                    };
+                    return held(t, budget)?
+                        .map(|t| (t, Some(Owed::FittedForm)))
+                        .ok_or(e);
                 }
                 if tangent
                     && let Some((t, owed)) =
                         tangent::trace([a, b], [ae, be], acc, res, budget, stop)?
-                    && !loses(&t)
+                    && let Some(t) = held(t, budget)?
                 {
                     return Ok((t, Some(owed)));
                 }
@@ -923,7 +976,7 @@ fn moved(
                 if matches!(e, SsiError::Unresolved { .. })
                     && let Some((t, owed)) =
                         searched([a, b], [ae, be], acc, res, within, rule, budget, stop)?
-                    && !loses(&t)
+                    && let Some(t) = held(t, budget)?
                 {
                     return Ok((t, Some(owed)));
                 }
@@ -944,21 +997,26 @@ fn moved(
             t
         }
     };
-    if let Some((l, la, lb)) = local {
+    if let Some((l, [la, lb], off, _)) = local {
+        let s = [&*la, &*lb];
         let (t, owed) = here(&la, &lb).map_err(|e| l.error(e))?;
-        Ok((l.traced(compacted(t, [&*la, &*lb], budget))?, owed))
+        let t = compacted(t, s, budget);
+        let t = restated::restated(t, s, off, budget, stop)?;
+        Ok((l.traced(t)?, owed))
     } else {
         let (t, owed) = here(a, b)?;
         Ok((compacted(t, [a, b], budget), owed))
     }
 }
 
-/// [`intersect`] in the frame the surfaces are given in.
+/// [`intersect`] in the frame the surfaces are given in; `stored` is the rounding of the
+/// numbers they were first given in ([`tube::stored`]).
 fn intersect_here(
     a: &Surface,
     ae: &Extent2d,
     b: &Surface,
     be: &Extent2d,
+    stored: f64,
     acc: [Accuracy; 2],
     gaps: Option<[f64; 2]>,
     crossings: &[RimCrossing],
@@ -989,8 +1047,9 @@ fn intersect_here(
     {
         return Ok(t);
     }
-    let closed = || tube::closed(a, ae, b, be, res.approx().mm(), bar);
-    match tube::tangent(a, b, res.approx().mm(), bar) {
+    let near = (res.approx().mm(), stored);
+    let closed = || tube::closed(a, ae, b, be, near, bar);
+    match tube::tangent(a, ae, b, be, near, bar) {
         Some(true) => match closed()? {
             Some(t) => Ok(t),
             None => traced_here(
@@ -1349,6 +1408,7 @@ fn leaves_marched(
         touches: m.grazed,
         coincident: Vec::new(),
         owed: sampled_seeds(m.owed, rule, false, found),
+        start_unheld: false,
         strips: Vec::new(),
     })
 }
@@ -2040,6 +2100,7 @@ fn settled(
                 .into_iter()
                 .chain((!sampled_nodes.is_empty()).then_some(Owed::SampledNode))
                 .min(),
+            start_unheld: false,
             strips: Vec::new(),
         },
         searched,

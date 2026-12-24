@@ -48,7 +48,7 @@ use crate::error::SurfaceError;
 use crate::invert::Inversion;
 use crate::nurbs_invert;
 use crate::procedural::{TurnAt, WallLine};
-use crate::to_nurbs::restrict;
+use crate::to_nurbs::{Enclosed, restrict, restrict_about};
 use crate::{Cone, Cylinder, Plane, Procedural, Sphere, Torus};
 use crate::{cone, sphere, torus};
 
@@ -424,6 +424,34 @@ impl Surface {
     /// the split's error.
     pub fn to_nurbs(&self, over: &Extent2d) -> Result<NurbsSurface<3>, SurfaceError> {
         dispatch!(self, k => k.to_nurbs(over), n => restrict(n, over), p => p.to_nurbs(over))
+    }
+
+    /// [`Surface::to_nurbs`] over `over`, the box enclosing a trimmed region that itself
+    /// reaches only `held` (a face's `uv_box` and `uv_extent`). Where an end of `over` passes
+    /// a joint of the surface's net by a rounding and the region stops at the joint, the image
+    /// has no span of that rounding: the span beside it runs on to the end of `over` (PF7771).
+    /// No point then moves, at the same uv, by more than `within` or by more than the rounding
+    /// of its own coordinates; an end where one would is cut as [`Surface::to_nurbs`] cuts it,
+    /// and so is an end of the net's own domain. An analytic kind's image is
+    /// [`Surface::to_nurbs`]'s, which runs its arcs on past their breaks already.
+    ///
+    /// # Errors
+    ///
+    /// As [`Surface::to_nurbs`].
+    pub fn to_nurbs_about(
+        &self,
+        over: &Extent2d,
+        held: &Extent2d,
+        within: f64,
+    ) -> Result<NurbsSurface<3>, SurfaceError> {
+        let trim = Enclosed {
+            held: *held,
+            within,
+        };
+        dispatch!(self,
+            k => k.to_nurbs(over),
+            n => restrict_about(n, over, &trim),
+            p => p.to_nurbs_about(over, &trim))
     }
 
     /// Whether a procedural surface is affine in `v` at each `u`: an extrusion `G(u) + v d`

@@ -60,6 +60,7 @@ use scx_surface::SurfaceError;
 
 use crate::error::SsiError;
 
+use super::cover::chart_box;
 use super::sampled::turn;
 
 mod corner;
@@ -702,8 +703,8 @@ pub fn ball_box(s: &Surface, uv: Point2, reach: f64) -> Option<Extent2d> {
 }
 
 /// The Hessian `[h_11, h_12, h_22]` of `s`'s height along `n` over the plane of `e1, e2`,
-/// in that plane's coordinates, enclosed over a uv box about `uv` that holds every point of
-/// the surface within `reach` of `s(uv)` ([`ball_box`]); `None` where the box or its
+/// in that plane's coordinates, enclosed over a uv box about `uv` proved to hold every point of
+/// its sheet over the disc of radius `reach` about `s(uv)` ([`chart_box`]); `None` where the box or its
 /// partials cannot be had, or the plane's coordinates are not proved a chart of the surface
 /// over it.
 ///
@@ -711,7 +712,7 @@ pub fn ball_box(s: &Surface, uv: Point2, reach: f64) -> Option<Extent2d> {
 /// `y = A^-1 (S_i . n)` and the Hessian `A^-1 (S_ij . n - y_k S_ij . e_k) A^-T`.
 #[must_use]
 pub fn height_hessian(s: &Surface, uv: Point2, reach: f64, frame: [Vec3; 3]) -> Option<[Ivl; 3]> {
-    height_hessian_over(s, ball_box(s, uv, reach)?, frame)
+    height_hessian_over(s, chart_box(s, uv, reach, frame)?.over, frame)
 }
 
 /// [`height_hessian`] over the uv box `bx` as given: the Hessian `[h_11, h_12, h_22]` of

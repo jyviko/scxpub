@@ -900,6 +900,32 @@ impl Offset {
         crate::approximate::jet_of(&Source::new(self.def(), uv), uv)
     }
 
+    /// Whether its first partials are proved continuous inside its domain, wherever its normal
+    /// is enclosed: an analytic base, or a net twice differentiable by its knots alone. Every
+    /// knot line strictly inside is read, however near an end ([`joints`] skips those, and
+    /// decides by rounding), and none may be where one copy of a closed net meets the next. A
+    /// procedural base's own joins are not read, so it is not shown.
+    pub(crate) fn shown_smooth(&self) -> bool {
+        let n = match &self.base {
+            Surface::Procedural(_) => return false,
+            Surface::Nurbs(n) => n,
+            _ => return true,
+        };
+        let [fu, fv] = self.flip;
+        [
+            (ParamAxis::U, self.over.x_interval(), fu),
+            (ParamAxis::V, self.over.y_interval(), fv),
+        ]
+        .into_iter()
+        .all(|(axis, along, flip)| {
+            let along = if flip { along.negated() } else { along };
+            let k = n.knot_vector(axis);
+            let (a, b) = k.ends();
+            n.knot_lines(axis, along.min(), along.max())
+                .all(|l| l.own != a && l.own != b && l.times + 2 <= k.degree())
+        })
+    }
+
     /// [`Offset::defining_jet`] of a net base's offset, for
     /// [`Procedural::offset_jet_over`](crate::Procedural::offset_jet_over): `None` for any other
     /// base, and for a box of no width on an inner break of the base, whose far side it would

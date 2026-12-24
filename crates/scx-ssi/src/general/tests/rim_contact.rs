@@ -1,7 +1,7 @@
 // Written for solidcorex. Apache-2.0.
 //! Which starts found on the sides an answer without a curve may pass over (row PF7324): a
 //! point within the contact along a stretch, proved to run there from the stretch's end and to
-//! hold no meeting on the way ([`in_contact`]), and one an answer's touch is at ([`loses`]).
+//! hold no meeting on the way ([`in_contact`]), and one an answer's touch is at ([`held`]).
 //!
 //! The net is `z = f(t)`, straight in `y`, over the plane `z = 0`: its side `y = 0` is the
 //! graph of `f`, whose distance from the plane is `|f|`. Both lie 20 out along `x`, where a
@@ -21,7 +21,7 @@ use scx_nurbs_surface::{Net, NurbsSurface};
 use scx_surface::{Contact, Surface};
 
 use super::super::loops::Side;
-use super::super::rim_curves::loses;
+use super::super::rim_curves::{Start, held};
 use super::super::rims::{RimPoint, StretchEnd, in_contact, ordered};
 use super::super::traced::{Touch, Traced};
 
@@ -218,12 +218,36 @@ fn a_touch_at_one_start_does_not_answer_for_another() {
             .collect(),
         ..Traced::default()
     };
+    // With no curve in the answer, a start that is not shown to be a meeting is asked for alike.
+    let loses = |t: &Traced, left: &[Point3]| {
+        let [shown, unshown] = [true, false].map(|shown| {
+            let left: Vec<Start> = left
+                .iter()
+                .map(|&point| Start {
+                    point,
+                    shown,
+                    uv: [Point2::ORIGIN; 2],
+                })
+                .collect();
+            let kept = held(
+                t.clone(),
+                &left,
+                TOL,
+                |_, _, _| panic!("no curve to be joined to"),
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            );
+            kept.unwrap().is_none()
+        });
+        assert_eq!(shown, unshown);
+        shown
+    };
     for left in [[a, b], [b, a]] {
         for at in [&[][..], &[a], &[b], &[far], &[a, far]] {
-            assert!(loses(&touching(at), &left, TOL), "{at:?}");
+            assert!(loses(&touching(at), &left), "{at:?}");
         }
-        assert!(!loses(&touching(&[a, b]), &left, TOL));
-        assert!(!loses(&touching(&[b, far, a]), &left, TOL));
+        assert!(!loses(&touching(&[a, b]), &left));
+        assert!(!loses(&touching(&[b, far, a]), &left));
     }
-    assert!(!loses(&touching(&[]), &[], TOL));
+    assert!(!loses(&touching(&[]), &[]));
 }

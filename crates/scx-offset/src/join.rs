@@ -108,7 +108,9 @@ impl scx_brep::op::NoSkips for Offset {
 /// `body` with each face of `asks` offset by its distance away from the material (positive
 /// grows a solid there), joined by `join` (module docs).
 ///
-/// The work in the report is the replacement's intersections plus the reach's units.
+/// The work in the report is the replacement's intersections plus the reach's units. A face
+/// used up on the way is said, once for each event (`FaceUsedUp`, row `PF7500`); the shells
+/// and thickens made of the same steps say nothing of it.
 ///
 /// # Errors
 ///
@@ -127,6 +129,16 @@ impl scx_brep::op::NoSkips for Offset {
 /// - [`OffsetError::Exhausted`], [`OffsetError::Stopped`];
 /// - [`OffsetError::Local`] for the replacement's other refusals and defects.
 pub fn offset_faces(
+    body: &Brep,
+    asks: &[(FaceId, Length)],
+    join: Join,
+    cx: &mut Cx<'_>,
+) -> Result<Done<Offset>, OffsetError> {
+    offset_unsaid(body, asks, join, cx).map(|done| done.say_used_up(body))
+}
+
+/// [`offset_faces`], the faces used up on the way stated in the report and not yet said.
+fn offset_unsaid(
     body: &Brep,
     asks: &[(FaceId, Length)],
     join: Join,
@@ -197,8 +209,10 @@ pub fn offset_faces(
         Err(e @ OffsetError::Unsupported(OffsetUnsupported::TopologyChanges { .. })) => {
             match whole_inset(body, asks, join) {
                 Some(wall) => match crate::features::inset_by_features(body, wall, join, cx)? {
-                    Some(done) => {
+                    Some(mut done) => {
                         split = true;
+                        // the features' own solids are none of the body's to name
+                        done.report.closed.clear();
                         Ok(done)
                     }
                     None => Err(e),
@@ -793,7 +807,7 @@ fn swept(
                 ReplaceRefusal::LoopsCross { .. } | ReplaceRefusal::LoopCrossesItself { .. },
             ),
         )) => Ok(None),
-        Err(e) => Err(OffsetError::Local(e)),
+        Err(e) => Err(OffsetError::of_move(e)),
     }
 }
 
@@ -1520,7 +1534,9 @@ fn resolve(
             gate(&brep, cx)?;
             let mut report = Report::empty(budget.used());
             report.warnings = warnings;
-            Ok(Done::new(brep, changes, report))
+            let mut done = Done::new(brep, changes, report);
+            done.report.closed = crate::used_up::closures(body, asks, &done);
+            Ok(done)
         }
         // The winding path's own refusal hides no more telling cause.
         Err(e) if changes(&e) && !changes(&refused) => Err(refused),
@@ -1799,7 +1815,9 @@ fn owe_open(open: &[Undecided], body: &mut Brep, cx: &mut Cx<'_>) {
 /// [`gate`] on a body whose faces `kept` are carried over unchanged (surface and loops) from
 /// an input already known to have no two faces passing through each other: every face's loops
 /// are read, but a pair of two kept faces is not asked whether it crosses, since neither
-/// changed (row `PF1445`: a shell's outer faces are its input's). Nor is a pair of two faces
+/// changed (row `PF1445`: a shell's outer faces are its input's). A face proved a part of one of
+/// the input's (row `PF7708`: an inward shell's rim, `shell::part_of_its_face`) is kept too:
+/// it passes through no face that one does not. Nor is a pair of two faces
 /// of `copied`, each the same by identity as a face of another body that passed [`gate`]
 /// whole (row `PF2337`: a shell's cavity faces copied from its gated offset, `shell::unchanged`).
 /// `copied` is asked for only once every face's loops hold, so a body the loops refuse pays
@@ -2345,7 +2363,7 @@ fn faces_verdict(list: &[Finding], undecided: &[Undecided]) -> Result<(), Offset
 /// about 200 s each). Chosen from the body's records before anything is asked.
 fn met_at_stations(basis: Basis) -> bool {
     matches!(
-        basis,
+        basis.lead(),
         Basis::Sampled {
             owed: Owed::CreaseStations
         }
@@ -2368,7 +2386,7 @@ fn met_at_stations(basis: Basis) -> bool {
 // the op (about 1 s each) once the section was cut in closed form.
 fn met_in_closed_form(basis: Basis) -> bool {
     matches!(
-        basis,
+        basis.lead(),
         Basis::Decided {
             owed: Owed::ScrewCylinderSampled
         }

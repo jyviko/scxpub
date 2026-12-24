@@ -2,6 +2,11 @@
 //! A body from a closed mesh (research 78 §3.6, task ME6): the recognised forms in order
 //! (R14), each accepted by the two-sided proof against a stated [`Fit`] (R13).
 //!
+//! A mesh whose solids run into each other, or with a cavity that touches another shell, is first
+//! taken apart ([`crate::joined`]): each solid and that cavity is made by the forms below from its
+//! own triangles, and Booleans put them together, so the material the solids share counts once
+//! (rows `PF8001`, `PF8084`).
+//!
 //! 1. [`crate::extrusion`]: the mesh as one prism of lines and arcs.
 //! 2. [`crate::parts`]: the mesh cut at its planar shoulders into prisms, joined.
 //! 3. [`crate::crossed`]: the mesh as the intersection of the extrusions of its matching end
@@ -34,10 +39,11 @@ use scx_num::frame::Frame;
 use std::borrow::Cow;
 
 use crate::crossed::{NotCrossed, crossed_on};
-use crate::distance::{Fit, Proof};
+use crate::distance::{Fit, Proof, Short};
 use crate::error::{MeshError, MeshRefusal};
 use crate::extrusion::{NotExtrusion, Recognised, extrusion_on};
 use crate::faceted::{FaceSource, faceted_on};
+use crate::joined::{apart, put_together};
 use crate::mesh::TriMesh;
 use crate::mixed::{Assembly, NotMixed, mixed_on};
 use crate::needles::threaded;
@@ -53,10 +59,13 @@ pub struct Reconstructed {
     /// The form recognised, with why each earlier form was not.
     pub form: Form,
     /// Each face of `body`, in face id order, with the mesh triangles it stands for; every
-    /// triangle is in exactly one face's list.
+    /// triangle is in exactly one face's list. In a [`Form::Joined`] body a triangle that no face
+    /// is made from, where parts of the mesh touch or cover each other, is in the list of the
+    /// nearest.
     pub faces: Vec<FaceSource>,
     /// The two-sided proof against the mesh: [`Proof::Proven`] within the fit, or
-    /// [`Proof::Unproven`], stating no deviation.
+    /// [`Proof::Unproven`], stating no deviation; always the second for [`Form::Joined`], whose
+    /// parts each carry their own.
     pub proof: Proof,
     /// What the form's joins said ([`Parted::warnings`](crate::Parted) for shoulder parts,
     /// row `PF4223`); empty for the other forms.
@@ -140,6 +149,13 @@ pub enum Form {
         /// Why it was not one solid of revolution.
         revolution: NotRevolution,
     },
+    /// Parts of the mesh, each made on its own and put together by Booleans.
+    Joined {
+        /// The solids, by their least triangle.
+        solids: Vec<Part>,
+        /// The cavities taken out of them, by the solid they are in.
+        cavities: Vec<Part>,
+    },
     /// Planar faces through the mesh's own vertices.
     Faceted {
         /// Why the whole was not one prism.
@@ -153,6 +169,30 @@ pub enum Form {
         /// Why it was not a mixed body.
         mixed: NotMixed,
     },
+}
+
+/// One part of a [`Form::Joined`] body, before the Booleans.
+#[derive(Debug, Clone)]
+pub struct Part {
+    /// The form it was recognised as.
+    pub form: Form,
+    /// The two-sided proof of it against its own triangles.
+    pub proof: Proof,
+}
+
+impl Form {
+    /// Whether the body kept the mesh's facets: [`Form::Faceted`], or a part of a
+    /// [`Form::Joined`] body that did.
+    #[must_use]
+    pub fn keeps_facets(&self) -> bool {
+        match self {
+            Self::Faceted { .. } => true,
+            Self::Joined { solids, cavities } => {
+                solids.iter().chain(cavities).any(|p| p.form.keeps_facets())
+            }
+            _ => false,
+        }
+    }
 }
 
 /// The body of a closed `mesh` within `fit`: the first of extrusion, shoulder parts, a
@@ -189,9 +229,9 @@ pub fn reconstruct(mesh: &TriMesh, fit: Fit, cx: &mut Cx<'_>) -> Result<Reconstr
     }
     let mut budget = cx.budget();
     let Some(clean) = threaded(mesh, zone, &mut budget, cx.stop)? else {
-        return recognised(mesh, &[], fit, cx, &mut budget);
+        return whole(mesh, &[], fit, cx, &mut budget);
     };
-    let mut made = recognised(
+    let mut made = whole(
         &clean.mesh,
         &clean.turned,
         clean.fit(fit, zone),
@@ -207,6 +247,39 @@ pub fn reconstruct(mesh: &TriMesh, fit: Fit, cx: &mut Cx<'_>) -> Result<Reconstr
 
 /// [`reconstruct`] of a closed mesh with no needles and a checked fit, charged to `budget`; the
 /// triangles `turned` for a needle are seeds last ([`faceted_on`]).
+fn whole(
+    mesh: &TriMesh,
+    turned: &[u32],
+    fit: Fit,
+    cx: &mut Cx<'_>,
+    budget: &mut Budget,
+) -> Result<Reconstructed, MeshError> {
+    let zone = cx.doc.resolution().zone().mm();
+    let Some(solids) = apart(mesh, turned, zone, budget, cx.stop)? else {
+        return recognised(mesh, turned, fit, cx, budget);
+    };
+    let mut warnings = Vec::new();
+    let joined = put_together(&solids, cx, budget, |mesh, turned, cx, budget| {
+        let made = recognised(mesh, turned, fit, cx, budget)?;
+        warnings.extend(made.warnings);
+        let (form, proof) = (made.form, made.proof);
+        Ok((made.body, Part { form, proof }))
+    })?;
+    warnings.extend(joined.warnings);
+    let faces = sources(mesh, &joined.body, fit.deviation.mm(), budget, cx.stop)?;
+    Ok(Reconstructed {
+        body: joined.body,
+        form: Form::Joined {
+            solids: joined.solids,
+            cavities: joined.cavities,
+        },
+        faces,
+        proof: Proof::Unproven { why: Short::Joined },
+        warnings,
+    })
+}
+
+/// [`whole`] of one part: the forms in order.
 fn recognised(
     mesh: &TriMesh,
     turned: &[u32],

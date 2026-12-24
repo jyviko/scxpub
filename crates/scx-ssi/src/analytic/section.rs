@@ -192,7 +192,8 @@ pub(super) fn section(
             let span = heights(&Axes::new(k.frame(), k.sense()), plane, pe);
             cylinder(k, se, n, p0, span, tol, &mut found)
         }
-        Surface::Cone(k) => cone(k, se, n, p0, tol, &mut found),
+        Surface::Cone(k) => cone_touch(k, se, (plane, pe), &clip, &mut found)
+            .or_else(|| cone(k, se, n, p0, tol, &mut found)),
         Surface::Sphere(k) => {
             sphere(k, plane, p0, tol, &mut found);
             Some(())
@@ -638,6 +639,134 @@ fn touched_end(
         [(dir, true), (_, false)] | [(_, false), (dir, true)] => Some(dir),
         _ => None,
     }
+}
+
+/// A cone's face lying along a plane face: the one tangent line, by the depth rule, where the
+/// plane stays within the tolerance of the generator nearest it over all of the face's heights
+/// (a [`cylinder`]'s rule, row PF839, for a cone). `None` elsewhere: [`cone`] reads it.
+///
+/// The generator's depth past the plane, `s rho - |d - nz v|`, is linear in the height `v` while
+/// the plane stays on one side of the axis, so its two ends bound it. [`cone`] reads the depth
+/// from the apex, which may lie far off the face: a cone tilted so that its narrow rim stands a
+/// hair clear of a plate and its wide rim `5e-6` in it was read as two crossings, twice that
+/// deep, and the lens between them went from a Boolean's result with no record (PF7624).
+///
+/// The heights are not cut to the plane face's: a plane square to the axis has next to none there, so
+/// any generator would lie along it. Nor is a circle that lies within the tolerance of the plane all
+/// round a touch.
+///
+/// The line stands for the faces' whole meeting only where the extents leave it as long as that
+/// ([`meeting_heights`]). A cone face whose sweep misses the deepest generator, or a plane face
+/// that keeps the flank and not the line, would clip the line away and leave a miss. Both ends of
+/// the line's run must lie on both faces too: a run is kept by its pieces' middles, so along a side
+/// nearly parallel to it the run may end past that side by more than the tolerance. Between two
+/// ends that hold it holds, its place on the plane being linear and its angle on the cone one, read
+/// at the wider rim as well. Elsewhere [`cone`] reads the pair.
+fn cone_touch(
+    k: &Cone,
+    se: &Extent2d,
+    (plane, pe): (&Plane, &Extent2d),
+    clip: &Clip<'_>,
+    found: &mut Found,
+) -> Option<()> {
+    let (n, p0, tol) = (*plane.frame().z(), plane.frame().origin(), clip.tolerance());
+    let axes = Axes::new(k.frame(), k.sense());
+    let r = k.radius().mm();
+    let kk = fmath::tan(k.half_angle());
+    if kk == 0.0 || !kk.is_finite() {
+        return None;
+    }
+    let (nl, s, e_r, e_t) = lean(&axes, n);
+    let d = n.dot(p0 - axes.o);
+    let (sweep, face) = step_bounds(|p| k.to_step(p), se);
+    // Each end's radius and the plane's offset from the axis there, along `n`.
+    let ends = face.map(|v| (r + kk * v, d - nl[2] * v));
+    let one_side = ends[0].1 * ends[1].1 > 0.0 && ends.iter().all(|&(rho, _)| rho >= 0.0);
+    let gap = |c: f64| {
+        ends.iter()
+            .map(|&(rho, off)| (s * rho * c - off.abs()).abs())
+            .fold(0.0, f64::max)
+    };
+    let turns = ends.iter().any(|&(rho, _)| s * rho > tol);
+    if !one_side || !turns || gap(1.0) > tol {
+        return None;
+    }
+    let deepest = scale(e_r, ends[0].1.signum());
+    let dir = touched_end(sweep, deepest, gap, tol).unwrap_or(deepest);
+    let apex = axes.point([0.0, 0.0, -r / kk]);
+    let along = *axes.vec(add(scale(dir, kk), Z)).normalized()?;
+    let runs = clip.runs(apex, along);
+    let &[run] = runs.as_slice() else {
+        return None;
+    };
+    if !run.iter().all(|&t| clip.contains(apex + along * t)) {
+        return None;
+    }
+    // Half the widest chord the plane cuts from the cone over the heights: its square is
+    // `(rho - o) (rho + o)`, `o` the plane's offset from the axis across it, each factor linear.
+    let most = |f: fn(f64, f64) -> f64| {
+        ends.iter()
+            .map(|&(rho, off)| f(rho, off.abs() / s))
+            .fold(0.0, f64::max)
+    };
+    let half = (most(|rho, o| rho - o) * most(|rho, o| rho + o)).sqrt();
+    let ran = run.map(|t| axes.local(apex + along * t)[2]);
+    let ran = [ran[0].min(ran[1]), ran[0].max(ran[1])];
+    if let Some([lo, hi]) = meeting_heights(&axes, e_t, plane, pe, half, face)
+        && (ran[0] - lo > tol || hi - ran[1] > tol)
+    {
+        return None;
+    }
+    // The direction checked, not one made a unit again.
+    let line = Shape::Line { o: apex, d: along };
+    found.raws.push(Raw::new(line, Tangent));
+    Some(())
+}
+
+/// The heights along `axes`' axis over which the plane face over `pe` can meet a wall that stays
+/// within `half` of the plane through the axis square to `e_t`, over the heights `face`: the
+/// face's rectangle cut to that strip, whose points two numbers fix, the offset along `e_t` and
+/// the height, where the plane is not square to the axis. `None` where the cut leaves nothing.
+fn meeting_heights(
+    axes: &Axes,
+    e_t: [f64; 3],
+    plane: &Plane,
+    pe: &Extent2d,
+    half: f64,
+    face: [f64; 2],
+) -> Option<[f64; 2]> {
+    let (u0, u1, v0, v1) = (pe.x_min(), pe.x_max(), pe.y_min(), pe.y_max());
+    let mut left: Vec<[f64; 2]> = [(u0, v0), (u1, v0), (u1, v1), (u0, v1)]
+        .into_iter()
+        .map(|(u, v)| {
+            let [x, y, z] = axes.local(plane.point(Point2::new(u, v)));
+            [x * e_t[0] + y * e_t[1], z]
+        })
+        .collect();
+    // Each side of the strip as a function not negative inside it.
+    let sides: [&dyn Fn([f64; 2]) -> f64; 4] = [
+        &|[y, _]| half - y,
+        &|[y, _]| half + y,
+        &|[_, z]| z - face[0],
+        &|[_, z]| face[1] - z,
+    ];
+    for inside in sides {
+        let mut cut = Vec::with_capacity(left.len() + 1);
+        for (&a, &b) in left.iter().zip(left.iter().cycle().skip(1)) {
+            let (fa, fb) = (inside(a), inside(b));
+            if fa >= 0.0 {
+                cut.push(a);
+            }
+            if (fa >= 0.0) != (fb >= 0.0) {
+                let t = fa / (fa - fb);
+                cut.push([a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]);
+            }
+        }
+        left = cut;
+    }
+    left.iter().fold(None, |span, &[_, z]| {
+        Some(span.map_or([z, z], |[lo, hi]: [f64; 2]| [lo.min(z), hi.max(z)]))
+    })
 }
 
 /// A cone: an ellipse, a circle, a parabola, a hyperbola's branch, generators or the apex.

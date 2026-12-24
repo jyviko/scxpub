@@ -1684,7 +1684,6 @@ point loop_in_four_to_six_nurbs
 
 point chain_runs_on_two
   note The same chain on the whole plate, so its top rim runs on past both ends of the picked edges, smooth: no face ends the round.
-  row PF6401
   mode sample
   param angle 90.0
   param chain_end runs_on
@@ -1705,8 +1704,7 @@ point chain_runs_on_two
   param t_mid 0.5
   param t_mid2 0.75
   pin {"area":null,"kind":"pin","name":"NotSolidBecause","node":2,"outcome":"NotSolidBecause","rank":0,"volume":null}
-  expect known
-  scx {"area":null,"kind":"unsupported","name":"geom_rolling_ball_law","node":2,"outcome":"geom_rolling_ball_law","rank":0,"volume":null}
+  expect ahead
 
 point chain_runs_on_two_nurbs
   note NURBS twin of chain_runs_on_two: The same chain on the whole plate, so its top rim runs on past both ends of the picked edges, smooth: no face ends the round.
@@ -1730,11 +1728,10 @@ point chain_runs_on_two_nurbs
   param t_mid 0.5
   param t_mid2 0.75
   pin {"area":null,"kind":"pin","name":"Unported","node":2,"outcome":"Unported","rank":0,"volume":null}
-  expect match
+  expect ahead
 
 point chain_runs_on_linear
-  note The chain on the whole plate, 2 -> 3 at t 0.5 -> 2, linear.
-  row PF6401
+  note The chain on the whole plate, 2 -> 3 at t 0.5 -> 2, linear. Truth: each end cut square to the edge; over each point near the rim the highest ball of the law by length, midpoint rule at 160, 320, 640 divisions, extrapolated (scx-blend tests/law_chain.rs).
   mode sample
   param angle 90.0
   param chain_end runs_on
@@ -1755,8 +1752,7 @@ point chain_runs_on_linear
   param t_mid 0.5
   param t_mid2 0.75
   pin {"area":4687.515278949179,"edges":32,"faces":14,"outcome":"valid","rank":4,"vertices":20,"volume":15832.705238168524}
-  expect known
-  scx {"area":null,"kind":"unsupported","name":"geom_rolling_ball_law","node":2,"outcome":"geom_rolling_ball_law","rank":0,"volume":null}
+  expect truth 15832.174705 tol 0.0001 bug variable-round-law-by-parameter-speed
 
 point chain_runs_on_linear_nurbs
   note NURBS twin of chain_runs_on_linear: The chain on the whole plate, 2 -> 3 at t 0.5 -> 2, linear.
@@ -1780,13 +1776,12 @@ point chain_runs_on_linear_nurbs
   param t_mid 0.5
   param t_mid2 0.75
   pin {"area":null,"kind":"pin","name":"Unported","node":2,"outcome":"Unported","rank":0,"volume":null}
-  expect match
-  twin pin PF6401 verdict right=undecided
+  expect ahead
+  twin pin law-round-on-nurbs-faces-refused verdict right=analytic
   equivalence required the images are the same faces, so the round of one law is one solid
 
 point chain_runs_on_smooth
   note The chain on the whole plate, 2 -> 3 at t 0.5 -> 2, smooth.
-  row PF6401
   mode sample
   param angle 90.0
   param chain_end runs_on
@@ -1807,8 +1802,7 @@ point chain_runs_on_smooth
   param t_mid 0.5
   param t_mid2 0.75
   pin {"area":null,"kind":"pin","name":"NotSolidBecause","node":2,"outcome":"NotSolidBecause","rank":0,"volume":null}
-  expect known
-  scx {"area":null,"kind":"unsupported","name":"geom_rolling_ball_law","node":2,"outcome":"geom_rolling_ball_law","rank":0,"volume":null}
+  expect ahead
 
 point chain_runs_on_smooth_nurbs
   note NURBS twin of chain_runs_on_smooth: The chain on the whole plate, 2 -> 3 at t 0.5 -> 2, smooth.
@@ -1832,7 +1826,7 @@ point chain_runs_on_smooth_nurbs
   param t_mid 0.5
   param t_mid2 0.75
   pin {"area":null,"kind":"pin","name":"Unported","node":2,"outcome":"Unported","rank":0,"volume":null}
-  expect match
+  expect ahead
 
 point corner3_equal_convex
   note The three edges at a 40 cube's corner, each in turn 2 at its far end to 3 at the corner. Clean and pin comparison only: no independent proof of the corners or the order.
@@ -2226,8 +2220,7 @@ point ratio_edge_20_nurbs
   param t_mid 0.5
   param t_mid2 0.75
   pin {"area":null,"kind":"pin","name":"BlendFailed","node":1,"outcome":"BlendFailed","rank":0,"volume":null}
-  expect match
-  twin scx PF6409 verdict right=analytic
+  expect ahead
   twin pin law-round-on-nurbs-faces-refused verdict right=analytic
   equivalence required the NURBS twin is the same solid as the analytic input, so the same law must give the same rounded body on both
 
@@ -3401,3 +3394,156 @@ point loop_out_whole_linear_nurbs
   param t_mid2 0.75
   pin {"area":null,"kind":"pin","name":"Unsupported","node":1,"outcome":"Unsupported","rank":0,"volume":null}
   expect ahead
+
+point edge_past_side_96_r14
+  note The edge of a 96 degree wedge, a 1 -> 14 law: the ball leaves the side face partway. Truth 7752.892460 by a quadrature with no kernel, crates/scx-blend/tests/net_runoff.rs.
+  row PF7157
+  mode sample
+  param angle 96.0
+  param chain_end cut
+  param corner_radii equal
+  param corners sharp
+  param law linear
+  param loop_law per_edge
+  param nurbs off
+  param r0 1.0
+  param r1 14.0
+  param r_mid 3.0
+  param r_mid2 2.5
+  param shape edge
+  param side convex
+  param split on
+  param start_end a
+  param stations two
+  param t_mid 0.5
+  param t_mid2 0.73
+  pin {"area":2724.4838096013973,"edges":15,"faces":7,"outcome":"valid","rank":4,"vertices":10,"volume":7752.892460544093}
+  expect match
+
+point edge_past_side_96_r14_nurbs
+  note NURBS twin of edge_past_side_96_r14: The edge of a 96 degree wedge, a 1 -> 14 law: the ball leaves the side face partway. Truth 7752.892460 by a quadrature with no kernel, crates/scx-blend/tests/net_runoff.rs.
+  mode sample
+  param angle 96.0
+  param chain_end cut
+  param corner_radii equal
+  param corners sharp
+  param law linear
+  param loop_law per_edge
+  param nurbs on
+  param r0 1.0
+  param r1 14.0
+  param r_mid 3.0
+  param r_mid2 2.5
+  param shape edge
+  param side convex
+  param split on
+  param start_end a
+  param stations two
+  param t_mid 0.5
+  param t_mid2 0.73
+  pin {"area":null,"kind":"pin","name":"BlendFailed","node":3,"outcome":"BlendFailed","rank":0,"volume":null}
+  expect ahead
+  twin pin PF7157 verdict right=analytic
+  equivalence required the NURBS twin is the same solid as the analytic input, so the same law must give the same rounded body on both
+
+point edge_past_side_96_r12
+  note As edge_past_side_96_r14, 1 -> 12. Truth 7866.932663.
+  row PF7157
+  mode sample
+  param angle 96.0
+  param chain_end cut
+  param corner_radii equal
+  param corners sharp
+  param law linear
+  param loop_law per_edge
+  param nurbs off
+  param r0 1.0
+  param r1 12.0
+  param r_mid 3.0
+  param r_mid2 2.5
+  param shape edge
+  param side convex
+  param split on
+  param start_end a
+  param stations two
+  param t_mid 0.5
+  param t_mid2 0.73
+  pin {"area":2745.6836835163144,"edges":15,"faces":7,"outcome":"valid","rank":4,"vertices":10,"volume":7866.932663148331}
+  expect match
+
+point edge_past_side_96_r12_nurbs
+  note NURBS twin of edge_past_side_96_r12: As edge_past_side_96_r14, 1 -> 12. Truth 7866.932663.
+  mode sample
+  param angle 96.0
+  param chain_end cut
+  param corner_radii equal
+  param corners sharp
+  param law linear
+  param loop_law per_edge
+  param nurbs on
+  param r0 1.0
+  param r1 12.0
+  param r_mid 3.0
+  param r_mid2 2.5
+  param shape edge
+  param side convex
+  param split on
+  param start_end a
+  param stations two
+  param t_mid 0.5
+  param t_mid2 0.73
+  pin {"area":null,"kind":"pin","name":"BlendFailed","node":3,"outcome":"BlendFailed","rank":0,"volume":null}
+  expect ahead
+  twin pin PF7157 verdict right=analytic
+  equivalence required the NURBS twin is the same solid as the analytic input, so the same law must give the same rounded body on both
+
+point edge_past_side_90_r14
+  note The box edge, 1 -> 14, off the side face partway. Truth 7418.527556.
+  row PF7157
+  mode sample
+  param angle 90.0
+  param chain_end cut
+  param corner_radii equal
+  param corners sharp
+  param law linear
+  param loop_law per_edge
+  param nurbs off
+  param r0 1.0
+  param r1 14.0
+  param r_mid 3.0
+  param r_mid2 2.5
+  param shape edge
+  param side convex
+  param split on
+  param start_end a
+  param stations two
+  param t_mid 0.5
+  param t_mid2 0.73
+  pin {"area":2632.777074690923,"edges":15,"faces":7,"outcome":"valid","rank":4,"vertices":10,"volume":7418.527556251959}
+  expect match
+
+point edge_past_side_90_r14_nurbs
+  note NURBS twin of edge_past_side_90_r14: The box edge, 1 -> 14, off the side face partway. Truth 7418.527556.
+  mode sample
+  param angle 90.0
+  param chain_end cut
+  param corner_radii equal
+  param corners sharp
+  param law linear
+  param loop_law per_edge
+  param nurbs on
+  param r0 1.0
+  param r1 14.0
+  param r_mid 3.0
+  param r_mid2 2.5
+  param shape edge
+  param side convex
+  param split on
+  param start_end a
+  param stations two
+  param t_mid 0.5
+  param t_mid2 0.73
+  pin {"area":null,"kind":"pin","name":"BlendFailed","node":1,"outcome":"BlendFailed","rank":0,"volume":null}
+  expect ahead
+  twin pin PF7157 verdict right=analytic
+  equivalence required the NURBS twin is the same solid as the analytic input, so the same law must give the same rounded body on both

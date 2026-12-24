@@ -9,7 +9,8 @@
 //!   [`super::placements`]: the laws or the rails, the path's frames in closed form (a
 //!   helix's too). The section is the profile's image under the placement, a similarity for
 //!   shape laws and [`RailFit::Scale`](super::RailFit::Scale), an affine map for
-//!   [`RailFit::Stretch`](super::RailFit::Stretch) (each profile circle then held as
+//!   [`RailFit::Stretch`](super::RailFit::Stretch), and for a leaning profile that a rail sizes
+//!   either way, only its part square to the path growing (PF7963) (each profile circle then held as
 //!   two halves from its seam, [`halves`], as a segment holds no whole ellipse; the halves are
 //!   one curve of every section, so they make one closed wall with its seam at the circle's,
 //!   as the pin skins the full arc as one curve, PF7366).
@@ -41,6 +42,7 @@ use scx_brep::op::MergeFaces;
 use scx_brep::{Brep, Entity, FaceId, Operand, Origin};
 use scx_curve::{Circle, Curve, CurveError, Ellipse};
 use scx_num::cert::{Basis, Owed};
+use scx_num::certified::gamma;
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::{Frame, Sense};
 use scx_num::math::Affine;
@@ -304,6 +306,19 @@ pub fn halves_chain(
     let (pieces, from) = split_circles(chain.segments());
     let joins = half_joins(&pieces, &from);
     Ok((Polycurve::new(pieces, res)?, joins))
+}
+
+/// Whether `placed` carries `plane`'s axes to two that are not square to each other or not of
+/// one length, to 8 roundings: half of what a circle's image is held to
+/// (`Circle::transformed`), so a circle of a section that is not stretched stays one.
+pub(super) fn stretched(plane: &Frame, placed: &Placement) -> bool {
+    let (x, y) = (
+        placed.apply(plane.x().as_vec()),
+        placed.apply(plane.y().as_vec()),
+    );
+    let (xx, yy) = (x.dot(x), y.dot(y));
+    let round = gamma(8) * xx.max(yy);
+    (xx - yy).abs() > round || x.dot(y).abs() > round
 }
 
 /// The profile `profile`, drawn in `plane`'s `x, y` plane, placed by each of `placed` (the

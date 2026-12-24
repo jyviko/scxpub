@@ -126,8 +126,10 @@ use crate::replace::{
 use crate::turns::{from_on, holds_step, negligible, past, whole_turn};
 pub(crate) use held::Held;
 
+mod chord;
 pub(crate) mod extended;
 mod flat;
+mod frustum;
 mod held;
 mod lens;
 mod mouths;
@@ -353,8 +355,9 @@ pub enum DeleteUnsupported {
         /// The face.
         face: FaceId,
     },
-    /// A junction with other than one spoke between its two runs, or a vertex inside a run
-    /// with an edge off the gap.
+    /// A junction with other than one spoke between its two runs, a vertex inside a run
+    /// with an edge off the gap, or a junction left inside one smooth section whose two edges
+    /// could not be joined.
     Junction {
         /// The vertex.
         vertex: VertexId,
@@ -451,6 +454,7 @@ fn left_open(body: &Brep, faces: &[FaceId], cx: &mut Cx<'_>) -> Result<Done<Dele
         skipped: Vec::new(),
         raised: open.report.raised,
         work: open.report.work,
+        closed: open.report.closed,
     };
     Ok(Done::new(open.body, open.changes, report))
 }
@@ -788,6 +792,7 @@ fn planning<'a, 'b>(
         budget,
         stop,
         calls: 0,
+        balls: BTreeMap::new(),
         carry: None,
         given: BTreeMap::new(),
         images: BTreeMap::new(),
@@ -802,6 +807,7 @@ fn planning<'a, 'b>(
         proposed: None,
         grown: None,
         riding: BTreeMap::new(),
+        rounds: BTreeMap::new(),
         noded: Vec::new(),
         node_runs: Vec::new(),
         held: Held::WORLD,
@@ -1295,6 +1301,10 @@ struct Plan {
     /// two faces: a stack's split carried across the gap ([`fuse_stack`], PF3200). The heal
     /// does not merge across them.
     splits: BTreeSet<usize>,
+    /// Vertices a closure leaves inside one smooth section, between a spoke and a new edge
+    /// traced apart from it ([`lens`], **Mated across**): the two edges are joined there
+    /// after the heal, or the deletion is refused.
+    smooth: BTreeSet<VertexId>,
     /// The pcurves a ring's traced section gives its new edge ([`ring`]).
     traced: Vec<Traced>,
     /// The records of new edges (by index into `edges`) built on a section traced by the
@@ -1596,7 +1606,9 @@ fn plan(
                 })
             };
             let core = || added.core.as_ref().zip(b.as_ref());
-            if within(0.0) && !core().is_some_and(|(c, b)| c.holds(&held.corners(b), work.tol)) {
+            if within(0.0)
+                && !core().is_some_and(|(c, b)| c.clears(f.surface(), &held.corners(b), work.tol))
+            {
                 near.push(f.id());
                 if within(touch) {
                     meets.push(f.id());
@@ -1637,6 +1649,13 @@ fn plan(
             if !meets.is_empty() {
                 return Err(DeleteUnsupported::MeetsOtherFaces { faces: meets }.into());
             }
+        }
+        // A straight round heals past its rails and outside its cylinder: a face on the other
+        // side of either is clear (a bend's inside round, its outside one deleted; PF7800).
+        if !faces.iter().any(|f| plan.opened.contains(f)) {
+            let clear = chord::clear_of_rounds(body, &near, &faces, held, zone, work.tol);
+            near.retain(|f| !clear.contains(f));
+            meets.retain(|f| !clear.contains(f));
         }
         // A face the gate names is certified apart from the heal, or it refuses.
         let mut clear = BTreeSet::new();
@@ -3020,7 +3039,7 @@ struct Reach {
     /// The parts hold the deleted faces too (a ring's spans, [`ring_pieces`]), so they stand
     /// for the deleted faces' boxes as well.
     fine: bool,
-    /// The middle of a shaft nothing the closure adds or takes off reaches.
+    /// The middle of a shaft, and what is beside it, nothing the closure adds or takes off reaches.
     core: Option<mouths::Core>,
     /// The patch's own faces, where the closure builds them as faces of their own (the
     /// extended rings' kept pieces, [`extended`]): a plane the boxes name is apart from the
@@ -3709,6 +3728,14 @@ fn close(
             r => r,
         };
     };
+    if reach.is_empty()
+        && let Some((patch, core)) = frustum::close(work, faces, c, plan)?
+    {
+        return Ok(Reach {
+            core: Some(core),
+            ..Reach::whole(patch)
+        });
+    }
     if let Some(patch) = round_ends(work, faces, c, reach, plan)? {
         return Ok(Reach::whole(patch));
     }
@@ -8489,7 +8516,7 @@ struct Candidate {
     edges: Vec<NewEdge>,
 }
 
-/// Three runs closing at one point: spoke 0 meets the third face.
+/// Three runs closing at one point: a spoke meets the opposite face.
 fn meet_point(
     work: &mut Work<'_, '_>,
     runs: &[Run],
@@ -8498,11 +8525,35 @@ fn meet_point(
     prior: &BTreeMap<VertexId, Point3>,
 ) -> Result<Option<Candidate>, LocalError> {
     let body = work.body;
-    let j0 = body
-        .vertex(nth(runs, 0)?.junction)
+    // A chord and a cylinder have two intersections. The one
+    // nearest the old end of the chord need not be on the third
+    // spoke, and the run order can change on compaction. Prefer
+    // a transverse line against a plane: only one point of that
+    // spoke can close the corner. All spokes must still reach it.
+    let (mut pick, mut across) = (0, 2);
+    if runs.len() == 3
+        && spokes.len() == 3
+        && !(matches!(nth(spokes, 0)?.1, Curve::Line(_))
+            && matches!(work.surface_of(nth(runs, 2)?.face)?, Surface::Plane(_)))
+    {
+        for (i, (_, curve)) in spokes.iter().enumerate() {
+            let Curve::Line(line) = curve else { continue };
+            let j = (i + 2) % 3;
+            if let Surface::Plane(plane) = work.surface_of(nth(runs, j)?.face)? {
+                let dir = line.direction();
+                let normal = plane.frame().z().as_vec();
+                if dir.dot(normal).abs() > dir.cross(normal).length() {
+                    (pick, across) = (i, j);
+                    break;
+                }
+            }
+        }
+    }
+    let junction = body
+        .vertex(nth(runs, pick)?.junction)
         .ok_or(LocalDefect::Boundary)?;
-    let s2 = work.surface_of(nth(runs, 2)?.face)?.clone();
-    let Some(p) = work.hit(&nth(spokes, 0)?.1, &s2, j0.point(), corners)? else {
+    let opposite = work.surface_of(nth(runs, across)?.face)?.clone();
+    let Some(p) = work.hit(&nth(spokes, pick)?.1, &opposite, junction.point(), corners)? else {
         return Ok(None);
     };
     for r in runs {
@@ -10088,8 +10139,7 @@ fn apply(
     // A loop left open opens the solid its piece bounded: the regions on the deleted faces'
     // two sides become one and the shells are read again, as `remove_faces` does (PF2132).
     if !plan.opened.is_empty() {
-        let regions = crate::remove::Regions::merged(body, &plan.opened);
-        crate::remove::reshell_draft(&mut draft, &regions)?;
+        draft.reshell(&scx_brep::JoinedRegions::across(body, &plan.opened))?;
     }
     // perf: one face merge for each flat but one of a cone's closed ring, ahead of the heal's own.
     if plan.kept.len() > 1 {
@@ -10142,6 +10192,19 @@ fn apply(
         if can_rewrite_joint(&draft, v, &protected, &pending).is_some() {
             let _join = draft.join_edges_at_anew(v, cx.doc);
         }
+    }
+    for &v in &plan.smooth {
+        // The heal has joined it already where the two edges are on one curve value.
+        if draft.vertex(v).is_none() {
+            continue;
+        }
+        draft
+            .join_curves_at_fitting(v, cx.doc, cx.settings.proofs, budget, cx.stop)
+            .map_err(|why| match why {
+                scx_brep::Refusal::Exhausted(x) => CurveError::Exhausted(x).into(),
+                scx_brep::Refusal::Stopped => LocalError::Stopped,
+                _ => DeleteUnsupported::Junction { vertex: v }.into(),
+            })?;
     }
     // caps on separate rims can leave the body in lumps (the pin's PlanarCap, PF1196)
     draft.split_lumps().map_err(LocalDefect::Full)?;

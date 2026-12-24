@@ -18598,3 +18598,19 @@ One refusal is worded anew (`1390-chamfer-hole-rim-touching-bottom`, #33542). Th
 **Ledger.** `pin_fn_ledger.tsv` moves by the repin walker: 597 pin bodies changed. 540 of their rows are annotated: 101 ported rows turn partial, 267 more note a change of behaviour and 172 one of speed, naming or layout. The other 57 have no port to look at again and get no note (49 unmapped, 8 not ported). 944 rows are added, unmapped, 2 are re-keyed and 15 marked stale.
 
 **Tests.** 517 `#[test]` functions under `solidcore/` (441 added, 71 changed, 5 removed) and 816 in SolidCraft outside it (612 added, 191 changed, 13 removed), 520 of them app only.
+
+## repin-c31 as built (pin d917cbe37f, 12-24)
+
+The pin moves from SolidCraft c72e97cac7 to d917cbe37f, whose `solidcore/` is the public mirror at 0d427d6367 (tree e40b31e384). 34 first-parent PRs touch `solidcore/` in the range (+68518/-2183), one of them, #38282 (T-spline sheets), 38,000 lines of it.
+
+**Rows.** S: PF8061 shell and offset; PF8062 blends; PF8063 Boolean and intersections; PF8065 #36568, both edges of a narrow strip; PF8066 #35264, a round that rides a sharp edge partway. P: PF8064 sheets, STEP, measure and cad-geom. On rows open before: Solid Sweep (#36363, #38344) PF6722, a spline centreline with sharp bends (#37374) PF7821, an expression in a control point's move (#37565) PF4750, T-spline sheets PF6035 (X).
+
+**Taken out by the pin.** #38336 takes out #37101 (a refusal of rounds over a short pin), #38250 takes out #35230 (coincident faces past a fold) and #38526 takes out #33340 (a traced span that doubles back). No port of the three was found in scx, so nothing is taken out here. Six functions have the body scx ported again, and their ledger rows are `ported` again.
+
+**Re-record.** `record --all` at the new pin. No call flips between built and refused. Six answers move, by less than 1e-9 of themselves, and one refusal names a radius of 3 where it said 2.999 (`pt-97783301d49e25ea#0`, #36206).
+
+**Cases.** `sync-pin-cases` adds one file, `step-fixtures/cylinder-cross-hole-occ.step` (#38135): a cylinder with a hole right across it, both rims splines without pcurves.
+
+**Ledger.** `pin_fn_ledger.tsv` moves by the repin walker: 166 pin bodies changed. 116 of their rows are annotated; the other 50 have no port to look at again. 1240 rows are added, unmapped, 1052 of them from #38282, and 11 marked stale.
+
+**Tests.** 320 `#[test]` functions under `solidcore/` (275 added, 37 changed, 8 removed) and 441 in SolidCraft outside it (356 added, 66 changed, 19 removed), 348 of them app only.

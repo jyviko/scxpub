@@ -8,7 +8,7 @@
 #![allow(clippy::disallowed_methods)] // the closed forms are the test's own reference
 
 use scx_lab::case::{Node, Value};
-use scx_lab::run::{Mode, ModeReport, blend_targets, run};
+use scx_lab::run::{Mode, ModeReport, blend_targets, run, run_mode_body};
 use scx_lab::{Point, load};
 use scx_num::vector3d::Point3;
 
@@ -457,6 +457,28 @@ fn a_half_turn_s_caps_are_told_apart_by_the_corners_that_move() {
     }
 }
 
+/// At rp 9 the tip starts past the axis, at x = 10, and its half turn ends at x = 8, against the
+/// other corners' way (PF7090): each of the two faces in the caps' plane holds rims of both
+/// sections, so one name for a whole face cannot tell them, and every pick that asks which cap an
+/// edge is on is refused by name. The corners are not counted against each other.
+#[test]
+fn a_half_turn_whose_caps_hold_rims_of_both_sections_is_unread() {
+    for edges in ["cap1", "caps", "along", "root_vertex", "hole_vertex"] {
+        let (case, n) = blend_node(&at(&[
+            ("edges", text(edges)),
+            ("path", text("arc")),
+            ("rp", num(9.0)),
+            ("ang", num(180.0)),
+        ]));
+        let got = blend_targets(&case, n, Mode::Sample).map(|(_, picked)| picked.len());
+        assert_eq!(
+            got.map_err(|e| e.name),
+            Err("lab_swept_unread".into()),
+            "{edges}"
+        );
+    }
+}
+
 /// Without a corner that moves nothing tells a half turn's caps apart, and a path that comes back
 /// to its start has none to read (PF7090): both are refused by name. A quarter turn of the same
 /// disc is read by its planes.
@@ -836,5 +858,161 @@ fn rounds_along_a_twisted_path_meet_the_screw_derivation() {
             "{edges}: {v} against {want} ({:?})",
             m.not_made
         );
+    }
+}
+
+/// Row PF6367, Brett's user case 19: every edge of the twisted star rounded. The volume is an
+/// integral over level slices, made apart from the kernel: each slice's outline is the section
+/// with its corners rounded by the balls that roll up them (their area is
+/// [`along_volumes`]'), and within a cap round the outline of the balls of radius `r` under the
+/// cap that touch that rounded wall, `sqrt(r^2 - (z - L + r)^2)` out from their centres'
+/// curve. Halving the step four times over moves it by less than 1e-5. The pin's body at 90
+/// degrees is 1196.452022, 2.1e-3 under.
+#[test]
+fn the_twisted_star_with_every_edge_rounded_is_the_rolled_balls_body() {
+    for (twist, want) in [(90.0, 1_196.454_102), (-30.0, 1_203.026_439)] {
+        let m = sample(&at(&[
+            ("edges", text("all")),
+            ("twist", num(twist)),
+            ("r", num(0.2)),
+        ]));
+        let v = volume(&m);
+        assert!(
+            (v - want).abs() <= 1e-4,
+            "{twist}: {v} against {want} ({:?})",
+            m.not_made
+        );
+        assert!(m.findings.is_empty() && m.undecided == 0, "{twist}: {m:?}");
+    }
+}
+
+/// Rounds that take in a cap of the star swept round a bend whose axis its walls' circles reach
+/// past (PF7124): a wall revolved so is a band of a spindle torus, and with that read, the rounds
+/// along the path on it are the exact tori they are and the cap rounds end on them. Volumes by
+/// slices parallel to the cap, no kernel in them, the same to 1e-6 at two step sizes; at 10 the
+/// tip lies on the axis, and the material past the ball's contact is counted out by a second
+/// integral over the cap. With geometry promotion disabled no wall is read so and the general
+/// route decides, as it did before: it builds the same volume where the corner's walls are ring tori, and names what it
+/// cannot decide where they are not. A body reads back from its record with the same surfaces.
+#[test]
+fn cap_rounds_on_walls_past_the_bend_s_axis_are_the_derived_bodies() {
+    use scx_blend::{BlendAsk, InsertError, PlanError, Size, TraceError};
+    use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+    let doc = scx_brep::Document::default();
+    let stop = scx_num::budget::Stop::new();
+    let accuracy = scx_mass::RelAccuracy::new(1e-10).unwrap_or_else(|_| unreachable!());
+    // whether the general route builds it too
+    for (edges, rp, want, general) in [
+        ("root_vertex", 10.0, 1895.532342, false),
+        ("root_vertex", 12.0, 2274.658714, false),
+        ("root_vertex", 30.0, 5686.817946, true),
+        ("all", 12.0, 2270.376137, false),
+        ("all", 30.0, 5677.852553, false),
+        ("hole_vertex", 9.0, 1706.469017, false),
+        ("hole_vertex", 10.0, 1895.615725, false),
+        ("hole_vertex", 12.0, 2274.756336, false),
+        ("hole_vertex", 30.0, 5687.020021, true),
+    ] {
+        let (case, n) = blend_node(&at(&[
+            ("edges", text(edges)),
+            ("path", text("arc")),
+            ("rp", num(rp)),
+        ]));
+        let (body, picked) =
+            blend_targets(&case, n, Mode::Sample).unwrap_or_else(|e| panic!("{edges} {rp}: {e:?}"));
+        let ask = BlendAsk {
+            edges: picked,
+            size: Size::Radius(scx_num::units::Length::from_mm(0.2)),
+            section: scx_surface::blend::Section::Circle,
+        };
+        for disabled in [false, true] {
+            let at = format!("{edges} {rp}, promotion disabled {disabled}");
+            let set = Settings::new()
+                .with_proofs(Mode::Sample.proofs())
+                .with_geometry_promotion_disabled(disabled);
+            let mut scratch = Scratch::new();
+            let mut cx = Cx::new(&doc, &set, &mut scratch, &stop, &NoTrace);
+            let made = scx_blend::blend(&body, std::slice::from_ref(&ask), &mut cx);
+            if disabled && !general {
+                let undecided = matches!(
+                    made,
+                    Err(InsertError::Plan(PlanError::Trace {
+                        cause: TraceError::Undecided { .. },
+                        ..
+                    }))
+                );
+                assert!(undecided, "{at}: {:?}", made.map(|_| "built"));
+                continue;
+            }
+            let made = made.unwrap_or_else(|e| panic!("{at}: {e:?}"));
+            let out = &made.done.body;
+            let mut budget = scx_num::budget::Budget::unlimited();
+            let v = scx_mass::volume(out, accuracy, &mut scratch, &mut budget, &stop)
+                .unwrap_or_else(|e| panic!("{at}: {e:?}"))
+                .value;
+            assert!((v - want).abs() < 2e-5, "{at}: {v} against {want}");
+            let bytes = scx_record::encode(out).unwrap_or_else(|e| panic!("{at}: {e:?}"));
+            let back = scx_record::decode(&bytes, &doc, scx_record::Limits::default())
+                .unwrap_or_else(|e| panic!("{at}: {e:?}"));
+            assert_eq!(back.faces().count(), out.faces().count(), "{at}");
+            for (a, b) in back.faces().zip(out.faces()) {
+                assert_eq!(a.surface(), b.surface(), "{at}: face {:?}", b.id());
+            }
+        }
+    }
+}
+
+/// A hole that is a segment of a circle of radius 10, swept a quarter turn round an axis 2 from the circle's
+/// centre, and the edge its flat wall ends at on the end cap rounded (PF7310, the star's hole
+/// corner reduced). The round runs past the ends of the two walls beside it, and the walls go on by
+/// their own arc or line there. What it takes off is the section between cap, wall and ball,
+/// its width between those two walls carried on, integrated with no kernel.
+#[test]
+fn a_round_past_the_end_of_an_arc_wall_keeps_to_its_arc() {
+    const SEGMENT: &str = r#"
+describe("segment_hole", "a segment of a circle as a hole swept round an axis, its chord's cap edge rounded");
+let half = param("half", 30.0, #{ min: 10.0, max: 80.0, unit: "deg" });
+let r = param("r", 0.2, #{ min: 0.01, max: 2.0, unit: "mm" });
+let x = -10.0 * cos_deg(half);
+let y = 10.0 * sin_deg(half);
+let q = [10.0 * cos_deg(190.0 - half), -10.0 * sin_deg(190.0 - half)];
+let outer = arcs([[-12.0, -11.0], [1.0, -11.0], [1.0, 11.0], [-12.0, 11.0]], [0.0, 0.0, 0.0, 0.0]);
+let hole = arcs([[x, -y], [x, y], q], [0.0, -(10.0 - 10.0 * cos_deg(half - 5.0)), 0.0]);
+let body = swept(frame([0.0, 0.0, 0.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]), holed(outer, [hole]), arc_path(2.0, 90.0));
+let near = on_side(sweep_edges(body, "end"), [0.0, 0.0, 2.0 - x + 0.01], [0.0, 0.0, -1.0]);
+show(round(body, on_side(near, [0.0, 0.0, 2.0 - x - 0.01], [0.0, 0.0, 1.0]), r));
+"#;
+    let stop = scx_num::budget::Stop::new();
+    let accuracy = scx_mass::RelAccuracy::new(1e-12).unwrap_or_else(|_| unreachable!());
+    for (half, off) in [
+        (30.0, 0.089948522),
+        (44.0, 0.124332377),
+        (60.0, 0.156092262),
+        (75.0, 0.178110319),
+    ] {
+        let point: Point = [("half".to_string(), num(half))].into_iter().collect();
+        let case = load(SEGMENT, &point).unwrap_or_else(|e| panic!("{half}: {e:?}"));
+        let n = case.nodes.len() - 1;
+        for mode in Mode::BOTH {
+            let at = format!("half angle {half}, {}", mode.name());
+            let (body, picked) =
+                blend_targets(&case, n, mode).unwrap_or_else(|e| panic!("{at}: {e:?}"));
+            assert_eq!(picked.len(), 1, "{at}");
+            let (m, made) = run_mode_body(&case, mode);
+            let made = made.unwrap_or_else(|| panic!("{at}: {m:?}"));
+            assert!(m.findings.is_empty() && m.undecided == 0, "{at}: {m:?}");
+            let mut scratch = scx_brep::op::Scratch::new();
+            let [v0, v1] = [&body, &made].map(|b| {
+                let mut budget = scx_num::budget::Budget::unlimited();
+                scx_mass::volume(b, accuracy, &mut scratch, &mut budget, &stop)
+                    .unwrap_or_else(|e| panic!("{at}: {e:?}"))
+                    .value
+            });
+            assert!(
+                (v0 - v1 - off).abs() < 1e-6,
+                "{at}: {} against {off}",
+                v0 - v1
+            );
+        }
     }
 }

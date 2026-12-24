@@ -11,10 +11,10 @@ use core::f64::consts::{FRAC_1_SQRT_2, PI, TAU};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document};
 use scx_make::loft::{
-    CurveSection, Loft, LoftError, LoftRefusal, Section, SpaceEnds, WireAt, loft, loft_rails,
-    loft_rails_space, unify_columns,
+    CurveSection, Loft, LoftError, LoftRefusal, Section, SpaceEnds, SpaceLoft, SpaceSkin, WireAt,
+    loft, loft_rails, loft_rails_space, unify_columns,
 };
-use scx_make::{MakeError, RailFault, RailFit};
+use scx_make::{Made, MakeError, RailFault, RailFit};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Proofs;
 use scx_num::fmath;
@@ -1474,6 +1474,48 @@ fn dish_operands(
     (sides, curves, rails)
 }
 
+/// The rails' nodes a solid on rails reports are places of its own walls (PF7735): each lies in a
+/// wall, whose point there is within `tol` of the rail at the node's `t`. With two rails or more
+/// one of them stands off the skin's seam.
+fn assert_nodes(made: &Made<SpaceLoft>, rails: &[NurbsCurve<3>], tol: f64, what: &str) {
+    let SpaceSkin::Solid { walls, .. } = &made.faces.skin else {
+        panic!("{what}: no solid");
+    };
+    let boxes: Vec<_> = walls
+        .iter()
+        .map(|&w| {
+            let f = made.body.face(w).unwrap();
+            (f, f.uv_box().unwrap())
+        })
+        .collect();
+    let ends = boxes.iter().fold([f64::MAX, f64::MIN], |[lo, hi], (_, b)| {
+        [lo.min(b.x_min()), hi.max(b.x_max())]
+    });
+    let mut met = vec![false; rails.len()];
+    let mut inside = false;
+    for s in &made.faces.certificate.spans {
+        met[s.rail] = true;
+        for n in &s.nodes {
+            let on: Vec<_> = boxes
+                .iter()
+                .filter(|(_, b)| {
+                    (b.x_min() - 1e-12..=b.x_max() + 1e-12).contains(&n.uv.x)
+                        && (b.y_min() - 1e-12..=b.y_max() + 1e-12).contains(&n.uv.y)
+                })
+                .collect();
+            assert!(!on.is_empty(), "{what}: {n:?} is in no wall");
+            let q = Point3::from_array(rails[s.rail].point(n.t, Approach::Above).unwrap());
+            for (f, _) in on {
+                let d = f.surface().point(n.uv).distance(q);
+                assert!(d <= tol, "{what}: {n:?} is {d} off rail {}", s.rail);
+            }
+            inside |= n.uv.x > ends[0] + 1e-3 && n.uv.x < ends[1] - 1e-3;
+        }
+    }
+    assert!(met.iter().all(|&m| m), "{what}: a rail with no span");
+    assert!(inside || rails.len() < 2, "{what}: every rail on the seam");
+}
+
 /// Full finds nothing in `b` and leaves nothing undecided, its proofs made either way.
 fn assert_full(b: &Brep, what: &str) {
     for proofs in [Proofs::Prove, Proofs::Sample] {
@@ -1507,6 +1549,11 @@ fn assert_full(b: &Brep, what: &str) {
 /// the solid is three frustums stacked, `dz (A + B + (A B)^(1/2)) / 3` each; one rail up a corner
 /// sizes the same squares about the same middle. The skin rounds the rims between them within the
 /// loft's tolerance; the volume is held to a five-hundredth.
+///
+/// PF7735: either order of the sections gives the solid, one curve per section too, whose walls
+/// face as the curves run: given top first they were refused `InsideOut`. Solidcore builds the
+/// one-curve form top first on 1, 2 and 4 rails, and refuses it bottom first on one rail at the
+/// low rises (docs/12 `loft-on-one-rail-refused-from-its-level-end`).
 #[test]
 fn rails_carry_a_dish_whose_middle_starts_level() {
     for rise in [0.5, 0.9, 5.0] {
@@ -1524,6 +1571,8 @@ fn rails_carry_a_dish_whose_middle_starts_level() {
             ("up on one rail", &up, 0.0, 1),
             ("up on two rails", &up, 0.0, 2),
             ("down", &down, 0.0, 4),
+            ("down on one rail", &down, 0.0, 1),
+            ("down on two rails", &down, 0.0, 2),
             ("away", &up, 1000.0, 4),
         ] {
             let (sides, curves, rails) = dish_operands(d, c, n);
@@ -1534,17 +1583,18 @@ fn rails_carry_a_dish_whose_middle_starts_level() {
                 run(|cx| {
                     loft_rails_space(&curves, &guides, RailFit::Scale, tol, SpaceEnds::Capped, cx)
                 })
-                .map(|m| m.body)
+                .map(|m| {
+                    assert_nodes(
+                        &m,
+                        &guides,
+                        tol.length().mm(),
+                        &format!("rise {rise} {way}"),
+                    );
+                    m.body
+                })
             }];
             for (drawn, b) in ["sides", "one curve"].into_iter().zip(bodies) {
                 let tag = format!("rise {rise} {way}, {drawn}");
-                if (way, drawn) == ("down", "one curve") {
-                    // Not held right: loft_rails_space turns no loft round, so sections given
-                    // against the way the loft faces are refused, as on main.
-                    let e = refusal(b.unwrap_err());
-                    assert!(matches!(e, LoftRefusal::InsideOut), "{tag}: {e:?}");
-                    continue;
-                }
                 let b = b.unwrap_or_else(|e| panic!("{tag}: {e:?}"));
                 assert_full(&b, &tag);
                 assert_eq!(b.faces().count(), 6, "{tag}");
@@ -1590,4 +1640,65 @@ fn a_loft_that_goes_nowhere_or_turns_back_is_still_refused() {
     let (sides, _, rails) = dish_operands(&back, 0.0, 4);
     let r = refusal(railed(&sides, &rails, RailFit::Scale).unwrap_err());
     assert!(matches!(r, LoftRefusal::RailCrossing { .. }), "{r:?}");
+}
+
+/// A solid lofted on rails through one curve per section faces out however the sections are
+/// given (PF7735): the lowest or the highest first, the curves run either way round. All four are
+/// one solid, a frustum of squares 10 and 14 across and 6 high, with a rail up one corner, up two or
+/// up all four, about the origin and 1000 off it. Its walls are named in the order the
+/// sections are drawn: the first is on the first side.
+#[test]
+fn a_solid_on_rails_faces_out_whichever_way_its_sections_run() {
+    let ends = [(0.0, 5.0), (6.0, 7.0)];
+    let want = 2.0 * (100.0 + 140.0 + 196.0);
+    for c in [0.0, 1000.0] {
+        for n in [1, 2, 4] {
+            for down in [false, true] {
+                for back in [false, true] {
+                    let tag = format!("about {c}, {n} rails, down {down}, back {back}");
+                    let mut d = ends.to_vec();
+                    if down {
+                        d.reverse();
+                    }
+                    let (_, mut curves, rails) = dish_operands(&d, c, n);
+                    let mut first = p3(c, c - d[0].1, d[0].0);
+                    if back {
+                        for ((z, h), s) in d.iter().zip(&mut curves) {
+                            s.curve = polyline(
+                                &[(-h, -h), (-h, *h), (*h, *h), (*h, -h), (-h, -h)]
+                                    .map(|(x, y)| p3(c + x, c + y, *z)),
+                            );
+                        }
+                        first = p3(c - d[0].1, c, d[0].0);
+                    }
+                    let guides: Vec<NurbsCurve<3>> = rails.iter().map(|r| polyline(r)).collect();
+                    let tol = Accuracy::new(Length::from_mm(1e-3)).unwrap();
+                    let made = run(|cx| {
+                        loft_rails_space(
+                            &curves,
+                            &guides,
+                            RailFit::Scale,
+                            tol,
+                            SpaceEnds::Capped,
+                            cx,
+                        )
+                    })
+                    .unwrap_or_else(|e| panic!("{tag}: {e:?}"));
+                    assert_full(&made.body, &tag);
+                    assert_nodes(&made, &guides, 1e-3, &tag);
+                    assert_eq!(made.body.faces().count(), 6, "{tag}");
+                    let v = volume(&made.body);
+                    assert!(close(v, want, 1e-9), "{tag}: volume {v} for {want}");
+                    let SpaceSkin::Solid { walls, .. } = &made.faces.skin else {
+                        panic!("{tag}: no solid");
+                    };
+                    let on = made.body.face(walls[0]).unwrap().bounding_box().unwrap();
+                    assert!(
+                        on.min_distance_to_point(first) < 1e-6,
+                        "{tag}: the first wall is {on:?}"
+                    );
+                }
+            }
+        }
+    }
 }

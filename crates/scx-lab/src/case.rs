@@ -382,11 +382,20 @@ pub enum Node {
         /// The point the piece kept is at.
         at: [f64; 3],
     },
+    /// A body hollowed to a wall ([`crate::hollow::Shell`], PF7686).
+    Shell(crate::hollow::Shell),
+    /// Faces of a body drafted ([`crate::hollow::Draft`], PF7687).
+    Draft(crate::hollow::Draft),
 }
 
 /// Which edges of its body a blend takes, chosen by the faces they bound.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Edges {
+    /// The edges of the blended body at these points ([`crate::hollow::edges_at`], PF7686).
+    At {
+        /// A point on each edge.
+        points: Vec<[f64; 3]>,
+    },
     /// `between(a, b)`: those between a face side `a` picks and a face side `b` picks
     /// ([`Pick`]: a shape's primitives' faces, or one named face of a primitive).
     Between(Pick, Pick),
@@ -566,6 +575,8 @@ impl Edges {
         match *self {
             Self::Between(a, b) => vec![a.node(), b.node()],
             Self::Side { ref of, .. } => of.shapes(),
+            // chosen on the blended body itself
+            Self::At { .. } => Vec::new(),
             Self::InPlane { of, .. }
             | Self::Meeting { of, .. }
             | Self::Bent { of, .. }
@@ -797,6 +808,8 @@ impl Case {
                 }
                 Some(Node::Blend { body, .. }) => todo.push(*body),
                 Some(Node::Turned(t)) => todo.push(t.body),
+                Some(Node::Shell(s)) => todo.push(s.body),
+                Some(Node::Draft(d)) => todo.push(d.body),
                 None => {}
             }
         }
@@ -855,7 +868,7 @@ impl Case {
     }
 
     /// The node whose inputs the NURBS switch converts and those inputs, once each in order:
-    /// the shown shape and its operands (a Boolean's, a trim's or a split's two, a blend's body). `None` for a
+    /// the shown shape and its operands (a Boolean's, a trim's or a split's two, a blend's, a shell's or a draft's body). `None` for a
     /// primitive or a turned copy shown, or no shape: there is no final operation to run on NURBS inputs.
     #[must_use]
     pub fn final_operation(&self) -> Option<(usize, Vec<usize>)> {
@@ -868,6 +881,8 @@ impl Case {
             }
             Node::Trim { body, tool, .. } | Node::Split { body, tool, .. } => vec![*body, *tool],
             Node::Blend { body, .. } => vec![*body],
+            Node::Shell(s) => vec![s.body],
+            Node::Draft(d) => vec![d.body],
             Node::Cylinder { .. }
             | Node::Sphere { .. }
             | Node::Torus { .. }
