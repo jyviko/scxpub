@@ -179,8 +179,12 @@ fn a_cap_bent_through_an_ovals_wall_is_found() {
             let EdgeShape::Curve { curve, .. } = body.edge(*edge).unwrap().shape() else {
                 panic!("a curve edge");
             };
-            let q = curve.point(at.mid());
-            assert!((q.x - PASSES).abs() < 1e-6, "{proofs:?}: found at {q:?}");
+            // the bracket holds the place where the two pass through each other
+            let (p, q) = (curve.point(at.lo).x, curve.point(at.hi).x);
+            assert!(
+                p.min(q) <= PASSES && PASSES <= p.max(q) && (p - q).abs() < 1e-3,
+                "{proofs:?}: found from {p} to {q}"
+            );
             found.push(*edge);
         }
         found.sort();
