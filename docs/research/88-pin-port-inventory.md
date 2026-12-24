@@ -161562,26 +161562,22 @@ as written, or at the net's own knots, for one span's. One test each, run on the
 
 - The case: a plate whose cubic side starts at the end wall's own corner, the side's top edge rounded by 2, then the end's top edge
   alone, or with its tangent chain (the end arc and the upright). The chain was refused from 1.8 up and the top edge at 2. solidcore
-  builds them. Four causes, each cured where it stands:
+  builds them. What each needs:
 - **The chain at 2.** The ball stands still, and its great circle ends on the side round's own long edges at the two joins. Beside a wall
   that is a net or a swept curve, `closed::crossings` holds the rail off the whole edge by boxes, which no rail that ends on
   it can pass. It is now held off short of the joins (`short_of_joins`), as `at_join` passes over the same touch beside an analytic face.
 - **The chain at 2 under Prove.** The side's round is there a net to 6e-8 of the canal it stands for, and the whole of a closed form's
   bound was held to a thousandth of the tolerance, a limit for rounding. That distance now counts as `Closed::fit`, geometry, as a
   mitre's closing piece does: it is in the run's bound, up to half the tolerance.
-- **The chain between 1.8 and 2.** The centre runs a quarter turn of a tube of `2 - r` about the side round's centre curve, which leans
-  to the edge: no plane square to the arc's middle holds a centre. Such a link already took the centre's own curve, but started it in the
-  edge's plane at its end, which misses too. `seam_ball::net_ends` starts it at the ball on the net's long seam. It passes an end's
-  plane over where both such balls stand off it to one side by more than they are apart: a route choice, no claim; the march certifies.
+- **The chain between 1.8 and 2 is still refused** (`trace_station`), as before; solidcore builds it. The centre runs a quarter turn of a
+  tube of `2 - r` about the side round's centre curve, which leans to the edge: no plane square to the arc's middle holds a centre.
   The pin (`point_on_plane_solve`) lets the plane move as it converges.
 - **The top edge at 2.** Its other rail leaves through the end arc's foot, a corner of the side's wall and of its round.
   `leave::through_vertex` takes the wall. Where the first rail crosses a smooth seam onto a face that holds the corner too, that face
   is the end face of both (`plan::through_corners`), and cuts the round there as it does at every smaller radius.
-- Volumes against integrals made apart from any kernel (the tests' docs): within 5e-6 at 1.7, 1.8, 1.9, 1.99 and 2 for the chain, at 1,
-  1.9 and 2 for the top edge. For the outline of the row the integrals give solidcore's 9357.0173491, 9358.4437931 and 9360.0871973.
-- Full finds no fault. Under Sample it leaves one pair undecided (`SsiRefused`): the top edge's round against the swept side wall at every
-  radius, as before; the end arc's round against the side's, tangent along their seam, at 1.7 and 1.8. The one at 1.7 is new: it was
-  decided on the edge's planes, from which that radius was traced before.
-- sampled: `FocalSampled` (as before) on the still ball; no new site. retries: none. slow-downs: none (two seam balls are solved only where the
-  middle's plane holds no centre).
-- Tests: scx-blend `strip_beside_round.rs`, the three `a_bare_end` tests; the lab case `spline_plate`, its option `end`.
+- Volumes against integrals made apart from any kernel (the tests' docs): within 5e-6 at 2 for the chain, at 1, 1.9 and 2 for the top
+  edge. For the outline of the row the integrals give solidcore's 9357.0173491, 9358.4437931 and 9360.0871973.
+- Full finds no fault. Under Sample it leaves one pair undecided (`SsiRefused`): the top edge's round against the swept side wall, at every
+  radius, as before.
+- sampled: `FocalSampled` (as before) on the still ball; no new site. retries: none. slow-downs: none.
+- Tests: scx-blend `strip_beside_round.rs`, the two `a_bare_end` tests; the lab case `spline_plate`, its option `end`.
