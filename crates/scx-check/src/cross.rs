@@ -71,8 +71,8 @@
 //! side's narrow strip reaching it first is within
 //! `2 RIM allowed / 3` along it of its end, a vertex of curve edges, so its `sd` is at most
 //! `RIM allowed`, inside the band the verdict leaves to [`Why::AtAllowance`]. Only the end at
-//! the strip's own side is read, so the side is cut the same where the seam stops short of
-//! the far side (row `PF1992`: a chamfer closed round a tube, its seam cut off by the next
+//! the strip's own side is read, so on a procedural face the side is cut the same where the
+//! seam stops short of the far side (row `PF1992`: a chamfer closed round a tube, its seam cut off by the next
 //! chamfer at 0.64 of its width; its side along the rail was kept whole, and the two faces'
 //! crossing ran along the ask's own boundary past the corner's ball). A side is also
 //! kept whole on a face with no loop and across a closed direction the box spans a whole
@@ -4651,13 +4651,14 @@ fn inner(
                 // (a chamfer closed round a tube and trimmed by its neighbour) is one at the
                 // side it starts from (row `PF1992`).
                 let thin = across.hi - across.lo <= h_across;
+                // On an analytic face the seam must run from side to side: a wall's strip cut
+                // narrow where it was kept whole only moves the search's cell edges.
+                let traced = matches!(face.surface(), Surface::Procedural(_));
                 let runs_in = ends
                     .and_then(|e| e.get(d).copied())
                     .map_or([false; 2], |(p, q)| {
-                        [
-                            thin && (at_low(p) || at_low(q)),
-                            thin && (at_high(p) || at_high(q)),
-                        ]
+                        let at = [at_low(p) || at_low(q), at_high(p) || at_high(q)];
+                        at.map(|side| thin && side && (traced || at == [true; 2]))
                     });
                 let held = held.get(d).copied().unwrap_or_default();
                 for (((cut, wide_near), held), runs_in) in
