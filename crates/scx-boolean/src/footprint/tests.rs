@@ -299,6 +299,37 @@ fn a_film_that_tilts_is_no_thicker_than_the_bodies_are_across() {
     assert!(got >= gone && got <= 1.01 * most, "{got} {gone} {most}");
 }
 
+/// PF7598: a lump under the same post, stated by the foot's area and how far the faces part: under
+/// the resolution, where the area times the resolution is less than it holds, and three times as thick.
+#[test]
+fn a_lump_beside_a_flaring_wall_holds_the_wedge_past_it() {
+    let (wide, lean, rise, zone) = (0.1, 1000.0, 4e-5, 1e-5);
+    let plate = prism(&[[-1.0, -5.0], [1.0, -5.0], [1.0, 0.0], [-1.0, 0.0]], 1.0);
+    let foot = wide * wide;
+    for g in [9.9e-6, 3e-5] {
+        let post = prism(
+            &[
+                [0.0, g],
+                [wide, g],
+                [wide, 5.0],
+                [lean * rise, 5.0],
+                [lean * rise, g + rise],
+            ],
+            wide,
+        );
+        let gone = foot * g + 0.5 * lean * g * g * wide;
+        let deep = g.max(zone);
+        assert!(foot * deep < gone, "{g}: a control that shows nothing");
+        let ops = Operands {
+            a: &plate,
+            b: &post,
+        };
+        let got = lump_volume(ops, [level(&plate, 0.0), level(&post, g)], foot, deep);
+        // No more than twice all of the plate, that thick.
+        assert!(got >= gone && got <= 4.0 * deep, "{g}: {got} {gone}");
+    }
+}
+
 /// t2's shelf (1238D): a pocket's floor 2e-6 over a plate's underside, and past an upright step a
 /// shelf 1.4e-5 over it. The step shows the film nothing, and the film goes on over the shelf; not
 /// over a second shelf that no part of the film comes on.

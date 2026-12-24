@@ -74,8 +74,8 @@ pub(crate) struct Shared {
 ///
 /// A film on a plane, a cylinder or a sphere. On any other surface the footprint is `shared`
 /// alone, as no width of its rim is read there: the bound does not cover walls that lean (open,
-/// PF7597). The other records of a Boolean, of a strip, a lump, a wafer or a lost wall, are not
-/// read here at all and state their area times the resolution (open, PF7598). An infinite bound
+/// PF7597). A wafer's record, a mouth's and a widened vertex's are not read here and state
+/// their area times the resolution (open, PF7598). An infinite bound
 /// is true but cannot be saved: `scx-record` refuses to read one back (open, PF7597; no case known).
 ///
 /// perf: one box test per face of both operands, again for each round that finds more of them near
@@ -87,7 +87,17 @@ pub(crate) fn film_volume(
     shared: &Shared,
     toward: Option<Vec3>,
 ) -> f64 {
-    let zone = ops.a.resolution().zone().mm();
+    volume(ops, faces, shared, toward, ops.a.resolution().zone().mm())
+}
+
+/// [`film_volume`] of a film taken no thinner than `least`.
+fn volume(
+    ops: Operands<'_>,
+    faces: [FaceId; 2],
+    shared: &Shared,
+    toward: Option<Vec3>,
+    least: f64,
+) -> f64 {
     let (Some(a), Some(b)) = (ops.a.face(faces[0]), ops.b.face(faces[1])) else {
         return f64::INFINITY;
     };
@@ -96,7 +106,7 @@ pub(crate) fn film_volume(
         .unwrap_or_else(|| {
             crate::guard::pair_depth(ops, faces, toward).min(ops.coincidence(None, None))
         })
-        .max(zone);
+        .max(least);
     // Two planes part farther over what the footprint gains, by their tilt: the tangent, as the
     // height is read along `a`'s normal. Infinite for planes square to each other, no film.
     let tilt = match (a.surface(), b.surface()) {
@@ -113,6 +123,27 @@ pub(crate) fn film_volume(
         0.0
     };
     (shared.area * depth + gained) * grown.outward * (1.0 + gamma(6))
+}
+
+/// An upper bound on the volume of a lump left out between `faces` (`a`'s, then `b`'s), `area` an
+/// upper bound on what it covers of one of them and `deep` on how far they part over it, for the
+/// records that know no more of its outline (PF7598). It is a film: walls that lean carry it wider
+/// as they do one ([`film_volume`], over all of the first face), so its area times its thickness is
+/// not enough. Never less than that, nor than its area times the resolution.
+///
+/// perf: as [`film_volume`], once per record.
+pub(crate) fn lump_volume(ops: Operands<'_>, faces: [FaceId; 2], area: f64, deep: f64) -> f64 {
+    let shared = Shared {
+        area,
+        corners: Vec::new(),
+    };
+    volume(
+        ops,
+        faces,
+        &shared,
+        None,
+        deep.max(ops.a.resolution().zone().mm()),
+    )
 }
 
 /// The most two planes stand apart over the shared polygons, along `a`'s normal, with its
