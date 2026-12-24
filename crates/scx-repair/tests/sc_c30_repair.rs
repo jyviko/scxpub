@@ -24,7 +24,7 @@ use scx_num::frame::Frame;
 use scx_num::math::Affine;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_repair::{OnItemFailure, patch_holes};
+use scx_repair::{OnItemFailure, PatchCause, RepairCause, RepairError, patch_holes};
 use scx_stitch::{Want, stitch};
 use scx_testkit::bodies::made;
 
@@ -59,14 +59,12 @@ fn volume(b: &Brep) -> f64 {
     .value
 }
 
-/// `body`'s faces but those the closure names, each its own sheet, stitched open.
-fn without(body: &Brep, leave: impl Fn(&scx_brep::Face<'_>) -> bool, d: &Document) -> Brep {
-    let mut sheets = Vec::new();
-    for f in body.faces().filter(|f| !leave(f)) {
-        let mut dr = Draft::new();
-        let shell = dr.add_shell(ShellRecord::new(RegionId::OUTSIDE)).unwrap();
-        let mut vs: BTreeMap<VertexId, VertexId> = BTreeMap::new();
-        let mut es: BTreeMap<EdgeId, EdgeId> = BTreeMap::new();
+/// `faces` of `body` copied into `dr` as one sheet, a shell of its own.
+fn add_sheet<'a>(dr: &mut Draft, body: &Brep, faces: impl Iterator<Item = scx_brep::Face<'a>>) {
+    let shell = dr.add_shell(ShellRecord::new(RegionId::OUTSIDE)).unwrap();
+    let mut vs: BTreeMap<VertexId, VertexId> = BTreeMap::new();
+    let mut es: BTreeMap<EdgeId, EdgeId> = BTreeMap::new();
+    for f in faces {
         let mut rec = f.record().clone();
         for u in rec.loops.iter_mut().flat_map(|l| l.uses.iter_mut()) {
             let e = u.edge;
@@ -88,6 +86,15 @@ fn without(body: &Brep, leave: impl Fn(&scx_brep::Face<'_>) -> bool, d: &Documen
         }
         rec.sides = [shell, shell];
         dr.add_face(rec).unwrap();
+    }
+}
+
+/// `body`'s faces but those the closure names, each its own sheet, stitched open.
+fn without(body: &Brep, leave: impl Fn(&scx_brep::Face<'_>) -> bool, d: &Document) -> Brep {
+    let mut sheets = Vec::new();
+    for f in body.faces().filter(|f| !leave(f)) {
+        let mut dr = Draft::new();
+        add_sheet(&mut dr, body, core::iter::once(f));
         sheets.push(dr.finish(d).map_err(|u| u.cause).unwrap().0);
     }
     let refs: Vec<&Brep> = sheets.iter().collect();
@@ -95,6 +102,30 @@ fn without(body: &Brep, leave: impl Fn(&scx_brep::Face<'_>) -> bool, d: &Documen
         .unwrap()
         .done
         .body
+}
+
+/// Solids open at a flat end, each without its flat faces at its height `z`, as one body: a
+/// sheet each, their edges numbered in the order given.
+fn open_ends(solids: &[(&Brep, f64)], d: &Document) -> Brep {
+    let mut dr = Draft::new();
+    for &(solid, z) in solids {
+        let gone: Vec<FaceId> = solid
+            .faces()
+            .filter(|f| {
+                f.loops()
+                    .flat_map(scx_brep::Loop::uses)
+                    .all(|u| (u.start().point().z - z).abs() < 1e-7)
+            })
+            .map(scx_brep::Face::id)
+            .collect();
+        assert_eq!(gone.len(), 1, "{z}");
+        add_sheet(
+            &mut dr,
+            solid,
+            solid.faces().filter(|f| !gone.contains(&f.id())),
+        );
+    }
+    dr.finish(d).map_err(|u| u.cause).unwrap().0
 }
 
 fn frame(at: [f64; 3], turn: f64) -> Frame {
@@ -367,4 +398,102 @@ fn a_missing_face_takes_a_hole_whose_wall_is_turned_over() {
     assert_eq!(fixed.faces().len(), plate.faces().len());
     let want = 4000.0 - 90.0 * PI;
     assert!((volume(&fixed) - want).abs() < 1e-9 * want);
+}
+
+/// Two cups of radius 3 and depth 5 about x = `-apart` and `apart`, the one's mouth at z = 8e-6
+/// and its floor above, the other's at z = -8e-6 and its floor below: each mouth lies within the
+/// resolution of z = 0, and neither within it of the other's plane.
+fn cups(apart: f64) -> [(Brep, f64); 2] {
+    let off = 8e-6;
+    [
+        (bore([-apart, 0.0, off], 0.0, 3.0, 5.0), off),
+        (bore([apart, 0.0, -5.0 - off], 0.0, 3.0, 5.0), -off),
+    ]
+}
+
+/// A can of radius 10 open at z = 0 with [`cups`] in its opening that would cross on its plane:
+/// the three loops fail as one item, by name, in either order of the cups, and an opening
+/// elsewhere is still filled. The first review of the port found it: each cup's mouth lies in
+/// the can's plane, and neither in the other's, so pair by pair each was a hole of the can.
+#[test]
+fn holes_that_would_cross_on_the_faces_plane_are_refused_together() {
+    let d = Document::default();
+    let can = bore([0.0; 3], 0.0, 10.0, 20.0);
+    let block = cuboid([50.0, 0.0, 0.0], [4.0, 4.0, 4.0]);
+    let [up, down] = cups(1.0);
+    for order in [[&up, &down], [&down, &up]] {
+        let [a, b] = order.map(|(c, z)| (c, *z));
+        let open = open_ends(&[(&can, 0.0), a, b, (&block, 0.0)], &d);
+        let of = |how| with_cx(&d, |cx| patch_holes(&open, how, cx));
+        let skipped = of(OnItemFailure::Skip).unwrap();
+        assert_eq!(skipped.holes.len(), 1);
+        assert_eq!(
+            (skipped.holes[0].item, skipped.holes[0].edges.len()),
+            (1, 4)
+        );
+        let [s] = skipped.done.report.skipped.as_slice() else {
+            panic!("{:?}", skipped.done.report.skipped);
+        };
+        assert_eq!(
+            (s.item, s.cause.name(), s.cause.edges().len()),
+            (0, "nesting", 3)
+        );
+        let RepairError::Items(all) = of(OnItemFailure::Collect).unwrap_err() else {
+            panic!("not by item");
+        };
+        assert_eq!(all.len(), 1);
+        assert!(matches!(
+            of(OnItemFailure::Stop).unwrap_err(),
+            RepairError::Cause(RepairCause::Patch(PatchCause::Nesting { .. }))
+        ));
+    }
+}
+
+/// [`cups`] clear of each other: one face with two holes, in either order, and the can's volume
+/// less the one cup and with the other.
+#[test]
+fn holes_a_little_either_side_of_the_faces_plane_are_holes_of_it() {
+    let d = Document::default();
+    let can = bore([0.0; 3], 0.0, 10.0, 20.0);
+    let [up, down] = cups(4.0);
+    for order in [[&up, &down], [&down, &up]] {
+        let [a, b] = order.map(|(c, z)| (c, *z));
+        let open = open_ends(&[a, (&can, 0.0), b], &d);
+        let made = with_cx(&d, |cx| patch_holes(&open, OnItemFailure::Collect, cx)).unwrap();
+        assert_eq!(made.holes.len(), 1);
+        assert_eq!(made.holes[0].edges.len(), 3);
+        let fixed = made.done.body;
+        assert_eq!(fixed.faces().len(), 7);
+        let clean = with_cx(&d, |cx| scx_check::check(&fixed, cx, Scope::Full)).unwrap();
+        assert!(clean.is_clean(), "{clean:?}");
+        let want = 2000.0 * PI;
+        assert!((volume(&fixed) - want).abs() < 1e-6 * want);
+    }
+}
+
+/// A flat face with a hole is an item by the lowest edge of either loop: the cup's mouth is
+/// numbered first, then another opening, then the can round the cup.
+#[test]
+fn a_face_with_holes_comes_in_the_order_of_its_lowest_edge() {
+    let d = Document::default();
+    let can = bore([0.0; 3], 0.0, 10.0, 20.0);
+    let cup = bore([0.0; 3], 0.0, 3.0, 5.0);
+    let block = cuboid([50.0, 0.0, 0.0], [4.0, 4.0, 4.0]);
+    let open = open_ends(&[(&cup, 0.0), (&block, 0.0), (&can, 0.0)], &d);
+    let rims = scx_stitch::open_edges(&open);
+    assert_eq!(rims.len(), 6);
+    let made = with_cx(&d, |cx| patch_holes(&open, OnItemFailure::Collect, cx)).unwrap();
+    let items: Vec<(usize, Vec<EdgeId>)> = made
+        .holes
+        .iter()
+        .map(|h| (h.item, h.edges.clone()))
+        .collect();
+    let [(0, holed), (1, plain)] = items.as_slice() else {
+        panic!("{items:?}");
+    };
+    // The can's rim, numbered last, and then the cup's, numbered first.
+    assert_eq!(holed.as_slice(), [rims[5], rims[0]]);
+    assert_eq!(plain.len(), 4);
+    let want = 2000.0 * PI - 45.0 * PI + 64.0;
+    assert!((volume(&made.done.body) - want).abs() < 1e-9 * want);
 }

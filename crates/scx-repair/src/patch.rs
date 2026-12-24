@@ -6,7 +6,8 @@
 //! run against the senses the faces round it use them in, so the patch uses each edge the
 //! other way, as a closed body does. Open edges that meet three or more at a vertex, or
 //! that do not run on, are [`PatchCause::NotALoop`]: which loop is meant is not guessed.
-//! Holes are items in the order of their lowest edge.
+//! Holes are items in the order of their lowest edge, a flat face with holes in the order of the
+//! lowest edge of any of its loops.
 //!
 //! **A plane fill.** A loop certified within the zone of one plane is filled by a plane face
 //! ([`Fill::Plane`]): the plane of a circle or ellipse in the loop when there is one,
@@ -21,7 +22,9 @@
 //! **A flat face with holes** ([`patch_holes`], solidcore #37306). A loop inside another in its
 //! plane is a hole of the face that loop bounds, so the two (and any other loop straight inside)
 //! are filled by one plane face, one [`Hole`] whose edges are the outline's and then the holes'.
-//! A loop inside such a hole bounds a face of its own (the `holed` module).
+//! A loop inside such a hole bounds a face of its own (the `holed` module). Such loops are read
+//! together in the plane the face is made on; where they are not proved clear of each other and
+//! nested one way there, the group fails as one item, [`PatchCause::Nesting`].
 //!
 //! **The height field and MK11's patch.** Any other loop is filled as follows: four sides by
 //! [`scx_make::coons`] ([`Fill::Coons`]) when their corners are convex; any other loop that
@@ -232,7 +235,7 @@ pub struct Hole {
     /// Its item index.
     pub item: usize,
     /// Its edges, the input body's, in loop order from the lowest; a flat face's holes' after
-    /// its outline's.
+    /// its outline's, so the lowest of all may be a hole's.
     pub edges: Vec<EdgeId>,
     /// What filled it.
     pub fill: Fill,
@@ -368,7 +371,8 @@ pub struct Join {
 
 /// `body`'s holes patched (see the [module](self)).
 ///
-/// Items are the holes, in order of their lowest edge; `on_failure` says what a failing one
+/// Items are the holes, in order of their lowest edge (a flat face with holes is one item, by the
+/// lowest edge of any of its loops); `on_failure` says what a failing one
 /// does (01 §5.2). Under [`OnItemFailure::Skip`] the others are patched, each failure in
 /// `report.skipped` (round 1). A body with no open edge is returned as it is.
 ///

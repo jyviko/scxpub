@@ -4,15 +4,31 @@
 //! face with holes. A loop inside a hole of that face is the outline of a face of its own (a pin
 //! standing in a bore).
 //!
-//! The pin decides it on polygons sampled from the curves; here each outline is a face of the
-//! loop's own edges on its own plane, and a point of the other loop is placed against that face
-//! by the pcurves' enclosures ([`scx_brep::FaceRecord::contains_uv`]). Loops that bound faces
-//! do not cross, so one point the enclosures decide says which way the whole loop lies.
+//! The pin decides it on polygons sampled from the curves; here it is settled in the plane the face
+//! is made on, the outline's, for all the loops that lie in it ([`Ask::settle`]):
+//!
+//! - **clear**: any two of them, an outline and a hole or two holes, are proved at least
+//!   [`CLEAR`] zones apart in space ([`Curve::meetings`]). Each lies within a zone of the plane and
+//!   its pcurve within a zone of it, so the bounds of the face neither cross nor touch. Each
+//!   loop lying in some plane near the others is not enough: two loops a little above and a
+//!   little below the outline's plane can miss each other in space and cross on it;
+//! - **nested one way**: only then does a point say which way a whole loop lies. Points of the
+//!   one are placed against the face the other bounds alone, by its pcurves' enclosures
+//!   ([`FaceRecord::contains_uv`]), and every one that is placed must say the same.
+//!
+//! What is not settled so is not taken as outside: the loops it is about are one item, which
+//! fails as [`PatchCause::Nesting`].
 
-use scx_brep::{Brep, Document, Draft, EdgeUse, FaceRecord, LoopRecord, ShellId, UseGeom, UvSide};
-use scx_curve::Curve;
+use std::collections::BTreeMap;
+
+use scx_brep::{
+    Brep, Document, Draft, EdgeId, EdgeUse, FaceRecord, LoopRecord, ShellId, UseGeom, UvSide,
+};
+use scx_curve::{Curve, CurveError};
 use scx_num::budget::{Budget, Stop};
+use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
+use scx_num::extent3d::Extent3d;
 use scx_num::frame::{Frame, Sense};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
@@ -21,8 +37,13 @@ use scx_surface::{Plane, Surface};
 use super::{Fail, PatchCause, Run, defect, off_plane, plane_of, sides_of};
 use crate::error::RepairError;
 
-/// The points tried along each side of a loop, until one is clear of the other loop.
+/// The points tried along each side of a loop.
 const TRIES: u32 = 4;
+
+/// How far apart two loops of one face are proved, in zones: each loop's pcurve lies within one
+/// of its edges, so two pcurves that meet belong to edges within two. Above it by enough for the
+/// rounding of the distance.
+const CLEAR: f64 = 2.01;
 
 /// One hole to fill: a loop, and the loops inside it that bound the same flat face.
 pub(super) struct Ring {
@@ -52,13 +73,45 @@ struct Flat<'a> {
     /// Its place in the loops given.
     item: usize,
     sides: Sides<'a>,
+    /// Each side's box, `None` where it has none.
+    boxes: Vec<Option<Extent3d>>,
+    /// The box of them all.
+    hull: Option<Extent3d>,
     /// Its plane, `z` such that the loop runs counter-clockwise.
     frame: Frame,
-    /// The face the loop bounds alone, made when first asked.
-    face: Option<FaceRecord>,
 }
 
-/// `loops` with each flat loop's holes joined to it, at the outline's place in the list.
+/// What a larger loop's plane says of a loop inside it that is not its own hole.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Expect {
+    /// It bounds a face of its own.
+    Outline,
+    /// It is a hole of the loop at this item.
+    HoleOf(usize),
+}
+
+/// What the plane of an outline says of the loops in it, by their place in the flat loops.
+enum Settled {
+    Nested {
+        holes: Vec<usize>,
+        deeper: Vec<(usize, Expect)>,
+    },
+    /// Not settled between the outline and these.
+    Not(Vec<usize>),
+}
+
+/// The body, and what the questions of one call are charged to.
+struct Ask<'a, 'b> {
+    body: &'a Brep,
+    doc: Document,
+    budget: &'b mut Budget,
+    stop: &'b Stop,
+    /// The body's draft the lone faces are made in, one at a time.
+    draft: Option<Draft>,
+}
+
+/// `loops` with each flat loop's holes joined to it. The items come in the order of the lowest
+/// place of any of their loops, which is that of the lowest edge as the loops are given.
 pub(super) fn grouped(
     body: &Brep,
     loops: Vec<Result<Vec<Run>, PatchCause>>,
@@ -66,88 +119,460 @@ pub(super) fn grouped(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Vec<Result<Ring, PatchCause>>, RepairError> {
-    let alone =
-        |l: Vec<Result<Vec<Run>, PatchCause>>| l.into_iter().map(|l| l.map(Ring::alone)).collect();
     if loops.len() < 2 {
-        return Ok(alone(loops));
+        return Ok(loops.into_iter().map(|l| l.map(Ring::alone)).collect());
     }
-    let zone = doc.resolution().zone().mm();
     let mut flats: Vec<Flat<'_>> = Vec::new();
     for (item, l) in loops.iter().enumerate() {
-        let Ok(runs) = l else { continue };
-        let sides = sides_of(body, runs).map_err(raised)?;
-        if let Some(frame) = plane_of(&sides, zone) {
-            flats.push(Flat {
-                item,
-                sides,
-                frame,
-                face: None,
-            });
+        // A loop that fails here fails again, and is told, when it is filled.
+        if let Ok(runs) = l
+            && let Some(f) = flat(body, item, runs, doc.resolution().zone().mm())?
+        {
+            flats.push(f);
         }
     }
-    // The loops round each loop, by their place in `flats`.
-    let mut around: Vec<Vec<usize>> = vec![Vec::new(); flats.len()];
-    for outer in 0..flats.len() {
-        for (inner, round) in around.iter_mut().enumerate() {
-            budget
-                .charge(1)
-                .map_err(|_| RepairError::Exhausted { item: 0, work: 0 })?;
-            if inner != outer
-                && inside(body, &loops, &mut flats, [inner, outer], doc, budget, stop)
-                    .map_err(raised)?
-            {
-                round.push(outer);
-            }
-        }
-    }
-    // A loop with an odd count round it is a hole of the innermost of them: the one with one
-    // fewer round it.
-    let mut holes_of: Vec<Vec<(usize, bool)>> = loops.iter().map(|_| Vec::new()).collect();
-    let mut taken = vec![false; loops.len()];
-    for (hole, round) in flats.iter().zip(&around) {
-        if round.len() % 2 == 0 {
+    // The largest first: a loop's box holds those of the loops inside it.
+    flats.sort_by(|a, b| {
+        size(b)
+            .total_cmp(&size(a))
+            .then_with(|| a.item.cmp(&b.item))
+    });
+    let mut ask = Ask {
+        body,
+        doc,
+        budget,
+        stop,
+        draft: None,
+    };
+    let mut plan = Plan::new(loops.len());
+    for (k, o) in flats.iter().enumerate() {
+        ask.poll()?;
+        if !plan.is_free(o.item) {
             continue;
         }
-        let outline = round
-            .iter()
-            .find(|&&j| around.get(j).is_some_and(|r| r.len() + 1 == round.len()))
-            .and_then(|&j| flats.get(j));
-        if let Some(outline) = outline
-            && let Some(list) = holes_of.get_mut(outline.item)
-            && let Some(t) = taken.get_mut(hole.item)
-        {
-            *t = true;
-            list.push((
-                hole.item,
-                Vec3::from(hole.frame.z()).dot(outline.frame.z().into()) > 0.0,
-            ));
+        if let Some(Expect::HoleOf(outer)) = plan.expected(o.item) {
+            plan.fail(&[o.item, outer], None);
+            continue;
+        }
+        let mut mates = Vec::new();
+        for (j, m) in flats.iter().enumerate().skip(k + 1) {
+            ask.poll()?;
+            if plan.is_free(m.item) && near(o.hull, m.hull, ask.reach()) && ask.lies_in(m, o.frame)
+            {
+                mates.push(j);
+            }
+        }
+        if mates.is_empty() {
+            continue;
+        }
+        let items = |of: &[usize]| -> Vec<usize> {
+            let mates = of.iter().filter_map(|&j| flats.get(j));
+            core::iter::once(o.item)
+                .chain(mates.map(|m| m.item))
+                .collect()
+        };
+        match ask.settle(&loops, &flats, o, &mates) {
+            Ok(Settled::Nested { holes, deeper }) => {
+                for h in holes.iter().filter_map(|&j| flats.get(j)) {
+                    let same = Vec3::from(h.frame.z()).dot(o.frame.z().into()) > 0.0;
+                    plan.hole(h.item, same, o.item);
+                }
+                for (j, expect) in deeper {
+                    if let Some(m) = flats.get(j) {
+                        plan.expect(m.item, expect);
+                    }
+                }
+            }
+            Ok(Settled::Not(of)) => plan.fail(&items(&of), None),
+            // Which of them would nest is not known.
+            Err(Fail::Item(cause)) => plan.fail(&items(&mates), Some(cause)),
+            Err(Fail::Error(e)) => return Err(e),
         }
     }
-    if !taken.contains(&true) {
-        return Ok(alone(loops));
-    }
-    let turned = |&(item, same): &(usize, bool)| {
-        let runs = loops.get(item).and_then(|l| l.as_ref().ok())?;
-        Some(if same { reversed(runs) } else { runs.clone() })
-    };
-    Ok(loops
-        .iter()
-        .zip(&holes_of)
-        .zip(&taken)
-        .filter(|&(_, &t)| !t)
-        .map(|((l, holes), _)| {
-            l.clone().map(|outline| Ring {
-                outline,
-                holes: holes.iter().filter_map(turned).collect(),
-            })
-        })
-        .collect())
+    Ok(plan.items(&loops))
 }
 
-fn raised(f: Fail) -> RepairError {
-    match f {
-        Fail::Error(e) => e,
-        Fail::Item(c) => RepairError::Cause(crate::error::RepairCause::Patch(c)),
+/// What becomes of each loop, by its place in the loops given.
+struct Plan {
+    /// The outline each hole is in, and whether the two run the same way round.
+    hole_of: Vec<Option<(usize, bool)>>,
+    expect: Vec<Option<Expect>>,
+    /// Loops that fail together, with a cause of their own where there is one.
+    failed: Vec<(Vec<usize>, Option<PatchCause>)>,
+}
+
+impl Plan {
+    fn new(n: usize) -> Self {
+        Self {
+            hole_of: vec![None; n],
+            expect: vec![None; n],
+            failed: Vec::new(),
+        }
+    }
+
+    /// Whether loop `i` is no hole and has not failed.
+    fn is_free(&self, i: usize) -> bool {
+        self.hole_of.get(i).is_some_and(Option::is_none)
+            && !self.failed.iter().any(|(of, _)| of.contains(&i))
+    }
+
+    fn expected(&self, i: usize) -> Option<Expect> {
+        self.expect.get(i).copied().flatten()
+    }
+
+    fn fail(&mut self, of: &[usize], cause: Option<PatchCause>) {
+        self.failed.push((of.to_vec(), cause));
+    }
+
+    /// Loop `i` is a hole of `outer`; it fails with it where another plane says otherwise.
+    fn hole(&mut self, i: usize, same: bool, outer: usize) {
+        if self.expected(i).is_some_and(|e| e != Expect::HoleOf(outer)) {
+            self.fail(&[i, outer], None);
+        }
+        if let Some(h) = self.hole_of.get_mut(i) {
+            *h = Some((outer, same));
+        }
+    }
+
+    /// Loop `i` is to be as `e` says; it fails where another plane has said otherwise.
+    fn expect(&mut self, i: usize, e: Expect) {
+        if self.expected(i).is_some_and(|had| had != e) {
+            self.fail(&[i], None);
+        }
+        if let Some(x) = self.expect.get_mut(i) {
+            *x = Some(e);
+        }
+    }
+
+    /// The items: each outline with its holes, and the loops that fail together as one.
+    fn items(self, loops: &[Result<Vec<Run>, PatchCause>]) -> Vec<Result<Ring, PatchCause>> {
+        // The lowest loop each is joined to.
+        let mut set: Vec<usize> = (0..loops.len()).collect();
+        let mut join = |a: usize, b: usize| {
+            let (Some(&x), Some(&y)) = (set.get(a), set.get(b)) else {
+                return;
+            };
+            for s in set.iter_mut().filter(|s| **s == x.max(y)) {
+                *s = x.min(y);
+            }
+        };
+        for (i, h) in self.hole_of.iter().enumerate() {
+            if let Some((outer, _)) = *h {
+                join(i, outer);
+            }
+        }
+        for (of, _) in &self.failed {
+            for pair in of.windows(2) {
+                if let [a, b] = *pair {
+                    join(a, b);
+                }
+            }
+        }
+        let mut groups: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+        for (i, &s) in set.iter().enumerate() {
+            groups.entry(s).or_default().push(i);
+        }
+        groups
+            .into_values()
+            .map(|of| {
+                let mut failed = self
+                    .failed
+                    .iter()
+                    .filter(|(l, _)| l.iter().any(|i| of.contains(i)))
+                    .peekable();
+                if failed.peek().is_some() {
+                    return Err(failed.find_map(|(_, c)| c.clone()).unwrap_or_else(|| {
+                        let runs = of.iter().filter_map(|&i| loops.get(i)?.as_ref().ok());
+                        PatchCause::Nesting {
+                            edges: runs.flatten().map(|r| r.edge).collect(),
+                        }
+                    }));
+                }
+                self.ring(&of, loops)
+            })
+            .collect()
+    }
+
+    /// The outline among the loops `of`, with the others its holes.
+    fn ring(
+        &self,
+        of: &[usize],
+        loops: &[Result<Vec<Run>, PatchCause>],
+    ) -> Result<Ring, PatchCause> {
+        let mut ring = Ring::alone(Vec::new());
+        for &i in of {
+            let Some(l) = loops.get(i) else { continue };
+            let runs = l.as_ref().map_err(Clone::clone)?;
+            match self.hole_of.get(i).copied().flatten() {
+                Some((_, true)) => ring.holes.push(reversed(runs)),
+                Some((_, false)) => ring.holes.push(runs.clone()),
+                None => ring.outline.clone_from(runs),
+            }
+        }
+        Ok(ring)
+    }
+}
+
+/// Loop `item` with its plane and boxes; `None` where it lies on no plane.
+fn flat<'a>(
+    body: &'a Brep,
+    item: usize,
+    runs: &[Run],
+    zone: f64,
+) -> Result<Option<Flat<'a>>, RepairError> {
+    let sides = match sides_of(body, runs) {
+        Ok(sides) => sides,
+        Err(Fail::Item(_)) => return Ok(None),
+        Err(Fail::Error(e)) => return Err(e),
+    };
+    let Some(frame) = plane_of(&sides, zone) else {
+        return Ok(None);
+    };
+    let boxes: Vec<Option<Extent3d>> = runs
+        .iter()
+        .map(|r| body.edge(r.edge).and_then(scx_brep::Edge::curve_box))
+        .collect();
+    let hull = boxes
+        .iter()
+        .copied()
+        .collect::<Option<Vec<_>>>()
+        .and_then(|b| b.into_iter().reduce(Extent3d::union));
+    Ok(Some(Flat {
+        item,
+        sides,
+        boxes,
+        hull,
+        frame,
+    }))
+}
+
+/// The diagonal of the loop's box; a loop with none comes first.
+fn size(f: &Flat<'_>) -> f64 {
+    f.hull
+        .map_or(f64::INFINITY, |b| (b.max() - b.min()).length())
+}
+
+/// Whether a point of `a` may lie within `reach` of one of `b`.
+fn near(a: Option<Extent3d>, b: Option<Extent3d>, reach: f64) -> bool {
+    axes(a, b).is_none_or(|mut k| k.all(|([a, b], [c, d])| a - reach <= d && c - reach <= b))
+}
+
+/// Whether `inner` lies in `outer`, but for `reach`; so it may where either has no box.
+fn within(inner: Option<Extent3d>, outer: Option<Extent3d>, reach: f64) -> bool {
+    axes(inner, outer)
+        .is_none_or(|mut k| k.all(|([a, b], [c, d])| c - reach <= a && b <= d + reach))
+}
+
+/// The two boxes' ranges, axis by axis.
+fn axes(
+    a: Option<Extent3d>,
+    b: Option<Extent3d>,
+) -> Option<impl Iterator<Item = ([f64; 2], [f64; 2])>> {
+    let of = |b: Extent3d| {
+        [
+            [b.x_min(), b.x_max()],
+            [b.y_min(), b.y_max()],
+            [b.z_min(), b.z_max()],
+        ]
+    };
+    Some(of(a?).into_iter().zip(of(b?)))
+}
+
+const fn exhausted() -> RepairError {
+    // No item has been started.
+    RepairError::Exhausted { item: 0, work: 0 }
+}
+
+impl Ask<'_, '_> {
+    /// One step of a loop: the stop asked, and the step charged.
+    fn poll(&mut self) -> Result<(), RepairError> {
+        self.stop.check().map_err(|_| RepairError::Cancelled)?;
+        self.budget.charge(1).map_err(|_| exhausted())
+    }
+
+    /// The distance (mm) two loops of one face are proved to keep.
+    fn reach(&self) -> f64 {
+        CLEAR * self.doc.resolution().zone().mm()
+    }
+
+    /// Whether the loop is certified within the zone of the plane of `frame`.
+    fn lies_in(&self, l: &Flat<'_>, frame: Frame) -> bool {
+        let zone = self.doc.resolution().zone().mm();
+        let (at, z): (Point3, Vec3) = (frame.origin(), frame.z().into());
+        l.sides
+            .iter()
+            .all(|(c, over, _)| off_plane(c, *over, at, z).is_some_and(|d| d <= zone))
+    }
+
+    /// Which of `mates`, loops in the plane of `o` and no larger, are its holes, each held to
+    /// `o` and to every other inside it.
+    fn settle(
+        &mut self,
+        loops: &[Result<Vec<Run>, PatchCause>],
+        flats: &[Flat<'_>],
+        o: &Flat<'_>,
+        mates: &[usize],
+    ) -> Result<Settled, Fail> {
+        let mut unsettled: Vec<usize> = Vec::new();
+        let mut face = None;
+        let mut inside: Vec<usize> = Vec::new();
+        for &j in mates {
+            let Some(m) = flats.get(j) else { continue };
+            match self.lies(loops, m, o, o.frame, &mut face)? {
+                Some(true) => inside.push(j),
+                Some(false) => {}
+                None => unsettled.push(j),
+            }
+        }
+        // The loops round each loop inside, the largest first.
+        let mut round: Vec<Vec<usize>> = vec![Vec::new(); inside.len()];
+        for (x, &outer) in inside.iter().enumerate() {
+            let mut face = None;
+            for (&inner, round) in inside.iter().zip(&mut round).skip(x + 1) {
+                let (Some(a), Some(b)) = (flats.get(outer), flats.get(inner)) else {
+                    continue;
+                };
+                match self.lies(loops, b, a, o.frame, &mut face)? {
+                    Some(true) => round.push(outer),
+                    Some(false) => {}
+                    None => unsettled.push(inner),
+                }
+            }
+        }
+        // Nested one way: what is round a loop is what is round the innermost of them, and it.
+        let of = |j: usize| {
+            inside
+                .iter()
+                .position(|&i| i == j)
+                .and_then(|x| round.get(x))
+        };
+        let chained = round.iter().all(|r| match r.split_last() {
+            Some((&last, rest)) => of(last).is_some_and(|l| l == rest),
+            None => true,
+        });
+        if !unsettled.is_empty() || !chained {
+            unsettled.extend(inside);
+            unsettled.sort_unstable();
+            unsettled.dedup();
+            return Ok(Settled::Not(unsettled));
+        }
+        let mut holes = Vec::new();
+        let mut deeper = Vec::new();
+        for (&j, round) in inside.iter().zip(&round) {
+            match round.last() {
+                None => holes.push(j),
+                Some(_) if round.len() % 2 == 1 => deeper.push((j, Expect::Outline)),
+                Some(&last) => {
+                    let outer = flats.get(last).ok_or_else(defect)?;
+                    deeper.push((j, Expect::HoleOf(outer.item)));
+                }
+            }
+        }
+        Ok(Settled::Nested { holes, deeper })
+    }
+
+    /// Whether `inner` lies inside `outer` in the plane of `frame`, both within its zone and
+    /// `outer` no smaller; `None` where that is not settled. `face` keeps the face `outer`
+    /// bounds alone there.
+    fn lies(
+        &mut self,
+        loops: &[Result<Vec<Run>, PatchCause>],
+        inner: &Flat<'_>,
+        outer: &Flat<'_>,
+        frame: Frame,
+        face: &mut Option<FaceRecord>,
+    ) -> Result<Option<bool>, Fail> {
+        self.poll().map_err(Fail::Error)?;
+        let reach = self.reach();
+        if !near(inner.hull, outer.hull, reach) {
+            return Ok(Some(false));
+        }
+        if !self.clear(inner, outer)? {
+            return Ok(None);
+        }
+        if !within(inner.hull, outer.hull, reach) {
+            return Ok(Some(false));
+        }
+        if face.is_none() {
+            let Some(Ok(runs)) = loops.get(outer.item) else {
+                return Err(defect());
+            };
+            let same = Vec3::from(outer.frame.z()).dot(frame.z().into()) > 0.0;
+            let runs = if same { runs.clone() } else { reversed(runs) };
+            *face = Some(self.face_of(&runs, frame)?);
+        }
+        let face = face.as_ref().ok_or_else(defect)?;
+        // The loops keep clear of each other, so every point that is placed says the same; one
+        // that does not would leave it unsettled.
+        let mut said = None;
+        for k in 0..TRIES {
+            for (c, over, _) in &inner.sides {
+                let f = f64::from(k) / f64::from(TRIES);
+                let p = frame.to_local(c.point(over.min() + (over.max() - over.min()) * f));
+                let side = match face.contains_uv(Point2::new(p.x, p.y)) {
+                    Some(UvSide::Inside) => true,
+                    Some(UvSide::Outside) => false,
+                    _ => continue,
+                };
+                if said.is_some_and(|s| s != side) {
+                    return Ok(None);
+                }
+                said = Some(side);
+            }
+        }
+        Ok(said)
+    }
+
+    /// Whether the two loops are proved to keep [`Ask::reach`] apart.
+    fn clear(&mut self, a: &Flat<'_>, b: &Flat<'_>) -> Result<bool, Fail> {
+        let reach = self.reach();
+        for ((c, over, _), at) in a.sides.iter().zip(&a.boxes) {
+            for ((d, other, _), by) in b.sides.iter().zip(&b.boxes) {
+                self.poll().map_err(Fail::Error)?;
+                if !near(*at, *by, reach) {
+                    continue;
+                }
+                match c.meetings(*over, d, *other, reach, self.budget, self.stop) {
+                    Ok(m) if m.proved && m.meets.is_empty() => {}
+                    Err(CurveError::Exhausted(_)) => return Err(Fail::Error(exhausted())),
+                    Err(CurveError::Stopped) => return Err(Fail::Error(RepairError::Cancelled)),
+                    // They meet, or it cannot be told.
+                    Ok(_) | Err(_) => return Ok(false),
+                }
+            }
+        }
+        Ok(true)
+    }
+
+    /// The plane face `runs` bound alone.
+    fn face_of(&mut self, runs: &[Run], frame: Frame) -> Result<FaceRecord, Fail> {
+        let body = self.body;
+        let t = self.draft.get_or_insert_with(|| body.edit());
+        let first = runs.first().ok_or_else(defect)?;
+        let around = body
+            .edge(first.edge)
+            .and_then(|e| e.fins().next())
+            .ok_or_else(defect)?
+            .face;
+        let sides = body.face(around).ok_or_else(defect)?.record().sides;
+        let face = t
+            .add_face(FaceRecord::new(
+                Surface::Plane(Plane::new(frame)),
+                sides,
+                vec![uses(runs)],
+            ))
+            .map_err(|_| defect())?;
+        let zone = self.doc.resolution().zone();
+        let written = t.write_pcurves_projecting(face, &self.doc, zone, self.budget, self.stop);
+        let record = t.remove_face(face).ok_or_else(defect)?;
+        match written {
+            Ok(_) => Ok(record),
+            Err(cause) if cause.kind() == ErrorKind::Exhausted => Err(Fail::Error(exhausted())),
+            Err(cause) => {
+                let edges: Vec<EdgeId> = runs.iter().map(|r| r.edge).collect();
+                Err(super::pcurve_fail(self.stop, &edges, cause))
+            }
+        }
     }
 }
 
@@ -162,91 +587,6 @@ fn reversed(runs: &[Run]) -> Vec<Run> {
             end: r.start,
         })
         .collect()
-}
-
-/// Whether the loop `inner` lies in the plane of `outer` and inside it. A loop the enclosures
-/// cannot place at any point tried is not inside: it is then filled alone.
-fn inside(
-    body: &Brep,
-    loops: &[Result<Vec<Run>, PatchCause>],
-    flats: &mut [Flat<'_>],
-    [inner, outer]: [usize; 2],
-    doc: Document,
-    budget: &mut Budget,
-    stop: &Stop,
-) -> Result<bool, Fail> {
-    let (Some(i), Some(o)) = (flats.get(inner), flats.get(outer)) else {
-        return Ok(false);
-    };
-    let zone = doc.resolution().zone().mm();
-    let (at, z): (Point3, Vec3) = (o.frame.origin(), o.frame.z().into());
-    let flat = i
-        .sides
-        .iter()
-        .all(|(c, over, _)| off_plane(c, *over, at, z).is_some_and(|d| d <= zone));
-    if !flat {
-        return Ok(false);
-    }
-    let points: Vec<Point2> = (0..TRIES)
-        .flat_map(|k| i.sides.iter().map(move |s| (k, s)))
-        .map(|(k, (c, over, _))| {
-            let f = f64::from(k) / f64::from(TRIES);
-            let p = o
-                .frame
-                .to_local(c.point(over.min() + (over.max() - over.min()) * f));
-            Point2::new(p.x, p.y)
-        })
-        .collect();
-    let Some(o) = flats.get_mut(outer) else {
-        return Ok(false);
-    };
-    if o.face.is_none() {
-        let Some(Ok(runs)) = loops.get(o.item) else {
-            return Ok(false);
-        };
-        o.face = Some(face_of(body, runs, o.frame, doc, budget, stop)?);
-    }
-    let Some(face) = &o.face else {
-        return Ok(false);
-    };
-    Ok(points
-        .into_iter()
-        .find_map(|p| match face.contains_uv(p) {
-            Some(UvSide::Inside) => Some(true),
-            Some(UvSide::Outside) => Some(false),
-            _ => None,
-        })
-        .unwrap_or(false))
-}
-
-/// The plane face `runs` bound alone, in a draft of its own.
-fn face_of(
-    body: &Brep,
-    runs: &[Run],
-    frame: Frame,
-    doc: Document,
-    budget: &mut Budget,
-    stop: &Stop,
-) -> Result<FaceRecord, Fail> {
-    let mut t: Draft = body.edit();
-    let first = runs.first().ok_or_else(defect)?;
-    let around = body
-        .edge(first.edge)
-        .and_then(|e| e.fins().next())
-        .ok_or_else(defect)?
-        .face;
-    let sides = body.face(around).ok_or_else(defect)?.record().sides;
-    let face = t
-        .add_face(FaceRecord::new(
-            Surface::Plane(Plane::new(frame)),
-            sides,
-            vec![uses(runs)],
-        ))
-        .map_err(|_| defect())?;
-    let edges: Vec<_> = runs.iter().map(|r| r.edge).collect();
-    t.write_pcurves_projecting(face, &doc, doc.resolution().zone(), budget, stop)
-        .map_err(|cause| super::pcurve_fail(stop, &edges, cause))?;
-    Ok(t.face(face).ok_or_else(defect)?.record().clone())
 }
 
 /// `runs` as a loop, each pcurve a placeholder the writer replaces.
