@@ -4011,6 +4011,8 @@ pub(crate) fn point_point_gap(a: Point3, b: Point3) -> Result<Bracket, GapError>
 /// allowance never reads a point's lower end that low (row PF5215).
 #[derive(Clone, Copy, Debug)]
 struct Ask {
+    /// An explicit width below the rounding floor of an inner search.
+    fine_point: bool,
     width: f64,
     allowance: Option<f64>,
     enough: Option<f64>,
@@ -4020,6 +4022,7 @@ impl Ask {
     /// Narrowed to `width`, but a bracket whose upper end is at most `enough` ends at once.
     const fn enough(width: f64, enough: Option<f64>) -> Self {
         Self {
+            fine_point: false,
             width,
             allowance: None,
             enough,
@@ -4052,6 +4055,7 @@ impl Ask {
 /// The nearest distance from the points of a box `p` to `curve` over its parameters, as
 /// `sup -d`: a mark is the parameter, so the nearest's place comes back with it.
 struct Nearest<'a> {
+    fine_point: bool,
     p: [Ivl; 3],
     curve: &'a Curve,
 }
@@ -4077,13 +4081,26 @@ impl Field for Nearest<'_> {
 
     fn at(&self, t: f64, budget: &mut Budget, _: &Stop) -> Result<(Bracket, f64), Short> {
         budget.charge(1).map_err(Short::Exhausted)?;
-        let (q, d) = self.q(Ivl::from(t));
+        // Only the value enters the chord at an endpoint. The jet on
+        // the open piece still bounds its second derivative. Rounding a
+        // distant spline in world coordinates here can keep every child
+        // wider than the requested bracket, even at a single parameter.
+        let (lower, d) = if self.fine_point
+            && let Curve::Nurbs(n) = self.curve
+        {
+            let e = sub3(n.point_enclosed_at(t, Approach::Above), self.p);
+            let [x, y, z] = e;
+            ((x.square() + y.square() + z.square()).lo, norm(e))
+        } else {
+            let (q, d) = self.q(Ivl::from(t));
+            (q.f.lo, d)
+        };
         Ok((
             Bracket {
                 lower: -d.hi,
                 upper: -d.lo.max(0.0),
             },
-            q.f.lo,
+            lower,
         ))
     }
 
@@ -4134,7 +4151,11 @@ fn nearest(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<(Bracket, f64), Short> {
-    let field = Nearest { p, curve };
+    let field = Nearest {
+        p,
+        curve,
+        fine_point: ask.fine_point,
+    };
     // A guess at the nearest parameter is one more point, not a cut: a point near the
     // nearest at once gives the bracket its lower end, which is what the search otherwise
     // halves towards (where the curves meet, that ends it), and the pieces stay the same.
@@ -4195,7 +4216,8 @@ fn nearest_from<C: AsRef<[f64]>>(
 /// whose control points' box is farther than that holds no nearer point: the search runs
 /// over the other spans alone, found by walking the curve's span tree. The foot is only a
 /// point of the search, so a poor one keeps more spans and changes no bound; `given`, a
-/// point already evaluated (a guess from the neighbours), is kept where it is nearer.
+/// point already evaluated (a guess from the neighbours), is kept where it is nearer. What of
+/// the range lies past an end of the curve is in no span's box: it is searched whole.
 fn nearest_of_many(
     field: &Nearest<'_>,
     n: &NurbsCurve<3>,
@@ -4245,7 +4267,11 @@ fn nearest_of_many(
         let (a, b) = (a.max(lo), b.min(hi));
         (a < b).then_some((a, b))
     };
+    let ends = n.domain();
     let mut runs: Vec<Vec<f64>> = Vec::new();
+    if lo < ends.min() {
+        runs.push(cuts_of(lo, hi.min(ends.min()), knots));
+    }
     // In pre-order, the left half first, so the spans kept come in order. Each node visited
     // (a box test, or a leaf's spans' box tests) charges one unit and polls `stop` (PF1434):
     // the tree of a traced curve holds up to 10^5 spans.
@@ -4275,6 +4301,13 @@ fn nearest_of_many(
                 Some(run) if run.last() == Some(&a) => run.push(b),
                 _ => runs.push(vec![a, b]),
             }
+        }
+    }
+    if hi > ends.max() {
+        let past = cuts_of(lo.max(ends.max()), hi, knots);
+        match runs.last_mut() {
+            Some(run) if run.last() == past.first() => run.extend(past.into_iter().skip(1)),
+            _ => runs.push(past),
         }
     }
     nearest_from(field, &runs, Some((at, known)), at, ask, budget, stop)
@@ -4313,11 +4346,10 @@ pub fn point_curve_gap(
     let aim = aim.check()?;
     let r = range(over)?;
     let p = [Ivl::from(point.x), Ivl::from(point.y), Ivl::from(point.z)];
+    let scale = point.x.abs().max(point.y.abs()).max(point.z.abs());
     let width = match aim {
         Aim::Width(w) => w,
-        Aim::Against(_) | Aim::Decide { .. } | Aim::Bound { .. } => {
-            aim.inner(point.x.abs().max(point.y.abs()).max(point.z.abs()))
-        }
+        Aim::Against(_) | Aim::Decide { .. } | Aim::Bound { .. } => aim.inner(scale),
     };
     let undecided = |reached, why| GapError::Undecided { reached, why };
     if matches!(curve, Curve::Line(_)) {
@@ -4342,8 +4374,23 @@ pub fn point_curve_gap(
         Aim::Decide { allowance, .. } => Some(allowance),
         Aim::Width(_) | Aim::Against(_) | Aim::Bound { .. } => None,
     };
+    // The search measures to the curve of the control points, as the piece bounds read it: the
+    // stored curve is at most `off` from that, so its distance is within `off` of the one found.
+    let off = match curve {
+        Curve::Nurbs(n) => n.numerators_off(r.0, r.1),
+        _ => 0.0,
+    };
+    let left = round_down(width - 2.0 * off);
+    let search = match aim {
+        Aim::Width(_) if off > 0.0 && left > 0.0 => left,
+        _ => width,
+    };
+    // Only a direct width request can ask for more than the working
+    // precision at this placement. Keep the same endpoint arithmetic
+    // for decisions and curve pairs as for their piece bounds.
     let ask = Ask {
-        width,
+        fine_point: width < point_floor(scale),
+        width: search,
         allowance,
         enough: None,
     };
@@ -4356,6 +4403,14 @@ pub fn point_curve_gap(
             why,
         )
     })?;
+    let b = if off > 0.0 {
+        Bracket {
+            lower: round_down(b.lower - off).max(0.0),
+            upper: round_up(b.upper + off),
+        }
+    } else {
+        b
+    };
     if aim.met(b) {
         Ok(b)
     } else {

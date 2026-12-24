@@ -158536,3 +158536,34 @@ A flat on a taper that touches the rim at the taper's other end in one point. Mo
 - **Cost** (as PF7951's): alone 0.95M (pin 6,569M); beside another flat 1,316M (pin 7,736M), all of it the shared pcurve writer's certificate for the other flat's
   hyperbola edges (`standing_off_under`), run again for each writing of a face that has one.
 - sampled: none. retries: none.
+
+## PF8089 as built (2026-12-24, area-lab-pr382-land-2): a point's distance from a spline far from the origin
+
+- Outside PR #382 (voki6), its three commits taken unchanged. `Nearest::at` (scx-surface `gap.rs`) read the curve at a point with the basis
+  summed in world coordinates, so the enclosure of one point was as wide as the roundings of the curve's distance from the origin, and
+  halving never narrowed it. `NurbsCurve::point_enclosed_at` sums about the piece's first control point, coordinate by coordinate where
+  that is the smaller. The piece bound is as before.
+- On a weighted curve it sums `N w (P - o)` from the control points themselves, as the piece's jet does, not from the stored `w P`, which are
+  rounded: a point and the piece bound it is set against are then of one curve.
+- The kernel's curve is the stored one, though (`NurbsCurve::point`). `NurbsCurve::numerators_off` bounds how far the two lie apart over the
+  range asked, and `point_curve_gap` widens its bracket by that: a rounding of the point on the curve itself, more past its ends, where the
+  basis takes both signs. A line at `2^20 + 2^-32`, weights 11/8 and 1, stands 3.5e-9 off its control points at `t = 3.5`; without the
+  widening the distance there was given as at most 2.3e-10. Polynomial curves and exact products are not widened.
+- PF8283: `nearest_of_many` (16 spans or more) took its pieces from the span tree alone, so what of a range lies past an end of the curve was
+  never searched: a straight line of 40 spans, `(42, 1)` against `[39, 43]`, gave sqrt 5 for 1. Those tails are now searched whole, unpruned;
+  the spans inside are pruned as before (`a_range_past_a_curves_end_is_measured_however_many_spans_it_has`).
+- It is read only where `point_curve_gap` is asked for a width under `point_floor` at the point's scale (`1e-12 (1 + scale)`). Allowance
+  questions (`Aim::Decide`), curve pairs and coarser widths read the curve as before. Both reads hold the control points' curve; they differ in width.
+- Why not everywhere: a pillar rounded G2 at 9.999995 keeps a strip 1e-5 wide, the resolution itself. The blend cannot show it is within
+  the resolution and keeps it; with the closer read the check proved it is and listed `EdgesWithinCoincidence`
+  (`full_round_on_floor::a_strip_narrower_than_the_reach_goes_only_where_the_round_holds_its_edge`).
+- Measured, a parabola and a point exactly 1 from it, 1e6 mm out, asked for 2.5e-9 mm: 200,000 points without an answer before, about 60
+  now.
+- Truths: `eval_over.rs` `a_point_enclosed_far_away_holds_the_exact_curve` (rationals, weights from 1e-3 to 41, clamped and not, at 0,
+  1e3, 1e5 and 1e6 mm); `gap_curves_tp.rs` `a_far_spline_is_as_quick_to_measure_from_as_a_near_one` and
+  `a_far_closed_spline_is_measured_across_its_seam` (closed forms); for the stored curve
+  `the_stored_numerators_are_as_near_the_control_points_as_said` (rationals) and
+  `a_far_rational_line_past_its_end_is_measured_as_it_is_stored`.
+- Left as they were: the other readers of a spline at one point, `vertex_curve_gap`, the pcurve gap and `curve_curve_gap`. Two parabolas
+  at 1e6 mm are still undecided at 2.5e-9 mm.
+- retries: none. sampled: none. pin-shape: none.
