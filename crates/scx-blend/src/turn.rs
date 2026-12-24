@@ -2237,13 +2237,41 @@ fn traced_or_marched(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Retried<Mitre>, CornerError> {
-    if !pin {
-        return certified_first(n, reach, res, budget, stop);
+    let found = if pin {
+        match two_point_or_marched(n, reach, res, budget, stop)? {
+            Some(rib) => Retried::clean(rib),
+            None => traced_mitre(n, reach, res, budget, stop)?,
+        }
+    } else {
+        certified_first(n, reach, res, budget, stop)?
+    };
+    match off_its_turn(n, &found.value) {
+        Some(edge) => Err(CornerError::OffItsTurn { edge }),
+        None => Ok(found),
     }
-    match two_point_or_marched(n, reach, res, budget, stop)? {
-        Some(rib) => Ok(Retried::clean(rib)),
-        None => traced_mitre(n, reach, res, budget, stop),
-    }
+}
+
+/// The edge whose net the mitre `m` ends on a turn away from where the rails do (row `PF1992`). A
+/// net run on more than once round a closed rim passes one place in space twice, so a mitre read on
+/// the far pass meets both nets and the rails all the same, and the face's loop would run from one
+/// pass to the other. [`in_spines_turn`] leaves one pass to search where it finds the turn; this
+/// reads what came of it. The two ends are one place to the fit, or a whole turn apart, and no net
+/// is run on to four turns.
+fn off_its_turn(n: &Nets<'_>, m: &Mitre) -> Option<EdgeId> {
+    let nets = n.s.iter().zip(&n.d).zip(&n.rails).zip(&n.edges);
+    nets.zip(m.on.iter().zip(&m.ts))
+        .find_map(|((((s, d), rails), &edge), (on, ts))| {
+            if !matches!(s, Surface::Nurbs(_) | Surface::Procedural(_)) {
+                return None;
+            }
+            let most = 0.25 * d.x_interval().length();
+            let ends = [m.over.min(), m.over.max()].map(|t| on.point(t).x);
+            let off = rails.iter().zip(ts).any(|(rail, &t)| {
+                let at = rail.on_blend.point(t).x;
+                ends.iter().all(|end| (end - at).abs() > most)
+            });
+            off.then_some(edge)
+        })
 }
 
 /// Prove's and Defer's route of [`traced_or_marched`]: the certified intersector, and where it

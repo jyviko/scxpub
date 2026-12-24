@@ -7382,6 +7382,12 @@ pub enum CornerError {
         /// The signed margin, in mm.
         margin: f64,
     },
+    /// The mitre found on the blend of `edge` ends where its rails end, but a turn of its closed
+    /// rim away on the blend's surface (row `PF1992`).
+    OffItsTurn {
+        /// The blend's edge.
+        edge: EdgeId,
+    },
     /// The ball's feet are not inside one open hemisphere.
     Wide,
     /// A rib or ball has no closed-form curve or surface.
@@ -7525,6 +7531,9 @@ impl fmt::Display for CornerError {
             Self::Pcurve(c) => write!(f, "a rib has no closed-form pcurve: {c}"),
             Self::OverPole { .. } => write!(f, "a rail runs through a pole of a ball's face"),
             Self::NotNet { .. } => write!(f, "the face of the edge is not a net"),
+            Self::OffItsTurn { .. } => f.write_str(
+                "the mitre was found on another turn of the closed rim than the rails (row PF1992)",
+            ),
             Self::Leaves { .. } => write!(
                 f,
                 "the mitre of two chamfers leaves the face of the edge between its ends"
@@ -10149,6 +10158,7 @@ impl scx_brep::Located for CornerError {
             | Self::NotPlane { edge }
             | Self::Trim { edge }
             | Self::NotNet { edge }
+            | Self::OffItsTurn { edge }
             | Self::Leaves { edge }
             | Self::RibOffRound { edge } => edge.loci(),
             Self::Trace(c0) => c0.at().loci(),
