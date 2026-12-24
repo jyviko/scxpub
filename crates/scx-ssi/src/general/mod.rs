@@ -106,7 +106,7 @@ use scx_num::extent2d::Extent2d;
 use scx_num::interval::round_up;
 use scx_num::units::{Accuracy, Length, Resolution, coincident};
 use scx_num::vector2d::Point2;
-use scx_num::vector3d::Point3;
+use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 use scx_surface::{Surface, SurfaceError};
 
@@ -1052,14 +1052,16 @@ fn by_arms(
     stop: &Stop,
 ) -> Result<(), SsiError> {
     let zone = res.zone().mm();
-    let lines: Vec<Vec<Point3>> = t.branches.iter().map(Branch::through).collect();
     for c in crossings {
         if let &RimCrossing::Node { at: stated } = c
             && let Some(end) = touch_end::stated_node(s, e, stated, zone, budget, stop)?
             && (end.point - at).length() <= zone
-            && march::by_each_arm(s, e, &end, &lines, zone, budget, stop)
         {
-            return Ok(());
+            let crosses = |b: &Branch| b.crosses(end.point, end.held);
+            let rim: Vec<Vec3> = t.branches.iter().flat_map(crosses).collect();
+            if march::by_each_arm(s, e, &end, &rim, zone, budget, stop) {
+                return Ok(());
+            }
         }
     }
     Err(SsiError::NodeArms { at })

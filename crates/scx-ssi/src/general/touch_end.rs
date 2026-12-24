@@ -372,13 +372,7 @@ fn passes(
     // The least size of `w^T H w` along the principal directions of `h`, where they differ in
     // sign, and the distance by which `f` has then changed sign, `h` holding over it.
     let turned = |h: [Ivl; 3], slope: Ivl| {
-        let [m11, m12, m22] = h.map(Ivl::mid);
-        // the principal directions, any two square to each other being good enough
-        let angle = 0.5 * fmath::atan2(2.0 * m12, m11 - m22);
-        let (c, s) = (Ivl::from(fmath::cos(angle)), Ivl::from(fmath::sin(angle)));
-        let along =
-            |c: Ivl, s: Ivl| (h[0] * c * c + two * h[1] * c * s + h[2] * s * s) / (c * c + s * s);
-        let (p, q) = (along(c, s), along(Ivl::from(0.0) - s, c));
+        let [p, _, q] = along_its_axes(h);
         let least = p.lo.min(-q.hi);
         (least > 0.0).then(|| {
             let l = Ivl::from(least);
@@ -413,11 +407,11 @@ fn passes(
     // the disc is about the tangency: what of it lies about `at`
     let held = (wide - off).lo.max(0.0);
     // about `at`, `off` from where the terms are read; the rim's points, on the surfaces, stand
-    // over the plane's between nine tenths of `held` and `held`
+    // over the plane's between 0.95 of `held` and `held`
     let m = slope + most(h) * off;
     let g = gap * (one + slope) + m * off;
-    let low = (slope + most(own) * wide).hi <= 0.4;
-    let held = if low && four_ways(h, g, m, 0.9 * held) {
+    let low = (slope + most(own) * wide).hi <= 0.3;
+    let held = if low && four_ways(h, g, m, 0.95 * held) {
         held
     } else {
         0.0
@@ -425,18 +419,33 @@ fn passes(
     (part.hi <= res).then_some((far.hi, held, over.map(|c| c.holds)))
 }
 
+/// The form `h` read along the principal directions of its middle, a turn of the plane's axes: any two
+/// square to each other hold, and along these its cross term is about 0.
+fn along_its_axes(h: [Ivl; 3]) -> [Ivl; 3] {
+    let [m11, m12, m22] = h.map(Ivl::mid);
+    let angle = 0.5 * fmath::atan2(2.0 * m12, m11 - m22);
+    let (c, s) = (Ivl::from(fmath::cos(angle)), Ivl::from(fmath::sin(angle)));
+    let (zero, two) = (Ivl::from(0.0), Ivl::from(2.0));
+    let size = c * c + s * s;
+    let along = |c: Ivl, s: Ivl| (h[0] * c * c + two * h[1] * c * s + h[2] * s * s) / size;
+    let across = ((h[2] - h[0]) * c * s + h[1] * (c * c - s * s)) / size;
+    [along(c, s), across, along(zero - s, c)]
+}
+
 /// Whether the zeros of a function `f` over the plane cross every circle about the origin from `r`
-/// to `r / 0.9` exactly four times: `f` is at most `g` at the origin, its gradient at most `m`, and
-/// its Hessian in `h` over the disc.
+/// to any farther one in the disc exactly four times: `f` is at most `g` at the origin, its gradient at most `m`, and
+/// its Hessian in `h` over the disc. Read along `h`'s own axes ([`along_its_axes`]), where `f` is
+/// farthest from 0 and an enclosure of it over a range of directions tightest.
 ///
 /// Round the square of directions `(1, t)`, `(-t, 1)`, `(-1, -t)`, `(t, -1)`, over each short range
 /// of `t` either `f` has one sign, or it only grows or only falls along the circle. Between two
 /// ranges of a sign it then has one zero where the signs differ and none where they do not.
-fn four_ways([h11, h12, h22]: [Ivl; 3], g: Ivl, m: Ivl, r: f64) -> bool {
+fn four_ways(h: [Ivl; 3], g: Ivl, m: Ivl, r: f64) -> bool {
     const SIDE: u32 = 32;
     if r.is_nan() || r <= 0.0 {
         return false;
     }
+    let [h11, h12, h22] = along_its_axes(h);
     let sign = |x: Ivl| i32::from(x.lo > 0.0) - i32::from(x.hi < 0.0);
     let (zero, one, half, r) = (Ivl::from(0.0), Ivl::from(1.0), Ivl::from(0.5), Ivl::from(r));
     let within = |x: Ivl| Ivl {

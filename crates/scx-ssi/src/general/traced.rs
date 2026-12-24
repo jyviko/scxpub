@@ -8,7 +8,7 @@ use scx_curve::{Curve, Curve2};
 use scx_num::cert::{Cert, Claim, Method, Owed, Reads};
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
-use scx_num::vector3d::Point3;
+use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::NurbsCurve;
 
 use super::net::up;
@@ -210,15 +210,38 @@ pub struct Branch {
 }
 
 impl Branch {
-    /// Points of the curve in order: at its knots and halfway between them.
-    pub(super) fn through(&self) -> Vec<Point3> {
+    /// Where the curve crosses the sphere of radius `r` about `at`, from `at`: read between its points
+    /// at its knots and halfway between them, each crossing halved down to a thousandth of `r`.
+    pub(super) fn crosses(&self, at: Point3, r: f64) -> Vec<Vec3> {
         let mut ts = self.curve.knot_vector().knots().to_vec();
         ts.dedup();
         let c = Curve::Nurbs(self.curve.clone());
         let mids = ts.iter().zip(ts.iter().skip(1)).map(|(a, b)| 0.5 * (a + b));
         let mut all: Vec<f64> = mids.chain(ts.iter().copied()).collect();
         all.sort_by(f64::total_cmp);
-        all.into_iter().map(|t| c.point(t)).collect()
+        let out = |t: f64| c.point(t) - at;
+        let mut found = Vec::new();
+        for (&lo, &hi) in all.iter().zip(all.iter().skip(1)) {
+            let (mut lo, mut hi) = (lo, hi);
+            let inside = |t: f64| out(t).length() <= r;
+            let starts = inside(lo);
+            if starts == inside(hi) {
+                continue;
+            }
+            loop {
+                let m = 0.5 * (lo + hi);
+                if (out(hi) - out(lo)).length() <= 1e-3 * r || m <= lo || m >= hi {
+                    break;
+                }
+                if inside(m) == starts {
+                    lo = m;
+                } else {
+                    hi = m;
+                }
+            }
+            found.push(out(hi));
+        }
+        found
     }
 }
 
