@@ -132,7 +132,7 @@ pub use replace::{
     Fit, GapCause, Offsetting, ReplaceRefusal, ReplaceUnsupported, Replaced, replace_faces,
     replace_faces_crossing, replace_faces_given, replace_faces_opened, touching_loops_hold,
 };
-pub use seams::ball::ball_run_on;
+pub use seams::ball::{ball_in_one, ball_run_on};
 pub use seams::poles::{poles_off_rims, restore_sphere_cap};
 pub use subdivide::{KnotLines, SubdivideError, SubdivideRefusal, Subdivided, subdivide_face};
 pub use swept::moved_through;

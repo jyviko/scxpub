@@ -12,7 +12,7 @@
 //! is not left in the way of the wall's new rim), before the faces of [`crate::drop`] go. Decided up
 //! front from the faces, for a ball with its poles anywhere (row `PF7666`). The route is the same
 //! whichever of the two the wall reaches, so the shell changes smoothly with the height of the cut
-//! and not at all with how the dome is split (`crate::shell::one_dome` joins it first).
+//! and not at all with how the dome is split (`crate::shell::one_opening` joins it first).
 //!
 //! The pin stops the wall at the tangent circle for a cut up to 13.1 of the ball's 15 and runs it
 //! on for one at 13.5 (its `a_split_dome_cut_off_below_the_crossing_is_bridged_as_a_whole_one`,

@@ -171,31 +171,41 @@ fn a_wall_under_a_leaning_cut_runs_up_to_it() {
     assert!(found.is_empty(), "{}", found.join("\n"));
 }
 
-/// The cut dome in two faces opens as one does.
+/// The cut dome in several faces opens as one does: across, leaning, in halves, in halves and then
+/// across (row PF7876), wherever the ball's poles are.
 #[test]
-fn a_cut_dome_in_two_faces_opens_as_one() {
+fn a_cut_dome_in_several_faces_opens_as_one() {
     let mut found = Vec::new();
-    let across = [
-        ("across", [0.0, 0.0, 11.0], [0.0, 0.0, 1.0]),
-        ("leaning", [0.0, 0.0, 11.0], [-0.1, 0.0, 1.0]),
+    let across = ([0.0, 0.0, 11.0], [0.0, 0.0, 1.0]);
+    let halves = ([0.3, 0.0, 0.0], [1.0, 0.0, 0.0]);
+    let splits = [
+        ("across", vec![across]),
+        ("leaning", vec![([0.0, 0.0, 11.0], [-0.1, 0.0, 1.0])]),
+        ("halves", vec![halves]),
+        ("halves, then across", vec![halves, across]),
+        ("across, then halves", vec![across, halves]),
     ];
-    for (what, at, n) in across {
-        for cut in [12.0, 13.5] {
-            let b = capsule((0.0, 0.0), cut);
-            let domes: Vec<FaceId> = b
-                .faces()
-                .filter(|f| matches!(f.surface(), Surface::Sphere(_)))
-                .map(scx_brep::Face::id)
-                .collect();
-            let plane = Surface::Plane(Plane::new(frame(at, n, [0.3, 1.0, 0.1])));
-            let b = with_cx(|cx| split_faces(&b, &domes, &[Tool::Surface(&plane)], cx))
-                .unwrap()
-                .body;
-            let open = top(&b);
-            assert_eq!(open.len(), 3, "{what}");
-            let faces = if cut < 13.0 { 6 } else { 5 };
-            let why = wrong(&b, &open, 1.0, volume_of(1.0, cut), faces);
-            found.extend(why.map(|w| format!("{what}, cut {cut}: {w}")));
+    for (what, planes) in splits {
+        for ball in [(0.0, 0.0), (0.4, 2.0), (1.2, 0.0), (FRAC_PI_2, 0.6131)] {
+            for cut in [12.0, 13.5] {
+                let mut b = capsule(ball, cut);
+                for &(at, n) in &planes {
+                    let domes: Vec<FaceId> = b
+                        .faces()
+                        .filter(|f| matches!(f.surface(), Surface::Sphere(_)))
+                        .map(scx_brep::Face::id)
+                        .collect();
+                    let plane = Surface::Plane(Plane::new(frame(at, n, [0.3, 1.0, 0.1])));
+                    b = with_cx(|cx| split_faces(&b, &domes, &[Tool::Surface(&plane)], cx))
+                        .unwrap()
+                        .body;
+                }
+                let open = top(&b);
+                assert!(open.len() > 2 * planes.len(), "{what}");
+                let faces = if cut < 13.0 { 6 } else { 5 };
+                let why = wrong(&b, &open, 1.0, volume_of(1.0, cut), faces);
+                found.extend(why.map(|w| format!("{what}, ball {ball:?}, cut {cut}: {w}")));
+            }
         }
     }
     assert!(found.is_empty(), "{}", found.join("\n"));

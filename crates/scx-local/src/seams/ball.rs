@@ -313,7 +313,7 @@ pub fn ball_run_on(
         return Ok(None);
     };
     let mut draft = body.edit();
-    let Ok(laying) = read(&draft, dome, &own, zone) else {
+    let Ok(laying) = read(&draft, &[dome], &own, zone) else {
         return Ok(None);
     };
     let edit = || -> Result<(), LocalDefect> {
@@ -331,15 +331,7 @@ pub fn ball_run_on(
                 draft.remove_vertex(v).ok_or_else(|| absent(v.into()))?;
             }
         }
-        let written = if fits {
-            let (proofs, mut budget) = (cx.settings.proofs, cx.budget());
-            draft
-                .write_pcurves_fitting(dome, cx.doc, proofs, &mut budget, cx.stop)
-                .map(|_| ())
-        } else {
-            draft.write_pcurves(dome, cx.doc)
-        };
-        written.map_err(LocalDefect::Pcurves)
+        pcurves(&mut draft, dome, fits, cx)
     };
     let made = edit().and_then(|()| {
         let made = draft.finish(cx.doc);
@@ -352,6 +344,81 @@ pub fn ball_run_on(
             cause: Box::new(cause),
         }),
     })
+}
+
+/// Writes the pcurves of ball `g` as [`write`] says: fitted where `fits`, else in closed form.
+fn pcurves(draft: &mut Draft, g: FaceId, fits: bool, cx: &Cx<'_>) -> Result<(), LocalDefect> {
+    if fits {
+        let (proofs, mut budget) = (cx.settings.proofs, cx.budget());
+        draft
+            .write_pcurves_fitting(g, cx.doc, proofs, &mut budget, cx.stop)
+            .map(|_| ())
+    } else {
+        draft.write_pcurves(g, cx.doc)
+    }
+    .map_err(LocalDefect::Pcurves)
+}
+
+/// The faces `pieces` of `draft`, which lie on one stored sphere, made the first of them (row
+/// `PF7876`): the ball's part that their rims bound, with the ball's own seam laid on it, whatever
+/// the edges between the pieces were. The corners those leave on the rims stay. `false`, and nothing
+/// changed, where the pieces part different shells, an edge of theirs has more than two fins, or the
+/// rims are not what [`read`] takes.
+///
+/// # Errors
+///
+/// [`LocalError::Defect`] where those tests take the pieces and the edit then fails;
+/// [`LocalError::Stopped`] where the caller stopped it.
+pub fn ball_in_one(
+    draft: &mut Draft,
+    pieces: &BTreeSet<FaceId>,
+    cx: &Cx<'_>,
+) -> Result<bool, LocalError> {
+    let zone = cx.doc.resolution().zone().mm();
+    let faces: Vec<FaceId> = pieces.iter().copied().collect();
+    let (Some(own), Some(&g)) = (between(draft, pieces), faces.first()) else {
+        return Ok(false);
+    };
+    let Ok(laying) = read(draft, &faces, &own, zone) else {
+        return Ok(false);
+    };
+    let edit = || -> Result<(), LocalDefect> {
+        for &f in faces.iter().filter(|&&f| f != g) {
+            draft.merge_face(f, g).ok_or_else(|| absent(f.into()))?;
+        }
+        let fits = write(draft, g, &own, laying, zone)?;
+        pcurves(draft, g, fits, cx)
+    };
+    edit()
+        .map(|()| true)
+        .map_err(|cause| match cx.stop.check() {
+            Err(_) => LocalError::Stopped,
+            Ok(()) => LocalError::Defect(cause),
+        })
+}
+
+/// The edges between the faces `pieces`, with their seams and poles; `None` where the pieces have not
+/// the same shells on their sides, or an edge of theirs has more than two fins.
+fn between(draft: &Draft, pieces: &BTreeSet<FaceId>) -> Option<BTreeSet<EdgeId>> {
+    let mut own = BTreeSet::new();
+    let mut sides = None;
+    for &f in pieces {
+        let face = draft.face(f)?.record();
+        if *sides.get_or_insert(face.sides) != face.sides {
+            return None;
+        }
+        for u in face.loops.iter().flat_map(|l| &l.uses) {
+            let edge = draft.edge(u.edge)?;
+            let collapsed = matches!(edge.geometry().shape, EdgeShape::Collapsed);
+            if collapsed || edge.fins().all(|n| pieces.contains(&n.face)) {
+                own.insert(u.edge);
+            }
+            if edge.fins().count() > 2 {
+                return None;
+            }
+        }
+    }
+    Some(own)
 }
 
 /// The seam and pole edges of `dome` with the edges of `flats`; `None` where one of those is not on
@@ -388,24 +455,26 @@ fn absent(entity: Entity) -> LocalDefect {
     LocalDefect::Absent(Absent { entity })
 }
 
-/// The seam of ball `g` read from where its rims lie in `draft`, whose loops may still hold the
-/// edges `own` that [`write`] takes out.
+/// The seam of the ball that the faces `on` are of, read from where their rims lie in `draft`, whose
+/// loops may still hold the edges `own` that [`write`] takes out.
 pub(crate) fn read(
     draft: &Draft,
-    g: FaceId,
+    on: &[FaceId],
     own: &BTreeSet<EdgeId>,
     zone: f64,
 ) -> Result<Laying, Unlaid> {
-    let face = draft.face(g).ok_or(Unlaid::Rims)?;
-    let Surface::Sphere(sphere) = face.surface() else {
-        return Err(Unlaid::Rims);
-    };
-    let ball = Ball::of(sphere).ok_or(Unlaid::Rims)?;
-    let real: Vec<EdgeUse> = (face.record().loops.iter())
-        .flat_map(|l| &l.uses)
-        .filter(|u| !own.contains(&u.edge))
-        .cloned()
-        .collect();
+    let mut ball = None;
+    let mut real: Vec<EdgeUse> = Vec::new();
+    for &g in on {
+        let face = draft.face(g).ok_or(Unlaid::Rims)?;
+        let Surface::Sphere(sphere) = face.surface() else {
+            return Err(Unlaid::Rims);
+        };
+        ball = ball.or_else(|| Ball::of(sphere));
+        let uses = face.record().loops.iter().flat_map(|l| &l.uses);
+        real.extend(uses.filter(|u| !own.contains(&u.edge)).cloned());
+    }
+    let ball = ball.ok_or(Unlaid::Rims)?;
     let chains = chains(real, |e| draft.edge(e).map(|e| e.geometry().ends)).ok_or(Unlaid::Rims)?;
     let mut rims = Vec::new();
     for uses in chains {

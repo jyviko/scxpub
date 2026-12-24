@@ -238,7 +238,7 @@ fn capsule_shell(t: f64) -> f64 {
 }
 
 /// The pin's `a_capsule_open_at_a_split_dome_keeps_the_dome_up_to_the_inner_wall`, without its
-/// count of the faces left and its halves split again across: scx gives the whole dome's result (`shell_open_smooth.rs`).
+/// count of the faces left: scx gives the whole dome's result (`shell_open_smooth.rs`).
 #[test]
 fn a_capsule_open_at_a_dome_split_any_way_opens_as_one_does() {
     let flat = |z: f64| ([0.0, 0.0, z], [0.0, 0.0, 1.0]);
@@ -250,6 +250,18 @@ fn a_capsule_open_at_a_dome_split_any_way_opens_as_one_does() {
         ("on both sides", vec![flat(14.0), flat(12.0)], 3),
         ("leaning", vec![([0.0, 0.0, 12.5], [-0.3, 0.0, 1.0])], 2),
         ("halves", vec![halves], 2),
+        ("halves, then across", vec![halves, flat(12.5)], 4),
+        ("across, then halves", vec![flat(12.5), halves], 4),
+        (
+            "across at both ends of the wall",
+            vec![halves, flat(13.0)],
+            4,
+        ),
+        (
+            "quarters",
+            vec![halves, ([0.0, 0.2, 0.0], [0.0, 1.0, 0.0])],
+            4,
+        ),
     ] {
         for seam in SEAMS {
             for t in [1.0, 2.0] {
