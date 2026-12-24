@@ -156677,8 +156677,11 @@ of a chamfer face and a corner patch undecided (`SsiRefused`, `Unresolved`), up 
   distance from them has no curve to score and is no touch. It was left out, and a pair with nothing else read as clean. It now leaves
   the pair unsettled (PF7236's path): a proved crossing beside it is found, and with none the pair is undecided for its precision.
   `Branch::withheld` names why no place is claimed: `Displaced` (here) or `Strip` (PF3776, a place within the coincidence of both
-  stored surfaces). Only the first unsettles a pair. Read both ways, the full suite lost five clean bodies near the origin, whose faces
-  meet in a strip along the edge they share (four STEP ellipsoids cut by a plane, a pipe past a lone bend's axis).
+  stored surfaces). Only the first unsettles a pair.
+- The census found five clean bodies near the origin made undecided by that, each a crossing the new proof could have placed and did
+  not. Four cut ellipsoids: a pcurve across the seam of a net with a period was read as past its domain, on the end piece continued,
+  where the net repeats; it is now read where it repeats (`Moved::firsts`). A pipe past a lone bend's axis: a span microns from a pole
+  was tested at the whole branch's residual; a halved span's residual is now proved over the span.
 - An empty answer stays a proof: pieces are dropped only where they are apart by more than the coincidence.
 - Not changed: a pair with no such side is answered bit for bit as before; what an ordinary net's move rounds is stated in the
   module doc and not added.
@@ -156692,5 +156695,5 @@ of a chamfer face and a corner patch undecided (`SsiRefused`, `Unresolved`), up 
   undecided. It does so with the move by the points put back too, with the same pairs. The poles are one point there, bit
   for bit; what else parts is not known.
 - sampled: none. retries: none. slow-downs: four sides compared a rational net moved, once a frame; a net with such a side is
-  formed twice. A pair with one pays a Krawczyk test a span of each crossing branch, on up to 5 boxes and 8 halvings where it does not
-  close, charged a unit each.
+  formed twice. A pair with one pays a Krawczyk test a span of each crossing branch, on up to 5 boxes; where it does not close, up to 8
+  halvings, each with two gap searches.

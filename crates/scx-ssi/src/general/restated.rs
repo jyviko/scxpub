@@ -38,21 +38,28 @@
 //! ([`Certificate::read`]) it is as good as that reading, whose proof stays owed under the arm's
 //! own tag. Nothing here proves a residual again.
 //!
+//! A span the test does not close on is halved, and each half's residuals are proved again over
+//! it by the certified gap search: the certificate's hold over the whole branch, and beside a
+//! pole, where a surface turns over in microns, that is far more than the span is off.
+//!
 //! # Past the domain
 //!
-//! `|d| <= off` holds inside the net's domain, where the basis is positive. A pcurve may be
+//! `|d| <= off` holds inside the net's domain, where the basis is positive. Along a direction
+//! with a period a net repeats past its domain, so a box there is read where it repeats
+//! ([`Moved::firsts`]) and nothing is past it. Along any other a pcurve may be
 //! continued past it on the end piece, and there the bound is larger ([`Moved::over`]): what is
 //! added to a residual is the bound over the pcurve's own image, `off` itself where that lies in the domain.
 
 use scx_curve::{Curve, Curve2};
 use scx_num::budget::{Budget, Stop};
+use scx_num::extent1d::Extent1d;
 use scx_num::interval::{Ivl, round_up};
 use scx_num::units::{Accuracy, Length};
 use scx_num::vector3d::Vec3;
 use scx_nurbs::{Approach, KnotVector};
 use scx_nurbs_surface::ParamAxis;
-use scx_surface::Surface;
 use scx_surface::patch::{Jet1, Patch};
+use scx_surface::{Aim, GapError, Surface, pcurve_edge_gap};
 
 use super::march::{inv4, jacobian, radius, reach};
 use super::net::up;
@@ -72,8 +79,8 @@ const BOXES: u32 = 5;
 /// docs). The same bits where neither is moved.
 ///
 /// perf: a Krawczyk test a span of every crossing branch, four surface jets each, on up to
-/// [`BOXES`] boxes and halved up to [`HALVINGS`] times where a span does not close; only for a pair one of whose nets has a side kept a
-/// point, away from the origin.
+/// [`BOXES`] boxes; where a span does not close it is halved, up to [`HALVINGS`] times, with a gap search a half
+/// and side. Only for a pair one of whose nets has a side kept a point and is moved.
 ///
 /// # Errors
 ///
@@ -193,16 +200,22 @@ fn reached(
     ts.retain(|t| (lo..=hi).contains(t));
     ts.sort_by(f64::total_cmp);
     ts.dedup();
-    let mut spans: Vec<([f64; 2], u32)> = ts
+    let mut spans: Vec<([f64; 2], u32, [f64; 2])> = ts
         .windows(2)
         .filter_map(|w| match w {
-            [a, b] => Some(([*a, *b], 0)),
+            [a, b] => Some(([*a, *b], 0, on)),
             _ => None,
         })
         .collect();
     let curve = Curve::Nurbs(b.curve.clone());
+    let scale = b
+        .curve
+        .points()
+        .iter()
+        .flatten()
+        .fold(0.0_f64, |m, x| m.max(x.abs()));
     let mut worst = 0.0_f64;
-    while let Some(([t0, t1], depth)) = spans.pop() {
+    while let Some(([t0, t1], depth, on)) = spans.pop() {
         stop.check()?;
         budget.charge(1)?;
         if let Some(by) = over([t0, t1], (&curve, &b.pcurves), moved, on, budget)? {
@@ -213,9 +226,36 @@ fn reached(
         if depth == HALVINGS || !(t0 < mid && mid < t1) {
             return Ok(None);
         }
-        spans.extend([([t0, mid], depth + 1), ([mid, t1], depth + 1)]);
+        for half in [[t0, mid], [mid, t1]] {
+            let mut on = on;
+            for ((on, p), m) in on.iter_mut().zip(&b.pcurves).zip(moved) {
+                *on = residual_over(m.s, p, &curve, half, (*on, scale), budget, stop);
+            }
+            spans.push((half, depth + 1, on));
+        }
     }
     Ok(worst.is_finite().then_some(worst))
+}
+
+/// The residual of the pcurve `p` over the parameters `[t0, t1]`, at most the `on` that holds of
+/// it over more. A search that ends early gives what it proved.
+fn residual_over(
+    s: &Surface,
+    p: &Curve2,
+    curve: &Curve,
+    [t0, t1]: [f64; 2],
+    (on, scale): (f64, f64),
+    budget: &mut Budget,
+    stop: &Stop,
+) -> f64 {
+    let Some(over) = Extent1d::new(t0, t1).filter(|_| on > 0.0) else {
+        return on;
+    };
+    let aim = Aim::near_at(on / 16.0, scale);
+    match pcurve_edge_gap(s, p, curve, &over, aim, budget, stop) {
+        Ok(g) | Err(GapError::Undecided { reached: g, .. }) => on.min(g.upper()),
+        Err(_) => on,
+    }
 }
 
 /// [`reached`] over the parameters `[t0, t1]`: `None` where the test does not close on it.
@@ -241,9 +281,7 @@ fn over(
         let e = p.enclose_over(t0, t1);
         [e.x, e.y]
     });
-    let (sa, sb) = (ma.s, mb.s);
-    let mut firsts = |s: &Surface, [u, v]: [Ivl; 2]| Patch::jet1_over_pieces(s, u, v, budget);
-    let (Some(ja), Some(jb)) = (firsts(sa, xa)?, firsts(sb, xb)?) else {
+    let (Some(ja), Some(jb)) = (ma.firsts(xa, budget)?, mb.firsts(xb, budget)?) else {
         return Ok(None);
     };
     let mid = |v: Vec3<Ivl>| v.map(Ivl::mid);
@@ -280,7 +318,7 @@ fn over(
         if !(da.at <= oa && db.at <= ob) {
             return Ok(None);
         }
-        let (Some(ja), Some(jb)) = (firsts(sa, wa)?, firsts(sb, wb)?) else {
+        let (Some(ja), Some(jb)) = (ma.firsts(wa, budget)?, mb.firsts(wb, budget)?) else {
             return Ok(None);
         };
         let (ja, jb) = (da.partials(&ja), db.partials(&jb));
@@ -389,6 +427,8 @@ struct Axis {
     degree: usize,
     /// The narrowest piece's width.
     narrowest: f64,
+    /// Whether the net repeats past the domain.
+    repeats: bool,
 }
 
 impl<'a> Moved<'a> {
@@ -400,7 +440,7 @@ impl<'a> Moved<'a> {
                         .iter()
                         .fold([f64::INFINITY, 0.0], |[a, b], &w| [w.min(a), w.max(b)])
                 });
-                let axis = |a: ParamAxis| Axis::of(n.knot_vector(a));
+                let axis = |a: ParamAxis| Axis::of(n.knot_vector(a), n.period(a).is_some());
                 Some(Spread {
                     weights,
                     axes: [axis(ParamAxis::U), axis(ParamAxis::V)],
@@ -425,6 +465,26 @@ impl<'a> Moved<'a> {
         }
         let e = p.enclose_over(t0, t1);
         self.over([e.x, e.y]).map_or(f64::INFINITY, |d| d.at)
+    }
+
+    /// The surface's first partials over the box `uv`, read where the net repeats along a
+    /// direction with a period (its patches continue the end piece there, which is not the net).
+    fn firsts(&self, [u, v]: [Ivl; 2], budget: &mut Budget) -> Result<Option<Jet1>, SsiError> {
+        let one =
+            |u: Ivl, v: Ivl, budget: &mut Budget| Patch::jet1_over_pieces(self.s, u, v, budget);
+        let Some(Spread { axes: [au, av], .. }) = self.net else {
+            return Ok(one(u, v, budget)?);
+        };
+        let mut hull: Option<Jet1> = None;
+        for u in au.home(u) {
+            for v in av.home(v) {
+                let Some(j) = one(u, v, budget)? else {
+                    return Ok(None);
+                };
+                hull = Some(hull.map_or(j, |h| h.hull(&j)));
+            }
+        }
+        Ok(hull)
     }
 
     /// The displacement over the box `uv`; `None` where the weight is not proved positive on it.
@@ -474,7 +534,7 @@ impl<'a> Moved<'a> {
 }
 
 impl Axis {
-    fn of(kv: &KnotVector) -> Self {
+    fn of(kv: &KnotVector, repeats: bool) -> Self {
         let d = kv.domain();
         let narrowest = kv
             .knots()
@@ -488,19 +548,49 @@ impl Axis {
             domain: [d.min(), d.max()],
             degree: kv.degree(),
             narrowest,
+            repeats,
         }
     }
 
     fn holds(&self, t: f64) -> bool {
         let [lo, hi] = self.domain;
-        (lo..=hi).contains(&t)
+        self.repeats || (lo..=hi).contains(&t)
+    }
+
+    /// The parts of the domain `t` is read on: itself, or where the net repeats the parts a
+    /// whole number of periods brings it to, one either side of the domain's end where it spans it.
+    fn home(&self, t: Ivl) -> Vec<Ivl> {
+        let [lo, hi] = self.domain;
+        if !self.repeats || (lo <= t.lo && t.hi <= hi) {
+            return vec![t];
+        }
+        let period = Ivl::from(hi) - Ivl::from(lo);
+        let turns = ((t.lo - lo) / period.mid()).floor();
+        let at = t - Ivl::from(turns) * period;
+        if !(at.is_finite() && at.hi - at.lo < period.lo) {
+            return vec![Ivl::new(lo, hi)];
+        }
+        // `at` starts in the domain but for the rounding of the move.
+        let mut parts = Vec::with_capacity(3);
+        for k in [-1.0, 0.0, 1.0] {
+            let p = at + Ivl::from(k) * period;
+            let (l, h) = (p.lo.max(lo), p.hi.min(hi));
+            if l <= h {
+                parts.push(Ivl::new(l, h));
+            }
+        }
+        parts
     }
 
     /// Over `t`, on any piece or the end pieces continued: the most the basis sums to in
     /// magnitude, and `2 p / h` for the narrowest piece.
     fn over(&self, t: Ivl) -> Option<(f64, f64)> {
         let [lo, hi] = self.domain;
-        let past = (lo - t.lo).max(t.hi - hi).max(0.0);
+        let past = if self.repeats {
+            0.0
+        } else {
+            (lo - t.lo).max(t.hi - hi).max(0.0)
+        };
         #[allow(clippy::cast_precision_loss)]
         let p = self.degree as f64;
         let sum = if past == 0.0 {
@@ -567,6 +657,28 @@ mod tests {
                 assert!(by >= apart && by < 4.0 * apart, "{past}: {by} {apart}");
             }
         }
+        // a direction with a period has no end: the seam's far side, and a box across it
+        let wrapped = Axis {
+            domain: [0.0, 1.0],
+            degree: 2,
+            narrowest: 0.25,
+            repeats: true,
+        };
+        assert_eq!(wrapped.over(Ivl::new(-0.1, 0.1)).unwrap().0, 1.0);
+        let near = |got: Vec<Ivl>, want: &[[f64; 2]]| {
+            assert_eq!(got.len(), want.len(), "{got:?}");
+            for (g, [l, h]) in got.iter().zip(want) {
+                assert!(
+                    (g.lo - l).abs() < 1e-14 && (g.hi - h).abs() < 1e-14,
+                    "{got:?}"
+                );
+            }
+        };
+        near(wrapped.home(Ivl::new(0.2, 0.3)), &[[0.2, 0.3]]);
+        near(wrapped.home(Ivl::new(-0.3, -0.2)), &[[0.7, 0.8]]);
+        near(wrapped.home(Ivl::new(-0.1, 0.1)), &[[0.0, 0.1], [0.9, 1.0]]);
+        near(wrapped.home(Ivl::new(0.9, 1.1)), &[[0.0, 0.1], [0.9, 1.0]]);
+        near(wrapped.home(Ivl::new(-0.6, 0.6)), &[[0.0, 1.0]]);
         // the weight runs out before u = 2
         assert_eq!(along(0.5, -1.5)[0], f64::INFINITY);
     }
