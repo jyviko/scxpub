@@ -61,6 +61,7 @@ use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::interval::Ivl;
 use scx_num::math::Affine;
+use scx_num::ring::Ring;
 use scx_num::trig::{Ranged, Trig};
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
@@ -291,7 +292,7 @@ impl DraftWall {
         )
     }
 
-    /// [`DraftWall::column`] over a box jet in `u` of total order `W - 1`, from one reading
+    /// [`DraftWall::column`] over the box `u` as a jet of total order `W - 1`, from one reading
     /// of the generator in a jet `V = W + 1` (one order higher): its point is that jet to
     /// order `W - 1` and `G'` its `u` partial, exact to the same order. [`DraftWall::column`]
     /// reads the generator in a dual of jets, which carries `G` and `G'` as two jets of
@@ -299,20 +300,27 @@ impl DraftWall {
     /// enclosures over its boxes are most of a drafted spline wall's build).
     pub(crate) fn column_jet<const V: usize, const W: usize>(
         &self,
-        u: BoxJet<V>,
+        u: Ivl,
         near: f64,
     ) -> (Point3<BoxJet<W>>, Vec3<BoxJet<W>>) {
-        self.line_of(self.profile.point_on(u, near, Approach::Above))
+        self.line_of::<V, W>(self.profile.box_jet(u, near))
     }
 
-    /// The wall's line from the generator's point as a jet in `u` of one order more.
+    /// The wall's line from the generator's point as a jet in `u` of one order more:
+    /// [`Self::rise`] with one reciprocal root in place of a root and a division for each
+    /// coordinate, each of which composes a series with the jet (PF8349).
     fn line_of<const V: usize, const W: usize>(
         &self,
         g: Point3<BoxJet<V>>,
     ) -> (Point3<BoxJet<W>>, Vec3<BoxJet<W>>) {
-        self.rise(
+        let gp = Vec3::new(g.x.partial(0), g.y.partial(0), g.z.partial(0));
+        let k = self.up.as_vec().map(Ring::lift);
+        let c = k.cross(gp);
+        let r = c.dot(c).recip_sqrt();
+        let n = (c * r).map(|x| x.clip(-1.0, 1.0));
+        (
             Point3::new(g.x.to_order(), g.y.to_order(), g.z.to_order()),
-            Vec3::new(g.x.partial(0), g.y.partial(0), g.z.partial(0)),
+            k + n * Ring::lift(self.slope),
         )
     }
 
@@ -388,12 +396,12 @@ impl DraftWall {
     }
 
     /// [`DraftWall::column_over`] of a conic or line generator over `u`, within the arc that
-    /// holds `near`: its closed form read over `u` in a series of the second order, whose
-    /// coefficients enclose `G`, `G'` and `G''` there.
+    /// holds `near`: its jet over `u` to the second order ([`Profile::box_jet`]), which
+    /// encloses `G`, `G'` and `G''` there.
     pub(crate) fn closed_column_over(&self, u: Ivl, near: f64) -> (Point3<D1<Ivl>>, Vec3<D1<Ivl>>) {
-        let x = Ser::<Ivl, 3>::variable(u, Ivl::from(1.0), 0, 2);
-        let g = self.profile.point_on(x, near, Approach::Above);
-        let d = |i: usize| Vec3::new(g.x.partial(i, 0), g.y.partial(i, 0), g.z.partial(i, 0));
+        let g = self.profile.box_jet::<3>(u, near);
+        let j = BoxJet::partials::<3, 2>(&[g.x, g.y, g.z]);
+        let d = |i: usize| Vec3::from_array(j.get(i, 0).unwrap_or([Ivl::whole(); 3]));
         let p = d(0);
         self.column_over(Point3::new(p.x, p.y, p.z), d(1), d(2))
     }
@@ -713,18 +721,14 @@ impl SurfaceFn<3> for Source<'_> {
     /// infinite and the search halved `v` as well as `u` (row `PF2052`).
     fn partials_over(&self, u: Ivl, v: Ivl) -> SurfaceJet<[Ivl; 3], 3> {
         let (lo, hi) = u.ends();
-        let (g, w) = self
-            .wall
-            .column_jet::<5, 4>(BoxJet::variable(u, 0), lo + (hi - lo) / 2.0);
+        let (g, w) = self.wall.column_jet::<5, 4>(u, lo + (hi - lo) / 2.0);
         let p = self.wall.at(g, w, BoxJet::variable(v, 1));
         affine_in_v(&BoxJet::partials(&[p.x, p.y, p.z]))
     }
 
     /// As [`Source::partials_over`], at the point.
     fn partials_at(&self, u: f64, v: f64) -> SurfaceJet<[Ivl; 3], 2> {
-        let (g, w) = self
-            .wall
-            .column_jet::<4, 3>(BoxJet::variable(Ivl::from(u), 0), u);
+        let (g, w) = self.wall.column_jet::<4, 3>(Ivl::from(u), u);
         let p = self.wall.at(g, w, BoxJet::variable(Ivl::from(v), 1));
         affine_in_v(&BoxJet::partials(&[p.x, p.y, p.z]))
     }

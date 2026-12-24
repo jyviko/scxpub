@@ -99,7 +99,7 @@ impl DraftWall {
                 {
                     return None;
                 }
-                c.point(BoxJet::variable(u, 0), lo)
+                c.box_jet(u, lo)
             }
             Shape::Nurbs(n) => {
                 let kv = n.knot_vector();
