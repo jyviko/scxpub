@@ -272,6 +272,7 @@ pub struct MadeFace {
 /// is no face-face roll and is not recorded as one.
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
+#[allow(clippy::large_enum_variant)] // one a made face, and nearly every one is `Rolled`: a box would save nothing
 pub enum MadeBlend {
     /// The ball between two supports: the blend definition.
     Rolled(Blend),
@@ -3833,13 +3834,14 @@ fn unhonoured_setbacks(
     let plan = if planned {
         let mut budget = cx.budget();
         let tolerance = cx.doc.resolution().approx();
-        let plan = crate::plan::plan_under(
+        let plan = crate::plan::plan_as(
             plan_body,
             plan_asks,
             tolerance,
             &mut budget,
             cx.stop,
             cx.settings.proofs,
+            cx.promotes(),
         );
         cx.scratch.note_charged(budget.used());
         match plan {
@@ -7754,13 +7756,14 @@ fn folds_past_fit(
     }
     let mut budget = cx.budget();
     let tolerance = cx.doc.resolution().approx();
-    match crate::plan::plan_under(
+    match crate::plan::plan_as(
         body,
         &past,
         tolerance,
         &mut budget,
         cx.stop,
         cx.settings.proofs,
+        cx.promotes(),
     ) {
         Ok(p) => Ok(p.rolled_over().iter().all(|s| s.edge != edge)),
         Err(PlanError::Exhausted(x)) => Err(InsertError::Exhausted(x)),
@@ -8438,6 +8441,7 @@ fn past_rims(
         budget,
         cx.stop,
         cx.settings.proofs,
+        cx.promotes(),
     );
     let plan = match planned {
         Ok(plan) => plan,
@@ -8717,6 +8721,7 @@ fn tied_chamfers(
         budget,
         cx.stop,
         cx.settings.proofs,
+        cx.promotes(),
     )
     .ok()?;
     let carried: Vec<EdgeId> = crossing_bands(body, &plan, asks, false, tol)
@@ -8841,6 +8846,7 @@ fn blend_at_limit(
         &mut budget,
         cx.stop,
         cx.settings.proofs,
+        cx.promotes(),
     )
     .map_err(InsertError::Plan)?;
     let mut each = asks
@@ -10063,14 +10069,21 @@ fn unroomed(
     budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Option<crate::crease_trim::Creased>, InsertError> {
-    let past =
-        match crate::plan::plan_past(body, asks, tolerance, budget, cx.stop, cx.settings.proofs) {
-            Ok(p) => p,
-            Err(e @ (PlanError::Exhausted(_) | PlanError::Stopped)) => {
-                return Err(InsertError::Plan(e));
-            }
-            Err(_) => return Ok(None),
-        };
+    let past = match crate::plan::plan_past(
+        body,
+        asks,
+        tolerance,
+        budget,
+        cx.stop,
+        cx.settings.proofs,
+        cx.promotes(),
+    ) {
+        Ok(p) => p,
+        Err(e @ (PlanError::Exhausted(_) | PlanError::Stopped)) => {
+            return Err(InsertError::Plan(e));
+        }
+        Err(_) => return Ok(None),
+    };
     crate::crease_trim::crease_trim(body, &past, kept, budget, cx)
 }
 
@@ -10088,6 +10101,7 @@ fn across_seams(
     budget: &mut Budget,
     stop: &Stop,
     proofs: Proofs,
+    promotes: bool,
 ) -> Result<Plan, InsertError> {
     let unsettled = |p: &Plan| {
         p.overflows()
@@ -10111,8 +10125,9 @@ fn across_seams(
     if !unsettled(&plan) && !off(&plan) {
         return Ok(plan);
     }
-    let again =
-        crate::plan::plan_across_seams_after(body, asks, tolerance, &plan, budget, stop, proofs);
+    let again = crate::plan::plan_across_seams_after(
+        body, asks, tolerance, &plan, budget, stop, proofs, promotes,
+    );
     match again {
         Ok(p) if !p.on_neighbours() && !unsettled(&p) && unsettled(&plan) => Ok(p),
         // row PF5771: a face rolled off in the plan before ([`Overflow::Off`]) that the plan
@@ -10149,7 +10164,9 @@ fn across_seams(
         {
             let new: Vec<Overflow> = differing(&p, &plan).copied().collect();
             let ends = crate::plan::RunOut::These(&new);
-            match crate::plan::plan_run_out(body, asks, tolerance, &p, ends, budget, stop, proofs) {
+            match crate::plan::plan_run_out(
+                body, asks, tolerance, &p, ends, budget, stop, proofs, promotes,
+            ) {
                 Ok(out) => match held_by(&out, &plan) {
                     None => Ok(out),
                     Some(o) => {
@@ -10503,6 +10520,7 @@ fn checked_plan(
         budget,
         cx.stop,
         cx.settings.proofs,
+        cx.promotes(),
     )
     .map_err(InsertError::Plan)?;
     let plan = across_seams(
@@ -10513,6 +10531,7 @@ fn checked_plan(
         budget,
         cx.stop,
         cx.settings.proofs,
+        cx.promotes(),
     )?;
     // picks of different styles carried to one planned corner (row PF5961), refused before
     // any read of a style there spends work on one of them; `swept_short` drops leaves only,
@@ -12061,6 +12080,7 @@ fn saddle_ahead(
         &mut budget,
         cx.stop,
         cx.settings.proofs,
+        cx.promotes(),
     );
     let found = match plan {
         // a corner the passes refuse beside nets does not go ahead (row PF7566)
@@ -13009,6 +13029,7 @@ fn passes(
                 budget,
                 cx.stop,
                 cx.settings.proofs,
+                cx.promotes(),
             )
             .map_err(InsertError::Plan)?;
             let mut routes_out = route(body, &plan, asks, opts, budget, cx.stop)?;
@@ -13274,6 +13295,7 @@ fn ordered_passes(
             budget,
             cx.stop,
             cx.settings.proofs,
+            cx.promotes(),
         )
         .map_err(InsertError::Plan)?;
         // the concave rounds' tangent arcs that join two convex chains of one ask (row BL32)
@@ -13314,6 +13336,7 @@ fn ordered_passes(
                 budget,
                 cx.stop,
                 cx.settings.proofs,
+                cx.promotes(),
             )
             .map_err(InsertError::Plan)?;
             // the ball's contact round the arc, read in that plan before the pass is drawn
@@ -14957,14 +14980,21 @@ fn past_side_size(
     cx: &mut Cx<'_>,
 ) -> Result<Option<InsertError>, InsertError> {
     let tolerance = cx.doc.resolution().approx();
-    let plan =
-        match crate::plan::plan_under(body, asks, tolerance, budget, cx.stop, cx.settings.proofs) {
-            Ok(p) => p,
-            Err(PlanError::Exhausted(x)) => return Err(InsertError::Exhausted(x)),
-            Err(PlanError::Stopped) => return Err(InsertError::Stopped),
-            Err(e) if e.kind() == ErrorKind::Defect => return Err(InsertError::Plan(e)),
-            Err(_) => return Ok(None),
-        };
+    let plan = match crate::plan::plan_as(
+        body,
+        asks,
+        tolerance,
+        budget,
+        cx.stop,
+        cx.settings.proofs,
+        cx.promotes(),
+    ) {
+        Ok(p) => p,
+        Err(PlanError::Exhausted(x)) => return Err(InsertError::Exhausted(x)),
+        Err(PlanError::Stopped) => return Err(InsertError::Stopped),
+        Err(e) if e.kind() == ErrorKind::Defect => return Err(InsertError::Plan(e)),
+        Err(_) => return Ok(None),
+    };
     let pasts = crate::crease::past_sides(body, &plan, asks, budget, cx)?;
     if pasts.is_empty() {
         return Ok(None);
@@ -35083,6 +35113,7 @@ mod tests {
             &mut planned,
             &stop,
             settings.proofs,
+            settings.promotes(),
         )
         .unwrap();
         let plan = super::across_seams(
@@ -35093,6 +35124,7 @@ mod tests {
             &mut planned,
             &stop,
             settings.proofs,
+            settings.promotes(),
         )
         .unwrap();
         assert!(plan.corners().iter().any(|c| c.vertex() == v(8)));

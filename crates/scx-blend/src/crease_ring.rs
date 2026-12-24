@@ -483,6 +483,7 @@ pub(crate) fn ring(
         // the trace picks the loops with the net: every fork a plan's trace takes is a decision
         // site, opened under Sample alone, so Defer keeps the certified trace
         cx.settings.proofs,
+        cx.promotes(),
     )
     .map_err(InsertError::Plan)?;
     let run = match past.chains() {
@@ -2888,6 +2889,7 @@ mod tests {
             &mut budget,
             &stop,
             Proofs::Prove,
+            false,
         )
         .unwrap();
         let [run] = past.chains()[0].trace().unwrap().runs() else {
@@ -3004,6 +3006,7 @@ mod tests {
             &mut unlimited,
             &fresh,
             Proofs::Prove,
+            false,
         )
         .unwrap();
         let faces = crate::geom::faces(&body, &past, 0, tol, NetFit::Exact, &mut unlimited, &fresh)

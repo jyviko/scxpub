@@ -6999,13 +6999,14 @@ pub fn vertex_least_setback(
     }];
     let tolerance = cx.doc.resolution().approx();
     let mut budget = cx.budget();
-    let plan = crate::plan::plan_under(
+    let plan = crate::plan::plan_as(
         body,
         &asks,
         tolerance,
         &mut budget,
         cx.stop,
         cx.settings.proofs,
+        cx.promotes(),
     )
     .map_err(LeastSetbackError::Plan)?;
     let corner = plan

@@ -457,6 +457,28 @@ fn a_half_turn_s_caps_are_told_apart_by_the_corners_that_move() {
     }
 }
 
+/// At rp 9 the tip starts past the axis, at x = 10, and its half turn ends at x = 8, against the
+/// other corners' way (PF7090): each of the two faces in the caps' plane holds rims of both
+/// sections, so one name for a whole face cannot tell them, and every pick that asks which cap an
+/// edge is on is refused by name. The corners are not counted against each other.
+#[test]
+fn a_half_turn_whose_caps_hold_rims_of_both_sections_is_unread() {
+    for edges in ["cap1", "caps", "along", "root_vertex", "hole_vertex"] {
+        let (case, n) = blend_node(&at(&[
+            ("edges", text(edges)),
+            ("path", text("arc")),
+            ("rp", num(9.0)),
+            ("ang", num(180.0)),
+        ]));
+        let got = blend_targets(&case, n, Mode::Sample).map(|(_, picked)| picked.len());
+        assert_eq!(
+            got.map_err(|e| e.name),
+            Err("lab_swept_unread".into()),
+            "{edges}"
+        );
+    }
+}
+
 /// Without a corner that moves nothing tells a half turn's caps apart, and a path that comes back
 /// to its start has none to read (PF7090): both are refused by name. A quarter turn of the same
 /// disc is read by its planes.
@@ -861,5 +883,77 @@ fn the_twisted_star_with_every_edge_rounded_is_the_rolled_balls_body() {
             m.not_made
         );
         assert!(m.findings.is_empty() && m.undecided == 0, "{twist}: {m:?}");
+    }
+}
+
+/// Rounds that take in a cap of the star swept round a bend whose axis its walls' circles reach
+/// past (PF7124): a wall revolved so is a band of a spindle torus, and with that read, the rounds
+/// along the path on it are the exact tori they are and the cap rounds end on them. Volumes by
+/// slices parallel to the cap, no kernel in them, the same to 1e-6 at two step sizes; at 10 the
+/// tip lies on the axis, and the material past the ball's contact is counted out by a second
+/// integral over the cap. With geometry promotion disabled no wall is read so and the general
+/// route decides, as it did before: it builds the same volume where the corner's walls are ring tori, and names what it
+/// cannot decide where they are not. A body reads back from its record with the same surfaces.
+#[test]
+fn cap_rounds_on_walls_past_the_bend_s_axis_are_the_derived_bodies() {
+    use scx_blend::{BlendAsk, InsertError, PlanError, Size, TraceError};
+    use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+    let doc = scx_brep::Document::default();
+    let stop = scx_num::budget::Stop::new();
+    let accuracy = scx_mass::RelAccuracy::new(1e-10).unwrap_or_else(|_| unreachable!());
+    // whether the general route builds it too
+    for (edges, rp, want, general) in [
+        ("root_vertex", 10.0, 1895.532342, false),
+        ("root_vertex", 12.0, 2274.658714, false),
+        ("root_vertex", 30.0, 5686.817946, true),
+        ("all", 12.0, 2270.376137, false),
+        ("all", 30.0, 5677.852553, false),
+    ] {
+        let (case, n) = blend_node(&at(&[
+            ("edges", text(edges)),
+            ("path", text("arc")),
+            ("rp", num(rp)),
+        ]));
+        let (body, picked) =
+            blend_targets(&case, n, Mode::Sample).unwrap_or_else(|e| panic!("{edges} {rp}: {e:?}"));
+        let ask = BlendAsk {
+            edges: picked,
+            size: Size::Radius(scx_num::units::Length::from_mm(0.2)),
+            section: scx_surface::blend::Section::Circle,
+        };
+        for disabled in [false, true] {
+            let at = format!("{edges} {rp}, promotion disabled {disabled}");
+            let set = Settings::new()
+                .with_proofs(Mode::Sample.proofs())
+                .with_geometry_promotion_disabled(disabled);
+            let mut scratch = Scratch::new();
+            let mut cx = Cx::new(&doc, &set, &mut scratch, &stop, &NoTrace);
+            let made = scx_blend::blend(&body, std::slice::from_ref(&ask), &mut cx);
+            if disabled && !general {
+                let undecided = matches!(
+                    made,
+                    Err(InsertError::Plan(PlanError::Trace {
+                        cause: TraceError::Undecided { .. },
+                        ..
+                    }))
+                );
+                assert!(undecided, "{at}: {:?}", made.map(|_| "built"));
+                continue;
+            }
+            let made = made.unwrap_or_else(|e| panic!("{at}: {e:?}"));
+            let out = &made.done.body;
+            let mut budget = scx_num::budget::Budget::unlimited();
+            let v = scx_mass::volume(out, accuracy, &mut scratch, &mut budget, &stop)
+                .unwrap_or_else(|e| panic!("{at}: {e:?}"))
+                .value;
+            assert!((v - want).abs() < 2e-5, "{at}: {v} against {want}");
+            let bytes = scx_record::encode(out).unwrap_or_else(|e| panic!("{at}: {e:?}"));
+            let back = scx_record::decode(&bytes, &doc, scx_record::Limits::default())
+                .unwrap_or_else(|e| panic!("{at}: {e:?}"));
+            assert_eq!(back.faces().count(), out.faces().count(), "{at}");
+            for (a, b) in back.faces().zip(out.faces()) {
+                assert_eq!(a.surface(), b.surface(), "{at}: face {:?}", b.id());
+            }
+        }
     }
 }
