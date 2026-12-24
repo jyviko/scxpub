@@ -160577,3 +160577,14 @@ NURBS twin. It builds now, 7783.013723 as the pin and the closed form, in Prove 
 - Right already on main: 14073 r1#3. Undecided and right: pt-1c163c6a and pt-d60cc5d5, whose operands stand 1e-5 apart, the tolerance.
 - pin-shape: none. sampled: none new. retries: none new; the run traced on is row PT10b's.
 - perf: a run traced on may go further; a net strip reads its inside, one cell where the net is written flat.
+### PF8584 as built (12-24): the kept twin of a turned ball's rim round
+
+The fillet twin `pt-e38c67c35421a03d#0` changed from one finding, `SurfaceFlaw` `InternalPole`, to three undecided pairs. This is a step forward, from PF8396; no finding or certificate was lost.
+
+- **The finding was the input's.** The ball's face box runs `3.1e-12` past the seam of its net, whose image had a knot span that long: its points coincide to `1.7e-11`, read as a pole on the inner
+  knot. PF8396 opens no such span, and the input twin now passes the Full check.
+- **The three pairs are not new.** Ball's net against each of the three round faces tangent to it, `SsiRefused` (`Untraced` twice, `Procedural` once): the same three stood beside the finding
+  before the merge, and the recorded line named only the finding. The exact body is clean. Open as row PF8610.
+- **Truth.** Closed form 21.146073410325; the exact body agrees to 4e-15, the net twin to 1.6e-6 (it could not be measured before, its check failing). Held in
+  `a_turned_balls_rim_round_holds_its_closed_form_on_the_nurbs_twin`.
+- sampled: none new. retries: none. No kernel code changed.
