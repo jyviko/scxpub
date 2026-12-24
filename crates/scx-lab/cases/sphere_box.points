@@ -748,8 +748,7 @@ point seam_band_past_nurbs
   param top_fillet 0.5
   param w 6.0
   pin {"area":null,"kind":"pin","name":"Status","node":3,"outcome":"Status","rank":0,"volume":null}
-  expect match
-  twin scx PF6154 verdict right=analytic
+  expect ahead
   twin pin PF6153 verdict right=analytic
   equivalence required the sphere and box are the same solid in either form, so both forms must round to one body face for face
 
@@ -791,8 +790,7 @@ point seam_turned_short_nurbs
   param top_fillet 0.5
   param w 6.0
   pin {"area":null,"kind":"pin","name":"BlendFailed","node":3,"outcome":"BlendFailed","rank":0,"volume":null}
-  expect match
-  twin scx PF6209 verdict right=analytic
+  expect ahead
   twin pin PF6153 verdict right=analytic
   equivalence required the sphere and box are the same solid in either form, so both forms must round to one body face for face
 
@@ -918,8 +916,7 @@ point seam_turned2_past_nurbs
   param top_fillet 0.5
   param w 6.0
   pin {"area":null,"kind":"pin","name":"Status","node":3,"outcome":"Status","rank":0,"volume":null}
-  expect match
-  twin scx PF6209 verdict right=analytic
+  expect ahead
   twin pin PF6153 verdict right=analytic
   equivalence required the sphere and box are the same solid in either form, so both forms must round to one body face for face
 
@@ -961,8 +958,7 @@ point seam_turned_w3_nurbs
   param top_fillet 0.5
   param w 3.0
   pin {"area":null,"kind":"pin","name":"Status","node":3,"outcome":"Status","rank":0,"volume":null}
-  expect match
-  twin scx PF6209 verdict right=analytic
+  expect ahead
   twin pin PF6153 verdict right=analytic
   equivalence required the sphere and box are the same solid in either form, so both forms must round to one body face for face
 
@@ -1004,8 +1000,7 @@ point seam_turned_w12_nurbs
   param top_fillet 0.5
   param w 12.0
   pin {"area":null,"kind":"pin","name":"BlendFailed","node":3,"outcome":"BlendFailed","rank":0,"volume":null}
-  expect match
-  twin scx PF6209 verdict right=analytic
+  expect ahead
   twin pin PF6153 verdict right=analytic
   equivalence required the sphere and box are the same solid in either form, so both forms must round to one body face for face
 
@@ -1047,8 +1042,7 @@ point seam_turned_d2_nurbs
   param top_fillet 0.5
   param w 6.0
   pin {"area":null,"kind":"pin","name":"BlendFailed","node":3,"outcome":"BlendFailed","rank":0,"volume":null}
-  expect match
-  twin scx PF6209 verdict right=analytic
+  expect ahead
   twin pin PF6153 verdict right=analytic
   equivalence required the sphere and box are the same solid in either form, so both forms must round to one body face for face
 
@@ -1090,8 +1084,7 @@ point seam_turned_d8_nurbs
   param top_fillet 0.5
   param w 6.0
   pin {"area":null,"kind":"pin","name":"BlendFailed","node":3,"outcome":"BlendFailed","rank":0,"volume":null}
-  expect match
-  twin scx PF6209 verdict right=analytic
+  expect ahead
   twin pin PF6153 verdict right=analytic
   equivalence required the sphere and box are the same solid in either form, so both forms must round to one body face for face
 
@@ -1133,8 +1126,7 @@ point seam_turned_fillet05_nurbs
   param top_fillet 0.5
   param w 6.0
   pin {"area":null,"kind":"pin","name":"BlendFailed","node":3,"outcome":"BlendFailed","rank":0,"volume":null}
-  expect match
-  twin scx PF6209 verdict right=analytic
+  expect ahead
   twin pin PF6153 verdict right=analytic
   equivalence required the sphere and box are the same solid in either form, so both forms must round to one body face for face
 

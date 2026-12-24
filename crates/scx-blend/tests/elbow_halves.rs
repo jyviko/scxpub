@@ -18,7 +18,10 @@ use scx_brep::op::{PlainCx, Scratch};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
 use scx_check::{Class, Scope};
 use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Owed;
+use scx_num::frame::Frame;
 use scx_num::units::Length;
+use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::blend::Section;
 
 use crate::mitre_elbow::{Tube, elbow_of, joint, truth_halves};
@@ -310,4 +313,106 @@ fn a_half_of_revolved_tubes_chamfers_as_one_face() {
 #[test]
 fn a_half_of_revolved_tubes_rounds_as_one_face_and_deletes() {
     rounds_and_deletes(3);
+}
+
+/// Whether an edge of `b` owes the spans of a net its certificate left at the bisection floor.
+fn says_floor(b: &Brep) -> usize {
+    scx_brep::op::sampled_warnings(b)
+        .iter()
+        .filter(|w| {
+            let owed = Owed::NetSpanFloor;
+            w.kind == scx_brep::op::WarningKind::Sampled { owed }
+        })
+        .count()
+}
+
+/// Row `PF8087`: the round of the inner half ends in tips where its net's spans stop at the
+/// bisection floor, while both its rails have a closed form. Its rails' uses on it say so and
+/// nothing else does; the same body with those marks taken off gives the same full check, the
+/// same volume and the same solid cut by a block through the round, and the round deleted takes
+/// the marks with it.
+#[test]
+fn a_net_left_at_the_floor_says_so_and_changes_no_later_answer() {
+    let doc = Document::default();
+    let b = cut_elbow(LAYOUTS[0].1);
+    let ask = BlendAsk {
+        edges: half(&b, 1.0),
+        size: Size::Radius(Length::from_mm(1.0)),
+        section: Section::Circle,
+    };
+    let done = blend(&b, &[ask], &mut PlainCx::new().cx(&doc)).unwrap();
+    let marked = &done.done.body;
+    let round = done.made[0].face();
+    assert!(done.made.iter().all(|m| m.face() == round));
+
+    let owing: Vec<_> = marked
+        .faces()
+        .flat_map(|f| f.uses().map(move |u| (f.id(), u)))
+        .filter_map(|(f, u)| Some((f, *u.bound()?, u)))
+        .filter(|(_, r, _)| r.basis.owed() == Some(Owed::NetSpanFloor))
+        .collect();
+    assert_eq!(owing.len(), 2, "{owing:?}");
+    for (f, r, u) in &owing {
+        assert_eq!(*f, round);
+        assert!(r.stated().is_none(), "{r:?}");
+        assert!(u.edge().accuracy().is_none(), "{u:?}");
+    }
+    assert_eq!(says_floor(marked), 2);
+
+    let mut draft = marked.edit();
+    draft
+        .edit_face(round, |rec| {
+            for u in rec.loops.iter_mut().flat_map(|l| &mut l.uses) {
+                if (u.bound.as_ref()).is_some_and(|r| r.basis.owed() == Some(Owed::NetSpanFloor)) {
+                    u.bound = None;
+                }
+            }
+        })
+        .unwrap();
+    let bare = draft.finish(&doc).unwrap().0;
+    assert_eq!(says_floor(&bare), 0);
+
+    let full = |b: &Brep| {
+        let r = scx_check::check(b, &mut PlainCx::new().cx(&doc), Scope::Full).unwrap();
+        (r.class, r.list, r.undecided)
+    };
+    let (class, list, undecided) = full(marked);
+    assert_eq!(class, Class::Solid);
+    assert!(list.is_empty() && undecided.is_empty());
+    assert_eq!((class, list, undecided), full(&bare));
+    assert_eq!(volume(marked).to_bits(), volume(&bare).to_bits());
+
+    // the half space y > 3, across the round and clear of the tubes' seams
+    let at = Frame::new(
+        Point3::new(-100.0, 3.0, -100.0),
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    )
+    .unwrap();
+    let size = [200.0, 50.0, 200.0].map(Length::from_mm);
+    let tool = scx_make::block(&at, size, &mut PlainCx::new().cx(&doc))
+        .unwrap()
+        .body;
+    let cut = |b: &Brep| {
+        scx_boolean::boolean(
+            b,
+            &tool,
+            scx_boolean::BooleanOp::Subtract,
+            &mut PlainCx::new().cx(&doc),
+        )
+        .unwrap()
+        .body
+    };
+    let (a, c) = (cut(marked), cut(&bare));
+    let counts = |b: &Brep| (b.faces().len(), b.edges().len(), b.vertices().len());
+    assert_eq!(counts(&a), counts(&c));
+    assert_eq!(volume(&a).to_bits(), volume(&c).to_bits());
+    assert_eq!(full(&a), full(&c));
+    assert!(volume(&a) < volume(marked));
+    assert_eq!(says_floor(&a), 2);
+
+    let gone = scx_local::delete_faces(marked, &[round], &mut PlainCx::new().cx(&doc))
+        .unwrap()
+        .body;
+    assert_eq!(says_floor(&gone), 0);
 }

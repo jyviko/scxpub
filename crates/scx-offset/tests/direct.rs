@@ -3,10 +3,10 @@
 #![allow(clippy::unwrap_used, clippy::panic)]
 use scx_blend::{BlendAsk, Size};
 use scx_brep::{
-    Brep, Changes, Document, EdgeId, FaceId, Origin,
-    op::{Cx, PlainCx, Scratch},
+    Brep, Changes, Document, EdgeId, Entity, FaceId, Origin,
+    op::{Cx, Done, Ended, Mm, PlainCx, Scratch, Warning, WarningKind},
 };
-use scx_local::Motion;
+use scx_local::{Motion, Moved};
 use scx_num::{
     budget::{Budget, Stop},
     frame::Frame,
@@ -4787,9 +4787,7 @@ fn in_order(mut faces: [FaceId; 2]) -> Vec<FaceId> {
 }
 
 /// Two faces the refusal names as moved and possibly passed.
-fn may_pass(
-    made: Result<scx_brep::op::Done<scx_local::Moved>, scx_offset::OffsetError>,
-) -> [FaceId; 2] {
+fn may_pass(made: Result<Done<Moved>, scx_offset::OffsetError>) -> [FaceId; 2] {
     match made {
         Err(scx_offset::OffsetError::Unsupported(
             scx_offset::OffsetUnsupported::TopologyChanges {
@@ -4908,6 +4906,11 @@ fn a_tread_raised_past_two_shoulders_leaves_both() {
             .id()
     };
     let lowest = at(10.);
+    let riser = b
+        .faces()
+        .find(|f| f.uses().all(|u| (u.start().point().x - 10.).abs() < 1e-9))
+        .unwrap()
+        .id();
     for rise in [4., 5., 7., 10., 12.] {
         let want = 200. * (10. + rise) + 7000.;
         let z = 10. + rise;
@@ -4923,6 +4926,31 @@ fn a_tread_raised_past_two_shoulders_leaves_both() {
         ] {
             let made = made.unwrap_or_else(|e| panic!("{rise} {e:?}"));
             assert!((valid(&made.body, cx) - want).abs() < 1e-7, "{rise}");
+            // the riser between the first two is used up after 5, on its upper edge (PF7500)
+            if rise < 5. {
+                assert_eq!(made.report.warnings, []);
+            } else {
+                let [w] = &made.report.warnings[..] else {
+                    panic!("{rise}: {:?}", made.report.warnings)
+                };
+                let WarningKind::FaceUsedUp {
+                    at,
+                    after: Some(after),
+                    clear: Some(clear),
+                    others: 0,
+                } = w.kind
+                else {
+                    panic!("{rise}: {w:?}")
+                };
+                assert_eq!(w.entity, Entity::Face(riser), "{rise}");
+                assert!(
+                    (after.mm() - 5.).abs() < 1e-8 && clear.mm() < 1e-8,
+                    "{rise}"
+                );
+                for (got, want) in at.iter().zip([10., 10., 15.]) {
+                    assert!((got.mm() - want).abs() < 1e-8, "{rise}: {at:?}");
+                }
+            }
             for (id, z) in [(lowest, z), (at(15.), 15.), (at(20.), 20.)] {
                 let [f] = made.changes.faces.kept(id)[..] else {
                     panic!("{rise}: {id:?} is one face")

@@ -644,6 +644,9 @@ pub(crate) fn meet_sampling(
         let (links, owed) =
             crate::mouth::sole_links(ops, &ff, &imprinted, &classes, pinch, budget, stop)?;
         if links != ff.touching {
+            let opens =
+                |walls: &[FaceId; 2]| ff.held_crevices.contains(walls) && !links.contains(walls);
+            rim_touch::shut(&mut found, opens, ops.a.resolution().zone().mm());
             found.links = Some(links);
             (ff, imprinted, classes) =
                 stages_4_to_6(ops, &given, &mut found, doc, proofs, sampling, budget, stop)?;
@@ -775,6 +778,9 @@ pub(crate) struct Interference {
     /// The edges stage 3 shortened: two crossings of one edge made one point (PF3679,
     /// [`crate::points::Shortened`]).
     pub(crate) shortened: Vec<crate::points::Shortened>,
+    /// The crossings [`rim_touch::fold`] took out between two walls whose crevice a union closes, with
+    /// those walls: no section ends there once it is closed (PF8128).
+    pub(crate) shut: Vec<(Point, [FaceId; 2])>,
 }
 
 impl Interference {
@@ -887,6 +893,7 @@ pub(crate) fn interfere_pairs(
         readings: found.readings,
         touches: found.touches,
         shortened: merged.shortened,
+        shut: Vec::new(),
         tangent: Vec::new(),
         pinch: None,
         links: None,

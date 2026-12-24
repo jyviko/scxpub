@@ -77,6 +77,23 @@ impl fmt::Display for MatchSideError {
 
 impl std::error::Error for MatchSideError {}
 
+impl Surface {
+    /// Whether the point at `uv` is the foot of `p`: `p` stands off the surface along its normal
+    /// there, sideways no more than `reach`, mm (the pin's `SurfaceEval::is_foot`, solidcore
+    /// #34649). The nearest point of a bounded piece to a point past its end is on that end, with
+    /// the point off to the side: no foot. A surface match keeps a notch in a side it rebuilds
+    /// only where the notch's ends have their feet on that side.
+    ///
+    /// `None` where the surface has no point or no normal there.
+    #[must_use]
+    pub fn is_foot(&self, uv: Point2, p: Point3, reach: f64) -> Option<bool> {
+        let off = p - self.point(uv);
+        let n = self.normal(uv, [Approach::Above; 2])?.as_vec();
+        let sideways = (off - n * off.dot(n)).length();
+        sideways.is_finite().then_some(sideways <= reach)
+    }
+}
+
 /// A straight piece of the chain: from `start`, `length` along `along`, `before` of the chain's
 /// length before it.
 struct Piece {

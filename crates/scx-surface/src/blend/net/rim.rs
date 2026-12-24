@@ -212,15 +212,15 @@ pub fn rim(
 
 /// The values of `axis` strictly between `lo` and `hi` past which `s` bends differently,
 /// increasing: the knots of a NURBS surface, and what a procedural one takes from its base. An
-/// analytic face has none (module docs).
-fn lines(s: &Surface, axis: ParamAxis, lo: f64, hi: f64) -> Vec<f64> {
-    match s {
-        Surface::Nurbs(n) => breaks::knots(n.knot_vector(axis), lo, hi).collect(),
+/// analytic face has none (module docs). `None` where they cannot be told ([`breaks::knots`]).
+fn lines(s: &Surface, axis: ParamAxis, lo: f64, hi: f64) -> Option<Vec<f64>> {
+    Some(match s {
+        Surface::Nurbs(n) => breaks::knots(n, axis, lo, hi)?.collect(),
         Surface::Procedural(_) => base::arcs(s, axis)
             .and_then(|a| a.breaks(lo, hi))
             .unwrap_or_default(),
         _ => Vec::new(),
-    }
+    })
 }
 
 /// How far the rounding of a solved place leaves a coordinate of size `x`.
@@ -491,10 +491,18 @@ impl Edge<'_> {
         for (((uv, [u, v]), held), s) in uv.iter_mut().zip(on).zip(&mut held).zip([s0, s1]) {
             let near = |axis: ParamAxis, x: f64| {
                 let r = rounding(x);
-                lines(s, axis, x - r, x + r).first().copied()
+                Some(lines(s, axis, x - r, x + r)?.first().copied())
             };
-            let u = u.or_else(|| near(ParamAxis::U, uv.x));
-            let v = v.or_else(|| near(ParamAxis::V, uv.y));
+            let u = if u.is_some() {
+                u
+            } else {
+                near(ParamAxis::U, uv.x)?
+            };
+            let v = if v.is_some() {
+                v
+            } else {
+                near(ParamAxis::V, uv.y)?
+            };
             let to =
                 |x: f64, k: Option<f64>| k.filter(|k| (x - k).abs() <= rounding(x)).unwrap_or(x);
             *held = [u, v];
@@ -628,7 +636,9 @@ impl Edge<'_> {
             for (f, ((s, _), (p, q))) in self.faces.iter().zip(a.uv.iter().zip(&b.uv)).enumerate() {
                 for (i, axis) in [ParamAxis::U, ParamAxis::V].into_iter().enumerate() {
                     let (x, y) = (pick2(*p, i), pick2(*q, i));
-                    for k in lines(s, axis, x.min(y), x.max(y)) {
+                    let met =
+                        lines(s, axis, x.min(y), x.max(y)).ok_or(RimError::Unsolved { t: a.t })?;
+                    for k in met {
                         found.push(self.crossing([a.t, b.t], (f, i), k, x < k)?);
                     }
                 }

@@ -4566,6 +4566,10 @@ fn side(b: &Blend, j: &NetJoint, low: bool) -> Option<Blend> {
         return None;
     };
     let d = n.knot_vector(j.line.axis).domain();
+    if n.period(j.line.axis).is_some() {
+        // it ends nowhere: the line cuts it wherever it lies (row PF7502)
+        return b.piece(j.line, low);
+    }
     if j.line.knot >= d.max() {
         return low.then(|| b.clone());
     }
@@ -6545,6 +6549,26 @@ impl BlendNet {
         self.with_removed(floor.then_some(most))
     }
 
+    /// Whether a span over the net's `u` in `over` (the whole net for `None`) stopped at the
+    /// bisection floor ([`Undecided::Floor`]) and so is not certified, whatever its sampled
+    /// distance.
+    #[must_use]
+    pub fn stops_at_floor(&self, over: Option<Extent1d>) -> bool {
+        let meets = |s: &SpanBound| {
+            let u = s.uv.x_interval();
+            over.is_none_or(|o| u.min() < o.max() && u.max() > o.min())
+        };
+        self.spans.iter().any(|s| {
+            matches!(
+                s.proof,
+                SpanProof::Unproven {
+                    why: Undecided::Floor,
+                    ..
+                }
+            ) && meets(s)
+        })
+    }
+
     /// Where the net was built by the pin's sampled fit ([`Blend::to_nurbs_sampled`]): the
     /// largest of its spans' sampled distances. Not a bound; the caller records it as
     /// sampled (`Owed::TraceAtSeam`). `None` for a certified net.
@@ -6612,7 +6636,8 @@ impl BlendNet {
     /// Whether the net's control points stand more than [`FAR_REACH`] times their extent
     /// from the origin: where their world coordinates round at a size the net's own does
     /// not explain.
-    fn is_far(&self) -> bool {
+    #[must_use]
+    pub fn is_far(&self) -> bool {
         let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
         for p in self.net.points().points() {
             for ((l, h), x) in lo.iter_mut().zip(hi.iter_mut()).zip(p) {

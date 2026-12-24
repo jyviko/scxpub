@@ -54,7 +54,7 @@ use std::collections::BTreeSet;
 
 use scx_brep::{
     Brep, Entity, FaceId, Origin, Origins,
-    op::{Cx, Done},
+    op::{Closure, Cx, Done},
 };
 use scx_local::{LocalRefusal, Motion, MoveRefusal, Moved, ReplaceRefusal};
 use scx_num::{math::Affine, units::Length, vector3d::Vec3};
@@ -62,6 +62,7 @@ use scx_surface::Surface;
 
 use crate::OffsetError;
 use crate::breakthrough::Read;
+use crate::error::something_left;
 
 mod end;
 mod feature;
@@ -87,13 +88,16 @@ mod window;
 /// Invalid picks and unsupported changes are refused. A blend that cannot
 /// be rebuilt at its size, an undecidable intersection, cancellation and
 /// exhaustion are reported to the caller.
+///
+/// A face used up on the way, and an end asked for that is not reached, is said once for each
+/// event (`FaceUsedUp`, `EndedShort`, row `PF7500`).
 pub fn move_faces(
     body: &Brep,
     faces: &[FaceId],
     by: Motion,
     cx: &mut Cx<'_>,
 ) -> Result<Done<Moved>, OffsetError> {
-    edit(body, faces, Request::Motion(by), cx)
+    edit(body, faces, Request::Motion(by), cx).map(|done| done.say_used_up(body, faces))
 }
 
 /// Delete the selected faces and heal the opening. A complete corner
@@ -133,7 +137,7 @@ pub fn replace_faces(
     cx: &mut Cx<'_>,
 ) -> Result<Done<Moved>, OffsetError> {
     let ids: Vec<_> = with.iter().map(|(id, _)| *id).collect();
-    edit(body, &ids, Request::Supports(with), cx)
+    edit(body, &ids, Request::Supports(with), cx).map(|done| done.say_used_up(body, &ids))
 }
 
 #[derive(Clone, Copy)]
@@ -450,14 +454,16 @@ fn replace_chain(
 
 /// The budget covers exactly this call, including the final crossing
 /// check. A prepared sample carries the heal's provenance and warnings
-/// without charging its work again.
+/// without charging its work again. Every edit of this module comes back
+/// through here, so one that leaves nothing is refused here, read off the
+/// body it made whatever route made it (row PF8394).
 fn evaluate<K>(
     cx: &mut Cx<'_>,
     op: impl FnOnce(&mut Cx<'_>) -> Result<Done<K>, OffsetError>,
 ) -> Result<Done<K>, OffsetError> {
     let mark = cx.scratch.owed_mark();
     let before = cx.scratch.charged();
-    let mut made = op(cx)?;
+    let mut made = something_left(op(cx)?)?;
     let report = &mut made.report;
     report.work = cx.scratch.charged().saturating_sub(before);
     made.settle(cx.scratch, mark);
@@ -591,6 +597,10 @@ impl Prepared<'_> {
                 None => step(self.body, cx),
             }
         })
+        .map(|done| {
+            let picked: Vec<_> = self.faces.iter().chain(&self.corner).copied().collect();
+            done.say_used_up(self.body, &picked)
+        })
     }
 }
 
@@ -676,16 +686,21 @@ fn construct(
     body: &Brep,
     faces: &[FaceId],
     request: Request<'_>,
-    closes: Option<&[FaceId]>,
+    closes: Option<&[Closure]>,
     cx: &mut Cx<'_>,
 ) -> Result<Done<Moved>, OffsetError> {
     if let Some(closed) = closes {
+        // End panels between the bevels go with them, though only the bevels were picked.
+        let mut gone = faces.to_vec();
+        let used = closed.iter().flat_map(|c| &c.faces).map(|u| u.face);
+        let picked: BTreeSet<_> = faces.iter().copied().collect();
+        gone.extend(used.filter(|f| !picked.contains(f)));
         let mut budget = cx.budget();
         let mut made = stage(
             cx,
             &mut budget,
             |cx| {
-                scx_local::delete_faces(body, closed, cx).map_err(|error| match error {
+                scx_local::delete_faces(body, &gone, cx).map_err(|error| match error {
                     scx_local::LocalError::Stopped => OffsetError::Stopped,
                     other => OffsetError::Local(other),
                 })
@@ -697,6 +712,7 @@ fn construct(
         // covers planning, fitting and the final crossing check.
         made.report = scx_brep::op::Report {
             work: budget.used(),
+            closed: closed.to_vec(),
             ..made.report
         };
         return Ok(made.kind());

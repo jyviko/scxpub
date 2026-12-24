@@ -132,7 +132,7 @@ pub(super) fn trim(
             return Ok(Some(done));
         }
     }
-    let raised = super::stage(
+    let mut raised = super::stage(
         cx,
         &mut budget,
         |cx| {
@@ -154,6 +154,8 @@ pub(super) fn trim(
         },
         |d| Some(&d.report),
     )?;
+    // Raised past the end asked for: what closed on the way there may stand past it.
+    raised.report.closed.clear();
     section(raised, id, target, behind, None, cx, budget)
 }
 

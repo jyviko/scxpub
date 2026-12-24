@@ -46,7 +46,7 @@ use scx_blend::{
     Size, edge_faces_along,
 };
 use scx_boolean::{BooleanOp, boolean};
-use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape, VertexId};
 use scx_make::Span;
 use scx_num::budget::{Budget, Stop};
@@ -3524,13 +3524,9 @@ fn round_lobe(bulge: f64, removed: Option<(f64, f64)>) -> Out {
 
 fn lobed_discs(cs: &mut Vec<Case>) {
     let r = 0.5;
-    // mm3 off the closed form: 1e-7 for the sampled rail of a Sample run (at most 3.3e-8 off, at
-    // bulge 49.5), 1e-8 for the certified one. The pin's own test allows 1e-6
-    let tol = if matches!(crate::proofs::proofs(), scx_brep::op::Proofs::Sample) {
-        1e-7
-    } else {
-        1e-8
-    };
+    // mm3 off the closed form, under Prove and Sample alike: the rail is read at the ball's own
+    // contact, not at the traced foot (row PF7932). The pin's own test allows 1e-6
+    let tol = 1e-8;
     let built =
         move |bulge: f64| Some((capped_round(r) + 2.0 * run_on_past_vertex(bulge, r).0, tol));
     let f = "blend.rs::a_round_whose_rail_never_reaches_the_dipping_side_edge_is_capped_past_the_vertex";
@@ -3677,37 +3673,43 @@ fn the_lobed_disc_s_crest_vertices_record_their_own_gap() {
 /// Measured on the pin: 0.770698814362, 0.779279412964 and 0.786933856783 taken off.
 #[test]
 fn the_lobed_disc_is_capped_past_the_vertex_where_the_spline_leaves_nearly_along_the_arc() {
-    let r = 0.5;
-    let theta_mid = 15.0_f64.to_radians();
-    let at = [55.0 * theta_mid.cos(), 55.0 * theta_mid.sin(), 10.0];
-    for (bulge, pin) in [
-        (49.55, 0.770_698_814_362),
-        (49.75, 0.779_279_412_964),
-        (49.9, 0.786_933_856_783),
-    ] {
-        let b = lobed_disc(10.0, bulge).ok().unwrap();
-        let e = edge_at(&b, at).ok().unwrap();
-        let (run_on, crosses) = run_on_past_vertex(bulge, r);
-        assert!(!crosses, "bulge {bulge}");
-        let got = blend_body(&b, &[round(&[e], r)], &BlendOptions::default())
-            .unwrap_or_else(|e| panic!("bulge {bulge}: {e:?}"));
-        assert_eq!(got.faces().len(), b.faces().len() + 3, "bulge {bulge}");
-        let removed = scx_volume(&b).unwrap() - scx_volume(&got).unwrap();
-        let want = capped_round(r) + 2.0 * run_on;
-        // the closed form agrees with the pin's measure and with an independent quadrature
-        // (adaptive Gauss-Legendre over the spline's parameter to the dip) within 1.4e-9
-        assert!(
-            (want - pin).abs() <= 2e-9,
-            "bulge {bulge}: want {want} pin {pin}"
-        );
-        // the pin is within 1e-9 of the integral; scx within 1e-9 since its traced cuts'
-        // uses record their bound and the volume closes them (row PF1562: 2.2e-7 before,
-        // the unrecorded gap leaking about the reference), far inside the 1e-6 the pin's
-        // replay of these discs holds
-        assert!(
-            (removed - want).abs() <= 1e-8,
-            "bulge {bulge}: removed {removed} against {want}"
-        );
+    // under both modes whatever the run's: no regular run covers this file under Sample (PF8284)
+    for mode in [Proofs::Prove, Proofs::Sample] {
+        crate::proofs::under(mode, || {
+            let r = 0.5;
+            let theta_mid = 15.0_f64.to_radians();
+            let at = [55.0 * theta_mid.cos(), 55.0 * theta_mid.sin(), 10.0];
+            for (bulge, pin) in [
+                (49.55, 0.770_698_814_362),
+                (49.75, 0.779_279_412_964),
+                (49.9, 0.786_933_856_783),
+            ] {
+                let b = lobed_disc(10.0, bulge).ok().unwrap();
+                let e = edge_at(&b, at).ok().unwrap();
+                let (run_on, crosses) = run_on_past_vertex(bulge, r);
+                assert!(!crosses, "bulge {bulge}");
+                let got = blend_body(&b, &[round(&[e], r)], &BlendOptions::default())
+                    .unwrap_or_else(|e| panic!("bulge {bulge}: {e:?}"));
+                assert_eq!(got.faces().len(), b.faces().len() + 3, "bulge {bulge}");
+                let removed = scx_volume(&b).unwrap() - scx_volume(&got).unwrap();
+                let want = capped_round(r) + 2.0 * run_on;
+                // the closed form agrees with the pin's measure and with an independent quadrature
+                // (adaptive Gauss-Legendre over the spline's parameter to the dip) within 1.4e-9
+                assert!(
+                    (want - pin).abs() <= 2e-9,
+                    "bulge {bulge}: want {want} pin {pin}"
+                );
+                // the pin is within 1e-9 of the integral; scx within 1e-9 under Prove and 7.2e-9
+                // under Sample (row PF8284), since its traced cuts'
+                // uses record their bound and the volume closes them (row PF1562: 2.2e-7 before,
+                // the unrecorded gap leaking about the reference), far inside the 1e-6 the pin's
+                // replay of these discs holds
+                assert!(
+                    (removed - want).abs() <= 1e-8,
+                    "bulge {bulge}: removed {removed} against {want}"
+                );
+            }
+        });
     }
 }
 
@@ -4172,6 +4174,8 @@ fn blend_replay_progress() {
 }
 
 /// The blend faces' surfaces, their certified bounds cut out of the text, and those bounds.
+/// A walled net's foot is cut out too: what its build hands the rails, no part of the net's
+/// value (`BlendNet`'s equality passes over it), so a net read back has none.
 fn nets(b: &Brep) -> (String, Vec<f64>) {
     let (mut text, mut bounds) = (String::new(), Vec::new());
     for f in b.faces() {
@@ -4180,7 +4184,11 @@ fn nets(b: &Brep) -> (String, Vec<f64>) {
         if !blend {
             continue;
         }
-        let all = format!("{:?}", f.surface());
+        let mut all = format!("{:?}", f.surface());
+        if let Some(from) = all.find("foot: Foot(Some(") {
+            let to = from + all[from..].find("coarse: ").unwrap();
+            all.replace_range(from..to, "foot: Foot(None), ");
+        }
         let mut parts = all.split("bound: ");
         text.push_str(parts.next().unwrap());
         for p in parts {
@@ -4196,47 +4204,53 @@ fn nets(b: &Brep) -> (String, Vec<f64>) {
 /// faces as written, bounds apart (row PF729). Each joint's box is proved again on reading and
 /// the two boxes' hull taken, so a bound beside a joint can be larger by what the hull adds;
 /// the joint stays as stored, so no later round trip adds to it.
+/// Under Sample these rounds are walled nets, which meet no joint.
 #[test]
 fn a_blend_across_joints_grows_its_bounds_on_the_first_read_alone() {
-    let spans = window_spans(0.0, false);
-    let plate = bx([-120.0, 0.0, -70.0], [240.0, 10.0, 160.0]);
-    let body = minus(&plate, &window_tool(0.0));
-    let es = [3, 9].map(|i: usize| {
-        let (q, _) = bezier(&spans[i], 0.0);
-        edge_near(&body, [q.0, 0.0, q.1]).ok().unwrap()
-    });
-    let plain = blend_body(&body, &[round(&es, 1.0)], &BlendOptions::default())
-        .ok()
-        .unwrap();
-    let doc = Document::default();
-    let turn = scx_num::math::Affine::rotation(
-        Point3::new(3.0, -2.0, 1.5),
-        Vec3::new(1.0, 2.0, -0.7),
-        0.37,
-    )
-    .unwrap();
-    let mut d = plain.edit();
-    d.transform(&turn, &doc).unwrap();
-    let moved = d.finish(&doc).unwrap().0;
-    let read = |b: &Brep| {
-        let t = scx_record::encode(b).unwrap();
-        let read = scx_record::decode(&t, &doc, scx_record::Limits::default()).unwrap();
-        (t, read)
-    };
-    let (was, bounds) = nets(&moved);
-    assert!(bounds.len() > 2);
-    let (bytes, once) = read(&moved);
-    let first = nets(&once);
-    assert!(first.0 == was, "more than a bound changed");
-    assert_eq!(first.1.len(), bounds.len());
-    let grew: Vec<f64> = first.1.iter().zip(&bounds).map(|(a, b)| a - b).collect();
-    assert!(grew.iter().all(|g| (0.0..=1e-12).contains(g)), "{grew:?}");
-    let (again, twice) = read(&once);
-    assert!(again == bytes, "the second record differs");
-    assert!(
-        nets(&twice) == first,
-        "the second read changed the faces again"
-    );
+    // under both modes whatever the run's: no regular run covers this file under Sample (PF8284)
+    for mode in [Proofs::Prove, Proofs::Sample] {
+        crate::proofs::under(mode, || {
+            let spans = window_spans(0.0, false);
+            let plate = bx([-120.0, 0.0, -70.0], [240.0, 10.0, 160.0]);
+            let body = minus(&plate, &window_tool(0.0));
+            let es = [3, 9].map(|i: usize| {
+                let (q, _) = bezier(&spans[i], 0.0);
+                edge_near(&body, [q.0, 0.0, q.1]).ok().unwrap()
+            });
+            let plain = blend_body(&body, &[round(&es, 1.0)], &BlendOptions::default())
+                .ok()
+                .unwrap();
+            let doc = Document::default();
+            let turn = scx_num::math::Affine::rotation(
+                Point3::new(3.0, -2.0, 1.5),
+                Vec3::new(1.0, 2.0, -0.7),
+                0.37,
+            )
+            .unwrap();
+            let mut d = plain.edit();
+            d.transform(&turn, &doc).unwrap();
+            let moved = d.finish(&doc).unwrap().0;
+            let read = |b: &Brep| {
+                let t = scx_record::encode(b).unwrap();
+                let read = scx_record::decode(&t, &doc, scx_record::Limits::default()).unwrap();
+                (t, read)
+            };
+            let (was, bounds) = nets(&moved);
+            assert!(bounds.len() > 2);
+            let (bytes, once) = read(&moved);
+            let first = nets(&once);
+            assert!(first.0 == was, "more than a bound changed");
+            assert_eq!(first.1.len(), bounds.len());
+            let grew: Vec<f64> = first.1.iter().zip(&bounds).map(|(a, b)| a - b).collect();
+            assert!(grew.iter().all(|g| (0.0..=1e-12).contains(g)), "{grew:?}");
+            let (again, twice) = read(&once);
+            assert!(again == bytes, "the second record differs");
+            assert!(
+                nets(&twice) == first,
+                "the second read changed the faces again"
+            );
+        });
+    }
 }
 
 /// Row PF1562: the rounded lobed disc's volume is the same about any reference. Each of

@@ -6971,6 +6971,7 @@ pub(crate) fn ends_past_side_before_trace(
     ends_past_side_fit(body, asks.get(ask), edge, radius, radius, budget, stop)
 }
 
+mod net_floor;
 mod rim;
 mod ring;
 mod run_on_image;
@@ -17006,6 +17007,8 @@ fn once_routed(
             bound: area * zone,
         });
     }
+    // the floor spans of the made faces' nets that no rail states (row PF8087)
+    net_floor::state(&mut draft, made.iter().map(|m| m.face));
     cx.stop.check()?;
     let parted = supports_parted(body, &mut draft, plan, budget)?;
     let (out, changes) = draft

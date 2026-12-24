@@ -30,7 +30,8 @@ use scx_num::vector3d::Point3;
 use scx_surface::{Aim, Bracket};
 
 use super::{
-    ContactError, Foot, Found, Of, On, Part, Reached, Spot, check_aim, piece, rims, search, tops,
+    ContactError, Foot, Found, Of, On, Part, Reached, Spot, check_aim, curve_rounding, piece, rims,
+    search, tops,
 };
 use crate::error::{BodyqError, BodyqRefusal, BodyqUnsupported};
 use crate::geom::curve_foot;
@@ -221,5 +222,6 @@ pub(super) fn onto_probe(
     Ok(Spot {
         on: On::Probe(t),
         point: q,
+        off: curve_rounding(curve, t, q),
     })
 }

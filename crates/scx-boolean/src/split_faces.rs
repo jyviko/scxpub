@@ -514,6 +514,7 @@ pub(crate) fn imprinted(
         links: None,
         touches: Vec::new(),
         shortened: Vec::new(),
+        shut: Vec::new(),
     };
     let ff = FaceFace {
         sections: cuts
