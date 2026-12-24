@@ -152570,7 +152570,7 @@ stations, so that was square in them at each place. PF7656 leaves out the spans 
   that was merged. It is run once with each repin cycle (every 8 hours), not on merge gates, for its cost.
 - **A twin measured at the wrong size fails unless a `# differs PFnnnn: key...` line of the count file names its row**, whatever is
   recorded of the call: a refusal or an undecided pair, which `differs` outranks; an earlier wrong size; or no line. An invalid twin
-  says when its size is off as well, and needs its row too. A twin that cannot be measured beside a clean base lands `invalid unmeasured`,
+  says when its size is off as well, and needs its row too. Where an invalid twin gets as far as being measured, a measurement that fails (of either body) beside a clean base lands `invalid unmeasured`,
   not `differs`. Where the base itself fails Full its measure refuses too, and the call lands `held unmeasured`: eleven records say so (ten
   Booleans, one fillet). Neither line gives leave for a later measured miss.
 - **A stop past the time limit does not hide a wrong size.** The limit's flag used to replace any outcome with `stopped`, also one
