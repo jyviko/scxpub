@@ -11,8 +11,8 @@
 //!
 //! A first ball has no last one. It is grown from the edge, where a ball of no size touches
 //! both faces at the edge's own point, to its size in [`GROWN`] steps, each started from the
-//! one before: [`first_feet`] for the first station, and [`grown_centre`] for
-//! an end of the centre curve.
+//! one before: [`first_feet`] for the first station, and `end_ball`'s own growth
+//! for an end of the centre curve.
 
 use scx_curve::{Curve, Line};
 use scx_num::units::Length;
@@ -136,22 +136,4 @@ fn toward(s: &Surface, a: Point2, b: Point2) -> Option<Point2> {
     let (gu, gv) = (su.dot(step), sv.dot(step));
     let at = Point2::new(a.x + (g * gu - f * gv) / det, a.y + (e * gv - f * gu) / det);
     (at.x.is_finite() && at.y.is_finite()).then_some(at)
-}
-
-/// The centre `solve` finds at offset shares `1 / GROWN, 2 / GROWN, .., 1`, each from the feet
-/// and the centre of the one before, the first from `feet` and the edge's point `at`; `None`
-/// where one is not found.
-pub(super) fn grown_centre(
-    feet: &mut [Point2; 2],
-    at: Point3,
-    mut solve: impl FnMut(&mut [Point2; 2], f64, Point3) -> Option<(Point3, Vec3)>,
-) -> Option<(Point3, Vec3)> {
-    let mut found = None;
-    let mut x = at;
-    for i in 1..=GROWN {
-        let (c, tan) = solve(feet, f64::from(i) / f64::from(GROWN), x)?;
-        x = c;
-        found = Some((c, tan));
-    }
-    found
 }

@@ -1799,7 +1799,8 @@ fn stall_capped(body: &Brep, run: &Run, ls: &[Leave], end: usize, v: VertexId) -
 /// before the corners are built; scx's decision site `StallFit` names a stalled trace by it,
 /// [`crate::insert::ends_past_side_before_trace`]). The pin sizes that End before it caps
 /// anything, so a stall such a fit names is not settled by the End's cap ([`stall_capped`]):
-/// it is refused, and named, as the stall it is (pt-2ed1184276428415).
+/// it is refused, and named, as the stall it is (pt-2ed1184276428415, until row PF7410 left
+/// its link's end undecided before any march).
 ///
 /// perf: the fit is read only for a stall [`stall_capped`] would settle; F21's two (not
 /// measured apart).
