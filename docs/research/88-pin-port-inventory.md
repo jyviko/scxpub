@@ -161055,3 +161055,31 @@ Two balls of radius 6 on one centre, each less a quarter, turn 0 of `PF8328`, th
 - **Result.** The 432-slit Sample grid: 418 to 420 built, the other 430 result lines the same (run with the uniqueness proof, before the reach was read from the enclosed ends). Both new bodies 69068.073485, clean under the full check; truth 69068.073453, the ray integral outside the kernel. With the proof the two slits are held by `a_barely_turned_slits_rails_cross_once_at_the_root`.
 - **Open.** The two k 0.6 slits: their contacts fall into three merged points, each under the cap, so the rule is not asked and the walk still loses its way. The slits at half 5, zA 8 and half 5, zA 7, tilt 2 are not cured and not traced.
 - `retries:` none. `slow-downs:` none on a group under the cap; past it the proof, on cases refused before; not measured. `sampled:` none new.
+## PF8438 as built (12-24)
+
+`Curve::one_run` (curve port slice 19, the pin's `touch_is_alone` and `conic_parts`) answered "one run" from a function that every point near the line or conic keeps small. That gives an interval of parameters *holding* the near ones, and two near runs fit in one interval, so `Curve::meetings` could say `proved: true` with a meeting lost. Found wrong:
+
+- two parabola bowls with a corner between them, twice the reach high, against the line that touches both;
+- a parabola crossing a line twice, three reaches deep (the pin asks `least >= -eps`);
+- a cubic that leaves to the side of the direction read and comes back;
+- a curve that rounds an end of the line, wholly past that end too;
+- a circle over `[a, 2π − a]` and the chord between its ends;
+- a curve within the reach in each of two directions and past it in both together.
+
+`Curve::one_run` now reads the squared distance to the line's segment or the conic's arc itself, ends and all, and is the one certificate (`one_touch` is gone). The other curve's range is halved until each piece is proved past the reach, within it, coming nearer all along or going farther all along. A curve that comes nearer again once it may have left has no proof. At most 256 pieces are read; then nothing is proved and the search's answer stands, not proved, as before.
+
+- One reach is asked of one distance, so nothing is lost between directions.
+- Where the foot may be off the arc the distances to both ends are read beside it, and every reading that may be within the reach must go the same way: the proof holds across the switch from foot to end.
+- As deep in a conic as its least radius of curvature, about its centre and axis, no foot is read: such a piece is past the reach or not known. A reach as great as that radius proves nothing.
+- Only an arc of a whole turn is without ends. Ends near each other close nothing.
+- A foot is solved for in floats and then bounded: its error widens the offset and the normal. The rest is rounded outward. A conic's axes are taken as square to their rounding, which widens both too.
+- A NURBS line is read within its knots only, from its two ends as enclosed. Past them it proves nothing: with knots at `2^40` the line rebuilt from a rounded slope is two reaches from the true one at 0.
+- A corner needs no care: the distance is continuous and the slope is enclosed on both sides.
+
+Places newly proved, all with one meeting: two lines at an angle, a circle over a whole turn against its tangent, two ellipses that touch over a whole turn, two circles that touch. A walk of `scx-local` `crossing::through` that meets such a touch first is no walk, where it was undecided.
+
+Other readers of a second derivative over a range were read for the corner gap. Cut at the knots, asked for none inside, or told of one: `scx-brep` `seam::read` and `seam::read::walk`, `scx-check` `loops`, `scx-surface` `nurbs_invert::sole_foot` (the nets' counterpart: its box is in one span each way) and `gap`, `scx-curve` `pair` and its searches, `scx-curve` `proximity::derivs`, `scx-weld` `foot`. Over one smooth segment: `scx-plastic` `emboss::footprint`. Not guarded, and right only while the edge has no corner (the body check calls one of over a degree a fault): `scx-blend` `turned_back`, `tangent_split` and `wedge`, `scx-local` `delete` (the bound on how far a span lies). No case of theirs was tried.
+
+Mapping: `solidcore::curve::curve::p8::touch_is_alone`, `touch_is_alone_against` -> `scx_curve::runs::Curve::one_run` (replaced).
+
+Tests: `one_run_truth.rs`; `what_is_proved_one_run_is_one_run_at_many_points` holds the answer against distances worked out apart from it on 864 pairs.
