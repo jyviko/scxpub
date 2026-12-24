@@ -153935,3 +153935,37 @@ Prove, both faces listed as owing `CrossPairs` under Sample.
   | the hinged loft test, 18 lofts and their checks (test build) | 312.58 | 312.57 (545.39 in the first form) | 1.00 |
 - Tried and not taken: going round only past the end the shared edge leaves at, and only to the net's next knot or half way to it. Same answers, 1% cheaper at best (65.70 and 34.97 on the first two bodies).
 - sampled: none. retries: none. slow-downs: the two bodies above that were undecided, 1.10 and 1.16 times (`// perf:` in `cross.rs`).
+## PF7424 as built (12-23, area-lab-flat-corner-1): one flat face closes the corner of a filling and a cutting chamfer
+
+Brett D127: for new designs, where a filling (concave) and a cutting (convex) chamfer made in one operation meet at a corner whose third
+edge stays sharp, one flat face closes the corner where it fits. Saved designs, and chamfers made one after another, keep the corner they have.
+
+- **The option.** `BlendOptions::mixed_chamfers: MixedChamfers`, `FillFirst` (the default: the corner as before) or `Flat`.
+- **The pin.** `FilletCornerKind::ThreeByTwoMixed` with `chamfer` set (`fillet_corner/p3.rs`, `faces_off_the_common_one_are_planes`): the plane
+  of the corner's three vertices, where the two faces beside the sharp edge are planes. No rule on angle or room. Its pillar test has the third
+  edge an inside edge, and closes it the same way; so does scx.
+- **The corner.** `mixed::chamfer_pair`: the plane through the crossing of the two rails on the shared face and the two points where the side
+  rails meet the sharp edge's line. The shared face may be a cylinder. NURBS faces proved planes (`proved_plane`) are put on their planes
+  first, only where the operation promotes geometry (`Cx::promotes`); with promotion off they stay, and beside the sharp edge they count as
+  curved: the default's corner or its refusal, with the warning. Planes take the flat face either way.
+- **Where it fits** is read from the closed-form rails and the edges of the three faces before anything is built. Where it does not, the
+  corner is the default's, or its refusal, with the warning `NotHonoured::FlatChamferCorner { why }` on the vertex: `SharpEdgeBends`, `NoRoom`,
+  `Varying`, `Passes`, `Shape`. No second shape is tried after a failure. The room is read by crossing the three faces' other edges with the
+  corner's plane inside the straight triangle grown by two tolerances: no least distance to the made face is bounded, and the finish and the
+  interference check stand. Of several crossings of two rails the nearest is taken, not proved the only one.
+- **Groups.** Mixed corners joined by blended edges are made in two passes together. Where one of them is not flat, none is, each with the
+  warning `Passes`; so is a pair of which one chamfer goes first (`overflow_first`).
+- **Splits.** Splits of one surface on the chamfers' faces are taken out before anything is read (`own_splits::beside`), its pieces put on
+  one record first: a floor drawn in three pieces takes the undivided floor's corner. Such a split is not in the result either.
+- **Sides.** The corner's plane may meet its neighbours at any angle, so its outward side is worked out from the solid's angle at the sharp
+  edge and stated (`SidesFrom::Stated`), not read from normals that agree.
+- **Volumes.** With a right angle, cut `a` and fill `b`, the flat face holds `a (a + b)^2 / 6` less than the default. #3456: 7987.5 against
+  7988.166667.
+- **On a cylinder** (the hollow quarter, both 0.5) the corner gains 2.286151763, its closed form; the pin gains 2.286113084, since it sets
+  the upright's chamfer out straight across (docs/12 `chamfer-section-chord-setback`). The plane cuts the cone in an ellipse nearly a parabola,
+  its centre hundreds of metres off, whose points round to 4e-10 mm: that body's volume is had to 1e-10, not to 1e-11.
+- **Who asks for it.** The pin comparisons (`scx_rig::blend::asks`, `t_blend_replay`) and the case lab. A recorded SolidCraft call without
+  the option is replayed with the default.
+- pin-shape: the pin's plane, with the room and the splits decided up front. sampled: none. retries: none.
+- perf: with the default nothing more is read. Asked, one reading of each corner of two chamfers, and a second when it is built.
+- Tests: `chamfer_pair_corner`; `sc_d4_blend` `a_slot_foot_and_the_upright_edge_at_its_floor_s_end_are_chamfered_together` asked flat too.
