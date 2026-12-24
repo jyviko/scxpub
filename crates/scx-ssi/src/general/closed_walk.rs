@@ -665,8 +665,9 @@ fn tangents(cx: &impl Walk, a: &RunPt, b: &RunPt) -> [Vec3; 2] {
 /// ([`Walk::told`]), where the longest stretch of spans that prove a crossing is a branch of its
 /// own ([`CurveBound::ToIntersection`]), split at a [`NodeKind::Seam`] node of `nodes` from what
 /// lies beside the run's nodes, where only the distance to both surfaces is proved: those are
-/// [`CurveBound::ToSurfaces`], and the crossing's own curve goes on through them
-/// ([`Certificate::walls`]).
+/// [`CurveBound::ToSurfaces`], and the selected crossing's curve goes on through them
+/// ([`Certificate::walls`]). A run with no span that proves a crossing, or a closed one with only
+/// some, is one such branch whole.
 fn branches(
     cx: &impl Walk,
     mut vs: Vec<RunPt>,
@@ -797,7 +798,9 @@ enum Claim {
     Crossing,
     /// They touch along it.
     Contact,
-    /// It is a crossing's curve beside a node, proved only against both surfaces.
+    /// The selected crossing's curve goes on along it: its distance to both surfaces is proved,
+    /// a crossing there is not. Mostly a piece beside a node, but a whole run where no span proves
+    /// one.
     Through,
 }
 

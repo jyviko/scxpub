@@ -716,7 +716,12 @@ fn a_near_tangent_net_twin_stands_on_both_walls() {
 
 /// Whether the pair is answered in closed form over its extents at a resolution of 1e-5.
 fn in_form(a: &Side, b: &Side) -> bool {
-    let res = Resolution::new(Length::from_mm(1e-5)).unwrap();
+    in_form_at(a, b, 1e-5)
+}
+
+/// [`in_form`] at the resolution `bar`.
+fn in_form_at(a: &Side, b: &Side, bar: f64) -> bool {
+    let res = Resolution::new(Length::from_mm(bar)).unwrap();
     scx_ssi::general::in_closed_form(
         &a.surface,
         &a.extent,
@@ -884,6 +889,36 @@ fn a_rod_is_read_at_the_crossing_its_window_holds() {
         [-3.0, 23.0],
     );
     assert!(in_form(ring, rod) && in_form(rod, ring));
+}
+
+/// The review's 1253E: a ring whose hole is closed to 4e-15, and a rod that meets its centre circle
+/// on one side and passes it 5e-10 off on the other. The curves about the two come within 2e-8 of
+/// the plane between them, under the bar, so the ring's turn tells neither from the other: a window
+/// about the side that is told is not the form's, whichever side that is. The rod's length still
+/// tells them.
+#[test]
+fn a_rod_through_a_closed_hole_is_told_by_its_length_alone() {
+    let (small, big) = (0.125, 0.25 + 8.0 * f64::EPSILON);
+    let ft = frame(p(0.0, 0.0, 0.0), v(0.0, 0.0, 1.0), v(1.0, 0.0, 0.0));
+    let pair = |met: f64, turn: f64, long: [f64; 2]| {
+        let fk = frame(p(met * big, 0.0, 0.0), v(1.0, 0.0, 1e-9), v(0.0, 1.0, 0.0));
+        let u = [turn - 0.2, turn + 0.2];
+        [
+            torus(ft, big, small, Sense::Forward, u, [0.0, TAU]),
+            cylinder(fk, small, Sense::Forward, [0.0, TAU], long),
+        ]
+    };
+    // where the rod meets the circle, the turn of the other side, and the lengths about the first
+    for (met, other) in [(-1.0, 0.0), (1.0, PI)] {
+        let [ring, rod] = &pair(met, other, [-1.0, 1.0]);
+        for (a, b) in [(ring, rod), (rod, ring)] {
+            assert!(!in_form_at(a, b, 1e-6), "{met}");
+        }
+        let [ring, rod] = &pair(met, PI - other, [-0.2, 0.2]);
+        for (a, b) in [(ring, rod), (rod, ring)] {
+            assert!(in_form_at(a, b, 1e-6), "{met}: by its length");
+        }
+    }
 }
 
 /// The same of a rod inside the ring's centre circle by half its tube (the secant form), whose two

@@ -73,8 +73,10 @@
 //! (`CurveBound::ToIntersection`); those beside a node, where the sine falls to nothing, are
 //! claimed of the surfaces alone (`CurveBound::ToSurfaces`: within the gap and the chords of both),
 //! as spans the crossing's curve goes on through (`Certificate::walls`), and the two are split at a
-//! seam node, one curve in space (`closed_walk::branches`). So a window that keeps the nodes out
-//! holds a plain crossing.
+//! seam node, one curve in space (`closed_walk::branches`). `walls` there says which curve goes on,
+//! the crossing the form selected, and proves no crossing of its own: where no span of a clipped
+//! run proves one, or a closed run proves only some, the whole run is so marked. So a window
+//! without the nodes holds a plain crossing only as far as its spans prove it.
 //!
 //! **Read at the nodes.** What tells a crossing from a miss is how far the two spines (the
 //! cylinder's axis, the torus's centre circle) pass each other **where they cross**: two tubes of
@@ -90,7 +92,8 @@
 //! a ring's centre circle at one side with a tilt of 1e-9 passes it 2e-8 off at the other, where its
 //! numbers tell the tubes miss. The form is that pair's about the first place only, so the extents
 //! are asked too: where they may hold some of the curves about a place that is told
-//! (`Pair::misses_within`), the pair is the general method's. A bend is a short arc and its line
+//! (`Pair::misses_within`), the pair is the general method's: by the cylinder's length, and by the
+//! torus's turn unless the curves come within the bar of the plane between the two places. A bend is a short arc and its line
 //! ends beside it, so their extents hold one place. Near a touch both places are on one loop, and
 //! both must be open. With parallel axes each node is asked for itself already, and a tilt that may
 //! take the other extreme across its level leaves the pair to the general method.
@@ -533,6 +536,12 @@ fn height_apart((gap, err): (f64, f64), g: f64, least: f64) -> f64 {
     height.min(up(e / ((least + low) * under)))
 }
 
+/// The rounding of the offset `o . u` of a cylinder's axis from a torus's centre along the unit
+/// square to both axes: `o`'s parts, `u`'s and the dot product's. `radii` is the sum of the pair's.
+fn cu_rounding(o: Vec3, radii: f64) -> f64 {
+    up(8.0 * f64::EPSILON * (o.x.abs() + o.y.abs() + o.z.abs() + radii))
+}
+
 /// [`Pair::jet_beside`]'s enclosures over a span.
 #[derive(Clone, Copy, Debug)]
 struct Beside {
@@ -579,9 +588,7 @@ impl<'s> Pair<'s> {
             .fold(1.0_f64, |m, x| m.max(x.abs()));
         // how far along the cylinder's axis from its origin the curves go, which a tilt acts over
         let travel = reach.max(up(o.dot(zk).abs() + big + small));
-        // `cu`'s rounding: `o`'s parts, the unit `u`'s, and the dot product's
-        let cu_err =
-            up(8.0 * f64::EPSILON * (o.x.abs() + o.y.abs() + o.z.abs() + big + small + rk));
+        let cu_err = cu_rounding(o, big + small + rk);
         // what the numbers may stand from the pair they were made to be
         let (rounding, most) = stored.map_or((0.0, 0.0), |[s, bar]| (up(cu_err + s), 0.25 * bar));
         let square = |sine: f64| sine <= tilt || up(sine * travel) <= most;
@@ -848,12 +855,16 @@ impl<'s> Pair<'s> {
     /// "Read at the nodes"): the form is not the pair's there. Those curves keep to `X` of that
     /// crossing's sign, from `sqrt((R - |c|)(R - |c| - 2 r))` to `R + r`, and to `Y` within `r` of
     /// `c`; the box of that, `pad` wider, is asked of the cylinder's length and of the torus's turn.
+    ///
+    /// Where the box reaches `X = 0` (`R - |c|` a hair over `2 r`) the curves about it may turn to
+    /// either side of the torus, so its turn keeps nothing out and the length alone is asked.
     fn misses_within(&self, ext: [&Extent2d; 2], pad: f64) -> bool {
         let Form::Square { cu, g0, .. } = self.form else {
             return false;
         };
-        let least = self.big - cu.abs();
-        let near = ((least * (least - 2.0 * self.rk)).max(0.0).sqrt() - pad).max(f64::MIN_POSITIVE);
+        // the least the numbers leave `R - |c|`
+        let least = self.big - cu.abs() - self.cu_rounding();
+        let near = (least * (least - 2.0 * self.rk)).max(0.0).sqrt() - pad;
         let far = self.big + self.small + pad;
         let wide = self.rk + pad;
         let Some(u) = self.zt.cross(self.zk).normalized() else {
@@ -867,21 +878,38 @@ impl<'s> Pair<'s> {
             .filter(|&(_, open)| !open)
             .any(|(sign, _)| {
                 let v = [near, far].map(|x| self.cyl.from_step(Point2::new(0.0, sign * x + g0)).y);
-                let along = v[0].min(v[1]) <= long.y_max() && v[0].max(v[1]) >= long.y_min();
-                // The angle about the torus's axis falls with `Y` on one sign of `X`, so the
-                // box's ends of it are at its corners; under half a turn apart.
+                if v[0].min(v[1]) > long.y_max() || v[0].max(v[1]) < long.y_min() {
+                    return false;
+                }
+                if near.partial_cmp(&0.0) != Some(core::cmp::Ordering::Greater) {
+                    return true;
+                }
+                // The torus's `u` of a direction from its centre: no centre is added, whose
+                // rounding a small `X` would magnify.
+                let turn_of = |l: Vec3| {
+                    let t = fmath::atan2(l.dot(self.yt), l.dot(self.xt));
+                    self.torus.from_step(Point2::new(t, 0.0)).x
+                };
+                // The angle about the torus's axis is monotone in `Y`, and in `X` on each side of
+                // `Y = 0`, so the box's ends of it are at its corners. Each is within a quarter
+                // turn of the spine's own direction, and is unwrapped about that.
+                let mid = turn_of(self.zk * sign);
                 let ends = [(cu - wide, true), (cu + wide, false)].map(|(y, low)| {
                     let x = if (y < 0.0) == low { near } else { far };
-                    let q = self.ot + u * y + self.zk * (sign * x);
-                    let ([t, _], _) = self.steps(&q);
-                    self.torus.from_step(Point2::new(t, 0.0)).x
+                    mid + wrap(turn_of(u * y + self.zk * (sign * x)) - mid, 1.0)
                 });
-                let lo = ends[0];
-                let hi = lo + wrap(ends[1] - lo, 1.0);
-                let (lo, hi) = (lo.min(hi), lo.max(hi));
+                // a few units of each angle, each axis's products and the extent's own turns
+                let room = 32.0 * f64::EPSILON * (1.0 + turn.x_min().abs().max(turn.x_max().abs()));
+                let lo = ends[0].min(ends[1]) - room;
+                let hi = ends[0].max(ends[1]) + room;
                 let turns = (turn.x_max() - lo).floor();
-                along && hi + turns >= turn.x_min()
+                hi + turns >= turn.x_min()
             })
+    }
+
+    /// The rounding of `cu`, the cylinder's axis's offset ([`cu_rounding`]).
+    fn cu_rounding(&self) -> f64 {
+        cu_rounding(self.ok - self.ot, self.big + self.small + self.rk)
     }
 
     /// Parallel axes: whether the numbers tell on which side of its level each extreme stands
