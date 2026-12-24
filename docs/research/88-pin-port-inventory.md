@@ -156697,3 +156697,20 @@ slow-downs: none on what built before; the cases above were refused. One blend a
 - Named debt, row PF8108 (T): under Prove with the picks reversed and the seam 1.2e-5 to 5e-5 from a mitre, the Full check leaves the two rounds beside it undecided, on main too. At 1.2e-5 and 1.5e-5 past the mitre the build is new here (`a_seam_just_past_the_mitre_leaves_at_most_the_two_rounds_there_undecided`).
 - Costs, measured before the exit's rules above were tightened; the example run whole (make, blend, volume), Sample, release, one core, G instructions, main 4a0e72727e then this (counts of a shared core, good to about 2%; this holds PF7072 and PF7073 too): 0 degrees 2.200, 2.234;
   25 degrees 2.714, 2.800; 45 degrees 3.092, 3.138. Refused before and built now: 15 degrees 3.819, 2.640; 20 degrees 4.120, 2.818; 285 degrees 3.828, 2.565. Not measured: Prove, the op alone. solidcore refuses.
+
+
+## PF7963 as built (2026-12-24): a rail carries a leaning profile along lines and arcs
+
+- `scx_make`'s skin by rails (`skin_route`) took only a profile square to the path; along a free-form span `scx_paths` already carried a leaning one. Now its plane need only cross the path at the start
+  (past `gamma(8)`), for a region and an open chain, along lines, arcs and helices. Off the start, or in a plane that holds the tangent, it is still refused `Placement`.
+- A rail that sizes both ways sizes only the part of a leaning profile square to the path, so its sections are stretched: circles are then held in halves, one closed wall (`skin::stretched`).
+- Along a line of 10, sized 1 to 2 by a straight rail, leaning `a`: `A cos a L (1 + k + k^2) / 3`, or `A cos a L (1 + k) / 2` sized across only. A disc, a square, and a square with a hole at 5, 30 and 60 degrees
+  have the closed form's volume and the pin's faces. The pin builds the same (disc of radius 1, both ways: 73.0249, 63.4830, 36.6519).
+- Sized as fast as it goes, a leaning section passes the one before it. Then two walls that are no neighbours can cross, or one round wall itself, and neither the loft nor, for the one wall, the Full
+  check says so. `sweep/sized.rs` asks it of each loop at the stations: its sections stack, or it is sized evenly about a straight path that it goes round once. A square or a disc round the path is sized as
+  fast as asked; a loop shown by neither is refused `LawFault::SizedPast`, though it may be sound: a free-form outline round the path, or one beside it that only just passes itself.
+- Only a closed outline may take the whole turn. An open chain's two ends are two points: on one ray, sized apart, their walls' edges cross ((0, 1.75) and (0, 3), leaning 30 degrees and sized by `1 + 4 s`, meet at
+  `(0, 10.5 cos 30, 2.125)`, both walls' edges there), and the loft does not compare them. It has to stop short of the turn by more than the zone takes up at its least size.
+- All of it is read at the stations; between them the skin is the loft's (PathSkin), and nothing here bounds it.
+- The curvature reach of an arc or a helix is not read for rails (`clear_of_axes`), leaning or not, as before. Nor does the free-form route of `scx_paths` ask the rule above.
+- sampled: no new site (PathSkin 37). retries: none. slow-downs: none known, not measured; a profile square to the path takes one comparison of its axes a station.
