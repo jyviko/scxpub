@@ -263,6 +263,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`deform-rational-end-tangent-weighted`](#deform-rational-end-tangent-weighted): moving a rational spline's end with a tangent asked gives another tangent.
 - [`spline-corner-side`](#spline-corner-side): the closest point of a control spline at a corner gets its side from whichever span was searched first.
 - [`check-folds-from-closed-net`](#check-folds-from-closed-net): the surface check calls a closed spline surface folded wherever its control net turns back, though the surface does not.
+- [`sharp-seam-read-through-its-gap`](#sharp-seam-read-through-its-gap): whether a closed spline surface that doubles back at its seam is called folded depends on which way its end rows miss each other by rounding.
 - [`curve-check-end-pair-reads-start-pair`](#curve-check-end-pair-reads-start-pair): the curve check's test for coincident last control points reads the first pair, so it never fails on its own.
 - [`line-test-reads-rounded-poles`](#line-test-reads-rounded-poles): the exact line test of a rational curve rounds each pole's quotient, so far from the origin a curve is called straight at a tolerance it does not keep.
 - [`straight-seam-zero-speed-radius`](#straight-seam-zero-speed-radius): the curve check fails a straight line on its radius at a stopped tangent end, though a line has no curvature.
@@ -8066,3 +8067,11 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - Not looked for: the cause.
 - scx (PF8300): builds all 14, right volume.
 - Row: none (scx right). Seen: pin d917cbe37f.
+### `sharp-seam-read-through-its-gap`
+
+**Whether the surface check calls a closed spline surface that doubles back at its seam folded depends on which way rounding moved its last row off its first.**
+- Input: a cubic wall 4 high over the closed section (0, 0), (2, 0), (6, -2), (8, 1), (5, 3), (2, 0), (0, 0), inner knots 0.25, 0.5, 0.75; its last row moved by 5e-12 in the section's plane.
+- Truth: the section leaves its seam along x and comes back to it along -x, a turn of 180 degrees, whatever the 5e-12 does.
+- solidcore (d917cbe37f, read; its rule was copied and run on nets of this kind, solidcore itself was not run): with the end rows equal, or the gap along the section, folded; with the gap across it, sound. Its `seam_turns_back` wants a reversal between the two steps beside the seam and one read through the gap as well, so that passing over the gap refuses nothing more than before.
+- scx (PF8404): folded each time. The closing gap gives no direction, and the last and the first step beside it are compared as they are.
+- Row: none (scx right). Evidence: crates/scx-surface/src/health/tests.rs `a_closed_net_that_doubles_back_at_its_seam_is_flagged`.
