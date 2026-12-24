@@ -157414,3 +157414,25 @@ as a wall's, and the route into the walls plans no circular foot. solidcore buil
 - The NURBS twins are refused at these sizes and at 1.5, before and after: option F takes analytic hosts and walls only
   (PF6337). Their test is there, ignored under that row.
 - Sampled: none new. Retries: none. Slow-downs: none.
+
+
+## PF7690 as built (12-24): bores whose grown walls meet are split off the cavity up front
+- CAD acid test 8 (github.com/theironchef/cad-acid-tests, Apache-2.0): the closed shell of a drum (radius 50, height 120) with 24 holes of
+  radius 3 in a ring, wall 2. It was right but slow, and with seven bosses as wide as the wall it was refused, naming 1.99998 as the largest
+  wall, where the void exists.
+- The feature split made each pocket's material by a Boolean of two whole bodies, so its cost grew with the square of the count. Now one
+  Boolean, the filled body less the body, gives all of it, and each lump is grown alone. A lump is a piece of space and is not matched to a
+  pocket: the cavity needs only that the lumps together are the material, so pockets that touch or overlap need no case of their own.
+- `features::bores_meet` chooses the split before any offset where two plain bores are proved to run through each other once grown: one
+  point at least the wall inside the body without its bores and inside both grown bores. That body must be convex, its faces planes and
+  cylinders. Where it is not proved the order is as before (the offset, then the split on its refusal, `ScxRetry`).
+- The body left once the thin pins are off (`thin::shell_without_pins`) asks the same. It only tried the plain offset, and the pin's own
+  collapse was then named as the wall's limit.
+- Shell alone, instructions on one core, release, G (before, now, solidcore): 3 holes 49.2, 6.9, 17.5; 6 holes 26.8, 14.5, 26.2; 12 holes
+  68.4, 29.6, 49.0; 24 holes 187.7, 62.6, 97.8; 12 holes apart 19.6, 19.6, 21.2. Five rings of 24 and seven bosses: refused, 451.0, 639.3.
+- Volumes are the closed form's: 125681.494606 for the ring of 24, 217298.658379 for the full drum (solidcore the same).
+- Up to four neighbouring holes used to take the union of terms (`crate::terms`); by the split two holes have 25 edges for 28 and four have
+  47 for 49 (solidcore 26 and 46), faces and volume the same.
+- Not covered: bores held as nets, parallel bores, bores with a counterbore, and a body with a concave edge beside its bores keep the old
+  order.
+- sampled: none new. retries: none new; `ScxRetry` is no longer owed where the choice is proved. slow-downs: none measured.
