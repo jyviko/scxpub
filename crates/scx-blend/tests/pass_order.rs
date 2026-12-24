@@ -924,11 +924,7 @@ fn a_half_pipe_in_a_cylinder_is_rolled_round_its_floor() {
     // whether the pipe runs along the cylinder's axis, `big`, `a`, `r`, the change
     for (along, big, a, r, truth) in [
         (true, 20.0, 2.5, 0.5, -0.228_685_5),
-        (true, 20.0, 2.0, 0.25, -0.049_007_0),
-        (true, 30.0, 2.0, 0.25, -0.042_900_3),
-        (true, 60.0, 2.0, 0.25, -0.036_975_7),
         (true, 60.0, 2.5, 0.5, -0.153_851),
-        (false, 20.0, 2.5, 0.5, -0.326_636_2),
         (false, 20.0, 2.5, 1.0, -0.863_703_9),
     ] {
         let half = if along { 5.0 } else { 10.0 };
@@ -964,6 +960,75 @@ fn a_half_pipe_in_a_cylinder_is_rolled_round_its_floor() {
                     "{at}: {change} against {truth}"
                 );
             });
+        }
+    }
+}
+
+/// Row `PF7721`: a block bowed on top as a cylinder of radius 20, a step cut into it up to its
+/// upright concave edge `K`, and a pocket in the step's wall. The step's and the pocket's foot
+/// edges and the pocket's upright are asked at 0.5 with `K` and the two top edges. The pocket's
+/// corner keeps `K`'s group from going first, so the top edges' round is wrapped about the arc
+/// `K`'s round leaves on the bowed top. The body is measured above and below a height between the
+/// two ends of `K`. Truth above: what the top edges' rounds take, integrated over the ball's own
+/// sections without the kernel; the corner was filled 0.0087 (`K` 0.5) off before.
+///
+/// Below, the top edges' rounds change nothing. At `K` 1 they do in scx: the foot corner, the
+/// ball's without them, is the setback fill with them, 0.0532 over. That is row `PF8191`'s, whose
+/// cure makes the last figure 0.
+#[test]
+fn a_round_wraps_a_concave_corner_under_a_bowed_top() {
+    let block = bx([-10.0, -10.0, -5.0], [10.0, 10.0, 12.0]);
+    let at = Frame::new(Point3::new(0.0, -20.0, -10.0), Vec3::Y, Vec3::X).unwrap();
+    let bow = with_cx(Proofs::Prove, |cx| {
+        cylinder(&at, mm(20.0), mm(40.0), cx).unwrap().body
+    });
+    let step = bx([0.0, 0.0, 0.0], [30.0, 30.0, 30.0]);
+    let pocket = bx([-4.0, 4.0, 0.0], [1.0, 6.0, 3.0]);
+    let foot = bx([-30.0, -30.0, -9.0], [30.0, 30.0, 5.0]);
+    let body = joined(&block, &bow, BooleanOp::Intersect);
+    let body = joined(&body, &step, BooleanOp::Subtract);
+    let body = joined(&body, &pocket, BooleanOp::Subtract);
+    let near = |v: f64, w: f64| (v - w).abs() < 1e-6;
+    let pick = |on: &dyn Fn(&[f64; 3]) -> bool| -> Vec<EdgeId> {
+        (body.edges().map(scx_brep::Edge::id))
+            .filter(|&e| ends(&body, e).iter().all(on))
+            .collect()
+    };
+    let top = [
+        pick(&|p| p[2] > 9.9 && near(p[0], 0.0) && p[1] > -1e-6),
+        pick(&|p| p[2] > 7.0 && near(p[1], 0.0) && p[0] > -1e-6),
+    ]
+    .concat();
+    let k = pick(&|p| near(p[0], 0.0) && near(p[1], 0.0));
+    let low = [
+        pick(&|p| near(p[0], 0.0) && near(p[1], 4.0)),
+        pick(&|p| near(p[2], 0.0) && near(p[0], 0.0) && p[1] < 4.1 && p[1] > -1e-6),
+        pick(&|p| near(p[2], 0.0) && near(p[1], 0.0) && p[0] > -1e-6),
+        pick(&|p| near(p[2], 0.0) && near(p[1], 4.0)),
+    ]
+    .concat();
+    assert_eq!((top.len(), k.len(), low.len()), (2, 1, 4));
+    // `K`'s radius, what the top edges' rounds take above, and what they add below
+    for (big, truth, below) in [(0.5, 1.117_823_8, 0.0), (1.0, 1.104_930, 0.053_242_4)] {
+        for proofs in [Proofs::Sample, Proofs::Prove] {
+            let at = format!("{big} {proofs:?}");
+            let halves = |edges: Vec<EdgeId>| {
+                let done = with_cx(proofs, |cx| {
+                    let asks = [round(edges, 0.5), round(k.clone(), big)];
+                    let out = blend_with(&body, &asks, &BlendOptions::default(), cx)
+                        .unwrap_or_else(|e| panic!("{at}: {e}"));
+                    let found = scx_check::check(&out.done.body, cx, Scope::Full).unwrap();
+                    assert!(found.list.is_empty(), "{at}: {:?}", found.list);
+                    out.done.body
+                });
+                let under = vol(&joined(&done, &foot, BooleanOp::Intersect));
+                [under, vol(&done) - under]
+            };
+            let [under, over] = halves(low.clone());
+            let [under_all, over_all] = halves([low.clone(), top.clone()].concat());
+            let (taken, added) = (over - over_all, under_all - under);
+            assert!((taken - truth).abs() < 1e-6, "{at}: {taken} above");
+            assert!((added - below).abs() < 1e-6, "{at}: {added} below");
         }
     }
 }

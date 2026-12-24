@@ -156764,7 +156764,6 @@ slow-downs: none on what built before; the cases above were refused. One blend a
 - The second start itself (`mixed_passes`' `starts`, PT67f, PF7456) is out since PF7721. Its one known case was the half pipe with every edge one size, now rolled; nine other ways to ask it
   (one long edge or the end edges another size, chamfers, setbacks) do not reach it either.
 
-
 ## PF7721 as built (12-24): a wrapped round goes on round its corner on a curved cap
 
 - Two ways lead to the rolled ball where one concave round ends between two convex ones of one size, and the plan decides between them before anything is built.
@@ -156779,4 +156778,9 @@ slow-downs: none on what built before; the cases above were refused. One blend a
   build, with nothing in the `Full` check: 17 within 8e-6 mm3 of the outside volumes, the offset wall 2.9e-5; the two drafted walls that fold are themselves off (PF7924).
 - Seven half pipes sunk in a cylinder's side, along it and across it, are within 5e-6 mm3 of an integral over the ball's own sections. Main was 0.050 off at radius 20, its patches
   up to 0.122 mm off the ball; at radius 60 they folded.
-- sampled: none new. retries: one fewer (`ScxRetry` in `insert.rs`). Tests: `pass_order::a_half_pipe_in_a_cylinder_is_rolled_round_its_floor`, `leaning_walls::a_cap_bowed_within_the_resolution_is_rolled_round_as_a_plane`.
+- What still needs it with PF7525 in: a corner under a curved cap whose concave group cannot go first, for a corner of both bends elsewhere holds one of its edges. The body tried is a
+  step with a pocket in its wall under a cylinder of radius 20, foot, pocket upright, `K` and cap edges asked: the cap rounds take 1.117824 at `K` 0.5, the integral over the ball's
+  sections 1.117824, and 1.126497 without this row. The half pipes and steps above go the other way now.
+- With `K` 1 and foot edges 0.5 on that body the cap is right too (1.104930), and the foot corner is the setback fill, 0.0532 mm3 over: row PF8191. `corner::saddle::saddle` lets `K` go
+  first only where its other end is a saddle corner too, and reads none under a curved cap. The foot is as far off without this row.
+- sampled: none new. retries: one fewer (`ScxRetry` in `insert.rs`). Tests: `pass_order::a_round_wraps_a_concave_corner_under_a_bowed_top`, `pass_order::a_half_pipe_in_a_cylinder_is_rolled_round_its_floor`, `leaning_walls::a_cap_bowed_within_the_resolution_is_rolled_round_as_a_plane`.
