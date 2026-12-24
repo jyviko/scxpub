@@ -150543,6 +150543,40 @@ with the round a torus, 467 M with it a net, of which 130 M are the proof along 
   and the least stretch taken from the knots as stored (review 1227D: between ends at 2^58 four knots about 0 all normalise to 0.5);
   equal knot vectors have none. There is no allowance of its own for the knots. What it does not prove goes to `Curve::proved_together`, as before.
 - Knots a rounding apart (one net carried to another range) are still read as one with no search.
+
+
+## PF7347 as built (2026-12-23): a far face's closing strips are read about its reference
+
+SolidCraft's small wrap on a rod, made face by face, changed the rod's volume by 5.2e-7 mm3 too much at 1e7 from the origin and 2.6e-9 at 1e6, in a change of 0.006. The body was right.
+- Since the pcurve writer records a use's gap wherever it is past rounding, the uses of a body far out carry a bound, and `scx-mass` closes each face onto such edges with a strip. The
+  strip is the difference of two points read in the world, which round there by 2e-9 at 1e7: it was that rounding, summed along the rod's rims at a lever of 10 mm. The error stated covered it.
+- `scx-mass` `closure::{surface_about, edge_about}`: for a face more than 1024 times its size from the origin (`LOCAL_REACH`, as the nets' local frame), the analytic surface and the
+  edge's curve are moved to the face's reference before the strip is read; a net's strip is read on the net moved already. Nearer faces read as before, to the bit.
+- After: 3.2e-12 at 1e6, 3.5e-11 at 1e7 (`scx-step/tests/wrap_refeed.rs`), as before the gaps were recorded.
+- The strips' error stated is as before, for rails read in the world. The corner fans had stated none, and read their five points in the world. They now read them as the strips beside
+  them do (`face::close_corner`, on `closure::{FaceRail, EdgeRail}`), and state what they round, near or far (`closure::fan_rounding`): each point's own error (the surface's or the curve's
+  evaluation, the pcurve's point, the move, the subtraction of the reference), carried through each triangle's area vector as `|a| B + |b| A + A B` and through the lever, for every component.
+  At x = 2^30 a corner 2^-24 by 1e-5 read as no triangle at all: 2.98e-13 lost, 4.2e-15 stated.
+- A rational rail or net is moved by its stored numerators `w P` (`NurbsCurve::less`, `NurbsSurface::less`), not by its control points, which formed `w P` again and lost the rounding it
+  is stored with: at x = 2^30 + 2^-22 with weight 3 the rail stands a third of 2^-22 past its control point, a corner of 4e-13 read as nothing. What the move rounds is carried into the
+  strips, the fans and the face's own integral, there in the point and, over the knot gaps, in the first partials (`face::Polygon::moved`). A net whose move rounds is now moved all the
+  same, where it was read in the world before.
+- Those gaps are the ones read (`face::NetRead`). The bounds were taken over the extent of 17 samples of each trim, and a trim may run past it between two of them: into a span 2^-20 wide,
+  where a partial was 4.8e-10 off and the bound read a gap of 1. The extent's bound is kept, and a line or a node outside it, or on a knot at its end, is bounded over its own span too, on
+  the side it is read from, taken into the domain where the net repeats, and grown where the net's end piece runs on past its end. The polygon's rounding is bounded with it, for exact
+  moves as well, where main has the same gap.
+- Past a net's end its basis takes both signs, and the terms, a strip's point and its move with them, grow by the most its shares sum to over the least its weight can be (`NetRead::growth`).
+  The negative share is summed itself, rounded up: taken from a sum near 1 it was lost, and a net of weights 1 and 2^55 - 4 read 2^-55 before its start, its denominator `5 2^-55` and read as
+  4 of them, stated nothing for it. Where the weight is not above 0 by more than its own rounding there is no bound, and the face is refused.
+- The normal's error has the partials' errors' own product in it, and each component is read at the far end of its move (`Inner::sample_rounding`). A strip's has the rails' derivatives'
+  errors, each over the span read and with its move (`closure::ruled_rounding`), times the strip's width. The pcurve's own rounding is not in a strip's, as before.
+- A fan's point on the face is as far off as the far side of the surface's box over every place its pcurve's end may be (`FaceRail::point`, on `Surface::box_over_whole_arcs`): the partials at the
+  one place read could be another span's.
+- Which reading a face takes is decided once, before its integral (`face::Near`). Only the frames' origins and the control points move, what each rounds counted;
+  axes and sizes keep their bits. A line's point now rounds at its origin's size where that is the larger.
+- Cost, instructions for one body's mass at 1e-6, every use loose by 1e-6, before the row and after: a cylinder of 4 walls 15.8 to 17.3 million (the same at 1e7), a torus of 16 faces
+  49.8 to 55.7, a prism of 203 sides 185 to 257 (183.7 to 255.8 at 1e7); with nets for surfaces at 1e7, 57.7 to 61.3, 79.6 to 92.0 and 669 to 805. Most of it is the fan's error, at every
+  corner closed, near or far. A body with no recorded gap closes no corner and pays nothing.
 - sampled: none. retries: none. splits: none.
 
 
