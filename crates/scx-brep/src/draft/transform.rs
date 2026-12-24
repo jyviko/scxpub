@@ -28,7 +28,10 @@
 //! - **Accuracy.** A distance grows by at most the map's largest scale: for a similarity
 //!   its scale, otherwise the Frobenius norm of its linear part (an upper bound). Every
 //!   recorded bound is that times its reach (the recorded one, or the resolution for
-//!   `None`), kept as `None` at or under the resolution. A similarity (a rigid motion, a
+//!   `None`). An edge keeps its record at any size (row PF8011): the mass integrals close
+//!   its faces' gap only where a record says there is one, so a blend's edge that lost a
+//!   record of 1e-6 in a turn moved the volume by 3.9e-3 mm^3 for a point 1000 mm away,
+//!   against 8e-7 stated. A vertex's is `None` at or under the resolution. A similarity (a rigid motion, a
 //!   mirror, a uniform scale) maps every distance by its scale exactly, so a certificate on
 //!   an edge or a vertex, and on a use whose pcurve the map carried exactly (kept, or mapped
 //!   by the `UvMap`), stays certified with its bound times the scale, and is kept at any
@@ -657,7 +660,8 @@ impl Bounds {
     }
 
     /// The image of an edge's or a vertex's record: [`Bounds::map_use`]'s for geometry the map
-    /// carried exactly, no record where the map changed it and took it within the resolution
+    /// carried exactly. An edge keeps it at any size (module docs, Accuracy). A vertex, which no
+    /// integral reads, has no record where the map changed it and took it within the resolution
     /// (never for a Sampled or Deferred record: dropping it would read as a bound; never for a certificate
     /// a similarity keeps: the identity keeps it at any size, module docs). What a mended curve
     /// adds is charged before that is asked.
@@ -669,13 +673,10 @@ impl Bounds {
         reach: impl FnOnce() -> Option<Reach>,
     ) -> Result<Image> {
         let image = self.map_use(rec, entity, Carried::Exact, mended, reach)?;
-        let changed =
-            rec.is_some_and(|r| self.grow != 1.0 || matches!(r.basis, Basis::Certified(_)));
+        let changed = !matches!(entity, Entity::Edge(_))
+            && rec.is_some_and(|r| self.grow != 1.0 || matches!(r.basis, Basis::Certified(_)));
         let stays = |r: &Arc<Recorded>| {
-            !changed
-                || r.acc.length().mm() > self.zone.mm()
-                || r.basis.owes().is_some()
-                || matches!(r.basis, Basis::Certified(_))
+            !changed || r.beyond(self.zone) || matches!(r.basis, Basis::Certified(_))
         };
         Ok(Image {
             rec: image.rec.filter(stays),
@@ -2385,21 +2386,51 @@ mod mended {
         }
     }
 
-    /// A record a scale takes under the resolution is dropped only where what the mended curve was
-    /// moved by leaves it there: that is charged first.
+    /// A vertex's record a scale takes under the resolution is dropped only where what the mended
+    /// curve was moved by leaves it there: that is charged first. An edge's is kept either way.
     #[test]
     fn a_record_is_dropped_only_after_the_move_is_charged() {
         let (_, half) = map(0.5, 0.0);
         let had = of(1.2e-5);
         let reach = || Some(Reach { at: 50.0, own: 0.0 });
         for (moved, kept) in [(1.0e-10, false), (1.4386e-5, true)] {
-            let i = half.map(Some(&had), entity(), Some(moved), reach).unwrap();
-            assert!(i.covers);
-            assert_eq!(i.rec.is_some(), kept, "{moved:e}");
-            if let Some(r) = i.rec {
-                assert!(r.acc.length().mm() >= 0.6e-5 + moved);
-                assert_eq!(r.basis, Basis::Measured);
+            for (of, kept) in [
+                (Entity::Vertex(VertexId::from_raw(0)), kept),
+                (entity(), true),
+            ] {
+                let i = half.map(Some(&had), of, Some(moved), reach).unwrap();
+                assert!(i.covers);
+                assert_eq!(i.rec.is_some(), kept, "{of:?} {moved:e}");
+                if let Some(r) = i.rec {
+                    assert!(r.acc.length().mm() >= 0.6e-5 + moved);
+                    assert_eq!(r.basis, Basis::Measured);
+                }
             }
+        }
+    }
+
+    /// An edge's certificate on a face whose definition the map does not follow (no reach) is no
+    /// longer a proof, but its length stays on the edge: the mass integrals close the gap by it.
+    /// None there would say there is no gap to close (row PF8011).
+    #[test]
+    fn an_edge_keeps_the_length_of_a_proof_the_map_does_not_follow() {
+        let bound = Length::from_mm(1.0e-6);
+        let had = Arc::new(Recorded {
+            acc: Accuracy::new(bound).unwrap(),
+            basis: Basis::Certified(Cert {
+                claim: Claim::CurveOnSurfaces,
+                bound,
+                method: scx_num::cert::Method::Interval,
+                reads: scx_num::cert::Reads::NONE,
+            }),
+        });
+        for k in [0.5, 1.0, 2.0] {
+            let (_, bounds) = map(k, 30.0);
+            let image = bounds.map(Some(&had), entity(), None, || None).unwrap();
+            let rec = image.rec.unwrap();
+            assert!(matches!(rec.basis, Basis::Unproven(_)), "{k}");
+            let mm = rec.acc.length().mm();
+            assert!((mm - 1.0e-6 * k).abs() <= 1e-18, "{k}: {mm:e}");
         }
     }
 

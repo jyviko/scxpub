@@ -701,6 +701,15 @@ impl Recorded {
             (Some(_), Some(_)) | (None, None) => true,
         }
     }
+
+    /// Whether an edge's or a vertex's record says more than none there does, `zone` being the
+    /// body's resolution: a length past it, or a proof owed. None says "within the resolution"
+    /// (01 §2.1), so a fact inside it is no reason to take another route. It is still the
+    /// figure the mass integrals close the faces by, so it is kept (row PF8011).
+    #[must_use]
+    pub fn beyond(&self, zone: Length) -> bool {
+        self.acc.length() > zone || self.basis.owes().is_some()
+    }
 }
 
 #[cfg(test)]

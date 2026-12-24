@@ -25885,7 +25885,13 @@ impl Insert<'_> {
             let met = self.met_at.iter().find(|m| m.edge == edge);
             let joined = self.joined.contains(&edge) || shared.is_some() || met.is_some();
             // a met edge's record is its own section's and says nothing of the second face's
-            if (e.accuracy().is_some() && met.is_none()) || !(spline || joined) {
+            // a length inside the zone with no proof behind it (a certificate the body's turn did
+            // not follow, row PF8011) was read on the edge's old faces, and says nothing of this
+            // one's: measured, as an edge that states none is
+            let states = e
+                .accuracy()
+                .is_some_and(|r| r.beyond(zone) || r.basis.proof().is_some());
+            if (states && met.is_none()) || !(spline || joined) {
                 continue;
             }
             // the owner's use of a lune's common section is its own rib's iso over that rib's

@@ -973,8 +973,8 @@ impl Flats {
     /// certificate, its side proved all over as [`sided`] asks, or a sphere's with the net's rounded
     /// poles made points: [`repaired`]), its frame turned to the face's own seam and pole
     /// ([`turned_to`]), every edge of the face a line or circle proved to stay on it
-    /// ([`stays_on`]) and recording no accuracy, so the face is put there without tracing an
-    /// edge again. `None` where any of it is not proved, and with promotion disabled.
+    /// ([`stays_on`]) and with a record that lets it ([`record_allows`]), so the face is put there
+    /// without tracing an edge again. `None` where any of it is not proved, and with promotion disabled.
     ///
     /// perf: a recognition per NURBS face at the ends of rounds put on planes, beside a turn of
     /// two nets on it, or beside a closed rim whose blend leaves its face.
@@ -1791,8 +1791,8 @@ pub(crate) fn put_on(
 /// Every distance is proved over the whole edge, none is read at samples. The curve is in the
 /// hull of its control points, which are all within `tol / 2` of the line through its ends
 /// ([`line_of`]); a line's own curve is kept. Both the line's ends are within `tol / 2` of the
-/// plane, so all of it between them is. The edge records no accuracy, so its old curve was
-/// within the body's resolution of the net, and the pcurve writer bounds the line's own
+/// plane, so all of it between them is. The edge records no accuracy past the body's
+/// resolution, so its old curve was within that of the net, and the pcurve writer bounds the line's own
 /// distance to the net when it fits it there, as for any edge.
 ///
 /// An edge that records a sampled foot ([`Owed::NurbsEdgeFoot`]) says nothing of its curve: the
@@ -1820,6 +1820,8 @@ pub(crate) fn kept_lines(
             let zone = body.resolution().zone();
             let recorded = match e.accuracy() {
                 None => false,
+                // a fact inside the resolution says no more than none (row PF8011)
+                Some(r) if !r.beyond(zone) => false,
                 Some(r)
                     if r.basis.owed() == Some(Owed::NurbsEdgeFoot) && r.acc.length() <= zone =>
                 {
