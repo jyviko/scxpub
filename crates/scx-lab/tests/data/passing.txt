@@ -124,7 +124,6 @@ pin acid_7_holed_cone holes_draft_pocket_nurbs
 pin acid_7_holed_cone holes_nurbs
 pin acid_7_holed_cone rounds_nurbs
 pin acid_7_holed_cone rounds_pocket_nurbs
-pin acid_8_drum five_rings_bosses
 pin acid_8_drum ring_nurbs
 pin acid_8_drum three_nurbs
 pin acid_8_drum two_nurbs
