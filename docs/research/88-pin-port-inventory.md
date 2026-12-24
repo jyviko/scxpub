@@ -149714,7 +149714,12 @@ Tests and evidence only; no kernel code.
   (1.223, 1.225); a dip of 3e-5, which cuts, 0.399, 0.399. The first build took 2.096 for the first: a certified foot for each box, and a
   box on the net at least a fixed part of the other direction wide. The foot is now a guess stepped to from the neighbour's, and the box
   grows by what it is short.
-- sampled: none. retries: none. slow-downs: 21% on `flat_dip_9e6_nurbs`, up to 1.3% on the other refusals.
+- Cost of a witness, the split alone, G, main then this: a dip that deepens along the line to 1.5e-5, two nets, 0.308, 0.763 (the flat cut) and
+  0.424, 0.936 (the tube cut): main shows no depth there and is told by a walk from another place. With the flat's net coming back beyond its
+  face, the tube cut: main refuses at 0.348, this cuts at 0.962. Planes over a fold (`a_shallow_strip_is_read_on_over_its_join`, eight
+  operations with their set-up): 0.042, 0.138; about 70 points near the fold are found within the reach of another face, 30 to 41 boxes each.
+- sampled: none. retries: none. slow-downs: 21% on `flat_dip_9e6_nurbs`, up to 1.3% on the other refusals; 2.2 to 3.3 times where a witness is
+  sought.
 
 ## PF7191 as built (12-23): a re-trace keeps its end at a node on a side both surfaces share
 

@@ -877,6 +877,9 @@ impl Against<'_> {
     /// joins not proved farther than twice `h` from `p`, as a walk's step takes them
     /// ([`Sheet::widen`]). `p` is within `off` of the point meant ([`rounding_at`]), and every
     /// distance is held past that too. `seen` counts the boxes read.
+    ///
+    /// perf: a split of two nets told by it takes 2.2 to 2.5 times what one told by the walks
+    /// alone took, and one of planes over a fold 3.3 times (row PF6666).
     fn clear(
         &self,
         p: Point3,
