@@ -112,7 +112,8 @@ pub(super) fn end_ball(
 /// carried over a closed net's own seam: a search for a foot stops at the end of the net's
 /// domain, and an edge that starts on that seam can have its ball's foot just past it. A foot
 /// that stopped on an end whose other end is the same point is searched for again from there,
-/// and that ball is the one where its foot leaves the end.
+/// and that ball is the one where its foot leaves the end, or where none was found before (the
+/// first foot, stopped short, held no ball).
 ///
 /// perf: PF7410: one more centre solve where a foot stops on a closed net's seam.
 #[allow(clippy::too_many_arguments)]
@@ -127,36 +128,37 @@ fn solved(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Option<EndBall> {
+    // the ball found from `x` and `feet`, and the feet the search ended on, found or not
     let mut from = |x: Point3, mut feet: [Point2; 2]| {
-        let (centre, tangent) = centre_on(
+        let ball = centre_on(
             supports, &mut feet, offsets, x, a, n, scale, aim, budget, stop,
-        )?;
-        Some(EndBall {
+        )
+        .map(|(centre, tangent)| EndBall {
             centre,
             tangent,
             feet,
-        })
+        });
+        (ball, feet)
     };
-    let mut ball = from(x, feet)?;
+    let (mut ball, mut ended) = from(x, feet);
     for (k, s) in supports.iter().enumerate() {
-        let Some(over) = ball
-            .feet
-            .get(k)
-            .and_then(|at| over_seam(s.surface(), *at, aim))
-        else {
+        let over = |feet: &[Point2; 2]| {
+            let at = feet.get(k)?;
+            over_seam(s.surface(), *at, aim)
+        };
+        let Some(to) = over(&ended) else {
             continue;
         };
-        let mut feet = ball.feet;
+        let mut feet = ended;
         if let Some(slot) = feet.get_mut(k) {
-            *slot = over;
+            *slot = to;
         }
-        let across = from(ball.centre, feet).filter(|b| {
-            let foot = b.feet.get(k);
-            foot.is_some_and(|at| over_seam(s.surface(), *at, aim).is_none())
-        });
-        ball = across.unwrap_or(ball);
+        let (across, at) = from(ball.map_or(x, |b| b.centre), feet);
+        if across.is_some() && (ball.is_none() || over(&at).is_none()) {
+            (ball, ended) = (across, at);
+        }
     }
-    Some(ball)
+    ball
 }
 
 /// The same point of a net from the other end of its domain, where `at` stands on an end and
