@@ -51,7 +51,10 @@
 //! the turn is the net's, not the exact surface's. A merged net's first partials are within
 //! known slopes of the face's, so its normals lean by a bounded `tilt`, charged at both ends of
 //! a side. So are those of a periodic net's copies past its cut, whose end rows may be apart by
-//! what its period was proved to.
+//! what its period was proved to, and whose knots round. A knot line the surface has a crease or a
+//! jump of its partials on is taken where the copies have it, that rounding of the parameter from
+//! the face's own ([`scx_nurbs_surface::closure::Repeated::shift`], row PF7983): a triangle beside
+//! it is held to the angle against the side it is on there.
 //!
 //! **Poles.** Where `det` vanishes along a side of the domain whose row of control points is
 //! one point, the box's rate is the pole's own ([`pole_turn`]): the first partial along the

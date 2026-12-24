@@ -11,7 +11,8 @@
 //! seam is an interior knot line, which the march crosses with a [`scx_surface::RailJoint`]
 //! as any other.
 //!
-//! The end rows are compared bit for bit (weights included) and `L` and the outer ends are
+//! The end rows are compared bit for bit (weights and homogeneous points included), every copy
+//! holds the face's homogeneous points as they are stored, and `L` and the outer ends are
 //! proved exact sums, so the middle copy is the face's own surface. The outer copies' inner
 //! knots `k -+ L` may round; [`copy_gap`] bounds how far such a copy lies from the face
 //! moved by `L`, and a rail piece named on the face across the seam owes that gap in its
@@ -199,16 +200,17 @@ pub(crate) fn copy_gap(n: &NurbsSurface<3>, axis: ParamAxis, l: f64) -> Option<f
         return None;
     }
     let p = f64::from(u32::try_from(kv.degree()).ok()?);
-    let weight = |i: usize| {
-        n.weights()
-            .map_or(Some(1.0), |w| w.points().get(i).copied())
-    };
     let pts = n.points().points();
     let (mut m, mut r, mut w_min) = (0.0_f64, 0.0_f64, f64::INFINITY);
     let mut hom = Vec::with_capacity(pts.len());
+    let rational = n.weights().zip(n.weighted_points());
     for (i, q) in pts.iter().enumerate() {
-        let w = weight(i)?;
-        let h4 = [w * q[0], w * q[1], w * q[2], w];
+        // as stored: made again from `P` and `w` they round, which a step far from the origin loses
+        let (x, w) = match rational {
+            Some((w, x)) => (x.points().get(i)?, *w.points().get(i)?),
+            None => (q, 1.0),
+        };
+        let h4 = [x[0], x[1], x[2], w];
         m = m.max(norm(&h4));
         r = r.max(norm(q));
         w_min = w_min.min(w);
@@ -418,44 +420,9 @@ pub(crate) fn unrolled(n: &NurbsSurface<3>, axis: ParamAxis, l: f64) -> Option<N
     knots.extend(core::iter::repeat_n(exact_sum(b, l)?, p + 1));
     let knots = KnotVector::new(p, knots).ok()?;
     copy_gap(n, axis, l)?;
-    let count = line_count(n, axis);
-    // copy -1's lines, then copy 0's and copy 1's without their first (the joint's line,
-    // the same as the line before it)
-    let order: Vec<usize> = (0..count).chain(1..count).chain(1..count).collect();
-    let points = tile(n.points(), axis, &order)?;
-    let weights = match n.weights() {
-        Some(w) => Some(tile(w, axis, &order)?),
-        None => None,
-    };
-    let (u, v) = match axis {
-        ParamAxis::U => (knots, n.knot_vector(ParamAxis::V).clone()),
-        ParamAxis::V => (n.knot_vector(ParamAxis::U).clone(), knots),
-    };
-    NurbsSurface::new(u, v, points, weights).ok()
-}
-
-/// `net`'s lines across `axis` taken in `order`.
-fn tile<P: Copy>(net: &Net<P>, axis: ParamAxis, order: &[usize]) -> Option<Net<P>> {
-    let (rows, cols) = (net.nrows(), net.ncols());
-    match axis {
-        ParamAxis::U => {
-            let mut out = Vec::with_capacity(order.len() * cols);
-            for &i in order {
-                out.extend_from_slice(net.row(i)?);
-            }
-            Net::new(order.len(), cols, out).ok()
-        }
-        ParamAxis::V => {
-            let mut out = Vec::with_capacity(rows * order.len());
-            for i in 0..rows {
-                let row = net.row(i)?;
-                for &j in order {
-                    out.push(*row.get(j)?);
-                }
-            }
-            Net::new(rows, order.len(), out).ok()
-        }
-    }
+    // copy -1's lines, then copy 0's and copy 1's without their first (the joint's line, the same
+    // as the line before it), the homogeneous points as the face stores them (row `PF7982`)
+    n.laid(axis, knots, 3)
 }
 
 #[cfg(test)]
@@ -588,6 +555,53 @@ mod tests {
                     // two evaluations' rounding
                     assert!(d <= gap + 1e-12, "u {u} copy {c}: {d} > {gap}");
                 }
+            }
+        }
+    }
+
+    /// Row `PF7982`: every copy is the face's own surface where its numerators are not its points
+    /// times their weights. A square tube at `C = 2^40` over weights 1.5, the numerators `1.5 (C +
+    /// x) + d` with `d = 2^-12`, a float's spacing there: the points are stored rounded, so
+    /// numerators made of them again are `d` off, and the copies, the middle one too, were `2 d /
+    /// 3` (1.6e-4 mm) from the face with no gap stated.
+    #[test]
+    fn the_copies_hold_the_face_s_homogeneous_points() {
+        let (far, step) = (1_099_511_627_776.0_f64, 1.0 / 4096.0);
+        let ring = [[0.0, 0.0], [8.0, 0.0], [8.0, 8.0], [0.0, 8.0], [0.0, 0.0]];
+        let rows: Vec<[f64; 3]> = (ring.iter())
+            .flat_map(|[x, y]| [0.0, 1.0].map(|z| [1.5 * (far + x) + step, 1.5 * y, 1.5 * z]))
+            .collect();
+        let n = NurbsSurface::from_homogeneous(
+            KnotVector::new(1, vec![0.0, 0.0, 0.25, 0.5, 0.75, 1.0, 1.0]).unwrap(),
+            KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+            Net::new(5, 2, rows).unwrap(),
+            Net::new(5, 2, vec![1.5; 10]).unwrap(),
+        )
+        .unwrap();
+        // the control: made again from the points and the weights it is another surface
+        let again = NurbsSurface::new(
+            n.knot_vector(ParamAxis::U).clone(),
+            n.knot_vector(ParamAxis::V).clone(),
+            n.points().clone(),
+            n.weights().cloned(),
+        )
+        .unwrap();
+        let x = |s: &NurbsSurface<3>, i: usize| s.weighted_points().unwrap().get(i, 0).unwrap()[0];
+        assert_eq!((x(&n, 0) - x(&again, 0)).abs(), step);
+
+        for (n, axis) in [(n.clone(), ParamAxis::U), (n.swapped(), ParamAxis::V)] {
+            let (on, l) = closed_axis(&n).unwrap();
+            assert_eq!((on, l), (axis, 1.0));
+            assert_eq!(copy_gap(&n, axis, l), Some(0.0));
+            let w = unrolled(&n, axis, l).unwrap();
+            let own = line_count(&n, axis) - 1;
+            for i in 0..=3 * own {
+                let from = if i == 0 { 0 } else { (i - 1) % own + 1 };
+                let of = |s: &NurbsSurface<3>, i: usize| {
+                    let x = line(s.weighted_points().unwrap(), axis, i).unwrap();
+                    (x, line(s.points(), axis, i).unwrap())
+                };
+                assert_eq!(of(&w, i), of(&n, from), "{axis:?} {i}");
             }
         }
     }
