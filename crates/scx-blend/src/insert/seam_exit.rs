@@ -14,6 +14,7 @@ use super::{
     CornerKind, EdgeId, FaceId, FaceRail, Insert, InsertError, JoinKind, Point3, VertexId, spend,
 };
 use crate::geom::BlendFace;
+use core::cell::OnceCell;
 use scx_brep::seam::{
     Bound, Contacts, Found, Met, OnWall, SeamEdge, Stand, Turn, Unread, seam_edges,
 };
@@ -22,6 +23,7 @@ use scx_num::cert::Owed;
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::Sense;
 use scx_surface::{Aim, GapError, Short, curve_curve_gap};
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Where on a rail a seam leaves the strip.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -135,7 +137,10 @@ impl Insert<'_> {
         budget: &mut Budget,
     ) -> Result<SeamExits, InsertError> {
         let mut out = SeamExits::default();
+        // perf: both are made for the first seam that asks, and most blends have none
+        let turns = OnceCell::new();
         for (chain, got) in all.iter().enumerate() {
+            let strip = OnceCell::new();
             let mut joins: Vec<VertexId> = Vec::new();
             let mut closed = Vec::new();
             for f in got {
@@ -149,7 +154,6 @@ impl Insert<'_> {
             }
             joins.sort_unstable();
             joins.dedup();
-            let strip = self.strip(all, chain);
             // a closed edge's rail is split at its own vertex (row BL33)
             joins.retain(|v| !closed.contains(v));
             for v in joins {
@@ -173,7 +177,10 @@ impl Insert<'_> {
                     };
                     spend(budget, self.stop)?;
                     out.read.push((x, v));
-                    let (exit, owed) = self.seam_exit(&strip, (x, v), face, &run, budget)?;
+                    let strip = strip.get_or_init(|| {
+                        self.strip(all, chain, turns.get_or_init(|| self.turns(all)))
+                    });
+                    let (exit, owed) = self.seam_exit(strip, (x, v), face, &run, budget)?;
                     if let (None, Some(owed)) = (&exit, owed) {
                         out.unproved.push((v, owed));
                     }
@@ -187,32 +194,48 @@ impl Insert<'_> {
     /// The chains whose rails border one strip with those of `chain`: itself, and each chain that
     /// goes on from one of them at a Turn, where the two rounds' rails end at one mitre. A seam
     /// whose foot is within a round of the corner leaves across the next chain's rail.
-    fn strip<'b>(&self, all: &'b [Vec<BlendFace>], chain: usize) -> Vec<(usize, &'b [BlendFace])> {
-        let turns = |got: &[BlendFace]| -> Vec<VertexId> {
-            got.iter()
-                .filter_map(|f| self.draft.edge(f.sole()))
-                .flat_map(scx_brep::Edge::ends)
-                .filter(|&v| (self.plan.corner(v)).is_some_and(|c| c.kind() == CornerKind::Turn))
-                .collect()
-        };
-        let Some(own) = all.get(chain) else {
-            return Vec::new();
-        };
-        let mut out: Vec<(usize, &[BlendFace])> = vec![(chain, own)];
-        let mut open = turns(own);
-        while let Some(v) = open.pop() {
-            for (k, got) in all.iter().enumerate() {
-                if out.iter().any(|o| o.0 == k) {
-                    continue;
-                }
-                let at = turns(got);
-                if at.contains(&v) {
-                    out.push((k, got));
-                    open.extend(at);
+    fn strip<'b>(
+        &self,
+        all: &'b [Vec<BlendFace>],
+        chain: usize,
+        turns: &BTreeMap<VertexId, Vec<usize>>,
+    ) -> Vec<(usize, &'b [BlendFace])> {
+        let mut on = vec![chain];
+        let mut held = BTreeSet::from([chain]);
+        let mut next = 0;
+        while let Some(got) = on.get(next).and_then(|&k| all.get(k)) {
+            next += 1;
+            for v in self.ends_of(got) {
+                for &k in turns.get(&v).into_iter().flatten() {
+                    if held.insert(k) {
+                        on.push(k);
+                    }
                 }
             }
         }
-        out
+        on.into_iter()
+            .filter_map(|k| Some((k, all.get(k)?.as_slice())))
+            .collect()
+    }
+
+    /// The ends of a chain's edges.
+    fn ends_of(&self, got: &[BlendFace]) -> impl Iterator<Item = VertexId> {
+        got.iter()
+            .filter_map(|f| self.draft.edge(f.sole()))
+            .flat_map(scx_brep::Edge::ends)
+    }
+
+    /// The chains that end at each Turn.
+    fn turns(&self, all: &[Vec<BlendFace>]) -> BTreeMap<VertexId, Vec<usize>> {
+        let mut at: BTreeMap<VertexId, Vec<usize>> = BTreeMap::new();
+        for (k, got) in all.iter().enumerate() {
+            for v in self.ends_of(got) {
+                if (self.plan.corner(v)).is_some_and(|c| c.kind() == CornerKind::Turn) {
+                    at.entry(v).or_default().push(k);
+                }
+            }
+        }
+        at
     }
 
     /// The seam from edge `x` at its end `v`, on into the pieces a vertex of the seam alone

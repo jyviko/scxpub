@@ -155716,7 +155716,7 @@ sampled: none. retries: none. slow-downs: one division a piece, and four split p
   strip across the corner's rail, not its own side's. From 14.1 to 21.8 degrees, and at the turned and mirrored places, no rail beside the seam's vertex met it and the round was refused
   (`blend_too_large`). solidcore refuses it too (`BlendFailed`). No seam is turned.
 - `insert/seam_exit.rs` `seam_exits`: before anything is written, each seam that ends at a plain join is read against every rail of its strip on its face, by the one reader of a seam
-  (`SeamPiece::meets`). The strip is the chain and the chains that go on from it at a Turn. The one crossing out of the strip is where the seam ends; none, or more than one, is
+  (`SeamPiece::meets`). The strip is the chain and the chains that go on from it at a Turn. It is made for the first seam that asks: made for every chain, a rim of 426 separate edges with no seam took 26 s for 2.8 (`pf21_e2_long_rim.rs`). The one crossing out of the strip is where the seam ends; none, or more than one, is
   `SeamUndecided`. The two older searches skip a seam read here.
 - `seam/read.rs` `gap_of`: a closed-form rail on a net states no distance between its curve and its pcurve. It is measured, and the piece read once more, so a proved body stays proved.
   The search ends at a sixteenth of the reach: to the width of rounding, a varying round's rail 300 mm up a cone (`law_peak_on_cone_rim.rs`) never ended, where a sixteenth gives 2.8e-9 mm in 5 ms.
