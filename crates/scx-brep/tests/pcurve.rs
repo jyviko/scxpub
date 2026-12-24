@@ -3461,6 +3461,50 @@ fn a_gap_far_inside_the_zone_is_covered_on_every_basis() {
     }
 }
 
+/// A spline 5e-6 outside its cylinder at one end and on it at the other, its edge certified to
+/// 2e-12, as an edge is that was proved on the wall it had before this one (PF8506): its pcurve is
+/// its image through the cylinder's chart, and the use states the gap there. A record that holds
+/// here is kept as it is.
+#[test]
+fn a_record_of_another_wall_is_not_the_chart_images_gap() {
+    let s = Surface::Cylinder(Cylinder::new(Frame::WORLD, mm(10.0), Sense::Forward).unwrap());
+    let points = [0.0, 1.0, 2.0, 3.0].map(|i| {
+        let (r, turn) = (10.0 + 5e-6 * (1.0 - i / 3.0), 1e-4 * i);
+        [r * fmath::cos(turn), r * fmath::sin(turn), 1e-4 * i]
+    });
+    let knots = KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]).unwrap();
+    let c = Curve::Nurbs(Arc::new(
+        NurbsCurve::new(knots, points.to_vec(), None).unwrap(),
+    ));
+    let off = (0..=64).fold(0.0_f64, |far, i| {
+        let p = c.point(f64::from(i) / 64.0);
+        far.max((fmath::hypot(p.x, p.y) - 10.0).abs())
+    });
+    assert!((4.9e-6..5.1e-6).contains(&off), "{off:e}");
+    for (stated, holds) in [(2e-12, false), (5.5e-6, true)] {
+        let edge = Recorded {
+            acc: Accuracy::new(mm(stated)).unwrap(),
+            basis: Basis::Certified(Cert {
+                claim: Claim::CurveToIntersection,
+                bound: mm(stated),
+                method: Method::Krawczyk,
+                reads: Reads::NONE,
+            }),
+        };
+        let w = there_and_back(&s, &c, Some(edge), false);
+        for u in w.records.iter().flat_map(|l| &l.uses) {
+            let r = u.bound.as_ref().unwrap();
+            let got = r.acc.length().mm();
+            assert!(
+                (off - 1e-13..1.2 * off).contains(&got),
+                "{stated:e}: {got:e}"
+            );
+            assert!(matches!(r.basis, Basis::Certified(_)), "{r:?}");
+            assert!(!holds || got == stated, "{got:e}");
+        }
+    }
+}
+
 /// The same circle on its cylinder: its parallel is it by construction, so the use states no
 /// distance, on the edge's own basis, and a proof of it states rounding.
 #[test]

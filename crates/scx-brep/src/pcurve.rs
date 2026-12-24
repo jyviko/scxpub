@@ -3323,10 +3323,24 @@ fn lift_gap((surface, pc, curve, over): Image<'_>, width: f64) -> Option<Length>
     gap.is_finite().then(|| Length::from_mm(gap))
 }
 
+/// Whether the image stands within `covered` of the curve, to rounding, at nine places of the use.
+/// One past it proves that a record of `covered` is not of this face: an edge given another wall
+/// keeps the distance it had from its own (PF8506).
+///
+/// perf: nine points of the curve and the surface for each chart image of a recorded edge.
+fn seen_within((surface, pc, curve, over): Image<'_>, covered: f64) -> bool {
+    let most = covered + ROUNDINGS * standing_rounding(curve, surface, over);
+    (0..=8).all(|i| {
+        let t = over.min() + (over.max() - over.min()) * f64::from(i) / 8.0;
+        surface.point(pc.point(t)).distance(curve.point(t)) <= most
+    })
+}
+
 /// The record of an exact form's pcurve of an edge recorded as `edge`: the edge's accuracy
 /// through the chart, on the edge's basis ([`on_chart_of`]), where that covers the form's own gap
-/// from the curve. For the curve's image through the surface's chart ([`is_chart_image`]) and for a
-/// form exact by construction ([`exact_throughout`]) it does by identity, and nothing is searched.
+/// from the curve. For the curve's image through the surface's chart ([`is_chart_image`]) it does by
+/// identity where the record is of this face, which a sample may refute ([`seen_within`]), and for a
+/// form exact by construction ([`exact_throughout`]) always: nothing is searched.
 /// Any other form's gap is searched ([`lift_gap`]): a wider one is recorded in its place,
 /// [`certified`], and one with no bound owes it ([`undecided`]).
 ///
@@ -3346,9 +3360,6 @@ fn covering(
 ) -> Option<Arc<Recorded>> {
     let (surface, pc, curve, _) = image;
     let record = on_chart_of(surface, edge)?;
-    if is_chart_image(curve, pc, surface) || exact_throughout(image, standing, zone).is_some() {
-        return Some(record);
-    }
     let covered = match record.basis {
         // What is proved, which the record's accuracy may be wider than.
         Basis::Certified(c) | Basis::Unproven(c) => c.bound.mm(),
@@ -3359,10 +3370,19 @@ fn covering(
         | Basis::Decided { .. }
         | Basis::Several(_) => record.acc.length().mm(),
     };
+    let chart = is_chart_image(curve, pc, surface);
+    if chart && seen_within(image, covered) || exact_throughout(image, standing, zone).is_some() {
+        return Some(record);
+    }
     // A sixteenth of it, so that a form well inside is seen to be.
     // perf: no finer than a millionth of the zone: searched to the samples' rounding, a circle's
-    // parallel took 490 units on average, and 8 here, for the same bound.
-    let width = (covered / 16.0).clamp(zone * LEAST_SHARE, zone * EXACT_SHARE);
+    // parallel took 490 units on average, and 8 here, for the same bound. A chart image seen past the
+    // record is wider than it: there is no such form to see, only its own gap.
+    let width = if chart {
+        zone * EXACT_SHARE
+    } else {
+        (covered / 16.0).clamp(zone * LEAST_SHARE, zone * EXACT_SHARE)
+    };
     match lift_gap(image, width) {
         Some(gap) if gap.mm() <= covered => Some(record),
         Some(gap) => certified(gap),
