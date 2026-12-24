@@ -24,8 +24,8 @@
 //! is within the aim ([`Ended::Within`]), when even the next knots of the largest rank alone
 //! would pass the cap ([`Ended::Cap`]: [`MAX_CONTROL_POINTS`], or for a source with joints
 //! [`MAX_SPANS`] spans each way, whichever allows more), when no certificate can come
-//! within the aim ([`Ended::Floor`]), or when a middle has no floating-point room
-//! ([`Ended::NoRoom`]). The result is the last fit made, whatever stopped it.
+//! within the aim ([`Ended::Floor`]), or when a middle, or the Greville points of the knots with
+//! it, have no floating-point room ([`Ended::NoRoom`]). The result is the last fit made, whatever stopped it.
 //!
 //! Otherwise it halves spans, per direction. Every cell has a *rank*, a bound of its distance
 //! that does not depend on the aim, and a *lead*, the size of its error the knots follow (at
@@ -458,7 +458,8 @@ pub enum Ended {
     /// No fit can be proved within the aim: the aim is under the rounding of the source's own
     /// enclosures.
     Floor,
-    /// A middle had no floating-point room inside its span.
+    /// A middle had no floating-point room inside its span, or the Greville points of the knots
+    /// with it were not apart (row `PF1992`: the halving ran in on a place no knot answers).
     NoRoom,
 }
 
@@ -1493,6 +1494,16 @@ fn search_budgeted<const D: usize>(
             return Err(ApproximateError::Defect {
                 why: "a cell past the aim has a positive rank, so a span is halved",
             });
+        }
+        // the averages of `p` knots a few roundings apart fall together before the last span
+        // between two of them has no middle
+        let apart = |b: &[f64], p, joints: &[f64], kinks: &[f64]| {
+            Ok::<_, ApproximateError>(
+                greville(&KnotVector::new(p, knots_of(b, p, joints, kinks))?).is_some(),
+            )
+        };
+        if !(apart(&nbu, p, &ju, &xu)? && apart(&nbv, q, &jv, &xv)?) {
+            return done(Ended::NoRoom, &mut measured, budget).map(Some);
         }
         bu = nbu;
         bv = nbv;
