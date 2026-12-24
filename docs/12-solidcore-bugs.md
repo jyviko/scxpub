@@ -7614,3 +7614,13 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (pin bce254529d, every fix on): refuses, `OffsetRefused { face: 0, why: LoopGapUncertified }`. At a wall of 1, where the ceiling stays, it builds 821.253713, the truth. It builds the same notch in a half torus at every wall tried.
 - scx: builds 1414.530113, 7 faces, Full clean, and 821.253713 at 1.
 - Evidence: `a_notch_in_a_ball_loses_its_ceiling_too` in crates/scx-offset/tests/acid_shells.rs. Row: none (scx right). Seen: pin bce254529d.
+
+### `plane-round-a-leant-groove-not-tilted`
+
+**The plane round a leant ring groove cannot be tilted, or once tilted cannot be put back.**
+
+- Input: the block 22 x 23.25 x 18.5 with its top at z = 9.25, less a torus (7, 2) about an axis through (1, 0, 9) leant by 0.06 towards -x; the top outside the groove turned about y through (8, 0, 9.25) or (-6, 0, 9.25) by 0.005, 0.01 or 0.02 either way (radians), the torus's seam turned by 0, 0.7 or pi about its axis.
+- Truth: the groove keeps its two lips; the volume by quadrature along the tube.
+- solidcore (c72e97cac7, the application's fixes on, run through `transform_face`): 28 of the 36 turns refused ("the offset is refused" or "the face can't be moved by this amount"), all 12 with the seam at 0; the 8 built are right, and putting each back is refused. The island's plane turns and comes back in all 36. Upright, 4 of 24 turns of the outer plane are refused.
+- scx (PR #364, PF7946): builds the turns and the way back. Before it, one upright turn (0.02 about (8, 0, 9.25)) came out a clean solid of 9391.93, not 9096.27.
+- Row: none (scx right). Evidence: crates/scx-offset/tests/direct/lip.rs.
