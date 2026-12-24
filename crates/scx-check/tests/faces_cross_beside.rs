@@ -21,18 +21,21 @@ use crate::faces_cross_flat_net::{Leaf, Sewing, along};
 
 /// A sheet over the unit square: its corners at `u, v` = 00, 10, 01, 11 with straight sides but the two
 /// along `v`, whose control points are `sides`.
-fn sheet(s: &mut Sewing<'_>, sides: [Vec<[f64; 3]>; 2]) -> Leaf {
-    let ends = sides.each_ref().map(|q| [q[0], q[q.len() - 1]]);
+fn sheet(s: &mut Sewing<'_>, sides: &[Vec<[f64; 3]>; 2]) -> Leaf {
+    let [left, right] = sides;
+    let ends = sides
+        .each_ref()
+        .map(|q| [*q.first().unwrap(), *q.last().unwrap()]);
     let [[a, c], [b, d]] = ends.map(|e| e.map(|p| s.vertex(p)));
     let (ab, cd) = (s.line([a, b]), s.line([c, d]));
-    let (ac, bd) = (s.bezier(&sides[0], [a, c]), s.bezier(&sides[1], [b, d]));
+    let (ac, bd) = (s.bezier(left, [a, c]), s.bezier(right, [b, d]));
     let uses = vec![
         (ab, Sense::Forward, along([0.0, 0.0], [1.0, 0.0])),
         (bd, Sense::Forward, along([1.0, 0.0], [0.0, 1.0])),
         (cd, Sense::Reversed, along([0.0, 1.0], [1.0, 0.0])),
         (ac, Sense::Reversed, along([0.0, 0.0], [0.0, 1.0])),
     ];
-    ([1, sides[0].len() - 1], sides.concat(), None, uses)
+    ([1, left.len() - 1], sides.concat(), None, uses)
 }
 
 /// The floor and the wall, `lift` over the floor at its far side over `u = 0`.
@@ -40,14 +43,14 @@ fn lying(lift: f64, turned_round: bool) -> Brep {
     let m = Affine::rotation(Point3::ORIGIN, Vec3::new(1.0, 2.0, 3.0), 0.7).unwrap();
     let mut s = Sewing::new(&m);
     let floor = [-1.0, 11.0].map(|x| vec![[x, -1.0, 0.0], [x, 5.0, 0.0]]);
-    let floor = sheet(&mut s, floor);
+    let floor = sheet(&mut s, &floor);
     let wall = [0.0, 1.0].map(|u| {
         let top = lift * (1.0 + 0.5 * u);
         [[0.0, 0.0], [4.0 / 3.0, 0.0], [8.0 / 3.0, 0.0], [4.0, top]]
             .map(|[y, z]| [10.0 * u, y, z])
             .to_vec()
     });
-    let wall = sheet(&mut s, wall);
+    let wall = sheet(&mut s, &wall);
     s.body(vec![floor, wall], turned_round)
 }
 

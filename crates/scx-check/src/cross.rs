@@ -11670,7 +11670,7 @@ mod tests {
         let Some((body, _)) = done else {
             panic!("a cylinder is made")
         };
-        let ids: Vec<FaceId> = body.faces().map(|f| f.id()).collect();
+        let ids: Vec<FaceId> = body.faces().map(Face::id).collect();
         let &[a, b, ..] = ids.as_slice() else {
             panic!("{ids:?}")
         };
