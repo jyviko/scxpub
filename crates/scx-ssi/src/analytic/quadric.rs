@@ -91,7 +91,7 @@ pub(super) fn pair(
         return answer;
     }
     if let Some(answer) = parallel_walls(ra, rb, clip, tol) {
-        if matches!(answer, Closed::General) || lens == ThinLens::Closing {
+        if matches!(answer, Closed::General) {
             return equal_slopes((a, ae), [ra, rb], clip, tol);
         }
         return answer;
