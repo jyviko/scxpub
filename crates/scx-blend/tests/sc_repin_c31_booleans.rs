@@ -254,6 +254,90 @@ fn two_cross_holes_overlapping_by_twenty_nanometres_cut_at_every_scale() {
     none_of(faults);
 }
 
+/// #34720's two turned cases: the 60 m block of the case above on a frame turned about all three axes, at the
+/// origin and far from it.
+#[test]
+fn two_cross_holes_overlapping_by_twenty_nanometres_cut_turned() {
+    // p' = p Rz(3,4,5) Rx(5,12,13) Ry(8,15,17), row vectors: the images of x and z.
+    let (ca, sa, cb, sb, cc, sc) = (0.6, 0.8, 5.0 / 13.0, 12.0 / 13.0, 8.0 / 17.0, 15.0 / 17.0);
+    let turn = |v: [f64; 3]| {
+        let [x, y, z] = [v[0] * ca - v[1] * sa, v[0] * sa + v[1] * ca, v[2]];
+        let [y, z] = [y * cb - z * sb, y * sb + z * cb];
+        Vec3::new(x * cc + z * sc, y, z * cc - x * sc)
+    };
+    let (x, y, z) = (
+        turn([1.0, 0.0, 0.0]),
+        turn([0.0, 1.0, 0.0]),
+        turn([0.0, 0.0, 1.0]),
+    );
+    let (lx, ly, lz, r) = (60_000.0, 40_000.0, 25_000.0, 5000.0);
+    let mut faults = Vec::new();
+    for (what, o) in [
+        ("turned", p3(0.0, 0.0, 0.0)),
+        ("turned, far", p3(100_000.0, -200_000.0, 50_000.0)),
+    ] {
+        let f = Frame::new(o, z, x).unwrap();
+        let base = with_cx(|cx| scx_make::block(&f, [lx, ly, lz].map(mm), cx))
+            .unwrap()
+            .body;
+        let rod = |at: Point3, axis: Vec3, h: f64| {
+            let f = Frame::new(at, axis, x).unwrap();
+            with_cx(|cx| scx_make::cylinder(&f, mm(r), mm(h), cx))
+                .unwrap()
+                .body
+        };
+        let down = rod(o + x * 20_000.0 + y * 20_000.0, z, lz);
+        let along = rod(o + x * (20_000.0 + 2.0 * r - 2.0e-5) + z * 12_500.0, y, ly);
+        let got = combined(&base, &down, BooleanOp::Subtract)
+            .and_then(|b| combined(&b, &along, BooleanOp::Subtract));
+        if let Ok(body) = &got {
+            let n = faces(body);
+            faults.push((n != 8).then(|| format!("{what}: {n} faces, not 8")));
+        }
+        let want = lx * ly * lz - PI * r * r * (lz + ly);
+        faults.push(fault(what, got, want, 1e-6 * want));
+    }
+    none_of(faults);
+}
+
+/// #34720: two rods of radius 5 m and 25 m long, one up z and one along y, overlapping by 2e-5 and 1.5e-5 where
+/// they cross. Joined 6 faces, cut 4, and the lens they share 2. The lens is a paraboloid's cap over the ellipse
+/// `x^2/2r + y^2/2r <= d`: `pi r d^2`, to a part in d/r.
+#[test]
+fn two_crossed_rods_overlapping_by_twenty_nanometres_combine() {
+    let (r, h) = (5000.0, 25_000.0);
+    let turned = |at: Point3, axis: Vec3, x: Vec3| {
+        // the seam 0.6131 round from the place where they cross
+        let y = axis.cross(x);
+        let seam = x * fmath::cos(0.6131) + y * fmath::sin(0.6131);
+        let f = Frame::new(at, axis, seam).unwrap();
+        with_cx(|cx| scx_make::cylinder(&f, mm(r), mm(h), cx))
+            .unwrap()
+            .body
+    };
+    let one = PI * r * r * h;
+    let mut faults = Vec::new();
+    for d in [2.0e-5, 1.5e-5] {
+        let a = turned(p3(0.0, 0.0, 0.0), Vec3::Z, Vec3::X);
+        let b = turned(p3(2.0 * r - d, -0.5 * h, 0.5 * h), Vec3::Y, Vec3::X);
+        let lens = PI * r * d * d;
+        for (op, want, tol, count) in [
+            (BooleanOp::Union, 2.0 * one - lens, 1e-9 * one, 6),
+            (BooleanOp::Subtract, one - lens, 1e-9 * one, 4),
+            (BooleanOp::Intersect, lens, 0.01 * lens, 2),
+        ] {
+            let what = format!("{op:?} at {d}");
+            let got = combined(&a, &b, op);
+            if let Ok(body) = &got {
+                let n = faces(body);
+                faults.push((n != count).then(|| format!("{what}: {n} faces, not {count}")));
+            }
+            faults.push(fault(&what, got, want, tol));
+        }
+    }
+    none_of(faults);
+}
+
 /// A box from the origin with all its edges rounded by `r`.
 fn rounded_box([x, y, z]: [f64; 3], r: f64) -> Brep {
     let (hx, hy, hz) = (x / 2.0, y / 2.0, z / 2.0);
