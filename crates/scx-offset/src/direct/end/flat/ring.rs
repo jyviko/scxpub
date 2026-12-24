@@ -3,7 +3,7 @@
 //! crossed. The seam is joined again where it stands.
 use super::support::{Round, Side};
 use super::{Brep, EPS, Event, FaceId, FaceSide, outward_plane};
-use scx_brep::op::{Removal, Removed, owing};
+use scx_brep::op::{Removal, Removed};
 use scx_brep::{Draft, EdgeId, EdgeShape, UseGeom, VertexId};
 use scx_curve::{AngleLine2, Curve, Curve2};
 use scx_num::extent1d::Extent1d;
@@ -169,6 +169,9 @@ fn rejoin(
     let r = c.radius().mm();
     let slack = EPS * (1. + c.frame().origin().to_vec().length() / r);
     let mut draft = b.edit();
+    let doc = scx_brep::Document::with_resolution(b.resolution());
+    let mut kept = draft.kept_uses(wall.id(), &doc)?;
+    kept.forget(left.id());
     draft.remove_face(id)?;
     let g = draft.edge_mut(left.id())?;
     g.ends[1] = right.end().id();
@@ -177,14 +180,7 @@ fn rejoin(
     };
     *interval = span;
     draft.edit_face(wall.id(), |rec| {
-        extend(
-            rec,
-            &rim,
-            [left.id(), right.id()],
-            [i, j, span],
-            slack,
-            tick,
-        )
+        extend(rec, &rim, [left.id(), right.id()], [i, j], slack, tick)
     })??;
     for &e in &rim {
         draft.remove_edge(e)?;
@@ -193,6 +189,10 @@ fn rejoin(
     for v in tips {
         draft.remove_vertex(v)?;
     }
+    // Scaling may record an explicit bound on each half and a
+    // subsequent edit may certify them independently. Neither bound
+    // covers the full turn. Resolve both uses on the joined interval.
+    draft.write_pcurves_kept(wall.id(), &doc, &mut kept).ok()?;
     Some(draft)
 }
 
@@ -209,15 +209,14 @@ fn extend(
     rec: &mut scx_brep::FaceRecord,
     rim: &[EdgeId],
     [left, right]: [EdgeId; 2],
-    [i, j, span]: [Extent1d; 3],
+    [i, j]: [Extent1d; 2],
     slack: f64,
     tick: &mut dyn FnMut() -> Option<()>,
 ) -> Option<()> {
     // Each side of the seam stands at a constant of the other parameter.
-    // Extend both existing exact angle maps, preserving unrelated uses.
+    // Require matching angle maps before asking the writer to join them.
     for l in &mut rec.loops {
         let uses = &mut l.uses;
-        let mut owed = None;
         for u in uses.iter() {
             tick()?;
             if u.edge != left {
@@ -243,22 +242,8 @@ fn extend(
             if !same_map(a, b, slack) || a.rate() != 0. || *s != i || *t != j {
                 return None;
             }
-            // A stated deviation holds for its own piece only. A debt goes
-            // on with the joined image, which then states none.
-            for r in [&u.bound, &other.bound].into_iter().flatten() {
-                r.basis.owes()?;
-                owed = Some(owing(r.basis, owed.as_deref()));
-            }
         }
         uses.retain(|u| u.edge != right && !rim.contains(&u.edge));
-        for u in uses {
-            if u.edge == left
-                && let UseGeom::Pcurve { interval, .. } = &mut u.geom
-            {
-                *interval = span;
-                u.bound.clone_from(&owed);
-            }
-        }
     }
     // A rim that only touches the seam can bound the wall by itself.
     rec.loops.retain(|l| !l.uses.is_empty());
