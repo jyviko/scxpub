@@ -2353,7 +2353,7 @@ fn band_crossings(
 /// `None` where neither edge is a line: the normal turns along both, and one taken elsewhere is no
 /// view of the place. A ball's at its seam's middle looks along the ball at its poles, and showed
 /// the seams of a ball and its copy turned by `1e-5` as crossing beside a pole, where they run past
-/// each other (row PF8517). `None` too where `g` is no seam of the face, or the face is a net.
+/// each other (row PF8517); two edges on a ball are searched in space instead. `None` too where `g` is no seam of the face, or the face is a net.
 fn seam_view(
     ops: Operands<'_>,
     s: &Span,

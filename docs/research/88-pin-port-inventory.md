@@ -160909,3 +160909,7 @@ it is and the net is not read as a sphere.
   30 ms; 481 points with a corner at each: 3.2 ms after 80 ms); a bound of the bend of two edges that meet; every edge against every edge for two faces of one sphere with no place found in both.
 - Tests: `scx-boolean/tests/one_sphere.rs`, closed-form volumes; `one_sphere::tests` and `together::tests` for a patch turned over and edges that
   run out and back; the rib-ball test asserts the debt and its warning. Pin bug: `leant-ball-parts-united-lose-the-ball`.
+- **Beside PF8138's seams** (12-25). Two edges both on a plane face are seen along that plane; else, where one of the two is a face's own seam
+  and one a straight ruling of a cylinder or cone, along the wall's normal there (`seam_view`); else, on a sphere, searched in space. The three
+  never overlap: no straight line lies on a sphere. So two curved seams on one ball, which `seam_view` leaves alone (PF8517), are
+  read here; on a cone or torus they are not asked.
