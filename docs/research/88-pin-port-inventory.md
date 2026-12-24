@@ -154555,3 +154555,42 @@ and a foot not read in closed form is judged, never passed by. This slice adds t
 - `scx_check::loops`: two circles whose radii differ by more than the distance between their centres do not meet. The search by halving parted no such pair of rims at
   that radius and told `LoopsCross` undecided (`Ceiling`), at 1e-4 too.
 - sampled: none. retries: none new (the densities are main's). splits: none. No pin function was ported.
+
+
+## PF7630 as built (12-24): a narrow plane strip nearly square to a cylinder is its ellipse's arcs (PR #328 by voki6)
+
+`section::cylinder` reads a plane that leaves the axis by no more than the tolerance over the shared heights as lines. A narrow
+strip nearly square to the axis spans next to no height, so it passed that test too. The plane face clips a line by its
+projection, `1 / s^2` the heights: the generators ran `3.3e-4` off the plane (a strip `4e-6` wide leaning 0.006, radius 2).
+
+- PR #328: the generator stands for the section only where both coordinates of the section stay within the tolerance of it, and
+  only where the clipped line stays within it of the plane. The farthest point of each side's arc from its middle is at an end
+  of the heights: the proof is at the site.
+- Ours: the tangent line and the miss had the same fault at the wall's side (a tangent line `3.5e-4` off the plane for two arcs
+  `2e-3` long; nothing for a strip whose middle misses the wall by `1e-6` and whose side cuts it). The tangent line is moved from
+  the plane to the wall, or to the face's own end, so it stands `g` off the plane and the plane face clips it by its foot,
+  `s^2 t - nz g`, off the middle of the heights. The very line proposed is checked as clipped (`runs_on`): within the tolerance of
+  the plane over the shared heights, and ending within it past them. Where it fails, the two lines through the section's middle
+  stand if they hold, else the ellipse, else the general method. It is never read as a miss.
+- At a strip `1.6` tolerances wide, leaning 0.6, `0.9` tolerances inside the nearest generator, the line ended `2.6` tolerances
+  off the plane; a wall ending there took its own end line `2.5` off. Both are now the ellipse's:
+  one arc on the whole wall, as the two join `0.325` tolerances past the strip's side, and two on a strip `0.2` wide.
+- An opened mouth's lines are placed so that they stand the zone off the plane at the end the plane face gives them, `|nz|` zone past
+  the shared heights; before, they could end `1.56` zones off on a strip leaning 0.6. Past the tolerance there is no mouth.
+  At the near end they stop short by `|nz| / s^2` times their stand-off there. The very lines placed, a slot's too, are read at both
+  ends as the two faces clip them (`line_ends`, `fills`): something is left, and no end is more than the tolerance from the shared
+  heights' own. On a plane leaning 0.96, cut to `0.5` zones shared, they stopped `6.37` zones short, and the mouth had no lines.
+  A slot is placed at its own top, inside the heights, and is asked for as before: `rib_lean`'s is let in by a margin of `1e-14`.
+- `rib_lean`'s wall leans by the resolution itself, `7e-5`: the tighter bound `tol s^2` on its line cost the union by `5e-14`.
+- Where a plane along the axis leans by 0.7 to 1 times the tolerance over the half height, some sections `0.3 r` to `0.7 r` off
+  the axis that were two lines up to 1.4 times the tolerance off are now the ellipse, or the general method's where it is too long
+  for its precision, as they already were nearer the side. A rod of radius 2 cut by 18 such flats in each mode builds clean; at
+  `0.7 r` its volume follows the lean's square from 0.8 of the tolerance on, where main kept the upright cut's up to 0.99.
+- The cone reads its lines over its own face's heights, which also clip them, and its generators lie in the plane to the apex's
+  offset. The hyperboloid's rulings lie in the plane; a ruled net's directrix is cut to the sweep's own extent. None has the fault.
+- Tests: `a_narrow_plane_strip_across_a_cylinder_keeps_its_arcs` (the PR's), `a_narrow_plane_strip_at_a_cylinders_side_is_no_touch`,
+  `a_strip_beside_a_generator_it_clips_off_centre_is_no_touch`, `a_mouth_on_a_narrow_leaning_strip_stays_within_the_zone`,
+  `a_mouth_whose_lines_a_steep_plane_face_ends_short_is_none`,
+  `a_narrow_plane_strip_across_a_nurbs_cylinder_keeps_its_arcs` (the general method, right before too), and
+  `narrow_kerf` in both modes, a `2e-5` kerf in a rod that was `Defect(LooseSection)`.
+- sampled: none. retries: none. The pin was not asked; the truth is the closed form.
