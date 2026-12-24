@@ -160053,6 +160053,10 @@ Two balls of radius 6 on one centre, poles in different places, each less a wedg
 - **A ball's seam runs on through a piece charted a period away.** Where a ball's face is put together again, a middle piece of its own seam whose two faces
   both place it at one side was taken for an edge inside and dropped, so the seam ended in the face (`LoopOrientation`, analytic balls too).
   `seam_through` now reads the seam line itself; the seam stays where it lies.
+  Such a piece is kept only where the kept seam would end inside the merged face without it, at an end no edge bounding the group reaches (12-24). It was kept from
+  the face's boundary on too: a ball on its pole at the corner of a cube turned by `1e-2` about (0.6, 0.8, 0), its seam through the cube's bottom beside that corner,
+  came out of both unions and of the ball less the cube with a slit from the pole (`Slit`, `VertexNotManifold`; the volumes were right). Pieces whose uses lie a period
+  apart are kept as before. Test: `a_seam_piece_from_the_pole_to_the_boundary_is_not_kept_as_a_slit`.
 - **Open.** (1) Turn 0 with the turned ball's net first is refused `NoVolume`: the body is right, the sign of its volume is not proved.
   (2) Under Prove the Full check leaves one pair undecided at turns 1 to 3 where the upright ball is a net: the distance to a net's trims at its pole.
 - Pin: builds 28 of 30 asked; ball b with ball or net a at turns 0 and 1 is invalid there (bad loop orientation), right here.
