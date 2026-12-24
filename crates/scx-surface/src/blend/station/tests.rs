@@ -2419,7 +2419,7 @@ fn a_rib_between_two_nodes_is_part_of_the_section() {
     let side = Surface::Plane(Plane::new(side));
     // and t2 1257M point 1: the same rib on five knots 2^-33 apart, all within 1e-9 of the chord, is
     // up and down again, twice its peak on a foot of no width to speak of
-    let close = [-2.0, -1.0, 0.0, 1.0, 2.0].map(|k| 0.5 + k * 2f64.powi(-33));
+    let close = [-2.0, -1.0, 0.0, 1.0, 2.0].map(|k| 0.5 + k * scx_num::fmath::powi(2.0, -33));
     let ribs = [(0.2, false), (0.6, true)]
         .into_iter()
         .flat_map(|(peak, crossed)| {
