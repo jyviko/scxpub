@@ -320,7 +320,7 @@ impl Image {
     /// box of the pcurve, a net by the control points of its patches there, which on a round's rim
     /// and rulings are no wider than the image. `None` where it cannot be enclosed.
     fn boxes(&self, [a, b]: [f64; 2]) -> Option<Vec<Seen>> {
-        let near = self.curve.enclose_boxed_over(a, b);
+        let near = self.near([a, b]);
         let Surface::Nurbs(net) = &self.surface else {
             let uv = Extent2d::from_bounds(near.x.lo, near.y.lo, near.x.hi, near.y.hi)?;
             let seen = self.seen(uv.mid(), |along| self.surface.range_along(along, uv))?;
@@ -342,6 +342,39 @@ impl Image {
             }
         }
         (!boxes.is_empty()).then_some(boxes)
+    }
+
+    /// A box of the pcurve over `run`: its enclosure, and no wider than what its own numbers say
+    /// exactly, so that a pcurve along the net's end is not taken past it by an enclosure's
+    /// rounding. A NURBS curve keeps within its control points, a line at the coordinate it does
+    /// not move along.
+    fn near(&self, [a, b]: [f64; 2]) -> Point2<Ivl> {
+        let near = self.curve.enclose_boxed_over(a, b);
+        let [x, y] = match &self.curve {
+            Curve2::Line(line) => {
+                let (o, d) = (line.origin(), line.direction());
+                [(o.x, d.x), (o.y, d.y)].map(|(o, d)| (d == 0.0).then_some(Ivl::from(o)))
+            }
+            Curve2::Nurbs(n)
+                if n.domain().min() <= a
+                    && b <= n.domain().max()
+                    && n.weights().is_none_or(|w| w.iter().all(|&w| w > 0.0)) =>
+            {
+                let over = |k: usize| {
+                    let at = n.points().iter().filter_map(|p| p.get(k)).copied();
+                    Extent1d::hull(at).map(|e| Ivl::new(e.min(), e.max()))
+                };
+                [over(0), over(1)]
+            }
+            _ => [None, None],
+        };
+        let meet = |x: Ivl, exact: Option<Ivl>| {
+            exact.map_or(x, |e| {
+                let (lo, hi) = (x.lo.max(e.lo), x.hi.min(e.hi));
+                if lo <= hi { Ivl::new(lo, hi) } else { x }
+            })
+        };
+        Point2::new(meet(near.x, x), meet(near.y, y))
     }
 
     /// [`Image::boxes`] of the net over `u x v`: its patches cut to what lies in `domain`, and what
@@ -369,7 +402,8 @@ impl Image {
         let (iu, iv) = (within(u, ends[0])?, within(v, ends[1])?);
         let uv = Extent2d::from_bounds(iu[0], iv[0], iu[1], iv[1])?;
         // The strips past the ends, the other direction whole, each with the steps into it from
-        // the end. perf: an enclosure's own rounding past an end makes one too.
+        // the end. perf: rounding past an end makes one too, where `near` does not take it
+        // off.
         let mut past = Vec::new();
         for (along_u, x, [lo, hi]) in [(true, u, ends[0]), (false, v, ends[1])] {
             for (from, to, step) in [
