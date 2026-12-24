@@ -354,6 +354,51 @@ fn sheets_meeting_within_the_allowance_of_a_free_edge_do_not_cross() {
     }
 }
 
+/// Row PF7015: a wall that stands through the far corner of a skewed planar patch, both NURBS,
+/// reaching past the patch's sides, crosses it: the full check never takes the pair for a touch
+/// and leaves neither order of the two clean.
+#[test]
+fn a_wall_through_a_skewed_patch_s_corner_is_never_cleared() {
+    for (long, lean, reach) in [(1.0, 0.5, 1e-2), (1000.0, 1e-3, 1e-2), (1000.0, 1e-5, 1e-2)] {
+        let at = |u: f64, v: f64| Point3::new(long * (u + v), lean * long * v, 0.0);
+        let patch = [at(0.0, 0.0), at(1.0, 0.0), at(1.0, 1.0), at(0.0, 1.0)];
+        let wide = lean * long;
+        let wall = [
+            (-reach, -1.0),
+            (wide + reach, -1.0),
+            (wide + reach, 1.0),
+            (-reach, 1.0),
+        ]
+        .map(|(y, z)| Point3::new(long, y, z));
+        for sheets in [[patch, wall], [wall, patch]] {
+            let doc = Document::default();
+            let mut s = Sheet { d: Draft::new() };
+            for [a, b, c, e] in sheets {
+                let shell = s.d.add_shell(ShellRecord::new(RegionId::OUTSIDE)).unwrap();
+                let v = [a, b, c, e].map(|p| s.v(p));
+                let uses = (0..4).map(|i| s.line(v[i], v[(i + 1) % 4])).collect();
+                let k = || KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+                let net = [a, e, b, c].map(Point3::to_array).to_vec();
+                let net = Net::new(2, 2, net).unwrap();
+                let net = NurbsSurface::new(k(), k(), net, None).unwrap();
+                let net = Surface::Nurbs(Arc::new(net));
+                let loops = s.d.exact_loops(&net, &[uses], &doc).unwrap();
+                s.d.add_face(FaceRecord::new(net, [shell, shell], loops))
+                    .unwrap();
+            }
+            let b = s.d.finish(&doc).map_err(|u| u.cause).unwrap().0;
+            let f = found(&b);
+            assert!(
+                matches!(&f.list[..], [Finding::FacesCross { .. }]) || !f.undecided.is_empty(),
+                "{long} {lean:e}: {f:?}"
+            );
+            if lean > 1e-4 {
+                assert_eq!(f.list.len(), 1, "{long} {lean:e}: {f:?}");
+            }
+        }
+    }
+}
+
 /// Two walls that share the straight edge `x = z = 0`, `y` from 0 to 8, and leave it smoothly. The
 /// flat one lies in `z = 0`, `x <= 0`, between lines from the edge's ends out to `x = -3`, `y = -1`
 /// and `y = 9`. The other leaves along `x`, turns back over the edge and comes down through the
@@ -871,5 +916,62 @@ fn walls_crossing_beside_a_joint_recorded_near_the_allowance_are_found() {
             (witness.x + back).abs() < 1e-5 && witness.z.abs() < 1e-5,
             "{witness:?}"
         );
+    }
+}
+
+/// Row PF7236, the control: a frustum and a rod side by side that run into each other by little more
+/// than the resolution, two solids of one body. Their walls cross, at `atan` of the frustum's slope, and
+/// the lens they share is as narrow across as the asks that a crossing is told from one surface in; both
+/// walls run `sink` deep into the other at the frustum's foot, and the crossing is found.
+#[test]
+fn a_frustum_and_a_rod_a_hair_into_each_other_cross() {
+    use scx_testkit::bodies::made;
+    let mm = Length::from_mm;
+    let doc = Document::default();
+    let up = |x: f64, z: f64, turn: f64| {
+        Frame::new(
+            Point3::new(x, 0.0, z),
+            Vec3::new(0.0, 0.0, 1.0),
+            Vec3::new(fmath::cos(turn), fmath::sin(turn), 0.0),
+        )
+        .unwrap()
+    };
+    for (top, rise) in [(4.0, 1.0), (2.0, 0.3), (4.5, 2.0)] {
+        for sink in [2e-5, 1e-4, 1e-3] {
+            for turns in [[1.0, 1.0], [1e-3, -5e-4]] {
+                let cone = made::cone(&up(0.0, 0.0, turns[0]), [mm(5.0), mm(top)], mm(rise), &doc);
+                let turn = PI + turns[1];
+                let rod = made::cylinder(&up(10.0 - sink, -5.0, turn), mm(5.0), mm(10.0), &doc);
+                let (cone, rod) = (cone.unwrap().body, rod.unwrap().body);
+                let (both, _) = scx_brep::compound(&[&cone, &rod], &doc).unwrap();
+                let f = found(&both);
+                let tag = format!("{top} {sink:e} {turns:?}");
+                let kind = |f: &FaceId| both.face(*f).unwrap().surface();
+                let crossing = f.list.iter().find_map(|x| match x {
+                    Finding::FacesCross {
+                        a,
+                        b,
+                        witness,
+                        depth,
+                        ..
+                    } if matches!(kind(a), Surface::Cone(_))
+                        && matches!(kind(b), Surface::Cylinder(_)) =>
+                    {
+                        Some((*witness, *depth))
+                    }
+                    _ => None,
+                });
+                let Some((w, depth)) = crossing else {
+                    panic!("{tag}: {:?} {:?}", f.list, f.undecided);
+                };
+                // the point is on both walls, between the foot and where the lens closes
+                let slope = (5.0 - top) / rise;
+                let off = fmath::hypot(w.x, w.y) - (5.0 - slope * w.z);
+                let off_rod = fmath::hypot(w.x - (10.0 - sink), w.y) - 5.0;
+                assert!(off.abs() < 1e-6 && off_rod.abs() < 1e-6, "{tag}: {w:?}");
+                assert!(w.z > 0.0 && w.z < 1.001 * sink / slope, "{tag}: {w:?}");
+                assert!(depth.lower() > 1e-5, "{tag}: {depth:?}");
+            }
+        }
     }
 }

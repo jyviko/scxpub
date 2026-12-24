@@ -210,6 +210,7 @@ use scx_surface::{Pole, Sector, Surface};
 
 use super::coincide;
 use super::flat::FlatEdges;
+use super::form_runs::FormRun;
 use super::implicit::Implicit;
 use super::lens::{Around, Lenses, open_lens, seam_loops, seams, shallow};
 use super::march::Rule;
@@ -1932,8 +1933,30 @@ struct Placed {
     /// that chord's ends' bound (the vertex itself within it plus the chain's sag, which
     /// every span adds).
     err: f64,
-    /// The foot's distance from the point on the field side.
+    /// The foot's distance from the point on the field side: no less than the point's own
+    /// distance from it, but for its rounding, and more by as much as the foot's search left
+    /// open. What a claim of nearness is read from.
     residual: f64,
+    /// A proved lower bound on the point's distance from the field side: what shows that the
+    /// point is off it ([`Out::beside`], [`off_the_field`]). A NURBS side's, the foot's
+    /// distance less the gap its search certified ([`Surface::invert_gapped`]); 0 where none is
+    /// known, an analytic side's or a point moved since (row PF7015).
+    apart: f64,
+}
+
+impl Placed {
+    /// What [`Self::apart`] proves of `p`: the distance to a surface changes by no more than
+    /// the way gone.
+    fn apart_at(&self, p: Point3) -> f64 {
+        let way = up((p - self.p).length());
+        below(self.apart - up(way + gamma(16) * p.max_dimension().max(self.p.max_dimension())))
+    }
+}
+
+/// `x`, a difference just rounded, down to what it is at least, and to 0 where that is not
+/// above it (or not a number).
+fn below(x: f64) -> f64 {
+    if x > 0.0 { x.next_down() } else { 0.0 }
 }
 
 /// How an output branch ends before it is oriented.
@@ -1985,11 +2008,34 @@ impl Out<'_> {
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Placed, SsiError> {
+        self.place_near(uv, None, err, budget, stop)
+    }
+
+    /// [`Self::place`], a NURBS field side's foot searched from `near` first: a start for the
+    /// search, which changes its work and not what it certifies ([`Surface::invert`]).
+    fn place_near(
+        &self,
+        uv: Point2,
+        near: Option<Point2>,
+        err: f64,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Placed, SsiError> {
         let p = self.ns.point(uv);
-        let inv = self
+        let refused = |_| unresolved_at(p, 0.0);
+        let (inv, gap) = match self
             .fs
-            .invert(p, None, Some(self.fe), budget, stop)
-            .map_err(|_| unresolved_at(p, 0.0))?;
+            .invert_gapped(p, near, Some(self.fe), budget, stop)
+            .map_err(refused)?
+        {
+            Some((inv, gap)) => (inv, Some(gap)),
+            None => (
+                self.fs
+                    .invert(p, near, Some(self.fe), budget, stop)
+                    .map_err(refused)?,
+                None,
+            ),
+        };
         // A cone's implicit form has the other nappe too. The foot of a point there is the
         // apex, which the cone's extent may end at, so it reads as inside; it is not on the
         // surface (#24728).
@@ -2032,6 +2078,10 @@ impl Out<'_> {
             past,
             err,
             residual: foot.distance,
+            // The foot and its distance are evaluated, each to the rounding of the size.
+            apart: gap.map_or(0.0, |gap| {
+                below(foot.distance - up(gap + gamma(64) * p.max_dimension()))
+            }),
         })
     }
 
@@ -2061,6 +2111,29 @@ impl Out<'_> {
         )
     }
 
+    /// Whether `v`, its foot no farther from a side of a NURBS field side than `v` is from
+    /// the foot, is proved farther from that field side than the vertex's own bound
+    /// ([`Placed::apart`]: a foot the search left poor proves nothing). The form's zero set holds the patch, and
+    /// a point of it lies within that bound of `v`: farther from the patch than that, it is a
+    /// point where the form has run on past the side, whatever way the offset from the foot
+    /// leans ([`past_end`] reads that, and at a corner may find it a rounding off both sides,
+    /// row PF7015). `v`'s bound is to hold for `v` itself, a chord's sag in it.
+    fn beside(&self, v: &Placed) -> bool {
+        matches!(self.fs, Surface::Nurbs(_))
+            && v.apart > up(v.err + gamma(16) * v.p.max_dimension())
+            && {
+                let (e, q, foot) = (self.fe, v.q, self.fs.point(v.q));
+                [
+                    Point2::new(e.x_min(), q.y),
+                    Point2::new(e.x_max(), q.y),
+                    Point2::new(q.x, e.y_min()),
+                    Point2::new(q.x, e.y_max()),
+                ]
+                .iter()
+                .any(|s| (self.fs.point(*s) - foot).length() <= v.residual)
+            }
+    }
+
     /// The last inside point on the chord from `a` (inside) to `b` (outside), by
     /// bisection; its field uv clamped to the extent.
     ///
@@ -2088,8 +2161,13 @@ impl Out<'_> {
         let mut best = *a;
         for _ in 0..CLIP_STEPS {
             let mid = 0.5 * (lo + hi);
-            let p = self.place(at(mid), err, budget, stop)?;
-            if p.inside {
+            // perf: the foot is searched from the last inside point's, carried on along the
+            // chord. On a thin skewed patch the search's own start stalled 2e-7 from the rim
+            // and one foot took 1.3 million pieces (row PF7015).
+            let ahead = if lo > 0.0 { mid / lo } else { 1.0 };
+            let near = a.q + (best.q - a.q) * ahead;
+            let p = self.place_near(at(mid), Some(near), err, budget, stop)?;
+            if p.inside && !self.beside(&p) {
                 lo = mid;
                 best = p;
             } else {
@@ -2155,6 +2233,7 @@ impl Out<'_> {
                         p,
                         q,
                         residual: gap.length(),
+                        apart: 0.0,
                         ..*from
                     },
                 );
@@ -2306,11 +2385,18 @@ fn past_apex(fs: &Surface, p: Point3, bar: f64) -> bool {
 }
 
 /// The sides of the NURBS surface `fs`'s domain, as [`rim_sides`]' bits, that `p` lies past,
-/// its foot on `fs` being `foot` at `q`: those `q` is on along whose outward tangent `p`'s
-/// offset from the foot is above its rounding, as an analytic kind's foot, its closed form
-/// past any extent, reads as outside there by its parameter alone. A point on a side, its
-/// foot there too (a crossing that runs along the face's rim), is past only the sides it
-/// leaves. None for another kind.
+/// its foot on `fs` being `foot` at `q`: those `q` is on along whose outward tangent, or
+/// square to which in the tangent plane, `p`'s offset from the foot is above its rounding, as
+/// an analytic kind's foot, its closed form past any extent, reads as outside there by its
+/// parameter alone. A point on a side, its foot there too (a crossing that runs along the
+/// face's rim), is past only the sides it leaves. None for another kind.
+///
+/// The tangent alone misses a point beside a skewed patch (row PF7015): the nearest point's
+/// offset is square to the side, so along the side's outward partial it is only the sine of
+/// the partials' angle of itself, 0 to rounding where the two are nearly one direction. Square
+/// to the side it is the offset's whole part in the tangent plane. At a corner of angle `a`
+/// the offset lies between the two sides' outward squares, and the two partials between
+/// those: one of the four is within 45 degrees of it.
 fn past_end(fs: &Surface, p: Point3, q: Point2, foot: Point3) -> u8 {
     let Surface::Nurbs(n) = fs else {
         return 0;
@@ -2336,10 +2422,23 @@ fn past_end(fs: &Surface, p: Point3, q: Point2, foot: Point3) -> u8 {
             Approach::Above
         };
         let j = fs.jet::<1>(q, [toward; 2]);
-        let t = if axis == 0 { j.get(1, 0) } else { j.get(0, 1) };
-        if t.and_then(Vec3::normalized)
-            .is_some_and(|t| off.dot(Vec3::from(t)) * out > rounding)
-        {
+        let (t, w) = if axis == 0 {
+            (j.get(1, 0), j.get(0, 1))
+        } else {
+            (j.get(0, 1), j.get(1, 0))
+        };
+        let leaves = |t: Vec3| {
+            t.normalized()
+                .is_some_and(|t| off.dot(Vec3::from(t)) * out > rounding)
+        };
+        // The outward partial less its part along the side; none where rounding is all that
+        // is left of it.
+        let square = |t: Vec3| {
+            let w = Vec3::from(w?.normalized()?);
+            let c = t - w * t.dot(w);
+            (c.length() > gamma(64) * t.length()).then_some(c)
+        };
+        if t.is_some_and(|t| leaves(t) || square(t).is_some_and(leaves)) {
             past |= 1 << bit;
         }
     }
@@ -2784,12 +2883,13 @@ fn rim_touch(
     if sides.any(|s| s != side) || run.iter().any(|v| off_side(out, v, side)) {
         return None;
     }
-    middle(out, run)
+    middle(out, run, tol)
 }
 
-/// The run's middle vertex as a point of the answer ([`rim_touch`], [`at_corner`]).
-fn middle(out: &Out<'_>, run: &[Placed]) -> Option<Touch> {
-    let mid = run.get(run.len() / 2)?;
+/// The run's middle vertex as a point of the answer ([`rim_touch`], [`at_corner`]); none where
+/// its foot on the field side is past the coincidence `tol`, as for any touch (PF7015).
+fn middle(out: &Out<'_>, run: &[Placed], tol: f64) -> Option<Touch> {
+    let mid = run.get(run.len() / 2).filter(|v| v.residual <= tol)?;
     Some(Touch {
         point: mid.p,
         uv: if out.nside == 0 {
@@ -3153,6 +3253,7 @@ fn seam_cut(
             past: 0,
             err: up(a.err.max(b.err) + sag),
             residual: up((p - pole.point).length().max(dist)),
+            apart: a.apart_at(p).max(b.apart_at(p)),
         };
         let start = Placed {
             q: clamp_to(Point2::new(b.q.x, pole.v), out.fe),
@@ -3211,6 +3312,7 @@ fn seam_cut(
         past: 0,
         err,
         residual,
+        apart: a.apart_at(p).max(b.apart_at(p)),
     };
     let start = Placed {
         q: clamp_to(q_after, fe),
@@ -3704,6 +3806,7 @@ fn on_seams(
                 past: v.past,
                 err: up(v.err + (at.p - v.p).length()),
                 residual: v.residual.max(at.gap),
+                apart: 0.0,
             };
         }
     }
@@ -4086,9 +4189,38 @@ fn collapse_pole_spans(vs: &mut Vec<Placed>, bar: f64, sag: f64) {
 /// the chords' were.
 const PROVED_SHARE: f64 = 8.0;
 
+/// Whether a crossing run lies off a NURBS field side the whole way, so that no point of the
+/// two surfaces' intersection is on it (row PF7015): a form that holds the patch may have
+/// another sheet, which the net side crosses too, with every foot inside the patch and none
+/// near (two blends' patches, 1.3 mm off). A point of the form's zero set the run stands for
+/// is within the ends' bound plus the sag of its chord; the distance to the patch changes by
+/// no more than the way gone, so along a chord it is at least half of what the two ends'
+/// distances have over the chord's length. Those are the ends' proved lower bounds
+/// ([`Placed::apart`]), never their feet's distances, which are upper ones. Where that is more
+/// than the bound on every chord, none of those points is on the patch. A run part of which
+/// may be on it is kept.
+fn off_the_field(out: &Out<'_>, vs: &[Placed], sag: f64) -> bool {
+    matches!(out.fs, Surface::Nurbs(_))
+        && vs.len() > 1
+        && vs.windows(2).all(|w| match w {
+            [a, b] => {
+                let ends = below(a.apart + b.apart);
+                let near = 0.5 * below(ends - up((b.p - a.p).length()));
+                let size = a.p.max_dimension().max(b.p.max_dimension());
+                near > up(up(a.err.max(b.err) + sag) + gamma(64) * size)
+            }
+            _ => false,
+        })
+}
+
 /// One output branch from a run's vertices `vs` and `ends` ([`prepared`]), on a chord-length
 /// parameter, with its certificate: `claim` of the bound its vertices' errors and the chords'
 /// sag give (a contact chain's vertices are within the coincidence of the field side).
+///
+/// # Errors
+///
+/// [`SsiError::Refuted`] at the vertex farthest from the field side, where a crossing's
+/// vertex is farther from it than the bound: a crossing, not placed, is no contact.
 #[allow(clippy::needless_pass_by_value)] // Built for its own run, as `prepared` hands it on.
 fn branch(
     out: &Out<'_>,
@@ -4199,6 +4331,41 @@ fn branch(
         Some((away, whole)) if whole < dist => (whole, Some(away)),
         _ => (dist, None),
     };
+    // A point of the curve within its bound of the intersection is that near the field side,
+    // so a vertex whose foot there is farther refutes the bound (row PF7015: the form's zero
+    // set runs on past a patch's rim). A crossing so refuted is refused there: its curve is
+    // not placed, and its distance to the surfaces alone would read as a contact's. A
+    // contact's claim is that distance, and is widened to it. The converse is no proof: a
+    // near foot says nothing of the intersection.
+    let bound = |v: &Placed| match &away {
+        Some(a)
+            if !a
+                .balls
+                .iter()
+                .flatten()
+                .any(|(c, r)| (v.p - *c).length() <= r.mm()) =>
+        {
+            a.within.mm()
+        }
+        _ => dist,
+    };
+    let refuted = vs
+        .iter()
+        .filter(|v| v.residual > bound(v))
+        .max_by(|a, b| a.residual.total_cmp(&b.residual));
+    let (curve_bound, away) = match (refuted, claim(Length::from_mm(dist))) {
+        (None, claimed) => (claimed, away),
+        (Some(v), CurveBound::ToIntersection(_)) => {
+            return Err(SsiError::Refuted {
+                at: v.p,
+                gap: Length::from_mm(v.residual),
+            });
+        }
+        (Some(_), CurveBound::ToSurfaces(_)) => {
+            let far = dist.max(on_n).max(on_f);
+            (CurveBound::ToSurfaces(Length::from_mm(far)), None)
+        }
+    };
     let kv = KnotVector::new(3, cubic.knots).map_err(bad)?;
     let curve = NurbsCurve::new(kv.clone(), cubic.p3, None).map_err(bad)?;
     let cn = NurbsCurve::new(kv.clone(), cubic.pn, None).map_err(bad)?;
@@ -4217,7 +4384,7 @@ fn branch(
         pcurves: [Curve2::Nurbs(Arc::new(pa)), Curve2::Nurbs(Arc::new(pb))],
         ends,
         certificate: Certificate {
-            curve: claim(Length::from_mm(dist)),
+            curve: curve_bound,
             on_surface: [
                 OnSurface::Within(Length::from_mm(oa)),
                 OnSurface::Within(Length::from_mm(ob)),
@@ -4791,6 +4958,7 @@ pub(crate) fn trace_by(
         (f, form),
         crossings,
         rule,
+        None,
         budget,
         stop,
     )
@@ -5363,7 +5531,25 @@ fn joined_at(e: &Extent2d, chains: &[Chain], abouts: &[Extent2d], base: usize) -
     })
 }
 
-/// [`trace`] by the field path, `side` the field side and its form.
+/// A run [`traced`] gave no curve for: where the field side refutes it farthest off and by how
+/// much, or none where its chain was not cut.
+pub(super) type Unplaced = (Option<(Point3, Length)>, FormRun);
+
+/// The vertices `vs` as a [`FormRun`], the first surface's uv first.
+fn form_run(vs: &[Placed], nside: usize, closed: bool, cut: bool) -> FormRun {
+    FormRun {
+        points: vs
+            .iter()
+            .map(|v| (if nside == 0 { [v.uv, v.q] } else { [v.q, v.uv] }, v.p))
+            .collect(),
+        closed,
+        cut,
+    }
+}
+
+/// [`trace`] by the field path, `side` the field side and its form. A crossing its field side
+/// refutes ([`branch`]) ends the trace, or, with a list of them asked for (a fitted form's,
+/// row PF7015), is put on it, and the trace goes on for the others.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn traced(
     found: &Candidates<'_>,
@@ -5374,6 +5560,7 @@ pub(super) fn traced(
     (f, form): (usize, Implicit),
     crossings: &[super::RimCrossing],
     rule: Rule,
+    mut refuted: Option<&mut Vec<Unplaced>>,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Traced, SsiError> {
@@ -5973,7 +6160,7 @@ pub(super) fn traced(
                 continue;
             }
         }
-        for (run, cuts, closed) in runs(
+        let cut = runs(
             &out,
             chain,
             knot_id,
@@ -5981,10 +6168,28 @@ pub(super) fn traced(
             &mut crossings,
             budget,
             stop,
-        )? {
+        );
+        let cut = match (cut, refuted.as_deref_mut()) {
+            // Past a refuted run the trace answers nothing: a chain that is not cut is held to
+            // by what is known of it, its vertices inside.
+            (Err(e), Some(list))
+                if !list.is_empty() && !matches!(e, SsiError::Budget(_) | SsiError::Stopped) =>
+            {
+                let placed = placed_skipping(&out, chain, budget, stop)?;
+                list.extend(
+                    placed
+                        .split(|v| !v.inside)
+                        .filter(|vs| !vs.is_empty())
+                        .map(|vs| (None, form_run(vs, nside, false, false))),
+                );
+                continue;
+            }
+            (cut, _) => cut?,
+        };
+        for (run, cuts, closed) in cut {
             let point = rim_touch(&out, &run, cuts, closed, chain.sag, tol).or_else(|| {
                 at_corner(&run, cuts, closed, chain.sag, out.floor, tol)
-                    .then(|| middle(&out, &run))
+                    .then(|| middle(&out, &run, tol))
                     .flatten()
             });
             if let Some(t) = point {
@@ -6000,6 +6205,9 @@ pub(super) fn traced(
             let Some((vs, ends)) = prepared(&out, run, cuts, closed) else {
                 continue;
             };
+            if off_the_field(&out, &vs, chain.sag) {
+                continue;
+            }
             let hull = Extent2d::hull(vs.iter().map(|v| v.uv));
             let refused = match proved(&out, &vs, ends, closed, &traced.nodes, budget, stop)? {
                 Proof::Proved(b) => {
@@ -6052,7 +6260,8 @@ pub(super) fn traced(
                 *slot = touch_end([sa, sb], [ea, eb], v.p, 0.0, out.floor, budget, stop)?
                     .and_then(|(t, c)| (c == NodeContact::Crossing).then_some(t));
             }
-            if let Some(b) = branch(
+            let kept = refuted.as_ref().map(|_| form_run(&vs, nside, closed, true));
+            let written = branch(
                 &out,
                 vs,
                 ends,
@@ -6060,7 +6269,15 @@ pub(super) fn traced(
                 chain,
                 CurveBound::ToIntersection,
                 nodes,
-            )? {
+            );
+            let written = match (written, refuted.as_deref_mut(), kept) {
+                (Err(SsiError::Refuted { at, gap }), Some(list), Some(run)) => {
+                    list.push((Some((at, gap)), run));
+                    continue;
+                }
+                (written, ..) => written?,
+            };
+            if let Some(b) = written {
                 if refused {
                     // Owed::ScxRetry (PF1216, scx's own; the pin has no twin): the march's
                     // proof of this run refused (a vertex it could not solve, `Uncertified`)

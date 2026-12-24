@@ -428,6 +428,8 @@ struct Net<'a> {
     dim: usize,
     /// The largest absolute coordinate of the rows, weights included.
     size: f64,
+    /// The largest weight, at most 2 once scaled; 0 for rows of `D`.
+    weight: f64,
     /// The largest absolute coordinate of the affine points; for a rational curve only with the
     /// frame at the origin (the points' own rounding is of their place).
     reach: f64,
@@ -466,6 +468,7 @@ impl<'a> Net<'a> {
             coords,
             dim: D,
             size,
+            weight: 0.0,
             reach: size,
             moved: 0.0,
         }
@@ -488,6 +491,7 @@ impl<'a> Net<'a> {
             }
         };
         let mut size = 0.0_f64;
+        let mut weight = 0.0_f64;
         let mut reach = 0.0_f64;
         // the largest sum of the sizes of what the two roundings of a coordinate left
         let mut rounded = 0.0_f64;
@@ -508,6 +512,7 @@ impl<'a> Net<'a> {
                 coords.push(coord);
             }
             size = size.max(w);
+            weight = weight.max(w);
             coords.push(w);
         }
         // the least normal number covers a scaling or product that rounds below the range
@@ -521,6 +526,7 @@ impl<'a> Net<'a> {
             coords,
             dim: D + 1,
             size,
+            weight,
             // the points are the quotients of the homogeneous points and weights, or the
             // homogeneous points their products, within one rounding
             reach: reach * (1.0 + gamma(3)),
@@ -605,7 +611,12 @@ impl<'a> Net<'a> {
             if hi <= lo {
                 return Err(defect("a span of non-zero length has distinct end knots"));
             }
-            let alpha = ((x - lo) / (hi - lo)).clamp(0.0, 1.0);
+            // past the floating range a finite numerator over it is 0, not the factor
+            let length = hi - lo;
+            if !length.is_finite() {
+                return Err(DeviationError::BoundOverflows);
+            }
+            let alpha = ((x - lo) / length).clamp(0.0, 1.0);
             let mid = ((t + 1) * dim).min(buf.len());
             let (lower, upper) = buf.split_at_mut(mid);
             let (Some(head), Some(next)) = (lower.get_mut(t * dim..), upper.get(..dim)) else {
@@ -779,15 +790,20 @@ fn rational_spans(
     let ea = (level_error(a.degree, size) + a.moved) * (1.0 + gamma(FORM_UNITS));
     let eb = (level_error(b.degree, size) + b.moved) * (1.0 + gamma(FORM_UNITS));
     let e = ea.max(eb);
-    // a computed or exact coordinate is at most `s`
+    // a weight is scaled exactly and not moved: it carries the blossom's error alone, of its own
+    // size (at most 2), not of the curves' (a product of the two is no larger than `s w`)
+    let weight = a.weight.max(b.weight);
+    let ew = level_error(a.degree.max(b.degree), weight) * (1.0 + gamma(FORM_UNITS));
+    // a computed or exact coordinate is at most `s`, a weight at most `w`
     let s = size * (1.0 + gamma(FRAME_UNITS)) + e;
+    let w = weight * (1.0 + gamma(FRAME_UNITS)) + ew;
     let (pa, pb) = (a.degree, b.degree);
     let terms = pa.min(pb) + 1;
     // the exact numerator's control points from the computed nets' (each product off by
-    // `2 s e`, two of them), and the rounding of the products, sums and coefficients, whose
-    // terms are each at most `2 s^2` and whose coefficients sum to one
-    let numerator_err =
-        4.0 * s * e + 2.0 * s * s * gamma(terms + NUMERATOR_UNITS) * (1.0 + gamma(FORM_UNITS));
+    // `s ew + w e`, two of them), and the rounding of the products, sums and coefficients, whose
+    // terms are each at most `2 s w` and whose coefficients sum to one
+    let numerator_err = 2.0 * (s * ew + w * e)
+        + 2.0 * s * w * gamma(terms + NUMERATOR_UNITS) * (1.0 + gamma(FORM_UNITS));
     let dims = a.dim;
     let factor = ((dims.saturating_sub(1)) as f64).sqrt();
     let mut out = Vec::with_capacity(spans.len());
@@ -795,8 +811,8 @@ fn rational_spans(
     for &(from, to, ka, kb) in spans {
         let xa = a.piece(ka, from, to)?;
         let xb = b.piece(kb, from, to)?;
-        let lo_a = least_weight(&xa, dims)? - ea;
-        let lo_b = least_weight(&xb, dims)? - eb;
+        let lo_a = least_weight(&xa, dims)? - ew;
+        let lo_b = least_weight(&xb, dims)? - ew;
         if lo_a.is_nan() || lo_b.is_nan() || lo_a <= 0.0 || lo_b <= 0.0 {
             return Err(DeviationError::WeightsLost);
         }

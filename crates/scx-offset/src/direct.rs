@@ -18,8 +18,15 @@
 //! on one sphere (two faces in all), cylinder or cone (at most four
 //! faces, all others planar). A cylindrical notch can close again on
 //! an extrusion with just two end planes and two planar neighbours of
-//! the notch between them. A planar end takes a parallel shoulder
-//! with it after closing the step between them.
+//! the notch between them.
+//!
+//! The rule for a planar end moved past a parallel shoulder holds for
+//! these direct moves of a solid. An end that grows the solid moves
+//! alone: it adds its own footprint swept the whole way, and the
+//! shoulder it passes stays (row PF7508). They are one face only where
+//! the two are level. An end pulled back into the stock still takes the
+//! shoulder with it once the step between them has closed.
+//!
 //! A single bore may cross straight or circular risers and open corners
 //! in stock with a common interior section (up to two supports at
 //! each height). A partially exposed
@@ -348,7 +355,9 @@ pub fn prepare<'a>(
 /// As [`prepare`], also preserving the equal setbacks of named planar
 /// chamfers. An untagged flat bevel is otherwise an ordinary plane:
 /// geometry alone cannot decide which inclined faces are design bevels.
-/// The kernel infers both supports and measures the setback.
+/// The kernel infers both supports and measures the setback. A chamfer that stops square on a
+/// cylindrical round ends in a three-sided face, which follows with it; one of those in `faces`
+/// is refused.
 ///
 /// # Errors
 ///

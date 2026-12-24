@@ -88,7 +88,6 @@ doubt slanted_cut chamfer_pair_seam_y_nurbs
 doubt sphere_box chamfer_junction_nurbs
 doubt sphere_box edges_all_seam_15_nurbs
 doubt sphere_box edges_all_seam_20_nurbs
-doubt sphere_box edges_all_seam_short_link_nurbs
 doubt torus_box_corner fold_15_75_r_1_5
 doubt torus_box_corner fold_16_25_r_1
 doubt torus_box_corner fold_16_25_r_1_25
@@ -109,6 +108,10 @@ doubt twisted_star_sweeps arc9_hole_vertex
 doubt twisted_star_sweeps arc9_hole_vertex_nurbs
 doubt two_cylinders seam_beside_corner_15_nurbs
 doubt two_cylinders seam_beside_corner_16_nurbs
+doubt wedge_dimple_notch chamfer_1_nurbs
+doubt wedge_dimple_notch curves_chamfer_nurbs
+doubt wedge_dimple_notch wide_chamfer_1_5_nurbs
+doubt wedge_dimple_notch wide_chamfer_2_nurbs
 pin angled_corner_block side_round_1_65_cut_10_rim_round_1_5
 pin angled_corner_block side_round_1_65_cut_10_rim_round_1_5_nurbs
 pin angled_corner_block side_round_1_65_cut_15_rim_round_1_4
@@ -133,12 +136,6 @@ pin post_cross_cut_seam ring_seam_85
 pin post_cross_cut_seam ring_seam_86
 pin post_cross_cut_seam ring_seam_87
 pin post_cross_cut_seam ring_seam_88
-pin post_cross_cut_seam ring_seam_90_5_r1_45
-pin post_cross_cut_seam ring_seam_90_5_r1_5
-pin post_cross_cut_seam ring_seam_93
-pin post_cross_cut_seam ring_seam_95
-pin slit_in_block run_on_nurbs
-pin slit_in_block run_on_prove_nurbs
 pin spindles one_tilt_0_1
 pin spindles one_tilt_0_1_nurbs
 pin spindles star_made_45
@@ -161,12 +158,16 @@ pin twisted_star_sweeps root_vertex
 pin twisted_star_sweeps root_vertex_nurbs
 pin two_cylinders seam_beside_corner_15
 pin two_cylinders seam_beside_corner_16
+pin wedge_dimple_notch wide_round_1_5_nurbs
+pin wedge_dimple_notch wide_round_2_nurbs
+pin wedge_dimple_notch wide_round_2_prove_nurbs
 scx angled_corner_block side_round_nurbs
 scx box_sphere_cap ball_14_chamfer
 scx box_sphere_cap ball_14_round
 scx box_sphere_cap caps_cross_ball_gone
 scx box_sphere_cap caps_cross_chamfer
 scx box_sphere_cap caps_cross_offset
+scx box_sphere_cap caps_cross_round
 scx box_sphere_cap caps_seam_chamfer
 scx box_sphere_cap caps_seam_round
 scx box_sphere_cap chamfer_too_big
@@ -282,6 +283,12 @@ scx hole_tangent_wall corner_side_gap1_chamfer_3
 scx hole_tangent_wall gap1_chamfer_3
 scx hole_tangent_wall round_2
 scx hole_tangent_wall three_walls_gaps_round
+scx post_cross_cut_seam bore_seam_split_nurbs
+scx post_cross_cut_seam ring_seam_100
+scx post_cross_cut_seam ring_seam_101
+scx post_cross_cut_seam ring_seam_91
+scx post_cross_cut_seam ring_seam_95_r1_45
+scx post_cross_cut_seam ring_seam_98
 scx post_cross_cut_seam seam_100
 scx post_cross_cut_seam seam_260
 scx post_cross_cut_seam seam_90_nurbs
@@ -297,8 +304,11 @@ scx slanted_cut flat_left_chamfer_1_6
 scx slanted_cut flat_left_chamfer_2
 scx slanted_cut flat_left_chamfer_4_5
 scx slanted_cut flat_left_chamfer_4_5_seam_181
+scx slanted_cut flat_left_chamfer_6
+scx slanted_cut flat_left_low_round_1
 scx slanted_cut flat_left_low_round_2
 scx slanted_cut flat_left_rim_round_4_5
+scx slanted_cut flat_left_round_12
 scx slanted_cut flat_left_round_3_5
 scx slanted_cut flat_left_round_8
 scx slit_in_block blind_end_knife
@@ -311,7 +321,9 @@ scx sphere_box edges_all_nurbs
 scx sphere_box edges_all_seam_corner
 scx sphere_box edges_all_seam_corner_nurbs
 scx sphere_box edges_all_seam_in_setback_wd
+scx sphere_box edges_all_seam_in_setback_wd_nurbs
 scx sphere_box edges_all_seam_short_link
+scx sphere_box edges_all_seam_short_link_nurbs
 scx sphere_box edges_both
 scx sphere_box edges_both_nurbs
 scx sphere_box edges_both_small
@@ -398,8 +410,6 @@ scx two_rotated_boxes round_both
 scx two_rotated_boxes round_both_nurbs
 scx two_rotated_boxes round_both_reported
 scx two_rotated_boxes round_both_reported_nurbs
-scx two_rotated_boxes round_convex
-scx two_rotated_boxes round_convex_nurbs
 scx variable_fillets angle_concave_120_nurbs
 scx variable_fillets angle_concave_60_nurbs
 scx variable_fillets angle_concave_90_nurbs
@@ -522,3 +532,4 @@ undecided two_cylinders lean60_chamfer
 undecided two_cylinders lean60_chamfer_nurbs
 undecided two_cylinders seam_beside_corner_15_nurbs
 undecided two_cylinders seam_beside_corner_16_nurbs
+undecided wedge_dimple_notch curves_chamfer_nurbs

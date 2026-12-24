@@ -28,8 +28,8 @@ use scx_surface::{Cone, Cylinder, Plane, Sphere, Surface, Torus};
 use super::Held;
 use super::flat::Flat;
 use super::{
-    Band, Distances, RING_PIECES, arc_between, keeps_out, misses_boxes, net_apart, outside_trim,
-    planning, surface_pieces, within,
+    Band, Distances, Plan, RING_PIECES, anchored, arc_between, keeps_out, misses_boxes, net_apart,
+    outside_trim, planning, surface_pieces, within,
 };
 use crate::error::{LocalDefect, LocalError};
 
@@ -761,7 +761,7 @@ fn closed(
         faces,
         &cycles,
         (&BTreeMap::new(), true),
-        &mut super::Plan::default(),
+        &mut Plan::default(),
         &mut PlainCx::new().cx(&doc),
     );
     (n, out)
@@ -1419,4 +1419,84 @@ fn an_incomplete_chain_diagnosis_shares_the_heal_budget() {
         super::incomplete_chain(&rounded, &gone, &mut budget, &mut cx),
         Err(LocalError::Stopped)
     );
+}
+
+/// A new arc takes an old edge's end parameter at a vertex that stays ([`super::anchored`]) on
+/// the very same circle and within what the vertex states, on the turn it was built in; never
+/// from a circle one rounding away, nor where the vertex moves.
+#[test]
+fn a_new_arc_starts_at_the_old_ones_end_only_within_the_vertex_s_reach() {
+    use scx_brep::EdgeShape;
+    use scx_num::cert::{Basis, Recorded};
+    use scx_num::units::Accuracy;
+    let doc = Document::default();
+    let made = scx_make::cylinder(&upright(), mm(10.0), mm(4.0), &mut PlainCx::new().cx(&doc));
+    let body = made.unwrap().body;
+    let rim = body
+        .edges()
+        .find(|e| {
+            matches!(
+                e.shape(),
+                EdgeShape::Curve {
+                    curve: Curve::Circle(_),
+                    ..
+                }
+            ) && e.start().point().z == 0.0
+        })
+        .unwrap();
+    let EdgeShape::Curve { curve, .. } = rim.shape().clone() else {
+        unreachable!()
+    };
+    let mut d = body.edit();
+    let (v, _) = d.split_edge(rim.id(), 1.0).unwrap();
+    // The vertex `off` along the rim from the arcs' end, stating `acc`.
+    let with = |off: f64, acc: Option<f64>| {
+        let mut d = d.clone();
+        let r = d.vertex_mut(v).unwrap();
+        r.point = curve.point(1.0 + off / 10.0);
+        r.accuracy = acc.map(|a| {
+            Arc::new(Recorded {
+                acc: Accuracy::new(mm(a)).unwrap(),
+                basis: Basis::Stated,
+            })
+        });
+        d.finish(&doc).unwrap().0
+    };
+    let end = |b: &Brep, plan: &Plan, c: &Curve, t: f64| {
+        let far = b.edges().map(|e| e.end().id()).find(|&w| w != v).unwrap();
+        let ivl = Extent1d::new(t, t + 1.0).unwrap();
+        let got = anchored(b, plan, c, ivl, [v, far]);
+        assert_eq!(got.max(), ivl.max(), "the far end is on no such arc there");
+        got.min()
+    };
+    let stays = Plan::default();
+    let exact = with(0.0, None);
+    let turn = core::f64::consts::TAU;
+    assert_eq!(end(&exact, &stays, &curve, 1.0 + 1e-13), 1.0);
+    assert_eq!(end(&exact, &stays, &curve, 1.0 + turn + 1e-13), 1.0 + turn);
+
+    // Further along the curve than two zones: another place.
+    let t = 1.0 + 3e-6;
+    assert_eq!(end(&exact, &stays, &curve, t), t);
+
+    // A circle one rounding wider is another curve.
+    let t = 1.0 + 1e-13;
+    let wider =
+        Curve::Circle(Circle::new(upright(), mm(10.0_f64.next_up()), Sense::Forward).unwrap());
+    assert_ne!(wider, curve);
+    assert_eq!(end(&exact, &stays, &wider, t), t);
+
+    // The vertex moves, or goes into another.
+    let mut moved = Plan::default();
+    moved.points.insert(v, exact.vertex(v).unwrap().point());
+    assert_eq!(end(&exact, &moved, &curve, t), t);
+    let mut merged = Plan::default();
+    merged.merges.insert(v, rim.start().id());
+    assert_eq!(end(&exact, &merged, &curve, t), t);
+
+    // The old end 1.5 zones off its vertex: the vertex states one zone, or two.
+    let t = 1.0 + 1.5e-6;
+    assert_eq!(end(&with(1.5e-5, None), &stays, &curve, t), t);
+    assert_eq!(end(&with(1.5e-5, Some(2e-5)), &stays, &curve, t), 1.0);
+    assert_eq!(end(&with(0.5e-5, None), &stays, &curve, 1.0 + 0.5e-6), 1.0);
 }

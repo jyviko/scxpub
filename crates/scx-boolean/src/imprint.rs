@@ -2291,62 +2291,32 @@ impl Build<'_> {
         x * x + past * past <= reach * reach
     }
 
-    /// Records at a vertex how far a made edge's curve ends from it, where that is beyond the
-    /// two reaches: the vertex is the merged point standing for the curve's end there (an
-    /// oblique cut, the pin's crossing region, held no farther than the capture distance),
-    /// and its ball covers every edge end the merge moves (09 §3, merged points), `Measured`.
-    /// The edge keeps its own record: raised to the gap, its tube would cover the end only by
-    /// a raise of a constructed edge (09 §6), and every gap the check reads against it would
-    /// be excused by that width (`PF3406`: a rod's wall section ending `1.25e-4` below a
-    /// thread's rim touch recorded `1.25e-4` on a `7e-6` section, and passed). Each vertex
-    /// takes the widest gap of the edges ending at it, read in edge order, so a later edge
-    /// reads the ball an earlier one widened. The build records each widened vertex's disc
-    /// removed, with a warning ([`Imprint::reached`]).
+    /// Records at a vertex how far a made edge's curve ends from it, where that is past what the
+    /// vertex states (the resolution where it states nothing): the vertex is the merged point
+    /// standing for the curve's end there, and its ball covers every edge end the merge moves
+    /// (09 §3, merged points), `Measured`. The edge keeps its own record: raised to the gap, its
+    /// tube would cover the end only by a raise of a constructed edge (09 §6), and every gap the
+    /// check reads against it would be excused by that width (`PF3406`: a rod's wall section
+    /// ending `1.25e-4` below a thread's rim touch recorded `1.25e-4` on a `7e-6` section, and
+    /// passed). Each vertex takes the widest gap of the edges ending at it, every one read
+    /// against the record the vertex came with, whichever edge is read first. A debt the vertex
+    /// carries stays on it ([`scx_brep::op::rewrite`]).
     ///
-    /// Its work is two curve points per made edge, as before.
+    /// The vertex's record is read as stated, and alone: finish and the body check allow an end
+    /// the vertex's reach and the edge's together, each at least the resolution, which bounds
+    /// what a valid body may hold and records nothing. An end between the two passed both unsaid
+    /// (`PF7510`: 1.25e-5 off a vertex with no record; `PF7514`: 4.6e-6 off one stating less than
+    /// 2.1e-6). Only an end past what finish allows (an oblique cut, the pin's crossing region,
+    /// held no farther than the capture distance) removes a region: the build records that
+    /// vertex's disc removed, with a warning ([`Imprint::reached`]).
+    ///
+    /// Its work is two curve points per made edge, and an enclosure of each.
     fn reach(&mut self) -> Result<(), BooleanError> {
         let zone = self.doc.resolution().zone().mm();
-        let reach = |r: Option<&Recorded>| r.map_or(zone, |r| r.acc.length().mm().max(zone));
         let mut made = core::mem::take(&mut self.made);
         made.sort_unstable();
         made.dedup();
-        for &e in &made {
-            let Some(view) = self.draft.edge(e) else {
-                continue;
-            };
-            let g = view.geometry();
-            let EdgeShape::Curve { curve, interval } = &g.shape else {
-                continue;
-            };
-            let re = reach(g.accuracy.as_deref());
-            let mut wide: Vec<(VertexId, f64)> = Vec::new();
-            for (v, t) in g.ends.iter().zip([interval.min(), interval.max()]) {
-                let Some(vv) = self.draft.vertex(*v) else {
-                    continue;
-                };
-                let p = vv.point();
-                let gap = curve.point(t).distance(p);
-                if gap > re + reach(vv.accuracy()) {
-                    let size = p.x.abs().max(p.y.abs()).max(p.z.abs());
-                    wide.push((*v, gap + gamma(64) * size));
-                }
-            }
-            for (v, gap) in wide {
-                let rec = self
-                    .draft
-                    .vertex_mut(v)
-                    .ok_or(BooleanError::Defect(BooleanDefect::Draft))?;
-                if rec
-                    .accuracy
-                    .as_ref()
-                    .is_none_or(|r| r.acc.length().mm() < gap)
-                {
-                    rec.accuracy = Some(measured(gap).ok_or_else(unbounded)?);
-                    self.reached.retain(|&(w, _)| w != v);
-                    self.reached.push((v, gap));
-                }
-            }
-        }
+        self.reached = ends_off::widen(&mut self.draft, &made, zone)?;
         self.made = made;
         Ok(())
     }
@@ -4619,6 +4589,7 @@ impl ChordFrame {
 }
 
 mod doubled;
+mod ends_off;
 mod paired;
 
 #[cfg(test)]
