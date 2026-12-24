@@ -4769,6 +4769,66 @@ fn rounds_that_vanish_at_a_touch_hold_their_volumes_on_the_nurbs_twin() {
     }
 }
 
+/// A ball `a` sunk to its middle in a block's face, turned 1e-5 about x, and its rim rounded `q`,
+/// on the NURBS twin (row PF8584). The ball's face box runs 3e-12 past the net's seam; until PF8396
+/// the image had a knot span that long, whose pole on the inner knot the check found on the input
+/// already. Now the input is clean and the round holds its closed form: over the height
+/// `h = q a / (a + q)` of the contact on the ball, the ring between the ball and the round's
+/// circle, centred `R = sqrt((a + q)^2 - q^2)` from the axis. The bound is the round's area (2.75
+/// mm2, taken as 3) moved by the body's accuracy. The check finds nothing wrong; it leaves only
+/// the ball's net against the three round faces tangent to it open (row PF8610), as it did
+/// beside the pole's finding.
+#[test]
+fn a_turned_balls_rim_round_holds_its_closed_form_on_the_nurbs_twin() {
+    use scx_check::Undecided;
+    let stop = Stop::new();
+    let c = pt_calls()
+        .into_iter()
+        .find(|c| c.case == "pt-e38c67c35421a03d")
+        .unwrap();
+    let o = open(&c.record).unwrap();
+    let (twin, _, _) = crate::form_twin::twins(std::slice::from_ref(&o.body)).unwrap();
+    crate::form_twin::full(&twin[0], &stop).unwrap();
+    let b = crate::proofs::under(scx_brep::op::Proofs::Prove, || {
+        blend_on(&c, &twin[0], &o.index, &stop).unwrap()
+    });
+    let (a, q) = (0.975_f64, 0.3_f64);
+    let big = ((a + q) * (a + q) - q * q).sqrt();
+    let h = q * a / (a + q);
+    // the integrals over t = y - q, from -q to h - q, of sqrt(q^2 - t^2) and of its square
+    let root =
+        |t: f64| 0.5 * (t * (q * q - t * t).max(0.0).sqrt() + q * q * scx_num::fmath::asin(t / q));
+    let square = |t: f64| q * q * t - t * t * t / 3.0;
+    let circle = big * big * h - 2.0 * big * (root(h - q) - root(-q)) + square(h - q) - square(-q);
+    let ball = a * a * h - h * h * h / 3.0;
+    let pi = core::f64::consts::PI;
+    let volume = 4.875 * 4.875 * a - 2.0 * pi * a * a * a / 3.0 - pi * (circle - ball);
+    let m = relations::measure(&b).unwrap();
+    assert!(
+        (m.volume - volume).abs() <= 3.0 * m.accuracy,
+        "{} against {volume}, accuracy {}",
+        m.volume,
+        m.accuracy
+    );
+    let doc = Document::with_resolution(b.resolution());
+    let settings = crate::proofs::settings(u64::MAX).with_proofs(scx_brep::op::Proofs::Prove);
+    let mut scratch = Scratch::new();
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let f = scx_check::check(&b, &mut cx, scx_check::Scope::Full).unwrap();
+    assert!(f.list.is_empty(), "{:?}", f.list);
+    let net = |f| matches!(b.face(f).unwrap().surface(), scx_surface::Surface::Nurbs(_));
+    let round = |f| {
+        matches!(
+            b.face(f).unwrap().surface(),
+            scx_surface::Surface::Procedural(_)
+        )
+    };
+    let on_the_ball =
+        |u: &Undecided| matches!(u, Undecided::SsiRefused { a, b, .. } if net(*a) && round(*b));
+    assert!(f.undecided.iter().all(on_the_ball), "{:?}", f.undecided);
+    assert!(f.undecided.len() <= 3, "{:?}", f.undecided);
+}
+
 /// Every blend call of the rig's corpus, the pin's blend tests (`pt/`) and blend-track's
 /// stand-ins (`bt/`) rerun on the NURBS twin of its body (module `form_twin`). Open-corner
 /// calls (`blend_setback_open`, a sheet) are left out.

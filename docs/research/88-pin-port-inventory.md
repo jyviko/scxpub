@@ -161123,3 +161123,14 @@ report: a 20 x 30 x 10 block in a length unit with neither an `SI_UNIT` nor a co
 - The pin reads factor 1 and warns. Research 74 §23.7 has the rule and what is not covered.
 - Tests: `scx-step` `unreadable_units` and `analytic`
   `an_uncertainty_in_a_unit_of_no_stated_size_allows_no_gap`; `scx-p21` `units`.
+### PF8584 as built (12-24): the kept twin of a turned ball's rim round
+
+The fillet twin `pt-e38c67c35421a03d#0` changed from one finding, `SurfaceFlaw` `InternalPole`, to three undecided pairs. This is a step forward, from PF8396; no finding or certificate was lost.
+
+- **The finding was the input's.** The ball's face box runs `3.1e-12` past the seam of its net, whose image had a knot span that long: its points coincide to `1.7e-11`, read as a pole on the inner
+  knot. PF8396 opens no such span, and the input twin now passes the Full check.
+- **The three pairs are not new.** Ball's net against each of the three round faces tangent to it, `SsiRefused` (`Untraced` twice, `Procedural` once): the same three stood beside the finding
+  before the merge, and the recorded line named only the finding. The exact body is clean. Open as row PF8610.
+- **Truth.** Closed form 21.146073410325; the exact body agrees to 4e-15, the net twin to 1.6e-6 (it could not be measured before, its check failing). Held in
+  `a_turned_balls_rim_round_holds_its_closed_form_on_the_nurbs_twin`.
+- sampled: none new. retries: none. No kernel code changed.
