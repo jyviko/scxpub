@@ -160301,6 +160301,15 @@ another angle round the pole.
   rounds a search (`Bend`). It says where the search halves and proves nothing: the certificate is of the gap alone, and once the rounds are used the search ends as before.
 - **The joint.** A pole stretch and the piece it joins are held to the meridian's direction where the curve runs along it to 1/24 of a radian (`UvSource::joint`). Every span of both
   pieces is still certified against the edge, so a real corner cannot be hidden: a fit off it would miss the aim.
+- **Room past the stretch, ours.** A cube turned by `1e-2` about the first axis against a ball held as a net (read as the sphere it is), seam at 3.5 rad, Prove: all six operations built with the right
+  volume and one trim `Sharp`. The trim runs up the meridian to `t = 1.7e-5` and then turned onto the circle (`du/dt` from 0 to -7.63) by the traced edge's next knot, `3.8e-6` on. There the check
+  reads a radius of `1.729e-6` for `1.789e-6`, by the surface's scale at the trim's middle, where the image's own is `8.0e-4`. It clears such a reading on the surface, but not on a trim with a
+  corner, and the pieces fitted between the edge's knots met at corners. Where a stretch is held, the trim is now cut at the edge's corners alone (`Kink::corner`). The check is unchanged.
+  Holding both pieces at each knot to the edge's tangent was tried first and dropped: the short piece then bends tighter, and four operations that were clean read `Sharp`.
+- **The next use of the loop, the author's.** The meridian also stays where every use the end meets stands nearer to it, in uv, than to the circle's own foot: a ball and its copy turned by `1e-5`
+  about an axis through a pole.
+- **One test for "at the pole".** `PF7666` fits a ball's circle that ends within the zone of a pole to end at it. It and the meridian now ask the same question of the end's vertex (`held_to_pole`):
+  only where the vertex reaches the pole is there a collapsed edge to make the turn.
 - **Ours on top.** A round turned down for its bend stated, as the distance a span is known to reach, a number past the aim that it did not reach. It ranks through `priorities` now, as
   `PastPole` does, and its spans keep what was seen.
 - **Limit: the ball's seam.** On the first axis, (-0.6, -0.8, 0), at `1e-5`, the seams from about 0.02 to 1.1 rad are still refused (`Defect(Build)`), 1.6 (`Defect(Seeds)`) and about 2.4 to 3.0
@@ -160311,8 +160320,8 @@ another angle round the pole.
 - **Open, `PF8331`: main's own wrong bodies beside this case**, neither caused nor cured here. About (0.48, -0.36, 0.8) at turns of `1.7e-5` to `2.0e-5`, and about (0.6, -0.8, 0) at `1.1e-5` and
   `1.2e-5`, the seam at +x: the intersection is empty and checks clean (truth 1.0472). At `2e-5` about the first the cube less the ball is the whole cube, the ball less the cube the whole ball, and the union
   two solids of 12.18879 (truth 11.14157), which the Full check does find. The pin (d917cbe37f) refuses at `2e-5` and at `1.1e-5` (`Status(1001)`).
-- Tests: the PR's; `the_turned_cube_combines_with_the_balls_seam_outside_it_and_far_from_the_origin` (`scx-boolean`); `a_bend_is_ranked_and_never_stated_as_a_distance_and_ends_by_its_rounds`
-  (`scx-surface`). Three of the PR's tests stay ignored, each with its cause.
+- Tests: the PR's; `the_turned_cube_combines_with_the_balls_seam_outside_it_and_far_from_the_origin`, `a_cube_turned_by_a_hundredth_combines_with_a_ball_held_as_a_net` (`scx-boolean`); `a_bend_is_ranked_and_never_stated_as_a_distance_and_ends_by_its_rounds`
+  (`scx-surface`). One of the PR's tests stays ignored, with its cause (`Defect(Piece)`).
 - slow-downs: the operation alone, Sample, release, M instructions, this row against main: turn `1e-5`, 80 to 121 and 74 to 110 (two axes); `2e-5`, 141 to 171; `1e-4`, 128 to 140; `1e-6`,
   unchanged at 9. The pin takes 2790 to 3220, 2780, 592 and 97. The volume of the
   intersection, asked at 1e-3 to 1e-9, costs between 0.7 and 1.1 times main's; at 1e-11 up to 20 times (286 to 5857 at `1e-5` about y).
