@@ -220,6 +220,7 @@ mod sheet_side;
 mod slot_ends_on_spline_wall;
 mod spire;
 mod spline_body;
+mod spline_flare;
 mod split_by_sheets;
 mod split_spline_face;
 mod split_strip;
