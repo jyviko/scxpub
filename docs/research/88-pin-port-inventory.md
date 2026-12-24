@@ -152784,3 +152784,26 @@ plane runs along the line, `50 / sqrt 2` from it, so it reaches the line's pipe 
 - Volumes: each section point's own length up to the mitre planes, integrated over the disc without the kernel. scx and solidcore both give it to 1e-4 mm3.
 - Tests: scx-make `mitre_reach`, `an_exact_pipe_with_its_seam_in_the_bends_plane_is_built_at_every_size`.
 - sampled: none new. retries: none. slow-downs: none measured.
+## PF7485 as built (12-23): an edge whose ends lie on two sections
+
+- **Case.** A circle of radius 5 swept along (0,0,0) (0,0,-30) (25,0,-30) (25,20,-30), wall 1, open at its start: refused `Local(Defect(Pcurves(Winds)))` in both modes, open or closed.
+- **Cause.** Two equal cylinders meet in two ellipses, which cross in the line square to both axes. The second bend's seam stands there, so its one vertex is on both, and
+  `scx_local::replace` `Work::edge` took the first piece through the edge's ends. The other ellipse's loop winds round the cylinder.
+- **Built.** Where both faces lay on cylinders of one radius and take cylinders of one radius in the same frames (`equal_rounds`), and both ellipses run through the edge's
+  ends, the edge takes the one it lay along (`nearer_ellipse`): the lesser sum of distances from the old edge's points at 1/4, 1/2 and 3/4 to each whole ellipse. The pin's
+  `OffsetGeometryCreation::mate_edges` keeps the trimmed curve of the "smallest change from the original" and compares middles; the middle of a closed edge that starts at one crossing
+  is the other crossing, on both ellipses. The three points are samples that select, not a proof of the result.
+- **What is asked.** Frames and radii are compared to the bit, no tolerance granted: only the radius may change. `Cylinder::offset` copies the frame, and equal radii offset alike stay
+  equal, so the rods pass. Axes moved aside within the tolerance do not: where two nearly parallel ones meet moves by as much over the sine of their angle (t2 1235P's control: 0.9 of the
+  tolerance moves the centre by 4.5 radii, and the other ellipse is then the nearer).
+- **Why it is right there.** The centre and the planes follow from the axes alone, so the ellipses before and after lie in the same two planes, square to each other, and cross at their short axes' ends on the line the planes share. A point
+  of the old edge stands over that line in the other ellipse's plane, so a crossing is the other's nearest point to it. The crossing is on its own ellipse too, and nearest there only
+  to a point of the line itself. So a point off the line is nearer its own ellipse, whatever the radii and the parameter; one on it says nothing.
+- **Elsewhere.** Every other section takes the first piece through the ends, as before: a distance to a curve that returns past the piece kept proves nothing (t2 1231O). A foot not
+  found, or two sums within the tolerance, takes neither: `GapDoesNotClose`. Two cones that meet in two ellipses, and cylinders whose frames change at all or whose radii differ at all, are not read by the rule.
+- **Checked.** Against `pi r^2 l`, Full clean, Prove and Sample: seams at 0, 90, 180 degrees and 0.6131 rad, walls 1, 4 and 4.9 inward closed and open, 1 outward open; one bend of 30, 60 and 120
+  degrees, seam on its crossings and off. Tests: `bent_rod_shell`, `replace::ellipse_tests` (either order, both arcs between the crossings, a missing foot, a tie; which cylinders are read).
+- **Not built.** The rod with its cylinders as NURBS images: refused `Replace(Seam)` at every seam, `net_seam` having no rule for its line.
+
+sampled: none new. retries: none. slow-downs: only between such cylinders, each ellipse is tried at the edge's ends once more, and where both fit six feet are read (not measured).
+pin-shape: none.
