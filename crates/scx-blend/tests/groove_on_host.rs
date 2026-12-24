@@ -703,7 +703,8 @@ const TURNED: [(f64, f64, f64); 14] = [
 /// the seam of its tube angle, which the slit does not reach, and past 1.4129 (tilt 2) and 1.4124
 /// (tilt 15) the two chamfers have passed each other under the tube. The part is the union of the two
 /// walls' cuts at every size (row `PF7095`): built it has the truth's volume, and nothing is found
-/// or left open, but for one pair on the slits of `open` (a debt, row `PF8080`).
+/// or left open, but for one pair on the slits of `open` (a debt, row `PF8080`):
+/// open where the check proves, and clean where it samples.
 fn a_turned_slit(cut: Proofs, proofs: Proofs, open: &[(f64, f64)]) {
     let mut failed = Vec::new();
     for (tilt, s, want) in TURNED {
@@ -730,6 +731,16 @@ fn a_turned_slit(cut: Proofs, proofs: Proofs, open: &[(f64, f64)]) {
             [one] => open.contains(&(tilt, s)) && known(one),
             _ => false,
         };
+        if open.contains(&(tilt, s)) {
+            let (doc, stop) = (Document::default(), Stop::new());
+            let (settings, mut scratch) =
+                (Settings::new().with_proofs(Proofs::Sample), Scratch::new());
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            let sampled = scx_check::check(&out, &mut cx, scx_check::Scope::Full).unwrap();
+            if !sampled.is_clean() {
+                failed.push(format!("{what}, sampled: {sampled:?}"));
+            }
+        }
         if !told || !report.list.is_empty() || report.class != scx_check::Class::Solid {
             failed.push(format!("{what}: {report:?}"));
         }
@@ -744,7 +755,11 @@ fn a_turned_slit(cut: Proofs, proofs: Proofs, open: &[(f64, f64)]) {
 
 #[test]
 fn a_turned_slit_s_chamfers_cut_the_torus_s_seam_sampled() {
-    a_turned_slit(Proofs::Sample, Proofs::Sample, &[]);
+    a_turned_slit(
+        Proofs::Sample,
+        Proofs::Sample,
+        &[(2.0, 1.41), (2.0, 1.4125)],
+    );
 }
 
 #[test]
@@ -755,7 +770,7 @@ fn a_turned_slit_s_chamfers_cut_the_torus_s_seam_proved() {
 /// The slit cut under the other mode, whose rims then stand elsewhere within the tolerance.
 #[test]
 fn a_turned_slit_cut_under_prove_is_chamfered_under_sample() {
-    a_turned_slit(Proofs::Prove, Proofs::Sample, &[]);
+    a_turned_slit(Proofs::Prove, Proofs::Sample, &[(2.0, 1.41), (2.0, 1.4125)]);
 }
 
 /// [`a_turned_slit_cut_under_prove_is_chamfered_under_sample`], the modes the other way round.
