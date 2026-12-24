@@ -448,6 +448,7 @@ point rim_chamfer_1_nurbs
   param side none
   param side_size 2.0
   pin {"area":null,"kind":"pin","name":"TooLarge","node":7,"outcome":"TooLarge","rank":0,"volume":null}
+  pin_wrong chamfer-open-chain-one-offset truth 71386.890398
   expect known
   scx {"area":null,"kind":"refused","name":"blend_too_large","node":7,"outcome":"blend_too_large","rank":0,"volume":null}
   twin scx PF6697 verdict right=undecided
