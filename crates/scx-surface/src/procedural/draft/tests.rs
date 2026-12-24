@@ -877,9 +877,10 @@ fn a_piece_encloses_the_walls_partials() {
         let (placed, _) = plain.transformed(&turned).unwrap();
         for s in [plain, placed] {
             let w = draft(&s);
-            let mut ends = vec![w.range().min()];
-            ends.extend(w.breaks());
-            ends.push(w.range().max());
+            let range = w.range();
+            let mut ends = vec![range.min()];
+            ends.extend((w.pieces().into_iter()).filter(|&k| range.min() < k && k < range.max()));
+            ends.push(range.max());
             for p in ends.windows(2) {
                 let (lo, hi) = (p[0], p[1]);
                 let at = |t: f64| lo + (hi - lo) * t;
@@ -890,4 +891,47 @@ fn a_piece_encloses_the_walls_partials() {
             }
         }
     }
+}
+
+/// PF7701: a piece one unit in the last place wide, whose middle rounds onto its upper knot, is
+/// read on its own formula and not the next piece's; so is each neighbour, up to the knot they
+/// share. The generator is three straight runs of slopes 0, 1/8 and -1/4.
+#[test]
+fn a_piece_one_unit_wide_is_read_on_its_own_formula() {
+    use scx_num::interval::Ivl;
+
+    let e = f64::EPSILON;
+    let (k1, k2) = (1.0 + e, 1.0 + 2.0 * e);
+    assert_eq!(k1 + (k2 - k1) / 2.0, k2);
+    let k = KnotVector::new(1, vec![0.0, 0.0, k1, k2, 2.0, 2.0]).unwrap();
+    let rest = 2.0 - k2;
+    let pts = vec![
+        [-k1, 0.0, 0.0],
+        [0.0, 0.0, 0.0],
+        [e, e / 8.0, 0.0],
+        [e + rest, e / 8.0 - rest / 4.0, 0.0],
+    ];
+    let g = Curve::Nurbs(Arc::new(NurbsCurve::new(k, pts, None).unwrap()));
+    let w = DraftWall::new(&g, ext(0.0, 2.0), UP, 0.1, ext(0.0, 1.0), res().approx()).unwrap();
+    let lines = w.pieces();
+    assert_eq!(lines, [f64::NEG_INFINITY, k1, k2, f64::INFINITY]);
+    for (p, (u, slope)) in
+        lines
+            .windows(2)
+            .zip([((0.5, k1), 0.0), ((k1, k2), 0.125), ((k2, 1.5), -0.25)])
+    {
+        let j = w
+            .partials_over_piece::<2>((p[0], p[1]), Ivl::new(u.0, u.1), Ivl::from(0.0))
+            .unwrap();
+        let [x, y, _] = j.get(1, 0).unwrap();
+        for (got, want) in [(x, 1.0), (y, slope)] {
+            assert!(
+                got.lo <= want && want <= got.hi && got.hi - got.lo < 1e-6,
+                "{u:?}: {got:?}, {want}"
+            );
+        }
+    }
+    // a stretch across a knot has no one formula
+    let across = w.partials_over_piece::<2>((k1, 1.5), Ivl::from(k1), Ivl::from(0.0));
+    assert!(across.is_none());
 }

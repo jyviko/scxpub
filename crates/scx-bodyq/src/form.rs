@@ -24,7 +24,8 @@ pub(crate) enum Form<'a> {
     Wall {
         surface: &'a Procedural,
         wall: &'a DraftWall,
-        /// The lines its pieces in `u` lie between: its range's ends and its breaks.
+        /// The lines its pieces in `u` lie between ([`DraftWall::pieces`]): where its formula
+        /// changes, not where its range ends.
         ends: Vec<f64>,
     },
 }
@@ -36,17 +37,11 @@ impl<'a> Form<'a> {
         match surface {
             Surface::Nurbs(n) => Some(Self::Net(n)),
             Surface::Procedural(p) => match p.definition() {
-                Definition::DraftWall(wall) => {
-                    let range = wall.range();
-                    let mut ends = vec![range.min()];
-                    ends.extend(wall.breaks());
-                    ends.push(range.max());
-                    Some(Self::Wall {
-                        surface: p,
-                        wall,
-                        ends,
-                    })
-                }
+                Definition::DraftWall(wall) => Some(Self::Wall {
+                    surface: p,
+                    wall,
+                    ends: wall.pieces(),
+                }),
                 _ => p.exact_net().map(Self::Net),
             },
             _ => None,
@@ -64,8 +59,8 @@ impl<'a> Form<'a> {
         }
     }
 
-    /// The lines across `axis` strictly inside the domain where the formula changes,
-    /// increasing, each once.
+    /// The lines across `axis` where the formula changes, increasing, each once: a net's
+    /// strictly inside its domain, a wall's wherever its definition has one.
     pub(crate) fn lines(&self, axis: ParamAxis) -> Vec<f64> {
         match self {
             Self::Net(net) => {
@@ -80,9 +75,9 @@ impl<'a> Form<'a> {
                 lines.dedup();
                 lines
             }
-            Self::Wall { ends, .. } => match (axis, ends.as_slice()) {
-                (ParamAxis::U, [_, inner @ .., _]) => inner.to_vec(),
-                _ => Vec::new(),
+            Self::Wall { ends, .. } => match axis {
+                ParamAxis::U => (ends.iter().copied()).filter(|k| k.is_finite()).collect(),
+                ParamAxis::V => Vec::new(),
             },
         }
     }
@@ -96,15 +91,12 @@ impl<'a> Form<'a> {
                 let d = kv.domain();
                 (kv.knots().iter()).any(|&k| k > d.min() && k < d.max() && inside(k))
             }
-            Self::Wall { ends, .. } => match (axis, ends.as_slice()) {
-                (ParamAxis::U, [_, inner @ .., _]) => inner.iter().any(|&k| inside(k)),
-                _ => false,
-            },
+            Self::Wall { ends, .. } => axis == ParamAxis::U && ends.iter().any(|&k| inside(k)),
         }
     }
 
-    /// The piece across `axis` holding `x`, on `side` of a line `x` lies on; an end piece past
-    /// the domain.
+    /// The piece across `axis` holding `x`, on `side` of a line `x` lies on; a net's end piece
+    /// past its domain, and `None` past a wall's lines.
     pub(crate) fn span(&self, axis: ParamAxis, x: f64, side: Approach) -> Option<usize> {
         match self {
             Self::Net(net) => net.knot_vector(axis).span(x, side).ok(),
@@ -115,19 +107,25 @@ impl<'a> Form<'a> {
                 if axis == ParamAxis::V {
                     return Some(0);
                 }
-                let [_, inner @ .., _] = ends.as_slice() else {
-                    return None;
+                let up = match side {
+                    Approach::Above => ends.partition_point(|&k| k <= x),
+                    Approach::Below => ends.partition_point(|&k| k < x),
                 };
-                Some(match side {
-                    Approach::Above => inner.partition_point(|&k| k <= x),
-                    Approach::Below => inner.partition_point(|&k| k < x),
-                })
+                (up < ends.len()).then(|| up.checked_sub(1)).flatten()
             }
         }
     }
 
-    /// The lines the piece `span` lies between, infinite where it is an end piece: it is
-    /// continued past the domain there.
+    /// The piece across `axis` holding the range `r`, which no line crosses
+    /// ([`Form::crossed`]): a range with room in it lies in one piece whatever its middle
+    /// rounds to, and `side` picks only for a single coordinate.
+    pub(crate) fn holding(&self, axis: ParamAxis, r: Ivl, side: Approach) -> Option<usize> {
+        let side = if r.lo < r.hi { Approach::Above } else { side };
+        self.span(axis, r.lo, side)
+    }
+
+    /// The lines the piece `span` lies between, infinite where it is an end piece whose
+    /// formula goes on past the domain.
     pub(crate) fn between(&self, axis: ParamAxis, span: usize) -> (f64, f64) {
         let (lo, hi) = match self {
             Self::Net(net) => {
@@ -139,12 +137,9 @@ impl<'a> Form<'a> {
                     knots.get(span + 1).copied().filter(|&k| k < d.max()),
                 )
             }
-            Self::Wall { ends, .. } => match (axis, ends.as_slice()) {
-                (ParamAxis::U, [_, inner @ .., _]) => (
-                    span.checked_sub(1).and_then(|i| inner.get(i)).copied(),
-                    inner.get(span).copied(),
-                ),
-                _ => (None, None),
+            Self::Wall { ends, .. } => match axis {
+                ParamAxis::U => (ends.get(span).copied(), ends.get(span + 1).copied()),
+                ParamAxis::V => (None, None),
             },
         };
         (lo.unwrap_or(f64::NEG_INFINITY), hi.unwrap_or(f64::INFINITY))
@@ -169,7 +164,7 @@ impl<'a> Form<'a> {
     }
 
     /// The partials to order `K` over the box `uv`, cut at the lines inside it, and the hull;
-    /// past the domain on the end pieces continued.
+    /// past a net's domain on its end pieces continued.
     pub(crate) fn over_pieces<const K: usize>(
         &self,
         uv: [Ivl; 2],

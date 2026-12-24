@@ -1,6 +1,6 @@
 // Written for solidcorex. Apache-2.0.
 //! A drafted wall read piece by piece from its definition (row PF7701): the pieces its
-//! generator's breaks cut `u` into, and the wall's partials on one of them enclosed over a box,
+//! generator's formula changes cut `u` into, and the wall's partials on one of them enclosed over a box,
 //! as [`NurbsSurface::partials_over_piece`](scx_nurbs_surface::NurbsSurface::partials_over_piece)
 //! gives a net's. A proof along an edge of the wall reads these, never the fitted net, whose
 //! second partials say nothing of the wall's.
@@ -16,8 +16,7 @@ use scx_num::jet::SurfaceJet;
 use scx_num::vector3d::Point3;
 use scx_nurbs::Approach;
 
-use super::super::path::profile_breaks;
-use super::super::{Closed, Shape};
+use super::super::{Closed, Shape, TURN};
 use super::{DraftWall, affine_in_v};
 use crate::approximate::BoxJet;
 
@@ -31,27 +30,51 @@ const V: usize = MAX_WALL_ORDER + 2;
 /// The storage of the wall's: its partials to order [`MAX_WALL_ORDER`].
 const W: usize = MAX_WALL_ORDER + 1;
 
-/// How far past the ends of a conic generator's range a box may reach and be read on the end
-/// arc: the rounding of a pcurve's end. Farther out the definition is the next arc's.
-const PAST: f64 = 1e-9;
-
 impl DraftWall {
-    /// The values of `u` strictly inside the wall's range where its formula changes: the
-    /// generator's knots, a conic's quarter turns. Increasing, each once. The wall is one
-    /// analytic piece between two of them, and in all of `v`.
+    /// The lines of constant `u` the wall's formula changes at, increasing, each once: two
+    /// neighbours bound one analytic piece, in all of `v`. They are the definition's own, not
+    /// the ends of [`DraftWall::range`]: a conic's formula changes at every quarter turn, so
+    /// past a range that ends at one (or just short of one) the wall is the next quarter's;
+    /// its lines are given to a turn past either end of the range, where a use on a closed
+    /// wall may lie. A NURBS generator's end pieces, and a line's one, go on for ever: the
+    /// first and last lines are then infinite. Empty where the generator has no such pieces.
     #[must_use]
-    pub fn breaks(&self) -> Vec<f64> {
-        profile_breaks(&self.profile)
+    pub fn pieces(&self) -> Vec<f64> {
+        let forever = |inner: Vec<f64>| {
+            let mut lines = vec![f64::NEG_INFINITY];
+            lines.extend(inner);
+            lines.push(f64::INFINITY);
+            lines
+        };
+        match &self.profile.shape {
+            Shape::Closed(Closed::Line { .. }) => forever(Vec::new()),
+            Shape::Closed(Closed::Conic { .. }) => {
+                let range = self.profile.range;
+                let past = 1.0 + 2.0 * TURN.span();
+                TURN.breaks(range.min() - past, range.max() + past)
+                    .unwrap_or_default()
+            }
+            Shape::Nurbs(n) => {
+                let kv = n.knot_vector();
+                let d = kv.domain();
+                forever(
+                    kv.breakpoints()
+                        .map(|(k, _)| k)
+                        .filter(|&k| k > d.min() && k < d.max())
+                        .collect(),
+                )
+            }
+            Shape::Meridian(_) => Vec::new(),
+        }
     }
 
     /// The partials `S^(i,j)`, `i + j <= N`, over the box `u` x `v` of the piece `piece` of the
-    /// wall (two neighbours of its range's start, [`DraftWall::breaks`] and its range's end),
-    /// certified: each interval holds that partial of the piece's formula, continued past the
+    /// wall (two neighbours of [`DraftWall::pieces`], or a stretch between them), certified:
+    /// each interval holds that partial of the piece's formula, continued past the
     /// piece where the box reaches out of it, at every point of the box.
     ///
-    /// `None` for `N` above [`MAX_WALL_ORDER`], a box that is not finite or a piece the
-    /// generator does not have, and past an end of a conic's range by more than rounding (the
-    /// wall there is not the end arc's). An end of an interval may be infinite where the
+    /// `None` for `N` above [`MAX_WALL_ORDER`], a box that is not finite or a `piece` the
+    /// generator's formula changes inside of. An end of an interval may be infinite where the
     /// generator's tangent may run along the direction over the box.
     #[must_use]
     pub fn partials_over_piece<const N: usize>(
@@ -64,19 +87,28 @@ impl DraftWall {
         if N > MAX_WALL_ORDER || !finite || piece.0 >= piece.1 {
             return None;
         }
-        let middle = piece.0 + (piece.1 - piece.0) / 2.0;
+        // The formula is the one above the piece's lower end, exactly: a middle rounded onto
+        // the upper end of a piece a unit wide would name the next one's.
+        let (lo, hi) = piece;
         let g: Point3<BoxJet<V>> = match &self.profile.shape {
             Shape::Closed(c) => {
-                let range = self.profile.range;
                 if matches!(c, Closed::Conic { .. })
-                    && (u.lo < range.min() - PAST || u.hi > range.max() + PAST)
+                    && !(lo.is_finite()
+                        && hi.is_finite()
+                        && TURN.piece(lo, Approach::Above) == TURN.piece(hi, Approach::Below))
                 {
                     return None;
                 }
-                c.point(BoxJet::variable(u, 0), middle)
+                c.point(BoxJet::variable(u, 0), lo)
             }
             Shape::Nurbs(n) => {
-                let span = n.knot_vector().span(middle, Approach::Above).ok()?;
+                let kv = n.knot_vector();
+                let d = kv.domain();
+                let span = kv.span(lo.max(d.min()), Approach::Above).ok()?;
+                let end = *kv.knots().get(span + 1)?;
+                if hi > end && end < d.max() {
+                    return None;
+                }
                 let (p, d) = n.jet_on_piece::<Ivl, { V - 1 }>(span, u)?;
                 let axis = |k: usize| {
                     BoxJet::from_partials(|i, j| {

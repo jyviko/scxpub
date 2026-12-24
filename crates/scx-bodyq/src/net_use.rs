@@ -41,7 +41,13 @@
 //!
 //! **Past the net's domain.** A pcurve may end a rounding past the net's domain (a fillet's
 //! end): the end piece is continued there, as the net's evaluator continues it
-//! ([`scx_nurbs::KnotVector::span`]).
+//! ([`scx_nurbs::KnotVector::span`]). A drafted wall's definition is not: past a range that
+//! ends at a quarter turn of its conic it is the next quarter's formula, and is read so.
+//!
+//! **What the pcurve reaches.** A model's box spills a rounding past the coordinates the pcurve
+//! takes, and would bring in the formula past a line the pcurve only ends at. Every box is
+//! therefore met with bounds proved on the pcurve itself ([`reach`]): a line's exact ends, a
+//! NURBS curve's control points. A pcurve that does run past the line keeps both formulas.
 
 use scx_curve::Curve2;
 use scx_num::expansion::Expansion;
@@ -103,6 +109,8 @@ pub(crate) struct NetUse<'a> {
     /// The coordinate the pcurve holds exactly, if it holds one (an iso-line: a line along
     /// an axis, or a NURBS curve whose control points share it: [`iso`]).
     iso: [Option<f64>; 2],
+    /// Bounds proved on the pcurve's coordinates over the edge ([`reach`]).
+    reach: [Ivl; 2],
 }
 
 impl<'a> NetUse<'a> {
@@ -137,7 +145,36 @@ impl<'a> NetUse<'a> {
             sign,
             side: [pick(-s * d.y), pick(s * d.x)],
             iso: iso(pcurve),
+            reach: reach(pcurve, interval),
         }
+    }
+
+    /// The box `[u, v]` met with what the pcurve reaches ([`reach`]).
+    fn within_reach(&self, [u, v]: [Ivl; 2]) -> [Ivl; 2] {
+        let [ru, rv] = self.reach;
+        let met = |r: Ivl, to: Ivl| {
+            let m = Ivl::new(r.lo.max(to.lo), r.hi.min(to.hi));
+            if m.lo <= m.hi { m } else { r }
+        };
+        [met(u, ru), met(v, rv)]
+    }
+
+    /// The side of a line the net is read on where the pcurve's point `uv` lies on one, per
+    /// axis: the side the pcurve comes from where the coordinate is an end of what it reaches,
+    /// else the face's.
+    fn side_at(&self, [u, v]: [f64; 2]) -> [Approach; 2] {
+        let [ru, rv] = self.reach;
+        let [su, sv] = self.side;
+        let at = |x: f64, r: Ivl, side: Approach| {
+            if r.lo < r.hi && x == r.hi {
+                Approach::Below
+            } else if r.lo < r.hi && x == r.lo {
+                Approach::Above
+            } else {
+                side
+            }
+        };
+        [at(u, ru, su), at(v, rv, sv)]
     }
 
     /// The pcurve's interior knots strictly inside `(lo, hi)`: where its polynomial changes.
@@ -224,7 +261,7 @@ impl<'a> NetUse<'a> {
         // a coordinate held exactly does not move
         let du = if iu.is_some() { Ivl::from(0.0) } else { d.x };
         let dv = if iv.is_some() { Ivl::from(0.0) } else { d.y };
-        let jet = self.over_box::<2>([u, v])?;
+        let jet = self.over_box::<2>(self.within_reach([u, v]))?;
         let at = |a: usize, b: usize| jet.get(a, b).map(v3);
         Some(Reading {
             point: at(0, 0)?,
@@ -303,7 +340,7 @@ impl<'a> NetUse<'a> {
         if !(ur.lo.is_finite() && ur.hi.is_finite() && vr.lo.is_finite() && vr.hi.is_finite()) {
             return None;
         }
-        let uv = [ur, vr];
+        let uv = self.within_reach([ur, vr]);
         // the box's own cell, or the cell of its middle and its parts past that cell's lines
         let (cell, past) = match self.cell(uv) {
             Some(cell) => (cell, Vec::new()),
@@ -437,7 +474,9 @@ impl<'a> NetUse<'a> {
         let p = self.pcurve.point(t);
         let [iu, iv] = self.iso;
         let uv = [iu.unwrap_or(p.x), iv.unwrap_or(p.y)];
-        let jet = self.net.jet(uv, self.side)?;
+        let [u, v] = self.within_reach(uv.map(Ivl::from));
+        let uv = [u.lo, v.lo];
+        let jet = self.net.jet(uv, self.side_at(uv))?;
         let [su, sv] = [jet.get(1, 0)?, jet.get(0, 1)?].map(Vec3::from_array);
         let n = unit_f64(su.cross(sv))? * self.sign;
         let w = unit_f64(n.cross(tangent))?;
@@ -445,20 +484,19 @@ impl<'a> NetUse<'a> {
     }
 
     /// The spans `[u, v]` of the one cell of the net the box lies in: no interior knot line
-    /// strictly inside either range (the end spans continue past the domain); a range on a
-    /// knot line takes the face's side of it. `None` where the box meets one.
+    /// strictly inside either range (the end spans continue past the domain); a single
+    /// coordinate on a knot line takes the side of it the use is on ([`NetUse::side_at`]).
+    /// `None` where the box meets one.
     fn cell(&self, uv: [Ivl; 2]) -> Option<[usize; 2]> {
         let span = |axis: ParamAxis, r: Ivl, side: Approach| -> Option<usize> {
             if self.net.crossed(axis, r) {
                 return None;
             }
-            self.net.span(axis, 0.5 * (r.lo + r.hi), side)
+            self.net.holding(axis, r, side)
         };
-        let [su, sv] = self.side;
-        Some([
-            span(ParamAxis::U, uv[0], su)?,
-            span(ParamAxis::V, uv[1], sv)?,
-        ])
+        let [u, v] = uv;
+        let [su, sv] = self.side_at([u.lo, v.lo]);
+        Some([span(ParamAxis::U, u, su)?, span(ParamAxis::V, v, sv)?])
     }
 
     /// For a box that meets an interior knot line of the net: the cell its middle lies in (on
@@ -477,12 +515,16 @@ impl<'a> NetUse<'a> {
     ) -> Option<([usize; 2], Vec<([Ivl; 2], [Option<Approach>; 2])>)> {
         // the span of the range's middle, and its ends where they are interior knot lines
         let bounds = |axis: ParamAxis, r: Ivl, side: Approach| -> Option<(usize, f64, f64)> {
-            let span = self.net.span(axis, 0.5 * (r.lo + r.hi), side)?;
+            let span = if self.net.crossed(axis, r) {
+                self.net.span(axis, 0.5 * (r.lo + r.hi), side)?
+            } else {
+                self.net.holding(axis, r, side)?
+            };
             let (lo, hi) = self.net.between(axis, span);
             Some((span, lo, hi))
         };
         let [ur, vr] = uv;
-        let [su, sv] = self.side;
+        let [su, sv] = self.side_at([ur.lo, vr.lo]);
         let (iu, ulo, uhi) = bounds(ParamAxis::U, ur, su)?;
         let (iv, vlo, vhi) = bounds(ParamAxis::V, vr, sv)?;
         let mut past = Vec::new();
@@ -521,14 +563,15 @@ impl<'a> NetUse<'a> {
                 // the part's far end, on the far side of the line it starts from
                 Some(Approach::Above) => self.net.span(axis, r.lo, Approach::Above),
                 Some(Approach::Below) => self.net.span(axis, r.hi, Approach::Below),
-                None => self.net.span(axis, 0.5 * (r.lo + r.hi), side),
+                None => self.net.holding(axis, r, side),
             }
         };
-        let [su, sv] = self.side;
+        let [u, v] = part;
+        let [su, sv] = self.side_at([u.lo, v.lo]);
         let [bu, bv] = beyond;
         Some([
-            span(ParamAxis::U, part[0], su, bu)?,
-            span(ParamAxis::V, part[1], sv, bv)?,
+            span(ParamAxis::U, u, su, bu)?,
+            span(ParamAxis::V, v, sv, bv)?,
         ])
     }
 
@@ -646,13 +689,65 @@ fn iso(pcurve: &Curve2) -> [Option<f64>; 2] {
     }
 }
 
-/// `k!` as an exact interval (`k <= N`).
+/// Bounds proved on `pcurve`'s coordinates over `interval`, `[u, v]`: a line's from its two
+/// ends, exact where an end is a double; a NURBS curve's from its control points, whose hull
+/// holds it over its own domain where its weights are positive (a rational one's read from its
+/// stored homogeneous points, as [`iso`] reads them). The whole line where none is proved.
+fn reach(pcurve: &Curve2, interval: Extent1d) -> [Ivl; 2] {
+    match pcurve {
+        Curve2::Line(l) => {
+            let (o, d) = (l.origin(), l.direction());
+            let end = |o: f64, d: f64, t: f64| {
+                let x = Expansion::of(o).add(&Expansion::of(d).mul(&Expansion::of(t)));
+                x.exact_double().map_or_else(|| x.enclosure(), Ivl::from)
+            };
+            let over = |o: f64, d: f64| end(o, d, interval.min()).hull(end(o, d, interval.max()));
+            [over(o.x, d.x), over(o.y, d.y)]
+        }
+        Curve2::Nurbs(n) => {
+            let d = n.knot_vector().domain();
+            if interval.min() < d.min() || interval.max() > d.max() {
+                return [Ivl::whole(); 2];
+            }
+            let held = |k: usize| -> Option<Ivl> {
+                let mut r: Option<Ivl> = None;
+                for p in n.points() {
+                    let x = Ivl::from(*p.get(k)?);
+                    r = Some(r.map_or(x, |r| r.hull(x)));
+                }
+                let r = r?;
+                let Some((q, w)) = n.weighted_points().zip(n.weights()) else {
+                    return Some(r);
+                };
+                // whether every stored point `q / w` lies at or above `x` (`s` 1) or at or
+                // below it (`s` -1), as real numbers
+                let past = |x: f64, s: i32| {
+                    q.iter().zip(w).all(|(q, &w)| {
+                        w > 0.0
+                            && q.get(k).is_some_and(|&q| {
+                                let on = Expansion::of(x).mul(&Expansion::of(w));
+                                Expansion::of(q).sub(&on).sign() * s >= 0
+                            })
+                    })
+                };
+                // a point `q / w` read as a double may be a rounding inside the real one
+                let lo = [r.lo, r.lo.next_down()].into_iter().find(|&x| past(x, 1))?;
+                let hi = [r.hi, r.hi.next_up()].into_iter().find(|&x| past(x, -1))?;
+                Some(Ivl::new(lo, hi))
+            };
+            [0, 1].map(|k| held(k).unwrap_or_else(Ivl::whole))
+        }
+        _ => [Ivl::whole(); 2],
+    }
+}
+
 /// `v` made a unit vector, where its length is positive and finite.
 pub(crate) fn unit_f64(v: Vec3) -> Option<Vec3> {
     let len = v.dot(v).sqrt();
     (len > 0.0 && len.is_finite()).then(|| v * (1.0 / len))
 }
 
+/// `k!` as an exact interval (`k <= N`).
 fn factorial(k: usize) -> Ivl {
     Ivl::from((1..=k).fold(1.0, |f, i| f * i as f64))
 }
@@ -662,3 +757,7 @@ fn v3(p: [Ivl; 3]) -> Vec3<Ivl> {
     let [x, y, z] = p;
     Vec3::new(x, y, z)
 }
+
+#[cfg(test)]
+#[path = "net_use_tests.rs"]
+mod tests;
