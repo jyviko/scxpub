@@ -11,6 +11,7 @@ mod ball_strip;
 mod band_rims;
 mod bent_rod_shell;
 mod blend_history;
+mod capsule_wall;
 mod cavity_past_zone;
 mod cavity_rim_chamfer;
 mod cavity_walls_meet;

@@ -762,11 +762,77 @@ fn a_seam_crossed_twice_ends_at_the_first_crossing() {
         let out = crossed(&RING, 90.5, r).unwrap();
         let (v, far) = (vol(&out), vol(&crossed(&RING, 180.0, r).unwrap()));
         assert!((v - pin).abs() <= 2e-3, "{r}: {v}, the pin {pin}");
-        // The blend still turns this seam before it rounds (row PF7121), so where along the rail it ends
-        // is read from the body: below the cut's axis, and nothing above it.
-        let end = heights_of(&out).last().map_or(0.0, |h| h[1]);
-        assert!(end < 15.0, "{r}: {end}");
-        let heights = [[0.0, 0.4], [1.0, end]];
+        // The seam keeps its place (rows PF7121, PF7144): it ends at the rail there.
+        let heights = [[0.0, 0.4], [1.0, 15.0 - rail_over(90.5, r)]];
+        assert_cut(&out, far, (18, 39, 26), &heights);
+    }
+}
+
+/// A seam whose foot on the top rim goes with the round's corner (row `PF7121`; the first is Brett's
+/// report, r 1.45 at 95 degrees). It keeps its place and ends where the round leaves the wall under it,
+/// at every angle the same body: 18 faces, 39 edges, 26 vertices. At 95 degrees the border of what
+/// the round takes passes over the seam three times: out by the corner's edge, in and out again by
+/// the rail. The piece of wall between the first two is kept and has no seam. One rail alone never
+/// passes three times: it is met at 15 +- `rail_over`.
+#[test]
+fn a_seam_whose_foot_goes_with_the_corner_ends_at_the_rail() {
+    // The rail stands over the seam under the top at the first and not at the second.
+    assert!(rail_over(95.0, 1.45) < 5.0 && rail_over(91.0, 1.45) > 5.0);
+    for (r, pin, seams) in [
+        (1.45, 4_268.404_742, &[95.0, 91.0][..]),
+        (
+            2.0,
+            4_233.945_700,
+            &[91.0, 93.0, 95.0, 97.0, 98.0, 99.0][..],
+        ),
+    ] {
+        let far = vol(&crossed(&RING, 180.0, r).unwrap());
+        assert!((far - pin).abs() <= 2e-5, "{r}: {far}, the pin {pin}");
+        for &seam in seams {
+            let out = crossed(&RING, seam, r).unwrap_or_else(|e| panic!("{r}, {seam}: {e}"));
+            let end = 15.0 - rail_over(seam, r);
+            assert_cut(&out, far, (18, 39, 26), &[[0.0, 0.4], [1.0, end]]);
+        }
+    }
+}
+
+/// The seam keeps its place where it was once turned further into the round (row `PF7144`), and
+/// where its foot stays on the rim and the rail passes over it twice (100 and 101 degrees). At 101
+/// degrees two of the slots cut it, so it is in one piece more.
+#[test]
+fn a_seam_beside_the_ring_s_round_keeps_its_place() {
+    let low: &[[f64; 2]] = &[[0.0, 0.4]];
+    let both: &[[f64; 2]] = &[[0.0, 0.4], [1.0, 1.4]];
+    for (r, seam, under, last, count) in [
+        (1.45, 90.5, low, 1.0, (18, 39, 26)),
+        (1.6, 91.0, low, 1.0, (18, 39, 26)),
+        (2.0, 100.0, low, 1.0, (18, 39, 26)),
+        (2.0, 101.0, both, 2.0, (18, 42, 28)),
+    ] {
+        let far = vol(&crossed(&RING, 180.0, r).unwrap());
+        let out = crossed(&RING, seam, r).unwrap_or_else(|e| panic!("{r}, {seam}: {e}"));
+        let end = 15.0 - rail_over(seam, r);
+        assert_cut(&out, far, count, &[under, &[[last, end]]].concat());
+    }
+}
+
+/// Farther round, and on the ring's other side, the wall leaves the seam a gap clear of the round,
+/// and the seam is turned into it before the round (row `PF6107`): it runs up to the top rim, past
+/// the slot it now meets. The body is the same.
+#[test]
+fn a_seam_with_a_gap_beside_the_round_is_turned_into_it() {
+    for (r, seam, slot) in [
+        (1.45, 266.0, 0.4),
+        (2.0, 104.0, 1.4),
+        (2.0, 256.0, 0.4),
+        (2.0, 260.0, 0.4),
+        (2.0, 262.0, 0.4),
+        (2.0, 265.0, 0.4),
+        (2.0, 268.0, 0.4),
+    ] {
+        let far = vol(&crossed(&RING, 180.0, r).unwrap());
+        let out = crossed(&RING, seam, r).unwrap_or_else(|e| panic!("{r}, {seam}: {e}"));
+        let heights = [[0.0, slot], [slot + 0.6, 20.0]];
         assert_cut(&out, far, (18, 39, 26), &heights);
     }
 }
