@@ -6406,7 +6406,13 @@ pub(crate) fn side_points(face: Face<'_>) -> impl Iterator<Item = Point3> + '_ {
 /// vertices, then any others the caller adds) where both have a normal: alike or against by
 /// more than [`SQUARE`], else `None` (the new surface stands square to the old one there, or
 /// no point has both normals). Within `zone`, the zone of the face's body, a point and its
-/// foot are one place. The replacement turns the new surface by it
+/// foot are one place.
+///
+/// Two readings are not taken at their word. Where a surface closes on itself at an angle (a
+/// drop's tip), a point on the closing line has two normals, and it is passed over
+/// ([`creased`]). Where `new` ends on the point, that end may belong to a margin folded back to
+/// it, as PF4403's do: such a point is heard only where no other decides, and only if all of
+/// them agree. The replacement turns the new surface by the answer
 /// (`Work::orient`), and the seam step reads the new surface's material side by it
 /// ([`crate::seams`]).
 pub(crate) fn faces_alike(
@@ -6423,6 +6429,8 @@ pub(crate) fn faces_alike(
         (Surface::Torus(a), Surface::Torus(b)) => return Ok(Some(a.sense() == b.sense())),
         _ => {}
     }
+    // What the points say that `new` ends on: `Some(None)` where they differ.
+    let mut ending: Option<Option<bool>> = None;
     for p in points {
         let (io, inew) = (
             old.invert(p, None, None, budget, stop)?,
@@ -6445,16 +6453,21 @@ pub(crate) fn faces_alike(
         {
             continue;
         }
+        if creased(old, uo, no, zone) || creased(new, un, nn, zone) {
+            continue;
+        }
         let d = no.as_vec().dot(nn.as_vec());
-        if d > SQUARE {
-            return Ok(Some(true));
+        let alike = (d.abs() > SQUARE).then_some(d > 0.0);
+        if !(on_end(new, un) && fn_.is_on(zone)) {
+            return Ok(alike);
         }
-        if d < -SQUARE {
-            return Ok(Some(false));
+        match ending {
+            None => ending = Some(alike),
+            Some(said) if said != alike => ending = Some(None),
+            Some(_) => {}
         }
-        break;
     }
-    Ok(None)
+    Ok(ending.flatten())
 }
 
 /// Below this cosine the old and new normals, or an edge's old and new runs, are taken as
@@ -6479,6 +6492,33 @@ fn on_end(s: &Surface, uv: Point2) -> bool {
     };
     at(d.u, uv.x) || at(d.v, uv.y)
 }
+
+/// Whether `s` closes on itself at an angle at `uv`, on an end of its domain with normal `n`:
+/// the other end of that direction is the same place within `zone`, and its normal there is
+/// another ([`CREASE`]).
+fn creased(s: &Surface, uv: Point2, n: scx_num::math::UnitVec3, zone: Length) -> bool {
+    let across = |p: ParamDomain, x: f64| match p {
+        ParamDomain::Bounded(e) if x <= e.min() => Some(e.max()),
+        ParamDomain::Bounded(e) if x >= e.max() => Some(e.min()),
+        _ => None,
+    };
+    let d = s.domain();
+    let here = s.point(uv);
+    [
+        across(d.u, uv.x).map(|u| Point2::new(u, uv.y)),
+        across(d.v, uv.y).map(|v| Point2::new(uv.x, v)),
+    ]
+    .into_iter()
+    .flatten()
+    .any(|to| {
+        s.point(to).distance(here) <= zone.mm()
+            && s.normal(to, SIDES)
+                .is_none_or(|m| m.as_vec().dot(n.as_vec()) < CREASE)
+    })
+}
+
+/// Two normals of one place under this cosine are an angle, not one direction read twice.
+const CREASE: f64 = 1.0 - SQUARE;
 
 /// Above this cosine a closed edge's old and new runs at their starts are the same way round.
 const STARTS_ALIKE: f64 = 0.9;
