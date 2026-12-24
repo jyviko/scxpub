@@ -568,8 +568,8 @@ struct Opens {
 }
 
 /// The same text for every one, as every one is equal: no part of the definition.
-impl core::fmt::Debug for Opens {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+impl fmt::Debug for Opens {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("Opens")
     }
 }
