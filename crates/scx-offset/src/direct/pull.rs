@@ -265,6 +265,19 @@ pub(crate) fn past_flush(
     if !reached {
         return Ok(None);
     }
+    // The footprint keeps the gap a hole leaves in it, and past the hole's floor the stock under
+    // it would stand as a post: refused until the floor goes along (row PF8500). On a body of
+    // planes alone it does ([`crate::planar::past_ends`]).
+    if !crate::planar::takes(b, asks) {
+        let past: Vec<FaceId> = asks
+            .iter()
+            .filter(|&&(id, d)| crate::planar::cuts_past_floor(b, id, -d.mm()))
+            .map(|a| a.0)
+            .collect();
+        if !past.is_empty() {
+            return Err(super::topology(&past));
+        }
+    }
     let open: BTreeSet<FaceId> = feet
         .iter()
         .flatten()

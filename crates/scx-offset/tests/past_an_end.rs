@@ -1,0 +1,327 @@
+// Written for solidcorex. Apache-2.0.
+//! Offset Face and the direct move on bodies of planes, the face taken past the floor of a hole in it (row PF8476)
+//! or the top of a boss on it (row PF8492). The floor or the top goes along, so no post is left
+//! under a hole and no pit over a boss. The volumes are by hand, from the sections' areas.
+#![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
+
+use core::f64::consts::PI;
+
+use scx_boolean::{BooleanOp, boolean};
+use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+use scx_brep::{Brep, Document, FaceId, FaceSide};
+use scx_local::Motion;
+use scx_num::budget::{Budget, Stop};
+use scx_num::cert::Proofs;
+use scx_num::frame::Frame;
+use scx_num::units::Length;
+use scx_num::vector3d::{Point3, Vec3};
+use scx_offset::{Join, OffsetError, OffsetUnsupported, direct, offset_faces};
+use scx_surface::Surface;
+
+fn mm(x: f64) -> Length {
+    Length::from_mm(x)
+}
+
+fn run<T>(proofs: Proofs, f: impl FnOnce(&mut Cx<'_>) -> T) -> T {
+    let doc = Document::default();
+    let settings = Settings::new().with_proofs(proofs);
+    let (mut scratch, stop) = (Scratch::new(), Stop::new());
+    f(&mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace))
+}
+
+/// The box from corner to corner.
+fn block(lo: [f64; 3], hi: [f64; 3]) -> Brep {
+    let at = Frame::new(Point3::new(lo[0], lo[1], lo[2]), Vec3::Z, Vec3::X).unwrap();
+    let size = [0, 1, 2].map(|i| mm(hi[i] - lo[i]));
+    run(Proofs::Prove, |cx| scx_make::block(&at, size, cx))
+        .unwrap()
+        .body
+}
+
+fn all(start: &Brep, tools: &[Brep], op: BooleanOp) -> Brep {
+    tools.iter().fold(start.clone(), |b, t| {
+        run(Proofs::Prove, |cx| boolean(&b, t, op, cx))
+            .unwrap()
+            .body
+    })
+}
+
+fn less(b: &Brep, tools: &[Brep]) -> Brep {
+    all(b, tools, BooleanOp::Subtract)
+}
+
+fn with(b: &Brep, tools: &[Brep]) -> Brep {
+    all(b, tools, BooleanOp::Union)
+}
+
+/// The block 40 x 30 x 60.
+fn stock() -> Brep {
+    block([0.; 3], [40., 30., 60.])
+}
+
+/// The plate 40 x 40 x 20.
+fn plate() -> Brep {
+    block([0.; 3], [40., 40., 20.])
+}
+
+/// The plate with a boss 10 x 10 on its middle, its top at 40.
+fn bossed() -> Brep {
+    with(&plate(), &[block([15., 15., 20.], [25., 25., 40.])])
+}
+
+/// The face at the height `z` whose material is under it and that reaches nearest the origin.
+fn top(b: &Brep, z: f64) -> FaceId {
+    let near = |f: scx_brep::Face<'_>| {
+        f.uses()
+            .map(|u| u.start().point().x + u.start().point().y)
+            .fold(f64::INFINITY, f64::min)
+    };
+    b.faces()
+        .filter(|f| {
+            let Surface::Plane(p) = f.surface() else {
+                return false;
+            };
+            let n = p.frame().z().as_vec().z;
+            let under = f.shell(FaceSide::Back).region().is_solid();
+            (p.frame().origin().z - z).abs() < 1e-9 && n.abs() > 0.9 && (n > 0.) == under
+        })
+        .min_by(|a, b| near(*a).total_cmp(&near(*b)))
+        .unwrap()
+        .id()
+}
+
+/// The full check clean, and the volume.
+fn holds(made: &Brep, volume: f64, what: &str, cx: &mut Cx<'_>) {
+    let check = scx_check::check(made, cx, scx_check::Scope::Full).unwrap();
+    assert!(check.is_clean(), "{what}: {check:?}");
+    let got = scx_mass::volume(
+        made,
+        scx_mass::RelAccuracy::new(1e-10).unwrap(),
+        &mut Scratch::new(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap()
+    .value;
+    assert_eq!(made.lumps().count(), 1, "{what}");
+    assert!((got - volume).abs() < 1e-5, "{what}: {got} for {volume}");
+}
+
+/// `asks` offset, and a face alone moved by the direct move too, under both proof modes.
+fn builds(b: &Brep, asks: &[(FaceId, f64)], volume: f64) {
+    let to: Vec<_> = asks.iter().map(|&(f, d)| (f, mm(d))).collect();
+    for proofs in [Proofs::Prove, Proofs::Sample] {
+        run(proofs, |cx| {
+            let made = offset_faces(b, &to, Join::Extend, cx).unwrap().body;
+            holds(&made, volume, &format!("offset {asks:?}"), cx);
+            if let &[(f, d)] = asks {
+                let by = Motion::Offset(mm(d));
+                let made = direct::move_faces(b, &[f], by, cx).unwrap().body;
+                holds(&made, volume, &format!("direct {asks:?}"), cx);
+            }
+        });
+    }
+}
+
+/// The top face at `z` moved up by `by`.
+fn moved(b: &Brep, z: f64, by: f64, volume: f64) {
+    builds(b, &[(top(b, z), by)], volume);
+}
+
+/// A hole 6 x 6 down to 40: short of its floor, on it, just past it and well past.
+#[test]
+fn a_top_moved_past_a_square_holes_floor_leaves_no_post() {
+    let b = less(&stock(), &[block([8., 8., 40.], [14., 14., 70.])]);
+    moved(&b, 60., -15., 1200. * 45. - 36. * 5.);
+    moved(&b, 60., -20., 1200. * 40.);
+    moved(&b, 60., -20.5, 1200. * 39.5);
+    moved(&b, 60., -30., 1200. * 30.);
+}
+
+/// A hole in a hole's floor, and floors at two heights beside each other.
+#[test]
+fn floors_at_several_heights_join_one_by_one() {
+    let nested = less(
+        &stock(),
+        &[
+            block([8., 8., 40.], [20., 20., 70.]),
+            block([11., 11., 35.], [17., 17., 70.]),
+        ],
+    );
+    moved(&nested, 60., -22., 1200. * 38. - 36. * 3.);
+    moved(&nested, 60., -30., 1200. * 30.);
+    let stepped = less(
+        &stock(),
+        &[
+            block([8., 8., 40.], [14., 14., 70.]),
+            block([14., 8., 45.], [20., 14., 70.]),
+        ],
+    );
+    moved(&stepped, 60., -17., 1200. * 43. - 36. * 3.);
+    moved(&stepped, 60., -30., 1200. * 30.);
+}
+
+/// A pin 4 x 4 from the hole's floor to 50 was never in the face's way: it stands out of the
+/// face once the floor has joined.
+#[test]
+fn a_pin_in_the_hole_stays() {
+    let wide = less(&stock(), &[block([8., 8., 40.], [20., 20., 70.])]);
+    let b = with(&wide, &[block([12., 12., 40.], [16., 16., 50.])]);
+    moved(&b, 60., -30., 1200. * 30. + 16. * 20.);
+}
+
+/// A bar across the hole, over its floor: no piece of it is left loose over the face.
+#[test]
+fn a_bar_across_the_hole_goes_with_it() {
+    let wide = less(&stock(), &[block([8., 8., 40.], [20., 20., 70.])]);
+    let b = with(&wide, &[block([8., 12., 45.], [20., 16., 50.])]);
+    moved(&b, 60., -30., 1200. * 30.);
+}
+
+/// A void under the floor, whose roof would be left loose, and one beside the hole.
+#[test]
+fn a_void_on_the_way_goes_with_the_hole() {
+    let hole = block([8., 8., 40.], [14., 14., 70.]);
+    for void in [
+        block([8., 8., 33.], [14., 14., 36.]),
+        block([24., 10., 46.], [30., 16., 52.]),
+    ] {
+        moved(
+            &less(&stock(), &[hole.clone(), void]),
+            60.,
+            -30.,
+            1200. * 30.,
+        );
+    }
+}
+
+/// The boss 10 x 10 from 20 to 40: short of its top, on it and past it.
+#[test]
+fn a_plate_raised_past_a_boss_leaves_no_pit() {
+    let b = bossed();
+    moved(&b, 20., 10., 1600. * 30. + 100. * 10.);
+    moved(&b, 20., 20., 1600. * 40.);
+    moved(&b, 20., 25., 1600. * 45.);
+}
+
+/// A hole 4 x 4 down the boss, to above the plate, into it and through it, stays a hole.
+#[test]
+fn a_hole_down_the_boss_stays_open() {
+    for (floor, deep) in [(30., 15.), (10., 35.), (-5., 45.)] {
+        let b = less(&bossed(), &[block([18., 18., floor], [22., 22., 50.])]);
+        moved(&b, 20., 25., 1600. * 45. - 16. * deep);
+    }
+}
+
+/// Tops at 30 and 40, on two bosses and on one stepped boss, and a head wider than its stem.
+#[test]
+fn tops_at_several_heights_join_one_by_one() {
+    let two = with(&bossed(), &[block([30., 30., 20.], [36., 36., 30.])]);
+    moved(&two, 20., 15., 1600. * 35. + 100. * 5.);
+    moved(&two, 20., 25., 1600. * 45.);
+    let stepped = with(
+        &plate(),
+        &[
+            block([15., 15., 20.], [25., 25., 30.]),
+            block([15., 15., 30.], [20., 25., 40.]),
+        ],
+    );
+    moved(&stepped, 20., 15., 1600. * 35. + 50. * 5.);
+    moved(&stepped, 20., 25., 1600. * 45.);
+    let headed = with(
+        &plate(),
+        &[
+            block([18., 18., 20.], [22., 22., 28.]),
+            block([15., 15., 28.], [25., 25., 34.]),
+        ],
+    );
+    moved(&headed, 20., 10., 1600. * 30. + 100. * 4.);
+    moved(&headed, 20., 25., 1600. * 45.);
+}
+
+/// A slot through the boss that the plate wholly passes is a void in the block, as a bore is.
+#[test]
+fn a_slot_through_the_boss_is_left_as_a_void() {
+    let b = less(&bossed(), &[block([10., 18., 25.], [30., 22., 30.])]);
+    moved(&b, 20., 25., 1600. * 45. - 10. * 4. * 5.);
+}
+
+/// What is beside the face's own outline does not go along (rulings D108 and D129): a boss
+/// sunk into its plate leaves a pocket, a tube a ring, and a step stands the other way about.
+#[test]
+fn what_is_beside_the_outline_stays() {
+    moved(&bossed(), 40., -25., 1600. * 20. - 100. * 5.);
+    let tube = less(&bossed(), &[block([18., 18., 20.], [22., 22., 50.])]);
+    moved(&tube, 40., -25., 1600. * 20. - (100. - 16.) * 5.);
+    let step = with(&plate(), &[block([0., 0., 20.], [20., 40., 40.])]);
+    moved(&step, 20., 25., 800. * 45. + 800. * 40.);
+}
+
+/// The plate and the boss's top asked together: the boss's top goes on with the plate only
+/// where the plate comes past where it was sent.
+#[test]
+fn a_boss_moved_with_its_plate_is_passed_where_it_ends() {
+    let b = bossed();
+    let (low, high) = (top(&b, 20.), top(&b, 40.));
+    builds(&b, &[(low, 30.), (high, 5.)], 1600. * 50.);
+    builds(&b, &[(high, 5.), (low, 30.)], 1600. * 50.);
+    builds(&b, &[(low, 25.), (high, 10.)], 1600. * 45. + 100. * 5.);
+}
+
+/// A head that reaches out over the plate's side: its top moved whole would add what the plate
+/// never sweeps, so the move is refused.
+#[test]
+fn a_head_past_the_plates_side_is_refused() {
+    let b = with(
+        &plate(),
+        &[
+            block([18., 18., 20.], [22., 22., 28.]),
+            block([18., 18., 28.], [45., 22., 34.]),
+        ],
+    );
+    refused(&b, 20., 25.);
+}
+
+/// A round hole's floor is not taken along yet (row PF8500), and the move is refused past it. Short
+/// of the floor it builds, and so does a round tube sunk into its plate.
+#[test]
+fn a_top_moved_past_a_round_holes_floor_is_refused() {
+    let rod = |o: [f64; 3], r: f64, h: f64| {
+        let at = Frame::new(Point3::new(o[0], o[1], o[2]), Vec3::Z, Vec3::X).unwrap();
+        run(Proofs::Prove, |cx| {
+            scx_make::cylinder(&at, mm(r), mm(h), cx)
+        })
+        .unwrap()
+        .body
+    };
+    let b = less(&stock(), &[rod([15., 15., 40.], 3., 30.)]);
+    moved(&b, 60., -15., 1200. * 45. - PI * 9. * 5.);
+    refused(&b, 60., -30.);
+    let post = with(&plate(), &[rod([20., 20., 20.], 6., 20.)]);
+    let tube = less(&post, &[rod([20., 20., 20.], 3., 30.)]);
+    moved(&tube, 40., -25., 1600. * 20. - PI * (36. - 9.) * 5.);
+}
+
+/// Neither command builds the top face at `z` moved up by `by`.
+fn refused(b: &Brep, z: f64, by: f64) {
+    let (f, by) = (top(b, z), mm(by));
+    for proofs in [Proofs::Prove, Proofs::Sample] {
+        let offset = run(proofs, |cx| {
+            offset_faces(b, &[(f, by)], Join::Extend, cx).err()
+        });
+        let moved = run(proofs, |cx| {
+            direct::move_faces(b, &[f], Motion::Offset(by), cx).err()
+        });
+        for said in [offset, moved] {
+            assert!(
+                matches!(
+                    said,
+                    Some(OffsetError::Unsupported(
+                        OffsetUnsupported::TopologyChanges { .. }
+                    ))
+                ),
+                "{said:?}"
+            );
+        }
+    }
+}

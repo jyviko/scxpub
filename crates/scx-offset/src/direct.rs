@@ -730,6 +730,22 @@ fn construct(
         Request::Motion(Motion::Translate(v)) => Some(v),
         Request::Motion(_) => None,
     };
+    // An end of a body of planes that passes the floor of a hole in it, or
+    // the top of a boss on it, takes that along, as the face offset does.
+    // perf: the offset finds those faces again.
+    if let Some(asks) = levels(body, faces, request)
+        && crate::planar::past_ends(body, &asks, &mut remaining, cx.stop)?.is_some()
+    {
+        let prior = remaining.used();
+        let made: Done<Moved> = stage(
+            cx,
+            &mut remaining,
+            |cx| crate::join::offset_faces_by(body, &asks, crate::Join::Extend, cx),
+            |d| Some(&d.report),
+        )?
+        .kind();
+        return Ok(include(followed(made), prior));
+    }
     // A planar end pulled back past a face it becomes flush with. No
     // bevel ends here: its walls are square to it.
     if let Some(asks) = levels(body, faces, request)

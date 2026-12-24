@@ -129,12 +129,7 @@ enum Turn {
 type Outline = Vec<Point2>;
 
 impl<'b> Front<'b> {
-    fn of(
-        body: &'b Brep,
-        ins: &'b BTreeMap<FaceId, In>,
-        f: FaceId,
-        tol: f64,
-    ) -> Option<Self> {
+    fn of(body: &'b Brep, ins: &'b BTreeMap<FaceId, In>, f: FaceId, tol: f64) -> Option<Self> {
         let me = *ins.get(&f)?;
         if me.d.abs() <= tol {
             return None;
@@ -335,9 +330,9 @@ impl<'b> Front<'b> {
         let lines: Vec<&Outline> = tread.iter().chain([&room]).chain(&outline).collect();
         let cells = cells(&lines, &over, self.tol, budget, stop)?;
         let on = |q: Point2| tread.iter().map(|l| wind(l, q)).sum::<i32>() != 0;
-        let taken = cells.iter().any(|&q| {
-            on(q) && wind(&room, q) != 0 && over.iter().all(|c| wind(&c.pts, q) == 0)
-        });
+        let taken = cells
+            .iter()
+            .any(|&q| on(q) && wind(&room, q) != 0 && over.iter().all(|c| wind(&c.pts, q) == 0));
         if taken
             && cells
                 .iter()
@@ -448,19 +443,51 @@ fn at(l: Loop<'_>) -> At {
     (l.face().id(), l.index())
 }
 
-/// Whether `l` bounds its plane face from outside: it runs anticlockwise about the surface's
-/// normal.
+/// Whether `l` bounds its face from outside, or cannot be shown not to.
 fn outer(l: Loop<'_>) -> bool {
-    let Surface::Plane(p) = l.face().surface() else {
-        return true;
+    l.record().is_outer(l.face().surface()) != Some(false)
+}
+
+/// Whether the cut of `f` by `travel` passes the floor of a hole in it on a body that is not all
+/// planes, where the floor is not taken along yet (row PF8500): the face's own footprint would
+/// leave the stock under the floor standing. Read one wall deep: a floor behind a wider chamber
+/// is not found. A hole through a post that ends where the post does is not asked, as in
+/// [`Front::stands_on`].
+pub(crate) fn cuts_past_floor(body: &Brep, f: FaceId, travel: f64) -> bool {
+    let tol = body.resolution().zone().mm();
+    let Some((face, (p, out))) = body
+        .face(f)
+        .and_then(|f| Some((f, crate::thin::outward_plane(f)?)))
+    else {
+        return false;
     };
-    let pts: Vec<Vec3> = l.uses().map(|u| u.start().point().to_vec()).collect();
-    let o = get(&pts, 0, ZERO);
-    let area: Vec3 = pts
-        .iter()
-        .zip(pts.iter().skip(1))
-        .fold(ZERO, |s, (&a, &b)| s + (a - o).cross(b - o));
-    area.dot(p.frame().z().as_vec()) > 0.0
+    if face.loops().nth(1).is_none() {
+        return false;
+    }
+    // How deep each tread across `wall` lies.
+    let treads = |wall: Loop<'_>| -> Vec<f64> {
+        wall.face()
+            .uses()
+            .flat_map(across)
+            .filter(|l| l.face().id() != f)
+            .filter_map(|l| crate::thin::outward_plane(l.face()))
+            .filter(|(_, n)| (*n - out).max_dimension() <= SAME_DIR)
+            .map(|(q, _)| (p - q).dot(out))
+            .collect()
+    };
+    let stands_on = |own: f64| {
+        face.loops()
+            .filter(|l| outer(*l))
+            .flat_map(Loop::uses)
+            .flat_map(across)
+            .all(|w| treads(w).iter().any(|z| (z - own).abs() <= tol))
+    };
+    face.loops()
+        .filter(|l| !outer(*l))
+        .flat_map(Loop::uses)
+        .flat_map(across)
+        .flat_map(treads)
+        .any(|z| z > tol && z < travel - tol && !stands_on(z))
 }
 
 /// The solid `face` bounds.
