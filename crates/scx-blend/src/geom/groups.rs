@@ -108,9 +108,11 @@ pub(super) fn owe_ends(face: &mut BlendFace, owes: &[EndOwes], swapped: bool, fl
         let end = if swapped { 1 - o.end } else { o.end };
         let rail = if flip { 1 - o.rail } else { o.rail };
         if let Some(slot) = face.ends_owed.get_mut(rail).and_then(|e| e.get_mut(end)) {
-            // two debts of one end: the wider gap is what its vertex has to allow
-            if slot.is_none_or(|(_, gap)| gap <= o.gap) {
-                *slot = Some((o.owed, o.gap));
+            // a debt of another kind stands beside it (f20 under Sample: a crossing decided with a
+            // gap of 1.8e-15 and the held length); of one kind, the widest gap is what counts
+            match slot.iter_mut().find(|(owed, _)| *owed == o.owed) {
+                Some((_, gap)) => *gap = gap.max(o.gap),
+                None => slot.push((o.owed, o.gap)),
             }
         }
     }
@@ -120,12 +122,12 @@ pub(super) fn owe_ends(face: &mut BlendFace, owes: &[EndOwes], swapped: bool, fl
 /// rail and end it names, of its kind and with no smaller a gap. A face's rails and ends may stand the
 /// other way round from its run's, all of one item's alike.
 pub(super) fn debts_kept(faces: &[BlendFace], owes: &[EndOwes]) -> bool {
-    let slots: Vec<_> = faces.iter().map(|f| f.ends_owed).collect();
+    let slots: Vec<_> = faces.iter().map(|f| f.ends_owed.clone()).collect();
     owed_at(&slots, owes)
 }
 
 /// What a face's rail ends owe, by rail and end ([`BlendFace::ends_owed`]).
-type EndSlots = [[Option<(Owed, f64)>; 2]; 2];
+pub(crate) type EndSlots = [[Vec<(Owed, f64)>; 2]; 2];
 
 /// [`debts_kept`] of the faces' [`BlendFace::ends_owed`].
 fn owed_at(faces: &[EndSlots], owes: &[EndOwes]) -> bool {
@@ -136,8 +138,10 @@ fn owed_at(faces: &[EndSlots], owes: &[EndOwes]) -> bool {
                 let end = if swapped { 1 - o.end } else { o.end };
                 let rail = if flip { 1 - o.rail } else { o.rail };
                 faces.iter().any(|slots| {
-                    let slot = slots.get(rail).and_then(|e| e.get(end)).copied().flatten();
-                    slot.is_some_and(|(owed, gap)| owed == o.owed && gap >= o.gap)
+                    let slot = slots.get(rail).and_then(|e| e.get(end));
+                    slot.is_some_and(|s| {
+                        s.iter().any(|(owed, gap)| *owed == o.owed && *gap >= o.gap)
+                    })
                 })
             })
         })
@@ -1282,8 +1286,8 @@ fn group(
         face.against = swapped;
         for (slots, owed) in face.ends_owed.iter_mut().zip(owed) {
             for (slot, owed) in slots.iter_mut().zip(owed) {
-                if slot.is_none() {
-                    *slot = owed.map(|o| (o, 0.0));
+                if slot.is_empty() {
+                    slot.extend(owed.map(|o| (o, 0.0)));
                 }
             }
         }
@@ -1316,9 +1320,9 @@ mod tests {
             gap,
         };
         let face = |at: &[(usize, usize, Owed, f64)]| {
-            let mut slots = [[None; 2]; 2];
+            let mut slots = super::EndSlots::default();
             for &(rail, end, owed, gap) in at {
-                slots[rail][end] = Some((owed, gap));
+                slots[rail][end].push((owed, gap));
             }
             slots
         };
@@ -1338,6 +1342,16 @@ mod tests {
         let flipped = [(1, 0, along, 1e-4), (1, 1, along, 2e-4)];
         assert!(owed_at(&[face(&swapped)], &two) && owed_at(&[face(&flipped)], &two));
         assert!(owed_at(&[], &[]));
+        // two kinds at one end are two debts
+        let crossing = EndOwes {
+            owed: Owed::LeaveCross,
+            ..owes(0, 1, 1e-15)
+        };
+        let both = [crossing, owes(0, 1, 0.0)];
+        let only = |owed| [face(&[(0, 1, owed, 1e-15)])];
+        assert!(!owed_at(&only(Owed::LeaveCross), &both) && !owed_at(&only(along), &both));
+        let two = (0, 1, Owed::LeaveCross, 1e-15);
+        assert!(owed_at(&[face(&[two, (0, 1, along, 0.0)])], &both));
     }
 
     /// A member of a group over `[lo, hi]` of the joined spine, ending at the joins `vs`.

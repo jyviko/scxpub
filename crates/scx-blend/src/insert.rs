@@ -19317,9 +19317,11 @@ impl Insert<'_> {
                 }
                 // a rail end found at samples (row PF1144), or decided by the leave's Sample
                 // arm (the decision site `LeaveCross`, row PF3955: recorded `Decided`)
-                let owed_ends = f.ends_owed.get(j).copied().unwrap_or([None; 2]);
-                for (id, owed) in [first, last].into_iter().zip(owed_ends) {
-                    let Some((owed, gap)) = owed else { continue };
+                let owed_ends = f.ends_owed.get(j).cloned().unwrap_or_default();
+                let owed_ends = [first, last].into_iter().zip(owed_ends);
+                for (id, (owed, gap)) in
+                    owed_ends.flat_map(|(id, all)| all.into_iter().map(move |o| (id, o)))
+                {
                     if let Some(site) = owed.site() {
                         self.mark(id, gap, site.basis());
                     } else {

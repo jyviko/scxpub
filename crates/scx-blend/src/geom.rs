@@ -381,6 +381,7 @@ const CHECKS: usize = 9;
 const PAD: f64 = 0.25;
 
 mod groups;
+pub(crate) use groups::EndSlots;
 mod plane_side;
 mod sampled;
 
@@ -407,8 +408,8 @@ pub struct BlendFace {
     pub(crate) turned: [Option<crate::turned_back::TurnedBack>; 2],
     /// Per rail and end, the proof owed where that rail's end was found at samples (a
     /// [`Leave`] owing one, row `PF1144`) and its gap from the edge it ends on: the end's
-    /// vertex records it.
-    pub(crate) ends_owed: [[Option<(Owed, f64)>; 2]; 2],
+    /// vertex records it. An end may owe proofs of several kinds, each once with its widest gap.
+    pub(crate) ends_owed: EndSlots,
     /// Per end, where a turn mitre's side rail ends on the one vertex both rounds' side rails
     /// share at the side edge (row `PF1955`; the pin's `RailXEdgeuse` corner vertex, made by
     /// topology and placed at the rails' crossing with the side edge,
@@ -4491,8 +4492,8 @@ fn build(
         }
         for (slots, owed) in face.ends_owed.iter_mut().zip(owed) {
             for ((slot, owed), own) in slots.iter_mut().zip(owed).zip(own) {
-                if slot.is_none() && own {
-                    *slot = owed.map(|o| (o, 0.0));
+                if slot.is_empty() && own {
+                    slot.extend(owed.map(|o| (o, 0.0)));
                 }
             }
         }
@@ -7391,7 +7392,7 @@ impl Ctx<'_> {
             rails,
             ends,
             turned: [None, None],
-            ends_owed: [[None; 2]; 2],
+            ends_owed: EndSlots::default(),
             side_meet: [None; 2],
             against: false,
             surface_group: [None; 2],
@@ -7517,7 +7518,7 @@ impl Ctx<'_> {
             rails,
             ends,
             turned: [None, None],
-            ends_owed: [[None; 2]; 2],
+            ends_owed: EndSlots::default(),
             side_meet: [None; 2],
             against: false,
             surface_group: [None; 2],
@@ -11747,7 +11748,7 @@ impl Ctx<'_> {
             rails,
             ends,
             turned: [None, None],
-            ends_owed: [[None; 2]; 2],
+            ends_owed: EndSlots::default(),
             side_meet: [None; 2],
             against: false,
             surface_group: [None; 2],
