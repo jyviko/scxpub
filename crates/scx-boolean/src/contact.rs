@@ -2276,10 +2276,14 @@ fn band_crossings(
 
 /// The view [`band_crossings`] looks along at a seam `g` of the curved face the span `s` lies
 /// on: the face's normal at the middle of the one of the two edges that is a line, a ruling,
-/// along which the normal does not turn, so it is the normal where they cross; at the seam's
-/// middle where neither is one. A view can hide a crossing, or show one of edges that pass each
-/// other at different depths: what it shows is taken only where the two points themselves are
-/// within the edges' reach. `None` where `g` is no seam of the face, or the face is a net.
+/// along which the normal does not turn, so it is the normal where they cross. A view can hide a
+/// crossing, or show one of edges that pass each other at different depths: what it shows is taken
+/// only where the two points themselves are within the edges' reach.
+///
+/// `None` where neither edge is a line: the normal turns along both, and one taken elsewhere is no
+/// view of the place. A ball's at its seam's middle looks along the ball at its poles, and showed
+/// the seams of a ball and its copy turned by `1e-5` as crossing beside a pole, where they run past
+/// each other (row PF8517). `None` too where `g` is no seam of the face, or the face is a net.
 fn seam_view(
     ops: Operands<'_>,
     s: &Span,
@@ -2290,16 +2294,14 @@ fn seam_view(
         return None;
     }
     let surface = ops.of(s.side.other()).face(s.face)?.surface();
-    let at = if matches!(ec, Curve::Line(_)) && !matches!(gc, Curve::Line(_)) {
-        ec.point(s.t.mid())
-    } else {
-        gc.point(gi.mid())
+    let at = match (ec, gc) {
+        (_, Curve::Line(_)) => gc.point(gi.mid()),
+        (Curve::Line(_), _) => ec.point(s.t.mid()),
+        _ => return None,
     };
     let uv = match surface {
         Surface::Cylinder(c) => c.invert(at, None).foot().at,
         Surface::Cone(c) => c.invert(at, None).foot().at,
-        Surface::Sphere(c) => c.invert(at, None).foot().at,
-        Surface::Torus(c) => c.invert(at, None).foot().at,
         _ => return None,
     };
     surface.normal(uv, [Approach::Above; 2]).map(|n| *n)
