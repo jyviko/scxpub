@@ -158,7 +158,7 @@ impl Work<'_> {
             self.foot(rim.other, p1)?.0,
         ];
         let feet = self.unseam(rim, ends, feet);
-        if self.other_pcurve(rim, over, feet)?.is_none() {
+        if self.other_pcurve(rim, over, feet, self.approx)?.is_none() {
             return Ok(false);
         }
         // Past the point, as far again each time, until the side is proved off the patch or

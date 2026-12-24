@@ -966,6 +966,43 @@ fn a_union_reads_a_hair_leaning_lens_as_a_crossing() {
     }
 }
 
+/// PF7021: a 45 degree chamfer past a rod's rim and the wall of a rod sunk by exactly the tolerance, which
+/// runs on past it. Read alone the two touch at the rim, their lens no deeper than the tolerance; told that
+/// the rods' walls cross ([`analytic::ThinLens::Closing`]) they are never a touch: they meet in a quartic,
+/// the general method's.
+#[test]
+fn a_chamfer_past_a_rim_that_closes_a_lens_is_no_touch() {
+    let up = |x: f64| frame(p(x, 0.0, 0.0), v(0.0, 0.0, 1.0), v(1.0, 0.0, 0.0));
+    let chamfer = cone(up(0.0), 5.0, -FRAC_PI_4, Sense::Forward, TURN, [0.0, 1.0]);
+    let acc = Accuracy::new(Length::from_mm(1e-5)).unwrap();
+    let res = Resolution::new(Length::from_mm(1e-5)).unwrap();
+    for depth in [5e-6, 1e-5] {
+        let wall = cylinder(up(10.0 - depth), 5.0, Sense::Forward, TURN, [-30.0, 50.0]);
+        for (x, y) in [(&chamfer, &wall), (&wall, &chamfer)] {
+            let read = |lens| {
+                analytic::intersect_lens(
+                    &x.surface,
+                    &x.extent,
+                    &y.surface,
+                    &y.extent,
+                    [acc, acc],
+                    res,
+                    analytic::Rims::default(),
+                    lens,
+                )
+            };
+            for alone in [analytic::ThinLens::Touch, analytic::ThinLens::Cross] {
+                let got = read(alone);
+                let touch = matches!(&got, Closed::Solved(Intersection::Pieces { curves, points })
+                    if curves.is_empty() && !points.is_empty());
+                assert!(touch, "{depth:e} {alone:?}: {got:?}");
+            }
+            let got = read(analytic::ThinLens::Closing);
+            assert_eq!(got, Closed::General, "{depth:e}");
+        }
+    }
+}
+
 /// Two cylinders whose axes meet but whose radii differ, or whose axes miss: no closed form.
 #[test]
 fn other_crossed_cylinders_are_general() {
