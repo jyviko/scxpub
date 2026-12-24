@@ -7,7 +7,7 @@
 use core::f64::consts::{FRAC_PI_2, PI};
 
 use scx_boolean::{BooleanOp, Tool, boolean, split_faces};
-use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
 use scx_brep::{Brep, Document, FaceId};
 use scx_check::{Class, Scope};
 use scx_mass::{RelAccuracy, volume};
@@ -384,17 +384,19 @@ fn a_shell_with_the_ball_s_pole_beside_the_new_rim() {
 }
 
 /// The cut dome in several faces, each on a net over its own window of the ball, opens as the ball's own
-/// faces do (rows PF7670 and PF7876).
+/// faces do, whichever is picked first and however much is proved (rows PF7670 and PF7876).
 #[test]
 fn a_cut_dome_in_several_net_faces_opens_as_one() {
     let (mut found, mut nets, mut all) = (Vec::new(), 0, 0);
     let across = ([0.0, 0.0, 11.0], [0.0, 0.0, 1.0]);
     let halves = ([0.3, 0.0, 0.0], [1.0, 0.0, 0.0]);
+    let side = |x: f64| ([x, 0.0, 0.0], [1.0, 0.0, 0.0]);
     for (what, planes) in [
         ("whole", vec![]),
         ("across", vec![across]),
         ("halves", vec![halves]),
         ("halves, then across", vec![halves, across]),
+        ("three", vec![side(-1.5), side(1.5)]),
     ] {
         for ball in [(0.0, 0.0), (0.4, 2.0)] {
             for cut in [12.0, 13.5] {
@@ -419,8 +421,22 @@ fn a_cut_dome_in_several_net_faces_opens_as_one() {
                 all += count;
                 let b = twin.body;
                 let faces = if cut < 13.0 { 6 } else { 5 };
-                let why = wrong(&b, &open, 1.0, volume_of(1.0, cut), faces);
-                found.extend(why.map(|w| format!("{what}, ball {ball:?}, cut {cut}: {w}")));
+                let back: Vec<FaceId> = open.iter().rev().copied().collect();
+                for (picks, proofs) in [
+                    (&open, Proofs::Prove),
+                    (&back, Proofs::Prove),
+                    (&open, Proofs::Defer),
+                    (&open, Proofs::Sample),
+                ] {
+                    let doc = Document::default();
+                    let settings = Settings::new().with_proofs(proofs);
+                    let (mut scratch, stop) = (Scratch::new(), Stop::new());
+                    let cx = &mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+                    let made = shell(&b, picks, Length::from_mm(-1.0), Join::Extend, cx);
+                    let why = unclean(made.map(|d| d.body), volume_of(1.0, cut), faces);
+                    let at = format!("{what}, ball {ball:?}, cut {cut}, {proofs:?}, {picks:?}");
+                    found.extend(why.map(|w| format!("{at}: {w}")));
+                }
             }
         }
     }

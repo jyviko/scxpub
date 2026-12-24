@@ -160587,7 +160587,7 @@ NURBS twin. It builds now, 7783.013723 as the pin and the closed form, in Prove 
   1e-3 mm). A trim past a net's last knot is compared with what the net goes on as there. Each is compared as the body holds it, so moves do not add up. The bound was 4e-12 to 8e-12, most of it the
   comparison's own rounding. It may be a thousandth of the resolution, the share `draft::curve_join` moves an unrecorded edge by.
 - The pieces go on the one net before the shell reads its solid's nets as the surfaces they are (PF7975): each piece read as a cylinder of its own, the two are apart by their roundings and are not joined.
-  A ball's pieces are read first and then put on the first one's sphere (`shell::one_balls`, centres and radii together within a thousandth of the resolution), and PF7876's join takes them: a net run on
+  A ball's pieces are read first and then put on the first one's sphere (`shell::one_balls`, centres and radii together within a thousandth of the resolution), all of a group or the shell is refused at the piece that does not go there (`ShellWhy::SplitBall`), and PF7876's join takes them: a net run on
   over a dome's halves has not a ball's structure (`analytics::structure`, `circles_hold`), and its shell as a net was refused after 260 s. Before, a cut dome in halves on nets came out as 333.009 for 381.180, unsaid.
   The faces keep their ids, and what is said of an opening (a piece the cavity does not reach) is told on that body. The faces asked open are checked before any join.
 - Room for the move: a record of a resolution or more grows by it. One that states less, or nothing, allows a whole resolution before and after, so there the use's lift is measured

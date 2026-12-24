@@ -470,6 +470,13 @@ pub enum ShellWhy {
         /// The floor that lands.
         face: FaceId,
     },
+    /// Open faces beside each other are one ball in pieces, each held as a net or a sphere of its own,
+    /// and this one could not be put on the sphere of the others (row `PF7670`): opened apart, the
+    /// cavity would end on each alone, a sound solid with a wrong volume.
+    SplitBall {
+        /// The piece.
+        face: FaceId,
+    },
 }
 
 /// Why a sheet is not thickened or offset ([`OffsetUnsupported::Sheet`]).
@@ -582,6 +589,9 @@ impl fmt::Display for OffsetUnsupported {
             Self::Net { .. } => "a NURBS face's offset has no certified net",
             Self::TopologyChanges { .. } => "the offsets change the body's topology",
             Self::Apex { .. } => "a cone's apex under a round join is not built",
+            Self::Shell(ShellWhy::SplitBall { .. }) => {
+                "the open pieces of a ball could not be put on one ball"
+            }
             Self::Shell(_) => "this shell is not built yet",
             Self::Sheet(_) => "this sheet is not built yet",
             Self::Blend { .. } => "a blend cannot be carried through the offset",
@@ -1265,9 +1275,10 @@ impl scx_brep::Located for SheetWhy {
 impl scx_brep::Located for ShellWhy {
     fn loci(&self) -> Vec<scx_brep::Locus> {
         match self {
-            Self::RimSplits { face } | Self::OpeningLost { face } | Self::LandedCut { face } => {
-                face.loci()
-            }
+            Self::RimSplits { face }
+            | Self::OpeningLost { face }
+            | Self::LandedCut { face }
+            | Self::SplitBall { face } => face.loci(),
             Self::OverhangsRound { vertex } => vertex.loci(),
             Self::Shells | Self::NoCavity => Vec::new(),
         }
