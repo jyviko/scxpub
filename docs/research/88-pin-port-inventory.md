@@ -157414,3 +157414,25 @@ as a wall's, and the route into the walls plans no circular foot. solidcore buil
 - The NURBS twins are refused at these sizes and at 1.5, before and after: option F takes analytic hosts and walls only
   (PF6337). Their test is there, ignored under that row.
 - Sampled: none new. Retries: none. Slow-downs: none.
+
+
+## PF7968 as built (2026-12-24, outside PR #365 by voki6): a round recess moved with its top across a side wall
+
+- What was wrong: a top plane and the ball of a recess in it moved together until the recess's lip passes a side wall. The local edit moves the
+  old loops where they stand, so where the lip leaves the top in two, or the ball's middle passes the wall, it refused `LoopsCross` or ended in an internal
+  error (`LoopOrientation`, `Winds`).
+- The author's `direct/lip.rs`: where the lip's own arcs strictly cross one wall of stock that is planar and convex but for the recess, the wall is
+  translated with the pair and the solid is cut back at the wall's old plane (`end::recess`), its clearance checks kept. The heights are the arcs' closed-form range over the wall's plane.
+- Ours: the crossing has to be deeper than the lip's edges record, and by the rounding of the heights. On a body scaled up an arc past the wall by less than its record was
+  one with the wall's plane for the section, which ended in an internal error where the local edit builds.
+- Ours: the translation keeps every rim, so the route is taken only where the moved ball opens the same walls as before. Its circle in each wall's plane is read against that wall's own
+  face on the translated stock, by more than the lip's edges record. A ball that newly breaks through a second wall, or draws back from one it was open to, also where it still meets the
+  wall's plane above the moved top, is left to the ordinary move. Without this 342 moves that main builds were refused.
+- Against main, 3,360 moves (walls square and leaning 0.2 and 0.5 either way, four depths of the ball, lip from 0.1 short to 15 past, scaled 4 and turned), 6,048 near contact
+  (sizes 1 to 40), 4,480 beside a second wall, 20,160 from a recess already open to one and 19,200 where such an opening is about to close: 792, 720, 72, 3,476 and 4,640 newly built, none lost, every solid built Full clean at the volume by slices or of a fresh Boolean.
+- Row PF8278: a ball drawn back until its round window in a second wall closes. The ordinary move built this and now refuses it (`MayPass`); the lip route leaves it there.
+- Still refused, as on main: a lip that only touches the wall (`LoopsCross`; for the ball's middle well under the top `Winds`, an internal error of main's), two walls crossed at once, a ball
+  that has left the top altogether. Replacing the two faces by the same translated surfaces does not take this route.
+- solidcore (pin c72e97cac7): its local operation given both faces refuses every lip crossing asked but the one where the ball's middle is far past the wall; the application moves one face at a time. Beyond the pin.
+- Tests: scx-offset `direct.rs` `translating_a_recess_and_its_lip_past_a_side_wall` (the author's), `direct/carry.rs` (six).
+- sampled: none. retries: none. slow-downs: a scan of the picked top's edges on a move of a plane and a ball together. No pin function was ported.

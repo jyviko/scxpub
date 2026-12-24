@@ -19,6 +19,7 @@ use scx_surface::{Surface, blend::Section};
 
 mod apex;
 mod bar;
+mod carry;
 mod flats;
 mod lip;
 mod mixed;

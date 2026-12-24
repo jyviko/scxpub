@@ -3,6 +3,7 @@
 
 use super::{Brep, Cx, Done, FaceId, Motion, Moved, OffsetError, Request, Surface, Vec3, end};
 use scx_brep::{EdgeShape, FaceSide};
+use scx_num::vector3d::Point3;
 
 /// A lip which was wholly inside a supporting wall now crosses it.
 /// The lip follows the two selected surfaces rigidly, so test its
@@ -17,9 +18,14 @@ fn crossing(
     let zone = b.resolution().zone().mm();
     let mut walls = std::collections::BTreeSet::new();
     let mut arcs = Vec::new();
+    // A crossing no deeper than the lip's own recorded accuracy (more than
+    // a zone on a body scaled up) is none: the section reads the arc past
+    // the wall and the wall's plane as one there.
+    let mut held = zone;
     for u in b.face(cap)?.uses() {
         tick()?;
         let e = u.edge();
+        held = held.max(e.accuracy().map_or(0., |a| a.acc.length().mm()));
         let next = e.fins().find(|f| f.face != cap)?.face;
         if next == ball {
             let EdgeShape::Curve { curve, interval } = e.shape() else {
@@ -41,6 +47,9 @@ fn crossing(
         if by <= zone {
             continue;
         }
+        // The roundoff of the heights read against the plane.
+        let far = p.to_vec().length() + v.length();
+        let held = held + 64. * f64::EPSILON * far;
         let mut high = f64::NEG_INFINITY;
         let mut low = f64::INFINITY;
         for &(curve, span) in &arcs {
@@ -49,16 +58,45 @@ fn crossing(
             high = high.max(z);
             low = low.min(a);
         }
-        if high < -zone && high + by > zone && low + by < -zone && crossed.replace(wall).is_some() {
+        if high < -held && high + by > held && low + by < -held && crossed.replace(wall).is_some() {
             return None;
         }
     }
     let wall = crossed?;
     // Only a single recess in otherwise convex planar stock. Extending
     // a re-entrant wall could change material on its other side.
+    let Surface::Sphere(s) = b.face(ball)?.surface() else {
+        return None;
+    };
+    let (mid, r) = (s.frame().origin() + v, s.radius().mm());
+    let held = held + 64. * f64::EPSILON * (mid.to_vec().length() + r);
+    // Walls the recess is open to before the move.
+    let mut open = std::collections::BTreeSet::new();
+    for u in b.face(ball)?.uses() {
+        tick()?;
+        open.extend(u.edge().fins().map(|f| f.face));
+    }
+    // The stock of the first stage: the top and the crossed wall have moved.
+    let mut stage = Vec::new();
     for f in b.faces() {
         tick()?;
-        if f.id() != ball && !matches!(f.surface(), Surface::Plane(_)) {
+        if f.id() != ball {
+            let (p, n) = crate::thin::outward_plane(f)?;
+            let on = f.id() == cap || f.id() == wall;
+            stage.push((f.id(), if on { p + v } else { p }, n));
+        }
+    }
+    // The translation keeps every rim, so the ball has to open the same walls
+    // before and after it. One it newly breaks through, or draws back from, is
+    // the other routes' to build. Meeting a wall's plane is not enough: a ball
+    // can meet it beside the face, above the moved top say.
+    for &(f, ..) in &stage {
+        if f == cap || f == wall {
+            continue;
+        }
+        let was = open.contains(&f);
+        let held = if was { held } else { -held };
+        if opens(&stage, f, (mid, r), held, tick)? != was {
             return None;
         }
     }
@@ -72,6 +110,74 @@ fn crossing(
         }
     }
     Some(wall)
+}
+
+/// Whether the ball opens the face `id` of the convex stock with these
+/// outward planes: the circle it cuts there reaches inside the face's own
+/// polygon by more than `held`, or where that is negative comes that near.
+fn opens(
+    planes: &[(FaceId, Point3, Vec3)],
+    id: FaceId,
+    (mid, r): (Point3, f64),
+    held: f64,
+    tick: &mut dyn FnMut() -> Option<()>,
+) -> Option<bool> {
+    let &(_, p, n) = planes.iter().find(|f| f.0 == id)?;
+    let high = (mid - p).dot(n);
+    if high.abs() + held >= r {
+        return Some(false);
+    }
+    let round = (r * r - high * high).sqrt();
+    let foot = mid - n * high;
+    // A square about the circle, cut by the other planes, holds all of the
+    // face the circle can reach.
+    let x = n.any_perp().as_vec();
+    let y = n.cross(x);
+    let mut ring: Vec<_> = [(-1., -1.), (1., -1.), (1., 1.), (-1., 1.)]
+        .map(|(i, j)| foot + x * (2. * r * i) + y * (2. * r * j))
+        .into();
+    let mut inside = true;
+    for &(other, p, m) in planes {
+        tick()?;
+        // The ball can part a wall into faces of one plane.
+        if other == id || m.cross(n).length() <= 64. * f64::EPSILON {
+            continue;
+        }
+        let depth = |q: Point3| (p - q).dot(m) - held.min(0.);
+        inside &= depth(foot) > held;
+        let mut kept = Vec::with_capacity(ring.len() + 1);
+        for (&q, &next) in ring.iter().zip(ring.iter().cycle().skip(1)) {
+            tick()?;
+            let (d, e) = (depth(q), depth(next));
+            if d > 0. {
+                kept.push(q);
+            }
+            if (d > 0.) != (e > 0.) {
+                kept.push(q + (next - q) * (d / (d - e)));
+            }
+        }
+        ring = kept;
+        if ring.is_empty() {
+            return Some(false);
+        }
+    }
+    if inside {
+        return Some(true);
+    }
+    for (&q, &next) in ring.iter().zip(ring.iter().cycle().skip(1)) {
+        tick()?;
+        let along = next - q;
+        let len = along.dot(along);
+        let t = if len > 0. {
+            ((foot - q).dot(along) / len).clamp(0., 1.)
+        } else {
+            0.
+        };
+        if (q + along * t - foot).length() + held < round {
+            return Some(true);
+        }
+    }
+    Some(false)
 }
 
 pub(super) fn carry(
