@@ -159460,8 +159460,9 @@ Instructions (user) of the move alone, release, one core, `examples/pole_beside_
   - Which side of a tangent point a crossing lies on is read the shorter way round a closed cut; by parameter alone, both crossings lay on one side of a point at its start.
   - A point made at a cut's end on an edge that runs along an edge of the other body (both seams on the touch line) is put on both (`on_twin_edges`).
 - Built, `rim_touch.rs`: a rod off the post, its seam on the line nearest it. The seam touches the post's rim and crosses the flange past it, and the two
-  points left a piece of seam hanging. In a union the crossing lies inside the closed crevice and is taken out; in any other operation the walls stay
-  apart and the touch is taken out, with the seam's run beside the post. Asked only where the rod's axis stands past the radii's sum from the post's
+  points left a piece of seam hanging. Where a union closes the gap, a void with a solid on either side (`between_solids`, read from the cells as
+  `mouth` reads them), the crossing lies inside the closed crevice and is taken out. Anywhere else the walls stay apart and the touch is taken out, with the
+  seam's run beside the post: in the other operations, and in a union with a grooved block, whose own material lies in the gap. Asked only where the rod's axis stands past the radii's sum from the post's
   over the whole seam, and the seam is proved within the reach of the post's wall from the one point to the other (`beside_a_shelf`).
 - Measured, 3,888 operations (8 slants from -85 to 85 degrees, gaps and overlaps 1e-6 to 1.2e-5, three places of each seam, both operand
   orders), Prove: main c3f84dcced is right in 3,592; now all 3,888, one solid of the closed form's volume within what is recorded as left out, with a clean full check. No

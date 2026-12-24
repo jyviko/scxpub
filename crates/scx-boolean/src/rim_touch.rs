@@ -24,12 +24,13 @@
 //! sine of the flange's angle to the wall, and the cut goes through the crossing alone. Held at both, the seam's piece between them hung in the
 //! air. What is done depends on what the operation makes of the gap:
 //!
-//! - a union closes it, so the cut ends where the closed crevice does, either side, and the crossing between lies inside it: the
-//!   crossing is taken out, and kept in [`Interference::shut`], for the passes of stage 4 that would make it again. Where the
-//!   seam meets the rim without touching it (both walls' seams a hair beside the line, to one side), it is taken out only
-//!   once the crevice is closed;
-//! - any other leaves two walls apart that no face of the result joins, so the touch is taken out, and the seam's run
-//!   along the wall with it.
+//! - a union closes a crevice, a void with a solid on either side ([`between_solids`]). The cut ends where the closed
+//!   crevice does, either side, and the crossing between lies inside it: the crossing is taken out, and kept in
+//!   [`Interference::shut`], for the passes of stage 4 that would make it again. Where the seam meets the rim without
+//!   touching it (both walls' seams a hair beside the line, to one side), it is taken out only once the crevice is closed;
+//! - anywhere else the walls stay two that no face of the result joins, so the touch is taken out, and the seam's run
+//!   along the wall with it: in a subtraction or an intersection, and in a union too where the gap is no void (a rod
+//!   beside a groove, in the grooved block's own material).
 
 use scx_brep::{Edge, EdgeId, EdgeShape, Face, FaceId};
 use scx_curve::Curve;
@@ -143,8 +144,8 @@ fn along(p: &Point, side: Side, e: Edge<'_>) -> Option<f64> {
 /// - `w` and `g` touch along a line that holds the whole piece, and cross nowhere, by the closed form;
 /// - no other point of `g` is inside the cap: the section leaves it over the rim at both ends.
 ///
-/// Where the face is a shelf round the wall and no cap, the touch goes in place of the crossing, or in a union the
-/// crossing ([`beside_a_shelf`]).
+/// Where the face is a shelf round the wall and no cap, the touch goes in place of the crossing, or the crossing where
+/// the operation closes the gap ([`beside_a_shelf`], [`between_solids`]).
 ///
 /// # Errors
 ///
@@ -181,11 +182,13 @@ pub(crate) fn fold(
                 && let Some((j, [w, g])) =
                     beside_a_shelf(ops, found, (i, side), (*edge, *t), *far, budget, stop)?
             {
-                if lens == ThinLens::Cross {
-                    let walls = match side {
-                        Side::A => [g, w],
-                        Side::B => [w, g],
-                    };
+                let walls = match side {
+                    Side::A => [g, w],
+                    Side::B => [w, g],
+                };
+                if lens == ThinLens::Cross
+                    && between_solids(ops, found.pinch, walls, lens, budget, stop)?
+                {
                     shut.push((p.clone(), walls));
                     // where the neighbour is no touch, as where both walls' seams meet beside the line, no other
                     // point cuts the section at the seam in the pass over the tangent answer: there the crossing
@@ -211,6 +214,36 @@ pub(crate) fn fold(
     let mut gone = gone.into_iter();
     found.points.retain(|_| !gone.next().unwrap_or(false));
     Ok(())
+}
+
+/// Whether the gap between the cylinders `walls` (`a`'s, then `b`'s) is a crevice the selection `pinch` closes: they
+/// touch along a line, and the cell between them there is a void with a solid on either side ([`crate::mouth`]). A rod
+/// beside a groove's wall has the groove's own material between them, and no crevice.
+///
+/// # Errors
+///
+/// The budget spent or a stop asked, and a foot's errors.
+fn between_solids(
+    ops: Operands<'_>,
+    pinch: Option<crate::mouth::Pinch>,
+    [a, b]: [FaceId; 2],
+    lens: ThinLens,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, BooleanError> {
+    let (Some(pinch), Some(a), Some(b)) = (pinch, ops.a.face(a), ops.b.face(b)) else {
+        return Ok(false);
+    };
+    let (Some(ae), Some(be)) = (a.uv_box(), b.uv_box()) else {
+        return Ok(false);
+    };
+    let Walls::Touch(along) = walls(ops, Side::A, (a, &ae), (b, &be), lens, budget)? else {
+        return Ok(false);
+    };
+    let Some((line, t)) = along.first() else {
+        return Ok(false);
+    };
+    crate::mouth::is_crevice(ops, pinch, [a, b], line.point(t.mid()), budget, stop)
 }
 
 /// Whether the point `i` of `found`, where the edge `e` of `side` at `t` crosses `far` of the other side alone,

@@ -285,8 +285,10 @@ pub(crate) struct Span {
     /// the net a procedural face is read through ([`read_as`]), once for the reading, taken
     /// that much wider so none is missed, and once for the net's own distance from the face
     /// (row PF2812: a box's edge out of a screwed wall stood 1.57e-5 off the wall where its
-    /// span was read to 1.32e-5 off the net). Only an open end of the span is judged by it
-    /// (`faceface::left_at_rim`, `PF745`).
+    /// span was read to 1.32e-5 off the net). A stretch stage 4 proves between two merged points
+    /// is proved to the coincidence distance and the wider of their gaps, and carries that. An
+    /// open end of the span is judged by it (`faceface::left_at_rim`, `PF745`), and whether the
+    /// rim's point is the edge's (`rim_touch`).
     pub(crate) read: f64,
     /// How far from a point on it, all along, the scrap of the span past that point may lie
     /// and be the point: the coincidence distance and the gap once, by which the net's window

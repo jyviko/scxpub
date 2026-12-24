@@ -528,8 +528,9 @@ struct Index {
     /// Stage 2's proved spans by edge and face of the other side (a stretch read at the
     /// pin's samples, [`Span::ranged`], is not one): where a boundary edge lies on the other
     /// face, its coincident edges related up front, as the pin's
-    /// `relate_edges_with_vertices` ([`edge_end`]).
-    lain: BTreeMap<(Side, EdgeId, FaceId), Vec<Extent1d>>,
+    /// `relate_edges_with_vertices` ([`edge_end`]). Each with how far from the face it can stand
+    /// ([`Span::read`]).
+    lain: BTreeMap<(Side, EdgeId, FaceId), Vec<(Extent1d, f64)>>,
     /// Stage 2's seams on neither wall ([`crate::contact::Apart`]), by seam and wall, with the
     /// distance each was decided at.
     apart: BTreeMap<(Side, EdgeId, FaceId), f64>,
@@ -672,11 +673,11 @@ impl Index {
         (points, spans, apart): (&[Point], &[Span], &[crate::contact::Apart]),
         proofs: Proofs,
     ) -> Self {
-        let mut lain: BTreeMap<(Side, EdgeId, FaceId), Vec<Extent1d>> = BTreeMap::new();
+        let mut lain: BTreeMap<(Side, EdgeId, FaceId), Vec<(Extent1d, f64)>> = BTreeMap::new();
         for sp in spans.iter().filter(|sp| !sp.ranged) {
             lain.entry((sp.side, sp.edge, sp.face))
                 .or_default()
-                .push(sp.t);
+                .push((sp.t, sp.read));
         }
         let mut ix = Self {
             faces: [BTreeMap::new(), BTreeMap::new()],
@@ -13073,7 +13074,7 @@ fn spans_between(
                     face,
                     t: over,
                     ranged: false,
-                    read: reach,
+                    read: within,
                     stub: reach,
                     bridged: None,
                 }),
@@ -14345,7 +14346,7 @@ fn lain_edges(
         };
         let lain = turns.into_iter().any(|n| {
             let t = foot.t + f64::from(n) * period.unwrap_or(0.0);
-            extents.iter().any(|x| x.contains_value(t, 0.0))
+            extents.iter().any(|(x, _)| x.contains_value(t, 0.0))
         });
         if !lain {
             continue;
@@ -14622,17 +14623,19 @@ fn edge_end(
                     // tangent where the section between them ends on the circle; the circle
                     // read on each sweep through its net, 1.16e-5 off, which the stretch's own
                     // gap search to the reach cannot settle)
-                    let related = ix
-                        .lain
-                        .get(&(side, e, other.face.id()))
-                        .is_some_and(|lain| {
-                            pieces.iter().all(|w| {
-                                lain.iter()
-                                    .any(|t| t.min() <= w.min() && w.max() <= t.max())
+                    // It stands as far from the face as stage 2 read that stretch to, no nearer.
+                    let related: Option<f64> =
+                        ix.lain.get(&(side, e, other.face.id())).and_then(|lain| {
+                            pieces.iter().try_fold(within, |read, w| {
+                                (lain.iter())
+                                    .filter(|(t, _)| t.min() <= w.min() && w.max() <= t.max())
+                                    .map(|&(_, by)| by)
+                                    .min_by(f64::total_cmp)
+                                    .map(|by| read.max(by))
                             })
                         });
                     let proved = band.is_some()
-                        || related
+                        || related.is_some()
                         || match pieces.first().map(|over| {
                             curve_surface_gap(
                                 curve,
@@ -14651,11 +14654,11 @@ fn edge_end(
                             _ => false,
                         };
                     if proved {
-                        chosen = Some(pieces);
+                        chosen = Some((pieces, related.unwrap_or(within)));
                         break;
                     }
                 }
-                let Some(pieces) = chosen else {
+                let Some((pieces, read)) = chosen else {
                     continue;
                 };
                 let at = face_foot(other.face, other.side, p, budget, stop)?;
@@ -14725,7 +14728,7 @@ fn edge_end(
                             face: other.face.id(),
                             t,
                             ranged: false,
-                            read: reach,
+                            read,
                             stub: reach,
                             bridged: None,
                         })
