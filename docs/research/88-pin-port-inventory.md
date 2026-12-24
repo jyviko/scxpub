@@ -160600,3 +160600,19 @@ and the union was as much too large (1.9412 mm3). The pin (d917cbe37f) is right.
   none wrong; the 80 left are refused at `1e-5` and `1.02e-5`. The pin joins the two points otherwise: a point contact is held to a region about the curve, wide across it and narrow along it
   (`curve_class::p1::in_reach_region`).
 - Tests: `scx-boolean` `ball_a_hair_past_its_pole`; `a_crossing_lost_from_both_solids_is_refused`. retries: none. sampled: none. slow-downs: none. pin-shape: none.
+
+## PF7705 as built (2026-12-24): a vertex a seam left on the blended edge
+
+Case lab `post_cross_cut_seam`, the ring post, the seam 2 to 7 degrees from the middle of the round's band. The round was refused, `blend_via_setback` or `blend_mitre`.
+
+- **Cause.** The cut takes the middle of the post's seam. The short end above it bounds nothing and the Boolean takes it out, but the vertex it stood on stays,
+  with two edges and no seam, between two pieces of the cut's curve that were traced apart. The Boolean joins pieces of one curve's record only. The blend read the piece beside the corner
+  (0.25 long at 83 degrees) as an edge of its own, shorter than the round reaches.
+- **Fix.** `seam_pieces::off_bare_vertices`, before any other step of the blend: where both pieces are in one ask, run on, and are shown to be one curve (`one_curve`), they are joined
+  (`Draft::join_curves_at_fitting`). Shown means two traced curves with their accuracy stated, on faces that cross in one curve there (`cross_once`): on each face both pieces end at the same parameters, or whole periods apart, but for rounding (`one_place`: along a direction with a period that of the wrap, at the period's size, 4.9e-14 on this post; along any other that of the parameter's own size), the face is smooth there read from every side of a knot, and the faces part by more than 2 degrees. And over the parameters between and about the two ends, as far as the crossing runs within the edges' accuracy, the enclosed partials show that no two crossings lie side by side (`one_branch`). Where that runs over the ends of a net's period, only if the net closes there to the bit. Anything else keeps the vertex.
+  And one of the two pieces turns a corner into another asked edge, which is what needs the whole edge. The joins' work is in the blend's report and in an enclosing meter, once each; a budget or a stop that cuts one short is the answer. No seam is moved.
+- **Left apart:** pieces of one curve's record (`own_splits` has them), pieces of a smooth chain, pieces that would close into one edge, pieces at an open end of what is asked, pieces in two asks, a size that varies along the edge, two exact edges on different curves, faces near tangent at the vertex or that turn there.
+- **Not the pin's route.** The pin keeps the short end of the seam and a face more on the wall (17 faces before the round for 16).
+- **Open.** The round is two faces, parted where the seam meets it: 19 faces, 42 edges, 28 vertices for 18, 39, 26 with the seam elsewhere. A seam should not part a round. Letting pieces that end at a corner share one net
+  (`geom/groups.rs`) does not cure it: the pieces are traced on the ball's centre ellipse (`centre::mitre`), and `join_link` joins the next piece's edge curve to it; that is the next step. Sample at 88 and 272 degrees stands 5.4e-5 mm3 over the truth, Prove does not (at PF7707).
+- sampled: no new site. retries: none.

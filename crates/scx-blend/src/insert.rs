@@ -4560,7 +4560,69 @@ fn blend_asked(
 
 /// [`blend_with`] on a body with no split of one surface where asked edges meet: its closed
 /// faces' seams turned off the chains first, or off a refused end after.
-fn blend_clean(
+pub(crate) fn blend_clean(
+    body: &Brep,
+    asks: &[BlendAsk],
+    opts: &BlendOptions,
+    cx: &mut Cx<'_>,
+) -> Result<Blended, InsertError> {
+    // an asked edge that only a bare vertex parts, made one edge first (row `PF7705`)
+    let mut budget = cx.budget();
+    let whole = crate::seam_pieces::off_bare_vertices(body, asks, opts, &mut budget, cx);
+    let spent = budget.used();
+    let whole = match whole {
+        Ok(whole) => whole,
+        Err(e) => {
+            cx.scratch.note_unreported(spent);
+            return Err(e);
+        }
+    };
+    let Some(whole) = whole else {
+        return after_spending(spent, cx, |cx| blend_whole(body, asks, opts, cx));
+    };
+    let off = &whole.off;
+    let made = after_spending(spent, cx, |cx| {
+        blend_whole(&off.body, &off.asks, &whole.opts, cx)
+    })?;
+    let Blended { done, made, fills } = made;
+    // what the blend said stands, of its picks and of its body, which is the result
+    let mut report = done.report;
+    whole.name_pieces(&mut report.warnings);
+    let changes = whole.off.changes.then(done.changes, &done.body, |o| o);
+    Ok(Blended::new(
+        Done::new(done.body, changes, report),
+        made,
+        fills,
+    ))
+}
+
+/// `blend` with what `spent` units of preparing for it leave of the operation's budget. Where it
+/// builds, they are in its report and charged in the scratch, once each, so that a caller metering its
+/// own budget ([`Cx::metered`]) counts them; where it fails, no report carries them.
+pub(crate) fn after_spending(
+    spent: u64,
+    cx: &mut Cx<'_>,
+    blend: impl FnOnce(&mut Cx<'_>) -> Result<Blended, InsertError>,
+) -> Result<Blended, InsertError> {
+    if spent == 0 {
+        return blend(cx);
+    }
+    let mut left = Budget::new(cx.settings.budget.saturating_sub(spent));
+    match cx.metered(&mut left, blend) {
+        Ok(mut made) => {
+            made.done.report.work += spent;
+            cx.scratch.note_charged(spent);
+            Ok(made)
+        }
+        Err(e) => {
+            cx.scratch.note_unreported(spent);
+            Err(e)
+        }
+    }
+}
+
+/// [`blend_clean`] on a body whose asked edges are whole.
+pub(crate) fn blend_whole(
     body: &Brep,
     asks: &[BlendAsk],
     opts: &BlendOptions,
