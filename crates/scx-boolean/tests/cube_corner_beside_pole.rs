@@ -19,7 +19,7 @@
 
 use core::f64::consts::{FRAC_PI_2, PI};
 
-use scx_boolean::{BooleanOp, boolean};
+use scx_boolean::{BooleanError, BooleanOp, BooleanUnsupported, boolean};
 use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
 use scx_brep::{Brep, Document};
 use scx_check::{Scope, check};
@@ -57,21 +57,41 @@ fn ball(seam: f64) -> Brep {
         .body
 }
 
-/// All four operations, both orders where the order may tell, both modes: what does not hold.
-fn wrong(k: Vec3, a: f64, seam: f64) -> Vec<String> {
+/// One operation that does not hold.
+struct Wrong {
+    /// It is the cube less the ball.
+    cube_less_ball: bool,
+    /// The refusal, where it gave no body.
+    refusal: Option<BooleanError>,
+    said: String,
+}
+
+fn told(wrong: &[Wrong]) -> String {
+    let said: Vec<&str> = wrong.iter().map(|w| w.said.as_str()).collect();
+    said.join("\n")
+}
+
+/// Union, intersection and both cuts, both orders, both modes: what does not hold.
+fn wrong(k: Vec3, a: f64, seam: f64) -> Vec<Wrong> {
     let (cube, ball) = (cube(k, a), ball(seam));
     let whole = 4.0 * PI / 3.0;
     let shared = PI / 3.0 + a * (k.x - k.y) * FRAC_PI_2;
     let mut out = Vec::new();
     for proofs in [Proofs::Prove, Proofs::Sample] {
-        for (l, r, op, want) in [
-            (&cube, &ball, BooleanOp::Union, 8.0 + whole - shared),
-            (&ball, &cube, BooleanOp::Union, 8.0 + whole - shared),
-            (&cube, &ball, BooleanOp::Intersect, shared),
-            (&ball, &cube, BooleanOp::Intersect, shared),
-            (&cube, &ball, BooleanOp::Subtract, 8.0 - shared),
-            (&ball, &cube, BooleanOp::Subtract, whole - shared),
+        for (cube_first, op, want) in [
+            (true, BooleanOp::Union, 8.0 + whole - shared),
+            (false, BooleanOp::Union, 8.0 + whole - shared),
+            (true, BooleanOp::Intersect, shared),
+            (false, BooleanOp::Intersect, shared),
+            (true, BooleanOp::Subtract, 8.0 - shared),
+            (false, BooleanOp::Subtract, whole - shared),
         ] {
+            let (l, r) = if cube_first {
+                (&cube, &ball)
+            } else {
+                (&ball, &cube)
+            };
+            let cube_less_ball = cube_first && matches!(op, BooleanOp::Subtract);
             let doc = Document::default();
             let mut settings = Settings::new();
             settings.proofs = proofs;
@@ -81,7 +101,11 @@ fn wrong(k: Vec3, a: f64, seam: f64) -> Vec<String> {
             let body = match boolean(l, r, op, &mut cx) {
                 Ok(done) => done.body,
                 Err(e) => {
-                    out.push(format!("{name}: {e:?}"));
+                    out.push(Wrong {
+                        cube_less_ball,
+                        said: format!("{name}: {e:?}"),
+                        refusal: Some(e),
+                    });
                     continue;
                 }
             };
@@ -94,12 +118,19 @@ fn wrong(k: Vec3, a: f64, seam: f64) -> Vec<String> {
             )
             .unwrap()
             .value;
-            if (got - want).abs() > 2.0 * a * a + 2e-8 {
-                out.push(format!("{name}: volume {got}"));
+            let mut fault = |said: String| {
+                out.push(Wrong {
+                    cube_less_ball,
+                    refusal: None,
+                    said,
+                });
+            };
+            if !got.is_finite() || (got - want).abs() > 2.0 * a * a + 2e-8 {
+                fault(format!("{name}: volume {got}"));
             }
             let found = check(&body, &mut cx, Scope::Full).unwrap();
             if !found.is_clean() || !found.undecided.is_empty() {
-                out.push(format!("{name}: {:?} {:?}", found.list, found.undecided));
+                fault(format!("{name}: {:?} {:?}", found.list, found.undecided));
             }
         }
     }
@@ -121,13 +152,17 @@ fn a_cube_s_corner_just_past_a_ball_s_pole_combines_with_it() {
         (K7, 1.7e-5, 0.7),
         (K7, 2e-5, FRAC_PI_2),
     ] {
-        bad.extend(
-            wrong(k, a, seam)
-                .into_iter()
-                .filter(|w| !(w.contains("Subtract of 6.") && w.contains("TouchUnshared"))),
-        );
+        bad.extend(wrong(k, a, seam).into_iter().filter(|w| {
+            let touch = matches!(
+                w.refusal,
+                Some(BooleanError::Unsupported(
+                    BooleanUnsupported::TouchUnshared { .. }
+                ))
+            );
+            !(w.cube_less_ball && touch)
+        }));
     }
-    assert!(bad.is_empty(), "{}", bad.join("\n"));
+    assert!(bad.is_empty(), "{}", told(&bad));
 }
 
 /// The seam at +x lies along the wall `y = 0` within the resolution and crosses its section at a
@@ -136,9 +171,9 @@ fn a_cube_s_corner_just_past_a_ball_s_pole_combines_with_it() {
 fn a_ball_s_seam_along_the_corner_s_wall_is_refused_and_never_built_wrong() {
     for a in [1.7e-5, 2e-5] {
         let said = wrong(K7, a, 0.0);
-        assert_eq!(said.len(), 12, "{}", said.join("\n"));
+        assert_eq!(said.len(), 12, "{}", told(&said));
         for w in said {
-            assert!(w.contains("pcurve_loop_winds"), "{w}");
+            assert!(w.said.contains("pcurve_loop_winds"), "{}", w.said);
         }
     }
 }
@@ -150,5 +185,5 @@ fn a_cube_s_corner_at_the_pole_or_clear_of_it_combines_as_before() {
     for (k, a, seam) in [(K3, 1e-6, 0.0), (K7, 8e-6, 0.0), (K3, 1e-4, 0.7)] {
         bad.extend(wrong(k, a, seam));
     }
-    assert!(bad.is_empty(), "{}", bad.join("\n"));
+    assert!(bad.is_empty(), "{}", told(&bad));
 }
