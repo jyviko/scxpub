@@ -5314,9 +5314,10 @@ fn crease_cut(
 }
 
 /// Whether the foot's `i`th unknown jumps beside `t`, where it stands on the crease `k`, toward
-/// `end`: at a sixteenth of the shortest step a span may take there ([`one_station`]) it is still
-/// more than half as far from the line as at that step, where a foot that moves on smoothly is a
-/// sixteenth as far. No cut helps there. The net runs on from one of the two feet, so a cut at
+/// `end`: a sampled probe, no proof, by two stations. The farther is a step off on the scale of
+/// [`one_station`] (its spine unit and parameter, without its distance guard); at a sixteenth of
+/// that step the foot is still more than half as far from the line, where one that moves on
+/// smoothly is a sixteenth as far. No cut helps there. The net runs on from one of the two feet, so a cut at
 /// the jump leaves the span beside it the whole jump off, and a span across it only half
 /// (row PF7425: 8.0e-3 against 4.3e-3 on a wall that turns by 0.08).
 // perf: two stations a side, only where a cut was found

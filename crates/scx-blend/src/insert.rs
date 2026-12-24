@@ -76,8 +76,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 use scx_boolean::{BooleanError, BooleanOp, boolean};
 use scx_brep::need::Unsettled;
 use scx_brep::op::{
-    Cx, Done, NoFlatCorner, NotHonoured, Outcome, Removal, Removed, Report, Warning, WarningKind,
-    record_owed, sampled_warnings,
+    Cx, Done, NoFlatCorner, NotHonoured, Outcome, Removal, Removed, Report, Scratch, Warning,
+    WarningKind, record_owed, sampled_warnings,
 };
 use scx_brep::{
     Between, Brep, Changes, Draft, EdgeGeom, EdgeId, EdgeShape, EdgeUse, Entity, FaceId,
@@ -9788,6 +9788,14 @@ fn stands_at(upper: f64) -> Option<Recorded> {
     })
 }
 
+/// Notes in `scratch` each of `bases` that owes a skipped proof, whatever it owes besides: a net
+/// over its tolerance owes that first ([`crate::geom::with_overrun`], row PF7425).
+fn note_deferrals(bases: impl Iterator<Item = Basis>, scratch: &mut Scratch) {
+    for _ in bases.filter(|b| b.debts().deferred().next().is_some()) {
+        scratch.note_deferred();
+    }
+}
+
 /// The record of a rail on a net `gap` over its tolerance ([`Owed::NetOverTolerance`]), whose
 /// stand-off from its support is `stands`: the larger of the two, sampled.
 fn over_tolerance(gap: f64, stands: Option<&Recorded>) -> Option<Arc<Recorded>> {
@@ -15763,12 +15771,7 @@ fn once_routed(
         };
         // a net built under `Proofs::Defer` (row PF2482) is noted, so a memo filled meanwhile
         // is kept as deferred (research 99 §6)
-        for _ in got
-            .iter()
-            .filter(|f| f.sampled().is_some_and(|b| b.deferred().is_some()))
-        {
-            cx.scratch.note_deferred();
-        }
+        note_deferrals(got.iter().filter_map(BlendFace::sampled), cx.scratch);
         // row PF5338: a chain split at a valley's change-over whose lune's base is within the
         // resolution is refused over its lunes once every chain's faces are built
         // ([`refuse_lunes`]); the rest are built (s4d)
@@ -35608,6 +35611,41 @@ mod tests {
         // just past the reach
         draft.vertex_mut(a).unwrap().point = pb - along * (2.0 * reach);
         assert!(!super::left_short(&draft, x, b, reach));
+    }
+
+    /// Row PF7425: a deferred net over its tolerance owes the skipped proof and the overrun, and
+    /// is noted as deferred, so an answer kept meanwhile is not read by a caller that proves. A
+    /// sampled one owes no skipped proof, and its answer is read.
+    #[test]
+    fn a_deferred_net_over_its_tolerance_owes_both_and_is_noted_as_deferred() {
+        use scx_brep::op::{Memo, Scratch};
+        use scx_num::cert::{Basis, Owed, Proofs};
+        let over = Basis::Sampled {
+            owed: Owed::NetOverTolerance,
+        };
+        let skipped = Basis::Deferred {
+            owed: Owed::BlendNet,
+        };
+        let debt = Basis::Sampled {
+            owed: Owed::TraceContraction,
+        };
+        for (run, proved) in [(skipped, false), (debt, true)] {
+            let both = crate::geom::with_overrun(run);
+            let owes: Vec<Basis> = both.debts().iter().collect();
+            assert_eq!(owes.len(), 2, "{owes:?}");
+            assert!(owes.contains(&run) && owes.contains(&over), "{owes:?}");
+
+            let mut scratch = Scratch::new();
+            let Memo::Miss(kept) = scratch.memo::<u64, u64>(1, 1) else {
+                panic!("nothing is kept yet");
+            };
+            super::note_deferrals([both].into_iter(), &mut scratch);
+            kept.keep(&mut scratch, 7, 1);
+            let read = scratch.memo::<u64, u64>(1, 1);
+            assert_eq!(matches!(read, Memo::Hit(_)), proved, "{run:?}");
+            let read = scratch.memo_under::<u64, u64>(1, 1, Proofs::Defer);
+            assert!(matches!(read, Memo::Hit(_)), "{run:?}");
+        }
     }
 
     /// pickwarn-review-2 FIX 1 (row PF3132): an ask left out renumbers the asks kept, and a

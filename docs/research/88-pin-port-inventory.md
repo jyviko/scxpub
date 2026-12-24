@@ -157097,8 +157097,9 @@ off the origin; the search told a bracket out of reach only at 32 roundings, 1.6
 - **Depth.** A cut at a knot line is not a halving: only halvings count toward the 12 (t7073's chamfer along an S wall passes seven lines in a
   row, which left no halving for spans of 0.85). A sampled span at 12 is halved on, as the pin halves, while no 4 halvings in a row each left
   more than half its distance, and while the net has under 4096 spans. Above depth 12 nothing changed.
-- **Where the foot itself jumps**, at a line where the wall turns, the net is not cut there but halved, as before (`net::jumps_beside`: a
-  sixteenth of the shortest step a span may take beside the line, the foot is still more than half as far from it as at that step). A cut there
+- **Where the foot itself jumps**, at a line where the wall turns, the net is not cut there but halved, as before (`net::jumps_beside`, a
+  sampled probe on the scale of `one_station`: at a sixteenth of such a step the foot is still more than half as far from the line as at the
+  step; it does not repeat that predicate's distance guard, nor solve for the shortest step). A cut there
   leaves the span beside it the whole jump off, a span across it half: 8.0e-3 against 4.3e-3 where the wall turns by 0.08 under a round of
   0.1. Two stations a side, only where a cut was found. Test: `a_net_over_a_jump_stops_halving_and_states_its_gap`.
 - **A net still over its tolerance** at the last halving is kept, as before, and now told apart: its rails owe `NetOverTolerance` (93)

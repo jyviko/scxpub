@@ -5043,6 +5043,14 @@ fn cap_rule(
     Ok(out)
 }
 
+/// What the rails of a net with a span over its tolerance owe, where its run owes `run`: that and
+/// the overrun, sampled whatever the mode (row PF7425).
+pub(crate) fn with_overrun(run: Basis) -> Basis {
+    run.join(Basis::Sampled {
+        owed: Owed::NetOverTolerance,
+    })
+}
+
 /// The certified bound of `net` (built over `wide`) over the part a face on it keeps: the
 /// whole net, as [`BlendNet::bound`], or before its closing pieces where it has them
 /// ([`BlendNet::backward`]); where the trace ran on past an end of the run's own span
@@ -10897,10 +10905,7 @@ impl Ctx<'_> {
             // run owes (row PF7425); under a decision the rail's own record states the gap too
             // ([`BlendFace::net_overrun`])
             (Some((s, basis)), _) if net.is_over_tolerance() => {
-                let over = Basis::Sampled {
-                    owed: Owed::NetOverTolerance,
-                };
-                (Some(s), Some(basis.join(over)))
+                (Some(s), Some(with_overrun(basis)))
             }
             (Some((s, basis)), _) => (Some(s), Some(basis)),
             // a certified net's bound on a run whose exits were sampled (ExitSamples) keeps
