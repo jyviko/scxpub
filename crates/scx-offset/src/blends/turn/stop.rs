@@ -209,9 +209,43 @@ pub(super) fn restore<K>(b: &Brep, c: &Carried, out: &mut Done<K>) -> Result<(),
 /// The blends taken off first and put back last, and those they stand on.
 type Layers<'a> = (Cow<'a, [Carried]>, Cow<'a, [Carried]>);
 
+/// The torus that stands on an end of the round `round`: a second round there, and no rim's.
+fn second_on(body: &Brep, round: FaceId) -> Option<FaceId> {
+    let wall = body.face(round)?;
+    if !matches!(wall.surface(), Surface::Cylinder(_)) {
+        return None;
+    }
+    let peers = |id| {
+        body.face(id)
+            .into_iter()
+            .flat_map(|f| f.uses().flat_map(|u| u.edge().fins().map(|n| n.face)))
+            .filter(move |&f| f != id)
+    };
+    peers(round).find(|&g| {
+        let round_walls: Vec<_> = peers(g)
+            .filter(|&f| {
+                matches!(
+                    body.face(f).map(scx_brep::Face::surface),
+                    Some(Surface::Cylinder(_))
+                )
+            })
+            .collect();
+        crate::blends::stands_on(body, g, &round_walls)
+    })
+}
+
 // When the adjacent round must follow too, its rail defines the
 // stopping vertex. Restore that round before laying out the bevel.
 pub(super) fn layers<'a>(body: &Brep, carried: &'a [Carried]) -> Result<Layers<'a>, OffsetError> {
+    // A second round that is not carried here was not read as one, since a
+    // third blend took its place on a wall. Its round can't come off alone.
+    for round in carried {
+        if let Some(second) = second_on(body, round.face)
+            && !carried.iter().any(|c| c.face == second)
+        {
+            return Err(unsupported(second, BlendWhy::Chain));
+        }
+    }
     if let [round, bevel] = carried
         && matches!(round.size, AskSize::Radius(_))
         && matches!(bevel.size, AskSize::Chamfer(_))

@@ -5,7 +5,7 @@ use super::bar::in_both;
 use super::*;
 use scx_blend::Chamfer;
 use scx_boolean::{BooleanOp, boolean};
-use scx_offset::{BlendWhy, OffsetError, OffsetUnsupported};
+use scx_offset::{OffsetError, OffsetUnsupported};
 
 /// A corner along Z at the origin less a unit round about (-1, -1): the round opens to a cone
 /// of 45 degrees over the last `d` below `top`, as wide there as `1 + d`.
@@ -164,6 +164,45 @@ fn a_bevel_or_a_round_on_a_square_end_follows_its_round() {
                     assert!((valid(&back.body, cx) - before).abs() < 1e-6);
                 }
             }
+        }
+    });
+}
+
+/// A third blend, on the edge where the second meets the wall, stands on a face that comes off
+/// before it. Its move is refused, naming a blend. No body comes back.
+#[test]
+fn a_third_blend_on_the_second_is_refused_by_name() {
+    in_both(|cx| {
+        let cube = scx_make::block(&Frame::WORLD, [mm(20.); 3], cx)
+            .unwrap()
+            .body;
+        let tool = scx_make::block(&frame(12., 12., -2.), [mm(35.); 3], cx)
+            .unwrap()
+            .body;
+        let stock = boolean(&cube, &tool, BooleanOp::Subtract, cx).unwrap().body;
+        let ids = [
+            plane(&stock, Vec3::Z, Point3::new(1., 1., 0.)),
+            plane(&stock, Vec3::Y, Point3::new(15., 12., 15.)),
+            plane(&stock, Vec3::X, Point3::new(12., 15., 15.)),
+        ];
+        let edge = shared(&stock, ids[0], ids[1]);
+        let first = (Size::Radius(mm(1.)), Section::Circle);
+        let (b, round, ids) = put(&stock, edge, first, ids, cx);
+        let second = (Size::Radius(mm(0.4)), Section::Circle);
+        let (b, patch, ids) = put(&b, shared(&b, round, ids[2]), second, ids, cx);
+        let third = (Size::Chamfer(Chamfer::Equal(mm(0.05))), Section::Chord);
+        let (b, _, ids) = put(&b, shared(&b, patch, ids[1]), third, ids, cx);
+        valid(&b, cx);
+        for pick in [ids[0], ids[1]] {
+            let made = direct::move_faces(&b, &[pick], Motion::Offset(mm(0.1)), cx);
+            assert!(
+                matches!(
+                    made,
+                    Err(OffsetError::Unsupported(OffsetUnsupported::Blend { .. }))
+                ),
+                "{:?}",
+                made.map(|m| valid(&m.body, cx))
+            );
         }
     });
 }
