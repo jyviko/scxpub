@@ -197,6 +197,7 @@ mod shell_open_net_round;
 mod shell_open_nurbs_face;
 mod shell_open_round;
 mod shell_open_smooth;
+mod shell_opened_at_law_round;
 mod shell_past_opening;
 mod shell_periodic_seam;
 mod shell_pin_cases;

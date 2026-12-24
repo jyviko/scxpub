@@ -109,6 +109,7 @@ use scx_surface::{
 use crate::error::{LocalCause, LocalDefect, LocalError, LocalRefusal};
 
 mod across;
+mod beside;
 mod cap;
 impl scx_brep::Located for ReplaceRefusal {
     fn loci(&self) -> Vec<scx_brep::Locus> {
@@ -4805,6 +4806,7 @@ impl Work<'_, '_> {
         // Two moved faces tangent at the vertex (a touch end of their meet): hits there are
         // told apart first by how far each lies past the faces' own domains (row PF2571).
         let touching = self.touching_at(&faces, old)?;
+        let into = self.into_rounds(v);
         let mut targets: Vec<FaceId> = faces.iter().copied().collect();
         targets.sort_by_key(|f| !self.new.contains_key(f));
         // The first crossing places the vertex; a touch (a curve tangent to the surface, as a
@@ -4832,7 +4834,7 @@ impl Work<'_, '_> {
                             self.tol,
                         )
                 });
-                match self.hit_contact(c, &s, (old, run), (&prefer, &touching), corners) {
+                match self.hit_contact(c, &s, (old, run), (&prefer, &touching, &into), corners) {
                     Ok(Some((at, p, HitContact::Crossing))) => {
                         found = Some(p);
                         // The crossing's own parameter, on the run itself: no other occurrence
@@ -5146,7 +5148,7 @@ impl Work<'_, '_> {
         corners: &[Point3; 8],
     ) -> Result<Option<Point3>, LocalError> {
         Ok(self
-            .hit_contact(c, s, (old, None), (prefer.as_slice(), &[]), corners)?
+            .hit_contact(c, s, (old, None), (prefer.as_slice(), &[], &[]), corners)?
             .map(|(_, p, _)| p))
     }
 
@@ -5158,18 +5160,26 @@ impl Work<'_, '_> {
     /// into a round it was tangent to cuts the round's arc, not the circle past it, PF1430).
     /// With `touching`, two moved faces tangent at the vertex ([`Self::touching_at`]), a hit
     /// whose lead in nearness is less than how much farther it lies past those faces' own
-    /// domains gives way first (row PF2571).
+    /// domains gives way first (row PF2571). Beside the ruling of a round that stays, `into` the
+    /// way into its face there ([`Self::into_rounds`]), a hit on the other side of it gives way
+    /// to one on the face's.
     fn hit_contact(
         &mut self,
         c: &Curve,
         s: &Surface,
         (old, run): (Point3, Option<&Extent1d>),
-        (prefer, touching): (&[Point3], &[FaceId]),
+        (prefer, touching, into): (&[Point3], &[FaceId], &[Vec3]),
         corners: &[Point3; 8],
     ) -> Result<Option<(f64, Point3, HitContact)>, LocalError> {
         let Some(mut hits) = self.crossings(c, s, old, corners)? else {
             return Ok(None);
         };
+        if !into.is_empty() && hits.len() > 1 {
+            let faces = |p: Point3| into.iter().all(|&d| (p - old).dot(d) > self.tol);
+            if hits.iter().any(|&(_, p, _)| faces(p)) {
+                hits.retain(|&(_, p, _)| faces(p));
+            }
+        }
         // Where two moved faces touch at the vertex their offsets' meet is near tangent, and
         // the faces' continuations past their sides can meet it again beside it (a second
         // strand joined to the meet's in a V at the continuations' joint, the slot loft's
