@@ -86,11 +86,14 @@ pub(super) fn event(
     // If its disk loses an oblique flat's chord, evaluate the flat
     // against the moved disk with its own support held still.
     if moving.is_none() && d > zone && axis.cross(n).length() <= EPS {
+        // Use the same final disk and support comparison as below.
+        // Subtracting the stroke from an already rounded centre can
+        // classify the same contact differently after a translation.
         for &side in &ends {
             let (q, m) = outward_plane(b.face(side)?)?;
             if m.dot(n) < -EPS
                 && m.cross(n).length() > EPS
-                && wall.height(from, (q, m))[0].mid() + d * m.dot(n) <= 0.5 * zone
+                && wall.height(to, (q, m))[0].mid() <= 0.5 * zone
             {
                 return Some(Event::PastFlat(side));
             }
