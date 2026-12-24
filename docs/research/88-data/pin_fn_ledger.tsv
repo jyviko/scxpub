@@ -43112,7 +43112,7 @@ cad_geom::arc_fit::corner_setback	cad-geom	arc_fit.rs	537	16	?	ported	scx_paths:
 cad_geom::frame::z_frame	cad-geom	frame.rs	135	24	?	unmapped			PI-ledger	new at pin da0f968e06 (repin-c20)
 cad_geom::vec_geom::nearest_point	cad-geom	vec_geom.rs	326	10	?	replaced	scx_algo::geom::datum::nearest_point		PI-ledger	PF5073 12-22 (slice S7, research 107): a point that is not finite is refused, not passed over | was: new at pin da0f968e06 (repin-c20)
 solidcore::boolean::merge::p4::void_sided_cone	solidcore-kernel	boolean/merge/p4.rs	4039	25	boolean	unmapped			PI-ledger	new at pin 040be9a512 (repin-c21)
-solidcore::eval::surface::SurfaceEval::is_foot	solidcore-kernel	eval/surface.rs	497	11	surface	unmapped			PI-ledger	new at pin 040be9a512 (repin-c21)
+solidcore::eval::surface::SurfaceEval::is_foot	solidcore-kernel	eval/surface.rs	497	11	surface	ported	scx_surface::match_side::Surface::is_foot		PI-ledger	PF6087 (solidcore #34649) | was: new at pin 040be9a512 (repin-c21)
 solidcore::intersect::surface_intersector::sphere_span::sphere_span_image_kept	solidcore-kernel	intersect/surface_intersector/sphere_span.rs	125	27	ssi	unmapped			PI-ledger	new at pin 040be9a512 (repin-c21)
 solidcore::intersect::surface_intersector::sphere_span::encode	solidcore-kernel	intersect/surface_intersector/sphere_span.rs	154	9	ssi	unmapped			PI-ledger	new at pin 040be9a512 (repin-c21)
 solidcore::intersect::surface_intersector::sphere_span::decode	solidcore-kernel	intersect/surface_intersector/sphere_span.rs	165	10	ssi	unmapped			PI-ledger	new at pin 040be9a512 (repin-c21)
