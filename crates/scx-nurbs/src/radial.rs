@@ -300,7 +300,9 @@ mod tests {
         let (gap, weight) = c
             .radial_gap(0.0, 1.0, Point3::ORIGIN, Vec3::X, Vec3::Y, 3.0)
             .unwrap_or_else(|| panic!("a gap"));
-        let near = |x: Ivl, want: f64| x.lo <= want && want <= x.hi && x.hi - x.lo < 1e-12;
+        // Rounded outward at every step, from terms of up to 100: some 3e-12 wide, against the 2e-5
+        // and more a caller asks of it (twice the radius by its tolerance).
+        let near = |x: Ivl, want: f64| x.lo <= want && want <= x.hi && x.hi - x.lo < 1e-11;
         assert_eq!((gap.len(), weight.len()), (3, 2));
         for (g, want) in gap.iter().zip([64.0, -64.0, 64.0]) {
             assert!(near(*g, want), "{gap:?}");
