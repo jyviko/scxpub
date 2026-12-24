@@ -118,13 +118,17 @@ fn answer(t: &Traced) -> Marched {
         arm_unread: false,
         found_end: false,
         by_each: Vec::new(),
+        ways: Vec::new(),
         fruitless: Vec::new(),
     }
 }
 
 fn unmet(m: &Marched, t: &TouchEnd, arms: &[ArmSight], tol: f64) -> Unmet {
     let (mut budget, stop) = (Budget::new(1 << 26), Stop::new());
-    m.unmet(t, arms, tol, None, &mut budget, &stop).unwrap()
+    // Read only for an end matched at its disc, which none here is.
+    let [(a, _), (b, _)] = pair(0.1, 0.0, 0.0, 1.0);
+    m.unmet([&a, &b], t, arms, tol, None, &mut budget, &stop)
+        .unwrap()
 }
 
 /// `of` with the polyline through `pts` for its curve, from the node at `pts[0]`: an answer's
@@ -198,7 +202,10 @@ fn a_shallow_arm_from_a_node_on_a_side_is_answered() {
                 }
             }
             let debts: Vec<_> = t.debts().collect();
-            assert_eq!(debts, [], "{shear} {speed} {order}");
+            // The field route owes the corner of its last chart (row PF7608), and no arm is owed.
+            let corner = (speed < 1.0).then_some(Owed::CornerPass);
+            let want: Vec<_> = corner.into_iter().collect();
+            assert_eq!(debts, want, "{shear} {speed} {order}");
             p.swap(0, 1);
         }
     }

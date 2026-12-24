@@ -2020,9 +2020,22 @@ pub(super) fn on_branch(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<bool, Cut> {
+    let allowance = |b: &Branch| tol + b.certificate.curve.to_surfaces().mm();
+    within_of_branch(p, branches, allowance, tol, budget, stop)
+}
+
+/// [`on_branch`], by each branch's `allowance`: whether `p` is no farther from one than that.
+pub(super) fn within_of_branch(
+    p: Point3,
+    branches: &[Branch],
+    allowance: impl Fn(&Branch) -> f64,
+    tol: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, Cut> {
     let mut undecided = false;
     for b in branches {
-        let allowance = tol + b.certificate.curve.to_surfaces().mm();
+        let allowance = allowance(b);
         let (lo, hi) = b.curve.knot_vector().ends();
         let Some(over) = Extent1d::new(lo, hi) else {
             undecided = true;

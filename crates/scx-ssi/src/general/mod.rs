@@ -2050,6 +2050,7 @@ fn settled_to(
     // through a tangent crossing, a double root its seed solve cannot isolate, refused the
     // NURBS pair outright, where the pin reports the crossing and traces the branches
     // through it).
+    let mut unread: Vec<(Point3, f64)> = Vec::new();
     let (mut plans, aside) = if search && rule.samples() {
         // The Sample arm (row PF4337): every pair is set aside and searched from its middles,
         // as the pin searches its leaf pairs (`find_interior_curves_from_node_pairs`) once its
@@ -2115,11 +2116,15 @@ fn settled_to(
                         }
                         // A smooth node holds its reach alone (row PF7767); a corner of both
                         // nets has its own arms, and holds the pair.
-                        Judged::Node(if touch_end::arms([a, b], &t).is_empty() {
+                        let held = if touch_end::arms([a, b], &t).is_empty() {
                             loops::Held::node(&t, pair, tol)
                         } else {
                             loops::Held::Whole
-                        })
+                        };
+                        if let loops::Held::Ball(at, r) = held {
+                            unread.push((at, r));
+                        }
+                        Judged::Node(held)
                     }
                     // A refusal beside a corner end the survey has not met yet: that corner,
                     // found from the knots, proved and kept as the node is when the survey
@@ -2283,6 +2288,7 @@ fn settled_to(
         arm_unread: false,
         found_end: false,
         by_each: Vec::new(),
+        ways: Vec::new(),
         fruitless: Vec::new(),
     };
     let marched = |seeds: &[Seed],
@@ -2343,7 +2349,7 @@ fn settled_to(
     // branches had every seed in the pairs passed over for the node). At most one start an arm a
     // round.
     // perf: a distance to the branches per seed about the node, and per place on an arm.
-    let mut states = arms_held(&m, &by_rim, tol, known.as_deref_mut(), budget, stop)?;
+    let mut states = arms_held([a, b], &m, &by_rim, tol, known.as_deref_mut(), budget, stop)?;
     let mut further: Vec<&Critical> = Vec::new();
     // Whether a start about a node was left as the node's own: owed whatever is marched after.
     let mut passed_beside = false;
@@ -2389,8 +2395,10 @@ fn settled_to(
                 },
             }
         }
-        let lost = states.iter().flat_map(|(_, s)| &s.lost);
-        let lost = lost.map(|&(point, uv)| Seed::found(point, uv, Site::Interior));
+        let lost: Vec<Seed> = (states.iter().flat_map(|(_, s)| &s.lost))
+            .map(|&(point, uv)| Seed::found(point, uv, Site::Interior))
+            .collect();
+        let on_arms: Vec<Point3> = lost.iter().map(|s| s.point).collect();
         lacking.seeds.extend(lost);
         if lacking.seeds.is_empty() && further.is_empty() {
             passed_beside = !lacking.beside.is_empty();
@@ -2409,11 +2417,14 @@ fn settled_to(
             walked: walked.take().unwrap_or_default(),
             marched: core::mem::replace(&mut m, nothing()),
             held: &lacking.held,
+            within: &lacking.within,
+            lost: &on_arms,
+            unread: &unread,
         };
         (m, walked) = marched(&lacking.seeds, &further, Some(from), true, budget)?;
         seeds.append(&mut lacking.seeds);
         nodes.append(&mut further);
-        states = arms_held(&m, &by_rim, tol, known.as_deref_mut(), budget, stop)?;
+        states = arms_held([a, b], &m, &by_rim, tol, known.as_deref_mut(), budget, stop)?;
         if states == was {
             break;
         }
@@ -2492,7 +2503,7 @@ fn settled_to(
     // The arms of a node by a rim: a place of one on no branch is a branch lost. One neither met,
     // nor proved to leave, nor found to run on is owed.
     if remarched {
-        states = arms_held(&m, &by_rim, tol, known, budget, stop)?;
+        states = arms_held([a, b], &m, &by_rim, tol, known, budget, stop)?;
     }
     if passed_beside {
         m.owe_found_end();
@@ -2548,6 +2559,7 @@ fn settled_to(
 /// What the answer `m` lacks of the arms of each node in `by_rim` ([`march::Marched::unmet`]); a
 /// node whose form gives no arms is not read.
 fn arms_held(
+    surfaces: [&Surface; 2],
     m: &march::Marched,
     by_rim: &[(TouchEnd, Option<Vec<march::ArmSight>>)],
     tol: f64,
@@ -2559,7 +2571,9 @@ fn arms_held(
         .iter()
         .map(|(t, arms)| {
             let state = match arms {
-                Some(arms) => m.unmet(t, arms, tol, known.as_deref_mut(), budget, stop)?,
+                Some(arms) => {
+                    m.unmet(surfaces, t, arms, tol, known.as_deref_mut(), budget, stop)?
+                }
                 None => march::Unmet {
                     unread: true,
                     ..march::Unmet::default()

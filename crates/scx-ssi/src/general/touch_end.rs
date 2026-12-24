@@ -119,6 +119,13 @@ impl TouchEnd {
         }
     }
 
+    /// Whether `p`, the point of both surfaces at `uv`, lies in this end's proved disc on the sheets
+    /// the disc is proved on.
+    pub(crate) fn holds(&self, surfaces: [&Surface; 2], uv: [Point2; 2], p: Point3) -> bool {
+        (p - self.point).length() <= self.held
+            && (self.chart.as_ref()).is_some_and(|c| in_charts(surfaces, c, uv))
+    }
+
     /// Whether this end answers for the undecided square of middle `at` and size `size` in the pair
     /// of pieces over `uv`, in the boxes `space`: only where the whole pair lies over the end's
     /// proved disc, on the sheets the disc is proved on. A pair that holds more is halved first, and
@@ -155,6 +162,11 @@ impl TouchEnd {
             Judged::Halve
         }
     }
+}
+
+/// Whether the point at `uv` lies in both of `charts`, on each surface as it is or whole periods on.
+fn in_charts([a, b]: [&Surface; 2], [ca, cb]: &[Extent2d; 2], [ua, ub]: [Point2; 2]) -> bool {
+    in_extent(a, ca, ua).is_some() && in_extent(b, cb, ub).is_some()
 }
 
 /// The refusal `e` of a pair whose stated ends `ends` still owe their arms: [`SsiError::NodeArms`] at the

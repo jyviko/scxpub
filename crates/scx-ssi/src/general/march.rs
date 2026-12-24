@@ -183,7 +183,7 @@ use scx_surface::patch::{Jet, Patch};
 use super::Known;
 use super::loops::{Critical, CriticalKind, Loops, Plan, Seed, Side as RimSide};
 use super::net::up;
-use super::rim_curves::{band, on_branch, stands_for, strip_foot};
+use super::rim_curves::{band, on_branch, stands_for, strip_foot, within_of_branch};
 use super::rims;
 use super::sampled;
 use super::touch_end::{self, Arm, AtRim, Clear, Corner, Hairpin, Strip, TouchEnd};
@@ -421,6 +421,9 @@ pub(crate) struct Marched {
     /// The stated ends whose arms the march has matched one to one with its curves
     /// ([`March::tie`]).
     pub by_each: Vec<Point3>,
+    /// The strips along which such an end's arcs were carried on into its disc, by the end's point
+    /// ([`March::join_by`]).
+    pub ways: Vec<(Point3, Strip)>,
     /// The starts that gave the answer nothing: of an arc dropped whole at its first step, whose
     /// next point lies on a curve already found (`Owed::TraceOnFoundCurve`), and of one no longer
     /// than the resolution.
@@ -435,6 +438,9 @@ pub(crate) struct Lacking<'p> {
     /// Those not told from a found end beside them: a walk may pass them, and an answer that
     /// walks none owes [`Owed::FoundCurveEnd`].
     pub beside: Vec<Seed>,
+    /// Those on a branch by its bound alone, off its curve: a walk may pass them or end there, and
+    /// none starts from them.
+    pub within: Vec<Seed>,
     /// The others.
     pub held: Vec<Seed>,
     /// The contacts and nodes it has no point at.
@@ -482,7 +488,8 @@ impl Marched {
 
     /// What `plans` found and the answer lacks: a seed on no branch, at no node or one of
     /// `touches` and no end of `ends`' own; a contact or node at no point of it. A seed whose
-    /// distance to the branches decides nothing is lacking. One beside an end of `settled` that
+    /// distance to the branches decides nothing is lacking. One on a branch by its bound alone is
+    /// not lacking, and not held as walked ([`Lacking::within`]). One beside an end of `settled` that
     /// the march's own leftover seeds are taken for a point of ([`reaches_found_end`]) is not
     /// told apart from it, and is set aside.
     ///
@@ -532,7 +539,18 @@ impl Marched {
                 &mut out.held
             } else {
                 match on_branch(p, &self.branches, tol, budget, stop) {
-                    Ok(true) => &mut out.held,
+                    // A branch's bound is its worst, beside a node as wide as the node's reach:
+                    // a seed within it and off the curve may be another arm's, which stalls at
+                    // a seed taken for one walked.
+                    // perf: a second distance a seed about a node.
+                    Ok(true) => {
+                        let near = |_: &Branch| NEAR * tol;
+                        match within_of_branch(p, &self.branches, near, tol, budget, stop) {
+                            Ok(true) => &mut out.held,
+                            Ok(false) | Err(rims::Cut::Undecided) => &mut out.within,
+                            Err(rims::Cut::End(e)) => return Err(e),
+                        }
+                    }
                     Ok(false) | Err(rims::Cut::Undecided) => {
                         let inner = [Approach::Above; 2];
                         let normal =
@@ -621,14 +639,18 @@ impl Marched {
     /// by [`reaches_found_end`] alone, which is owed, or else is not accounted for. A stated end
     /// whose arms are matched one to one ([`Self::by_each`]) has each of them leave its proved disc:
     /// that settles the departures, and the places inside the disc, where the curve may pass the
-    /// end by and is carried on to it. It says nothing of how far a branch is held outside, so the
-    /// places beyond the disc are asked for as any other end's.
+    /// end by and is carried on to it. An arc is carried on from a vertex outside the disc, over a
+    /// strip proved to hold one curve alone ([`Self::ways`]): a place over it is on the curve that
+    /// span stands for, where a branch does reach the strip's start. Either holds for the sheets it
+    /// was proved on, by their uv boxes, and not for another that comes back there. Nothing is said of how far a
+    /// branch is held beyond, so every other place is asked for as at any end.
     ///
     /// # Errors
     ///
     /// The budget's and the stop's, from the distances to the branches.
     pub(super) fn unmet(
         &self,
+        surfaces: [&Surface; 2],
         t: &TouchEnd,
         arms: &[ArmSight],
         tol: f64,
@@ -636,9 +658,7 @@ impl Marched {
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Unmet, SsiError> {
-        if self.by_each.contains(&t.point) {
-            return Ok(Unmet::default());
-        }
+        let matched = self.by_each.contains(&t.point);
         let at = |e: &End| {
             matches!(e, End::Node(k) if self.nodes.get(*k)
                 .is_some_and(|n| (n.point - t.point).length() <= NEAR * t.err))
@@ -676,13 +696,26 @@ impl Marched {
                 }
             }
         }
+        let mut ways: Vec<Strip> = Vec::new();
+        for (_, way) in self.ways.iter().filter(|(at, _)| matched && *at == t.point) {
+            match on_branch(way.start(), &self.branches, tol, budget, stop) {
+                Ok(true) => ways.push(*way),
+                Ok(false) | Err(rims::Cut::Undecided) => {}
+                Err(rims::Cut::End(e)) => return Err(e),
+            }
+        }
         let mut out = Unmet::default();
         for (arm, left) in arms.iter().zip(left) {
-            out.unread |= !left && !arm.gone && arm.places.is_empty();
+            out.unread |= !matched && !left && !arm.gone && arm.places.is_empty();
             // The first miss past what the end may take for its own, else the farthest: a walk from
             // a start nearer the end can stall where the branches are close.
             let mut miss: Option<&ArmPlace> = None;
-            for place in &arm.places {
+            let settled = |p: &&ArmPlace| {
+                matched
+                    && (t.holds(surfaces, p.uv, p.point)
+                        || ways.iter().any(|w| w.holds(surfaces, p.uv, p.point)))
+            };
+            for place in arm.places.iter().filter(|p| !settled(p)) {
                 let mut held = on_branch(place.point, &self.branches, tol, budget, stop);
                 if !matches!(held, Ok(true) | Err(rims::Cut::End(_)))
                     && let Some(known) = known.as_deref_mut()
@@ -1398,6 +1431,8 @@ struct March<'a, 'b> {
     alone: Vec<(usize, Strip)>,
     /// The stated ends whose arms each have one of the curves answered ([`Self::all_by_each`]).
     accounted: Vec<usize>,
+    /// The balls the survey left to crossing nodes ([`Going::unread`]).
+    unread: Vec<(Point3, f64)>,
     /// The wedges about each such end proved clear of the curve within its node bound's
     /// reach, in `touch`'s order (row PF2533): no arc joins the end across one.
     clear: Vec<Vec<Clear>>,
@@ -1479,6 +1514,7 @@ impl<'a, 'b> March<'a, 'b> {
             tied: Vec::new(),
             alone: Vec::new(),
             accounted: Vec::new(),
+            unread: Vec::new(),
             clear: Vec::new(),
             corners: Vec::new(),
             sampled_hairpin: false,
@@ -1771,6 +1807,16 @@ pub(crate) struct Going<'s> {
     pub walked: Walked,
     /// Starts the answer holds: an arc may end at one, and none is walked.
     pub held: &'s [Seed],
+    /// Those within a branch's bound and off its curve ([`Lacking::within`]).
+    pub within: &'s [Seed],
+    /// Those of the further seeds shown to be on no branch and on a node's arm: each is walked,
+    /// however near the node.
+    pub lost: &'s [Point3],
+    /// The balls about crossing nodes that the survey left to them unread ([`Held::Ball`], their
+    /// middles and radii): where an arc leaves the extents in one, no seed was sought.
+    ///
+    /// [`Held::Ball`]: super::loops::Held::Ball
+    pub unread: &'s [(Point3, f64)],
 }
 
 /// [`march`], or one gone on with: `seeds` and `nodes` are then the further ones, walked after
@@ -1827,21 +1873,26 @@ pub(crate) fn search(
     let mut branches: Vec<Branch> = Vec::new();
     let mut grazed = Vec::new();
     let mut fruitless = Vec::new();
-    let mut held: &[Seed] = &[];
+    let mut ways = Vec::new();
+    let (mut held, mut within): (&[Seed], &[Seed]) = (&[], &[]);
+    let mut lost: &[Point3] = &[];
     if let Some(going) = from {
         let (old, walked) = (going.marched, going.walked);
         (branches, grazed, fruitless) = (old.branches, old.grazed, old.fruitless);
+        ways = old.ways;
         m.sampled_owed.extend(old.owed);
         m.found_curve_end = old.found_end;
         m.accounted = walked.accounted;
         runs = walked.runs;
         (m.nodes, m.made, m.seeds) = (walked.nodes, walked.made, walked.seeds);
         m.tries = walked.tries;
-        held = going.held;
+        (held, within, lost) = (going.held, going.within, going.lost);
+        m.unread = going.unread.to_vec();
     }
     let (old_runs, old_nodes, old_seeds) = (runs.len(), m.nodes.len(), m.seeds.len());
-    let starts = held.iter().map(|s| (s, true));
-    for (s, walked) in starts.chain(seeds.iter().map(|s| (s, false))) {
+    let first_start = old_seeds + held.len() + within.len();
+    let known = held.iter().map(|s| (s, true));
+    for (s, walked) in known.chain(within.iter().chain(seeds).map(|s| (s, false))) {
         // A seed within a touch end's reach is the end itself: the curve has no tangent
         // there to march along, and the branches through it arrive from the others
         // ([`March::owns`]).
@@ -1948,7 +1999,7 @@ pub(crate) fn search(
     // an arc started from it would end there, short of the edge: it is left to the walks that
     // pass it, or to the last loop, which walks it both ways to the edges (row PF6573).
     let (ends, inside): (Vec<usize>, Vec<usize>) =
-        (old_seeds..m.seeds.len()).partition(|&i| m.seeds.get(i).is_some_and(|s| s.end));
+        (first_start..m.seeds.len()).partition(|&i| m.seeds.get(i).is_some_and(|s| s.end));
     for i in ends.into_iter().chain(inside) {
         let Some(s) = m.seeds.get(i) else { continue };
         let (Some(rim), false) = (s.rim, s.used) else {
@@ -1984,7 +2035,7 @@ pub(crate) fn search(
         }
     }
     // The seeds left: closed loops (or arcs between nodes, marched both ways).
-    for i in old_seeds..m.seeds.len() {
+    for i in first_start..m.seeds.len() {
         let Some(s) = m.seeds.get(i) else { continue };
         if s.used {
             continue;
@@ -2004,7 +2055,7 @@ pub(crate) fn search(
             Cut::Node(n) => m.node_point(n),
             _ => None,
         });
-        if reaches_found_end(m.tol, point, normals, reached) {
+        if !lost.contains(&point) && reaches_found_end(m.tol, point, normals, reached) {
             m.found_curve_end = true;
             continue;
         }
@@ -2075,6 +2126,11 @@ pub(crate) fn search(
             n.uv.swap(0, 1);
         }
     }
+    let new = m.alone.iter().filter_map(|(k, way)| {
+        let t = m.touch.get(*k)?;
+        Some((t.point, *way))
+    });
+    ways.extend(new);
     let marched = Marched {
         branches,
         nodes: out_nodes,
@@ -2093,6 +2149,7 @@ pub(crate) fn search(
             .filter_map(|&k| m.touch.get(k))
             .map(|t| t.point)
             .collect(),
+        ways,
         fruitless,
     };
     Ok((marched, walked))
@@ -2205,19 +2262,21 @@ fn across_touch(st: &State, d: Vec3) -> Vec3 {
 }
 
 /// One of the four arms of a touch end ([`arms_of`]).
+#[derive(Clone, Debug)]
 pub(crate) struct ArmSight {
     /// The unit direction it leaves along.
     way: Vec3,
     /// Proved out of an extent within the end's own reach ([`way_out`]).
     gone: bool,
     /// Meetings of the surfaces found on it inside both extents.
-    places: Vec<ArmPlace>,
+    pub(super) places: Vec<ArmPlace>,
 }
 
 /// A meeting of the two surfaces on an arm of a touch end.
-struct ArmPlace {
-    point: Point3,
-    uv: [Point2; 2],
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct ArmPlace {
+    pub(super) point: Point3,
+    pub(super) uv: [Point2; 2],
     /// Where the march takes a leftover seed for the end's own ([`reaches_found_end`]).
     beside: bool,
 }
@@ -5221,8 +5280,15 @@ impl March<'_, '_> {
                             // windows). The pin's trace ends where it leaves the domain, and so
                             // does this arc. So does one inside a stated end's proved disc, whose
                             // square the survey left to the end: the solved exit is carried on to
-                            // it, or refused, by [`Self::tie`].
-                            if self.rule.starts || self.by_stated(next.p) {
+                            // it, or refused, by [`Self::tie`]. And so does one in a ball the
+                            // survey left to a crossing node (row PF7767).
+                            if self.rule.starts
+                                || self.by_stated(next.p)
+                                || self
+                                    .unread
+                                    .iter()
+                                    .any(|(at, r)| (next.p - *at).length() <= *r)
+                            {
                                 let rim = self.rim_of(&next).unwrap_or(if k == 0 {
                                     Rim::A
                                 } else {
