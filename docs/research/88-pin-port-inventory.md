@@ -161400,3 +161400,12 @@ as written, or at the net's own knots, for one span's. One test each, run on the
   3.6e-7 of 20 and 2.0e-6 of 1001 mm2). `sphere_box` `chamfer_junction_nurbs`, a known failure 1.6 mm3 short, moved by 3.3e-6.
 - A body saved before keeps its missing records until it is rebuilt.
 - sampled: `StripArea` (41), an estimate on the measure, and `FitPastProof` (95), no sampled method: a maker's proof a measure contradicts. retries: none. No pin function was ported.
+
+## PF8533 as built (2026-12-24, PR #442): crossed placement items listed in plainly linked representations
+
+- The two items of an `ITEM_DEFINED_TRANSFORMATION` are the wrong way round in some files; which side lists an item tells. Only the two representations the relationship names were asked, so with the items listed in representations plainly
+  linked to those, a crossed pair put the part at x = -50 for x = 50, without a warning.
+- Now a side is every representation that relationships without a transformation join to the named one (`scx_p21::product::sides`), as in the pin (`plain_link_groups`).
+- Two rules differ from the pin's. A relationship that places a component joins no two representations, nor does another plain link between the same two. The pin joins them, both sides then list the same, and crossed items stay as written.
+- Where links still join the two sides by way of a third representation, the two named ones are asked alone, as before. The pin reads such a file as written.
+- sampled: none. retries: none.
