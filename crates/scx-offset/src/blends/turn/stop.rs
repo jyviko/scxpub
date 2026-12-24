@@ -267,10 +267,12 @@ fn end_rounds<'a>(body: &Brep, c: &Carried, carried: &'a [Carried]) -> Vec<&'a C
         .collect()
 }
 
-/// The corners of `face` where two edges run off it, neither along it. Where a chamfer's rail
-/// meets its round's rail (setback and radius equal on a square section) is one. A face with
-/// four sides can be taken off alone with one such corner, not with two
-/// ([`scx_local::delete_faces`]): a chamfer between two such rounds comes off with them.
+/// The corners of `face` where two edges run off it, neither along it. Where a named chamfer's
+/// rail meets the rail of a round it ends on, as with setback and radius equal on a square
+/// section, is one. The count is a signal for the plan and proves nothing: neither that the
+/// sizes are equal nor that `face` can't be deleted alone, which [`scx_local::delete_faces`]
+/// decides by its runs and ridges. It is there for a chamfer with such a round at each end:
+/// two corners are more than a closure on four runs keeps, and the chamfer comes off with them.
 fn kept_corners(body: &Brep, face: FaceId) -> usize {
     let mut corners = std::collections::BTreeSet::new();
     for u in body.face(face).into_iter().flat_map(scx_brep::Face::uses) {
@@ -318,7 +320,7 @@ pub(super) fn layers<'a>(body: &Brep, carried: &'a [Carried]) -> Result<Layers<'
             c.supports.iter().any(|&f| f != c.face && on.contains(&f))
         };
         // Whether `c` stands on a face of `on`: on a support, or, as a named chamfer, on a
-        // carried round it ends on. A chamfer that comes off only with its rounds
+        // carried round it ends on. A chamfer planned to come off with its rounds
         // ([`kept_corners`]) is of their layer: it stands on what they stand on.
         let depends = |c: &Carried, on: &std::collections::BTreeSet<FaceId>| {
             if supported(c, on) {
