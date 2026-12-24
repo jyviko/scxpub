@@ -87,7 +87,7 @@ use scx_surface::{creased_at, net_turns_back};
 use super::connect::SectionPoint;
 use super::crossing::{Necks, Walls, crossing_alone, named};
 use super::draft::DraftEnd;
-use super::error::{Crossed, End, LoftDefect, LoftError, LoftRefusal};
+use super::error::{End, LoftDefect, LoftError, LoftRefusal};
 use super::grid::{
     Cap, Cells, Flat, Grid, Points, Tip, cap_face, finish_solid, mean, met_columns, snapped_met,
 };
