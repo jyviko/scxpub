@@ -667,3 +667,172 @@ fn the_nearest_point_of_a_trimmed_conic_can_be_a_foot_of_its_own() {
         "{q:?}"
     );
 }
+
+/// Four polynomials of degree two, `c[0] + c[1] t + c[2] t^2` each: x, y, z and the weight.
+type Quadratic = [[f64; 3]; 4];
+
+/// The curve `q` over `[a, a + 1]` on knots that go on past both ends, so that it ends at none of
+/// its control points: they are its blossoms at neighbouring knots. And over the same range on the
+/// end knots alone, its clamped twin.
+fn past_its_ends(q: Quadratic, a: f64) -> [NurbsCurve<3>; 2] {
+    let b = a + 1.0;
+    [
+        [a - 1.0, a - 0.5, a, b, b + 0.5, b + 1.0],
+        [a, a, a, b, b, b],
+    ]
+    .map(|knots| {
+        let at = |i: usize| {
+            let (s, t) = (knots[i], knots[i + 1]);
+            q.map(|c| c[0] + c[1] * (s + t) / 2.0 + c[2] * s * t)
+        };
+        let h = [at(1), at(2), at(3)];
+        let points = h.map(|[x, y, z, w]| [x / w, y / w, z / w]).to_vec();
+        let weights = h.map(|p| p[3]).to_vec();
+        let weights = weights.iter().any(|&w| w != 1.0).then_some(weights);
+        let knots = KnotVector::new(2, knots.to_vec()).unwrap();
+        NurbsCurve::new(knots, points, weights).unwrap()
+    })
+}
+
+fn side_of(c: &NurbsCurve<3>) -> PatchSide {
+    PatchSide::new(Curve::Nurbs(c.clone().into()), c.domain())
+}
+
+/// `(t, t^2, z)`.
+fn parabola(z: f64) -> Quadratic {
+    [
+        [0.0, 1.0, 0.0],
+        [0.0, 0.0, 1.0],
+        [z, 0.0, 0.0],
+        [1.0, 0.0, 0.0],
+    ]
+}
+
+/// Quarter `k` of the unit circle at height `z` over `[0, 1]`: the first is
+/// `(1 - t^2, 2 t) / (1 + t^2)`, each next one a quarter turn on.
+fn quarter(k: usize, z: f64) -> Quadratic {
+    let (mut x, mut y) = ([1.0, 0.0, -1.0], [0.0, 2.0, 0.0]);
+    for _ in 0..k {
+        (x, y) = (y.map(|c| -c), x);
+    }
+    [x, y, [z, 0.0, z], [1.0, 0.0, 1.0]]
+}
+
+/// PF8088: curves that do not end at their control points meet where the curves do. Two pieces of a
+/// parabola, and two quarters of a circle, ruled straight up 10 mm: the area is 10 times the length,
+/// `sqrt(17) + asinh(4) / 4` and pi. One wall where the pieces are one drawn curve, else two; the
+/// clamped twins give the same.
+#[test]
+fn pieces_that_end_at_no_control_point_meet_where_the_curves_do() {
+    let bent = 17.0_f64.sqrt() + 4.0_f64.asinh() / 4.0;
+    let pieces = |round: bool, z: f64, twin: usize| -> Vec<PatchSide> {
+        [0, 1]
+            .map(|k| {
+                let both = if round {
+                    past_its_ends(quarter(k, z), 0.0)
+                } else {
+                    past_its_ends(parabola(z), k as f64)
+                };
+                side_of(&both[twin])
+            })
+            .to_vec()
+    };
+    for (round, length) in [(false, bent), (true, core::f64::consts::PI)] {
+        for twin in [0, 1] {
+            for joined in [None, Some(false), Some(true)] {
+                let section = |z: f64| {
+                    let s = SpaceSection::new(pieces(round, z, twin));
+                    OpenSection::Space(match joined {
+                        Some(j) => s.with_joins(vec![false, j]),
+                        None => s,
+                    })
+                };
+                let m = made(&[section(0.0), section(10.0)]);
+                let walls = if joined == Some(true) { 1 } else { 2 };
+                assert_eq!(m.body.faces().len(), walls, "round {round}, twin {twin}");
+                near(area_of(&m.body), 10.0 * length, 1e-9);
+                for v in m.body.vertices() {
+                    let p = v.point();
+                    let off = if round {
+                        p.x.hypot(p.y) - 1.0
+                    } else {
+                        p.y - p.x * p.x
+                    };
+                    assert!(off.abs() < 1e-12, "a corner off the curve: {p:?}");
+                }
+            }
+            let m = skinned(&[pieces(round, 0.0, twin), pieces(round, 10.0, twin)], 1);
+            assert_eq!(counts(&m.body), ([2, 7, 6], 6));
+            near(area_of(&m.body), 10.0 * length, 1e-9);
+        }
+    }
+}
+
+/// PF8088: one such curve a section, alone: the sheet's corners are the curve's ends.
+#[test]
+fn a_lone_curve_that_ends_at_no_control_point_is_skinned_to_its_ends() {
+    for twin in [0, 1] {
+        let sides = |z: f64| vec![side_of(&past_its_ends(quarter(0, z), 0.0)[twin])];
+        let spaced = |z: f64| OpenSection::Space(SpaceSection::new(sides(z)));
+        for m in [
+            made(&[spaced(0.0), spaced(10.0)]),
+            skinned(&[sides(0.0), sides(10.0)], 1),
+        ] {
+            assert_eq!(counts(&m.body), ([1, 4, 4], 4));
+            near(area_of(&m.body), 5.0 * core::f64::consts::PI, 1e-9);
+        }
+    }
+}
+
+/// PF8088: four quarters of a circle that end at none of their control points close round: the
+/// cylinder's wall of four faces with two rims.
+#[test]
+fn a_ring_of_curves_that_end_at_no_control_point_closes() {
+    for twin in [0, 1] {
+        let ring = |z: f64| -> Vec<PatchSide> {
+            (0..4)
+                .map(|k| side_of(&past_its_ends(quarter(k, z), 0.0)[twin]))
+                .collect()
+        };
+        let m = skinned(&[ring(0.0), ring(10.0)], 1);
+        assert_eq!(counts(&m.body), ([4, 12, 8], 8));
+        near(area_of(&m.body), 20.0 * core::f64::consts::PI, 1e-9);
+    }
+}
+
+/// PF8088, the other way round: control points that meet where the curves do not. The second piece
+/// of the parabola is moved so that its first control point is the first piece's last: the curves
+/// are then apart, and the section is refused.
+#[test]
+fn curves_apart_are_refused_though_their_control_points_meet() {
+    let sides = |z: f64| {
+        let [a, _] = past_its_ends(parabola(z), 0.0);
+        let [b, _] = past_its_ends(parabola(z), 1.0);
+        let (last, first) = (a.points()[2], b.points()[0]);
+        let points = b
+            .points()
+            .iter()
+            .map(|p| core::array::from_fn(|i| p[i] + last[i] - first[i]))
+            .collect();
+        let b = NurbsCurve::new(b.knot_vector().clone(), points, None).unwrap();
+        assert_eq!(a.points()[2], b.points()[0]);
+        vec![side_of(&a), side_of(&b)]
+    };
+    let gap = LoftRefusal::Gap {
+        section: 0,
+        curve: 0,
+    };
+    let spaced = |z: f64| OpenSection::Space(SpaceSection::new(sides(z)));
+    assert_eq!(refused(&[spaced(0.0), spaced(10.0)]), gap);
+    let free = [scx_make::loft::Leave::default(); 2];
+    let sheet = loft_sheet(
+        &[sides(0.0), sides(10.0)],
+        1,
+        free,
+        &mut PlainCx::new().cx(&cx_doc()),
+    );
+    match sheet {
+        Err(MakeError::Loft(LoftError::Refused(r))) => assert_eq!(r, gap),
+        other => panic!("not refused: {other:?}"),
+    }
+}
