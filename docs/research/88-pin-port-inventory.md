@@ -152155,9 +152155,12 @@ what distance, how far the body stands back). The operation states the closure; 
   which turns, it stood off the body.
 - Tapered extrusion (`scx-taper` `extrude/ended.rs`), read off the planned stages. No cap at the span's end: one `Part`, at the highest place. A cap there: an `Arm`
   (inward) or `Opening` (outward) for each place that ends. What the regions above an event leave out is a net of lines and arcs, cut at every joint on it and held
-  once though two walls run along it. Its parts that hang by one end are places that end; what is left between two regions is a neck, whose end splits in two caps, and
-  is not named, bent or cut at a joint or not; what leaves one region and comes back to it (a tray's thin sides, a ring through a pad) ends too. Arcs are read by the
-  angle turned, not along the chord. A place is shown at the middle of its longest stretch. `TaperFaces` and `FootedFaces` hold the warnings.
+  once though two walls run along it. What lies on a simple path from one region to another is a neck, whose end splits in two caps, and is not named, bent or cut at a
+  joint or not, one bridge or several. All else ends: what hangs by one node, a closed frame at the end of an arm too, and what leaves one region and comes back to it
+  (a tray's thin sides, a ring through a pad). Arcs are read by the angle turned, not along the chord. A place is shown at the middle of its longest stretch. `TaperFaces` and `FootedFaces` hold the warnings.
+  Limits, of the warning and not of the body: an arc that comes full turn at the very event where it meets another wall is read as one that ran out, and is not named,
+  since joints that meet do not prove an arc shrank to a point; and two copies of one ridge are known by their ends and their middles within twice the resolution, which
+  bounds nothing along the rest of an arc.
 
 Not yet: face move, face offset, direct moves; the refused rows of D128.
 

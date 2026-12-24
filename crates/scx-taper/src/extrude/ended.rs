@@ -10,11 +10,20 @@
 //! (a hole). A wall that ends at a point between two that go on leaves nothing: its neighbours
 //! meet and the section keeps its end.
 //!
-//! Runs that meet away from the regions above are one *place*. From an end that stands on
-//! no region above, a place runs back to where others join it: an arm or a slot, which ends.
-//! What is left between ends that do stand on them is a neck where they are two regions
-//! (outward: two loops, the openings either side): the end splits, both go on and nothing
-//! ends. Where they are one region, it was a handle, or a wall round a hole, and ends too.
+//! Of the runs that meet away from the regions above, a run on a simple path from one region
+//! to another (outward: from one loop to another, the openings either side) is of a neck: the
+//! end splits, both go on and nothing ends, in one bridge or in several side by side. Every
+//! other run ends, and those that meet are one *place*: an arm or a slot, whatever hangs by
+//! one node, with a closed frame at its far end or a loose one; and a handle, or a wall round
+//! a hole, that leaves one region and comes back to it.
+//!
+//! Two limits of what is read, neither of which changes the body:
+//! - That a wall's joints meet at an event does not prove that the wall shrank to a point. A
+//!   line's did. An arc's may also have come full turn, and it is read as a wall that ran out:
+//!   one that comes full turn at the very event where it meets another wall is not named.
+//! - Two walls that met trace one ridge, so two stretches that share their ends and whose
+//!   middles lie within twice the resolution are taken for its two copies. That tells copies
+//!   apart from other stretches; it is no bound on how far two arcs are apart along the way.
 //!
 //! What is said ([`said`]): where no cap reaches the span's end, the one end asked for is
 //! missed once, at the highest place ([`Ended::Part`]); where one does, each place is a piece
@@ -28,7 +37,7 @@ use scx_brep::{RegionId, VertexId};
 use scx_num::fmath;
 use scx_num::vector2d::Point2;
 use scx_planar::{PieceCarrier, PlanPiece, PlanRef, Segment};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use super::{Build, Closing, Stage, Top};
 
@@ -135,30 +144,45 @@ fn groups(
     out
 }
 
-/// What of `group` hangs by one end alone: its loose ends (nodes not `on` a region above)
-/// taken off, over and over, until none is left.
-fn hanging(runs: &[Run], group: &[usize], on: impl Fn(usize) -> bool) -> BTreeSet<usize> {
-    let mut left: BTreeSet<usize> = group.iter().copied().collect();
-    loop {
-        let uses = |n: usize| {
-            left.iter()
-                .filter_map(|&k| runs.get(k))
-                .flat_map(|r| r.ends)
-                .filter(|&e| e == n)
-                .count()
-        };
-        let loose = left.iter().copied().find(|&k| {
-            runs.get(k)
-                .is_some_and(|r| r.ends.iter().any(|&e| !on(e) && uses(e) == 1))
-        });
-        let Some(k) = loose else { break };
-        left.remove(&k);
+/// The runs of `group` on no simple path from one region above to another, where node `n`
+/// stands on the regions `on[n]`: those one node, or one region, parts from all others.
+fn off_paths(runs: &[Run], group: &[usize], on: &[BTreeSet<(usize, usize)>]) -> BTreeSet<usize> {
+    let mut links: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+    for r in group.iter().filter_map(|&k| runs.get(k)) {
+        let [a, b] = r.ends;
+        links.entry(a).or_default().push(b);
+        links.entry(b).or_default().push(a);
     }
-    group
-        .iter()
-        .copied()
-        .filter(|k| !left.contains(k))
-        .collect()
+    let regions: BTreeSet<_> = links.keys().filter_map(|&n| on.get(n)).flatten().collect();
+    let cuts = links.keys().map(|&n| (Some(n), None));
+    let cuts = cuts.chain(regions.into_iter().map(|r| (None, Some(r))));
+    let mut off = BTreeSet::new();
+    for (node, region) in cuts {
+        // the nodes some region still leads to without the cut
+        let mut led: BTreeSet<usize> = links
+            .keys()
+            .copied()
+            .filter(|&n| {
+                Some(n) != node
+                    && on
+                        .get(n)
+                        .is_some_and(|rs| rs.iter().any(|r| Some(r) != region))
+            })
+            .collect();
+        let mut next: Vec<usize> = led.iter().copied().collect();
+        while let Some(n) = next.pop() {
+            for &m in links.get(&n).into_iter().flatten() {
+                if Some(m) != node && led.insert(m) {
+                    next.push(m);
+                }
+            }
+        }
+        off.extend(group.iter().copied().filter(|&k| {
+            runs.get(k)
+                .is_some_and(|r| !r.ends.iter().any(|e| led.contains(e)))
+        }));
+    }
+    off
 }
 
 /// The runs and the points the regions `above` leave out of the section whose rings are
@@ -178,8 +202,8 @@ fn net(
     for (ring, segs) in rings.iter().enumerate() {
         for (piece, s) in segs.iter().enumerate() {
             let len = s.length(tol).map_or(0.0, |l| l.mid());
-            // a wall whose top's ends meet ran out; an arc's could also have come full turn,
-            // and then its whole circle goes on above
+            // a wall whose top's ends meet ran out; an arc's could also have come full turn
+            // ([module](self), the limits)
             if len <= tol
                 || (dist(s.start(), s.end()) <= tol && !matches!(s, Segment::Circle { .. }))
             {
@@ -209,8 +233,8 @@ fn net(
                 let goes_on = above
                     .iter()
                     .any(|n| n.of.contains(&at) && stands_on(n.seg, mid, tol));
-                // Its other wall ran here first: each stands within `tol` of the place where
-                // they meet, so they are within twice that of each other.
+                // Its other wall ran here first: the middle of each stands within `tol` of the
+                // ridge both trace. No bound on the whole stretch ([module](self), the limits).
                 let from = node(&mut nodes, seg.start(), tol);
                 let to = node(&mut nodes, seg.end(), tol);
                 let held = runs.iter().any(|r| {
@@ -256,23 +280,11 @@ fn places(
                 .collect()
         })
         .collect();
-    let stands = |n: usize| on.get(n).is_some_and(|s| !s.is_empty());
-    let free = |n: usize| !stands(n);
+    let free = |n: usize| on.get(n).is_none_or(BTreeSet::is_empty);
     let mut out: Vec<Vec<usize>> = Vec::new();
     for g in groups(&runs, |_| true, free) {
-        let joins: BTreeSet<_> = g
-            .iter()
-            .filter_map(|&k| runs.get(k))
-            .flat_map(|r| r.ends)
-            .filter_map(|e| on.get(e))
-            .flatten()
-            .collect();
-        if joins.len() < 2 {
-            out.push(g);
-        } else {
-            let off = hanging(&runs, &g, stands);
-            out.extend(groups(&runs, |k| off.contains(&k), free));
-        }
+        let off = off_paths(&runs, &g, &on);
+        out.extend(groups(&runs, |k| off.contains(&k), free));
     }
     let ended: BTreeSet<usize> = out.iter().flatten().copied().collect();
     let apart = |p: Point2| {
