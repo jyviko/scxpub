@@ -977,7 +977,7 @@ mod tests {
         let frame = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
         let c = Cylinder::new(frame, Length::from_mm(5.0), Sense::Forward).unwrap();
         let over = Extent2d::from_bounds(1.0, 0.0, 9.0, 60.0).unwrap();
-        let base = 2.0_f64.powi(30);
+        let base = 1_073_741_824.0; // 2^30
         let round = c.to_nurbs(&over).unwrap();
         let high = KnotVector::new(1, vec![base, base, base + 60.0, base + 60.0]).unwrap();
         assert_eq!(round.knot_vector(ParamAxis::V).knots().len(), 4);
@@ -989,7 +989,7 @@ mod tests {
         )
         .unwrap();
         let net = Surface::Nurbs(Arc::new(net));
-        let off = 2.0_f64.powi(-11);
+        let off = 1.0 / 2048.0;
         for (v, height) in [(base - off, -off), (base + 60.0 + off, 60.0 + off)] {
             let curve = segment([2.0, v], [8.0, v]);
             let at = about(&c, net.point(curve.point(0.5))).1;
