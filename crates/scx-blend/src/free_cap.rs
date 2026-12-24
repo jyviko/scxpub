@@ -69,6 +69,7 @@ use scx_brep::UseGeom;
 use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, FaceSide, VertexId};
 use scx_curve::{Curve, Curve2};
 use scx_num::budget::{Budget, Stop};
+use scx_num::certified::gamma;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::{Extent2d, Hull2d};
 use scx_num::extent3d::Extent3d;
@@ -361,20 +362,28 @@ fn may_hold(body: &Brep, v: VertexId, e: EdgeId, supports: [FaceId; 2]) -> bool 
 /// does to the tolerance, measured in the cap's plane, where the whole net lies so near a plane
 /// (a bound on its control points; the net is kept).
 fn sections_straight(body: &Brep, cap: &Cap) -> bool {
+    let tol = body.resolution().approx().mm();
+    matches!(cap.plane, Surface::Plane(_))
+        && cap.spokes.iter().all(|s| {
+            is_plane(body, s.face)
+                || body.face(s.face).is_some_and(|f| {
+                    !matches!(f.surface(), Surface::Nurbs(_))
+                        || matches!(s.kind, SpokeKind::Split | SpokeKind::Whole)
+                        || net_section_straight(f, cap, tol).is_some()
+                })
+        })
+}
+
+/// The normal of the plane net face `f` lies along ([`near_plane`]) where the net's section by
+/// `cap`'s plane runs along a line to the tolerance, measured in the cap's plane.
+fn net_section_straight(f: scx_brep::Face<'_>, cap: &Cap, tol: f64) -> Option<Vec3> {
     let Surface::Plane(p) = &cap.plane else {
-        return false;
+        return None;
     };
     let n = Vec3::from(p.frame().z());
-    let tol = body.resolution().approx().mm();
-    cap.spokes.iter().all(|s| {
-        is_plane(body, s.face)
-            || body.face(s.face).is_some_and(|f| {
-                !matches!(f.surface(), Surface::Nurbs(_))
-                    || matches!(s.kind, SpokeKind::Split | SpokeKind::Whole)
-                    || near_plane(f, tol)
-                        .is_some_and(|(_, m, off)| off <= tol * m.cross(n).length())
-            })
-    })
+    near_plane(f, tol)
+        .filter(|&(_, m, off)| off <= tol * m.cross(n).length())
+        .map(|(_, m, _)| m)
 }
 
 /// A point and unit normal of the tangent plane at the middle of net face `f`'s uv box, and how
@@ -1039,13 +1048,7 @@ pub(crate) fn on_tangent_plane(
         Ledge::On(junction, n) => {
             let square = corner::cap(body, plan, v, e).ok_or(end)?;
             let tol = body.resolution().approx().mm();
-            // the feet and the vertex hold the cap's whole footprint (the section's arc bends
-            // toward the vertex), so they bound how far the two planes part over it
-            let cap = if within(
-                n,
-                square.spokes.each_ref().map(|s| s.foot - square.point),
-                tol,
-            ) {
+            let cap = if bows(body, &square).is_some_and(|b| within(n, &square, &b, tol)) {
                 square
             } else {
                 let on = corner::CapOn::Tangent(n);
@@ -1064,10 +1067,18 @@ pub(crate) fn on_tangent_plane(
     }
 }
 
-/// Whether the plane of unit normal `n` through a round's end vertex stays within `tol` of
-/// the end's section, which its points `feet` off the vertex bound.
-pub(crate) fn within(n: Vec3, feet: [Vec3; 2], tol: f64) -> bool {
-    feet.iter().all(|f| n.dot(*f).abs() <= tol)
+/// Whether the plane of unit normal `n` through `cap`'s vertex stays within `tol` of `cap` all over
+/// it. The vertex, the feet and the points of its spokes' curves (`bows`) hold the cap in their
+/// hull but for the curves' stray from their chords (the section's arc bends toward the vertex), and
+/// a height over a plane is greatest at a point of the hull. The feet alone do not: a curved spoke
+/// may stand highest between its ends.
+fn within(n: Vec3, cap: &Cap, bows: &[Option<Bow>; 2], tol: f64) -> bool {
+    let sag = Ivl::from(bows.iter().flatten().map(|b| b.sag).fold(0.0, f64::max));
+    cap.spokes
+        .iter()
+        .map(|s| s.foot)
+        .chain(bows.iter().flatten().flat_map(|b| b.points.iter().copied()))
+        .all(|q| (Ivl::from(reach_along(n, q, cap.point).mag()) + sag).hi <= tol)
 }
 
 /// The ledge's plane where the round of `e` ends at `v` on it ([`on_tangent_plane`]): the end
@@ -2588,28 +2599,16 @@ fn triangle(body: &Brep, e: EdgeId, cap: &Cap, bounded: bool) -> Option<Triangle
 }
 
 /// Whether each spoke of `cap` that is no edge, which runs across its support from the vertex to
-/// the foot, is clear of that face's other edges (row BL38a): their boxes, or where `bounded`
-/// ([`proved_by`]) and the spoke is straight the edges themselves ([`beside`]).
+/// the foot, is clear of that face's other edges ([`Across`], row `BL38a`).
 fn spokes_alone(body: &Brep, e: EdgeId, cap: &Cap, bounded: bool, bows: &[Option<Bow>; 2]) -> bool {
-    let tol = body.resolution().approx().mm();
-    // a net's section by the cap's plane is held to its spoke only by this (row PF7781)
-    let straight = bounded && sections_straight(body, cap);
     let alone = |s: &Spoke, bow: &Option<Bow>| {
-        let ends = [cap.point, s.foot];
-        let (points, reach) = match bow {
-            Some(b) => (b.points.as_slice(), tol + b.sag),
-            None => (ends.as_slice(), tol),
-        };
-        let seg = Extent3d::hull(points.iter().copied())?.expanded(reach)?;
         let face = body.face(s.face)?;
-        let alone = face.loops().flat_map(scx_brep::Loop::uses).all(|u| {
-            let g = u.edge();
-            g.id() == e
-                || g.id() == s.next
-                || g.bounding_box().is_some_and(|b| b.intersect(seg).is_none())
-                || (bounded && bow.is_none() && beside(face, ends, &u, tol, straight))
-        });
-        Some(alone)
+        let across = Across::of(body, cap, s, bow.as_ref(), bounded)?;
+        Some(
+            face.loops()
+                .flat_map(scx_brep::Loop::uses)
+                .all(|u| u.edge().id() == e || u.edge().id() == s.next || across.clear_of(&u)),
+        )
     };
     cap.spokes
         .iter()
@@ -2618,62 +2617,123 @@ fn spokes_alone(body: &Brep, e: EdgeId, cap: &Cap, bounded: bool, bows: &[Option
         .all(|(s, bow)| alone(s, bow) == Some(true))
 }
 
-/// Whether the edge of use `u` of face `f` stays farther than `tol` from the spoke across it along
-/// the segment `seg`: a line of `f`'s plane, along the one or square to the other, parts the two.
-/// `f` is a plane, or where `straight` a net lying along one ([`near_plane`], row `PF7781`): there
-/// the spoke is the net's section by the cap's plane, which strays from `seg` by up to twice the
-/// tolerance where [`sections_straight`] holds of the cap (`straight`).
-///
-/// The edge is all of it: its curve ([`curve_hull`]) and its end vertices, grown by the largest
-/// of its own record, theirs and the use's. Points stand no nearer than they look along a unit
-/// direction, whichever is taken.
-fn beside(
-    f: scx_brep::Face<'_>,
-    seg: [Point3; 2],
-    u: &scx_brep::Use<'_>,
-    tol: f64,
-    straight: bool,
-) -> bool {
-    let (n, stray) = match f.surface() {
-        Surface::Plane(p) => (Vec3::from(p.frame().z()), 0.0),
-        Surface::Nurbs(_) if straight => match near_plane(f, tol) {
-            Some((_, n, _)) => (n, 2.0 * tol),
-            None => return false,
-        },
-        _ => return false,
-    };
-    let g = u.edge();
-    let Some(mut held) = curve_hull(g) else {
-        return false;
-    };
-    let ends = [g.start(), g.end()];
-    held.extend(ends.iter().map(|v| v.point()));
-    let by = |r: Option<&scx_num::cert::Recorded>| r.map_or(0.0, |r| r.acc.length().mm());
-    let grow = [
-        g.accuracy(),
-        u.bound(),
-        ends[0].accuracy(),
-        ends[1].accuracy(),
-    ]
-    .into_iter()
-    .map(by)
-    .fold(0.0, f64::max);
-    let room = tol + stray + grow;
-    let chord = [ends[0].point(), ends[1].point()];
-    let span = |q: &[Point3], m: Vec3| {
-        q.iter()
-            .map(|&x| (x - seg[0]).dot(m))
-            .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), x| {
-                (lo.min(x), hi.max(x))
-            })
-    };
-    [seg, chord].into_iter().any(|[a, b]| {
-        n.cross(b - a).normalized().is_some_and(|m| {
-            let ((a, b), (x, y)) = (span(&seg, m.as_vec()), span(&held, m.as_vec()));
-            x - b > room || a - y > room
-        })
-    })
+/// A spoke across its support, as the support's edges are held off it ([`spokes_alone`]).
+#[derive(Debug, Clone)]
+struct Across {
+    /// Points whose hull holds the spoke to `reach` less the tolerance.
+    points: Vec<Point3>,
+    /// How far from the points' hull an edge must stay: the tolerance, with how far the
+    /// support's section by the cap's plane may stray from that hull.
+    reach: f64,
+    /// The normal of the plane the support lies along, where its edges are read along the
+    /// directions of that plane too.
+    normal: Option<Vec3>,
+    /// The body's resolution: what a record not given stands for at an edge or a vertex.
+    zone: f64,
 }
+
+impl Across {
+    /// Spoke `s` of `cap` with its curve `bow`. Its section strays from it by nothing on a plane, by
+    /// the curve's sag on a curved support, by the tolerance where that curve was read as a line, and
+    /// by up to twice the tolerance on a net lying along a plane ([`net_section_straight`], row
+    /// `PF7781`). `None` on any other net: nothing holds its section to the spoke.
+    fn of(body: &Brep, cap: &Cap, s: &Spoke, bow: Option<&Bow>, bounded: bool) -> Option<Self> {
+        let res = body.resolution();
+        let tol = res.approx().mm();
+        let f = body.face(s.face)?;
+        let (normal, stray) = match (f.surface(), bow) {
+            (_, Some(b)) => (None, b.sag),
+            (Surface::Plane(p), None) => (Some(Vec3::from(p.frame().z())), 0.0),
+            (Surface::Nurbs(_), None) => (Some(net_section_straight(f, cap, tol)?), 2.0 * tol),
+            _ => (None, tol),
+        };
+        Some(Self {
+            points: bow.map_or_else(|| vec![cap.point, s.foot], |b| b.points.clone()),
+            reach: tol + stray,
+            normal: normal.filter(|_| bounded),
+            zone: res.zone().mm(),
+        })
+    }
+
+    /// Whether the edge of use `u` is proved to stay farther than `reach` from the spoke: a
+    /// direction parts the two, a coordinate one, or in the support's plane one square to the
+    /// spoke or to the edge's chord. Points stand no nearer than they look along a unit direction,
+    /// whichever is taken.
+    ///
+    /// The edge is all of it: its curve and its end vertices, grown by the largest of their
+    /// records, and by the use's record past that, as its image on the support is what bounds the
+    /// face. An edge or a vertex with no record is held within the resolution only; a use with
+    /// none is exact but for rounding.
+    fn clear_of(&self, u: &scx_brep::Use<'_>) -> bool {
+        let g = u.edge();
+        let by = |r: Option<&scx_num::cert::Recorded>, or: f64| {
+            Ivl::from(r.map_or(or, |r| r.acc.length().mm()))
+        };
+        let ends = [g.start(), g.end()];
+        let own = [g.accuracy(), ends[0].accuracy(), ends[1].accuracy()]
+            .into_iter()
+            .map(|r| by(r, self.zone).hi)
+            .fold(0.0, f64::max);
+        let chord = ends.map(scx_brep::Vertex::point);
+        let room = Ivl::from(self.reach) + Ivl::from(own) + by(u.bound(), 0.0);
+        let parted = |held: &[Point3], m: Vec3| {
+            let Some(&o) = self.points.first() else {
+                return false;
+            };
+            let span = |q: &[Point3]| {
+                q.iter()
+                    .map(|&q| reach_along(m, q, o))
+                    .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), x| {
+                        (lo.min(x.lo), hi.max(x.hi))
+                    })
+            };
+            // the points' own rounding (a curve's cut to its piece), and the direction's length's
+            let size = held
+                .iter()
+                .chain(&self.points)
+                .map(|q| q.to_vec().length())
+                .fold(0.0, f64::max);
+            let room = (room + Ivl::from(gamma(POINT_ROUNDING) * size)).hi;
+            let ((a, b), (x, y)) = (span(&self.points), span(held));
+            (Ivl::from(x) - Ivl::from(b)).lo > room || (Ivl::from(a) - Ivl::from(y)).lo > room
+        };
+        let with_ends = |mut held: Vec<Point3>| {
+            held.extend(chord);
+            held
+        };
+        let boxed = match g.shape() {
+            EdgeShape::Collapsed => Some(Vec::new()),
+            EdgeShape::Curve { .. } => g.curve_box().map(|b| b.corners().to_vec()),
+        };
+        let axes = [
+            Vec3::new(1.0, 0.0, 0.0),
+            Vec3::new(0.0, 1.0, 0.0),
+            Vec3::new(0.0, 0.0, 1.0),
+        ];
+        if let Some(held) = boxed.map(with_ends)
+            && axes.into_iter().any(|m| parted(&held, m))
+        {
+            return true;
+        }
+        let (Some(n), Some(held)) = (self.normal, curve_hull(g).map(with_ends)) else {
+            return false;
+        };
+        let spoke = [self.points.first(), self.points.last()].map(Option::<&Point3>::copied);
+        let [Some(a), Some(b)] = spoke else {
+            return false;
+        };
+        [[a, b], chord].into_iter().any(|[a, b]| {
+            n.cross(b - a)
+                .normalized()
+                .is_some_and(|m| parted(&held, m.as_vec()))
+        })
+    }
+}
+
+/// Operations, at the most, in a coordinate of a curve's point or of a control point of its piece
+/// ([`gamma`]): two cuts of a spline of degree under 32, each a few to a level, and the weights'
+/// quotient.
+const POINT_ROUNDING: usize = 512;
 
 /// Points whose hull holds the curve of edge `g` over its interval: a line's ends, a spline of
 /// positive weights' control points for that piece, else its box's corners. `None` for an edge
@@ -2719,7 +2779,7 @@ const CHORDS: usize = 4096;
 impl Bow {
     /// `curve` over `over` by chords it is proved to stray from by at most half of `tol`: a
     /// piece of a spline of positive weights lies in the hull of its control points, so no
-    /// farther from its chord than the farthest of them. `None` where it is not proved so within
+    /// farther from its chord than the farthest of them, with the rounding of both. `None` where it is not proved so within
     /// [`CHORDS`] chords.
     fn along(curve: &Curve, over: Extent1d, tol: f64) -> Option<Self> {
         // the curve's own points, its parameter apart: only where they lie is read
@@ -2732,7 +2792,7 @@ impl Bow {
             let ends = [*held.first()?, *held.last()?];
             let off = held
                 .iter()
-                .map(|&q| off_segment(q, ends))
+                .map(|&q| off_segment(q, ends) + gamma(POINT_ROUNDING) * q.to_vec().length())
                 .fold(0.0, f64::max);
             if off <= 0.5 * tol {
                 sag = sag.max(off);
@@ -5038,7 +5098,7 @@ mod tests {
     }
 
     /// Row `PF7781`: a spoke across a flat net from its corner is clear of the slanted edge opposite,
-    /// whose box holds it, up to that edge and four tolerances short of it; never where it reaches or
+    /// whose box holds it, up to that edge and five tolerances short of it; never where it reaches or
     /// crosses the edge, nor on a net bowed off its plane by more than the tolerance.
     #[test]
     fn a_spoke_across_a_net_is_read_against_the_lines_of_its_edges() {
@@ -5061,21 +5121,24 @@ mod tests {
             // the edge is x + z = 10
             for (short, clear) in [
                 (3.0, true),
-                (5.0 * tol, true),
-                (2.0 * tol, false),
+                // the tolerance, the section's two and the edge's own resolution, two more
+                (5.1 * tol, true),
+                (4.9 * tol, false),
                 (-1.0, false),
             ] {
                 let k = 5.0 - short * core::f64::consts::FRAC_1_SQRT_2;
                 let spoke = [Point3::new(0.0, 0.0, 0.0), Point3::new(k, 0.0, k)];
+                let cap = across(&body, f.id(), spoke);
+                let read = |bounded: bool| {
+                    Across::of(&body, &cap, &cap.spokes[0], None, bounded)
+                        .map(|a| a.clear_of(&slanted))
+                };
                 assert_eq!(
-                    beside(f, spoke, &slanted, tol, true),
-                    clear && flat,
+                    read(true),
+                    flat.then_some(clear),
                     "bow {bow}, {short} short of the edge"
                 );
-                assert!(
-                    !beside(f, spoke, &slanted, tol, false),
-                    "a net whose section is not held to the spoke"
-                );
+                assert_ne!(read(false), Some(true), "read by its box alone");
             }
         }
     }
@@ -5110,21 +5173,19 @@ mod tests {
                 .flat_map(scx_brep::Loop::uses)
                 .find(|u| u.edge().id() == id)
                 .unwrap();
-            beside(
-                f,
-                [a + m * (off * tol), b + m * (off * tol)],
-                &u,
-                tol,
-                false,
-            )
+            let cap = across(body, face, [a, b].map(|q| q + m * (off * tol)));
+            Across::of(body, &cap, &cap.spokes[0], None, true)
+                .unwrap()
+                .clear_of(&u)
         };
         // into the face from the edge
         let mid = plain.face(face).unwrap().surface_box().unwrap();
         let d = (b - a) * 0.1;
         let to = mid.min().midpoint(mid.max()) - a;
         let m = (to - d * to.dot(d)).normalized().unwrap().as_vec();
-        assert!(read(&plain, m, 1.1), "straight");
-        assert!(!read(&plain, m, 0.9), "straight, too near");
+        // the tolerance, and the resolution an edge with no record is held within: two more
+        assert!(read(&plain, m, 3.1), "straight");
+        assert!(!read(&plain, m, 2.9), "straight, too near");
         let with = |points: [Point3; 3], record: Option<f64>| {
             let knots = scx_nurbs::KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
             let points = points.map(|p| [p.x, p.y, p.z]).to_vec();
@@ -5143,20 +5204,187 @@ mod tests {
             draft.finish(&doc).map_err(|u| u.cause).unwrap().0
         };
         let half = a + (b - a) * 0.5;
-        // the middle 0.45 of the tolerance nearer, 0.65 from the spoke at 1.1
+        // the middle 0.45 of the tolerance nearer
         let bowed = with([a, half + m * (0.9 * tol), b], None);
-        assert!(!read(&bowed, m, 1.1), "bowed toward the spoke");
-        assert!(read(&bowed, m, 2.0), "bowed, clear all along");
+        assert!(!read(&bowed, m, 3.1), "bowed toward the spoke");
+        assert!(read(&bowed, m, 4.0), "bowed, clear all along");
         // the curve 1.8 tolerances nearer than its vertices, 0.7 from the spoke at 2.5
         let shift = m * (1.8 * tol);
         let moved = with([a + shift, half + shift, b + shift], Some(1.8));
-        assert!(read(&plain, m, 2.5), "on its vertices");
-        assert!(!read(&moved, m, 2.5), "off its vertices");
+        assert!(read(&plain, m, 3.5), "on its vertices");
+        assert!(!read(&moved, m, 3.5), "off its vertices");
         assert!(!read(&moved, m, 4.5), "off its vertices, within its record");
         assert!(
             read(&moved, m, 5.0),
             "off its vertices, clear by its record too"
         );
+    }
+
+    /// A cap on the plane that holds `spoke` and the normal of face `f`, its spoke 0 running across
+    /// `f` along `spoke`. Its other spoke is an edge's, and no edge of `f` is the round's or the
+    /// next one but the first.
+    fn across(body: &Brep, f: FaceId, spoke: [Point3; 2]) -> Cap {
+        let face = body.face(f).unwrap();
+        let g = face.uses().next().unwrap().edge();
+        let mid = face.uv_box().unwrap().mid();
+        let up = face.surface().normal(mid, [Approach::Above; 2]).unwrap();
+        let along = spoke[1] - spoke[0];
+        let frame = scx_num::frame::Frame::new(spoke[0], along.cross(*up), along).unwrap();
+        let one = Spoke {
+            face: f,
+            foot: spoke[1],
+            t: 0.0,
+            next: g.id(),
+            kind: SpokeKind::Lean,
+        };
+        let split = Spoke {
+            kind: SpokeKind::Split,
+            ..one
+        };
+        Cap {
+            vertex: g.start().id(),
+            edge: g.id(),
+            point: spoke[0],
+            spokes: [one, split],
+            plane: Surface::Plane(scx_surface::Plane::new(frame)),
+            on: None,
+            tilted: false,
+            wall: None,
+            sides: [face.shell(FaceSide::Front).id(); 2],
+            retried: Vec::new(),
+        }
+    }
+
+    /// Row `PF7662` (t2 1243D): a spoke is held off an edge's trim as every record states it, by the
+    /// edge's box too. The spoke runs along `y = 0` of a sheet, on a plane and on a flat net, below
+    /// an edge along `y = top` whose image bows down to it within the use's record, or whose end
+    /// vertex is held only by a wide one. The edge's box, grown by its own record, stands clear of
+    /// the spoke's in every case refused here.
+    #[test]
+    fn a_spoke_is_held_off_an_edge_by_its_use_s_and_its_vertices_records() {
+        use scx_brep::Document;
+        use scx_num::cert::{Basis, Recorded};
+        use scx_num::units::{Accuracy, Length};
+        use std::sync::Arc;
+        let doc = Document::default();
+        let tol = doc.resolution().approx().mm();
+        // `y` is the net's second parameter, from -5 to 5; a plane's parameters are the lengths
+        let plane = Surface::Plane(scx_surface::Plane::new(scx_num::frame::Frame::WORLD));
+        let net = patch(1, 1, |i, j| [[0.0, 10.0][i], [-5.0, 5.0][j], 0.0]);
+        let alone = |on_net: bool, top: f64, used: Option<f64>, end: Option<f64>| {
+            let (s, scale) = if on_net {
+                (net.clone(), 0.1)
+            } else {
+                (plane.clone(), 1.0)
+            };
+            let at = [
+                (0.0, -4.0),
+                (10.0, -4.0),
+                (10.0, top * tol),
+                (0.0, top * tol),
+            ]
+            .map(|(x, y)| {
+                if on_net {
+                    Point2::new(x * scale, (y + 5.0) * scale)
+                } else {
+                    Point2::new(x, y)
+                }
+            });
+            let bow = used.map_or(0.0, |r| -0.999 * r * tol * scale);
+            let bounds = [used.map(|r| r * tol), None];
+            let mut body = straight_edged(s, &at, Some((2, Vec2::new(0.0, bow))), bounds, &[]);
+            if let Some(r) = end {
+                let v = body
+                    .vertices()
+                    .find(|v| v.point().distance(Point3::new(10.0, top * tol, 0.0)) < 1e-9)
+                    .unwrap()
+                    .id();
+                let mut draft = body.edit();
+                draft.vertex_mut(v).unwrap().accuracy = Some(Arc::new(Recorded {
+                    acc: Accuracy::new(Length::from_mm(r * tol)).unwrap(),
+                    basis: Basis::Measured,
+                }));
+                body = draft.finish(&doc).map_err(|u| u.cause).unwrap().0;
+            }
+            let f = body.faces().next().unwrap().id();
+            let cap = across(
+                &body,
+                f,
+                [Point3::new(1.0, 0.0, 0.0), Point3::new(9.0, 0.0, 0.0)],
+            );
+            let read = |bounded| spokes_alone(&body, cap.edge, &cap, bounded, &[None, None]);
+            assert_eq!(read(true), read(false), "{on_net} {top} {used:?} {end:?}");
+            read(true)
+        };
+        // the tolerance and the resolution on a plane, the section's two tolerances more on a net
+        for (on_net, least) in [(false, 3.0), (true, 5.0)] {
+            assert!(!alone(on_net, least - 0.1, None, None), "{on_net}");
+            assert!(alone(on_net, least + 0.1, None, None), "{on_net}");
+            // the image comes within half the tolerance on the plane
+            assert!(!alone(on_net, 4.0, Some(3.5), None), "{on_net}, the use's");
+            assert!(
+                !alone(on_net, least + 1.4, Some(1.5), None),
+                "{on_net}, the use's"
+            );
+            assert!(
+                alone(on_net, least + 1.6, Some(1.5), None),
+                "{on_net}, the use's"
+            );
+            // a wider record of one end vertex in place of the resolution
+            assert!(
+                !alone(on_net, least + 2.9, None, Some(5.0)),
+                "{on_net}, an end's"
+            );
+            assert!(
+                alone(on_net, least + 3.1, None, Some(5.0)),
+                "{on_net}, an end's"
+            );
+        }
+    }
+
+    /// Row `PF7662` (t2 1243D): a plane leaning about the line of a cap's vertex and foot is level
+    /// with both, and stands highest over the middle of the curve the spoke takes between them: read
+    /// there, not at the feet, and with the curve's stray from its chords.
+    #[test]
+    fn a_plane_level_at_the_feet_leans_off_a_curved_spoke_s_middle() {
+        use scx_brep::Document;
+        use scx_num::units::Length;
+        use scx_testkit::bodies::made;
+        let block = made::block(
+            &scx_num::frame::Frame::WORLD,
+            [Length::from_mm(10.0); 3],
+            &Document::default(),
+        )
+        .unwrap()
+        .body;
+        let tol = block.resolution().approx().mm();
+        let f = block.faces().next().unwrap().id();
+        let mut cap = across(
+            &block,
+            f,
+            [Point3::new(0.0, 0.0, 0.0), Point3::new(2.0, 0.0, 0.0)],
+        );
+        cap.spokes[1].foot = Point3::new(1.0, -0.1, 0.0);
+        // half a circle of radius 1 from the vertex to the foot, its top at y = 1
+        let centre = scx_num::frame::Frame::new(
+            Point3::new(1.0, 0.0, 0.0),
+            Vec3::new(0.0, 0.0, 1.0),
+            Vec3::new(1.0, 0.0, 0.0),
+        )
+        .unwrap();
+        let arc = scx_curve::Circle::new(centre, Length::from_mm(1.0), Sense::Forward).unwrap();
+        let half = Extent1d::new(0.0, core::f64::consts::PI).unwrap();
+        let bow = Bow::along(&Curve::Circle(arc), half, tol).expect("chords");
+        assert!(bow.sag > 0.0 && bow.sag <= 0.5 * tol);
+        let lean = |a: f64| Vec3::new(0.0, a * tol, 1.0).normalized().unwrap().as_vec();
+        let straight = [None, None];
+        let curved = [Some(bow.clone()), None];
+        // 1.5 tolerances at the top of the arc, 0.15 at the foot
+        assert!(within(lean(1.5), &cap, &straight, tol));
+        assert!(!within(lean(1.5), &cap, &curved, tol));
+        // the chords' stray counts: at the tolerance less half of it the points alone would pass
+        assert!(within(lean(1.0 - 1.1 * bow.sag / tol), &cap, &curved, tol));
+        assert!(!within(lean(1.0 - 0.5 * bow.sag / tol), &cap, &curved, tol));
     }
 
     /// Row `PF7662`: a cap whose spoke is the arc of the rounded plate it stands on is proved over
