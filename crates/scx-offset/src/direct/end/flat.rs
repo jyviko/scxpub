@@ -10,10 +10,13 @@ use scx_num::interval::Ivl;
 use scx_num::vector3d::{Point3, Vec3};
 use support::{Round, Side, Wall};
 
+pub(super) mod net;
 mod ring;
 mod support;
 
 pub(super) enum Event {
+    /// The flat ends on a net, which may stand for a cylinder.
+    Net,
     /// As `Gone`, with the wall's seam joined again where the flat was.
     Rejoined(Box<scx_brep::Draft>, Option<Removed>),
     /// No chord is left. Unless the plane is known to miss the wall, the
@@ -168,7 +171,7 @@ pub(super) fn event(
     id: FaceId,
     from: Side,
     to: Side,
-    d: f64,
+    (d, recovered): (f64, bool),
     moving: Option<(FaceId, Side)>,
     tick: &mut dyn FnMut() -> Option<()>,
 ) -> Option<Event> {
@@ -187,6 +190,7 @@ pub(super) fn event(
         }
         let g = b.face(edge.fins().find(|f| f.face != id)?.face)?;
         match g.surface() {
+            Surface::Nurbs(_) if moving.is_none() && d > 0. => return Some(Event::Net),
             Surface::Torus(_) if moving.is_none() => {
                 return ring::restore(b, id, g, [from, to], d, tick);
             }
@@ -344,7 +348,7 @@ pub(super) fn event(
     if !change && !gone && moving.is_some() {
         return None;
     }
-    if !change && !gone && !shared_tip(b, id, tick)? {
+    if !change && !gone && !recovered && !shared_tip(b, id, tick)? {
         return lift(b, id, up, d, (&wall, to), round, tick);
     }
     // Other flats must miss the entire swept segment. A point cut
