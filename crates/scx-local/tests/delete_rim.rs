@@ -2,7 +2,8 @@
 //! A flat deleted from a round bar gives the bar back with the same edges wherever the bar
 //! stands: no vertex is left where the kept and the grown arc of one circle meet, and the ones
 //! that are corners, or a split the caller made, stay. Two arcs that make up a whole rim the
-//! wall's seam ends on are left as two where their pcurves differ, everywhere alike.
+//! wall's seam ends on are left as two on a cylinder where their pcurves differ, everywhere
+//! alike; on a cone whose other rim is whole they close.
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
 use crate::common;
@@ -187,7 +188,7 @@ fn cone() -> (Brep, f64) {
 #[test]
 fn a_cone_s_flat_deleted_is_the_same_everywhere() {
     let (whole, full) = cone();
-    everywhere("cone", &flat(&whole, 6.0, 0.0), one_split(&whole), full);
+    everywhere("cone", &flat(&whole, 6.0, 0.0), counts(&whole), full);
 }
 
 /// Over the lower rim alone, ending in a hyperbola on the wall: one arc grows over the gap.
