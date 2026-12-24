@@ -19,8 +19,9 @@
 //! 46283.185307 and A 9 faces 23141.592654 at 10, both sections (its probe, 12-17). The free
 //! block's full round (no floor) is `full_round_past::both_sections_build_the_full_round_at_half_the_width`.
 //!
-//! Just short of the full round (row `PF5241`) the strip left of the inner face is consumed
-//! for both sections alike.
+//! Just short of the full round (rows `PF5241`, `PF7192`) the strip left of the inner face goes
+//! where the round holds the edge left in its place: always for the circle, for the G2 round only
+//! within the resolution.
 
 #![allow(
     clippy::unwrap_used,
@@ -239,21 +240,28 @@ fn past_the_full_round_on_the_floor_names_a_size_that_builds() {
     assert!((v - Shape::A.want(fits)).abs() < 1e-8, "{v}");
 }
 
-/// Row `PF5241`: just short of the full round the inner face is a strip narrower than the
-/// insert's reach (`2 (10 - r)`: 2e-5 at 9.99999, 1e-5 at 9.999995), which is consumed, the
-/// two rounds' rails made one edge. A G2 round's sheet ends at its own rail, so the kept rail
-/// stands off the other round by the strip's width; G2 refused there (`Loop`) where the circle,
-/// whose cylinder runs on past its rail, built. Both sections build the pin's counts (A 9
-/// faces, U 12) at the closed form (the pin's A at 9.99999: 23141.594370).
+/// Rows `PF5241`, `PF7192`: just short of the full round the inner face is a strip narrower than the
+/// insert's reach (`2 (10 - r)`: 2e-5 at 9.99999, 1e-5 at 9.999995), and both sections build at the
+/// closed form (the pin's A at 9.99999: 23141.594370). The circle's cylinder runs on past its rail
+/// and holds the other round's edge, so the strip goes and the two rails are one edge (A 9 faces, U
+/// 12, the pin's). A G2 round's sheet ends at its own rail: that edge would be off it by the strip's
+/// width, 2e-5 where 1e-5 is allowed, so the strip stays, a face for each pillar.
 #[test]
-fn a_strip_narrower_than_the_reach_is_consumed_for_both_sections() {
+fn a_strip_narrower_than_the_reach_goes_only_where_the_round_holds_its_edge() {
     assert!((Shape::A.want(9.999_99) - 23_141.594_370).abs() < 1e-6);
-    for (shape, faces) in [(Shape::A, 9), (Shape::U, 12)] {
+    for (shape, one, pillars) in [(Shape::A, 9, 1), (Shape::U, 12, 2)] {
         for r in [9.999_99, 9.999_995] {
             for s in [Section::Circle, G2] {
                 let got =
                     round(shape, r, s).unwrap_or_else(|e| panic!("{shape:?} {r} {s:?}: {e:?}"));
-                assert_eq!(got.done.body.faces().count(), faces, "{shape:?} {r} {s:?}");
+                let b = &got.done.body;
+                let faces = if s == G2 { one + pillars } else { one };
+                assert_eq!(b.faces().count(), faces, "{shape:?} {r} {s:?}");
+                let doc = Document::with_resolution(b.resolution());
+                let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+                let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+                let found = scx_check::check(b, &mut cx, Scope::Full).unwrap().list;
+                assert!(found.is_empty(), "{shape:?} {r} {s:?}: {found:?}");
                 let v = sound_volume(&got);
                 // the mass's relative accuracy, and each consumed strip's region (one per
                 // pillar): at most its width square over its length, as the rounds leave the
@@ -268,5 +276,26 @@ fn a_strip_narrower_than_the_reach_is_consumed_for_both_sections() {
                 assert!((v - want).abs() < tol, "{shape:?} {r} {s:?}: {v} vs {want}");
             }
         }
+    }
+}
+
+/// Row `PF7192`: one pillar's G2 rounds with the strip 2e-5 and 1.4e-5 wide: it stays, and the full
+/// check finds nothing and leaves nothing open. At 6e-6, within the resolution, it goes.
+#[test]
+fn a_g2_strip_over_the_resolution_stays_and_one_under_it_goes() {
+    for (r, faces) in [(9.999_99, 10), (9.999_993, 10), (9.999_997, 9)] {
+        let got = round(Shape::A, r, G2).unwrap_or_else(|e| panic!("{r}: {e:?}"));
+        let b = &got.done.body;
+        assert_eq!(b.faces().count(), faces, "{r}");
+        let doc = Document::with_resolution(b.resolution());
+        let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let found = scx_check::check(b, &mut cx, Scope::Full).unwrap();
+        assert!(found.list.is_empty(), "{r}: {:?}", found.list);
+        if faces == 10 {
+            assert!(found.undecided.is_empty(), "{r}: {:?}", found.undecided);
+        }
+        let v = sound_volume(&got);
+        assert!((v - Shape::A.want(r)).abs() < 1e-7, "{r}: {v}");
     }
 }

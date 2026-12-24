@@ -3471,7 +3471,7 @@ fn ready(
     for (end, ((((slot, cap), kind), t), v)) in at.zip([verts.0, verts.1]).enumerate() {
         if cap
             && kind == Some(CornerKind::End(EndKind::Open))
-            && open_on_free_edges(body, run, e, v, t, 4.0 * tol + run.bound()).is_err()
+            && open_on_free_edges(body, run, e, v, t, run.one_point(tol)).is_err()
         {
             *slot = crate::corner::open_end(body, run, (e, v, end), tol, budget, stop)?;
         }
@@ -3516,13 +3516,13 @@ fn ready(
                 match on {
                     // the foot on a side edge is where the rail leaves its face: the two
                     // agree to the rail's own bound
-                    Some((face, _)) if !(past * rate >= -(4.0 * tol + run.bound())) => {
+                    Some((face, _)) if !(past * rate >= -(run.one_point(tol))) => {
                         return Err(GeomError::EndPlane { edge: e, face });
                     }
                     // an open end's rail crosses the free edges' plane where it leaves its
                     // face across its free edge: the two agree to the rail's own bound
                     None if cut.is_some() => {
-                        if !(past * rate >= -(4.0 * tol + run.bound())) {
+                        if !(past * rate >= -(run.one_point(tol))) {
                             return Err(GeomError::OpenOffSection { edge: e, vertex: v });
                         }
                     }
@@ -3568,7 +3568,7 @@ fn ready(
         let Some(f) = crate::runout::end_face(body, plan, v, e) else {
             continue;
         };
-        let reach = 4.0 * tol + run.bound();
+        let reach = run.one_point(tol);
         for (k, (r, traced)) in runs.iter_mut().zip(run.ends()).enumerate() {
             // a rail stopped on a real edge past its side edge's far end: not continued across
             // it, the End of mixed convexity refused naming its fit (row PF1095)
@@ -3745,7 +3745,7 @@ fn ready(
         run,
         [verts.0, verts.1],
         &mut runs,
-        4.0 * tol + run.bound(),
+        run.one_point(tol),
         budget,
     )?;
     seam_runs(&mut runs, seams);
@@ -3924,7 +3924,7 @@ fn ready(
                     Some(OpenEnd::Hermite(_, toward)) => return Ok(EndAt::OpenHermite(v, toward)),
                     None => {}
                 }
-                open_on_free_edges(body, run, e, v, t, 4.0 * tol + run.bound())?;
+                open_on_free_edges(body, run, e, v, t, run.one_point(tol))?;
                 return Ok(EndAt::Open(v, t));
             }
             return Ok(EndAt::Capped(v, t, cliff.get(end).copied().flatten()));
@@ -4079,7 +4079,7 @@ fn ready(
                                 _ => {}
                             }
                         }
-                        let reach = 4.0 * tol + run.bound();
+                        let reach = run.one_point(tol);
                         let others = plan.corner(v).map_or(&[][..], crate::Corner::others);
                         let ends = [ta, tb];
                         uncertified_end(body, run, (v, others), f, ends, reach, budget, stop)?
@@ -6763,7 +6763,7 @@ impl Ctx<'_> {
         let Some(vx) = self.body.vertex(v) else {
             return Ok(at);
         };
-        let reach = 4.0 * self.tol + self.run.bound();
+        let reach = self.run.one_point(self.tol);
         let seam_of_f = |x: EdgeId| {
             self.body
                 .edge(x)
@@ -8172,7 +8172,7 @@ impl Ctx<'_> {
         budget.charge(1)?;
         let e = self.sole();
         let refused = GeomError::RunOut { edge: e, face: f };
-        let reach = 4.0 * self.tol + self.run.bound();
+        let reach = self.run.one_point(self.tol);
         let full = self.round_cut(
             surface,
             round_box(surface, rails).as_ref(),
@@ -8327,7 +8327,7 @@ impl Ctx<'_> {
         let mut re = re;
         let continued;
         let mut surface = surface;
-        let reach = 4.0 * self.tol + self.run.bound();
+        let reach = self.run.one_point(self.tol);
         // an end edge whose curve passes through its rail's end (row `PF2040`,
         // `Crossed::through`) meets the round there: the rail's face is left whole (row
         // `BL14j` below), and the crossing search is not asked. Only the first edge can meet
@@ -9339,7 +9339,7 @@ impl Ctx<'_> {
 
     /// How far a rib's end may lie from a rail's end.
     fn rib_reach(&self) -> f64 {
-        crate::insert::vertex_reach(self.tol, self.run.bound())
+        self.run.one_point(self.tol)
     }
 
     /// Refuses as [`GeomError::PastFace`] where end face `f`'s cut runs past it and a rail
@@ -9563,7 +9563,7 @@ impl Ctx<'_> {
         let Some((dom, ends)) = self.rib_feet(surface, re, fs, p, budget)? else {
             return Ok(None);
         };
-        let reach = 4.0 * self.tol + self.run.bound();
+        let reach = self.run.one_point(self.tol);
         let tol = march.tol;
         // a tangent end's rib is solved from that end outward (row `PT11d`), else marched, two
         // near-tangent ends the cut is proved to join by that proof (row PF7001); a
@@ -9759,7 +9759,7 @@ impl Ctx<'_> {
             return Ok(false);
         };
         let tol = self.res.approx().mm();
-        let reach = 4.0 * self.tol + self.run.bound();
+        let reach = self.run.one_point(self.tol);
         match crate::rib_march::chord_between(surface, fs, dom, ends, tol, reach, budget) {
             Ok(_) => return Ok(true),
             Err(Miss::Exhausted(x)) => return Err(GeomError::Exhausted(x)),
@@ -12062,7 +12062,7 @@ fn stopped_past(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<(), GeomError> {
-    let reach = 4.0 * tol + run.bound();
+    let reach = run.one_point(tol);
     let Some(&t_v) = tv.get(end) else {
         return Ok(());
     };
@@ -12901,7 +12901,7 @@ fn crest_at(
     // the rib reach at the crest's station: the run's bound there, not over the whole run
     // (row PF1599: a loose span far along the run does not blur the cap at its end)
     let at_end = if end == 0 { over.min() } else { over.max() };
-    let reach = 4.0 * tol + run.bound_at(at_end);
+    let reach = crate::insert::vertex_reach(tol, run.reaching(tol, run.bound_at(at_end)));
     let ek = body
         .vertex(vertex)
         .ok_or(refused)?

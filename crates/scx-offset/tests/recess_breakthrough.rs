@@ -227,7 +227,7 @@ fn a_direct_offset_short_of_the_ball_keeps_the_chamfer_whole() {
 }
 
 /// A crossing the input already has is not the edit's: the chamfer standing through the recess
-/// (the local edit alone leaves it so), then the far side face moved, which touches neither.
+/// (its support alone replaced leaves it so), then the far side face moved, which touches neither.
 /// Moving the chamfer itself on that body is asked, and refused.
 #[test]
 fn a_direct_edit_elsewhere_is_not_refused_for_the_input_s_crossing() {
@@ -236,7 +236,15 @@ fn a_direct_edit_elsewhere_is_not_refused_for_the_input_s_crossing() {
     let cx = &mut pc.cx(&doc);
     let (body, lid) = stock(cx);
     let d = d_rim() + 1e-2;
-    let crossed = scx_local::move_faces(&body, &[lid], Motion::Offset(mm(d)), cx)
+    // The support alone replaced: the move itself takes the ball into account (PF7149).
+    let old = body.face(lid).unwrap().surface().clone();
+    let Surface::Plane(p) = &old else {
+        panic!("{old:?}");
+    };
+    let n = p.frame().z().as_vec();
+    let out = if n.x + n.y > 0.0 { n } else { -n };
+    let to = old.transformed(&Affine::translation(out * d)).unwrap().0;
+    let crossed = scx_local::replace_faces(&body, &[(lid, to)], cx)
         .unwrap()
         .body;
     let c = scx_check::check(&crossed, cx, scx_check::Scope::Full).unwrap();

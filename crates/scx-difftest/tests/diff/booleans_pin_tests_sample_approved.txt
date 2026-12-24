@@ -180,7 +180,7 @@ pin_tests/pt-220eb2bb0e05f806#0 built pin=built -
 pin_tests/pt-22331c24d0b9bbcc#0 built pin=built -
 pin_tests/pt-223fc278b71045b7#0 built pin=built -
 pin_tests/pt-2256523a92a9294b#0 built pin=built -
-pin_tests/pt-22b6c54426851c00#0 built pin=built owed=TraceMargin
+pin_tests/pt-22b6c54426851c00#0 built pin=built -
 pin_tests/pt-22cb206bfa5783d3#0 built pin=built -
 pin_tests/pt-233acf00e6262fa7#0 built pin=built -
 pin_tests/pt-2383b7f80c49a605#0 built pin=built -
@@ -408,7 +408,7 @@ pin_tests/pt-4acf19e45119428c#0 built pin=built -
 pin_tests/pt-4ae54ea324c0878b#0 built pin=built -
 pin_tests/pt-4af23d1219aa8dbc#0 built pin=built -
 pin_tests/pt-4b49c330bc84be52#0 built pin=built -
-pin_tests/pt-4b7e94e88c3e9631#0 built pin=built owed=TraceMargin
+pin_tests/pt-4b7e94e88c3e9631#0 built pin=built -
 pin_tests/pt-4b9909677875a1f4#0 built pin=built -
 pin_tests/pt-4bb0214b7750f06f#0 built pin=built -
 pin_tests/pt-4bb6f097a4978b95#0 built pin=built -
@@ -878,7 +878,7 @@ pin_tests/pt-a3fae123b80bb861#0 built pin=built -
 pin_tests/pt-a44e9226dadeb664#0 built pin=built -
 pin_tests/pt-a4a42217ea08738b#0 built pin=built -
 pin_tests/pt-a4da173db4256799#0 built pin=built -
-pin_tests/pt-a4dc1789043a69bb#0 built pin=built owed=TraceMargin
+pin_tests/pt-a4dc1789043a69bb#0 built pin=built -
 pin_tests/pt-a533f09de2c8a4d2#0 built pin=built -
 pin_tests/pt-a57b99b2c6cc43cc#0 built pin=built -
 pin_tests/pt-a5a41bbe16b0c842#0 built pin=built -
@@ -1295,7 +1295,7 @@ pin_tests/pt-f9dd8278bf7c726e#0 built pin=built -
 pin_tests/pt-fa2b0c5a152ef55f#0 built pin=built -
 pin_tests/pt-fa401199e2a07f04#0 built pin=built -
 pin_tests/pt-fa434d49db96f46d#0 built pin=built -
-pin_tests/pt-fa8591741137dd18#0 built pin=built owed=TraceMargin
+pin_tests/pt-fa8591741137dd18#0 built pin=built -
 pin_tests/pt-fab58d27e3514f15#0 built pin=built -
 pin_tests/pt-fb26a51afaa83614#0 built pin=built -
 pin_tests/pt-fb37e264ba5f936f#0 built pin=built -

@@ -109,6 +109,7 @@ pub fn no_body(case: &Case, n: &NotMade) -> (String, String) {
         Some(Node::Tapered(_)) => "Tapered extrusion",
         Some(Node::Extruded(_) | Node::Raised(_)) => "Extrusion",
         Some(Node::Loft(_)) => "Loft",
+        Some(Node::Railed(_)) => "Railed loft",
         Some(Node::Swept(_)) => "Sweep",
         Some(Node::Revolved(_)) => "Revolve",
         Some(Node::Turned(_)) => "Turned copy",

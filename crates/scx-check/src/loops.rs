@@ -2260,6 +2260,9 @@ fn two<'a>(
         }
         return Ok(());
     }
+    if matches!(lies, Lies::Off) && nested(a.curve, b.curve) {
+        return Ok(());
+    }
     if budget.charge(2).is_err() {
         out.undecided.push(starved(f, a, b, mm));
         return Ok(());
@@ -2271,6 +2274,22 @@ fn two<'a>(
     };
     report(f, &pair, (crossings, open), out);
     Ok(())
+}
+
+/// Whether two circles do not meet: the points of the second are between `r2 - d` and `r2 + d`
+/// from the first's centre, `d` the centres' distance, and the first's all at `r1`. The rims of a
+/// ring 2e-5 wide at a radius of 12200 (PF7887) are parted so at once, and by no number of
+/// boxes this search takes.
+fn nested(a: &Curve, b: &Curve) -> bool {
+    let (Curve::Circle(a), Curve::Circle(b)) = (a, b) else {
+        return false;
+    };
+    let (p, q) = (a.frame().origin(), b.frame().origin());
+    let (r1, r2) = (a.radius().mm(), b.radius().mm());
+    // a point of either is written within some ulps of its centre's coordinates and radius
+    let far = [p, q].map(|c| c.x.abs().max(c.y.abs()).max(c.z.abs()));
+    let slack = 16.0 * f64::EPSILON * (far[0].max(far[1]) + r1.max(r2));
+    (r1 - r2).abs() > p.distance(q) + slack
 }
 
 fn starved(f: Face<'_>, a: &Bound<'_>, b: &Bound<'_>, allowed: Length) -> Undecided {

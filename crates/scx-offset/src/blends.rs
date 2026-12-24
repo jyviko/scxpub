@@ -2219,18 +2219,20 @@ fn made_between(body: &Brep, moved: &Brep, changes: &Changes, [a, b]: [FaceId; 2
         body.edge(e)
             .is_some_and(|e| e.fins().any(|n| n.face == a) && e.fins().any(|n| n.face == b))
     };
-    // A support is itself in `moved`, or the faces made from it where the move built it
-    // anew (a contracting draft's sweep, whose inner wall is the drafted face by lineage), or
-    // the face that took it in (a floor raised onto the top beside it, one face there:
-    // `passes::joined`, row PF3484).
+    // A support is itself in `moved`, every piece of it where the move cut it (it keeps its id
+    // on one alone: a top moved down into a bore, the pin's #38016, row PF7862), or the faces
+    // made from it where the move built it anew (a contracting draft's sweep, whose inner wall
+    // is the drafted face by lineage), or the face that took it in (a floor raised onto the top
+    // beside it, one face there: `passes::joined`, row PF3484).
     let now = |f: FaceId| -> Vec<FaceId> {
-        if moved.face(f).is_some() {
-            return vec![f];
-        }
-        changes
-            .faces
-            .kept(f)
-            .into_iter()
+        let went = if moved.face(f).is_none() {
+            changes.faces.kept(f)
+        } else if let Some(cut) = changes.faces.split_of(f) {
+            cut.pieces.clone()
+        } else {
+            vec![f]
+        };
+        went.into_iter()
             .filter(|&g| moved.face(g).is_some())
             .collect()
     };

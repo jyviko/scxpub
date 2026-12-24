@@ -864,6 +864,7 @@ fn a_step_cut_on_one_axis_is_cut_again_only_where_its_shorter_prediction_leaves_
     use super::{ExtensionClip, ExtensionLimit, clip_to_domains};
     let doms = [[[0.0, 8.0], [0.0, 8.0]], [[0.0, 4.0], [0.0, 4.0]]];
     let at = [[6.0, 4.0], [1.0, 1.0]];
+    let none = |_: f64| false;
     let lim = |support, axis, upper| {
         Some(ExtensionLimit {
             support,
@@ -872,7 +873,14 @@ fn a_step_cut_on_one_axis_is_cut_again_only_where_its_shorter_prediction_leaves_
         })
     };
     // support 0 alone: u cuts 4 to 2, v (rate 1.5) then reaches 7: inside
-    let c = clip_to_domains(doms, at, [[10.0, 10.0], [3.0, 9.0]], 4.0, [true, false]);
+    let c = clip_to_domains(
+        doms,
+        at,
+        [[10.0, 10.0], [3.0, 9.0]],
+        4.0,
+        [true, false],
+        none,
+    );
     assert_eq!(
         c,
         ExtensionClip {
@@ -881,7 +889,14 @@ fn a_step_cut_on_one_axis_is_cut_again_only_where_its_shorter_prediction_leaves_
         }
     );
     // both: support 1's v (rate 2) over the step of 2 left reaches 5: cut to 1.5 at v = 4
-    let c = clip_to_domains(doms, at, [[10.0, 10.0], [3.0, 9.0]], 4.0, [true, true]);
+    let c = clip_to_domains(
+        doms,
+        at,
+        [[10.0, 10.0], [3.0, 9.0]],
+        4.0,
+        [true, true],
+        none,
+    );
     assert_eq!(
         c,
         ExtensionClip {
@@ -890,7 +905,14 @@ fn a_step_cut_on_one_axis_is_cut_again_only_where_its_shorter_prediction_leaves_
         }
     );
     // support 1 alone: u (rate 0.5) reaches 3 over 4, inside; v cuts 4 to 1.5
-    let c = clip_to_domains(doms, at, [[10.0, 10.0], [3.0, 9.0]], 4.0, [false, true]);
+    let c = clip_to_domains(
+        doms,
+        at,
+        [[10.0, 10.0], [3.0, 9.0]],
+        4.0,
+        [false, true],
+        none,
+    );
     assert_eq!(
         c,
         ExtensionClip {
@@ -901,15 +923,36 @@ fn a_step_cut_on_one_axis_is_cut_again_only_where_its_shorter_prediction_leaves_
     // a reverse march, the same rates over the step -4: support 0's u reaches 2 (inside), its
     // v 4 - 1.5 * 4 = -2: cut to -8/3 at v = 0; support 1's u then reaches 1 - 0.5 * 8/3 =
     // -1/3: cut to -2 at u = 0; its v then 1 - 2 * 2 = -3: cut to -1/2 at v = 0
-    let c = clip_to_domains(doms, at, [[2.0, -2.0], [-1.0, -7.0]], -4.0, [true, true]);
+    let c = clip_to_domains(
+        doms,
+        at,
+        [[2.0, -2.0], [-1.0, -7.0]],
+        -4.0,
+        [true, true],
+        none,
+    );
     assert!((c.h + 0.5).abs() < 1e-12, "{c:?}");
     assert_eq!(c.limit, lim(1, 1, false));
     // support 0 alone backward: only its v cuts
-    let c = clip_to_domains(doms, at, [[2.0, -2.0], [-1.0, -7.0]], -4.0, [true, false]);
+    let c = clip_to_domains(
+        doms,
+        at,
+        [[2.0, -2.0], [-1.0, -7.0]],
+        -4.0,
+        [true, false],
+        none,
+    );
     assert!((c.h + 8.0 / 3.0).abs() < 1e-12, "{c:?}");
     assert_eq!(c.limit, lim(0, 1, false));
     // no support clipped: whole
-    let c = clip_to_domains(doms, at, [[10.0, 10.0], [3.0, 9.0]], 4.0, [false, false]);
+    let c = clip_to_domains(
+        doms,
+        at,
+        [[10.0, 10.0], [3.0, 9.0]],
+        4.0,
+        [false, false],
+        none,
+    );
     assert_eq!(
         c,
         ExtensionClip {
@@ -917,6 +960,50 @@ fn a_step_cut_on_one_axis_is_cut_again_only_where_its_shorter_prediction_leaves_
             limit: None
         }
     );
+}
+
+/// Row PF7426: a bound that stands too near is passed over by itself, not with its support.
+/// One support, both its upper bounds at 1, from (0, 0) toward (2, 1.25): `u` would cut the step
+/// at 0.5, `v` at 0.8. Passing over the cuts short of 0.6 leaves `v`'s, and so does a start
+/// already past `u`'s bound, whose own cut is 0. The other support is cut on as before.
+#[test]
+fn a_bound_passed_over_leaves_the_others_of_its_support() {
+    use super::{ExtensionLimit, clip_to_domains};
+    let doms = [[[-1.0, 1.0], [-1.0, 1.0]]; 2];
+    let far = [[0.0, 0.0], [0.0, 0.0]];
+    let near = |h: f64| h.abs() < 0.6;
+    let v = |support, upper| {
+        Some(ExtensionLimit {
+            support,
+            axis: 1,
+            upper,
+        })
+    };
+    // each support in turn, forward and back
+    for (support, which) in [(0, [true, false]), (1, [false, true])] {
+        for (dir, upper) in [(1.0, true), (-1.0, false)] {
+            let mut ahead = far;
+            ahead[support] = [2.0 * dir, 1.25 * dir];
+            let c = clip_to_domains(doms, far, ahead, dir, which, |_| false);
+            assert_eq!(c.h, 0.5 * dir, "{support} {dir}");
+            let c = clip_to_domains(doms, far, ahead, dir, which, near);
+            assert!((c.h - 0.8 * dir).abs() < 1e-15, "{support} {dir}: {c:?}");
+            assert_eq!(c.limit, v(support, upper), "{support} {dir}");
+            // the step before ended past u's bound: its cut is 0, and v's stands 0.7 on
+            let mut at = far;
+            at[support] = [1.1 * dir, 0.125 * dir];
+            ahead[support] = [3.1 * dir, 1.375 * dir];
+            let c = clip_to_domains(doms, at, ahead, dir, which, |_| false);
+            assert_eq!(c.h, 0.0, "{support} {dir}");
+            let c = clip_to_domains(doms, at, ahead, dir, which, near);
+            assert!((c.h - 0.7 * dir).abs() < 1e-15, "{support} {dir}: {c:?}");
+            assert_eq!(c.limit, v(support, upper), "{support} {dir}");
+        }
+    }
+    // support 0's u passed over, support 1's v cuts
+    let c = clip_to_domains(doms, far, [[2.0, 0.0], [0.0, 1.25]], 1.0, [true; 2], near);
+    assert!((c.h - 0.8).abs() < 1e-15, "{c:?}");
+    assert_eq!(c.limit, v(1, true));
 }
 
 /// Row PF5642: the pin grows its base surface's whole natural domain
