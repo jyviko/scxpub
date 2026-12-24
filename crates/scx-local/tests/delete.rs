@@ -2511,3 +2511,223 @@ fn a_near_tangent_flat_does_not_become_the_seam_of_a_healed_cone() {
         }
     }
 }
+
+/// A 40 x 30 x 5 plate with a pin (r 5, 10 high, on the origin) whose top edge is chamfered by 1,
+/// its top at z 15: the chamfer's apex is at z 19.
+fn chamfered_pin() -> Brep {
+    let p = [
+        (0.0, 4.0),
+        (5.0, 4.0),
+        (5.0, 14.0),
+        (4.0, 15.0),
+        (0.0, 15.0),
+    ]
+    .map(|(x, y)| Point2::new(x, y));
+    let segs = (0..p.len())
+        .map(|i| Segment::line(p[i], p[(i + 1) % p.len()]))
+        .collect();
+    let plate = block_at([-20.0, -15.0, 0.0], [40.0, 30.0, 5.0]);
+    combine(&plate, &turned(segs, 0.0), BooleanOp::Union)
+}
+
+/// The pin's top alone.
+fn pin_top(b: &Brep) -> Vec<FaceId> {
+    let top = faces_in(b, ext([-4.0, -4.0, 15.0], [4.0, 4.0, 15.0]));
+    assert_eq!(top.len(), 1);
+    top
+}
+
+/// The cone the tip adds over the chamfered pin's top: radius 4, 4 high.
+const TIP: f64 = 64.0 * std::f64::consts::PI / 3.0;
+
+/// `part` with a wall on its plate, 15 to 20 along x from `foot` up to `top`, and a slab from the
+/// wall over to `slab[0]`, from `slab[1]` up to `top`: an overhang of the part's own.
+fn under_a_slab(part: &Brep, slab: [f64; 2], foot: f64, top: f64) -> Brep {
+    let wall = block_at([15.0, -15.0, foot], [5.0, 30.0, top - foot]);
+    let over = block_at(
+        [slab[0], -15.0, slab[1]],
+        [20.0 - slab[0], 30.0, top - slab[1]],
+    );
+    let walled = combine(part, &wall, BooleanOp::Union);
+    combine(&walled, &over, BooleanOp::Union)
+}
+
+/// `b` moved by `turn`; its faces keep their ids.
+fn turned_in_space(b: &Brep, turn: Option<scx_num::math::Affine>) -> Brep {
+    turn.map_or_else(
+        || b.clone(),
+        |t| {
+            with_cx(|cx| {
+                let mut draft = b.edit();
+                draft.transform(&t, cx.doc).unwrap();
+                draft.finish(cx.doc).unwrap().0
+            })
+        },
+    )
+}
+
+/// Row PF8107: the box of a tip run on to its apex is held in the frame the check of the part's
+/// other faces reads. A chamfered pin's top deleted under a roof or beside a slab of the part's
+/// own that the tip would run into is refused, and under a roof over the apex it is built, as
+/// built and turned in space.
+#[test]
+fn a_tip_is_not_run_into_the_part_however_the_part_is_turned() {
+    let pin = chamfered_pin();
+    let mut wrong = Vec::new();
+    for (roof, clear) in [
+        ([-20.0, 18.0], false),
+        ([-20.0, 16.0], false),
+        ([-20.0, 18.97], false),
+        ([-20.0, 19.03], true),
+        ([1.0, 16.0], false),
+        ([2.99, 16.0], false),
+    ] {
+        let b = under_a_slab(&pin, roof, 5.0, 21.0);
+        let top = pin_top(&b);
+        for turn in [None].into_iter().chain(pf5621_turns().map(Some)) {
+            let b = turned_in_space(&b, turn);
+            let added = delete(&b, &top).map(|d| vol(&d.body) - vol(&b));
+            let ok = match &added {
+                Ok(v) => clear && (v - TIP).abs() < 1e-6,
+                Err(_) => !clear,
+            };
+            if !ok {
+                wrong.push((roof, turn.is_some(), added));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// The same for a ball's flat run on over its pole: the ball of radius 5 on a stem, cut flat 3 over
+/// its centre, under a roof a tenth into its top or a tenth clear of it.
+#[test]
+fn a_ball_s_flat_is_not_run_into_a_roof_however_the_part_is_turned() {
+    let p = |x: f64, y: f64| Point2::new(x, y);
+    let segs = vec![
+        Segment::line(p(0.0, -11.0), p(3.0, -11.0)),
+        Segment::line(p(3.0, -11.0), p(3.0, -4.0)),
+        Segment::arc(p(0.0, 0.0), p(3.0, -4.0), p(4.0, 3.0), Sense::Forward),
+        Segment::line(p(4.0, 3.0), p(0.0, 3.0)),
+        Segment::line(p(0.0, 3.0), p(0.0, -11.0)),
+    ];
+    let plate = block_at([-20.0, -15.0, -12.0], [40.0, 30.0, 4.0]);
+    let ball = combine(&plate, &turned(segs, 0.0), BooleanOp::Union);
+    let cap = 52.0 * std::f64::consts::PI / 3.0;
+    let mut wrong = Vec::new();
+    for (roof, clear) in [(4.9, false), (5.1, true)] {
+        let b = under_a_slab(&ball, [-20.0, roof], -8.0, 8.0);
+        let flat = faces_in(&b, ext([-4.0, -4.0, 3.0], [4.0, 4.0, 3.0]));
+        assert_eq!(flat.len(), 1);
+        for turn in [None].into_iter().chain(pf5621_turns().map(Some)) {
+            let b = turned_in_space(&b, turn);
+            let added = delete(&b, &flat).map(|d| vol(&d.body) - vol(&b));
+            let ok = match &added {
+                Ok(v) => clear && (v - cap).abs() < 1e-6,
+                Err(_) => !clear,
+            };
+            if !ok {
+                wrong.push((roof, turn.is_some(), added));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// Row PF8107's wrong body: a pin of radius 10 chamfered to a top of radius 2 at z 15, its apex at
+/// 17, under a roof of the part's own at 16. Its top deleted must be refused wherever the part
+/// stands: in these five places (point on the axis, axis, angle), 5 of 375 in 6,000 tried, the tip
+/// was built whole, `8 pi / 3`, half its height in the roof.
+#[test]
+fn a_wide_pin_s_tip_is_not_built_into_a_roof_wherever_the_part_stands() {
+    let p = [
+        (0.0, 4.0),
+        (10.0, 4.0),
+        (10.0, 7.0),
+        (2.0, 15.0),
+        (0.0, 15.0),
+    ]
+    .map(|(x, y)| Point2::new(x, y));
+    let segs = (0..p.len())
+        .map(|i| Segment::line(p[i], p[(i + 1) % p.len()]))
+        .collect();
+    let plate = block_at([-20.0, -15.0, 0.0], [40.0, 30.0, 5.0]);
+    let pin = combine(&plate, &turned(segs, 0.0), BooleanOp::Union);
+    let b = under_a_slab(&pin, [-20.0, 16.0], 5.0, 21.0);
+    let top = faces_in(&b, ext([-2.0, -2.0, 15.0], [2.0, 2.0, 15.0]));
+    assert_eq!(top.len(), 1);
+    assert!(delete(&b, &top).is_err());
+    for (at, axis, angle) in [
+        (
+            [
+                0.787_631_888_804_185_6,
+                -42.838_816_426_272_72,
+                -16.463_000_009_802_712,
+            ],
+            [
+                -0.389_026_288_265_079_35,
+                -0.012_309_231_542_481_536,
+                -0.244_641_710_159_811_18,
+            ],
+            5.989_807_265_732_58,
+        ),
+        (
+            [
+                -31.766_478_546_447_598,
+                -16.509_282_759_429_645,
+                -28.482_775_874_509_35,
+            ],
+            [
+                0.350_257_467_037_367_7,
+                0.365_879_924_430_227_54,
+                0.060_770_620_425_737_33,
+            ],
+            0.219_786_564_780_676_04,
+        ),
+        (
+            [
+                -31.942_278_442_744_776,
+                21.890_017_720_050_846,
+                -6.605_138_637_418_420_4,
+            ],
+            [
+                0.388_511_865_785_634,
+                -0.157_978_881_588_272_1,
+                -0.191_492_546_611_549_69,
+            ],
+            5.981_316_130_740_493,
+        ),
+        (
+            [
+                -5.092_543_952_096_284_5,
+                23.743_718_750_824_37,
+                6.036_151_040_109_091,
+            ],
+            [
+                0.494_535_487_670_059_17,
+                0.173_992_462_693_571_05,
+                0.020_262_328_426_712_717,
+            ],
+            5.226_947_732_985_66,
+        ),
+        (
+            [
+                9.820_064_332_955_202,
+                -3.514_521_572_643_394_3,
+                7.580_169_472_888_643_5,
+            ],
+            [
+                -0.124_386_008_430_909_86,
+                -0.155_571_510_563_999_65,
+                -0.124_531_817_867_329_14,
+            ],
+            1.823_296_768_992_906_3,
+        ),
+    ] {
+        let axis = Vec3::new(axis[0], axis[1], axis[2]);
+        let turn = scx_num::math::Affine::rotation(at.into(), axis, angle).unwrap();
+        let b = turned_in_space(&b, Some(turn));
+        let added = delete(&b, &top).map(|d| vol(&d.body) - vol(&b));
+        assert!(added.is_err(), "{at:?}: {added:?}");
+    }
+}
