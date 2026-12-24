@@ -196,6 +196,7 @@ fn answer(
             point: c.p,
             uv: if swap { [q, p] } else { [p, q] },
             kind,
+            owed: None,
         }
     };
     let mut out = Traced {

@@ -252,6 +252,9 @@ pub struct Node {
     pub uv: [Point2; 2],
     /// Why the branches split there.
     pub kind: NodeKind,
+    /// What the branches owe for how they leave it: [`Owed::NodeArmRead`] where the first step of
+    /// one was read, not proved ([`Traced::owed`] names one debt of the answer, not its place).
+    pub owed: Option<Owed>,
 }
 
 /// Why branches meet at a node.

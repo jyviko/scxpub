@@ -999,6 +999,8 @@ struct NodeRec {
     slots: [(Vec3, bool); 4],
     /// The node's distance to the intersection (`Node::err`).
     err: f64,
+    /// The first step of an arc from it was read, not proved (`Owed::NodeArmRead`).
+    read: bool,
 }
 
 /// The marcher's state across arcs.
@@ -1459,6 +1461,7 @@ pub(crate) fn march(
             } else {
                 f64::INFINITY
             },
+            read: false,
         });
     }
     let mut runs = Vec::new();
@@ -1574,6 +1577,7 @@ pub(crate) fn march(
             point: n.point,
             uv: n.uv,
             kind: NodeKind::Crossing,
+            owed: n.read.then_some(Owed::NodeArmRead),
         })
         .collect();
     let crossing = out_nodes.len();
@@ -2656,6 +2660,7 @@ impl March<'_, '_> {
             point: st.p,
             uv: st.uv,
             kind,
+            owed: None,
         });
         at + self.made.len() - 1
     }
@@ -3367,6 +3372,9 @@ impl March<'_, '_> {
                         && let Some(q) = self.within_rounding(&q)
                         && frame(&q).is_some_and(|f| f.t.dot(d) * sign > 0.0)
                     {
+                        if held.read {
+                            self.owe_arm(n);
+                        }
                         return Ok(Some((q, sign, h)));
                     }
                 }
@@ -3455,12 +3463,24 @@ impl March<'_, '_> {
             && let Some(sign) = self.leaves_along(np, d, &q, h)
             && self.passed_from_node(n, d, at, &q, sign).is_some()
         {
+            if held.read {
+                self.owe_arm(n);
+            }
             return Ok(Beside::In(Box::new(q), sign, h));
         }
         if held.left && !unshown {
             return Ok(Beside::Out);
         }
         Err(stalled(np, h.min(far)))
+    }
+
+    /// The first step of an arc from node `n` is taken as read ([`held`], `Owed::NodeArmRead`): the
+    /// answer owes it, and the node says where.
+    fn owe_arm(&mut self, n: usize) {
+        self.sampled_owed.push(Owed::NodeArmRead);
+        if let Some(r) = self.nodes.get_mut(n) {
+            r.read = true;
+        }
     }
 
     /// The sense of the curve's tangent at `q`, `h` along `d` from the node at `np`, where the
@@ -6522,6 +6542,7 @@ mod node_tests {
             uv: at,
             slots: dirs.map(|d| (d, false)),
             err: 1e-5,
+            read: false,
         });
         dirs.map(|d| {
             let mut from = at;
@@ -6534,6 +6555,56 @@ mod node_tests {
             (d, q.map(|q| q.map(|(q, ..)| q)))
         })
         .to_vec()
+    }
+
+    /// A ring torus and a ball that touch on the torus's inner equator, the ball 1e-5 less curved
+    /// than the tube: they cross at 0.02 rad, and no arm is shown a graph at any length. Its first
+    /// points are read, under Prove too, and the node owes them (`Owed::NodeArmRead`). With an
+    /// edge of the ball's extent through the node, none of the arms past it is taken for one within.
+    #[test]
+    fn an_arm_no_graph_is_shown_of_is_read_and_the_node_owes_it() {
+        use scx_num::frame::{Frame, Sense};
+        let (big, r, d) = (0.6, 0.03, 1e-5);
+        let mm = Length::from_mm;
+        let (out, z) = (Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, 0.0, 1.0));
+        let at = |x: f64| Frame::new(Point3::new(x, 0.0, 0.0), z, out).unwrap();
+        let ring = scx_surface::Torus::new(at(0.0), mm(big), mm(r), Sense::Forward);
+        let ball = scx_surface::Sphere::new(at(big + d), mm(r + d), Sense::Forward);
+        let (ring, ball) = (
+            Surface::Torus(ring.unwrap()),
+            Surface::Sphere(ball.unwrap()),
+        );
+        let pi = core::f64::consts::PI;
+        let at = [Point2::new(0.0, pi), Point2::new(pi, 0.0)];
+        let about = |c: Point2, lo: f64| {
+            Extent2d::from_bounds(c.x - 0.1, c.y + lo, c.x + 0.1, c.y + 0.1).unwrap()
+        };
+        let ea = about(at[0], -0.1);
+        for (eb, arms) in [(about(at[1], -0.1), 4), (about(at[1], 0.0), 2)] {
+            let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+            let (s, e) = ([&ring, &ball], [&ea, &eb]);
+            let mut m = March::new(s, e, &[], 1e-5, 1e-5, None, &mut budget, &stop);
+            assert!(!m.rule.samples());
+            let st = m.state(at).unwrap();
+            let (dirs, _) = null_directions(&st).unwrap();
+            m.nodes.push(NodeRec {
+                point: st.p,
+                uv: at,
+                slots: dirs.map(|d| (d, false)),
+                err: 1e-5,
+                read: false,
+            });
+            let mut within = 0;
+            for d in dirs {
+                let mut from = at;
+                if let Ok(Some((q, ..))) = m.first_station(0, d, &mut from) {
+                    assert!(m.inside(&q.uv) && (q.p - st.p).dot(d) > 0.0, "{d:?}: {q:?}");
+                    within += 1;
+                }
+            }
+            assert_eq!((within, m.nodes[0].read), (arms, true));
+            assert!(m.sampled_owed.contains(&Owed::NodeArmRead));
+        }
     }
 
     /// The square `[-1, 1]^2` from `y = from` up.
@@ -6609,6 +6680,7 @@ mod node_tests {
                         uv: AT,
                         slots: [(-Vec3::Y, false); 4],
                         err: r,
+                        read: false,
                     });
                     let mut from = AT;
                     match m.first_station(0, -Vec3::Y, &mut from) {
@@ -6736,6 +6808,7 @@ mod node_tests {
                     uv: AT,
                     slots: [Vec3::X, -Vec3::X, Vec3::Y, -Vec3::Y].map(|d| (d, false)),
                     err: r,
+                    read: false,
                 });
                 let case = format!("{l} {swap} {exit}");
                 let ends = |runs: &[Run]| {
@@ -6791,6 +6864,7 @@ mod node_tests {
                     uv: AT,
                     slots: [(Vec3::X, false); 4],
                     err: r,
+                    read: false,
                 });
                 let st = m.state(AT).unwrap();
                 let vel = [0, 1].map(|k| st.j[k].velocity(Vec3::X).unwrap());
@@ -6825,6 +6899,7 @@ mod node_tests {
                 uv: AT,
                 slots: [(Vec3::X, false); 4],
                 err: r,
+                read: false,
             });
             let st = m.state(AT).unwrap();
             let vel = [0, 1].map(|k| st.j[k].velocity(Vec3::X).unwrap());
@@ -6929,6 +7004,7 @@ mod node_tests {
                         uv: AT,
                         slots: [Vec3::X, -Vec3::X, Vec3::Y, -Vec3::Y].map(|d| (d, false)),
                         err: r,
+                        read: false,
                     });
                     let case = format!("{long} {swap} {seeded}");
                     let st = m.state(AT).unwrap();

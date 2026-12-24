@@ -447,6 +447,7 @@ pub(super) fn clip(
                             q.uv
                         },
                         kind: NodeKind::Seam,
+                        owed: None,
                     });
                     let mut endq = q;
                     endq.uv = align(q.uv, last.uv, periods);
@@ -996,6 +997,7 @@ fn clipped(
                     point: n.p,
                     uv: order([t, k]),
                     kind: NodeKind::Crossing,
+                    owed: None,
                 });
             }
             _ => node_ix.push(None),

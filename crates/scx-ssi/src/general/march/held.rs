@@ -25,6 +25,9 @@ use super::{
 /// A piece of the way is cut no shorter than this share of its distance from the node.
 const LEAST_SHARE: f64 = 1.0 / 256.0;
 
+/// The sections an arm nothing is shown of is read on, up to the resolution.
+const READS: u32 = 8;
+
 /// An arm is shown from its node no nearer than to this share of the resolution.
 const LEAST_CONE: f64 = 1.0 / 4096.0;
 
@@ -80,6 +83,8 @@ pub(super) struct Held {
     pub(super) left: bool,
     /// Not decided past `to`.
     stuck: bool,
+    /// No graph is shown from the node: the way is read, not proved ([`March::read_about`]).
+    pub(super) read: bool,
     /// Followed to here: past `to` where it runs on neither shown within the coincidence of an
     /// edge nor past it by more.
     seen: f64,
@@ -127,6 +132,7 @@ impl March<'_, '_> {
             seen: 0.0,
             left: false,
             stuck: false,
+            read: false,
             at: None,
             share: 0.5,
             cone: None,
@@ -173,8 +179,47 @@ impl March<'_, '_> {
                 0.5 * x
             };
         }
-        held.stuck = true;
+        self.read_about(&mut held, np, d, at, vel)?;
         Ok(held)
+    }
+
+    /// The arc from the node along `d` as read, where no graph of it is shown at any length, neither
+    /// within the extents nor out of them: the named site `Owed::NodeArmRead`, whose Prove arm for
+    /// such a node is pending, so Prove takes the reading too and the node owes it. The arc's points
+    /// on [`READS`] sections up to the resolution are solved, each no further from the node
+    /// than twice its section and none past an edge by more than the coincidence; from there its
+    /// pieces are read by the pin's span test ([`Self::read_way`]). Nothing read says that an arc has
+    /// left: that is shown, or undecided.
+    ///
+    /// perf: a solve a section, for an arm nothing is shown of.
+    fn read_about(
+        &mut self,
+        held: &mut Held,
+        np: Point3,
+        d: Vec3,
+        at: &[Point2; 2],
+        vel: &[Vec2; 2],
+    ) -> Result<(), SsiError> {
+        held.stuck = true;
+        let mut last = None;
+        for k in 1..=READS {
+            self.budget.charge(1)?;
+            self.stop.check()?;
+            let x = self.res * f64::from(k) / f64::from(READS);
+            let Some(q) = self.arc_point(np, d, ahead(at, vel, x), x) else {
+                return Ok(());
+            };
+            if (q.p - np).length() > 2.0 * x + self.tol || self.off_edges(&q) < -1.0 / NEAR {
+                return Ok(());
+            }
+            last = Some(q);
+        }
+        if let Some(q) = last {
+            (held.stuck, held.read) = (false, true);
+            (held.to, held.seen) = (self.res, self.res);
+            held.at = Some(Self::read_root(q));
+        }
+        Ok(())
     }
 
     /// Whether the stretch by the node that no graph is shown over may stand for it: it is no
@@ -405,7 +450,7 @@ impl March<'_, '_> {
         }
         let st = self.arc_point(np, d, guess.uv, h)?;
         let piece = held.pieces.iter().find(|p| p.from <= h && h <= p.to);
-        if (0..2).any(|k| self.side(k).n.is_none()) {
+        if held.read || (0..2).any(|k| self.side(k).n.is_none()) {
             return Some(*st);
         }
         let root = self.root(np, d, h, &st)?;
@@ -464,9 +509,13 @@ impl March<'_, '_> {
             } else {
                 to
             };
-            if let Some((q, on, piece)) = self.piece(np, d, &p, held.seen, x) {
+            if let Some((q, on, piece)) = self.piece(np, d, &p, held.seen, x, held.read) {
                 let on_edge = held.seen > held.to;
                 if self.past_coincidence(&q) {
+                    if held.read {
+                        held.stuck = true;
+                        continue;
+                    }
                     held.left = true;
                     continue;
                 }
@@ -540,7 +589,7 @@ impl March<'_, '_> {
 
     /// The arc's crossing on the section `x` along `d` from the node at `np`, from its crossing `p`
     /// on the section `x0`, with where its parameters are on the way; `None` where that is not
-    /// shown.
+    /// shown. `read`: by the reading of [`Self::read_about`].
     fn piece(
         &self,
         np: Point3,
@@ -548,6 +597,7 @@ impl March<'_, '_> {
         p: &Root,
         x0: f64,
         x: f64,
+        read: bool,
     ) -> Option<(Root, Boxes, Piece)> {
         let toward = |st: &State| {
             let f = frame(st)?;
@@ -557,7 +607,7 @@ impl March<'_, '_> {
         let dx = x - x0;
         let v = toward(&p.st)?;
         let q = self.arc_point(np, d, ahead(&p.st.uv, &v, dx), x)?;
-        if (0..2).any(|k| self.side(k).n.is_none()) {
+        if read || (self.rule.samples() && (0..2).any(|k| self.side(k).n.is_none())) {
             let on = self.read_way(d, &p.st, &q)?;
             let piece = Piece {
                 from: x0,
@@ -568,6 +618,7 @@ impl March<'_, '_> {
             return Some((Self::read_root(q), on, piece));
         }
         let w = toward(&q)?;
+        // `None` where a surface has no NURBS form to enclose.
         let q = self.root(np, d, x, &q)?;
         let way = Ivl::new(0.0, up(dx));
         let mut tube = Tube {
@@ -614,13 +665,14 @@ impl March<'_, '_> {
         })
     }
 
-    /// Where the arc's parameters are from `p` to `q` where a surface has no NURBS form to
-    /// enclose: under the sampled rule alone, the hulls of the step's uv cubics where the step
-    /// passes the pin's span test ([`Self::span_reads`], `Owed::MarchCert`'s arm).
+    /// Where the arc's parameters are from `p` to `q` as read: the hulls of the step's uv cubics where
+    /// the step passes the pin's span test ([`Self::span_reads`]). For a surface with no NURBS form
+    /// to enclose under the sampled rule alone (`Owed::MarchCert`'s arm), and for an arm no
+    /// graph is shown of (`Owed::NodeArmRead`).
     fn read_way(&self, d: Vec3, p: &State, q: &State) -> Option<[[Ivl; 2]; 2]> {
         let (fp, fq): (Frame, Frame) = (frame(p)?, frame(q)?);
         let sign = if fp.t.dot(d) >= 0.0 { 1.0 } else { -1.0 };
-        if !self.rule.samples() || !self.span_reads(p, &fp, q, &fq, sign) {
+        if !self.span_reads(p, &fp, q, &fq, sign) {
             return None;
         }
         let third = sign * (q.p - p.p).length() / 3.0;
