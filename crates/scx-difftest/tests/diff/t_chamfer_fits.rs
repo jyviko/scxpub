@@ -146,7 +146,8 @@ fn a_sloped_boss_chamfer_names_the_length_from_its_edge_to_the_slots_wall() {
     );
     for d in [1.001, 1.01, 1.5] {
         let e = blended(&boss, &[4], "chamfer", d).unwrap_err();
-        let (cause, named) = end_fit(&e).expect("an End's too-large refusal");
+        let (cause, named) =
+            end_fit(&e).unwrap_or_else(|| panic!("no End's too-large refusal: {e:?}"));
         assert_eq!(cause, "geom_past_side_edge", "chamfer {d}");
         assert!(
             (named - (1.0 - zone(&boss))).abs() < 1e-9,
@@ -211,7 +212,7 @@ fn a_two_distance_chamfer_names_its_larger_distance_with_both_in_their_ratio() {
         scx_blend::blend(&boss.body, &[ask], &mut PlainCx::new().cx(&doc)).map(|b| b.done.body)
     };
     let e = of(2.0).unwrap_err();
-    let (cause, named) = end_fit(&e).expect("an End's too-large refusal");
+    let (cause, named) = end_fit(&e).unwrap_or_else(|| panic!("no End's too-large refusal: {e:?}"));
     assert_eq!(cause, "geom_past_side_edge");
     let limit = (1.0 - zone(&boss)) / 0.75;
     assert!((named - limit).abs() < 1e-9, "{named} {limit}");
@@ -238,16 +239,18 @@ fn a_chamfer_over_a_side_edge_of_the_other_convexity_names_its_distance() {
         fmath::cos(20_f64.to_radians()),
     );
     let r_star = (6.0 * s - 2.0 * c) / (1.0 - s) - 1e-5;
-    let limit = 6.0 * s / c - 2.0 - zone(&root);
+    // this rail's fit is read to one zone
+    let limit = 6.0 * s / c - 2.0 - 0.1 * zone(&root);
     for d in [1.5, 0.5, 0.2] {
         let e = blended(&root, &[5, 6], "chamfer", d).unwrap_err();
-        let (cause, named) = end_fit(&e).expect("an End's too-large refusal");
+        let (cause, named) =
+            end_fit(&e).unwrap_or_else(|| panic!("no End's too-large refusal: {e:?}"));
         assert_eq!(cause, "geom_overflows_side_edge", "chamfer {d}");
         assert!((named - limit).abs() < 1e-9, "chamfer {d}: {named} {limit}");
     }
     // a round names the radius itself
     let e = blended(&root, &[5, 6], "round", 1.5).unwrap_err();
-    let (_, fits) = end_fit(&e).expect("an End's too-large refusal");
+    let (_, fits) = end_fit(&e).unwrap_or_else(|| panic!("no End's too-large refusal: {e:?}"));
     assert!((fits - r_star).abs() < 1e-9);
 }
 
@@ -293,7 +296,8 @@ fn a_tile_chamfer_passing_over_its_end_face_is_refused_as_a_round_is() {
     let limit = 24_f64.sqrt() - 21_f64.sqrt() - zone(&o);
     for size in [0.33, 0.38, 0.5, 1.0] {
         let e = blended(&o, &chain, "chamfer", size).expect_err("a chamfer over the fit");
-        let (cause, named) = end_fit(&e).expect("an End's too-large refusal");
+        let (cause, named) =
+            end_fit(&e).unwrap_or_else(|| panic!("no End's too-large refusal: {e:?}"));
         assert_eq!(cause, "geom_passes_over_end_face", "chamfer {size}");
         assert!(
             (named - limit).abs() < 1e-9,
@@ -302,7 +306,8 @@ fn a_tile_chamfer_passing_over_its_end_face_is_refused_as_a_round_is() {
     }
     for size in [0.6, 1.0] {
         let e = blended(&o, &chain, "round", size).expect_err("a round over the fit");
-        let (cause, named) = end_fit(&e).expect("an End's too-large refusal");
+        let (cause, named) =
+            end_fit(&e).unwrap_or_else(|| panic!("no End's too-large refusal: {e:?}"));
         assert_eq!(cause, "geom_passes_over_end_face", "round {size}");
         assert!((named - 0.46).abs() < 1e-9, "round {size}: {named}");
     }
@@ -324,13 +329,15 @@ fn a_ridge_blend_passing_over_its_end_face_names_the_ball_that_ends_on_it() {
     assert!(blended(&o, &[27], "chamfer", 0.41).is_ok());
     for size in [0.42, 0.5, 1.0] {
         let e = blended(&o, &[27], "chamfer", size).expect_err("a chamfer over the fit");
-        let (cause, named) = end_fit(&e).expect("an End's too-large refusal");
+        let (cause, named) =
+            end_fit(&e).unwrap_or_else(|| panic!("no End's too-large refusal: {e:?}"));
         assert_eq!(cause, "geom_passes_over_end_face", "chamfer {size}");
         assert!(0.41 < named && named < 0.42, "chamfer {size}: {named}");
     }
     for size in [1.0, 1.527_522] {
         let e = blended(&o, &[27], "round", size).expect_err("a round over the fit");
-        let (cause, named) = end_fit(&e).expect("an End's too-large refusal");
+        let (cause, named) =
+            end_fit(&e).unwrap_or_else(|| panic!("no End's too-large refusal: {e:?}"));
         assert_eq!(cause, "geom_passes_over_end_face", "round {size}");
         assert!((named - 0.656_67).abs() < 1e-5, "round {size}: {named}");
     }
@@ -412,7 +419,7 @@ fn a_held_chamfer_builds_at_the_limit_it_is_named() {
     ] {
         let o = opened(path, key);
         let e = blended(&o, picks, "chamfer", over).expect_err("a chamfer over the limit");
-        let (_, named) = end_fit(&e).expect("an End's too-large refusal");
+        let (_, named) = end_fit(&e).unwrap_or_else(|| panic!("no End's too-large refusal: {e:?}"));
         for d in [below[0], below[1], named] {
             match blended(&o, picks, "chamfer", d) {
                 Ok(b) if solid(&b) => {}

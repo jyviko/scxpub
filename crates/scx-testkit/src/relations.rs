@@ -1001,6 +1001,10 @@ impl Sweep {
     }
 }
 
+/// How far into its face, of the way to the middle of its box, [`turn_at`] reads a normal: past
+/// the rounding of the foot, which may put it on the other side of a knot at the joint.
+const INSIDE: f64 = 1e-7;
+
 /// The angle, in radians, between the normals of the two faces of `b` that meet in the edge from
 /// `at` to `to` (either way round, each end within `near`), read at `at`; `None` where no edge of
 /// two faces joins the two points, or a face has no normal there. A smooth joint kept as an edge
@@ -1020,6 +1024,9 @@ pub fn turn_at(b: &Brep, at: Point3, to: Point3, near: f64) -> Option<f64> {
             .ok()?
             .foot()
             .at;
+        let foot = face
+            .uv_box()
+            .map_or(foot, |d| foot + (d.mid() - foot) * INSIDE);
         // from the face's own side of the joint: two faces may share one net that breaks there
         let side = |x: f64, d: scx_num::extent1d::Extent1d| {
             if x > d.mid() {
