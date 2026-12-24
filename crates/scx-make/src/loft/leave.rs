@@ -13,14 +13,17 @@
 //! A loft's end turned and stretched ([`Leave`]): the skin through the sections conditioned
 //! at both ends against the skin with no condition there (today's skin), task `PF123`.
 //!
-//! An end's field is today's homogeneous derivative across the section, one per control point
-//! of it (the difference of the first or last two control rows of today's skin over its knot
-//! step), turned and scaled. With `L` a control point's Euclidean leaving derivative (into the
-//! loft, `(l_xyz − P l_w) / w`), `n` the section plane's normal towards the loft, `T` the
-//! section's unit tangent at the control point's Greville parameter and `N` its outward normal
-//! in the plane (from the winding for a closed section, `T × n` for an open one), the turned
-//! derivative is `(L·T) T + (α cos a + H sin a) N + (H cos a − α sin a) n` for `α = L·N`,
-//! `H = L·n`. At a corner (two pieces meeting there with tangents [`smooth`] does not join) it
+//! An end's field is today's homogeneous slope across the section (the difference of the
+//! first or last two control rows of today's skin over its knot step), turned and scaled. With
+//! `L` the Euclidean leaving vector (into the loft), `n` the section plane's normal towards
+//! the loft, `T` the section's unit tangent and `N` its outward normal in the plane (from the
+//! winding for a closed section, `T × n` for an open one), the part of `L` square to `T`,
+//! `α N + H n` for `α = L·N`, `H = L·n`, is turned to
+//! `(α cos a + H sin a) N + (H cos a − α sin a) n`. On an end of lines and circular arcs this
+//! holds at every point of the section ([`along`], which says what the part along `T` is and
+//! how the rows are raised to store it); on any other end at the control points only, each
+//! about the tangent at its Greville parameter with its part along `T` kept, as the pin does.
+//! At a corner (two pieces meeting there with tangents [`smooth`] does not join) the vector
 //! is `h n + q`, `h` the mean of the two pieces' turned heights `h_i = H cos a − α_i sin a` and
 //! `q` in the plane with `q·N_i = h (α_i cos a + H sin a) / h_i`: both walls' tangent planes
 //! there turn by exactly `a`. Near a cusp that direction closes onto the sides; within the
@@ -52,7 +55,11 @@ use scx_nurbs_surface::{
 };
 use scx_surface::partials_flat;
 
+mod along;
 mod near;
+
+#[cfg(test)]
+mod along_tests;
 
 use super::build::LoftEnd;
 use super::error::{End, LoftDefect, LoftError, LoftRefusal};
@@ -78,6 +85,12 @@ const _: () = assert!(TURNED_BACK < EFF_ZERO_RAD);
 
 /// The skin's degree across the sections with a leave.
 const DEGREE: usize = 3;
+
+/// The highest degree along the sections of rows raised for a turned end ([`along`]): the
+/// highest at which the proof that the skin is regular can form its squared normal twice over,
+/// `4 (3 d - 1)` within the Bernstein forms' own limit. Rows that would pass it keep the
+/// sections' degree, their ends turned at the control points.
+const RAISED_MOST: usize = (scx_algo::bernstein::MAX_DEGREE / 4 + 1) / 3;
 
 /// How a loft leaves an end section, measured against the loft with no condition there: its
 /// derivative across the section turned by `angle` about the section's tangent and scaled by
@@ -221,46 +234,21 @@ pub(super) fn left(
     zone: f64,
     stop: &Stop,
 ) -> Result<(Skinned<3>, Option<LimitedSwell>), LoftError> {
-    let defect = || LoftError::Defect(LoftDefect::Matching);
-    let count = wires.count();
-    let last = count
-        .checked_sub(1)
-        .filter(|k| *k >= 1)
-        .ok_or_else(defect)?;
-    let rational = wires.is_rational();
-    let [start, end] = [(End::Start, 0, leaves[0]), (End::End, last, leaves[1])].map(
-        |(which, row, leave)| -> Result<Edge<3>, LoftError> {
-            let section = wires.curve(row).ok_or_else(defect)?;
-            let field = across(&free.surface, which).ok_or_else(defect)?;
-            if field.len() != section.knot_vector().point_count() {
-                return Err(defect());
-            }
-            // Into the loft at both ends: the last section's derivative points out of it.
-            let sign = if which == End::Start { 1.0 } else { -1.0 };
-            let into: Vec<Homogeneous> = field.iter().map(|d| d.scale(sign)).collect();
-            let turned = if leave.angle == 0.0 {
-                into
-            } else {
-                turned_field(&section, &into, leave.angle, which)?
-            };
-            let out = turned.iter().map(|d| d.scale(leave.strength * sign));
-            Ok(if rational {
-                let (points, weights) = out
-                    .map(|d| (Held::Tangent { d1: d.xyz }, Held::Tangent { d1: [d.w] }))
-                    .unzip();
-                Edge::Homogeneous { points, weights }
-            } else {
-                Edge::Held(out.map(|d| Held::Tangent { d1: d.xyz }).collect())
-            })
-        },
-    );
-    let (start, end) = (start?, end?);
+    let (rows, [start, end], raised) = conditions(wires, free, leaves)?;
     let [first, last] = leaves.map(|l| !l.is_default());
     let folds = LoftError::Refused(LoftRefusal::LeaveFolds { first, last });
-    let mut made = skin(wires, v, DEGREE, &Skin::Open { start, end })?;
+    let mut made = skin(&rows, v, DEGREE, &Skin::Open { start, end })?;
     let mut limited = None;
     if swell == Swell::Limited {
-        let (near, limit) = near::near_free(made, free, leaves, stop)
+        let far = near::allowance(&free.surface, leaves).ok_or(folds)?;
+        let on_rows;
+        let beside = if raised {
+            on_rows = free_on(&rows, v, free)?;
+            &on_rows
+        } else {
+            free
+        };
+        let (near, limit) = near::near_free(made, beside, far, stop)
             .map_err(LoftError::Stopped)?
             .ok_or(folds)?;
         (made, limited) = (near, Some(limit));
@@ -269,6 +257,78 @@ pub(super) fn left(
         return Ok((made, limited));
     }
     Err(folds)
+}
+
+/// The rows the turned skin is made through and its condition at each end, and whether the
+/// rows are `wires` raised ([`along`]) and not `wires` themselves.
+fn conditions(
+    wires: &CompatibleCurves<3>,
+    free: &Skinned<3>,
+    leaves: [Leave; 2],
+) -> Result<(CompatibleCurves<3>, [Edge<3>; 2], bool), LoftError> {
+    let defect = || LoftError::Defect(LoftDefect::Matching);
+    let count = wires.count();
+    let last = count
+        .checked_sub(1)
+        .filter(|k| *k >= 1)
+        .ok_or_else(defect)?;
+    let fields = |along: bool| -> Result<[Field; 2], LoftError> {
+        let [start, end] = [(End::Start, 0, leaves[0]), (End::End, last, leaves[1])].map(
+            |(which, row, leave)| -> Result<Field, LoftError> {
+                let section = wires.curve(row).ok_or_else(defect)?;
+                let field = across(&free.surface, which).ok_or_else(defect)?;
+                if field.len() != section.knot_vector().point_count() {
+                    return Err(defect());
+                }
+                // Into the loft at both ends: the last section's slope points out of it.
+                let sign = if which == End::Start { 1.0 } else { -1.0 };
+                let into: Vec<Homogeneous> = field.iter().map(|d| d.scale(sign)).collect();
+                let back = leave.strength * sign;
+                if along
+                    && leave.angle != 0.0
+                    && let Some(turned) = along::turned(&section, &into, leave.angle, which)?
+                {
+                    return Ok(Field::Along(turned.scaled(back)));
+                }
+                let turned = if leave.angle == 0.0 {
+                    into
+                } else {
+                    turned_field(&section, &into, leave.angle, which)?
+                };
+                Ok(Field::Net(turned.iter().map(|d| d.scale(back)).collect()))
+            },
+        );
+        Ok([start?, end?])
+    };
+    let at_points = |fields: [Field; 2]| {
+        fields.map(|f| match f {
+            Field::Net(net) => edge(net.into_iter(), wires.is_rational()),
+            Field::Along(_) => Edge::Point,
+        })
+    };
+    let all = fields(true)?;
+    if !all.iter().any(|f| matches!(f, Field::Along(_))) {
+        return Ok((wires.clone(), at_points(all), false));
+    }
+    let (rows, edges) = along::raised(wires, &all).ok_or_else(defect)?;
+    let degree = rows.curve(0).ok_or_else(defect)?.degree();
+    if degree > RAISED_MOST {
+        return Ok((wires.clone(), at_points(fields(false)?), false));
+    }
+    Ok((rows, edges, true))
+}
+
+/// The free skin `free` on the raised rows `rows`: the same surface.
+fn free_on(
+    rows: &CompatibleCurves<3>,
+    v: &[f64],
+    free: &Skinned<3>,
+) -> Result<Skinned<3>, LoftError> {
+    let open = Skin::Open {
+        start: Edge::Point,
+        end: Edge::Point,
+    };
+    Ok(skin(rows, v, free.surface.degree(ParamAxis::V), &open)?)
 }
 
 /// Whether the skin `s` is proved to turn over nowhere: its normal vanishes nowhere and, where it
@@ -292,6 +352,25 @@ pub(super) fn sound(
     let whole = &mut |_| TrimSide::Inside;
     let fold = s.planar_fold(zone, whole, stop, &mut Budget::unlimited())?;
     Ok(matches!(fold, PlanarFold::NotPlanar | PlanarFold::Unfolded))
+}
+
+/// An end's leaving field: one homogeneous leaving vector per control point of the section, or
+/// the field at every point of it ([`along`]).
+enum Field {
+    Net(Vec<Homogeneous>),
+    Along(along::Along),
+}
+
+/// The skin's condition for the leaving vectors `out`, one per control point of a row.
+fn edge(out: impl Iterator<Item = Homogeneous>, rational: bool) -> Edge<3> {
+    if rational {
+        let (points, weights) = out
+            .map(|d| (Held::Tangent { d1: d.xyz }, Held::Tangent { d1: [d.w] }))
+            .unzip();
+        Edge::Homogeneous { points, weights }
+    } else {
+        Edge::Held(out.map(|d| Held::Tangent { d1: d.xyz }).collect())
+    }
 }
 
 /// A homogeneous derivative across a section at one control point: `(w P)'` and `w'` (0 on a
@@ -736,14 +815,11 @@ mod tests {
         .unwrap()
     }
 
-    /// The pin's turned field creases a circle's walls at its double knots
-    /// (`bug:loft-leave-creases-circles`, PF980): the fields of a quarter's middle point, its
-    /// end and the next middle are turned about each point's own tangent, so they leave the
-    /// line the circle's points keep. Two circles 75 apart, both ends at -20 degrees and strength 1.2: the walls
-    /// meet at u = 0.25 at no angle on the sections and at about 10 degrees half way. Kept as
-    /// the pin builds it (parity); this test turns when the field is mended.
+    /// Two circles 75 apart, both ends at -20 degrees and strength 1.2: the walls meet at a
+    /// quarter's joint at no angle, on the sections and half way (the pin's turned field
+    /// creases them there by about 10 degrees, `bug:loft-leave-creases-circles`, PF980).
     #[test]
-    fn a_leave_creases_a_circle_at_its_knots_as_the_pin_does() {
+    fn a_leave_keeps_a_circles_wall_smooth_at_its_knots() {
         let wires = CompatibleCurves::from_curves(&[circle(0.0), circle(75.0)]).unwrap();
         let v = [0.0, 1.0];
         let today = free(&wires, &v);
@@ -773,7 +849,7 @@ mod tests {
             n(Approach::Below).cross(n(Approach::Above)).length()
         };
         assert!(crease(0.0) < 1e-12);
-        assert!(crease(0.5) > 0.15, "{}", crease(0.5));
+        assert!(crease(0.5) < 1e-12, "{}", crease(0.5));
     }
 
     /// At angle 0 and strength 1 on both ends the conditioned skin is the free one to rounding,

@@ -1487,8 +1487,8 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - Truth: the loft is turned about the axis into itself, so its wall is a surface of revolution, smooth everywhere.
 - solidcore: one wall face whose normals either side of each of the circle's double knots (u = 0.25, 0.5, 0.75) differ: by 0 on the sections, 0.055 rad at a tenth of the height and 0.18 rad (about 10 degrees) half way. Its check passes; it does not look for a crease inside a face.
 - Cause: `turned_field` turns each control point's homogeneous field about the section's tangent at that point's own place. A quarter's middle point, its end and the next quarter's middle lie on one line in the circle, but their turned fields do not, so the derivative across the sections jumps at the knot.
-- scx: the same surface (volume 2.9306740147105375 against the pin's 2.9306740147105366), kept for parity; `scx_check` reports the crease (`Crease`, Sampled). PF980 mends the field.
-- Evidence: `scx-make/src/loft/leave.rs::a_leave_creases_a_circle_at_its_knots_as_the_pin_does`; research 88, "PF123 slice 4 as built".
+- scx: the angle holds at every point of an end of lines and circular arcs (`scx-make/src/loft/leave/along.rs`), so the wall is the surface of revolution of its cubic, with no crease: volume 2.816973985 and area 12.634588510, integrated apart from the kernel, against the pin's 2.930674015 and 12.778637139. The pin's wall is also off the asked angle between the control points, by 3.2 degrees here.
+- Evidence: `scx-make/src/loft/leave.rs::a_leave_keeps_a_circles_wall_smooth_at_its_knots`, `scx-make/src/loft/leave/along_tests.rs`; research 88, "PF123 slice 4 as built".
 - Seen: current pin.
 
 ### `kept-boss-below-support-plane-lost`
@@ -3813,7 +3813,8 @@ solidcore looks wrong here, but there is no independent truth yet, or the claim 
 
 - The reach columns are measured on the bodies. What the limit proves is another figure: every point of the walls is within 7.331 mm (a third of the corner's way to the circle) of the free loft's point at the same parameters.
 - The limit draws the whole wall in by one amount, so one very narrow corner flattens the ordinary corners beside it too. That is why it is an option and not the default.
-- Row: PF6128. Seen: pin 784a872481. Evidence: `scx-make/tests/loft_leave.rs::a_limited_swell_keeps_a_near_cusp_loft_near_its_sections`, `a_limited_swell_is_refused_along_a_side_as_the_default_is`.
+- scx since the angle holds at every point of an end (`loft-leave-creases-circles`): the table's scx columns are of the walls turned at their control points, which were off the asked angle between them (by 7.5 degrees at sag 2, 66 at sag 4). With the angle held, the sag 2 loft is 5177.184734 (reach 10.22, the limit asks nothing), and from sag 3.5 (corner 12.8 degrees) the two walls at a corner go through each other just past the end, so the loft is refused, `WallsCross`, with the limit too. That is this wall's limit: its part along the side runs linearly from corner to corner; one that dies out sooner beside a sharp corner keeps the angle as well and is not built. Straight sides are not refused: a rhombus of half diagonals 10 and 0.5 (corners 5.7 degrees) to a circle of radius 1 reaches 23.14 by default and is drawn in by the limit.
+- Row: PF6128. Seen: pin 784a872481. Evidence: `scx-make/tests/loft_leave.rs::a_limited_swell_keeps_a_sharp_cornered_loft_near_its_sections`, `walls_that_cross_at_a_sharp_corner_of_bent_sides_are_refused`, `a_limited_swell_is_refused_along_a_side_as_the_default_is`.
 
 ### `loft-changes-at-a-smooth-split`
 
@@ -3833,6 +3834,7 @@ solidcore looks wrong here, but there is no independent truth yet, or the claim 
 
   At sag 4 the square's corners are 2.8 degrees, and the corner's leave (`bug:loft-swells-at-a-narrow-corner`) adds to the difference.
 - Cause: two parts. The skin blends the sections' rational control rows, so cutting an arc in two changes the weights and which points of the two sections are joined (this alone moves the free loft). Then `skin_ends.rs` `skin_leaving` turns the free skin's derivative control point by control point, each about the section's tangent at that point's own parameter. The cut adds control points and a knot, so other coefficients are turned about other tangents. scx's `loft/leave.rs` is its port.
+- scx since the angle holds at every point of an end: sides whole at sag 2, 5177.184734; sides cut, still 5105.367867 where both ends are turned (the cut arcs' rows are of degree 4, and raised for both ends they pass what the regularity proof takes, so they are turned at the control points as before).
 - Row: PF6390 (tier X) is the later design: an incidental smooth split leaves the shape alone. It has to settle the free skin as well as the leave.
 - Evidence: `scx-make/tests/loft_leave.rs::a_smooth_split_in_a_section_changes_the_loft_as_the_pins_does`.
 - Seen: SolidCraft's solidcore of 12-20 (the volumes); the rule read in the source at pin 784a872481.
