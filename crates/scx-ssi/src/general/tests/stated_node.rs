@@ -278,12 +278,12 @@ fn a_disc_is_proved_over_all_the_parameters_it_takes() {
     assert_eq!(stated_on(&squeezed(0.0, 1.0, 2e-5), &b), None);
 }
 
-/// The same of the way into the disc proved for that saddle, along the curve of one 1e-9 over the
-/// net, which runs nearly straight at the touch along `x = y`: from 1.6e-3 up it, the ridge, over
-/// `x` from 0.92e-3 to 1.12e-3, lies across it outside the disc.
+/// The same of the way into the disc proved for that saddle, along the curve of one 1e-7 over the
+/// net, which runs by the touch 3e-5 off `x = y`: from 1.6e-3 up it, the ridge, over
+/// `x` from 0.89e-3 to 1.09e-3, lies across it outside the disc.
 #[test]
 fn a_strip_is_proved_over_all_the_parameters_it_takes() {
-    const GAP: f64 = 1e-9;
+    const GAP: f64 = 1e-7;
     let t = stated_on(&squeezed(0.0, 1.0, 0.0), &round_saddle(1e-6))
         .unwrap_or_else(|| panic!("no node"));
     let b = round_saddle(GAP);
