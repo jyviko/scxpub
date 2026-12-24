@@ -32,7 +32,8 @@
 //! - (2) Otherwise the cap is the plane through `v'` square to `t`: the blend ends flat
 //!   where `E` ends. A round takes it only where `F` turns back out of `E`, so that the body
 //!   goes on past `E` as a narrower end (row `PF8133`, the pin's `narrow_end_cap_section`,
-//!   #33634). Where `F` turns away from the round instead, nothing of the body stands beside
+//!   #33634), and either cap only past an `E` known to be a plane: a curved end cuts the round
+//!   itself. Where `F` turns away from the round instead, nothing of the body stands beside
 //!   the run-out, and a cap would leave a stub of the edge's corner: the round runs on there
 //!   ([`crate::crease`]'s `line_cap`).
 //! - (3) Where no edge of `E` from `v` ends inside the band, or the face beyond is not one
@@ -102,6 +103,11 @@ pub(crate) fn run_out(
     // the body goes on past it, and the blend is cut on its plane carried on (row PF6539)
     let out = facing(end)?;
     if out.is_some_and(|n| n.dot(t) <= 0.0) {
+        return Ok(None);
+    }
+    // a round is capped past a planar end face alone: a curved one, or a net not read as a
+    // plane, cuts it itself, whatever lies past it (row PF8133)
+    if sec.round && out.is_none() {
         return Ok(None);
     }
     let square = |w: Vec3| w - t * w.dot(t);

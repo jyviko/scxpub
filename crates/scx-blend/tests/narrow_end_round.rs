@@ -20,7 +20,7 @@ use scx_make::{Span, extrude};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::fmath;
-use scx_num::frame::Frame;
+use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_planar::{Region, Segment};
@@ -322,6 +322,85 @@ fn a_blend_stops_where_a_bevel_written_as_a_net_ends() {
         for ask in [Ask::Round(4.0), Ask::Round(5.018), Ask::Chamfer(6.0, 6.0)] {
             let want = takes_beside(&sides[..2], ask);
             takes(&body, ONE, ask, want, Proofs::Sample);
+        }
+    }
+}
+
+/// A curved end is no narrower planar one: the round of 4 runs on past the quarter circle about
+/// `(-1, 2)` from `(0, 0)` to `(1, 3)` and out over the flat front at `l = 1`, which must not cut
+/// it: the circle stands out to `5^1/2 - 1` beside it. It takes `int_0^4 z(t) l(t) dt` past the
+/// edge, `z` the round's height `t` in and `l` the end there. Capped on the front it left 0.183270 of
+/// that standing. Alone, and with the other long edge, whose end is [`TAB`]'s.
+#[test]
+fn a_flat_face_past_a_curved_end_does_not_cut_the_round() {
+    let doc = Document::default();
+    let q = |x: f64, y: f64| Point2::new(x, y);
+    let line = |a: [f64; 2], b: [f64; 2]| Segment::line(q(a[0], a[1]), q(b[0], b[1]));
+    let round_end = Segment::arc(
+        q(-59.0, -8.0),
+        q(-61.0, -7.0),
+        q(-60.0, -10.0),
+        Sense::Forward,
+    );
+    let segs = vec![
+        line([0.0, -10.0], [0.0, 10.0]),
+        line([0.0, 10.0], [-60.0, 10.0]),
+        line([-60.0, 10.0], [-63.0, 7.0]),
+        line([-63.0, 7.0], [-65.0, 7.0]),
+        line([-65.0, 7.0], [-65.0, -5.5]),
+        line([-65.0, -5.5], [-61.0, -5.5]),
+        line([-61.0, -5.5], [-61.0, -7.0]),
+        round_end,
+        line([-60.0, -10.0], [0.0, -10.0]),
+    ];
+    let region = Region::new(segs, vec![], doc.resolution()).unwrap();
+    let span = Span::new(mm(0.0), mm(20.0));
+    let body = extrude(&region, &Frame::WORLD, span, &mut PlainCx::new().cx(&doc))
+        .unwrap()
+        .body;
+    let r = 4.0_f64;
+    // `t = w^2` takes out the round's root at its side
+    let n = 200_000;
+    let h = r.sqrt() / f64::from(n);
+    let past: f64 = (0..n)
+        .map(|i| {
+            let w = h * (f64::from(i) + 0.5);
+            let t = w * w;
+            let z = r - (r * r - (r - t) * (r - t)).sqrt();
+            let l = if t < 3.0 {
+                (5.0 - (t - 2.0) * (t - 2.0)).sqrt() - 1.0
+            } else {
+                1.0
+            };
+            z * l * 2.0 * w * h
+        })
+        .sum();
+    let alone = 60.0 * round(r)(0.0) + past;
+    let tabbed = takes_beside(&TAB[..2], Ask::Round(r));
+    for proofs in [Proofs::Sample, Proofs::Prove] {
+        for promote in [true, false] {
+            for ys in [ONE, BOTH] {
+                let asked = BlendAsk {
+                    edges: ys.iter().map(|y| long(&body, *y)).collect(),
+                    size: Size::Radius(mm(r)),
+                    section: Section::Circle,
+                };
+                let what = format!("{proofs:?}, promotion {promote}, {ys:?}");
+                let done = within(proofs, promote, |cx| {
+                    blend_with(&body, &[asked], &BlendOptions::default(), cx)
+                })
+                .unwrap_or_else(|e| panic!("{what}: {e}"))
+                .done
+                .body;
+                let full = within(proofs, promote, |cx| {
+                    scx_check::check(&done, cx, Scope::Full)
+                })
+                .unwrap();
+                assert!(full.list.is_empty(), "{what}: {full:?}");
+                let want = if ys.len() == 1 { alone } else { alone + tabbed };
+                let got = vol(&body) - vol(&done);
+                assert!((got - want).abs() <= 1e-7, "{what}: took {got}, not {want}");
+            }
         }
     }
 }

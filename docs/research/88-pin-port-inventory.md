@@ -157923,8 +157923,11 @@ sampled: none new (a pole that is itself read from samples owes `SplinePoleSampl
   3. The rule read planes only. Nets that promotion reads as planes ran on in the same way, chamfers too, by up to 90 mm^3; `run_out` now has the trim read them first.
 - A round takes the square cap (rule 2) only where the face past the bevel turns back out of it (`goes_on`), as the pin asks a concave edge there. Elsewhere it runs on as before, with no stub
   of the edge's corner. The cap on a front face that crosses the run-out (rule 1) is as for a chamfer: r 5.018 beside a front face 1.5 wide was refused, r 6 went on into the end past it.
+- The two caps differ: rule 1 cuts flush on the plane of the far face itself, whatever its lean; rule 2 has no such face and stops square to the run-out at the far vertex.
+- A round takes either only past an end face known to be a plane, promotion on or off. A curved end cuts the round itself: a quarter circle with a flat front past it was capped on that front, 0.183270 mm^3 short at r 4
+  (`a_flat_face_past_a_curved_end_does_not_cut_the_round`). Chamfers are as before.
 - Not covered: with promotion off a blend this wide on nets is refused as before ("the round on the wall along the edge is not built"), and so is a G2 round of both edges. A plan that also
-  holds a concave chain is not the crease trim's and keeps the bevel's plane where its trace stops short.
+  holds a concave chain is not the crease trim's and keeps the bevel's plane where its trace stops short (row PF8295).
 - splits: rule 2 for a round asks that the part goes on; for a chamfer it does not (PF2702, a test holds its stub). Not added here for chamfers, reported.
 - sampled: none. retries: none. slow-downs: where a run-out's end face goes on past the vertex, the end's section is read once more (`// perf:` at the site).
 - Changed truths: the pin's sheared step (`round_end_past_side_edge.rs`, r 2.5 to 6: `run_out.rs`, and `t_blend_replay` at r 3) keeps the corner between the riser's foot and its plane carried
