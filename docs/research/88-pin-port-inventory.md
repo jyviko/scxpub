@@ -161118,3 +161118,15 @@ Not a port: scx's own, by maxwxyz.
 - Ours: what a read body is made of is left out before the outermost records are looked for, and only construction geometry holds through it.
   A used face listed by itself hid its plane, listed as construction geometry (t2 1274J).
 - Tests: `scx-step` `unused`; `write` reads back what scx writes and finds nothing unused.
+
+## PF8560 as built (2026-12-25): a STEP file without its end, on request (PR #458, #427)
+
+Not a port: scx's own, by maxwxyz. The pin refuses such a file, and so does scx by default.
+- `ParseOptions::taking_cut_off` reads the whole records of a file that ends before `END-ISO-10303-21;`. Only an error that more text could
+  mend counts as the end; any other is refused as ever, also where it stands last.
+- `Exchange::ends_early` says on which line it ends and how many references name a record that is not there. A shell that nothing lists is
+  a surface in such a file, never material: the solid it belongs to, and that solid's voids, may be missing.
+- Ours: the import's report says it too, `ImportWarning::EndsEarly`, first.
+- Not covered (by reading): an operand of a constructed solid whose own record is missing comes in as the whole solid it is, and a component
+  whose assembly occurrence is missing is a part of its own, at its own origin. The warning is what tells.
+- Tests: `cut_off` in `scx-p21` and in `scx-step`.
