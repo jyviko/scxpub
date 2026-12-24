@@ -162,6 +162,15 @@ impl Blend {
         }
     }
 
+    /// The length within which this blend's class takes two lengths of its section as one
+    /// ([`Blend::exact`]): rounding at the scale of its supports' points, radii and its size,
+    /// so it goes with how far from the origin they are. `None` where a support is of no
+    /// analytic kind, and there is no class.
+    #[must_use]
+    pub fn rounding(&self) -> Option<Length> {
+        reads(self).map(|(_, tol)| Length::from_mm(tol))
+    }
+
     /// The still ball of a circular section of constant radius where one support is a
     /// cylinder or torus as wide as the ball, to `slack` or rounding, and its axis or core
     /// circle crosses the other support's offset (module docs, "A ball that does not move").

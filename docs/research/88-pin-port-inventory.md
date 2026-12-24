@@ -152992,6 +152992,43 @@ pin-shape: none.
   rim chamfered 0.9, 1 from the side, 6.522M to 6.524M (+0.03%). An edge cut (the same rim, 2): 19.56M to 19.89M (+1.7%).
 - sampled: none that a body rests on. retries: none.
 
+## PF7476 as built (12-23, far-corner-1): equal rounds meeting in a corner, far from the origin
+
+A 60 x 40 x 25 block with its corner at (30000, -60000, 15000), its uprights rounded 5 and then its top edges 5, was refused
+(`trace_stands_still`); at the origin it builds. The ball of the second round stands still on each upright round's axis, so it has no march:
+only the closed form builds it (`closed::dome`, a sphere about the corner).
+
+- **Cause.** `closed::run` held a run's whole bound to a thousandth of the tolerance (5e-9 mm), the rounding term in it. That term is 1e-12 of the
+  distance from the origin, 7e-8 there, so past about 5e3 mm every closed form was dropped. A round that has a march was marched instead; a ball
+  that stands still was refused.
+- **Fix.** A run keeps a bound up to the thousandth, or up to three times the rounding term where that is more, past about 1.7e3 mm, and never past the tolerance
+  (`closed::most_bound`): from about 1.7e6 mm out the room left for the residuals shrinks, and from 5e6 mm no closed form is kept, as before.
+  Nearer nothing changes. The bound a run records is unchanged.
+- **The reach of its vertices is not (review 1236I).** Two new vertices are one within four of the tolerance and their runs' bounds. With the rounding term in it, a chamfer whose
+  corner arcs' ends are 2e-5 + 7e-9 apart was refused 3000 mm out, and 1e5 out every one up to 2e-5 + 1e-7; main builds both (by the march at 1e5). `Run::reaching`: a closed-form run adds
+  at most half of the thousandth, still part of its bound. Two runs' errors to one common point add, each held under one tolerance, and the reach is four.
+  The errors are the residuals the bound is made of (to the support, and to its normal); near an axis those give no distance to the exact foot, so this is a rounding-level
+  construction there and no proof. A run closed by a tangent piece (a mitre seam's, `closed::mitre::close`) adds that piece's fitting gap whole beside the capped part
+  (`Closed::fit`, 1.7e-8 to 1.1e-7 on a 45 degree seam): it comes after `most_bound` and is geometry, not rounding (review 1240P). `rail_below_resolution` keeps
+  main's limit, 2e-5 + 5e-9, everywhere: it is over that reach by 2.5e-9 whatever the sides, the angle and the distance, so no size of a run not yet made is estimated, and the size
+  it names is that limit's.
+- **One rule for a point (review 1230Y).** `meridian::point_zero`: a rail is a point within the rounding its round's class is decided to (`Blend::rounding`, 1e-12 of the
+  supports' size), never past the tolerance. `rail_below_resolution`, `closed::dome`, `closed::apex` and `closed::chord` all read it, on the meridian
+  section's distance where there is one. How far the point is from the rail and from the round's own pole is in the run's bound. Before, `dome` and `apex` took a
+  foot within 1e-9 of its distance from the origin, 2e-4 at 2e5 mm, where a rail 1e-4 from the axis is an arc the part resolves.
+  The control is the rounded cube of `chamfer_on_arc.rs` moved to x = 2e5, its bottom loop chamfered 5, 4.9999 and 4.99998 over uprights of 5: main refuses all three
+  there (a still ball, then the march beside the axis); the wider limit alone built 5 and refused the two arcs `Orient`, taken for points.
+- **A rail beside the axis is read by its normal.** `closed::chord` read a rail's miss at the foot of the swept point on the support. 1e-4 from the cylinder's axis that
+  foot turns with the point's rounding, 5e4 times as much, so 4.9999 missed the limit by a hundredth. Where that miss is past the rounding, the rail's distance from the
+  support and the point's from the normal there (`off_contact`) are read too, and the lesser is the bound.
+- **The pin's fix (#35336, PR 35469)** is the same allowance in `rail_below_resolution`, 1024 roundings of the coordinates, a quarter of this one. A cylinder
+  read back 1e-11 off far from the origin needs it.
+- **Reach.** Every closed-form line, circle, cone, pole and mitre run from about 5e3 to 5e6 mm from the origin is now the closed form it is near it.
+
+Pin function: `fillet_exact::rail_below_resolution` (whole change). Pin tests ported: `an_equal_round_whose_rail_closes_within_the_rounding_far_from_the_origin_builds`
+and the kernel's `equal_radius_corner_rounds_build_far_from_the_origin`, in scx-blend `tests/equal_rounds_far.rs`, with closed-form volumes.
+sampled: none. retries: none. slow-downs: none expected (a closed form replaces a march), not measured. pin-shape: none.
+
 ## PF7121, PF7144 as built (2026-12-23)
 
 A round's corner can take the foot of a seam that the round's own edges never meet. Case: the ring post (lab
