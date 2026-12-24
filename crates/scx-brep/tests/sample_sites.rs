@@ -428,7 +428,9 @@ fn decide(cx: &mut Cx<'_>, at: Entity) {
 /// Row PF4462 (t2's settlement probes on this cylinder): a sampled decision goes on its entity
 /// whatever that owes, and a deferred proof it is joined over is placed again (on a free end
 /// of the edge, or on an edge meeting the vertex); where every slot is taken the decision
-/// stays and the deferral is warned of on the outside by its own name, never erased. A
+/// stays and the deferral is warned of on the outside by its own name, never erased. The
+/// decided entity itself owes the skipped proof too (row PF7569), so it is stated there and
+/// again where it was placed or warned of, until row PF7749 takes the second out. A
 /// deferral settled on a vertex that owes a retry goes on an edge meeting it, or is warned of.
 #[test]
 fn a_decision_never_erases_a_deferred_proof() {
@@ -463,7 +465,8 @@ fn a_decision_never_erases_a_deferred_proof() {
         decide(cx, Entity::Edge(e));
     });
     assert_eq!(decided(&out), decision(Entity::Edge(e)));
-    assert_eq!(deferred(&out), sweep(Entity::Vertex(v)));
+    let twice = [sweep(Entity::Edge(e)), sweep(Entity::Vertex(v))].concat();
+    assert_eq!(deferred(&out), twice);
     assert!(!warned.contains(&lost), "{warned:?}");
     // both ends owe a retry: the decision stays, the proof is warned of by name
     let (out, warned) = run_warned(&b, Proofs::Sample, |cx| {
@@ -473,7 +476,7 @@ fn a_decision_never_erases_a_deferred_proof() {
         decide(cx, Entity::Edge(e));
     });
     assert_eq!(decided(&out), decision(Entity::Edge(e)));
-    assert!(deferred(&out).is_empty());
+    assert_eq!(deferred(&out), sweep(Entity::Edge(e)));
     assert_eq!(
         warned.iter().filter(|&&x| x == lost).count(),
         1,
@@ -485,7 +488,9 @@ fn a_decision_never_erases_a_deferred_proof() {
         decide(cx, Entity::Vertex(v));
     });
     assert_eq!(decided(&out), decision(Entity::Vertex(v)));
-    let moved = deferred(&out);
+    let (kept, moved): (Vec<_>, Vec<_>) =
+        (deferred(&out).into_iter()).partition(|x| x.0 == Entity::Vertex(v));
+    assert_eq!(kept, sweep(Entity::Vertex(v)));
     assert_eq!(moved.len(), 1, "{moved:?}");
     assert!(meeting.contains(&moved[0].0), "{moved:?}");
     assert_eq!(moved[0].1, Owed::ThickenSweep);
@@ -497,7 +502,7 @@ fn a_decision_never_erases_a_deferred_proof() {
         decide(cx, Entity::Vertex(v));
     });
     assert_eq!(decided(&out), decision(Entity::Vertex(v)));
-    assert!(deferred(&out).is_empty());
+    assert_eq!(deferred(&out), sweep(Entity::Vertex(v)));
     assert_eq!(
         warned.iter().filter(|&&x| x == lost).count(),
         1,
