@@ -79,3 +79,8 @@ cut by a triangle-section coil groove, built from plain values), written by soli
 6c45a2264dc0f39cf6bf706764ca78e9345cdfd7be463aaf4dcea23631a4440c. It is generated from formulas
 by the kernel; none of it comes from another program. Same licence as SolidCraft (MIT OR
 Apache-2.0).
+
+tiny_rounds_stepped_bar.step is copied unchanged from
+https://github.com/tangency-labs/solidcraft at commit c72e97cac7, file
+tests/step-regressions/tiny_rounds_stepped_bar.step (written entity by entity from formulas).
+Copyright the SolidCraft contributors, MIT OR Apache-2.0.

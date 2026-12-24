@@ -159,6 +159,22 @@ fn poles(surface: &Surface) -> Vec<Pole> {
     }
 }
 
+/// Whether `surface` closes at two poles, of a spline whichever parameter goes round: [`poles`]
+/// names those of one closed round `u`, and one closed round `v` is asked at its sides in `u`,
+/// as [`Assembler::seam_face`] asks before it exchanges the two.
+fn closed_at_two_poles(surface: &Surface) -> bool {
+    match surface {
+        Surface::Nurbs(n)
+            if n.period(ParamAxis::U).is_none() && n.period(ParamAxis::V).is_some() =>
+        {
+            [Boundary::UMin, Boundary::UMax]
+                .into_iter()
+                .all(|side| pole_of_side(n, side).is_some())
+        }
+        _ => poles(surface).len() > 1,
+    }
+}
+
 /// The procedural revolution `surface` is (the pin's placed revolution, `Kind::Revolved`).
 fn revolution(surface: &Surface) -> Option<&Revolution> {
     match surface {
@@ -1405,14 +1421,16 @@ impl Assembler<'_> {
         // A sphere face's inner slits (the pin's `drop_inner_slits`, row PF5714), classed
         // before anything is built: beside a verified seam they are left out at once; beside
         // a rim that winds, once the winding is known; else they say the face's side first
-        // ([`Self::sphere_round_slit`]).
+        // ([`Self::sphere_round_slit`]). On any other surface a slit says nothing of the side,
+        // and is left out at once (the pin's #37222).
         let inner = self.inner_slits(fi, work)?;
         if !inner.is_empty()
             && self.faces.get(fi).is_some_and(|f| {
-                f.marked
-                    && f.loops
-                        .first()
-                        .is_some_and(|l| slit::slit_path(l).is_some())
+                !matches!(f.surface, Surface::Sphere(_))
+                    || (f.marked
+                        && f.loops
+                            .first()
+                            .is_some_and(|l| slit::slit_path(l).is_some()))
             })
         {
             self.drop_inner_slits(fi, &inner, work)?;

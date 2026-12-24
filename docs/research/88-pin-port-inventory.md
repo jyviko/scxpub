@@ -155688,6 +155688,50 @@ well, were still refused as a thin wall.
 - The pin asks its judgement of every such End too; it does not run a blend on past the foot here (`round-never-rolls-down-past-its-foot`, docs/12).
 - sampled: none. retries: none. slow-downs: none (a rail less to judge).
 - Test: `geom` `a_failure_of_a_round_that_runs_on_past_its_end_face_is_not_a_size`, planes and exact NURBS faces.
+
+## PF7806 holed faces as built (12-24): a missing flat face with holes is patched as one face
+
+- The pin's #37306. `patch_holes` filled every loop with a face of its own. A plate with a bore and no bottom came back with a disc
+  over the whole bottom and another over the bore's mouth: 8 faces for 7, the volume right by chance and the full check not clean; with
+  neither end, 4282.7 mm3 for 3717.3.
+- Now a loop that lies in the plane of another and inside it is a hole of the face that one bounds, and a loop inside such a hole bounds a
+  face of its own: an odd count of loops round it makes a hole (`patch::holed`). The pin places loops by polygons sampled from the
+  curves. Here the loops lying in the outline's plane are settled together there (`Ask::settle`): any two of one face are proved 2.01
+  zones apart in space (`Curve::meetings`), and points of the one are placed against the face the other bounds alone by its pcurves'
+  enclosures (`FaceRecord::contains_uv`), every placed point saying the same. A pair is asked both ways, and never told apart by the
+  sizes of their boxes: an edge's box is not tight, so an inner loop's can be the larger. A loop found inside one still to be settled
+  has that one settled first.
+- Loops not settled so, or nested one way in one plane and another way in another's, are one item that fails as `PatchCause::Nesting`:
+  none of them is filled. Two cups whose mouths stand 8e-6 above and below the outline's plane each lie in it and not in each other's;
+  read pair by pair they were two holes that cross on the face (t2, 1249G).
+- A failure while grouping goes by the item (`Stop`, `Skip`, `Collect`); the stop and the budget end the call, and are asked at every pair.
+- The shells round the holes are joined to the outline's. A hole whose wall is a sheet turned over runs the outline's way: it is run the
+  other way round, and the closing stitch turns the wall.
+- `Hole::item` counts the faces to make, no longer the loops: a group is one item, its edges the outline's, then the holes'. Items
+  come by the lowest edge of any loop of theirs.
+- Truth: each part's own closed form. One and two holes, one or both ends missing, a tube, a hole a hundredth from the rim, walls
+  of 0.5 to 1.8 on a radius of 100 with the seam turned, a part tilted and moved, each on its own forms and on nets; a pin
+  standing in the bore; the wall turned over. All failed on main.
+
+sampled: none. retries: none. slow-downs: a body with two or more open loops compares the boxes of every pair of flat loops; a loop with
+another in its box and plane costs one small face, and a distance search between the edges whose boxes come near. Not measured. A body
+with one open loop costs nothing more.
+
+## PF7806 slits as built (12-24): a slit is left out of any face it lies in
+
+- The pin's #37359. A face's inner bound that runs out along edges and back, straight or branching like a tree, encloses nothing.
+  scx left such a bound out of sphere faces only; on a plane it stayed, and the full check found it (`Slit`).
+- Now a loop that runs each of its edges once each way, with no way round among them, is left out of a face on any surface where the
+  face has another bound and no other face uses its edges. A closed edge out and back (a torus's seam) is a way round and stays. So does
+  a slit on a surface other than a sphere closed at two poles, where it can be the seam (whichever parameter of a spline goes round); the pin drops a straight one there.
+- Truth: the block with a Y, a cross or a branch off a branch in its top is the plain block, 4000 mm3, 6 faces, Full clean.
+- `a_plane_face_with_a_slit_for_an_inner_bound_keeps_the_solid_closed` held the slit in the cube (13 edges, 10 vertices); it is the plain
+  cube now (12, 8), its volume 1 as before.
+- Pass on main, kept as tests: #37359's cavity that touches a face along a line in pieces, #37292, #37753, #36111, and #36736's vertex
+  on a cylinder's seam.
+
+sampled: none. retries: none. slow-downs: a face of two or more bounds is asked for slits, one pass over its loops; not measured.
+
 ## PF7806 dome join as built (12-24): outline pieces of unequal end weights
 
 - The pin's #35646. `dome::spline::join` put weighted points of one piece after another's as they are, so a piece that starts at
