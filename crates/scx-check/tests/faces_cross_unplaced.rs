@@ -9,6 +9,14 @@
 //! answers for the intersector, and each case asks it the same pair first, so that the branch
 //! the check reads is the one the case is about.
 
+#![allow(
+    missing_docs,
+    clippy::pedantic,
+    clippy::unwrap_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
+
 use std::sync::Arc;
 
 use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
@@ -112,7 +120,7 @@ fn body(sides: [&Side; 2]) -> Brep {
             let points = ts
                 .iter()
                 .map(|&t| if across { at(on, t) } else { at(t, on) });
-            let points = points.map(|p| p.to_array()).collect();
+            let points = points.map(Point3::to_array).collect();
             let kv = KnotVector::new(1, [&[lo], &ts[..], &[hi]].concat()).unwrap();
             let interval = Extent1d::new(lo, hi).unwrap();
             let curve = Curve::Nurbs(Arc::new(NurbsCurve::new(kv, points, None).unwrap()));
