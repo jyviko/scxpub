@@ -25,6 +25,7 @@ use std::f64::consts::TAU;
 
 use scx_brep::EdgeId;
 use scx_num::frame::{Frame, Sense};
+use scx_num::math::UnitVec3;
 use scx_num::vector3d::Vec3;
 use scx_surface::{Sphere, Surface};
 
@@ -109,7 +110,7 @@ impl Assembler<'_> {
         let look = outwards(first, sphere);
         let reach = self.allowance();
         let mut run = Run {
-            sphere: sphere.clone(),
+            sphere: *sphere,
             faces: BTreeMap::from([(start, false)]),
             agrees: true,
         };
@@ -164,7 +165,8 @@ impl Assembler<'_> {
         // The largest the sphere may be: one within the allowance of the first face's.
         let r = run.sphere.radius().mm();
         let whole = 2.0 * TAU * r * r;
-        let most = 2.0 * TAU * (r + self.allowance()).powi(2) * (1.0 + 1e-12);
+        let grown = r + self.allowance();
+        let most = 2.0 * TAU * grown * grown * (1.0 + 1e-12);
         let held: Vec<(bool, Held)> = run
             .faces
             .iter()
@@ -297,6 +299,6 @@ struct Run {
 
 /// The axes of `frame` and the four diagonals between them.
 fn axes(frame: &Frame) -> [Vec3; AXES] {
-    let [x, y, z] = [frame.x(), frame.y(), frame.z()].map(|a| a.as_vec());
+    let [x, y, z] = [frame.x(), frame.y(), frame.z()].map(UnitVec3::as_vec);
     [z, x, y, x + y + z, x + y - z, x - y + z, y + z - x]
 }
