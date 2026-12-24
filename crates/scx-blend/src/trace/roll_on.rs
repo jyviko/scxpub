@@ -941,8 +941,9 @@ fn march_piece(
             budget,
             stop,
         ) {
-            Some(centres) => Spine::from(centres.spine),
-            None => return Ok(None),
+            Ok(centres) => Spine::from(centres.spine),
+            // which ball an end's plane holds is not decided (row PF7410)
+            Err(no) => return no.undecided(e).map_or(Ok(None), Err),
         }
     } else {
         own.spine().clone()

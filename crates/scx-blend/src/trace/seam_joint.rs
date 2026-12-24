@@ -32,16 +32,12 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 use scx_surface::blend::{Section, Support};
 
+use super::end_ball::{FINEST, GROWN};
 use super::radial::{EndPlane, supports_of};
 use crate::TraceError;
 use crate::chain::{Chain, Measured, curve_of, seam_continuation};
 use crate::closed;
 use crate::size::Size;
-
-/// The largest share of the size a joint's ball is grown by at once, and the smallest: choices
-/// of method (each ball starts from the one before), not tolerances.
-const GROWN: f64 = 0.125;
-const FINEST: f64 = 1.0 / 4096.0;
 
 /// The most steps along the path one size takes to come square to the vertex.
 const STEPS: usize = 32;
