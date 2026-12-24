@@ -471,7 +471,7 @@ use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 use scx_nurbs::arc_length::point_rounding;
-use scx_nurbs_surface::{ParamAxis, PoleFactor};
+use scx_nurbs_surface::{Boundary, ParamAxis, PoleFactor};
 use scx_ssi::general;
 use scx_surface::Surface;
 
@@ -6494,6 +6494,71 @@ pub(super) fn collapsed_along(f: Face<'_>, vertex: VertexId) -> Option<ParamAxis
                     None
                 }
             }
+        })
+}
+
+/// `uv`, the box face `f` is asked over, taken all round each pole of its net at one of `ends`,
+/// the ends of the edges it shares with `other` (`cross` module doc, "Round a net's pole", row
+/// `PF4788`): over the net's whole domain along the collapsed side, and out to that side. `uv`
+/// itself where `f` is no net, its loop passes none of `ends` across a collapsed edge, or
+/// `other`'s does too there; and where `own`, the face's box before its rim strips and narrow
+/// ends are cut off, reaches the side and `uv` does not: that end was cut off because it scores
+/// within the allowance, and the pole with it. Where `own` runs the whole side, `uv` keeps its
+/// range along it. It always holds `uv`.
+pub(super) fn round_poles(
+    f: Face<'_>,
+    other: Face<'_>,
+    ends: &[VertexId],
+    own: Extent2d,
+    uv: Extent2d,
+) -> Extent2d {
+    let Surface::Nurbs(net) = f.surface() else {
+        return uv;
+    };
+    let whole = net.domain();
+    ends.iter()
+        .filter(|&&v| !collapsed_at(other, v))
+        .filter_map(|&v| Some((collapsed_along(f, v)?, foot(f, v)?)))
+        .fold(uv, |uv, (along, at)| {
+            // The pole's side as a point of its own line: the end across that the foot is nearer.
+            let mid = whole.mid();
+            let (side, corner) = match along {
+                ParamAxis::U if at.y < mid.y => (Boundary::VMin, whole.min()),
+                ParamAxis::U => (Boundary::VMax, whole.max()),
+                ParamAxis::V if at.x < mid.x => (Boundary::UMin, whole.min()),
+                ParamAxis::V => (Boundary::UMax, whole.max()),
+            };
+            if !f.surface().collapsed_side(side) {
+                return uv;
+            }
+            // The pole's end of the face, cut off the box: nothing is asked there.
+            let reaches = |b: Extent2d| match along {
+                ParamAxis::U => b.y_interval().contains_value(corner.y, 0.0),
+                ParamAxis::V => b.x_interval().contains_value(corner.x, 0.0),
+            };
+            if reaches(own) && !reaches(uv) {
+                return uv;
+            }
+            // How far the box is asked along the side.
+            let run = |own: Extent1d, whole: Extent1d, uv: Extent1d| {
+                if own.min() <= whole.min() && own.max() >= whole.max() {
+                    uv
+                } else {
+                    whole
+                }
+            };
+            let line = match along {
+                ParamAxis::U => {
+                    let x = run(own.x_interval(), whole.x_interval(), uv.x_interval());
+                    [x.min(), x.max()].map(|x| Point2::new(x, corner.y))
+                }
+                ParamAxis::V => {
+                    let y = run(own.y_interval(), whole.y_interval(), uv.y_interval());
+                    [y.min(), y.max()].map(|y| Point2::new(corner.x, y))
+                }
+            };
+            let [p, q] = line;
+            Extent2d::from_corners(p, q).map_or(uv, |side| uv.union(side))
         })
 }
 

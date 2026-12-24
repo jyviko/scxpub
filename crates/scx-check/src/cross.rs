@@ -434,6 +434,21 @@
 //! plane's edge with the front face, 4.5 mm away, leaves the round's other end vertex along
 //! the round's tangent and passes 1e-5 from the round 3e-5 past it (`Why::Precision`).
 //!
+//! **Round a net's pole** (row `PF4788`). At a pole of a net, a side of it that is one point, the
+//! face's edges leave in directions the parameter along that side tells apart, and the face's uv
+//! box ends at the outermost of them. An edge shared with the other face lies along the faces' own curve, so
+//! that curve leaves the pole at the box's very corner, where the general method cannot tell whether it is in the box and
+//! refuses the whole piece: a cylinder less a net ball centred on its wall, at any turn of the ball's seam. So
+//! where no band holds the pair's shared edges, a net whose loop passes an end of one across a collapsed edge is asked over
+//! its whole domain along that side, and out to the side itself where the trim's pcurve stops a rounding
+//! short of it. A face whose own box runs that whole side has no direction that ends inside it: it keeps its box
+//! along the side, the rim strips cut off it (a loft's wall between two circles that touch at a point: asked
+//! to its rims there, along the edge it shares, it is refused). A pole whose end of the face's box was
+//! cut off on purpose, as a narrow end ("Narrow ends") or a rim strip, is left cut off: the face scores within the
+//! allowance there, so nothing is asked at the pole. The curve then leaves the pole inside the box. The box still holds the face's, so no common
+//! point is lost, and what is found past the trim is scored as any point off a face is. Decided from the
+//! loops before any ask. A pole both faces collapse to is the corner ball's (`corner` module doc).
+//!
 //! **Narrow asks across a crossing** (row `PF7236`). Two surfaces that cross at an angle
 //! `theta` lie within a tolerance `t` of each other over a strip `2 t / sin theta` wide about
 //! their curve. The general method, asked at the allowance over a box in that strip, answers one
@@ -693,6 +708,7 @@ mod crease_end;
 mod cusp;
 mod fan;
 mod narrow;
+mod necked;
 mod opposite;
 mod parted;
 mod rims;
@@ -2695,6 +2711,24 @@ fn pair<'n, 'b: 'n>(
             )
         };
         out.asked.short |= short;
+        // Where no band holds the shared edges' ends, a net is asked all round a pole one of them
+        // ends at (module doc, "Round a net's pole"; row PF4788).
+        // perf: a wider ask of such a pair, whose crossings past the trim are traced too; the
+        // general method refused the narrower one. The check costs 10 to 16% more on two bodies
+        // measured, both undecided before. None where the pole's end was already cut off the box.
+        let (ia_box, ib_box) = if bands.is_empty() {
+            let at: Vec<VertexId> = shared
+                .iter()
+                .filter_map(|&e| body.edge(e))
+                .flat_map(Edge::ends)
+                .collect();
+            (
+                corner::round_poles(a, b, &at, ea, ia_box),
+                corner::round_poles(b, a, &at, eb, ib_box),
+            )
+        } else {
+            (ia_box, ib_box)
+        };
         // A face read on its definition past its net's room (`lifted`, above) leaves the pair
         // to its bands: where a shared edge is not banded the pair is refused as before,
         // decided from the bands before anything is asked (row PF2580).
@@ -3400,7 +3434,33 @@ fn pair<'n, 'b: 'n>(
         }
     }
     let branches = if unsettled { Some(before) } else { None };
-    match pair.crossing(&items, branches, budget, stop)? {
+    let crossed = pair.crossing(&items, branches, budget, stop)?;
+    // A cap found to cross the wall its own wall touches: scored again without the stretch in
+    // the lens the two walls touch over (module `necked`, row PF6397). An ask, settled or not,
+    // is not read so.
+    // perf: only for a pair found to cross.
+    let crossed = if matches!(crossed, Outcome::Over { .. }) && traced.is_empty() && !unsettled {
+        let less = necked::less_the_lens(
+            body,
+            [a, b],
+            &items,
+            corners_of(),
+            (allowed, res),
+            budget,
+            stop,
+        );
+        match less {
+            Err(h) => return halt(h, open, out),
+            Ok(None) => crossed,
+            Ok(Some(left)) => {
+                items = left;
+                pair.crossing(&items, None, budget, stop)?
+            }
+        }
+    } else {
+        crossed
+    };
+    match crossed {
         Outcome::Clean => {}
         Outcome::Over { witness, depth } => {
             out.list.push(Finding::FacesCross {
