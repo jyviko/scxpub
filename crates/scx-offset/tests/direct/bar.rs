@@ -1025,3 +1025,25 @@ fn a_short_chord_stays_on_the_asked_plane_until_contact() {
         }
     }
 }
+
+/// PF7713. Where a plane's origin lies on the plane says nothing about how much of the bar it
+/// still cuts: two resolutions short of tangency the flat stays, however far off that origin is.
+#[test]
+fn a_flat_anchored_far_along_itself_stays_until_tangency() {
+    in_both(|cx| {
+        let (b, id) = bar(0., cx);
+        let x = b.face(id).unwrap().surface();
+        let target = x
+            .transformed(&Affine::translation(Vec3::new(-0.25, 1e9, 0.)))
+            .unwrap()
+            .0;
+        let set = direct::replace_faces(&b, &[(id, target)], cx).unwrap();
+        let kept = set.changes.faces.kept(id);
+        for (left, stays) in [(2e-5, true), (0., false)] {
+            let step = Motion::Offset(mm(0.25 - left));
+            let made = direct::move_faces(&set.body, &[kept[0]], step, cx).unwrap();
+            assert_eq!(!made.changes.faces.kept(kept[0]).is_empty(), stays);
+            assert!((valid(&made.body, cx) - volume(0., 0.5 - left)).abs() < 1e-6);
+        }
+    });
+}
