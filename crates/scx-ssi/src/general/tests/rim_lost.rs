@@ -40,9 +40,10 @@ fn patch(u: [f64; 2], v: [f64; 2], degree: usize, pts: Vec<[f64; 3]>) -> (Surfac
     (Surface::Nurbs(Arc::new(n)), e)
 }
 
-/// `t` holds one curve off the side `x = 0`, and it is the crossing: its ends are the closed
-/// form's, and between them it lies in the square's plane and on the net.
-fn crosses(t: &Traced, h: f64, c: f64) {
+/// What `t` has wrong of the crossing, if anything: it holds one curve off the side `x = 0`,
+/// whose ends are the closed form's, and between them it lies in the square's plane and on the
+/// net.
+fn wrong_of(t: &Traced, h: f64, c: f64) -> Option<String> {
     let ends = |b: &Branch| {
         let (lo, hi) = b.curve.knot_vector().ends();
         [lo, hi].map(|t| b.curve.point(t, Approach::Above).unwrap())
@@ -53,7 +54,13 @@ fn crosses(t: &Traced, h: f64, c: f64) {
         .filter(|b| ends(b).iter().any(|p| p[0] > 0.5))
         .collect();
     let [b] = through[..] else {
-        panic!("h {h} c {c}: {} curves through the patches", through.len());
+        return Some(format!(
+            "{} curves through the patches of {}, {} touches, {} regions",
+            through.len(),
+            t.branches.len(),
+            t.touches.len(),
+            t.coincident.len()
+        ));
     };
     let mut got = ends(b);
     got.sort_by(|p, q| p[0].total_cmp(&q[0]));
@@ -61,25 +68,22 @@ fn crosses(t: &Traced, h: f64, c: f64) {
     // An arc ends at its start point on a side to four coincidences (the march's own reach).
     for (p, w) in got.iter().zip(want) {
         let off = (p[0] - w[0]).abs().max((p[1] - w[1]).abs());
-        assert!(off <= 4e-6, "h {h} c {c}: end {p:?}, not {w:?}");
+        if off > 4e-6 {
+            return Some(format!("end {p:?}, not {w:?}"));
+        }
     }
     let (lo, hi) = b.curve.knot_vector().ends();
-    for i in 0..=64 {
+    (0..=64).find_map(|i| {
         let t = lo + (hi - lo) * f64::from(i) / 64.0;
         let [x, y, z] = b.curve.point(t, Approach::Above).unwrap();
         let net = h + c * x * y * y * y;
-        assert!(
-            z.abs() <= 1e-6 && net.abs() <= 1e-6,
-            "h {h} c {c}: ({x} {y} {z})"
-        );
-    }
+        (z.abs() > 1e-6 || net.abs() > 1e-6).then(|| format!("({x} {y} {z}) is off the patches"))
+    })
 }
 
-/// A crossing a quarter and three quarters of the resolution off the square's side is one curve
-/// from end to end in both modes and orders, on the closed form; the slightest twist at the
-/// lesser height may be refused, and none is answered with no curve in it.
-#[test]
-fn a_crossing_beside_a_side_within_the_resolution_is_traced() {
+/// What the crossing of height `h` and twist `c` comes to, for each order and mode: `Ok(true)`
+/// where it is traced on the closed form, `Ok(false)` where it is refused.
+fn outcomes(h: f64, c: f64) -> Vec<(String, Result<bool, String>)> {
     let mm = Length::from_mm;
     let square = patch(
         [0.0, 1.0],
@@ -95,46 +99,65 @@ fn a_crossing_beside_a_side_within_the_resolution_is_traced() {
     let reach = 1.5_f64;
     // The blossom of y^3 at the ends' mixes.
     let cube = [-1.0, 1.0, -1.0, 1.0].map(|s| s * reach * reach * reach);
+    let mut pts = Vec::new();
+    for x in [-1.0, 1.0] {
+        for (y, k) in [-reach, -0.5, 0.5, reach].into_iter().zip(cube) {
+            pts.push([x, y, h + c * x * k]);
+        }
+    }
+    let twist = patch([-1.0, 1.0], [-reach, reach], 3, pts);
+    let mut out = Vec::new();
+    for (order, [p, q]) in [
+        ("square first", [&square, &twist]),
+        ("net first", [&twist, &square]),
+    ] {
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            let got = intersect_crossing_under(
+                &p.0,
+                &p.1,
+                &q.0,
+                &q.1,
+                [Accuracy::new(mm(1e-6)).unwrap(); 2],
+                [mm(0.0); 2],
+                &[],
+                Resolution::new(mm(1e-6)).unwrap(),
+                mm(1e-3),
+                true,
+                proofs,
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            );
+            let got = match got {
+                Ok(d) => wrong_of(&d.settle_with(|_| {}).0, h, c).map_or(Ok(true), Err),
+                Err(e) if matches!(e.error, SsiError::Budget(_) | SsiError::Stopped) => {
+                    Err(format!("{:?}", e.error))
+                }
+                Err(_) => Ok(false),
+            };
+            out.push((format!("h {h:e} c {c:e}, {order}, {proofs:?}"), got));
+        }
+    }
+    out
+}
+
+/// A crossing a quarter and three quarters of the resolution off the square's side is one curve
+/// from end to end in both modes and orders, on the closed form; the slightest twist at the
+/// lesser height may be refused, and none is answered with no curve in it. Every pair that is
+/// not is named.
+#[test]
+fn a_crossing_beside_a_side_within_the_resolution_is_traced() {
+    let mut wrong = Vec::new();
     for h in [0.25e-6, 0.75e-6] {
         for c in [0.05, 1e-2, 1e-3, 1e-4] {
-            let mut pts = Vec::new();
-            for x in [-1.0, 1.0] {
-                for (y, k) in [-reach, -0.5, 0.5, reach].into_iter().zip(cube) {
-                    pts.push([x, y, h + c * x * k]);
-                }
-            }
-            let twist = patch([-1.0, 1.0], [-reach, reach], 3, pts);
-            for [p, q] in [[&square, &twist], [&twist, &square]] {
-                for proofs in [Proofs::Prove, Proofs::Sample] {
-                    let got = intersect_crossing_under(
-                        &p.0,
-                        &p.1,
-                        &q.0,
-                        &q.1,
-                        [Accuracy::new(mm(1e-6)).unwrap(); 2],
-                        [mm(0.0); 2],
-                        &[],
-                        Resolution::new(mm(1e-6)).unwrap(),
-                        mm(1e-3),
-                        true,
-                        proofs,
-                        &mut Budget::unlimited(),
-                        &Stop::new(),
-                    );
-                    match got {
-                        Ok(d) => {
-                            let (t, _) = d.settle_with(|_| {});
-                            crosses(&t, h, c);
-                        }
-                        Err(e) => assert!(
-                            (h, c) == (0.25e-6, 1e-4)
-                                && !matches!(e.error, SsiError::Budget(_) | SsiError::Stopped),
-                            "h {h} c {c} {proofs:?}: {:?}",
-                            e.error
-                        ),
-                    }
+            for (at, got) in outcomes(h, c) {
+                match got {
+                    Ok(true) => {}
+                    Ok(false) if (h, c) == (0.25e-6, 1e-4) => {}
+                    Ok(false) => wrong.push(format!("{at}: refused")),
+                    Err(e) => wrong.push(format!("{at}: {e}")),
                 }
             }
         }
     }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
