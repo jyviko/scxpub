@@ -454,6 +454,7 @@ fn left_open(body: &Brep, faces: &[FaceId], cx: &mut Cx<'_>) -> Result<Done<Dele
         skipped: Vec::new(),
         raised: open.report.raised,
         work: open.report.work,
+        closed: open.report.closed,
     };
     Ok(Done::new(open.body, open.changes, report))
 }
