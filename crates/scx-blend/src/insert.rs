@@ -24120,7 +24120,7 @@ impl Insert<'_> {
         let ends = all.iter().enumerate().flat_map(|(chain, faces)| {
             let trace = plan.chains().get(chain).and_then(|c| c.trace());
             faces.iter().flat_map(move |f| {
-                let mut runs = trace.into_iter().flat_map(|t| t.runs());
+                let mut runs = trace.into_iter().flat_map(crate::trace::Trace::runs);
                 let held = runs.any(|r| r.covers(f.sole()) && r.blend().held_along());
                 f.ends().iter().map(move |end| (held, end))
             })

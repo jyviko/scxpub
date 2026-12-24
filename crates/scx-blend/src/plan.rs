@@ -7042,7 +7042,7 @@ fn end_plane(
     stop: &Stop,
 ) -> Result<Option<scx_surface::Plane>, PlanError> {
     if let Some(Surface::Plane(plane)) = body.face(f).map(scx_brep::Face::surface) {
-        return Ok(Some(plane.clone()));
+        return Ok(Some(*plane));
     }
     if !run.blend().held_along() {
         return Ok(None);

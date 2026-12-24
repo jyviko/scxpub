@@ -473,7 +473,7 @@ fn turns(g: Groove, phi: f64, d: f64) -> [(f64, Point3, Point3); 4] {
         } else {
             -1.0
         };
-        let rate = |x: f64| slope(x).hypot(1.0);
+        let rate = |x: f64| fmath::hypot(slope(x), 1.0);
         let length = |to: f64| {
             let (lo, hi) = (x.min(to), x.max(to));
             let mut cuts = vec![lo, hi];
