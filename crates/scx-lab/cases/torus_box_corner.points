@@ -38,6 +38,7 @@ point fold_15_75_r_1_5
   note Past the size where the ball folds at the corner a creased ring is the round. TRUTH 7747.7762 mm3, the opening by the ball, on three grids within 0.0003. The pin's volume is -0.0001 off it, but its corner rounds are folded, no crease (docs/12 pin-torus-box-corner-folded-round). scx cuts the round along its crease (row PF7108); before row PF7081 it built 7752.1967..
   row PF7108
   mode sample
+  runs full
   param edges corner
   param half 15.75
   param nurbs off
@@ -50,6 +51,7 @@ point fold_16_r_1_25
   note Past the size where the ball folds at the corner a creased ring is the round. TRUTH 7509.2779 mm3, the opening by the ball, on three grids within 0.0003. The pin's volume is -0.0001 off it, but its corner rounds are folded, no crease (docs/12 pin-torus-box-corner-folded-round). scx cuts the round along its crease (row PF7108); before row PF7081 it built 7513.2560..
   row PF7108
   mode sample
+  runs full
   param edges corner
   param half 16.0
   param nurbs off
@@ -62,6 +64,7 @@ point fold_16_25_r_1
   note Past the size where the ball folds at the corner a creased ring is the round. TRUTH 7257.9383 mm3, the opening by the ball, on three grids within 0.0003. The pin's volume is 0.0000 off it, but its corner rounds are folded, no crease (docs/12 pin-torus-box-corner-folded-round). scx cuts the round along its crease (row PF7108); before row PF7081 it built 7260.0024..
   row PF7108
   mode sample
+  runs full
   param edges corner
   param half 16.25
   param nurbs off
@@ -87,6 +90,7 @@ point fold_16_5_r_0_75
   note Past the size where the ball folds at the corner a creased ring is the round. TRUTH 6993.9837 mm3, the opening by the ball, on three grids within 0.0003. The pin's volume is 0.0000 off it, but its corner rounds are folded, no crease (docs/12 pin-torus-box-corner-folded-round). scx cuts the round along its crease (row PF7108); before row PF7081 it built 6995.2082 (check failed).
   row PF7108
   mode sample
+  runs full
   param edges corner
   param half 16.5
   param nurbs off
@@ -99,6 +103,7 @@ point fold_16_75_r_0_5
   note Past the size where the ball folds at the corner a creased ring is the round. TRUTH 6717.4751 mm3, the opening by the ball, on three grids within 0.0003. The pin's volume is 0.0000 off it, but its corner rounds are folded, no crease (docs/12 pin-torus-box-corner-folded-round). scx cuts the round along its crease (row PF7108); before row PF7081 it built 6717.7442..
   row PF7108
   mode sample
+  runs full
   param edges corner
   param half 16.75
   param nurbs off
@@ -123,6 +128,7 @@ point fold_17_r_0_5
   note Past the size where the ball folds at the corner a creased ring is the round. TRUTH 6412.2247 mm3, the opening by the ball, on three grids within 0.0003. The pin's volume is +0.0152 off it, but its corner rounds are folded, no crease (docs/12 pin-torus-box-corner-folded-round). scx cuts the round along its crease (row PF7108); before row PF7081 it built 6412.7786..
   row PF7108
   mode sample
+  runs full
   param edges corner
   param half 17.0
   param nurbs off
@@ -135,6 +141,7 @@ point fold_17_25_r_0_25
   note Past the size where the ball folds at the corner a creased ring is the round. TRUTH 6121.0632 mm3, the opening by the ball, on three grids within 0.0003. The pin's volume is +0.0016 off it, but its corner rounds are folded, no crease (docs/12 pin-torus-box-corner-folded-round). scx cuts the round along its crease (row PF7108); before row PF7081 it built 6121.1378..
   row PF7108
   mode sample
+  runs full
   param edges corner
   param half 17.25
   param nurbs off

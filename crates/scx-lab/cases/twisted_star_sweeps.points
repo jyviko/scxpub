@@ -76,6 +76,7 @@ point along_90
 point along_90_nurbs
   note NURBS twin of along_90: The 16 edges along the path at r 0.2, twist 90: 1198.804820 by the screw-invariant slices (tests/swept.rs); scx is 5e-6 off, the pin 6.9e-4.
   mode sample
+  runs full
   param L 10.0
   param ang 90.0
   param bend 1.0
@@ -172,6 +173,7 @@ point all_untwisted
 point all_untwisted_nurbs
   note NURBS twin of all_untwisted: All 48 edges at r 0.2 without twist: both build 98 faces.
   mode sample
+  runs full
   param L 10.0
   param ang 90.0
   param bend 1.0
@@ -610,6 +612,7 @@ point helix_fitted
 point helix_fitted_nurbs
   note NURBS twin of helix_fitted: The helix as a drawn 3D spline (R19f): V = A L cos(lean), the spline leaving 1.79 degrees off the profile's normal (tests/swept.rs). 50 faces: an edge at the first and last inner fit points, where the walls crease. The pin's lab route refuses it, SolidCraft's builds 18 faces at 7953.381180.
   mode sample
+  runs full
   param L 10.0
   param ang 90.0
   param bend 1.0
@@ -706,6 +709,7 @@ point arc9_along
 point arc9_along_nurbs
   note NURBS twin of arc9_along: Brett's report (PF7090), the 16 edges along the path: V = th times the integral of |x - rp| over the filleted section (tests/swept.rs rounds_along_an_arc) = 1704.040126. The pin counts the tip past the axis negative. Allowance: scx's bands are up to 4.7e-6 mm off the exact tori, inside the 1e-5 resolution.
   mode sample
+  runs full
   param L 10.0
   param ang 90.0
   param bend 1.0
@@ -898,6 +902,7 @@ point arc12_along
 point arc12_along_nurbs
   note NURBS twin of arc12_along: The section clear of the bend's axis, the 16 edges along the path rounded: 2271.654407 by the integral of |x - rp| over the filleted section (tests/swept.rs rounds_along_an_arc).
   mode sample
+  runs full
   param L 10.0
   param ang 90.0
   param bend 1.0
@@ -1142,6 +1147,7 @@ point arc10_along
 point arc10_along_nurbs
   note NURBS twin of arc10_along: The 16 edges along the path rounded, rp 10: V = 1893.064824 by the integral of |x - rp| over the filleted section (tests/swept.rs rounds_along_an_arc).
   mode sample
+  runs full
   param L 10.0
   param ang 90.0
   param bend 1.0
@@ -1478,6 +1484,7 @@ point arc30_along
 point arc30_along_nurbs
   note NURBS twin of arc30_along: The 16 edges along the path rounded, rp 30: V = 5679.136018 by the integral of |x - rp| over the filleted section (tests/swept.rs rounds_along_an_arc).
   mode sample
+  runs full
   param L 10.0
   param ang 90.0
   param bend 1.0
@@ -1788,6 +1795,7 @@ point arc30_caps
 point arc30_caps_nurbs
   note NURBS twin of arc30_caps: Rounds on the 32 cap edges of the star round an arc clear of its axis: both kernels build them.
   mode sample
+  runs full
   param L 10.0
   param ang 90.0
   param bend 1.0
@@ -1836,6 +1844,7 @@ point arc30_cap1
 point arc30_cap1_nurbs
   note NURBS twin of arc30_cap1: Rounds on the end cap's 16 edges, the bend clear of the section: both kernels build them.
   mode sample
+  runs full
   param L 10.0
   param ang 90.0
   param bend 1.0
