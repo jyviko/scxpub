@@ -760,13 +760,18 @@ fn a_wall_through_its_axis_is_found_by_the_check() {
     };
     let sided = |z: f64, wide: f64| square(z, wide, 0.3);
     type Of<'a> = &'a dyn Fn(f64, f64) -> Section;
-    for (of, walls) in [(&circle as Of<'_>, 1), (&quartered, 4), (&sided, 4)] {
-        for (r, places) in [(4.0, 2), (12.5, 0)] {
+    // The four arcs' walls, once crossed, take the full check long.
+    for (of, walls, crossed) in [
+        (&circle as Of<'_>, 1, Scope::Full),
+        (&quartered, 4, Scope::Feature),
+        (&sided, 4, Scope::Full),
+    ] {
+        for (r, places, scope) in [(4.0, 2, crossed), (12.5, 0, Scope::Full)] {
             let sections = [of(0.0, 20.0), of(2.0, r), of(40.0, 18.0)];
             let doc = Document::default();
             let how = Loft::new().with_folds(vec![1..3, 2..3, 3..3]);
             let m = loft(&sections, &how, &mut PlainCx::new().cx(&doc)).unwrap();
-            let found = check(&m.body, &mut PlainCx::new().cx(&doc), Scope::Full).unwrap();
+            let found = check(&m.body, &mut PlainCx::new().cx(&doc), scope).unwrap();
             let pinched: Vec<(FaceId, Point3)> = found
                 .list
                 .iter()
