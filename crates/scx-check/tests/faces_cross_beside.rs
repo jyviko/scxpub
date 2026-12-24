@@ -51,7 +51,7 @@ fn lying(lift: f64, turned_round: bool) -> Brep {
             .to_vec()
     });
     let wall = sheet(&mut s, &wall);
-    s.body(vec![floor, wall], turned_round)
+    s.loose(vec![floor, wall], turned_round)
 }
 
 fn check(b: &Brep, proofs: Proofs) -> Findings {

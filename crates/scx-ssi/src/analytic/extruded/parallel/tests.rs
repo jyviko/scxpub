@@ -1989,7 +1989,8 @@ fn a_tangent_curve_answers_for_its_own_length_alone() {
         // the control, and the wall's far strip alone, whole and in part
         for over in [whole, [3.0, 4.0], [3.5, 4.0]] {
             let at = doubted(&[one], 0.0, over, 5.0).unwrap();
-            assert!(at.z > 2.9 && at.x.abs() < 1e-3, "{one:?} {over:?}: {at:?}");
+            // a place of the first strip in doubt: over 2 to 3, which touches at its far end, or 3 to 4
+            assert!(at.z > 2.0 && at.x.abs() < 1e-3, "{one:?} {over:?}: {at:?}");
         }
         // cut where the curve ends, by the wall's extent or by the plane's: it is the whole contact
         assert_eq!(doubted(&[one], 0.0, [0.0, 1.0], 5.0), None, "{one:?}");

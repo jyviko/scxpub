@@ -182,14 +182,29 @@ impl<'a> Sewing<'a> {
     }
 
     /// The body of `leaves`, the last the lowest face id where `turned_round`.
-    pub(crate) fn body(mut self, mut leaves: Vec<Leaf>, turned_round: bool) -> Brep {
+    pub(crate) fn body(self, leaves: Vec<Leaf>, turned_round: bool) -> Brep {
+        self.sewn(leaves, turned_round, false)
+    }
+
+    /// [`Sewing::body`] of leaves that share no edge, each a shell of its own.
+    pub(crate) fn loose(self, leaves: Vec<Leaf>, turned_round: bool) -> Brep {
+        self.sewn(leaves, turned_round, true)
+    }
+
+    fn sewn(mut self, mut leaves: Vec<Leaf>, turned_round: bool, loose: bool) -> Brep {
         let doc = Document::default();
-        let shell = ShellRecord::new(RegionId::OUTSIDE);
-        let shell = self.d.add_shell(shell).unwrap();
+        let mut one = None;
         if turned_round {
             leaves.reverse();
         }
         for ([du, dv], points, weights, uses) in leaves {
+            let shell = match one {
+                Some(shell) if !loose => shell,
+                _ => {
+                    let new = ShellRecord::new(RegionId::OUTSIDE);
+                    *one.insert(self.d.add_shell(new).unwrap())
+                }
+            };
             let (rows, cols) = (points.len() / (dv + 1), dv + 1);
             let points = points.into_iter().map(|p| self.put(p)).collect();
             let net = Net::new(rows, cols, points).unwrap();

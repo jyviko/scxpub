@@ -329,8 +329,8 @@ impl Strip<'_> {
             .find_map(|&x| Some(place((x, self.may_meet(x)?))))
     }
 
-    /// Where between the rows, 0 to 1, the strip over `x` may be on the plane where the extents keep
-    /// it, beside the curves; `None` where it is not.
+    /// The middle, 0 to 1 between the rows, of a stretch of the strip over `x` that may be on the plane
+    /// where the extents keep it, beside the curves; `None` where there is none.
     fn may_meet(&self, x: [f64; 2]) -> Option<f64> {
         let m = 0.5 * (x[0] + x[1]);
         let [p, q] = self.rows.map(|r| r.curve.point(m));
