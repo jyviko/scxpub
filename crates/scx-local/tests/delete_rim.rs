@@ -197,6 +197,28 @@ fn a_cone_s_flat_over_one_rim_deleted_gives_the_whole_rim_everywhere() {
     everywhere("cone, low", &flat(&whole, 9.0, 0.0), counts(&whole), full);
 }
 
+/// What a flat `d` from the axis takes off a taper of radii 11 below and 10 above, 17 high,
+/// crossing both rims: the segments' areas over the height, in closed form.
+fn off_a_taper(d: f64) -> f64 {
+    let to = |r: f64| {
+        let half = (r * r - d * d).sqrt();
+        fmath::powi(r, 3) / 3.0 * fmath::acos(d / r) - 2.0 / 3.0 * d * r * half
+            + fmath::powi(d, 3) / 3.0 * fmath::ln(r + half)
+    };
+    (to(11.0) - to(10.0)) * 17.0
+}
+
+/// A flat that just touches a taper's smaller rim, beside one that crosses it: the wall's two
+/// parts meet in a point there, and both rims close again wherever the part stands.
+#[test]
+fn a_taper_s_flat_that_touches_the_small_rim_is_deleted_everywhere() {
+    let made = with_cx(|cx| scx_make::cone(&upright(0.0), [mm(11.0), mm(10.0)], mm(17.0), cx));
+    let side = core::f64::consts::FRAC_PI_2;
+    let left = flat(&made.unwrap().body, 9.5, side);
+    let volume = PI * 17.0 / 3.0 * (121.0 + 110.0 + 100.0) - off_a_taper(9.5);
+    everywhere("touching", &flat(&left, 10.0, 0.0), counts(&left), volume);
+}
+
 #[test]
 fn a_ball_cap_s_flat_deleted_gives_a_whole_rim_everywhere() {
     let ball = scx_make::sphere(&upright(0.0), mm(11.0), &mut PlainCx::new().cx(&doc()));
