@@ -94,6 +94,7 @@ mod loft_walls_reverse;
 mod loft_widening_base;
 mod long_coil;
 mod lune_box;
+mod mitre_reach;
 mod mixed_split;
 mod near_pairs;
 mod near_tangent_cubic_wall;

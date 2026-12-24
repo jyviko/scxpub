@@ -530,7 +530,8 @@ fn under(body: &Brep, limit: u64) -> (Result<u64, InsertError>, u64) {
     let (mut scratch, stop) = (Scratch::new(), Stop::new());
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
     let asks = [ask(between(body), Kind::Round, 1.5)];
-    let made = blend_with(body, &asks, &BlendOptions::default(), &mut cx);
+    // the blend alone: the read after it for cut edges refuses nothing (row PF6853)
+    let made = scx_blend::blend_step(body, &asks, &BlendOptions::default(), &mut cx);
     (made.map(|b| b.done.report.work), scratch.charged())
 }
 

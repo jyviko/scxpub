@@ -3140,3 +3140,54 @@ fn the_return_preserves_the_volume_of_the_spherical_recess() {
 }
 
 mod vanish;
+
+/// Three steps 10 wide at 10, 15 and 20, the lowest raised: it goes on alone past the second
+/// and past the third, V = 200 (10 + d) + 200 15 + 200 20, by a move or by a support drawn with
+/// its normal either way.
+#[test]
+fn a_tread_raised_past_two_shoulders_leaves_both() {
+    use scx_boolean::{BooleanOp, boolean};
+    let d = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&d);
+    let mut b = scx_make::block(&frame(0., 0., 0.), [mm(30.), mm(20.), mm(20.)], cx)
+        .unwrap()
+        .body;
+    for (x, z) in [(20., 15.), (10., 10.)] {
+        let tool = scx_make::block(&frame(-1., -1., z), [mm(x + 1.), mm(22.), mm(20.)], cx)
+            .unwrap()
+            .body;
+        b = boolean(&b, &tool, BooleanOp::Subtract, cx).unwrap().body;
+    }
+    let at = |z: f64| {
+        b.faces()
+            .find(|f| f.uses().all(|u| (u.start().point().z - z).abs() < 1e-9))
+            .unwrap()
+            .id()
+    };
+    let lowest = at(10.);
+    for rise in [4., 5., 7., 10., 12.] {
+        let want = 200. * (10. + rise) + 7000.;
+        let z = 10. + rise;
+        let support = |way: Vec3| {
+            Surface::Plane(scx_surface::Plane::new(
+                Frame::new(Point3::new(0., 0., z), way, Vec3::X).unwrap(),
+            ))
+        };
+        for made in [
+            direct::move_faces(&b, &[lowest], Motion::Offset(mm(rise)), cx),
+            direct::replace_faces(&b, &[(lowest, support(Vec3::Z))], cx),
+            direct::replace_faces(&b, &[(lowest, support(-Vec3::Z))], cx),
+        ] {
+            let made = made.unwrap_or_else(|e| panic!("{rise} {e:?}"));
+            assert!((valid(&made.body, cx) - want).abs() < 1e-7, "{rise}");
+            for (id, z) in [(lowest, z), (at(15.), 15.), (at(20.), 20.)] {
+                let [f] = made.changes.faces.kept(id)[..] else {
+                    panic!("{rise}: {id:?} is one face")
+                };
+                let f = made.body.face(f).unwrap();
+                assert!(f.uses().all(|u| (u.start().point().z - z).abs() < 1e-8));
+            }
+        }
+    }
+}
