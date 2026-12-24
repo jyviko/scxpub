@@ -367,9 +367,7 @@ fn run_on(on: &Surface, wall: &Surface, all: &Extent3d, band: f64) -> f64 {
         }
         _ => None,
     });
-    area.map_or(f64::INFINITY, |a| {
-        a * inward(on, band) * (1.0 + gamma(8))
-    })
+    area.map_or(f64::INFINITY, |a| a * inward(on, band) * (1.0 + gamma(8)))
 }
 
 /// The same of a face that lies along `on`, as it is trimmed in the box `its`. Where its cells

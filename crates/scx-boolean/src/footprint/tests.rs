@@ -3,8 +3,8 @@
 //! origins lie nor where they are trimmed.
 #![allow(clippy::unwrap_used)]
 
+use scx_brep::Document;
 use scx_num::frame::{Frame, Sense};
-use scx_num::doc::Document;
 use scx_num::units::Length;
 use scx_surface::{Cylinder, Plane};
 use scx_testkit::bodies::made::{Region, Segment, Span, extrude};
@@ -174,7 +174,11 @@ fn prism(profile: &[[f64; 2]], deep: f64) -> Brep {
         .map(|(a, b)| Segment::line(Point2::new(a[0], a[1]), Point2::new(b[0], b[1])))
         .collect();
     let region = Region::new(sides, vec![], doc.resolution()).unwrap();
-    let frame = Frame::new(Point3::new(0.0, deep, 0.0), Vec3::new(0.0, -1.0, 0.0), Vec3::X);
+    let frame = Frame::new(
+        Point3::new(0.0, deep, 0.0),
+        Vec3::new(0.0, -1.0, 0.0),
+        Vec3::X,
+    );
     let span = Span::new(Length::from_mm(0.0), Length::from_mm(deep));
     extrude(&region, &frame.unwrap(), span, &doc).unwrap().body
 }
@@ -208,7 +212,13 @@ fn film(a: &Brep, b: &Brep, heights: [f64; 2], area: f64) -> f64 {
 fn a_flat_wall_that_flares_is_read_past_its_trim() {
     let (g, wide, lean) = (9e-6, 0.1, 10_000.0);
     let post = prism(
-        &[[0.0, g], [wide, g], [wide, 5.0], [1e-4, 5.0], [1e-4, g + 1e-4 / lean]],
+        &[
+            [0.0, g],
+            [wide, g],
+            [wide, 5.0],
+            [1e-4, 5.0],
+            [1e-4, g + 1e-4 / lean],
+        ],
         wide,
     );
     let plate = prism(&[[-1.0, -5.0], [1.0, -5.0], [1.0, 0.0], [-1.0, 0.0]], 1.0);
@@ -220,7 +230,10 @@ fn a_flat_wall_that_flares_is_read_past_its_trim() {
         ("plate", film(&plate, &post, [0.0, g], foot)),
     ] {
         // No more than all of the plate, twice as thick as the zone.
-        assert!(got >= gone && got <= 2.0 * 2.0 * 1e-5, "{what}: {got} {gone}");
+        assert!(
+            got >= gone && got <= 2.0 * 2.0 * 1e-5,
+            "{what}: {got} {gone}"
+        );
     }
 }
 
