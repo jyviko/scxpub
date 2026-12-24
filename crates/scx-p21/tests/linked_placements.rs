@@ -15,9 +15,10 @@
 
 use std::fmt::Write as _;
 
-use scx_p21::parse;
+use scx_p21::error::{EntityCause, InvalidValue};
 use scx_p21::part42::geom::Placement;
 use scx_p21::product::{Frame, ProductStructure, Transformation, read};
+use scx_p21::{P21Error, parse};
 
 /// What every file here holds: millimetres (#20), a solid (#101) whose shell is empty (the product
 /// structure does not read topology), the part's origin #1, the assembly's placement #2 at
@@ -136,8 +137,19 @@ fn items_listed_two_links_away() {
     );
 }
 
+/// The placement of `shapes` with `items` is left out, as no list says which item is the part's:
+/// neither read as written nor crossed.
+#[track_caller]
+fn is_unclear(shapes: &str, items: (u64, u64)) {
+    let s = structure(&format!("{shapes}{}", placed(items)));
+    assert!(s.links.iter().all(|l| l.entity != 93), "items {items:?}");
+    let why = P21Error::entity(92, EntityCause::Invalid(InvalidValue::ItemOrder)).within(93);
+    assert!(s.left_out.contains(&why), "{:?}", s.left_out);
+    assert_eq!(s.occurrences[0].placements, []);
+}
+
 /// The origin the two products share is listed on both sides and says nothing: the assembly's
-/// placement decides, and where that is listed nowhere the items are read as written.
+/// placement decides.
 #[test]
 fn an_origin_listed_on_both_sides_says_nothing() {
     let linked = plain(180, 160, 161) + &plain(181, 170, 171);
@@ -145,16 +157,73 @@ fn an_origin_listed_on_both_sides_says_nothing() {
     stands_at_50(&(rep(160, &[]) + &rep(161, &[1, 2]) + &part + &linked));
     // Listed by the assembly's own representation: that alone would read as the wrong side.
     stands_at_50(&(rep(160, &[1]) + &rep(161, &[2]) + &part + &linked));
-    let s = structure(&(rep(160, &[1]) + &rep(161, &[]) + &part + &linked + &placed(IN_ORDER)));
-    let link = s.links.iter().find(|l| l.entity == 93).unwrap();
-    assert_eq!(
-        link.transformation,
-        Some(Transformation::Items {
-            entity: 92,
-            item_1: at(0.0),
-            item_2: at(50.0),
-        })
+}
+
+/// Both sides list both items, so the sides say nothing; the two representations the relationship
+/// names have one each, and they decide.
+#[test]
+fn items_listed_on_both_sides_are_told_apart_by_the_named_representations() {
+    let linked = plain(180, 170, 171) + &plain(181, 160, 161);
+    stands_at_50(
+        &(rep(170, &[101, 1]) + &rep(160, &[3, 2]) + &rep(171, &[2]) + &rep(161, &[1]) + &linked),
     );
+}
+
+/// The sides leave it open and the named representations list one of the items only, an origin both
+/// products use, perhaps. Items that then look crossed are not guessed at, whichever of the
+/// two is the wrong guess; items that look as ISO 10303-43 has them are read so.
+#[test]
+fn an_order_no_list_tells_is_left_out() {
+    let linked = plain(180, 170, 171) + &plain(181, 160, 161);
+    // The part's own representation lists its origin.
+    let part = rep(170, &[101, 1]) + &rep(171, &[2]) + &rep(160, &[]) + &rep(161, &[1, 2]);
+    is_unclear(&(part.clone() + &linked), CROSSED);
+    // The assembly's lists the same origin, and the file is in order.
+    let assembly = rep(170, &[101]) + &rep(171, &[1, 2]) + &rep(160, &[1]) + &rep(161, &[2]);
+    is_unclear(&(assembly + &linked), IN_ORDER);
+    // The assembly's placement is listed nowhere.
+    let nowhere = rep(170, &[]) + &rep(171, &[101, 1]) + &rep(160, &[1]) + &rep(161, &[]);
+    is_unclear(&(nowhere + &linked), IN_ORDER);
+    let s = structure(&format!("{part}{linked}{}", placed(IN_ORDER)));
+    assert_eq!(s.left_out, []);
+    let link = s.links.iter().find(|l| l.entity == 93).unwrap();
+    let Some(Transformation::Items { item_1, item_2, .. }) = &link.transformation else {
+        panic!("{link:?}");
+    };
+    assert_eq!((item_1, item_2), (&at(0.0), &at(50.0)));
+}
+
+/// A linked representation may have other units than the one the relationship names. An item's
+/// lengths are in the units of the one that lists it: 50 in metres is x = 50000. Where the
+/// named one lists it too, its own hold; where the linked one names no unit, the named one's.
+#[test]
+fn an_items_lengths_are_in_the_units_of_the_representation_that_lists_it() {
+    let metres = "#30=(GEOMETRIC_REPRESENTATION_CONTEXT(3)GLOBAL_UNIT_ASSIGNED_CONTEXT((#31,#22))REPRESENTATION_CONTEXT('',''));\n\
+#31=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT($,.METRE.));\n\
+#32=REPRESENTATION_CONTEXT('','');\n";
+    let linked = plain(180, 160, 161) + &plain(181, 170, 171);
+    let part = rep(170, &[]) + &rep(171, &[101, 1]);
+    for (own, context, x) in [
+        (&[3][..], 30, 50_000.0),
+        (&[3, 2], 30, 50.0),
+        (&[3], 32, 50.0),
+    ] {
+        let other = format!("#161=SHAPE_REPRESENTATION('',(#2),#{context});\n");
+        for items in [IN_ORDER, CROSSED] {
+            let shapes = format!("{metres}{part}{}{other}{linked}", rep(160, own));
+            let s = structure(&format!("{shapes}{}", placed(items)));
+            let link = s.links.iter().find(|l| l.entity == 93).unwrap();
+            assert_eq!(
+                link.transformation,
+                Some(Transformation::Items {
+                    entity: 92,
+                    item_1: at(0.0),
+                    item_2: at(x),
+                }),
+                "own {own:?} context #{context} items {items:?}"
+            );
+        }
+    }
 }
 
 /// Links that run in a ring, twice between the same two or from one representation to itself

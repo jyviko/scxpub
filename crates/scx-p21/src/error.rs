@@ -734,6 +734,9 @@ pub enum InvalidValue {
     TorusMajorRadius,
     /// A B-spline control net that is empty or ragged.
     ControlNet,
+    /// The two items of an `ITEM_DEFINED_TRANSFORMATION`, where the representations that list them
+    /// do not say which is the part's.
+    ItemOrder,
 }
 
 impl InvalidValue {
@@ -764,6 +767,7 @@ impl InvalidValue {
             Self::TorusMinorRadius => "torus_minor_radius",
             Self::TorusMajorRadius => "torus_major_radius",
             Self::ControlNet => "control_net",
+            Self::ItemOrder => "item_order",
         }
     }
 }
@@ -798,6 +802,7 @@ impl fmt::Display for InvalidValue {
             Self::TorusMinorRadius => "a torus minor radius that is not positive",
             Self::TorusMajorRadius => "a torus major radius that is not finite",
             Self::ControlNet => "a B-spline control net that is empty or ragged",
+            Self::ItemOrder => "two items that no list says which representation has which of",
         })
     }
 }
@@ -995,6 +1000,7 @@ mod tests {
             EntityCause::Invalid(InvalidValue::TorusMinorRadius),
             EntityCause::Invalid(InvalidValue::TorusMajorRadius),
             EntityCause::Invalid(InvalidValue::ControlNet),
+            EntityCause::Invalid(InvalidValue::ItemOrder),
         ];
         let errors: Vec<P21Error> = limits
             .into_iter()

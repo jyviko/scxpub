@@ -7,29 +7,85 @@
 //! one plainly linked to it. So a side is every representation such links join to the named one.
 //! The groups are found once per file (a ring of links is one group like any other), and an
 //! item is looked up among them, not searched for in the lists.
+//!
+//! What the groups list may leave the order open: each lists both items, or one lists both and the
+//! other neither. The two representations named are asked then, and where they do not answer
+//! for both items the order is not guessed ([`Order::Unclear`]).
 
 use super::Representation;
 
-/// Who lists what: (item's entity id, who lists it), sorted.
-struct Listed(Vec<(u64, usize)>);
+/// The order in which a file has the two items of an `ITEM_DEFINED_TRANSFORMATION`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Order {
+    /// As ISO 10303-43 has them: the first is an item of `rep_1`.
+    AsWritten,
+    /// Crossed: the first is an item of `rep_2`.
+    Crossed,
+    /// The lists contradict each other.
+    Unclear,
+}
+
+/// What the lists say of the two items: whether one is of the side that crosses them, and whether
+/// one is of the side ISO has it on; and whether both are of the side that crosses them.
+struct Says {
+    crossed: bool,
+    written: bool,
+    both_crossed: bool,
+}
+
+impl Says {
+    /// `only(one, other, item)`: `one` lists `item` and `other` does not.
+    fn new(
+        only: impl Fn(usize, usize, u64) -> bool,
+        (one, two): (usize, usize),
+        (item_1, item_2): (u64, u64),
+    ) -> Self {
+        let (first, second) = (only(two, one, item_1), only(one, two, item_2));
+        Self {
+            crossed: first || second,
+            written: only(one, two, item_1) || only(two, one, item_2),
+            both_crossed: first && second,
+        }
+    }
+
+    /// The order, where every item that says something says the same.
+    fn order(&self) -> Option<Order> {
+        match (self.crossed, self.written) {
+            (true, false) => Some(Order::Crossed),
+            (false, true) => Some(Order::AsWritten),
+            _ => None,
+        }
+    }
+}
+
+/// Who lists what: (item's entity id, who lists it, the first representation it does so by),
+/// sorted, one entry for an item and who lists it.
+struct Listed(Vec<(u64, usize, usize)>);
 
 impl Listed {
     /// The items of `reps`, each listed by `who` of its representation's index.
     fn new(reps: &[Representation], who: impl Fn(usize) -> usize) -> Self {
-        let mut all: Vec<(u64, usize)> = Vec::new();
+        let mut all: Vec<(u64, usize, usize)> = Vec::new();
         for (r, rep) in reps.iter().enumerate() {
             let who = who(r);
-            all.extend(rep.items.iter().map(|i| (i.entity, who)));
+            all.extend(rep.items.iter().map(|i| (i.entity, who, r)));
         }
         all.sort_unstable();
-        all.dedup();
+        all.dedup_by_key(|&mut (item, who, _)| (item, who));
         Self(all)
+    }
+
+    /// The first representation by which `who` lists `item`.
+    fn by(&self, who: usize, item: u64) -> Option<usize> {
+        let at = self
+            .0
+            .binary_search_by_key(&(item, who), |&(i, w, _)| (i, w));
+        self.0.get(at.ok()?).map(|&(_, _, r)| r)
     }
 
     /// Whether `one` lists `item` and `other` does not.
     fn only_by(&self, one: usize, other: usize, item: u64) -> bool {
-        let by = |who| self.0.binary_search(&(item, who)).is_ok();
-        by(one) && !by(other)
+        self.by(one, item).is_some() && self.by(other, item).is_none()
     }
 }
 
@@ -66,14 +122,42 @@ impl Sides {
         }
     }
 
-    /// Whether `item` is listed on the side of representation `one` and not on that of
-    /// `other`. Where plain links join the two sides themselves, their one group tells nothing
-    /// apart, and only the two representations are asked.
-    pub(super) fn only_in(&self, one: usize, other: usize, item: u64) -> bool {
-        match (self.group.get(one), self.group.get(other)) {
-            (Some(g), Some(o)) if g != o => self.by_group.only_by(*g, *o, item),
-            _ => self.by_one.only_by(one, other, item),
+    /// The order of the items `(item_1, item_2)` a file has for the representations `(rep_1,
+    /// rep_2)`.
+    ///
+    /// What one side lists and the other does not decides, a side being the whole group. Where
+    /// plain links join the two sides themselves, their one group tells nothing apart, and the two
+    /// representations are asked alone. They are asked too where the groups leave it open. Both
+    /// items on the crossed side of these two are crossed; one alone may be an origin the
+    /// products share, which says neither.
+    pub(super) fn order(&self, reps: (usize, usize), items: (u64, u64)) -> Order {
+        let by_one = |one, other, item| self.by_one.only_by(one, other, item);
+        let named = Says::new(by_one, reps, items);
+        let groups = (self.group_of(reps.0), self.group_of(reps.1));
+        if groups.0 == groups.1 {
+            return named.order().unwrap_or(Order::AsWritten);
         }
+        let by_group = |one, other, item| self.by_group.only_by(one, other, item);
+        if let Some(order) = Says::new(by_group, groups, items).order() {
+            return order;
+        }
+        match named.order() {
+            Some(Order::Crossed) if !named.both_crossed => Order::Unclear,
+            Some(order) => order,
+            None => Order::AsWritten,
+        }
+    }
+
+    /// The representation whose list `item` is in on the side of representation `rep`: `rep`
+    /// itself where it lists the item, else the first plainly linked one that does.
+    pub(super) fn lister(&self, rep: usize, item: u64) -> Option<usize> {
+        self.by_one
+            .by(rep, item)
+            .or_else(|| self.by_group.by(self.group_of(rep), item))
+    }
+
+    fn group_of(&self, rep: usize) -> usize {
+        self.group.get(rep).copied().unwrap_or(rep)
     }
 }
 

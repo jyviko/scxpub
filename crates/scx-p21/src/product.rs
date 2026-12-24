@@ -39,7 +39,10 @@
 // The two items of an `ITEM_DEFINED_TRANSFORMATION` are looked for in every representation
 // plainly linked to either side, as the pin does since #31491 (`plain_link_groups`), written anew
 // in `product::sides`; a link that places a component joins no two, nor does any other between
-// the same two (the pin joins them, and then reads crossed items as written).
+// the same two (the pin joins them, and then reads crossed items as written). Where the sides
+// leave the order open the two named representations are asked, and an order still open is
+// `InvalidValue::ItemOrder` (the pin reads both as written); an item is read in the units of the
+// representation that lists it (the pin: in the named one's).
 //! The product structure of a STEP file as plain data: the products and their definitions
 //! (ISO 10303-41), the shape representations with their items and contexts (ISO 10303-43),
 //! the relationships between representations with or without a transformation and the
@@ -73,14 +76,14 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::P21Error;
-use crate::error::{EntityCause, Limit};
+use crate::error::{EntityCause, InvalidValue, Limit};
 use crate::exchange::{Exchange, Instance, Param};
 use crate::part42::geom::{P3, Placement};
 use crate::part42::read::{MAX_COORD, Reader};
 use crate::units::{self, Context, MissingUnits, Unit, Units, UnitsFault};
 
 mod sides;
-use sides::Sides;
+use sides::{Order, Sides};
 
 type Result<T> = core::result::Result<T, P21Error>;
 
@@ -288,20 +291,32 @@ pub struct Link {
 /// The `transformation_operator` of a relationship with transformation.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Transformation {
-    /// `ITEM_DEFINED_TRANSFORMATION`: `item_1` (in `rep_1`'s units) is placed onto `item_2` (in
-    /// `rep_2`'s units).
+    /// `ITEM_DEFINED_TRANSFORMATION`: `item_1` (of `rep_1`) is placed onto `item_2` (of `rep_2`),
+    /// each read in the units of the representation that lists it.
     ///
     /// `item_1` is always the item of `rep_1` and `item_2` that of `rep_2`. A file that lists
     /// `transform_item_1` in `rep_2`'s items and `transform_item_2` in `rep_1`'s (a
     /// non-conformant writing some exporters use) has its two items swapped on reading. An item
     /// listed in a representation that a relationship without a transformation links to `rep_1`
-    /// or `rep_2`, directly or through others, is listed on that side too.
+    /// or `rep_2`, directly or through others, is listed on that side too. Its lengths are in that
+    /// one's units, unless `rep_1` or `rep_2` itself lists it (or that one names no length unit).
+    ///
+    /// The exceptions:
+    /// - A relationship that places a component links no two representations so, nor does any
+    ///   other between the same two.
+    /// - Where links join `rep_1` and `rep_2` all the same, by way of a third, only what these
+    ///   two list themselves is asked.
+    /// - So it is where the two sides leave the order open (each lists both items, say). If
+    ///   `rep_1` and `rep_2` then have both items crossed, they are; if only one of the items
+    ///   says so, and it may be an origin that both products use, the relationship is left out
+    ///   with [`InvalidValue::ItemOrder`](crate::error::InvalidValue::ItemOrder).
+    /// - Items about which the lists say nothing at all are read as written.
     Items {
         /// The entity id.
         entity: u64,
-        /// The item that lives in `rep_1`, in `rep_1`'s units.
+        /// The item that lives in `rep_1`, in mm.
         item_1: Frame,
-        /// The item that lives in `rep_2`, in `rep_2`'s units.
+        /// The item that lives in `rep_2`, in mm.
         item_2: Frame,
     },
     /// A placement or an operator, in `rep_2`'s units.
@@ -960,19 +975,23 @@ fn transformation(
     // Both items listed on the one side (the assembly's, say) say nothing about the order: one
     // item's evidence for swapping is met by the other's for the written order, so the items
     // are read as ISO writes them, `transform_item_1` in `rep_1`.
-    let for_swap = sides.only_in(rep_2, rep_1, written_1) || sides.only_in(rep_1, rep_2, written_2);
-    let for_written =
-        sides.only_in(rep_1, rep_2, written_1) || sides.only_in(rep_2, rep_1, written_2);
-    let swapped = for_swap && !for_written;
-    let (item_1, item_2) = if swapped {
-        (written_2, written_1)
-    } else {
-        (written_1, written_2)
+    let (item_1, item_2) = match sides.order((rep_1, rep_2), (written_1, written_2)) {
+        Order::AsWritten => (written_1, written_2),
+        Order::Crossed => (written_2, written_1),
+        Order::Unclear => return refuse(op, EntityCause::Invalid(InvalidValue::ItemOrder)),
+    };
+    // An item's lengths are in the units of the representation that lists it.
+    let item = |rep: usize, item: u64| {
+        let lister = sides.lister(rep, item).filter(|&r| {
+            let of = out.representations.get(r);
+            of.is_some_and(|r| matches!(r.units.length, Unit::Named(_)))
+        });
+        frame(ex, item, units_of(lister.unwrap_or(rep))).map_err(|e| e.within(op))
     };
     Ok(Some(Transformation::Items {
         entity: op,
-        item_1: frame(ex, item_1, units_of(rep_1)).map_err(|e| e.within(op))?,
-        item_2: frame(ex, item_2, units_of(rep_2)).map_err(|e| e.within(op))?,
+        item_1: item(rep_1, item_1)?,
+        item_2: item(rep_2, item_2)?,
     }))
 }
 
