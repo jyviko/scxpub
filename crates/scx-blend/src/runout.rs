@@ -694,8 +694,8 @@ fn crossing_owing(
         Err(CurveError::Stopped) => return Err(Missed::Stopped),
         _ => {}
     }
-    // where the rail stands (row PF7932): at the ball's own contact, for the scan, the least and
-    // the roots alike. The trace only has to agree with it, to its bound and the tolerance: its
+    // where the rail stands (row PF7932): at the ball's own contact where available and within
+    // reach, else at the traced foot, for the scan, the least and the roots alike. The trace only has to agree with it, to its bound and the tolerance: its
     // foot's error `e` would part a touch into two roots `sqrt(R e)` along the edge, or close two
     // roots into a touch
     let within = run.bound() + body.resolution().approx().mm();

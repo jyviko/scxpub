@@ -92,11 +92,20 @@ fn rim(b: &Brep) -> Vec<EdgeId> {
 
 #[test]
 fn a_rim_round_closes_on_the_point_where_a_boss_touches_its_rail() {
-    let want = expected(ROUND);
     let mut missed = Vec::new();
     // where the boss stands about the drum: the corpus case's place, and beside, across from
-    // and past the drum's seam
-    for turn in [1.205_848, 0.3, 2.5, 4.1] {
+    // and past the drum's seam. There the drum's top and the boss's meet at the touch alone and
+    // are a face each; a round a hair smaller leaves them one face through a neck 6.3e-3 wide, and
+    // one a hair larger closes on the touch as well
+    for (turn, r, faces) in [
+        (1.205_848, ROUND, 9),
+        (0.3, ROUND, 9),
+        (2.5, ROUND, 9),
+        (4.1, ROUND, 9),
+        (1.205_848, 0.499_999, 8),
+        (1.205_848, 0.500_001, 9),
+    ] {
+        let want = expected(r);
         let d = DRUM - ROUND + BOSS;
         let at = [d * fmath::cos(turn), d * fmath::sin(turn)];
         let b = union(
@@ -105,7 +114,7 @@ fn a_rim_round_closes_on_the_point_where_a_boss_touches_its_rail() {
         );
         let ask = BlendAsk {
             edges: rim(&b),
-            size: Size::Radius(mm(ROUND)),
+            size: Size::Radius(mm(r)),
             section: Section::Circle,
         };
         for proofs in [Proofs::Sample, Proofs::Prove] {
@@ -119,15 +128,19 @@ fn a_rim_round_closes_on_the_point_where_a_boss_touches_its_rail() {
                     let out = m.done.body;
                     let v = vol(&out);
                     if (v - want).abs() > 1e-4 {
-                        missed.push(format!("{turn} {proofs:?}: {v:.9} vs {want:.9}"));
+                        missed.push(format!("{turn} {r} {proofs:?}: {v:.9} vs {want:.9}"));
+                    }
+                    let n = out.faces().count();
+                    if n != faces {
+                        missed.push(format!("{turn} {r} {proofs:?}: {n} faces, not {faces}"));
                     }
                     let report = with_cx(|cx| scx_check::check(&out, cx, Scope::Full).unwrap());
                     if !(report.is_clean() && report.class == Class::Solid) {
                         let said = format!("{report:?}").chars().take(600).collect::<String>();
-                        missed.push(format!("{turn} {proofs:?}: {said}"));
+                        missed.push(format!("{turn} {r} {proofs:?}: {said}"));
                     }
                 }
-                Err(e) => missed.push(format!("{turn} {proofs:?}: {e:?}")),
+                Err(e) => missed.push(format!("{turn} {r} {proofs:?}: {e:?}")),
             }
         }
     }

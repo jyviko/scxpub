@@ -155528,13 +155528,15 @@ without a word (522.5965921 for 522.3286475; flat -8, radius 0.3).
   `zone / radius` of tangent, but not closely enough to read, is refused by name
   (`BlendWhy::NotTangent`), never moved as an ordinary face.
 - **A rail that touches an edge** (`runout::crossing`, row PT10b) ends at the least of its side from
-  the edge. That least is now read at the same contact. On the traced foot it stood 5.5e-6 off the
+  the edge. That least is now read at the ball's contact where available and within reach, else at
+  the traced foot. On the traced foot it stood 5.5e-6 off the
   touch to either side, and the two ends of a round that closes on one point passed each other by
   more than the zone (`16654-fillet-drum-rim-beside-a-boss-flush-with-its-top-r0-5`, Sample).
-  One function of the exact rail gives the bracket, the least, the roots and the judged point; the
-  trace is only checked for agreement.
+  One function of that point gives the bracket, the least, the roots and the judged distance.
 - **The touch parts the top.** There the drum's top and the boss's are two discs meeting at a point,
   and one face for both is a body the full check names (`VertexNotManifold`). A face whose loop the
-  round makes pass a vertex twice is split there (`scx_local::split_lobes`); one that cannot be is
-  refused by name and place (`InsertError::Pinched`).
-- **Open.** The same part with the boss's wall one closed face is refused, before this row too.
+  round makes pass a vertex twice is split there (`scx_local::split_lobes`). Where the faces round
+  such a newly repeated vertex are still not connected, the blend is refused by name and place
+  (`InsertError::Pinched`); a disconnected link elsewhere is not looked for.
+- **Open** (row PF8264). The same part with the boss's wall one closed face is refused, before this
+  row too.

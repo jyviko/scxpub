@@ -981,8 +981,9 @@ pub enum InsertError {
         /// The rail's face.
         face: FaceId,
     },
-    /// The rounds close face `face` down to one point, and the regions of it that meet there are
-    /// not told apart, so the faces round that point would fall into pieces (row `PF7932`).
+    /// The rounds make a loop of face `face` pass a vertex twice that it passed once before, and
+    /// the finished body's faces round that vertex are not connected, or the face was not split
+    /// there (row `PF7932`). It covers a disconnected link at such a vertex, and no other.
     Pinched {
         /// The face.
         face: FaceId,
@@ -16038,9 +16039,11 @@ fn creased(
 /// the regions on the two sides (a drum's top and the top of a boss flush with it) meet at that
 /// point alone, so each is a face of its own ([`scx_local::split_lobes`]). Left as one face, the
 /// faces round the vertex fall into two pieces (`VertexNotManifold`). A loop that passed the
-/// vertex twice before the blend is not the blend's, and stays. Gives each vertex asked about
-/// with its face and point: where the finished body's faces still fall into pieces there, the
-/// blend is refused ([`InsertError::Pinched`]).
+/// vertex twice before the blend is not the blend's, and stays. A face may
+/// also stay whole (two holes that touch). Gives each such vertex with its face and point: where
+/// the finished draft's faces round it are still not connected, the blend is refused
+/// ([`InsertError::Pinched`]). That covers a disconnected link at a newly repeated vertex only; it
+/// is read before the made faces are merged and the creases cut.
 ///
 /// **Cost.** One walk of the supports' loops; a walk of the finished body only where one of them
 /// passes a vertex twice.

@@ -11429,7 +11429,7 @@ impl Ctx<'_> {
 
 /// Where the round of `run` stands on its support `s` at `t`: a marched round's ball's own contact
 /// there (row PF7932: the trace's foot, up to 1e-6 off, would tilt the round along the whole rail),
-/// where that lies within `reach` of the traced foot; else the traced foot.
+/// where available and within `reach` of the traced foot; else the traced foot.
 pub(crate) fn foot(run: &Run, s: &Support, t: f64, reach: f64) -> Point3 {
     let traced = s.surface().point(s.rail().point(t));
     if run.closed().is_some() {
