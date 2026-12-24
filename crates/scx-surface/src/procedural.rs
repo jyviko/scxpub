@@ -114,7 +114,7 @@ mod turned_twin;
 
 use base::{Depth, Top};
 pub use blend::BlendSurface;
-pub use draft::{DraftWall, MAX_DRAFT_PIECES};
+pub use draft::{DraftWall, MAX_DRAFT_PIECES, MAX_WALL_ORDER};
 pub use in_volume::InVolume;
 use meridian::Meridian;
 pub use meridian::SectionFault;
