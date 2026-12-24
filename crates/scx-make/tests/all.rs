@@ -118,6 +118,7 @@ mod pin_move_pm1_2c;
 mod pin_move_pm1_5;
 mod pin_order;
 mod pinched_prism_truth;
+mod pipe_placed;
 mod pipe_rim_touch;
 mod pipe_seam;
 mod planar_free_form_edges;
