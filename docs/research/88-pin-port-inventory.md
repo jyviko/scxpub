@@ -157133,3 +157133,14 @@ refused and the test's own stage. Its description names the options that fail to
   some of the twins run for many minutes. Those recorded show their row: PF7833 (`acid_1_half_torus`), PF7834 (`acid_7_holed_cone`), PF7836 (`acid_2_spline_tray`,
   `acid_9_twisted_loft`, the drum's five rings), PF7739 and PF7742 (the drum). PF7835 has the time: the half torus with notch and rounds
   gives no answer in 15 minutes and is named at the failing step in its case; the drum's ring takes over a minute to be refused.
+
+## PF7411 and PF7702 as built (2026-12-24, area-lab-flare-red-2): a wall that bows off its rim and goes through is no touch
+
+- Case: `scx-make` `a_spline_flare_cuts_the_plate_at_its_rim`, plate a net. The flare's wall ends on the plate's top, bows 3.0e-6 off it and goes through it
+  6.0e-3 on. `swept::pair` (PF7702) answered one ruling, where the bow stands highest, on neither the rim nor the crossing: `Defect(Seeds)`. PF7411's
+  branch was built before PF7702, so neither one's tests met the other's code.
+- One ruling put exactly on the rim is refused the same way: the boolean needs both. The general method answers both, and built the body before PF7702.
+- Now `once` declines the pair where a touch's extremum stands off the other wall by more than the reading's slack and a wall's end on the other is in the same
+  piece (`Place::Arch`) or, over a knot or a cut, is the meeting it joins (`Place::Rim`). It falls through to the general method. An end is told by its point:
+  the parameter over it is found by steps and was 1.5e-16 off.
+- sampled: none. retries: none. slow-downs: such a pair costs the general method again, as before PF7702; not measured.
