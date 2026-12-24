@@ -32,6 +32,7 @@ use scx_num::cert::Owed;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::interval::Ivl;
+use scx_num::tol::rounding_of_copies;
 use scx_num::trig::Trig;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
@@ -121,6 +122,10 @@ pub(crate) fn align_rims(
 ) -> Result<(), LocalError> {
     let body = work.body;
     let mut corners = None;
+    let size = body.bounding_box().map_or(0.0, |b| {
+        let ends = b.corners();
+        ends.iter().fold(0.0_f64, |m, p| m.max(p.to_vec().length()))
+    });
     'wall: for (id, new) in with {
         let Some(face) = body.face(*id) else { continue };
         let frame = match (face.surface(), new) {
@@ -128,7 +133,10 @@ pub(crate) fn align_rims(
             (Surface::Cone(_), Surface::Cone(c)) => c.frame(),
             _ => continue,
         };
-        if !work.new.contains_key(id) || coaxial(face.surface(), new, work.tol) {
+        // An axis off by more than rounding takes the seam off the fixed one: a move under the
+        // tolerance is turned too, or the band's ends stand that far off the shared vertex.
+        let still = rounding_of_copies(size.max(frame.origin().to_vec().length())).mm();
+        if !work.new.contains_key(id) || coaxial(face.surface(), new, still) {
             continue;
         }
         let Some(lines) = fixed_rulings(body, face, &work.new) else {
@@ -151,7 +159,13 @@ pub(crate) fn align_rims(
                 continue 'wall;
             };
             let v = point - frame.origin();
-            let Some((r, x)) = (v - axis * v.dot(axis)).length_and_unit() else {
+            // Square to the axis twice over: far along a slim wall the first leaves a
+            // rounding of the height, more than a frame takes.
+            let square = |v: Vec3| (v - axis * v.dot(axis)).length_and_unit();
+            let Some((r, x)) = square(v) else {
+                continue 'wall;
+            };
+            let Some((_, x)) = square(x.as_vec()) else {
                 continue 'wall;
             };
             let x = x.as_vec();
@@ -170,7 +184,7 @@ pub(crate) fn align_rims(
         }
         // The supplied seam already ends at every fixed one: read at the wider rim, as
         // the two rays are.
-        let turned = target.filter(|&(x, r)| (x - frame.x().as_vec()).length() * r > work.tol);
+        let turned = target.filter(|&(x, r)| (x - frame.x().as_vec()).length() * r > still);
         if let Some(surface) = turned.and_then(|(x, _)| with_seam(new, x)) {
             work.new.insert(*id, surface);
             // A rigid carry would put the old seam back. Reintersect
