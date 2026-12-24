@@ -357,7 +357,7 @@ pub(crate) fn whole_plane(
 
 /// The patch of `f`'s surface [`proved_plane`] proves: the face's uv box clipped to the
 /// surface's own domain. `None` where there is no box, or nothing is left of it.
-fn patch(f: Face<'_>) -> Option<Extent2d> {
+pub(crate) fn patch(f: Face<'_>) -> Option<Extent2d> {
     f.uv_box().and_then(|b| clipped(f.surface(), b))
 }
 
