@@ -18,6 +18,11 @@
 //! else changes; the neighbours need not be planes (a cylinder's cap is a plane face on its
 //! circle).
 //!
+//! **A flat face with holes** ([`patch_holes`], solidcore #37306). A loop inside another in its
+//! plane is a hole of the face that loop bounds, so the two (and any other loop straight inside)
+//! are filled by one plane face, one [`Hole`] whose edges are the outline's and then the holes'.
+//! A loop inside such a hole bounds a face of its own (the `holed` module).
+//!
 //! **The height field and MK11's patch.** Any other loop is filled as follows: four sides by
 //! [`scx_make::coons`] ([`Fill::Coons`]) when their corners are convex; any other loop that
 //! stands as a height field over its plane by that field, the matched fill at G0
@@ -150,6 +155,7 @@
 //! the whole body's tolerance to the allowance). The loop placed, the cap closes the body as
 //! any patch does. No joins are measured, as for a plane fill.
 
+mod holed;
 mod rim;
 mod tangency;
 
@@ -159,7 +165,8 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, btree_map};
 
 use scx_brep::op::{
-    Cx, Done, Outcome, Raise, Report, Skipped, Warning, WarningKind, record_owed, sampled_warnings,
+    Cx, Done, Outcome, Raise, Report, Skipped, StepBudget, Warning, WarningKind, record_owed,
+    sampled_warnings,
 };
 use scx_brep::{
     Brep, Changes, Document, Draft, EdgeId, EdgeShape, EdgeUse, Entity, FaceId, FaceRecord, Given,
@@ -189,6 +196,7 @@ use scx_surface::{Plane, Surface};
 
 use crate::error::{PatchCause, RepairCause, RepairDefect, RepairError};
 use crate::heal::OnItemFailure;
+use holed::Ring;
 
 /// A patched body and what each hole became.
 #[derive(Debug, Clone)]
@@ -223,7 +231,8 @@ impl Outcome for Patched {
 pub struct Hole {
     /// Its item index.
     pub item: usize,
-    /// Its edges, the input body's, in loop order from the lowest.
+    /// Its edges, the input body's, in loop order from the lowest; a flat face's holes' after
+    /// its outline's.
     pub edges: Vec<EdgeId>,
     /// What filled it.
     pub fill: Fill,
@@ -387,7 +396,8 @@ pub fn patch_holes(
             holes: Vec::new(),
         });
     }
-    let loops = loops(body, &open)?;
+    let mut budget = cx.budget();
+    let loops = holed::grouped(body, loops(body, &open)?, *cx.doc, &mut budget, cx.stop)?;
     let asked = Asked {
         continuity: Continuity::G0,
         points: &[],
@@ -399,6 +409,7 @@ pub fn patch_holes(
         Route::Fill(asked),
         Host::Holes,
         on_failure,
+        budget,
         cx,
     )
 }
@@ -477,6 +488,7 @@ pub fn patch_loop(
         Route::Fill(asked),
         host,
         OnItemFailure::Stop,
+        cx.budget(),
         cx,
     )
 }
@@ -528,12 +540,13 @@ pub fn patch_on_face(
         Route::Support(&on),
         host,
         OnItemFailure::Stop,
+        cx.budget(),
         cx,
     )
 }
 
 /// The loops of a body's holes, each a loop of runs or why it is not one.
-type Loops = Vec<Result<Vec<Run>, PatchCause>>;
+type Loops = Vec<Result<Ring, PatchCause>>;
 
 /// Where a patch goes: joined into the body at its hole, or alone on a rim (row PF2701).
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -570,12 +583,13 @@ fn one_loop(body: &Brep, edges: &[EdgeId], rim: bool) -> Result<(Loops, Host), R
             return Err(refuse(PatchCause::NotOpen { edge }));
         }
         let runs = rim_loop(body, &picked).map_err(refuse)?;
-        return Ok((vec![Ok(runs)], Host::Rim { not_open: edge }));
+        return Ok((vec![Ok(Ring::alone(runs))], Host::Rim { not_open: edge }));
     }
     let loops = loops(body, &picked)?;
     if loops.len() != 1 {
         return Err(refuse(PatchCause::NotOneLoop { edges: picked }));
     }
+    let loops = loops.into_iter().map(|l| l.map(Ring::alone)).collect();
     Ok((loops, Host::Holes))
 }
 
@@ -697,14 +711,14 @@ struct On<'a> {
 /// [`patch_on_face`]'s one path.
 fn patch(
     body: &Brep,
-    loops: &[Result<Vec<Run>, PatchCause>],
+    loops: &[Result<Ring, PatchCause>],
     route: Route<'_>,
     host: Host,
     on_failure: OnItemFailure,
+    mut budget: StepBudget,
     cx: &mut Cx<'_>,
 ) -> Result<Patched, RepairError> {
     let stop_at_first = matches!(on_failure, OnItemFailure::Stop);
-    let mut budget = cx.budget();
     let mut failed: Vec<Skipped<PatchCause>> = Vec::new();
     let mut placed: Vec<(usize, Vec<EdgeId>, Placed)> = Vec::new();
     // A rim's patch is made alone: the draft holds the loop's edges only (row PF2701).
@@ -715,7 +729,7 @@ fn patch(
                 .first()
                 .and_then(|l| l.as_ref().ok())
                 .ok_or(RepairError::Defect(RepairDefect::Draft))?;
-            let (d, shell) = rim_draft(body, runs)?;
+            let (d, shell) = rim_draft(body, &runs.outline)?;
             (d, Some(shell))
         }
     };
@@ -741,7 +755,7 @@ fn patch(
                 dr = trial;
                 let edges = lp
                     .as_ref()
-                    .map_or_else(|_| Vec::new(), |r| r.iter().map(|r| r.edge).collect());
+                    .map_or_else(|_| Vec::new(), |r| r.runs().map(|r| r.edge).collect());
                 placed.push((item, edges, p));
             }
             Err(Fail::Item(cause)) => {
@@ -1107,6 +1121,19 @@ fn pcurve_fail(stop: &Stop, edges: &[EdgeId], cause: scx_brep::PcurveWriteError)
     }
 }
 
+/// The curves of `runs`, each with its interval and the patch's sense on it.
+fn sides_of<'a>(body: &'a Brep, runs: &[Run]) -> Result<Vec<(&'a Curve, Extent1d, Sense)>, Fail> {
+    let mut sides = Vec::with_capacity(runs.len());
+    for r in runs {
+        let EdgeShape::Curve { curve, interval } = body.edge(r.edge).ok_or_else(defect)?.shape()
+        else {
+            return Err(defect());
+        };
+        sides.push((curve, *interval, r.sense));
+    }
+    Ok(sides)
+}
+
 /// One hole filled in `t`: a cap on its support when `route` names one; else a plane face
 /// when the loop is certified on a plane, otherwise MK11's patch joined in place. On failure
 /// `t` is left part-edited, for the caller to drop. With `rim`, the loop is a rim's
@@ -1116,13 +1143,14 @@ fn pcurve_fail(stop: &Stop, edges: &[EdgeId], cause: scx_brep::PcurveWriteError)
 fn place(
     body: &Brep,
     t: &mut Draft,
-    runs: &[Run],
+    ring: &Ring,
     route: Route<'_>,
     rim: Option<scx_brep::ShellId>,
     doc: Document,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Placed, Fail> {
+    let runs = ring.outline.as_slice();
     let asked = match route {
         Route::Fill(asked) => asked,
         Route::Support(on) => return place_on(body, t, runs, on, doc, budget, stop),
@@ -1132,15 +1160,8 @@ fn place(
         points,
         crown,
     } = asked;
-    let edges: Vec<EdgeId> = runs.iter().map(|r| r.edge).collect();
-    let mut sides = Vec::with_capacity(runs.len());
-    for r in runs {
-        let EdgeShape::Curve { curve, interval } = body.edge(r.edge).ok_or_else(defect)?.shape()
-        else {
-            return Err(defect());
-        };
-        sides.push((curve, *interval, r.sense));
-    }
+    let edges: Vec<EdgeId> = ring.runs().map(|r| r.edge).collect();
+    let sides = sides_of(body, runs)?;
     stop.check()
         .map_err(|_| Fail::Error(RepairError::Cancelled))?;
     budget
@@ -1152,12 +1173,13 @@ fn place(
         [shell; 2]
     } else {
         let first = runs.first().ok_or_else(defect)?;
-        let round = body
+        // As the draft has it: an earlier face with holes may have joined two shells.
+        let round = t
             .edge(first.edge)
             .and_then(|e| e.fins().next())
             .ok_or_else(defect)?
             .face;
-        body.face(round).ok_or_else(defect)?.record().sides
+        t.face(round).ok_or_else(defect)?.record().sides
     };
     let zone = doc.resolution().zone();
     // G2, G1 on a loop standing as a height field over its plane (row PF1792), and any fill
@@ -1179,16 +1201,17 @@ fn place(
     }
     let plain = continuity == Continuity::G0;
     if let Some(frame) = plane_of(&sides, zone.mm()).filter(|_| plain) {
-        let uses = runs
-            .iter()
-            // A placeholder the writer replaces.
-            .map(|r| EdgeUse::new(r.edge, r.sense, UseGeom::Point(Point2::new(0.0, 0.0))))
+        // Loops grouped with this one are flat with it, so a face with holes is made here.
+        holed::join_shells(t, &ring.holes, face_sides[0])?;
+        let loops = core::iter::once(&ring.outline)
+            .chain(&ring.holes)
+            .map(|l| holed::uses(l))
             .collect();
         let face = t
             .add_face(FaceRecord::new(
                 Surface::Plane(Plane::new(frame)),
                 face_sides,
-                vec![LoopRecord::new(uses)],
+                loops,
             ))
             .map_err(|_| defect())?;
         t.write_pcurves_projecting(face, &doc, zone, budget, stop)
