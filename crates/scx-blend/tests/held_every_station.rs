@@ -247,7 +247,7 @@ fn a_leaning_bars_and_a_leaning_bores_level_rim_hold_their_distance() {
         &leaning(5.0, 30.0),
         BooleanOp::Subtract,
     );
-    let (bar_full, plate_full) = (4436.945_874_3, 15_093.100_317_5);
+    let (bar_full, plate_full) = (4_436.945_874_3, 15_093.100_317_5);
     for (what, body, z, full, on_plane, on_wall, removed) in [
         ("bar", &bar, 20.0, bar_full, 1.0, 1.0, 24.304_844_276),
         ("plate", &plate, 0.0, plate_full, 1.0, 1.0, 16.751_347_649),
@@ -282,7 +282,7 @@ fn a_leaning_bars_and_a_leaning_bores_level_rim_hold_their_distance() {
         let rim: Vec<EdgeId> = body
             .edges()
             .filter(|e| e.fins().any(|f| level(f.face)) && e.fins().any(|f| wall(f.face)))
-            .map(|e| e.id())
+            .map(scx_brep::Edge::id)
             .collect();
         assert!(!rim.is_empty(), "{what}");
         let size = if on_plane == on_wall {
@@ -291,7 +291,11 @@ fn a_leaning_bars_and_a_leaning_bores_level_rim_hold_their_distance() {
             Chamfer::Distances {
                 first: mm(on_plane),
                 second: mm(on_wall),
-                along: body.faces().map(|f| f.id()).find(|&f| level(f)).unwrap(),
+                along: body
+                    .faces()
+                    .map(scx_brep::Face::id)
+                    .find(|&f| level(f))
+                    .unwrap(),
             }
         };
         let ask = BlendAsk {
@@ -310,7 +314,7 @@ fn a_leaning_bars_and_a_leaning_bores_level_rim_hold_their_distance() {
         let made: Vec<FaceId> = out.made.iter().map(scx_blend::MadeFace::face).collect();
         let mut named: Vec<EdgeId> = Vec::new();
         let mut kept: Vec<FaceId> = Vec::new();
-        for f in out.done.body.faces().map(|f| f.id()) {
+        for f in out.done.body.faces().map(scx_brep::Face::id) {
             for o in origins(f) {
                 match o {
                     Origin::Edge(e) if made.contains(&f) => named.push(e),
@@ -322,7 +326,10 @@ fn a_leaning_bars_and_a_leaning_bores_level_rim_hold_their_distance() {
         named.sort_unstable();
         named.dedup();
         kept.sort_unstable();
-        let (mut asked, mut had) = (rim, body.faces().map(|f| f.id()).collect::<Vec<_>>());
+        let (mut asked, mut had) = (
+            rim,
+            body.faces().map(scx_brep::Face::id).collect::<Vec<_>>(),
+        );
         asked.sort_unstable();
         had.sort_unstable();
         assert_eq!(named, asked, "{what}: the edges its made faces name");

@@ -354,7 +354,7 @@ fn a_turned_slit(cut: Proofs, proofs: Proofs) {
         }
         let tol = 4.0 * PI * 10.0 * s * 1e-5 / fmath::cos(5.0_f64.to_radians()) + 1e-4;
         let got = vol(&out);
-        if !((got - want).abs() < tol) {
+        if (got - want).abs() >= tol {
             failed.push(format!("{what}: {got}, truth {want} (within {tol})"));
         }
         // two faces per wall: the wall's and its chamfer's

@@ -286,7 +286,7 @@ fn one_chamfer_alone_into_a_tangent_end_builds() {
                                 .unwrap();
                         // the chamfer's face, under 0.2 wide and 5 long, off by the zone
                         let added = vol(&out) - vol(&body);
-                        if !((added - want).abs() <= 5.0 * 2.0 * d * 1e-5) {
+                        if (added - want).abs() > 5.0 * 2.0 * d * 1e-5 {
                             failed.push(format!("{what}: adds {added}, held {want}"));
                         }
                         if check.class != Class::Solid || !check.list.is_empty() {

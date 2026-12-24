@@ -370,7 +370,7 @@ pub fn stated(before: &Brep, after: &Brep) -> f64 {
                 .uses()
                 .flat_map(|u| [u.edge().accuracy(), u.bound()])
                 .flatten()
-                .filter_map(|r| r.stated())
+                .filter_map(scx_num::cert::Recorded::stated)
                 .fold(0.0, |m: f64, a| m.max(a.length().mm()));
             let net = match f.surface() {
                 Surface::Procedural(p) => match p.definition() {
