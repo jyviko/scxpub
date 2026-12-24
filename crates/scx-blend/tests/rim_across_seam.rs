@@ -683,6 +683,18 @@ fn a_mark_alone_stays_on_an_edge_of_a_bottom_put_on_its_plane() {
     assert_eq!((r.stated(), r.basis.owes()), (None, Some(owed)));
 }
 
+/// Row PF8011: a length a turn of the body left of a proof, inside the resolution, keeps no bottom on
+/// its net, as no record does not, and stays on the edge for the volume to close its faces by.
+#[test]
+fn a_length_left_of_a_proof_stays_on_an_edge_of_a_bottom_put_on_its_plane() {
+    let basis = Basis::Unproven(on_the_intersection());
+    let (b, e) = mouth_recorded(1e-6, basis);
+    let out = blended_beside_the_pocket("left of a proof", &b, Ask::Round(5.0, KEEP));
+    assert!(!bottom_is_a_net(&out));
+    let r = out.edge(e).unwrap().accuracy().unwrap();
+    assert_eq!((r.acc.length(), r.basis), (mm(1e-6), basis));
+}
+
 /// t2 1253F: a stated zero says the edge lies on the net exactly. The plane the net is proved to
 /// be may be off the edge within the tolerance, so the claim does not outlive the net. An
 /// unproven zero is no such statement, and its missing proof is not dropped: the bottom stays.

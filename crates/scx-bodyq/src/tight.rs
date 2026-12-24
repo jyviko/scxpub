@@ -564,7 +564,6 @@ impl Run<'_> {
         // The defect for a box that does not close, named by the first entity added (each
         // side of a finite search is finite, so only a NaN can leave one open).
         let mut fail: Option<BodyqError> = None;
-        let zone = self.body.resolution().zone();
         let res: Res<()> = (|| {
             for face in self.body.faces() {
                 // The face's own accuracy; its edges' and vertices' records are added below,
@@ -580,9 +579,8 @@ impl Run<'_> {
             }
             for edge in self.body.edges() {
                 // A wire edge, or a face's edge whose own record grows its box past its faces'
-                // (its raw box is the one the face's search read, memoized): one past the
-                // resolution, which the faces' margin holds (row PF8011).
-                if edge.is_wire() || edge.accuracy().is_some_and(|r| r.beyond(zone)) {
+                // (its raw box is the one the face's search read, memoized).
+                if edge.is_wire() || edge.accuracy().is_some() {
                     let margin = self.margin(edge.accuracy().map(|r| r.acc.length().mm()));
                     let raw = self.edge_raw(edge.id())?;
                     so_far.add(raw, UNSEEDED, margin, edge.bounding_box());
@@ -876,14 +874,13 @@ impl Run<'_> {
         let acc = face.accuracy().map(|a| a.length().mm());
         let mut out = grown(Some(raw.outer), self.margin(acc))
             .ok_or_else(|| BodyqError::Defect(BodyqDefect::NoFaceBox { face: face.id() }))?;
-        let zone = self.body.resolution().zone();
         let mut rim = BTreeSet::new();
         for u in face.uses() {
             let edge = u.edge();
             if !rim.insert(edge.id()) {
                 continue;
             }
-            if edge.accuracy().is_some_and(|r| r.beyond(zone)) {
+            if edge.accuracy().is_some() {
                 out = out.union(self.edge_box(edge.id())?.outer);
             }
             for v in [edge.start(), edge.end()] {

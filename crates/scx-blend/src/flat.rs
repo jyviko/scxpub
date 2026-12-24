@@ -1018,7 +1018,7 @@ impl Flats {
         if repair.is_some() && !poles_stay(f, &s, 0.5 * tol) {
             return Ok(None);
         }
-        Ok(edges_stay(f, &s, 0.5 * tol).then_some((s, repair)))
+        Ok(edges_stay(f, &s, 0.5 * tol, body.resolution().zone()).then_some((s, repair)))
     }
 
     /// Whether `face` has been read, as a NURBS face.
@@ -1050,10 +1050,10 @@ impl Flats {
 /// sphere, and has a record that lets it ([`record_allows`]): `f` can be put on `s` as it stands
 /// ([`put_on`]), no edge met again, whatever the faces across its edges are. A line or circle
 /// by [`stays_on`], a NURBS curve on a plane by [`hull_on`], a pole by its point.
-fn edges_stay(f: Face<'_>, s: &Surface, tol: f64) -> bool {
+fn edges_stay(f: Face<'_>, s: &Surface, tol: f64, zone: Length) -> bool {
     f.uses().all(|u| {
         let e = u.edge();
-        e.accuracy().is_none_or(record_allows)
+        e.accuracy().is_none_or(|r| record_allows(r, zone))
             && match (e.shape(), s) {
                 (
                     EdgeShape::Curve {
@@ -1075,10 +1075,12 @@ fn edges_stay(f: Face<'_>, s: &Surface, tol: f64) -> bool {
 
 /// Whether an edge recorded as `r` may stay where a face of it is put on another surface within
 /// the tolerance: a mark alone, which states no accuracy and keeps its debt, or a zero
-/// [`put_on`] can retire ([`exact_on_its_faces`]). Any other record is of the surface it was
-/// taken on.
-fn record_allows(r: &Recorded) -> bool {
-    r.stated().is_none() || exact_on_its_faces(r)
+/// [`put_on`] can retire ([`exact_on_its_faces`]). So may a length a turn of the body left of a
+/// proof inside its resolution `zone` ([`Recorded::tells`]), which says no more here than no
+/// record does and stays on the edge, whose other face's gap the volume closes by it (row
+/// PF8011); an unproven zero may not. Any other record is of the surface it was taken on.
+fn record_allows(r: &Recorded, zone: Length) -> bool {
+    r.stated().is_none() || exact_on_its_faces(r) || (r.acc > Accuracy::ZERO && !r.tells(zone))
 }
 
 /// Whether `r` states that its edge lies on its faces' surfaces exactly: a zero measured, given,
@@ -1300,7 +1302,7 @@ impl OnOpening {
             let p = Surface::Plane(p);
             let stays = body
                 .face(face)
-                .is_some_and(|f| edges_stay(f, &p, 0.5 * tol));
+                .is_some_and(|f| edges_stay(f, &p, 0.5 * tol, body.resolution().zone()));
             if stays {
                 self.0.insert(face, p);
             }
@@ -1734,7 +1736,8 @@ pub(crate) fn flatten(
 ///
 /// An edge that stated it lay on its faces exactly ([`exact_on_its_faces`]) did so of the net:
 /// off the new surface by up to half the tolerance, it is left with no record, which says it is
-/// within the body's resolution. A mark alone stays, with its debt.
+/// within the body's resolution. A mark alone stays, with its debt, and so does what a turn left of a
+/// proof (`record_allows`): the pcurves written here carry their own bounds on the new surface.
 ///
 /// # Errors
 ///
