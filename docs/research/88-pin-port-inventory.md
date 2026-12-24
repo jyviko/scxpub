@@ -155514,3 +155514,17 @@ sampled: none. retries: none. slow-downs: one division a piece, and four split p
 - What is left is elsewhere: `fit_pcurve` (95 % of box less a cylinder, PF6840), `invert_gapped` (69 % and 75 % of the ball and
   the crossing cylinders), and in the round the merge, the interferences and the inside test, no one of them over a third.
 - sampled: none. retries: none. slow-downs: none measured.
+
+## PF7708 as built (12-24)
+
+The shell of a comb whose rounds are nets, open at all of them, cost 12 times the pin's. Nearly all of it was the gate asking whether faces pass through each other, a net against a plane on a
+shared arc. Two changes, both proofs, the same in Prove and Sample:
+
+- An inward shell's rim proved a part of its open face (`shell::part_of_its_face`: outer loop and records unchanged, every hole inside the face in uv) is not asked against the body's own
+  faces, as those are not asked against each other.
+- A plane and a net leaving each other at a crease along a side of the net are decided from the net's heights over the plane before the side bands are proved (`cross::band::crease`,
+  `Cells::Few`). The proof now also takes a cell that runs past the edge's end by a rounding ("Past an end"), and one over no point of the plane's face ("Aside").
+
+Shell alone, G instructions, Prove / Sample / pin: 1 tooth 1.31 / 1.24 / 0.93; 5 teeth 6.56 / 6.17 / 4.39 (from 52.1 / 51.7); 10 teeth 13.2 / 12.4 / 9.29.
+The pin has no such gate for a shell: its face-against-face check (`offset_executive::breakthrough`) runs for a local operation only and skips faces that share an edge. Not ported.
+What is left is mostly a rim against the cavity's side walls, about 450 cells a pair, cut along the edge as finely as across it. Cutting across it first would take far fewer.
