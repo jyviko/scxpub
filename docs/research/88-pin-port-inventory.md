@@ -155514,3 +155514,18 @@ sampled: none. retries: none. slow-downs: one division a piece, and four split p
 - What is left is elsewhere: `fit_pcurve` (95 % of box less a cylinder, PF6840), `invert_gapped` (69 % and 75 % of the ball and
   the crossing cylinders), and in the round the merge, the interferences and the inside test, no one of them over a third.
 - sampled: none. retries: none. slow-downs: none measured.
+
+## PF7944 as built (12-24): a round along a valley between nets, on split end faces
+
+- Case: a block whose top is flat to `y = 0` and rises from there by 0.5 or 1.5, with a round of 1 or 2 along the foot. Each end of the block is two faces parted along the edge below
+  the foot. The fill's section ends above the foot, so that edge has to run on up to it.
+- Between planes the edge is a line and `Insert::reend` lengthens it. Between nets it is a spline, which `reend` does not lengthen, and `Insert::extend_past` added a second edge from the
+  corner. Both end faces took it with their cuts, and then one of them was asked to take it again: `Loop`, in both modes, on all eight cases with nets. The eight with planes were built.
+- Now `Insert::run_on_between` lengthens the edge itself where the cuts of its two faces end at one new vertex past its end, as `reend` does a line. The corner's vertex goes. Its pcurves
+  are the closed form over the whole edge, or its own run on and proved within the tolerance.
+- The pin adds the cap edge along the shared edge and joins the two after. The result is the same: 11 faces, 25 edges, 16 vertices for the foot in one piece.
+- A chamfer ends the same way and was refused the same way.
+- Left: with the foot in two pieces, solidcore takes the split of each flat wall out before a round on nets as on planes (15 faces). scx does so on planes only and keeps 18 on nets.
+  The volume is the same.
+- sampled: none added. retries: none. slow-downs: one foot on a spline edge between two cut end faces; not measured.
+- Tests: scx-blend `tests/valley_end_faces.rs`.
