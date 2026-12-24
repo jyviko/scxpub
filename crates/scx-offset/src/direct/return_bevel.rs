@@ -322,7 +322,9 @@ pub(super) fn restore(
     if made.body.face(id).is_some() {
         return Err(invalid());
     }
-    made = super::support_chart(made, id, request, cx)?;
+    made = cx.metered(&mut budget, |cx| {
+        super::support_chart(made, id, request, cx)
+    })?;
     cx.metered(&mut budget, |cx| crate::join::gate(&made.body, cx))?;
     made.report = scx_brep::op::Report {
         work: budget.used(),

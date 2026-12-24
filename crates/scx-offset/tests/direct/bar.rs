@@ -558,6 +558,30 @@ fn a_square_end_goes_at_the_same_offset_far_from_the_origin() {
     });
 }
 
+/// PF7659. The square end goes when the bar stands off along its axis by a length that is not a
+/// double, so that every plane the edit stores is rounded along the move.
+#[test]
+fn a_square_end_goes_whole_after_an_inexact_move_along_the_axis() {
+    in_both(|cx| {
+        let near = two_ends(8.85, cx);
+        for up in [1e4 / 3., -1e5 / 7.] {
+            let mut draft = near.edit();
+            draft
+                .transform(&Affine::translation(Vec3::Z * up), cx.doc)
+                .unwrap();
+            let far = draft.finish(cx.doc).unwrap().0;
+            let id = facing(&near, Vec3::Z);
+            for d in [0.797_077_170_263_337_5 - 0.9999e-5, 0.7971, 1.3, 2.5] {
+                let made = direct::move_faces(&far, &[id], Motion::Offset(mm(d)), cx)
+                    .unwrap_or_else(|e| panic!("{up} {d}: {e:?}"));
+                no_tool(&made.changes);
+                assert!(made.changes.faces.kept(id).is_empty());
+                assert!((valid(&made.body, cx) - 6507.642154212).abs() < 1e-6);
+            }
+        }
+    });
+}
+
 /// PF7659. The tilted end comes down across the same chord, and back.
 #[test]
 fn a_tilted_end_falls_across_a_side_chord_and_returns() {
@@ -1260,6 +1284,33 @@ fn an_end_stops_beside_a_flat_s_last_chord_point() {
                     let error = (valid(&m.body, cx) - want).abs();
                     assert!(error < 1e-6, "{s} {off} {error}");
                 }
+            }
+        }
+    });
+}
+
+/// A flat moved to an explicit plane that stops within half a resolution of the place where its
+/// first chord goes. The section keeps an edge there that lies on the plane within the resolution
+/// only, and the face still takes the plane asked for, frame and all.
+#[test]
+fn a_flat_takes_the_plane_asked_for_beside_its_first_chord_point() {
+    in_both(|cx| {
+        for s in [-0.04, 0.01, 0.04] {
+            let (b, id) = bar(s, cx);
+            let first = 11. * (1. - s * s).sqrt() - 10.5 - 8.5 * f64::abs(s);
+            for left in [5e-6, 4.8e-6, 4.6e-6] {
+                let d = first - left;
+                let target = b
+                    .face(id)
+                    .unwrap()
+                    .surface()
+                    .transformed(&Affine::translation(-Vec3::X * d))
+                    .unwrap()
+                    .0;
+                let made = direct::replace_faces(&b, &[(id, target.clone())], cx).unwrap();
+                let kept = made.changes.faces.kept(id);
+                assert_eq!(made.body.face(kept[0]).unwrap().surface(), &target);
+                assert!((valid(&made.body, cx) - volume(s, d)).abs() < 1e-7);
             }
         }
     });

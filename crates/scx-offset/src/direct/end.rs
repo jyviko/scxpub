@@ -209,7 +209,9 @@ fn section(
     // The cutter supplies its own plane frame. Reapply an explicit
     // replacement to every retained cap before checking the result.
     if let Some(request) = request {
-        made = super::support_chart(made, id, request, cx)?;
+        made = cx.metered(&mut budget, |cx| {
+            super::support_chart(made, id, request, cx)
+        })?;
     }
     cx.metered(&mut budget, |cx| crate::join::gate(&made.body, cx))?;
     made.report = Report {
@@ -493,8 +495,8 @@ fn with_cap(
             return Ok(None);
         }
     }
-    let lift = match event {
-        Some(flat::Event::Lift(end) | flat::Event::Clear(end, ..)) => Some(end),
+    let lift = match &event {
+        Some(flat::Event::Lift(end) | flat::Event::Clear(end, ..)) => Some(*end),
         _ => None,
     };
     let remove = lift.unwrap_or(id);
@@ -564,15 +566,9 @@ fn with_cap(
         };
         // An end that goes altogether needs to travel no further than
         // clear of the other plane.
-        let (target, left) = match event {
-            Some(flat::Event::Clear(_, by, left)) => (
-                face.surface()
-                    .transformed(&scx_num::math::Affine::translation(n * by))
-                    .map_err(|_| super::topology(&[id]))?
-                    .0,
-                left,
-            ),
-            _ => (target.clone(), None),
+        let (target, left, goes) = match event {
+            Some(flat::Event::Clear(_, clear, left)) => (clear, left, true),
+            _ => (target.clone(), None, false),
         };
         let moved = super::stage(
             cx,
@@ -597,6 +593,14 @@ fn with_cap(
             cx,
             budget,
         )?;
+        // The section only looks for the fixed plane it cuts at.
+        if goes
+            && made
+                .as_ref()
+                .is_some_and(|m| !m.changes.faces.kept(id).is_empty())
+        {
+            return Err(super::topology(&[id]));
+        }
         return match (made, left) {
             (Some(made), Some(left)) => without(made, id, left, cx).map(Some),
             (made, _) => Ok(made),
