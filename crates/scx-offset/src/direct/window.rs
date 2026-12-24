@@ -787,8 +787,8 @@ fn reach(base: &Brep, ids: &[FaceId], id: FaceId, request: Request<'_>) -> Optio
 /// without a [`Way`] passes is what may lie in its [`Reach`]; where it has none that is not known,
 /// and any other face will do.
 ///
-/// A plane and a ball moved together may take between them what neither takes alone: a corner
-/// outside what the one passes shows nothing where the other passes it.
+/// Faces moved together may take between them what none takes alone: a corner outside what one of
+/// them passes shows something only where it is outside what every other passes too.
 fn passed_whole(
     [body, base]: [&Brep; 2],
     ids: &[FaceId],
@@ -804,6 +804,21 @@ fn passed_whole(
         tick(cx, budget)?;
         reaches.extend(reach(base, ids, id, request).map(|r| (id, r)));
     }
+    let clear = |at: Point3, cx: &mut Cx<'_>, budget: &mut Budget| {
+        for w in ways {
+            tick(cx, budget)?;
+            if !w.leaves(at, zone) {
+                return Ok(false);
+            }
+        }
+        for r in reaches.values() {
+            tick(cx, budget)?;
+            if !r.leaves(at, zone) {
+                return Ok(false);
+            }
+        }
+        Ok::<_, OffsetError>(true)
+    };
     for &id in ids {
         let Some(face) = body.face(id) else {
             continue;
@@ -833,14 +848,7 @@ fn passed_whole(
                 let mut outside = !reach.near(&b, zone);
                 for u in g.uses() {
                     tick(cx, budget)?;
-                    let at = u.start().point();
-                    if !outside && reach.leaves(at, zone) {
-                        outside = true;
-                        for w in ways {
-                            tick(cx, budget)?;
-                            outside &= w.leaves(at, zone);
-                        }
-                    }
+                    outside = outside || clear(u.start().point(), cx, budget)?;
                 }
                 if !outside {
                     return Ok(Some((id, g.id())));
@@ -863,16 +871,12 @@ fn passed_whole(
             for u in g.uses() {
                 tick(cx, budget)?;
                 let at = u.start().point();
-                let mut kept = true;
-                for r in reaches.values() {
-                    tick(cx, budget)?;
-                    kept &= r.leaves(at, zone);
+                // Clear of its own way too, so on the same side of both its planes.
+                if (at - p).dot(n) < -zone {
+                    inward = inward || clear(at, cx, budget)?;
+                } else {
+                    outward = outward || clear(at, cx, budget)?;
                 }
-                if !kept {
-                    continue;
-                }
-                inward |= (at - p).dot(n) < -zone && (at - q).dot(m) < -zone;
-                outward |= (at - p).dot(n) > zone && (at - q).dot(m) > zone;
             }
             let goes_in = a0 < -zone && b1 > zone;
             let goes_out = a1 > zone && b0 < -zone;

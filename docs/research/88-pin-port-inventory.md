@@ -157424,7 +157424,9 @@ as a wall's, and the route into the walls plans no circular foot. solidcore buil
   face counted as one the ball may pass whole.
 - Now a picked plane beside the ball leaves its reach known (`scx-offset/src/direct/window.rs`, `reach`): the plane changes the body
   only between its own two places, read in its own turn. The choice is still made before the edit, from the input.
-- The two together may take what neither takes alone. A corner outside what one of them passes shows nothing where the other
-  passes it (`passed_whole`). Without this a small void across the new lip was left in the air, with no error.
-- Tests: `a_top_and_its_recess_moved_off_a_wall_close_the_window_there`, `a_void_a_top_and_its_recess_take_between_them_is_refused`.
+- Faces moved together may take what none takes alone. A corner shows that a face is not taken whole only where it is clear of
+  all that every picked face passes, planes and balls alike (`passed_whole`). Without this a small void across the new lip, or one
+  that a top and a side wall take between them, was left in the air, with no error.
+- Tests: `a_top_and_its_recess_moved_off_a_wall_close_the_window_there`, `a_void_a_top_and_its_recess_take_between_them_is_refused`,
+  `a_void_a_top_and_a_wall_take_between_them_is_refused`.
 - Sampled: none. Retries: none. Slow-downs: where a window opens or closes, each corner read is also read against the other picks.

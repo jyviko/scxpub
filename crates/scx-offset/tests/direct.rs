@@ -1716,6 +1716,64 @@ fn a_void_a_top_and_its_recess_take_between_them_is_refused() {
     }
 }
 
+/// The top, its recess's ball and a side wall move together. Every point of a tetrahedral void far
+/// from the ball lies over the new top or past the new wall, while each of its faces has a corner
+/// under the one and a corner inside the other. Refused; without the void the move is a fresh cut.
+#[test]
+fn a_void_a_top_and_a_wall_take_between_them_is_refused() {
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    let cut = |a: &Brep, b: &Brep, cx: &mut Cx<'_>| {
+        scx_boolean::boolean(a, b, scx_boolean::BooleanOp::Subtract, cx)
+            .unwrap()
+            .body
+    };
+    let recessed = |width: f64, height: f64, c: Point3, cx: &mut Cx<'_>| {
+        let size = [mm(21.), mm(width), mm(height)];
+        let block = scx_make::block(&frame(-10.5, -12., -9.5), size, cx)
+            .unwrap()
+            .body;
+        let ball = scx_make::sphere(&frame(c.x, c.y, c.z), mm(7.), cx)
+            .unwrap()
+            .body;
+        cut(&block, &ball, cx)
+    };
+    // Edges (-8.1..-7.9, 10.9, 9.3) and (-8, 11.3, 8.85..8.95): y + z is 20.15 or more.
+    let along_x = Frame::new(Point3::new(-9., 0., 0.), Vec3::X, Vec3::Y).unwrap();
+    let plan = crate::sc_b11::polygon(&[[-8.1, 10.9], [-7.9, 10.9], [-8., 11.3]]);
+    let side = crate::sc_b11::polygon(&[[10.9, 9.3], [11.3, 8.85], [11.3, 8.95]]);
+    let plan = crate::sc_b11::extrude_in(&frame(0., 0., 8.), plan, Vec::new(), 0., 2.);
+    let side = crate::sc_b11::extrude_in(&along_x, side, Vec::new(), 0., 2.);
+    let void = scx_boolean::boolean(&plan, &side, scx_boolean::BooleanOp::Intersect, cx)
+        .unwrap()
+        .body;
+    assert_eq!((void.faces().len(), void.edges().len()), (4, 6));
+    let open = recessed(24., 19., Point3::new(3.6, 0., 3.5), cx);
+    let want = recessed(23., 18.5, Point3::new(2.1, -1., 3.), cx);
+    let want = valid(&want, cx);
+    let by = Motion::Translate(Vec3::new(-1.5, -1., -0.5));
+    for (b, clear) in [(cut(&open, &void, cx), false), (open, true)] {
+        assert_eq!(skins(&b), 2 - usize::from(clear));
+        let [top, wall] = [Vec3::Z, Vec3::Y].map(|n| side_at(&b, n));
+        let ball = b
+            .faces()
+            .find(|f| matches!(f.surface(), Surface::Sphere(_)))
+            .unwrap()
+            .id();
+        for ids in [[top, ball, wall], [wall, ball, top]] {
+            let made = direct::move_faces(&b, &ids, by, cx);
+            if clear {
+                let made = made.unwrap().body;
+                assert!((valid(&made, cx) - want).abs() < 1e-6);
+                assert_eq!(skins(&made), 1);
+            } else {
+                assert!(ids.contains(&may_pass(made)[0]));
+            }
+        }
+    }
+}
+
 #[test]
 fn an_existing_tangent_window_keeps_its_edge_and_vertex_lineage() {
     let doc = Document::default();
