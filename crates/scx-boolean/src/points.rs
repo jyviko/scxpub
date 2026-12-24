@@ -2368,8 +2368,8 @@ pub(crate) fn coincident_corners(
             }
         }
     }
-    // perf: each vertex of one wall against each straight edge of the other's rim, for a
-    // coincident plane pair (a few products each).
+    // perf: one height per vertex of a coincident plane pair, and for those off the other's
+    // plane a few products per straight edge of its rim.
     for (&(fa, fb), &reach) in &same {
         for (side, f, g) in [(Side::A, fa, fb), (Side::B, fb, fa)] {
             let (Some(mine), Some(theirs)) =
@@ -2377,7 +2377,19 @@ pub(crate) fn coincident_corners(
             else {
                 continue;
             };
+            let Some(Surface::Plane(wall)) =
+                ops.of(side.other()).face(g).map(scx_brep::Face::surface)
+            else {
+                continue;
+            };
+            let (o, n) = (wall.frame().origin(), wall.frame().z());
             for &v in &mine.vertices {
+                // A corner in the wall's own plane is past the reach of a rim only by a strip
+                // past it: flush walls, nearly every pair, end here.
+                let h = (ops.of(side).vertex(v)).map_or(0.0, |v| (v.point() - o).dot(*n));
+                if h * h <= reach * reach * 1e-12 {
+                    continue;
+                }
                 budget.charge(1)?;
                 out.extend(
                     (theirs.edges.iter())
@@ -2398,7 +2410,8 @@ pub(crate) fn coincident_corners(
 /// holds. A wider one is a shoulder of the wall and stays. So the two are one place where
 /// - `e` parts `g` from a plane face that a plane face of `v` lies in along the whole of `e`,
 ///   so both rims end at one face beside the walls;
-/// - `h` and `w` are both within the reach: `v` is then within `sqrt(2)` of it from `e`.
+/// - `h` and `w`, square to `e`, are both within the reach: `v` is then within `sqrt(2)` of it
+///   from the line of `e`.
 fn rests_on_rim(
     ops: Operands<'_>,
     side: Side,
@@ -2427,9 +2440,10 @@ fn rests_on_rim(
     if !(s >= -reach && s <= length + reach) {
         return None;
     }
+    // Read square to the rim: how far past its end the corner stands is no strip of wall.
+    let off = p - (lo + along * (s / length));
     let s = s.clamp(0.0, length);
     let foot = lo + along * (s / length);
-    let off = p - foot;
     let (_, wall) = plane(other, g)?;
     let h = off.dot(wall);
     let w = (off - wall * h).length();

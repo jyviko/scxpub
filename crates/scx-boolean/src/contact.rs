@@ -2526,7 +2526,8 @@ fn plane_run(ops: Operands<'_>, side: Side, e: EdgeId, f: FaceId) -> bool {
 /// the rounding of copies, and the nearest is within `reach` by no more than that rounding,
 /// a tie the contact stage counted as touching ([`run_within`]). The gap is the farthest of
 /// the three reads and the rounding of reading it, so it bounds the true one (PF8382: a wall's
-/// rim read 2.4e-17 short was recorded nearer the other wall than it stands). `None` for another surface, or a line that is not such a run.
+/// rim read 2.4e-17 short was recorded nearer the other wall than it stands). `None` for
+/// another surface, or a line that is not such a run.
 pub(crate) fn plane_run_gap(
     line: &Line,
     interval: &Extent1d,
