@@ -9,8 +9,10 @@
 //! stated bound, so the body may not tell them apart: these are its volume, its faces and what
 //! the Full check finds and leaves undecided.
 //!
-//! Viviani's pair with the post on a net is not here: it is refused at the touch wherever it
-//! stands (row PF7503).
+//! Viviani's pair with the post on a net is not held to that: it is refused at the touch, or
+//! at the ball's poles, in most places (row PF7503). With both on nets 1000 mm out the four branches
+//! end further than the coincidence from one another about the touch, and the pair stays refused
+//! by name ([`vivianis_solid_on_two_nets_is_right_or_refused_by_name`], row PF4788).
 //!
 //! - Viviani: a ball of radius 2 and a post of radius 1 touching its inside at `(2, 0, 0)`; the
 //!   common part is `(2 / 3) 2^3 (pi - 4 / 3)` (`nodal_mass.rs`).
@@ -25,7 +27,7 @@
 use core::f64::consts::PI;
 use std::sync::Arc;
 
-use scx_boolean::{BooleanOp, boolean};
+use scx_boolean::{BooleanError, BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
 use scx_brep::{Brep, Document, FaceId};
 use scx_mass::RelAccuracy;
@@ -120,19 +122,26 @@ fn torus(far: f64) -> [Brep; 2] {
 /// The volume of `a op b`, its faces and what the Full check finds of it, on the surfaces as
 /// they are given (no net read as the quadric it may be).
 fn answer(
-    [a, b]: &[Brep; 2],
+    pair: &[Brep; 2],
     op: BooleanOp,
     proofs: Proofs,
     label: &str,
 ) -> (f64, usize, [String; 2]) {
+    tried(pair, op, proofs).unwrap_or_else(|e| panic!("{label}: {e:?}"))
+}
+
+/// [`answer`], or why there is none.
+fn tried(
+    [a, b]: &[Brep; 2],
+    op: BooleanOp,
+    proofs: Proofs,
+) -> Result<(f64, usize, [String; 2]), BooleanError> {
     let settings = Settings::new()
         .with_proofs(proofs)
         .with_geometry_promotion_disabled(true);
     let (doc, mut scratch, stop) = (Document::default(), Scratch::new(), Stop::new());
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-    let body = boolean(a, b, op, &mut cx)
-        .unwrap_or_else(|e| panic!("{label}: {e:?}"))
-        .body;
+    let body = boolean(a, b, op, &mut cx)?.body;
     let found = scx_check::check(&body, &mut cx, scx_check::Scope::Full).unwrap();
     // the name alone: what one carries (its ids, its place) moves with the body
     let names = |all: Vec<String>| {
@@ -154,7 +163,7 @@ fn answer(
     )
     .unwrap()
     .value;
-    (volume, body.faces().count(), found)
+    Ok((volume, body.faces().count(), found))
 }
 
 /// `pair` cut and intersected at each distance: `common` of `whole` by volume, and the faces
@@ -222,4 +231,35 @@ fn a_torus_net_touched_in_its_hole_is_the_same_far_from_the_origin() {
         _ => Some(""),
     };
     the_same_everywhere("torus on a net", pair, [TORUS, 6.0 * PI * PI], open);
+}
+
+/// Viviani's pair with both bodies on nets, 1000 mm out, the post's seam through the ball's poles,
+/// off everything, and through the touch: the body at its closed volume, or the pair refused by
+/// name, never a section left with a loose end. The ball is centred on the post's wall with its seam
+/// tangent to it, so the curves leave its poles along the seam.
+#[test]
+fn vivianis_solid_on_two_nets_is_right_or_refused_by_name() {
+    let doc = Document::default();
+    let far = 1000.0;
+    let common = 16.0 / 3.0 * (PI - 4.0 / 3.0);
+    let mut wrong = Vec::new();
+    for x in [[-1.0, 0.0, 0.0], [0.6, 0.8, 0.0], [1.0, 0.0, 0.0]] {
+        let ball = made::sphere(&frame([0.0; 3], [0.0, 1.0, 0.0], far), mm(2.0), &doc);
+        let post = made::cylinder(&frame([1.0, 0.0, -3.0], x, far), mm(1.0), mm(6.0), &doc);
+        let pair = [net(&ball.unwrap().body), net(&post.unwrap().body)];
+        for (op, proofs, want) in [
+            (BooleanOp::Intersect, Proofs::Prove, common),
+            (BooleanOp::Intersect, Proofs::Sample, common),
+            (BooleanOp::Subtract, Proofs::Prove, 32.0 * PI / 3.0 - common),
+        ] {
+            match tried(&pair, op, proofs) {
+                Ok((volume, ..)) if (volume - want).abs() <= 1e-8 => {}
+                Err(BooleanError::Unsupported(_)) => {}
+                other => wrong.push(format!(
+                    "post's seam at {x:?}, {op:?} {proofs:?}: {other:?}"
+                )),
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }

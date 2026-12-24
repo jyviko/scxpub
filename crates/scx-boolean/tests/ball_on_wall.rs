@@ -1,10 +1,9 @@
 // Written for solidcorex. Apache-2.0.
 //! PF4788: a cylinder of radius 50 less a ball centred on its wall, the ball a NURBS net. Its
-//! poles then lie on the wall, and the cut leaves each pole along the net's collapsed side at the
-//! corner of the uv box of the face it bounds. The cut came back right, and its Full check could
-//! not decide the cylinder against the net.
-//!
-//! With the seam tangent to the wall the uncut cylinder still comes back: the rest of the row.
+//! poles then lie on the wall. Turned so that its seam is tangent to the wall, the cut leaves
+//! each pole along the seam, and the net's squares beside the seam report the poles as contacts
+//! of their own: the two were read as one contact a diameter wide, no curve was found, and the
+//! uncut cylinder came back as the answer.
 
 #![allow(missing_docs, clippy::unwrap_used)]
 
@@ -126,7 +125,31 @@ fn all_right(cuts: &[(f64, f64, f64, bool, Proofs)]) {
     assert!(failed.is_empty(), "{}", failed.join("\n"));
 }
 
-/// The seam well across the wall: the Full check asks the net all round its pole.
+#[test]
+fn a_net_ball_centred_on_a_wall_is_cut_with_its_seam_tangent_to_it() {
+    all_right(&[
+        (6.0, 0.0, FRAC_PI_2, true, Proofs::Prove),
+        (6.0, 0.0, FRAC_PI_2, true, Proofs::Sample),
+        // The seam tangent the other way round.
+        (6.0, 0.0, 3.0 * FRAC_PI_2, true, Proofs::Prove),
+    ]);
+}
+
+#[test]
+fn a_smaller_net_ball_is_cut_with_its_seam_tangent_and_near_tangent() {
+    all_right(&[
+        (0.5, 0.0, FRAC_PI_2 - 1e-3, true, Proofs::Prove),
+        (2.0, 0.0, FRAC_PI_2, true, Proofs::Prove),
+    ]);
+}
+
+#[test]
+fn a_net_ball_is_cut_off_the_cylinder_s_own_seam() {
+    all_right(&[(6.0, 0.7, FRAC_PI_2, true, Proofs::Prove)]);
+}
+
+/// The seam well across the wall: the cut leaves each pole inside the net, at a corner of the uv
+/// box of the face it bounds, and the Full check asks the net all round its pole.
 #[test]
 fn a_net_ball_is_cut_with_its_seam_across_the_wall() {
     all_right(&[
@@ -135,13 +158,17 @@ fn a_net_ball_is_cut_with_its_seam_across_the_wall() {
     ]);
 }
 
-/// The seam a thousandth off tangent to the wall, a smaller ball.
-#[test]
-fn a_smaller_net_ball_is_cut_with_its_seam_near_tangent() {
-    all_right(&[(0.5, 0.0, FRAC_PI_2 - 1e-3, true, Proofs::Prove)]);
-}
-
 #[test]
 fn the_exact_ball_is_cut_with_its_seam_tangent_to_the_wall() {
     all_right(&[(6.0, 0.0, FRAC_PI_2, false, Proofs::Prove)]);
+}
+
+/// A ball a tenth across with its seam `1e-8` off tangent, where no curve is found: refused,
+/// never the uncut cylinder.
+#[test]
+fn a_ball_whose_cut_is_not_found_is_never_left_out() {
+    let r = 0.1;
+    if let Ok(body) = cut(r, 0.7, FRAC_PI_2 - 1e-8, true, Proofs::Prove) {
+        assert_eq!(fault(&body, r), None);
+    }
 }

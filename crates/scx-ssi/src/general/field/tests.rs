@@ -50,6 +50,7 @@ fn out<'a>(ns: &'a Surface, ne: &'a Extent2d, fs: &'a Surface, fe: &'a Extent2d)
         nside: 0,
         bar: 1e-6,
         floor: 1e-9,
+        tol: 1e-5,
         rule: super::Rule::CERTIFIED,
         margined: std::sync::OnceLock::new(),
     }
@@ -98,6 +99,43 @@ fn both(out: &Out<'_>, chain: &Chain) -> (String, String, usize) {
         format!("{b:?} {n1:?} {c1:?}"),
         kept,
     )
+}
+
+/// Two branches that end at one crossing node, the second `gap` mm along from the first: both are
+/// ends at the node within the coincidence of its point, and the further one is refused past it,
+/// at either end of a chain (row PF4788).
+#[test]
+fn a_branch_that_ends_past_the_coincidence_of_its_node_is_refused() {
+    let (ns, ne, fs, fe) = sides();
+    let out = out(&ns, &ne, &fs, &fe);
+    let node = Open::Node(7);
+    for (gap, stands) in [(0.0, true), (0.9e-5, true), (1.1e-5, false), (1e-3, false)] {
+        for turned in [false, true] {
+            let first = chain(5, 0.0, 0.0, 1.0, Some([Open::Rim, node]));
+            let second = if turned {
+                chain(5, 0.0, 2.0, 1.0 + gap, Some([Open::Rim, node]))
+            } else {
+                chain(5, 0.0, 1.0 + gap, 2.0, Some([node, Open::Rim]))
+            };
+            let (mut nodes, mut crossings) = (Vec::new(), BTreeMap::new());
+            let (mut budget, stop) = (Budget::new(u64::MAX / 4), Stop::new());
+            let mut read = |c: &Chain| {
+                runs(
+                    &out,
+                    c,
+                    None,
+                    &mut nodes,
+                    &mut crossings,
+                    &mut budget,
+                    &stop,
+                )
+                .is_ok()
+            };
+            assert!(read(&first), "gap {gap}: the first");
+            assert_eq!(read(&second), stands, "gap {gap}, turned {turned}");
+            assert_eq!(nodes.len(), 1, "gap {gap}: one node");
+        }
+    }
 }
 
 #[test]

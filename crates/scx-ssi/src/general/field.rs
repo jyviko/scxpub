@@ -150,6 +150,13 @@
 //!   bound to the intersection, the branch is cut at the pole ([`NodeKind::Pole`]), each side
 //!   keeping its own `u` at the pole's `v`. A seam crossing with so large a step and no pole
 //!   near is refused.
+//! - **Ends at a node.** The squares about a crossing that no curve could be read in are one
+//!   node, and the branches end at those squares' edges, each at its own place. They are ends at
+//!   one point only where each lies within the coincidence of the node's. Far from the origin a
+//!   net's rounding widens the squares (1000 mm out, Viviani's four branches ended up to 1.2e-5 mm
+//!   from each other about the touch), and a branch that ends further off is refused at
+//!   its end (row PF4788): a caller that joins ends by place would be left with a cut that ends
+//!   inside a face.
 //! - **Net pole.** A side of the net that is one point `P` on the field side (a NURBS net's
 //!   collapsed side, or an analytic side's extent ending on its pole line, a cone's apex on
 //!   the field side: row PF1824) is a row of zeros
@@ -2050,6 +2057,8 @@ struct Out<'a> {
     bar: f64,
     /// The resolution: points nearer are one point.
     floor: f64,
+    /// The coincidence: how far a branch may end from the point of the node it ends at.
+    tol: f64,
     /// How the march proves a run's spans ([`proved`]): the decision site
     /// `DecisionSite::MarchCert`'s rule (row PF3302).
     rule: Rule,
@@ -2764,10 +2773,12 @@ fn runs_from(
     }
     let all_inside = placed.iter().all(|v| v.inside);
     let ends = chain.ends.unwrap_or([Open::Loose; 2]);
-    // The crossing node an end is at, numbered on first sight.
-    let mut node_at = |end: Option<&Open>, v: &Placed| -> Option<Cut> {
-        let &Open::Node(r) = end? else {
-            return None;
+    // The crossing node an end is at, numbered on first sight. Every end at it lies within the
+    // coincidence of its point: a caller joins the ends there by place, and one further off
+    // ends on nothing (row PF4788, module docs, "Ends at a node"), so it is refused.
+    let mut node_at = |end: Option<&Open>, v: &Placed| -> Result<Option<Cut>, SsiError> {
+        let Some(&Open::Node(r)) = end else {
+            return Ok(None);
         };
         let n = *crossings.entry(r).or_insert_with(|| {
             nodes.push(Node {
@@ -2781,7 +2792,11 @@ fn runs_from(
             });
             nodes.len() - 1
         });
-        Some(Cut::Node(n))
+        let off = nodes.get(n).map_or(0.0, |x| x.point.distance(v.p));
+        if off > out.tol {
+            return Err(unresolved_at(v.p, off));
+        }
+        Ok(Some(Cut::Node(n)))
     };
     // Runs of inside vertices, clipped at each transition.
     let mut pieces: Vec<(Vec<Placed>, [Cut; 2])> = Vec::new();
@@ -2797,7 +2812,7 @@ fn runs_from(
                         if ends.first() == Some(&Open::Loose) && !closed {
                             return Err(unresolved_at(v.p, 0.0));
                         }
-                        start = node_at(ends.first(), v).unwrap_or(Cut::RimNet);
+                        start = node_at(ends.first(), v)?.unwrap_or(Cut::RimNet);
                     } else if let Some(prev) = placed.get(k - 1) {
                         cur.push(out.clip(v, prev, chain.sag, budget, stop)?);
                         start = Cut::RimField;
@@ -2816,10 +2831,11 @@ fn runs_from(
                 let at = cur.last().map_or(Point3::new(0.0, 0.0, 0.0), |v| v.p);
                 return Err(unresolved_at(at, 0.0));
             }
-            let end = cur
-                .last()
-                .and_then(|v| node_at(ends.last(), v))
-                .unwrap_or(Cut::RimNet);
+            let end = match cur.last() {
+                Some(v) => node_at(ends.last(), v)?,
+                None => None,
+            }
+            .unwrap_or(Cut::RimNet);
             pieces.push((cur, [start, end]));
         }
     }
@@ -4791,6 +4807,75 @@ fn quarters(q: &Extent2d) -> Option<[Extent2d; 4]> {
     ])
 }
 
+/// `near` without the contacts at a net pole that a traced arc runs to (module docs, "Net
+/// pole"; row PF4788): the pole is then a point of that arc's branch, and the squares beside
+/// it need not report it, as they do not where their quotient off the pole has no zero. A
+/// square past the curve's direction there still has one where that direction is its own side
+/// (a ball's seam meridian tangent to the wall it is centred on: the curve leaves each pole
+/// along the seam), and its two poles' contacts, in squares that share a side, were read as one
+/// contact a diameter wide and refused. Dropped only where proved: every zero of the square
+/// lies within `tol` of the pole's point, on whose side the square is, and an arc ends within
+/// `tol` of that point on the same side and leaves it.
+///
+/// perf: one scan of the arcs per critical square on a pole side.
+fn off_traced_poles(
+    ns: &Surface,
+    ns_box: &Extent2d,
+    poles: [bool; 4],
+    near: Vec<Near>,
+    arcs: &[ArcOut],
+    tol: f64,
+) -> Vec<Near> {
+    let on_side = |p: Point2| {
+        [
+            p.x == ns_box.x_min(),
+            p.x == ns_box.x_max(),
+            p.y == ns_box.y_min(),
+            p.y == ns_box.y_max(),
+        ]
+    };
+    let runs_to = |k: usize, pole: Point3| {
+        let ends_there = |uv: Point2| {
+            // The arc's end is a root on the square's edge, which stands off the pole's side by
+            // the root's own error: it is told by its place in space, on the pole's half.
+            let near_side = match k {
+                0 => uv.x < ns_box.mid().x,
+                1 => uv.x > ns_box.mid().x,
+                2 => uv.y < ns_box.mid().y,
+                _ => uv.y > ns_box.mid().y,
+            };
+            near_side && ns.point(uv).distance(pole) <= tol
+        };
+        arcs.iter().any(|a| {
+            let ends = [a.verts.first(), a.verts.last()];
+            ends.into_iter().flatten().any(|v| ends_there(v.0))
+                && a.verts.iter().any(|v| ns.point(v.0).distance(pole) > tol)
+        })
+    };
+    near.into_iter()
+        .filter(|n| {
+            let Some(z) = n.zeros else { return true };
+            let corners = [n.rect.min(), n.rect.max()].map(on_side);
+            !(0..4).any(|k| {
+                let side = corners.iter().any(|c| c.get(k) == Some(&true));
+                if !side || poles.get(k) != Some(&true) {
+                    return false;
+                }
+                let mid = n.rect.mid();
+                let pole = ns.point(match k {
+                    0 => Point2::new(ns_box.x_min(), mid.y),
+                    1 => Point2::new(ns_box.x_max(), mid.y),
+                    2 => Point2::new(mid.x, ns_box.y_min()),
+                    _ => Point2::new(mid.x, ns_box.y_max()),
+                });
+                let far = Extent3d::hull([z.min(), z.max(), pole])
+                    .map_or(f64::INFINITY, |h| diagonal(&h));
+                far <= tol && runs_to(k, pole)
+            })
+        })
+        .collect()
+}
+
 /// A touch group's member to answer when none has its coincidence proved by the field:
 /// where `W^k` vanishes at the deepest point (a collapsed corner of the net) the field
 /// cannot decide it, so the point's foot on the field side does, within half the
@@ -6188,9 +6273,12 @@ pub(super) fn traced(
         nside,
         bar,
         floor,
+        tol,
         rule,
         margined: std::sync::OnceLock::new(),
     };
+    // A contact at a net pole a traced arc runs to is that arc's end (row PF4788).
+    let near = off_traced_poles(ns, &ns_box, poles, near, &arcs, tol);
     let found = match touches(&out, &near, &arcs, tol, budget, stop) {
         Ok(t) => t,
         Err(e) => {

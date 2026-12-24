@@ -1558,7 +1558,16 @@ fn place_items(
         .map(|(_, [s, _])| *s);
     if let (Some((mut end, budget)), Some(start)) = (at, first_start) {
         if !open.is_empty() {
-            end = decided_passes(surface, lp, items, &mut placed, first, &open, [start, end])?;
+            end = decided_passes(
+                surface,
+                lp,
+                items,
+                &mut placed,
+                first,
+                &open,
+                [start, end],
+                periods,
+            )?;
         }
         let w = whole(end - start, periods);
         if w != [0.0, 0.0] {
@@ -4015,6 +4024,9 @@ const MOST_OPEN_PASSES: usize = 6;
 /// surface between and covers the face's region again, so the fewest is the face. A pass
 /// made no turn becomes a point and the uses after it in the walk move back by its turn.
 /// `[start, end]` are where the walk starts and where it ends as placed; gives the new end.
+/// `periods` are those the loop was placed by, a closed net's seams ([`Seams`]) among them: by
+/// the surface's own alone, a net with none kept a use's pcurve a whole turn off its ends (row
+/// PF4788).
 ///
 /// **Decided, not sampled:** each choice is read from the loop's certified sign, and a
 /// choice is taken only when it is the one closing choice of the wanted sign with that few
@@ -4031,6 +4043,7 @@ fn decided_passes(
     first: usize,
     open: &[usize],
     [start, end]: [Point2; 2],
+    periods: [Option<f64>; 2],
 ) -> Result<Point2, PcurveWriteError> {
     let undecided = PcurveWriteError::PoleTurnUndecided {
         lp,
@@ -4039,8 +4052,6 @@ fn decided_passes(
     if open.len() > MOST_OPEN_PASSES {
         return Err(undecided);
     }
-    let domain = surface.domain();
-    let periods = [domain.u.period(), domain.v.period()];
     let n = items.len();
     let walk = |k: usize| (k + n - first) % n;
     let shell = crate::id::ShellId::from_raw(0);
