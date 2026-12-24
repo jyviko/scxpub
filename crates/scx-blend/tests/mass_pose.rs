@@ -356,8 +356,8 @@ fn a_rounded_body_s_edges_record_their_gaps() {
     }
 }
 
-/// A 70 x 70 x 20 block with a 50 x 50 pocket 10 deep, the pocket's four floor edges rounded at a
-/// radius that grows from 4 at the corners to 6 half way along.
+/// A 70 x 70 x 20 block with a 50 x 50 pocket 10 deep, the pocket's four floor edges rounded one
+/// after another at a radius that grows from 4 at the corners to 6 half way along.
 fn pocket(proofs: Proofs) -> Brep {
     let b = block(p(-35.0, -35.0, 0.0), [70.0, 70.0, 20.0]);
     let b = op(
@@ -365,31 +365,31 @@ fn pocket(proofs: Proofs) -> Brep {
         &block(p(-25.0, -25.0, 10.0), [50.0, 50.0, 20.0]),
         BooleanOp::Subtract,
     );
-    let asks: Vec<BlendAsk> = [
-        p(0.0, -25.0, 10.0),
-        p(25.0, 0.0, 10.0),
+    [
         p(0.0, 25.0, 10.0),
         p(-25.0, 0.0, 10.0),
+        p(0.0, -25.0, 10.0),
+        p(25.0, 0.0, 10.0),
     ]
-    .map(|q| {
+    .iter()
+    .fold(b, |b, &q| {
         let e = edge_at(&b, q);
         let from = b.edge(e).unwrap().start().id();
         // Bernstein values: 6 at the middle
         let r = [4.0, 8.0, 4.0].map(mm);
         let law = EdgeLaw::new(Measure::Radius, LawRound::CrossSection, &r, from).unwrap();
-        BlendAsk {
+        let ask = BlendAsk {
             edges: vec![e],
-            size: Size::Law(law.into()),
+            size: Size::law(law),
             section: Section::Circle,
-        }
+        };
+        under(proofs, |c| {
+            blend_with(&b, &[ask], &BlendOptions::default(), c)
+        })
+        .unwrap()
+        .done
+        .body
     })
-    .into();
-    under(proofs, |c| {
-        blend_with(&b, &asks, &BlendOptions::default(), c)
-    })
-    .unwrap()
-    .done
-    .body
 }
 
 /// An edge's record stays on it when its body is turned or scaled, at any size (row PF8011): the
