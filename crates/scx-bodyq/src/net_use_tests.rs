@@ -14,7 +14,7 @@ use scx_num::units::Length;
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::Vec3;
 use scx_nurbs::{Approach, KnotVector, NurbsCurve};
-use scx_nurbs_surface::NurbsSurface;
+use scx_nurbs_surface::{Net, NurbsSurface};
 use scx_surface::{Definition, DraftWall, Procedural, Surface};
 
 use super::{NetUse, reach};
@@ -160,7 +160,9 @@ fn a_range_on_a_piece_one_unit_wide_is_in_that_piece() {
     let pts: Vec<[f64; 3]> = (rows.iter().zip([0.0, 0.0, 1.0, 1.0]))
         .flat_map(|(&x, z)| [[x, 0.0, z], [x, 1.0, z]])
         .collect();
-    let s = Surface::Nurbs(Arc::new(NurbsSurface::new(ku, kv, pts, None).unwrap()));
+    let s = Surface::Nurbs(Arc::new(
+        NurbsSurface::new(ku, kv, Net::new(4, 2, pts).unwrap(), None).unwrap(),
+    ));
     let p = line([k1, 0.0], [0.0, 1.0]);
     let thin = Ivl::new(k1, k2);
     let v = Ivl::new(0.25, 0.5);
