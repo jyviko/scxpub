@@ -484,8 +484,11 @@ fn a_top_beside_a_higher_post_comes_off_as_it_does_alone() {
         let apex = [0.0, 0.0, 10.0];
         let (_, exact) = moved(&b, &[(top, 4.0)], whole(10.0, 0.0));
         used_up(&exact, top, apex, 4.0, 0.0);
-        let past = moved(&b, &[(top, 9.0)], whole(10.0, 0.0));
-        short(&past, top, (apex, apex), (Some(4.0), 9.0), Ended::Arm);
+        // to 15 the post stands across the plane asked for, to 25 nothing does
+        for (by, what) in [(9.0, Ended::Arm), (19.0, Ended::Part)] {
+            let past = moved(&b, &[(top, by)], whole(10.0, 0.0));
+            short(&past, top, (apex, apex), (Some(4.0), by), what);
+        }
 
         // A wall leaning 1 in 2 moved `d` in lowers the point `d sqrt 5`.
         let lean = 5f64.sqrt();
@@ -521,11 +524,12 @@ fn a_top_under_an_arm_its_tip_would_meet_is_refused() {
     let plate = cuboid([-30.0, -20.0, -12.0], [30.0, 20.0, 0.0]);
     let post = cuboid([12.0, -5.0, 0.0], [22.0, 5.0, 20.0]);
     let arm = cuboid([-5.0, -5.0, 8.0], [12.0, 5.0, 12.0]);
-    for n in [3, 5] {
+    // Asked out by 19 every face of the result would be under the plane asked for.
+    for (n, by) in [(3, 4.0), (5, 4.0), (3, 19.0), (4, 19.0), (5, 19.0)] {
         let b = op(&plate, &regular(n, false), BooleanOp::Union);
         let b = op(&op(&b, &post, BooleanOp::Union), &arm, BooleanOp::Union);
         let top = level(&b, 6.0);
-        let refused = with_cx(|cx| offset_faces(&b, &[(top, mm(4.0))], Join::Extend, cx));
+        let refused = with_cx(|cx| offset_faces(&b, &[(top, mm(by))], Join::Extend, cx));
         assert!(
             matches!(
                 &refused,
@@ -617,21 +621,33 @@ fn a_post_that_moves_with_the_top_stays_clear_of_its_tip() {
 }
 
 /// An arm 12 to 16 up, over the point 10 up, its underside pushed down to 8 with the top out to
-/// the point: clear of the tip before the move and across it after. Refused by name.
+/// the point, or by 19, past everything: clear of the tip before the move and across it after.
+/// Refused by the top's name. With the underside down to 11 alone it is built, but for three
+/// sides: there the top is not taken off under an arm at all, wherever the arm stands.
 #[test]
 fn an_arm_pushed_onto_the_tip_is_refused() {
     let plate = cuboid([-30.0, -20.0, -12.0], [30.0, 20.0, 0.0]);
     let post = cuboid([12.0, -5.0, 0.0], [22.0, 5.0, 20.0]);
     let arm = cuboid([-5.0, -5.0, 12.0], [12.0, 5.0, 16.0]);
-    for n in [3, 4, 5] {
+    for (n, by) in [3, 4, 5].into_iter().flat_map(|n| [(n, 4.0), (n, 19.0)]) {
+        #[allow(clippy::cast_precision_loss)]
+        let area = n as f64 * scx_num::fmath::tan(PI / n as f64) / 4.0;
         let b = op(&plate, &regular(n, false), BooleanOp::Union);
         let b = op(&op(&b, &post, BooleanOp::Union), &arm, BooleanOp::Union);
         let (top, under) = (level(&b, 6.0), level(&b, 12.0));
-        let asks = [(top, mm(4.0)), (under, mm(4.0))];
+        let asks = [(top, mm(by)), (under, mm(4.0))];
         let refused = with_cx(|cx| offset_faces(&b, &asks, Join::Extend, cx));
         assert!(
-            matches!(&refused, Err(OffsetError::Unsupported(_))),
-            "{n}: {refused:?}"
+            matches!(
+                &refused,
+                Err(OffsetError::Unsupported(OffsetUnsupported::TopologyChanges { faces, .. }))
+                    if faces == &[top]
+            ),
+            "{n} {by}: {refused:?}"
         );
+        let want = area * 1000.0 / 3.0 + 60.0 * 40.0 * 12.0 + 2000.0 + 17.0 * 10.0 * 5.0;
+        if n > 3 {
+            moved(&b, &[(top, by), (under, 1.0)], want);
+        }
     }
 }

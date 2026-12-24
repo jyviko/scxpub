@@ -152414,8 +152414,10 @@ The same rule for `scx_local::move_faces` and `scx_offset::offset_faces`: one wa
   neighbours' planes, and only where those that close it meet over it: the end of an arm between two level walls closes too, and stays with the winding rule.
   The route is picked from the planes, without the zone's slack by which warnings are grouped, and shown on the finished body. Picked: a sum of their normals with no negative weight is the
   face's normal, and the same sum of their distances is at most the face's moved height plus the resolution's `xsect` (`used_up::top_of`). Walls that stop a part of a zone short of
-  closing the face leave it to the winding rule. That sum is read to rounding and proves nothing alone. Shown: on the finished body every face of it over that height must be of another part of the body than the walls, and clear of the tip as
-  it was before the move and as it is after (`lens.rs` `tip_alone`, `tip_clear`), or the offset is refused.
+  closing the face leave it to the winding rule. That sum is read to rounding and proves nothing alone. Shown: the faces the walls became end under that height, and every
+  other face, however low, is clear of the tip as it was before the move and as it is after, down to where the top stood (`lens.rs` `tip_alone`, `tip_clear`), or the offset is refused
+  by the top's name. So an arm across the tip is refused also where the top was asked past everything. A three-sided top under an arm is refused wherever the arm stands, also clear
+  of the tip: the deletion of the top is (`scx_local::delete_faces`).
   So a three- or five-sided boss beside a post is right too (main: right at its point and with every face moved in, a second cone past it), and a four-sided one,
   which main refuses.
   Even blocks 5 from the axis at the foot, 6 high, walls meeting at 10, the top pushed out (tests in `used_up.rs`):
