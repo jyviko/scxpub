@@ -3088,6 +3088,7 @@ pub fn plan(
         None,
         (Earlier::default(), &[]),
         Proofs::Prove,
+        false,
     )
     .0
 }
@@ -3118,6 +3119,38 @@ pub fn plan_under(
         None,
         (Earlier::default(), &[]),
         proofs,
+        false,
+    )
+    .0
+}
+
+/// [`plan_under`] for an operation, with whether it promotes geometry
+/// ([`scx_brep::op::Cx::promotes`]): only then is a wall revolved from an arc read as the
+/// spindle torus it is ([`Support::on_spindle`](scx_surface::blend::Support::on_spindle), row
+/// `PF7124`). The plans with no operation ([`plan`], [`plan_under`], [`plan_across_seams`])
+/// have no such setting and do not.
+pub(crate) fn plan_as(
+    body: &Brep,
+    asks: &[BlendAsk],
+    tolerance: Length,
+    budget: &mut Budget,
+    stop: &Stop,
+    proofs: Proofs,
+    promotes: bool,
+) -> Result<Plan, PlanError> {
+    plan_ends(
+        body,
+        asks,
+        tolerance,
+        budget,
+        stop,
+        RunOut::No,
+        false,
+        TracePast::No,
+        None,
+        (Earlier::default(), &[]),
+        proofs,
+        promotes,
     )
     .0
 }
@@ -3138,6 +3171,7 @@ pub(crate) fn plan_after(
     budget: &mut Budget,
     stop: &Stop,
     proofs: Proofs,
+    promotes: bool,
 ) -> Result<Plan, PlanError> {
     plan_ends(
         body,
@@ -3151,6 +3185,7 @@ pub(crate) fn plan_after(
         None,
         (earlier, &[]),
         proofs,
+        promotes,
     )
     .0
 }
@@ -3172,6 +3207,7 @@ pub(crate) fn plan_beside(
     budget: &mut Budget,
     stop: &Stop,
     proofs: Proofs,
+    promotes: bool,
 ) -> Result<Plan, PlanError> {
     plan_ends(
         body,
@@ -3185,6 +3221,7 @@ pub(crate) fn plan_beside(
         None,
         (Earlier::default(), laid),
         proofs,
+        promotes,
     )
     .0
 }
@@ -3199,6 +3236,7 @@ pub(crate) fn plan_past(
     budget: &mut Budget,
     stop: &Stop,
     proofs: Proofs,
+    promotes: bool,
 ) -> Result<Plan, PlanError> {
     plan_ends(
         body,
@@ -3212,6 +3250,7 @@ pub(crate) fn plan_past(
         None,
         (Earlier::default(), &[]),
         proofs,
+        promotes,
     )
     .0
 }
@@ -3226,6 +3265,7 @@ pub(crate) fn plan_walls(
     budget: &mut Budget,
     stop: &Stop,
     proofs: Proofs,
+    promotes: bool,
 ) -> Result<Plan, PlanError> {
     plan_ends(
         body,
@@ -3239,6 +3279,7 @@ pub(crate) fn plan_walls(
         None,
         (Earlier::default(), &[]),
         proofs,
+        promotes,
     )
     .0
 }
@@ -3256,6 +3297,7 @@ pub(crate) fn plan_continuing(
     budget: &mut Budget,
     stop: &Stop,
     proofs: Proofs,
+    promotes: bool,
 ) -> Result<Plan, PlanError> {
     plan_ends(
         body,
@@ -3269,6 +3311,7 @@ pub(crate) fn plan_continuing(
         None,
         (Earlier::default(), &[]),
         proofs,
+        promotes,
     )
     .0
 }
@@ -3284,6 +3327,7 @@ pub(crate) fn plan_whole_round(
     budget: &mut Budget,
     stop: &Stop,
     proofs: Proofs,
+    promotes: bool,
 ) -> Result<Plan, PlanError> {
     plan_ends(
         body,
@@ -3297,6 +3341,7 @@ pub(crate) fn plan_whole_round(
         None,
         (Earlier::default(), &[]),
         proofs,
+        promotes,
     )
     .0
 }
@@ -3375,6 +3420,7 @@ pub fn plan_across_seams(
         None,
         (Earlier::default(), &[]),
         Proofs::Prove,
+        false,
     )
     .0
 }
@@ -3390,6 +3436,7 @@ pub(crate) fn plan_across_seams_after(
     budget: &mut Budget,
     stop: &Stop,
     proofs: Proofs,
+    promotes: bool,
 ) -> Result<Plan, PlanError> {
     plan_ends(
         body,
@@ -3403,6 +3450,7 @@ pub(crate) fn plan_across_seams_after(
         Some(before),
         (Earlier::default(), &[]),
         proofs,
+        promotes,
     )
     .0
 }
@@ -3426,6 +3474,7 @@ pub(crate) fn plan_run_out(
     budget: &mut Budget,
     stop: &Stop,
     proofs: Proofs,
+    promotes: bool,
 ) -> Result<Plan, PlanError> {
     plan_ends(
         body,
@@ -3439,6 +3488,7 @@ pub(crate) fn plan_run_out(
         Some(before),
         (Earlier::default(), &[]),
         proofs,
+        promotes,
     )
     .0
 }
@@ -3456,6 +3506,7 @@ fn plan_ends(
     before: Option<&Plan>,
     (earlier, laid): (Earlier<'_>, &[FaceId]),
     proofs: Proofs,
+    promotes: bool,
 ) -> (Result<Plan, PlanError>, bool) {
     let mut tried = false;
     let plan = plan_body(
@@ -3470,6 +3521,7 @@ fn plan_ends(
         before,
         (earlier, laid),
         proofs,
+        promotes,
         &mut tried,
     );
     (plan, tried)
@@ -3490,6 +3542,7 @@ fn plan_body(
     before: Option<&Plan>,
     (earlier, laid): (Earlier<'_>, &[FaceId]),
     proofs: Proofs,
+    promotes: bool,
     tried: &mut bool,
 ) -> Result<Plan, PlanError> {
     // The asked edges in first-appearance order, each with its ask and convexity.
@@ -3799,7 +3852,8 @@ fn plan_body(
         .meeting(earlier.ends)
         .settling_stalls()
         .whole_round(matches!(past, TracePast::Whole(_)))
-        .under(proofs);
+        .under(proofs)
+        .promoting(promotes);
     // a round in a groove too wide to touch both its faces is off its wall from the start (row
     // PF7062): kept on the rim it may still build ([`crate::groove_ring`])
     let of: Vec<_> = built
@@ -8206,10 +8260,20 @@ mod tests {
         }
         let mut left = |ends: RunOut<'_>| {
             let p = Proofs::Prove;
-            plan_run_out(&body, &asks, tolerance, &first, ends, &mut budget, &stop, p)
-                .unwrap()
-                .overflows()
-                .to_vec()
+            plan_run_out(
+                &body,
+                &asks,
+                tolerance,
+                &first,
+                ends,
+                &mut budget,
+                &stop,
+                p,
+                false,
+            )
+            .unwrap()
+            .overflows()
+            .to_vec()
         };
         assert_eq!(left(RunOut::These(&[*one])), [*other]);
         assert_eq!(left(RunOut::These(&[*other])), [*one]);

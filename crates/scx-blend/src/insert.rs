@@ -272,6 +272,7 @@ pub struct MadeFace {
 /// is no face-face roll and is not recorded as one.
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
+#[allow(clippy::large_enum_variant)] // one a made face, and nearly every one is `Rolled`: a box would save nothing
 pub enum MadeBlend {
     /// The ball between two supports: the blend definition.
     Rolled(Blend),
@@ -3833,13 +3834,14 @@ fn unhonoured_setbacks(
     let plan = if planned {
         let mut budget = cx.budget();
         let tolerance = cx.doc.resolution().approx();
-        let plan = crate::plan::plan_under(
+        let plan = crate::plan::plan_as(
             plan_body,
             plan_asks,
             tolerance,
             &mut budget,
             cx.stop,
             cx.settings.proofs,
+            cx.promotes(),
         );
         cx.scratch.note_charged(budget.used());
         match plan {
@@ -7694,13 +7696,14 @@ fn folds_past_fit(
     }
     let mut budget = cx.budget();
     let tolerance = cx.doc.resolution().approx();
-    match crate::plan::plan_under(
+    match crate::plan::plan_as(
         body,
         &past,
         tolerance,
         &mut budget,
         cx.stop,
         cx.settings.proofs,
+        cx.promotes(),
     ) {
         Ok(p) => Ok(p.rolled_over().iter().all(|s| s.edge != edge)),
         Err(PlanError::Exhausted(x)) => Err(InsertError::Exhausted(x)),
@@ -8378,6 +8381,7 @@ fn past_rims(
         budget,
         cx.stop,
         cx.settings.proofs,
+        cx.promotes(),
     );
     let plan = match planned {
         Ok(plan) => plan,
@@ -8657,6 +8661,7 @@ fn tied_chamfers(
         budget,
         cx.stop,
         cx.settings.proofs,
+        cx.promotes(),
     )
     .ok()?;
     let carried: Vec<EdgeId> = crossing_bands(body, &plan, asks, false, tol)
@@ -8781,6 +8786,7 @@ fn blend_at_limit(
         &mut budget,
         cx.stop,
         cx.settings.proofs,
+        cx.promotes(),
     )
     .map_err(InsertError::Plan)?;
     let mut each = asks
@@ -10022,14 +10028,21 @@ fn unroomed(
     budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Option<crate::crease_trim::Creased>, InsertError> {
-    let past =
-        match crate::plan::plan_past(body, asks, tolerance, budget, cx.stop, cx.settings.proofs) {
-            Ok(p) => p,
-            Err(e @ (PlanError::Exhausted(_) | PlanError::Stopped)) => {
-                return Err(InsertError::Plan(e));
-            }
-            Err(_) => return Ok(None),
-        };
+    let past = match crate::plan::plan_past(
+        body,
+        asks,
+        tolerance,
+        budget,
+        cx.stop,
+        cx.settings.proofs,
+        cx.promotes(),
+    ) {
+        Ok(p) => p,
+        Err(e @ (PlanError::Exhausted(_) | PlanError::Stopped)) => {
+            return Err(InsertError::Plan(e));
+        }
+        Err(_) => return Ok(None),
+    };
     crate::crease_trim::crease_trim(body, &past, kept, budget, cx)
 }
 
@@ -10047,6 +10060,7 @@ fn across_seams(
     budget: &mut Budget,
     stop: &Stop,
     proofs: Proofs,
+    promotes: bool,
 ) -> Result<Plan, InsertError> {
     let unsettled = |p: &Plan| {
         p.overflows()
@@ -10070,8 +10084,9 @@ fn across_seams(
     if !unsettled(&plan) && !off(&plan) {
         return Ok(plan);
     }
-    let again =
-        crate::plan::plan_across_seams_after(body, asks, tolerance, &plan, budget, stop, proofs);
+    let again = crate::plan::plan_across_seams_after(
+        body, asks, tolerance, &plan, budget, stop, proofs, promotes,
+    );
     match again {
         Ok(p) if !p.on_neighbours() && !unsettled(&p) && unsettled(&plan) => Ok(p),
         // row PF5771: a face rolled off in the plan before ([`Overflow::Off`]) that the plan
@@ -10108,7 +10123,9 @@ fn across_seams(
         {
             let new: Vec<Overflow> = differing(&p, &plan).copied().collect();
             let ends = crate::plan::RunOut::These(&new);
-            match crate::plan::plan_run_out(body, asks, tolerance, &p, ends, budget, stop, proofs) {
+            match crate::plan::plan_run_out(
+                body, asks, tolerance, &p, ends, budget, stop, proofs, promotes,
+            ) {
                 Ok(out) => match held_by(&out, &plan) {
                     None => Ok(out),
                     Some(o) => {
@@ -10462,6 +10479,7 @@ fn checked_plan(
         budget,
         cx.stop,
         cx.settings.proofs,
+        cx.promotes(),
     )
     .map_err(InsertError::Plan)?;
     let plan = across_seams(
@@ -10472,6 +10490,7 @@ fn checked_plan(
         budget,
         cx.stop,
         cx.settings.proofs,
+        cx.promotes(),
     )?;
     // picks of different styles carried to one planned corner (row PF5961), refused before
     // any read of a style there spends work on one of them; `swept_short` drops leaves only,
@@ -12006,6 +12025,7 @@ fn saddle_ahead(
         &mut budget,
         cx.stop,
         cx.settings.proofs,
+        cx.promotes(),
     );
     let found = match plan {
         // a corner the passes refuse beside nets does not go ahead (row PF7566)
@@ -12954,6 +12974,7 @@ fn passes(
                 budget,
                 cx.stop,
                 cx.settings.proofs,
+                cx.promotes(),
             )
             .map_err(InsertError::Plan)?;
             let mut routes_out = route(body, &plan, asks, opts, budget, cx.stop)?;
@@ -13219,6 +13240,7 @@ fn ordered_passes(
             budget,
             cx.stop,
             cx.settings.proofs,
+            cx.promotes(),
         )
         .map_err(InsertError::Plan)?;
         // the concave rounds' tangent arcs that join two convex chains of one ask (row BL32)
@@ -13259,6 +13281,7 @@ fn ordered_passes(
                 budget,
                 cx.stop,
                 cx.settings.proofs,
+                cx.promotes(),
             )
             .map_err(InsertError::Plan)?;
             // the ball's contact round the arc, read in that plan before the pass is drawn
@@ -14946,14 +14969,21 @@ fn past_side_size(
     cx: &mut Cx<'_>,
 ) -> Result<Option<InsertError>, InsertError> {
     let tolerance = cx.doc.resolution().approx();
-    let plan =
-        match crate::plan::plan_under(body, asks, tolerance, budget, cx.stop, cx.settings.proofs) {
-            Ok(p) => p,
-            Err(PlanError::Exhausted(x)) => return Err(InsertError::Exhausted(x)),
-            Err(PlanError::Stopped) => return Err(InsertError::Stopped),
-            Err(e) if e.kind() == ErrorKind::Defect => return Err(InsertError::Plan(e)),
-            Err(_) => return Ok(None),
-        };
+    let plan = match crate::plan::plan_as(
+        body,
+        asks,
+        tolerance,
+        budget,
+        cx.stop,
+        cx.settings.proofs,
+        cx.promotes(),
+    ) {
+        Ok(p) => p,
+        Err(PlanError::Exhausted(x)) => return Err(InsertError::Exhausted(x)),
+        Err(PlanError::Stopped) => return Err(InsertError::Stopped),
+        Err(e) if e.kind() == ErrorKind::Defect => return Err(InsertError::Plan(e)),
+        Err(_) => return Ok(None),
+    };
     let pasts = crate::crease::past_sides(body, &plan, asks, budget, cx)?;
     if pasts.is_empty() {
         return Ok(None);
@@ -26069,7 +26099,7 @@ impl Insert<'_> {
                 self.trims.extend(new.map(|n| (x, n)));
                 // should the edge stand after all, its uses there are asked again
                 for f in on {
-                    if self.plan.turned(v, f, x) && !self.refitted.contains(&(x, f)) {
+                    if self.asked_past_arc(v, f, x) && !self.refitted.contains(&(x, f)) {
                         self.refitted.push((x, f));
                     }
                 }
@@ -26081,7 +26111,7 @@ impl Insert<'_> {
         *g.ends.get_mut(k).ok_or_else(|| trim.clone())? = id;
         self.trimmed_to(x, new).ok_or(trim)?;
         for f in on {
-            if self.plan.turned(v, f, x) || self.refitted.contains(&(x, f)) {
+            if self.asked_past_arc(v, f, x) || self.refitted.contains(&(x, f)) {
                 self.past_last_arc(x, f, budget)?;
             }
         }
@@ -26110,7 +26140,17 @@ impl Insert<'_> {
         Some(())
     }
 
-    /// Edge `x`'s pcurve on end face `face`, a NURBS surface, where it is an angle on the surface's
+    /// Whether an end at `v` running edge `x` on asks its use on face `f` again
+    /// ([`Self::past_last_arc`]).
+    fn asked_past_arc(&self, v: VertexId, f: FaceId, x: EdgeId) -> bool {
+        self.plan.turned(v, f, x)
+            || self
+                .grown
+                .iter()
+                .any(|g| g.0 == f && scx_surface::swept_along_net(&g.1))
+    }
+
+    /// Edge `x`'s pcurve on end face `face`, a wall continued by its own end spans, where it is an angle on the surface's
     /// quarter arcs and `x` now runs past the surface's own last arc: the angle's map goes on to a
     /// further arc there, but the grown surface ([`Self::grow`]) is its last arc's own polynomial
     /// carried on, the same circle at another parameter (row PF7421: a cylinder of 225 degrees
@@ -26122,8 +26162,12 @@ impl Insert<'_> {
     /// The angle runs one way along the edge, so its two ends say whether it leaves the domain.
     /// A use fitted once is fitted again where the edge's other end moves, over the new interval.
     ///
-    /// Only for the side edge and the end face of an end the plan read on a cylinder whose arc
-    /// turned back ([`Plan::turned`]): which end the blend has is decided there, and never by
+    /// A wall that is a revolution or an extrusion along a net's curve is continued by that curve's
+    /// end spans too (row PF7310: the arc walls of the star swept round a bend, and an arc of 120
+    /// degrees, whose edge no one arc states).
+    ///
+    /// Where the wall is a net itself, only for the side edge and the end face of an end the plan
+    /// read on a cylinder whose arc turned back ([`Plan::turned`]): which end the blend has is decided there, and never by
     /// whether a fit is found here. Elsewhere the end itself may be another: the case lab's nose
     /// tilted by a draft ends on its tangent plane, not on its surface carried on (rows PF6136 and
     /// PF6137), so there the use is left as it is and the end stays refused.
@@ -26147,10 +26191,12 @@ impl Insert<'_> {
             .clone();
         // the surface as it was before it was grown
         let own = self.grown.iter().find(|g| g.0 == face).map(|g| &g.1);
-        let Surface::Nurbs(own) = own.unwrap_or(&rec.surface) else {
+        let own = own.unwrap_or(&rec.surface);
+        if !matches!(own, Surface::Nurbs(_)) && !scx_surface::swept_along_net(own) {
             return Ok(());
-        };
+        }
         let domain = own.domain();
+        let past = |d: ParamDomain, x: f64| matches!(d, ParamDomain::Bounded(b) if !b.contains_value(x, 0.0));
         let approx = self.res.approx().mm();
         let again = self.refitted.contains(&(x, face));
         for (i, l) in rec.loops.iter().enumerate() {
@@ -26165,12 +26211,12 @@ impl Insert<'_> {
                 let leaves = match on {
                     Curve2::AngleLine(a) => {
                         let (along, at): (_, fn(Point2) -> f64) = match a.axis() {
-                            AngleAxis::U => (domain.x_interval(), |p| p.x),
-                            AngleAxis::V => (domain.y_interval(), |p| p.y),
+                            AngleAxis::U => (domain.u, |p| p.x),
+                            AngleAxis::V => (domain.v, |p| p.y),
                         };
                         [interval.min(), interval.max()]
                             .iter()
-                            .any(|&t| !along.contains_value(at(a.point(t)), 0.0))
+                            .any(|&t| past(along, at(a.point(t))))
                     }
                     _ => again,
                 };
@@ -35265,6 +35311,7 @@ mod tests {
             &mut planned,
             &stop,
             settings.proofs,
+            settings.promotes(),
         )
         .unwrap();
         let plan = super::across_seams(
@@ -35275,6 +35322,7 @@ mod tests {
             &mut planned,
             &stop,
             settings.proofs,
+            settings.promotes(),
         )
         .unwrap();
         assert!(plan.corners().iter().any(|c| c.vertex() == v(8)));

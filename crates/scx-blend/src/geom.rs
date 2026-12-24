@@ -7392,8 +7392,10 @@ impl Ctx<'_> {
     /// marches the rib on its end face's extended surface and the face takes that surface
     /// (`fillet_corner/topology/nx1_end.rs`). A blend face past its section's feet is
     /// continued across them ([`scx_surface::extend`], row PF4972): a chamfer ending on an
-    /// earlier chamfer beside a cone wall. The rib as it is where its pcurve lies in the
-    /// domain, or the face's surface is analytic.
+    /// earlier chamfer beside a cone wall. A revolution's wall, round whose turn
+    /// nothing ends, is continued along its generator (row PF7310: a spline cap edge's round at the
+    /// twisted star's hole). The rib as it is where its pcurve lies in the domain, or the face's
+    /// surface is analytic.
     fn past_domain(&self, f: FaceId, rib: Rib) -> Rib {
         let Some(face) = self.body.face(f) else {
             return rib;
@@ -7409,15 +7411,18 @@ impl Ctx<'_> {
             return rib;
         }
         let d = fs.domain();
-        let (ParamDomain::Bounded(du), ParamDomain::Bounded(dv)) = (d.u, d.v) else {
-            return rib;
-        };
         let uv: Vec<Point2> = c.points().iter().map(|q| Point2::new(q[0], q[1])).collect();
         let Some(over) = bounds(&uv) else {
             return rib;
         };
         let inside = |o: Extent1d, d: Extent1d| d.min() <= o.min() && o.max() <= d.max();
         let (ou, ov) = (over.x_interval(), over.y_interval());
+        // a direction round a turn has no end to run past: held to the pcurve's own run
+        let held = |d: ParamDomain, o: Extent1d| match d {
+            ParamDomain::Bounded(b) => b,
+            _ => o,
+        };
+        let (du, dv) = (held(d.u, ou), held(d.v, ov));
         if inside(ou, du) && inside(ov, dv) {
             return rib;
         }

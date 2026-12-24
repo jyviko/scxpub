@@ -149011,6 +149011,8 @@ The case lab only; no kernel code. `scx-lab/src/swept.rs` `pick` replaces a test
   two caps, which the bend's axis cuts, is neither's. At a half turn one plane holds both caps:
   the corners that move tell them apart, each one's edge running from the start's cap to the end's; no such evidence, or evidence
   that disagrees, is `lab_swept_unread`. A corner on the axis is in both sections and says nothing. Open sweeps only.
+  Limit: where the tip starts past the axis (rp 9), a half turn leaves rims of both sections on each cap's face, and one name a face
+  cannot tell them: every cap, corner and `along` pick there is unread.
 - An edge along the path is followed from its corner in the start section, where the frame puts it, over the walls' creases to
   the end cap. `near_path` reads the corner's distance in the profile as drawn; `at_corner` replaces `ends_at` and takes any path.
 - A ring edge at a crease of the walls (a fitted helix) was `along` before; no corner sweeps it, and it is no longer taken.
@@ -157794,3 +157796,68 @@ sampled: none new (a pole that is itself read from samples owes `SplinePoleSampl
   stack with the old pocket reading, by the refused offset and the split after it); chamfer 1: 44, 46, 1738; round 1: 44, 46, 2780 (both refused before); one bore and a
   chamfer of 1: 8, 8, unchanged; the drum 4260, 4158, 6126, unchanged.
 - sampled: none. retries: none new. pin-shape: the choice is made from the source up front, the pin from its trimmed offsets.
+## area-lab-star-band-1 as built (12-23): PF7124 rounds that take in a cap where the walls' circles reach past the bend's axis
+
+- A wall arc revolved about an axis its circle reaches past is a band of a spindle torus, stored as a `Revolution` of the arc. The
+  trace of a round on it had no exact reading and stopped at `trace_undecided`. `Support::spindle` now holds that reading
+  (`Revolution::spindle`), on either half (tube centre on the wall's side of the axis or across it); the round along such a wall is
+  the exact torus the fixed ball gives, and the cap round's ends are found on it. A wall that crosses the axis is not read.
+- Gate: only where geometry promotion is on (`cx.promotes()`, threaded as `promotes` beside `proofs`). With it off the general route
+  answers or refuses by name, tested for both settings: `root_vertex` at rp 30 builds alike, the other points are `trace_undecided`.
+- The class is read where the wall's rail runs (`seed_param`, as for a stand-in, PF6347). Read at the spine circle's own middle, half a
+  turn off the run, the rail had left the wall and the ball's centre was taken at the circles' other crossing, 38.8 off: `holes` and
+  `along` at rp 9, which built before, were refused `geom_pcurve`.
+- What counts as an arc (`spindle::nurbs_circle`, 12-24): control triples are Bezier triples only with the knots at the domain's ends
+  doubled as the inner ones are. With `[0,0,0,1,2,3]` a quarter arc's points and weights draw a curve that agrees with the circle at one
+  end, position and tangent, and leaves it by 1.8e-3 a little on; it read as a spindle and is declined now, both ways round. A
+  joint's tangents are held to the coordinates' rounding over the legs' own lengths, no longer over the distance from the origin
+  squared: a kink of half a degree passed 1e6 away. Holds for every caller of `Revolution::spindle`.
+- The reading is not kept: `Blend::stood_over`, the only way into a `BlendNet`, drops it, so a body reads back from its record with
+  the same surfaces. No record version moves.
+- Bodies against volumes integrated without a kernel, Sample:
+
+  | edges, rp | scx | derived | the pin |
+  |---|---|---|---|
+  | root_vertex 10 | 1895.532344 | 1895.532342 | refuses (`NotSolidBecause`) |
+  | root_vertex 12 | 2274.658715 | 2274.658714 | 2274.658559 |
+  | root_vertex 30 | 5686.817946 | 5686.817946 | 5686.817945 |
+  | all 12 | 2270.376128 | 2270.376137 | 2270.373120 |
+  | all 30 | 5677.852535 | 5677.852553 | 5677.852245 |
+
+- `all` stands 1.0e-5 and 1.8e-5 under. The 56 fitted bands (46.2 mm2) carry their sampled fit distance in the bounds of their rails'
+  edge uses, at most 7.2e-6 mm (rp 12) and 5.3e-6 mm (rp 30): over their area 3.3e-4 and 2.5e-4 mm3. An average of 2.2e-7 and
+  3.9e-7 mm explains the difference. The volume's stated error is the integration's alone and does not hold it.
+- rp 10: slices alone give 1895.532276. They count the material past the ball's contact as removed, which is 6.6e-5 beside a tip on
+  the axis (3e-7 a wall at rp 12); an integral over the cap by the ball's path gives it both ways.
+- The hole corners were refused here (`blend_finish`): "PF7310 as built" below. Refused by name still: `root_vertex` at rp 9 and `all` at rp 10 (setback, crowded), `all` at rp 9
+  (offset collapses).
+- sampled: the bands' fits, as before. retries: none. slow-downs: one closed form more is asked of a support that is a
+  revolution, only with promotion on (not timed).
+
+## PF7310 as built (2026-12-24): a round that runs past the end of an arc wall beside it
+
+- The star's hole corner swept round a bend, its three edges at the end cap rounded. The cap round runs past the ends of the walls
+  beside it. Such a wall is a revolution along a NURBS arc and is continued by the arc's end span, the same circle at another
+  parameter. The wall's own edge kept its image, an angle on quarter arcs, which takes up the next arc's formula past a break: its end stood 6.5e-4 off
+  its vertex (`blend_finish`).
+- PF7421 has the cure for a wall that is a net: the image fitted again on the grown wall, its bound recorded (`past_last_arc`). It now
+  takes a revolution or an extrusion along a net's curve too (`scx_surface::swept_along_net`), decided from the wall alone. A net wall
+  is asked as before, only at the ends the plan names.
+- At rp 9 the cap edge is a spline and the rib itself left the wall: `past_domain` continued a surface only where both its directions
+  are bounded, and round a turn neither end exists. A periodic direction is held to the rib's own run.
+- An exact image was built first, the angle line on the one arc it lies on (`on_one_arc`). It gave the star the same volumes, and could not state an edge longer than one
+  quarter span: the small body below at half angle 60 stayed refused. One method for all is the fit, so the exact one was taken out.
+- Volumes, Sample, against slices parallel to the cap (no kernel):
+
+  | rp | scx | derived | solidcore |
+  |---|---|---|---|
+  | 9 | 1706.469018 | 1706.469017 | 1706.045357 (the tip past the axis counted negative) |
+  | 10 | 1895.615728 | 1895.615725 | 1895.615724 |
+  | 12 | 2274.756339 | 2274.756336 | 2274.755892 |
+  | 30 | 5687.020024 | 5687.020021 | 5687.020020 |
+
+- The small body: a segment of a circle of 10 as a hole swept round an axis 2 from its centre, the chord's cap edge rounded, half angles 30, 44, 60, 75,
+  Sample and Prove: what the round takes off is the integral over the section within 1e-6.
+- Under Prove the star's hole corner builds at rp 9, 10 and 12 with one test of the Full check undecided, and is refused at rp 30 (`geom_pcurve`).
+- With `nurbs` on the corner is refused (`trace_undecided`).
+- sampled: none new. retries: none. slow-downs: one fit for each edge of a swept wall run on past its end (not timed).
