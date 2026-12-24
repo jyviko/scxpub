@@ -26,7 +26,7 @@ use scx_blend::{BlendAsk, Chamfer, InsertError, Size, blend};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, Mm, NoTrace, Scratch, Settings, Warning, WarningKind};
 use scx_brep::{Brep, Changes, Document, EdgeId, EdgeShape, Entity, Origin};
-use scx_curve::Curve;
+use scx_curve::{Closest, Curve};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Owed, Proofs};
 use scx_num::fmath;
@@ -429,7 +429,7 @@ fn a_turned_slit_leaves_the_toruss_own_seams() {
                 let Curve::Circle(o) = o else { return false };
                 (0..=8).all(|k| {
                     let p = c.point(over.min() + f64::from(k) / 8.0 * over.length());
-                    o.closest(p).distance < 1e-9
+                    matches!(o.closest(p), Closest::One(f) if f.distance < 1e-9)
                 })
             });
             assert!(known, "s {s}: cut from {:?}", c.point(over.min()));
