@@ -315,7 +315,11 @@ fn export(bodies: &[Brep], pmi: Pmi<On>) -> Result<Written, WriteError> {
         pmi,
     };
     let opts = WriteOptions::default().without_validation();
-    run(|cx| write(&[part], 0, &opts, cx))
+    let written = run(|cx| write(&[part], 0, &opts, cx))?;
+    let text = &written.clone().into_parts().0.text;
+    let ex = parse(text).unwrap().exchange;
+    assert_all_used(&read(&ex, &ReadOptions::default()).unwrap().report);
+    Ok(written)
 }
 
 /// `pmi` on the file's entities the write gave for each item.

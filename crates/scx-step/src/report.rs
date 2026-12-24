@@ -149,6 +149,26 @@ pub enum ImportWarning {
         /// The limit met.
         limit: usize,
     },
+    /// The file holds content no reader of this crate takes, given once for every kind of
+    /// content ([`MAX_UNUSED`](crate::MAX_UNUSED) at most). Records that belong to another one
+    /// given, or only serve what was read (points, units, links), are not counted.
+    Unused {
+        /// What it is, in words (`drawn annotations`, `curves`), or the entity name of a kind
+        /// this crate has no word for.
+        what: String,
+        /// How many there are; at least one.
+        count: usize,
+        /// The first one (entity id).
+        first: u64,
+    },
+    /// The file holds more kinds of unused content than are given
+    /// ([`Unused`](Self::Unused)): the totals of all of them.
+    UnusedInAll {
+        /// The kinds of content, those given included.
+        groups: usize,
+        /// Their records.
+        records: usize,
+    },
 }
 
 /// Why a mapped item places nothing ([`ImportWarning::MappedItemLeftOut`]).
@@ -228,6 +248,13 @@ impl core::fmt::Display for ImportWarning {
             Self::BodiesLeftOut { limit } => {
                 write!(f, "more than {limit} bodies: the rest are left out")
             }
+            Self::Unused { what, count, first } => {
+                write!(f, "not used: {what}, {count} record(s), first #{first}")
+            }
+            Self::UnusedInAll { groups, records } => write!(
+                f,
+                "not used in all: {groups} kinds of content, {records} record(s)"
+            ),
         }
     }
 }
@@ -237,7 +264,7 @@ impl core::fmt::Display for ImportWarning {
 pub struct ImportReport {
     /// The protocol the file declares, and any doubt about it.
     pub declared: Declared,
-    /// Warnings, in the order of representation ids.
+    /// Warnings, in the order of representation ids; what the file holds unused comes last.
     pub warnings: Vec<ImportWarning>,
     /// Units assumed where a context names none, by representation id.
     pub assumed: Vec<AssumedUnits>,

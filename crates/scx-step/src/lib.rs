@@ -72,6 +72,7 @@ mod report;
 mod skeleton;
 pub mod tessellated;
 pub mod units;
+mod unused;
 pub mod validation;
 pub mod write;
 
@@ -88,3 +89,4 @@ pub use report::{
 };
 pub use skeleton::{FacePlan, ShellPlan, ShellRole};
 pub use units::{MissingUnits, Resolved, Uncertainty};
+pub use unused::MAX_UNUSED;

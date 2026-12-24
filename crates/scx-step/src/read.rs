@@ -13,6 +13,7 @@ use crate::report::{AssumedUnits, ImportReport, ImportWarning, SkipReason, Skipp
 use crate::skeleton::{self, ShellPlan};
 use crate::tessellated;
 use crate::units::{self, Resolved, UnitsFault};
+use crate::unused;
 
 /// What the caller decides about a read.
 ///
@@ -358,6 +359,9 @@ pub fn read(ex: &Exchange, opts: &ReadOptions) -> Result<Imported, StepError> {
     if bodies.is_empty() && skipped.is_empty() {
         warnings.push(ImportWarning::NoBodies);
     }
+    let taken = bodies.iter().map(|b| b.entity);
+    let taken = taken.chain(skipped.iter().map(|s| s.entity)).collect();
+    warnings.extend(unused::warnings(ex, &taken));
     Ok(Imported {
         bodies,
         products,

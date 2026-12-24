@@ -38,7 +38,7 @@ use scx_step::write::{
     BadColour, Body, BodyCause, Child, Colour, ContextUncertainty, FaceName, Material, Part,
     WriteError, WriteOptions, Written, write, write_bodies,
 };
-use scx_step::{Import, Note, ReadOptions, Uncertainty, import, read};
+use scx_step::{Import, ImportReport, ImportWarning, Note, ReadOptions, Uncertainty, import, read};
 
 #[path = "write/pmi.rs"]
 mod pmi;
@@ -109,7 +109,15 @@ fn written(body: &Brep, name: &str) -> Written {
 fn read_back(text: &str) -> (Exchange, Import) {
     let ex = parse(text).unwrap().exchange;
     let imp = run(|cx| import(&ex, &ReadOptions::default(), cx)).unwrap();
+    assert_all_used(&imp.read.report);
     (ex, imp)
+}
+
+/// What the crate writes, one of its readers takes: no content is reported unused.
+fn assert_all_used(report: &ImportReport) {
+    let unused = |w: &&ImportWarning| matches!(w, ImportWarning::Unused { .. });
+    let unused: Vec<_> = report.warnings.iter().filter(unused).collect();
+    assert!(unused.is_empty(), "{unused:?}");
 }
 
 /// Writes `body`, reads it back, and checks what every round trip keeps: one body built, none
