@@ -915,13 +915,15 @@ fn build(
                 // SolidCraft's variable fillet on the pin (PF6354): one edge from its end
                 // nearest the start, or one law along a tangent chain from its end nearest it.
                 // The pin has no call for one law round sharp corners (`along`): its chain call
-                // is asked, and answers for itself. Nor for a law on each of several edges
-                // (`each`): its chain call would run one law on through them, another round, so
-                // it is not asked.
+                // is asked, and answers for itself. Nor for a law on each of several chains
+                // (`each`): each of its calls takes one law and one start, for one edge or one
+                // chain, which would run the law on through them, another round, so it is not
+                // asked. That is solidcore's answer, that it does not build this, and no refusal
+                // of the lab's (`lab_*`).
                 if law.each && edges.len() > 1 {
                     return Err(NotMade {
                         kind: "unsupported".to_string(),
-                        ..lab_refusal(i, "lab_law_on_each_edge")
+                        ..lab_refusal(i, "no_call_law_on_each_chain")
                     });
                 }
                 let s = law.spline();

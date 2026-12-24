@@ -77,10 +77,11 @@
 //!   where a wall stands on its face inside its band: scx's option, `stop` when not given; the
 //!   pin's rounds stop and its chamfers cut under, whatever is asked); a round's options may also
 //!   give it a radius law, `#{ law: [[t, r], ..], smooth: bool, start: [x, y, z], along: bool,
-//!   each: bool }`, `radius` then its
+//!   each: bool | [#{ radius, law, start }, ..] }`, `radius` then its
 //!   radius at the start, `along` one law round edges that meet at sharp corners, `each` the
-//!   whole law on every edge by itself, from its own end nearest the start
-//!   ([`crate::law`], PF6354); and `setback: d` (without a law) sets every corner where
+//!   whole law on every tangent chain of the edges by itself, from its own end nearest the
+//!   start, all in one blend; as a list, one law per selection of `edges`, any key left out
+//!   as the round gives it ([`crate::law`], PF6354, PF8126); and `setback: d` (without a law) sets every corner where
 //!   three or more of the edges meet `d` back along each of them, the corner then filled
 //!   (each kernel's own default when not given);
 //! - `expect(shape, #{check: "clean", faces, edges, vertices, seams, rails, smooth, reduced})`, `show(shape)`,
@@ -622,11 +623,38 @@ struct Options {
     setback: Option<f64>,
 }
 
+/// One selection's own law in a round's `each` list: a map of `radius`, `law` and `start`, any
+/// left out as the round `name` itself gives it (its `size` and `law`).
+fn own_law(name: &str, own: &Dynamic, size: f64, law: &Law) -> Fallible<Law> {
+    let Some(m) = own.read_lock::<Map>() else {
+        return fail(format!("{name} each: a law is not a map"));
+    };
+    let (mut r0, mut rest, mut start): (f64, Vec<[f64; 2]>, _) = (
+        size,
+        law.stations.iter().skip(1).copied().collect(),
+        law.start,
+    );
+    for (k, v) in m.iter() {
+        match k.as_str() {
+            "radius" => r0 = finite(num(v, "each radius")?, "each radius")?,
+            "law" => rest = stations_of(name, v)?,
+            "start" => {
+                let Some(a) = v.read_lock::<Array>() else {
+                    return fail(format!("{name} each start: not a point"));
+                };
+                start = vec3(&a, "start")?;
+            }
+            other => return fail(format!("{name} each: no key {other}")),
+        }
+    }
+    Law::new(r0, &rest, law.smooth, start).map_err(|e| format!("{name} each: {e}").into())
+}
+
 /// The [`Options`] of the map `m`, given to the blend `name` of size `size`.
 fn options_of(name: &str, kind: BlendKind, m: &Map, size: f64) -> Fallible<Options> {
     let (mut overflow, mut wall_foot, mut setback) = (None, None, None);
     let (mut stations, mut smooth, mut start) = (None, None, None);
-    let (mut along, mut each) = (None, None);
+    let (mut along, mut each, mut laws) = (None, None, None);
     for (k, v) in m {
         match k.as_str() {
             "overflow" => {
@@ -662,10 +690,17 @@ fn options_of(name: &str, kind: BlendKind, m: &Map, size: f64) -> Fallible<Optio
                 );
             }
             "each" => {
-                each = Some(
-                    v.as_bool()
-                        .map_err(|_| format!("{name} each: not true or false"))?,
-                );
+                (each, laws) = if let Some(list) = v.read_lock::<Array>() {
+                    if list.is_empty() {
+                        return fail(format!("{name} each: no laws"));
+                    }
+                    (Some(true), Some(list.clone()))
+                } else {
+                    let on = v
+                        .as_bool()
+                        .map_err(|_| format!("{name} each: not true, false or a list of laws"))?;
+                    (Some(on), None)
+                };
             }
             "start" => {
                 let Some(a) = v.read_lock::<Array>() else {
@@ -694,6 +729,9 @@ fn options_of(name: &str, kind: BlendKind, m: &Map, size: f64) -> Fallible<Optio
                 .map_err(|e| format!("{name}: {e}"))?;
             law.along = along.unwrap_or(false);
             law.each = each.unwrap_or(false);
+            for own in laws.iter().flatten() {
+                law.laws.push(own_law(name, own, size, &law)?);
+            }
             Some(law)
         }
         (None, _, _) => return fail(format!("{name}: smooth and start go with a law")),
@@ -742,6 +780,16 @@ fn blend(
         Some(m) => options_of(name, kind, m, size)?,
         None => Options::default(),
     };
+    if let Some(l) = &law
+        && !l.laws.is_empty()
+        && l.laws.len() != joints.len()
+    {
+        return fail(format!(
+            "{name} each: {} laws for {} selections",
+            l.laws.len(),
+            joints.len()
+        ));
+    }
     let mut st = state.lock().unwrap_or_else(PoisonError::into_inner);
     let body = st.known(body)?;
     for j in &joints {

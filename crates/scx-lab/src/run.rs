@@ -53,6 +53,7 @@ use scx_num::cert::Proofs;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs::Approach;
 use scx_offset::Join;
 use scx_surface::blend::{Fullness, LawRound, Measure, Section, SmoothOrder};
 use scx_surface::{Plane, Surface};
@@ -923,7 +924,11 @@ fn build(case: &Case, i: usize, built: &Built, cx: &mut Cx<'_>) -> Result<Made, 
                     return blended(i, *body, m, &edges, &asks, &options, cx);
                 }
                 (BlendKind::Round, Some(law)) if law.each => {
-                    let asks = each_asks(i, &m.body, &edges, law)?;
+                    let picks = from
+                        .iter()
+                        .map(|sel| selected(case, i, m, sel))
+                        .collect::<Result<Vec<_>, NotMade>>()?;
+                    let asks = each_asks(i, &m.body, &edges, &picks, law)?;
                     return blended(i, *body, m, &edges, &asks, &options, cx);
                 }
                 (BlendKind::Round, Some(law)) => {
@@ -1105,21 +1110,38 @@ fn along_asks(
     Ok(asks)
 }
 
-/// The asks of a round whose `edges` each take the whole law, from the edge's own end nearest
-/// the law's start ([`crate::law::Law::each`], PF7169): one ask per edge.
+/// The asks of a round that gives every tangent chain of its `edges` a law of its own
+/// ([`crate::law::Law::each`], PF7169, PF8126): one ask per chain, from the chain's own end
+/// nearest its law's start. `picks` are the edges of each selection: with a law per selection
+/// ([`crate::law::Law::laws`]) a chain takes that of the one selection holding its edges.
 fn each_asks(
     i: usize,
     body: &Brep,
     edges: &[EdgeId],
+    picks: &[Vec<EdgeId>],
     law: &crate::law::Law,
 ) -> Result<Vec<BlendAsk>, NotMade> {
-    let spline = law.spline();
-    let values: Vec<Length> = spline.radii.iter().map(|&r| Length::from_mm(r)).collect();
-    edges
+    let of_chain = |chain: &[EdgeId]| {
+        if law.laws.is_empty() {
+            return Ok(law);
+        }
+        let mut held = picks
+            .iter()
+            .zip(&law.laws)
+            .filter(|(pick, _)| chain.iter().any(|e| pick.contains(e)));
+        match (held.next(), held.next()) {
+            (Some((_, law)), None) => Ok(law),
+            _ => Err(lab_refusal(i, "lab_law_chain_in_two_picks")),
+        }
+    };
+    tangent_chains(body, edges)
         .iter()
-        .map(|&e| {
-            let (from, _) = law_run(body, &[e], law.start)
+        .map(|chain| {
+            let law = of_chain(chain)?;
+            let (from, run) = law_run(body, chain, law.start)
                 .ok_or_else(|| lab_refusal(i, "lab_law_edge_not_in_body"))?;
+            let spline = law.spline();
+            let values: Vec<Length> = spline.radii.iter().map(|&r| Length::from_mm(r)).collect();
             let law = EdgeLaw::bspline(
                 Measure::Radius,
                 LawRound::RollingBall,
@@ -1130,10 +1152,72 @@ fn each_asks(
             )
             .map_err(|e| not_made!(i, e, no_entities))?;
             Ok(BlendAsk {
-                edges: vec![e],
+                edges: run,
                 size: Size::law(law),
                 section: Section::Circle,
             })
+        })
+        .collect()
+}
+
+/// The largest sine of the angle two edges may turn by at a vertex and still run on into each
+/// other ([`tangent_chains`]): a case's corners turn by whole degrees or not at all.
+const RUNS_ON: f64 = 1e-6;
+
+/// `edges` parted into tangent chains: two of them are in one where they alone of `edges` share
+/// a vertex and each runs on into the other there (where more meet, as at the pole of three
+/// crossed cylinders, every chain ends). Each chain, and the chains, in the order of `edges`.
+fn tangent_chains(body: &Brep, edges: &[EdgeId]) -> Vec<Vec<EdgeId>> {
+    // each edge's ends, with the unit direction it leaves the vertex in
+    let leaves = |e: EdgeId| -> Vec<(VertexId, Vec3)> {
+        let Some(edge) = body.edge(e) else {
+            return Vec::new();
+        };
+        let scx_brep::EdgeShape::Curve { curve, interval } = edge.shape() else {
+            return Vec::new();
+        };
+        let [a, b] = edge.ends();
+        let away = |t: f64, side: Approach, sign: f64| {
+            let [d] = curve.jet::<1>(t, side).d;
+            d.normalized().map(|d| Vec3::from(d) * sign)
+        };
+        [
+            (a, away(interval.min(), Approach::Above, 1.0)),
+            (b, away(interval.max(), Approach::Below, -1.0)),
+        ]
+        .into_iter()
+        .filter_map(|(v, d)| d.map(|d| (v, d)))
+        .collect()
+    };
+    let ends: Vec<Vec<(VertexId, Vec3)>> = edges.iter().map(|&e| leaves(e)).collect();
+    let two_meet = |v: &VertexId| ends.iter().flatten().filter(|(w, _)| w == v).count() == 2;
+    let runs_on = |a: &[(VertexId, Vec3)], b: &[(VertexId, Vec3)]| {
+        a.iter().any(|(v, d)| {
+            b.iter().any(|(w, f)| {
+                v == w && two_meet(v) && d.dot(*f) < 0.0 && d.cross(*f).length() <= RUNS_ON
+            })
+        })
+    };
+    // each edge joins the chains so far that it runs on into, made one
+    let mut chains: Vec<Vec<usize>> = Vec::new();
+    for (j, own) in ends.iter().enumerate() {
+        let (joined, apart): (Vec<_>, Vec<_>) = chains.into_iter().partition(|chain| {
+            (chain.iter().filter_map(|&k| ends.get(k))).any(|other| runs_on(own, other))
+        });
+        chains = apart;
+        chains.push(joined.into_iter().flatten().chain([j]).collect());
+    }
+    for chain in &mut chains {
+        chain.sort_unstable();
+    }
+    chains.sort_unstable();
+    chains
+        .iter()
+        .map(|chain| {
+            chain
+                .iter()
+                .filter_map(|&k| edges.get(k).copied())
+                .collect()
         })
         .collect()
 }
