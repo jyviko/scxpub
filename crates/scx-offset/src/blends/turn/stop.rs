@@ -8,6 +8,7 @@ use super::{AskSize, BlendWhy, Brep, Carried, Done, FaceId, OffsetError, Surface
 use scx_brep::{EdgeId, EdgeShape, Origin, Origins};
 use scx_curve::Curve;
 use std::borrow::Cow;
+use std::collections::BTreeSet;
 
 struct End {
     face: FaceId,
@@ -206,9 +207,6 @@ pub(super) fn restore<K>(b: &Brep, c: &Carried, out: &mut Done<K>) -> Result<(),
     Ok(())
 }
 
-/// The blends taken off first and put back last, and those they stand on.
-type Layers<'a> = (Cow<'a, [Carried]>, Cow<'a, [Carried]>);
-
 /// A torus that stands on an end of the round `round`, a second round there and no rim's, and is
 /// not itself in `carried`. The round can have one at each of its ends: every one is asked.
 fn unread_second(body: &Brep, round: FaceId, carried: &[Carried]) -> Option<FaceId> {
@@ -274,7 +272,7 @@ fn end_rounds<'a>(body: &Brep, c: &Carried, carried: &'a [Carried]) -> Vec<&'a C
 /// decides by its runs and ridges. It is there for a chamfer with such a round at each end:
 /// two corners are more than a closure on four runs keeps, and the chamfer comes off with them.
 fn kept_corners(body: &Brep, face: FaceId) -> usize {
-    let mut corners = std::collections::BTreeSet::new();
+    let mut corners = BTreeSet::new();
     for u in body.face(face).into_iter().flat_map(scx_brep::Face::uses) {
         let e = u.edge();
         for v in [e.start(), e.end()] {
@@ -288,6 +286,14 @@ fn kept_corners(body: &Brep, face: FaceId) -> usize {
         }
     }
     corners.len()
+}
+
+/// The blends taken off first and put back last, those they stand on, and those that
+/// these stand on.
+pub(super) struct Layers<'a> {
+    pub(super) outer: Cow<'a, [Carried]>,
+    pub(super) middle: Vec<Carried>,
+    pub(super) inner: Cow<'a, [Carried]>,
 }
 
 // When the adjacent round must follow too, its rail defines the
@@ -315,14 +321,14 @@ pub(super) fn layers<'a>(body: &Brep, carried: &'a [Carried]) -> Result<Layers<'
                 )
         })
     {
-        let ids: std::collections::BTreeSet<_> = carried.iter().map(|c| c.face).collect();
-        let supported = |c: &Carried, on: &std::collections::BTreeSet<FaceId>| {
+        let ids: BTreeSet<_> = carried.iter().map(|c| c.face).collect();
+        let supported = |c: &Carried, on: &BTreeSet<FaceId>| {
             c.supports.iter().any(|&f| f != c.face && on.contains(&f))
         };
         // Whether `c` stands on a face of `on`: on a support, or, as a named chamfer, on a
         // carried round it ends on. A chamfer planned to come off with its rounds
         // ([`kept_corners`]) is of their layer: it stands on what they stand on.
-        let depends = |c: &Carried, on: &std::collections::BTreeSet<FaceId>| {
+        let depends = |c: &Carried, on: &BTreeSet<FaceId>| {
             if supported(c, on) {
                 return true;
             }
@@ -336,23 +342,43 @@ pub(super) fn layers<'a>(body: &Brep, carried: &'a [Carried]) -> Result<Layers<'
                 rounds.iter().any(|r| on.contains(&r.face))
             }
         };
-        let top: std::collections::BTreeSet<_> = carried
-            .iter()
-            .filter(|c| depends(c, &ids))
-            .map(|c| c.face)
-            .collect();
-        // Only two layers. A blend that stands on a dependent one (a third
-        // level, or a cycle), by a support or by an end, loses it whichever pass takes it
-        // off, so it can never be put back: it is named here.
-        if let Some(c) = carried.iter().find(|c| depends(c, &top)) {
+        // A chamfer can stop on a round whose own support is a carried bevel.
+        // The same rule at every depth.
+        let above = |on: &BTreeSet<FaceId>| -> BTreeSet<FaceId> {
+            carried
+                .iter()
+                .filter(|c| depends(c, on))
+                .map(|c| c.face)
+                .collect()
+        };
+        let top = above(&ids);
+        let tips = above(&top);
+        // Three layers at most. A blend on a fourth, or in a cycle, loses what it
+        // stands on whichever pass takes it off, so it can never be put back: it is
+        // named here.
+        if let Some(c) = carried.iter().find(|c| depends(c, &tips)) {
             return Err(unsupported(c.face, BlendWhy::Chain));
         }
         if !top.is_empty() {
-            let (outer, inner) = carried.iter().cloned().partition(|c| top.contains(&c.face));
-            return Ok((Cow::Owned(outer), Cow::Owned(inner)));
+            let (nested, inner): (Vec<_>, Vec<_>) =
+                carried.iter().cloned().partition(|c| top.contains(&c.face));
+            let (outer, middle) = if tips.is_empty() {
+                (nested, Vec::new())
+            } else {
+                nested.into_iter().partition(|c| tips.contains(&c.face))
+            };
+            return Ok(Layers {
+                outer: Cow::Owned(outer),
+                middle,
+                inner: Cow::Owned(inner),
+            });
         }
     }
-    Ok((Cow::Borrowed(carried), Cow::Borrowed(&[])))
+    Ok(Layers {
+        outer: Cow::Borrowed(carried),
+        middle: Vec::new(),
+        inner: Cow::Borrowed(&[]),
+    })
 }
 
 // The square stop can split the tangent rail between the support
@@ -378,7 +404,7 @@ pub(super) fn uncover(
         sharp,
         asks,
         super::Moves::Turned,
-        (super::Picks::Not, &std::collections::BTreeSet::new()),
+        (super::Picks::Not, &BTreeSet::new()),
         cx,
     )?;
     if let Some(round) = adjacent.pop() {

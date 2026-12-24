@@ -66,7 +66,11 @@ pub(crate) fn prepare_turn(
         return Err(unsupported(patch, BlendWhy::Chain));
     }
     stop::collect_ends(body, faces, &mut carried);
-    let (outer, inner) = stop::layers(body, &carried)?;
+    let stop::Layers {
+        outer,
+        middle,
+        inner,
+    } = stop::layers(body, &carried)?;
     let mut gone = swept_ends(body, &outer);
     stop::include(body, &outer, faces, &mut gone)?;
     // The upright round of two that meet runs up to the cap and the rim round ends on it: the
@@ -79,16 +83,22 @@ pub(crate) fn prepare_turn(
             })
     };
     swaps(body, &outer, &gone)?;
-    let mut sharp = peel(body, &outer, &gone, |b, ids| {
+    let mut remove = |b: &Brep, ids: &[FaceId]| {
         crate::direct::stage(
             cx,
             &mut budget,
             |cx| scx_local::delete_faces(b, ids, cx).map_err(OffsetError::Local),
             |d| Some(&d.report),
         )
-    })?;
-    // Under a chamfer they are the inner layer, and read once it is off.
-    swaps(&sharp.body, &inner, &faces_of(&inner))?;
+    };
+    let mut sharp = peel(body, &outer, &gone, &mut remove)?;
+    // Under a chamfer they are the next layer, and read once it is off.
+    let next = if middle.is_empty() { &*inner } else { &middle };
+    swaps(&sharp.body, next, &faces_of(next))?;
+    if !middle.is_empty() && inner.len() == 2 {
+        let bare = remove(&sharp.body, &faces_of(&middle))?;
+        swaps(&bare.body, &inner, &faces_of(&inner))?;
+    }
     if gone.len() > 1 {
         cx.metered(&mut budget, |cx| {
             stop::uncover(body, &sharp.body, &mut carried, &asks, cx)
@@ -123,6 +133,23 @@ fn peel(
     };
     let second = remove(&first.body, &[*next])?;
     Ok(first.then(second))
+}
+
+// One layer taken off, `step` done on what is under it, and the layer put back.
+fn strip<K>(
+    stock: &Brep,
+    layer: &[Carried],
+    gone: &[FaceId],
+    cx: &mut Cx<'_>,
+    step: impl FnOnce(&Brep, &mut Cx<'_>) -> Result<Option<Done<K>>, OffsetError>,
+) -> Result<Done<K>, OffsetError> {
+    let mark = cx.scratch.owed_mark();
+    let off = peel(stock, layer, gone, |b, ids| {
+        scx_local::delete_faces(b, ids, cx).map_err(OffsetError::Local)
+    })?;
+    let mut done = rebuild(stock, layer, off.kind(), (&[], Offsetting::Faces), cx, step)?;
+    done.settle(cx.scratch, mark);
+    Ok(done)
 }
 
 // A rim round running into a round along the flat of a cylinder.
@@ -351,19 +378,23 @@ fn apply_turn<K>(
     cx: &mut Cx<'_>,
     step: impl FnOnce(&Brep, &mut Cx<'_>) -> Result<Option<Done<K>>, OffsetError>,
 ) -> Result<Done<K>, OffsetError> {
-    let (outer, inner) = stop::layers(body, carried)?;
+    let stop::Layers {
+        outer,
+        middle,
+        inner,
+    } = stop::layers(body, carried)?;
     let as_faces = |bridges| (bridges, Offsetting::Faces);
     let mut out = rebuild(body, &outer, sharp, as_faces(bridges), cx, |stock, cx| {
         if inner.is_empty() {
             return step(stock, cx);
         }
-        let mark = cx.scratch.owed_mark();
-        let off = peel(stock, &inner, &faces_of(&inner), |b, ids| {
-            scx_local::delete_faces(b, ids, cx).map_err(OffsetError::Local)
-        })?;
-        let mut done = rebuild(stock, &inner, off.kind(), as_faces(&[]), cx, step)?;
-        done.settle(cx.scratch, mark);
-        Ok(Some(done))
+        if middle.is_empty() {
+            return strip(stock, &inner, &faces_of(&inner), cx, step).map(Some);
+        }
+        strip(stock, &middle, &faces_of(&middle), cx, |base, cx| {
+            strip(base, &inner, &faces_of(&inner), cx, step).map(Some)
+        })
+        .map(Some)
     })?;
     for c in carried {
         stop::restore(body, c, &mut out)?;
@@ -404,8 +435,8 @@ fn bevel(body: &Brep, id: FaceId, picks: &[FaceId]) -> Option<Carried> {
         .filter_map(|u| {
             let e = u.edge();
             let EdgeShape::Curve {
-                curve: Curve::Line(_),
-                ..
+                curve: Curve::Line(line),
+                interval,
             } = e.shape()
             else {
                 return None;
@@ -414,12 +445,14 @@ fn bevel(body: &Brep, id: FaceId, picks: &[FaceId]) -> Option<Carried> {
             let Surface::Plane(p) = body.face(other)?.surface() else {
                 return None;
             };
-            let a = e.start().point();
+            // The stored vertex can be off the exact line by its
+            // recorded accuracy, especially at a tangential contact.
+            // Read both direction and setback on the straight rail.
             Some((
                 other,
                 p.frame(),
-                a,
-                (e.end().point() - a).normalized()?.as_vec(),
+                line.point(interval.mid()),
+                line.direction().normalized()?.as_vec(),
             ))
         })
         .collect();
@@ -531,7 +564,7 @@ pub(crate) fn heal(
         .ok_or_else(lost)?;
     // The rims must be off already. Where a blend stands on one of them
     // only that blend is, and the heal below would meet the round itself.
-    if !stop::layers(body, &turn.carried)?.1.is_empty() {
+    if !stop::layers(body, &turn.carried)?.inner.is_empty() {
         return Err(unsupported(wall, BlendWhy::Chain));
     }
     let mut patches = Vec::new();
