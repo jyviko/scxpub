@@ -71,12 +71,12 @@ use crate::error::SsiError;
 
 /// What the sides leave where they give no answer: every point found on them where a curve
 /// of the intersection starts ([`Class::Start`]) and which is no part of a stretch's contact
-/// ([`in_contact`]), in the order found (row PF7324). The patches meet at each, so no later
-/// search of the pair may answer without it.
+/// ([`in_contact`]), in the order found (row PF7324), then the middle of every stretch found.
+/// The patches meet at each, so no later search of the pair may answer without it.
 pub(super) type Left = Vec<Point3>;
 
-/// Whether the answer `t` has lost one of the starts `left`: it holds no curve and no region,
-/// and no touch within `tol` of that start. A touch answers for the start it is at alone.
+/// Whether the answer `t` has lost one of the starts or stretches `left`: it holds no curve
+/// and no region, and no touch within `tol` of that place. A touch answers for where it is alone.
 pub(super) fn loses(t: &Traced, left: &[Point3], tol: f64) -> bool {
     t.branches.is_empty()
         && t.coincident.is_empty()
@@ -525,7 +525,7 @@ impl Pair<'_> {
 
     /// What the sides `found` leave where they give no answer ([`Left`]). A point whose kind
     /// cannot be decided is none: nothing says a curve starts there. One whose contact cannot
-    /// be decided is left.
+    /// be decided is left. So is the middle of every stretch: the patches meet along it.
     // perf: each point of a pair the sides could not answer is classified again.
     fn left(&self, found: &Rims, budget: &mut Budget, stop: &Stop) -> Result<Left, SsiError> {
         let ends: Vec<StretchEnd> = found.stretches.iter().flat_map(|s| s.ends).collect();
@@ -544,6 +544,7 @@ impl Pair<'_> {
                 Err(Cut::End(e)) => return Err(e),
             }
         }
+        left.extend(found.stretches.iter().map(|s| s.curve.point(s.over.mid())));
         Ok(left)
     }
 
