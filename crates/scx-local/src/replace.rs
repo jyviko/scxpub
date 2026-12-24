@@ -166,7 +166,8 @@ mod step;
 mod touch;
 use crate::feet::Feet;
 use crate::loops::{
-    BoxVerdict, Lobes, loops_apart, plane_held_loops, plane_loops, uv_boxes_apart, uv_loops,
+    BoxVerdict, Lobes, UvLoops, loops_apart, plane_held_loops, plane_loops, uv_boxes_apart,
+    uv_loops,
 };
 use crate::turns::past;
 
@@ -2041,7 +2042,7 @@ pub(crate) fn curved_verdict(
 ) -> Result<Verdict, LocalError> {
     let f = face.id();
     let zone = res.zone().mm();
-    let Some(mut loops) = uv_loops(face, zone) else {
+    let Some(read) = uv_loops(face, zone) else {
         let read = uv_boxes_apart(face, zone, stop).map_err(|_| LocalError::Stopped)?;
         return Ok(match read {
             BoxVerdict::Apart => Verdict::Holds,
@@ -2052,11 +2053,29 @@ pub(crate) fn curved_verdict(
             BoxVerdict::Unchecked => Verdict::Refused(ReplaceRefusal::LoopsUnchecked { face: f }),
         });
     };
-    if loops.is_empty() || loops_apart(&loops, LOOP_BOX_PAD * zone) {
-        return Ok(Verdict::Holds);
+    Ok(uv_verdict(f, read, res))
+}
+
+/// [`curved_verdict`] of face `f`, whose loops read as `read`.
+pub(crate) fn uv_verdict(f: FaceId, read: UvLoops, res: Resolution) -> Verdict {
+    let UvLoops {
+        mut loops,
+        lines,
+        kept,
+    } = read;
+    if kept {
+        return Verdict::Refused(ReplaceRefusal::LoopCrossesItself { face: f });
+    }
+    let pad = LOOP_BOX_PAD * res.zone().mm();
+    if loops.is_empty() || (lines.is_empty() && loops_apart(&loops, pad)) {
+        return Verdict::Holds;
     }
     let outer = loops.remove(0);
-    Ok(match Region::new(outer, loops, res) {
+    match Region::new(outer, loops, res) {
+        // A line the loop runs down and back crosses another edge or leaves the face.
+        Ok(region) if !region.holds_lines(&lines) => {
+            Verdict::Refused(ReplaceRefusal::LoopCrossesItself { face: f })
+        }
         Err(PlanarError::Crossing { a, b } | PlanarError::Touching { a, b })
             if a.in_loop == b.in_loop =>
         {
@@ -2065,11 +2084,13 @@ pub(crate) fn curved_verdict(
         Err(PlanarError::Crossing { .. } | PlanarError::Touching { .. }) => {
             Verdict::Refused(ReplaceRefusal::LoopsCross { face: f })
         }
+        // No region to hold the lines against.
+        Err(_) if !lines.is_empty() => Verdict::Refused(ReplaceRefusal::LoopsUnchecked { face: f }),
         Ok(_) | Err(PlanarError::HoleOutside { .. } | PlanarError::HoleInHole { .. }) => {
             Verdict::Holds
         }
         Err(_) => Verdict::Unsure,
-    })
+    }
 }
 
 /// [`curved_verdict`] of `f` where it is a face of one loop not on a plane, the faces

@@ -37,7 +37,7 @@ point pads_shell_rounds
   expect match
 
 point notch_1e_5
-  note The acid test's stage 5: the notch would leave a wall 1e-5 thick, thinner than the resolution, so scx refuses it by rule. Derived volume 143316.440.
+  note The acid test's stage 5: the notch leaves a wall as thick as the resolution, 1e-5, along a line; scx closes it there, with a warning (PF8251). Derived volume 143316.440.
   mode sample
   param drilled yes
   param notch 1e-5
@@ -45,4 +45,4 @@ point notch_1e_5
   param rounds no
   param wall 0.0
   pin {"area":19090.539692860693,"edges":128,"faces":58,"outcome":"valid","rank":4,"vertices":85,"volume":143316.4398581077}
-  expect refused refused thinner_than_resolution at 32 bug sub-resolution-wall-pinched-to-four-fins
+  expect match
