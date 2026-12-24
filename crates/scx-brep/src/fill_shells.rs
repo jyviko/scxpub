@@ -82,7 +82,7 @@ impl Brep {
             }
         }
         let mut set_of: BTreeMap<FaceId, FaceId> = BTreeMap::new();
-        for f in self.faces().map(|f| f.id()) {
+        for f in self.faces().map(crate::view::Face::id) {
             let mut stack = vec![f];
             while let Some(g) = stack.pop() {
                 if set_of.contains_key(&g) {
