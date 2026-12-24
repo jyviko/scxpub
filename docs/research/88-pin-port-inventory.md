@@ -158694,3 +158694,30 @@ A flat on a taper that touches the rim at the taper's other end in one point. Mo
   the two boxes 9915.150242 to 9915.260847 (8 of the 10 corners change, the 2 square ones do not).
 - Pin: no counterpart; it refuses such corners (CornerUnsupported).
 - sampled: none. retries: none. slow-downs: none expected, not measured. pin-shape: none.
+
+## PF8010 as built (2026-12-24): a net's span is proved by the centred form a rail's step uses
+
+Under Prove, a ball nearly as wide as the round it rolls inside got a net of tens of thousands of spans, thousands of them unproved, and the solid came back
+clean with no volume sign. Case: `still_ball.rs`'s hollow corner, the front edge rounded 2, then its end curve and the upright in one call at 1.9.
+
+- **Cause.** The box test of a span (`station.rs`, `over_met_on`) enclosed the spine's point and its tangent over the span apart. For a ball of `r` inside a round of `R` the
+  station's plane row moves at `1 - r / R` of the spine's speed, the difference of those two, and the near singular system magnifies what is lost by `1 / (R - r)`. At 1.9 no span over
+  3e-5 long passed; 12 halvings then ended at the floor.
+- **Fix** (`centred_value`). The system at the middle's feet is read as the tighter of that enclosure and `F(x, t_m) + F_t(x, ts) (ts - t_m)`, as `centred_start` has done for a
+  rail's step since row BL6. Not where the spine has a knot inside the span: its direction may jump there.
+- Figures, that corner under Prove, before and after (checks at the scope named):
+
+  | | 1.85 | 1.9 |
+  |---|---:|---:|
+  | spans of the band | 17,610 / 2,590 | 39,701 (2,327 unproved) / 4,075 (none) |
+  | work charged | 307,924 / 81,002 (Feature) | 2,694,660 / 314,797 (Full) |
+  | build, wall time, one run | 50 s / 11 s | 76 s / 20 s |
+
+  Ordinary rounds of the same part: the front edge at 1.6, 12,924 and 12,924; the corner at 1.0, 56,879 and 56,879.
+- solidcore builds none of the sizes asked (1.6, 1.8, 1.9 `BlendFailed`; 1.95, 1.98, 1.99 `NoRoom`). The volumes are checked by a column integral without a kernel: 1592.4975 at 1.85, 1592.1976
+  at 1.9, good to 1e-3; scx has 1592.49667 and 1592.19756.
+- Tests: `net/tests.rs` `a_ball_nearly_as_wide_as_its_round_has_a_proved_net`; `still_ball.rs` `a_ball_just_under_the_first_round_leaves_a_proved_solid`.
+- A body written with such a net is certified again when read, so a build without this row refuses the file (`NotCertified`).
+- Open: it is not a cure at every size. Of the same corner's band at 1.97, 578 of 13,871 spans still end at the floor, and under Prove the body is then called clean with nothing owed and no
+  warning, as main's was at 1.9. The volume's sign is decided there. At 1.95 all 8,370 spans are proved.
+- sampled: none new; the floor's spans above carry no tag. retries: none. splits: none.

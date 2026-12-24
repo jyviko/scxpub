@@ -2018,9 +2018,9 @@ pub(super) fn feet_coefficients_on(
 
 /// The station's system's derivative along `t` at the feet's parameters `x`, held fixed,
 /// enclosed for every `t` of `ts`: the slope of the centred form a span's box test reads
-/// the system over its run by (row BL6).
-pub(super) fn system_slope(blend: &Blend, ts: Ivl, x: [f64; 4]) -> Option<[Ivl; 4]> {
-    let homes = station::homes_on(x, OFF_LINES);
+/// the system over its run by (row BL6), the feet on `lines` read on their sides.
+pub(super) fn system_slope(blend: &Blend, ts: Ivl, x: [f64; 4], lines: Lines) -> Option<[Ivl; 4]> {
+    let homes = station::homes_on(x, lines);
     let spine = spine_series(blend, ts, Approach::Above);
     let xs = x.map(|v| Ser::constant(Ivl::from(v)));
     let (f, _) = system_series(blend, homes, &xs, &spine).ok()?;
