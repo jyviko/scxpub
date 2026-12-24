@@ -1043,8 +1043,8 @@ fn a_leaning_profile_leaves_the_far_side_of_an_opening() {
     }
 }
 
-/// The same lean, sunk 2, with the profile's side on the hole's rim at the face, or up to 9e-6 either side
-/// of it: below the face the side is in the hole, so the pocket and the hole are one opening, and the walls
+/// The same lean, sunk 2, with the profile's side on the hole's rim at the face, or up to 4e-6 into the hole or
+/// 6e-6 short of it: below the face the side is in the hole, so the pocket and the hole are one opening, and the walls
 /// left on either side of it run out at the rim's one point. The slab joins them elsewhere, so each is taken
 /// back to a corner of its own, recorded and warned, as for any cut (PF8475).
 #[test]
@@ -1060,7 +1060,7 @@ fn a_leaning_side_on_a_hole_s_rim_ends_in_two_corners() {
         (24.0, true),
         (24.000_001, true),
         (24.000_004, true),
-        (24.000_009, true),
+        (24.000_006, true),
         (24.01, false),
     ] {
         let e = Emboss {

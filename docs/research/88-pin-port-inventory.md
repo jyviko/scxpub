@@ -160580,10 +160580,19 @@ NURBS twin. It builds now, 7783.013723 as the pin and the closed form, in Prove 
 
 ## PF8475 as built (2026-12-24)
 
-PR #414 by voki6, its point contact alone. A plane cut or move that stops exactly where a cone's rim or a ball's rims reach it leaves two thin
+PR #414 by voki6, its point contact alone. A plane cut or move that stops where a cone's rim or a ball's rims reach it leaves two thin
 ends of the material meeting at one vertex: main refused the move and the offset by name, and a cut kept the vertex (`VertexNotManifold`).
-`scx-boolean` `build/cusp.rs` takes each end back to a vertex of its own, by `sqrt(zone / bend)` along the common tangent; every shortened edge
-and its lift stay within the zone of the new vertex. Recorded as `Removal::Opened`, bound 8 s zone^2, one warning a vertex.
+`scx-boolean` `build/cusp.rs` takes each end back to a vertex of its own, recorded as `Removal::Opened`, one warning a vertex.
+
+Over the whole coincidence, not at the exact contact alone. Main makes one vertex of the two ends while the plane is up to the zone past the
+rim, or short of it by as much as keeps their places within two zones (cone 3.9e-6, whose wall leans; ball the zone and over). With the plane
+`t` past the rim the curved ends come back to the straight one at `s^2 = 2 t / k`: the crossing itself. The step back is
+`s^2 = crossing + zone / k`, `k` the largest bend, so past the rim the body is the exact one but for that last turn, and short of it the film
+thinner than the resolution goes. A new vertex stands midway between its ends and records their distance where that is past the zone
+(at most 1.32e-5 in the table; the one vertex held up to 4.4e-3). An edge whose record the imprint raised only to reach the one vertex gets the
+one it had back (`Imprint::ends_raised`). `Removed`: area `8 s w`, `w` the farthest a trimmed span stands from the straight end (under
+three zones, else the corner is left), bound area times zone; the film's cross-section is at most `w^2 / 2` over `2 s`.
+Where main also records the one vertex's disc (`Collapsed`, cone from 3e-6 past the rim), that record and its warnings stay: wider than what is gone.
 
 What decides, all read from the finished corner: six edge ends on pieces of both operands; two straight, the rest conics; two planes at each
 straight edge, the third edge of the end on their material side (two hollows meeting inside material stay); and the two parts joined without the
@@ -160591,6 +160600,11 @@ contact, across edges of two fins or as two shells of one solid region. A contac
 finding, as `sole_links` rules for a line (PF3057). Every rule but a union's asks it, so the order of the cuts and an intersection give one
 answer. Where a later cut parts what was joined at an earlier one, the earlier opening stays, as with lines.
 
-Plate 30 x 20 x 5, pocket to the contact: cone 2577.958644, ball 2535.539212, the volumes the pinched cut had. The pin (d917cbe37f) refuses both
-moves and builds the cut pinched. Not taken: the PR's opening along a straight contact, which has no sole-link question (two posts over a
-wedge trough, 234, end `Defect(Build)`), and its exception in `mouth.rs`, which main does not need. A net's rims are not opened.
+An emboss goes by the same rule: a pocket's leaning side on a hole's rim is opened, and `WarningKind::Pinched` stays for the contact that is
+the only link between two parts (and for a raised profile, a union, which nothing here opens).
+
+Table: plate 30 x 20 x 5, cone and ball, 23 offsets from 1.5e-5 short to 1.5e-5 past, four orders, Prove and Sample, 368 cuts: every
+one clean, the volume the closed form's to 1e-12 (cone) and 1e-7 (ball, the test's own quadrature). At the contact: cone 2577.958644, ball
+2535.539212. The pin (d917cbe37f) refuses both moves there and builds the cut pinched. Not taken: the PR's opening along a straight contact,
+which has no sole-link question (two posts over a wedge trough, 234, end `Defect(Build)`), and its exception in `mouth.rs`, which main does not
+need. A net's rims are not opened.
