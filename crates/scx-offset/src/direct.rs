@@ -730,6 +730,15 @@ fn construct(
             return Ok(include(own(made), prior));
         }
     }
+    // A pair with a face moved out; the next takes only pairs moved in.
+    if let [a, b] = faces {
+        let prior = remaining.used();
+        if let Some(made) = cx.metered(&mut remaining, |cx| {
+            end::paired(body, [*a, *b], request, cx)
+        })? {
+            return Ok(include(own(made), prior));
+        }
+    }
     if faces.len() == 2 {
         // perf: read for every pair of planes moved in. On a plain block
         // 0.6% of the edit, where a recess stays clear 0.2%.
