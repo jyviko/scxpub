@@ -1055,7 +1055,8 @@ fn a_net_s_seam_beside_a_box_corner_inside_the_setback_is_crossed_by_the_round()
         sink: 2.0,
         turn: quarter,
     };
-    // the most faces under Prove and Sample: the analytic body has 27. A strip of a junction
+    // the most faces under Prove and Sample: the body has 26, its 6 faces, 12 edges' rounds and 8
+    // corners, where the seam parts no round (row `PF7073`). A strip of a junction
     // round beside the seam's corner is a face of its own yet, under Sample at a turn past 45
     // degrees and on the oblong box (row `PF7118`); a later join may take it
     let mut wrong = Vec::new();
@@ -1094,7 +1095,7 @@ fn a_net_s_seam_beside_a_box_corner_inside_the_setback_is_crossed_by_the_round()
                 || far > 1e-5
                 || !found.list.is_empty()
                 || !found.undecided.is_empty()
-                || !(27..=most).contains(&faces)
+                || !(26..=most).contains(&faces)
             {
                 wrong.push(format!(
                     "{what}: off {off:.2e} pcurve {far:.2e} faces {faces} {:?} {:?}",

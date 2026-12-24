@@ -154883,6 +154883,9 @@ Cases are NURBS twins with geometry promotion off, unless said otherwise: no fac
   - `cut_near_the_end_builds_a_lens_past_the_end`, all three cuts: 11, 27, 18 for 11, 29, 20. The same two rails, of the middle round (34.7623 mm2). The one cut near the end alone keeps 10, 24, 16.
   - `notch_wall_rim` with the top link cut at a knot: 18 faces for 19. The two halves' rounds (3.0019 and 3.0727 mm2) are one face of 6.0747 mm2; the edge across it, and the vertex that parted its
     rail on the cylinder, are gone. 18 is the count of the uncut chain.
+  - `torus_box_corner`, every edge rounded, on the bulging walls and on the NURBS twin: 25 faces for 27. The body has 5 faces, 12 edges and 8 corners, so 25; the torus's own seam parted two of the rounds.
+    The volumes are held to the rolling ball's integrals within 1e-8 as before.
+  - `sphere_box_every_edge` on the sphere's net, the seam inside the setback: 26 for 27 at two of its settings, 6 faces, 12 edges and 8 corners.
 - Cost, the example run whole (make, blend, volume), Sample, release, one core, G instructions, main 4a0e72727e then this: 0 degrees 2.200, 2.212; 25 degrees 2.714, 2.683; 45 degrees 3.092, 3.098;
   the refusal at 20 degrees 4.120, 4.178 (1.4% more). The branch figures hold PF7072's change too. Prove and the pin were not measured.
 - Open: on NURBS supports at 45 degrees one rail is still in two pieces (26, 56, 31). At 16 degrees, with PF7074, two rails are.
