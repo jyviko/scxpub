@@ -310,3 +310,50 @@ fn an_upright_whose_end_a_bore_opens_on_refuses() {
         );
     }
 }
+
+/// The strip plate with no strip: the cubic side starts at the end's own corner.
+fn bare_side_rounded(proofs: Proofs) -> Brep {
+    let p = Point2::new;
+    let [a, b, c, d] = POLES.map(|q| p(q[0], q[1]));
+    let segs = vec![
+        Segment::line(p(0.0, 0.0), p(a.x, 0.0)),
+        Segment::line(p(a.x, 0.0), a),
+        Segment::cubic(a, b, c, d),
+        Segment::line(d, p(0.0, 0.0)),
+    ];
+    let plate = swept(segs, 0.0, 10.0);
+    let m = |i: usize| {
+        let [a, b, c, d] = POLES.map(|q| q[i]);
+        (a + 3.0 * b + 3.0 * c + d) / 8.0
+    };
+    let side = edge_at(&plate, [m(0), m(1), 10.0]);
+    round(proofs, &plate, &[side], R).unwrap_or_else(|e| panic!("bare side: {e}"))
+}
+
+/// The bare end's top edge, end arc and upright.
+fn bare_end(b: &Brep) -> [EdgeId; 3] {
+    let q = R * (1.0 - 0.5_f64.sqrt());
+    [
+        edge_at(b, [38.0, 0.5 * (20.0 - R / 0.8), 10.0]),
+        edge_at(b, [38.0, 20.0 - q / 0.8, 10.0 - q]),
+        edge_at(b, [38.0, 20.0, 4.0]),
+    ]
+}
+
+#[test]
+fn look_bare_end() {
+    let b = bare_side_rounded(Proofs::Sample);
+    let edges = bare_end(&b);
+    for r in [1.7, 1.9, 2.0] {
+        for (what, n) in [("chain", 3), ("top", 1)] {
+            match round(Proofs::Sample, &b, &edges[..n], r) {
+                Ok(o) => {
+                    let found =
+                        with_cx(Proofs::Prove, |cx| scx_check::check(&o, cx, Scope::Full)).unwrap();
+                    eprintln!("LOOK {what} {r} {:.9} {}", vol(&o), found.is_clean());
+                }
+                Err(e) => eprintln!("LOOK {what} {r} {e:?}"),
+            }
+        }
+    }
+}

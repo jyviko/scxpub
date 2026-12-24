@@ -2333,7 +2333,10 @@ fn crossings(
         .collect();
     for (k, c) in cands.iter().enumerate() {
         if !c.across.is_analytic() {
-            if clears_boundary(rail, reach, c, ask.tol, bound, budget, stop)? {
+            let short = short_of_joins(ask, rail, reach, up(up(ask.tol + bound) + c.accuracy));
+            if let Some(short) = short
+                && clears_boundary(rail, &short, c, ask.tol, bound, budget, stop)?
+            {
                 continue;
             }
             return Ok(None);
@@ -2553,6 +2556,35 @@ fn away(h: &CurveSurfaceHit, t: f64) -> f64 {
         CurveSurfaceHit::Point { t: at, .. } => (at - t).abs(),
         CurveSurfaceHit::Overlap { .. } => f64::INFINITY,
     }
+}
+
+/// `reach` less twice `room` along the rail at each joined end; `None` where nothing is left.
+///
+/// A still ball's great circle ends on its face's own edges at the joins, where the chain
+/// runs on ([`at_join`] passes over its touch with an analytic face across). An edge it
+/// leaves at 30 degrees or more is farther than `room` off from there on, so
+/// [`clears_boundary`] can hold it off the rest (row `PF7913`); one it leaves flatter is not
+/// proved clear, and the run gives way.
+fn short_of_joins(
+    ask: &Ask<'_, '_>,
+    rail: &Curve,
+    reach: &Extent1d,
+    room: f64,
+) -> Option<Extent1d> {
+    let [mut lo, mut hi] = [reach.min(), reach.max()];
+    for (join, lim) in ask.joins.iter().zip(ask.lims) {
+        if join.is_none() {
+            continue;
+        }
+        let speed = rail.jet::<1>(lim, Approach::Above).d[0].length();
+        let back = up(2.0 * room / speed);
+        if lim <= ask.tm {
+            lo = lo.max(lim + back);
+        } else {
+            hi = hi.min(lim - back);
+        }
+    }
+    Extent1d::new(lo, hi).filter(|e| e.min() < e.max())
 }
 
 /// Whether the rail over `reach` is proved clear of the boundary edge of `c`.
