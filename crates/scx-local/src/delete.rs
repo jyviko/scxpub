@@ -112,8 +112,8 @@ use scx_num::units::{Length, Resolution};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, NurbsCurve};
-use scx_nurbs_surface::ParamAxis;
 use scx_nurbs_surface::patch_tree::patch_box;
+use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_ssi::analytic::Contact;
 use scx_surface::{Cylinder, Plane, Surface, SurfaceError};
 
@@ -1639,7 +1639,7 @@ fn plan(
         let strip = std::cell::OnceCell::new();
         let mut apart = BTreeSet::new();
         for &f in &near {
-            if filled_clear(body, f, &faces, held, zone, work.tol)? {
+            if filled_clear(work, f, &faces, zone)? {
                 apart.insert(f);
                 continue;
             }
@@ -2397,20 +2397,22 @@ fn patch_meets(
 ///   dimple sunk in a disc's top, near its wall: PF2060, [`in_tube`]).
 /// - a cone `f`, when `gone` is such a hole whose tube lies strictly inside one nappe of the
 ///   cone (a hole drilled in a frustum's top, near its wall: the pin's #24675), [`in_cone`].
+/// - a NURBS `f`, when `gone` is such a hole and the whole of `f`'s surface over its uv box
+///   keeps further from the hole's axis than its radius, both accuracies and `tol` (a bore up
+///   the middle of a twisted tower, near its walls' waists: PF7689), [`net_off_tube`].
 ///
 /// Certificates only: anything else is not cleared.
 fn filled_clear(
-    body: &Brep,
+    work: &mut Work<'_, '_>,
     f: FaceId,
     gone: &[FaceId],
-    held: Held,
     zone: f64,
-    tol: f64,
 ) -> Result<bool, LocalError> {
+    let (body, held, tol) = (work.body, work.held, work.tol);
     let face = body.face(f).ok_or_else(|| absent(f.into()))?;
     if !matches!(
         face.surface(),
-        Surface::Sphere(_) | Surface::Cylinder(_) | Surface::Cone(_)
+        Surface::Sphere(_) | Surface::Cylinder(_) | Surface::Cone(_) | Surface::Nurbs(_)
     ) {
         return Ok(false);
     }
@@ -2447,6 +2449,7 @@ fn filled_clear(
         )),
         Surface::Cylinder(other) => Ok(off_tube(&faces, other, tol) || in_tube(&faces, other, tol)),
         Surface::Cone(cone) => Ok(in_cone(&faces, cone, tol)),
+        Surface::Nurbs(net) => net_off_tube(work, face, net, &faces),
         _ => Ok(false),
     }
 }
@@ -2504,6 +2507,91 @@ fn off_tube(faces: &[(scx_brep::Face<'_>, Vec<Point3>)], other: &Cylinder, tol: 
     };
     let near = (w + u * t).length();
     near > radius + other.radius().mm() + tol
+}
+
+/// Whether the whole of NURBS face `face`'s surface `net` over its uv box keeps further from
+/// the axis of the hole `faces` ([`tube_of`]) than its radius, both faces' accuracies and the
+/// tolerance ([`filled_clear`]). A piece is outside when all its control points lie past one
+/// plane that far from the axis (they hold the piece, [`Hull::range_along`], rounded
+/// outward), the plane square to the way from the axis to the piece's middle; a piece not shown
+/// so is halved both ways. A point of the surface found nearer, or a piece no longer than the
+/// tolerance still undecided, is not shown (`false`). Each piece charges one unit of the
+/// operation's budget.
+///
+/// [`Hull::range_along`]: scx_nurbs_surface::hull::Hull::range_along
+fn net_off_tube(
+    work: &mut Work<'_, '_>,
+    face: scx_brep::Face<'_>,
+    net: &NurbsSurface<3>,
+    faces: &[(scx_brep::Face<'_>, Vec<Point3>)],
+) -> Result<bool, LocalError> {
+    use scx_nurbs_surface::{bezier::patch_on, hull::Hull};
+    let Some(tube) = tube_of(faces) else {
+        return Ok(false);
+    };
+    let Some(over) = face.uv_box().and_then(|b| b.intersect(net.domain())) else {
+        return Ok(false);
+    };
+    let own = |f: scx_brep::Face<'_>| f.accuracy().map_or(0.0, |a| a.length().mm());
+    let reach =
+        faces.iter().map(|(g, _)| own(*g)).fold(0.0, f64::max) + own(face) + tube.radius + work.tol;
+    // The box cut at the net's knots: each piece on one span both ways.
+    let cells = |axis: ParamAxis, lo: f64, hi: f64| -> Vec<(usize, f64, f64)> {
+        let t = net.knots(axis);
+        t.iter()
+            .zip(t.iter().skip(1))
+            .enumerate()
+            .map(|(k, (a, b))| (k, a.max(lo), b.min(hi)))
+            .filter(|(_, a, b)| a < b)
+            .collect()
+    };
+    let us = cells(ParamAxis::U, over.x_min(), over.x_max());
+    let vs = cells(ParamAxis::V, over.y_min(), over.y_max());
+    let mut todo: Vec<_> = us
+        .iter()
+        .flat_map(|u| vs.iter().map(move |v| (*u, *v)))
+        .collect();
+    if todo.is_empty() {
+        return Ok(false);
+    }
+    while let Some(((su, u0, u1), (sv, v0, v1))) = todo.pop() {
+        if work.stop.check().is_err() {
+            return Err(LocalError::Stopped);
+        }
+        work.budget.charge(1).map_err(CurveError::Exhausted)?;
+        let Some(hull) = patch_on(net, su, sv, Point2::new(u0, v0), Point2::new(u1, v1))
+            .and_then(|p| Hull::of(&p, 0.0))
+        else {
+            return Ok(false);
+        };
+        let (um, vm) = (0.5 * (u0 + u1), 0.5 * (v0 + v1));
+        let off = face.surface().point(Point2::new(um, vm)) - tube.o;
+        let Some((far, way)) = (off - tube.a * off.dot(tube.a)).length_and_unit() else {
+            return Ok(false);
+        };
+        if far.is_nan() || far <= reach {
+            return Ok(false);
+        }
+        let way = way.as_vec();
+        let level = Ivl::from(way.x) * Ivl::from(tube.o.x)
+            + Ivl::from(way.y) * Ivl::from(tube.o.y)
+            + Ivl::from(way.z) * Ivl::from(tube.o.z);
+        // `way` is square to the axis only to its rounding, over the tube's own length.
+        let lean = way.dot(tube.a).abs() * tube.t0.abs().max(tube.t1.abs());
+        if (hull.range_along(way) - level).lo > reach + lean {
+            continue;
+        }
+        let small = hull.bbox().is_none_or(|b| b.max_length() <= work.tol);
+        if small || !(u0 < um && um < u1 && v0 < vm && vm < v1) {
+            return Ok(false);
+        }
+        for a in [(su, u0, um), (su, um, u1)] {
+            for b in [(sv, v0, vm), (sv, vm, v1)] {
+                todo.push((a, b));
+            }
+        }
+    }
+    Ok(true)
 }
 
 /// Whether every face of `faces` (each with its box's corners) lies strictly within `other`'s
