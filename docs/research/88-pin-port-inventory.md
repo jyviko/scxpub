@@ -153602,8 +153602,9 @@ Row: a regular 50-sided prism (radius 24, height 20), 49 of its 50 top edges cha
 | 172 regular prisms, 6 to 100 sides, one or more edges left | 71 / 82 / 19 | 79 / 13 / 80 | 152 / 1 / 19 | 69 / 36 / 67 |
 | 600 random prisms, 6 to 30 sides, one to three edges left | 439 / 101 / 60 | 499 / 18 / 83 | 593 / 6 / 1 | 442 / 76 / 82 |
 
-  Nothing right on main is wrong or refused here. The 7 wrong are the closed form's: it leaves out the corner beside a free smooth end, or reads a turn of
-  exactly 10 degrees the other way. One of them was refused on main; the same difference stands on main and in solidcore with the meeting taken away.
+  Nothing right on main is wrong or refused here. The 7 wrong are not this row's. Six (0.001 to 0.62 over) come from a free smooth end: its last two edges picked
+  alone, where nothing meets, are over by the same amount on main, since the closed form has no corner there. The seventh is the half-spaces' volume exactly, where the
+  closed form expects a cap. main gives the same volume in six and refuses one.
 - **Left.** A band that passes two sides (reach over the side's length 1.1 or more, turns under 10 degrees): the pass's own two ends cross
   (`BandsCross`, 18; `Unrolled`, 2). main refuses 15 of these and gives 5 wrong by about 1e-4 with a sliver face. solidcore refuses the five.
 - Rounds are not planned by this and give the bodies they gave. NURBS twins do not reach the planner, as before.
