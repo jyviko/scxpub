@@ -128,8 +128,12 @@ impl Lowest {
         tol: f64,
     ) -> Result<(), SurfaceError> {
         let t = self.t;
-        let near = self.near.ok_or(SurfaceError::Undecided { t })?;
         let slack = 8.0 * f64::EPSILON * t.abs().max(1.0);
+        if (events.iter()).any(|e| e.kind == Kind::Probe && (e.t - t).abs() <= slack) {
+            // An end the caller knows to be apart from the cone: no touch.
+            return Ok(());
+        }
+        let near = self.near.ok_or(SurfaceError::Undecided { t })?;
         let mut there = false;
         for e in events.iter_mut().filter(|e| (e.t - t).abs() <= slack) {
             e.near = near;

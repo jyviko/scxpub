@@ -1058,12 +1058,15 @@ fn isolate(
     } else {
         ([ce.min(), ce.max()], Kind::End)
     };
-    // An end the caller knows to be apart from the surface is no event: it stands for no
-    // run's root or turn ([`intersect_curve_apart`]). A closed curve has no ends.
+    // An end the caller knows to be apart from the surface stands for no run's root or turn
+    // ([`intersect_curve_apart`]). It is a probe: the curve is still read up to it, so a crossing the
+    // equation lost beside it is not passed over. A closed curve has no ends.
     let dropped = kind == Kind::End && apart.contains(&true);
     for (t, apart) in ends.into_iter().zip(apart) {
         if !(apart && kind == Kind::End) {
             events.push(Event::new(c, target, t, kind, tol));
+        } else if !target.by_distance() {
+            events.push(Event::new(c, target, t, Kind::Probe, tol));
         }
     }
     in_order(&mut events);
@@ -1205,8 +1208,8 @@ enum Kind {
     Turn,
     /// An end of the extent.
     End,
-    /// A closed curve's probe, or a place found far between two near events: breaks a run
-    /// where it is far, stands for nothing.
+    /// A closed curve's probe, an end known to be apart from the surface, or a place found far between
+    /// two near events: breaks a run where it is far, stands for nothing.
     Probe,
 }
 

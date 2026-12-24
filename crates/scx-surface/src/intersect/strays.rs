@@ -224,7 +224,10 @@ pub(super) fn part_strays(
     }
     let pace = (motion.pace)();
     let rounding = pace.map_or(f64::INFINITY, |p| p.rounding);
-    let turns = Turns::of(c, target, tol);
+    // Where the parameter rounds by more than the tolerance is long, its turns cannot be placed: such
+    // a circle is read by its cells, and what they find by the parameter given.
+    let turns = Turns::of(c, target, tol)
+        .filter(|turns| turns.about_axis() || turns.blur(motion.over) < tol);
     let mut settled = false;
     if let Some(turns) = &turns {
         if turns.about_axis() {
@@ -235,10 +238,13 @@ pub(super) fn part_strays(
             }
             return Ok(());
         }
-        turns.place(c, target, events, motion.over, tol)?;
+        turns.place(c, target, events, motion.over, rounding, tol)?;
         let closed = period.is_some();
-        settled = turns.settle(c, target, events, motion.over, closed, rounding, tol);
+        settled = turns.settle(c, target, events, motion.over, closed, rounding, tol)?;
     }
+    // Where a place's distance rounds by the tolerance the equation of a torus may have lost any turn.
+    let lost =
+        matches!(target.shape, Shape::Torus { .. }) && pace.is_some_and(|p| p.rounding >= tol);
     let n = events.len();
     let mut found = Vec::new();
     let mut passed = Vec::new();
@@ -259,7 +265,7 @@ pub(super) fn part_strays(
             continue;
         }
         let home = |t: f64| match (period, events.first()) {
-            (Some(p), Some(first)) if t >= first.t + p => t - p,
+            (Some(p), Some(first)) if t >= first.t + p => (t - p).max(first.t),
             _ => t,
         };
         // A circle that passes the axis goes away from the surface up to it, and back past it.
@@ -271,7 +277,9 @@ pub(super) fn part_strays(
             // Two far ends on two sides have the surface between them, whatever the equation's
             // roots say; a cone's axis is inside it.
             let inside = |e: &Event| target.inside(target.axes.local(c.point(e.t)));
-            if a.near || b.near || inside(&a) == inside(&b) {
+            // (Nor is a side known within the rounding.)
+            let sided = !lost || (a.distance > rounding && b.distance > rounding);
+            if a.near || b.near || (sided && inside(&a) == inside(&b)) {
                 if turns
                     .as_ref()
                     .is_some_and(|q| q.steady(c, target, [a.t, to]))
@@ -280,7 +288,7 @@ pub(super) fn part_strays(
                     // (To the roundings by which the circle is off the one its turns are told for.)
                     continue;
                 }
-                if leaves(c, target, [&a, &b], motion, tol) {
+                if !lost && leaves(c, target, [&a, &b], motion, tol) {
                     continue;
                 }
             }
@@ -288,7 +296,7 @@ pub(super) fn part_strays(
                 strips = ask()?;
             }
             for (t, kind) in approaches(c, target, &strips, [&a, &b], to, tol, budget, stop)? {
-                found.push(approach(c, target, (t, kind), home(t), tol));
+                found.push(approach(c, target, (home(t), kind), tol)?);
             }
             continue;
         }
@@ -342,22 +350,129 @@ pub(super) fn part_strays(
         let sides = [(&a, &far, t), (&far, &b, to)];
         for (from, last, to) in sides.into_iter().filter(|_| ridge.is_none()) {
             for (t, kind) in approaches(c, target, &strips, [from, last], to, tol, budget, stop)? {
-                found.push(approach(c, target, (t, kind), home(t), tol));
+                found.push(approach(c, target, (home(t), kind), tol)?);
             }
         }
         found.push(Event { t: home(t), ..far });
     }
-    if found.is_empty() {
+    if !found.is_empty() {
+        for k in passed {
+            if let Some(e) = events.get_mut(k) {
+                e.kind = Kind::Probe;
+            }
+        }
+        events.extend(found);
+        events.sort_by(|a, b| a.t.total_cmp(&b.t).then(a.kind.cmp(&b.kind)));
+    }
+    if matches!(target.shape, Shape::Torus { .. }) && pace.is_some() {
+        meet(c, target, events, period, rounding, tol)?;
+    }
+    Ok(())
+}
+
+/// Gives every run of near events its contact, where the equation of a torus has lost it: a run that holds
+/// a probe alone is near the wall all the same. Between two places on two sides it crosses the wall; beside
+/// far places on one side it touches it at its nearest. A run that holds an end known to be apart from the
+/// surface (an open curve's first or last event, a probe) is asked for a crossing alone, from that end.
+///
+/// # Errors
+///
+/// [`SurfaceError::Undecided`] where the contact is not placed within the tolerance, or the end apart is
+/// within a rounding of the wall that is no smaller than the tolerance.
+fn meet(
+    c: &Curve,
+    target: &Target,
+    events: &mut Vec<Event>,
+    period: Option<f64>,
+    rounding: f64,
+    tol: f64,
+) -> Result<(), SurfaceError> {
+    let n = events.len();
+    let contact = |e: &Event| e.kind != Kind::Probe;
+    if period.is_some() && events.iter().all(|e| e.near) {
         return Ok(());
     }
-    for k in passed {
-        if let Some(e) = events.get_mut(k) {
-            e.kind = Kind::Probe;
+    let mut found = Vec::new();
+    let mut next = 0;
+    for run in events.split(|e| !e.near) {
+        let i = next;
+        let j = i + run.len();
+        next = j + 1;
+        let Some(at) = run.first().filter(|_| !run.iter().any(contact)) else {
+            continue;
+        };
+        // The places beside the run; an open curve's own end where it runs to it.
+        let (a, b, apart) = if let Some(p) = period {
+            let near = |e: &&Event| e.near;
+            if (i == 0 && events.iter().rev().take_while(near).any(contact))
+                || (j == n && events.iter().take_while(near).any(contact))
+            {
+                continue;
+            }
+            let turned = |e: &Event, by: f64| Event { t: e.t + by, ..*e };
+            let before = match i.checked_sub(1) {
+                Some(k) => events.get(k).copied(),
+                None => (events.iter().rfind(|e| !e.near)).map(|e| turned(e, -p)),
+            };
+            let after = match events.get(j) {
+                Some(e) => Some(*e),
+                None => (events.iter().find(|e| !e.near)).map(|e| turned(e, p)),
+            };
+            (before, after, false)
+        } else {
+            let (a, b) = (events.get(i.saturating_sub(1)), events.get(j.min(n - 1)));
+            (a.copied(), b.copied(), i == 0 || j == n)
+        };
+        let (Some(a), Some(b)) = (a, b) else {
+            continue;
+        };
+        if a.distance <= rounding || b.distance <= rounding {
+            if rounding >= tol {
+                return Err(SurfaceError::Undecided { t: at.t });
+            }
+            continue;
+        }
+        let first = events.first().map_or(a.t, |e| e.t);
+        let home = |t: f64| match period {
+            Some(p) if t < first => t + p,
+            Some(p) if t >= first + p => (t - p).max(first),
+            _ => t,
+        };
+        let inside = |t: f64| target.inside(target.axes.local(c.point(t)));
+        if inside(a.t) != inside(b.t) {
+            let side = |t: f64| if inside(t) { -1.0 } else { 1.0 };
+            let places = circle::halve(&side, [a.t, b.t], !inside(a.t)).map(home);
+            found.push(crossing(c, target, places, rounding, tol)?);
+        } else if !apart {
+            let t = home(nearest(c, target, [a.t, b.t], at.t));
+            found.push(approach(c, target, (t, Kind::Turn), tol)?);
         }
     }
-    events.extend(found);
-    events.sort_by(|a, b| a.t.total_cmp(&b.t).then(a.kind.cmp(&b.kind)));
+    if !found.is_empty() {
+        events.extend(found);
+        events.sort_by(|a, b| a.t.total_cmp(&b.t).then(a.kind.cmp(&b.kind)));
+    }
     Ok(())
+}
+
+/// The root at the first of two neighbouring parameters whose place is shown within `tol` of the surface,
+/// its distance's rounding added: the curve passes the surface between them, but the parameter itself
+/// is rounded, and far from nothing two neighbours stand farther apart than `tol`.
+///
+/// # Errors
+///
+/// [`SurfaceError::Undecided`] where neither is.
+fn crossing(
+    c: &Curve,
+    target: &Target,
+    places: [f64; 2],
+    rounding: f64,
+    tol: f64,
+) -> Result<Event, SurfaceError> {
+    (places.into_iter())
+        .map(|t| Event::new(c, target, t, Kind::Root, tol))
+        .find(|e| e.distance + rounding <= tol)
+        .ok_or(SurfaceError::Undecided { t: places[0] })
 }
 
 /// Whether `c` between two events, one far at least, is shown by its slope at the one nearer the
@@ -371,12 +486,23 @@ fn leaves(c: &Curve, target: &Target, [a, b]: [&Event; 2], motion: &Motion<'_>, 
     bends.moves_off(c, target, from, up, tol + bends.rounding)
 }
 
-/// An approach at `t`, near by its cell's proof, as an event at `home`.
-fn approach(c: &Curve, target: &Target, (t, kind): (f64, Kind), home: f64, tol: f64) -> Event {
-    Event {
-        t: home,
-        near: true,
-        ..Event::new(c, target, t, kind, tol)
+/// An approach at `t`, near by its cell's proof, as an event. The proof is of the curve; the place given is
+/// that of the parameter, rounded and brought home, and is asked for itself.
+///
+/// # Errors
+///
+/// [`SurfaceError::Undecided`] where that place is beyond `tol`.
+fn approach(
+    c: &Curve,
+    target: &Target,
+    (t, kind): (f64, Kind),
+    tol: f64,
+) -> Result<Event, SurfaceError> {
+    let e = Event::new(c, target, t, kind, tol);
+    if e.distance <= tol {
+        Ok(e)
+    } else {
+        Err(SurfaceError::Undecided { t })
     }
 }
 
@@ -416,7 +542,9 @@ fn approaches(
         } else {
             Kind::Root
         };
-        out.push((nearest(c, target, [lo, hi], run.over[0]), kind));
+        // (Within the part proved near.)
+        let t = nearest(c, target, [lo, hi], run.over[0]);
+        out.push((t.clamp(run.over[0], run.over[1]), kind));
     }
     Ok(out)
 }

@@ -214,34 +214,58 @@ impl Turns {
         matches!(self.how, How::About)
     }
 
+    /// No less than how far the circle goes while its parameter, or a place told by angle and brought into
+    /// `over`, rounds.
+    pub(super) fn blur(&self, [first, last]: [f64; 2]) -> f64 {
+        pad(self.radius * placed(first.abs().max(last.abs())))
+    }
+
     /// Puts an event at every place the distance turns. The equation `F` is the distance times a
     /// factor that changes along the circle, so in a plane through the axis its turn stands a
     /// little beside: on a ball's seam `1e-6 tol` past the tolerance off a wall, `2e-6` of a turn
     /// away and `1e-8 tol` under it. That turn is moved. An event at the very place (its parameter
     /// but for rounding) is read as the place is; no other event is.
     ///
+    /// `rounding`: no less than that of an event's distance.
+    ///
     /// # Errors
     ///
     /// [`SurfaceError::Undecided`] where the numbers do not tell whether such a place is within
-    /// the tolerance.
+    /// the tolerance, or the event there is told to be on the other side of it: the two are one place
+    /// but for the parameter's rounding, and that is too long.
     pub(super) fn place(
         &self,
         c: &Curve,
         target: &Target,
         events: &mut Vec<Event>,
         [first, last]: [f64; 2],
+        rounding: f64,
         tol: f64,
     ) -> Result<(), SurfaceError> {
+        let read = |e: &mut Event, near: bool| {
+            let other = if near {
+                e.distance > tol + rounding
+            } else {
+                e.distance + rounding <= tol
+            };
+            e.near = near;
+            if other {
+                Err(SurfaceError::Undecided { t: e.t })
+            } else {
+                Ok(())
+            }
+        };
         for x in &self.extremes {
             let t = first + (x.t - first).rem_euclid(TAU);
             let here = |e: &Event| at_place(e.t, t, first);
             let at_event = events.iter().any(here);
-            if t > last && !at_event {
+            // (Past the end, a probe there is an end known to be apart, and keeps its own reading.)
+            if t > last && !events.iter().any(|e| here(e) && e.kind != Kind::Probe) {
                 continue;
             }
-            let near = x.near.ok_or(SurfaceError::Undecided { t })?;
+            let near = x.near.ok_or(SurfaceError::Undecided { t: t.min(last) })?;
             for e in events.iter_mut().filter(|e| here(e)) {
-                e.near = near;
+                read(e, near)?;
             }
             if t > last {
                 continue;
@@ -265,7 +289,7 @@ impl Turns {
                     d(a).total_cmp(&d(b))
                 });
             let mut e = Event::new(c, target, t, Kind::Turn, tol);
-            e.near = near;
+            read(&mut e, near)?;
             if let Some(turn) = turn.and_then(|k| events.get_mut(k)) {
                 *turn = e;
             } else if !at_event && !at_place(first, t, first) && !at_place(last, t, first) {
@@ -289,7 +313,16 @@ impl Turns {
     /// A break within the tolerance at which the distance from the wall is least is a turn. Every break
     /// is an event after this, so a stretch with a far end holds no other approach.
     ///
+    /// A break is placed by an angle, brought into the extent: it may stand a rounding of the parameter off,
+    /// and one by an end may be past it. What the circle goes in that much ([`Turns::blur`]) is added to what
+    /// the gap rounds by.
+    ///
     /// `over` is the curve's extent, `rounding` no less than that of an event's distance.
+    ///
+    /// # Errors
+    ///
+    /// [`SurfaceError::Undecided`] where the circle crosses the wall between two neighbouring parameters,
+    /// and neither's place is shown within the tolerance.
     #[expect(clippy::too_many_arguments, reason = "the caller's arguments, taken")]
     pub(super) fn settle(
         &self,
@@ -300,20 +333,20 @@ impl Turns {
         closed: bool,
         rounding: f64,
         tol: f64,
-    ) -> bool {
+    ) -> Result<bool, SurfaceError> {
         let Shape::Torus { big, small } = target.shape else {
-            return false;
+            return Ok(false);
         };
         let (folds, off) = match self.how {
             How::Square { off, .. } => (self.over_middle(big), off),
             How::Meridian {
                 off, about: None, ..
             } => (self.on_axis(), off),
-            _ => return false,
+            _ => return Ok(false),
         };
-        let slack = pad(off + rounding);
+        let slack = pad(off + rounding + self.blur([first, last]));
         if slack.is_nan() || slack >= tol {
-            return false;
+            return Ok(false);
         }
         let gap = |t: f64| self.tube_gap(big, small, t);
         // Each with its gap, in order; an open curve's ends stand first and last.
@@ -332,7 +365,7 @@ impl Turns {
         breaks.sort_by(|a, b| a.0.total_cmp(&b.0));
         if closed {
             let Some(&(t, g)) = breaks.first() else {
-                return false;
+                return Ok(false);
             };
             breaks.push((t + TAU, g));
         } else {
@@ -340,7 +373,13 @@ impl Turns {
             breaks.push((last, gap(last)));
         }
         let start = breaks.first().map_or(first, |b| b.0);
-        let home = |t: f64| if t >= first + TAU { t - TAU } else { t };
+        let home = |t: f64| {
+            if closed && t >= first + TAU {
+                (t - TAU).max(first)
+            } else {
+                t
+            }
+        };
         let mut found = Vec::new();
         for part in breaks.windows(2) {
             let &[(p, gp), (q, gq)] = part else {
@@ -362,7 +401,8 @@ impl Turns {
             };
             let roots = |e: &&mut Event| e.kind == Kind::Root && within(e);
             let mut placed = events.iter_mut().filter(roots);
-            let one = placed.next().is_some_and(|e| e.distance <= rounding);
+            let one = (placed.next())
+                .is_some_and(|e| e.distance <= rounding && e.distance + rounding <= tol);
             let kept = crosses && one && placed.next().is_none();
             for e in events.iter_mut().filter(|e| within(e)) {
                 let root = e.kind == Kind::Root && !kept;
@@ -376,11 +416,8 @@ impl Turns {
                 }
             }
             if crosses && !kept {
-                let t = home(halve(&gap, [p, q], gp > 0.0));
-                found.push(Event {
-                    near: true,
-                    ..Event::new(c, target, t, Kind::Root, tol)
-                });
+                let places = halve(&gap, [p, q], gp > 0.0).map(home);
+                found.push(super::crossing(c, target, places, rounding, tol)?);
             }
         }
         let n = breaks.len();
@@ -411,7 +448,7 @@ impl Turns {
         }
         events.extend(found);
         events.sort_by(|a, b| a.t.total_cmp(&b.t).then(a.kind.cmp(&b.kind)));
-        true
+        Ok(true)
     }
 
     /// How far outside a torus's wall the circle is at `t`, less than nothing in the tube: from its
@@ -613,15 +650,22 @@ fn apart(a: f64, b: f64) -> f64 {
 
 /// Whether the two are one place of a circle but for rounding, of parameters from `first` on.
 fn at_place(a: f64, b: f64, first: f64) -> bool {
-    apart(a, b) <= 8.0 * f64::EPSILON * b.abs().max(first.abs()).max(1.0)
+    apart(a, b) <= placed(b.abs().max(first.abs()))
 }
 
-/// Where `gap`, running one way, passes zero between `p` and `q`; `out`: it is more than zero at `p`.
-fn halve(gap: &impl Fn(f64) -> f64, [mut p, mut q]: [f64; 2], out: bool) -> f64 {
+/// How far a parameter as large as `t` may be off: rounded itself, told by an angle, and brought into the
+/// extent by whole turns, each `2^-53` of its size off.
+fn placed(t: f64) -> f64 {
+    8.0 * f64::EPSILON * t.max(1.0)
+}
+
+/// Where `gap`, running one way, passes zero between `p` and `q`: two neighbouring numbers, or one twice,
+/// with it between them. `out`: it is more than zero at `p`.
+pub(super) fn halve(gap: &impl Fn(f64) -> f64, [mut p, mut q]: [f64; 2], out: bool) -> [f64; 2] {
     loop {
         let m = 0.5 * (p + q);
         if !(p < m && m < q) {
-            return m;
+            return if m == p { [p, q] } else { [q, p] };
         }
         if (gap(m) > 0.0) == out {
             p = m;
