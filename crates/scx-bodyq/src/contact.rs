@@ -2325,7 +2325,8 @@ fn search_within<'a>(
             if more {
                 match add_rims(&mut heap, &mut aside, &mut push, &best, &mut axis, budget) {
                     Ok(()) => continue,
-                    Err(e) => return Err(cut(e, with_edges(now))),
+                    // (`now` holds none of the edges queued since: what was proved without them stands)
+                    Err(e) => return Err(cut(e, proved)),
                 }
             }
             return Err(ContactError::Short {
@@ -3143,6 +3144,7 @@ mod tests {
     use scx_num::extent1d::Extent1d;
     use scx_num::extent3d::Extent3d;
     use scx_num::frame::{Frame, Sense};
+    use scx_num::math::Affine;
     use scx_num::units::{Accuracy, Length};
     use scx_num::vector3d::{Point3, Vec3};
     use scx_surface::{Aim, Short, Surface};
@@ -3560,6 +3562,43 @@ mod tests {
                         };
                         assert!(gap.lower() <= 2.0, "{name} {aim:?}, {work} units: {gap:?}");
                     }
+                }
+            }
+        }
+    }
+
+    /// Two such discs in one plane, their stored circles 2 apart and their trims 2 + 1.1e-6: the edges of both sides
+    /// have to come in, and no bracket is above 2 wherever the budget ends, between the one side and the other too.
+    #[test]
+    fn two_discs_trimmed_short_are_as_near_as_their_edges() {
+        let doc = Document::default();
+        for (name, record) in records() {
+            let a = trimmed_off_its_edge(record, -OFF);
+            let mut moved = a.edit();
+            let by = Affine::translation(Vec3::new(42.0, 0.0, 0.0));
+            moved.transform(&by, &doc).unwrap();
+            let b = moved.finish(&doc).unwrap().0;
+            let foot = |x: &Brep| {
+                let of = x.faces().find(|f| {
+                    matches!(f.surface(), Surface::Plane(_))
+                        && f.uses().all(|u| u.start().point().z == 0.0)
+                });
+                of.unwrap().id()
+            };
+            let (f, g) = (foot(&a), foot(&b));
+            for aim in [Aim::Width(1e-3), Aim::Against(2.0 + OFF)] {
+                for work in (0..200).chain([1_000_000]) {
+                    let mut budget = Budget::new(work);
+                    let gap =
+                        match faces_contact(&a, &[f], &b, &[g], aim, &mut budget, &Stop::new()) {
+                            Ok(found) => found.gap,
+                            Err(ContactError::Short { reached, .. }) => reached.gap,
+                            Err(e) => panic!("{name} {aim:?}: {e}"),
+                        };
+                    assert!(
+                        gap.lower() <= 2.0 && 2.0 <= gap.upper() + 1e-12,
+                        "{name} {aim:?}, {work} units: {gap:?}"
+                    );
                 }
             }
         }

@@ -157439,7 +157439,7 @@ as a wall's, and the route into the walls plans no circular foot. solidcore buil
   face asked for; no proof, no lower bound), on a stopped search too. Where that leaves the aim open, the edges are brought in and the search goes on.
 - The image of an edge that runs on past the last knot of its curve is read there too, by the end piece's own coefficients.
 - Tests: the gap proved whatever the record; the disc and the wall, both orders, with a mark, an estimate and a proof, to 1e-8 and against 2 - 2.75e-7; a trim's bounds over generated bodies; an image's distance from an axis, for a cubic on, outside and inside its cylinder, and for a line past its last knot; a disc
-  trimmed short of its stored edge beside a plane, both orders, every record, at every budget up to 64 units.
+  trimmed short of its stored edge beside a plane, both orders, every record, at every budget up to 64 units; two such discs side by side, up to 200.
 - sampled: none. retries: none. slow-downs: up to three pieces for one along an edge whose uses carry a gap or no proof, near the least distance, and one
   proof of the gap for each edge with a mark or an estimate that comes near it. A read of every use's record once a search and body, and
   all the edges of a side against the other where the faces alone do not settle the aim for them. A trim whose gap is wider than the answer asked for, and that is
