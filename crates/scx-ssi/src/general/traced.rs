@@ -4,7 +4,7 @@
 
 use std::sync::Arc;
 
-use scx_curve::Curve2;
+use scx_curve::{Curve, Curve2};
 use scx_num::cert::{Cert, Claim, Method, Owed, Reads};
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
@@ -207,6 +207,19 @@ pub struct Branch {
     pub ends: Ends,
     /// The proved bounds.
     pub certificate: Certificate,
+}
+
+impl Branch {
+    /// Points of the curve in order: at its knots and halfway between them.
+    pub(super) fn through(&self) -> Vec<Point3> {
+        let mut ts = self.curve.knot_vector().knots().to_vec();
+        ts.dedup();
+        let c = Curve::Nurbs(self.curve.clone());
+        let mids = ts.iter().zip(ts.iter().skip(1)).map(|(a, b)| 0.5 * (a + b));
+        let mut all: Vec<f64> = mids.chain(ts.iter().copied()).collect();
+        all.sort_by(f64::total_cmp);
+        all.into_iter().map(|t| c.point(t)).collect()
+    }
 }
 
 /// Where a branch starts and ends.

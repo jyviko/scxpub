@@ -1604,6 +1604,43 @@ pub(crate) fn march(
     })
 }
 
+/// Whether the curves through the points `lines` cross the rim of the stated end `t`'s proved disc
+/// once by each arm of its touch that leads into the extents, and nowhere else
+/// ([`March::one_by_each`]).
+pub(super) fn by_each_arm(
+    surfaces: [&Surface; 2],
+    extents: [&Extent2d; 2],
+    t: &TouchEnd,
+    lines: &[Vec<Point3>],
+    res: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> bool {
+    let m = March::new(surfaces, extents, &[], res, res, None, budget, stop);
+    t.held > 0.0
+        && m.arms_inside(t).is_some_and(|inside| {
+            !inside.is_empty() && m.one_by_each(t, &inside, lines.iter().map(Vec::as_slice))
+        })
+}
+
+/// Where the straight way from `p` to `q` crosses the sphere of radius `r` about the origin.
+fn rim_crossings(p: Vec3, q: Vec3, r: f64) -> impl Iterator<Item = Vec3> {
+    let d = q - p;
+    // |p + x d|^2 = r^2; an end on the sphere counts as inside it
+    let (a, b, c) = (d.dot(d), p.dot(d), p.dot(p) - r * r);
+    let inside = |v: Vec3| v.dot(v) <= r * r;
+    let root = (b * b - a * c).max(0.0).sqrt();
+    let (first, last) = (-(b + root) / a, (root - b) / a);
+    let found = match (inside(p), inside(q)) {
+        (true, true) => [None, None],
+        (true, false) => [Some(last), None],
+        (false, true) => [Some(first), None],
+        (false, false) if root > 0.0 && first > 0.0 && last < 1.0 => [Some(first), Some(last)],
+        (false, false) => [None, None],
+    };
+    found.into_iter().flatten().map(move |x| p + d * x)
+}
+
 /// Whether a leftover seed at `point`, with the two surfaces' normals there, has reached one
 /// of the crossing nodes `ends` that branches ended at, at the coincidence `tol`: the pin's
 /// `reaches_found_curve_end` (#31822) read at the seed. There a near-tangent trace (normals
@@ -3435,6 +3472,34 @@ impl March<'_, '_> {
         out
     }
 
+    /// Whether the arcs through the points `lines` cross the rim of stated end `t`'s proved disc once
+    /// by each of the arms `inside` and nowhere else, each crossing being the arm's of the four
+    /// that is nearest it: the rim has one curve across it an arm ([`TouchEnd::held`]), so no curve
+    /// over the disc is then missing.
+    fn one_by_each<'l>(
+        &self,
+        t: &TouchEnd,
+        inside: &[Vec3],
+        lines: impl Iterator<Item = &'l [Point3]>,
+    ) -> bool {
+        let Some((dirs, _)) = self.state(t.uv).and_then(|st| null_directions(&st)) else {
+            return false;
+        };
+        let mut left = inside.to_vec();
+        for line in lines {
+            for (p, q) in line.iter().zip(line.iter().skip(1)) {
+                for out in rim_crossings(*p - t.point, *q - t.point, t.held) {
+                    let arm = (dirs.iter()).max_by(|x, y| x.dot(out).total_cmp(&y.dot(out)));
+                    let Some(i) = arm.and_then(|arm| left.iter().position(|w| w == arm)) else {
+                        return false;
+                    };
+                    left.swap_remove(i);
+                }
+            }
+        }
+        left.is_empty()
+    }
+
     /// The null directions of touch end `t`'s form that lead from it into both extents, unit;
     /// `None` where one runs along a side the end stands on nearer than its direction is known.
     fn arms_inside(&self, t: &TouchEnd) -> Option<Vec<Vec3>> {
@@ -3478,12 +3543,14 @@ impl March<'_, '_> {
     /// curve turns aside from the end there, and a span from the crossing would have a corner. The
     /// touch's form says how many arms leave the end into the extents, and along which directions:
     /// each tied crossing is the end of one arc, each arc runs out of the disc by an arm of its
-    /// own, and no arm is left over. The arms are the form's at the end, the arc's side the arm
+    /// own, and no arm is left over. An end the survey left squares to ([`TouchEnd::owes`]) is held
+    /// to the same with no crossing beside it: a curve whose every seed was there is not passed over. The arms are the form's at the end, the arc's side the arm
     /// nearest where it first stands outside the disc.
     ///
     /// # Errors
     ///
-    /// [`SsiError::NodeArms`] where the crossings and the arms do not match one to one, or no span
+    /// [`SsiError::NodeArms`] where the crossings and the arms do not match one to one, an arm has
+    /// no arc or two across the disc's rim ([`Self::one_by_each`]), or no span
     /// is proved to follow an arc into the disc ([`Self::join_by`]).
     fn tie(&mut self, runs: &mut [Run]) -> Result<(), SsiError> {
         for (k, t) in self.touch.iter().enumerate() {
@@ -3515,10 +3582,19 @@ impl March<'_, '_> {
                     return Err(refuse);
                 }
             }
-            if ends.is_empty() {
+            if ends.is_empty() && !t.owes {
                 continue;
             }
             let mut left = self.arms_inside(t).ok_or(refuse)?;
+            let lines: Vec<Vec<Point3>> = (runs.iter())
+                .map(|r| r.verts.iter().map(|v| v.p).collect())
+                .collect();
+            if !self.one_by_each(t, &left, lines.iter().map(Vec::as_slice)) {
+                return Err(refuse);
+            }
+            if ends.is_empty() {
+                continue;
+            }
             if left.len() != ends.len() {
                 return Err(refuse);
             }

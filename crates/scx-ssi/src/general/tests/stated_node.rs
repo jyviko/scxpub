@@ -7,6 +7,7 @@ use std::sync::Arc;
 use scx_num::Proofs;
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent2d::Extent2d;
+use scx_num::extent3d::Extent3d;
 use scx_num::frame::Frame;
 use scx_num::math::Affine;
 use scx_num::units::{Accuracy, Length, Resolution};
@@ -19,7 +20,10 @@ use scx_surface::{Plane, Surface};
 use crate::error::SsiError;
 use crate::general::{RimCrossing, Traced, intersect_crossing_under};
 
-use super::super::touch_end::{Strip, TouchEnd, by_stated, stated_node, touch_end};
+use super::super::by_arms;
+use super::super::loops::{Judged, Seed, Site};
+use super::super::march::{Rule, march};
+use super::super::touch_end::{Strip, TouchEnd, stated_node, touch_end};
 
 const RES: f64 = 1e-6;
 
@@ -122,20 +126,175 @@ fn a_touch_just_past_a_short_parameter_s_side_is_read_on_it_where_it_is_stated()
     }
 }
 
-/// A square inside a stated node's disc is the node's, however far past the node's own reach; one
-/// that lies partly outside it is not, nor is any where no node is stated.
+/// The ground and the saddle over it, `up` above it, with the parts of both over `half` either way of
+/// `at`, `at` from the touch: their uv boxes and their boxes in space.
+fn part(a: &Surface, b: &Surface, at: [f64; 2], half: f64) -> ([Extent2d; 2], [Extent3d; 2]) {
+    let [x, y] = at;
+    let over = |x: f64, y: f64, r: f64| {
+        Extent2d::from_bounds(x - r, y - r, x + r, y + r).unwrap_or_else(|| panic!("extent"))
+    };
+    let uv = [
+        over(x, y, half),
+        over(0.5 * (1.0 + x), 0.5 * (1.0 + y), 0.5 * half),
+    ];
+    let space = [(a, uv[0]), (b, uv[1])]
+        .map(|(s, e)| s.box_over(e).unwrap_or_else(|| panic!("no box of {e:?}")));
+    (uv, space)
+}
+
+/// A square inside a stated node's disc is the node's, however far past the node's own reach, where
+/// all of the pair it was found in is; a pair that holds more is halved. One that lies partly outside
+/// the disc is not, nor is any where a side of the ground crosses the disc past the touch: a curve
+/// may enter and leave between the two sides.
 #[test]
-fn a_square_in_a_stated_node_s_disc_is_the_node_s() {
-    let t = stated(2.0, 2e-7, Point3::new(3.0, 2.0, 0.0)).unwrap_or_else(|| panic!("no node"));
-    assert!(t.held > 100.0 * t.err, "{t:?}");
-    let at = t.point + Vec3::X * (0.9 * t.held);
-    assert!(by_stated(&[t], at, 0.05 * t.held));
-    assert!(!by_stated(&[t], at, 0.2 * t.held));
-    assert!(!by_stated(
-        &[TouchEnd { held: 0.0, ..t }],
-        at,
-        0.05 * t.held
-    ));
+fn a_square_in_a_stated_node_s_disc_is_the_node_s_once_its_pair_is() {
+    let b = saddle(2.0, 2e-7, [2.0, 4.0], [1.0, 3.0]);
+    let be = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap_or_else(|| panic!("extent"));
+    let node = |lo: f64| {
+        let (a, ae) = turned_ground(0.0, lo);
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let at = Point3::new(3.0, 2.0, 0.0);
+        let t = stated_node([&a, &b], [&ae, &be], at, RES, &mut budget, &stop)
+            .unwrap_or_else(|e| panic!("{e:?}"))
+            .unwrap_or_else(|| panic!("no node"));
+        assert!(t.held > 100.0 * t.err, "{t:?}");
+        (a, t)
+    };
+    let (a, t) = node(-5.0);
+    let r = t.held;
+    let judged = |t: &TouchEnd, off: f64, half: f64, size: f64| {
+        let (uv, space) = part(&a, &b, [off, 0.0], half);
+        t.takes([&a, &b], uv, space, t.point + Vec3::X * off, size)
+    };
+    assert_eq!(judged(&t, 0.8 * r, 0.05 * r, 0.05 * r), Judged::Node);
+    assert_eq!(judged(&t, 0.8 * r, 0.5 * r, 0.05 * r), Judged::Halve);
+    assert_eq!(judged(&t, 0.8 * r, 0.05 * r, 0.3 * r), Judged::Refused);
+    let (_, cut) = node(-0.8 * r);
+    assert_eq!(judged(&cut, 0.8 * r, 0.05 * r, 0.05 * r), Judged::Refused);
+}
+
+/// A net over the plane `z = 1` whose `u` slows down tenfold: from `(from, from)` its point goes along
+/// `x`, towards `dir`, by `u` for `u < 0`, then at a speed that falls from 1 to 0.1 over
+/// `u = 0..4e-4` by a smoothstep, and at 0.1 on; `y` runs the same way by `v`. Raised by a ridge
+/// `bump` high across `u = 4e-3`, none of it before 3e-3 or past 5e-3.
+fn squeezed(from: f64, dir: f64, bump: f64) -> Surface {
+    const H: f64 = 4e-4;
+    let knots = [
+        [-1.0; 5].as_slice(),
+        &[0.0, 0.0, H, H, 3e-3, 3.4e-3, 3.8e-3, 4.2e-3, 4.6e-3, 5e-3],
+        &[5.0; 5],
+    ]
+    .concat();
+    let sum = |a: &[f64], k: usize| -> f64 {
+        // the elementary symmetric sum of the arguments, `k` at a time
+        (0_u32..16)
+            .filter(|m| m.count_ones() as usize == k)
+            .map(|m| {
+                (a.iter().enumerate())
+                    .filter(|(i, _)| m & (1 << i) != 0)
+                    .map(|(_, x)| x)
+                    .product::<f64>()
+            })
+            .sum()
+    };
+    // x(u) by its blossom, on the piece that starts at `lo`
+    let along = |lo: f64, a: &[f64]| {
+        let mean = sum(a, 1) / 4.0;
+        if lo < 0.0 {
+            mean
+        } else if lo < H {
+            mean - 0.9 * (sum(a, 3) / 4.0 / H.powi(2) - 0.5 * sum(a, 4) / H.powi(3))
+        } else {
+            0.55 * H + 0.1 * (mean - H)
+        }
+    };
+    let mut points = Vec::new();
+    for (i, w) in knots.windows(6).enumerate() {
+        let Some(k) = w.windows(2).find(|k| k[0] < k[1]) else {
+            panic!("an empty support")
+        };
+        // the one function over 3e-3..5e-3, 115/192 high at its middle
+        let ridge = w[0] == 3e-3 && w[5] == 5e-3;
+        let z = 1.0 + if ridge { bump * 192.0 / 115.0 } else { 0.0 };
+        let x = from + dir * along(k[0], &knots[i + 1..i + 5]);
+        points.extend([-1.0, 1.0].map(|v| [x, from + dir * v, z]));
+    }
+    let ku = KnotVector::new(4, knots).unwrap_or_else(|e| panic!("{e:?}"));
+    let kv = KnotVector::new(1, vec![-1.0, -1.0, 1.0, 1.0]).unwrap_or_else(|e| panic!("{e:?}"));
+    let net = Net::new(points.len() / 2, 2, points).unwrap_or_else(|e| panic!("{e:?}"));
+    let net = NurbsSurface::new(ku, kv, net, None).unwrap_or_else(|e| panic!("{e:?}"));
+    Surface::Nurbs(Arc::new(net))
+}
+
+/// `z = 1 + 1e-6 + x^2 - y^2`, `x` and `y` over `-1..1`, exact.
+fn round_saddle() -> Surface {
+    let k = || {
+        KnotVector::new(2, vec![-1.0, -1.0, -1.0, 1.0, 1.0, 1.0])
+            .unwrap_or_else(|e| panic!("{e:?}"))
+    };
+    let ends = [-1.0, 0.0, 1.0];
+    let square = [1.0, -1.0, 1.0];
+    let points = (0..9)
+        .map(|k| {
+            let (i, j) = (k / 3, k % 3);
+            [ends[i], ends[j], 1.0 + 1e-6 + square[i] - square[j]]
+        })
+        .collect();
+    let net = Net::new(3, 3, points).unwrap_or_else(|e| panic!("{e:?}"));
+    let net = NurbsSurface::new(k(), k(), net, None).unwrap_or_else(|e| panic!("{e:?}"));
+    Surface::Nurbs(Arc::new(net))
+}
+
+/// The node stated at `(0, 0, 1)` for a [`squeezed`] net and that saddle, at a resolution of 1e-5.
+fn stated_on(a: &Surface, b: &Surface) -> Option<TouchEnd> {
+    let ae = Extent2d::from_bounds(-1.0, -1.0, 5.0, 1.0).unwrap_or_else(|| panic!("extent"));
+    let be = Extent2d::from_bounds(-1.0, -1.0, 1.0, 1.0).unwrap_or_else(|| panic!("extent"));
+    let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+    let at = Point3::new(0.0, 0.0, 1.0);
+    stated_node([a, b], [&ae, &be], at, 1e-5, &mut budget, &stop)
+        .unwrap_or_else(|e| panic!("{e:?}"))
+}
+
+/// The net's `u` slows down beside the touch, so that the disc about it, 1.25e-3 wide, takes `u` to
+/// 1e-2, four times as far as the speed at the touch says. Raised by twice the resolution inside the
+/// disc and past that guess, the net is out of the saddle's reach there and meets it twice more: no
+/// disc is proved. Flat all the way, it has the disc.
+#[test]
+fn a_disc_is_proved_over_all_the_parameters_it_takes() {
+    let b = round_saddle();
+    let ridge = squeezed(0.0, 1.0, 2e-5).point(Point2::new(4e-3, 0.0));
+    assert!(
+        (ridge - Point3::new(5.8e-4, 0.0, 1.0 + 2e-5)).length() < 1e-12,
+        "{ridge:?}"
+    );
+    let t = stated_on(&squeezed(0.0, 1.0, 0.0), &b).unwrap_or_else(|| panic!("no node"));
+    assert!((1.2e-3..1.3e-3).contains(&t.held), "{t:?}");
+    // where the net is `held` along x
+    let u = 4e-4 + (t.held - 2.2e-4) / 0.1;
+    let Some([chart, _]) = t.chart else {
+        panic!("{t:?}")
+    };
+    assert!(u > 1e-2 && chart.x_max() >= u, "{u} {t:?}");
+    assert_eq!(stated_on(&squeezed(0.0, 1.0, 2e-5), &b), None);
+}
+
+/// The same of the way into the disc, from the curve's point `(1.6e-3, 1.6e-3)` along `x = y`: the
+/// ridge, over `x` from 0.92e-3 to 1.12e-3, lies across it outside the disc.
+#[test]
+fn a_strip_is_proved_over_all_the_parameters_it_takes() {
+    let b = round_saddle();
+    let t = stated_on(&squeezed(0.0, 1.0, 0.0), &b).unwrap_or_else(|| panic!("no node"));
+    // the curve is 1e-6 / 2 y off `x = y`
+    let y = 1.6e-3;
+    let x = (y * y - 1e-6_f64).sqrt();
+    let inside = Point3::new(1e-4, (1e-8 + 1e-6_f64).sqrt(), 1.0);
+    let strip = |bump: f64| {
+        let a = squeezed(x, -1.0, bump);
+        let uv = [Point2::new(0.0, (x - y) * 1.0), Point2::new(x, y)];
+        Strip::into_disc([&a, &b], &t, uv, inside)
+    };
+    assert!(strip(0.0).is_some(), "{t:?}");
+    assert!(strip(2e-5).is_none());
 }
 
 /// The ground with the touch `(3, 2)` for its origin and its `x` turned `turn` degrees, over `x`
@@ -464,4 +623,103 @@ fn a_join_is_read_across_the_rim_of_the_disc_however_little_the_strip_enters_it(
         thin += u32::from(strip.wide < RES);
     }
     assert!(proved > 30 && thin > 10, "{proved} proved, {thin} thin");
+}
+
+/// The half of the ground from 30 to 210 degrees about the touch, the saddle on it `up`, and the touch
+/// stated: two arms lead into it, along `y` and against `x`.
+fn half_ground(up: f64) -> ([Surface; 2], [Extent2d; 2], TouchEnd) {
+    let (a, ae) = turned_ground(30.0, -5.0);
+    let b = saddle(2.0, up, [2.0, 4.0], [1.0, 3.0]);
+    let be = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap_or_else(|| panic!("extent"));
+    let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+    let at = Point3::new(3.0, 2.0, 0.0);
+    let t = stated_node([&a, &b], [&ae, &be], at, RES, &mut budget, &stop)
+        .unwrap_or_else(|e| panic!("{e:?}"))
+        .unwrap_or_else(|| panic!("no node"));
+    ([a, b], [ae, be], t)
+}
+
+/// Read after the march refused the arms of a stated node, an answer stands where its curves leave
+/// the node's disc once by each arm. The same answer with either curve left out, or one of them
+/// twice, does not: the refusal does.
+#[test]
+fn an_answer_that_misses_an_arm_does_not_take_the_place_of_the_refusal() {
+    let up = -2e-7;
+    let ([a, b], [ae, be], end) = half_ground(up);
+    let whole = met(30.0, -5.0, up, Proofs::Sample).unwrap_or_else(|e| panic!("{e}"));
+    let node = [RimCrossing::Node {
+        at: Point3::new(3.0, 2.0, 0.0),
+    }];
+    let res = Resolution::new(Length::from_mm(2.0 * RES)).unwrap_or_else(|| panic!("resolution"));
+    let read = |t: &Traced| {
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let (s, e) = ([&a, &b], [&ae, &be]);
+        by_arms(t, end.point, &node, s, e, res, &mut budget, &stop)
+    };
+    let [p, q] = whole.branches.as_slice() else {
+        panic!("{whole:?}")
+    };
+    assert_eq!(read(&whole), Ok(()));
+    let (p, q) = (p.clone(), q.clone());
+    for branches in [
+        vec![p.clone()],
+        vec![q.clone()],
+        vec![],
+        vec![p.clone(), p.clone()],
+        vec![p.clone(), q, p],
+    ] {
+        let n = branches.len();
+        let t = Traced {
+            branches,
+            ..whole.clone()
+        };
+        assert_eq!(read(&t), Err(SsiError::NodeArms { at: end.point }), "{n}");
+    }
+}
+
+/// The saddle on the ground itself: both curves run straight into the touch, and no crossing of a side
+/// is beside it. Where the survey left squares to the end, a march seeded on one of them only is
+/// refused; seeded on both, it has both.
+#[test]
+fn a_node_that_squares_were_left_to_is_met_by_every_arm() {
+    let ([a, b], [ae, be], t) = half_ground(0.0);
+    assert!(t.held > 0.0 && t.chart.is_some(), "{t:?}");
+    let (sin, cos) = scx_num::fmath::sin_cos(30_f64.to_radians());
+    let seed = |x: f64, y: f64| {
+        let uv = [
+            Point2::new(cos * x + sin * y, cos * y - sin * x),
+            Point2::new(0.5 * (1.0 + x), 0.5 * (1.0 + y)),
+        ];
+        Seed::found(Point3::new(3.0 + x, 2.0 + y, 0.0), uv, Site::Interior)
+    };
+    let marched = |seeds: &[Seed], owes: bool| {
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let (s, e) = ([&a, &b], [&ae, &be]);
+        let end = [TouchEnd { owes, ..t }];
+        let (rule, aim) = (Rule::CERTIFIED, Some(Length::from_mm(RES)));
+        march(
+            s,
+            e,
+            seeds,
+            &[],
+            &[],
+            &end,
+            RES,
+            RES,
+            aim,
+            None,
+            false,
+            rule,
+            &mut budget,
+            &stop,
+        )
+        .map(|m| m.branches.len())
+    };
+    let (up, back) = (seed(0.0, 0.5), seed(-0.5, 0.0));
+    assert_eq!(marched(&[up, back], true), Ok(2));
+    assert_eq!(marched(&[up], false), Ok(1));
+    for one in [up, back] {
+        let refused = marched(&[one], true);
+        assert_eq!(refused, Err(SsiError::NodeArms { at: t.point }));
+    }
 }

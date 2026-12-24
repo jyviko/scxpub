@@ -21,7 +21,7 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::Surface;
 
 use super::super::sampled::turn;
-use super::{TouchEnd, ball_box, hessian_in_pieces, pieces};
+use super::{TouchEnd, ball_box, chart_box, hessian_in_pieces, pieces};
 
 /// A strip over the tangent plane at a point of the curve, its far end inside a stated end's disc,
 /// that one curve alone runs along (module docs).
@@ -90,8 +90,10 @@ impl Strip {
         let frame = [w, q, n];
         let g = gq.mid().abs();
         // the forms and their difference within `d` of the point, in pieces
+        // over boxes proved to hold all of either surface there
         let forms = |d: f64| {
-            let (ba, bb) = (ball_box(a, uv[0], d)?, ball_box(b, uv[1], d)?);
+            let ba = chart_box(a, uv[0], d, frame)?.over;
+            let bb = chart_box(b, uv[1], d, frame)?.over;
             let at = |s: &Surface, uv: Point2| {
                 hessian_in_pieces(s, ball_box(s, uv, round)?, [1; 2], frame).map(most)
             };
@@ -129,7 +131,8 @@ impl Strip {
         let (ha, hb, [ww, wq, qq]) = forms(1.25 * d)?;
         // the points over the strip are within the reach the forms hold over
         let tall = 0.5 * most(ha).max(most(hb)) * d * d + (gw.mag() + gq.mag()) * d + 2.0 * off;
-        if tall > 0.75 * d {
+        // and b's foot, `off` aside of the point at most, leaves its box over the strip
+        if tall > 0.75 * d || off > 0.25 * d {
             return None;
         }
         // b's foot stands `off` from a's: what that moves its height and slope at the point by

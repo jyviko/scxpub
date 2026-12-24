@@ -698,6 +698,8 @@ fn a_crossing_with_one_end_off_the_patch_is_refused_there() {
                 err: 1e-3,
                 by: 1e-3,
                 held: 0.0,
+                chart: None,
+                owes: false,
             });
         }
         let end = vs[4].p;

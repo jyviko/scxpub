@@ -112,6 +112,7 @@ use scx_surface::{Surface, SurfaceError};
 
 use crate::error::{Refusal, SingularKind, SsiError};
 pub use cover::{ball_cover, image_slack};
+use loops::Judged;
 use march::Rule;
 pub(crate) use march::solve4;
 use pieces::{CellStore, Keep, SideId, turned};
@@ -839,6 +840,8 @@ fn moved(
         .collect();
     let mut keep: Keep<'_> = store.map(|st| (st, [id(a, frame), id(b, frame)]));
     let stored = tube::stored(a, b);
+    // The stated node whose arms the march could not match with the curves that end there.
+    let mut unmatched: Option<Point3> = None;
     let mut here = |a: &Surface, b: &Surface| {
         // A rim stretch with a touch on it is answered by the along reading, decided before
         // the survey from the sides alone (row PF3007, `rim_curves::rim_stretch`): never
@@ -870,6 +873,9 @@ fn moved(
             // answer without it, or as a touch (row PF7015).
             Err(e @ (SsiError::Budget(_) | SsiError::Stopped | SsiError::Refuted { .. })) => Err(e),
             Err(e) if sampled => {
+                if let SsiError::NodeArms { at } = e {
+                    unmatched = Some(at);
+                }
                 // The pin's order: two NURBS patches traced against an implicit form fitted to
                 // one of them (`intersect_bodies` with its forms), then the curves along the
                 // sides with the marcher's, then its tangent curve pass where the march refused
@@ -1009,13 +1015,54 @@ fn moved(
     if let Some((l, [la, lb], off, _)) = local {
         let s = [&*la, &*lb];
         let (t, owed) = here(&la, &lb).map_err(|e| l.error(e))?;
+        // held to its arms where it was read, before its bounds are restated
+        if let Some(at) = unmatched {
+            by_arms(&t, at, &crossings, s, [ae, be], res, budget, stop).map_err(|e| l.error(e))?;
+        }
         let t = compacted(t, s, budget);
         let t = restated::restated(t, s, off, budget, stop)?;
         Ok((l.traced(t)?, owed))
     } else {
         let (t, owed) = here(a, b)?;
+        if let Some(at) = unmatched {
+            by_arms(&t, at, &crossings, [a, b], [ae, be], res, budget, stop)?;
+        }
         Ok((compacted(t, [a, b], budget), owed))
     }
+}
+
+/// Whether `t`, read after the march refused the arms of the stated node at `at`, may be answered:
+/// only where its curves cross the rim of the node's proved disc once by each arm that leads into
+/// the extents ([`march::by_each_arm`]). One that misses an arm, or has two curves by one, does not
+/// account for the crossings refused.
+// perf: the node's proof and its arms again, only after such a refusal.
+///
+/// # Errors
+///
+/// The refusal, [`SsiError::NodeArms`], where it does not; [`SsiError::Budget`] and
+/// [`SsiError::Stopped`].
+fn by_arms(
+    t: &Traced,
+    at: Point3,
+    crossings: &[RimCrossing],
+    s: [&Surface; 2],
+    e: [&Extent2d; 2],
+    res: Resolution,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(), SsiError> {
+    let zone = res.zone().mm();
+    let lines: Vec<Vec<Point3>> = t.branches.iter().map(Branch::through).collect();
+    for c in crossings {
+        if let &RimCrossing::Node { at: stated } = c
+            && let Some(end) = touch_end::stated_node(s, e, stated, zone, budget, stop)?
+            && (end.point - at).length() <= zone
+            && march::by_each_arm(s, e, &end, &lines, zone, budget, stop)
+        {
+            return Ok(());
+        }
+    }
+    Err(SsiError::NodeArms { at })
 }
 
 /// [`intersect`] in the frame the surfaces are given in; `stored` is the rounding of the
@@ -1763,14 +1810,14 @@ fn settled(
         // the survey with that error (the answer never depends on the budget).
         let mut ended: Option<SsiError> = None;
         let planned = {
-            let mut node = |at: Point3, size: f64, budget: &mut Budget| {
+            let mut node = |pair: &PiecePair, at: Point3, size: f64, budget: &mut Budget| {
                 // A refusal beside a proved corner end, where the nets are proved within the
                 // resolution of each other (row PF2542).
                 if ends
                     .iter()
                     .any(|o| touch_end::covered([a, b], o, at, size, res))
                 {
-                    return true;
+                    return Judged::Node;
                 }
                 // The pin's torus/cylinder tacnode (#30927): a square about its contact is
                 // the contact's, a touch end the four half-branches arrive at ([`tacnode`]).
@@ -1783,17 +1830,27 @@ fn settled(
                             {
                                 ends.push(t);
                             }
-                            return true;
+                            return Judged::Node;
                         }
                         Ok(None) => {}
                         Err(e) => {
                             ended.get_or_insert(e);
-                            return false;
+                            return Judged::Refused;
                         }
                     }
                 }
-                if touch_end::by_stated(&ends, at, size) {
-                    return true;
+                // A square over a stated node's disc is the node's once its pair is, which then owes
+                // the march's finding each of its arms ([`TouchEnd::takes`]).
+                let (uv, space) = ([pair.a.uv, pair.b.uv], [pair.a.bbox, pair.b.bbox]);
+                for t in &mut ends {
+                    match t.takes([a, b], uv, space, at, size) {
+                        Judged::Refused => {}
+                        Judged::Node => {
+                            t.owes = true;
+                            return Judged::Node;
+                        }
+                        Judged::Halve => return Judged::Halve,
+                    }
                 }
                 match touch_end([a, b], [ae, be], at, size, res, budget, stop) {
                     Ok(Some((t, touch_end::Contact::Crossing))) => {
@@ -1803,7 +1860,7 @@ fn settled(
                         {
                             ends.push(t);
                         }
-                        true
+                        Judged::Node
                     }
                     // A refusal beside a corner end the survey has not met yet: that corner,
                     // found from the knots, proved and kept as the node is when the survey
@@ -1817,13 +1874,13 @@ fn settled(
                             {
                                 ends.push(t);
                             }
-                            true
+                            Judged::Node
                         }
-                        None => false,
+                        None => Judged::Refused,
                     },
                     Err(e) => {
                         ended.get_or_insert(e);
-                        false
+                        Judged::Refused
                     }
                 }
             };

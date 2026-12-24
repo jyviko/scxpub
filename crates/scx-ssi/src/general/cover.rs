@@ -26,7 +26,6 @@ pub(crate) struct Chart {
     /// The box the plane's coordinates are proved a chart over.
     pub(crate) over: Extent2d,
     /// The box in it that holds every point over the disc.
-    #[allow(dead_code)] // read by the touch end's row, `PF7109`
     pub(crate) holds: Extent2d,
 }
 

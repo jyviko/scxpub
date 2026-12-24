@@ -50,6 +50,7 @@ use scx_algo::krawczyk::{Invert, krawczyk_region, solve4};
 use scx_num::budget::{Budget, Stop};
 use scx_num::domain::ParamDomain;
 use scx_num::extent2d::Extent2d;
+use scx_num::extent3d::Extent3d;
 use scx_num::fmath;
 use scx_num::interval::Ivl;
 use scx_num::vector2d::Point2;
@@ -60,7 +61,8 @@ use scx_surface::SurfaceError;
 
 use crate::error::SsiError;
 
-use super::cover::chart_box;
+use super::cover::{Chart, chart_box};
+use super::loops::Judged;
 use super::sampled::{Turn, turn};
 
 mod corner;
@@ -89,8 +91,16 @@ pub(crate) struct TouchEnd {
     pub(crate) by: f64,
     /// Within this distance of `point` the two surfaces are proved within the resolution of each
     /// other ([`passes`]): a crossing of an extent's side there is where the curve passes this
-    /// end, and a span from it to the end lies on both. Only at a stated node, 0 elsewhere.
+    /// end, and a span from it to the end lies on both. Its rim crosses the surfaces' curves four
+    /// times, once by each arm ([`four_ways`]). Only at a stated node, 0 elsewhere.
     pub(crate) held: f64,
+    /// The uv boxes that hold every point over that disc ([`chart_box`]), where no side of the
+    /// extents crosses it but those the end stands on: a square of the survey over them may be
+    /// left to the end ([`Self::takes`]).
+    pub(crate) chart: Option<[Extent2d; 2]>,
+    /// Whether a square was: the march then finds each of the end's arms, or refuses
+    /// ([`SsiError::NodeArms`]).
+    pub(crate) owes: bool,
 }
 
 impl TouchEnd {
@@ -98,7 +108,48 @@ impl TouchEnd {
     pub(crate) const fn swapped(self) -> Self {
         Self {
             uv: [self.uv[1], self.uv[0]],
+            chart: match self.chart {
+                Some([a, b]) => Some([b, a]),
+                None => None,
+            },
             ..self
+        }
+    }
+
+    /// Whether this end answers for the undecided square of middle `at` and size `size` in the pair
+    /// of pieces over `uv`, in the boxes `space`: only where the whole pair lies over the end's
+    /// proved disc, on the sheets the disc is proved on. A pair that holds more is halved first, and
+    /// what of it lies outside the disc is searched as any other.
+    ///
+    /// A curve over the disc is no loop, since the relative form keeps a direction of either sign
+    /// there ([`passes`]): both its ends are on the disc's rim or on the sides the end stands on. The
+    /// rim's four are the arms', and the march answers for each that leads into the extents
+    /// ([`Self::owes`]). None has both on those sides where an arm leads in: the sides leave the end
+    /// itself, and the curves lie in the two opposite sectors between the arms.
+    pub(crate) fn takes(
+        &self,
+        [a, b]: [&Surface; 2],
+        [ua, ub]: [Extent2d; 2],
+        space: [Extent3d; 2],
+        at: Point3,
+        size: f64,
+    ) -> Judged {
+        let Some([ca, cb]) = self.chart else {
+            return Judged::Refused;
+        };
+        if (self.point - at).length() + size > self.held {
+            return Judged::Refused;
+        }
+        // the piece's corners, whole periods on where a seam lies between it and the end
+        let over = |s: &Surface, chart: &Extent2d, piece: &Extent2d| {
+            in_extent(s, chart, piece.min())
+                .is_some_and(|p| chart.contains_point(p + (piece.max() - piece.min()), 0.0))
+        };
+        let near = |x: &Extent3d| x.max_distance_to_point(self.point) <= self.held;
+        if over(a, &ca, &ua) && over(b, &cb, &ub) && space.iter().all(near) {
+            Judged::Node
+        } else {
+            Judged::Halve
         }
     }
 }
@@ -240,26 +291,38 @@ pub(crate) fn stated_node(
         }
         TouchEnd { point: at, uv, ..t }
     };
-    Ok(passes(s, &t, end.point, res).map(|(by, held)| TouchEnd {
-        by: end.err.max(by),
-        held,
-        ..end
+    Ok(passes(s, &t, end.point, res).map(|(by, held, chart)| {
+        let end = TouchEnd {
+            by: end.err.max(by),
+            held,
+            ..end
+        };
+        let alone = held > 0.0 && (0..2).all(|k| sides_at_end(s[k], e[k], &chart[k], &end));
+        TouchEnd {
+            chart: alone.then_some(chart),
+            ..end
+        }
     }))
 }
 
-/// Whether the square of middle `at` and size `size` lies, all of it, in the proved disc of a stated
-/// node of `ends` ([`TouchEnd::held`]): it is then that node's, and makes no end of its own size.
-/// Over the disc the relative form keeps a direction of either sign ([`passes`]), so the planes'
-/// difference takes no value twice there: the touch the node stands for is the only one.
-pub(crate) fn by_stated(ends: &[TouchEnd], at: Point3, size: f64) -> bool {
-    ends.iter()
-        .any(|t| t.held > 0.0 && (t.point - at).length() + size <= t.held)
+/// Whether each side of the extent `e` of `s` that crosses the box `chart` passes the end `t`,
+/// within the reach a side is read at ([`super::march::NEAR`]).
+fn sides_at_end(s: &Surface, e: &Extent2d, chart: &Extent2d, t: &TouchEnd) -> bool {
+    let foot = e.clamp_point(chart.mid());
+    let near = |uv: Point2| (s.point(uv) - t.point).length() <= super::march::NEAR * t.err;
+    let u = [e.x_min(), e.x_max()]
+        .iter()
+        .all(|&x| x <= chart.x_min() || x >= chart.x_max() || near(Point2::new(x, foot.y)));
+    let v = [e.y_min(), e.y_max()]
+        .iter()
+        .all(|&y| y <= chart.y_min() || y >= chart.y_max() || near(Point2::new(foot.x, y)));
+    u && v
 }
 
 /// How far from `at` the surfaces' curve passes at most, by the crossing tangency `t` beside it,
-/// and how far about `at` the surfaces are proved within `res` of each other;
-/// `None` where they are not proved within `res` of each other over the whole of that distance
-/// about `t`, or a term is not enclosed.
+/// how far about `at` the surfaces are proved within `res` of each other, and the uv boxes that
+/// hold all of both over that disc; `None` where they are not proved within `res` of each other
+/// over the whole of that distance about `t`, or a term is not enclosed.
 ///
 /// Over the common tangent plane at `t` the heights differ by `f`: `f = g` there, `g` at most the
 /// gap, its gradient at most `m`, the tangent of the planes' angle, and its Hessian the relative
@@ -267,12 +330,22 @@ pub(crate) fn by_stated(ends: &[TouchEnd], at: Point3, size: f64) -> bool {
 /// a direction of either sign, `w^T H w` at least `l` in size over the enclosure, so along the one
 /// against `g` it holds that `|f|` would be under `g + m x - l x^2 / 2`, and `f` changes sign by
 /// `x = (m + sqrt(m^2 + 2 l g)) / l`: the curve passes there, on a hyperbola where `g` is not 0.
-/// `f` is at most `g + m d + |H| d^2 / 2` over the whole disc.
+/// `f` is at most `g + m d + |H| d^2 / 2` over the whole disc. `b`'s foot may stand the gap aside
+/// of `a`'s, which moves its height and slope by its own form over the gap.
+///
+/// The forms are enclosed over uv boxes proved to hold all of either surface over the disc
+/// ([`chart_box`]), and the disc is none where the surfaces' curves are not proved to cross its rim
+/// four times ([`four_ways`]).
 ///
 /// Each form is enclosed over the disc in pieces ([`pieces`]) and hulled: over the whole of it at
 /// once the partials' turn alone, 0.055 either way on a round of radius 0.25, widens a curvature
 /// of 4 by 0.7, where the two surfaces' differ by 0.54 and the form itself moves by 1e-3.
-fn passes([a, b]: [&Surface; 2], t: &TouchEnd, at: Point3, res: f64) -> Option<(f64, f64)> {
+fn passes(
+    [a, b]: [&Surface; 2],
+    t: &TouchEnd,
+    at: Point3,
+    res: f64,
+) -> Option<(f64, f64, [Extent2d; 2])> {
     let (ta, tb) = (turn(a, t.uv[0])?, turn(b, t.uv[1])?);
     let e1 = Vec3::from(ta.su.normalized()?);
     let frame = [e1, ta.n.cross(e1), ta.n];
@@ -282,16 +355,23 @@ fn passes([a, b]: [&Surface; 2], t: &TouchEnd, at: Point3, res: f64) -> Option<(
     let sin = Ivl::from(ta.n.cross(tb.n).length() + 16.0 * f64::EPSILON);
     let slope = sin / (one - sin * sin).sqrt();
     let off = Ivl::from((at - t.point).length()) + gap;
-    // The forms within `d` of the tangency, each over its box in `n` pieces: `a`'s, `b`'s and
-    // their difference.
-    let forms = |d: f64, [na, nb]: [[u32; 2]; 2]| {
-        let ha = hessian_in_pieces(a, ball_box(a, t.uv[0], d)?, na, frame)?;
-        let hb = hessian_in_pieces(b, ball_box(b, t.uv[1], d)?, nb, frame)?;
+    // The boxes over the disc of `d` about the tangency, each foot up to the gap aside of it.
+    let charts = |d: f64| {
+        let reach = (Ivl::from(d) + gap).hi;
+        Some([
+            chart_box(a, t.uv[0], reach, frame)?,
+            chart_box(b, t.uv[1], reach, frame)?,
+        ])
+    };
+    // The forms over such boxes, each in `n` pieces: `a`'s, `b`'s and their difference.
+    let forms = |[ca, cb]: &[Chart; 2], [na, nb]: [[u32; 2]; 2]| {
+        let ha = hessian_in_pieces(a, ca.over, na, frame)?;
+        let hb = hessian_in_pieces(b, cb.over, nb, frame)?;
         Some((ha, hb, [ha[0] - hb[0], ha[1] - hb[1], ha[2] - hb[2]]))
     };
     // The least size of `w^T H w` along the principal directions of `h`, where they differ in
     // sign, and the distance by which `f` has then changed sign, `h` holding over it.
-    let turned = |h: [Ivl; 3]| {
+    let turned = |h: [Ivl; 3], slope: Ivl| {
         let [m11, m12, m22] = h.map(Ivl::mid);
         // the principal directions, any two square to each other being good enough
         let angle = 0.5 * fmath::atan2(2.0 * m12, m11 - m22);
@@ -302,6 +382,7 @@ fn passes([a, b]: [&Surface; 2], t: &TouchEnd, at: Point3, res: f64) -> Option<(
         let least = p.lo.min(-q.hi);
         (least > 0.0).then(|| {
             let l = Ivl::from(least);
+            let gap = gap * (one + slope);
             let by = (slope + (slope * slope + two * l * gap).sqrt()) / l;
             (least, by.hi)
         })
@@ -312,24 +393,96 @@ fn passes([a, b]: [&Surface; 2], t: &TouchEnd, at: Point3, res: f64) -> Option<(
     };
     // Where to enclose them: a quarter past what the forms at the tangency give, a guess that
     // the enclosure there then proves or does not.
-    let (ha, hb, h) = forms(off.hi, [[1; 2]; 2])?;
-    let (least, by) = turned(h)?;
+    let (ha, hb, h) = forms(&charts(off.hi)?, [[1; 2]; 2])?;
+    let (least, by) = turned(h, slope + most(hb) * gap)?;
     let d = off.hi.max(1.25 * by);
     // perf: up to `PIECES` enclosures a parameter of each surface per stated node: 10 or so of a
     // round of radius 0.25, one where a surface turns little over the disc.
+    let over = charts(d)?;
     let n = [
-        pieces(&ta, ball_box(a, t.uv[0], d)?, most(ha).hi, least),
-        pieces(&tb, ball_box(b, t.uv[1], d)?, most(hb).hi, least),
+        pieces(&ta, over[0].over, most(ha).hi, least),
+        pieces(&tb, over[1].over, most(hb).hi, least),
     ];
-    let (own, _, h) = forms(d, n)?;
-    let (_, by) = turned(h).filter(|(_, by)| *by <= d)?;
+    let (own, other, h) = forms(&over, n)?;
+    let slope = slope + most(other) * gap;
+    let (_, by) = turned(h, slope).filter(|(_, by)| *by <= d)?;
     let (wide, x) = (Ivl::from(d), Ivl::from(by));
-    let part = gap + slope * wide + most(h) * wide * wide / two;
+    let part = gap * (one + slope) + slope * wide + most(h) * wide * wide / two;
     // from `at` to the curve's point: across the plane, and up `a` over it
     let far = off + x + most(own) * x * x / two;
     // the disc is about the tangency: what of it lies about `at`
     let held = (wide - off).lo.max(0.0);
-    (part.hi <= res).then_some((far.hi, held))
+    // about `at`, `off` from where the terms are read; the rim's points, on the surfaces, stand
+    // over the plane's between nine tenths of `held` and `held`
+    let m = slope + most(h) * off;
+    let g = gap * (one + slope) + m * off;
+    let low = (slope + most(own) * wide).hi <= 0.4;
+    let held = if low && four_ways(h, g, m, 0.9 * held) {
+        held
+    } else {
+        0.0
+    };
+    (part.hi <= res).then_some((far.hi, held, over.map(|c| c.holds)))
+}
+
+/// Whether the zeros of a function `f` over the plane cross every circle about the origin from `r`
+/// to `r / 0.9` exactly four times: `f` is at most `g` at the origin, its gradient at most `m`, and
+/// its Hessian in `h` over the disc.
+///
+/// Round the square of directions `(1, t)`, `(-t, 1)`, `(-1, -t)`, `(t, -1)`, over each short range
+/// of `t` either `f` has one sign, or it only grows or only falls along the circle. Between two
+/// ranges of a sign it then has one zero where the signs differ and none where they do not.
+fn four_ways([h11, h12, h22]: [Ivl; 3], g: Ivl, m: Ivl, r: f64) -> bool {
+    const SIDE: u32 = 32;
+    if r.is_nan() || r <= 0.0 {
+        return false;
+    }
+    let sign = |x: Ivl| i32::from(x.lo > 0.0) - i32::from(x.hi < 0.0);
+    let (zero, one, half, r) = (Ivl::from(0.0), Ivl::from(1.0), Ivl::from(0.5), Ivl::from(r));
+    let within = |x: Ivl| Ivl {
+        lo: -x.hi,
+        hi: x.hi,
+    };
+    let knot = |k: u32| 2.0 * f64::from(k) / f64::from(SIDE) - 1.0;
+    // each range's sign of `f`, and of its derivative along the circle, 0 where not proved
+    let mut round = Vec::new();
+    for turn in 0..4 {
+        for k in 0..SIDE {
+            let t = Ivl {
+                lo: knot(k),
+                hi: knot(k + 1),
+            };
+            let (x, y) = match turn {
+                0 => (one, t),
+                1 => (zero - t, one),
+                2 => (zero - one, zero - t),
+                _ => (t, zero - one),
+            };
+            let (xx, yy, xy) = (x.square(), y.square(), x * y);
+            let size = one + t.square();
+            let f = half * (h11 * xx + h22 * yy) + h12 * xy + within((g / (r * r) + m / r) * size);
+            let along = (h22 - h11) * xy + h12 * (xx - yy) + within(m / r * size);
+            round.push((sign(f), sign(along)));
+        }
+    }
+    let Some(start) = round.iter().position(|(f, _)| *f != 0) else {
+        return false;
+    };
+    round.rotate_left(start);
+    let first = round.first().map_or(0, |(f, _)| *f);
+    let (mut last, mut way, mut changes) = (first, 0, 0);
+    for (f, along) in round.into_iter().skip(1).chain([(first, 0)]) {
+        if f == 0 {
+            if along == 0 || way == -along {
+                return false;
+            }
+            way = along;
+        } else {
+            changes += u32::from(f != last);
+            (last, way) = (f, 0);
+        }
+    }
+    changes == 4
 }
 
 /// The most pieces along a parameter that [`pieces`] asks for: a normal that needs more turns too
@@ -431,6 +584,8 @@ fn contact_at(
         err: reach,
         by: reach,
         held: 0.0,
+        chart: None,
+        owes: false,
     };
     Some((end, contact([a, b], [ua, ub])))
 }
@@ -459,6 +614,8 @@ fn corner_at(
         err: reach,
         by: reach,
         held: 0.0,
+        chart: None,
+        owes: false,
     };
     Some((end, k.contact(reach)))
 }
@@ -937,6 +1094,8 @@ fn four(sectors: &Sectors, points: &[(Vec3, f64)]) -> bool {
 /// move the point by at most `reach` are the ellipse `dᵀ G d <= reach²`, whose box has the
 /// half sides `reach sqrt(g22 / det G)` along `u` and `reach sqrt(g11 / det G)` along `v`;
 /// twice those for the second order over the box. `None` where `s` has no normal at `uv`.
+/// It is a guess: a surface whose parameters slow down by more than half on the way out leaves it
+/// ([`chart_box`] proves its own box).
 ///
 /// Each half side is at most `reach / least`, `least` the parameters' least stretch (the
 /// ellipse's longest half axis), which an earlier square box took along both: on a surface
