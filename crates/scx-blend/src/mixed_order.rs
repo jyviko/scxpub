@@ -127,6 +127,26 @@ fn chain_of(plan: &Plan, e: EdgeId) -> Option<usize> {
         .position(|c| c.chain().links().iter().any(|l| l.covers(e)))
 }
 
+/// The edges of `plan`'s chains, those of chains that meet at a corner together: the groups
+/// each decided from its own corners (module docs).
+pub(crate) fn groups(plan: &Plan) -> Vec<Vec<EdgeId>> {
+    let n = plan.chains().len();
+    let mut sets = Sets::new(n);
+    for corner in plan.corners() {
+        let chains: Vec<usize> = (corner.blended().iter())
+            .filter_map(|&e| chain_of(plan, e))
+            .collect();
+        sets.join_all(&chains);
+    }
+    let mut out = vec![Vec::new(); n];
+    for (i, c) in plan.chains().iter().enumerate() {
+        if let Some(edges) = out.get_mut(sets.of(i)) {
+            edges.extend(c.chain().links().iter().map(crate::chain::Link::sole));
+        }
+    }
+    out
+}
+
 /// Sets of `0..n`, each named by its least member.
 struct Sets(Vec<usize>);
 

@@ -1582,6 +1582,7 @@ fn ran_on_out(
             tv,
             on,
             |e| ask.rims.is_asked(e),
+            |v| ask.rims.meets(r.sole(), v),
             budget,
             ask.stop,
         )
