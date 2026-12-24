@@ -6556,14 +6556,14 @@ mod node_tests {
         }
     }
 
-    /// Two bowls that differ by `x y / 500`, 10 up, one cut off at `y = 0`: their rounding hides how
+    /// Two bowls that differ by `x y / 250`, 10 up, one cut off at `y = 0`: their rounding hides how
     /// they cross to some 1e-5 from the node, and the arm to `y < 0` is a coincidence past the edge by
     /// then. It is shown out from there on: no arm, not undecided.
     #[test]
     fn an_arm_straight_out_of_two_that_bend_alike_is_no_arm() {
         let (bowl, near) = (
             raised(0.25, 0.0, 0.25, 10.0),
-            raised(0.25, 0.002, 0.25, 10.0),
+            raised(0.25, 0.004, 0.25, 10.0),
         );
         let (cut, whole) = (above(0.0), above(-1.0));
         for arms in [
