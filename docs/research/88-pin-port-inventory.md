@@ -155258,3 +155258,14 @@ A saved blend face is a plain net; scx's own blend evaluates as a net too, with 
 - **Not built.** A spoke bowed into the triangle: the hull holds it, its own support then stands in it, and the end is refused.
 
 sampled: none new. retries: none. pin-shape: none.
+## PF7800 slice 3 as built (12-24): a face moves with the rounds that end on ball corners
+
+- Case: solidcore #33597 (its #3755), row PF7929: a block's top moved, its rim rounded over upright rounds of the same radius or nearly. Refused, `Chain`.
+- A ball where a chain's rounds meet comes off with the rounds on the moved face. Beside a round that stays it was the blend of the edge between that round
+  and the moved face, and is made again there; beside none, the blend of its rounds' edges makes it at their corner. The upright rounds stay and run on.
+- The pin (c72e97cac7): right on the rim rows, 38 to 53G. At one corner of a cube it builds upright 3 with 2 and 2, and 2 with 1 and 1; it refuses three equal
+  rounds, and every corner whose upright round is not the largest or whose top rounds differ. With every face a net it refuses all of them.
+- scx builds the same, and three equal rounds as well (beyond the pin, by closed form), between walls at 60 and 110 degrees and turned in space too; the rest
+  is refused by name.
+- A body that has lost its balls passes the Full check, 107.46 mm3 too large a corner: only the closed forms tell. Every test here has one.
+- Tests: `offset_ball_corners.rs`, `offset_mitred_groups.rs`. Sampled: none. Retries: none.
