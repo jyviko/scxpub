@@ -536,7 +536,9 @@ pub(super) trait Rules: Sized {
     /// A crossing node proved in a group of node squares with box `bbox` wider than the
     /// tolerance (row PF2513, [`Cell::node_arcs`]): the node's point in the cell's uv where
     /// the rules prove a common tangency of the two surfaces whose relative curvature is
-    /// indefinite inside `bbox`; `None` where they prove none.
+    /// indefinite inside `bbox`, and how far past `bbox` the surface's point there lies at
+    /// most; `None` where they prove none. The point lies in the cell itself, its edges
+    /// with it: the chords to it are bounded by the cell's second partials.
     ///
     /// # Errors
     ///
@@ -547,7 +549,7 @@ pub(super) trait Rules: Sized {
         _bbox: &Extent3d,
         _budget: &mut Budget,
         _stop: &Stop,
-    ) -> Result<Option<Point2>, Halt<Self::Error>> {
+    ) -> Result<Option<(Point2, f64)>, Halt<Self::Error>> {
         Ok(None)
     }
 
@@ -1447,6 +1449,10 @@ pub(super) struct ArcOut {
     net: f64,
     /// The surface's second-partial bound over its cell.
     d2: f64,
+    /// Its cell, in uv: `d2` bounds a chord's sag only where both its ends lie in it. Past an
+    /// edge that is a knot line the surface may run at another speed, and a chord over the
+    /// line is off it to the first order of its length, whatever the second partials are.
+    cell: Extent2d,
 }
 
 /// A bound of the sag from the surface of its uv chord from `a` to `b`, by `d2` the
@@ -2912,7 +2918,9 @@ impl<R: Rules> Cell<'_, R> {
                     }
                 }
             }
-            let at = proved.unwrap_or_else(|| self.uv_at(st));
+            let at = proved.map_or_else(|| self.uv_at(st), |(at, _)| at);
+            // A proved node's place may lie past the box by its rounding.
+            let err = proved.map_or(err, |(_, past)| up(err + past));
             let key = PortKey {
                 cell: self.id,
                 horizontal: false,
@@ -2941,6 +2949,7 @@ impl<R: Rules> Cell<'_, R> {
                     sag: 0.0,
                     net: chord_net(uv, at, self.d2),
                     d2: self.d2,
+                    cell: self.uv,
                 });
             }
         }
@@ -3632,6 +3641,7 @@ impl<R: Rules> Cell<'_, R> {
             sag,
             net,
             d2: self.d2,
+            cell: self.uv,
         })
     }
 
@@ -4214,12 +4224,13 @@ pub(super) enum LinkHalt<E> {
     Rule(E),
 }
 
-/// A crossing node proved at a crowd of ports: its uv, and a bound of how far in space the
-/// crowd's points lie from it.
+/// A crossing node proved at a crowd of ports: its uv, a bound of how far in space the
+/// crowd's points lie from its point there, and which of the proof's nodes it is.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct ProvedNode {
     pub(super) uv: Point2,
     pub(super) far: f64,
+    pub(super) id: usize,
 }
 
 /// What proves the nodes [`link_at_nodes`] joins crowds to.
@@ -4229,9 +4240,17 @@ pub(super) trait NodeProof {
     /// The crossing node whose reach holds the points `uvs`; `None` where none is proved.
     fn node(&mut self, uvs: &[Point2]) -> Result<Option<ProvedNode>, Self::Error>;
 
+    /// `node` placed at `uv` instead, where the surface's point there is the node's to its
+    /// rounding, `far` raised by the step; `None` where it is another point.
+    fn placed(&self, node: &ProvedNode, uv: Point2) -> Option<ProvedNode>;
+
     /// Whether the chains that end at `node`, each its vertices outward from it, lie one in
     /// each of the four sectors about it that hold one branch each.
-    fn one_each(&self, node: &ProvedNode, arms: &[Vec<(Point2, f64)>]) -> bool;
+    fn one_each(
+        &mut self,
+        node: &ProvedNode,
+        arms: &[Vec<(Point2, f64)>],
+    ) -> Result<bool, Self::Error>;
 }
 
 /// [`link`], where the crossings no pairing tells apart may be a crossing node's (row
@@ -4243,7 +4262,10 @@ pub(super) trait NodeProof {
 /// node by chords, as [`Cell::node_arcs`] joins a group's crossings inside a piece. Every
 /// point of a chord is within its port's distance from the node of the port, a point of the
 /// zero set to its own bound: the chord's bound is the two together, and goes into the
-/// branch's. The node must lie inside the extent, and the chains that end at it lie one in
+/// branch's. A chord's sag from the surface is bounded by its own cell's second partials, so
+/// the node must lie in the cell of every arc joined to it, their common corner or edge
+/// where it is proved to its rounding there ([`NodeProof::placed`]): one past a cell's edge
+/// keeps the crowd refused. The node must lie inside the extent, and the chains that end at it lie one in
 /// each sector the proof gives ([`NodeProof::one_each`]): a missing branch, or a fifth end,
 /// keeps the crowd refused, as does a node not proved.
 ///
@@ -4265,7 +4287,15 @@ pub(super) fn link_at_nodes<N: NodeProof>(
             .collect();
         let points: Vec<Point2> = places.iter().map(|p| p.0).collect();
         let proved = proof.node(&points).map_err(LinkHalt::Rule)?;
-        let Some(at) = proved.filter(|n| !on_rim(ne, touched, n.uv)) else {
+        let placed = proved.and_then(|n| {
+            let uv = shared_cell(arcs, crowd)?.clamp_point(n.uv);
+            if uv == n.uv {
+                Some(n)
+            } else {
+                proof.placed(&n, uv)
+            }
+        });
+        let Some(at) = placed.filter(|n| !on_rim(ne, touched, n.uv)) else {
             return Err(LinkHalt::Stall(crowd.stall));
         };
         let reach = places.iter().fold(0.0_f64, |m, (p, s, _)| {
@@ -4299,25 +4329,60 @@ pub(super) fn link_at_nodes<N: NodeProof>(
                 arms.push(c.verts.iter().rev().copied().collect());
             }
         }
-        if !proof.one_each(&at, &arms) {
+        if !proof.one_each(&at, &arms).map_err(LinkHalt::Rule)? {
             return Err(LinkHalt::Stall(stall));
         }
     }
     Ok(out)
 }
 
+/// The vertices a chord to the crowd's node replaces or starts from at the end `end` of `a`:
+/// the arc's tip there and the vertex beside it.
+fn tip_of(a: &ArcOut, end: usize) -> (usize, usize) {
+    let last = a.verts.len().saturating_sub(1);
+    if end == 0 {
+        (0, last.min(1))
+    } else {
+        (last, last.saturating_sub(1))
+    }
+}
+
+/// The uv box, of no width where cells only share an edge or a corner, that lies in the cell
+/// of every arc [`join_crowd`] draws a chord for; `None` where there is none, or where a
+/// chord would start outside its arc's cell.
+fn shared_cell(arcs: &[ArcOut], crowd: &Crowd) -> Option<Extent2d> {
+    let mut shared: Option<Extent2d> = None;
+    for a in arcs {
+        for (end, port) in a.ports.iter().enumerate() {
+            let (tip, near) = tip_of(a, end);
+            let start = if crowd.nodes.contains(port) {
+                near
+            } else if crowd.ports.contains(port) {
+                tip
+            } else {
+                continue;
+            };
+            let &(from, _) = a.verts.get(start)?;
+            if !a.cell.contains_point(from, 0.0) {
+                return None;
+            }
+            shared = Some(match shared {
+                Some(s) => s.intersect(a.cell)?,
+                None => a.cell,
+            });
+        }
+    }
+    shared
+}
+
 /// Joins the ports of `crowd` to the node `at`, named `key`, by chords, and ends the chords
-/// of the pieces' own node squares there at it ([`link_at_nodes`]).
+/// of the pieces' own node squares there at it ([`link_at_nodes`]). Every chord lies in its
+/// arc's cell ([`shared_cell`]).
 fn join_crowd(arcs: &mut Vec<ArcOut>, crowd: &Crowd, key: PortKey, at: &ProvedNode) {
     let mut chords = Vec::new();
     for a in arcs.iter_mut() {
         for end in 0..2 {
-            let last = a.verts.len().saturating_sub(1);
-            let (tip, near) = if end == 0 {
-                (0, last.min(1))
-            } else {
-                (last, last.saturating_sub(1))
-            };
+            let (tip, near) = tip_of(a, end);
             let (Some(port), Some(&(uv, err)), Some(&(from, bound))) =
                 (a.ports.get_mut(end), a.verts.get(tip), a.verts.get(near))
             else {
@@ -4337,6 +4402,7 @@ fn join_crowd(arcs: &mut Vec<ArcOut>, crowd: &Crowd, key: PortKey, at: &ProvedNo
                     sag: 0.0,
                     net: chord_net(uv, at.uv, a.d2),
                     d2: a.d2,
+                    cell: a.cell,
                 });
             }
         }

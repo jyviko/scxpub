@@ -738,18 +738,32 @@ impl Rules for FieldRules<'_> {
 
     /// The common tangency [`touch_end`] proves from the group's box (its middle and its
     /// diagonal, at the floor), where the surfaces cross there and the point lies in the
-    /// box: its parameters on the net side.
+    /// box: its parameters on the net side, moved onto the cell's edge where they lie past it
+    /// and the surface's point there is the same to its rounding.
     fn wide_node(
         &self,
-        _cell: &Cell<'_, Self>,
+        cell: &Cell<'_, Self>,
         bbox: &Extent3d,
         budget: &mut Budget,
         stop: &Stop,
-    ) -> Result<Option<Point2>, Halt<SsiError>> {
-        Ok(self
-            .crossing(bbox, budget, stop)?
+    ) -> Result<Option<(Point2, f64)>, Halt<SsiError>> {
+        let found = self.crossing(bbox, budget, stop)?;
+        Ok(found
             .filter(|t| bbox.contains_point(t.point, 0.0))
-            .and_then(|t| t.uv.first().copied()))
+            .and_then(|t| {
+                let [uv, _] = t.uv;
+                let at = cell.uv.clamp_point(uv);
+                let p = self.ns.point(at);
+                if at != uv && (p - self.ns.point(uv)).length() > touch_end::rounding(p) {
+                    return None;
+                }
+                let past = if bbox.contains_point(p, 0.0) {
+                    0.0
+                } else {
+                    up((p - t.point).length() + touch_end::rounding(p))
+                };
+                Some((at, past))
+            }))
     }
 
     /// The common tangency [`touch_end`] proves from the square's box, where the surfaces
@@ -885,22 +899,41 @@ impl NodeProof for CrowdNodes<'_> {
             return Ok(None);
         };
         let far = (points.iter()).fold(0.0_f64, |m, p| m.max((*p - t.point).length()));
+        let id = self.ends.len();
         self.ends.push(t);
-        Ok(t.uv.first().map(|&uv| ProvedNode {
-            uv,
-            // The computed points stand for the surface's to the march's rounding of them.
-            far: up(far + touch_end::rounding(t.point)),
-        }))
+        let [uv, _] = t.uv;
+        // From the net's own point there, where the chords end; the computed points stand for
+        // the surface's to the march's rounding of them.
+        let own = (ns.point(uv) - t.point).length();
+        let far = up(far + own + touch_end::rounding(t.point));
+        Ok(Some(ProvedNode { uv, far, id }))
     }
 
-    fn one_each(&self, node: &ProvedNode, arms: &[Vec<(Point2, f64)>]) -> bool {
+    fn placed(&self, node: &ProvedNode, uv: Point2) -> Option<ProvedNode> {
         let [ns, _] = self.s;
-        let arms: Vec<Vec<(Point3, f64)>> = (arms.iter())
-            .map(|a| a.iter().map(|&(uv, err)| (ns.point(uv), err)).collect())
+        let p = ns.point(uv);
+        let step = (p - ns.point(node.uv)).length();
+        let slack = touch_end::rounding(p);
+        (step <= slack).then(|| ProvedNode {
+            uv,
+            far: up(node.far + step + slack),
+            ..*node
+        })
+    }
+
+    fn one_each(
+        &mut self,
+        node: &ProvedNode,
+        arms: &[Vec<(Point2, f64)>],
+    ) -> Result<bool, SsiError> {
+        let [ns, _] = self.s;
+        let arms: Vec<Vec<touch_end::ArmPoint>> = (arms.iter())
+            .map(|a| a.iter().map(|&(uv, err)| (uv, ns.point(uv), err)).collect())
             .collect();
-        (self.ends.iter())
-            .find(|t| t.uv.first() == Some(&node.uv))
-            .is_some_and(|t| touch_end::one_each(self.s, self.e, t, node.far, &arms))
+        let Some(end) = self.ends.get(node.id) else {
+            return Ok(false);
+        };
+        touch_end::one_each(self.s, self.e, end, node.far, &arms, self.budget, self.stop)
     }
 }
 
