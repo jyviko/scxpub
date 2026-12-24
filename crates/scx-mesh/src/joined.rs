@@ -15,11 +15,15 @@
 //! facets of the solidcore pin keep the two shells.)
 //!
 //! [`apart`] decides this from the mesh alone, before any body is made:
-//! - **Solids that share material**: one's surface crosses the other's, or one lies whole inside
-//!   the other and not in a cavity of it, or they lie on each other, one solid twice. Solids that
-//!   only touch do not, nor one in a cavity of another. Where nothing else takes the mesh apart, those
-//!   keep the path of a mesh without overlaps; else every solid of it is made on its own.
-//! - **Touching** is a triangle of each within the resolution of the other.
+//! - **Solids that share material** are joined: one's surface crosses the other's, or one lies
+//!   whole inside the other and not in a cavity of it, or they lie on each other, one solid twice.
+//! - **Solids that touch** are joined too (row `PF8083`): two parts that stand on each other are one
+//!   solid, with no face left between them. Kept apart, the body would have both faces there. Where
+//!   they meet along a line or at a point the union leaves both as they are. Solids clear of all
+//!   others, or in a cavity of another and clear of its wall, keep the path of a mesh without
+//!   overlaps where nothing else takes the mesh apart.
+//! - **Touching** is a triangle of each that cannot be shown to lie beyond the resolution of the
+//!   other. It only picks the pairs handed to the union, which decides what they have in common.
 //! - **Whose is a cavity.** The smallest solid that holds it whole. One that crosses a solid and
 //!   lies whole in no other is refused ([`MeshRefusal::ShellsCross`]); where it crosses one and
 //!   lies whole in another, it is the other's, and the solid it crosses is joined to that one.
@@ -116,7 +120,7 @@ pub(crate) fn put_together<T>(
     })
 }
 
-/// The solids of the closed `mesh`, by their least triangle, where two of them share material or
+/// The solids of the closed `mesh`, by their least triangle, where two of them share material or touch, or
 /// a cavity touches another shell (see the module); `None` where none do. `turned` are the triangles a needle
 /// was turned for, `zone` the resolution.
 pub(crate) fn apart(
@@ -137,14 +141,14 @@ pub(crate) fn apart(
             .collect()
     };
     let (solids, cavities) = (facing(true), facing(false));
-    let pairs = meeting(&found, &solids, budget)?;
+    let slack = Slack::of(mesh, zone);
+    let pairs = meeting(&found, &solids, slack.touch, budget)?;
     if cavities.is_empty() && pairs.is_empty() {
         return Ok(None);
     }
     let paired: BTreeSet<usize> = pairs.iter().flat_map(|&(a, b)| [a, b]).collect();
     let from: Vec<usize> = cavities.iter().copied().chain(paired).collect();
     let every: Vec<usize> = (0..found.members.len()).collect();
-    let slack = Slack::of(mesh, zone);
     let met = met_shells(
         mesh,
         &near,
@@ -154,11 +158,7 @@ pub(crate) fn apart(
         budget,
         stop,
     )?;
-    let mut any = met
-        .iter()
-        .take(cavities.len())
-        .flat_map(BTreeMap::values)
-        .any(|b| b.touches);
+    let mut any = met.iter().flat_map(BTreeMap::values).any(|b| b.touches);
     let shells = Shells {
         mesh,
         found: &found,
@@ -178,10 +178,11 @@ pub(crate) fn apart(
         .map(Some)
 }
 
-/// The pairs of `solids` whose boxes meet, each once.
+/// The pairs of `solids` whose boxes are within `touch` of each other, each once.
 fn meeting(
     found: &Components,
     solids: &[usize],
+    touch: f64,
     budget: &mut Budget,
 ) -> Result<Vec<(usize, usize)>, MeshError> {
     if solids.len() < 2 {
@@ -199,7 +200,7 @@ fn meeting(
     let mut space = Overlaps::new();
     let mut pairs = Vec::new();
     for (&a, bounds) in ids.iter().zip(&boxes) {
-        let hits = tree.overlapping_in(bounds, 0.0, &mut space);
+        let hits = tree.overlapping_in(bounds, touch, &mut space);
         charge(budget, hits.len())?;
         let later = hits.iter().filter_map(|&k| ids.get(k)).filter(|&&b| b > a);
         pairs.extend(later.map(|&b| (a, b)));
