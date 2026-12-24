@@ -799,9 +799,26 @@ pub(crate) struct Flats {
     /// Each NURBS face read so far and the chain that asked first, with its plane where one
     /// was proved.
     read: BTreeMap<FaceId, (usize, Option<Plane>)>,
+    /// Nets read on planes given for them ([`Self::given`]), each with its natural normal.
+    given: BTreeMap<FaceId, Plane>,
 }
 
 impl Flats {
+    /// The planes `nets` were read on by a section ([`crate::on_edge::Touch::nets`]), whether or not
+    /// geometry is promoted: what else is asked of those faces is read on the same ones.
+    pub(crate) fn given(nets: &[(FaceId, Point3, Vec3)]) -> Self {
+        let plane = |&(face, at, normal): &(FaceId, Point3, Vec3)| match crate::own_plane::surface(
+            at, normal,
+        )? {
+            Surface::Plane(p) => Some((face, p)),
+            _ => None,
+        };
+        Self {
+            given: nets.iter().filter_map(plane).collect(),
+            ..Self::default()
+        }
+    }
+
     /// The plane `face`'s surface is, for `chain`: a plane as it is, or a NURBS surface
     /// proved within the approximation tolerance of one, on the net's own side, over the
     /// face's uv box (clipped to the surface's own domain): the face may be put on it
@@ -827,6 +844,9 @@ impl Flats {
         }
         // promotion (PF6194): with it disabled a NURBS face is not read as a plane, so
         // nothing is flattened and each caller keeps its own route or refusal
+        if let Some(p) = self.given.get(&face) {
+            return Ok(Some(*p));
+        }
         if !matches!(s, Surface::Nurbs(_)) || !cx.promotes() {
             return Ok(None);
         }

@@ -360,6 +360,9 @@ pub(crate) struct Touch {
     /// How far the surfaces the round is built on are from the faces' own, at most, together: nets
     /// read as planes, and an end net continued. Counted by [`crate::outline`] only.
     pub(crate) carried: f64,
+    /// The nets among a straight edge's two faces, each with a point and the natural unit normal
+    /// of the plane the section is read on (row `PF7782`). Read by [`crate::outline`] only.
+    pub(crate) nets: Vec<(FaceId, Point3, Vec3)>,
     pub(crate) off: FaceId,
     pub(crate) onto: FaceId,
     /// The far edge the ball touches.
@@ -1370,6 +1373,7 @@ fn taken(
         kept_as: s_kept,
         promoted,
         carried: 0.0,
+        nets: Vec::new(),
         off,
         onto,
         far,

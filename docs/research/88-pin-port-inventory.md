@@ -160544,5 +160544,12 @@ NURBS twin. It builds now, 7783.013723 as the pin and the closed form, in Prove 
   clean, and the chain's ball stands still on the cylinder just cut. That is `Touching` too, with the cause `StandsStill`:
   the bare trace refusal named an edge and a face of the cut body, which the caller does not have. Only a stand-still on
   such a cylinder is renamed. Held by `arcs_used_up::blends_on_nets_meet_as_on_the_ball_they_are_where_promoted`, unchanged.
+- The refusal had hidden another fault (from PF6593's recesses): with promotion off no band is read on a net, so a round kept
+  on a net's far edge beside a recess ended with its edge and said nothing, 115.179 taken for 121.682. `insert::kept_over_foot`
+  reads the walls' feet on the very planes its section is read on (`Touch::nets`, through the asked edge's line) and refuses it
+  by name (`IntoMaterial`). A plane through other corners may lean along the edge by 6e-9, and then no band is read (t2 1270K);
+  a band not read on a face that has a wall's foot is refused too (`WallFoot`), never taken as clear. With promotion on it runs on to the recess's wall, as before. Beside a plain window it builds. Test:
+  `window_blend_ends::a_net_ceiling_beside_a_recess_is_read_as_its_plane_or_refused_by_name`, which took this row's refusal before, and
+  `outline::tests::a_kept_round_s_feet_are_read_on_its_section_s_planes`.
 - Not cured, another fault (PF8354): a kept round along the closed parameter of a net top is refused, `Defect(Build)`.
 - Sampled: none. Retries: none. Slow-downs: a few hundred derivative readings for each tangent run, not measured.

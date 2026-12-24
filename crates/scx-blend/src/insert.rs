@@ -14119,6 +14119,88 @@ fn off_into_material(
     Ok((owed, unread, floors))
 }
 
+/// Refuses the lone round of the straight edge `edge`, kept on a face's far edge, that runs over a
+/// wall's foot [`off_into_material`] did not read: with geometry promotion off its bands lie on
+/// nets. They are read here on the planes `nets` its section is read on
+/// ([`crate::on_edge::Touch::nets`]), no others (row `PF8174`). With none, or promoted, the feet were
+/// read before.
+///
+/// # Errors
+///
+/// [`InsertError::IntoMaterial`] where it runs over one, and [`RollWhy::WallFoot`] where that is
+/// not known: a band not read on a face that has a wall's foot is not clear of it. A spent budget,
+/// a stop, or a bend not read.
+pub(crate) fn kept_over_foot(
+    body: &Brep,
+    plan: &Plan,
+    asks: &[BlendAsk],
+    (edge, nets): (EdgeId, &[(FaceId, Point3, Vec3)]),
+    budget: &mut Budget,
+    cx: &mut Cx<'_>,
+) -> Result<(), InsertError> {
+    let (false, false, Some(ask)) = (cx.promotes(), nets.is_empty(), asks.first()) else {
+        return Ok(());
+    };
+    let size = ask.size.scale().mm();
+    let mut flats = crate::flat::Flats::given(nets);
+    let faces: Vec<FaceId> = body
+        .edge(edge)
+        .into_iter()
+        .flat_map(|e| e.fins().map(|fin| fin.face))
+        .collect();
+    for face in faces {
+        let read = WallBand::of(body, edge, face, ask, size, &mut flats, budget, cx)?;
+        let Some(band) = read.value else {
+            let feet: Vec<EdgeId> = body
+                .face(face)
+                .into_iter()
+                .flat_map(|f| f.uses().map(|u| u.edge().id()))
+                .filter(|&g| g != edge)
+                .collect();
+            for foot in feet {
+                if concave_foot(body, foot, size, budget, cx)? {
+                    return Err(InsertError::Unrolled {
+                        overflow: Box::new(Overflow::Off {
+                            chain: 0,
+                            edge,
+                            face,
+                        }),
+                        why: RollWhy::WallFoot { edge: foot },
+                    });
+                }
+            }
+            continue;
+        };
+        if !band.off(body, face, budget, cx)? {
+            continue;
+        }
+        let feet = judged_foot(
+            body,
+            (edge, face),
+            Some(&band),
+            (true, false),
+            (size, &|_| false),
+            &mut flats,
+            budget,
+            cx,
+        )?;
+        if let Some(across) = feet.across {
+            return Err(InsertError::IntoMaterial { edge, across, face });
+        }
+        for foot in feet.unread {
+            let u = UnreadFoot {
+                chain: 0,
+                edge,
+                face,
+                foot,
+                band: Some(band.clone()),
+            };
+            unread_foot(body, plan, asks, &u, budget, cx)?;
+        }
+    }
+    Ok(())
+}
+
 /// What [`off_into_material`] reads: a retry owed, the feet it does not read in closed form, and
 /// those a chamfer's section stops on.
 type Feet = (Option<Owed>, Vec<UnreadFoot>, Vec<crate::crease::Floor>);
