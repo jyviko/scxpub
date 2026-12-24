@@ -153867,3 +153867,33 @@ Prove, both faces listed as owing `CrossPairs` under Sample.
   settings, before PF6003 too. The ball rolls on the half beside the edge and cuts into the other. The Full check names that crease on the block itself.
 - sampled: none. retries: none. slow-downs: one proof of a net as a plane on a lone round wider than that net. No pin function
   was ported.
+
+## PF4788 as built, the Full check of a net at its pole (2026-12-24)
+
+- **Symptom.** A cylinder (r 50, h 40) less a NURBS ball centred on its wall, the ball's seam 0.3 across the wall, under Prove: cut at its closed volume, and the Full check
+  leaves the cylinder against the net undecided. So does a ball of radius 0.5 with its seam a thousandth off tangent.
+- **Cause.** Since `PF6664` the Boolean keeps a ball's net whose pole is one point by rounding only, so the check intersects the net with the wall, where it had a sphere. The
+  face's uv box ends at the shared edge's own direction at the pole, so the curve leaves the pole at the box's corner, and the field path refuses the piece
+  (`Unresolved` over an octant).
+- **Now.** Where no band holds the pair's shared edges, a net whose loop passes an end of one across a collapsed side is asked over its whole domain along that side, and out
+  to the side itself, where the trim's pcurve may stop a rounding short (`corner::round_poles`; `cross` module doc, "Round a net's pole"). The box holds the one asked before,
+  so no common point is lost, and what is found past the trim is scored as any point off a face is. A pole both faces collapse to stays as it was.
+  Where the pole's end of the face's box was cut off before the ask (a narrow end, `PF1811`, or a rim strip), it stays cut off: the face scores within the allowance there, so nothing
+  is asked at the pole. A first form put it back, and the hinged loft below paid 1.74 times for its checks.
+  A face whose own box runs the whole side keeps its range along it, less the rim strips, and only goes out to it: asked to its rims, the wall of a loft between two circles that
+  touch at a point is refused against its cap (`a_loft_between_circles_touching_the_hinge_is_cut_at_the_touch`, scx-make, holds it).
+- Not cured here: with the seam tangent the uncut cylinder still comes back from the Boolean, or it refuses. That is the rest of the row.
+- Tests: `ball_on_wall` (scx-boolean): both cases above, the first under Sample too, and the exact ball, against the volume by quadrature of the closed lens area
+  and a clean Full check that decides every pair.
+- Cost of the Full check, G user instructions, release, one core, one count each, the same binary with the rule off and on. The pin was not measured: this check is ours.
+
+  | body | off | on | on / off |
+  |---|---|---|---|
+  | post less net ball on its wall, seam 0.3 | 60.32, undecided | 66.31, decided | 1.10 |
+  | slab less net ball, axis in the top | 30.75, undecided | 35.73, decided | 1.16 |
+  | slab and net dome, axis in the top | 31.62 | 31.64 | 1.00 |
+  | half a net ball, cut through its axis | 18.82 | 18.80 | 1.00 |
+  | quarter of a net ball | 20.85 | 20.84 | 1.00 |
+  | the hinged loft test, 18 lofts and their checks (test build) | 312.58 | 312.57 (545.39 in the first form) | 1.00 |
+- Tried and not taken: going round only past the end the shared edge leaves at, and only to the net's next knot or half way to it. Same answers, 1% cheaper at best (65.70 and 34.97 on the first two bodies).
+- sampled: none. retries: none. slow-downs: the two bodies above that were undecided, 1.10 and 1.16 times (`// perf:` in `cross.rs`).
