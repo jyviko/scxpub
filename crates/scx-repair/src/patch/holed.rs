@@ -19,7 +19,8 @@
 //! What is not settled so is not taken as outside: the loops it is about are one item, which
 //! fails as [`PatchCause::Nesting`].
 
-use std::collections::BTreeMap;
+use std::collections::btree_map::Entry;
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use scx_brep::{
     Brep, Document, Draft, EdgeId, EdgeUse, FaceRecord, LoopRecord, ShellId, UseGeom, UvSide,
@@ -81,6 +82,18 @@ struct Flat<'a> {
     frame: Frame,
 }
 
+impl Flat<'_> {
+    /// The points tried: [`TRIES`] along each side.
+    fn tried(&self) -> impl Iterator<Item = Point3> {
+        (0..TRIES).flat_map(move |k| {
+            let f = f64::from(k) / f64::from(TRIES);
+            self.sides
+                .iter()
+                .map(move |(c, over, _)| c.point(over.min() + (over.max() - over.min()) * f))
+        })
+    }
+}
+
 /// What a larger loop's plane says of a loop inside it that is not its own hole.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Expect {
@@ -98,7 +111,23 @@ enum Settled {
     },
     /// Not settled between the outline and these.
     Not(Vec<usize>),
+    /// The outline itself lies inside this one, which is to be settled first.
+    Within(usize),
 }
+
+/// How two loops proved clear of each other lie in a plane.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Way {
+    /// The first inside the second.
+    Inside,
+    /// The second inside the first.
+    Round,
+    Apart,
+}
+
+/// The faces loops bound alone in one plane, by their place in the flat loops, each made when
+/// first asked.
+type Alone = BTreeMap<usize, FaceRecord>;
 
 /// The body, and what the questions of one call are charged to.
 struct Ask<'a, 'b> {
@@ -131,7 +160,8 @@ pub(super) fn grouped(
             flats.push(f);
         }
     }
-    // The largest first: a loop's box holds those of the loops inside it.
+    // Those with the larger boxes first, which is a guess: the boxes are not tight, so a loop
+    // found inside one still to come has that one settled first.
     flats.sort_by(|a, b| {
         size(b)
             .total_cmp(&size(a))
@@ -145,18 +175,26 @@ pub(super) fn grouped(
         draft: None,
     };
     let mut plan = Plan::new(loops.len());
-    for (k, o) in flats.iter().enumerate() {
+    let mut left: VecDeque<usize> = (0..flats.len()).collect();
+    // Each outline settled, with every loop asked for in its plane; and each loop that waited,
+    // with the one it waited for.
+    let mut told: BTreeSet<(usize, usize)> = BTreeSet::new();
+    let mut waited: BTreeSet<(usize, usize)> = BTreeSet::new();
+    while let Some(k) = left.pop_front() {
         ask.poll()?;
-        if !plan.is_free(o.item) {
+        let Some(o) = flats.get(k).filter(|o| plan.is_free(o.item)) else {
             continue;
-        }
+        };
         if let Some(Expect::HoleOf(outer)) = plan.expected(o.item) {
             plan.fail(&[o.item, outer], None);
             continue;
         }
         let mut mates = Vec::new();
-        for (j, m) in flats.iter().enumerate().skip(k + 1) {
+        for (j, m) in flats.iter().enumerate() {
             ask.poll()?;
+            if j == k || told.contains(&(j, k)) {
+                continue;
+            }
             if plan.is_free(m.item) && near(o.hull, m.hull, ask.reach()) && ask.lies_in(m, o.frame)
             {
                 mates.push(j);
@@ -171,8 +209,23 @@ pub(super) fn grouped(
                 .chain(mates.map(|m| m.item))
                 .collect()
         };
-        match ask.settle(&loops, &flats, o, &mates) {
+        match ask.settle(&loops, &flats, k, &mates) {
+            // That one comes next, then this one again. The two fail together where that one is
+            // settled and did not have this one in its plane, or has waited for this one.
+            Ok(Settled::Within(j)) => match left.iter().position(|&i| i == j) {
+                Some(at) if waited.insert((k, j)) => {
+                    left.remove(at);
+                    left.push_front(k);
+                    left.push_front(j);
+                }
+                _ => plan.fail(&items(&[j]), None),
+            },
+            // A loop settled as an outline before cannot be another's now.
+            Ok(Settled::Nested { holes, .. }) if holes.iter().any(|j| !left.contains(j)) => {
+                plan.fail(&items(&holes), None);
+            }
             Ok(Settled::Nested { holes, deeper }) => {
+                told.extend(mates.iter().map(|&j| (k, j)));
                 for h in holes.iter().filter_map(|&j| flats.get(j)) {
                     let same = Vec3::from(h.frame.z()).dot(o.frame.z().into()) > 0.0;
                     plan.hole(h.item, same, o.item);
@@ -357,10 +410,12 @@ fn near(a: Option<Extent3d>, b: Option<Extent3d>, reach: f64) -> bool {
     axes(a, b).is_none_or(|mut k| k.all(|([a, b], [c, d])| a - reach <= d && c - reach <= b))
 }
 
-/// Whether `inner` lies in `outer`, but for `reach`; so it may where either has no box.
-fn within(inner: Option<Extent3d>, outer: Option<Extent3d>, reach: f64) -> bool {
-    axes(inner, outer)
-        .is_none_or(|mut k| k.all(|([a, b], [c, d])| c - reach <= a && b <= d + reach))
+/// Whether one of the points tried on `inner` is past the box of `outer`, so that it is not
+/// inside. Not so of their boxes: `inner`'s may reach past its loop.
+fn pokes_out(inner: &Flat<'_>, outer: &Flat<'_>, reach: f64) -> bool {
+    inner
+        .tried()
+        .any(|p| !near(Extent3d::from_point(p), outer.hull, reach))
 }
 
 /// The two boxes' ranges, axis by axis.
@@ -404,50 +459,52 @@ impl Ask<'_, '_> {
             .all(|(c, over, _)| off_plane(c, *over, at, z).is_some_and(|d| d <= zone))
     }
 
-    /// Which of `mates`, loops in the plane of `o` and no larger, are its holes, each held to
-    /// `o` and to every other inside it.
+    /// Which of `mates`, loops in the plane of loop `k`, are its holes, each held to it and to
+    /// every other inside it.
     fn settle(
         &mut self,
         loops: &[Result<Vec<Run>, PatchCause>],
         flats: &[Flat<'_>],
-        o: &Flat<'_>,
+        k: usize,
         mates: &[usize],
     ) -> Result<Settled, Fail> {
+        let frame = flats.get(k).ok_or_else(defect)?.frame;
+        let mut alone = Alone::new();
         let mut unsettled: Vec<usize> = Vec::new();
-        let mut face = None;
         let mut inside: Vec<usize> = Vec::new();
         for &j in mates {
-            let Some(m) = flats.get(j) else { continue };
-            match self.lies(loops, m, o, o.frame, &mut face)? {
-                Some(true) => inside.push(j),
-                Some(false) => {}
+            match self.way(loops, flats, [j, k], frame, &mut alone)? {
+                Some(Way::Inside) => inside.push(j),
+                Some(Way::Round) => return Ok(Settled::Within(j)),
+                Some(Way::Apart) => {}
                 None => unsettled.push(j),
             }
         }
-        // The loops round each loop inside, the largest first.
-        let mut round: Vec<Vec<usize>> = vec![Vec::new(); inside.len()];
-        for (x, &outer) in inside.iter().enumerate() {
-            let mut face = None;
-            for (&inner, round) in inside.iter().zip(&mut round).skip(x + 1) {
-                let (Some(a), Some(b)) = (flats.get(outer), flats.get(inner)) else {
-                    continue;
+        // The loops round each loop inside.
+        let mut round: BTreeMap<usize, Vec<usize>> =
+            inside.iter().map(|&j| (j, Vec::new())).collect();
+        for (x, &a) in inside.iter().enumerate() {
+            for &b in inside.iter().skip(x + 1) {
+                let (inner, outer) = match self.way(loops, flats, [a, b], frame, &mut alone)? {
+                    Some(Way::Inside) => (a, b),
+                    Some(Way::Round) => (b, a),
+                    Some(Way::Apart) => continue,
+                    None => {
+                        unsettled.push(b);
+                        continue;
+                    }
                 };
-                match self.lies(loops, b, a, o.frame, &mut face)? {
-                    Some(true) => round.push(outer),
-                    Some(false) => {}
-                    None => unsettled.push(inner),
-                }
+                round.entry(inner).or_default().push(outer);
             }
         }
-        // Nested one way: what is round a loop is what is round the innermost of them, and it.
-        let of = |j: usize| {
-            inside
-                .iter()
-                .position(|&i| i == j)
-                .and_then(|x| round.get(x))
-        };
-        let chained = round.iter().all(|r| match r.split_last() {
-            Some((&last, rest)) => of(last).is_some_and(|l| l == rest),
+        // Nested one way: from the outermost in, what is round a loop is what is round the
+        // innermost of them, and it.
+        let depth: BTreeMap<usize, usize> = round.iter().map(|(&j, r)| (j, r.len())).collect();
+        for r in round.values_mut() {
+            r.sort_by_key(|j| (depth.get(j).copied(), *j));
+        }
+        let chained = round.values().all(|r| match r.split_last() {
+            Some((last, rest)) => round.get(last).is_some_and(|l| l == rest),
             None => true,
         });
         if !unsettled.is_empty() || !chained {
@@ -458,7 +515,7 @@ impl Ask<'_, '_> {
         }
         let mut holes = Vec::new();
         let mut deeper = Vec::new();
-        for (&j, round) in inside.iter().zip(&round) {
+        for (&j, round) in &round {
             match round.last() {
                 None => holes.push(j),
                 Some(_) if round.len() % 2 == 1 => deeper.push((j, Expect::Outline)),
@@ -471,54 +528,75 @@ impl Ask<'_, '_> {
         Ok(Settled::Nested { holes, deeper })
     }
 
-    /// Whether `inner` lies inside `outer` in the plane of `frame`, both within its zone and
-    /// `outer` no smaller; `None` where that is not settled. `face` keeps the face `outer`
-    /// bounds alone there.
+    /// How the first of two loops lies to the second in the plane of `frame`, both within its
+    /// zone; `None` where that is not settled.
+    fn way(
+        &mut self,
+        loops: &[Result<Vec<Run>, PatchCause>],
+        flats: &[Flat<'_>],
+        [i, j]: [usize; 2],
+        frame: Frame,
+        alone: &mut Alone,
+    ) -> Result<Option<Way>, Fail> {
+        self.poll().map_err(Fail::Error)?;
+        let (Some(a), Some(b)) = (flats.get(i), flats.get(j)) else {
+            return Err(defect());
+        };
+        if !near(a.hull, b.hull, self.reach()) {
+            return Ok(Some(Way::Apart));
+        }
+        if !self.clear(a, b)? {
+            return Ok(None);
+        }
+        for (inner, outer, way) in [(i, j, Way::Inside), (j, i, Way::Round)] {
+            match self.lies(loops, flats, [inner, outer], frame, alone)? {
+                Some(true) => return Ok(Some(way)),
+                Some(false) => {}
+                None => return Ok(None),
+            }
+        }
+        Ok(Some(Way::Apart))
+    }
+
+    /// Whether loop `inner` lies inside loop `outer` in the plane of `frame`, the two proved
+    /// clear of each other; `None` where no point tried is placed, or two are placed otherwise.
     fn lies(
         &mut self,
         loops: &[Result<Vec<Run>, PatchCause>],
-        inner: &Flat<'_>,
-        outer: &Flat<'_>,
+        flats: &[Flat<'_>],
+        [inner, outer]: [usize; 2],
         frame: Frame,
-        face: &mut Option<FaceRecord>,
+        alone: &mut Alone,
     ) -> Result<Option<bool>, Fail> {
-        self.poll().map_err(Fail::Error)?;
-        let reach = self.reach();
-        if !near(inner.hull, outer.hull, reach) {
+        let (Some(i), Some(o)) = (flats.get(inner), flats.get(outer)) else {
+            return Err(defect());
+        };
+        if pokes_out(i, o, self.reach()) {
             return Ok(Some(false));
         }
-        if !self.clear(inner, outer)? {
-            return Ok(None);
-        }
-        if !within(inner.hull, outer.hull, reach) {
-            return Ok(Some(false));
-        }
-        if face.is_none() {
-            let Some(Ok(runs)) = loops.get(outer.item) else {
+        if let Entry::Vacant(slot) = alone.entry(outer) {
+            let Some(Ok(runs)) = loops.get(o.item) else {
                 return Err(defect());
             };
-            let same = Vec3::from(outer.frame.z()).dot(frame.z().into()) > 0.0;
+            let same = Vec3::from(o.frame.z()).dot(frame.z().into()) > 0.0;
             let runs = if same { runs.clone() } else { reversed(runs) };
-            *face = Some(self.face_of(&runs, frame)?);
+            slot.insert(self.face_of(&runs, frame)?);
         }
-        let face = face.as_ref().ok_or_else(defect)?;
+        let face = alone.get(&outer).ok_or_else(defect)?;
         // The loops keep clear of each other, so every point that is placed says the same; one
         // that does not would leave it unsettled.
         let mut said = None;
-        for k in 0..TRIES {
-            for (c, over, _) in &inner.sides {
-                let f = f64::from(k) / f64::from(TRIES);
-                let p = frame.to_local(c.point(over.min() + (over.max() - over.min()) * f));
-                let side = match face.contains_uv(Point2::new(p.x, p.y)) {
-                    Some(UvSide::Inside) => true,
-                    Some(UvSide::Outside) => false,
-                    _ => continue,
-                };
-                if said.is_some_and(|s| s != side) {
-                    return Ok(None);
-                }
-                said = Some(side);
+        for p in i.tried() {
+            let p = frame.to_local(p);
+            let side = match face.contains_uv(Point2::new(p.x, p.y)) {
+                Some(UvSide::Inside) => true,
+                Some(UvSide::Outside) => false,
+                _ => continue,
+            };
+            if said.is_some_and(|s| s != side) {
+                return Ok(None);
             }
+            said = Some(side);
         }
         Ok(said)
     }

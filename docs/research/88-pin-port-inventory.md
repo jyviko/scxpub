@@ -155307,7 +155307,9 @@ sampled: none new. retries: none. pin-shape: none.
   face of its own: an odd count of loops round it makes a hole (`patch::holed`). The pin places loops by polygons sampled from the
   curves. Here the loops lying in the outline's plane are settled together there (`Ask::settle`): any two of one face are proved 2.01
   zones apart in space (`Curve::meetings`), and points of the one are placed against the face the other bounds alone by its pcurves'
-  enclosures (`FaceRecord::contains_uv`), every placed point saying the same.
+  enclosures (`FaceRecord::contains_uv`), every placed point saying the same. A pair is asked both ways, and never told apart by the
+  sizes of their boxes: an edge's box is not tight, so an inner loop's can be the larger. A loop found inside one still to be settled
+  has that one settled first.
 - Loops not settled so, or nested one way in one plane and another way in another's, are one item that fails as `PatchCause::Nesting`:
   none of them is filled. Two cups whose mouths stand 8e-6 above and below the outline's plane each lie in it and not in each other's;
   read pair by pair they were two holes that cross on the face (t2, 1249G).
