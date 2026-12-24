@@ -183,6 +183,7 @@ const ADDED_SINCE_CAPTURE: &[(&str, &str)] = &[
     ("opts", ", corner_at: []"),
     ("opts", ", wall_foot: Stop"),
     ("opts", ", voids: Open"),
+    ("opts", ", mixed_patch: Current"),
     (
         "spec",
         ", faces: FaceModes { planar: Shaped, curved: Shaped }",
