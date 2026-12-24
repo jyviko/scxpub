@@ -67,7 +67,7 @@ fn cut_box() -> Brep {
     let ask = BlendAsk {
         edges: picks(&block, &[[20.0, 0.0, 10.0]]),
         size: Size::Chamfer(Chamfer::Equal(mm(0.2))),
-        section: Section::Chamfer,
+        section: Section::Chord,
     };
     blend(&block, &[ask], &mut cx).unwrap().done.body
 }
