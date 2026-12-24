@@ -13,6 +13,7 @@ mod closed_form;
 mod closed_solids;
 mod cone_slit_edge;
 mod coons_bicubic;
+mod cut_across_a_neck;
 mod cut_across_net_seam;
 mod direct_calls;
 mod drawn_curve_walls;

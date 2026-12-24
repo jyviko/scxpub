@@ -154844,3 +154844,23 @@ Cases are NURBS twins with geometry promotion off, unless said otherwise: no fac
 - Tests: `line_turn_twins`, `turn::tests::a_mixed_apex_stands_on_the_side_both_the_pairs_rails_are_on`,
   `rail::tests::a_bound_passed_over_leaves_the_others_of_its_support`.
 - sampled: none added. retries: none. slow-downs: the flatness proof, at a corner of three chamfers of both convexities beside a net; not measured. splits: none.
+
+## PF7587 as built (12-24): a short cut beside a curved NURBS edge's own end
+
+- Case: a wing on a deep wall, its underside an arc of radius 20 to 2.99999 and then a plane at 8.68, 10 or 15 degrees, and the upright edge's round of 3 added to
+  it. The round's end face is bounded by a NURBS edge, and the plane's own edge lies on that face 1e-5 long beside the edge's last stretch.
+- `geom::edge_foot` gives a point within the coincidence of the edge's own end no foot on the edge, so every sample of that piece was inside the face. Stage 2 kept it as a cut
+  beside the boundary it runs along: a loop of two edges, and the imprint refused with `Trace` (`Unsupported(Nurbs)`).
+- Now, only where `judge` keeps a piece of the other operand's own edge on a face (`lying`), `faceface::boundary_beside` asks whether an edge of the face stands for it. The piece
+  is on the other operand's boundary already, so it cuts nothing there. `judge` and the sections of a pair are untouched.
+- All of it is proved of the one edge named, or the cut stays: an open curved NURBS edge, once on the face, turning less than a quarter from its chord; the piece's two merged
+  points next to each other on it; the whole piece and the whole stretch between within two coincidences of the first point and proved within one of each other
+  (`Curve::proved_along` of that stretch: no samples, in either mode, and no wider try); nothing else of the face's boundary in that ball but edges that end at one
+  of the two points and leave it.
+- The coincidence there is of the two edges' own records and the bound of the face's uses (`Parts::off_vertices`) alone. A wider vertex, or another edge of the face, counts only near
+  itself: with the widest of them, a vertex recording 1e-4 let the edge stand for a piece that leaves it by 2e-5 and more outside the vertex's ball, and the cut was lost.
+- A neck of 1.1e-5 under a wedge's curved edge is still refused, as before, at the wedge's own face, which cannot be cut that near its edge.
+- The pin builds the union both ways round at the three angles. The shared volume is that of the hair the plane rises over the arc, under 1e-7 mm^3.
+- sampled: none. retries: none. slow-downs: one distance per kept piece of an edge between two points; the rest only for one so short. Not measured.
+- Tests: scx-boolean `tests/piece_at_curved_end.rs` and `faceface::one_strip_tests`, `src/tests/short_cut.rs` (wide vertices: its two cuts are lost if the widest
+  record is lent), scx-make `tests/cut_across_a_neck.rs`.
