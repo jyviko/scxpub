@@ -2230,3 +2230,56 @@ fn rows_that_leave_a_strip_at_different_places_keep_the_doubt_between_them() {
         }
     }
 }
+
+/// A strip's end beside a span one step of a double wide (t2's control, PF7402): the rows leave the plane
+/// to either side over it, by four times the rounding, so they are within the rounding for some 0.6 of the
+/// span and off the plane at its end, a millimetre from the strip's; halfway between them the wall is
+/// on the plane there. No parameter stands inside the span: none of it is the strip's end, and the doubt
+/// stays, with the narrow span after the strip and before it.
+#[test]
+fn a_strips_end_takes_nothing_of_a_span_no_double_parts() {
+    let next = 1.0_f64.next_up();
+    let floor = Plane::new(Frame::new(Point3::new(0.0, 0.0, 0.0), Vec3::Z, Vec3::X).unwrap());
+    let flat = [[0.0, 0.0, 0.0], [2.0, 1.0, 0.0]];
+    let off = scx_surface::parting::rounding(Vec3::Z, Point3::new(0.0, 0.0, 0.0), &flat);
+    for back in [false, true] {
+        let (at, across) = if back {
+            (0, [1., 1., 1., 1., next, next, next, 2., 2., 2., 2.])
+        } else {
+            (6, [0., 0., 0., 0., 1., 1., 1., next, next, next, next])
+        };
+        for side in [1.0, -1.0] {
+            let points = (0..7_u32)
+                .flat_map(|i| {
+                    let h = if i == at { side * 4.0 * off } else { 0.0 };
+                    let x = f64::from(i) / 3.0;
+                    [[x, 0.0, h], [x, 1.0, -h]]
+                })
+                .collect();
+            let net = scx_nurbs_surface::NurbsSurface::new(
+                KnotVector::new(3, across.to_vec()).unwrap(),
+                KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+                scx_nurbs_surface::Net::new(7, 2, points).unwrap(),
+                None,
+            )
+            .unwrap();
+            let line = NurbsCurve::new(
+                KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+                vec![[1.0, 0.0, 0.0], [1.0, 1.0, 0.0]],
+                None,
+            )
+            .unwrap();
+            let knot = if back { next } else { 1.0 };
+            let image = [[knot, 0.0], [knot, 1.0]];
+            let got = super::beside::beside(
+                &net,
+                &rect(1.0, 0.0, next, 1.0),
+                &floor,
+                &rect(-50.0, -50.0, 50.0, 50.0),
+                TOL,
+                &[(&line, &image)],
+            );
+            assert!(got.is_some(), "{back} {side}");
+        }
+    }
+}

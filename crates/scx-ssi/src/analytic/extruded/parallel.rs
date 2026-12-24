@@ -1605,7 +1605,7 @@ fn leaves(
     if back {
         beyond.reverse();
     }
-    inside.iter().all(|h| h.within(1.0, off)) && parts(&beyond, off).is_some()
+    !inside.is_empty() && inside.iter().all(|h| h.within(1.0, off)) && parts(&beyond, off).is_some()
 }
 
 /// Whether every control point of the spans of `sweep`'s generator that meet its range is on

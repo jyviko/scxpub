@@ -344,7 +344,9 @@ impl Strip<'_> {
     /// is still within the rounding, so where each ends up says nothing of the wall between them, and
     /// the rest is asked as any other piece ([`Self::may_meet`]). A row within the rounding over the
     /// whole next span is a strip of its own, and nothing is taken out; nor is anything where `u` runs
-    /// past the net's domain, whose spans alone are read. The knot and the span in the plane are
+    /// past the net's domain, whose spans alone are read. The stretch's end is rounded toward the knot:
+    /// where no number stands between the knot and it, as in a span one step of a double wide,
+    /// nothing is taken out. The knot and the span in the plane are
     /// the net's, whether the extents keep them or not: extents drawn in by a tolerance stop
     /// short of the knot, and the curve on them is still within the tolerance of its ruling.
     // perf: a few heights a knot of the wall; a wall with no span in the plane reads two spans at each.
@@ -369,10 +371,13 @@ impl Strip<'_> {
         };
         for w in knots.windows(3) {
             let &[a, k, b] = w else { continue };
-            let up = both([a, k], [k, b]).map(|l| [k, k + (b - k) * l]);
-            let down = both([k, b], [a, k]).map(|l| [k - (k - a) * l, k]);
+            // `l` of the way from the knot to `end`, enclosed.
+            let part =
+                |end: f64, l: f64| Ivl::from(k) + (Ivl::from(end) - Ivl::from(k)) * Ivl::from(l);
+            let up = both([a, k], [k, b]).map(|l| [k, part(b, l).lo]);
+            let down = both([k, b], [a, k]).map(|l| [part(a, l).hi, k]);
             for [lo, hi] in [up, down].into_iter().flatten() {
-                if hi <= u0 || lo >= u1 || !held(k) {
+                if lo >= hi || hi <= u0 || lo >= u1 || !held(k) {
                     continue;
                 }
                 left = left
