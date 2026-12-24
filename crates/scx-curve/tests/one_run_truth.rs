@@ -583,3 +583,54 @@ fn what_is_proved_one_run_is_one_run_at_many_points() {
     // most of the single runs are proved, and the shapes hold double ones
     assert!(proved[1] > 9 * proved[0] && two > 30, "{proved:?} {two}");
 }
+
+/// The NURBS line from `a` to `b` over `[from, to]`.
+fn nurbs_line(from: f64, to: f64, a: Point3, b: Point3, weight: Option<f64>) -> Curve {
+    let k = KnotVector::new(1, vec![from, from, to, to]).unwrap();
+    let points = vec![[a.x, a.y, a.z], [b.x, b.y, b.z]];
+    Curve::Nurbs(Arc::new(
+        NurbsCurve::new(k, points, weight.map(|w| vec![w, w])).unwrap(),
+    ))
+}
+
+#[test]
+fn a_nurbs_line_far_past_its_knots_proves_nothing() {
+    // Knots [B, B + 3], B = 2^40, from x = p, the double nearest B / 3, to p + 1. Run on to 0 it
+    // is at x = p - B / 3 = -1 / 49152, where its slope rounded gives 0. The other curve,
+    // x = -2^-16, y = 16 R t (1 - t), leaves the line and comes back, four reaches off between.
+    let b = 1_099_511_627_776.0;
+    let x = b / 3.0;
+    let l = nurbs_line(b, b + 3.0, p(x, 0.0), p(x + 1.0, 0.0), None);
+    let at = -1.0 / 65536.0;
+    let k = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+    let points = vec![[at, 0.0, 0.0], [at, 8.0 * R, 0.0], [at, 0.0, 0.0]];
+    let s = Curve::Nurbs(Arc::new(NurbsCurve::new(k, points, None).unwrap()));
+    let one = ext(0.0, 1.0);
+    assert!(!l.one_run(one, &s, one, R));
+    // and a little past the knots
+    let near = nurbs_line(0.0, 1.0, p(0.0, 0.0), p(1.0, 0.0), None);
+    assert!(!near.one_run(ext(-0.5, 1.0), &s, one, R));
+}
+
+#[test]
+fn a_nurbs_line_within_its_knots_is_read_as_the_line_it_is() {
+    let c = circle();
+    let whole = ext(0.0, TAU);
+    for (from, to) in [(0.0, 1.0), (-3.0, 4.0), (1e6, 1e6 + 3.0)] {
+        for weight in [None, Some(0.3)] {
+            let long = to - from;
+            // y = 1 touches the circle's top once
+            let top = nurbs_line(from, to, p(-2.0, 1.0), p(2.0, 1.0), weight);
+            for over in [ext(from, to), ext(from + 0.25 * long, to)] {
+                assert!(top.one_run(over, &c, whole, R), "{from} {weight:?}");
+                assert!(c.one_run(whole, &top, over, R), "{from} {weight:?}");
+            }
+            // y = 0 crosses it twice, and its half from the middle on once
+            let chord = nurbs_line(from, to, p(-2.0, 0.0), p(2.0, 0.0), weight);
+            let turn = ext(-FRAC_PI_2, 1.5 * PI);
+            assert!(!chord.one_run(ext(from, to), &c, turn, R));
+            let half = ext(from + 0.5 * long, to);
+            assert!(chord.one_run(half, &c, turn, R), "{from} {weight:?}");
+        }
+    }
+}

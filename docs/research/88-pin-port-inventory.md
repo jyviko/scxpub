@@ -160596,6 +160596,7 @@ NURBS twin. It builds now, 7783.013723 as the pin and the closed form, in Prove 
 - As deep in a conic as its least radius of curvature, about its centre and axis, no foot is read: such a piece is past the reach or not known. A reach as great as that radius proves nothing.
 - Only an arc of a whole turn is without ends. Ends near each other close nothing.
 - A foot is solved for in floats and then bounded: its error widens the offset and the normal. The rest is rounded outward. A conic's axes are taken as square to their rounding, which widens both too.
+- A NURBS line is read within its knots only, from its two ends as enclosed. Past them it proves nothing: with knots at `2^40` the line rebuilt from a rounded slope is two reaches from the true one at 0.
 - A corner needs no care: the distance is continuous and the slope is enclosed on both sides.
 
 Places newly proved, all with one meeting: two lines at an angle, a circle over a whole turn against its tangent, two ellipses that touch over a whole turn, two circles that touch. A walk of `scx-local` `crossing::through` that meets such a touch first is no walk, where it was undecided.

@@ -19,7 +19,8 @@
 //! **A line's segment**, the points `q + τ d`, `τ` in its range: with `w = x − q` the squared
 //! distance is `|w × d|² / d² + e² d²`, `e` how far `τ = w·d / d²` is past the range. The three
 //! coordinates of `w × d` and `w·d` are linear in `x`, by numbers that are `d`'s own, so each is
-//! enclosed by its value at the middle of the piece and its slope. The distance to a segment has
+//! enclosed by its value at the middle of the piece and its slope. `d` is a line's own; a NURBS
+//! line's is enclosed from its two ends, and it is read within its knots only. The distance to a segment has
 //! a slope everywhere but on it.
 //!
 //! **A conic's arc.** In the conic's frame a point near it has a foot at `e` with the outward
@@ -56,7 +57,7 @@ use scx_num::interval::Ivl;
 use scx_num::vector3d::{Point3, Vec3, sqrt};
 use scx_nurbs::Approach;
 
-use crate::{Curve, Line};
+use crate::Curve;
 
 /// The most pieces of a curve read before nothing is proved. A touch asked over a range a
 /// thousand times as long as its run takes about eighty.
@@ -69,7 +70,7 @@ impl Curve {
     /// Whether the points of `other` over `other_over` within `reach` of this curve over
     /// `over`, a line, a circle or an ellipse, are proved to lie in one run of `other`'s
     /// parameter, or to be none (module docs). `false` proves nothing, as for a curve of
-    /// another kind, a `reach` not above zero, or one as great as the conic's least radius of
+    /// another kind, a NURBS line past its knots, a `reach` not above zero, or one as great as the conic's least radius of
     /// curvature.
     #[must_use]
     pub fn one_run(&self, over: Extent1d, other: &Self, other_over: Extent1d, reach: f64) -> bool {
@@ -77,16 +78,7 @@ impl Curve {
         if !(a.is_finite() && b.is_finite() && a < b && reach > 0.0 && reach.is_finite()) {
             return false;
         }
-        if let Some(line) = self.as_line() {
-            // a NURBS curve's line is worked out from its two points
-            let off = if matches!(self, Self::Line(_)) {
-                0.0
-            } else {
-                let far = over.min().abs().max(over.max().abs());
-                let size = line.origin().to_vec().length() + line.direction().length() * far;
-                gamma(16) * size
-            };
-            let segment = Segment::new(&line, over, off);
+        if let Some(segment) = Segment::new(self, over) {
             return in_one_run([a, b], &|t| {
                 goes(&segment.read(&Piece::new(other, t)), reach)
             });
@@ -192,7 +184,7 @@ impl Piece {
     }
 
     /// `(x − q)·m` over the piece and its slope.
-    fn read(&self, q: Point3<Ivl>, m: Vec3) -> [Ivl; 2] {
+    fn read(&self, q: Point3<Ivl>, m: Vec3<Ivl>) -> [Ivl; 2] {
         let slope = dot(self.slope, m);
         let mid = dot(less(self.at, q), m);
         [mid.add_ulp(slope.mul_ulp(self.along)), slope]
@@ -262,41 +254,68 @@ fn goes(gaps: &[Gap], reach: f64) -> Option<Goes> {
     }
 }
 
-/// A line over its range.
+/// A line over its range: the points `origin + d τ`, `τ` over `over`.
 struct Segment {
     origin: Point3<Ivl>,
-    d: Vec3,
+    d: Vec3<Ivl>,
     /// `w × d` is `w` along each of these.
-    across: [Vec3; 3],
+    across: [Vec3<Ivl>; 3],
     d2: Ivl,
-    over: Extent1d,
+    over: [Ivl; 2],
 }
 
 impl Segment {
-    /// Of a curve within `off` of `line`.
-    fn new(line: &Line, over: Extent1d, off: f64) -> Self {
-        let d = line.direction();
-        Self {
-            origin: line
-                .origin()
-                .map(|x| Ivl::from(x).add_ulp(Ivl::new(-off, off))),
+    /// Of a line, or of a NURBS curve that is one ([`Curve::as_line`]) asked within its knots,
+    /// read there from its two ends as enclosed. `None` for another curve. Past its knots a
+    /// NURBS line is none either: far from them what its ends are known to moves it by any
+    /// distance.
+    fn new(curve: &Curve, over: Extent1d) -> Option<Self> {
+        let [first, last] = [over.min(), over.max()].map(Ivl::from);
+        let (origin, d, over) = match curve {
+            Curve::Line(l) => (
+                l.origin().map(Ivl::from),
+                l.direction().map(Ivl::from),
+                [first, last],
+            ),
+            Curve::Nurbs(n) => {
+                curve.as_line()?;
+                let knots = n.domain();
+                if !(knots.min() <= over.min() && over.max() <= knots.max()) {
+                    return None;
+                }
+                let end = |t: Ivl, side| curve.jet_over::<Ivl, 0>(t, side).point;
+                let [from, to] = [knots.min(), knots.max()].map(Ivl::from);
+                let origin = end(from, Approach::Above);
+                let long = to.sub_ulp(from);
+                (
+                    origin,
+                    less(end(to, Approach::Below), origin),
+                    [first, last].map(|t| t.sub_ulp(from).div_ulp(long)),
+                )
+            }
+            _ => return None,
+        };
+        let zero = Ivl::from(0.0);
+        Some(Self {
+            origin,
             d,
             across: [
-                Vec3::new(0.0, d.z, -d.y),
-                Vec3::new(-d.z, 0.0, d.x),
-                Vec3::new(d.y, -d.x, 0.0),
+                Vec3::new(zero, d.z, -d.y),
+                Vec3::new(-d.z, zero, d.x),
+                Vec3::new(d.y, -d.x, zero),
             ],
-            d2: dot(d.map(Ivl::from), d),
+            d2: square(d.x).add_ulp(square(d.y)).add_ulp(square(d.z)),
             over,
-        }
+        })
     }
 
     fn read(&self, piece: &Piece) -> [Gap; 1] {
         let across = Gap::of(&self.across.map(|m| piece.read(self.origin, m)));
         let [along, slope] = piece.read(self.origin, self.d);
         let at = along.div_ulp(self.d2);
-        let after = at.sub_ulp(Ivl::from(self.over.max()));
-        let before = at.sub_ulp(Ivl::from(self.over.min()));
+        let [first, last] = self.over;
+        let after = at.sub_ulp(last);
+        let before = at.sub_ulp(first);
         let past = Ivl::new(after.lo.max(0.0), after.hi.max(0.0))
             .add_ulp(Ivl::new(before.lo.min(0.0), before.hi.min(0.0)));
         [Gap {
@@ -317,7 +336,7 @@ impl Segment {
 struct Arc {
     centre: Point3<Ivl>,
     /// Its unit axes and the plane's normal.
-    axes: [Vec3; 3],
+    axes: [Vec3<Ivl>; 3],
     semi: [f64; 2],
     /// The way its parameter runs about the normal.
     sign: f64,
@@ -357,7 +376,7 @@ impl Arc {
         let whole = over.length() >= core::f64::consts::TAU;
         Some(Self {
             centre: frame.origin().map(Ivl::from),
-            axes: [*frame.x(), *frame.y(), frame.x().cross(*frame.y())],
+            axes: [*frame.x(), *frame.y(), frame.x().cross(*frame.y())].map(|m| m.map(Ivl::from)),
             semi,
             sign: sense.sign(),
             radius,
@@ -380,10 +399,9 @@ impl Arc {
             && foot != Foot::On
             && !whole.past(self.reach)
         {
-            gaps.extend(
-                ends.iter()
-                    .map(|&q| Gap::of(&[Vec3::X, Vec3::Y, Vec3::Z].map(|m| piece.read(q, m)))),
-            );
+            gaps.extend(ends.iter().map(|&q| {
+                Gap::of(&[Vec3::X, Vec3::Y, Vec3::Z].map(|m| piece.read(q, m.map(Ivl::from))))
+            }));
         }
         gaps
     }
@@ -506,10 +524,10 @@ fn square(x: Ivl) -> Ivl {
 }
 
 /// `v·n`, enclosed.
-fn dot(v: Vec3<Ivl>, n: Vec3) -> Ivl {
-    v.x.mul_ulp(Ivl::from(n.x))
-        .add_ulp(v.y.mul_ulp(Ivl::from(n.y)))
-        .add_ulp(v.z.mul_ulp(Ivl::from(n.z)))
+fn dot(v: Vec3<Ivl>, n: Vec3<Ivl>) -> Ivl {
+    v.x.mul_ulp(n.x)
+        .add_ulp(v.y.mul_ulp(n.y))
+        .add_ulp(v.z.mul_ulp(n.z))
 }
 
 /// `p − q`, enclosed.
