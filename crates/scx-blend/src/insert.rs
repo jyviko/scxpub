@@ -615,29 +615,6 @@ pub enum InsertError {
         /// The edge of the face that meets it (the piece itself where no one edge does).
         edge: EdgeId,
     },
-    /// An open round's trim crosses or runs along a seam of a cylinder beside it with no
-    /// vertex of the seam there (row `PF6107`, [`crate::seam_pieces::seams_clear`]): the trim
-    /// does not split the seam, and the face's loops would cross.
-    SeamCrossed {
-        /// The cylinder's face.
-        face: FaceId,
-        /// Its seam.
-        seam: EdgeId,
-        /// The edge of the face that meets the seam.
-        edge: EdgeId,
-        /// Where.
-        at: Point3,
-    },
-    /// Whether an open round's trim clears a seam of a cylinder beside it is not established
-    /// (row `PF6107`, [`crate::seam_pieces::seams_clear`]).
-    SeamUnresolved {
-        /// The cylinder's face.
-        face: FaceId,
-        /// Its seam.
-        seam: EdgeId,
-        /// The edge of the face not proved clear of the seam.
-        edge: EdgeId,
-    },
     /// A corner of one round and two of one radius that bend the other way whose ball is not
     /// rolled (row `PF6656`, [`crate::corner`]'s rolled corner): its rounds are built in two
     /// passes, and here they cannot be. The one pass's patch is no round of the asked radius
@@ -1297,10 +1274,8 @@ impl InsertError {
             | Self::FlatCornerNoEdge { .. }
             // a corner style picked where it does not resolve (row PF5508)
             | Self::CornerPick { .. }
-            | Self::SeamCrossed { .. }
             | Self::SeamUndecided { .. }
-            | Self::AtPole { .. }
-            | Self::SeamUnresolved { .. } => ErrorKind::Unsupported,
+            | Self::AtPole { .. } => ErrorKind::Unsupported,
             Self::RollRefused { why, .. } => why.kind(),
             Self::RestUnsettled { gap: Err(e), .. } => e.kind(),
             Self::Plan(cause) => cause.kind(),
@@ -1364,9 +1339,7 @@ impl InsertError {
             Self::FlatCornerNoEdge { .. } => "blend_flat_corner_no_edge",
             Self::ClosedTurn { .. } => "blend_closed_turn",
             Self::SeamAcross { .. } => "blend_seam_across",
-            Self::SeamCrossed { .. } => "blend_seam_crossed",
             Self::SeamUndecided { .. } => "blend_seam_undecided",
-            Self::SeamUnresolved { .. } => "blend_seam_unresolved",
             Self::RollRefused { .. } => "blend_roll_refused",
             Self::Touching { .. } => "blend_touching_faces",
             Self::RimCone { .. } => "blend_rim_cone",
@@ -1726,18 +1699,9 @@ impl fmt::Display for InsertError {
                 f,
                 "the seam the blend ran across was not cut across its hole: {cause}"
             ),
-            Self::SeamCrossed { at, .. } => write!(
-                f,
-                "the round's trim crosses a cylinder's seam with no vertex there, at ({}, {}, {}) (row PF6107)",
-                at.x, at.y, at.z
-            ),
             Self::SeamUndecided { .. } => write!(
                 f,
                 "where the blend's edge crosses the face's seam is not decided, or the seam cut there would part the face (row PF7087)"
-            ),
-            Self::SeamUnresolved { .. } => write!(
-                f,
-                "whether the round's trim clears a cylinder's seam is not established (row PF6107)"
             ),
             Self::RollRefused { why, .. } => write!(
                 f,
@@ -3183,8 +3147,9 @@ pub enum RollRefusedWhy {
     NoRoom,
     /// The odd round is built and leaves each edge of the pair its piece, but no run of edges
     /// between that round and the face the two share joins the pieces: the round ends off that
-    /// face, or something else lies between. The first pass's own refusals, an intersection
-    /// not decided among them, are never this: they are returned as they are.
+    /// face, or something else lies between; or, beside nets, the run turns where it meets a
+    /// piece by more than the second pass rolls on over. The first pass's own refusals, an
+    /// intersection not decided among them, are never this: they are returned as they are.
     NoArc,
     /// An edge of the pair comes back to the corner: it has no far end.
     Closed,
@@ -4276,20 +4241,15 @@ fn blend_clean(
     // where the blend left its edges as the turn did, else left turned (pin #24782; one
     // unbranched chain of one radius too, its seam to the middle of the widest gap clear of
     // the face's other loops, row PF6107); not on the Roll-over's second pass (the pin's
-    // `roll_over == RollOverStep::No`). Turned or not, the trim is taken only where it
-    // clears those cylinders' seams (row PF6107: the rail does not split the seam)
+    // `roll_over == RollOverStep::No`). Turned or not, a seam the
+    // trim still crosses is cut there after (`seams_across`)
     // perf: PF6107: the test reads each asked edge's faces' loops once; where a cylinder's
-    // seam is off the middle of the gap, a turn and an attempt to turn it back; before the
-    // trim is taken, one certified crossing count per seam and changed edge of those faces
-    // (every edge of the face for a seam turned or put back)
+    // seam is off the middle of the gap, a turn and an attempt to turn it back
     if pass == Entry::Asked
         && let Some(open) = crate::seam_pieces::open_round(body, asks, opts)
+        && let Some((off, turned)) = crate::seam_pieces::off_open_round(body, &open, asks, cx)
     {
-        return match crate::seam_pieces::off_open_round(body, &open, asks, cx) {
-            Some((off, turned)) => blend_turned_back(off, &turned, &open, opts, blend_placed, cx),
-            None => blend_supported(body, asks, opts, cx)
-                .and_then(|out| seams_cleared(out, open.faces(), cx)),
-        };
+        return blend_turned_back(off, &turned, opts, blend_placed, cx);
     }
     blend_supported(body, asks, opts, cx)
 }
@@ -4364,64 +4324,28 @@ fn blend_off_by(
     ))
 }
 
-/// [`blend_off`] of an open round on its turned body, blended by `by`, its trim taken only
-/// where it clears the seams of `open`'s cylinders ([`seams_cleared`]); after it each turned
-/// seam is put back where [`crate::seam_pieces::seams_back`] finds it may be (face by face:
-/// one whose edges the blend moved stays turned), the put-back taken only where each seam put
-/// back clears the edges it now passes, the body as blended where none is.
+/// [`blend_off`] of an open round on its turned body, blended by `by`; after it each turned seam is
+/// put back where [`crate::seam_pieces::seams_back`] finds it may be (face by face: one whose edges the
+/// blend moved stays turned), and a seam the blend's edges cross then is cut there
+/// ([`seams_across`], rows `PF6107`, `PF7087`).
 pub(crate) fn blend_turned_back(
     off: crate::seam_pieces::Off,
     turned: &[scx_brep::seam::Turned],
-    open: &crate::seam_pieces::OpenRound,
     opts: &BlendOptions,
     by: BlendBy,
     cx: &mut Cx<'_>,
 ) -> Result<Blended, InsertError> {
     let blended = blend_off_by(off, opts, 0, by, cx)?;
-    let blended = seams_cleared(blended, open.faces(), cx)?;
     let Some((body, back)) = crate::seam_pieces::seams_back(&blended.done.body, turned, cx) else {
-        return Ok(blended);
+        return seams_across(blended, cx);
     };
-    // the faces of the round's cylinders as blended: kept, or pieces made from them
-    let faces = crate::seam_pieces::made_from(&blended.done.changes, open.faces());
     let Blended { done, made, fills } = blended;
-    let work = done.report.work + seams_clear_charged(&body, &back, &faces, done.report.work, cx)?;
     let changes = done.changes.then(back, &body, |o| o);
-    let report = reported(&body, work);
-    Ok(Blended::new(Done::new(body, changes, report), made, fills))
-}
-
-/// `blended` taken where its trim clears the seams of the cylinders `faces` and the faces
-/// made from them ([`crate::seam_pieces::seams_clear`], row `PF6107`), the test's work added
-/// to its report.
-fn seams_cleared(
-    mut blended: Blended,
-    faces: &[FaceId],
-    cx: &mut Cx<'_>,
-) -> Result<Blended, InsertError> {
-    let done = &blended.done;
-    let spent = seams_clear_charged(&done.body, &done.changes, faces, done.report.work, cx)?;
-    blended.done.report.work += spent;
-    Ok(blended)
-}
-
-/// [`crate::seam_pieces::seams_clear`] on the operation's budget less `before`, the work it
-/// spent so far: the units spent, noted as charged in `cx`'s scratch (as [`blend_after`]
-/// notes its own), whether the test passes or not.
-fn seams_clear_charged(
-    body: &Brep,
-    changes: &Changes,
-    faces: &[FaceId],
-    before: u64,
-    cx: &mut Cx<'_>,
-) -> Result<u64, InsertError> {
-    let mut budget = cx.budget();
-    budget.record(before);
-    let zone = cx.doc.resolution().zone().mm();
-    let cleared = crate::seam_pieces::seams_clear(body, changes, faces, zone, &mut budget, cx.stop);
-    let spent = budget.used() - before.min(budget.used());
-    cx.scratch.note_charged(spent);
-    cleared.map(|()| spent)
+    let report = reported(&body, done.report.work);
+    seams_across(
+        Blended::new(Done::new(body, changes, report), made, fills),
+        cx,
+    )
 }
 
 /// [`blend_with`] on a body whose chains split no seam: a law cut at its breaks first.
@@ -6666,6 +6590,7 @@ pub(crate) fn ends_past_side_before_trace(
 }
 
 mod rim;
+mod seam_foot;
 
 /// The box proved to hold each of `traces` between its two parameters
 /// ([`scx_curve::Curve2::enclose_over`]) on a surface of `domain`, on the turn of `to`; `None` where
@@ -10190,6 +10115,10 @@ fn blend_metered(
         // a read of the plan took a refusal as the pin takes it (RD14, RD15)
         cx.scratch.owe(Owed::PinRetry, None);
     }
+    if let Some(owed) = plan.ends_owed() {
+        // its rails' smooth crossings were read in `f64` at their ends (row PF7319)
+        cx.scratch.rest_on(owed);
+    }
     // a run's trace that fell back to the edge's own march (row PF1616, `Run::retried`)
     for owed in plan.runs_retried() {
         cx.scratch.owe(owed, None);
@@ -10503,20 +10432,16 @@ fn overflow_first(
     }
     // a lead of open rounds beside a cylinder whose seam its End may reach takes the seam
     // turn as any open round does (row PF1972, the pin's `together` pass is its `pass`,
-    // `chain_seams::seam_turns_for_open_round`); its trim is taken only where it clears such
-    // a seam (row PF6107)
+    // `chain_seams::seam_turns_for_open_round`); a seam its trim still crosses is cut there
+    // (row PF7087)
     let open = crate::seam_pieces::open_round(body, &lead_asks, opts);
-    let off = open.as_ref().and_then(|o| {
-        Some((
-            o,
-            crate::seam_pieces::off_open_round(body, o, &lead_asks, cx)?,
-        ))
-    });
+    let off = open
+        .as_ref()
+        .and_then(|o| crate::seam_pieces::off_open_round(body, o, &lead_asks, cx));
     let first = match (off, &open) {
-        (Some((o, (off, turned))), _) => blend_turned_back(off, &turned, o, opts, blend_once, cx),
-        (None, Some(o)) => {
-            blend_once(body, &lead_asks, opts, cx).and_then(|b| seams_cleared(b, o.faces(), cx))
-        }
+        (Some((off, turned)), _) => blend_turned_back(off, &turned, opts, blend_once, cx),
+        // what follows is blended on this body: a seam its trim crosses is cut first
+        (None, Some(_)) => blend_once(body, &lead_asks, opts, cx).and_then(|b| seams_across(b, cx)),
         (None, None) => blend_once(body, &lead_asks, opts, cx),
     }
     .map_err(|e| as_main(asks_as_given(e, &lead_places)))?;
@@ -11357,8 +11282,8 @@ fn other_faces_parallel(
     }
 }
 
-/// Whether the first pass `done` of a rolled corner's rounds left each edge beside it a piece the
-/// second pass can roll along (row `PF6656`), read off the body it built. The length is a lower
+/// Whether the first pass `done` of a rolled corner's rounds, or of a corner's beside nets (row
+/// `PF7566`), left each edge beside it a piece the second pass can roll along (row `PF6656`), read off the body it built. The length is a lower
 /// bound: chords, less each piece's recorded accuracy at both its ends. The bound's rounding
 /// decides no solid: past it the second pass builds the rolled ball or refuses, short of it
 /// the blend is refused, and the one pass is taken in neither case.
@@ -11383,7 +11308,8 @@ fn room_left(
         (long - 2.0 * off).max(0.0)
     };
     let room = corner::saddle::ROOM * body.resolution().approx().mm();
-    for c in &saddle.corners {
+    let read = |c: &&corner::saddle::SaddleCorner| saddle.rolled || c.nets;
+    for c in saddle.corners.iter().filter(read) {
         for run in &c.runs {
             let left: f64 = run.iter().flat_map(|&e| left_of(done, e)).map(least).sum();
             if left <= room {
@@ -11670,8 +11596,12 @@ fn saddle_ahead(
         cx.settings.proofs,
     );
     let found = match plan {
-        Ok(plan) => corner::saddle::saddle(body, &plan, asks, opts, &mut budget, cx.stop)
-            .map(|s| s.is_some()),
+        // a corner the passes refuse beside nets does not go ahead (row PF7566)
+        Ok(plan) => {
+            corner::saddle::saddle(body, &plan, asks, opts, &mut budget, cx.stop).map(|s| {
+                s.is_some_and(|s| corner::saddle::refused_beside_nets(&plan, asks, &s).is_none())
+            })
+        }
         Err(PlanError::Exhausted(x)) => Err(InsertError::Exhausted(x)),
         Err(PlanError::Stopped) => Err(InsertError::Stopped),
         Err(_) => Ok(false),
@@ -11854,7 +11784,9 @@ fn disputed_refusal(
 /// ([`asks_as_given`]); [`InsertError::Full`] where a saddle
 /// corner's pair keeps no piece or its arc is not found after a first pass that built, which
 /// the corner's own proofs rule out (scx's defect, not a refusal of the input);
-/// [`InsertError::RollRefused`] where a rolled corner's is.
+/// [`InsertError::RollRefused`] where a rolled corner's is, or that of a corner beside nets;
+/// [`InsertError::ViaSetback`] at a corner refused beside a net
+/// ([`corner::saddle::refused_beside_nets`]).
 fn saddle_first(
     body: &Brep,
     plan: &Plan,
@@ -11867,6 +11799,8 @@ fn saddle_first(
     // bends the other way (rows PF6218 and PF6158, `corner::saddle::rolled`): each corner decides for itself, from the
     // plan. Where a corner needs the second kind its passes are taken, and a saddle corner
     // apart from it is found again in the pass that holds its rounds
+    // perf: beside nets two passes where the fill took one (rows PF7566, PF7638): the fill was
+    // another solid
     let saddle = corner::saddle::saddle(body, plan, asks, opts, budget, cx.stop)?;
     let held: Vec<VertexId> = saddle
         .iter()
@@ -11881,6 +11815,15 @@ fn saddle_first(
     let Some(saddle) = rolled.or(saddle) else {
         return Ok(None);
     };
+    // the tight corner is not built beside a net yet (rows PF7351, PF7558), and the setback fill
+    // in its place is another solid than the one asked
+    if let Some(vertex) = corner::saddle::refused_beside_nets(plan, asks, &saddle) {
+        return Err(InsertError::ViaSetback {
+            vertex,
+            event: CornerEvent::Ball,
+            why: SetbackWhy::UnequalSizes,
+        });
+    }
     let done = saddle_passes(body, plan, asks, opts, &saddle, cx, budget)?;
     // what the choice of the passes rests on, on the body: each pass traced its rounds again
     let mark = cx.scratch.owed_mark();
@@ -11939,9 +11882,7 @@ fn saddle_passes(
     if let Some((vertex, why)) = saddle.doubt {
         return Err(InsertError::RollRefused { vertex, why });
     }
-    if saddle.rolled {
-        room_left(body, &first.done, saddle)?;
-    }
+    room_left(body, &first.done, saddle)?;
     // the asked edges the odd rounds took away whole, carried after (row PF2798)
     let mut swallowed = Vec::new();
     let (mut second, mut places, mut turns) = (Vec::new(), Vec::new(), Vec::new());
@@ -12038,7 +11979,8 @@ fn saddle_passes(
             // only where both pair edges outrun that setback (and every other corner's on them)
             // by ten tolerances, so each keeps a piece ending on the arc. A round ending on a
             // chain of the other bend (`corner::saddle::rolled`, rows PF6218 and PF6158) had its
-            // pieces read above; one whose round leaves no arc between them is refused by name.
+            // pieces read above, and so had one beside nets (row PF7566); one whose round leaves no
+            // arc between them is refused by name.
             // Any other miss is scx's own defect, hence `Full`, not a room refusal.
             // Two indices, never mixed: `build` is the second-pass ask the arc is rounded in
             // (the one holding the run's first surviving piece, which the arc meets), `asked`
@@ -12054,8 +11996,11 @@ fn saddle_passes(
             let Some(asked) = asks.iter().position(|a| a.edges.contains(&c.pair[0])) else {
                 return Err(InsertError::Full);
             };
-            if arcs.is_empty() {
-                return Err(if saddle.rolled {
+            // beside nets the arc is read off faces fitted to a tolerance, so it is asked to run on
+            // from both pieces, as the second pass's chain must (rows PF7566, PF7761)
+            let parted = c.nets && !arc_runs_on(at, &arcs, &pieces, c.radius);
+            if arcs.is_empty() || parted {
+                return Err(if saddle.rolled || parted {
                     InsertError::RollRefused {
                         vertex: c.vertex,
                         why: RollRefusedWhy::NoArc,
@@ -12367,6 +12312,32 @@ fn rim_passes(
         }
         made => made,
     }
+}
+
+/// Whether the run `arcs` of [`saddle_arc`] goes on smoothly, at each end from a piece of the
+/// corner's pair and at each joint within, by the test the second pass's chain of radius `radius`
+/// holds its joints to ([`crate::chain::rolls_on`]; the pin's `test_g1_continuity`). A joint that cannot be read is not smooth, nor is an empty run.
+fn arc_runs_on(at: &Brep, arcs: &[EdgeId], pieces: &[Vec<EdgeId>; 2], radius: f64) -> bool {
+    let size = Some(Length::from_mm(radius));
+    let joined = |a: EdgeId, b: EdgeId| {
+        let (Some(x), Some(y)) = (at.edge(a), at.edge(b)) else {
+            return false;
+        };
+        let ends = y.ends();
+        x.ends()
+            .into_iter()
+            .filter(|v| ends.contains(v))
+            .any(|v| crate::chain::rolls_on(at, a, b, v, size).unwrap_or(false))
+    };
+    let (Some(&head), Some(&tail)) = (arcs.first(), arcs.last()) else {
+        return false;
+    };
+    let from = |run: &[EdgeId], arc: EdgeId| run.iter().any(|&e| joined(e, arc));
+    let [pa, pb] = pieces;
+    let ends = (from(pa, head) && from(pb, tail)) || (from(pb, head) && from(pa, tail));
+    ends && arcs
+        .windows(2)
+        .all(|w| matches!(*w, [a, b] if joined(a, b)))
 }
 
 /// The edges of `at` (a saddle's first pass) that join the pieces `pieces` of a saddle
@@ -16889,6 +16860,9 @@ fn turned_uses(uses: &mut [EdgeUse]) {
 /// from the join's own section there (`None`) and a solved corner's ribs (small slots).
 const SEAM_RIB: Option<usize> = Some(usize::MAX);
 
+/// A crest end that meets another: its vertex, the side edge between them and the other's vertex.
+type FacingCrest = (VertexId, EdgeId, VertexId);
+
 /// The crest ends (row `NG4`) that face each other along their supports' one edge `e_k`
 /// (row PF4802, the pin's #32020 `facing_end`): where the rails of a blend's two ends both
 /// run out short of the same edge, which they each come nearest, the pin runs each on to
@@ -16900,7 +16874,7 @@ const SEAM_RIB: Option<usize> = Some(usize::MAX);
 /// `side_edge_pieces`): the two ends' walks take the same pieces ([`crate::Crest`]'s
 /// `pieces`), from one end's vertex to the other's. Each such end's vertex, `e_k`, and the
 /// other end's vertex.
-fn facing_crests(all: &[Vec<BlendFace>]) -> Vec<(VertexId, EdgeId, VertexId)> {
+fn facing_crests(all: &[Vec<BlendFace>]) -> Vec<FacingCrest> {
     let ends: Vec<(usize, VertexId, &crate::Crest)> = all
         .iter()
         .enumerate()
@@ -17089,6 +17063,8 @@ impl Insert<'_> {
         // pin's #32020 `facing_end`): each end's vertex, the edge and the vertex it meets
         let facing = facing_crests(all);
         self.valley_owners = valley::owners(all);
+        // rows PF7121, PF7144: the seams whose feet another edge's rail takes
+        let feet = self.foot_cuts(all, &facing, budget)?;
         for (chain, got) in all.iter().enumerate() {
             let mut olds = Vec::with_capacity(got.len());
             for f in got {
@@ -17107,7 +17083,7 @@ impl Insert<'_> {
                 let ends = if f.against { [ends[1], ends[0]] } else { ends };
                 olds.push(seam_keys(f, ends));
             }
-            rails.push(self.rails(got, &olds, (chain, &facing), &knots, budget)?);
+            rails.push(self.rails(got, &olds, (chain, &facing, &feet), &knots, budget)?);
         }
         corners.sort_unstable();
         corners.dedup();
@@ -18805,7 +18781,7 @@ impl Insert<'_> {
         &mut self,
         got: &[BlendFace],
         olds: &[[VertexId; 2]],
-        (chain, facing): (usize, &[(VertexId, EdgeId, VertexId)]),
+        (chain, facing, feet): (usize, &[FacingCrest], &[seam_foot::FootCut]),
         knots: &[Knot],
         budget: &mut Budget,
     ) -> Result<Rails, InsertError> {
@@ -18857,15 +18833,23 @@ impl Insert<'_> {
                         continue;
                     }
                     let found = self.crossings(*v, r, closed, facing, (k, *ends), budget)?;
-                    cuts.extend(found.cuts.into_iter().map(|cut| (cut, *v, None)));
+                    cuts.extend(found.cuts.into_iter().map(|cut| (cut, *v, None, None)));
                     for h in found.seams {
                         match h.cut {
-                            Some(cut) => cuts.push((cut, h.key, Some(h.seam))),
+                            Some(cut) => cuts.push((cut, h.key, Some(h.seam), None)),
                             None => seam_ends.push((k, h)),
                         }
                     }
                     *unproved = found.unproved;
                 }
+                cuts.extend(feet.iter().filter(|c| c.rail == [chain, i, j]).map(|c| {
+                    let cut = Cut {
+                        t: c.t,
+                        gap: 0.0,
+                        proved: c.owed.is_none(),
+                    };
+                    (cut, c.foot, Some(c.seam), c.owed)
+                }));
                 cuts.sort_by(|a, b| a.0.t.total_cmp(&b.0.t));
                 // row PF2639: each end and cut of the rail is told apart from other new
                 // vertices by its run's bound there, not by the worst span of any run
@@ -18882,7 +18866,7 @@ impl Insert<'_> {
                     )?,
                 };
                 let mut inner = Vec::with_capacity(cuts.len());
-                for (Cut { t, gap, proved }, v, seam) in cuts {
+                for (Cut { t, gap, proved }, v, seam, owed) in cuts {
                     let id = self.vertex_within(
                         v,
                         r.curve().point(t),
@@ -18891,7 +18875,7 @@ impl Insert<'_> {
                         None,
                     )?;
                     if !proved {
-                        self.owe(id, gap, Owed::RailEnd);
+                        self.owe(id, gap, owed.unwrap_or(Owed::RailEnd));
                     }
                     if let Some(x) = seam {
                         self.seam_cut(x, v, id)?;
@@ -21160,7 +21144,7 @@ impl Insert<'_> {
         v: VertexId,
         r: &FaceRail,
         closed: bool,
-        facing: &[(VertexId, EdgeId, VertexId)],
+        facing: &[FacingCrest],
         (end, own): (usize, [VertexId; 2]),
         budget: &mut Budget,
     ) -> Result<Crossings, InsertError> {
@@ -24837,7 +24821,7 @@ impl Insert<'_> {
         &self,
         v: VertexId,
         r: &FaceRail,
-        facing: &[(VertexId, EdgeId, VertexId)],
+        facing: &[FacingCrest],
         budget: &mut Budget,
     ) -> Result<Vec<Cut>, InsertError> {
         let mut cuts = Vec::new();
@@ -24989,6 +24973,10 @@ impl Insert<'_> {
         for s in &steps {
             if let Some(seam) = s.seam
                 && key != v
+                && !self
+                    .cut_seams
+                    .iter()
+                    .any(|c| (c.seam, c.key) == (seam, s.at))
                 && !self.crossed_at(seam, key, budget)?
             {
                 capped.push((seam, s.at));
@@ -24997,6 +24985,15 @@ impl Insert<'_> {
         // each seam the rail crosses re-ends there; a bare vertex (no seam) has none
         for (seam, at) in steps.iter().filter_map(|s| Some((s.seam?, s.at))) {
             if capped.contains(&(seam, at)) {
+                continue;
+            }
+            // rows PF7121, PF7144: its new end was read before the rails were written
+            if let Some(i) = self
+                .cut_seams
+                .iter()
+                .position(|c| (c.seam, c.key) == (seam, at))
+            {
+                self.reend_seam_cut(i, budget)?;
                 continue;
             }
             let trim = InsertError::Trim {
@@ -30985,14 +30982,7 @@ impl scx_brep::Located for InsertError {
             }
             Self::ClosedTurn { edge, cause } => [edge.loci(), cause.loci()].concat(),
             Self::SeamAcross { face, cause } => [face.loci(), cause.loci()].concat(),
-            Self::SeamCrossed {
-                face,
-                seam,
-                edge,
-                at,
-            } => [face.loci(), seam.loci(), edge.loci(), at.loci()].concat(),
-            Self::SeamUndecided { face, seam, edge }
-            | Self::SeamUnresolved { face, seam, edge } => {
+            Self::SeamUndecided { face, seam, edge } => {
                 [face.loci(), seam.loci(), edge.loci()].concat()
             }
             Self::Touching { vertex, at, cause } => {
@@ -31143,11 +31133,7 @@ impl InsertError {
             | Self::Stopped
             | Self::Foot(..)
             | Self::BreaksThrough(..) => Vec::new(),
-            Self::SeamCrossed {
-                face, seam, edge, ..
-            }
-            | Self::SeamUndecided { face, seam, edge }
-            | Self::SeamUnresolved { face, seam, edge } => {
+            Self::SeamUndecided { face, seam, edge } => {
                 [face.loci(), seam.loci(), edge.loci()].concat()
             }
             Self::RestUnsettled { face, edge, of, .. } => {

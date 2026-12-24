@@ -64,6 +64,9 @@ use super::loops::Side;
 use super::net::up;
 use crate::error::SsiError;
 
+mod rise;
+pub(super) use rise::in_contact;
+
 /// The sides in the pin's order.
 const SIDES: [Side; 4] = [Side::ULow, Side::VLow, Side::UHigh, Side::VHigh];
 
