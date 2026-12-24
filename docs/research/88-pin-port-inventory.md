@@ -154374,3 +154374,26 @@ and a foot not read in closed form is judged, never passed by. This slice adds t
   2496.4721025 as built (Prove), 2496.472093 sampled, its corner on the wall. A test only.
 - Tests: `line_turn_twins::a_rolling_ball_asked_on_a_twin_is_the_planes`, `bowed_wall_mouth`. Pin not asked for either.
 - sampled: none added. retries: none. slow-downs: none known, cost not measured. splits: none.
+
+## PF7921 as built (2026-12-24, PR #360 by voki6): two caps moved in where a ball's recess splits one
+
+- A ball's recess is open through the top of a block and one wall, and a narrow strip is left before a second wall. The top moved in past the
+  strip becomes two pieces. Alone that was built (a section on the new plane); with the bottom moved in the same edit, both planes went to
+  the local edit, which keeps the old loops, and was refused (`LoopCrossesItself`).
+- `direct/separated.rs`, read from the geometry before anything is built. Two plane faces, each moved in level with itself. The sum of the two
+  clearances (how far a point stands inside each new plane) is affine, so it is least at a corner of the box that holds the body. Above four zones
+  and the rounding it is read with, no point is taken by both cuts: they are made one after the other, in face order whichever was
+  picked first. Otherwise, and where no ball's rim on a wall straddles a new plane from strictly under the old one, the edit goes the way it went.
+- A cut that fails is final. The second pick is followed through the first cut's history.
+- The writing of a plane's own frame on a section's caps is metered (`support_chart`).
+- Truth: volumes from slices or columns, the full check, both modes, both orders, five placings of the ball's seam and poles. 1,310 moves that were
+  refused build at the right volume, and each piece moves on alone. Every move that main builds is the same, face ids, supports and histories
+  included. No wrong result.
+- Still refused, as before: the bridge exactly at a point, within the resolution either way (`LoopCrossesItself`; by the seam's place also
+  `EndsPassed` or `GapDoesNotClose`); a bore through the top anywhere, refused for the top alone too (the cut's planner takes no
+  round wall beside the balls); a second ball's recess that runs into the first; one end in and the other out; recesses that are tori or
+  NURBS, and cones past where the local edit reaches. A second ball clear of the first is built.
+- The pin refuses all of these, the top alone included (docs/12 `offset-refused-where-a-recess-splits-the-face`).
+- retries: none. sampled: none.
+- Tests: scx-offset `separated_caps_keep_every_piece_when_a_recess_opens_on_a_wall` (the author's),
+  `a_cap_split_by_a_recess_and_the_far_end_moved_together_have_the_closed_volume`, `two_cuts_that_meet_in_the_stock_are_not_taken_one_after_the_other`.

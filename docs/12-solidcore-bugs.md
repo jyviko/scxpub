@@ -413,6 +413,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`sheared-patch-curvature-misread`](#sheared-patch-curvature-misread): on a face whose parameters lean far along it, the round's test of the face's curvature reads a wrong curvature, the block's volume is read wrong, and a round that fits is refused.
 - [`pin-raised-top-join-on-a-curvature-round-nets-refused`](#pin-raised-top-join-on-a-curvature-round-nets-refused): a rounded plate's flat top pulled up and joined, over a curvature-continuous round, is refused when the faces are NURBS.
 - [`drum-rim-six-holes-shell-wall-folds`](#drum-rim-six-holes-shell-wall-folds): a drum whose rounded rim six holes break out through is refused a shell (`WallFolds`) that builds without the rounds, and with one or two holes.
+- [`offset-refused-where-a-recess-splits-the-face`](#offset-refused-where-a-recess-splits-the-face): a face moved in until a round recess cuts it in two is refused.
 
 ## Wrong solids
 
@@ -7293,3 +7294,13 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - scx (PF7192, PF7388): keeps the face where the edge would be off the blend by more than the resolution, no finding at check. Narrower or better held strips go in both.
 - Evidence: scx-blend `tests/narrow_wall_strip.rs` and `tests/rim_full_width.rs`; research 88, "PF7387 and PF7388 as built".
 - Row: none for the pin (scx right). Seen: pin bce254529d.
+### `offset-refused-where-a-recess-splits-the-face`
+
+**solidcore refuses to move a face in once a spherical recess would cut it in two, though the same solid modelled at its final size is plain.**
+- Input: a block 21 x 23.75 x 19 about the origin less a ball of radius 7 at (6, 5, 8); the top offset by -0.4 or -0.9, alone, with the bottom in the same call in either order, or after the bottom has moved out. The recess opens on a second wall at 0.183.
+- Truth: the block of the final size less the ball, 8271.918391 for both ends by -0.4 (solidcore's own Boolean gives it too, with 8 faces).
+- solidcore (run): refused, "its offset's loops cross in a way the offset cannot resolve"; at the touch itself, "the walls would meet along a line". At -0.1 it builds.
+- What a user sees: dragging a face past the point where a scooped-out corner breaks through a wall fails.
+- scx (row PF7921): builds both, the top as two faces, Full clean. Exactly at the touch it refuses the pair too.
+- Evidence: crates/scx-offset/tests/direct.rs `a_cap_split_by_a_recess_and_the_far_end_moved_together_have_the_closed_volume`.
+- Row: none. Seen: pin bce254529d.
