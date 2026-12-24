@@ -18,6 +18,7 @@ use scx_offset::direct;
 use scx_surface::{Surface, blend::Section};
 
 mod apex;
+mod arc;
 mod bar;
 mod carry;
 mod flats;
@@ -5451,5 +5452,150 @@ fn a_pushed_pocket_wall_goes_back() {
                 assert_eq!(again.changes.faces.kept(f), [f]);
             }
         }
+    }
+}
+
+/// The remaining arc at the end of the round disappears when the
+/// bevel reaches its other tangent rail. Both directions are editable
+/// even if the contact itself was committed.
+#[test]
+fn a_bevel_can_pass_the_end_of_a_round_and_return() {
+    let mut plain = PlainCx::new();
+    let doc = Document::default();
+    let cx = &mut plain.cx(&doc);
+    let base = scx_make::block(&Frame::WORLD, [mm(20.); 3], cx)
+        .unwrap()
+        .body;
+    let find = |b: &Brep, test: fn(Point3) -> bool| {
+        b.edges()
+            .find(|e| [e.start(), e.end()].iter().all(|v| test(v.point())))
+            .unwrap()
+            .id()
+    };
+    let id = find(&base, |p| p.y.abs() < 1e-7 && (p.z - 20.).abs() < 1e-7);
+    let round = scx_blend::blend(
+        &base,
+        &[BlendAsk {
+            edges: vec![id],
+            size: Size::Radius(mm(2.)),
+            section: Section::Circle,
+        }],
+        cx,
+    )
+    .unwrap()
+    .done
+    .body;
+    let edge = find(&round, |p| p.x.abs() < 1e-7 && (p.z - 20.).abs() < 1e-7);
+    let bevel = |d: f64, cx: &mut Cx<'_>| {
+        scx_blend::blend(
+            &round,
+            &[BlendAsk {
+                edges: vec![edge],
+                size: Size::Chamfer(scx_blend::Chamfer::Equal(mm(d))),
+                section: Section::Chord,
+            }],
+            cx,
+        )
+        .unwrap()
+        .done
+        .body
+    };
+    let mut b = bevel(1., cx);
+    let pick = |b: &Brep| {
+        b.faces()
+            .find(|f| {
+                let Surface::Plane(p) = f.surface() else {
+                    return false;
+                };
+                let n = p.frame().z().as_vec();
+                n.x.abs() > 0.6 && n.z.abs() > 0.6
+            })
+            .unwrap()
+            .id()
+    };
+    let mut id = pick(&b);
+    let compare = |out: &Brep, wanted: &Brep, cx: &mut Cx<'_>| {
+        assert!((valid(out, cx) - valid(wanted, cx)).abs() < 1e-6);
+        assert_eq!(out.faces().len(), wanted.faces().len());
+        assert_eq!(out.edges().len(), wanted.edges().len());
+        assert_eq!(out.vertices().len(), wanted.vertices().len());
+        for v in wanted.vertices() {
+            assert!(
+                out.vertices()
+                    .any(|w| (w.point() - v.point()).length() < doc.resolution().zone().mm())
+            );
+        }
+    };
+
+    // The same plane crosses the tall post far from the picked edge.
+    // Compare with growing the bevel before adding the post.
+    let post = scx_make::block(&frame(4., 5., 19.), [mm(3.), mm(4.), mm(7.)], cx)
+        .unwrap()
+        .body;
+    let add = |a: &Brep, cx: &mut Cx<'_>| {
+        scx_boolean::boolean(a, &post, scx_boolean::BooleanOp::Union, cx)
+            .unwrap()
+            .body
+    };
+    let stock = add(&b, cx);
+    let picked = pick(&stock);
+    let distance = std::f64::consts::SQRT_2;
+    let grown = direct::move_faces(&stock, &[picked], Motion::Offset(mm(-distance)), cx).unwrap();
+    no_tool(&grown.changes);
+    let target = add(&bevel(3., cx), cx);
+    let kept = grown.changes.faces.kept(picked);
+    let [next] = kept.as_slice() else {
+        panic!("lost bevel")
+    };
+    let back = direct::move_faces(&grown.body, &[*next], Motion::Offset(mm(distance)), cx).unwrap();
+    no_tool(&back.changes);
+    compare(&grown.body, &target, cx);
+    compare(&back.body, &stock, cx);
+
+    // Link the post to a second foot above the cut. There is only
+    // one connected offcut, but removing it would shorten both feet.
+    let mut arch = stock;
+    for (x, z, w, h) in [(1.5, 19., 0.75, 7.5), (1.5, 25.5, 4., 1.)] {
+        let leg = scx_make::block(&frame(x, 5., z), [mm(w), mm(4.), mm(h)], cx)
+            .unwrap()
+            .body;
+        arch = scx_boolean::boolean(&arch, &leg, scx_boolean::BooleanOp::Union, cx)
+            .unwrap()
+            .body;
+    }
+    let arched = valid(&arch, cx);
+    // At the round's end both feet stay whole, and the near one stands out over the bevel.
+    let there = direct::move_faces(
+        &arch,
+        &[pick(&arch)],
+        Motion::Offset(mm(-0.5 * distance)),
+        cx,
+    )
+    .unwrap();
+    no_tool(&there.changes);
+    let gone = valid(&b, cx) - valid(&bevel(2., cx), cx);
+    assert!((arched - gone - valid(&there.body, cx)).abs() < 1e-6);
+    // Past it the piece to cut off holds both.
+    assert!(matches!(
+        direct::move_faces(&arch, &[pick(&arch)], Motion::Offset(mm(-distance)), cx),
+        Err(scx_offset::OffsetError::Unsupported(
+            scx_offset::OffsetUnsupported::TopologyChanges { .. }
+        ))
+    ));
+
+    let mut from = 1.;
+    for to in [1.999, 2., 3., 1.5, 5., 2., 1.] {
+        let distance = (from - to) * std::f64::consts::FRAC_1_SQRT_2;
+        let edit = direct::move_faces(&b, &[id], Motion::Offset(mm(distance)), cx).unwrap();
+        let kept = edit.changes.faces.kept(id);
+        let [next] = kept.as_slice() else {
+            panic!("lost the bevel at {to}")
+        };
+        no_tool(&edit.changes);
+        id = *next;
+        b = edit.body;
+        let target = bevel(to, cx);
+        compare(&b, &target, cx);
+        from = to;
     }
 }
