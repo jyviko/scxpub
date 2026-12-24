@@ -1405,14 +1405,16 @@ impl Assembler<'_> {
         // A sphere face's inner slits (the pin's `drop_inner_slits`, row PF5714), classed
         // before anything is built: beside a verified seam they are left out at once; beside
         // a rim that winds, once the winding is known; else they say the face's side first
-        // ([`Self::sphere_round_slit`]).
+        // ([`Self::sphere_round_slit`]). On any other surface a slit says nothing of the side,
+        // and is left out at once (the pin's #37222).
         let inner = self.inner_slits(fi, work)?;
         if !inner.is_empty()
             && self.faces.get(fi).is_some_and(|f| {
-                f.marked
-                    && f.loops
-                        .first()
-                        .is_some_and(|l| slit::slit_path(l).is_some())
+                !matches!(f.surface, Surface::Sphere(_))
+                    || (f.marked
+                        && f.loops
+                            .first()
+                            .is_some_and(|l| slit::slit_path(l).is_some()))
             })
         {
             self.drop_inner_slits(fi, &inner, work)?;

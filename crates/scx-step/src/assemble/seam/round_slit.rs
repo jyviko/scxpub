@@ -344,29 +344,32 @@ impl Assembler<'_> {
     }
 
     /// The inner slits of face `fi` (by loop index, ascending) the pin's `drop_inner_slits` leaves out,
-    /// classed before anything is built and apart from choosing a seat: on a sphere face with
-    /// a rim (a loop that is no slit), each loop that is a slit of at least two uses
-    /// ([`slit_path`]), is not the verified seam ([`Self::seam_slit_outer`]: a slit marked
-    /// outer at loop 0), and whose every edge has exactly its two uses in the body, out and
+    /// classed before anything is built and apart from choosing a seat: on a face with
+    /// a rim (a loop that is no slit), each loop that is a slit
+    /// ([`Self::encloses_nothing`]), is not the outer bound (a slit marked
+    /// outer at loop 0; on a sphere the verified seam, [`Self::seam_slit_outer`]),
+    /// and whose every edge has exactly its two uses in the body, out and
     /// back along it (a use anywhere else, a rim of this face or a `VERTEX_LOOP`'s face
-    /// included, keeps it). A face of slits alone is left as it is. The face's own loops are
+    /// included, keeps it). A face of slits alone is left as it is, and so is a surface other
+    /// than a sphere closed at two poles, where a slit can be the seam. The face's own loops are
     /// looked at first; the body's uses are counted only where it has both a slit and a rim,
     /// for its slits' edges alone, the count charged to the work's budget.
     pub(super) fn inner_slits(&self, fi: usize, work: &mut Work<'_>) -> Result<Vec<usize>> {
         let Some(f) = self.faces.get(fi) else {
             return Ok(Vec::new());
         };
-        if !matches!(f.surface, Surface::Sphere(_)) {
+        // Most faces have one loop, and no surface is asked for its poles.
+        let sphere = matches!(f.surface, Surface::Sphere(_));
+        if f.loops.len() < 2 || (!sphere && poles(&f.surface).len() > 1) {
             return Ok(Vec::new());
         }
         let mut slits: Vec<usize> = Vec::new();
         let mut rim = false;
         for (li, l) in f.loops.iter().enumerate() {
-            match slit_path(l) {
-                Some(_) if li == 0 && f.marked => {}
-                Some(_) if l.len() >= 2 => slits.push(li),
-                Some(_) => {}
-                None => rim |= !l.is_empty(),
+            if !self.encloses_nothing(l, sphere) {
+                rim |= !l.is_empty();
+            } else if li != 0 || !f.marked {
+                slits.push(li);
             }
         }
         if slits.is_empty() || !rim {
@@ -390,6 +393,35 @@ impl Assembler<'_> {
                     .is_some_and(|l| l.iter().all(|(e, _)| uses.get(e) == Some(&2)))
             })
             .collect())
+    }
+
+    /// Whether loop `l` is a slit of no area. On a sphere, a loop out along edges and straight
+    /// back ([`slit_path`]): a branched one stays, as in the pin, since a part of it can be the
+    /// sphere's seam. On any other surface, a loop that walks edges branching like a tree out
+    /// and back (the pin's `walks_a_tree`, #37222), a straight run among them: each edge once
+    /// each way, one after another, with no way round among them. A closed edge out and back
+    /// (a torus's seam) is a way round.
+    fn encloses_nothing(&self, l: &[(EdgeId, Sense)], sphere: bool) -> bool {
+        if sphere {
+            return slit_path(l).is_some();
+        }
+        let mut ways: BTreeMap<EdgeId, [usize; 2]> = BTreeMap::new();
+        for &(e, s) in l {
+            let [out, back] = ways.entry(e).or_default();
+            *(if s == Sense::Forward { out } else { back }) += 1;
+        }
+        if l.is_empty() || ways.values().any(|w| *w != [1, 1]) {
+            return false;
+        }
+        let mut met = BTreeSet::new();
+        for (&(e, s), &next) in l.iter().zip(l.iter().cycle().skip(1)) {
+            match self.start_of(next) {
+                Some(v) if self.start_of((e, s.reversed())) == Some(v) => met.insert(v),
+                _ => return false,
+            };
+        }
+        // One connected walk: a tree has one vertex more than edges, a way round fewer.
+        met.len() == ways.len() + 1
     }
 
     /// Leave the inner slits `inner` (loop indices, from [`Self::inner_slits`]) out of face

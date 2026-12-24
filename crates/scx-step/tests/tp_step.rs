@@ -10818,3 +10818,492 @@ fn two_faces_between_the_same_poles_that_share_a_turn_keep_their_widths() {
     full_clean(&s);
     assert_eq!(turned(&s), 0, "{:?}", s.notes);
 }
+
+/// SolidCraft's reader options: units assumed, gaps closed, healing, a refused body as surfaces.
+fn app_options() -> ReadOptions {
+    ReadOptions::default()
+        .assuming_units(scx_p21::units::Units::default())
+        .closing_gaps()
+        .healing()
+        .keeping_refused_as_surfaces()
+}
+
+/// The file's one body, built as SolidCraft builds it ([`app_options`]).
+fn app_built(ex: &Exchange) -> Result<Built, BuildError> {
+    let opts = app_options();
+    let r = read(ex, &opts).unwrap();
+    assert_eq!(r.bodies.len(), 1);
+    let doc = Document::default();
+    let (settings, stop) = (Settings::new(), Stop::new());
+    let mut scratch = Scratch::default();
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    scx_step::build_body(ex, &r.bodies[0], &opts, &mut cx)
+}
+
+/// What a read gave, for a failure's message: kind, faces, volume or area, notes.
+fn told(r: &Result<Built, BuildError>) -> String {
+    match r {
+        Ok(s) if s.kind == SolidOrSheet::Solid => {
+            format!("solid {:?} volume {} {:?}", counts(s), vol(s), s.notes)
+        }
+        Ok(s) => format!(
+            "sheet {:?} {:?} {:?}",
+            counts(s),
+            s.surfaces
+                .as_ref()
+                .map(|a| (&a.refused, a.left_out.len(), a.retries)),
+            s.notes
+        ),
+        Err(e) => format!("refused: {e} ({})", e.name()),
+    }
+}
+
+/// Whether `r` is a solid of `faces` faces and of `volume` to `within` of itself.
+fn solid_of(r: &Result<Built, BuildError>, faces: usize, volume: f64, within: f64) -> bool {
+    r.as_ref().is_ok_and(|s| {
+        s.kind == SolidOrSheet::Solid
+            && s.body.faces().len() == faces
+            && (vol(s) - volume).abs() <= within * volume
+    })
+}
+
+/// The pin's `a_branched_slit_in_a_face_takes_nothing_from_it` (#37222): a face's inner bound
+/// that walks lines branching from a point (a Y, a cross, a branch off a branch) out and back
+/// encloses nothing, so the block is the plain 20 x 20 x 10 one.
+#[test]
+fn a_branched_slit_in_a_face_takes_nothing_from_it() {
+    let at = [
+        [5.0, 5.0, 10.0],
+        [8.0, 5.0, 10.0],
+        [10.0, 7.0, 10.0],
+        [10.0, 3.0, 10.0],
+        [8.0, 9.0, 10.0],
+        [12.0, 9.0, 10.0],
+    ];
+    // Each branch by its two ends, then the walk: a branch by its place, out or back.
+    type Slit<'a> = (&'a str, &'a [(usize, usize)], &'a [(usize, bool)]);
+    let slits: [Slit<'_>; 3] = [
+        (
+            "Y",
+            &[(0, 1), (1, 2), (1, 3)],
+            &[
+                (0, true),
+                (1, true),
+                (1, false),
+                (2, true),
+                (2, false),
+                (0, false),
+            ],
+        ),
+        (
+            "cross",
+            &[(0, 1), (1, 2), (1, 3), (1, 4)],
+            &[
+                (1, true),
+                (1, false),
+                (0, false),
+                (0, true),
+                (2, true),
+                (2, false),
+                (3, true),
+                (3, false),
+            ],
+        ),
+        (
+            "branch off a branch",
+            &[(0, 1), (1, 2), (1, 3), (2, 5)],
+            &[
+                (0, true),
+                (2, true),
+                (2, false),
+                (1, true),
+                (3, true),
+                (3, false),
+                (1, false),
+                (0, false),
+            ],
+        ),
+    ];
+    let mut failed = Vec::new();
+    for (label, branches, walk) in slits {
+        let mut w = W::default();
+        let faces = box_faces(
+            &mut w,
+            [0.0; 3],
+            [20.0, 20.0, 10.0],
+            BoxStyle::default(),
+            &mut |w, side| {
+                if side < 0.0 {
+                    return Vec::new();
+                }
+                let vs: Vec<(u64, V)> = at.iter().map(|&p| (w.vertex(p), p)).collect();
+                let edges: Vec<u64> = branches
+                    .iter()
+                    .map(|&(a, b)| w.line_edge(vs[a], vs[b], true))
+                    .collect();
+                let oes: Vec<u64> = walk.iter().map(|&(e, out)| w.oe(edges[e], out)).collect();
+                vec![w.bound(&oes, false, true)]
+            },
+        );
+        let shell = closed_shell(&mut w, &faces);
+        let solid = w.add(format!("MANIFOLD_SOLID_BREP('Part',#{shell})"));
+        let ex = w.file(&[solid]);
+        for (how, r) in [("plain", try_built(&ex)), ("app", app_built(&ex))] {
+            if solid_of(&r, 6, 4000.0, 1e-9) {
+                full_clean(r.as_ref().unwrap());
+            } else {
+                failed.push(format!("{label} {how}: {}", told(&r)));
+            }
+        }
+    }
+    assert!(failed.is_empty(), "{failed:#?}");
+}
+
+/// The pin's `a_cavity_touching_a_face_along_a_line_in_pieces_keeps_the_face` (#37222): a cavity
+/// of triangular section (4 wide, 6 deep, 10 long: 120 mm³) whose upper edge lies in the block's
+/// top face, that line written as one, two or three pieces, each with an edge for either side of
+/// the cavity: the top face's inner bound walks out on one side's edges and back on the other's.
+/// 20 x 20 x 10 less 120, eleven faces.
+#[test]
+fn a_cavity_touching_a_face_along_a_line_in_pieces_keeps_the_face() {
+    let mut failed = Vec::new();
+    for cuts in [vec![], vec![9.0], vec![7.0, 12.0]] {
+        let mut w = W::default();
+        let line: Vec<(u64, V)> = [5.0]
+            .iter()
+            .chain(&cuts)
+            .chain(&[15.0])
+            .map(|&x| [x, 10.0, 10.0])
+            .map(|p| (w.vertex(p), p))
+            .collect();
+        // The cavity's two sides' own edges on the line.
+        let mut twins = [Vec::new(), Vec::new()];
+        for side in &mut twins {
+            for ends in line.windows(2) {
+                side.push(w.line_edge(ends[0], ends[1], true));
+            }
+        }
+        let [x, y] = twins;
+        let mut faces = box_faces(
+            &mut w,
+            [0.0; 3],
+            [20.0, 20.0, 10.0],
+            BoxStyle::default(),
+            &mut |w, side| {
+                if side < 0.0 {
+                    return Vec::new();
+                }
+                let mut walk: Vec<u64> = y.iter().map(|&e| w.oe(e, true)).collect();
+                walk.extend(x.iter().rev().map(|&e| w.oe(e, false)));
+                vec![w.bound(&walk, false, true)]
+            },
+        );
+        let low = [
+            [5.0, 8.0, 4.0],
+            [15.0, 8.0, 4.0],
+            [5.0, 12.0, 4.0],
+            [15.0, 12.0, 4.0],
+        ]
+        .map(|p| (w.vertex(p), p));
+        let (start, end) = (line[0], line[line.len() - 1]);
+        let [a, b_, c, d] = [
+            (low[0], low[1]),
+            (low[2], low[3]),
+            (low[0], low[2]),
+            (low[1], low[3]),
+        ]
+        .map(|(p, q)| w.line_edge(p, q, true));
+        let [a0, a1, b0, b1] = [
+            (start, low[0]),
+            (end, low[1]),
+            (start, low[2]),
+            (end, low[3]),
+        ]
+        .map(|(p, q)| w.line_edge(p, q, true));
+        let along = |es: &[u64]| es.iter().map(|&e| (e, true)).collect::<Vec<_>>();
+        let against = |es: &[u64]| es.iter().rev().map(|&e| (e, false)).collect::<Vec<_>>();
+        let (ex, ey) = ([1.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
+        // Each face's normal points out of the part, into the cavity.
+        for (ring, origin, normal, x_axis) in [
+            (
+                [along(&x), vec![(a1, true), (a, false), (a0, false)]].concat(),
+                low[0].1,
+                [0.0, 6.0, -2.0],
+                ex,
+            ),
+            (
+                [against(&y), vec![(b0, true), (b_, true), (b1, false)]].concat(),
+                low[2].1,
+                [0.0, -6.0, -2.0],
+                ex,
+            ),
+            (
+                vec![(a, true), (d, true), (b_, false), (c, false)],
+                low[0].1,
+                [0.0, 0.0, 1.0],
+                ex,
+            ),
+            (
+                vec![(a0, true), (c, true), (b0, false)],
+                low[0].1,
+                [1.0, 0.0, 0.0],
+                ey,
+            ),
+            (
+                vec![(b1, true), (d, false), (a1, false)],
+                low[1].1,
+                [-1.0, 0.0, 0.0],
+                ey,
+            ),
+        ] {
+            let oes: Vec<u64> = ring.iter().map(|&(e, forward)| w.oe(e, forward)).collect();
+            let bound = w.bound(&oes, true, true);
+            let plane = w.plane(origin, normal, x_axis);
+            faces.push(w.face(&[bound], plane, true));
+        }
+        let shell = closed_shell(&mut w, &faces);
+        let solid = w.add(format!("MANIFOLD_SOLID_BREP('Part',#{shell})"));
+        let ex = w.file(&[solid]);
+        for (how, r) in [("plain", try_built(&ex)), ("app", app_built(&ex))] {
+            if !solid_of(&r, 11, 3880.0, 1e-9) {
+                failed.push(format!("cuts {cuts:?} {how}: {}", told(&r)));
+            }
+        }
+    }
+    assert!(failed.is_empty(), "{failed:#?}");
+}
+
+/// Two blocks, 12 x 12 x 5 below z = 0 and 8 x 8 x 5 above it, joined through a round hole of
+/// radius `r` in the faces where they meet, whose rim is loose: it keeps two opposite quarter
+/// arcs of its four, and each of their two vertices stands midway between the arc ends it
+/// joins, `(r, 0)` and `(0, -r)` at `(r/2, -r/2)`, so `r / sqrt(2)` mm off both.
+fn blocks_joined_by_a_loose_rim(r: f64) -> Exchange {
+    let mut w = W::default();
+    let (a, z) = (
+        w.vertex([0.5 * r, -0.5 * r, 0.0]),
+        w.vertex([-0.5 * r, 0.5 * r, 0.0]),
+    );
+    let arc = |w: &mut W, from: u64, to: u64, side: f64| {
+        // A quarter circle as one cubic: only its ends matter here.
+        let k = 4.0 / 3.0 * (2f64.sqrt() - 1.0) * r;
+        let poles: Vec<u64> = [[r, 0.0], [r, k], [k, r], [0.0, r]]
+            .iter()
+            .map(|p| w.pt([side * p[0], side * p[1], 0.0]))
+            .collect();
+        let c = w.add(format!(
+            "B_SPLINE_CURVE_WITH_KNOTS('',3,({}),.UNSPECIFIED.,.F.,.F.,(4,4),(0.,1.),.UNSPECIFIED.)",
+            list(&poles)
+        ));
+        w.add(format!("EDGE_CURVE('',#{from},#{to},#{c},.T.)"))
+    };
+    let arcs = [arc(&mut w, a, z, 1.0), arc(&mut w, z, a, -1.0)];
+    // The arcs run anticlockwise about +z: a hole's bound runs clockwise about its normal.
+    let rim = |w: &mut W, up: bool| {
+        let uses = if up {
+            [w.oe(arcs[1], false), w.oe(arcs[0], false)]
+        } else {
+            [w.oe(arcs[0], true), w.oe(arcs[1], true)]
+        };
+        vec![w.bound(&uses, false, true)]
+    };
+    let style = BoxStyle::default();
+    let mut faces = box_faces(
+        &mut w,
+        [-6.0, -6.0, -5.0],
+        [6.0, 6.0, 0.0],
+        style,
+        &mut |w, n| if n > 0.0 { rim(w, true) } else { Vec::new() },
+    );
+    faces.extend(box_faces(
+        &mut w,
+        [-4.0, -4.0, 0.0],
+        [4.0, 4.0, 5.0],
+        style,
+        &mut |w, n| if n < 0.0 { rim(w, false) } else { Vec::new() },
+    ));
+    let shell = closed_shell(&mut w, &faces);
+    let solid = w.add(format!("MANIFOLD_SOLID_BREP('necked',#{shell})"));
+    w.file_in(&[solid], 1e-5, false)
+}
+
+/// The pin's `a_vertex_off_its_curve_by_less_than_the_largest_tolerance_keeps_its_faces`
+/// (#36732): a loose rim on two joined blocks, 0.64 and 0.919 mm off its curves, is one closed
+/// solid of the two blocks' volume, `12 * 12 * 5 + 8 * 8 * 5` = 1040 mm³ whatever the rim,
+/// since the two faces it lies on are at z = 0.
+#[test]
+fn a_vertex_off_its_curve_by_less_than_a_millimetre_keeps_its_faces() {
+    let mut failed = Vec::new();
+    for r in [0.9, 1.3] {
+        let ex = blocks_joined_by_a_loose_rim(r);
+        for (how, got) in [("plain", try_built(&ex)), ("app", app_built(&ex))] {
+            if !solid_of(&got, 12, 1040.0, 1e-6) {
+                failed.push(format!("{r} {how}: {}", told(&got)));
+            }
+        }
+    }
+    let far = blocks_joined_by_a_loose_rim(1.5);
+    println!("1.06 mm off: {}", told(&try_built(&far)));
+    println!("1.06 mm off, app: {}", told(&app_built(&far)));
+    assert!(failed.is_empty(), "{failed:#?}");
+}
+
+/// The pin's `a_seam_through_a_rim_vertex_0_9_mm_off_keeps_its_tolerance_within_the_limit`
+/// (#36732): a cylinder of radius 50 and height 70 written with no seam, its top rim's vertex
+/// 0.9 mm above the rim and a hair (1e-7 rad) round from the bottom's: closed, within
+/// `pi * 50^2 * 1` of the cylinder's volume.
+#[test]
+fn a_seam_through_a_rim_vertex_0_9_mm_off_closes_the_cylinder() {
+    let (r, h, off, turn) = (50.0, 70.0, 0.9, 1e-7);
+    let mut w = W::default();
+    let v_low = w.vertex([r, 0.0, 0.0]);
+    let v_high = w.vertex([r * fmath::cos(turn), r * fmath::sin(turn), h + off]);
+    let rim = |w: &mut W, v: u64, z: f64| {
+        let k = w.circle([0.0, 0.0, z], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0], r);
+        w.add(format!("EDGE_CURVE('',#{v},#{v},#{k},.T.)"))
+    };
+    let (low, high) = (rim(&mut w, v_low, 0.0), rim(&mut w, v_high, h));
+    let a = w.axis([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    let cylinder = w.add(format!("CYLINDRICAL_SURFACE('',#{a},{})", real(r)));
+    let (x, y) = (w.oe(low, true), w.oe(high, false));
+    let (bx, by) = (w.bound(&[x], true, true), w.bound(&[y], false, true));
+    let side = w.face(&[bx, by], cylinder, true);
+    let cap = |w: &mut W, edge: u64, z: f64, top: bool| {
+        let use_ = w.oe(edge, top);
+        let bound = w.bound(&[use_], true, true);
+        let plane = w.plane([0.0, 0.0, z], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+        w.face(&[bound], plane, top)
+    };
+    let (bottom, top) = (cap(&mut w, low, 0.0, false), cap(&mut w, high, h, true));
+    let shell = closed_shell(&mut w, &[bottom, side, top]);
+    let solid = w.add(format!("MANIFOLD_SOLID_BREP('',#{shell})"));
+    let ex = w.file_in(&[solid], 1e-5, false);
+    let exact = PI * r * r * h;
+    let mut failed = Vec::new();
+    for (how, got) in [("plain", try_built(&ex)), ("app", app_built(&ex))] {
+        println!("{how}: {}", told(&got));
+        if !solid_of(&got, 3, exact, 1.0 / h) {
+            failed.push(format!("{how}: {}", told(&got)));
+        }
+    }
+    assert!(failed.is_empty(), "{failed:#?}");
+}
+
+/// The pin's `a_round_with_no_area_at_the_stated_tolerance_is_read_finer` (#37130's sibling,
+/// #37292): a stepped bar 1 mm deep with two of its edges rounded 0.008 mm through 45 degrees, in
+/// a file stating 0.01 mm: one closed solid of all 11 faces and the profile's area times the
+/// depth: `8 + 3.5 u - u^2` with sharp corners, where `u = r (sqrt 2 - 1)`, less
+/// `r^2 (tan(pi / 8) - pi / 8)` for each round.
+#[test]
+fn a_round_smaller_than_the_stated_tolerance_keeps_the_bar_closed() {
+    let ex = parse(include_str!("data/tiny_rounds_stepped_bar.step"))
+        .unwrap()
+        .exchange;
+    let r = 0.008;
+    let t = 2f64.sqrt() - 1.0;
+    let u = r * t;
+    let volume = 8.0 + 3.5 * u - u * u - 2.0 * r * r * (t - PI / 8.0);
+    let mut failed = Vec::new();
+    for (how, got) in [("plain", try_built(&ex)), ("app", app_built(&ex))] {
+        println!("{how}: {}", told(&got));
+        if solid_of(&got, 11, volume, 1e-9) {
+            full_clean(got.as_ref().unwrap());
+        } else {
+            failed.push(format!("{how}: {}", told(&got)));
+        }
+    }
+    assert!(failed.is_empty(), "{failed:#?}");
+}
+
+/// The pin's `many_faces_with_one_bound_on_a_cylinder_are_left_out_together` (#37753), through a
+/// file: a cube with ten more faces in its shell, each on a cylinder with one circle for its only
+/// bound. A cylinder has no pole for such a face to end at, so none can be read: they are left out
+/// and the cube's six faces come in, 6 x 10² of area.
+#[test]
+fn many_faces_with_one_bound_on_a_cylinder_leave_the_cube() {
+    let mut w = W::default();
+    let mut faces = box_faces(
+        &mut w,
+        [0.0; 3],
+        [10.0; 3],
+        BoxStyle::default(),
+        &mut |_, _| Vec::new(),
+    );
+    for k in 1..=10 {
+        let c = cylinder(&mut w, [30.0 * f64::from(k), 0.0], 2.0, [0.0, 5.0]);
+        let oe = w.oe(c.circles[0], true);
+        let bound = w.bound(&[oe], true, true);
+        faces.push(w.face(&[bound], c.surface, true));
+    }
+    let shell = closed_shell(&mut w, &faces);
+    let solid = w.add(format!("MANIFOLD_SOLID_BREP('',#{shell})"));
+    let got = app_built(&w.file(&[solid]));
+    println!("{}", told(&got));
+    let s = got.unwrap_or_else(|e| panic!("{e} ({})", e.name()));
+    assert_eq!(s.body.faces().len(), 6);
+    near(sheet_area(&s), 600.0);
+}
+
+/// The pin's `the_note_on_edges_off_their_faces_gives_the_gap_and_says_what_to_change` (#19756):
+/// a 10 mm cube whose wall's plane stands `off` past the wall's four edges: the gap itself is
+/// told, for every edge, not a tolerance that covers it.
+#[test]
+fn edges_off_their_face_are_told_with_their_gap() {
+    for off in [7.5e-5, 0.0033, 0.00337, 0.02] {
+        let mut w = W::default();
+        let faces = box_faces(
+            &mut w,
+            [0.0; 3],
+            [10.0; 3],
+            BoxStyle::default(),
+            &mut |_, _| Vec::new(),
+        );
+        let shell = closed_shell(&mut w, &faces);
+        let solid = w.add(format!("MANIFOLD_SOLID_BREP('',#{shell})"));
+        // Every plane's origin with x = 10 whose axis is x moves out.
+        let text = w.s.clone();
+        let wall = text
+            .lines()
+            .filter(|l| l.contains("=PLANE("))
+            .find_map(|l| {
+                let axis = l.split("'',#").nth(1)?.trim_end_matches(");");
+                let id: u64 = axis.parse().ok()?;
+                let place = w.text(id);
+                let mut refs = place
+                    .split('#')
+                    .skip(1)
+                    .map(|r| r.trim_end_matches([',', ')']).parse::<u64>().unwrap_or(0));
+                let (o, z) = (refs.next()?, refs.next()?);
+                (w.text(z).contains("(1") || w.text(z).contains("(-1"))
+                    .then_some(o)
+                    .filter(|&o| w.text(o).contains(&format!("({},", real(10.0))))
+            })
+            .expect("the wall at x = 10");
+        let old = w.text(wall);
+        let coords = old.split(',').skip(1).collect::<Vec<_>>();
+        let new = format!(
+            "CARTESIAN_POINT('',({},{},{}",
+            real(10.0 + off),
+            coords[1],
+            coords[2]
+        );
+        w.s =
+            w.s.replace(&format!("#{wall}={old};"), &format!("#{wall}={new};"));
+        let s = try_built(&w.file_in(&[solid], 1e-5, false))
+            .unwrap_or_else(|e| panic!("{off}: {e} ({})", e.name()));
+        // The wall's plane and its edges are `off` apart, so its 100 mm² leave that much open.
+        assert!((vol(&s) - 1000.0).abs() < 101.0 * off, "{}", vol(&s));
+        let mut told: Vec<f64> = s
+            .raised
+            .iter()
+            .filter(|r| r.gap == GapKind::EdgeToFace)
+            .map(|r| r.after)
+            .collect();
+        told.sort_by(f64::total_cmp);
+        assert_eq!(told.len(), 4, "{off}: {:?}", s.raised);
+        // The gap (the plane's place rounds), enclosed to half the document's zone.
+        assert!(
+            told.iter().all(|g| (off - 1e-12..off + 1e-5).contains(g)),
+            "{off}: {told:?}"
+        );
+    }
+}

@@ -155316,3 +155316,18 @@ sampled: none new. retries: none. pin-shape: none.
 
 sampled: none. retries: none. slow-downs: a body with two or more open loops costs one small face per flat loop that another may lie in,
 and every pair of flat loops is compared; not measured. A body with one open loop costs nothing more.
+
+## PF7806 slits as built (12-24): a slit is left out of any face it lies in
+
+- The pin's #37359. A face's inner bound that runs out along edges and back, straight or branching like a tree, encloses nothing.
+  scx left such a bound out of sphere faces only; on a plane it stayed, and the full check found it (`Slit`).
+- Now a loop that runs each of its edges once each way, with no way round among them, is left out of a face on any surface where the
+  face has another bound and no other face uses its edges. A closed edge out and back (a torus's seam) is a way round and stays. So does
+  a slit on a surface other than a sphere closed at two poles, where it can be the seam; the pin drops a straight one there.
+- Truth: the block with a Y, a cross or a branch off a branch in its top is the plain block, 4000 mm3, 6 faces, Full clean.
+- `a_plane_face_with_a_slit_for_an_inner_bound_keeps_the_solid_closed` held the slit in the cube (13 edges, 10 vertices); it is the plain
+  cube now (12, 8), its volume 1 as before.
+- Pass on main, kept as tests: #37359's cavity that touches a face along a line in pieces, #37292, #37753, #36111, and #36736's vertex
+  on a cylinder's seam.
+
+sampled: none. retries: none. slow-downs: a face of two or more bounds is asked for slits, one pass over its loops; not measured.
