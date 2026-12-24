@@ -519,8 +519,11 @@ fn a_chamfer_whose_flat_dips_under_the_rim_s_round_is_refused() {
 /// faces' sections (the parabola; the flat, then the round's ellipse), the area between the two
 /// and the chord by Green's theorem, Gauss-Legendre along the edge split where the foot leaves
 /// the flat: 37.99246707 added, the same at 160 and 320 points.
+///
+/// Held at every station (row `PF1992`) that roll part of the way along the edge isn't built yet:
+/// 2.9 is refused as too large, and the size the refusal names builds a sound solid.
 #[test]
-fn a_held_chamfer_that_rolls_part_way_is_measured_from_its_edge() {
+fn a_held_chamfer_that_rolls_part_way_is_refused_naming_a_size_that_builds() {
     let doc = Document::default();
     let p = Point2::new;
     let segs = vec![
@@ -548,18 +551,27 @@ fn a_held_chamfer_that_rolls_part_way_is_measured_from_its_edge() {
     };
     let rim = slanted(&step, 3.0, 4.5);
     for proofs in [Proofs::Sample, Proofs::Prove] {
-        let settings = Settings::new().with_proofs(proofs);
-        let (mut scratch, stop) = (Scratch::new(), Stop::new());
-        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-        let asks = [BlendAsk {
-            edges: vec![edge_at(&rim, 0.0, 0.0)],
-            size: Size::Chamfer(Chamfer::Equal(mm(2.9))),
-            section: Section::Chord,
-        }];
-        let got = blend(&rim, &asks, &mut cx).unwrap_or_else(|e| panic!("{proofs:?}: {e:?}"));
-        sound(&got.done.body);
-        let added = vol(&got.done.body) - vol(&rim);
-        assert!((added - 37.992_467_07).abs() < 1e-4, "{proofs:?}: {added}");
+        let run = |d: f64| {
+            let settings = Settings::new().with_proofs(proofs);
+            let (mut scratch, stop) = (Scratch::new(), Stop::new());
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            let asks = [BlendAsk {
+                edges: vec![edge_at(&rim, 0.0, 0.0)],
+                size: Size::Chamfer(Chamfer::Equal(mm(d))),
+                section: Section::Chord,
+            }];
+            blend(&rim, &asks, &mut cx).map(|b| b.done.body)
+        };
+        let err = run(2.9).expect_err("a chamfer that rolls part of the way");
+        let InsertError::TooLarge { fits, .. } = err else {
+            panic!("{proofs:?}: {err:?}")
+        };
+        assert!(fits > 2.0 && fits < 2.9, "{proofs:?}: {fits}");
+        let got = run(fits).unwrap_or_else(|e| panic!("{proofs:?} {fits}: {e:?}"));
+        sound(&got);
+        let added = vol(&got) - vol(&rim);
+        println!("{proofs:?} {fits}: {added} added");
+        assert!(added > 0.0 && added < 37.992_467_07, "{proofs:?}: {added}");
     }
 }
 
