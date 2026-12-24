@@ -161183,3 +161183,26 @@ The fault was in the check, under Prove, on the drilled solid and on the two joi
 - Nothing is accepted on failure: an ask the cells do not part (4096 pairs of cells at most) is asked as before.
 
 Not cured: the drill less the solid, two solids that meet at the point (PF8609).
+
+## PF8476, PF8492 as built (12-24): a flat face past the end of a hole or a boss, bodies of planes
+
+- **What was wrong.** A face kept the gap that a hole or a boss leaves in it after the hole's floor
+  or the boss's top was passed: a post stood under the floor (36360 for 36000), a pit over the boss
+  (71500 for 72000). With a bar across the hole, or a void right under its floor, a second lump was
+  left loose (37680 and 36252 for 36000). The body was clean and nothing was said.
+- **Cure.** `planar/ends.rs`: the floor or the top is found on the body as it stands, and asked to
+  go to the moved face's plane too. The winding route then makes the body. Offset Face and
+  `direct::move_faces` take the same route. The choice is made before anything is built, no retry.
+- **Closed gap and open one.** Inside the face's outline the face lies all round the gap, so once
+  the floor or the top is level with it the two are one face, and it goes on whole. At the outline
+  the face lies on one side only. What it passes there is a neighbour nobody picked, and the face
+  keeps its own footprint (D108, D129): a raised step stands the other way about, a boss sunk into
+  its plate leaves a pocket, and a boss flush with the plate's side keeps an open notch over it when
+  the plate is raised past it (71500).
+- **Also kept.** A pin standing on the floor; a hole down the boss; a slot through the boss, left as
+  a void as a bore is; the ring a tube cuts in its plate.
+- **Refused.** `TopologyChanges` where the top or floor reaches out past the face's own outline (an
+  arm over the plate's side), and where a cut comes near another solid of the body.
+- **Round holes.** `direct/pull.rs` cut the footprint past a round hole's floor (36282.7433 for
+  36000). It refuses there until the floor goes along (PF8500). The reading is one wall deep: a floor
+  behind a wider chamber is not found.
