@@ -153059,6 +153059,20 @@ test of each open plane face, not measured on other shells.
   over a joint of the pass before. Prove with promotion off refuses all four, `KnotLine`.
 - sampled: none new. retries: none. slow-downs: two passes in place of a refusal. splits: none.
 
+## PF7872 and PF7949 (slice 1) as built (12-24): a join's second face over another interval
+
+- 2, 2 and 3 at a cube's corner beside a side bowed in by 1.5e-5 or 2e-5 mm was refused `Rib`, which hid `Side`: the pair's two pieces meet the odd round's joint 5.1e-6 to
+  7.3e-6 mm apart, the edge runs over -1 to 0 (its rib run back) and the second piece's rib over 0 to 1, so its trim was fitted, within 5e-6, and no fit was found.
+- The pin's `section_trim_on_other_round` never refuses there: its line joins the section's ends over the section's own interval, and stays where it does not slip. `with_rib` now runs the
+  rib's line over the edge's interval (`line_over`) and keeps it where it stands within what `owe_between` takes: a join's reach (2e-5), any other rib's zone (1e-5). The gap is searched and
+  recorded on the use, as for a line over the rib's own interval. The pin's second fit at the slip reach is not ported.
+- Both bows, both modes: the volume within the rounds' area by the tolerance of first order in the bow, Full clean. The pin fills the corner at 1.5e-5 (72.2758788230 for 71.2571733) and
+  at 2e-5 takes 71.2572656981 with a body its own check calls not solid (pin c72e97cac7).
+- PF7949, the pair alone under a bowed top: was refused `NotNet` under Prove at 1.5e-5 and 1e-2 in, on an older base; built since main's merge into PF7351's branch, by which change was not
+  traced. Tested in all four settings against `36 (4 - pi) + 8/3 - 9.2014222 bow`.
+- Open (PF7949): the side bowed 1e-3 out or in under Prove, 2, 2 and 3.
+- sampled: none new. retries: none. slow-downs: none known (a slip test where a fit was; not measured). splits: none.
+
 ## PF7279 as built (12-23): a step's concave edge on a wall that bends both ways
 
 - A corner of one concave round between two convex ones, on a floor that bends both ways, went first (PF6158) only when every corner of the plan was such a corner.
