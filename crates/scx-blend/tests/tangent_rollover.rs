@@ -518,12 +518,14 @@ fn a_chamfer_whose_flat_dips_under_the_rim_s_round_is_refused() {
 /// Truth, apart from the kernel: in each plane square to the edge both feet 2.9 along their
 /// faces' sections (the parabola; the flat, then the round's ellipse), the area between the two
 /// and the chord by Green's theorem, Gauss-Legendre along the edge split where the foot leaves
-/// the flat: 37.99246707 added, the same at 160 and 320 points.
+/// the flat: 37.99246707 added, the same at 160 and 320 points; 20.44909858 at 2.1 and 33.35281497
+/// at 2.7.
 ///
-/// Held at every station (row `PF1992`) that roll part of the way along the edge isn't built yet:
-/// 2.9 is refused as too large, and the size the refusal names builds a sound solid.
+/// Held at every station (row `PF1992`) the roll is built where it stops short of the edge's
+/// middle; past it, as at 2.9, it isn't yet, and the refusal names no size, since the one at which
+/// the foot first leaves the flat, 2.0, is no limit (row `PF5548`).
 #[test]
-fn a_held_chamfer_that_rolls_part_way_is_refused_naming_a_size_that_builds() {
+fn a_held_chamfer_that_rolls_short_of_the_middle_is_built_and_past_it_refused() {
     let doc = Document::default();
     let p = Point2::new;
     let segs = vec![
@@ -562,16 +564,19 @@ fn a_held_chamfer_that_rolls_part_way_is_refused_naming_a_size_that_builds() {
             }];
             blend(&rim, &asks, &mut cx).map(|b| b.done.body)
         };
-        let err = run(2.9).expect_err("a chamfer that rolls part of the way");
-        let InsertError::TooLarge { fits, .. } = err else {
-            panic!("{proofs:?}: {err:?}")
-        };
-        assert!(fits > 2.0 && fits < 2.9, "{proofs:?}: {fits}");
-        let got = run(fits).unwrap_or_else(|e| panic!("{proofs:?} {fits}: {e:?}"));
-        sound(&got);
-        let added = vol(&got) - vol(&rim);
-        println!("{proofs:?} {fits}: {added} added");
-        assert!(added > 0.0 && added < 37.992_467_07, "{proofs:?}: {added}");
+        // rolled over a part of the edge short of its middle
+        for (d, want) in [(2.1, 20.449_098_580), (2.7, 33.352_814_974)] {
+            let got = run(d).unwrap_or_else(|e| panic!("{proofs:?} {d}: {e:?}"));
+            sound(&got);
+            let added = vol(&got) - vol(&rim);
+            assert!((added - want).abs() < 1e-5, "{proofs:?} {d}: {added}");
+        }
+        // past its middle too: not built, and no size named, since 2.1 is no limit
+        let err = run(2.9).expect_err("a chamfer that rolls past the edge's middle");
+        assert!(
+            matches!(err, InsertError::Trim { .. }),
+            "{proofs:?}: {err:?}"
+        );
     }
 }
 

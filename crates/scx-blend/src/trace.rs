@@ -6312,10 +6312,10 @@ fn run<R: Reach>(
             // perf: this proof and the one past the edge's ends (`Tracer::held_past_ends`) are
             // new work, in place of `Tracer::in_wedge` on every span; its cost is in docs/research
             // 88, `PF6216 as built`
-            // which of the two a link is held from is decided here, once: the pin's station-wise
-            // cases on a face that bends, from the curve its two faces meet in (row PF5548, below);
-            // a link held only for its asked distances, from its edge's curve
-            on_meeting = bending && (held_chain || m.conflicting || m.rounds);
+            // on a face that bends a chamfer as deep as its edge's own radius of curvature is held
+            // from the curve its two faces meet in (row PF5548, [`rim::held`] decides, below); any
+            // other from its edge's curve
+            on_meeting = bending;
             match crate::wedge::keeps_side(body, e, budget, stop) {
                 // row PF1992: a link held only for its asked distances is refused where the
                 // wedge is proved to turn over, not where the proof does not settle: a face with no

@@ -2247,20 +2247,26 @@ fn the_toilet_rim_chamfer_at_the_wall_height_is_cut_at_its_joints() {
 
 /// Row `PF5548`: every run of the rim's chamfer that is held from the curve the hole and the round
 /// meet in, or runs on along it past a joint, says that the curve is measured and not bounded
-/// (`Owed::RimBetween`), whichever debt its faces come to name.
+/// (`Owed::RimBetween`), whichever debt its faces come to name. 8 is past the rim's own radius of
+/// curvature, 4.33 where it is tightest; a chamfer short of that keeps its edge's curve and says
+/// nothing.
 #[test]
 fn the_rims_runs_say_their_spine_is_measured() {
     let (b, rim) = toilet();
-    let t = scx_blend::trace(
-        &b,
-        &scx_blend::Chain::new(&b, &rim).unwrap(),
-        &Size::Chamfer(Chamfer::Equal(mm(1.0))),
-        Section::Chord,
-        mm(1e-6),
-        &mut Budget::unlimited(),
-        &Stop::new(),
-    )
-    .unwrap();
+    let traced = |d: f64| {
+        scx_blend::trace(
+            &b,
+            &scx_blend::Chain::new(&b, &rim).unwrap(),
+            &Size::Chamfer(Chamfer::Equal(mm(d))),
+            Section::Chord,
+            mm(1e-6),
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap()
+    };
+    assert!(traced(1.0).runs().iter().all(|r| r.rim().is_none()));
+    let t = traced(8.0);
     let marks: Vec<_> = t.runs().iter().map(scx_blend::Run::rim).collect();
     let over_round = b.faces().find(
         |f| matches!(f.surface(), Surface::Cylinder(c) if (c.radius().mm() - 10.0).abs() < 1e-9),

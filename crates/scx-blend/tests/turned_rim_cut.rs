@@ -15,8 +15,7 @@ use scx_blend::{BlendAsk, BlendOptions, Chamfer, Size, blend_with};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId};
-use scx_check::{Class, Finding, Scope, Undecided};
-use scx_curve::ShapeTest;
+use scx_check::{Class, Scope, Undecided};
 use scx_make::{block, cylinder};
 use scx_mass::{RelAccuracy, face_area, volume};
 use scx_num::budget::{Budget, Stop};
@@ -27,8 +26,8 @@ use scx_num::math::Affine;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_ssi::SsiError;
+use scx_surface::Surface;
 use scx_surface::blend::Section;
-use scx_surface::{Flaw, Surface};
 
 /// The volumes with the chamfers of 9.9, 9.99 and 9.999: the body without one,
 /// 23154.281738, less the chamfer's wedge, integrated apart from the kernel. Each section
@@ -405,8 +404,8 @@ fn a_chamfer_a_hair_short_of_its_walls_height_turns_with_its_body() {
 /// What the full check says of the chamfer of 9.999, all of it beside the joint of the round's foot
 /// with the plane's at `(10, 20, 0.001)`, where that foot moves on at the rate 1e-4.
 ///
-/// Found, by either mode: the band on the round folds there and its foot is too slow (row
-/// `PF5548`), as they were before a chamfer was held to its distances.
+/// Nothing is found: the band on the round folded there, its foot too slow, until the rim was held
+/// from the curve its faces meet in (row `PF5548`).
 ///
 /// Left open (debts, row `PF8080`): on the line between the two bands, 1e-5 from the joint, on which
 /// side of one the other lies. It was open before too, but for the hole-first twin, the round-first
@@ -457,23 +456,7 @@ fn owes_what_is_known(what: &str, made: &Brep, joint: Point3, nurbs: bool, proof
             })
     };
     assert_eq!(report.class, Class::Solid, "{what}");
-    let (mut folds, mut slow) = (0, 0);
-    for f in &report.list {
-        match f {
-            Finding::SurfaceFlaw {
-                face,
-                flaw: Flaw::Folds,
-                ..
-            } if band(*face) => folds += 1,
-            Finding::CurveShape {
-                edge,
-                test: ShapeTest::Speed,
-                at,
-            } if near(on(*edge, *at), 1e-6) => slow += 1,
-            other => panic!("{what}: {other:?}"),
-        }
-    }
-    assert_eq!((folds, slow), (1, 1), "{what}: {:?}", report.list);
+    assert!(report.list.is_empty(), "{what}: {:?}", report.list);
     // the width is where along the line the reading stopped halving, 9e-13 to 1.5e-11 by the place
     // the body stands in; it is no gap
     let (mut line, mut bands, mut end) = (0, 0, 0);
