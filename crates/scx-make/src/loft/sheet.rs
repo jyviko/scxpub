@@ -52,8 +52,8 @@ use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
 
 use super::build::LoftEnd;
 use super::build::{
-    LoftCertificate, MAX_DEGREE, corners_checked, lobes, pinched, skin_between, skin_chord_ends,
-    squares_checked,
+    LoftCertificate, MAX_DEGREE, corners_checked, lobes, pinched, refined_across, skin_between,
+    skin_chord_ends, squares_checked,
 };
 use super::connect::{Connector, SectionPoint, along_open, one_or_two, pinned, spots};
 use super::crossing::{Walls, crossing, crossing_alone, named};
@@ -1350,6 +1350,14 @@ fn written(
         let Skinned {
             surface, through, ..
         } = made;
+        // A solid's walls whose nets turn back across the sections take the knots the plain
+        // loft's do, which leave the surface as it is.
+        // perf: a look at each wall's net, as the plain loft's (PF7906).
+        let refined = match caps {
+            Some(_) => refined_across(&surface, &us)?,
+            None => None,
+        };
+        let surface = refined.unwrap_or(surface);
         let domain = surface.domain();
         let shift = match joined {
             Some(pieces) => columns_on(&us, pieces as f64)?,

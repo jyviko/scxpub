@@ -155521,4 +155521,5 @@ sampled: none. retries: none. slow-downs: one division a piece, and four split p
 - One neck: the skin is cut into lobes that share a vertex (`lobes`, PF7206), with `Pinched` in `LoftSheet::warnings` or `LoftCapped::warnings`. Refused as `LoftRefusal::Pinched` where the sheet closes across its sections, a side of it is one point, or its sections meet.
 - `scale` takes a point at the first section as well as the last. The certificate of a sheet in lobes counts how far drawing it together moved it, as the plain loft's does.
 - A last section that is a point is no section to leave by a chord (`slab.rs`, `skinned`): a capped loft to a point that sinks on the way is at its planes' heights, as `loft_to_point`'s is. It left by a chord before and came back through its own axis.
+- The walls of a capped loft whose nets turn back across the sections are refined as the plain loft's are (`refined_across`): a point far to the side swings the net at the heights, and the check read that as a fold.
 - The pin asks none of this of its skin primitive or its sheets (docs/12 `loft-walls-cross-between-sections`).

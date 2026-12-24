@@ -1462,7 +1462,7 @@ const REFINE_ACROSS: usize = 3;
 /// ([`net_turns_back`], each read as open); `None` where none does, or for a skin of degree 1
 /// across, whose net is the skin (the module doc, "A net that turns back across the
 /// sections"). The pin's `refined_across_sections` with its `net_turns_back`.
-fn refined_across(
+pub(super) fn refined_across(
     skin: &NurbsSurface<3>,
     us: &[f64],
 ) -> Result<Option<NurbsSurface<3>>, MakeError> {
