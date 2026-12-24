@@ -22,6 +22,7 @@ mod bar;
 mod flats;
 mod mixed;
 mod post;
+mod rim;
 mod ringed;
 mod stops;
 mod termination;
