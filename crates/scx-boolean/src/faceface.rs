@@ -15074,7 +15074,7 @@ mod unbounded_tests {
         ));
     }
 
-    /// Two joined arcs keep the larger deviation and the lesser owed kind.
+    /// Two joined arcs keep the larger deviation and both proofs owed (row PF7569).
     #[test]
     fn a_join_keeps_the_larger_deviation() {
         let [a, b] = [(0.5, Owed::TracedSpan), (0.75, Owed::TangentContact)].map(|(d, owed)| {
@@ -15085,12 +15085,9 @@ mod unbounded_tests {
         });
         let w = worse(a, b).unwrap();
         assert_eq!(w.acc, acc(0.75));
-        assert_eq!(
-            w.basis,
-            scx_num::cert::Basis::Sampled {
-                owed: Owed::TracedSpan.min(Owed::TangentContact)
-            }
-        );
+        let owed: Vec<_> = w.basis.debts().sampled().collect();
+        assert_eq!(owed.len(), 2, "{owed:?}");
+        assert!(owed.contains(&Owed::TracedSpan) && owed.contains(&Owed::TangentContact));
         // A branch the march's sampled arm took records its decision (PF3302), and a join
         // keeps it.
         let site = scx_num::cert::Site::Decision(scx_num::cert::DecisionSite::MarchCert);
@@ -15104,7 +15101,9 @@ mod unbounded_tests {
                 owed: Owed::MarchCert
             })
         );
-        assert_eq!(worse(d, b).map(|m| m.basis), d.map(|m| m.basis));
+        let kept = worse(d, b).unwrap().basis;
+        assert_eq!(kept.decided(), Some(Owed::MarchCert));
+        assert!(kept.debts().sampled().eq([Owed::TangentContact]));
         assert_eq!(worse(a, None), a);
         assert_eq!(worse(None, None), None);
     }

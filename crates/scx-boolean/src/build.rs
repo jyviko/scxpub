@@ -5246,7 +5246,7 @@ mod circle_join_tests {
         Ok(r.map(|r| *r))
     }
 
-    /// Two pieces sampled at different sites are one edge that owes one of the two proofs and
+    /// Two pieces sampled at different sites are one edge that owes both proofs (row PF7569) and
     /// states the larger length, the same in either order; so is a sampled piece beside an
     /// exact, a measured or a certified one. None of them claims a bound.
     #[test]
@@ -5255,12 +5255,14 @@ mod circle_join_tests {
             sampled(2e-6, Owed::TraceMargin),
             sampled(3e-6, Owed::MarchCert),
         );
-        let owed = Owed::TraceMargin.min(Owed::MarchCert);
         for (a, b) in [(p, q), (q, p)] {
-            assert_eq!(
-                joined(Some(&a), Some(&b), 0.0),
-                Ok(Some(sampled(3e-6, owed)))
-            );
+            let got = joined(Some(&a), Some(&b), 0.0).unwrap().unwrap();
+            assert_eq!(got.acc, q.acc);
+            let mut owed: Vec<_> = got.basis.debts().sampled().collect();
+            owed.sort_unstable();
+            let mut want = [Owed::TraceMargin, Owed::MarchCert];
+            want.sort_unstable();
+            assert_eq!(owed, want);
         }
         for other in [
             None,

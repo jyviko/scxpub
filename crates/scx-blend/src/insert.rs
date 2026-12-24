@@ -17417,13 +17417,11 @@ fn remeasured(draft: &mut Draft, ids: &[VertexId]) {
         let Some(acc) = Accuracy::new(Length::from_mm(gap.max(f64::EPSILON))) else {
             continue;
         };
-        if let Some(rec) = draft.vertex_mut(v) {
-            rec.accuracy = Some(Arc::new(Recorded {
-                acc,
-                basis: Basis::Sampled {
-                    owed: Owed::RailEnd,
-                },
-            }));
+        // the other proofs the vertex owes stay (row PF7569)
+        if let Some(rec) = draft.vertex_mut(v)
+            && let Some(basis) = rec.accuracy.as_deref().map(|r| r.basis)
+        {
+            rec.accuracy = Some(Arc::new(Recorded { acc, basis }));
         }
     }
 }
@@ -21341,7 +21339,8 @@ impl Insert<'_> {
         let gap = (p - x).length();
         if let Some(owed) = basis.and_then(|b| b.owed()) {
             self.owe(id, gap, owed);
-        } else if let Some(b) = basis.filter(|b| b.owes().is_some()) {
+        }
+        if let Some(b) = basis.filter(|b| b.owes().is_some()) {
             mark_vertex(self.draft, id, gap, b);
         }
         // the edges' ends covered once they are in, sampled or not: a vertex already
@@ -22673,13 +22672,14 @@ impl Insert<'_> {
     /// [`Basis::join`], so a vertex merged into a Certified one keeps its mark.
     fn pass_on(&mut self, from: VertexId, to: VertexId) {
         let rec = self.draft.vertex(from).and_then(scx_brep::Vertex::accuracy);
-        let Some(r) = rec else {
+        let Some(r) = rec.copied() else {
             return;
         };
         let gap = r.acc.length().mm();
         if let Some(owed) = r.basis.owed() {
             self.owe(to, gap, owed);
-        } else if r.basis.owes().is_some() {
+        }
+        if r.basis.owes().is_some() {
             self.mark(to, gap, r.basis);
         }
     }
@@ -29257,7 +29257,8 @@ impl Insert<'_> {
                 | Basis::Stated
                 | Basis::Sampled { .. }
                 | Basis::Deferred { .. }
-                | Basis::Decided { .. }) => b,
+                | Basis::Decided { .. }
+                | Basis::Several(_)) => b,
             };
             let acc = Accuracy::new(grow(r.acc.length())).ok_or_else(bad)?;
             Ok::<_, InsertError>(Arc::new(Recorded { acc, basis }))
@@ -31213,7 +31214,8 @@ fn further(rec: &Recorded, more: f64) -> Option<Arc<Recorded>> {
         | Basis::Stated
         | Basis::Sampled { .. }
         | Basis::Deferred { .. }
-        | Basis::Decided { .. }) => kept,
+        | Basis::Decided { .. }
+        | Basis::Several(_)) => kept,
     };
     Accuracy::new(bound).map(|acc| Arc::new(Recorded { acc, basis }))
 }
@@ -35347,7 +35349,10 @@ mod tests {
         let sampled = Basis::Sampled {
             owed: Owed::RailEnd,
         };
-        assert_eq!(after(Some(sampled)), (false, acc(1e-6), sampled));
+        // two proofs, both kept (row PF7569)
+        let both = sampled.join(deferred);
+        assert_eq!(both.debts().iter().collect::<Vec<_>>(), [sampled, deferred]);
+        assert_eq!(after(Some(sampled)), (false, acc(1e-6), both));
     }
 
     /// Row PF2279 (the pin's blend edge accuracy, `fillet_executive/p2.rs:821-830`): an edge
