@@ -20,9 +20,9 @@ use scx_brep::{
     Brep, Document, Draft, EdgeGeom, EdgeId, EdgeShape, Entity, FaceId, FaceRecord, RegionId,
     ShellId, ShellRecord, VertexId, VertexRecord,
 };
-use scx_check::{Finding, Findings, Scope, Undecided};
+use scx_check::{Finding, Findings, Scope, Undecided, faces_touch_pairs};
 use scx_curve::{Curve, Line, ParamShift};
-use scx_num::budget::Stop;
+use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Owed;
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::{Frame, Sense};
@@ -700,5 +700,163 @@ fn a_bowed_void_edge_through_the_skin_beside_a_shared_corner_touches_it() {
         assert_eq!(pairs, BTreeSet::from(want), "{h} {f:?}");
         let open = |u: &Undecided| matches!(u, Undecided::ShellsTouch { .. });
         assert!(!f.undecided.iter().any(open), "{h} {:?}", f.undecided);
+    }
+}
+
+/// Two flat sheets through the points `at`, each on its ring, with no edge in common whatever
+/// vertices they share; as nets where `nets` says.
+fn two_sheets(at: &[[f64; 3]], rings: [&[usize]; 2], nets: bool) -> (Brep, [FaceId; 2]) {
+    let doc = Document::default();
+    let mut d = Draft::new();
+    let pts: Vec<Point3> = at.iter().map(|&[x, y, z]| Point3::new(x, y, z)).collect();
+    let v: Vec<VertexId> = pts
+        .iter()
+        .map(|&p| d.add_vertex(VertexRecord::new(p)).unwrap())
+        .collect();
+    let faces = rings.map(|ring| {
+        let shell = d.add_shell(ShellRecord::new(RegionId::OUTSIDE)).unwrap();
+        let uses: Vec<_> = (0..ring.len())
+            .map(|i| {
+                let (a, b) = (ring[i], ring[(i + 1) % ring.len()]);
+                let curve = Curve::Line(Line::new(pts[a], pts[b] - pts[a]).unwrap());
+                let interval = Extent1d::new(0.0, 1.0).unwrap();
+                let shape = EdgeShape::Curve { curve, interval };
+                let e = d.add_edge(EdgeGeom::new(shape, [v[a], v[b]])).unwrap();
+                (e, Sense::Forward)
+            })
+            .collect();
+        let p = pts[ring[0]];
+        let n = (1..ring.len() - 1).fold(Vec3::new(0.0, 0.0, 0.0), |s, i| {
+            s + (pts[ring[i]] - p).cross(pts[ring[i + 1]] - p)
+        });
+        let plane = Surface::Plane(Plane::new(Frame::new(p, n, pts[ring[1]] - p).unwrap()));
+        let loops = d.exact_loops(&plane, &[uses], &doc).unwrap();
+        d.add_face(FaceRecord::new(plane, [shell, shell], loops))
+            .unwrap()
+    });
+    let b = d.finish(&doc).map_err(|u| u.cause).unwrap().0;
+    if !nets {
+        return (b, faces);
+    }
+    let mut d = b.clone().into_draft();
+    for id in faces {
+        let f = b.face(id).unwrap();
+        let net = f.surface().to_nurbs(&f.uv_box().unwrap()).unwrap();
+        d.face_mut(id).unwrap().surface = Surface::Nurbs(std::sync::Arc::new(net));
+    }
+    (d.finish(&doc).map_err(|u| u.cause).unwrap().0, faces)
+}
+
+fn asked((b, [f, g]): &(Brep, [FaceId; 2])) -> (Vec<Finding>, Vec<Undecided>) {
+    faces_touch_pairs(b, &[(*f, *g)], &mut Budget::unlimited(), &Stop::new()).unwrap()
+}
+
+/// Row PF6547: two rectangles at a right angle along one side, which each has as an edge of its
+/// own. They cross nowhere, and what lies between the ends of the side is no vertex's, whether
+/// they share both of its ends, one or none.
+#[test]
+fn faces_along_a_side_they_do_not_share_as_an_edge_touch() {
+    let at = [
+        [0.0, 0.0, 0.0],
+        [2.0, 0.0, 0.0],
+        [2.0, 4.0, 0.0],
+        [0.0, 4.0, 0.0],
+        [2.0, 0.0, 4.0],
+        [0.0, 0.0, 4.0],
+        // a longer side for the second to run on past the first's end, and before it
+        [3.0, 0.0, 0.0],
+        [3.0, 0.0, 4.0],
+        [-1.0, 0.0, 0.0],
+        [-1.0, 0.0, 4.0],
+    ];
+    for (name, second) in [
+        ("both ends", [0, 1, 4, 5]),
+        ("one end", [0, 6, 7, 5]),
+        ("neither", [8, 6, 7, 9]),
+    ] {
+        for nets in [false, true] {
+            let (found, open) = asked(&two_sheets(&at, [&[0, 1, 2, 3], &second], nets));
+            assert!(
+                !found.is_empty() || !open.is_empty(),
+                "{name}, nets {nets}: passed over"
+            );
+            assert!(
+                found
+                    .iter()
+                    .all(|f| matches!(f, Finding::ShellsTouch { .. })),
+                "{name}, nets {nets}: {found:?}"
+            );
+            if nets {
+                continue;
+            }
+            let [Finding::ShellsTouch { witness: w, .. }] = found[..] else {
+                panic!("{name}: {found:?} {open:?}")
+            };
+            // on the side, and off its ends
+            assert!(w.y.abs() < 1e-5 && w.z.abs() < 1e-5, "{name}: {w:?}");
+            assert!(w.x > 1e-5 && w.x < 2.0 - 1e-5, "{name}: {w:?}");
+        }
+    }
+}
+
+/// A sheet standing on a corner of a flat one, its edges there 3 and 5 long, comes down on it again
+/// at a point 0.5 along: a touch there, however near the shared corner. Held up by 0.01 it is none.
+#[test]
+fn a_contact_that_comes_back_beside_a_shared_corner_is_a_touch() {
+    let r = 0.5f64.sqrt();
+    for (up, touch) in [(0.0, true), (0.01, false)] {
+        // the upright sheet's teeth, along the flat one's diagonal
+        let on = |s: f64, z: f64| [s * r, s * r, z];
+        let at = [
+            [0.0, 0.0, 0.0],
+            [4.0, 0.0, 0.0],
+            [4.0, 4.0, 0.0],
+            [0.0, 4.0, 0.0],
+            on(0.3, 3.0),
+            on(0.5, up),
+            on(2.0, 3.0),
+            on(2.0, 5.0),
+            on(-1.0, 5.0),
+        ];
+        for nets in [false, true] {
+            let (found, open) = asked(&two_sheets(&at, [&[0, 1, 2, 3], &[0, 4, 5, 6, 7, 8]], nets));
+            if !touch {
+                assert!(found.is_empty() && open.is_empty(), "{found:?} {open:?}");
+                continue;
+            }
+            assert!(!found.is_empty() || !open.is_empty(), "nets {nets}");
+            for f in &found {
+                let Finding::ShellsTouch { witness, .. } = f else {
+                    panic!("{f:?}")
+                };
+                let tip = Point3::new(0.5 * r, 0.5 * r, 0.0);
+                assert!((*witness - tip).length() < 1e-4, "{witness:?}");
+            }
+        }
+    }
+}
+
+/// A sheet that leaves a flat one from a corner they share at a hundredth, or a thousandth, of its
+/// length stays within the allowance of it for a hundred, or a thousand, times that: it is proved to
+/// leave, and is no touch. One that lies in it all along is.
+#[test]
+fn a_sheet_leaving_a_shared_corner_at_a_small_angle_does_not_touch() {
+    for (rise, touch) in [(0.03, false), (0.003, false), (0.0, true)] {
+        let at = [
+            [0.0, 0.0, 0.0],
+            [4.0, 0.0, 0.0],
+            [4.0, 4.0, 0.0],
+            [0.0, 4.0, 0.0],
+            [3.0, 3.0, rise],
+            [3.0, 3.0, 3.0],
+        ];
+        for nets in [false, true] {
+            let (found, open) = asked(&two_sheets(&at, [&[0, 1, 2, 3], &[0, 4, 5]], nets));
+            assert_eq!(
+                !found.is_empty() || !open.is_empty(),
+                touch,
+                "rise {rise}, nets {nets}: {found:?} {open:?}"
+            );
+        }
     }
 }
