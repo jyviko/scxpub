@@ -2283,4 +2283,74 @@ fn a_join_in_the_tools_plane_is_a_cut_where_the_sheet_goes_through() {
     let touch =
         run(|cx| scx_boolean::trim_by(&roof, scx_boolean::Tool::Surface(&floor), &picks, cx));
     assert_eq!(refusal(touch), TrimRefusal::OnlyTouches);
+    // Stopped at the plane, the roof ends at its ridge all the same.
+    let one = [pt([4.0, 5.0, -3.0])];
+    for (name, body, picks, want) in [("roof", &roof, one, 50.0), ("bent", &bent, picks, want)] {
+        let d =
+            run(|cx| scx_boolean::trim_to(body, scx_boolean::Tool::Surface(&floor), &picks, cx));
+        close(area(&d.unwrap().body), want, name);
+    }
+}
+
+/// Two strips that meet on the y axis, the left one down to z = 0.75 x, the right up to
+/// z = 0.5 x, and a tool of two squares through that axis: z = 0 for y < 5, which the sheet goes
+/// through, and z = m x for y > 5. At m = 0.6 both strips are under the second, so the tool only
+/// touches there: the strips stay joined past y = 5 and nothing is parted, as nothing is with
+/// the first square alone, which is a slit. At m = -0.2 the sheet goes through both. Stopped at
+/// the tool, it ends at a touch as at a crossing, but not where no tool is.
+#[test]
+fn a_join_is_a_cut_only_where_the_sheet_goes_through_all_along_it() {
+    let left = [
+        [-4.0, 0.0, -3.0],
+        [0.0, 0.0, 0.0],
+        [0.0, 10.0, 0.0],
+        [-4.0, 10.0, -3.0],
+    ];
+    let right = [
+        [0.0, 0.0, 0.0],
+        [4.0, 0.0, 2.0],
+        [4.0, 10.0, 2.0],
+        [0.0, 10.0, 0.0],
+    ];
+    let sheet = polygons(&[(&left, [-0.75, 0.0, 1.0]), (&right, [-0.5, 0.0, 1.0])]);
+    // The two share the corner (0, 5, 0).
+    let near = [
+        [-20.0, -20.0, 0.0],
+        [20.0, -20.0, 0.0],
+        [20.0, 5.0, 0.0],
+        [0.0, 5.0, 0.0],
+        [-20.0, 5.0, 0.0],
+    ];
+    let tool = |m: f64| {
+        let far = [
+            [0.0, 5.0, 0.0],
+            [20.0, 5.0, 20.0 * m],
+            [20.0, 30.0, 20.0 * m],
+            [-20.0, 30.0, -20.0 * m],
+            [-20.0, 5.0, -20.0 * m],
+        ];
+        polygons(&[(&near, [0.0, 0.0, 1.0]), (&far, [-m, 0.0, 1.0])])
+    };
+    let slit = polygons(&[(&near, [0.0, 0.0, 1.0])]);
+    let keep = [[4.0, 2.0, 2.0]];
+    let picks = keep.map(pt);
+    let want = 10.0 * 20.0_f64.sqrt();
+    let to = |t: &Brep| {
+        let facing = t.faces().next().unwrap().id();
+        let by = scx_boolean::Tool::Sheet { sheet: t, facing };
+        run(|cx| scx_boolean::trim_to(&sheet, by, &picks, cx))
+    };
+    for (m, parts) in [(0.6, false), (-0.2, true)] {
+        let t = tool(m);
+        let got = trimmed(&sheet, &t, &keep);
+        if parts {
+            close(area(&got.unwrap().body), want, "through both");
+        } else {
+            assert_eq!(refusal(got), TrimRefusal::DoesNotCut, "m = {m}");
+        }
+        close(area(&to(&t).unwrap().body), want, "stopped");
+    }
+    for got in [trimmed(&sheet, &slit, &keep), to(&slit)] {
+        assert_eq!(refusal(got), TrimRefusal::DoesNotCut, "a slit");
+    }
 }

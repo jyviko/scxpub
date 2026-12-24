@@ -159937,8 +159937,14 @@ united into a body whose walls cross (two findings), or did not finish. As cylin
 - Now `split_faces::own_joins` lists the target's edges between two faces that stage 2 found lying on a tool face, and `trim::cut_regions` takes
   them as lines beside the cuts. `grazing::crossing` judges both alike, so a ridge that only touches the plane is still no cut (`OnlyTouches`);
   the pin cuts there (docs/12 `trim-cuts-at-a-touch`). A join beside a face that shares a region with the tool is left as a join, as before.
+- A join is a line only where the tool is shown to hold it whole: a gap between the stretches stage 4 found counts as held only where the
+  curve is proved to stay within the coincidence all through it (`split_faces::covered`, by `Curve::stays_within`), not by its ends, which a
+  curve that runs away and comes back brings together. Where it lies on one tool face and then on another, `grazing::crossing` judges each part
+  over its own stretch, and a join only touched at some part is no line.
 - `split_sheet` and `trim_to` share the step, so they part at such a join too.
 - `trim::without`: a removed face joins the regions on its two sides. A closed sheet the cut does not open keeps the empty space inside it;
   every sheet was put in the outside before. The pin's `is_sheets_open_or_closed` needs nothing here: a sheet is a body with no solid region.
 
-sampled: a join stage 2 placed by sampling owes `CoincidentRange` or `NurbsEdgeFoot`, the kinds of those sites. retries: none.
+sampled: a join stage 2 placed by sampling owes `CoincidentRange` or `NurbsEdgeFoot`; one that runs along the tool's own edge owes besides what
+that run rests on (`RunAlongSampled`, `PinRetry`, `ScxRetry`, or the decision site of a run read at the pin's samples), all of them, the kinds
+of those sites. retries: none of its own.

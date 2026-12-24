@@ -38,6 +38,7 @@ use scx_brep::{
 };
 use scx_brep::{Changes, VertexId};
 use scx_num::budget::Budget;
+use scx_num::cert::Owed;
 use scx_num::extent3d::Extent3d;
 use scx_num::units::{Length, coincident};
 use scx_num::vector3d::Point3;
@@ -47,7 +48,7 @@ use crate::error::{BooleanDefect, BooleanError, BooleanRefusal, BooleanUnsupport
 use crate::geom::{Operands, accuracy_near};
 use crate::grazing;
 use crate::split::{SplitRefusal, Tool};
-use crate::split_faces::{Cut, Own, cuts_of, imprinted, own_lines};
+use crate::split_faces::{Own, cuts_of, imprinted, own_lines};
 
 /// Why a trim is refused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -325,11 +326,12 @@ fn cut_regions(
     // perf: where a cut is dropped as a touch and others stay, the cuts left are imprinted
     // afresh, a second stage 5 over sections found once; the pieces the first left are what
     // the touches are read on (PF6582).
-    let lines: Vec<(EdgeId, &Cut)> = edges
+    let lines: Vec<grazing::Asked<'_>> = edges
         .iter()
         .copied()
         .zip(&found.cuts)
-        .chain(own.iter().map(|(e, o)| (*e, o.cut())))
+        .map(|(e, c)| (e, None, c))
+        .chain(own.iter().map(|(e, o)| (*e, Some(o.cut().t), o.cut())))
         .collect();
     let mut keep = grazing::crossing(&cut.body, &lines, &found.held, budget, cx)?;
     if keep.iter().all(Vec::is_empty) {
@@ -337,8 +339,15 @@ fn cut_regions(
     }
     let through = keep.split_off(found.cuts.len());
     let joins = own.len();
-    let mut passed = through.iter();
-    own.retain(|_| passed.next().is_some_and(|by| !by.is_empty()));
+    // The faces beside a join meet over all of it: one the tool only touches at some part of
+    // is no line, though it passes through at another.
+    let touched: BTreeSet<EdgeId> = own
+        .iter()
+        .zip(&through)
+        .filter(|(_, by)| by.is_empty())
+        .map(|(o, _)| o.0)
+        .collect();
+    own.retain(|o| !touched.contains(&o.0));
     // Whole: every face of every cut passes through. A line one face crosses at and another
     // only touches along stays, without the other in its lineage.
     let whole = keep
@@ -363,10 +372,14 @@ fn cut_regions(
 }
 
 /// Owes the proof that each of `own`, the target's joins a result is parted along, lies on the
-/// tool, where stage 2 only sampled that.
+/// tool, where stages 2 and 4 only sampled or decided that ([`Own::owes`]), each once.
 fn owe_own(own: &[(EdgeId, Own)], cx: &mut Cx<'_>) {
-    for owed in own.iter().filter_map(|(_, o)| o.owed) {
-        cx.scratch.owe(owed, None);
+    let owes: BTreeSet<Owed> = own
+        .iter()
+        .flat_map(|(_, o)| o.owes.iter().copied())
+        .collect();
+    for owed in owes {
+        cx.scratch.rest_on(owed);
     }
 }
 
