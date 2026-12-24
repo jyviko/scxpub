@@ -2339,9 +2339,22 @@ pub(crate) fn chain_faces(
         }
         // a piece to a free end is cut there as the run would have been (row PF953)
         let leaves = s.traced.map_or(&[][..], |i| planned.rolled_leaves(i));
+        // a piece whose rails leave no width did not roll on: refused as such, by the seam and the
+        // face past it (row PF7410: a crossing within rounding of the join, where whether the
+        // ball's foot starts on that face at all is a matter of the last bit)
         let r = ready(
             body, plan, &piece, leaves, seams, nets.balls, tol, res, budget, stop,
-        )?;
+        )
+        .map_err(|e| match e {
+            GeomError::Empty { .. } => GeomError::RollOn {
+                cause: crate::TraceError::RollOn {
+                    edge: piece.lead(),
+                    boundary: s.boundary,
+                    face: s.at.onto,
+                },
+            },
+            e => e,
+        })?;
         items.push(groups::Item {
             run: std::borrow::Cow::Owned(piece),
             ready: r,

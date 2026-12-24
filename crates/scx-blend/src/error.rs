@@ -336,6 +336,16 @@ pub enum TraceError {
         /// The cause.
         cause: StationError,
     },
+    /// Which of the balls in the plane at an end of the edge is the round's is not decided: the
+    /// edge could not be grown to the size there, or the march along the balls' centres did not
+    /// arrive at that ball (row PF7410). It names no size: a search that fails does not show
+    /// the size too large.
+    EndBall {
+        /// The edge.
+        edge: EdgeId,
+        /// Its parameter at that end.
+        t: f64,
+    },
     /// A span of the rails along the edge is not certified (the step is not halved).
     Rail {
         /// The edge.
@@ -502,6 +512,7 @@ impl TraceError {
         | Self::LeavesWedge { edge, .. }
         | Self::WedgeUnbounded { edge }
         | Self::Station { edge, .. }
+        | Self::EndBall { edge, .. }
         | Self::Rail { edge, .. }
         | Self::Support { edge, .. } = &mut self
         {
@@ -554,6 +565,7 @@ impl TraceError {
             | Self::NoFoot { .. }
             | Self::RegionUnproved { .. }
             | Self::Station { .. }
+            | Self::EndBall { .. }
             | Self::Rail { .. }
             | Self::Procedural { .. }
             | Self::NoCrossing { .. }
@@ -646,6 +658,7 @@ impl TraceError {
             Self::WedgeUnbounded { .. } => "trace_wedge_unbounded",
             Self::RegionUnproved { .. } => "trace_region_unproved",
             Self::Station { .. } => "trace_station",
+            Self::EndBall { .. } => "trace_end_ball",
             Self::Rail { .. } => "trace_rail",
             Self::Blend { .. } => "trace_blend",
             Self::Size { .. } => "trace_size",
@@ -851,6 +864,11 @@ impl fmt::Display for TraceError {
             ),
             Self::RegionUnproved { .. } => write!(f, "the face's region is not proved"),
             Self::Station { cause, .. } => write!(f, "along the edge: {cause}"),
+            Self::EndBall { t, .. } => write!(
+                f,
+                "at the edge's end (t = {t}) more than one ball touches both faces, or none was \
+                 found: which one the round ends on is not decided"
+            ),
             Self::Rail { cause, .. } => write!(f, "along the edge: {cause}"),
             Self::Blend { cause } => write!(f, "{cause}"),
             Self::Size { cause, .. } => write!(f, "at the edge: {cause}"),
@@ -1128,6 +1146,7 @@ impl scx_brep::Located for TraceError {
             | Self::Rim { edge, .. }
             | Self::WedgeUnbounded { edge }
             | Self::Station { edge, .. }
+            | Self::EndBall { edge, .. }
             | Self::Rail { edge, .. }
             | Self::Support { edge, .. } => edge.loci(),
             Self::NotSmooth { vertex } => vertex.loci(),

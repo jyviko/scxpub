@@ -61,8 +61,8 @@
 16936-fillet-hip-rounds-after-groove-rounds-on-a-tapered-decagon-r5#10 unsupported - pin=refused BL7n: geom_rib_needs_general
 17130-shell-slot-wall-chamfer-consumed-by-a-2-mm-inward-shell#3 built - pin=built -
 17130-shell-slot-wall-chamfer-consumed-with-the-side-open#3 built - pin=built -
-17224-fillet-three-rim-edges-of-a-sphere-cut-by-a-cylinder-r2#5 built - pin=built -
-17224-fillet-three-rim-edges-of-a-sphere-cut-by-a-cylinder-r6#5 built - pin=built -
+17224-fillet-three-rim-edges-of-a-sphere-cut-by-a-cylinder-r2#5 built sampled pin=built owed=EndBallGrown
+17224-fillet-three-rim-edges-of-a-sphere-cut-by-a-cylinder-r6#5 built sampled pin=built owed=EndBallGrown
 17991-fillet-head-bottom-round-then-neck-underside-round-r8#5 built - pin=built -
 17991-fillet-head-bottom-round-then-neck-underside-round-r8#8 built truth pin=built -
 17991-fillet-neck-underside-round-then-head-bottom-round-r8#5 built - pin=built -
@@ -171,7 +171,7 @@
 24318-fillet-step-and-round-chain-on-a-leaning-side-r2#6 built - pin=built -
 24318-fillet-step-and-round-chain-on-a-leaning-side-r2#9 setback - pin=refused NotPlanar
 24512-fillet-ear-nose-chain-runs-into-a-ring-rim-past-a-sloped-cone-r2#7 setback - pin=refused NotPlanar
-24642-shell-of-a-stadium-base-with-a-boss-foot-round-and-a-rim-round-r2#9 built - pin=built -
+24642-shell-of-a-stadium-base-with-a-boss-foot-round-and-a-rim-round-r2#9 built sampled pin=built owed=EndBallGrown
 24642-shell-of-a-stadium-base-with-only-the-rim-round-r2#9 built - pin=built -
 3245-fillet-box-edge-at-eight-body-tolerances-r0-00007999992#3 built truth pin=built -
 3245-fillet-box-edge-at-the-apps-smallest-round-r0-000056569#3 built truth pin=built -
