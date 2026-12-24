@@ -407,12 +407,23 @@ pub(crate) fn lies_all_along(
             continue;
         };
         // The turns of the span that reach the interval; one rounded away at an end is a
-        // stretch left out, measured below.
+        // stretch left out, measured below. Of a moved span only what it surely holds counts:
+        // the move rounds either way, and the period is a rounding of the curve's own (a
+        // circle's is `TAU`, 2.4e-16 under it), 2e-5 mm on a circle of radius 1e11 (1259Q).
         let (first, last) = ((lo - t.max()) / period, (hi - t.min()) / period);
         // Of a span and an interval once round at most, three at most.
         let turns = [0.0, 1.0, 2.0].map(|k| first.ceil() + k);
+        let true_period = Ivl::new(period.next_down(), period.next_up());
         for turn in turns.into_iter().filter(|k| *k <= last) {
-            held.push([t.min() + turn * period, t.max() + turn * period]);
+            if turn == 0.0 {
+                held.push([t.min(), t.max()]);
+                continue;
+            }
+            let by = Ivl::from(turn) * true_period;
+            let (from, to) = ((Ivl::from(t.min()) + by).hi, (Ivl::from(t.max()) + by).lo);
+            if from <= to {
+                held.push([from, to]);
+            }
         }
     }
     held.sort_by(|a, b| a[0].total_cmp(&b[0]));
@@ -5758,6 +5769,47 @@ mod parts_tests {
             super::span_holds(&vast, whole, step, 3.0, within),
             Some(false)
         );
+    }
+
+    /// A span whole turns off its edge covers it only as far as the move's rounding and the period's
+    /// allow (row PF7363, review 1259Q): `[-TAU, -2^-51]` a turn on is `[0, TAU]` in doubles, and
+    /// leaves out 4e-5 mm of a circle of radius 1e11. On one of radius 2 that is under the tolerance.
+    #[test]
+    fn a_span_moved_by_a_turn_covers_no_more_than_it_surely_holds() {
+        use core::f64::consts::{PI, TAU};
+        use scx_num::extent1d::Extent1d;
+        use scx_num::frame::Sense;
+
+        let over = |a: f64, b: f64| Extent1d::new(a, b).unwrap();
+        let circle = |r: f64| {
+            scx_curve::Curve::Circle(
+                scx_curve::Circle::new(Frame::WORLD, Length::from_mm(r), Sense::Forward).unwrap(),
+            )
+        };
+        let (pin, wide, whole) = (circle(2.0), circle(1e11), over(0.0, TAU));
+        let lies = |c: &scx_curve::Curve, on: &[Extent1d]| {
+            super::lies_all_along(c, whole, on.iter().copied(), 1e-5)
+        };
+        let hair = scx_num::fmath::powi(2.0, -51);
+        assert_eq!(-hair + TAU, TAU);
+        let far = 1e6 * TAU;
+        for on in [
+            over(-TAU, -hair),
+            over(-TAU, 0.0),
+            over(TAU, 2.0 * TAU),
+            over(PI, PI + TAU),
+            over(far, far + TAU),
+        ] {
+            assert!(lies(&pin, &[on]), "{on:?}");
+            assert!(!lies(&wide, &[on]), "{on:?}");
+        }
+        // As it was read, with no turn, a lap is the edge at any size.
+        assert!(lies(&wide, &[whole]) && lies(&pin, &[whole]));
+        assert!(lies(&wide, &[over(0.0, 4.0), over(3.0, TAU)]));
+        // Nor does a move hide a stretch that is left out at radius 2.
+        for on in [over(-TAU, -1e-4), over(TAU + 1e-4, 2.0 * TAU)] {
+            assert!(!lies(&pin, &[on]), "{on:?}");
+        }
     }
 
     /// Research 98 (PF2329 S3, `Parts`): a face's edge record counts only near that edge.
