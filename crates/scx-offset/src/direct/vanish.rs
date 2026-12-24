@@ -1753,7 +1753,6 @@ fn prism_rim(
                 return None;
             }
             let (side, after) = spans.get(&k)?;
-            met.insert(*side);
             last = last.max(after.min(d));
             let (v, t) = local_plane(body.face(*side)?)?;
             // The intersection on the transverse plane must be
@@ -1761,10 +1760,15 @@ fn prism_rim(
             // wall beyond the finite prism.
             if *side != w && t.cross(m).length() > 1e-6 && (q - v).dot(t).abs() <= zone {
                 let ends = boundary.get(side)?;
-                shared |= wall_ends
+                // A broad cut from beyond `w` ends here too: its own wall is not at the corner.
+                if wall_ends
                     .iter()
                     .zip(wall_tops)
-                    .any(|(end, &top)| ends.contains(end) && (q - top).length() <= zone);
+                    .any(|(end, &top)| ends.contains(end) && (q - top).length() <= zone)
+                {
+                    shared = true;
+                    met.insert(*side);
+                }
             }
         }
         if !shared {
