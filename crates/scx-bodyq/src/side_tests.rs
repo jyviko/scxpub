@@ -27,7 +27,7 @@ use scx_ssi::analytic::Contact;
 use scx_surface::{Cylinder, Plane, Sphere, Surface};
 use scx_testkit::bodies::made::{block, sphere};
 
-use super::{Along, Sheet, side_at, sides_on};
+use super::{Along, Read, Sheet, side_at, sides_on};
 use crate::error::{BodyqError, BodyqRefusal, BodyqUnsupported};
 use crate::{side_at_touch, sides_along};
 
@@ -104,9 +104,9 @@ fn sides(f: &Surface, g: &Surface, along: &Along<'_>) -> Option<[FaceSide; 2]> {
         &Stop::new(),
     )
     .unwrap()
-    .map(|(s, clear)| {
-        assert_eq!(clear, [true; 2]);
-        s
+    .map(|r| {
+        assert_eq!(r.clear, [true; 2]);
+        r.sides
     })
 }
 
@@ -332,7 +332,10 @@ fn a_tangency_of_two_crossings_is_read_only_where_both_faces_run_past_them() {
         (-3.0 * y, true),
         (y, false),
     ] {
-        let (flat, round) = (([Front; 2], [towards, true]), ([Front; 2], [true, towards]));
+        let [flat, round] = [[towards, true], [true, towards]].map(|clear| Read {
+            sides: [Front; 2],
+            clear,
+        });
         assert_eq!(read(&to(end), &whole), Some(flat), "f ends at {end}");
         assert_eq!(read(&whole, &to(end)), Some(round), "g ends at {end}");
     }

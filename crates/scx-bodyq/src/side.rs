@@ -120,7 +120,10 @@ pub fn sides_along<S: Stage>(
     let f = Sheet::of(face)?;
     let g = Sheet::of(other)?;
     match sides_on(&f, &g, along, budget, stop)? {
-        Some(([left, right], clear)) => Ok(Sides {
+        Some(Read {
+            sides: [left, right],
+            clear,
+        }) => Ok(Sides {
             left: other.shell(left).region().id(),
             right: other.shell(right).region().id(),
             clear,
@@ -320,6 +323,14 @@ const fn side_of(positive: bool) -> FaceSide {
     }
 }
 
+/// The sides of `g` that a face lies on, left then right, and whether each is clear
+/// ([`Sides::clear`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Read {
+    pub(crate) sides: [FaceSide; 2],
+    pub(crate) clear: [bool; 2],
+}
+
 /// The side of `g` that `f` lies on, left then right, along `along`, and whether each is
 /// clear ([`Sides::clear`]); `None` when no sample decides.
 pub(crate) fn sides_on(
@@ -328,7 +339,7 @@ pub(crate) fn sides_on(
     along: &Along<'_>,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Option<([FaceSide; 2], [bool; 2])>, BodyqError> {
+) -> Result<Option<Read>, BodyqError> {
     let c = along.coincidence.mm().max(0.0);
     let (t0, len) = (along.span.min(), along.span.length());
     for k in SAMPLES {
@@ -359,7 +370,10 @@ pub(crate) fn sides_on(
             // that clearly crosses at the sample is read as the crossing it is.
             Contact::Transversal | Contact::Tangent if clear => {
                 let left = side_of(a > 0.0);
-                return Ok(Some(([left, left.other()], [true; 2])));
+                return Ok(Some(Read {
+                    sides: [left, left.other()],
+                    clear: [true; 2],
+                }));
             }
             Contact::Transversal => {}
             Contact::Tangent => {
@@ -378,7 +392,10 @@ pub(crate) fn sides_on(
                 }
                 if b.abs() > ROUNDING * curvature {
                     let both = side_of(b > 0.0);
-                    return Ok(Some(([both, both], clear)));
+                    return Ok(Some(Read {
+                        sides: [both; 2],
+                        clear,
+                    }));
                 }
             }
         }
