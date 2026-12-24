@@ -159120,6 +159120,24 @@ united into a body whose walls cross (two findings), or did not finish. As cylin
 - Tests: `swept::pair::tests::two_rods_that_overlap_by_the_zone_cross_twice`, `a_cut_beside_the_deepest_point_hides_no_crossing`, `a_flat_touch_is_at_the_extremum_or_not_answered`,
   `a_shallow_dip_has_two_crossings` (0.999, 1 and 1.001 of the zone
   added); scx-boolean `line_join::acid_4_s_pair_as_nets_touches_under_the_zone_and_crosses_from_it`.
-- **Not covered (row PF8341):** the union of the two nets half a zone deep, both seams on the touching line, does not end within four minutes, with this change or
-  without it.
+- Half a zone deep with a seam on the touching line did not end then: row PF8341, below.
+- sampled: none. retries: none.
+
+## PF8341 as built (12-24): a line exactly the aim off a net ends its search
+- **The case:** the union of two rods as nets, radius 5, 60 high, half a zone deep, the first one's seam on the touching line. It did not
+  end in four minutes; at 0.4999 and 0.5001 of the zone it did.
+- **Cause:** the seam lies 5e-6 off the other wall, which is exactly the aim its pcurve is first fitted to there (D10, half the zone).
+  `fit_pcurve::off_surface` asks `Aim::Decide` whether it is off by the aim, to a millionth of the aim, 5e-12. A net's points are read by a
+  nearest point search, here to 2e-10, so no bracket can be that narrow nor leave the allowance. The search was charged and could be
+  stopped, but the Boolean's budget has no limit.
+- **Change (`gap.rs`, `Search::run`):** the guard `Aim::Against` has for a point whose own upper end holds the bracket (row PF7383) holds for
+  `Aim::Decide` too, where that point also keeps the bracket wider than its width: it ends `Short::Precision` with the bracket reached.
+  A search that ends by its aim before the guard's work is spent answers as before.
+- `off_surface` reads such a bracket, astride the aim and no wider than an eighth of it, as it reads one that ended within its width: off by the aim.
+  The writer then fits once more at the aim plus the gap, as at every other depth (D10's third part).
+- **Result:** two solids, 7 faces, 8 edges, 4 vertices, the counts of the pin's
+  `two_cylinders_overlapping_by_up_to_the_tolerance_unite_as_touching`; the seam stays on the line. 0.20G instructions for the test process
+  (0.10G at 0.3 of the zone, 0.11G at 0.999); 0.3, 0.999, 1, 1.001 and 2 zones within 0.04% of before.
+- Tests: `gap::tests::a_line_the_allowance_off_a_net_ends_at_the_nets_own_resolution`; scx-boolean
+  `line_join::acid_4_s_pair_as_nets_touches_under_the_zone_and_crosses_from_it`, the depth it left out now in it.
 - sampled: none. retries: none.

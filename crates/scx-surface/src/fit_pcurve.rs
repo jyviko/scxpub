@@ -1051,8 +1051,8 @@ fn seen_off(
 }
 
 /// [`PcurveFitError::OffSurface`] for a curve off the surface by `within` ([`AT_AIM`]) or more
-/// over `over`, as no pcurve's image is nearer the curve than the surface is; `Ok` otherwise
-/// (on it, or undecided at the rounding).
+/// over `over`, as no pcurve's image is nearer the curve than the surface is, or by the aim to
+/// within the search's own resolution; `Ok` otherwise (on it, or undecided at a wider rounding).
 fn off_surface(
     curve: &Curve,
     over: Extent1d,
@@ -1069,6 +1069,14 @@ fn off_surface(
     match curve_surface_gap(curve, &over, surface, aim, budget, stop) {
         Ok(bracket) if bracket.exceeds(within) != Some(false) => {
             Err(PcurveFitError::OffSurface { bracket })
+        }
+        // At the aim to what the surface's points are read to (a net's, by their nearest point
+        // searches, row PF8341): no fit has room under the aim there either.
+        Err(GapError::Undecided {
+            why: Short::Precision,
+            reached,
+        }) if reached.exceeds(within).is_none() && reached.width() <= CLOSE * within => {
+            Err(PcurveFitError::OffSurface { bracket: reached })
         }
         Ok(_)
         | Err(GapError::Undecided {

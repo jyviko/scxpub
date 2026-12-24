@@ -566,11 +566,6 @@ fn acid_4_s_pair_as_nets_touches_under_the_zone_and_crosses_from_it() {
             scx_bodyq::nurbs_twin(&made.body, &[]).unwrap().body
         };
         for (zones, solids) in [(0.5, 2), (0.999, 2), (1.0, 1), (1.001, 1), (2.0, 1)] {
-            // row PF8341: half a zone deep with both seams on the touching line the union does not end
-            // in four minutes, with PF8248's rule or without it
-            if zones < 0.9 && x_axis[1] == 0.0 {
-                continue;
-            }
             let xb = 36.0 - zones * 1e-5;
             let (a, b) = (at(26.0), at(xb));
             let lens = equal_lens(5.0, xb - 26.0, 60.0);
