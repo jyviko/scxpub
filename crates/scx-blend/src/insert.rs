@@ -24106,7 +24106,7 @@ impl Insert<'_> {
             if creases.is_empty() {
                 continue;
             }
-            let [a, b] = self.body.edge(link.sole())?.ends();
+            let [a, b] = link.pieces().ends(self.body)?;
             if a != b {
                 continue;
             }
