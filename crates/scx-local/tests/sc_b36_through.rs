@@ -379,13 +379,13 @@ fn a_floor_moved_past_the_underside_takes_nothing_off_below_it() {
     let floor = |b: &Brep| {
         let on =
             |f: &scx_brep::Face<'_>| f.uses().all(|u| (u.start().point().z - 5.0).abs() < 1e-9);
-        let found: Vec<FaceId> = b.faces().filter(on).map(|f| f.id()).collect();
+        let found: Vec<FaceId> = b.faces().filter(on).map(scx_brep::Face::id).collect();
         let [one] = found[..] else {
             panic!("{found:?}")
         };
         one
     };
-    let all: Vec<FaceId> = flat.faces().map(|f| f.id()).collect();
+    let all: Vec<FaceId> = flat.faces().map(scx_brep::Face::id).collect();
     let bottom = floor(&flat);
     let rest: Vec<FaceId> = all.iter().copied().filter(|&f| f != bottom).collect();
     let nets = [("all", &all[..]), ("floor", &[bottom]), ("rest", &rest)];
@@ -416,7 +416,7 @@ fn ringed() -> (Brep, Brep, FaceId) {
         scx_testkit::bodies::made::torus(&along([24.0, 25.0, 20.0], Z), mm(15.0), mm(2.0), &doc());
     let b = cut(&pocketed(), &ring.unwrap().body);
     let floor = level(&b, FLOOR);
-    let faces: Vec<FaceId> = b.faces().map(|f| f.id()).collect();
+    let faces: Vec<FaceId> = b.faces().map(scx_brep::Face::id).collect();
     let net = nurbs_twin_of(&b, &faces).unwrap().body;
     (b, net, floor)
 }
@@ -430,7 +430,7 @@ fn a_swept_nets_faces_are_as_a_boolean_leaves_them() {
     let (want, got) = (move_out(&flat).body, move_out(&net).body);
     let ids = |b: &Brep| {
         b.faces()
-            .map(|f| f.id())
+            .map(scx_brep::Face::id)
             .collect::<std::collections::BTreeSet<_>>()
     };
     assert_eq!(ids(&want), ids(&got));
@@ -461,7 +461,7 @@ fn a_swept_nets_faces_are_as_a_boolean_leaves_them() {
 #[test]
 fn a_net_floor_past_the_underside_is_refused_with_promotion_off() {
     let flat = pocketed();
-    let faces: Vec<FaceId> = flat.faces().map(|f| f.id()).collect();
+    let faces: Vec<FaceId> = flat.faces().map(scx_brep::Face::id).collect();
     let net = nurbs_twin_of(&flat, &faces).unwrap().body;
     let floor = level(&flat, FLOOR);
     // A plane floor between net walls.
@@ -504,7 +504,7 @@ fn a_net_floor_past_the_underside_is_refused_with_promotion_off() {
 #[test]
 fn a_floor_that_is_a_net_moved_past_a_bore_counts_the_bore_once() {
     let b = cut(&pocketed(), &bore());
-    let faces: Vec<FaceId> = (b.faces().map(|f| f.id())).collect();
+    let faces: Vec<FaceId> = (b.faces().map(scx_brep::Face::id)).collect();
     let net = nurbs_twin_of(&b, &faces).unwrap().body;
     let floor = level(&b, FLOOR);
     for by in [-4.5, -5.5] {
