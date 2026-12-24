@@ -157094,3 +157094,22 @@ of its NURBS twin, cut out over that box, kept a first span that long, and the j
 - Tests: `to_nurbs::tests`; among them a net asked for whole, a strip 0.3 um high beside a coordinate of 2^36 and at the origin, an unclamped side, and a box across a seam.
 
 sampled: none. retries: none. slow-downs: a twin's net face reads its knots once more, and is cut a second time where an end is moved; not measured (test modes and runners only).
+### Loft on rails: a section whose spans are a few roundings long, as built (12-24)
+
+- `two_rails::unit` maps a curve's knots onto `[0, 1]`. The mapped knots round. Where a span is only some roundings of the parameter long, a knot midway
+  between two others lands off the middle, and the curve bends. Measured with the fix switched off, on quadratics whose last two spans are 1 to 4 roundings
+  long on `[1, 4]` and `[-4, 4]`: the loft's end rows stood 0.022 to 0.088 mm off the drawn curve.
+- Now a curve with a span whose length changes by more than `REMOVAL` (131072) roundings of itself has its spans taken apart first (`runs::spans_apart`),
+  so a knot that moves changes the parameter and not the shape. Two knots of the domain that come to one number are refused by name,
+  `LoftRefusal::SpansTooShort`.
+- A curve that is not clamped is shaped at its ends by knots outside its domain, so the steps between those are held the same way. One that is
+  not held is clamped on its own parameters first. Before, with a last span and the step after it one rounding long each on `[-1, 1]`, the end
+  moved by half the last control leg. `NurbsCurve::clamped` forms the end's own control points only, by the end span's
+  blossoms. It went through a continuation past the end, which failed where the end span is half a rounding of its end, and refused a good
+  rational curve whose weight is not positive out there.
+  Both factors of a blossom's step are formed from the knots there: as `1 - alpha` the second came to 0 beside a knot a rounding past the end,
+  and an end of weight `2^-40` lost its share of the point before it, 1.2e-4 mm.
+- Test: scx-make `a_section_with_spans_too_short_for_the_unit_range_is_not_bent`, five curves against their closed form: four exact, and
+  that refusal for the one whose knots come together; `a_piece_shaped_by_a_knot_outside_its_domain_keeps_its_ends` for the knots outside.
+- sampled: none. retries: none. slow-downs: one pass over the distinct knots, not measured. pin-shape: ours; what the pin does here was not read.
+  forgone: none. splits: none. solidcore bugs: none.
