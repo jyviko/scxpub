@@ -129,7 +129,7 @@ impl Pair<'_> {
                     rho: 0.0,
                 }));
             }
-            let length = run.blend().held_to(rail, p, foot.0, run.reach());
+            let length = run.blend().held_to(rail, p, foot.0, on_to(run, p));
             return Ok(length.map(|d| Ball {
                 on_g: false,
                 within: d < self.radius,
@@ -175,6 +175,23 @@ impl Pair<'_> {
             rho: 0.5 * (lo + hi),
         }))
     }
+}
+
+/// The span of the spine whose stations may hold the chamfer that ends at `p`: the run's own reach,
+/// and past each end as far as `p` is from it. A chamfer runs on past its edge's end to the end face, a
+/// slot's wall 48 degrees round a boss's rim (case 1.001 of `a_sloped_boss_chamfer_..`). The station
+/// nearest `p` is no farther from `p` than the end is, so its chord from the end is at most twice that
+/// distance, and the arc over it, of half a turn at most, pi times it.
+fn on_to(run: &Run, p: Point3) -> [f64; 2] {
+    let spine = run.blend().spine();
+    let past = |t: f64| {
+        let j = spine.jet::<1>(t, Approach::Above);
+        let [speed] = j.d;
+        let room = std::f64::consts::PI * (p - j.point).length() / speed.length();
+        if room.is_finite() { room } else { 0.0 }
+    };
+    let [lo, hi] = run.reach();
+    [lo - past(lo), hi + past(hi)]
 }
 
 /// The foot of `p` on `s` continued as itself (no domain), with its point. An inversion
