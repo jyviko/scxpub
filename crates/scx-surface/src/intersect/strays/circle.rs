@@ -268,7 +268,8 @@ impl Turns {
             e.near = near;
             if let Some(turn) = turn.and_then(|k| events.get_mut(k)) {
                 *turn = e;
-            } else if !at_event {
+            } else if !at_event && !at_place(first, t, first) && !at_place(last, t, first) {
+                // (An end that is no event is one the caller knows to be apart from the surface.)
                 e.kind = Kind::Probe;
                 events.push(e);
             }
@@ -322,7 +323,10 @@ impl Turns {
                 .chain(folds)
                 .filter(|t| t.is_finite())
                 .map(|t| first + (t - first).rem_euclid(TAU))
-                .filter(|&t| closed || (first < t && t < last))
+                .filter(|&t| {
+                    let end = at_place(first, t, first) || at_place(last, t, first);
+                    closed || (first < t && t < last && !end)
+                })
                 .map(|t| (t, gap(t))),
         );
         breaks.sort_by(|a, b| a.0.total_cmp(&b.0));

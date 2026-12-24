@@ -1318,6 +1318,39 @@ fn a_circle_across_a_large_thin_torus_crosses_its_wall() {
     }
 }
 
+/// An arc in a torus's tube that starts where it is nearest the wall, within the tolerance: a touch at
+/// its start, and none where the caller knows that end to be apart from the surface. It goes down and
+/// in from 45 degrees; the equation's own turn is a little higher, off the arc.
+#[test]
+fn an_end_apart_from_a_torus_is_no_touch_though_the_distance_turns_there() {
+    let mm = Length::from_mm;
+    let q = 1e-5;
+    let of = |a: f64, b: f64| Extent1d::new(a, b).unwrap();
+    let torus = Torus::new(Frame::WORLD, mm(3.0), mm(1.0), Sense::Forward).unwrap();
+    let out = (0.5 - 0.5 * q) / SQRT_2;
+    let centre = Point3::new(3.0 + out, 0.0, out);
+    let (normal, from) = (Vec3::new(0.0, 1.0, 0.0), Vec3::new(1.0, 0.0, 1.0));
+    let frame = Frame::new(centre, normal, from).unwrap();
+    let arc = Curve::Circle(Circle::new(frame, mm(0.5), Sense::Forward).unwrap());
+    for lo in [-1e-15, 0.0, 1e-15] {
+        for (apart, touches) in [([false; 2], 1), ([true, false], 0)] {
+            let read = super::super::intersect_curve_apart(
+                &arc,
+                &of(lo, 1.5),
+                &Surface::Torus(torus),
+                &Extent2d::from_intervals(of(0.0, 1.0), of(0.0, 1.0)),
+                Resolution::new(mm(q)).unwrap(),
+                apart,
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )
+            .unwrap();
+            assert_eq!(read.len(), touches, "{lo} {apart:?}: {read:?}");
+            assert!(read.iter().all(|h| h.order_t() < 1e-9), "{lo}: {read:?}");
+        }
+    }
+}
+
 /// Circles in planes through the axis of a thin torus: how far each comes into the tube and out of it is
 /// its centre's distance from the tube's middle and its radius, added and taken off. One that passes the
 /// wall meets it twice, one that comes to it within the tolerance, from either side, touches it
