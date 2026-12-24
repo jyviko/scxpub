@@ -27,6 +27,8 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`parallel-cylinders-zone-overlap-two-lumps`](#parallel-cylinders-zone-overlap-two-lumps): two parallel cylinders overlapping by the resolution, united, give two lumps whose volumes sum past the union's (the lens counted twice).
 - [`pin-ring-less-plate-a-hair-in-refused`](#pin-ring-less-plate-a-hair-in-refused): a ring torus sunk a hair into a plate, less the plate or united with it, is refused `NotSolid` with the ring given first and its seam on the plate; the plate first builds.
 - [`ring-touching-plate-union-fails-its-check-by-the-seam`](#ring-touching-plate-union-fails-its-check-by-the-seam): a ring torus resting on a plate, united, fails solidcore's own solid check where the ring's seam lies on the plate, and passes it where the seam lies over a slot or past the plate's end.
+- [`pin-end-by-wing-order`](#pin-end-by-wing-order): a round between two wings, one's underside an arc and then a plane, is right with the wings one way round and up to 0.1 mm³ too large the other way.
+- [`pin-end-below-a-rising-plane`](#pin-end-below-a-rising-plane): a round over a short level side edge beside an arc, a plane rising from the edge's far end, is up to 0.34 mm³ too large.
 - [`groove-two-zones-deep-lost`](#groove-two-zones-deep-lost): a groove twice the resolution deep cut across a block's face is lost: the block comes back whole.
 - [`spline-skin-past-the-resolution-taken`](#spline-skin-past-the-resolution-taken): a notch cut 1.01e-5 under a spline wall takes the skin above it with it, though the skin is thicker than the resolution.
 - [`crossing-inside-the-resolution-lost`](#crossing-inside-the-resolution-lost): a net that ramps down through a flat strip within the resolution, steeper than the pin's own limit of parallel normals, is answered as lying on it, with no crossing.
@@ -424,6 +426,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`round-into-boss-ends-not-mirror-alike`](#round-into-boss-ends-not-mirror-alike): a round along a tapered stadium's top, convex on the side walls and concave into the bosses, ends differently at mirror-image ends.
 - [`slanted-cone-cut-pair-refused`](#slanted-cone-cut-pair-refused): the arc and the straight edge a slanted plane cuts on a cone and its base, rounded or chamfered together, are refused at sizes that fit.
 - [`area-misses-fold-beside-a-rim`](#area-misses-fold-beside-a-rim): the area of a flat spline face that folds over its own rim leaves out the fold.
+- [`slanted-wing-end-refused-by-order`](#slanted-wing-end-refused-by-order): a round between a slanted wing and one level for 2 and then falling is built with the slanted wing along x and refused along y.
 - [`chamfers-meeting-past-a-short-side-leave-a-stub`](#chamfers-meeting-past-a-short-side-leave-a-stub): two top chamfers of a prism that meet past a short side between them leave a stub, or are refused for room.
 - [`tread-raised-past-the-upper-top-refused`](#tread-raised-past-the-upper-top-refused): a step's tread raised past the top beside it is refused, though the body is a plain step the other way up.
 - [`slight-twist-crossing-answered-as-a-touch`](#slight-twist-crossing-answered-as-a-touch): a flat patch and a net twisting 1e-4 about its side cross along a millimetre, and the intersector gives one corner point.
@@ -7719,3 +7722,30 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - What a user sees: Transform Face on a chamfered pin works in one direction and fails in the next, with nothing on the model to tell them apart.
 - scx (PF8035): builds them all. The wall that stays fixes where the shared rim starts, and the moved wall's own seam is laid to end there.
 - Row: none (scx right). Evidence: crates/scx-local/tests/replace.rs `eccentric_rims_keep_a_common_seam_vertex`.
+### `pin-end-by-wing-order`
+
+**A round between two wings ends on another body when the wings change places, and one of the two is wrong.**
+- Input: the box `(-5..5)^2 x 0..10` with a wing on its face at x = 5 and one on its face at y = 5, each 10 long and up to z = 10, both undersides starting from the edge's lower vertex (5, 5, 0); the upright edge there rounded at 3. One underside is level, the other an arc of radius 20 level at the vertex for 2, then a plane rising by -5 or 5 degrees.
+- Truth (the round's square section times 10, less the underside's height integrated over it, outside either kernel): the round adds 19.2799303 at -5 and 19.2774726 at 5, whichever wing is which.
+- solidcore (pin 6fc7c8262c): right with the level wing along x; 19.35114 and 19.37739 with it along y. The same with every underside split by a plane through the vertex. Its solid check passes.
+- Not looked for: the cause.
+- Row: PF6974. Evidence: `crates/scx-blend/tests/side_edges.rs`.
+
+### `pin-end-below-a-rising-plane`
+
+**A round over a short level side edge, a plane rising from its far end, is left up to 0.34 mm^3 too large.**
+- Input: the wings of `pin-end-by-wing-order`; one underside an arc of radius 20 leaving the vertex at -5 degrees, the other level for 2 and then a plane rising at 5 degrees.
+- Truth (the higher of the two undersides over each point of the round's section, integrated outside either kernel): 19.1622.
+- solidcore (pin 6fc7c8262c): 19.50024 with the arc along x, 19.17636 with it along y, whole and split. A plane rising at 15 degrees gives 19.49771 and 19.20343 for 19.1597. An arc leaving level, or one curving the other way at -5 degrees, is wrong alike. Its solid check passes. With the arc leaving at 5 degrees it refuses.
+- Not looked for: the cause.
+- Row: PF6974. Evidence: `crates/scx-blend/tests/side_edges.rs`.
+
+### `slanted-wing-end-refused-by-order`
+
+**A round between a slanted wing and a stepped one is built one way round and refused the other.**
+- Input: the box and wings of `pin-end-by-wing-order`; one underside a plane leaving the vertex at 5 or -5 degrees below the level, the other level for 2 and then falling at 5 or 20 degrees; the upright edge rounded at 3.
+- Truth (the slanted plane's height integrated over the round's section, outside either kernel): the round ends on the slanted plane and adds 19.4273975 at 5 degrees and 19.2009331 at -5, whichever wing is which.
+- solidcore (pin 0711cd35e3): right with the slanted wing along x; with it along y refused (`BlendFailed`, status 1001, Fillet Corner Error). The same with the undersides split through the vertex. At 20 and -20 degrees it builds both orders.
+- Not looked for: the cause.
+- scx: builds both orders with whole undersides, and refuses split ones.
+- Row: PF7331. Evidence: `crates/scx-blend/tests/side_edges.rs` `a_round_past_a_short_level_edge_ends_on_the_slanted_plane_beside_it`.

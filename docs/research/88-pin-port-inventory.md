@@ -157414,3 +157414,50 @@ as a wall's, and the route into the walls plans no circular foot. solidcore buil
 - The NURBS twins are refused at these sizes and at 1.5, before and after: option F takes analytic hosts and walls only
   (PF6337). Their test is there, ignored under that row.
 - Sampled: none new. Retries: none. Slow-downs: none.
+## PF6974 as built (12-23, area-lab-side-end-3): a round past a short level edge ends on the curved face that holds it
+
+- Case: the edge between two wings rounded at 3, one underside an arc of radius 20, the other level for 2 and then a plane. The arc's
+  surface holds the level edge's line, so it can end the round alone; the rail on the level wing runs on past that edge.
+- Cause, for a plane that falls away: the cut by both end faces (whole outline) refused, and so did the crease trim (split outline). The blend was
+  then carried on past its ends (RD47), and that fill follows one wing's end face and hangs past the other's: a closed solid of the wrong
+  shape, 0.07 to 0.35 mm^3 too large, which the Full check has no reason to refuse. Right or wrong went by the order of the wings. For a
+  plane that rises beside a whole outline the cut by both built a body with three findings.
+- `free_cap::past_short_side` finds such an end from the plan; `once` then takes the crease trim. `crease::held_cut` ends the round on the
+  holding surface where the plane falls, on the higher of the two past the crease where it rises (`Crease::both`). A refusal there is
+  `EndFaces` and is not carried on (`carries_on`).
+- Which ends: the rail over the held edge runs past it. Where only the holding face's own rail runs past its side edge the end stays with the cut by
+  the faces in turn (`corner::end_chain`), exact also where the tip is too thin for the crease trim. Two end faces on one cylinder are one
+  wall in two pieces (`one_wall`), and are not such an end: the split coves of the fillet corpus. One means within the tolerance over the body and as far again on
+  every side (`agree`), so neither the order of the faces nor where a surface's frame stands decides it. Where both faces are curved and each holds the other's
+  side edge, the holding one is that with the longer side edge.
+- A tip too thin to cut (`thin_past`) stays on the holding surface only where the plane is within the resolution of it all over the tip, as PF7049's, and the
+  rail's vertex records how far (`RailEndMoved`, `Brep::removed`). Beside a wall that runs on a farther one is refused, as on main and in solidcore. It cannot simply be ended on the plane: the
+  tool is then a strip thinner than the resolution past the crease, which the Boolean refuses (`EmptyRefuted`, tips 0.0001 to 0.0075 mm long from -60 to 15 degrees). Between two wings
+  the blend is carried on past the edge's end and its rail ends on the plane exactly. Where the plane falls or goes on level the rail ends on the level edge's line and nothing moves.
+- `flat_pieces_cap`: an end face written in several pieces of one plane is one flat end (a wing split through the vertex).
+- A net that is a cylinder or a plane within the tolerance is read as one (`held_surface`, `nets_beyond`), unless geometry promotion is off: then the net stands as it is and the end past a
+  short side edge is refused. The form is proved over the face's own box; past it the round ends on the form continued, by choice, not on the net's own values. The end then lies on
+  the cylinder beside the net's face, which `lip` allows for a face on that cylinder all over, of the round and at the end whose cut it made (`NetEnd`).
+- Truth: the undersides' heights integrated over the round's section, outside the kernel, the higher of the two where the plane rises.
+- Refused: an arc that rises from the vertex faster than the plane beside it; both undersides curved; a tip too thin to cut
+  whose rail would end as far from the plane as the tip is long.
+- The pin has the same wrong bodies (docs/12 `pin-end-by-wing-order`, `pin-end-below-a-rising-plane`).
+- Cost, instructions of the round alone, release, Sample (Prove): a step of 30 degrees beside an arc at -5, main 69M (86M) for a body 0.35 mm^3 too large, here 144M (165M), solidcore
+  1095M; the wings swapped, main 157M (212M) and right, here 101M (130M), solidcore 139M. A slant of 5 beside a step of 20, main 3.5M for a body with three findings, here 23.5M (22.3M),
+  solidcore 75M; swapped, the same, and solidcore refuses. A round between two level wings costs what it did, 2.1M. What is added is the crease trim: one union of the round's
+  region with the body.
+- sampled: none. retries: none.
+
+## PF7331 as built (12-23): a round past a short level edge ends on the slanted plane that holds it
+
+- Case: PF6974's with a plane in place of the arc: one underside slanted by 5 or 20 degrees either way, the other level for 2 and then a plane.
+  The slanted plane holds the level edge. The cut by both faces built all 32 such whole outlines with one to three Full findings, 2e-4 to 5e-3 mm^3 off.
+- `free_cap::plane_over_side` finds the plane; `past_short_side` takes the end as PF6974's, and `crease::held_plane_cap` ends the round on that plane
+  alone where the plane beyond the level edge falls away from the edge's line: the rail there ends on that line, inside its own face.
+- Where it rises the round would end on the higher of the two planes past the crease. Not built: refused as `EndFaces`, not carried on. solidcore refuses it too
+  (`TooLarge`).
+- Open: undersides split through the vertex are refused (`Crowded`), where solidcore builds the falling ones; a level wing beside one falling by 20 degrees is refused too.
+- solidcore refuses one wing order at 5 and -5 degrees (docs/12 `slanted-wing-end-refused-by-order`).
+- The row's first claim, a wrong body from the carried-on blend (RD47), has no case in a sweep of 450 such ends.
+- sampled: none. retries: none. slow-downs: as PF6974's cost.
+- Test: scx-blend `side_edges.rs` `a_round_past_a_short_level_edge_ends_on_the_slanted_plane_beside_it`.
