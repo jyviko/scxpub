@@ -2694,26 +2694,27 @@ mod tests {
     fn a_dip_between_a_trim_and_its_edge_is_seen() {
         use scx_nurbs::KnotVector;
         use scx_nurbs_surface::{Net, NurbsSurface};
-        let (x, y, wide) = (0.1, 6.0, 1.8);
+        // The dip's place and radius, and the radius both tools have there.
+        let (x, y, wide, r) = (0.1, 6.0, 1.8, 50.0);
         let body = displaced();
         let face = body.faces().next().unwrap();
         let band = Extent3d::from_corners(
-            Point3::new(-20.0 * UNIT, -14.0 * UNIT, -UNIT),
-            Point3::new(20.0 * UNIT, 26.0 * UNIT, UNIT),
+            Point3::new(-40.0 * UNIT, -34.0 * UNIT, -UNIT),
+            Point3::new(40.0 * UNIT, 46.0 * UNIT, UNIT),
         )
         .unwrap();
-        // A ball of radius 12.5 about a point over the plane.
+        // A ball about a point over the plane.
         let ball = {
-            let up = (2.5_f64 * 2.5 - wide * wide).sqrt();
-            let at = Point3::new(x * UNIT, y * UNIT, up * UNIT);
+            let up: f64 = (r - 10.0) * (r - 10.0) - wide * wide;
+            let at = Point3::new(x * UNIT, y * UNIT, up.sqrt() * UNIT);
             let f = Frame::new(at, Vec3::Y, Vec3::Z).unwrap();
-            let r = Length::from_mm(12.5 * UNIT);
+            let r = Length::from_mm(r * UNIT);
             scx_testkit::bodies::made::sphere(&f, r, &scx_brep::Document::default())
                 .unwrap()
                 .body
         };
-        // The bowl z = 0.04 (r^2 - 1.8^2) - 10 about the same place, over 60 each way.
-        let bend = 0.04;
+        // The bowl z = d^2 / 100 - 1.8^2 / 100 - 10 at d from the same place, over 60 each way.
+        let bend = 0.5 / r;
         let bowl = {
             let square = |c: f64| {
                 let (a, b) = (-60.0 - c, 60.0 - c);
