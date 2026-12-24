@@ -91,7 +91,7 @@ struct Shape {
 }
 
 /// The material under the edge, then over it.
-fn shapes() -> [Shape; 6] {
+fn shapes() -> [Shape; 8] {
     let of = |name, outer: &[Xy], hole: &[Xy], moved| Shape {
         name,
         outer: outer.to_vec(),
@@ -103,7 +103,9 @@ fn shapes() -> [Shape; 6] {
         of("notch on plane", &NOTCH, &[], ON_PLANE),
         of("hole over", &PLATE, &HOLE_OVER, HALF_UP),
         of("hole over on plane", &PLATE, &HOLE_OVER, ON_PLANE),
+        of("over", &OVER, &[], HALF_UP),
         of("over on plane", &OVER, &[], ON_PLANE),
+        of("hole under", &PLATE, &HOLE_UNDER, HALF_UP),
         of("hole under on plane", &PLATE, &HOLE_UNDER, ON_PLANE),
     ]
 }
