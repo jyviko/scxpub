@@ -1130,7 +1130,7 @@ place leaves that table in the change that does.
 
 - Proof owed: the wall's side of the plane over the stretch, or its crossings there, from the exact sign of the stored numbers.
 - Pin method: none (no pin twin)
-- Sites: 3: `scx-check/src/cross.rs (pair)`, `scx-ssi/src/general/mod.rs (moved)`, `scx-ssi/src/general/mod.rs (moved)`
+- Sites: 3: `scx-check/src/cross.rs (beside_owed)`, `scx-ssi/src/general/traced.rs (debts)`, `scx-ssi/src/general/traced.rs (may_meet_beside)`
 - Cases: none
 
 ## Deferred proofs and sample sites (research 99, 105)
