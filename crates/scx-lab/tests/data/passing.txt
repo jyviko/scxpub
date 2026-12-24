@@ -193,6 +193,8 @@ scx cone_flat_rim touch_round_1
 scx cone_flat_rim touch_round_20
 scx cone_flat_rim touch_round_5
 scx cone_flat_rim touch_round_5_prove
+scx cone_flat_rim touch_round_quarter
+scx cone_flat_rim touch_round_quarter_prove
 scx crossed_bores equal_round0_5
 scx crossed_bores equal_round1
 scx crossed_bores lean63_5_chamfer1_5

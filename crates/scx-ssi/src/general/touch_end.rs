@@ -61,11 +61,13 @@ use scx_surface::SurfaceError;
 use crate::error::SsiError;
 
 use super::cover::chart_box;
-use super::sampled::turn;
+use super::sampled::{Turn, turn};
 
 mod corner;
+mod strip;
 
 pub(crate) use corner::{Arm, Clear, Corner, Hairpin};
+pub(crate) use strip::Strip;
 
 /// The most Newton steps the finder takes: it stops earlier once a step moves the feet no
 /// less than the one before (it has reached the rounding).
@@ -81,6 +83,14 @@ pub(crate) struct TouchEnd {
     pub(crate) uv: [Point2; 2],
     /// The node's distance to the intersection: its reach.
     pub(crate) err: f64,
+    /// Its accuracy: how far from it the curve may pass, at least `err`. More only at a stated
+    /// node ([`stated_node`]), whose nets' gap turns the curve aside; it bounds the spans that
+    /// end there and is no reach: what the end owns, and where a walk has arrived, is `err`.
+    pub(crate) by: f64,
+    /// Within this distance of `point` the two surfaces are proved within the resolution of each
+    /// other ([`passes`]): a crossing of an extent's side there is where the curve passes this
+    /// end, and a span from it to the end lies on both. Only at a stated node, 0 elsewhere.
+    pub(crate) held: f64,
 }
 
 impl TouchEnd {
@@ -109,6 +119,36 @@ pub(crate) fn touch_end(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<(TouchEnd, Contact)>, SsiError> {
+    touch_past([a, b], [ae, be], at, size, res, Past::Slack, budget, stop)
+}
+
+/// How far past an extent's side a tangency is still read on it ([`on_extent`]).
+#[derive(Clone, Copy, Debug)]
+enum Past {
+    /// The slack every side is read with ([`super::field::slack`]): one for both parameters, by the
+    /// surface's greatest partial over the whole extent, so far less than the resolution along the
+    /// parameter that stretches less. For a touch of the survey's, whose node covers its whole
+    /// undecided square: read on the side a resolution past it, such a node takes the place of a
+    /// trace that needs none, and an edge ends with the square's size for its accuracy (row
+    /// PF7109: 1.4e-2 for the round of 8 on a cone's rim that a flat touches).
+    Slack,
+    /// The resolution, along each parameter by itself: for a node the caller states, whose reach is
+    /// no more than that.
+    Resolution,
+}
+
+/// [`touch_end`], a tangency past a side read on it as `past` has it.
+#[allow(clippy::too_many_arguments)]
+fn touch_past(
+    [a, b]: [&Surface; 2],
+    [ae, be]: [&Extent2d; 2],
+    at: Point3,
+    size: f64,
+    res: f64,
+    past: Past,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<(TouchEnd, Contact)>, SsiError> {
     if !(size.is_finite() && res > 0.0) {
         return Ok(None);
     }
@@ -121,17 +161,10 @@ pub(crate) fn touch_end(
     {
         return Ok(Some(t));
     }
-    let mut foot = |s: &Surface, e: &Extent2d| match s.invert(at, None, Some(e), budget, stop) {
-        Ok(f) => Ok(Some(f.into_foot().at)),
-        Err(SurfaceError::Exhausted(x)) => Err(SsiError::Budget(x)),
-        Err(SurfaceError::Stopped) => Err(SsiError::Stopped),
-        // No foot: no contact is proved there (a decided answer, not the budget's).
-        Err(_) => Ok(None),
-    };
-    let (Some(fa), Some(fb)) = (foot(a, ae)?, foot(b, be)?) else {
+    let Some(feet) = feet([a, b], [ae, be], at, budget, stop)? else {
         return Ok(None);
     };
-    let found = contact_at([a, b], [ae, be], at, size, res, [fa, fb]);
+    let found = contact_at([a, b], [ae, be], at, size, res, past, feet);
     // A touch whose reach holds a crease corner pair of both nets is that corner, proved at
     // the corner itself as above (row PF2568): which square of the survey meets it first
     // does not change the end.
@@ -146,6 +179,215 @@ pub(crate) fn touch_end(
     Ok(found)
 }
 
+/// The feet of `at` on the two surfaces; `None` where one has none.
+fn feet(
+    [a, b]: [&Surface; 2],
+    [ae, be]: [&Extent2d; 2],
+    at: Point3,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<[Point2; 2]>, SsiError> {
+    let mut foot = |s: &Surface, e: &Extent2d| match s.invert(at, None, Some(e), budget, stop) {
+        Ok(f) => Ok(Some(f.into_foot().at)),
+        Err(SurfaceError::Exhausted(x)) => Err(SsiError::Budget(x)),
+        Err(SurfaceError::Stopped) => Err(SsiError::Stopped),
+        // No foot: no contact is proved there (a decided answer, not the budget's).
+        Err(_) => Ok(None),
+    };
+    let (Some(fa), Some(fb)) = (foot(a, ae)?, foot(b, be)?) else {
+        return Ok(None);
+    };
+    Ok(Some([fa, fb]))
+}
+
+/// The crossing node a caller states at `at` ([`super::RimCrossing::Node`]), as the march's end:
+/// the crossing [`touch_end`] proves from there, where it is within `res` of `at`; else `at`
+/// itself, where it is on both surfaces within `res`. Either only where it is proved one contact
+/// with the tangency at that resolution, all the way to where the curve passes, which is the
+/// end's accuracy ([`passes`]).
+/// `None` where that is not proved.
+///
+/// The tangency of two nets is not where that of the surfaces they were fitted to is: normals
+/// off by `t` move it by `t` over the curvature by which the two part (row PF7109: 1.9e-5 for
+/// nets 4e-7 off a round of radius 0.25 and a torus). The branches then end at the point stated,
+/// which the caller's edges share.
+pub(crate) fn stated_node(
+    s: [&Surface; 2],
+    e: [&Extent2d; 2],
+    at: Point3,
+    res: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<TouchEnd>, SsiError> {
+    let Some((t, Contact::Crossing)) =
+        touch_past(s, e, at, 0.0, res, Past::Resolution, budget, stop)?
+    else {
+        return Ok(None);
+    };
+    let end = if (t.point - at).length() <= res {
+        t
+    } else {
+        let Some(uv) = feet(s, e, at, budget, stop)? else {
+            return Ok(None);
+        };
+        let rounding = 1024.0 * f64::EPSILON * at.x.abs().max(at.y.abs()).max(at.z.abs());
+        let [a, b] = s;
+        let off = (a.point(uv[0]) - at)
+            .length()
+            .max((b.point(uv[1]) - at).length());
+        if off + rounding > res {
+            return Ok(None);
+        }
+        TouchEnd { point: at, uv, ..t }
+    };
+    Ok(passes(s, &t, end.point, res).map(|(by, held)| TouchEnd {
+        by: end.err.max(by),
+        held,
+        ..end
+    }))
+}
+
+/// Whether the square of middle `at` and size `size` lies, all of it, in the proved disc of a stated
+/// node of `ends` ([`TouchEnd::held`]): it is then that node's, and makes no end of its own size.
+/// Over the disc the relative form keeps a direction of either sign ([`passes`]), so the planes'
+/// difference takes no value twice there: the touch the node stands for is the only one.
+pub(crate) fn by_stated(ends: &[TouchEnd], at: Point3, size: f64) -> bool {
+    ends.iter()
+        .any(|t| t.held > 0.0 && (t.point - at).length() + size <= t.held)
+}
+
+/// How far from `at` the surfaces' curve passes at most, by the crossing tangency `t` beside it,
+/// and how far about `at` the surfaces are proved within `res` of each other;
+/// `None` where they are not proved within `res` of each other over the whole of that distance
+/// about `t`, or a term is not enclosed.
+///
+/// Over the common tangent plane at `t` the heights differ by `f`: `f = g` there, `g` at most the
+/// gap, its gradient at most `m`, the tangent of the planes' angle, and its Hessian the relative
+/// second fundamental form `H`, enclosed over everything within `d` ([`height_hessian`]). `H` has
+/// a direction of either sign, `w^T H w` at least `l` in size over the enclosure, so along the one
+/// against `g` it holds that `|f|` would be under `g + m x - l x^2 / 2`, and `f` changes sign by
+/// `x = (m + sqrt(m^2 + 2 l g)) / l`: the curve passes there, on a hyperbola where `g` is not 0.
+/// `f` is at most `g + m d + |H| d^2 / 2` over the whole disc.
+///
+/// Each form is enclosed over the disc in pieces ([`pieces`]) and hulled: over the whole of it at
+/// once the partials' turn alone, 0.055 either way on a round of radius 0.25, widens a curvature
+/// of 4 by 0.7, where the two surfaces' differ by 0.54 and the form itself moves by 1e-3.
+fn passes([a, b]: [&Surface; 2], t: &TouchEnd, at: Point3, res: f64) -> Option<(f64, f64)> {
+    let (ta, tb) = (turn(a, t.uv[0])?, turn(b, t.uv[1])?);
+    let e1 = Vec3::from(ta.su.normalized()?);
+    let frame = [e1, ta.n.cross(e1), ta.n];
+    let scale = at.x.abs().max(at.y.abs()).max(at.z.abs());
+    let (one, two) = (Ivl::from(1.0), Ivl::from(2.0));
+    let gap = Ivl::from((ta.p - tb.p).length()) + Ivl::from(1024.0 * f64::EPSILON * scale);
+    let sin = Ivl::from(ta.n.cross(tb.n).length() + 16.0 * f64::EPSILON);
+    let slope = sin / (one - sin * sin).sqrt();
+    let off = Ivl::from((at - t.point).length()) + gap;
+    // The forms within `d` of the tangency, each over its box in `n` pieces: `a`'s, `b`'s and
+    // their difference.
+    let forms = |d: f64, [na, nb]: [[u32; 2]; 2]| {
+        let ha = hessian_in_pieces(a, ball_box(a, t.uv[0], d)?, na, frame)?;
+        let hb = hessian_in_pieces(b, ball_box(b, t.uv[1], d)?, nb, frame)?;
+        Some((ha, hb, [ha[0] - hb[0], ha[1] - hb[1], ha[2] - hb[2]]))
+    };
+    // The least size of `w^T H w` along the principal directions of `h`, where they differ in
+    // sign, and the distance by which `f` has then changed sign, `h` holding over it.
+    let turned = |h: [Ivl; 3]| {
+        let [m11, m12, m22] = h.map(Ivl::mid);
+        // the principal directions, any two square to each other being good enough
+        let angle = 0.5 * fmath::atan2(2.0 * m12, m11 - m22);
+        let (c, s) = (Ivl::from(fmath::cos(angle)), Ivl::from(fmath::sin(angle)));
+        let along =
+            |c: Ivl, s: Ivl| (h[0] * c * c + two * h[1] * c * s + h[2] * s * s) / (c * c + s * s);
+        let (p, q) = (along(c, s), along(Ivl::from(0.0) - s, c));
+        let least = p.lo.min(-q.hi);
+        (least > 0.0).then(|| {
+            let l = Ivl::from(least);
+            let by = (slope + (slope * slope + two * l * gap).sqrt()) / l;
+            (least, by.hi)
+        })
+    };
+    let most = |[m11, m12, m22]: [Ivl; 3]| {
+        let [m11, m12, m22] = [m11, m12, m22].map(|m| Ivl::from(m.mag()));
+        Ivl::from((m11 + m12).hi.max((m12 + m22).hi))
+    };
+    // Where to enclose them: a quarter past what the forms at the tangency give, a guess that
+    // the enclosure there then proves or does not.
+    let (ha, hb, h) = forms(off.hi, [[1; 2]; 2])?;
+    let (least, by) = turned(h)?;
+    let d = off.hi.max(1.25 * by);
+    // perf: up to `PIECES` enclosures a parameter of each surface per stated node: 10 or so of a
+    // round of radius 0.25, one where a surface turns little over the disc.
+    let n = [
+        pieces(&ta, ball_box(a, t.uv[0], d)?, most(ha).hi, least),
+        pieces(&tb, ball_box(b, t.uv[1], d)?, most(hb).hi, least),
+    ];
+    let (own, _, h) = forms(d, n)?;
+    let (_, by) = turned(h).filter(|(_, by)| *by <= d)?;
+    let (wide, x) = (Ivl::from(d), Ivl::from(by));
+    let part = gap + slope * wide + most(h) * wide * wide / two;
+    // from `at` to the curve's point: across the plane, and up `a` over it
+    let far = off + x + most(own) * x * x / two;
+    // the disc is about the tangency: what of it lies about `at`
+    let held = (wide - off).lo.max(0.0);
+    (part.hi <= res).then_some((far.hi, held))
+}
+
+/// The most pieces along a parameter that [`pieces`] asks for: a normal that needs more turns too
+/// far within the disc for the two surfaces to be told apart there at any fair cost.
+const PIECES: u32 = 32;
+
+/// How many pieces along each parameter to enclose a surface's height Hessian over `bx` in, so
+/// that it is no wider than an eighth of `least` either way: over a piece its normal turns by
+/// `phi` either way (as fast as at `t`, the box's middle), and the frame's two factors and the
+/// second partial by as much each, so a form of size `most` widens by `3 phi most`. A guess: what
+/// the pieces enclose holds whatever their number.
+fn pieces(t: &Turn, bx: Extent2d, most: f64, least: f64) -> [u32; 2] {
+    let along = |turn: f64, wide: f64| {
+        let n = (8.0 * 3.0 * most * turn * 0.5 * wide / least).ceil();
+        (1..PIECES).find(|&k| f64::from(k) >= n).unwrap_or(PIECES)
+    };
+    [
+        along(t.nu.length(), bx.x_length()),
+        along(t.nv.length(), bx.y_length()),
+    ]
+}
+
+/// [`height_hessian_over`] `bx` as the hull of its enclosures over `nu` by `nv` equal pieces, whose
+/// sides are shared to the bit; `None` where one has none.
+fn hessian_in_pieces(
+    s: &Surface,
+    bx: Extent2d,
+    [nu, nv]: [u32; 2],
+    frame: [Vec3; 3],
+) -> Option<[Ivl; 3]> {
+    let side = |lo: f64, hi: f64, k: u32, n: u32| {
+        if k == n {
+            hi
+        } else {
+            lo + (hi - lo) * (f64::from(k) / f64::from(n))
+        }
+    };
+    let (u, v) = (
+        |k| side(bx.x_min(), bx.x_max(), k, nu),
+        |k| side(bx.y_min(), bx.y_max(), k, nv),
+    );
+    let mut out: Option<[Ivl; 3]> = None;
+    for i in 0..nu {
+        for j in 0..nv {
+            let piece = Extent2d::from_bounds(u(i), v(j), u(i + 1), v(j + 1))?;
+            let h = height_hessian_over(s, piece, frame)?;
+            out = Some(match out {
+                Some([p, q, r]) => {
+                    let [x, y, z] = h;
+                    [p.hull(x), q.hull(y), r.hull(z)]
+                }
+                None => h,
+            });
+        }
+    }
+    out
+}
+
 /// [`touch_end`] from the feet of `at` on the two surfaces.
 fn contact_at(
     [a, b]: [&Surface; 2],
@@ -153,6 +395,7 @@ fn contact_at(
     at: Point3,
     size: f64,
     res: f64,
+    past: Past,
     feet: [Point2; 2],
 ) -> Option<(TouchEnd, Contact)> {
     let (ua, ub) = tangency([a, b], feet)?;
@@ -160,8 +403,8 @@ fn contact_at(
     // rounding (row PF2510: a tube round's cylinder touching a flare's offset on its seam,
     // found a rounding below `u = 0`); it is the same point a period on, in the extent. One
     // a rounding past a plain side is read on the side (row PF2513, [`on_extent`]).
-    let ua = on_extent(a, ae, ua, res)?;
-    let ub = on_extent(b, be, ub, res)?;
+    let ua = on_extent(a, ae, ua, res, past)?;
+    let ub = on_extent(b, be, ub, res, past)?;
     let (pa, pb) = (a.point(ua), b.point(ub));
     let p = pa + (pb - pa) * 0.5;
     let scale = [pa, pb]
@@ -186,6 +429,8 @@ fn contact_at(
         point: p,
         uv: [ua, ub],
         err: reach,
+        by: reach,
+        held: 0.0,
     };
     Some((end, contact([a, b], [ua, ub])))
 }
@@ -212,6 +457,8 @@ fn corner_at(
         point: p,
         uv: c,
         err: reach,
+        by: reach,
+        held: 0.0,
     };
     Some((end, k.contact(reach)))
 }
@@ -302,19 +549,32 @@ fn in_extent(s: &Surface, e: &Extent2d, uv: Point2) -> Option<Point2> {
 }
 
 /// The tangency's parameters `uv` on `s` as a point of the extent `e`: `uv` itself inside
-/// it or moved there by whole periods ([`in_extent`]), else `uv` clamped onto it where it lies past a side by no more than the resolution in
-/// `s`'s uv there (the slack of a part of no width, [`super::field::slack`], as an extent
-/// side is read elsewhere, row PF2008); `None` past that. A crossing node on the rim of an
+/// it or moved there by whole periods ([`in_extent`]), else `uv` clamped onto it where it lies past
+/// a side by no more than `past` allows; `None` past that. At [`Past::Slack`] that is the slack of
+/// a part of no width, as an extent side is read elsewhere (row PF2008); at [`Past::Resolution`]
+/// the resolution by `s`'s own partials at the clamped point (row PF7109: a round's `u` at 240 mm a
+/// unit leaves its `v`, at 0.12, a slack of 5e-9 mm, and a stated tangency 2e-6 mm past the rail was
+/// out). A crossing node on the rim of an
 /// extent (row PF2513: 26766's outer round and fillet, tangent at their shared corner on the
 /// fillet's `v = 5` side, where the face's box ends `1.1e-10` short of the side) is found
 /// there to the rounding of the Newton steps, either side of the rim. The clamped feet are
 /// what the caller measures: their gap and the reach are read at them.
-fn on_extent(s: &Surface, e: &Extent2d, uv: Point2, res: f64) -> Option<Point2> {
+fn on_extent(s: &Surface, e: &Extent2d, uv: Point2, res: f64, past: Past) -> Option<Point2> {
     if let Some(uv) = in_extent(s, e, uv) {
         return Some(uv);
     }
-    let slack = super::field::slack(s, e, res);
-    (slack > 0.0 && e.contains_point(uv, slack)).then(|| e.clamp_point(uv))
+    let on = e.clamp_point(uv);
+    let near = match past {
+        Past::Slack => {
+            let slack = super::field::slack(s, e, res);
+            slack > 0.0 && e.contains_point(uv, slack)
+        }
+        Past::Resolution => {
+            let t = turn(s, on)?;
+            (t.su * (uv.x - on.x) + t.sv * (uv.y - on.y)).length() <= res
+        }
+    };
+    near.then_some(on)
 }
 
 /// How the two surfaces meet at a common tangency, by their relative second fundamental

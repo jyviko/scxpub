@@ -152665,6 +152665,29 @@ stations, so that was square in them at each place. PF7656 leaves out the spans 
   twice). slow-downs: an oblique sweep whose path the rough bounds do not prove clear of itself is read twice. No pin function was
   ported.
 
+## PF7109 as built (12-23): a round of 0.25 at the touch, its section ended at the stated node
+
+- Case: PF6586's body at d = 50, both edges rounded 0.25. The two rounds' nets stand 2e-6 off each other where their surfaces
+  touch, at the crossing of their rails, so the nets' own section is a hyperbola that passes that point 2.7e-3 by and leaves
+  the round 3e-3 short of it. PF6586 stated the crossing as a node, but took it only with the nets' touch within the resolution
+  of it; here that touch is 1.9e-5 away, and the blend was refused (`blend_crease`). The pin rolls the ball over the touch.
+- `touch_end::stated_node`: the end is the point stated, where both surfaces hold it within the resolution, and has two lengths.
+  `by`, how far off the curve may pass, from the gap, the planes' angle and the relative second form enclosed over the disc
+  (`passes`); `held`, the disc about it over which the surfaces are proved within the resolution of each other.
+- `March::tie`: a crossing of an extent's side inside `held` is where the curve passes the end. The arc is cut outside the disc
+  and carried on to the end by one span. The touch's form says how many arms leave the end into the extents and along which
+  directions: crossings and arms match one to one, or the pair is refused by name (`SsiError::NodeArms`).
+- `touch_end::Strip`: the arc is left only where one curve alone is proved to run into the disc: over a strip the heights'
+  difference has opposite signs along the two sides and one sign of its slope across. The span stays over that strip or in the
+  disc, read down to the points' rounding: the two overlap by 3e-7 mm at d 49.9 round 7, which parts no shorter than the
+  resolution cannot tell (refused at the origin, built 500 along x, by where the halves fell), and is recorded by its own distance from both surfaces, enclosed over its length, in either mode. No check was widened.
+- `touch_end::by_stated`: an undecided square of the survey wholly inside a stated node's disc is that node's, and makes no
+  end of its own size.
+- `Past`: only a stated tangency is read on a side up to the resolution past it. For the survey's own touches that costs 22 of
+  the 260 sizes.
+- The pair's own frame (`general::local`): far from the origin both surfaces are moved before they are traced, and the stated
+  node was not. 2000 along x it was read 1024 mm off them and never taken, at any size, since PF6586. It is moved with them now,
+  and the refusals `NodeArms` and `Ceiling` name their points in the world.
 ## PF7480 as built (2026-12-23): a boss run up to the crest of a round held as a net ends on it
 
 - Fault: an extrude to the next face takes a face as its stop when every normal of it is at most a quarter turn (and 1e-7) from the way

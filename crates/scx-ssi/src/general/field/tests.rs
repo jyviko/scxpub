@@ -696,6 +696,8 @@ fn a_crossing_with_one_end_off_the_patch_is_refused_there() {
                 point: vs[0].p,
                 uv: [vs[0].uv, vs[0].q],
                 err: 1e-3,
+                by: 1e-3,
+                held: 0.0,
             });
         }
         let end = vs[4].p;

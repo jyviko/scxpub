@@ -829,6 +829,14 @@ fn moved(
         }
         None => (acc, gaps),
     };
+    // A stated point goes into the frame with the surfaces it is on; a crossing given by its uv is
+    // the same there.
+    let crossings: Vec<RimCrossing> = (crossings.iter())
+        .map(|&c| match (c, &local) {
+            (RimCrossing::Node { at }, Some((l, ..))) => RimCrossing::Node { at: l.point_in(at) },
+            _ => c,
+        })
+        .collect();
     let mut keep: Keep<'_> = store.map(|st| (st, [id(a, frame), id(b, frame)]));
     let stored = tube::stored(a, b);
     let mut here = |a: &Surface, b: &Surface| {
@@ -855,7 +863,7 @@ fn moved(
         }
         let keep = keep.take();
         match intersect_here(
-            a, ae, b, be, stored, acc, gaps, crossings, res, within, keep, rule, budget, stop,
+            a, ae, b, be, stored, acc, gaps, &crossings, res, within, keep, rule, budget, stop,
         ) {
             Ok(t) => Ok((t, None)),
             // A crossing found and not placed is not asked of the readings below, which may
@@ -872,6 +880,7 @@ fn moved(
                         | SsiError::Singular { .. }
                         | SsiError::Unresolved { .. }
                         | SsiError::Stalled { .. }
+                        | SsiError::NodeArms { .. }
                 );
                 // A fitted form is sampled (a side proved planar is the field side up front, row
                 // PF2114, and never comes here).
@@ -973,7 +982,7 @@ fn moved(
                 // Last, where pairs of pieces were left undecided: the pin's interior start
                 // points (`find_interior_curves_from_node_pairs`), each such pair searched from
                 // its middles and the march seeded where the search lands (rows PF3638, PF4230).
-                if matches!(e, SsiError::Unresolved { .. })
+                if matches!(e, SsiError::Unresolved { .. } | SsiError::NodeArms { .. })
                     && let Some((t, owed)) =
                         searched([a, b], [ae, be], acc, res, within, rule, budget, stop)?
                     && let Some(t) = held(t, budget)?
@@ -1150,21 +1159,16 @@ fn traced_here(
         );
     }
     let found = survey.candidates();
-    // The nodes the caller states, each taken only where the two surfaces are proved to touch,
-    // crossing, within the resolution of it, which is then the node's own reach. Any other is
-    // left out and the pair answered as if it were not stated. Decided before any trace.
+    // The nodes the caller states, each taken only where the two surfaces are proved to touch
+    // there, crossing, at the resolution ([`touch_end::stated_node`]). Any other is left out and
+    // the pair answered as if it were not stated. Decided before any trace.
     let mut given: Vec<TouchEnd> = Vec::new();
     for c in &crossings {
         let &RimCrossing::Node { at } = c else {
             continue;
         };
-        let floor = found.floor();
-        if let Some((t, touch_end::Contact::Crossing)) =
-            touch_end([a, b], [ae, be], at, 0.0, floor, budget, stop)?
-            && (t.point - at).length() <= floor
-        {
-            given.push(t);
-        }
+        let node = touch_end::stated_node([a, b], [ae, be], at, found.floor(), budget, stop)?;
+        given.extend(node);
     }
     let field = match given.first() {
         Some(t) => Err(SsiError::Unresolved {
@@ -1443,7 +1447,10 @@ fn kept(
     e: SsiError,
 ) -> Result<Traced, SsiError> {
     match marched {
-        Err(cut @ (SsiError::Stopped | SsiError::Budget(_))) => Err(cut),
+        // which curves end at a stated node is not decided: said as such
+        Err(cut @ (SsiError::Stopped | SsiError::Budget(_) | SsiError::NodeArms { .. })) => {
+            Err(cut)
+        }
         Err(_) => Err(e),
         Ok(t) if crossing && t.branches.is_empty() => Err(e),
         ok => ok,
@@ -1784,6 +1791,9 @@ fn settled(
                             return false;
                         }
                     }
+                }
+                if touch_end::by_stated(&ends, at, size) {
+                    return true;
                 }
                 match touch_end([a, b], [ae, be], at, size, res, budget, stop) {
                     Ok(Some((t, touch_end::Contact::Crossing))) => {
