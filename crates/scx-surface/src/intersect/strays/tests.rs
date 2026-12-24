@@ -1729,18 +1729,13 @@ fn a_line_along_the_axis_touches_a_torus_where_its_tube_comes_nearest() {
             };
             let torus = Surface::Torus(torus.unwrap());
             let dip = gap - off;
-            let (want, within) = if dip > q {
-                (vec![], 0.0)
+            let want = if dip > q {
+                vec![]
             } else if dip >= -q {
-                // Where the distance is under `q` at the most.
-                let flat = 1.01 * (2.0 * small * (q - dip)).sqrt();
-                (vec![(0.0, Contact::Tangent)], flat)
+                vec![(0.0, Contact::Tangent)]
             } else {
                 let z = ((small - big + off) * (small + big - off)).sqrt();
-                (
-                    vec![(-z, Contact::Crossing), (z, Contact::Crossing)],
-                    1e-3 * z,
-                )
+                vec![(-z, Contact::Crossing), (z, Contact::Crossing)]
             };
             for over in [[-6.0, 7.0], [-3.7, 0.9], [-40.0, 30.0]] {
                 for up in [1.0, -1.0] {
@@ -1766,7 +1761,11 @@ fn a_line_along_the_axis_touches_a_torus_where_its_tube_comes_nearest() {
                         assert_eq!(read.len(), want.len(), "{case}: {read:?}");
                         for ((t, is), (z, kind)) in read.iter().zip(&want) {
                             assert_eq!(is, kind, "{case}: {read:?}");
-                            assert!((t - z).abs() <= within, "{case}: {read:?}");
+                            // On its side, and on the wall to the tolerance: the line grazes it, so
+                            // the height itself is told far less well.
+                            let out = fmath::hypot(big - off, *t) - small;
+                            assert!(out.abs() <= 1.001 * q, "{case}: {read:?}");
+                            assert!(*z == 0.0 || t * z > 0.0, "{case}: {read:?}");
                         }
                     }
                 }
