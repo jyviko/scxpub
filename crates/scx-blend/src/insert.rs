@@ -1208,14 +1208,16 @@ pub enum InsertError {
     /// Asks of one size build with every one at it. Asks of several sizes build, with `edge`'s
     /// at `fits`, in at least one of two readings, tried in this order:
     /// - every ask scaled by the same factor, their ratios held;
-    /// - the larger asks brought down, or the others held, never both tried: where `fits` is
-    ///   another ask's own size and each is of one length (unequal rounds on a smooth chain),
-    ///   every larger ask of that kind is brought down to `fits` (radii 0.6, 0.4 and 0.6 name
-    ///   0.4 for 0.4 three times over); everywhere else the other asks stay as they were given.
+    /// - the larger asks brought down, or the others held, never both tried: where the named
+    ///   ask and a matching ask of the same kind each have one length, the matching ask's own
+    ///   size being `fits` (unequal rounds on a smooth chain), every larger ask of that kind is
+    ///   brought down to `fits` (radii 0.6, 0.4 and 0.6 name 0.4 for 0.4 three times over),
+    ///   whatever asks of another kind or of two lengths stand beside them; everywhere else the
+    ///   other asks stay as they were given.
     ///
-    /// Which of the two built is not said, and a larger size may build as well: where rounds' bands
-    /// meet or a rail leaves its faces, `fits` is the pin's fit of that cause, read at stations
-    /// ([`FIT_BASIS`](crate::FIT_BASIS)). Made by [`InsertError::too_large`].
+    /// Which of the two built is not said, nor that `fits` is the largest size that builds: where
+    /// rounds' bands meet or a rail leaves its faces, `fits` is the pin's fit of that cause, read
+    /// at stations ([`FIT_BASIS`](crate::FIT_BASIS)). Made by [`InsertError::too_large`].
     TooLarge {
         /// An edge of the ask that limits: for a corner, the chamfer's.
         edge: EdgeId,
@@ -2774,11 +2776,13 @@ fn fit_named_if_built(
 /// ([`NamedSize::of`]), as the asks to build (row `PF7080`): every ask in the ratio of that size
 /// to the one its edge is asked at (two chamfers' bands that meet), then its edge's ask alone at
 /// it, the others held (a chamfer too wide for the others at its corner, [`corner::too_large`]).
-/// Where the size is another ask's own and the named ask is of one length too, the second is
-/// every larger ask of that kind brought down to it: unequal rounds joined on a smooth chain,
+/// Where the named ask and a matching ask of the same kind each have one length, the size named
+/// being the matching ask's own, the second is every larger ask of that kind brought down to
+/// it, whatever other asks stand beside them: unequal rounds joined on a smooth chain,
 /// which build on one radius ([`unequal_join_fit`]), and two larger ones beside one smaller do
 /// not with one of them alone. Both have the edge named at the size named, its largest
-/// length at that number itself ([`corner::size_at`]): a body built with that edge at another size says nothing of it.
+/// length at that number itself ([`corner::size_at`]): a body built with that edge at another
+/// size says nothing of it.
 /// `None` where `refused` is another refusal, names no size, or the asks are of one size; empty
 /// where there is nothing to build: an edge of none of the asks, a size not under the one asked
 /// (which is refused itself). A reading with a law to scale is left out.
