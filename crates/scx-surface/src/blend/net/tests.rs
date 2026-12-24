@@ -5040,3 +5040,48 @@ fn a_coarse_net_runs_on_straight_as_the_fine_one() {
     let next = k(&n).into_iter().find(|&t| t > 1.0).unwrap();
     assert!(k(&c).contains(&next), "{:?}", k(&c));
 }
+
+/// A cut beside a run-on may not leave a part whose other rail stands still (PF7661). Over a
+/// unit span one rail runs 1 mm and ends with a curvature of 2e-5 per mm, so its cut lies
+/// `sqrt(0.9 * 4e-8 / 2e-5)` of the way in; the other runs straight. At 2e-5 mm in all that one
+/// is no pole over the span, and one over the short part. At 2e-3 mm it is none over either.
+#[test]
+fn a_cut_beside_a_run_on_leaves_no_rail_standing_still() {
+    let h = scx_num::vector3d::sqrt(0.9 * 4e-8 / 2e-5);
+    let proof = SpanProof::Certified { bound: 0.0 };
+    for (slow, fits) in [(2e-5, false), (2e-3, true)] {
+        for (bent_first, at_end) in [(true, false), (true, true), (false, false), (false, true)] {
+            // both rails' points and rates at `t`, the bend at the end `at_end`
+            let at = |t: f64| {
+                let s = if at_end { 1.0 - t } else { t };
+                let bow = 1e-5 * s * s * (1.0 - s);
+                let rate = 1e-5 * s * (2.0 - 3.0 * s) * if at_end { -1.0 } else { 1.0 };
+                let rails = [
+                    ([t, bow, 0.0], [1.0, rate]),
+                    ([slow * t, 1.0, 0.0], [slow, 0.0]),
+                ];
+                let [(p, dp), (q, dq)] = if bent_first {
+                    rails
+                } else {
+                    let [bent, still] = rails;
+                    [still, bent]
+                };
+                let mut k = rail_knot(t, [p, q]);
+                let mid = [0.5 * (dp[0] + dq[0]), 0.5 * (dp[1] + dq[1])];
+                k.after.dq = [dp, mid, dq].map(|[x, y]| [x, y, 0.0, 0.0]).to_vec();
+                k
+            };
+            let what = format!("{slow} mm, bent first {bent_first}, at the end {at_end}");
+            let ends = [at(0.0), at(if at_end { 1.0 - h } else { h }), at(1.0)];
+            assert!(
+                !super::rail_pole(&super::coefs(&ends[0], &ends[2])),
+                "{what}"
+            );
+            let parts = super::in_two(&ends, |_, _| Some(proof));
+            assert_eq!(parts.is_some(), fits, "{what}");
+            for l in parts.iter().flatten() {
+                assert!(!super::rail_pole(&l.rows), "{what}");
+            }
+        }
+    }
+}
