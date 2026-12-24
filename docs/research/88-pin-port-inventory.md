@@ -155552,10 +155552,13 @@ sampled: none. retries: none. slow-downs: one division a piece, and four split p
 - Past the net's end (12-24, second review): a box of a pcurve on the end reaches past it by its own rounding, and that rounding was allowed for by the parameters' size, 2^-10 where they lie at
   2^30, and then cut off. A rim 2^-11 off such a net, which evaluation continues to 0.00049 mm past the walls, was shown at their end. Now what lies past an end is enclosed too (`Image::part`): the
   net goes on there as its end piece, so along any direction it is no farther from the end than its slope over that strip times the step past it. A direction with a period is read at the
-  parameters' own places in it, on both sides of the cut. A pcurve along the end is not taken past it by its enclosure's rounding: its control points, or a line's unmoving coordinate, say exactly where it lies (`Image::near`).
+  parameters' own places in it, on both sides of the cut. A pcurve along the end is not taken past it by its enclosure's rounding: the control points of one with no weights, or a line's unmoving
+  coordinate, say exactly where it lies (`Image::near`). A rational one's do not: its weighted points are rounded where it is made, and its enclosure stands.
+  Past two ends at once the way out is taken along `u` first and then along `v`, so that the slopes over the second strip hold what the first step added.
   The widening for a patch's cut goes with the net's length alone, as the cut's rounding does; at 2^30 it hid a rim on the end too.
-  Tests: `across.rs::a_rim_past_the_net_s_end_is_seen_past_it`, a rim on the end beside it, which clears; `a_use_across_a_closed_net_s_cut_is_seen_on_both_sides`.
-  Cost of all the enclosures on a 60 mm block shelled at a net round split in halves (instructions, release, shell only, against none taken, middle of five):
+  Tests: `across.rs::a_rim_past_the_net_s_end_is_seen_past_it`, a rim on the end beside it, which clears; `a_use_across_a_closed_net_s_cut_is_seen_on_both_sides`,
+  `a_rational_pcurve_runs_past_the_end_its_control_points_lie_on`, `a_use_past_a_corner_of_the_net_is_seen_past_both_ends`.
+  Cost of all the enclosures on a 60 mm block shelled at a net round split in halves (instructions, release, shell only, against none taken, middle of five, before `Image::near`):
   +0.12 per cent of 3.4G at wall 2.5, +0.10 of 2.8G at wall 1.
 - The guard's own limit, apart from that proof: `Work::runs_past_tangent` reads a new edge at its ends and middle, skips edges a step ends, and only refuses. A new edge off the face between
   those three points is not seen by it, and its silence proves nothing.

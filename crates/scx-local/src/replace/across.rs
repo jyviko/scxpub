@@ -346,8 +346,10 @@ impl Image {
 
     /// A box of the pcurve over `run`: its enclosure, and no wider than what its own numbers say
     /// exactly, so that a pcurve along the net's end is not taken past it by an enclosure's
-    /// rounding. A NURBS curve keeps within its control points, a line at the coordinate it does
-    /// not move along.
+    /// rounding. A NURBS curve with no weights keeps within its control points, a line at the
+    /// coordinate it does not move along. A rational curve is its weighted points over its
+    /// weights, and those products are rounded where it is made, so its control points do not
+    /// bound it: its enclosure stands.
     fn near(&self, [a, b]: [f64; 2]) -> Point2<Ivl> {
         let near = self.curve.enclose_boxed_over(a, b);
         let [x, y] = match &self.curve {
@@ -356,9 +358,7 @@ impl Image {
                 [(o.x, d.x), (o.y, d.y)].map(|(o, d)| (d == 0.0).then_some(Ivl::from(o)))
             }
             Curve2::Nurbs(n)
-                if n.domain().min() <= a
-                    && b <= n.domain().max()
-                    && n.weights().is_none_or(|w| w.iter().all(|&w| w > 0.0)) =>
+                if n.domain().min() <= a && b <= n.domain().max() && !n.is_rational() =>
             {
                 let over = |k: usize| {
                     let at = n.points().iter().filter_map(|p| p.get(k)).copied();
@@ -401,8 +401,9 @@ impl Image {
         };
         let (iu, iv) = (within(u, ends[0])?, within(v, ends[1])?);
         let uv = Extent2d::from_bounds(iu[0], iv[0], iu[1], iv[1])?;
-        // The strips past the ends, the other direction whole, each with the steps into it from
-        // the end. perf: rounding past an end makes one too, where `near` does not take it
+        // The strips past the ends, each with the steps into it from the end: a way from the net's
+        // nearest point to any point of the box, along `u` first, at that point's `v`, and then
+        // along `v` at the box's own `u`. perf: rounding past an end makes one too, where `near` does not take it
         // off.
         let mut past = Vec::new();
         for (along_u, x, [lo, hi]) in [(true, u, ends[0]), (false, v, ends[1])] {
@@ -412,7 +413,7 @@ impl Image {
             ] {
                 if from < to {
                     let strip = if along_u {
-                        Extent2d::from_bounds(from, v.lo, to, v.hi)
+                        Extent2d::from_bounds(from, iv[0], to, iv[1])
                     } else {
                         Extent2d::from_bounds(u.lo, from, u.hi, to)
                     }?;
@@ -808,7 +809,7 @@ mod tests {
     use scx_num::frame::Frame;
     use scx_num::units::Length;
     use scx_nurbs::{KnotVector, NurbsCurve};
-    use scx_nurbs_surface::{NurbsSurface, ParamAxis};
+    use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
 
     use super::*;
 
@@ -1008,6 +1009,96 @@ mod tests {
                     "{curve:?}: {:?}",
                     image.whole
                 );
+            }
+        }
+    }
+
+    /// The bilinear net over `over` with the heights `z[i][j]` at its corners, `i` along the axis
+    /// `first` names and `j` along the other, five from the axis and a hair to its side.
+    fn sheet(over: [[f64; 2]; 2], z: [[f64; 2]; 2], first: ParamAxis) -> Surface {
+        let knots = |[a, b]: [f64; 2]| KnotVector::new(1, vec![a, a, b, b]).unwrap();
+        let side = [0.0, 1.0 / 1024.0];
+        let at = |i: usize, j: usize| [5.0, side[i], z[i][j]];
+        let (u, v, points) = match first {
+            ParamAxis::U => (over[0], over[1], [at(0, 0), at(0, 1), at(1, 0), at(1, 1)]),
+            ParamAxis::V => (over[1], over[0], [at(0, 0), at(1, 0), at(0, 1), at(1, 1)]),
+        };
+        let points = Net::new(2, 2, points.to_vec()).unwrap();
+        let net = NurbsSurface::<3>::new(knots(u), knots(v), points, None).unwrap();
+        Surface::Nurbs(Arc::new(net))
+    }
+
+    /// `[a, b]` along the axis `first` names and the other, as a point of the net's parameters.
+    fn laid([a, b]: [f64; 2], first: ParamAxis) -> [f64; 2] {
+        match first {
+            ParamAxis::U => [a, b],
+            ParamAxis::V => [b, a],
+        }
+    }
+
+    /// A rational pcurve whose control points all lie on the net's end runs past it by what its
+    /// weighted points were rounded by where it was made, and is seen there.
+    #[test]
+    fn a_rational_pcurve_runs_past_the_end_its_control_points_lie_on() {
+        let frame = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
+        let c = Cylinder::new(frame, Length::from_mm(5.0), Sense::Forward).unwrap();
+        let (big, ulp) = (274_877_906_944.0, 1.0 / 16384.0); // 2^38, 2^-14
+        // 11/8 of each end rounds by -3/8 and by 1/4 of an ulp, over the weights' sum of 19/8.
+        // Halfway the curve is off by -3/19 and by 2/19 of one.
+        let (low, high) = (big + ulp, big + 2.0 * ulp);
+        for first in [ParamAxis::U, ParamAxis::V] {
+            for (end, axial, off, height) in [
+                (low, [low, low + 60.0], -3.0 / 19.0 * ulp, 0.0),
+                (high, [high - 60.0, high], 2.0 / 19.0 * ulp, 60.0),
+            ] {
+                let net = sheet([[0.0, 10.0], axial], [[0.0, 60.0]; 2], first);
+                let knots = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+                let poles = [2.0, 8.0].map(|a| laid([a, end], first)).to_vec();
+                let curve = NurbsCurve::<2>::new(knots, poles, Some(vec![1.375, 1.0])).unwrap();
+                let k = usize::from(first == ParamAxis::U);
+                let q = curve.weighted_points().unwrap();
+                let sum = (q[0][k] - 1.375 * big) + (q[1][k] - big);
+                assert!((sum - 2.375 * (end - big + off)).abs() < 1e-12);
+                let curve = Curve2::Nurbs(Arc::new(curve));
+                let image = Image::new(&c, &net, &curve, Extent1d::new(0.0, 1.0).unwrap());
+                for run in [[0.0, 1.0], [0.25, 0.75]] {
+                    let boxes = image.boxes(run).unwrap();
+                    assert!(
+                        boxes
+                            .iter()
+                            .any(|[_, h]| h[0] <= height + off && height + off <= h[1]),
+                        "{first:?} {height}: {boxes:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// Past two ends at once a net that is not flat goes on by more than its slopes past either
+    /// end alone.
+    #[test]
+    fn a_use_past_a_corner_of_the_net_is_seen_past_both_ends() {
+        let frame = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
+        let c = Cylinder::new(frame, Length::from_mm(5.0), Sense::Forward).unwrap();
+        let (base, d) = (17_179_869_184.0, 1.0 / 128.0); // 2^34, 2^-7
+        for first in [ParamAxis::U, ParamAxis::V] {
+            for tops in [[false, false], [false, true], [true, false], [true, true]] {
+                // Off each end by `x`, the height the product of the two `x + 9 d / 8`.
+                let at = |top: bool, x: f64| base + if top { 1.0 - x } else { x };
+                let far = |top: bool, i: usize| 1.125 * d + f64::from(u8::from((i == 1) != top));
+                let z = [0, 1].map(|i| [0, 1].map(|j| far(tops[0], i) * far(tops[1], j)));
+                let net = sheet([[base, base + 1.0]; 2], z, first);
+                let ends = [-d, -0.75 * d].map(|p| laid([at(tops[0], p), at(tops[1], -d)], first));
+                let curve = segment(ends[0], ends[1]);
+                let image = Image::new(&c, &net, &curve, Extent1d::new(0.0, 1.0).unwrap());
+                assert!(holds(&image, &c, &net, &curve), "{first:?} {tops:?}");
+                let boxes = image.boxes([0.0, 1.0]).unwrap();
+                for want in [d * d / 64.0, 3.0 * d * d / 64.0] {
+                    assert!(
+                        boxes.iter().any(|[_, h]| h[0] <= want && want <= h[1]),
+                        "{first:?} {tops:?}: {want} in none of {boxes:?}"
+                    );
+                }
             }
         }
     }
