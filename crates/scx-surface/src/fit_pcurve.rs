@@ -42,7 +42,8 @@
 //! image stands within the aim of the edge all the same, but swings to and fro, bent at a radius
 //! of `1e-6` where the edge is straight (a ball of radius 1 cut `1e-5` off its pole). So there the
 //! image is also held to the edge's own foot on the face, within `r^2 / (50 L)` at `r` from the
-//! pole, `L` the edge's reach from it ([`PastPole`]).
+//! pole, `L` the edge's reach from it ([`PastPole`]). An edge that passes within the aim, or eight
+//! aims off or more, is fitted by the aim alone.
 //!
 //! The gap is in 3-D, not in uv: a pcurve's error in uv near a pole moves the surface's
 //! point by next to nothing, and on a cylinder of radius `r` an error in `u` moves it by
@@ -2497,6 +2498,10 @@ const PAST_SAMPLES: u32 = 64;
 /// that under `1 / L`.
 const PAST_SHARE: f64 = 0.02;
 
+/// A curve that passes a pole this many aims off it needs no rule but the aim: a fit within the aim
+/// stands at most an eighth of a radian to the side of it, seen from the pole.
+const PAST_AIMS: f64 = 8.0;
+
 /// A pole of a NURBS face the curve fitted passes and does not run through (module docs, "Past a
 /// pole"): where the image is held to the edge's foot, besides the aim.
 #[derive(Clone, Copy, Debug)]
@@ -2510,9 +2515,9 @@ struct PastPole {
 }
 
 impl PastPole {
-    /// The poles of `n` that `curve` over `over` comes within the rule's reach of. One it runs into, or
-    /// passes nearer than its points are had to by rounding, is left out: the curve turns there at
-    /// once, and no fit follows it round.
+    /// The poles of `face` that `curve` over `over` passes within [`PAST_AIMS`] aims of. One it runs
+    /// into, or passes within the aim `within`, is left out: the edge is had to about the aim, so
+    /// which way round such a pole it goes is not said, and no fit can be asked to follow it.
     // perf: PF7719: a pole of the face each fit, 65 points of the curve, and a search of one step
     // where one is near.
     fn of(
@@ -2564,7 +2569,9 @@ impl PastPole {
                 }
                 let least = from(0.5 * (a + b)).min(near.0);
                 let rounding = 64.0 * f64::EPSILON * (at.to_vec().length() + far);
-                let passes = PAST_SHARE * least * least / far > rounding && least < reach;
+                let passes = least > within
+                    && least < PAST_AIMS * within
+                    && PAST_SHARE * least * least / far > rounding;
                 passes.then_some(Self { at, far, reach })
             })
             .collect()

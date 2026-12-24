@@ -1858,20 +1858,28 @@ fn ball_on_wall(
         budget,
         stop,
     )?;
+    // They cross at more than the angle proved, all along: a touch or a shared piece would go against
+    // that, so it is no answer, and the pair is left undecided.
+    let against = |at| SsiError::Unresolved {
+        at,
+        size: Length::from_mm(allowed),
+    };
+    if let Some(t) = traced.touches.first() {
+        return Err(against(t.point));
+    }
+    if !traced.coincident.is_empty() {
+        return Err(against(sphere.frame().origin()));
+    }
     let mut curves = Vec::with_capacity(traced.branches.len());
     for br in &traced.branches {
-        // They cross at more than the angle proved: a touch or a shared piece is no answer.
-        let CurveBound::ToIntersection(d) = br.certificate.curve else {
-            return Ok(None);
-        };
         let curve = Curve::Nurbs(br.curve.clone());
+        let CurveBound::ToIntersection(d) = br.certificate.curve else {
+            return Err(against(curve.point(br.curve.domain().min())));
+        };
         let near = (Ivl::from(d.mm()) + Ivl::from(step)).hi;
         let mut c = IntersectionCurve::new(curve, br.curve.domain(), Contact::Transversal);
         c.near = Length::from_mm(near);
         curves.push(c);
-    }
-    if !traced.touches.is_empty() || !traced.coincident.is_empty() {
-        return Ok(None);
     }
     answered(
         Intersection::Pieces {
@@ -8080,6 +8088,95 @@ mod tests {
     use scx_testkit::bodies::{Kind, generate};
 
     use super::*;
+
+    /// Row PF7719: every point of a cylinder within `off` of a sphere is within the bounds
+    /// [`WallMeet`] states: its height, the cosine of the two normals, the cosine with the line
+    /// between axis and centre, and how far the curve of the two is from it.
+    #[test]
+    fn a_walls_points_near_a_ball_are_within_the_bounds_stated() {
+        for (rho, r, d) in [
+            (5.0, 2.0, 5.0),
+            (5.0, 2.0, 5.3),
+            (3.0, 4.0, 2.0),
+            (10.0, 1.0, 9.6),
+            (2.0, 2.0, 1e-6),
+        ] {
+            for off in [0.0, 1e-6, 1e-2] {
+                let frame = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
+                let wall = scx_surface::Cylinder::new(
+                    frame,
+                    Length::from_mm(rho),
+                    scx_num::frame::Sense::Forward,
+                )
+                .unwrap();
+                let c = Point3::new(d, 0.0, 1.5);
+                let frame = Frame::new(c, Vec3::Z, Vec3::X).unwrap();
+                let ball = scx_surface::Sphere::new(
+                    frame,
+                    Length::from_mm(r),
+                    scx_num::frame::Sense::Forward,
+                )
+                .unwrap();
+                let meet = WallMeet::of(&wall, &ball, off).unwrap();
+                let slack = 1e-12;
+                let mut met = 0;
+                for i in 0..=2000 {
+                    let u = core::f64::consts::TAU * f64::from(i) / 2000.0;
+                    let normal = Vec3::new(fmath::cos(u), fmath::sin(u), 0.0);
+                    let foot = Point3::ORIGIN + normal * rho;
+                    let across = Vec3::new(foot.x - c.x, foot.y - c.y, 0.0);
+                    // The heights where the wall's line is `r + e` from the centre.
+                    let height = |e: f64| {
+                        let left = (r + e) * (r + e) - across.dot(across);
+                        (left >= 0.0).then(|| left.sqrt())
+                    };
+                    for e in [-off, -0.5 * off, 0.0, 0.5 * off, off] {
+                        let Some(z) = height(e) else { continue };
+                        met += 1;
+                        let q = (across + Vec3::Z * z) / (r + e);
+                        let cosine = q.dot(normal).abs();
+                        assert!(z <= meet.high + slack, "{rho} {r} {d} {off}: {z} {meet:?}");
+                        let sine = (1.0 - cosine * cosine).max(0.0).sqrt();
+                        assert!(
+                            sine + slack >= meet.sine,
+                            "{rho} {r} {d} {off}: {sine} {meet:?}"
+                        );
+                        assert!(
+                            q.x.abs() <= meet.along + slack,
+                            "{rho} {r} {d} {off}: {meet:?}"
+                        );
+                        if off > 0.0 && e.abs() == off && meet.sine > 0.0 {
+                            // The curve near it, by the angle and by the height.
+                            let near = (-200..=200).filter_map(|k| {
+                                let part = f64::from(k) / 100.0 * meet.step;
+                                let turned = u + part / rho;
+                                let (x, y) = (rho * fmath::cos(turned), rho * fmath::sin(turned));
+                                let left = r * r - (x - d) * (x - d) - y * y;
+                                (left >= 0.0).then(|| Point3::new(x, y, c.z + left.sqrt()))
+                            });
+                            let level = (-200..=200).filter_map(|k| {
+                                let z = z + f64::from(k) / 100.0 * meet.step;
+                                let x = (rho * rho + d * d + z * z - r * r) / (2.0 * d);
+                                let y = rho * rho - x * x;
+                                (y >= 0.0)
+                                    .then(|| Point3::new(x, y.sqrt().copysign(foot.y), c.z + z))
+                            });
+                            let at = foot + Vec3::Z * (c.z + z);
+                            let least = near
+                                .chain(level)
+                                .map(|p| (p - at).length())
+                                .fold(f64::INFINITY, f64::min);
+                            assert!(
+                                least <= 1.05 * meet.step,
+                                "{rho} {r} {d} {off}: {least} {meet:?}"
+                            );
+                        }
+                    }
+                }
+                assert!(met > 100, "{rho} {r} {d} {off}: {met}");
+            }
+        }
+    }
 
     #[test]
     fn local_box_queries_match_filtering_the_whole_set() {
