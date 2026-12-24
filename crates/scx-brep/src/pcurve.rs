@@ -85,7 +85,7 @@ use crate::document::Document;
 use crate::draft::Draft;
 use crate::error::Absent;
 use crate::id::{EdgeId, FaceId};
-use crate::op::{PCURVE_GAP, Raise, afresh};
+use crate::op::{Raise, afresh, of_pcurve_gap};
 use crate::record::{EdgeShape, EdgeUse, FaceRecord, LoopRecord, UseGeom};
 use crate::use_proof::{OnSurface, UseProof};
 
@@ -912,7 +912,7 @@ impl Draft {
             for (l, w) in rec.loops.iter_mut().zip(written) {
                 for (u, w) in l.uses.iter_mut().zip(w.uses) {
                     u.geom = w.geom;
-                    u.bound = afresh(u.bound.as_deref(), w.bound, PCURVE_GAP);
+                    u.bound = afresh(u.bound.as_deref(), w.bound, of_pcurve_gap);
                 }
             }
         })
@@ -1081,7 +1081,7 @@ impl Draft {
             for ((l, w), b) in rec.loops.iter_mut().zip(written).zip(bounds) {
                 for ((u, w), b) in l.uses.iter_mut().zip(w.uses).zip(b) {
                     u.geom = w.geom;
-                    u.bound = afresh(u.bound.as_deref(), b, PCURVE_GAP);
+                    u.bound = afresh(u.bound.as_deref(), b, of_pcurve_gap);
                 }
             }
         })
@@ -1444,7 +1444,7 @@ impl Draft {
                         (Err(cause), _) => return Err(refusal(edge, cause, re)),
                     }
                 };
-                let bound = afresh(had.as_deref(), bound, PCURVE_GAP);
+                let bound = afresh(had.as_deref(), bound, of_pcurve_gap);
                 Kind::Curve {
                     pc,
                     interval,
@@ -1475,7 +1475,7 @@ impl Draft {
                             (Surface::Nurbs(n), Some((p, rv))) => net_pole(n, p, zone + re + rv),
                             _ => None,
                         }),
-                        bound: afresh(had.as_deref(), None, PCURVE_GAP),
+                        bound: afresh(had.as_deref(), None, of_pcurve_gap),
                     },
                 }
             }
@@ -5673,7 +5673,7 @@ impl Draft {
             for (l, w) in rec.loops.iter_mut().zip(written) {
                 for (u, w) in l.uses.iter_mut().zip(w.uses) {
                     u.geom = w.geom;
-                    u.bound = afresh(u.bound.as_deref(), w.bound, PCURVE_GAP);
+                    u.bound = afresh(u.bound.as_deref(), w.bound, of_pcurve_gap);
                 }
             }
         })

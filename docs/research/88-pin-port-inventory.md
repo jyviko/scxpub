@@ -161565,7 +161565,7 @@ finished body no longer said it.
 
 - **The rule** (`scx-brep` `op::afresh`). The fresh form's own record stands, joined to every debt of the old one but the kinds the caller names as settled. The old
   length goes: it was of the old form. `op::rewrite` stays for a record made again on the same form, and keeps the length.
-- **What a fresh pcurve settles** (`op::PCURVE_GAP`): `PcurveEdgeGap` and `CurveOnSurface`, the two that are of the pcurve's own distance from its curve. That distance is
+- **What a fresh pcurve settles** (`op::of_pcurve_gap`): `PcurveEdgeGap` and `CurveOnSurface`, the two that are of the pcurve's own distance from its curve. That distance is
   found again, and owed again where it is only sampled. How the face, the edge or a decision was made is not settled by a pcurve.
 - **Changed.** `Draft::item` (a given use; at a pole too), `write_pcurves` and its `_under` and `_kept` forms, `write_pcurves_fitting` and `_given`, `write_pcurves_projecting`,
   the move of a spline seam and its way back. In the Boolean, through `op::carry_debts`: its cut (`imprint.rs`), which gave the writer the old records only on nets and procedural faces, its merge

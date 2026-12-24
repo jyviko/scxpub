@@ -2143,12 +2143,15 @@ pub fn rewrite(slot: &mut Option<Arc<Recorded>>, new: Option<Arc<Recorded>>) {
     }
 }
 
-/// The debts that are of a use's pcurve alone: how far its image lies from the edge's curve. A
+/// Whether a debt is of a use's pcurve alone: how far its image lies from the edge's curve. A
 /// pcurve written afresh from the curve settles them, its own gap being found and recorded.
-pub const PCURVE_GAP: &[Owed] = &[Owed::PcurveEdgeGap, Owed::CurveOnSurface];
+#[must_use]
+pub const fn of_pcurve_gap(owed: Owed) -> bool {
+    matches!(owed, Owed::PcurveEdgeGap | Owed::CurveOnSurface)
+}
 
 /// The record of an entity whose form is written afresh: `new`, the fresh form's own, and every
-/// debt of `old` but the kinds the caller names in `settled`, which the fresh form no longer owes
+/// debt of `old` but the kinds the caller says are `settled`, which the fresh form no longer owes
 /// (row PF8524). The length `old` states was the old form's: `new`'s stands, or none
 /// ([`Recorded::stated`]) where `new` is `None`. Where the form is the same and only its record is made again, [`rewrite`] keeps the
 /// length as well.
@@ -2156,7 +2159,7 @@ pub const PCURVE_GAP: &[Owed] = &[Owed::PcurveEdgeGap, Owed::CurveOnSurface];
 pub fn afresh(
     old: Option<&Recorded>,
     new: Option<Arc<Recorded>>,
-    settled: &[Owed],
+    settled: impl Fn(Owed) -> bool,
 ) -> Option<Arc<Recorded>> {
     let left = old.and_then(|o| o.basis.debts().less(settled).basis());
     let Some(left) = left else {
@@ -2169,7 +2172,7 @@ pub fn afresh(
 }
 
 /// `loops`, whose pcurves were written afresh, each use owing what the uses of `was` on its edge in
-/// its sense owed beside their old pcurve's gap ([`afresh`], [`PCURVE_GAP`]): for a caller that puts
+/// its sense owed beside their old pcurve's gap ([`afresh`], [`of_pcurve_gap`]): for a caller that puts
 /// loops on a face itself. A writer of a face the draft holds ([`Draft::write_pcurves`](
 /// crate::Draft::write_pcurves) and its kin) does so on its own.
 pub fn carry_debts(was: &[(EdgeId, Sense, Arc<Recorded>)], loops: &mut [LoopRecord]) {
@@ -2181,7 +2184,7 @@ pub fn carry_debts(was: &[(EdgeId, Sense, Arc<Recorded>)], loops: &mut [LoopReco
     }
     for w in loops.iter_mut().flat_map(|l| &mut l.uses) {
         for (_, _, r) in owing.iter().filter(|o| (o.0, o.1) == (w.edge, w.sense)) {
-            w.bound = afresh(Some(r), w.bound.take(), PCURVE_GAP);
+            w.bound = afresh(Some(r), w.bound.take(), of_pcurve_gap);
         }
     }
 }

@@ -4048,28 +4048,32 @@ fn a_debt_that_states_a_length_outlives_a_fresh_pcurve() {
 /// kinds its caller names.
 #[test]
 fn a_fresh_record_settles_what_its_caller_names() {
-    use scx_brep::op::{PCURVE_GAP, afresh};
+    use scx_brep::op::{afresh, of_pcurve_gap};
     let rec = |mm: f64, basis: Basis| {
         let acc = Accuracy::new(Length::from_mm(mm)).unwrap();
         Some(Arc::new(Recorded { acc, basis }))
     };
-    let told = |old: &Option<Arc<Recorded>>, new: Option<Arc<Recorded>>, settled: &[Owed]| {
-        afresh(old.as_deref(), new, settled).map(|r| (r.acc.length().mm(), r.basis))
-    };
+    let told =
+        |old: &Option<Arc<Recorded>>, new: Option<Arc<Recorded>>, settled: fn(Owed) -> bool| {
+            afresh(old.as_deref(), new, settled).map(|r| (r.acc.length().mm(), r.basis))
+        };
     let both = rec(2e-6, MADE.join(GAP));
     let fresh = || rec(3e-7, Basis::Measured);
-    assert_eq!(told(&both, fresh(), PCURVE_GAP), Some((3e-7, MADE)));
-    assert_eq!(told(&both, None, PCURVE_GAP), Some((0.0, MADE)));
-    assert_eq!(told(&both, None, &[]), Some((0.0, MADE.join(GAP))));
+    assert_eq!(told(&both, fresh(), of_pcurve_gap), Some((3e-7, MADE)));
+    assert_eq!(told(&both, None, of_pcurve_gap), Some((0.0, MADE)));
+    assert_eq!(told(&both, None, |_| false), Some((0.0, MADE.join(GAP))));
     // the fresh form owes its own gap where it only saw it
     let seen = rec(3e-7, GAP);
-    assert_eq!(told(&both, seen, PCURVE_GAP), Some((3e-7, MADE.join(GAP))));
+    assert_eq!(
+        told(&both, seen, of_pcurve_gap),
+        Some((3e-7, MADE.join(GAP)))
+    );
     // nothing owed, or nothing left owed: the fresh record as it is
     for old in [None, rec(2e-6, Basis::Measured), rec(2e-6, GAP)] {
         assert_eq!(
-            told(&old, fresh(), PCURVE_GAP),
+            told(&old, fresh(), of_pcurve_gap),
             Some((3e-7, Basis::Measured))
         );
-        assert_eq!(told(&old, None, PCURVE_GAP), None);
+        assert_eq!(told(&old, None, of_pcurve_gap), None);
     }
 }
