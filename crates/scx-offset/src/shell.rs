@@ -1204,7 +1204,7 @@ fn one_balls(
     cx: &mut Cx<'_>,
 ) -> Result<Option<Brep>, OffsetError> {
     let mut budget = cx.budget();
-    let made = on_one_ball(body, balls, cx.doc, |draft, _, on, loops| {
+    let made = on_one_ball(body, balls, *cx.doc, |draft, _, on, loops| {
         // proved in every mode: a debt recorded on a piece would go unsaid with the opened face
         let proofs = Proofs::Prove;
         draft.fitted_loops(on, loops, &[], cx.doc, proofs, &mut budget, cx.stop)
@@ -1220,7 +1220,7 @@ type Fitted = Result<(Vec<LoopRecord>, Vec<FittedUse>), PcurveWriteError>;
 fn on_one_ball(
     body: &Brep,
     balls: &BTreeMap<FaceId, scx_surface::Sphere>,
-    doc: &scx_brep::Document,
+    doc: scx_brep::Document,
     mut write: impl FnMut(&Draft, FaceId, &Surface, &[Vec<(EdgeId, Sense)>]) -> Fitted,
 ) -> Result<Option<Brep>, OffsetError> {
     let apart = |face: FaceId| {
@@ -1298,7 +1298,7 @@ fn on_one_ball(
         return Ok(None);
     };
     // surfaces and their pcurves alone are written, so every id is kept
-    let (made, _) = draft.finish(doc).map_err(|_| apart(g))?;
+    let (made, _) = draft.finish(&doc).map_err(|_| apart(g))?;
     Ok(Some(made))
 }
 
@@ -3842,7 +3842,7 @@ mod tests {
             let (mut budget, stop) = (scx_num::budget::Budget::unlimited(), Stop::new());
             draft.fitted_loops(on, loops, &[], &doc, Proofs::Prove, &mut budget, &stop)
         };
-        let one = on_one_ball(&read, &balls, &doc, |d, _, on, loops| fit(d, on, loops))
+        let one = on_one_ball(&read, &balls, doc, |d, _, on, loops| fit(d, on, loops))
             .unwrap()
             .unwrap();
         for &f in &open {
@@ -3878,7 +3878,7 @@ mod tests {
         ];
         for &bad in &moved {
             for how in 0..=unsound.len() {
-                let made = on_one_ball(&read, &balls, &doc, |d, f, on, loops| {
+                let made = on_one_ball(&read, &balls, doc, |d, f, on, loops| {
                     if f != bad {
                         return fit(d, on, loops);
                     }
@@ -3903,7 +3903,7 @@ mod tests {
         let mut draft = read.edit();
         let net = nets.face(moved[0]).unwrap().record().clone();
         draft.edit_face(moved[0], |rec| {
-            (rec.surface, rec.loops) = (net.surface, net.loops)
+            (rec.surface, rec.loops) = (net.surface, net.loops);
         });
         let left = draft.finish(&doc).unwrap().0;
         let again = open_balls(&left, &open, cx).unwrap();
