@@ -471,7 +471,7 @@ fn passes([a, b]: [&Surface; 2], t: &TouchEnd, at: Point3, res: f64) -> Option<O
     if part.hi > res || part.hi.is_nan() {
         return None;
     }
-    let disc = sides::Disc::new([a, b], t.uv, (ta.p, frame, d), [own, other], h)?;
+    let disc = sides::Disc::new([a, b], t.uv, (ta.p, frame), [own, other], h)?;
     Some(Over {
         by: far.hi,
         held,

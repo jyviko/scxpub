@@ -43,11 +43,9 @@ pub(super) struct Disc {
     level: Ivl,
     slope: [Ivl; 2],
     form: [Ivl; 3],
-    /// The radius about the origin the Hessian holds over.
-    wide: f64,
 }
 
-/// What a piece of a side was read as.
+/// What the part of a piece of a side in the disc was read as.
 enum Read {
     /// Not in the disc, or within the end's own reach, which is the end.
     Off,
@@ -80,12 +78,12 @@ fn jet_at(s: &Surface, uv: Point2) -> Option<Jet1> {
 }
 
 impl Disc {
-    /// The disc of radius `wide` about `from` in the plane of `frame`, the forms of the two surfaces
-    /// over it being `own`, and their difference `form`; read from their feet `uv`.
+    /// The disc about `from` in the plane of `frame`, the forms of the two surfaces over it being
+    /// `ha` and `hb`, and their difference `form`; read from their feet `uv`.
     pub(super) fn new(
         [a, b]: [&Surface; 2],
         uv: [Point2; 2],
-        (from, frame, wide): (Point3, [Vec3; 3], f64),
+        (from, frame): (Point3, [Vec3; 3]),
         [ha, hb]: [[Ivl; 3]; 2],
         form: [Ivl; 3],
     ) -> Option<Self> {
@@ -95,7 +93,6 @@ impl Disc {
             level: Ivl::from(0.0),
             slope: [Ivl::from(0.0); 2],
             form,
-            wide,
         };
         // the height at the origin and its gradient there, from those at the foot beside it
         let read = |s: &Surface, uv: Point2, h: [Ivl; 3]| {
@@ -125,7 +122,7 @@ impl Disc {
         ([d.dot(e1), d.dot(e2)], d.dot(n))
     }
 
-    /// The difference over the places `x`, and its gradient.
+    /// The difference, and its gradient, at each of the places `x` that is in the disc.
     fn over(&self, x: [Ivl; 2]) -> (Ivl, [Ivl; 2]) {
         let [h11, h12, h22] = self.form;
         let (half, [p, q]) = (Ivl::from(0.5), x);
@@ -311,9 +308,6 @@ fn piece(
         return Some(Some(Read::Off));
     }
     let (x, _) = disc.place(&j);
-    if (x[0].square() + x[1].square()).sqrt().hi > disc.wide {
-        return Some(None);
-    }
     let (f, slope) = disc.over(x);
     if sign(f) != 0 {
         return Some(Some(Read::Sign(sign(f))));
