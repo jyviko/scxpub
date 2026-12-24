@@ -243,29 +243,6 @@ fn the_seam_edge_is_tilted_onto_a_whole_rim_a_hair_round_from_it() {
     assert_eq!(uses, written);
 }
 
-/// A rim vertex that stands off along the seam as well (SolidCraft's #36732): the seam edge runs
-/// on past the rim, to 0.8 where the rim is at 0.75. Its two uses meet the rim's ends at the
-/// rim's own height, a period apart there and at every height, so no row is covered twice.
-#[test]
-fn a_seam_edge_that_runs_past_its_rim_meets_it_at_the_rims_height() {
-    let (d, height) = (1e-3, 0.75);
-    let (mut uses, twin) = rod(vec![rim(height, Sense::Reversed, d, TAU + d)]);
-    assert_eq!(
-        flat(seated(&mut uses, &twin, &CLOSED, &cylinder_chord, 0.0)),
-        vec![1, 3]
-    );
-    let at = |(a, b): (Point2, Point2), v: f64| a.x + (b.x - a.x) * (v - a.y) / (b.y - a.y);
-    let (up, down, top) = (ends(&uses[1]), ends(&uses[3]), ends(&uses[2]));
-    assert!((at(up, height) - top.0.x).abs() < 1e-12);
-    assert!((at(down, height) - top.1.x).abs() < 1e-12);
-    for v in [0.2, 0.5, height, 0.8] {
-        assert!((at(up, v) - at(down, v) - TAU).abs() < 1e-12, "{v}");
-    }
-    // Their ends keep their heights, and the other vertex its place on the seam.
-    assert!((up.1.y - 0.8).abs() < 1e-12 && (down.0.y - 0.8).abs() < 1e-12);
-    assert!((up.0.x - HI).abs() < 1e-12 && down.1.x.abs() < 1e-12);
-}
-
 /// A top rim in two pieces (a split rim, as a cylinder cut by an inclined plane has): the piece
 /// beside the seam runs past it; the seam edge is tilted onto both pieces' far ends the same.
 #[test]

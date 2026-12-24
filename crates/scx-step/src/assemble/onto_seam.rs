@@ -469,14 +469,7 @@ fn window(
 /// only ends there, the next use's start on the seam is where the check reads the vertex, the
 /// loop covers one period as written, and that vertex stays. A use's place along `k` must be
 /// affine in its parameter (a line, or an angle line whose angle runs the other way): it stays
-/// so, through its two new ends.
-///
-/// A vertex can stand off its rim along the seam too, and the seam use then runs on past the
-/// rim (SolidCraft's #36732: a rim vertex 0.8 mm in from the rim of a rounded cylinder, its
-/// round's seam 5 degrees over the top). The use is tilted so that it meets its neighbour in
-/// the neighbour's own row ([`meeting`]), not at its end past it: with the whole shift at that
-/// end, the row of the rim would span the rim's period and the part of the shift still to
-/// come. The tilt is taken only where some use's chord at its ends
+/// so, through its two new ends. The tilt is taken only where some use's chord at its ends
 /// (the vertex's standoff) is past `zone` (within it nothing needs moving). Between its ends
 /// the gap can be larger (a sphere's band): the caller certifies and records each use's gap.
 fn tilted(
@@ -499,10 +492,8 @@ fn tilted(
             Some((_, UseGeom::Pcurve { curve, .. })) if !matches!(curve, Curve2::Nurbs(_))
         )
     };
-    // The shift along `k` of each seam use's (start, end), in the loop's direction, and where
-    // it meets its neighbours, as shares of the way along it.
+    // The shift along `k` of each seam use's (start, end), in the loop's direction.
     let mut shift = [(0.0f64, 0.0f64); 2];
-    let mut meets = [(0.0f64, 1.0f64); 2];
     // The seam edge's vertices: `a`'s end is `b`'s start, and `a`'s start is `b`'s end.
     let joints = [
         // (use a's end, its next) and (use b's start, its previous)
@@ -551,15 +542,10 @@ fn tilted(
             return Vec::new();
         }
         let [(a_start, a_end_shift), (b_start, b_end_shift)] = &mut shift;
-        let [(a_from, a_to), (b_from, b_to)] = &mut meets;
         if a_end {
             (*a_end_shift, *b_start) = (da, db);
-            *a_to = 1.0 - meeting((ea.1, ea.0), ra.0, k);
-            *b_from = meeting(eb, rb.1, k);
         } else {
             (*a_start, *b_end_shift) = (da, db);
-            *a_from = meeting(ea, ra.1, k);
-            *b_to = 1.0 - meeting((eb.1, eb.0), rb.0, k);
         }
     }
     if shift.iter().all(|&(s, e)| s == 0.0 && e == 0.0) {
@@ -568,10 +554,7 @@ fn tilted(
     // Each seam use, tilted; all or none.
     let mut out: Vec<(usize, Curve2)> = Vec::with_capacity(2);
     let mut farthest = 0.0f64;
-    for ((i, (ds, de)), (from, to)) in [a, b].into_iter().zip(shift).zip(meets) {
-        // The shift is `ds` at `from` and `de` at `to`, affine between and on to the ends.
-        let slope = (de - ds) / (to - from);
-        let (ds, de) = (ds - slope * from, de + slope * (1.0 - to));
+    for (i, (ds, de)) in [a, b].into_iter().zip(shift) {
         let Some((sense, UseGeom::Pcurve { curve, interval })) = uses.get(i) else {
             return Vec::new();
         };
@@ -609,21 +592,6 @@ fn tilted(
         }
     }
     done
-}
-
-/// How far along a seam use, from its end `from` towards its other end `to`, it reaches the row
-/// of `beside`, the end there of the use beside it: the share of its run in the coordinate other
-/// than `k`, which is affine in its parameter. 0 where the seam use stops at the row or short of
-/// it, or where the row is not near this end (a neighbour written a turn off, or a use shorter
-/// than twice the vertex's standoff).
-fn meeting((from, to): (Point2, Point2), beside: Point2, k: usize) -> f64 {
-    let run = |p: Point2| co(p, 1 - k) - co(from, 1 - k);
-    let share = run(beside) / run(to);
-    if share > 0.0 && share < 0.5 {
-        share
-    } else {
-        0.0
-    }
 }
 
 /// Whether the place of `u` along `k` can be shifted affinely ([`affine_along`]).

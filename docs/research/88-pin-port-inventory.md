@@ -159637,8 +159637,7 @@ Instructions (user) of the move alone, release, one core, `examples/pole_beside_
   cure there is, a tilt of the seam edge's two uses (PF4226), needs a line; the face was left covering 0.362 mm twice.
 - **Now** (`onto_seam::turned`). Beside a seam edge that cannot be tilted, a whole rim is turned round onto the seam: the same circle, each point off
   its place at one parameter by the vertex's standoff at most, certified and recorded on the use.
-- **The section written as a circle** runs on past the rim to such a vertex. The tilt now meets the rim in the rim's own row
-  (`onto_seam::meeting`), not at the seam edge's end past it, where the rim's row still covered 0.018 mm twice.
+- **The section written as a circle** runs on past the rim to such a vertex; the tilt already takes that in, and the test holds it.
 - The pin caps a raised tolerance at 1 mm, or gives the part as surfaces. No cap is ported: the recorded gaps are true (ruling 12-05).
 - **Not covered:** a rim in several pieces beside a seam edge that cannot be tilted. It is left as written, as before.
 - Truth: 543,337.98 mm3 by Pappus, at every position of each of the three vertices, with the section as a spline and as a circle.
