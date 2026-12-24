@@ -160577,3 +160577,21 @@ NURBS twin. It builds now, 7783.013723 as the pin and the closed form, in Prove 
 - Right already on main: 14073 r1#3. Undecided and right: pt-1c163c6a and pt-d60cc5d5, whose operands stand 1e-5 apart, the tolerance.
 - pin-shape: none. sampled: none new. retries: none new; the run traced on is row PT10b's.
 - perf: a run traced on may go further; a net strip reads its inside, one cell where the net is written flat.
+
+## PF8569 as built (2026-12-25): a merged point's gap holds by that point, not along a whole stretch
+
+- **Cases.** The common part of two rods 20 long, of radius 3 and `3 + dr`, both leaning about 4.36e-6, 45 degrees apart: `dr` -3.5892e-7 at 4.357931e-6 and -4.2224e-8 at 4.358625e-6. They built with the
+  thicker rod first and were refused with the thinner one first, `Defect(Seeds)`, "a component took two answers".
+- **Cause.** The seeds were read alike in both orders and were right. The draft differed: with the thinner rod first, half a turn of its rim was imprinted on the other rod's end as lying there, beside the
+  walls' own section of that end, so a piece of the end had no edge between its two sides. The section of the two ends stops at the rim with no point there, and `edge_end` joins that place to the next merged point
+  on the rim by a stretch it proves on the other face. It proved the whole half turn within the resolution and that next point's gap: 1.0179e-5, for a rim 1.0006e-5 off the end at its middle. The first
+  operand's rim is asked first, and only the thinner rod's has its middle inside the other's end; the thicker one's is turned away there and the short stretch on the other side is taken.
+- **Fix** (`faceface.rs`, `edge_end`): the stretch is proved by `window_within`, as the windows beside a crossing are since PF3261: within the resolution, the point's gap given only to the part next to the
+  point. What an end stands off by construction (`stand`) still holds along the stretch. `spans_between`, the same proof between a dip's points, is written the same way; no case of its own is known.
+- **Results.** Both pairs build in either order, Sample and Prove, Full clean, their volumes within 1e-10 mm3 of an integral made outside the kernel.
+- **Sweep.** The 8,117 rods of PF8411's list, and its 5,586 unions and common parts again with the operands swapped, all of them run before and after. No body that was built is lost and none changed its volume. 26
+  refused ones are built: 23 agree with the integral to 1e-10 mm3 (one of them with an edge pair left undecided by the Full check), and 3 at leans near 1e-6, whose walls are one within the resolution, are up to 3.4e-4 mm3 off it, as such bodies built
+  before are. The ten that were refused as `Seeds` with the operands swapped and built otherwise are all built.
+- **Not cured.** 64 of the 5,586 still differ by order in what is said of them (84 before): most in whether the Full check settles two loops, 15 in whether they build (10 of those with `dr` 4.4e-5 to 1e-4, refused `Loops` one way). In 49 both orders build and the volumes part by 1e-7 to 1.4e-3 mm3.
+- sampled: none new. retries: none. pin-shape: none.
+- perf: `window_within` makes one gap search where the stretch is within the resolution, up to four where it is not. Not measured.
