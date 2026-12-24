@@ -14,8 +14,9 @@
 use scx_blend::{BlendAsk, BlendOptions, Chamfer, Size, blend_with};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings};
-use scx_brep::{Brep, Document, EdgeId, EdgeShape};
-use scx_check::{Class, Scope};
+use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId};
+use scx_check::{Class, Finding, Scope, Undecided};
+use scx_curve::ShapeTest;
 use scx_make::{block, cylinder};
 use scx_mass::{RelAccuracy, face_area, volume};
 use scx_num::budget::{Budget, Stop};
@@ -25,8 +26,9 @@ use scx_num::frame::Frame;
 use scx_num::math::Affine;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_surface::Surface;
+use scx_ssi::SsiError;
 use scx_surface::blend::Section;
+use scx_surface::{Flaw, Surface};
 
 /// The volumes with the chamfers of 9.9, 9.99 and 9.999: the body without one,
 /// 23154.281738, less the chamfer's wedge, integrated apart from the kernel. Each section
@@ -349,6 +351,23 @@ fn a_chamfer_through_its_walls_foot_is_proved_on_nurbs_faces() {
     }
 }
 
+/// The chamfer `d` of `rim`, sampled; `nurbs` with geometry promotion disabled.
+fn held(what: &str, (b, rim): (&Brep, &[EdgeId]), d: f64, nurbs: bool) -> Brep {
+    let doc = Document::default();
+    let settings = sampled().with_geometry_promotion_disabled(nurbs);
+    let (mut scratch, stop) = (Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let ask = BlendAsk {
+        edges: rim.to_vec(),
+        size: chamfer(d),
+        section: Section::Chord,
+    };
+    blend_with(b, &[ask], &BlendOptions::default(), &mut cx)
+        .unwrap_or_else(|e| panic!("{what}: {e:?}"))
+        .done
+        .body
+}
+
 /// A chamfer of 9.999, a hair short of the wall's height and of the rim's radius of curvature,
 /// 10, where the round's foot comes to its joint with the plane's almost at rest: which side
 /// of the joint each foot lies on was read from its direction alone, which a rounding turns,
@@ -361,26 +380,14 @@ fn a_chamfer_a_hair_short_of_its_walls_height_turns_with_its_body() {
         let (b, rim) = rimmed(first, 0.0);
         let twin = scx_bodyq::nurbs_twin(&b, &[]).unwrap().body;
         let volume_at = |what: &str, b: &Brep, nurbs: bool| {
-            let doc = Document::default();
-            let settings = sampled().with_geometry_promotion_disabled(nurbs);
-            let (mut scratch, stop) = (Scratch::new(), Stop::new());
-            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-            let ask = BlendAsk {
-                edges: rim.clone(),
-                size: chamfer(d),
-                section: Section::Chord,
-            };
-            let made = blend_with(b, &[ask], &BlendOptions::default(), &mut cx)
-                .unwrap_or_else(|e| panic!("{first:?} {what}: {e:?}"))
-                .done
-                .body;
+            let made = held(&format!("{first:?} {what}"), (b, &rim), d, nurbs);
             let accuracy = RelAccuracy::new(1e-12).unwrap();
             let v = volume(
                 &made,
                 accuracy,
                 &mut Scratch::new(),
                 &mut Budget::unlimited(),
-                &stop,
+                &Stop::new(),
             )
             .unwrap()
             .value;
@@ -393,6 +400,109 @@ fn a_chamfer_a_hair_short_of_its_walls_height_turns_with_its_body() {
         volume_at("twin", &twin, true);
         volume_at("twin, turned", &moved(&twin, &oblique()), true);
     }
+}
+
+/// What the full check says of the chamfer of 9.999, all of it beside the joint of the round's foot
+/// with the plane's at `(10, 20, 0.001)`, where that foot moves on at the rate 1e-4.
+///
+/// Found, by either mode: the band on the round folds there and its foot is too slow (row
+/// `PF5548`), as they were before a chamfer was held to its distances.
+///
+/// Left open (debts, row `PF8080`): on the line between the two bands, 1e-5 from the joint, on which
+/// side of one the other lies. It was open before too, but for the hole-first twin, the round-first
+/// body as drawn and its twin. Under `Prove`, as before, also the two bands beside that line, and on
+/// the NURBS forms the round's band and another face at the joint. Nothing else may be open.
+#[test]
+fn a_chamfer_a_hair_short_of_its_walls_height_owes_what_is_known() {
+    let [.., (d, _)] = CHAMFERED;
+    let turn = oblique();
+    for first in [First::Hole, First::Round] {
+        let (b, rim) = rimmed(first, 0.0);
+        let twin = scx_bodyq::nurbs_twin(&b, &[]).unwrap().body;
+        for (form, body, nurbs) in [("analytic", &b, false), ("twin", &twin, true)] {
+            for turned in [false, true] {
+                let mut joint = Point3::new(10.0, 20.0, 0.001);
+                let mut at = body.clone();
+                if turned {
+                    joint = turn.apply(joint);
+                    at = moved(body, &turn);
+                }
+                let what = format!("{first:?} {form} turned {turned}");
+                let made = held(&what, (&at, &rim), d, nurbs);
+                for proofs in [Proofs::Sample, Proofs::Prove] {
+                    owes_what_is_known(&format!("{what} {proofs:?}"), &made, joint, nurbs, proofs);
+                }
+            }
+        }
+    }
+}
+
+fn owes_what_is_known(what: &str, made: &Brep, joint: Point3, nurbs: bool, proofs: Proofs) {
+    let doc = Document::default();
+    let settings = Settings::new().with_proofs(proofs);
+    let (mut scratch, stop) = (Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let report = scx_check::check(made, &mut cx, Scope::Full).unwrap();
+    let near = |p: Point3, by: f64| (p - joint).length() < by;
+    let on = |e: EdgeId, t: f64| match made.edge(e).unwrap().shape() {
+        EdgeShape::Curve { curve, .. } => curve.point(t),
+        EdgeShape::Collapsed => panic!("{what}: {e:?} is no curve"),
+    };
+    // a chamfer's band that comes to the joint
+    let band = |f: FaceId| {
+        matches!(made.face(f).unwrap().surface(), Surface::Procedural(_))
+            && made.edges().any(|e| {
+                e.fins().any(|fin| fin.face == f)
+                    && (e.ends().into_iter()).any(|v| near(made.vertex(v).unwrap().point(), 1e-6))
+            })
+    };
+    assert_eq!(report.class, Class::Solid, "{what}");
+    let (mut folds, mut slow) = (0, 0);
+    for f in &report.list {
+        match f {
+            Finding::SurfaceFlaw {
+                face,
+                flaw: Flaw::Folds,
+                ..
+            } if band(*face) => folds += 1,
+            Finding::CurveShape {
+                edge,
+                test: ShapeTest::Speed,
+                at,
+            } if near(on(*edge, *at), 1e-6) => slow += 1,
+            other => panic!("{what}: {other:?}"),
+        }
+    }
+    assert_eq!((folds, slow), (1, 1), "{what}: {:?}", report.list);
+    let (mut line, mut bands, mut end) = (0, 0, 0);
+    for u in &report.undecided {
+        match u {
+            Undecided::RadialOrder { edge, at, .. }
+                if at.hi - at.lo < 1e-11 && near(on(*edge, at.lo), 2e-5) =>
+            {
+                line += 1;
+            }
+            Undecided::SsiRefused {
+                a,
+                b,
+                cause: SsiError::Unresolved { at, size },
+            } if proofs == Proofs::Prove && size.mm() < 3e-5 => {
+                if band(*a) && band(*b) && near(*at, 3e-4) {
+                    bands += 1;
+                } else if nurbs && band(*a) != band(*b) && near(*at, 2e-5) {
+                    end += 1;
+                } else {
+                    panic!("{what}: {u:?}");
+                }
+            }
+            other => panic!("{what}: {other:?}"),
+        }
+    }
+    assert!(
+        line <= 1 && bands <= 1 && end <= 1,
+        "{what}: {:?}",
+        report.undecided
+    );
 }
 
 /// The rim rounded 2.3, whose contact on the wall crosses the same seam.
