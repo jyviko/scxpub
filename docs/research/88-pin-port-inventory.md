@@ -156584,8 +156584,7 @@ slow-downs: none on what built before; the cases above were refused. One blend a
   A cone is told by its apex: on the side of the mouth the cut lies on, it only narrows. One that widens at all is taken away by itself: a closed exit may be
   widest away from its one vertex. So is one beside other walls: the cut may be on its far side, and widen where it narrows.
 - The pin (c72e97cac7): Offset Face builds the blind and the leaning holes, to 2.4e-11; its fillet fills a blind hole and refuses the five leaning or tapered.
-- Kept as refusals: a cut on a curved support, or a mouth not made of segments (`SealedCut`); a counterbored hole through the body (its bore's delete does not
-  close, `GapDoesNotClose`, as before).
+- Kept as refusals: a cut on a curved support, or a mouth not made of segments (`SealedCut`).
 - A boss or a blind cut astride the round's contact line is kept as one inside the band.
 - Not carried: the names of the kept cut's own faces (`Origin::Free`, as for a through cut since PF2614).
 - Tests: `keep_features.rs` (four blind cuts, a leaning blind one, five leaning or tapered through, astride, a curved support refused);
@@ -156605,3 +156604,13 @@ slow-downs: none on what built before; the cases above were refused. One blend a
 - Scope: cylinder rounds between planes. A torus bend is as before. An inside round that would leave the outside one on the finished sheet is refused.
 - The pin (c72e97cac7) builds all 24 rows, and refuses the two forms with every face a net that were asked.
 - Tests: `offset_bent_sheet.rs`. Sampled: none. Retries: none. Slow-downs: a second delete and blend, only where the corner passes (`// perf:`).
+
+## PF7986 as built (12-24): a stepped hole through the body stays open under a concave round's fill
+
+- Case: a counterbored hole through the body in a concave round's band, its wall moved over it or its foot rounded. Refused, `GapDoesNotClose`: only the
+  cut's walls at its mouth were deleted, and the counterbore's floor was left over nothing.
+- Rule (`to_other_mouths`): a cut through the body is all its faces, from its mouth on the support to its other mouths, the holes it leaves in plane faces. A
+  mouth that shares a face's outline is no such hole: there its walls alone are deleted, as before.
+- The pin (c72e97cac7): Offset Face builds the counterbore, 9194.4847487 (0.632G); its fillet refuses it (`trim_leaks`).
+- Tests: `keep_features.rs` (a counterbore, a hole wider at its foot, a countersink, a counterbore crossed by another hole); `offset_over_features.rs`.
+  Sampled: none. Retries: none. Slow-downs: two Booleans more, as for any cut with a face outside its mouth's walls.
