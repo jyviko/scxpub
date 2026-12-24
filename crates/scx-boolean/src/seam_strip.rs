@@ -24,7 +24,7 @@
 //! 2. the width ([`width`]): the angle between the two surfaces is read over balls about the
 //!    section's pieces widened by a radius `rho`, from each surface's normals over the uv box
 //!    holding its points in the ball ([`Surface::normal_angle_over`] over
-//!    [`general::ball_box`]); the width `band / sin theta` is proved once it is within `rho`.
+//!    [`general::ball_cover`]); the width `band / sin theta` is proved once it is within `rho`.
 //!    The band is the coincidence of the seam's recorded accuracy;
 //! 3. each end of the section lies within the width of the seam piece's end it pairs with;
 //! 4. the section and the seam piece are proved within the width of each other
@@ -713,7 +713,7 @@ fn width(
 /// within `rho` of `curve` over `t` (the pin's `least_crossing_sine`). The curve is cut at
 /// its hull breaks into pieces, each in a ball ([`Curve::piece_ball`]) widened by `rho`;
 /// over each ball the angle is read from each surface's normals over the uv box that holds
-/// the surface's points in that ball ([`general::ball_box`] about the foot of the ball's
+/// the surface's points in that ball ([`general::ball_cover`] about the foot of the ball's
 /// centre, its reach the ball plus the foot's distance): [`Surface::normal_angle_over`]
 /// reads the angles of `own`'s normals and of `other`'s to `other`'s normal at the foot, and
 /// the crossing is at least the first's least angle as lines less the second's spread. A
@@ -804,8 +804,9 @@ fn crossing(
     Ok((theta > 0.0 && theta < FRAC_PI_2).then_some((theta, wide)))
 }
 
-/// The uv box of `s` that holds every point of it within `ball` of `centre`, and the unit
-/// normal at the foot of `centre`: [`general::ball_box`] about the foot, its reach the ball
+/// The uv box of `s` that holds every point of it within `ball` of `centre` joined to the foot of
+/// `centre` within the reach (the sheet the section runs on), and the unit
+/// normal at the foot of `centre`: [`general::ball_cover`] about the foot, its reach the ball
 /// plus the foot's distance from `centre`.
 fn ball_uv(
     on: Wall<'_>,
@@ -821,7 +822,7 @@ fn ball_uv(
     let foot = inv.foot();
     let reach = (ball + foot.distance) * (1.0 + gamma(4));
     let (Some(bx), Some(n)) = (
-        general::ball_box(s, foot.at, reach),
+        general::ball_cover(s, foot.at, reach, None),
         s.normal(foot.at, [Approach::Above; 2]),
     ) else {
         return Ok(None);
@@ -907,4 +908,69 @@ fn apply(points: &mut Vec<Point>, ff: &mut FaceFace, joins: &[Join], dropped: &[
         i += 1;
         keep
     });
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+    use scx_num::frame::Frame;
+    use scx_nurbs::KnotVector;
+    use scx_nurbs_surface::{Net, NurbsSurface};
+    use scx_surface::Plane;
+    use scx_testkit::data::slowed_net;
+
+    use super::*;
+
+    /// The angle two surfaces cross at within a ball is no more than theirs at a ridge in it that
+    /// lies past the parameters the partials at the middle ask for (row `PF7997`).
+    #[test]
+    fn a_crossing_s_angle_is_read_over_all_of_the_ball() {
+        let net = slowed_net(5.0, |x| if (6.0..6.4).contains(&x) { 1.0 } else { 0.0 });
+        let points = Net::new(net.points.len() / 2, 2, net.points).unwrap();
+        let us = KnotVector::new(3, net.knots_u).unwrap();
+        let vs = KnotVector::new(1, net.knots_v).unwrap();
+        let ridged = NurbsSurface::new(us, vs, points, None).unwrap();
+        let ridged = Surface::Nurbs(std::sync::Arc::new(ridged));
+        let at = |u: f64| ridged.point(Point2::new(u, 0.0));
+        // up the ridge's near side, in the ball
+        let ball = 6.5;
+        let steep = (120..200)
+            .map(|i| 0.1 * f64::from(i))
+            .filter(|&u| (at(u) - Point3::ORIGIN).length() < ball)
+            .map(|u| {
+                let n = ridged
+                    .normal(Point2::new(u, 0.0), [Approach::Above; 2])
+                    .unwrap();
+                n.as_vec().dot(Vec3::X).abs()
+            })
+            .fold(0.0, f64::max);
+        assert!(steep > 0.9, "{steep}");
+        // the plane square to `x` through the middle
+        let across = Frame::new(Point3::ORIGIN, Vec3::X, Vec3::Y).unwrap();
+        let plane = Surface::Plane(Plane::new(across));
+        let wall = |surface| Wall {
+            surface,
+            side: Side::A,
+            face: FaceId::from_raw(0),
+        };
+        let mut budget = Budget::unlimited();
+        let read = |own, other, budget: &mut Budget| {
+            crossing(
+                wall(own),
+                wall(other),
+                Point3::ORIGIN,
+                ball,
+                budget,
+                &Stop::new(),
+            )
+            .unwrap()
+        };
+        for (own, other) in [(&plane, &ridged), (&ridged, &plane)] {
+            let angle = read(own, other, &mut budget);
+            assert!(
+                angle.is_none_or(|(a, _)| fmath::cos(a) >= steep),
+                "{angle:?}"
+            );
+        }
+    }
 }

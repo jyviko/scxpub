@@ -156758,3 +156758,29 @@ slow-downs: none on what built before; the cases above were refused. One blend a
 - The volume moves as much as before (1.37e-5 mm3 turned by 1) and is recorded. The pin's volume is off by the same, unsaid, and its own check says nothing.
 - Tests: `sphere-3e-6` and `sphere+3e-6` in the tests of `revolve_end_on_axis.rs`, at every end asked, revolved both ways and swept.
 - sampled: none. retries: none. splits: none. slow-downs: none.
+
+## PF7997 as built (12-24)
+
+`scx_ssi::general::ball_box` sizes a uv box from the first partials at one point, doubled. On a net whose
+parameters slow down beside that point, what lies within the reach runs on past the box. PF7109's stated
+node missed a bump that way. The other users, each asked whether it must hold a whole region:
+
+| user | must it | now |
+|---|---|---|
+| `height_hessian`, read by `rim_curves` (`bent`, `across_bend`, `crossing_reach`) | yes: the bend is stated over a disc | `cover::chart_box` |
+| `scx-boolean` `seam_strip::ball_uv` | yes: the least crossing angle over a ball | `cover::ball_cover` |
+| `scx-check` `cross/corner::chart_box` | yes: a face's part of a ball | `cover::ball_cover` within the face's box |
+| `scx-check` `cross/corner::spent` | no: each cell kept is proved in the ball by its own image | as it was |
+| `scx-blend` `mixed/three_two` `continued` | no: a window for a trace; a branch cut short is refused | as it was |
+| `scx-ssi` `march::chart` | it proves its own reach over the box | as it was |
+
+- `chart_box` widens the box until no straight way over the disc can leave it, by the rates of the
+  parameters over the box. Sides are rounded outward and the reach is compared with the stored sides.
+- `ball_cover` asks for no chart. A way on the surface within the reach leaves the box over a side only, so
+  each side is proved past the ball by enclosures of the surface over parts of it, or moved out.
+- Both hold the sheet through the point. A part of the surface that comes back within the reach from
+  farther off is not held, as before.
+- Where no box is proved the caller refuses, or stays undecided, as it does without a bend or a normal.
+- Tests: `general::cover::tests`, `seam_strip::tests`, and
+  `cross::corner::tests::a_ball_s_part_of_a_face_holds_a_ridge_where_the_parameters_slow_down`, all on
+  `scx_testkit::data::slowed_net`. They call the functions; no whole operation is known that shows it.

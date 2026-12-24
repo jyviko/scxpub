@@ -8,10 +8,11 @@
 //! What is held is the sheet of the surface through the point. Another part of the surface that
 //! comes back within the reach from farther off is not, and no caller may read it as held.
 
+use scx_num::domain::ParamDomain;
 use scx_num::extent2d::Extent2d;
 use scx_num::interval::Ivl;
 use scx_num::vector2d::Point2;
-use scx_num::vector3d::Vec3;
+use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::Surface;
 
 use super::touch_end::ball_box;
@@ -88,44 +89,124 @@ pub(crate) fn chart_box(
     None
 }
 
+/// How often a side of a box is halved to show it past the ball ([`ball_cover`]).
+const SIDE_HALVINGS: u32 = 7;
+
+/// A box of the parameters of `s` that holds every point of it joined to `s(uv)` by a way on the
+/// surface within `reach` of `s(uv)`, the way's parameters all in `own` where one is given (a face's
+/// own box) and in the surface's domain. `None` where none is proved.
+///
+/// Such a way starts in the box, so it leaves it over one of its sides only. Each side is proved
+/// farther than `reach` from `s(uv)`, by enclosures of the surface over parts of it, but for one where
+/// `own` or the domain ends, which the way does not pass, and the two of a direction the box spans a
+/// whole period of. No chart is asked for: a surface that folds in the box is held too. The first box
+/// is [`ball_box`]'s, whose sides are about twice the reach away; a side not proved past the ball is
+/// moved out to twice as far from `uv`, and the sides are read again.
+// perf: some eight to sixteen enclosures of the surface over a part of a side, for each side.
+#[must_use]
+pub fn ball_cover(s: &Surface, uv: Point2, reach: f64, own: Option<Extent2d>) -> Option<Extent2d> {
+    let first = ball_box(s, uv, reach)?;
+    let at = s.point(uv);
+    let d = s.domain();
+    let ends = |d: ParamDomain, own: Option<(f64, f64)>| {
+        let (lo, hi) = own.unwrap_or((f64::NEG_INFINITY, f64::INFINITY));
+        match d {
+            ParamDomain::Bounded(e) => (lo.max(e.min()), hi.min(e.max())),
+            ParamDomain::AtLeast { from, .. } => (lo.max(from), hi),
+            ParamDomain::AtMost { to, .. } => (lo, hi.min(to)),
+            _ => (lo, hi),
+        }
+    };
+    let ends_u = ends(d.u, own.map(|w| (w.x_min(), w.x_max())));
+    let ends_v = ends(d.v, own.map(|w| (w.y_min(), w.y_max())));
+    let round = |d: ParamDomain, lo: f64, hi: f64| d.period().is_some_and(|p| hi - lo > p);
+    // how far each side is from `uv`: low and high along u, then along v
+    let mut far = [
+        uv.x - first.x_min(),
+        first.x_max() - uv.x,
+        uv.y - first.y_min(),
+        first.y_max() - uv.y,
+    ];
+    for _ in 0..=WIDENED {
+        let [a, b, c, e] = far;
+        let (u0, u1) = ((uv.x - a).max(ends_u.0), (uv.x + b).min(ends_u.1));
+        let (v0, v1) = ((uv.y - c).max(ends_v.0), (uv.y + e).min(ends_v.1));
+        let bx = Extent2d::from_bounds(u0, v0, u1, v1)?;
+        let (all_u, all_v) = (round(d.u, u0, u1), round(d.v, v0, v1));
+        let past = |a: [f64; 2], b: [f64; 2]| past(s, (a, b), at, reach);
+        let clear = [
+            all_u || u0 <= ends_u.0 || past([u0, v0], [u0, v1]),
+            all_u || u1 >= ends_u.1 || past([u1, v0], [u1, v1]),
+            all_v || v0 <= ends_v.0 || past([u0, v0], [u1, v0]),
+            all_v || v1 >= ends_v.1 || past([u0, v1], [u1, v1]),
+        ];
+        if clear == [true; 4] {
+            return Some(bx);
+        }
+        for (f, clear) in far.iter_mut().zip(clear) {
+            if !clear {
+                *f *= 2.0;
+            }
+        }
+    }
+    None
+}
+
+/// Whether the surface over the side from `a` to `b` is proved farther than `reach` from `at`, by its
+/// enclosures over the side halved [`SIDE_HALVINGS`] times at most.
+fn past(s: &Surface, (a, b): ([f64; 2], [f64; 2]), at: Point3, reach: f64) -> bool {
+    // the least distance of `at` from the numbers `lo..=hi` of one coordinate, rounded down
+    let off = |x: f64, lo: f64, hi: f64| {
+        let x = Ivl::from(x);
+        Ivl::from((Ivl::from(lo) - x).lo.max((x - Ivl::from(hi)).lo).max(0.0))
+    };
+    let mut left = vec![(a, b, 0_u32)];
+    while let Some((a, b, depth)) = left.pop() {
+        let clear = Extent2d::from_bounds(a[0], a[1], b[0], b[1])
+            .and_then(|part| s.box_over(part))
+            .is_some_and(|img| {
+                let x = off(at.x, img.x_min(), img.x_max());
+                let y = off(at.y, img.y_min(), img.y_max());
+                let z = off(at.z, img.z_min(), img.z_max());
+                (x.square() + y.square() + z.square()).lo > Ivl::from(reach).square().hi
+            });
+        if clear {
+            continue;
+        }
+        let m = [0.5 * (a[0] + b[0]), 0.5 * (a[1] + b[1])];
+        // a side with a point in the ball is not past it, however finely it is read
+        if depth == SIDE_HALVINGS || s.point(Point2::new(m[0], m[1])).distance(at) <= reach {
+            return false;
+        }
+        left.extend([(a, m, depth + 1), (m, b, depth + 1)]);
+    }
+    true
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used)]
     use std::sync::Arc;
 
-    use scx_num::frame::Frame;
+    use scx_num::frame::{Frame, Sense};
+    use scx_num::units::Length;
     use scx_nurbs::KnotVector;
     use scx_nurbs_surface::{Net, NurbsSurface};
-    use scx_surface::Plane;
+    use scx_surface::{Cylinder, Plane};
+    use scx_testkit::data::slowed_net;
 
     use super::super::{crossing_reach, height_hessian};
     use super::*;
 
     const FRAME: [Vec3; 3] = [Vec3::X, Vec3::Y, Vec3::Z];
 
-    /// A cubic by linear net over `[-80, 80]` each way, `y` its `v`: its `x` runs as `u` within
-    /// `even` of the middle and a tenth as fast beyond, and its height is `z` of that `x`, both at
-    /// the control points. Between two knots each is in its control points' hull.
+    /// [`slowed_net`] as a surface.
     fn slowed(even: f64, z: impl Fn(f64) -> f64) -> Surface {
-        let mut us = vec![-80.0; 3];
-        us.extend((-160..=160).map(|i| 0.5 * f64::from(i)));
-        us.extend([80.0; 3]);
-        let rows = us.len() - 4;
-        let points = us
-            .windows(3)
-            .skip(1)
-            .take(rows)
-            .flat_map(|w| {
-                let u = w.iter().sum::<f64>() / 3.0;
-                let near = u.clamp(-even, even);
-                let x = near + (u - near) / 10.0;
-                [-80.0, 80.0].map(|y| [x, y, z(x)])
-            })
-            .collect();
-        let net = Net::new(rows, 2, points).unwrap();
-        let across = KnotVector::new(1, vec![-80.0, -80.0, 80.0, 80.0]).unwrap();
-        let us = KnotVector::new(3, us).unwrap();
-        Surface::Nurbs(Arc::new(NurbsSurface::new(us, across, net, None).unwrap()))
+        let net = slowed_net(even, z);
+        let points = Net::new(net.points.len() / 2, 2, net.points).unwrap();
+        let us = KnotVector::new(3, net.knots_u).unwrap();
+        let vs = KnotVector::new(1, net.knots_v).unwrap();
+        Surface::Nurbs(Arc::new(NurbsSurface::new(us, vs, points, None).unwrap()))
     }
 
     /// The box of a disc is rounded outward: where a unit of the parameters is some ulps only, the
@@ -161,6 +242,25 @@ mod tests {
         let h = height_hessian(&ridged, foot, reach, FRAME);
         let bends = |h: [Ivl; 3]| h[0].hi * top.x * top.x >= 2.0 * top.z;
         assert!(h.is_none_or(bends), "{h:?}");
+    }
+
+    /// A ball's box holds what is joined to its middle past the box the partials there ask for, ends
+    /// where the caller's does, and on a cylinder thinner than the ball spans the whole turn.
+    #[test]
+    fn a_ball_s_box_holds_what_is_joined_to_its_middle() {
+        let foot = Point2::new(0.0, 0.0);
+        let net = slowed(5.0, |_| 0.0);
+        // x is 6.5 at u = 20
+        let bx = ball_cover(&net, foot, 6.5, None).unwrap();
+        assert!(bx.x_min() < -20.0 && bx.x_max() > 20.0, "{bx:?}");
+        assert!(bx.y_min() < -6.5 && bx.y_max() > 6.5, "{bx:?}");
+        let own = Extent2d::from_bounds(-3.0, -40.0, 40.0, 2.0).unwrap();
+        let bx = ball_cover(&net, foot, 6.5, Some(own)).unwrap();
+        assert_eq!((bx.x_min(), bx.y_max()), (-3.0, 2.0));
+        assert!(bx.x_max() > 20.0 && bx.y_min() < -6.5, "{bx:?}");
+        let thin = Cylinder::new(Frame::WORLD, Length::from_mm(1.0), Sense::Forward).unwrap();
+        let bx = ball_cover(&Surface::Cylinder(thin), foot, 3.0, None).unwrap();
+        assert!(bx.x_length() > core::f64::consts::TAU, "{bx:?}");
     }
 
     /// Two walls touch at the middle, one bent away from the other until that one follows it, past
