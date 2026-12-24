@@ -356,28 +356,27 @@ pub(super) fn cut_heights(face: [f64; 2], span: [f64; 2]) -> Option<[f64; 2]> {
     (v0 <= v1).then_some([v0, v1])
 }
 
-/// Whether a line along a cylinder's wall, as a plane face and the cylinder's own clip it, ends
-/// more than `tol` past the heights the two faces share (PF7630): `off` its signed distance from
-/// the plane at the middle of those heights, `nz` and `s` the plane normal's parts along the axis
-/// and across it, `face` the cylinder face's heights, `span` the plane face's and `shared` the
-/// two cut to one another, all from that middle.
+/// The ends of a line along a cylinder's wall as a plane face and the cylinder's own clip it
+/// (PF7630), heights from some middle; the first past the second where they leave nothing. `off`
+/// is the line's signed distance from the plane at that middle, `nz` and `s` the plane normal's
+/// parts along the axis and across it, `face` the cylinder face's heights and `span` the plane
+/// face's.
 ///
 /// The plane face clips the line by the line's projection onto the plane, not by its height.
 /// `t` along the line it stands `off + nz t` from the plane, so its foot is at
-/// `t - nz (off + nz t) = s^2 t - nz off`. The line therefore does not end with the shared
-/// heights, nor evenly about them: past each end the plane face sets it runs on by `nz` times
-/// its distance from the plane there. For a plane along the axis that is nothing; for a narrow
-/// face nearly square to it the line can lie wholly to one side of the heights it was read over.
-fn runs_on(
-    off: f64,
-    (nz, s): (f64, f64),
-    face: [f64; 2],
-    span: [f64; 2],
-    shared: [f64; 2],
-    tol: f64,
-) -> bool {
+/// `t - nz (off + nz t) = s^2 t - nz off`. The line therefore does not end with the heights the
+/// two faces share, nor evenly about them: past each end the plane face sets it runs on, or
+/// stops short, by `nz / s^2` times its distance from the plane there. For a plane along the axis
+/// that is nothing; for a narrow face nearly square to it the line can lie wholly to one side of
+/// the heights it was read over.
+fn line_ends(off: f64, (nz, s): (f64, f64), face: [f64; 2], span: [f64; 2]) -> [f64; 2] {
     let along = |h: f64| (h + nz * off) / (s * s);
-    let ends = [face[0].max(along(span[0])), face[1].min(along(span[1]))];
+    [face[0].max(along(span[0])), face[1].min(along(span[1]))]
+}
+
+/// Whether a line clipped to `ends` ([`line_ends`]) ends more than `tol` past the heights
+/// `shared` by the two faces.
+fn runs_on(ends: [f64; 2], shared: [f64; 2], tol: f64) -> bool {
     shared[0] - ends[0] > tol || ends[1] - shared[1] > tol
 }
 
@@ -454,7 +453,11 @@ pub(super) fn cylinder(
             let from = |[a, b]: [f64; 2]| [a - vm, b - vm];
             let (face, span, shared) = (from(face), from(span), from([v0, v1]));
             let held = ends.iter().all(|&dl| off(dl).abs() <= tol)
-                && !runs_on(dm.signum() * off(dm), (nz, s), face, span, shared, tol);
+                && !runs_on(
+                    line_ends(dm.signum() * off(dm), (nz, s), face, span),
+                    shared,
+                    tol,
+                );
             held.then_some(end.unwrap_or(deepest))
         };
         let tangent = |dir: [f64; 3], found: &mut Found| {
@@ -486,7 +489,7 @@ pub(super) fn cylinder(
         }
         let hm = half(dm);
         // A line of the plane at `vm`, as the plane face clips it, reaches `hh / s^2` from there
-        // (the foot in [`runs_on`], `off` 0), where it stands `|nz| hh / s^2` off the plane:
+        // (the foot in [`line_ends`], `off` 0), where it stands `|nz| hh / s^2` off the plane:
         // within the tolerance.
         //
         // The section at height `v` is `(delta(v), +-half(delta(v)))` across the axis, on the

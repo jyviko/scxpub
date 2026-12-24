@@ -153821,6 +153821,9 @@ projection, `1 / s^2` the heights: the generators ran `3.3e-4` off the plane (a 
   one arc on the whole wall, as the two join `0.325` tolerances past the strip's side, and two on a strip `0.2` wide.
 - An opened mouth's lines are placed so that they stand the zone off the plane at the end the plane face gives them, `|nz|` zone past
   the shared heights; before, they could end `1.56` zones off on a strip leaning 0.6. Past the tolerance there is no mouth.
+  At the near end they stop short by `|nz| / s^2` times their stand-off there. The very lines placed, a slot's too, are read at both
+  ends as the two faces clip them (`line_ends`, `fills`): something is left, and no end is more than the tolerance from the shared
+  heights' own. On a plane leaning 0.96, cut to `0.5` zones shared, they stopped `6.37` zones short, and the mouth had no lines.
   A slot is placed at its own top, inside the heights, and is asked for as before: `rib_lean`'s is let in by a margin of `1e-14`.
 - `rib_lean`'s wall leans by the resolution itself, `7e-5`: the tighter bound `tol s^2` on its line cost the union by `5e-14`.
 - Where a plane along the axis leans by 0.7 to 1 times the tolerance over the half height, some sections `0.3 r` to `0.7 r` off
@@ -153831,6 +153834,7 @@ projection, `1 / s^2` the heights: the generators ran `3.3e-4` off the plane (a 
   offset. The hyperboloid's rulings lie in the plane; a ruled net's directrix is cut to the sweep's own extent. None has the fault.
 - Tests: `a_narrow_plane_strip_across_a_cylinder_keeps_its_arcs` (the PR's), `a_narrow_plane_strip_at_a_cylinders_side_is_no_touch`,
   `a_strip_beside_a_generator_it_clips_off_centre_is_no_touch`, `a_mouth_on_a_narrow_leaning_strip_stays_within_the_zone`,
+  `a_mouth_whose_lines_a_steep_plane_face_ends_short_is_none`,
   `a_narrow_plane_strip_across_a_nurbs_cylinder_keeps_its_arcs` (the general method, right before too), and
   `narrow_kerf` in both modes, a `2e-5` kerf in a rod that was `Defect(LooseSection)`.
 - sampled: none. retries: none. The pin was not asked; the truth is the closed form.

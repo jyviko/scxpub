@@ -51,7 +51,10 @@ use super::super::Intersection;
 use super::super::clip::{Axes, Clip, Part, step_bounds};
 use super::super::coaxial::Revolution;
 use super::super::quadric::Parallel;
-use super::{Found, Order, Transversal, Z, add, clipped, cut_heights, heights, lean, scale};
+use super::{
+    Found, Order, Transversal, Z, add, clipped, cut_heights, heights, lean, line_ends, runs_on,
+    scale,
+};
 
 /// The mouth of `s` over `se` against `plane` over `pe` (module docs), its curves oriented by
 /// `order`; `None` where the pair is no near-tangent plane and cylinder along it, plane and
@@ -196,22 +199,15 @@ fn cylinder(
     // Along the plane within half the zone over the height: the lines' stand-off changes by
     // twice this from end to end.
     let lean_by = nz.abs() * hh;
-    // Where the plane face ends the lines it ends them by their projection onto the plane, `|nz|`
-    // times their stand-off along the axis from their own height ([`super::runs_on`]): standing
-    // the zone off at the far end they run on past the shared heights by `past`, and stand off
-    // farther by `|nz| past` (PF7630); at the near end they start inside them. Nothing where the
-    // cylinder face ends them. More than the tolerance either way is no mouth of these faces.
+    // Where the plane face ends the lines it ends them by their projection onto the plane, not by
+    // their height ([`line_ends`]): standing the zone off at the far end they run on past the
+    // shared heights by `past`, and stand off farther by `|nz| past` (PF7630). Nothing where the
+    // cylinder face ends them. More than the tolerance is no mouth of these faces.
     let g = nz.abs();
-    let beyond = |[lo, hi]: [f64; 2]| {
-        if (nz > 0.0) == (dm > 0.0) {
-            (v0 - lo, hi - v1)
-        } else {
-            (hi - v1, v0 - lo)
-        }
-    };
-    let ((face_far, _), (span_far, span_near)) = (beyond(face), beyond(span));
-    let past = face_far.min(span_far + g * zone);
-    if past.max(g * (zone - 2.0 * lean_by) - span_near) > tol {
+    let far_low = (nz > 0.0) == (dm > 0.0);
+    let far_past = |[lo, hi]: [f64; 2]| if far_low { v0 - lo } else { hi - v1 };
+    let past = far_past(face).min(far_past(span) + g * zone);
+    if past > tol {
         return None;
     }
     if !matches!(lean_by.partial_cmp(&(0.5 * zone)), Some(Less)) {
@@ -225,7 +221,15 @@ fn cylinder(
     }
     let half = ((r - delta) * (r + delta)).sqrt();
     if half.partial_cmp(&(tol + zone)) != Some(Greater)
-        && let Some(m) = slot(&axes, (s, nz, d, e_r, e_t), r, [v0, v1], tol, zone, found)
+        && let Some(m) = slot(
+            &axes,
+            (s, nz, d, e_r, e_t),
+            r,
+            [v0, v1],
+            span,
+            (tol, zone),
+            found,
+        )
     {
         return Some(m);
     }
@@ -240,6 +244,11 @@ fn cylinder(
     if !(0.0..r).contains(&delta) {
         return None;
     }
+    // The very lines placed, at both ends as the two faces clip them.
+    let off = s * (delta - dm.abs()) * dm.signum();
+    if !fills(off, (nz, s), vm, face, span, [v0, v1], tol) {
+        return None;
+    }
     let half = ((r - delta) * (r + delta)).sqrt();
     let toward = scale(e_r, delta * dm.signum());
     for side in [1.0, -1.0] {
@@ -247,6 +256,26 @@ fn cylinder(
         found.line(axes.point(at), axes.z, Transversal)?;
     }
     Some(Mouth::Whole)
+}
+
+/// Whether a line standing `off` the plane at the height `at`, as the plane face (heights `span`)
+/// and the cylinder's (`face`) clip it ([`line_ends`]), covers the heights `shared` to `tol` at
+/// both ends: something of it is left, and it neither runs on past them nor stops short of them
+/// by more (PF7630). At the near end a line stops short by `|nz| / s^2` times its stand-off there,
+/// which on a plane nearly square to the axis can be all of a narrow face.
+fn fills(
+    off: f64,
+    lean: (f64, f64),
+    at: f64,
+    face: [f64; 2],
+    span: [f64; 2],
+    shared: [f64; 2],
+    tol: f64,
+) -> bool {
+    let from = |[a, b]: [f64; 2]| [a - at, b - at];
+    let [lo, hi] = line_ends(off, lean, from(face), from(span));
+    let shared = from(shared);
+    lo < hi && !runs_on([lo, hi], shared, tol) && lo - shared[0] <= tol && shared[1] - hi <= tol
 }
 
 /// The mouth as a slot from the cylinder face's near end (where its tangent ruling stands
@@ -269,8 +298,8 @@ fn slot(
     (s, nz, d, e_r, e_t): (f64, f64, f64, [f64; 3], [f64; 3]),
     r: f64,
     [v0, v1]: [f64; 2],
-    tol: f64,
-    zone: f64,
+    span: [f64; 2],
+    (tol, zone): (f64, f64),
     found: &mut Found,
 ) -> Option<Mouth> {
     let g = nz.abs();
@@ -312,6 +341,12 @@ fn slot(
     let at_top = delta(top);
     let line = at_top.abs() - zone / s;
     if !(0.0..r).contains(&line) {
+        return None;
+    }
+    // The lines end at the top, inside both faces, and start where the plane face lets them.
+    let kept = [near.min(top), near.max(top)];
+    let off = s * (line - at_top.abs()) * at_top.signum();
+    if !fills(off, (nz, s), top, kept, span, kept, tol) {
         return None;
     }
     let half = ((r - line) * (r + line)).sqrt();
