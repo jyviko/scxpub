@@ -157145,6 +157145,7 @@ refused and the test's own stage. Its description names the options that fail to
   closes on itself at an angle (a drop's tip) has two normals there, and the nearest end of the old wall need not go with the nearest end of the new one: such a point is passed over (`creased`).
   A new net whose folded margins (PF4403) end within the zone of the face's points reads against the face, and where both margins fold back every point agrees on it: a point `new` ends on has no
   say. Where no other point decides, the place inside at the mean of the points' places on the old surface is read; where that has no foot along its normal, the replacement is refused.
+- Not covered, as before the PR: a margin that folds back over the face by more than the zone has a foot square to the face's points there, and is read.
 - This is stricter than the rule before the PR in one case: a point exactly on the new net's end was heard.
 - Neither kind was met by an operation in the sweep: a drop's wall is refused before (`Seam`). The unit tests hold them.
 - Sweep: an egg, a D, a wave and PF4403's barrel, as made and on nets, nine places each, moved, shelled open and closed, Sample and Prove: 1,152 runs. The egg's 8 refusals build, at the

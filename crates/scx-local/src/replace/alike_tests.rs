@@ -132,7 +132,8 @@ fn rim(w: f64) -> [Point3; 8] {
     .map(|[x, y]| Point3::new(x, y, 0.0))
 }
 
-/// Both margins of the new net fold back to the face's edges, `off` beside them or on them. Every
+/// Both margins of the new net fold back to the face's edges, `off` outside them, on them, or just
+/// inside (the foot is then short of the tip). Every
 /// corner and end's middle is then at a tip that faces down, while the part under the face faces
 /// up. On a face 1 wide nothing else is told, and there is no answer; on one 4 wide the long
 /// edges' middles have their feet on the part below, and those say up. Either way round, and with `u` or

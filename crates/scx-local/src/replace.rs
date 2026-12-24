@@ -6456,7 +6456,7 @@ pub(crate) fn faces_alike(
 enum Reading {
     /// Both normals were read: alike, against, or `None`, square to each other.
     Side(Option<bool>),
-    /// The new surface ends on the point.
+    /// The new surface ends on the point, within the zone.
     Ended,
     Nothing,
 }
@@ -6493,7 +6493,7 @@ fn side_at(
     {
         return Ok((uo, Reading::Nothing));
     }
-    if on_end(new, un) && fn_.is_on(zone) {
+    if fn_.is_on(zone) && ends_at(new, un, p, zone) {
         return Ok((uo, Reading::Ended));
     }
     if sideways(new, un, fn_.point, nn) {
@@ -6524,6 +6524,30 @@ fn on_end(s: &Surface, uv: Point2) -> bool {
         _ => false,
     };
     at(d.u, uv.x) || at(d.v, uv.y)
+}
+
+/// Whether `s` ends within `zone` of `p`, along either parameter line through `uv`: `p`'s foot
+/// may then be the end itself or stand just short of it.
+fn ends_at(s: &Surface, uv: Point2, p: Point3, zone: Length) -> bool {
+    let ends = |p: ParamDomain| match p {
+        ParamDomain::Bounded(e) => [Some(e.min()), Some(e.max())],
+        ParamDomain::AtLeast { from, .. } => [Some(from), None],
+        ParamDomain::AtMost { to, .. } => [Some(to), None],
+        _ => [None, None],
+    };
+    let d = s.domain();
+    let lines = ends(d.u)
+        .into_iter()
+        .flatten()
+        .map(|u| Point2::new(u, uv.y));
+    lines
+        .chain(
+            ends(d.v)
+                .into_iter()
+                .flatten()
+                .map(|v| Point2::new(uv.x, v)),
+        )
+        .any(|end| s.point(end).distance(p) <= zone.mm())
 }
 
 /// Whether `s` closes on itself at an angle at `uv`, on an end of its domain with normal `n`:
