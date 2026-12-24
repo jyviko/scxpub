@@ -160889,7 +160889,8 @@ it is and the net is not read as a sphere.
 - **Every place two curves are within a distance** (`together::together`), proved whole or no answer: `Curve::meetings`, then its runs, two
   neighbours one where the piece between them is proved within the distance; the contact at an end of either curve, as far as proved; and
   what is left of the first curve searched again. A stretch paired with one part of the second curve excludes no other part of it unless
-  that curve is proved never to come back near itself (`together::single`); the curve that does not is the one read against, and where
+  that curve is proved never to come back near itself (`together::single`: no two contacts either side of a bend, so no corner sharper
+  than 0.8 rad); the curve that does not is the one read against, and where
   both do there is no answer. A cut's two copies of one traced curve were read as several runs 1e-5 to 1e-4 apart.
 - sampled: `Owed::SphereEdgeMeetings` (46), pending: `band_crossings` where that search is not proved whole. It makes no contact there, builds, and
   the result owes the proof. Reached by `edge_contact::a_round_past_a_rib_cut_to_a_ball_ends_on_the_sphere` and
@@ -160897,6 +160898,7 @@ it is and the net is not read as a sphere.
   `sphere_region` never takes it: there an unproved search is the refusal.
 - retries: none (the second search is of the ranges the first left). slow-downs, not measured: one curve-curve search per span on a sphere and
   boundary edge of its face, both edges with every face on the other's sphere; where not proved at once, up to 8 stretches of 20 feet and a proof
-  each, a search of each range left and one curve's up to 64 pieces told apart from each other; every edge against every edge for two faces of one sphere with no place found in both.
+  each, a search of each range left and one curve's up to 64 pieces told apart from each other (a traced edge of 484 points, 8 pieces: 1.6 ms, its first search up to 155 ms;
+  68 points, 6 pieces: 0.24 ms; two circles, or edges that only cross, are not asked); every edge against every edge for two faces of one sphere with no place found in both.
 - Tests: `scx-boolean/tests/one_sphere.rs`, closed-form volumes; `one_sphere::tests` and `together::tests` for a patch turned over and edges that
   run out and back; the rib-ball test asserts the debt and its warning. Pin bug: `leant-ball-parts-united-lose-the-ball`.

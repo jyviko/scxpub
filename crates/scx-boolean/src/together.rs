@@ -38,8 +38,8 @@ use crate::error::BooleanError;
 const HALVINGS: u32 = 20;
 
 /// The half angle of the tangent cones [`single`] cuts a curve into pieces for, rounding over a
-/// 16th of a turn: a circle's eighths.
-const FLAT: f64 = 0.4;
+/// 32nd of a turn: a circle's sixteenths.
+const FLAT: f64 = 0.2;
 
 /// The most halvings to such a piece.
 const PIECE_HALVINGS: u32 = 10;
@@ -47,11 +47,12 @@ const PIECE_HALVINGS: u32 = 10;
 /// The most pieces, each tried against each.
 const PIECES: usize = 64;
 
-/// The most two tangents of two pieces that follow each other may differ by: three eighths of a
-/// turn, so a square corner between them is let through and a fold is not. Two points of them are
-/// then at least `sin` of an eighth of a turn times as far apart as either is from the point
-/// between them.
-const MOST_TURN: f64 = 0.75 * core::f64::consts::PI;
+/// The most two tangents of two pieces that follow each other may differ by. Two flat pieces
+/// that join smoothly never differ by more; a corner does.
+const MOST_TURN: f64 = 4.0 * FLAT;
+
+/// The farthest the two ends of a closed curve may be apart, as a part of the distance.
+const CLOSED: f64 = 0.01;
 
 /// Where two curves are within a distance of each other, all of it proved ([`together`]).
 #[derive(Debug, Clone, Default)]
@@ -131,37 +132,34 @@ pub(crate) fn together(
     if met.owed.is_some() {
         return Ok(None);
     }
-    if single(d, d_over, r, stop)? {
-        return pair.whole(runs);
-    }
-    if !single(c, over, r, stop)? {
-        return Ok(None);
-    }
-    // the second comes back near itself, the first does not: read from the second
-    (pair.c, pair.d) = (pair.d, pair.c);
-    match pair.search(d_over)? {
-        Some(met) if met.owed.is_none() => {
-            let found = self::runs(&met);
-            Ok(pair.whole(found)?.map(|x| x.turned()))
-        }
-        _ => Ok(None),
-    }
+    pair.complete(runs)
 }
 
-/// Whether `c` over `over` is proved never to come back near itself: any two points of it within
-/// `2 r` of each other are within `3 r` of each other all along the curve between them (the end
-/// of a closed one taken with its start). It is cut into pieces whose tangents are known to a
-/// cone; two pieces that follow each other turn by less than [`MOST_TURN`] together, and any
-/// other two are proved [`Curve::proved_apart`]. `false` proves nothing.
+/// Whether `c` over `over` is proved never to come back near itself: no point is within `r` of
+/// two places of it that are not one contact. It is cut into pieces whose tangents are known to
+/// a cone; two pieces that follow each other (the last and the first of a closed one too) turn
+/// by less than [`MOST_TURN`] together, and any other two are proved [`Curve::proved_apart`] by
+/// `4 r`. `false` proves nothing.
 ///
-/// So where a stretch of another curve is paired with a stretch of this one within `r`, no other
-/// place of this curve is within `r` of it: two of its places within `r` of one point are within
-/// `2 r` of each other. The pieces are held `4 r` apart, for a point beside a stretch's end.
+/// Let `x` be within `r` of the places `p` and `q`. They are within `2 r` of each other, so on
+/// one piece or on two that follow each other. The directions from `p` to any place `o` between
+/// them and on to `q` differ by at most the turn `T`, so `o` lies within `h tan(T / 2)` of the
+/// middle of `pq`, `h` half its length, and `x` within `sqrt(r^2 - h^2)`: `o` is within
+/// `r / cos(T / 2)`, 1.09 `r`, of `x`. So a stretch of another curve paired with one of this has
+/// no second contact with it: whatever is near both is, all along between, within 1.09 `r`. At a
+/// corner that bound is of no use (a V of 48 degrees has two contacts `2.4 r` from its corner,
+/// each `r` from its own limb), so a curve with a corner sharper than that is not single.
 ///
 /// A corner is only ever between two pieces: a curve is cut first where one may stand.
-// perf: at most `PIECES` squared halves, most told apart by their boxes, only for two curves
-// whose meetings are not proved at once
-fn single(c: &Curve, over: Extent1d, r: f64, stop: &Stop) -> Result<bool, BooleanError> {
+// perf: at most `PIECES` squared halves, a unit each, most told apart by their boxes, only for
+// two curves whose meetings are not proved at once
+fn single(
+    c: &Curve,
+    over: Extent1d,
+    r: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, BooleanError> {
     let gap = 4.0 * r;
     let mut pieces: Vec<(Extent1d, TangentCone)> = Vec::new();
     let mut work = vec![(over, 0)];
@@ -186,10 +184,11 @@ fn single(c: &Curve, over: Extent1d, r: f64, stop: &Stop) -> Result<bool, Boolea
         let (_, least) = sin_cos(MOST_TURN - x.half_angle - y.half_angle);
         x.axis.dot(y.axis) > least
     };
-    let closed = c.point(over.min()).distance(c.point(over.max())) <= r;
+    let closed = c.point(over.min()).distance(c.point(over.max())) <= CLOSED * r;
     let last = pieces.len().saturating_sub(1);
     for (i, (x, along)) in pieces.iter().enumerate() {
         for (j, (y, next)) in pieces.iter().enumerate().skip(i + 1) {
+            budget.charge(1)?;
             let held = if j == i + 1 {
                 on(along, next)
             } else if closed && i == 0 && j == last {
@@ -324,6 +323,27 @@ impl Pair<'_> {
             let f = on.foot_within(&over, p, inv);
             (f.at, f.distance)
         }))
+    }
+
+    /// Every place the two are within the distance, `runs` stretches along which they are found
+    /// to run together: read against whichever is proved [`single`], the second first.
+    fn complete(mut self, runs: Vec<Run>) -> Result<Option<Together>, BooleanError> {
+        let ((c, over), (d, d_over)) = (self.c, self.d);
+        if single(d, d_over, self.r, self.budget, self.stop)? {
+            return self.whole(runs);
+        }
+        if !single(c, over, self.r, self.budget, self.stop)? {
+            return Ok(None);
+        }
+        // the second comes back near itself, the first does not: read from the second, whose
+        // every other stretch is then searched
+        (self.c, self.d) = (self.d, self.c);
+        match self.search(d_over)? {
+            Some(met) if met.owed.is_none() => {
+                Ok(self.whole(self::runs(&met))?.map(|x| x.turned()))
+            }
+            _ => Ok(None),
+        }
     }
 
     /// Every place the two are within the distance, `runs` those along which they are found to
@@ -471,7 +491,7 @@ mod tests {
     use scx_num::vector3d::{Point3, Vec3};
     use scx_nurbs::{KnotVector, NurbsCurve};
 
-    use super::{Run, Together, together};
+    use super::{Pair, Run, Together, single, together};
 
     const R: f64 = 1e-5;
 
@@ -613,5 +633,54 @@ mod tests {
         for (a, b) in [(&x, &y), (&y, &x)] {
             assert!(read((a, whole), (b, whole)).is_none());
         }
+    }
+
+    /// A V whose limbs stand 24 degrees either side of a segment along its middle, from 1.12 to
+    /// 2.4 of the distance from the corner: the whole segment is near either limb, and the
+    /// corner near none of it. Told of one limb's run alone, neither curve's reading ends with
+    /// that one.
+    #[test]
+    fn one_limb_of_a_bend_never_stands_for_both() {
+        let (sin, cos) = sin_cos(24.0_f64.to_radians());
+        let knots = KnotVector::new(1, vec![0.0, 0.0, 0.5, 1.0, 1.0]).unwrap();
+        let points = vec![[cos, -sin, 0.0], [0.0; 3], [cos, sin, 0.0]];
+        let bend = Curve::Nurbs(Arc::new(NurbsCurve::new(knots, points, None).unwrap()));
+        let (line, whole) = (floor(), over(0.0, 1.0));
+        let part = over(1.12 * R, 2.4 * R);
+        // the feet on a limb of the segment's ends, by the parameter of either limb
+        let foot = [part.min(), part.max()].map(|x| 0.5 * x * cos);
+        let limbs = [
+            Run {
+                over: [part, over(0.5 - foot[1], 0.5 - foot[0])],
+                reversed: true,
+            },
+            Run {
+                over: [part, over(0.5 + foot[0], 0.5 + foot[1])],
+                reversed: false,
+            },
+        ];
+        for known in limbs {
+            for swapped in [false, true] {
+                let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+                let (c, d) = ((&line, part), (&bend, whole));
+                let (c, d, run) = if swapped {
+                    (d, c, known.turned())
+                } else {
+                    (c, d, known)
+                };
+                let pair = Pair {
+                    c,
+                    d,
+                    r: R,
+                    budget: &mut budget,
+                    stop: &stop,
+                };
+                let got = pair.complete(vec![run]).unwrap();
+                // no answer, or the bend searched whole: both limbs its one meeting there
+                let alone = got.is_some_and(|x| x.stretches().count() > 0);
+                assert!(!alone, "swapped {swapped}, known {known:?}");
+            }
+        }
+        assert!(!single(&bend, whole, R, &mut Budget::unlimited(), &Stop::new()).unwrap());
     }
 }
