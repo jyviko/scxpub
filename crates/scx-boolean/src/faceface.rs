@@ -5668,6 +5668,7 @@ fn moved_defs(x: &Definitions, d: f64) -> Definitions {
 /// A traced arc while seam and pole splits are joined: its curve, contact, the seam or
 /// pole node at each end (`None` for a rim, a crossing or a closed loop) and whether it
 /// is a closed loop.
+#[cfg_attr(test, derive(Clone))]
 struct Arc3 {
     curve: NurbsCurve<3>,
     /// Its B-spline pcurves on the first and second surface, on its parameter; `None` for
@@ -5940,7 +5941,17 @@ fn worse(a: Option<Measured>, b: Option<Measured>) -> Option<Measured> {
 /// of `seams` (each side's periods, where its box spans one and its face keeps no seam
 /// edge) that bring its start to `i`'s end. `None` when no two arcs meet so, or a side's
 /// pcurves stand apart by other than whole periods (a bounded NURBS face's rims, which its
-/// kept seam edge cuts at instead).
+/// kept seam edge cuts at instead), or where they meet with no period moved and another open
+/// arc's rim end lies within `tol` of the point too.
+///
+/// That last test (row PF8326) reads places in space alone: the other end counts whatever its
+/// contact and its uv are, and so does the far end of `i` or `j` itself, so an arc that comes
+/// back to within `tol` of where it starts is left apart, however short. The point is then a
+/// junction of the section, and keeping it splits a curve at most where one could run on. The
+/// wall of an oblique tube meets the ball about its end circle's centre in that circle and half
+/// its mirror image, which leaves it at the wall's seam: the half circle joined to the arc of
+/// the circle passed its own end point on the way, and a point cuts a section once. Two arcs
+/// that meet a period apart are one curve cut at a seam, and join whatever else ends there.
 fn rim_join(
     arcs: &[Arc3],
     seams: [[Option<f64>; 2]; 2],
@@ -5988,7 +5999,20 @@ fn rim_join(
                 *sh = Point2::new(k(eu - su, pu), k(ev - sv, pv));
                 whole &= uv_meet([eu, ev], [su + sh.x, sv + sh.y]);
             }
-            if whole {
+            // No side moved by a period: `a` and `b` meet at one uv of each face, across no
+            // seam. Another rim end there, of a third arc or of these two, makes it a junction.
+            let still = shift.iter().all(|d| d.x == 0.0 && d.y == 0.0);
+            let junction = || {
+                arcs.iter().enumerate().any(|(k, c)| {
+                    !c.closed
+                        && [false, true].into_iter().zip(c.rims).any(|(last, rim)| {
+                            rim && (k, last) != (i, true)
+                                && (k, last) != (j, false)
+                                && end(c, last).is_some_and(|q| dist(p, q) <= tol)
+                        })
+                })
+            };
+            if whole && !(still && junction()) {
                 return Some((i, j, shift));
             }
         }
@@ -16314,6 +16338,52 @@ mod rim_join_tests {
             arc(1.0, Contact::Tangent, false),
         ];
         assert!(rim_join(&kinds, seams, 1e-9).is_none());
+    }
+
+    /// `arc`'s pcurve on the first side: straight in `u` from `u0` to `u1`.
+    fn along(mut a: Arc3, u0: f64, u1: f64) -> Arc3 {
+        let kv = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        a.pcurves[0] = Some(NurbsCurve::new(kv, vec![[u0, 0.5], [u1, 0.5]], None).unwrap());
+        a
+    }
+
+    /// Two arcs meeting at one uv stay apart where another rim end lies there (row PF8326): a
+    /// third arc's, of either contact, or the far end of one of the two, which comes back
+    /// within the tolerance. Met a period apart, across a seam, they join all the same.
+    #[test]
+    fn arcs_meeting_where_another_ends_join_only_across_a_seam() {
+        let whole = [[Some(1.0), None], [None, None]];
+        let (a, b) = (
+            along(arc(0.0, Contact::Transversal, true), 0.5, 1.0),
+            arc(1.0, Contact::Transversal, false),
+        );
+        let on = along(b.clone(), 1.0, 1.5);
+        let past = along(b, 0.0, 0.5);
+        let joined = |arcs: &[Arc3]| rim_join(arcs, whole, 1e-9).map(|(i, j, _)| (i, j));
+        assert_eq!(joined(&[a.clone(), on.clone()]), Some((0, 1)));
+        for third in [Contact::Transversal, Contact::Tangent] {
+            let c = arc(1.0, third, false);
+            assert_eq!(
+                joined(&[a.clone(), on.clone(), c.clone()]),
+                None,
+                "{third:?}"
+            );
+            assert_eq!(
+                joined(&[a.clone(), past.clone(), c]),
+                Some((0, 1)),
+                "{third:?}"
+            );
+        }
+        // Out from the point and back to 5e-10 of it, ending on a rim.
+        let kv = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+        let points = vec![[1.0, 0.0, 0.0], [1.0, 1e-3, 0.0], [1.0 + 5e-10, 0.0, 0.0]];
+        let back = |x: &Arc3| Arc3 {
+            curve: NurbsCurve::new(kv.clone(), points.clone(), None).unwrap(),
+            rims: [true, true],
+            ..x.clone()
+        };
+        assert_eq!(joined(&[a.clone(), back(&on)]), None);
+        assert_eq!(joined(&[a, back(&past)]), Some((0, 1)));
     }
 }
 

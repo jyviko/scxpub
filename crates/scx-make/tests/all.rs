@@ -286,6 +286,7 @@ mod tight_pipe_mesh;
 mod tilted_hole_boundary_ends;
 mod torus_profiles;
 mod tp_kernel_d;
+mod tube_ball;
 mod tube_caps_union;
 mod turned_spindles;
 mod twisted_cut;
