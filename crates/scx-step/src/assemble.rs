@@ -1203,6 +1203,7 @@ impl<'a> Assembler<'a> {
                 proofs: self.mode,
             },
         )?;
+        self.unfolded_spheres()?;
         self.orient(&shells)?;
         self.wedges(&shells)?;
         let body = self.finish_draft(&shells, budget, cx)?;

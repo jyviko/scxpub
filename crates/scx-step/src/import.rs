@@ -214,6 +214,15 @@ pub enum BuildError {
         /// The face.
         face: u64,
     },
+    /// Two faces on one sphere lie on the same side of an edge they alone share: the shell is
+    /// folded back on itself there, for one of them has its loops the wrong way round and
+    /// nothing says which (row PF8246).
+    Folded {
+        /// The first face.
+        face: u64,
+        /// The other.
+        beside: u64,
+    },
     /// The records do not make a valid body.
     Unfinished(FinishCause),
     /// Closing gaps (SP4): the stitch of the faces refused or could not finish, as for a
@@ -256,6 +265,7 @@ impl BuildError {
             | Self::NotOrientable { .. }
             | Self::Flat { .. }
             | Self::EitherHalf { .. }
+            | Self::Folded { .. }
             | Self::Unfinished(_)
             | Self::PastPatch { .. }
             | Self::GapPastBody { .. } => ErrorKind::Refused,
@@ -295,6 +305,7 @@ impl BuildError {
             Self::NotOrientable { .. } => "step_not_orientable",
             Self::Flat { .. } => "step_flat_shell",
             Self::EitherHalf { .. } => "step_either_half",
+            Self::Folded { .. } => "step_folded_faces",
             Self::Unfinished(c) => c.name(),
             Self::Mass { cause, .. } => cause.name(),
             Self::Check(e) => e.name(),
@@ -353,6 +364,10 @@ impl fmt::Display for BuildError {
             Self::EitherHalf { shell, face } => write!(
                 f,
                 "face #{face} lies on either half of its revolved profile, and shell #{shell} does not say which"
+            ),
+            Self::Folded { face, beside } => write!(
+                f,
+                "faces #{face} and #{beside} lie on one side of an edge they share on one sphere"
             ),
             Self::Unfinished(c) => write!(f, "the body is not valid: {c}"),
             Self::Mass { shell, cause } => write!(f, "shell #{shell}: {cause}"),
@@ -1033,6 +1048,7 @@ impl scx_brep::Located for BuildError {
             | Self::NotOrientable { .. }
             | Self::Flat { .. }
             | Self::EitherHalf { .. }
+            | Self::Folded { .. }
             | Self::Check(..)
             | Self::TableFull(..)
             | Self::Exhausted(..)

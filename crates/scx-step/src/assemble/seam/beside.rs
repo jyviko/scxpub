@@ -39,6 +39,10 @@ pub(in crate::assemble) struct Neighbours {
     /// Of each face on a sphere, a torus or a revolution, whether its run of kin agrees with the
     /// faces beside it ([`Self::runs_of_kin`]).
     agree: BTreeMap<usize, bool>,
+    /// The faces on spheres whose loops are right, settled by the run of faces on their sphere
+    /// ([`Assembler::settle_sphere_runs`]) or by a face beside them on another surface
+    /// ([`Assembler::rim_contradicted`]).
+    settled: BTreeSet<usize>,
 }
 
 impl Neighbours {
@@ -63,6 +67,7 @@ impl Neighbours {
             faces,
             users,
             agree: BTreeMap::new(),
+            settled: BTreeSet::new(),
         };
         out.agree = out.runs_of_kin(reach);
         out
@@ -70,6 +75,20 @@ impl Neighbours {
 
     pub(super) fn face(&self, fi: usize) -> Option<&Seen> {
         self.faces.get(fi)
+    }
+
+    /// Whether face `fi`, on a sphere, has its side settled: its loops are right.
+    pub(super) fn settled(&self, fi: usize) -> bool {
+        self.settled.contains(&fi)
+    }
+
+    /// The other face at edge `e` of face `fi` and the way it runs it, where the two run it once
+    /// each and no other face does.
+    pub(super) fn across(&self, fi: usize, e: EdgeId) -> Option<(usize, Sense)> {
+        match self.users.get(&e)?[..] {
+            [(f, _), other] | [other, (f, _)] if f == fi && other.0 != fi => Some(other),
+            _ => None,
+        }
     }
 
     /// The faces sharing an edge with the uses `mine` of face `fi`, by index, each with whether
@@ -182,7 +201,8 @@ fn one_surface(a: &Surface, b: &Surface, reach: f64) -> bool {
 
 impl Assembler<'_> {
     /// Reads what lies beside each face for the seam pass, where the body has a face on a
-    /// surface that may be closed all round. First every rim a face beside it, or the face's own other rim, says
+    /// surface that may be closed all round. First each run of faces on one sphere is read as its
+    /// areas allow ([`Self::settle_sphere_runs`]). Then every rim a face beside it, or the face's own other rim, says
     /// is written the wrong way round is turned: it then says what it should to the faces beside
     /// it, wherever they are in the order.
     ///
@@ -199,17 +219,33 @@ impl Assembler<'_> {
         let reach = self.allowance();
         self.turn_cone_rims(work);
         self.neighbours = Neighbours::of(&self.faces, reach);
+        let mut settled = self.settle_sphere_runs();
+        if !settled.is_empty() {
+            self.neighbours = Neighbours::of(&self.faces, reach);
+            self.neighbours.settled.clone_from(&settled);
+        }
         // Whether a rim is turned is told by planes, cylinders and cones alone, and only rims on
         // other surfaces are: no turn bears on another.
-        let turned: Vec<usize> = (0..self.faces.len())
-            .filter(|&fi| self.rim_contradicted(fi) == Some(true))
+        let told: Vec<(usize, bool)> = (0..self.faces.len())
+            .filter_map(|fi| Some((fi, self.rim_contradicted(fi)?)))
             .collect();
-        for &fi in &turned {
-            self.turn_rim(fi);
+        let mut turned = false;
+        for (fi, wrong) in told {
+            if wrong {
+                self.turn_rim(fi);
+                turned = true;
+            }
+            if matches!(
+                self.faces.get(fi).map(|f| &f.surface),
+                Some(Surface::Sphere(_))
+            ) {
+                settled.insert(fi);
+            }
         }
-        if !turned.is_empty() {
+        if turned {
             self.neighbours = Neighbours::of(&self.faces, reach);
         }
+        self.neighbours.settled = settled;
     }
 
     /// [`Self::turn_cone_rim`] on every cone face of two rims or more with no seam.

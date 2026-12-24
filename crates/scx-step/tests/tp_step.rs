@@ -3951,65 +3951,83 @@ fn a_ball_cut_flat_in_two_faces_reads_the_same_in_every_order_of_its_faces() {
     }
 }
 
+/// A ball of radius 5 in its eight octants, on a sphere whose axis is `z`. Octant `n` lies towards
+/// +x, +y and +z where bits 0, 1 and 2 of `n` are set. Those in `wrong` have their loops the wrong
+/// way round, those in `turned` their `same_sense` alone.
+fn ball_in_octants(z: V, outer: bool, wrong: u32, turned: u32) -> Exchange {
+    let mut w = W::default();
+    let f = w.axis([0.0; 3], z, [1.0, 0.0, 0.0]);
+    let sphere = w.add(format!("SPHERICAL_SURFACE('',#{f},5.)"));
+    // The ends of the axes, by axis and side.
+    let unit = |k: usize, up: bool| {
+        let mut p = [0.0; 3];
+        p[k] = if up { 1.0 } else { -1.0 };
+        p
+    };
+    let ends = [0, 1, 2].map(|k| [false, true].map(|up| w.vertex(unit(k, up).map(|c| 5.0 * c))));
+    // The quarter circle from each end of one axis to each of the next axis.
+    let mut arcs = [[[0; 2]; 2]; 3];
+    for (k, arcs) in arcs.iter_mut().enumerate() {
+        for (i, arcs) in arcs.iter_mut().enumerate() {
+            for (j, arc) in arcs.iter_mut().enumerate() {
+                let (a, b) = (unit(k, i == 1), unit((k + 1) % 3, j == 1));
+                let c = w.circle([0.0; 3], cross3(a, b), a, 5.0);
+                let (a, b) = (ends[k][i], ends[(k + 1) % 3][j]);
+                *arc = w.add(format!("EDGE_CURVE('',#{a},#{b},#{c},.T.)"));
+            }
+        }
+    }
+    let faces: Vec<u64> = (0..8_usize)
+        .map(|n| {
+            let side = [n & 1, n >> 1 & 1, n >> 2];
+            // From +x to +y to +z is anticlockwise; each axis turned over changes it.
+            let along = side.iter().sum::<usize>() % 2 == 1;
+            let along = along != (wrong >> n & 1 == 1);
+            let mut uses = [0, 1, 2].map(|k| w.oe(arcs[k][side[k]][side[(k + 1) % 3]], along));
+            if !along {
+                uses.reverse();
+            }
+            let bound = w.bound(&uses, outer, true);
+            w.face(&[bound], sphere, turned >> n & 1 == 0)
+        })
+        .collect();
+    let shell = closed_shell(&mut w, &faces);
+    let solid = w.add(format!("MANIFOLD_SOLID_BREP('',#{shell})"));
+    w.file(&[solid])
+}
+
 /// A ball of radius 5 in its eight octants is the ball whichever of them have their loops the
 /// wrong way round, all eight included: two faces that meet on one sphere are not both the rest
 /// of it, though each would confirm the other. Volume `4/3 pi 125`, area `100 pi`.
 ///
-/// On the leaning frame two octants hold a pole of their sphere, and a loop round a pole is not
-/// asked of the faces beside it: with one of those two reversed the ball is not read
-/// (`bug:step-ring-in-patches-all-reversed-seven-fold`), so only other octants are reversed there.
+/// So it is wherever the sphere's poles are: at two of the vertices, each inside an octant, or
+/// each on an arc (row PF8246).
 #[test]
 fn a_ball_in_eight_patches_is_the_ball_whichever_loops_disagree() {
     let mut failed = Vec::new();
-    let upright = [0_u32, 1, 0b1000, 0b11, 0b1001, 0b1111_0111, 0b1111_1111];
-    for (z, reversed) in [
-        ([0.0, 0.0, 1.0], &upright[..]),
-        ([0.48, 0.6, 0.64], &[0, 0b1000, 0b0111_1110]),
+    // None, one that holds no pole on the leaning frames, the two that do on the first, all but
+    // one and all.
+    let reversed = [
+        0_u32,
+        0b1000,
+        1,
+        0b1000_0000,
+        0b1000_0001,
+        0b0111_1110,
+        0b0111_1111,
+        0b1111_0111,
+        0b1111_1111,
+    ];
+    for z in [
+        [0.0, 0.0, 1.0],
+        [0.48, 0.6, 0.64],
+        [-0.48, 0.64, 0.6],
+        [0.6, 0.8, 0.0],
     ] {
         for outer in [true, false] {
-            for &wrong in reversed {
-                let mut w = W::default();
-                let f = w.axis([0.0; 3], z, [1.0, 0.0, 0.0]);
-                let sphere = w.add(format!("SPHERICAL_SURFACE('',#{f},5.)"));
-                // The ends of the axes, by axis and side.
-                let unit = |k: usize, up: bool| {
-                    let mut p = [0.0; 3];
-                    p[k] = if up { 1.0 } else { -1.0 };
-                    p
-                };
-                let ends = [0, 1, 2]
-                    .map(|k| [false, true].map(|up| w.vertex(unit(k, up).map(|c| 5.0 * c))));
-                // The quarter circle from each end of one axis to each of the next axis.
-                let mut arcs = [[[0; 2]; 2]; 3];
-                for (k, arcs) in arcs.iter_mut().enumerate() {
-                    for (i, arcs) in arcs.iter_mut().enumerate() {
-                        for (j, arc) in arcs.iter_mut().enumerate() {
-                            let (a, b) = (unit(k, i == 1), unit((k + 1) % 3, j == 1));
-                            let c = w.circle([0.0; 3], cross3(a, b), a, 5.0);
-                            let (a, b) = (ends[k][i], ends[(k + 1) % 3][j]);
-                            *arc = w.add(format!("EDGE_CURVE('',#{a},#{b},#{c},.T.)"));
-                        }
-                    }
-                }
-                let faces: Vec<u64> = (0..8_usize)
-                    .map(|n| {
-                        let side = [n & 1, n >> 1 & 1, n >> 2];
-                        // From +x to +y to +z is anticlockwise; each axis turned over changes it.
-                        let along = side.iter().sum::<usize>() % 2 == 1;
-                        let along = along != (wrong >> n & 1 == 1);
-                        let mut uses =
-                            [0, 1, 2].map(|k| w.oe(arcs[k][side[k]][side[(k + 1) % 3]], along));
-                        if !along {
-                            uses.reverse();
-                        }
-                        let bound = w.bound(&uses, outer, true);
-                        w.face(&[bound], sphere, true)
-                    })
-                    .collect();
-                let shell = closed_shell(&mut w, &faces);
-                let solid = w.add(format!("MANIFOLD_SOLID_BREP('',#{shell})"));
+            for wrong in reversed {
                 let case = format!("axis {z:?}, outer {outer}, wrong {wrong:b}");
-                match try_built(&w.file(&[solid])) {
+                match try_built(&ball_in_octants(z, outer, wrong, 0)) {
                     Err(e) => failed.push(format!("{case}: {e}")),
                     Ok(s) => {
                         let (v, a) = (vol(&s), sheet_area(&s));
@@ -4020,6 +4038,98 @@ fn a_ball_in_eight_patches_is_the_ball_whichever_loops_disagree() {
                             || (a - want_a).abs() > 1e-6 * want_a
                         {
                             failed.push(format!("{case}: {v}, {a}, {:?}", s.findings.list));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(failed.is_empty(), "{failed:#?}");
+}
+
+/// A face on a sphere whose `same_sense` alone is wrong, round a pole of its sphere: its loop
+/// about the normal it names is the rest of the ball, looking inwards, on the same side of its
+/// edges as the faces beside it. Folded so no shell bounds a solid: it is refused by name (row
+/// PF8246), and never a body with the faces laid over each other.
+#[test]
+fn a_ball_with_one_face_laid_over_the_others_is_refused() {
+    for octant in [0_u32, 7] {
+        let e = try_built(&ball_in_octants([0.48, 0.6, 0.64], true, 0, 1 << octant));
+        assert!(
+            matches!(e, Err(BuildError::Folded { .. })),
+            "octant {octant}: {:?}",
+            e.map(|b| (vol(&b), sheet_area(&b)))
+        );
+    }
+}
+
+/// A ball of radius 5 cut flat, what lies below the cut, its sphere in two halves that meet the
+/// flat in half its circle each and each other along a great circle through the far point. The
+/// flat is right. Whichever halves have their loops the wrong way round it is the ball less its
+/// cap, wherever the cut is and the sphere's poles are (row PF8246): with both reversed it came in
+/// as the ball and the cap together. Cut at height `h` along `c`: volume `pi (h + 5)^2 (10 - h) / 3`,
+/// area `10 pi (h + 5) + pi (25 - h^2)`.
+#[test]
+fn a_ball_cut_flat_in_halves_is_the_ball_less_its_cap_whichever_disagree() {
+    let mut failed = Vec::new();
+    let c = [0.0, 0.0, 1.0];
+    for z in [c, [0.0, 0.0, -1.0], [0.0, 1.0, 0.0], [0.48, 0.6, 0.64]] {
+        for h in [-1.0_f64, 2.0] {
+            let r = (25.0 - h * h).sqrt();
+            for wrong in 0..4_u32 {
+                let mut w = W::default();
+                let (x, y) = ([1.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
+                let ends = [w.vertex([r, 0.0, h]), w.vertex([-r, 0.0, h])];
+                let far = w.vertex([0.0, 0.0, -5.0]);
+                let cut = w.circle([0.0, 0.0, h], c, x, r);
+                let rim = [[0, 1], [1, 0]].map(|[a, b]| {
+                    w.add(format!(
+                        "EDGE_CURVE('',#{},#{},#{cut},.T.)",
+                        ends[a], ends[b]
+                    ))
+                });
+                // Down to the far point from +x and from -x.
+                let down = [(ends[0], y), (ends[1], [0.0, -1.0, 0.0])].map(|(v, n)| {
+                    let k = w.circle([0.0; 3], n, [0.0, 0.0, 1.0], 5.0);
+                    w.add(format!("EDGE_CURVE('',#{v},#{far},#{k},.T.)"))
+                });
+                let f = w.axis([0.0; 3], z, x);
+                let sphere = w.add(format!("SPHERICAL_SURFACE('',#{f},5.)"));
+                let mut faces: Vec<u64> = (0..2)
+                    .map(|i| {
+                        let mut uses = [(rim[i], false), (down[i], true), (down[1 - i], false)];
+                        if wrong >> i & 1 == 1 {
+                            uses.reverse();
+                            uses = uses.map(|(e, way)| (e, !way));
+                        }
+                        let uses = uses.map(|(e, way)| w.oe(e, way));
+                        let bound = w.bound(&uses, true, true);
+                        w.face(&[bound], sphere, true)
+                    })
+                    .collect();
+                let uses = rim.map(|e| w.oe(e, true));
+                let bound = w.bound(&uses, true, true);
+                let plane = w.plane([0.0, 0.0, h], c, x);
+                faces.push(w.face(&[bound], plane, true));
+                let shell = closed_shell(&mut w, &faces);
+                let solid = w.add(format!("MANIFOLD_SOLID_BREP('',#{shell})"));
+                let case = format!("axis {z:?}, h {h}, wrong {wrong:b}");
+                let want_v = PI * (h + 5.0) * (h + 5.0) * (10.0 - h) / 3.0;
+                let want_a = 10.0 * PI * (h + 5.0) + PI * (25.0 - h * h);
+                match try_built(&w.file(&[solid])) {
+                    Err(e) => failed.push(format!("{case}: {e}")),
+                    Ok(s) => {
+                        let (v, a) = (vol(&s), sheet_area(&s));
+                        let turned = |n: &&Note| matches!(n, Note::TurnedFace { .. });
+                        let turned = s.notes.iter().filter(turned).count();
+                        if !s.findings.list.is_empty()
+                            || (v - want_v).abs() > 1e-6 * want_v
+                            || (a - want_a).abs() > 1e-6 * want_a
+                            || turned != wrong.count_ones() as usize
+                        {
+                            failed.push(format!(
+                                "{case}: {v} for {want_v}, {a} for {want_a}, {turned} turned"
+                            ));
                         }
                     }
                 }
