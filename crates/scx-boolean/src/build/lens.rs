@@ -36,7 +36,7 @@ use scx_brep::{
     VertexId,
 };
 use scx_num::budget::{Budget, Stop};
-use scx_num::cert::{Basis, Recorded};
+use scx_num::cert::{Basis, Cert, Claim, Method, Recorded};
 use scx_num::certified::gamma;
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::Sense;
@@ -81,7 +81,8 @@ struct Collapse {
 /// only once the lens above it is collapsed). The edge kept lies off the surface of the
 /// face it newly bounds by up to its certified gap there (and its new use's fitted
 /// pcurve's): where that passes its reach, its accuracy is raised to it (`Measured`), with
-/// a [`Raise`] and a [`WarningKind::AccuracyRaised`] warning.
+/// a [`Raise`] and a [`WarningKind::AccuracyRaised`] warning; inside its reach, a record that
+/// states less than the gap states the gap instead (PF8506).
 ///
 /// A strip that passes its spread test but whose `across` does not cover its footprint
 /// refuses the op, [`BooleanRefusal::ThinnerThanResolution`] naming the strip's and
@@ -937,6 +938,11 @@ fn collapse(
                 basis: Basis::Measured,
             })),
         );
+    } else if let Some(r) = before.as_deref().and_then(|r| farther(r, c.far)) {
+        // Inside its reach, a record nearer than `far` is of the faces the edge had: a crossing
+        // of two walls proved to 2e-12 stands 5e-6 off a third (PF8506).
+        let slot = &mut m.draft.edge_mut(c.kept).ok_or_else(defect)?.accuracy;
+        scx_brep::op::rewrite(slot, Some(Arc::new(r)));
     }
     let written = m
         .draft
@@ -1049,6 +1055,36 @@ fn collapse(
         bound: c.area * c.width.max(zone),
     });
     Ok(true)
+}
+
+/// What an edge recorded as `had` records once it also bounds a face it is proved to lie
+/// within `far` of: `far`, of its curve and its faces' surfaces, proved where `had` is. `None`
+/// where `had` states no length off its faces, or one at least `far`, which holds of that face too.
+fn farther(had: &Recorded, far: f64) -> Option<Recorded> {
+    let bound = Length::from_mm(far);
+    let ends = matches!(had.basis, Basis::Certified(c) | Basis::Unproven(c)
+        if matches!(c.claim, Claim::EndsAtVertex(_)));
+    if ends || had.stated()?.length() >= bound {
+        return None;
+    }
+    let of = |c: Cert| Cert {
+        claim: Claim::CurveOnSurfaces,
+        bound,
+        method: Method::Interval,
+        reads: c.reads,
+    };
+    let basis = match had.basis {
+        Basis::Certified(c) => Basis::Certified(of(c)),
+        Basis::Unproven(c) => Basis::Unproven(of(c)),
+        Basis::Measured
+        | Basis::Stated
+        | Basis::Sampled { .. }
+        | Basis::Deferred { .. }
+        | Basis::Decided { .. }
+        | Basis::Several(_) => Basis::Measured,
+    };
+    let acc = Accuracy::new(bound)?;
+    Some(Recorded { acc, basis })
 }
 
 /// Whether `c.across`, written again with `c.kept` in the place of the run (`written`, the
