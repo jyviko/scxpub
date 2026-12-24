@@ -199,6 +199,11 @@ fn a_gap_of_exactly_the_resolution_leaves_no_edge_off_its_face() {
         ("shifted", 1.8, [2.0, 7.0], FULL),
         ("a corner", 1.8, [1.0, 7.0], [0.0, 2.0]),
         ("a step", -1.0, ALL, [0.0, 2.0]),
+        // read a rounding short of the resolution, so stated on the use alone (PF8515)
+        ("short", 1.005, ALL, [1.0, 2.0]),
+        ("short", 10.0, ALL, [1.0, 2.0]),
+        ("a step", 10.0, ALL, [0.0, 2.0]),
+        ("a corner", 10.0, [1.0, 7.0], [0.0, 2.0]),
     ] {
         let d = level(k, 1.0);
         let (a, b) = (right(k, ALL, FULL), left(k, [d, d], ys, zs));
