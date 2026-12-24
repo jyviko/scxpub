@@ -83,7 +83,8 @@ fn slope(deg: f64) -> f64 {
 /// Whether the nets, read at height `z`, cross farther beside their touch than the resolution:
 /// wall `a` past wall `b` in `y` at one `x`, somewhere from [`RES`] to twenty times it. The walls
 /// themselves never do: there the second ellipse stands outside the first. The nets do or do not
-/// by the errors of their fits, each within its bound, so no lean or height tells it beforehand.
+/// by the errors of their fits, each within its bound, so no lean or height tells it beforehand. A
+/// witness for these pairs: read on a grid, it is no proof that other nets do not cross.
 fn nets_cross_beside(
     a: &(Surface, Extent2d, Length),
     b: &(Surface, Extent2d, Length),
