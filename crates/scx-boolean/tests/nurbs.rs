@@ -22,7 +22,7 @@ use scx_check::Contacts;
 use scx_curve::Curve;
 use scx_mass::RelAccuracy;
 use scx_num::budget::{Budget, Stop};
-use scx_num::cert::Owed;
+use scx_num::cert::{Basis, Owed, Recorded};
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
 use scx_num::frame::Frame;
@@ -2262,4 +2262,64 @@ fn without_promotion_a_union_of_nurbs_blocks_keeps_its_nets() {
     .unwrap()
     .value;
     assert!((v - 1180.0).abs() < 1e-6, "volume {v}");
+}
+
+/// Row PF8524: a cut writes the pcurves of a cut face afresh, and each piece of its old boundary
+/// still owes what the use it is of owed, on a stated length, whichever operand the face is of and
+/// whether it is analytic or a net; the uses of the new edges owe nothing, and the solid is the
+/// one with no debt.
+#[test]
+fn a_cut_keeps_a_debt_that_states_a_length() {
+    let doc = Document::default();
+    let made = Basis::Decided {
+        owed: Owed::SampledTrace,
+    };
+    let rod = cyl([0.0, 0.0, 0.0], Z, X, 1.0, 2.0, doc);
+    let past = cuboid([0.5, -5.0, -5.0], [5.0, 5.0, 5.0], doc);
+    let short = cuboid([-5.0, -5.0, -5.0], [0.5, 5.0, 5.0], doc);
+    for (what, rod) in [("analytic", rod.clone()), ("net", curved(&rod))] {
+        let mut d = rod.edit();
+        let faces: Vec<FaceId> = rod.faces().map(|f| f.id()).collect();
+        for f in faces {
+            let rec = d.face_mut(f).unwrap();
+            for u in rec.loops.iter_mut().flat_map(|l| &mut l.uses) {
+                u.bound = Some(Arc::new(Recorded {
+                    acc: Accuracy::new(mm(2e-6)).unwrap(),
+                    basis: made,
+                }));
+            }
+        }
+        let owing = d.finish(&doc).map_err(|u| u.cause).unwrap().0;
+        let as_a = |r: &Brep| run(r, &past, BooleanOp::Subtract, doc).unwrap();
+        let as_b = |r: &Brep| run(&short, r, BooleanOp::Intersect, doc).unwrap();
+        for (side, got, bare) in [
+            ("a", as_a(&owing), as_a(&rod)),
+            ("b", as_b(&owing), as_b(&rod)),
+        ] {
+            let (mut kept, mut new) = (0, 0);
+            for u in got.faces().flat_map(|f| f.uses().collect::<Vec<_>>()) {
+                let edge = got.edge(u.record().edge).unwrap();
+                let EdgeShape::Curve { curve, interval } = edge.shape() else {
+                    panic!("{what} {side}: a collapsed edge");
+                };
+                let owes = u.bound().is_some_and(|r| r.basis.owes().is_some());
+                if curve.point(interval.mid()).x < 0.5 - 1e-9 {
+                    kept += 1;
+                    assert_eq!(u.bound().map(|r| r.basis), Some(made), "{what} {side}");
+                } else {
+                    new += 1;
+                    assert!(!owes, "{what} {side}: a new edge's use owes");
+                }
+            }
+            assert!(
+                kept >= 4 && new >= 8,
+                "{what} {side}: {kept} old, {new} new"
+            );
+            let (v, want) = (volume(&got).unwrap(), volume(&bare).unwrap());
+            assert!(
+                (v - want).abs() <= 1e-6 * want,
+                "{what} {side}: {v}, {want}"
+            );
+        }
+    }
 }
