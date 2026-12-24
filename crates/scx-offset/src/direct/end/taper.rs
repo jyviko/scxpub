@@ -81,6 +81,19 @@ impl Rim {
         128. * f64::EPSILON * (1. + slope) * size
     }
 
+    /// The greatest distance of the circle from the wall's axis where the cap
+    /// is square to that axis: the centre's distance and the radius.
+    ///
+    /// Tighter than [`Self::reach`]: how far off the cap's stored origin lies
+    /// counts only by the rounding of the sums it enters. What the stored
+    /// axes may be off by is taken over these lengths alone.
+    fn upright(&self) -> Ivl {
+        let off = length(cross(self.tip, self.axis)).div_ulp(length(self.axis));
+        let far = add(off, self.radius);
+        let slack = Self::slack(self.slope, off.hi + self.radius.mag() + self.r);
+        add(far, Ivl::new(-slack, slack))
+    }
+
     /// Whether the wall's end in the plane at `q` with the outward normal
     /// `m` lies below the cap and inside the cone, by more than `zone`.
     ///
@@ -360,11 +373,12 @@ fn plan(
         zone
     };
     let closes = far.hi < r - short;
-    let tangent = beside && far.lo >= r - short && far.lo <= r;
     // An overlap that rounding does not explain is no contact, and up to one
     // zone it is no crossing either: the split of a solid merges the two
     // crossings there without the cap's short edge between them (row PF8129).
-    if beside && !meets && far.lo > r && !crosses {
+    let over = beside && circle.upright().lo > r;
+    let tangent = beside && far.lo >= r - short && !over;
+    if over && !meets && !crosses {
         return Some(Err(super::super::topology(ids)));
     }
     if !((meets || touches) && closes || !meets && crosses || !touches && tangent) {

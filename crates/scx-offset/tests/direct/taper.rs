@@ -508,3 +508,35 @@ fn a_bevel_that_all_but_reaches_the_far_end_is_right_or_refused() {
         }
     }
 }
+
+/// Where the plane given for the cap has its origin says nothing of an overlap:
+/// a real one is refused by name or built right, and the exact contact is built.
+#[test]
+fn a_far_origin_of_the_cap_hides_no_overlap() {
+    let doc = Document::default();
+    let mut plain = PlainCx::new();
+    let cx = &mut plain.cx(&doc);
+    let b = stock(cx);
+    let (cap, cone, _) = rim(&b);
+    let away = Frame::new(Point3::new(1_048_576., 0., 17.), Vec3::Z, Vec3::X).unwrap();
+    let plane = Surface::Plane(scx_surface::Plane::new(away));
+    for along in [Vec3::X, -Vec3::X, Vec3::Y] {
+        for off in [0., 3e-8, 1e-7, 3e-7] {
+            let by = Affine::translation(along * (0.75 + off));
+            let bevel = b.face(cone).unwrap().surface().transformed(&by).unwrap().0;
+            match direct::replace_faces(&b, &[(cap, plane.clone()), (cone, bevel)], cx) {
+                Ok(out) => {
+                    let v = valid(&out.body, cx);
+                    assert!(
+                        (v - moved_volume(0.75 + off)).abs() < 1e-6,
+                        "{along:?} {off}: {v}"
+                    );
+                }
+                Err(scx_offset::OffsetError::Unsupported(
+                    scx_offset::OffsetUnsupported::TopologyChanges { .. },
+                )) => assert!(off > 0., "{along:?} {off} is refused"),
+                Err(e) => panic!("{along:?} {off}: {e:?}"),
+            }
+        }
+    }
+}
