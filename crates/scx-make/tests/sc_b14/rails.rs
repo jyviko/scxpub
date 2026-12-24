@@ -11,10 +11,10 @@ use core::f64::consts::{FRAC_1_SQRT_2, PI, TAU};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document};
 use scx_make::loft::{
-    CurveSection, Loft, LoftError, LoftRefusal, Section, SpaceEnds, SpaceSkin, WireAt, loft,
-    loft_rails, loft_rails_space, unify_columns,
+    CurveSection, Loft, LoftError, LoftRefusal, Section, SpaceEnds, SpaceLoft, SpaceSkin, WireAt,
+    loft, loft_rails, loft_rails_space, unify_columns,
 };
-use scx_make::{MakeError, RailFault, RailFit};
+use scx_make::{Made, MakeError, RailFault, RailFit};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Proofs;
 use scx_num::fmath;
@@ -1474,6 +1474,48 @@ fn dish_operands(
     (sides, curves, rails)
 }
 
+/// The rails' nodes a solid on rails reports are places of its own walls (PF7735): each lies in a
+/// wall, whose point there is within `tol` of the rail at the node's `t`. With two rails or more
+/// one of them stands off the skin's seam.
+fn assert_nodes(made: &Made<SpaceLoft>, rails: &[NurbsCurve<3>], tol: f64, what: &str) {
+    let SpaceSkin::Solid { walls, .. } = &made.faces.skin else {
+        panic!("{what}: no solid");
+    };
+    let boxes: Vec<_> = walls
+        .iter()
+        .map(|&w| {
+            let f = made.body.face(w).unwrap();
+            (f, f.uv_box().unwrap())
+        })
+        .collect();
+    let ends = boxes.iter().fold([f64::MAX, f64::MIN], |[lo, hi], (_, b)| {
+        [lo.min(b.x_min()), hi.max(b.x_max())]
+    });
+    let mut met = vec![false; rails.len()];
+    let mut inside = false;
+    for s in &made.faces.certificate.spans {
+        met[s.rail] = true;
+        for n in &s.nodes {
+            let on: Vec<_> = boxes
+                .iter()
+                .filter(|(_, b)| {
+                    (b.x_min() - 1e-12..=b.x_max() + 1e-12).contains(&n.uv.x)
+                        && (b.y_min() - 1e-12..=b.y_max() + 1e-12).contains(&n.uv.y)
+                })
+                .collect();
+            assert!(!on.is_empty(), "{what}: {n:?} is in no wall");
+            let q = Point3::from_array(rails[s.rail].point(n.t, Approach::Above).unwrap());
+            for (f, _) in on {
+                let d = f.surface().point(n.uv).distance(q);
+                assert!(d <= tol, "{what}: {n:?} is {d} off rail {}", s.rail);
+            }
+            inside |= n.uv.x > ends[0] + 1e-3 && n.uv.x < ends[1] - 1e-3;
+        }
+    }
+    assert!(met.iter().all(|&m| m), "{what}: a rail with no span");
+    assert!(inside || rails.len() < 2, "{what}: every rail on the seam");
+}
+
 /// Full finds nothing in `b` and leaves nothing undecided, its proofs made either way.
 fn assert_full(b: &Brep, what: &str) {
     for proofs in [Proofs::Prove, Proofs::Sample] {
@@ -1541,7 +1583,15 @@ fn rails_carry_a_dish_whose_middle_starts_level() {
                 run(|cx| {
                     loft_rails_space(&curves, &guides, RailFit::Scale, tol, SpaceEnds::Capped, cx)
                 })
-                .map(|m| m.body)
+                .map(|m| {
+                    assert_nodes(
+                        &m,
+                        &guides,
+                        tol.length().mm(),
+                        &format!("rise {rise} {way}"),
+                    );
+                    m.body
+                })
             }];
             for (drawn, b) in ["sides", "one curve"].into_iter().zip(bodies) {
                 let tag = format!("rise {rise} {way}, {drawn}");
@@ -1635,6 +1685,7 @@ fn a_solid_on_rails_faces_out_whichever_way_its_sections_run() {
                     })
                     .unwrap_or_else(|e| panic!("{tag}: {e:?}"));
                     assert_full(&made.body, &tag);
+                    assert_nodes(&made, &guides, 1e-3, &tag);
                     assert_eq!(made.body.faces().count(), 6, "{tag}");
                     let v = volume(&made.body);
                     assert!(close(v, want, 1e-9), "{tag}: volume {v} for {want}");

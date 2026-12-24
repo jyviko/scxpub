@@ -285,6 +285,14 @@ fn tube(
         None => None,
     };
     let body = finish_solid(asm)?;
+    let mut spans = done.spans;
+    if over {
+        // `S'(-u, v) = S(u, v)`, exactly: the same points and distances, so each bound holds at the
+        // nodes named on the skin the walls lie on
+        for node in spans.iter_mut().flat_map(|s| &mut s.nodes) {
+            node.uv.x = -node.uv.x;
+        }
+    }
     let skin = match ends {
         Some(ends) => SpaceSkin::Solid { walls, ends },
         None => SpaceSkin::Tube(walls),
@@ -296,7 +304,7 @@ fn tube(
             certificate: LoftCertificate {
                 through: done.skinned.through,
                 wires: done.wires,
-                spans: done.spans,
+                spans,
                 held: done.held,
                 limited: None,
             },
