@@ -267,6 +267,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 **Solver, boxes and queries**
 
 - [`distance-along-a-leaning-cope-reads-far`](#distance-along-a-leaning-cope-reads-far): the distance from a tube to a cope whose gap changes by 1e-3 along its end is read 4.7e-5 too far.
+- [`distance-along-a-close-cope-undecided`](#distance-along-a-close-cope-undecided): the certified distance from a tube to one coped round it is given up undecided.
 - [`global-solver-reads-wrong-objects`](#global-solver-reads-wrong-objects): the global solver's maximum, ray and parameter answers are wrong for some set-ups.
 - [`point-before-voxel-grid-goes-to-last-cell`](#point-before-voxel-grid-goes-to-last-cell): a point just before a voxel grid is put in its last cell, not its first.
 - [`distance-to-skew-box-assumes-square`](#distance-to-skew-box-assumes-square): the distance from a point to a skewed box is wrong.
@@ -7719,3 +7720,13 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - What a user sees: Transform Face on a chamfered pin works in one direction and fails in the next, with nothing on the model to tell them apart.
 - scx (PF8035): builds them all. The wall that stays fixes where the shared rim starts, and the moved wall's own seam is laid to end there.
 - Row: none (scx right). Evidence: crates/scx-local/tests/replace.rs `eccentric_rims_keep_a_common_seam_vertex`.
+
+### `distance-along-a-close-cope-undecided`
+
+**The certified distance between a tube and a tube coped round it runs out of pairs.**
+
+- Input: a tube of radii 20 and 17, 400 long, about x; a tube of outer radius 20 or 12 and wall 3 along y from the first one's middle, 100 long, its end cut by the cylinder about x of radius 20 plus a gap of 2 or 0.01; `boundary_distance` to a 64th of 1e-5, both orders.
+- Truth: the gap, as the coped end lies on a cylinder about the first tube's axis.
+- solidcore (d917cbe37f, the application's fixes on, run): undecided in all eight, after 36 to 64 thousand million instructions. It ends at [0.90, 2] and [1.17, 2] for the gap of 2, and at [0, 0.01] for 0.01. The application asks for a sampled distance from the display meshes, which is right to 3e-6 in all eight (0.27 to 0.40 thousand million).
+- scx (PF8277): closes all eight to the width asked, in 1.3 to 12.4 thousand million, and samples in 0.01 to 0.36.
+- Row: none (scx right). Evidence: crates/scx-make/tests/near_pairs.rs `a_tube_coped_close_round_another_is_its_gap_away`.
