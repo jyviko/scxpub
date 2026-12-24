@@ -68,7 +68,16 @@ struct Sided<'r> {
 
 /// The readings of an operation's faces: each NURBS face is read once.
 #[derive(Debug, Default, Clone, PartialEq)]
-pub(crate) struct Readings(BTreeMap<(Side, FaceId), Read>);
+pub(crate) struct Readings(BTreeMap<(Side, FaceId), Read>, Balls);
+
+/// Whether two faces are asked for one ball ([`Readings::one_ball`]): only where the operation
+/// promotes geometry (row `PF6194`).
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+enum Balls {
+    #[default]
+    Unread,
+    Read,
+}
 
 /// What a NURBS face is proved to be.
 #[derive(Debug, Clone, PartialEq)]
@@ -128,6 +137,12 @@ impl Reading {
 }
 
 impl Readings {
+    /// No face read yet; `promotes` is the caller's `Cx::promotes`.
+    pub(crate) fn promoting(promotes: bool) -> Self {
+        let balls = if promotes { Balls::Read } else { Balls::Unread };
+        Self(BTreeMap::new(), balls)
+    }
+
     /// The reading of NURBS face `face` of `side`, read once (PF2242: stage 2's edge-face
     /// test asks it too). `None` for a face that is no NURBS face or reads as neither.
     ///
@@ -156,8 +171,9 @@ impl Readings {
     /// holds a round's narrow ring: PF6508, PF6451): the region they share, as
     /// [`crate::faceface::same_sphere`] finds it for two analytic ones. The centres `d` apart, the
     /// radii differing by `dr` and the nets' bounds `g`, the faces are one surface within the
-    /// coincidence where `d + dr + g <= reach`. `None` for any other pair, and where no lattice
-    /// point is in both.
+    /// coincidence where `d + dr + g <= reach`. `None` for any other pair, where no lattice point
+    /// is in both, and where the operation promotes no geometry (row `PF6194`): the general
+    /// intersection answers then.
     ///
     /// # Errors
     ///
@@ -173,10 +189,10 @@ impl Readings {
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Option<SharedRegion>, BooleanError> {
-        if !faces
+        let nets = faces
             .iter()
-            .any(|f| matches!(f.surface(), Surface::Nurbs(_)))
-        {
+            .any(|f| matches!(f.surface(), Surface::Nurbs(_)));
+        if self.1 == Balls::Unread || !nets {
             return Ok(None);
         }
         let mut balls = Vec::with_capacity(2);

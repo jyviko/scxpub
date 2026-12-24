@@ -5,10 +5,12 @@
 //! A ball or a plane written as a rational net is that ball or plane, and the rounds of its rims
 //! are decided and measured from the same numbers. A [`Nets`] holds those readings, each proved
 //! over the whole face within the approximation tolerance by [`scx_surface::recognize`]'s
-//! certificate. Nothing is taken from samples, and nothing of the body is changed: the Booleans
-//! meet the nets themselves and the result keeps them, so this is no geometry promotion (row
-//! `PF6194`) and does not ask that setting. A face not proved has no entry, and is what it is
+//! certificate. Nothing is taken from samples. A face not proved has no entry, and is what it is
 //! written as.
+//!
+//! The readings choose the route and with it the body, so they are geometry promotion (row
+//! `PF6194`): where the operation promotes none ([`Cx::promotes`](scx_brep::op::Cx::promotes))
+//! nothing is read, every net is what it is written as, and the plan goes on as for any net.
 
 use std::collections::BTreeMap;
 
@@ -18,13 +20,30 @@ use scx_surface::Surface;
 
 use crate::flat::{Halt, proved_plane_or_ball};
 
-/// The readings of a body's net faces (module docs). The empty one reads every face as it is
-/// written.
+/// The readings of a body's net faces (module docs). The default one reads every face as it is
+/// written, whatever it is asked.
 #[derive(Default)]
-pub(crate) struct Nets(BTreeMap<FaceId, Surface>);
+pub(crate) struct Nets {
+    promotes: bool,
+    read: BTreeMap<FaceId, Surface>,
+}
 
 impl Nets {
-    /// Reads `face` as the plane or the sphere it is proved to be within `tol`, where it is a net.
+    /// No face read yet; `promotes` is the operation's `Cx::promotes`.
+    pub(crate) const fn new(promotes: bool) -> Self {
+        Self {
+            promotes,
+            read: BTreeMap::new(),
+        }
+    }
+
+    /// Whether a net may be read as what it is proved to be.
+    pub(crate) const fn promotes(&self) -> bool {
+        self.promotes
+    }
+
+    /// Reads `face` as the plane or the sphere it is proved to be within `tol`, where it is a net
+    /// and the operation promotes geometry.
     ///
     /// # Errors
     ///
@@ -40,11 +59,12 @@ impl Nets {
         stop: &Stop,
     ) -> Result<(), Halt> {
         let net = matches!(body.face(face).map(Face::surface), Some(Surface::Nurbs(_)));
-        if net
-            && !self.0.contains_key(&face)
+        if self.promotes
+            && net
+            && !self.read.contains_key(&face)
             && let Some(s) = proved_plane_or_ball(body, face, tol, budget, stop)?
         {
-            self.0.insert(face, s);
+            self.read.insert(face, s);
         }
         Ok(())
     }
@@ -77,6 +97,6 @@ impl Nets {
 
     /// The plane or sphere a net `face` is read as.
     pub(crate) fn of(&self, face: FaceId) -> Option<&Surface> {
-        self.0.get(&face)
+        self.read.get(&face)
     }
 }

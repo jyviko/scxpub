@@ -54,8 +54,8 @@
 //! plane, and a ball whose centre is past the wall. NURBS arcs are not read as circles.
 //!
 //! **Nets** (rows `PF6508`, `PF6451`). A ball or a plane written as a rational net is read as the
-//! one it is proved to be ([`Nets`]), for these decisions and the sections; the Booleans cut the
-//! nets themselves.
+//! one it is proved to be ([`Nets`]), for these decisions and the sections, where the operation
+//! promotes geometry (row `PF6194`). Where it does not, a net is neither, and the plan goes on.
 //!
 //! **Below the touch** (row `PF7129`) the ball's circles stand apart, each whole, and past some
 //! size the rounds of two of them run into each other over the ball between ([`crossing`]). Nothing else
@@ -169,7 +169,7 @@ fn meeting(
     let tol = cx.doc.resolution().approx().mm();
     // perf: one section read a circle, on every plan of two or more ball rims, before the
     // corners read their own; not measured
-    let mut nets = Nets::default();
+    let mut nets = Nets::new(cx.promotes());
     let Some(circles) = circles(body, plan, asks, &mut nets, budget, cx)? else {
         return Ok(None);
     };
@@ -357,7 +357,7 @@ pub(crate) fn rings(
         },
         _ => e,
     })?;
-    own_seam::at_corners(body, made, budget, cx).map(Some)
+    own_seam::at_corners(made, budget, cx).map(Some)
 }
 
 /// What a circle's round leaves of the straight edge between two of its arcs.
@@ -634,7 +634,7 @@ fn circles(
                         Some(Surface::Sphere(_)) => sphere,
                         Some(Surface::Plane(_)) => !sphere,
                         // which of the two a net is, is asked below
-                        Some(Surface::Nurbs(_)) => true,
+                        Some(Surface::Nurbs(_)) => nets.promotes(),
                         _ => false,
                     })
             };

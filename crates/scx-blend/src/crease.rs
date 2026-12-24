@@ -3150,7 +3150,7 @@ fn take(
     // its definition from its own section, or its pick would be told as not honoured though the
     // face made along it is there (row PF7129)
     let mut own: BTreeMap<EdgeId, Blend> = BTreeMap::new();
-    let mut nets = Nets::default();
+    let mut nets = Nets::new(cx.promotes());
     for r in rounds.iter().filter(|r| r.blend.is_none()) {
         for &(chain, edge, k) in &r.arcs {
             if traced(plan, chain, edge).is_none()
