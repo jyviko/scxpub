@@ -152796,3 +152796,24 @@ pin-shape: none.
   3.752M to 3.818M (+1.8%), chamfered 3.172M to 3.234M (+2.0%); on a plate with 100 holes rounded 41.05M to 41.20M (+0.4%); a hole's
   rim chamfered 0.9, 1 from the side, 6.522M to 6.524M (+0.03%). An edge cut (the same rim, 2): 19.56M to 19.89M (+1.7%).
 - sampled: none that a body rests on. retries: none.
+
+## PF7851, PF7854, PF7871 as built (2026-12-24)
+
+A flat deleted where a taper's wall meets itself in a point, and beside another flat on a turned ball. PRs #352, #353, #354 by voki6, on #342.
+
+- **A taper's flat that just touches the small rim** (`fuse_tip`): the wall's two parts meet at one vertex, so asking where their one surface meets
+  itself found nothing. The larger rim's arc is restored as the four-run fuse does, and the small rim's two arcs are joined. Chosen up front from
+  the runs (one kept junction, both far arcs at it on one other cap, one cone surface); where it does not apply the older closures go on as before.
+- **Its 64 epsilon** (caps square to the axis) only decides whether this closure is tried. The arcs are the body's own circles. A cap leaning by that much
+  puts the longer arc 1.4e-14 of the radius off the wall: 1.4e-9 at 1e5.
+- **The small cap is part of the closure** (#354): its box meets the patch at the touching point, and after a scale that refused the delete.
+- **A cone's rim closes whole** where the seam runs to the other rim, already whole: 3 faces, 3 edges, 2 vertices, as made. On a cylinder it still stays in two arcs.
+- **Two flats on a ball** (`apart_on_ball`): the cap and the other plane are apart where the sum of their distances from the centre exceeds
+  the ball's reach along the sum of their normals; exact, and strict. The normals are the stored x and y axes' cross product: with the stored z, a frame
+  leaning by seven roundings let a crossing plane pass (first seen at a ball of 1e9, the plane's origin 1000 radii off). The band also holds what the two faces' rims state. A rim cut by the
+  ball's seam is not taken.
+- **Sweep** (tapers 11 to 10 and 12 to 5, as solids and holes; flats 0 to 1e-2 either side of the rim, upright and leaning; one to three, in three orders;
+  both modes; scaled, turned, moved): nothing that built before is refused or worse, about 5,200 sequences more run to their end.
+- **Left open.** One flat alone that touches the rim, a ball's flat across its seam, and a touching flat that meets its neighbour are refused before and after;
+  solidcore builds all three. Two flats deleted at once within 2e-6 of the rim end in `FaceWraps` where they were refused by name; solidcore refuses them.
+- Pin: no function ported; it gives the same volumes with more edges. sampled: none. retries: none.
