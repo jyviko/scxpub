@@ -212,4 +212,5 @@ owed_kinds! {
     WallFoot = 83, "wall_foot", "solidcore::blend::fillet_solver::p5::rails_fit::FilletSolver::rails_fit_their_faces_judged_with_ops", decision;
     NetOwnPlane = 31, "net_own_plane", "solidcore::blend::fillet_outline::decide", decision;
     NetPlaneUntold = 34, "net_plane_untold", "solidcore::blend::fillet_outline::decide", pending;
+    NetOverTolerance = 93, "net_over_tolerance", "solidcore::blend::fillet_section::section::GnSectionFsg::certify", pending;
 }
