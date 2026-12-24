@@ -31,6 +31,9 @@
 //! 4. A point whose contacts' places (vertex, else midpoint; tangent hits left out) spread
 //!    farther apart than twice the largest reach among them is [`BooleanRefusal::SpreadPastCoincidence`]: chained contacts are
 //!    not one place past that (clause (f) of Brett's 12-10 sub-resolution ruling, PF2789).
+//!    Contacts that all are one crossing of the same two edges ([`crate::one_crossing`], PF8437)
+//!    are one place still: the edges' closest approach, its gap the farthest a contact's member
+//!    stands from there.
 //!
 //! The vertex clearance of one operand is checked only where the other operand meets it:
 //! two close vertices nothing meets cannot change the result.
@@ -52,6 +55,7 @@ use scx_num::budget::{Budget, Stop};
 use crate::error::{BooleanError, BooleanRefusal};
 use crate::geom::{Operands, Side, recorded, surface_foot};
 use crate::given::Given;
+use crate::one_crossing::one_crossing;
 
 /// One merged point: where the operands meet, as one place.
 #[derive(Debug, Clone, PartialEq)]
@@ -1304,7 +1308,7 @@ fn parts_past(
 }
 
 /// A curve error of a search on `edge` of `side`.
-fn curve_error(e: CurveError, edge: EdgeId, side: Side) -> BooleanError {
+pub(crate) fn curve_error(e: CurveError, edge: EdgeId, side: Side) -> BooleanError {
     match e {
         CurveError::Exhausted(x) => BooleanError::of_budget(x),
         CurveError::Stopped => BooleanError::Cancelled,
@@ -1505,7 +1509,7 @@ fn end_near(
 /// member against the end (past the reach plus the rounding of copies), which kept the fourth
 /// corner apart where the pair stage read the faces apart, kept corners 1.0000125e-5 apart off
 /// their ends where the pairs read the faces coincident (c9bc/dbdf case 2), and is gone.
-fn as_vertex(ops: Operands<'_>, side: Side, c: &Contact) -> Option<VertexId> {
+pub(crate) fn as_vertex(ops: Operands<'_>, side: Side, c: &Contact) -> Option<VertexId> {
     let (end, far) = own_end(ops, side, c)?;
     if far > 0.0
         && let Some((w, far_w)) = own_end(ops, side.other(), c)
@@ -1798,14 +1802,21 @@ pub(crate) fn merge(
     let mut shortened = Vec::new();
     for group in split_chains(ops, touched, contacts, budget, stop)? {
         let of = || group.iter().filter_map(|&i| contacts.get(i));
-        spread(ops, &group, contacts)?;
+        // PF8437: past the cap, one crossing of two edges is still one place.
+        let one = match spread(ops, &group, contacts) {
+            Ok(()) => None,
+            Err(wide) => match one_crossing(ops, &group, contacts, budget, stop)? {
+                Some(x) => Some(x),
+                None => return Err(wide),
+            },
+        };
         shortened.extend(shortened_in(ops, of()));
         let tangent = of().any(|c| c.tangent);
         let banded = of().any(|c| c.banded);
-        let on = [
-            normalise(ops, touched, Side::A, of()),
-            normalise(ops, touched, Side::B, of()),
-        ];
+        let on = match &one {
+            Some(x) => x.members.map(|m| vec![m]),
+            None => Side::BOTH.map(|side| normalise(ops, touched, side, of())),
+        };
         // PF4150: every crossing's own place, the members step 1 drops with it.
         let placed: Vec<Point3> = of()
             .filter(|c| !c.tangent)
@@ -1816,19 +1827,20 @@ pub(crate) fn merge(
             [i] => contacts
                 .get(*i)
                 .and_then(|c| Some(member(c, c.placed_by?).point)),
-            _ => None,
+            _ => one.as_ref().map(|x| x.at),
         };
-        drafts.push((on, tangent, banded, placed, witness));
+        let off = one.as_ref().map_or(0.0, |x| x.off);
+        drafts.push((on, tangent, banded, placed, witness, off));
     }
     // The order of the points does not depend on the order contacts were found in.
     let mut points: Vec<(Point, [Vec<Member>; 2], Vec<Point3>)> = drafts
         .into_iter()
-        .map(|(on, tangent, banded, placed, witness)| {
+        .map(|(on, tangent, banded, placed, witness, off)| {
             let all: Vec<Point3> = on.iter().flatten().map(|m| m.point).collect();
             let point = Point {
                 at: witness.unwrap_or_else(|| mean(&all)),
                 anchor: None,
-                gap: 0.0,
+                gap: off,
                 on: [
                     on[0].iter().map(|m| m.on).collect(),
                     on[1].iter().map(|m| m.on).collect(),
@@ -1858,7 +1870,7 @@ pub(crate) fn merge(
             .iter()
             .chain(&mb)
             .map(|m| m.point.distance(point.at))
-            .fold(0.0, f64::max);
+            .fold(point.gap, f64::max);
         out.push((point, placed));
     }
     // PF4150: a crossing step 1 dropped with its edge (an end of the edge is a member) can
@@ -2962,5 +2974,135 @@ mod rim_touch_tests {
             };
             assert_eq!(read(0.0095, wire_first), touch, "wire first {wire_first}");
         }
+    }
+
+    /// The merge of two edges in the plane `z` 0, one of each operand, with one contact at each
+    /// of `at`: both members at the edges' feet of that place, the reach `1e-5`.
+    fn merged_at(
+        edges: [&Segment; 2],
+        at: &[Point2],
+    ) -> Result<Vec<super::Point>, crate::error::BooleanError> {
+        let doc = Document::default();
+        let (a, ea, fa) = on_edge(edges[0], false, 0.0, doc);
+        let (b, eb, fb) = on_edge(edges[1], true, 0.0, doc);
+        let ops = Operands { a: &a, b: &b };
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let contacts: Vec<Contact> = at
+            .iter()
+            .map(|p| {
+                let members = [(&a, ea), (&b, eb)].map(|(body, edge)| {
+                    let EdgeShape::Curve { curve, interval } = body.edge(edge).unwrap().shape()
+                    else {
+                        panic!("an edge with no curve");
+                    };
+                    let p = Point3::new(p.x, p.y, 0.0);
+                    let inv = curve.invert_within(p, Some(interval), &mut budget, &stop);
+                    let t = inv.unwrap().foot().at;
+                    Member {
+                        on: On::Edge { edge, t },
+                        point: curve.point(t),
+                    }
+                });
+                assert!(members[0].point.distance(members[1].point) <= 1e-5);
+                Contact {
+                    members,
+                    reach: 1e-5,
+                    tangent: false,
+                    sampled: [None, None],
+                    banded: false,
+                    off_end: None,
+                    placed_by: None,
+                }
+            })
+            .collect();
+        let pairs: Vec<(FaceId, FaceId)> = fa.into_iter().zip(fb).collect();
+        let touched = Touched::of(ops, &pairs);
+        super::merge(ops, &touched, &contacts, &mut budget, &stop).map(|m| m.points)
+    }
+
+    /// Contacts every `9e-6` along `x` from `-n` to `n` steps about `(0.5, 0.2)`: a chain, each
+    /// within the reach of the next.
+    fn chain(n: i32) -> Vec<Point2> {
+        (-n..=n)
+            .map(|i| Point2::new(0.5 + 9e-6 * f64::from(i), 0.2))
+            .collect()
+    }
+
+    /// A line through `(0.5, 0.2)` at `angle` to `x`, from `back` before it to 0.4 after.
+    fn through(angle: f64, back: f64) -> Segment {
+        let (s, c) = fmath::sin_cos(angle);
+        let at = |d: f64| Point2::new(0.5 + d * c, 0.2 + d * s);
+        Segment::line(at(-back), at(0.4))
+    }
+
+    fn is_spread(r: &Result<Vec<super::Point>, crate::error::BooleanError>) -> bool {
+        use crate::error::{BooleanError, BooleanRefusal};
+        matches!(
+            r,
+            Err(BooleanError::Refused(
+                BooleanRefusal::SpreadPastCoincidence { .. }
+            ))
+        )
+    }
+
+    /// PF8437's slits: two edges crossing at 0.24 radians, met by a chain of contacts `2.7e-5` to
+    /// each side, `6.5e-6` apart at its ends. One crossing, one point, and it states how far
+    /// the contacts stand from it. At 0.002 radians a chain of `4.5e-5` to each side is one
+    /// crossing too, and states `4.5e-5`: the contacts' own spread, not the capture distance.
+    #[test]
+    fn a_chain_of_contacts_along_one_crossing_is_one_point() {
+        for (angle, n) in [(0.24, 3), (0.002, 5)] {
+            let (e, g) = (through(0.5 * angle, 0.4), through(-0.5 * angle, 0.4));
+            for edges in [[&e, &g], [&g, &e]] {
+                let points = merged_at(edges, &chain(n)).unwrap();
+                assert_eq!(points.len(), 1, "{points:?}");
+                let p = &points[0];
+                let at = Point3::new(0.5, 0.2, 0.0);
+                assert!(p.at.distance(at) < 1e-11, "{angle}: {p:?}");
+                // The foot of a place on either line is `cos` of the half angle along it.
+                let want = 9e-6 * f64::from(n) * fmath::cos(0.5 * angle);
+                assert!((p.gap - want).abs() < 1e-10, "{angle}: {p:?}");
+                assert_eq!(p.on.each_ref().map(Vec::len), [1, 1]);
+            }
+        }
+    }
+
+    /// The vertex may hold no other: its ball is `2.7e-5` and the reach of `1e-5`. An edge that
+    /// starts `3.6e-5` before the crossing keeps the refusal; one that starts `3.8e-5` before
+    /// it does not.
+    #[test]
+    fn a_wide_crossing_holds_no_vertex_beside_it() {
+        let g = through(-0.12, 0.4);
+        // From `9e-6` before the crossing: no contact stands within the reach of the start.
+        let met: Vec<Point2> = chain(3).into_iter().filter(|p| p.x > 0.5 - 1e-5).collect();
+        for (back, held) in [(3.6e-5, true), (3.8e-5, false)] {
+            let e = through(0.12, back);
+            for edges in [[&e, &g], [&g, &e]] {
+                let points = merged_at(edges, &met);
+                assert_eq!(is_spread(&points), held, "{back}: {points:?}");
+                assert!(held || points.unwrap().len() == 1, "{back}");
+            }
+        }
+    }
+
+    /// A line `4.5e-6` under the top of an arc of radius 1 crosses it twice, `6e-3` apart, and the
+    /// two stay within the reach all the way: a chain over the top is no one crossing. Nor is
+    /// one beside a crossing (from `9e-6` to `4.5e-5` past it): the edges don't cross in it.
+    #[test]
+    fn a_chain_that_is_not_one_crossing_is_refused_as_before() {
+        let round = |a: f64| Point2::new(0.5 + fmath::sin(a), fmath::cos(a) - 0.8);
+        let arc = Segment::arc(
+            Point2::new(0.5, -0.8),
+            round(-0.2),
+            round(0.2),
+            Sense::Reversed,
+        );
+        let y = 0.2 - 4.5e-6;
+        let line = Segment::line(Point2::new(0.3, y), Point2::new(0.7, y));
+        assert!(is_spread(&merged_at([&arc, &line], &chain(3))));
+        assert!(is_spread(&merged_at([&line, &arc], &chain(3))));
+        let (e, g) = (through(0.05, 0.4), through(-0.05, 0.4));
+        let past: Vec<Point2> = chain(5).into_iter().filter(|p| p.x > 0.5 + 1e-6).collect();
+        assert!(is_spread(&merged_at([&e, &g], &past)));
     }
 }
