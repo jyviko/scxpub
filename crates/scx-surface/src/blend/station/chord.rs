@@ -8,6 +8,7 @@ use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_nurbs_surface::{Boundary, NurbsSurface};
 
+use super::cover::Graph;
 use super::{
     ABOVE, GAUSS8, Work, alone, heading, held_lengths, lead_on, seam_met, walk_section, wedge_read,
 };
@@ -314,10 +315,14 @@ impl Leg<'_> {
         // how far from the start the nearest place read is
         let first = read.last().map_or(1.0, |&(tau, ..)| tau);
         let e = last_point - self.from;
-        let Some(leaving) = self.leaving(d, e, (last, first), tol, budget, stop)? else {
+        let leaving = self.leaving(d, e, (last, first), tol, budget, stop)?;
+        let own = || self.own_start((c, d), e, (last, first), tol);
+        let Some((start, leaving)) = leaving.map(|v| (self.from, v)).or_else(own) else {
             return Ok(None);
         };
-        read.push((0.0, side(self.from), leaving.dot(across)));
+        // the edge's point and the face's beside it: the one nearer the chord counts
+        let from = side(self.from).min(side(start));
+        read.push((0.0, from, leaving.dot(across)));
         if end == End::Limit
             && read
                 .iter()
@@ -326,6 +331,29 @@ impl Leg<'_> {
             return Ok(Some(true));
         }
         Ok(clear(&read, end))
+    }
+
+    /// The section's own point at `tau = 0` and `dP/dtau` there, where the leg's start stands farther
+    /// than `tol` off the surface: an edge's curve may, a fitted wall's by as much as the body allows
+    /// (report 25210: 6.8e-6 mm for a `tol` of 5e-6), and that says nothing of the chord. By the walk's
+    /// two equations from the nearest place read, `last` at `first`, so no tolerance picks it. `None`
+    /// at a pole, which [`Self::leaving`] alone reads, and where the point is farther from the start
+    /// than that place is along the chord: another part of the surface.
+    fn own_start(
+        &self,
+        at: (Vec3, Vec3),
+        e: Vec3,
+        (last, first): (Point2, f64),
+        tol: f64,
+    ) -> Option<(Vec3, Vec3)> {
+        if self.pole(last, tol).is_some() {
+            return None;
+        }
+        let graph = Graph::new(self.surface, at, self.from, self.uv)?;
+        let near = (first, last, graph.read(last, first, ABOVE)?);
+        let (_, _, own) = graph.settled(graph.ahead(&near, 0.0), 0.0)?;
+        let beside = (own.p - self.from).length() <= first * e.length();
+        beside.then(|| (own.p, graph.along(&own)))
     }
 
     /// `dP/dtau` at the start of the section the plane square to `d` cuts, `tau` along `e` as
@@ -802,6 +830,45 @@ mod tests {
         blend
             .chord_crosses(T, feet(first), 1e-6, &mut Budget::unlimited(), &Stop::new())
             .unwrap()
+    }
+
+    /// Report 25210: a wall the edge stands a few thousandths or hundredths of a micron off, as a
+    /// fitted wall's edge does, still says whether the chord crosses it; one bulging over the chord is
+    /// crossed either way.
+    #[test]
+    fn an_edge_off_its_wall_is_still_read() {
+        let (mut free, stop) = (Budget::unlimited(), Stop::new());
+        for off in [0.0, 6.8e-6, 5e-5] {
+            for (bend, clear) in [(0.05, true), (-0.05, false)] {
+                // z over x: 0 at both ends, up by half of `bend` between them; the start `off` above
+                let net = [[0.0, 0.0], [0.5, bend], [1.0, 0.0]];
+                let net = net
+                    .iter()
+                    .flat_map(|&[x, z]| [-1.0, 1.0].map(|y| [x, y, z]));
+                let net = Net::new(3, 2, net.collect()).unwrap();
+                let u = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+                let v = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+                let wall = Surface::Nurbs(Arc::new(NurbsSurface::new(u, v, net, None).unwrap()));
+                let leg = Leg {
+                    surface: &wall,
+                    from: Vec3::new(0.0, 0.0, off),
+                    uv: Point2::new(1.0, 0.5),
+                    off: 0,
+                };
+                // the chord comes to the foot from above the wall's own line, by a hundredth in one
+                let across = Vec3::new(-0.01, 0.0, 1.0);
+                let got = leg.stays(
+                    (leg.from, Vec3::Y),
+                    across,
+                    Vec3::new(1.0, 0.0, 0.0),
+                    End::Foot,
+                    5e-6,
+                    &mut free,
+                    &stop,
+                );
+                assert_eq!(got.unwrap(), Some(clear), "{off} {bend}");
+            }
+        }
     }
 
     /// The leg the chord comes out through is the one named. The chord runs from `(0, -1)` in
