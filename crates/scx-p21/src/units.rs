@@ -171,16 +171,25 @@ pub struct Context {
     /// The plane angle unit.
     pub angle: Unit,
     /// Each `UNCERTAINTY_MEASURE_WITH_UNIT` the context lists with a readable value: the value
-    /// and the factor of its unit (`None` when it names none that reads).
+    /// and the factor of its unit (`None` when it names no unit, or a
+    /// length unit of the context's whose size does not read where none of them reads: what the
+    /// caller assumes stands in for that unit here too).
     pub distances: Vec<(f64, Option<f64>)>,
     /// The last length unit the context lists whose `SI_UNIT` names a prefix STEP does not
     /// define (read as no prefix, as the pin reads it; the pin's `units::length_unit_note`,
     /// #34933, says so, and so does the importer's warning).
     pub unknown_prefix: Option<u64>,
+    /// The length and plane angle units (entity ids) the context lists whose size does not read,
+    /// as listed. They name no factor: another of the kind that reads is the context's.
+    pub unreadable: Vec<(UnitKind, u64)>,
+    /// The `UNCERTAINTY_MEASURE_WITH_UNIT`s (entity ids) in a unit whose size does not read, or
+    /// which the file does not have. How far they reach is not known, so they are in no
+    /// [`Context::distances`].
+    pub unreadable_distances: Vec<u64>,
 }
 
 impl Context {
-    /// The distance uncertainty in millimetres. A measure that names no readable unit is in
+    /// The distance uncertainty in millimetres. A measure with no factor is in
     /// `length`, the length unit the caller uses (the context's own, or one it assumes); a
     /// product that is not finite and positive is left out.
     #[must_use]
@@ -430,7 +439,8 @@ fn reading(ex: &Exchange, id: u64, depth: usize, strict: bool) -> Option<Reading
 /// unit of is [`Unit::Missing`]. Each `UNCERTAINTY_MEASURE_WITH_UNIT` that
 /// `GLOBAL_UNCERTAINTY_ASSIGNED_CONTEXT` lists with a readable value is kept for
 /// [`Context::uncertainty`], unless its unit is of another dimension than length (an angle
-/// uncertainty is no distance tolerance, as the pin's since #23899).
+/// uncertainty is no distance tolerance, as the pin's since #23899) or of a size that does not
+/// read ([`Context::unreadable_distances`]).
 #[must_use]
 pub fn context(ex: &Exchange, id: u64) -> Context {
     let mut c = Context::default();
@@ -441,13 +451,17 @@ pub fn context(ex: &Exchange, id: u64) -> Context {
         .and_then(Param::as_list)
     {
         for uid in units.iter().filter_map(Param::as_ref_id) {
-            if ex.get(uid).is_some_and(|u| u.has("LENGTH_UNIT")) {
+            let Some(u) = ex.get(uid) else { continue };
+            let kind = kind_of(u);
+            if kind == UnitKind::Length {
                 c.unknown_prefix = unknown_prefix(ex, uid).then_some(uid);
             }
-            match unit_factor(ex, uid) {
-                Some((UnitKind::Length, f)) if size(f) => c.length.name(f),
-                Some((UnitKind::Angle, f)) if size(f) => c.angle.name(f),
-                _ => {}
+            let factor = unit_factor(ex, uid).map(|(_, f)| f).filter(|f| size(*f));
+            match (kind, factor) {
+                (UnitKind::Length, Some(f)) => c.length.name(f),
+                (UnitKind::Angle, Some(f)) => c.angle.name(f),
+                (UnitKind::Length | UnitKind::Angle, None) => c.unreadable.push((kind, uid)),
+                (UnitKind::Other, _) => {}
             }
         }
     }
@@ -468,8 +482,15 @@ pub fn context(ex: &Exchange, id: u64) -> Context {
                 {
                     continue;
                 }
-                let f = unit.and_then(|x| unit_factor(ex, x)).map(|(_, f)| f);
-                c.distances.push((v, f.filter(|f| size(*f))));
+                let factor = |x| unit_factor(ex, x).map(|(_, f)| f).filter(|f| size(*f));
+                // The context's own unit, if only an assumption can size it.
+                let own =
+                    |x| c.length == Unit::Missing && c.unreadable.contains(&(UnitKind::Length, x));
+                match unit.map(|x| (factor(x), own(x))) {
+                    None | Some((None, true)) => c.distances.push((v, None)),
+                    Some((Some(f), _)) => c.distances.push((v, Some(f))),
+                    Some((None, false)) => c.unreadable_distances.push(uid),
+                }
             }
         }
     }
@@ -680,7 +701,7 @@ mod tests {
         assert_eq!(unit_factor(&ex, 1), Some((UnitKind::Length, 1e-3 * 1000.0)));
         assert_eq!(unit_factor(&ex, 2), Some((UnitKind::Angle, 1.0)));
         assert_eq!(unit_factor(&ex, 3), Some((UnitKind::Other, 1.0)));
-        // A measure named in an unknown-base unit is read in the context's length unit.
+        // A measure named in an unknown-base unit is left out, not read in the context's.
         let c = ctx(
             "#1=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT($,.METRE.));\
              #2=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.MILLI.,.FURLONG.));\
@@ -688,7 +709,8 @@ mod tests {
             "#1",
             "#3",
         );
-        assert_eq!(c.uncertainty(1000.0).largest, Some(1.0));
+        assert_eq!(c.uncertainty(1000.0).largest, None);
+        assert_eq!(c.unreadable_distances, [3]);
         // A unit list that is not a list.
         let ex = parse(&format!(
             "{MM}#100=(GEOMETRIC_REPRESENTATION_CONTEXT(3)GLOBAL_UNIT_ASSIGNED_CONTEXT(#1)REPRESENTATION_CONTEXT('',''));"
@@ -751,6 +773,11 @@ mod tests {
                         (Unit::Missing, Unit::Missing),
                         "#{id} of {data}"
                     );
+                    let of = match kind {
+                        "LENGTH_UNIT" => UnitKind::Length,
+                        _ => UnitKind::Angle,
+                    };
+                    assert_eq!(c.unreadable, [(of, id)], "#{id} of {data}");
                 }
             }
         }
@@ -828,7 +855,7 @@ mod tests {
             "#20",
         );
         assert_eq!(c.uncertainty(25.4).largest, Some(1e-6 * 1000.0));
-        // A measure whose unit cannot be read is in the context's length unit.
+        // A measure that names no unit is in the context's length unit.
         let c = ctx(
             &format!("{inch}#20=UNCERTAINTY_MEASURE_WITH_UNIT(LENGTH_MEASURE(1.E-04),$,'d','');"),
             "#11",
@@ -896,6 +923,76 @@ mod tests {
                 "#21",
             );
             assert_eq!(c.uncertainty(1.0).largest, None, "{unit}");
+        }
+    }
+
+    /// An uncertainty in a unit of its own that states no size is not read in the context's: in
+    /// metres the 0.001 would be 1 mm, and neither that nor 0.001 mm is in the file.
+    #[test]
+    fn uncertainty_in_a_unit_of_no_stated_size_is_left_out() {
+        for unit in [
+            "(CONTEXT_DEPENDENT_UNIT('u')LENGTH_UNIT()NAMED_UNIT(*))",
+            "(LENGTH_UNIT()NAMED_UNIT(*))",
+            "(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.MILLI.,.FURLONG.))",
+            "(CONVERSION_BASED_UNIT('INCH',#99)LENGTH_UNIT()NAMED_UNIT(*))",
+            // The file has no `#4`.
+            "",
+        ] {
+            let four = if unit.is_empty() {
+                String::new()
+            } else {
+                format!("#4={unit};")
+            };
+            let data = format!(
+                "#1=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT($,.METRE.));{four}\
+                 #20=UNCERTAINTY_MEASURE_WITH_UNIT(LENGTH_MEASURE(1.E-03),#4,'d','');\
+                 #21=UNCERTAINTY_MEASURE_WITH_UNIT(LENGTH_MEASURE(1.E-06),$,'d','');"
+            );
+            let c = ctx(&data, "#1", "#20");
+            assert_eq!(c.length, Unit::Named(1000.0), "{unit}");
+            assert_eq!(c.uncertainty(1000.0), Uncertainty::default(), "{unit}");
+            assert_eq!(c.unreadable_distances, [20], "{unit}");
+            // Beside one that names no unit, which is the context's.
+            let c = ctx(&data, "#1", "#20,#21");
+            assert_eq!(c.uncertainty(1000.0).largest, Some(1e-6 * 1000.0), "{unit}");
+            assert!(!c.uncertainty(1000.0).several, "{unit}");
+            assert_eq!(c.unreadable_distances, [20], "{unit}");
+        }
+    }
+
+    /// In the context's own unit that does not read, an uncertainty is in what the caller assumes
+    /// for that unit; where another of the context's reads, nothing is assumed and it is left out.
+    #[test]
+    fn uncertainty_in_the_context_s_unreadable_unit_is_in_the_assumed_one() {
+        let data = "#1=(LENGTH_UNIT()NAMED_UNIT(*));\
+             #2=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.MILLI.,.METRE.));\
+             #20=UNCERTAINTY_MEASURE_WITH_UNIT(LENGTH_MEASURE(1.E-03),#1,'d','');";
+        let c = ctx(data, "#1", "#20");
+        assert_eq!(c.uncertainty(25.4).largest, Some(1e-3 * 25.4));
+        assert_eq!(c.unreadable_distances, []);
+        let c = ctx(data, "#1,#2", "#20");
+        assert_eq!(c.uncertainty(1.0).largest, None);
+        assert_eq!(c.unreadable_distances, [20]);
+    }
+
+    /// A unit that reads wins over those of its kind that do not, in any order, and they are
+    /// listed; two different ones that read still conflict.
+    #[test]
+    fn an_unreadable_unit_beside_a_readable_one_is_listed() {
+        let data = "#1=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.CENTI.,.METRE.));\
+             #2=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT($,.METRE.));\
+             #3=(LENGTH_UNIT()NAMED_UNIT(*));\
+             #4=(CONTEXT_DEPENDENT_UNIT('u')LENGTH_UNIT()NAMED_UNIT(*));";
+        let (three, four) = ((UnitKind::Length, 3), (UnitKind::Length, 4));
+        for (units, length, unreadable) in [
+            ("#1", Unit::Named(1e-2 * 1000.0), vec![]),
+            ("#1,#3", Unit::Named(1e-2 * 1000.0), vec![three]),
+            ("#4,#1,#3", Unit::Named(1e-2 * 1000.0), vec![four, three]),
+            ("#4,#3", Unit::Missing, vec![four, three]),
+            ("#1,#3,#2", Unit::Conflicting, vec![three]),
+        ] {
+            let c = ctx(data, units, "");
+            assert_eq!((c.length, c.unreadable), (length, unreadable), "{units}");
         }
     }
 

@@ -870,6 +870,8 @@ struct PinUnits {
 /// for, 1 mm for a length and 1 rad for a plane angle. That is an `SI_UNIT` whose base is neither
 /// METRE nor RADIAN, or neither an `SI_UNIT` nor a conversion (scx#292). scx refuses such a unit, and
 /// a conversion of one; from this exchange it reads what the pin does in all that is in the unit.
+/// An uncertainty in a unit that still does not read names none here: the pin reads it in the
+/// context's length unit, and scx leaves it out.
 fn guessed(ex: &x::Exchange) -> x::Exchange {
     let mut ex = ex.clone();
     for s in &mut ex.sections {
@@ -878,7 +880,37 @@ fn guessed(ex: &x::Exchange) -> x::Exchange {
             .collect();
         *s = x::DataSection::new(s.params.clone(), instances).0;
     }
+    let sized = ex.clone();
+    for s in &mut ex.sections {
+        let instances = (s.instances().iter())
+            .map(|(id, e)| {
+                (
+                    *id,
+                    guessed_uncertainty(&sized, e).unwrap_or_else(|| e.clone()),
+                )
+            })
+            .collect();
+        *s = x::DataSection::new(s.params.clone(), instances).0;
+    }
     ex
+}
+
+/// The uncertainty `e` with no unit named, where the one it names has no size in `ex`; `None` for
+/// anything else.
+fn guessed_uncertainty(ex: &x::Exchange, e: &x::Instance) -> Option<x::Instance> {
+    let x::Instance::Simple(r) = e else {
+        return None;
+    };
+    if r.name != "UNCERTAINTY_MEASURE_WITH_UNIT" {
+        return None;
+    }
+    let unit = r.params.get(1)?.as_ref_id()?;
+    if x::units::unit_factor(ex, unit).is_some() {
+        return None;
+    }
+    let mut r = r.clone();
+    r.params[1] = x::Param::Unset;
+    Some(x::Instance::Simple(r))
 }
 
 /// The unit `e` of no stated size with the pin's; `None` for anything else.
@@ -1394,6 +1426,8 @@ fn p21_units_of_no_stated_size() {
         (MM, turn, "#3,#6", "#3", (25.4, deg, Some(12.7))),
         // Only the uncertainty's.
         (wibble, RAD, "#7,#6", "#3", (1000.0, deg, Some(12.7))),
+        // The uncertainty's is not in the file: the pin reads it in the context's.
+        (MM, RAD, "#3,#6", "#99", (25.4, deg, Some(12.7))),
         // Beside one that reads: the pin keeps the last.
         (wibble, RAD, "#7,#3,#6", "#7", (25.4, deg, Some(500.0))),
         (wibble, RAD, "#3,#7,#6", "#7", (1000.0, deg, Some(500.0))),
@@ -1401,7 +1435,7 @@ fn p21_units_of_no_stated_size() {
         let text = small_part(length, angle, listed, unc);
         // The unit that the pin reads the geometry in, alone.
         let last = listed.replace("#7,#3", "#3").replace("#3,#7", "#7");
-        let stated = small_part(MM, RAD, &last, unc);
+        let stated = small_part(MM, RAD, &last, if unc == "#99" { "$" } else { unc });
         let name = format!("{length} {angle} {listed} {unc}");
         let pin = || pin_of(&text, &stated, context);
         let mut c = Corpus::default();

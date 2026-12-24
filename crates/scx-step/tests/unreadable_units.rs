@@ -14,9 +14,9 @@ use scx_num::error::ErrorKind;
 use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_p21::parse;
-use scx_p21::units::Units;
+use scx_p21::units::{UnitKind, Units};
 use scx_step::write::{Body, WriteOptions, write_bodies};
-use scx_step::{Import, MissingUnits, ReadOptions, StepError, import};
+use scx_step::{Import, ImportWarning, MissingUnits, ReadOptions, StepError, import};
 
 /// The length and plane angle units as scx writes them.
 const MM: &str = "(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.MILLI.,.METRE.))";
@@ -147,6 +147,152 @@ fn an_unreadable_length_unit_is_read_as_the_assumed_one_and_reported() {
         panic!("{:?}", i.read.report);
     };
     assert_eq!((assumed.units, assumed.which), (metres, LENGTH));
+}
+
+/// Written out again, the block read in an assumed unit states its size: it reads back without an
+/// assumption, a warning or a change of size.
+#[test]
+fn a_block_read_in_an_assumed_unit_is_written_in_a_readable_one() {
+    let text = block_with(MM, "( LENGTH_UNIT() NAMED_UNIT(*) WIBBLE_UNIT($,.METRE.) )");
+    let metres = Units {
+        len: 1000.0,
+        ang: 1.0,
+    };
+    let i = read(&text, &ReadOptions::default().assuming_units(metres)).unwrap();
+    let bodies = [Body::new("block", &i.built[0].body)];
+    let out = run(|cx| write_bodies("block", &bodies, &WriteOptions::default(), cx)).unwrap();
+    let back = read(&out.into_parts().0.text, &ReadOptions::default()).unwrap();
+    assert_volume(volume_of(&back), 6000.0 * 1e9);
+    assert_eq!(back.read.report.assumed, []);
+    assert_eq!(back.read.report.warnings, []);
+}
+
+/// What an importer that always assumes millimetres and radians, as SolidCraft's does, gets from
+/// `text`: the block at 6000 mm3 and the warnings of the read.
+fn assumed_mm_rad(text: &str) -> Vec<ImportWarning> {
+    let opts = ReadOptions::default().assuming_units(Units::default());
+    let i = read(text, &opts).unwrap();
+    assert_volume(volume_of(&i), 6000.0);
+    i.read.report.warnings
+}
+
+/// The one warning in `warnings`: the unit's id, its kind, the size assumed and what it says
+/// after the representation's name.
+fn unreadable(warnings: &[ImportWarning]) -> (u64, UnitKind, f64, String) {
+    let [
+        w @ ImportWarning::UnreadableUnit {
+            representation: Some(r),
+            unit,
+            kind,
+            size,
+        },
+    ] = warnings
+    else {
+        panic!("{warnings:?}");
+    };
+    let said = w.to_string();
+    let rest = said
+        .strip_prefix(&format!("representation #{r}: "))
+        .unwrap();
+    (*unit, *kind, *size, rest.to_owned())
+}
+
+/// The id of the entity written as `unit` in `text`.
+fn id_of(text: &str, unit: &str) -> u64 {
+    let (before, _) = text.split_once(&format!("={unit}")).unwrap();
+    before.rsplit_once('#').unwrap().1.parse().unwrap()
+}
+
+/// An assumed unit that stands in for one the file names is a warning, whatever makes the unit
+/// unreadable, so that an importer which always assumes a unit can tell its user (the pin's
+/// `units::length_unit_note` says the same of a length unit).
+#[test]
+fn an_assumed_length_unit_in_place_of_an_unreadable_one_is_a_warning() {
+    for unit in [
+        "( LENGTH_UNIT() NAMED_UNIT(*) WIBBLE_UNIT($,.METRE.) )",
+        "( CONTEXT_DEPENDENT_UNIT('block') LENGTH_UNIT() NAMED_UNIT(*) )",
+        "( LENGTH_UNIT() NAMED_UNIT(*) SI_UNIT($,.FURLONG.) )",
+        "( CONVERSION_BASED_UNIT('INCH',#9001) LENGTH_UNIT() NAMED_UNIT(*) );\n\
+         #9001=LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(25.4),#9002);\n\
+         #9002=( LENGTH_UNIT() NAMED_UNIT(*) WIBBLE_UNIT(.MILLI.,.METRE.) )",
+    ] {
+        let text = block_with(MM, unit);
+        let (id, kind, size, said) = unreadable(&assumed_mm_rad(&text));
+        assert_eq!(
+            (id, kind, size),
+            (id_of(&text, unit), UnitKind::Length, 1.0)
+        );
+        assert_eq!(
+            said,
+            format!(
+                "length unit #{id} states no size that can be read, so 1 mm per unit is assumed"
+            )
+        );
+    }
+}
+
+/// The same for the plane angle unit.
+#[test]
+fn an_assumed_plane_angle_unit_in_place_of_an_unreadable_one_is_a_warning() {
+    let unit = "( NAMED_UNIT(*) PLANE_ANGLE_UNIT() WIBBLE_UNIT($,.RADIAN.) )";
+    let text = block_with(RAD, unit);
+    let (id, kind, size, said) = unreadable(&assumed_mm_rad(&text));
+    assert_eq!((id, kind, size), (id_of(&text, unit), UnitKind::Angle, 1.0));
+    assert_eq!(
+        said,
+        format!(
+            "plane angle unit #{id} states no size that can be read, so 1 rad per unit is assumed"
+        )
+    );
+}
+
+/// No warning where every unit reads. An unreadable one beside one of its kind that reads is
+/// ignored, not assumed for, and the import names it.
+#[test]
+fn an_unreadable_unit_beside_a_readable_one_is_ignored_and_named() {
+    assert_eq!(assumed_mm_rad(&block()), []);
+    let mm = id_of(&block(), MM);
+    let beside = block_with(
+        &format!("#{mm}={MM};"),
+        &format!("#{mm}={MM};\n#9001=( LENGTH_UNIT() NAMED_UNIT(*) WIBBLE_UNIT($,.METRE.) );"),
+    );
+    let (list, with) = (
+        "GLOBAL_UNIT_ASSIGNED_CONTEXT((",
+        "GLOBAL_UNIT_ASSIGNED_CONTEXT((#9001,",
+    );
+    assert_eq!(beside.matches(list).count(), 1);
+    let text = beside.replace(list, with);
+    // The file's own unit is used, whatever the caller would assume.
+    let metres = Units {
+        len: 1000.0,
+        ang: 1.0,
+    };
+    for opts in [
+        ReadOptions::default(),
+        ReadOptions::default().assuming_units(metres),
+    ] {
+        let i = read(&text, &opts).unwrap();
+        assert_volume(volume_of(&i), 6000.0);
+        assert_eq!(i.read.report.assumed, []);
+        let [
+            w @ ImportWarning::IgnoredUnit {
+                unit: 9001,
+                kind: UnitKind::Length,
+                size: 1.0,
+                ..
+            },
+        ] = i.read.report.warnings.as_slice()
+        else {
+            panic!("{:?}", i.read.report.warnings);
+        };
+        assert!(
+            w.to_string().ends_with(
+                "length unit #9001 states no size that can be read and is ignored; another one the \
+                 file names is used (1 mm per unit)"
+            ),
+            "{w}"
+        );
+    }
 }
 
 /// The plane angle unit is read by the same rule.
