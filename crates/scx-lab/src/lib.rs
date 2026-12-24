@@ -18,6 +18,8 @@
 //! - [`law`] holds a variable round's radius law and the closed-form gate on its rails
 //!   (PF6354).
 //! - [`sheet`] makes open sheets and trims and splits by them (PF6665).
+//! - [`hollow`] shells and drafts bodies, their faces and a blend's edges picked by points
+//!   (PF7686).
 //! - [`json`] writes the results: keys sorted, floats shortest, no clock.
 //!
 //! Nothing in the kernel depends on this crate (layers.txt `[lab]`); it is its own workspace.
@@ -29,6 +31,7 @@ pub mod deviation;
 pub mod edges;
 pub mod extruded;
 pub mod gap;
+pub mod hollow;
 pub mod json;
 pub mod law;
 pub mod loft;

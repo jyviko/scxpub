@@ -33,6 +33,8 @@ scx-taper = { path = "../scx-taper" }
 # An edge's spline as its Bezier spans (PF7661, src/extruded.rs); a railed loft's rails and
 # one-curve sections (PF7396, src/railed.rs).
 scx-nurbs = { path = "../scx-nurbs" }
+# Shells and drafts (PF7686, `hollow`).
+scx-offset = { path = "../scx-offset" }
 # The lab's sweeps along lines, arcs, helices and splines (PF6366, src/swept.rs).
 scx-paths = { path = "../scx-paths" }
 # The case scripts' interpreter (MIT OR Apache-2.0, layers.txt [lab-external]). No default
