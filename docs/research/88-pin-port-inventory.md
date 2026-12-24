@@ -159356,7 +159356,7 @@ wall reaches the bottom, and on the round it stands still where the round leaves
   to the span. A sheet still not shown so refuses the blend.
 - Results (Sample, Full check, the cut and the round each made under Prove and under Sample; hole or round first, as drawn, turned and
   at x 2000): 5 to 9.9999, 9.999995, 10 and to 12 clean at the truth;
-  9.999985 and 9.99999, and 9.99998 turned, are refused (a wall 1e-5 to 2e-5 tall is left). The pin refuses 9.7 to 10.2.
+  9.999985 and 9.99999, and 9.99998 turned, were refused (a wall 1e-5 to 2e-5 tall is left; `PF7665` below cures all but 9.99999). The pin refuses 9.7 to 10.2.
 - sampled: `Owed::RimBetween` (35, pending) at `trace/rim.rs`; the nets stay `Owed::ChamferAlong`. retries: none. The part written beside a knot doubles until the sheet is regular.
 - slow-downs (instructions, op alone, against main 6666c0e414, the cut and the round made under Sample): Sample 1.19G to 1.33G at 5, 5.72G to
   6.45G at 9.9, 4.43G to 6.74G at 9.999, 4.52G to 7.27G at 9.9999 (1.61 times, the most), 6.31G to 6.78G at 10; 20.99G to 10.10G at 10.0001.
@@ -161557,3 +161557,30 @@ as written, or at the net's own knots, for one span's. One test each, run on the
 - **Open (PF8500).** The round hole's end itself, and a plate raised past a round boss in
   `direct::move_faces`: 71607.3009 for 72000, silent. Offset Face refuses that one. A leaning round hole passed by
   Offset Face is refused (PF8428's reading).
+
+## PF7665 as built (12-24): a hole's wall left a hair taller than the resolution
+
+`hole_rim_over_round` just short of 10: round the top's half the chamfer leaves the wall `10 - d` tall. At 9.999985, and at 9.99998 in a turned
+body, the wall was refused. It is taller than the resolution (1e-5), so it stands; nothing is snapped. Three causes, each its own:
+
+- **The far edge as a tool.** The sheet was cut by the floor with the wall's opening in it. The opening's edge runs 1.5e-5 under the foot
+  round half the rim, so where it crosses the sheet was not to be told (`EdgeSurface`). The sheet meets the wall only along its foot, so
+  the opening's edge cuts nothing the floor does not: the sheet is cut by the floor filled (`spent_wall::floor_filled`), for an
+  opening's floor only, not a boss's, and only where the loop taken out is proved an inner one: a tube's outer wall ends at its
+  floor's outer loop.
+- **An end a hair short of an edge.** The cut's end stood 6e-7 off the floor's circle, coming in at a slope of 0.03, so run on it meets the
+  circle 2e-5 further along: no meet, `Dangles`. In the uv imprint an open end that hangs in the face within the coincidence of an edge is now on
+  that edge (`landed`), as the plane's imprint has it. The curve's own end must reach the edge, and its image on the surface too.
+- **Boxes along the world's axes.** The wall's imprint tells two curves apart by boxes in space. In a turned body two curves 2e-5 apart
+  were told apart only over ranges as short as that (`Undecided`). The pair search runs in an analytic surface's local
+  coordinates (`at_home`).
+
+**A wall no taller than the resolution is none.** `spent_wall` took a wall as gone up to half the resolution and the net's bound; it is the resolution
+now, so from 9.9999901079 the blend builds without the wall, 9 faces, whichever way the body lies.
+
+- **Still refused:** 9.99999 to 9.9999901078. The chamfer's net is 1.08e-7 off its blend over the round, so there the wall reads as standing where it is
+  the resolution tall. Allowing the net's bound (2.4e-6) would take a wall 1.1e-5 tall. Asking the blend itself at stations was tried: it cured the band
+  less 9.99999 itself, whose NURBS twin then ran on until it was out of memory. Left out.
+- sampled: none new. retries: none.
+- Pin d917cbe37f, asked at 9.99998, 9.999985, 9.99999 and 10: `NoRoom`, and `BlendFailed` on the NURBS twins. Nothing was ported.
+- Open under Prove, as before: the body turned refuses 9.99998 to 9.99999 (`Rib`), and the check is undecided from 9.9999 on (`PF7791`).
