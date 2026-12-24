@@ -14,6 +14,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use scx_blend::{BlendAsk, Blended, Chamfer, InsertError, Overflow, RollWhy, Size, blend};
+use scx_bodyq::nurbs_twin_of;
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, NotHonoured, Scratch, Settings, WarningKind};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape, Entity, FaceId, Origin, UseGeom};
@@ -57,7 +58,11 @@ fn vol(b: &Brep) -> f64 {
 
 /// The cube of half side 10 about the origin and the ball of radius `r` about `c` in common.
 fn capped(r: f64, c: [f64; 3]) -> Brep {
-    under(Proofs::Prove, |cx| {
+    capped_under(Proofs::Prove, r, c)
+}
+
+fn capped_under(proofs: Proofs, r: f64, c: [f64; 3]) -> Brep {
+    under(proofs, |cx| {
         let corner = Frame::new(Point3::new(-10.0, -10.0, -10.0), Vec3::Z, Vec3::X).unwrap();
         let cube = scx_make::block(&corner, [mm(20.0); 3], cx).unwrap().body;
         let at = Frame::new(Point3::new(c[0], c[1], c[2]), Vec3::Z, Vec3::X).unwrap();
@@ -1206,6 +1211,64 @@ fn an_off_centre_balls_seams_end_at_corners() {
                 others.len() != 2 || others[0] == others[1],
                 "R {r} off by {c}: a vertex splits a line\n{}",
                 listed(out)
+            );
+        }
+    }
+}
+
+/// On nets: a ball's net is its ball and a cube face's its plane, read so once by certificate, and
+/// the body is the one built from the analytic faces, past the edges' end, at the touch and below
+/// it (rows PF6508, PF6451), whether the nets stay nets or are written as what they are.
+#[test]
+fn blends_on_nets_meet_as_on_the_ball_they_are() {
+    for (ask, r, s, truth, [faces, lines, corners]) in [
+        (round as Ask, 14.2, 1.5, 7_720.732_413_355, [20, 48, 30]),
+        (chamfer, 15.0, 2.0, 7_652.154_258_649, [12, 24, 14]),
+        (chamfer, 13.8, 1.0, 7_478.351_285_184, [20, 48, 30]),
+        (chamfer, 14.0, 1.0, 7_559.811_157_221, [20, 48, 30]),
+        (chamfer, touch(), 1.0, 7_612.480_663_415, [20, 48, 30]),
+        (round, touch(), 1.0, 7_712.815_612_454, [20, 48, 30]),
+        (round, touch(), 0.25, 7_720.063_541_951, [20, 48, 30]),
+        (round, 14.0, 1.0, 7_665.846_737_604, [20, 48, 30]),
+        (round, 13.4, 2.0, 7_378.600_553_305, [20, 48, 30]),
+        (chamfer, 14.1, 2.5, 7_125.115_509_699, [12, 24, 14]),
+    ] {
+        // written as what they are: once above the touch, once at it and twice below it
+        let both = [(14.2, 1.5), (touch(), 1.0), (14.0, 1.0), (14.1, 2.5)].contains(&(r, s));
+        for keep in [true, false].into_iter().take(1 + usize::from(both)) {
+            let what = format!("R {r} s {s} nets kept {keep}");
+            // made under Sample, as the blend is: the touch's rounds are refused on the nets of
+            // the body made under Prove (PF7874)
+            let b = capped_under(Proofs::Sample, r, [0.0; 3]);
+            let edges = all_of(&b);
+            let all: Vec<FaceId> = b.faces().map(scx_brep::Face::id).collect();
+            let b = nurbs_twin_of(&b, &all).unwrap().body;
+            let doc = Document::default();
+            let mut settings = Settings::new().with_proofs(Proofs::Sample);
+            settings.disable_geometry_promotion = keep;
+            let got = blend(
+                &b,
+                &[ask(edges.clone(), s)],
+                &mut Cx::new(&doc, &settings, &mut Scratch::new(), &Stop::new(), &NoTrace),
+            )
+            .unwrap_or_else(|e| panic!("{what}: {e}"));
+            holds(&got, truth, WITHIN, &edges, &what);
+            let out = &got.done.body;
+            assert_eq!(
+                [
+                    out.faces().count(),
+                    out.edges().count(),
+                    out.vertices().count()
+                ],
+                [faces, lines, corners],
+                "{what}:\n{}",
+                listed(out)
+            );
+            assert_eq!(
+                out.faces()
+                    .any(|f| matches!(f.surface(), Surface::Nurbs(_))),
+                keep,
+                "{what}: the nets"
             );
         }
     }

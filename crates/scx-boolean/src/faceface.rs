@@ -7517,6 +7517,10 @@ fn pairs<'o>(
             same_sphere([sa, sb], [face_a, face_b], [&ua, &ub], reach, budget)?
         {
             Found::shared(region)
+        } else if let Some(region) =
+            readings.one_ball(ops, [face_a, face_b], [&ua, &ub], reach, budget, stop)?
+        {
+            Found::shared(region)
         } else {
             if undecided(budget)?.is_none() {
                 continue;

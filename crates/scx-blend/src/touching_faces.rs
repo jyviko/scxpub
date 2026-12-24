@@ -486,7 +486,10 @@ pub(crate) fn plan(
             };
             // two rim circles of a ball: their rounds meet in a sharp line, continuous from the
             // smaller balls (decision D97, row PF6404), where the pin rolls the ball on
-            if crate::crease::rims_touch(body, v, body.resolution().approx().mm()).is_some() {
+            let tol = body.resolution().approx().mm();
+            let mut nets = crate::crease::Nets::default();
+            nets.read_beside(body, ends.iter().map(|x| x.edge), tol, budget, stop)?;
+            if crate::crease::rims_touch(body, &nets, v, tol).is_some() {
                 continue;
             }
             let Some(round) = round_at(body, v, &edges, radius, acc, budget, stop)? else {
