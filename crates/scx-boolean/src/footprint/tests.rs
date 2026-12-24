@@ -271,7 +271,7 @@ fn a_shelf_past_an_upright_step_is_in_the_film() {
 fn a_rod_is_read_over_all_the_film_can_reach() {
     let on = Surface::Plane(Plane::new(Frame::WORLD));
     let wall = Surface::Cylinder(rod(Point3::new(0.0, 0.0, 1.0), Vec3::X, 1.0, 0.0));
-    let band = 2e-5;
+    let band: f64 = 2e-5;
     let all = over([-50.0, -1.0, -1.0], [50.0, 1.0, 1.0]);
     // Each side of the rod's cap `band` high, over the length of 100.
     let half = (2.0 * band - band * band).sqrt();
