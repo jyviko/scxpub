@@ -158946,3 +158946,15 @@ A STEP solid whose spline top is split by an edge that needs its 5,000 control p
 - **Other edges.** Every fit was made both ways, with and without the joints: the 2,929 proved and 2,635 sampled fits of the difftest corpora are the same bit for bit, and of the STEP tests' 382 only five edges' fits differ, all long: 129 points for 126 on two (bounds 3.4e-6 to 2.2e-6 and 3.1e-6 to 1.7e-6), 763 for 1,535 on one (5.0e-6 to 5.2e-10), and the 5,000 and 20,000 point ones, refused before. No bound grew.
 - perf: the first 64 rounds of a fit that needs its joints.
 - sampled: none new. retries: none.
+
+
+## PF8289 as built (12-24): a weld takes fins out and names them
+
+- Case: two solids of one mesh that share a whole face corner for corner, boxes of 10 x 10 x 10 and 10 x 10 x 8. The shared face is there twice, wound opposite ways, so four triangles are on each side of it and `weld` refused the mesh. The pin builds it, 1800 mm3 (measured at PF8083, not run again here).
+- Now `weld` (`Facets::weld`, `levels_from_indexed_facets` and the STEP and helix callers with it) takes out every pair of triangles on the same three vertices that run them opposite ways (`scx_mesh::fins`, the pin's `remove_fins`), with the vertices nothing else is on. Of `f` triangles one way and `b` the other, `min(f, b)` pairs go; a triangle given twice the same way stays, for the manifold check to refuse.
+- Contract: a mesh's triangles are the soup's in order, all but the pairs `TriMesh::fins` lists by soup index. The manifold and winding checks run on what is left, unchanged, and a refusal names a triangle by its soup index. A soup without fins gives the mesh it gave. A soup of nothing but fins gives a mesh with no triangles, which `reconstruct` refuses as `Empty`.
+- `weld_without_repeats` does the same before it looks for repeats. This goes beyond the pin, whose mesh reduction refuses a reversed twin (`check_duplicate`): the two welds must agree on one soup.
+- `reconstruct` says so on its result: `WarningKind::FinsRemoved` with the count. The STL and STEP mesh readers return a bare `TriMesh` and have no warnings; there `TriMesh::fins` is the place to look.
+- Not covered: a shared face the two solids divide into triangles differently has no equal triangles, so no fins, and is refused as before.
+- sampled: none. retries: none. slow-downs: one counting sort of the triangles in every weld.
+- Tests: scx-mesh `weld::a_fin_is_taken_out_and_named` (the pin's tetrahedron), `weld::a_mesh_still_bad_without_its_fin_is_refused_by_its_place_in_the_soup`, `joined::boxes_that_share_a_whole_face_are_one_box`, `joined::a_mesh_of_nothing_but_fins_is_refused_as_empty`, `repeats::a_reversed_twin_is_not_a_repeat` (was refused as `Winding`).

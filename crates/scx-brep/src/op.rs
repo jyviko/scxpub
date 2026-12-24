@@ -1502,6 +1502,13 @@ pub enum WarningKind {
         /// What of the part ends there.
         what: Ended,
     },
+    /// The mesh a body was made from listed triangles in pairs on the same three corners, wound
+    /// opposite ways, as two solids that share a whole face do. Such a pair bounds nothing and
+    /// was left out (row `PF8289`). One for the mesh; the entity is the outside region.
+    FinsRemoved {
+        /// How many pairs.
+        pairs: usize,
+    },
 }
 
 /// What ends short ([`WarningKind::EndedShort`]).
