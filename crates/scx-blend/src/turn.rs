@@ -1857,6 +1857,15 @@ pub(crate) fn net_side_turn(
     let (sa, da) = net_of(fa)?;
     let da = toward_end(&da, a.2, 0.25).ok_or_else(|| CornerError::NotNet { edge: fa.lead() })?;
     let sa = widen(&sa, da).ok_or_else(|| CornerError::NotNet { edge: fa.lead() })?;
+    // a net run on more than once round its closed spine is read over the turn about its side
+    // rail's end here, as [`net_mitre`] reads it (row `PF1992`): each point of the mitre has a
+    // second place on it a turn away, and the rib's pcurve was read there while the rails
+    // were trimmed here
+    let side_end = |r: &FaceRail, k: usize| {
+        r.on_blend
+            .point(if k == 0 { r.over.min() } else { r.over.max() })
+    };
+    let da = in_spines_turn(fa, da, side_end(a1, a.2), res.zone().mm());
     // a second net (row `PF4342`) widened toward its end as the first is; an analytic face
     // read past its box
     let (sb, db) = if fb.exact.is_none() {
@@ -1865,7 +1874,7 @@ pub(crate) fn net_side_turn(
             toward_end(&db, b.2, 0.25).ok_or_else(|| CornerError::NotNet { edge: fb.lead() })?;
         (
             widen(&sb, db).ok_or_else(|| CornerError::NotNet { edge: fb.lead() })?,
-            db,
+            in_spines_turn(fb, db, side_end(b1, b.2), res.zone().mm()),
         )
     } else {
         let end = if b.2 == 0 {
