@@ -159365,9 +159365,11 @@ The NURBS twin of the body above was refused as too large where its plain body b
   read `Surface::pole_lines`, which lists none for a net.
 - **As built** (`past_a_pole`). On a net a side is a pole where `Surface::collapsed_side` has it one point: from every control point of
   that side, to the proved bound of their own rounding, no sampling and no tolerance. Any of the four sides. The net is not read as a
-  sphere. The rule only leaves a section unjudged, as on the exact sphere, so it can add no refusal.
+  sphere. A side that is one point does not say that the normal turns over past it; a solve that ends there is unreliable evidence for a
+  cut, and that is all the rule rests on: the section is left unjudged, as on the exact sphere.
+- **Not seen** (owed with `BandCutSections`): a cut whose only sections land past a pole. The control below does not cover it.
 - **A real cut beside a pole is still found**: a bridge over a slot with the pole in the middle of its top, on the sphere and on its net, in
-  both modes, refused at 5 and not at 3 (`a_band_that_cuts_beside_a_sphere_s_pole_is_found_on_its_net_too`).
+  both modes, refused as too large at 5 and not at 3, where it does not ask that the round builds (`a_band_that_cuts_beside_a_sphere_s_pole_is_found_on_its_net_too`).
 - **Measured** (the net, promotion off, Sample, import check, the sphere's seam at 0, 30, 45, 90, 135, 180, 225 and 270, twelve sizes from 2 to 10.04), on
   PF7410 as merged: 53 of 96 built without the rule, 74 with it, none lost and none refused as too large; the plain body builds 89. Before
   PF7410 was merged, on its earlier commits: 55 and 76. There, full check clean at seam 0 r 9 and seam 90 r 6 in both modes, and seam 0 r 8 in

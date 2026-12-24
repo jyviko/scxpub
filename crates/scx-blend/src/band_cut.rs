@@ -316,9 +316,10 @@ fn kept_across(body: &Brep, s: &Sections, all: &[Sections]) -> [Option<f64>; 2] 
 /// domain already names, reached as another root of the ball's equations (on the knife-tip
 /// loop, the ball on the sphere's far side, its centre `R + r` from the sphere's centre where
 /// the round's balls stand at `R - r`). On a cone they run past the apex onto the other
-/// nappe, a separate sheet the face never reaches. A net's pieces continued past such a side
-/// pass through its point the same way, the partial along the side changing sign there and the
-/// normal with it. Either way the ball is not one of the face's. Ends that do not collapse (a
+/// nappe, a separate sheet the face never reaches. Either way the ball is not one of the face's.
+/// Of a net, that a side is one point does not say how its pieces run on past it, nor that the
+/// normal turns over there: a solve that ends past that side is unreliable evidence for a cut,
+/// and the section is left unjudged ([`Owed::BandCutSections`]). Ends that do not collapse (a
 /// NURBS patch's edge) are not read: past them the surface's continuation is a fair extension
 /// of the face, as T-4812's reach test reads it.
 fn foot_past_a_pole(body: &Brep, c: &Ball) -> bool {
