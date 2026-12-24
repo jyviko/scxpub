@@ -370,6 +370,62 @@ fn two_rulings_near_one_another_are_not_one() {
     }
 }
 
+/// The half tube of radius 10 about the origin, `y >= 0`, as a net with a knot at its top.
+fn half_tube(z: [f64; 2]) -> (NurbsSurface<3>, Extent2d) {
+    use scx_num::frame::{Frame, Sense};
+    use scx_num::units::Length;
+    let c =
+        scx_surface::Cylinder::new(Frame::WORLD, Length::from_mm(10.0), Sense::Forward).unwrap();
+    let e = Extent2d::from_bounds(0.0, z[0], 10.0 * PI, z[1]).unwrap();
+    (c.to_nurbs(&e).unwrap(), e)
+}
+
+/// A flat dips into a round of radius 10 by a little more than the tolerance: the two rulings at
+/// `x = +-sqrt(2 r d - d^2)`, 0.028 apart and more, each crossed at a tenth of a degree or so, are
+/// two. By no more than the tolerance it touches, once.
+#[test]
+fn a_shallow_dip_has_two_crossings() {
+    let z = [0.0, 8.0];
+    let mut rounds = vec![half_tube(z)];
+    // in one span, the top on its middle or beside it
+    for [t0, t1] in [[0.25, 0.75], [0.2, 0.7], [0.3, 0.8], [0.31, 0.62]] {
+        rounds.push((arc(0.0, [10.0, 10.0], [t0 * PI, t1 * PI], z), whole()));
+    }
+    for (i, (tube, te)) in rounds.iter().enumerate() {
+        for half in [12.0, 5.0, 0.7] {
+            for d in [
+                0.0, 2e-6, 9e-6, 1.01e-5, 1.1e-5, 1.3e-5, 1.6e-5, 2e-5, 2.5e-5, 3e-5, 1e-3,
+            ] {
+                let line = [[-half, 10.0 - d, 0.0], [half, 10.0 - d, 0.0]];
+                let flat = polyline(&line, [0.0, 0.0, 8.0]);
+                for swap in [false, true] {
+                    let got = if swap {
+                        pair(&flat, &over(&flat), tube, te, TOL, TOL)
+                    } else {
+                        pair(tube, te, &flat, &over(&flat), TOL, TOL)
+                    };
+                    let name = format!("round {i}, half {half}, dip {d:e}, swapped {swap}");
+                    let Some(Intersection::Pieces { curves, points }) = got else {
+                        panic!("{name}: {got:?}");
+                    };
+                    assert!(points.is_empty(), "{name}");
+                    let mut xs: Vec<f64> = curves
+                        .iter()
+                        .map(|c| c.curve.point(c.span.min()).x)
+                        .collect();
+                    xs.sort_by(f64::total_cmp);
+                    let at = (20.0 * d - d * d).sqrt();
+                    let want = if d <= TOL { vec![0.0] } else { vec![-at, at] };
+                    assert_eq!(xs.len(), want.len(), "{name}: {xs:?} for {want:?}");
+                    for (x, w) in xs.iter().zip(want) {
+                        assert!((x - w).abs() < 1e-6, "{name}: {xs:?} for {w}");
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// The second of two branches over one point turns back at a corner on the flat wall, which it
 /// touches and does not cross: the first branch's crossing there does not answer for it.
 #[test]

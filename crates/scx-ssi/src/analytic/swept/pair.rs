@@ -24,16 +24,20 @@
 //!   approach within the tolerance is that meeting's own neighbourhood; or
 //! - they bend apart from a touch: both are graphs over one direction `d`, `h` the difference
 //!   of their heights, and the interval enclosure of `h''` has one sign, so `h` has one
-//!   extremum and what lies within the tolerance beside it is one stretch about it.
+//!   extremum. Where that is within the tolerance, what is so near beside it is one stretch about
+//!   it, a touch, though `h` may have two zeros there. Where it is not, `h` falls or rises over
+//!   each side of it, and a side with both signs has one zero, a crossing.
 //!
 //! A crossing is the zero of `F` or, where a profile ends short of the other by no more than
 //! the tolerance, the nearest approach at that end. A touch is the extremum of `h` where it is
-//! no more than the tolerance (the rule of [`super`]: the surfaces part there by no more), or the
+//! no more than the tolerance (the rule of [`super`]: the surfaces part there by no more), a zero
+//! of `h` past an extremum that is more (two crossings within the tangent angle, however near one
+//! another; their contact is `Tangent`, by the angle), or the
 //! end of a piece that near and within the tangent angle; two profiles that end where they
 //! meet, one either side, meet there alone whatever `h''` is. A pair with neither is halved. What
 //! is left undecided at [`MIN_SPLIT`] or after [`HALVINGS`] falls through to the general
-//! method: profiles that run together or cross within the tangent angle, and one that touches
-//! the other at its own corner. So do walls of more than [`MAX_PIECES`] spans or [`MAX_PAIRS`]
+//! method: profiles that run together, or cross within the tangent angle and are not proved to
+//! bend apart, and one that touches the other at its own corner. So do walls of more than [`MAX_PIECES`] spans or [`MAX_PAIRS`]
 //! pairs of them, and a window its own parameters cannot be halved in.
 //!
 //! # One meeting found twice
@@ -118,6 +122,19 @@ impl Piece {
     }
 }
 
+/// How a meeting is placed, the surest first.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Place {
+    /// The extremum of a touch.
+    Extremum,
+    /// A piece's end no further than the tolerance from one.
+    Level,
+    /// A zero.
+    Zero,
+    /// A piece's end within the tolerance, the meeting itself there or past it.
+    End,
+}
+
 /// Where the profiles meet.
 #[derive(Clone, Copy)]
 struct Meet {
@@ -127,10 +144,24 @@ struct Meet {
     gap: f64,
     contact: Contact,
     /// How far along the profiles another meeting is this one again, found from another pair:
-    /// the tolerance about one placed at its zero or extremum; about one at a piece's end, the
-    /// longest stretch within the tolerance it can lie on.
+    /// the tolerance about one placed; about one at a piece's end, the longest stretch within
+    /// the tolerance it can lie on.
     reach: f64,
-    placed: bool,
+    /// That about a touch's extremum, of which a zero beside it is part.
+    stretch: f64,
+    place: Place,
+}
+
+impl Meet {
+    /// How far off `k` this one may be `k` again. Two zeros are two crossings, unless both are
+    /// beside one extremum within the tolerance.
+    fn reach_to(&self, k: &Self) -> f64 {
+        if k.place <= Place::Level {
+            self.stretch
+        } else {
+            self.reach
+        }
+    }
 }
 
 /// A meeting with the profiles' points and derivatives there, and the sines between them on
@@ -452,7 +483,7 @@ impl View {
             |x: &Meet, y: &Meet| (x.at[0].total_cmp(&y.at[0])).then(x.at[1].total_cmp(&y.at[1]));
         found.sort_by(|(x, _), (y, _)| {
             let (x, y) = (&x.meet, &y.meet);
-            (y.placed.cmp(&x.placed))
+            (x.place.cmp(&y.place))
                 .then(x.gap.total_cmp(&y.gap))
                 .then(along(x, y))
         });
@@ -463,7 +494,8 @@ impl View {
             }
             for (k, s) in &mut kept {
                 let [p, q] = [m.points[0], k.points[0]].map(|p| self.flat(p));
-                if (p - q).length() > m.meet.reach {
+                let reach = m.meet.reach_to(&k.meet);
+                if (p - q).length() > reach {
                     continue;
                 }
                 let apart = t[0].max(s[0]) - t[1].min(s[1]) > self.tol;
@@ -471,7 +503,9 @@ impl View {
                     .iter()
                     .zip(s.iter())
                     .all(|(x, y)| (x - y).abs() <= self.tol);
-                let beside = self.beside(a, 0, &m, k).zip(self.beside(b, 1, &m, k));
+                let beside = self
+                    .beside(a, 0, &m, k, reach)
+                    .zip(self.beside(b, 1, &m, k, reach));
                 if alike && beside.is_some_and(|(x, y)| x.max(y) <= self.tol) {
                     k.sines.extend(m.sines);
                     if !k.holds() {
@@ -492,10 +526,10 @@ impl View {
     /// How far along the sweep the profile of `c`, operand `i`, leaves `k` on its way there from
     /// `m`, straight or over its seam where it is closed; `None` where it does not stay beside
     /// `k` seen along the sweep.
-    fn beside(&self, c: &Wall, i: usize, m: &Found, k: &Found) -> Option<f64> {
+    fn beside(&self, c: &Wall, i: usize, m: &Found, k: &Found, reach: f64) -> Option<f64> {
         let get = |f: &Found| Some((*f.meet.at.get(i)?, *f.points.get(i)?));
         let ((p, _), (q, o)) = (get(m)?, get(k)?);
-        let far = 2.0 * (m.meet.reach + self.tol);
+        let far = 2.0 * (reach + self.tol);
         // the stretch lies in the hull of its points
         let near = |lo: f64, hi: f64| -> Option<f64> {
             if lo >= hi {
@@ -624,16 +658,18 @@ impl View {
             let (gap, sine) = (f.length(), self.sine(dg, dh).abs());
             if gap <= self.tol && sine > 0.0 && best.is_none_or(|m| gap < m.gap) {
                 let placed = gap <= self.w;
+                let reach = if placed {
+                    self.tol
+                } else {
+                    2.0 * self.tol / sine
+                };
                 best = Some(Meet {
                     at,
                     gap,
                     contact: Contact::Transversal,
-                    reach: if placed {
-                        self.tol
-                    } else {
-                        2.0 * self.tol / sine
-                    },
-                    placed,
+                    reach,
+                    stretch: reach,
+                    place: if placed { Place::Zero } else { Place::End },
                 });
             }
         }
@@ -696,38 +732,59 @@ impl View {
                 gap: left.0.abs(),
                 contact: Contact::Tangent,
                 reach: 2.0 * self.tol,
-                placed: false,
+                stretch: 2.0 * self.tol,
+                place: Place::End,
             });
         }
         let least = (bend_a - bend_b).mig();
         if least.is_nan() || least <= 0.0 {
             return None;
         }
-        let flat = |(h, s, at): (f64, f64, [f64; 2]), placed: bool| Meet {
+        let stretch = 4.0 * (self.tol / least).sqrt();
+        let flat = |(h, s, at): (f64, f64, [f64; 2]), place: Place| Meet {
             at,
             gap: h.abs(),
             contact: Contact::Tangent,
-            reach: if placed {
-                self.tol
-            } else {
-                4.0 * (self.tol / least).sqrt()
+            reach: match place {
+                Place::Extremum => self.tol,
+                Place::Level => 2.0 * self.tol,
+                // two pieces that share it place it as near as the slope lets the slack
+                Place::Zero => self.tol.max(4.0 * self.w / s.abs()).min(stretch),
+                Place::End => stretch,
             },
-            placed: placed || s == 0.0,
+            stretch: match place {
+                Place::Extremum => self.tol,
+                Place::Level => 2.0 * self.tol,
+                Place::Zero | Place::End => stretch,
+            },
+            place,
         };
         if left.1 * right.1 < 0.0 {
             let slope = |t: f64| read(t).map(|r| r.1);
             let found = read(super::root(&slope, lo, hi)?)?;
-            return (found.0.abs() <= self.tol).then(|| flat(found, true));
+            return (found.0.abs() <= self.tol).then(|| flat(found, Place::Extremum));
         }
+        // an extremum at a cut may show its slope's change on neither side of it
+        let level =
+            |r: &(f64, f64, [f64; 2])| r.0.abs() <= self.tol && r.1.abs() <= least * self.tol;
+        if let Some(end) = [left, right].into_iter().find(level) {
+            return Some(flat(end, Place::Level));
+        }
+        // `h` runs one way from here on
         let (near, far) = if left.0.abs() <= right.0.abs() {
             (left, right)
         } else {
             (right, left)
         };
-        // past `near` the pieces may still cross
-        let through = near.0.abs() > self.w && near.0 * far.0 < 0.0;
-        let square = near.1.abs() > TANGENT_SINE;
-        (near.0.abs() <= self.tol && !through && !square).then(|| flat(near, false))
+        let (at, place) = if near.0.abs() <= self.w {
+            (near, Place::Zero)
+        } else if near.0 * far.0 < 0.0 {
+            let height = |t: f64| read(t).map(|r| r.0);
+            (read(super::root(&height, lo, hi)?)?, Place::Zero)
+        } else {
+            (near, Place::End)
+        };
+        (at.0.abs() <= self.tol && at.1.abs() <= TANGENT_SINE).then(|| flat(at, place))
     }
 
     /// The parameter in `r`, over which `c` is a graph over `d`, whose point stands at `t` along
