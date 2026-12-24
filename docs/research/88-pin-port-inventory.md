@@ -154864,3 +154864,26 @@ Cases are NURBS twins with geometry promotion off, unless said otherwise: no fac
 - sampled: none. retries: none. slow-downs: one distance per kept piece of an edge between two points; the rest only for one so short. Not measured.
 - Tests: scx-boolean `tests/piece_at_curved_end.rs` and `faceface::one_strip_tests`, `src/tests/short_cut.rs` (wide vertices: its two cuts are lost if the widest
   record is lent), scx-make `tests/cut_across_a_neck.rs`.
+
+## PF7618 (first group), PF7857, PF7919 (plates) as built (12-24): a polygon face taken whole at its limit
+
+- Every edge of a flat polygon face blended at exactly the size that takes the face whole: the top of a 30 x 20 block at 10, of a 30 x 30
+  block at 15, one side of a 40 x 20 x 10 plate at 5. The face is then a point or a segment, and the blends meet at an apex or along a
+  ridge. scx refused the size or failed at the corner; within 1e-5 under it, some rounds came back with two vertices in one place
+  (`VertexNotManifold`, PF7857).
+- The pin's `solidcore_ops::blend::taken_whole::at_limit_apart` (#34897, #34947) runs after its session refuses. Here
+  `taken_whole::taken_whole` decides it first, from the face's own bound: every face taken is within the edges' accuracy of its bound, none is past it, and
+  the blends meet only at mitres (`mitred`: one size, straight convex edges, each end three edges with two of them asked and the
+  third convex). `insert::blend_at_limit` then blends each edge alone, at the bound itself, and intersects the bodies.
+- The size built is the bound. A size within the accuracy under it leaves a strip narrower than the section tolerance, which no body
+  holds; that strip is what made the unsound bodies.
+- Refused as before: a size past the bound, a face with an inside corner (a plus: a blend alone ends at that corner, so the intersection
+  would keep a wedge there; the pin refuses it too), unequal sizes, swept turns and setbacks.
+- Nets: `flat_corner::nets` puts a net that is a plane on its plane where the picked bands overlap (PF7483). It now does so where they meet
+  within the accuracy too. With geometry promotion disabled no net is read as a plane, so those are refused as before.
+- `taken_whole.rs` expected a chamfer of 5 round the top of a 10 cube to be refused. It builds now, as at the pin.
+- Closed forms, never a kernel's answer: chamfers `L W H - s^2 (L + W) + 4 s^3 / 3`; rounds the integral of the section over the height
+  (`rounded_top`); both plates (6916.6667, 7511.43058); a hexagon and a triangle, a pyramid on a prism. Tests: `taken_at_limit`.
+
+sampled: none. retries: none.
+slow-downs: none on what built before; the cases above were refused. One blend an edge and one Boolean an edge but the first.

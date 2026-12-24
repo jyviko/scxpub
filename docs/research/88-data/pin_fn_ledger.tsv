@@ -45606,7 +45606,7 @@ solidcore_ops::blend::ball_filled::build	solidcore-ops	blend/ball_filled.rs	22	3
 solidcore_ops::blend::ball_filled::ball_filled	solidcore-ops	blend/ball_filled.rs	67	62	ops	unmapped			PI-ledger	new at pin c72e97cac7 (repin-c30)
 solidcore_ops::blend::carry_on::fills_behind_other	solidcore-ops	blend/carry_on.rs	207	21	ops	unmapped			PI-ledger	new at pin c72e97cac7 (repin-c30)
 solidcore_ops::blend::round_into_wall::separate_square_runs	solidcore-ops	blend/round_into_wall.rs	246	45	ops	unmapped			PI-ledger	new at pin c72e97cac7 (repin-c30)
-solidcore_ops::blend::taken_whole::at_limit_apart	solidcore-ops	blend/taken_whole.rs	67	165	ops	unmapped			PI-ledger	new at pin c72e97cac7 (repin-c30)
+solidcore_ops::blend::taken_whole::at_limit_apart	solidcore-ops	blend/taken_whole.rs	67	165	ops	ported	scx_blend::taken_whole::mitred; scx_blend::insert::blend_at_limit		PI-ledger	PF7618, PF7857 (12-24): decided from the face before the blend, not after a refused session; at the limit's own size, each blend alone, intersected (tests/taken_at_limit.rs)
 solidcore_ops::blend::ConcaveTrim::off_seams	solidcore-ops	blend.rs	1445	4	ops	unmapped			PI-ledger	new at pin c72e97cac7 (repin-c30)
 solidcore_ops::blend::chain_as_one	solidcore-ops	blend.rs	2944	44	ops	unmapped			PI-ledger	new at pin c72e97cac7 (repin-c30)
 solidcore_ops::blend::tolerance_try	solidcore-ops	blend.rs	4229	5	ops	unmapped			PI-ledger	new at pin c72e97cac7 (repin-c30)
