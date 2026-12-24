@@ -322,7 +322,8 @@ fn a_wall_moved_under_a_ball_runs_on_to_it_wherever_its_poles_are() {
 /// is: across the rim, along it, and away from it. No shell, so nothing is tried a second time.
 #[test]
 fn a_wall_moved_to_a_rim_beside_the_ball_s_pole_runs_on_to_it() {
-    let want = PI * (16.0 * 13.0 + 50.0 - (75.0 - 9.0));
+    // the rod up to 13, and over it the ball's part above that height
+    let want = PI * (16.0 * 13.0 + 250.0 / 3.0 - 66.0);
     let mut found = Vec::new();
     // how far the pole is over the plane of the rim; it is 5/4 of that from the rim itself
     for over in [0.0, 3.2e-6, 4.8e-6, 6.4e-6, 8e-6, 1.6e-5, 8e-5, 8e-4] {
