@@ -3138,7 +3138,7 @@ fn turned_sides(b: &Brep) -> Vec<Vec<usize>> {
     };
     let normal = |u: scx_brep::Use<'_>, f: f64| {
         let UseGeom::Pcurve { curve, interval } = u.geom() else {
-            panic!("a side with no pcurve");
+            unreachable!("a side with no pcurve");
         };
         let at = curve.point(interval.min() + f * (interval.max() - interval.min()));
         let above = [scx_nurbs::Approach::Above; 2];

@@ -2737,7 +2737,7 @@ mod tests {
     /// 2^-30: the line across it keeps its bump, though every even sample of the line misses it.
     #[test]
     fn a_line_s_image_keeps_a_piece_however_short() {
-        let h = 2.0_f64.powi(-30);
+        let h = 1.0 / f64::from(1 << 30);
         let mut ku = vec![0.0; 4];
         ku.extend((1..=5).map(|k| f64::from(k) * h));
         ku.extend([1.0; 4]);

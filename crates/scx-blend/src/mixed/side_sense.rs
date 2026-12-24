@@ -111,7 +111,7 @@ impl Piece {
         while let (Some(&a), Some(&b)) = (row.first(), row.last()) {
             low.push(a);
             high.push(b);
-            row = row.windows(2).map(|w| (w[0] + w[1]) * 0.5).collect();
+            row = between(&row, 0.5);
         }
         high.reverse();
         let mid = 0.5 * (self.from + self.to);
@@ -130,10 +130,7 @@ impl Piece {
         let f = (t - self.from) / (self.to - self.from);
         let mut row = self.field.clone();
         while row.len() > 1 {
-            row = row
-                .windows(2)
-                .map(|w| w[0] * (1.0 - f) + w[1] * f)
-                .collect();
+            row = between(&row, f);
         }
         let d = row.first()?.dot(normal(support, pc, t)?);
         (d.abs() > self.floor).then_some(d > 0.0)
@@ -151,6 +148,15 @@ impl Piece {
             .iter()
             .all(|c| c.dot(axis) + self.floor >= c.length() * sin)
     }
+}
+
+/// One step of de Casteljau: the points at `f` between each point of `row` and the next.
+fn between(row: &[Vec3], f: f64) -> Vec<Vec3> {
+    let next = row.iter().skip(1);
+    row.iter()
+        .zip(next)
+        .map(|(&a, &b)| a * (1.0 - f) + b * f)
+        .collect()
 }
 
 /// The patch's field along `side` on each of its knot pieces, in order. The side's row of
@@ -181,7 +187,7 @@ fn pieces(net: &NurbsSurface<3>, side: usize) -> Option<Vec<Piece>> {
         points.nrows()
     }
     .checked_sub(1)?;
-    let (edge, next) = if side % 2 == 0 {
+    let (edge, next) = if side.is_multiple_of(2) {
         (0, 1)
     } else {
         (last, last.checked_sub(1)?)
@@ -199,7 +205,11 @@ fn pieces(net: &NurbsSurface<3>, side: usize) -> Option<Vec<Piece>> {
     for ((ends, p), q) in edge.brk.windows(2).zip(&edge.seg).zip(&next.seg) {
         let &[from, to] = ends else { return None };
         let point = |c: &[f64; 4]| Vec3::new(c[0], c[1], c[2]);
-        let along: Vec<Vec3> = p.windows(2).map(|w| point(&w[1]) - point(&w[0])).collect();
+        let along: Vec<Vec3> = p
+            .iter()
+            .zip(p.iter().skip(1))
+            .map(|(a, b)| point(b) - point(a))
+            .collect();
         let into: Vec<Vec3> = p.iter().zip(q).map(|(a, b)| point(b) - point(a)).collect();
         let most = |v: &[Vec3]| v.iter().map(|x| x.length()).fold(0.0_f64, f64::max);
         let size = p
@@ -228,7 +238,7 @@ fn cross(a: &[Vec3], b: &[Vec3]) -> Option<Vec<Vec3>> {
         for (j, y) in b.iter().enumerate() {
             let share = choose(m, i) * choose(n, j) / choose(m + n, i + j);
             let c = out.get_mut(i + j)?;
-            *c = *c + x.cross(*y) * share;
+            *c += x.cross(*y) * share;
         }
     }
     Some(out)
