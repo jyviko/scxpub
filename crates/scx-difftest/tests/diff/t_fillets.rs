@@ -4150,7 +4150,7 @@ fn the_size_named_beside_the_bore_s_strip_builds() {
 /// (`trace::centre::mitre`), and the run on it is closed form (`closed::mitre`, slice 2):
 /// each rail the spine's affine image, so `R` just below `r` (`pt-2b540f49`, `pt-c8f98506`)
 /// no longer marches toward the seam's vanishing top. Each builds the pin's volume and counts,
-/// a solid with no Full-check finding and no owed tag; the check leaves the two legs' cylinders against the
+/// a solid with no Full-check finding, owing only its net's floor spans (row PF8087); the check leaves the two legs' cylinders against the
 /// seam's net round undecided (the general intersector refuses a procedural operand), row
 /// PF2335, except where the corner pole read decides them (PF2643, below).
 #[expect(

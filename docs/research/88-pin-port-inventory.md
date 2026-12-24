@@ -160014,6 +160014,9 @@ both rails have closed forms on their supports nothing was said.
   that states no length and only a debt now stays where the exact form records nothing; no record is replaced. Read in the code, one other place writes such a
   record on a use: `direct/end/flat/ring.rs`, which hands a removed rim's debt to the uses left. A debt that states a length is still dropped there (open).
 - **Recorded rows.** Twelve pin-test rounds go from built to built, sampled, owing `NetSpanFloor`, `pt-943d237ce58ecd78#0` among them, whose sampled gap is at the tolerance.
+  Seven of them have a test of their own (`a_round_over_the_pin_s_spline_mitre_seam_...`), which now expects the debt.
+- **Outside the corpora.** The tee of two pipes of radius 8 (`closing_on_a_seam`): the round at 0.25, 1 and 2 owes it at all six placements of the seams,
+  once on each rail. Its spans were as unproved before; nothing said so.
 - **Limit.** A cut that takes both rails and leaves a piece of the round leaves nothing said on it.
 - sampled: no new tag; `NetSpanFloor`, pending. retries: none. perf: one walk over each made net's spans.
 - Test: `elbow_halves` `a_net_left_at_the_floor_says_so_and_changes_no_later_answer`.
