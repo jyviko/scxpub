@@ -57,7 +57,7 @@ use crate::cells::{Labels, Membership, Rule};
 use crate::classify::material_back;
 use crate::error::{BooleanDefect, BooleanError, BooleanRefusal, NurbsSite};
 use crate::faceface::{Coincidence, FaceFace, Lying};
-use crate::film::NetFilms;
+use crate::film::{NetFilms, NetRead};
 use crate::geom::{Operands, Side, nurbs_at, surface_foot};
 use scx_ssi::analytic::Contact;
 
@@ -439,9 +439,9 @@ pub(crate) fn thin_at_contacts(
                 if walled && !whole {
                     continue;
                 }
-                let depth = if let Some(depth) = net.filter(|_| whole) {
+                let depth = if let Some(net) = net.filter(|_| whole) {
                     // These pieces' alone: nothing is held for the pair ([`Thin::depths`]).
-                    depth
+                    net.bound
                 } else if whole {
                     let depth = pair_depth(ops, faces, side);
                     if side.is_some() {
@@ -2317,6 +2317,26 @@ pub(crate) fn may_lose(
         }))
 }
 
+/// Whether a film between a coincident pair, its normals agreeing or not (`same`), would be a
+/// solid between two voids of the selection on either side: what the build leaves out where it
+/// makes the pair one place. By the cells alone: a kept face elsewhere of the film's kind settles
+/// whether that is refused ([`lost_sliver`]'s `kept`), never whether something is left out.
+pub(crate) fn leaves_out(
+    ops: Operands<'_>,
+    [fa, fb]: [FaceId; 2],
+    same: bool,
+    rule: &Rule<'_>,
+    labels: Labels<'_>,
+) -> Result<bool, BooleanError> {
+    let front_back = labels.face_cells(ops.a, fa)?;
+    let b_back = material_back(ops.b, fb)?;
+    Ok([1.0, -1.0].into_iter().any(|s| {
+        let [below, between, above] =
+            slab(labels, front_back, b_back, s, same).map(|m| (rule.solid)(m));
+        between && !below && !above
+    }))
+}
+
 /// Where a coincident pair is asked, in `a`'s parameters: at its first polygon ([`across`],
 /// the two faces the `same` surface or not), or at the points known beside a region with no
 /// outline of its own.
@@ -2509,7 +2529,7 @@ fn lost_sliver(
     at: Point3,
     asked: Asked,
     pair: bool,
-    (film, net): (f64, Option<f64>),
+    (film, net): (f64, Option<NetRead>),
     leans: bool,
     rule: &Rule<'_>,
     labels: Labels<'_>,
@@ -2631,12 +2651,17 @@ fn lost_sliver(
         let owner = walls.into_iter().flatten().next();
         let single = owner
             .filter(|m| m.bits().is_power_of_two() && walls.into_iter().flatten().all(|w| w == *m));
+        // A net's bound is only from above, so it says how thick the film may be, not that there
+        // is one: there is where the nets stand apart past the feet's rounding, here or inside
+        // their pieces ([`crate::film`]); else they are in contact, read as `Within` below.
         let read = face_b
             .bounding_box()
             .and_then(|x| film_bound(face_a.surface(), face_b.surface(), &x, None))
             .or_else(|| {
-                net.map(|bound| FilmBound {
-                    bound,
+                let off = film + feet_rounding([face_a, face_b], at);
+                let n = net.filter(|n| n.apart || s.abs() > off)?;
+                Some(FilmBound {
+                    bound: n.bound,
                     rounding: 0.0,
                 })
             });
@@ -2837,6 +2862,10 @@ pub(crate) struct Dropped {
     /// For each face of `across` (the other side's) the piece is proved to lie under the zone
     /// of, that offset ([`piece_within_plane`], thin-review-2; [`flat_within_wall`], PF7222).
     pub(crate) off: BTreeMap<FaceId, f64>,
+    /// The film proved between the piece, a net's, and the piece of the other side it is one
+    /// place with ([`NetFilms::own`]): it holds whichever of `across` a pair names, which the
+    /// piece may only share an edge with (PF8353).
+    pub(crate) film: Option<f64>,
     /// For each planar face of `across`, the piece's heights over its plane and its normal
     /// ([`piece_heights`]): read on the side its film lies ([`Self::depth`]).
     pub(crate) heights: BTreeMap<FaceId, (Heights, Vec3)>,
@@ -3050,6 +3079,7 @@ pub(crate) fn sheets(
                     .find(|f| f.faces == p && !(net(Side::A, p[0]) && net(Side::B, p[1])))
                     .map(|f| f.bound)
                     .or_else(|| d.off.get(&other).copied())
+                    .or(d.film)
                     .or_else(|| d.depth(other, thin.toward.get(&(p, !d.solid)).copied()))
                     .or_else(|| thin.depths.get(&p).copied())
                     .or_else(|| facing_bound(ops, d))

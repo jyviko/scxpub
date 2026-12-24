@@ -1285,6 +1285,7 @@ fn selected(
                     solid,
                     edges,
                     off,
+                    film: nets.own(side, f),
                     heights,
                 });
             }
@@ -1643,6 +1644,11 @@ fn selected(
     // pair's kept pieces beside the pinch are named and the result records it as the lost
     // pairs are, area at most the smaller face's, bound that times the zone.
     let zone = ops.a.resolution().zone().mm();
+    // The pairs with a removal recorded over all they share: a film's record is of one region the
+    // faces share, a lost pair's or a pinch's (below) of the smaller whole face.
+    let mut said: BTreeSet<[FaceId; 2]> = (filmed.iter().copied())
+        .filter(|f| ff.coincident.iter().filter(|c| c.faces == *f).count() == 1)
+        .collect();
     let lost = thin.lost.iter().map(|f| (f, false, false));
     let pinched = (thin.pinched.iter())
         .zip(&walls_recorded)
@@ -1698,6 +1704,14 @@ fn selected(
             how: Removal::Opened,
             area,
             bound: lump_volume(ops, *faces, area, depth),
+        });
+        said.insert(*faces);
+    }
+    // PF8353: two nets proved one place from above only, with no removal recorded over all they
+    // share: what went between them is owed, an empty result's too and whatever is kept elsewhere.
+    if !nets.open().all(|f| said.contains(&f)) {
+        m.draft.note(Basis::Sampled {
+            owed: Owed::FilmReadApart,
         });
     }
 

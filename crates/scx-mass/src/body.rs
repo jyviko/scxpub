@@ -310,8 +310,10 @@ pub fn mass(
         reach: reach(body, about),
         guard,
         removed: removed_bound(body),
-        removed_owed: (body.noted().iter())
-            .find_map(|n| n.owed().filter(|&o| o == Owed::LensBound)),
+        removed_owed: (body.noted().iter()).find_map(|n| {
+            n.owed()
+                .filter(|o| matches!(o, Owed::LensBound | Owed::FilmReadApart))
+        }),
         owed,
     })
 }
