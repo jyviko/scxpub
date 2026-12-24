@@ -1836,33 +1836,44 @@ fn read_line(
 }
 
 /// Roots left undecided across the end of the window a root is taken at the segment's end in
-/// (row PF7363, review 1241P) are one place: `((N + 1) u - 1)^2` along the edge, which touches it
-/// at `1 / (N + 1)` and never crosses, the window's end inside the piece left undecided. That no
-/// curve is lost is proved where the field rises across the edge, never where it is level.
+/// (row PF7363, review 1241P) are one place, all of it the end's: `((N + 1) u - 1)^2` along the
+/// edge, which touches it at `1 / (N + 1)`, and the cube, which crosses it there once, the
+/// window's end inside the piece left undecided. That no curve is lost is proved where the field
+/// rises across the edge, never where it is level. The cube's one crossing is the end's: read as
+/// two single roots, one in the window and one past it, it was the second of them, nothing asked.
 #[test]
 fn an_undecided_piece_across_a_windows_end_is_one_place() {
-    let n = 399_000.0;
-    let mut along = [1.0, -n, n * n];
     // The window is a quarter of the tolerance over the cell's bound of the surface's speed: the
     // piece is 2^-48 long, so the tolerance is made from that bound, not from the speed 1.
     let uv = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
     let (_, [speed, _], _) = cell_bounds(&flat_square(), &uv).unwrap();
-    for far in [false, true] {
-        let roots = bernstein_roots(&along, 0.0, 1.0, RootLimits::DEFAULT);
-        let [[p, q]] = roots.undecided[..] else {
-            panic!("{roots:?}");
-        };
-        assert_eq!(roots.places, [p, q]);
-        let middle = 0.5 * (p + q);
-        let tol = 4.0 * speed * if far { 1.0 - middle } else { middle };
-        let w = 0.25 * tol / speed;
-        let end = if far { 1.0 - w } else { w };
-        assert!(p < end && end < q, "far {far}: {p} {end} {q}");
-        for (off, proved) in [(n * n, true), (0.0, false)] {
-            let got = read_line(&along, (off, 0.0, tol), [0.0, 1.0], [true; 2]);
-            assert_eq!(got, Some((Vec::new(), proved)), "far {far} off {off}");
+    let (n, m) = (399_000.0, 399.0);
+    for (mut along, crossed) in [
+        (vec![1.0, -n, n * n], false),
+        (vec![-1.0, m, -m * m, m * m * m], true),
+    ] {
+        for far in [false, true] {
+            let what = format!("crossed {crossed} far {far}");
+            let roots = bernstein_roots(&along, 0.0, 1.0, RootLimits::DEFAULT);
+            let [[p, q]] = roots.undecided[..] else {
+                panic!("{what}: {roots:?}");
+            };
+            assert_eq!(roots.places, [p, q], "{what}");
+            let middle = 0.5 * (p + q);
+            let tol = 4.0 * speed * if far { 1.0 - middle } else { middle };
+            let w = 0.25 * tol / speed;
+            let end = if far { 1.0 - w } else { w };
+            assert!(p < end && end < q, "{what}: {p} {end} {q}");
+            let signs = [along[0] > 0.0, along[along.len() - 1] > 0.0];
+            let at = if far { 1.0 } else { 0.0 };
+            let want = if crossed { vec![at] } else { Vec::new() };
+            let steep = along.iter().fold(0.0_f64, |a, x| a.max(x.abs()));
+            for (off, proved) in [(steep, true), (0.0, false)] {
+                let got = read_line(&along, (off, 0.0, tol), [0.0, 1.0], signs);
+                assert_eq!(got, Some((want.clone(), proved)), "{what} off {off}");
+            }
+            along.reverse();
         }
-        along.reverse();
     }
 }
 
