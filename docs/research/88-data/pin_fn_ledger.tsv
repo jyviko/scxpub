@@ -45530,7 +45530,7 @@ solidcore::offset::offset_executive::short_wall::Wall::comes_back_out	solidcore-
 solidcore::offset::offset_executive::short_wall::Wall::closes	solidcore-offset	offset/offset_executive/short_wall.rs	275	31	offset	unmapped			PI-ledger	new at pin c72e97cac7 (repin-c30)
 solidcore::offset::offset_executive::short_wall::ruling	solidcore-offset	offset/offset_executive/short_wall.rs	309	10	offset	unmapped			PI-ledger	new at pin c72e97cac7 (repin-c30)
 solidcore::offset::offset_executive::short_wall::section	solidcore-offset	offset/offset_executive/short_wall.rs	322	42	offset	unmapped			PI-ledger	new at pin c72e97cac7 (repin-c30)
-solidcore::offset::offset_executive::short_wall::closes	solidcore-offset	offset/offset_executive/short_wall.rs	371	61	offset	unmapped			PI-ledger	new at pin c72e97cac7 (repin-c30)
+solidcore::offset::offset_executive::short_wall::closes	solidcore-offset	offset/offset_executive/short_wall.rs	371	61	offset	ported	scx_offset::strip::short::closes		PI-ledger	PF7861 (12-24): whole, with its section reading (strip::short); pin unit tests ported
 solidcore::offset::offset_executive::short_wall::round_wall	solidcore-offset	offset/offset_executive/short_wall.rs	436	30	offset	unmapped			PI-ledger	new at pin c72e97cac7 (repin-c30)
 solidcore::offset::offset_executive::short_wall::beyond	solidcore-offset	offset/offset_executive/short_wall.rs	469	11	offset	unmapped			PI-ledger	new at pin c72e97cac7 (repin-c30)
 solidcore::offset::offset_executive::step_gaps::OffsetExecutive::faces_next_to	solidcore-offset	offset/offset_executive/step_gaps.rs	1037	29	offset	unmapped			PI-ledger	new at pin c72e97cac7 (repin-c30)
