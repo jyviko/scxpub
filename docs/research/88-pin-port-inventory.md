@@ -154754,3 +154754,25 @@ whose seam the window had cut a new seam.
 - solidcore refuses every closing (docs/12 `plane-moved-past-a-round-recess-refused`).
 
 sampled: none. retries: none.
+
+## PF7831 as built (2026-12-24): a piece's net is cut where its parameters are
+
+- A piece of the certified search kept its middle as the midpoint of two floating point values, rounded, and halved its net at exactly 1/2. Over a knot span a few values long the
+  net was then not the surface over the piece's `uv`, and at a span of one value the piece became its two edges: a foot at a parameter that exists was lost, and a foot 1/16 off
+  returned as the nearest (`a_search_misses_no_foot_between_the_values_of_a_short_span`).
+- `Piece::split_below` cuts the net at the midpoint itself: the exact rounding of it (`off_half`) moves each de Casteljau point (`near_mid`), its error counted. Where the
+  midpoint is exact that is the halving as it was, bit for bit.
+- perf: 2,000 searches of a bicubic net of 81 patches on uneven knots take 3.704G instructions for 3.529G (+5.0%), the same feet and the same units.
+- What lies between two neighbouring floating point parameters is at no `uv`. The search answers over the `uv`s there are, and its gap, which is claimed of the whole surface, reaches
+  the least bound of such a piece (`Search::between_sq`). `farther_than`, `all_farther_than` and `sole_foot` prove nothing past one.
+- `sole_foot`'s own intervals of where a piece ends (the third landing of PF7134) are gone: the piece's `lo` and `hi` are where its net ends.
+- The other users of `halved` (`certificate::circle`, `kind`, `tilt`) bound their pieces without the parameters, which only place a witness: unchanged.
+- That gap can be as wide as the distance itself, so it does not decide a tie at a domain's side: a foot outside a domain is given as the domain's own point only where that is as
+  near to the width the search was run to, or is proved the same point (`same_point`: the two lie on an iso-line whose control points are one point as numbers). With the gap in its
+  place a foot 1/16 off at `u = 0.8` was given as a point of `[0, 25/32]` 5/64 off (`a_wide_gap_moves_no_foot_into_a_domain`). A bound of the evaluations' rounding is no tie either:
+  on a unit square 2^30 from the origin it is 2.3e-5, more than the 2^-16 to a domain that starts there (`a_net_far_out_moves_no_foot_into_a_domain`). A side that is one point is
+  still held (`a_foot_on_a_collapsed_side_is_held_in_a_domain_beside_a_short_span`).
+- The warm start may settle which of several tied feet is found; what is certified is the distance, not the place.
+- `Surface::invert` answers over the floating point `uv`s, and says so; a caller that needs a bound over all of the surface reads the gap of `Surface::invert_gapped`, or asks
+  `Surface::all_farther_than`.
+- sampled: none. retries: none. splits: none. No pin function was ported.
