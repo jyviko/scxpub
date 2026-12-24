@@ -2581,3 +2581,30 @@ fn a_section_across_a_thin_span_has_its_own_length() {
         );
     }
 }
+
+/// Case 15858: the length is read at Newton's iterates too, whose feet stand off the station's plane.
+/// A plate of two spans in `z` that lean against each other at the line `z = 1`; the plane just above
+/// the line, the foot read just below it. The length is the one to the foot's place on the plane.
+#[test]
+fn a_foot_off_its_plane_across_a_line_has_a_length() {
+    let net = [0.0, 1.0]
+        .iter()
+        .flat_map(|&x| [0.0, 1.0, 2.0].map(|z| [x, 0.1 * (1.0_f64 - z).abs(), z]));
+    let net = Net::new(2, 3, net.collect()).unwrap();
+    let along = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+    let up = KnotVector::new(1, vec![0.0, 0.0, 1.0, 2.0, 2.0]).unwrap();
+    let face = Surface::Nurbs(Arc::new(NurbsSurface::new(along, up, net, None).unwrap()));
+    for off in [0.0, 1e-7, 1e-6, 1e-4] {
+        // a plane that leans by a rounding of the iso-line's own way, as a fitted spine's does
+        let (c, d) = (
+            Vec3::new(0.0, 0.1 * off, 1.0 + off),
+            Vec3::new(3e-5, 0.0, 1.0),
+        );
+        let foot = Point2::new(1.0, 1.0 - 6.5e-7);
+        let len = super::alone(|w| super::section_arc(&face, c, d, c, foot, w));
+        assert!(
+            len.is_some_and(|l| (l - 1.0).abs() < 1e-4),
+            "{off}: {len:?}"
+        );
+    }
+}

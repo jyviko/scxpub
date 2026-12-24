@@ -520,7 +520,15 @@ pub(super) fn cover(
         out.push((0.0, None));
         return Some(out);
     };
-    let mut now: Place = (1.0, uv, g.read(uv, 1.0, ABOVE)?);
+    // the foot's place on the plane: one of Newton's iterates stands off it, and beside a line the way
+    // from there to the next node is no section's (case 15858: 8.9e-5 mm off, the line between them)
+    let mut now: Place = match g.settled(uv, 1.0) {
+        Some(on) => on,
+        None => (1.0, uv, g.read(uv, 1.0, ABOVE)?),
+    };
+    if let Some(first) = out.first_mut() {
+        first.1 = Some(now.1);
+    }
     // perf: the whole section first, which a flat one passes in one box
     let mut step = 1.0;
     while now.0 > 0.0 {
