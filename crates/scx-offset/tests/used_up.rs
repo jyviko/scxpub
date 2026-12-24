@@ -471,7 +471,7 @@ fn pit(n: usize, deep: f64, nets: Nets) -> Brep {
     match nets {
         Nets::None => b,
         Nets::Floor => on_nets(&b, &[level(&b, -6.0)]),
-        Nets::All => on_nets(&b, &b.faces().map(|f| f.id()).collect::<Vec<_>>()),
+        Nets::All => on_nets(&b, &b.faces().map(scx_brep::Face::id).collect::<Vec<_>>()),
     }
 }
 
@@ -556,7 +556,7 @@ fn walls_moved_into_a_tapered_pocket_use_up_its_floor() {
             .map(|f| (f, 2.5))
             .collect();
         assert_eq!(walls.len(), n);
-        let want = 30.0 * 30.0 * 20.0 - whole(n) * (h / 10.0).powi(3);
+        let want = 30.0 * 30.0 * 20.0 - whole(n) * h * h * h / 1000.0;
         let (_, said) = moved(&b, &walls, want);
         used_up(&said, floor, [0.0, 0.0, -h], 4.0 / lean, 6.0 - h);
     }
@@ -612,7 +612,7 @@ fn a_top_on_a_net_pushed_to_and_past_its_point() {
     for (n, all) in [3, 4, 5].into_iter().flat_map(|n| [(n, false), (n, true)]) {
         let b = regular(n, !all);
         let b = if all {
-            on_nets(&b, &b.faces().map(|f| f.id()).collect::<Vec<_>>())
+            on_nets(&b, &b.faces().map(scx_brep::Face::id).collect::<Vec<_>>())
         } else {
             b
         };
