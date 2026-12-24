@@ -179,7 +179,7 @@ use scx_surface::patch::{Jet, Patch};
 
 use super::loops::{Critical, Seed, Side as RimSide};
 use super::net::up;
-use super::rim_curves::{on_branch, stands_for, strip_foot};
+use super::rim_curves::{band, on_branch, stands_for, strip_foot};
 use super::rims;
 use super::sampled;
 use super::touch_end::{self, Arm, Clear, Corner, Hairpin, TouchEnd};
@@ -373,7 +373,9 @@ pub(crate) struct Marched {
     /// What the answer owes: [`Owed::KnotRayStrand`] where the walk went on past a crossing
     /// corner across a wedge whose hairpin is sampled ([`Hairpin::Sampled`], row PF2533);
     /// [`Owed::FoundCurveEnd`] where a leftover seed was taken as a point of a crossing
-    /// node's branches ([`reaches_found_end`], row PF3905). The lower code where both.
+    /// node's branches ([`reaches_found_end`], row PF3905); [`Owed::RimStripWidth`] where an arc
+    /// was ended at a touch it turned aside at ([`March::passed_touch`], row PF7392). The lowest
+    /// code where several.
     pub owed: Option<Owed>,
     /// The starts that gave the answer nothing: of an arc dropped whole at its first step, whose
     /// next point lies on a curve already found (`Owed::TraceOnFoundCurve`), and of one no longer
@@ -1019,7 +1021,8 @@ struct March<'a, 'b> {
     /// or first step lies on a run already found ([`March::on_found`], the pin's
     /// `trace_curve_with`), [`Owed::TraceOnFoundCurve`]; a survey node left out as no crossing
     /// (the curve passes it further off than [`PIN_ON_CURVE`] coincidences),
-    /// [`Owed::NodeNotCrossing`].
+    /// [`Owed::NodeNotCrossing`]; an arc ended at a touch it turned aside at
+    /// ([`March::passed_touch`]), [`Owed::RimStripWidth`].
     /// The pin's torus/cylinder tacnode among the touch ends, where one is
     /// ([`super::tacnode`]).
     tacnode: Option<super::tacnode::Tacnode>,
@@ -1652,6 +1655,18 @@ fn null_directions(st: &State) -> Option<([Vec3; 4], f64)> {
     let b = branches(st)?;
     let [d1, d2] = b.dirs;
     Some(([d1, -d1, d2, -d2], b.least))
+}
+
+/// The null direction nearest `d` at the touch `st`, the one a section arriving along `d` crosses
+/// there by; `d` where the touch has none.
+fn across_touch(st: &State, d: Vec3) -> Vec3 {
+    null_directions(st)
+        .and_then(|(dirs, _)| {
+            dirs.into_iter()
+                .filter(|w| w.dot(d) > 0.0)
+                .max_by(|x, y| x.dot(d).total_cmp(&y.dot(d)))
+        })
+        .unwrap_or(d)
 }
 
 /// The branches through a node: the null directions of the difference of the surfaces' second
@@ -2622,8 +2637,17 @@ impl March<'_, '_> {
     /// distance to the intersection is its distance to the curve, or the coincidence. At the
     /// point where the surfaces touch the vertex's tangent is the curve's, oriented by `d`
     /// (the section's limit tangent there), or on a crossing stretch the touch's null
-    /// direction nearest `d` (PF4519); elsewhere it is `d`.
-    fn along_end(&mut self, e: &State, d: Vec3, h: f64) -> Result<Option<(Vert, usize)>, SsiError> {
+    /// direction nearest `d` (PF4519); elsewhere it is `d`. At a touch `d` is read as the way from
+    /// the arc's last vertex `from`: the walls' normals agree there, so their cross product
+    /// changes sign through it and the exit's own tangent may point back along the arc (row
+    /// PF7392: an exit `6e-8` off a loft's touch, its arc then turned round at the node).
+    fn along_end(
+        &mut self,
+        e: &State,
+        from: Option<Point3>,
+        d: Vec3,
+        h: f64,
+    ) -> Result<Option<(Vert, usize)>, SsiError> {
         let Some(AlongNode {
             node: n,
             off,
@@ -2640,6 +2664,10 @@ impl March<'_, '_> {
         // normals agree and then part) the section crosses it there (PF4519): it arrives
         // along the null direction nearest `d`, as at a touch end ([`Self::touch_vert`]), or
         // along `d` where the touch has none.
+        let d = match from.and_then(|q| (at.p - q).normalized()) {
+            Some(way) if along.is_some() => Vec3::from(way),
+            _ => d,
+        };
         let d = match along {
             Some(Arrival::Along(tau)) => {
                 if tau.dot(d) < 0.0 {
@@ -2648,13 +2676,7 @@ impl March<'_, '_> {
                     tau
                 }
             }
-            Some(Arrival::Across) => null_directions(&at)
-                .and_then(|(dirs, _)| {
-                    dirs.into_iter()
-                        .filter(|w| w.dot(d) > 0.0)
-                        .max_by(|x, y| x.dot(d).total_cmp(&y.dot(d)))
-                })
-                .unwrap_or(d),
+            Some(Arrival::Across) => across_touch(&at, d),
             None => d,
         };
         let e = &at;
@@ -2673,6 +2695,21 @@ impl March<'_, '_> {
             limited: None,
         };
         Ok(Some((v, n)))
+    }
+
+    /// The last vertex and node of the arc `verts` whose exit `e` lands on a curve of
+    /// [`Self::along`] ([`Self::along_end`]) or in the strip of one ([`Self::strip_end`]).
+    fn curve_end(
+        &mut self,
+        verts: &[Vert],
+        e: &State,
+        d: Vec3,
+        h: f64,
+    ) -> Result<Option<(Vert, usize)>, SsiError> {
+        match self.along_end(e, verts.last().map(|v| v.p), d, h)? {
+            Some(end) => Ok(Some(end)),
+            None => self.strip_end(e, d, h),
+        }
     }
 
     /// The surface (0 or 1) whose side carries the first crossing curve of [`Self::along`]
@@ -2760,6 +2797,115 @@ impl March<'_, '_> {
         Ok(Some((v, n)))
     }
 
+    /// The touch an arc `verts` that leaves by the rim at `e` turned aside at, inside the
+    /// coincidence strip of a crossing curve of [`Self::along`] ([`strip_foot`],
+    /// [`stands_for`]), as its last vertex, with its node and how many of `verts` come before
+    /// it. Inside the strip the curve stands for the section, and two curves of the
+    /// intersection meet only where the surfaces touch, so the arc ends at the touch nearest
+    /// where it came into the strip: one it ran past since, or one within the crossing's own
+    /// band ([`band`]) of its first vertex there, which cannot be told from that vertex. Where
+    /// the two walls' sides stand apart within the coincidence the section does not reach the
+    /// touch: it comes down beside it and turns along the curve (row PF7392: a cone's circle
+    /// `3e-6` beside the loft's, the arc `0.034` from the touch as it came into the strip, its
+    /// feet all on one side of it, and left by the rim 38 on). It arrives across the curve, as
+    /// at any touch of a crossing stretch ([`across_touch`]). Its last vertex before the strip must
+    /// run at the touch within the turn a span may take ([`COS_PIN_SPAN_TURN`]): an arc that has
+    /// turned aside before the strip passes the touch by more than the strip hides, and no span
+    /// joins the two (`rod_into_thread`'s rods moved back 3e-6, 26 degrees). Of two such touches, one
+    /// to each side of the vertex, the nearer; where both are within its band, neither.
+    ///
+    /// `None` where the arc never came into the strip from outside (it left a node of the
+    /// curve), where there is no such touch or no telling which, and where the touch is within
+    /// the last step `h` of the exit, at the curve's speed there, which [`Self::along_end`] and
+    /// [`Self::strip_end`] take: the arc then goes on as marched.
+    ///
+    /// The Sample arm only (`Owed::RimStripWidth`): that the arc ends at the touch is read at its
+    /// vertices, and no proof holds a span ending where the section does not go. Under Prove the
+    /// arc goes on as marched, each span proved against the walls.
+    fn passed_touch(
+        &mut self,
+        verts: &[Vert],
+        e: &State,
+        h: f64,
+    ) -> Result<Option<(usize, Vert, usize)>, SsiError> {
+        if !self.rule.samples() {
+            return Ok(None);
+        }
+        for a in self.along {
+            let Some((own, side)) = a.strip else { continue };
+            let surfaces = [self.side(0).s, self.side(1).s];
+            let foot = |uv: [Point2; 2]| {
+                let at = *uv.get(own)?;
+                strip_foot(surfaces, self.tol, own, side, &a.over, a.pcurves, at)
+                    .filter(|&(_, off)| stands_for(surfaces, self.tol, uv, off))
+                    .map(|(t, _)| t)
+            };
+            let Some(to) = foot(e.uv) else { continue };
+            let inside = verts.iter().rev().take_while(|v| foot(v.uv).is_some());
+            let kept = verts.len() - inside.count();
+            let Some(first) = verts.get(kept).filter(|_| kept > 0) else {
+                continue;
+            };
+            let Some(from) = foot(first.uv) else { continue };
+            let Some(last) = verts.get(kept - 1) else {
+                continue;
+            };
+            let speed = |s: f64| a.curve.jet::<1>(s, Approach::Above).d[0].length();
+            let reach = band(surfaces, self.tol, first.uv);
+            let beside = |t: &State| reach.is_some_and(|r| t.p.distance(first.p) <= r);
+            let within = (to - from).abs() * speed(from);
+            // Both touches of the nearest step that holds one are judged before either is
+            // taken: which comes first is only the way the curve is written.
+            let mut fit = self
+                .touches_beside(a, from, within, true)?
+                .into_iter()
+                .flatten()
+                .filter_map(|(touch, s)| {
+                    let past = from.min(to) < s && s < from.max(to);
+                    // the window [`Self::strip_end`] searches about the exit's foot
+                    let last_step = (s - to).abs() * speed(to) <= h;
+                    let d = Vec3::from((touch.p - last.p).normalized()?);
+                    let runs_at = last.t.dot(d) >= COS_PIN_SPAN_TURN * last.t.length();
+                    ((past || beside(&touch)) && !last_step && runs_at).then_some((touch, d))
+                });
+            let (touch, d) = match (fit.next(), fit.next()) {
+                (Some(one), None) => one,
+                (Some(x), Some(y)) => {
+                    // Neither can be told from the vertex, nor so which is the nearer.
+                    if beside(&x.0) && beside(&y.0) {
+                        continue;
+                    }
+                    if x.0.p.distance(first.p) < y.0.p.distance(first.p) {
+                        x
+                    } else {
+                        y
+                    }
+                }
+                _ => continue,
+            };
+            let d = across_touch(&touch, d);
+            let [ja, jb] = &touch.j;
+            let (Some(va), Some(vb)) = (ja.velocity(d), jb.velocity(d)) else {
+                continue;
+            };
+            let v = Vert {
+                p: touch.p,
+                uv: touch.uv,
+                t: d,
+                vel: [va, vb],
+                node: Some(self.tol.max(touch.gap)),
+                arrive: None,
+                sided: false,
+                limited: None,
+            };
+            let n = self.made_node(&touch, NodeKind::Stretch);
+            // Owed whether or not the stretch's sliver has an area to record (`Pair::strip`).
+            self.sampled_owed.push(Owed::RimStripWidth);
+            return Ok(Some((kept, v, n)));
+        }
+        Ok(None)
+    }
+
     /// The node where the exit `e` lands on a curve of [`Self::along`] (see
     /// [`Self::along_end`]), made if new, with the exit's distance to the curve, the node's
     /// state and, at a touch, the curve's tangent ([`AlongNode`]). Two curves of the
@@ -2832,6 +2978,24 @@ impl March<'_, '_> {
         s0: f64,
         h: f64,
     ) -> Result<Option<(State, f64)>, SsiError> {
+        let [below, above] = self.touches_beside(a, s0, h, false)?;
+        Ok(below.or(above))
+    }
+
+    /// The touches [`Self::stretch_touch`] looks for in the first step out from `s0` that holds
+    /// one: below `s0` in the curve's parameter, and above. Without `both` the step's upper side
+    /// is not read where the lower one holds a touch. Neither where one found cannot be placed.
+    ///
+    /// A parameter where `g` is exactly zero is the touch, at `s0` (then the only one), at a step
+    /// or halfway: it has no sign to halve a bracket by.
+    fn touches_beside(
+        &mut self,
+        a: &Along<'_>,
+        s0: f64,
+        h: f64,
+        both: bool,
+    ) -> Result<[Option<(State, f64)>; 2], SsiError> {
+        let none = [None, None];
         let at = |m: &Self, s: f64| -> Option<(State, f64)> {
             let [pa, pb] = a.pcurves;
             let st = m.state([pa.point(s), pb.point(s)])?;
@@ -2839,32 +3003,38 @@ impl March<'_, '_> {
             let tau = a.curve.jet::<1>(s, Approach::Above).d[0];
             Some((st, ja.normal()?.cross(jb.normal()?).dot(tau)))
         };
-        let Some((_, g0)) = at(self, s0) else {
-            return Ok(None);
+        let Some((st0, g0)) = at(self, s0) else {
+            return Ok(none);
         };
         let speed = a.curve.jet::<1>(s0, Approach::Above).d[0].length();
         if !(speed > 0.0 && h > 0.0) {
-            return Ok(None);
+            return Ok(none);
+        }
+        if g0 == 0.0 {
+            return Ok([Some((st0, s0)), None]);
         }
         let ds = h / speed / f64::from(TOUCH_SCAN);
         // The nearest bracket: the steps outward on both sides in turn.
         let mut last = [(s0, g0); 2];
-        let mut bracket = None;
-        'scan: for i in 1..=TOUCH_SCAN {
-            for (k, dir) in [-1.0, 1.0].into_iter().enumerate() {
+        let mut brackets = [None; 2];
+        for i in 1..=TOUCH_SCAN {
+            for ((k, dir), bracket) in [-1.0, 1.0].into_iter().enumerate().zip(&mut brackets) {
                 let s = a.over.clamp_value(s0 + dir * ds * f64::from(i));
                 self.budget.charge(1)?;
                 let Some((_, g)) = at(self, s) else { continue };
                 let Some(&(sp, gp)) = last.get(k) else {
                     continue;
                 };
-                if g == 0.0 || (g < 0.0) != (gp < 0.0) {
-                    bracket = Some(if dir < 0.0 {
+                if g != 0.0 && (g < 0.0) != (gp < 0.0) {
+                    *bracket = Some(if dir < 0.0 {
                         [(s, g), (sp, gp)]
                     } else {
                         [(sp, gp), (s, g)]
                     });
-                    break 'scan;
+                    if both {
+                        continue;
+                    }
+                    break;
                 }
                 // At an end of the curve with no sign change, a root of `g` beyond it by no
                 // more than the resolution (at its slope from the last step) is a touch at
@@ -2876,36 +3046,51 @@ impl March<'_, '_> {
                     && s != sp
                     && g.abs() < gp.abs()
                     && g.abs() * (s - sp).abs() * speed <= self.tol * (gp - g).abs();
-                if ends {
-                    bracket = Some([(s, g); 2]);
-                    break 'scan;
+                if g == 0.0 || ends {
+                    *bracket = Some([(s, g); 2]);
+                    if both {
+                        continue;
+                    }
+                    break;
                 }
                 if let Some(l) = last.get_mut(k) {
                     *l = (s, g);
                 }
             }
-        }
-        let Some([(mut lo, mut glo), (mut hi, _)]) = bracket else {
-            return Ok(None);
-        };
-        loop {
-            self.budget.charge(1)?;
-            self.stop.check()?;
-            let mid = 0.5 * (lo + hi);
-            if !(mid > lo && mid < hi) {
+            if brackets.iter().any(Option::is_some) {
                 break;
             }
-            let Some((_, g)) = at(self, mid) else {
-                return Ok(None);
-            };
-            if g != 0.0 && (g < 0.0) == (glo < 0.0) {
-                (lo, glo) = (mid, g);
-            } else {
-                hi = mid;
-            }
         }
-        let s = 0.5 * (lo + hi);
-        Ok(at(self, s).map(|(st, _)| (st, s)))
+        let mut out = none;
+        for (slot, bracket) in out.iter_mut().zip(brackets) {
+            let Some([(mut lo, glo), (mut hi, _)]) = bracket else {
+                continue;
+            };
+            loop {
+                self.budget.charge(1)?;
+                self.stop.check()?;
+                let mid = 0.5 * (lo + hi);
+                if !(mid > lo && mid < hi) {
+                    break;
+                }
+                let Some((_, g)) = at(self, mid) else {
+                    return Ok(none);
+                };
+                if g == 0.0 {
+                    (lo, hi) = (mid, mid);
+                } else if (g < 0.0) == (glo < 0.0) {
+                    lo = mid;
+                } else {
+                    hi = mid;
+                }
+            }
+            let s = 0.5 * (lo + hi);
+            let Some((st, _)) = at(self, s) else {
+                return Ok(none);
+            };
+            *slot = Some((st, s));
+        }
+        Ok(out)
     }
 
     /// The exit of a step of `h` from `st` across an extent edge that a curve of
@@ -3627,10 +3812,7 @@ impl March<'_, '_> {
                 // A curve that runs into a stretch meets it where the normals agree (two curves
                 // of the intersection meet): no tangent there, and the arc ends at the node.
                 if exit.is_some()
-                    && let Some((v, n)) = match self.along_end(&next, fr.t * sign, h)? {
-                        Some(e) => Some(e),
-                        None => self.strip_end(&next, fr.t * sign, h)?,
-                    }
+                    && let Some((v, n)) = self.curve_end(&verts, &next, fr.t * sign, h)?
                 {
                     verts.push(v);
                     runs.push(Run {
@@ -3745,10 +3927,13 @@ impl March<'_, '_> {
                     let (next, nfr, i) = if let Some(i) = self.seed_at(&next) {
                         (next, nfr, i)
                     } else {
-                        let ended = match self.along_end(&next, nfr.t * sign, h)? {
-                            Some(e) => Some(e),
-                            None => self.strip_end(&next, nfr.t * sign, h)?,
-                        };
+                        let ended =
+                            if let Some((kept, v, n)) = self.passed_touch(&verts, &next, h)? {
+                                verts.truncate(kept);
+                                Some((v, n))
+                            } else {
+                                self.curve_end(&verts, &next, nfr.t * sign, h)?
+                            };
                         if let Some((v, n)) = ended {
                             verts.push(v);
                             runs.push(Run {
@@ -5245,6 +5430,233 @@ mod strip_tests {
         assert_eq!(m.strip_at(&ask(0.5 * width)), Some((0, None)));
         assert_eq!(m.strip_at(&ask(0.5)), None);
         assert_eq!(m.strips.len(), 2);
+    }
+
+    /// The Bernstein coefficients on `u` in `[lo, hi]` of the quadratic `f`, from its values.
+    fn bernstein([lo, hi]: [f64; 2], f: impl Fn(f64) -> f64) -> [f64; 3] {
+        let [a, m, b] = [f(lo), f(0.5 * (lo + hi)), f(hi)];
+        [a, 2.0 * m - 0.5 * (a + b), b]
+    }
+
+    /// An arc over a floor and the wall `z = k y q`, which cross along the floor's side `y = 0`
+    /// and touch on it where `q` is zero. The side is `x(u)`, `x` and `q` quadratics of `u` over
+    /// `us`. The arc comes from `(from_x, 1)`, outside the strip, running `off` degrees aside of
+    /// its way to the side at `x = aimed`; is on the side at `u = way[0]`; and leaves the floor at
+    /// `way[1]` with a last step `h`. Where it is ended, by the `x` of the touch, and what the
+    /// march then owes.
+    fn ended_at(
+        us: [f64; 2],
+        x: impl Fn(f64) -> f64,
+        q: impl Fn(f64) -> f64,
+        way: [f64; 2],
+        [from_x, aimed, off]: [f64; 3],
+        h: f64,
+        rule: Rule,
+    ) -> Option<(f64, Vec<Owed>)> {
+        const TOL: f64 = 1e-5;
+        // a power of two: the walls' lean is then exactly zero where `q` is
+        const K: f64 = 1.0 / 2048.0;
+        let ku = || KnotVector::new(2, [[us[0]; 3], [us[1]; 3]].concat()).unwrap();
+        let kv = KnotVector::new(1, vec![0.0, 0.0, 2.0, 2.0]).unwrap();
+        let (xs, qs) = (bernstein(us, &x), bernstein(us, &q));
+        let sheet = |k: f64| {
+            let row = |(x, q): (f64, f64)| [[x, 0.0, 0.0], [x, 2.0, 2.0 * k * q]];
+            let net = Net::new(3, 2, xs.into_iter().zip(qs).flat_map(row).collect()).unwrap();
+            let s = NurbsSurface::new(ku(), kv.clone(), net, None).unwrap();
+            Surface::Nurbs(Arc::new(s))
+        };
+        let (floor, wall) = (sheet(0.0), sheet(K));
+        let e = Extent2d::from_bounds(us[0], 0.0, us[1], 2.0).unwrap();
+        let side = NurbsCurve::new(ku(), xs.map(|x| [x, 0.0, 0.0]).to_vec(), None).unwrap();
+        let foot = Curve2::Line(Line2::new(Point2::new(0.0, 0.0), Vec2::new(1.0, 0.0)).unwrap());
+        let along = [Along {
+            curve: &Curve::Nurbs(Arc::new(side)),
+            over: Extent1d::new(us[0], us[1]).unwrap(),
+            pcurves: &[foot.clone(), foot],
+            strip: Some((0, RimSide::VLow)),
+            aim: None,
+        }];
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let res = Resolution::new(Length::from_mm(TOL)).unwrap().approx().mm();
+        let mut m = March::new(
+            [&floor, &wall],
+            [&e, &e],
+            &along,
+            TOL,
+            res,
+            None,
+            &mut budget,
+            &stop,
+        );
+        m.rule = rule;
+        let vert = |p: Point3, uv: Point2, t: Vec3| Vert {
+            p,
+            uv: [uv; 2],
+            t,
+            vel: [Vec2::new(0.0, 0.0); 2],
+            node: None,
+            arrive: None,
+            sided: false,
+            limited: None,
+        };
+        // the parameter of the arc's first point: `x` rises or falls all along `us`
+        let up = x(us[1]) > x(us[0]);
+        let (mut lo, mut hi) = (us[0], us[1]);
+        for _ in 0..60 {
+            let mid = 0.5 * (lo + hi);
+            if (x(mid) < from_x) == up {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        let run = Vec3::new(aimed - from_x, -1.0, 0.0);
+        let (sn, cs) = scx_num::fmath::sin_cos(off.to_radians());
+        let run = Vec3::new(run.x * cs - run.y * sn, run.x * sn + run.y * cs, 0.0);
+        let run = run * (1.0 / run.length());
+        let verts = [
+            vert(Point3::new(from_x, 1.0, 0.0), Point2::new(lo, 1.0), run),
+            vert(
+                Point3::new(x(way[0]), 0.0, 0.0),
+                Point2::new(way[0], 0.0),
+                Vec3::new(1.0, 0.0, 0.0),
+            ),
+        ];
+        assert!(m.strip_at(&verts[0].uv).is_none() && m.strip_at(&verts[1].uv).is_some());
+        let exit = m.state([Point2::new(way[1], 0.0); 2]).unwrap();
+        let (kept, v, _) = m.passed_touch(&verts, &exit, h).unwrap()?;
+        assert_eq!(kept, 1);
+        Some((v.p.x, m.sampled_owed.clone()))
+    }
+
+    /// [`ended_at`] over the side from -1 to 17, `q = (x - a)(x - b)`, the arc on the side at 0
+    /// and out at 16, the side written along `x` and against it: the two agree.
+    fn between(roots: [f64; 2], run: [f64; 3], rule: Rule) -> Option<(f64, Vec<Owed>)> {
+        let [a, b] = roots;
+        let q = |x: f64| (x - a) * (x - b);
+        let there = ended_at([-1.0, 17.0], |u| u, q, [0.0, 16.0], run, 0.5, rule);
+        let back = ended_at(
+            [-17.0, 1.0],
+            |u| -u,
+            |u| q(-u),
+            [0.0, -16.0],
+            run,
+            0.5,
+            rule,
+        );
+        match (&there, &back) {
+            (Some((x, owed)), Some((y, also))) => {
+                assert!((x - y).abs() < 1e-9 && owed == also, "{there:?}, {back:?}");
+            }
+            (None, None) => {}
+            _ => panic!("{there:?} one way, {back:?} the other"),
+        }
+        there
+    }
+
+    /// PF7392: two touches in the search's first step, one to each side of where the arc came
+    /// into the strip. The one it ran past ends it, not the one further back it never came by;
+    /// the one it cannot be told from (within 0.27 there), not a further one ahead; and neither where
+    /// it can be told from neither. Whichever way the side is written.
+    #[test]
+    fn an_arc_ends_at_the_nearer_touch_it_can_have_met_whichever_way_the_side_runs() {
+        let ends = |roots: [f64; 2], aimed: f64| between(roots, [0.3, aimed, 0.0], Rule::SAMPLED);
+        let at = |got: Option<(f64, Vec<Owed>)>, want: f64| {
+            let (x, owed) = got.unwrap();
+            assert!((x - want).abs() < 1e-9, "{x}, not {want}");
+            assert_eq!(owed, [Owed::RimStripWidth]);
+        };
+        at(ends([-0.9, 0.1], 0.1), 0.1);
+        at(ends([-0.15, 0.5], 0.2), -0.15);
+        assert_eq!(ends([-0.1, 0.1], 0.0), None);
+        // under Prove the arc goes on
+        assert_eq!(between([-0.9, 0.1], [0.3, 0.1, 0.0], Rule::CERTIFIED), None);
+    }
+
+    /// PF7392: a touch exactly at the end of the side, which the search's first step is clamped to,
+    /// 0.75 behind where the arc came into the strip: it is not to be mistaken for that point, and
+    /// the arc goes on, whichever way the side is written.
+    #[test]
+    fn a_touch_exactly_at_the_end_of_the_side_is_not_moved_to_where_the_arc_came_in() {
+        let run = [1.1, 0.75, 0.0];
+        let (us, way) = ([0.0, 32.0], [0.75, 16.75]);
+        assert_eq!(
+            ended_at(us, |u| u, |u| u, way, run, 0.5, Rule::SAMPLED),
+            None
+        );
+        let (us, way) = ([-32.0, 0.0], [-0.75, -16.75]);
+        assert_eq!(
+            ended_at(us, |u| -u, |u| -u, way, run, 0.5, Rule::SAMPLED),
+            None
+        );
+    }
+
+    /// PF7392: a touch exactly on a parameter the search reads is that touch, whichever way the
+    /// side is written and whichever sign the walls' lean has beside it. The side runs from -8 to
+    /// 24, the arc on it from 0 to 16: a step is 1.
+    #[test]
+    fn a_touch_exactly_on_a_step_of_the_search_is_kept() {
+        let ends = |q: &dyn Fn(f64) -> f64, aimed: f64| {
+            let run = [aimed + 0.3, aimed, 0.0];
+            let there = ended_at([-8.0, 24.0], |u| u, q, [0.0, 16.0], run, 0.5, Rule::SAMPLED);
+            let back = ended_at(
+                [-24.0, 8.0],
+                |u| -u,
+                |u| q(-u),
+                [0.0, -16.0],
+                run,
+                0.5,
+                Rule::SAMPLED,
+            );
+            [there, back].map(|e| e.map(|e| e.0))
+        };
+        for sign in [-1.0, 1.0] {
+            // one step behind: not met
+            assert_eq!(ends(&|x| sign * (x + 1.0), 0.0), [None; 2]);
+            // one step ahead, half a step ahead (the first halving), and where the arc came in
+            for touch in [1.0, 0.5, 0.0] {
+                assert_eq!(ends(&|x| sign * (x - touch), touch), [Some(touch); 2]);
+            }
+        }
+    }
+
+    /// PF7392: a touch exactly where the arc came into the strip is that touch, the walls' lean
+    /// changing no sign there.
+    #[test]
+    fn a_touch_exactly_where_the_arc_came_in_is_kept_without_a_change_of_sign() {
+        for sign in [-1.0, 1.0] {
+            let q = |x: f64| sign * x * x;
+            let run = [0.3, 0.0, 0.0];
+            let (us, way) = ([-8.0, 24.0], [0.0, 16.0]);
+            let got = ended_at(us, |u| u, q, way, run, 0.5, Rule::SAMPLED);
+            assert_eq!(got.map(|e| e.0), Some(0.0));
+        }
+    }
+
+    /// PF7392: an arc that runs 19.9 degrees aside of its way to the touch ends there, one that
+    /// runs 20.1 degrees aside goes on, to either side and whichever way the side is written.
+    #[test]
+    fn an_arc_ends_at_a_touch_within_the_span_turn_and_not_past_it() {
+        for side in [-1.0, 1.0] {
+            let aside = |off: f64| between([-0.9, 0.1], [0.3, 0.1, side * off], Rule::SAMPLED);
+            assert!(aside(19.9).is_some());
+            assert_eq!(aside(20.1), None);
+        }
+    }
+
+    /// PF7392: a touch within the last step of the exit is left to the exit's own search, at
+    /// the side's speed at the exit. The side `x = 16 u^2` is run through at 8 to 32 a unit of `u`;
+    /// a touch 2 short of the exit is no such one with a step of 1, and one 1 short is with a
+    /// step of 1.5, where the speed at the other end says the opposite.
+    #[test]
+    fn a_touch_in_the_last_step_is_judged_by_the_speed_at_the_exit() {
+        let x = |u: f64| 16.0 * u * u;
+        let ends = |way: [f64; 2], touch: f64, h: f64| {
+            let run = [touch + 1.0, touch, 0.0];
+            ended_at([0.1, 1.0], x, |u| x(u) - touch, way, run, h, Rule::SAMPLED).map(|e| e.0)
+        };
+        assert!((ends([0.25, 1.0], 14.0, 1.0).unwrap() - 14.0).abs() < 1e-9);
+        assert_eq!(ends([1.0, 0.25], 2.0, 1.5), None);
     }
 }
 

@@ -149707,7 +149707,11 @@ Tests and evidence only; no kernel code.
 - Open: under Prove the cone off the whole, unsplit circle is refused as before (`EdgeSurface`), and the cut's Full check leaves pairs
   undecided. A cone moved 3e-6 aside, its circle within the resolution of the loft's and not on it, is refused as before
   (`AfterFoot`) and the pin builds it (Intersect 6151107.197766221); 1e-5 aside both refuse, 3e-5 aside both build.
-- sampled: no new site; `refit_keeping`'s ends owe `Owed::TangentContact`, as before. retries: none. splits: none. No pin function's state changes.
+- sampled: no new site. A kept end's direction is sampled and `refit_keeping` returns it owing `Owed::TangentContact`, as before. Two arms of
+  `Found::traced` (`faceface.rs`) call it and record it differently: the refit of a loose branch, under either mode, keeps `TangentContact` on the
+  edge; the Sample arm that rewrites a branch already within the bar as the pin's Hermite spans (`pin_form`) records the march's decision
+  (`Basis::Decided`, `Owed::MarchCert`) at the refit's deviation, and the kept end is under that debt. retries: none. splits: none. No pin
+  function's state changes.
 
 ## PF7103 as built (2026-12-23): an open conic's NURBS form from its parameters
 
@@ -153571,3 +153575,46 @@ chamfers at one level (both sets of placings) are right or wrong as on main.
   `axes_seams_at_crossings` and `axes_seams_30_60_90`.
 - Still open, landing 2: at some seams the sampled curve-surface search misses a crossing of a spindle's seam (`axes_seams_30_60_45`, Sample only).
 - sampled: none. retries: none. pin-shape: none, the pin has no such march. splits: none. solidcore bugs: none.
+
+## PF7392, PF7453 as built (12-23): two sides apart within the resolution, and the touch between them
+
+A cone tapered off a loft's round end, its axis `3e-6` beside the loft's, was refused (`AfterFoot`, `Imprint(Trace)`), and took 17 to 20 s to
+say so. The pin builds all three operations. Four things were wrong, all beside the touches of the two walls on their shared circle.
+
+- **Sampled spans in the strip** (`March::sampled_span`). Under Prove a span with both ends in a crossing stretch's coincidence strip is
+  proved against the two walls. The Sample arm had no such case: it asked for the distance to the crossing, a residual over the walls'
+  angle, which has no bound at a touch, so each span was halved down to the resolution. One branch had 7,765 knots, all but some 30 of
+  them in its last 0.1 mm. Sample now reads such a span against the walls too, as the pin's `test_span_accuracy` does everywhere.
+- **The way an arc arrives** (`March::along_end`). The end's direction at a touch was chosen by the exit's own tangent, a cross product of
+  normals that changes sign through the touch. An exit `6e-8` off it read backwards, and the arc's end turned round by 180 degrees (a kink
+  on the edge: Sharp, CurveShape). It is now the way from the arc's last vertex.
+- **The node's bar** (`sampled::onto`). A node on a shared side is kept as the end within `tol`, the pin's bar in `shared_boundary_end`, not
+  within the bar of a solved end (`tol / 16`): the sides are apart by up to the coincidence, and the node stands off both by that.
+- **An arc that turns aside at the touch** (`March::passed_touch`, Sample only). The section then passes beside the touch and runs on along
+  the shared circle. Inside the strip the circle stands for it, so it ends at the touch. Left to run on, the cut has a definite RadialOrder
+  on the circle. Only an arc that still runs at the touch within the pin's span turn (20 degrees) as it enters the strip: one that has
+  turned before is a crossing of its own. Under Prove arcs go on as before.
+  - Which touch: the search steps out from the arc's first vertex in the strip to both sides of it, and both touches of the first step that holds one
+    are judged. The nearer that fits ends the arc; where the vertex can be told from neither (both within the walls' band there) the arc goes on.
+    The first version took the lower side's touch and judged that one alone, so the answer followed the direction the side is written in.
+  - Where the walls' lean is exactly zero at a parameter the search reads, that is the touch as it stands: at the start, at a step
+    (or the side's end a step is clamped to), or halfway. A zero at the lower end of a bracket used to be thrown away by the halving,
+    which ran to the other end, where no touch is: an arc could be cut where it came into the strip.
+  - A touch within the last step of the exit is left to the exit's own search, by the side's speed at the exit (it was the speed at the entry).
+  - The cut owes `Owed::RimStripWidth` itself. The Boolean adds that debt only for a sliver with an area, and `Pair::strip` gives none where the two
+    sides are one within rounding.
+  - The exit it is asked at has no seed. Since PF6772 such an arc is refused as stalled unless the march is from the pin's start points; this rule
+    comes first, and an arc it does not take meets that refusal as any other.
+
+Common, joined and cut at `3e-6`, Sample: 6151107.197766223, 16601016.134121317, 7139719.201002815; quadrature 6151107.197766218,
+16601016.134121321, 7139719.201002816; Full clean, nothing undecided. One operation takes 1.2 to 2.2 s (wall, one run each, loaded machine).
+
+Offsets, Sample: `1e-6`, `3e-6` clean. `5e-6` builds at the volume, two RadialOrder pairs of the cut undecided (`Precision`). `7e-6` and `1e-5`
+are still refused (`Pcurve`), and `1.5e-5` and `2e-5` build with four edges recorded only within 0.06 to 0.08 mm (WideEdge): row PF7452. There the circles are no
+shared side any more (no span lies in a strip), so none of the above applies. Under Prove the whole circle is refused as before (`EdgeSurface`).
+
+- Tests: `tapered_join::a_cone_beside_the_lofts_circle_within_the_resolution_*` (common, cut),
+  `rod_into_thread::a_rod_moved_back_past_the_crossings_uncertainty_builds_sampled`, `an_end_at_a_node_the_sides_stand_apart_at_is_the_node`;
+  `march::strip_tests`: two touches in one step with the side written both ways, 19.9 and 20.1 degrees, and the last step's speed,
+  and a touch exactly at the side's end, on a step and halfway.
+- sampled: no new kind; `Owed::RimStripWidth` (`passed_touch`, `sampled_span`), `Owed::TangentContact` (the node's end). retries: none.

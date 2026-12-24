@@ -1482,7 +1482,7 @@ pub(super) fn stands_for(s: [&Surface; 2], tol: f64, uv: [Point2; 2], off: f64) 
 /// walls' angle there, the distance a point of the crossing can stand from another and not be
 /// told from it ([`stands_for`]); infinite where the walls are parallel, `None` where a
 /// normal cannot be had. Read at the point: sampled.
-fn band([sa, sb]: [&Surface; 2], tol: f64, [ua, ub]: [Point2; 2]) -> Option<f64> {
+pub(super) fn band([sa, sb]: [&Surface; 2], tol: f64, [ua, ub]: [Point2; 2]) -> Option<f64> {
     let (na, nb) = (normal(sa, ua)?, normal(sb, ub)?);
     let sine = na.cross(nb).length() / (na.length() * nb.length());
     Some(tol / sine)
