@@ -932,7 +932,7 @@ impl Floor {
 
 /// The faces of the lump `face` bounds, where one shell is all its boundary: `None` for a face
 /// with stock on both sides or neither, or a lump with a hollow in it.
-fn own_shell(body: &Brep, face: FaceId) -> Option<BTreeSet<FaceId>> {
+pub(crate) fn own_shell(body: &Brep, face: FaceId) -> Option<BTreeSet<FaceId>> {
     let lump = solid_behind(body, face)?;
     let mut shells = body.region(lump)?.shells();
     let (Some(shell), None) = (shells.next(), shells.next()) else {

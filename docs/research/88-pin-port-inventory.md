@@ -160122,10 +160122,13 @@ and by `offset_faces` as `NoRoom`, the pin's name for it (d917cbe37f, rod, cones
   the roofs are built first, the lumps whose tops stay are drafted on what is left.
 - **Pin** (d917cbe37f): refuses 0.5 rad alone and beside (`EdgeVanishes`), builds 0.1 the same in both. So the cure is beyond the pin; the volumes are the closed form.
 - **Move and offset** do not share the cause: the block's sides and all its faces moved by -4 to 3, and its lid turned by 0.1 and 1.2 rad, give the same beside five kinds of lump as alone.
-- **Left:** a bar's flat drafted past its far rim (`draft/rim.rs`), which the pin builds beside another lump and we refuse;
-  and a lid turned past the far end by the direct move (row `PF8473`; `scx-offset` `direct/end.rs` `plan`): the block's by 1.3 rad is 2498.5408 alone and refused `EdgeVanishes` beside,
+- **A bar's flat drafted past its far rim** (`draft/rim.rs`) asked for one lump too, and the pin does not: radius 5, 20 tall, flat at x 3, leant out by 0.3 rad is 1541.3154 alone and
+  1666.3154 beside a 5 block at the pin, refused `MissesWall` here. The bar is now drafted as a body of its own and the others joined after. Only in a body of lumps alone:
+  a part carries no loose sheet, wire or lone vertex, and a join melts lumps that share a wall, so such a body is not taken and stays refused, as before.
+  The route's parallel and coaxial checks still scale with the whole body's box, so a lump far off can turn a bar away that is taken alone.
+- **Left:** a lid turned past the far end by the direct move (row `PF8473`; `scx-offset` `direct/end.rs` `plan`): the block's by 1.3 rad is 2498.5408 alone and refused `EdgeVanishes` beside,
   and the pin refuses that lid alone and beside.
-- perf: a lump whose top stays is read twice where another in the same draft is roofed.
+- perf: a lump whose top stays is read twice where another in the same draft is roofed; the bar beside others pays two parts and a Boolean.
 - sampled: none new. retries: none. Tests: `gone_whole.rs`.
 ## PF8034 as built (2026-12-24): Repair takes slits out of faces, and closed shells are filled
 
