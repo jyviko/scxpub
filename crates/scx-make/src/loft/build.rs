@@ -709,7 +709,7 @@ fn made(plan: &Plan, cx: &mut Cx<'_>) -> Result<Made<LoftFaces>, MakeError> {
             warnings: plan
                 .warnings
                 .iter()
-                .cloned()
+                .copied()
                 .chain(faces.necks.iter().map(|&(v, at)| Warning {
                     entity: Entity::Vertex(v),
                     kind: WarningKind::Pinched {

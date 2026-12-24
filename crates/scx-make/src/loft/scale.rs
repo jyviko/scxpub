@@ -86,7 +86,7 @@ pub(super) fn scale(
     cells.first()?.sign?;
     cells.last()?.sign?;
     let sign_at = |v: f64| {
-        let at = cells.iter().find(|c| v <= c.to).or(cells.last());
+        let at = cells.iter().find(|c| v <= c.to).or_else(|| cells.last());
         at.and_then(|c| c.sign)
     };
     let (mut necks, mut unsure) = (Vec::new(), None);
@@ -104,7 +104,7 @@ pub(super) fn scale(
                         changes.push(copies.zero([last_from, c.to], sign));
                     } else if let Some(v) = open {
                         necks.push(v);
-                        unsure = unsure.or(open.filter(|_| !exact));
+                        unsure = unsure.or_else(|| open.filter(|_| !exact));
                     }
                     last_from = c.from;
                     (last, open) = (sign, None);
