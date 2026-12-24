@@ -1,7 +1,9 @@
 // Written for solidcorex. Apache-2.0.
 //! A cap can travel off the narrow end of a conical land and onto
 //! the cylinder behind it. At the shared parallel the cone has no
-//! area left. Remove it before asking for a topology-preserving move.
+//! area left. Remove it before asking for the move, which then goes on
+//! as it would on the post with a sharp end, however far: also past the
+//! cylinder's own far end (row PF7789).
 use super::{Brep, Cx, Done, FaceId, Motion, Moved, OffsetError, Request, Surface};
 use scx_brep::{EdgeId, EdgeShape, Face};
 use scx_curve::Circle;
@@ -152,7 +154,7 @@ fn passed(
             if cone.frame().z().as_vec().cross(n).length() > EPS {
                 continue;
             }
-            let Some((rim, wall, ring)) = other_end(land, edge.id(), n, tick) else {
+            let Some((_, wall, ring)) = other_end(land, edge.id(), n, tick) else {
                 continue;
             };
             let q = ring.frame().origin();
@@ -186,11 +188,6 @@ fn passed(
                 if !super::parallel_target(body, cap.surface(), asked, travel) {
                     return None;
                 }
-            }
-            let (_, _, stop) = other_end(wall, rim, n, tick)?;
-            let left = target.above(stop);
-            if !left.is_finite() || left.lo <= zone {
-                return None;
             }
             gone.insert(other);
         }
