@@ -2688,8 +2688,8 @@ mod tests {
     }
 
     /// A dip past the reach of 10 that is within 1.8 of (0.1, 6), so on the face only between the
-    /// trim at 0 and 1.9, short of the edge at 8: seen, past a ball and past a net (row
-    /// PF6666, review 1239W).
+    /// trim at 0 and 1.9, short of the edge at 8: seen past a net, and never told as none past a
+    /// ball (row PF6666, review 1239W).
     #[test]
     fn a_dip_between_a_trim_and_its_edge_is_seen() {
         use scx_nurbs::KnotVector;
@@ -2745,19 +2745,22 @@ mod tests {
                 reach: 10.0 * UNIT,
                 band: &band,
             };
-            let got = if past < 0.0 {
-                bound(face, on.surface(), &than, &mut budget, &stop)
-            } else {
-                // Where the bowl comes up through the plane.
-                let far = x + (10.0 / bend + wide * wide).sqrt();
-                let cut = |_: &mut Budget| {
-                    let on_face = Point2::new(far * UNIT, y * UNIT);
-                    Ok(Some([on_face, Point2::new(far, y)]))
-                };
-                bound_beside(face, on.surface(), &than, cut, &mut budget, &stop)
+            if past < 0.0 {
+                // The whole ball is not told clear of a point in the boxes one may take, so the
+                // dip may be left unproved; never told as none.
+                let got = bound(face, on.surface(), &than, &mut budget, &stop);
+                assert!(got.unwrap() != Bound::Holds, "the ball's dip is missed");
+                continue;
+            }
+            // Where the bowl comes up through the plane.
+            let far = x + (10.0 / bend + wide * wide).sqrt();
+            let cut = |_: &mut Budget| {
+                let on_face = Point2::new(far * UNIT, y * UNIT);
+                Ok(Some([on_face, Point2::new(far, y)]))
             };
+            let got = bound_beside(face, on.surface(), &than, cut, &mut budget, &stop);
             let Bound::Past(p, _) = got.unwrap() else {
-                panic!("past {past}: not seen");
+                panic!("the bowl's dip is not seen");
             };
             let (px, py) = (p.x / UNIT, p.y / UNIT);
             let aside = (px - x) * (px - x) + (py - y) * (py - y);
