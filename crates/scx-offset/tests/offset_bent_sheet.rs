@@ -10,6 +10,8 @@ use core::f64::consts::PI;
 
 use scx_brep::Brep;
 use scx_check::{Class, Scope};
+use scx_num::math::Affine;
+use scx_num::vector3d::{Point3, Vec3};
 
 use crate::sc_b12::{block, counts, fillet, offset_at, rel, union, vol, with_cx};
 
@@ -64,6 +66,21 @@ fn a_bent_sheets_face_moves_in_past_where_its_sharp_corner_leaves_the_outside_ro
         }
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// The same off every coordinate plane.
+#[test]
+fn a_turned_bent_sheets_face_moves_in_past_where_its_sharp_corner_leaves_the_outside_round() {
+    let turn = Affine::rotation(Point3::ORIGIN, Vec3::new(1.0, 2.0, 3.0), 0.7).unwrap();
+    let doc = scx_brep::Document::default();
+    let mut draft = bent(2.5, 2.5, 5.0).edit();
+    draft.transform(&turn, &doc).unwrap();
+    let b = draft.finish(&doc).unwrap().0;
+    let at = turn.apply(Point3::new(10.0, 25.0, 2.5));
+    for d in [-2.25, -2.0, -1.25, 1.0] {
+        let want = vol(&b) + WIDTH * 57.5 * d;
+        assert_eq!(moved(&b, [at.x, at.y, at.z], d, want), None, "by {d}");
+    }
 }
 
 /// The same with rounds that are not concentric.
