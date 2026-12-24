@@ -159931,12 +159931,12 @@ united into a body whose walls cross (two findings), or did not finish. As cylin
 
 ## PF8484 as built (2026-12-24): a round past a side beside an end that stands out of its plane
 
-- With promotion on, a round rolled past the side of a prism whose NURBS end stands out of its plane by up to 9e-6 was refused `GapDoesNotClose, NoCurve`: `flat::kept_lines` passed over the floor's edge at the
-  end, as the Boolean that cut the end had recorded a certified distance on it, and the edge met again on the floor's plane was not found.
+- With promotion on, a round rolled past the side of a prism whose NURBS end stands out of its plane by up to 9e-6 was refused `GapDoesNotClose, NoCurve`: `flat::kept_lines` passed over the edge between the
+  end and the floor, as the Boolean that cut the end had recorded a certified distance on it (4e-11), and that edge met again between the end's plane and the floor's net was not found.
 - PF8011 cures it: a record that says no more than none (`Recorded::beyond`: inside the resolution, no proof owed) does not send the edge to be met again. How large a record may be is thus the body's
   resolution, since every reader takes an edge that states nothing to be within that. The edge is kept only where its own curve is proved within `tol / 2` of the new plane, whatever its record.
 - Swept: top and end bowed by 0 to 1e-4 either way, both proof modes, 722 cases. 108 more build than without PF8011's line, all `Solid` with nothing found or left open and no edge short of its measured
   distance. No other outcome changes; four Sample bodies built either way with two edges short now have none. The end's share of the volume is the exact one within 7.5e-7 mm^3 on all bodies with bows up to 9e-6, new or not.
-- Not covered: an end out by 1.5e-5 (18 of the cases). The Boolean still reads it as a plane and records its bound over the whole face, 1.02e-5, past the resolution, so the edge is met again and refused as before.
+- Not covered: an end out by 1.5e-5 (18 of the cases). The edge's record is 4e-11 there too; its line is not proved within `tol / 2` (2.5e-6) of the end's plane, so it is met again and refused as before. An end in by as much is met again and found.
 - The pin (d917cbe37f, all fixes on, rolling past, on nets and on planes alike) builds the end out by 0 and 1e-6 and refuses it 9e-6 out, 9e-6 in and 1.5e-5 out: `TooLarge`, it builds at a radius of 11.16.
 - Test: `net_runoff::a_round_rolls_past_beside_an_end_that_stands_out_of_its_plane`. sampled: none. retries: none.

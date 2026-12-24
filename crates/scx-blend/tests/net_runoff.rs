@@ -875,10 +875,10 @@ fn a_top_over_half_the_resolution_off_its_plane_rolls_past_with_a_warning() {
     }
 }
 
-/// Row `PF8484`: the end a net standing out of its plane. The Boolean that cuts it states how far
-/// the floor's edge at the end is from the two faces, some 0.7 of the bow or less, which says no more
-/// than an edge that states nothing: the edge stays the line it is when the floor is put on its plane.
-/// Met again it is not found, and the round was refused `GapDoesNotClose`. The volume is the closed
+/// Row `PF8484`: the end a net standing out of its plane. The Boolean that cuts it states a distance
+/// on its edge with the floor, inside the resolution, which says no more than an edge that states
+/// nothing: the edge stays the line it is when the end is put on its plane. Met again it is not
+/// found, and the round was refused `GapDoesNotClose`. The volume is the closed
 /// form's and what the end's bow adds over the section left, also in by as much.
 #[test]
 fn a_round_rolls_past_beside_an_end_that_stands_out_of_its_plane() {
