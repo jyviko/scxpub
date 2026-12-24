@@ -38,6 +38,7 @@ fn exact_sum(x: f64, y: f64) -> Option<f64> {
     (s.is_finite() && err == 0.0).then_some(s)
 }
 
+pub(crate) use scx_nurbs_surface::closure::closed_exactly;
 /// The axis along which a NURBS surface closes exactly across its domain's ends, with that
 /// domain's length ([`scx_nurbs_surface::closure::closed_exactly_axis`], the one test the
 /// check reads too).
@@ -52,27 +53,42 @@ pub(crate) type Moves = ([f64; 2], [Option<f64>; 2]);
 /// [`scx_brep::pcurve::shifted`]); `uv` itself and `None` where it is inside or `s` does
 /// not close.
 pub(crate) fn home(s: &Surface, uv: Point2) -> (Point2, Option<Moves>) {
-    let Some((axis, l, d)) = closed_on(s) else {
-        return (uv, None);
-    };
-    let x = match axis {
-        ParamAxis::U => uv.x,
-        ParamAxis::V => uv.y,
-    };
-    let k = if x > d.max() {
-        -((x - d.min()) / l).floor()
-    } else if x < d.min() {
-        ((d.max() - x) / l).floor()
-    } else {
-        0.0
-    };
-    if k == 0.0 || !k.is_finite() {
-        return (uv, None);
+    let (mut at, mut m, mut lengths) = ([uv.x, uv.y], [0.0; 2], [None; 2]);
+    for (i, closing) in closings(s).into_iter().enumerate() {
+        let (Some((_, l, d)), Some(x)) = (closing, at.get_mut(i)) else {
+            continue;
+        };
+        let k = if *x > d.max() {
+            -((*x - d.min()) / l).floor()
+        } else if *x < d.min() {
+            ((d.max() - *x) / l).floor()
+        } else {
+            0.0
+        };
+        if k == 0.0 || !k.is_finite() {
+            continue;
+        }
+        *x += k * l;
+        if let (Some(m), Some(length)) = (m.get_mut(i), lengths.get_mut(i)) {
+            (*m, *length) = (k, Some(l));
+        }
     }
-    let moved = x + k * l;
-    match axis {
-        ParamAxis::U => (Point2::new(moved, uv.y), Some(([k, 0.0], [Some(l), None]))),
-        ParamAxis::V => (Point2::new(uv.x, moved), Some(([0.0, k], [None, Some(l)]))),
+    let moved = lengths.iter().any(Option::is_some);
+    (Point2::new(at[0], at[1]), moved.then_some((m, lengths)))
+}
+
+/// Each axis `s` closes on, u then v: a net closed both ways (a torus's) has two
+/// ([`closed_on`] names the axis of one closed one way only).
+fn closings(s: &Surface) -> [Option<(ParamAxis, f64, Extent1d)>; 2] {
+    if let Surface::Nurbs(n) = s {
+        return [ParamAxis::U, ParamAxis::V].map(|axis| {
+            let l = closed_exactly(n, axis)?;
+            Some((axis, l, n.knot_vector(axis).domain()))
+        });
+    }
+    match closed_on(s) {
+        Some(c) if c.0 == ParamAxis::U => [Some(c), None],
+        c => [None, c],
     }
 }
 
@@ -255,8 +271,12 @@ fn norm(v: &[f64]) -> f64 {
 pub(crate) fn home_gap(s: &Surface) -> Option<f64> {
     match s {
         Surface::Nurbs(n) => {
-            let (axis, l) = closed_axis(n)?;
-            copy_gap(n, axis, l)
+            let gaps = closings(s).into_iter().flatten();
+            let mut all = None;
+            for (axis, l, _) in gaps {
+                all = Some(all.unwrap_or(0.0) + copy_gap(n, axis, l)?);
+            }
+            all
         }
         // the face is read by its definition, whose period is exact: the copy the rail was
         // traced on is its support's, whose gap the rail's bound carries already
@@ -301,13 +321,18 @@ pub(crate) fn past_copies(
     over: Extent1d,
     budget: &mut Budget,
 ) -> Result<Option<f64>, Exhausted> {
-    let (Some((axis, _, own)), Surface::Nurbs(n)) = (closed_on(face), support) else {
+    let Surface::Nurbs(n) = support else {
+        return Ok(Some(0.0));
+    };
+    // the one axis the support is the face's copies along
+    let copied = closings(face).into_iter().flatten().find(|(axis, _, own)| {
+        let all = n.knot_vector(*axis).domain();
+        all.min() < own.min() && own.max() < all.max()
+    });
+    let Some((axis, _, own)) = copied else {
         return Ok(Some(0.0));
     };
     let all = n.knot_vector(axis).domain();
-    if !(all.min() < own.min() && own.max() < all.max()) {
-        return Ok(Some(0.0));
-    }
     let side = match axis {
         ParamAxis::U => n.knot_vector(ParamAxis::V).domain(),
         ParamAxis::V => n.knot_vector(ParamAxis::U).domain(),
