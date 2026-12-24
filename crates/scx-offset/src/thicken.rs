@@ -851,6 +851,10 @@ struct Read {
     parted: Vec<(EdgeId, Mark)>,
     /// The farther layer's height the partings in `near` are read at.
     reach: f64,
+    /// The faces parted by a smooth edge off their one surface's iso lines, each with the
+    /// first of the faces it is joined to so, through one or several: those take one offset
+    /// ([`shared_offsets`]).
+    shared: BTreeMap<FaceId, FaceId>,
 }
 
 /// One layer of the solid: the sheet's records moved to a height along the up side.
@@ -1300,6 +1304,23 @@ fn spline_groups(body: &Brep) -> Vec<Vec<FaceId>> {
     groups.into_iter().map(|(_, g)| g).collect()
 }
 
+/// The faces of `pairs`, each pair two pieces of one surface joined by a smooth edge off its iso
+/// lines, with the first face of all it is joined to. The offset of a spline surface is a net
+/// fitted over the box it is asked on, so each piece's own is another net, and the edge's image
+/// would lie on one of them only: the pieces joined so take one offset, over all their boxes.
+fn shared_offsets(pairs: &[[FaceId; 2]]) -> BTreeMap<FaceId, FaceId> {
+    let mut first: BTreeMap<FaceId, FaceId> = pairs.iter().flatten().map(|&f| (f, f)).collect();
+    for &[a, b] in pairs {
+        if let (Some(&x), Some(&y)) = (first.get(&a), first.get(&b)) {
+            let (keep, gone) = (x.min(y), x.max(y));
+            for k in first.values_mut().filter(|k| **k == gone) {
+                *k = keep;
+            }
+        }
+    }
+    first
+}
+
 impl Read {
     fn of(
         body: &Brep,
@@ -1339,6 +1360,7 @@ impl Read {
         }
         let mut kinds = BTreeMap::new();
         let mut places = BTreeMap::new();
+        let mut parting_uv: Vec<[FaceId; 2]> = Vec::new();
         for e in body.edges() {
             let id = e.id();
             let bad = || sheet(SheetWhy::Edge { edge: id });
@@ -1434,9 +1456,22 @@ impl Read {
                             places.insert(id, place);
                             Kind::Rim(f)
                         }
-                        // A smooth edge or seam off the iso lines is not built here: the
-                        // image would lie on one face's net only.
-                        (_, Image::Net(_, Place::Pcurve(_))) => return Err(bad()),
+                        // A smooth edge off the iso lines lies on both faces' nets only where
+                        // the two are one: pieces of one surface, which take one offset (row
+                        // `PF7527`, a lofted tube split by a plane along its length). Two
+                        // surfaces' nets are not built here.
+                        (_, Image::Net(f, place @ Place::Pcurve(_))) => {
+                            let [a, b] = fins.as_slice() else {
+                                return Err(bad());
+                            };
+                            let one = |g: &Vec<FaceId>| g.contains(&a.face) && g.contains(&b.face);
+                            if !splines.iter().any(one) {
+                                return Err(bad());
+                            }
+                            parting_uv.push([a.face, b.face]);
+                            places.insert(id, place);
+                            Kind::Smooth(f)
+                        }
                         (_, Image::Net(f, place)) => {
                             places.insert(id, place);
                             Kind::Smooth(f)
@@ -1461,6 +1496,7 @@ impl Read {
             near,
             parted,
             reach,
+            shared: shared_offsets(&parting_uv),
         };
         read.chains(body, budget, stop)?;
         Ok(read)
@@ -2057,6 +2093,27 @@ impl Read {
         let mut collapsed: Vec<(FaceId, OffsetSurfaceError)> = Vec::new();
         for &f in &self.faces {
             let face = body.face(f).ok_or_else(defect)?;
+            // A piece of a surface whose offset is made already (row `PF7527`): the same one, with
+            // what it owes.
+            let shared = self.shared.get(&f).copied();
+            if let Some(first) = shared.filter(|&first| first != f) {
+                if let Some(&(_, cause)) = collapsed.iter().find(|(k, _)| *k == first) {
+                    collapsed.push((f, cause));
+                    continue;
+                }
+                let surface = faces.get(&first).cloned().ok_or_else(defect)?;
+                faces.insert(f, surface);
+                if let Some(&made) = routes.get(&first) {
+                    routes.insert(f, made);
+                }
+                let owes: Vec<LayerFit> = deferred
+                    .iter()
+                    .filter(|(k, _)| *k == first)
+                    .map(|&(_, fit)| fit)
+                    .collect();
+                deferred.extend(owes.into_iter().map(|fit| (f, fit)));
+                continue;
+            }
             let along = h;
             let creases = || ended.iter().filter(|(_, pair)| pair.contains(&f));
             let grown = creases()
@@ -2065,6 +2122,20 @@ impl Read {
             // a face whose tangent-ended creases are near-G1 joins only (row `PF4144`): its
             // net, as any face's, extended past its sides by their partings below
             let near_only = creases().all(|(e, _)| self.near.contains_key(e));
+            // one piece's surface is not extended past a side the others do not have
+            let pieces = || {
+                self.shared
+                    .iter()
+                    .filter(|&(_, first)| Some(*first) == shared)
+            };
+            if shared.is_some()
+                && ended
+                    .values()
+                    .flatten()
+                    .any(|g| pieces().any(|(k, _)| k == g))
+            {
+                return Err(sheet(SheetWhy::Net { face: f }));
+            }
             if let Some(grown) = grown.filter(|_| !near_only) {
                 let (surface, offset, fit) = extended_offset(
                     face.surface(),
@@ -2084,6 +2155,11 @@ impl Read {
             }
             let reach = || match face.surface() {
                 Surface::Cone(_) => face.uv_extent(),
+                // every piece's, where the offset is all of theirs; a fold in the box refuses as
+                // the group's sweep, proved over one box too, would
+                _ if shared.is_some() => pieces()
+                    .map(|(&k, _)| body.face(k)?.uv_box())
+                    .reduce(|a, b| Some(a?.union(b?)))?,
                 _ => face.uv_box(),
             };
             let made = match offset_with(
@@ -2301,7 +2377,34 @@ impl Read {
                         (Some(_), Some(_)) => return Err(sheet(SheetWhy::Edge { edge: id })),
                         _ => return Err(defect()),
                     };
-                    if let Some(b) = image.bound {
+                    let held = match (image.bound, place) {
+                        // The image is made from one use's pcurve; the record both uses take
+                        // is proved for the other's own.
+                        (b, Place::Pcurve(first)) => {
+                            let on = faces.get(&f).ok_or_else(defect)?;
+                            let mut held = b;
+                            for u in e.uses() {
+                                let UseGeom::Pcurve { curve: other, .. } = u.geom() else {
+                                    continue;
+                                };
+                                if other != first {
+                                    held = spline_rim::also_holds(
+                                        held.as_ref(),
+                                        (on, other, &image.curve),
+                                        *interval,
+                                        aim,
+                                        budget,
+                                        stop,
+                                    )
+                                    .map(Some)
+                                    .ok_or_else(|| sheet(SheetWhy::Edge { edge: id }))?;
+                                }
+                            }
+                            held
+                        }
+                        (b, _) => b,
+                    };
+                    if let Some(b) = held {
                         bounds.insert(id, b);
                     }
                     if !(points.contains_key(&a) && points.contains_key(&b)) {
