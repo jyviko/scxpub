@@ -55,7 +55,7 @@ fn circles_along_arcs_make_the_walls_of_part_of_a_torus() {
         (
             "quarter",
             [start.clone(), end],
-            vec![quarter.clone()],
+            vec![quarter],
             100.0 * PI * PI,
         ),
         ("half", [start, far], vec![quarter, rest], 200.0 * PI * PI),
