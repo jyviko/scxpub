@@ -1138,13 +1138,13 @@ fn onto_ends(
     let Some(run) = t.runs().get(k) else {
         return Ok(Retried::clean(Vec::new()));
     };
-    let vertices = ends(body, run.sole())?;
+    let vertices = stretch_ends(body, run.pieces())?;
     for (v, open) in vertices.into_iter().zip(open) {
         if !open {
             continue;
         }
         for (j, other) in t.runs().iter().enumerate() {
-            if j != k && ends(body, other.sole())?.contains(&v) {
+            if j != k && stretch_ends(body, other.pieces())?.contains(&v) {
                 return Ok(Retried::clean(Vec::new()));
             }
         }
@@ -1318,7 +1318,7 @@ fn read_onto_ends(
     let Some(run) = t.runs().get(k) else {
         return Ok(Vec::new());
     };
-    let vertices = ends(body, run.sole())?;
+    let vertices = stretch_ends(body, run.pieces())?;
     let mut out = Vec::new();
     for l in ls.iter().filter(|l| l.smooth()) {
         let Some(&vertex) = vertices.get(l.end()) else {
@@ -1326,7 +1326,7 @@ fn read_onto_ends(
         };
         let mut met = false;
         for (j, other) in t.runs().iter().enumerate() {
-            met |= j != k && ends(body, other.sole())?.contains(&vertex);
+            met |= j != k && stretch_ends(body, other.pieces())?.contains(&vertex);
         }
         if met
             || !mid_link(body, run, vertex, l)
@@ -1890,7 +1890,7 @@ fn cap_holds(
     stop: &Stop,
 ) -> Result<bool, PlanError> {
     for other in runs {
-        if !run.pieces().meets(other.pieces()) && ends(body, other.sole())?.contains(&v) {
+        if !run.pieces().meets(other.pieces()) && stretch_ends(body, other.pieces())?.contains(&v) {
             return Ok(false);
         }
     }
@@ -1975,7 +1975,7 @@ fn cut_by_end_faces(
         return Ok(false);
     }
     for other in runs {
-        if !run.pieces().meets(other.pieces()) && ends(body, other.sole())?.contains(&v) {
+        if !run.pieces().meets(other.pieces()) && stretch_ends(body, other.pieces())?.contains(&v) {
             return Ok(false);
         }
     }
@@ -2076,7 +2076,7 @@ fn ends_on_end_faces(
         return Ok(Retried::clean(false));
     }
     for other in runs {
-        if !other.covers(e) && ends(body, other.sole())?.contains(&v) {
+        if !other.covers(e) && stretch_ends(body, other.pieces())?.contains(&v) {
             return Ok(Retried::clean(false));
         }
     }
@@ -2576,7 +2576,7 @@ fn back_on(
     let Some(run) = t.runs().get(k) else {
         return Ok(Backed::Not);
     };
-    let Some(vertices) = body.edge(run.sole()).map(scx_brep::Edge::ends) else {
+    let Some(vertices) = run.pieces().ends(body) else {
         return Ok(Backed::Not);
     };
     let ls = match crate::leave::leaves_in(body, run, true, bridged, budget, stop) {
@@ -2674,7 +2674,7 @@ fn onto_links(
     let Some(run) = t.runs().get(k) else {
         return Ok(None);
     };
-    let vertices = ends(body, run.sole())?;
+    let vertices = stretch_ends(body, run.pieces())?;
     // an end with no link at its vertex has none to roll on to: nothing is read again
     for (v, open) in vertices.into_iter().zip(open) {
         if !open {
@@ -2682,7 +2682,7 @@ fn onto_links(
         }
         let mut link = false;
         for (j, other) in t.runs().iter().enumerate() {
-            link |= j != k && ends(body, other.sole())?.contains(&v);
+            link |= j != k && stretch_ends(body, other.pieces())?.contains(&v);
         }
         if !link {
             return Ok(None);
@@ -2734,7 +2734,7 @@ fn joins_read(
     let Some(run) = t.runs().get(k) else {
         return Ok(Vec::new());
     };
-    let vertices = ends(body, run.sole())?;
+    let vertices = stretch_ends(body, run.pieces())?;
     let mut linked = [false; 2];
     for (end, (v, open)) in vertices.into_iter().zip(open).enumerate() {
         if !open {
@@ -2742,7 +2742,7 @@ fn joins_read(
         }
         let mut link = false;
         for (j, other) in t.runs().iter().enumerate() {
-            link |= j != k && ends(body, other.sole())?.contains(&v);
+            link |= j != k && stretch_ends(body, other.pieces())?.contains(&v);
         }
         if let Some(l) = linked.get_mut(end) {
             *l = link;
@@ -4153,7 +4153,7 @@ fn plan_body(
                 let mut ran_out = Vec::new();
                 let mut ends_to: Vec<(usize, Leave, Run)> = Vec::new();
                 for (k, run) in t.runs().iter().enumerate() {
-                    let ev = ends(body, run.sole())?;
+                    let ev = stretch_ends(body, run.pieces())?;
                     // an open end's rails stop at its section, no crossing read (the free
                     // edge has no face across)
                     let bridged = ev.map(|v| {
@@ -4810,7 +4810,7 @@ fn plan_body(
     let mut corners = Vec::new();
     for planned in &chains {
         for link in planned.chain.links() {
-            let [s, t] = ends(body, link.sole())?;
+            let [s, t] = stretch_ends(body, link.pieces())?;
             let (entry, exit) = if link.is_forward() { (s, t) } else { (t, s) };
             for v in [entry, exit] {
                 if !seen.insert(v) {
@@ -5951,6 +5951,15 @@ fn character_by(
         [false, false] => Ok(Character::Sharp(Bend::Concave)),
         _ => Err(PlanError::NoBend { edge: e }),
     }
+}
+
+/// The two vertices a link ends at ([`crate::EdgePieces::ends`]), a vertex between two of its edges none.
+fn stretch_ends(body: &Brep, pieces: &crate::EdgePieces) -> Result<[VertexId; 2], PlanError> {
+    let edge = pieces.lead();
+    pieces.ends(body).ok_or(PlanError::Read {
+        edge,
+        cause: TraceError::NoEdge { edge },
+    })
 }
 
 fn ends(body: &Brep, e: EdgeId) -> Result<[VertexId; 2], PlanError> {
@@ -7810,7 +7819,7 @@ fn joins_rolled_link(
         return Ok(false);
     };
     for (j, other) in t.runs().iter().enumerate() {
-        if j == k || !ends(body, other.sole())?.contains(&v) {
+        if j == k || !stretch_ends(body, other.pieces())?.contains(&v) {
             continue;
         }
         // row PF2363: or, this rail rolled over too, off the other piece of the surface this
@@ -7917,7 +7926,7 @@ fn beyond_the_end(
     };
     // the end link's vertices: the join with the link before, and the chain's end
     let [s, t] = ends(body, link)?;
-    let join = if ends(body, before.sole())?.contains(&s) {
+    let join = if stretch_ends(body, before.pieces())?.contains(&s) {
         s
     } else {
         t
@@ -7972,7 +7981,7 @@ fn beyond_the_end(
         return Ok(None);
     };
     // the end of the run before at the join
-    let end_at = usize::from(ends(body, run.sole())?[1] == join);
+    let end_at = usize::from(stretch_ends(body, run.pieces())?[1] == join);
     let ls = match crate::leave::leaves(body, run, budget, stop) {
         Ok(ls) => ls,
         Err(TraceError::Exhausted(x)) => return Err(PlanError::Exhausted(x)),
