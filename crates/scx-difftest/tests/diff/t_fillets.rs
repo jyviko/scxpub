@@ -153,7 +153,63 @@ const KNOWN: [(&str, &str); 1] = [(
 /// capsule) meet the arc's figure; the rest (the split disc, the rims through a ball's
 /// poles, the cylinder meeting a ball, the narrow ball slice) carry no truth in this suite
 /// and are listed so the list names every call the law moves.
-const DIFFERS: [(&str, &str); 40] = [
+const DIFFERS: [(&str, &str); 54] = [
+    (
+        "15505-chamfer-end-cap-between-two-faces-of-one-cylinder#3",
+        "bug:equal-chamfer-distance-held-at-one-station",
+    ),
+    (
+        "15505-chamfer-end-cap-on-one-cylinder-face#3",
+        "bug:equal-chamfer-distance-held-at-one-station",
+    ),
+    (
+        "18823-chain-and-wall-window-s1p65-top5p1-d0p4-bands-apart#3",
+        "bug:equal-chamfer-distance-held-at-one-station",
+    ),
+    (
+        "18823-chain-and-wall-window-s1p65-top5p15-d0p4-bands-apart#3",
+        "bug:equal-chamfer-distance-held-at-one-station",
+    ),
+    (
+        "18823-chain-and-wall-window-s1p65-top5p2-d0p3881-bands-apart#3",
+        "bug:equal-chamfer-distance-held-at-one-station",
+    ),
+    (
+        "18823-chain-and-wall-window-s1p75-top5p05-d0p4-bands-apart#3",
+        "bug:equal-chamfer-distance-held-at-one-station",
+    ),
+    (
+        "18823-chain-and-wall-window-s1p75-top5p15-d0p376-bands-apart#3",
+        "bug:equal-chamfer-distance-held-at-one-station",
+    ),
+    (
+        "18823-chain-and-wall-window-s1p75-top5p2-d0p3557-bands-apart#3",
+        "bug:equal-chamfer-distance-held-at-one-station",
+    ),
+    (
+        "18823-chain-and-wall-window-s1p8-top5-d0p4-bands-apart#3",
+        "bug:equal-chamfer-distance-held-at-one-station",
+    ),
+    (
+        "18823-chain-and-wall-window-s1p85-top4p95-d0p4-bands-apart#3",
+        "bug:equal-chamfer-distance-held-at-one-station",
+    ),
+    (
+        "18823-chain-and-wall-window-s1p85-top5p1-d0p3616-bands-apart#3",
+        "bug:equal-chamfer-distance-held-at-one-station",
+    ),
+    (
+        "18823-chain-and-wall-window-s1p9-top4p95-d0p4-bands-apart#3",
+        "bug:equal-chamfer-distance-held-at-one-station",
+    ),
+    (
+        "18823-chamfer-slot-wall-edge-running-on-into-a-round#3",
+        "bug:equal-chamfer-distance-held-at-one-station",
+    ),
+    (
+        "23831-chamfer-chain-folds-onto-a-step-over-a-cove#9",
+        "bug:equal-chamfer-distance-held-at-one-station",
+    ),
     (
         "15858-chamfer-spline-loft-larger-end-rim#4",
         "bug:equal-chamfer-distance-held-at-one-station",
@@ -494,11 +550,124 @@ const DIFFERS: [(&str, &str); 40] = [
 ///   `same_convexity_valence3_unequal_radii_exact_corners`, the #17346 block and pockets, #11429's
 ///   prism and #15487's plates (whose `expected` volumes are the pin patch's).
 ///
+/// The rows of `15505`, `18823` and `23831` (row `PF1992`, rulings D59, D70 = B): a chamfer stands
+/// its distance along each face at every station, in the plane square to the edge. The body before
+/// it by its own form, less the chamfer by integrals apart from both kernels: sections square to a
+/// closed edge, and over an open one the height between the chord and the faces, clipped at the end
+/// faces. Two orders agree to 1e-7 or better. `18823`'s groove is read from the case's body (radius
+/// 2.999971230, its axis 2.499976 over the slope); its two windows named for bands that overlap
+/// under the pin's law have bands 0.0024 and 0.0071 apart under this one. `23831`'s own figure,
+/// 33218.6226954, lays strips by distance, not along the faces.
+/// `2893-chamfer-two-distances-elliptical-rim#3` the same way, its two orders 1e-6 apart: scx is 2.7e-5
+/// under it, 4e-7 mm over the 67 mm^2 of the chamfer, whose net states 1e-5 mm (4e-7 of the volume).
+///
 /// With the chord's turn each form gives the pin's recorded volume to 1e-9.
 ///
 /// `core3433-fillet-four-box-edges-full-round-on-a-loft-top-r35` holds no truth here: its calls
 /// are [`AMBIGUOUS`].
-const TRUTHS: [(&str, usize, f64, f64); 78] = [
+const TRUTHS: [(&str, usize, f64, f64); 95] = [
+    (
+        "2893-chamfer-two-distances-elliptical-rim",
+        3,
+        1_726.176_501_500,
+        2e-8,
+    ),
+    (
+        "15505-chamfer-end-cap-between-two-faces-of-one-cylinder",
+        3,
+        4819.022041216,
+        ACCURACY,
+    ),
+    (
+        "15505-chamfer-end-cap-on-one-cylinder-face",
+        3,
+        4820.007726444,
+        ACCURACY,
+    ),
+    (
+        "18823-chain-and-wall-window-s1p65-top5p1-d0p4-bands-apart",
+        3,
+        4961.623517436,
+        ACCURACY,
+    ),
+    (
+        "18823-chain-and-wall-window-s1p65-top5p15-d0p4-bands-apart",
+        3,
+        4961.623517436,
+        ACCURACY,
+    ),
+    (
+        "18823-chain-and-wall-window-s1p65-top5p2-d0p3881-bands-apart",
+        3,
+        4961.640372235,
+        ACCURACY,
+    ),
+    (
+        "18823-chain-and-wall-window-s1p75-top5p05-d0p4-bands-apart",
+        3,
+        4961.623517436,
+        ACCURACY,
+    ),
+    (
+        "18823-chain-and-wall-window-s1p75-top5p1-d0p4-bands-overlap-refused",
+        3,
+        4961.623517436,
+        ACCURACY,
+    ),
+    (
+        "18823-chain-and-wall-window-s1p75-top5p15-d0p376-bands-apart",
+        3,
+        4961.656998741,
+        ACCURACY,
+    ),
+    (
+        "18823-chain-and-wall-window-s1p75-top5p2-d0p3557-bands-apart",
+        3,
+        4961.683732398,
+        ACCURACY,
+    ),
+    (
+        "18823-chain-and-wall-window-s1p8-top5-d0p4-bands-apart",
+        3,
+        4961.623517436,
+        ACCURACY,
+    ),
+    (
+        "18823-chain-and-wall-window-s1p8-top5p05-d0p4-bands-overlap-refused",
+        3,
+        4961.623517436,
+        ACCURACY,
+    ),
+    (
+        "18823-chain-and-wall-window-s1p85-top4p95-d0p4-bands-apart",
+        3,
+        4961.623517436,
+        ACCURACY,
+    ),
+    (
+        "18823-chain-and-wall-window-s1p85-top5p1-d0p3616-bands-apart",
+        3,
+        4961.676112546,
+        ACCURACY,
+    ),
+    (
+        "18823-chain-and-wall-window-s1p9-top4p95-d0p4-bands-apart",
+        3,
+        4961.623517436,
+        ACCURACY,
+    ),
+    (
+        "18823-chamfer-slot-wall-edge-running-on-into-a-round",
+        3,
+        4961.739517436,
+        ACCURACY,
+    ),
+    (
+        "23831-chamfer-chain-folds-onto-a-step-over-a-cove",
+        9,
+        33218.643167300,
+        ACCURACY,
+    ),
     (
         "20515-chamfer-rounded-block-top-loop-past-the-corner-radius-d3",
         6,
@@ -4467,7 +4636,10 @@ fn chamfer_group_with_a_member_read_against_its_edge_builds_one_face() {
     .map_err(|l| l.why())
     .unwrap();
     assert_eq!(faces, 21);
-    assert!((volume - 4_961.739_517_436).abs() <= 1e-5, "volume {volume}");
+    assert!(
+        (volume - 4_961.739_517_436).abs() <= 1e-5,
+        "volume {volume}"
+    );
 }
 
 /// Rows PF3808, PF3809: the pin's test case `pt-c74a6bf134757d2c` (and its twin
