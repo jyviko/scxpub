@@ -14,16 +14,18 @@
 use scx_brep::op::{PlainCx, Scratch};
 use scx_brep::{Brep, Document, EdgeShape};
 use scx_check::{Class, Scope};
-use scx_curve::{Curve, Line};
+use scx_curve::{Circle, Curve, Ellipse, Hyperbola, Line, Parabola};
 use scx_make::loft::{
-    LoftError, LoftRefusal, LoftSheet, OpenSection, Section, SectionCurve, SpaceSection, loft_open,
-    loft_open_space, loft_sheet,
+    LoftError, LoftRefusal, LoftSheet, OpenSection, Section, SectionCurve, SectionPoint,
+    SpaceSection, loft_open, loft_open_space, loft_open_space_paired_points, loft_sheet,
+    space_profile_fraction, space_profile_point, space_section_point,
 };
 use scx_make::{Made, MakeError, PatchSide};
 use scx_mass::{RelAccuracy, area};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
-use scx_num::frame::Frame;
+use scx_num::frame::{Frame, Sense};
+use scx_num::units::{Length, Resolution};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{KnotVector, NurbsCurve};
@@ -384,5 +386,284 @@ fn a_curve_in_space_that_is_one_point_within_the_resolution_is_left_out() {
             section: 1,
             segment: 0
         }
+    );
+}
+
+fn at(segment: usize, fraction: f64) -> SectionPoint {
+    SectionPoint { segment, fraction }
+}
+
+/// Solidcore's `a_point_is_paired_as_the_loft_pairs_it` (#36133). Zig-zags A of two lines and B of
+/// three: A's last (as long as its first) is halved at (15, 0, 1), so B's (20, 20, 0) pairs with
+/// that. Half way along B's last line, (25, 20, 1), lies half way along A's last half, at three
+/// quarters of its second line, (17.5, 0, 0.5). B drawn from its far end pairs alike.
+#[test]
+fn a_point_is_paired_as_the_loft_pairs_it() {
+    let doc = cx_doc();
+    let a = [[0.0, 0.0, 0.0], [10.0, 0.0, 2.0], [20.0, 0.0, 0.0]];
+    let b = [
+        [0.0, 20.0, 0.0],
+        [10.0, 20.0, 2.0],
+        [20.0, 20.0, 0.0],
+        [30.0, 20.0, 2.0],
+    ];
+    let mut back = b;
+    back.reverse();
+    for (b, segment) in [(b, 2), (back, 0)] {
+        let both = [space(&a), space(&b)];
+        let mut held = PlainCx::new();
+        let mut paired =
+            |p| loft_open_space_paired_points(&both, 1, p, &mut held.cx(&doc)).map(Option::unwrap);
+        let pair = paired(at(segment, 0.5)).unwrap();
+        assert_eq!(
+            (pair[0].segment, pair[1]),
+            (1, at(segment, 0.5)),
+            "{pair:?}"
+        );
+        assert!((pair[0].fraction - 0.75).abs() < 1e-12, "{pair:?}");
+        for off in [at(7, 0.5), at(0, f64::NAN)] {
+            assert!(matches!(
+                paired(off),
+                Err(MakeError::Loft(LoftError::Refused(
+                    LoftRefusal::PointOffSection { section: 1 }
+                )))
+            ));
+        }
+    }
+    // A planar section among them: (5, 0, 0), half way along its first line, against A's.
+    let flat = OpenSection::Flat(level(-5.0, &[[0.0, 0.0], [10.0, 0.0], [20.0, 0.0]]));
+    let both = [flat, space(&a)];
+    let pair = loft_open_space_paired_points(&both, 1, at(0, 0.5), &mut PlainCx::new().cx(&doc))
+        .unwrap()
+        .unwrap();
+    assert_eq!(pair[0].segment, 0);
+    assert!((pair[0].fraction - 0.5).abs() < 1e-12, "{pair:?}");
+}
+
+/// Under a resolution of 1e-3 a section's lines may end 8e-4 apart, and the skin's curve goes
+/// through the middle of that gap, 4e-4 from both: twice what a point 20.6 from the origin may be
+/// off its curve (1e-5 of that, 2.1e-4). So the joint is paired with no point there, from
+/// either section; the section's end, where the skin is on the line, is, and so is the joint of
+/// lines that meet.
+#[test]
+fn a_point_is_not_paired_with_one_off_its_sections_curves() {
+    let doc = Document::with_resolution(Resolution::new(Length::from_mm(1e-3)).unwrap());
+    let own = space(&[[0.0; 3], [5.0, 0.0, 0.0], [10.0, 0.0, 0.0]]);
+    let other = |z: f64| {
+        let first = line([0.0, 20.0, 0.0], [5.0, 20.0, 0.0]);
+        let last = line([5.0, 20.0, z], [10.0, 20.0, 0.0]);
+        [
+            own.clone(),
+            OpenSection::Space(SpaceSection::new(vec![first, last])),
+        ]
+    };
+    let paired = |both: &[OpenSection], section, p| {
+        loft_open_space_paired_points(both, section, p, &mut PlainCx::new().cx(&doc)).unwrap()
+    };
+    let gap = other(8e-4);
+    for section in [0, 1] {
+        assert_eq!(paired(&gap, section, at(0, 1.0)), None);
+        assert!(paired(&gap, section, at(0, 0.0)).is_some());
+    }
+    let pair = paired(&other(0.0), 0, at(0, 1.0)).unwrap();
+    assert!(
+        pair[1].segment == 0 && (pair[1].fraction - 1.0).abs() < 1e-9,
+        "{pair:?}"
+    );
+}
+
+/// Solidcore's `a_curves_fraction_nearest_a_point_is_its_points_inverse` (#36133). A curve drawn as
+/// two lines, (0, 0, 0) to (10, 0, 0) to (10, 10, 0): the point (5, 3, 0) is nearest the first's
+/// middle, fraction 0.5 x 1/2 = 0.25, 3 away; (12, 7.5, 0) the second's three quarters,
+/// (1 + 0.75) / 2 = 0.875, 2 away; the end is 1. Each fraction's point is the point again.
+#[test]
+fn a_curves_fraction_nearest_a_point_is_its_points_inverse() {
+    let doc = cx_doc();
+    let sides = open(&[[0.0; 3], [10.0, 0.0, 0.0], [10.0, 10.0, 0.0]]);
+    let mut held = PlainCx::new();
+    for (p, want, gap) in [
+        ([5.0, 3.0, 0.0], 0.25, 3.0),
+        ([12.0, 7.5, 0.0], 0.875, 2.0),
+        ([10.0, 10.0, 0.0], 1.0, 0.0),
+    ] {
+        let p = Point3::from_array(p);
+        let (f, d) = space_profile_fraction(&sides, p, &mut held.cx(&doc))
+            .unwrap()
+            .unwrap();
+        assert!(
+            (f - want).abs() < 1e-12 && (d - gap).abs() < 1e-12,
+            "{f} {d}"
+        );
+        let back = space_profile_point(&sides, f).unwrap();
+        assert!(back.distance(p) <= gap + 1e-12);
+    }
+    // Three quarters of the unit circle from (0, -1): its point at (0, 1) is two thirds along.
+    let round =
+        Curve::Circle(Circle::new(Frame::WORLD, Length::from_mm(1.0), Sense::Forward).unwrap());
+    let turn = core::f64::consts::FRAC_PI_2;
+    let arc = PatchSide::new(round, Extent1d::new(-turn, 2.0 * turn).unwrap());
+    let on = Point3::new(0.0, 2.0, 0.0);
+    let (f, d) = space_profile_fraction(&[arc], on, &mut held.cx(&doc))
+        .unwrap()
+        .unwrap();
+    assert!(
+        (f - 2.0 / 3.0).abs() < 1e-12 && (d - 1.0).abs() < 1e-12,
+        "{f} {d}"
+    );
+    let none = space_profile_fraction(&[], on, &mut held.cx(&doc)).unwrap();
+    assert!(none.is_none());
+    let nowhere = Point3::new(f64::NAN, 0.0, 0.0);
+    assert!(space_profile_fraction(&sides, nowhere, &mut held.cx(&doc)).is_err());
+}
+
+/// A degree-one curve along x through `x` at the knots given.
+fn along_x(knots: &[f64], x: &[f64]) -> PatchSide {
+    let ends = [knots[0], knots[knots.len() - 1]];
+    let points = x.iter().map(|&x| [x, 0.0, 0.0]).collect();
+    let knots = KnotVector::new(1, knots.to_vec()).unwrap();
+    let curve = NurbsCurve::<3>::new(knots, points, None).unwrap();
+    PatchSide::new(
+        Curve::Nurbs(curve.into()),
+        Extent1d::new(ends[0], ends[1]).unwrap(),
+    )
+}
+
+/// A point is given by a number only where that number reads back as the point, and the distance
+/// is that of the point it reads as. All on the x axis, `e = 2^-62`.
+///
+/// - A line from -10 to 0, then a curve whose first 10 mm are a knot span of `e`: 5 is `e / 2`
+///   along the second, which `(1 + e / 2) / 2` rounds to the joint, 5 mm away, and the next
+///   double is past the span. The curve and its own fraction still name it.
+/// - The span of `e` at the middle of one curve's interval: no fraction of that names 5 either.
+/// - A span of 1/8 in both places: named, read back and 0 away.
+/// - The joint of two lines is the second's start by the reading rule; where the lines end 1/2 mm
+///   apart, the first's end is named by a number just before it, and not taken for the other.
+#[test]
+fn a_fraction_is_given_only_where_it_reads_back_as_the_point() {
+    let doc = cx_doc();
+    let mut held = PlainCx::new();
+    let e = 1.0 / f64::from(1u32 << 31) / f64::from(1u32 << 31);
+    let line = || along_x(&[0.0, 0.0, 1.0, 1.0], &[-10.0, 0.0]);
+    let on = |x: f64| Point3::new(x, 0.0, 0.0);
+    let not_held = |e: MakeError, at: usize| {
+        let MakeError::Loft(LoftError::Refused(LoftRefusal::PointNotHeld {
+            section: 0,
+            segment,
+        })) = e
+        else {
+            panic!("{e:?}")
+        };
+        assert_eq!(segment, at);
+    };
+    let second = |e: f64| along_x(&[0.0, 0.0, e, 1.0, 1.0], &[0.0, 10.0, 20.0]);
+    let whole = |e: f64| along_x(&[-1.0, -1.0, 0.0, e, 1.0, 1.0], &[-10.0, 0.0, 10.0, 20.0]);
+
+    let two = vec![line(), second(e)];
+    not_held(
+        space_profile_fraction(&two, on(5.0), &mut held.cx(&doc)).unwrap_err(),
+        1,
+    );
+    let section = SpaceSection::new(two);
+    let (at, gap) = space_section_point(&section, 0, on(5.0), &mut held.cx(&doc))
+        .unwrap()
+        .unwrap();
+    assert!(
+        at.segment == 1 && at.fraction == e / 2.0 && gap == 0.0,
+        "{at:?} {gap}"
+    );
+
+    let one = vec![whole(e)];
+    not_held(
+        space_profile_fraction(&one, on(5.0), &mut held.cx(&doc)).unwrap_err(),
+        0,
+    );
+    let section = SpaceSection::new(one);
+    not_held(
+        space_section_point(&section, 0, on(5.0), &mut held.cx(&doc)).unwrap_err(),
+        0,
+    );
+
+    for (sides, want) in [
+        (vec![line(), second(0.125)], (1.0 + 0.0625) / 2.0),
+        (vec![whole(0.125)], (1.0 + 0.0625) / 2.0),
+    ] {
+        let (f, gap) = space_profile_fraction(&sides, on(5.0), &mut held.cx(&doc))
+            .unwrap()
+            .unwrap();
+        assert!((f - want).abs() < 1e-15 && gap < 1e-12, "{f} {gap}");
+        assert!(space_profile_point(&sides, f).unwrap().distance(on(5.0)) < 1e-12);
+    }
+
+    for (start, x) in [(0.0, 0.0), (0.5, 0.0), (0.5, 0.5)] {
+        let sides = [line(), along_x(&[0.0, 0.0, 1.0, 1.0], &[start, 10.0])];
+        let (f, gap) = space_profile_fraction(&sides, on(x), &mut held.cx(&doc))
+            .unwrap()
+            .unwrap();
+        let back = space_profile_point(&sides, f).unwrap();
+        assert!((f - 0.5).abs() < 1e-15 && gap < 1e-12, "{f} {gap}");
+        assert!(back.distance(on(x)) < 1e-12, "{back:?} for {x}");
+    }
+}
+
+/// The point of a conic's interval nearest a point can lie between its ends though the whole
+/// curve's nearest point is off the interval.
+///
+/// - The upper half of the ellipse (4 cos t, sin t) from (0, -1/4): with `s = sin t` the squared
+///   distance is `16 (1 - s^2) + (s + 1/4)^2`, concave in `s`, so least at an end of [0, 1]:
+///   `s = 1`, the top, 5/4 away, against `sqrt(16 + 1/16)` at the interval's ends. The whole
+///   ellipse's is the bottom.
+/// - The parabola `y = x^2 / 4` from (1/10, 3): the distance is stationary where
+///   `x^3 / 8 - x / 2 - 1/10 = 0`, near 2.09 (the whole curve's), -0.20 (a greatest) and -1.89.
+///   Cut to `x` from -4 to 1/2 it is the last, 2.90 away, against 2.96 at the end at 1/2.
+/// - The branch (cosh t, sinh t) from (4, 1/10): stationary where
+///   `2 cosh t sinh t = 4 sinh t + cosh t / 10`; cut to `t` from -3 to 0, the negative root.
+#[test]
+fn the_nearest_point_of_a_trimmed_conic_can_be_a_foot_of_its_own() {
+    let doc = cx_doc();
+    let mm = Length::from_mm;
+    let near = |curve: Curve, [a, b]: [f64; 2], p: [f64; 3]| {
+        let side = PatchSide::new(curve, Extent1d::new(a, b).unwrap());
+        let p = Point3::from_array(p);
+        let (f, d) = space_profile_fraction(
+            core::slice::from_ref(&side),
+            p,
+            &mut PlainCx::new().cx(&doc),
+        )
+        .unwrap()
+        .unwrap();
+        let q = side.curve.point(a + (b - a) * f);
+        assert!((q.distance(p) - d).abs() < 1e-12);
+        // No point of the interval is nearer.
+        for i in 0..=4000 {
+            let t = a + (b - a) * f64::from(i) / 4000.0;
+            let there = side.curve.point(t).distance(p);
+            assert!(d <= there + 1e-11, "{there} at {t}, against {d} at {f}");
+        }
+        (f, d, q)
+    };
+    let ellipse = Ellipse::new(Frame::WORLD, mm(4.0), mm(1.0), Sense::Forward).unwrap();
+    let (f, d, _) = near(
+        Curve::Ellipse(ellipse),
+        [0.0, core::f64::consts::PI],
+        [0.0, -0.25, 0.0],
+    );
+    assert!(
+        (f - 0.5).abs() < 1e-9 && (d - 1.25).abs() < 1e-12,
+        "{f} {d}"
+    );
+    // Its axis (the frame's x) along +y and the frame's y along +x: (2 t, t^2).
+    let up = Frame::new(Point3::ORIGIN, -Vec3::Z, Vec3::Y).unwrap();
+    let parabola = Curve::Parabola(Parabola::new(up, mm(1.0), Sense::Forward).unwrap());
+    assert!(parabola.point(1.0).distance(Point3::new(2.0, 1.0, 0.0)) < 1e-12);
+    let (_, _, Point3 { x, .. }) = near(parabola, [-2.0, 0.25], [0.1, 3.0, 0.0]);
+    assert!(
+        (x * x * x / 8.0 - x / 2.0 - 0.1).abs() < 1e-7 && x < -1.5,
+        "{x}"
+    );
+    let branch = Hyperbola::new(Frame::WORLD, mm(1.0), mm(1.0), Sense::Forward).unwrap();
+    let (_, _, q) = near(Curve::Hyperbola(branch), [-3.0, 0.0], [4.0, 0.1, 0.0]);
+    assert!(
+        (2.0 * q.x * q.y - 4.0 * q.y - 0.1 * q.x).abs() < 1e-7 && q.y < -1.0,
+        "{q:?}"
     );
 }

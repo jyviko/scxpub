@@ -2906,7 +2906,25 @@ fn chord_corner(
 
 /// A size scaled by `k`; `None` for a law, which has no one scale.
 pub(crate) fn scaled_size(size: &Size, k: f64) -> Option<Size> {
-    let by = |l: Length| Length::from_mm(l.mm() * k);
+    sized(size, |l| Length::from_mm(l.mm() * k))
+}
+
+/// `size` in its ratios with its largest length ([`Size::scale`]) at `to` itself, not at it
+/// divided and multiplied back: `1.0 / 49.0 * 49.0` is not 1. `None` as of [`scaled_size`].
+pub(crate) fn size_at(size: &Size, to: f64) -> Option<Size> {
+    let scale = size.scale().mm();
+    sized(size, |l| {
+        Length::from_mm(if l.mm() == scale {
+            to
+        } else {
+            // a rounding does not take a smaller length past the largest
+            (l.mm() * (to / scale)).min(to)
+        })
+    })
+}
+
+/// `size` with each of its lengths `by` of it; `None` for a law.
+fn sized(size: &Size, by: impl Fn(Length) -> Length) -> Option<Size> {
     match *size {
         Size::Radius(l) => Some(Size::Radius(by(l))),
         Size::ChordWidth(l) => Some(Size::ChordWidth(by(l))),

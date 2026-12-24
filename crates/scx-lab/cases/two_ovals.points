@@ -239,7 +239,6 @@ point straight_nurbs
 
 point one_wall
   note No taper, one wall an oval, both seams on the crossing. Integrated: 11845.9059.
-  row PF7702
   mode sample
   param cap whole
   param draft 0.0
@@ -251,12 +250,10 @@ point one_wall
   param sketch one
   param walls one
   pin {"area":3460.766720380844,"edges":8,"faces":5,"outcome":"valid","rank":4,"vertices":5,"volume":11845.905918222777}
-  expect known
-  scx {"area":null,"kind":"unsupported","name":"ssi_pair","node":2,"outcome":"ssi_pair","rank":0,"volume":null}
+  expect match
 
 point one_wall_nurbs
   note NURBS twin of one_wall: No taper, one wall an oval, both seams on the crossing. Integrated: 11845.9059.
-  row PF7702
   mode sample
   param cap whole
   param draft 0.0
@@ -268,12 +265,12 @@ point one_wall_nurbs
   param sketch one
   param walls one
   pin {"area":3460.7665214106055,"edges":8,"faces":5,"outcome":"valid","rank":4,"vertices":5,"volume":11845.90591822278}
-  expect known
-  scx {"area":null,"kind":"unsupported","name":"ssi_pair","node":2,"outcome":"ssi_pair","rank":0,"volume":null}
+  expect match
+  twin scx PF4787 faces:5/6 right=analytic
+  equivalence required the NURBS twin is the same solid as the analytic input, and both joins have the same volume and area; only the faces of one plane or wall are cut otherwise
 
 point one_wall_level
   note One wall an oval, level tops. Integrated: 14267.0339.
-  row PF7702
   mode sample
   param cap whole
   param draft 0.0
@@ -285,12 +282,10 @@ point one_wall_level
   param sketch one
   param walls one
   pin {"area":3676.486914035644,"edges":6,"faces":4,"outcome":"valid","rank":4,"vertices":4,"volume":14267.033875676176}
-  expect known
-  scx {"area":null,"kind":"unsupported","name":"ssi_pair","node":2,"outcome":"ssi_pair","rank":0,"volume":null}
+  expect match
 
 point one_wall_level_nurbs
   note NURBS twin of one_wall_level: One wall an oval, level tops. Integrated: 14267.0339.
-  row PF7702
   mode sample
   param cap whole
   param draft 0.0
@@ -302,12 +297,12 @@ point one_wall_level_nurbs
   param sketch one
   param walls one
   pin {"area":3676.486914035644,"edges":6,"faces":4,"outcome":"valid","rank":4,"vertices":4,"volume":14267.033875676178}
-  expect known
-  scx {"area":null,"kind":"unsupported","name":"ssi_pair","node":2,"outcome":"ssi_pair","rank":0,"volume":null}
+  expect match
+  twin scx PF4787 faces:4/6 right=analytic
+  equivalence required the NURBS twin is the same solid as the analytic input, and both joins have the same volume and area; only the faces of one plane or wall are cut otherwise
 
 point one_wall_above
   note One wall an oval, the tall one standing out above.
-  row PF7702
   mode sample
   param cap whole
   param draft 0.0
@@ -319,12 +314,10 @@ point one_wall_above
   param sketch one
   param walls one
   pin {"area":4073.122903767909,"edges":10,"faces":6,"outcome":"valid","rank":4,"vertices":6,"volume":16623.22836586852}
-  expect known
-  scx {"area":null,"kind":"unsupported","name":"ssi_pair","node":2,"outcome":"ssi_pair","rank":0,"volume":null}
+  expect match
 
 point one_wall_above_nurbs
   note NURBS twin of one_wall_above: One wall an oval, the tall one standing out above.
-  row PF7702
   mode sample
   param cap whole
   param draft 0.0
@@ -336,8 +329,8 @@ point one_wall_above_nurbs
   param sketch one
   param walls one
   pin {"area":4073.122815120666,"edges":12,"faces":7,"outcome":"valid","rank":4,"vertices":7,"volume":16623.22836586852}
-  expect known
-  scx {"area":null,"kind":"unsupported","name":"ssi_pair","node":2,"outcome":"ssi_pair","rank":0,"volume":null}
+  expect match
+  twin scx PF4787 faces:6/7 right=analytic
   twin pin PF6548 faces:6/7 right=undecided
   equivalence required the NURBS twin is the same solid as the analytic input, and both joins have the same volume and area; only the faces of one plane or wall are cut otherwise
 

@@ -1,7 +1,7 @@
 // Written for solidcorex. Apache-2.0.
 //! Pairs along one sweep (12-05 ruling "Extrusion SSI route"; research 88, boolean-strips
 //! port slice 1 as built): a NURBS surface that is an extrusion, against a cylinder whose
-//! axis runs along the sweep or a plane that does; and a NURBS revolution against a
+//! axis runs along the sweep, a plane that does or an extrusion along it; and a NURBS revolution against a
 //! cylinder on its axis (row PF2241), the same reading turned.
 //!
 //! **The extrusion.** A net whose rows along one direction are translates of its first row
@@ -73,8 +73,8 @@
 //! runs along `e`, the construction's direction. A span no longer than the tolerance is a
 //! point.
 //!
-//! Not built: two extrusions along one sweep (a 2D curve-curve problem). Such pairs fall
-//! through.
+//! **Two extrusions along one sweep** (row PF7702) meet along the rulings where their
+//! profiles cross, a problem of two plane curves: [`pair`].
 //!
 //! **The revolution (row PF2241).** A net that [`net_revolution`] proves the revolution of a
 //! meridian `M` about an axis, against a cylinder on that axis, is the same problem turned:
@@ -134,6 +134,7 @@ fn vc(p: [f64; 3]) -> Vec3 {
 }
 
 /// A NURBS surface that is an extrusion (module docs): `S(s, p) = G(p) + lambda(s) e`.
+#[derive(Clone)]
 struct Swept {
     /// `G`, the first row's curve, along the profile's axis.
     profile: NurbsCurve<3>,
@@ -251,11 +252,16 @@ impl Swept {
     /// the profile's derivative read from `side` (at a knot the two sides differ).
     fn normal(&self, p: f64, side: Approach) -> Option<Vec3> {
         let [_, d] = self.profile.derivs::<2>(p, side).ok()?;
-        let (g, s) = (vc(d), if self.rising { self.e } else { -self.e });
-        Some(match self.sweep {
+        Some(self.normal_of(vc(d)))
+    }
+
+    /// [`Swept::normal`] where the profile's derivative is `g`.
+    fn normal_of(&self, g: Vec3) -> Vec3 {
+        let s = if self.rising { self.e } else { -self.e };
+        match self.sweep {
             ParamAxis::U => s.cross(g),
             ParamAxis::V => g.cross(s),
-        })
+        }
     }
 }
 
@@ -984,6 +990,9 @@ fn deepest(run: &[([f64; 2], Class)], f: &dyn Fn(f64) -> Option<f64>) -> Option<
     }
     best.map(|(p, _)| p)
 }
+
+mod pair;
+pub(super) use pair::pair;
 
 #[cfg(test)]
 mod tests;

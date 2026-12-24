@@ -93,6 +93,9 @@ doubt sphere_box edges_all_seam_20_nurbs
 doubt spindles axes_chamfered
 doubt spindles axes_chamfered_nurbs
 doubt torus_box_corner fold_16_25_r_1_25
+doubt torus_box_corner one_curve_0_75
+doubt torus_box_corner one_curve_1
+doubt torus_box_corner one_curve_1_nurbs
 doubt torus_groove_rim after_rim_chamfer_0_1
 doubt torus_groove_rim flat_faces_chamfer
 doubt torus_groove_rim flat_faces_chamfer_nurbs
@@ -130,6 +133,9 @@ pin spindles star_made_45
 pin spindles star_made_45_nurbs
 pin spindles valleys_half
 pin spindles valleys_half_nurbs
+pin torus_box_corner one_curve_half_nurbs
+pin torus_box_corner one_curve_quarter
+pin torus_box_corner one_curve_quarter_nurbs
 pin twisted_star_sweeps arc30_all
 pin twisted_star_sweeps arc30_all_nurbs
 pin twisted_star_sweeps arc30_cap1
@@ -150,12 +156,6 @@ pin two_ovals leaned_out
 pin two_ovals leaned_out_level
 pin two_ovals leaned_out_level_nurbs
 pin two_ovals leaned_out_nurbs
-pin two_ovals one_wall
-pin two_ovals one_wall_above
-pin two_ovals one_wall_above_nurbs
-pin two_ovals one_wall_level
-pin two_ovals one_wall_level_nurbs
-pin two_ovals one_wall_nurbs
 pin two_ovals tapered
 pin two_ovals tapered_a
 pin two_ovals tapered_a_nurbs
@@ -547,6 +547,7 @@ undecided three_cylinders all_linear_1_2
 undecided three_cylinders all_linear_1_2_nurbs
 undecided three_cylinders all_linear_2_1
 undecided three_cylinders all_linear_2_1_nurbs
+undecided torus_box_corner one_curve_0_75_nurbs
 undecided two_cylinders lean60_chamfer
 undecided two_cylinders lean60_chamfer_nurbs
 undecided two_cylinders seam_beside_corner_15_nurbs
