@@ -57,13 +57,20 @@ fn cut_to_turn(spine: &Spine, over: Extent1d, at: f64, zone: f64) -> Option<Exte
     // on, and that place's other pass is the other end; past the run's own ends, its end turns
     let turn = if let Some(next) = on(at) {
         let end = 0.5 * (at + next);
-        back(end).map_or(Some(first), |start| Extent1d::new(start, end))?
+        match back(end) {
+            Some(start) if start > run.min() => Extent1d::new(start, end)?,
+            _ => first,
+        }
     } else {
         let start = back(at).map_or_else(|| at - 0.5 * last.length(), |before| 0.5 * (before + at));
         if start <= run.min() {
             first
         } else {
-            on(start).map_or(Some(last), |end| Extent1d::new(start, end.min(run.max())))?
+            // a pass past the run's end is no end of a whole turn within it
+            match on(start) {
+                Some(end) if end < run.max() => Extent1d::new(start, end)?,
+                _ => last,
+            }
         }
     };
     if !(turn.min() <= at
@@ -318,6 +325,22 @@ mod tests {
             (1.0 + (3.05 - 3.0), 3.05)
         );
         assert_eq!(kept(1.5), turn);
+    }
+
+    /// Row `PF1992`: an end of the stretch whose other pass lies just past the run's end is no whole
+    /// turn within the run, and the run's end turn is taken; ended at the run's end instead, it was
+    /// short of a turn and the net was left whole. Every corner of the run has a whole turn.
+    #[test]
+    fn a_turn_that_would_pass_the_runs_end_is_the_end_turn() {
+        let (spine, starts) = slot();
+        let run = Extent1d::new(0.0, *starts.last().unwrap()).unwrap();
+        for k in 0..=1000 {
+            let at = run.max() * (f64::from(k) / 1000.0);
+            let kept = cut_to_turn(&spine, run, at, ZONE).unwrap_or_else(|| panic!("{at}"));
+            assert!(kept.min() <= at && at <= kept.max(), "{at}: {kept:?}");
+            let ends = [kept.min(), kept.max()].map(|t| spine.point(t));
+            assert!(ends[0].distance(ends[1]) <= ZONE, "{at}: {kept:?}");
+        }
     }
 
     /// Row `PF1992` (t2 1245D): a line that goes round a circle touching it and on passes the touch
