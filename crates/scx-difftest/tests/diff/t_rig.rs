@@ -2142,7 +2142,7 @@ fn each_result_truth_is_its_case_s_one_final_result() {
         let volume = &case["expected"]["volume_mm3"];
         let ends = volume
             .as_array()
-            .map_or(core::slice::from_ref(volume), Vec::as_slice);
+            .map_or_else(|| core::slice::from_ref(volume), Vec::as_slice);
         assert!(
             [1, 2].contains(&ends.len()) && ends.iter().all(|v| v.as_f64().is_some()),
             "{}",
