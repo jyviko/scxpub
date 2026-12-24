@@ -160413,3 +160413,17 @@ hole's grown wall dips 0.06 or 0.09 under the opening. scx failed with Defect `P
 - Not covered: an end out by 1.5e-5 (18 of the cases). The edge's record is 4e-11 there too; its line is not proved within `tol / 2` (2.5e-6) of the end's plane, so it is met again and refused as before. An end in by as much is met again and found.
 - The pin (d917cbe37f, all fixes on, rolling past, on nets and on planes alike) builds the end out by 0 and 1e-6 and refuses it 9e-6 out, 9e-6 in and 1.5e-5 out: `TooLarge`, it builds at a radius of 11.16.
 - Test: `net_runoff::a_round_rolls_past_beside_an_end_that_stands_out_of_its_plane`. sampled: none. retries: none.
+
+## PF8441 as built (2026-12-24)
+
+Two spindles held as revolutions, the second turned about their axis by more than a radian and slid along it, were taken as one body
+(Union 309.235 for 379.248, Subtract nothing). Not a lost slide: `analytic::axis_touch::at_poles` (PF2641, PF3544) proves two
+revolutions on one axis apart where their faces cover apart angles about it, and `gap` read a face's `u`, which counts whole turns, as
+radians. A whole turn was an arc of 1, so two whole spindles with their seams further apart than that were answered as not meeting.
+- Cure: `gap` takes each face's angles from `scx_surface::Turning::angle`, for a whole turn and for a part of one, about either way of
+  the axis. Both ends are first moved by one number of whole turns to the base turn, so a face written many turns on keeps its
+  angles, and a gap within the angles' rounding is none (review 1266V). From 2^50 turns on the evaluator's own quarters are
+  rounded and a point stands elsewhere than its parameter says, so nothing is told apart there (review 1268A). One route, no other reading changed; a pair no longer proved apart goes on to the methods it went to at a smaller turn.
+- The tests of `at_poles` gave `u` in radians too, so they hid it: they now give angles and take the `u` from the surface.
+- The pin reads a revolve of an arc as its torus and is right on every slid case asked of it.
+- sampled: none new. retries: none new.
