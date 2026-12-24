@@ -147,6 +147,8 @@ impl scx_brep::Located for ReplaceUnsupported {
 #[cfg(test)]
 mod circle_cut_tests;
 #[cfg(test)]
+mod alike_tests;
+#[cfg(test)]
 mod closure_tests;
 mod continued;
 mod flip;
@@ -3806,6 +3808,7 @@ impl Work<'_, '_> {
             face.surface(),
             &new,
             side_points(face),
+            self.body.resolution().zone(),
             self.budget,
             self.stop,
         )? {
@@ -6402,13 +6405,15 @@ pub(crate) fn side_points(face: Face<'_>) -> impl Iterator<Item = Point3> + '_ {
 /// Any other pair is read at the first of the face's points `points` (its
 /// vertices, then any others the caller adds) where both have a normal: alike or against by
 /// more than [`SQUARE`], else `None` (the new surface stands square to the old one there, or
-/// no point has both normals). The replacement turns the new surface by it
+/// no point has both normals). Within `zone`, the zone of the face's body, a point and its
+/// foot are one place. The replacement turns the new surface by it
 /// (`Work::orient`), and the seam step reads the new surface's material side by it
 /// ([`crate::seams`]).
 pub(crate) fn faces_alike(
     old: &Surface,
     new: &Surface,
     points: impl IntoIterator<Item = Point3>,
+    zone: Length,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<bool>, LocalError> {
@@ -6432,10 +6437,11 @@ pub(crate) fn faces_alike(
         // normal there, is no foot along its normal: the normal says nothing of the side `p`
         // stands on (row PF4403: SolidCraft's 4d2be973f976, a barrel shelled inward, its
         // offset's margins running on past the rims and turning back, nearer the old rim's
-        // vertex than the offset itself). A vertex on a patch's corner is on the surface
+        // vertex than the offset itself). Within the zone of its foot a point is on the
+        // surface, whatever way the rounding points.
         if [(old, fo, no), (new, fn_, nn)]
             .iter()
-            .any(|(s, f, n)| on_end(s, f.at) && off_normal(p, f.point, *n))
+            .any(|(s, f, n)| on_end(s, f.at) && !f.is_on(zone) && off_normal(p, f.point, *n))
         {
             continue;
         }

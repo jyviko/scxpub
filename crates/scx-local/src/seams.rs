@@ -562,7 +562,8 @@ fn lens(
         // top it replaces faces up, and its material side is then the other one).
         let Some(old) = body.face(*f) else { continue };
         let points = crate::replace::side_points(old);
-        let alike = crate::replace::faces_alike(old.surface(), s, points, budget, cx.stop);
+        let alike =
+            crate::replace::faces_alike(old.surface(), s, points, res.zone(), budget, cx.stop);
         let Some(Some(alike)) = unless_spent(alike)? else {
             continue;
         };
