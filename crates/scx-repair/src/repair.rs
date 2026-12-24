@@ -75,7 +75,8 @@ pub enum Step {
     /// (PF2083). The pin's Repair Part runs it after the heal and the gaps' hold, while the
     /// check still fails.
     Cusps,
-    /// [`heal_loops`]: slits taken out of their faces (solidcore #34376). The pin's Repair Part runs it after the other heals, before the rebuild.
+    /// [`heal_loops`]: slits taken out of their faces (solidcore #34376). The pin's Repair Part
+    /// runs it after the other heals, before the rebuild.
     Loops,
 }
 

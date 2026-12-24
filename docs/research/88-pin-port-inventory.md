@@ -159608,3 +159608,16 @@ Instructions (user) of the move alone, release, one core, `examples/pole_beside_
 - `Candidates::cut` (scx-ssi `pieces.rs`) asked for 16 ulps more than its piece to make up for the cut; it asks for the piece now.
 - Pin: `BezierPatches::pieces_about` cuts at the same rounded share and widens it by 8 eps each way, which covers it.
 - sampled: none. retries: none. slow-downs: none expected, not measured. pin-shape: none.
+## PF8034 as built (2026-12-24): Repair takes slits out of faces, and closed shells are filled
+
+- `heal_loops` (`Step::Loops`) ports the slit half of the pin's `heal_face_loops` (#34376): an edge that one face alone runs along, there and
+  back at one place of its surface, bounds nothing and goes, with the ends no other edge is left on (`Draft::take_out_slits`). The points the
+  face covers do not change.
+- Differs from the pin: it takes out only a loop made of such edges alone. A slit that runs in from the outline is left there and fails the
+  check; here it goes too. A slit whose removal would leave it open which run bounds the face stays, as `LoopCause::SlitKept`.
+- Not ported: the pass that moves a face's outer loop to the head of its list. A body here whose outer loop is not first does not finish.
+- `Brep::fill_closed_shells` is SolidCraft's (#37086): the space in each closed shell is material, empty in a shell inside that, and so on, told
+  by how many connected sets of faces lie between it and the outside. An open sheet beside it stays a sheet. Ids do not change.
+- Truth: a block of 1000 again, 6 faces, 12 edges and 8 vertices, its slit inside a face or run in from a corner, on planes and on nets; a box
+  with a cavity and a box in that, 27000 - 1000 + 64; a closed box beside an open one, 1000.
+- sampled: none. retries: none. slow-downs: none, both run only where they are asked for.
