@@ -275,7 +275,7 @@ pub(super) fn join_shells(t: &mut Draft, holes: &[Vec<Run>], into: ShellId) -> R
         let faces: Vec<_> = t
             .faces()
             .filter(|f| f.record().sides.contains(&gone))
-            .map(|f| f.id())
+            .map(scx_brep::Face::id)
             .collect();
         for f in faces {
             let sides = &mut t.face_mut(f).ok_or_else(defect)?.sides;
