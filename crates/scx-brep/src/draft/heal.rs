@@ -1872,6 +1872,11 @@ impl Draft {
     /// the route's bound on how far the kept curve lies from the replaced ones. A pair with
     /// no recorded accuracy takes the joint knot's certified removal bound as its record
     /// when that is all that moved (PF2139); one whose join moves it otherwise is left.
+    /// A piece that states none stands off its faces too, by its uses' records or measured, and
+    /// the joined edge's first record counts that ([`Draft::first_record`], row PF8014).
+    ///
+    /// perf: PF8014: that measure is the gap searches of [`Draft::unstated_off`], for pairs that
+    /// state nothing and are moved.
     fn splice(&self, v: VertexId, stars: &Stars, doc: Document) -> Result<JoinPlan, Skip> {
         let Pair {
             first: (first, g_first),
@@ -1943,18 +1948,11 @@ impl Draft {
         if kept.is_none() && joined.grown > curve_join::JOINT * gap {
             return Err(Skip::Left(Why::Interval));
         }
+        // of each face alone, as in a run-on: no search reads where two of them meet
         let certified =
-            (joined.grown == joined.removed).then_some((Claim::CurveToIntersection, joined.method));
-        // a mark alone states no figure, and nothing here gives it one unless the join moves it
-        let kept = match kept {
-            Some(k) if joined.grown > 0.0 || k.stated().is_some() => {
-                let zone = doc.resolution().zone().mm();
-                let pair = [(first, g_first), (second, g_second)];
-                let k = self.over_unstated(k, &pair, &faces, zone);
-                Some(k.ok_or(Skip::Left(Why::Interval))?)
-            }
-            k => k,
-        };
+            (joined.grown == joined.removed).then_some((Claim::CurveOnSurfaces, joined.method));
+        let zone = doc.resolution().zone().mm();
+        let pair = [(first, g_first), (second, g_second)];
         // what the uses said the pieces stood off counts by whichever route the join moved them: a
         // joint knot's removal stated the move alone, `4.2e-13` certified on a cone rib's round for
         // a curve `2.4e-7` off its face (PF7592)
@@ -1963,8 +1961,17 @@ impl Draft {
         } else {
             (0.0, None)
         };
-        let accuracy =
-            moved(kept, joined.grown, certified, off).ok_or(Skip::Left(Why::Interval))?;
+        let accuracy = match kept {
+            // a mark alone states no figure, and nothing here gives it one unless the join moves it
+            Some(k) if joined.grown > 0.0 || k.stated().is_some() => self
+                .over_unstated(k, &pair, &faces, zone)
+                .and_then(|k| moved(Some(k), joined.grown, certified, off)),
+            None if joined.grown > 0.0 => self
+                .first_record(&pair, joined.grown, certified, off, &faces, zone)
+                .map(Some),
+            k => Some(k),
+        }
+        .ok_or(Skip::Left(Why::Interval))?;
         let interval = joined.interval;
         let keep = first.min(second);
         let gone = first.max(second);
@@ -2108,18 +2115,38 @@ impl Draft {
                 .ok_or(Why::Interval)?;
             return moved(Some(k), by, None, (off, owed)).ok_or(Why::Interval);
         }
-        let most = self.unstated_off(off, pieces, faces, zone);
-        // the distances are from the faces one by one, which says nothing of where two of them meet
         let proved = (Claim::CurveOnSurfaces, Method::Interval);
-        let record = moved(None, by, Some(proved), (most, owed)).ok_or(Why::Interval)?;
+        self.first_record(pieces, by, Some(proved), (off, owed), faces, zone)
+            .map(Some)
+            .ok_or(Why::Interval)
+    }
+
+    /// The record of an edge joined from `pieces` that all state none, the join moving it by
+    /// `by > 0` ([`moved`]): that, and how far they stand from `faces`, by their uses' records
+    /// (`off`) or measured, whichever is more ([`Draft::unstated_off`]). No record, on an edge or
+    /// on a use, says within the resolution, not nothing (rows PF7873, PF8014). The distances are
+    /// from the faces one by one, which says nothing of where two of them meet, so `certified`
+    /// claims no more than [`Claim::CurveOnSurfaces`] (row PF8176). No certificate where no
+    /// search bounds the distance within `zone`. `None` for a move that no method `certified`, or
+    /// a distance that is no accuracy.
+    fn first_record(
+        &self,
+        pieces: &[(EdgeId, &EdgeGeom)],
+        by: f64,
+        certified: Option<(Claim, Method)>,
+        (off, owed): (f64, Option<Basis>),
+        faces: &[FaceId],
+        zone: f64,
+    ) -> Option<Arc<Recorded>> {
+        certified?;
+        let most = self.unstated_off(off, pieces, faces, zone);
+        let record = moved(None, by, certified, (most, owed))??;
         // the zone is an allowance, which no search proved
-        Ok(record.map(|r| {
-            if most >= zone {
-                Arc::new(unproved(&r))
-            } else {
-                r
-            }
-        }))
+        Some(if most >= zone {
+            Arc::new(unproved(&record))
+        } else {
+            record
+        })
     }
 
     fn plan_join(
