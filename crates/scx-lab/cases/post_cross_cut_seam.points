@@ -1099,8 +1099,7 @@ point slot_mouth_chamfer
   expect truth 5819.897066 tol 0.00001 bug chamfer-section-chord-setback
 
 point slot_mouth_chamfer_nurbs
-  note NURBS twin of slot_mouth_chamfer: the same solid, truth=5819.897066 tol=1e-5 (D59). Both kernels build 5806.8146, 13.08 under: the uprights' chamfer over the NURBS wall sets its feet too far back (PF6008; docs/12 pin-chamfer-volume-changes-over-nurbs). One upright pair alone is 12.66 under, so not the corners.
-  row PF6008
+  note NURBS twin of slot_mouth_chamfer: the same solid, truth=5819.897066 tol=1e-5 (D59). The pin builds 5806.8146, 13.08 under: the uprights' chamfer over the NURBS wall sets its feet too far back (docs/12 pin-chamfer-volume-changes-over-nurbs). One upright pair alone is 12.66 under, so not the corners. So did scx before PF1992 (PF6008).
   mode sample
   param blend chamfer
   param nurbs on
@@ -1112,11 +1111,7 @@ point slot_mouth_chamfer_nurbs
   param tool slot
   param wall plain
   pin {"area":1931.3290183461831,"edges":32,"faces":13,"outcome":"valid","rank":4,"vertices":21,"volume":5806.814640482541}
-  pin_wrong pin-chamfer-volume-changes-over-nurbs truth 5819.897066
-  expect known
-  scx {"area":1931.32935405345,"edges":31,"faces":13,"outcome":"warned","rank":3,"vertices":20,"volume":5806.8146334431485}
-  wrong scx
-  twin scx PF6008 shape right=analytic
+  expect truth 5819.897066 tol 0.00001 bug pin-chamfer-volume-changes-over-nurbs
   twin pin pin-chamfer-volume-changes-over-nurbs volume,shape right=analytic
   equivalence required the slot's walls and the post are one point set in both forms, so the chamfered mouth is one solid, 5819.897066
 

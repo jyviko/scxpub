@@ -688,7 +688,7 @@ point torus_tilt_between
   pin {"area":13879.06362145893,"edges":23,"faces":9,"outcome":"valid","rank":4,"vertices":15,"volume":69051.49450369208}
   pin_wrong pin-groove-rim-chamfer-short-of-option-f truth 69019.16301
   expect known
-  scx {"area":13887.086970001623,"edges":15,"faces":5,"outcome":"warned","rank":3,"vertices":10,"volume":69019.16300362126}
+  scx {"area":13887.08691072988,"edges":15,"faces":5,"outcome":"warned","rank":3,"vertices":10,"volume":69019.16289095154}
   undecided scx
 
 point torus_tilt_between_nurbs

@@ -40,7 +40,6 @@ doubt groove_tip_in_sphere torus_tilt_between_nurbs
 doubt groove_tip_in_sphere torus_tilt_wrap_nurbs
 doubt groove_tip_in_sphere torus_tip_1_2_nurbs
 doubt groove_tip_in_sphere torus_wrap_nurbs
-doubt post_cross_cut_seam slot_mouth_chamfer_nurbs
 doubt ramp_pinched_round design
 doubt ramp_pinched_round design_nurbs
 doubt ramp_pinched_round r2
@@ -295,6 +294,7 @@ scx post_cross_cut_seam seam_260
 scx post_cross_cut_seam seam_280
 scx post_cross_cut_seam seam_90_nurbs
 scx post_cross_cut_seam slot_mouth_chamfer
+scx post_cross_cut_seam slot_mouth_chamfer_nurbs
 scx post_pushed_back beside_13_offset
 scx post_pushed_back beside_13_push
 scx post_pushed_back beside_21_push
