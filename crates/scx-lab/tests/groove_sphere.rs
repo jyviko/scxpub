@@ -150,26 +150,11 @@ fn lower_rim_chamfer() -> f64 {
     m.volume.map_or(f64::NAN, |(v, _)| v)
 }
 
-/// A known wrong value, held until PF1992 so that a move is seen: each flat arc keeps the offsets of its geometric middle's wedge, so
-/// the lower rim's chamfer removes 28.33373 (half of both rims' 56.66746), 1.318 short of the
-/// truth below. The points' allowance (1e-4 relative, 0.65 here) cannot tell a change from it.
-/// Delete this test when PF1992 lands; the truth test then runs.
-#[test]
-fn the_lower_rim_chamfer_tracks_a_known_wrong_one_station_volume_until_pf1992() {
-    let (v, today) = (lower_rim_chamfer(), 6_517.344_092);
-    assert!(
-        (v - today).abs() < 1e-3,
-        "PF6575 known wrong one-station baseline {today}, got {v}. D59 target 6516.026124. At \
-         PF1992 remove this guard and enable the held-distance test."
-    );
-}
-
 /// Ruling D59 at every station, the arcs mitred: 29.65170 removed from 6545.677824. Two
 /// derivations free of either kernel: sections square to the edge swept along it (PF5934, both
 /// rims 59.30340), and the chamfer as a height field over the torus, integrated in polar
 /// coordinates (29.64993, 29.65192, 29.65172, 29.65165 at 12, 24, 48 and 72 panels).
 #[test]
-#[ignore = "PF1992: the closed lower rim's flat links keep their one-station offsets until they are held from the edge"]
 fn the_lower_rim_chamfer_holds_its_distance_at_every_station() {
     let (v, truth) = (lower_rim_chamfer(), 6_516.026_124);
     assert!((v - truth).abs() < 2e-4, "{v}, not {truth}");
