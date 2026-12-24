@@ -692,7 +692,7 @@ fn stages_4_to_6(
         &ff,
         doc,
         proofs,
-        Dangling::Dropped,
+        Dangling::Refused,
         budget,
         stop,
     )

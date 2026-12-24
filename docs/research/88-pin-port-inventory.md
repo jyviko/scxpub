@@ -160282,3 +160282,21 @@ both rails have closed forms on their supports nothing was said.
 sampled: a join stage 2 placed by sampling owes `CoincidentRange` or `NurbsEdgeFoot`; one that runs along the tool's own edge owes besides what
 that run rests on (`RunAlongSampled`, `PinRetry`, `ScxRetry`, or the decision site of a run read at the pin's samples), all of them, the kinds
 of those sites. retries: none of its own.
+
+### PF8419 as built (12-24): a crossing that ends at nothing is no longer dropped in silence
+
+The block [-2.5, 2.5]^2 x [-5, 0] less a ball of radius 0.975 about the origin, its axis tilted `2e-5` off the block's top, its seam at 1.1 or 2.0: the block came back uncut and checked clean,
+and the union was as much too large (1.9412 mm3). The pin (d917cbe37f) is right. It is now refused by name (`open_section`); PF8331 builds it.
+
+- **The cause.** The circle on the top passes the pole `1.95e-5` off, inside the zone, and the seam crosses it `2.19e-5` off, outside. `pole_points` made the circle's nearest point as a second
+  merged point, `9.9e-6` from the seam's crossing. No edge is that short, so the circle was left open between the two, and `Build::trace` dropped both its halves from both faces as dangling.
+- **The refusal** (`BooleanUnsupported::OpenSection`). Between two bodies with no free edge, a crossing that ends inside a face goes on along the other body's next face. One dropped as dangling
+  from both its faces (`Dangling::Refused`, stages 4 to 6 of a Boolean) is a join that was missed, and is refused with its two faces. Sections that touch, bodies with a free edge (a sheet may end
+  inside a face) and the imprints drop as before. The free edges are read only where a crossing was lost.
+- **One dropped from a single face is not refused.** It bounds a piece of the other face, on which the result's shells must close. Refusing it too turned down a right body: a round whose tip is
+  thinner than the resolution (PF7049, `side_edges::a_tip_too_thin_to_cut_..`), where the crossing's rest lies along a face within the resolution of the one it left.
+- **The sweep**: 12 tilts `1e-6` to `1e-4`, 24 seams, both operations, both modes, 1152 cuts by the analytic ball. Before: 832 right and clean, 64 wrong (all at `2e-5` and `2.05e-5`; the ball read as
+  wholly out, or by the seam wholly in), 256 refused. Now the 64 are refused too and every other answer stays. With PF8331's one point for the pass and the seam's crossing 1072 are right and
+  none wrong; the 80 left are refused at `1e-5` and `1.02e-5`. The pin joins the two points otherwise: a point contact is held to a region about the curve, wide across it and narrow along it
+  (`curve_class::p1::in_reach_region`).
+- Tests: `scx-boolean` `ball_a_hair_past_its_pole`; `a_crossing_lost_from_both_solids_is_refused`. retries: none. sampled: none. slow-downs: none. pin-shape: none.
