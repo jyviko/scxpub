@@ -104,6 +104,7 @@ mod curved_chamfer_along;
 mod curved_end_face;
 mod curved_rim;
 mod curved_setback;
+mod curved_side_edge;
 mod curved_upright_end;
 mod curved_wall_turn;
 mod cusp_chain;
