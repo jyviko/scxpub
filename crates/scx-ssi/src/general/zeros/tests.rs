@@ -216,7 +216,7 @@ fn a_curve_links_through_a_piece_narrower_than_its_slack() {
         let Some(ne) = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0) else {
             panic!("no unit square");
         };
-        let chains = link(&ne, &arcs, &ports, &[]);
+        let chains = link(&ne, &arcs, &ports, &[], false);
         assert!(chains.is_ok(), "refused, horizontal {horizontal}");
         for c in chains.iter().flatten() {
             assert_eq!(c.ends, Some([Open::Rim, Open::Rim]));
@@ -283,7 +283,7 @@ fn a_curve_touching_a_knot_line_at_a_corner_links_across_the_edges() {
     let Some(ne) = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0) else {
         panic!("no unit square");
     };
-    let chains = link(&ne, &arcs, &ports, &[]);
+    let chains = link(&ne, &arcs, &ports, &[], false);
     let Ok([c]) = chains.as_deref() else {
         panic!("not one chain: {:?}", chains.map(|c| c.len()));
     };
@@ -307,7 +307,7 @@ fn a_curve_touching_a_knot_line_at_a_corner_links_across_the_edges() {
                 subset.insert(key, *ports.get(&key).unwrap());
             }
         }
-        let chains = link(&ne, pieces, &subset, &[]).unwrap();
+        let chains = link(&ne, pieces, &subset, &[], false).unwrap();
         let [only] = chains.as_slice() else {
             panic!("expected one chain")
         };
@@ -361,7 +361,7 @@ fn a_grazed_cell_with_one_neighbour_links_the_same_in_any_order() {
                 cell: nowhere(),
             });
         }
-        let chains = link(&ne, &arcs, &ports, &[]);
+        let chains = link(&ne, &arcs, &ports, &[], false);
         let Ok([c]) = chains.as_deref() else {
             panic!("{number} {turned}: {:?}", chains.map(|c| c.len()));
         };
@@ -470,7 +470,7 @@ fn at_the_middle(outs: &[(usize, Point2)], node: Point2) -> Option<Vec<Chain>> {
     }
     let ne = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0)?;
     assert!(
-        link(&ne, &arcs, &ports, &[]).is_err(),
+        link(&ne, &arcs, &ports, &[], false).is_err(),
         "paired with no node"
     );
     link_at_nodes(&ne, &mut arcs, &mut ports, &[], &mut Middle(node)).ok()

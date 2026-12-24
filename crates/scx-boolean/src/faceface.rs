@@ -41,6 +41,7 @@ use std::borrow::Cow;
 use std::cell::OnceCell;
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
+use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
@@ -4766,6 +4767,38 @@ pub(crate) const IN_BOTH_LATTICE: u32 = 8;
 /// The most points beside the region [`in_both`] names.
 const IN_BOTH_POINTS: usize = 4;
 
+/// Whether two faces on parts of spindle tori are one surface within the coincidence `reach`, by
+/// the one bound for the two whole parts ([`general::SpindlePair::apart_at_most`]; rows PF7135,
+/// PF7136). `false` for any other pair, and for one that is traced.
+fn one_spindle(pair: Option<general::SpindlePair>, reach: f64) -> bool {
+    pair.is_some_and(|p| p.apart_at_most() <= reach)
+}
+
+/// The region two faces on one spindle ([`one_spindle`]) share, as [`sphere_region`]'s; `None`
+/// where no place is found inside both.
+///
+/// # Errors
+///
+/// [`BooleanError::Exhausted`]: one unit per lattice point tried.
+fn shared_spindle(
+    faces: [Face<'_>; 2],
+    boxes: [&Extent2d; 2],
+    reach: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<SharedRegion>, BooleanError> {
+    let [fa, fb] = faces;
+    in_both(faces, boxes, budget, |budget, turned, uv| {
+        let (from, to, side) = if turned {
+            (fb, fa, Side::A)
+        } else {
+            (fa, fb, Side::B)
+        };
+        let (foot, _, d) = surface_foot(to, side, from.surface().point(uv), budget, stop)?;
+        Ok((d <= reach).then_some(foot))
+    })
+}
+
 /// The region two faces on one surface share, as [`SharedRegion::InBothFaces`]: the middles
 /// of a [`IN_BOTH_LATTICE`] lattice's cells over each face's uv box `[ua, ub]`, `a`'s
 /// first, whose point is proved inside that face ([`Face::contains_uv`]) and whose image on
@@ -5180,13 +5213,14 @@ impl Found {
     /// is sampled ([`general::intersect_sampled`]): every branch is kept Sampled at what its
     /// certificate bounds. With `decided` (the march's sampled arm), a transversal branch
     /// within the bar is re-traced as the pin's Hermite spans too (PF4809), the march's own
-    /// spans kept where those fail the pin's test.
+    /// spans kept where those fail the pin's test; `spaced` branches are written as such spans
+    /// already ([`Route::Spindles`]) and are taken as they are.
     fn traced(
         t: Traced,
         res: Resolution,
         seams: [[Option<f64>; 2]; 2],
         surfaces: [&Surface; 2],
-        (owed, decided): (Option<Owed>, Option<Basis>),
+        (owed, decided, spaced): (Option<Owed>, Option<Basis>, bool),
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Self, SsiError> {
@@ -5281,6 +5315,7 @@ impl Found {
                     None => return Err(uncertified(&b.curve)),
                 }
             } else if decided.is_some()
+                && !spaced
                 && contact == Contact::Transversal
                 && !speck
                 && !general::runs_along_seam(&b.pcurves, surfaces, res.zone().mm())
@@ -7480,6 +7515,8 @@ pub(crate) fn edge_touches(
 /// answers but the lookup; a stage holds one per pair traced.
 #[derive(Default)]
 struct Asked {
+    /// The edges' crossings read beside tangent points ([`dip_crossings`]).
+    dips: Dips,
     kept: Vec<(Ask, u64, Asks)>,
 }
 
@@ -7516,6 +7553,173 @@ enum Route {
     Sampled,
     /// [`general::intersect`].
     Proved,
+    /// [`general::intersect_spindles`]: both faces are parts of spindle tori, recorded so.
+    Spindles(general::SpindlePair),
+}
+
+/// The spindle torus a face on `s` over `over` is recorded on.
+pub(crate) fn spindle_torus(s: &Surface, over: &Extent2d) -> Option<scx_surface::SpindleTorus> {
+    match s {
+        Surface::Procedural(p) => match p.definition() {
+            scx_surface::Definition::Revolution(r) => r.spindle_torus(over),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// The spindle tori the two faces are recorded on, read through nets standing off them by
+/// `gaps`, where the pair is read by the difference of its tori's forms ([`Route::Spindles`],
+/// rows PF7135, PF7136): the one place that is decided, for the faces' section and for a seam of
+/// one against the other ([`crate::contact`]). It reads the surfaces' definitions and which part of
+/// its torus each face is on, so two faces cut from the same two supports are the same pair.
+///
+/// `None` unless both are on spindle tori; and `None`, the general method's pair, where the two
+/// touch ([`general::SpindlePair::touches`]) so that only that method answers it, or it answers it
+/// better:
+///
+/// - the two are not equal parts about one centre ([`general::SpindlePair::alike`]): only those
+///   have their touches put on the traced form as nodes, and a wider part that touches another
+///   from outside or inside, or one of another length, is refused there;
+/// - an apex of one is an apex of the other ([`general::SpindlePair::share_an_apex`]), whether or not
+///   they touch elsewhere: the traced form has no branch that ends there;
+/// - the crossing's branches pass each other by the touch instead of meeting: two surfaces one
+///   place there by the resolution, on two curves that are not;
+/// - a face's seam runs through the touch, or nearer it than the traced form tells two places
+///   apart ([`general::SpindlePair::one_place`]). Through it to rounding, the general method takes
+///   the node to the seam, as one place with its point there; farther off it refuses the pair by
+///   name, where the traced form built a body with an edge that turns back on itself (two square to
+///   each other, a seam 1e-6 mm beside). A seam farther off still is another place to both methods;
+/// - the two faces' seams cross each other within the resolution of the touch
+///   ([`general::SpindlePair::meridians_cross_by`]): the crossing of the seams is a point of both
+///   faces, and one place with the touch. The general method takes the node there; the traced form
+///   keeps it beside the point, with a piece of branch between them shorter than the resolution;
+/// - a rim of a face's extent runs by it within the resolution, and the face has no vertex there:
+///   the extent reaches it and the face, a tip whose rim is its valleys' lowest point, does not. At
+///   a vertex the crossing's branches end on the face itself;
+/// - its widest circle, where its net is cut, does so but not through it to rounding: two parts
+///   whose centres stand a hair apart along an axis.
+pub(crate) fn spindle_pair(
+    faces: [Face<'_>; 2],
+    boxes: [&Extent2d; 2],
+    gaps: [f64; 2],
+    res: Resolution,
+) -> Option<general::SpindlePair> {
+    let surfaces = faces.map(Face::surface);
+    let ([sa, sb], [ua, ub]) = (surfaces, boxes);
+    let tori = [spindle_torus(sa, ua)?, spindle_torus(sb, ub)?];
+    // Decided from the definitions alone, not the nets' distances, which the two callers read
+    // differently.
+    let pair = general::SpindlePair::new(tori, [0.0; 2])?;
+    let zone = res.zone().mm();
+    // Two within the zone are one surface, and have no crossing.
+    if pair.apart_at_most() > zone {
+        let touches = pair.touches(zone);
+        let nodes = touches.is_empty() || pair.alike(zone);
+        if pair.share_an_apex(zone) || !nodes || touches.iter().any(|t| t.open) {
+            return None;
+        }
+        let one = pair.rounding();
+        let one_place = pair.one_place(zone);
+        let mut seams = [None; 2];
+        for (k, ((f, over), torus)) in faces.into_iter().zip(boxes).zip(&tori).enumerate() {
+            let s = f.surface();
+            let ends_by = |p: Point3| {
+                f.loops()
+                    .flat_map(scx_brep::Loop::uses)
+                    .any(|u| u.start().point().distance(p) <= zone)
+            };
+            let at = |u: f64, v: f64| s.point(Point2::new(u, v));
+            // A whole turn's seam is where the surface's period starts; a face that stops short of
+            // it has none.
+            let seam = match s.domain().u {
+                ParamDomain::Periodic { period, base, .. } => {
+                    crate::contact::lifts(period, over.x_interval(), 0.0, base)
+                        .next()
+                        .map(|_| at(base, over.mid().y))
+                }
+                _ => None,
+            };
+            if let Some(slot) = seams.get_mut(k) {
+                *slot = seam;
+            }
+            let rise = |v: f64| (at(over.x_min(), v) - torus.origin).dot(torus.axis);
+            let rims = [rise(over.y_min()), rise(over.y_max())];
+            let by_a_line = |p: Point3| {
+                let widest = pair.off_parallel(p, k, 0.0);
+                seam.is_some_and(|q| pair.off_meridian(p, k, q) <= one_place)
+                    || (rims.iter().any(|h| pair.off_parallel(p, k, *h) <= zone) && !ends_by(p))
+                    || (widest > one && widest <= zone)
+            };
+            if touches.iter().any(|t| by_a_line(t.at)) {
+                return None;
+            }
+        }
+        if let [Some(p), Some(q)] = seams
+            && (touches.iter()).any(|t| pair.meridians_cross_by(t.at, [p, q]) <= zone)
+        {
+            return None;
+        }
+    }
+    general::SpindlePair::new(tori, gaps)
+}
+
+/// How far past a touch on its end a face's window is opened, over the window's height: a choice of
+/// work, far more than the squares that hold the node and far less than the face's other half.
+const PAST: f64 = 0.125;
+
+/// The windows two faces are traced over: their boxes, but for a pair read by the difference of its
+/// tori's forms ([`spindle_pair`]) a face's extent along its axis is opened by [`PAST`] of itself
+/// at an end of its box that runs through a place the two touch at.
+///
+/// A spindle cut back to its valley ends there at its widest circle, and the crossing's node with
+/// the next spindle of the star is on that end. A node on the window's rim is told from a branch
+/// along the rim only where a square of the net holds both, and where a square's side fell by the
+/// node decided it: the same two spindles, whole, were traced, and one cut back was refused
+/// (`Unresolved`, stars of leans 0, 10, 20 and 0, 60, 120, 30). Inside the window the node is one as
+/// any other. What is traced past the face is cut at the vertex the face has there and left out by
+/// the face's own trim, as a section past any trim is.
+// perf: the pair's route is decided once more, and a face opened so is traced over an eighth more.
+fn spindle_windows(
+    faces: [Face<'_>; 2],
+    boxes: [Extent2d; 2],
+    proofs: Proofs,
+    res: Resolution,
+) -> [Extent2d; 2] {
+    if !matches!(proofs, Proofs::Sample) {
+        return boxes;
+    }
+    let [ba, bb] = &boxes;
+    let Some(pair) = spindle_pair(faces, [ba, bb], [0.0; 2], res) else {
+        return boxes;
+    };
+    let zone = res.zone().mm();
+    let touches = pair.touches(zone);
+    let mut out = boxes;
+    for (k, ((f, over), torus)) in faces.iter().zip(&mut out).zip(pair.tori()).enumerate() {
+        let s = f.surface();
+        let ParamDomain::Bounded(whole) = s.domain().v else {
+            continue;
+        };
+        let by_a_touch = |v: f64| {
+            let on = s.point(Point2::new(over.x_min(), v)) - torus.origin;
+            let rise = on.dot(torus.axis);
+            (touches.iter()).any(|t| pair.off_parallel(t.at, k, rise) <= zone)
+        };
+        let past = PAST * over.y_length();
+        let low = if by_a_touch(over.y_min()) { past } else { 0.0 };
+        let high = if by_a_touch(over.y_max()) { past } else { 0.0 };
+        if let Some(wide) = Extent2d::from_bounds(
+            over.x_min(),
+            (over.y_min() - low).max(whole.min()),
+            over.x_max(),
+            (over.y_max() + high).min(whole.max()),
+        ) && low + high > 0.0
+        {
+            *over = wide;
+        }
+    }
+    out
 }
 
 impl Asked {
@@ -7903,9 +8107,10 @@ fn pairs<'o>(
         let [oa, ob] = of;
         let (ua, ub) = (uv(&oa)?, uv(&ob)?);
         let (sa, sb) = (face_a.surface(), face_b.surface());
+        let [va, vb] = spindle_windows([face_a, face_b], [ua, ub], proofs, ops.a.resolution());
         let (ta, tb) = (
-            traced_as(&oa, &ua, res, proofs, budget, stop)?,
-            traced_as(&ob, &ub, res, proofs, budget, stop)?,
+            traced_as(&oa, &va, res, proofs, budget, stop)?,
+            traced_as(&ob, &vb, res, proofs, budget, stop)?,
         );
         budget.charge(1)?;
         // A procedural face is worked through its net: the intersectors read the net as
@@ -8122,6 +8327,31 @@ fn pairs<'o>(
         {
             out.clipped.push(([fa, fb], at));
         }
+        // Two parts of spindle tori (rows PF7135, PF7136): one method for them all, chosen here
+        // from the two definitions where no closed form answers. Whether they are one surface is
+        // decided once, for the two whole parts; else they are traced, however near.
+        // Under [`Proofs::Sample`] only: the method proves no branch that ends at a crossing node
+        // yet, and the general one, which stays the proving arm's, proves some of them (two
+        // spindles square to each other).
+        // perf: a star of four equal spindles made one by one, sampled, in G instructions against the
+        // general method's, by how far the seams stand off the touch: 13.9 and 13.6 at 10 degrees,
+        // 17.0 and 14.2 at 30, 21.3 and 13.1 at 45, and 21.8 at 60, which that method refuses. Two
+        // spindles 45 degrees apart cost 2.8 and 2.7, two 2 degrees apart 2.6 and 21.4.
+        let spindles = matches!(proofs, Proofs::Sample)
+            .then(|| {
+                let [ga, gb] = [gap_of(sa, &ta, proofs), gap_of(sb, &tb, proofs)];
+                (ga.certified && gb.certified)
+                    .then(|| {
+                        spindle_pair(
+                            [face_a, face_b],
+                            [&ua, &ub],
+                            [ga.gap, gb.gap],
+                            ops.a.resolution(),
+                        )
+                    })
+                    .flatten()
+            })
+            .flatten();
         let found_here = if let Closed::Solved(answer) = closed {
             match Found::closed(answer) {
                 Some(f) => f,
@@ -8157,6 +8387,13 @@ fn pairs<'o>(
                 Some(region) => Found::shared(region),
                 None => continue,
             }
+        } else if one_spindle(spindles, reach) {
+            // One surface with no place in both faces: their edges are stage 2's.
+            let Some(region) = shared_spindle([face_a, face_b], [&ua, &ub], reach, budget, stop)?
+            else {
+                continue;
+            };
+            Found::shared(region)
         } else if let Some(region) =
             readings.one_ball(ops, [face_a, face_b], [&ua, &ub], reach, budget, stop)?
         {
@@ -8183,14 +8420,18 @@ fn pairs<'o>(
             if clear((sa, &ua), &ta, (sb, ub)) || clear((sb, &ub), &tb, (sa, ua)) {
                 continue;
             }
-            let answer = readings.intersect(
-                ops,
-                [face_a, face_b],
-                [&ua, &ub],
-                [pa_acc, pb_acc],
-                budget,
-                stop,
-            )?;
+            let answer = if spindles.is_some() {
+                None
+            } else {
+                readings.intersect(
+                    ops,
+                    [face_a, face_b],
+                    [&ua, &ub],
+                    [pa_acc, pb_acc],
+                    budget,
+                    stop,
+                )?
+            };
             touching.extend(answer.as_ref().and_then(|r| r.touch));
             let read = answer.and_then(|r| Some((Found::read(&r)?, r.surfaces, r.gaps)));
             if let Some((f, walls, [ga, gb])) = read {
@@ -8206,8 +8447,8 @@ fn pairs<'o>(
                 // Each cut on the face's own surface first: a procedural face's window a
                 // rounding past its seam is cut back to it there (PF1280, 23057).
                 let (wa, wb) = (
-                    one_period(&ta.0, one_period(sa, ua)),
-                    one_period(&tb.0, one_period(sb, ub)),
+                    one_period(&ta.0, one_period(sa, va)),
+                    one_period(&tb.0, one_period(sb, vb)),
                 );
                 let seams = [seams(face_a, wa), seams(face_b, wb)];
                 let within = res.approx();
@@ -8231,8 +8472,9 @@ fn pairs<'o>(
                     _ => None,
                 };
                 let gaps = [gap_of(sa, &ta, proofs), gap_of(sb, &tb, proofs)];
-                let route = match gaps {
-                    [ga, gb] if read && ga.certified && gb.certified => {
+                let route = match (spindles, gaps) {
+                    (Some(pair), _) => Route::Spindles(pair),
+                    (None, [ga, gb]) if read && ga.certified && gb.certified => {
                         Route::Read([Length::from_mm(ga.gap), Length::from_mm(gb.gap)])
                     }
                     _ if sampled => Route::Sampled,
@@ -8260,11 +8502,25 @@ fn pairs<'o>(
                 };
                 let (traced, owed, decided) = asked
                     .answer(ask, budget, stop, |budget| {
-                        let (gaps, sampled) = match route {
-                            Route::Read(gaps) => (gaps, sampled),
-                            Route::Sampled => ([Length::ZERO; 2], true),
-                            Route::Proved => ([Length::ZERO; 2], false),
-                        };
+                        let (gaps, sampled) =
+                            match route {
+                                Route::Spindles(pair) => {
+                                    let mut decided = None;
+                                    let traced = general::intersect_spindles(
+                                        na, &wa, nb, &wb, &pair, acc, &crossings, res, within,
+                                        proofs, budget, stop,
+                                    )
+                                    .map_err(|r| r.error)?
+                                    .settle_with(|m| decided = Some(m.site().basis()))
+                                    .ok_or_else(|| SsiError::Untraced {
+                                        at: na.point(wa.mid()),
+                                    })?;
+                                    return Ok((traced, None, decided));
+                                }
+                                Route::Read(gaps) => (gaps, sampled),
+                                Route::Sampled => ([Length::ZERO; 2], true),
+                                Route::Proved => ([Length::ZERO; 2], false),
+                            };
                         // The decision site MarchCert's one fork (PF3302): its mark is taken
                         // here and recorded on what the pair builds (`FaceFace::decided`). A
                         // sampled arm's refusal refuses the operation as the Prove arm's does.
@@ -8299,8 +8555,16 @@ fn pairs<'o>(
                     out.nets.insert([fa, fb], gaps);
                     out.net_reads.insert([fa, fb], [na.clone(), nb.clone()]);
                 }
-                Found::traced(traced, res, seams, [na, nb], (owed, decided), budget, stop)
-                    .map_err(|e| BooleanError::of_ssi(e, fa, fb, kinds))?
+                Found::traced(
+                    traced,
+                    res,
+                    seams,
+                    [na, nb],
+                    (owed, decided, spindles.is_some()),
+                    budget,
+                    stop,
+                )
+                .map_err(|e| BooleanError::of_ssi(e, fa, fb, kinds))?
             }
         };
         let worst = if acc_a >= acc_b { acc_a } else { acc_b };
@@ -8555,7 +8819,13 @@ fn pairs<'o>(
                 (&mut out.sections, &mut off),
                 (&found.spans, &mut beside, spreads, moved),
                 joins,
-                (&mut fresh, &rulings, out.opened.contains(&[fa, fb]), welded),
+                (
+                    &mut fresh,
+                    &mut asked.dips,
+                    &rulings,
+                    out.opened.contains(&[fa, fb]),
+                    welded,
+                ),
                 &found.touches,
                 found.pinch.is_some_and(crate::mouth::Pinch::unites),
             )?;
@@ -10025,7 +10295,7 @@ fn sections(
         &mut Vec<Moved>,
     ),
     joins: &mut Vec<pole_join::Join>,
-    (fresh, rulings, opened, welded): (&mut Vec<EdgeEnd>, &[Point3], bool, bool),
+    (fresh, dips, rulings, opened, welded): (&mut Vec<EdgeEnd>, &mut Dips, &[Point3], bool, bool),
     read_touches: &[VertexTouch],
     unites: bool,
 ) -> Result<bool, BooleanError> {
@@ -10305,6 +10575,7 @@ fn sections(
                 of,
                 &on_curve,
                 (reach, None, leaves),
+                dips,
                 acc,
                 budget,
                 stop,
@@ -10376,6 +10647,7 @@ fn sections(
                 of,
                 &on_curve,
                 (reach, Some(spans), false),
+                dips,
                 acc,
                 budget,
                 stop,
@@ -10490,6 +10762,7 @@ fn sections(
             of,
             &on_curve,
             (reach, None, false),
+            dips,
             acc,
             budget,
             stop,
@@ -13468,6 +13741,138 @@ struct EdgeEnd {
     faces: [FaceId; 2],
 }
 
+/// The crossings of each edge with a face's surface that [`dip_crossings`] read, kept for the stage
+/// ([`Asked`]): an edge bounds two faces, each a pair with that face, and the second pass asks all
+/// again.
+type Dips = BTreeMap<(Side, EdgeId, FaceId), Vec<Point3>>;
+
+/// Where the edge `ed` of `side` crosses the surface of the face `other` at the rounding's
+/// resolution, for [`dip_crossings`].
+fn surface_crossings(
+    ops: Operands<'_>,
+    ix: &Index,
+    (side, ed): (Side, Edge<'_>),
+    other: Face<'_>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Vec<Point3>, BooleanError> {
+    let edge = ed.id();
+    // The rounding's resolution: a dip deeper than it has two crossings apart.
+    let Some(fine) = Resolution::new(ops.a.resolution().zone() * (1.0 / 1024.0)) else {
+        return Ok(Vec::new());
+    };
+    let zone = ops.a.resolution().zone().mm();
+    let EdgeShape::Curve { curve: e, interval } = ed.shape() else {
+        return Ok(Vec::new());
+    };
+    let Some(uv) = other.uv_box() else {
+        return Ok(Vec::new());
+    };
+    budget.charge(1)?;
+    // The other face as stage 2 reads it: a procedural face no closed form takes
+    // against this edge through its net, the resolution widened by the net's
+    // bound (PF3573: a line touching a bent sweep's spindle wall at its end).
+    let (surface, res) = if scx_surface::reads_exactly_along(e, interval, other.surface(), fine) {
+        (Cow::Borrowed(other.surface()), fine)
+    } else {
+        let (s, gap) = read_as(other.surface(), &uv, zone, ix.proofs, budget, stop)
+            .map_err(|x| crate::given::of_edge_face(x, side, edge, e, other.id()))?;
+        // Never `None`, so `fine` is never taken: `fine` is a resolution (finite,
+        // above 0) and the gap is 0 or a net's bound within `zone` (`read_as`),
+        // so the sum is finite and above 0. Not a fallback.
+        let res = Resolution::new(fine.zone() + Length::from_mm(gap)).unwrap_or(fine);
+        (s, res)
+    };
+    let hits = scx_surface::intersect_curve(e, interval, &surface, &uv, res, budget, stop)
+        .map_err(|x| crate::given::of_edge_face(x, side, edge, e, other.id()))?;
+    Ok(hits
+        .into_iter()
+        .filter_map(|h| match h {
+            scx_surface::CurveSurfaceHit::Point {
+                point,
+                contact: scx_surface::Contact::Crossing,
+                ..
+            } => Some(point),
+            _ => None,
+        })
+        .collect())
+}
+
+/// Whether the edge `ed` can have no dip at the merged point `i` whose far crossing is on the
+/// section `on_curve` (row PF7136), told without looking for its crossings.
+///
+/// The crossing of a dip is joined to its point by a stretch of the edge that is all within the
+/// reach and the point's gap of the other face ([`edge_end`]). Where the section keeps farther than
+/// `r` and the reach from the point, a crossing on it is farther than `r` from the point, and the
+/// stretch runs through every place of the edge that is reached from the point inside the ball of
+/// radius `r`. With one such place farther from the other face than the stretch may be, there is no
+/// such dip.
+///
+/// Four spindles through one point, their seams 30 degrees off it: each section of two of them is
+/// in pieces that meet at a seam, and the piece that starts 2 mm from the point was asked for the
+/// dips of the valleys that end there, some 1e6 units an edge. Such a valley leaves the other
+/// spindle's wall within a hundredth of a millimetre.
+// perf: a foot on the section and one on the surface a try, at most `HALVINGS` of them.
+#[expect(clippy::too_many_arguments, reason = "the stage's read-only context")]
+fn dip_ends_before(
+    ops: Operands<'_>,
+    ix: &Index,
+    points: [&[Point]; 2],
+    i: usize,
+    (mine, ed): (Of<'_>, Edge<'_>),
+    other: Of<'_>,
+    on_curve: &Cuts<'_>,
+    reach: f64,
+    acc: Option<Accuracy>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, BooleanError> {
+    /// The first place tried is the edge's length halved so often but once, each next one twice as
+    /// far: the first that is off the face is still by it, where its foot is found at once. An
+    /// edge's far end may lie on the other's axis, as a valley of three spindles 60 degrees apart
+    /// does, all the way round as far from its wall.
+    const HALVINGS: i32 = 12;
+    let (EdgeShape::Curve { curve, interval }, Some(q)) = (ed.shape(), merged(points, i)) else {
+        return Ok(false);
+    };
+    // The reach a stretch of the edge is judged at is the edge's own ([`Rim::near_by`]).
+    let own = (ix.rims.get(usize::from(mine.side == Side::B)))
+        .and_then(|r| r.get(&mine.face.id()))
+        .and_then(|rim| rim.edges.iter().find(|(e, _)| *e == ed.id()))
+        .map(|&(_, a)| ops.coincidence(a, acc));
+    let Some(own) = own else {
+        return Ok(false);
+    };
+    let within = own.max(reach) + q.gap;
+    let ends = [interval.min(), interval.max()];
+    // A closed edge leaves the point both ways.
+    for (t, _) in (ix.along(mine.side, ed, interval).into_iter()).filter(|&(_, j)| j == i) {
+        for end in ends.into_iter().filter(|&e| e != t) {
+            let mut leaves = false;
+            for k in (0..HALVINGS).rev() {
+                let to = t + (end - t) * fmath::powi(0.5, k);
+                let at = curve.point(to);
+                // An arc's middle may stand a little farther from the point than its end.
+                let r = 1.01 * at.distance(q.at);
+                // The section by the point this near is as near for every place farther on.
+                if on_curve.at(q.at, r + reach).is_some() {
+                    break;
+                }
+                if curve.stays_within(t, to, q.at, r)
+                    && surface_foot(other.face, other.side, at, budget, stop)?.2 > within
+                {
+                    leaves = true;
+                    break;
+                }
+            }
+            if !leaves {
+                return Ok(false);
+            }
+        }
+    }
+    Ok(true)
+}
+
 /// The crossings a tangent merged point stands for on a closed section that no merged point
 /// cuts (PF2250): each a new merged point on the boundary edge through the point and on the
 /// other face ([`edge_end`]), with the section's parameter there.
@@ -13486,6 +13891,11 @@ struct EdgeEnd {
 /// the reach and the point's gap of the other surface ([`edge_end`]); the edge's stretch is
 /// that end's span, lying on the other face. Nothing is snapped: the points are the
 /// crossings, not the tangent point.
+///
+/// An edge's crossings with the other face's surface depend on neither the section nor the point,
+/// so `read` keeps them.
+// perf: one curve-surface intersection per edge and other face asked for, whatever the count of
+// pairs, passes and sections beside its point (row PF7135: a star of four spindles asked again for each of them).
 #[expect(clippy::too_many_arguments, reason = "the stage's read-only context")]
 fn dip_crossings(
     ops: Operands<'_>,
@@ -13495,16 +13905,12 @@ fn dip_crossings(
     of: &[Of<'_>; 2],
     on_curve: &Cuts<'_>,
     (reach, lying, closed): (f64, Option<&[Span]>, bool),
+    read: &mut Dips,
     acc: Option<Accuracy>,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Vec<(f64, EdgeEnd)>, BooleanError> {
     let mut out: Vec<(f64, EdgeEnd)> = Vec::new();
-    // The rounding's resolution: a dip deeper than it has two crossings apart.
-    let Some(fine) = Resolution::new(ops.a.resolution().zone() * (1.0 / 1024.0)) else {
-        return Ok(out);
-    };
-    let zone = ops.a.resolution().zone().mm();
     for &i in near {
         let Some(q) = merged(points, i).filter(|q| q.tangent) else {
             continue;
@@ -13536,47 +13942,37 @@ fn dip_crossings(
                     if !ends_here || lies {
                         continue;
                     }
-                }
-                let EdgeShape::Curve { curve: e, interval } = ed.shape() else {
-                    continue;
-                };
-                let Some(uv) = other.face.uv_box() else {
-                    continue;
-                };
-                budget.charge(1)?;
-                // The other face as stage 2 reads it: a procedural face no closed form takes
-                // against this edge through its net, the resolution widened by the net's
-                // bound (PF3573: a line touching a bent sweep's spindle wall at its end).
-                let (surface, res) =
-                    if scx_surface::reads_exactly_along(e, interval, other.face.surface(), fine) {
-                        (Cow::Borrowed(other.face.surface()), fine)
-                    } else {
-                        let (s, gap) =
-                            read_as(other.face.surface(), &uv, zone, ix.proofs, budget, stop)
-                                .map_err(|x| {
-                                    crate::given::of_edge_face(x, side, edge, e, other.face.id())
-                                })?;
-                        // Never `None`, so `fine` is never taken: `fine` is a resolution (finite,
-                        // above 0) and the gap is 0 or a net's bound within `zone` (`read_as`),
-                        // so the sum is finite and above 0. Not a fallback.
-                        let res =
-                            Resolution::new(fine.zone() + Length::from_mm(gap)).unwrap_or(fine);
-                        (s, res)
-                    };
-                let hits =
-                    scx_surface::intersect_curve(e, interval, &surface, &uv, res, budget, stop)
-                        .map_err(|x| {
-                            crate::given::of_edge_face(x, side, edge, e, other.face.id())
-                        })?;
-                for h in hits {
-                    let scx_surface::CurveSurfaceHit::Point {
-                        point: p,
-                        contact: scx_surface::Contact::Crossing,
-                        ..
-                    } = h
-                    else {
+                    let asked = read.contains_key(&(side, edge, other.face.id()));
+                    if !asked
+                        && dip_ends_before(
+                            ops,
+                            ix,
+                            points,
+                            i,
+                            (mine, ed),
+                            other,
+                            on_curve,
+                            reach,
+                            acc,
+                            budget,
+                            stop,
+                        )?
+                    {
                         continue;
-                    };
+                    }
+                }
+                let crossings = match read.entry((side, edge, other.face.id())) {
+                    Entry::Occupied(known) => known.into_mut(),
+                    Entry::Vacant(slot) => slot.insert(surface_crossings(
+                        ops,
+                        ix,
+                        (side, ed),
+                        other.face,
+                        budget,
+                        stop,
+                    )?),
+                };
+                for &p in crossings.iter() {
                     if p.distance(q.at) <= within
                         || out.iter().any(|(_, x)| x.point.at.distance(p) <= reach)
                     {
@@ -17448,7 +17844,7 @@ mod kept_at_touch_tests {
             res,
             [[None; 2]; 2],
             [&flat, &above],
-            (None, decided),
+            (None, decided, false),
             &mut budget,
             &stop,
         )

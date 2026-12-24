@@ -1,5 +1,5 @@
 // Written for solidcorex. Apache-2.0.
-//! An edge along one spindle's meridian against another spindle (rows PF7135, PF8449).
+//! An edge along one spindle's meridian against another spindle (rows PF7135, PF7136).
 
 #![allow(clippy::unwrap_used, clippy::panic)]
 #![allow(clippy::disallowed_methods)]
@@ -67,16 +67,16 @@ fn a_seam_crosses_a_leaning_copy_where_the_planes_say() {
         let lean = tilt / 10.0;
         let (a, b) = (torus(lean, 0.0), torus(lean, std::f64::consts::FRAC_PI_4));
         let (c, over) = seam(lean);
-        let pair = SpindlePair::new([a, b]).unwrap();
+        let pair = SpindlePair::new([a, b], [0.0; 2]).unwrap();
         let got = pair
-            .meridian_crossings(&Curve::Circle(c), over, 1e-5)
+            .meridian_crossings(&Curve::Circle(c), over, 1e-5, Proofs::Sample)
             .unwrap_or_else(|| panic!("tilt {tilt}: not decided"));
         // The same places on the arc written as a NURBS curve, whole and over a stretch of it.
         let n = written(&c, over);
         for to in [1.0, 0.75] {
             let half = Extent1d::new(0.0, to).unwrap();
             let on = pair
-                .meridian_crossings(&n, half, 1e-5)
+                .meridian_crossings(&n, half, 1e-5, Proofs::Sample)
                 .unwrap_or_else(|| panic!("tilt {tilt}: not decided on the curve to {to}"));
             let on: Vec<_> = on.iter().map(|t| n.point(*t)).collect();
             assert_eq!(on.len(), got.len(), "tilt {tilt} to {to}");
@@ -142,28 +142,34 @@ fn a_seam_along_the_other_part_is_left_undecided() {
     let c = Curve::Circle(c);
     // Leant in the seam's own plane, the two sections there are two arcs: they cross by the widest
     // circle and beside the upper apex.
-    let same = SpindlePair::new([torus(0.0, 0.0), torus(1e-3, 0.0)]).unwrap();
-    let crossed = same.meridian_crossings(&c, over, 1e-5);
+    let same = SpindlePair::new([torus(0.0, 0.0), torus(1e-3, 0.0)], [0.0; 2]).unwrap();
+    let crossed = same.meridian_crossings(&c, over, 1e-5, Proofs::Sample);
     assert!(crossed.is_some_and(|x| x.len() == 2));
     // An end of the seam within the coincidence of the other part.
-    let near = SpindlePair::new([torus(0.0, 0.0), torus(1e-7, 0.0)]).unwrap();
-    assert_eq!(near.meridian_crossings(&c, over, 1e-5), None);
+    let near = SpindlePair::new([torus(0.0, 0.0), torus(1e-7, 0.0)], [0.0; 2]).unwrap();
+    assert_eq!(
+        near.meridian_crossings(&c, over, 1e-5, Proofs::Sample),
+        None
+    );
 }
 
-/// A seam `off` beside a point where two spindles square to each other touch crosses the
+/// Under Prove, a seam `off` beside a point where two spindles square to each other touch crosses the
 /// other twice, where it stands as far along the one axis as along the other. Between the two it is
-/// never more than 1.4e-9 to 9e-6 mm from it.
+/// never more than 1.4e-9 to 9e-6 mm from it. Among the pairs are some whose axes' rounding leaves
+/// the touches off the form, which the sampled arm moves onto them.
 #[test]
 fn a_seam_beside_a_touch_is_proved_to_cross_twice() {
     let h = (10.0 / SMALL).asin();
     let over = Extent1d::new(-h, h).unwrap();
     let ring = SMALL - BIG;
+    let mut moved = 0;
     for lean in [0.0, 0.3, 0.7, 1.1] {
         let tori = [0.0, std::f64::consts::FRAC_PI_2].map(|by| SpindleTorus {
             within: 4e-15,
             ..torus(lean + by, 0.0)
         });
-        let pair = SpindlePair::new(tori).unwrap();
+        let pair = SpindlePair::new(tori, [0.0; 2]).unwrap();
+        moved += usize::from(Difference::with_nodes(&pair) != Difference::of(&pair));
         for off in [1e-4, 8.7e-4, 8e-3] {
             let up = tori[0].axis;
             let turn: f64 = off / ring;
@@ -180,7 +186,7 @@ fn a_seam_beside_a_touch_is_proved_to_cross_twice() {
                     _ => Extent1d::new(0.0, 1.0).unwrap(),
                 };
                 let got = pair
-                    .meridian_crossings(&curve, over, 1e-5)
+                    .meridian_crossings(&curve, over, 1e-5, Proofs::Prove)
                     .unwrap_or_else(|| panic!("{lean} {off}: not proved"));
                 let z = |t: &f64| (curve.point(*t) - Point3::ORIGIN).dot(up);
                 let at: Vec<f64> = got.iter().map(z).collect();
@@ -192,6 +198,7 @@ fn a_seam_beside_a_touch_is_proved_to_cross_twice() {
             }
         }
     }
+    assert!(moved > 0, "no pair's nodes were moved");
 }
 
 /// The same seam against a second spindle recorded no nearer its torus than the dip is deep is not
@@ -207,9 +214,9 @@ fn a_dip_no_deeper_than_the_record_is_not_proved() {
     let at = |within: f64, other: &mut SpindleTorus| {
         other.within = within;
         let over = Extent1d::new(-h, h).unwrap();
-        SpindlePair::new([torus(0.0, 0.0), *other])
+        SpindlePair::new([torus(0.0, 0.0), *other], [0.0; 2])
             .unwrap()
-            .meridian_crossings(&Curve::Circle(c), over, 1e-5)
+            .meridian_crossings(&Curve::Circle(c), over, 1e-5, Proofs::Prove)
     };
     assert_eq!(at(1e-15, &mut other).map(|x| x.len()), Some(2));
     assert_eq!(at(1e-6, &mut other), None);
@@ -222,7 +229,7 @@ fn a_dip_no_deeper_than_the_record_is_not_proved() {
 fn a_seam_whose_parameters_do_not_name_its_places_is_left_undecided() {
     let (a, b) = (torus(0.1, 0.0), torus(0.1, std::f64::consts::FRAC_PI_4));
     let (c, over) = seam(0.1);
-    let pair = SpindlePair::new([a, b]).unwrap();
+    let pair = SpindlePair::new([a, b], [0.0; 2]).unwrap();
     let last = 1.0 + f64::EPSILON;
     for (knots, found) in [
         ([0.0, 0.0, 0.0, 1.0, 1.0, 1.0], Some(2)),
@@ -233,8 +240,10 @@ fn a_seam_whose_parameters_do_not_name_its_places_is_left_undecided() {
     ] {
         let n = written_on(&c, over, knots);
         let on = Extent1d::new(knots[2], knots[3]).unwrap();
-        let got = pair.meridian_crossings(&n, on, 1e-5);
-        assert_eq!(got.map(|x| x.len()), found, "{knots:?}");
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            let got = pair.meridian_crossings(&n, on, 1e-5, proofs);
+            assert_eq!(got.map(|x| x.len()), found, "{knots:?} {proofs:?}");
+        }
     }
 }
 
@@ -244,12 +253,12 @@ fn a_seam_whose_parameters_do_not_name_its_places_is_left_undecided() {
 fn a_seam_many_turns_on_is_given_while_its_angle_names_the_places() {
     let (a, b) = (torus(0.1, 0.0), torus(0.1, std::f64::consts::FRAC_PI_4));
     let (c, over) = seam(0.1);
-    let pair = SpindlePair::new([a, b]).unwrap();
+    let pair = SpindlePair::new([a, b], [0.0; 2]).unwrap();
     let curve = Curve::Circle(c);
     let at = |turns: f64| {
         let by = turns * std::f64::consts::TAU;
         let on = Extent1d::new(over.min() + by, over.max() + by).unwrap();
-        pair.meridian_crossings(&curve, on, 1e-5)
+        pair.meridian_crossings(&curve, on, 1e-5, Proofs::Prove)
     };
     let home = at(0.0).unwrap();
     let far = at(1000.0).unwrap();

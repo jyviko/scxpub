@@ -36,6 +36,7 @@ use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 use scx_nurbs::deviation::distance_within;
+use scx_ssi::general::SpindlePair;
 use scx_surface::{
     Aim, Contact as HitContact, CurveSurfaceHit, GapError, KNOT_RANGE_SLACK, OnSurface, Short,
     Sphere, Surface, SurfaceError, curve_on_surface, grown_by, intersect_curve_apart,
@@ -44,6 +45,7 @@ use scx_surface::{
 
 use crate::ball_ring::{Ring, on_edge, seam_dip};
 use crate::error::{BooleanDefect, BooleanError, BooleanUnsupported, NurbsSite};
+use crate::faceface::{spindle_pair, spindle_torus};
 use crate::geom::{EdgeFoot, Operands, Side, edge_foot, face_foot, recorded, surface_foot};
 use crate::given::{Given, Lies, Rail, Rails, false_fact, of_edge_face};
 use crate::own_crossing::OwnCrossings;
@@ -352,7 +354,7 @@ pub(crate) fn once_round(curve: &Curve, interval: Extent1d, within: f64) -> Opti
 
 /// `t` moved by whole periods into `over`, widened by `slack`: the places there are, of the
 /// three turns that can reach a range at most one period long.
-fn lifts(period: f64, over: Extent1d, slack: f64, t: f64) -> impl Iterator<Item = f64> {
+pub(crate) fn lifts(period: f64, over: Extent1d, slack: f64, t: f64) -> impl Iterator<Item = f64> {
     let (lo, hi) = (over.min() - slack, over.max() + slack);
     let first = ((lo - t) / period).ceil();
     [first - 1.0, first, first + 1.0]
@@ -4334,20 +4336,13 @@ fn ef(
     }
 }
 
-/// The spindle torus a face on `s` over `over` is recorded on.
-fn spindle_torus(s: &Surface, over: &Extent2d) -> Option<scx_surface::SpindleTorus> {
-    match s {
-        Surface::Procedural(p) => match p.definition() {
-            scx_surface::Definition::Revolution(r) => r.spindle_torus(over),
-            _ => None,
-        },
-        _ => None,
-    }
-}
-
 /// Where the edge `ed` of `body`, an arc `interval` of `curve` on a face recorded on a spindle
 /// torus, crosses the torus part the face `other` is recorded on
 /// ([`scx_ssi::general::SpindlePair::meridian_crossings`]); `None` where that does not decide it.
+///
+/// Under [`Proofs::Sample`], for a pair whose section is traced on that form
+/// ([`crate::faceface::spindle_pair`]), they are the form's own as it is traced; for any other they
+/// are proved of the surfaces, as in every other mode.
 fn meridian_crossings(
     body: &Brep,
     ed: Edge<'_>,
@@ -4355,12 +4350,21 @@ fn meridian_crossings(
     other: Face<'_>,
     over: &Extent2d,
     reach: f64,
+    proofs: Proofs,
 ) -> Option<Vec<f64>> {
     let to = spindle_torus(other.surface(), over)?;
     ed.fins().find_map(|fin| {
         let own = body.face(fin.face)?;
-        let on = spindle_torus(own.surface(), &own.uv_box()?)?;
-        scx_ssi::general::SpindlePair::new([on, to])?.meridian_crossings(curve, *interval, reach)
+        let of = own.uv_box()?;
+        let on = spindle_torus(own.surface(), &of)?;
+        let traced = matches!(proofs, Proofs::Sample)
+            .then(|| spindle_pair([own, other], [&of, over], [0.0; 2], body.resolution()))
+            .flatten();
+        let (pair, by) = match traced {
+            Some(pair) => (pair, Proofs::Sample),
+            None => (SpindlePair::new([on, to], [0.0; 2])?, Proofs::Prove),
+        };
+        pair.meridian_crossings(curve, *interval, reach, by)
     })
 }
 
@@ -4497,11 +4501,20 @@ fn on_face(
     // curve decided before the check is reached, is still marked: over-marking is safe.
     let nurbs = matches!(&*surface, Surface::Nurbs(_)) && !matches!(curve, Curve::Line(_));
     // Along a meridian of one spindle torus, a face on another is read by the difference of the two
-    // tori's forms (row PF8449): the form proves every crossing, or leaves the pair to the search
+    // tori's forms (row PF8449), under Sample as the two faces' section is where that is traced on the
+    // form too (rows PF7135, PF7136): the form finds every crossing, or leaves the pair to the search
     // below. The search gives a seam that dips into the other spindle by less than the coincidence as
     // one touch, and the section, which crosses the seam on either side of it, then goes over it uncut.
     let by_form = if given.edge(side, e, f).is_none() {
-        meridian_crossings(ops.of(side), ed, (curve, interval), fc, &uv_box, reach)
+        meridian_crossings(
+            ops.of(side),
+            ed,
+            (curve, interval),
+            fc,
+            &uv_box,
+            reach,
+            sampling.proofs,
+        )
     } else {
         None
     };

@@ -56,6 +56,8 @@ mod lens;
 mod local;
 mod loops;
 mod march;
+mod spindle_arc;
+mod spindle_edge;
 pub(crate) use march::node_direction;
 mod near;
 mod net;
@@ -73,7 +75,6 @@ mod sampled;
 pub(crate) use sampled::PIN_SPAN_TURN;
 mod shared;
 mod solve;
-mod spindle_edge;
 mod tacnode;
 mod tangent;
 mod touch_end;
@@ -82,7 +83,7 @@ mod tube;
 mod valley;
 mod zeros;
 
-pub use difference::SpindlePair;
+pub use difference::{SpindlePair, Touch as SpindleTouch};
 pub use implicit::Implicit;
 pub use loops::{Critical, CriticalKind, Loops, Plan, SURVEY_WORK, Seed, Side, Site, Survey};
 pub use pieces::{Candidates, Piece, PiecePair};
@@ -723,6 +724,136 @@ pub fn intersect_crossing_kept<'s>(
         .map_err(Refusal::from)
     };
     march_cert(proofs, &mut (budget, &mut kept.store), ask)
+}
+
+/// Where two parts of spindle tori meet (rows PF7135, PF7136): `a` and `b` are the nets the two
+/// faces are read through and `pair` the tori they are recorded on, in the same order. It is the
+/// one general method for such a pair, at any angle and for any radii and centres: the zero set,
+/// over one part, of the difference of the two tori's forms, which stays as well known as the
+/// numbers it is made of however near the two are. The side traced depends on the two
+/// definitions alone, so either order of the operands gives the same bits mirrored.
+///
+/// `None` where the two are one torus: there is no crossing to trace, and the caller reads the
+/// two as one surface. A refusal is final; no other method is tried after it.
+///
+/// # Errors
+///
+/// As [`intersect_crossing_under`], for this method's own causes.
+#[allow(clippy::too_many_arguments)]
+pub fn intersect_spindles(
+    a: &Surface,
+    ae: &Extent2d,
+    b: &Surface,
+    be: &Extent2d,
+    pair: &SpindlePair,
+    acc: [Accuracy; 2],
+    crossings: &[RimCrossing],
+    res: Resolution,
+    within: Length,
+    proofs: Proofs,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Decision<Option<Traced>>, Refusal> {
+    let ask = |rule: Rule, budget: &mut Budget| {
+        spindles_by(
+            [a, b],
+            [ae, be],
+            pair,
+            acc,
+            crossings,
+            (res, within),
+            rule,
+            budget,
+            stop,
+        )
+        .map_err(Refusal::from)
+    };
+    march_cert(proofs, budget, ask)
+}
+
+/// [`intersect_spindles`] with the march's `rule` for the branches it proves.
+#[allow(clippy::too_many_arguments)]
+fn spindles_by(
+    [a, b]: [&Surface; 2],
+    [ae, be]: [&Extent2d; 2],
+    pair: &SpindlePair,
+    acc: [Accuracy; 2],
+    crossings: &[RimCrossing],
+    (res, within): (Resolution, Length),
+    rule: Rule,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Traced>, SsiError> {
+    if let Some(operand) = [a, b]
+        .iter()
+        .position(|s| matches!(s, Surface::Procedural(_)))
+    {
+        return Err(SsiError::Procedural { operand });
+    }
+    if !pair.in_order() {
+        let turned: Vec<RimCrossing> = crossings
+            .iter()
+            .map(|c| match *c {
+                RimCrossing::Through { side, uv } => RimCrossing::Through { side: 1 - side, uv },
+                // The form finds its own nodes.
+                c @ RimCrossing::Node { .. } => c,
+            })
+            .collect();
+        let [acc_a, acc_b] = acc;
+        let traced = spindles_by(
+            [b, a],
+            [be, ae],
+            &pair.turned(),
+            [acc_b, acc_a],
+            &turned,
+            (res, within),
+            rule,
+            budget,
+            stop,
+        )?;
+        return match traced {
+            None => Ok(None),
+            Some(t) => t.turned().map(Some).ok_or_else(|| SsiError::Uncertified {
+                at: a.point(ae.mid()),
+            }),
+        };
+    }
+    let (ae, be) = (
+        &pieces::kept_onto_knots(None, a, ae, acc[0]),
+        &pieces::kept_onto_knots(None, b, be, acc[1]),
+    );
+    let bar = within.mm().min(res.approx().mm());
+    let mut here = |a: &Surface, b: &Surface, pair: &SpindlePair| {
+        let survey = Survey::new(a, ae, b, be, acc, res, budget, stop)?;
+        let found = survey.candidates();
+        let t = field::trace_spindles(
+            found,
+            [a, b],
+            [ae, be],
+            pair,
+            (found.floor(), within.mm()),
+            crossings,
+            rule,
+            budget,
+            stop,
+        )?;
+        Ok(t.map(|t| {
+            if rule.compacts() {
+                compact::compacted(t, [a, b], bar, None, budget, stop)
+            } else {
+                t
+            }
+        }))
+    };
+    let local =
+        local::Local::of(a, ae, b, be, &[]).and_then(|l| Some((l, l.surface(a)?, l.surface(b)?)));
+    match local {
+        Some((l, (la, ra), (lb, rb))) => here(&la, &lb, &pair.framed(l.shift(), [ra, rb]))
+            .map_err(|e| l.error(e))?
+            .map(|t| l.traced(t))
+            .transpose(),
+        None => here(a, b, pair),
+    }
 }
 
 /// The one fork of the decision site [`DecisionSite::MarchCert`] (rows PF3302, PF3784): `ask`

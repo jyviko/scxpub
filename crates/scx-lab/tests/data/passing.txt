@@ -88,8 +88,6 @@ pin angled_corner_block side_round_1_65_cut_15_rim_round_1_5_nurbs
 pin cone_flat_rim unblended_inside_nurbs
 pin cone_flat_rim unblended_touch_nurbs
 pin post_pushed_back under_7_push_nurbs
-pin spindles star_made_45
-pin spindles star_made_45_nurbs
 pin spline_plate arch_r1_nurbs
 pin spline_plate arch_r2_nurbs
 pin spline_plate arch_r3_nurbs
