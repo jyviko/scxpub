@@ -14,19 +14,22 @@ use core::f64::consts::{PI, SQRT_2};
 use scx_brep::op::{Outcome as _, PlainCx, Scratch, WarningKind};
 use scx_brep::{Brep, Document, Entity};
 use scx_check::{Finding, Scope, Undecided, check};
+use scx_curve::{Circle, Curve, Line};
 use scx_make::loft::{
-    Crossed, Loft, LoftEnd, LoftError, LoftFaces, LoftRefusal, Section, loft, loft_to_point,
-    loft_uncapped,
+    Crossed, Leave, Loft, LoftEnd, LoftError, LoftFaces, LoftRefusal, Section, loft, loft_capped,
+    loft_capped_loops, loft_sheet, loft_sheet_with_ends, loft_to_point, loft_uncapped,
 };
-use scx_make::{Made, MakeError};
+use scx_make::{Made, MakeError, PatchSide, Record};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Basis, Owed};
+use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
+use scx_num::units::Length;
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
-use scx_nurbs::Approach;
+use scx_nurbs::{Approach, KnotVector, NurbsCurve};
 use scx_planar::Segment;
 use scx_surface::Surface;
 
@@ -64,13 +67,13 @@ fn whole(sections: &[Section]) -> Result<Made<LoftFaces>, LoftRefusal> {
 /// `m` is two lobes that share a vertex at `at` and nothing else: warned of there, and the one
 /// thing the full check finds. Its volume is `truth`, a sum of parts none of which is below 0, so
 /// neither lobe is inside out.
-fn pinched_at(m: &Made<LoftFaces>, at: Point3, truth: f64, faces: usize) {
+fn pinched_at<R: Record>(m: &Made<R>, at: Point3, truth: f64, faces: usize) {
     let open = pinched_but_for(m, at, truth, faces);
     assert!(open.is_empty(), "{open:?}");
 }
 
 /// [`pinched_at`], but for the pairs of faces the check does not decide.
-fn pinched_but_for(m: &Made<LoftFaces>, at: Point3, truth: f64, faces: usize) -> Vec<Undecided> {
+fn pinched_but_for<R: Record>(m: &Made<R>, at: Point3, truth: f64, faces: usize) -> Vec<Undecided> {
     let named: Vec<(Entity, Point3)> = m
         .warnings()
         .iter()
@@ -379,6 +382,17 @@ fn a_loft_through_a_neck_to_a_point_is_two_lobes() {
         let x = 0.5 * 0.6_f64.sqrt();
         let truth = area * (5.0 * slab(0.5 - x) + 8.0 * slab(0.5) + 5.0 * slab(0.5 + x)) / 18.0;
         let open = pinched_but_for(&m, place, truth, faces);
+        // Curve by curve it is the same loft, its curves lines and circles or their NURBS forms.
+        for nurbs in [false, true] {
+            let side = |z: f64, a: f64| match faces {
+                9 => rectangle(z, a, nurbs),
+                _ => ring(z, a, nurbs),
+            };
+            let sides = [side(0.0, 10.0), side(10.0, 0.1), dot(to)];
+            let m = loft_capped(&sides, 3, &mut PlainCx::new().cx(&doc)).unwrap();
+            let also = pinched_but_for(&m, place, truth, faces);
+            assert_eq!(also.len(), open.len(), "{also:?}");
+        }
         // The square lobes are thin at the point, 0.006 wide at a distance of 1 from it far to the
         // side, and the check does not decide two of their walls that share an edge into it. No
         // pair of the two lobes, no two opposite walls and nothing of the round ones is left open.
@@ -462,5 +476,201 @@ fn a_neck_out_of_proportion_says_how_far_it_moved_the_section() {
     let (far, bound, owes) = of(0.050_000_05);
     assert!(far > 1e-10 && bound < 1e-6 && owes, "{far} {bound} {owes}");
     let (_, bound, owes) = of(0.05);
+    assert!(bound < 1e-11 && !owes, "{bound} {owes}");
+}
+
+/// `c` over `[a, b]` as it is, or `twin`, its NURBS form over all of itself.
+fn side(c: Curve, [a, b]: [f64; 2], twin: Option<NurbsCurve<3>>) -> PatchSide {
+    match twin {
+        Some(n) => {
+            let on = n.domain();
+            PatchSide::new(Curve::Nurbs(n.into()), on)
+        }
+        None => PatchSide::new(c, Extent1d::new(a, b).unwrap()),
+    }
+}
+
+/// The circle [`circle`] is, on the axis at `z`, or the four conics it is made of; below 0, `r`
+/// starts it on the other side.
+fn ring(z: f64, r: f64, nurbs: bool) -> Vec<PatchSide> {
+    let x = Vec3::new(r.signum(), 0.0, 0.0);
+    let frame = Frame::new(Point3::new(0.0, 0.0, z), Vec3::Z, x).unwrap();
+    let c = Circle::new(frame, Length::from_mm(r.abs()), Sense::Forward).unwrap();
+    vec![side(
+        Curve::Circle(c),
+        [0.0, 2.0 * PI],
+        nurbs.then(|| quarters(z, r, 4)),
+    )]
+}
+
+/// So many quarters of the circle of radius `r` on the axis at `z`, from `(r, 0)`.
+fn quarters(z: f64, r: f64, count: usize) -> NurbsCurve<3> {
+    let way = [
+        [1.0, 0.0],
+        [1.0, 1.0],
+        [0.0, 1.0],
+        [-1.0, 1.0],
+        [-1.0, 0.0],
+        [-1.0, -1.0],
+        [0.0, -1.0],
+        [1.0, -1.0],
+    ];
+    let all = 2 * count + 1;
+    let points = (0..all).map(|k| [r * way[k % 8][0], r * way[k % 8][1], z]);
+    let weights = (0..all).map(|k| if k % 2 == 0 { 1.0 } else { 0.5 * SQRT_2 });
+    let knots = [0.0]
+        .into_iter()
+        .chain((0..=count).flat_map(|k| [k as f64; 2]))
+        .chain([count as f64]);
+    let knots = KnotVector::new(2, knots.collect()).unwrap();
+    NurbsCurve::new(knots, points.collect(), Some(weights.collect())).unwrap()
+}
+
+/// The line from `a` to `b`, or its NURBS form.
+fn straight(a: [f64; 3], b: [f64; 3], nurbs: bool) -> PatchSide {
+    let twin = || {
+        let knots = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        NurbsCurve::new(knots, vec![a, b], None).unwrap()
+    };
+    let (p, q) = (Point3::from_array(a), Point3::from_array(b));
+    let c = Curve::Line(Line::new(p, q - p).unwrap());
+    side(c, [0.0, 1.0], nurbs.then(twin))
+}
+
+/// A rectangle `2 a` by `a` about the axis at `z`.
+fn rectangle(z: f64, a: f64, nurbs: bool) -> Vec<PatchSide> {
+    let h = 0.5 * a;
+    let p = [[a, h, z], [-a, h, z], [-a, -h, z], [a, -h, z]];
+    (0..4)
+        .map(|i| straight(p[i], p[(i + 1) % 4], nurbs))
+        .collect()
+}
+
+/// A section that is the point `at`.
+fn dot(at: Point3) -> Vec<PatchSide> {
+    let knots = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+    let c = NurbsCurve::new(knots, vec![at.to_array(); 2], None).unwrap();
+    let on = c.domain();
+    vec![PatchSide::new(Curve::Nurbs(c.into()), on)]
+}
+
+fn crosses_its_centre<R>(made: Result<Made<R>, MakeError>) -> bool {
+    matches!(
+        made,
+        Err(MakeError::Loft(LoftError::Refused(
+            LoftRefusal::WallsCross {
+                how: Crossed::Centre,
+                ..
+            }
+        )))
+    )
+}
+
+/// The same lofts curve by curve (PF7906): capped, as a hole, and as a sheet, round and square. A
+/// waist that stays open is built, of the same volume as [`loft`]'s.
+#[test]
+fn a_waist_through_its_axis_is_refused_curve_by_curve_too() {
+    type Of = fn(f64, f64, bool) -> Vec<PatchSide>;
+    let doc = Document::default();
+    for (of, round) in [(ring as Of, true), (rectangle, false)] {
+        for nurbs in [false, true] {
+            let waist = |r: f64| {
+                [
+                    of(0.0, 20.0, nurbs),
+                    of(2.0, r, nurbs),
+                    of(40.0, 18.0, nurbs),
+                ]
+            };
+            let through = waist(3.0);
+            let capped = loft_capped(&through, 3, &mut PlainCx::new().cx(&doc));
+            assert!(crosses_its_centre(capped), "{round} {nurbs}");
+            let free = [Leave::default(); 2];
+            let sheet = loft_sheet(&through, 3, free, &mut PlainCx::new().cx(&doc));
+            assert!(crosses_its_centre(sheet), "{round} {nurbs}");
+            let holed: Vec<Vec<_>> = through
+                .into_iter()
+                .zip([0.0, 2.0, 40.0])
+                .map(|(hole, z)| vec![ring(z, 50.0, nurbs), hole])
+                .collect();
+            let holed = loft_capped_loops(&holed, 3, &mut PlainCx::new().cx(&doc));
+            assert!(crosses_its_centre(holed), "{round} {nurbs}");
+
+            let open = loft_capped(&waist(12.0), 3, &mut PlainCx::new().cx(&doc)).unwrap();
+            if round {
+                let same = [circle(0.0, 20.0), circle(2.0, 12.0), circle(40.0, 18.0)];
+                let (got, want) = (volume_of(&open.body), volume_of(&made(&same).unwrap()));
+                assert!((got - want).abs() < 1e-9 * want, "{nurbs} {got} {want}");
+            }
+            let found = check(&open.body, &mut PlainCx::new().cx(&doc), Scope::Full).unwrap();
+            assert!(found.is_clean(), "{round} {nurbs} {found:?}");
+        }
+    }
+}
+
+/// Sheets whose last section is turned half round come down to one point on the axis, whether they
+/// are open or, their starts kept as given, closed: two sheets that share a vertex, warned of.
+#[test]
+fn a_sheet_turned_half_round_is_two_that_share_a_vertex() {
+    let doc = Document::default();
+    let arc = |z: f64, r: f64| {
+        let c = quarters(z, r, 1);
+        let on = c.domain();
+        vec![PatchSide::new(Curve::Nurbs(c.into()), on)]
+    };
+    let open = |r: [f64; 3]| {
+        let sides = [arc(0.0, r[0]), arc(20.0, r[1]), arc(40.0, r[2])];
+        let free = [Leave::default(); 2];
+        loft_sheet(&sides, 3, free, &mut PlainCx::new().cx(&doc))
+    };
+    assert!(crosses_its_centre(open([20.0, 0.5, 60.0])));
+    let round = [
+        ring(0.0, 20.0, true),
+        ring(20.0, 15.0, true),
+        ring(40.0, -18.0, true),
+    ];
+    let ends = [LoftEnd::Free; 2];
+    let closed = loft_sheet_with_ends(&round, ends, &mut PlainCx::new().cx(&doc));
+    for m in [open([20.0, 15.0, -18.0]).unwrap(), closed.unwrap()] {
+        let [w] = &*m.faces.warnings else {
+            unreachable!("{:?}", m.faces.warnings)
+        };
+        let (Entity::Vertex(v), WarningKind::Pinched { at: [x, y, z] }) = (w.entity, w.kind) else {
+            unreachable!("{w:?}")
+        };
+        let (at, p) = ([x.mm(), y.mm(), z.mm()], m.body.vertex(v).unwrap().point());
+        assert_eq!(p.to_array(), at);
+        assert!(at[0].abs() < 1e-9 && at[1].abs() < 1e-9, "{at:?}");
+        assert!((20.0..40.0).contains(&at[2]), "{at:?}");
+        assert_eq!(m.faces.faces.len(), 2);
+        assert_eq!(m.body.faces().len(), 2);
+        assert!(m.warnings().contains(w));
+    }
+}
+
+/// A neck of slices that are copies to 5e-8 only, curve by curve: the certificate counts how far
+/// drawing it together moved the skin, as [`loft_to_point`]'s does, and the neck is owed.
+#[test]
+fn a_neck_out_of_proportion_curve_by_curve_is_owed() {
+    let of = |b: f64| {
+        let p = [
+            [0.1, b, 10.0],
+            [-0.1, b, 10.0],
+            [-0.1, -b, 10.0],
+            [0.1, -b, 10.0],
+        ];
+        let second = (0..4).map(|i| straight(p[i], p[(i + 1) % 4], false));
+        let sides = [
+            rectangle(0.0, 10.0, false),
+            second.collect(),
+            dot(Point3::new(0.0, 0.0, 12.0)),
+        ];
+        let doc = Document::default();
+        let m = loft_capped(&sides, 3, &mut PlainCx::new().cx(&doc)).unwrap();
+        assert_eq!(m.faces.warnings.len(), 1);
+        (m.faces.certificate.through, owes_its_neck(&m.body))
+    };
+    let (bound, owes) = of(0.050_000_05);
+    assert!(bound > 1e-10 && bound < 1e-6 && owes, "{bound} {owes}");
+    let (bound, owes) = of(0.05);
     assert!(bound < 1e-11 && !owes, "{bound} {owes}");
 }
