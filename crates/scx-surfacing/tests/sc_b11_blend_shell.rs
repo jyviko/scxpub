@@ -267,8 +267,12 @@ fn a_blend_stitched_to_one_of_its_cylinders_is_refused() {
         seam: None,
     };
     let (sheet, gap) = with_cx(|cx| {
-        let out = blend_between(&side(&high, &rh), &side(&low, &rl), SCRIPT_CROWN, 41, cx).unwrap();
-        (out.blend.made.unwrap().body, out.gap.upper())
+        let mut out =
+            blend_between(&side(&high, &rh), &side(&low, &rl), SCRIPT_CROWN, 41, cx).unwrap();
+        // neither rim turns a corner
+        assert_eq!(out.faces.len(), 1);
+        let face = out.faces.remove(0);
+        (face.blend.made.unwrap().body, out.gap.upper())
     });
     let sewn = |want| {
         with_cx(|cx| scx_stitch::stitch_within(&[&high, &sheet], Length::from_mm(gap), want, cx))
