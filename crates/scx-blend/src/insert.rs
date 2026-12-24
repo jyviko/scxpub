@@ -16184,7 +16184,15 @@ fn once_routed(
     remeasured(&mut draft, &rail_ends);
     leaves_measured(&mut draft, &leave_ends);
     for v in seams_ended {
-        cover_ends(&mut draft, 0.0, v);
+        // past what the distance itself is known to: a seam met at its own end stands off by
+        // rounding alone, and records nothing
+        let Some(at) = draft.vertex(v).map(scx_brep::Vertex::point) else {
+            continue;
+        };
+        let size = at.x.abs().max(at.y.abs()).max(at.z.abs());
+        if let Aim::Width(least) = Aim::finest(size) {
+            cover_ends(&mut draft, least, v);
+        }
     }
     // each bevel gap gone (row `PF4342` option A, the 12-12 sub-resolution ruling): its area
     // times the resolution bounds the volume it moved
