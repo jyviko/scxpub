@@ -828,7 +828,8 @@ fn crossing(
 /// about the foot, its reach the ball plus the foot's distance from `centre`.
 ///
 /// The trace over the section's piece is a connected curve on the surface that stays in the ball
-/// ([`Wall::traced`]) and has the foot on it, so the box holds all of it, and what is joined to it.
+/// ([`Wall::traced`]), and its own parameters at `mid` are proved in the box ([`Wall::on_trace`]), so
+/// the box holds all of it, and what is joined to it. `None` where they are not proved there.
 fn ball_uv(
     on: Wall<'_>,
     centre: Point3,
@@ -848,7 +849,7 @@ fn ball_uv(
     ) else {
         return Ok(None);
     };
-    Ok(Some((bx, Vec3::from(n))))
+    Ok(on.on_trace(bx, mid).then(|| (bx, Vec3::from(n))))
 }
 
 /// A face's surface as the proof reads it, with where its failures are reported.
@@ -912,6 +913,21 @@ impl Wall<'_> {
             return Ok(Some(inv.foot().at));
         }
         Ok(self.trace.map(|(p, _)| p.point(mid)))
+    }
+
+    /// Whether the exact parameters of the section's trace at `mid` are proved in `bx`: the foot is
+    /// their rounding, which may stand on another part of the surface where the trace's poles are far
+    /// larger than its point (t2 1258M). Both are read of one curve with no turn put on or taken off,
+    /// so in one period. True where every point in the ball is of one part.
+    fn on_trace(&self, bx: Extent2d, mid: f64) -> bool {
+        self.one_part()
+            || self.trace.is_some_and(|(p, _)| {
+                let at = p.enclose_over(mid, mid);
+                bx.x_min() <= at.x.lo
+                    && at.x.hi <= bx.x_max()
+                    && bx.y_min() <= at.y.lo
+                    && at.y.hi <= bx.y_max()
+            })
     }
 
     /// `e`, a failure of a query of this face's surface, as the stage reports it.
@@ -991,7 +1007,7 @@ mod tests {
     use scx_curve::Line2;
     use scx_num::frame::Frame;
     use scx_num::vector2d::Vec2;
-    use scx_nurbs::KnotVector;
+    use scx_nurbs::{KnotVector, NurbsCurve};
     use scx_nurbs_surface::{Net, NurbsSurface};
     use scx_surface::Plane;
     use scx_testkit::data::slowed_net;
@@ -1098,5 +1114,49 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
+    }
+
+    /// The section's pcurve at its middle is u = 3/8, on the upper part of a fold, but its poles are so
+    /// large that the rounded point is u = 0, on the lower part: no box about that is taken for the
+    /// section's part. The same trace with small poles is read (t2 1258M).
+    #[test]
+    fn a_trace_whose_rounded_point_is_on_another_part_is_declined() {
+        // over u in [-1/8, 1/8] at z = 0, back over [1/4, 1/2] at z = 1
+        let us = KnotVector::new(1, vec![-0.125, -0.125, 0.125, 0.25, 0.5, 0.5]).unwrap();
+        let vs = KnotVector::new(1, vec![-9.0, -9.0, 9.0, 9.0]).unwrap();
+        let points = [(-5.0, 0.0), (5.0, 0.0), (5.0, 1.0), (-5.0, 1.0)]
+            .iter()
+            .flat_map(|&(x, z)| [-9.0, 9.0].map(|y| [x, y, z]))
+            .collect();
+        let net = NurbsSurface::new(us, vs, Net::new(4, 2, points).unwrap(), None).unwrap();
+        let fold = Surface::Nurbs(std::sync::Arc::new(net));
+        let trace = |poles: [f64; 4]| {
+            let knots = KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]).unwrap();
+            let poles = poles.iter().map(|&u| [u, 0.0]).collect();
+            Curve2::Nurbs(std::sync::Arc::new(
+                NurbsCurve::new(knots, poles, None).unwrap(),
+            ))
+        };
+        let large = 72_057_594_037_927_936.0; // 2^56
+        // the large terms leave nothing of the point or of its first derivative at 1/2: u = 3/8 there
+        let bad = trace([2.0 * large, 1.0, -2.0 * large, 4.0 * large]);
+        let good = trace([0.375; 4]);
+        assert!(bad.point(0.5).x.abs() < 0.125, "{:?}", bad.point(0.5));
+        let centre = fold.point(Point2::new(0.375, 0.0));
+        assert!((centre.z - 1.0).abs() < 1e-12, "{centre:?}");
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let mut read = |trace: &Curve2| {
+            let wall = Wall {
+                surface: &fold,
+                side: Side::A,
+                face: FaceId::from_raw(0),
+                trace: Some((trace, 1e-6)),
+            };
+            ball_uv(wall, centre, 0.2, 0.5, &mut budget, &stop).unwrap()
+        };
+        let (bx, _) = read(&good).unwrap();
+        assert!(bx.x_min() > 0.25 && bx.x_max() < 0.5, "{bx:?}");
+        let bx = read(&bad).map(|(bx, _)| bx);
+        assert!(bx.is_none(), "{bx:?}");
     }
 }
