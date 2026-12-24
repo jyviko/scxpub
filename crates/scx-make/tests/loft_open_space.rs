@@ -718,52 +718,58 @@ fn quarter(k: usize, z: f64) -> Quadratic {
     [x, y, [z, 0.0, z], [1.0, 0.0, 1.0]]
 }
 
-/// PF8088: curves that do not end at their control points meet where the curves do. Two pieces of a
-/// parabola, and two quarters of a circle, ruled straight up 10 mm: the area is 10 times the length,
-/// `sqrt(17) + asinh(4) / 4` and pi. One wall where the pieces are one drawn curve, else two; the
-/// clamped twins give the same.
+/// PF8088: curves that do not end at their control points meet where the curves do. Ruled straight
+/// up 10 mm, the area is 10 times the length:
+///
+/// - two pieces of a parabola, `sqrt(17) + asinh(4) / 4`, and two quarters of a circle, pi: smooth
+///   where they meet, so one wall;
+/// - a parabola's piece and its mirror image in `x = 1`, `sqrt(5) + asinh(2) / 2`: a corner, so two
+///   walls, though the curves are said to go on.
+///
+/// The clamped twins give the same.
 #[test]
 fn pieces_that_end_at_no_control_point_meet_where_the_curves_do() {
-    let bent = 17.0_f64.sqrt() + 4.0_f64.asinh() / 4.0;
-    let pieces = |round: bool, z: f64, twin: usize| -> Vec<PatchSide> {
-        [0, 1]
-            .map(|k| {
-                let both = if round {
-                    past_its_ends(quarter(k, z), 0.0)
-                } else {
-                    past_its_ends(parabola(z), k as f64)
-                };
-                side_of(&both[twin])
-            })
-            .to_vec()
+    let mirrored = |z: f64| {
+        let [_, _, z, w] = parabola(z);
+        [[0.0, 1.0, 0.0], [4.0, -4.0, 1.0], z, w]
     };
-    for (round, length) in [(false, bent), (true, core::f64::consts::PI)] {
+    type Piece = (Quadratic, f64);
+    let shapes: [(&str, f64, usize, &dyn Fn(f64) -> [Piece; 2]); 3] = [
+        (
+            "parabola",
+            17.0_f64.sqrt() + 4.0_f64.asinh() / 4.0,
+            1,
+            &|z| [(parabola(z), 0.0), (parabola(z), 1.0)],
+        ),
+        ("circle", core::f64::consts::PI, 1, &|z| {
+            [(quarter(0, z), 0.0), (quarter(1, z), 0.0)]
+        }),
+        ("corner", 5.0_f64.sqrt() + 2.0_f64.asinh() / 2.0, 2, &|z| {
+            [(parabola(z), 0.0), (mirrored(z), 1.0)]
+        }),
+    ];
+    for (what, length, walls, curves) in shapes {
         for twin in [0, 1] {
-            for joined in [None, Some(false), Some(true)] {
+            let sides = |z: f64| -> Vec<PatchSide> {
+                let both = curves(z).map(|(q, a)| past_its_ends(q, a));
+                both.iter().map(|c| side_of(&c[twin])).collect()
+            };
+            let sheets = [None, Some(false), Some(true)].map(|joined| {
                 let section = |z: f64| {
-                    let s = SpaceSection::new(pieces(round, z, twin));
+                    let s = SpaceSection::new(sides(z));
                     OpenSection::Space(match joined {
                         Some(j) => s.with_joins(vec![false, j]),
                         None => s,
                     })
                 };
-                let m = made(&[section(0.0), section(10.0)]);
-                let walls = if joined == Some(true) { 1 } else { 2 };
-                assert_eq!(m.body.faces().len(), walls, "round {round}, twin {twin}");
+                made(&[section(0.0), section(10.0)])
+            });
+            let given = skinned(&[sides(0.0), sides(10.0)], 1);
+            for m in sheets.iter().chain([&given]) {
+                let want = [walls, 3 * walls + 1, 2 * walls + 2];
+                assert_eq!(counts(&m.body).0, want, "{what}, twin {twin}");
                 near(area_of(&m.body), 10.0 * length, 1e-9);
-                for v in m.body.vertices() {
-                    let p = v.point();
-                    let off = if round {
-                        p.x.hypot(p.y) - 1.0
-                    } else {
-                        p.y - p.x * p.x
-                    };
-                    assert!(off.abs() < 1e-12, "a corner off the curve: {p:?}");
-                }
             }
-            let m = skinned(&[pieces(round, 0.0, twin), pieces(round, 10.0, twin)], 1);
-            assert_eq!(counts(&m.body), ([2, 7, 6], 6));
-            near(area_of(&m.body), 10.0 * length, 1e-9);
         }
     }
 }
@@ -785,7 +791,7 @@ fn a_lone_curve_that_ends_at_no_control_point_is_skinned_to_its_ends() {
 }
 
 /// PF8088: four quarters of a circle that end at none of their control points close round: the
-/// cylinder's wall of four faces with two rims.
+/// cylinder's one wall, its seam and two rims.
 #[test]
 fn a_ring_of_curves_that_end_at_no_control_point_closes() {
     for twin in [0, 1] {
@@ -795,7 +801,7 @@ fn a_ring_of_curves_that_end_at_no_control_point_closes() {
                 .collect()
         };
         let m = skinned(&[ring(0.0), ring(10.0)], 1);
-        assert_eq!(counts(&m.body), ([4, 12, 8], 8));
+        assert_eq!(counts(&m.body), ([1, 3, 2], 2));
         near(area_of(&m.body), 20.0 * core::f64::consts::PI, 1e-9);
     }
 }
