@@ -13,7 +13,7 @@ use core::f64::consts::PI;
 
 use scx_boolean::{BooleanOp, boolean, merge};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
-use scx_brep::{Brep, Document, FaceSide};
+use scx_brep::{Brep, Document, Face, FaceSide};
 use scx_check::{Class, Finding, Scope};
 use scx_mass::{RelAccuracy, face_area, volume};
 use scx_num::budget::{Budget, Stop};
@@ -21,7 +21,7 @@ use scx_num::frame::Frame;
 use scx_num::math::Affine;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_testkit::bodies::made::{block, cylinder};
+use scx_testkit::bodies::made::{block, cylinder, sphere};
 use scx_testkit::bodies::{Kind, generate};
 
 fn at(o: [f64; 3]) -> Frame {
@@ -46,12 +46,15 @@ fn solid_regions(b: &Brep) -> usize {
 
 /// The area of the faces of `b` with material on both sides.
 fn area_of_walls(b: &Brep) -> f64 {
-    b.faces()
-        .filter(|f| {
-            [FaceSide::Front, FaceSide::Back]
-                .into_iter()
-                .all(|s| f.shell(s).region().is_solid())
-        })
+    area_of(b.faces().filter(|f| {
+        [FaceSide::Front, FaceSide::Back]
+            .into_iter()
+            .all(|s| f.shell(s).region().is_solid())
+    }))
+}
+
+fn area_of<'a>(faces: impl Iterator<Item = Face<'a>>) -> f64 {
+    faces
         .map(|f| {
             face_area(
                 f,
@@ -208,6 +211,21 @@ fn a_sheet_on_a_wall_between_two_regions_leaves_both() {
     );
     draft.transform(&onto, &doc).unwrap();
     let on_wall = draft.finish(&doc).map_err(|u| u.cause).unwrap().0;
+    // the common part is the sheet itself, in the material on both its sides
+    for (what, first, second) in [
+        ("cells, sheet", &two, &on_wall),
+        ("sheet, cells", &on_wall, &two),
+    ] {
+        let got = boolean(first, second, BooleanOp::Intersect, &mut cx)
+            .unwrap_or_else(|e| panic!("common part of {what}: {}", e.name()))
+            .body;
+        assert_eq!(solid_regions(&got), 0, "common part of {what}");
+        let area = area_of(got.faces());
+        assert!(
+            (area - 100.0).abs() <= 1e-7,
+            "common part of {what}: {area}"
+        );
+    }
     for (what, first, second, op) in [
         ("cells, sheet", &two, &on_wall, BooleanOp::Union),
         ("sheet, cells", &on_wall, &two, BooleanOp::Union),
@@ -222,5 +240,125 @@ fn a_sheet_on_a_wall_between_two_regions_leaves_both() {
         let area = area_of_walls(&got);
         assert!((area - 400.0).abs() <= 1e-9 * 400.0, "{what}: wall {area}");
         walled(what, &got, &mut cx);
+    }
+}
+
+/// The cells of `parts`, which touch: one body, each part a region of its own.
+fn cells_of(parts: &[&Brep], cx: &mut Cx<'_>) -> Brep {
+    let two = merge(parts, cx).unwrap().cells(cx).unwrap().done.body;
+    assert_eq!(solid_regions(&two), parts.len());
+    two
+}
+
+/// `a` and `b` by `how`: volume, solid regions and area of the walls between them, and the
+/// full check, which finds nothing but those walls.
+fn is(what: &str, [a, b]: [&Brep; 2], how: BooleanOp, want: (f64, usize, f64), cx: &mut Cx<'_>) {
+    let got = boolean(a, b, how, cx)
+        .unwrap_or_else(|e| panic!("{what} {how:?}: {e:?}"))
+        .body;
+    let (v, regions, walls) = (vol(&got), solid_regions(&got), area_of_walls(&got));
+    assert!(
+        (v - want.0).abs() <= 1e-8 * want.0 && regions == want.1 && (walls - want.2).abs() <= 1e-7,
+        "{what} {how:?}: {v}, {regions} regions, walls {walls}; want {want:?}"
+    );
+    if want.2 > 0.0 {
+        walled(what, &got, cx);
+    } else {
+        let report = scx_check::check(&got, cx, Scope::Full).unwrap();
+        assert!(
+            report.is_clean() && report.class == Class::Solid,
+            "{what} {how:?}: {report:?}"
+        );
+    }
+}
+
+/// Two bodies of two cells whose walls lie on each other: the common part keeps one of them,
+/// the union none (each cell of one lies face to face with the other's across it), and
+/// neither cut has a face there.
+#[test]
+fn two_walls_on_each_other_are_one_in_the_common_part_and_none_in_the_union() {
+    let doc = Document::default();
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let cell =
+        |o: [f64; 3], size: [f64; 3]| block(&at(o), size.map(Length::from_mm), &doc).unwrap().body;
+    let a = [0.0, 10.0].map(|x| cell([x, 0.0, 0.0], [10.0, 20.0, 20.0]));
+    let a = cells_of(&[&a[0], &a[1]], &mut cx);
+    // parted by the plane x = 10 too, 5 past the top of the first
+    let b = [(4.0, 6.0), (10.0, 8.0)].map(|(x, w)| cell([x, 5.0, 5.0], [w, 10.0, 20.0]));
+    let b = cells_of(&[&b[0], &b[1]], &mut cx);
+    for pair in [[&a, &b], [&b, &a]] {
+        is(
+            "walls",
+            pair,
+            BooleanOp::Intersect,
+            (2100.0, 2, 150.0),
+            &mut cx,
+        );
+        is("walls", pair, BooleanOp::Union, (8700.0, 1, 0.0), &mut cx);
+    }
+    // the first less the second keeps the wall round the slot
+    is(
+        "walls",
+        [&a, &b],
+        BooleanOp::Subtract,
+        (5900.0, 2, 250.0),
+        &mut cx,
+    );
+    let got = boolean(&b, &a, BooleanOp::Subtract, &mut cx).unwrap().body;
+    assert!((vol(&got) - 700.0).abs() <= 1e-6);
+}
+
+/// A shaft of radius 4 under a dome over the same circle, the flat disc between them a wall,
+/// in two depths: on that one circle each body has two faces that lie on the other's, the disc
+/// and the dome. The circle alone does not say which lies on which. The common part is the
+/// shallow body with its disc, the deep less the shallow the rest of the shaft with no face at
+/// the disc, the union the deep body in one.
+#[test]
+fn a_wall_and_a_dome_on_one_circle_each_lie_on_their_own() {
+    let doc = Document::default();
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let mm = Length::from_mm;
+    let ball = sphere(&at([0.0, 0.0, -3.0]), mm(5.0), &doc).unwrap().body;
+    let above = block(&at([-10.0, -10.0, 0.0]), [20.0; 3].map(mm), &doc)
+        .unwrap()
+        .body;
+    let dome = boolean(&ball, &above, BooleanOp::Intersect, &mut cx)
+        .unwrap()
+        .body;
+    let [shallow, deep] = [3.0, 7.0].map(|d| {
+        let shaft = cylinder(&at([0.0, 0.0, -d]), mm(4.0), mm(d), &doc)
+            .unwrap()
+            .body;
+        cells_of(&[&shaft, &dome], &mut cx)
+    });
+    let (disc, cap) = (16.0 * PI, 52.0 * PI / 3.0);
+    for pair in [[&shallow, &deep], [&deep, &shallow]] {
+        is(
+            "domes",
+            pair,
+            BooleanOp::Intersect,
+            (3.0 * disc + cap, 2, disc),
+            &mut cx,
+        );
+        is(
+            "domes",
+            pair,
+            BooleanOp::Union,
+            (7.0 * disc + cap, 1, 0.0),
+            &mut cx,
+        );
+    }
+    is(
+        "domes",
+        [&deep, &shallow],
+        BooleanOp::Subtract,
+        (4.0 * disc, 1, 0.0),
+        &mut cx,
+    );
+    // nothing of the shallow one is left, and no face
+    if let Ok(got) = boolean(&shallow, &deep, BooleanOp::Subtract, &mut cx) {
+        assert_eq!(got.body.faces().count(), 0);
     }
 }

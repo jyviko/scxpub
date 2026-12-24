@@ -409,8 +409,10 @@ fn kept_apart(
             settled.strips.push([pa, pb]);
         }
         settled.strip_edges.insert(i);
-        for p in [pa, pb] {
+        for [p, q] in [[pa, pb], [pb, pa]] {
             settled.class.insert(p, Class::On { same: true });
+            let &(_, g) = cls.owner.get(&q).ok_or_else(defect)?;
+            settled.hosts.insert(p, g);
         }
     }
     Ok(out)
@@ -1048,7 +1050,7 @@ fn selected(
         .collect();
     let a_gives: BTreeSet<FaceId> = b_stands.values().map(|&(pa, _)| pa).collect();
     // PF6526: the pieces at the operands' own walls, between two solid regions of one.
-    let partitions = partition::walls(ops, &m, cls, rule, labels)?;
+    let partitions = partition::walls(ops, cls, rule, labels, lone)?;
     for (&f, &(side, of)) in order.chain(lone_last) {
         if wedges.gone.contains(&f) {
             m.draft.remove_face(f);

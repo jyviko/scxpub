@@ -98,6 +98,10 @@ pub(crate) struct Classes {
     /// Each lone piece [`lies_on`] found [`Class::On`] a face of the other operand (no
     /// section bounds it, so the imprint drew no copy of it in that face): that face.
     pub(crate) lying: BTreeMap<FaceId, FaceId>,
+    /// The face of the other operand each piece read [`Class::On`] was found on: the proof's
+    /// own, [`Classes::lying`]'s among them. Edges alone name none: two pieces of one operand
+    /// may have the same (a flat wall and the dome over it, one circle: PF6526).
+    pub(crate) hosts: BTreeMap<FaceId, FaceId>,
     /// The indices in [`FaceFace::lying`] of the lying pieces that bound a strip
     /// ([`strips`]): the wall between such an edge and the face it lies in is one place with
     /// the face, dropped, not a wall of the result (`PF2751`).
@@ -222,6 +226,7 @@ fn classify_pieces(
         coincident.insert((c.faces[0], c.faces[1]));
     }
     let mut on: BTreeMap<FaceId, Class> = BTreeMap::new();
+    let mut hosts: BTreeMap<FaceId, FaceId> = BTreeMap::new();
     // A broad face can meet many coplanar caps. Its draft pieces stay fixed
     // through the walk. Scan each piece once, keeping the plane coordinates
     // of the very point used to ask the other operand.
@@ -280,16 +285,21 @@ fn classify_pieces(
                 let backs = [material_back(ops.of(side), mine)?, material_back(other, g)?];
                 let same = normals == (backs[0] == backs[1]);
                 on.insert(p, Class::On { same });
+                hosts.insert(p, g);
             }
         }
     }
     let (strip_pairs, strip_edges, apart) = strips(ops, ff, m, &owner)?;
     let strip_faces = strip_pairs.iter().map(|&(pa, pb, _)| [pa, pb]).collect();
     for (pa, pb, same) in strip_pairs {
-        on.entry(pa).or_insert(Class::On { same });
-        on.entry(pb).or_insert(Class::On { same });
+        for [p, q] in [[pa, pb], [pb, pa]] {
+            on.entry(p).or_insert(Class::On { same });
+            if let Some(&(_, g)) = owner.get(&q) {
+                hosts.entry(p).or_insert(g);
+            }
+        }
     }
-    mouth_walls(ops, ff, m, &mut on, read, budget, stop)?;
+    mouth_walls(ops, ff, m, &mut on, &mut hosts, read, budget, stop)?;
     // Where the operands meet: an edge with fins of both, a cut, or an edge
     // of a piece on the other operand (it lies on the other operand too: the max rule's one
     // place, even where stage 4 left it no cut, as for a lying curve dropped as a touch).
@@ -524,10 +534,12 @@ fn classify_pieces(
         class.insert(p, c);
         lying.insert(p, g);
     }
+    hosts.extend(&lying);
     Ok(Classes {
         owner,
         class,
         lying,
+        hosts,
         strip_edges,
         strips: strip_faces,
         apart: apart_pairs,
@@ -768,6 +780,7 @@ fn mouth_walls(
     ff: &FaceFace,
     m: &Imprint,
     on: &mut BTreeMap<FaceId, Class>,
+    hosts: &mut BTreeMap<FaceId, FaceId>,
     read: Reading<'_, '_>,
     budget: &mut Budget,
     stop: &Stop,
@@ -824,6 +837,7 @@ fn mouth_walls(
                 }
                 if let Some(c) = lies_on(ops, m, side, mine, p, theirs, false, budget, stop)? {
                     on.insert(p, c);
+                    hosts.insert(p, theirs);
                 }
             }
         }
