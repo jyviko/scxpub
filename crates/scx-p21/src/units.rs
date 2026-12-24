@@ -301,7 +301,8 @@ pub fn unit_factor(ex: &Exchange, id: u64) -> Option<(UnitKind, f64)> {
 }
 
 /// The millimetres in length unit `#id`, when its size is stated: an `SI_UNIT` of the metre with
-/// its prefix, or a `CONVERSION_BASED_UNIT` of such a length (the pin's `units::length_mm`, #25702).
+/// a prefix STEP defines or none, or a `CONVERSION_BASED_UNIT` of such a length (the pin's
+/// `units::length_mm`, #25702; it takes an unknown prefix as none).
 /// `None` for a unit that is not a length, or one whose size is not stated (a
 /// `CONTEXT_DEPENDENT_UNIT`, a `LENGTH_UNIT` whose `SI_UNIT` names another base, a conversion to
 /// either). Of these [`unit_factor`] still reads the length whose `SI_UNIT` names the radian, at
@@ -399,7 +400,7 @@ fn reading(ex: &Exchange, id: u64, depth: usize, strict: bool) -> Option<Reading
         };
         // A length unit naming the radian (or an angle unit naming the metre) has no size a
         // quantity can trust; geometry reads the base's size.
-        if strict && of != kind {
+        if strict && (of != kind || unknown_prefix(ex, id)) {
             return None;
         }
         return Some(Reading {
@@ -1051,6 +1052,21 @@ mod tests {
         assert_eq!(length_mm(&ex, 5), Some(1e-2 * 1000.0));
         assert_eq!(unit_factor(&ex, 1), Some((UnitKind::Length, 1.0)));
         assert_eq!(unit_factor(&ex, 4), Some((UnitKind::Length, 2.0)));
+    }
+
+    /// A prefix STEP does not define states no size for [`length_mm`], nor for a conversion of
+    /// such a unit.
+    #[test]
+    fn an_unknown_prefix_has_no_strict_size() {
+        let ex = parse(
+            "#1=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.BOGUS.,.METRE.));\
+             #2=LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(2.),#1);\
+             #3=(CONVERSION_BASED_UNIT('two',#2)LENGTH_UNIT()NAMED_UNIT(*));\
+             #4=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT($,.METRE.));",
+        );
+        assert_eq!(length_mm(&ex, 1), None);
+        assert_eq!(length_mm(&ex, 3), None);
+        assert_eq!(length_mm(&ex, 4), Some(1000.0));
     }
 
     /// An inch whose conversion factor is a complex instance listing an empty
