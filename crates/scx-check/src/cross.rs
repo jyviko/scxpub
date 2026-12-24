@@ -3177,15 +3177,41 @@ fn pair<'n, 'b: 'n>(
             });
             return Ok(());
         }
-        let rest = band::beyond_all(bands.iter().map(|(_, [s, _])| s), ia_box);
+        // A face whose box is longer than a period is asked over one period of it, and each band's
+        // part past that lies in it a period over (`band` module doc, "Windows longer than a
+        // period", row PF7435): taken out there too, and asked with the band.
+        // perf: such a pair's asks run to their end where the first refused before.
+        let periods = [&nets[0], &nets[1]].map(|n| {
+            let d = n.domain();
+            [d.u.period(), d.v.period()]
+        });
+        let laps: Vec<[Vec<Extent2d>; 2]> = bands
+            .iter()
+            .map(|(_, [band_a, band_b])| {
+                [
+                    band_a.laps(ea, ia_box, periods[0]),
+                    band_b.laps(eb, ib_box, periods[1]),
+                ]
+            })
+            .collect();
+        let rest = band::beyond_all(
+            bands
+                .iter()
+                .zip(&laps)
+                .map(|((_, [s, _]), [lap, _])| (s, lap.as_slice())),
+            ia_box,
+        );
         // The box pairs asked: the first face's rest against the second's box, then each
         // band's pieces against the second face's box less that band (`asks`).
         let mut asked = asks::Asks::new(
-            core::iter::once((rest, vec![ib_box])).chain(
-                bands
-                    .iter()
-                    .map(|(_, [band_a, band_b])| (band_a.within(ia_box), band_b.beyond(ib_box))),
-            ),
+            core::iter::once((rest, vec![ib_box])).chain(bands.iter().zip(&laps).map(
+                |((_, [band_a, band_b]), [lap_a, lap_b])| {
+                    let mut within = band_a.within(ia_box);
+                    within.extend_from_slice(lap_a);
+                    let other = core::iter::once((band_b, lap_b.as_slice()));
+                    (within, band::beyond_all(other, ib_box))
+                },
+            )),
         );
         // A blend face is asked as its net, whose points it is (module doc, "Blend faces"),
         // except beside a slow parting whose bands are not proved: decided from the pair's
@@ -3401,6 +3427,11 @@ fn pair<'n, 'b: 'n>(
                     }
                 }
                 hs.extend(run);
+                // Each hole a period over too, where the face is asked over one period of a longer
+                // box (row PF7435), as its bands are.
+                if let (Some(&asked), Some(&turns)) = ([ia_box, ib_box].get(j), periods.get(j)) {
+                    hs.extend(band::laps(&hs, uv, asked, turns));
+                }
                 hs
             });
             let less = |bx: Extent2d, hs: &[Extent2d]| match hs {

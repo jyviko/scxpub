@@ -159159,3 +159159,29 @@ analytic pocket does; before, it was refused `blend_unrolled`.
 - **Cost**, instructions, test profile: the repair 48.9 M. The whole chamfer at radius 5 against the radius 4
   twin, whose products are exact: Sample 502.5 M against 435.6 M, Prove 416.2 M against 347.5 M. The pin was
   not run on the twin.
+
+## PF7435 as built (2026-12-24): a turned slit's rail past the turn its face is asked over
+
+- The case: a torus (tube 10, ring 35) with a slit of half angle 5 turned 15 degrees about the ring's axis, both rims chamfered 1.5. The body is at
+  the truth, and the full check left the torus against one bevel undecided (`SsiRefused`, `Unresolved`, 1.9 to 2.0 mm across).
+- Why: the slit's sides lean past each other, so the torus face's uv box is 1.023 turns long (0.9993 unturned). The pair is
+  asked over one turn from the box's low end (`cross::inner`). Every rail had its band, but a band was taken out only where the rail's pcurve lies. The
+  rail past the turn's end lies again in the strip at its start (`u` -0.5136 to -0.4908), with no band, and the ask there ran along it.
+- `band::Strip::laps`: the boxes the band's proof kept, one period over each way, are taken out of the asks too, and asked with the rest of the band against
+  the other face less its band. The corner holes are moved so as well. A periodic surface has the same points a period over, so no new claim is made; a side whose
+  move rounds is taken to the next number inside its box, so a copy holds no point the box does not. (Left out, as first built, half the copies were missing once the
+  union kept the torus's own seams and the face's box went from 0.4866 to -0.5136: numbers under a half do not move by a turn exactly.)
+  Two pieces of a tube share a side; where it rounds, the strip of a rounding between their copies is taken out with them (`band::joints`), else it is
+  an ask that wide across the rail. Held by the unit test alone: 15 degrees was decided without it. Nothing moves unless the face's box is longer than a period.
+  Only one exact period is moved (`band::turned_inside`): `n p` rounds before it is added, so a multiple could take out points outside the proof. A box longer
+  than two periods, or a band of more than `MOST_TURNED` (2048) boxes, gets no copies and is asked as before.
+- Decided: 15 degrees, s 1.5. The pin's check asks no pair of faces.
+- 20 degrees, s 1.5 (PF8294) was decided while each long rail was three edges. PF7095 joins them into one 65 mm edge, whose band is proved at 1024 pieces; the
+  search stops at 512 (`MAX_PIECES`). Measured with a higher limit: decided in both modes.
+- Control: a fold of one bevel put up through the torus face 0.7 mm from its rail, in the strip a turn over from the band, is still found, in both
+  modes (`groove_on_host::a_bevel_bent_through_the_torus_a_turn_over_from_its_band_is_found`).
+- Not this cause, still open: 15 degrees at s 1.412966, 2.4e-5 past the wrap, where the two long rails pass so near each other that neither gets a band (PF7774);
+  5 degrees at s 1.5, refused by the union's own torus against bevel, on a face 0.996 turns long (PF7775).
+- Case lab: `groove_tip_in_sphere` `torus_tilt_wrap` is at its truth, 69010.53002, and among the points scx alone passes; `torus_tilt_between` stays
+  undecided (PF7774).
+- sampled: none. retries: none. slow-downs: more asks on a pair that was refused before (`// perf:` in `cross.rs`).
