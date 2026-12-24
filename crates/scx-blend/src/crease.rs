@@ -216,6 +216,7 @@ pub(crate) use nets::Nets;
 mod rings;
 pub(crate) use rings::{rims_touch, rings, rings_meet};
 mod square_rim;
+mod tied_end;
 use square_rim::{SquareRim, square_rim};
 pub(crate) use tip::Tip;
 
@@ -5863,7 +5864,8 @@ fn flat_pieces_cap(body: &Brep, es: &[EdgeId], r: &Round, v: VertexId, tol: f64)
 /// before its own (a pyramid's apex, row PF4499), [`Short::Crossed`]: no one face ends the
 /// round, its rails run on past `v` across the edges there, and the pin's sheet continued
 /// past the vertex is trimmed where it meets the faces beyond ([`run_on`]). Where one rail
-/// reaches both planes within `tol`, it ends at the same place on either, and the round ends on
+/// reaches both planes within `tol`, and the two stored planes at one place and the other rail
+/// does not ([`tied_end::telling_rail`]), it ends at the same place on either, and the round ends on
 /// the face beside the other rail's own support, planar both ([`Short::Beside`], taken for a
 /// round that adds material, row `PF7802`,
 /// pin #37816: a chamfer at the foot of a wall a hair wider at its top than the plate it stands
@@ -5914,7 +5916,21 @@ fn short_face(
         [Some(0), Some(0)] => Some(Short::First(faces[0], n0, flat0)),
         [Some(1), Some(1)] => Some(Short::First(faces[1], n1, flat1)),
         [Some(_), None] | [None, Some(_)] if flat0 && flat1 => {
-            let support = *r.faces.get(usize::from(first[0].is_none()))?;
+            // the round is capped on the stored plane, so the tie has to be of the stored two
+            let stored = |f: FaceId| match body.face(f)?.surface() {
+                Surface::Plane(p) => Some((p.frame().origin(), Vec3::from(p.frame().z()))),
+                _ => None,
+            };
+            let told = tied_end::telling_rail(
+                [r.rail(0), r.rail(1)],
+                [stored(faces[0])?, stored(faces[1])?],
+                body.edge(r.edge)?
+                    .accuracy()
+                    .map_or(tol, |a| a.acc.length().mm().max(tol)),
+                body.resolution().zone().mm(),
+            )?;
+            first.get(told).copied().flatten()?;
+            let support = *r.faces.get(told)?;
             let mut beside = faces.into_iter().filter(|&g| {
                 body.vertex(v).is_some_and(|x| {
                     x.edges().any(|e| {

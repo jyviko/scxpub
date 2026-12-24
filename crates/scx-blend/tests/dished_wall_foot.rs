@@ -101,6 +101,17 @@ fn all_hold(
 /// 26.017 the wall is 1.5e-4 wider there than the plate it stands on. The integral leaves its
 /// slanted sides out, which add up to `7.4e-5 c^2 / 2` to a chamfer.
 fn hair_wide(half: f64) -> (Brep, impl Fn(f64) -> f64) {
+    let (profile, [width, thick, length], height) = hair_wide_parts(half);
+    let b = union(
+        &block([-thick, -0.5 * width, -2.0], [length, width, 2.0]),
+        &wall(profile, -thick),
+    );
+    (b, height)
+}
+
+/// The dished part's profile, the other's width, the thickness of the dished one and the
+/// other's length, and the height of the dish.
+fn hair_wide_parts(half: f64) -> (Vec<Segment>, [f64; 3], impl Fn(f64) -> f64) {
     let (width, thick, length) = (
         52.033_853_178_689_526,
         3.554_358_502_794_128,
@@ -118,19 +129,14 @@ fn hair_wide(half: f64) -> (Brep, impl Fn(f64) -> f64) {
     );
     let (right, left) = (bow.start(), bow.end());
     let feet = [p2(-0.5 * width, -1.0), p2(0.5 * width, -1.0)];
-    let b = union(
-        &block([-thick, -0.5 * width, -2.0], [length, width, 2.0]),
-        &wall(
-            vec![
-                Segment::line(feet[0], feet[1]),
-                Segment::line(feet[1], right),
-                bow,
-                Segment::line(left, feet[0]),
-            ],
-            -thick,
-        ),
-    );
-    (b, move |y| dip + radius - (radius * radius - y * y).sqrt())
+    let profile = vec![
+        Segment::line(feet[0], feet[1]),
+        Segment::line(feet[1], right),
+        bow,
+        Segment::line(left, feet[0]),
+    ];
+    let height = move |y: f64| dip + radius - (radius * radius - y * y).sqrt();
+    (profile, [width, thick, length], height)
 }
 
 /// The wall as wide a hair at its top as solidcore's, and as narrow a hair.
@@ -256,5 +262,66 @@ fn a_blend_past_a_dished_top_stays_under_it() {
             |c| across(-20.0, 20.0, |y| c.under(height(y))),
             |want| 1e-6 * want,
         );
+    }
+}
+
+/// solidcore's part with the plate and the wall changed over: the plate's end is dished and a
+/// hair wider than the wall, so the rail on the wall is the one that meets both side planes at
+/// one place.
+#[test]
+fn a_chamfer_at_a_foot_builds_past_the_dip_of_a_plates_end() {
+    let f = frame([0.0; 3], [0.0, 0.0, -1.0], [0.0, 1.0, 0.0]);
+    for half in [26.017, 26.016_85] {
+        let (profile, [width, thick, length], height) = hair_wide_parts(half);
+        let b = union(
+            &block([-2.0, -0.5 * width, -thick], [2.0, width, length]),
+            &extrude_in(&f, profile, vec![], 0.0, thick),
+        );
+        all_hold(
+            &format!("end half as wide as {half}"),
+            &b,
+            [0.0; 3],
+            &[7.712, 9.158, 9.64, 11.568].map(Cut::Chamfer),
+            |c| across(-26.016_926_6, 26.016_926_6, |y| c.under(height(y))),
+            |_| 5e-3,
+        );
+    }
+}
+
+/// A wall whose top leans down to the foot's end, on the plate's end or a hair above it, so
+/// the corner lies off one of its faces' planes (review 1264A). At a lean of 0.5 every size
+/// is right. At 0.1 a hair of height is ten along the edge, and a blend whose rails do not
+/// show one place on both planes is refused by name, or right.
+#[test]
+fn a_foot_ending_under_a_leaning_top_is_right_or_refused_at_a_tolerant_corner() {
+    let f = frame([0.0; 3], [0.0, -1.0, 0.0], [1.0, 0.0, 0.0]);
+    for (lean, off) in [(0.1, 0.0), (0.1, 4e-6), (0.5, 0.0), (0.5, 8e-6)] {
+        let far = 40.0 * lean + off;
+        let profile = polygon(&[[-40.0, -1.0], [0.0, -1.0], [0.0, off], [-40.0, far]]);
+        let b = union(
+            &block([-40.0, -3.0, -2.0], [40.0, 23.0, 2.0]),
+            &extrude_in(&f, profile, vec![], 0.0, 3.0),
+        );
+        for c in [Cut::Chamfer(1.0), Cut::Round(1.0), Cut::Chamfer(3.0)] {
+            let want = across(-40.0, 0.0, |x| c.under(off - lean * x));
+            match c.on(&b, [-20.0, 0.0, 0.0]) {
+                Ok(got) => {
+                    let added = vol(&got) - vol(&b);
+                    assert!(
+                        (added - want).abs() < 1e-6 * want,
+                        "{lean} {off} {c:?}: {added}, want {want}"
+                    );
+                    sound(&format!("{lean} {off} {c:?}"), &got);
+                }
+                Err(e) => assert!(
+                    lean < 0.2
+                        && matches!(
+                            e,
+                            InsertError::Unrolled { .. } | InsertError::EndFaces { .. }
+                        ),
+                    "{lean} {off} {c:?}: {e:?}"
+                ),
+            }
+        }
     }
 }

@@ -158197,8 +158197,10 @@ wall leaves over the top and comes back. The pin's own fault was another (a crea
 - `crease::short_face`: the wall is a hair wider at its top than the plate, so at the edge's end the rail on the plate meets both side planes at one
   place. The other rail then decides, and the round ends on the side face of its own support; the plate's side would cut it 5e-5 short of the wall's edge.
   Only where material is added: a wedge closing at a wall's foot meets its planes the same way, and that refusal hands it to the into-wall route.
+  The round is capped on the stored plane, so the tie is of the rails' meetings with the two stored planes, enclosed, each rail up to the edge's accuracy aside
+  (`crease::tied_end`; one place is the body's zone): the vertex may lie off a plane, and planes moved through it can tie where the stored ones are many tolerances apart. Not shown: refused.
 - Result: solidcore's four sizes (one before), dished and scalloped tops, chamfers and rounds, at the integral's volume and Full clean.
-- Tests: `dished_wall_foot`. sampled: none. retries: none.
+- Tests: `dished_wall_foot`, `crease::tied_end`. sampled: none. retries: none.
 
 ## PF7637 as built (12-24): an answer with a curve is held to the starts its curves miss
 
