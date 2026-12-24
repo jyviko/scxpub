@@ -6846,6 +6846,7 @@ pub(crate) fn ends_past_side_before_trace(
 
 mod rim;
 mod ring;
+mod run_on_image;
 mod seam_exit;
 mod seam_foot;
 

@@ -21,8 +21,8 @@
 
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings, WarningKind, sampled_warnings};
-use scx_brep::{Brep, Document, EdgeId, Entity};
-use scx_check::Scope;
+use scx_brep::{Brep, Document, EdgeId};
+use scx_check::{Scope, Undecided};
 use scx_make::{block, sphere};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
@@ -83,14 +83,8 @@ fn junction(body: &Brep) -> Vec<EdgeId> {
 }
 
 /// The junction rounded with `fillet`, the seam left in place, asked in the body's order or
-/// `reversed`: built, Full-clean, its counts, volume, whether it owes a rail end (row
-/// PF853's `RailEnd`), and the record of the vertex the seam ends at on the blend.
-fn rounded(
-    (w, d, turn): (f64, f64, f64),
-    fillet: f64,
-    proofs: Proofs,
-    reversed: bool,
-) -> ([usize; 3], f64, bool, Option<Recorded>) {
+/// `reversed`.
+fn blended((w, d, turn): (f64, f64, f64), fillet: f64, proofs: Proofs, reversed: bool) -> Brep {
     let body = joined(w, d, turn, proofs);
     let mut edges = junction(&body);
     if reversed {
@@ -108,14 +102,14 @@ fn rounded(
     })
 }
 
-/// [`blended`]: built, Full-clean, its counts, volume and whether it owes a rail end (row
-/// PF853's `RailEnd`).
+/// [`blended`]: built, Full-clean, its counts, volume, whether it owes a rail end (row PF853's
+/// `RailEnd`), and the record of the vertex the seam ends at on the blend.
 fn rounded(
     size: (f64, f64, f64),
     fillet: f64,
     proofs: Proofs,
     reversed: bool,
-) -> ([usize; 3], f64, bool) {
+) -> ([usize; 3], f64, bool, Option<Recorded>) {
     let at = format!("{size:?}, {proofs:?}, reversed {reversed}");
     let out = blended(size, fillet, proofs, reversed);
     let found = with_cx(proofs, |cx| {
@@ -125,15 +119,6 @@ fn rounded(
         found.list.is_empty() && found.undecided.is_empty(),
         "{at}: {found:?}"
     );
-    let v = volume(
-        &out,
-        RelAccuracy::new(1e-12).unwrap(),
-        &mut Scratch::new(),
-        &mut Budget::unlimited(),
-        &Stop::new(),
-    )
-    .unwrap()
-    .value;
     let owed = sampled_warnings(&out).iter().any(|x| {
         matches!(
             x.kind,
@@ -142,16 +127,27 @@ fn rounded(
             }
         )
     });
-    (
-        [out.faces().len(), out.edges().len(), out.vertices().len()],
-        v,
-        owed,
-        seam_end_record(&out),
-    )
+    (counts(&out), volume_of(&out), owed, seam_end(&out).1)
 }
 
-/// The accuracy recorded where the seam ends on the blend.
-fn seam_end_record(out: &Brep) -> Option<Recorded> {
+fn counts(out: &Brep) -> [usize; 3] {
+    [out.faces().len(), out.edges().len(), out.vertices().len()]
+}
+
+fn volume_of(out: &Brep) -> f64 {
+    volume(
+        out,
+        RelAccuracy::new(1e-12).unwrap(),
+        &mut Scratch::new(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap()
+    .value
+}
+
+/// Where the seam ends on the blend, and the accuracy recorded there.
+fn seam_end(out: &Brep) -> (Point3, Option<Recorded>) {
     let seam = out
         .edges()
         .find(|e| {
@@ -165,7 +161,7 @@ fn seam_end_record(out: &Brep) -> Option<Recorded> {
         .into_iter()
         .max_by(|a, b| a.point().z.total_cmp(&b.point().z))
         .unwrap();
-    end.accuracy().copied()
+    (end.point(), end.accuracy().copied())
 }
 
 /// How far the rails' common end at the corner is from the seam, in closed form. The ball of
@@ -179,13 +175,15 @@ fn off_the_mitre(w: f64, d: f64, a: f64, r: f64) -> f64 {
 }
 
 /// The record at the mitre is the seam's distance from it: to a thousandth, the rail's end
-/// being on the sphere to far less than that of the zone. It is certified, or owes only `other`,
-/// a proof of something else the same vertex carries.
+/// being on the sphere to far less than that of the zone. It is certified, or owes `other`
+/// alone, a proof of something else the same vertex carries: of all it states (row `PF7569`),
+/// none hides another.
 fn records_the_mitre(record: Option<Recorded>, truth: f64, other: Option<Owed>, at: &str) {
     let record = record.unwrap_or_else(|| panic!("{at}: no record at the seam's end"));
+    let owes = other.map(|owed| Basis::Sampled { owed });
     assert!(
-        matches!(record.basis, Basis::Certified(_))
-            || (other.is_some() && record.basis.owed() == other),
+        record.basis.debts().iter().eq(owes)
+            && (owes.is_some() || matches!(record.basis, Basis::Certified(_))),
         "{at}: {:?}",
         record.basis
     );
@@ -273,7 +271,8 @@ fn a_seam_left_in_place_at_the_mitre_is_read_by_the_turn() {
 /// Row `PF5806` (t2 review 1218zzEY): on the 0.5 x 14 box, round 0.1, the seam 9.0e-6 off the
 /// Turn's mitre at its rail end ends there, recorded so, no longer as an owed rail end
 /// (row `PF7074`). That vertex, at (7.03824, -9.0e-6, 7.10374), is also the first of a rail whose
-/// `RailBand` is still owed (row `PF7568`); the owed rail end hid it. The band of the
+/// `RailBand` is still owed (row `PF7568`), alone: it owed both, which row `PF7569` made it
+/// state, until the rail's end was proved (two debts of one vertex: `tests/touching_rails.rs`). The band of the
 /// mitre's edge between the two rounds is laid on the rounds' trims (4.6e-6 and 5.4e-6 from
 /// it), not the vertex's record, and the pair is decided in either pick order. The record is
 /// kept.
@@ -312,8 +311,8 @@ fn a_seam_between_the_zone_and_the_reach_of_the_mitre_ends_at_its_own_crossing()
             assert!((truly - off).abs() < 0.01 * off, "{truly}");
             for (sign, reversed) in [(1.0, false), (1.0, true), (-1.0, false), (-1.0, true)] {
                 for proofs in [Proofs::Prove, Proofs::Sample] {
-                    // the check leaves the two rounds beside the mitre undecided there, on
-                    // main too (row PF8108)
+                    // the check leaves the two rounds beside the mitre undecided there (row
+                    // PF8108, held by the next test)
                     if reversed && proofs == Proofs::Prove {
                         continue;
                     }
@@ -329,6 +328,49 @@ fn a_seam_between_the_zone_and_the_reach_of_the_mitre_ends_at_its_own_crossing()
                     assert!(far <= 1e-5, "{at}: {far}");
                 }
             }
+        }
+    }
+}
+
+/// Row `PF8108`: under Prove with the picks reversed, the seam 1.2e-5 and 1.5e-5 past the
+/// mitre, built since row `PF7074`: the seam-free solid's volume and the counts of a seam
+/// farther off, and nothing found. The check may leave open only whether the two rounds that
+/// meet at the mitre cross, and need not.
+#[test]
+fn a_seam_just_past_the_mitre_leaves_at_most_the_two_rounds_there_undecided() {
+    let (w, d, r) = (2.0, 8.0, 0.5);
+    let per = off_the_mitre(w, d, 0.751, r) / 0.001;
+    for off in [1.2e-5, 1.5e-5] {
+        let turn = on_face(0.75 + off / per, 1.0);
+        let out = blended((w, d, turn), r, Proofs::Prove, true);
+        assert_eq!(counts(&out), [10, 27, 18], "{off}");
+        same_solid(volume_of(&out), 4_242.176_211_169_4);
+        let found = with_cx(Proofs::Prove, |cx| {
+            scx_check::check(&out, cx, Scope::Full).unwrap()
+        });
+        assert!(found.list.is_empty(), "{off}: {found:?}");
+        assert!(found.undecided.len() <= 1, "{off}: {found:?}");
+        // the seam ends `off` from the mitre
+        let (at, _) = seam_end(&out);
+        for u in &found.undecided {
+            let Undecided::FacesCross { a, b, .. } = u else {
+                panic!("{off}: {u:?}");
+            };
+            for f in [*a, *b] {
+                let kind = out.face(f).unwrap().surface();
+                assert!(
+                    !matches!(kind, Surface::Plane(_) | Surface::Sphere(_)),
+                    "{off}: not a round, {u:?}"
+                );
+            }
+            let meet_there = out.edges().any(|e| {
+                let on: Vec<_> = e.fins().map(|x| x.face).collect();
+                let near = |p: Point3| (p - at).length() < 1e-4;
+                on.contains(a)
+                    && on.contains(b)
+                    && (near(e.start().point()) || near(e.end().point()))
+            });
+            assert!(meet_there, "{off}: not the two at the mitre, {u:?}");
         }
     }
 }
