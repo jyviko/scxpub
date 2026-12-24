@@ -259,7 +259,7 @@ fn a_net_not_told_from_its_plane_is_named_and_owed() {
 }
 
 /// A net proved off its plane, bowed either way, never gives another size with nothing said: the
-/// round rolls past and names the edge, or is refused.
+/// round rolls past and names the edge, or is refused by name.
 #[test]
 fn a_net_bowed_past_half_the_zone_is_never_silent() {
     let mut built = 0;
@@ -280,6 +280,17 @@ fn a_net_bowed_past_half_the_zone_is_never_silent() {
                             "{what}: {:?}",
                             b.done.report
                         );
+                    }
+                    // the narrow face kept is not built beside a net (row `PF7881`): refused with
+                    // the size that fits, where one was found
+                    Err(InsertError::TooLarge { fits, .. }) => {
+                        assert_eq!(face, "narrow", "{what}");
+                        // the ball that touches the face at its far edge, where a face bowed out
+                        // leans by `k`; bowed in, the face's own ends, not bowed, hold it. The
+                        // refusal names a hundredth of a millimetre less
+                        let k = 4.0 * bow.max(0.0) / T;
+                        let most = T / (1.0 + k / (1.0 + k * k).sqrt());
+                        assert!((0.0..=0.0101).contains(&(most - fits)), "{what}: {fits}");
                     }
                     Err(e) => assert!(matches!(e, InsertError::Unrolled { .. }), "{what}: {e:?}"),
                 }
