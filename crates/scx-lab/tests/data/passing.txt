@@ -131,8 +131,6 @@ pin post_cross_cut_seam ring_seam_87
 pin post_cross_cut_seam ring_seam_88
 pin spindles star_made_45
 pin spindles star_made_45_nurbs
-pin spindles valleys_half
-pin spindles valleys_half_nurbs
 pin torus_box_corner one_curve_half_nurbs
 pin torus_box_corner one_curve_quarter
 pin torus_box_corner one_curve_quarter_nurbs
@@ -354,8 +352,14 @@ scx sphere_box seam_turned_past_nurbs
 scx sphere_box slab_both_no_room
 scx spindles axes_rounded
 scx spindles axes_rounded_nurbs
+scx spindles valleys_all
+scx spindles valleys_all_nurbs
+scx spindles valleys_opposite
+scx spindles valleys_opposite_nurbs
 scx tapered_stadium fillet1_raised_1e_3_nurbs
 scx tapered_stadium pieces
+scx three_cylinders one_linear_02_01
+scx three_cylinders one_linear_02_01_nurbs
 scx torus_box_corner fold_15_75_r_1_5
 scx torus_box_corner fold_16_25_r_1
 scx torus_box_corner fold_16_5_r_0_75

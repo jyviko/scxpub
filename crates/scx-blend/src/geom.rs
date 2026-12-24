@@ -2004,6 +2004,7 @@ pub fn faces_under(
         stations: &[],
         turned: &[],
         proofs,
+        balls: &[],
     };
     chain_faces(body, plan, chain, tolerance, fit, nets, budget, stop).map(|(faces, _)| faces)
 }
@@ -2171,6 +2172,10 @@ pub(crate) struct NetPlan<'a> {
     pub(crate) stations: &'a [f64],
     /// The caller's proofs, for every other run.
     pub(crate) proofs: Proofs,
+    /// The corners routed to the one ball that nets of a changing radius end on beside curved
+    /// faces (row `PF7169`, [`crate::corner::quadric_ball`]). At any other corner where rounds
+    /// meet such a net is refused.
+    pub(crate) balls: &'a [VertexId],
 }
 
 impl NetPlan<'_> {
@@ -2180,6 +2185,7 @@ impl NetPlan<'_> {
         stations: &[],
         turned: &[],
         proofs: Proofs::Prove,
+        balls: &[],
     };
 
     /// How the net of the run of `edge` is fitted, and under which proofs.
@@ -2240,7 +2246,9 @@ pub(crate) fn chain_faces(
         }
         let leaves = planned.leaves().get(i).map_or(&[][..], Vec::as_slice);
         let seams = planned.seam_ends(i);
-        let mut r = ready(body, plan, run, leaves, seams, tol, res, budget, stop)?;
+        let mut r = ready(
+            body, plan, run, leaves, seams, nets.balls, tol, res, budget, stop,
+        )?;
         if let Some(p) = past.as_ref().filter(|p| p.before == i) {
             r.lens(p, runs)?;
         }
@@ -2298,7 +2306,9 @@ pub(crate) fn chain_faces(
         }
         // a piece to a free end is cut there as the run would have been (row PF953)
         let leaves = s.traced.map_or(&[][..], |i| planned.rolled_leaves(i));
-        let r = ready(body, plan, &piece, leaves, seams, tol, res, budget, stop)?;
+        let r = ready(
+            body, plan, &piece, leaves, seams, nets.balls, tol, res, budget, stop,
+        )?;
         items.push(groups::Item {
             run: std::borrow::Cow::Owned(piece),
             ready: r,
@@ -3290,6 +3300,7 @@ fn ready(
     run: &Run,
     leaves: &[Leave],
     seams: [Option<crate::plan::SeamEnd>; 2],
+    balls: &[VertexId],
     tol: f64,
     res: Resolution,
     budget: &mut Budget,
@@ -4175,6 +4186,9 @@ fn ready(
                             })
                         )
                         && run.exact().is_some())
+                    // nets that end on one ball beside curved faces meet its sphere (row
+                    // PF7169): the corner's route says so, its kind alone does not
+                    || matches!(at, EndAt::Corner(v) if balls.contains(v))
             }))
     {
         return Err(GeomError::RollingBallLaw { edge: e });
@@ -14572,6 +14586,7 @@ mod tests {
                 stations: &[],
                 turned: &[turn],
                 proofs,
+                balls: &[],
             };
             assert_eq!(nets.of(turn), (NetBy::Turn, proofs));
             assert_eq!(nets.of(other), (NetBy::Fit, proofs));

@@ -3559,13 +3559,30 @@ fn plan_body(
         {
             let size = ask_of.get(&a).and_then(|&i| asks.get(i));
             let size = size.map_or(0.0, |a| a.size.scale().mm());
+            // Row PF7170: where the faces meet tangentially at the vertex the round's section
+            // has no width, so neither round has anything to run on into the other with: each
+            // closes on the vertex ([`EndKind::Vanishes`]), as it does asked alone
+            let allowed = (tolerance.mm(), tolerance.mm() / size);
+            let closing = closes_at(body, v, [a, b], allowed, budget, stop)?;
+            if closing == Closing::Closes {
+                continue;
+            }
             let others = others_at(body, v, &[a, b])?;
             let pair = crate::join_gap::asked([a, b], asks, &ask_of);
             let chamfer = ask_of
                 .get(&a)
                 .and_then(|&i| asks.get(i))
                 .is_some_and(|x| matches!(x.size, Size::Chamfer(_)));
-            match side_at(body, v, pair, &others, size, &mut spans, budget, stop)? {
+            let side = side_at(body, v, pair, &others, size, &mut spans, budget, stop)?;
+            // where the faces' normals at the vertex do not decide, whether the rounds run on there
+            // is not told; where they turn there anyway nothing rests on it
+            if let Closing::Unread { edge } = closing
+                && !matches!(side, SideAt::Turns)
+            {
+                let cause = TraceError::ClosingUndecided { edge, vertex: v };
+                return Err(PlanError::Read { edge, cause });
+            }
+            match side {
                 SideAt::Turns => {
                     if chamfer {
                         mitred.insert(v, [a, b]);
@@ -5309,6 +5326,55 @@ fn side_at(
         Err(TraceError::Stopped) => Err(PlanError::Stopped),
         Err(cause) => Err(PlanError::Read { edge: o, cause }),
     }
+}
+
+/// Whether rounds of two edges close on the vertex they share ([`closes_at`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Closing {
+    /// Each closes on it: both edges' faces are tangent there, by bounded normals.
+    Closes,
+    /// Not both do, by bounded normals.
+    Open,
+    /// The normals at the end of `edge` do not decide it: one is not bounded, or the opening is
+    /// within their error of the sine asked.
+    Unread { edge: EdgeId },
+}
+
+/// Whether each of `edges` has its two faces tangent at its end at `v`, so that a round of either
+/// closes on `v`. A section between faces that open by the sine `s` is the size times `s` wide, so
+/// they are tangent where that is within the tolerance `tol`: `within` is `tol` over the size.
+///
+/// It is the end's own normals that decide ([`crate::end_read`]), at a pole the limits the edge
+/// comes in to: how long the edge is, how it is split and how its curve is parameterised have no
+/// part in it. Where they do not decide nothing stands in for them.
+fn closes_at(
+    body: &Brep,
+    v: VertexId,
+    edges: [EdgeId; 2],
+    (tol, within): (f64, f64),
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Closing, PlanError> {
+    let mut unread = None;
+    for e in edges {
+        let read = |cause| match cause {
+            TraceError::Exhausted(x) => PlanError::Exhausted(x),
+            TraceError::Stopped => PlanError::Stopped,
+            cause => PlanError::Read { edge: e, cause },
+        };
+        let (_, [t0, t1]) = curve_of(body, e).map_err(read)?;
+        let starts = body.edge(e).is_some_and(|x| x.start().id() == v);
+        let t = if starts { t0 } else { t1 };
+        let end = crate::end_read::end(body, e, t, (tol, within), budget, stop).map_err(read)?;
+        if end.held {
+            if end.tangent {
+                continue;
+            }
+            return Ok(Closing::Open);
+        }
+        unread = unread.or(Some(e));
+    }
+    Ok(unread.map_or(Closing::Closes, |edge| Closing::Unread { edge }))
 }
 
 /// Whether every run of the `blended` edges at `v` vanishes there, both rails
@@ -8010,6 +8076,9 @@ impl scx_brep::Located for Overflow {
         }
     }
 }
+
+#[cfg(test)]
+mod closing_tests;
 
 #[cfg(test)]
 mod tests {

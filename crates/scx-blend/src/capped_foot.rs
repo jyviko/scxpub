@@ -660,6 +660,7 @@ fn fill(
         stations: &[],
         turned: &turned,
         proofs,
+        balls: &[],
     };
     let (mut all, mut blends) = (Vec::new(), Vec::new());
     for k in 0..past.chains().len() {

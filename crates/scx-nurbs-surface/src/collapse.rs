@@ -97,6 +97,10 @@ pub struct PoleNormal {
     pub normal: [f64; 3],
     /// The order `k` of the first term `N_k` certified not to vanish: 0 off a pole.
     pub order: usize,
+    /// How far `normal` may be from the unit vector along `N_k`, as a length: the enclosure's
+    /// half diagonal over what is left of its middle, and the rounding. Infinite where the
+    /// enclosure is wider than its middle is long.
+    pub error: f64,
 }
 
 /// A homogeneous point with certified bounds on the rounding of its coordinates (`ex` on
@@ -639,14 +643,55 @@ impl NurbsSurface<3> {
                 let mid = n.map(Ivl::mid);
                 let len = norm(&mid);
                 if len > 0.0 && len.is_finite() {
+                    // two vectors within `off` of each other, the shorter at least `len - off`
+                    // long, have directions within `2 off / (len - off)` of each other
+                    let off = norm(&n.map(|x| 0.5 * (x.hi - x.lo)));
+                    let error = if off < len {
+                        2.0 * off / (len - off) * (1.0 + gamma(16)) + gamma(16)
+                    } else {
+                        f64::INFINITY
+                    };
                     return Ok(PoleNormal {
                         normal: mid.map(|x| x / len),
                         order: k,
+                        error,
                     });
                 }
             }
         }
         Err(refused(CollapseCause::HighOrderPole { uv, dir }))
+    }
+
+    /// `uv`, a point of a face's own chart, as the net's parameters: a parameter along a
+    /// direction the net repeats in ([`Self::period`]) that lies past the knots' range (a face
+    /// across a closed net's end runs on past it) is moved by whole periods onto the range, to
+    /// the end the way in `dir` leaves from where it lands on one. A parameter on the range is
+    /// kept as it is. The pin's `limit_normal` asks its evaluator at the same point of the net.
+    #[must_use]
+    #[allow(clippy::float_cmp)] // an end of the range is met at the knot itself
+    pub fn on_range(&self, uv: [f64; 2], dir: [f64; 2]) -> [f64; 2] {
+        let (lo, hi) = (self.domain().min(), self.domain().max());
+        let wrap = |x: f64, d: f64, (a, b): (f64, f64), axis: ParamAxis| {
+            let Some(period) = self.period(axis) else {
+                return x;
+            };
+            if (a..=b).contains(&x) || !(period > 0.0 && x.is_finite()) {
+                return x;
+            }
+            let y = (x - ((x - a) / period).floor() * period).clamp(a, b);
+            if y == a && d < 0.0 {
+                b
+            } else if y == b && d > 0.0 {
+                a
+            } else {
+                y
+            }
+        };
+        let ([u, v], [du, dv]) = (uv, dir);
+        [
+            wrap(u, du, (lo.x, hi.x), ParamAxis::U),
+            wrap(v, dv, (lo.y, hi.y), ParamAxis::V),
+        ]
     }
 }
 

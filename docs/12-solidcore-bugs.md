@@ -7384,3 +7384,21 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (pin c72e97cac7, all fixes on): a solid of 10 faces whose volume is off by 9.1e-5 and 7.3e-4, a tenth of what is missing. The same bodies scaled by 0.25, 4 or 16, and r 0.6, come out right.
 - scx (row PF7969): builds these and the quarter size, 9 faces, to the closed form. Scaled by 4 and more it refuses them, `MeetsOtherFaces`.
 - Evidence: scx-offset `tests/direct/apex.rs`. Seen: pin c72e97cac7.
+
+### `pin-changing-rounds-to-a-tangent-point-refused`
+
+**solidcore refuses a round of a small changing radius that runs into a point where the edge's two faces are tangent. Each of several edges with its own such radius in one feature it has no call for.**
+- Input (case lab `three_cylinders`): the common part of three cylinders of radius 5 along x, y and z. Each of its 24 edges runs from a point where its two walls are tangent, such as (5, 0, 0), to a corner. All 24 rounded, 2 mm at the tangent points to 1 mm at the corners, or 1 to 2; one edge, 0.2 to 0.1.
+- Truth, by an integral of the walls, the balls' envelopes and the corner spheres with no kernel in it: with the radius straight in the edge's length 582.787836410 (2 to 1) and 580.140849082 (1 to 2); in its parameter 582.712464606 and 580.242809781; one edge 0.2 to 0.1, 585.785396925 and 585.785376603. The ball fits everywhere and no ball folds over the next.
+- solidcore: `BlendFailed` for one edge, 0.2 to 0.1: that is the bug. All 24, each with its own law, is a feature it lacks: its call runs one law on through a chain. One edge 2 to 1 it builds, 585.64955 (truth 585.649919689 by length; the 3.7e-4 between is not traced).
+- scx (PF7169): builds them in Sample, 582.7878478, 580.1408486 and 585.7853965. In Prove the last 4096th before the tangent point is refused as undecided.
+- Evidence: scx-blend `tests/tangent_poles.rs`; research 88, "PF7169, PF7170 and PF7171 as built". Seen: pin 6fc7c8262c.
+
+### `pin-rounds-sharing-a-tangent-point-refused`
+
+**solidcore refuses to round, in one feature, several edges that all end at a point where their faces are tangent, though it rounds each of them alone.**
+- Input (case lab `spindles`, `valleys` all): three spindles through the origin 45 degrees apart; their six valleys end at (0, 3, 0) and (0, -3, 0), where every face is tangent. All six rounded 0.5 or 1 in one feature.
+- Truth: a round has no width at those points, so the six do not touch and one feature is the six in turn, 17 faces. By an integral over the balls' positions with no kernel in it: 582.703315175 at 0.5 and 585.411067444 at 1; two opposite valleys at 0.5, 582.085285023.
+- solidcore: `BlendFailed`.
+- scx (PF7170): builds both sizes, 582.7033195 and 585.4110660, and the opposite pair, 582.0852870.
+- Evidence: scx-blend `tests/tangent_poles.rs` `rounds_that_meet_at_a_tangent_point_are_built_together`; the lab's points. Seen: pin 6fc7c8262c.

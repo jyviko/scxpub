@@ -27,9 +27,10 @@ use scx_nurbs::Approach;
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_surface::Definition;
 use scx_surface::blend::{
-    Blend, BlendError, ChordError, EndTurn, ExactRound, ExtensionLimit, FeetNear, JointEnd, Law,
-    Measure, NetJoint, RailError, RailJoint, RailKnot, RailSpan, Section, Side, Size as DefSize,
-    Spine, Station, StationError, Support, TangentClose, ValleyLune, rail_curve_closed,
+    Blend, BlendError, ChordError, EndTurn, ExactRound, ExtensionLimit, FeetNear, Folding,
+    JointEnd, Law, Measure, NetJoint, RailError, RailJoint, RailKnot, RailSpan, Section, Side,
+    Size as DefSize, Spine, Station, StationError, Support, TangentClose, ValleyLune,
+    rail_curve_closed,
 };
 use scx_surface::{Cone, Surface};
 
@@ -215,6 +216,9 @@ pub struct Run {
     /// Where its march read a span past the edge's end as holding no exit without the span's
     /// end station proved ([`Run::exit_past_end`]).
     exit_past_end: Option<Owed>,
+    /// What the last piece before a tangent end owes, its balls not proved apart
+    /// ([`Run::fold`]).
+    fold: Option<Owed>,
     /// The proofs it was traced under ([`Run::proofs`]).
     proofs: Proofs,
     /// How far the march may run past each end: the WR-609 reach, an arc's closing
@@ -540,6 +544,15 @@ impl Run {
     #[must_use]
     pub const fn exit_past_end(&self) -> Option<Owed> {
         self.exit_past_end
+    }
+
+    /// What the last piece before an end where the faces are tangent owes
+    /// ([`Owed::BallsFold`], row PF7169): its radius changes, and that its balls
+    /// do not fold there is proved only of a box the run is not proved to stay in. Beside [`Run::sampled`], which names the
+    /// trace. `None` where every piece was proved, or the radius does not change.
+    #[must_use]
+    pub const fn fold(&self) -> Option<Owed> {
+        self.fold
     }
 
     /// This run with the decision sites read off it ([`crate::leaves`]'s `LeaveCross`)
@@ -4405,6 +4418,9 @@ struct Tracer<'a> {
     /// other blend's at the pin's concave corner there ([`concave_crossing`]), `0` where there
     /// is none, or for a chamfer ([`Tracer::before_crossing`]).
     to_crossing: [f64; 2],
+    /// What the last piece before a tangent end owes, its balls not proved apart, carried to
+    /// the run ([`Run::fold`]).
+    fold: Option<Owed>,
     /// The proofs the plan traces under ([`closed::Rims::proofs`]), carried to the run
     /// ([`Run::proofs`]).
     proofs: Proofs,
@@ -5694,12 +5710,33 @@ fn run<R: Reach>(
     .map_err(|cause| TraceError::Blend { cause })?;
     // a rolling ball of varying radius's balls must not fold over the edge (row PF1092, the
     // pin's `BallsFold`), decided from the law and the supports before any trace
-    if let Some(over) = Extent1d::new(ta.min(tb), ta.max(tb))
-        && let Some(radius) = seed_blend.balls_fold(over, tol, stop)?
+    let mut fold_owed = false;
+    if let DefSize::Law(_) = size
+        && let Some(over) = Extent1d::new(ta.min(tb), ta.max(tb))
     {
-        return Err(TraceError::Blend {
-            cause: BlendError::BallsFold { radius },
-        });
+        // the ends the round closes on, its faces tangent there (row PF7169)
+        let mut tangent = [false; 2];
+        let within = tol / asked.scale().mm();
+        for (slot, t) in tangent.iter_mut().zip([ta.min(tb), ta.max(tb)]) {
+            *slot = tangent_end(body, e, t, within, budget, stop)?;
+        }
+        let cause = match seed_blend.balls_fold(over, tol, tangent, stop)? {
+            Folding::Clear => None,
+            // the last piece at a tangent end is not proved: refused as undecided under Prove,
+            // the caller's `Proofs::Sample` takes the pin's reading and the run owes it
+            Folding::ClearToClose { radius } if rims.proofs() == Proofs::Prove => {
+                Some(BlendError::FoldUndecided { radius })
+            }
+            Folding::ClearToClose { .. } => {
+                fold_owed = true;
+                None
+            }
+            Folding::Folds { radius } => Some(BlendError::BallsFold { radius }),
+            Folding::Undecided { radius } => Some(BlendError::FoldUndecided { radius }),
+        };
+        if let Some(cause) = cause {
+            return Err(TraceError::Blend { cause });
+        }
     }
     // a chamfer keeps its chain wedge's offsets (80 "BL54 as built"); its setbacks are held at
     // every station only in the pin's stationwise cases: the chain's planar wedges conflict, or
@@ -5825,6 +5862,7 @@ fn run<R: Reach>(
         exits: None,
         exit_past_end: None,
         to_crossing: [0.0; 2],
+        fold: None,
         proofs: rims.proofs(),
         creased: None,
     };
@@ -6099,6 +6137,7 @@ fn run<R: Reach>(
                 sampled: m.sampled,
                 exits: None,
                 exit_past_end: None,
+                fold: tracer.fold,
                 proofs: tracer.proofs,
                 lims: m.lims,
                 tol,
@@ -6237,6 +6276,10 @@ fn run<R: Reach>(
     if let Some(x) = halted {
         return Err(x);
     }
+    let tracer = Tracer {
+        fold: fold_owed.then_some(Owed::BallsFold),
+        ..tracer
+    };
     // The decision site ExitSamples's one fork (row PF4301): under the caller's
     // `Proofs::Sample` the march reads where each rail leaves its face by samples of its feet
     // ([`Tracer::sampled_exit`]) in place of the certified search's proved sub-cells
@@ -8437,6 +8480,7 @@ fn march_run<R: Reach>(
         exit_past_end: tracer
             .exit_past_end
             .filter(|_| bwd.exit_past_end || fwd.exit_past_end),
+        fold: tracer.fold,
         proofs: tracer.proofs,
         lims,
         tol: tracer.tol,
@@ -8809,9 +8853,9 @@ const ROUNDING_FEET: f64 = 16.0 * f64::EPSILON;
 /// root of the unit roundoff, which balances its truncation and rounding errors.
 const DIFF_STEP: f64 = 6.055_454_452_393_343e-6;
 
-/// Whether the faces of `e` meet tangentially at its parameter `t`: each face's direction
-/// into it lies in the other's tangent plane, and the two run on into each other (the
-/// first-order test of [`decide_sides`] reading [`TraceError::Smooth`], taken at the end).
+/// Whether the faces of `e` meet tangentially at its end `t` ([`crate::end_read::end`]): each
+/// face's direction into it lies in the other's tangent plane, and the two run on into each other
+/// (the first-order test of [`decide_sides`] reading [`TraceError::Smooth`], taken at the end).
 /// `within` bounds the sine of the angle between them: the blend's tolerance over its size, so
 /// the round's rails, the size times that angle apart, meet at the end within the tolerance
 /// (the pin's point section where the rails end closer than `approx_tol_3d`,
@@ -8819,6 +8863,9 @@ const DIFF_STEP: f64 = 6.055_454_452_393_343e-6;
 /// that edge's accuracy, 2e-8 on the winged plate's (row PF901). What is marked here is only
 /// tried: the closing piece is certified to the tolerance itself ([`Tracer::close`]). A
 /// reading that fails there (no foot) is not taken as tangent: the march decides as before.
+///
+/// perf: PF7170: at each end whose face is a net, its side there is asked whether it is one point,
+/// and its partials to the fourth order are enclosed once.
 pub(crate) fn tangent_end(
     body: &Brep,
     e: EdgeId,
@@ -8827,14 +8874,8 @@ pub(crate) fn tangent_end(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<bool, TraceError> {
-    let r = match read(body, e, t, budget, stop) {
-        Ok(r) => r,
-        Err(x @ (TraceError::Exhausted(_) | TraceError::Stopped)) => return Err(x),
-        Err(_) => return Ok(false),
-    };
-    let [n0, n1] = r.n;
-    let [b0, b1] = r.into;
-    Ok(b1.dot(n0).abs() <= within && b0.dot(n1).abs() <= within && b0.dot(b1) <= 0.0)
+    let tol = body.resolution().approx().mm();
+    Ok(crate::end_read::end(body, e, t, (tol, within), budget, stop)?.tangent)
 }
 
 /// The solved stations a step's end is aimed at a formula's line by ([`Tracer::up_to_a_break`]).
@@ -14570,6 +14611,7 @@ mod tests {
                 exits: None,
                 exit_past_end: None,
                 to_crossing: [0.0; 2],
+                fold: None,
                 proofs: Proofs::Sample,
                 creased: None,
             }
@@ -15945,6 +15987,7 @@ mod tests {
             exits: None,
             exit_past_end: None,
             to_crossing: [0.0; 2],
+            fold: None,
             proofs: Proofs::Prove,
             creased: None,
         }
@@ -17419,6 +17462,7 @@ mod tests {
             exits: None,
             exit_past_end: None,
             to_crossing: [0.0; 2],
+            fold: None,
             proofs: Proofs::Prove,
             creased: None,
         };

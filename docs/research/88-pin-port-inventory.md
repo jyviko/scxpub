@@ -155514,3 +155514,62 @@ sampled: none. retries: none. slow-downs: one division a piece, and four split p
 - What is left is elsewhere: `fit_pcurve` (95 % of box less a cylinder, PF6840), `invert_gapped` (69 % and 75 % of the ball and
   the crossing cylinders), and in the round the merge, the interferences and the inside test, no one of them over a third.
 - sampled: none. retries: none. slow-downs: none measured.
+
+## PF7169, PF7170 and PF7171 as built (2026-12-23): rounds that close on a point where their faces are tangent
+
+- **The user's shapes.** Three crossed cylinders whose 24 edges run from a point where the two walls are tangent, rounded by a radius that
+  changes along each edge (PF7169); and spindles through one point, whose valleys all end at the two points where every face is tangent
+  (PF7170). Lab cases `three_cylinders` and `spindles`; tests scx-blend `tangent_poles`.
+- **The fold (PF7169).** `Blend::balls_fold` read the ball's progress from the station's series, which spreads as one over the touch arc's width, so
+  toward the tangent point it was not proved at the last halving and was refused as a fold. `blend::narrow` bounds the progress from the feet's box
+  alone (the identity is in its head), with no step that divides by the arc's width. It is tried first on every span and the series after it.
+  One edge, radius 2 to 1: 593 spans in 0.09 s where the series took 43 909 in 5.1 s; 1 to 2: 359 in 0.06 s for 12 933 in 1.8 s.
+- **Three answers.** `Folding::Folds` (a station read folds), `Clear` (proved) and `Undecided`, refused by its own name (`blend_fold_undecided`), which
+  says nothing of the size. `ClearToClose`: every ball in a box proposed for the last 4096th is proved, and that the exact run stays in that box is
+  not (nor that it holds the point the round closes on, where a knot line cuts it). Under Prove that is refused as undecided; under Sample it is owed (`Owed::BallsFold`, `Run::fold`).
+- A radius from 0.5 to 3 on the same edge does fold, at 2.80, where the arc opens to half a turn: found by a program apart from the kernel too. From
+  0.2 through 9 the ball stops fitting at 3.4, which is undecided and no fold.
+- **The corner.** Three rounds of changing radius beside curved faces end on one ball (`corner::quadric_ball`): its radius is the root of the first law
+  read at the station of the ball's own centre, and the others have to hold it. Each round ends on the ball's touch circle, which is square to
+  the centre's path and no great circle. Between planes this is `law_ball`'s corner. The station is Newton's from the vertex, taken only where the steps
+  settle, the plane square to the edge there holds the centre within the tolerance, and it moves on past it. Only a corner routed to this ball
+  lets nets of a changing radius end on it (`NetPlan::balls`); three laws that do not agree, or a setback asked, are refused.
+- **Volumes**, from an integral written apart from the kernel, the law straight in the edge's parameter (what a law read before PF5833) and in its length
+  (what it reads now): one edge 2 to 1, 585.646879187 and 585.649919689; all 24, 582.712464606 and 582.787836410; 1 to 2 all, 580.242809781 and
+  580.140849082; one edge 1 to 2, 585.435313239 by length, and 0.2 to 0.1, 585.785396925. The kernel's, by length, less the integral: 2 to 1, 585.649920345 (+6.6e-7);
+  1 to 2, 585.435313268 (+2.9e-8); 0.2 to 0.1, 585.785396537 (-3.9e-7); all 24, 582.787847794 (+1.14e-5) and 580.140848625 (-4.6e-7). The lab's twelve
+  points of the two cases hold at 2e-5. The test file holds both columns.
+- **A constant radius on all 24, in Sample, is 3.3e-5 under its integral** (radius 2: 577.8032686 for 577.8033015; radius 1: 583.9545264 for 583.9545611).
+  That is 1.2e-6 a round and the same sign in each. The surface stands off the balls' envelope by less than the body's resolution, 5e-6 mm: at radius 1 by 4.4e-7 at
+  most and at radius 2 by 5.7e-7, sampled on its edges and between them (`a_round_of_one_radius_stands_on_its_balls`). A round is traced from samples there (`Owed::SampledTrace`); which step
+  gives the 4e-7 is not traced. Under Prove the volumes are the integral's to 1e-9 (577.8033015168, 583.9545610840).
+- **Two spans that meet** follow the same balls (`Regular::meets`, main's rule of row PF6407): a span proved by the narrow bound keeps the box its feet
+  are alone in, as one proved by the series does. The closing piece's box must hold the feet of the span beside it: membership only.
+- **A knot line across the narrow part.** The narrow bound reads one piece of each wall, and a knot at no halving's end stays inside one half however
+  often the span is halved. A narrow span whose feet come near one is proved on each piece (`lines::progress_across`, PF6407's), as the wider ones are.
+- **Rounds that share the point (PF7170).** Two valleys that go on into each other at a point where the round has no width were planned as a joint, and
+  their rails there were not proved apart. The plan leaves each to close on the point (`plan::closes_at`), and `spans_apart` halves a pair of spans it cannot
+  hold apart, at most ten times.
+- **What tells that a round closes there** is the angle the faces open by at the point: a section of size `r` is `r` times its sine wide, so it is closed
+  where that is within the tolerance. Nothing along the edge comes into it, so neither its length nor a split of it. At a pole a face has no normal of
+  its own, and a net's pole stored a rounding off one point (PF6850's ball) gives any direction for one: there it is the limit the edge comes in to,
+  on the parameter its pcurve ends at (`end_read`; `NurbsSurface::pole_normal`, which now carries a bound on its error; a cone's apex and a turned face's end in closed form).
+  Where the normals do not decide (a pole of higher order, or an opening at the tolerance to the last places), both modes refuse (`trace_closing_undecided`, with the vertex);
+  `plan::closing_tests` holds one body of each kind. A hint for Sample, the faces a 1024th of the edge in, stood here on the branch with a debt of its own and was taken out: on
+  ten bodies whose end was not read (openings within 1e-8 of the tolerance, a pole of the fifth order, edges that stand still at the vertex) no blend built with it. `trace::tangent_end` reads the same normals, so the plan and the trace agree.
+- The spindles' volumes by an integral over the ball's positions, no kernel in it: half a valley at 0.2, 581.646033669; two opposite at 0.5, 582.085285023; all
+  six, 582.703315175 at 0.5 and 585.411067444 at 1. The kernel's: 581.6460335, 582.0852870, 582.7033195 and 585.4110660.
+- **A half valley (PF7170).** It ends where the seams of both its faces meet it. The cap's two sides run along those seams, which have one face on both
+  sides: the piece lies between the cap and that face, on the seam's side that faces the rest of the edge (`Insert::seam_side_at_gap`).
+- **The mesh (PF7171).** A turned face whose profile reaches the axis closes to a point there, and its net does too. The mesh read a net's poles under an
+  angle bound only where the net is the face, so a spindle had "no curvature bound". `has_own_poles` takes such a turned face too. Seen by the application's call: `sample_edge` of the wall's seam under a chord and an angle,
+  and the body's mesh with it (scx-make `a_wall_that_closes_on_its_axis_at_both_ends_is_meshed_under_the_angle`, red without this).
+- **PF6850's moved poles.** Ten of the twelve rims are chamfered in both modes, each 8.885e-5 from the section's closed form, on the side of its own cut (the fitted face is
+  allowed 4.77e-4): the rims of one cut agree to 2e-11 whichever way the row moved. Two are refused as knife edges by the trace's seed, which takes the plain normal.
+- **Two refusals changed their reason** (lab `twisted_star_sweeps`, `arc9_caps_nurbs` and `arc9_all_nurbs`, a star swept 90 degrees with its tip past the axis, its cap edges rounded 0.2): from
+  `trace_tangent_end` to `blend_too_large`. The walls close on the axis there, a net's pole, and are not tangent to the cap; the plain normal said so. A ball of 0.2 does not fit where a wall is that near its
+  axis, which the bodies' own faces give as `trace_offset_collapses`. At 0.02 the ends are passed too, and the corner is refused (`blend_via_setback`). PF7124 stays open.
+- **The end's read on nets**, one round of 1, instructions of the operation, release, main and this: a box's edge, Sample 153.2M and 153.3M (+0.1 %), Prove 724.7M and 723.7M;
+  the rim of half a ball through its poles, Sample 561.8M and 564.8M (+0.5 %), Prove 21.74G and 21.70G. solidcore was not run on these.
+- sampled: the last piece above is owed under Sample (`Owed::BallsFold`). retries: none. slow-downs: a pair of spans not held apart is halved before it is
+  refused; a mesh under an angle bound reads a turned face's poles.

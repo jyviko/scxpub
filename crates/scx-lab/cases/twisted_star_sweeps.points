@@ -1512,7 +1512,7 @@ point arc9_caps_nurbs
   param w 2.0
   pin {"area":null,"kind":"pin","name":"BlendFailed","node":1,"outcome":"BlendFailed","rank":0,"volume":null}
   expect known
-  scx {"area":null,"kind":"unsupported","name":"trace_tangent_end","node":1,"outcome":"trace_tangent_end","rank":0,"volume":null}
+  scx {"area":null,"kind":"refused","name":"blend_too_large","node":1,"outcome":"blend_too_large","rank":0,"volume":null}
 
 point arc9_cap1
   note Brett's report (PF7090): rounds on the end cap's 18 edges where the tip passes the bend's axis. Neither kernel builds them. Failure: scx refuses.
@@ -1722,7 +1722,7 @@ point arc9_all_nurbs
   param w 2.0
   pin {"area":null,"kind":"pin","name":"TooLarge","node":1,"outcome":"TooLarge","rank":0,"volume":null}
   expect known
-  scx {"area":null,"kind":"unsupported","name":"trace_tangent_end","node":1,"outcome":"trace_tangent_end","rank":0,"volume":null}
+  scx {"area":null,"kind":"refused","name":"blend_too_large","node":1,"outcome":"blend_too_large","rank":0,"volume":null}
 
 point arc30_caps
   note Rounds on the 32 cap edges of the star round an arc clear of its axis: the pin builds them, scx refuses. Failure: scx refuses.
