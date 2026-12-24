@@ -604,6 +604,30 @@ fn the_nurbs_twin_s_round_is_not_judged_by_a_ball_past_its_pole() {
     }
 }
 
+/// Row `PF8037`: the NURBS twin, promotion off, with the sphere's seam where the round's ball at the
+/// seam's vertex stands across it or on its other side: at 180 degrees the centres' march started
+/// with its foot at the wrong end of the net's domain; at 90 the joint was read from a ball that
+/// touches nothing, past the net's pole, and its link's net was not unrolled; at 270 the same.
+#[test]
+fn the_nurbs_twin_s_round_is_followed_over_the_sphere_s_seam() {
+    let settings = Settings::new()
+        .with_proofs(Proofs::Sample)
+        .with_geometry_promotion_disabled(true);
+    for (seam, r) in [
+        (Vec3::new(-1.0, 0.0, 0.0), 7.0),
+        (Vec3::Y, 8.5),
+        (Vec3::new(0.0, -1.0, 0.0), 8.5),
+    ] {
+        let frame = Frame::new(Point3::ORIGIN, Vec3::Z, seam).unwrap();
+        let twin = nurbs_twin(&cut_with_sphere(&frame), &[]).unwrap().body;
+        let ((v, bar), truth) = (rounded_with_bar_under(&twin, r, settings), opened_volume(r));
+        assert!(
+            (v - truth).abs() <= bar,
+            "seam {seam:?} r {r}: {v} != {truth} within {bar}"
+        );
+    }
+}
+
 /// Row `PF7410`: past 10.05 no ball fits under the bar and the round is refused. No size is
 /// named: 0.1136 was, the first point where the two links' balls agree, which is every point (they
 /// are one ball).

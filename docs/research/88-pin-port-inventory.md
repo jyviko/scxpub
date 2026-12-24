@@ -160846,3 +160846,27 @@ the face's chart where the pcurve is the curve's chart image, which is right onl
 - `bowed_cap_edges`: two cap edges rounded 0.5 round `K` rounded 0.5 or 1 under a cap of radius 20, beside a hole's rim in the cap and beside a floor under `K`'s round.
   0.001 short of the edge, and touching it, the ball takes the integral over its own sections (1.1178238, 1.1049303), in either pick order, Sample and Prove.
   0.001 past it the blend is refused by name. No code changed. The pin refuses all the hole's cases, the short one too.
+
+## PF8037 as built: a net's round followed over the sphere's own seam (12-24, `area-lab-net-knife-4`)
+
+The NURBS twin of the knife-tip body (sphere 25 less bar 15), promotion off: rounds refused where the plain body builds. The seam stays where
+it is and the net is not read as a sphere.
+
+- **Causes.** (1) The centres' march starts on the seam, its foot at one end of the net's domain, and a foot search stops there; where the
+  link runs from the other end the march found no ball (`Folds`: seam 180 r 7, 10, 10.04; 90 and 270 r 10.04). (2) `seam_joint` solved a joint's balls on
+  the net as it is: one past the seam was not found, and past a pole the net's pieces run on and a ball that touches nothing was (`EndBall`,
+  `Order`: 90 and 270 r 8, 8.5). (3) Which link crosses the seam was told by the seam's lean at the vertex, which holds for a small ball only.
+- **As built.** The march carries each foot over a closed net's seam (`end_ball::solved`). `seam_joint` solves on the net unrolled and keeps a
+  ball only where it touches both faces. A link whose joint's ball stands off the seam by more than the body's zone is traced on the net
+  unrolled (`Cuts::across`).
+- **Over a pole.** The solve on the net unrolled also finds a ball whose foot stands across the net's pole from the edge. A net with a pole
+  is therefore read as it stands where a foot is more than a quarter of the way round from the edge's point (`over_a_pole`). The quarter
+  is chosen, not derived. Held by `a_band_that_cuts_beside_a_sphere_s_pole_is_found_on_its_net_too`, refused as `Folds` without it.
+- **Measured** (8 seams x 12 sizes, Sample, import check): nets 74 to 83 of 96, none lost; the plain body 89 before and after, the same places.
+  The pin d917cbe37f refuses each net refused before this change as `TooLarge`.
+- **Still refused:** 13 nets. Seven are refused on the plain body too (135 and 225 r 6, 7 and 10.04; 45 r 10.04: row `PF8471`). Six have the seam at 30
+  degrees (r 6, 6.5, 7, 7.5, 9, 9.5): there only the bar's wall is a net, the twin leaves the sphere exact, and the edge's plane at the
+  sphere's vertex holds a farther ball that touches both faces, which the joint takes for the round's. Taking only the ball grown from the edge
+  cures those tested (6.5 and 7) but refuses other places of the plain body, so it goes with `PF8471`'s rule.
+- Tests: `the_nurbs_twin_s_round_is_followed_over_the_sphere_s_seam`. sampled: none new (a link traced on an unrolled net is sampled as before;
+  more links are). retries: none new (the second foot search over a seam is PF7410's, now at each step of the march). pin-shape: none.
