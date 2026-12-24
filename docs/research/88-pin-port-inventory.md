@@ -152841,6 +152841,17 @@ pin-shape: none.
   main then this (12-23, Sample): 0.247 / 1.117 / 6.343 G, 0.893 / 4.352 / 29.132 G. Every knot is found along the path and the
   sections are laid twice more; the rail's spans are made again at each station, which is the part that grows with the square.
   The pin is not measured there.
+- Cost on main with PF7602 (12-24), Sample, sweep alone: this section's stations cost 3.648 G at 134 bends in a half turn, 2.7
+  times the pin. Three things were made cheaper, no station, proof or value changed (`Brep::content_hash` is the same before and
+  after on nine sweeps, Sample, and on the 134 bends in Prove): a span's hodograph is made once for all the places its length is
+  read at, and spans of degree 3 and less are read in arrays of their own size
+  (`a_span_of_low_degree_is_read_with_the_same_sums`); a loft asks of all its sections whether a weight's kink is shared only
+  where the kink is not the one the section before had; `lies_back` grows each section's box once.
+  Before / after / pin bce254529d: 134 bends 3.648 / 1.880 / 1.365 G; 36 bends 1.358 / 0.766 / 1.289; 9 bends 0.834 / 0.447 /
+  0.965; 300 bends 6.099 / 3.163 / 1.761; left and right, 72 bends 2.832 / 1.415 / 2.473, 144 5.363 / 2.479 / 2.524, 288 12.144 /
+  4.855 / 1.696; a disc leaning 70 by a rail 0.957 / 0.860 / 1.377; a rail of 400 legs 4.385 / 2.186, the pin not measured.
+  Still over twice the pin: 288 bends, 2.9 times (5345 stations; main was 3.2 times). The pin takes no station for a joint and
+  reads nothing there: the joints' stations are what hold the walls to the zone (PF7343).
 
 ## PF6917 as built (12-22): a leaning sweep that folds is refused
 

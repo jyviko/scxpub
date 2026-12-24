@@ -84,12 +84,38 @@ fn h_lerp(a: H, b: H, t: f64) -> H {
 
 /// The point at `x` of the Bezier over homogeneous `c` (de Casteljau, in place: no
 /// allocation, the same sums as level by level). At most [`MAX_BEZIER_CTRL`] points are read.
+// perf: a path's length reads this some fifty times a point found on it: the degrees paths
+// mostly have are read in arrays of their own size (PF6801), with the same sums.
 fn h_point(c: &[H], x: f64) -> H {
-    let mut work = [[0.0; 4]; MAX_BEZIER_CTRL];
-    let n = c.len().min(MAX_BEZIER_CTRL);
-    if let (Some(dst), Some(src)) = (work.get_mut(..n), c.get(..n)) {
-        dst.copy_from_slice(src);
+    match *c {
+        [] => [0.0; 4],
+        [a] => a,
+        [a, b] => casteljau([a, b], x),
+        [a, b, c] => casteljau([a, b, c], x),
+        [a, b, c, d] => casteljau([a, b, c, d], x),
+        _ => {
+            let mut work = [[0.0; 4]; MAX_BEZIER_CTRL];
+            let n = c.len().min(MAX_BEZIER_CTRL);
+            if let (Some(dst), Some(src)) = (work.get_mut(..n), c.get(..n)) {
+                dst.copy_from_slice(src);
+            }
+            levels(&mut work, n, x);
+            let [first, ..] = work;
+            first
+        }
     }
+}
+
+/// [`h_point`] over `N` points.
+fn casteljau<const N: usize>(mut work: [H; N], x: f64) -> H {
+    levels(&mut work, N, x);
+    work.first().copied().unwrap_or([0.0; 4])
+}
+
+/// De Casteljau's levels at `x` on the first `n` points of `work`, the last level's point
+/// left first.
+#[inline]
+fn levels(work: &mut [H], n: usize, x: f64) {
     for len in (1..n).rev() {
         for i in 0..len {
             if let (Some(&a), Some(&b)) = (work.get(i), work.get(i + 1))
@@ -99,8 +125,6 @@ fn h_point(c: &[H], x: f64) -> H {
             }
         }
     }
-    let [first, ..] = work;
-    first
 }
 
 /// The hodograph of the Bezier over homogeneous `c` (its derivative's control points,
@@ -129,6 +153,38 @@ fn xyz(h: H) -> Vec3 {
 pub struct SpaceBezier {
     n: u8,
     p: [H; MAX_BEZIER_CTRL],
+}
+
+/// The derivative of a [`SpaceBezier`], its hodograph made once.
+struct Velocity<'a> {
+    /// The span's control points.
+    c: &'a [H],
+    hodograph: [H; MAX_BEZIER_CTRL],
+    /// How many points the hodograph has.
+    k: usize,
+}
+
+impl Velocity<'_> {
+    /// The derivative at `x`: the quotient rule on the homogeneous curve and its hodograph.
+    fn at(&self, x: f64) -> Option<Vec3> {
+        let hodograph = self.hodograph.get(..self.k).unwrap_or(&[]);
+        let (h, d) = (h_point(self.c, x), h_point(hodograph, x));
+        (h[3].abs() > f64::MIN_POSITIVE)
+            .then(|| (xyz(d) * h[3] - xyz(h) * d[3]) * (1.0 / (h[3] * h[3])))
+            .filter(|v| v.is_finite())
+    }
+
+    fn speed(&self, x: f64) -> Option<f64> {
+        self.at(x).map(Vec3::length)
+    }
+
+    /// The length from `a` to `b` (8-point Gauss-Legendre).
+    fn length_between(&self, a: f64, b: f64) -> Option<f64> {
+        let (mid, half) = (0.5 * (a + b), 0.5 * (b - a));
+        GAUSS_8.iter().try_fold(0.0, |sum, (x, w)| {
+            Some(sum + w * half * self.speed(mid + half * x)?)
+        })
+    }
 }
 
 impl SpaceBezier {
@@ -198,12 +254,14 @@ impl SpaceBezier {
     /// The derivative at `x`: the quotient rule on the homogeneous curve and its hodograph.
     #[must_use]
     pub fn derivative(&self, x: f64) -> Option<Vec3> {
+        self.velocity().at(x)
+    }
+
+    /// Its derivative, to be read at many places.
+    fn velocity(&self) -> Velocity<'_> {
         let c = self.ctrl();
         let (hodograph, k) = h_hodograph(c);
-        let (h, d) = (h_point(c, x), h_point(hodograph.get(..k).unwrap_or(&[]), x));
-        (h[3].abs() > f64::MIN_POSITIVE)
-            .then(|| (xyz(d) * h[3] - xyz(h) * d[3]) * (1.0 / (h[3] * h[3])))
-            .filter(|v| v.is_finite())
+        Velocity { c, hodograph, k }
     }
 
     /// The curvature vector at `x` (the unit tangent's rate of turn per unit of length,
@@ -310,23 +368,12 @@ impl SpaceBezier {
         Self::new(&ctrl)
     }
 
-    fn speed(&self, x: f64) -> Option<f64> {
-        self.derivative(x).map(Vec3::length)
-    }
-
-    /// The length from `a` to `b` (8-point Gauss-Legendre).
-    fn length_between(&self, a: f64, b: f64) -> Option<f64> {
-        let (mid, half) = (0.5 * (a + b), 0.5 * (b - a));
-        GAUSS_8.iter().try_fold(0.0, |sum, (x, w)| {
-            Some(sum + w * half * self.speed(mid + half * x)?)
-        })
-    }
-
     /// The length before each of the pieces, and the whole length last: the table
     /// [`SpaceBezier::length_to_in`] and [`SpaceBezier::param_along_in`] read, made once by a
     /// caller that reads many points of one span.
     #[must_use]
     pub fn arc_table(&self) -> Option<ArcTable> {
+        let velocity = self.velocity();
         let mut out = [0.0; LENGTH_PIECES + 1];
         for i in 0..LENGTH_PIECES {
             let (a, b) = (
@@ -334,7 +381,7 @@ impl SpaceBezier {
                 (i + 1) as f64 / LENGTH_PIECES as f64,
             );
             let before = *out.get(i)?;
-            *out.get_mut(i + 1)? = before + self.length_between(a, b)?;
+            *out.get_mut(i + 1)? = before + velocity.length_between(a, b)?;
         }
         out.last()
             .is_some_and(|t| t.is_finite())
@@ -373,7 +420,7 @@ impl SpaceBezier {
         let x = x.clamp(0.0, 1.0);
         let k = ((x * LENGTH_PIECES as f64).floor() as usize).min(LENGTH_PIECES - 1);
         let a = k as f64 / LENGTH_PIECES as f64;
-        Some(table.0.get(k)? + self.length_between(a, x)?)
+        Some(table.0.get(k)? + self.velocity().length_between(a, x)?)
     }
 
     /// The parameter of the point `f` (0 to 1) of the way along the span by length (its
@@ -404,16 +451,17 @@ impl SpaceBezier {
             0.5
         };
         let mut x = lo + (hi - lo) * share;
+        let velocity = self.velocity();
         // perf: Newton converges in about five steps where halving took sixty (PF4917); the
         // cap keeps the halving's own count of steps
         for _ in 0..60 {
-            let gap = before + self.length_between(a, x)? - want;
+            let gap = before + velocity.length_between(a, x)? - want;
             if gap < 0.0 {
                 lo = x;
             } else {
                 hi = x;
             }
-            let speed = self.speed(x)?;
+            let speed = velocity.speed(x)?;
             let step = x - gap / speed;
             let next = if speed > 0.0 && step > lo && step < hi {
                 step
@@ -1362,7 +1410,7 @@ mod tests {
         let (mut lo, mut hi) = (a, (k + 1) as f64 / LENGTH_PIECES as f64);
         for _ in 0..60 {
             let x = 0.5 * (lo + hi);
-            if before + b.length_between(a, x).expect("evaluates") < want {
+            if before + b.velocity().length_between(a, x).expect("evaluates") < want {
                 lo = x;
             } else {
                 hi = x;
@@ -1425,13 +1473,38 @@ mod tests {
                 // halving stops 1e-20 short of 0 at f = 0, where Newton lands on 0), widened
                 // where the span is slow: the length is summed to an ulp of the whole, so a
                 // root is only pinned to that over the speed there.
-                let slow =
-                    table.whole() / b.speed(halved).expect("evaluates").max(f64::MIN_POSITIVE);
+                let slow = table.whole()
+                    / b.velocity()
+                        .speed(halved)
+                        .expect("evaluates")
+                        .max(f64::MIN_POSITIVE);
                 let ulps = (newton - halved).abs() / (f64::EPSILON * slow.max(1.0));
                 worst = worst.max(ulps);
                 assert!(ulps <= 8.0, "{b:?} at {f}: {newton} vs {halved}");
             }
         }
         assert!(worst <= 8.0, "{worst}");
+    }
+
+    /// A point read in an array of its degree's own size is the one read in the largest
+    /// degree's, bit for bit.
+    #[test]
+    fn a_span_of_low_degree_is_read_with_the_same_sums() {
+        let ctrl: [H; 4] = [
+            [0.1, -0.7, 3.3, 1.0],
+            [1.0 / 3.0, 0.9, 1e-3, 0.7],
+            [5.7, 2.2, -1.9, 1.3],
+            [1e3, 0.3, 0.6, 0.9],
+        ];
+        for n in 1..=4 {
+            let c = &ctrl[..n];
+            for i in 0..=1000 {
+                let x = f64::from(i) / 1000.0;
+                let mut work = [[0.0; 4]; MAX_BEZIER_CTRL];
+                work[..n].copy_from_slice(c);
+                levels(&mut work, n, x);
+                assert_eq!(h_point(c, x).map(f64::to_bits), work[0].map(f64::to_bits));
+            }
+        }
     }
 }
