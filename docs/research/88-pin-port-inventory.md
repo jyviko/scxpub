@@ -152564,6 +152564,44 @@ stations, so that was square in them at each place. PF7656 leaves out the spans 
 - slow-downs: a product per piece where one product was halved; a joint decided whole costs what it did.
 - sampled: none. retries: none. pin-shape: none.
 
+## PF6851 as built (12-24): every recorded form-twin call answers for itself, and a wrong size needs its row
+
+- The pass runs only on branches with `form-twin` in the name, so its count files (last blessed 12-16) were compared with nothing
+  that was merged. It is run once with each repin cycle (every 8 hours), not on merge gates, for its cost.
+- **A twin measured at the wrong size fails unless a `# differs PFnnnn: key...` line of the count file names its row**, whatever is
+  recorded of the call: a refusal or an undecided pair, which `differs` outranks; an earlier wrong size; or no line. An invalid twin
+  says when its size is off as well, and needs its row too. A twin that cannot be measured beside a clean base lands `invalid unmeasured`,
+  not `differs`. Where the base itself fails Full its measure refuses too, and the call lands `held unmeasured`: eleven records say so (ten
+  Booleans, one fillet). Neither line gives leave for a later measured miss.
+- **A stop past the time limit does not hide a wrong size.** The limit's flag used to replace any outcome with `stopped`, also one
+  set during the measurement or after it, so a measured miss could land at rank 0, pass and be written down. It now keeps its outcome and
+  rank, with the limit said after it (`settled`). A call stopped with no wrong size measured is `stopped` as before.
+- **The rewrite is refused the same calls** (`rewritten`). It used to return before the comparison, so a wrong size could be written
+  down unseen and be its own excuse from then on.
+- The calls named and the calls recorded at a wrong size are the same calls: a unit test on the files, run by every branch, so a call
+  that is right again loses its name.
+- Both count files are written from a whole pass of 3789 calls on main 3d3daf602f. PF7566's and PF7719's slices landed after it, so the next
+  pass may find calls of theirs higher than recorded. A recorded call that lands lower keeps its line, so
+  the pass is red on it until its row is done: the 63 Booleans of PF7719, `pt-8d024e2f5657e09f#0` (PF7563), and the two of PF7781 (`pt-0306bd48717f6a96#0`, `pt-d88191b2839ef5f6#0`). Not recorded, so
+  red too: `20176-..-r1-998#8` (PF7567). Lines that landed higher are raised, but for `pt-bdd8623b76c434cb#0`: it is held after 237 s of the 300 s limit, so it keeps `stopped`.
+- 73 calls are named: 58 fillets (PF6008, PF6876, PF6877, PF7566, PF7576, PF7720, PF7782, PF7785) and 15 Booleans (PF4788, PF7786). The twins of
+  PF7379 are held and have no name. Five that built at a wrong area now refuse (PF7781), and one at a wrong volume (PF7783); they are recorded so.
+- The pass compared only the calls that gave a line, so one whose input was gone or whose base run no longer built left without a
+  word. Now every shard checks that each recorded key is an input of the pass, and answers for the recorded calls among the inputs
+  it was given, before any is skipped. A call may give no line only when `form_twin_retired.txt` names it with its row and reason; it
+  keeps its count line, and leaves that file when it gives a line again. On a merge gate no keys may be chosen and nothing is blessed.
+- Retired: `pt-6f3a7fc59b261c24#0`. Its base, the open shaft's chamfer of 0.977417, is refused `blend_too_large` since PF2971. The pin
+  builds 2079.133556 there because the shaft's seam splits the edge at its peak; with the seam turned off the edge both refuse it
+  (docs/12 `chamfer-wedge-at-link-middle`, second input).
+- tests: `a_recorded_call_without_an_input_fails`, `a_recorded_call_that_gives_no_line_fails_in_its_shard`,
+  `a_retired_call_may_give_no_line_and_does_not_come_back_unseen`, `a_lower_line_or_a_new_failure_is_worse`,
+  `the_shards_cover_every_input_once`, `a_wrong_size_needs_its_row_whatever_was_recorded`,
+  `a_late_stop_keeps_a_measured_wrong_size`, `a_judged_call_stopped_late_keeps_its_wrong_size`,
+  `a_named_row_is_for_its_own_call`, `a_rewrite_keeps_every_recorded_call`, `a_merge_gate_neither_chooses_keys_nor_blesses`, `the_count_and_retired_files_read`.
+- Not guarded: face and edge counts of a held call, a change of cause within one rank, and improvements, which the
+  pass accepts without writing them down.
+- sampled: none. retries: none. slow-downs: none; the pass keeps its ten runners, on branches that ask for it.
+
 
 ## PF7023 as built (2026-12-22): a curved edge leaving a corner beside a face is cut where it crosses the face
 
