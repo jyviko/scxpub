@@ -7371,7 +7371,7 @@ fn traced_as<'s>(
     if matches!(*read.0, Surface::Procedural(_)) {
         return Err(BooleanError::Unsupported(BooleanUnsupported::Nurbs {
             operand: o.side.operand(),
-            at: scx_brep::Entity::Face(o.face.id()),
+            at: Entity::Face(o.face.id()),
             site: crate::error::NurbsSite::Traced,
         }));
     }

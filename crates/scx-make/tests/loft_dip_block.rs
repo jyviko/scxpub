@@ -297,7 +297,7 @@ fn a_loft_touching_a_blocks_face_at_two_corners_shares_both_points_with_it() {
 
 /// A loft whose one base side is an arc leaving the corner `(-10, -10, 0)` along the block's
 /// face, inside the block past it: the two touch at that corner alone, to second order along
-/// the arc.
+/// the arc, and the difference holds it as one vertex of both.
 #[test]
 fn a_loft_leaving_its_corner_along_a_blocks_face_is_never_left_touching_it() {
     let corners =
@@ -339,11 +339,23 @@ fn a_loft_leaving_its_corner_along_a_blocks_face_is_never_left_touching_it() {
         let mut scratch = Scratch::new();
         let stop = Stop::new();
         let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-        let got = boolean(&block, &body, BooleanOp::Subtract, &mut cx).map(|d| d.body);
-        println!("{proofs:?}: {:?}", got.as_ref().map(volume));
-        if let Ok(out) = &got {
-            let full = scx_check::check(out, &mut cx, scx_check::Scope::Full).unwrap();
-            panic!("{:?} {:?}", full.list, full.undecided);
-        }
+        let out = boolean(&block, &body, BooleanOp::Subtract, &mut cx)
+            .unwrap_or_else(|e| panic!("{proofs:?}: {e:?}"))
+            .body;
+        let full = scx_check::check(&out, &mut cx, scx_check::Scope::Full).unwrap();
+        assert!(
+            full.list.is_empty() && full.undecided.is_empty(),
+            "{proofs:?}: {:?} {:?}",
+            full.list,
+            full.undecided
+        );
+        let at = Point3::new(-10.0, -10.0, 0.0);
+        let there = out.vertices().filter(|v| v.point().distance(at) < 1e-6);
+        assert_eq!(there.count(), 1, "{proofs:?}");
+        let (got, want) = (volume(&out), 128_000.0 - volume(&body));
+        assert!(
+            (got - want).abs() <= 1e-8 * want,
+            "{proofs:?}: {got} {want}"
+        );
     }
 }

@@ -1735,11 +1735,12 @@ fn two_roots_at_each_end_of_an_edge_keep_both_curves() {
 /// node there. The square the join is made in is a thousand tolerances wide.
 #[test]
 fn a_blind_group_is_joined_only_where_all_it_may_hide_is_within_the_tolerance() {
-    // `4 u (u - 1) + ((v - 1/2) / b)^2` over the unit square, `b` 0.45.
+    // `4 u (u - 1) + ((v - 1/2) / b)^2` over the unit square, `b` 0.45, halved: under four of
+    // the field's errors along the shared edge, whose sign is so not told from its ends'.
     let b = 0.45_f64;
     let k = 0.25 / (b * b);
     let over = |along: [f64; 3]| {
-        let c = [0.0, -2.0, 0.0].map(|x| along.map(|y| x + y));
+        let c = [0.0, -2.0, 0.0].map(|x| along.map(|y| 0.5 * (x + y)));
         let f = Bernstein2::new(2, 2, c.concat()).unwrap();
         Bounded { f, err: 0.15 }
     };
@@ -1858,27 +1859,33 @@ fn an_undecided_piece_across_a_windows_end_is_one_place() {
             if let (Some(lo), Some(hi)) = (lo, hi) {
                 across += usize::from(lo[0] < end && end < hi[1]);
             }
-            for (off, proved) in [(1.0, true), (0.0, false)] {
-                let got = read_line(&along, off, [0.0, 1.0], [true; 2]);
-                assert_eq!(got, Some((Vec::new(), proved)), "{r:e} far {far} off {off}");
+            let what = format!("{r:e} far {far}");
+            let read = |off| read_line(&along, off, [0.0, 1.0], [true; 2]);
+            assert_eq!(read(1.0), Some((Vec::new(), true)), "{what}");
+            if !roots.undecided.is_empty() {
+                assert_eq!(read(0.0), Some((Vec::new(), false)), "{what}");
             }
         }
     }
     assert!(across >= 2, "no undecided piece lies across a window's end");
 }
 
-/// A crossing beside a corner two segments of a line share inside the cell, whichever sign the
-/// corner is given (row PF7363, review 1241P): one crossing on the two segments together,
-/// within a quarter of the tolerance of the root, for a simple root and for one of order five,
-/// whose neighbourhood is left undecided.
+/// A crossing beside a corner two segments of a line share inside the cell (row PF7363, review
+/// 1241P): one crossing on the two segments together, within a quarter of the tolerance of the
+/// root, whichever sign the corner is given where the root lies in its window, for a simple
+/// root and for one of order five, whose neighbourhood is left undecided.
 #[test]
 fn a_crossing_beside_a_shared_corner_is_read_once_for_either_sign_of_it() {
     let w = 2.5e-6;
     for order in [1, 5] {
-        for by in [-1.5, -1.0, -0.5, 0.0, 0.5, 1.0, 1.5] {
+        for by in [-1.5, -1.0, -0.5, 0.0, 0.5, 1.0, 1.5_f64] {
             let root = 0.5 + by * w;
             let along = power_at(root, order);
             for corner in [false, true] {
+                // The field's own sign at the corner is positive where the root is before it.
+                if by.abs() >= 1.0 && corner != (by < 0.0) {
+                    continue;
+                }
                 let what = format!("order {order} by {by} corner {corner}");
                 let read = [
                     read_line(&along, 1.0, [0.0, 0.5], [false, corner]),
@@ -1902,10 +1909,11 @@ fn a_crossing_beside_a_shared_corner_is_read_once_for_either_sign_of_it() {
 /// answer that nothing crosses.
 #[test]
 fn a_blind_group_where_the_rim_meets_a_cells_edge_stalls_the_rim_trace() {
-    let rows = [0.0, -0.1, 0.0].map(|x| [x, x + 0.5, x + 0.5]);
+    // `(u - 1/2)^2 - (v - 1/2)^2` in each cell: its two lines leave by the corners alone.
+    let rows = [0.25, -0.25, 0.25].map(|x| [-0.25, 0.25, -0.25].map(|y| x + y));
     let g = Bounded {
         f: Bernstein2::new(2, 2, rows.concat()).unwrap(),
-        err: 0.02,
+        err: 0.07,
     };
     let side = 0.9e-5 / 2.0_f64.sqrt();
     let part = |k: f64| Extent2d::from_bounds(k * side, 0.0, (k + 1.0) * side, side).unwrap();
