@@ -23,7 +23,8 @@ use std::collections::BTreeSet;
 use scx_boolean::{BooleanError, BooleanRefusal, Cut, CutRefusal, NoItems, imprint_curves};
 use scx_brep::op::{Cx, Done, Report};
 use scx_brep::{
-    Brep, Edge, EdgeId, EdgeShape, FaceId, FitCause, Origin, Origins, PcurveWriteError, VertexId,
+    Brep, Edge, EdgeId, EdgeShape, FaceId, FitCause, Merge, Origin, Origins, PcurveWriteError,
+    VertexId,
 };
 use scx_curve::{Circle, Curve};
 use scx_num::budget::Budget;
@@ -34,6 +35,7 @@ use scx_num::vector3d::Point3;
 use scx_surface::{Surface, Torus};
 
 use super::GrooveTipError;
+use super::host::carried;
 
 /// A seam of the part's host: its edge, and the curve over the stretch it has there.
 struct Seam {
@@ -101,16 +103,18 @@ fn seated(
     Ok(Some(Done::new(out, changes, report)))
 }
 
-/// Whether two curves are one circle, wherever each starts and whichever way it runs.
-fn one_circle(a: &Curve, b: &Curve) -> bool {
+/// Whether two curves are one circle, wherever each starts and whichever way it runs: to the
+/// rounding of its place in the world, and never by more than a quarter of the `zone`. Farther
+/// out than that rounding allows, two circles are not told to be one.
+fn one_circle(a: &Curve, b: &Curve, zone: f64) -> bool {
     let (Curve::Circle(c), Curve::Circle(d)) = (a, b) else {
         return a == b;
     };
     let (r, z) = (c.radius().mm(), c.frame().z().as_vec());
-    let near = 1e-14 * (r + c.frame().origin().to_vec().length());
+    let near = (1e-14 * (r + c.frame().origin().to_vec().length())).min(0.25 * zone);
     (r - d.radius().mm()).abs() <= near
         && c.frame().origin().distance(d.frame().origin()) <= near
-        && z.cross(d.frame().z().as_vec()).length() <= 1e-14
+        && r * z.cross(d.frame().z().as_vec()).length() <= near
 }
 
 /// Whether both sides of `e` are the host's.
@@ -141,9 +145,12 @@ fn seams(part: &Brep, host: &Surface) -> Vec<Seam> {
 
 /// The edges of `body` that cut the host's face along no seam of the part's.
 fn stand_ins(body: &Brep, host: &Surface, own: &[Seam]) -> Vec<EdgeId> {
+    let zone = body.resolution().zone().mm();
     cuts(body, host)
         .filter(|e| match e.shape() {
-            EdgeShape::Curve { curve, .. } => !own.iter().any(|s| one_circle(&s.curve, curve)),
+            EdgeShape::Curve { curve, .. } => {
+                !own.iter().any(|s| one_circle(&s.curve, curve, zone))
+            }
             EdgeShape::Collapsed => false,
         })
         .map(Edge::id)
@@ -162,25 +169,40 @@ fn angle(c: &Circle, p: Point3) -> f64 {
     }
 }
 
+/// The stretches an edge on `curve` over `interval` takes up in the angle of `seam`, a circle, the
+/// two turns of it that can meet the stretch `seam` is written over; `None` where the edge is not
+/// on that circle. The same whichever way the edge runs and wherever its own angle starts.
+fn along(seam: &Seam, curve: &Curve, interval: &Extent1d, zone: f64) -> Option<[[f64; 2]; 2]> {
+    let (Curve::Circle(c), true) = (&seam.curve, one_circle(&seam.curve, curve, zone)) else {
+        return None;
+    };
+    let half = interval.length() / 2.0;
+    let start = angle(c, curve.point(interval.min() + half)) - half;
+    // as many turns on as the seam's stretch is written, and the turn before
+    let start = start - ((start - seam.over.min()) / TAU).floor() * TAU;
+    Some([start, start - TAU].map(|a| [a, a + 2.0 * half]))
+}
+
+/// How much of `seam` (in its circle's angle) an edge on `curve` over `interval` lies on.
+fn shared(seam: &Seam, curve: &Curve, interval: &Extent1d, zone: f64) -> f64 {
+    along(seam, curve, interval, zone).map_or(0.0, |turns| {
+        turns
+            .iter()
+            .map(|[a, b]| (b.min(seam.over.max()) - a.max(seam.over.min())).max(0.0))
+            .sum()
+    })
+}
+
 /// The stretches of `seam`, a circle, that no edge of `body` on it covers, each longer than `least`
 /// (in the circle's angle).
 fn missing(body: &Brep, seam: &Seam, least: f64) -> Vec<Extent1d> {
+    let zone = body.resolution().zone().mm();
     let mut left = vec![[seam.over.min(), seam.over.max()]];
     for e in body.edges() {
         let EdgeShape::Curve { curve, interval } = e.shape() else {
             continue;
         };
-        let (Curve::Circle(c), true) = (&seam.curve, one_circle(&seam.curve, curve)) else {
-            continue;
-        };
-        // the arc in the seam's own angle, from the end the seam's way comes to first
-        let half = interval.length() / 2.0;
-        let mid = angle(c, curve.point(interval.min() + half));
-        let start = mid - half;
-        // and as many turns on as the seam's stretch is written
-        let turn = ((start - seam.over.min()) / TAU).floor() * TAU;
-        for by in [turn, turn + TAU] {
-            let [a, b] = [start - by, start - by + 2.0 * half];
+        for [a, b] in along(seam, curve, interval, zone).into_iter().flatten() {
             left = left
                 .into_iter()
                 .flat_map(|[lo, hi]| [[lo, hi.min(a)], [lo.max(b), hi]])
@@ -191,6 +213,14 @@ fn missing(body: &Brep, seam: &Seam, least: f64) -> Vec<Extent1d> {
     left.into_iter()
         .filter_map(|[lo, hi]| Extent1d::new(lo, hi))
         .collect()
+}
+
+/// `done` and then `next`, what `done` warned of told on what it became.
+fn after(done: Option<Done<NoItems>>, next: Done<NoItems>) -> Done<NoItems> {
+    let Some(mut done) = done else { return next };
+    let said = core::mem::take(&mut done.report.warnings);
+    done.report.warnings = carried(&said, None, &next.changes, &next.body);
+    done.then(next)
 }
 
 /// What putting the host's seams back did to the united body, as one edit of it; `None` where
@@ -246,10 +276,7 @@ pub(super) fn put_back(
             });
             match made {
                 Ok(i) => {
-                    done = Some(match done.take() {
-                        Some(d) => d.then(i.done),
-                        None => i.done,
-                    });
+                    done = Some(after(done.take(), i.done));
                 }
                 // that stretch of the seam lies in what the bevels took, or on another face
                 Err(BooleanError::Refused(BooleanRefusal::Cut(CutRefusal::Misses(_)))) => {}
@@ -259,10 +286,7 @@ pub(super) fn put_back(
     }
     let body = done.as_ref().map_or(united, |d| &d.body);
     let out = taken_out(body, host, &own, budget, cx)?;
-    Ok(Some(match done.take() {
-        Some(d) => d.then(out),
-        None => out,
-    }))
+    Ok(Some(after(done, out)))
 }
 
 /// `body` without the cuts that stand in for the host's seams, the lines they ended in joined.
@@ -337,36 +361,162 @@ fn taken_out(
     Ok(Done::new(out, changes, report))
 }
 
-/// Names the seams put back: each new edge of `done`, against the `part`, on a seam's curve comes
-/// of that seam, and each new vertex where one of the seams ended comes of that end.
-pub(super) fn name(part: &Brep, host: &Surface, done: &mut Done<NoItems>) {
+/// Names the seams put back: each new edge of `done`, against the `part`, on a seam's circle comes
+/// of every seam edge there it lies along, and each new vertex where one of the seams ended comes
+/// of that end. An edge of the part that kept its id and now runs on over another one's stretch
+/// took that one in.
+///
+/// # Errors
+///
+/// [`GrooveTipError::Seam`] where an edge that kept its id runs over only some of another one's
+/// stretch: whether that one is gone or in pieces is not told by either.
+pub(super) fn name(
+    part: &Brep,
+    host: &Surface,
+    done: &mut Done<NoItems>,
+) -> Result<(), GrooveTipError> {
     let own = seams(part, host);
+    let zone = part.resolution().zone().mm();
+    let least = |s: &Seam| match &s.curve {
+        Curve::Circle(c) => zone / c.radius().mm(),
+        _ => 0.0,
+    };
     let add = |from: &mut Origins, o: Origin| {
         if !from.contains(o) {
             *from = Origins::new(from.iter().copied().chain([o]).collect());
         }
     };
-    for (e, from) in &mut done.changes.edges.created {
-        let on = done.body.edge(*e).and_then(|e| match e.shape() {
-            EdgeShape::Curve { curve, .. } => own.iter().find(|s| one_circle(&s.curve, curve)),
-            EdgeShape::Collapsed => None,
-        });
-        if let Some(s) = on {
+    // the seams an edge of the result lies along
+    let under = |e: Edge<'_>| -> Vec<&Seam> {
+        let EdgeShape::Curve { curve, interval } = e.shape() else {
+            return Vec::new();
+        };
+        own.iter()
+            .filter(|s| shared(s, curve, interval, zone) > least(s))
+            .collect()
+    };
+    let edges = &mut done.changes.edges;
+    for (e, from) in &mut edges.created {
+        for s in done.body.edge(*e).into_iter().flat_map(under) {
             add(from, Origin::Edge(s.edge));
         }
     }
-    let zone = part.resolution().zone().mm();
-    let ends: Vec<_> = own
+    let made: BTreeSet<EdgeId> = edges.created.iter().map(|c| c.0).collect();
+    for e in done.body.edges().filter(|e| !made.contains(&e.id())) {
+        for s in under(e) {
+            if s.edge == e.id() || !edges.removed.contains(&s.edge) {
+                continue;
+            }
+            let EdgeShape::Curve { curve, interval } = e.shape() else {
+                continue;
+            };
+            if shared(s, curve, interval, zone) < s.over.length() - least(s) {
+                return Err(GrooveTipError::Seam);
+            }
+            edges.removed.retain(|&x| x != s.edge);
+            match edges.merged.iter_mut().find(|m| m.survivor == e.id()) {
+                Some(m) => {
+                    m.absorbed.push(s.edge);
+                    m.absorbed.sort_unstable();
+                }
+                None => edges.merged.push(Merge {
+                    survivor: e.id(),
+                    absorbed: vec![s.edge],
+                    taken: Vec::new(),
+                }),
+            }
+        }
+    }
+    edges.merged.sort_by_key(|m| m.survivor);
+    let ends: BTreeSet<VertexId> = own
         .iter()
         .filter_map(|s| part.edge(s.edge))
-        .flat_map(|e| [e.start(), e.end()])
+        .flat_map(|e| [e.start().id(), e.end().id()])
         .collect();
     for (v, from) in &mut done.changes.vertices.created {
         let Some(p) = done.body.vertex(*v).map(scx_brep::Vertex::point) else {
             continue;
         };
-        if let Some(w) = ends.iter().find(|w| w.point().distance(p) <= zone) {
-            add(from, Origin::Vertex(w.id()));
+        for w in ends.iter().filter_map(|&w| part.vertex(w)) {
+            if w.point().distance(p) <= zone {
+                add(from, Origin::Vertex(w.id()));
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use core::f64::consts::PI;
+
+    use scx_num::frame::Frame;
+    use scx_num::units::Length;
+    use scx_num::vector3d::Vec3;
+
+    use super::*;
+
+    fn circle(at: Point3, z: Vec3, x: Vec3, sense: Sense) -> Curve {
+        let frame = Frame::new(at, z, x).unwrap();
+        Curve::Circle(Circle::new(frame, Length::from_mm(10.0), sense).unwrap())
+    }
+
+    /// A circle in two seams, `[0, PI]` and `[PI, 2 PI]`: an arc is on the half it lies on, and on both
+    /// where it crosses between them, whichever way its own circle runs and starts.
+    #[test]
+    fn an_arc_is_on_the_seams_it_lies_along() {
+        let zone = 1e-5;
+        let c = circle(Point3::ORIGIN, Vec3::Z, Vec3::X, Sense::Forward);
+        let half = |lo, hi| Seam {
+            edge: EdgeId::from_raw(0),
+            curve: c.clone(),
+            over: Extent1d::new(lo, hi).unwrap(),
+        };
+        let halves = [half(0.0, PI), half(PI, TAU)];
+        let ways = [
+            circle(Point3::ORIGIN, Vec3::Z, Vec3::X, Sense::Forward),
+            circle(Point3::ORIGIN, Vec3::Z, Vec3::Y, Sense::Forward),
+            circle(Point3::ORIGIN, Vec3::Z, Vec3::X, Sense::Reversed),
+            circle(Point3::ORIGIN, -Vec3::Z, Vec3::Y, Sense::Forward),
+        ];
+        let Curve::Circle(first) = &c else {
+            unreachable!()
+        };
+        for way in &ways {
+            for (lo, hi, want) in [
+                (0.5, 1.5, [1.0, 0.0]),
+                (4.0, 5.0, [0.0, 1.0]),
+                (3.0, 3.5, [PI - 3.0, 3.5 - PI]),
+                (6.0, 7.0, [7.0 - TAU, TAU - 6.0]),
+                (0.25, 0.25 + TAU, [PI, PI]),
+            ] {
+                let Curve::Circle(d) = way else {
+                    unreachable!()
+                };
+                // the same arc in this circle's own angle
+                let mid = angle(d, first.point(0.5 * (lo + hi)));
+                let over = Extent1d::new(mid - 0.5 * (hi - lo), mid + 0.5 * (hi - lo)).unwrap();
+                for (s, want) in halves.iter().zip(want) {
+                    let got = shared(s, way, &over, zone);
+                    assert!(
+                        (got - want).abs() < 1e-12,
+                        "{way:?} {lo} {hi}: {got} {want}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// Two circles a zone apart are never one, however far out they lie.
+    #[test]
+    fn circles_a_zone_apart_are_two_anywhere() {
+        let zone = 1e-5;
+        for far in [0.0, 1e3, 1e9] {
+            let at = |dz| circle(Point3::new(far, 0.0, dz), Vec3::Z, Vec3::X, Sense::Forward);
+            assert!(one_circle(&at(0.0), &at(0.0), zone), "{far}");
+            assert!(!one_circle(&at(0.0), &at(zone), zone), "{far}");
         }
     }
 }

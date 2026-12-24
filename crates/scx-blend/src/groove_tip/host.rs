@@ -62,8 +62,8 @@
 use scx_boolean::BooleanOp;
 use scx_brep::op::{Cx, Done, Report, Warning, settle};
 use scx_brep::{
-    Brep, Changes, EdgeId, EdgeShape, Entity, EntityChanges, FaceId, Operand, Origin, Tracked,
-    VertexId,
+    Brep, Changes, EdgeId, EdgeShape, Entity, EntityChanges, FaceId, Operand, Origin, RegionId,
+    Tracked, VertexId,
 };
 use scx_make::{MakeError, Span, block, extrude};
 use scx_num::budget::{Budget, Stop};
@@ -224,6 +224,8 @@ pub(super) fn option_f(
     let mut warnings = settle(&mut out, cx.scratch, mark);
     warnings.extend(said);
     warnings.extend(closures);
+    warnings.sort();
+    warnings.dedup();
     let report = Report::new(warnings, Vec::new(), Vec::new(), budget.used());
     Ok(Some(Blended::new(
         Done::new(out, changes, report),
@@ -456,11 +458,12 @@ impl Slit<'_> {
             .map_err(|e| refused(e, tip, cx))?;
         self.name_root(&united.body, &mut united.changes);
         // what each wall's chamfer said besides, on what its entities became
-        let mut said = carried(&one.report.warnings, None, &united.changes);
+        let mut said = carried(&one.report.warnings, None, &united.changes, &united.body);
         said.extend(carried(
             &other.report.warnings,
             Some(Operand::from_raw(1)),
             &united.changes,
+            &united.body,
         ));
         // and the union itself
         said.append(&mut united.report.warnings);
@@ -471,9 +474,10 @@ impl Slit<'_> {
         let seamed = super::host_seam::put_back(body, &done.body, host, budget, cx)
             .map_err(|e| refused(e, tip, cx))?;
         if let Some(seamed) = seamed {
-            said = carried(&said, None, &seamed.changes);
+            said = carried(&said, None, &seamed.changes, &seamed.body);
+            said.extend(seamed.report.warnings.iter().copied());
             done = done.then(seamed);
-            super::host_seam::name(body, host, &mut done);
+            super::host_seam::name(body, host, &mut done).map_err(|e| refused(e, tip, cx))?;
         }
         Ok(Some(Trimmed {
             done,
@@ -939,9 +943,15 @@ fn held(made: &MadeFace) -> bool {
 }
 
 /// `warnings` of one part, on what each one's entity became in the union with `changes`: the
-/// union's operand 0 (`None`), or the operand given. One whose entity did not reach the result
-/// is dropped with it.
-fn carried(warnings: &[Warning], from: Option<Operand>, changes: &Changes) -> Vec<Warning> {
+/// union's operand 0 (`None`), or the operand given, `out` its result. One on a face, an edge or a
+/// vertex that did not reach the result is dropped with it; one on a region or a shell the
+/// result does not have under that id is the whole body's, on the outside region.
+pub(super) fn carried(
+    warnings: &[Warning],
+    from: Option<Operand>,
+    changes: &Changes,
+    out: &Brep,
+) -> Vec<Warning> {
     fn became<I: Tracked>(k: &EntityChanges<I>, id: I, from: Option<Operand>) -> Vec<Entity> {
         let Some(from) = from else {
             return k.kept(id).into_iter().map(Into::into).collect();
@@ -966,7 +976,9 @@ fn carried(warnings: &[Warning], from: Option<Operand>, changes: &Changes) -> Ve
                 Entity::Face(f) => became(&changes.faces, f, from),
                 Entity::Edge(e) => became(&changes.edges, e, from),
                 Entity::Vertex(v) => became(&changes.vertices, v, from),
-                Entity::Region(_) | Entity::Shell(_) => Vec::new(),
+                Entity::Region(r) if from.is_none() && out.region(r).is_some() => vec![w.entity],
+                Entity::Shell(s) if from.is_none() && out.shell(s).is_some() => vec![w.entity],
+                Entity::Region(_) | Entity::Shell(_) => vec![Entity::Region(RegionId::OUTSIDE)],
             };
             to.into_iter().map(|entity| Warning {
                 entity,
@@ -1117,6 +1129,32 @@ mod tests {
     use scx_surface::{Cylinder, Torus};
 
     use super::*;
+
+    /// A warning on the whole body reaches the result of the step after it: on the same region or
+    /// shell where the result still has it, else on the outside region.
+    #[test]
+    fn a_warning_of_the_whole_body_is_carried() {
+        let doc = Document::default();
+        let (settings, stop) = (Settings::new(), Stop::new());
+        let mut scratch = Scratch::new();
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let mm = Length::from_mm;
+        let ring = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
+        let made = scx_make::torus(&ring, mm(35.0), mm(10.0), &mut cx).unwrap();
+        let (changes, body) = (Changes::made(&made.body), &made.body);
+        let shell = Entity::Shell(body.shells().next().unwrap().id());
+        let outside = Entity::Region(RegionId::OUTSIDE);
+        let on = |entity| Warning {
+            entity,
+            kind: scx_brep::op::WarningKind::Sampled {
+                owed: Owed::EditPairs,
+            },
+        };
+        let said = [on(outside), on(shell)];
+        assert_eq!(carried(&said, None, &changes, body), said);
+        let other = Some(Operand::from_raw(1));
+        assert_eq!(carried(&said, other, &changes, body), [on(outside); 2]);
+    }
 
     /// The torus's lower half: its flat face is a ring whose two loops, the circles of radius
     /// 45 and 25, have nested boxes, so a point of the inner circle lies in the outer one's box

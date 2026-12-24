@@ -532,89 +532,169 @@ fn one_bevel_a_wall(x0: f64) {
 fn a_slits_chamfer_accounts_for_every_face_and_edge_once() {
     for (tilt, s) in [(0.0, 1.2), (15.0, 1.2), (15.0, 0.3)] {
         let what = format!("tilt {tilt} s {s}");
-        let body = grooved_turned(true, 6.15, 5.0, tilt, Proofs::Sample);
-        let rim = rims(&body);
-        let ask = BlendAsk {
-            edges: rim.clone(),
-            size: Size::Chamfer(Chamfer::Equal(mm(s))),
-            section: Section::Chord,
-        };
-        let doc = Document::default();
-        let (settings, mut scratch, stop) = (
-            Settings::new().with_proofs(Proofs::Sample),
-            Scratch::new(),
-            Stop::new(),
+        accounted(
+            &what,
+            (tilt, s),
+            &grooved_turned(true, 6.15, 5.0, tilt, Proofs::Sample),
         );
-        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-        let out = blend(&body, &[ask], &mut cx).unwrap_or_else(|e| panic!("{what}: {e}"));
-        let (u, c) = (&out.done.body, &out.done.changes);
-        for f in body.faces() {
-            let mut went = c.faces.kept(f.id());
-            went.sort_unstable();
-            let mut there: Vec<_> = u
-                .faces()
-                .filter(|g| g.surface() == f.surface())
-                .map(scx_brep::Face::id)
-                .collect();
-            there.sort_unstable();
-            assert!(!there.is_empty(), "{what}: {:?}", f.id());
-            assert_eq!(went, there, "{what}: {:?}", f.id());
-        }
-        let old = |g: &scx_brep::Face<'_>| body.faces().any(|f| f.surface() == g.surface());
-        let mut walls = Vec::new();
-        for g in u.faces().filter(|g| !old(g)) {
-            let made: Vec<_> = out.made.iter().filter(|m| m.face() == g.id()).collect();
-            let [m] = made.as_slice() else {
-                panic!("{what}: {:?} made {} times", g.id(), made.len());
-            };
-            assert!(rim.contains(&m.edge()), "{what}");
-            let from = c.faces.origins(g.id()).expect("a new face");
-            assert_eq!(from.as_slice(), [Origin::Edge(m.edge())], "{what}");
-            // it lies along the wall its edge is a rim of
-            let wall = |b: &Brep, e: EdgeId| {
-                b.edge(e)
-                    .unwrap()
-                    .fins()
-                    .map(|x| b.face(x.face).unwrap().surface().clone())
-                    .find(|x| matches!(x, Surface::Plane(_)))
-            };
-            let its = wall(&body, m.edge()).unwrap();
-            // (a bevel is cut in two by the other one below the root, and is one face a link of
-            // its rim: a piece may miss the wall, but not all that name the rim edge)
-            for h in u.faces().filter(|h| h.surface() == g.surface()) {
-                assert_eq!(c.faces.origins(h.id()), Some(from), "{what}");
-            }
-            let along = u
-                .faces()
-                .filter(|h| c.faces.origins(h.id()) == Some(from))
-                .flat_map(|h| h.uses().map(|x| x.edge().id()).collect::<Vec<_>>())
-                .filter_map(|e| wall(u, e));
-            let along: Vec<Surface> = along.collect();
-            assert!(along.contains(&its), "{what}: {:?}", g.id());
-            // untilted the bevels meet on the bisector, at the root's ends; turned they meet
-            // beside it, so one runs past the root's end and takes a corner off the other wall
-            let other = along.iter().any(|w| *w != its);
-            assert_eq!(other, tilt != 0.0, "{what}: {:?}", g.id());
-            walls.push(its);
-        }
-        assert!(walls.iter().any(|w| *w != walls[0]), "{what}: both walls");
-        let once = |live: bool, gone: usize, made: bool| usize::from(live) + gone == 1 && !made;
-        for e in body.edges().map(scx_brep::Edge::id) {
-            let k = &c.edges;
-            let gone = k.removed.iter().filter(|&&r| r == e).count()
-                + k.merged.iter().filter(|m| m.absorbed.contains(&e)).count();
-            let made = k.origins(e).is_some();
-            assert!(once(u.edge(e).is_some(), gone, made), "{what}: {e:?}");
-        }
-        for v in body.vertices().map(scx_brep::Vertex::id) {
-            let k = &c.vertices;
-            let gone = k.removed.iter().filter(|&&r| r == v).count()
-                + k.merged.iter().filter(|m| m.absorbed.contains(&v)).count();
-            let made = k.origins(v).is_some();
-            assert!(once(u.vertex(v).is_some(), gone, made), "{what}: {v:?}");
-        }
-        comes_from_where_it_lies(&what, (tilt == 0.0, s), (&body, &rim), u, c);
     }
+}
+
+/// The circle round the tube at the back of the ring, in two edges on the slit torus: each piece
+/// of it put back comes of the half it lies on and of no other, whichever half has the lower id, and
+/// each half goes to what lies on it.
+#[test]
+fn each_half_of_a_back_seam_in_two_is_told_from_the_other() {
+    let body = grooved_turned(true, 6.15, 5.0, 15.0, Proofs::Sample);
+    let circle = |b: &Brep, e: EdgeId| match b.edge(e).unwrap().shape() {
+        EdgeShape::Curve { curve, interval } => (curve.clone(), *interval),
+        EdgeShape::Collapsed => panic!("{e:?}"),
+    };
+    let points = |b: &Brep, e: EdgeId| {
+        let (c, over) = circle(b, e);
+        [0.1, 0.3, 0.5, 0.7, 0.9].map(|k| c.point(over.min() + k * over.length()))
+    };
+    // it stands in the plane x = 0, 80 from the slit
+    let behind = |b: &Brep, e: EdgeId| points(b, e).iter().all(|p| p.x.abs() < 1e-9 && p.y < -50.0);
+    let back = body
+        .edges()
+        .map(scx_brep::Edge::id)
+        .find(|&e| behind(&body, e))
+        .unwrap();
+    let (_, over) = circle(&body, back);
+    assert!((over.length() - 2.0 * PI).abs() < 1e-12);
+    for exchanged in [false, true] {
+        let what = format!("ids exchanged {exchanged}");
+        let mut d = body.edit();
+        let (_, half) = d.split_edge(back, over.min() + PI).unwrap();
+        if exchanged {
+            let [a, b] = [back, half].map(|e| d.edge(e).unwrap().geometry().clone());
+            for (e, g) in [(back, b), (half, a)] {
+                let to = d.edge_mut(e).unwrap();
+                (to.shape, to.ends, to.accuracy) = (g.shape, g.ends, g.accuracy);
+            }
+            for f in body.faces().map(scx_brep::Face::id) {
+                d.edit_face(f, |f| {
+                    for u in f.loops.iter_mut().flat_map(|l| &mut l.uses) {
+                        if u.edge == back {
+                            u.edge = half;
+                        } else if u.edge == half {
+                            u.edge = back;
+                        }
+                    }
+                });
+            }
+        }
+        let (two, _) = d.finish(&Document::default()).map_err(|u| u.cause).unwrap();
+        sound(&what, &two);
+        let (u, c) = accounted(&what, (15.0, 0.3), &two);
+        for old in [back, half] {
+            let (curve, over) = circle(&two, old);
+            // the length of it that what it became takes up, and nothing beside it
+            let became = c.edges.kept(old);
+            let mut length = 0.0;
+            for &e in &became {
+                for p in points(&u, e) {
+                    let near = curve
+                        .invert_within(p, Some(&over), &mut Budget::unlimited(), &Stop::new())
+                        .unwrap();
+                    assert!(near.foot().distance < 1e-9, "{what}: {old:?} became {e:?}");
+                }
+                length += circle(&u, e).1.length();
+            }
+            assert!(
+                (length - over.length()).abs() < 1e-9,
+                "{what}: {old:?} {became:?}"
+            );
+        }
+    }
+}
+
+/// The slit torus `body`, turned `tilt` degrees, with both rims chamfered `s`, every face, edge and
+/// vertex of it accounted for as [`a_slits_chamfer_accounts_for_every_face_and_edge_once`] says.
+fn accounted(what: &str, (tilt, s): (f64, f64), body: &Brep) -> (Brep, Changes) {
+    let rim = rims(body);
+    let ask = BlendAsk {
+        edges: rim.clone(),
+        size: Size::Chamfer(Chamfer::Equal(mm(s))),
+        section: Section::Chord,
+    };
+    let doc = Document::default();
+    let (settings, mut scratch, stop) = (
+        Settings::new().with_proofs(Proofs::Sample),
+        Scratch::new(),
+        Stop::new(),
+    );
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let out = blend(body, &[ask], &mut cx).unwrap_or_else(|e| panic!("{what}: {e}"));
+    let (u, c) = (&out.done.body, &out.done.changes);
+    for f in body.faces() {
+        let mut went = c.faces.kept(f.id());
+        went.sort_unstable();
+        let mut there: Vec<_> = u
+            .faces()
+            .filter(|g| g.surface() == f.surface())
+            .map(scx_brep::Face::id)
+            .collect();
+        there.sort_unstable();
+        assert!(!there.is_empty(), "{what}: {:?}", f.id());
+        assert_eq!(went, there, "{what}: {:?}", f.id());
+    }
+    let old = |g: &scx_brep::Face<'_>| body.faces().any(|f| f.surface() == g.surface());
+    let mut walls = Vec::new();
+    for g in u.faces().filter(|g| !old(g)) {
+        let made: Vec<_> = out.made.iter().filter(|m| m.face() == g.id()).collect();
+        let [m] = made.as_slice() else {
+            panic!("{what}: {:?} made {} times", g.id(), made.len());
+        };
+        assert!(rim.contains(&m.edge()), "{what}");
+        let from = c.faces.origins(g.id()).expect("a new face");
+        assert_eq!(from.as_slice(), [Origin::Edge(m.edge())], "{what}");
+        // it lies along the wall its edge is a rim of
+        let wall = |b: &Brep, e: EdgeId| {
+            b.edge(e)
+                .unwrap()
+                .fins()
+                .map(|x| b.face(x.face).unwrap().surface().clone())
+                .find(|x| matches!(x, Surface::Plane(_)))
+        };
+        let its = wall(body, m.edge()).unwrap();
+        // (a bevel is cut in two by the other one below the root, and is one face a link of
+        // its rim: a piece may miss the wall, but not all that name the rim edge)
+        for h in u.faces().filter(|h| h.surface() == g.surface()) {
+            assert_eq!(c.faces.origins(h.id()), Some(from), "{what}");
+        }
+        let along = u
+            .faces()
+            .filter(|h| c.faces.origins(h.id()) == Some(from))
+            .flat_map(|h| h.uses().map(|x| x.edge().id()).collect::<Vec<_>>())
+            .filter_map(|e| wall(u, e));
+        let along: Vec<Surface> = along.collect();
+        assert!(along.contains(&its), "{what}: {:?}", g.id());
+        // untilted the bevels meet on the bisector, at the root's ends; turned they meet
+        // beside it, so one runs past the root's end and takes a corner off the other wall
+        let other = along.iter().any(|w| *w != its);
+        assert_eq!(other, tilt != 0.0, "{what}: {:?}", g.id());
+        walls.push(its);
+    }
+    assert!(walls.iter().any(|w| *w != walls[0]), "{what}: both walls");
+    let once = |live: bool, gone: usize, made: bool| usize::from(live) + gone == 1 && !made;
+    for e in body.edges().map(scx_brep::Edge::id) {
+        let k = &c.edges;
+        let gone = k.removed.iter().filter(|&&r| r == e).count()
+            + k.merged.iter().filter(|m| m.absorbed.contains(&e)).count();
+        let made = k.origins(e).is_some();
+        assert!(once(u.edge(e).is_some(), gone, made), "{what}: {e:?}");
+    }
+    for v in body.vertices().map(scx_brep::Vertex::id) {
+        let k = &c.vertices;
+        let gone = k.removed.iter().filter(|&&r| r == v).count()
+            + k.merged.iter().filter(|m| m.absorbed.contains(&v)).count();
+        let made = k.origins(v).is_some();
+        assert!(once(u.vertex(v).is_some(), gone, made), "{what}: {v:?}");
+    }
+    comes_from_where_it_lies(what, (tilt == 0.0, s), (body, &rim), u, c);
+    (out.done.body, out.done.changes)
 }
 
 /// Every edge and vertex of `u`, `body` with its `rim` chamfered, read back to where it came from:
