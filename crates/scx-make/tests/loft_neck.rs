@@ -26,7 +26,9 @@ use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs::Approach;
 use scx_planar::Segment;
+use scx_surface::Surface;
 
 /// The heights of the three sections.
 const HEIGHTS: [f64; 3] = [0.0, 2.0, 40.0];
@@ -395,4 +397,67 @@ fn a_loft_through_a_neck_to_a_point_is_two_lobes() {
         }
         assert!(open.is_empty() || faces == 9, "{out} {open:?}");
     }
+}
+
+/// A second section a little out of the first one's proportion, 0.1 by 0.05000005 for 10 by 5: the
+/// two widths come down to 0 one just after the other, and are written as one point. Drawing the row together there moves the first lobe all along, and the wire inside it by
+/// some of that: the certificate's bound covers it, and the neck is owed.
+#[test]
+fn a_neck_out_of_proportion_says_how_far_it_moved_the_section() {
+    let rect = |z: f64, a: f64, b: f64| {
+        let p = [(a, b), (-a, b), (-a, -b), (a, -b)].map(|(x, y)| Point2::new(x, y));
+        let sides = (0..4).map(|i| Segment::line(p[i], p[(i + 1) % 4]));
+        Section::new(level(z), sides.collect())
+    };
+    let of = |b: f64| {
+        let doc = Document::default();
+        let sections = [rect(0.0, 10.0, 5.0), rect(10.0, 0.1, b)];
+        let to = Point3::new(0.0, 0.0, 12.0);
+        let m = loft_to_point(&sections, to, LoftEnd::Free, &mut PlainCx::new().cx(&doc)).unwrap();
+        let warned = |w: &&scx_brep::op::Warning| matches!(w.kind, WarningKind::Pinched { .. });
+        assert_eq!(m.warnings().iter().filter(warned).count(), 1);
+        // How far the walls' row at the section's height is from the section.
+        let (mut far, mut walls) = (0.0_f64, 0);
+        for f in m.body.faces() {
+            let Surface::Nurbs(n) = f.surface() else {
+                continue;
+            };
+            let dom = n.domain();
+            let at = |u: f64, v: f64| n.point([u, v], [Approach::Above; 2]).unwrap();
+            let (mut lo, mut hi) = (dom.y_min(), dom.y_max());
+            if at(dom.x_min(), lo).z > 1.0 {
+                continue;
+            }
+            walls += 1;
+            // Every row is level, before the neck and after it alike.
+            for _ in 0..80 {
+                let mid = f64::midpoint(lo, hi);
+                if at(dom.x_min(), mid).z < 10.0 {
+                    lo = mid;
+                } else {
+                    hi = mid;
+                }
+            }
+            for k in 0..=64 {
+                let p = at(dom.x_min() + dom.width() * f64::from(k) / 64.0, lo);
+                let (x, y) = (p.x.abs() - 0.1, p.y.abs() - b);
+                // From the rectangle's boundary, inside it or outside.
+                let d = if x <= 0.0 && y <= 0.0 {
+                    -x.max(y)
+                } else {
+                    fmath::hypot(x.max(0.0), y.max(0.0))
+                };
+                far = far.max(d);
+            }
+        }
+        assert_eq!(walls, 4);
+        let bound = m.faces.certificate.through;
+        println!("{b} far {far:e} bound {bound:e}");
+        assert!(far <= bound + 1e-14, "{far} {bound}");
+        (far, bound, owes_its_neck(&m.body))
+    };
+    let (far, bound, owes) = of(0.050_000_05);
+    assert!(far > 1e-10 && bound < 1e-6 && owes, "{far} {bound} {owes}");
+    let (_, bound, owes) = of(0.05);
+    assert!(bound < 1e-11 && !owes, "{bound} {owes}");
 }

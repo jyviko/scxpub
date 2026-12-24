@@ -70,7 +70,9 @@ use scx_brep::op::{Cx, Mm, Warning, WarningKind};
 use scx_brep::{Brep, Document, EdgeId, Entity, FaceId, VertexId};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Owed;
+use scx_num::certified::gamma;
 use scx_num::extent2d::Extent2d;
+use scx_num::interval::{norm3_upper, round_up};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::fit::End as Held;
 use scx_nurbs::fit::averaging_repeated;
@@ -96,6 +98,7 @@ use super::rails::Crossing;
 use super::section::{Holds, Matched, Placed, Section, Way, matched};
 use super::sheet::returns;
 use super::slab::{ChordEnds, SectionPlane, skinned};
+use super::slices::stored;
 use super::touches::touches;
 use crate::Made;
 use crate::assembly::Assembly;
@@ -357,7 +360,8 @@ pub struct LoftCertificate {
     /// skin's row at its parameter, over every point of the wire (CN4's
     /// [`Skinned::through`]), and for a loft through curves in space also of how far taking
     /// knots out moved its sections from the curves drawn, when they were brought to one knot
-    /// vector.
+    /// vector. For a loft in lobes that share a vertex, also of how far drawing the skin together
+    /// there moved it.
     pub through: f64,
     /// The wires skinned: the sections and the stations added between them.
     pub wires: usize,
@@ -702,7 +706,11 @@ fn made(plan: &Plan, cx: &mut Cx<'_>) -> Result<Made<LoftFaces>, MakeError> {
             ),
             collapsed: faces.collapsed,
             certificate: LoftCertificate {
-                through: plan.plain.through,
+                through: if faces.moved > 0.0 {
+                    round_up(plan.plain.through + faces.moved)
+                } else {
+                    plan.plain.through
+                },
                 wires: plan.v.len(),
                 spans: Vec::new(),
                 held: Vec::new(),
@@ -793,6 +801,9 @@ pub(super) struct Written {
     pub(super) collapsed: Vec<(usize, EdgeId)>,
     /// The vertices two lobes of the loft share alone, and where they are ([`Plan::necks`]).
     pub(super) necks: Vec<(VertexId, Point3)>,
+    /// How far (mm) the walls as written are from the skin given at most, at the same parameters:
+    /// 0 for a loft that is not in lobes.
+    pub(super) moved: f64,
 }
 
 /// Where a skin's walls are cut into faces: at every wall's ends and inside a wall where the
@@ -1141,6 +1152,7 @@ impl Plan {
             return Err(pinched(at));
         }
         let lobes = lobes(skin, &self.necks)?;
+        let moved = lobes.iter().fold(0.0_f64, |m, l| m.max(l.moved));
         let (mut start, mut end, mut necks) = (None, None, Vec::new());
         let (mut gone, mut omitted) = (Vec::new(), Vec::new());
         let mut faces: Vec<(usize, Vec<FaceId>)> = Vec::new();
@@ -1235,6 +1247,7 @@ impl Plan {
             cuts,
             collapsed,
             necks,
+            moved,
         };
         Ok((body, written))
     }
@@ -1298,15 +1311,23 @@ struct Lobe<'a> {
     skin: Cow<'a, NurbsSurface<3>>,
     /// The point its last row is, where it ends in a neck.
     tip: Option<Point3>,
+    /// How far (mm) a point of it is from the point of the whole skin at the same parameters, at
+    /// most.
+    moved: f64,
 }
 
-/// `skin` cut at each of `necks`, its rows there collapsed on the point they are but for the
-/// rounding of its slices.
+/// `skin` cut at each of `necks`, its rows there drawn together to the point they are but for what
+/// its slices differ by from copies of one shape.
+///
+/// A row drawn together moves the skin all along the lobe, not in the row alone: at the sections
+/// inside the lobe too. A point of the lobe is a mean of its control points by weights that are not
+/// changed, so it moves no farther than the control point that moves most ([`Lobe::moved`]).
 fn lobes<'a>(skin: &'a NurbsSurface<3>, necks: &[f64]) -> Result<Vec<Lobe<'a>>, MakeError> {
     if necks.is_empty() {
         return Ok(vec![Lobe {
             skin: Cow::Borrowed(skin),
             tip: None,
+            moved: 0.0,
         }]);
     }
     let dom = skin.domain();
@@ -1315,6 +1336,7 @@ fn lobes<'a>(skin: &'a NurbsSurface<3>, necks: &[f64]) -> Result<Vec<Lobe<'a>>, 
         .chain(core::iter::once(dom.y_max()))
         .collect();
     let failed = |e| MakeError::from(LoftError::from(e));
+    let cut = rounding_of_cuts(skin);
     let mut out: Vec<Lobe<'a>> = Vec::with_capacity(necks.len() + 1);
     for w in ends.windows(2) {
         let &[a, b] = w else { continue };
@@ -1332,21 +1354,55 @@ fn lobes<'a>(skin: &'a NurbsSurface<3>, necks: &[f64]) -> Result<Vec<Lobe<'a>>, 
             .collect();
         let tip = (b < dom.y_max()).then(|| mean(&row));
         let before = out.last().and_then(|l| l.tip);
+        let mut drawn = 0.0_f64;
+        let mut draw = |x: &mut [f64; 3], p: Point3| {
+            let by = (Point3::from_array(*x) - p).to_array();
+            // Each difference is rounded once.
+            drawn = drawn.max(round_up(norm3_upper(by) * (1.0 + gamma(2))));
+            *x = p.to_array();
+        };
         for i in 0..net.nrows() {
             let Some(line) = net.row_mut(i) else { continue };
             if let (Some(p), Some(x)) = (before, line.first_mut()) {
-                *x = p.to_array();
+                draw(x, p);
             }
             if let (Some(p), Some(x)) = (tip, line.last_mut()) {
-                *x = p.to_array();
+                draw(x, p);
             }
         }
         out.push(Lobe {
             skin: Cow::Owned(piece.with_points(net).map_err(failed)?),
             tip,
+            moved: round_up(drawn + cut),
         });
     }
     Ok(out)
+}
+
+/// How far (mm) the rounding of two cuts of `skin` across its sections moves a point of the piece
+/// between them, at most. A cut puts a knot in at most as often as the degree, and each time a
+/// control point is a mean of two neighbours, in at most 16 roundings of the largest; a weight is
+/// one too, and divides the point.
+fn rounding_of_cuts(skin: &NurbsSurface<3>) -> f64 {
+    let (points, weights) = stored(skin);
+    let reach = points
+        .points()
+        .iter()
+        .flatten()
+        .fold(0.0_f64, |m, x| m.max(x.abs()));
+    let (low, high) = weights.map_or((1.0, 1.0), |w| {
+        w.points()
+            .iter()
+            .fold((f64::INFINITY, 0.0_f64), |(a, b), &w| (a.min(w), b.max(w)))
+    });
+    // Three coordinates, the point's part and the weight's, two cuts.
+    let steps = 3 * 2 * 2 * 16 * skin.degree(ParamAxis::V);
+    let reach = if weights.is_some() {
+        reach / low
+    } else {
+        reach
+    };
+    round_up(gamma(steps) * reach * (high / low))
 }
 
 /// Where `skin` creases strictly between `lo` and `hi` along its sections, at whole numbers (the

@@ -22,11 +22,17 @@
 //!   asks for.
 //! - **One point.** The sign changes once between two sections turned half round to each other, or
 //!   between the last section and the point the loft ends in, which asks for neither sign. Two
-//!   solids share a point there, and each is a loft of its own that ends in it.
-//! - **Unsure.** The sign is the same on both sides of a place where none is proved. The slice is
-//!   within the margin of a point there, or the halving did not tell. Two solids that touch, a neck
-//!   too narrow to tell and a crossing as small all look so, and nothing is claimed of it: a touch
-//!   is a double zero, which no skin rounded to doubles is proved to have.
+//!   solids share a point there, and each is a loft of its own that ends in it. Opposite signs on
+//!   either side of a stretch that has none prove an odd number of zeros in it, not one: it is one
+//!   where the numerator is proved to rise, or to fall, all along the stretch, and with it every
+//!   numerator whose coefficients are within the margin of its own. So is the zero at the point a
+//!   loft ends in the only one near it where the numerator runs down to it all along the last
+//!   stretch.
+//! - **Unsure.** The sign is the same on both sides of a place where none is proved, or it changes
+//!   there and is not proved to change once. The slice is within the margin of a point there, or
+//!   the halving did not tell. Two solids that touch, a neck too narrow to tell and a crossing as
+//!   small all look so, and nothing is claimed of it: a touch is a double zero, which no skin
+//!   rounded to doubles is proved to have.
 //!
 //! A neck wider than the margin, however narrow, is open, and one that goes past 0 by more is
 //! crossed.
@@ -44,8 +50,6 @@ use super::slices::stored;
 const ROUNDING: f64 = 1.0e-12;
 /// How often a span is halved toward a zero: to 6e-8 of it.
 const HALVED: u32 = 24;
-/// How near the point a loft ends in the scale may be without a sign, over the whole way.
-const NEAR_END: f64 = 1.0e-6;
 
 /// What the scale of a skin's slices does between its sections.
 #[derive(Debug, Clone, PartialEq)]
@@ -54,9 +58,14 @@ pub(super) enum Scale {
     Open,
     /// It goes through 0 where the sections do not ask for it, first about here.
     Crosses(f64),
-    /// It changes sign once about each of these places, in order, and has a proved sign away from
-    /// them.
-    Points(Vec<f64>),
+    /// It is proved to be 0 once about each of these places, in order, and nowhere else.
+    Points {
+        at: Vec<f64>,
+        /// Whether the slices are copies of one shape to the rounding of a skin's solve. Where
+        /// not, the scale is a mean's: the shape's own widths may be 0 one after another there,
+        /// within what the slices differ by.
+        exact: bool,
+    },
     /// It is not proved clear of 0 here, nor to go through it.
     Unsure(f64),
 }
@@ -78,12 +87,12 @@ pub(super) fn scale(
         return None;
     }
     let mut cells = copies.signs()?;
+    let mut unsure = None;
     if point && cells.last()?.sign.is_none() {
-        // Down to the point it ends in: no further off it than a simple zero is told from none.
+        // Down to the point it ends in, or through 0 before it as well.
         let end = cells.pop()?;
-        let whole = end.to - cells.first()?.from;
-        if end.to - end.from > NEAR_END * whole {
-            return None;
+        if end.rises.is_none() || end.rises == cells.last()?.sign {
+            unsure = Some(f64::midpoint(end.from, end.to));
         }
     }
     let zeros = copies.numerator()?;
@@ -94,21 +103,24 @@ pub(super) fn scale(
         let at = cells.iter().find(|c| v <= c.to).or_else(|| cells.last());
         at.and_then(|c| c.sign)
     };
-    let (mut necks, mut unsure) = (Vec::new(), None);
+    let mut necks = Vec::new();
     for pair in stations.windows(2) {
         let &[from, to] = pair else { continue };
         let (a, b) = (sign_at(from)?, sign_at(to)?);
         // From a section that has a sign on: where it changes, and where it has none.
-        let (mut last, mut last_from, mut open) = (a, from, None::<f64>);
+        let (mut last, mut last_from, mut open) = (a, from, None::<Cell>);
         let mut changes = Vec::new();
         for c in cells.iter().filter(|c| from < c.to && c.from < to) {
             match c.sign {
-                None => open = Some(f64::midpoint(c.from, c.to)),
+                None => open = Some(*c),
                 Some(sign) => {
-                    if sign == last {
-                        unsure = unsure.or(open);
-                    } else {
+                    if sign != last {
                         changes.push(zero(&zeros, [last_from, c.to], sign));
+                    }
+                    let once = sign != last && open.is_some_and(|o| o.rises == Some(sign));
+                    if !once && (sign != last || open.is_some()) {
+                        let (from, to) = open.map_or((c.from, c.from), |o| (o.from, o.to));
+                        unsure = unsure.or(Some(f64::midpoint(from, to)));
                     }
                     last_from = c.from;
                     (last, open) = (sign, None);
@@ -125,7 +137,10 @@ pub(super) fn scale(
     Some(match unsure {
         Some(v) => Scale::Unsure(v),
         None if necks.is_empty() => Scale::Open,
-        None => Scale::Points(necks),
+        None => Scale::Points {
+            at: necks,
+            exact: copies.margin() <= 2.0 * ROUNDING,
+        },
     })
 }
 
@@ -150,6 +165,8 @@ struct Cell {
     to: f64,
     /// Whether it is positive; `None` for not proved.
     sign: Option<bool>,
+    /// Where it has no sign, whether its numerator is proved to rise all along, or to fall.
+    rises: Option<bool>,
 }
 
 impl Copies {
@@ -239,12 +256,23 @@ impl Copies {
         NurbsCurve::new(self.knots.clone(), points, None).ok()
     }
 
+    /// The scale nearer 0 than this has no sign: a slice is then not proved more than twice
+    /// [`off`](Self::off) from a point.
+    fn margin(&self) -> f64 {
+        (Ivl::from(4.0) * Ivl::from(self.off) / self.size + Ivl::from(ROUNDING)).hi
+    }
+
     /// The signs of the scale from the first section to the last, neighbours of one sign as one.
-    /// It has one where a slice is proved more than twice [`off`](Self::off) from a point.
+    /// `None` where a knot parts the skin.
     fn signs(&self) -> Option<Vec<Cell>> {
-        let margin = (Ivl::from(4.0) * Ivl::from(self.off) / self.size + Ivl::from(ROUNDING)).hi;
+        let margin = self.margin();
         let mut cells = Vec::new();
-        let places: Vec<f64> = self.knots.breakpoints().map(|(t, _)| t).collect();
+        let places: Vec<(f64, usize)> = self.knots.breakpoints().collect();
+        let inner = places.get(1..places.len().checked_sub(1)?)?;
+        if inner.iter().any(|&(_, m)| m > self.knots.degree()) {
+            return None;
+        }
+        let places: Vec<f64> = places.into_iter().map(|(t, _)| t).collect();
         for ends in places.windows(2) {
             let &[from, to] = ends else { continue };
             let (over, under) = (
@@ -256,7 +284,15 @@ impl Copies {
                 let of = over.iter().zip(&under);
                 of.map(|(&n, &d)| n.add_ulp(by.mul_ulp(d))).collect()
             };
-            signs([&past(-1.0), &past(1.0)], [from, to], HALVED, &mut cells);
+            let (less, more) = (past(-1.0), past(1.0));
+            // The steps between the coefficients of every numerator from the one to the other,
+            // which are its derivative's but for a positive factor.
+            let any: Vec<Ivl> = less.iter().zip(&more).map(|(a, b)| a.hull(*b)).collect();
+            let steps: Vec<Ivl> = any
+                .windows(2)
+                .filter_map(|w| Some(w.last()?.sub_ulp(*w.first()?)))
+                .collect();
+            signs([&less, &more, &steps], [from, to], HALVED, &mut cells);
         }
         Some(cells)
     }
@@ -325,8 +361,14 @@ fn halves(points: &[Ivl]) -> [Vec<Ivl>; 2] {
 /// The signs of the scale over `ends`, added to `cells`. `less` and `more` are the Bernstein
 /// coefficients of its numerator less and plus the margin times its denominator: it is proved past
 /// the margin where all of the one are above 0 or all of the other below, and has no sign where it
-/// is all within the margin or `halvings` do not tell.
-fn signs([less, more]: [&[Ivl]; 2], [from, to]: [f64; 2], halvings: u32, cells: &mut Vec<Cell>) {
+/// is all within the margin or `halvings` do not tell. `steps` are the derivative's coefficients
+/// but for a positive factor: whether the numerator rises or falls where it has no sign.
+fn signs(
+    [less, more, steps]: [&[Ivl]; 3],
+    [from, to]: [f64; 2],
+    halvings: u32,
+    cells: &mut Vec<Cell>,
+) {
     let sign = if less.iter().all(|x| x.lo > 0.0) {
         Some(true)
     } else if more.iter().all(|x| x.hi < 0.0) {
@@ -336,13 +378,30 @@ fn signs([less, more]: [&[Ivl]; 2], [from, to]: [f64; 2], halvings: u32, cells: 
         None
     } else {
         let mid = f64::midpoint(from, to);
-        let ([la, lb], [ma, mb]) = (halves(less), halves(more));
-        signs([&la, &ma], [from, mid], halvings - 1, cells);
-        return signs([&lb, &mb], [mid, to], halvings - 1, cells);
+        let ([la, lb], [ma, mb], [sa, sb]) = (halves(less), halves(more), halves(steps));
+        signs([&la, &ma, &sa], [from, mid], halvings - 1, cells);
+        return signs([&lb, &mb, &sb], [mid, to], halvings - 1, cells);
+    };
+    let rises = if sign.is_some() || steps.is_empty() {
+        None
+    } else if steps.iter().all(|x| x.lo > 0.0) {
+        Some(true)
+    } else if steps.iter().all(|x| x.hi < 0.0) {
+        Some(false)
+    } else {
+        None
     };
     match cells.last_mut() {
-        Some(last) if last.sign == sign => last.to = to,
-        _ => cells.push(Cell { from, to, sign }),
+        Some(last) if last.sign == sign => {
+            last.to = to;
+            last.rises = last.rises.filter(|r| rises == Some(*r));
+        }
+        _ => cells.push(Cell {
+            from,
+            to,
+            sign,
+            rises,
+        }),
     }
 }
 
@@ -485,6 +544,49 @@ mod tests {
         }
     }
 
+    /// `x^3 - 3 h x` with `x = 1 - 2 v` and `h = 2^-32` changes sign between its ends and has three
+    /// zeros, 1.5e-5 apart, with less than a skin's rounding between them: not one point. `x`
+    /// itself, in the same coefficients, is 0 once.
+    #[test]
+    fn three_zeros_close_together_are_not_one() {
+        let h = 1.0 / (1_u64 << 32) as f64;
+        let across = [0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0];
+        let of = |rows: [f64; 4]| {
+            let rows = rows.map(|s| (s, 1.0));
+            scale(&squares(&rows, &across, 3), &[0.0, 1.0], false, ZONE)
+        };
+        let got = of([1.0 - 3.0 * h, -1.0 - h, 1.0 + h, -1.0 + 3.0 * h]);
+        assert!(
+            matches!(got, Some(Scale::Unsure(at)) if (at - 0.5).abs() < 1.0e-4),
+            "{got:?}"
+        );
+        let got = of([1.0, 1.0 / 3.0, -1.0 / 3.0, -1.0]);
+        let Some(Scale::Points { at, exact: true }) = got else {
+            panic!("{got:?}")
+        };
+        assert!(at.len() == 1 && (at[0] - 0.5).abs() < 1.0e-12, "{at:?}");
+    }
+
+    /// Down to the point a loft ends in: `(1 - v)(1 - c v)` is 0 at `1 / c` too. Well before the
+    /// end that is a neck, past the end there is none, and 2^-30 before it the two are not told
+    /// apart.
+    #[test]
+    fn a_zero_beside_the_end_point_is_not_the_end_point() {
+        let of = |other: f64| {
+            let c = 1.0 / other;
+            let rows = [(1.0, 1.0), (0.5 - 0.5 * c, 1.0), (0.0, 1.0)];
+            let skin = squares(&rows, &[0.0, 0.0, 0.0, 1.0, 1.0, 1.0], 2);
+            scale(&skin, &[0.0, 1.0], true, ZONE).unwrap()
+        };
+        let Scale::Points { at, exact: true } = of(0.8) else {
+            panic!("{:?}", of(0.8))
+        };
+        assert!(at.len() == 1 && (at[0] - 0.8).abs() < 1.0e-12, "{at:?}");
+        assert_eq!(of(1.5), Scale::Open);
+        let near = of(1.0 - 1.0 / f64::from(1_u32 << 30));
+        assert!(matches!(near, Scale::Unsure(at) if at > 0.999), "{near:?}");
+    }
+
     /// The Bernstein coefficients hold the spline they are taken from, at every place.
     #[test]
     fn a_span_is_read_as_the_spline_it_is_of() {
@@ -526,7 +628,7 @@ mod tests {
     #[test]
     fn sections_turned_half_round_change_its_sign_once() {
         let s = skin(-0.04, 0.0, &[], 0.0);
-        let Some(Scale::Points(at)) = scale(&s, &[0.0, A, 1.0], false, ZONE) else {
+        let Some(Scale::Points { at, exact: true }) = scale(&s, &[0.0, A, 1.0], false, ZONE) else {
             panic!("no points")
         };
         assert_eq!(at.len(), 2);

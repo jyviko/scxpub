@@ -126,7 +126,8 @@ pub(super) fn crossing(plan: &Plan, zone: f64, stop: &Stop) -> Result<Necks, Lof
 pub(super) struct Necks {
     /// Where across the sections the whole wall is one point, in order.
     pub(super) at: Vec<f64>,
-    /// [`Owed::LoftNeck`] where one is left that is not decided.
+    /// [`Owed::LoftNeck`] where one is left that is not decided, or is one point only within what
+    /// the slices differ by from copies of one shape.
     pub(super) owed: Option<Owed>,
 }
 
@@ -135,7 +136,7 @@ impl Necks {
     /// there is no scale to ask.
     pub(super) fn of(copies: Option<Scale>, seen: bool) -> Self {
         let (at, open) = match copies {
-            Some(Scale::Points(at)) => (at, false),
+            Some(Scale::Points { at, exact }) => (at, !exact),
             Some(Scale::Unsure(_)) => (Vec::new(), true),
             Some(_) => (Vec::new(), false),
             None => (Vec::new(), seen),
