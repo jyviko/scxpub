@@ -1543,8 +1543,8 @@ pub enum GeomError {
     /// The tolerance is not finite and above zero, or a march's gap from its surfaces is
     /// not an accuracy (not finite and at least zero).
     Tolerance,
-    /// A rolling ball of varying radius closed on itself, or not cut by end faces at each
-    /// end (research 80 rows `BL56c`, `BL7n-b`, `PF1092`): the envelope's joins and corners
+    /// A rolling ball of varying radius closed on itself, or not cut by end faces or a smooth
+    /// vertex's cap at each end (research 80 rows `BL56c`, `BL7n-b`, `PF1092`): the envelope's joins and corners
     /// are not built.
     RollingBallLaw {
         /// The traced edge.
@@ -2647,7 +2647,8 @@ enum EndAt {
     /// edge, whose unit tangent there toward the vertex is given in support order.
     OpenHermite(VertexId, [Vec3; 2]),
     /// A smooth vertex's cap on the plane square to the edge, whose rails cross it apart from
-    /// the vertex's spine parameter (row `PF973`): the round cut by that plane is the rib. The
+    /// the vertex's spine parameter (row `PF973`), or whose ball changes its radius (row
+    /// `PF6401`): the round cut by that plane is the rib. The
     /// face is the cap's first support, named in a refusal.
     Square(VertexId, FaceId, Frame),
     /// A roll-on's section at a smooth seam (row `BL47b`): the join and the crossing.
@@ -4146,7 +4147,7 @@ fn ready(
     }
     // a rolling ball of varying radius is its exact cone (row BL56c), or elsewhere the net
     // of its touch circles (row PF1092), and each end cut by an end face (or two, row
-    // `BL7n-b`), not a section of the cross-section round, or a law corner's (row PT200)
+    // `BL7n-b`) or a smooth vertex's cap (row PF6401), not a section of the cross-section round, or a law corner's (row PT200)
     if law_varies(blend)
         && (run.closed().is_some()
             || !ends.iter().zip(kinds).all(|(at, kind)| {

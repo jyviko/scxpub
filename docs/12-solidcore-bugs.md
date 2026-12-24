@@ -51,6 +51,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`pin-tight-corner-not-a-ball`](#pin-tight-corner-not-a-ball): a round past a corner that is rounded smaller gets a patch there that is no ball's and cuts up to 0.13 mm too deep.
 - [`unequal-corner-on-nets-filled`](#unequal-corner-on-nets-filled): rounds of 2, 2 and 3 (or 1) at a cube's corner whose faces are stored as nets are closed by a setback fill, another solid than on planes, with nothing said.
 - [`variable-law-corner-stretched-law`](#variable-law-corner-stretched-law): three variable radius laws at a block's corner are held at their vertex values and stretched over the trimmed rounds, so each round misses its asked law.
+- [`variable-round-law-by-parameter-speed`](#variable-round-law-by-parameter-speed): a radius law along a chain of a line and arcs is laid out by the curves' end speeds, not by length, so the radius is off all along it.
 - [`variable-round-on-a-line-and-arc-chain-refused`](#variable-round-on-a-line-and-arc-chain-refused): a variable-radius round along a line and two arcs that meet it smoothly is refused.
 - [`thin-step-shell-cavity-too-big`](#thin-step-shell-cavity-too-big): a shell over a step thinner than about 2e-5 gets a cavity that is too big.
 - [`shell-rib-at-its-width-relate-conflict`](#shell-rib-at-its-width-relate-conflict): a chamfered rib shelled open at a side by exactly its width fails in the Boolean, though thinner and thicker walls build.
@@ -756,6 +757,17 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - Rails ending apart on two or three faces (ledger-blend-60, 12-06): `[1, 1.5]`, `[1, 2]`, `[1.5, 2.5]` ends each round at the farther of its crossings (1.6080, 1.6162, 1.1616 along x, y and down z), a five-sided corner; solidcore takes 15.921412613 with a four-sided patch on its held radii, scx 17.441456 (the n-sided fill tangent to the three cones and the faces, `scx_blend::law_hole`), inside the asked laws' quadrature bounds 15.657 to 18.632. `[1, 2]`, `[2, 1]`, `[1.5, 1.5]`: solidcore refuses (`ExecutiveStepFailed`, valid input), scx 15.064994, inside 12.296 to 17.359.
 - Evidence: `crates/scx-blend/tests/law_turn.rs` `three_variable_laws_ending_on_one_ball_are_its_sphere`, `three_variable_laws_with_end_balls_apart_meet_a_coons_corner`, `law_corners_with_rails_apart_on_two_faces_take_the_n_sided_fill`; research 88, "blend-rounds3 slice 1 as built", "blend-rounds4 slice 1 as built", "ledger-blend-53 slice 2 as built", "ledger-blend-60 port slice 1 as built".
 - Seen: pin 303f928276 (blend-rounds3's probe, 12-06).
+
+### `variable-round-law-by-parameter-speed`
+
+**A radius law along a chain of a line and arcs is laid out by the speed of the edges' curves at their ends, not by length, so the radius is off all along the chain.**
+
+- Input: a plate 40 x 40 x 10 with its two front upright edges rounded 5; its front top line (30 long) and the two arcs (7.853982 each), one tangent chain, rounded by a rolling-ball law 2 to 3 at the middle to 2, straight, along the chain. The top rim runs on smooth past both ends.
+- Truth: the radius where the line meets an arc is 2 + 2 x 7.853982 / 45.707963 = 2.343659. Each end is cut square to the edge, so the round takes what it takes of the plate cut off at y = 5: 60.524377, which leaves 15832.174705. Over each point near the edge the plate is left up to the highest ball of the law (carried on straight past both ends), integrated apart from both kernels at 160, 320 and 640 divisions and extrapolated; the same integral of a constant 2 gives its closed form.
+- solidcore: 15832.705238, 14 faces, its check passes; it takes 59.993844, 0.53 too little. Its rails, read off the body, are 2.3204 from the edge where the line meets an arc, and under the law everywhere but at the middle and the two ends. `FilletLaw::chain_of_radii` gives each edge its parameter interval stretched so that the curves' speeds agree where two edges meet. A quarter circle written as one rational quadratic span has the end speed `sqrt(2) R`, so it counts for 7.071068 of its 7.853982: 2 + 2 x 7.071068 / 44.142136 = 2.320377, the radius found. The share of an edge so depends on how its curve is written.
+- scx: lays the law out by length and builds the truth within 1e-5 (row PF6401).
+- Evidence: `crates/scx-blend/tests/law_chain.rs` `a_law_along_a_chain_whose_rim_runs_on_ends_square_to_it`; the case lab's `variable_fillets` point `chain_runs_on_linear`; research 88, "PF6401 as built".
+- Seen: pin c72e97cac7 (12-24). It refuses the same chain with the law 2 to 3 and with the smooth cubic (`NotSolidBecause`).
 
 ### `variable-round-on-a-line-and-arc-chain-refused`
 
@@ -6512,6 +6524,7 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - Truth: the same solid in either form, so the same rounded body.
 - solidcore: `BlendFailed` (`Unported` for the constant law on the arc) on the twin of 31 points whose analytic form it builds.
 - scx: builds most of the twins as the analytic form; those it refuses are known failures with rows in `variable_fillets.points`.
+- solidcore (pin c72e97cac7): the twin of `chain_runs_on_linear` is refused too (`Unported`), where it builds the analytic form (wrongly, [`variable-round-law-by-parameter-speed`](#variable-round-law-by-parameter-speed)); scx builds both.
 - solidcore (pin 4ea5c83307): it now builds 15 of them, each agreeing with its analytic form in the case lab; 16 points are still refused.
 - solidcore (pin 0711cd35e3): the 15 are refused again (`BlendFailed`), so all 31 are. The change behind it was not traced.
 - Row: none for the pin. Seen: pin 784a872481; 4ea5c83307 and 6fc7c8262c (fewer points); 0711cd35e3.

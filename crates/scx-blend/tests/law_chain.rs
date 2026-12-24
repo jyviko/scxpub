@@ -386,20 +386,22 @@ fn a_law_along_a_chain_whose_rim_runs_on_ends_square_to_it() {
     }
 }
 
-/// The front line alone, its rim running on round both arcs: one cone cut by the planes x = 5
-/// and x = 35. In each plane across the edge the balls leave a section of the same shape, so
-/// what goes is `c (r0^2 + r0 r1 + r1^2) / 3` times the length, `c` the section's area at
-/// radius 1, integrated apart from both kernels.
+/// The step's front line alone, its rim running on into the material round both arcs: one cone
+/// cut by the planes x = 5 and x = 35. In each plane across the edge the balls leave a section
+/// of the same shape, so what goes is `c (r0^2 + r0 r1 + r1^2) / 3` times the length, `c` the
+/// section's area at radius 1, integrated apart from both kernels.
 #[test]
 fn a_law_on_a_line_whose_rim_runs_on_round_arcs_ends_square_to_it() {
-    let want = 15_500.0 + 125.0 * std::f64::consts::PI - 40.759_411_6;
+    // the step's floor plan: 60 x 15 less the front's 30 x 5 and a quarter disc at each end
+    let plan = 900.0 - 150.0 - 12.5 * std::f64::consts::PI;
+    let want = 10.0 * plan - 40.759_411_6;
     for (x, radii) in [(5.0, [2.0, 3.0]), (35.0, [2.0, 3.0]), (5.0, [3.0, 2.0])] {
-        let got = built_between([5.0, 35.0], 1, &whole(), 1, &STRAIGHT, &radii, [x, 0.0])
+        let got = built_between([5.0, 35.0], 1, &step(), 1, &STRAIGHT, &radii, [x, 0.0])
             .and_then(|b| measured(&b));
-        // the plate's 8 faces, the cone and the two caps
+        // the step's 10 faces, the cone and the two caps
         assert!(
             got.as_ref()
-                .is_ok_and(|(v, n)| (v - want).abs() < 1e-5 && *n == 11),
+                .is_ok_and(|(v, n)| (v - want).abs() < 1e-5 && *n == 13),
             "{radii:?} from x = {x}: want {want}, got {got:?}"
         );
     }

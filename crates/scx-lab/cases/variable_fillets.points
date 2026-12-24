@@ -1684,7 +1684,6 @@ point loop_in_four_to_six_nurbs
 
 point chain_runs_on_two
   note The same chain on the whole plate, so its top rim runs on past both ends of the picked edges, smooth: no face ends the round.
-  row PF6401
   mode sample
   param angle 90.0
   param chain_end runs_on
@@ -1705,8 +1704,7 @@ point chain_runs_on_two
   param t_mid 0.5
   param t_mid2 0.75
   pin {"area":null,"kind":"pin","name":"NotSolidBecause","node":2,"outcome":"NotSolidBecause","rank":0,"volume":null}
-  expect known
-  scx {"area":null,"kind":"unsupported","name":"geom_rolling_ball_law","node":2,"outcome":"geom_rolling_ball_law","rank":0,"volume":null}
+  expect ahead
 
 point chain_runs_on_two_nurbs
   note NURBS twin of chain_runs_on_two: The same chain on the whole plate, so its top rim runs on past both ends of the picked edges, smooth: no face ends the round.
@@ -1730,11 +1728,10 @@ point chain_runs_on_two_nurbs
   param t_mid 0.5
   param t_mid2 0.75
   pin {"area":null,"kind":"pin","name":"Unported","node":2,"outcome":"Unported","rank":0,"volume":null}
-  expect match
+  expect ahead
 
 point chain_runs_on_linear
-  note The chain on the whole plate, 2 -> 3 at t 0.5 -> 2, linear.
-  row PF6401
+  note The chain on the whole plate, 2 -> 3 at t 0.5 -> 2, linear. Truth: each end cut square to the edge; over each point near the rim the highest ball of the law by length, midpoint rule at 160, 320, 640 divisions, extrapolated (scx-blend tests/law_chain.rs).
   mode sample
   param angle 90.0
   param chain_end runs_on
@@ -1755,8 +1752,7 @@ point chain_runs_on_linear
   param t_mid 0.5
   param t_mid2 0.75
   pin {"area":4687.515278949179,"edges":32,"faces":14,"outcome":"valid","rank":4,"vertices":20,"volume":15832.705238168524}
-  expect known
-  scx {"area":null,"kind":"unsupported","name":"geom_rolling_ball_law","node":2,"outcome":"geom_rolling_ball_law","rank":0,"volume":null}
+  expect truth 15832.174705 tol 0.00001 bug variable-round-law-by-parameter-speed
 
 point chain_runs_on_linear_nurbs
   note NURBS twin of chain_runs_on_linear: The chain on the whole plate, 2 -> 3 at t 0.5 -> 2, linear.
@@ -1780,13 +1776,12 @@ point chain_runs_on_linear_nurbs
   param t_mid 0.5
   param t_mid2 0.75
   pin {"area":null,"kind":"pin","name":"Unported","node":2,"outcome":"Unported","rank":0,"volume":null}
-  expect match
-  twin pin PF6401 verdict right=undecided
+  expect ahead
+  twin pin law-round-on-nurbs-faces-refused verdict right=analytic
   equivalence required the images are the same faces, so the round of one law is one solid
 
 point chain_runs_on_smooth
   note The chain on the whole plate, 2 -> 3 at t 0.5 -> 2, smooth.
-  row PF6401
   mode sample
   param angle 90.0
   param chain_end runs_on
@@ -1807,8 +1802,7 @@ point chain_runs_on_smooth
   param t_mid 0.5
   param t_mid2 0.75
   pin {"area":null,"kind":"pin","name":"NotSolidBecause","node":2,"outcome":"NotSolidBecause","rank":0,"volume":null}
-  expect known
-  scx {"area":null,"kind":"unsupported","name":"geom_rolling_ball_law","node":2,"outcome":"geom_rolling_ball_law","rank":0,"volume":null}
+  expect ahead
 
 point chain_runs_on_smooth_nurbs
   note NURBS twin of chain_runs_on_smooth: The chain on the whole plate, 2 -> 3 at t 0.5 -> 2, smooth.
@@ -1832,7 +1826,7 @@ point chain_runs_on_smooth_nurbs
   param t_mid 0.5
   param t_mid2 0.75
   pin {"area":null,"kind":"pin","name":"Unported","node":2,"outcome":"Unported","rank":0,"volume":null}
-  expect match
+  expect ahead
 
 point corner3_equal_convex
   note The three edges at a 40 cube's corner, each in turn 2 at its far end to 3 at the corner. Clean and pin comparison only: no independent proof of the corners or the order.
