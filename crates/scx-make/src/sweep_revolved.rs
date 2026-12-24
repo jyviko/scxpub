@@ -37,8 +37,8 @@
 //! in `H`; a disc is convex, so that is when both its ends do. So `S` is the filled sweep less
 //! `H ∩ (H + v)`. Slid by exactly the least width of `H`, what is missed is two pits that touch
 //! at a point, and so the solid there touches itself: it is built, with
-//! [`WarningKind::Pinched`] on the vertex. A gap about the axis with material inside it (a ring groove in a face) has
-//! no such rule and stays refused.
+//! [`WarningKind::Pinched`] on the vertex. A gap about the axis with material inside it (a ring
+//! groove in a face), or under a lip of its wall, has no such rule and stays refused.
 //!
 //! The pieces' walls are revolves and an extrusion of `M`'s lines and arcs (planes,
 //! cylinders, cones, spheres and tori), and they meet only along `M`'s boundary on `P0` and
@@ -53,7 +53,7 @@ use scx_brep::op::{Cx, Mm, Warning, WarningKind};
 use scx_brep::{Brep, Entity, FaceId, FaceSide, PcurveWriteError};
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
-use scx_num::math::Affine;
+use scx_num::math::{Affine, EFF_ZERO};
 use scx_num::units::Resolution;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
@@ -496,7 +496,8 @@ fn hull(body: &Brep, frame: &Frame, cx: &mut Cx<'_>) -> Result<Hull, SweepSolidE
 
 /// The solid of revolution about `B` of one of `hull`'s gaps ([`Hull::gaps`]), run on past
 /// `T'` where the gap opens in its end plane, so cutting it out leaves no face on that plane.
-/// `None` when the gap is not a disc about `B` at every height.
+/// `None` when the gap is not a disc about `B` at every height: when its wall falls anywhere, by
+/// more in all than the rounding of its heights ([`EFF_ZERO`] of the coordinates they come from).
 fn hollow(
     gap: &Region,
     hull: &Hull,
@@ -526,22 +527,26 @@ fn hollow(
         return Ok(None);
     }
     let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
-    // Its height along the axis, and its wall counter-clockwise: rising only, so each height
-    // meets it once.
+    // Its height along the axis, and its wall counter-clockwise: rising or level throughout, so
+    // each height meets it once. The falls are added up over the whole wall: many short ones,
+    // each under the zone, make a lip with the hollow on both its sides.
     let mut axis = 0.0;
+    let mut falls = 0.0;
+    let mut size = (frame.origin() - Point3::ORIGIN).length();
     for seg in half.outer().segments() {
-        for piece in monotone(seg, zone)? {
+        for piece in monotone(seg, 0.0)? {
             let (a, b) = (piece.start(), piece.end());
             lo = lo.min(a.y);
             hi = hi.max(a.y);
+            size = size.max(a.x.abs()).max(a.y.abs());
             if a.x <= zone && b.x <= zone && matches!(piece, Segment::Line { .. }) {
                 axis += a.y - b.y;
-            } else if b.y < a.y - zone {
-                return Ok(None);
+            } else {
+                falls += (a.y - b.y).max(0.0);
             }
         }
     }
-    if (axis - (hi - lo)).abs() > zone {
+    if falls > EFF_ZERO * size || (axis - (hi - lo)).abs() > zone {
         return Ok(None);
     }
     let mut parts = vec![half.clone()];

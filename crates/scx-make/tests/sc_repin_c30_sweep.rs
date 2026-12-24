@@ -12,12 +12,12 @@ use scx_brep::op::{Mm, PlainCx, Scratch, WarningKind};
 use scx_brep::{Brep, Document, Entity};
 use scx_check::{Finding, Scope};
 use scx_make::{
-    Motion, Span, SweepSolidError, Swept, Turn, block, cylinder, extrude, revolve, sweep_solid,
-    torus,
+    Motion, Span, SweepSolidError, SweepSolidUnsupported, Swept, Turn, block, cylinder, extrude,
+    revolve, sweep_solid, torus,
 };
 use scx_num::budget::{Budget, Stop};
 use scx_num::fmath::{acos, cos, sin};
-use scx_num::frame::Frame;
+use scx_num::frame::{Frame, Sense};
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
@@ -364,18 +364,79 @@ fn a_ring_slid_by_the_width_of_its_hole_touches_itself_at_a_point() {
 
 /// The profile `corners` (radius, height) turned whole about the z axis.
 fn upright(corners: &[[f64; 2]]) -> Brep {
+    turned(lines(corners), &at([0.0; 3], -Vec3::Y, Vec3::X))
+}
+
+/// The closed outline through `corners`.
+fn lines(corners: &[[f64; 2]]) -> Vec<Segment> {
     let next = corners.iter().cycle().skip(1);
-    let sides = corners
+    corners
         .iter()
         .zip(next)
         .map(|(a, b)| Segment::line(Point2::new(a[0], a[1]), Point2::new(b[0], b[1])))
-        .collect();
+        .collect()
+}
+
+/// The profile `sides` in `plane` turned whole about its y axis.
+fn turned(sides: Vec<Segment>, plane: &Frame) -> Brep {
     let doc = Document::default();
     let region = Region::new(sides, Vec::new(), doc.resolution()).unwrap();
-    let plane = at([0.0; 3], -Vec3::Y, Vec3::X);
-    revolve(&region, &plane, Turn::Full, &mut PlainCx::new().cx(&doc))
+    revolve(&region, plane, Turn::Full, &mut PlainCx::new().cx(&doc))
         .unwrap()
         .body
+}
+
+/// A drum of radius 5 and height 2 with a bore of radius 1 to half its height and 4 above, slid
+/// 2.5: the narrow half is filled, the wide one keeps its lens open. With the step not level but
+/// falling outwards in twenty arcs, 0.0004 along and 0.000008 down each, less than the zone but
+/// 16 zones in all, the drum has a lip: at a height just under the bore's edge the hollow is a
+/// disc and a ring about it, and what the slide leaves open is not what the hollow shares with
+/// itself moved. That is refused.
+#[test]
+fn a_stepped_bore_is_slid_and_one_whose_step_falls_in_small_arcs_is_refused() {
+    let lens = 32.0 * acos(2.5 / 8.0) - 1.25 * (64.0_f64 - 6.25).sqrt();
+    let want = 2.0 * (25.0 * PI + 25.0) - lens;
+    let step = [
+        [1.0, 0.0],
+        [5.0, 0.0],
+        [5.0, 2.0],
+        [4.0, 2.0],
+        [4.0, 1.0],
+        [1.0, 1.0],
+    ];
+    let level = at([0.0; 3], -Vec3::Y, Vec3::X);
+    // The y axis leans (0, 0.6, 0.8), away from the origin.
+    let leaning = at([70.0, -30.0, 20.0], Vec3::new(0.0, -0.8, 0.6), Vec3::X);
+    let by = slide(2.5, 0.0, 0.0);
+    let mut wrong = Tally::default();
+    wrong.ask("level", &turned(lines(&step), &level), &by, want, 1e-9);
+    wrong.ask("leaning", &turned(lines(&step), &leaning), &by, want, 1e-9);
+    wrong.none();
+
+    let (along, down) = (0.0004, 0.000_008);
+    let r = (along * along + down * down) / (2.0 * down);
+    let top = |k: i32| Point2::new(1.0 + along * f64::from(k), 1.0 - down * f64::from(k));
+    let mut sides = lines(&step);
+    sides.truncate(3);
+    sides.push(Segment::line(
+        Point2::new(4.0, 2.0),
+        Point2::new(4.0, top(20).y),
+    ));
+    sides.push(Segment::line(Point2::new(4.0, top(20).y), top(20)));
+    for k in (0..20).rev() {
+        let centre = Point2::new(top(k).x, top(k).y - r);
+        sides.push(Segment::arc(centre, top(k + 1), top(k), Sense::Forward));
+    }
+    sides.push(Segment::line(top(0), Point2::new(1.0, 0.0)));
+    let made = sweep(&turned(sides, &level), &by);
+    assert!(
+        matches!(
+            made,
+            Err(SweepSolidError::Unsupported(SweepSolidUnsupported::Gap))
+        ),
+        "{:?}",
+        made.map(|m| (volume(&m.body), want))
+    );
 }
 
 /// #36449: convex tools slid level and aslant: the tool and its silhouette along the path times
