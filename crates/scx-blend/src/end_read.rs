@@ -9,6 +9,11 @@
 //! encloses the first term of `S_u x S_v` along that line that does not vanish, a revolution's by
 //! the same first term in closed form. The line is the one the edge's own pcurve ends on.
 //!
+//! A net may be creased along a knot, and its limits to the two sides of one are two. The edge's is
+//! the one of the piece its pcurve comes in from ([`sides`]); of an edge that runs along the crease, to the
+//! tolerance, the piece its face lies on. Where neither says, both are read, and if they differ the
+//! end is not.
+//!
 //! **What counts as a pole.** A round of size `r` between faces that open by the sine `s` is `r s`
 //! wide, so the caller's `within`, its tolerance over `r`, is the opening whose section is no wider
 //! than the tolerance, in mm. A net whose side is one point to that tolerance, taken as one point,
@@ -77,8 +82,16 @@ pub(crate) fn end(
     let Some(edge) = body.edge(e) else {
         return Ok(unread);
     };
-    let (curve, _) = curve_of(body, e)?;
-    let jet = curve.jet::<1>(t, Approach::Above);
+    let (curve, [t0, t1]) = curve_of(body, e)?;
+    // from inside the edge, whose end may be a knot its curve turns at
+    let inside = |lo: f64, hi: f64| {
+        if t <= 0.5 * (lo + hi) {
+            Approach::Above
+        } else {
+            Approach::Below
+        }
+    };
+    let jet = curve.jet::<1>(t, inside(t0, t1));
     let Some(run) = jet.d[0].normalized().map(UnitVec3::as_vec) else {
         return Ok(unread);
     };
@@ -91,19 +104,27 @@ pub(crate) fn end(
         let (UseGeom::Pcurve { curve, interval }, face) = (u.geom(), u.face()) else {
             return Ok(unread);
         };
-        let mid = 0.5 * (interval.min() + interval.max());
-        let (side, way) = if t <= mid {
-            (Approach::Above, 1.0)
-        } else {
-            (Approach::Below, -1.0)
-        };
+        let side = inside(interval.min(), interval.max());
+        let way = if side == Approach::Above { 1.0 } else { -1.0 };
         let into = curve
             .tangent_dir(t, side)
             .map_or([0.0; 2], |d| [way * d.x, way * d.y]);
-        let at = (curve.point(t), into);
+        let at = curve.point(t);
+        let far = curve.point(0.5 * (interval.min() + interval.max()));
+        let leg = Leg {
+            at,
+            into,
+            away: [far.x - at.x, far.y - at.y],
+            // a use runs with its face on the left
+            face: if (u.sense() == Sense::Forward) == (way > 0.0) {
+                [-into[1], into[0]]
+            } else {
+                [into[1], -into[0]]
+            },
+        };
         budget.charge(1)?;
         let own = from.filter(|&(f, ..)| f == face.id());
-        let Some((n, error)) = normal(face.surface(), at, (jet.point, tol), own) else {
+        let Some((n, error)) = normal(face.surface(), &leg, (jet.point, tol, within), own) else {
             return Ok(unread);
         };
         let run = if u.sense() == Sense::Forward {
@@ -132,14 +153,38 @@ pub(crate) fn end(
     Ok(End { tangent, held })
 }
 
+/// How an edge's pcurve leaves its end.
+#[derive(Debug, Clone, Copy)]
+struct Leg {
+    /// Where it ends.
+    at: Point2,
+    /// Its unit direction there, into the edge.
+    into: [f64; 2],
+    /// From there to its middle.
+    away: [f64; 2],
+    /// Across `into`, to the side the face lies on.
+    face: [f64; 2],
+}
+
+impl Leg {
+    /// The three along `axis`.
+    const fn along(&self, axis: ParamAxis) -> [f64; 3] {
+        let ([iu, iv], [au, av], [fu, fv]) = (self.into, self.away, self.face);
+        match axis {
+            ParamAxis::U => [iu, au, fu],
+            ParamAxis::V => [iv, av, fv],
+        }
+    }
+}
+
 /// The unit normal of `s` that an edge ending at the point `p` comes in to, along `S_u x S_v`, and
-/// a bound on its error; its pcurve ends at `at` and leaves it along `into`. `own` is what the
+/// a bound on its error; its pcurve ends as `leg` says. `own` is what the
 /// surface reads at the foot of `p` ([`read`]), which stands where that is no pole. `None` where
 /// the normal is not read, or a net's is not bounded.
 fn normal(
     s: &Surface,
-    (at, into): (Point2, [f64; 2]),
-    (p, tol): (Point3, f64),
+    leg: &Leg,
+    (p, tol, within): (Point3, f64, f64),
     own: Option<(FaceId, Point2, Vec3)>,
 ) -> Option<(Vec3, f64)> {
     let net = match s {
@@ -148,7 +193,7 @@ fn normal(
         _ => None,
     };
     if let Some(net) = net {
-        return net_normal(net, (at, into), tol, own.map(|(_, foot, _)| foot));
+        return net_normal(net, leg, (tol, within), own.map(|(_, foot, _)| foot));
     }
     let pole = s
         .pole_lines()
@@ -159,7 +204,7 @@ fn normal(
         // a horn torus's pole: its formula's normal is one factor times a unit vector that does not
         // vanish with it, so the pcurve's own station has the limit
         (Surface::Torus(k), Some(q)) => {
-            Some((k.normal(Point2::new(at.x, q.v)).as_vec(), unit_error()))
+            Some((k.normal(Point2::new(leg.at.x, q.v)).as_vec(), unit_error()))
         }
         // `S_u = 0` along the pole's line, so past it `S_u x S_v` is the step across times
         // `S_uv x S_v`. A sphere's normal is its own there
@@ -174,7 +219,7 @@ fn normal(
             } else {
                 (Approach::Below, -1.0)
             };
-            let j = s.jet::<2>(Point2::new(at.x, q.v), [Approach::Above, side]);
+            let j = s.jet::<2>(Point2::new(leg.at.x, q.v), [Approach::Above, side]);
             let (suv, sv) = (j.get(1, 1)?, j.get(0, 1)?);
             let n = suv.cross(sv) * way;
             let error = unit_error_of(gamma(64) * suv.length() * sv.length(), n.length());
@@ -184,36 +229,151 @@ fn normal(
     }
 }
 
-/// [`normal`] on a net: at the foot `own` along `into`, or where the net's side there is one point
-/// to `tol`, at the pcurve's own station on that side, straight into the net.
+/// The parameter a net is read at along one axis, with the way into the net from it (1 or -1): two
+/// of them where the pcurve does not say which side of a knot it comes from.
+type Sides = [Option<(f64, f64)>; 2];
+
+/// The [`Sides`] of `net` along `axis` at `x`, which may stand `off` from the edge's own parameter,
+/// for a pcurve that leaves along `into` to its middle `away`, its face to the side `face`, all
+/// along this axis ([`Leg`]). `row`: the net is one point along the other axis here, so its normal
+/// turns over from one side to the other.
+/// `clear`: whether the pcurve's middle stands off the line of `x` by more than the tolerance.
+#[allow(clippy::float_cmp)] // a knot, an end of the range among them, is met at the knot itself
+fn sides(
+    (net, axis): (&NurbsSurface<3>, ParamAxis),
+    (x, off): (f64, f64),
+    [into, away, face]: [f64; 3],
+    row: bool,
+    clear: impl FnOnce(f64) -> bool,
+) -> Sides {
+    let vector = net.knot_vector(axis);
+    let (lo, hi) = (vector.domain().min(), vector.domain().max());
+    // a parameter its own distance or the range's rounding from a knot is on it
+    let near = off + gamma(8) * lo.abs().max(hi.abs());
+    let i = vector.knots().partition_point(|&k| k < x);
+    let knot = [i.checked_sub(1), Some(i)]
+        .into_iter()
+        .filter_map(|i| vector.knots().get(i?).copied())
+        .filter(|k| (lo..=hi).contains(k) && (k - x).abs() <= near)
+        .min_by(|a, b| (a - x).abs().total_cmp(&(b - x).abs()));
+    let x = knot.unwrap_or(x);
+    let (end, closed) = (x == lo || x == hi, net.period(axis).is_some());
+    // the two ends of a closed net are one knot
+    let (above, below) = if end && closed { (lo, hi) } else { (x, x) };
+    if end && !closed {
+        return [Some((x, if x == lo { 1.0 } else { -1.0 })), None];
+    }
+    let to = |way: f64| (if way > 0.0 { above } else { below }, way);
+    let sharp = end || row || vector.multiplicity(x) >= vector.degree();
+    if !sharp {
+        let way = if into == 0.0 { away } else { into };
+        return [Some(to(if way < 0.0 { -1.0 } else { 1.0 })), None];
+    }
+    let way = match clear(x) {
+        true if into * away > 0.0 => into,
+        // it runs along the knot
+        false if !row => face,
+        _ => 0.0,
+    };
+    if way == 0.0 {
+        [Some(to(1.0)), Some(to(-1.0))]
+    } else {
+        [Some(to(way.signum())), None]
+    }
+}
+
+/// [`normal`] on a net: at the foot `own`, or where the net's side there is one point to `tol`, at
+/// the pcurve's own station on that side, straight into the net. Where more than one limit may be
+/// the edge's ([`sides`]) they are one to the sine `within`, and the bound covers them all.
 fn net_normal(
     net: &NurbsSurface<3>,
-    (at, into): (Point2, [f64; 2]),
-    tol: f64,
+    leg: &Leg,
+    (tol, within): (f64, f64),
     own: Option<Point2>,
 ) -> Option<(Vec3, f64)> {
-    let (lo, hi) = (net.domain().min(), net.domain().max());
-    let on = net.on_range(at.to_array(), into);
+    let on = net.on_range(leg.at.to_array(), leg.into);
     let on = net.domain().clamp_point(Point2::new(on[0], on[1]));
-    let inward = |x: f64, lo: f64, hi: f64| if x - lo <= hi - x { 1.0 } else { -1.0 };
     let collapse = net.collapse(on.to_array(), tol).ok()?;
-    let (at, into) = if collapse.along(ParamAxis::U) {
-        (on, [0.0, inward(on.y, lo.y, hi.y)])
-    } else if collapse.along(ParamAxis::V) {
-        (on, [inward(on.x, lo.x, hi.x), 0.0])
-    } else {
-        // the foot is the point's own; a pcurve is within a fit of it
-        (own.map_or(on, |foot| net.domain().clamp_point(foot)), into)
+    let (along_u, along_v) = (collapse.along(ParamAxis::U), collapse.along(ParamAxis::V));
+    // the foot is the point's own; a pcurve is within a fit of it
+    let foot = match own {
+        Some(foot) if !(along_u || along_v) => net.domain().clamp_point(foot),
+        _ => on,
     };
-    // a direction is asked for even where the normal does not turn on it
-    let into = if into == [0.0; 2] {
-        [inward(at.x, lo.x, hi.x), inward(at.y, lo.y, hi.y)]
-    } else {
-        into
+    let off = |a: f64, b: f64, axis: ParamAxis| {
+        let d = (a - b).abs();
+        net.period(axis).map_or(d, |p| d.min((p - d).abs()))
     };
-    let limit = net.pole_normal(at.to_array(), into, tol).ok()?;
-    let n = Vec3::from_array(limit.normal);
-    limit.error.is_finite().then_some((n, limit.error))
+    let read = |x: f64, y: f64| {
+        let q = net.on_range([x, y], [0.0; 2]);
+        let q = net.domain().clamp_point(Point2::new(q[0], q[1]));
+        let p = net.point(q.to_array(), [Approach::Above; 2]).ok()?;
+        Some(Point3::from_array(p))
+    };
+    let far = [on.x + leg.away[0], on.y + leg.away[1]];
+    // whether the pcurve's middle stands off the point beside it on the knot's line
+    let clear = |x: f64, y: f64| {
+        read(far[0], far[1])
+            .zip(read(x, y))
+            .is_some_and(|(p, q)| (p - q).length() > tol)
+    };
+    let us = sides(
+        (net, ParamAxis::U),
+        (foot.x, off(foot.x, on.x, ParamAxis::U)),
+        leg.along(ParamAxis::U),
+        along_v,
+        |x| clear(x, far[1]),
+    );
+    let vs = sides(
+        (net, ParamAxis::V),
+        (foot.y, off(foot.y, on.y, ParamAxis::V)),
+        leg.along(ParamAxis::V),
+        along_u,
+        |y| clear(far[0], y),
+    );
+    let side = |way: f64| {
+        if way < 0.0 {
+            Approach::Below
+        } else {
+            Approach::Above
+        }
+    };
+    let mut found: Option<(Vec3, f64)> = None;
+    for (u, a) in us.into_iter().flatten() {
+        for (v, b) in vs.into_iter().flatten() {
+            let mut take = |dir: [f64; 2]| {
+                let read = net
+                    .pole_normal_on([u, v], [side(a), side(b)], dir, tol)
+                    .ok()?;
+                let n = Vec3::from_array(read.normal);
+                let (first, error) = match found {
+                    Some((first, held)) => {
+                        let gap = (n - first).length();
+                        if gap > held + read.error + within {
+                            return None;
+                        }
+                        (first, held.max(gap + read.error))
+                    }
+                    None => (n, read.error),
+                };
+                error.is_finite().then(|| found = Some((first, error)))?;
+                Some(read.order)
+            };
+            let own = [a * leg.into[0].abs(), b * leg.into[1].abs()];
+            if !(along_u || along_v) {
+                // a direction is asked for even where the normal does not turn on it
+                take(if own == [0.0; 2] { [a, b] } else { own })?;
+                continue;
+            }
+            // the first term is the same along every line into the net; a later one turns with the
+            // line, and is the edge's only where it does not
+            let straight = if along_u { [0.0, b] } else { [a, 0.0] };
+            if take(straight)? > 1 {
+                take(own)?;
+            }
+        }
+    }
+    found
 }
 
 #[cfg(test)]

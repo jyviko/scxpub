@@ -577,10 +577,6 @@ impl NurbsSurface<3> {
     /// higher order, or one this enclosure cannot separate from zero), and the errors of
     /// [`Self::collapse`] and [`Self::partials_over_piece`].
     pub fn pole_normal(&self, uv: [f64; 2], dir: [f64; 2], reach: f64) -> Result<PoleNormal> {
-        if !(dir.iter().all(|x| x.is_finite()) && dir.iter().any(|x| *x != 0.0)) {
-            return Err(refused(CollapseCause::Direction { dir }));
-        }
-        let verdict = self.collapse(uv, reach)?;
         let side = |x: f64| {
             if x < 0.0 {
                 Approach::Below
@@ -588,14 +584,36 @@ impl NurbsSurface<3> {
                 Approach::Above
             }
         };
+        self.pole_normal_on(uv, dir.map(side), dir, reach)
+    }
+
+    /// [`Self::pole_normal`] on the piece `sides` picks at a knot of each direction, for a `dir`
+    /// that does not say: one straight into the net from a pole's side runs along the knot line
+    /// it starts on, and the pieces to its two sides may have two limits.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::pole_normal`].
+    pub fn pole_normal_on(
+        &self,
+        uv: [f64; 2],
+        sides: [Approach; 2],
+        dir: [f64; 2],
+        reach: f64,
+    ) -> Result<PoleNormal> {
+        if !(dir.iter().all(|x| x.is_finite()) && dir.iter().any(|x| *x != 0.0)) {
+            return Err(refused(CollapseCause::Direction { dir }));
+        }
+        let verdict = self.collapse(uv, reach)?;
         let [u, v] = uv;
         let [a, b] = dir;
-        let span = |axis: ParamAxis, t: f64, d: f64| {
+        let span = |axis: ParamAxis, t: f64, side: Approach| {
             self.knot_vector(axis)
-                .span(t, side(d))
+                .span(t, side)
                 .map_err(|cause| NurbsSurfaceError::Basis { axis, cause })
         };
-        let spans = [span(ParamAxis::U, u, a)?, span(ParamAxis::V, v, b)?];
+        let [su, sv] = sides;
+        let spans = [span(ParamAxis::U, u, su)?, span(ParamAxis::V, v, sv)?];
         let mut jet =
             self.partials_over_piece::<ORDER>(spans, [Ivl::from(u), Ivl::from(v)], About::Middle)?;
         // The pure partials along a collapsed direction are identically zero.
