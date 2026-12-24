@@ -3120,6 +3120,43 @@ fn the_drafted_peg_s_rounds_together_build_through_the_cusp() {
     );
 }
 
+/// For each three-sided corner patch of `b` (a NURBS face with one side collapsed to a point)
+/// and each of its other sides, how many of 999 points of the side have the patch's outward
+/// normal against the neighbour's. The patch is smooth across every side.
+fn turned_sides(b: &Brep) -> Vec<Vec<usize>> {
+    use scx_brep::{EdgeShape, UseGeom};
+    use scx_num::vector3d::Vec3;
+    let normal = |u: scx_brep::Use<'_>, f: f64| {
+        let UseGeom::Pcurve { curve, interval } = u.geom() else {
+            panic!("a side with no pcurve");
+        };
+        let at = curve.point(interval.min() + f * (interval.max() - interval.min()));
+        let above = [scx_nurbs::Approach::Above; 2];
+        Vec3::from(u.face().surface().normal(at, above).unwrap())
+    };
+    b.faces()
+        .filter(|f| matches!(f.surface(), scx_surface::Surface::Nurbs(_)))
+        .filter(|f| f.uses().count() == 4)
+        .filter(|f| {
+            f.uses()
+                .any(|u| matches!(u.edge().shape(), EdgeShape::Collapsed))
+        })
+        .map(|f| {
+            f.uses()
+                .filter(|u| !matches!(u.edge().shape(), EdgeShape::Collapsed))
+                .map(|u| {
+                    let mut others = u.edge().uses().filter(|o| o.face().id() != f.id());
+                    let other = others.next().unwrap();
+                    let at = |i: u32| f64::from(i) / 1000.0;
+                    (1..1000)
+                        .filter(|&i| normal(u, at(i)).dot(normal(other, at(i))) <= 0.0)
+                        .count()
+                })
+                .collect()
+        })
+        .collect()
+}
+
 /// Row PF1602 (BPT5-2): `pt-72731fcb88060fbd` and `pt-7985d5007c939fb5`, whose round on
 /// edge 13 runs on before its start across the domain's end of a NURBS support with a period.
 /// The rail spans were enclosed on the first piece's polynomial continued past that end, a
@@ -3130,6 +3167,8 @@ fn the_drafted_peg_s_rounds_together_build_through_the_cusp() {
 /// a marched rib is refitted on even spans), keeping scx's contract. The extended round's rib is
 /// the straight line in its parameters (row PF7352, as the pin's here: its ends differ by under
 /// 1% of the domain), which puts the volumes on the pin's; a plane left them 0.02 and 0.008 off.
+/// Volumes that near do not show a short strip turned over, so the patch's normal is read
+/// against its neighbours' all along its sides ([`turned_sides`]).
 #[test]
 fn a_rail_run_on_across_a_periodic_net_s_end_stays_on_it() {
     let dir = pt_corpus();
@@ -3142,8 +3181,10 @@ fn a_rail_run_on_across_a_periodic_net_s_end_stays_on_it() {
     ] {
         let cs = calls_in(&dir, |n| n.contains(key));
         let c = cs.first().expect("the case is in the pin tests' corpus");
-        let land = scx_run(c);
+        let (land, turned) = scx_run_read(c, |b, _| turned_sides(b));
         assert_eq!(land.category(), "built", "{key}: {}", land.why());
+        // one patch, its three sides, none turned over anywhere
+        assert_eq!(turned, Some(vec![vec![0; 3]]), "{key}");
         if let Land::Built {
             contract, volume, ..
         } = &land

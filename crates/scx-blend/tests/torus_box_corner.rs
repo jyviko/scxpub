@@ -775,12 +775,13 @@ fn one_upright_and_one_cut_curve_of_a_torus_box_round_together() {
     }
 }
 
-/// Row `PF7352`: at 0.75 and 1 the corner is refused by name in both forms: its patch turns
-/// over against the cut curve's round, or on the nets at 0.75 all but does. The pin builds both
-/// turned over (docs/12 `pin-torus-box-one-curve-folded-patch`).
+/// Row `PF7352`: at 1 the corner is refused by name in both forms and at 0.75 on the analytic
+/// body: its patch turns over against the cut curve's round. The pin builds all of them turned
+/// over (docs/12 `pin-torus-box-one-curve-folded-patch`). The nets' patch at 0.75 keeps one
+/// sense along each of its sides, and builds.
 #[test]
 fn a_folded_corner_of_a_torus_box_is_refused_by_name() {
-    for (r, nets) in [(0.75, false), (0.75, true), (1.0, false), (1.0, true)] {
+    for (r, nets) in [(0.75, false), (1.0, false), (1.0, true)] {
         let e = one_curve(nets, r).err().map(|e| format!("{e:?}"));
         assert!(
             e.as_ref().is_some_and(|e| e.contains("Folded { side: 0 }")),
