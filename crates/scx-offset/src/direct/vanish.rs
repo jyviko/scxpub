@@ -12,6 +12,7 @@ use crate::thin::outward_plane;
 use scx_brep::{Edge, EdgeShape};
 use scx_curve::Curve;
 use scx_num::budget::Budget;
+use scx_num::interval::Ivl;
 use scx_num::vector3d::Point3;
 
 fn straight(edge: Edge<'_>) -> bool {
@@ -168,11 +169,48 @@ pub(super) fn all(
     Ok(!faces.is_empty())
 }
 
+/// A face a rail of the bevel lies on, as it is stored.
+#[derive(Clone, Copy)]
+enum Support {
+    Plane(Point3, Vec3),
+    /// About the axis through the point, of this radius.
+    Round(Point3, Vec3, f64),
+}
+
+fn stored(v: Vec3) -> Vec3<Ivl> {
+    v.map(Ivl::from)
+}
+
+impl Support {
+    /// `(g, c)`: the step `v` from the point `off` from `p` that leads onto the support has
+    /// `g . v = c`, and `g . v = c - |v|^2 / 2` on a round one, where it is square to the axis.
+    fn step(self, p: Point3, off: Vec3) -> (Vec3<Ivl>, Ivl) {
+        match self {
+            Self::Plane(x, u) => {
+                let h = super::rim::height((x, u), p, off);
+                (stored(u), Ivl::new(-h.hi, -h.lo))
+            }
+            Self::Round(o, axis, r) => {
+                let from = |e| super::rim::height((o, e), p, off);
+                let from = Vec3::new(from(Vec3::X), from(Vec3::Y), from(Vec3::Z));
+                let axis = stored(axis);
+                let along = from.dot(axis) / axis.norm_squared();
+                let out = from - axis.map(|a| a * along);
+                let c = (Ivl::from(r).square() - out.norm_squared()) * Ivl::from(0.5);
+                (out, c)
+            }
+        }
+    }
+}
+
 /// The line two rails of a bevel meet on.
 struct Meeting<'a> {
-    /// A point of it from the bevel's own origin, and its direction.
+    /// A point of it from the bevel's own origin, and its direction, both rounded.
     on: Vec3,
     along: Vec3,
+    /// What the line is: where these two meet. A section is square to `across`.
+    supports: [Support; 2],
+    across: Vec3,
     /// How far the bevel travels for each unit its slower rail does.
     rate: f64,
     /// The faces the bevel ends on.
@@ -180,14 +218,47 @@ struct Meeting<'a> {
 }
 
 impl Meeting<'_> {
+    /// How far the line stands proud of the asked plane in the section through the point `off`
+    /// from `p`, a rounded point of it. The step from there onto the two stored supports is
+    /// enclosed with it, so what rounding lost in finding the point is not lost here.
+    fn over(&self, target: &super::rim::Target, p: Point3, off: Vec3) -> Option<Ivl> {
+        if !off.length().is_finite() {
+            return None;
+        }
+        let [(g, a), (h, b)] = self.supports.map(|s| s.step(p, off));
+        let across = stored(self.across);
+        // The step is `(a h x across + b across x g) / det`.
+        let (e, f) = (h.cross(across), across.cross(g));
+        let det = g.dot(e);
+        let (one, two) = (a / det, b / det);
+        let reach = Ivl::from(one.mag()) * e.norm() + Ivl::from(two.mag()) * f.norm();
+        let reach = reach.hi.max(1e-150);
+        // A round support bends away by the step's own square. Where that adds less than the
+        // step again, there is one within twice the length.
+        let round = |s: &Support| matches!(s, Support::Round(..));
+        let bend = if self.supports.iter().any(round) {
+            let most = (Ivl::from(reach).square() * Ivl::from(2.) / det).mag();
+            if (Ivl::from(most) * f.norm()).hi > reach {
+                return None;
+            }
+            Ivl::new(-most, most)
+        } else {
+            Ivl::from(0.)
+        };
+        let out = target.out();
+        let step = one * e.dot(out) + (two + bend) * f.dot(out);
+        let over = target.under(p, off) + step;
+        over.is_finite().then_some(over)
+    }
+
     /// Whether the asked plane reaches the line everywhere between the bevel's two ends. The
     /// bevel and the plane may each lean along it within rounding, so nothing is read once for
-    /// the whole line: the plane is held against the line itself at both ends, and what
-    /// differs between them is never allowed for.
+    /// the whole line: the plane is held against the line itself at both ends.
     ///
-    /// A circular end can run arbitrarily fast near a tangency. Allow only rounding, in the
-    /// contact calculation and in reading the height at one place, capped at a millionth of
-    /// the zone of travel and at 1e-4 of it along either rail.
+    /// What rounding leaves open counts against the bevel's going, all of it. What may be left
+    /// of the bevel is a length: half the zone along either rail, where it is too narrow to
+    /// stay. A circular end can run arbitrarily fast near a tangency, so a millionth of the
+    /// zone in travel bounds it as well.
     fn reached(
         &self,
         target: &super::rim::Target,
@@ -198,14 +269,12 @@ impl Meeting<'_> {
     ) -> bool {
         let past = |t: f64| {
             let q = self.on + self.along * t;
-            // How far the bevel had to go here, and what the plane leaves of it.
+            // How far the bevel had to go here, and the most the plane can leave of it.
             let far = q.dot(n) * way;
-            let over = target.under(p, q);
-            let left = if way > 0. { over.hi } else { -over.lo };
-            let rounding = (128. * f64::EPSILON * far).max(over.hi - over.lo);
-            over.is_finite()
-                && far > zone
-                && left <= rounding.min(zone * 1e-6).min(zone * 1e-4 * self.rate)
+            self.over(target, p, q).is_some_and(|over| {
+                let left = if way > 0. { over.hi } else { -over.lo };
+                far > zone && left <= (zone * 1e-6).min(zone * 0.5 * self.rate)
+            })
         };
         self.ends.iter().all(|&end| {
             crossings(p + self.on, self.along, end).is_some_and(|ts| ts.into_iter().all(past))
@@ -311,9 +380,13 @@ fn rail_meeting<'a>(
         return None;
     }
     let (s, t) = ((x - p).dot(u), (y - p).dot(v));
+    let on = (v.cross(along) * s + along.cross(u) * t) / vv;
+    let along = along / vv.sqrt();
     Some(Meeting {
-        on: (v.cross(along) * s + along.cross(u) * t) / vv,
-        along: along / vv.sqrt(),
+        on,
+        along,
+        supports: [Support::Plane(x, u), Support::Plane(y, v)],
+        across: along,
         rate: n.cross(u).length().min(n.cross(v).length()),
         ends,
     })
@@ -378,6 +451,8 @@ fn axial_meeting<'a>(
     Some(Meeting {
         on: on - along * on.dot(along),
         along,
+        supports: [Support::Plane(x, u), Support::Round(origin, axis, r)],
+        across: axis,
         rate: n.cross(u).length().min(n.cross(to).length() / r),
         ends,
     })

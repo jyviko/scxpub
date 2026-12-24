@@ -5,6 +5,7 @@
 use super::{Brep, Cx, Done, FaceId, Motion, Moved, OffsetError, Request, Surface};
 use scx_brep::{EdgeId, EdgeShape, Face};
 use scx_curve::Circle;
+use scx_num::expansion::Expansion;
 use scx_num::interval::{Ivl, norm3_upper};
 use scx_num::vector3d::{Point3, Vec3};
 use std::collections::BTreeSet;
@@ -82,12 +83,32 @@ impl Target {
         over
     }
 
-    /// How far the point `off` from `p` stands proud of the plane: what the plane is still
-    /// short of it. Its width is rounding alone.
-    pub(super) fn under(&self, p: Point3, off: Vec3) -> Ivl {
-        let out = exact(self.out);
-        dot(apart(xyz(p), xyz(self.at)), out) + dot(exact(off), out) - self.by
+    /// The outward normal.
+    pub(super) fn out(&self) -> Vec3<Ivl> {
+        self.out.map(Ivl::from)
     }
+
+    /// How far the point `off` from `p` stands proud of the plane: what the plane is still
+    /// short of it.
+    pub(super) fn under(&self, p: Point3, off: Vec3) -> Ivl {
+        height((self.at, self.out), p, off) - self.by
+    }
+}
+
+/// How far the point `off` from `p` stands off the plane `(x, u)`, along `u`: the sum of stored
+/// numbers it is, enclosed to a double. It reads the same through any origin that holds the
+/// same plane.
+pub(super) fn height((x, u): (Point3, Vec3), p: Point3, off: Vec3) -> Ivl {
+    let mut sum = Expansion::of(0.);
+    for (u, p, x, off) in [
+        (u.x, p.x, x.x, off.x),
+        (u.y, p.y, x.y, off.y),
+        (u.z, p.z, x.z, off.z),
+    ] {
+        let from = Expansion::difference(p, x).add(&Expansion::of(off));
+        sum = sum.add(&from.mul(&Expansion::of(u)));
+    }
+    sum.enclosure()
 }
 
 /// The plane face `id`, number `index` of the request, is asked to go to from the plane
