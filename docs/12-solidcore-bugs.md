@@ -368,6 +368,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`equal-crossing-rounds-built-a-and-b`](#equal-crossing-rounds-built-a-and-b): two equal rounds (or equal chamfers) whose bands cross all along a face they share are refused in solidcore and built as their `A ∩ B` in scx (rule B).
 - [`solidcore-curve-type-at-a-touch`](#solidcore-curve-type-at-a-touch): a rim along which two walls cross, touching at its middle, is labelled tangent by the pin; scx reads the other fractions and labels it crossing.
 - [`setback-corner-sharp-edges-refused`](#setback-corner-sharp-edges-refused): three concave rounds meeting at a saddle vertex with sharp convex edges between them are refused by solidcore; scx builds a smooth setback corner in which the sharp edges fade out to points.
+- [`round-on-a-knife-edge-refused`](#round-on-a-knife-edge-refused): a small round on an edge of 3 to 5 degrees, the top of a shallow railed dish, is refused `NotSolidBecause`; scx builds it.
 - [`acute-cylinder-corner-set-back-refused`](#acute-cylinder-corner-set-back-refused): a setback of 3 at an acute corner beside a cylinder is refused though it fits.
 - [`cylinder-spring-lifted-by-an-edge-s-extension`](#cylinder-spring-lifted-by-an-edge-s-extension): a set-back corner's edge on a cylinder is lifted out of the way of a notch's edge that ends millimetres short of it (row PF6818).
 - [`cylinder-spring-follows-its-origin`](#cylinder-spring-follows-its-origin): a set-back corner beside a cylinder moves up to 0.31 mm with where the cylinder's origin lies along its axis (1000 mm away), the solid being the same; scx's does not (row PF6565).
@@ -3529,6 +3530,16 @@ Evidence: scx-blend tests/u_rim_roll_on.rs `brett_s_u_rim_round_takes_off_the_ro
 - Also: blend-track `3295-fillet-three-concave-edges-of-a-tripod-corner-r2` and `...-three-convex-...` (the same vertex), pin refused, scx 256101.216201 / 255898.783799.
 - Evidence: scx-blend `setback_saddle::three_concave_rounds_meet_in_a_smooth_setback_corner`; scx-check `surface_health::a_flat_corner_off_a_fading_sharp_edge_is_still_flagged`; research 88, "PF5177 as built (12-17)"; coord picture PF5177/setback-options.
 - Seen: pin 0c0da31e54.
+
+### `round-on-a-knife-edge-refused`
+
+**A round on a very sharp edge that has room for it is refused.**
+
+- Input: the case lab's `dish_loft_rails`, four level squares lofted on four corner rails (half-sides 10, 17.07, 24.14, 31.21 at rise 0.5), the four edges of the top square rounded. The top face and the wall meet there at 2.85 degrees at rise 0.5 and 5.13 at rise 0.9.
+- solidcore: `NotSolidBecause` at rise 0.5 with r 0.02 and r 0.1, and at rise 0.9 with r 0.1. At rise 5 (28 degrees) with r 0.5 it builds.
+- Truth: the round fits. The ball touches the wall `r / tan(half the angle)` from the edge: 0.80, 4.02 and 2.23 mm, on a wall 7.08 wide. Over plane walls, with the rounds mitred at the corners, it would take off 3.794611, 88.367952 and 49.531543 mm^3. The loft's wall is not quite plane (it holds the rails, which turn at each square, within its tolerance), so a body may stand a little off these.
+- scx: builds all three, 10 faces, with no finding in the Full check. Measured against the unrounded dish it really built, it takes off 3.7708, 88.5301 and 49.4061.
+- Evidence: the case lab's points `top_knife` and `top_knife_nurbs` cover rise 0.5 at r 0.1; the other two sizes were separate probes. Row: PF8142. Seen: pin d917cbe37f.
 
 ### `widest-wedge-bound-out-of-pieces`
 

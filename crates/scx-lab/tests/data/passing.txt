@@ -127,6 +127,7 @@ pin acid_9_twisted_loft ball_rounds
 pin acid_9_twisted_loft bore_ball
 pin acid_9_twisted_loft bore_ball_nurbs
 pin acid_9_twisted_loft bore_ball_rounds
+pin acid_9_twisted_loft bot_shell
 pin angled_corner_block side_round_1_65_cut_10_rim_round_1_5
 pin angled_corner_block side_round_1_65_cut_10_rim_round_1_5_nurbs
 pin angled_corner_block side_round_1_65_cut_15_rim_round_1_4
@@ -240,6 +241,8 @@ scx disc_rim_overflow rim_bite_passes_over
 scx disc_rim_overflow rim_bite_passes_over_small
 scx disc_rim_overflow two_bites_chamfer
 scx disc_rim_overflow two_bites_round
+scx dish_loft_rails top_knife
+scx dish_loft_rails top_knife_nurbs
 scx flat_disc_corner acute
 scx flat_disc_corner drawn_100_below
 scx groove_tip_in_sphere chamfer_runs_round
@@ -534,6 +537,8 @@ undecided concave_square_loft design_base_nurbs
 undecided concave_square_loft design_nurbs
 undecided concave_square_loft loft
 undecided concave_square_loft loft_nurbs
+undecided dish_loft_rails design
+undecided dish_loft_rails design_nurbs
 undecided groove_tip_in_sphere chamfer_both_nurbs
 undecided groove_tip_in_sphere chamfer_one_nurbs
 undecided groove_tip_in_sphere torus_tilt_between

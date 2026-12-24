@@ -1,5 +1,5 @@
 points 1
-pin c72e97cac7
+pin d917cbe37f
 
 point ball_rounds
   note Measured failure: scx refuses the shell, the pin builds it. Cause 1, the rounds: the smallest body refused by them, no bore. Derived volume 16281.168, allowance 2 (the rounds' ends are left out).
@@ -7,8 +7,10 @@ point ball_rounds
   mode sample
   param ball yes
   param bore no
+  param bot 0.0
   param nurbs off
   param rounds yes
+  param top 0.0
   param wall 1.0
   pin {"area":32784.36553132542,"edges":121,"faces":43,"outcome":"valid","rank":4,"vertices":81,"volume":16280.200521686564}
   expect known
@@ -20,8 +22,10 @@ point ball_rounds_nurbs
   mode sample
   param ball yes
   param bore no
+  param bot 0.0
   param nurbs on
   param rounds yes
+  param top 0.0
   param wall 1.0
   pin {"area":null,"kind":"pin","name":"OffsetRefused","node":4,"outcome":"OffsetRefused","rank":0,"volume":null}
   expect known
@@ -35,8 +39,10 @@ point bore_ball
   mode sample
   param ball yes
   param bore yes
+  param bot 0.0
   param nurbs off
   param rounds no
+  param top 0.0
   param wall 1.0
   pin {"area":42568.75413650054,"edges":109,"faces":42,"outcome":"valid","rank":4,"vertices":73,"volume":20912.219079723607}
   expect known
@@ -48,8 +54,10 @@ point bore_ball_nurbs
   mode sample
   param ball yes
   param bore yes
+  param bot 0.0
   param nurbs on
   param rounds no
+  param top 0.0
   param wall 1.0
   pin {"area":42568.7540787123,"edges":109,"faces":42,"outcome":"valid","rank":4,"vertices":73,"volume":20912.219079723694}
   expect known
@@ -61,8 +69,10 @@ point bore_ball_rounds
   mode sample
   param ball yes
   param bore yes
+  param bot 0.0
   param nurbs off
   param rounds yes
+  param top 0.0
   param wall 1.0
   pin {"area":42532.37289800683,"edges":151,"faces":56,"outcome":"valid","rank":4,"vertices":101,"volume":20896.480250213557}
   expect known
@@ -74,8 +84,10 @@ point bore_ball_rounds_nurbs
   mode sample
   param ball yes
   param bore yes
+  param bot 0.0
   param nurbs on
   param rounds yes
+  param top 0.0
   param wall 1.0
   pin {"area":null,"kind":"pin","name":"OffsetRefused","node":6,"outcome":"OffsetRefused","rank":0,"volume":null}
   expect known
@@ -88,8 +100,10 @@ point ball
   mode sample
   param ball yes
   param bore no
+  param bot 0.0
   param nurbs off
   param rounds no
+  param top 0.0
   param wall 1.0
   pin {"area":32820.74669371865,"edges":80,"faces":29,"outcome":"valid","rank":4,"vertices":54,"volume":16295.939351196766}
   expect match
@@ -99,8 +113,52 @@ point loft
   mode sample
   param ball no
   param bore no
+  param bot 0.0
   param nurbs off
   param rounds no
+  param top 0.0
   param wall 1.0
   pin {"area":32740.97515862247,"edges":24,"faces":11,"outcome":"valid","rank":4,"vertices":16,"volume":16289.700897514165}
+  expect match
+
+point bot
+  note The loft's edges at z 0 rounded r 1, no shell. Truth 144339.742343: the ball's path along each twisted wall, integrated over the height, no kernel in it.
+  mode sample
+  param ball no
+  param bore no
+  param bot 1.0
+  param nurbs off
+  param rounds no
+  param top 0.0
+  param wall 0.0
+  pin {"area":18379.579990408816,"edges":24,"faces":10,"outcome":"valid","rank":4,"vertices":16,"volume":144339.74234160862}
+  expect match
+
+point bot_shell
+  note Failure: the edges at z 0 rounded r 1, then shelled from the top: scx cannot carry a round through the offset; solidcore builds 16250.414909. Truth not derived.
+  row PF7689
+  mode sample
+  param ball no
+  param bore no
+  param bot 1.0
+  param nurbs off
+  param rounds no
+  param top 0.0
+  param wall 1.0
+  pin {"area":32660.704996159973,"edges":36,"faces":15,"outcome":"valid","rank":4,"vertices":24,"volume":16250.4149091735}
+  expect known
+  scx {"area":null,"kind":"unsupported","name":"offset_unsupported_blend","node":2,"outcome":"offset_unsupported_blend","rank":0,"volume":null}
+
+point rims
+  note The edges at both ends rounded r 1, no shell. Truth 144300.456356 (each end takes 39.285987). Some 260 s, nearly all scx's Full check.
+  mode sample
+  runs full
+  param ball no
+  param bore no
+  param bot 1.0
+  param nurbs off
+  param rounds no
+  param top 1.0
+  param wall 0.0
+  pin {"area":18299.309817067606,"edges":36,"faces":14,"outcome":"valid","rank":4,"vertices":24,"volume":144300.45635326803}
   expect match
