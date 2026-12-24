@@ -24,6 +24,7 @@
 
 use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, VertexId};
 use scx_curve::Curve;
+use scx_num::expansion::Expansion as X;
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::Sense;
 use scx_num::interval::Ivl;
@@ -178,11 +179,16 @@ pub(crate) fn bound<E>(
         let (_, [_, b]) = step(ahead, i)?;
         Some(body.vertex(b)?.point() - seen.from)
     };
+    let met_at = |i: usize| {
+        let vertex = step(ahead, i).and_then(|(_, [_, b])| body.vertex(b));
+        vertex.is_some_and(|v| seen.as_deep(v.point(), reach))
+    };
     // along the run
     let mut feet = Vec::new();
     let mut run: Vec<Stretch<'_>> = Vec::new();
     let mut last = None;
-    let mut crossed = Crossed::Never;
+    // whether each foot's far vertex is as deep as the blend
+    let mut met = Vec::new();
     let mut i = 1;
     while i < n {
         let Some((e, _)) = step(ahead, i) else {
@@ -199,6 +205,7 @@ pub(crate) fn bound<E>(
         };
         feet.push(e);
         run.push((curve, [a, b]));
+        met.push(met_at(i));
         last = Some(p);
         i += 1;
         // the first point of the foot as deep as the blend is, wherever its vertices are
@@ -207,14 +214,32 @@ pub(crate) fn bound<E>(
         let Some(reached) = first_below(curve, [a, b], short, tol) else {
             return Ok(None);
         };
-        let Some([t, _]) = reached else {
+        let Some(t) = reached else {
             continue;
         };
-        crossed = seen.crossing(curve, [t, b], reach, tol);
         if i == n {
             break;
         }
-        let past = seen.farthest(&run, crossed, tol);
+        // (no rounding tells where this foot or the next gets just as deep as the blend: read on
+        // over the feet after it, as far as it takes)
+        let mut past = seen.farthest(&run, &met, reach, tol);
+        let mut j = i;
+        while past.open && j < n {
+            let Some(next) = step(ahead, j) else {
+                return Ok(None);
+            };
+            if !is_foot(next.0)? {
+                break;
+            }
+            let Some(next) = stretch(body, next) else {
+                return Ok(None);
+            };
+            run.push(next);
+            met.push(met_at(j));
+            j += 1;
+            past = seen.farthest(&run, &met, reach, tol);
+        }
+        let past = past.by;
         // carried on straight from its end, the foot stays no less deep
         let over_reach = |c: &Curve, p: [f64; 2]| depth(c, p) - Ivl::from(reach - 2.0 * tol);
         let Some(back) = first_below(curve, [t, b], over_reach, tol) else {
@@ -260,7 +285,7 @@ pub(crate) fn bound<E>(
         feet,
         whole: true,
         until: None,
-        past: seen.farthest(&run, crossed, tol),
+        past: seen.farthest(&run, &met, reach, tol).by,
     };
     // back at the picked edge (a pocket), or on the end wall's plane or short of it
     if i == n || last.dot(seen.away) <= tol {
@@ -282,15 +307,15 @@ pub(crate) fn bound<E>(
     }))
 }
 
-/// Where the last foot of a run gets as deep as the blend.
+/// How far past the end wall's plane a run comes before it is as deep as the blend
+/// ([`Seen::farthest`]).
 #[derive(Debug, Clone, Copy, PartialEq)]
-enum Crossed {
-    /// Nowhere: all of it is less deep.
-    Never,
-    /// In this piece of its curve ([`Seen::crossing`]).
-    In([f64; 2]),
-    /// It may, and no place is found.
-    Unread,
+struct Farthest {
+    /// That distance, to within the tolerance; `None` where it is not established.
+    by: Option<f64>,
+    /// The run may have got so deep by its end, and is not known to have: `by` holds if nothing
+    /// that bounds the blend comes after it.
+    open: bool,
 }
 
 /// On which the blend ends: the run's walls, or the end wall's plane.
@@ -300,41 +325,92 @@ enum Settled {
 }
 
 impl Seen {
-    /// Where the stretch `[a, b]` of `curve` first gets `reach` deep, that depth and no less: a
-    /// piece it is less deep before and that deep at the end of, over which its distance past the
-    /// end wall's plane changes by a quarter of `tol` at most, however steeply it runs there.
-    /// [`Crossed::Unread`] where no place is found, in [`PIECES`] pieces.
-    fn crossing(&self, curve: &Curve, [a, b]: [f64; 2], reach: f64, tol: f64) -> Crossed {
-        let short = |c: &Curve, p: [f64; 2]| Ivl::from(reach) - over(c, p, self.from, self.into);
-        let fine = |p: [f64; 2]| {
-            let past = over(curve, p, self.from, self.away);
-            past.hi - past.lo <= 0.25 * tol && short(curve, [p[1], p[1]]).lo <= 0.0
-        };
-        let found = first_where(curve, [a, b], short, 0.0, fine).flatten();
-        found.map_or(Crossed::Unread, Crossed::In)
+    /// Whether the point `p` is `reach` deep or deeper, exactly.
+    fn as_deep(&self, p: Point3, reach: f64) -> bool {
+        let term = |a: f64, b: f64, v: f64| X::difference(a, b).mul(&X::of(v));
+        let (f, v) = (self.from, self.into);
+        let depth = term(p.x, f.x, v.x)
+            .add(&term(p.y, f.y, v.y))
+            .add(&term(p.z, f.z, v.z));
+        depth.sub(&X::of(reach)).sign() >= 0
     }
 
-    /// How far past the end wall's plane the stretches `run` come, the last no farther than to the
-    /// place `crossed` in it where it gets as deep as the blend, all of it where it never does:
-    /// to within `tol`, 0 where they stay short of the plane. `None` where that is not
-    /// established: no such place was found, or it is not read in [`PIECES`] pieces.
-    fn farthest(&self, run: &[Stretch<'_>], crossed: Crossed, tol: f64) -> Option<f64> {
+    /// How far past the end wall's plane the stretches `run` come, up to where they first get
+    /// `reach` deep, that depth and no less: to within `tol`, 0 where they stay short of the
+    /// plane. `met` tells of each whether the vertex at its far end is as deep, exactly.
+    ///
+    /// Every point before the first that may be so deep is proved less deep. From there to the
+    /// first that is proved so deep (or the end of the run) the place may lie anywhere, so the
+    /// distance is given only where it changes by `tol` at most over all of that, and where it is
+    /// read within [`PIECES`] pieces.
+    fn farthest(&self, run: &[Stretch<'_>], met: &[bool], reach: f64, tol: f64) -> Farthest {
+        const UNREAD: Farthest = Farthest {
+            by: None,
+            open: false,
+        };
         let past = |c: &Curve, p: [f64; 2]| over(c, p, self.from, self.away);
-        let all = |_: &Curve, _: [f64; 2]| Ivl::new(1.0, 1.0);
-        let mut run = run.to_vec();
-        let mut at = Ivl::from(f64::NEG_INFINITY);
-        match crossed {
-            Crossed::Never => {}
-            Crossed::In([t, u]) => {
-                let (c, [a, _]) = run.pop()?;
-                run.push((c, [a, t]));
-                at = past(c, [t, u]);
+        let short = |c: &Curve, p: [f64; 2]| Ivl::from(reach) - over(c, p, self.from, self.into);
+        // the run as far as it is less deep, and the distances from there to where it is so deep
+        let mut clear: Vec<Stretch<'_>> = Vec::new();
+        let mut may: Option<Ivl> = None;
+        let mut reached = false;
+        let mut made = 0;
+        for (i, &(c, [a, b])) in run.iter().enumerate() {
+            let mut left = vec![[a, b]];
+            while let Some([s, e]) = left.pop() {
+                let v = short(c, [s, e]);
+                if v.lo > 0.0 && may.is_none() {
+                    continue;
+                }
+                // so deep all over: the place is its first point at the latest
+                let all = v.hi <= 0.0;
+                let here = past(c, if all { [s, s] } else { [s, e] });
+                if !all && here.hi - here.lo > 0.25 * tol {
+                    let m = 0.5 * (s + e);
+                    made += 1;
+                    if made > PIECES || !here.hi.is_finite() || m == s || m == e {
+                        return UNREAD;
+                    }
+                    left.push([m, e]);
+                    left.push([s, m]);
+                    continue;
+                }
+                if may.is_none() {
+                    clear.push((c, [a, s]));
+                }
+                let held = may.map_or(here, |x| x.hull(here));
+                if held.hi - held.lo > tol {
+                    return UNREAD;
+                }
+                may = Some(held);
+                reached = all || short(c, [e, e]).hi <= 0.0;
+                if reached {
+                    break;
+                }
             }
-            Crossed::Unread => return None,
+            if !reached {
+                if may.is_none() {
+                    clear.push((c, [a, b]));
+                }
+                if met.get(i).is_some_and(|&met| met) {
+                    may = may.or_else(|| Some(past(c, [b, b])));
+                    reached = true;
+                }
+            }
+            if reached {
+                break;
+            }
         }
-        let read = most(&run, past, all, tol)?;
+        let all = |_: &Curve, _: [f64; 2]| Ivl::new(1.0, 1.0);
+        let Some(read) = most(&clear, past, all, tol) else {
+            return UNREAD;
+        };
+        let at = may.unwrap_or(read);
         let (lo, hi) = (read.lo.max(at.lo).max(0.0), read.hi.max(at.hi).max(0.0));
-        (hi - lo <= tol).then_some(lo)
+        Farthest {
+            by: (hi - lo <= tol).then_some(lo),
+            open: may.is_some() && !reached,
+        }
     }
 
     /// Where the blend `reach` deep ends beside the run `run`, that leaves the end wall's plane and
@@ -357,7 +433,7 @@ impl Seen {
         let mut open = Vec::new();
         for (c, [a, b]) in rest {
             let back = first_below(c, [a, b], past, tol)?;
-            open.push((c, [a, back.map_or(b, |[t, _]| t)]));
+            open.push((c, [a, back.unwrap_or(b)]));
             if back.is_some() {
                 break;
             }
@@ -385,7 +461,7 @@ impl Seen {
         let mut walls = Vec::new();
         for &(c, [a, b]) in run {
             let there = first_below(c, [a, b], short, tol)?;
-            walls.push((c, [a, there.map_or(b, |[t, _]| t)]));
+            walls.push((c, [a, there.unwrap_or(b)]));
             if there.is_some() {
                 break;
             }
@@ -444,46 +520,25 @@ fn most(
     Some(Ivl::new(found, upper.max(found)))
 }
 
-/// The first piece of the stretch `[a, b]` of `curve` on which `value` may be `tol` or less, one on
-/// which it changes by a quarter of `tol` at most or is so throughout; `Some(None)` where it is
-/// more throughout the stretch, `None` where that is not read within [`PIECES`] pieces.
+/// The first parameter of the stretch `[a, b]` of `curve` at which `value` may be `tol` or less,
+/// within the piece on which it changes by a quarter of `tol`; `Some(None)` where it is more
+/// throughout, `None` where that is not read within [`PIECES`] pieces.
 #[allow(clippy::option_option)]
 fn first_below(
     curve: &Curve,
-    ends: [f64; 2],
-    value: impl Fn(&Curve, [f64; 2]) -> Ivl,
-    tol: f64,
-) -> Option<Option<[f64; 2]>> {
-    let fine = |p: [f64; 2]| {
-        let v = value(curve, p);
-        v.hi - v.lo <= 0.25 * tol
-    };
-    first_where(curve, ends, &value, tol, fine)
-}
-
-/// The first piece of the stretch `[a, b]` of `curve` on which `value` may be `bar` or less, not
-/// divided once it is so throughout, then its first point alone, or is `fine`; `Some(None)` and
-/// `None` as [`first_below`].
-#[allow(clippy::option_option)]
-fn first_where(
-    curve: &Curve,
     [a, b]: [f64; 2],
     value: impl Fn(&Curve, [f64; 2]) -> Ivl,
-    bar: f64,
-    fine: impl Fn([f64; 2]) -> bool,
-) -> Option<Option<[f64; 2]>> {
+    tol: f64,
+) -> Option<Option<f64>> {
     let mut left = vec![[a, b]];
     let mut made = 0;
     while let Some([a, b]) = left.pop() {
         let v = value(curve, [a, b]);
-        if v.lo > bar {
+        if v.lo > tol {
             continue;
         }
-        if v.hi <= bar {
-            return Some(Some([a, a]));
-        }
-        if fine([a, b]) {
-            return Some(Some([a, b]));
+        if v.hi <= tol || v.hi - v.lo <= 0.25 * tol {
+            return Some(Some(a));
         }
         let m = 0.5 * (a + b);
         made += 1;

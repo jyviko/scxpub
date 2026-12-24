@@ -20,7 +20,7 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{KnotVector, NurbsCurve};
 use scx_planar::{Region, Segment};
 
-use super::{Bound, Crossed, Seen, bound, comes_past, other_foot};
+use super::{Bound, Seen, bound, comes_past, other_foot};
 
 /// The plane of the body's face.
 fn plane_of(body: &Brep, face: FaceId) -> scx_surface::Plane {
@@ -234,8 +234,8 @@ fn how_far_past_the_plane_the_walls_stand_is_read_as_deep_as_the_blend_is() {
     }
 }
 
-/// How far past is not said where it is not established: no place found where the foot gets as
-/// deep as the blend, or one across which the distance changes by more than the tolerance.
+/// How far past is not said where it is not established: a foot that is as deep as the blend to a
+/// rounding over a length of it (t2, 1255Z), alone or after another.
 #[test]
 fn how_far_past_the_plane_is_not_said_where_it_is_not_established() {
     let v = Vec3::new;
@@ -244,20 +244,33 @@ fn how_far_past_the_plane_is_not_said_where_it_is_not_established() {
         into: v(1.0, 0.0, 0.0),
         away: v(0.0, 1.0, 0.0),
     };
-    let foot = nurbs(1, &[[1.0, 0.0], [3.0, 10.0]]);
-    let run = [(&foot, [0.0, 1.0])];
-    let said = |crossed| seen.farthest(&run, crossed, 1e-5);
-    assert!((said(Crossed::Never).unwrap() - 10.0).abs() < 1e-9);
-    assert!((said(Crossed::In([0.5, 0.5])).unwrap() - 5.0).abs() < 1e-9);
-    assert_eq!(said(Crossed::In([0.5, 0.6])), None);
-    assert_eq!(said(Crossed::Unread), None);
-    // never as deep as asked: no place
-    let crossing = |reach| seen.crossing(&foot, [0.0, 1.0], reach, 1e-5);
-    assert_eq!(crossing(3.5), Crossed::Unread);
-    let Crossed::In([a, b]) = crossing(2.0) else {
-        panic!("no place");
+    let said = |feet: &[[[f64; 2]; 2]], reach: f64| {
+        let curves: Vec<Curve> = feet.iter().map(|f| nurbs(1, f)).collect();
+        let run: Vec<_> = curves.iter().map(|c| (c, [0.0, 1.0])).collect();
+        let met: Vec<bool> = feet
+            .iter()
+            .map(|[_, [x, y]]| seen.as_deep(Point3::new(*x, *y, 0.0), reach))
+            .collect();
+        seen.farthest(&run, &met, reach, 1e-5).by
     };
-    assert!(a <= 0.5 && 0.5 <= b && b - a < 1e-6, "{a} {b}");
+    let near = |by: Option<f64>, want: f64| by.is_some_and(|by| (by - want).abs() <= 1e-5);
+    let slant = [[1.0, 0.0], [3.0, 10.0]];
+    assert!(near(said(&[slant], 2.0), 5.0));
+    assert!(near(said(&[slant], 3.5), 10.0));
+    // as deep at 1/3, 4 past; from its start on no number tells it from the depth asked
+    let level = [[2.0_f64.next_down(), 1.0], [2.0_f64.next_up(), 10.0]];
+    assert_eq!(said(&[level], 2.0), None);
+    // a vertex just as deep ends the run there, whatever follows; one a rounding short does not
+    let to = |x: f64| [[1.0, 0.0], [x, 5.0]];
+    let on = |x: f64, y: f64| [[x, 5.0], [x, y]];
+    assert!(near(said(&[to(2.0), on(2.0, 25.0)], 2.0), 5.0));
+    let less = 2.0_f64.next_down();
+    assert_eq!(said(&[to(less), on(less, 25.0)], 2.0), None);
+    // and the next foot goes deeper at once
+    assert!(near(
+        said(&[to(less), [[less, 5.0], [3.0, 10.0]]], 2.0),
+        5.0
+    ));
 }
 
 /// A run that goes off at the side (a step) or comes back to the front (a post) bounds nothing
