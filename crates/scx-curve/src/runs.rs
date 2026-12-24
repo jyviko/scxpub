@@ -268,7 +268,7 @@ fn bends_off(line: &Line, other: &Curve, [a, b]: [f64; 2], reach: f64) -> bool {
     let slack = gamma(16) * (start.to_vec().length() + q.to_vec().length() + reach)
         + gamma(16) * mid.point.to_vec().length();
     let (within, past) = (reach - slack, reach + slack);
-    if !(within > 0.0) {
+    if within.is_nan() || within <= 0.0 {
         return false;
     }
     one_dip(other, [a, b], within, past, &read) && flat(other, [a, b], q, side, reach)
@@ -312,7 +312,8 @@ fn one_dip(
         }
         let (value, slope) = at(lo);
         let along = (Ivl::from(to) - Ivl::from(lo)).hull(Ivl::from(from) - Ivl::from(lo));
-        if !(value.add_ulp(slope.mul_ulp(along)).lo >= -within) {
+        let least = value.add_ulp(slope.mul_ulp(along)).lo;
+        if least.is_nan() || least < -within {
             return false;
         }
         from = to;
