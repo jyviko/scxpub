@@ -126,7 +126,11 @@ pub(super) fn skinned(
         .map_err(|e| LoftError::Defect(LoftDefect::Fit(e)))?
         .0;
     let chords = skin(&v)?;
-    let to_point = planes.is_some_and(|p| matches!(p, [.., (_, None)]));
+    // Whether the first section and the last are points.
+    let tips = planes.map_or([false; 2], |p| {
+        [p.first(), p.last()].map(|e| matches!(e, Some((_, None))))
+    });
+    let to_point = tips != [false; 2];
     let Some(slab) = planes.and_then(Slab::of) else {
         return Ok((v, chords, None));
     };
@@ -158,11 +162,19 @@ pub(super) fn skinned(
         }
     }
     // Back down through itself on the way to a point: at the heights, however far out they reach.
-    if to_point && sinks(&chords.surface, (slab.origin, slab.n), zone) {
-        let owed = if apart(&level.surface, slab.n) {
+    // The two proofs read a skin toward its point, so one that starts at it is read back.
+    // perf: up to two copies of the skin, only for one that starts at a point and leaves the slab.
+    let toward = |s: &NurbsSurface<3>| {
+        let back = matches!(tips, [true, false]);
+        back.then(|| s.reversed(ParamAxis::V))
+    };
+    let turned = to_point.then(|| toward(&chords.surface)).flatten();
+    let down = turned.as_ref().unwrap_or(&chords.surface);
+    if to_point && sinks(down, (slab.origin, slab.n), zone) {
+        let turned = toward(&level.surface);
+        let owed = if apart(turned.as_ref().unwrap_or(&level.surface), slab.n) {
             None
-        } else if let Some(Scale::Points { .. }) =
-            scale(&level.surface, &slab.heights, [false, true], zone)
+        } else if let Some(Scale::Points { .. }) = scale(&level.surface, &slab.heights, tips, zone)
         {
             // Copies of one section, each at a height of its own, and one or more of them a point:
             // the lobes between are embedded, and `super::crossing` puts a vertex there (PF7206).
@@ -200,7 +212,7 @@ struct Slab {
     /// Each plane's height over the last's.
     heights: Vec<f64>,
     /// A point and the outward unit normal of each end plane, the first's and the last's own
-    /// (each within [`PARALLEL_PLANES`] of `n`; a last section that is a point takes `n`).
+    /// (each within [`PARALLEL_PLANES`] of `n`; a section that is a point takes `n`).
     ends: [(Point3, Vec3); 2],
 }
 

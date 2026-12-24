@@ -382,6 +382,7 @@ fn a_loft_through_a_neck_to_a_point_is_two_lobes() {
         let x = 0.5 * 0.6_f64.sqrt();
         let truth = area * (5.0 * slab(0.5 - x) + 8.0 * slab(0.5) + 5.0 * slab(0.5 + x)) / 18.0;
         let open = pinched_but_for(&m, place, truth, faces);
+        beside_the_point(&m.body, &open, faces);
         // Curve by curve it is the same loft, its curves lines and circles or their NURBS forms.
         for nurbs in [false, true] {
             let side = |z: f64, a: f64| match faces {
@@ -390,28 +391,82 @@ fn a_loft_through_a_neck_to_a_point_is_two_lobes() {
             };
             let (first, second) = (side(0.0, 10.0), side(10.0, 0.1));
             let last = dot(to, first.len());
-            let sides = [first, second, last];
+            let sides = vec![first, second, last];
+            let back = from_the_other_end(&sides);
+            for sides in [sides, back] {
+                let m = loft_capped(&sides, 3, &mut PlainCx::new().cx(&doc)).unwrap();
+                let also = pinched_but_for(&m, place, truth, faces);
+                beside_the_point(&m.body, &also, faces);
+            }
+        }
+    }
+}
+
+/// The square lobes are thin at the point, 0.006 wide at a distance of 1 from it far to the side,
+/// and the check does not decide some of their walls that share an edge into it, how many of them
+/// with the way the loft is drawn (PF8101). No pair of the two lobes, no two opposite walls and
+/// nothing of the round ones is left open.
+fn beside_the_point(body: &Brep, open: &[Undecided], faces: usize) {
+    assert!(open.is_empty() || faces == 9, "{open:?}");
+    for pair in open {
+        let Undecided::SsiRefused { a, b, .. } = *pair else {
+            unreachable!("{pair:?}")
+        };
+        let edges = |f| -> Vec<_> {
+            let face = body.face(f).unwrap();
+            face.loops()
+                .flat_map(|l| l.uses().map(|u| u.edge().id()).collect::<Vec<_>>())
+                .collect()
+        };
+        let (ea, eb) = (edges(a), edges(b));
+        assert!(ea.iter().any(|e| eb.contains(e)), "{pair:?}");
+    }
+}
+
+/// A dome of squares to a point, whose height runs past the point's plane and comes back: no end
+/// leaves toward its neighbour, for the point is none, whichever of the ends it is. The widths and
+/// the heights are quadratics through the sections, spaced by the ways of the corners.
+#[test]
+fn a_dome_to_a_point_is_one_loft_from_either_end() {
+    let (wide, high) = ([60.0, 2700.0_f64.sqrt(), 0.0], [0.0, 15.0, 30.0]);
+    let way = |k: usize| fmath::hypot((wide[k + 1] - wide[k]) * 0.5 * SQRT_2, 15.0);
+    let s = way(0) / (way(0) + way(1));
+    // By the coefficients from the square down.
+    let through = |y: [f64; 3]| {
+        let first = (y[1] - y[0]) / s;
+        let c = (y[2] - y[0] - first) / (1.0 - s);
+        [c, first - c * s, y[0]]
+    };
+    let ([a, b, c], [d, e, _]) = (through(wide), through(high));
+    let slab = |v: f64| fmath::powi((a * v + b) * v + c, 2) * (2.0 * d * v + e);
+    // Of degree 5: exact by three Gauss points.
+    let x = 0.5 * 0.6_f64.sqrt();
+    let truth = (5.0 * slab(0.5 - x) + 8.0 * slab(0.5) + 5.0 * slab(0.5 + x)) / 18.0;
+    let doc = Document::default();
+    let tip = Point3::new(0.0, 0.0, 30.0);
+    let given = [square(0.0, wide[0], 0.0), square(15.0, wide[1], 0.0)];
+    let plain = loft_to_point(&given, tip, LoftEnd::Free, &mut PlainCx::new().cx(&doc)).unwrap();
+    let mut bodies = vec![plain.body];
+    for nurbs in [false, true] {
+        let side = |z: f64, w: f64| -> Vec<PatchSide> {
+            let h = 0.5 * w;
+            let p = [[h, h, z], [-h, h, z], [-h, -h, z], [h, -h, z]];
+            (0..4)
+                .map(|i| straight(p[i], p[(i + 1) % 4], nurbs))
+                .collect()
+        };
+        let sides = vec![side(0.0, wide[0]), side(15.0, wide[1]), dot(tip, 4)];
+        let back = from_the_other_end(&sides);
+        for sides in [sides, back] {
             let m = loft_capped(&sides, 3, &mut PlainCx::new().cx(&doc)).unwrap();
-            let also = pinched_but_for(&m, place, truth, faces);
-            assert_eq!(also.len(), open.len(), "{also:?}");
+            bodies.push(m.body);
         }
-        // The square lobes are thin at the point, 0.006 wide at a distance of 1 from it far to the
-        // side, and the check does not decide two of their walls that share an edge into it. No
-        // pair of the two lobes, no two opposite walls and nothing of the round ones is left open.
-        for pair in &open {
-            let Undecided::SsiRefused { a, b, .. } = *pair else {
-                unreachable!("{pair:?}")
-            };
-            let edges = |f| -> Vec<_> {
-                let face = m.body.face(f).unwrap();
-                face.loops()
-                    .flat_map(|l| l.uses().map(|u| u.edge().id()).collect::<Vec<_>>())
-                    .collect()
-            };
-            let (ea, eb) = (edges(a), edges(b));
-            assert!(ea.iter().any(|e| eb.contains(e)), "{out} {pair:?}");
-        }
-        assert!(open.is_empty() || faces == 9, "{out} {open:?}");
+    }
+    for body in bodies {
+        let got = volume_of(&body);
+        assert!((got - truth).abs() < 1e-9 * truth, "{got} {truth}");
+        let found = check(&body, &mut PlainCx::new().cx(&doc), Scope::Full).unwrap();
+        assert!(found.list.is_empty(), "{found:?}");
     }
 }
 
@@ -546,6 +601,22 @@ fn rectangle(z: f64, a: f64, nurbs: bool) -> Vec<PatchSide> {
     (0..4)
         .map(|i| straight(p[i], p[(i + 1) % 4], nurbs))
         .collect()
+}
+
+/// The same loft from its other end: the sections in the other order, each run the other way, so
+/// that they go round alike about the way it travels.
+fn from_the_other_end(sections: &[Vec<PatchSide>]) -> Vec<Vec<PatchSide>> {
+    let back = |s: &PatchSide| {
+        let curve = match &s.curve {
+            Curve::Line(l) => Curve::Line(l.reversed()),
+            Curve::Circle(c) => Curve::Circle(c.reversed()),
+            Curve::Nurbs(c) => Curve::Nurbs(c.reversed().into()),
+            other => unreachable!("{other:?}"),
+        };
+        PatchSide::new(curve, s.interval.negated())
+    };
+    let turned = |s: &Vec<PatchSide>| s.iter().rev().map(back).collect();
+    sections.iter().rev().map(turned).collect()
 }
 
 /// A section of so many curves, each the point `at`.
