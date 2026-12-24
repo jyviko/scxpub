@@ -158721,3 +158721,14 @@ clean with no volume sign. Case: `still_ball.rs`'s hollow corner, the front edge
 - Open: it is not a cure at every size. Of the same corner's band at 1.97, 578 of 13,871 spans still end at the floor, and under Prove the body is then called clean with nothing owed and no
   warning, as main's was at 1.9. The volume's sign is decided there. At 1.95 all 8,370 spans are proved.
 - sampled: none new; the floor's spans above carry no tag. retries: none. splits: none.
+- **The corner where a rail only touches an edge** (`scx_blend::insert`, `touch_across`). The new net made `scx-plastic`'s
+  `a_wider_band_keeps_the_same_full_depth_chamfered_round_pocket` refuse (`Nurbs`, `AfterFoot(Build)`). The chamfer's rail touches the pocket's rim, and the wall is split
+  there (row PF3143) at the two curves' nearest approach. The rim's curve is 7.5e-7 off at the touch, inside its recorded 1.17e-5, so there are two nearest places, 7.8e-3
+  either side of it. The net before was even about the touch, and the search stood still between the two; the new one is not quite. No stated bound was false:
+  the corner lies on both curves within 6.3e-7. But the cut finds the rail's touch with the rod's cylinder at its true place: with the corner moved by hand it
+  built at up to 1e-5 off the touch and refused from 1e-4.
+  A touch the curves do not prove is now placed where the rail turns along the face across the edge (3e-10 off there). The nearest approach stands, as before, where the
+  edge's faces touch along it, where the rail does not turn there, or where the gap at the turn is past the coincidence.
+- Not cured: the same pocket with its outline's arcs meeting at 0.01 and 3.15 radians. The code before refused the cut (`LoopSense`). It builds now because the new net's rail and rim are
+  read as one line over a stretch, so no corner is made. With the net of before and the corner placed right to 1e-9 the cut still refused (`AfterFoot(Build)`); why is not found.
+- Refused before and after, by the chamfer's trace (`Rail`, `NoBox`): the same circle drawn as arcs meeting at 0.4 and 3.6 radians, or as three to five uneven arcs. solidcore not asked.

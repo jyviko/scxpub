@@ -469,6 +469,79 @@ fn side_of(
     Ok((offset != 0.0 && offset.is_finite()).then_some(offset > 0.0))
 }
 
+/// Row `PF8010`: the place of the touch `hit` read on `across`, the face the edge parts from the
+/// rail's support: the rail's parameter, the edge's at its foot, and the gap there. The edge is
+/// where the two faces meet, so the rail, which lies on the support, touches it where its
+/// distance from `across` turns: a zero of the rail's slope along that face's normal, which
+/// moves by the slope's error over the rail's bend. The curves' nearest approach is not placed so
+/// well: at a touch it is flat, so what the edge's own curve is off by, within its accuracy,
+/// moves it by the square root of that. A pocket's rim `7.5e-7` off had two nearest places
+/// `7.8e-3` either side of the touch.
+///
+/// The turn nearest the hit is taken, looked for within `between` (the rail's parameters on both
+/// sides of the hit). `None` where the slope does not change sign there, or a foot or a normal is
+/// not read.
+// perf: some 60 feet on the face across per touch the curves do not prove
+fn touch_across(
+    rail: &Curve,
+    between: [f64; 2],
+    hit: &Hit,
+    across: &Surface,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<[f64; 3]>, InsertError> {
+    /// The doublings from the first step out from the hit to the whole of `between`.
+    const OUT: i32 = 10;
+    /// The halvings of a step: to rounding.
+    const HALVE: usize = 48;
+    let mut slope = |t: f64| -> Result<Option<f64>, InsertError> {
+        let at = rail.jet::<1>(t, Approach::Above);
+        let uv = match across.invert(at.point, None, None, budget, stop) {
+            Ok(inv) => inv.foot().at,
+            Err(SurfaceError::Exhausted(x)) => return Err(InsertError::Exhausted(x)),
+            Err(SurfaceError::Stopped) => return Err(InsertError::Stopped),
+            Err(_) => return Ok(None),
+        };
+        let n = across.normal(uv, [Approach::Above; 2]);
+        Ok(n.map(|n| n.as_vec().dot(at.d[0])).filter(|s| s.is_finite()))
+    };
+    let mut ends = None;
+    for k in (0..=OUT).rev() {
+        let out = between.map(|t| hit.tr + (t - hit.tr) / f64::from(1_u32 << k));
+        let [Some(a), Some(b)] = [slope(out[0])?, slope(out[1])?] else {
+            return Ok(None);
+        };
+        if (a > 0.0) != (b > 0.0) {
+            ends = Some((out, a > 0.0));
+            break;
+        }
+    }
+    let Some(([mut lo, mut hi], rising)) = ends else {
+        return Ok(None);
+    };
+    for _ in 0..HALVE {
+        let mid = 0.5 * (lo + hi);
+        let Some(s) = slope(mid)? else {
+            return Ok(None);
+        };
+        if (s > 0.0) == rising {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    let t = 0.5 * (lo + hi);
+    match hit
+        .curve
+        .invert_within(rail.point(t), Some(&hit.interval), budget, stop)
+    {
+        Ok(Inversion::Inside(f)) => Ok(Some([t, f.at, f.distance])),
+        Err(CurveError::Exhausted(x)) => Err(InsertError::Exhausted(x)),
+        Err(CurveError::Stopped) => Err(InsertError::Stopped),
+        Ok(Inversion::Outside(_)) | Err(_) => Ok(None),
+    }
+}
+
 /// Row `PF7372`: whether the loop of `hit`'s edge, a loop of the face `rec` that rail `r` (its
 /// curve and range `rail`) is not on, touches the rail from the side the blend takes: read as
 /// [`side_of`] with the two curves changed over, at the middles between this touch and the
@@ -21785,6 +21858,34 @@ impl Insert<'_> {
         })
     }
 
+    /// The surface of the face across `edge` from its use by `face`, where the two meet at a
+    /// crease; `None` where they touch along the edge (a rail near it is off both alike) or the
+    /// edge does not have the two faces.
+    fn crease_across(
+        &self,
+        edge: EdgeId,
+        face: FaceId,
+        budget: &mut Budget,
+    ) -> Result<Option<Surface>, InsertError> {
+        let across = self.draft.edge(edge).and_then(|e| {
+            let mut fins = e.fins();
+            match (fins.next(), fins.next(), fins.next()) {
+                (Some(a), Some(b), None) if a.face == face && b.face != face => Some(b.face),
+                (Some(a), Some(b), None) if b.face == face && a.face != face => Some(a.face),
+                _ => None,
+            }
+        });
+        let Some(across) = across.filter(|_| self.body.edge(edge).is_some()) else {
+            return Ok(None);
+        };
+        match crate::chain::tangent(self.body, edge, 1.0, budget, self.stop) {
+            Ok(false) => Ok(self.draft.face(across).map(|f| f.record().surface.clone())),
+            Err(crate::TraceError::Exhausted(x)) => Err(InsertError::Exhausted(x)),
+            Err(crate::TraceError::Stopped) => Err(InsertError::Stopped),
+            Ok(true) | Err(_) => Ok(None),
+        }
+    }
+
     /// Row `PF3143`: a rail that touches another edge of its support at one point inside
     /// both, within the reach, leaves the support pinched there to a point: a chamfer as
     /// deep as its pocket's wall where the wall is lowest (the rail tangent to the rim from
@@ -21804,6 +21905,10 @@ impl Insert<'_> {
     /// gap is within the coincidence at the body's resolution
     /// ([`scx_num::tol::within_coincidence_tol`]): a rail that passes the rim by more (a
     /// chamfer just short of the wall's depth) leaves the wall whole, as it is.
+    ///
+    /// A meeting the curves do not prove is placed on the face across the edge
+    /// ([`touch_across`], row `PF8010`): a boolean against that face finds the rail's touch
+    /// there, and it is this vertex only within the coincidence along the rail too.
     // perf: one box pair per rail and old support edge, and a meetings search where the
     // boxes come within the reach (row PF3143)
     fn touch_edges_across(
@@ -21830,6 +21935,12 @@ impl Insert<'_> {
         let boxed = |c: &Curve, over: Extent1d| {
             let p = c.enclose_over(over.min(), over.max());
             [p.x, p.y, p.z].map(|i| (i.lo, i.hi))
+        };
+        let coincide = |gap: f64, p: &Point3| {
+            let size = [p.x, p.y, p.z]
+                .into_iter()
+                .fold(0.0_f64, |m, c| m.max(c.abs()));
+            scx_num::tol::within_coincidence_tol(res, gap, Accuracy::ZERO, Accuracy::ZERO, size)
         };
         // (rail, its parameter, edge, its parameter, gap, proved, support)
         let mut found: Vec<(EdgeId, f64, EdgeId, f64, f64, bool, FaceId)> = Vec::new();
@@ -21903,16 +22014,7 @@ impl Insert<'_> {
                             continue;
                         };
                         let point = ec.point(te);
-                        let size = [point.x, point.y, point.z]
-                            .into_iter()
-                            .fold(0.0_f64, |m, c| m.max(c.abs()));
-                        if !scx_num::tol::within_coincidence_tol(
-                            res,
-                            gap,
-                            Accuracy::ZERO,
-                            Accuracy::ZERO,
-                            size,
-                        ) {
+                        if !coincide(gap, &point) {
                             continue;
                         }
                         let near = |q: &Point3| (point - *q).length() <= reach;
@@ -21942,8 +22044,9 @@ impl Insert<'_> {
                         .map(|o| o.tr)
                         .filter(|&t| t > h.tr)
                         .fold(ri.max(), f64::min);
-                    let sides = [0.5 * (before + h.tr), 0.5 * (h.tr + after)]
-                        .map(|t| side_of(&rc, t, h, &rec.surface, budget, self.stop));
+                    let between = [0.5 * (before + h.tr), 0.5 * (h.tr + after)];
+                    let sides =
+                        between.map(|t| side_of(&rc, t, h, &rec.surface, budget, self.stop));
                     if let [Ok(Some(a)), Ok(Some(b))] = sides
                         && a != b
                     {
@@ -21965,7 +22068,16 @@ impl Insert<'_> {
                             loops: rec.loops.len(),
                         });
                     }
-                    found.push((r, h.tr, h.edge, h.te, h.gap, h.proved, face));
+                    let mut at = [h.tr, h.te, h.gap];
+                    if !h.proved
+                        && let Some(across) = self.crease_across(h.edge, face, budget)?
+                        && let Some(on) = touch_across(&rc, between, h, &across, budget, self.stop)?
+                        && coincide(on[2], &h.curve.point(on[1]))
+                    {
+                        at = on;
+                    }
+                    let [tr, te, gap] = at;
+                    found.push((r, tr, h.edge, te, gap, h.proved, face));
                 }
             }
         }
@@ -38450,5 +38562,86 @@ mod cap_tests {
         stop.set();
         let halted = cap(&sides, end, &mut b, &stop);
         assert!(matches!(halted, Err(InsertError::Stopped)), "{halted:?}");
+    }
+}
+
+/// Row `PF8010`: where a touch is placed ([`touch_across`]).
+#[cfg(test)]
+mod touch_place_tests {
+    #![allow(clippy::unwrap_used, clippy::panic)]
+    use super::*;
+    use scx_num::frame::Frame;
+    use scx_nurbs::{KnotVector, NurbsCurve};
+    use scx_surface::Plane;
+
+    /// The Bezier curve `x = 2 t - 1`, `z = 0` over `t` from 0 to 1 with the `y` controls `y`.
+    fn bezier(y: &[f64]) -> Curve {
+        let degree = y.len() - 1;
+        let mut knots = vec![0.0; degree + 1];
+        knots.resize(2 * degree + 2, 1.0);
+        let points = (0_u32..)
+            .zip(y)
+            .map(|(i, &y)| [2.0 * f64::from(i) / degree as f64 - 1.0, y, 0.0])
+            .collect();
+        let knots = KnotVector::new(degree, knots).unwrap();
+        Curve::Nurbs(Arc::new(NurbsCurve::new(knots, points, None).unwrap()))
+    }
+
+    /// A rail `y = -k (x - a)^2` under a rim that is the line `y = 0` to `h`, its curve
+    /// `y = h (1 - x^2)^2` a fit: the nearest approach stands 0.6 off the touch at `x = a`, where
+    /// the rail turns along the plane `y = 0`. The touch is read there, from a hit on either side.
+    #[test]
+    fn a_touch_under_a_rim_with_a_bump_is_placed_where_the_rail_turns() {
+        let (k, h) = (1e-6, 1e-6);
+        let over = Extent1d::new(0.0, 1.0).unwrap();
+        let rim = bezier(&[0.0, 0.0, 16.0 / 6.0 * h, 0.0, 0.0]);
+        let across = Surface::Plane(Plane::new(
+            Frame::new(Point3::ORIGIN, Vec3::Y, Vec3::X).unwrap(),
+        ));
+        for a in [0.1, 0.0, -0.1] {
+            let at = |x: f64| -k * (x - a) * (x - a);
+            let rail = bezier(&[at(-1.0), -k * (a * a - 1.0), at(1.0)]);
+            let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+            let apart = |t: f64| rim.point(t).distance(rail.point(t));
+            let near = (0..=1000_u32)
+                .map(|i| f64::from(i) / 1000.0)
+                .min_by(|s, t| apart(*s).total_cmp(&apart(*t)))
+                .unwrap();
+            assert!((2.0 * near - 1.0 - a).abs() > 0.5, "{a}: nearest at {near}");
+            for tr in [near, 0.5 * (1.0 + a) - 0.2, 0.5 * (1.0 + a) + 0.3] {
+                let hit = Hit {
+                    tr,
+                    te: tr,
+                    edge: EdgeId::from_raw(0),
+                    curve: rim.clone(),
+                    interval: over,
+                    gap: apart(tr),
+                    proved: false,
+                    inside: true,
+                };
+                let between = [0.5 * tr, 0.5 * (1.0 + tr)];
+                let [t, s, gap] = touch_across(&rail, between, &hit, &across, &mut budget, &stop)
+                    .unwrap()
+                    .unwrap();
+                let want = 0.5 * (1.0 + a);
+                assert!((t - want).abs() < 1e-8, "{a} from {tr}: {t}");
+                assert!((s - want).abs() < 1e-8, "{a} from {tr}: {s}");
+                let bump = h * (1.0 - a * a) * (1.0 - a * a);
+                assert!((gap - bump).abs() < 1e-14, "{a} from {tr}: {gap}");
+            }
+            // a rail that does not turn between the bounds has no touch there
+            let hit = Hit {
+                tr: 0.8,
+                te: 0.8,
+                edge: EdgeId::from_raw(0),
+                curve: rim.clone(),
+                interval: over,
+                gap: apart(0.8),
+                proved: false,
+                inside: true,
+            };
+            let none = touch_across(&rail, [0.7, 0.9], &hit, &across, &mut budget, &stop);
+            assert_eq!(none.unwrap(), None, "{a}");
+        }
     }
 }
