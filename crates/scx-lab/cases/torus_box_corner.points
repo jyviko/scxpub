@@ -226,6 +226,8 @@ point one_curve_0_75_nurbs
   scx {"area":3872.110084260548,"edges":24,"faces":8,"outcome":"warned","rank":3,"vertices":15,"volume":7586.572127580539}
   wrong pin
   undecided scx
+  twin scx PF7352 verdict right=nurbs
+  equivalence required the NURBS twin is the same solid as the analytic input, so the same rounds must build on both; the analytic body's patch is folded from r 0.745, the twin's from 0.775
 
 point one_curve_half
   note One upright and one cut curve rounded 0.5 in one blend. Both build it, scx 8 faces, the pin 9, 5.1e-5 mm3 apart. No true volume is derived.
