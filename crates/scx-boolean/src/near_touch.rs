@@ -343,9 +343,20 @@ impl Pair<'_> {
         };
         let o = f.origin();
         if matches!(self.on.surface(), Surface::Plane(_)) {
-            let h = (spans(&p) - lift(Vec3::new(o.x, o.y, o.z))).dot(n);
-            let [u, v] = self.plane.foot_over(&p, 0.0);
-            let side = Extent2d::from_bounds(u.lo, v.lo, u.hi, v.hi)
+            let d = spans(&p) - lift(Vec3::new(o.x, o.y, o.z));
+            let h = d.dot(n);
+            // The perpendicular's foot solves the axes' Gram system: they are as long as 1 and as
+            // square to each other as a frame is kept to, so the dot products the plane's own foot
+            // is read from stand off it by that much of the way from the origin.
+            let (x, y) = (lift(*f.x()), lift(*f.y()));
+            let (xx, xy, yy) = (x.dot(x), x.dot(y), y.dot(y));
+            let (dx, dy) = (d.dot(x), d.dot(y));
+            let det = xx * yy - xy * xy;
+            let foot = det
+                .is_positive()
+                .then(|| [(dx * yy - dy * xy) / det, (dy * xx - dx * xy) / det]);
+            let side = foot
+                .and_then(|[u, v]| Extent2d::from_bounds(u.lo, v.lo, u.hi, v.hi))
                 .and_then(|cell| self.on.side_of_cell(cell));
             return Some(Enclosed {
                 d: size(h),
@@ -438,6 +449,8 @@ mod tests {
     use scx_brep::{Brep, Document, Face, UseGeom, UvSide};
     use scx_curve::{Curve2, Line2};
     use scx_num::budget::{Budget, Stop};
+    use scx_num::extent2d::Extent2d;
+    use scx_num::extent3d::Extent3d;
     use scx_num::frame::Frame;
     use scx_num::interval::Ivl;
     use scx_num::units::Length;
@@ -447,7 +460,7 @@ mod tests {
     use scx_testkit::bodies::made::{block, cylinder};
 
     use super::{Enclosed, Pair, told};
-    use crate::geom::{Side, face_foot};
+    use crate::geom::{FaceFoot, Side, face_foot};
 
     fn on_face(d: Ivl) -> Enclosed {
         Enclosed { d, on_face: true }
@@ -503,26 +516,19 @@ mod tests {
         );
     }
 
-    /// The block `-3 <= x <= 0` under `z = 0`, its top on the plane of origin `(-2^30, 0, 0)` with the
-    /// world's x and y for axes.
-    fn ends_at_zero() -> Brep {
-        const FAR: f64 = 1_073_741_824.0;
+    /// The block from `low` of `size`, its top at `z = 0` put on the plane of `frame`: `uv` gives that
+    /// plane's parameters of a place of the top.
+    fn topped(low: Point3, size: [f64; 3], frame: Frame, uv: impl Fn(Point3) -> Point2) -> Brep {
         let doc = Document::default();
-        let at = Frame::new(Point3::new(-3.0, -3.0, -1.0), Vec3::Z, Vec3::X).unwrap();
-        let near = block(&at, [3.0, 6.0, 1.0].map(Length::from_mm), &doc).unwrap();
-        let near = near.body;
+        let at = Frame::new(low, Vec3::Z, Vec3::X).unwrap();
+        let near = block(&at, size.map(Length::from_mm), &doc).unwrap().body;
         let mut d = near.edit();
         let face = d.face_mut(top(&near).id()).unwrap();
-        let Surface::Plane(plane) = &face.surface else {
+        let Surface::Plane(own) = face.surface.clone() else {
             panic!("a block's face is a plane")
         };
-        let f = *plane.frame();
-        assert_eq!((*f.x(), *f.z()), (Vec3::X, Vec3::Z));
-        let origin = Point3::new(-FAR, 0.0, 0.0);
-        let moved = f.origin() - origin;
-        face.surface = Surface::Plane(Plane::new(
-            Frame::from_axes(origin, *f.x(), *f.z()).unwrap(),
-        ));
+        assert_eq!((*own.frame().x(), *own.frame().z()), (Vec3::X, Vec3::Z));
+        face.surface = Surface::Plane(Plane::new(frame));
         face.made_over = None;
         for u in face.loops.iter_mut().flat_map(|l| &mut l.uses) {
             let UseGeom::Pcurve {
@@ -532,10 +538,18 @@ mod tests {
             else {
                 panic!("a straight side's image is a line")
             };
-            let o = l.origin();
-            *l = Line2::new(Point2::new(o.x + moved.x, o.y + moved.y), l.direction()).unwrap();
+            *l = Line2::new(uv(own.point(l.origin())), l.direction()).unwrap();
         }
         d.finish(&doc).unwrap().0
+    }
+
+    /// The block `-3 <= x <= 0` under `z = 0`, its top on the plane of origin `(-2^30, 0, 0)` with the
+    /// world's x and y for axes.
+    fn ends_at_zero() -> Brep {
+        const FAR: f64 = 1_073_741_824.0;
+        let frame = Frame::from_axes(Point3::new(-FAR, 0.0, 0.0), Vec3::X, Vec3::Z).unwrap();
+        let low = Point3::new(-3.0, -3.0, -1.0);
+        topped(low, [3.0, 6.0, 1.0], frame, |p| Point2::new(p.x + FAR, p.y))
     }
 
     fn top(b: &Brep) -> Face<'_> {
@@ -547,54 +561,92 @@ mod tests {
             .unwrap()
     }
 
+    /// A place on the lowest ruling of a rod along y, [`GAP`] over `z = 0` at `at`'s x and y, as the
+    /// search reads it against `b`'s top: how near it is enclosed, the foot read and what is told.
+    fn asked(b: &Brep, [x, y]: [f64; 2]) -> (Point3, Enclosed, FaceFoot, Told) {
+        let on = top(b);
+        let at = Frame::new(Point3::new(x, -3.0, 2.0 + GAP), Vec3::Y, Vec3::X).unwrap();
+        let [r, h] = [2.0, 6.0].map(Length::from_mm);
+        let rod = cylinder(&at, r, h, &Document::default()).unwrap().body;
+        let wall = rod
+            .faces()
+            .find(|f| matches!(f.surface(), Surface::Cylinder(_)))
+            .unwrap();
+        let Surface::Plane(plane) = on.surface() else {
+            panic!("the top is a plane")
+        };
+        let pair = Pair {
+            faces: [wall.id(), on.id()],
+            wall,
+            on,
+            plane_side: Side::B,
+            plane: *plane,
+            reach: 1e-5,
+        };
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let low = Point3::new(x, y, GAP);
+        let uv = face_foot(wall, Side::A, low, &mut budget, &stop)
+            .unwrap()
+            .uv;
+        let at = wall.surface().point(uv);
+        assert!((at - low).length() < 1e-14, "{at:?}");
+        let foot = face_foot(on, Side::B, at, &mut budget, &stop).unwrap();
+        let e = pair.enclosed(uv, at, &foot).unwrap();
+        assert!(e.d.lo <= at.z && at.z <= e.d.hi && e.d.hi - e.d.lo < 1e-12);
+        let said = told(foot.distance, Some(e), true, pair.reach).unwrap();
+        (at, e, foot, said)
+    }
+
+    const GAP: f64 = 5e-6;
+
+    type Told = (f64, Option<f64>, bool);
+
     /// t2's control: 5e-6 over a face that ends at `x = 0`, on the side of it at `x = 2^-23`. The
     /// plane's `u` rounds to the side itself, `2^30`, and the height is the distance to the plane,
     /// 1.42e-9 short of the distance to the face: no bound is told. Over the middle of the face the
     /// height is the distance, and is told with its bound.
     #[test]
     fn beside_the_faces_side_the_height_is_not_told_as_the_distance() {
-        const GAP: f64 = 5e-6;
-        const BESIDE: f64 = 1.0 / 8_388_608.0;
         let b = ends_at_zero();
+        let (at, e, foot, said) = asked(&b, [1.0 / 8_388_608.0, 0.0]);
+        assert_ne!(foot.side, Some(UvSide::Outside));
+        assert!(!e.on_face && scx_num::fmath::hypot(at.x, at.z) > e.d.hi + 1e-9);
+        assert_eq!(said, (foot.distance, None, false));
+        let (_, e, _, said) = asked(&b, [-1.5, 0.0]);
+        assert!(e.on_face && said.1.is_some() && said.2, "{said:?}");
+    }
+
+    /// t2's control for a stored frame: `X = (1 + 4e, 0, 0)`, `Z = (0, 0, 1 + 4e)` and so `Y = (0,
+    /// 1 + 8e, 0)`, `e` the float's epsilon, its origin `D` back along y, where `D (8e)` is 11 of the
+    /// float's steps `p`. The face starts at `v = D - 9p`, which is `y = 2p`. Asked at `y = 0`, the
+    /// dot product `d . Y` is `D + 11p` with all its rounding inside the trim, and the true foot
+    /// `D - 11p` outside it: no bound is told.
+    #[test]
+    fn a_foot_on_a_plane_of_long_axes_is_the_perpendiculars_not_the_dot_products() {
+        const D: f64 = 738_197_504.0;
+        const P: f64 = 1.0 / 8_388_608.0;
+        let long = 1.0 + 4.0 * f64::EPSILON;
+        let (x, z) = (Vec3::new(long, 0.0, 0.0), Vec3::new(0.0, 0.0, long));
+        let frame = Frame::from_axes(Point3::new(0.0, -D, 0.0), x, z).unwrap();
+        assert_eq!(*frame.y(), Vec3::new(0.0, 1.0 + 8.0 * f64::EPSILON, 0.0));
+        let start = D - 9.0 * P;
+        let low = Point3::new(-3.0, 2.0 * P, -1.0);
+        let b = topped(low, [6.0, 5.0, 1.0], frame, |p| {
+            Point2::new(p.x, start + (p.y - 2.0 * P))
+        });
         let on = top(&b);
-        for (x, over) in [(BESIDE, false), (-1.5, true)] {
-            // a rod along y, its lowest ruling at (x, GAP)
-            let at = Frame::new(Point3::new(x, -3.0, 2.0 + GAP), Vec3::Y, Vec3::X).unwrap();
-            let [r, h] = [2.0, 6.0].map(Length::from_mm);
-            let rod = cylinder(&at, r, h, &Document::default()).unwrap().body;
-            let wall = rod
-                .faces()
-                .find(|f| matches!(f.surface(), Surface::Cylinder(_)))
-                .unwrap();
-            let Surface::Plane(plane) = on.surface() else {
-                panic!("the top is a plane")
-            };
-            let pair = Pair {
-                faces: [wall.id(), on.id()],
-                wall,
-                on,
-                plane_side: Side::B,
-                plane: *plane,
-                reach: 1e-5,
-            };
-            let (mut budget, stop) = (Budget::unlimited(), Stop::new());
-            let low = Point3::new(x, 0.0, GAP);
-            let uv = face_foot(wall, Side::A, low, &mut budget, &stop)
-                .unwrap()
-                .uv;
-            let at = wall.surface().point(uv);
-            assert!((at - low).length() < 1e-14, "{at:?}");
-            let foot = face_foot(on, Side::B, at, &mut budget, &stop).unwrap();
-            let e = pair.enclosed(uv, at, &foot).unwrap();
-            assert!(e.d.lo <= at.z && at.z <= e.d.hi && e.d.hi - e.d.lo < 1e-12);
-            let said = told(foot.distance, Some(e), true, pair.reach).unwrap();
-            if over {
-                assert!(e.on_face && said.1.is_some() && said.2, "{said:?}");
-            } else {
-                assert_ne!(foot.side, Some(UvSide::Outside));
-                assert!(!e.on_face && scx_num::fmath::hypot(at.x, at.z) > e.d.hi + 1e-9);
-                assert_eq!(said, (foot.distance, None, false));
-            }
-        }
+        assert_eq!(on.uv_box().unwrap().min(), Point2::new(-3.0, start));
+
+        let (at, e, foot, said) = asked(&b, [0.0, 0.0]);
+        let Surface::Plane(plane) = on.surface() else {
+            panic!("the top is a plane")
+        };
+        let [u, v] = plane.foot_over(&Extent3d::from_point(at).unwrap(), 0.0);
+        let dots = Extent2d::from_bounds(u.lo, v.lo, u.hi, v.hi).unwrap();
+        assert_eq!(on.side_of_cell(dots), Some(UvSide::Inside));
+        assert!(!e.on_face && scx_num::fmath::hypot(2.0 * P, at.z) > e.d.hi + 1e-9);
+        assert_eq!(said, (foot.distance, None, false));
+        let (_, e, _, said) = asked(&b, [0.0, 2.5]);
+        assert!(e.on_face && said.1.is_some() && said.2, "{said:?}");
     }
 }

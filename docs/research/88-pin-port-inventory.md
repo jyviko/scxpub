@@ -160459,7 +160459,9 @@ NURBS twin. It builds now, 7783.013723 as the pin and the closed form, in Prove 
 - **The gap is certified** (`near_touch.rs`, `Pair::enclosed`), the wall's point enclosed with its rounding. Over a plane it is the height in interval
   arithmetic, not the distance to the foot's point, whose `u` and `v` round as far as the origin is away (1.4e-9 too long for an origin 2^30
   off). Over a net it lies between the wall's height over all the net's face and the distance to the net's point at the foot found, so
-  the search's own stop is in the bound. It is given only where the point it is read to is proved inside the flat face's trim: beside the
+  the search's own stop is in the bound. It is given only where the point it is read to is proved inside the flat face's trim (on a plane the
+  perpendicular's foot, the axes' Gram system solved in intervals: a stored frame's axes are 1 long only to 8 epsilon, which far from its origin is
+  more than the dot products' rounding): beside the
   trim the face is farther than its surface. There, and where a surface has no enclosure, the gap is the distance read, called an estimate:
   no bound, not proved.
 - **How it is found.** After stage 4, for each pair of a plane (or a net read as one) and a cylinder or an extrusion (its net included) that has
@@ -160482,5 +160484,5 @@ NURBS twin. It builds now, 7783.013723 as the pin and the closed form, in Prove 
 - **Pin** (d917cbe37f, the rod of radius 2 on its cylinder and on nets): the same bodies apart, 9 faces, and no word. Beyond solidcore.
 - Tests: `scx-ssi` `near/tests.rs` (the stretch's ends and width in closed form), `scx-make` `touch_not_joined.rs` (valley and rod, own surfaces
   and nets, union and both differences, both orders, both modes; clear, cut to the faces, and touching all along; a plane with a far origin, a
-  touch neither proved nor clear, a face of larger accuracy), `near_touch.rs` (a distance with no enclosure, a place beside the flat face's side).
+  touch neither proved nor clear, a face of larger accuracy), `near_touch.rs` (a distance with no enclosure, a place beside the flat face's side, a plane of axes longer than 1).
 - sampled: none. retries: none. slow-downs: one pass over the pairs without a section, `// perf:` in `near_touch.rs`.
