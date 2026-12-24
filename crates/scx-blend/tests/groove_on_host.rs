@@ -1242,4 +1242,233 @@ fn a_slit_torus_s_nurbs_twin_is_chamfered_as_the_torus_past_the_closing_size() {
             at_option_f(&what, &out, 5.0, s, want);
         }
     }
+
+/// `body` with every face on its NURBS image.
+fn on_nets(body: &Brep) -> Brep {
+    let twin = scx_bodyq::nurbs_twin(body, &[]).unwrap().body;
+    let net = |f: scx_brep::Face<'_>| matches!(f.surface(), Surface::Nurbs(_));
+    assert!(twin.faces().all(net), "every face on a net");
+    twin
+}
+
+/// `a` less `b` under Sample with geometry promotion off, every face still on a net.
+fn subtract_nets(a: &Brep, b: &Brep) -> Brep {
+    let doc = Document::default();
+    let settings = Settings::new()
+        .with_proofs(Proofs::Sample)
+        .with_geometry_promotion_disabled(true);
+    let (mut scratch, stop) = (Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let out = boolean(a, b, BooleanOp::Subtract, &mut cx).unwrap().body;
+    assert!(
+        out.faces()
+            .all(|f| matches!(f.surface(), Surface::Nurbs(_)))
+    );
+    out
+}
+
+/// The equal chamfer `s` of `edges` under Sample, geometry promotion on or off.
+fn chamfer_nets(
+    body: &Brep,
+    edges: &[EdgeId],
+    s: f64,
+    promotes: bool,
+) -> Result<Brep, InsertError> {
+    let size = Size::Chamfer(Chamfer::Equal(mm(s)));
+    blend_nets(body, edges, (size, Section::Chord), promotes)
+}
+
+/// The blend of `edges` of this size and section under Sample, geometry promotion on or off.
+fn blend_nets(
+    body: &Brep,
+    edges: &[EdgeId],
+    (size, section): (Size, Section),
+    promotes: bool,
+) -> Result<Brep, InsertError> {
+    let doc = Document::default();
+    let settings = Settings::new()
+        .with_proofs(Proofs::Sample)
+        .with_geometry_promotion_disabled(!promotes);
+    let (mut scratch, stop) = (Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let ask = BlendAsk {
+        edges: edges.to_vec(),
+        size,
+        section,
+    };
+    blend(body, &[ask], &mut cx).map(|b| b.done.body)
+}
+
+/// The slit torus of [`grooved`], its ring's axis up or down: its net runs the other way round
+/// the tube, so the rims meet its seam going the other way.
+fn slit_ring(up: bool, z_a: f64, half: f64) -> Brep {
+    let host = with_cx(|cx| {
+        let z = if up { 1.0 } else { -1.0 };
+        let f = frame([0.0, -35.0, 0.0], [0.0, 0.0, z], [0.0, -1.0, 0.0]);
+        scx_make::torus(&f, mm(35.0), mm(10.0), cx).unwrap().body
+    });
+    let air = [1.0, -1.0].map(|side| wall_block(side, z_a, half, 30.0));
+    let wedge = boolean_under(&air[0], &air[1], BooleanOp::Intersect, Proofs::Sample);
+    boolean_under(&host, &wedge, BooleanOp::Subtract, Proofs::Sample)
+}
+
+/// The block in the air of the wall through (0, y, `z_a`) that leans `half` degrees from vertical,
+/// up towards `side` x: 100 up and down the wall from there, `depth` along y each way about
+/// y = 0 and 200 thick.
+fn wall_block(side: f64, z_a: f64, half: f64, depth: f64) -> Brep {
+    let (sn, c) = fmath::sin_cos(half.to_radians());
+    let (up, out) = ([side * sn, 0.0, c], [-side * c, 0.0, sn]);
+    // the block's x is along y, turned so that its y, out x x, is up the wall
+    let o = [-100.0 * up[0], side * depth, z_a - 100.0 * up[2]];
+    with_cx(|cx| {
+        scx_make::block(
+            &frame(o, out, [0.0, -side, 0.0]),
+            [mm(2.0 * depth), mm(200.0), mm(200.0)],
+            cx,
+        )
+        .unwrap()
+        .body
+    })
+}
+
+/// Row `PF6337`: the slit torus on nets is chamfered to option F as on its own faces, with
+/// geometry promotion on or off, whichever rim is picked first and whichever way its net runs
+/// round the tube. The blend's general answer took 0.0037 more at `z_a` 8, and stopped at the
+/// groove's tip at 9. Truths: the module doc's integral.
+#[test]
+fn a_slit_torus_on_nets_is_chamfered_at_option_f() {
+    for (z_a, want) in [(8.0, 69_082.443_957_8), (9.0, 69_086.303_184_7)] {
+        for up in [true, false] {
+            let body = on_nets(&slit_ring(up, z_a, 10.0));
+            let rim = slit_rims(&body, 10.0, z_a);
+            let back: Vec<EdgeId> = rim.iter().rev().copied().collect();
+            for (edges, promotes) in [(&rim, false), (&back, false), (&rim, true)] {
+                let what = format!("zA {z_a}, axis up {up}, {edges:?}, promotes {promotes}");
+                let out = chamfer_nets(&body, edges, 0.1, promotes)
+                    .unwrap_or_else(|e| panic!("{what}: {e}"));
+                assert_eq!(out.faces().len(), 5, "{what}");
+                at_option_f(&what, &out, 10.0, 0.1, want);
+            }
+        }
+    }
+}
+
+/// The same for the wider slit, and the narrow one either side of `s*` (1.412942), past which
+/// each bevel runs on round the tube.
+#[test]
+fn a_slit_torus_on_nets_is_chamfered_at_option_f_at_either_width() {
+    for (z_a, half, s, want) in [
+        (8.0, 45.0, 0.3, 69_059.895_782),
+        (6.15, 5.0, 1.2, 69_036.954_41),
+        (6.15, 5.0, 1.5, 69_010.152_43),
+    ] {
+        let body = on_nets(&slit_ring(true, z_a, half));
+        let rim = slit_rims(&body, half, z_a);
+        let what = format!("zA {z_a} half {half} s {s}");
+        let out = chamfer_nets(&body, &rim, s, false).unwrap_or_else(|e| panic!("{what}: {e}"));
+        at_option_f(&what, &out, half, s, want);
+    }
+}
+
+/// The rim edges of the slit torus `body` on nets: those with both ends and the middle on one of
+/// the walls, but the root.
+fn slit_rims(body: &Brep, half: f64, z_a: f64) -> Vec<EdgeId> {
+    let rim: Vec<EdgeId> = [1.0, -1.0]
+        .into_iter()
+        .flat_map(|side| on_wall(body, side, half, z_a))
+        .collect();
+    let once = |e: &&EdgeId| rim.iter().filter(|x| x == e).count() == 1;
+    let rim: Vec<EdgeId> = rim.iter().filter(once).copied().collect();
+    assert!(rim.len() >= 2, "rims {rim:?}");
+    rim
+}
+
+/// The edges of `body` on the wall of [`wall_block`], on the near side of the ring.
+fn on_wall(body: &Brep, side: f64, half: f64, z_a: f64) -> Vec<EdgeId> {
+    let (sn, c) = fmath::sin_cos(half.to_radians());
+    body.edges()
+        .filter(|e| {
+            let scx_brep::EdgeShape::Curve { curve, interval } = e.shape() else {
+                return false;
+            };
+            [0.0, 0.3, 0.6, 1.0].iter().all(|k| {
+                let q = curve.point(interval.min() + k * interval.length());
+                (q.x * -side * c + (q.z - z_a) * sn).abs() < 1e-5 && q.y > -30.0
+            })
+        })
+        .map(scx_brep::Edge::id)
+        .collect()
+}
+
+/// Row `PF6337`: a torus's net closes both ways, and a rail beside a rim that meets either of
+/// its two seams runs on across that one. The ring cut by one leaning wall, its rim round the
+/// tube blended: the rim meets the seam along the ring's outer equator, and, with the ring's
+/// start turned 2 degrees to either side, the seam round the tube may cross it too, aslant.
+///
+/// A round takes the same wherever the ring starts, on nets and on the torus. A chamfer takes on
+/// nets what it takes on the torus. Where the start at -2 degrees cuts the rim in two, that is
+/// the closed form's 0.3130361; at 0 and 2 the rim is one closed edge, and the chamfer of a
+/// slanted one is too narrow on either form of the ring (row `PF7481`): its size is not judged.
+#[test]
+fn a_rim_meets_either_seam_of_a_net_closed_both_ways() {
+    // rails good to the zone along one rim, as `at_option_f`
+    let tol = |s: f64| 2.0 * PI * 10.0 * s * 1e-5 / fmath::cos(10.0_f64.to_radians());
+    let mut rounds = Vec::new();
+    for turned in [0.0_f64, 2.0, -2.0] {
+        for up in [true, false] {
+            let (sn, c) = fmath::sin_cos(turned.to_radians());
+            let host = with_cx(|cx| {
+                let z = if up { 1.0 } else { -1.0 };
+                // the ring's start: at its far side, or beside the wall's rim
+                let x = if turned == 0.0 {
+                    [0.0, -1.0, 0.0]
+                } else {
+                    [sn, c, 0.0]
+                };
+                let f = frame([0.0, -35.0, 0.0], [0.0, 0.0, z], x);
+                scx_make::torus(&f, mm(35.0), mm(10.0), cx).unwrap().body
+            });
+            let air = wall_block(1.0, 8.0, 10.0, 100.0);
+            let cut = boolean_under(&host, &air, BooleanOp::Subtract, Proofs::Sample);
+            // cut as nets: the converter keeps a face whose trim runs past one turn, as the cut
+            // ring's does about its tube
+            let net_cut = subtract_nets(&on_nets(&host), &on_nets(&air));
+            let taken = |body: &Brep, size: Size, section: Section| {
+                let nets = body
+                    .faces()
+                    .any(|f| matches!(f.surface(), Surface::Nurbs(_)));
+                let what = format!("start {turned}, axis up {up}, nets {nets}, {size:?}");
+                let undecided = nets && turned < 0.0 && matches!(size, Size::Radius(_));
+                let rim = on_wall(body, 1.0, 10.0, 8.0);
+                let out = blend_nets(body, &rim, (size, section), false)
+                    .unwrap_or_else(|e| panic!("{what}: {rim:?} {e}"));
+                // the full check leaves this one undecided, naming no fault: near the net's start
+                // it cannot tell the ring's face from the round's apart (PF6337, as built)
+                if !undecided {
+                    sound(&what, &out);
+                }
+                vol(body) - vol(&out)
+            };
+            let chamfer = [&cut, &net_cut]
+                .map(|b| taken(b, Size::Chamfer(Chamfer::Equal(mm(0.1))), Section::Chord));
+            assert!(
+                (chamfer[1] - chamfer[0]).abs() < tol(0.1),
+                "start {turned}, axis up {up}: {chamfer:?}"
+            );
+            if turned < 0.0 {
+                assert!((chamfer[1] - 0.313_036_1).abs() < tol(0.1), "{chamfer:?}");
+            }
+            rounds
+                .extend([&cut, &net_cut].map(|b| taken(b, Size::Radius(mm(0.3)), Section::Circle)));
+        }
+    }
+    let first = rounds[0];
+    assert!(
+        rounds.iter().all(|x| (x - first).abs() < tol(0.3)),
+        "rounds {rounds:?}"
+    );
+    // the corner between two tangents of a ball in a square edge, the rim 63.356 long: the
+    // wedge is within 10 degrees of square and the tube 10 thick, so it is right to a tenth
+    let square = (1.0 - PI / 4.0) * 0.09 * 63.356;
+    assert!((first - square).abs() < 0.1 * square, "{first} {square}");
 }

@@ -34,7 +34,7 @@ use scx_num::cert::{Basis, Owed};
 use scx_num::consts::ZONE_DEFAULT;
 use scx_num::eft;
 use scx_num::interval::{Ivl, round_up};
-use scx_num::math::{EFF_ZERO, EFF_ZERO_SQRT, PI};
+use scx_num::math::{Affine, EFF_ZERO, EFF_ZERO_SQRT, PI};
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_nurbs::{Approach, KnotVector};
 
@@ -516,6 +516,11 @@ pub fn closed_exactly_axis(s: &NurbsSurface<3>) -> Option<(ParamAxis, f64)> {
         _ => None,
     }
 }
+
+/// How many roundings of a net's largest coordinate a point mapped by a rigid map is off by at
+/// most: three products and three sums a coordinate, on a map whose entries are each good to a
+/// few, in three coordinates.
+const IMAGE_ROUNDINGS: f64 = 64.0;
 
 /// How far apart the rational curves on one knot vector with points `p`, weights `w` and points
 /// `q`, weights `v` are at most, at every parameter; `None` where the weights are not all
@@ -1277,6 +1282,57 @@ impl NurbsSurface<3> {
             }
         };
         gap.is_finite().then_some(gap)
+    }
+
+    /// How far the image of the surface under `map` is at most from the surface itself, read
+    /// straight or backward along each axis, whichever of the four is nearest: at every parameter,
+    /// rounded up. Under a reflection, how nearly the plane is a mirror of the whole net, its
+    /// parameters' start included: a ring whose start stands off the plane is its own mirror image
+    /// as a shape, and gets a wide bound here.
+    ///
+    /// `None` where no reading has a bound: `map` does not take the net, or the weights are too
+    /// far apart. A reading backward along an axis is asked only where its knots are the same
+    /// from either end.
+    // perf: one pass over the control points for each reading
+    #[must_use]
+    pub fn image_gap(&self, map: &Affine) -> Option<f64> {
+        let image = self.transformed(map).ok()?;
+        let (rows, cols) = (self.points().nrows(), self.points().ncols());
+        let ways = |axis: ParamAxis| {
+            let knots = self.knot_vector(axis).knots();
+            let even = knots.first().zip(knots.last()).is_some_and(|(a, b)| {
+                let from_end = knots.iter().rev().map(|k| b - k);
+                knots.iter().map(|k| k - a).eq(from_end)
+            });
+            [Some(false), even.then_some(true)]
+        };
+        let (points, weights) = (self.points(), self.weights());
+        let ones = vec![1.0; rows * cols];
+        let own = weights.map_or(ones.as_slice(), Net::points);
+        let mut least: Option<f64> = None;
+        for back_u in ways(ParamAxis::U).into_iter().flatten() {
+            for back_v in ways(ParamAxis::V).into_iter().flatten() {
+                let at = |i: usize, back: bool, n: usize| if back { n - 1 - i } else { i };
+                let mut net = Vec::with_capacity(rows * cols);
+                let mut w = Vec::with_capacity(rows * cols);
+                for i in 0..rows {
+                    for j in 0..cols {
+                        let (i, j) = (at(i, back_u, rows), at(j, back_v, cols));
+                        net.push(*image.points().get(i, j)?);
+                        w.push(weights.map_or(Some(1.0), |w| w.get(i, j).copied())?);
+                    }
+                }
+                let gap = weights_apart(points.points(), own, &net, &w);
+                least = match (least, gap) {
+                    (Some(a), Some(b)) => Some(a.min(b)),
+                    (a, b) => a.or(b),
+                };
+            }
+        }
+        // the image's points are computed: each is off by a few roundings of the net's size
+        let far = points.points().iter().chain(image.points().points());
+        let size = far.flatten().fold(0.0_f64, |m, x| m.max(x.abs()));
+        least.map(|gap| round_up(gap + IMAGE_ROUNDINGS * f64::EPSILON * size))
     }
 
     /// The parameters of `axis` at which the surface, taken as one sheet, is cut into faces:
