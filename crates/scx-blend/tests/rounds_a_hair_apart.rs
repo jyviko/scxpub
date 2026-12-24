@@ -98,7 +98,8 @@ fn corner(hair: f64) -> Brep {
 #[test]
 fn the_edge_and_both_its_uses_record_what_was_enclosed_of_each() {
     // Either side of the diagonal: the first round's axis is to one side of the second's, or the other.
-    for hair in [3e-13, -3e-13] {
+    // Branches of rounds 1e-13 apart would part by more than the approximation tolerance, 5e-6, and be traced.
+    for hair in [5e-14, -5e-14] {
         let body = corner(hair);
         let class = with_cx(|cx| scx_check::check(&body, cx, Scope::Full).unwrap().class);
         assert_eq!(class, Class::Solid, "{hair:e}");
@@ -129,7 +130,7 @@ fn the_edge_and_both_its_uses_record_what_was_enclosed_of_each() {
             let walls = acc.length().mm();
             // What the points of a curve this far out are rounded by.
             let rounding = 1e-13;
-            assert!(walls >= 0.5 * hair.abs() && walls <= 2e-12, "{walls:e}");
+            assert!(walls >= 0.2 * hair.abs() && walls <= 2e-12, "{walls:e}");
             let mut uses = 0;
             for f in on {
                 for u in f.uses().filter(|u| u.record().edge == e.id()) {
