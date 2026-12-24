@@ -157414,3 +157414,27 @@ as a wall's, and the route into the walls plans no circular foot. solidcore buil
 - The NURBS twins are refused at these sizes and at 1.5, before and after: option F takes analytic hosts and walls only
   (PF6337). Their test is there, ignored under that row.
 - Sampled: none new. Retries: none. Slow-downs: none.
+
+## PF8138 as built (12-24): two seams that cross on one cone
+
+- Case: a cone pocket with a flat, the flat deleted, the small end moved in by 1. The healed cone's seam is a hyperbola, which leans across the rulings; the tool's cone has a ruling for its seam.
+  Where the two cross between the caps the boolean never cut them, and the piece went on with a loop that winds: `Defect(Loops, pcurve_loop_winds)`, in 66 of 600 moves (150 turns and places, two caps, both ways).
+- Now `contact::unnamed_crossings` also asks a face's own seam against the other body's seam on the same wall, though the ends of the span are named. Before, it asked only for a span with a loose end. The view for the
+  crossing is the wall's normal at the middle of a line, or of the seam where neither is one. All 600 moves build.
+- The pin builds the inward move at all six places tried; outward it refuses at two (docs/12, `healed-pocket-cap-not-raised-far-out`).
+- Test: `a_healed_pocket_s_cap_moves_where_two_seams_cross`, volumes in closed form. Sampled: none. Retries: none.
+- Work added: one curve crossing for each pair of seams that lie on one wall. Not measured.
+
+## PF8238 as built (12-24): planes beside a round about a post (the edit behind outside PR #387)
+
+- Case (voki6's reproduction): a side that meets a post is rounded with the arc about the post, 0.5; the side and the end are then moved in together. Refused `IncompleteChain`, for two reasons, one after the other.
+- **The corner was not read.** `blends::turn::mixed` knew the patch between two rounds of opposite convexity only where the wall beside it is a plane and the bent round is one rolling blend. Here the wall is the post, and the
+  post's seam cuts the bent round into two faces. Now the wall may be the post, a round about a square post (a torus) counts as bent, and the pieces of one round come off and go back together (`pieces`).
+- **The heal under it.** `kept_side` takes a seam carried up to its side edge, as `meet_edge` does (`lift_seams`, shared), and the kept corner's feet on a spline section use the walk's own `foot_on`; they ended in the defect `NurbsInversion`.
+- **The recorded corner.** The reproduction as recorded is still refused, now by name, `Blend { NotExact }`. Before an edit the corner is built again and held to the recorded patch, so that a sculpted patch is never replaced; PF7352 changed
+  how the rib of this corner is laid, and the patch recorded before it is up to 0.025 mm off today's. With PF7352 alone taken out the reproduction builds in both orders. On the recorded body with its round taken off and made again by today's
+  code, the edit builds: 9829.759891 in both orders, the volume of the moved body rounded afresh, Full clean. Open: a corner recorded by an older version cannot be moved until its round is made again.
+- The pin refuses the side, the top, and side and end together on the reduced body (docs/12, `plane-beside-a-round-about-a-post-not-moved`); not asked on the reproduction itself.
+- Tests: `planes_beside_a_round_about_a_post_move_with_their_corner` (pin volumes of the moved block rounded afresh), `planes_beside_a_rolling_round_in_two_pieces_move_with_their_corner` (the reproduction's walls, against scx's own
+  fresh round). Sampled: none new (`MixedCorner`, `ThreeTwoRib` as before). Retries: none. Work added: a walk over the faces beside each round of the chain. Not measured.
+- Left: with the post leaning 0.05 off the block scx refuses the round itself (`ThreeTwo`, no crossing found), and the pin builds it, 7154.6384.

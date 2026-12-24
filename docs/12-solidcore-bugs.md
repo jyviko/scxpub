@@ -7719,3 +7719,23 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - What a user sees: Transform Face on a chamfered pin works in one direction and fails in the next, with nothing on the model to tell them apart.
 - scx (PF8035): builds them all. The wall that stays fixes where the shared rim starts, and the moved wall's own seam is laid to end there.
 - Row: none (scx right). Evidence: crates/scx-local/tests/replace.rs `eccentric_rims_keep_a_common_seam_vertex`.
+
+### `plane-beside-a-round-about-a-post-not-moved`
+
+**A flat side that meets a round post cannot be moved once the corner between them is rounded.**
+
+- Input: the block 20 x 30 x 10 with an upright post of radius 7 standing out of its side x = 0; the side's edge with the post and the edge of the top that meets it, both rounded at 0.5. The side, the top, or the side and the end moved in by 0.5.
+- Truth: the moved block, rounded afresh: 7054.207706 (side), 7416.819929 (top), 6956.734531 (side and end); solidcore builds these itself.
+- solidcore (d917cbe37f, every fix on, run): refuses all three, `BlendsNotFollowed`, "a blend on a moved face could not be taken off". The end alone moves (7055.331264).
+- scx (PF8238): builds all of them, with the post's seam where it cuts the round and where it does not.
+- Row: none (scx right). Evidence: `planes_beside_a_round_about_a_post_move_with_their_corner` in crates/scx-offset/tests/direct/mixed.rs.
+
+### `healed-pocket-cap-not-raised-far-out`
+
+**The small end of a healed cone pocket can be moved in, but not out, when the part stands away from the origin.**
+
+- Input: a cone 15 to 5 over a height of 17 with a flat 2.75 off its axis, cut out of the block 60 x 60 x 27; the flat deleted, then the small end moved by 1. Placed at (2300, -810, 1500), and turned about an axis through (902.6, 2382.6, 775.8).
+- Truth: the cone's frustum in closed form.
+- solidcore (d917cbe37f, every fix on, run): heals the flat and moves the end in by 1 exactly at every place tried; out by 1 it refuses at these two, "a UV box outside its surface's patches".
+- scx (PF8138): builds both ways at every place.
+- Row: none (scx right). Evidence: `a_healed_pocket_s_cap_moves_where_two_seams_cross` in crates/scx-local/tests/delete.rs.
