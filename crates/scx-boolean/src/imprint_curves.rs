@@ -381,6 +381,7 @@ pub(crate) fn imprint_kept(
         links: None,
         touches: Vec::new(),
         shortened: Vec::new(),
+        shut: Vec::new(),
     };
     let ff = FaceFace {
         sections: kept

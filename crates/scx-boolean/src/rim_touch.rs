@@ -18,6 +18,16 @@
 //! wall's edge. Such a cap lies inside its wall, so its section with the other wall lies in the lens and runs from rim to
 //! rim. A flange that hangs over a post's side meets the post at a rim too, but lies outside the post: a rod
 //! beside the post crosses it all the way round, and the crossing of the rod's seam is a corner of that cut.
+//!
+//! There the touch is what does not stand ([`beside_a_shelf`], PF8128): a rod a hair off the post, its seam on the
+//! line nearest it. The seam's touch on the rim and its crossing of the slanted flange stand apart along the seam, by the gap over the
+//! sine of the flange's angle to the wall, and the cut goes through the crossing alone. Held at both, the seam's piece between them hung in the
+//! air. What is done depends on what the operation makes of the gap:
+//!
+//! - a union closes it, so the cut ends where the closed crevice does, either side, and the crossing between lies inside it: the
+//!   crossing is taken out, and kept in [`Interference::shut`], for the passes of stage 4 that would make it again;
+//! - any other leaves two walls apart that no face of the result joins, so the touch is taken out, and the seam's run
+//!   along the wall with it.
 
 use scx_brep::{Edge, EdgeId, EdgeShape, Face, FaceId};
 use scx_curve::Curve;
@@ -26,7 +36,7 @@ use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::vector3d::Point3;
 use scx_ssi::analytic::{self, Contact, Intersection, ThinLens};
-use scx_surface::{Closed, Surface};
+use scx_surface::{Aim, Closed, GapError, Short, Surface, curve_surface_gap};
 
 use crate::boolean::Interference;
 use crate::contact::On;
@@ -131,6 +141,9 @@ fn along(p: &Point, side: Side, e: Edge<'_>) -> Option<f64> {
 /// - `w` and `g` touch along a line that holds the whole piece, and cross nowhere, by the closed form;
 /// - no other point of `g` is inside the cap: the section leaves it over the rim at both ends.
 ///
+/// Where the face is a shelf round the wall and no cap, the touch goes in place of the crossing, or in a union the
+/// crossing ([`beside_a_shelf`]).
+///
 /// # Errors
 ///
 /// The budget spent or a stop asked.
@@ -147,6 +160,8 @@ pub(crate) fn fold(
         return Ok(());
     }
     let mut gone = Vec::with_capacity(found.points.len());
+    let mut shut: Vec<(Point, [FaceId; 2])> = Vec::new();
+    let mut off: Vec<(usize, Side, EdgeId, FaceId)> = Vec::new();
     for (i, p) in found.points.iter().enumerate() {
         stop.check()?;
         let mut stands = false;
@@ -160,9 +175,34 @@ pub(crate) fn fold(
                 stands = true;
                 break;
             }
+            if !p.tangent
+                && let Some((j, [w, g])) =
+                    beside_a_shelf(ops, found, (i, side), (*edge, *t), *far, budget, stop)?
+            {
+                if lens == ThinLens::Cross {
+                    let walls = match side {
+                        Side::A => [g, w],
+                        Side::B => [w, g],
+                    };
+                    shut.push((p.clone(), walls));
+                    stands = true;
+                    break;
+                }
+                off.push((j, side, *edge, w));
+            }
         }
         gone.push(stands);
     }
+    // the touches a gap leaves, with the seam's run beside the wall (`beside_a_shelf`)
+    for &(j, side, e, w) in &off {
+        if let Some(gone) = gone.get_mut(j) {
+            *gone = true;
+        }
+        found
+            .spans
+            .retain(|x| (x.side, x.edge, x.face) != (side, e, w));
+    }
+    found.shut = shut;
     let mut gone = gone.into_iter();
     found.points.retain(|_| !gone.next().unwrap_or(false));
     Ok(())
@@ -208,20 +248,9 @@ fn stands_past_a_rim(
     if rods.is_empty() {
         return Ok(false);
     }
-    // the points of `e` next to it on either side
-    let mut next: [Option<(f64, &Point)>; 2] = [None, None];
-    for (j, q) in found.points.iter().enumerate() {
-        let Some(s) = (j != i).then(|| along(q, side, ed)).flatten() else {
-            continue;
-        };
-        let [below, above] = &mut next;
-        if s <= t && below.is_none_or(|(x, _)| s > x) {
-            *below = Some((s, q));
-        } else if s > t && above.is_none_or(|(x, _)| s < x) {
-            *above = Some((s, q));
-        }
-    }
-    for (s, q) in next.into_iter().flatten().filter(|(_, q)| q.tangent) {
+    let next = neighbours(found, (i, side), ed, t);
+    let next = (next.into_iter().flatten()).filter_map(|(s, j)| Some((s, found.points.get(j)?)));
+    for (s, q) in next.filter(|(_, q)| q.tangent) {
         for rod in &rods {
             let Some(rim) = rod.rim_at(ops, side.other(), q) else {
                 continue;
@@ -253,6 +282,175 @@ fn stands_past_a_rim(
         }
     }
     Ok(false)
+}
+
+/// Whether `p` is one of the crossings `shut` holds, between two walls that `closed` says a union's crevice closes.
+pub(crate) fn is_shut(
+    shut: &[(Point, [FaceId; 2])],
+    p: &Point,
+    closed: impl Fn(&[FaceId; 2]) -> bool,
+    zone: f64,
+) -> bool {
+    shut.iter().any(|(q, walls)| {
+        closed(walls) && q.at.distance(p.at) <= zone + q.gap && crate::faceface::shares_edge(p, q)
+    })
+}
+
+/// Takes the crossings of [`Interference::shut`] out of `found`'s points again, where a pass over the
+/// tangent answer made them ([`is_shut`]).
+pub(crate) fn shut(found: &mut Interference, closed: impl Fn(&[FaceId; 2]) -> bool, zone: f64) {
+    let crossings = &found.shut;
+    (found.points).retain(|p| p.tangent || !is_shut(crossings, p, &closed, zone));
+}
+
+/// Whether the point `i` of `found`, where the edge `e` of `side` at `t` crosses the face `far` of the other alone, is a
+/// corner of a shelf's cut (module docs): `e` is a rod's seam, the point next to it on `e` is a touch on a rim of that
+/// face, the wall across the rim is a cylinder the rod stands beside and apart from, and `e` stays within the reach of
+/// that wall's surface from the one point to the other, past the wall's end. The touch's index, the wall and the rod's.
+///
+/// # Errors
+///
+/// The budget spent or a stop asked.
+fn beside_a_shelf(
+    ops: Operands<'_>,
+    found: &Interference,
+    (i, side): (usize, Side),
+    (e, t): (EdgeId, f64),
+    far: On,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<(usize, [FaceId; 2])>, BooleanError> {
+    let (own, other) = (ops.of(side), ops.of(side.other()));
+    let On::Face { face: shelf, .. } = far else {
+        return Ok(None);
+    };
+    let Some(ed) = own.edge(e) else {
+        return Ok(None);
+    };
+    let Some(g) = seam_of(ed).and_then(|g| own.face(g)) else {
+        return Ok(None);
+    };
+    if !matches!(g.surface(), Surface::Cylinder(_)) {
+        return Ok(None);
+    }
+    for next in neighbours(found, (i, side), ed, t).into_iter().flatten() {
+        let (s, j) = next;
+        // a touch by the span asked for below, marked so or not: where both walls' seams meet it is not
+        let Some(q) = found.points.get(j) else {
+            continue;
+        };
+        // the seam alone, in its own inside
+        if !matches!(on(q, side), [On::Edge { .. }]) {
+            continue;
+        }
+        // the shelf's rims there: one, or those at a corner of it, as where the wall's own seam ends
+        let rims = |o: &On| match *o {
+            On::Edge { edge, .. } => other.edge(edge).into_iter().collect(),
+            On::Vertex(v) => (other.face(shelf).iter())
+                .flat_map(|f| f.uses())
+                .map(scx_brep::Use::edge)
+                .filter(|r| r.ends().contains(&v))
+                .collect::<Vec<_>>(),
+            On::Face { .. } => Vec::new(),
+        };
+        let walls = (on(q, side.other()).iter()).flat_map(rims).filter_map(|r| {
+            match r.fins().collect::<Vec<_>>().as_slice() {
+                [x, y] if x.face == shelf && y.face != shelf => Some(y.face),
+                [x, y] if y.face == shelf && x.face != shelf => Some(x.face),
+                _ => None,
+            }
+        });
+        for w in walls {
+            let Some(w) = other.face(w) else { continue };
+            let (lo, hi) = (s.min(t), s.max(t));
+            let lies = found.spans.iter().any(|x| {
+                (x.side, x.edge, x.face) == (side, e, w.id())
+                    && !x.ranged
+                    && x.t.min() <= s
+                    && s <= x.t.max()
+            });
+            if lies && apart(ed, g, w) && beside_all_along(ops, (ed, [lo, hi]), g, w, budget, stop)?
+            {
+                return Ok(Some((j, [w.id(), g.id()])));
+            }
+        }
+    }
+    Ok(None)
+}
+
+/// Whether the piece of `ed`, on `g`, over `[lo, hi]` is within the reach of the wall `w`'s surface, past the
+/// wall's end too.
+fn beside_all_along(
+    ops: Operands<'_>,
+    (ed, [lo, hi]): (Edge<'_>, [f64; 2]),
+    g: Face<'_>,
+    w: Face<'_>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, BooleanError> {
+    let (EdgeShape::Curve { curve, .. }, Some(t)) = (ed.shape(), Extent1d::new(lo, hi)) else {
+        return Ok(false);
+    };
+    let reach = ops.coincidence(g.accuracy(), w.accuracy());
+    match curve_surface_gap(curve, &t, w.surface(), Aim::Against(reach), budget, stop) {
+        Ok(gap) => Ok(gap.exceeds(reach) == Some(false)),
+        Err(GapError::Undecided {
+            why: Short::Stopped,
+            ..
+        }) => Err(BooleanError::Cancelled),
+        Err(_) => Ok(false),
+    }
+}
+
+/// The points of the edge `ed` next to the point `i` at `t`, below it and above, by parameter and index.
+fn neighbours(
+    found: &Interference,
+    (i, side): (usize, Side),
+    ed: Edge<'_>,
+    t: f64,
+) -> [Option<(f64, usize)>; 2] {
+    let [mut below, mut above]: [Option<(f64, usize)>; 2] = [None, None];
+    for (j, q) in found.points.iter().enumerate() {
+        let Some(s) = (j != i).then(|| along(q, side, ed)).flatten() else {
+            continue;
+        };
+        if s <= t && below.is_none_or(|(x, _)| s > x) {
+            below = Some((s, j));
+        } else if s > t && above.is_none_or(|(x, _)| s < x) {
+            above = Some((s, j));
+        }
+    }
+    [below, above]
+}
+
+/// Whether the cylinder `g`, whose seam is `ed`, stands beside the cylinder `w` and apart from it over the whole seam:
+/// the least distance of its axis from `w`'s is past the radii's sum. The axis runs along with the seam, so its distance
+/// from the other axis squared is a parabola in the seam's parameter, least at its vertex or at an end.
+fn apart(ed: Edge<'_>, g: Face<'_>, w: Face<'_>) -> bool {
+    let (Surface::Cylinder(a), Surface::Cylinder(b)) = (w.surface(), g.surface()) else {
+        return false;
+    };
+    let EdgeShape::Curve {
+        curve: Curve::Line(line),
+        interval,
+    } = ed.shape()
+    else {
+        return false;
+    };
+    let (z, along) = (a.frame().z().as_vec(), b.frame().z().as_vec());
+    let axis = |t: f64| {
+        let from = line.point(t) - b.frame().origin();
+        (b.frame().origin() + along * from.dot(along) - a.frame().origin()).cross(z)
+    };
+    let (from, to) = (axis(interval.min()), axis(interval.max()));
+    let run = to - from;
+    let square = run.dot(run);
+    let least = if square > 0.0 {
+        (-from.dot(run) / square).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    (from + run * least).length() > a.radius().mm() + b.radius().mm()
 }
 
 /// The face `ed` is a seam of: its two uses are that face's, one each way. An open wall's free edge has one use,

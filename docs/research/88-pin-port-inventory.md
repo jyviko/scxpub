@@ -159441,3 +159441,38 @@ Instructions (user) of the move alone, release, one core, `examples/pole_beside_
 - slow-downs: moves whose loops need few pieces cost up to 0.7% more (1e-5 +: 39.87 M to 40.13 M), for the trees.
 - retries: none. sampled: none new.
 - Tests (`loops::tests`): `a_stretch_is_one_way_by_the_tree_where_it_is_piece_by_piece` and `the_boxes_that_meet_are_the_same_by_the_tree` hold the trees to the walk and to every pair; `a_set_stop_ends_the_reading_of_a_loop`.
+
+## PF8128 as built (2026-12-24): a rod within the resolution of a post under a slanted flange
+
+- Case: a post of radius 5 carrying a slab (its flange) whose underside slants, and a rod of radius 5 beside the post, 1e-6 to 9.9e-6 off
+  it or sunk as much into it. The flange cuts the rod all the way round. From 45 degrees up operations ended in `Defect(Trace)`, `Defect(Build)` or
+  `Refused(ShorterThanResolution)`, or gave bodies the full check rejects; with the post's own seam on the line nearest the rod
+  and the rod sunk 3e-6 or more, 14 differences were clean by the check and wrong: the flange was left out of the cut.
+- Cause: the flange's cut of the rod and the rim where the flange meets the post pass each other by the gap or overlap over the
+  cosine of the slant: 1.7e-5 at 73 degrees and 5e-6, 5.7e-5 at 85. Past the resolution the two are two places, and four readings held them as one or left one out.
+- Built, `faceface.rs`:
+  - A union closes the crevice beside the touch, by two lines where the walls stand the zone apart. The flange's cut now ends at those
+    lines' ends, however far it stands from them there (`crevice_rims`), and its piece between them, all within the reach of the post's wall, runs along the
+    rim and goes with the crevice (`shuts_a_crevice`).
+  - A cut whose place by a tangent point of a rim is off the rim's face (the rod sunk into the post) is no part of that face between the rim's two crossings, however
+    shallow the dip: it is cut at the two (`off_the_rims_face`). Before, only a dip as deep as the zone was. A rim that starts and ends at the
+    tangent point (the post's seam there) is read too (`closed_rims`), and so is a tangent point the cut passes by without being held at it. That was the silent wrong body.
+  - Which side of a tangent point a crossing lies on is read the shorter way round a closed cut; by parameter alone, both crossings lay on one side of a point at its start.
+  - A point made at a cut's end on an edge that runs along an edge of the other body (both seams on the touch line) is put on both (`on_twin_edges`).
+- Built, `rim_touch.rs`: a rod off the post, its seam on the line nearest it. The seam touches the post's rim and crosses the flange past it, and the two
+  points left a piece of seam hanging. In a union the crossing lies inside the closed crevice and is taken out; in any other operation the walls stay
+  apart and the touch is taken out, with the seam's run beside the post. Asked only where the rod's axis stands past the radii's sum from the post's
+  over the whole seam, and the seam is proved within the reach of the post's wall from the one point to the other (`beside_a_shelf`).
+- Measured, 3,888 operations (8 slants from -85 to 85 degrees, gaps and overlaps 1e-6 to 1.2e-5, three places of each seam, both operand
+  orders), Prove: main a2abd89270 is right in 3,574; now 3,888, one solid of the closed form's volume within what is recorded as left out, with a clean full check. No
+  case right on main is lost. Sample, 729 of them: all right.
+- `seam_strip::touch_strip`, which drops a seam beside a touch's line with the rim between them, keeps the rim where it runs on past the seam on the
+  same face (`runs_on`): the flange's cut goes through there. A dip that holds two merged points has a span between them (`spans_between`).
+- A seam 1.5e-3 to 4.5e-3 beside the line, not on it, 720 operations: 436 right on main, 517 now; the rest are refused, on main too, with a level
+  flange as well, and no body is wrong (main: 19 rejected by the full check). One union right on main is now refused (`Defect(Loops)`): -73 degrees,
+  8e-6 off, both seams 1.5e-3 to the same side; the same on the other side.
+- At an overlap of exactly the resolution nothing changes (PF7777).
+- Tests: `tests/shelf_beside_rod.rs`, volumes from closed forms.
+- Pin: no function ported; not run on these cases.
+- Sampled: none. Retries: none. Slow-downs: a sunk rod under a 73 degree flange, three operations with their checks, 403.1M to 415.2M instructions (the
+  cut is made at two more points); a rod clear of the post, the same count.
