@@ -1495,8 +1495,9 @@ fn a_weld_whose_touch_lies_just_past_the_edge_closes_across_it() {
     }
     // Past the lens: the cap stays off the top (its circle short of the edge), the ball apart
     // from the block across the edge by under the resolution. Not welded (gaps are not,
-    // `WELD_GAPS`): two solids, Full-clean, nothing named or recorded, as the pin builds them.
-    for (o, e) in [(1e-6, 5e-3), (5e-6, 8e-3), (1e-6, 2e-2)] {
+    // `WELD_GAPS`): two solids, Full-clean, nothing recorded, as the pin builds them. Where the gap is
+    // under the resolution they share one vertex, and that is said (PF8581); past it nothing is.
+    for (o, e, touches) in [(1e-6, 5e-3, 1), (5e-6, 8e-3, 1), (1e-6, 2e-2, 0)] {
         let blk = block(
             &at([-10.0, -10.0, -10.0]),
             [20.0, 20.0, 10.0].map(Length::from_mm),
@@ -1510,7 +1511,9 @@ fn a_weld_whose_touch_lies_just_past_the_edge_closes_across_it() {
             match run_done(x, y, BooleanOp::Union, doc) {
                 Ok(done)
                     if solids(&done.body) == 2
-                        && done.report.warnings.is_empty()
+                        && done.report.warnings.len() == touches
+                        && (done.report.warnings.iter())
+                            .all(|w| matches!(w.kind, WarningKind::Pinched { .. }))
                         && done.body.removed().is_empty() =>
                 {
                     wrong.extend(full_clean(&done.body, doc, &tag));
