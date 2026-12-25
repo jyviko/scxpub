@@ -11,12 +11,16 @@
 )]
 
 use core::f64::consts::PI;
+use std::sync::Arc;
 
 use scx_blend::{BlendAsk, BlendOptions, Chamfer, InsertError, Size, blend_with};
-use scx_brep::Brep;
 use scx_brep::op::WarningKind;
+use scx_brep::{Brep, Document, EdgeShape};
 use scx_check::{Class, Scope};
+use scx_curve::Curve;
 use scx_num::fmath;
+use scx_num::vector3d::Vec3;
+use scx_nurbs::{KnotVector, NurbsCurve};
 use scx_surface::blend::Section;
 
 use crate::sc::{
@@ -555,6 +559,86 @@ fn what_goes_with_a_top_is_recorded_whole() {
     cases.done();
 }
 
+/// `body` with the straight edge over `at` moved to `by` beside itself, its ends' vertices and its
+/// faces' surfaces where they were, and no accuracy on record.
+fn drawn_beside(body: &Brep, at: [f64; 3], by: Vec3) -> Brep {
+    let id = edges_at(body, &[at])[0];
+    let mut draft = body.edit();
+    let EdgeShape::Curve { curve, interval } = &mut draft.edge_mut(id).unwrap().shape else {
+        panic!("a straight edge")
+    };
+    let [a, b] = [interval.min(), interval.max()];
+    let ends = [a, b].map(|t| {
+        let p = curve.point(t) + by;
+        [p.x, p.y, p.z]
+    });
+    let knots = KnotVector::new(1, vec![a, a, b, b]).unwrap();
+    let net = NurbsCurve::new(knots, ends.to_vec(), None).unwrap();
+    *curve = Curve::Nurbs(Arc::new(net));
+    let doc = Document::with_resolution(body.resolution());
+    draft.finish(&doc).map_err(|u| u.cause).unwrap().0
+}
+
+/// The long side that sets a top's bound drawn 6e-6 off where its faces meet, either way, less than
+/// the resolution: the top closes at the size its faces say, 10 for a 30 x 20 between planes and
+/// `95 / 12` for rounds between cylinders of radius 24, and builds the same ridge there. The bound
+/// was read 1.5e-3 off: a chamfer of 10 was refused, or one of 10.001 built.
+#[test]
+fn a_top_closes_where_its_faces_say_not_its_edges() {
+    let mut cases = Cases::default();
+    for (curved, chamfered, limit) in [
+        (false, false, 10.0),
+        (false, true, 10.0),
+        (true, false, 95.0 / 12.0),
+        (true, true, 10.0),
+    ] {
+        let whole = if curved {
+            round_sided(false)
+        } else {
+            block([0.0, 0.0, -18.0], [30.0, 20.0, 18.0])
+        };
+        let want = if curved {
+            round_sided_blended(false, chamfered, limit).0
+        } else if chamfered {
+            // `(10 + 2 z) (2 z)` over the 10 down
+            600.0 * 8.0 + 1000.0 + 4000.0 / 3.0
+        } else {
+            rounded_top([30.0, 20.0, 18.0], 10.0)
+        };
+        for off in [0.0, 6e-6, -6e-6] {
+            let b = drawn_beside(&whole, [15.0, 0.0, 0.0], Vec3::new(0.0, off, 0.0));
+            let ring = edges_at(&b, &ring([30.0, 20.0, 0.0], 0.0));
+            let at = |size: f64| {
+                let ask = BlendAsk {
+                    edges: ring.clone(),
+                    size: if chamfered {
+                        Size::Chamfer(Chamfer::Equal(mm(size)))
+                    } else {
+                        Size::Radius(mm(size))
+                    },
+                    section: if chamfered {
+                        Section::Chord
+                    } else {
+                        Section::Circle
+                    },
+                };
+                with_cx(|cx| blend_with(&b, &[ask], &BlendOptions::default(), cx))
+            };
+            let what = format!("curved {curved}, chamfered {chamfered}, {off:e}");
+            cases.built(&what, at(limit).map(|o| o.done.body), want, 1e-9);
+            // past it: the size named is the bound less the fit margin of a thousand zones
+            match at(limit + 1e-3) {
+                Err(InsertError::TooLarge { fits, .. }) if (fits + 0.01 - limit).abs() < 1e-9 => {}
+                other => cases.0.push(format!(
+                    "{what}, 1e-3 past: {:.300?}",
+                    other.map(|o| vol(&o.done.body))
+                )),
+            }
+        }
+    }
+    cases.done();
+}
+
 /// Past where the rounds of curved long sides meet (`95 / 12`) nothing is built, and the size named
 /// is that one's: read off one ball near the edge it was 9.98.
 #[test]
@@ -601,7 +685,10 @@ fn a_ring_beside_one_at_its_limit_keeps_its_own_size() {
     assert!((kept - size).abs() <= 1e-9, "{kept}, not {size}");
     let both: Vec<[f64; 3]> = first.into_iter().chain(second).collect();
     match with_cx(|cx| blend_with(&b, &[ask(&both)], &BlendOptions::default(), cx)) {
-        Err(InsertError::TooLarge { fits, .. }) => assert!(fits < size && fits > 9.99, "{fits}"),
+        Err(InsertError::TooLarge { fits, .. }) => {
+            // the bound, 10, less the fit margin of a thousand zones
+            assert!((fits - 9.99).abs() < 1e-9, "{fits}");
+        }
         other => panic!("{:?}", other.map(|_| "built")),
     }
 }
