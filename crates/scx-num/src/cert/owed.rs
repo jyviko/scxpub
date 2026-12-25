@@ -235,4 +235,5 @@ owed_kinds! {
     LineBesideTouch = 53, "line_beside_touch", "none", pending;
     NodeArmUnread = 42, "node_arm_unread", "none", pending;
     OtherWallGap = 113, "other_wall_gap", "none", pending;
+    OneTouchHeld = 234, "one_touch_held", "none", decision;
 }

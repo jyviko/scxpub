@@ -163426,3 +163426,24 @@ base across the next side's edge, 0.5 from the corner, which is 2.8 degrees wide
   `blends.rs`, `pf8869`: `feet_that_turn_back_along_an_ellipse_show_no_overlap` (two parallel cuts of a unit cylinder, 6 apart),
   `an_arc_many_turns_up_is_read_where_it_runs` and
   `stretches_overlap_only_where_points_of_the_old_one_show_it`.
+
+## PF8742 as built (2026-12-25, area-lab-sector-prism-1): one touch of two edges is one point
+
+- The case: PF8589's block with a leaning bore through its top front edge. A round of one piece ends square at the pick's end, where the end plane of the round's prism touches the bore's wall. Under Sample some of these were
+  refused (`RunsIntoUnpicked`), depending on the seam of the bore's wall, the size and the piece; Prove built all of them.
+- **Cause**, traced at seam -0.6131, round 4. `carry_on` first cuts the prism's own piece out of the part, then takes that piece off. In the first Boolean the bore's rim on the round touches the arc of the prism's end. Each of the two edges
+  is met on a face beside the other, so the one touch gives two contacts. Where a touch stands along its edges is badly conditioned: Sample's fitted rim is 3.3e-7 mm from the arc, and its two contacts stood 1.5e-5 mm apart, past the merge's
+  reach of 1e-5. Under Prove the rim is 3.3e-9 mm off and the two were 4.5e-7 apart. So Sample made two points and an edge 1.5e-5 long between them. The second Boolean read a wall 1.6e-11 mm thick along that edge, on a curve no lean bounds,
+  and refused (`ThinnerThanResolution`).
+- **As built** (`one_touch`). Two touches of the same two edges are one contact where, over the whole stretch between the two places, the edges are proved to stay within the contacts' reach, in both directions across them, and not to
+  meet. Their separations across have second derivatives of at most `k`, so over the distance `L` they stray by at most `k L^2 / 8` from the straight run between their end values. Where the edges bend away from each other they are
+  also shown nearest once; where they overlap, as all 48 touches of the sweep below do, only the one near stretch is claimed. There the edges stand 1.3e-7 to 1.1e-6 apart, over 1.0e-5 to 1.5e-5, and stray by at most 3e-11.
+- **Near at both ends is not near between.** An arc and a chord line 9e-6 apart at two places can be 1.35e-5 apart in the middle: two near stretches, kept two.
+- **Not a dip within the reach.** The first rule counted that as one touch too. Two circles that overlap by a zone cross at two places 0.015 mm apart, or are met at one crossing and at the deepest place, gaps 1e-15 and 1e-5; joined, the build
+  failed (`BooleanDefect::Trace`) in `a_rail_touching_an_edge_bending_away_from_its_face_stays_on_it_as_the_pin` and `a_boss_standing_on_the_open_face_over_a_round_is_refused_by_name`. A crossing has no gap, so it is never joined now.
+- **What it proves.** The one touch of the curves as they are held. A recorded accuracy bounds where the true curve is, not how it bends, so for a fitted edge this is no proof. A fitted edge is read as held in the
+  sampled arm of `OneTouchHeld` (234) alone, and the finished body says so: the mark is the operation's, since the rim is an edge of the first Boolean's piece only. In the other modes its two contacts stay two.
+- **Measured.** Rounds of 1.8, 2, 2.5, 3 and 4 on both pieces, 12 seams, the bore leaning off the top or the front, Prove and Sample: 480 of 480 take the section's area times 29.398 to 1e-6 mm3.
+- Cost: a pass over the tangent contacts of two edges; the curvatures are enclosed only where two of one pair stand past the reach. Not measured in instructions.
+- Tests: `a_blend_wider_than_the_bore_takes_only_the_picked_piece` has three more pairs of seam and size, each with a piece refused before under Sample; `a_square_end_on_a_fitted_rim_says_what_it_rests_on` reads the debt off the finished body; in the module `two_places_of_one_touch_are_told_from_a_run_and_from_two_crossings` and `two_curves_near_twice_or_apart_sideways_are_no_one_touch`.
+- sampled: `OneTouchHeld` (234), decision, prove+sample; the Prove arm leaves a fitted edge's two contacts two. retries: none new. splits: none. pin-shape: none. The pin was not run on these.
