@@ -261,6 +261,9 @@ struct PastOpening {
     /// Whether the fill is the column within both faces' material (a convex round, whose part
     /// is what lies behind both faces); else within either face's (a concave round's).
     both: bool,
+    /// The stretch of the column, along its axis, that a blend of the whole edge can reach at the
+    /// opening ([`stands_clear`], row PF8894); `None` where it is not read.
+    gap: Option<[f64; 2]>,
 }
 
 /// A step's answer: `None` where it gives nothing (the refusal stands).
@@ -841,6 +844,7 @@ fn plan_at(
             tolerance: near,
             wall,
             both: false,
+            gap: None,
         };
         if found.is_some() {
             // two floors: which opening the round runs into is not decided
@@ -994,6 +998,17 @@ fn plan_over_at(
         return None;
     }
     let beyond = end + onward * half.min(0.25 * radius);
+    // about the gap's middle, [`MARGIN`] of the blend's own extent across its section (a round
+    // in a sharp corner runs further along the faces than its radius)
+    let gap = crate::cliff::outward_at(body, s0, end)
+        .zip(crate::cliff::outward_at(body, s1, end))
+        .map(|(n0, n1)| {
+            let turn = fmath::atan2(n0.cross(n1).length(), n0.dot(n1));
+            let within = half + MARGIN * radius * fmath::tan(0.5 * turn).max(1.0);
+            let at = (end + onward * half - base).dot(axis);
+            [at - within, at + within]
+        })
+        .filter(|g| g.iter().all(|h| h.is_finite()));
     let frame = frame_square_to(base, axis)?;
     let ext = body.bounding_box()?;
     // the part's extent along the axis
@@ -1074,6 +1089,7 @@ fn plan_over_at(
         tolerance: near,
         wall,
         both,
+        gap,
     })
 }
 
@@ -1169,8 +1185,8 @@ fn plan_over(
 /// piece's blend ends on it and this gives `None`. Where one passes beside it, there is no end
 /// on the wall at all: which refusal the blend then meets, or which route, turned on where the
 /// wall's seam lies. The section's rails are read exactly between planes; beside a curved face
-/// the blend is taken to pass. Something standing in the opening there gives `None` too
-/// ([`Parted::is_clear`]).
+/// the blend is taken to pass. The wall is read as the whole cylinder. What stands in an opening is
+/// asked of every one that is filled ([`stands_clear`]).
 ///
 /// # Errors
 ///
@@ -1228,13 +1244,9 @@ pub(crate) fn parted_picks(
         return Ok(None);
     };
     let whole = ext.min().distance(ext.max());
-    let near = whole * FIND;
     for (i, a) in ends.iter().enumerate() {
         for b in ends.iter().skip(i + 1) {
-            if a.faces_across(b, body, near, whole)
-                && a.passes_beside(body, (&size, reach), near, cx)?
-                && a.is_clear(b, body, reach, near, cx)?
-            {
+            if a.faces_across(b, body, whole) && a.passes_beside(body, (&size, reach), cx)? {
                 return Ok(Some((a.edge, a.wall)));
             }
         }
@@ -1260,7 +1272,10 @@ struct Parted {
 
 impl Parted {
     /// Whether `b` is the end of the same straight edge's next piece, across the same wall.
-    fn faces_across(&self, b: &Self, body: &Brep, near: f64, size: f64) -> bool {
+    /// How near is by the opening as well as the part, so a small opening in a large part does not
+    /// take two edges beside each other for one.
+    fn faces_across(&self, b: &Self, body: &Brep, size: f64) -> bool {
+        let near = FIND * size.min(self.axis.2);
         let gap = b.at - self.at;
         let straight = |e: EdgeId| {
             matches!(
@@ -1285,67 +1300,17 @@ impl Parted {
             && gap.dot(self.onward) > 0.0
             && gap.cross(self.onward).length() <= near
             && self.onward.dot(b.onward) < 0.0
-            && self.onward.cross(b.onward).length() <= near / size
+            && self.onward.cross(b.onward).length() <= FIND
             && ((same(f0, g0) && same(f1, g1)) || (same(f0, g1) && same(f1, g0)))
     }
 
-    /// Whether nothing of the part stands in the opening between this end and `b` within
-    /// [`MARGIN`] of the blend's `reach`: no edge of it comes inside the wall there, read at its
-    /// ends, its middle and its point nearest the gap's middle. A blend of the whole edge would
-    /// run through what stands there (a loose chip, an arm), so the blend at each end answers.
-    /// One not read counts as standing there.
-    fn is_clear(
-        &self,
-        b: &Self,
-        body: &Brep,
-        reach: f64,
-        near: f64,
-        cx: &mut Cx<'_>,
-    ) -> Result<bool, InsertError> {
-        let (origin, axis, radius) = self.axis;
-        let gap = b.at - self.at;
-        let mid = self.at + gap * 0.5;
-        let within = 0.5 * gap.length() + MARGIN * reach;
-        let stands = |p: Point3| {
-            p.distance(mid) <= within && (p - origin).cross(axis).length() < radius - near
-        };
-        let mut budget = cx.budget();
-        let mut clear = Ok(true);
-        for e in body.edges() {
-            let ends = e.ends().into_iter().filter_map(|v| body.vertex(v));
-            if ends
-                .map(scx_brep::Vertex::point)
-                .chain(edge_middle(body, e.id()))
-                .any(stands)
-            {
-                clear = Ok(false);
-                break;
-            }
-            match closest_to_point(body, &[], &[e.id()], mid, &mut budget, cx.stop) {
-                Ok(Some(n)) if !stands(n.point) => {}
-                Err(x) if stops(x.kind()) => {
-                    clear = Err(stopped(x.kind(), cx));
-                    break;
-                }
-                // a pole's edge has no curve; its end is read above
-                Ok(None) => {}
-                Ok(Some(_)) | Err(_) => {
-                    clear = Ok(false);
-                    break;
-                }
-            }
-        }
-        cx.scratch.note_charged(budget.used());
-        clear
-    }
-
     /// Whether a line of the blend of `size` along the edge passes beside the wall
-    /// ([`parted_picks`]): one within `near` of only touching it counts.
+    /// ([`parted_picks`]): one that only touches it, to
+    /// [`FIND`] of its radius, counts.
     fn passes_beside(
         &self,
         body: &Brep,
         (size, reach): (&Size, f64),
-        near: f64,
         cx: &mut Cx<'_>,
     ) -> Result<bool, InsertError> {
         let (origin, axis, radius) = self.axis;
@@ -1387,7 +1352,7 @@ impl Parted {
             Size::ChordWidth(_) => 0.5 * reach / fmath::sin(half),
             _ => reach,
         };
-        let past = |p: Point3| (p - origin).dot(off).abs() > radius - near;
+        let past = |p: Point3| (p - origin).dot(off).abs() > radius * (1.0 - FIND);
         Ok(past(self.at + d0 * back) || past(self.at + d1 * back))
     }
 }
@@ -2052,6 +2017,11 @@ pub(crate) fn round_over_opening(
     let Some(plans) = plan_over(body, &picked, reach, failed, &mut meter, cx)? else {
         return Ok(Over::NotPlanned);
     };
+    // chosen before any blend, every opening filled must be empty there, each on its own: what
+    // stands in one leaves the blend to its ends, as it was
+    if parted && !stands_clear(body, &plans, &mut meter, cx)? {
+        return Ok(Over::NotPlanned);
+    }
     // the plan's own geometry decides whether the route applies; once it does, a step that
     // gives nothing is the route's answer (the refusal stands), not a way back to the
     // remaining routes
@@ -2098,6 +2068,43 @@ enum Columns {
     Inapplicable,
     /// A step gave nothing: a prism, a support's cut, a Boolean or a class not decided.
     Failed,
+}
+
+/// Whether nothing of `body` stands in any of the `plans`' openings where the blend can reach
+/// (`PastOpening::gap`): the opening's own cylinder there has no material in common with the
+/// part, by the Boolean, so what comes in through a face's inside is found as an edge is. A blend
+/// of the whole edge would run through what stands there (a loose chip, an arm). Where the Boolean
+/// does not tell, the opening is not clear.
+///
+/// # Errors
+///
+/// A spent budget or a stop.
+fn stands_clear(
+    body: &Brep,
+    plans: &[PastOpening],
+    m: &mut Meter,
+    cx: &mut Cx<'_>,
+) -> Result<bool, InsertError> {
+    let mut empty = |p: &PastOpening, levels| -> Step<bool> {
+        let outer = p.profile.outer().segments().to_vec();
+        let Some(col) = m.prism(&p.frame, outer, Vec::new(), levels, cx)? else {
+            return Ok(None);
+        };
+        // perf: PF8894: one Boolean per opening, on this route only
+        let meet = m.op(&col, body, BooleanOp::Intersect, cx)?;
+        Ok(meet.map(|x| x.body.faces().len() == 0))
+    };
+    for p in plans {
+        let Some(levels) = p.gap else {
+            return Ok(false);
+        };
+        match empty(p, levels) {
+            Ok(Some(true)) => {}
+            Err(e) if stops(e.kind()) => return Err(e),
+            Ok(_) | Err(_) => return Ok(false),
+        }
+    }
+    Ok(true)
 }
 
 /// The column, fills and cut of each plan ([`Columns`]). With `apart`, a fill that meets the
@@ -2566,6 +2573,23 @@ fn built(
                 return Ok(None);
             };
             return Err(InsertError::too_large(edge, fits));
+        }
+        // the same, where the edge and face it runs over are the part's own; one the fill made
+        // cannot be named
+        Err(InsertError::IntoMaterial { edge, across, face }) if parted => {
+            let pick = found_by.iter().find(|(e, _)| *e == edge).map(|x| x.1);
+            let across = body
+                .edges()
+                .map(scx_brep::Edge::id)
+                .find(|&e| before.edges.kept(e).contains(&across));
+            let face = body
+                .faces()
+                .map(scx_brep::Face::id)
+                .find(|&f| before.faces.kept(f).contains(&face));
+            let (Some(edge), Some(across), Some(face)) = (pick, across, face) else {
+                return Ok(None);
+            };
+            return Err(InsertError::IntoMaterial { edge, across, face });
         }
         Err(_) => return Ok(None),
     };

@@ -945,6 +945,7 @@ fn column_of(body: &Brep, p: &Pass, reach: f64, near: f64, cx: &Cx<'_>) -> Optio
         tolerance: near,
         wall: p.face,
         both: true,
+        gap: None,
     })
 }
 

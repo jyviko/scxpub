@@ -277,6 +277,84 @@ fn both_pieces_of_a_foot_are_rounded_across_the_bore() {
     }
 }
 
+/// A square foot along x, drilled down through its edge at x = 0, or there and at x = -8, all pieces
+/// picked for a round of 2, something standing in the bore at 0 (t2's review 1289P). It is seen
+/// wherever it comes in and whichever bore is met first, and the blend at each end answers, not
+/// the round of the whole foot run through it.
+///
+/// - A thin sliver clear of the part, whose long edges come 0.1 from the axis though neither their
+///   ends, middles nor nearest points to the foot do, with and without a vertex at x = 0: refused.
+/// - A slab right across the bore, no edge of it inside, and a cube on the foot's line: the
+///   rounded and drilled foot with it.
+#[test]
+fn what_stands_in_a_bore_is_seen_in_each_that_would_be_filled() {
+    let foot = union(
+        &block([-20.0, -10.0, -10.0], [40.0, 10.0, 20.0]),
+        &block([-20.0, -10.0, -10.0], [40.0, 20.0, 10.0]),
+    );
+    let bored = |b: &Brep, at: &[f64]| {
+        at.iter().fold(b.clone(), |b, &x| {
+            let f = frame([x, 0.0, -30.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+            let tool = with_cx(|cx| scx_make::cylinder(&f, mm(0.3), mm(60.0), cx).unwrap().body);
+            cut(&b, &tool)
+        })
+    };
+    // 0.10 <= y <= 0.11 and 0.80 <= x + z <= 0.81, x over `xs`
+    let sliver = |xs: [f64; 2]| {
+        let corners = [(xs[0], 0.80), (xs[1], 0.80), (xs[1], 0.81), (xs[0], 0.81)]
+            .map(|(x, sum)| Point2::new(x, sum - x));
+        let sides = (0..4)
+            .map(|i| Segment::line(corners[i], corners[(i + 1) % 4]))
+            .collect();
+        let f = frame([0.0, 0.11, 0.0], [0.0, -1.0, 0.0], [1.0, 0.0, 0.0]);
+        with_cx(|cx| {
+            let region = Region::new(sides, Vec::new(), cx.doc.resolution()).unwrap();
+            scx_make::extrude(&region, &f, Span::new(mm(0.0), mm(0.01)), cx)
+                .unwrap()
+                .body
+        })
+    };
+    let slivers = [
+        sliver([-2.0, 0.75]),
+        union(&sliver([-2.0, 0.0]), &sliver([0.0, 0.75])),
+    ];
+    let stands = [
+        block([-1.0, -1.0, 0.8], [2.0, 2.0, 0.1]),
+        block([-0.05; 3], [0.1; 3]),
+    ];
+    let bores: [(&[f64], &[f64]); 2] = [
+        (&[0.0], &[-10.0, 10.0]),
+        (&[-8.0, 0.0], &[-14.0, -4.0, 10.0]),
+    ];
+    for (proofs, (at, picks)) in MODES.into_iter().flat_map(|p| bores.map(|b| (p, b))) {
+        let whole = blended(&foot, &[[-10.0, 0.0, 0.0]], round_ask, 2.0, proofs).unwrap();
+        let (part, rounded) = (bored(&foot, at), bored(&whole.done.body, at));
+        let mut orders = [picks.to_vec(), picks.to_vec()];
+        orders[1].reverse();
+        for order in orders {
+            let picks: Vec<[f64; 3]> = order.iter().map(|&x| [x, 0.0, 0.0]).collect();
+            let case = format!("{proofs:?} {order:?}");
+            for chip in &slivers {
+                match blended(&union(&part, chip), &picks, round_ask, 2.0, proofs) {
+                    Err(InsertError::PastPartedEdge { .. }) => {
+                        panic!("{case}: the foot was filled across the sliver")
+                    }
+                    Err(_) => {}
+                    Ok(done) => panic!("{case}: built {}", vol(&done.done.body)),
+                }
+            }
+            for thing in &stands {
+                let truth = vol(&union(&rounded, thing));
+                let done = blended(&union(&part, thing), &picks, round_ask, 2.0, proofs)
+                    .unwrap_or_else(|e| panic!("{case}: {e:?}"));
+                sound(&case, &done.done.body);
+                let v = vol(&done.done.body);
+                assert!((v - truth).abs() < 1e-6, "{case}: {v}, not {truth}");
+            }
+        }
+    }
+}
+
 /// Two bores 2 mm apart through the edge, only the two outer pieces picked: the short middle
 /// piece stays sharp (row PF8893; main blended it too, with no warning). Each outer piece's blend
 /// ends square at its bore, 29 - 0.602 long. Under Sample a prism that only touches the bore's
