@@ -161567,6 +161567,10 @@ as written, or at the net's own knots, for one span's. One test each, run on the
 - **The plain rod.** A wall's plane runs on through whatever else the part has: the rod's end, a hole, a step. The
   bevels are therefore made on the rod alone (`plain_rod`), long enough for both whole rims, and what they take is taken off
   the part. Where other material stands on the rod over a bevel that cut would go in under it, and is refused, `RunsUnder`.
+- **Other solids.** What is taken off the part is the grooved rod less the bevelled one, so the groove's opening is no
+  part of the tool and a solid standing in it stays. One the bevels do reach, in a hole they cross, is refused,
+  `OtherSolid`, asked of the result (`others_stand`). The same question refuses a solid in a turned torus slit's opening,
+  which the walls' own cuts take out of the whole body: swallowed silently before.
 - **Its seam** lies across from the groove. Along the part's own seam each bevel came out in two faces, one order of
   two leans was refused in the union, and Prove refused s 1.2.
 - **Slits the bisector does not mirror** (turned, or of two leans) stay with the blend while the bevels stop at each
@@ -161576,6 +161580,9 @@ as written, or at the net's own knots, for one span's. One test each, run on the
   option F by the union, and with a wall square to the rod too, whose corner the blend refuses (`blend_corner_solve`).
   The limit is read across the rod from the groove, square to the rims there. 150 slits (zA 6 to 8, leans 0 to 45,
   turned 0 to 20, s 0.3 to 2.4, 1.39 to 1.44 closely) build in Sample and Prove within 3e-4 of the integral.
+  Either side of each change of construction is at the integral too, but for slits a hair off the mirror: at zA 6.15,
+  leans 5, turned 0.001 or less or with leans 0.001 apart, s 1.2 (the blend's corner) and s 1.5 (the union) are refused
+  in one mode or both, by name.
 - `holds` reads one pair of offsets on a rod by `rod_setback_error`, and a chamfer of one radius (a wall square to the
   rod) as two equal offsets.
 - Pin route: none to port, its chamfer never wraps (docs/12 `pin-groove-rim-chamfer-short-of-option-f`).

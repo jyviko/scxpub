@@ -1263,7 +1263,7 @@ fn a_slit_torus_s_nurbs_twin_is_chamfered_as_the_torus_past_the_closing_size() {
 /// bevels: that stretch integrated over the section, each bevel the chord between its D59 feet
 /// (`rod_union.py` of the case lab's `tests/data/chamfer_wrap`, good to 1e-4). The untilted ones
 /// agree with the mirror plane's trim, `wrap_truth.py`, to that.
-const RODS: [(f64, [f64; 2], f64, f64, f64); 20] = [
+const RODS: [(f64, [f64; 2], f64, f64, f64); 26] = [
     (8.0, [45.0; 2], 0.0, 0.3, 25_105.411_038),
     (8.0, [45.0; 2], 15.0, 0.3, 25_104.454_810),
     (6.15, [5.0; 2], 0.0, 1.2, 25_082.417_399),
@@ -1285,6 +1285,14 @@ const RODS: [(f64, [f64; 2], f64, f64, f64); 20] = [
     (7.0, [5.0, 30.0], 0.0, 1.0, 25_091.886_283),
     (7.0, [30.0, 5.0], 0.0, 1.0, 25_091.886_283),
     (7.0, [5.0, 30.0], 10.0, 1.0, 25_091.389_341),
+    // either side of each change of construction (truths at 512 x 1000, good to 1e-4): a hair off
+    // the mirror and off square, then the last sizes that meet and the first that run round
+    (6.15, [5.0, 5.1], 0.0, 1.2, 25_082.439_920),
+    (6.15, [5.0; 2], 0.1, 1.2, 25_082.417_400),
+    (7.0, [0.001, 30.0], 0.0, 1.0, 25_094.615_185),
+    (6.0, [5.0; 2], 20.0, 1.3988, 25_063.720_261),
+    (6.0, [5.0, 10.0], 0.0, 2.11, 24_988.933_781),
+    (6.0, [5.0, 10.0], 0.0, 2.111, 24_988.794_092),
     // and running round, the last beside a wall square to the rod
     (6.0, [5.0, 10.0], 0.0, 2.4, 24_943.668_652),
     (6.0, [5.0, 10.0], 10.0, 2.4, 24_943.935_943),
@@ -1407,4 +1415,86 @@ fn a_rods_slit_is_chamfered_beside_its_other_faces() {
         }
     }
     assert!(off.is_empty(), "{}", off.join("\n"));
+}
+
+/// Another solid in the groove's opening, or in a hole beside it, is none of the picked rod's: it
+/// stays as it was while the rims are chamfered (row `PF7999`). A ball of radius 0.05 at z 8.5, where
+/// the opening of walls square and leaning 30 spans x 0 to 0.866, clear of both; the bevels of a wall
+/// square to the rod, those that run round and those on the bisector.
+#[test]
+fn a_solid_in_the_grooves_opening_stays() {
+    let mut off = Vec::new();
+    for (z_a, leans, x, s, want) in [
+        (7.0, [0.0, 30.0], 0.43, 1.0, 25_094.615_707),
+        (6.0, [5.0, 10.0], 0.1, 2.4, 24_943.668_652),
+        (6.15, [5.0, 5.0], 0.0, 1.5, 25_055.554_362),
+    ] {
+        for proofs in [Proofs::Sample, Proofs::Prove] {
+            let what = format!("zA {z_a} walls {leans:?} s {s} {proofs:?}");
+            let rod = leaning(0.0, false, z_a, leans, 0.0, proofs);
+            let at = Point3::new(x, 0.0, 8.5);
+            let ball = with_cx(|cx| {
+                let f = frame([x, 0.0, 8.5], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+                scx_make::sphere(&f, mm(0.05), cx).unwrap().body
+            });
+            let body = boolean_under(&rod, &ball, BooleanOp::Union, proofs);
+            assert_eq!(body.lumps().count(), 2, "{what}");
+            let (out, _) = match chamfer_under(&body, &rims(&body), s, proofs) {
+                Ok(made) => made,
+                Err(e) => {
+                    off.push(format!("{what}: {e}"));
+                    continue;
+                }
+            };
+            let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+            let inside = scx_bodyq::classify_point(&out, at, &mut budget, &stop).unwrap();
+            let held =
+                matches!(inside, scx_bodyq::PointClass::In(r) if out.lumps().any(|l| l == r));
+            let small = vol(&body) - vol(&rod);
+            let near = (vol(&out) - want - small).abs() < volume_within(leans[1], s);
+            let there = (small - 4.0 / 3.0 * PI * 0.05 * 0.05 * 0.05).abs() < 1e-7;
+            if out.lumps().count() != 2 || !held || !near || !there {
+                let (got, n) = (vol(&out), out.lumps().count());
+                off.push(format!(
+                    "{what}: {got} for {want} + {small}, {n} solids, {inside:?}"
+                ));
+            }
+        }
+    }
+    assert!(off.is_empty(), "{}", off.join("\n"));
+}
+
+/// Another solid the bevels would cut is refused by name, never swallowed: in a turned torus slit's
+/// opening, which each wall's own cut takes out of the whole body, and in a hole that crosses a
+/// rod's bevel (row `PF7999`).
+#[test]
+fn a_solid_in_the_bevels_way_is_refused() {
+    let ball = |at: [f64; 3], r: f64| {
+        with_cx(|cx| {
+            let f = frame(at, [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+            scx_make::sphere(&f, mm(r), cx).unwrap().body
+        })
+    };
+    for proofs in [Proofs::Sample, Proofs::Prove] {
+        let torus = leaning(0.0, true, 6.15, [5.0; 2], 15.0, proofs);
+        let in_slit = ball([0.0, 0.0, 8.5], 0.05);
+        // the rim's top is at (2, 0, 10); over x 2.15 the bevel runs at z 9.94
+        let rod = leaning(0.0, false, 8.0, [45.0; 2], 0.0, proofs);
+        let hole = with_cx(|cx| {
+            let f = frame([2.15, 0.0, 9.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+            scx_make::cylinder(&f, mm(0.08), mm(2.0), cx).unwrap().body
+        });
+        let holed = boolean_under(&rod, &hole, BooleanOp::Subtract, proofs);
+        let in_hole = ball([2.15, 0.0, 9.97], 0.02);
+        for (what, host, other, s) in [
+            ("torus", torus, in_slit, 0.6),
+            ("hole", holed, in_hole, 0.3),
+        ] {
+            let body = boolean_under(&host, &other, BooleanOp::Union, proofs);
+            assert_eq!(body.lumps().count(), 2, "{what}");
+            let got = chamfer_under(&body, &rims(&body), s, proofs).map(|(b, _)| vol(&b));
+            let named = |e: &InsertError| e.to_string().contains("another solid of the body");
+            assert!(got.as_ref().is_err_and(named), "{what} {proofs:?}: {got:?}");
+        }
+    }
 }
