@@ -654,9 +654,9 @@ fn a_round_on_one_end_of_a_chamfer_on_nets_is_refused() {
 }
 
 /// Half of a ball behind the plane `x = 0`, or behind a wide cylinder about an upright axis that
-/// touches it, cut off at `z = 0`, with a bore of radius 1 along x, its axis `deep` under the top. Gives
+/// touches it, cut off at `z = 0`, with a bore of radius 1 along x from `from`, its axis `deep` under the top. Gives
 /// the body, its top, and the wall.
-fn bored_ball(curved: bool, deep: f64, cx: &mut Cx<'_>) -> (Brep, [FaceId; 2]) {
+fn bored_ball(curved: bool, [from, deep]: [f64; 2], cx: &mut Cx<'_>) -> (Brep, [FaceId; 2]) {
     let ball = scx_make::sphere(&Frame::WORLD, mm(10.), cx).unwrap().body;
     let behind = if curved {
         // its seam away from the ball
@@ -670,7 +670,7 @@ fn bored_ball(curved: bool, deep: f64, cx: &mut Cx<'_>) -> (Brep, [FaceId; 2]) {
             .unwrap()
             .body
     };
-    let along = Frame::new(Point3::new(-20., 0., -deep), Vec3::X, Vec3::Y).unwrap();
+    let along = Frame::new(Point3::new(from, 0., -deep), Vec3::X, Vec3::Y).unwrap();
     let bore = scx_make::cylinder(&along, mm(1.), mm(40.), cx)
         .unwrap()
         .body;
@@ -700,7 +700,7 @@ fn a_round_cut_in_two_by_a_bore_goes_back_on_both_pieces() {
             (false, [858.428_474, 426.626_485]),
             (true, [803.921_742, 402.120_057]),
         ] {
-            let (b, ids) = bored_ball(curved, 4.5, cx);
+            let (b, ids) = bored_ball(curved, [-20., 4.5], cx);
             let edge = shared(&b, ids[0], ids[1]);
             let (b, _, [top, _]) = put(&b, edge, (Size::Radius(mm(1.)), Section::Circle), ids, cx);
             for (by, faces, want) in [(-1., 5, volumes[0]), (-4., 7, volumes[1])] {
@@ -714,13 +714,13 @@ fn a_round_cut_in_two_by_a_bore_goes_back_on_both_pieces() {
     });
 }
 
-/// The bore through the edge from the start, a round of 1 on one piece and of 0.5 on the other.
+/// A blind bore through the edge from the start, a round of 1 on one piece and of 0.5 on the other.
 /// Both pieces lie between the ball and the bore, so which was whose is not told from what they
 /// end on. Refused by name, never the two sizes swapped or one of them on both.
 #[test]
 fn two_sizes_on_two_pieces_that_are_not_told_apart_are_refused() {
     modes(|cx| {
-        let (b, mut ids) = bored_ball(false, 0.5, cx);
+        let (b, mut ids) = bored_ball(false, [-3., 0.5], cx);
         let mut b = b;
         for size in [1., 0.5] {
             let edge = b

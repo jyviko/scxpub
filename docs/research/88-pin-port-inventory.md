@@ -162519,3 +162519,26 @@ wide enough to swallow the bore's mouth (from 0.602 / sin 20 = 1.760 on), asked 
 - `plan` and `write` say the same, being one function.
 - Tests: `scx-step` `tests/write/edition.rs` (written and read back in both editions), `tests/write/left_out.rs`,
   `src/write/edition/tests.rs`. Research 100, "The editions of AP242".
+
+## PF8869 as built (2026-12-25): a blend goes back at its own end of its supports
+
+- **What was wrong.** A round post (radius 11, 17 high), its flat 7 off the axis, rounds of 1 on the rim and one upright edge, a chamfer of
+  0.4 along the flat's foot, a round of 0.1 on the chamfer's far end. The flat moved out by 0.2 brings the chamfer onto the wall at the
+  near end too, and the small round was made there as well: 5704.369240 for 5704.369391, a sound solid. Built since PR #398's third
+  layer; f61b022f77 refuses the move.
+- **Why.** `made_between` gives every new edge between a blend's two supports, and `rebuild` put the blend on all of them. Here chamfer and
+  wall meet in two.
+- **Now** (`blends.rs`, `left_by`, `at_own_end`). Round a support's loop the blend stood between two faces. At its own end the new edge comes
+  between them the same way round, at the far end the other way round, and there the edge stays sharp. The reader is the one PF8691 gave
+  `restore` (`rails_round`).
+- **Where neither loop tells** (one other face, or none), the place on the edge does (`beside_own`): the new edge must overlap the edge the
+  two supports met in with the blend off and nothing moved (`stretches_of`). Only where the surfaces meet in one curve: two planes (a line), a
+  plane and a cylinder, cone or ball (a circle). A plane along a cylinder meets it in two lines and is not told. The old stretch is dropped
+  square onto the new curve. The overlap must be longer than both edges' reach together, the largest recorded accuracy of each one's ends and
+  at least the zone. Stretches that touch end to end overlap by nothing and do not count, so a neighbour's piece on the same line does not.
+- **Still not told, and the supports meet in more than one separate piece:** refused, `NoEdge`. That holds for equal counts of blends and pieces
+  too. Not told are ellipses and nets, among others. Blends of different sizes on one pair of supports are matched by the faces they end on
+  (`own_piece`, as before), and refused where that does not tell.
+- **Tests**, `direct::meet`: `a_round_on_one_end_of_a_chamfer_is_not_made_on_the_other_as_well` (against the post made at the new flat),
+  `a_round_on_one_end_of_a_chamfer_on_nets_is_refused` (`Chain`, before this code), `a_round_cut_in_two_by_a_bore_goes_back_on_both_pieces`
+  (a line and an arc, integrals), `two_sizes_on_two_pieces_that_are_not_told_apart_are_refused`.
