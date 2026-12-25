@@ -461,31 +461,38 @@ fn a_loose_bodys_area_holds_far_out_and_scaled() {
 
 /// Row PF7143: the error rests on the gaps' records, and says where nobody proved one. A body whose
 /// records are a sampled maker's is measured to the bit as one whose are proved, and is told
-/// apart; asked for finer than its records allow, the gap is proved where it is far under them.
+/// apart: the sampled records are the gaps themselves, which no search tells from them. With the
+/// fixture's room over them (a thousandth) a short search proves them, and the figures are the same
+/// (row PF8739).
 #[test]
 fn an_error_that_rests_on_an_unproved_record_says_so() {
-    let with = |basis: Basis| {
+    let with = |basis: Basis, room: f64| {
         let mut d = loose(Kind::Cylinder, 0, 2, 1e-5).unwrap();
         let faces: Vec<FaceId> = d.faces().map(scx_brep::Face::id).collect();
         for f in faces {
             for u in (d.face_mut(f).unwrap().loops.iter_mut()).flat_map(|l| &mut l.uses) {
-                u.bound = u
-                    .bound
-                    .take()
-                    .map(|r| Arc::new(Recorded { acc: r.acc, basis }));
+                u.bound = u.bound.take().map(|r| {
+                    let acc = Length::from_mm(r.acc.length().mm() / room);
+                    let acc = Accuracy::new(acc).unwrap();
+                    Arc::new(Recorded { acc, basis })
+                });
             }
         }
         finish(d)
     };
-    let proved = with(Basis::Certified(Cert {
+    let certified = Basis::Certified(Cert {
         claim: Claim::PcurveOnSurface,
         bound: Length::from_mm(1e-5),
         method: Method::Interval,
         reads: Reads::NONE,
-    }));
-    let sampled = with(Basis::Sampled {
-        owed: Owed::CurveOnSurface,
     });
+    let seen = Basis::Sampled {
+        owed: Owed::CurveOnSurface,
+    };
+    let [wide, searched] = [certified, seen].map(|b| measure(&with(b, 1.0), 1e-6, ORIGIN));
+    assert!(wide.gaps_proved && searched.gaps_proved);
+    assert_eq!(wide, searched);
+    let (proved, sampled) = (with(certified, 1.001), with(seen, 1.001));
     let [p, s] = [&proved, &sampled].map(|b| measure(b, 1e-6, ORIGIN));
     assert_eq!(p.area.to_bits(), s.area.to_bits());
     assert!(p.gaps_proved && !s.gaps_proved);
