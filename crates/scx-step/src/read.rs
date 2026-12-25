@@ -13,6 +13,7 @@ use crate::report::{AssumedUnits, ImportReport, ImportWarning, SkipReason, Skipp
 use crate::skeleton::{self, ShellPlan};
 use crate::tessellated;
 use crate::units::{self, Resolved, UnitsFault};
+use crate::unused;
 
 /// What the caller decides about a read.
 ///
@@ -205,12 +206,9 @@ pub fn read(ex: &Exchange, opts: &ReadOptions) -> Result<Imported, StepError> {
     let products = product::read_assuming(ex, opts.assume_units)?;
     let mut bodies = Vec::new();
     let mut skipped = Vec::new();
-    let mut warnings: Vec<ImportWarning> = declared
-        .doubt
-        .iter()
-        .cloned()
-        .map(ImportWarning::Protocol)
-        .collect();
+    let early = ex.ends_early.map(ImportWarning::EndsEarly);
+    let doubts = declared.doubt.iter().cloned().map(ImportWarning::Protocol);
+    let mut warnings: Vec<ImportWarning> = early.into_iter().chain(doubts).collect();
     let mut assumed = Vec::new();
     let mut seen = BTreeSet::new();
     let mut resolve = |representation: Option<u64>, ctx: Option<u64>| {
@@ -386,6 +384,9 @@ pub fn read(ex: &Exchange, opts: &ReadOptions) -> Result<Imported, StepError> {
     if bodies.is_empty() && skipped.is_empty() {
         warnings.push(ImportWarning::NoBodies);
     }
+    let taken = bodies.iter().map(|b| b.entity);
+    let taken = taken.chain(skipped.iter().map(|s| s.entity)).collect();
+    warnings.extend(unused::warnings(ex, &taken));
     Ok(Imported {
         bodies,
         products,
