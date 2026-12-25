@@ -135,6 +135,30 @@ fn a_length_assumed_for_a_mapped_item_alone_is_said() {
 }
 
 #[test]
+fn a_length_assumed_for_the_origin_of_a_map_is_said() {
+    // The map's origin, one along x, is in the representation #96 of axes only, which names no
+    // length unit; the one related to it has the item, in millimetres as all else.
+    let data = |item| {
+        let data = mapped_alone(DEGREES, item)
+            .replace("(#74,#90)", "(#74,#96)")
+            .replace("('',(#70),#2)", "('',(#70),#82)")
+            .replace("(0.,0.,0.)", "(1.,0.,0.)");
+        data + "#96=SHAPE_REPRESENTATION('',(#74),#2);\
+                #97=SHAPE_REPRESENTATION_RELATIONSHIP('','',#96,#90);"
+    };
+    let mesh = data("#10") + &box_of_faces(|_| [0.; 3]);
+    for data in [mesh, data("#60") + BODY] {
+        let got = read_assuming(&data);
+        let tree = &got.read.products;
+        let bodies = tree.placed.iter().map(|p| p.world);
+        let placed = bodies.chain(tree.meshes.iter().map(|p| p.world));
+        let at = |world: World| world.placed().unwrap().apply(Point3::ORIGIN).to_array()[0];
+        assert_eq!(placed.map(at).collect::<Vec<_>>(), [-9.0], "{data}");
+        assert_eq!(assumed(&got), [(Some(96), SAID)], "{data}");
+    }
+}
+
+#[test]
 fn a_length_assumed_for_a_body_and_a_mesh_of_one_representation_is_said_once() {
     // The representation is read for the body, which does not read, and then for the mesh.
     let data = format!("#90=SHAPE_REPRESENTATION('',(#60,#10),#2);{DEGREES}{BODY}");

@@ -60,7 +60,7 @@ pub struct AssumedUnits {
     /// file's one context ([`ImportedBody::representation`](crate::ImportedBody)).
     pub representation: Option<u64>,
     /// The units its bodies and meshes were read in, or placed in where another representation
-    /// lists them first, and its mapped items placed in.
+    /// lists them first, and its mapped items and the origins of the maps of it placed in.
     pub units: Units,
     /// Which of the two the file did not name, so the caller's were used.
     pub which: MissingUnits,
@@ -224,9 +224,10 @@ pub enum ImportWarning {
         /// The limit met.
         limit: usize,
     },
-    /// The file lists tessellated faces beside so many solids and shells that not all were
-    /// looked through ([`MAX_LOOK_UPS`](crate::tessellated::MAX_LOOK_UPS)). Nothing is left out
-    /// for it, but a face can be a mesh of its own beside the solid that has it.
+    /// The file lists tessellated faces or other items beside so many solids, shells, wires and
+    /// sets that not all were looked through
+    /// ([`MAX_LOOK_UPS`](crate::tessellated::MAX_LOOK_UPS)). Nothing is left out for it, but an
+    /// item can be a mesh of its own beside the one that has it.
     FacesNotCompared {
         /// The limit met.
         limit: usize,

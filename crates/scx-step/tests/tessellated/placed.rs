@@ -26,7 +26,7 @@ fn product(pd: u64, name: &str) -> String {
 /// The box #10 as the part `Block`, whose shape is `representation` (#90), used twice by the
 /// assembly `Pair`: at the origin, and turned a quarter about Z and moved to (100, 0, 0). The
 /// assembly is in millimetres, the part in `unit`.
-fn pair(unit: &str, representation: &str) -> String {
+pub fn pair(unit: &str, representation: &str) -> String {
     let mut t = context(unit);
     t += "#8=PRODUCT_DEFINITION_CONTEXT('part definition',#9,'design');#9=APPLICATION_CONTEXT('');";
     t += "#201=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.MILLI.,.METRE.));\
@@ -164,7 +164,7 @@ fn a_mesh_reached_through_two_representations_of_one_shape_is_placed_once() {
 }
 
 /// The colour `name` for `item`, from the entity #`n` on.
-fn styled(n: u64, item: u64, name: &str, rgb: &str) -> String {
+pub fn styled(n: u64, item: u64, name: &str, rgb: &str) -> String {
     format!(
         "#{n}=STYLED_ITEM('',(#{}),#{item});#{}=PRESENTATION_STYLE_ASSIGNMENT((#{}));\
          #{}=SURFACE_STYLE_USAGE(.BOTH.,#{});#{}=SURFACE_SIDE_STYLE('',(#{}));\
@@ -268,7 +268,7 @@ fn triangles(n: u64) -> String {
 }
 
 /// The items #`from` to #`to`, the last left out, as a list's elements.
-fn ids(from: u64, to: u64) -> String {
+pub fn ids(from: u64, to: u64) -> String {
     let ids: Vec<String> = (from..to).map(|id| format!("#{id}")).collect();
     ids.join(",")
 }
@@ -417,7 +417,7 @@ fn a_file_with_too_many_faces_to_look_through_leaves_none_out_and_says_so() {
 
 /// The parts `Block` and `Side`, whose shapes are the representations of `items` (#90) and of
 /// `others` (#95).
-fn two_parts(items: &str, others: &str) -> String {
+pub fn two_parts(items: &str, others: &str) -> String {
     let lists = |items| format!("TESSELLATED_SHAPE_REPRESENTATION('',({items}),#2)");
     block(&lists(items))
         + &product(400, "Side")
@@ -430,7 +430,7 @@ fn two_parts(items: &str, others: &str) -> String {
 }
 
 /// The mesh of each placement in `data` and the representation that lists it there.
-fn placements(data: &str) -> Vec<(u64, u64)> {
+pub fn placements(data: &str) -> Vec<(u64, u64)> {
     let tree = read(data).read.products;
     let placed = tree.meshes.iter();
     placed.map(|p| (p.mesh, p.representation)).collect()
@@ -453,6 +453,29 @@ fn a_face_is_not_placed_with_its_solid_from_another_representation_of_the_shape(
 }
 
 #[test]
+fn a_face_beside_its_solid_is_placed_with_it_where_that_does_not_read() {
+    // The faces #21 to #25 read; the solid does not, for its face #20.
+    let good = two_parts("#10,#21,#92", "#21,#92");
+    assert_eq!(placements(&good), [(10, 90), (21, 95)]);
+    let bad = good.replacen("(1,3,4)", "(1,3,9)", 1);
+    assert_eq!(placements(&bad), [(10, 90), (21, 90), (21, 95)]);
+}
+
+#[test]
+fn a_face_beside_a_drawn_set_that_has_it_is_a_mesh() {
+    // The set #50 is a drawn annotation, which is no mesh, so it takes the place of nothing.
+    let drawn = "#50=(GEOMETRIC_REPRESENTATION_ITEM()REPRESENTATION_ITEM('')STYLED_ITEM((),#50)\
+                 STYLED_TESSELLATED_ITEM_WITH_COLOURS()TESSELLATED_GEOMETRIC_SET((#21))\
+                 TESSELLATED_ITEM());";
+    let data = two_parts("#50,#21,#92", "#22,#92") + drawn;
+    assert_eq!(placements(&data), [(21, 90), (22, 95)]);
+    // Nor where a set that is a mesh of another part has it.
+    let data =
+        two_parts("#50,#21,#92", "#51,#92") + drawn + "#51=TESSELLATED_GEOMETRIC_SET('',(#50));";
+    assert_eq!(placements(&data), [(21, 90), (51, 95)]);
+}
+
+#[test]
 fn a_face_is_not_placed_beside_its_solid_where_both_are_mapped() {
     let data = two_parts("#99,#92", "#20,#92")
         + "#97=TESSELLATED_SHAPE_REPRESENTATION('',(#20,#10,#92),#2);\
@@ -461,7 +484,7 @@ fn a_face_is_not_placed_beside_its_solid_where_both_are_mapped() {
 }
 
 /// `n` uses of the exact body #50 mapped into one representation, as items from #10000 on.
-fn mapped_bodies(n: u64) -> String {
+pub fn mapped_bodies(n: u64) -> String {
     let mut data = String::from(
         "#50=MANIFOLD_SOLID_BREP('',#51);#51=CLOSED_SHELL('',());\
          #52=ADVANCED_BREP_SHAPE_REPRESENTATION('',(#50,#92),#2);#53=REPRESENTATION_MAP(#92,#52);",

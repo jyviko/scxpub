@@ -1119,10 +1119,11 @@ gap 1.0) and the body's volume sign went undecided. Now (`assemble.rs`):
 - Counts: `import` gains one branch on the option; the default path is otherwise unchanged.
 
 **Open.**
-- Tessellated curve and point sets, wires, repositioned items and complex surface sets (issue
-  #419, points 5 and 6). Its points 1 to 4 are done: TRIANGULATED_FACE,
-  COMPLEX_TRIANGULATED_FACE, TESSELLATED_SHELL and TESSELLATED_SOLID are read, and the meshes
-  are in `Import::meshes` and `ProductTree::meshes`.
+- Cubic Bézier faces and edges of tessellated items (`CUBIC_BEZIER_TRIANGULATED_FACE` and its
+  kin), and a `TESSELLATED_EDGE` or `TESSELLATED_VERTEX` that a representation lists by itself:
+  these two are read in a `TESSELLATED_WIRE` or `TESSELLATED_GEOMETRIC_SET`, and in a solid or
+  shell they repeat points of its faces and are passed over. Every other tessellated kind of
+  AP242 is read (issue #419), and the meshes are in `Import::meshes` and `ProductTree::meshes`.
 - An end-to-end heal test on a faulted file (a hip roof with a sub-accuracy ridge written by
   hand); the heal itself is tested in scx-repair.
 - Styles are not carried onto the built Brep (scx's Brep holds no paint); callers join them
