@@ -1222,7 +1222,7 @@ pub struct Trace {
     /// The links started off their middles (row `PT15e`), each with its first station: the
     /// middle did not trace, so a trace across seams ([`trace_across_seams`]) may start them
     /// otherwise.
-    restarted: Vec<(EdgeId, f64)>,
+    restarted: Vec<(EdgePieces, f64)>,
     /// Row `PF2602`: a chain of one open edge started off its middle ([`lone_starts`]): the
     /// edge and the face its middle's foot is off.
     lone_off: Option<(EdgeId, FaceId)>,
@@ -1270,26 +1270,31 @@ impl Trace {
         self.restarted.is_empty()
     }
 
-    /// Row `PF840`: the run of `edge` a trace across seams, on its centre conics or not as
+    /// Row `PF840`: the run of `link` a trace across seams, on its centre conics or not as
     /// `centred` says, traces again as it is here when it starts at `first` (`None` for the
     /// link's middle): [`Self::across_seams`]'s reason, link by link.
-    fn same_across_seams(&self, edge: EdgeId, centred: bool, first: Option<f64>) -> Option<&Run> {
+    fn same_across_seams(
+        &self,
+        link: &EdgePieces,
+        centred: bool,
+        first: Option<f64>,
+    ) -> Option<&Run> {
         // beside a still ball (row `PF896`) a link's end is set by the ball's run: traced again
         let still = self
             .runs
             .iter()
             .any(|r| r.closed().is_some_and(|c| c.still.is_some()));
-        if still || self.centred != centred || self.started_at(edge) != first {
+        if still || self.centred != centred || self.started_at(link) != first {
             return None;
         }
-        self.runs.iter().find(|r| r.covers(edge))
+        self.runs.iter().find(|r| r.pieces().same(link))
     }
 
-    /// Row `PF7374`: the station the link of `edge` was started from, where off its middle.
-    fn started_at(&self, edge: EdgeId) -> Option<f64> {
+    /// Row `PF7374`: the station `link` was started from, where off its middle.
+    fn started_at(&self, link: &EdgePieces) -> Option<f64> {
         self.restarted
             .iter()
-            .find_map(|&(e, t)| (e == edge).then_some(t))
+            .find_map(|(e, t)| e.same(link).then_some(*t))
     }
 
     /// Row `PF2602`: the edge and the face its middle's foot is off, for a chain of one open
@@ -1302,7 +1307,7 @@ impl Trace {
     /// ([`lone_starts`]); `None` where the chain is longer or its middle traced.
     pub(crate) fn lone_start(&self) -> Option<f64> {
         match (self.runs.as_slice(), self.restarted.as_slice()) {
-            ([run], [(e, t)]) if run.covers(*e) => Some(*t),
+            ([run], [(e, t)]) if run.pieces().same(e) => Some(*t),
             _ => None,
         }
     }
@@ -1983,8 +1988,8 @@ fn trace_links<'a>(
     // there
     let mut kept = vec![false; n];
     for ((k, link), m) in links.iter().enumerate().zip(measured) {
-        let same = |first| before.and_then(|b| b.same_across_seams(link.sole(), centred, first));
-        let was = before.and_then(|b| b.started_at(link.sole()));
+        let same = |first| before.and_then(|b| b.same_across_seams(link.pieces(), centred, first));
+        let was = before.and_then(|b| b.started_at(link.pieces()));
         let (joins, beside) = link_context(body, chain, k, link)?;
         if let Some(r) = same(None) {
             *off |= off_own(body, r);
@@ -2063,10 +2068,10 @@ fn trace_links<'a>(
             (first, r)
         };
         if let Some(t) = first {
-            restarted.push((link.sole(), t));
+            restarted.push((link.pieces().clone(), t));
         }
         if n == 1 {
-            lone_off = middle_off.map(|f| (link.sole(), f));
+            lone_off = middle_off.map(|f| (link.lead(), f));
         }
         if let Some(k) = kept.get_mut(k) {
             *k = ran_on;
@@ -2096,7 +2101,7 @@ fn trace_links<'a>(
         let Some((t, r)) = started_at_join(&ask, tv, budget)? else {
             return Err(outside);
         };
-        restarted.push((ask.e.single()?, t));
+        restarted.push((ask.e.into(), t));
         let (r, on) = ran_on_out(&ask, r, Some(t), tv, crate::runout::RUN_ON, budget)?;
         *off |= off_own(body, &r);
         if let Some(slot) = slots.get_mut(k) {
@@ -2119,7 +2124,7 @@ fn trace_links<'a>(
                 continue;
             }
             for (end, (join, e)) in joins.iter().zip(beside).enumerate() {
-                if *e != Some(still.sole()) || !still.joined_at(*join) {
+                if !e.is_some_and(|e| still.covers(e)) || !still.joined_at(*join) {
                     continue;
                 }
                 budget.charge(1)?;
@@ -2161,14 +2166,7 @@ fn trace_links<'a>(
             continue;
         };
         let still = |r: &Run| r.closed().is_some_and(|c| c.still.is_some());
-        let edge = body
-            .edge(la.sole())
-            .ok_or_else(|| TraceError::NoEdge { edge: la.lead() })?;
-        let v = if la.is_forward() {
-            edge.end().id()
-        } else {
-            edge.start().id()
-        };
+        let v = la.end_vertex(body, true)?;
         // row PF8003: a smooth joint of a link on its centre curve (a mitre of two rounds): the
         // ball there touches both rounds on their rails, and where the walls lean it is not in
         // the next link's section square to its edge
@@ -2183,7 +2181,7 @@ fn trace_links<'a>(
             Ok(!r.blend().held_along()
                 && matches!(rounds, [Some(a), Some(b)] if (a - b).mm().abs() <= r.tolerance())
                 && matches!(spine, Some(Curve::Ellipse(_) | Curve::Nurbs(_)))
-                && spine != Some(curve_of(body, r.sole())?.0))
+                && spine != Some(LinkEdge::of(body, r.pieces())?.curve(body)?.0))
         };
         let on_centre = [centred(a)?, centred(b)?];
         let turns = chain.turns_at(v);
@@ -2249,14 +2247,7 @@ fn trace_links<'a>(
             continue;
         };
         let still = |r: &Run| r.closed().is_some_and(|c| c.still.is_some());
-        let edge = body
-            .edge(la.sole())
-            .ok_or_else(|| TraceError::NoEdge { edge: la.lead() })?;
-        let v = if la.is_forward() {
-            edge.end().id()
-        } else {
-            edge.start().id()
-        };
+        let v = la.end_vertex(body, true)?;
         // a joint that turns past rounding is taken only where the two spines join into one
         // (below), as the pin's one spine of the smooth sequence; one joined across a sharp
         // side edge is not (row `PF2333`)
@@ -2283,7 +2274,12 @@ fn trace_links<'a>(
             // is read on the spine run on along the crossing link, as [`run`] then traces it
             // (a run on its edge's own curve only: a centre conic's spine is not on the
             // edge's parameter); a joint smooth to rounding reads the link's own spine
-            let (cv, over) = curve_of(body, to.sole())?;
+            let to_edge = LinkEdge::of(body, to.pieces())?;
+            let (cv, over) = to_edge.curve(body)?;
+            // the crossing link's edge at the joint, the one the spine runs on along
+            let across = LinkEdge::of(body, from.pieces())?
+                .at_vertex(body, v)
+                .ok_or_else(|| TraceError::NoEdge { edge: from.lead() })?;
             let own = match to.blend() {
                 // row PF5548: a chamfer held from the edge runs on the faces' own meeting there
                 b if matches!(b.size(), scx_surface::blend::Size::Chords(_))
@@ -2291,7 +2287,7 @@ fn trace_links<'a>(
                 {
                     b.spine().own().clone()
                 }
-                _ => edge_piece(body, &to.sole().into(), cv, over).unwrap_or_else(|| cv.clone()),
+                _ => edge_piece(body, &to_edge, cv, over).unwrap_or_else(|| cv.clone()),
             };
             // row PF4306: at a smooth joint the section holding the crossing's ball may lie just
             // past the link's end (hell.sc's rim on the body before the hole's other features:
@@ -2316,17 +2312,17 @@ fn trace_links<'a>(
             {
                 let depth = to.blend().size().length().mm();
                 let theirs = if chords && to.on_meeting {
-                    next_rim(body, from.sole(), depth, budget, stop)?
+                    next_rim(body, across, depth, budget, stop)?
                 } else {
                     None
                 };
                 spine_past(
                     body,
-                    &LinkEdge::of(body, to.pieces())?,
+                    &to_edge,
                     to.blend().spine(),
                     over,
                     te,
-                    from.sole(),
+                    across,
                     to.blend().size().length().mm(),
                     chords && !turned,
                     theirs.as_ref(),
@@ -2482,7 +2478,7 @@ fn trace_links<'a>(
         // the link the side edge leans toward owns the section (`across_of` ran the other on)
         let second_owns = chain.behind_at(v)
             && match (links.get(first), links.get(second)) {
-                (Some(a), Some(b)) => leans_to(v, a.sole(), b.sole()),
+                (Some(a), Some(b)) => leans_to(v, a.end_piece(true), b.end_piece(false)),
                 _ => false,
             };
         let (own, oe, other, xe) = if second_owns {
@@ -2881,7 +2877,7 @@ fn join_plane(
     v: VertexId,
 ) -> Result<Frame, TraceError> {
     let first = first.ok_or(TraceError::Stopped)?;
-    let e = first.sole();
+    let e = LinkEdge::of(body, first.pieces())?.at_end(end);
     let (curve, ts) = curve_of(body, e)?;
     let (t, side) = if end == 0 {
         (ts[0], Approach::Above)
@@ -4277,8 +4273,10 @@ fn wrapped(
 
 /// Whether run `r` lies off its edge's own faces (row `BL16u`).
 fn off_own(body: &Brep, r: &Run) -> bool {
-    body.edge(r.sole())
-        .is_some_and(|edge| !r.faces().iter().all(|f| edge.fins().any(|x| x.face == *f)))
+    r.pieces()
+        .iter()
+        .filter_map(|e| body.edge(e))
+        .any(|edge| !r.faces().iter().all(|f| edge.fins().any(|x| x.face == *f)))
 }
 
 /// Whether face `f` meets a face of its own surface across an edge at one of the link's
@@ -10854,7 +10852,8 @@ pub(crate) fn rails_cross(
         blend.station_from(t, seed).ok()?.feet().get(i).copied()
     };
     let end_of = |r: &Run, end: usize| {
-        curve_of(body, r.sole())
+        LinkEdge::of(body, r.pieces())
+            .and_then(|e| e.curve(body))
             .ok()
             .and_then(|(_, t)| t.get(end).copied())
     };
@@ -12555,15 +12554,10 @@ fn seam_beside(
     stop: &Stop,
 ) -> Result<Option<FaceId>, TraceError> {
     let own = e.ends(body)?;
-    if e.edges().iter().any(|&x| {
-        !body
-            .edge(x)
-            .is_some_and(|x| matches!(x.shape(), scx_brep::EdgeShape::Curve { .. }))
-    }) {
+    let Ok((curve, over)) = e.curve(body) else {
         return Ok(None);
-    }
-    let (curve, over) = e.curve(body)?;
-    let Some(interval) = Interval::new(over[0], over[1]) else {
+    };
+    let Some(interval) = Extent1d::new(over[0], over[1]) else {
         return Ok(None);
     };
     for f in faces {

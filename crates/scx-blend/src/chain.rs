@@ -1659,15 +1659,10 @@ pub(crate) fn split_runs(body: &Brep, chain: &Chain) -> Vec<Vec<usize>> {
         let (Some(a), Some(b)) = (links.get(k), links.get(next)) else {
             return false;
         };
-        let Some(edge) = body.edge(a.sole()) else {
+        let Ok(v) = a.end_vertex(body, true) else {
             return false;
         };
-        let v = if a.is_forward() {
-            edge.end().id()
-        } else {
-            edge.start().id()
-        };
-        matches!(seam_step(body, a.sole(), v, true), Ok(Some(s)) if b.covers(s.next))
+        matches!(seam_step(body, a.end_piece(true), v, true), Ok(Some(s)) if b.covers(s.next))
     };
     let mut runs: Vec<Vec<usize>> = Vec::new();
     for k in 0..links.len() {
@@ -2394,6 +2389,37 @@ mod tests {
                     );
                 }
             }
+        }
+    }
+
+    /// Row `PF7118`: a link over a pair is read at its outer ends, on the edge that ends there,
+    /// whichever way the chain runs; its faces are those of both edges.
+    #[test]
+    fn a_link_over_a_pair_is_read_at_its_outer_ends() {
+        let body = crate::link_edge::tests::rods(90.0);
+        let pair = crate::link_edge::tests::a_pair(&body);
+        let ([first, last], [start, end]) = (pair.edges(), pair.ends(&body).unwrap());
+        for (forward, [into, out], [from, to]) in [
+            (true, [first, last], [start, end]),
+            (false, [last, first], [end, start]),
+        ] {
+            let link = Link {
+                pieces: EdgePieces::pair([into, out]),
+                forward,
+            };
+            for (exit, edge, vertex) in [(false, into, from), (true, out, to)] {
+                assert_eq!(link.end_vertex(&body, exit), Ok(vertex));
+                let alone = Link::over(edge, forward);
+                let got = chain_tangent(&body, &link, exit).unwrap();
+                let own = chain_tangent(&body, &alone, exit).unwrap();
+                assert_eq!((got.unit, got.rounding), (own.unit, own.rounding));
+            }
+        }
+        let chain = Chain::over_pair([first, last]);
+        for f in body.faces() {
+            let beside = pair.faces(&body).contains(&f.id());
+            let along = crate::insert::along_every_link(&body, &chain, f.id());
+            assert_eq!(along, beside);
         }
     }
 
