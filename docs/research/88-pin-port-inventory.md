@@ -164134,3 +164134,11 @@ sampled: none new; on nets the meets of walls and floor owe what they owed (`Mar
 - **The first four pieces share their ends** (t2, 1288S). On a grid `t0 + k step` a piece could end one rounding short of the next one's start, and a whole knot span can lie in that gap: neither the box nor the proof saw it. The cuts are now midpoints, each computed once.
 - The bound and its limit are as before, so a real miss stays `Unproven`: tested at 1 part in 1e6 over the limit, twice it, and 0.1 radian.
 - Found on the trial of PF8801 (all corner fills at degree 9): three of the nine joins of `the_r5_box_corner_is_filled_g2` lost their proof, and have it back.
+### PF7739 (part) as built (2026-12-25): bores of a block whose faces are nets
+- **Case.** A block with one blind bore, or with two that run into each other once grown, every face a net, geometry promotion off,
+  Sample: its shell refused (`Seam`). With its own faces it builds.
+- **Cause.** The shell grows the bore apart from the block, and filling a bore that stood across a closed net's seam leaves vertices
+  partway along that seam, on no other face. `Work::lone_point` (`scx_local::replace`) placed only a net's pole.
+- **Change.** `along_net_seam`: such a vertex goes to the foot of its old point on the new seam, the same line for each piece of it.
+- **Test.** `acid_shells::bores_of_nets_are_shelled_as_their_own_faces_are`, both bodies against the closed form.
+- **Open.** acid-8 with two bores or more: the cap of the bore on the drum's seam, and a bore's own deletion naming its neighbour.

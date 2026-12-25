@@ -3890,9 +3890,10 @@ impl Work<'_, '_> {
                 if uv.y < 0.5 { south.point } else { north.point }
             }
             (Surface::Cone(_), Surface::Cone(c)) => c.pole().point,
-            (Surface::Nurbs(_), Surface::Nurbs(_)) => {
-                net_pole(&old, &new, old_p, self.tol).ok_or(ReplaceUnsupported::Seam { face: g })?
-            }
+            (Surface::Nurbs(_), Surface::Nurbs(_)) => match net_pole(&old, &new, old_p, self.tol) {
+                Some(p) => p,
+                None => self.along_net_seam(v, g, old_p)?,
+            },
             (Surface::Torus(_), Surface::Torus(t)) if t.pole().is_none() => {
                 new.point(self.seam_start(g, old_p)?)
             }
@@ -3912,6 +3913,30 @@ impl Work<'_, '_> {
             return Err(gap(vec![g], cause).into());
         }
         Ok(p)
+    }
+
+    /// Where a lone vertex `v` partway along the seam of face `g` on a net goes, its every edge
+    /// a piece of that seam (a seam a feature stood across, once the feature is gone): the foot
+    /// of its old point on the new seam ([`Self::net_seam`]), the same line for each piece.
+    fn along_net_seam(
+        &mut self,
+        v: VertexId,
+        g: FaceId,
+        old: Point3,
+    ) -> Result<Point3, LocalError> {
+        let vx = self.body.vertex(v).ok_or_else(|| absent(v.into()))?;
+        let mut line: Option<Curve> = None;
+        for e in vx.edges() {
+            let c = self.net_seam(g, e.id())?;
+            line.get_or_insert(c);
+        }
+        let c = line.ok_or(ReplaceUnsupported::Seam { face: g })?;
+        let at = self
+            .feet
+            .invert(&c, old, None, self.budget, self.stop)?
+            .foot()
+            .at;
+        Ok(c.point(at))
     }
 
     /// Turns the new surface of `g` to face the way the old one does ([`faces_alike`]).
