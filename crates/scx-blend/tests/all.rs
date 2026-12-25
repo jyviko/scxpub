@@ -528,6 +528,7 @@ mod smooth_end_crease;
 mod smooth_end_twice;
 mod sphere_box_every_edge;
 mod sphere_box_foot_chamfer;
+mod sphere_box_low_box;
 mod sphere_box_one_round;
 mod sphere_box_seam_corner;
 mod sphere_box_seam_exit;
