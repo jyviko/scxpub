@@ -5367,7 +5367,7 @@ impl March<'_, '_> {
         let looped = runs
             .iter()
             .any(|r| matches!((r.start, r.end), (Cut::Node(a), Cut::Node(b)) if a == b));
-        let back = self.closing(last.verts.last(), f);
+        let back = self.closed_on(last.verts.last(), f);
         if away
             && !looped
             && back.uv != f.uv
@@ -5388,18 +5388,56 @@ impl March<'_, '_> {
             );
             return runs;
         }
+        // The first run's points are the start's own here (`away`), or the join is refused.
+        let from = last.verts.last().copied();
+        let verts: Vec<Vert> = first
+            .verts
+            .into_iter()
+            .map(|v| {
+                if away {
+                    v
+                } else {
+                    self.closed_on(from.as_ref(), v)
+                }
+            })
+            .collect();
         if let Some(last) = runs.last_mut() {
-            last.verts.extend(first.verts);
+            last.verts.extend(verts);
             last.end = first.end;
         }
         runs
     }
 
+    /// [`Self::closing`]'s vertex as an open run's end at a seam node: where a seam the start is
+    /// only near was read as met, its point is the middle of the two surfaces' there, as a walk's
+    /// is that was moved across two seams at once ([`Self::across_seam`]).
+    fn closed_on(&self, last: Option<&Vert>, f: Vert) -> Vert {
+        let mut v = self.closing(last, f);
+        let near = [(0, 0), (0, 1), (1, 0), (1, 1)]
+            .into_iter()
+            .any(|(k, axis)| {
+                let (sd, x) = (self.side(k), coord(&f.uv, k, axis));
+                coord(&v.uv, k, axis) != x && x != sd.lo(axis) && x != sd.hi(axis)
+            });
+        if near && let Some(st) = self.state(v.uv) {
+            v.p = st.p;
+        }
+        v
+    }
+
     /// The first vertex `f` of a closed run again as its last, after `last`: where `f` lies
     /// on a periodic seam, on the seam's side nearer `last`, so the closing span does not
     /// cross the whole period in uv.
+    ///
+    /// A start as near a seam as a chord meets a seed ([`Self::uv_tol`]) is on it. The two
+    /// surfaces may have seams a resolution apart, and the start lie on the one and just past the
+    /// other: the last chord meets the start and the loop is closed before the walk is moved
+    /// across that other seam (row PF8339, the two bevels of a slit torus turned 0.001 degrees).
+    /// It is the one crossing [`Self::seams_beside`] makes of two such seams ahead. What the end
+    /// is moved by is in the span's certificate, as there.
     fn closing(&self, last: Option<&Vert>, mut f: Vert) -> Vert {
         let Some(l) = last else { return f };
+        let at = f.uv;
         for k in 0..2 {
             let sd = self.side(k);
             for axis in 0..2 {
@@ -5408,15 +5446,15 @@ impl March<'_, '_> {
                 }
                 let (lo, hi) = (sd.lo(axis), sd.hi(axis));
                 let (x, from) = (coord(&f.uv, k, axis), coord(&l.uv, k, axis));
-                let other = if x == lo {
-                    hi
-                } else if x == hi {
-                    lo
-                } else {
+                // Half a period or less from `last`: the span crosses no seam.
+                if (x - from).abs() <= 0.5 * (hi - lo) {
                     continue;
-                };
-                if (other - from).abs() < (x - from).abs() {
-                    set_coord(&mut f.uv, k, axis, other);
+                }
+                let near = self.state(at).map_or(0.0, |st| self.uv_tol(&st, k, axis));
+                if x - lo <= near {
+                    set_coord(&mut f.uv, k, axis, hi);
+                } else if hi - x <= near {
+                    set_coord(&mut f.uv, k, axis, lo);
                 }
             }
         }
@@ -6698,6 +6736,131 @@ mod seam_close_tests {
                         last = Some(x);
                     }
                 }
+            }
+        }
+    }
+
+    /// Row PF8339: a cylinder and a cone about one axis cross in a circle of radius 10, their
+    /// seams `gap` apart along it. The loop is seeded on the cylinder's seam, just before the
+    /// cone's or just past it. Just past, the walk met its start again before it was moved across
+    /// the cone's seam, and the closing span crossed the cone's whole period.
+    #[test]
+    fn a_loop_seeded_beside_two_seams_is_closed_across_both() {
+        let mm = Length::from_mm;
+        // a cylinder's `u` is the length round it
+        let once = 20.0 * core::f64::consts::PI;
+        let round = Extent2d::from_bounds(0.0, -2.0, once, 2.0).unwrap();
+        // a cone's `u` is in turns
+        let turn = Extent2d::from_bounds(0.0, -2.0, 1.0, 2.0).unwrap();
+        let net = |s: Surface, e: &Extent2d| Surface::Nurbs(Arc::new(s.to_nurbs(e).unwrap()));
+        let z = Vec3::new(0.0, 0.0, 1.0);
+        let about = |a: f64| {
+            let (sn, cs) = scx_num::fmath::sin_cos(a);
+            Frame::new(Point3::ORIGIN, z, Vec3::new(cs, sn, 0.0)).unwrap()
+        };
+        let wall = scx_surface::Cylinder::new(about(0.0), mm(10.0), Sense::Forward).unwrap();
+        let wall = net(Surface::Cylinder(wall), &round);
+        let tol = 1e-5;
+        for gap in [-9e-6, -1e-6, 0.0, 1e-6, 9e-6] {
+            let a = core::f64::consts::FRAC_PI_4;
+            let cone = scx_surface::Cone::new(about(gap / 10.0), mm(10.0), a, Sense::Forward);
+            let cone = net(Surface::Cone(cone.unwrap()), &turn);
+            let on = |s: &Surface, u: f64, v: f64| s.point(Point2::new(u, v));
+            let at = on(&wall, 0.0, 0.0);
+            // the start's place on the cone, past its seam by `-gap` or a turn on from there
+            let (end, by) = if gap > 0.0 { (1.0, -1e-7) } else { (0.0, 1e-7) };
+            let step = on(&cone, end + by, 0.0).distance(on(&cone, end, 0.0));
+            let u = end + by * gap.abs() / step;
+            assert!(on(&cone, u, 0.0).distance(at) < 1e-8, "{gap:e}");
+            for swap in [false, true] {
+                let mut extents = [&round, &turn];
+                let (mut pair, mut uv) =
+                    ([&wall, &cone], [Point2::new(0.0, 0.0), Point2::new(u, 0.0)]);
+                if swap {
+                    pair.reverse();
+                    uv.reverse();
+                    extents.reverse();
+                }
+                let seed = Seed::found(at, uv, super::super::loops::Site::Interior);
+                let got = march(
+                    pair,
+                    extents,
+                    &[seed],
+                    &[],
+                    &[],
+                    &[],
+                    tol,
+                    1e-9,
+                    None,
+                    None,
+                    false,
+                    Rule::SAMPLED,
+                    &mut Budget::unlimited(),
+                    &Stop::new(),
+                )
+                .unwrap_or_else(|e| panic!("gap {gap:e} swap {swap}: {e:?}"));
+                let mut long = 0.0;
+                for b in &got.branches {
+                    let mut ks = b.curve.knots().to_vec();
+                    ks.dedup();
+                    let p = |t: f64| {
+                        let [x, y, z] = b.curve.point(t, Approach::Above).unwrap();
+                        Point3::new(x, y, z)
+                    };
+                    for w in ks.windows(2) {
+                        long += p(w[0]).distance(p(w[1]));
+                        for s in [0.0, 0.3, 0.5, 0.8] {
+                            let t = w[0] + s * (w[1] - w[0]);
+                            let q = p(t);
+                            assert!(
+                                (scx_num::fmath::hypot(q.x, q.y) - 10.0).abs() < tol
+                                    && q.z.abs() < tol,
+                                "{q:?}"
+                            );
+                            for (c, sf) in b.pcurves.iter().zip(pair) {
+                                assert!(sf.point(c.point(t)).distance(q) < 4.0 * tol, "{t} {q:?}");
+                            }
+                        }
+                    }
+                }
+                for b in &got.branches {
+                    // each end, the last knot's among them: both images within their stated bounds
+                    // of the curve, and the curve at its node within the coincidence
+                    let d = b.curve.domain();
+                    for (t, side, last) in [
+                        (d.min(), Approach::Above, false),
+                        (d.max(), Approach::Below, true),
+                    ] {
+                        let [x, y, z] = b.curve.point(t, side).unwrap();
+                        let q = Point3::new(x, y, z);
+                        let round = scx_num::fmath::hypot(x, y) - 10.0;
+                        assert!(round.abs() < tol && z.abs() < tol, "gap {gap:e}: {q:?}");
+                        for ((c, sf), on) in
+                            b.pcurves.iter().zip(pair).zip(&b.certificate.on_surface)
+                        {
+                            let off = sf.point(c.point(t)).distance(q);
+                            let within = match on {
+                                OnSurface::Exact => 0.0,
+                                OnSurface::Within(l) => l.mm(),
+                            };
+                            let what = format!("gap {gap:e} swap {swap} at {t}: {off:e}");
+                            assert!(off <= within + 1e-12, "{what} past {within:e}");
+                        }
+                        if let Ends::Open { start, end } = b.ends {
+                            let End::Node(n) = (if last { end } else { start }) else {
+                                panic!("gap {gap:e} swap {swap}: {:?}", b.ends);
+                            };
+                            let node = got.nodes[n];
+                            assert_eq!(node.kind, NodeKind::Seam);
+                            assert!(node.point.distance(q) < tol, "gap {gap:e} swap {swap}");
+                        }
+                    }
+                }
+                // less the sag of the chords
+                assert!(
+                    long < once + 1e-4 && long > 0.98 * once,
+                    "gap {gap:e}: {long}"
+                );
             }
         }
     }

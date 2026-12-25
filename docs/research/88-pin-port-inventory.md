@@ -162045,3 +162045,25 @@ Slanted cut, h 23, t 0.3, 20 degrees, round 2 on both edges, the cone's seam at 
 0.04 mm from the seam, and the march from the crossing was refused in both modes. It builds in both since PF8455: 18367.689611 against the integral's
 18367.689747, the body it is with the seam at 0. No code of its own: a test (`the_ring_with_its_seam_beside_a_crossing`, scx-blend) and a lab gate line.
 The pin refuses the body (BlendFailed).
+## PF8339 as built (2026-12-24): a loop that starts between two seams a resolution apart
+
+- The case: the torus slit (tube 10, ring 35), half angle 10, turned -0.001 degrees, both rims chamfered at or past the wrap: zA 7 at s 3.181909, zA 8 at 3.174044 and
+  3.369080. The union refused bevel against bevel, "a span could not be certified". Turned +0.001 the same sizes built.
+- Why: past the wrap each bevel closes on itself, and the curve they meet in is one loop round the tube that crosses both bevels' seams, about 9e-6 mm apart. The walk's
+  start is on one seam. Turned the one way the other seam is just ahead of it, and the walk is moved across both at once (row PF4498). Turned the other way it is just behind: the
+  last step met the start again before the walk was moved across that seam, and the closing span ran across the bevel's whole period (`u` 62.946 to -3.7e-6). No span so can be proved.
+- The change (scx-ssi `general/march.rs`, `closing`, `closed_on`): a start as near a seam as a chord meets a seed is on that seam, so the loop's end is read on the side the
+  walk came from. Before, only a start exactly on it was. The end's point is the middle of the two surfaces' points there, as for a walk moved across two seams at once: left on the one
+  surface it stood 8.2e-6 off the other, and two of the three were still refused under Sample.
+- Reach: it changes a loop's closing span only where that span ran over half a period, which could not be certified.
+- Volumes, both modes, against the ray integral outside the kernel (400 by 2000): 68810.43089 (68810.430888), 68845.62007 (68845.620217), 68808.04248 (68808.042491).
+- The 432 slits of rows PF7775 and PF8437 (Sample): 418 built before, 421 now; the three are the only lines that change. The other 18 slits this row named already build under Sample, at their volumes.
+- solidcore refuses all three (`BlendFailed`).
+- Also gained: two crossing NURBS tubes of radii 2 and 1.5 whose seams meet at one point of a loop. `intersect` refused them; it now proves both loops, held in
+  `crossing_nurbs_tubes_are_traced_against_a_fitted_quadric` to the closed form and its length. The Sampled tier so owes no `FittedForm` there; that trace is now asked by itself in the test.
+- Tests: `seam_close_tests::a_loop_seeded_beside_two_seams_is_closed_across_both` (a cylinder and a cone about one axis, seams up to 9e-6 apart, either order, held to the circle);
+  `groove_on_host::a_hair_turned_slits_bevels_meet_across_both_their_seams`, `a_hair_turned_slit_under_sample_leaves_the_torus_and_a_bevel_at_most`.
+- Open: zA 7 at 3.181909 under Sample, turned either way, is left undecided by the full check (torus against one bevel, `FacesCross` at its allowance); Prove decides it.
+- Open: seams farther apart than the coincidence (1e-5) and nearer than a seed is met by a chord (4e-5) are still read as one crossing, here and in `seams_beside`, and some such loops are refused
+  (cylinder and cone, 1.2e-5 to 3.9e-5, by the order of the two and the side of the start). From 5e-5 they are two crossings and build. No body is known that needs it.
+- sampled: none new. retries: none. slow-downs: none.
