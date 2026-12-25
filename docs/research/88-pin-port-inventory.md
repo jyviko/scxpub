@@ -162778,3 +162778,38 @@ kept because a part fails without it:
 - **Open:** of 48 flat-floored drawings (rods of radius 10, 22 and 30, eight seam angles, both modes) 18 bands build, 9 before; the other 30 are still refused, `LoopSense` or `Nurbs`. At radius 22, pocket 0.5, floor at 21.6, seam at
   0.0492 rad, Sample, the chamfered body itself has one finding, as before.
 
+## PF8290 as built (12-24): a revolved body's rising chain held to its highest point
+
+The rising chain of a revolved body's sweep (`sweep_revolved::hull`).
+- Wrong before: each piece of the section's outer chain might fall by up to the zone. A cap on a stem, its underside falling outwards in arcs of 8e-6 each, was swept with the lip
+  under it left open where the move fills it. Slid 8: 3.4e-4 short of 234.827 at 20 arcs, 3.1e-3 at 60, 3.6e-2 at 200; turned 1 rad about a line 20 off 5.8e-4, 5.2e-3 and 5.9e-2 short.
+  The full check found nothing. solidcore refuses all of them.
+- Now: each piece ends no more than the zone under the highest point before it. More is refused (`Profile`), as one deep fall is.
+- This is a zone allowance: the slot under a shallower lip is left open, and that changes the volume.
+- Not the sum of the falls against rounding, as the hole's wall has it (PF7805): there the lip breaks the rule the whole cut rests on. Here it leaves a slot open, and a slot under a lip less
+  than a zone deep is nowhere more than a zone thick; ripples side by side do not add up. Measured: one line falling 8e-6 over 1.8 slides 3.3e-4 short, a layer 8e-6 thick, built as before.
+- The turn about a line that meets the axis fills by planar Booleans and has no such chain.
+- sampled: none. retries: none. slow-downs: none.
+
+## PF8291 as built (12-25): lines asked to join are held to every joint
+
+Joints asked to join (`extrude::hold_straight`).
+- Wrong before: neighbours were compared in pairs (1e-9), and the one line made of a run could miss its middle joints by any amount: 1.5e-5 for 128 lines of 16, 2.4e-4 for lines of 256 (volume
+  53 short of 83,886,133). In the straight and the scaled sweep, the extrusion (`extrude_joined`) and the taper's `straight_runs`, which held the same rule each for itself.
+- Now one function holds the run for all of them: the line from its first start to its last end passes every joint within the zone. Where it would not, a new line starts, so such a side is
+  two walls or six, not one and not 128. One pass over the run: each joint bounds the slope the line may have.
+- A sweep makes the line before it places the profile, so the line passes the joints within the zone over the most any section enlarges a length (`sweep::enlarged`): the end scale, times the
+  secant of half the sharpest corner, a closed path's closing one too. Held to the zone in the profile alone, 103 lines of 16 swept to twice the size ended 1.976e-5 off (t2 1273P), and stood
+  1.397e-5 off on the mitre of a right angle (t2 1276G).
+- A rail along a path with no corner sizes the profile by the line across over the one at the start. That line is no longer than the farthest the rail's hull (a line's ends, an arc's circle,
+  control points) is from any place the path's length can reach, or from the other rail's: a bound, not close where the path is long beside the line across.
+- At a corner next to an arc each point of the section turns about the arc's axis into the mitre plane. The section lies in a ball about the path, which bounds how flat its circles meet
+  that plane, and so the miss there (`past_arc`). Nothing bounds it where a circle may only touch the plane (a profile large beside the arc), past a half turn, under a law, or for a profile drawn off the start of the path;
+  nor do rails round a corner have a bound. There only lines on one line exactly (`orient2d`) are made one.
+- Not counted: the edges where walls meet other than on a mitre plane (a corner that keeps its leads, runs that cross).
+- The taper moves each wall along its normal and enlarges no miss.
+- solidcore makes the chord in the straight sweep and the extrusion (docs/12 `shallow-side-pulled-as-its-chord`). Under an end scale it keeps one wall through every joint; scx has two or eight
+  at twice the size. Open: with the lines 256 long those walls turn by 1e-8 or so at their edges, and the full check takes minutes and leaves some undecided, with nothing found. One wall
+  through the joints, as solidcore's, would cure that.
+- Runs of arcs asked for were already held to their first circle (`join_circle_runs`).
+- sampled: none. retries: none. slow-downs: none; a pass over each run of lines.

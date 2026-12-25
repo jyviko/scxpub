@@ -404,14 +404,18 @@ fn hull(body: &Brep, frame: &Frame, cx: &mut Cx<'_>) -> Result<Hull, SweepSolidE
         .map(|(i, _)| i)
         .ok_or_else(unsupported)?;
     let mut chain: Vec<Segment> = Vec::new();
+    let mut highest = f64::NEG_INFINITY;
     for &seg in pieces.iter().cycle().skip(first).take(pieces.len()) {
         if seg.start().y >= hi - zone {
             break;
         }
-        // Each piece must rise: the chain is then a function of height, every height
-        // meeting it once, and (the loop running counter-clockwise) the section's farthest
-        // point there.
-        if seg.end().y < seg.start().y - zone || seg.start().x < -zone || seg.end().x < -zone {
+        // The chain must rise: it is then a function of height, every height meeting it once,
+        // and (the loop running counter-clockwise) the section's farthest point there. It is
+        // held to the highest point before it, not piece by piece: many short falls, each under
+        // the zone, make a lip, and the slide of what is under it is not this route's (PF8290).
+        // The zone is an allowance: the slot under a lip less deep than that is left open.
+        highest = highest.max(seg.start().y);
+        if seg.end().y < highest - zone || seg.start().x < -zone || seg.end().x < -zone {
             return Err(unsupported());
         }
         chain.push(seg);
