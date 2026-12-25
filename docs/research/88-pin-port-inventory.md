@@ -161557,3 +161557,22 @@ as written, or at the net's own knots, for one span's. One test each, run on the
 - **Open (PF8500).** The round hole's end itself, and a plate raised past a round boss in
   `direct::move_faces`: 71607.3009 for 72000, silent. Offset Face refuses that one. A leaning round hole passed by
   Offset Face is refused (PF8428's reading).
+||||||| parent of aee53d8d5f (A sampled mitre is held to the line its rounds cross in (PF8590))
+||||||| parent of e5f8d5621f (A sampled mitre is held to the line its rounds cross in (PF8590))
+
+### PF8590 as built (12-25)
+
+**A mitre's trace is held to the line the rounds cross in, not only to the rounds.** `concave_square_loft` by the rule a saved loft keeps (`hold` points, D137; a new one is refused at this sag), split, sag 4, base round 0.2, 0.4 or 0.8, Sample: the rounds of two sides
+crossed beside their mitre at all four corners, by at least 1.1e-5 to 1.2e-5 at 0.2 and 0.4 with 1e-5 allowed. The corners are 2.8 degrees wide. The two-point trace (`MitreTwoPointTrace`,
+`scx_ssi::two_point`) took a span whose five samples lie within 5e-6 of each round, as the pin does. At a knife edge such a curve may stand twenty times as far from where the rounds cross.
+
+- `on_crossing` asks `Pair::off`, the distance of each sample from the line the two tangent planes share there, to be within twice the tolerance (coincidence), of every span kept: a step's and
+  the one that lands on the end. A given end that is itself off the crossing moves the bound out by as much. `mixed`'s round and wall say nothing, and the pin's test stands alone there.
+- Not asked beside the touch a mitre ends on (the rails' crossing, where both rounds touch the shared face), on that side of a right angle between the rounds: there they run along each other, two fits
+  need not cross at all, and the ratio is a distance to no line. Asked there, `sphere_box` `seam_turned_d2_nurbs` was refused (`blend_mitre`). At the right angle the question adds nothing to the
+  distances, so nothing jumps.
+- Not changed: Prove, and the general intersector's sampled span test (`general::sampled`), which reads distances to the surfaces only.
+- sampled: `MitreTwoPointTrace` as before, no new debt. retries: none. pin: its span test reads the same two distances alone (by reading; its bodies not run). splits: none.
+- slow-downs: the sides' normals at each span's ends and samples: the loft and its base round 0.4 together 18.85G instructions for 18.83G (+0.1 %, Sample).
+- Tests: scx-blend `a_base_round_mitred_at_a_knife_edge_has_no_crossing_faces` (a post on the same corners, its volume a closed form by slices), scx-ssi
+  `a_trace_along_a_thin_edge_stays_on_the_line_the_sides_cross_in` (two sheets, a parabola).
