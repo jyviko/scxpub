@@ -162857,3 +162857,60 @@ The arc and the chord on the end of a D-shaped bar (disc of radius 10, height 20
   1e-8 its test holds, so the rib keeps them all. The pin's cost was not measured.
 - Tests: `d_bar_end` (four), `g2_turn_mitre::g2_rounds_of_walls_that_turn_and_lean_alike_mitre` (the pin's #36224). sampled: none new. retries:
   none.
+## PF7767 as built (2026-12-24): a crossing node on or beside a window's edge
+
+- `general::intersect` could answer one of the two branches that leave a crossing node into a window whose edge passes
+  through the node, or up to `NEAR` resolutions from it, certified. Three causes, all in the march behind the field path's refusal:
+  - The survey passed over whole every pair of pieces whose critical solve a proved node explained (PF1102), however
+    large, with every seed on its edges. An arm whose seeds all lay in such pairs had none.
+  - The arms at a node were counted (four, PF3656) only where the node lies off every rim.
+  - `valley::test` took a floor that leaves its square by an edge `d = 0` or `d = 1` without asking the columns outside its
+    span: a floor 1.3 um long answered a piece 800 mm wide.
+- A node now holds a ball of a pair, not the pair (`loops::Held`): the reach of a node's bound, at most an eighth of the
+  pair's smaller piece, but never under `NEAR` times the node's error (a strip narrower than the reach has an arm's whole seed in it).
+  The rest is halved to the ball and planned (`Plan::about`). The march runs from the other pairs' seeds as before, and the
+  search goes on from there with its curves kept (`march::search`, `Walked`): every seed, contact and node the held pairs'
+  plans found is asked of the answer (`Marched::lacks`), and each start on no branch is walked, stopping at the curves found.
+  Nothing marched is thrown away and no pair is marched twice: the order of the pin's `find_interior_curves_from_node_pairs`.
+  A crossing node of those plans that lies on a curve found refuses the answer: that curve is not cut there.
+- At a node within reach of a rim each of the four null directions is accounted for (`march::arms_of`, `Marched::unmet`):
+  - a branch longer than the node's own place leaves the node along it, by its first leg of any length; or
+  - it is proved to leave an extent within the node's reach (`way_out`, PF7383's proof); or
+  - its places inside both extents, solved on planes across it from `2 NEAR` reaches out by doubling, lie on branches.
+  - Else the answer owes `Owed::NodeArmUnread`: an arm tangent to the side and bent out has no place inside and no proof
+    that it leaves. Nor is a tangent steeply out a proof: `z = (y - d + x - x^2/N)(y - d + 2x)` over `y >= 0`, `N` the node's
+    reach and `d = N/2`, has an arm that heads for the side at 45 degrees and never comes nearer than `N/4`. It only ends the
+    search for places. The debt is its own (`Traced::arm_unread`, listed by `Traced::debts`), so another cannot hide it.
+  - Whichever branch leaves along an arm, every place of the arm must be on a branch: a heading says that the arm leaves, not
+    how far it is held. A place on no branch, however near the node, is a start of the same search; one still on none
+    refuses the answer, `Unresolved` at the node.
+  - A place whose distances to the branches decide nothing owes `Owed::FoundCurveEnd` where the march takes its own leftover
+    seeds there for the node's (`reaches_found_end`, a sampled reach that grows with the coordinates: 0.03 mm at 1000 mm),
+    whichever branch leaves there. Farther out it owes `Owed::NodeArmUnread` where a branch leaves along the arm, else it is
+    a start as a place on none is. A bracket that straddles the allowance is such a distance (`rim_curves::on_branch` read
+    it as off the branch before). That debt too is its own (`Traced::found_end`): `Traced::owed` holds the lowest code
+    alone, and `InteriorStart` or the march's own `KnotRayStrand` is lower.
+  An arm at a slight angle to the side is inside: `z = (y - x/10)(y - x)` over `y >= 0` holds both its arms.
+- A body's Full check can change from clean to undecided by this: two rounds' tori tangent at a shared corner (scx-blend
+  `curved_wall_turn`, 8 3 18 26 r 2/2, Prove). Before, the answer there was a curve 2.2e-3 mm off the crossing, bounded to the
+  surfaces alone, which the check takes for a contact and does not score. Now it is the crossing, to 1e-10 mm, but bounded at the
+  node to 1.1e-4 mm, past the allowance: `TangentCorner`. The proof is owed (PF8099).
+- The NURBS twins of `torus_node_edge` still refused under Prove (`ssi_pair`, 24 of the 144 tried) are PF8100.
+- A column outside a partial floor's span has its least value on the edge the floor leaves by: past the coincidence there the
+  square is a crossing square, not proved within it the square is split.
+- A crease corner of both nets and a tacnode still hold the pair whole: they have their own arms.
+- A stated end (PF7109) whose arms the march has matched one to one with its curves (`March::tie`, `Marched::by_each`) has each
+  arm leave its disc. That settles the departures and the places inside the disc, where the curve may pass the end by and is
+  carried on to it. An arc is carried on from a vertex outside the disc, by a span that stands off the curve there: a place
+  over the strip proved to hold that curve alone (`Marched::ways`) is settled where a branch reaches the strip's start.
+  Both hold only on the sheets the disc or the strip was proved on: the place's parameters must lie in the proof's uv boxes, as
+  they are or whole periods on. Any other place is asked of the branches as at any other end. A search gone on with
+  keeps the match: a start in the disc lies on a curve answered, an arc that still ends at a side there is refused, and the
+  curves of both searches are held to the disc's rim together.
+- A branch's bound is its worst, by a node up to the node's reach (0.01 mm at size 10). A seed beside a node that is on a branch
+  by that bound alone may be the other branch's: it is not taken for walked, a walk may pass it or end there, and none starts
+  from it (`Lacking::within`). Taken for walked, it stalled the other branch and the pair was refused.
+- A branch no longer than the node's reach lies in the ball the survey leaves to the node, and its end at the window's side has no
+  seed. The arc ends where it is solved to leave (`Going::unread`), as one in a stated end's disc does. A place of an arm shown to
+  be on no branch is walked from, however near the node (`Going::lost`).
+- Tests: `general/tests/window_node.rs`, `general/tests/window_arm.rs`, `tests/ring_corner.rs`; the lab case `torus_node_edge`.

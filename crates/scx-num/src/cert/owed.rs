@@ -233,4 +233,5 @@ owed_kinds! {
     RimCornerLeave = 124, "rim_corner_leave", "solidcore::intersect::surface_intersector::p3::SurfaceIntersector::find_boundary_start_points_under", pending;
     CutInSampled = 158, "cut_in_sampled", "solidcore::offset::offset_faces::convex_on_moved", pending;
     LineBesideTouch = 53, "line_beside_touch", "none", pending;
+    NodeArmUnread = 42, "node_arm_unread", "none", pending;
 }

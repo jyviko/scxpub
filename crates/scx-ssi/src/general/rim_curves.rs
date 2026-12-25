@@ -1436,6 +1436,7 @@ impl Pair<'_> {
                 b
             }));
         out.nodes.extend(traced.nodes);
+        out.found_end |= traced.found_end;
         Ok((out, searched))
     }
 
@@ -1493,6 +1494,7 @@ impl Pair<'_> {
             branches: m.branches,
             nodes: m.nodes,
             owed: m.owed,
+            found_end: m.found_end,
             ..Traced::default()
         })
     }
@@ -2226,9 +2228,22 @@ pub(super) fn on_branch(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<bool, Cut> {
+    let allowance = |b: &Branch| tol + b.certificate.curve.to_surfaces().mm();
+    within_of_branch(p, branches, allowance, tol, budget, stop)
+}
+
+/// [`on_branch`], by each branch's `allowance`: whether `p` is no farther from one than that.
+pub(super) fn within_of_branch(
+    p: Point3,
+    branches: &[Branch],
+    allowance: impl Fn(&Branch) -> f64,
+    tol: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, Cut> {
     let mut undecided = false;
     for b in branches {
-        let allowance = tol + b.certificate.curve.to_surfaces().mm();
+        let allowance = allowance(b);
         let (lo, hi) = b.curve.knot_vector().ends();
         let Some(over) = Extent1d::new(lo, hi) else {
             undecided = true;
@@ -2240,8 +2255,11 @@ pub(super) fn on_branch(
         };
         let curve = Curve::Nurbs(Arc::clone(&b.curve));
         match point_curve_gap(p, &curve, &over, aim, budget, stop).map_err(Cut::from) {
-            Ok(gap) if gap.exceeds(allowance) == Some(false) => return Ok(true),
-            Ok(_) => {}
+            Ok(gap) => match gap.exceeds(allowance) {
+                Some(false) => return Ok(true),
+                Some(true) => {}
+                None => undecided = true,
+            },
             Err(Cut::Undecided) => undecided = true,
             Err(end @ Cut::End(_)) => return Err(end),
         }
