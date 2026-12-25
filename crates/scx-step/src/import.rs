@@ -814,9 +814,9 @@ pub enum Note {
         /// The faces it is split into.
         bands: usize,
     },
-    /// The face is a band of a cone whose two rims the file gave running the same way round
-    /// its axis, their heights apart: the upper rim (or, for a band below both, the lower)
-    /// is turned (the pin's `cone_band_rims`, counted in its "inner loops turned").
+    /// The face is a band whose two rims the file gave running the same way round its surface,
+    /// apart from each other: the upper rim (or, for a band below both, the lower) is turned
+    /// (the pin's `cone_band_rims` and `band_rims`, counted in its "inner loops turned").
     RimTurned {
         /// The face.
         face: u64,

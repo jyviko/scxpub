@@ -1890,6 +1890,32 @@ fn colours_and_layers_round_trip_through_the_reader() {
     assert_eq!(body.name.as_deref(), Some("Signal"));
     assert_eq!(body.opacity, Some(0.25));
     assert!(!look.styles.contains_key(&sb), "B has no colour");
+    // ISO 10303-46: a side style's elements are the fill and a rendering, which alone takes the
+    // transparency, of the body's own colour.
+    let one = |name: &str| {
+        let mut of = ex.instances().filter(|(_, e)| e.name() == name);
+        let found = of.next().unwrap();
+        assert!(of.next().is_none(), "two {name}");
+        found
+    };
+    let (transparent, _) = one("SURFACE_STYLE_TRANSPARENT");
+    let (rendering, e) = one("SURFACE_STYLE_RENDERING_WITH_PROPERTIES");
+    assert_eq!(e.params()[0], Param::Enum("NORMAL_SHADING".into()));
+    let colour = ex.get(e.params()[1].as_ref_id().unwrap()).unwrap();
+    assert_eq!(colour.params()[0].as_str(), Some("Signal"));
+    assert_eq!(e.params()[2], Param::List(vec![Param::Ref(transparent)]));
+    let sides: Vec<&Param> = ex
+        .instances()
+        .filter(|(_, e)| e.name() == "SURFACE_SIDE_STYLE")
+        .flat_map(|(_, e)| e.params()[1].as_list().unwrap())
+        .collect();
+    assert_eq!(
+        sides.len(),
+        3,
+        "the red's fill and rendering, the green's fill"
+    );
+    assert!(sides.contains(&&Param::Ref(rendering)));
+    assert!(!sides.contains(&&Param::Ref(transparent)));
     let face = w.faces[0][0].iter().find(|f| f.0 == top).unwrap().1;
     let own = &look.styles[&face];
     assert_eq!(
