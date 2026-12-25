@@ -153,7 +153,8 @@ fn six_edge_vertex_on_both() {
     assert_eq!(s.standing, Standing::ScxOnly, "{}", s.json(false).line());
 }
 
-/// M, `torus_groove_rim` with both rims rounded 1: both build 37 faces, within 1e-8.
+/// M, `torus_groove_rim` with both rims rounded 1: both build, within 1e-8. The pin has 37 faces, scx
+/// 35: the pin splits the two rounds the torus's seam crosses (docs/12 `seam-split-blend-face`).
 #[test]
 fn torus_groove_rim_rounds_agree() {
     let s = case("torus_groove_rim", &[("blend", text("round"))]);
@@ -163,7 +164,7 @@ fn torus_groove_rim_rounds_agree() {
         "{}",
         s.json(false).line()
     );
-    assert_eq!(s.scx.modes[0].counts.map(|c| c[0]), Some(37));
+    assert_eq!(s.scx.modes[0].counts.map(|c| c[0]), Some(35));
     let (a, b) = volumes(&s);
     assert!((a - b).abs() <= 1e-8 * b, "{a} {b}");
 }

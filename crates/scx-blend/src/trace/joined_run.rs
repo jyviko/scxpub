@@ -14,9 +14,9 @@
 
 use std::sync::Arc;
 
-use super::{Run, Tracer, join_link, own_closes, placeholder, valleys_on};
+use super::{NextOn, Run, Tracer, join_link, own_closes, placeholder, valleys_on};
 use scx_brep::{Brep, EdgeId, FaceId, VertexId};
-use scx_curve::Curve2;
+use scx_curve::{Curve, Curve2};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Owed;
 use scx_num::extent1d::Extent1d;
@@ -50,13 +50,23 @@ impl JoinedRun {
     }
 }
 
+/// A link after the first of a group ([`joined_run`]).
+pub(crate) struct NextLink<'a> {
+    pub(crate) edge: EdgeId,
+    /// Its own run's supports, in the first link's order.
+    pub(crate) supports: [&'a Support; 2],
+    /// Its own run's centre curve, where the group is joined on the centre curves (the first
+    /// link's run is on its own too) and not on the edges (row `PF7705`).
+    pub(crate) centres: Option<&'a Curve>,
+}
+
 /// `first`'s run marched on past its end `end` (0 its start) along the spine joined across
 /// `links` in order (each across the vertex the one before ends at), to spine parameter
 /// `to`'s first (the module docs). `last` is the last link's own run and its end away from the
 /// group. The joined run may run on past that end ([`super::past_end`])
 /// as far as `to`'s second, the last link's own run's limit read on the joined spine (row
 /// PF2544), as its own run may past its own end. Each link's stretch is led as the link's own
-/// run is ([`led_along`]): `links` gives each one's supports, in `first`'s order. `None` where the group is not one smooth spine
+/// run is ([`led_along`]). `None` where the group is not one smooth spine
 /// ([`super::join_link`]), `first` is a closed form's run, closes at an end, or is on a
 /// spine joined at that end to other pieces than the group's, or the march does not reach `to`:
 /// its faces are then built each on its own net, as before.
@@ -69,7 +79,7 @@ pub(crate) fn joined_run(
     body: &Brep,
     first: &Run,
     end: usize,
-    links: &[(EdgeId, [&Support; 2])],
+    links: &[NextLink<'_>],
     last: (&Run, usize),
     to: impl Fn(&JoinedRun) -> Option<(f64, f64)>,
     size: f64,
@@ -89,7 +99,7 @@ fn march_joined(
     body: &Brep,
     first: &Run,
     end: usize,
-    links: &[(EdgeId, [&Support; 2])],
+    links: &[NextLink<'_>],
     last: (&Run, usize),
     to: impl Fn(&JoinedRun) -> Option<(f64, f64)>,
     size: f64,
@@ -124,7 +134,8 @@ fn march_joined(
     // the faces whose own seam a joint is on (row PF2703): the rails cross it there
     let mut at_seam = [false; 2];
     let mut on_rim = first.rim;
-    for &(next, _) in links {
+    for link_on in links {
+        let next = link_on.edge;
         let shared = body
             .edge(link)
             .ok_or(TraceError::NoEdge { edge: link })?
@@ -140,9 +151,12 @@ fn march_joined(
             _ => None,
         };
         on_rim = on_rim.or_else(|| rim.is_some().then_some(Owed::RimBetween));
-        let rim = rim.as_ref();
+        let on = link_on
+            .centres
+            .map(NextOn::Centres)
+            .or_else(|| rim.as_ref().map(NextOn::Rim));
         let Some((joined, far)) =
-            join_link(body, link, &spine, joint, shared, end == 1, next, rim, size)?
+            join_link(body, link, &spine, joint, shared, end == 1, next, on, size)?
         else {
             return Ok(None);
         };
@@ -194,7 +208,9 @@ fn march_joined(
     } else {
         last.blend.spine().before()
     };
-    if let (Some(&(joint, at, scale)), false) = (maps.last(), beyond.is_empty()) {
+    // (a link read by its centres has them run on themselves)
+    let run_on = links.last().is_some_and(|l| l.centres.is_none()) && !beyond.is_empty();
+    if let (Some(&(joint, at, scale)), true) = (maps.last(), run_on) {
         let on = beyond.iter().map(|p| Piece {
             curve: p.curve.clone(),
             joint: joint + (p.joint - at) / scale,
@@ -272,7 +288,7 @@ fn march_joined(
     let each = supports.iter_mut().zip(first.blend.supports()).enumerate();
     for (j, (s, own)) in each {
         let later: Vec<_> = (out.maps.iter().copied())
-            .zip(links.iter().filter_map(|(_, x)| x.get(j)))
+            .zip(links.iter().filter_map(|l| l.supports.get(j)))
             .map(|(map, x)| (map, x.leads()))
             .collect();
         let leads = led_along(own.leads(), &later, end == 1);
