@@ -3629,7 +3629,13 @@ impl Work<'_, '_> {
         let known =
             scx_surface::recognize(s, &fb, self.res.zone_accuracy(), self.budget, self.stop)?;
         let (x, to) = if let Some(known) = known {
-            scx_surface::extend_short_of_itself(s, fb, margin, &known.surface)
+            scx_surface::extend_short_of_itself(
+                s,
+                fb,
+                margin,
+                &known.surface,
+                self.res.zone_accuracy(),
+            )
         } else {
             let (x, to, owed) =
                 scx_surface::extend_ruled_by_margin(s, fb, margin, self.budget, self.stop);
