@@ -63,9 +63,9 @@ if flat != "none" && corner == "chamfer" {
     let edges = [meeting(body, [0.0, c, 0.0], [-1.0, 0.0, 0.0], [0.0, c, 0.0], across),
                  meeting(body, [c, 0.0, 0.0], [0.0, -1.0, 0.0], [c, 0.0, 0.0], across)];
     body = chamfer(body, edges, c, #{ one_plane: flat == "one_plane" });
-    let shared = 2.0 * c - c * sqrt(2.0);
+    let twice = 2.0 * c - c * sqrt(2.0);
     let off = if flat == "one_plane" { 2.0 * c * c } else {
-        c * c / 2.0 + c * c / sqrt(2.0) - shared * shared * (sqrt(2.0) - 1.0) / 4.0
+        c * c / 2.0 + c * c / sqrt(2.0) - twice * twice * (sqrt(2.0) - 1.0) / 4.0
     };
     expect(body, #{ check: "clean", faces: if flat == "one_plane" { 7 } else { 8 }, volume: [(2500.0 - off) * (height + 1.0), 0.000001] });
     show(body);
