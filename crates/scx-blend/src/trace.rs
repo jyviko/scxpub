@@ -15137,6 +15137,30 @@ impl<'a> Tracer<'a> {
                     leg.out = true;
                     break;
                 }
+                // the same limit point met by a sampled march ([`Tracer::contracted`]), whose
+                // steps the contraction does not shorten: the station past it is not proved, the
+                // system turning singular (rows PF7913, PF8113: a ball of 1.99 on a round of 2,
+                // whose edge's planes turn tangent to the centre's path 0.18 on from the start).
+                // The step is halved until no foot moves by more than the tolerance over it, so
+                // the leg comes as near as a certified one does, and ends as that one's stall
+                Err(TraceError::Station {
+                    cause: StationError::Undecided { .. },
+                    ..
+                }) if here.sampled()
+                    && (here.settles
+                        || here.runs_out.get(usize::from(dir > 0.0)) == Some(&true))
+                    && leg.exits.iter().any(Option::is_some)
+                    && here.vanishes(dir).is_none() =>
+                {
+                    let past = t1 - cur.t();
+                    if here.farther_than_tol(&cur, past) {
+                        shorter = Some((0.5 * past.abs(), shorter.map_or(0, |(_, n)| n)));
+                        continue;
+                    }
+                    leg.stall = Some([cur.t(), past]);
+                    leg.out = true;
+                    break;
+                }
                 Err(err) => {
                     return self.close(&cur, dir, leg, back.as_ref(), err, budget, stop);
                 }

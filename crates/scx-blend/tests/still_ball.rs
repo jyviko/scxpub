@@ -428,7 +428,8 @@ fn marched(what: &str, got: &Result<Brep, InsertError>) {
 /// The second radius at the first one's and off it: as wide as the ball to rounding or not at
 /// all. Within the trace's tolerance of it (1e-10, 1e-7) the ball stands still to that
 /// tolerance, and the closed form, which reads it to rounding, does not build it: refused
-/// before the march (row `PF3263`). Further off the ball moves, and the march is left to it.
+/// before the march (row `PF3263`). Further off the ball moves, and the march is left to it: it
+/// builds the hollow wall's corner with its front rounded first, 1e-3 under.
 #[test]
 fn a_second_radius_off_the_first_is_no_still_ball() {
     for (wall, first) in corners().filter(|(_, f)| *f != First::Upright) {
@@ -459,6 +460,19 @@ fn a_second_radius_off_the_first_is_no_still_ball() {
             }
             if d.abs() <= 1e-7 {
                 stands_still(&what, &got);
+            } else if (wall, first, d) == (Wall::Hollow, First::Front, -1e-3) {
+                // the end curve's march starts where its ball is on both faces and ends where its
+                // planes turn tangent to the centres' path, past its rail's exit (row PF7913):
+                // the pin's removed volume, as in
+                // `a_chain_just_inside_the_first_round_takes_the_seam_ball_as_its_join_when_sampled`
+                let b = got.unwrap_or_else(|e| panic!("{what}: {e:?}"));
+                crate::sc::b3::full_clean(&b, &what);
+                let one = round(&wall.part(), &[wall.edge(first)], 2.0).unwrap();
+                let removed = mass(&one) - mass(&b);
+                assert!(
+                    (removed - 12.344_255_482).abs() < 1e-5,
+                    "{what}: removed {removed}"
+                );
             } else {
                 marched(&what, &got);
             }
@@ -474,8 +488,8 @@ fn a_second_radius_off_the_first_is_no_still_ball() {
 /// their one Join section (the pin's `join::rolled_sides`), running on past its edge's end to
 /// it. The pin builds each (ten faces) and its removal is the check: within the resolution's
 /// approximation over the ball's surface and a rib's length (as `issue_851`'s knife). Under
-/// `Proofs::Prove` the end curve keeps its plane and the march refuses
-/// (`a_second_radius_off_the_first_is_no_still_ball`, row PF5194).
+/// `Proofs::Prove` the end curve keeps its plane: the hollow wall's builds to the same volume, the
+/// crown's march refuses (`a_second_radius_off_the_first_is_no_still_ball`, row PF5194).
 #[test]
 fn a_chain_just_inside_the_first_round_takes_the_seam_ball_as_its_join_when_sampled() {
     let settings = Settings::new().with_proofs(scx_num::cert::Proofs::Sample);
