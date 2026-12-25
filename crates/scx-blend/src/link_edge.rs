@@ -11,7 +11,7 @@
 
 use core::f64::consts::TAU;
 
-use scx_brep::{Brep, EdgeId, FaceId, VertexId};
+use scx_brep::{Brep, EdgeId, FaceId, Vertex, VertexId};
 use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
 use scx_num::frame::Sense;
@@ -236,6 +236,12 @@ impl<'a> LinkEdge<'a> {
             Self::One(e) => Ok(body.edge(*e).ok_or(TraceError::NoEdge { edge: *e })?.ends()),
             Self::Joined(j) => Ok(j.ends),
         }
+    }
+
+    /// [`LinkEdge::ends`] in the body; `None` where it does not hold them.
+    pub(crate) fn vertices<'b>(&self, body: &'b Brep) -> Option<[Vertex<'b>; 2]> {
+        let [a, b] = self.ends(body).ok()?;
+        Some([body.vertex(a)?, body.vertex(b)?])
     }
 
     /// The faces it lies between, one per fin: a pair's are the same on both its edges

@@ -294,12 +294,15 @@ impl<'a> Rims<'a> {
         }
     }
 
-    /// These rims with the plan's asked chains and their asks ([`AskedChain`]).
+    /// These rims with the plan's asked chains and their asks ([`AskedChain`]). Every
+    /// edge of a link finds it: a neighbour's corner may stand at any of them (row `PF7118`).
     pub(crate) fn asked_chains(mut self, chains: Vec<AskedChain>) -> Self {
         for c in chains {
             let c = Arc::new(c);
             for (k, link) in c.chain.links().iter().enumerate() {
-                self.chains.insert(link.sole(), (Arc::clone(&c), k));
+                for e in link.pieces().iter() {
+                    self.chains.insert(e, (Arc::clone(&c), k));
+                }
             }
         }
         self
@@ -485,10 +488,10 @@ impl<'a> Rims<'a> {
 
     /// Whether an asked edge other than `own` ends at `v`: the chain runs on there into
     /// another blended edge's round (the pin's `end_runs_on`).
-    pub(crate) fn runs_on(&self, v: VertexId, own: EdgeId) -> bool {
+    pub(crate) fn runs_on(&self, v: VertexId, own: &LinkEdge<'_>) -> bool {
         self.body.vertex(v).is_some_and(|vx| {
             vx.edges()
-                .any(|e| e.id() != own && self.asked.contains(&e.id()))
+                .any(|e| !own.covers(e.id()) && self.asked.contains(&e.id()))
         })
     }
 
@@ -527,10 +530,10 @@ impl<'a> Rim<'a> {
     /// `None` where the face's edges other than `own` fail to list (a missing face across).
     /// A face whose every edge failed to list is listed without `own`, as it may be the
     /// one that failed.
-    fn nurbs_of(&self, body: &Brep, own: EdgeId, face: FaceId) -> Option<bool> {
+    fn nurbs_of(&self, body: &Brep, own: &LinkEdge<'_>, face: FaceId) -> Option<bool> {
         match &self.cands {
-            Some(_) => Some(self.nurbs.iter().any(|e| *e != own)),
-            None => leave::candidates(body, own, face)
+            Some(_) => Some(self.nurbs.iter().any(|e| !own.covers(*e))),
+            None => leave::candidates_beside(body, own, face)
                 .ok()
                 .map(|cs| cs.iter().any(|c| !c.across.is_analytic())),
         }
@@ -538,7 +541,7 @@ impl<'a> Rim<'a> {
 
     /// Whether the closed-form run gives way on `face` for a NURBS or procedural face across
     /// another edge (row `BL7n`): `true` too where the edges fail to list, as the run then does.
-    fn nurbs(&self, body: &Brep, own: EdgeId, face: FaceId) -> bool {
+    fn nurbs(&self, body: &Brep, own: &LinkEdge<'_>, face: FaceId) -> bool {
         self.nurbs_of(body, own, face) != Some(false)
     }
 
@@ -548,7 +551,7 @@ impl<'a> Rim<'a> {
     fn near(
         &self,
         body: &Brep,
-        own: EdgeId,
+        own: &LinkEdge<'_>,
         rail: Option<&Extent3d>,
         near: f64,
     ) -> Vec<&Candidate<'a>> {
@@ -556,7 +559,7 @@ impl<'a> Rim<'a> {
             return Vec::new();
         };
         if cands.len() <= FEW_EDGES {
-            return cands.iter().filter(|c| c.edge != own).collect();
+            return cands.iter().filter(|c| !own.covers(c.edge)).collect();
         }
         let boxes = self.boxes.get_or_init(|| Boxes::of(body, cands));
         let picked = match (boxes, rail) {
@@ -576,7 +579,7 @@ impl<'a> Rim<'a> {
         picked
             .into_iter()
             .filter_map(|k| cands.get(k))
-            .filter(|c| c.edge != own)
+            .filter(|c| !own.covers(c.edge))
             .collect()
     }
 }
@@ -616,7 +619,7 @@ pub(crate) struct Ask<'a, 'r> {
     pub(crate) body: &'a Brep,
     /// The body's faces' boundary edges, listed once for all its chains.
     pub(crate) rims: &'a Rims<'r>,
-    pub(crate) edge: EdgeId,
+    pub(crate) edge: LinkEdge<'a>,
     pub(crate) faces: [FaceId; 2],
     pub(crate) lims: [f64; 2],
     pub(crate) tm: f64,
@@ -707,11 +710,11 @@ pub(crate) fn run(
     // `refuse_rails_below_resolution`, #2546); one past the axis is told after the ball's
     // regularity, by the march ([`crate::trace`])
     if let Some(rail) = crate::meridian::rail_below_resolution(
-        ask.body, ask.edge, ask.blend, ask.tm, ask.tol, budget, stop,
+        ask.body, &ask.edge, ask.blend, ask.tm, ask.tol, budget, stop,
     )? && !rail.past_axis
     {
         return Err(TraceError::RailBelowResolution {
-            edge: ask.edge,
+            edge: ask.edge.named(),
             chord: rail.chord,
             resolution: rail.resolution,
             fits: rail.fits,
@@ -751,9 +754,7 @@ pub(crate) fn run(
             },
         },
     };
-    let margin = ask.body.edge(ask.edge).map_or(0.0, |e| {
-        crate::plan::FIT_MARGIN * crate::chain::accuracy(ask.body, e)
-    });
+    let margin = (ask.edge.accuracy(ask.body)).map_or(0.0, |a| crate::plan::FIT_MARGIN * a);
     if shape.is_none()
         && still.is_none()
         && let Some(still::Open {
@@ -777,7 +778,7 @@ pub(crate) fn run(
             None => fits,
         };
         return Err(TraceError::OffsetCollapses {
-            edge: ask.edge,
+            edge: ask.edge.named(),
             face,
             fits,
         });
@@ -787,7 +788,7 @@ pub(crate) fn run(
     // between the ends less the fit margin (the pin's `refuse_balls_past_an_end`, #14846)
     if let Some(past) = past_end::past_an_end(ask, None, budget, stop)? {
         return Err(TraceError::RollsPastEnd {
-            edge: ask.edge,
+            edge: ask.edge.named(),
             at: past.at,
             fits: past_end::fit(ask, past.radius, margin, budget, stop)?,
         });
@@ -871,9 +872,8 @@ pub(crate) fn run(
     // a lune's rails run from the joined end's section to the tip on their faces, met there
     // by the faces' own edges, which they touch: no crossing is cut
     let tip_vertex = tip.and_then(|end| {
-        let e = ask.body.edge(ask.edge)?;
-        let v = if end == 0 { e.start() } else { e.end() };
-        Some((end, v.id()))
+        let [start, stop] = ask.edge.ends(ask.body).ok()?;
+        Some((end, if end == 0 { start } else { stop }))
     });
     if tip.is_some() && tip_vertex.is_none() {
         return Ok(None);
@@ -913,21 +913,23 @@ pub(crate) fn run(
             .faces
             .get(j)
             .copied()
-            .ok_or(TraceError::NotTwoFaces { edge: ask.edge })?;
+            .ok_or_else(|| TraceError::NotTwoFaces {
+                edge: ask.edge.named(),
+            })?;
         let rim = ask.rims.rim(face);
         // A hit with a NURBS or procedural face needs the general trace's
         // certified system (row `BL7n`). With a pole there may be no march.
         // Let `crossings` prove the remaining rail clear of such edges.
-        if pole.is_none() && rim.nurbs(ask.body, ask.edge, face) {
+        if pole.is_none() && rim.nurbs(ask.body, &ask.edge, face) {
             return Ok(None);
         }
         let own;
         let cands: Vec<&Candidate<'_>> = if rim.cands.is_some() {
             let near = FAR_ZONES * ask.body.resolution().zone().mm();
-            rim.near(ask.body, ask.edge, rail_box(rail, &reach).as_ref(), near)
+            rim.near(ask.body, &ask.edge, rail_box(rail, &reach).as_ref(), near)
         } else {
             // the face's list failed on the run's own edge only: listed without it
-            let Ok(cs) = leave::candidates(ask.body, ask.edge, face) else {
+            let Ok(cs) = leave::candidates_beside(ask.body, &ask.edge, face) else {
                 return Ok(None);
             };
             own = cs;
@@ -963,10 +965,7 @@ pub(crate) fn run(
             },
             None => [false; 2],
         };
-        let edge_ends = ask
-            .body
-            .edge(ask.edge)
-            .map(|x| [x.start().id(), x.end().id()]);
+        let edge_ends = ask.edge.ends(ask.body).ok();
         for end in 0..2 {
             let dir = if end == 0 { -1.0 } else { 1.0 };
             let v = edge_ends.and_then(|e| e.get(end).copied());
@@ -1273,7 +1272,7 @@ fn ball(
             let Some(&face) = ask.faces.get(j) else {
                 return Ok(None);
             };
-            if !on_join_edge(ask.rims, ask.edge, ask.from, face, foot.1, budget, stop)?
+            if !on_join_edge(ask.rims, &ask.edge, ask.from, face, foot.1, budget, stop)?
                 && !on_smooth_seam(ask, face, foot.1, r, budget, stop)?
                 && !on_grazed_rim(ask, face, &rail, foot.1, budget)?
             {
@@ -1312,7 +1311,7 @@ fn ball(
 #[allow(clippy::too_many_arguments)]
 fn on_join_edge(
     rims: &Rims<'_>,
-    own: EdgeId,
+    own: &LinkEdge<'_>,
     from: Option<VertexId>,
     face: FaceId,
     p: Point3,
@@ -1324,7 +1323,7 @@ fn on_join_edge(
     };
     let rim = rims.rim(face);
     let beside = rim.cands.iter().flatten();
-    for c in beside.filter(|c| c.edge != own && c.ends.iter().any(|(x, _)| *x == v)) {
+    for c in beside.filter(|c| !own.covers(c.edge) && c.ends.iter().any(|(x, _)| *x == v)) {
         let [a, b] = c.interval;
         let Some(domain) = Extent1d::new(a, b) else {
             continue;
@@ -1378,8 +1377,11 @@ fn on_smooth_seam(
 fn falls_away(ask: &Ask<'_, '_>, edge: EdgeId) -> bool {
     use scx_bodyq::Convexity::{Concave, Convex};
     let bend = |e| scx_bodyq::convex_mid(ask.body, e, GRAZE_SMOOTH).ok();
+    // both edges of a pair bend one way, or its bend is not proved
+    let [first, last] = ask.edge.edges();
+    let own = bend(first).filter(|b| first == last || bend(last).as_ref() == Some(b));
     matches!(
-        (bend(ask.edge), bend(edge)),
+        (own, bend(edge)),
         (Some(Concave), Some(Convex)) | (Some(Convex), Some(Concave))
     )
 }
@@ -1402,7 +1404,12 @@ fn on_grazed_rim(
     budget: &mut Budget,
 ) -> Result<bool, TraceError> {
     let rim = ask.rims.rim(face);
-    for c in rim.cands.iter().flatten().filter(|c| c.edge != ask.edge) {
+    for c in rim
+        .cands
+        .iter()
+        .flatten()
+        .filter(|c| !ask.edge.covers(c.edge))
+    {
         let Curve::Circle(e) = c.curve else {
             continue;
         };
@@ -1437,7 +1444,7 @@ fn smooth_seam(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<bool, TraceError> {
-    if edge == ask.edge {
+    if ask.edge.covers(edge) {
         return Ok(false);
     }
     match crate::sides(ask.body, edge, r, budget, stop) {
@@ -1796,7 +1803,7 @@ fn chord(
     };
     // a NURBS face across a support turns the run back to the general trace (below), so
     // that is known before any work is spent on the shape
-    let nurbs = |face: FaceId| ask.rims.rim(face).nurbs_of(ask.body, ask.edge, face) == Some(true);
+    let nurbs = |face: FaceId| ask.rims.rim(face).nurbs_of(ask.body, &ask.edge, face) == Some(true);
     if ask.faces.iter().any(|&face| nurbs(face)) {
         return Ok(None);
     }
@@ -2938,10 +2945,9 @@ fn seam_at_end(ask: &Ask<'_, '_>, face: FaceId, rail: &Curve, c: &Candidate<'_>)
     let (Curve::Line(_), Curve::Line(_)) = (rail, c.curve) else {
         return false;
     };
-    let Some(edge) = ask.body.edge(ask.edge) else {
+    let Ok(ends) = ask.edge.ends(ask.body) else {
         return false;
     };
-    let ends = edge.ends();
     if !c.ends.iter().any(|(v, _)| ends.contains(v)) {
         return false;
     }
@@ -3010,7 +3016,7 @@ fn onto_rim(
         return Ok(None);
     };
     let mut on = None;
-    for c in cands.iter().filter(|c| c.edge != ask.edge) {
+    for c in cands.iter().filter(|c| !ask.edge.covers(c.edge)) {
         if on_closed_edge(rail, &reach, c, bound, budget, stop)? {
             on = Some(c);
             break;
@@ -3021,7 +3027,7 @@ fn onto_rim(
             return Ok(None);
         };
         budget.charge(1)?;
-        return Ok(on_arcs(circle, &reach, cands, ask.edge, bound).map(|edges| (bound, edges)));
+        return Ok(on_arcs(circle, &reach, cands, &ask.edge, bound).map(|edges| (bound, edges)));
     };
     let Some(domain) = Extent1d::new(c.interval[0], c.interval[1]) else {
         return Ok(None);
@@ -3048,7 +3054,7 @@ fn on_arcs(
     rail: &Circle,
     reach: &Extent1d,
     cands: &[Candidate<'_>],
-    own: EdgeId,
+    own: &LinkEdge<'_>,
     bound: f64,
 ) -> Option<Vec<EdgeId>> {
     let r = rail.radius().mm();
@@ -3070,7 +3076,7 @@ fn on_arcs(
         t
     };
     let mut arcs = Vec::new();
-    for c in cands.iter().filter(|c| c.edge != own) {
+    for c in cands.iter().filter(|c| !own.covers(c.edge)) {
         let [(a, pa), (b, pb)] = c.ends;
         let Curve::Circle(e) = c.curve else {
             continue;
@@ -3605,7 +3611,7 @@ mod tests {
         let on = |from: Option<VertexId>, off: f64| {
             on_join_edge(
                 &rims,
-                own.id(),
+                &own.id().into(),
                 from,
                 face,
                 foot + along * off,

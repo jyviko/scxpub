@@ -75,6 +75,7 @@ use scx_surface::patch::Patch;
 
 use crate::chain::{accuracy, curve_of};
 use crate::far_edge::Wedge;
+use crate::link_edge::LinkEdge;
 use crate::{Run, TraceEnd, TraceError};
 
 mod fence;
@@ -1396,7 +1397,16 @@ pub(crate) fn candidates(
     own: EdgeId,
     face: FaceId,
 ) -> Result<Vec<Candidate<'_>>, TraceError> {
-    candidates_of(body, Some(own), face)
+    candidates_beside(body, &own.into(), face)
+}
+
+/// [`candidates`] of a link's edge: a pair passes over both its own.
+pub(crate) fn candidates_beside<'a>(
+    body: &'a Brep,
+    own: &LinkEdge<'_>,
+    face: FaceId,
+) -> Result<Vec<Candidate<'a>>, TraceError> {
+    listed(body, |e| own.covers(e), face)
 }
 
 /// [`candidates`], every boundary edge where `own` is `None`: the list a face's links share,
@@ -1404,6 +1414,15 @@ pub(crate) fn candidates(
 pub(crate) fn candidates_of(
     body: &Brep,
     own: Option<EdgeId>,
+    face: FaceId,
+) -> Result<Vec<Candidate<'_>>, TraceError> {
+    listed(body, |e| Some(e) == own, face)
+}
+
+/// The boundary edges of `face` but those `own` names.
+fn listed(
+    body: &Brep,
+    own: impl Fn(EdgeId) -> bool,
     face: FaceId,
 ) -> Result<Vec<Candidate<'_>>, TraceError> {
     let f = body.face(face).ok_or(TraceError::RegionUnproved { face })?;
@@ -1415,7 +1434,7 @@ pub(crate) fn candidates_of(
             // an edge used twice by the face's loops has two fins on it: only then can it
             // be listed already
             let twice = edge.fins().filter(|fin| fin.face == face).nth(1).is_some();
-            if Some(id) == own || (twice && out.iter().any(|c| c.edge == id)) {
+            if own(id) || (twice && out.iter().any(|c| c.edge == id)) {
                 continue;
             }
             let Some(onto) = edge.fins().map(|fin| fin.face).find(|g| *g != face) else {

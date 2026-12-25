@@ -35,7 +35,6 @@ use scx_surface::{Cylinder, Plane, Surface};
 
 use super::{Ask, EFF_ZERO_SQRT, SHARE, constant2, foot_on};
 use crate::TraceError;
-use crate::chain::curve_of;
 
 /// The pin's stations along the edge (`edge_match`'s `STATIONS`, 16 spans).
 const STATIONS: u32 = 16;
@@ -165,7 +164,7 @@ pub(super) fn along(
         return Ok(Match::None);
     };
     let (s, toward) = (support.surface(), support.side().sign());
-    let (curve, [a, b]) = curve_of(ask.body, ask.edge)?;
+    let (curve, [a, b]) = ask.edge.curve(ask.body)?;
     let (mut all, mut some, mut crosses) = (true, false, false);
     let mut side = 0.0_f64;
     let mut least = f64::INFINITY;
@@ -398,7 +397,7 @@ pub(super) fn contacts(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Contacts, TraceError> {
-    let (_, [a, b]) = curve_of(ask.body, ask.edge)?;
+    let (_, [a, b]) = ask.edge.curve(ask.body)?;
     let mut near = ask.seeds;
     let mut out = Vec::new();
     for i in 0..=STATIONS {
@@ -625,13 +624,10 @@ pub(super) fn still(
         return Ok(None);
     }
     // the great circle between the edge's ends, on the face at every step
-    let Some(edge) = ask.body.edge(ask.edge) else {
+    let Some([start, end]) = ask.edge.vertices(ask.body) else {
         return Ok(None);
     };
-    let (Some(e0), Some(e1)) = (
-        still.towards(edge.start().point()),
-        still.towards(edge.end().point()),
-    ) else {
+    let (Some(e0), Some(e1)) = (still.towards(start.point()), still.towards(end.point())) else {
         return Ok(None);
     };
     let c = still.centre();

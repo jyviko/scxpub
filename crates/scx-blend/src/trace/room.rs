@@ -370,7 +370,7 @@ impl EndCut {
 /// `reach` WR-609's (`2 d + r`, [`super`]'s).
 pub(crate) fn grown(
     body: &Brep,
-    e: EdgeId,
+    e: &LinkEdge<'_>,
     faces: [FaceId; 2],
     blend: &Blend,
     [reach, along]: [f64; 2],
@@ -607,7 +607,7 @@ fn flat_off(n: &NurbsSurface<3>) -> Option<(f64, f64)> {
 
 fn grown_one(
     body: &Brep,
-    e: EdgeId,
+    e: &LinkEdge<'_>,
     f: FaceId,
     s: &Surface,
     [reach, along_reach]: [f64; 2],
@@ -738,13 +738,12 @@ fn turned_past([lo, hi]: [f64; 2], period: f64) -> [f64; 2] {
 }
 
 /// The edge `e`'s pcurve tangent on face `f` at its middle, where it has one.
-fn trim_tangent(body: &Brep, e: EdgeId, f: FaceId) -> Option<scx_num::vector2d::Vec2> {
+fn trim_tangent(body: &Brep, e: &LinkEdge<'_>, f: FaceId) -> Option<scx_num::vector2d::Vec2> {
+    let (_, [lo, hi]) = e.curve(body).ok()?;
+    let (e, t) = e.at(0.5 * (lo + hi));
     let edge = body.edge(e)?;
     edge.uses_on(|x| x.id() == f).find_map(|u| match u.geom() {
-        UseGeom::Pcurve { curve, interval } => {
-            let t = 0.5 * (interval.min() + interval.max());
-            Some(curve.jet::<1>(t, Approach::Above).d[0])
-        }
+        UseGeom::Pcurve { curve, .. } => Some(curve.jet::<1>(t, Approach::Above).d[0]),
         UseGeom::Point(_) => None,
     })
 }
@@ -924,6 +923,26 @@ mod tests {
 
     use super::*;
     use scx_num::units::Length;
+
+    /// Row `PF7118`: a pair's trim runs, at the pair's middle, along the pair's curve there: on the
+    /// flat face it lies on, whichever of its two edges the middle is on.
+    #[test]
+    fn the_trim_tangent_of_a_pair_is_its_curves_at_its_middle() {
+        for turn in [86.0, 90.0, 274.0] {
+            let body = crate::link_edge::tests::rods(turn);
+            let pair = crate::link_edge::tests::a_pair(&body);
+            let (curve, [lo, hi]) = pair.curve(&body).unwrap();
+            let along = curve.jet::<1>(0.5 * (lo + hi), Approach::Above).d[0];
+            let flat = |f: &FaceId| match body.face(*f).unwrap().surface() {
+                Surface::Plane(p) => Some((*f, *p.frame())),
+                _ => None,
+            };
+            let (face, frame) = pair.faces(&body).iter().find_map(flat).unwrap();
+            let t = trim_tangent(&body, &pair, face).unwrap();
+            let got = frame.x().as_vec() * t.x + frame.y().as_vec() * t.y;
+            assert!((got - along).length() < 1e-6 * along.length(), "{turn}");
+        }
+    }
 
     /// Row PF1992: the planned end past an end face z = 2, the run's inside below it. A section
     /// lies past it where both feet stand above the plane by more than their chord: feet 2
