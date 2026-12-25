@@ -7460,7 +7460,7 @@ fn with_fit(cause: GeomError, fits: f64) -> GeomError {
 /// [`crate::size`]), which names a radius fit in the chamfer's distance, as
 /// [`edge_fit`] reads a fit back through the chamfer. `None` for any other ask, and in a cusp,
 /// where the chamfer is measured along its faces (row PF5657) and rolls no ball.
-fn chamfer_distance_per_radius(
+pub(crate) fn chamfer_distance_per_radius(
     body: &Brep,
     asks: &[BlendAsk],
     edge: EdgeId,
@@ -16309,6 +16309,11 @@ fn once(
     let (owed, floors) = into_material(body, plan, asks, opts, budget, cx)?;
     if let Some(owed) = owed {
         cx.scratch.owe(owed, None);
+    }
+    // a blend that the walls at its edge's ends, carried on over the edge, leave no length of
+    // (row PF8852): refused naming the size that leaves some, whatever route would cut it
+    if let Some(refused) = crate::crease::whole_edge(body, plan, asks, budget, cx)? {
+        return Err(refused);
     }
     // a chamfer that fills the whole of a floor its body's outer wall closes round (row PF5114,
     // the pin's `concave_blend_rims_of_face`), decided from its section before anything is
