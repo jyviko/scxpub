@@ -30,6 +30,9 @@
 //! ([`TaperUnsupported::Undecided`]). There is no event search: an apex, a ridge or a
 //! change of the section's shape is not built for these regions.
 
+mod placed;
+mod trimmed;
+
 use core::f64::consts::{FRAC_PI_2, TAU};
 use std::sync::Arc;
 
@@ -56,6 +59,7 @@ use scx_surface::{DraftWall, Fold, Plane, Procedural, ProceduralError, Surface, 
 
 use super::{Build, TaperFaces};
 use crate::error::{TaperDefect, TaperError, TaperRefusal, TaperUnsupported};
+use trimmed::Section;
 
 /// How far an ellipse arc's end angle may stand from a quarter turn and still be read as
 /// on an axis: the rounding of the angle from its end point. On a large ellipse that is a
@@ -165,6 +169,9 @@ struct Ring {
     walls: Vec<Option<(Wall, Option<Extent1d>)>>,
     /// The corners for [`walls_apart_cut`].
     cuts: Vec<CornerCut>,
+    /// At a closing corner whose curved wall keeps its drafted surface, the curve the two
+    /// walls meet in ([`Build::sections`], row `PF8846`).
+    sections: Vec<Option<Section>>,
 }
 
 /// A wall the build drafts or rules.
@@ -265,7 +272,7 @@ pub(super) fn solid(
                 reach = reach.max(fmath::hypot(q.x - p.x, q.y - p.y));
             }
         }
-        cuts.extend_from_slice(&r.cuts);
+        cuts.extend(r.cuts.iter().map(|c| r.trimmed_cut(c)));
     }
     if let Clearance::Undecided { between } = walls_apart_cut(region, d, reach, &cuts) {
         return Err(TaperError::Unsupported(TaperUnsupported::Undecided {
@@ -398,6 +405,10 @@ impl Build<'_> {
     /// the one plane through the joint and the two moved ends, which holds
     /// both walls' end rulings (the pin's straight pieces between the moved ends where its
     /// corner curves are all shorter than its tolerance, `add_corner`, B632).
+    ///
+    /// Where a drafted wall's crossed corners all meet lines, and the curve each pair meets in
+    /// is proved, the wall is not ruled: it keeps its drafted surface and is trimmed by that
+    /// curve ([`Self::sections`], row `PF8846`).
     ///
     /// Any other sharp corner is refused by name ([`TaperUnsupported::Seam`]).
     fn plan_ring(
@@ -666,7 +677,7 @@ impl Build<'_> {
                 return Err(refusal.clone());
             }
         }
-        Ok(Ring {
+        let mut ring = Ring {
             in_loop,
             segs: segs.to_vec(),
             tops,
@@ -675,7 +686,10 @@ impl Build<'_> {
             fills,
             walls,
             cuts,
-        })
+            sections: vec![None; n],
+        };
+        ring.sections = self.sections(&ring, (budget, stop))?;
+        Ok(ring)
     }
 
     /// At a gap (the moved segments part) at the joint `p`, the segments' tangents there
@@ -1076,7 +1090,10 @@ impl Build<'_> {
             };
             let b = self.w.vertex(self.place.at(s.end(), 0.0))?;
             let t = self.w.vertex(self.place.at(q, h))?;
-            let seam = self.w.line(b, t)?;
+            let seam = match ring.sections.get(k).and_then(Option::as_ref) {
+                Some(section) => self.section_edge(section, b, t)?,
+                None => self.w.line(b, t)?,
+            };
             let fill = ring.fills.get(k).copied().flatten();
             let (t_out, seam_out) = if let Some(one @ (Fill::Chord | Fill::Round)) = fill {
                 let to = self.w.vertex(self.place.at(o, h))?;
@@ -1116,50 +1133,45 @@ impl Build<'_> {
                 return Err(defect());
             };
             let (f, lo, hi) = if let Some((w, rule)) = wall {
-                self.draft_face(&w, rule, [b0, b1, t0, t1], [s0, s1])?
+                let sections = [prev, k].map(|j| ring.sections.get(j).and_then(Option::as_ref));
+                self.draft_face(&w, rule, [b0, b1, t0, t1], [s0, s1], sections)?
             } else {
-                let (carrier, upper_seg) = match *s {
-                    Segment::Line { start, end } => {
-                        let nrm = left(end - start).ok_or_else(defect)?;
-                        (
-                            PieceCarrier::Line {
-                                normal: nrm,
-                                offset: nrm.x * start.x + nrm.y * start.y,
-                            },
-                            Segment::line(q0, q1),
-                        )
-                    }
+                let (surface, upper_seg) = match *s {
+                    Segment::Line { .. } => (
+                        Surface::Plane(self.place.line_plane(s, self.slope)?),
+                        Segment::line(q0, q1),
+                    ),
                     Segment::Arc {
                         centre,
                         start,
                         end,
                         sense,
-                    } => (
-                        PieceCarrier::Circle {
-                            centre,
-                            radius: 0.5
-                                * (fmath::hypot(start.x - centre.x, start.y - centre.y)
-                                    + fmath::hypot(end.x - centre.x, end.y - centre.y)),
-                            sense,
-                        },
-                        Segment::arc(centre, q0, q1, sense),
-                    ),
+                    } => {
+                        let radius = 0.5
+                            * (fmath::hypot(start.x - centre.x, start.y - centre.y)
+                                + fmath::hypot(end.x - centre.x, end.y - centre.y));
+                        let piece = PlanPiece {
+                            source: at(k),
+                            base: Some(*s),
+                            carrier: PieceCarrier::Circle {
+                                centre,
+                                radius,
+                                sense,
+                            },
+                            end: Some(JointPlan {
+                                kind: Joint::Lines,
+                                at: s.end(),
+                            }),
+                        };
+                        let upper = Segment::arc(centre, q0, q1, sense);
+                        (self.wall(&piece)?.surface(), upper)
+                    }
                     _ => return Err(defect()),
                 };
-                let piece = PlanPiece {
-                    source: at(k),
-                    base: Some(*s),
-                    carrier,
-                    end: Some(JointPlan {
-                        kind: Joint::Lines,
-                        at: s.end(),
-                    }),
-                };
-                let surface = self.wall(&piece)?;
                 let lo = self.rim(s, 0.0, [b0, b1], at(k))?;
                 let hi = self.rim(&upper_seg, h, [t0, t1], at(k))?;
                 let uses = vec![lo, s1, (hi.0, hi.1.reversed()), (s0.0, s0.1.reversed())];
-                (self.face(surface.surface(), uses)?, lo, hi)
+                (self.face(surface, uses)?, lo, hi)
             };
             faces.push(f);
             bottom.push(lo);
@@ -1281,11 +1293,18 @@ impl Build<'_> {
         rule: Option<Extent1d>,
         [b0, b1, t0, t1]: [VertexId; 4],
         [s0, s1]: [Use; 2],
+        [c0, c1]: [Option<&Section>; 2],
     ) -> Result<(FaceId, Use, Use), TaperError> {
         let h = self.h_top;
         let along = wall.along();
         let (u0, u1) = (along.min(), along.max());
         let (bottom_row, top_row) = wall.rows()?;
+        // a wall trimmed by its neighbours is its drafted self: only its top rim is cut
+        let (rule, over) = if c0.is_some() || c1.is_some() {
+            (None, rule.unwrap_or(along))
+        } else {
+            (rule, along)
+        };
         // an arc's rows are always ruled (made only at a closing corner)
         let rule = match wall {
             Wall::Rows { .. } => Some(rule.unwrap_or(along)),
@@ -1325,25 +1344,29 @@ impl Build<'_> {
         );
         // `u` runs along the loop when the span ascends, against it when it descends.
         let ascending = self.place.g > 0.0;
-        let ([bu0, bu1], [tu0, tu1], [left_seam, right_seam]) = if ascending {
-            ([b0, b1], [t0, t1], [s0, s1])
+        let ([bu0, bu1], [tu0, tu1], [left_seam, right_seam], [left_cut, right_cut]) = if ascending
+        {
+            ([b0, b1], [t0, t1], [s0, s1], [c0, c1])
         } else {
-            ([b1, b0], [t1, t0], [s1, s0])
+            ([b1, b0], [t1, t0], [s1, s0], [c1, c0])
         };
         let lo = self.w.edge(bottom_curve, along, [bu0, bu1])?;
-        let hi = self.w.edge(top_curve, along, [tu0, tu1])?;
+        let hi = self.w.edge(top_curve, over, [tu0, tu1])?;
         let unit = Extent1d::new(0.0, 1.0).ok_or(Defect::Interval)?;
         // A seam's line runs from its lower vertex id to its higher: up when the use from
         // base to top is forward.
-        let seam = |(e, up): (EdgeId, Sense), u: f64, sense: Sense, w: [f64; 2]| {
-            if w[0] != w[1] {
-                on_ruling(e, sense, u, h, up == Sense::Forward, w)
-            } else if up == Sense::Forward {
-                on_line(e, sense, Point2::new(u, 0.0), Vec2::new(0.0, h), unit)
-            } else {
-                on_line(e, sense, Point2::new(u, h), Vec2::new(0.0, -h), unit)
-            }
-        };
+        let seam =
+            |(e, up): (EdgeId, Sense), u: f64, sense: Sense, w: [f64; 2], cut: Option<&Section>| {
+                if let Some(section) = cut {
+                    Ok(section.on_wall(e, sense))
+                } else if w[0] != w[1] {
+                    on_ruling(e, sense, u, h, up == Sense::Forward, w)
+                } else if up == Sense::Forward {
+                    on_line(e, sense, Point2::new(u, 0.0), Vec2::new(0.0, h), unit)
+                } else {
+                    on_line(e, sense, Point2::new(u, h), Vec2::new(0.0, -h), unit)
+                }
+            };
         // A drafted wall's rims are its net's rows, which stand off its definition by up to
         // the net's bound (4.4e-6 mm at the top of four cubics drafted 5 degrees over 10,
         // PF2371), so its rim uses carry that bound (01 §2.1: `None` on a use is exact).
@@ -1364,15 +1387,15 @@ impl Build<'_> {
                 Vec2::new(1.0, 0.0),
                 along,
             )?,
-            seam(right_seam, u1, right_seam.1, w1)?,
+            seam(right_seam, u1, right_seam.1, w1, right_cut)?,
             on_line(
                 hi,
                 Sense::Reversed,
                 Point2::new(0.0, h),
                 Vec2::new(1.0, 0.0),
-                along,
+                over,
             )?,
-            seam(left_seam, u0, left_seam.1.reversed(), w0)?,
+            seam(left_seam, u0, left_seam.1.reversed(), w0, left_cut)?,
         ];
         for k in [0, 2] {
             if let Some(u) = uses.get_mut(k) {

@@ -1661,6 +1661,19 @@ pub enum CornerCut {
         /// Where the next moved curve is cut.
         start: f64,
     },
+    /// The moved segments cross, and at every height up to the full offset the two walls'
+    /// sections are cut where the segments moved to that height cross, the crossings one
+    /// curve from the joint that climbs all the way (the caller's to prove,
+    /// [`moved_crossing`]): each wall is
+    /// its segment's own, trimmed by its neighbour (row `PF8846`). Every section of either is
+    /// then part of its segment moved to that height, so it lies in the uncut wall's
+    /// enclosure, keeps its segment's tangents, and starts or ends at the crossing: in the
+    /// corner's cell the two sections and the joint between them are one path monotone
+    /// along the cell's direction, which meets itself nowhere.
+    Trimmed {
+        /// The segment ending at the joint.
+        at: SegmentRef,
+    },
     /// The moved segments part: each wall is its segment's own, and the gap between their
     /// moved ends is closed by the two walls' tangent planes, which meet at `meet` at the
     /// full offset (the meet of the moved end tangents).
@@ -1675,7 +1688,7 @@ pub enum CornerCut {
 impl CornerCut {
     const fn at(&self) -> SegmentRef {
         match *self {
-            Self::Closing { at, .. } | Self::Gap { at, .. } => at,
+            Self::Closing { at, .. } | Self::Trimmed { at } | Self::Gap { at, .. } => at,
         }
     }
 }
@@ -1734,6 +1747,87 @@ fn corner_cell(slots: &[Slot], a: usize, c: usize) -> Option<Cell> {
         len *= 0.5;
     }
     None
+}
+
+/// A curve's one crossing with a line as both are moved ([`moved_crossing`]), over the range
+/// asked.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MovedCrossing {
+    /// A lower bound of the sine of the angle between the two.
+    pub sine: f64,
+    /// A lower bound of the length of the curve's derivative by its parameter over `[0, 1]`.
+    pub speed: f64,
+}
+
+/// The pieces a curve's tangents are enclosed over in [`moved_crossing`].
+const SINE_PIECES: u32 = 16;
+
+/// A sharp corner of `curve` and `line` whose moved segments cross ([`CornerCut::Trimmed`], row
+/// `PF8846`): the proof that they cross at every offset from 0 to `offset` (to the left of both)
+/// exactly once over `curve`'s parameters from the joint to `past`, given that no offset of
+/// `curve` there folds. `from_start`: the joint is `curve`'s start. `None` where it is not
+/// proved.
+///
+/// The height of the moved curve's point over the moved line, `n . (p(s) - joint) + d (n . n(s) - 1)`
+/// (`n` the line's left normal, `n(s)` the curve's, `d` the offset), is on the outer side at the
+/// joint for every `d` but 0, since the two tangents differ. Its derivative along the moved curve,
+/// by arc length, is the sine, of one sign over the whole range; and at `past` it is on the inner
+/// side for 0 and for `offset`, so, linear in `d`, for all between. A point of the moved curve
+/// `e` off the moved line therefore lies within `e / sine` of the crossing, along the curve.
+#[must_use]
+pub fn moved_crossing(
+    curve: &Segment,
+    from_start: bool,
+    past: f64,
+    line: &Segment,
+    offset: f64,
+) -> Option<MovedCrossing> {
+    let joint = if from_start {
+        curve.start()
+    } else {
+        curve.end()
+    };
+    let beside = if from_start { line.end() } else { line.start() };
+    let from = if from_start { 0.0 } else { 1.0 };
+    let inside = (0.0..=1.0).contains(&past) && past != from;
+    if !matches!(line, Segment::Line { .. }) || joint != beside || !inside || offset == 0.0 {
+        return None;
+    }
+    let param = Param::of(curve);
+    let along = IP::exact(line.end()).sub(IP::exact(line.start()));
+    let normal = along.perp().scale(Iv::exact(1.0).div(along.norm2().sqrt()));
+    // inward, the height over the line goes to the offset's side
+    let side = Iv::exact(offset.signum());
+    let inward = side * Iv::exact(if from_start { 1.0 } else { -1.0 });
+    let (mut least, mut speed) = (f64::INFINITY, f64::INFINITY);
+    for k in 0..SINE_PIECES {
+        let at = |k: u32| from + (past - from) * f64::from(k) / f64::from(SINE_PIECES);
+        let (a, b) = (
+            at(k),
+            if k + 1 == SINE_PIECES {
+                past
+            } else {
+                at(k + 1)
+            },
+        );
+        let d = param.deriv(Iv(Ivl::new(a.min(b), a.max(b))));
+        let length = d.norm2().sqrt();
+        speed = speed.min(length.0.lo);
+        let sine = (inward * normal.dot(d)).div(length);
+        least = least.min(sine.0.lo);
+    }
+    if !(least > 0.0 && least.is_finite() && speed > 0.0) {
+        return None;
+    }
+    let s = Iv::exact(past);
+    let d = param.deriv(s);
+    let turned = normal.dot(d.perp()).div(d.norm2().sqrt()) - Iv::exact(1.0);
+    let still = normal.dot(param.point(s).sub(IP::exact(joint)));
+    let moved = still + Iv::exact(offset) * turned;
+    let within = [still, moved]
+        .iter()
+        .all(|&x| (side * x).pos() == Verdict::Yes);
+    within.then_some(MovedCrossing { sine: least, speed })
 }
 
 /// Whether every segment of `region`, each point `p` moved to `p + v offset n(p)` for `v`
@@ -1881,6 +1975,8 @@ pub fn walls_apart_cut(region: &Region, offset: f64, reach: f64, cuts: &[CornerC
                     }
                 }
             }
+            // each wall whole: no ruled range to read
+            CornerCut::Trimmed { .. } => {}
             CornerCut::Gap { meet, .. } => {
                 let (Some(sa), Some(sc)) = (slots.get(a), slots.get(c)) else {
                     return Clearance::Undecided {
@@ -2323,6 +2419,29 @@ pub fn conic_share_lift(w: f64) -> (f64, f64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The arch over a line, cut at both ends: the least sine between them is the one at the far
+    /// end of the range, and a range past the arch's top, the wrong side or a line that is not at
+    /// the joint proves nothing.
+    #[test]
+    fn a_moved_arch_crosses_its_moved_base_once() {
+        let p = Point2::new;
+        let arch = Segment::cubic(p(8.0, 0.0), p(6.0, 4.0), p(2.0, 4.0), p(0.0, 0.0));
+        let base = Segment::line(p(0.0, 0.0), p(8.0, 0.0));
+        let d = arch.derivative_at(0.2);
+        let want = d.y / d.length();
+        for (from_start, past) in [(true, 0.2), (false, 0.8)] {
+            let s = moved_crossing(&arch, from_start, past, &base, 0.4).unwrap();
+            assert!(s.sine <= want && s.sine > want - 0.05, "{s:?} {want}");
+            assert!(s.speed <= d.length() && s.speed > d.length() - 1.0, "{s:?}");
+        }
+        assert_eq!(moved_crossing(&arch, true, 0.7, &base, 0.4), None);
+        assert_eq!(moved_crossing(&arch, true, 0.2, &base, -0.4), None);
+        // the moved arch is still outside the moved line at 0.01
+        assert_eq!(moved_crossing(&arch, true, 0.01, &base, 0.4), None);
+        let off = Segment::line(p(0.0, 0.0), p(8.0, 1.0));
+        assert_eq!(moved_crossing(&arch, true, 0.2, &off, 0.4), None);
+    }
 
     /// A piece of a curve is enclosed as tightly 4 m from the origin as at it: the box's width is
     /// the curve's own, not the distance times the range (PF7039).
