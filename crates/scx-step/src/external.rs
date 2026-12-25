@@ -84,7 +84,7 @@ pub const MAX_EXTERNAL_TEXT: usize = 1 << 24;
 /// A file outside this one that a part refers to. Its texts are the file's own, unchanged.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ExternalFile {
-    /// The `DOCUMENT_FILE` (entity id).
+    /// The `DOCUMENT_FILE`, or a `DOCUMENT` or `DOCUMENT_WITH_CLASS` that is located (entity id).
     pub document: u64,
     /// The document's own id, which often repeats the name.
     pub id: String,

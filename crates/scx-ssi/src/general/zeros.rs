@@ -2326,8 +2326,8 @@ impl<R: Rules> Cell<'_, R> {
 /// - at `-d` and `d` the field is past `d D0 - d^2 M / 2 - a > e W^k` and of opposite signs, so
 ///   the exact field has a zero between, at every place along the edge.
 ///
-/// The zero is at a fixed place along the edge: in space it lies on the line across the edge
-/// there, and no claim is made that the plane across the curve holds no other.
+/// The zero is at a fixed place along the edge, and no claim is made that the plane across the
+/// curve there holds no other.
 ///
 /// Past the edge a Bernstein polynomial of degree `n` is within `(1 + 2 d)^n` of its largest
 /// coefficient, which `M` and `W^k` are widened by. `d` is four times the least the errors ask.

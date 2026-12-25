@@ -41,8 +41,8 @@
 //! edge it shares with the rest convex along its whole length, with something of the body
 //! left beside it. Its deletion fills it from its neighbours, so `A` holds the body, and the
 //! same identity and joins hold: the concave edges are `B`'s convex ones, the convex rim is
-//! where `A`'s moved faces meet `B`'s moved walls. A notch whose deletion refuses declines
-//! the split, as a through feature does. The pin's merge builds such a body with the notch's
+//! where `A`'s moved faces meet `B`'s moved walls. A notch whose deletion refuses
+//! stays in `A`, as a through feature does. The pin's merge builds such a body with the notch's
 //! back wall inset ended at the round's step under the opening, a wall thinner than asked
 //! there (docs/12 `shell-notch-wall-ends-at-step`); the split carries it up to the opening.
 //! A hollow round (a cylinder with its material outside) tangent to a notch's wall is of the
@@ -279,8 +279,8 @@ fn hollow_round(face: Face<'_>) -> bool {
 /// two or more faces joined by edges concave along their whole length, or tangent along it to a
 /// hollow round, every edge it shares
 /// with the rest of the body convex along its whole length, with something of the body left
-/// beside it. Each is a feature that leaves the body across several faces, so a deletion that
-/// refuses declines the split (as a through feature's), but for one a tangent edge joins.
+/// beside it. Each is a feature that leaves the body across several faces, so one
+/// whose deletion refuses stays in `A` (as a through feature does).
 fn notches(body: &Brep, taken: &BTreeSet<FaceId>, cx: &Cx<'_>) -> Vec<Feature> {
     let mut budget = Budget::unlimited();
     // Each edge's side, asked once; `None` where it is not read. Convex bounds a notch, concave

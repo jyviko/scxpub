@@ -919,7 +919,7 @@ point spline_f2_20_nurbs
 
 point drafted_f2_9
   note Arc nose tilted 5 deg, Fillet2 9: scx refuses (the one-face nose); the pin (0711cd35e3) builds the end on the continued cylinder, 6.16 under the intended body. Intended (tangent-plane end): 133729.367626.
-  row PF6137
+  row PF8732
   mode sample
   param fillet1 full
   param fillet1_r 5.0
@@ -936,7 +936,7 @@ point drafted_f2_9
 
 point drafted_f2_9_nurbs
   note NURBS twin of drafted_f2_9: the final operation's inputs exact NURBS first. scx blend_finish, the pin BlendFailed. Should build drafted_f2_9's intended body, 133729.367626 (the nose's tangent-plane end).
-  row PF6137
+  row PF8732
   mode sample
   param fillet1 full
   param fillet1_r 5.0
@@ -954,7 +954,7 @@ point drafted_f2_9_nurbs
 
 point drafted_f2_12
   note Arc nose tilted 5 deg, Fillet2 12: scx refuses (the one-face nose). Intended (tangent-plane end): 133463.158902.
-  row PF6137
+  row PF8732
   mode sample
   param fillet1 full
   param fillet1_r 5.0
@@ -986,7 +986,7 @@ point drafted_f2_12_nurbs
 
 point drafted_f2_20
   note Arc nose tilted 5 deg, Fillet2 20: scx refuses (the one-face nose). Intended (tangent-plane end): 132390.700911.
-  row PF6137
+  row PF8732
   mode sample
   param fillet1 full
   param fillet1_r 5.0

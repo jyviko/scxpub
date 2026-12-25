@@ -93,7 +93,8 @@ const MAX_DEPTH: usize = 64;
 /// The most parts of one complex instance.
 const MAX_COMPLEX_PARTS: usize = 64;
 
-/// The memory a parse takes at its peak, per byte of text, at most.
+/// What a parse's memory is estimated at before it starts, per byte of text: at its peak, for the
+/// data. No limit an allocator is held to.
 ///
 /// A text of nothing but short parameters comes closest: `Lexer::push` keeps the storage of its
 /// lists within this. A HEADER can take more, its records not being counted: of nothing but
@@ -121,7 +122,8 @@ pub struct Limits {
     pub records: usize,
     /// The most parameters, header and data, at every depth.
     pub params: usize,
-    /// The memory the caller can spare for the reading, in bytes: a text whose reading would
+    /// The memory the caller can spare for the reading, in bytes, held against an estimate made
+    /// before the parse ([`PEAK_PER_BYTE`]) and not while it runs: a text whose reading would
     /// take more ([`PEAK_PER_BYTE`] times its length) is refused before anything is read.
     pub memory: usize,
 }

@@ -84,7 +84,7 @@ point saved_rule_nurbs
 
 point near_cusp
   note Failure: at sag 4 (corner angle 2.8 deg) scx refuses, loft_walls_cross. Its wall holds the asked angle all along the square's bent sides, and so built its two walls at a corner pass through each other just above the square: this wall's limit, not a proof that no wall holds the angle there. The pin builds 21135.135311, its walls up to 66 deg off the angle (PF6128).
-  row PF6128
+  row PF8730
   mode sample
   param a0 15.0
   param a1 30.0
@@ -107,7 +107,7 @@ point near_cusp
 
 point near_cusp_nurbs
   note NURBS twin of near_cusp: Failure: at sag 4 (corner angle 2.8 deg) scx refuses, loft_walls_cross. Its wall holds the asked angle all along the square's bent sides, and so built its two walls at a corner pass through each other just above the square: this wall's limit, not a proof that no wall holds the angle there. The pin builds 21135.135311, its walls up to 66 deg off the angle (PF6128).
-  row PF6128
+  row PF8730
   mode sample
   param a0 15.0
   param a1 30.0
@@ -130,7 +130,7 @@ point near_cusp_nurbs
 
 point near_cusp_seams
   note Sag 4 with the seams: both refuse (scx at the loft, loft_walls_cross, as at near_cusp; the pin at the round, TooLarge).
-  row PF6128
+  row PF8730
   mode sample
   param a0 15.0
   param a1 30.0
@@ -759,7 +759,7 @@ point limited_sag2_nurbs
 
 point limited_near_cusp
   note Failure: the swell limited at sag 4: scx refuses, loft_walls_cross, as at near_cusp: the walls that hold the asked angle cross at the corners before any limit is applied; this wall's limit. The pin has no limit and builds 21135.135311, its walls up to 66 deg off the angle (PF6128).
-  row PF6128
+  row PF8730
   mode sample
   param a0 15.0
   param a1 30.0
@@ -782,7 +782,7 @@ point limited_near_cusp
 
 point limited_near_cusp_nurbs
   note NURBS twin of limited_near_cusp: Failure: the swell limited at sag 4: scx refuses, loft_walls_cross, as at near_cusp: the walls that hold the asked angle cross at the corners before any limit is applied; this wall's limit. The pin has no limit and builds 21135.135311, its walls up to 66 deg off the angle (PF6128).
-  row PF6128
+  row PF8730
   mode sample
   param a0 15.0
   param a1 30.0
