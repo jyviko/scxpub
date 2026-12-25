@@ -7,7 +7,10 @@ there, `turn::traced_mitre`; its end then within reach of both shared rails) is 
 pin's `TraceCurve` (steps from `100 tol`, shortened and lengthened by 1.5, each point refined
 onto both nets in the plane across the previous tangent) and each span taken by the pin's span
 test (its tangent turn within 30 degrees, five Hermite samples within the resolution's
-approximation tolerance of both nets). Where the nets meet nearly tangent at the side point (a
+approximation tolerance of both nets). Beyond the pin (row PF8590), each sample
+also lies within twice that of the line the nets cross in, read off their tangent planes, but on the way into the touch at the rails' crossing: at a
+corner a few degrees wide a curve within the tolerance of both nets may stand twenty times as far
+from their crossing, and the rounds then cross beside the rib. Where the nets meet nearly tangent at the side point (a
 crease's chamfers, `creased_island`: their normals 6e-5 to 7e-4 rad apart there) the march
 (`rib_march`, which takes normals under a thousandth of a radian as touching) declines and the
 intersector refuses, while the pin's trace, whose threshold is its rounding (`EFF_ZERO_RAD`),

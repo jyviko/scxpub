@@ -246,6 +246,7 @@ mod mixed_vertices;
 mod mixed_wrap;
 mod moved;
 mod moved_plate_round;
+mod narrow_corner_base;
 mod narrow_end_round;
 mod narrow_wall_strip;
 mod narrowing_top_chain;
