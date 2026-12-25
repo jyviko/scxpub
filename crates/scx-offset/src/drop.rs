@@ -55,12 +55,13 @@ use scx_num::units::Length;
 use scx_surface::blend::Section;
 use scx_surface::{Definition, Surface, collapses_everywhere};
 
-use crate::blends::{PIN_TANGENCY_DEG, rail_normal, round_radius, rules};
+use crate::blends::{PIN_TANGENCY_DEG, rail_normal, rules};
 use crate::capped::RunOn;
 use crate::error::{OffsetError, OffsetSurfaceError, OffsetUnsupported, Part, ShellWhy};
 use crate::faces::offsets_by;
 use crate::join::{Join, Offset, offset_body_by};
 use crate::landing::Choose;
+use crate::round_left::Left;
 use crate::shell::{Shelled, by_boolean, decided, wall};
 use crate::surface::offset_over;
 
@@ -241,8 +242,10 @@ fn whole(
         Surface::Procedural(p) => match p.definition() {
             Definition::Blend(b) => {
                 let blend = b.base().blend();
+                // one not decided is kept, and refused by name where it is made again
                 Ok(matches!(blend.section(), Section::Circle)
-                    && round_radius(surface, b, along.mm()).is_some_and(|r| r <= 0.0))
+                    && Left::of_round(surface, b, along.mm())
+                        .is_some_and(|left| left.radius(0.0, tol) == Some(0.0)))
             }
             Definition::Revolution(_) => everywhere(surface, along, tol, budget, stop),
             _ => Ok(false),

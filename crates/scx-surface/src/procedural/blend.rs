@@ -480,6 +480,14 @@ impl BlendSurface {
         crate::edit::length_scale(&self.place)
     }
 
+    /// The least and the greatest [`BlendSurface::scale`] may be: equal where the placement
+    /// states its scale (a map along the axes) or keeps sizes; apart by the roundings it is
+    /// read within where the scale is composed with a turn.
+    #[must_use]
+    pub fn scale_bounds(&self) -> Option<[f64; 2]> {
+        crate::edit::length_scale_bounds(&self.place)
+    }
+
     /// The closed form this face's net keeps as its definition, placed as the net is: a held
     /// chamfer's on two lines ([`crate::blend::Blend::kept`], row `PF5146`, the pin's
     /// `Surface::set_exact_round` from `fillet_exact::keep_circle_chord`). `None` for every

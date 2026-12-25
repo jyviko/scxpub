@@ -228,6 +228,42 @@ fn a_round_scaled_about_any_centre_or_turned_is_still_its_faces_round() {
     all_right(found);
 }
 
+/// A wall of the very radius the round shows leaves its edge sharp, also where the scale is
+/// composed with a turn and so known only to its rounding (1281Q). The volume is the half
+/// frustum's inside its two moved faces, a circle's segment integrated over the height.
+#[test]
+fn a_wall_of_the_scaled_rounds_radius_leaves_a_sharp_edge() {
+    const SHARP: f64 = 2_385.754_433_657;
+    let b = round(1.0);
+    let turn =
+        Affine::rotation(Point3::new(1.0, 2.0, 3.0), Vec3::new(1.0, -2.0, 0.5), 0.7).unwrap();
+    let turned = mapped(&b, &turn);
+    let mut found = Vec::new();
+    for (what, whole, k) in [
+        ("as made", &b, 1.0),
+        ("scaled", &b, 1.4),
+        ("turned, scaled", &turned, 1.4),
+        ("turned, scaled", &turned, 1.1),
+        ("turned, mirrored", &turned, -1.4),
+    ] {
+        let s = scaled(whole, k, [2., 3., 4.]);
+        let k = k.abs();
+        let bad = match offset(&s, &three(&s), -k) {
+            Err(e) => Some(format!("{e:?}")),
+            Ok(o) => {
+                let v = vol(&o) / (k * k * k);
+                let report = with_cx(|cx| scx_check::check(&o, cx, Scope::Full).unwrap());
+                let round = |s: &Surface| matches!(s, Surface::Procedural(_));
+                let left = o.faces().filter(|f| round(f.surface())).count();
+                let ok = (v - SHARP).abs() < 1e-6 && left == 0 && report.list.is_empty();
+                (!ok).then(|| format!("volume {v}, {left} rounds, {report:?}"))
+            }
+        };
+        found.push((format!("{what} {k}"), bad));
+    }
+    all_right(found);
+}
+
 /// The scaled body against the same body made at that size: the plane alone moved (the round
 /// follows at its own radius), and the round alone (made again at the new one).
 #[test]
