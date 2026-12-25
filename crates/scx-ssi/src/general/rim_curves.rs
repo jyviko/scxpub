@@ -1400,11 +1400,7 @@ impl Pair<'_> {
                 if !on_branch(at.point, &line.branches, tol, budget, stop)? {
                     return Err(Cut::Undecided);
                 }
-                let owed = line.owed;
                 joined_on(&mut out, line);
-                if let Some(kind) = owed {
-                    out.owe(kind);
-                }
             }
         }
         out.by_fits = by_fits;
@@ -2216,8 +2212,12 @@ pub(super) fn strip_foot(
     (f.gap + f.rate * off + bend * off * off / 2.0 <= tol).then_some((t, off))
 }
 
-/// `out` with the curves of `more` after its own, their nodes after its nodes, and what those owe.
+/// `out` with the curves of `more` after its own, their nodes after its nodes, and what those owe:
+/// every debt of the march that made them, beside `out`'s own.
 fn joined_on(out: &mut Traced, more: Traced) {
+    for kind in more.owed.into_iter().chain(more.also) {
+        out.owe(kind);
+    }
     let at = out.nodes.len();
     out.branches.extend(more.branches.into_iter().map(|mut b| {
         if let Ends::Open { start, end } = &mut b.ends {
@@ -2565,6 +2565,44 @@ mod once_tests {
     use super::*;
 
     const TOL: f64 = 1e-6;
+
+    /// A march's debts go with its curves to the answer they join, each beside what the answer
+    /// owes already, where no strip or node says them again.
+    #[test]
+    fn a_joined_march_s_debts_are_all_told() {
+        let mut out = Traced {
+            owed: Some(Owed::BoundaryCurve),
+            ..Traced::default()
+        };
+        let march = Traced {
+            owed: Some(Owed::TraceOnFoundCurve),
+            found_end: true,
+            ..Traced::default()
+        };
+        joined_on(&mut out, march.clone());
+        let told = |t: &Traced| {
+            let mut all: Vec<Owed> = t.debts().collect();
+            all.sort_unstable();
+            all
+        };
+        let mut want = vec![
+            Owed::BoundaryCurve,
+            Owed::TraceOnFoundCurve,
+            Owed::FoundCurveEnd,
+        ];
+        want.sort_unstable();
+        assert_eq!(told(&out), want);
+
+        // what stands in `also` goes along too
+        let more = Traced {
+            also: vec![Owed::RimStripWidth],
+            ..march
+        };
+        joined_on(&mut out, more);
+        want.push(Owed::RimStripWidth);
+        want.sort_unstable();
+        assert_eq!(told(&out), want);
+    }
 
     /// The patch of degree `d` along u (simple inner knots a unit apart) and of degree 1 along
     /// `y`, whose `n` rows of control points are at `[x, z] = at(i, y)` on the two ends of `y`.
