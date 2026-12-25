@@ -34,7 +34,7 @@
 
 use std::sync::Arc;
 
-use scx_brep::{Brep, EdgeId, FaceId, UvSide, VertexId};
+use scx_brep::{Brep, FaceId, UvSide, VertexId};
 use scx_curve::{Circle, Curve, CurveError};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Owed;
@@ -55,6 +55,7 @@ use super::{
     pole_sphere, rounding, surface_err, up,
 };
 use crate::chain::curve_of;
+use crate::pieces::EdgePieces;
 use crate::{Run, TraceError};
 
 mod focal;
@@ -106,7 +107,7 @@ pub(super) fn turned(
     }
 
     // the great circle, from the edge's start to its end, its middle at half a turn
-    let Some(edge) = ask.body.edge(ask.edge) else {
+    let Some(vs) = ask.edge.vertices(ask.body) else {
         return Ok(None);
     };
     let mid = still.towards(ask.blend.spine().point(ask.tm));
@@ -115,9 +116,9 @@ pub(super) fn turned(
     // run square to the circle's plane: the circle ends where each such rim edge crosses
     // that plane ([`rim_crossing`]), not at the vertex turned square to the axis. Where no
     // rim edge crosses it on the ball, the vertex as before (and [`on_rim`] decides).
-    let mut at = [edge.start(), edge.end()].map(scx_brep::Vertex::point);
+    let mut at = vs.map(scx_brep::Vertex::point);
     if focal {
-        for (slot, v) in at.iter_mut().zip([edge.start().id(), edge.end().id()]) {
+        for (slot, v) in at.iter_mut().zip(vs.map(scx_brep::Vertex::id)) {
             if let Some(x) = rim_crossing(ask, k, v, (c, axis, r), budget)? {
                 *slot = x;
             }
@@ -170,7 +171,7 @@ pub(super) fn turned(
         bound = bound.max((p - foot.1).length());
         scale = scale.max(p.to_vec().length());
     }
-    for (v, t) in [edge.start(), edge.end()].into_iter().zip(lims) {
+    for (v, t) in vs.into_iter().zip(lims) {
         if !on_rim(ask, k, v.id(), spine.point(t), budget, stop)? {
             return Ok(None);
         }
@@ -255,10 +256,9 @@ pub(super) fn lune(
     if !(off_axis(o0, d0) <= ask.tol && off_axis(o1, d1) <= ask.tol) {
         return Ok(None);
     }
-    let Some(edge) = ask.body.edge(ask.edge) else {
+    let Some(vs) = ask.edge.vertices(ask.body) else {
         return Ok(None);
     };
-    let vs = [edge.start(), edge.end()];
     let mid_pt = ask.blend.spine().point(ask.tm);
     // the bisecting plane that holds the edge
     let on_plane = |m: Vec3| {
@@ -589,14 +589,14 @@ fn zone(
         return Ok(None);
     };
     let r = r.mm();
-    let Some(edge) = ask.body.edge(ask.edge) else {
+    let (Some(ends), Some(accuracy)) = (ask.edge.vertices(ask.body), ask.edge.accuracy(ask.body))
+    else {
         return Ok(None);
     };
-    let ends = [edge.start(), edge.end()];
     if ends[0].id() == ends[1].id() {
         return Ok(None);
     }
-    let margin = crate::plan::FIT_MARGIN * crate::chain::accuracy(ask.body, edge);
+    let margin = crate::plan::FIT_MARGIN * accuracy;
     let (c, k, named, focal) = match read(ask, true, contacts, budget, stop)? {
         Some(Reading::Partial { k, least }) => {
             let Some(&face) = ask.faces.get(k) else {
@@ -631,11 +631,11 @@ fn zone(
         return Ok(None);
     };
     let spine = ask.blend.spine();
-    let (_, over) = curve_of(ask.body, ask.edge)?;
+    let (_, over) = ask.edge.curve(ask.body)?;
     let mut open = false;
     for (end, (vertex, join)) in ends.iter().zip(ask.joins).enumerate() {
         let v = vertex.point();
-        if join.is_some() || ask.rims.runs_on(vertex.id(), ask.edge) {
+        if join.is_some() || ask.rims.runs_on(vertex.id(), &ask.edge) {
             continue;
         }
         // the edge's unit tangent at this end
@@ -901,7 +901,7 @@ fn by_curvature(
     let r = r.mm();
     // a reading at the ball's contacts (solidcraft #23594) is the station's own: not kept
     let key = Key::of(ask, k).filter(|_| contacts.is_empty());
-    let kept = ask.rims.still_read(ask.edge);
+    let kept = ask.rims.still_read(ask.edge.at_end(0));
     if let (Some(key), Some(kept)) = (&key, kept)
         && kept.key == *key
         && focal::walks_alike(ask, k, &kept.walk, r, budget, stop)?
@@ -922,7 +922,7 @@ fn by_curvature(
             };
             if let Some(key) = key {
                 ask.rims.keep_still(
-                    ask.edge,
+                    ask.edge.at_end(0),
                     Shared {
                         key,
                         reading: reading.clone(),
@@ -938,12 +938,12 @@ fn by_curvature(
 }
 
 /// The question a still ball read by its face's curvature answers, all but the asking
-/// station (row `PF2412`): the edge, the face read and which support it is, both supports'
+/// station (row `PF2412`): the edge or the pair, the face read and which support it is, both supports'
 /// surfaces and sides, the size, the section and the tolerance. Not the seeds or the rails,
 /// which are the station's: they only start the walk's crossings ([`focal::Step`]).
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Key {
-    edge: EdgeId,
+    edges: EdgePieces,
     face: FaceId,
     k: usize,
     supports: [(Surface, Side); 2],
@@ -956,7 +956,7 @@ impl Key {
     /// `ask`'s question of support `k`'s face.
     fn of(ask: &Ask<'_, '_>, k: usize) -> Option<Self> {
         Some(Self {
-            edge: ask.edge,
+            edges: ask.edge.into(),
             face: *ask.faces.get(k)?,
             k,
             supports: ask
@@ -1050,7 +1050,7 @@ fn rim_crossing(
     };
     let vp = vertex.point();
     for e in vertex.edges() {
-        let own = e.id() == ask.edge || !e.fins().any(|f| Some(&f.face) == ask.faces.get(k));
+        let own = ask.edge.covers(e.id()) || !e.fins().any(|f| Some(&f.face) == ask.faces.get(k));
         let (false, Ok((curve, [a, b]))) = (own, curve_of(ask.body, e.id())) else {
             continue;
         };
@@ -1110,7 +1110,7 @@ pub(super) fn on_rim(
         return Ok(false);
     };
     for e in vertex.edges() {
-        let own = e.id() == ask.edge || !e.fins().any(|f| Some(&f.face) == ask.faces.get(k));
+        let own = ask.edge.covers(e.id()) || !e.fins().any(|f| Some(&f.face) == ask.faces.get(k));
         let (false, Ok((curve, [a, b]))) = (own, curve_of(ask.body, e.id())) else {
             continue;
         };
