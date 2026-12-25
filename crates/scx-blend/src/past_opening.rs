@@ -40,7 +40,7 @@
 
 use scx_bodyq::{PointClass, classify_point_under, closest_to_point, face_contains, tight_box};
 use scx_boolean::{BooleanOp, NoItems, Tool, boolean, split};
-use scx_brep::op::{Cx, Done, Report, settle};
+use scx_brep::op::{Cx, Done, NotHonoured, Report, Warning, WarningKind, settle};
 use scx_brep::{Brep, Changes, EdgeId, Entity, FaceId, RegionId, VertexId};
 use scx_curve::{Curve, CurveError};
 use scx_make::{Span, Turn};
@@ -2730,6 +2730,48 @@ fn led_to(
     }
 }
 
+/// What the blend on the filled part `warned` of its edges at a face's far edge (row `PF7858`: the
+/// distance that stops there, or the edge rolled past), said of each pick `found_by` on such an
+/// edge, the far edge named by the piece of it `body` has. One the fill made is not named.
+fn said_of_picks(
+    body: &Brep,
+    warned: &[Warning],
+    found_by: &[(EdgeId, EdgeId)],
+    before: &Changes,
+) -> Vec<Warning> {
+    let own = |on: EdgeId| {
+        body.edges()
+            .map(scx_brep::Edge::id)
+            .find(|&e| before.edges.kept(e).contains(&on))
+    };
+    let mut said = Vec::new();
+    for w in warned {
+        let (Entity::Edge(on), WarningKind::PickNotHonoured { why }) = (w.entity, w.kind) else {
+            continue;
+        };
+        let why = match why {
+            NotHonoured::DistanceStopsAtEdge { edge } => {
+                own(edge).map(|edge| NotHonoured::DistanceStopsAtEdge { edge })
+            }
+            NotHonoured::EdgeRolledPast => Some(why),
+            _ => None,
+        };
+        let Some(why) = why else {
+            continue;
+        };
+        said.extend(
+            found_by
+                .iter()
+                .filter(|(e, _)| *e == on)
+                .map(|&(_, pick)| Warning {
+                    entity: Entity::Edge(pick),
+                    kind: WarningKind::PickNotHonoured { why },
+                }),
+        );
+    }
+    said
+}
+
 /// The rounds `asks` built on the part filled within the columns, the openings cut again.
 #[allow(clippy::too_many_lines)]
 fn built(
@@ -2903,11 +2945,12 @@ fn built(
         size,
         section,
     };
-    // two pieces asked roll past a face's far edge as two edges do; here they are one edge, which
-    // keeps it, and `blend_step` counts the edges of this ask itself
+    // two pieces asked roll past a face's far edge as two edges do, or are left once the request's
+    // feet are decided on each by itself (row PF7858); here they are one edge, which keeps it, and
+    // `blend_step` counts the edges of this ask, and decides their feet, itself
     let whole = BlendOptions {
         edge_overflow: match opts.edge_overflow {
-            EdgeOverflow::KeepGrooveRim => EdgeOverflow::KeepEdges,
+            EdgeOverflow::KeepGrooveRim | EdgeOverflow::FeetDecided => EdgeOverflow::KeepEdges,
             asked => asked,
         },
         ..opts.clone()
@@ -2957,6 +3000,12 @@ fn built(
         Err(_) => return Ok(None),
     };
     let Blended { done, made, .. } = rounded;
+    // what the blend of the whole edge did at a face's far edge is said of every piece asked
+    let said = if parted {
+        said_of_picks(body, &done.report.warnings, &found_by, &before)
+    } else {
+        Vec::new()
+    };
     // a blend that ran onto a side or the top of a column was shaped by it, not by the part
     if clear
         && !untouched(
@@ -3045,7 +3094,12 @@ fn built(
             cx.scratch.owe(Owed::PinRetry, Some(Entity::Face(f.face)));
         }
     }
-    let warnings = settle(&mut out, cx.scratch, mark);
+    let mut warnings = settle(&mut out, cx.scratch, mark);
+    if !said.is_empty() {
+        warnings.extend(said);
+        warnings.sort();
+        warnings.dedup();
+    }
     // the work of the whole route, the judgement before it included: the balance spent
     let report = Report::new(warnings, Vec::new(), Vec::new(), m.used());
     Ok(Some(Blended::new(

@@ -1157,8 +1157,11 @@ pub(crate) fn feet_passed(
             if asked(foot.edge) || !foot.outer && opts.wall_foot == WallFoot::CutUnder {
                 continue;
             }
-            // the pick itself, or the one edge it was joined into with others not asked
-            let own = |x: EdgeId| x == e || !asked(x) && one_curve(body, x, e);
+            // the pick itself, or the one edge it was joined into: with others not asked, or with
+            // another pick that names the blend of both, this one having none of its own (two
+            // pieces parted by an opening, row PF8894)
+            let alone = made.iter().any(|m| m.edge == e);
+            let own = |x: EdgeId| x == e || !(asked(x) && alone) && one_curve(body, x, e);
             // a round names the edge its ball rests on, a chamfer the edge its distance stops at
             let rests = made.iter().any(|m| {
                 own(m.edge)

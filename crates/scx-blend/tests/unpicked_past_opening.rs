@@ -12,8 +12,8 @@
 use core::f64::consts::PI;
 
 use scx_blend::{BlendAsk, BlendOptions, Blended, EdgeOverflow, GeomError, InsertError};
-use scx_brep::op::{Cx, NoTrace, Scratch, Settings, WarningKind};
-use scx_brep::{Brep, Document, EdgeId};
+use scx_brep::op::{Cx, NoTrace, NotHonoured, Scratch, Settings, WarningKind};
+use scx_brep::{Brep, Document, EdgeId, Entity};
 use scx_make::Span;
 use scx_num::budget::Stop;
 use scx_num::cert::Proofs;
@@ -196,60 +196,104 @@ fn both_pieces_are_blended_past_the_bore_wherever_its_seam_lies() {
     }
 }
 
-/// Both pieces picked, a round of 25 deeper than the block's 20: the plain block's own round, which
-/// ends on the front's lower edge, less the bore. On the lower edge the ball stands `sqrt(25^2 -
-/// 5^2)` in from the front, so the section taken is `20 sqrt(600)` less the circle's part from 5 to 25.
-#[test]
-fn a_round_deeper_than_the_front_is_the_plain_blocks_less_the_bore() {
-    let plain = block([0.0; 3], [60.0, 30.0, 20.0]);
-    let bore = leaning_bore(30.0, 20.0, 0.0, 1.0);
-    let body = cut(&plain, &bore);
-    let (r, up) = (25.0_f64, 5.0_f64);
-    let part = 0.5 * (r * r * (0.5 * PI - fmath::asin(up / r)) - up * (r * r - up * up).sqrt());
-    let taken = 60.0 * (20.0 * (r * r - up * up).sqrt() - part);
-    for proofs in MODES {
-        let whole = blended(&plain, &[[14.7, 0.0, 20.0]], round_ask, r, proofs).unwrap();
-        let took = vol(&plain) - vol(&whole.done.body);
-        assert!(
-            (took - taken).abs() < 1e-5,
-            "{proofs:?}: took {took}, not {taken}"
-        );
-        let truth = vol(&cut(&whole.done.body, &bore));
-        let picks = [[14.7, 0.0, 20.0], [45.3, 0.0, 20.0]];
-        let done = blended(&body, &picks, round_ask, r, proofs).unwrap();
-        sound(&format!("{proofs:?}"), &done.done.body);
-        let v = vol(&done.done.body);
-        assert!((v - truth).abs() < 1e-5, "{proofs:?}: {v}, not {truth}");
+/// What a blend of `size` on a square edge takes by the length, wider than one side, `side` wide. Kept
+/// (row `PF7858`, Brett D134), it ends at that side's far edge: a round's ball touches that edge
+/// and the other side, `up` from the corner; a chamfer keeps its distance there. Rolled past, it
+/// is the blend of its size cut off at that edge.
+fn past_side(round: bool, size: f64, side: f64, kept: bool) -> f64 {
+    if !round {
+        return side * if kept { 0.5 * size } else { size - 0.5 * side };
+    }
+    let u = size - side;
+    let up = (size * size - u * u).sqrt();
+    let under = 0.5 * (size * size * fmath::acos(u / size) - u * up);
+    side * if kept { up } else { size } - under
+}
+
+/// The picks said not honoured, with why.
+fn said(done: &Blended) -> Vec<(Entity, NotHonoured)> {
+    let warned = done.done.report.warnings.iter();
+    warned
+        .filter_map(|w| match w.kind {
+            WarningKind::PickNotHonoured { why } => Some((w.entity, why)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// `whole`, 60 long, its edge at y = 0, z = 20 blended wider than a side of `side`, against
+/// [`past_side`] under both settings; then drilled through that edge at some seams and both pieces picked
+/// in either order: the same blend less the bore, and what is said of a pick said of both.
+fn wider_than_a_side(whole: &Brep, side: f64, blends: &[(bool, f64)], foot: Option<[f64; 3]>) {
+    for (lean, seam) in [(20.0, 1.0), (10.0, 0.0)] {
+        let bore = leaning_bore(30.0, lean, 0.0, seam);
+        let body = cut(whole, &bore);
+        for (proofs, &(round, size)) in MODES
+            .into_iter()
+            .flat_map(|p| blends.iter().map(move |b| (p, b)))
+        {
+            let ask = if round {
+                round_ask as Ask
+            } else {
+                chamfer_ask as Ask
+            };
+            for law in [EdgeOverflow::KeepEdges, EdgeOverflow::RollPast] {
+                let case =
+                    format!("{proofs:?} {law:?} round {round} {size}, lean {lean}, seam {seam}");
+                let kept = law == EdgeOverflow::KeepEdges;
+                let picks = [[14.7, 0.0, 20.0], [45.3, 0.0, 20.0]];
+                let plain = blended_past(whole, &picks[..1], ask, size, proofs, law).unwrap();
+                let took = vol(whole) - vol(&plain.done.body);
+                let expected = 60.0 * past_side(round, size, side, kept);
+                assert!(
+                    (took - expected).abs() < 1e-5,
+                    "{case}: took {took}, not {expected}"
+                );
+                let truth = vol(&cut(&plain.done.body, &bore));
+                for picks in [picks, [picks[1], picks[0]]] {
+                    let done = blended_past(&body, &picks, ask, size, proofs, law)
+                        .unwrap_or_else(|e| panic!("{case}: {e:?}"));
+                    sound(&case, &done.done.body);
+                    let v = vol(&done.done.body);
+                    assert!((v - truth).abs() < 1e-5, "{case}: {v}, not {truth}");
+                    // a chamfer's distance stopped at the foot is said, of each piece
+                    let mut expected = Vec::new();
+                    if let Some(foot) = foot.filter(|_| kept && !round) {
+                        let edge = edge_at(&body, foot);
+                        let why = NotHonoured::DistanceStopsAtEdge { edge };
+                        expected.extend(picks.map(|p| (Entity::Edge(edge_at(&body, p)), why)));
+                    }
+                    let said = said(&done);
+                    assert_eq!(said.len(), expected.len(), "{case}: {said:?}");
+                    assert!(
+                        expected.iter().all(|x| said.contains(x)),
+                        "{case}: {said:?}"
+                    );
+                }
+            }
+        }
     }
 }
 
-/// The block with a ridge standing on its top 5 mm behind the edge, both pieces picked, a blend that
-/// reaches past the ridge's foot: the undrilled part's own blend, which runs into the ridge, less
-/// the bore. Before, 6 and 8 were refused as too large.
+/// Both pieces picked, a round of 25 deeper than the block's 20: the plain block's own round, less
+/// the bore. By default it ends on the front's lower edge.
+#[test]
+fn a_round_deeper_than_the_front_is_the_plain_blocks_less_the_bore() {
+    let plain = block([0.0; 3], [60.0, 30.0, 20.0]);
+    wider_than_a_side(&plain, 20.0, &[(true, 25.0)], None);
+}
+
+/// The block with a ridge standing on its top 5 mm behind the edge, both pieces picked, a blend
+/// wider than those 5: the undrilled part's own blend, less the bore. By default it ends at the
+/// ridge's foot. Before, 6 and 8 were refused as too large.
 #[test]
 fn a_blend_into_a_ridge_behind_the_edge_is_the_undrilled_parts_less_the_bore() {
     let whole = union(
         &block([0.0; 3], [60.0, 30.0, 20.0]),
         &block([0.0, 5.0, 19.0], [60.0, 25.0, 11.0]),
     );
-    let bore = leaning_bore(30.0, 20.0, 0.0, 1.0);
-    let body = cut(&whole, &bore);
-    let picks = [[14.7, 0.0, 20.0], [45.3, 0.0, 20.0]];
-    let (round, chamfer) = (round_ask as Ask, chamfer_ask as Ask);
-    for (ask, size) in [(round, 6.0), (round, 12.0), (chamfer, 8.0)] {
-        for proofs in MODES {
-            let plain = blended(&whole, &[[14.7, 0.0, 20.0]], ask, size, proofs).unwrap();
-            let truth = vol(&cut(&plain.done.body, &bore));
-            let done = blended(&body, &picks, ask, size, proofs)
-                .unwrap_or_else(|e| panic!("{proofs:?} {size}: {e:?}"));
-            sound(&format!("{proofs:?} {size}"), &done.done.body);
-            let v = vol(&done.done.body);
-            assert!(
-                (v - truth).abs() < 1e-5,
-                "{proofs:?} {size}: {v}, not {truth}"
-            );
-        }
-    }
+    let blends = [(true, 6.0), (true, 12.0), (false, 8.0)];
+    wider_than_a_side(&whole, 5.0, &blends, Some([30.0, 5.0, 20.0]));
 }
 
 /// The foot of a wall parted by a bore leaning 20 degrees, both pieces picked, the round wider than
@@ -395,7 +439,8 @@ fn a_chip_far_along_a_bore_that_runs_near_the_edge_is_seen() {
             let (case, picks) = (format!("{proofs:?} {xs:?}"), xs.map(|x| [x, 0.0, 0.0]));
             match blended(&chipped, &picks, round_ask, 2.0, proofs) {
                 Err(InsertError::PastPartedEdge { .. }) => panic!("{case}: filled across the chip"),
-                Err(InsertError::Corner { .. }) => {}
+                // the class of the round of one piece at the bore's wall, which it runs along
+                Err(InsertError::Unrolled { .. }) => {}
                 Err(e) => panic!("{case}: {e:?}"),
                 Ok(done) => panic!("{case}: built {}", vol(&done.done.body)),
             }

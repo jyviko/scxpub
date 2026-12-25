@@ -162820,6 +162820,10 @@ the bore. At some places of the bore wall's seam it was refused: `blend_trim` (l
   it; under Sample the Boolean owes its own tags. Where it does not tell, the opening is not clear.
 - **Concave edges too.** At a wall's foot parted by a bore the round of both pieces was refused at most sizes past the bore
   (`geom_overflows_side_edge`, `blend_corner`), or two rounds met in the bore; now it is one round.
+- **With PF7858 (D134).** That row turns the setting of a request of several edges into `FeetDecided` before this route is reached; on the
+  filled part it is read as the one edge's `KeepEdges` again, so the blend ends at a kept far edge, foot or not, as on the undrilled part. What that
+  blend says at the far edge (a chamfer's distance stops there) is said of each piece, and a piece blended with another is not said to roll past. Where the bore
+  breaks the foot itself the request is refused (`blend_too_large`, `blend_into_material`), as before both rows.
 - **Once chosen it is the answer.** A step that gives nothing is refused as `PastPartedEdge` (`blend_past_parted_edge`); a blend too large on
   the filled part is `TooLarge` on the pick, and one running into material is
   `IntoMaterial` there, where the edge and face it meets are the part's own. A blind bore is still not planned and goes the old way.
