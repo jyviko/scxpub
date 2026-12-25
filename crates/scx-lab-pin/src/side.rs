@@ -911,8 +911,9 @@ fn build(
                 if edges.is_empty() {
                     return Err(lab_refusal(i, "lab_no_edges"));
                 }
+                let own = *sizes.get(k).unwrap_or(size);
                 for e in edges {
-                    all.entry(e).or_insert(*sizes.get(k).unwrap_or(size));
+                    all.entry(e).or_insert(own);
                 }
             }
             let (edges, mut each): (Vec<usize>, Vec<f64>) = all.into_iter().unzip();
