@@ -2731,9 +2731,9 @@ fn sampled_knot(
 /// first build: a chamfer's run end at 1.8e-6 left 14283's bore edges with an internal pole).
 /// The feet are joined only where they differ by no more than the rounding of their point
 /// ([`MEET_ROUNDING`]), and not where they already agree to the effective zero
-/// ([`MEET_ZERO`]): such a row is a point as the check reads a side, and moving it gains
-/// nothing while it moves the rails' ends off the feet the trims meet (an elbow's
-/// chamfer that vanishes at its tangent points, at 1.9e-15, lost its trim when it moved).
+/// ([`MEET_ZERO`]): such a row is a point as the check reads a side, and moving it moves the
+/// rails' ends off the feet the trims meet. One that is a point to its coordinates' last places
+/// is stored as exactly one ([`ONE_POINT`], row `PF8632`), on its first foot.
 fn meet_at_ends(knots: &mut [Knot], tolerance: f64, ends: [bool; 2]) {
     let n = knots.len();
     for (i, at) in [(0, ends[0]), (n.wrapping_sub(1), ends[1])] {
@@ -2957,6 +2957,10 @@ const MEET_ZERO: f64 = 1e-12;
 /// ([`meet_at_ends`]).
 const MEET_ROUNDING: f64 = 1024.0 * f64::EPSILON;
 
+/// The last places of a coordinate `x`, per unit of `1 + |x|`: control points within it of one
+/// another in every coordinate are one point ([`meet_within`]).
+const ONE_POINT: f64 = 16.0 * f64::EPSILON;
+
 /// [`meet_at_ends`] on one row of homogeneous control points.
 fn meet_at_end(q: &mut [Hom<f64>], tolerance: f64) {
     meet_within(q, tolerance, true);
@@ -2975,14 +2979,37 @@ fn meet_at_closing_end(q: &mut [Hom<f64>], tolerance: f64) {
 
 /// The row `q` moved to its feet's midpoint where they are apart by more than the effective
 /// zero, less than `tolerance` and, if `rounding`, no more than the rounding of their point.
+///
+/// A row whose control points agree to the last places of each of their coordinates
+/// ([`ONE_POINT`]), every one of them nearer the first foot than `tolerance`, is one point, stored
+/// as one: every control point the first foot's, its weight with it (row `PF8632`). Each
+/// coordinate is held to its own places, so one far from zero hides no width in another. The solve leaves such a row a few `1e-16` mm wide with weights a few `1e-15`
+/// apart, and a side that is one point only to rounding proves nothing about the surface beside
+/// it ([`scx_nurbs_surface::NurbsSurface::one_point_exactly`]).
 fn meet_within(q: &mut [Hom<f64>], tolerance: f64, rounding: bool) {
     let point = |h: &Hom<f64>| {
         let [x, y, z, w] = *h;
         Point3::new(x / w, y / w, z / w)
     };
-    let (Some(a), Some(b)) = (q.first().map(point), q.last().map(point)) else {
+    let (Some(&one), Some(b)) = (q.first(), q.last().map(point)) else {
         return;
     };
+    let a = point(&one);
+    // a weight past rounding of the first's is the row's own, and stays
+    let [.., first] = one;
+    let alike = |w: f64| (w - first).abs() <= MEET_ROUNDING * first;
+    let same = |x: f64, to: f64| (x - to).abs() <= ONE_POINT * (1.0 + to.abs());
+    if q.iter().all(|h| {
+        let p = point(h);
+        same(p.x, a.x)
+            && same(p.y, a.y)
+            && same(p.z, a.z)
+            && a.distance(p) < tolerance
+            && alike(h[3])
+    }) {
+        q.fill(one);
+        return;
+    }
     let m = a.midpoint(b) - Point3::ORIGIN;
     let gap = a.distance(b);
     let within = !rounding || gap <= MEET_ROUNDING * (1.0 + m.length());
@@ -2993,7 +3020,7 @@ fn meet_within(q: &mut [Hom<f64>], tolerance: f64, rounding: bool) {
     }
     for h in q.iter_mut() {
         let [.., w] = *h;
-        *h = hom(m, w);
+        *h = hom(m, if alike(w) { first } else { w });
     }
 }
 

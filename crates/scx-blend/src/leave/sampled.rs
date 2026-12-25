@@ -30,7 +30,7 @@ use core::convert::Infallible;
 
 use scx_algo::krawczyk::Linearised;
 use scx_brep::Brep;
-use scx_curve::Inversion;
+use scx_curve::{CurveError, Inversion};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Licence, Unproved};
 use scx_num::extent1d::Extent1d;
@@ -259,7 +259,8 @@ impl Leaver<'_, '_> {
     /// The reach along the spine (the last places of the point, [`PLACES`], over the spine's
     /// speed) only proposes a place: the rail is read there from the run's side, and it is
     /// taken where its point is the crossing's to its bound and those places, and on the
-    /// candidate's edge ([`end_beside`]). The crossing itself is not widened.
+    /// candidate's edge ([`end_beside`]). The crossing itself is not widened, and where the reach
+    /// or the point's foot on the edge cannot be read there is no proposal: the crossing stands.
     fn beside(
         &self,
         licence: &Licence<'_>,
@@ -280,12 +281,15 @@ impl Leaver<'_, '_> {
         let turns = crate::geom::rail_turns(self.run, self.j);
         let places = PLACES * (1.0 + (root.point - Point3::ORIGIN).length());
         let speed = spine.jet::<1>(root.t.mid(), self.inward).d[0].length();
+        let Some(reach) = reach_at(licence, places, speed) else {
+            return Ok(None);
+        };
         let within = up(root.bound + places);
         let from = seed(self.run.spans(), root.t.mid());
         let Some(near) = nearest_beside(
             licence,
             [root.t.lo, root.t.hi],
-            places / speed,
+            reach,
             own.into_iter().chain(turns),
         ) else {
             return Ok(None);
@@ -306,10 +310,10 @@ impl Leaver<'_, '_> {
         };
         budget.charge(1)?;
         let domain = Extent1d::new(c.interval[0], c.interval[1]);
-        let foot = c
-            .curve
-            .invert_within(point, domain.as_ref(), budget, stop)
-            .map_err(|err| self.no_foot(err, c))?;
+        let foot = c.curve.invert_within(point, domain.as_ref(), budget, stop);
+        let Some(foot) = foot_or_none(licence, foot).map_err(|err| self.no_foot(err, c))? else {
+            return Ok(None);
+        };
         let room = within + c.accuracy;
         let on = match foot {
             Inversion::Inside(f) => up(f.distance) <= room,
@@ -400,6 +404,30 @@ impl Leaver<'_, '_> {
             .filter_map(|e| e.feet.get(self.j))
             .fold(0.0_f64, |m, q| m.max((*q - point).length()));
         Ok(Root::at(Ivl::new(a.t, b.t), point, up(far)))
+    }
+}
+
+/// The reach along the spine of `places` in space, at the spine's `speed`; `None` where the speed
+/// is not positive or the reach not finite, which would propose a place at any distance.
+fn reach_at(_licence: &Licence<'_>, places: f64, speed: f64) -> Option<f64> {
+    let reach = places / speed;
+    (speed > 0.0 && reach.is_finite()).then_some(reach)
+}
+
+/// The foot of a proposed point, or `None` where it cannot be read: a proposal is optional, and
+/// its failure never costs the crossing it stands beside.
+///
+/// # Errors
+///
+/// A stop and a spent budget, which end the whole trace.
+fn foot_or_none<T>(
+    _licence: &Licence<'_>,
+    foot: Result<T, CurveError>,
+) -> Result<Option<T>, CurveError> {
+    match foot {
+        Ok(foot) => Ok(Some(foot)),
+        Err(err @ (CurveError::Exhausted(_) | CurveError::Stopped)) => Err(err),
+        Err(_) => Ok(None),
     }
 }
 
@@ -543,6 +571,39 @@ mod tests {
         let d = d.unwrap_or_else(|e| match e {});
         assert!(d.is_sampled());
         d.settle_with(|_| {})
+    }
+
+    /// Row `PF6966`: a speed that is not positive, or a reach past every number, proposes nothing.
+    #[test]
+    fn a_spine_that_stands_still_proposes_no_end() {
+        sampled(|l| {
+            assert_eq!(reach_at(l, 1e-15, 2.0), Some(5e-16));
+            for speed in [0.0, -0.0, -1.0, f64::NAN, f64::MIN_POSITIVE * f64::EPSILON] {
+                assert_eq!(reach_at(l, 1e-15, speed), None, "{speed}");
+            }
+            assert_eq!(reach_at(l, f64::INFINITY, 1.0), None);
+            assert_eq!(reach_at(l, f64::NAN, 1.0), None);
+        });
+    }
+
+    /// Row `PF6966`: a proposed end whose foot on the edge cannot be read is declined; a stop and
+    /// a spent budget still end the trace.
+    #[test]
+    fn a_proposed_end_without_a_foot_is_declined() {
+        sampled(|l| {
+            assert_eq!(foot_or_none(l, Ok(1.5)).unwrap(), Some(1.5));
+            let line = Extent1d::new(0.0, 1.0).unwrap();
+            let ordinary = CurveError::OutsideDomain {
+                extent: line,
+                domain: line,
+            };
+            assert_eq!(foot_or_none::<f64>(l, Err(ordinary)).unwrap(), None);
+            let stop = foot_or_none::<f64>(l, Err(CurveError::Stopped));
+            assert!(matches!(stop, Err(CurveError::Stopped)));
+            let spent = CurveError::Exhausted(scx_num::budget::Exhausted { limit: 1 });
+            let spent = foot_or_none::<f64>(l, Err(spent));
+            assert!(matches!(spent, Err(CurveError::Exhausted(_))));
+        });
     }
 
     /// Row `PF5771`: two feet on either side of a wide band's middle, both inside it, read no

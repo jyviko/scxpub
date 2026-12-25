@@ -43,6 +43,11 @@
 //! stays. A net planar to the zone is asked [`NurbsSurface::planar_fold`] instead (PF7028): its
 //! normal has one direction, and one that only touches zero is no fold. The verdict as a whole stays [`Basis::Sampled`]: the other tests are the pin's.
 //!
+//! A round that runs out to a point has no normal there, folded or not. Its zero is divided out
+//! and the rest asked, the point included ([`NurbsSurface::certify_unfolded_to_points`], PF8632):
+//! where the round's speed along its edge dips, its control points may turn back though it never
+//! does.
+//!
 //! A second step past it (PF2123): a point-sized interior row that test 3 reads is cleared
 //! where the surface is proved regular ([`NurbsSurface::certify_regular`]: its normal
 //! vanishes nowhere). A row the surface does not pass through is an off-surface control
@@ -817,6 +822,9 @@ fn turns_back_nowhere(s: &NurbsSurface<3>, closed_u: bool, closed_v: bool) -> bo
 /// seams of the directions it closes in (`closed_u`, `closed_v`) included. Not proved,
 /// including where the proof cannot form a patch (an error), the net's verdict stands: this
 /// only clears a flag test 5 raised, never raises one.
+///
+/// Beside a side that is one point ([`sides_at_a_point`]) the normal vanishes, folded or not, and
+/// is asked with that zero divided out (row `PF8632`).
 // perf: runs only on a net test 5 flags; the twisted-cubic pipe wall (9 x 1131 net, 4512
 // patches) costs 4,754M instructions more than main's flag (check 1,373M -> 6,127M), mostly
 // the per-patch `X'^4` forms of `certify_regular` (PF1532, declared slow-down).
@@ -826,8 +834,31 @@ fn certify_unfolded(s: &NurbsSurface<3>, closed_u: bool, closed_v: bool) -> bool
         .filter_map(|(a, closed)| closed.then_some(a))
         .collect();
     // No stop here either, as in `proved_regular`.
-    s.certify_unfolded(&seams, HALF_ZONE, &Stop::new())
+    let points = sides_at_a_point(s, closed_u, closed_v);
+    s.certify_unfolded_to_points(&seams, &points, HALF_ZONE, &Stop::new())
         .is_ok_and(|r| r == Regularity::Regular)
+}
+
+/// The sides of `s` that are one point, as numbers ([`NurbsSurface::one_point_exactly`]): a
+/// direction and its low end or, where true, its high one. A round runs out so where its edge
+/// fades, its two rails meeting in a point. None in a direction that closes. A side a rounding off
+/// one point is none, and a flag on it stays. Whether the surface leaves the point in one plane, a
+/// smooth pole's factor, is not asked: a round's tip does so but for rounding, and of four rounds
+/// alike one read as a pole and was not proved by its factor (row `PF8632`).
+fn sides_at_a_point(s: &NurbsSurface<3>, closed_u: bool, closed_v: bool) -> Vec<(ParamAxis, bool)> {
+    let mut out = Vec::new();
+    for (axis, along, closed) in [
+        (ParamAxis::U, ParamAxis::V, closed_u),
+        (ParamAxis::V, ParamAxis::U, closed_v),
+    ] {
+        let ends = s.knot_vector(axis).domain();
+        for (high, end) in [(false, ends.min()), (true, ends.max())] {
+            if !closed && s.one_point_exactly(along, end) {
+                out.push((axis, high));
+            }
+        }
+    }
+    out
 }
 
 /// Whether knot refinement shows the net of `s` monotone after all: a high-degree control
