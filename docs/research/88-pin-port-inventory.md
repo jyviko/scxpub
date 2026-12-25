@@ -161636,3 +161636,13 @@ Not a port: scx's own, by maxwxyz. The pin refuses such a file, and so does scx 
 - `on_bodies` takes the whole `Read`. The file's `DATUM`s are beside the records (`PartPmi::ids`, `PartOnBodies::ids`), not on them as in the PR: a record that is made has none.
 - Not kept, only named: the 35 dimensions of NIST's files with their limits as a range of values. A range beside deviations is named too, unless the two give the same limits; beside a fit always.
 - sampled: none. retries: none.
+
+## PF8750 as built (12-25): an SI prefix STEP does not define states no size (PR #485, #292)
+
+- `scx_p21::units`: a unit whose `SI_UNIT` has such a prefix, and a conversion of one, has no factor (maxwxyz). A density, a validation value and a PMI area or length in it give no figure; they were read as if there were no prefix. solidcore reads them so.
+- A model in such a unit opens at the size it did, solidcore's: `units::context` reads the unit as unprefixed (ours; the PR refused a conversion and an angle unit). `ImportWarning::UnknownPrefix` names it, now for a plane angle unit and for a conversion too, where a block in inches of 25.4 `.WIBBLE.` metres came in at 25400 mm to the unit without a word.
+- Beside a unit of its kind that states its size it is ignored and named; that was a conflict, and refused, where the sizes differed.
+- An uncertainty in such a unit, other than the one the model is read in, is left out and named, as PF8526 has it.
+- `pmi::unit_scale`: a prefix that is no enumeration was taken for none; it has no size either.
+- Conversions are followed four deep, so a cycle ends, with no size.
+- docs/12 `step-si-prefix-unknown-enum-is-one`; research 74 §23.8. Tests: `scx-p21` `units`, `scx-step` `unknown_prefix`, `unreadable_units`, `synthetic`, `validation_outcomes`; difftest `t_p21`.

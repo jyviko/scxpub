@@ -4,7 +4,7 @@
 
 use scx_p21::EndsEarly;
 use scx_p21::protocol::{Declared, Doubt};
-use scx_p21::units::{UnitKind, Units};
+use scx_p21::units::{UndefinedPrefix, UnitKind, Units};
 
 use crate::units::MissingUnits;
 
@@ -102,20 +102,16 @@ pub enum ImportWarning {
         /// topology ([`ImportedBody::representation`](crate::ImportedBody)).
         representation: Option<u64>,
     },
-    /// A context's length unit names an SI prefix STEP does not define; it is read as no
-    /// prefix (the pin's `units::length_unit_note`, #34933, which says so in its warnings). Any
-    /// other unit with such a prefix, a conversion of one included, has no stated size: a context
-    /// in it is refused ([`StepError::NoUnits`](crate::StepError::NoUnits)).
+    /// A context's length or plane angle unit, or the unit it is a conversion of, has an SI prefix
+    /// STEP does not define; the bodies are read as if it had none, so they may have the wrong size
+    /// (the pin's `units::length_unit_note`, #34933, says so of a length unit's own prefix). No
+    /// figure the file states in such a unit is read.
     UnknownPrefix {
         /// The representation (entity id) whose context it is; `None` for the file's unlisted
         /// topology.
         representation: Option<u64>,
-        /// The length unit (entity id).
-        unit: u64,
-        /// The prefix as written, without its dots; `None` where it is not an enumeration.
-        prefix: Option<String>,
-        /// The millimetres per file unit lengths are read as.
-        mm: f64,
+        /// The unit, the prefix and the size it is read as.
+        undefined: UndefinedPrefix,
     },
     /// A context names a length or plane angle unit whose size cannot be read, so the caller's
     /// assumed unit stands in ([`ImportReport::assumed`]): the bodies may have the wrong size
@@ -252,19 +248,22 @@ impl core::fmt::Display for ImportWarning {
             ),
             Self::UnknownPrefix {
                 representation,
-                unit,
-                prefix,
-                mm,
+                undefined: u,
             } => {
                 if let Some(r) = representation {
                     write!(f, "representation #{r}: ")?;
                 }
-                let shown = prefix
-                    .as_ref()
+                let shown = (u.prefix.as_ref())
                     .map_or_else(|| "that is not a name".to_owned(), |p| format!(".{p}."));
+                let (kind, unit) = named(u.kind);
+                write!(f, "{kind} unit #{} ", u.unit)?;
+                if u.si != u.unit {
+                    write!(f, "is a conversion of #{}, which ", u.si)?;
+                }
                 write!(
                     f,
-                    "length unit #{unit} has the SI prefix {shown}, which STEP does not define, so it is read as no prefix ({mm} mm per unit)"
+                    "has the SI prefix {shown}, which STEP does not define, so it is read as no prefix ({} {unit} per unit)",
+                    u.size
                 )
             }
             Self::UnreadableUnit {

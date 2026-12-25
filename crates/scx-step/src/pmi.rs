@@ -2115,14 +2115,16 @@ impl<'a> Reader<'a> {
     fn unit_scale(&self, unit: u64, depth: u8) -> Option<f64> {
         let e = self.find(unit)?;
         if let Some(si) = e.record("SI_UNIT") {
-            let prefix = match si.first().and_then(Param::as_enum) {
-                None => 1.0,
-                Some("MILLI") => 1e-3,
-                Some("CENTI") => 1e-2,
-                Some("DECI") => 1e-1,
-                Some("KILO") => 1e3,
-                Some("MICRO") => 1e-6,
-                Some(_) => return None,
+            let prefix = match si.first() {
+                None | Some(Param::Unset) => 1.0,
+                Some(p) => match p.as_enum()? {
+                    "MILLI" => 1e-3,
+                    "CENTI" => 1e-2,
+                    "DECI" => 1e-1,
+                    "KILO" => 1e3,
+                    "MICRO" => 1e-6,
+                    _ => return None,
+                },
             };
             return Some(if e.has("LENGTH_UNIT") {
                 prefix * 1e3
@@ -2174,5 +2176,31 @@ impl scx_brep::Located for Item {
 impl scx_brep::Located for On {
     fn loci(&self) -> Vec<scx_brep::Locus> {
         self.item.loci()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Reader;
+
+    /// A prefix STEP does not define, or one that is not even a name, states no size, nor does a
+    /// conversion of such a unit or one that leads back to itself; `$` is no prefix.
+    #[test]
+    fn a_unit_with_an_undefined_prefix_has_no_scale() {
+        let ex = scx_p21::parse(
+            "ISO-10303-21;\nHEADER;FILE_SCHEMA(('AUTOMOTIVE_DESIGN'));ENDSEC;\nDATA;\n\
+             #1=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT($,.METRE.));\
+             #2=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.BOGUS.,.METRE.));\
+             #3=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT('MILLI',.METRE.));\
+             #4=LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(25.4),#2);\
+             #5=(CONVERSION_BASED_UNIT('INCH',#4)LENGTH_UNIT()NAMED_UNIT(*));\
+             #6=LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(2.),#7);\
+             #7=(CONVERSION_BASED_UNIT('LOOP',#6)LENGTH_UNIT()NAMED_UNIT(*));\n\
+             ENDSEC;\nEND-ISO-10303-21;\n",
+        )
+        .expect("a file")
+        .exchange;
+        let scales = [1, 2, 3, 5, 7].map(|id| Reader::new(&ex).unit_scale(id, 0));
+        assert_eq!(scales, [Some(1000.0), None, None, None, None]);
     }
 }

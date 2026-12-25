@@ -114,9 +114,8 @@ fn a_block_in_readable_units_is_its_size() {
 }
 
 /// A length unit that states its size in a record scx does not know, in none, in a unit that
-/// has no size of its own, or as a conversion of such a unit. A prefix STEP does not define is
-/// such a record for the unit that is converted; on the context's own length unit it is read as
-/// none and named in the warnings (`synthetic.rs`).
+/// has no size of its own, or as a conversion of such a unit. (A prefix STEP does not define is
+/// read as none and named: `an_undefined_prefix_is_read_as_none_and_named`.)
 #[test]
 fn a_length_unit_that_cannot_be_read_is_refused() {
     for unit in [
@@ -130,9 +129,6 @@ fn a_length_unit_that_cannot_be_read_is_refused() {
         "( CONVERSION_BASED_UNIT('INCH',#9001) LENGTH_UNIT() NAMED_UNIT(*) );\n\
          #9001=LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(25.4),#9002);\n\
          #9002=( NAMED_UNIT(*) WIBBLE_UNIT(.MILLI.,.METRE.) )",
-        "( CONVERSION_BASED_UNIT('INCH',#9001) LENGTH_UNIT() NAMED_UNIT(*) );\n\
-         #9001=LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(25.4),#9002);\n\
-         #9002=( LENGTH_UNIT() NAMED_UNIT(*) SI_UNIT(.WIBBLE.,.METRE.) )",
     ] {
         assert_eq!(missing(&block_with(MM, unit)), LENGTH, "{unit}");
     }
@@ -307,13 +303,54 @@ fn a_plane_angle_unit_that_cannot_be_read_is_refused() {
         length: false,
         angle: true,
     };
-    for unit in [
-        "( NAMED_UNIT(*) PLANE_ANGLE_UNIT() WIBBLE_UNIT($,.RADIAN.) )",
-        "( NAMED_UNIT(*) PLANE_ANGLE_UNIT() SI_UNIT(.WIBBLE.,.RADIAN.) )",
+    let unit = "( NAMED_UNIT(*) PLANE_ANGLE_UNIT() WIBBLE_UNIT($,.RADIAN.) )";
+    assert_eq!(missing(&block_with(RAD, unit)), angle);
+}
+
+/// A length or plane angle unit with an SI prefix STEP does not define, or converted from one, is
+/// read as if it had none, whatever the caller assumes, and the import names the unit, the prefix
+/// as written and the size used: an inch of 25.4 such metres is 25400 mm, so the block is 25400³
+/// times its 6000.
+#[test]
+fn an_undefined_prefix_is_read_as_none_and_named() {
+    let metre = "( LENGTH_UNIT() NAMED_UNIT(*) SI_UNIT(.WIBBLE.,.METRE.) )";
+    let inch = format!(
+        "( CONVERSION_BASED_UNIT('INCH',#9001) LENGTH_UNIT() NAMED_UNIT(*) );\n\
+         #9001=LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(25.4),#9002);\n#9002={metre}"
+    );
+    let radian = "( NAMED_UNIT(*) PLANE_ANGLE_UNIT() SI_UNIT(.WIBBLE.,.RADIAN.) )";
+    let degree = format!(
         "( CONVERSION_BASED_UNIT('DEGREE',#9001) NAMED_UNIT(*) PLANE_ANGLE_UNIT() );\n\
          #9001=PLANE_ANGLE_MEASURE_WITH_UNIT(PLANE_ANGLE_MEASURE(0.0174532925),#9002);\n\
-         #9002=( NAMED_UNIT(*) PLANE_ANGLE_UNIT() SI_UNIT(.WIBBLE.,.RADIAN.) )",
+         #9002={radian}"
+    );
+    let of = "is a conversion of #9002, which has";
+    for (old, unit, mm, what, size) in [
+        (MM, metre, 1000.0, "length unit", "has|1000 mm"),
+        (MM, &inch, 25400.0, "length unit", "of|25400 mm"),
+        (RAD, radian, 1.0, "plane angle unit", "has|1 rad"),
+        (RAD, &degree, 1.0, "plane angle unit", "of|0.0174532925 rad"),
     ] {
-        assert_eq!(missing(&block_with(RAD, unit)), angle, "{unit}");
+        let text = block_with(old, unit);
+        let (how, size) = size.split_once('|').unwrap();
+        let how = if how == "of" { of } else { "has" };
+        let said = format!(
+            "{what} #{} {how} the SI prefix .WIBBLE., which STEP does not define, so it is read as \
+             no prefix ({size} per unit)",
+            id_of(&text, unit)
+        );
+        for opts in [
+            ReadOptions::default(),
+            ReadOptions::default().assuming_units(Units::default()),
+        ] {
+            let i = read(&text, &opts).unwrap();
+            assert_volume(volume_of(&i), 6000.0 * mm * mm * mm);
+            assert_eq!(i.read.report.assumed, []);
+            let [w @ ImportWarning::UnknownPrefix { .. }] = i.read.report.warnings.as_slice()
+            else {
+                panic!("{unit}: {:?}", i.read.report.warnings);
+            };
+            assert!(w.to_string().ends_with(&said), "{w}\n{said}");
+        }
     }
 }

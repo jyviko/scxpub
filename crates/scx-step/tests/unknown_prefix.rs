@@ -1,7 +1,7 @@
 // Written for solidcorex. Apache-2.0.
 //! An SI prefix STEP does not define leaves a unit without a stated size (scx#292), so a figure in
 //! such a unit is not read; it was read as if the unit had no prefix. The bodies of a file whose
-//! own units have one are in `unreadable_units.rs`.
+//! own units have one are still read so, and the import says it: `unreadable_units.rs`.
 
 #![allow(clippy::unwrap_used)]
 

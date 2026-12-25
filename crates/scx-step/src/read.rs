@@ -269,18 +269,10 @@ pub fn read(ex: &Exchange, opts: &ReadOptions) -> Result<Imported, StepError> {
                 measure,
             });
         }
-        if let Some(unit) = context.unknown_prefix {
-            let prefix = ex
-                .get(unit)
-                .and_then(|e| e.record("SI_UNIT"))
-                .and_then(<[Param]>::first)
-                .and_then(Param::as_enum)
-                .map(str::to_owned);
+        for undefined in unreadable.prefixes {
             warnings.push(ImportWarning::UnknownPrefix {
                 representation,
-                unit,
-                prefix,
-                mm: context.units.len,
+                undefined,
             });
         }
         Ok::<_, StepError>(context)

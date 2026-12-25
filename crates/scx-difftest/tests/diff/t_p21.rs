@@ -869,8 +869,8 @@ struct PinUnits {
 /// The exchange with a size for every unit whose size no record states: the one the pin takes it
 /// for, 1 mm for a length and 1 rad for a plane angle. That is an `SI_UNIT` whose base is neither
 /// METRE nor RADIAN, or neither an `SI_UNIT` nor a conversion (scx#292). A prefix STEP does not define
-/// the pin takes for none. scx refuses such a unit, and a conversion of one; from this exchange it
-/// reads what the pin does in all that is in the unit. An uncertainty in a unit that still does not
+/// the pin takes for none. scx gives such a unit, and a conversion of one, no size (geometry alone it
+/// reads as the pin does where the prefix is at fault); from this exchange it reads what the pin does in all that is in the unit. An uncertainty in a unit that still does not
 /// read names none here: the pin reads it in the context's length unit, and scx leaves it out.
 fn guessed(own: &x::Exchange) -> x::Exchange {
     let units = replaced(own, |_, e| guessed_unit(e));

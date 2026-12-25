@@ -9,7 +9,7 @@
 
 use scx_p21::Exchange;
 pub use scx_p21::units::{MissingUnits, UnitsFault};
-use scx_p21::units::{UnitKind, Units, context};
+use scx_p21::units::{UndefinedPrefix, UnitKind, Units, context};
 
 /// A context's distance uncertainty.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -37,9 +37,6 @@ pub struct Resolved {
     /// The context lists several different uncertainties, so [`Uncertainty::Stated`] is the
     /// largest.
     pub several_uncertainties: bool,
-    /// The context's length unit `#id` names an SI prefix STEP does not define, read as no
-    /// prefix ([`scx_p21::units::Context::unknown_prefix`]).
-    pub unknown_prefix: Option<u64>,
 }
 
 /// Resolve the context `context` (`None`: the representation names none). `assume` supplies
@@ -57,8 +54,11 @@ pub fn resolve(
     resolve_noting(ex, context_id, assume).map(|(r, _)| r)
 }
 
-/// What a context names and [`resolve`] cannot read, for the read's warnings.
+/// What a context names and [`resolve`] cannot read as written, for the read's warnings.
 pub(crate) struct Unreadable {
+    /// The units read as if their undefined SI prefix were not there
+    /// ([`scx_p21::units::Context::undefined_prefixes`]).
+    pub prefixes: Vec<UndefinedPrefix>,
     /// The length and plane angle units ([`scx_p21::units::Context::unreadable`]).
     pub units: Vec<(UnitKind, u64)>,
     /// The uncertainties ([`scx_p21::units::Context::unreadable_distances`]).
@@ -79,9 +79,9 @@ pub(crate) fn resolve_noting(
         assumed,
         uncertainty: u.largest.map_or(Uncertainty::Absent, Uncertainty::Stated),
         several_uncertainties: u.several,
-        unknown_prefix: c.unknown_prefix,
     };
     let unreadable = Unreadable {
+        prefixes: c.undefined_prefixes,
         units: c.unreadable,
         uncertainties: c.unreadable_distances,
     };
