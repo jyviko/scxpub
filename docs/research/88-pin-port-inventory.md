@@ -161965,3 +161965,34 @@ The pin's changes #37511, #34720, #38526, #37335 and #38532 as tests on plain va
 - Left: a cone's net is not put on its cone and stays refused past the side; a rim open at the side (4 from the axis) is not this rule's, and the bore there with every face a net is refused `blend_flatten`; a leaning
   ball's net whose pole is on the rim is refused `trace_knife_edge`.
 - sampled: none. retries: none. slow-downs: a recognition of each net beside such a rim, only where the blend leaves its face; not measured.
+## PF8431 as built (2026-12-24): an edge that closes on the way does not come back
+
+- **The fault.** The replacement puts a moved face's corners on its new plane and read no place between. A sliver of
+  a pocket's wall that ends on a bore closed 0.254 on and was built again on the bore's far side, 6 on: 2436.506108
+  grew to 2453.980603, and to 2471.455098 with both slivers. No check of the finished body sees it.
+- **The rule** (`scx-local` `replace/returned.rs`). A plane face moved parallel to itself: each corner runs along the
+  edge its two standing faces share. Where the two ends of one of the face's edges cross on the way, strictly between
+  the old plane and the new one, the replacement is refused, `GapDoesNotClose` with `EdgeVanishes`. Two straight rails
+  are not read: they cross once at most, and the edge then ends reversed, which was refused before.
+- **Nets.** A moved net that is a plane within the zone is read as one, a net circle round its closure.
+- **Swept**, wall slivers beside bores of radius 2, 3, 3.2 and 4, a cone and a ball, plain and as nets, in and out,
+  both operations: no volume changed the wrong way. Before the nets were read, five of those bodies, all nets beside round bores, did.
+- **Cost**, best time of a plain offset or move with the check and without it, one run: a pocket wall of planes 0 to
+  1.8 % more, a sliver beside a bore 1.2 to 2.8 %, the same of nets 4.3 to 4.5 % (26.3 to 27.5 ms).
+- **Limits.** Faces that turn, and curved faces, are not followed. A corner with more than one edge off the face is
+  not read. A net's open arc is followed to its end alone.
+- **solidcore** gives the same wrong body for one sliver: docs/12 `sliver-closes-and-comes-back-past-a-bore`.
+
+## PF8425 as built (2026-12-24): the pieces of a wall an opening split (pull request #412)
+
+- **What it does.** Pieces of one wall, picked together, each cut their own strip by the distance asked for (D129), in
+  the direct move as in the face offset. A 4 wide slot leaves strips of 1: from 2560, both pushed 6 give 2500, and 9
+  gives 2480 in two lumps, the stock between them that nobody picked. The direct move refused from 1.5 on.
+- **How.** `past_flush` took ends whose walls lead to one another as moving together. Ends in one plane, facing one way,
+  now each go their own way. `parted` reads a net body as its planes, so the direct move takes the strips of nets too.
+- **Not taken from #412**: its section read from the wall opposite, which cuts what no picked face covers (PF8435); its
+  stop at an opening that takes the wall whole; its joined width past a wider landing. Main goes on by the distance
+  asked for and keeps the width picked.
+- **Refused by name**: pieces that end on a round bore, a cone or a ball, pushed on past where they close.
+- **solidcore** (d917cbe37f): builds the strips up to the slot's end at 1, the same volumes, and refuses what was tried
+  past it, 1.5 to 9.

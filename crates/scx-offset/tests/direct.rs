@@ -5679,6 +5679,229 @@ fn a_pocket_opens_exact_rim_contacts() {
     }
 }
 
+#[test]
+fn a_pocket_stays_open_at_a_bore_that_consumes_the_whole_wall() {
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    let stock = channel_stock(-1., false, false, cx);
+    let tool = scx_make::cylinder(&frame(22., 10., -1.), mm(4.), mm(7.), cx)
+        .unwrap()
+        .body;
+    let b = scx_boolean::boolean(&stock, &tool, scx_boolean::BooleanOp::Subtract, cx)
+        .unwrap()
+        .body;
+    let old = channel_wall(&b, Vec3::X, 14.);
+    let far = channel_wall(&b, Vec3::X, 30.);
+    let plan = direct::prepare(&b, &[old], cx).unwrap();
+    let mut volume = None;
+    for d in [5.5, 6., 8.] {
+        let result = plan.apply(Motion::Offset(mm(-d)), cx).unwrap();
+        let v = valid(&result.body, cx);
+        assert!((v - *volume.get_or_insert(v)).abs() < 1e-7);
+        assert!(result.changes.faces.kept(old).is_empty());
+        assert_eq!(result.changes.faces.kept(far), [far]);
+        no_tool(&result.changes);
+    }
+    // A fixed extrusion cuts the stock beyond the bore too.
+    let cutter = scx_make::block(&frame(14., 7., 0.), [mm(18.), mm(6.), mm(5.)], cx)
+        .unwrap()
+        .body;
+    let cut = scx_boolean::boolean(&b, &cutter, scx_boolean::BooleanOp::Subtract, cx).unwrap();
+    assert!(valid(&cut.body, cx) < volume.unwrap() - 100.);
+}
+
+#[test]
+fn a_pocket_does_not_return_a_pinched_vertex_at_the_end_of_a_cone() {
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    let stock = channel_stock(-1., false, false, cx);
+    let cone = scx_make::cone(&frame(22., 10., -1.), [mm(0.8), mm(2.2)], mm(7.), cx)
+        .unwrap()
+        .body;
+    let b = scx_boolean::boolean(&stock, &cone, scx_boolean::BooleanOp::Subtract, cx)
+        .unwrap()
+        .body;
+    let old = channel_wall(&b, Vec3::X, 14.);
+    let plan = direct::prepare(&b, &[old], cx).unwrap();
+    for d in [6.999, 7., 7.001] {
+        let result = plan.apply(Motion::Offset(mm(-d)), cx);
+        if (d - 7.).abs() < f64::EPSILON && result.is_err() {
+            continue;
+        }
+        let out = result.unwrap();
+        valid(&out.body, cx);
+        no_tool(&out.changes);
+    }
+}
+
+/// The pocket of [`channel_stock`] with its wall pushed in to `x`, and an opening of `round` in
+/// its way at x = 22: what a first push leaves, cut whole.
+fn split_wall(tool: &Brep, x: f64, cx: &mut Cx<'_>) -> Brep {
+    let base = channel_stock(-1., false, false, cx);
+    let cut = |b: &Brep, tool: &Brep, cx: &mut Cx<'_>| {
+        scx_boolean::boolean(b, tool, scx_boolean::BooleanOp::Subtract, cx)
+            .unwrap()
+            .body
+    };
+    let b = cut(&base, tool, cx);
+    let more = scx_make::block(&frame(13., 7., -1.), [mm(x - 13.), mm(6.), mm(7.)], cx)
+        .unwrap()
+        .body;
+    cut(&b, &more, cx)
+}
+
+/// The faces of `b` that lie at `x`, planes or nets.
+fn walls_at(b: &Brep, x: f64) -> Vec<FaceId> {
+    let zone = b.resolution().zone().mm();
+    let on = |p: Point3| (p.x - x).abs() < zone;
+    b.faces()
+        .filter(|f| {
+            f.uses().all(|u| match u.edge().shape() {
+                scx_brep::EdgeShape::Curve { curve, interval } => {
+                    on(u.start().point()) && on(curve.point(interval.mid()))
+                }
+                scx_brep::EdgeShape::Collapsed => false,
+            })
+        })
+        .map(scx_brep::Face::id)
+        .collect()
+}
+
+/// A bore of radius 4 leaves two slivers of a pocket's wall, each between the pocket's side and
+/// the bore. Pushed on, a sliver closes 0.254 on, where the bore comes to that side, and its plane
+/// meets both again past the bore's middle: a body closed there has the bore's flanks filled up,
+/// and a push into the stock adds material (row PF8431). It is refused by name.
+#[test]
+fn a_sliver_beside_a_bore_does_not_come_back_on_the_far_side() {
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    let bore = scx_make::cylinder(&frame(22., 10., -1.), mm(4.), mm(7.), cx)
+        .unwrap()
+        .body;
+    let plain = split_wall(&bore, 19.1, cx);
+    let nets = scx_bodyq::nurbs_twin(&plain, &[]).unwrap().body;
+    for (b, what) in [(&plain, "plain"), (&nets, "nets")] {
+        let before = valid(b, cx);
+        let slivers = walls_at(b, 19.1);
+        assert_eq!(slivers.len(), 2, "{what}");
+        for picks in [&slivers[..], &slivers[..1], &slivers[1..]] {
+            // Before it closes the sliver runs on, and takes stock away.
+            for d in [0.1, 0.2] {
+                let made = direct::move_faces(b, picks, Motion::Offset(mm(-d)), cx).unwrap();
+                let v = valid(&made.body, cx);
+                assert!(v < before, "{what}, {d}: {v} for {before}");
+            }
+            for d in [0.5, 3., 5.5, 5.6, 6., 6.5, 9.] {
+                let n = picks.len();
+                let moved = direct::move_faces(b, picks, Motion::Offset(mm(-d)), cx)
+                    .map(|m| valid(&m.body, cx));
+                assert!(moved.is_err(), "{what}, {n}, {d}: {moved:?} for {before}");
+                let asks: Vec<_> = picks.iter().map(|&f| (f, mm(-d))).collect();
+                let offset = scx_offset::offset_faces(b, &asks, scx_offset::Join::Extend, cx)
+                    .map(|m| valid(&m.body, cx));
+                assert!(offset.is_err(), "{what}, {n}, {d}: {offset:?} for {before}");
+            }
+        }
+    }
+}
+
+/// The rest of what pull request #412 asks: past an opening that takes the wall whole the push
+/// goes on by the distance asked for, and past a landing it met it keeps the width picked (D129).
+#[test]
+fn a_pocket_wall_pushed_past_an_opening_keeps_its_width_and_distance() {
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    let base = channel_stock(-1., false, false, cx);
+    let cut = |tool: &Brep, cx: &mut Cx<'_>| {
+        scx_boolean::boolean(&base, tool, scx_boolean::BooleanOp::Subtract, cx)
+            .unwrap()
+            .body
+    };
+    let bore = scx_make::cylinder(&frame(22., 10., -1.), mm(4.), mm(7.), cx)
+        .unwrap()
+        .body;
+    // The part of the bore between the pocket's sides, 3 off its axis.
+    let within = 2. * (3. * 7_f64.sqrt() + 16. * scx_num::fmath::asin(0.75));
+    let start = 2820. - 80. * core::f64::consts::PI;
+    let b = cut(&bore, cx);
+    pushed(
+        &b,
+        wall_at_14(&b),
+        &[
+            (8., 0, 1, start - 5. * (48. - within / 2.)),
+            (14., 1, 1, start - 5. * (84. - within)),
+            (16., 0, 1, start - 5. * (96. - within)),
+            (30., 0, 1, start - 5. * (96. - within)),
+        ],
+    );
+    // An opening from the pocket's middle line out past its side, 19 to 25.
+    let wide = scx_make::block(&frame(19., 10., -1.), [mm(6.), mm(6.), mm(7.)], cx)
+        .unwrap()
+        .body;
+    let b = cut(&wide, cx);
+    pushed(
+        &b,
+        wall_at_14(&b),
+        &[
+            (8., 1, 1, 2445.),
+            (11., 1, 1, 2400.),
+            (12., 1, 1, 2370.),
+            (16., 0, 1, 2250.),
+        ],
+    );
+}
+
+/// A slot 4 wide leaves a pocket's wall in two strips of 1. Picked again, together or alone, each
+/// cuts its own strip by the distance asked for, past the slot's end and out through the plate, and
+/// the stock between them that nobody picked stays: at the end as a piece of its own (row PF8425).
+#[test]
+fn the_pieces_of_a_split_wall_each_cut_their_own_strip() {
+    let doc = Document::default();
+    let mut pc = PlainCx::new();
+    let cx = &mut pc.cx(&doc);
+    let b = channel_stock(-1., true, false, cx);
+    let wall = wall_at_14(&b);
+    let first = direct::move_faces(&b, &[wall], Motion::Offset(mm(-8.)), cx).unwrap();
+    let start = 2560.;
+    assert!((valid(&first.body, cx) - start).abs() < 1e-7);
+    let saved = scx_record::write_text(&first.body).unwrap();
+    let read = scx_record::read_text(&saved, &doc, scx_record::Limits::default()).unwrap();
+    let nets = scx_bodyq::nurbs_twin(&first.body, &[]).unwrap().body;
+    for (b, what) in [(&first.body, "made"), (&read, "read"), (&nets, "nets")] {
+        let [one, two] = walls_at(b, 22.)[..] else {
+            panic!("{what}: two strips");
+        };
+        for picks in [&[one, two][..], &[two, one], &[one], &[two]] {
+            // Flush with the slot's end at 1, and through the outside at 8.
+            for d in [0.5_f64, 1., 1.5, 6., 7.9, 8., 9.] {
+                let tag = format!("{what}, {} picked, {d}", picks.len());
+                let volume = start - 5. * d.min(8.) * picks.len() as f64;
+                let lumps = if d >= 8. && picks.len() == 2 { 2 } else { 1 };
+                let moved = direct::move_faces(b, picks, Motion::Offset(mm(-d)), cx)
+                    .unwrap_or_else(|e| panic!("{tag}: {e:?}"));
+                let asks: Vec<_> = picks.iter().map(|&f| (f, mm(-d))).collect();
+                let offset = scx_offset::offset_faces(b, &asks, scx_offset::Join::Extend, cx)
+                    .unwrap_or_else(|e| panic!("offset, {tag}: {e:?}"));
+                for (body, changes) in [
+                    (&moved.body, &moved.changes),
+                    (&offset.body, &offset.changes),
+                ] {
+                    let got = valid(body, cx);
+                    assert!((got - volume).abs() < 1e-6, "{tag}: {got} for {volume}");
+                    assert_eq!(body.lumps().count(), lumps, "{tag}");
+                    for &f in picks {
+                        assert_eq!(changes.faces.kept(f).is_empty(), d >= 8., "{tag}");
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// A bevel or a second round on the arc at the end of a round uses
 /// that cylinder as one support. Moving the floor carries both.
 #[test]

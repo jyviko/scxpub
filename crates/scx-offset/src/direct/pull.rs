@@ -247,13 +247,16 @@ pub(crate) fn past_flush(
             return Ok(None);
         };
         // An end whose walls lead to another end ahead of it moves with
-        // it. Two that part, a slot's, each cut their own way.
+        // it. Two that part, a slot's, each cut their own way, and so do
+        // the pieces of one wall that an opening left (row PF8425).
         let Some((p, out)) = outward_plane(end) else {
             return Ok(None);
         };
         let parts = |g: FaceId| {
             b.face(g).and_then(outward_plane).is_some_and(|(q, n)| {
-                n.cross(out).length() <= 64. * f64::EPSILON && (q - p).dot(out) > zone
+                let ahead = (q - p).dot(out);
+                n.cross(out).length() <= 64. * f64::EPSILON
+                    && (ahead > zone || (ahead.abs() <= zone && n.dot(out) > 0.))
             })
         };
         let across = neighbours(end).into_iter().filter_map(|w| b.face(w));
@@ -485,17 +488,44 @@ fn only_in_holes(b: &Brep, asks: &[(FaceId, Length)]) -> bool {
 /// slot's floor through the underside, a lid through the roof of a channel
 /// under it. One that passes such a face, a shelf beside the lid, is a
 /// post's, and gives the pieces.
-pub(super) fn parted(b: &Brep, asks: &[(FaceId, Length)], made: &Done<Moved>) -> Vec<FaceId> {
-    let zone = b.resolution().zone().mm();
-    let parts = |&(id, d): &(FaceId, Length)| {
-        let end = b.face(id)?;
-        let passes =
-            level(end, b, -1.).is_some_and(|l| l.treads.iter().any(|z| *z <= zone - d.mm()));
-        // An end stands on one lump, and each piece keeps a face of it.
-        let left = lumps(&made.body, &carried(made, &own_faces(b, end)));
-        (!passes && left.len() > 1).then_some(id)
+///
+/// perf: a net near an end is read again as its plane, only where the lump
+/// came apart.
+///
+/// # Errors
+///
+/// That reading's.
+pub(super) fn parted(
+    body: &Brep,
+    asks: &[(FaceId, Length)],
+    made: &Done<Moved>,
+    cx: &mut Cx<'_>,
+) -> Result<Vec<FaceId>, OffsetError> {
+    let zone = body.resolution().zone().mm();
+    // An end stands on one lump, and each piece keeps a face of it.
+    let apart: Vec<_> = asks
+        .iter()
+        .filter(|(id, _)| {
+            body.face(*id).is_some_and(|end| {
+                lumps(&made.body, &carried(made, &own_faces(body, end))).len() > 1
+            })
+        })
+        .collect();
+    if apart.is_empty() {
+        return Ok(Vec::new());
+    }
+    let analytic = read(body, asks, cx)?;
+    let b = analytic.as_ref().unwrap_or(body);
+    let passes = |&&(id, d): &&(FaceId, Length)| {
+        b.face(id)
+            .and_then(|end| level(end, b, -1.))
+            .is_some_and(|l| l.treads.iter().any(|z| *z <= zone - d.mm()))
     };
-    asks.iter().filter_map(parts).collect()
+    Ok(apart
+        .into_iter()
+        .filter(|ask| !passes(ask))
+        .map(|&(id, _)| id)
+        .collect())
 }
 
 /// The faces that `made` leaves of `stock`.

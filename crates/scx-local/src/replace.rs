@@ -160,6 +160,7 @@ mod past_tangent;
 mod reach;
 #[cfg(test)]
 pub(crate) mod retry_tests;
+mod returned;
 mod saddle_end;
 mod split;
 mod step;
@@ -3473,6 +3474,7 @@ impl Work<'_, '_> {
         // or flipped.
         let mut decided = fixed.clone();
         decided.extend(splits.iter().map(|s| s.v));
+        self.came_back(&vertices)?;
         let reshape = self.reshape(&touched, &changed, &mut vertices, &decided)?;
         let gone: BTreeSet<EdgeId> = reshape.gone().collect();
         // A far end not originally moved can now be part of a
