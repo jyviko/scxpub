@@ -161582,3 +161582,15 @@ as written, or at the net's own knots, for one span's. One test each, run on the
 - A cone's heights run along its frame's axis times its sense. The first version read the axis alone (review 1278W): a reversed cone met at a slant got 1.202 of the plane's bound for 1.803.
 - Tests: `scx-boolean` `gradients_tests`, `a_plane_and_a_cylinders_bounds_move_their_line_no_farther_than_the_shift` (closed forms),
   `nurbs::a_tube_through_a_bowed_top_states_its_distance_from_their_crossing`, `nurbs::an_edge_through_a_touch_of_two_nets_owes_its_distance_from_their_crossing`.
+
+## `PF8466` as built (2026-12-24): a joined edge counts how far its curve lies from the piece it was not taken from
+- PF8402 cured the row's own case (a piece that states nothing beside one that states little). Left: the distance between the two pieces' lines was dropped
+  under the rounding of copies, `gamma(32)` of the operands' size, and never counted for two circles (review 1271N). A piece 1 long on a slope of `2^-26`, joined to
+  one 16 long that states `2e-8`, stands `2.4e-7` off at the far end; an operand reaching `2^27` mm hid all of it.
+- Now it is a bound (`line_gap`, `arc_gap`) and always counted. It is zero only where the two are one curve to the bit, for lines read in exact arithmetic. A certificate
+  does not outlive a move, however small.
+- Two pieces that state nothing on lines or circles that differ (PF6571 left it): the joined curve is read against its faces and states its
+  distance where that is past the resolution (`Draft::joined_unstated`), nothing otherwise.
+- Sampled: none. Retries: none. Slow-downs: one gap search a face for the last kind: 2.5 us a join on a chain of 100 joined into one edge, 0.25 ms of a Boolean of 1.3 s. A stated piece beside an unstated one (PF8402's search) was not on that chain.
+- Tests: `scx-boolean` `a_short_pieces_line_carried_on_counts_its_slope_whatever_the_operands_size`, `two_unstated_pieces_joined_past_the_resolution_say_so`,
+  `a_lines_gap_is_a_bound_and_zero_on_itself`.
