@@ -161919,7 +161919,6 @@ Not a port: scx's own, by maxwxyz. The pin refuses such a file, and so does scx 
 - Not covered (by reading): an operand of a constructed solid whose own record is missing comes in as the whole solid it is, and a component
   whose assembly occurrence is missing is a part of its own, at its own origin. The warning is what tells.
 - Tests: `cut_off` in `scx-p21` and in `scx-step`.
-||||||| parent of ef9d9ba6ee (docs/88: PF8063 as built)
 
 
 
@@ -161948,7 +161947,6 @@ The pin's changes #37511, #34720, #38526, #37335 and #38532 as tests on plain va
 - Not ported: the pin's added crossings with their second try (`AddedCrossings`, `refuting_point`, `settling_crossings`). scx encloses every crossing of the wall
   in one search; one that is not a line of its own (inside a wall end's rounding, or a dip within the tolerance) is inside the bound of the line kept for it. #38380 runs two of SolidCraft's imprints at once; its two tests are of that adapter.
 - sampled: none. retries: none new; `closer` is main's (PF6749) and now runs beside a strip too.
-||||||| parent of b555b58651 (PF8422, PF8469: a rim's blend past the plate's side is the analytic one on nets)
 
 ## PF8422 and PF8469 as built (2026-12-24): a rim's blend past the plate's side on nets
 
