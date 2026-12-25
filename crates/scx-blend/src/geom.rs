@@ -451,6 +451,10 @@ pub struct BlendFace {
     /// over the piece's run alone ([`BlendNet::edited`], its spans kept), so no piece's net
     /// holds the joint's break inside it. Empty where `joints` is.
     pub(crate) pieces: Vec<Surface>,
+    /// The held chamfer's spine joints one rail or both end before at an end left to the
+    /// corner solve ([`FaceEnd::Corner`]): whether the section there cuts the face is told
+    /// only once the corner has ended it ([`BlendFace::settled`], row `PF8804`).
+    pub(crate) later: Vec<f64>,
 }
 
 impl BlendFace {
@@ -1727,7 +1731,8 @@ pub enum GeomError {
     },
     /// A held chamfer's spine joint past the end of one of its rails, whose section does not
     /// cross the face's end cut at one point (row PF1992): where the section starts on the
-    /// face is not told.
+    /// face is not told. So too where the corner solve ended the face there and the section is
+    /// not shown to lie off it (row PF8804).
     JointPastRail {
         /// The traced edge.
         edge: EdgeId,
@@ -2010,7 +2015,8 @@ impl fmt::Display for GeomError {
             Self::JointPastRail { at, .. } => write!(
                 f,
                 "the held chamfer's section at its spine joint {at}, past one rail's end, does \
-                 not cross the face's end cut at one point"
+                 not cross the face's end cut at one point, or may still cut the face its \
+                 corner leaves"
             ),
             Self::JointAtOneFoot { at, .. } => write!(
                 f,
@@ -5327,6 +5333,87 @@ fn kept(wide: Extent1d, along: Extent1d, cut: Option<Extent1d>) -> Option<Extent
     Extent1d::new(lo, hi)
 }
 
+/// Where a held chamfer's joint section lies on its face ([`Ctx::joint_on_face`]).
+enum JointCut {
+    /// It cuts the face, along this part of it.
+    Cuts(Box<Rib>),
+    /// It is trimmed away with the end.
+    Off,
+    /// The corner solve has yet to end the face there ([`BlendFace::later`]).
+    Later,
+}
+
+impl BlendFace {
+    /// Row `PF8804`: each joint left for the corner solve ([`Self::later`]) lies off the face,
+    /// now that its ends are made: outside the span of spine parameters its whole boundary
+    /// reaches (each rail's and each end curve's box on the net, on which `u` is the spine's
+    /// parameter, grown by `tol`, the accuracy its extremes are proved to; no curve is sampled,
+    /// so none of the boundary lies outside it). The section there
+    /// then cuts nothing. A mitre trims the far part of a chamfer away so, with the section at
+    /// its edge's end vertex.
+    ///
+    /// # Errors
+    ///
+    /// [`GeomError::JointPastRail`] where such a joint is within that span, or the span is not
+    /// told: an end with no curve, a box not found, a surface that is no net led by its spine.
+    pub(crate) fn settled(&self, tol: f64) -> Result<(), GeomError> {
+        let Some(&first) = self.later.first() else {
+            return Ok(());
+        };
+        let refused = |at| GeomError::JointPastRail {
+            edge: self.sole(),
+            at,
+        };
+        let span = self.boundary_span(tol).ok_or_else(|| refused(first))?;
+        match self.later.iter().find(|&&t| span.contains_value(t, 0.0)) {
+            Some(&t) => Err(refused(t)),
+            None => Ok(()),
+        }
+    }
+
+    /// The span of spine parameters the face's boundary reaches ([`Self::settled`]).
+    fn boundary_span(&self, tol: f64) -> Option<Extent1d> {
+        let Surface::Procedural(p) = &self.surface else {
+            return None;
+        };
+        let Definition::Blend(b) = p.definition() else {
+            return None;
+        };
+        if b.base().leader() != Leader::Spine {
+            return None;
+        }
+        let mut curves: Vec<(&Curve2, Extent1d)> =
+            self.rails.iter().map(|r| (&r.on_blend, r.over)).collect();
+        for end in &self.ends {
+            let ribs: Vec<&Rib> = match end {
+                FaceEnd::Join { rib, .. }
+                | FaceEnd::Cut { rib, .. }
+                | FaceEnd::Capped { rib, .. }
+                | FaceEnd::Open { rib, .. }
+                | FaceEnd::Seam { rib, .. }
+                | FaceEnd::Rounded { rib, .. }
+                | FaceEnd::Valley { rib, .. } => vec![rib],
+                FaceEnd::Cuts { cuts, .. } => cuts.iter().map(|(_, rib)| rib).collect(),
+                FaceEnd::SideCut { ribs, .. } | FaceEnd::Crest { ribs, .. } => {
+                    ribs.iter().collect()
+                }
+                FaceEnd::SideCuts { ribs, .. } => ribs.iter().collect(),
+                FaceEnd::Lens { ribs, lens, .. } => ribs.iter().chain([&lens.cut]).collect(),
+                FaceEnd::Mitred { ribs, .. } => ribs.iter().map(|(_, rib)| rib).collect(),
+                FaceEnd::Corner { .. } => return None,
+            };
+            curves.extend(ribs.into_iter().map(|r| (&r.on_blend, r.over)));
+        }
+        let mut span: Option<Extent1d> = None;
+        for (c, o) in curves {
+            let u = c.extent_over(o.min(), o.max(), tol)?.x_interval();
+            let u = Extent1d::new(u.min() - tol, u.max() + tol)?;
+            span = Some(span.map_or(u, |s| s.union(u)));
+        }
+        span
+    }
+}
+
 /// The span of spine parameters the end faces' cuts of a net face reach (on the net, `u` is
 /// the spine's parameter `leader` maps): each cut's pcurve's box, grown by `tol`, the
 /// accuracy its extremes are found to. `wide`, the whole net, where a box is not found.
@@ -7549,6 +7636,7 @@ impl Ctx<'_> {
             moved: 0.0,
             joints: Vec::new(),
             pieces: Vec::new(),
+            later: Vec::new(),
         })
     }
 
@@ -7675,6 +7763,7 @@ impl Ctx<'_> {
             moved: 0.0,
             joints: Vec::new(),
             pieces: Vec::new(),
+            later: Vec::new(),
         })
     }
 
@@ -11846,6 +11935,7 @@ impl Ctx<'_> {
         // on past, strictly inside its span (a joint at an end is that end's section already)
         let mut joints = Vec::new();
         let mut cuts = Vec::new();
+        let mut later = Vec::new();
         // the joints no rib is built at: the face must run on across each unturned
         let mut unsplit = Vec::new();
         if matches!(self.blend.size(), scx_surface::blend::Size::Chords(_)) {
@@ -11896,8 +11986,12 @@ impl Ctx<'_> {
                     rib
                 } else {
                     match self.joint_on_face(rib, (t, own), &rails, &ends, budget)? {
-                        Some(rib) => rib,
-                        None => continue,
+                        JointCut::Cuts(rib) => *rib,
+                        JointCut::Off => continue,
+                        JointCut::Later => {
+                            later.push(t);
+                            continue;
+                        }
                     }
                 };
                 cuts.push(t);
@@ -11978,6 +12072,7 @@ impl Ctx<'_> {
             moved: 0.0,
             joints,
             pieces,
+            later,
         })
     }
 
@@ -12041,8 +12136,10 @@ impl Ctx<'_> {
     /// joint, one rail ends before it reaches the joint and the other runs on past it: the
     /// section's foot on the short rail's line is trimmed away with the corner, and the
     /// section runs from the end cut instead. It is clipped there, at its crossing with the
-    /// end face's surface, which lies on the cut. `None` where both rails end short of the
-    /// joint at one end and the section does not meet the cut: it is wholly trimmed away.
+    /// end face's surface, which lies on the cut. [`JointCut::Off`] where both rails end short of
+    /// the joint at one end and the section does not meet the cut: it is wholly trimmed away.
+    /// [`JointCut::Later`] where a rail ends short of it at an end the corner solve makes: there
+    /// is no cut yet to read it against (row `PF8804`).
     ///
     /// # Errors
     ///
@@ -12055,7 +12152,7 @@ impl Ctx<'_> {
         rails: &[FaceRail; 2],
         ends: &[FaceEnd; 2],
         budget: &mut Budget,
-    ) -> Result<Option<Rib>, GeomError> {
+    ) -> Result<JointCut, GeomError> {
         let refused = || GeomError::JointPastRail {
             edge: self.lead(),
             at: t,
@@ -12072,6 +12169,9 @@ impl Ctx<'_> {
                 None
             };
         }
+        if (past.iter().flatten()).any(|&k| matches!(ends.get(k), Some(FaceEnd::Corner { .. }))) {
+            return Ok(JointCut::Later);
+        }
         let mut over = [rib.over.min(), rib.over.max()];
         if let [Some(a), Some(b)] = past
             && a == b
@@ -12082,7 +12182,7 @@ impl Ctx<'_> {
                 .ok_or_else(refused)?
                 .is_empty()
             {
-                Ok(None)
+                Ok(JointCut::Off)
             } else {
                 Err(refused())
             };
@@ -12101,7 +12201,7 @@ impl Ctx<'_> {
         rib.over = Extent1d::new(lo, hi)
             .filter(|x| x.length() > 0.0)
             .ok_or_else(refused)?;
-        Ok(Some(rib))
+        Ok(JointCut::Cuts(Box::new(rib)))
     }
 
     /// Where the joint section `rib` crosses the cuts of the face's `end`: its parameters at

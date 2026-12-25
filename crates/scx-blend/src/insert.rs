@@ -21039,6 +21039,9 @@ impl Insert<'_> {
         // row PF6113: a held chamfer's face run on past its spine's joint, split there
         for (chain, got) in all.iter().enumerate() {
             for (run, f) in got.iter().enumerate() {
+                // the joints left to the corner solve, which has made every end by now
+                f.settled(self.res.zone().mm())
+                    .map_err(|cause| InsertError::Geom { chain, cause })?;
                 if f.joints.is_empty() {
                     continue;
                 }
