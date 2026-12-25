@@ -44,7 +44,9 @@
 
 use std::sync::Arc;
 
-use scx_blend::{BlendAsk, InsertError, Overflow, RollWhy, Size, blend};
+use scx_blend::{
+    BlendAsk, Chamfer, InsertError, Overflow, PlanError, RollWhy, Size, TraceError, blend,
+};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{
     Cx, NoTrace, Proofs, Scratch, Settings, Warning, WarningKind, decided, deferred,
@@ -644,4 +646,114 @@ fn a_crease_s_tight_turn_is_an_edge_of_its_own() {
             );
         }
     }
+}
+
+/// What a chamfer of the short arc takes off at each distance (mm, mm^3), run on past both its
+/// ends out of the part (row `BL41`): the arc where the round meets `a`'s end disc runs on
+/// smoothly into the disc's rim, which is not asked. The sections stand square to the line the
+/// round's tube, carried on, and the disc's plane meet in, each foot the distance along its wall
+/// (ruling D70; as a straight distance on the tube, of radius 0.1, the last takes 1.5e-6 more), and
+/// take what of `a` lies under their chord. Integrated apart from the kernel, by columns over `x`
+/// and `y`, on 1600 stations by 64; half as many agree to 4e-5 of each.
+const SHORT_ARC: [(f64, f64); 4] = [
+    (0.01, 1.12153e-5),
+    (0.02, 5.23100e-5),
+    (0.03, 1.289894e-4),
+    (0.04468683, 3.122350e-4),
+];
+
+/// Row `PF8817`: at lean 30.7 the round's crease on `a`'s end disc is two short arcs, meeting in
+/// the round's seam. Chamfered, they run on past their outer ends until they leave the part, held
+/// to their distance from the walls carried on, and no farther than those cross: before, the run
+/// there followed the fitted arcs' last cubics, up to 8e-4 off the walls, and took off 0.4 to 1.7
+/// per cent too much. The round is built in both modes. The fit the certified one gives the arc has
+/// a step in its curvature that shows on the chamfer from 0.04 up (the crease, its own row), so
+/// the last size is read on the sampled one alone. From 0.055 a rail is still on the part where
+/// the round's net, continued, ends: refused.
+#[test]
+fn a_chamfer_of_the_rounds_arc_on_the_end_disc_runs_on_along_the_walls() {
+    let joined = joined(30.7);
+    let mut failed = Vec::new();
+    for built in [Proofs::Prove, Proofs::Sample] {
+        let round = BlendAsk {
+            edges: joint(&joined, 30.7),
+            size: Size::Radius(mm(0.1)),
+            section: Section::Circle,
+        };
+        let body = within(built, |cx| blend(&joined, &[round], cx))
+            .unwrap()
+            .done
+            .body;
+        let edges: Vec<EdgeId> = body
+            .edges()
+            .filter(|e| match e.shape() {
+                EdgeShape::Curve { curve, interval } => {
+                    let q = curve.point(interval.mid());
+                    (q.x - 3.0).abs() < 1e-6 && q.z > 0.9 && q.y.abs() < 0.053
+                }
+                EdgeShape::Collapsed => false,
+            })
+            .map(scx_brep::Edge::id)
+            .collect();
+        assert_eq!(edges.len(), 2, "the arc's two halves");
+        let before = vol(&body);
+        for (d, truth) in SHORT_ARC {
+            if built == Proofs::Prove && d > 0.04 {
+                continue;
+            }
+            for proofs in [Proofs::Prove, Proofs::Sample] {
+                let ask = BlendAsk {
+                    edges: edges.clone(),
+                    size: Size::Chamfer(Chamfer::Equal(mm(d))),
+                    section: Section::Chord,
+                };
+                let got = match within(proofs, |cx| blend(&body, &[ask], cx)) {
+                    Ok(d) => d.done.body,
+                    Err(e) => {
+                        failed.push(format!("{built:?} {d} {proofs:?}: {e:?}"));
+                        continue;
+                    }
+                };
+                let report = within(proofs, |cx| {
+                    scx_check::check(&got, cx, Scope::Full).unwrap()
+                });
+                let off = before - vol(&got);
+                // two strips more, no end walls
+                let faces = got.faces().count();
+                if !report.is_clean()
+                    || report.class != Class::Solid
+                    || faces != body.faces().count() + 2
+                    || (off - truth).abs() > 3e-4 * truth
+                {
+                    failed.push(format!(
+                        "{built:?} {d} {proofs:?}: {faces} faces, takes {off:e} for {truth:e}, {:?} {:?}",
+                        report.list, report.undecided
+                    ));
+                }
+            }
+        }
+        // a rail still on the wall where the round's net, continued, ends has nothing to go on
+        // along: the chamfer is refused there by name, not capped
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            let ask = BlendAsk {
+                edges: edges.clone(),
+                size: Size::Chamfer(Chamfer::Equal(mm(0.055))),
+                section: Section::Chord,
+            };
+            let got = within(proofs, |cx| blend(&body, &[ask], cx));
+            if !matches!(
+                got,
+                Err(InsertError::Plan(PlanError::Trace {
+                    cause: TraceError::SpineOffWall { .. },
+                    ..
+                }))
+            ) {
+                failed.push(format!(
+                    "{built:?} 0.055 {proofs:?}: {:?}",
+                    got.map(|d| vol(&d.done.body))
+                ));
+            }
+        }
+    }
+    assert!(failed.is_empty(), "{}", failed.join("\n"));
 }
