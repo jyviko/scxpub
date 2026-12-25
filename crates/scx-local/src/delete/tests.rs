@@ -10,7 +10,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use scx_brep::op::PlainCx;
-use scx_brep::{Brep, Document, EdgeShape, Face, Finished, UseGeom};
+use scx_brep::{Brep, Document, EdgeId, EdgeShape, EdgeUse, Face, Finished, LoopRecord, UseGeom};
 use scx_curve::{Circle, Curve, Curve2, CurveError, Ellipse};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
@@ -24,7 +24,7 @@ use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{KnotVector, NurbsCurve};
-use scx_nurbs_surface::{NurbsSurface, ParamAxis};
+use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
 use scx_ssi::analytic::{Contact, IntersectionCurve};
 use scx_surface::{Cone, Cylinder, Plane, Sphere, Surface, Torus};
 
@@ -1562,8 +1562,7 @@ fn clamped_circle(cut: f64) -> Curve {
 
 /// A stretch of two fifths of a closed section, from .8 to .2 of a turn, holds the one from .85
 /// to .95 and shares nothing with the one from .4 to .6, wherever the section is cut and
-/// whichever way it and the edges run. Two that share an end are apart on a circle; a net's
-/// section may cross itself for all its parameters say, so there it is not shown.
+/// whichever way it and the edges run. Two that share an end are apart.
 #[test]
 fn stretches_of_a_closed_section_are_told_apart_by_the_arc_each_runs_over() {
     let doc = Document::default();
@@ -1591,7 +1590,6 @@ fn stretches_of_a_closed_section_are_told_apart_by_the_arc_each_runs_over() {
     sections.extend([0.0, 0.9, 0.5, 0.3].map(|t| clamped_circle(angle(t))));
     let (long, inside, across, next) = ([0.8, 1.2], [0.85, 0.95], [0.4, 0.6], [0.2, 0.3]);
     for c in sections.iter().flat_map(|c| [c.clone(), c.reversed()]) {
-        let conic = matches!(c, Curve::Circle(_));
         for turned in [false, true] {
             let mut stretch = |[a, b]: [f64; 2]| {
                 let (from, to) = if turned {
@@ -1606,12 +1604,12 @@ fn stretches_of_a_closed_section_are_told_apart_by_the_arc_each_runs_over() {
                 let edge = run.build(&mut work).unwrap().unwrap();
                 assert!(edge.0.point(edge.1.mid()).distance(middle) < 1.0);
                 let ends = if against { [to, from] } else { [from, to] };
-                Stretch::of(&mut work, face, &c, edge, ends).unwrap()
+                Stretch::of(&mut work, face, &c, ends).unwrap()
             };
             let [l, i, a, n] = [long, inside, across, next].map(&mut stretch);
-            for (s, o, want) in [(&l, &i, false), (&l, &a, true), (&l, &n, conic)] {
-                assert_eq!(s.clear_of(o, &work.held).unwrap(), want, "{c:?} {turned}");
-                assert_eq!(o.clear_of(s, &work.held).unwrap(), want, "{c:?} {turned}");
+            for (s, o, want) in [(&l, &i, false), (&l, &a, true), (&l, &n, true)] {
+                assert_eq!(s.clear_of(o), want, "{c:?} {turned}");
+                assert_eq!(o.clear_of(s), want, "{c:?} {turned}");
             }
         }
     }
@@ -1785,7 +1783,7 @@ fn a_degree_one_net_that_bends_inside_is_not_bounded_by_its_rim() {
             ]
         })
         .collect();
-    let points = scx_nurbs_surface::Net::new(3, 3, points).unwrap();
+    let points = Net::new(3, 3, points).unwrap();
     let net = NurbsSurface::new(kv.clone(), kv, points, None).unwrap();
     assert!(!super::ruled(&Surface::Nurbs(Arc::new(net.clone()))));
     let sheet = scx_make::nurbs_sheet(net, None, &mut PlainCx::new().cx(&Document::default()))
@@ -1863,6 +1861,191 @@ fn bezier2(points: &[[f64; 2]]) -> Curve2 {
     Curve2::Nurbs(Arc::new(
         NurbsCurve::new(knots, points.to_vec(), None).unwrap(),
     ))
+}
+
+/// The angle, less than a half turn, between the ends of each piece `s` turns through about `z`
+/// over `breaks`.
+fn pieces_about_z(s: &Surface, turn: ParamAxis, across: f64, breaks: &[f64]) -> Vec<f64> {
+    let at = |t: f64| {
+        let p = s.point(match turn {
+            ParamAxis::U => Point2::new(t, across),
+            ParamAxis::V => Point2::new(across, t),
+        });
+        Vec3::new(p.x, p.y, 0.0)
+    };
+    let angle = |a: f64, b: f64| {
+        let (p, q) = (at(a), at(b));
+        fmath::atan2(p.cross(q).length(), p.dot(q))
+    };
+    let pairs = breaks.iter().zip(breaks.iter().skip(1));
+    pairs.map(|(a, b)| angle(*a, *b)).collect()
+}
+
+/// A net of part of a turn is continued past each end by half the rest of the turn, or up to an
+/// end piece of 170 degrees where that is less; a whole turn is not, and a flat net does not turn.
+#[test]
+fn a_net_s_turn_is_continued_neither_over_itself_nor_past_a_half_turn() {
+    use core::f64::consts::TAU;
+    let wall = Surface::Cylinder(Cylinder::new(upright(), mm(5.0), Sense::Forward).unwrap());
+    // whole quarters, a piece each: the 170 degrees halved between the ends of the one piece, an
+    // end piece's own 80, half the rest of the turn, and none
+    for (quarters, want) in [(1.0, 40.0_f64), (2.0, 80.0), (3.0, 45.0), (4.0, 0.0)] {
+        // `u` is a length along the wall
+        let over = Extent2d::from_bounds(0.0, 0.0, 0.25 * quarters * TAU * 5.0, 20.0).unwrap();
+        let net = wall.to_nurbs(&over).unwrap();
+        let s = Surface::Nurbs(Arc::new(net.clone()));
+        let (axis, to) = super::turn_ends(&s, &net, 1.0e3).unwrap();
+        assert_eq!(axis, ParamAxis::U);
+        let d = net.domain();
+        if want == 0.0 {
+            assert_eq!(to, d.x_interval());
+            continue;
+        }
+        let want = want.to_radians();
+        let grown = scx_surface::extend(&s, Extent2d::from_intervals(to, d.y_interval()));
+        let grown = grown.unwrap().surface;
+        for ends in [[to.min(), d.min().x], [d.max().x, to.max()]] {
+            let by = pieces_about_z(&grown, axis, 0.0, &ends)[0];
+            assert!(
+                by <= want && by > want - 1e-6,
+                "{quarters}: {by} for {want}"
+            );
+        }
+        // asked for less than there is room for, it takes that
+        let (_, to) = super::turn_ends(&s, &net, 0.01).unwrap();
+        let by = 0.01 * d.x_interval().length();
+        assert!((d.min().x - to.min() - by).abs() < 1e-12);
+        assert!((to.max() - d.max().x - by).abs() < 1e-12);
+    }
+    let flat = Surface::Plane(Plane::new(upright()));
+    let flat = flat.to_nurbs(&Extent2d::from_bounds(0.0, 0.0, 4.0, 3.0).unwrap());
+    let flat = flat.unwrap();
+    assert!(super::turn_ends(&Surface::Nurbs(Arc::new(flat.clone())), &flat, 2.0).is_none());
+}
+
+/// Three quarters of a turn from `a`, a quarter every `step`, height 10 along the other
+/// parameter; `swapped`, turning along `v`.
+fn three_quarters(a: f64, step: f64, swapped: bool) -> NurbsSurface<3> {
+    let k = |i: f64| a + i * step;
+    let u = [0., 0., 0., 1., 1., 2., 2., 3., 3., 3.].map(k).to_vec();
+    let h = core::f64::consts::FRAC_1_SQRT_2;
+    let around = [
+        [1.0, 0.0],
+        [1.0, 1.0],
+        [0.0, 1.0],
+        [-1.0, 1.0],
+        [-1.0, 0.0],
+        [-1.0, -1.0],
+        [0.0, -1.0],
+    ];
+    let points = around
+        .iter()
+        .flat_map(|p| [[p[0], p[1], 0.0], [p[0], p[1], 10.0]]);
+    let weights = (0..7).flat_map(|i| [if i % 2 == 0 { 1.0 } else { h }; 2]);
+    let net = NurbsSurface::new(
+        KnotVector::new(2, u).unwrap(),
+        KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+        Net::new(7, 2, points.collect()).unwrap(),
+        Some(Net::new(7, 2, weights.collect()).unwrap()),
+    )
+    .unwrap();
+    if swapped { net.swapped() } else { net }
+}
+
+/// Parameters so far from zero (2^52 and a million) that they stand 1 apart: the end of the room, 2.83 past the
+/// net's, is no parameter and the nearest one, 3, is past it, so both ends would run over each
+/// other. The ends taken are parameters inside the room, whatever the scale, on either axis;
+/// where none stands inside it the net keeps its range.
+#[test]
+fn a_turn_is_continued_to_parameters_inside_its_room() {
+    use core::f64::consts::TAU;
+    let far = 4_503_599_627_370_496.0 + 1.0e6;
+    let cases = [
+        (0.0, 1.0),
+        (far, 1.0),
+        (far, 2.0),
+        (far, 4.0),
+        (far, 32.0),
+        (far, 128.0),
+        (-far, 4.0),
+    ];
+    for (a, step) in cases {
+        for swapped in [false, true] {
+            let net = three_quarters(a, step, swapped);
+            let s = Surface::Nurbs(Arc::new(net.clone()));
+            let (axis, to) = super::turn_ends(&s, &net, 2.0).unwrap();
+            assert_eq!(axis, if swapped { ParamAxis::V } else { ParamAxis::U });
+            let (own, across) = (net.domain().x_interval(), net.domain().y_interval());
+            let (own, across) = if swapped {
+                (across, own)
+            } else {
+                (own, across)
+            };
+            let over = if swapped {
+                Extent2d::from_intervals(across, to)
+            } else {
+                Extent2d::from_intervals(to, across)
+            };
+            let grown = scx_surface::extend(&s, over).unwrap().surface;
+            let breaks = [to.min(), a + step, a + 2.0 * step, to.max()];
+            let turned: f64 = pieces_about_z(&grown, axis, 0.5, &breaks).iter().sum();
+            assert!(turned <= TAU, "{a} {step} {swapped}: {turned}");
+            assert!(to.min() <= own.min() && to.max() >= own.max());
+            if step >= 4.0 || a == 0.0 {
+                assert!(turned > 0.76 * TAU, "{a} {step} {swapped}: {turned}");
+            }
+            if a == far && step == 4.0 {
+                assert_eq!([own.min() - to.min(), to.max() - own.max()], [2.0; 2]);
+            }
+        }
+    }
+}
+
+/// A net keeps the part of its continuation its uses reach, on all four sides at once: a
+/// millionth of its range past one end, a good part of it past the others. A side run past by
+/// less than the parameter allowance is left where it is.
+#[test]
+fn a_continued_net_keeps_what_its_uses_reach_on_every_side() {
+    let net = three_quarters(0.0, 1.0, false);
+    let own = Surface::Nurbs(Arc::new(net));
+    let along = |a: Point2, b: Point2| {
+        let line = scx_curve::Line2::through(a, b).unwrap();
+        let geom = UseGeom::Pcurve {
+            curve: Curve2::Line(line),
+            interval: Extent1d::new(0.0, 1.0).unwrap(),
+        };
+        LoopRecord::new(vec![EdgeUse::new(
+            EdgeId::from_raw(0),
+            Sense::Forward,
+            geom,
+        )])
+    };
+    let kept = |a: [f64; 2], b: [f64; 2]| {
+        let uses = [along(Point2::new(a[0], a[1]), Point2::new(b[0], b[1]))];
+        let kept = super::continued_to_uses(&uses, &own).unwrap();
+        let Surface::Nurbs(n) = &kept else { panic!() };
+        // the same points where the net already was
+        for uv in [[0.0, 0.0], [1.3, 0.4], [3.0, 1.0]] {
+            let uv = Point2::new(uv[0], uv[1]);
+            assert!(kept.point(uv).distance(own.point(uv)) < 1e-13);
+        }
+        let d = n.domain();
+        [d.min().x, d.min().y, d.max().x, d.max().y]
+    };
+    let near = |got: [f64; 4], want: [f64; 4]| {
+        assert!(
+            got.iter().zip(want).all(|(g, w)| (g - w).abs() < 1e-12),
+            "{got:?}"
+        );
+    };
+    near(
+        kept([-3e-6, -0.2], [3.2, 1.0 + 1e-6]),
+        [-3e-6, -0.2, 3.2, 1.0 + 1e-6],
+    );
+    assert_eq!(
+        kept([-1e-10, 0.0], [3.0 + 1e-10, 1.0]),
+        [0.0, 0.0, 3.0, 1.0]
+    );
 }
 
 /// A wall up `z` from 0 to 10 over the circle of radius 2 about `(5, 0)`, a net that repeats

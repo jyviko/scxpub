@@ -48,11 +48,15 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use scx_bodyq::{BodyqError, ConvexAlong, Tangency, convex_along, tangent_all_along};
 use scx_brep::op::{Cx, Done, Report};
-use scx_brep::{Brep, EdgeShape, FaceId, RegionId};
+use scx_brep::{Brep, EdgeId, EdgeShape, Face, FaceId, RegionId, UseGeom};
 use scx_local::TANGENT_ANGLE;
 use scx_local::blend::{Recognised, identify, stored_supports};
 use scx_num::cert::Owed;
+use scx_num::extent1d::Extent1d;
+use scx_num::interval::Ivl;
 use scx_num::units::Length;
+use scx_num::vector3d::Vec3;
+use scx_nurbs_surface::{About, NurbsSurface, ParamAxis};
 use scx_surface::blend::Section;
 use scx_surface::{Definition, Surface, collapses_everywhere};
 
@@ -162,7 +166,8 @@ pub(crate) fn collapsing(
             }
             let ruling = body
                 .edge(e)
-                .is_some_and(|x| rules(face.surface(), x.shape()));
+                .is_some_and(|x| rules(face.surface(), x.shape()))
+                || rules_net(face, e, tol);
             match tangent_all_along(body, e, TANGENT_ANGLE, &mut budget, stop) {
                 Ok(Tangency::Tangent { .. }) => {
                     let to = body
@@ -245,6 +250,63 @@ fn in_a_corner(body: &Brep, f: FaceId, rails: &[FaceId], cx: &Cx<'_>) -> bool {
         return false;
     };
     n1.dot(n2) > -scx_num::fmath::cos(PIN_TANGENCY_DEG.to_radians())
+}
+
+/// [`rules`] for a round held as a net: whether the edge `e` runs along it as a torus's
+/// parallel does (row PF7834). A net [`whole`] takes is a revolution turned along `u`
+/// ([`collapses_everywhere`]), so its parallels are its rows, and the edge is one where its
+/// pcurve holds one ([`holds_row`]).
+fn rules_net(face: Face<'_>, e: EdgeId, tol: f64) -> bool {
+    let Surface::Nurbs(n) = face.surface() else {
+        return false;
+    };
+    face.uses().filter(|u| u.edge().id() == e).all(|u| {
+        let UseGeom::Pcurve { curve, interval } = u.geom() else {
+            return false;
+        };
+        let p = curve.enclose_over(interval.min(), interval.max());
+        holds_row(n, [p.x, p.y], tol)
+    })
+}
+
+/// Whether a curve in the box `[u, v]` of the net `n` is shown to keep to one row of it: its
+/// run in `v` a part of the net's range no crossing edge of an ordinary round has, and at most
+/// `tol` long on the net. The part alone would take a short edge across a much longer net; the
+/// length alone, one round a closed row and back.
+///
+/// The length is a bound, not a chord: the most `|S_v|` is over the whole box, times the box's
+/// height. The box is taken where it lies: past an open end the net runs on its end pieces, as
+/// its evaluator continues it. Where no bound is had the curve is not said to hold a row.
+fn holds_row(n: &NurbsSurface<3>, [u, v]: [Ivl; 2], tol: f64) -> bool {
+    /// How far a net's row may run off one `v`, as a part of the net's own range: the fit of a
+    /// pcurve.
+    const ROW_SLACK: f64 = 1.0e-6;
+    // One row exactly, wherever it lies.
+    if v.lo == v.hi {
+        return true;
+    }
+    let d = n.domain();
+    let within = |t: Ivl, e: Extent1d| t.lo >= e.min() && t.hi <= e.max();
+    let rows = d.y_interval();
+    let height = Ivl::from(v.hi) - Ivl::from(v.lo);
+    // Past the cut of a period the net is another copy of itself, not its end pieces continued,
+    // and it closes there to its closure scale only: no speed bounds a step over the cut.
+    let over_cut = n.period(ParamAxis::V).is_some() && !within(v, rows);
+    if height.hi > ROW_SLACK * rows.length() || over_cut {
+        return false;
+    }
+    // Round a net with a period every column is one of the domain's.
+    let columns = d.x_interval();
+    let u = if n.period(ParamAxis::U).is_some() && !within(u, columns) {
+        Ivl::new(columns.min(), columns.max())
+    } else {
+        u
+    };
+    let Ok(jet) = n.partials_over_continued::<1>([u, v], 0, About::Middle) else {
+        return false;
+    };
+    jet.get(0, 1)
+        .is_some_and(|s| (Vec3::new(s[0], s[1], s[2]).norm() * height).hi <= tol)
 }
 
 /// Whether `surface` offset by `along` (along its natural normal) collapses whole.
@@ -489,7 +551,7 @@ fn offset_source(
     let asks: Vec<(FaceId, Length)> = source
         .body
         .faces()
-        .map(scx_brep::Face::id)
+        .map(Face::id)
         .filter(|f| !opened.contains(f))
         .map(|f| (f, distance))
         .collect();
@@ -677,6 +739,65 @@ mod tests {
             Vec3::new(1.0, 0.0, 0.0),
         )
         .unwrap()
+    }
+
+    /// A net 100,000 long, turned about its length: a parallel holds a row, fitted to 1e-7 too;
+    /// an edge 0.05 long across the rows does not, though that is under a millionth of the net.
+    #[test]
+    fn a_short_run_across_a_long_net_holds_no_row() {
+        use scx_num::frame::Sense;
+        use scx_num::interval::Ivl;
+        let tube = scx_surface::Cylinder::new(at([0.0; 3]), Length::from_mm(1.0), Sense::Forward);
+        let over = scx_num::extent2d::Extent2d::from_bounds(0.0, 0.0, 1.5, 1.0e5).unwrap();
+        let net = tube.unwrap().to_nurbs(&over).unwrap();
+        let holds = |u: [f64; 2], v: [f64; 2]| {
+            let [u, v] = [u, v].map(|[lo, hi]| Ivl { lo, hi });
+            super::holds_row(&net, [u, v], 1.0e-5)
+        };
+        assert!(holds([0.0, 1.5], [5.0, 5.0]));
+        assert!(holds([0.0, 1.5], [5.0, 5.0 + 1.0e-7]));
+        assert!(!holds([0.7, 0.7], [5.0, 5.05]));
+        assert!(!holds([0.7, 0.7], [0.0, 1.0e5]));
+        // The same run just outside either end, where the net is continued.
+        assert!(!holds([0.7, 0.7], [-0.05, 0.0]));
+        assert!(!holds([0.7, 0.7], [1.0e5, 1.0e5 + 0.05]));
+        assert!(holds([0.0, 1.5], [-1.0e-7, 0.0]));
+    }
+
+    /// A quarter of a torus's tube as a net: a run of 2e-7 in `v` is 1.13e-4 mm long at `u` 0.7 on
+    /// either side of an open end, and holds no row there; the end's own row does, all the way
+    /// round, exactly and fitted to 1e-10.
+    #[test]
+    fn a_run_across_the_rows_past_a_net_s_end_holds_no_row() {
+        use scx_num::frame::Sense;
+        use scx_num::interval::Ivl;
+        let mm = Length::from_mm;
+        let ring = scx_surface::Torus::new(at([0.0; 3]), mm(500.0), mm(100.0), Sense::Forward);
+        let over = scx_num::extent2d::Extent2d::from_bounds(0.0, 0.0, 1.0, 0.25).unwrap();
+        let net = ring.unwrap().to_nurbs(&over).unwrap();
+        let holds = |u: [f64; 2], v: [f64; 2]| {
+            let [u, v] = [u, v].map(|[lo, hi]| Ivl { lo, hi });
+            super::holds_row(&net, [u, v], 1.0e-5)
+        };
+        let length = |v: [f64; 2]| {
+            let [a, b] = v.map(|v| {
+                net.point([0.7, v], [scx_nurbs::Approach::Above; 2])
+                    .unwrap()
+            });
+            a.iter()
+                .zip(b)
+                .map(|(a, b)| (a - b) * (a - b))
+                .sum::<f64>()
+                .sqrt()
+        };
+        for end in [0.0, 0.25] {
+            for v in [[end - 2.0e-7, end], [end, end + 2.0e-7]] {
+                assert!(length(v) > 1.1e-4, "{v:?}: {}", length(v));
+                assert!(!holds([0.7, 0.7], v), "{v:?}");
+            }
+            assert!(holds([0.0, 1.0], [end, end]));
+            assert!(holds([0.0, 1.0], [end - 1.0e-10, end + 1.0e-10]));
+        }
     }
 
     /// A cylinder boss of radius 1 on a plate, every face asked 2 inward: the boss wall's

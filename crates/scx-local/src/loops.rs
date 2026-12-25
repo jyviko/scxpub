@@ -20,6 +20,7 @@ use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, NurbsCurve};
 use scx_planar::{InnerLine, Segment};
+use scx_ssi::general::Implicit;
 use scx_surface::Surface;
 /// Face `face`'s loops as plane segments, outer first, one segment a use: `None` when the face
 /// is not on a plane, or an edge is other than a line, a circle, an ellipse arc or a parabola's
@@ -35,7 +36,7 @@ pub(crate) fn draft_plane_loops(face: Face<'_, Drafting<'_>>) -> Option<Vec<Vec<
 
 /// [`plane_use_pieces`] of a draft's plane face, its use ends read exactly.
 fn draft_pieces(face: Face<'_, Drafting<'_>>) -> Option<Vec<Vec<Vec<Segment>>>> {
-    pieces_with(face, None, |u| {
+    pieces_with(face, plane_frame(face)?, None, |u| {
         let (a, b) = (u.start()?, u.end()?);
         Some((
             u.edge()?.shape()?,
@@ -83,9 +84,16 @@ fn one_segment_a_use(pieces: Vec<Vec<Vec<Segment>>>) -> Option<Vec<Vec<Segment>>
 /// vertices where the curve ends within the edge's or that vertex's recorded accuracy of them
 /// (a fitted edge the body holds to its accuracy, as a line or an arc is read between its
 /// vertices).
+///
+/// A flat net's face ([`flat_net`]) is read so too, its edges seen along the net's plane's
+/// normal: loops that keep apart there keep apart on the net.
 pub(crate) fn plane_region_loops(face: Face<'_>, tol: f64) -> Option<Vec<Vec<Segment>>> {
+    let frame = match face.surface() {
+        Surface::Plane(pl) => *pl.frame(),
+        s => flat_net(s, tol)?,
+    };
     Some(
-        plane_use_pieces(face, Some(tol))?
+        held_pieces(face, &frame, Some(tol), true)?
             .into_iter()
             .map(|lp| lp.into_iter().flatten().collect())
             .collect(),
@@ -101,7 +109,27 @@ pub(crate) fn plane_use_pieces(
     face: Face<'_>,
     arcs: Option<f64>,
 ) -> Option<Vec<Vec<Vec<Segment>>>> {
-    held_pieces(face, arcs, arcs.is_some())
+    held_pieces(face, plane_frame(face)?, arcs, arcs.is_some())
+}
+
+/// The frame of `face`'s plane, `None` when the face is not on one.
+fn plane_frame<S: Stage>(face: Face<'_, S>) -> Option<&Frame> {
+    match face.surface() {
+        Surface::Plane(pl) => Some(pl.frame()),
+        _ => None,
+    }
+}
+
+/// A frame of the plane a net lies within `tol` of over its whole domain, by its control
+/// points ([`Implicit::planar`], weights above zero): its `z` the plane's normal, either way.
+/// `None` for any other surface. For checks that a net's loops keep apart, never to put a
+/// plane in the net's place.
+pub(crate) fn flat_net(s: &Surface, tol: f64) -> Option<Frame> {
+    let Surface::Nurbs(net) = s else {
+        return None;
+    };
+    let (origin, z, within) = Implicit::planar(s, &net.domain())?.plane()?;
+    (within <= tol).then(|| Frame::toward_first(origin, z, &[Vec3::X, Vec3::Y]))?
 }
 
 /// [`plane_loops`] for a region check ([`crate::replace::judge_loops`]): each use's ends read
@@ -111,12 +139,17 @@ pub(crate) fn plane_use_pieces(
 /// two radii, which rounds either way where the end stands just the zone off (a closed
 /// crevice's mouth foot, 100 from the origin).
 pub(crate) fn plane_held_loops(face: Face<'_>) -> Option<Vec<Vec<Segment>>> {
-    one_segment_a_use(held_pieces(face, None, true)?)
+    one_segment_a_use(held_pieces(face, plane_frame(face)?, None, true)?)
 }
 
 /// [`plane_use_pieces`], each use's ends read to their records (`held`) or exactly.
-fn held_pieces(face: Face<'_>, arcs: Option<f64>, held: bool) -> Option<Vec<Vec<Vec<Segment>>>> {
-    pieces_with(face, arcs, |u| {
+fn held_pieces(
+    face: Face<'_>,
+    fr: &Frame,
+    arcs: Option<f64>,
+    held: bool,
+) -> Option<Vec<Vec<Vec<Segment>>>> {
+    pieces_with(face, fr, arcs, |u| {
         let (a, b) = (u.start(), u.end());
         let acc = |r: Option<&scx_num::Recorded>| r.map_or(0.0_f64, |r| r.acc.length().mm());
         // Only a region check reads an edge's ends to their accuracy.
@@ -139,13 +172,10 @@ fn held_pieces(face: Face<'_>, arcs: Option<f64>, held: bool) -> Option<Vec<Vec<
 /// `ends`.
 fn pieces_with<'a, S: Stage>(
     face: Face<'a, S>,
+    fr: &Frame,
     arcs: Option<f64>,
     ends: impl Fn(Use<'a, S>) -> Option<(&'a EdgeShape, [Point3; 2], bool, [f64; 2])>,
 ) -> Option<Vec<Vec<Vec<Segment>>>> {
-    let Surface::Plane(pl) = face.surface() else {
-        return None;
-    };
-    let fr = pl.frame();
     let mut loops = Vec::new();
     for lp in face.loops() {
         let mut uses = Vec::new();

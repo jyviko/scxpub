@@ -2092,7 +2092,7 @@ fn clears(
     Ok(Some(rests))
 }
 
-/// Whether plane face `f` of `made` is shown to bound a region: its edges are lines, circles,
+/// Whether face `f` of `made`, a plane's or a flat net's, is shown to bound a region: its edges are lines, circles,
 /// ellipse arcs and polynomial NURBS edges of degree at most 3 (read by their Bezier spans,
 /// [`crate::loops::plane_region_loops`]: a recorded body's straight edges are often such
 /// curves), and no loop crosses or touches itself or another.
@@ -7760,8 +7760,8 @@ fn corner(
 
 /// A band's closure found, before it goes into the plan.
 struct BandPlan {
-    /// Whether one side takes several runs: the cap is a plane then, its new loop read once
-    /// built.
+    /// Whether one side takes several runs: the cap is a plane or a flat net then, its new
+    /// loop read once built.
     again: bool,
     /// The cap and its bounds taken out (a whole loop, or its run).
     cap: (FaceId, Vec<Bound>),
@@ -7781,8 +7781,8 @@ struct BandPlan {
 ///   with one spoke at each junction. Each spoke runs on to the cap's surface; each side
 ///   meets the cap on the closed-form section between its two junctions' points, and the cap's
 ///   loop becomes those edges. One side may take several runs (a wall whose rim several holes
-///   break) where the cap is a plane: its new edges are shown to share no more than their ends
-///   ([`Stretch`]), and the cap's new loop to bound a region once built. A side's own seam inside its run is a spoke
+///   break) where the cap is a plane or a flat net (row PF8819): its new edges on one section run over stretches of it that
+///   keep apart ([`Stretch`]), and the cap's new loop is shown to bound a region once built. A side's own seam inside its run is a spoke
 ///   there, so the run is two runs of the one side ([`seamed`]; row PF7688).
 /// - **Open.** One cycle of runs `[cap, end, side_1 .. side_k, end]`, `k >= 2`: as closed,
 ///   and at each end the end's two junctions merge where the spoke on the cap's side meets
@@ -7985,8 +7985,11 @@ fn band_try(
         let f = nth(runs, i)?.face;
         if !seen.insert(f) {
             if cap.is_some() {
-                // Two sides may cross on the cap too, which only a plane's region gate reads.
-                if !matches!(work.surface_of(cap_face)?, Surface::Plane(_)) {
+                // Two sides may cross on the cap too, which only the region gate of a plane or
+                // a flat net reads ([`bounds_region`]).
+                let s = work.surface_of(cap_face)?;
+                if !matches!(s, Surface::Plane(_)) && crate::loops::flat_net(s, work.tol).is_none()
+                {
                     return Ok(None);
                 }
                 again = true;
@@ -8205,8 +8208,7 @@ fn band_try(
         };
         if again {
             let ends = if against { [pb, pa] } else { [pa, pb] };
-            let edge = (curve.clone(), ivl);
-            stretches.push(Stretch::of(work, r.face, &section, edge, ends)?);
+            stretches.push(Stretch::of(work, r.face, &section, ends)?);
         }
         made.push((*nth(&r.bounds, 0)?, curve, ivl, [va, vb]));
     }
@@ -8219,7 +8221,7 @@ fn band_try(
     // perf: only a side with several runs is read here, each pair of its new edges once.
     for (k, s) in stretches.iter().enumerate() {
         for o in stretches.iter().skip(k + 1) {
-            if s.face == o.face && !s.clear_of(o, &work.held)? {
+            if s.face == o.face && !s.clear_of(o) {
                 return Ok(None);
             }
         }
@@ -8453,18 +8455,15 @@ struct Stretch {
     section: Curve,
     from: f64,
     to: f64,
-    /// The edge itself.
-    edge: (Curve, Extent1d),
 }
 
 impl Stretch {
-    /// The stretch of `section`, on `face`, that `edge` runs over from the first of `ends` to
+    /// The stretch of `section`, on `face`, that an edge runs over from the first of `ends` to
     /// the second, the way the section runs ([`side_arc`] tells which way the edge took).
     fn of(
         work: &mut Work<'_, '_>,
         face: FaceId,
         section: &Curve,
-        edge: (Curve, Extent1d),
         [a, b]: [Point3; 2],
     ) -> Result<Self, LocalError> {
         Ok(Self {
@@ -8472,7 +8471,6 @@ impl Stretch {
             section: section.clone(),
             from: work.foot_on(section, a)?.foot().at,
             to: work.foot_on(section, b)?.foot().at,
-            edge,
         })
     }
 
@@ -8486,22 +8484,16 @@ impl Stretch {
         }
     }
 
-    /// Whether the two whole stretches are shown to share no more than an end. On one section
-    /// they may share no parameters, and that is enough where the curve cannot cross itself: a
-    /// line or a conic. On any other (a net's section), or on two, their boxes must be apart
-    /// too; anything else is not shown.
-    fn clear_of(&self, o: &Self, held: &Held) -> Result<bool, LocalError> {
-        if self.section == o.section {
-            let apart = self
+    /// Whether the two stretches share no parameters of one section but an end's. What that
+    /// does not say, of two sections or of a net's section that crosses itself, is read once
+    /// the cap is built: the region gate ([`bounds_region`]) takes the cap's loop only where
+    /// no two of its edges cross or touch away from a shared end.
+    fn clear_of(&self, o: &Self) -> bool {
+        self.section != o.section
+            || self
                 .spans()
                 .iter()
-                .all(|a| o.spans().iter().all(|b| a.1 <= b.0 || b.1 <= a.0));
-            if !apart || !matches!(self.section, Curve::Nurbs(_)) {
-                return Ok(apart);
-            }
-        }
-        let boxed = |(c, i): &(Curve, Extent1d)| held.curve(c, i.min(), i.max());
-        Ok(boxed(&self.edge)?.are_disjoint(&boxed(&o.edge)?, 0.0))
+                .all(|a| o.spans().iter().all(|b| a.1 <= b.0 || b.1 <= a.0))
     }
 }
 
@@ -11132,7 +11124,12 @@ fn apply(
         }
     }
     // A continued face whose uses stay on its own surface's domain keeps that surface: the
-    // continued one is the same there, bit for bit, so the pcurves hold on it.
+    // continued one is the same there, bit for bit, so the pcurves hold on it. One that uses
+    // some of the continuation keeps that much of it (row PF8819), as the pcurves' enclosures
+    // reach: over the whole continuation of acid test 7's cone a later offset was not certified.
+    // Nothing here asks where a net has a pole or an apex, and a net that is not continued so
+    // far keeps the whole.
+    // perf: such a net's pcurves are fitted a second time, on the surface it keeps.
     for &f in plan.wide.keys() {
         let own = body
             .face(f)
@@ -11142,6 +11139,9 @@ fn apply(
         let rec = draft.face_mut(f).ok_or_else(|| absent(f.into()))?;
         if uses_within(&rec.loops, &own) {
             rec.surface = own;
+        } else if let Some(kept) = continued_to_uses(&rec.loops, &own) {
+            rec.surface = kept;
+            pcurves(&mut draft, f, (plan, &new_ids), cx, budget, &mut raised)?;
         }
     }
     let mut open: BTreeSet<EdgeId> = plan.spokes.keys().copied().collect();
@@ -11464,6 +11464,43 @@ fn can_rewrite_joint(
     Some(())
 }
 
+/// The net `own` continued as far as `loops`' uses run past its domain and no farther, on the
+/// same parameters ([`scx_surface::extend`]). A side run past by no more than
+/// [`uses_within`] allows, a billionth of the net's own range (an allowance in its parameter, not
+/// a length), stays where it is: a span that narrow is read as a pole of the net. `None`
+/// for any other surface, or where the net is not continued so.
+fn continued_to_uses(loops: &[LoopRecord], own: &Surface) -> Option<Surface> {
+    let Surface::Nurbs(n) = own else {
+        return None;
+    };
+    let d = n.domain();
+    let (mut lo, mut hi) = (d.min(), d.max());
+    for u in loops.iter().flat_map(|l| &l.uses) {
+        let (a, b) = match &u.geom {
+            UseGeom::Pcurve { curve, interval } => {
+                let e = curve.enclose_over(interval.min(), interval.max());
+                (Point2::new(e.x.lo, e.y.lo), Point2::new(e.x.hi, e.y.hi))
+            }
+            UseGeom::Point(p) => (*p, *p),
+        };
+        (lo.x, lo.y) = (lo.x.min(a.x), lo.y.min(a.y));
+        (hi.x, hi.y) = (hi.x.max(b.x), hi.y.max(b.y));
+    }
+    let slack = [
+        1.0e-9 * d.x_interval().length(),
+        1.0e-9 * d.y_interval().length(),
+    ];
+    let low = |own: f64, run: f64, slack: f64| if run < own - slack { run } else { own };
+    let high = |own: f64, run: f64, slack: f64| if run > own + slack { run } else { own };
+    let to = Extent2d::from_bounds(
+        low(d.min().x, lo.x, slack[0]),
+        low(d.min().y, lo.y, slack[1]),
+        high(d.max().x, hi.x, slack[0]),
+        high(d.max().y, hi.y, slack[1]),
+    )?;
+    Some(scx_surface::extend(own, to).ok()?.surface)
+}
+
 /// Writes face `f`'s pcurves, preferring exact analytic trims.
 fn pcurves(
     draft: &mut Draft,
@@ -11564,6 +11601,10 @@ fn fitted(draft: &Draft, f: FaceId, plan: &Plan) -> bool {
 /// neighbour `f` is so continued here, by its end pieces' own polynomials
 /// ([`scx_surface::extend`], exact), into [`Work::wide`]. A continuation refused (a weight
 /// that would not stay positive) leaves the surface as it is, cut over its own domain.
+///
+/// A net that turns about an axis is continued round it no farther than [`turn_ends`]: the
+/// pin's growth takes an end piece of a wide turn past a half turn, where its weights do not
+/// stay positive, and the refusal would leave the net short along its rulings too.
 fn continue_nurbs(work: &mut Work<'_, '_>, f: FaceId) -> Result<(), LocalError> {
     /// The pin's growth of a neighbour's domain, in its own sizes each way.
     const PIN_GROWTH: f64 = 2.0;
@@ -11575,19 +11616,159 @@ fn continue_nurbs(work: &mut Work<'_, '_>, f: FaceId) -> Result<(), LocalError> 
         return Ok(());
     };
     let d = n.domain();
-    let grow = |e: Extent1d| {
-        Extent1d::new(
-            e.min() - PIN_GROWTH * e.length(),
-            e.max() + PIN_GROWTH * e.length(),
-        )
+    let turn = turn_ends(s, n, PIN_GROWTH);
+    let grow = |axis: ParamAxis, e: Extent1d| match turn {
+        Some((turn, to)) if turn == axis => Some(to),
+        _ => {
+            let by = PIN_GROWTH * e.length();
+            Extent1d::new(e.min() - by, e.max() + by)
+        }
     };
-    let (Some(u), Some(v)) = (grow(d.x_interval()), grow(d.y_interval())) else {
+    let (Some(u), Some(v)) = (
+        grow(ParamAxis::U, d.x_interval()),
+        grow(ParamAxis::V, d.y_interval()),
+    ) else {
         return Ok(());
     };
     if let Ok(x) = scx_surface::extend(s, Extent2d::from_intervals(u, v)) {
         work.wide.insert(f, x.surface);
     }
     Ok(())
+}
+
+/// The range a net that turns about an axis ([`scx_surface::net_revolution`]) is continued to
+/// round it: `most` times its own range past each end, but no farther than half the rest of the
+/// turn, so that it does not lie over itself, and no end piece past `WIDEST_PIECE`. `None` for
+/// a net that does not turn.
+///
+/// An end piece is one conic arc, so the cotangent of half the angle back from its inner end is
+/// `m / u + c` at the part `u` of the piece; two of its points give where the room ends. That
+/// place is rounded to a parameter inside the room, which may be far from it where the
+/// parameters are coarse. What is returned is measured, not computed: the net continued to those
+/// two ends is read again, and keeps its own range where its angles are not shown to stay
+/// within the turn and its end pieces within their limit.
+fn turn_ends(
+    s: &Surface,
+    n: &scx_nurbs_surface::NurbsSurface<3>,
+    most: f64,
+) -> Option<(ParamAxis, Extent1d)> {
+    use core::f64::consts::{PI, TAU};
+    /// The widest arc an end piece is run on to: under a half turn, where the middle weight
+    /// of an arc is 0.
+    const WIDEST_PIECE: f64 = 170.0 / 180.0 * PI;
+    /// The angle, in radians, kept free beside each limit over what the reading of the net
+    /// allows: the rounding of the angles.
+    const MARGIN: f64 = 1.0e-9;
+    let r = scx_surface::net_revolution(n)?;
+    let d = n.domain();
+    let (e, across) = match r.turn {
+        ParamAxis::U => (d.x_interval(), d.y_interval()),
+        ParamAxis::V => (d.y_interval(), d.x_interval()),
+    };
+    let own = Some((r.turn, e));
+    // the angle about the axis from `a` to `b`, less than a half turn: one piece's, its weights
+    // positive
+    let radial = |s: &Surface, t: f64, w: f64| {
+        let uv = match r.turn {
+            ParamAxis::U => Point2::new(t, w),
+            ParamAxis::V => Point2::new(w, t),
+        };
+        let p = s.point(uv) - r.centre;
+        p - r.axis * p.dot(r.axis)
+    };
+    // the widest of three parallels, none a pole
+    let wide = |w: f64| radial(s, e.min(), w).length();
+    let at = [across.min(), across.mid(), across.max()]
+        .into_iter()
+        .max_by(|a, b| wide(*a).total_cmp(&wide(*b)))?;
+    let angle = |s: &Surface, a: f64, b: f64| {
+        let (p, q) = (radial(s, a, at), radial(s, b, at));
+        scx_num::fmath::atan2(p.cross(q).length(), p.dot(q))
+    };
+    let mut breaks: Vec<f64> = n.knots(r.turn).to_vec();
+    breaks.dedup();
+    let [first, second, ..] = breaks[..] else {
+        return own;
+    };
+    let [.., before, last] = breaks[..] else {
+        return own;
+    };
+    // how far the angles of `k` pieces may be off, the net read within `gap`
+    let radius = wide(at);
+    let unsure = |k: usize, gap: f64| 4.0 * k as f64 * gap / radius;
+    let turned = |s: &Surface, breaks: &[f64]| -> f64 {
+        let pairs = breaks.iter().zip(breaks.iter().skip(1));
+        pairs.map(|(a, b)| angle(s, *a, *b)).sum()
+    };
+    let pieces = breaks.len() - 1;
+    let margin = MARGIN + 2.0 * unsure(pieces, r.gap);
+    let rest = 0.5 * (TAU - turned(s, &breaks)) - margin;
+    let share = if pieces == 1 { 0.5 } else { 1.0 };
+    let reach = |end: f64, inner: f64| {
+        let mid = inner + 0.5 * (end - inner);
+        // the part of the piece the middle really stands at, where the parameters are coarse
+        let part = (mid - inner) / (end - inner);
+        let (arc, half) = (angle(s, end, inner), angle(s, mid, inner));
+        let by = rest.min(share * (WIDEST_PIECE - arc) - margin);
+        let open = by > 0.0 && part > 0.0 && part < 1.0 && half > 0.0 && half < arc;
+        if !open {
+            return end;
+        }
+        let cot = |a: f64| 1.0 / scx_num::fmath::tan(0.5 * a);
+        let m = (cot(half) - cot(arc)) / (1.0 / part - 1.0);
+        let left = cot(arc + by) - (cot(arc) - m);
+        let far = if left > 0.0 {
+            (m / left - 1.0) * (end - inner).abs()
+        } else {
+            f64::INFINITY
+        };
+        let room = far.min(most * e.length());
+        let up = end > inner;
+        let t = if up { end + room } else { end - room };
+        // the nearest parameter may stand past the room: the one before it does not
+        let t = match (up, (t - end).abs() > room) {
+            (_, false) => t,
+            (true, true) => t.next_down(),
+            (false, true) => t.next_up(),
+        };
+        if up { t.max(end) } else { t.min(end) }
+    };
+    let (lo, hi) = (reach(first, second), reach(last, before));
+    let Some(to) = Extent1d::new(lo, hi).filter(|to| *to != e) else {
+        return own;
+    };
+    // The two ends as they are, on the net continued to them.
+    let over = match r.turn {
+        ParamAxis::U => Extent2d::from_intervals(to, across),
+        ParamAxis::V => Extent2d::from_intervals(across, to),
+    };
+    let Ok(grown) = scx_surface::extend(s, over) else {
+        return own;
+    };
+    let Surface::Nurbs(g) = &grown.surface else {
+        return own;
+    };
+    let Some(read) = scx_surface::net_revolution(g).filter(|g| g.turn == r.turn) else {
+        return own;
+    };
+    if let Some(b) = breaks.first_mut() {
+        *b = lo;
+    }
+    if let Some(b) = breaks.last_mut() {
+        *b = hi;
+    }
+    let off = unsure(pieces, read.gap);
+    let within = |a: f64, b: f64| angle(&grown.surface, a, b) + off <= WIDEST_PIECE;
+    let ends = if pieces == 1 {
+        within(lo, hi)
+    } else {
+        within(lo, second) && within(before, hi)
+    };
+    if ends && turned(&grown.surface, &breaks) + off <= TAU {
+        Some((r.turn, to))
+    } else {
+        own
+    }
 }
 
 /// Whether `s` is a blend's face: its surface the blend's certified net, placed
