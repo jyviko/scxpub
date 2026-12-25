@@ -2395,8 +2395,17 @@ fn restore<K>(body: &Brep, carried: &[Carried], new: &[(FaceId, Vec<FaceId>)], o
                                 others.any(|(_, other)| *h == other.face)
                             } else {
                                 // a rail for the rail on the same support, an end edge for
-                                // the end edge on the same face
+                                // the end edge on the same face, at the same end where both
+                                // ends run out on that face
                                 now(*h).contains(g)
+                                    && !other_end(
+                                        rails_round(old, o, |f| {
+                                            c.supports.iter().position(|&s| s == f)
+                                        }),
+                                        rails_round(face, e, |f| {
+                                            c.supports.iter().position(|&s| now(s).contains(&f))
+                                        }),
+                                    )
                             }
                         }
                         _ => false,
@@ -2445,6 +2454,53 @@ fn restore<K>(body: &Brep, carried: &[Carried], new: &[(FaceId, Vec<FaceId>)], o
             *origins = scx_brep::Origins::new(olds.iter().map(|&o| Origin::Edge(o)).collect());
         }
     }
+}
+
+/// The rails before and after edge `e` in its loop of blend face `f`, by which support each runs
+/// on (`rail`), read with the body on the face's back, so that a face made again with its surface
+/// turned over reads as the old one. `None` where `e` is itself a rail, is on the face twice, or
+/// its loop has no rail.
+fn rails_round(
+    f: scx_brep::Face<'_>,
+    e: EdgeId,
+    rail: impl Fn(FaceId) -> Option<usize>,
+) -> Option<[usize; 2]> {
+    let on = |u: &scx_brep::Use<'_>| {
+        u.edge()
+            .fins()
+            .map(|n| n.face)
+            .filter(|&g| g != f.id())
+            .find_map(&rail)
+    };
+    let mut found = None;
+    for lp in f.loops() {
+        let uses: Vec<_> = lp.uses().collect();
+        for (i, u) in uses.iter().enumerate() {
+            if u.edge().id() != e {
+                continue;
+            }
+            if found.is_some() || on(u).is_some() {
+                return None;
+            }
+            let (before, from) = uses.split_at(i);
+            let after = from.iter().skip(1).chain(before).find_map(on)?;
+            let first = before
+                .iter()
+                .rev()
+                .chain(from.iter().skip(1).rev())
+                .find_map(on)?;
+            found = Some([first, after]);
+        }
+    }
+    let [a, b] = found?;
+    let front = f.shell(scx_brep::FaceSide::Front).region().is_solid();
+    Some(if front { [b, a] } else { [a, b] })
+}
+
+/// Whether two end edges stand at different ends of one blend, as [`rails_round`] reads them: one
+/// runs from the first support's rail to the second's, the other from the second's to the first's.
+fn other_end(old: Option<[usize; 2]>, new: Option<[usize; 2]>) -> bool {
+    matches!((old, new), (Some([a, b]), Some(n)) if a != b && n == [b, a])
 }
 
 /// The edges of `moved` between the two faces that taking the blends off `body` made: several

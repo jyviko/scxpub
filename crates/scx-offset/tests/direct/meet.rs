@@ -533,3 +533,53 @@ fn two_meeting_rounds_follow_as_the_third_layer() {
         );
     });
 }
+
+/// A chamfer along the foot of the post's flat runs out on the round wall at both ends. Its
+/// flat moved, each end's edge is still that end's, found by the side of the flat it is on.
+#[test]
+fn a_chamfer_with_both_ends_on_one_wall_keeps_them_apart() {
+    let at = [11., 17., 9.];
+    let ends = |b: &Brep, chamfer: FaceId| -> Vec<(bool, EdgeId)> {
+        let wall = |f: FaceId| matches!(b.face(f).unwrap().surface(), Surface::Cylinder(_));
+        b.face(chamfer)
+            .unwrap()
+            .uses()
+            .map(scx_brep::Use::edge)
+            .filter(|e| e.fins().any(|n| wall(n.face)))
+            .map(|e| (e.start().point().y > 0., e.id()))
+            .collect()
+    };
+    modes(|cx| {
+        let b = post(at, 0., cx);
+        let sides = [flat(&b, Vec3::X, -9.), flat(&b, Vec3::Z, 0.)];
+        let foot = b
+            .edges()
+            .find(|e| sides.iter().all(|&f| e.fins().any(|n| n.face == f)))
+            .unwrap()
+            .id();
+        let ask = BlendAsk {
+            edges: vec![foot],
+            size: Size::Chamfer(scx_blend::Chamfer::Equal(mm(0.4))),
+            section: Section::Chord,
+        };
+        let made = scx_blend::blend(&b, &[ask], cx).unwrap();
+        let chamfer = made.made.first().unwrap().face();
+        let b = made.done.body;
+        let side = flat(&b, Vec3::X, -9.);
+        let old = ends(&b, chamfer);
+        assert_eq!(old.len(), 2);
+        for by in [0.2, -0.2] {
+            let done = direct::prepare_with_chamfers(&b, &[side], &[chamfer], cx)
+                .unwrap()
+                .apply(Motion::Offset(mm(by)), cx)
+                .unwrap();
+            valid(&done.body, cx);
+            let new = ends(&done.body, done.changes.faces.kept(chamfer)[0]);
+            for &(up, e) in &old {
+                let want: Vec<_> = new.iter().filter(|n| n.0 == up).map(|n| n.1).collect();
+                assert_eq!(want.len(), 1);
+                assert_eq!(done.changes.edges.kept(e), want, "{by} {up}");
+            }
+        }
+    });
+}
