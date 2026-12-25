@@ -14,6 +14,6 @@ use crate::InsertError;
 /// its end is cut (row `PF7720`): `seen`, whether every point tried on such nets is on its
 /// plane. It does not fail (the fork's arm returns a `Result`).
 #[allow(clippy::unnecessary_wraps)]
-pub(crate) fn keeps(licence: &Licence<'_>, seen: bool) -> Result<Unproved<bool>, InsertError> {
+pub(super) fn keeps(licence: &Licence<'_>, seen: bool) -> Result<Unproved<bool>, InsertError> {
     Ok(licence.unproved(seen))
 }

@@ -163446,6 +163446,6 @@ base across the next side's edge, 0.5 from the corner, which is 2.8 degrees wide
   and off, closed-form volume and area), `a_sloped_step_face_not_told_from_the_cap_s_plane_is_named_and_owed`,
   `a_net_is_flush_with_the_plane_it_is_measured_on`; `scx-difftest`
   `chamfers_running_on_into_a_round_hold_their_volumes_on_the_nurbs_twin`; four lines of `form_twin_kept.txt`.
-- sampled: `NetOwnPlane`, a second site, prove+sample. retries: none. slow-downs: one pass over a net's control points at a cap
+- sampled: `NetOwnPlane`, its one fork asked by a second caller, prove+sample. retries: none. slow-downs: one pass over a net's control points at a cap
   beside a net, twice; not measured. solidcore bugs: none. pin-shape: none.
 - Left: other tests of a surface's kind in `scx-blend` that choose a body, row PF8981.

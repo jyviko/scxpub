@@ -17423,13 +17423,7 @@ fn untold_steps(
             else {
                 continue;
             };
-            let d = cx.fork_decision(
-                scx_num::cert::DecisionSite::NetOwnPlane,
-                seen,
-                |_, _| Ok::<_, InsertError>(false),
-                |_, lic, seen| crate::outline::on_own_plane(lic, seen),
-            )?;
-            if cx.settle(d, None) {
+            if crate::outline::on_own_plane(seen, cx)?.0 {
                 on.push((cap.vertex, host));
             }
         }

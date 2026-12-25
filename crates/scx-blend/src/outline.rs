@@ -142,7 +142,6 @@ use crate::{
 };
 
 mod sampled;
-pub(crate) use sampled::keeps as on_own_plane;
 
 /// What [`keep`] answers: the body, its changes, the made faces and fills (none).
 type Kept = (Brep, scx_brep::Changes, Vec<MadeFace>, Vec<MadeFill>);
@@ -1018,6 +1017,19 @@ fn settled(
     if let Some(keeps) = plan.net_sampled() {
         return Ok(decided(true, keeps));
     }
+    let (keeps, sampled) = on_own_plane(seen, cx)?;
+    Ok(decided(sampled, keeps))
+}
+
+/// Whether nets proved neither on nor off the planes their faces' corners span are taken for those
+/// planes, and whether points decided it: the one place that asks the site
+/// [`DecisionSite::NetOwnPlane`], for a round's far edge ([`settled`]) and for the step face at its
+/// end (row `PF7720`). `seen`: every point tried on them is on its plane.
+///
+/// # Errors
+///
+/// None of its own (the fork's arms return a `Result`).
+pub(crate) fn on_own_plane(seen: bool, cx: &mut Cx<'_>) -> Result<(bool, bool), InsertError> {
     let asked = cx.fork_decision(
         DecisionSite::NetOwnPlane,
         seen,
@@ -1025,7 +1037,7 @@ fn settled(
         |_, lic, seen| sampled::keeps(lic, seen),
     )?;
     let sampled = asked.is_sampled();
-    Ok(decided(sampled, cx.settle(asked, None)))
+    Ok((cx.settle(asked, None), sampled))
 }
 
 /// What the round is taken for, read once and with nothing noted; `None` where the outline does
