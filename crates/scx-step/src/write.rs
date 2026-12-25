@@ -30,7 +30,8 @@
 //!
 //! - **The edition.** A file is in the lowest edition of AP242 that holds everything that is
 //!   written, or in the one [`WriteOptions::edition`] names, without what that one does not hold
-//!   ([`Written::omitted`]). [`Written::edition`] says which it is and [`Written::needing`] what
+//!   ([`Written::omitted`]), with one exception, the validation properties of single records
+//!   ([`EditionChoice`]). [`Written::edition`] says which it is and [`Written::needing`] what
 //!   needed it. It changes the schema's identifier and the protocol's year alone.
 //!
 //! Faces are written as [`topology`] says; nothing is approximated. What the file has no form
@@ -95,7 +96,7 @@ pub struct WriteOptions {
     /// The `FILE_DESCRIPTION` lines.
     pub description: Vec<String>,
     /// The edition of AP242 the file is written in: by default the lowest that holds everything
-    /// that is written, the first for most files, which every reader knows.
+    /// that is written, but for the exception [`EditionChoice`] names.
     pub edition: EditionChoice,
     /// What the context's uncertainty states.
     pub uncertainty: ContextUncertainty,
@@ -679,7 +680,14 @@ fn write_with(
     let taken = needs.take(opts.edition);
     let mut held: Vec<pmi::Held<'_>> = parts
         .iter()
-        .map(|p| pmi::held(&p.pmi, first, &taken))
+        .zip(&reach)
+        .map(|(p, &reached)| {
+            if reached {
+                pmi::held(&p.pmi, first, &taken)
+            } else {
+                pmi::Held::default()
+            }
+        })
         .collect();
     let zone = cx.doc.resolution().zone().mm();
     let uncertainty = match opts.uncertainty {

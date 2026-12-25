@@ -32,6 +32,12 @@ use crate::pmi::Record;
 const NAME: &str = "AP242_MANAGED_MODEL_BASED_3D_ENGINEERING_MIM_LF";
 
 /// Which edition of AP242 a file is written in.
+///
+/// **One exception.** The validation properties of a tolerance or of an ordinary size (what it
+/// affects, RP 4.1 §10.1.2) are written in edition 1 too, though its schema takes no property on
+/// either; from edition 2 on it does. They do not raise the edition, and
+/// [`Written::needing`](super::Written::needing) and [`Written::omitted`](super::Written::omitted)
+/// do not name them. Without validation properties there are none.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum EditionChoice {
