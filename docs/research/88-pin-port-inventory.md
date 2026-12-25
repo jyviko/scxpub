@@ -163253,3 +163253,13 @@ All Sample, geometry promotion off; the pin builds each.
   a plane, 81 searches at 40 ribs: 68M against 77M (why less was not traced). Linear in the edges to 60 ribs. The pin was not
   measured.
 - pin-shape: none.
+## PF8751 as built (2026-12-25): two field prototypes, #483 and #484
+Not a port: the pin has no fields. Nothing outside `prototypes/` depends on either, and CI runs neither.
+- **`prototypes/field-device`** (#483, for #216) runs the shaders `scx-field-gpu` generates on a physical GPU,
+  through Vulkan and in the browser, and draws two fields with a section in an offline page. It holds each host to
+  the f64 reference, not one host to the other. A page of the prefix scan starts from a value that is no
+  answer, so a pass that writes nothing fails.
+- **`prototypes/field-document`** and **`field-ts`** (#484, after #229) keep a mount's recipe, with hashes of its
+  graph and mesh, in a SolidCraft design, and say when the mesh is stale. The graph's bytes are not kept:
+  they may change between versions, and the script makes them again.
+- **Open.** Every figure on a GPU, in a browser or through `solidcraft-cli` is the author's, from one machine.
