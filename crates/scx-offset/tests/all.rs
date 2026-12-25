@@ -116,6 +116,7 @@ mod open_box_thicken;
 mod open_cube_column;
 mod open_lens;
 mod overhang;
+mod pad_cut_by_hole;
 mod passes_with_ball;
 mod past_a_hole_floor;
 mod past_a_hollow;

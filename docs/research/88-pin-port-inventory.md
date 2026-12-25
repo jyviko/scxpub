@@ -165359,3 +165359,17 @@ curvature-continuous sections. The blend built, and under Prove its volume faile
 - **Undecided.** The Full check finds nothing. At radius 1, 5 degrees, under Prove it leaves two pairs undecided where it left one: the two rounds (faces 4 and 5, where their rails cross on the end,
   before as after) and now a wall and its round (faces 0 and 4, beside the upright, 1.08 over the end).
 - Tests: `d_bar_draft`, six bars under Sample and one under Prove (half a minute a bar; all six were read under both when it was built). sampled: none added. retries: none. slow-downs: at such a turn the net is marched on past its end (`perf:` in `geom::ready`).
+### PF8975 as built (2026-12-25): a closed shell whose hole takes the horns of a pad beside it
+- **The body.** A block with a small pad on top and a hole that cuts the pad's side. The hole's wall, moved out, takes the thin horns of the
+  pad's column of the void, and at a thick wall the whole column. scx refused it (`TopologyChanges`); solidcore refuses some of them
+  (`EdgeVanishes`) and builds others.
+- **No new code.** The block's top and the pad's sides, joined by concave edges, read as a notch with no filling, and the feature split declined on it.
+  PF7833's change leaves such a feature in the body, and the split then takes the hole off alone: the void is the filled body's, less the
+  hole grown by the wall.
+- **Truth by hand,** within 1e-6: a square pad and a round boss, cut by a blind hole, a through hole and a slot with round ends, at five
+  distances and seven walls, 197 of 210. solidcore's void agrees wherever it was asked and builds (7).
+- **Open (PF9004, solidcore refuses too).** The other 13: a slot's round end in the square pad, at walls where the pad's side, moved, passes the end's axis. The slot's
+  material has a step where the pad ends, and `offset_faces` does not carry the step's edge across the tangent edge from the round onto
+  the flat wall (`EndsPassed`, `OffSurface`).
+- **Tests.** `scx-offset/tests/pad_cut_by_hole.rs`, both proof modes, Full check; lab `acid_3_padded_block`: `drilled_shell_part` (wall 0.5, Prove) and
+  `slot_shell`, the refused one.
