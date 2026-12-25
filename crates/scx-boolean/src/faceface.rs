@@ -51,7 +51,7 @@ use scx_brep::{
     Edge, EdgeId, EdgeShape, Entity, Face, FaceId, FaceSide, Use, UseGeom, UvSide, VertexId,
 };
 use scx_curve::circle_gap::{circle_on_arc, ellipse_on_arc};
-use scx_curve::{Curve, Curve2, Meeting};
+use scx_curve::{Curve, Curve2, CurveError, Meeting};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Basis, Claim, DecisionSite, Mark as SiteMark, Owed, Proofs, Recorded};
 use scx_num::certified::gamma;
@@ -63,7 +63,7 @@ use scx_num::extent3d::Extent3d;
 use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::interval::Ivl;
-use scx_num::tol::coincidence_reach_3d;
+use scx_num::tol::{are_parallel, coincidence_reach_3d};
 use scx_num::units::{Accuracy, Length, Resolution};
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
@@ -1383,7 +1383,7 @@ fn judge(
                             nearest,
                             curve,
                             t,
-                            end,
+                            (end, ends.iter().any(Option::is_some)),
                             read,
                             acc_at(curve.point(end)),
                             budget,
@@ -2681,7 +2681,7 @@ fn foot_within(
     x: Point3,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<f64, scx_curve::CurveError> {
+) -> Result<f64, CurveError> {
     let inv = edge.invert_within(x, Some(interval), budget, stop)?;
     let at = inv.foot().at;
     Ok(if interval.clamp_value(at) == at {
@@ -2700,10 +2700,10 @@ fn foot_within(
 /// the pin's `curve_piece_runs_along_edge` passes its curve errors on (`?`): the budget's and
 /// the stop's pass on, any other is the edge's NURBS refusal, as [`crate::geom`]'s edge foot
 /// reads the same inversion (PF1223: no longer read as "does not run along").
-pub(crate) fn curve_failed(err: scx_curve::CurveError, e: EdgeId, side: Side) -> BooleanError {
+pub(crate) fn curve_failed(err: CurveError, e: EdgeId, side: Side) -> BooleanError {
     match err {
-        scx_curve::CurveError::Exhausted(x) => BooleanError::of_budget(x),
-        scx_curve::CurveError::Stopped => BooleanError::Cancelled,
+        CurveError::Exhausted(x) => BooleanError::of_budget(x),
+        CurveError::Stopped => BooleanError::Cancelled,
         _ => crate::geom::nurbs_at(e, side, crate::error::NurbsSite::CurveSearch),
     }
 }
@@ -2771,7 +2771,7 @@ fn circles_run_along(
     reach: f64,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<bool, scx_curve::CurveError> {
+) -> Result<bool, CurveError> {
     // the edge's distance from `b` added, rounded up; nothing added for the edge `b` itself
     let d = match circles_apart(a, b) {
         apart if h > 0.0 => scx_num::interval::round_up(apart + h),
@@ -3485,7 +3485,7 @@ fn one_strip(
     (p, reach): (Point3, f64),
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<bool, scx_curve::CurveError> {
+) -> Result<bool, CurveError> {
     let ball = 2.0 * reach;
     Ok(curve.stays_within(t.min(), t.max(), p, ball)
         && edge.stays_within(s0, s1, p, ball)
@@ -3602,10 +3602,21 @@ fn on_rim_within(
 /// stand past `read`, by rounding or by how loose the bound is. It is brought back along the
 /// piece to the last place, by bisection, that is within `read` of the edge and of the face:
 /// what is cut off is farther from the face than stage 2 looked, and no cut lies in a piece, so
-/// no contact is lost. That holds only where the piece leaves the face and the edge at one
-/// place (within coincidence): a piece that leaves the edge onto the face is not at an end
-/// there. `false` then, and where the end itself is within `read` of the face or no place of
-/// the piece beside it is within `read` of the edge.
+/// no contact is lost. The piece leaves the edge before the face where the face leans on it (a
+/// tapered wall's foot rim is `1 / cos(lean)` as far as the wall), and whether it still ends on
+/// the edge at the last place on the face is the pin's reading of an end left unclassified
+/// ([`ends_along`], row PF8602): it owes [`Owed::RunAlongSampled`], as the piece between is read
+/// at samples. A stub that leaves edge and face together at one of the edge's vertices ends on
+/// that vertex ([`leaves_at_vertex`]). `false` where neither says so, where the end itself is on
+/// the face, and where no place of the piece beside it is within `read` of the edge.
+///
+/// On the face is within the coincidence of it, not within `read`: stage 2's window closes
+/// anywhere between the two, by the gap of the net it read the face through, and an end there
+/// has left the face. Held to `read`, whether two touching walls joined hung on how closely
+/// their nets were fitted.
+///
+/// `held` is whether the merge holds the piece's other end: the pin reads no piece so whose ends
+/// are both unclassified.
 #[expect(clippy::too_many_arguments, reason = "the stage's read-only context")]
 fn left_at_rim(
     ops: Operands<'_>,
@@ -3614,7 +3625,7 @@ fn left_at_rim(
     e: EdgeId,
     curve: &Curve,
     t: Extent1d,
-    end: f64,
+    (end, held): (f64, bool),
     read: f64,
     acc: Option<Accuracy>,
     budget: &mut Budget,
@@ -3625,49 +3636,174 @@ fn left_at_rim(
     };
     let one = ops.coincidence(recorded(ed.accuracy()), acc);
     let read = read.max(one);
-    let on_face = |t: f64, budget: &mut Budget| -> Result<bool, BooleanError> {
-        Ok(surface_foot(of.face, of.side, curve.point(t), budget, stop)?.2 <= read)
+    let from_face = |t: f64, budget: &mut Budget| -> Result<f64, BooleanError> {
+        Ok(surface_foot(of.face, of.side, curve.point(t), budget, stop)?.2)
     };
     let beside = |t: f64, budget: &mut Budget| -> Result<bool, BooleanError> {
         Ok(
             on_rim_within(ix, of.side, ed, curve.point(t), read, budget, stop)?
-                && on_face(t, budget)?,
+                && from_face(t, budget)? <= read,
         )
     };
-    ends_beside(curve, t, end, one, budget, beside, on_face)
+    let EdgeShape::Curve {
+        curve: rim,
+        interval,
+    } = ed.shape()
+    else {
+        return Ok(false);
+    };
+    // the pin's `xsect_tol_3d_from_zones`: the sum of the two zones
+    let zone = |a| crate::planes::zone(ops, a);
+    let band = zone(recorded(ed.accuracy())) + zone(acc);
+    let vertices = [interval.min(), interval.max()].map(|v| rim.point(v));
+    let stub = |a: f64, b: f64| {
+        leaves_at_vertex(vertices, [a, b].map(|t| curve.point(t)), [read, one, band])
+    };
+    let along = |at: f64, budget: &mut Budget| -> Result<bool, BooleanError> {
+        if !held {
+            return Ok(false);
+        }
+        let other = if end > t.mid() { t.min() } else { t.max() };
+        let runs = ends_along(curve, [other, at], (rim, *interval), band, budget, stop)
+            .map_err(|x| curve_failed(x, ed.id(), of.side))?;
+        if runs {
+            ix.owe_run(of.side, e);
+        }
+        Ok(runs)
+    };
+    ends_beside(t, end, [read, one], budget, beside, from_face, stub, along)
 }
 
-/// [`left_at_rim`] on its two tests: `beside`, whether the curve's point is within the distance
-/// read of the edge and the face, and `on_face`, of the face alone. `one` is the length two
-/// places are one within.
-pub(crate) fn ends_beside<E>(
+/// Whether a piece whose last place within `read` of an edge is `rim`, and whose last within
+/// `read` of the face is `exit`, ends on one of the edge's `vertices`: a stub, whichever way it
+/// runs. The pin has such an end classified to the vertex before it asks its other tests
+/// ([`ends_along`]), and a vertex of the edge is on the edge. Both places are at the one vertex,
+/// `rim` within `read` of it and `exit` within `band` (or `read`, where that is wider), and they
+/// are one place, within the coincidence `one`.
+pub(crate) fn leaves_at_vertex(
+    vertices: [Point3; 2],
+    [rim, exit]: [Point3; 2],
+    [read, one, band]: [f64; 3],
+) -> bool {
+    rim.distance(exit) <= one
+        && vertices
+            .iter()
+            .any(|v| v.distance(rim) <= read && v.distance(exit) <= band.max(read))
+}
+
+/// Whether the piece of `curve` from `other`, an end on the edge, to `at` ends on the edge along
+/// `rim` over `over`, though nothing placed that end there: the pin's reading of an interval end
+/// its edge intersections left unclassified (`CurveClassification::ends_on_edge`, with
+/// `tangent_to_edge_at_ends`). The end stands
+/// - within `band` of the edge, its foot inside it;
+/// - farther than `band` from both of the edge's vertices, on one of which it would be else;
+/// - and the curve is parallel to the edge, either way, at both ends of the piece
+///   ([`are_parallel`]). That keeps out a piece crossing the edge at its other end: one so short
+///   lies within the band whatever its angle.
+///
+/// Each tangent is read from inside the piece, and on the edge from the foot towards the other
+/// one. That the piece between stays in the band the pin proves (`piece_within_band`); here
+/// [`judge`]'s samples say it, and the caller owes for it.
+// perf: two feet on the edge, only for an open end past the distance it was read at.
+pub(crate) fn ends_along(
     curve: &Curve,
+    [other, at]: [f64; 2],
+    (rim, over): (&Curve, Extent1d),
+    band: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, CurveError> {
+    let p = curve.point(at);
+    if [over.min(), over.max()]
+        .into_iter()
+        .any(|v| rim.point(v).distance(p) <= band)
+    {
+        return Ok(false);
+    }
+    let end = rim.invert_within(p, Some(&over), budget, stop)?;
+    if !end.is_inside() || end.foot().distance >= band {
+        return Ok(false);
+    }
+    let end = end.foot().at;
+    let start = rim
+        .invert_within(curve.point(other), Some(&over), budget, stop)?
+        .foot()
+        .at;
+    if start == end {
+        return Ok(false);
+    }
+    // The tangent at `x`, read on the side of `to`.
+    let towards = |c: &Curve, x: f64, to: f64| {
+        let side = if x < to {
+            Approach::Above
+        } else {
+            Approach::Below
+        };
+        let [d] = c.jet::<1>(x, side).d;
+        d
+    };
+    let parallel = |x: f64, to: f64, s: f64, s_to: f64| {
+        are_parallel(
+            towards(curve, x, to),
+            towards(rim, s, s_to),
+            PARALLEL_ANGLE_RAD,
+        )
+    };
+    Ok(parallel(other, at, start, end) && parallel(at, other, end, start))
+}
+
+/// [`left_at_rim`] on its tests, at the distances `read` and the coincidence `one`: `beside`,
+/// whether the curve's point is within `read` of the edge and the face; `from_face`, its distance
+/// from the face; `stub`, whether the piece whose last places within `read` of the edge and of
+/// the face are the two given ends on a vertex of the edge; and `along`, whether the piece that
+/// ends at the last place on the face ends on the edge there. That place may lie before the last
+/// beside the edge, which is within `read` of the face and not always on it; a piece with no
+/// place on the face is not taken.
+#[expect(clippy::too_many_arguments, reason = "the end's tests, one by one")]
+pub(crate) fn ends_beside<E>(
     t: Extent1d,
     end: f64,
-    one: f64,
+    [read, one]: [f64; 2],
     budget: &mut Budget,
     beside: impl Fn(f64, &mut Budget) -> Result<bool, E>,
-    on_face: impl Fn(f64, &mut Budget) -> Result<bool, E>,
+    from_face: impl Fn(f64, &mut Budget) -> Result<f64, E>,
+    stub: impl Fn(f64, f64) -> bool,
+    along: impl Fn(f64, &mut Budget) -> Result<bool, E>,
 ) -> Result<bool, E> {
     if beside(end, budget)? {
         return Ok(true);
     }
-    if on_face(end, budget)? {
+    let off = from_face(end, budget)?;
+    if off <= one {
         return Ok(false);
     }
     // The last of `judge`'s samples before the end.
     let step = t.length() / f64::from(1_u32 << REFINE);
-    let from = if end > t.mid() {
-        end - step
+    let (from, other) = if end > t.mid() {
+        (end - step, t.min())
     } else {
-        end + step
+        (end + step, t.max())
     };
     if !beside(from, budget)? {
         return Ok(false);
     }
     let rim = last(from, end, |t| beside(t, budget))?;
-    let face = last(rim, end, |t| on_face(t, budget))?;
-    Ok(curve.point(rim).distance(curve.point(face)) <= one)
+    if off > read {
+        let exit = last(rim, end, |t| Ok(from_face(t, budget)? <= read))?;
+        if stub(rim, exit) {
+            return Ok(true);
+        }
+    }
+    // Where the piece leaves the face: between the latest of these on it and the one after.
+    let mut after = end;
+    for on in [rim, from, other] {
+        if from_face(on, budget)? <= one {
+            let at = last(on, after, |t| Ok(from_face(t, budget)? <= one))?;
+            return along(at, budget);
+        }
+        after = on;
+    }
+    Ok(false)
 }
 
 /// The last parameter from `from`, where `holds` does, towards `end`, where it does not, by
@@ -4377,8 +4513,8 @@ fn edge_point_holds_end(
             let own = recorded(ed.accuracy()).map_or(zone, |a| a.length().mm().max(zone));
             let met = match curve.meetings(span, ec, *interval, 2.0 * own, budget, stop) {
                 Ok(m) => m,
-                Err(scx_curve::CurveError::Exhausted(e)) => return Err(BooleanError::of_budget(e)),
-                Err(scx_curve::CurveError::Stopped) => return Err(BooleanError::Cancelled),
+                Err(CurveError::Exhausted(e)) => return Err(BooleanError::of_budget(e)),
+                Err(CurveError::Stopped) => return Err(BooleanError::Cancelled),
                 // A range or weight the search does not take: no end found.
                 Err(_) => continue,
             };
@@ -13428,8 +13564,8 @@ pub(crate) fn passed_by(
             };
             let met = match curve.meetings(span, ec, *interval, reach, budget, stop) {
                 Ok(m) if m.proved && m.owed.is_none() => m,
-                Err(scx_curve::CurveError::Exhausted(e)) => return Err(BooleanError::of_budget(e)),
-                Err(scx_curve::CurveError::Stopped) => return Err(BooleanError::Cancelled),
+                Err(CurveError::Exhausted(e)) => return Err(BooleanError::of_budget(e)),
+                Err(CurveError::Stopped) => return Err(BooleanError::Cancelled),
                 Ok(_) | Err(_) => return Ok(false),
             };
             if !met.meets.iter().all(|m| match *m {
@@ -14230,7 +14366,7 @@ pub(crate) fn one_run(
     ends: &[(Point3, f64)],
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<bool, scx_curve::CurveError> {
+) -> Result<bool, CurveError> {
     let reach = ops.coincidence(acc_p, acc_q);
     let balls: Vec<(Point3, f64)> = ends.iter().map(|&(at, gap)| (at, reach + gap)).collect();
     p.proved_together(over_p, q, over_q, reach, &balls, budget, stop)
@@ -14920,7 +15056,8 @@ fn along_ends(
         ) {
             continue;
         }
-        if held.is_none() && left_at_rim(ops, ix, of, e, curve, t, at, read, acc, budget, stop)? {
+        let end = (at, ends.iter().any(Option::is_some));
+        if held.is_none() && left_at_rim(ops, ix, of, e, curve, t, end, read, acc, budget, stop)? {
             continue;
         }
         return Ok(false);

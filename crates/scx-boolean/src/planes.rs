@@ -129,7 +129,7 @@ pub(crate) fn parted(
 
 /// The zone of an entity of accuracy `acc`: the larger of the resolution's zone and `acc`
 /// (the pin's `zone_tol3d` of the entity's tolerance).
-fn zone(ops: Operands<'_>, acc: Option<Accuracy>) -> f64 {
+pub(crate) fn zone(ops: Operands<'_>, acc: Option<Accuracy>) -> f64 {
     let z = ops.a.resolution().zone().mm();
     acc.map_or(z, |a| a.length().mm().max(z))
 }
