@@ -1916,6 +1916,8 @@ fn backing_slab(
 /// beside a wall that only nicks the wall. The part within the slab is then a uniform prism, and
 /// moved past the face it would fill the opening. `false` where a face at an end of the edge
 /// reaches behind the slab's face by more than the zone, and into the slab by no more than that.
+/// It chooses the route and proves nothing: the depth is of a point reached on the face, so an
+/// opening whose depth is not resolved about the zone is not shown to be absent.
 fn shows_ends(out: &Brep, p: &RunOut, s: &Slab, cx: &mut Cx<'_>) -> Result<bool, InsertError> {
     let Some(edge) = out.edge(p.edge) else {
         return Ok(false);

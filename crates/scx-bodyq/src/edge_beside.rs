@@ -6,6 +6,7 @@
 
 use scx_algo::geom::datum::{DatumError, Tolerances};
 use scx_brep::{Brep, EdgeId, EdgeShape};
+use scx_curve::Curve;
 use scx_curve::datum::beside;
 use scx_num::budget::{Budget, Stop};
 use scx_num::tol::MODEL_SIZE_ESTIMATE;
@@ -24,15 +25,18 @@ pub struct EdgeBeside {
     /// How far the point is from the edge's line or circle, continued past the edge's ends; from
     /// the edge itself for any other curve.
     pub across: Length,
-    /// How far past the edge's end the point lies along that line or circle: 0 beside the edge,
-    /// and for any other curve.
+    /// How far past the edge's end the point lies: `sqrt(nearest^2 - across^2)`, `nearest` its
+    /// distance from the edge itself. Along a line that is the length past the end. Past the end
+    /// of an arc it is a score of distance, neither the arc's length nor its chord to the point's
+    /// foot. 0 beside the edge, and for any curve that is no line or circle.
     pub past: Length,
     /// How far the point is from the farther end of the edge; `None` for a closed edge.
     pub to_end: Option<Length>,
 }
 
 /// How edge `edge` of `body` runs beside `p`: which way, how far off across it and how far past
-/// its end ([`scx_curve::datum::beside`]). `None` where the edge has no direction there. One unit
+/// its end ([`scx_curve::datum::beside`]). `None` where the edge has no direction there, and on a
+/// circle's axis, where every point of the circle is as near and no direction is meant. One unit
 /// of work for the foot.
 ///
 /// # Errors
@@ -66,6 +70,10 @@ pub fn edge_beside(
             past: Length::from_mm(b.past),
             to_end,
         }));
+    }
+    // on a circle's axis: the nearest parameter found is only where the circle's seam lies
+    if matches!(curve, Curve::Circle(_)) {
+        return Ok(None);
     }
     // from inside the edge at either end
     let side = if near.parameter <= interval.min() {

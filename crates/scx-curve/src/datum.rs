@@ -158,16 +158,17 @@ pub struct Beside {
     pub tangent: UnitVec3,
     /// How far the point is from the whole line or circle.
     pub across: f64,
-    /// How far past the end of the piece the point lies: 0 beside the piece itself, to the root
-    /// of the rounding of `nearest` squared.
+    /// How far past the end of the piece the point lies: `sqrt(nearest^2 - across^2)`. For a line
+    /// that is the length past the end; past the end of an arc it is a score of distance, neither
+    /// the arc's length nor its chord. 0 beside the piece itself, to the root of the rounding of
+    /// `nearest` squared.
     pub past: f64,
 }
 
 /// How the line or the circle `c` is over `over` runs beside `p`, taken whole: past the ends of
 /// the piece over `over`, which lies `nearest` from `p`. A line is [`line_of`]'s and a circle
 /// [`circle_of`]'s. `past` is the leg, beside `across`, of the right triangle whose hypotenuse is
-/// `nearest`: exact for a line, and for a circle the straight distance from its point nearest `p`
-/// to the piece's end where `p` lies on the circle.
+/// `nearest` ([`Beside::past`]).
 ///
 /// `None` for a curve that is neither, and for `p` within `tol.linear` of a circle's axis, where
 /// every point of the circle is as near and no tangent is meant.

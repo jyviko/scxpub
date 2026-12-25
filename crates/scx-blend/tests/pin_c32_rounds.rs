@@ -13,7 +13,8 @@
 use std::f64::consts::{FRAC_PI_4, PI};
 
 use scx_blend::{
-    BlendAsk, BlendOptions, Chamfer, EdgeLaw, EdgeOverflow, InsertError, Size, blend_with,
+    BlendAsk, BlendOptions, Chamfer, EdgeLaw, EdgeOverflow, InsertError, Size, SizeError,
+    blend_with,
 };
 use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, FaceId};
@@ -394,6 +395,22 @@ fn a_round_past_a_flush_boss_runs_onto_the_next_round() {
     wrong.done();
 }
 
+/// A degree out of range is refused before a knot is counted with it, however large.
+#[test]
+fn a_law_of_a_degree_out_of_range_is_refused() {
+    let b = block([0.0; 3], [1.0; 3]);
+    let from = vertex_at(&b, [0.0; 3]);
+    let rolling = LawRound::RollingBall;
+    let (knots, radii) = ([0.0, 1.0], [mm(0.1)]);
+    for degree in [0, 4, usize::MAX] {
+        for (knots, radii) in [(&knots[..], &radii[..]), (&[], &[])] {
+            let law = EdgeLaw::bspline(Measure::Radius, rolling, degree, knots, radii, from);
+            let refused = matches!(law, Err(SizeError::LawKnots { degree: d, .. }) if d == degree);
+            assert!(refused, "{degree}, {} knots: {law:?}", knots.len());
+        }
+    }
+}
+
 /// solidcore's #38560: a law of degree 2 needs each end knot three times. Given four times, the
 /// outermost control radius there has no effect, and the round is the shorter law's.
 #[test]
@@ -621,6 +638,29 @@ fn wall_with_hole_beside(off: f64, top: f64) -> Brep {
     )
 }
 
+/// The volume of [`wall_with_hole_beside`] with its foot rounded `r` past the open hole: the part
+/// is `39900 - 3 pi` less the nick, the round adds its section over 30 less the hole's column.
+fn beside_nick(off: f64, top: f64, r: f64) -> f64 {
+    let nick = if off < 1.0 {
+        fmath::acos(off) - off * (1.0 - off * off).sqrt()
+    } else {
+        0.0
+    };
+    let raised = |u: f64| {
+        if u < r {
+            r - (r * r - (r - u) * (r - u)).sqrt()
+        } else {
+            0.0
+        }
+    };
+    // over the hole's far side from the wall, u = off - cos t past the wall
+    let first = if off < 1.0 { fmath::acos(off) } else { 0.0 };
+    let column = summed(first, PI, |t| {
+        raised(off - fmath::cos(t)) * 2.0 * fmath::powi(fmath::sin(t), 2)
+    });
+    39_900.0 - 3.0 * PI - nick * top + (1.0 - FRAC_PI_4) * r * r * 30.0 - column
+}
+
 /// solidcore's #38102: the round of a foot a hole parts keeps the hole open, however little the
 /// hole nicks the wall. The part is `39900 - 3 pi` less the nick's `(acos a - a sqrt(1 - a^2))`
 /// times its height; the round adds `(1 - pi/4) r^2 30` less the hole's column through it, the
@@ -645,24 +685,7 @@ fn a_round_beside_a_hole_that_nicks_the_wall_keeps_the_hole() {
         let b = wall_with_hole_beside(off, top);
         let mut foot = edges_at(&b, &[[3.0, 0.0, 0.0], [25.0, 0.0, 0.0]]);
         foot.dedup();
-        let nick = if off < 1.0 {
-            fmath::acos(off) - off * (1.0 - off * off).sqrt()
-        } else {
-            0.0
-        };
-        let raised = |u: f64| {
-            if u < r {
-                r - (r * r - (r - u) * (r - u)).sqrt()
-            } else {
-                0.0
-            }
-        };
-        // over the hole's far side from the wall, u = off - cos t past the wall
-        let first = if off < 1.0 { fmath::acos(off) } else { 0.0 };
-        let column = summed(first, PI, |t| {
-            raised(off - fmath::cos(t)) * 2.0 * fmath::powi(fmath::sin(t), 2)
-        });
-        let want = 39_900.0 - 3.0 * PI - nick * top + (1.0 - FRAC_PI_4) * r * r * 30.0 - column;
+        let want = beside_nick(off, top, r);
         for proofs in MODES {
             let what = format!("off {off}, top {top}, round {r}, {proofs:?}");
             let made = round(&b, &foot, r, proofs);
@@ -690,6 +713,50 @@ fn a_round_beside_a_hole_that_nicks_the_wall_keeps_the_hole() {
     });
     let made = round(&b, &foot, r, Proofs::Sample);
     wrong.volume_or_refused("turned", &made, 39_945.727_623_7, 2e-3);
+    wrong.done();
+}
+
+/// The same foot with the hole's nick a little under and over the zone, 1e-5, and over the gap
+/// the slab stands behind the wall, 0.003 for a round of 3; the part as it is, moved, and turned.
+/// Refused, or right with the hole open.
+#[test]
+fn a_nick_about_the_zone_and_the_slab_s_gap_never_fills_the_hole() {
+    let axis = Vec3::new(1.0, 2.0, 3.0);
+    let turn = Affine::rotation(Point3::new(7.0, -3.0, 2.0), axis, 0.7).unwrap();
+    let places = [
+        ("as it is", Affine::IDENTITY),
+        ("moved", Affine::translation(Vec3::new(123.4, -56.7, 8.9))),
+        ("turned", turn),
+    ];
+    let mut wrong = Wrong::default();
+    for nick in [
+        5e-6, 9.9e-6, 1.01e-5, 2e-5, 0.0029, 0.002_995, 0.003_005, 0.003_02, 0.0031,
+    ] {
+        let off = 1.0 - nick;
+        let plain = wall_with_hole_beside(off, 0.4);
+        for (place, map) in &places {
+            let b = moved(&plain, map);
+            let put = |p: [f64; 3]| {
+                let q = map.apply(p3(p));
+                [q.x, q.y, q.z]
+            };
+            let foot = [[3.0, 0.0, 0.0], [25.0, 0.0, 0.0]].map(put);
+            let mut foot = edges_at(&b, &foot);
+            foot.dedup();
+            for proofs in MODES {
+                let what = format!("nick {nick}, {place}, {proofs:?}");
+                let made = round(&b, &foot, 3.0, proofs);
+                wrong.volume_or_refused(&what, &made, beside_nick(off, 0.4, 3.0), 2e-3);
+                if let Ok(o) = &made {
+                    for z in [-2.9, -0.2, 0.05] {
+                        if classify(o, put([10.0, -off, z])) != Where::Outside {
+                            wrong.say(format!("{what}: filled at z {z}"));
+                        }
+                    }
+                }
+            }
+        }
+    }
     wrong.done();
 }
 

@@ -213,13 +213,17 @@ impl EdgeLaw {
         from: VertexId,
     ) -> Result<Self, SizeError> {
         let p = degree;
-        let (knots, values) = without_idle_ends(p, knots, values);
         let bad = SizeError::LawKnots {
             degree,
             knots: knots.len(),
             values: values.len(),
         };
-        if !(1..LAW_VALUES).contains(&p) || knots.len() != values.len() + p + 1 {
+        // the degree before anything counts with it
+        if !(1..LAW_VALUES).contains(&p) {
+            return Err(bad);
+        }
+        let (knots, values) = without_idle_ends(p, knots, values);
+        if knots.len() != values.len() + p + 1 {
             return Err(bad);
         }
         // the pin's count bound, `law_ok`'s `2..=MAX_LAW_RADII` (two or fewer values with

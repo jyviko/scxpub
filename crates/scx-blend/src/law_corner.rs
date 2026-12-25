@@ -394,9 +394,11 @@ fn face(all: &[Vec<BlendFace>], at: At) -> Result<&BlendFace, CornerError> {
 }
 
 /// That the curve the piece `f` ends on at the law corner `v` stays on the piece's side of the
-/// flat face at its edge's other end. The curve bows along the edge by the law's slope times the
-/// radius, farthest at its middle `mid`; past that face it crosses the round's own end there, and
-/// the round's face would cross itself (row `PF8951`).
+/// flat face at its edge's other end, read at the curve's middle `mid` alone. The curve bows along
+/// the edge by the law's slope times the radius; where that face is square to the edge the middle
+/// is the farthest, and past the face the curve crosses the round's own end there, so the round's
+/// face would cross itself (row `PF8951`). A middle past the face refuses at any end; one short of
+/// a slanted face does not show that the whole curve is.
 fn within_end(
     body: &Brep,
     f: &BlendFace,

@@ -8,7 +8,7 @@ use scx_brep::Brep;
 use scx_num::budget::{Budget, Stop};
 use scx_num::frame::Frame;
 use scx_num::units::Length;
-use scx_num::vector3d::Point3;
+use scx_num::vector3d::{Point3, Vec3};
 use scx_testkit::bodies::made::{block, cylinder};
 
 /// The edge at `on` beside `p`.
@@ -55,4 +55,32 @@ fn an_edge_runs_beside_a_point_past_its_end() {
     assert!((got.direction.as_vec().y.abs() - 1.0).abs() < 1e-9);
     assert!((got.across.mm() - 1.0).abs() < 1e-9 && got.past.mm() < 1e-4);
     assert_eq!(got.to_end, None);
+}
+
+/// On the axis of a rod every point of its rim is as near, so no direction is meant: not the one
+/// at the seam, wherever that lies. Beside the axis the rim has one, the same for each seam.
+#[test]
+fn a_rim_has_no_direction_from_its_axis_wherever_its_seam_lies() {
+    let z = Vec3::new(0.0, 0.0, 1.0);
+    for seam in [Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, 1.0, 0.0)] {
+        let frame = Frame::new(Point3::ORIGIN, z, seam).unwrap();
+        let (r, h) = (Length::from_mm(5.0), Length::from_mm(10.0));
+        let rod = cylinder(&frame, r, h, &doc()).unwrap().body;
+        let on = Point3::new(3.0, 4.0, 10.0);
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let rim = rod
+            .edges()
+            .map(scx_brep::Edge::id)
+            .find(|&e| {
+                scx_bodyq::edge_distance(&rod, e, on, &mut budget, &stop)
+                    .is_ok_and(|d| d.mm() < 1e-9)
+            })
+            .unwrap();
+        let centre = Point3::new(0.0, 0.0, 10.0);
+        let got = edge_beside(&rod, rim, centre, &mut budget, &stop).unwrap();
+        assert_eq!(got, None, "seam along {seam:?}");
+        let near = at(&rod, on, Point3::new(1.0, 0.0, 10.0));
+        assert!((near.direction.as_vec().y.abs() - 1.0).abs() < 1e-9);
+        assert!((near.across.mm() - 4.0).abs() < 1e-9);
+    }
 }

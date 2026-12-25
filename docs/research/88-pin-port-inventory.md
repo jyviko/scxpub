@@ -163445,6 +163445,10 @@ Nine of the families were right or refused by name already. What was ported or c
   the pin asks its route on any `Unsupported`, scx only on the two refusals and this one.
 - **A law's corner by an edge's end is refused, `LawCornerPastEnd`.** The curve the two sides meet on bows along the
   edge by the slope times the radius; past the end face the round's face crossed itself. This is scx's own (#36213 is the nearest pin PR).
+  It is read at the curve's middle only, the farthest point where the end face is square to the edge. On 180 rows asked
+  against main it lost no right body; it is not shown for others.
+- **`shows_ends` chooses a route and proves nothing.** It reads a depth reached on the end face, so an opening whose depth
+  is not resolved about the zone is not shown to be absent.
 - **Not built, refused by name:** the fin's edge in a full round (#37296), a flush boss a hair inside the second
   round (#38653), both rounds of a low step (#38561), a ball's blind hole (#37689), 30 x 30 at exactly 30
   (#37358), and the chamfer or one piece alone beside a nick.
