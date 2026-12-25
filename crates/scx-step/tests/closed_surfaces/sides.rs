@@ -1672,43 +1672,69 @@ fn a_slit_in_a_tip_with_the_wrong_sense_comes_to_an_end() {
 
 /// A face turned over as a whole, its sense and its loops, is right in itself and runs its rim the
 /// way the ball does. A flat a hair off the rim, a spline and a bulging wall say that something is
-/// wrong there, not which of the two faces, so the ball's rim stays as it is written. About its own
-/// axis the ball is then right, as it was before those told anything.
+/// wrong there, not which of the two faces.
+///
+/// Where the two are all of the body nothing else says it, and the file is refused by name. On a
+/// post the foot does: with the wall turned over the ball stays, and the ball turned over is, by
+/// its sense, a dimple in the post with its rim run backwards, as on a post with a cylinder's wall.
 #[test]
-fn a_face_turned_over_as_a_whole_does_not_turn_the_ball_beside_it() {
-    let (_, z, x) = AXES[2];
-    let axes = (vec(z), vec(x));
-    let hair = 1e-4;
-    let (spline, cut) = cut_by_a_spline(axes, 0.05, true);
-    for (what, text, beside, volume) in [
-        (
-            "a flat a hair off",
-            cut_ball(axes, hair, 1e-5, true),
-            "PLANE(",
-            448.0 * PI / 3.0 + 16.0 * PI * hair,
-        ),
-        ("a spline", spline, "B_SPLINE_SURFACE_WITH_KNOTS(", cut),
-        (
-            "a bulging spline",
-            ball_on_a_barrel(axes, Barrel::Spline, [true, false], false, true),
-            "RATIONAL_B_SPLINE_SURFACE(",
-            on_a_barrel(),
-        ),
-        (
-            "a turned profile",
-            ball_on_a_barrel(axes, Barrel::Turned, [true, false], false, true),
-            "SURFACE_OF_REVOLUTION(",
-            on_a_barrel(),
-        ),
-    ] {
-        for kind in ["SPHERICAL_SURFACE(", beside] {
-            let turned = turned_over(&text, kind, (true, true));
-            assert_ne!(turned, text);
-            let b = try_read(&turned).unwrap_or_else(|e| panic!("{what}, {kind}: {e}"));
-            let (v, _) = measured(&b.body);
-            assert!((v - volume).abs() < millionth(v), "{what}, {kind}: {v}");
+fn of_a_ball_and_the_face_beside_it_the_rest_of_the_body_says_which_is_turned_over() {
+    let dimpled = on_a_barrel() - 500.0 * PI / 3.0;
+    let mut faults = Vec::new();
+    for (name, z, x) in AXES {
+        let axes = (vec(z), vec(x));
+        let (spline, _) = cut_by_a_spline(axes, 0.05, true);
+        let post = |kind| ball_on_a_barrel(axes, kind, [true, false], false, true);
+        for (what, text, beside, on_post) in [
+            (
+                "a flat a hair off",
+                cut_ball(axes, 1e-4, 1e-5, true),
+                "PLANE(",
+                false,
+            ),
+            ("a spline", spline, "B_SPLINE_SURFACE_WITH_KNOTS(", false),
+            (
+                "a bulging spline",
+                post(Barrel::Spline),
+                "RATIONAL_B_SPLINE_SURFACE(",
+                true,
+            ),
+            (
+                "a bulging spline, swapped",
+                post(Barrel::Swapped),
+                "RATIONAL_B_SPLINE_SURFACE(",
+                true,
+            ),
+            (
+                "a turned profile",
+                post(Barrel::Turned),
+                "SURFACE_OF_REVOLUTION(",
+                true,
+            ),
+        ] {
+            for kind in ["SPHERICAL_SURFACE(", beside] {
+                let turned = turned_over(&text, kind, (true, true));
+                assert_ne!(turned, text);
+                let want = match (on_post, kind == beside) {
+                    (false, _) => None,
+                    (true, true) => Some(on_a_barrel()),
+                    (true, false) => Some(dimpled),
+                };
+                let got = try_read(&turned).map(|b| measured(&b.body).0);
+                let held = match (&got, want) {
+                    (Ok(v), Some(want)) => (v - want).abs() < millionth(want),
+                    (Err(e), None) => e.contains("step_waits_seamless"),
+                    _ => false,
+                };
+                if !held {
+                    faults.push(format!(
+                        "axis {name}, {what}, {kind}: {got:?}, {want:?} expected"
+                    ));
+                }
+            }
         }
     }
+    assert!(faults.is_empty(), "{}", faults.join("\n"));
 }
 
 /// A domed post: a ball of radius near 8 on the rounded edge of a post, a ring of radii 3 and 2,
