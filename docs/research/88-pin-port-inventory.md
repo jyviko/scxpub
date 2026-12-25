@@ -163426,3 +163426,28 @@ base across the next side's edge, 0.5 from the corner, which is 2.8 degrees wide
   `blends.rs`, `pf8869`: `feet_that_turn_back_along_an_ellipse_show_no_overlap` (two parallel cuts of a unit cylinder, 6 apart),
   `an_arc_many_turns_up_is_read_where_it_runs` and
   `stretches_overlap_only_where_points_of_the_old_one_show_it`.
+
+## PF9038 as built (2026-12-25): a start at rest bent only by the rounding of its points is no finding
+
+- **Before:** where an edge starts at rest along a line, the turn left there was held to the pin's fixed `1e-12 |C''|^2`. On the
+  degree 9 and 11 sides of a corner patch, with coordinates near 4, the points' own rounding makes up to `1.8e-12`, so a sound body had a
+  definite Radius finding at some sizes and none at the next.
+- **Now, proving:** a turn past the pin's zero is still no finding where `straight_stop::rounds_to_straight` says the stored points stand
+  for a straight stop as far as they were rounded. It widens the first four homogeneous points by their rounding, takes their
+  differences in intervals and asks whether `A` and `A' x A''` can be zero together with that. The rounding is `p + 4` unit roundoffs of the
+  point's size (`p` blends, a placement), one more for a rational curve. The ribs measured stand at 0.1 to 1.7 of one roundoff.
+  The end is then Undecided, never passed (PF6654). A turn proved past it fails as before.
+- **The pin's zero stays** as a second reason to leave the end open. Under it no growth is read (`zero_speed_stretch`), so
+  taking it away would turn small open turns into findings.
+- **Now, sampling:** the sampled search landed beside such ends too, and gave a finding on 40 of the 42 bodies below. An answer there is
+  now left open under the same rule, as far as the radius is proved from `limit_start` on. Other stops keep their finding.
+- **Control:** `3 u^2` along a line, the fourth point put off it, degrees 4, 7 and 11, at 4, 1024 and 1048576 from the origin, both ends.
+  Found from 38, 52 and 68 units in the last place at both far places, against 32, 44 and 60 worked out by hand; near the
+  origin from 560, 223 and 123, where the pin's zero is the wider. One unit less is open; none passes.
+- **Size table:** PF2421's step on cylinders 20 and 8 and the post on a wall, chamfer 0.3 to 3.0 (42 bodies): Prove 9 findings to 0,
+  each one now open; Sample 40 to 0; every volume the same.
+- Other uses of the pin's zero at such an end, left as they are: `zero_speed_end` (scaled by the place already), `zero_speed_stretch`
+  (below it no growth is read, and the caller now decides), the sampled objective's cusp (only at a speed of exactly zero), and the trims'
+  stretch (`scx-check` trims.rs: a reading at the end itself is never counted, so a trim that rests there has no such finding). `property.rs` `stops` is no part of the check.
+- sampled: none new (`Owed::SampledCurveMinimum`, `Owed::TrimShape` as before). retries: none. slow-downs: the rule is read only where the
+  end failed before, or a sampled answer lies there; not measured.
