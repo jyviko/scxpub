@@ -13043,7 +13043,13 @@ fn saddle_passes(
             ..inherited.opts.clone()
         };
         let then = cx
-            .metered(&mut left, |cx| blend_once(&done.body, &second, &opts, cx))
+            .metered(&mut left, |cx| {
+                if saddle.in_turn {
+                    ordinary(&done.body, &second, &opts, cx)
+                } else {
+                    blend_once(&done.body, &second, &opts, cx)
+                }
+            })
             .map_err(|e| match asks_as_given(inherited.as_given(e), &places) {
                 // a trace refused on a piece the first pass left, named by the asked edge it is
                 // a piece of: the caller does not have the pass's body
@@ -17304,8 +17310,8 @@ fn once_routed(
                 extra.extend(solved.faces);
                 points.extend(solved.points.into_iter().map(|(p, f)| (*v, p, f)));
             }
-            // the pin's convex N x N corner of a chord among rounds (row PF2442): its
-            // three-sided patch
+            // rounds and chamfers of one convexity that no order ends on the chamfers
+            // (rows PF8825, PF9001): the pin's three-sided patch stands in, with a warning
             // (more than four rounds: the n-sided patch's setback, below)
             CornerRoute::ConvexNxN if !fills.iter().any(|(at, _)| at == v) => {
                 budget.charge(1)?;
@@ -17314,6 +17320,12 @@ fn once_routed(
                         .map_err(solve)?;
                 extra.extend(solved.faces);
                 points.extend(solved.points.into_iter().map(|(p, f)| (*v, p, f)));
+                cx.scratch.note_warning(Warning {
+                    kind: WarningKind::PickNotHonoured {
+                        why: NotHonoured::RoundsNotOnChamfer,
+                    },
+                    entity: Entity::Vertex(*v),
+                });
             }
             _ => {}
         }

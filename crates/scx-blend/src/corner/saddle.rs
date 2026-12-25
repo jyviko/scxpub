@@ -149,6 +149,11 @@ pub(crate) struct Saddle {
     /// built. The odd rounds are asked alone first, whose own refusal names a size that fits;
     /// where they build, this is the refusal.
     pub(crate) doubt: Option<(VertexId, RollRefusedWhy)>,
+    /// Whether the second pass is the blend its asks alone are on the first pass's body, with
+    /// all such a blend does where its one pass is refused (rows `PF8759`, `PF8825`: rounds
+    /// whose bands cross past their ends go in turns, a round too large names the size that
+    /// fits). Else it is one pass.
+    pub(crate) in_turn: bool,
 }
 
 /// A corner of one round and two of one radius that bend the other way, read for [`rolled`].
@@ -382,6 +387,7 @@ pub(crate) fn rolled(
         owed,
         corners: found.into_iter().map(|c| c.corner).collect(),
         rolled: true,
+        in_turn: false,
     }))
 }
 
@@ -969,6 +975,7 @@ pub(crate) fn saddle(
         rolled: false,
         owed: Vec::new(),
         doubt: None,
+        in_turn: false,
     }))
 }
 

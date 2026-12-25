@@ -1735,6 +1735,13 @@ pub enum NotHonoured {
         /// Why the flat face does not fit.
         why: NoFlatCorner,
     },
+    /// The pick (the vertex of a corner where three rounds and chamfers meet) is closed by one
+    /// curved patch, and the rounds do not end on the chamfers: that takes the chamfers first
+    /// there, and at another corner one of them has to go together with these rounds, so no
+    /// order fits. The corner's shape is approximate, and the difference grows with the chamfer:
+    /// beside rounds of 0.5, 0.0039 mm3 at a chamfer of 0.3 and 0.68 at 3 (rows `PF8825`,
+    /// `PF9001`).
+    RoundsNotOnChamfer,
 }
 
 /// Why no flat face closes the corner of a filling and a cutting chamfer

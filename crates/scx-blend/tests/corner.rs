@@ -906,8 +906,9 @@ fn chord_width_and_chamfer_rails_set_the_setbacks_per_face() {
     ];
     let plan = planned(&body, &asks);
     let corner = three(&plan);
-    // unasked, the pin's convex N x N patch (row `PF2442`); the setbacks below are the
-    // ones the setback fill takes when a setback is asked
+    // unasked, the pin's convex N x N patch (row `PF2442`), which the blend comes to only
+    // where no order lets the rounds end on the chamfer (row `PF8825`); the setbacks below are
+    // the ones the setback fill takes when a setback is asked
     assert_eq!(
         classify(&body, &plan, &asks, corner, &BlendOptions::default()),
         CornerRoute::ConvexNxN

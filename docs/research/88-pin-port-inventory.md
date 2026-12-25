@@ -161566,8 +161566,7 @@ at 25 degrees, chamfers 8, rounds 1, the body came out 31.952110 mm3 larger than
 - **Shape (ruled 12-25, coordinator).** The round ends on the chamfers: the body the same picks give one after the other, chamfers first. The pin takes one kind of blend a call, so it has no answer of its own.
 - **Route.** `corner::bevel_rim`, chosen from the plan before anything is built: the chamfers, and every pick joined to them away from these corners, then the round on what they leave of its edge
   (`insert::saddle_passes`, no arc or mitre to run on along). Where that would take the round itself first there is no order, and the blend is refused (`MixedOrder`).
-- **The line to PF2442.** One round and two or more chamfers come here. Two or more rounds with a chamfer keep the pin's three-sided patch. The number of rounds decides and no size is read, so a size cannot
-  move a corner from one to the other. With rounds 0.5 and a chamfer 0.3 on a square corner that patch is about 0.0047 mm3 off the body in passes; at large chamfers it is far off (PF8825, open).
+- **The line to PF2442.** Two or more rounds with a chamfer kept the pin's three-sided patch here; PF8825 (below) brings them to this route too.
 - **Kept as they were.** A setback asked at the corner, by style or distance; a round of a law; a corner of both convexities; one chamfer, one round and a sharp edge (refused, `ViaSetback`).
 - **On nets.** Right between square walls. Between leaning ones the second pass is refused (`EndFaces`, `Crossing`), as the round alone is on the chamfered body, before this change too: the chamfers' mitre is
   not found to cross the round there. Main refused every one of these in one blend (`ViaSetback`).
@@ -161576,3 +161575,42 @@ at 25 degrees, chamfers 8, rounds 1, the body came out 31.952110 mm3 larger than
 - **Built where it was refused.** A corner with one more edge left sharp (a pyramid's tip), and one beside a cylinder (half a cylinder's rim): each against an integral of its own.
 - **Truth.** The length of each line along the corner edge from the wide face to the nearest of the narrow face and the chamfers, over the section between the ball's cylinder and the walls: a quadrature with no kernel in it.
 - Tests: `round_on_bevel`. sampled: none added. retries: none. slow-downs: none; the two passes take 3.0 to 3.9 ms where the fill took 33.9 to 35.2 (four corners, CI's test build, best of 15).
+
+## PF8825 as built (2026-12-25): two rounds beside a chamfer end on it
+
+One top edge of a box chamfered, the next one and the upright between them rounded, in one blend. The corner was the pin's three-sided patch through the rails' crossings (PF2442). It stands out past the
+chamfer's plane at every size; at 25 degrees, chamfer 8, rounds 1, the blend put 4.267399 mm3 on (the pin's 8.764166) where the rounds take 2.969662 off.
+
+- **Ruled (12-25, coordinator).** The patch goes at every size, and the body is the one the chamfer first and then both rounds in one blend give. No size decides.
+- **Route.** `corner::bevel_rim` (PF8759's) takes any number of rounds beside a chamfer. Its second pass is a whole blend of its own (`Saddle::in_turn`, `insert::ordinary`), so it answers as those picks
+  alone do on the chamfered body: rounds that reach each other before the chamfer go in turns (`crossing_in_turns`), and whatever a corner of two rounds learns, this one gets.
+- **Where a round is larger than the chamfer in an inside corner** (a pocket, an L-step) it runs past the chamfer along the walls' own edge. One round alone is refused there on the chamfered body, and
+  so is the one blend, by the same name (`Unrolled`, `Concave`): PF9000. The patch built these up to 0.54 mm3 off (1 beside 3). The pin refuses them in turn too (`NoRoom`).
+- **Where no order fits** (PF9001): every edge of a step asked, its inside edge `K` chamfered. `K`'s far corner wants it first, its near one together with that corner's rounds. A post's outer edge on a
+  wall is the same the other way round. Ruled: three rounds and chamfers of one convexity along lines between planes then keep the patch at every size, inside corners and outside ones, one chamfer or two. A
+  warning names the vertex (`NotHonoured::RoundsNotOnChamfer`) and the patch's edges owe `Owed::MixedCorner`. A chamfer of such a corner stays with its rounds, so a corner that shares it keeps its patch too.
+  An L's loop chamfered and the other rounded with its uprights is refused at the upright of the other bend, `CornerSolve`, as before PF8759 (that row named it `MixedOrder`).
+  Any other such corner is refused, `MixedOrder`; before, those seen (a curved wall, walls on nets, a tip of four) were refused as well (`RollRefused`). Read from the plan before anything is built.
+- **That patch against the integral**, in a box round the corner on the real body, rounds 0.5, both modes, mm3:
+
+  | chamfer | step, one chamfer | post, one | post, two chamfers | pin, the whole step (scx) |
+  | --- | --- | --- | --- | --- |
+  | 0.1 | +0.00143 | -0.00143 | +0.00036 | 878.181141302 (878.175880643) |
+  | 0.3 | +0.00390 | -0.00390 | -0.00150 | 878.373593550 (878.361808646) |
+  | 0.5 | +0.00217 | -0.00217 | -0.00013 | 878.700105806 (878.728732774) |
+  | 1 | -0.03788 | +0.03788 | +0.01748 | open body (880.433312709) |
+  | 1.5 | -0.13183 | +0.13183 | | open body (883.182002808) |
+  | 2 | -0.27426 | +0.27426 | +0.13551 | open body (887.070615031) |
+  | 2.5 | -0.45803 | +0.45803 | | open body (892.039366095) |
+  | 3 | -0.67599 | +0.67599 | | open body (898.065314347) |
+
+  The step is on a cylinder of 20 (the pin's open bodies: docs/12 `step-with-a-large-chamfer-among-rounds-comes-back-open`), the post on a flat wall (the pin refuses it at every size, `CornerEdgesNotComputed`). A step with two chamfers is the post's with the sign turned, against scx's own body of
+  the corner's three edges alone; the post's is against the integral. PF2421's four bodies are each 0.003903 over; their Full check finds nothing and leaves 3 to 6 items undecided, the same as before.
+- **A false find beside it** (PF9038): at chamfers 1.8, 2 and 2.15 on the step, 2.15 and 2.3 on the post, the Full check reports `CurveShape`, `Radius` at 0, on one edge of the fill at `K`'s near corner,
+  as it did before this row. The curve starts at rest and runs straight on; rounding of its stored points reads as a turn. No test asks those sizes.
+- **Mixed convexity** (an L's upright under its top, a post's foot on a slab's edge): 140 runs, each answers as before; `bevel_rim` reads corners of one convexity only.
+- **Truth.** Each round's cut, less the piece both take, over the section between the ball's cylinder and the walls, clipped to the other planes: a quadrature with no kernel in it.
+- **Table.** Draft 0, 5, 15, 25; chamfer 0.1 to 8; rounds 0.5 to 5; some on nets; both modes, 384 runs: 374 right, Full clean and the volume of the two blends in turn; 10 on nets refused by both alike. Before: 358 wrong, 26 refused.
+- **Tests.** `round_on_bevel` (sizes, pocket, nets, the refusal), `t_blend_replay`: the block of PF2442 moves from 998.497760026391 to 998.502484761; its three steps (900.687064798171, 884.869157400370,
+  858.829779521959) are refused; `a_step_all_blended_keeps_a_patch_where_no_order_fits_and_says_so` holds PF2421's four bodies, their volumes as they were, and the post with one chamfer and with two.
+- sampled: none added. retries: none new; `crossing_in_turns` (`Owed::PinRetry`, RD64) is now reached from the second pass. slow-downs: none, 1.2 to 7.6 ms where the patch took 7.3 to 10.6 (four sizes, both modes, CI's test build, best of 15).
