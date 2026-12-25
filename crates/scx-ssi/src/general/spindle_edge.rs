@@ -12,6 +12,11 @@
 //! The arc is one rational quadratic, `D` along it a polynomial of degree 6 with a bound of its
 //! coefficients' error. Each crossing given is a proved change of `D`'s sign within [`NEAR`] of the
 //! coincidence, and `D` is proved to keep its sign between them.
+//!
+//! That is proved of the rational arc on `[0, 1]`. What is given is a parameter of the curve asked
+//! about, so the curve's own point there, enclosed, is held to the arc's by as much again, and the
+//! curve's ends to the arc's ([`Arc::stands_off`]): the arc's making, a shifted angle's rounding and
+//! the way back to the parameter are all in that distance.
 
 use scx_algo::bernstein::{Bernstein2, Bounded, RootLimits, bernstein_roots};
 use scx_curve::{Circle, Curve};
@@ -31,7 +36,8 @@ use super::zeros::{casteljau_err, restrict1};
 /// half a turn, and the weight of a rational quadratic's middle point falls to 0 there.
 const WIDEST: f64 = 3.0;
 
-/// How near a crossing's place is proved, over the coincidence.
+/// How near a crossing's place is proved on the arc, and the curve's point at its parameter to that
+/// place, over the coincidence.
 const NEAR: f64 = 1.0 / 8.0;
 
 /// The rounding of a weight, over it.
@@ -93,12 +99,14 @@ impl Arc {
                 (to * cos_h + on * sin_h) * r,
             ],
             w: [1.0, cos_h, 1.0],
+            // Two turns of the frame's axes, by the middle's angle and by half the arc's: under 7.
             err: up(8.0 * f64::EPSILON * r),
             along: Along::Angle(mid, sin_h, cos_h),
         })
     }
 
-    /// A NURBS curve of one rational quadratic span, as a revolution's meridian is written.
+    /// A NURBS curve of one rational quadratic span, as a revolution's meridian is written: clamped,
+    /// so that its three points are the span's own controls.
     fn nurbs(n: &NurbsCurve<3>, over: Extent1d) -> Option<Self> {
         let (&[p0, p1, p2], &[w0, w1, w2]) = (n.points(), n.weights()?) else {
             return None;
@@ -109,7 +117,7 @@ impl Arc {
             (over.min() - d.min()) / d.length(),
             (over.max() - d.min()) / d.length(),
         );
-        if k.degree() != 2 || !(a >= 0.0 && b <= 1.0 && a < b) {
+        if k.degree() != 2 || !k.is_clamped() || !(a >= 0.0 && b <= 1.0 && a < b) {
             return None;
         }
         let c = p1;
@@ -157,7 +165,11 @@ impl Arc {
             cut(self.z.map(|v| v.z))?,
         ];
         let ([x0, x1, x2], [y0, y1, y2], [z0, z1, z2]) = (x, y, z);
+        let size = self.z.iter().fold(0.0_f64, |m, v| m.max(v.length()));
+        // Each cut is two rounds of means; an end left as it is is not cut (`restrict1`).
+        let cuts = f64::from(u8::from(a > 0.0)) + f64::from(u8::from(b < 1.0));
         Some(Self {
+            err: up(self.err + cuts * 4.0 * f64::EPSILON * size),
             z: [
                 Vec3::new(x0, y0, z0),
                 Vec3::new(x1, y1, z1),
@@ -213,6 +225,27 @@ impl Arc {
         );
         [(cx, x), (cy, y), (ch, h)]
             .map(|(c, x)| c + Ivl::from(x) + Ivl::new(-wide - self.err, wide + self.err))
+    }
+
+    /// An upper bound of the distance from `curve`'s point at its parameter `t` to the arc's at the
+    /// place `s`, both enclosed.
+    fn stands_off(&self, curve: &Curve, t: f64, s: f64) -> f64 {
+        let i = Ivl::from;
+        let q = i(1.0) - i(s);
+        let b = [q.square(), i(2.0) * i(s) * q, i(s).square()];
+        let e = Ivl::new(-self.err, self.err);
+        let (mut z, mut w) = ([i(0.0); 3], i(0.0));
+        for ((b, zi), wi) in b.into_iter().zip(self.z).zip(self.w) {
+            for (z, x) in z.iter_mut().zip([zi.x, zi.y, zi.z]) {
+                *z = *z + b * (i(x) + e);
+            }
+            w = w + b * Ivl::new(wi * (1.0 - WEIGHT), wi * (1.0 + WEIGHT));
+        }
+        let p = curve.point_over(i(t));
+        let ([x, y, h], [cx, cy, ch]) = (z.map(|z| z / w), self.c);
+        let gap = Vec3::new(p.x - i(cx) - x, p.y - i(cy) - y, p.z - i(ch) - h);
+        let far = gap.norm().hi;
+        if far.is_nan() { f64::INFINITY } else { far }
     }
 
     /// An upper bound of the distance from any point of the arc to the torus `t`: from its
@@ -297,9 +330,10 @@ fn one_way(c: &[f64], [a, b]: [f64; 2], err: f64) -> bool {
 
 impl SpindlePair {
     /// The parameters at which the stretch `over` of `curve`, a meridian of the first part, crosses
-    /// the second, ascending: every one, each proved to within a small part of `reach`, the
-    /// coincidence. `None` where the form does not decide them: the arc touches the second part or
-    /// runs along it, an end of it lies within `reach` of it, or `curve` is no meridian of the first.
+    /// the second, ascending: every one, the curve's point at each proved to within a quarter of
+    /// `reach`, the coincidence, of the crossing. `None` where the form does not decide them: the arc touches the second part or
+    /// runs along it, an end of it lies within `reach` of it, `curve` is no meridian of the first, or
+    /// its parameters are too coarse to name the places.
     ///
     /// They are the surfaces' own: between two of them the arc is proved off the second surface,
     /// wherever within their recorded distances from the tori the two lie, and at each it changes
@@ -318,6 +352,13 @@ impl SpindlePair {
         let off = arc.off(own);
         // A meridian but for rounding, not a curve that is only near one.
         if off > NEAR * NEAR * reach {
+            return None;
+        }
+        // The curve's ends are the arc's, but for less than what an end is proved off by below.
+        let named = NEAR * reach;
+        if arc.stands_off(curve, over.min(), 0.0) > named
+            || arc.stands_off(curve, over.max(), 1.0) > named
+        {
             return None;
         }
         let d = Difference::of(self)?;
@@ -367,7 +408,7 @@ impl SpindlePair {
         let roots = bernstein_roots(coeffs, 0.0, 1.0, RootLimits::DEFAULT);
         let mut from = 0.0;
         let mut last: Option<bool> = None;
-        let mut found = Vec::with_capacity(roots.places.len());
+        let mut found: Vec<f64> = Vec::with_capacity(roots.places.len());
         for s in roots.places.iter().copied().map(Some).chain([None]) {
             let to = s.map_or(1.0, |s| s - near);
             if to <= from {
@@ -384,7 +425,12 @@ impl SpindlePair {
                 }
                 let y = arc.about(s, o, 2.0 * reach);
                 if d.on_other_part(y) {
-                    found.push(arc.param(s));
+                    let t = arc.param(s);
+                    let after = found.last().copied().unwrap_or_else(|| over.min());
+                    if !(after < t && t < over.max() && arc.stands_off(curve, t, s) <= named) {
+                        return None;
+                    }
+                    found.push(t);
                 } else if !d.by_other_part(y, reach, off) {
                     return None;
                 }

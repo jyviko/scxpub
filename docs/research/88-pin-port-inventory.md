@@ -161576,6 +161576,9 @@ as written, or at the net's own knots, for one span's. One test each, run on the
   0.001 and 0.05 (docs/12).
 - **Not cured.** With the y seam at 0.01 degrees too the second union stalls beside (8.7e-4, 8.7e-4, 5): two seams beside one touch; solidcore builds it. Of two spindles 20 long and 6
   across, a seam a hair beside the touch is refused still where the section is; tracing the section on the form is PF7135 and PF7136.
+- **The parameter given** (t2 1277J). The proof is of the rational arc on `[0, 1]`; the curve's own point at each parameter given, and at the ends asked over, is enclosed and held within an
+  eighth of the resolution of the arc's (`Arc::stands_off`). A curve whose parameters are too coarse for that, or whose knots are not clamped, goes to the search. The slopes
+  that bound the form's change are taken over all the way travelled, not at its start.
 - **A slit across a neck.** Two spindles 45 degrees apart about one centre, the second wider by 1e-8 mm, the first's seam through the touch: read by the form
   the pair builds, and the seam, which lies on the wider wall within the resolution there, was left imprinted across the wider face's neck, a `Slit`
   (four such pairs had it already where the search answered). The union takes such an edge out (`Draft::take_out_slits`), but the cut joins the face's

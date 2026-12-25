@@ -314,13 +314,18 @@ impl Difference {
     /// `tol` from the second surface: within `tol` of it, it is within that and the surface's own
     /// distance of the torus `B`, so `|F_B|` is at most `|grad F_B|` times both, `|F_A|` is at most
     /// `|grad F_A| off`, and `D = F_B - F_A`. The first surface's own distance is counted too, so
-    /// that `y` may be read off either.
+    /// that `y` may be read off either. Each gradient is the largest over all the way travelled, so
+    /// over the box `y` grown by it: beside a tip it grows from 0.
     pub(super) fn past(&self, y: [Ivl; 3], tol: f64, off: f64) -> f64 {
         let [y0, y1, y2] = y;
         let y = Vec3::new(y0, y1, y2);
         let i = Ivl::from;
-        let own = i(self.own.slope(y).hi) * (i(self.own.off) + i(off));
-        let other = i(self.other.slope(y).hi) * (i(tol) + i(self.other.off) + i(off));
+        let part = |t: &Placed, way: Ivl| {
+            let e = Ivl::new(-way.hi, way.hi);
+            i(t.slope(Vec3::new(y.x + e, y.y + e, y.z + e)).hi) * way
+        };
+        let own = part(&self.own, i(self.own.off) + i(off));
+        let other = part(&self.other, i(tol) + i(self.other.off) + i(off));
         up((self.unit * (other + own)).hi)
     }
 

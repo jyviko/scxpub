@@ -29,11 +29,16 @@ fn torus(lean: f64, turn: f64) -> SpindleTorus {
 /// The same arc as [`seam`]'s, as one rational quadratic span over `[0, 1]`: what a revolution's
 /// seam is written as.
 fn written(c: &Circle, over: Extent1d) -> Curve {
+    written_on(c, over, [0.0, 0.0, 0.0, 1.0, 1.0, 1.0])
+}
+
+/// [`written`]'s controls and weights on `knots`.
+fn written_on(c: &Circle, over: Extent1d, knots: [f64; 6]) -> Curve {
     let half = 0.5 * over.length();
     let (a, b) = (c.point(over.min()), c.point(over.max()));
     let o = c.frame().origin();
     let mid = o + (c.point(over.mid()) - o) * (1.0 / half.cos());
-    let kv = scx_nurbs::KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+    let kv = scx_nurbs::KnotVector::new(2, knots.to_vec()).unwrap();
     let points = [a, mid, b].map(|p| [p.x, p.y, p.z]).to_vec();
     let weights = vec![1.0, half.cos(), 1.0];
     Curve::Nurbs(std::sync::Arc::new(
@@ -208,4 +213,50 @@ fn a_dip_no_deeper_than_the_record_is_not_proved() {
     };
     assert_eq!(at(1e-15, &mut other).map(|x| x.len()), Some(2));
     assert_eq!(at(1e-6, &mut other), None);
+}
+
+/// The seam that crosses the leaning copy twice, written on other knots: two apart in the last place,
+/// it has no parameter between its ends to name a crossing by; unclamped, its points are not the
+/// controls of its span. Neither is decided. Its own knots a mile along still name the places.
+#[test]
+fn a_seam_whose_parameters_do_not_name_its_places_is_left_undecided() {
+    let (a, b) = (torus(0.1, 0.0), torus(0.1, std::f64::consts::FRAC_PI_4));
+    let (c, over) = seam(0.1);
+    let pair = SpindlePair::new([a, b]).unwrap();
+    let last = 1.0 + f64::EPSILON;
+    for (knots, found) in [
+        ([0.0, 0.0, 0.0, 1.0, 1.0, 1.0], Some(2)),
+        ([1.0, 1.0, 1.0, last, last, last], None),
+        ([-2.0, -1.0, 0.0, 1.0, 2.0, 3.0], None),
+        ([1e6, 1e6, 1e6, 1e6 + 1.0, 1e6 + 1.0, 1e6 + 1.0], Some(2)),
+        ([1e12, 1e12, 1e12, 1e12 + 1.0, 1e12 + 1.0, 1e12 + 1.0], None),
+    ] {
+        let n = written_on(&c, over, knots);
+        let on = Extent1d::new(knots[2], knots[3]).unwrap();
+        let got = pair.meridian_crossings(&n, on, 1e-5);
+        assert_eq!(got.map(|x| x.len()), found, "{knots:?}");
+    }
+}
+
+/// The same seam as a circle's arc some turns on: an angle's last place grows with the turns, and
+/// the crossings are given while it still names their places.
+#[test]
+fn a_seam_many_turns_on_is_given_while_its_angle_names_the_places() {
+    let (a, b) = (torus(0.1, 0.0), torus(0.1, std::f64::consts::FRAC_PI_4));
+    let (c, over) = seam(0.1);
+    let pair = SpindlePair::new([a, b]).unwrap();
+    let curve = Curve::Circle(c);
+    let at = |turns: f64| {
+        let by = turns * std::f64::consts::TAU;
+        let on = Extent1d::new(over.min() + by, over.max() + by).unwrap();
+        pair.meridian_crossings(&curve, on, 1e-5)
+    };
+    let home = at(0.0).unwrap();
+    let far = at(1000.0).unwrap();
+    assert_eq!((home.len(), far.len()), (2, 2));
+    for (x, y) in home.iter().zip(&far) {
+        assert!((c.point(*x) - c.point(*y)).length() <= 2e-7);
+    }
+    // the last place of the angle there is 1.2e-4 radians, 2 microns of the arc
+    assert_eq!(at(1e11), None);
 }

@@ -159,3 +159,24 @@ fn one_torus_has_no_difference() {
     };
     assert!(!none(ulp));
 }
+
+/// Beside a tip a form's slope grows from nothing, so what a step off it changes the form by is told
+/// by the slopes along the step, not by the one at the tip.
+#[test]
+fn a_step_off_a_tip_is_within_the_bound() {
+    let up = [0.0, 0.0, 1.0];
+    let (a, b) = (
+        torus([0.0; 3], up, 0.5 * BIG, 0.5 * SMALL),
+        torus([0.0; 3], up, BIG, SMALL),
+    );
+    let d = Difference::of(&SpindlePair::new([a, b]).unwrap()).unwrap();
+    // the second's tip: `sqrt(minor^2 - major^2)` up, 10 to rounding
+    let tip = [Ivl::from(0.0), Ivl::from(0.0), Ivl::from(10.0)];
+    let step = 1e-3;
+    let bound = d.past(tip, step, 0.0);
+    for by in [[step, 0.0, 0.0], [0.0, 0.0, step], [0.0, 0.0, -step]] {
+        let form = quartic(&b, [by[0], by[1], 10.0 + by[2]]);
+        let moved = (Ivl::from(form.enclosure().mag()) * d.unit).lo;
+        assert!(0.0 < moved && moved <= bound, "{by:?}: {moved} {bound}");
+    }
+}
