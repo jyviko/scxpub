@@ -276,8 +276,11 @@ pub struct Matched {
     pub angle: f64,
     /// The angle tolerance (radians).
     pub angle_tol: f64,
-    /// The largest normal-curvature miss (1/mm) across the loop at the stations clear of the
-    /// corners' fades ([`scx_make::FADE_SHARE`] of each run), and the tolerance.
+    /// The largest normal-curvature miss (1/mm) across the loop, read at the stations only. It
+    /// leaves out the stretch beside each corner of the hole: [`scx_make::FADE_SHARE`], 15 per
+    /// cent, of the run to the next corner. The fill leaves the curvature free there on
+    /// purpose, since the faces that meet at the corner ask two. A corner is where the loop
+    /// turns by more than a degree, so a run may be several edges.
     pub curvature: f64,
     /// The curvature tolerance (1/mm); infinite where G2 was not asked, which asks no
     /// curvature.
