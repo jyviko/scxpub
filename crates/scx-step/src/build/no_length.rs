@@ -178,8 +178,9 @@ mod tests {
     use scx_brep::Document;
     use scx_p21::part42::read::Reader;
 
-    use super::super::{Assembler, Joins, ReadOptions, read};
+    use super::super::{Assembler, Joins, ReadOptions};
     use super::*;
+    use crate::read::read;
 
     /// Writes one entity into `s` and gives its id.
     fn add(s: &mut String, n: &mut u64, entity: &str) -> u64 {
