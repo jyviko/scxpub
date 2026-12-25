@@ -151,6 +151,7 @@ use scx_check::{Finding, Undecided};
 use scx_curve::Curve;
 use scx_local::LocalError;
 use scx_make::{MakeError, Span, extrude};
+use scx_num::certified::gamma;
 use scx_num::error::ErrorKind;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent3d::Extent3d;
@@ -2319,11 +2320,16 @@ fn across_corner(
     Ok(None)
 }
 
-/// Whether two mouths, each a loop with its walls, are proved to be of two cuts: every wall of both is shown to run
-/// along one line, which two flat walls or a round one fix ([`run_of`]), and seen along it a point of one mouth
-/// lies outside the other's certified extent. The two mouths of one such cut are one outline there, however
-/// its walls and edges are written. `false` is no proof of one cut.
+/// Whether two mouths, each a loop with its walls, are proved to be of two cuts. A sufficient case only: `false` is no
+/// proof of one cut. Every wall of both is shown to run along one line, which two flat walls or a round one fix
+/// ([`run_of`]); at every corner of both the two walls meet at an angle that is told and not small ([`keenest`]); and seen
+/// along the line a point of one mouth lies outside the other's certified extent by more than one cut's outline can
+/// move between its mouths ([`apart`]).
 fn two_cuts(mouths: [(scx_brep::Loop<'_>, &[(FaceId, Surface)]); 2], tilt: f64, zone: f64) -> bool {
+    /// The least sine of a corner's angle.
+    const KEEN: f64 = 0.125;
+    /// How far apart, in zones and over every bound.
+    const CLEAR: f64 = 64.0;
     let [(one, walls), (two, theirs)] = mouths;
     let Some(run) = run_of(walls) else {
         return false;
@@ -2332,45 +2338,148 @@ fn two_cuts(mouths: [(scx_brep::Loop<'_>, &[(FaceId, Surface)]); 2], tilt: f64, 
     if !both.all(|(_, s)| runs_along(s, run, tilt)) {
         return false;
     }
+    let (Some(a), Some(b)) = (keenest(one, walls, run), keenest(two, theirs, run)) else {
+        return false;
+    };
+    let keen = a.min(b);
+    if keen < KEEN {
+        return false;
+    }
+    // Over the body's diagonal, at most sqrt 3 of the reach `zone / tilt`, a wall drifts by sqrt 3 zones across the
+    // line, and the corner of two walls by the sum of their drifts over the sine of their angle: 28 zones at most.
+    let travel = 2.0 * 3f64.sqrt() * zone / keen;
+    let (Some(at), Some(p), Some(q)) = (
+        one.uses().next().map(|u| u.start().point()),
+        outline(one, zone),
+        outline(two, zone),
+    ) else {
+        return false;
+    };
+    apart([&p, &q], at, run, CLEAR * zone + travel)
+}
+
+/// The least sine, seen along `run`, of the angle between the two walls at a corner of the mouth `l`; 1 for a mouth
+/// with none. `None` where a corner is not told: an edge with no one other face, a wall not among `walls`, or a net with
+/// no one normal there, as at its seam or a crease.
+fn keenest(l: scx_brep::Loop<'_>, walls: &[(FaceId, Surface)], run: Vec3) -> Option<f64> {
+    let own = l.face().id();
+    let mut least = 1.0_f64;
+    for u in l.uses() {
+        let corner = u.end();
+        // the wall across a use's edge and its normal at the corner
+        let wall = |u: scx_brep::Use<'_>| {
+            let edge = u.edge();
+            let mut others = edge.uses().filter(|w| w.face().id() != own);
+            let (Some(w), None) = (others.next(), others.next()) else {
+                return None;
+            };
+            let face = w.face();
+            let (_, s) = walls.iter().find(|(f, _)| *f == face.id())?;
+            let normal = match s {
+                Surface::Plane(p) => Vec3::from(p.frame().z()),
+                Surface::Cylinder(c) => {
+                    let axis = Vec3::from(c.frame().z());
+                    let out = corner.point() - c.frame().origin();
+                    (out - axis * out.dot(axis)).normalized()?.as_vec()
+                }
+                Surface::Nurbs(_) => crate::corner::net_normal_at(face, s, corner.id())?,
+                _ => return None,
+            };
+            Some((face.id(), normal))
+        };
+        let ((f, n), (g, m)) = (wall(u)?, wall(u.next())?);
+        // one wall on both sides carries the outline over the corner along its own lines
+        if f != g {
+            let sine = n.cross(m).dot(run).abs();
+            if sine.is_nan() {
+                return None;
+            }
+            least = least.min(sine);
+        }
+    }
+    Some(least)
+}
+
+/// Points of a mouth, each with how far what it stands for may lie from it.
+struct Outline {
+    /// Their hull holds the mouth.
+    hull: Vec<(Point3, f64)>,
+    /// The ends of its edges, points of the mouth itself.
+    ends: Vec<(Point3, f64)>,
+}
+
+/// The [`Outline`] of the mouth `l`: each edge's own accuracy, and the rounding of its computed points and of a
+/// trimmed spline's control points. `None` for an edge that is no line, circle, ellipse or spline of positive weights.
+fn outline(l: scx_brep::Loop<'_>, zone: f64) -> Option<Outline> {
+    let mut out = Outline {
+        hull: Vec::new(),
+        ends: Vec::new(),
+    };
+    for u in l.uses() {
+        let edge = u.edge();
+        let EdgeShape::Curve { curve, interval } = edge.shape() else {
+            return None;
+        };
+        let last = interval.min().abs().max(interval.max().abs());
+        // the largest number a point of the curve is computed from
+        let size = match curve {
+            Curve::Line(l) => l.origin().to_vec().length() + last,
+            Curve::Circle(c) => {
+                c.frame().origin().to_vec().length() + c.radius().mm() * (1.0 + last)
+            }
+            Curve::Ellipse(c) => {
+                c.frame().origin().to_vec().length()
+                    + c.semi_x().mm().max(c.semi_y().mm()) * (1.0 + last)
+            }
+            Curve::Nurbs(n) if n.weights().is_none_or(|w| w.iter().all(|&x| x > 0.0)) => n
+                .points()
+                .iter()
+                .map(|p| Vec3::new(p[0], p[1], p[2]).length())
+                .fold(0.0, f64::max),
+            _ => return None,
+        };
+        let off = edge
+            .accuracy()
+            .map_or(zone, |r| r.acc.length().mm().max(zone))
+            + gamma(crate::free_cap::POINT_ROUNDING) * size;
+        let hull = crate::free_cap::curve_hull(edge)?;
+        out.hull.extend(hull.into_iter().map(|p| (p, off)));
+        let ends = [interval.min(), interval.max()].map(|t| (curve.point(t), off));
+        out.ends.extend(ends);
+    }
+    Some(out)
+}
+
+/// Whether, seen along `run`, an end of one mouth lies more than `room` outside the other's hull, whichever is which.
+/// Every point is taken from `about`, a stored point near them, so what is rounded is their distance from it and not
+/// from the origin.
+fn apart(mouths: [&Outline; 2], about: Point3, run: Vec3, room: f64) -> bool {
+    /// Operations, at the most, in a point's place along an axis of the view and in the axis itself.
+    const SEEN: usize = 64;
     let across = if run.x.abs() < 0.6 { Vec3::X } else { Vec3::Y };
     let Some(view) = Frame::new(Point3::ORIGIN, run, across - run * across.dot(run)) else {
         return false;
     };
-    // the extent along `m` of the edges' hulls, and of their ends, points of the mouth itself
-    let extents = |l: scx_brep::Loop<'_>, m: Vec3| -> Option<[[f64; 2]; 2]> {
-        let mut out = [[f64::INFINITY, f64::NEG_INFINITY]; 2];
-        for u in l.uses() {
-            let edge = u.edge();
-            let EdgeShape::Curve { curve, interval } = edge.shape() else {
-                return None;
-            };
-            let off = edge
-                .accuracy()
-                .map_or(zone, |r| r.acc.length().mm().max(zone));
-            let hull = crate::free_cap::curve_hull(edge)?;
-            let ends = [interval.min(), interval.max()].map(|t| curve.point(t));
-            for (span, points, grow) in [(0, hull.as_slice(), off), (1, ends.as_slice(), -off)] {
-                for p in points {
-                    let at = (*p - Point3::ORIGIN).dot(m);
-                    if let Some([lo, hi]) = out.get_mut(span) {
-                        *lo = lo.min(at - grow);
-                        *hi = hi.max(at + grow);
-                    }
-                }
-            }
-        }
-        Some(out)
-    };
-    // each mouth's walls may drift by the zone from the line
-    let drift = 4.0 * zone;
-    [view.x(), view.y()].into_iter().any(|m| {
-        let (Some([hull, ends]), Some([other, others])) =
-            (extents(one, m.into()), extents(two, m.into()))
-        else {
-            return false;
+    let clear = |ends: &[(Point3, f64)], hull: &[(Point3, f64)], m: Vec3| {
+        // the points' places along `m`, each from below and from above
+        let place = |&(p, off): &(Point3, f64)| {
+            let d = p - about;
+            let (x, off) = (d.dot(m), off + gamma(SEEN) * d.length());
+            [x - off, x + off]
         };
-        let past = |p: [f64; 2], h: [f64; 2]| p[0] < h[0] - drift || p[1] > h[1] + drift;
-        past(ends, other) || past(others, hull)
+        // false for a place that is no number
+        !hull.is_empty()
+            && ends
+                .iter()
+                .map(place)
+                .any(|[_, high]| hull.iter().map(place).all(|[low, _]| high < low - room))
+    };
+    [view.x(), view.y()].into_iter().any(|m| {
+        let m = Vec3::from(m);
+        let [one, two] = mouths;
+        [m, -m]
+            .into_iter()
+            .any(|m| clear(&one.ends, &two.hull, m) || clear(&two.ends, &one.hull, m))
     })
 }
 
@@ -4816,6 +4925,114 @@ impl scx_brep::Located for KeepError {
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
 mod tests {
     use super::*;
+
+    /// An end face of the prism `b` along z, and its walls, each with its normal as `lean` has it.
+    fn mouth_of(b: &Brep, lean: impl Fn(Vec3) -> Vec3) -> (FaceId, Vec<(FaceId, Surface)>) {
+        let flat = |f: FaceId| match b.face(f).unwrap().surface() {
+            Surface::Plane(p) => (p.frame().origin(), Vec3::from(p.frame().z())),
+            _ => unreachable!(),
+        };
+        let end = b
+            .faces()
+            .find(|f| flat(f.id()).1.z.abs() > 0.5)
+            .unwrap()
+            .id();
+        let walls = b
+            .faces()
+            .map(scx_brep::Face::id)
+            .filter(|&f| flat(f).1.z.abs() < 0.5);
+        let walls = walls.map(|f| {
+            let (o, z) = flat(f);
+            let frame = Frame::new(o, lean(z), Vec3::Z).unwrap();
+            (f, Surface::Plane(scx_surface::Plane::new(frame)))
+        });
+        (end, walls.collect())
+    }
+
+    /// The prism over the polygon `p`, 1 high.
+    fn prism_of(p: &[[f64; 2]]) -> Brep {
+        let doc = scx_brep::Document::default();
+        let q = |i: usize| Point2::new(p[i % p.len()][0], p[i % p.len()][1]);
+        let segs = (0..p.len())
+            .map(|i| Segment::line(q(i), q(i + 1)))
+            .collect();
+        let region = Region::new(segs, vec![], doc.resolution()).unwrap();
+        let to = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
+        let span = Span::new(Length::from_mm(0.0), Length::from_mm(1.0));
+        let mut plain = scx_brep::op::PlainCx::new();
+        extrude(&region, &to, span, &mut plain.cx(&doc))
+            .unwrap()
+            .body
+    }
+
+    /// Two mouths of one cut whose flanks lean by less than a wall may, one seen up the cut from the other: where the
+    /// flanks meet at a small angle their corner travels fifteen zones, so it proves nothing. The same mouths with the
+    /// corner blunt and a millimetre apart are two cuts, and blunt with the travel alone between them are not.
+    #[test]
+    fn a_corner_that_can_travel_proves_no_two_cuts() {
+        let zone = 1e-5;
+        let tilt = zone / 40.0;
+        let told = |slope: f64, tips: [f64; 2]| {
+            let made = tips.map(|tip| {
+                let back = tip - 1.0;
+                prism_of(&[[tip, -1.0], [back, slope - 1.0], [back, -slope - 1.0]])
+            });
+            // the flanks lean by 1e-7, their corner by 1e-7 over the slope
+            let lean = |n: Vec3| {
+                if n.y.abs() > 1e-3 {
+                    n + Vec3::new(0.0, 0.0, -1e-7)
+                } else {
+                    n
+                }
+            };
+            let [a, b] = [0, 1].map(|k| mouth_of(&made[k], lean));
+            let mouth = |k: usize, f: FaceId| made[k].face(f).unwrap().loops().next().unwrap();
+            let (one, two) = (
+                (mouth(0, a.0), a.1.as_slice()),
+                (mouth(1, b.0), b.1.as_slice()),
+            );
+            let found = two_cuts([one, two], tilt, zone);
+            assert_eq!(found, two_cuts([two, one], tilt, zone), "{slope} {tips:?}");
+            found
+        };
+        assert!(!told(0.002, [21.0, 21.000_15]));
+        assert!(!told(0.002, [21.0, 24.0]));
+        assert!(!told(0.5, [21.0, 21.000_15]));
+        assert!(told(0.5, [21.0, 24.0]));
+    }
+
+    /// Seen along a slanted line two corners on one such line are one, at home and far out, where their places counted
+    /// from the origin round 6e-5 apart; three millimetres across the line they are two.
+    #[test]
+    fn corners_on_one_line_are_not_apart_however_far_out() {
+        let zone = 1e-5;
+        let run = Vec3::new(1.0, 0.0, 1.0).normalized().unwrap().as_vec();
+        for home in [0.0, 549_755_813_888.0] {
+            let p = Point3::new(home + 7.0, 0.0, home + 9.0);
+            // the corner highest across the line, the rest of the outline well inside
+            let mouth = |p: Point3| {
+                let round = [
+                    p,
+                    p + Vec3::new(1.0, 1.0, -1.0),
+                    p + Vec3::new(1.0, -1.0, -1.0),
+                ];
+                let held = || round.iter().map(|&q| (q, zone)).collect();
+                Outline {
+                    hull: held(),
+                    ends: held(),
+                }
+            };
+            let told = |by: Vec3| {
+                let (a, b) = (mouth(p), mouth(p + by));
+                let found = apart([&a, &b], p, run, 4.0 * zone);
+                assert_eq!(found, apart([&b, &a], p, run, 4.0 * zone), "{home}");
+                assert_eq!(found, apart([&a, &b], p + by, run, 4.0 * zone), "{home}");
+                found
+            };
+            assert!(!told(Vec3::new(3.0, 0.0, 3.0)), "{home}");
+            assert!(told(Vec3::new(3.0, 0.0, 0.0)), "{home}");
+        }
+    }
 
     /// A bore's mouth, square to it or slanted, turns by one whole turn about its axis, in one edge or in two
     /// halves whichever way each half's own curve runs, and by the same turn the other way with the loop.
