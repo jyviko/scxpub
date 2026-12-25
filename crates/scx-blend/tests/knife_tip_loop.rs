@@ -598,6 +598,45 @@ fn a_run_on_the_centres_path_does_not_turn_at_its_last_step() {
     rounds_to_the_opening_in_both_modes(90.0, &[5.75]);
 }
 
+/// Row `PF8747`: 0.01 short of the largest ball, with the sphere's seam at 45 or 135 degrees. The
+/// joint's ball was followed up to its size by no less than a 4096th of it at once, a quarter of
+/// what was left there, and was lost one step short; the link was then ended in the edge's plane,
+/// which holds no ball (`Folds`). At 10.049 every seam was refused.
+#[test]
+fn a_joint_s_ball_is_followed_up_to_the_largest_that_fits() {
+    rounds_to_the_opening_in_both_modes(45.0, &[10.04, 10.049]);
+    rounds_to_the_opening_in_both_modes(135.0, &[10.04]);
+}
+
+/// Row `PF8747`: at 9.95 the short link's march came to its end with a step whose tangent stopped
+/// just short of the end's plane and whose ball stood just past it. The crossing was not seen, and
+/// the march ran round the closed path of the centres once more to the same end; the sphere's seam
+/// then left the round across two rails (`SeamUndecided`), with the seam at 60 to 300 degrees.
+#[test]
+fn a_march_ends_the_first_time_it_comes_to_its_end() {
+    rounds_to_the_opening_in_both_modes(90.0, &[9.95]);
+}
+
+/// Row `PF8747`: the two places above on the NURBS twin, promotion off.
+#[test]
+fn the_nurbs_twin_s_round_near_the_largest_ball_is_the_plain_one_s() {
+    for (turn, r) in [(45.0, 10.04), (135.0, 10.04), (225.0, 10.04), (90.0, 9.95)] {
+        let twin = nurbs_twin(&cut_with_sphere(&turned(turn, 1.0)), &[])
+            .unwrap()
+            .body;
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            let settings = Settings::new()
+                .with_proofs(proofs)
+                .with_geometry_promotion_disabled(true);
+            let ((v, bar), truth) = (rounded_with_bar_under(&twin, r, settings), opened_volume(r));
+            assert!(
+                (v - truth).abs() <= bar.min(1e-3),
+                "{proofs:?} seam {turn} r {r}: {v} != {truth} within {bar} and 1e-3"
+            );
+        }
+    }
+}
+
 /// [`rounds_to_the_opening`] with the sphere's seam at `turn` degrees, proved and sampled, and
 /// within 1e-3 mm³ of the opening's volume whatever accuracy the round states.
 fn rounds_to_the_opening_in_both_modes(turn: f64, sizes: &[f64]) {

@@ -58,6 +58,13 @@ use crate::unroll;
 /// The most steps along the path one size takes to come square to the vertex.
 const STEPS: usize = 32;
 
+/// The least share of the size the ball of a cut is followed by at once
+/// ([`square_to_the_path`]): a choice of method. Near the largest ball that fits, the centres' path
+/// shrinks as the root of what is left to it, so a step has to be short against that and not
+/// against the size: 0.01 short of it (row `PF8747`, 10.04 of 10.05) [`FINEST`] of the size was a
+/// quarter of what was left, and the ball was lost.
+const FINEST_CUT: f64 = FINEST / 1024.0;
+
 /// A link end at a seam's vertex.
 struct Joint {
     vertex: VertexId,
@@ -558,7 +565,7 @@ fn touching_feet(
 /// The ball whose centre `c` has `p` in the plane through it square to the centres' path: `c`
 /// and the path's unit tangent there, facing as `d` does at `p`. It is followed from the
 /// vertex, where it has no size, up to the asked size ([`squared`] at each); a step to a size
-/// whose ball is not found from the last one is halved, down to [`FINEST`] of the size, and
+/// whose ball is not found from the last one is halved, down to [`FINEST_CUT`] of the size, and
 /// grows again after (step control of the one continuation: near the largest ball that fits,
 /// the centres' path shrinks to a point ever faster). `None` where it cannot be followed.
 fn square_to_the_path(
@@ -590,7 +597,7 @@ fn square_to_the_path(
                 share = next;
                 step = f64::min(2.0 * step, GROWN);
             }
-            None if step > FINEST => step *= 0.5,
+            None if step > FINEST_CUT => step *= 0.5,
             None => return Ok(None),
         }
     }

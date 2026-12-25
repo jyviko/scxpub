@@ -219,3 +219,49 @@ point r_5_seam_120_nurbs
   expect ahead
   twin pin round-refused-on-a-seam verdict right=analytic
   equivalence required both are the same solid, so the net owes the same round
+
+point r_10_04_seam_45
+  note Round 10.04 with the sphere's seam at 45 degrees: 5301.495240, as with every seam. The pin refuses it (docs/12 round-refused-short-of-the-largest-ball).
+  row PF8747
+  mode sample
+  param blend round
+  param h 10.1
+  param nurbs off
+  param r 10.04
+  param seam 45.0
+  pin {"area":null,"kind":"pin","name":"BlendFailed","node":3,"outcome":"BlendFailed","rank":0,"volume":null}
+  expect ahead
+
+point r_10_04_seam_45_nurbs
+  note NURBS twin of r_10_04_seam_45: Round 10.04 with the sphere's seam at 45 degrees: 5301.495240, as with every seam. The pin refuses it (docs/12 round-refused-short-of-the-largest-ball).
+  mode sample
+  param blend round
+  param h 10.1
+  param nurbs on
+  param r 10.04
+  param seam 45.0
+  pin {"area":null,"kind":"pin","name":"TooLarge","node":3,"outcome":"TooLarge","rank":0,"volume":null}
+  expect ahead
+
+point r_9_95_seam_90
+  note Round 9.95 with the sphere's seam at 90 degrees: 7832.655806, as with every seam. The pin refuses it (docs/12 round-refused-short-of-the-largest-ball).
+  row PF8747
+  mode sample
+  param blend round
+  param h 10.1
+  param nurbs off
+  param r 9.95
+  param seam 90.0
+  pin {"area":null,"kind":"pin","name":"TooLarge","node":3,"outcome":"TooLarge","rank":0,"volume":null}
+  expect ahead
+
+point r_9_95_seam_90_nurbs
+  note NURBS twin of r_9_95_seam_90: Round 9.95 with the sphere's seam at 90 degrees: 7832.655806, as with every seam. The pin refuses it (docs/12 round-refused-short-of-the-largest-ball).
+  mode sample
+  param blend round
+  param h 10.1
+  param nurbs on
+  param r 9.95
+  param seam 90.0
+  pin {"area":null,"kind":"pin","name":"TooLarge","node":3,"outcome":"TooLarge","rank":0,"volume":null}
+  expect ahead

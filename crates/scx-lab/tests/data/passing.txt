@@ -88,6 +88,8 @@ scx angled_corner_block rim_chamfer_1
 scx angled_corner_block rim_chamfer_1_corner_10
 scx angled_corner_block rim_chamfer_1_corner_10_nurbs
 scx bar_through_sphere r_10
+scx bar_through_sphere r_10_04_seam_45
+scx bar_through_sphere r_10_04_seam_45_nurbs
 scx bar_through_sphere r_10_nurbs
 scx bar_through_sphere r_5_seam_120_nurbs
 scx bar_through_sphere r_6_5_nurbs
@@ -95,6 +97,8 @@ scx bar_through_sphere r_6_nurbs
 scx bar_through_sphere r_6_seam_135_nurbs
 scx bar_through_sphere r_7_seam_135_nurbs
 scx bar_through_sphere r_8_nurbs
+scx bar_through_sphere r_9_95_seam_90
+scx bar_through_sphere r_9_95_seam_90_nurbs
 scx box_sphere_cap all_chamfer_nurbs
 scx box_sphere_cap arcs_chamfer_nurbs
 scx box_sphere_cap ball_10_5_chamfer_nurbs

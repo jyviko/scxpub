@@ -11703,9 +11703,11 @@ fn open_centre_spine(
     let (mut x, mut s) = (x0, 0.0);
     let mut halved = 0;
     let most = 4 * CENTRE_STEPS as usize;
+    // whether the step just solved crossed the end plane though its tangent stopped short of it
+    let mut crossed = false;
     loop {
         let pred = x + tan * h;
-        if past_end(x, pred, h) {
+        if crossed || past_end(x, pred, h) {
             // the end's centre: where the supports touch at the end, the ball touching both
             // there; else the end's own ball, solved in its plane from the last one
             // ([`end_ball::arrived`])
@@ -11775,6 +11777,14 @@ fn open_centre_spine(
             uv = from;
             continue;
         };
+        // row PF8747: the path bends, so the ball can stand past the end plane where its step's
+        // tangent stopped short of it. A march that went on from there ran round a closed centre
+        // curve once more and came to the same end, its link a whole lap too long
+        if past_end(x, y, h) {
+            crossed = true;
+            uv = from;
+            continue;
+        }
         sense = Some(kept);
         s += (y - x).length();
         x = y;
