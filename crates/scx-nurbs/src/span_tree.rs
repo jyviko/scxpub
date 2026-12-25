@@ -57,7 +57,7 @@ impl<const D: usize> SpanBox<D> {
         for ((l, g), (&x, &h)) in self.lo.iter_mut().zip(&mut self.hi).zip(p.iter().zip(h)) {
             // perf: a product test for each coordinate of a rational control point, and a division
             // where it is not exact. A search that boxes spans at each question pays it each time
-            // (PF8613: `Curve::invert_within` up to 14% on 512 spans, a ray's pick 4 to 6%).
+            // (PF8613: `Curve::invert_within` up to 14% on 512 spans, a ray's pick 2 to 9%).
             if numerator_off(h, w, x).is_some() {
                 // Not by [`Ivl`]'s reciprocal, which overflows for the smallest weights.
                 let q = h / w;

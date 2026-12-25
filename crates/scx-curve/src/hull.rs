@@ -429,8 +429,12 @@ fn exact_norm<const D: usize>(
     };
     let (weights, weighted) = (weights.get(at.clone())?, weighted.get(at)?);
     let norm = weight_norm(weights);
-    // A power of two times a double is exact where the product is a normal double, or zero.
-    let exact = |&x: &f64| x == 0.0 || (x * norm).is_normal();
+    // A power of two times a double is exact where the product is a normal double, or zero: but
+    // the least normal one may be a product rounded up to it.
+    let exact = |&x: &f64| {
+        let scaled = (x * norm).abs();
+        x == 0.0 || (scaled > f64::MIN_POSITIVE && scaled.is_finite())
+    };
     let all = norm == 1.0 || (weights.iter().all(exact) && weighted.iter().flatten().all(exact));
     Some(if all { norm } else { 1.0 })
 }
@@ -875,18 +879,26 @@ mod tests {
     /// subnormals, and as a double it was rounded by a part in 257 (row PF8613). All three points
     /// have the `x` they are taken about, so the first blossom's `x` is zero, and its weight is the
     /// first point's. At `x = 2^90` the rounding is more than an interval's least widening, 1e-300,
-    /// which hides it at a part's size.
+    /// which hides it at a part's size. A weight a rounding under `2^-962` is scaled to halfway
+    /// between the greatest subnormal and the least normal double, and rounds to the normal one.
     #[test]
     fn a_weight_far_below_the_others_is_not_rounded() {
         let two_to = |n: i64| f64::from_bits(u64::try_from(1023 + n).unwrap() << 52);
-        let (x, small, big) = (two_to(90), 257.0 * two_to(-1015), two_to(60));
-        let knots = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
-        let points = vec![[x, 0.0], [x, 1.0], [x, 2.0]];
-        let c = NurbsCurve::<2>::new(knots, points, Some(vec![small, big, big])).unwrap();
-        for q in [
-            controls_stored(&c, 2, 0.0, 1.0, [x, 0.0]).unwrap(),
-            controls(&c, 2, 0.0, 1.0, Some([x, 0.0])).unwrap(),
-        ] {
+        let big = two_to(60);
+        let cases = [
+            (two_to(90), 257.0 * two_to(-1015)),
+            (two_to(100), two_to(-962).next_down()),
+        ];
+        let both = cases.into_iter().flat_map(|(x, small)| {
+            let knots = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+            let points = vec![[x, 0.0], [x, 1.0], [x, 2.0]];
+            let c = NurbsCurve::<2>::new(knots, points, Some(vec![small, big, big])).unwrap();
+            [
+                (small, controls_stored(&c, 2, 0.0, 1.0, [x, 0.0]).unwrap()),
+                (small, controls(&c, 2, 0.0, 1.0, Some([x, 0.0])).unwrap()),
+            ]
+        });
+        for (small, q) in both {
             assert!(holds(q[0].p[0], 0.0), "{:?}", q[0].p);
             // The scale is free, one for all three: as the last weight's, a power of two.
             let scale = q[2].w.lo / big;

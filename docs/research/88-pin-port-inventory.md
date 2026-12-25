@@ -161577,6 +161577,6 @@ as written, or at the net's own knots, for one span's. One test each, run on the
 - **Left, a false enclosure.** `Curve::enclose_over` on a spline is the hull of the control points (`hull::piece`): on such a curve it gives `y` as 2^-16 where the point is 0. Its jets are of the same curve and
   are met with each other, so the point cannot be moved to the stored one alone.
 - **Slow-downs** (instructions, the op alone, release, before to after; rational quadratics of 8 and of 512 spans): `invert_within` 0.192M to 0.208M (+8%) and 0.476M to 0.543M (+14%); an edge's
-  pick by ray 0.351M to 0.365M (+4%) and 27.9M to 29.6M (+6%); `point_curve_gap` level and 4.20M to 4.29M (+2%). Polynomial curves of 512 spans: +1%. Whole lab points files: `spline_plate` +0.7%,
+  pick by ray 0.363M to 0.386M (+6%) and 27.9M to 30.1M (+8%), 2 to 9% over six cases; `point_curve_gap` level and 4.20M to 4.29M (+2%). Polynomial curves of 512 spans: +1%. Whole lab points files: `spline_plate` +0.7%,
   `acid_2_spline_tray` +0.3%, every answer the same.
 - sampled: none new. retries: none. splits: none.
