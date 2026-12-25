@@ -526,13 +526,25 @@ pub fn body_kind(name: &str) -> Option<BodyKind> {
     }
 }
 
-fn occurrence_kind(name: &str) -> Option<OccurrenceKind> {
+/// The kind of assembly occurrence an entity type names, if it is one [`read`] takes.
+#[must_use]
+pub fn occurrence_kind(name: &str) -> Option<OccurrenceKind> {
     match name {
         "NEXT_ASSEMBLY_USAGE_OCCURRENCE" => Some(OccurrenceKind::NextAssemblyUsage),
         "ASSEMBLY_COMPONENT_USAGE" => Some(OccurrenceKind::AssemblyComponentUsage),
         "SPECIFIED_HIGHER_USAGE_OCCURRENCE" => Some(OccurrenceKind::SpecifiedHigherUsage),
         _ => None,
     }
+}
+
+/// Whether an entity type is a product definition, as [`read`] takes them
+/// ([`ProductStructure::definitions`]).
+#[must_use]
+pub fn is_definition(name: &str) -> bool {
+    matches!(
+        name,
+        "PRODUCT_DEFINITION" | "PRODUCT_DEFINITION_WITH_ASSOCIATED_DOCUMENTS"
+    )
 }
 
 /// Where a relationship's attributes are: the record holding `rep_1` (at 2) and `rep_2` (at
@@ -1022,9 +1034,7 @@ pub fn read_assuming(ex: &Exchange, assume: Option<Units>) -> Result<ProductStru
                     description: text(p.get(2)),
                 });
             }
-            "PRODUCT_DEFINITION" | "PRODUCT_DEFINITION_WITH_ASSOCIATED_DOCUMENTS" => {
-                definition_ids.push(id);
-            }
+            n if is_definition(n) => definition_ids.push(id),
             "PRODUCT_DEFINITION_SHAPE" | "PROPERTY_DEFINITION" => {
                 let of = reference(id, p, 2).and_then(|of| entity(ex, of).map(|_| of));
                 if let Some(of) = faults.keep(id, of) {

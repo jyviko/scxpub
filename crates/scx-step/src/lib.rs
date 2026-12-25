@@ -37,6 +37,10 @@
 //!   in it: shared topology over made geometry, gaps, pcurves, orientation. The build feeds it
 //!   from the file's entities; `scx-cadir` feeds it from its neutral model (86 §9 Q7).
 //!
+//! - **Persistent identifiers** ([`ids`]): the UUIDs an edition 4 file puts on its products,
+//!   versions, faces, edges and PMI records, and the relationships between them. The kernel
+//!   carries them and makes none.
+//!
 //! `scx-step` never heals. The raises the build makes to enclosed gaps are recorded
 //! ([`ImportReport::raised`]); gap closing is `scx-stitch`'s and is requested with
 //! [`ReadOptions::closing_gaps`] ([`build_closing_gaps`]): a body the file's topology leaves
@@ -62,6 +66,7 @@ mod geom;
 #[cfg(test)]
 mod geom_truth;
 mod heal;
+pub mod ids;
 mod import;
 pub mod material;
 pub mod pmi;

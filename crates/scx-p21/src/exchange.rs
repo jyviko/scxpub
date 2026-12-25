@@ -17,6 +17,7 @@
 //! keywords, enumerations and binaries are upper case; the AP203 short entity names read as
 //! their long names (§12.2.11); a repeated instance id keeps its first definition.
 
+use core::cmp::Ordering;
 use std::collections::BTreeMap;
 
 /// A parameter value (ISO 10303-21:2016 §5.5 `PARAMETER`).
@@ -441,6 +442,27 @@ impl<'a> InIdOrder<'a> {
             .map(|(id, e)| (*id, e))
             .chain(merged.into_iter().flatten().copied())
     }
+
+    /// The instance `#id`, the one [`Exchange::get`] finds. That one asks each DATA section in
+    /// turn, and a file may have as many of them as instances; this one halves the one list.
+    #[must_use]
+    pub fn get(&self, id: u64) -> Option<&'a Instance> {
+        self.search(|x| x.cmp(&id))
+    }
+
+    /// The instance whose id `order` calls equal, asked of as few ids as a sorted list takes.
+    fn search(&self, mut order: impl FnMut(u64) -> Ordering) -> Option<&'a Instance> {
+        match self {
+            Self::One(one) => {
+                let at = one.binary_search_by(|x| order(x.0)).ok()?;
+                one.get(at).map(|x| &x.1)
+            }
+            Self::Merged(merged) => {
+                let at = merged.binary_search_by(|x| order(x.0)).ok()?;
+                merged.get(at).map(|x| x.1)
+            }
+        }
+    }
 }
 
 /// The most `ORIENTED_FACE` wrappers a face label is read through: the pin's bound, the one its
@@ -521,5 +543,47 @@ impl Exchange {
     /// Whether no section holds an instance.
     pub fn is_empty(&self) -> bool {
         self.sections.iter().all(DataSection::is_empty)
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+
+    /// Finding every instance of a file asks for as many ids whether the instances are in one
+    /// section or each in one of its own, where asking section by section would be a number that
+    /// grows with the square: two million here. The ids asked for are counted.
+    #[test]
+    fn an_instance_is_found_in_as_few_steps_in_many_sections_as_in_one() {
+        const N: u64 = 2048;
+        let instances: Vec<String> = (1..=N)
+            .map(|id| format!("#{id}=X({id},'{}');", "x".repeat(60)))
+            .collect();
+        let steps = |between: &str| {
+            let text = format!(
+                "ISO-10303-21;HEADER;FILE_DESCRIPTION((''),'4;1');FILE_NAME('','',(''),(''),'','','');\
+                 FILE_SCHEMA(('X'));ENDSEC;DATA;{}ENDSEC;END-ISO-10303-21;",
+                instances.join(between)
+            );
+            let ex = crate::parse(&text).unwrap().exchange;
+            let all = ex.in_id_order();
+            let mut asked = 0;
+            for id in 1..=N {
+                let found = all.search(|x| {
+                    asked += 1;
+                    x.cmp(&id)
+                });
+                assert_eq!(found, ex.get(id));
+                assert_eq!(all.get(id), found);
+                assert!(found.is_some());
+            }
+            assert_eq!((all.get(0), all.get(N + 1)), (None, None));
+            (ex.sections.len() as u64, asked)
+        };
+        let (one, few) = steps("");
+        let (many, same) = steps("ENDSEC;DATA;");
+        assert_eq!((one, many), (1, N));
+        assert_eq!(few, same);
+        assert!(same <= N * 12, "{same}");
     }
 }
