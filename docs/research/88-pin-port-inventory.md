@@ -161115,4 +161115,6 @@ Not a port: scx's own, by maxwxyz.
   `MAX_UNUSED` of them, then `UnusedInAll` with the totals. A record counts once, as the outermost thing it belongs to.
 - A new reader moves its kinds from `GROUPS` to `KNOWN` in `unused/kinds.rs`; a kind in neither is reported by its entity name.
 - Construction geometry is named and counted. What comes in as a body, and in which order, does not change.
+- Ours: what a read body is made of is left out before the outermost records are looked for, and only construction geometry holds through it.
+  A used face listed by itself hid its plane, listed as construction geometry (t2 1274J).
 - Tests: `scx-step` `unused`; `write` reads back what scx writes and finds nothing unused.

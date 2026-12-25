@@ -330,6 +330,54 @@ fn what_a_read_body_carries_is_used() {
     );
 }
 
+/// `text` with its records numbered from the last to the first.
+fn renumbered(text: &str) -> String {
+    let mut parts = text.split('#');
+    let mut out = parts.next().unwrap().to_owned();
+    for part in parts {
+        let digits = part.find(|c: char| !c.is_ascii_digit()).unwrap();
+        let id: u64 = part[..digits].parse().unwrap();
+        out.push_str(&format!("#{}{}", 10_000 - id, &part[digits..]));
+    }
+    out
+}
+
+/// The plane of a body's face, listed as construction geometry, is reported also where the face
+/// is listed by itself or stands in a set: the face is used and hides nothing. Whichever record
+/// has the lower id, of the two lists and of the plane and its face.
+#[test]
+fn a_used_face_does_not_hide_its_plane_among_construction_geometry() {
+    let plain = block();
+    for text in [renumbered(&plain), plain] {
+        let ex = exchange(&text);
+        let mut faces = ex.instances().filter(|(_, e)| e.name() == "ADVANCED_FACE");
+        let (face, e) = faces.next().unwrap();
+        let plane = e.params()[2].as_ref_id().unwrap();
+        let shape = the(&ex, "ADVANCED_BREP_SHAPE_REPRESENTATION");
+        let context = ex.get(shape).unwrap().params()[2].as_ref_id().unwrap();
+        for (sketch, other) in [(10_001, 10_002), (10_002, 10_001)] {
+            let sketch = format!(
+                "#{sketch}=CONSTRUCTIVE_GEOMETRY_REPRESENTATION('',(#{plane}),#{context});"
+            );
+            let alone = ("construction geometry", 1, plane);
+            for (record, expected) in [
+                (String::new(), vec![alone]),
+                (
+                    format!("#{other}=SHAPE_REPRESENTATION('',(#{face}),#{context});"),
+                    vec![alone],
+                ),
+                (
+                    format!("#{other}=GEOMETRIC_SET('',(#{face}));"),
+                    vec![alone, ("geometric sets", 1, other)],
+                ),
+            ] {
+                let got = report(&with(&text, &format!("{sketch}\n{record}")));
+                assert_eq!(groups(&got), expected, "{sketch} {record}");
+            }
+        }
+    }
+}
+
 /// The two-dimensional wireframe representation is a shape representation, though its name
 /// does not end as the others' do: the curves it lists are free curves.
 #[test]

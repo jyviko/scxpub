@@ -178,13 +178,15 @@ pub(crate) fn warnings(ex: &Exchange, taken: &BTreeSet<u64>) -> Vec<ImportWarnin
             unused.push((id, group));
         }
     }
-    let held = kinds.held(&unused);
     let used = kinds.used(taken);
+    // Before the outermost are looked for: a record that is not reported must not hide one that
+    // is. Construction geometry a body is made of too is not read as construction geometry.
+    unused.retain(|(id, group)| *group == Group::Construction || !used.contains(id));
+    let held = kinds.held(&unused, &used);
     // Each group's number of records and the first of them.
     let mut groups: BTreeMap<Group<'_>, (usize, u64)> = BTreeMap::new();
     for (id, group) in unused {
-        // Construction geometry a body is made of too is not read as construction geometry.
-        if !held.contains(&id) && (group == Group::Construction || !used.contains(&id)) {
+        if !held.contains_key(&id) {
             groups.entry(group).or_insert((0, id)).0 += 1;
         }
     }
@@ -326,7 +328,15 @@ impl<'a> Kinds<'a> {
     /// at. Nor does an attribute (`ID_ATTRIBUTE`), which names the record it refers to. Of
     /// records that refer to one another in a ring, the first stays outside, unless something
     /// outside the ring holds it. A body belongs to nothing: it is reported wherever it stands.
-    fn held(&self, unused: &[(u64, Group<'a>)]) -> HashSet<u64, FixedState> {
+    ///
+    /// What a body is made of (`used`) belongs to the body. Only construction geometry holds
+    /// through it, as a face listed so holds its plane; a set that names a body's face does not
+    /// hold the plane of it that is listed as construction geometry.
+    fn held(
+        &self,
+        unused: &[(u64, Group<'a>)],
+        used: &HashSet<u64, FixedState>,
+    ) -> HashMap<u64, bool, FixedState> {
         let names = |e: &Instance| e.name().ends_with("_ATTRIBUTE");
         let holders = unused.iter().filter(|(id, group)| {
             !matches!(group, Group::Kind(_)) && !self.ex.get(*id).is_none_or(names)
@@ -334,41 +344,53 @@ impl<'a> Kinds<'a> {
         // In file order, the holders no earlier one reaches: the first of a ring, and any that
         // only a later one holds. Then those from the last to the first: no earlier one reaches
         // a later, so what is still outside is what no other holds.
-        let (_, outside) = self.walk(holders.map(|(id, _)| *id));
-        self.walk(outside.into_iter().rev()).0
+        let starts = holders.map(|(id, group)| (*id, *group == Group::Construction));
+        let (_, outside) = self.walk(starts, used);
+        self.walk(outside.into_iter().rev(), used).0
     }
 
-    /// What the bodies `taken` are made of, where the file lists curves or surfaces by
-    /// themselves that may be among it.
+    /// What the bodies `taken` are made of, where the file lists geometry by itself that may be
+    /// among it.
     fn used(&self, taken: &BTreeSet<u64>) -> HashSet<u64, FixedState> {
-        if self.placed.values().all(|g| *g == Group::Construction) {
-            return HashSet::with_hasher(FixedState);
+        let mut used = HashSet::with_hasher(FixedState);
+        if !self.placed.is_empty() {
+            let (held, _) = self.walk(taken.iter().map(|id| (*id, true)), &used);
+            used.extend(held.into_keys());
         }
-        self.walk(taken.iter().copied()).0
+        used
     }
 
     /// From each of `starts` in turn, down what it holds: the records held, and the starts that
-    /// no earlier one holds.
-    fn walk(&self, starts: impl Iterator<Item = u64>) -> (HashSet<u64, FixedState>, Vec<u64>) {
-        let mut held = HashSet::with_hasher(FixedState);
+    /// no earlier one holds. A start goes through the records of `used` where its flag says so,
+    /// and else stops at them, but for those listed as construction geometry. The flag of a
+    /// record held is that of the starts that hold it, `true` where they differ: a record is
+    /// gone down from twice at most.
+    fn walk(
+        &self,
+        starts: impl Iterator<Item = (u64, bool)>,
+        used: &HashSet<u64, FixedState>,
+    ) -> (HashMap<u64, bool, FixedState>, Vec<(u64, bool)>) {
+        let mut held: HashMap<u64, bool, FixedState> = HashMap::with_hasher(FixedState);
         let mut outside = HashSet::with_hasher(FixedState);
         let mut order = Vec::new();
         let mut open = Vec::new();
-        for start in starts {
-            if held.contains(&start) || !outside.insert(start) {
+        for (start, through) in starts {
+            if held.contains_key(&start) || !outside.insert(start) {
                 continue;
             }
-            order.push(start);
+            order.push((start, through));
             open.push(start);
             while let Some(id) = open.pop() {
                 let records = self.ex.get(id).map_or(&[][..], Instance::records);
                 for r in records.iter().flat_map(|r| &r.params).flat_map(refs) {
                     let holds = |e: &Instance| self.placed.contains_key(&r) || self.holds(e);
-                    if !outside.contains(&r)
-                        && !held.contains(&r)
-                        && self.ex.get(r).is_some_and(holds)
+                    let stops = !through
+                        && used.contains(&r)
+                        && self.placed.get(&r) != Some(&Group::Construction);
+                    let done = held.get(&r).is_some_and(|before| *before || !through);
+                    if !stops && !done && !outside.contains(&r) && self.ex.get(r).is_some_and(holds)
                     {
-                        held.insert(r);
+                        held.insert(r, through);
                         open.push(r);
                     }
                 }
