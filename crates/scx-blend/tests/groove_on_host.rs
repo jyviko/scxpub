@@ -766,14 +766,27 @@ const TURNED: [(f64, f64, f64); 14] = [
 /// the seam of its tube angle, which the slit does not reach, and past 1.4129 (tilt 2) and 1.4124
 /// (tilt 15) the two chamfers have passed each other under the tube. The part is the union of the two
 /// walls' cuts at every size (row `PF7095`): built it has the truth's volume, and nothing is found
-/// or left open, but for one pair at the size `open` of the slit turned by 15 degrees (a debt, see
-/// [`a_turned_slit_cut_under_sample_is_chamfered_under_prove`]).
-fn a_turned_slit(cut: Proofs, proofs: Proofs, open: Option<f64>) {
+/// or left open, but for one pair on the slits of `open` (a debt, see
+/// [`a_turned_slit_cut_under_sample_is_chamfered_under_prove`]):
+/// open where the check proves, and clean where it samples.
+fn a_turned_slit(cut: Proofs, proofs: Proofs, open: &[(f64, f64)]) {
+    turned_slits(&TURNED, (cut, proofs), open, false);
+}
+
+/// [`a_turned_slit`], every face of the slit torus on its NURBS image where `nets`.
+fn turned_slits(
+    sizes: &[(f64, f64, f64)],
+    (cut, proofs): (Proofs, Proofs),
+    open: &[(f64, f64)],
+    nets: bool,
+) {
     let mut failed = Vec::new();
-    for (tilt, s, want) in TURNED {
-        let what = format!("tilt {tilt} s {s} {proofs:?}, cut under {cut:?}");
+    for &(tilt, s, want) in sizes {
+        let what = format!("tilt {tilt} s {s} {proofs:?}, cut under {cut:?}, nets {nets}");
         let body = grooved_turned(true, 6.15, 5.0, tilt, cut);
-        let out = match chamfer_under(&body, &rims(&body), s, proofs) {
+        let edges = rims(&body);
+        let body = if nets { on_nets(&body) } else { body };
+        let out = match chamfer_under(&body, &edges, s, proofs) {
             Ok((out, _)) => out,
             Err(e) => {
                 failed.push(format!("{what}: {e:?}"));
@@ -791,9 +804,20 @@ fn a_turned_slit(cut: Proofs, proofs: Proofs, open: Option<f64>) {
                 return false;
             };
             let bevel = |f| matches!(out.face(f).unwrap().surface(), Surface::Procedural(_));
-            bevel(*a) && bevel(*b) && at.distance(Point3::new(-0.21924, 0.80879, -9.96680)) < 1e-3
+            let there = at.distance(Point3::new(-0.21924, 0.80879, -9.96680)) < 1e-3;
+            bevel(*a) && bevel(*b) && (nets || there)
         };
-        if (tilt, Some(s)) == (15.0, open) {
+        if open.contains(&(tilt, s)) {
+            let settings = Settings::new().with_proofs(Proofs::Sample);
+            let doc = Document::default();
+            let (mut scratch, stop) = (Scratch::new(), Stop::new());
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            let sampled = scx_check::check(&out, &mut cx, scx_check::Scope::Full).unwrap();
+            if !sampled.is_clean() {
+                failed.push(format!("{what}, sampled: {sampled:?}"));
+            }
+        }
+        if !nets && open.contains(&(tilt, s)) {
             // what the body says it owes, and nothing else: the chamfer's `ChamferAlong`, what
             // the slit's cut under Sample left on it, and the pair the union did not ask
             // (`EditPairs`, on the edge the two bevels share). With row `PF7189` that edge is made
@@ -822,7 +846,7 @@ fn a_turned_slit(cut: Proofs, proofs: Proofs, open: Option<f64>) {
         }
         let told = match report.undecided.as_slice() {
             [] => true,
-            [one] => (tilt, Some(s)) == (15.0, open) && known(one),
+            [one] => open.contains(&(tilt, s)) && known(one),
             _ => false,
         };
         if !told || !report.list.is_empty() || report.class != scx_check::Class::Solid {
@@ -839,18 +863,18 @@ fn a_turned_slit(cut: Proofs, proofs: Proofs, open: Option<f64>) {
 
 #[test]
 fn a_turned_slit_s_chamfers_cut_the_torus_s_seam_sampled() {
-    a_turned_slit(Proofs::Sample, Proofs::Sample, None);
+    a_turned_slit(Proofs::Sample, Proofs::Sample, &[]);
 }
 
 #[test]
 fn a_turned_slit_s_chamfers_cut_the_torus_s_seam_proved() {
-    a_turned_slit(Proofs::Prove, Proofs::Prove, None);
+    a_turned_slit(Proofs::Prove, Proofs::Prove, &[]);
 }
 
 /// The slit cut under the other mode, whose rims then stand elsewhere within the tolerance.
 #[test]
 fn a_turned_slit_cut_under_prove_is_chamfered_under_sample() {
-    a_turned_slit(Proofs::Prove, Proofs::Sample, None);
+    a_turned_slit(Proofs::Prove, Proofs::Sample, &[]);
 }
 
 /// [`a_turned_slit_cut_under_prove_is_chamfered_under_sample`], the modes the other way round.
@@ -860,7 +884,46 @@ fn a_turned_slit_cut_under_prove_is_chamfered_under_sample() {
 /// is not followed over the last 5.4e-6.
 #[test]
 fn a_turned_slit_cut_under_sample_is_chamfered_under_prove() {
-    a_turned_slit(Proofs::Sample, Proofs::Prove, Some(1.41));
+    a_turned_slit(Proofs::Sample, Proofs::Prove, &[(15.0, 1.41)]);
+}
+
+/// Row `PF7393`: the same solid with every face on its NURBS image, whose net starts at the torus's
+/// outer circle, so each rail crosses the net's own start there. The volumes are the torus's.
+///
+/// One pair, the two bevels, is left open at three sizes, as on the torus: at 2 degrees a debt of
+/// row `PF8080`, at 15 degrees and 1.41 of row `PF8736`.
+#[test]
+fn a_turned_slit_s_nurbs_twin_is_chamfered_as_the_torus_sampled() {
+    let built: Vec<_> = (TURNED.into_iter())
+        .filter(|&(tilt, s, _)| (tilt, s) != NEARLY_CLOSED)
+        .collect();
+    turned_slits(
+        &built,
+        (Proofs::Sample, Proofs::Sample),
+        &[(2.0, 1.41), (2.0, 1.4125), (15.0, 1.41)],
+        true,
+    );
+}
+
+/// The size of [`TURNED`] left out above, a hair past where the two chamfers pass each other.
+const NEARLY_CLOSED: (f64, f64) = (2.0, 1.412_966);
+
+/// The size left out above. Under Prove it builds, on the torus in both modes.
+#[test]
+#[ignore = "PF8842: under Sample the ring's net against the second bevel is Unresolved, 8.4e-6 at the bevels' near meeting"]
+fn a_turned_slit_s_nurbs_twin_is_chamfered_where_the_bevels_nearly_pass_sampled() {
+    let (tilt, s) = NEARLY_CLOSED;
+    let size: Vec<_> = (TURNED.into_iter())
+        .filter(|&(t, z, _)| (t, z) == (tilt, s))
+        .collect();
+    assert_eq!(size.len(), 1);
+    turned_slits(&size, (Proofs::Sample, Proofs::Sample), &[], true);
+}
+
+/// [`a_turned_slit_s_nurbs_twin_is_chamfered_as_the_torus_sampled`] under Prove.
+#[test]
+fn a_turned_slit_s_nurbs_twin_is_chamfered_as_the_torus_proved() {
+    turned_slits(&TURNED, (Proofs::Prove, Proofs::Prove), &[], true);
 }
 
 /// Row `PF5548`: past the closing size one bevel closes on itself, and the other ends on that
@@ -1303,7 +1366,6 @@ fn a_slit_torus_s_nurbs_twin_is_chamfered_as_the_torus_past_the_closing_size() {
 
 /// As above, under Sample.
 #[test]
-#[ignore = "PF8770: under Sample the bevel's rail is not refitted on the ring's net, so the cut refuses"]
 fn a_slit_torus_s_nurbs_twin_is_chamfered_past_the_closing_size_under_sample() {
     twin_past_closing(Proofs::Sample);
 }
@@ -1436,8 +1498,8 @@ fn a_slit_torus_on_nets_is_chamfered_at_option_f() {
 }
 
 /// The same for the wider slit, and the narrow one either side of `s*` (1.412942), past which
-/// each bevel runs on round the tube. Those are asked under Prove: Sample refuses them (row
-/// `PF8770`, the test on the twin past the closing size).
+/// each bevel runs on round the tube. Those are asked under Prove here, under Sample (row `PF8770`)
+/// by the test on the twin past the closing size.
 #[test]
 fn a_slit_torus_on_nets_is_chamfered_at_option_f_at_either_width() {
     for (z_a, half, s, proofs, want) in [
