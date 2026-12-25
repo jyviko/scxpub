@@ -165633,3 +165633,18 @@ curvature-continuous sections. The blend built, and under Prove its volume faile
   for main's 1.78, 64 take 0.52 for 0.45. Charged to the budget. Not cached.
 - solidcore was not run on these bodies.
 - Tests: `tests/closed_surfaces/sides.rs`, closed forms; the four files and twelve that stay as they were are SolidCraft's (`NOTICE`).
+## PF8902 as built (12-25): persistent identifiers are written (PR #465 by maxwxyz, issue 429)
+
+- **What.** `WriteOptions::ids` takes UUIDs with what each stands on (a part's product or version, a use of a part, a body, a face, an edge, a
+  PMI record) and the relationships between UUIDs. They are the last entities of the file, which is in edition 4 of AP242 then. The kernel makes
+  none. The rules are in research 100, "Persistent identifiers". Beyond the pin, which has none.
+- **What does not write** is `Omitted::Id` in `Written::omitted` with an `IdCause`, or `WriteError::Id` under the strict option. A lower edition
+  that the caller names leaves out all of them, each listed.
+- **Different from the PR.** `write_files` (PF8558, not in the PR's base) numbers the parts of each file anew, so with the options passed on as they
+  were one part's identifier would have stood on another part's face. `write::ids::share` deals them out first, and finds a UUID given twice in
+  two files.
+- Tests: `tests/write/ids.rs`, `tests/write/everything.rs` (an identifier on everything of an assembly, read and written again),
+  `tests/external_join.rs` (`an_identifier_is_in_the_file_of_what_it_stands_on`).
+- Open: ordered lists, identifiers on supplemental geometry, on user-defined attributes and on the lower frames of a composite tolerance; no
+  public file holds a UUID, so only our own reader has read these files.
+- pin-shape: none. sampled: none. retries: none. splits: none.

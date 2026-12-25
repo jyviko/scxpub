@@ -12,10 +12,11 @@ use scx_brep::op::Cx;
 use scx_p21::exchange::{Instance, Param};
 use scx_p21::{P21Error, Writer};
 
+use super::ids::{Share, share};
 use super::pmi::first;
 use super::{
-    Part, Plan, WriteError, WriteOptions, Written, plan, plan_with, product_name, r, reached, refs,
-    s, write, write_with,
+    Element, Ids, Need, Omitted, Part, Plan, WriteError, WriteOptions, Written, plan, plan_with,
+    product_name, r, reached, refs, s, write, write_with,
 };
 use crate::external::join::walked;
 use crate::external::{ExternalFile, Location, device};
@@ -216,6 +217,13 @@ pub struct PartPlan {
 /// ([`EditionChoice`](super::EditionChoice)): the lowest that holds what is in that file. What is
 /// left out is in [`Written::omitted`] of the file it would be in; [`plan_files`] gives it before.
 ///
+/// A persistent identifier ([`WriteOptions::ids`]) goes into each file that has everything it
+/// stands on: a body's, a face's, an edge's or a PMI record's into its part's, a use of a part's
+/// into the structure file, and a product's or a version's into both, as both files hold it. The
+/// relationships go into the structure file. That one also lists the identifiers no file can
+/// have: one on items of several files, and those of a UUID given twice, wherever they stand.
+/// An identifier is said by its place among all handed in, in every file.
+///
 /// # Errors
 ///
 /// As [`write()`], a body's or a PMI record's fault naming the part in `parts`; and
@@ -231,7 +239,9 @@ pub fn write_files(
     let mut files = Vec::with_capacity(split.external.len());
     for (&part, &name) in &split.external {
         let (alone, own) = split.alone(part, name);
-        let written = write(&alone, 0, &own, cx).map_err(|e| of_part(e, part))?;
+        let ids = split.ids.get(&part);
+        let mut written = write(&alone, 0, &own, cx).map_err(|e| of_part(e, part, ids))?;
+        placed(ids, &mut written.needing, &mut written.omitted);
         files.push(PartFile {
             part,
             name: name.to_owned(),
@@ -239,8 +249,12 @@ pub fn write_files(
         });
     }
     let (bare, own) = split.structure();
+    let ids = Some(&split.shared);
+    let mut structure =
+        write_with(&bare, root, &split.external, &own, &first, cx).map_err(|e| in_place(e, ids))?;
+    placed(ids, &mut structure.needing, &mut structure.omitted);
     Ok(Files {
-        structure: write_with(&bare, root, &split.external, &own, &first, cx)?,
+        structure,
         parts: files,
     })
 }
@@ -262,12 +276,18 @@ pub fn plan_files(
     let mut plans = Vec::with_capacity(split.external.len());
     for (&part, &name) in &split.external {
         let (alone, own) = split.alone(part, name);
-        let plan = plan(&alone, 0, &own, cx).map_err(|e| of_part(e, part))?;
+        let ids = split.ids.get(&part);
+        let mut plan = plan(&alone, 0, &own, cx).map_err(|e| of_part(e, part, ids))?;
+        placed(ids, &mut plan.needing, &mut plan.omitted);
         plans.push(PartPlan { part, plan });
     }
     let (bare, own) = split.structure();
+    let ids = Some(&split.shared);
+    let mut structure =
+        plan_with(&bare, root, &split.external, &own, cx).map_err(|e| in_place(e, ids))?;
+    placed(ids, &mut structure.needing, &mut structure.omitted);
     Ok(FilesPlan {
-        structure: plan_with(&bare, root, &split.external, &own, cx)?,
+        structure,
         parts: plans,
     })
 }
@@ -276,9 +296,14 @@ pub fn plan_files(
 struct Split<'a, 'b> {
     parts: &'b [Part<'a>],
     names: &'b FileNames,
-    opts: &'b WriteOptions,
+    /// The options but for the identifiers, which are in `shared` and `ids`.
+    opts: WriteOptions,
     /// The parts with a file, and its name.
     external: BTreeMap<usize, &'b str>,
+    /// The identifiers of the structure file.
+    shared: Share,
+    /// Those of the parts' files.
+    ids: BTreeMap<usize, Share>,
 }
 
 impl<'a, 'b> Split<'a, 'b> {
@@ -313,12 +338,21 @@ impl<'a, 'b> Split<'a, 'b> {
         if external.is_empty() {
             return Err(WriteError::Nothing);
         }
+        let (shared, ids) = share(&opts.ids, &external.keys().copied().collect());
         Ok(Self {
             parts,
             names,
-            opts,
+            opts: opts.clone().identifying(Ids::default()),
             external,
+            shared,
+            ids,
         })
+    }
+
+    /// The options of the file `name`, which carries `ids`.
+    fn options(&self, name: &str, ids: Option<&Share>) -> WriteOptions {
+        let ids = ids.map_or_else(Ids::default, |s| s.ids.clone());
+        self.opts.clone().named(name).identifying(ids)
     }
 
     /// The part `pi` alone, as its file `name` has it, and that file's options.
@@ -327,7 +361,7 @@ impl<'a, 'b> Split<'a, 'b> {
             children: Vec::new(),
             ..p.clone()
         });
-        let mut own = self.opts.clone().named(name);
+        let mut own = self.options(name, self.ids.get(&pi));
         own.face_names.retain(|n| n.part == pi);
         for n in &mut own.face_names {
             n.part = 0;
@@ -349,15 +383,46 @@ impl<'a, 'b> Split<'a, 'b> {
                 p.clone()
             }
         });
-        let mut own = self.opts.clone().named(&self.names.structure);
+        let mut own = self.options(&self.names.structure, Some(&self.shared));
         own.face_names.clear();
         (bare.collect(), own)
     }
 }
 
-/// The fault `e` of a part written alone, as part `pi`'s.
-fn of_part(e: WriteError, pi: usize) -> WriteError {
-    match e {
+/// The identifiers of a file that has `ids` of them, in what is said of it, by their places among
+/// all that were handed in.
+fn placed(ids: Option<&Share>, needing: &mut [Need], omitted: &mut [(usize, Omitted)]) {
+    let Some(ids) = ids else { return };
+    for n in needing {
+        if let Element::Id { at } = &mut n.element {
+            *at = ids.place(*at);
+        }
+    }
+    for (_, o) in omitted {
+        if let Omitted::Id { at, .. } = o {
+            *at = ids.place(*at);
+        }
+    }
+}
+
+/// The fault `e` of a file that has `ids`, an identifier by its place among all handed in.
+fn in_place(e: WriteError, ids: Option<&Share>) -> WriteError {
+    match (e, ids) {
+        (WriteError::Id { at, cause }, Some(ids)) => WriteError::Id {
+            at: ids.place(at),
+            cause,
+        },
+        (e, _) => e,
+    }
+}
+
+/// The fault `e` of a part written alone with `ids`, as part `pi`'s.
+fn of_part(e: WriteError, pi: usize, ids: Option<&Share>) -> WriteError {
+    match in_place(e, ids) {
+        WriteError::Id { at, cause } => WriteError::Id {
+            at,
+            cause: cause.of_part(pi),
+        },
         WriteError::Body { body, cause, .. } => WriteError::Body {
             part: pi,
             body,

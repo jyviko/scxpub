@@ -20,6 +20,8 @@ use scx_surface::Surface;
 
 #[path = "edition.rs"]
 mod edition;
+#[path = "ids.rs"]
+mod ids;
 #[path = "left_out.rs"]
 mod left_out;
 #[path = "losses.rs"]

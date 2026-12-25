@@ -42,11 +42,7 @@ pub(crate) fn needs(
     first: First<'_>,
     needs: &mut Needs,
 ) {
-    let datums = records.datums.iter().map(|r| Record::Datum(r.0));
-    let dimensions = records.dimensions.iter().map(|r| Record::Dimension(r.0));
-    let targets = records.targets.iter().map(|r| Record::Target(r.0));
-    let tolerances = records.tolerances.iter().map(|r| Record::Tolerance(r.0));
-    for record in datums.chain(dimensions).chain(targets).chain(tolerances) {
+    for record in records.all() {
         needs.add(Element::Pmi { part, record }, first(pmi, record));
     }
 }
@@ -62,6 +58,15 @@ pub(crate) struct Records<'p> {
 }
 
 impl Records<'_> {
+    /// Each of them, in the order they are written.
+    pub fn all(&self) -> impl Iterator<Item = Record> + '_ {
+        let datums = self.datums.iter().map(|r| Record::Datum(r.0));
+        let dimensions = self.dimensions.iter().map(|r| Record::Dimension(r.0));
+        let targets = self.targets.iter().map(|r| Record::Target(r.0));
+        let tolerances = self.tolerances.iter().map(|r| Record::Tolerance(r.0));
+        datums.chain(dimensions).chain(targets).chain(tolerances)
+    }
+
     /// Whether there is none.
     pub fn is_empty(&self) -> bool {
         self.datums.is_empty()

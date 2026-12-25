@@ -28,6 +28,7 @@
 
 use scx_p21::protocol::Ap242Edition;
 
+use super::error::IdPlace;
 use crate::pmi::Record;
 
 /// The schema's name, shared by every edition.
@@ -71,6 +72,11 @@ pub enum Element {
         part: usize,
         /// The record in its PMI.
         record: Record,
+    },
+    /// A persistent identifier, or a relationship between two.
+    Id {
+        /// Which of those handed in.
+        at: IdPlace,
     },
 }
 

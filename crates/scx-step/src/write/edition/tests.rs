@@ -312,7 +312,10 @@ fn a_named_edition_leaves_out_what_it_does_not_hold_and_what_rests_on_it() {
             + whole.tolerances.len();
         assert_eq!(of_records(&w.needing).len(), all - left.len(), "{record:?}");
         assert!(w.needing.iter().all(|n| {
-            let (Element::Pmi { record: r, .. } | Element::Check { record: r, .. }) = n.element;
+            let (Element::Pmi { record: r, .. } | Element::Check { record: r, .. }) = n.element
+            else {
+                panic!("{n:?}")
+            };
             n.first == Second && left.iter().all(|l| l.0 != r)
         }));
         let by_hand = part(&b, without(&whole, &w.omitted));

@@ -23,16 +23,19 @@ use scx_num::frame::Frame;
 use scx_num::math::Affine;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
+use scx_p21::exchange::Param;
 use scx_p21::product::MAX_VISITS;
+use scx_p21::protocol::Ap242Edition;
 use scx_p21::{Exchange, parse};
 use scx_step::external::join::{In, JoinWarning, Joined, Place, ReadFile, join, join_with};
 use scx_step::external::{ExternalFile, named};
+use scx_step::ids::{self, FileTarget, Relationship, Role, Version};
 use scx_step::material;
 use scx_step::pmi::{self, Datum, Dimension, Item, Measured, On, Pmi, Record, Size, Standard};
 use scx_step::presentation::presentation;
 use scx_step::write::{
-    Body, Child, Colour, FileNames, Files, Material, Omitted, Part, PmiCause, WriteError,
-    WriteOptions, plan_files, write, write_files,
+    Body, Child, Colour, Element, FileNames, Files, IdCause, IdPlace, Identifier, Ids, Material,
+    Omitted, Part, PmiCause, Target, WriteError, WriteOptions, plan_files, write, write_files,
 };
 use scx_step::{
     Import, ImportWarning, Instance, PlacedBody, ProductTree, ReadOptions, Unplaced, World, import,
@@ -352,6 +355,156 @@ fn the_plan_of_the_files_is_what_the_write_leaves_out() {
         part: 2,
         record,
         cause,
+    };
+    let w = run(|cx| write_files(&parts, 0, &names, &refuse, cx)).unwrap_err();
+    assert_eq!(w, error);
+    let p = run(|cx| plan_files(&parts, 0, &names, &refuse, cx)).unwrap_err();
+    assert_eq!(p, error);
+}
+
+/// Each identifier is in the files that have what it stands on, under the place it was handed in
+/// at; what no file alone would find out is in the structure file's list.
+#[test]
+fn an_identifier_is_in_the_file_of_what_it_stands_on() {
+    let [plate, brick, pin] = solids();
+    let parts = assembly(&plate, &brick, &pin);
+    let face = |b: &Brep| Item::Face(b.faces().next().unwrap().id());
+    let of = |part, item| Target::Item {
+        part,
+        on: On { body: 0, item },
+    };
+    let corner = On {
+        body: 0,
+        item: Item::Vertex(pin.vertices().next().unwrap().id()),
+    };
+    let edge = Item::Edge(brick.edges().next().unwrap().id());
+    let uuid = |k: usize| format!("{k:08x}-1111-4222-8333-44444444444a");
+    let (on_brick, on_pin) = (of(2, face(&brick)), of(3, face(&pin)));
+    let on = [
+        vec![Target::Product { part: 2 }],
+        vec![Target::Occurrence { part: 0, child: 0 }],
+        vec![on_pin],
+        vec![on_brick, Target::Version { part: 2 }],
+        vec![Target::Body { part: 3, body: 0 }],
+        // On things of two files, on a vertex, and one UUID on two parts.
+        vec![on_brick, on_pin],
+        vec![of(3, corner.item)],
+        vec![of(2, edge)],
+        vec![of(3, face(&pin))],
+    ];
+    let mut identifiers: Vec<Identifier> = on
+        .into_iter()
+        .enumerate()
+        .map(|(k, on)| Identifier {
+            uuid: uuid(k),
+            version: Version::V4,
+            on,
+        })
+        .collect();
+    identifiers[8].uuid = uuid(7).to_uppercase();
+    let split = Relationship {
+        uuid: uuid(20),
+        uuid_1: uuid(21),
+        uuid_2: uuid(2),
+        role: Role::Split,
+    };
+    let ids = Ids {
+        identifiers,
+        relationships: vec![split.clone()],
+    };
+    let names = FileNames::of_parts("root.stp", &parts);
+    let opts = WriteOptions::default().identifying(ids.clone());
+    let f = run(|cx| write_files(&parts, 0, &names, &opts, cx)).unwrap();
+    let planned = run(|cx| plan_files(&parts, 0, &names, &opts, cx)).unwrap();
+
+    let place = IdPlace::Identifier;
+    let repeated = |k: usize| IdCause::Repeated {
+        uuid: ids.identifiers[k].uuid.clone(),
+    };
+    let apart = IdCause::NotWritten { target: on_brick };
+    let vertex = |part| IdCause::Vertex { part, on: corner };
+    // The parts with files are the root, the brick and the pin, each part 0 of its own.
+    let plans = planned.parts.iter().map(|p| &p.plan);
+    let files = f.parts.iter().map(|p| &p.written).zip(plans);
+    let all = files.chain([(&f.structure, &planned.structure)]);
+    let expected = [
+        (vec![], vec![], Ap242Edition::First),
+        (vec![0, 3], vec![], Ap242Edition::Fourth),
+        (vec![2, 4], vec![(0, 6, vertex(0))], Ap242Edition::Fourth),
+        (
+            vec![0, 1],
+            vec![(2, 5, apart), (2, 7, repeated(7)), (3, 8, repeated(8))],
+            Ap242Edition::Fourth,
+        ),
+    ];
+    for (n, ((w, plan), (written, left, edition))) in all.zip(expected).enumerate() {
+        let left: Vec<(usize, Omitted)> = left
+            .into_iter()
+            .map(|(part, k, cause)| {
+                (
+                    part,
+                    Omitted::Id {
+                        at: place(k),
+                        cause,
+                    },
+                )
+            })
+            .collect();
+        assert_eq!(w.omitted, left);
+        assert_eq!(w.edition, edition);
+        assert_eq!(
+            (w.edition, &w.needing, &w.omitted),
+            (plan.edition, &plan.needing, &plan.omitted)
+        );
+        let mut places: Vec<IdPlace> = written.iter().map(|k| place(*k)).collect();
+        places.extend((n == 3).then_some(IdPlace::Relationship(0)));
+        let needing = |x: &IdPlace| {
+            w.needing
+                .iter()
+                .any(|n| n.element == Element::Id { at: *x })
+        };
+        assert!(places.iter().all(needing));
+        assert_eq!(w.needing.len(), places.len());
+
+        let ex = parse(&w.clone().into_parts().0.text).unwrap().exchange;
+        let got = ids::read(&ex);
+        assert_eq!(got.notes, []);
+        let uuids: Vec<String> = got.identifiers.iter().map(|i| i.uuid.clone()).collect();
+        assert_eq!(uuids, written.iter().map(|k| uuid(*k)).collect::<Vec<_>>());
+        let related: Vec<_> = got.relationships.into_iter().map(|r| r.1).collect();
+        assert_eq!(related, if n == 3 { vec![split.clone()] } else { vec![] });
+        // The brick's own is on the brick, in its file and in the structure file.
+        if written.first() == Some(&0) {
+            let FileTarget::Product(shape) = got.identifiers[0].on[0] else {
+                panic!("{got:?}", got = got.identifiers)
+            };
+            let Param::Ref(definition) = ex.get(shape).unwrap().params()[2] else {
+                panic!("#{shape}")
+            };
+            let read = run(|cx| import(&ex, &ReadOptions::default(), cx))
+                .unwrap()
+                .read;
+            let mut parts = read.products.parts.iter();
+            let part = parts.find(|p| p.definition == definition).unwrap();
+            assert_eq!(part.name, "Brick/1");
+        }
+    }
+
+    // Refused, it is said by its place and its part in the whole list.
+    let sound = Identifier {
+        on: vec![on_brick],
+        ..ids.identifiers[0].clone()
+    };
+    let only = Ids {
+        identifiers: vec![sound, ids.identifiers[6].clone()],
+        relationships: vec![],
+    };
+    let refuse = WriteOptions::default()
+        .identifying(only)
+        .refusing_unwritable();
+    let error = WriteError::Id {
+        at: place(1),
+        cause: vertex(3),
     };
     let w = run(|cx| write_files(&parts, 0, &names, &refuse, cx)).unwrap_err();
     assert_eq!(w, error);

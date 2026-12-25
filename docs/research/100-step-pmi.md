@@ -285,8 +285,36 @@ relationships that lead back to where they start.
   product of the identifiers on a face and the bodies that share it.
 - **What an import names as unused** no longer has `V4_UUID_ATTRIBUTE` and `V5_UUID_ATTRIBUTE`, as
   this reader takes them. `ID_ATTRIBUTE` and the hash-based one stay there.
-- **Not tested:** no public file we know of holds a UUID, and there is no writer yet (#465), so the
-  tests splice identifiers into files scx writes or write their own.
+- **Not tested:** no public file we know of holds a UUID, so only files scx writes and hand-made ones
+  are read.
+- **Writing (`WriteOptions::ids`).** The caller hands in each UUID, its kind and what it stands on
+  in the caller's terms (a part's product or version, a placed child, a body, a face or an edge of
+  one, a PMI record),
+  and the relationships. They are written last, so every other entity keeps its number, with the
+  practice's line in `FILE_DESCRIPTION` (§3). One case moves the numbers: an identifier on the seam
+  of a whole sphere, an edge that is only written where something names it, as for PMI. A datum's goes on its `DATUM_FEATURE` (or on the size
+  that is one), a composite tolerance's on its top frame. No identifier is made or hashed here.
+- **The edition.** Identifiers need edition 4. With none named the file is in that one as soon as
+  one identifier or relationship is written; one that does not write asks for no edition. A lower
+  edition named leaves all of them out, each listed with the edition it needs.
+- **What does not write** is left out and listed (`Omitted::Id` in `Written::omitted`, by its
+  place among those handed in), or refuses the file with `OnUnwritable::Refuse`: text that is no UUID, a vertex, a
+  face's centre, nothing, something the file does not have, a PMI record that was left out itself.
+  What stays keeps its meaning: an identifier on two halves of a hole one of which is not written goes
+  whole, as it would read as if the other half were deleted; two of the same UUID (whatever its case)
+  both go, as which one was meant is not known; so does every relationship of a circle, and no other.
+  With none written the file is the same bytes as without.
+- **Several files (`write_files`).** An identifier goes whole into each file that has all it stands
+  on: into the part's own, a use's into the structure file, a product's and a version's into both.
+  Relationships are in the structure file. An identifier on things of several files, and a UUID
+  given twice wherever the two stand, are in no file and on the structure file's list. Every file
+  names an identifier by its place among all handed in.
+- **Round trip.** `an_assembly_with_an_identifier_on_everything_writes_the_same_records_again`
+  (`tests/write/everything.rs`): every part, version, use, body, face, edge and PMI record of an
+  assembly, read back and written again.
+- **Not written yet:** ordered lists (`UUID_LIST_ITEM`), and identifiers on supplemental geometry,
+  user-defined attributes and the lower frames of a composite tolerance. The practice also wants `-`
+  as the revision of a part that has none (§4.3.1); the revision is written as given.
 
 ## Slice 6: semantic PMI validation properties (12-10, area-step-pmi-3-4)
 
@@ -505,8 +533,8 @@ the datum references even where there are none, and on a size or a pattern with 
   its volume and area.
 - Whether a size has a figure is measured before the file is begun (`write/pmi.rs`, `checks`), once.
 
-To come with a need of their own: persistent identifiers and composite layers (edition 4),
-placeholders for drawn PMI (edition 3) and the default view (edition 2).
+Persistent identifiers need edition 4 (above). To come with a need of their own: composite layers
+(edition 4), placeholders for drawn PMI (edition 3) and the default view (edition 2).
 
 Tests: in `tests/write/edition.rs` a bare block, and an assembly with every kind of PMI and no
 validation properties, are in edition 1 with none named, and in the one that is; with these properties

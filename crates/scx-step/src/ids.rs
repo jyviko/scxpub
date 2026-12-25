@@ -641,7 +641,14 @@ fn defines(e: &Instance) -> bool {
 /// small file ask for a large result.
 fn supplemental(all: &InIdOrder<'_>) -> BTreeMap<u64, Option<u64>> {
     let mut out: BTreeMap<u64, Option<u64>> = BTreeMap::new();
-    let plain = |id: u64| all.get(id).is_some_and(|e| e.name() == "SHAPE_ASPECT");
+    // It may be a characterized object too, which a complex instance names first.
+    let plain = |id: u64| {
+        all.get(id).is_some_and(|e| {
+            let mut names = e.records().iter().map(|r| r.name.as_str());
+            e.has("SHAPE_ASPECT")
+                && names.all(|n| ["SHAPE_ASPECT", "CHARACTERIZED_OBJECT"].contains(&n))
+        })
+    };
     let constructive = |id: u64| {
         all.get(id)
             .is_some_and(|e| e.has("CONSTRUCTIVE_GEOMETRY_REPRESENTATION"))

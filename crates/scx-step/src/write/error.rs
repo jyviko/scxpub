@@ -9,6 +9,8 @@ use scx_num::error::{ErrorKind, chain};
 use scx_p21::P21Error;
 use scx_p21::protocol::Ap242Edition;
 
+use super::ids::Target;
+
 use super::mesh::MeshCause;
 use crate::pmi::{Item, On, Record};
 
@@ -305,6 +307,158 @@ impl fmt::Display for PmiCause {
 
 impl std::error::Error for PmiCause {}
 
+/// Which of the identifiers handed in ([`Ids`](super::Ids)), by its index in its list.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum IdPlace {
+    /// An identifier.
+    Identifier(usize),
+    /// A relationship.
+    Relationship(usize),
+}
+
+/// Why a persistent identifier does not write ([`Ids`](super::Ids)).
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum IdCause {
+    /// The edition of AP242 asked for has no such entities
+    /// ([`EditionChoice::Named`](crate::write::EditionChoice::Named)).
+    Edition {
+        /// The first edition that has them.
+        first: Ap242Edition,
+    },
+    /// Text that is not a UUID's 36 characters.
+    NotAUuid {
+        /// The text.
+        text: String,
+    },
+    /// A UUID handed in for more than one identifier or relationship, all of which have this
+    /// cause since which was meant is not known; or a relationship's own among the two it
+    /// relates.
+    Repeated {
+        /// The UUID.
+        uuid: String,
+    },
+    /// An identifier on nothing.
+    NoItems,
+    /// An identifier on a vertex, which the practice forbids (§4.3.3).
+    Vertex {
+        /// The part.
+        part: usize,
+        /// The vertex.
+        on: On,
+    },
+    /// An identifier on the centre of a face, which is no item of the body.
+    Centre {
+        /// The part.
+        part: usize,
+        /// The centre.
+        on: On,
+    },
+    /// Something that is not in the file: a part the root does not reach, a body, an entity or a
+    /// record the part does not have, or an entity no loop of a face runs on. An identifier on
+    /// several items goes with the first of them that is not there.
+    NotWritten {
+        /// What.
+        target: Target,
+    },
+    /// A PMI record that was left out of the file itself
+    /// ([`Written::omitted`](crate::write::Written::omitted)).
+    RecordLeftOut {
+        /// The part.
+        part: usize,
+        /// The record.
+        record: Record,
+    },
+    /// A relationship of a chain that comes back to the UUID it starts from: every one of them.
+    Circular,
+}
+
+impl IdCause {
+    /// The class of the cause (01 §5).
+    #[must_use]
+    pub const fn kind(&self) -> ErrorKind {
+        ErrorKind::Refused
+    }
+
+    /// The same of the part `to`.
+    pub(super) fn of_part(self, to: usize) -> Self {
+        match self {
+            Self::Vertex { on, .. } => Self::Vertex { part: to, on },
+            Self::Centre { on, .. } => Self::Centre { part: to, on },
+            Self::NotWritten { target } => Self::NotWritten {
+                target: target.of_part(to),
+            },
+            Self::RecordLeftOut { record, .. } => Self::RecordLeftOut { part: to, record },
+            cause => cause,
+        }
+    }
+
+    /// The stable name of the cause.
+    #[must_use]
+    pub const fn name(&self) -> &'static str {
+        match self {
+            Self::Edition { .. } => "step_id_edition",
+            Self::NotAUuid { .. } => "step_id_not_a_uuid",
+            Self::Repeated { .. } => "step_id_repeated",
+            Self::NoItems => "step_id_no_items",
+            Self::Vertex { .. } => "step_id_vertex",
+            Self::Centre { .. } => "step_id_centre",
+            Self::NotWritten { .. } => "step_id_not_written",
+            Self::RecordLeftOut { .. } => "step_id_record_left_out",
+            Self::Circular => "step_id_circular",
+        }
+    }
+}
+
+impl fmt::Display for IdCause {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Edition { first } => {
+                write!(f, "it needs edition {} of AP242", first.number())
+            }
+            Self::NotAUuid { text } => write!(f, "`{text}` is not a UUID of 36 characters"),
+            Self::Repeated { uuid } => write!(f, "the UUID {uuid} is given more than once"),
+            Self::NoItems => f.write_str("it stands on nothing"),
+            Self::Vertex { part, on } => {
+                write!(f, "a vertex of body {} of part {part} takes none", on.body)
+            }
+            Self::Centre { part, on } => write!(
+                f,
+                "the centre of a face of body {} of part {part} is no item of the body",
+                on.body
+            ),
+            Self::NotWritten { target } => match target {
+                Target::Product { part } | Target::Version { part } => {
+                    write!(f, "part {part} was not written")
+                }
+                Target::Occurrence { part, child } => {
+                    write!(f, "child {child} of part {part} was not written")
+                }
+                Target::Body { part, body } => {
+                    write!(f, "body {body} of part {part} was not written")
+                }
+                Target::Item { part, on } => write!(
+                    f,
+                    "{} of body {} of part {part} was not written",
+                    item_word(on.item),
+                    on.body
+                ),
+                Target::Record { part, record } => {
+                    let (what, k) = record_words(*record);
+                    write!(f, "PMI {what} {k} of part {part} was not written")
+                }
+            },
+            Self::RecordLeftOut { part, record } => {
+                let (what, k) = record_words(*record);
+                write!(f, "PMI {what} {k} of part {part} was left out")
+            }
+            Self::Circular => f.write_str("the relationships lead back to where they start"),
+        }
+    }
+}
+
+impl std::error::Error for IdCause {}
+
 /// Why a document is not written.
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
@@ -354,6 +508,14 @@ pub enum WriteError {
         /// Why.
         cause: PmiCause,
     },
+    /// A persistent identifier does not write, and the options leave nothing out
+    /// ([`OnUnwritable::Refuse`](crate::write::OnUnwritable::Refuse)): there is no file.
+    Id {
+        /// Which.
+        at: IdPlace,
+        /// Why.
+        cause: IdCause,
+    },
 }
 
 impl BodyCause {
@@ -398,6 +560,7 @@ impl WriteError {
             | Self::FileName { .. }
             | Self::Pmi { .. } => ErrorKind::Refused,
             Self::Body { cause, .. } => cause.kind(),
+            Self::Id { cause, .. } => cause.kind(),
             Self::Exchange(e) => e.kind(),
             Self::Mesh { cause, .. } => cause.kind(),
         }
@@ -415,6 +578,7 @@ impl WriteError {
             Self::Exchange(e) => e.name(),
             Self::Mesh { cause, .. } => cause.name(),
             Self::Pmi { cause, .. } => cause.name(),
+            Self::Id { cause, .. } => cause.name(),
         }
     }
 
@@ -472,6 +636,16 @@ impl fmt::Display for BodyCause {
     }
 }
 
+/// A PMI record's list and its index in it.
+const fn record_words(record: Record) -> (&'static str, usize) {
+    match record {
+        Record::Datum(k) => ("datum", k),
+        Record::Dimension(k) => ("dimension", k),
+        Record::Tolerance(k) => ("tolerance", k),
+        Record::Target(k) => ("datum target", k),
+    }
+}
+
 impl fmt::Display for WriteError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -491,14 +665,15 @@ impl fmt::Display for WriteError {
             Self::Exchange(_) => f.write_str("the exchange structure refused an instance"),
             Self::Mesh { mesh, .. } => write!(f, "mesh {mesh} does not write"),
             Self::Pmi { part, record, .. } => {
-                let (what, k) = match record {
-                    Record::Datum(k) => ("datum", k),
-                    Record::Dimension(k) => ("dimension", k),
-                    Record::Tolerance(k) => ("tolerance", k),
-                    Record::Target(k) => ("datum target", k),
-                };
+                let (what, k) = record_words(*record);
                 write!(f, "PMI {what} {k} of part {part} does not write")
             }
+            Self::Id { at, .. } => match at {
+                IdPlace::Identifier(k) => write!(f, "identifier {k} does not write"),
+                IdPlace::Relationship(k) => {
+                    write!(f, "relationship {k} between identifiers does not write")
+                }
+            },
         }
     }
 }
@@ -519,6 +694,7 @@ impl std::error::Error for WriteError {
             Self::Body { cause, .. } => Some(cause),
             Self::Pmi { cause, .. } => Some(cause),
             Self::Mesh { cause, .. } => Some(cause),
+            Self::Id { cause, .. } => Some(cause),
             _ => None,
         }
     }
@@ -577,6 +753,25 @@ impl scx_brep::Located for PmiCause {
     }
 }
 
+impl scx_brep::Located for IdCause {
+    fn loci(&self) -> Vec<scx_brep::Locus> {
+        match self {
+            Self::Vertex { on, .. }
+            | Self::Centre { on, .. }
+            | Self::NotWritten {
+                target: Target::Item { on, .. },
+            } => on.loci(),
+            Self::Edition { .. }
+            | Self::NotAUuid { .. }
+            | Self::Repeated { .. }
+            | Self::NoItems
+            | Self::NotWritten { .. }
+            | Self::RecordLeftOut { .. }
+            | Self::Circular => Vec::new(),
+        }
+    }
+}
+
 impl scx_brep::Located for WriteError {
     fn loci(&self) -> Vec<scx_brep::Locus> {
         match self {
@@ -588,6 +783,7 @@ impl scx_brep::Located for WriteError {
             | Self::Recursive
             | Self::FileName { .. }
             | Self::Exchange(..) => Vec::new(),
+            Self::Id { cause, .. } => cause.loci(),
         }
     }
 }
