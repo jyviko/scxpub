@@ -13,9 +13,11 @@
     clippy::indexing_slicing
 )]
 
-use scx_blend::{BlendAsk, BlendOptions, Chamfer, GeomError, InsertError, Size, blend_with};
+use scx_blend::{
+    BlendAsk, BlendOptions, Chamfer, EdgeOverflow, GeomError, InsertError, Size, blend_with,
+};
 use scx_boolean::{Tool, split_faces};
-use scx_brep::op::{Cx, NoTrace, Scratch, Settings, WarningKind};
+use scx_brep::op::{Cx, NoTrace, NotHonoured, Scratch, Settings, WarningKind};
 use scx_brep::{Brep, Document, EdgeId, Entity, FaceId};
 use scx_num::budget::Stop;
 use scx_num::cert::Proofs;
@@ -879,23 +881,58 @@ fn a_chamfer_as_wide_as_its_face_takes_its_whole_section() {
     assert!(missed.is_empty(), "{}", missed.join("\n"));
 }
 
-/// Row `PF8833` with a wall standing on the top along its far edge: a chamfer wider than the top is cut
-/// up to that wall, `10 (d^2 - (d - 10)^2) / 2`, the side turned out past the edge's end holding nothing.
-/// It took 10.9333 for 600.
+/// Row `PF8833` with a wall standing on the top along its far edge, a foot. A chamfer wider than the
+/// top is kept on that foot, the triangle from there to its size down the side, `5 * 10 d`, and says
+/// so (Brett, D134 to D136, row `PF7858`); rolled past, it is cut up to the wall,
+/// `10 (d^2 - (d - 10)^2) / 2`. The side turned out past the edge's end holds nothing of either. It
+/// took 10.9333 for 550 and 600.
 #[test]
-fn a_chamfer_wider_than_its_face_stops_on_the_wall_across_it() {
+fn a_chamfer_wider_than_its_face_ends_at_the_wall_across_it() {
     let body = union(
         &turned_side(-0.1),
         &block([10.0, 0.0, 0.0], [5.0, 15.0, 30.0]),
     );
     let edge = edge_at(&body, [0.0, 5.0, 20.0]);
-    for (d, want) in [(9.0, 405.0), (10.0, 500.0), (11.0, 600.0), (12.0, 700.0)] {
-        for proofs in [Proofs::Sample, Proofs::Prove] {
-            let what = format!("{d}, {proofs:?}");
-            let out = chamfer_under(&body, edge, Chamfer::Equal(mm(d)), proofs).unwrap();
-            sound(&what, &out);
-            let took = vol(&body) - vol(&out);
-            assert!((took - want).abs() < 1e-6, "{what}: {took} for {want}");
+    for (d, kept, past) in [
+        (9.0, 405.0, 405.0),
+        (10.0, 500.0, 500.0),
+        (11.0, 550.0, 600.0),
+        (12.0, 600.0, 700.0),
+    ] {
+        for (overflow, want) in [
+            (EdgeOverflow::KeepEdges, kept),
+            (EdgeOverflow::RollPast, past),
+        ] {
+            for proofs in [Proofs::Sample, Proofs::Prove] {
+                let what = format!("{d}, {overflow:?}, {proofs:?}");
+                let ask = BlendAsk {
+                    edges: vec![edge],
+                    size: Size::Chamfer(Chamfer::Equal(mm(d))),
+                    section: Section::Chord,
+                };
+                let opts = BlendOptions {
+                    edge_overflow: overflow,
+                    ..BlendOptions::default()
+                };
+                let (doc, settings) = (Document::default(), Settings::new().with_proofs(proofs));
+                let (mut scratch, stop) = (Scratch::new(), Stop::new());
+                let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+                let done = blend_with(&body, &[ask], &opts, &mut cx).unwrap().done;
+                sound(&what, &done.body);
+                let took = vol(&body) - vol(&done.body);
+                assert!((took - want).abs() < 1e-6, "{what}: {took} for {want}");
+                let stops = done.report.warnings.iter().any(|w| {
+                    w.entity == Entity::Edge(edge)
+                        && matches!(
+                            w.kind,
+                            WarningKind::PickNotHonoured {
+                                why: NotHonoured::DistanceStopsAtEdge { .. }
+                            }
+                        )
+                });
+                let on_foot = kept < past && overflow == EdgeOverflow::KeepEdges;
+                assert_eq!(stops, on_foot, "{what}");
+            }
         }
     }
 }
