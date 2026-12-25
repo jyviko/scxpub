@@ -171,7 +171,7 @@ fn many_operands_say_what_the_last_body_touches() {
     let over = block([2.5, -1.0, -1.0], [1.0, 2.0, 2.0]);
     let far = block([20.0, 0.0, 0.0], [1.0; 3]);
     let solid = block([-6.0, -6.0, -6.0], [16.0, 12.0, 12.0]);
-    let truth = |r: f64| 4.0 / 3.0 * PI * r.powi(3);
+    let truth = |r: f64| 4.0 / 3.0 * PI * r * r * r;
     for proofs in MODES {
         with(proofs, |cx| {
             for (third, left) in [(&over, 0), (&far, 1)] {

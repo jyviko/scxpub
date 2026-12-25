@@ -20,14 +20,13 @@
 //!
 //! Records only: no geometry, no budget, one walk over the uses.
 
-use std::collections::BTreeMap;
-
 use scx_num::frame::Sense;
 use scx_num::vector3d::Point3;
 
 use crate::check::Sets;
 use crate::op::{Mm, Warning, WarningKind};
-use crate::{Brep, EdgeId, EdgeShape, Entity, Use, VertexId};
+use crate::table::Id;
+use crate::{Brep, EdgeShape, Entity, Use, VertexId};
 
 /// A vertex whose link is in more than one piece.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -38,16 +37,13 @@ pub struct Pinch {
     pub pieces: usize,
 }
 
-/// A node of a vertex's link: one end of an edge there (`0` is the edge's start).
-type Node = (EdgeId, u8);
-
-/// The node of the use's edge that the use starts at, or ends at.
-fn node(u: Use<'_>, end_of_use: bool) -> Node {
+/// The node of the end of the use's edge that the use starts at, or ends at: two an edge.
+fn node(u: Use<'_>, end_of_use: bool) -> usize {
     let end = match (u.sense(), end_of_use) {
         (Sense::Forward, false) | (Sense::Reversed, true) => 0,
         (Sense::Forward, true) | (Sense::Reversed, false) => 1,
     };
-    (u.edge().id(), end)
+    2 * u.edge().id().slot() + end
 }
 
 /// What is asked of a link.
@@ -72,8 +68,29 @@ fn touches(body: &Brep) -> Vec<Pinch> {
     links(body, Asked::Touch)
 }
 
+/// A link's pieces are its nodes less the arcs that join two pieces, and no node or arc belongs to
+/// two links (an edge's end is at one vertex), so one walk counts them all.
 fn links(body: &Brep, asked: Asked) -> Vec<Pinch> {
-    let mut arcs: Vec<(VertexId, Node, Node)> = Vec::new();
+    let mut sets = Sets::new(2 * body.edge_slots());
+    let mut seen = vec![false; 2 * body.edge_slots()];
+    // the pieces so far of each vertex with a corner
+    let mut pieces = vec![0_usize; body.vertex_slots()];
+    let mut count = |v: VertexId, nodes: [usize; 2]| {
+        let Some(of) = pieces.get_mut(v.slot()) else {
+            return;
+        };
+        for n in nodes {
+            if let Some(seen) = seen.get_mut(n)
+                && !core::mem::replace(seen, true)
+            {
+                *of += 1;
+            }
+        }
+        let [a, b] = nodes;
+        if a != b && sets.join(a, b) {
+            *of -= 1;
+        }
+    };
     for f in body.faces() {
         for lp in f.loops() {
             // Collapsed uses sit at one vertex: a corner joins the uses either side of them.
@@ -84,50 +101,38 @@ fn links(body: &Brep, asked: Asked) -> Vec<Pinch> {
                 if asked == Asked::Touch
                     && let Some(u) = lp.uses().next()
                 {
-                    arcs.push((u.end().id(), node(u, false), node(u, false)));
+                    count(u.end().id(), [node(u, false); 2]);
                 }
                 continue;
             };
             let mut last = first;
             for u in kept.chain([first]) {
-                arcs.push((last.end().id(), node(last, true), node(u, false)));
+                count(last.end().id(), [node(last, true), node(u, false)]);
                 last = u;
             }
         }
     }
-    arcs.sort_unstable();
-    let mut wires: BTreeMap<VertexId, Vec<Node>> = BTreeMap::new();
     if asked == Asked::Manifold {
-        for e in body.shells().flat_map(|s| s.wires()) {
+        for e in body.shells().flat_map(crate::Shell::wires) {
             if !matches!(e.shape(), EdgeShape::Collapsed) {
-                let [a, b] = e.ends();
-                wires.entry(a).or_default().push((e.id(), 0));
-                wires.entry(b).or_default().push((e.id(), 1));
+                for v in e.ends() {
+                    // a vertex with no corner has no link to be in pieces
+                    if let Some(of) = pieces.get_mut(v.slot()).filter(|of| **of > 0) {
+                        *of += 1;
+                    }
+                }
             }
         }
     }
-    let mut out = Vec::new();
-    let mut nodes: Vec<Node> = Vec::new();
-    for at in arcs.chunk_by(|a, b| a.0 == b.0) {
-        let Some(&(vertex, ..)) = at.first() else {
-            continue;
-        };
-        nodes.clear();
-        nodes.extend(at.iter().flat_map(|&(_, a, b)| [a, b]));
-        nodes.extend(wires.get(&vertex).into_iter().flatten().copied());
-        nodes.sort_unstable();
-        nodes.dedup();
-        let slot = |n: Node| nodes.binary_search(&n).unwrap_or(0);
-        let mut sets = Sets::new(nodes.len());
-        let mut pieces = nodes.len();
-        for &(_, a, b) in at {
-            pieces -= usize::from(sets.join(slot(a), slot(b)));
-        }
-        if pieces > 1 {
-            out.push(Pinch { vertex, pieces });
-        }
-    }
-    out
+    body.vertices()
+        .filter_map(|v| {
+            let pieces = pieces.get(v.id().slot()).copied()?;
+            (pieces > 1).then_some(Pinch {
+                vertex: v.id(),
+                pieces,
+            })
+        })
+        .collect()
 }
 
 /// A touch and where it is: its pieces, its point and how far from there the vertex may be.

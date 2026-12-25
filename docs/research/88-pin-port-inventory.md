@@ -161557,3 +161557,18 @@ as written, or at the net's own knots, for one span's. One test each, run on the
 - **Open (PF8500).** The round hole's end itself, and a plate raised past a round boss in
   `direct::move_faces`: 71607.3009 for 72000, silent. Offset Face refuses that one. A leaning round hole passed by
   Offset Face is refused (PF8428's reading).
+
+## PF8581 as built (2026-12-25): a result that touches itself at one point says so
+
+A Boolean returned a body that touches itself at one vertex without a word: two balls that touch, a drill that just meets a wall's outline. Only emboss, lofts and the ring's slide said so, each by its own code.
+
+- **One pass, one place.** `scx_brep::pinch` holds the pass (moved from scx-check, which re-exports `pinched`) and the warning. `Done::say_pinched(&operands)` gives one `WarningKind::Pinched` for each vertex at which the body touches itself alone and no operand did. Asked twice it says the same.
+- **Not in the operands**: an operand's touch at the same place (within the two vertices' accuracies), in as many pieces, is old. The operands are walked only where the result has a touch.
+- **Asked** at the end of a selection (`Merged::select` and what is built on it: `boolean`, `boolean_with`, `boolean_proved`, `combine`), of `boolean_given`, and of a union taken a part at a time (`rejoin`: two parts of one operand may meet at a vertex). Not of a merge's cells, which keep every wall. Emboss asks once more against the body alone, as its tool is its own; the ring's slide against nothing.
+- **Steps.** `Done::new` settles the warnings its steps gave on the last body: each is kept once, under the vertex the body has there, and goes where a later step filled the place. So `boolean_all` and any operation that composes its steps' reports say what the finished body has.
+- **What counts as a piece.** For the warning a point inside a face counts: a ball on a plate touches it as two blocks do corner to corner, and whether one of them has an edge at the point is no matter to the user. The full check passes such a vertex (PF3336), and still does. A wire that ends at a solid is no piece for the warning.
+- **Beside other warnings.** `TouchNotJoined` (PF7300) names a contact along a line that the result does not join. A rod that rests on its rim and leans a hair has both: `Pinched` where the two meet, `TouchNotJoined` along the wall. `FeatureRemoved` says a sliver went; `Pinched` beside it says the parts meet at that point (PF8416's union too). A cut that opens the contact (PF8475) leaves no such vertex, so nothing is said twice.
+- Changed tests: those that wanted no warning at an exact touch now want this one (`point_touch`, `point_dip`).
+- The pin says nothing of such a body and calls it valid.
+- sampled: none. retries: none. pin-shape: none.
+- **Cost** (release, instructions, one block less one that cuts its corner): the pass is one walk without a sort, 0.2 to 0.4 % of the cut: 5 k of 3.1 M on a plate with 1 hole, 32 k of 8.0 M with 25, 0.25 M of 69 M with 225. A result with a touch walks its operands too.
