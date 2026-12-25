@@ -344,7 +344,7 @@ fn a_block_is_a_post_only_on_its_whole_foot() {
     moved(&post, 60., -30., whole + 36. * 10.);
     // The collar lowered in the same call is no foot at the floor's height, unless the floor goes too.
     let (end, foot) = ((top(&post, 60.), -30.), (top(&post, 40.), -5.));
-    let floor = post.faces().map(|f| f.id()).find(|&f| {
+    let floor = post.faces().map(scx_brep::Face::id).find(|&f| {
         f != foot.0
             && post
                 .face(f)
