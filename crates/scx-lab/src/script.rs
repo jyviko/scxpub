@@ -1040,20 +1040,48 @@ fn engine(state: &Rc<Mutex<State>>) -> Engine {
         },
     );
     let s = Rc::clone(state);
+    let make = move |at: Place,
+                     profile: crate::taper::Profile,
+                     height: &Dynamic,
+                     draft: &Dynamic,
+                     corner: crate::taper::CornerRule|
+          -> Fallible<Shape> {
+        let node = Node::Tapered(crate::taper::Tapered {
+            at,
+            profile,
+            height: finite(num(height, "height")?, "height")?,
+            draft: finite(num(draft, "draft")?, "draft")?,
+            corner,
+        });
+        Ok(s.lock().unwrap_or_else(PoisonError::into_inner).push(node))
+    };
+    let plain = make.clone();
+    e.register_fn(
+        "tapered",
+        move |at: Place, profile: crate::taper::Profile, height: Dynamic, draft: Dynamic| {
+            plain(
+                at,
+                profile,
+                &height,
+                &draft,
+                crate::taper::CornerRule::Extend,
+            )
+        },
+    );
     e.register_fn(
         "tapered",
         move |at: Place,
               profile: crate::taper::Profile,
               height: Dynamic,
-              draft: Dynamic|
+              draft: Dynamic,
+              corner: ImmutableString|
               -> Fallible<Shape> {
-            let node = Node::Tapered(crate::taper::Tapered {
-                at,
-                profile,
-                height: finite(num(&height, "height")?, "height")?,
-                draft: finite(num(&draft, "draft")?, "draft")?,
-            });
-            Ok(s.lock().unwrap_or_else(PoisonError::into_inner).push(node))
+            let corner = match corner.as_str() {
+                "extend" => crate::taper::CornerRule::Extend,
+                "tangent" => crate::taper::CornerRule::Tangent,
+                other => return fail(format!("corner: {other} is neither extend nor tangent")),
+            };
+            make(at, profile, &height, &draft, corner)
         },
     );
     for with_ends in [false, true] {

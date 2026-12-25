@@ -49,8 +49,8 @@ use scx_nurbs::fit::{End, interpolate};
 use scx_nurbs::{CompatibleCurves, KnotVector, NurbsCurve};
 use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
 use scx_planar::{
-    Clearance, ConicPieces, Corner, CornerCut, Joint, JointPlan, LoopId, PieceCarrier, PlanPiece,
-    Region, Segment, SegmentRef, smooth_joint_moved, walls_apart_cut,
+    Clearance, ConicPieces, Corner, CornerCut, EllipseRun, Joint, JointPlan, LoopId, PieceCarrier,
+    PlanPiece, Region, Segment, SegmentRef, smooth_joint_moved, walls_apart_cut,
 };
 use scx_surface::{DraftWall, Fold, Plane, Procedural, ProceduralError, Surface, SurfaceError};
 
@@ -90,8 +90,7 @@ const OFFSET_FIT: f64 = 0.001;
 /// An edge and the sense a loop runs along it.
 type Use = (EdgeId, Sense);
 
-/// The parameters an ellipse arc's wall runs between, and the sense of its ellipse; `None`
-/// for any other segment. `moved` is how far the wall's top stands from its foot in the plane.
+/// The run of an ellipse arc's wall along it; `None` for any other segment. `moved` is how far the wall's top stands from its foot in the plane.
 ///
 /// Each end is read from the arc as given, so the wall next to it reads the shared end as the
 /// same place. An end within [`QUARTER_SLACK`] of an axis is put on it where that moves the
@@ -99,7 +98,7 @@ type Use = (EdgeId, Sense);
 /// a point `v` out along the normal moves by at most `a + |v| a / b` for each radian, the most at
 /// the top. Else it stays. Only an arc that ends in its start point is a whole turn; where the
 /// two moves would close another arc or leave nothing of it, both ends stay.
-fn ellipse_ends(s: &Segment, moved: f64, limit: f64) -> Option<(Sense, [f64; 2])> {
+fn ellipse_ends(s: &Segment, moved: f64, limit: f64) -> Option<EllipseRun> {
     let Segment::Ellipse {
         major,
         ratio,
@@ -138,7 +137,7 @@ fn ellipse_ends(s: &Segment, moved: f64, limit: f64) -> Option<(Sense, [f64; 2])
     } else {
         [t0, t1]
     };
-    Some((sense, ends))
+    Some(EllipseRun { sense, ends })
 }
 
 /// A loop's wall faces, one a segment, its rim uses at the start and at the top, and the
@@ -378,8 +377,7 @@ impl Build<'_> {
     /// method moves it (`CreateTaperExtrude`'s trimmed offsets, `ruled_surface_from_offset`)
     /// when the corner rule is not [`Corner::Extend`] (the pin's `CurveExtension` refuses a curve
     /// that is neither a line nor an arc, `sm_DraftInput`):
-    /// - where the moved segments cross ([`Self::crossing`]) and both are lines, arcs or
-    ///   Béziers (a cubic, a hyperbola arc or a Bézier), each wall is ruled from its
+    /// - where the moved segments cross ([`Self::crossing`]), whatever the two segments are, each wall is ruled from its
     ///   segment to its moved curve cut at the crossing, so the two share the straight seam
     ///   from the joint to it (an arc's from its exact rows, [`Self::arc_rows`], PF1722);
     /// - where they part, each wall is its own and the gap is closed (whatever the two
@@ -478,16 +476,6 @@ impl Build<'_> {
                 };
                 let cross = ta.x * tc.y - ta.y * tc.x;
                 let lines = matches!((s, t), (Segment::Line { .. }, Segment::Line { .. }));
-                let cuttable = |x: &Segment| {
-                    matches!(
-                        x,
-                        Segment::Line { .. }
-                            | Segment::Arc { .. }
-                            | Segment::Cubic { .. }
-                            | Segment::Conic { .. }
-                            | Segment::Bezier(_)
-                    )
-                };
                 let gap = cross * d < 0.0;
                 // two lines meet exactly but under the round rule
                 let chord = if !fold
@@ -543,8 +531,6 @@ impl Build<'_> {
                     // the round's arc lies in the tangent planes' gap: the certificate
                     // reads that
                     cuts.push(CornerCut::Gap { at: at(j), meet: m });
-                } else if !cuttable(s) || !cuttable(t) {
-                    return Err(seam);
                 } else {
                     // closing: the moved curves cross; an arc's wall is ruled from its rows
                     // (PF1722), as the pin rules every wall from its offset
@@ -590,6 +576,7 @@ impl Build<'_> {
                         at: at(j),
                         end,
                         start,
+                        runs: [s, t].map(|x| self.ellipse_run(x)),
                     });
                     tops.push(top);
                     outs.push(top);
@@ -824,8 +811,7 @@ impl Build<'_> {
 
     /// The drafted wall of a general segment, its fold check passed.
     fn draft_wall(&self, s: &Segment, seg: SegmentRef) -> Result<DraftWall, TaperError> {
-        let g = if self.place.g > 0.0 { *s } else { s.reversed() };
-        let (curve, range) = self.generator(&g)?;
+        let (curve, range) = self.generator(s)?;
         let heights = Extent1d::new(0.0, self.h_top).ok_or(Defect::Interval)?;
         let wall = DraftWall::new(
             &curve,
@@ -858,14 +844,18 @@ impl Build<'_> {
         Ok(wall)
     }
 
-    /// The segment placed at the start as a curve, and its parameter range: an ellipse arc,
-    /// wherever it is cut, as the ellipse over its angles ([`Self::ellipse_arc`]: the wall's
-    /// fit is many times cheaper on the conic than on its rational image, PF8349); a cubic,
-    /// a hyperbola arc (its rational quadratic) or a Bézier as its Bézier over `[0, 1]`.
+    /// The segment placed at the start as a curve, run backward when the span descends, and its
+    /// parameter range: an ellipse arc, wherever it is cut, as the ellipse over its angles
+    /// ([`Self::ellipse_arc`]: the wall's fit is many times cheaper on the conic than on its
+    /// rational image, PF8349); a cubic, a hyperbola arc (its rational quadratic) or a Bézier
+    /// as its Bézier over `[0, 1]`.
     fn generator(&self, s: &Segment) -> Result<(Curve, Extent1d), TaperError> {
+        if let Segment::Ellipse { .. } = s {
+            return self.ellipse_arc(s).ok_or_else(defect);
+        }
+        let g = if self.place.g > 0.0 { *s } else { s.reversed() };
         let lift = |p: Point2| self.place.at(p, 0.0).to_array();
-        let (knots, pts, weights, top, degree) = match *s {
-            Segment::Ellipse { .. } => return self.ellipse_arc(s).ok_or_else(defect),
+        let (knots, pts, weights, top, degree) = match g {
             Segment::Cubic { start, c1, c2, end } => (
                 vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0],
                 vec![lift(start), lift(c1), lift(c2), lift(end)],
@@ -915,8 +905,7 @@ impl Build<'_> {
     // `Owed::RuledCorner` as every ruled wall here ([`Self::draft_face`])
     fn folded_rows(&self, s: &Segment) -> Result<Wall, TaperError> {
         let ascending = self.place.g > 0.0;
-        let g = if ascending { *s } else { s.reversed() };
-        let (curve, range) = self.generator(&g)?;
+        let (curve, range) = self.generator(s)?;
         let Curve::Nurbs(bottom) = curve else {
             return Err(defect());
         };
@@ -992,8 +981,15 @@ impl Build<'_> {
         })
     }
 
-    /// An ellipse arc as the placed ellipse over its angles ([`ellipse_ends`]; the parameter
-    /// runs clockwise for a clockwise arc); `None` for any other segment.
+    /// The run of an ellipse arc's wall along the segment as given ([`ellipse_ends`]), the one
+    /// its drafted wall ([`Self::ellipse_arc`]) and its clearance ([`CornerCut::Closing`]) both
+    /// have; `None` for any other segment.
+    fn ellipse_run(&self, s: &Segment) -> Option<EllipseRun> {
+        ellipse_ends(s, self.slope * self.h_top, END_SHIFT * self.res.zone().mm())
+    }
+
+    /// An ellipse arc as the placed ellipse over its run, backward when the span descends (the
+    /// parameter runs clockwise for a clockwise arc); `None` for any other segment.
     fn ellipse_arc(&self, s: &Segment) -> Option<(Curve, Extent1d)> {
         let Segment::Ellipse {
             centre,
@@ -1004,8 +1000,13 @@ impl Build<'_> {
         else {
             return None;
         };
-        let (sense, [t0, t1]) =
-            ellipse_ends(s, self.slope * self.h_top, END_SHIFT * self.res.zone().mm())?;
+        let run = self.ellipse_run(s)?;
+        let run = if self.place.g > 0.0 {
+            run
+        } else {
+            run.reversed()
+        };
+        let (sense, [t0, t1]) = (run.sense, run.ends);
         let semi = fmath::hypot(major.x, major.y);
         let frame = Frame::new(
             self.place.at(centre, 0.0),
@@ -1531,7 +1532,8 @@ mod tests {
                     let ends = [0, 1, 2].map(|k: usize| {
                         let s = arc(semi, cuts[k], cuts[(k + 1) % 3]);
                         let s = if turned { s.reversed() } else { s };
-                        let (sense, [t0, t1]) = ellipse_ends(&s, v, limit).unwrap();
+                        let run = ellipse_ends(&s, v, limit).unwrap();
+                        let (sense, [t0, t1]) = (run.sense, run.ends);
                         assert!(t0 < t1 && t1 < t0 + TAU);
                         // the normal's side turns with the arc
                         let v = if turned { -v } else { v };
@@ -1563,7 +1565,7 @@ mod tests {
     #[test]
     fn an_arc_is_whole_only_where_it_ends_in_its_start() {
         let semi = [4.0, 2.0];
-        let ends = |s: &Segment| ellipse_ends(s, 0.7, END_SHIFT * ZONE).unwrap().1;
+        let ends = |s: &Segment| ellipse_ends(s, 0.7, END_SHIFT * ZONE).unwrap().ends;
         assert_eq!(ends(&arc(semi, 1e-15, FRAC_PI_2)), [0.0, FRAC_PI_2]);
         for s in [
             arc(semi, 5e-13, -5e-13),
