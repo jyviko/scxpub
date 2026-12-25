@@ -25,8 +25,7 @@ mod flats;
 mod lip;
 mod meet;
 mod mixed;
-mod nested;
-mod notch;
+mod net_end;
 mod post;
 mod rim;
 mod ringed;
@@ -5314,18 +5313,22 @@ fn a_pocket_wall_pushed_on_past_a_gap_cuts_the_arm_beyond_it() {
     let start = 3310.;
     assert!((valid(&b, cx) - start).abs() < 1e-7);
     let open = start - 6. * 5. * 16.;
-    pushed(
-        &b,
-        wall_at_14(&b),
-        &[
-            (17., 0, 1, open),
-            // Flush with the arm.
-            (22., 1, 1, open),
-            (23., 1, 1, open - 6. * 5.),
-            (26., 0, 2, open - 6. * 5. * 4.),
-            (50., 0, 2, open - 6. * 5. * 4.),
-        ],
-    );
+    // The same with every face a net, which is read as its plane (row PF8453).
+    let nets = scx_bodyq::nurbs_twin(&b, &[]).unwrap().body;
+    for b in [&b, &nets] {
+        pushed(
+            b,
+            wall_at_14(b),
+            &[
+                (17., 0, 1, open),
+                // Flush with the arm.
+                (22., 1, 1, open),
+                (23., 1, 1, open - 6. * 5.),
+                (26., 0, 2, open - 6. * 5. * 4.),
+                (50., 0, 2, open - 6. * 5. * 4.),
+            ],
+        );
+    }
 }
 
 /// The outside wall leans by 1 in 5, or is round. The push takes what lies between the wall and

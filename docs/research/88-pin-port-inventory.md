@@ -162122,3 +162122,28 @@ longer counts it (`ball_seam.rs`, `plan::corner_edges`). Each is read from the b
 - slow-downs: none found. Instructions of the blend alone (test profile, r 4 unless said, Prove, main / here, measured with 1 to 3 on ec9bbf1661): the post's far upright
   2007 M / 2007 M, its foot joined 2042 M / 2042 M, off the pole 2265 M, 1308 M and 10541 M alike, a valley's crossing 2443 M and a groove 971 M alike. New: the upright,
   seam 0, 2579 M; one arc 1331 M; both arcs 2951 M (the pin 27359 M); all three, seam 30, 9118 M (the pin 27471 M). The cut fix's own cost is not measured.
+
+## PF8453 as built (2026-12-24): a pushed wall of nets, past a gap into another arm
+
+- PF8425 cured it: `pull::parted` reads a net body as its planes. The plate with a slot and an arm beyond it, every face
+  a net, was refused at 26 and 50, `Separates`; with promotion on it now gives planes' answers, 2710 in two lumps, by
+  the direct move and the face offset, Prove and Sample. This row adds the test.
+
+## PF8456 as built (2026-12-24): a net round's end beside a moved face, promotion off
+
+- **The question.** With promotion off a net round stays put and the moved face cuts it. 55 swept moves with a second
+  blend on the round's end arc gave a volume that neither yardstick of PF8350's sweep explained.
+- **The volume**, by an integral over sections square to the round, no kernel in it. A section is the moved corner less
+  what the round takes, joined to the disc about the round's axis that the second blend fills: radius 1 + d - t for a
+  chamfer d, t from the end. The blend's cone or torus runs on along itself to the moved face; the yardsticks cut the
+  chamfer off there, or left out what it fills between the old wall and the new.
+- **53 of the 55 are right**, within 5e-10. So are the 4 the full check leaves undecided (6608.627488, 6699.480249,
+  each in both modes): the search for folds on the cone's net ends at its limit.
+- **2 were wrong**, one move in Prove and Sample: a ball blend 0.17, the wall tilted by 0.02, the far chamfer made
+  before the round. The ball leaves the round square to its end, so the tilted wall does not meet it there and nothing
+  closes the blend. The corner on the end face went from 1.607 up to the wall's other crossing, 0.380, and the body
+  (6684.788076) lost the blend above it, however small the tilt. The full check passes that body.
+- **The cure** (`scx-local`, `Work::edge`). An open edge keeps its run against its faces' normals. That was read at the
+  edge's start alone; where the faces touch at the start, as here, the runs were compared without the faces. It is now
+  read at the edge's other end there, and the move is refused, `GapDoesNotClose` with `EdgeVanishes`, as it already was
+  where the same edge runs the other way.
