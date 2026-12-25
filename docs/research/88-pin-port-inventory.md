@@ -161612,3 +161612,21 @@ quarter turn, was refused ("edge on surface") from the landing of PF2812 and PF7
   and half a tolerance past it; a line past the side of a face that falls away at a crease ends there.
   `scx-offset` `twisted_joins`: the joins, cuts and commons at 100, 60 and
   200 high, 5 and 2 thick, on either side of the sheet, under Sample and Prove, one body held to its closed form.
+## PF8798 as built (12-25)
+
+A cube of 20 with all twelve edges rounded by nearly 10 took time as `1 / (10 - r)`: 24 s at 9.999. The
+room check asks the walls a round grew (PF7422, `grown_pairs`), and takes a corner ball of the same pass
+for one, so the cube's 28 pairs of balls were asked in the blend too; the full check always asked them.
+Two such balls meet in a circle `10 - r` off both faces' rims, and the search that cleared it of them went
+in steps of that size.
+
+`scx_check`'s `cross::balls` reads two ball faces that share no vertex along the line of their centres
+before the closed form is asked. A face's heights are greatest and least on its rim (`AxialRange`: closed
+form for a circle, hulls for other curves) or at the ball's own two ends, each of which counts unless it is
+proved off the face. Each face's rim pays what its trims are stated to lie off the curves, and only where
+that leaves the pair open are the trims' lifts measured. Faces further apart along the line than the pair's
+allowance do not cross. One centre, a shared vertex and faces side by side across the line go on as before.
+
+Seconds, one busy host, release, Prove, r 9.9 / 9.99 / 9.999: blend b5333a66c7 0.015 / 0.015 / 0.015,
+f61b022f77 0.28 / 2.2 / 24, now 0.024 / 0.022 / 0.023; full check f61b022f77 0.33 / 2.2 / 22, now 0.06 at
+each. At 9.9999 as at 9.9.

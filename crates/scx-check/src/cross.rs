@@ -660,6 +660,12 @@
 //! before, by the bands of their meridians); the coincident rule above then scores each face's boundary on the other face's own
 //! surface. No side is read, as beside a plane.
 //!
+//! **Two balls side by side** (row `PF8798`). The corner balls of a block rounded by nearly half its
+//! width have their centres a hair apart. They meet in a circle that runs a hair off both faces' rims
+//! all along, and clearing it of them took steps of that size. Two ball faces that share no vertex are
+//! first read along the line of their centres (module `balls`): where a plane square to it has one
+//! on each side, further apart than the allowance, nothing crosses. Any other pair is asked as before.
+//!
 //! **A ball's net on a wall** (row `PF7719`). The same net against a cylinder's wall, itself a
 //! cylinder or a net proved one, where its poles are on the wall or a hair off it: the two nets
 //! meet in a corner at the pole, and the general method cannot tell there whether the curve is in
@@ -786,6 +792,7 @@ use self::conic_at::ConicAt;
 use self::corner::Local;
 
 mod asks;
+mod balls;
 mod band;
 mod conic_at;
 mod corner;
@@ -2917,6 +2924,15 @@ fn pair<'n, 'b: 'n>(
     if proved_one.is_none() && budget.charge(1).is_err() {
         out.undecided.push(open(Why::Exhausted));
         return Ok(());
+    }
+    // Two balls' faces with a plane between them, square to the line of the centres (module doc,
+    // "Two balls side by side", row PF8798): their boxes may well meet.
+    if shared.is_empty() && !check_contact && corners_of().is_empty() {
+        match balls::apart([a, b], (allowed, zone, size), budget, stop) {
+            Ok(true) => return Ok(()),
+            Ok(false) => {}
+            Err(h) => return halt(h, open, out),
+        }
     }
     // Two faces each a plane or a NURBS face proved flat, or a cylinder and a NURBS face
     // proved on a cylinder, meeting at a smooth joint (module doc, "Flat faces as their
