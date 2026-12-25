@@ -163465,3 +163465,20 @@ No chain joins its links yet, so no result changes.
   proved only where both edges prove the same one. A still ball's reading is kept under the first edge and its key names both.
 - **Still refusing a pair:** the held chamfers and laws, a neighbour's run past an end, an edge rolled off a face.
 - **Open:** `wedge::measured`, the joints' sections, the plan, the corners, the geometry and the insert.
+
+## PF7118 as built, slice 3b (12-25): the readers before a trace, and the joint's own test
+No chain joins its links yet, so no result changes.
+- **Before a trace:** the groove's width test and `Groove::on` (any edge of the rim answers for its faces, its side of the tube and
+  its void), `chain_tangent` and `fitted_joint` (the edge that ends at the joint; a fitted pair's direction from the whole pair), the
+  walls of a trace past a face, `link_sizes`, `split_runs`.
+- **After a chain is off its face:** `along_the_chain`, `along_every_link`, the closed chain's faces, the plane test, the rail that
+  enters past an end (`rail_middle` takes the link), the end link traced past the chain's end, `irregular_link`. The edge roll
+  (`on_edge::takes`) reads one edge and refuses a pair by its cause; so does a trace past the end, no longer read as "none".
+- **`JoinedEdge::of`:** both intervals advance, also after the lift; the room at the joint is the rounding of the edges' own length
+  (two turns for an angle), not of where the parameter starts; the curve is at one place there. New answers `Still` and `Broken`.
+- **In `trace_links`:** the trace before is found by all the link's edges, a joint is at the link's outer vertex, the spine runs on
+  along the crossing link's edge at the joint. That edge may be the short piece of a pair: the run on ends with it.
+- **The gate has not moved.** The first readers behind it still take one edge: `wedge::measured`, `chamfer_section::on_chain`,
+  `radial::joint_sections`, `seam_joint::cut_seams`.
+- **Held by a test:** a run joined over a NURBS wall's own cut, from either end, owes `TraceAtSeam`; a first link that owes another
+  proof keeps that one, which hides the cut's.
