@@ -161400,3 +161400,32 @@ as written, or at the net's own knots, for one span's. One test each, run on the
   3.6e-7 of 20 and 2.0e-6 of 1001 mm2). `sphere_box` `chamfer_junction_nurbs`, a known failure 1.6 mm3 short, moved by 3.3e-6.
 - A body saved before keeps its missing records until it is rebuilt.
 - sampled: `StripArea` (41), an estimate on the measure, and `FitPastProof` (95), no sampled method: a maker's proof a measure contradicts. retries: none. No pin function was ported.
+||||||| parent of ef9d9ba6ee (docs/88: PF8063 as built)
+
+
+
+## PF8063 as built (2026-12-24): the pin's Boolean cases of repin c31
+
+The pin's changes #37511, #34720, #38526, #37335 and #38532 as tests on plain values (`scx-blend` `sc_repin_c31_booleans.rs`, `scx-step`
+`bowed_prism_boolean.rs`). scx built all but two of them already.
+- The two were one cause. A spline side of degree 5 that starts on a plane leaves it as a cube, so near its end its height is under a double's
+  rounding for some 1e-5 mm, longer than the tolerance. `scx_ssi` `extruded/parallel.rs` then told neither a contact nor a crossing there and gave the
+  pair to the general method, which refused it after 143 to 172 s.
+- `Fine::turns`: where the height turns is read from its slope's Bernstein coefficients on pairs of doubles, halved until each piece has one sign. It
+  takes the place of the search in doubles (`Property::Across`) in this file; there is no second search. A cube's start has no turn, a rational
+  curve's turn is its own.
+- `Heights::closer` also runs beside a stretch in the plane, over what is left of the wall.
+- `Heights::rim`: where the plane is turned against the rulings by a rounding, the section leaves the wall's end along a curve inside the rounding of
+  the coordinates. The end's line answers for it, its `near` the proved distance, which may pass the tolerance: at most the 29 tolerances a strip's
+  end may be out. Only at the wall's own end, and only where every height there is that rounding.
+- A ruling the extents cut to the tolerance or less is a point only where the point is within the tolerance of all the line answers for, the move to
+  its middle counted. A point carries no `near`; else the pair is the general method's.
+- `Fine::turns` takes a coefficient for zero only where it is known to be: products that cannot underflow are exact, and any other coefficient on
+  neither side keeps the search open, however small. The binomials of a rational slope are exact integers; where they pass 64 bits (degrees over
+  31) the closed form declines.
+- Results: the plate SolidCraft 0.69.0 left whole is cut to 89.999717181382 mm3; the tilted plate that rises 1e-5 gives the dip's integral 0.014910050,
+  upright too, where the pin refuses. The four plates' tests take 1.4 s together in a debug build.
+- Faces: the first has 8 here and 7 in the pin, which takes the box's top along the flush run as well; here that run stays the spline side's.
+- Not ported: the pin's added crossings with their second try (`AddedCrossings`, `refuting_point`, `settling_crossings`). scx encloses every crossing of the wall
+  in one search; one that is not a line of its own (inside a wall end's rounding, or a dip within the tolerance) is inside the bound of the line kept for it. #38380 runs two of SolidCraft's imprints at once; its two tests are of that adapter.
+- sampled: none. retries: none new; `closer` is main's (PF6749) and now runs beside a strip too.
