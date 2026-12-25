@@ -442,6 +442,14 @@ impl<S: Stage> Face<'_, S> {
         )
     }
 
+    /// [`Face::uv_box`] before it is cut to the surface's domain: the loops' own enclosure, with
+    /// what of it lies past an end or a cut, whether the loops pass it or only their rounding does.
+    /// For a caller that charges a bound for the part past an end.
+    #[must_use]
+    pub fn uv_uncut(self) -> Option<Extent2d> {
+        Boundary::of(self.rec).uncut_box(self.rec)
+    }
+
     /// The extent the face's region actually reaches in uv: [`FaceRecord::uv_extent`].
     #[must_use]
     pub fn uv_extent(self) -> Option<Extent2d> {

@@ -8509,3 +8509,5 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (d917cbe37f, every fix on, run): 29.444444 for both chamfers and 12.716326 for both rounds, the volume the plane `z = 0.3 x` gives. Its end cap holds the direction of the shelf's foot and is otherwise square to the edge. At `s` 1, where the end is an ordinary corner, and at a slope of 0.15 with `s` 4 it is right; at 0.15 with `s` 10 it refuses sizes up to 5.
 - scx did the same until PF8917 (chamfers) and PF8928 (rounds); both are now right.
 - Row: PF8917, PF8928. Evidence: crates/scx-blend/tests/side_trim.rs.
+- scx: 10 faces on the cones, the round in two at the law's station and no line around the boss. On the NURBS images it builds the same solid since PF8611, 22707.6488, in 12 faces: the wall and the boss's flat side are each left in two there (PF4787). solidcore joins the flat side.
+- Row: PF4787, for scx's own line. Evidence: the two points' pin lines.

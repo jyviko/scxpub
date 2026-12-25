@@ -39,6 +39,16 @@
 //! The coefficients are enclosed (the extraction's error bounds carried, the products in `Ivl`).
 //! A net whose distance from its definition is an estimate is not read here
 //! ([`NetRead::of`]), so nothing is owed.
+//!
+//! # A wall held as a net
+//!
+//! The wall may be a net itself (row PF8611). The proof then stands on the cylinder or cone that the
+//! net is proved to keep within `off` of, a bound taken from the net's own points
+//! ([`crate::reading::Readings::wall`]): a point the two faces share is within `off` of that surface,
+//! so `off` is added to `g` and nothing else changes. The bound is over the whole face: over all of a
+//! period where the face runs on past the net's cut, with what the face's loops run past an end that
+//! has no period. The surface serves the proof alone. The faces keep their nets, and a pair not proved
+//! goes to the intersector as nets.
 
 use scx_num::interval::Ivl;
 use scx_num::vector2d::Point2;
@@ -55,6 +65,8 @@ const HALVINGS: usize = 6;
 
 /// The wall as the proof reads it: its frame, its radius at the frame's origin and its slope.
 struct Wall {
+    /// How far at most a point of the wall's face is from the surface: 0 for its own.
+    off: f64,
     o: Point3,
     axes: [Vec3; 3],
     r: Ivl,
@@ -70,7 +82,7 @@ struct Wall {
 }
 
 impl Wall {
-    fn of(s: &Surface) -> Option<Self> {
+    fn of(s: &Surface, off: f64) -> Option<Self> {
         let (frame, r, slope) = match s {
             Surface::Cylinder(c) => (c.frame(), c.radius().mm(), 0.0),
             Surface::Cone(c) => (c.frame(), c.radius().mm(), c.slope()),
@@ -78,6 +90,7 @@ impl Wall {
         };
         let one = Ivl::from(1.0);
         Some(Self {
+            off,
             o: frame.origin(),
             axes: [*frame.x(), *frame.y(), *frame.z()],
             r: Ivl::from(r),
@@ -278,10 +291,10 @@ fn along_the_wall(rows: &[Vec<Ivl>], n: f64, room: &dyn Fn(Ivl) -> f64) -> bool 
     })
 }
 
-/// Whether the round read as `read` is proved to meet the cylinder or cone `wall` only along one
-/// of its rims, an edge of its face, to within `reach` (module docs).
-pub(crate) fn stands_clear(read: &NetRead<'_>, wall: &Surface, reach: f64) -> bool {
-    let (Some(wall), Surface::Nurbs(net)) = (Wall::of(wall), read.net()) else {
+/// Whether the round read as `read` is proved to meet a face within `off` of the cylinder or cone
+/// `wall` only along one of its rims, an edge of its face, to within `reach` (module docs).
+pub(crate) fn stands_clear(read: &NetRead<'_>, (wall, off): (&Surface, f64), reach: f64) -> bool {
+    let (Some(wall), Surface::Nurbs(net)) = (Wall::of(wall, off), read.net()) else {
         return false;
     };
     let Some(gap) = read.strayed() else {
@@ -373,7 +386,7 @@ fn clear_from(
             .iter()
             .map(|r| r.iter().map(|c| *c * Ivl::from(s)).collect())
             .collect();
-        let g = Ivl::from(gap) + wall.lean * Ivl::from(h.far);
+        let g = Ivl::from(gap) + Ivl::from(wall.off) + wall.lean * Ivl::from(h.far);
         // The most of `|N|` at a point of the patch within `by` of the wall.
         let within = |by: Ivl| (by * h.w.square() * Ivl::from(h.sum) / wall.cos).hi;
         if at_far {
@@ -460,7 +473,26 @@ mod tests {
         let s = sheet(section);
         let uv = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
         let read = NetRead::of(&s, &uv, (&s, 0.0), false).unwrap();
-        stands_clear(&read, &cylinder(r), REACH)
+        stands_clear(&read, (&cylinder(r), 0.0), REACH)
+    }
+
+    /// A wall that is a net, its points within `off` of the cylinder (row PF8611): `off` counts as the
+    /// gap does. At a hundredth of the coincidence the contact is proved. At a whole one it is not,
+    /// nor where the sheet comes back to within `off` of the cylinder away from its rim.
+    #[test]
+    fn how_far_a_net_wall_may_be_off_the_cylinder_is_counted() {
+        let uv = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
+        let s = sheet(&[[10.0, 0.0], [10.0, 5.0], [12.0, 10.0]]);
+        let read = NetRead::of(&s, &uv, (&s, 0.0), false).unwrap();
+        assert!(stands_clear(&read, (&cylinder(10.0), 0.01 * REACH), REACH));
+        assert!(!stands_clear(&read, (&cylinder(10.0), REACH), REACH));
+        let uv = Extent2d::from_bounds(0.0, 0.0, 1.0, 3.0).unwrap();
+        let s = dipping([10.000_000_1, 10.000_000_1]);
+        let read = NetRead::of(&s, &uv, (&s, 0.0), false).unwrap();
+        assert!(stands_clear(&read, (&cylinder(10.0), 0.0), REACH));
+        // the third row, (10 + 1e-7, 0.002), is 3e-7 off the cylinder
+        assert!(stands_clear(&read, (&cylinder(10.0), 2e-7), REACH));
+        assert!(!stands_clear(&read, (&cylinder(10.0), 4e-7), REACH));
     }
 
     /// `x² + y² - 100` along the section (10, 0), (10, 5), (12, 10) is
@@ -530,7 +562,7 @@ mod tests {
             let read = NetRead::of(&s, &uv, (&s, 0.0), false).unwrap();
             // the run past the domain, the third row's 1e-7 well under it
             assert!(read.strayed().unwrap() > 0.9e-6);
-            stands_clear(&read, &cylinder(10.0), REACH)
+            stands_clear(&read, (&cylinder(10.0), 0.0), REACH)
         };
         assert!(!tried([11.000_000_1, 10.000_000_1]));
         assert!(!tried([10.000_000_1, 10.000_000_1]));
@@ -559,7 +591,7 @@ mod tests {
             ));
             let uv = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
             let read = NetRead::of(&s, &uv, (&s, 0.0), false).unwrap();
-            stands_clear(&read, &wall, REACH)
+            stands_clear(&read, (&wall, 0.0), REACH)
         };
         assert!(tried(10.0, 0.0));
         assert!(!tried(10.0 - 3.051_757_812_5e-5, 34_359_738_368.0));
