@@ -58,6 +58,9 @@ pub(crate) struct Crossing {
     /// builds its last piece on past the end face, `p5/planned`): the piece is marched on that
     /// line, not the run's spine past its end. `None` elsewhere.
     pub(crate) beyond: Option<(f64, Vec3)>,
+    /// Row `PF8645`: the piece runs to an End at a smooth vertex, which the End's cap cuts on
+    /// its own plane ([`crate::closed::Rims::rolls_to_end`]).
+    pub(crate) capped: bool,
     /// Row `PF4949`: the end face that alone cuts the round at the end the piece runs to
     /// (`crate::plan`'s `end_cut`): the piece runs on past the vertex as far as the run's kept
     /// rail did, its rolled-on rail leaving across that face. `None` elsewhere.
@@ -637,6 +640,28 @@ fn march_piece(
         [at.onto, kept]
     };
     let (edge_curve, edge_t) = curve_of(body, e)?;
+    // row PF8645: at an End at a smooth vertex the cap cuts the kept rail where it meets the
+    // End's plane, though the run's march past the vertex took it off its face further on (the
+    // bar beside a boss: 2.9 mm past the plane the side ends at the boss). The pin's rollover
+    // ends both rails on that plane, whatever the rest of the trace did
+    // (`Recovery::end_vertex`). A rail that leaves short of the plane is a free end's, below.
+    let past_cap = match (pick(&run.ends(), keep).get(at.end), edge_t.get(at.end)) {
+        (Some(&TraceEnd::Boundary { bracket }), Some(&t_v))
+            if at.capped && at.to == Toward::End =>
+        {
+            let dir = if at.end == 1 { 1.0 } else { -1.0 };
+            let span = [t_v, bracket[0]];
+            if (bracket[0] - t_v) * dir > 0.0
+                && let Some(EndPlane::At(t)) =
+                    kept_to_end_plane(body, run, keep, at.vertex, span, tol)
+            {
+                Some(t)
+            } else {
+                None
+            }
+        }
+        _ => None,
+    };
     let kept_end = pick(&run.ends(), keep).get(at.end).copied();
     // row PF5695: a run whose march ended where its led rail left its face (row PF5212: a
     // chamfer held from the edge, run on a smooth neighbour and measured over the edge's face,
@@ -646,6 +671,7 @@ fn march_piece(
     // ([`Run::led_cut`]).
     let cut = run.led_cut(swap, at.end);
     let limit = match at.to {
+        Toward::End if past_cap.is_some() => past_cap,
         // the run's rail on the shared face runs on to the join: the ball crosses there whole,
         // and the piece runs to the run's end, the join's section (row PF1001: at a turned joint
         // not the edge's end, but the section holding the next link's ball)
@@ -713,6 +739,8 @@ fn march_piece(
     let Some(limit) = limit else {
         return Ok(None);
     };
+    // a kept rail the End's cap cuts ends there, not where it left its face (row PF8645)
+    let free = free && past_cap.is_none();
     let join = (at.to == Toward::Join).then_some(at.vertex);
     let dir = if at.end == 1 { 1.0 } else { -1.0 };
     // row PF2076: a crossing at the run's own end, its seam ball (`Run::seam_cross`): the run
@@ -1132,6 +1160,30 @@ fn march_piece(
             return Ok(None);
         }
     }
+    // row PF8645: the rolled-on ball's own rail may stand short of the End's plane where the
+    // kept rail meets it (its foot leans back from the section on the foot's torus): the piece
+    // runs on until both rails are on the plane, as the pin's rollover ends them
+    // perf: eight sections (`CAP_LEAD`) more for every piece rolled on to such an End, and a
+    // section a step where its rail stands short
+    let limit = if at.capped && at.to == Toward::End && !free {
+        let Some(t) = both_on_end_plane(
+            body,
+            run,
+            &tracer.blend,
+            at,
+            swap,
+            first.uv(),
+            [start, limit, dir],
+            tol,
+            budget,
+        )?
+        else {
+            return Ok(None);
+        };
+        t
+    } else {
+        limit
+    };
     budget.charge(1)?;
     let k0 = if tracer.blend.held_along() {
         tracer.first_knot(&first, dir)
@@ -1166,7 +1218,11 @@ fn march_piece(
     // at a free end both rails leave their faces before the limit instead
     let left = leg.exits.iter().all(Option::is_some);
     // row PF1929: with `kept_may_leave` one rail of the two may leave, the kept one too
-    let kept_on = pick(&leg.exits, keep).is_none() || (kept_may_leave && !left);
+    // row PF8645: at a cap the kept rail may leave past the End's plane, which cuts it before
+    let capped_before = past_cap.is_some_and(|t| {
+        pick(&leg.exits, keep).is_some_and(|bracket| (bracket[0] - t) * dir >= 0.0)
+    });
+    let kept_on = pick(&leg.exits, keep).is_none() || (kept_may_leave && !left) || capped_before;
     // row PF5212: a rolled-on rail measured over the face it rolled off ends the leg at its
     // exit ([`super::Tracer::led_off`]): the piece is the part before it, and the roll-on
     // past that exit carries the kept rail on to the join
@@ -1188,7 +1244,7 @@ fn march_piece(
         None
     } else if exit.is_some() {
         Some(swap)
-    } else if pick(&leg.exits, keep).is_some() {
+    } else if pick(&leg.exits, keep).is_some() && !capped_before {
         Some(keep)
     } else {
         None
@@ -1448,7 +1504,16 @@ pub(crate) fn chained(
                             break;
                         }
                     }
-                    found
+                    // row PF8642: or that link's other rail rolls onto this run's kept face
+                    // before the join, as this one's onto the link's: the two pieces, on the
+                    // same two faces, meet there
+                    found.or_else(|| {
+                        runs.iter().enumerate().position(|(i, r)| {
+                            i != k
+                                && !first.pieces().meets(r.pieces())
+                                && meets_across(body, r, &m.run, at)
+                        })
+                    })
                 }
                 // row PF2075: round a closed chain of one edge the piece's link at the join
                 // is the run itself, past the edge's seam vertex; row PF2381: on the faces
@@ -1513,6 +1578,7 @@ pub(crate) fn chained(
             to: at.to,
             swing,
             beyond: None,
+            capped: false,
             cut: None,
             owed: l.owed_along(),
         };
@@ -1610,6 +1676,18 @@ fn leaves_before_join(body: &Brep, run: &Run, kept: FaceId, vertex: VertexId) ->
     let ends = run.ends();
     let at = |rail: usize| ends.get(rail).and_then(|r| r.get(e)).copied();
     at(j) == Some(TraceEnd::Join { vertex }) && matches!(at(1 - j), Some(TraceEnd::Boundary { .. }))
+}
+
+/// Row `PF8642`: whether the link `next` at the join of `at` rolls over toward it crosswise to
+/// the whole roll-on `piece`: its rail on `at.onto` runs on to the join, and its other rail
+/// leaves its face before the join, that face not the one the piece kept. The chain turns
+/// there by a slight kink, and each link's ball has rolled onto the other's face before the
+/// join (the drafted tray's chamfer: the straight rim's round is over the corner's chamfer
+/// there, the corner's over the straight wall), so the two pieces are on the same two faces and
+/// meet on the join's section, as [`meets_at`]'s two do (checked by `plan::unmet_pieces`).
+pub(crate) fn meets_across(body: &Brep, next: &Run, piece: &Run, at: Crossing) -> bool {
+    let kept = *pick(&piece.faces(), 1 - at.rail);
+    !next.faces().contains(&kept) && leaves_before_join(body, next, at.onto, at.vertex)
 }
 
 /// Row `PF4478`: whether the roll-on pieces `a` and `b` of two links meet at the join
@@ -1765,6 +1843,18 @@ enum EndPlane {
     Short,
 }
 
+/// The End's plane at the end `v` of `run`: a point of it and its normal out through `v` (the
+/// held plane, [`crate::corner::held_out`], else square to the edge); `None` where it is not
+/// read.
+fn end_plane_at(body: &Brep, run: &Run, v: VertexId) -> Option<(Point3, Vec3)> {
+    let point = body.vertex(v)?.point();
+    let out = match crate::corner::held_out(body, run, v)? {
+        Some(n) => n,
+        None => -crate::runout::leaving(body, run.sole(), v)?,
+    };
+    Some((point, out))
+}
+
 /// Row PF5308: where `run`'s rail on its kept face `keep`, run on past the vertex `v` to
 /// `reach`, first crosses the End's plane there: the plane through `v` the End's cap lies on
 /// (the held plane, [`crate::corner::held_out`], else square to the edge), read on the rail's
@@ -1785,17 +1875,75 @@ fn kept_to_end_plane(
     span: [f64; 2],
     tol: f64,
 ) -> Option<EndPlane> {
-    let point = body.vertex(v)?.point();
-    let out = match crate::corner::held_out(body, run, v)? {
-        Some(n) => n,
-        None => -crate::runout::leaving(body, run.sole(), v)?,
-    };
+    let (point, out) = end_plane_at(body, run, v)?;
     let s = run.blend().supports().get(keep)?;
     first_exit(
         |t| (s.shared().point(s.rail().point(t)) - point).dot(out),
         span,
         tol,
     )
+}
+
+/// The most steps [`both_on_end_plane`] takes: each covers the foot's rate along the spine of
+/// what is left, so a rate of a third reaches the tolerance from a ball's size in under 50.
+const CAP_STEPS: usize = 64;
+
+/// How many equal steps [`both_on_end_plane`] takes from the crossing to its first section, for
+/// each to start from a foot near its own.
+const CAP_LEAD: usize = 8;
+
+/// Row `PF8645`: the spine parameter, from `t` along `dir`, where the rail of `blend` on the
+/// face rolled onto (`swap`) is on the End's plane at the vertex of `at` too
+/// ([`kept_to_end_plane`]'s plane): `t` itself where its foot there is on the plane to `tol` or
+/// past it. Each step moves the station on by the foot's distance to the plane, which a foot
+/// that follows the spine no faster than it goes never oversteps by more than `tol`. `None`
+/// where a section has no ball before that, or the foot does not come to the plane.
+#[allow(clippy::too_many_arguments)]
+fn both_on_end_plane(
+    body: &Brep,
+    run: &Run,
+    blend: &Blend,
+    at: Crossing,
+    swap: usize,
+    mut seeds: [scx_num::vector2d::Point2; 2],
+    [start, mut t, dir]: [f64; 3],
+    tol: f64,
+    budget: &mut Budget,
+) -> Result<Option<f64>, TraceError> {
+    let Some((point, out)) = end_plane_at(body, run, at.vertex) else {
+        return Ok(None);
+    };
+    let speed = blend.spine().jet::<1>(t, Approach::Below).d[0].length();
+    if speed.is_nan() || speed <= 0.0 {
+        return Ok(None);
+    }
+    let mut from = start;
+    for step in 0..CAP_STEPS {
+        // the sections between the crossing and the first ask, each seeded by the one before
+        let ask = if step < CAP_LEAD {
+            from + (t - from) / (CAP_LEAD - step) as f64
+        } else {
+            t
+        };
+        budget.charge(1)?;
+        let Ok(station) = blend.station_from(ask, seeds) else {
+            return Ok(None);
+        };
+        seeds = station.uv();
+        from = ask;
+        if step + 1 < CAP_LEAD {
+            continue;
+        }
+        let short = -(*pick(&station.feet(), swap) - point).dot(out);
+        if short.is_nan() {
+            return Ok(None);
+        }
+        if short <= tol && step + 1 == CAP_LEAD || short <= 0.0 {
+            return Ok(Some(ask));
+        }
+        t = ask + dir * (short + tol) / speed;
+    }
+    Ok(None)
 }
 
 /// Row PF5347: the first point of `t_v..reach` where `side` (a rail's signed distance past
