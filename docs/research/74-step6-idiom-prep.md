@@ -16374,3 +16374,40 @@ scx-mass, scx-make and scx-offset: 1688 passed. `sampled-ledger`: 2 sites, 6 cas
 4. The junction tees' (`oblique-round`, `oblique-unequal-round`, `unequal-round`) far copies still
    refuse `blend_unbounded` (MR1s KNOWN).
 5. The `equal-round` far `trace_stalled`.
+
+## User attributes as built, the reading half (12-24, scx#420)
+
+`scx_step::attributes::read(&Exchange, &Limits)` returns a file's user attributes (CAx-IF recommended
+practices for user defined attributes 1.8) and lists what it does not return, with a reason. It is a
+reader of the parsed file, as `material`, `validation` and `pmi` are: it needs no body and cannot stop
+an import.
+
+- **Accounted for.** Every `GENERAL_PROPERTY_ASSOCIATION` ends as an attribute or as a `LeftOut`. In
+  the 17 NIST AP242 files that is 611: 367 attributes, 56 notes, 184 of one part past the limit
+  (stc_06 has 440 on one part) and 4 on a geometric set the writing program keeps for itself, which
+  section 6.3 of the practice tells other systems to ignore.
+- **A `PROPERTY_DEFINITION` alone** is an attribute only where it is named, on a part, and says one
+  text. The practice names the general property as what tells an attribute from other properties
+  (section 5.3), so a looser rule would return validation figures and shape properties. One that is
+  not an attribute by this rule, or has a name another reader looks for, is not listed either.
+- **A material** is left to `material::read` only where that gives all the property's values, which
+  the reader itself says (`material::given`). One on a face, in an aspect without a representation,
+  with a value that is neither a name nor a density, or with another name or density than the one
+  its target keeps stays an attribute. Aspects may share one long list of solids, so
+  `material::read` takes up to four items for each entity of the file from these lists; a material
+  past that is given as an attribute instead.
+- **Units.** Lengths and angles are in the kernel's millimetres and radians. Areas, volumes, masses
+  and times with a stated size are in mm², mm³, g and s. A unit without one, the item's own or its
+  context's, or with an SI prefix STEP does not define, is never taken for 1: the value stays as
+  written under the unit's name. A density comes as a ratio in `kilogram metre^-3`, as the files
+  state it. A value without a unit of its own is in its context's unit of the same quantity. An area
+  or a volume needs a unit of its kind there: none is made up from the context's length unit.
+- **Complex instances** read as the simple ones: each type's record holds only what that type
+  declares. All 405,112 simple instances of a type with supertypes in the 33 NIST files (AP203 and
+  AP242), written as complex ones, gave the same attributes, list and materials.
+- **Limits.** 256 attributes a part, those on its geometry and PMI among them, and 4,096 bytes a text.
+  An occurrence has its own 256. The bytes are of each text, as SolidCraft's reader has it, not of
+  the part. Over the file, shared values and items are read at most as often as it has entities, so
+  that 100 parts naming one list of 200 values do not give 20,000 attributes.
+- **Descriptions.** `Part` has the definition's (`description`, as before), the formation's and the
+  product's; the caller picks one.

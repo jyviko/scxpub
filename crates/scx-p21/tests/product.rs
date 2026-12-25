@@ -173,6 +173,7 @@ fn a_part() {
                 description: String::new(),
                 formation: Some(53),
                 revision: String::new(),
+                formation_description: String::new(),
                 product: Some(0),
                 shapes: vec![1],
             }],
@@ -691,7 +692,7 @@ fn pre_defined_colours() {
 #[test]
 fn names_with_escapes() {
     let mut t = String::from(BASE);
-    t += "#51=PRODUCT('P-\\X2\\00E9\\X0\\',' B\\X\\E4r ''7'' ','\\X2\\5706\\X0\\',(#52));\n#52=PRODUCT_CONTEXT('',#9,'mechanical');\n#53=PRODUCT_DEFINITION_FORMATION('','',#51);\n#50=PRODUCT_DEFINITION('d\\\\1',$,#53,#8);\n";
+    t += "#51=PRODUCT('P-\\X2\\00E9\\X0\\',' B\\X\\E4r ''7'' ','\\X2\\5706\\X0\\',(#52));\n#52=PRODUCT_CONTEXT('',#9,'mechanical');\n#53=PRODUCT_DEFINITION_FORMATION('','R\\X\\FCckl.',#51);\n#50=PRODUCT_DEFINITION('d\\\\1',$,#53,#8);\n";
     t += &product(70, "Child");
     t += "#600=NEXT_ASSEMBLY_USAGE_OCCURRENCE('NAUO1','Gr\\X\\FC\\X\\DFe:1','',#50,#70,'R\\X2\\00E9\\X0\\f');\n";
     let s = structure(&t);
@@ -707,9 +708,10 @@ fn names_with_escapes() {
     assert_eq!(
         (
             s.definitions[0].id.as_str(),
-            s.definitions[0].description.as_str()
+            s.definitions[0].description.as_str(),
+            s.definitions[0].formation_description.as_str()
         ),
-        ("d\\1", "")
+        ("d\\1", "", "R\u{fc}ckl.")
     );
     let o = &s.occurrences[0];
     assert_eq!(

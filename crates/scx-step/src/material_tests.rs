@@ -255,6 +255,40 @@ fn a_density_per_a_length_of_unknown_size_is_not_read() {
     }
 }
 
+/// Units that are simple instances, with the dimensions first and no type that says what they
+/// measure: 7850 kg/m³ is 7.85 g/cm³ all the same, and 4.5 pounds of 100 g per cubic centimetre,
+/// itself a conversion of ten millimetres, is 450 g/cm³. A metre in the place of the mass is no
+/// density. Not in the pin, whose units are complex.
+#[test]
+fn a_density_in_simple_units_is_read() {
+    let per = |mass: &str, length: &str| {
+        format!(
+            "#60=DERIVED_UNIT((#61,#62));\n#61=DERIVED_UNIT_ELEMENT({mass},1.);\n#62=DERIVED_UNIT_ELEMENT({length},-3.);\n\
+             #70=SI_UNIT(*,.KILO.,.GRAM.);\n#71=SI_UNIT(*,$,.METRE.);\n#72=SI_UNIT(*,.MILLI.,.METRE.);\n\
+             #73=DIMENSIONAL_EXPONENTS(0.,0.,0.,0.,0.,0.,0.);\n\
+             #74=MASS_MEASURE_WITH_UNIT(MASS_MEASURE(0.1),#70);\n#75=CONVERSION_BASED_UNIT(#73,'POUND',#74);\n\
+             #76=LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(10.),#72);\n#77=CONVERSION_BASED_UNIT(#73,'CM',#76);\n"
+        )
+    };
+    let cases = [
+        ("7850.", per("#70", "#71"), Some(7.85)),
+        ("4.5", per("#75", "#77"), Some(450.0)),
+        ("7850.", per("#71", "#71"), None),
+    ];
+    for (value, units, density) in cases {
+        let ex = part(&(material(100, "#12", "Steel", "Steel", value, "#60") + &units));
+        assert_eq!(
+            read(&ex),
+            vec![Stated {
+                target: Target::Definition(12),
+                name: Some("Steel".into()),
+                density
+            }],
+            "{units}"
+        );
+    }
+}
+
 /// Two statements for one part, Brass (#200..) before Steel (#100..) in the file: the first is
 /// the lowest id, over all DATA sections as one (the pin's exchange is one map), so Steel's
 /// links #103 and #107 win over Brass's #203 and #207 whether a second DATA section starts
@@ -275,5 +309,25 @@ fn a_material_stated_twice_is_the_lowest_ids_in_one_section_or_two() {
             }],
             "{between}"
         );
+    }
+}
+
+/// A name in a complex instance is the description or, where that is blank, the id, which is in the
+/// record of the supertype.
+#[test]
+fn a_complex_name_is_the_description_or_else_the_id() {
+    for (description, name) in [("Brass", "Brass"), (" ", "CW614N")] {
+        let ex = part(&format!(
+            "#100=PROPERTY_DEFINITION('material property','material name',#12);\n\
+             #101=( DESCRIPTIVE_REPRESENTATION_ITEM('{description}') REPRESENTATION_ITEM('CW614N') );\n\
+             #102=REPRESENTATION('material name',(#101),#5);\n\
+             #103=PROPERTY_DEFINITION_REPRESENTATION(#100,#102);\n"
+        ));
+        let stated = Stated {
+            target: Target::Definition(12),
+            name: Some(name.to_owned()),
+            density: None,
+        };
+        assert_eq!(read(&ex), vec![stated]);
     }
 }

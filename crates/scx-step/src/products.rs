@@ -54,8 +54,13 @@ pub struct Part {
     pub id: String,
     /// The `PRODUCT`'s name.
     pub name: String,
-    /// The definition's description.
+    /// The `PRODUCT_DEFINITION`'s description (empty: none). A file may describe a part on any
+    /// of its three entities, so each is given as the file has it and the caller chooses.
     pub description: String,
+    /// The `PRODUCT_DEFINITION_FORMATION`'s description (empty: none).
+    pub formation_description: String,
+    /// The `PRODUCT`'s description (empty: none).
+    pub product_description: String,
     /// The `PRODUCT`'s id, its part number as the file gives it (empty: none).
     pub part_number: String,
     /// The `PRODUCT_DEFINITION_FORMATION`'s id, its revision as the file gives it (empty: none).
@@ -485,6 +490,8 @@ fn part(ps: &ProductStructure, d: &Definition) -> Part {
         id: d.id.clone(),
         name,
         description: d.description.clone(),
+        formation_description: d.formation_description.clone(),
+        product_description: product.map_or_else(String::new, |p| p.description.clone()),
         part_number: product.map_or_else(String::new, |p| p.id.clone()),
         revision: d.revision.clone(),
         external_files: Vec::new(),
