@@ -1215,7 +1215,7 @@ fn plain_end(body: &Brep, e: EdgeId, others: &[EdgeId]) -> Option<(FaceId, [Face
 /// cap's spoke runs across the support itself, and [`proved`] asks the continuation like any
 /// face. An end face whose wall is the split one is no such end: the ledge's line would lie on
 /// the continuation, where the round's rail does not run.
-fn ledge_sides(
+pub(crate) fn ledge_sides(
     body: &Brep,
     v: VertexId,
     e: EdgeId,
@@ -1267,11 +1267,11 @@ fn ledge_sides(
 
 /// One side of a ledge's end ([`ledge_sides`]).
 #[derive(Debug, Clone, Copy)]
-struct Side {
+pub(crate) struct Side {
     /// The round's support.
-    support: FaceId,
+    pub(crate) support: FaceId,
     /// The face that meets the end face at the vertex: the support, or the face that carries it on.
-    on: FaceId,
+    pub(crate) on: FaceId,
 }
 
 /// The face, none of `on`, that the two edges `others` both bound, each beside another of `on`.
@@ -1457,7 +1457,8 @@ pub(crate) enum Ledge {
     /// where `P` leans off the plane square to it: no cap is built on such a plane yet.
     Turns,
     /// The end is of the class at a vertex where a support is split ([`ledge_sides`]), and the round
-    /// was asked to follow `F` ([`follows_past_split`]).
+    /// was asked to follow `F`, or the blend is a chamfer, which always does
+    /// ([`follows_past_split`]).
     Follows,
     /// The end's topology is of the class, but the reads of `F` neither prove nor rule out
     /// its geometry (an inversion not found, a cone not proved within the pieces' limit, or no
@@ -1566,8 +1567,9 @@ fn tangent_class(
     }
     let out = -leave;
     // a chamfer's class is the level one alone (row PF6133), under either choice: that choice is a
-    // round's (Brett D120). Any other chamfer ends on `F` carried on, as solidcore's does
-    // (nor does it end so where a support is split at the vertex, row PF7373)
+    // round's (Brett D120). Any other chamfer ends on `F` carried on, as solidcore's does; where a
+    // support is split at the vertex that is said ([`Ledge::Follows`]), so that no flat cap closes
+    // the crowded end in its place (row PF7884)
     let chamfer = plan.chamfered(e);
     let is_level = |y: EdgeId| {
         body.edge(y).is_some_and(|g| {
@@ -1576,8 +1578,9 @@ fn tangent_class(
                 && leaving(body, y, v).is_some_and(|d| d.dot(out).abs() <= corner::FLUSH)
         })
     };
-    if chamfer && (sides.iter().any(|s| s.on != s.support) || !others.iter().any(|&y| is_level(y)))
-    {
+    let level = others.iter().any(|&y| is_level(y));
+    let split = sides.iter().any(|s| s.on != s.support);
+    if chamfer && level == split {
         return Ok(Ledge::Not);
     }
     // the wall `W`: the support past which `F` lies, on its open side. The other support's edge on
@@ -1610,6 +1613,9 @@ fn tangent_class(
         };
         if junction == trace || leaving(body, trace, v).is_none_or(|d| d.dot(open) <= ALONG) {
             continue;
+        }
+        if chamfer && split {
+            return Ok(Ledge::Follows);
         }
         // a chamfer's side edge leaves the vertex square to the edge
         let side = (junction, open, !chamfer || is_level(junction));

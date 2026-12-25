@@ -426,7 +426,7 @@ fn a_chamfer_above_a_tilted_nose_ends_on_its_near_side() {
             let e = blended(&b, &[[0.0, 30.0, 100.0]], true, d, proofs)
                 .map(|o| vol(&b) - vol(&o))
                 .expect_err("an end past the nose");
-            assert_eq!(e.kind(), ErrorKind::Unsupported, "nose, chamfer {d}: {e}");
+            assert_eq!(e.kind(), ErrorKind::Refused, "nose, chamfer {d}: {e}");
         }
     }
 }

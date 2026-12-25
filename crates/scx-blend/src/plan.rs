@@ -4460,7 +4460,16 @@ fn plan_body(
                     // or crease reaches past a face that only touches its support
                     let mut pasts = Vec::with_capacity(ls.len());
                     for l in &ls {
-                        let v = ev.get(l.end()).copied().filter(|_| !l.smooth());
+                        let at = ev.get(l.end()).copied();
+                        // rows PF7673, PF7884: one past the end face's surface where the rail's
+                        // support is split at the vertex runs out on that surface
+                        if let Some(v) = at
+                            && past_split(body, asks, run, l, v, budget, stop)?
+                        {
+                            pasts.push(Some(Past::Split));
+                            continue;
+                        }
+                        let v = at.filter(|_| !l.smooth());
                         // rows PF7421, PF7728: one behind a cylinder whose arc turned back runs
                         // out at its near side, whichever face it leaves onto
                         let behind = match v {
@@ -4491,7 +4500,7 @@ fn plan_body(
                         };
                         let (at_face, exit) = match past {
                             Past::EndFace(exit) => (true, exit),
-                            Past::Seam => (false, None),
+                            Past::Seam | Past::Split => (false, None),
                             Past::Turned(end, side) => {
                                 if let Some(&v) = ev.get(l.end()) {
                                     turned.push((v, end, side));
@@ -7360,6 +7369,75 @@ enum Past {
     /// On the far side of a cylinder whose arc turned back ([`crate::runout::turned_away`], row
     /// `PF7421`): the rail runs out there instead. The end face and its side edge there.
     Turned(FaceId, EdgeId),
+    /// Past the end face's surface carried on, on a support split at the vertex ([`past_split`]).
+    Split,
+}
+
+/// Rows `PF7673`, `PF7884`: whether leave `l` of `run` lies past the end face `F` at the edge's end
+/// `v` where the rail's support is split at the vertex, the face past the split carrying it on
+/// ([`crate::free_cap::ledge_sides`]: a block's end and a log's end disc on one plane, left two
+/// faces). `F` meets the continuation, not the support, so the rail runs on over the support beside
+/// `F`, and leaves it wherever that face happens to stop. The end is `F`'s surface carried on
+/// ([`crate::runout::end_shape`]): where the rail crosses it before it leaves, the leave is behind
+/// the end, whether or not the trace got so far.
+///
+/// # Errors
+///
+/// The budget's and the stop's; a crossing not read is none, and the leave stays.
+fn past_split(
+    body: &Brep,
+    asks: &[BlendAsk],
+    run: &Run,
+    l: &Leave,
+    v: VertexId,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, PlanError> {
+    let (Some(edge), Some(vertex)) = (body.edge(run.sole()), body.vertex(v)) else {
+        return Ok(false);
+    };
+    let EdgeShape::Curve { interval, .. } = edge.shape() else {
+        return Ok(false);
+    };
+    // past the vertex along the spine; the rail's last parameter on its face
+    let [lo, hi] = l.t();
+    let (past, inside) = match l.end() {
+        0 => (hi < interval.min(), hi),
+        _ => (lo > interval.max(), lo),
+    };
+    if !past {
+        return Ok(false);
+    }
+    let others: Vec<EdgeId> = vertex
+        .edges()
+        .map(scx_brep::Edge::id)
+        .filter(|&x| !run.covers(x))
+        .collect();
+    let asked = |x: &EdgeId| asks.iter().any(|a| a.edges.contains(x));
+    if others.len() != 3 || others.iter().any(asked) {
+        return Ok(false);
+    }
+    let sides = crate::free_cap::ledge_sides(body, v, run.sole(), &others, budget, stop);
+    let (end, sides) = match sides {
+        Ok(Some(found)) => found,
+        Err(scx_surface::SurfaceError::Exhausted(x)) => return Err(PlanError::Exhausted(x)),
+        Err(scx_surface::SurfaceError::Stopped) => return Err(PlanError::Stopped),
+        Ok(None) | Err(_) => return Ok(false),
+    };
+    let support = run.faces().get(l.rail()).copied();
+    if !sides
+        .iter()
+        .any(|s| s.on != s.support && Some(s.support) == support)
+    {
+        return Ok(false);
+    }
+    let span = [interval.mid(), inside];
+    match crate::runout::end_surface_crossing(run, l.rail(), body, end, span, budget, stop) {
+        Ok(found) => Ok(found.is_some()),
+        Err(crate::runout::Missed::Exhausted(x)) => Err(PlanError::Exhausted(x)),
+        Err(crate::runout::Missed::Stopped) => Err(PlanError::Stopped),
+        Err(_) => Ok(false),
+    }
 }
 
 /// Row `PF1160` (tangency-labs/solidcraft#17715, the pin's

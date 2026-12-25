@@ -1584,7 +1584,7 @@ fn a_followed_end_under_a_slanted_wall_is_said() {
 
 /// A block on a log with every face a net, stored so after they are joined or before: the round
 /// ends on the log's tangent plane at every size, as on the solids, or on the log where that is the pick
-/// (row PF7373). Joined before, the
+/// (rows PF7373, PF7673), and a chamfer on the log (row PF7884). Joined before, the
 /// log's face is part of a longer net; joined after, the block's end and the log's are two faces
 /// on one plane and the round ends where they part.
 #[test]
@@ -1633,13 +1633,14 @@ fn a_block_and_log_of_nets_end_as_the_solids_do() {
                 for (read, set) in [(true, Settings::new()), (false, twin_settings())] {
                     let out = round_edge(set, &b, e, r, law);
                     // refused by name, never a flat end or the other one: a wide round that
-                    // follows (row PF7673)
+                    // follows, on the body joined first
                     // at 16 on the joined body's nets the end's cut leaves a face whose loop is off its
                     // edge, and the draft is refused as no body
-                    if r > 3.0
+                    if faces == 6
+                        && r > 3.0
                         && law == SurfaceExtension::Follow
                         && matches!(&out, Err(e) if e.kind() == ErrorKind::Unsupported
-                            || faces == 6 && r > 9.0 && e.kind() == ErrorKind::Defect)
+                            || r > 9.0 && e.kind() == ErrorKind::Defect)
                     {
                         continue;
                     }
@@ -1648,6 +1649,38 @@ fn a_block_and_log_of_nets_end_as_the_solids_do() {
                             .map(|m| format!("{what} r {r} {law:?}, read {read}: {m}")),
                     );
                 }
+            }
+        }
+        // a chamfer ends on the log under either choice, however far its rail's trace runs past the
+        // vertex: from 6 up it reached the block's lower edge, and the end was a flat one, 848.371365
+        // taken at 9 for 866.708520 (row PF7884)
+        for d in [5.0, 6.0, 9.0, 16.0] {
+            let n = 20_000;
+            let want: f64 = (0..n)
+                .map(|i| {
+                    let u = d * (f64::from(i) + 0.5) / f64::from(n);
+                    (d - u) * (40.0 - (400.0 - (u - 10.0).powi(2)).sqrt()) * d / f64::from(n)
+                })
+                .sum();
+            for (read, proofs, law) in [
+                (true, Proofs::Prove, SurfaceExtension::Tangent),
+                (false, Proofs::Sample, SurfaceExtension::Follow),
+            ] {
+                let set = if read {
+                    Settings::new()
+                } else {
+                    twin_settings()
+                };
+                let out = chamfer_edge(&set.with_proofs(proofs), &b, e, d, law);
+                // at 16 on the joined body's nets, refused as the round there is
+                if faces == 6 && d > 9.0 && matches!(&out, Err(e) if e.kind() == ErrorKind::Defect)
+                {
+                    continue;
+                }
+                off.extend(
+                    against(&b, out, want)
+                        .map(|m| format!("{what} chamfer {d} {law:?}, read {read}: {m}")),
+                );
             }
         }
     }
