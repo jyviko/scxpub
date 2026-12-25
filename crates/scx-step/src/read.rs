@@ -526,30 +526,32 @@ pub(crate) fn read_with(
     }
     // Those of the bodies came first, whatever their representations.
     assumed.sort_by_key(|a: &AssumedUnits| a.representation);
-    let (alternatives, marks) = shapes::alternatives(ex, products);
-    let of_bodies = BTreeMap::new();
+    let (marked, marks) = shapes::alternatives(ex, products);
+    let plain = products::plain_links(products);
+    let alternatives = shapes::kept_apart(products, &plain, marked);
     let (mut tree, left_out) = products::tree(
         products,
+        &plain,
         &lengths,
-        of_bodies,
+        BTreeMap::new(),
         &read_in,
         &mut holders,
-        alternatives,
+        &alternatives,
     )?;
-    if let Some(without) = &without {
+    let uncounted = tree.old_places == products::OldPlaces::Unknown;
+    if without.is_some() || !alternatives.is_empty() || uncounted {
+        // perf: a second walk of the bodies, for a file with layers or alternatives, with so many
+        // meshes that the first ended at its limit of items looked at, or with an item listed twice
+        // in one representation.
         // A body a part lists is read in that part's representation, wherever it is placed. Only
         // the bodies' places are asked for here.
         let of_bodies = own.iter().filter_map(|(b, &r)| Some((*b, entity(r)?)));
-        let (alternatives, _) = shapes::alternatives(ex, &whole);
-        let (was, _) = products::tree(
-            &whole,
-            &lengths,
-            of_bodies.collect(),
-            &BTreeMap::new(),
-            &mut tessellated::Holders::default(),
-            alternatives,
-        )?;
-        products::number_as(&mut tree, was);
+        let was = products::old_tree(&whole, &lengths, of_bodies.collect())?;
+        let is_alternative =
+            |d, rep| shapes::is_alternative(products, &plain, &alternatives, d, rep);
+        products::number_as(&mut tree, was, &lengths, is_alternative);
+    }
+    if let Some(without) = &without {
         warnings.push(without.warning.clone());
     }
     warnings.extend(left_out);

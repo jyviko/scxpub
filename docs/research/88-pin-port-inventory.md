@@ -166228,7 +166228,8 @@ at a wall's line (fillets 25210 #2) 12.447 and 12.435 G, the pin 11.835; one wit
 - The layers hang on the records an assembly is built of, so an import took them for parts. They are left out of the product tree
   (`composite/parts.rs`), their bodies are `Imported::layers` / `Import::layers`, and `ImportWarning::PliesNotParts` names tables,
   definitions and bodies. A layer that is also a component of a part, or that a table only listed uses, stays a part.
-- **Numbers.** `ImportedBody::number`, `Built::number` and `PlacedBody::number` are a body's place as it was with the layers among the others;
+- **Numbers.** `ImportedBody::number`, `Built::number` and `PlacedBody::number` are a body's place as it was with the layers among the others (the placed ones with the
+  alternatives among them too, PF9229 below);
   `Imported::numbered` and `Import::all_built` find by it. The next lists of this kind (construction geometry) share the one counter.
 - Tables under the names before AP209 edition 2 and smeared materials are listed, not read; their layers stay parts.
 - What the reader takes or names itself is not named as unused content (`Parted::taken`): the import runs the reader's own walk with no geometry
@@ -167029,3 +167030,27 @@ modes, rounded 0.5 `EdgeEndOffVertex` under Prove; at -0.01 degrees the chamfer 
   0.001 degrees, where every blend is refused `NotSolid`; scx builds them.
 - Test: scx-blend `closed_traced_rim::a_mouth_whose_holes_seam_is_a_hair_beside_the_section_is_blended_as_elsewhere`, and `an_end_is_beside_only_a_seam_its_closed_rail_crosses` and `an_ordinary_cut_takes_the_vertex_within_reach` in `insert.rs`.
 - sampled: none new. retries: none. slow-downs: one crossing solve for a closed rail whose end is between the zone and the reach off the seam, refused before.
+### PF9229 as built (12-25)
+
+**A placed body's number is its old place with the alternatives counted too.** Since PR #487 the bodies of alternative shapes are no longer in `ProductTree::placed`, so a place a program saved from that list could
+be another body's. `PlacedBody::number` counted the layers of composite parts in and put the alternatives past the end. Now one number has both.
+
+- **The rule.** For a file with layers or with alternatives that are kept apart, the tree is walked a second time with every layer a part and every shape a main one. That is the old list (release a141f51a92): in an instance
+  the representations of all its shapes in one list by id, each walked depth first through its mapped items, a body met again by the same mapped items counted once. `products::number_as` gives each entry its place there.
+  Sorting `placed` and `alternatives` by instance and representation is not that order: a mapped body's `representation` is the inner one.
+- **A body in two shapes** had one place. The main shape's entry has the number, before the first alternative's; where they list it in different length units, the entry of the old size has it. The other has a number past the end.
+- **`ProductTree::old_places`** (new, `OldPlaces::Counted`) is how long the old list was: numbers from it on are no old places. A program that went on counting its loose meshes after `placed` counts them from there.
+- **`placed_layers`** has every place an instance had and has in neither list now: the layers' and, new, the bodies of an alternative that a mapped item once copied with the shape it maps, and those a limit
+  keeps the walk from now. Their `shape` is now a place in `ProductTree::shapes`; before it was one in the list of the second walk, which is not given out.
+- **A place can be gone:** that of an instance the tree no longer has (a layer's product; a part whose main shape is only there to be copied, which its alternative, or the uses of layers in the file, once kept a part). No other body has its number.
+- **Limits.** The old list held `MAX_PLACED` bodies for all shapes together and counted a body met again; `old_places` ends where it ended, also in a file with neither layers nor alternatives. At `MAX_VISITS` the old walk still
+  placed what the representations it was in list themselves; the walk does so again, for bodies and meshes. It lost those since the limit of items looked at came in, and the numbers after them would have moved. That limit
+  (`MAX_LOOKED_AT`) the old walk did not have. A walk that ends at it, for its meshes say, is followed by one of the bodies alone, also in a file with neither layers nor alternatives. Where that one ends at it
+  too, the length is `OldPlaces::Unknown`: the places found are right, the other bodies have numbers from `MAX_PLACED` on, and nothing counted on after the old list can be found by its place.
+- `ImportedBody::number`, `Built::number`, `Imported::numbered` and `Import::all_built`: no change. Alternatives never left `Imported::bodies`, so those numbers are the old places already.
+- pin (d917cbe37f): no code for the mark or for layers, so nothing to number (searched for PF8841 and PF8669, not run again).
+- Tests: `scx-step/tests/composite/numbers.rs`, the old lists recorded from a141f51a92, and `products.rs` for a count that ends at its limit. Beside them, 6000 files made at random (parts, assemblies, alternatives,
+  relations, copies, loops of copies, two units, a quarter of them with a laminate) read by both releases: 49 are refused by both alike, and in the 5951 others every old place found has the body it had, `old_places` is the
+  length of the old list and `bodies` is the same. In 354 of them some places are gone, each of a part that has no instance now, in files without an assembly.
+- **An item listed twice** in one representation (a set, so the standard forbids it) was walked twice for the old list's limits. The count walks it so; a file with such an item has the second walk too. 1500 more random files, with items listed twice: 11 refused by both releases, 1489 agree.
+- sampled: none. retries: none. slow-downs: a second walk of the placed bodies, without meshes, for a file with alternatives or one that ends at `MAX_LOOKED_AT` (one with layers had it already).

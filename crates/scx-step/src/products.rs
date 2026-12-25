@@ -24,6 +24,7 @@
 //! [`MAX_PLACED_MESHES`](tessellated::MAX_PLACED_MESHES). Each is an [`ImportWarning`]; the
 //! bodies and meshes the file lists are still read, placed or not.
 
+use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
@@ -190,10 +191,37 @@ pub struct PlacedBody {
     pub mapped_by: Vec<u64>,
     /// Where it is.
     pub world: World,
-    /// Its place in [`ProductTree::placed`] as it would be with the bodies of
-    /// [`ProductTree::placed_layers`] among the others, as they once were; past all of those
-    /// for one that was not placed then, and for those of [`ProductTree::alternatives`].
+    /// Its place in [`ProductTree::placed`] as that list once was: with the bodies of
+    /// [`ProductTree::alternatives`] and [`ProductTree::placed_layers`] among the others, by
+    /// instance, then by representation of all its shapes. A place saved from that list is found
+    /// by looking for this number in the three.
+    ///
+    /// A body that the main shape and an alternative list, or two alternatives, had one place:
+    /// the first of them here has its number, the main shape's before the others, where the two
+    /// list it in one length unit; else the one of the unit it was placed in. A body that had no
+    /// place has a number past them ([`ProductTree::old_places`]), so no two of a file have the same.
     pub number: usize,
+}
+
+/// How long the list was that [`PlacedBody::number`] gives the places of
+/// ([`ProductTree::old_places`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OldPlaces {
+    /// It had this many places: the numbers below it are places of that list, those from it on
+    /// are not.
+    Counted(usize),
+    /// The walk that counts them ended at its limit of items looked at, which the old one did not
+    /// have. A body here with a number below [`MAX_PLACED`] has that place, and one that the count
+    /// did not come to has a number from there on. Which other places there were is not known: a
+    /// saved one that no body here has can be that of a body left out, and what a program counted
+    /// on after the list is not to be found by its place.
+    Unknown,
+}
+
+impl Default for OldPlaces {
+    fn default() -> Self {
+        Self::Counted(0)
+    }
 }
 
 /// The product structure of a file: its parts, the assembly expanded into instances, and every
@@ -220,12 +248,23 @@ pub struct ProductTree {
     /// the file gives both exactly and as a mesh is in both. An item is not placed where a
     /// solid, shell, wire or set of the same shape that has it is.
     pub meshes: Vec<PlacedMesh>,
-    /// The shapes these are from, in the order met.
+    /// The shapes these are from, in the order met, then those only
+    /// [`ProductTree::placed_layers`] are from.
     pub shapes: Vec<PartShape>,
-    /// The bodies of the layers of composite parts that a plain relationship says are of an
-    /// instance's shape, by which they were bodies of it once: their placements, in the same
-    /// order.
+    /// The placements an instance once had and has no more, in the order of their numbers
+    /// ([`PlacedBody::number`]): of the layers of composite parts that a plain relationship says
+    /// are of its shape, and of what a mapped item copied of an alternative beside the shape it
+    /// maps. They are no bodies of the part; a place saved then is found by them.
     pub placed_layers: Vec<PlacedBody>,
+    /// How many places [`ProductTree::placed`] had when it held all of these
+    /// ([`PlacedBody::number`]). A place none of the lists has is that of an instance the file no
+    /// longer gives: a layer's, or that of a part whose main shape is only there to be copied by
+    /// others.
+    ///
+    /// That list ended at [`MAX_PLACED`] too, for all shapes together and with a body that two
+    /// representations of one shape list counted twice, so this can be less than the length of
+    /// `placed` in a file with one list too.
+    pub old_places: OldPlaces,
 }
 
 impl ProductTree {
@@ -266,14 +305,66 @@ pub(crate) struct Lengths {
 /// instance placed through another representation with a different length unit is scaled by the
 /// ratio. `holders` tells which of the meshes are items that a solid or set placed with them
 /// has. `read_in` has the representation of each body that is read in another than the first.
-/// The shapes in `alternatives` are kept apart from the parts' main ones.
-pub(crate) fn tree<'a>(
+/// The shapes in `alternatives` ([`shapes::kept_apart`]) are kept apart from the parts' main
+/// ones; with none, every shape is a main one. `plain` has the
+/// [`plain_links`] of `ps`.
+pub(crate) fn tree(
+    ps: &ProductStructure,
+    plain: &[Vec<usize>],
+    lengths: &Lengths,
+    read_in: BTreeMap<u64, u64>,
+    meshes: &BTreeMap<u64, u64>,
+    holders: &mut Holders,
+    alternatives: &Alternatives,
+) -> Result<(ProductTree, Vec<ImportWarning>)> {
+    let (look_at, once) = (MAX_LOOKED_AT, false);
+    tree_within(
+        ps,
+        plain,
+        lengths,
+        read_in,
+        meshes,
+        holders,
+        alternatives,
+        look_at,
+        once,
+    )
+}
+
+/// The tree in which a file's bodies have their old places ([`number_as`]): `whole` with all its
+/// shapes main ones, no meshes, and an item that a representation lists twice walked twice, as it
+/// once was.
+pub(crate) fn old_tree(
+    whole: &ProductStructure,
+    lengths: &Lengths,
+    read_in: BTreeMap<u64, u64>,
+) -> Result<ProductTree> {
+    let (tree, _) = tree_within(
+        whole,
+        &plain_links(whole),
+        lengths,
+        read_in,
+        &BTreeMap::new(),
+        &mut Holders::default(),
+        &Alternatives::new(),
+        MAX_LOOKED_AT,
+        true,
+    )?;
+    Ok(tree)
+}
+
+/// [`tree`], with `look_at` for [`MAX_LOOKED_AT`]; or [`old_tree`], where `once`.
+#[allow(clippy::too_many_arguments)]
+fn tree_within<'a>(
     ps: &'a ProductStructure,
+    plain: &[Vec<usize>],
     lengths: &Lengths,
     mut read_in: BTreeMap<u64, u64>,
     meshes: &BTreeMap<u64, u64>,
     holders: &mut Holders,
-    alternatives: Alternatives,
+    alternatives: &Alternatives,
+    look_at: usize,
+    once: bool,
 ) -> Result<(ProductTree, Vec<ImportWarning>)> {
     let expanded = ps.instances();
     let nodes = expanded.nodes;
@@ -292,7 +383,11 @@ pub(crate) fn tree<'a>(
             .collect(),
         visits: 0,
         looked_at: 0,
+        look_at,
+        uncounted: false,
         full: false,
+        again: 0,
+        ended: None,
         no_bodies: [false; 2],
         no_meshes: meshes.is_empty(),
         left_out: BTreeMap::new(),
@@ -306,8 +401,6 @@ pub(crate) fn tree<'a>(
         had: None,
         known: BTreeMap::new(),
     };
-    let plain = plain_links(ps);
-    let alternatives = &shapes::kept_apart(ps, &plain, alternatives);
     for rep in &ps.representations {
         for item in &rep.items {
             if matches!(item.kind, ItemKind::Body(_)) {
@@ -320,15 +413,21 @@ pub(crate) fn tree<'a>(
         ItemKind::Body(_) | ItemKind::Mapped { .. } | ItemKind::Unread(_) => true,
         _ => meshes.contains_key(&item.entity),
     };
-    let items = |items: &'a [Item]| {
+    let mut items = |items: &'a [Item]| {
         let mut seen = BTreeSet::new();
         let walked = items.iter().filter(walked);
-        walked.filter(|item| seen.insert(item.entity)).collect()
+        let first = walked.filter(|item| {
+            let first = once || seen.insert(item.entity);
+            // The old list counted these again for its limits.
+            reach.uncounted |= !first && !meshes.contains_key(&item.entity);
+            first
+        });
+        first.collect()
     };
     let items = ps.representations.iter().map(|r| items(&r.items)).collect();
     let walk = Walk {
         ps,
-        apart: shapes::apart(ps, &plain, alternatives),
+        apart: shapes::apart(ps, plain, alternatives),
         plain,
         lengths,
         read_in,
@@ -377,7 +476,8 @@ pub(crate) fn tree<'a>(
             _ => World::Placed(Affine::IDENTITY),
         };
         let instance = instances.len();
-        let all = shapes::given(ps, definition, &walk.plain, alternatives);
+        reach.again = 0;
+        let all = shapes::given(ps, definition, plain, alternatives);
         for same in all.chunk_by(|a, b| a.shape() == b.shape()) {
             // One shape written in several representations lists its body in each: one
             // placement. An alternative has its own, whatever the main shape has.
@@ -427,6 +527,11 @@ pub(crate) fn tree<'a>(
         ProductTree {
             parts,
             instances,
+            old_places: if reach.uncounted {
+                OldPlaces::Unknown
+            } else {
+                OldPlaces::Counted(reach.ended.unwrap_or(placed.len()))
+            },
             placed,
             placed_layers: Vec::new(),
             alternatives: others,
@@ -502,9 +607,16 @@ pub(crate) fn plain_links(ps: &ProductStructure) -> Vec<Vec<usize>> {
     plain
 }
 
-/// Numbers the bodies `tree` places as `whole` does, the tree of the same file with the layers of
-/// its composite parts for parts, and adds those only `whole` places in one of its instances.
-pub(crate) fn number_as(tree: &mut ProductTree, whole: ProductTree) {
+/// Numbers the bodies `tree` places by their places in `whole` ([`PlacedBody::number`]), and adds
+/// those only `whole` places in one of its instances. `whole` is what [`old_tree`] gives of the
+/// file with the layers of its composite parts for parts. `lengths` is what both were made with;
+/// `alternative` says whether a representation is of an alternative of a definition (entity ids).
+pub(crate) fn number_as(
+    tree: &mut ProductTree,
+    whole: ProductTree,
+    lengths: &Lengths,
+    alternative: impl Fn(u64, u64) -> bool,
+) {
     let definition = |t: &ProductTree, part: usize| t.parts.get(part).map(|p| p.definition);
     // Each instance of `whole` by its part, the occurrence that places it and its parent.
     let mut of: BTreeMap<_, usize> = BTreeMap::new();
@@ -528,36 +640,84 @@ pub(crate) fn number_as(tree: &mut ProductTree, whole: ProductTree) {
         }
         then.push(same);
     }
-    let mut past = whole.placed.len();
+    tree.old_places = whole.old_places;
+    // What was placed before a limit has its old place all the same.
+    let mut past = match whole.old_places {
+        OldPlaces::Counted(places) => places,
+        OldPlaces::Unknown => MAX_PLACED,
+    };
     let mut before: BTreeMap<(usize, u64, Vec<u64>), PlacedBody> = BTreeMap::new();
-    for mut p in whole.placed {
+    for mut p in whole.placed.into_iter().take(past) {
         if let Some(&instance) = now.get(&p.instance) {
             p.instance = instance;
             before.insert((instance, p.body, p.mapped_by.clone()), p);
         }
     }
-    for p in &mut tree.placed {
-        let was = before.remove(&(p.instance, p.body, p.mapped_by.clone()));
-        p.number = was.map_or(past, |w| w.number);
-        past += usize::from(p.number == past);
+    // By one instance and the same mapped items a body is in one place, and as large in each of
+    // the representations of one unit.
+    let unit = |rep: u64| -> Unit {
+        let mm = lengths.bodies.get(&rep)?.as_ref().ok()?;
+        Some(mm.to_bits())
+    };
+    for p in tree.placed.iter_mut().chain(&mut tree.alternatives) {
+        p.number = match before.entry((p.instance, p.body, p.mapped_by.clone())) {
+            Entry::Occupied(was)
+                if same_unit(unit(was.get().representation), unit(p.representation)) =>
+            {
+                was.remove().number
+            }
+            _ => {
+                past += 1;
+                past - 1
+            }
+        };
     }
-    for p in &mut tree.alternatives {
-        p.number = past;
-        past += 1;
+    let mut left: Vec<PlacedBody> = before.into_values().collect();
+    left.sort_by_key(|p| p.number);
+    // Their shapes are places in the list of `whole` still.
+    let met = tree.shapes.iter().enumerate();
+    let mut at: BTreeMap<(usize, u64), usize> = met
+        .map(|(at, s)| ((s.part, s.representation), at))
+        .collect();
+    for p in &mut left {
+        let part = tree.instances.get(p.instance).map(|i| i.part);
+        let (Some(shape), Some(part)) = (whole.shapes.get(p.shape), part) else {
+            continue;
+        };
+        p.shape = *at.entry((part, shape.representation)).or_insert_with(|| {
+            let of = definition(tree, part);
+            tree.shapes.push(PartShape {
+                part,
+                alternative: of.is_some_and(|d| alternative(d, shape.representation)),
+                ..shape.clone()
+            });
+            tree.shapes.len() - 1
+        });
     }
-    tree.placed_layers = before.into_values().collect();
-    tree.placed_layers.sort_by_key(|p| p.number);
+    tree.placed_layers = left;
 }
 
 /// What the walk of bodies has spent and said ([`Walk::rep`]).
 struct Reach<'a> {
-    /// Representations walked, across the whole tree (the pin's `visits`).
+    /// Representations walked, across the whole tree (the pin's `visits`). Once they are past
+    /// [`MAX_VISITS`] no other is walked, and those being walked are looked at to their ends for
+    /// what they list themselves, as the old list's were ([`PlacedBody::number`]).
     visits: usize,
     /// Their bodies, meshes and mapped items looked at.
     looked_at: usize,
-    /// Whether [`MAX_VISITS`] or [`MAX_LOOKED_AT`] has been met, or no body and no mesh can be
-    /// placed any more: nothing more is walked.
+    /// The most of these: [`MAX_LOOKED_AT`].
+    look_at: usize,
+    /// Whether that has been met before the old list ended, or an item a representation lists
+    /// twice was left out: how long the old list was is not known then.
+    uncounted: bool,
+    /// Whether that has been met, or no body and no mesh can be placed any more:
+    /// nothing more is walked.
     full: bool,
+    /// The bodies of the instance being walked that were met once more by the same mapped items.
+    again: usize,
+    /// How many bodies there were where the old list ended: it counted those met once more for
+    /// [`MAX_PLACED`], in the instance it was at, and stopped there. `None`: it did not end so.
+    ended: Option<usize>,
     /// Whether no more bodies of the main shapes and of the alternatives can be placed: the
     /// file has none, or [`MAX_PLACED`] are.
     no_bodies: [bool; 2],
@@ -847,7 +1007,7 @@ struct Walk<'a> {
     ps: &'a ProductStructure,
     /// Representations related to each by a relationship without a transformation: the same
     /// shape written in another representation.
-    plain: Vec<Vec<usize>>,
+    plain: &'a [Vec<usize>],
     /// What tells a part's alternatives from its main shape ([`shapes::apart`]).
     apart: Vec<usize>,
     lengths: &'a Lengths,
@@ -880,7 +1040,7 @@ impl Walk<'_> {
             let Some(def) = self.ps.definitions.get(d).filter(|d| !d.shapes.is_empty()) else {
                 continue;
             };
-            let all = shapes::given(self.ps, def, &self.plain, alternatives);
+            let all = shapes::given(self.ps, def, self.plain, alternatives);
             let main = all.iter().filter(|g| !g.alternative);
             let shapes: Vec<usize> = main.map(|g| g.rep).collect();
             work += shapes.len();
@@ -1096,7 +1256,7 @@ impl Walk<'_> {
         let Some(r) = self.ps.representations.get(rep) else {
             return;
         };
-        if reach.full {
+        if reach.full || reach.visits > MAX_VISITS {
             return;
         }
         if depth > MAX_ASSEMBLY_DEPTH {
@@ -1110,7 +1270,6 @@ impl Walk<'_> {
         }
         reach.visits += 1;
         if reach.visits > MAX_VISITS {
-            reach.full = true;
             reach.say(ImportWarning::AssemblyLeftOut(Box::new(P21Error::from(
                 Limit::TooManyInstances {
                     id: r.entity,
@@ -1122,12 +1281,13 @@ impl Walk<'_> {
         let unit = reach.unit(r.entity);
         for item in self.items.get(rep).map_or(&[][..], Vec::as_slice) {
             reach.looked_at += 1;
-            if reach.looked_at > MAX_LOOKED_AT {
+            if reach.looked_at > reach.look_at {
+                reach.uncounted |= reach.ended.is_none();
                 reach.full = true;
                 reach.say(ImportWarning::AssemblyLeftOut(Box::new(P21Error::from(
                     Limit::TooManyInstances {
                         id: r.entity,
-                        limit: MAX_LOOKED_AT,
+                        limit: reach.look_at,
                     },
                 ))));
             }
@@ -1137,8 +1297,12 @@ impl Walk<'_> {
             match &item.kind {
                 ItemKind::Body(_) if reach.no_more_bodies() => {}
                 ItemKind::Body(kind) => {
+                    if reach.ended.is_none() && out.len() + reach.again >= MAX_PLACED {
+                        reach.ended = Some(out.len());
+                    }
                     let key: Vec<u64> = via.iter().copied().chain([item.entity]).collect();
                     if reach.seen.contains_key(&key) {
+                        reach.again += 1;
                         continue;
                     }
                     if out.len() >= MAX_PLACED {
@@ -1333,6 +1497,61 @@ pub(crate) fn operator(o: &Operator) -> Option<Affine> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Where the count of the old places ends at the limit of items looked at, it is not known,
+    /// and the bodies the count did not come to have none of its numbers.
+    #[test]
+    fn a_count_that_a_limit_ends_is_unknown() {
+        let text = "ISO-10303-21;HEADER;FILE_DESCRIPTION((''),'2;1');\
+            FILE_NAME('','',(''),(''),'','','');FILE_SCHEMA(('AUTOMOTIVE_DESIGN'));ENDSEC;DATA;\
+            #1=PRODUCT('','p','',(#2));#2=PRODUCT_CONTEXT('',#3,'');#3=APPLICATION_CONTEXT('');\
+            #4=PRODUCT_DEFINITION_FORMATION('','',#1);#5=PRODUCT_DEFINITION('','',#4,#6);\
+            #6=PRODUCT_DEFINITION_CONTEXT('',#3,'');#7=PRODUCT_DEFINITION_SHAPE('','',#5);\
+            #8=GEOMETRIC_REPRESENTATION_CONTEXT('','',3);\
+            #10=MANIFOLD_SOLID_BREP('',$);#11=MANIFOLD_SOLID_BREP('',$);\
+            #12=MANIFOLD_SOLID_BREP('',$);\
+            #20=SHAPE_REPRESENTATION('',(#10,#11,#12),#8);\
+            #21=SHAPE_DEFINITION_REPRESENTATION(#7,#20);ENDSEC;END-ISO-10303-21;";
+        let ex = scx_p21::parse(text).unwrap().exchange;
+        let ps = scx_p21::product::read_assuming(&ex, None).unwrap();
+        let (plain, lengths) = (plain_links(&ps), Lengths::default());
+        let within = |look_at| {
+            let (holders, none) = (&mut Holders::default(), &Alternatives::new());
+            let (read_in, meshes) = (BTreeMap::new(), &BTreeMap::new());
+            tree_within(
+                &ps, &plain, &lengths, read_in, meshes, holders, none, look_at, false,
+            )
+            .unwrap()
+            .0
+        };
+        let numbers =
+            |t: &ProductTree| -> Vec<_> { t.placed.iter().map(|p| (p.body, p.number)).collect() };
+        let all = within(3);
+        assert_eq!(all.old_places, OldPlaces::Counted(3));
+        assert_eq!(numbers(&all), [(10, 0), (11, 1), (12, 2)]);
+        let cut = within(1);
+        assert_eq!(cut.old_places, OldPlaces::Unknown);
+        assert_eq!(numbers(&cut), [(10, 0)]);
+        // The count cut short, for a tree that is not.
+        let mut tree = all.clone();
+        number_as(&mut tree, cut.clone(), &lengths, |_, _| false);
+        assert_eq!(tree.old_places, OldPlaces::Unknown);
+        let past = [(10, 0), (11, MAX_PLACED), (12, MAX_PLACED + 1)];
+        assert_eq!(numbers(&tree), past);
+        // And the other way round: what the tree left out has its place beside it.
+        let mut tree = cut;
+        number_as(&mut tree, all, &lengths, |_, _| false);
+        assert_eq!(tree.old_places, OldPlaces::Counted(3));
+        let left: Vec<_> = tree
+            .placed_layers
+            .iter()
+            .map(|p| (p.body, p.number))
+            .collect();
+        assert_eq!(
+            (numbers(&tree), left),
+            (vec![(10, 0)], vec![(11, 1), (12, 2)])
+        );
+    }
 
     #[test]
     fn one_unit_is_a_ratio_whatever_the_size_of_the_factors() {
