@@ -38,15 +38,17 @@ const HALVED: u32 = 4;
 /// box, a billionth of it is enough. Each place kept is proved.
 const HALVINGS: u32 = 30;
 
-/// How much of the way to a cone's apex a stopped side leaves, at least: a share of the distance
-/// from the face's own side to where it stops, and so the row it ends in has this share of the length
-/// of the face's own side, whatever the part's size. Stopped at the apex to rounding, that row is
-/// neither a pole nor a side with a length (the health check's `NearlySingular`).
+/// How far a side whose turn was not proved as far as asked is set back from where the search for it
+/// stopped, where the row there is short: a share of the way back to the face's own side. On a cone
+/// that search stops at the apex to rounding, and the row there is neither a pole nor a side with a
+/// length (the health check's `NearlySingular`). A share of the parameter, which need not be the
+/// same share of a length, and the row it ends in is not measured again.
 const SHORT_OF_APEX: f64 = 1e-3;
 
-/// The least length of that row, in the accuracy the net is known to ([`About::within`]): beside a
-/// small apex more than [`SHORT_OF_APEX`] is left, and a face whose own side is no longer than this
-/// is not continued toward it.
+/// The length that setback aims at for the row on a small face, in the accuracy the net is known to
+/// ([`About::within`]): more than [`SHORT_OF_APEX`] is left there, and a face whose own side is no
+/// longer than this is not continued toward the apex. No least length for every net: a side proved
+/// as far as asked stays there, however short its row.
 const LEAST_ROW: f64 = 4.0;
 
 /// [`extend_by_margin`] of `s` over the face box `fb`, where [`crate::recognize`] proves `s` the
@@ -61,8 +63,9 @@ const LEAST_ROW: f64 = 4.0;
 ///
 /// The turn is proved over the whole box (the module docs). Growth that is not proved is not made:
 /// a side is drawn in to where it is, and a face whose own turn is not proved is not continued. So
-/// a cone's net is not continued to its apex, but stops short of it by a thousandth of the way there
-/// ([`SHORT_OF_APEX`]), or more on a small face ([`LEAST_ROW`]).
+/// a cone's net asked to go past its apex stops short of it, by a thousandth of the way there
+/// ([`SHORT_OF_APEX`]) or more on a small face ([`LEAST_ROW`]). Asked to stop just before the apex, it
+/// stops where it was asked.
 ///
 /// The pin stops at a quarter of the open turn (`analytic_extended_sides`). Half is what a net
 /// with a period is given ([`super::grown_by_sides`]): the two sides then meet and no part of the
