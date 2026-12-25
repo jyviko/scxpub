@@ -1964,15 +1964,34 @@ fn untouched(own: &[FaceId], before: &Brep, after: &Brep, changes: &Changes) -> 
     })
 }
 
-/// The edges at the walls of `plans` that are neither picked nor of a wall, each with a picked
-/// edge that ends on the wall and the wall. A piece of a picked edge's own curve that only a
-/// seam parts from it ([`seam_continuation`]) counts as picked; one the step cannot read does
-/// not, so the blend is refused, never run over it.
-fn unpicked_past(
+/// What [`unpicked_on`] finds.
+#[derive(Debug, PartialEq, Eq)]
+enum Unpicked {
+    /// No unpicked edge lies on an edge to be blended.
+    None,
+    /// This one does.
+    Piece(EdgeId),
+    /// Whether one does was not read.
+    NotRead,
+}
+
+/// The first edge of `body`, not picked, that lies on one of the edges `at` of the part
+/// `filled`: its middle within `tol` of the edge and its direction the edge's
+/// ([`runs_along`]). It is read on the filled edge itself, so it does not matter which wall of
+/// the opening the piece ends on. A piece of a picked edge's own curve that only a seam parts
+/// from it ([`seam_continuation`]) counts as picked; one the seam step cannot read does not.
+///
+/// # Errors
+///
+/// A spent budget or a stop.
+fn unpicked_on(
     body: &Brep,
     picked: &[EdgeId],
-    plans: &[PastOpening],
-) -> Vec<(EdgeId, EdgeId, FaceId)> {
+    (filled, at): (&Brep, &[EdgeId]),
+    tol: f64,
+    m: &mut Meter,
+    cx: &mut Cx<'_>,
+) -> Result<Unpicked, InsertError> {
     let mut whole = picked.to_vec();
     let mut i = 0;
     while let Some(&e) = whole.get(i) {
@@ -1985,25 +2004,43 @@ fn unpicked_past(
             }
         }
     }
-    let mut out: Vec<(EdgeId, EdgeId, FaceId)> = Vec::new();
-    for p in plans {
-        let at_wall = |e: EdgeId| {
-            body.edge(e).is_some_and(|x| {
-                x.ends()
-                    .into_iter()
-                    .any(|v| faces_at(body, v).contains(&p.wall))
-            })
-        };
-        let Some(&edge) = whole.iter().find(|&&e| at_wall(e)) else {
+    let before = m.budget.used();
+    let mut found = Unpicked::None;
+    'edges: for e in body.edges().map(scx_brep::Edge::id) {
+        if whole.contains(&e) {
+            continue;
+        }
+        // an edge with no curve (a pole) is no piece of one that is blended
+        let Some((mid, along)) = edge_middle_along(body, e) else {
             continue;
         };
-        for e in body.edges().map(scx_brep::Edge::id) {
-            if !whole.contains(&e) && at_wall(e) && !faces_of(body, e).contains(&p.wall) {
-                out.push((edge, e, p.wall));
+        for &f in at {
+            let on = match closest_to_point(filled, &[], &[f], mid, &mut m.budget, cx.stop) {
+                Ok(Some(n)) if n.distance.mm() > tol => Ok(false),
+                Ok(Some(_)) => runs_along(filled, f, (mid, along), tol, &mut m.budget, cx.stop),
+                Err(x) if stops(x.kind()) => Err(stopped(x.kind(), cx)),
+                Ok(None) | Err(_) => {
+                    found = Unpicked::NotRead;
+                    continue;
+                }
+            };
+            match on {
+                Ok(true) => {
+                    found = Unpicked::Piece(e);
+                    break 'edges;
+                }
+                Ok(false) => {}
+                Err(x) => {
+                    cx.scratch
+                        .note_charged(m.budget.used().saturating_sub(before));
+                    return Err(x);
+                }
             }
         }
     }
-    out
+    cx.scratch
+        .note_charged(m.budget.used().saturating_sub(before));
+    Ok(found)
 }
 
 /// The rounds `asks` built on the part filled within the columns, the openings cut again.
@@ -2133,29 +2170,22 @@ fn built(
         }
     }
     // the pieces of one edge an opening parts are one edge on the filled part: a piece nobody
-    // picked is not blended with the picked one (row PF8589)
-    // perf: PF8589: a read of the filled part's edges for each unpicked edge at the wall
-    for (edge, unpicked, wall) in unpicked_past(body, picked, plans) {
-        let Some(mid) = edge_middle_along(body, unpicked) else {
-            return Ok(None);
-        };
-        let Some(through) = m.run(
-            cx,
-            |cx| edges_through(&filled, mid.0, mid.1, tolerance, over, cx),
-            |_| 0,
-        )??
-        else {
-            return Ok(None);
-        };
-        if through.iter().any(|e| at.contains(e)) {
-            // the retry's refusal stands
-            if retry {
+    // picked is not blended with the picked one, whichever of the opening's walls it ends on
+    // (row PF8589)
+    // perf: PF8589: a point of each unpicked edge of the part held against the filled edges
+    match unpicked_on(body, picked, (&filled, &at), tolerance, m, cx)? {
+        Unpicked::None => {}
+        // the retry gives nothing, and so does a comparison that is not read
+        Unpicked::NotRead => return Ok(None),
+        Unpicked::Piece(_) if retry => return Ok(None),
+        Unpicked::Piece(unpicked) => {
+            let (Some(p), Some(&edge)) = (plans.first(), picked.first()) else {
                 return Ok(None);
-            }
+            };
             return Err(InsertError::RunsIntoUnpicked {
                 edge,
                 unpicked,
-                wall,
+                wall: p.wall,
             });
         }
     }
@@ -2636,6 +2666,91 @@ mod tests {
                 .unwrap();
             (body, rims, wall, top)
         })
+    }
+
+    /// A step's concave edge parted by a pocket whose floor lies below the step (row PF8589, t2's
+    /// review 1275L): the plan at the left piece keeps the left wall, the right piece ends on the
+    /// wall across from it, and on the filled part both are one edge. The guard names the piece
+    /// nobody picked, either way round; with both picked there is none.
+    #[test]
+    fn a_piece_that_ends_on_the_pockets_other_wall_is_found_on_the_filled_edge() {
+        let mm = Length::from_mm;
+        in_cx(|cx| {
+            let mut block = |at: [f64; 3], size: [f64; 3]| {
+                let z = Vec3::new(0.0, 0.0, 1.0);
+                let x = Vec3::new(1.0, 0.0, 0.0);
+                let f = Frame::new(Point3::new(at[0], at[1], at[2]), z, x).unwrap();
+                scx_make::block(&f, size.map(mm), cx).unwrap().body
+            };
+            let low = block([0.0; 3], [60.0, 20.0, 10.0]);
+            let high = block([0.0, 10.0, 0.0], [60.0, 10.0, 20.0]);
+            let step = boolean(&low, &high, BooleanOp::Union, cx).unwrap().body;
+            // the end walls slant, so the pocket is a prism along z alone: with square ones its
+            // long walls read as floors too, and the plan does not decide between them
+            let line = |a: [f64; 2], b: [f64; 2]| {
+                Segment::line(Point2::new(a[0], a[1]), Point2::new(b[0], b[1]))
+            };
+            let pocket = |c: [[f64; 2]; 4], cx: &mut Cx<'_>| {
+                let sides = (0..4).map(|i| line(c[i], c[(i + 1) % 4])).collect();
+                let z = Vec3::new(0.0, 0.0, 1.0);
+                let f = Frame::new(Point3::ORIGIN, z, Vec3::new(1.0, 0.0, 0.0)).unwrap();
+                let tool = prism(&f, sides, Vec::new(), [6.0, 26.0], cx)
+                    .unwrap()
+                    .unwrap();
+                boolean(&step, &tool, BooleanOp::Subtract, cx).unwrap().body
+            };
+            let square = pocket([[25.0, 9.0], [35.0, 9.0], [35.0, 11.0], [25.0, 11.0]], cx);
+            let body = pocket([[24.0, 9.0], [36.0, 9.0], [34.0, 11.0], [26.0, 11.0]], cx);
+            let piece = |b: &Brep, x: f64| {
+                b.edges()
+                    .map(scx_brep::Edge::id)
+                    .find(|&e| {
+                        edge_middle(b, e)
+                            .unwrap()
+                            .distance(Point3::new(x, 10.0, 10.0))
+                            < 1e-6
+                    })
+                    .unwrap()
+            };
+            let (left, right) = (piece(&body, 12.5), piece(&body, 47.5));
+            assert!(
+                plan(&square, &[piece(&square, 12.5)], 2.0, cx)
+                    .unwrap()
+                    .is_none()
+            );
+            for (picked, other) in [(left, right), (right, left)] {
+                let plans = plan(&body, &[picked], 2.0, cx).unwrap().unwrap();
+                assert_eq!(plans.len(), 1);
+                let ends = |e: EdgeId| body.edge(e).unwrap().ends();
+                assert!(
+                    ends(picked)
+                        .into_iter()
+                        .any(|v| faces_at(&body, v).contains(&plans[0].wall))
+                );
+                assert!(
+                    !ends(other)
+                        .into_iter()
+                        .any(|v| faces_at(&body, v).contains(&plans[0].wall))
+                );
+                let mut mt = Meter::new(cx, 0, false, None).unwrap();
+                let Columns::Made(made) = columns(&body, &plans, false, &mut mt, cx).unwrap()
+                else {
+                    panic!("no columns");
+                };
+                let mut filled = body.clone();
+                for fill in &made[0].fills {
+                    filled = boolean(&filled, fill, BooleanOp::Union, cx).unwrap().body;
+                }
+                let on: Vec<VertexId> = filled.vertices().map(scx_brep::Vertex::id).collect();
+                let (filled, _) = join_run_on(filled, &on, cx).unwrap();
+                let tol = plans[0].tolerance;
+                let at = [piece(&filled, 30.0)];
+                let mut read =
+                    |picks: &[EdgeId]| unpicked_on(&body, picks, (&filled, &at), tol, &mut mt, cx);
+                assert_eq!(read(&[picked]).unwrap(), Unpicked::Piece(other));
+                assert_eq!(read(&[left, right]).unwrap(), Unpicked::None);
+            }
+        });
     }
 
     /// The route is bound to the refusal's witness (row PF6211, t2's review): the traced

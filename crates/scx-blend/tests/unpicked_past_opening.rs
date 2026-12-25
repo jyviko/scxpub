@@ -7,16 +7,19 @@
 //! And a round of a low step that ends exactly on the face of a post standing on the step (row
 //! PF8588), which a tester's build made 0.0956 mm3 too small.
 
-#![allow(clippy::unwrap_used, clippy::panic)]
+#![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
 use core::f64::consts::PI;
 
-use scx_blend::{BlendAsk, BlendOptions, Blended, InsertError};
+use scx_blend::{BlendAsk, BlendOptions, Blended, GeomError, InsertError};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId};
+use scx_make::Span;
 use scx_num::budget::Stop;
 use scx_num::cert::Proofs;
 use scx_num::fmath;
+use scx_num::vector2d::Point2;
+use scx_planar::{Region, Segment};
 
 use crate::sc::b5::{chamfer_ask, round_ask};
 use crate::sc::{block, common, cut, edge_at, frame, mm, sound, union, vol, with_cx};
@@ -47,19 +50,25 @@ fn blended(
 /// The bore's radius; it opens on the edge from x = 30 - `BORE` to 30 + `BORE`.
 const BORE: f64 = 0.602;
 
-/// The bore, its wall's seam `seam` round from x.
-fn bore(seam: f64) -> Brep {
+/// The bore, its wall's seam `seam` round from x, leaning 20 degrees off the top or, the mirror
+/// image with top and front swapped, off the front.
+fn bore_off(top: bool, seam: f64) -> Brep {
     let (s, c) = (
         fmath::sin(20.0_f64.to_radians()),
         fmath::cos(20.0_f64.to_radians()),
     );
+    let (y, z) = if top { (c, s) } else { (s, c) };
     let (sin, cos) = (fmath::sin(seam), fmath::cos(seam));
     let f = frame(
-        [30.0, -20.0 * c, 20.0 + 20.0 * s],
-        [0.0, c, -s],
-        [cos, sin * s, sin * c],
+        [30.0, -20.0 * y, 20.0 + 20.0 * z],
+        [0.0, y, -z],
+        [cos, sin * z, sin * y],
     );
     with_cx(|cx| scx_make::cylinder(&f, mm(BORE), mm(80.0), cx).unwrap().body)
+}
+
+fn bore(seam: f64) -> Brep {
+    bore_off(true, seam)
 }
 
 /// What a blend of `size` takes off a square corner, by the length.
@@ -74,12 +83,19 @@ fn section(round: bool, size: f64) -> f64 {
 #[test]
 fn a_blend_wider_than_the_bore_takes_only_the_picked_piece() {
     let mut wrong = Vec::new();
-    for (seam, size) in [(0.0, 1.8), (0.0, 2.5), (-0.6131, 1.8)] {
-        let body = cut(&block([0.0; 3], [60.0, 30.0, 20.0]), &bore(seam));
+    for (top, seam, size) in [
+        (true, 0.0, 1.8),
+        (true, 0.0, 2.5),
+        (true, -0.6131, 1.8),
+        (false, 0.0, 1.8),
+    ] {
+        let body = cut(&block([0.0; 3], [60.0, 30.0, 20.0]), &bore_off(top, seam));
         let whole = vol(&body);
         for (proofs, x) in MODES.into_iter().flat_map(|p| [(p, 14.7), (p, 45.3)]) {
             for (round, ask) in [(true, round_ask as Ask), (false, chamfer_ask as Ask)] {
-                let case = format!("{proofs:?} round {round} {size} at {x}, seam {seam}");
+                let case = format!(
+                    "{proofs:?} round {round} {size} at {x}, off the top {top}, seam {seam}"
+                );
                 let done = blended(&body, &[[x, 0.0, 20.0]], ask, size, proofs)
                     .unwrap_or_else(|e| panic!("{case}: {e:?}"));
                 sound(&case, &done.done.body);
@@ -129,6 +145,50 @@ fn a_round_that_would_run_into_an_unpicked_piece_is_refused_by_name() {
             Err(e) => panic!("{proofs:?}: {e:?}"),
             Ok(done) => panic!("{proofs:?}: built {}", vol(&done.done.body)),
         }
+    }
+}
+
+/// A step's concave edge parted by a pocket narrower than the round, its end walls slanted, so
+/// the pieces end on different walls (t2's review 1275L). One piece picked: no end is built where
+/// the round is wider than the pocket, and it is refused, never run over the other piece. Both
+/// picked: the round of the step before the pocket was cut, less the pocket.
+#[test]
+fn a_concave_round_is_not_run_over_a_pocket_into_an_unpicked_piece() {
+    let step = union(
+        &block([0.0; 3], [60.0, 20.0, 10.0]),
+        &block([0.0, 10.0, 0.0], [60.0, 10.0, 20.0]),
+    );
+    let corners = [[24.0, 9.0], [36.0, 9.0], [34.0, 11.0], [26.0, 11.0]]
+        .map(|[x, y]: [f64; 2]| Point2::new(x, y));
+    let pocket = with_cx(|cx| {
+        let sides = (0..4)
+            .map(|i| Segment::line(corners[i], corners[(i + 1) % 4]))
+            .collect();
+        let region = Region::new(sides, Vec::new(), cx.doc.resolution()).unwrap();
+        let f = frame([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+        scx_make::extrude(&region, &f, Span::new(mm(6.0), mm(26.0)), cx)
+            .unwrap()
+            .body
+    });
+    let body = cut(&step, &pocket);
+    let picks = [[12.0, 10.0, 10.0], [48.0, 10.0, 10.0]];
+    for proofs in MODES {
+        for pick in picks {
+            match blended(&body, &[pick], round_ask, 2.0, proofs) {
+                Err(InsertError::Geom {
+                    cause: GeomError::OverflowsSideEdge { .. },
+                    ..
+                }) => {}
+                Err(e) => panic!("{proofs:?} {pick:?}: {e:?}"),
+                Ok(done) => panic!("{proofs:?} {pick:?}: built {}", vol(&done.done.body)),
+            }
+        }
+        let whole = blended(&step, &[picks[0]], round_ask, 2.0, proofs).unwrap();
+        let truth = vol(&cut(&whole.done.body, &pocket));
+        let done = blended(&body, &picks, round_ask, 2.0, proofs).unwrap();
+        sound(&format!("{proofs:?}"), &done.done.body);
+        let v = vol(&done.done.body);
+        assert!((v - truth).abs() < 1e-6, "{proofs:?}: {v}, not {truth}");
     }
 }
 
