@@ -587,10 +587,17 @@ impl Sharp {
         let [a, b, c] = self.along;
         let [a, b, c] = [(a, gone[0]), (b, gone[1]), (c, gone[2])].map(|(d, t)| d * Ivl::from(t));
         let between = |a: Vec3<Ivl>, b: Vec3<Ivl>| (a - b).norm().hi;
+        let moved = gone[0].max(gone[1]).max(gone[2]);
+        // each centre stands somewhere from 0 to its `gone`, and on edges at an acute angle one
+        // short of it can be the farther from the other: the distance is convex in the two
+        // shifts, so it is greatest where each is 0 or its `gone`
         Some(Reached {
-            apart: between(a, b).max(between(b, c)).max(between(c, a)),
+            apart: moved
+                .max(between(a, b))
+                .max(between(b, c))
+                .max(between(c, a)),
             feet,
-            moved: gone[0].max(gone[1]).max(gone[2]),
+            moved,
             exact,
         })
     }
@@ -728,5 +735,48 @@ mod tests {
             assert!(corner_at(x, one + 3e-6, 19.0, 0.0).unwrap().exact, "{x}");
             assert!(corner_at(x, one + 3e-6, 19.00001, 0.0).is_none(), "{x}");
         }
+    }
+
+    /// On edges at acute angles the upper bounds of the balls' shifts stand nearer each other
+    /// than the balls do (t2 1277W): edges so long that the search ends at 2.5e-5 on each, the
+    /// true shifts 2.4e-5 and twice 1.64e-6. The balls are 2.278e-5 apart, the bounds 1.732e-5.
+    #[test]
+    fn balls_on_acute_edges_are_no_nearer_than_they_stand() {
+        let (up, side) = (0.84f64.sqrt(), 0.12f64.sqrt());
+        let rays = [
+            Vec3::new(0.4, 0.0, up),
+            Vec3::new(-0.2, side, up),
+            Vec3::new(-0.2, -side, up),
+        ];
+        let o = Point3::ORIGIN;
+        // side `i` holds rays `i - 1` and `i`, its normal away from the other
+        let out = [
+            rays[0].cross(rays[2]),
+            rays[1].cross(rays[0]),
+            rays[2].cross(rays[1]),
+        ];
+        let sides = Three::of([o; 3], out, o).unwrap();
+        let c = mid(sides.under(1.0));
+        let n = Vec3::new(-0.9, 0.0, 0.19f64.sqrt());
+        let short = 2.4e-5 * n.dot(rays[0]);
+        let cut = Frame::new(o + n * (n.dot(c) - 1.0 + short), n, Vec3::Y).unwrap();
+        let far = 2.5e-5 * (1u64 << 60) as f64;
+        let sharp = Sharp {
+            k: o,
+            base: o,
+            sides,
+            at: [o; 3],
+            along: rays.map(lift),
+            middle: rays.map(|d| far + c.dot(d)),
+        };
+        let plane = Surface::Plane(scx_surface::Plane::new(cut));
+        let got = sharp.reached(&plane, 0.0, 1.0).unwrap();
+        let at = rays.map(|d| d * (short / n.dot(d)));
+        let stand = across(at);
+        assert!((stand - 2.278e-5).abs() < 1e-8, "{stand}");
+        assert!(across(rays.map(|d| d * 2.5e-5)) < 1.7321e-5);
+        assert!((got.moved - 2.5e-5).abs() < 1e-12, "{got:?}");
+        assert!(!got.exact && got.apart >= stand, "{got:?}");
+        assert!(got.apart > Document::default().resolution().xsect().mm());
     }
 }
