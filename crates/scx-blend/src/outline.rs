@@ -3815,7 +3815,7 @@ fn touch(
             };
             let mut cuts: Vec<(EndCut, f64)> = Vec::new();
             let mut ended: f64 = 0.0;
-            for ((g, at), ledge) in ends.iter().zip(ends3).zip(ledges) {
+            for (i, ((g, at), ledge)) in ends.iter().zip(ends3).zip(ledges).enumerate() {
                 let cut = match ledge {
                     Some((o, n)) => crate::on_edge::plane_cut(o, n),
                     None => {
@@ -3835,13 +3835,19 @@ fn touch(
                 // the strip lies behind the face where the part ends there, but before it where the
                 // edge ends at a wall standing on the face rolled off, which goes on beneath it (a
                 // leaning one at a foot kept, row PF7858), or at a side turned out past the edge (row
-                // PF9250); a ledge's plane is turned to the strip already
+                // PF9250), never one that covers a station of it (a narrowing window's); a ledge's
+                // plane is turned to the strip already
                 let into = if (at - ends3[0]).dot(du) > 0.0 {
                     -du
                 } else {
                     du
                 };
+                let past_end = || {
+                    let v = body.edge(e).and_then(|x| x.ends().get(i).copied());
+                    v.is_some_and(|v| crate::side_trim::clear(body, e, v))
+                };
                 if ledge.is_none()
+                    && (foot || past_end())
                     && crate::cliff::outward_at(body, *g, at).is_some_and(|n| n.dot(into) > 0.0)
                 {
                     cut.front = !cut.front;
