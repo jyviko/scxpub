@@ -65,7 +65,7 @@ pub(crate) fn split(b: &Brep, (on, z): ([f64; 3], Vec3), (at, n): ([f64; 3], Vec
         let (o, w) = (p.frame().origin(), p.frame().z().as_vec());
         w.dot(z).abs() > 1. - 1e-9 && (o - point(on)).dot(z).abs() < 1e-9
     };
-    let faces: Vec<FaceId> = b.faces().filter(flat).map(|f| f.id()).collect();
+    let faces: Vec<FaceId> = b.faces().filter(flat).map(scx_brep::Face::id).collect();
     let along = if n.x.abs() < 0.5 { Vec3::X } else { Vec3::Y };
     let tool = Surface::Plane(scx_surface::Plane::new(
         Frame::new(point(at), n, along).unwrap(),
