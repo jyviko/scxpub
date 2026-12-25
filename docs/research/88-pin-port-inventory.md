@@ -161557,3 +161557,62 @@ as written, or at the net's own knots, for one span's. One test each, run on the
 - **Open (PF8500).** The round hole's end itself, and a plate raised past a round boss in
   `direct::move_faces`: 71607.3009 for 72000, silent. Offset Face refuses that one. A leaning round hole passed by
   Offset Face is refused (PF8428's reading).
+
+## PF7858 as built (12-24): a blend wider than its side ends at the side's far edge
+
+- Brett, D134, D135, D136: keep, for rounds and chamfers alike, with a wall behind the step too. A lone round or chamfer wider than the side beside its edge is fitted to that side's far edge by default; rolling past it is
+  the setting `EdgeOverflow::RollPast`. Rounds did so where the far edge is an outer one (PF3892); at a foot (a low step, a boss, a
+  counterbore) they rolled past or were refused, and chamfers rolled past everywhere.
+- A chamfer keeps a foot only, as the pin's. Past an outer far edge (a plate's bottom, a window's wall) it rolls past or is refused as too large, as before:
+  SolidCraft's window and wall cases hold that. Rolled past under `KeepEdges`, it says so with `EdgeRolledPast`. A rail within the zone of that edge
+  rests on it (PF983) and says nothing.
+- One rule, in `outline`: a far edge counts where it is sharp, whichever way it turns. The region taken lies between the blend and the edge's two
+  faces, so nothing in it depends on what stands past the far edge. A foot counts as soon as the rail runs past it; the pin also asks that the ball
+  pass inside it by the tolerance, which rolled a round of 0.202 past a side of 0.2. An outer edge is read as the pin reads it, and a round a
+  hair wider is trimmed there as before. A chamfer takes the triangle from its foot to that edge.
+- `keep` is asked first in `once`, for feet: before the check that refuses a rail running into the material, since a kept blend has none. Outer edges are
+  asked where they were.
+- Against D69 (stop at a wall): a tread 3 wide before a riser is the same solid as a step 3 high on a floor, turned a quarter, so the foot is kept there too, whatever the
+  riser's height (reviewer 1251J). A chamfer of 5 on it, 20 long, takes 150 and not 210, as the pin's. D69's stop holds for every wall that is not the face's
+  whole far boundary, and under `RollPast`, which gives the figures from before.
+- The foot must bound the face along the whole edge, in one piece or split (`joined_rim`). Along half of it, the ordinary wall rule. At a slant along all of it, no one
+  section fits: rolled past, stopped on the wall, and said with `EdgeRolledPast` (`feet_passed`).
+- Several edges in one request: one whose foot it would keep alone keeps it, built first and by itself (`feet_in_turns`), where no other picked edge shares a corner with it
+  or with its foot, and the foot is not picked. Where one does, the kept section would need a corner of its own at that vertex, which is not built: it rolls past
+  and `EdgeRolledPast` names the edge. The pin keeps a foot only in a request of one edge. An outer far edge is kept only by a round asked alone, as in the pin.
+  Nor is any foot of the request kept where another pick's cut overlaps a kept one or reaches its foot: it would run out over the kept blend. The request is then built as a whole at
+  once, every foot rolled past and said, so what built before builds and nothing is tried twice. All of that is read on the asked body
+  before anything is cut (`outline::with_room`: each pick's solid between the edge and where it touches its faces, run on to the planes the edge ends at, an arc in pieces
+  of its turn, on along its circle to those planes; two are clear where a plane parts them). Picks on one line or circle that stand apart each keep their foot.
+  That reading is a planning estimate, not a proof that the cuts are independent: it picks the route, and each turn is built and checked on the body it is given. Past an
+  end at a curved face the run-on is guessed from the size; sizes that vary, offsets and faces curved across the edge are read by a box round the edge, twice as wide as
+  the blend is between flat faces at that wedge. Where no wedge can be read there, the request goes as a whole from the start and the feet rolled past are named.
+  A corner stands on a foot only over the pick's own run of its line or circle, on to the planes the pick ends at (`on_foot`, review 1267W): one on the far side of a half
+  rim's axis is no corner of its foot. A closed rim's foot is its whole circle.
+- An open arc's kept region was only ever turned whole about the axis, so anything else of the body in its ring, across the axis too, had the arc roll past its foot. Where
+  that stands clear of the arc's own run, on past the plane the arc ends at, the region is now turned over that run (`outline::own_run`). It takes the same of the body.
+  A blend run inside the request's own keeps no further foot (`EdgeOverflow::FeetDecided`).
+- Whether a pick kept its foot is what its own build decided, the edge its ball rests on or its distance stops at, not what still stands on the foot's curve after
+  (`feet_passed`). A budget that ends in that reading refuses the blend.
+- Along an open arc a foot is read by its turn, in one piece or several, against the arc's own turn cut back to where the arc's end plane meets the foot's circle (`turn_to_cover`: a rim cut
+  short of its axis turns further than its foot, PF8655), and kept where the wall ends on the arc's own end face. Under a boss of a wider turn the
+  round rolls past it, and says so.
+- Pieces of a foot count over the pick's run alone: what of its line or circle lies past the run neither breaks it nor joins it (`joined_rim`). A foot along only a part of
+  an open arc's run (a rib across the ring) is not kept, and said with `EdgeRolledPast`. Along a straight edge half a wall stops the blend and says nothing, as before.
+- A round given by its chord's width `w` keeps the width and the foot: the ball tangent to the kept face through the foot, `r = w^2 / (2 t sin W)`, `t` the side's
+  width and `W` the wedge there (`kept_width`). A chord given by a ball is the equal chamfer of that ball's setback.
+- An edge that ends at a leaning wall: the strip is cut by that wall carried down, on the side the edge comes from.
+- A round on a rim taller than its boss (radius 4.378 on 2, a hole beside it) builds; the pin refuses it.
+- Two typed distances: the one past its side stops at the far edge, the other is kept. As for an equal chamfer the result carries
+  `NotHonoured::DistanceStopsAtEdge`, naming the edge.
+- A typed angle never changes. The chamfer rolls past at its angle with `NotHonoured::EdgeRolledPast`; where it does not build it is refused naming the distance that
+  ends at the far edge.
+- `WallFoot::CutUnder` is a pick of its own and wins at a foot: the whole triangle, as before.
+- The pin: `run_out::plan_past_narrow_side` and `rim_run_out` (#35133) for rounds and equal chamfers at a foot. Differences on purpose, docs/12
+  `typed-chamfer-past-a-low-side`.
+- A net beside a straight edge is read on the plane its own corners span (PF7782), so the net twin of the tread keeps its foot as well. About an axis a net keeps none (PF7157):
+  rolled past, and said.
+- Not covered, all as before: laws and offsets. An arc's foot under a wall of a cylinder and a cone is refused, naming a size that fits.
+- Tests: `kept_far_edge`.
+
+sampled: none. retries: none.

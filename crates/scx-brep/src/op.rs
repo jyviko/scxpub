@@ -1662,7 +1662,19 @@ pub enum NotHonoured {
     /// is taken by the outline there (none touches it, or the arc of the one that does would
     /// reach the round's axis; a spindle torus whose arc stays clear is kept, row `PF6105`),
     /// so the round rolls past it as under `RollPast` and the edge is gone (row `PF5959`).
+    /// Or a lone blend passes a wall's foot that runs along it at a slant, which no one section
+    /// ends on, or a foot its typed angle does not end at, or one picked together with an edge
+    /// that shares a corner with it, or in a request where one pick's cut reaches another's that
+    /// would keep its foot, or that foot (row `PF7858`).
     EdgeRolledPast,
+    /// The distance asked along a face the pick (a lone chamfered edge) borders is longer than
+    /// that face: the chamfer ends at the face's far edge `edge` instead, which stays where it
+    /// is, and keeps its distance on the other face, so its slope is not the one the distances
+    /// give (row `PF7858`, the owner's D134; rolled past it under `EdgeOverflow::RollPast`).
+    DistanceStopsAtEdge {
+        /// The far edge the chamfer ends at.
+        edge: EdgeId,
+    },
     /// A setback asked along the pick (a blended edge) at `vertex`, where its round runs on
     /// into another round of the same size and section with no corner between them (a join
     /// of one chain, smooth or ending on a cliff): there is no corner to set back (row

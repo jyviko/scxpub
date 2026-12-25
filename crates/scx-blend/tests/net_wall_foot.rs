@@ -11,7 +11,9 @@
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 use core::f64::consts::PI;
 
-use scx_blend::{BlendAsk, Chamfer, InsertError, RollWhy, Size, blend};
+use scx_blend::{
+    BlendAsk, BlendOptions, Chamfer, EdgeOverflow, InsertError, RollWhy, Size, blend, blend_with,
+};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId};
 use scx_num::budget::Stop;
@@ -20,11 +22,40 @@ use scx_planar::{Segment, nurbs_segments};
 use scx_surface::blend::Section;
 
 use crate::sc::{
-    block, chamfer, chamfer_cut_under, cut, cylinder, edge_at, extrude_in, extrude_xy, frame, mm,
-    p2, polygon, round, sound, union, vol,
+    blended_past, block, chamfer, chamfer_cut_under, cut, cylinder, edge_at, extrude_in,
+    extrude_xy, frame, mm, p2, polygon, round, sound, union, vol,
 };
 
 type By = fn(&Brep, &[EdgeId], f64) -> Result<Brep, InsertError>;
+
+/// A chamfer and a round rolled past the foot of the wall, so stopped on the wall: by default a
+/// foot that runs along the whole edge is kept (row `PF7858`), on the net twin too where the edge is
+/// straight; about an axis the twin still rolls past it (row `PF7157`).
+fn chamfer_past(b: &Brep, edges: &[EdgeId], d: f64) -> Result<Brep, InsertError> {
+    let size = Size::Chamfer(Chamfer::Equal(mm(d)));
+    blended_past(b, edges, size, Section::Chord)
+}
+
+fn round_past_foot(b: &Brep, edges: &[EdgeId], r: f64) -> Result<Brep, InsertError> {
+    blended_past(b, edges, Size::Radius(mm(r)), Section::Circle)
+}
+
+/// `by` 1 on the edge at `at` of `body` as made takes `takes`, by default.
+fn kept_takes(what: &str, body: &Brep, at: [f64; 3], by: By, takes: f64) {
+    let out = by(body, &[edge_at(body, at)], 1.0).unwrap_or_else(|e| panic!("{what}: {e:?}"));
+    sound(what, &out);
+    let took = vol(body) - vol(&out);
+    assert!(
+        (took - takes).abs() < 1e-7,
+        "{what} kept: {took}, not {takes}"
+    );
+}
+
+/// How much lower than its top a ball of 1, tangent to the edge's side, stands where it passes
+/// through a foot 0.5 in from the edge.
+fn lowered() -> f64 {
+    1.0 - 0.75_f64.sqrt()
+}
 
 /// `by` 1 on the edge at `at`, on `body` and on its net twin, takes `takes`.
 fn each_form_takes(what: &str, body: &Brep, at: [f64; 3], by: By, takes: f64) {
@@ -115,11 +146,28 @@ fn slab() -> Brep {
 #[test]
 fn a_step_s_front_edge_stops_on_the_riser() {
     let step = union(&slab(), &block([0.0, 0.5, 0.0], [60.0, 29.5, 10.0]));
-    each_form_takes("chamfer", &step, FRONT, chamfer, 60.0 * 0.375);
+    each_form_takes("chamfer", &step, FRONT, chamfer_past, 60.0 * 0.375);
+    each_form_takes("chamfer kept", &step, FRONT, chamfer, 60.0 * 0.25);
     each_form_takes("cut under", &step, FRONT, chamfer_cut_under, 60.0 * 0.5);
-    each_form_takes("round", &step, FRONT, round, 60.0 * round_to_the_wall());
-    as_nets_refused("chamfer", &step, FRONT, false, false);
-    as_nets_refused("round", &step, FRONT, true, false);
+    each_form_takes(
+        "round",
+        &step,
+        FRONT,
+        round_past_foot,
+        60.0 * round_to_the_wall(),
+    );
+    let kept = 60.0 * (round_to_the_wall() - 0.5 * lowered());
+    each_form_takes("round kept", &step, FRONT, round, kept);
+    // and with no net read as a plane anywhere: the section stands on the nets' own corners
+    let net = scx_bodyq::nurbs_twin(&step, &[]).unwrap().body;
+    for proofs in [Proofs::Prove, Proofs::Sample] {
+        for (is_round, want) in [(false, 60.0 * 0.25), (true, kept)] {
+            let ask = ask_of(&net, FRONT, is_round);
+            let took = takes_with(&net, ask, (proofs, false), EdgeOverflow::KeepEdges);
+            let took = took.unwrap_or_else(|e| panic!("{proofs:?}, round {is_round}: {e:?}"));
+            assert!((took - want).abs() < 1e-7, "{proofs:?}: {took}, not {want}");
+        }
+    }
 }
 
 /// The wall is a block's, 20 long in the middle of the edge.
@@ -210,18 +258,25 @@ fn a_disc_s_rim_stops_on_the_boss() {
     );
     let at = |x: f64| x * x * x / 3.0 - 19.0 * x * x / 2.0;
     let takes = 2.0 * PI * (at(20.0) - at(19.5));
-    as_made_takes("chamfer", &body, [-20.0, 0.0, 0.0], (chamfer, false), takes);
+    let rim = [-20.0, 0.0, 0.0];
+    as_made_takes("chamfer", &body, rim, (chamfer_past, false), takes);
+    // the foot kept, `2 (rho - 19.5)` deep
+    let at = |x: f64| 2.0 * x * x * x / 3.0 - 19.5 * x * x;
+    let kept = 2.0 * PI * (at(20.0) - at(19.5));
+    kept_takes("chamfer", &body, rim, chamfer, kept);
     let at = |t: f64| {
         let s = (1.0 - t * t).sqrt();
         19.0 * (t - 0.5 * (t * s + scx_num::fmath::asin(t))) + 0.5 * t * t + s * s * s / 3.0
     };
     let takes = 2.0 * PI * (at(1.0) - at(0.5));
-    as_made_takes("round", &body, [-20.0, 0.0, 0.0], (round, true), takes);
+    as_made_takes("round", &body, rim, (round_past_foot, true), takes);
+    let kept = takes - 2.0 * PI * lowered() * 9.875;
+    kept_takes("round", &body, rim, round, kept);
 }
 
 /// What `ask` takes of `body` under `proofs`, or the refusal.
 fn takes(body: &Brep, ask: BlendAsk, proofs: Proofs) -> Result<f64, InsertError> {
-    takes_with(body, ask, (proofs, true))
+    takes_with(body, ask, (proofs, true), EdgeOverflow::KeepEdges)
 }
 
 /// [`takes`], geometry promoted or not.
@@ -229,6 +284,7 @@ fn takes_with(
     body: &Brep,
     ask: BlendAsk,
     (proofs, promote): (Proofs, bool),
+    edge_overflow: EdgeOverflow,
 ) -> Result<f64, InsertError> {
     let doc = Document::default();
     let settings = Settings::new()
@@ -236,7 +292,11 @@ fn takes_with(
         .with_geometry_promotion_disabled(!promote);
     let (mut scratch, stop) = (Scratch::new(), Stop::new());
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-    let out = blend(body, &[ask], &mut cx)?.done.body;
+    let opts = BlendOptions {
+        edge_overflow,
+        ..BlendOptions::default()
+    };
+    let out = blend_with(body, &[ask], &opts, &mut cx)?.done.body;
     sound("blended", &out);
     Ok(vol(body) - vol(&out))
 }
@@ -424,7 +484,7 @@ fn a_boss_elsewhere_costs_the_net_twin_no_blend() {
                         size: size.clone(),
                         section,
                     };
-                    takes_with(b, ask, (proofs, promote))
+                    takes_with(b, ask, (proofs, promote), EdgeOverflow::KeepEdges)
                 };
                 let what = format!("{proofs:?}, promote {promote}, {section:?}");
                 match (took(&plain), took(&with)) {
@@ -448,6 +508,7 @@ fn stops_or_is_refused(
     (at, size): ([f64; 3], f64),
     want: [f64; 2],
     builds: bool,
+    overflow: EdgeOverflow,
 ) {
     let net = scx_bodyq::nurbs_twin(body, &[]).unwrap().body;
     let [chamfer, round] = want;
@@ -471,7 +532,7 @@ fn stops_or_is_refused(
                         section: *section,
                     };
                     let must = !nets || (builds && promote);
-                    match takes_with(b, ask, (proofs, promote)) {
+                    match takes_with(b, ask, (proofs, promote), overflow) {
                         Ok(got) => {
                             assert!((got - want).abs() < 1e-6, "{what}: {got}, not {want}");
                         }
@@ -510,7 +571,14 @@ fn a_blend_wider_than_a_tread_is_not_cut_under_the_riser_on_nets() {
         );
         let want = [20.0 * (3.0 * d - 4.5), 20.0 * round];
         let what = format!("bar {d}");
-        stops_or_is_refused(&what, &bar, ([10.0, 5.0, 10.0], d), want, true);
+        stops_or_is_refused(
+            &what,
+            &bar,
+            ([10.0, 5.0, 10.0], d),
+            want,
+            true,
+            EdgeOverflow::RollPast,
+        );
     }
 }
 
@@ -546,5 +614,12 @@ fn a_bar_s_edge_over_a_pin_is_not_cut_under_the_pin_on_nets() {
         (vol(&body) - want[0] - 35_583.962_404).abs() < 1e-5,
         "{want:?}"
     );
-    stops_or_is_refused("pin", &body, ([0.0, -10.0, 30.0], 3.0), want, false);
+    stops_or_is_refused(
+        "pin",
+        &body,
+        ([0.0, -10.0, 30.0], 3.0),
+        want,
+        false,
+        EdgeOverflow::KeepEdges,
+    );
 }

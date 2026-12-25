@@ -4487,7 +4487,13 @@ mod tests {
                 INJECT.lock().unwrap().push((key, at, why));
             }
             let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-            let got = crate::blend(&body, std::slice::from_ref(&ask), &mut cx).map(|_| ());
+            // rolled past the riser's foot, or no blend reaches the wall (row PF7858)
+            let opts = crate::BlendOptions {
+                edge_overflow: crate::EdgeOverflow::RollPast,
+                ..crate::BlendOptions::default()
+            };
+            let asks = std::slice::from_ref(&ask);
+            let got = crate::blend_with(&body, asks, &opts, &mut cx).map(|_| ());
             let asked = INJECT.lock().unwrap();
             assert!(!asked.iter().any(|(k, _, _)| *k == key), "not reached");
             drop(asked);

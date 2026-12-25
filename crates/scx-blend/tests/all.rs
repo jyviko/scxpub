@@ -198,6 +198,7 @@ mod join_setback;
 mod keep_edge;
 mod keep_features;
 mod keeps_far_edge;
+mod kept_far_edge;
 mod key_on_shoulder_chamfer;
 mod kinked_wall_past_arc;
 mod knife_chamfer;

@@ -8161,3 +8161,13 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
   To 2.3, where the foot's far wall is still short of the edge, it is right.
 - scx did the same until PF8548; now right at all of them.
 - Row: PF8548. Evidence: crates/scx-offset/tests/bevel_under_foot.rs. Seen: pin d917cbe37f.
+
+### `typed-chamfer-past-a-low-side`
+
+**A chamfer wider than the side beside it changes meaning with how its size was typed: solidcore fits an equal one to the side's far edge, and cuts one of two distances, or of an angle, on under the floor.**
+- Input: a step 0.2 high and 20 long on a slab, its top edge chamfered 1; a boss and a counterbore of radius 5, 0.2 high and deep, their rims the same.
+- Asked for: the far edge is not picked, so it stays (Brett, D134). An equal chamfer runs from 1 in on the top to the step's foot, 2.0 mm3 taken from the step. Two typed distances, 1 and 1 or 1 and 2, do the same. A typed angle never changes without saying so: 45 degrees rolls past the foot, 3.6 taken.
+- solidcore (run, pin c72e97cac7): the equal chamfer takes 2.0 on the step, 2.932 on the boss, 3.351 on the counterbore, as asked. Through `chamfer_sides`, which has no setting for it, 1 and 1 takes 10 (the whole triangle, cut under the floor), 1 and 2 takes 20, 1 at 45 degrees 10, 1 at 30 degrees 5.7735. The boss's and the counterbore's rims are refused with status 1001.
+- What a user sees: 1 mm typed once or typed twice gives two different solids.
+- scx (row PF7858): one rule for equal and two typed distances at a foot, with a notice; the angle kept and said so.
+- Evidence: scx-blend `tests/kept_far_edge.rs`. Seen: pin c72e97cac7.
