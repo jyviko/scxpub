@@ -2068,8 +2068,8 @@ fn closed_wall(cut: f64) -> NurbsSurface<3> {
     NurbsSurface::new(
         knots(&u, 2),
         knots(&[0.0, 0.0, 1.0, 1.0], 1),
-        scx_nurbs_surface::Net::new(9, 2, points).unwrap(),
-        Some(scx_nurbs_surface::Net::new(9, 2, weights).unwrap()),
+        Net::new(9, 2, points).unwrap(),
+        Some(Net::new(9, 2, weights).unwrap()),
     )
     .unwrap()
     .with_period(ParamAxis::U)
@@ -2154,7 +2154,7 @@ fn a_face_a_little_over_a_far_nets_cut_is_read_past_it() {
     let net = NurbsSurface::new(
         KnotVector::new(1, u.to_vec()).unwrap(),
         KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
-        scx_nurbs_surface::Net::new(6, 2, points).unwrap(),
+        Net::new(6, 2, points).unwrap(),
         None,
     )
     .unwrap()
@@ -2269,7 +2269,7 @@ fn a_wall_run_past_its_nets_open_end_is_not_shown_clear() {
             ParamAxis::V => vec![at(0.0, 0.0), at(1.0, 0.0), at(0.0, 1.0), at(1.0, 1.0)],
         };
         let line = || KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
-        let net = scx_nurbs_surface::Net::new(2, 2, points).unwrap();
+        let net = Net::new(2, 2, points).unwrap();
         let net = NurbsSurface::new(line(), line(), net, None).unwrap();
         // The block's faces carry no error of their own; up to the end the wall is clear, and past it
         // by a rounding, as a loop written on the end may be.

@@ -11648,11 +11648,7 @@ fn continue_nurbs(work: &mut Work<'_, '_>, f: FaceId) -> Result<(), LocalError> 
 /// parameters are coarse. What is returned is measured, not computed: the net continued to those
 /// two ends is read again, and keeps its own range where its angles are not shown to stay
 /// within the turn and its end pieces within their limit.
-fn turn_ends(
-    s: &Surface,
-    n: &scx_nurbs_surface::NurbsSurface<3>,
-    most: f64,
-) -> Option<(ParamAxis, Extent1d)> {
+fn turn_ends(s: &Surface, n: &NurbsSurface<3>, most: f64) -> Option<(ParamAxis, Extent1d)> {
     use core::f64::consts::{PI, TAU};
     /// The widest arc an end piece is run on to: under a half turn, where the middle weight
     /// of an arc is 0.

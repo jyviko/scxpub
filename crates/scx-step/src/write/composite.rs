@@ -15,8 +15,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use scx_brep::Brep;
 use scx_brep::op::Cx;
+use scx_brep::{Brep, FaceId};
 use scx_mass::RelAccuracy;
 use scx_num::cert::Owed;
 use scx_p21::exchange::{self, Exchange, Instance, Param};
@@ -992,6 +992,8 @@ struct Writing<'a, 'w> {
     categories: Vec<(String, Vec<u64>)>,
     /// Where each is in that list.
     category: BTreeMap<String, usize>,
+    /// The faces written of each body of a shape, by the ply and the shape's place in it.
+    faces: BTreeMap<(usize, usize), Vec<Vec<(FaceId, u64)>>>,
 }
 
 type Exchanged<T> = Result<T, P21Error>;
@@ -1014,6 +1016,7 @@ pub(super) fn write(
         turned: BTreeSet::new(),
         categories: Vec::new(),
         category: BTreeMap::new(),
+        faces: BTreeMap::new(),
     };
     let mut materials = Vec::with_capacity(c.materials.len());
     for m in &c.materials {
@@ -1410,10 +1413,11 @@ impl Writing<'_, '_> {
         let pds = self.simple("PRODUCT_DEFINITION_SHAPE", vec![s(""), s(""), r(d)])?;
         let mut defining = None;
         let mut others = Vec::new();
-        for shape in &p.shapes {
+        for (k, shape) in p.shapes.iter().enumerate() {
             let (mut solids, mut items) = (Vec::new(), Vec::new());
             for b in &shape.bodies {
-                let (solid, sheet) = self.body(i, p.name, b, out, cx)?;
+                let (solid, sheet, faces) = self.body(i, p.name, b, out, cx)?;
+                self.faces.entry((i, k)).or_default().push(faces);
                 solids.extend(solid);
                 items.extend(sheet);
             }
@@ -1478,7 +1482,7 @@ impl Writing<'_, '_> {
             .map(|_| ())
     }
 
-    /// Writes body `b` of ply `ply`: its solids, and its surface models. What of it is not at
+    /// Writes body `b` of ply `ply`: its solids, its surface models, and its faces as written. What of it is not at
     /// the document's resolution or not certified goes to `out`, as for a part's body.
     fn body(
         &mut self,
@@ -1487,7 +1491,7 @@ impl Writing<'_, '_> {
         b: &Brep,
         out: &mut Written,
         cx: &mut Cx<'_>,
-    ) -> Result<(Vec<u64>, Vec<u64>), WriteError> {
+    ) -> Result<(Vec<u64>, Vec<u64>, Vec<(FaceId, u64)>), WriteError> {
         let mut budget = cx.budget();
         let unnamed = |_| String::new();
         let named = Named::default();
@@ -1523,7 +1527,7 @@ impl Writing<'_, '_> {
             }
         }
         let sheets = written.sheets.into_iter().chain(written.closed).collect();
-        Ok((written.solids, sheets))
+        Ok((written.solids, sheets, written.faces))
     }
 
     fn table(
@@ -1709,24 +1713,25 @@ impl Writing<'_, '_> {
         cx: &mut Cx<'_>,
     ) -> Option<f64> {
         let shapes = &self.c.plies.get(p)?.shapes;
-        let (_, shape) = shapes
+        let (_, k, shape) = shapes
             .iter()
-            .filter(|x| !x.bodies.is_empty())
-            .filter_map(|x| Some((surface_rank(x.kind, x.manufacturing)?, x)))
+            .enumerate()
+            .filter(|(_, x)| !x.bodies.is_empty())
+            .filter_map(|(k, x)| Some((surface_rank(x.kind, x.manufacturing)?, k, x)))
             .min_by_key(|x| x.0)?;
+        let faces = self.faces.get(&(p, k))?.iter().map(Vec::as_slice);
+        let bodies = shape.bodies.iter().copied().zip(faces);
         let mut budget = cx.budget();
-        let of = validation::totals(
-            part,
-            &shape.bodies,
-            accuracy,
-            cx.scratch,
-            &mut budget,
-            cx.stop,
-        );
+        let of = validation::totals(part, bodies, accuracy, cx.scratch, &mut budget, cx.stop);
         match of {
             // A solid has a volume, and its surface is not the ply's.
             Ok(v) if v.volume.is_some() => None,
-            Ok(v) if validation::within(&v, accuracy) => Some(v.area),
+            Ok(v) if validation::within(&v, accuracy) => {
+                if !v.gaps_proved {
+                    out.provenance.figures();
+                }
+                Some(v.area)
+            }
             Ok(v) => {
                 out.omitted.push((part, Omitted::Inexact(v)));
                 None
