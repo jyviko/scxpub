@@ -126,6 +126,45 @@ fn both_pieces_picked_are_blended_over_the_bore() {
     }
 }
 
+/// A bore through each long edge of the top, both pieces picked at the front and one at the
+/// back: the front's blend runs over its bore, the back's ends square at the pick, in either
+/// order of the picks. Expected: the front's two rounded alone, less the back piece's prism.
+#[test]
+fn only_the_picked_piece_is_blended_beside_an_edge_picked_whole() {
+    let back = |b: &Brep| {
+        let (s, c) = (
+            fmath::sin(20.0_f64.to_radians()),
+            fmath::cos(20.0_f64.to_radians()),
+        );
+        let f = frame(
+            [30.0, 30.0 + 5.0 * c, 20.0 + 5.0 * s],
+            [0.0, -c, -s],
+            [1.0, 0.0, 0.0],
+        );
+        cut(
+            b,
+            &with_cx(|cx| scx_make::cylinder(&f, mm(BORE), mm(10.0), cx).unwrap().body),
+        )
+    };
+    let body = back(&cut(&block([0.0; 3], [60.0, 30.0, 20.0]), &bore(0.0)));
+    let front = [[14.7, 0.0, 20.0], [45.3, 0.0, 20.0]];
+    let one = [14.7, 30.0, 20.0];
+    for proofs in MODES {
+        let alone = blended(&body, &front, round_ask, 1.8, proofs).unwrap();
+        let expected = vol(&alone.done.body) - section(true, 1.8) * (30.0 - BORE);
+        for picks in [[front[0], front[1], one], [one, front[1], front[0]]] {
+            let done = blended(&body, &picks, round_ask, 1.8, proofs)
+                .unwrap_or_else(|e| panic!("{proofs:?} {picks:?}: {e:?}"));
+            sound(&format!("{proofs:?} {picks:?}"), &done.done.body);
+            let v = vol(&done.done.body);
+            assert!(
+                (v - expected).abs() < 1e-6,
+                "{proofs:?}: {v}, not {expected}"
+            );
+        }
+    }
+}
+
 /// The same bore through the edge of a half rod, between its flat top and its round side: no
 /// square end is built beside a curved face, so the round that would run into the other piece is
 /// refused, naming both pieces.
