@@ -1,7 +1,6 @@
 // Written for solidcorex. Apache-2.0.
-//! Both rims of a V-groove slit across a torus's tube chamfered (the rod's case below joins it
-//! with row PF1992; rows
-//! PF6268, PF6270, PF6109; the case lab's `groove_tip_in_sphere` with `host cylinder` and
+//! Both rims of a V-groove slit across a torus's tube or a rod chamfered (rows
+//! PF6268, PF6270, PF6109, PF7999; the case lab's `groove_tip_in_sphere` with `host cylinder` and
 //! `host torus`): the two walls' rims close in a tip at each end of the root, where the groove
 //! is narrower than the chamfer. Option F (ruling D95): each wall's chamfer is its rim's whole
 //! chamfer on the host cut by that wall alone, the two trimmed on each other
@@ -181,9 +180,6 @@ fn of_volume(what: &str, out: &Brep, half: f64, s: f64, want: f64) {
 
 /// At s 1.2 and 1.5 Sample is asserted here and Prove in
 /// [`a_slit_torus_is_chamfered_at_option_f_under_prove`] (row `PF6332`).
-///
-/// The rod's truths (25105.411001 at s 0.3, 25082.417393 at 1.2, 25055.554355 at 1.5) are held by
-/// the lab points `cyl_*` of `groove_tip_in_sphere`: the rod is the blend's (row `PF1992`).
 #[test]
 fn a_slit_torus_has_both_rims_chamfered_at_option_f() {
     torus_at_option_f(8.0, 45.0, 0.3, Proofs::Prove, 69059.89578);
@@ -1242,4 +1238,49 @@ fn a_slit_torus_s_nurbs_twin_is_chamfered_as_the_torus_past_the_closing_size() {
             at_option_f(&what, &out, 5.0, s, want);
         }
     }
+}
+
+/// The rod's slits (row `PF7999`): `(zA, half, tilt, s, volume)`. The rod keeps what either wall's
+/// chamfered part holds, so over each point of its section it loses the stretch between the two
+/// bevels: that stretch integrated over the section, each bevel the chord between its D59 feet
+/// (`rod_union.py` of the case lab's `tests/data/chamfer_wrap`, good to 1e-4). The untilted ones
+/// agree with the mirror plane's trim, `wrap_truth.py`, to that.
+const RODS: [(f64, f64, f64, f64, f64); 7] = [
+    (8.0, 45.0, 0.0, 0.3, 25_105.411_038),
+    (6.15, 5.0, 0.0, 1.2, 25_082.417_399),
+    // either side of s* = 1.412942
+    (6.15, 5.0, 0.0, 1.41, 25_064.625_580),
+    (6.15, 5.0, 0.0, 1.42, 25_063.664_827),
+    (6.15, 5.0, 0.0, 1.5, 25_055.554_362),
+    (6.0, 5.0, 0.0, 1.5, 25_053.634_737),
+    (6.0, 5.0, 20.0, 1.5, 25_053.643_497),
+];
+
+/// Each of [`RODS`] cut and chamfered under `proofs`: sound, at its volume, and the bevels said to
+/// run round just where they do, past `s* = (10 + zA) tan(half)` (the rail's lowest point is `s`
+/// along the rod from the rim's, which stands `s*` off the root's upright plane).
+fn rods_at_option_f(proofs: Proofs) {
+    for (z_a, half, tilt, s, want) in RODS {
+        let what = format!("rod zA {z_a} half {half} tilt {tilt} s {s} {proofs:?}");
+        let body = grooved_turned(false, z_a, half, tilt, proofs);
+        let (out, said) =
+            chamfer_under(&body, &rims(&body), s, proofs).unwrap_or_else(|e| panic!("{what}: {e}"));
+        at_option_f(&what, &out, half, s, want);
+        let ran = said
+            .iter()
+            .filter(|w| matches!(w.kind, WarningKind::ChamferRanRound { .. }))
+            .count();
+        let round = s > (10.0 + z_a) * fmath::tan(half.to_radians());
+        assert_eq!(ran, if round { 2 } else { 0 }, "{what}");
+    }
+}
+
+#[test]
+fn a_slit_rod_has_both_rims_chamfered_at_option_f() {
+    rods_at_option_f(Proofs::Sample);
+}
+
+#[test]
+fn a_slit_rod_is_chamfered_at_option_f_under_prove() {
+    rods_at_option_f(Proofs::Prove);
 }

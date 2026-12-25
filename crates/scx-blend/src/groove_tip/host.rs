@@ -1,5 +1,5 @@
 // Written for solidcorex. Apache-2.0.
-//! Option F on a torus, and on a rod once row `PF1992` lands (rows `PF6268`, `PF6270`; ruling
+//! Option F on a torus and on a rod (rows `PF6268`, `PF6270`, `PF7999`; ruling
 //! D95, reviews 1220zzME, 1221zzNS): the closing groove's two rims chamfered where the host
 //! is not a sphere, so no cone section turned about a wall's normal is its rim's chamfer.
 //!
@@ -43,8 +43,7 @@
 //! ([`scx_brep::op::WarningKind::ChamferRanRound`], [`closure`]), as the sphere's is.
 //!
 //! Where it applies: the groove's topology ([`super::groove`]), its host face an analytic
-//! torus (the dispatch in [`super::chamfer_closing_groove`]; a cylinder is read here too, for
-//! when a rod's whole-rim chamfer holds its setbacks, row `PF1992`), its walls analytic
+//! torus or cylinder (the dispatch in [`super::chamfer_closing_groove`]), its walls analytic
 //! planes meeting in a concave root. Every other face of the part is the blend's business
 //! inside `C_w` (a rod's end discs).
 //!
@@ -802,7 +801,8 @@ fn holds(host: &Surface, wall: (Point3, Vec3), made: &[MadeFace], s: f64, zone: 
 /// How far either foot's distance from the rim can be from `s`, anywhere along the whole rim of
 /// `wall` on a torus `host`, where the point the feet hang from keeps the offsets `on_wall` and
 /// `on_host` into the material: the wall's foot straight along the wall, the torus's along the
-/// torus in the rim's own section, as the blend measures them. `None` for another host, a torus
+/// torus in the rim's own section, as the blend measures them. A rod is
+/// [`rod_setback_error`]'s. `None` for another host, a torus
 /// that meets itself, or where the rim or that point's path can reach a point at which the torus
 /// is square to its axis (the wall may be tangent there, and nothing bounds the setback).
 ///
@@ -832,8 +832,14 @@ fn setback_error(
     [on_wall, on_host]: [f64; 2],
     s: f64,
 ) -> Option<f64> {
-    let Surface::Torus(t) = host else {
-        return None;
+    let t = match host {
+        Surface::Torus(t) => t,
+        Surface::Cylinder(c) => {
+            let up = n.dot(Vec3::from(c.frame().z()));
+            let h = n.cross(Vec3::from(c.frame().z())).length();
+            return rod_setback_error(c.radius().mm(), (up.abs(), h), [on_wall, on_host], s);
+        }
+        _ => return None,
     };
     let (major, minor) = (t.major().mm(), t.minor().mm());
     let path = minor - on_host;
@@ -868,6 +874,40 @@ fn setback_error(
     let turns = 1.2 * (arc + moved) / (major - minor);
     let k = leaves / (1.0 - turns);
     if !(leaves >= 0.0 && turns < 1.0 && k <= 0.5) {
+        return None;
+    }
+    let longer = (arc + moved) * (1.0 / (1.0 - k * k).sqrt() - 1.0);
+    Some(wall_off.max((arc - s).abs() + moved + longer))
+}
+
+/// [`setback_error`] on a rod of radius `r`, a wall's normal having the parts `up` along the rod's
+/// axis and `h` across it. `None` where the wall leans too far for the bound to hold.
+///
+/// The rim at every angle stands within `h r / up` of one height, and the path, on the rod of
+/// radius `r - on_host`, within as much of the height `on_wall / up` further on. The foot on the
+/// rod is the path carried straight out, the foot on the wall is the path less `on_wall` along the
+/// normal. The rim leaves the circle there by a slope of at most `h / up`, so the section square to
+/// it leaves the rod's straight line by as much, and by that over the cosine of the angle it has
+/// turned about the axis further on.
+fn rod_setback_error(
+    r: f64,
+    (up, h): (f64, f64),
+    [on_wall, on_host]: [f64; 2],
+    s: f64,
+) -> Option<f64> {
+    let path = r - on_host;
+    // written so that a bound that is not finite is none
+    if !(path > 0.0 && on_wall >= 0.0 && on_host >= 0.0 && up > 0.0) {
+        return None;
+    }
+    let (lean, arc) = (h * r / up, on_wall / up);
+    let moved = 2.0 * lean;
+    let along_wall = fmath::hypot(on_host, arc - on_wall * up);
+    let wall_off = (along_wall - s).abs() + moved + on_wall * h;
+    // the section is no longer than 1.2 of its run along the rod while `k` is at most a half
+    let turns = 1.2 * (arc + moved) / r;
+    let k = h / up / (1.0 - turns);
+    if !(turns < 1.0 && k <= 0.5) {
         return None;
     }
     let longer = (arc + moved) * (1.0 / (1.0 - k * k).sqrt() - 1.0);
@@ -1309,6 +1349,79 @@ mod tests {
         for (what, slab) in [("narrow", narrow), ("far", far)] {
             assert_eq!(cut(&slab), Err(GrooveTipError::SlabSide), "{what}");
         }
+    }
+
+    /// The same bound on a rod: each foot's distance from the rim, straight along the wall and along
+    /// the rod's section square to the rim, at 90 stations, for walls square to the rod and leaning
+    /// up to 0.6 degrees. It is never passed, a square wall's is the exact error, and a wall
+    /// along the rod gets none.
+    #[test]
+    fn the_rods_setback_bound_holds() {
+        use scx_num::fmath::sin_cos;
+        let mm = Length::from_mm;
+        let host = Cylinder::new(Frame::WORLD, mm(10.0), Sense::Forward);
+        let host = Surface::Cylinder(host.unwrap());
+        let (w, o, d) = (0.7, 0.5, 3.0);
+        for lean in [0.0, 1e-7, 1e-4, 1e-2] {
+            let (sn, c) = sin_cos(lean);
+            let n = Vec3::new(sn, 0.0, c);
+            // the point of the plane n . x = d on the rod of radius m at angle phi
+            let on = |m: f64, d: f64, phi: f64| {
+                let (sp, cp) = sin_cos(phi);
+                Point3::new(m * cp, m * sp, (d - sn * m * cp) / c)
+            };
+            let station = |p: Point3, phi: f64| {
+                let far = |x: f64| (p - on(10.0, d, x)).length();
+                let (mut lo, mut hi) = (phi - 0.05, phi + 0.05);
+                for _ in 0..80 {
+                    let (a, b) = (lo + (hi - lo) / 3.0, hi - (hi - lo) / 3.0);
+                    if far(a) < far(b) {
+                        hi = b;
+                    } else {
+                        lo = a;
+                    }
+                }
+                0.5 * (lo + hi)
+            };
+            // the length of the rod's section square to the rim there, out to `p`
+            let along = |p: Point3, phi: f64| {
+                let x = station(p, phi);
+                let (from, step) = (on(10.0, d, x), 1e-6);
+                let run = on(10.0, d, x + step) - on(10.0, d, x - step);
+                let point = |z: f64| {
+                    let mut y = x;
+                    for _ in 0..8 {
+                        let (sy, cy) = sin_cos(y);
+                        let q = Point3::new(10.0 * cy, 10.0 * sy, z);
+                        y -= (q - from).dot(run) / (Vec3::new(-sy, cy, 0.0) * 10.0).dot(run);
+                    }
+                    let (sy, cy) = sin_cos(y);
+                    Point3::new(10.0 * cy, 10.0 * sy, z)
+                };
+                let at = |i: i32| point(from.z + (p.z - from.z) * f64::from(i) / 64.0);
+                (0..64).map(|i| (at(i + 1) - at(i)).length()).sum::<f64>()
+            };
+            let mut off = 0.0_f64;
+            for i in 0..90 {
+                let phi = f64::from(i) * core::f64::consts::PI / 45.0;
+                let p = on(10.0 - o, d + w, phi);
+                let (sp, cp) = sin_cos(phi);
+                let foot = p - n * w;
+                let on_wall = (foot - on(10.0, d, station(foot, phi))).length();
+                let on_rod = along(Point3::new(10.0 * cp, 10.0 * sp, p.z), phi);
+                off = off.max((on_wall - 1.0).abs()).max((on_rod - 1.0).abs());
+            }
+            let at = Point3::new(0.0, 0.0, d / c);
+            let bound = setback_error(&host, (at, n), [w, o], 1.0).unwrap();
+            assert!(off <= bound + 1e-9, "lean {lean}: {off} past {bound}");
+            // two moves of the rod's radius by the lean, the offset's own, and 1e-9 of rounding
+            assert!(
+                bound <= off + 31.0 * lean + 1e-9,
+                "lean {lean}: {bound}, {off}"
+            );
+        }
+        let along = setback_error(&host, (Point3::ORIGIN, Vec3::X), [w, o], 1.0);
+        assert_eq!(along, None);
     }
 
     /// The bound on one offset's setbacks against the setbacks themselves: each foot's distance from

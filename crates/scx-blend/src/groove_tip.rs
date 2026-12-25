@@ -59,11 +59,10 @@
 //! holds the sphere's centre (mirror geometry: there the two cones meet on the bisector). NURBS
 //! images of these faces are not taken (until PF6194 settles their reading).
 //!
-//! The same groove on an analytic torus (a torus's tube) has no cone for a rim's chamfer:
-//! there the law is built from each wall's whole-rim chamfer by the blend ([`host`], rows
-//! `PF6268`, `PF6270`), chosen up front from the host's kind. A rod's joins it with row
-//! `PF1992` (its whole rim's chamfer holding its setbacks). Any other chamfer (one rim, a rod,
-//! NURBS images of a torus, a coil's helicoidal walls) is the blend's.
+//! The same groove on an analytic torus (a torus's tube) or cylinder (a rod) has no cone for a
+//! rim's chamfer: there the law is built from each wall's whole-rim chamfer by the blend
+//! ([`host`], rows `PF6268`, `PF6270`, `PF7999`), chosen up front from the host's kind. Any other
+//! chamfer (one rim, NURBS images of either, a coil's helicoidal walls) is the blend's.
 
 mod host;
 mod host_seam;
@@ -521,17 +520,15 @@ pub(crate) fn chamfer_closing_groove(
     let Some(g) = groove(body, &edges) else {
         return Ok(None);
     };
-    // a torus's groove: the same law from the blend's own chamfers of each wall's whole rim
-    // ([`host`], rows PF6268, PF6270). A rod's waits for its whole rim's chamfer to hold its
-    // setbacks (row PF1992: one offset there leaves option F 0.449 short at s 0.3, Prove and
-    // Sample apart) and stays the blend's.
+    // a torus's or a rod's groove: the same law from the blend's own chamfers of each wall's whole
+    // rim ([`host`], rows PF6268, PF6270, PF7999)
     // perf: PF6268, where it applies: two whole-rim chamfers, and eight Booleans on a slit that
     // mirrors the torus, five on a turned one; measured (release, build wall s, Sample / Prove, the
     // groove's own cut in it): untilted s 0.3 6.14 / 4.41 against the pin's 0.17 / 0.40, s 1.2
     // 1.49 / 2.28 against 1.01 / 1.79; turned 20 degrees, s 1.5, 1.52 / 2.19, which the pin refuses
     if body
         .face(g.ball)
-        .is_some_and(|f| matches!(f.surface(), Surface::Torus(_)))
+        .is_some_and(|f| matches!(f.surface(), Surface::Torus(_) | Surface::Cylinder(_)))
     {
         return host::option_f(body, asks, &g, opts, cx);
     }
