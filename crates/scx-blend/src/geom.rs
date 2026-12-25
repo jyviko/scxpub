@@ -4518,6 +4518,18 @@ fn ready(
                 }
                 *v
             }
+            // a turn between walls leaning over the shared face: two rounds' mitre bows out past
+            // the rails' ends (row PF8832); two chamfers', not tangent to the walls, does not
+            // perf: PF8832: there the net is marched on past the rails' end, by at most half its
+            // span: the vertex only says that it is, not how far
+            Some(EndAt::Corner(v))
+                if exact.is_none()
+                    && blend.section() != Section::Chord
+                    && kind == Some(CornerKind::Turn) =>
+            {
+                let t = if end == 0 { along.min() } else { along.max() };
+                return turn_past(body, blend.spine(), (t, end), *v, tol);
+            }
             _ => return false,
         };
         let round = plan
@@ -5673,6 +5685,26 @@ fn spans_on(
         Extent1d::new(wide.min(), to.max(wide.max()))
     };
     over.unwrap_or(wide)
+}
+
+/// Whether the turn at `v` lies past the rails' end at `end`, the station `t` of `spine`, by
+/// more than `tol` along the run (row `PF8832`): the two walls lean over the face the rounds
+/// share, so their edge runs on outward from the rounds' side rails to `v`. The rounds' mitre
+/// leaves their side rails' crossing along that edge, both rounds tangent to the walls there, so
+/// it bows out past the rails' ends before it turns in to the shared face. Between walls square
+/// to the face, or leaning away, it turns in at once. The vertex decides only whether the net is
+/// marched on, not how far (the march has its own room, at most half the run). `false` where the
+/// spine has no direction at `t`.
+fn turn_past(body: &Brep, spine: &Spine, (t, end): (f64, usize), v: VertexId, tol: f64) -> bool {
+    let (side, sign) = if end == 0 {
+        (Approach::Above, -1.0)
+    } else {
+        (Approach::Below, 1.0)
+    };
+    let (Some(along), Some(v)) = (spine.tangent_dir(t, side), body.vertex(v)) else {
+        return false;
+    };
+    (v.point() - spine.point(t)).dot(along.as_vec()) * sign > tol
 }
 
 /// The planes of the end faces that cut the net at `end` past its rails' ends: an end face

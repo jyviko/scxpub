@@ -127,6 +127,7 @@ mod cut_corner_rounds;
 mod cut_edge_warning;
 mod cylinder_cliff;
 mod cylinder_end_overflow;
+mod d_bar_draft;
 mod d_bar_end;
 mod damaged_corner;
 mod decided_marks;

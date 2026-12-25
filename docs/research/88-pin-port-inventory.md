@@ -165342,3 +165342,20 @@ The pin builds the depths asked, right by volume (ring's seams at five places, f
 - sampled: `NetOwnPlane`, its one fork asked by a second caller, prove+sample. retries: none. slow-downs: one pass over a net's control points at a cap
   beside a net, twice, and at a face that reaches an open end its trims read exactly once more; not measured. solidcore bugs: none. pin-shape: none.
 - Left: other tests of a surface's kind in `scx-blend` that choose a body, row PF8981.
+## PF8832 as built (2026-12-25): a net runs on past a turn between leaning walls
+
+A D-shaped bar (an arc of 135 degrees, radius 10, and its chord) whose walls lean in 5 degrees, both edges of its end rounded together with
+curvature-continuous sections. The blend built, and under Prove its volume failed, `IntegrandNotFinite`.
+
+- **Cause.** At an upright both rounds are tangent to the walls where their side rails cross, so their mitre leaves that point along the upright. Where the walls lean over the end face the upright runs
+  on outward from there, and the mitre bows out past both rounds' rail ends before it turns in to the end face: by 1.45e-3 in the net's own parameter at radius 1. The net stopped at the rails' ends, so the
+  face's edge ran off its surface. Under Sample the volume was read off the net run on beyond its end, 6.7e-6 mm3 short at radius 1 and 5.7e-5 at radius 2.
+- **Built.** `geom::turn_past`: a turn whose vertex lies past the rails' end along the edge. There the run is marched on and its net built over what the march reached. The vertex says only that the
+  net runs on, not how far: a round's march stops at half its span or where it runs out of room (`trace::past_end`), with no plane to keep it to. The integral below shows that is far enough on these
+  bars; nothing proves that it reaches the vertex on others. Read from the body before anything is built, on nets only. Walls square to the end or leaning away have the vertex at the rails' end or short of it, and keep their net. So do two chamfers, which are not tangent to the walls and so do not bow out: run on, two that share no support at a stepped corner lost the piece of rail between them (`stepped_chamfers`).
+- **Truth.** At a height over the end both rounds stand one distance inside the end's outline, so the section there is a disc's segment moved in by it, its area closed form: an integral with no
+  kernel in it. Six bars (5 degrees at radius 0.5, 1 and 2; 2 and 10 degrees; 5 degrees out): within 6e-10 mm3 under Prove and 2.7e-5 under Sample. The pin's volumes stand on it too, but at 10
+  degrees: there the bar's walls meet in a ridge at 17.5 of its 20 and the pin refuses the extrusion.
+- **Undecided.** The Full check finds nothing. At radius 1, 5 degrees, under Prove it leaves two pairs undecided where it left one: the two rounds (faces 4 and 5, where their rails cross on the end,
+  before as after) and now a wall and its round (faces 0 and 4, beside the upright, 1.08 over the end).
+- Tests: `d_bar_draft`, six bars under Sample and one under Prove (half a minute a bar; all six were read under both when it was built). sampled: none added. retries: none. slow-downs: at such a turn the net is marched on past its end (`perf:` in `geom::ready`).
