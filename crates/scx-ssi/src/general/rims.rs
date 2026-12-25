@@ -1785,7 +1785,7 @@ impl Work<'_> {
             let at = ordered(rim.on.0, [rim.this_uv(over.mid()), qm]);
             is_film = is_coincident_at(pair, at);
             if !is_film {
-                if self.sides == SideReach::Half {
+                if self.sides == SideReach::Half || self.leaves_contact(rim, over)? {
                     return Ok(());
                 }
                 let Some(part) = self.with_room(rim, over)? else {
@@ -1855,6 +1855,38 @@ impl Work<'_> {
             Some(twin) if kind != Kind::Coincident => self.beside(rim, over, twin),
             _ => Ok(()),
         }
+    }
+
+    /// Whether `over`, which ends inside the side, runs out of a corner from whose other side the
+    /// walls are one place all along ([`is_coincident_at`]): the strip of that contact, near the
+    /// other patch only because the two part slowly from it. Its end is where they stand the
+    /// tolerance apart, no end of their section, and a stretch to there would lead away from the
+    /// contact's own line (row PF8689's walls, alike to the second order along the side they share:
+    /// each side square to it is within `1e-5` of the other wall for its first 0.1 mm). Read at the
+    /// corner and three places along that other side: it keeps a range from being a stretch past
+    /// the approximation, never makes one.
+    fn leaves_contact(&mut self, rim: &Rim, over: Extent1d) -> Result<bool, Cut> {
+        let corner = match [over.min() <= rim.ivl.min(), over.max() >= rim.ivl.max()] {
+            [true, false] => over.min(),
+            [false, true] => over.max(),
+            _ => return Ok(false),
+        };
+        let e = &rim.this.e;
+        let pair = ordered(rim.on.0, [rim.this.s, rim.other.s]);
+        for part in [0.0, 0.25, 0.5, 0.75] {
+            // from the corner along the patch's side square to this one
+            let part = if rim.is_high() { 1.0 - part } else { part };
+            let uv = match rim.axis {
+                ParamAxis::U => Point2::new(e.x_interval().evaluate(part), corner),
+                ParamAxis::V => Point2::new(corner, e.y_interval().evaluate(part)),
+            };
+            let (foot, gap) = self.foot(rim.other, rim.this.s.point(uv))?;
+            let at = ordered(rim.on.0, [uv, foot]);
+            if gap > self.approx || !is_coincident_at(pair, at) {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 
     /// A veto on taking `over` for a stretch, from three readings: how the side stands to the other
