@@ -350,6 +350,24 @@ fn a_flat_on_a_base_or_split_keeps_its_ridge() {
     wrong.done();
 }
 
+/// A post 2 by 2 in the middle of the flat, inside both bands: the ridge stops on its walls carried
+/// down, so what the two chamfers would take under it stays. Under `y` 4..6 they reach
+/// `max(5.5 - y, y - 4.5)` deep, 2 mm2 of section, on 2 mm.
+#[test]
+fn a_post_on_the_flat_keeps_what_it_stands_on() {
+    let f = &frames()[0];
+    let doc = Document::default();
+    let b = prism(f, [0.0; 2], WIDE);
+    let foot = polygon(&[[4.0, -1.0], [6.0, -1.0], [6.0, 5.0], [4.0, 5.0]]);
+    let post = extrude_in(f, foot, Vec::new(), 4.0, 6.0);
+    let on = boolean(&b, &post, BooleanOp::Union, &mut PlainCx::new().cx(&doc));
+    let on = on.unwrap().body;
+    let mut wrong = Wrong::default();
+    let picks = long_edges(f).map(|p| (p, 5.5));
+    wrong.close("a post", ridge(&on, &picks, 12), 300.0 - 4.0);
+    wrong.done();
+}
+
 /// A 20 mm cube, one upright edge cut 0.2 back at 45 degrees, both edges of the cut chamfered:
 /// the ridge, or one plane where asked.
 #[test]

@@ -198,6 +198,13 @@ pub(crate) fn plan(
             return Ok(None);
         }
     }
+    if alone_each {
+        for (i, (w, &(_, d))) in wedges.iter().zip(each).enumerate() {
+            if of(i).next().is_some() && foot_in_band(body, w, d, budget, cx)? {
+                return Ok(None);
+            }
+        }
+    }
     for (w, &(e, d)) in wedges.iter().zip(each) {
         if concave_edge(body, e, d, budget, cx)? != Some(false)
             || !ends_convex(body, w, d, budget, cx)?
@@ -336,8 +343,8 @@ fn strips(wedges: &[Wedge], plans: &[RunOut], tolerance: f64) -> Vec<(usize, usi
     out
 }
 
-/// The strips two chamfers share whose bands on them overlap or just meet, with the picks' places, each chamfer
-/// to stand alone (row `PF8849`, Brett D159; the pin's `plan_past_swallowed_edges` for chamfers):
+/// The strips two chamfers share whose bands on them overlap or just meet, with the picks'
+/// places, each chamfer to stand alone (row `PF8849`, Brett D159; the pin's `plan_past_swallowed_edges` for chamfers):
 /// the picks side by side, facing each other across the strip, parallel or not, whatever the faces
 /// past it do and whatever the two sizes are.
 ///
@@ -394,6 +401,43 @@ fn ridges(
         }
     }
     Ok(out)
+}
+
+/// Whether the foot of a wall standing on a face of `w` can come into the band of the chamfer `d`
+/// there: a concave edge of the face, by the box of its curve, nearer the pick than `d`. A prism cuts
+/// under such a wall; the blend keeps what it stands on, as [`crate::WallFoot`] asks.
+fn foot_in_band(
+    body: &Brep,
+    w: &Wedge,
+    d: f64,
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<bool, InsertError> {
+    for (face, into) in w.faces.into_iter().zip(w.into) {
+        let Some(face) = body.face(face) else {
+            return Ok(true);
+        };
+        for u in face.uses() {
+            let edge = u.edge();
+            let near = if let EdgeShape::Curve { curve, interval } = edge.shape() {
+                let p = curve.enclose_over(interval.min(), interval.max());
+                let along = (p.x - Ivl::from(w.start.x)) * Ivl::from(into.x)
+                    + (p.y - Ivl::from(w.start.y)) * Ivl::from(into.y)
+                    + (p.z - Ivl::from(w.start.z)) * Ivl::from(into.z);
+                // a box that is no number holds anything
+                !(along.lo >= d)
+            } else {
+                true
+            };
+            if near
+                && edge.id() != w.edge
+                && concave_edge(body, edge.id(), d, budget, cx)? != Some(false)
+            {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
 }
 
 /// One chamfer beside a strip: the unit directions square to its edge into the strip and into its
