@@ -92,7 +92,7 @@ use std::collections::BTreeMap;
 
 use scx_nurbs::Approach;
 
-use super::{NewCurve, Work, absent, nearest_piece};
+use super::{NewCurve, Taken, Work, absent, nearest_piece};
 use crate::error::{LocalDefect, LocalError};
 use crate::feet::Feet;
 use crate::motion::TANGENT_ANGLE;
@@ -115,6 +115,8 @@ pub(super) struct Split {
     /// The new edge's curve, running from `a` to `b`, where a ridge face is curved: the
     /// two faces' section between the corners. `None`: the planes' line.
     pub(super) curve: Option<(Curve, Extent1d)>,
+    /// What the new edge records where its section was taken by samples.
+    pub(super) taken: Option<Taken>,
 }
 
 /// A face's new surface at the vertex: a plane in closed form, or curved.
@@ -271,14 +273,14 @@ impl Work<'_, '_> {
             // `k + 1`'s on `F_k`; `B` on `F_{k+2}, F_{k+3}, F_k`: edge `k + 2`'s on `F_k`, or
             // edge `k + 3`'s on `F_{k+2}`.
             let a = self.triple(
-                [(edge(k)?, at(k + 2)?), (edge(k + 1)?, at(k)?)],
+                &[(edge(k)?, at(k + 2)?), (edge(k + 1)?, at(k)?)],
                 [at(k)?, at(k + 1)?, at(k + 2)?],
                 old,
                 curves,
                 corners,
             )?;
             let b = self.triple(
-                [(edge(k + 2)?, at(k)?), (edge(k + 3)?, at(k + 2)?)],
+                &[(edge(k + 2)?, at(k)?), (edge(k + 3)?, at(k + 2)?)],
                 [at(k + 2)?, at(k + 3)?, at(k)?],
                 old,
                 curves,
@@ -338,7 +340,7 @@ impl Work<'_, '_> {
             let Some(c) = self.ridge_curve(edge(k)?, [at(k)?, at(k + 2)?], [a, b])? else {
                 return Ok(None);
             };
-            split.curve = Some(c);
+            (split.curve, split.taken) = (Some(c.0), c.1);
         }
         Ok(Some(split))
     }
@@ -441,15 +443,24 @@ impl Work<'_, '_> {
 
     /// The new edge's curve where a ridge face is curved: the piece of the two faces'
     /// section (replace's own, [`Work::section`], over the corners' box) through both corners within the
-    /// tolerance, run from `a` to `b` between them; `None` where no piece holds both.
-    fn ridge_curve(
+    /// tolerance, run from `a` to `b` between them, and what the section's pieces taken by
+    /// samples record, if any; `None` where no piece holds both.
+    #[allow(clippy::type_complexity)]
+    pub(super) fn ridge_curve(
         &mut self,
         e: EdgeId,
         faces: [FaceId; 2],
         ends: [Point3; 2],
-    ) -> Result<Option<(Curve, Extent1d)>, LocalError> {
-        Ok(match self.held_between(e, faces, ends)? {
-            Held::One(c, i) => Some((c, i)),
+    ) -> Result<Option<((Curve, Extent1d), Option<Taken>)>, LocalError> {
+        let before = self.sampled.as_ref().map_or(0, |s| s.curves.len());
+        let held = self.held_between(e, faces, ends)?;
+        let taken = self
+            .sampled
+            .as_ref()
+            .and_then(|s| s.curves.get(before..))
+            .and_then(|new| new.iter().map(|&(_, t)| t).reduce(Taken::join));
+        Ok(match held {
+            Held::One(c, i) => Some(((c, i), taken)),
             Held::None | Held::Two => None,
         })
     }
@@ -605,16 +616,16 @@ impl Work<'_, '_> {
     /// section of the two costliest surfaces cut by the third, is not taken: a plane meets a
     /// round's offset tangent to it in a root as wide as the square root of the zone (module
     /// docs).
-    fn triple(
+    pub(super) fn triple(
         &mut self,
-        tries: [(EdgeId, FaceId); 2],
+        tries: &[(EdgeId, FaceId)],
         three: [FaceId; 3],
         old: Point3,
         curves: &BTreeMap<EdgeId, NewCurve>,
         corners: &[Point3; 8],
     ) -> Result<Option<Point3>, LocalError> {
         let mut held: Vec<(Point3, bool)> = Vec::with_capacity(2);
-        'hits: for (e, f) in tries {
+        'hits: for &(e, f) in tries {
             let Some(c) = self.new_curve(e, old, curves)? else {
                 continue;
             };
@@ -953,7 +964,7 @@ impl Work<'_, '_> {
 
     /// The split at `v` with corners `a`, `b`, the new edge between faces `ridge` and the
     /// edges `far` ending at `b`; `None` where a ridge face passes `v` other than once.
-    fn planned_on(
+    pub(super) fn planned_on(
         &self,
         v: VertexId,
         [a, b]: [Point3; 2],
@@ -996,6 +1007,7 @@ impl Work<'_, '_> {
             far,
             ridge: [r0, r1],
             curve: None,
+            taken: None,
         }))
     }
 }
@@ -1083,7 +1095,9 @@ pub(super) fn build(draft: &mut Draft, split: &Split) -> Result<(), LocalError> 
         let unit = Extent1d::new(0.0, 1.0).ok_or_else(|| absent(v.into()))?;
         (Curve::Line(line), unit)
     };
-    let e = draft.add_edge(EdgeGeom::new(EdgeShape::Curve { curve, interval }, [v, w]))?;
+    let mut geom = EdgeGeom::new(EdgeShape::Curve { curve, interval }, [v, w]);
+    geom.accuracy = split.taken.map(Taken::record);
+    let e = draft.add_edge(geom)?;
     draft.derive(e, Origin::Vertex(v)).map_err(lineage)?;
     let placeholder = UseGeom::Point(Point2::new(0.0, 0.0));
     for &(f, after, sense) in &split.ridge {
