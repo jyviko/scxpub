@@ -290,14 +290,13 @@ fn a_wide_chamfer_past_the_top_corner_is_not_cut_at_the_edges_end() {
 
 /// Row PF8804: the curve chamfered 3 beside a smaller chamfer of the top edge. With 0.05 there the
 /// mitre leaves the section at the curve's end on the face: its foot on the cut stands at z
-/// 19.824, below that chamfer's foot there at 19.957, and its other end past the top. Under Sample the
-/// net turns across it, which would take a corner off the kept face as a face of its own; that
-/// is not built, so the refusal stays, by name. Under Prove the face is proved not to turn there:
-/// nothing is to split, and the body is right. With 0.5 the mitre trims the section away, and
-/// both build. The truths are the integral's of
+/// 19.824, below that chamfer's foot there at 19.957, and its other end past the top. With 0.5 the
+/// mitre trims the section away. Both build, to the same six faces under either mode: refused
+/// under Sample at 0.05 (`geom_joint_past_rail`) when the row was made, where the section was read
+/// to cut a corner off the kept face. The truths are the integral's of
 /// [`a_wide_chamfer_past_the_top_corner_is_not_cut_at_the_edges_end`].
 #[test]
-fn a_section_at_the_edges_end_that_cuts_the_kept_face_stays_refused() {
+fn a_wide_chamfer_beside_a_small_one_of_the_top_edge_builds() {
     for (top, truth) in [(0.05, 4_142.426_26), (0.5, 4_140.904_78)] {
         for proofs in PROOFS {
             let body = cut_post(-1.0, proofs);
@@ -310,13 +309,11 @@ fn a_section_at_the_edges_end_that_cuts_the_kept_face_stays_refused() {
                 ask(on_curve(3.039, -1.0), 3.0),
                 ask(Point3::new(10.0 - 75f64.sqrt(), 0.0, 20.0), top),
             ];
-            let made = with(proofs, |cx| blend(&body, &asks, cx));
-            if top < 0.1 && proofs == Proofs::Sample {
-                let refused = made.expect_err("the section cuts the kept face");
-                assert_eq!(refused.name(), "geom_joint_past_rail", "{refused}");
-                continue;
-            }
-            let b = made.unwrap().done.body;
+            let b = with(proofs, |cx| blend(&body, &asks, cx))
+                .unwrap()
+                .done
+                .body;
+            assert_eq!(b.faces().count(), 6, "{top} {proofs:?}");
             full_clean(&b, proofs, "beside a smaller chamfer");
             let v = vol(&b);
             assert!(
