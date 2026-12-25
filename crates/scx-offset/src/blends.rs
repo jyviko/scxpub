@@ -1559,19 +1559,18 @@ pub(crate) fn with_blends(
     // The pin's own second try (`offset_faces_or_leave_rounds`, #37343, row `PF8061`): a round
     // that cannot follow the side moved in, its faces meeting nowhere near, or that would take a
     // hole of the part with it, is cut by the side instead; that failing too, the first stands.
+    // Only the deletion, run on the body, knows whether the gap a round leaves closes.
     // perf: a second offset, only where the first is refused or loses a hole
     let first = carried_offset(body, asks, carried.clone(), offsetting, None, cx);
-    let again = match &first {
-        Ok(Some(done)) => inner_loops(&done.body) < inner_loops(body),
-        Ok(None) => false,
-        Err(e) => matches!(
-            e,
-            OffsetError::Local(LocalError::Refused(LocalRefusal::Delete(
-                DeleteRefusal::GapDoesNotClose { .. }
-            )))
-        ),
+    let kept = match &first {
+        Ok(Some(done)) => Some(inner_loops(&done.body)),
+        Ok(None) => return first,
+        Err(OffsetError::Local(LocalError::Refused(LocalRefusal::Delete(
+            DeleteRefusal::GapDoesNotClose { .. },
+        )))) => None,
+        Err(_) => return first,
     };
-    if !again {
+    if kept.is_some_and(|n| n >= inner_loops(body)) {
         return first;
     }
     let rest: Vec<Carried> = carried
@@ -1584,11 +1583,14 @@ pub(crate) fn with_blends(
         carried_offset(body, asks, rest, offsetting, None, cx)
     };
     match second {
-        Ok(Some(done)) => {
+        // A hole the side itself runs into is lost either way: the round follows it then. The
+        // pin cuts the round there too, but only one it can tell was no fillet; a cylinder says
+        // nothing of how it was made here.
+        Ok(Some(done)) if kept.is_none_or(|n| inner_loops(&done.body) > n) => {
             cx.scratch.owe(Owed::PinRetry, None);
             Ok(Some(done))
         }
-        Ok(None) | Err(_) => first,
+        Ok(_) | Err(_) => first,
     }
 }
 

@@ -290,6 +290,56 @@ fn a_side_whose_round_tip_cannot_follow_cuts_the_tip() {
     none(&bad);
 }
 
+/// The same cut at every depth up to most of the tip, drawn or joined: what is left is the lug
+/// short of the side's new plane, whatever made the tip.
+#[test]
+fn a_side_cuts_a_tip_it_cannot_take_along_at_every_depth() {
+    let (r, l) = (5.0, 56.0);
+    let mut bad = Vec::new();
+    for degrees in [0.5_f64, 1.0] {
+        let h = degrees.to_radians();
+        let base = (sin(h) * l + r) / cos(h);
+        let (x, y) = (l + r * sin(h), r * cos(h));
+        let drawn = extrude_xy(
+            vec![
+                line([0.0, -base], [x, -y]),
+                arc([l, 0.0], [x, -y], [x, y], Sense::Forward),
+                line([x, y], [0.0, base]),
+                line([0.0, base], [0.0, -base]),
+            ],
+            0.0,
+            8.0,
+        );
+        let made = joined(&[[0.0, -base], [x, -y], [x, y], [0.0, base]], &[(l, r)]);
+        for d in [0.01, 0.3, 1.5, 4.0, 7.0] {
+            let (want, _) = lug_volumes(r, l, h, d);
+            let on = [x / 2.0, f64::midpoint(base, y), 4.0];
+            for (how, part) in [("drawn", &drawn), ("joined", &made)] {
+                if let Some(e) = moved(part, on, -d, want, None) {
+                    bad.push(format!("{degrees} degrees by {}, {how}: {e}", -d));
+                }
+            }
+        }
+    }
+    none(&bad);
+}
+
+/// A side moved in until a hole beside it breaks out: the hole's outline is gone from the top
+/// however the corner's round is taken, so the round follows the side as any fillet does.
+#[test]
+fn a_round_still_follows_a_side_that_opens_a_hole() {
+    let plate = fillet(
+        &block([0.0; 3], [40.0, 30.0, 10.0]),
+        &[[40.0, 30.0, 5.0]],
+        5.0,
+    );
+    let part = cut(&plate, &cylinder([38.0, 12.0, -1.0], UP, 1.0, 12.0));
+    // the part of the hole short of x = 37.5
+    let notch = acos(0.5) - 0.5 * sqrt(0.75);
+    let want = 10.0 * (37.5 * 30.0 - (1.0 - FRAC_PI_4) * 25.0 - notch);
+    assert_eq!(moved(&part, [40.0, 5.0, 5.0], -2.5, want, None), None);
+}
+
 /// A link's small round end stays when a side moves, and stays too when a hole through the edge
 /// between that side and the large end parts the two: drilled and moved, or moved and drilled,
 /// it is one body.
