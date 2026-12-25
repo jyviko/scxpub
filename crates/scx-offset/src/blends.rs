@@ -1944,7 +1944,7 @@ fn rebuild<K>(
         let size = match (c.route, &c.size) {
             // a law round's law starts at the moved edge's vertex, where it keeps the stations
             (Route::Reblend, AskSize::Law(law)) => {
-                let edges = made_between(body, &moved, &changes, c.supports);
+                let edges = left_by(body, &moved, &changes, (carried, &gone), c.supports);
                 let [e] = edges.as_slice() else {
                     return Err(no_edge());
                 };
@@ -1980,7 +1980,7 @@ fn rebuild<K>(
             // moves in place out.
             (Route::Exact(None) | Route::Moved(_), _) => continue,
         };
-        let mut edges = made_between(body, &moved, &changes, c.supports);
+        let mut edges = left_by(body, &moved, &changes, (carried, &gone), c.supports);
         if !alike {
             let rivals: Vec<FaceId> = carried
                 .iter()
@@ -2456,15 +2456,16 @@ fn restore<K>(body: &Brep, carried: &[Carried], new: &[(FaceId, Vec<FaceId>)], o
     }
 }
 
-/// The rails before and after edge `e` in its loop of blend face `f`, by which support each runs
-/// on (`rail`), read with the body on the face's back, so that a face made again with its surface
-/// turned over reads as the old one. `None` where `e` is itself a rail, is on the face twice, or
-/// its loop has no rail.
-fn rails_round(
+/// What `rail` tells of the faces across the nearest edges before and after edge `e` in its loop
+/// of face `f`, edges it tells nothing of passed over: for an end edge of a blend, which support
+/// the rail on either side of it runs on. Read with the body on the face's back, so that a face made again with its surface
+/// turned over reads as the old one. `None` where `e` is itself told of, is on the face twice, or
+/// nothing in its loop is.
+fn rails_round<T: Copy>(
     f: scx_brep::Face<'_>,
     e: EdgeId,
-    rail: impl Fn(FaceId) -> Option<usize>,
-) -> Option<[usize; 2]> {
+    rail: impl Fn(FaceId) -> Option<T>,
+) -> Option<[T; 2]> {
     let on = |u: &scx_brep::Use<'_>| {
         u.edge()
             .fins()
@@ -2511,23 +2512,7 @@ fn made_between(body: &Brep, moved: &Brep, changes: &Changes, [a, b]: [FaceId; 2
         body.edge(e)
             .is_some_and(|e| e.fins().any(|n| n.face == a) && e.fins().any(|n| n.face == b))
     };
-    // A support is itself in `moved`, every piece of it where the move cut it (it keeps its id
-    // on one alone: a top moved down into a bore, the pin's #38016, row PF7862), or the faces
-    // made from it where the move built it anew (a contracting draft's sweep, whose inner wall
-    // is the drafted face by lineage), or the face that took it in (a floor raised onto the top
-    // beside it, one face there: `passes::joined`, row PF3484).
-    let now = |f: FaceId| -> Vec<FaceId> {
-        let went = if moved.face(f).is_none() {
-            changes.faces.kept(f)
-        } else if let Some(cut) = changes.faces.split_of(f) {
-            cut.pieces.clone()
-        } else {
-            vec![f]
-        };
-        went.into_iter()
-            .filter(|&g| moved.face(g).is_some())
-            .collect()
-    };
+    let now = |f: FaceId| went_to(moved, changes, f);
     let (a_now, b_now) = (now(a), now(b));
     let mut found = Vec::new();
     for u in a_now
@@ -2546,6 +2531,83 @@ fn made_between(body: &Brep, moved: &Brep, changes: &Changes, [a, b]: [FaceId; 2
         }
     }
     found
+}
+
+/// The faces of `moved` that the face `f` of `body` is now: itself, every piece of it where the
+/// move cut it (it keeps its id on one alone: a top moved down into a bore, the pin's #38016, row
+/// PF7862), or the faces made from it where the move built it anew (a contracting draft's sweep,
+/// whose inner wall is the drafted face by lineage), or the face that took it in (a floor raised
+/// onto the top beside it, one face there: `passes::joined`, row PF3484).
+fn went_to(moved: &Brep, changes: &Changes, f: FaceId) -> Vec<FaceId> {
+    let went = if moved.face(f).is_none() {
+        changes.faces.kept(f)
+    } else if let Some(cut) = changes.faces.split_of(f) {
+        cut.pieces.clone()
+    } else {
+        vec![f]
+    };
+    went.into_iter()
+        .filter(|&g| moved.face(g).is_some())
+        .collect()
+}
+
+/// The edges [`made_between`] finds that the blends of `carried` on this pair of supports left,
+/// without those at the far end of a support. Two faces can meet at both ends of a third thing
+/// (a chamfer along the foot of a flat on a round post runs out on the wall at either end), and
+/// a move can make them meet at the end that had no blend: that edge stays sharp (row PF8869).
+fn left_by(
+    body: &Brep,
+    moved: &Brep,
+    changes: &Changes,
+    (carried, gone): (&[Carried], &[FaceId]),
+    supports: [FaceId; 2],
+) -> Vec<EdgeId> {
+    let mut edges = made_between(body, moved, changes, supports);
+    edges.retain(|&e| {
+        carried
+            .iter()
+            .filter(|c| c.supports.iter().all(|s| supports.contains(s)))
+            .any(|c| !at_far_end(body, moved, changes, (c, gone), e))
+    });
+    edges
+}
+
+/// Whether edge `e` of `moved`, between the supports of the blend `c` of `body`, is at another
+/// end of them than `c` was. Round a support's loop `c` stood between two faces: at its own place
+/// the new edge comes between them the same way round, at the far end the other way round. Faces
+/// that go with the blend (`gone`) or are new to the loop are passed over. Where neither support
+/// tells, it is not.
+fn at_far_end(
+    body: &Brep,
+    moved: &Brep,
+    changes: &Changes,
+    (c, gone): (&Carried, &[FaceId]),
+    e: EdgeId,
+) -> bool {
+    let turned = |s: FaceId| -> Option<bool> {
+        let old = body.face(s)?;
+        let [before, after] = old
+            .uses()
+            .map(scx_brep::Use::edge)
+            .filter(|r| r.fins().any(|n| n.face == c.face))
+            .find_map(|r| rails_round(old, r.id(), |f| (!gone.contains(&f)).then_some(f)))?;
+        if before == after {
+            return None;
+        }
+        let sides = [before, after].map(|f| went_to(moved, changes, f));
+        let new = went_to(moved, changes, s).into_iter().find_map(|f| {
+            rails_round(moved.face(f)?, e, |g| {
+                sides.iter().position(|on| on.contains(&g))
+            })
+        })?;
+        match new {
+            [0, 1] => Some(false),
+            [1, 0] => Some(true),
+            _ => None,
+        }
+    };
+    let told: Vec<bool> = c.supports.into_iter().filter_map(turned).collect();
+    !told.is_empty() && told.iter().all(|&t| t)
 }
 
 /// The edges of `body` that the edge `e` of the moved body is or took in and that do not
