@@ -339,6 +339,9 @@ struct Trip {
     known: &'static [&'static str],
 }
 
+/// The file has no volume, area and centroid: the writer finds them past the accuracy asked, or the
+/// area's error no bound (`Omitted::Inexact`, row PF8739).
+const NO_FIGURES: &str = "no figures: Inexact";
 /// Where the reader has no closed form for an edge's curve on a face, it fits one, and proves the
 /// fit.
 const FITTED: &str = "note Fitted";
@@ -366,7 +369,7 @@ const TRIPS: &[Trip] = &[
     // Splines; a swept face, written as its net.
     trip("spline_plate/plate_arch", &[FITTED]),
     // A spindle's face, to its poles.
-    trip("spindles/one_turned_45", &[FITTED, OTHER]),
+    trip("spindles/one_turned_45", &[NO_FIGURES, FITTED, OTHER]),
     // A cut across a seam.
     trip("post_cross_cut_seam/cut_only", &[]),
     // Planes stored as nets are read as the planes they are.
