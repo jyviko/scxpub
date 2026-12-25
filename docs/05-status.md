@@ -1594,9 +1594,9 @@ entity):
 - Sites: 1: `scx-blend/src/leave.rs (turns_in)`
 - Cases: the PF1143 prism at r 3 and r 4 (`run_out.rs` `a_rail_leaving_partway_onto_a_round_is_too_large`), refused.
 
-## 2026-12-24 · Hybrid field prototype
+## 2026-12-25 · Hybrid field prototype (PF8752)
 
-Draft for review. Revisioned triangle queries, native replay of selected solid
+A prototype. Revisioned triangle queries, native replay of selected solid
 expressions and measured preview reconstruction are exercised in
 `scx-hybrid/tests`. Kernel callers can use `TriMesh::sample_shell` directly.
 Mesh fitting and the oracle use the same triangle distances in `scx-algo`

@@ -1,6 +1,6 @@
 # 113. Moving between field definitions and native bodies
 
-Prototype for review, 2026-12-24. All coordinates and distances are in mm.
+Prototype, 2026-12-24 (PR #493). All coordinates and distances are in mm.
 
 ## What the conversion means
 
