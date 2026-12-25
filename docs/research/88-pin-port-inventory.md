@@ -161634,6 +161634,13 @@ A mirrored cone's face could not be moved at all: `replace::placed_within` read 
   given for a net. `net_off_tube` bounds the wall's distance from the axis over all of the face (`Face::uv_cover`) by the control hulls of its
   halved pieces, against the radius, both accuracies and the tolerance, both sides rounded outward. A trim that reaches the cut of a net
   that repeats (the nearer of its last knot and the first and a period) is read over the whole turn, with the gap at the cut counted. A wall not shown clear is refused as before.
+- **A net marked sampled.** `stored_supports` takes one since PF1992, under Prove too, and owes nothing. The drop does not: it reads a round's
+  supports so only where its net has a bound, and any other by `RoundSupports`, or edge by edge.
+- **A placed round's radius.** With the rails known, the drop reaches rounds on a placed body, and must read what the offset leaves of their
+  radius where they stand: read as made, it took the rounds off a tower scaled by 4 (radius 4) at a wall of 1.5, and the cavity had sharp
+  edges where it has rounds of 2.5. PF8767's `Left` decides it, for the drop and for the remake alike; what the scale's rounding leaves open keeps the
+  face in (1278A, 1280S, 1284J). The scaled tower is refused. By hand its cavity with sharp edges is 8827856, the figure the wrong shell
+  had, and rounds of 2.5 leave some 371 of it out.
 - Volumes, scx | by integral | pin: rounds 16280.214754 | 16280.2160 | 16280.201; rounds at 1.5 24033.875952 | 24033.8765 | not run;
   bore and ball 20912.224579 | 20912.2250 | 20912.219; bore alone 20905.984046 | 20905.9866 | not run.
 - The two bore-only volumes stand 2.6e-3 under the integral. The integral is not the cause (8000 heights and the limit differ by 4e-5)

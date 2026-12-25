@@ -221,7 +221,13 @@ fn tangent_supports(body: &Brep, f: FaceId, tol: f64, cx: &mut Cx<'_>) -> Option
     };
     match b.base().blend().section() {
         Section::Circle | Section::Conic(_) | Section::Smooth { .. } => {
-            stored_supports(body, f).or_else(|| sampled_round(body, f, tol, cx))
+            // `stored_supports` reads a net marked sampled too (a held chamfer's, row PF1992), and
+            // owes nothing for it: here only a net with a bound goes that way.
+            if b.bound().is_finite() {
+                stored_supports(body, f)
+            } else {
+                sampled_round(body, f, tol, cx)
+            }
         }
         // a chord, and any section not known tangent: the edge is proved
         _ => None,
@@ -650,11 +656,14 @@ mod tests {
     use scx_make::Span;
     use scx_num::budget::Stop;
     use scx_num::cert::Owed;
+    use scx_num::fmath::powi;
     use scx_num::frame::Frame;
     use scx_num::math::Affine;
     use scx_num::units::Length;
     use scx_num::vector2d::Point2;
     use scx_num::vector3d::{Point3, Vec3};
+    use scx_nurbs::Approach;
+    use scx_nurbs_surface::ParamAxis;
     use scx_planar::{Region, Segment};
     use scx_surface::Surface;
     use scx_surface::blend::Section;
@@ -896,5 +905,87 @@ mod tests {
                 "{inward}"
             );
         }
+    }
+
+    /// A round's radius is read where the face stands (1270O, 1278A on row PF7689): one of 1,
+    /// scaled by 4, is used up by an offset of 4 towards its centre and not by 1.5, nor by any
+    /// away from it; turned, by 1. The side is the face's own: run the other way along one
+    /// parameter, or mirrored, the two signs swap.
+    #[test]
+    fn a_placed_rounds_radius_is_read_where_it_stands() {
+        let (b, round, ..) = cubic_back_chamfered();
+        let made = b.face(round).unwrap().surface().clone();
+        let used = |s: &Surface, by: f64| {
+            [by, -by].map(|along| {
+                let (mut budget, stop) = (scx_num::budget::Budget::unlimited(), Stop::new());
+                super::whole(s, Length::from_mm(along), 1e-6, &mut budget, &stop).unwrap()
+            })
+        };
+        // The round of a top rim: out of the part is up, and its ball lies in the part, so the
+        // way that takes from its radius is down.
+        let mid = b.face(round).unwrap().uv_box().unwrap().mid();
+        let n = Vec3::from(made.normal(mid, [Approach::Above; 2]).unwrap());
+        assert!(n.z.abs() > 0.1, "{n:?}");
+        let side = [n.z < 0.0, n.z > 0.0];
+        let other = [side[1], side[0]];
+        let under = |a: &Affine| made.transformed(a).unwrap().0;
+        let four = under(&Affine::uniform_scaling(Point3::new(3.0, 1.0, 2.0), 4.0).unwrap());
+        let axis = Vec3::new(1.0, 2.0, 3.0);
+        let turned = under(&Affine::rotation(Point3::new(5.0, 0.0, 1.0), axis, 0.7).unwrap());
+        let mirrored = under(&Affine::uniform_scaling(Point3::ORIGIN, -4.0).unwrap());
+        for (what, s, radius) in [
+            ("made", &made, 1.0),
+            ("times 4", &four, 4.0),
+            ("turned", &turned, 1.0),
+            ("mirrored", &mirrored, 4.0),
+        ] {
+            // A mirror keeps the uv, so the normal by the parameters turns over against the ball.
+            let own = if what == "mirrored" { other } else { side };
+            let back = [own[1], own[0]];
+            let v = s.reversed(ParamAxis::V).0;
+            let u = s.reversed(ParamAxis::U).0;
+            let both = v.reversed(ParamAxis::U).0;
+            for (s, want) in [(s, own), (&v, back), (&u, back), (&both, own)] {
+                assert_eq!(used(s, radius * 0.99), [false; 2], "{what}");
+                assert_eq!(used(s, radius), want, "{what}");
+                assert_eq!(used(s, radius * 1.25), want, "{what}");
+            }
+        }
+    }
+
+    /// Under a map that stretches one direction by 2^-32 more than another the section is no
+    /// circle any more, and the round is not read as used up at any distance (1278A, PF7689).
+    #[test]
+    fn a_round_under_a_stretch_is_not_used_up() {
+        let (b, round, ..) = cubic_back_chamfered();
+        let made = b.face(round).unwrap().surface().clone();
+        let more = 0.5 + powi(2.0, -32);
+        for [x, y, z] in [[0.5, more, more], [more, 0.5, more], [1.0, 1.0, 2.0]] {
+            let a = Affine::from_axes(Vec3::X * x, Vec3::Y * y, Vec3::Z * z, Point3::ORIGIN);
+            let s = made.transformed(&a).unwrap().0;
+            for along in [0.5, 5.0, -0.5, -5.0] {
+                let (mut budget, stop) = (scx_num::budget::Budget::unlimited(), Stop::new());
+                let along = Length::from_mm(along);
+                assert!(!super::whole(&s, along, 1e-6, &mut budget, &stop).unwrap());
+            }
+        }
+    }
+
+    /// A map along the axes scales by the number written in it, not by the mean of its three
+    /// stretches, which for 1.4 is the double below (1280S, PF7689): scaled by 1.4, a round of 1
+    /// offset by that double keeps some of its radius, and by 1.4 none.
+    #[test]
+    fn a_round_scaled_along_the_axes_is_used_up_at_the_number_written() {
+        let mean = (1.4 + 1.4 + 1.4) / 3.0;
+        assert!(mean < 1.4);
+        let (b, round, ..) = cubic_back_chamfered();
+        let by = Affine::uniform_scaling(Point3::ORIGIN, 1.4).unwrap();
+        let placed = b.face(round).unwrap().surface().transformed(&by).unwrap().0;
+        let used = |along: f64| {
+            let (mut budget, stop) = (scx_num::budget::Budget::unlimited(), Stop::new());
+            super::whole(&placed, Length::from_mm(along), 1e-6, &mut budget, &stop).unwrap()
+        };
+        assert!(![mean, -mean].map(used).contains(&true));
+        assert!([1.4, -1.4].map(used).contains(&true));
     }
 }

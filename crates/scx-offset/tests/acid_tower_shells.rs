@@ -20,7 +20,9 @@ use scx_make::loft::{Loft, Section, loft};
 use scx_num::budget::Stop;
 use scx_num::cert::{Basis, Owed};
 use scx_num::fmath::{cos, sin};
+use scx_num::math::Affine;
 use scx_num::vector2d::Point2;
+use scx_num::vector3d::Point3;
 use scx_offset::{Join, shell};
 use scx_planar::Segment;
 use scx_surface::Surface;
@@ -175,4 +177,34 @@ fn a_rounded_tower_is_shelled_under_sample() {
     let owed: Vec<Owed> = s.noted().iter().filter_map(Basis::owes).collect();
     assert!(owed.contains(&Owed::RoundSupports), "{owed:?}");
     sound("under Sample", &s);
+}
+
+/// The rounded tower made under Prove and scaled by 4, or by -4 (a mirror), its rounds then of 4,
+/// shelled by 1.5: the cavity has rounds of 2.5 there. By hand, the cavity with sharp edges is
+/// 8827856 (the section over the height), and a ball of 2.5 leaves 371 of it out along the edges
+/// (the corner's area less the ball's, by the angle, along each), their ends not counted; the same
+/// count gives 945 for the body's own rounds, which take 1007. Refused (as built 12-25), or
+/// right to 40; with the radius read unscaled the shell was built with the sharp cavity, 371 too
+/// much of it (1270O).
+#[test]
+fn a_scaled_rounded_tower_keeps_its_rounds_or_is_refused() {
+    let b = common(&tower(), &ball());
+    let ask = BlendAsk {
+        edges: ball_edges(&b),
+        size: Size::Radius(mm(1.0)),
+        section: Round::Circle,
+    };
+    let b = with_cx(|cx| blend(&b, &[ask], cx).unwrap().done.body);
+    let doc = Document::default();
+    for by in [4.0, -4.0] {
+        let mut d = b.clone().into_draft();
+        let map = Affine::uniform_scaling(Point3::ORIGIN, by).unwrap();
+        d.transform(&map, &doc).unwrap();
+        let scaled = d.finish(&doc).map_err(|u| u.cause).unwrap().0;
+        if let Ok(s) = shelled(&scaled, &[[0.0, 0.0, 100.0 * by]], 1.5) {
+            let cavity = vol(&scaled) - vol(&s);
+            assert!((cavity - 8_827_485.0).abs() <= 40.0, "by {by}: {cavity:.6}");
+            sound(&format!("by {by}"), &s);
+        }
+    }
 }
