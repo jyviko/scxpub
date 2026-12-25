@@ -2973,6 +2973,26 @@ fn disc_along((gx, gy): (Ivl, Ivl), room: f64, cone: &Dirs) -> f64 {
     room * (1.0 - 32.0 * f64::EPSILON) / (1.0 + along * along).sqrt()
 }
 
+/// [`disc_along`] with the room `allowed` leaves past the graph's height `lift` over `V'` and
+/// the vertex's `gap`, rounded down.
+fn disc_at((grad, lift): ((Ivl, Ivl), f64), allowed: f64, gap: f64, cone: &Dirs) -> f64 {
+    disc_along(
+        grad,
+        allowed * (1.0 - 32.0 * f64::EPSILON) - lift - gap,
+        cone,
+    )
+}
+
+/// A bound on the height over `V'` of a face sloping at most `steep` (`sqrt(1 + |grad h|^2)`)
+/// from its own point at `foot`: `steep` times how far that point lies from `v`, by its
+/// enclosure. `s.point(foot)` is rounded, and far from the origin it may be `v` itself where
+/// the face passes beside it. `None` where the point has no enclosure.
+fn foot_lift(s: &Surface, foot: Point2, v: Point3, steep: f64) -> Option<f64> {
+    let far = (s.box_over(Extent2d::from_point(foot)?)?).max_distance_to_point(v);
+    let lift = steep * far * (1.0 + 16.0 * f64::EPSILON);
+    lift.is_finite().then_some(lift)
+}
+
 /// The two faces' boundaries at the vertex as their trims run, for the points of a face between
 /// an unshared edge and its trim (module doc, "A face ends at its trims").
 struct Rims<'a> {
@@ -3126,7 +3146,7 @@ impl<'a> Rims<'a> {
         let mut best = (m.inner, m.in_bound);
         for (&(grad, lift), region) in self.heights.iter().zip(&m.pole_regions) {
             // No segment from `V'` is over a pole face's region for certain.
-            let x = disc_along(grad, m.allowed - lift - m.gap, cone);
+            let x = disc_at((grad, lift), m.allowed, m.gap, cone);
             if region.is_none() && x > best.0 {
                 best = (x, m.allowed);
             }
@@ -3157,7 +3177,7 @@ impl<'a> Rims<'a> {
                 let &(grad, lift) = self.heights.get(k)?;
                 let away = match m.pole_regions.get(k)? {
                     Some(_) => f64::INFINITY,
-                    None => m.r / disc_along(grad, 1.0, cone) + lift,
+                    None => (m.r / disc_along(grad, 1.0, cone) + lift) * (1.0 + 4.0 * f64::EPSILON),
                 };
                 for (i, (&(w, u), j)) in ways.iter().zip(jumps).enumerate() {
                     if j.is_some_and(|j| j.reach(m.v) >= m.inner) {
@@ -3865,6 +3885,9 @@ pub(super) fn local(
         // The height over a planar point is within sqrt(1 + |grad h|^2) of the distance
         // along the normal.
         let steep = (gx.mag() * gx.mag() + gy.mag() * gy.mag() + 1.0).sqrt();
+        let Some(lift) = foot_lift(s, foot, v, steep) else {
+            return Local::Open;
+        };
         if let (Some(c), Some(g), Some(l), Some(x)) = (
             ccw.get_mut(k),
             grads.get_mut(k),
@@ -3874,7 +3897,7 @@ pub(super) fn local(
             *x = steep;
             *c = up;
             *g = (gx, gy);
-            *l = steep * (s.point(foot) - v).length();
+            *l = lift;
         }
     }
     // Each face's trims at the vertex, the pass the ball is proved on first.
@@ -4087,7 +4110,7 @@ pub(super) fn local(
             // Both faces graphs over convex domains holding `V'` and every zero in the ball:
             // the segment from `V'` to a zero lies over both, and `|D(V')|` is within the two
             // lifts.
-            e = e.max((lifts[0] + lifts[1]) / least);
+            e = e.max((lifts[0] + lifts[1]) / least * (1.0 + 16.0 * f64::EPSILON));
         }
         false
     } else {
