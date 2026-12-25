@@ -161578,4 +161578,8 @@ as written, or at the net's own knots, for one span's. One test each, run on the
 - The pin was not run. It caps each chain's end by itself (`narrow_end_cap_section`).
 - sampled: none new. retries: none. slow-downs: beside a concave chain, the convex chains' run-out ends are read, a section where an end face runs on past one, and two passes where one is
   capped (`// perf:` at the site); not measured. pin-shape: none. splits: none new.
-- Tests: `scx-blend/tests/narrow_end_round.rs`, `a_concave_edge_asked_too_leaves_the_blend_at_the_bevels_foot` and `the_concave_edge_at_the_bevels_foot_is_filled_above_the_blend`.
+- `overflow_first` keeps the first pass's made faces and fills as they were, where `saddle_first` carries them through the second pass (`carry_made`). Looked for on 12-25, with the carry
+  computed beside it: 275 tests of 21 files and 94 requests made for it (a lip's two edges, a post's foot filled beside a round's or a chamfer's band and past it) hold none where the second
+  pass splits, removes or adds to a face of the first. A fill that would run past the band is refused (`BL16`). So the carry is not added.
+- Tests: `scx-blend/tests/narrow_end_round.rs`, `a_concave_edge_asked_too_leaves_the_blend_at_the_bevels_foot` and `the_concave_edge_at_the_bevels_foot_is_filled_above_the_blend`;
+  `mixed_saddle.rs`, `a_wrap_made_in_the_second_pass_is_of_its_own_corner_s_chain` (`BL32`).
