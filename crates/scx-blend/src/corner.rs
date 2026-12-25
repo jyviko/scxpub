@@ -3631,7 +3631,16 @@ pub(crate) fn reflex_at(body: &Brep, face: FaceId, v: VertexId) -> Option<bool> 
     let Surface::Plane(p) = f.surface() else {
         return None;
     };
-    let n = Vec3::from(p.normal(Point2::new(0.0, 0.0)));
+    turns_right(body, f, Vec3::from(p.normal(Point2::new(0.0, 0.0))), v)
+}
+
+/// [`reflex_at`] of the flat face `f` whose front normal is `n`, however its surface is stored.
+pub(crate) fn turns_right(
+    body: &Brep,
+    f: scx_brep::Face<'_>,
+    n: Vec3,
+    v: VertexId,
+) -> Option<bool> {
     let mut found = None;
     for u in f.uses().filter(|u| u.end().id() == v) {
         if found.is_some() {
