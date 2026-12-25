@@ -1846,3 +1846,104 @@ fn a_rods_slit_is_chamfered_beside_its_other_faces() {
     }
     assert!(off.is_empty(), "{}", off.join("\n"));
 }
+
+/// Row `PF6375`: a slit rod's twin with more on it than the slit is not united: a hole beside the slit,
+/// or the rod's end 5 from it, stands within reach of a wall's whole rim. It is blended as it was, and
+/// takes what the plain rod's chamfer does.
+#[test]
+fn a_slit_rods_nurbs_twin_is_chamfered_beside_its_other_faces() {
+    let cylinder = |o: [f64; 3], z: [f64; 3], x: [f64; 3], r: f64, long: f64| {
+        with_cx(|cx| {
+            let made = scx_make::cylinder(&frame(o, z, x), mm(r), mm(long), cx);
+            made.unwrap().body
+        })
+    };
+    let past_5 = cylinder(
+        [5.0, 0.0, 0.0],
+        [1.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0],
+        12.0,
+        60.0,
+    );
+    let hole = cylinder(
+        [9.0, -15.0, -1.0],
+        [0.0, 1.0, 0.0],
+        [1.0, 0.0, 0.0],
+        2.0,
+        30.0,
+    );
+    let mut off = Vec::new();
+    for (tilt, chamfered) in [(0.0, 25_105.411_038), (15.0, 25_104.454_810)] {
+        let plain = grooved_turned(false, 8.0, 45.0, tilt, Proofs::Sample);
+        let takes = vol(&plain) - chamfered;
+        for (what, tool) in [("near its end", &past_5), ("a hole", &hole)] {
+            let body = boolean_under(&plain, tool, BooleanOp::Subtract, Proofs::Sample);
+            let edges = rims(&body);
+            let net = on_nets(&body);
+            for proofs in [Proofs::Sample, Proofs::Prove] {
+                let what = format!("{what} turned {tilt} {proofs:?}");
+                match chamfer_nets(&net, &edges, 0.3, (false, proofs)) {
+                    Err(e) => off.push(format!("{what}: {e}")),
+                    Ok(out) => {
+                        sound(&what, &out);
+                        let took = vol(&body) - vol(&out);
+                        if (took - takes).abs() > volume_within(45.0, 0.3) {
+                            off.push(format!("{what}: took {took} for {takes}"));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(off.is_empty(), "{}", off.join("\n"));
+}
+
+/// A second solid in the part, a small ball standing in the groove's opening clear of both walls,
+/// is no part of what is picked: the rod's twin is chamfered and the ball stays (review 1287W).
+#[test]
+fn a_ball_in_a_slit_rods_opening_stays_on_nets() {
+    let rod = leaning(0.0, false, 7.0, [0.0, 30.0], 0.0, Proofs::Sample);
+    let ball = with_cx(|cx| {
+        let f = frame([0.43, 0.0, 8.5], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+        scx_make::sphere(&f, mm(0.05), cx).unwrap().body
+    });
+    let edges = rims(&rod);
+    let at = |body: &Brep, e: EdgeId| {
+        let EdgeShape::Curve { curve, interval } = body.edge(e).unwrap().shape() else {
+            panic!("a rim is a curve");
+        };
+        curve.point(interval.mid())
+    };
+    let body = boolean_under(&rod, &ball, BooleanOp::Union, Proofs::Sample);
+    // the rod's rims in the body of two solids
+    let edges: Vec<EdgeId> = edges
+        .iter()
+        .map(|&e| {
+            let p = at(&rod, e);
+            let near = |x: &EdgeId| {
+                matches!(body.edge(*x).unwrap().shape(), EdgeShape::Curve { .. })
+                    && at(&body, *x).distance(p) < 1e-6
+            };
+            body.edges()
+                .map(scx_brep::Edge::id)
+                .find(near)
+                .expect("the rim is kept")
+        })
+        .collect();
+    let net = on_nets(&body);
+    let small = 4.0 / 3.0 * PI * 0.05_f64.powi(3);
+    for proofs in [Proofs::Sample, Proofs::Prove] {
+        let out = chamfer_nets(&net, &edges, 1.0, (false, proofs)).unwrap();
+        sound("a ball in the opening", &out);
+        let want = 25_094.615_707 + small;
+        let got = vol(&out);
+        assert!(
+            (got - want).abs() < volume_within(30.0, 1.0),
+            "{proofs:?}: {got} for {want}"
+        );
+        // the allowance above is no more than the ball: it is there by its own face
+        let on_ball = |p: Point3| (p.distance(Point3::new(0.43, 0.0, 8.5)) - 0.05).abs() < 1e-6;
+        let kept = out.vertices().any(|v| on_ball(v.point()));
+        assert!(kept, "{proofs:?}: the ball is gone");
+    }
+}
