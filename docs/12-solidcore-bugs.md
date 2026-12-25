@@ -8383,3 +8383,13 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
   A curve along a side read coincident turns the interior search off (`add_boundary_curve`, `check_for_interior_curves = false`), and a line that ends on that side leaves no start on another.
 - scx did the same until PF8689; now both lines, or a refusal where they run 5e-6 to 1e-3 apart beside the rise. `g` 0.01 everywhere is one contact by the depth rule (4e-7 between the walls).
 - Row: PF8689. Evidence: `crates/scx-ssi/src/general/tests/rim_contact_start.rs` `a_line_that_leaves_a_coincident_side_and_comes_back_is_never_lost`. Seen: pin d917cbe37f.
+
+### `chamfer-ends-on-the-foot-not-the-wall`
+
+**A chamfer or a round beside a shelf that leans over it is cut off on a plane square to the side, not on the shelf's own.**
+
+- Input: a block x -30..60, y 0..30, z 0..20 with a shelf on its side (y -5..0, x -30..40) above the plane `z = 0.3 x - s y`; the bottom's edge at y = 0 from x = 0 to 60 chamfered or rounded. At `s` 4 and 10 the shelf's lower edge on the bottom leaves the picked edge's line by 4.3 and 1.7 degrees.
+- Truth: over x 0..40 the triangle less what lies above the shelf's plane, over 40..60 the triangle: size 1 takes 27.222222 (`s` 4) and 23.888889 (`s` 10). A round of 1, by a numerical integral, 12.0771 and 11.1184.
+- solidcore (d917cbe37f, every fix on, run): 29.444444 for both chamfers and 12.716326 for both rounds, the volume the plane `z = 0.3 x` gives. Its end cap holds the direction of the shelf's foot and is otherwise square to the edge. At `s` 1, where the end is an ordinary corner, and at a slope of 0.15 with `s` 4 it is right; at 0.15 with `s` 10 it refuses sizes up to 5.
+- scx did the same until PF8917; its chamfers are now right, its rounds are not yet.
+- Row: PF8917. Evidence: crates/scx-blend/tests/side_trim.rs.

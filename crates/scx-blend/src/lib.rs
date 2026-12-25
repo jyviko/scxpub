@@ -190,6 +190,7 @@ mod setback;
 mod short_box;
 mod short_seam;
 mod side_strip;
+mod side_trim;
 mod size;
 mod split_back;
 mod split_support;
