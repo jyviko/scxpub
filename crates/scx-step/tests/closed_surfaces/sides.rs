@@ -1936,3 +1936,61 @@ fn the_balls_and_the_ring_are_written_and_read_back() {
     }
     all_sound(cases);
 }
+
+/// A pencil: a cone to its tip, a cylinder and a round end, the cone and the round end each as it
+/// should be or with its sense, its loop or both the wrong way round. The faces beside the round
+/// end turn its rim before the seam pass, and the pass turns the cone over by its own rim. The two
+/// come to one end whichever faces the file lists first, and never to another body.
+#[test]
+fn a_rim_turned_and_a_face_turned_over_come_to_one_end_in_any_order() {
+    const HOW: [(bool, bool); 4] = [(false, false), (true, false), (false, true), (true, true)];
+    const ORDERS: [[usize; 3]; 6] = [
+        [0, 1, 2],
+        [0, 2, 1],
+        [1, 0, 2],
+        [1, 2, 0],
+        [2, 0, 1],
+        [2, 1, 0],
+    ];
+    let profile = [(-8.0, 0.0), (-4.0, 3.0), (4.0, 3.0), (5.0, 0.0)];
+    let mut faults = Vec::new();
+    for (name, z, x) in AXES {
+        let (right, volume) = revolved((vec(z), vec(x)), &profile, 2, false);
+        for cone in HOW {
+            for ball in HOW {
+                let text = turned_over(&right, "CONICAL_SURFACE(", cone);
+                let text = turned_over(&text, "SPHERICAL_SURFACE(", ball);
+                let shell = text.lines().find(|l| l.contains("CLOSED_SHELL(")).unwrap();
+                let (head, rest) = shell.split_once("',(").unwrap();
+                let faces: Vec<&str> = rest.trim_end_matches("));").split(',').collect();
+                assert_eq!(faces.len(), 3);
+                let ends = ORDERS.map(|order| {
+                    let listed = order.map(|i| faces[i]).join(",");
+                    let text = text.replace(shell, &format!("{head}',({listed}));"));
+                    match try_read(&text) {
+                        Ok(b) => {
+                            let v = measured(&b.body).0;
+                            let same = (v - volume).abs() < millionth(volume);
+                            let turned = b.notes.iter();
+                            let turned = turned
+                                .filter(|n| matches!(n, Note::TurnedFace { .. }))
+                                .count();
+                            if same {
+                                format!("right, {turned} turned")
+                            } else {
+                                format!("wrong, {v}")
+                            }
+                        }
+                        Err(e) => format!("refused, {e}"),
+                    }
+                });
+                if ends.iter().any(|e| *e != ends[0] || e.starts_with("wrong")) {
+                    faults.push(format!(
+                        "axis {name}, cone {cone:?}, ball {ball:?}: {ends:?}"
+                    ));
+                }
+            }
+        }
+    }
+    assert!(faults.is_empty(), "{}", faults.join("\n"));
+}
