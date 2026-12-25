@@ -84,9 +84,9 @@ fn foot_past(
         if k == 1 {
             // (the face lies to the left of its loop, which comes to `v` along the pick or leaves it so)
             let way = if on { -back } else { back };
-            let away = scx_bodyq::outward_plane(body, side)
-                .ok()
-                .and_then(|p| p.outward.cross(way).normalized())
+            // (a net's normal is read at the vertex, and the foot's poles against its plane there)
+            let away = crate::outline::outward_at(body, side, (v, from))
+                .and_then(|out| out.cross(way).normalized())
                 .is_some_and(|into| stays_out(body, e, from, [back, into.as_vec()], zone));
             if away {
                 continue;

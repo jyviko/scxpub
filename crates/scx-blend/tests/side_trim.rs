@@ -13,9 +13,11 @@
     clippy::indexing_slicing
 )]
 
-use scx_blend::{BlendAsk, BlendOptions, Chamfer, EdgeOverflow, InsertError, Size, blend_with};
+use scx_blend::{
+    BlendAsk, BlendOptions, Chamfer, EdgeOverflow, InsertError, Size, SurfaceExtension, blend_with,
+};
 use scx_boolean::{Tool, split_faces};
-use scx_brep::op::{Cx, NoTrace, NotHonoured, Scratch, Settings, WarningKind};
+use scx_brep::op::{Cx, NoTrace, NotHonoured, Scratch, Settings, Warning, WarningKind};
 use scx_brep::{Brep, Document, EdgeId, Entity, FaceId};
 use scx_num::budget::Stop;
 use scx_num::cert::Proofs;
@@ -1044,6 +1046,7 @@ fn told(
             assert!(body.edge(edge).unwrap().fins().any(|f| f.face == face));
             Some(up_to.expect("read").mm())
         }
+        WarningKind::BlendContactsUnread => panic!("not read"),
         _ => None,
     });
     let first = lost.next();
@@ -1208,6 +1211,77 @@ fn a_side_turned_out_as_an_arc_ends_a_wide_chamfer_whole() {
     }
 }
 
+/// Row `PF9251`, t2's 1301U: a side turned out by 30 degrees as an arc of 30 ends a round on its tangent plane at the edge's
+/// end, as the straight side does: the arc itself lies past the edge's end and off the round. The line on the
+/// top is gone from `10 tan 30`, 5.7735, and it is told so; the figures are the integral over the
+/// part, the round of 11 kept on the top's far edge.
+#[test]
+fn a_round_beside_a_side_turned_out_as_an_arc_is_told_of_its_lost_contact() {
+    let a = 30.0_f64.to_radians();
+    let c = [-30.0 * fmath::cos(a), 10.0 - 30.0 * fmath::sin(a)];
+    let far = [
+        c[0] + 30.0 * fmath::cos(a + 0.2),
+        c[1] + 30.0 * fmath::sin(a + 0.2),
+    ];
+    let line = crate::sc::line;
+    let planes = extrude_xy(
+        vec![
+            line([0.0, 0.0], [10.0, 0.0]),
+            line([10.0, 0.0], [10.0, far[1]]),
+            line([10.0, far[1]], far),
+            crate::sc::arc(c, 30.0, a + 0.2, -0.2),
+            line([0.0, 10.0], [0.0, 0.0]),
+        ],
+        Vec::new(),
+        0.0,
+        20.0,
+    );
+    let nets = scx_bodyq::nurbs_twin(&planes, &[]).unwrap().body;
+    let k = 1.0 / fmath::tan(a);
+    let mut wrong = Vec::new();
+    for (on, body) in [("planes", &planes), ("nets", &nets)] {
+        let edge = edge_at(body, [0.0, 5.0, 20.0]);
+        for d in [5.0, 5.7, 5.8, 9.9, 11.0] {
+            let want = if d > 10.0 {
+                152.858_925
+            } else {
+                takes_between(true, d, 10.0, k)
+            };
+            for proofs in [Proofs::Sample, Proofs::Prove] {
+                wrong.extend(missed(
+                    on,
+                    (body, edge),
+                    (true, d, proofs),
+                    (want, 10.0 / k),
+                ));
+            }
+        }
+        // asked to end on the arc's own cylinder, a round is not told of a loss read on its tangent plane
+        for (d, unread) in [(5.0, false), (11.0, true)] {
+            let ask = BlendAsk {
+                edges: vec![edge],
+                size: Size::Radius(mm(d)),
+                section: Section::Circle,
+            };
+            let opts = BlendOptions {
+                surface_extension: SurfaceExtension::Follow,
+                ..BlendOptions::default()
+            };
+            let (doc, settings) = (Document::default(), Settings::new());
+            let (mut scratch, stop) = (Scratch::new(), Stop::new());
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            if let Ok(made) = blend_with(body, &[ask], &opts, &mut cx) {
+                let said = &made.done.report.warnings;
+                let lost = |w: &Warning| matches!(w.kind, WarningKind::BlendLostContact { .. });
+                assert!(!said.iter().any(lost), "{on}, {d}");
+                let is = |w: &Warning| w.kind == WarningKind::BlendContactsUnread;
+                assert_eq!(said.iter().any(is), unread, "{on}, {d}");
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
 /// Row `PF9124`: on a part 10 wide whose side turns out by `x = -t (y - 10)`, the ends meet at `10 t`. The figures
 /// of the row and of t2's 1299D: a round of 5, 9.9 and 10 at 30 degrees, a chamfer of 6 where the ends meet at 1.9
 /// and at 10.8 degrees.
@@ -1322,6 +1396,9 @@ fn a_hole_or_a_notch_where_the_ends_meet_decides_what_is_told() {
         ("notch before", [0.8, -1.0, -1.0], [0.4, 2.0, 30.0], 2.0),
         ("pocket", [1.5, -1.0, 19.0], [1.5, 5.0, 30.0], 3.0),
         ("undercut", [1.5, -1.0, -1.0], [1.5, 5.0, 20.0], 2.0),
+        // (t2's 1300K: a lip 0.00005 thick on the end's own face still reaches the place)
+        ("lip, pocket", [1.5, 0.000_05, 19.0], [1.5, 5.0, 2.0], 2.0),
+        ("lip, notch", [1.5, 0.000_05, -1.0], [1.5, 5.0, 30.0], 2.0),
     ] {
         let planes = cut(&wide, &block(corner, size));
         let nets = scx_bodyq::nurbs_twin(&planes, &[]).unwrap().body;

@@ -2680,7 +2680,7 @@ pub fn blend_with(
     }
     let made = crate::cut_edges::noted(body, asks, made, spent + read, cx)?;
     let spent = cx.scratch.charged().saturating_sub(before);
-    crate::turned_wall::noted(body, asks, made, spent, cx)
+    crate::turned_wall::noted(body, asks, made, (spent, opts.surface_extension), cx)
 }
 
 /// [`blend_with`] as a step of another operation, whose body is not the one the user blended (a

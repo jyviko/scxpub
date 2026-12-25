@@ -165919,16 +165919,24 @@ line left on the top.
   so a sliver past its plane stayed uncut (edge 60, chamfer 3.093: 258.644 for 258.300). The box now holds the
   wall down to that depth, or as far on as the edge is long.
 - **Told** (`turned_wall.rs`, `WarningKind::BlendLostContact`): the edge, the face the blend no longer reaches and the size up to
-  which it does (to a few resolutions where the line is lost below the face). The two planes meet along a line; the contact is lost to them where the section takes a point of that
-  line inside the material. The line is met with every face and the stretches between are read by a point each, midway
-  between the planes just before they meet (on the line itself a square end's own face is the skin). On a face narrower
-  than that, or over a hole or a notch there, the blend ends on the part's own faces and nothing is said, whatever the
-  part does elsewhere. What a section takes is in closed form for the chord, the circle and a conic.
+  which it does. The two planes meet along a line; the contact is lost to them where the section takes a point of that
+  line with material beside it, in the angle between the planes. The line is met with every face near it and each
+  stretch between is read at its middle. Inside the part that is the region there. On its skin (a square end's own face
+  holds the line) it is what lies under the plane faces there against the angle: all of them at a convex edge, any at a
+  concave one (t2 1300K; a line moved off the skin missed a lip thinner than the move). On a face narrower than that, or
+  over a hole or a notch there, the blend ends on the part's own faces and nothing is said, whatever the part does
+  elsewhere. What a section takes is in closed form for the chord, the circle and a conic.
+- **Not known** (`WarningKind::BlendContactsUnread`, on the edge, no face): the budget ended in the read, or the part or the
+  section could not be told where the loss hangs on it (a face the line is not met with, a curved face along it, a Gn
+  section below its faces past where a chord would take the line). `BlendLostContact` with no size: the loss is known
+  and an earlier one can't be ruled out.
 - **Which walls.** One that lies past the edge's end and covers none of the edge: its foot leaves the end square to the edge or
   away from it. A wall whose foot runs back over a part of the edge bounds the blend only there (PF8917).
-- Not told: an edge with another asked edge at its end, a curved edge or wall, a size by a law, a corner of more than three
-  edges. Told with no size where the reading fails: a face the line cannot be met with, a Gn section taken below its faces, a
-  spent budget.
+- **Beside a curved wall** (t2 1301U): a round ends on its tangent plane at the edge's end, and is told of alike. One that ends
+  on the wall's own surface (asked to follow it, or `EndFollowsFace`), a chamfer, which always does, and a
+  wall whose side is not read at the vertex are `BlendContactsUnread` where the planes would meet: the meeting is on no plane.
+- Not told: an edge with another asked edge at its end, a curved edge, a size by a law, a corner of more than three
+  edges.
 - pin: d917cbe37f refuses such sizes (`too large`) or builds a leftover (2.15 at 11).
 - Tests: scx-blend `side_trim`, every size by its integral.
 - sampled: none new. retries: none new.

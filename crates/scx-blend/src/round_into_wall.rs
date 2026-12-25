@@ -1246,7 +1246,7 @@ fn carried_under(body: &Brep, q: EdgeId, (g, w): Foot, up: Vec3, deep: f64) -> O
     if on.dot(back).is_nan() || on.dot(back) <= 0.0 {
         return None;
     }
-    let [a, b] = mine.map(|v| body.vertex(v).map(|x| x.point()));
+    let [a, b] = mine.map(|v| body.vertex(v).map(scx_brep::Vertex::point));
     let long = (b? - a?).length();
     let on = if on.length() > long {
         on * (long / on.length())

@@ -3246,7 +3246,7 @@ fn stands_off(body: &Brep, face: FaceId, at: Point3, n: Vec3) -> f64 {
 
 /// The outward unit normal of face `f` at its vertex `v` at `p`; `None` where it is not read there, as at a
 /// net's vertex whose two trims end apart or that a crease passes ([`crate::corner::net_normal_at`]).
-fn outward_at(body: &Brep, f: FaceId, (v, p): (VertexId, Point3)) -> Option<Vec3> {
+pub(crate) fn outward_at(body: &Brep, f: FaceId, (v, p): (VertexId, Point3)) -> Option<Vec3> {
     let face = body.face(f)?;
     if !matches!(face.surface(), Surface::Nurbs(_)) {
         return crate::cliff::outward_at(body, f, p);

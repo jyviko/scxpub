@@ -10,35 +10,62 @@
 //! ([`WarningKind::BlendLostContact`]), and up to what size it does.
 //!
 //! Only where the part is there: the planes meet along a line, and the contact is lost to them where the
-//! section takes a point of that line inside the material ([`in_material`]). Beside a face narrower than
-//! that, or over a hole or a notch there, the blend ends on the part's own faces first. What the
-//! part does elsewhere is not asked.
+//! section takes a point of that line with material beside it, between the planes ([`along`]). Beside a face
+//! narrower than that, or over a hole or a notch there, the blend ends on the part's own faces first. What
+//! the part does elsewhere is not asked. Where it can't be told whether a contact is lost, or the budget
+//! ends first, that is said ([`WarningKind::BlendContactsUnread`]).
+//!
+//! A curved wall turned out past the end, an arc's say, ends the blend on its tangent plane at the vertex, and
+//! is told of alike (t2 1301U). Where a round is asked to follow that wall itself, or the wall's side is not read
+//! there, or it is a chamfer's end, the meeting is not read, and that is said.
 
 use scx_bodyq::PointClass;
-use scx_brep::op::{Cx, Mm, Warning, WarningKind};
+use scx_brep::op::{Cx, Mm, NotHonoured, Warning, WarningKind};
 use scx_brep::{Brep, EdgeId, Entity, FaceId};
 use scx_num::budget::Budget;
+use scx_num::error::ErrorKind;
+use scx_num::extent3d::Extent3d;
 use scx_num::fmath;
-use scx_num::vector3d::Point3;
+use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::blend::Section;
 
 use crate::carry_on::{Wedge, concave_edge, stopped, stops, wedge_read};
 use crate::flat::Flats;
 use crate::insert::Blended;
-use crate::{BlendAsk, InsertError, Overflow, Plan, Size};
-
-/// How far apart along the edge, in resolutions over the sine of the flatter one's angle with it, the ends'
-/// planes are where the material between them is read: midway is off each by four.
-const CLEAR_OF_BOTH: f64 = 8.0;
+use crate::{BlendAsk, InsertError, Overflow, Plan, Size, SurfaceExtension};
 
 /// The plane a blend ends on at one end of its edge.
 struct End {
     /// How far back along the edge the plane stands, for each unit in along either face.
     back: [f64; 2],
-    /// The sine of the plane's angle with the edge.
-    facing: f64,
-    /// The wall turned out past the end that it is the plane of.
-    turned: Option<FaceId>,
+    /// Whether it is a wall's turned out past the end; `None` where that is not read.
+    turned: Option<bool>,
+    /// The wall it is the plane of, or the plane tangent to it at the vertex; `None` for a square end.
+    wall: Option<FaceId>,
+    /// Whether that wall is flat.
+    flat: bool,
+}
+
+/// What is known of the contact lines of one edge's blend.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Contacts {
+    /// None is lost to where the ends' planes meet, or the edge is none this asks of.
+    Kept,
+    /// The one on this face is, and up to this size it is there; `None` where only that size is not read.
+    Lost(FaceId, Option<f64>),
+    /// Whether one is lost is not known.
+    Unread,
+}
+
+/// What stands along a stretch of the line the ends' planes meet in, between the two planes beside it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Beside {
+    /// The part's material.
+    Material,
+    /// None of it.
+    Nothing,
+    /// Not read.
+    Unread,
 }
 
 /// The end of `w`'s edge at its vertex `i`, for no other asked edge there. `None` where the blend ends on
@@ -46,7 +73,7 @@ struct End {
 fn end_of(
     body: &Brep,
     w: &Wedge,
-    (i, size): (usize, f64),
+    (i, size, follows): (usize, f64, bool),
     asked: &dyn Fn(EdgeId) -> bool,
     flats: &mut Flats,
     budget: &mut Budget,
@@ -54,8 +81,9 @@ fn end_of(
 ) -> Result<Option<End>, InsertError> {
     let square = End {
         back: [0.0; 2],
-        facing: 1.0,
-        turned: None,
+        turned: Some(false),
+        wall: None,
+        flat: true,
     };
     let Some(&v) = w.vertices.get(i) else {
         return Ok(None);
@@ -87,8 +115,19 @@ fn end_of(
     let Some(wall) = past(*a).into_iter().find(|f| on_b.contains(f)) else {
         return Ok(None);
     };
-    let Some(out) = flats.outward(body, wall, budget, cx)? else {
-        return Ok(None);
+    let plane = flats.outward(body, wall, budget, cx)?;
+    let flat = plane.is_some();
+    // a curved wall ends the blend on its tangent plane at the vertex (t2 1301U), or is followed
+    let Some(out) = plane.or_else(|| crate::outline::outward_at(body, wall, (v, at.point())))
+    else {
+        let past_end = crate::side_trim::clear(body, w.edge, v);
+        // where the blend ends is not read, then, nor what it reaches
+        return Ok(past_end.then_some(End {
+            back: [f64::INFINITY; 2],
+            turned: None,
+            wall: Some(wall),
+            flat,
+        }));
     };
     // into the edge from this end
     let into = if i == 0 { w.along } else { w.along * -1.0 };
@@ -99,14 +138,23 @@ fn end_of(
     // a wall whose foot runs back over the edge covers a part of it, and bounds the blend only there
     // (row PF8917): it is not past the end
     let past_end = facing > 0.0 && crate::side_trim::clear(body, w.edge, v);
-    let mut turned = false;
+    let mut turned = Some(false);
     for &foot in &[*a, *b] {
-        turned |= past_end && concave_edge(body, foot, size, budget, cx)? == Some(true);
+        if past_end && turned != Some(true) {
+            match concave_edge(body, foot, size, budget, cx)? {
+                Some(false) => {}
+                read => turned = read,
+            }
+        }
+    }
+    if follows && !flat && turned == Some(true) {
+        turned = None;
     }
     Ok(Some(End {
         back: w.into.map(|x| -x.dot(out) / facing),
-        facing: facing.abs(),
-        turned: turned.then_some(wall),
+        turned,
+        wall: Some(wall),
+        flat,
     }))
 }
 
@@ -164,53 +212,150 @@ fn gone(back: [f64; 2], legs: [f64; 2], room: f64) -> Option<[[f64; 2]; 2]> {
     }
 }
 
-/// The stretches of the segment `ends` inside the part's material, longer than its resolution, each by its
-/// two ends' shares of the way: between the places the segment meets the part's faces, the part is one
-/// thing, read at the middle. A stretch along a face is on the part's skin and is none. `None` where a face or a middle
-/// is not read.
-fn in_material(
+/// Whether the part has material beside `at`, a point of its line inside a stretch, in the angle between the
+/// two ends' planes, which opens from the line to the edge's vertices `ends`.
+///
+/// Inside a region that is the region's. The line may lie in a face or along an edge of the part: a square
+/// end's own face holds it, as does the wall of a notch flush with it. The part beside it is then what lies
+/// under the plane faces there, all of them at a convex edge and any at a concave one.
+fn beside(
     body: &Brep,
+    (at, along): (Point3, Vec3),
     ends: [Point3; 2],
+    size: f64,
+    flats: &mut Flats,
     budget: &mut Budget,
     cx: &Cx<'_>,
-) -> Result<Option<Vec<[f64; 2]>>, InsertError> {
-    let [from, to] = ends;
-    let long = (to - from).length();
-    let tol = body.resolution().approx().mm();
-    if long <= tol {
-        return Ok(Some(Vec::new()));
+) -> Result<Beside, InsertError> {
+    let read = scx_bodyq::classify_point_under(body, at, cx.settings.proofs, budget, cx.stop);
+    let (faces, concave) = match read {
+        Ok(PointClass::In(r)) => {
+            let solid = body.region(r).is_some_and(scx_brep::Region::is_solid);
+            return Ok(if solid {
+                Beside::Material
+            } else {
+                Beside::Nothing
+            });
+        }
+        Ok(PointClass::On(Entity::Face(f))) => (vec![f], false),
+        Ok(PointClass::On(Entity::Edge(e))) => {
+            let fins = body.edge(e).into_iter().flat_map(scx_brep::Edge::fins);
+            let faces: Vec<FaceId> = fins.map(|f| f.face).collect();
+            let Some(concave) = concave_edge(body, e, size, budget, cx)? else {
+                return Ok(Beside::Unread);
+            };
+            if faces.len() != 2 {
+                return Ok(Beside::Unread);
+            }
+            (faces, concave)
+        }
+        Err(e) if stops(e.kind()) => return Err(stopped(e.kind(), cx)),
+        Ok(_) | Err(_) => return Ok(Beside::Unread),
+    };
+    // the angle's two sides, across the line, and the way midway between them
+    let across = ends.map(|end| {
+        let to = end - at;
+        let (_, unit) = (to - along * to.dot(along)).length_and_unit()?;
+        Some(Vec3::from(unit))
+    });
+    let [Some(one), Some(two)] = across else {
+        return Ok(Beside::Unread);
+    };
+    let middle = one + two;
+    // of each face, whether the angle is all outside it, and whether its middle is under it
+    let mut outside = Vec::with_capacity(faces.len());
+    let mut under = Vec::with_capacity(faces.len());
+    for f in faces {
+        let Some(out) = flats.outward(body, f, budget, cx)? else {
+            return Ok(Beside::Unread);
+        };
+        if out.dot(along).abs() > crate::corner::FLUSH {
+            return Ok(Beside::Unread);
+        }
+        let sides = [out.dot(one), out.dot(two)];
+        outside.push(sides.iter().all(|s| *s >= -crate::corner::FLUSH));
+        under.push(out.dot(middle) < -crate::corner::FLUSH);
     }
+    let any = |of: &[bool]| of.iter().any(|x| *x);
+    let all = |of: &[bool]| of.iter().all(|x| *x);
+    Ok(if concave || outside.len() == 1 {
+        // (an angle not all outside a face is under it in part)
+        if all(&outside) {
+            Beside::Nothing
+        } else {
+            Beside::Material
+        }
+    } else if any(&outside) {
+        Beside::Nothing
+    } else if all(&under) {
+        Beside::Material
+    } else {
+        Beside::Unread
+    })
+}
+
+/// The stretches of the segment `line` longer than the part's resolution, each by its two ends' shares of the way
+/// and what stands [`beside`] it: between the places the segment meets the part's faces that is one
+/// thing, read at the middle. A flat face is met by its plane within the face's box: a place outside its
+/// trim parts a stretch into two alike. Where a face is not read the whole segment is not.
+fn along(
+    body: &Brep,
+    line: [Point3; 2],
+    (ends, size): ([Point3; 2], f64),
+    flats: &mut Flats,
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<Vec<([f64; 2], Beside)>, InsertError> {
+    let [from, to] = line;
+    let tol = body.resolution().approx().mm();
+    let unread = || Ok(vec![([0.0, 1.0], Beside::Unread)]);
+    let Some((long, unit)) = (to - from).length_and_unit() else {
+        return Ok(Vec::new());
+    };
+    if long <= tol {
+        return Ok(Vec::new());
+    }
+    let unit = Vec3::from(unit);
+    let Some(reach) = Extent3d::spanning(from, to) else {
+        return unread();
+    };
+    let near = 2.0 * body.resolution().zone().mm();
     let mut cuts = vec![long];
     for f in body.faces() {
-        let hits = scx_bodyq::face_line_hits(body, f.id(), from, to - from, budget, cx.stop);
-        match hits {
+        if f.bounding_box()
+            .is_some_and(|b| b.are_disjoint(&reach, near))
+        {
+            continue;
+        }
+        if let Some(plane) = flats.plane(body, f.id(), 0, budget, cx)? {
+            let up = Vec3::from(plane.frame().z());
+            let [a, b] = [from, to].map(|p| up.dot(p - plane.frame().origin()));
+            // (a face the segment lies in, or beside, has no one place)
+            if (a.abs() > tol || b.abs() > tol) && a * b <= 0.0 {
+                cuts.push(long * a / (a - b));
+            }
+            continue;
+        }
+        match scx_bodyq::face_line_hits(body, f.id(), from, unit, budget, cx.stop) {
             Ok(hits) => cuts.extend(hits.iter().map(|h| h.t).filter(|t| *t > 0.0 && *t < long)),
             Err(e) if stops(e.kind()) => return Err(stopped(e.kind(), cx)),
-            Err(_) => return Ok(None),
+            Err(_) => return unread(),
         }
     }
     cuts.sort_by(f64::total_cmp);
-    let mut held = Vec::new();
+    let mut read = Vec::new();
     let mut a = 0.0;
     // (a cut within the resolution of the one before is the same cut)
     for b in cuts {
         if b - a <= tol {
             continue;
         }
-        let part = [a / long, b / long];
+        let middle = from + unit * (0.5 * (a + b));
+        let what = beside(body, (middle, unit), ends, size, flats, budget, cx)?;
+        read.push(([a / long, b / long], what));
         a = b;
-        let middle = from + (to - from) * (0.5 * (part[0] + part[1]));
-        let proofs = cx.settings.proofs;
-        match scx_bodyq::classify_point_under(body, middle, proofs, budget, cx.stop) {
-            Ok(PointClass::In(r)) if body.region(r).is_some_and(scx_brep::Region::is_solid) => {
-                held.push(part);
-            }
-            Ok(_) => {}
-            Err(e) if stops(e.kind()) => return Err(stopped(e.kind(), cx)),
-            Err(_) => return Ok(None),
-        }
     }
-    Ok(Some(held))
+    Ok(read)
 }
 
 /// `made`, the blend of `asks` on `body`, told of each contact line its ends' planes meet before (the module
@@ -221,13 +366,13 @@ fn in_material(
 ///
 /// [`InsertError::Stopped`].
 // perf: PF9124: on every edge asked: whether the edges at its ends are convex. Only where one is not: the
-// edge's faces and its ends' (a NURBS one proved flat); one line against the body's faces, and a point in it for
+// edge's faces and its ends' (a NURBS one proved flat); one line against the body's faces near it, and a point in it for
 // each stretch between them, only where the ends' planes meet within the section
 pub(crate) fn noted(
     body: &Brep,
     asks: &[BlendAsk],
     mut made: Blended,
-    spent: u64,
+    (spent, extension): (u64, SurfaceExtension),
     cx: &mut Cx<'_>,
 ) -> Result<Blended, InsertError> {
     let mut budget = cx.budget();
@@ -239,23 +384,34 @@ pub(crate) fn noted(
         .iter()
         .flat_map(|a| a.edges.iter().map(move |e| (a, e)))
     {
-        let lost = match lost_contact(body, (ask, e), &asked, &mut flats, &mut budget, cx) {
-            Ok(Some(lost)) => lost,
-            Ok(None) => continue,
-            Err(InsertError::Exhausted(_)) => {
-                let Some(fin) = body.edge(e).and_then(|e| e.fins().next()) else {
-                    continue;
-                };
-                (fin.face, None)
-            }
+        // a chamfer ends on a curved wall carried on, and a round where it is asked to or said to
+        // (`EndFollowsFace`)
+        let follows = extension == SurfaceExtension::Follow
+            || ask.section == Section::Chord
+            || made.done.report.warnings.iter().any(|w| {
+                let on_face = matches!(
+                    w.kind,
+                    WarningKind::PickNotHonoured {
+                        why: NotHonoured::EndFollowsFace { .. }
+                            | NotHonoured::EndNotVerified { .. },
+                        ..
+                    }
+                );
+                w.entity == Entity::Edge(e) && on_face
+            });
+        let kind = match contacts(body, (ask, e, follows), &asked, &mut flats, &mut budget, cx) {
+            Ok(Contacts::Kept) => continue,
+            Ok(Contacts::Lost(face, up_to)) => WarningKind::BlendLostContact {
+                face,
+                up_to: up_to.map(Mm::new),
+            },
+            Ok(Contacts::Unread) => WarningKind::BlendContactsUnread,
+            Err(e) if e.kind() == ErrorKind::Exhausted => WarningKind::BlendContactsUnread,
             Err(stopped) => return Err(stopped),
         };
         found.push(Warning {
             entity: Entity::Edge(e),
-            kind: WarningKind::BlendLostContact {
-                face: lost.0,
-                up_to: lost.1.map(Mm::new),
-            },
+            kind,
         });
     }
     let work = budget.used().saturating_sub(spent);
@@ -284,15 +440,16 @@ struct Between {
     back: [f64; 2],
 }
 
-/// The blend of `edge` by `ask` between its ends' planes. `None` for an edge not between two planes, a
-/// concave one, a size by a law, another asked edge at an end, or ends neither of which is on a wall turned out.
+/// The blend of `edge` by `ask` between its ends' planes, `follows` where a round is asked to end on a
+/// curved wall itself. `None` for an edge not between two planes, a concave one, a size by a law, another
+/// asked edge at an end, or ends neither of which is on a wall turned out.
 ///
 /// # Errors
 ///
 /// A spent budget, a stop, or a bend not read.
 fn between(
     body: &Brep,
-    (ask, edge): (&BlendAsk, EdgeId),
+    (ask, edge, follows): (&BlendAsk, EdgeId, bool),
     asked: &dyn Fn(EdgeId) -> bool,
     flats: &mut Flats,
     budget: &mut Budget,
@@ -327,13 +484,13 @@ fn between(
         return Ok(None);
     }
     let ends = [
-        end_of(body, &w, (0, size), asked, flats, budget, cx)?,
-        end_of(body, &w, (1, size), asked, flats, budget, cx)?,
+        end_of(body, &w, (0, size, follows), asked, flats, budget, cx)?,
+        end_of(body, &w, (1, size, follows), asked, flats, budget, cx)?,
     ];
     let [Some(near), Some(far)] = ends else {
         return Ok(None);
     };
-    if near.turned.is_none() && far.turned.is_none() {
+    if near.turned == Some(false) && far.turned == Some(false) {
         return Ok(None);
     }
     let back = [near.back[0] + far.back[0], near.back[1] + far.back[1]];
@@ -374,15 +531,20 @@ pub(crate) fn ends_meet(
             continue;
         }
         let e = link.sole();
-        let Some(b) = between(body, (ask, e), &asked, &mut flats, budget, cx)? else {
+        let Some(b) = between(body, (ask, e, false), &asked, &mut flats, budget, cx)? else {
             continue;
         };
+        // (beside a curved wall the routes that end a round on its tangent plane take it)
+        if b.ends.iter().any(|x| !x.flat) {
+            continue;
+        }
         let room = (b.w.end - b.w.start).length() - body.resolution().zone().mm();
         if gone(b.back, b.legs, room).is_none() {
             continue;
         }
         let mut ends = b.w.vertices.into_iter().zip(&b.ends);
-        let turned = ends.find_map(|(v, end)| Some((v, end.turned?)));
+        let turned =
+            ends.find_map(|(v, end)| Some((v, end.wall.filter(|_| end.turned == Some(true))?)));
         if let Some((vertex, face)) = turned
             && crate::crease::crease_shaped(body, plan, cx.doc.resolution().approx().mm())
         {
@@ -397,23 +559,23 @@ pub(crate) fn ends_meet(
     Ok(None)
 }
 
-/// The face whose contact line the blend of `edge` by `ask` loses where its ends' planes meet, and the size up to
-/// which it has one, `None` where that is not read. `None` for no such face: an edge between two planes,
-/// of a fixed size, with no other asked edge at its ends, one of which is on a wall turned out.
+/// Whether the blend of `edge` by `ask` loses a contact line where its ends' planes meet, on which face, and the
+/// size up to which it has one. It is asked of an edge between two planes, of a fixed size, with no
+/// other asked edge at its ends, one of which is on a wall turned out.
 ///
 /// # Errors
 ///
 /// A spent budget, a stop, or a bend not read.
-fn lost_contact(
+fn contacts(
     body: &Brep,
-    (ask, edge): (&BlendAsk, EdgeId),
+    (ask, edge, follows): (&BlendAsk, EdgeId, bool),
     asked: &dyn Fn(EdgeId) -> bool,
     flats: &mut Flats,
     budget: &mut Budget,
     cx: &Cx<'_>,
-) -> Result<Option<(FaceId, Option<f64>)>, InsertError> {
-    let Some(b) = between(body, (ask, edge), asked, flats, budget, cx)? else {
-        return Ok(None);
+) -> Result<Contacts, InsertError> {
+    let Some(b) = between(body, (ask, edge, follows), asked, flats, budget, cx)? else {
+        return Ok(Contacts::Kept);
     };
     let size = ask.size.scale().mm();
     let Between {
@@ -427,19 +589,18 @@ fn lost_contact(
     // there (a contact no longer than the zone is none)
     let long = (w.end - w.start).length();
     let room = long - body.resolution().zone().mm();
-    let apart = CLEAR_OF_BOTH * body.resolution().approx().mm() / near.facing.min(far.facing);
-    if long <= apart || gone(back, legs, room).is_none() {
-        return Ok(None);
+    if gone(back, legs, room).is_none() {
+        return Ok(Contacts::Kept);
     }
-    // the line lies in the ends' own planes, on the part's skin where a wall of its stands in one: the
-    // material is read midway between the planes, where they are only so far apart that the place is off
-    // both by more than the resolution. Over twice the section: at a size just past the first loss
-    // the line is only grazed
-    let Some([from, to]) = gone(back, legs.map(|l| 2.0 * l), long - apart) else {
-        return Ok(None);
+    if near.turned.is_none() || far.turned.is_none() {
+        return Ok(Contacts::Unread);
+    }
+    // over twice the section: at a size just past the first loss the line is only grazed
+    let Some([from, to]) = gone(back, legs.map(|l| 2.0 * l), long) else {
+        return Ok(Contacts::Kept);
     };
     let place = |[a, b]: [f64; 2]| {
-        let off = a * near.back[0] + b * near.back[1] + 0.5 * apart;
+        let off = a * near.back[0] + b * near.back[1];
         w.start + w.along * off + w.into[0] * a + w.into[1] * b
     };
     let [f0, f1] = w.faces;
@@ -448,25 +609,36 @@ fn lost_contact(
     } else {
         f0
     };
-    let Some(held) = in_material(body, [from, to].map(place), budget, cx)? else {
-        return Ok(Some((face, None)));
-    };
-    // what it takes over a stretch dips between its ends or is level, so the first loss is at one
-    let mut first = f64::INFINITY;
-    for t in held.into_iter().flatten() {
-        let share = |a: f64, b: f64, leg: f64| (a * (1.0 - t) + b * t) / leg;
-        let at = [
-            share(from[0], to[0], legs[0]),
-            share(from[1], to[1], legs[1]),
-        ];
-        match first_taken(ask.section, cosine, at) {
-            Some(f) => first = first.min(f),
-            // (a section not read, reaching no farther than its chord: not known, unless past that)
-            None if at[0] + at[1] < 1.0 => return Ok(Some((face, None))),
-            None => {}
+    let line = [from, to].map(place);
+    let read = along(body, line, ([w.start, w.end], size), flats, budget, cx)?;
+    // the size a stretch is first taken at is least at one of its ends: `x + y` is linear along it and
+    // `sqrt(k x y)` concave. No section takes a point before the chord does, at `x + y`, so what is not read
+    // is not lost before that.
+    let (mut first, mut maybe) = (f64::INFINITY, f64::INFINITY);
+    for (ends, what) in read {
+        for t in ends {
+            let share = |a: f64, b: f64, leg: f64| (a * (1.0 - t) + b * t) / leg;
+            let at = [
+                share(from[0], to[0], legs[0]),
+                share(from[1], to[1], legs[1]),
+            ];
+            match (what, first_taken(ask.section, cosine, at)) {
+                (Beside::Nothing, _) => {}
+                (Beside::Material, Some(f)) => first = first.min(f),
+                _ => maybe = maybe.min(at[0] + at[1]),
+            }
         }
     }
-    // (from there out to where they meet: a section takes twice a point at twice the size)
-    let meets = first * long / (long - apart);
-    Ok((meets * room < long).then_some((face, Some(meets * size))))
+    // (a contact no longer than the zone is none)
+    let lost = |f: f64| f * room < long;
+    Ok(if lost(first) {
+        Contacts::Lost(face, (first <= maybe).then_some(first * size))
+    } else if lost(maybe) {
+        Contacts::Unread
+    } else {
+        Contacts::Kept
+    })
 }
+
+#[cfg(test)]
+mod tests;

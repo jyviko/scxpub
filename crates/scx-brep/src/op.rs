@@ -1319,9 +1319,14 @@ pub enum WarningKind {
         /// The face, of the body given.
         face: FaceId,
         /// The size up to which the blend keeps a line on it, as the size was asked (a chamfer of two
-        /// distances by its larger one), to a few resolutions. `None` where that could not be read, nor whether the line is gone.
+        /// distances by its larger one). `None` where the line is gone and only that size could not be read.
         up_to: Option<Mm>,
     },
+    /// Whether the blend of the entity, a picked edge of the body the operation was given, lost its contact line
+    /// on one of its faces ([`Self::BlendLostContact`]) was not read: the operation's budget ended first,
+    /// or the part or the section where its ends' planes meet could not be told. The blend is as asked;
+    /// not known, never known to be lost.
+    BlendContactsUnread,
     /// The entity's accuracy was raised (see the matching [`Raise`]).
     AccuracyRaised,
     /// The entity was identified with one of the other operand within coincidence.
