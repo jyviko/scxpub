@@ -162519,3 +162519,13 @@ wide enough to swallow the bore's mouth (from 0.602 / sin 20 = 1.760 on), asked 
 - `plan` and `write` say the same, being one function.
 - Tests: `scx-step` `tests/write/edition.rs` (written and read back in both editions), `tests/write/left_out.rs`,
   `src/write/edition/tests.rs`. Research 100, "The editions of AP242".
+## PF8662 as built (12-25): what a STEP file states of its assemblies is compared and written, and its sheets' area has its own name (PR #482)
+
+- `validation::compare` with `Found::placed_by(&ProductTree)` also answers for an assembly's number of children and its notional solids centroid, and for the centres of what an occurrence places (`On::Occurrence`), sub-assemblies included. solidcore reads and compares none of these. `needed` takes the product tree too.
+- The writer states them wherever it states a part's own values: eight entities more for an assembly, four for each centre of an occurrence.
+- The writer gave the area of a part's sheets the solids' name (`surface area measure`), so scx read its own sheet files back as not checked, and a file of solids and sheets as different. Sheets now have `independent surface area measure` and `surface centre point`. A face between two solids counts for each, as the file has it twice.
+- A file written before that states both areas together. `compare` says so (`Why::AreaOfBoth`), and `check` no longer calls it a difference. An older file of two solids that share a face states the shared face for neither, and still differs: nothing in the file tells that from a wrong area.
+- `scx_mass::face_area_moment` gives one face's area and first moment, each with its error. The writer asks for it only for the faces the body's own area does not have as the file does, and reads what `mass` measured from the memo.
+- A centroid is written only where its own error is within the accuracy, against the size of the bodies. That holds for the centre of a placed part too, the rounding of its placement and the errors of the volumes counted; one left out is listed (`Omitted::Placed`).
+- An assembly the reader cuts for its depth in one place is compared at the place where the most of it stands. Sums past what a number holds are `Why::TooLarge`.
+- Tests: `scx-step` `tests/validation_assembly.rs`; `scx-mass` `tests/faces.rs` and `tests/closure.rs`.

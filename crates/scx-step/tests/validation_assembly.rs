@@ -17,7 +17,7 @@ use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_p21::Exchange;
 use scx_p21::exchange::Param;
-use scx_step::validation::{Found, Kind, On, Outcome, Report, Unchecked, Value, Why, needed};
+use scx_step::validation::{self, Found, Kind, On, Outcome, Report, Unchecked, Value, Why, needed};
 use scx_step::write::{Body, Child, Omitted, Part, Validation, WriteOptions, write};
 use scx_step::{ClosedModels, ProductTree, World};
 use scx_testkit::bodies::Kind as Shape;
@@ -530,7 +530,7 @@ fn what_keeps_a_value_of_an_assembly_from_being_checked_is_said() {
     for (family, target) in [(ASSEMBLY, 13), (GEOMETRIC, 51)] {
         let opened = open(&pair(MM, "40.", &stating(family, target, point)));
         let found = Found::new(&opened.parts, &opened.measured);
-        let report = scx_step::validation::compare(&opened.ex, &found);
+        let report = validation::compare(&opened.ex, &found);
         let why = Why::NotRead;
         assert_eq!(report.outcome(), Outcome::NotChecked { why });
     }
@@ -1156,5 +1156,257 @@ fn a_complex_shape_and_a_plain_context_are_read() {
     let unit = "#62=CONTEXT_DEPENDENT_UNIT(#63,'SPAN');\n\
                 #63=DIMENSIONAL_EXPONENTS(1.,0.,0.,0.,0.,0.,0.);\n";
     let ex = scx_p21::parse(&pair(MM, "40.", unit)).unwrap().exchange;
-    assert_eq!(scx_step::validation::unit_name(&ex, 62), Some("SPAN"));
+    assert_eq!(validation::unit_name(&ex, 62), Some("SPAN"));
+}
+
+/// A child of a part, unnamed.
+fn child(part: usize, placement: Frame) -> Child<'static> {
+    Child {
+        part,
+        placement,
+        name: "",
+    }
+}
+
+/// Two assemblies deep, everything placed twice, once turned: a block, a part of a solid and a
+/// sheet, and a part with no geometry at all. Every value written is read back as it is, and the
+/// part with nothing in it counts as a child and leaves the others' centres alone.
+#[test]
+fn an_assembly_of_every_kind_of_child_comes_back() {
+    let (cube, flat) = (block([20.0; 3]), sheet(&at([0.0, 0.0, 30.0]), [30.0, 20.0]));
+    let turned = |x: f64| frame([x, 7.0, 3.0], [0.0, 0.6, 0.8], [1.0, 0.0, 0.0]);
+    let part = |name, bodies, children| Part {
+        name,
+        bodies,
+        children,
+        ..Part::default()
+    };
+    let both = vec![Body::new("solid", &cube), Body::new("flat", &flat)];
+    let parts = [
+        part("block", vec![Body::new("block", &cube)], vec![]),
+        part("both", both, vec![]),
+        part("empty", vec![], vec![]),
+        part(
+            "sub",
+            vec![],
+            vec![
+                child(0, turned(50.0)),
+                child(1, at([0.0; 3])),
+                child(2, turned(9.0)),
+            ],
+        ),
+        part(
+            "mid",
+            vec![],
+            vec![child(3, at([5.0; 3])), child(3, turned(300.0))],
+        ),
+        part(
+            "root",
+            vec![],
+            vec![
+                child(4, at([0.0; 3])),
+                child(4, turned(-900.0)),
+                child(0, turned(70.0)),
+                child(2, at([1.0; 3])),
+            ],
+        ),
+    ];
+    let report = open(&file(&parts, &WriteOptions::default())).compare();
+    assert!(
+        report.answers.iter().all(|a| a.outcome == Outcome::Matches),
+        "{report:#?}"
+    );
+    // Of the parts 3 and 5, of the three assemblies 2 each. Of what is placed a centre of each
+    // kind it has: in the sub 1 and 2 and none, in the mid 2 and 2, in the root 2, 2, 1 and none.
+    assert_eq!(report.answers.len(), 3 + 5 + 3 * 2 + 3 + 4 + 5);
+}
+
+/// A file written before the two areas were told apart has them together under the solids' name,
+/// and nothing of the sheets: 2400 + 600, or 600 for the sheet alone. That is said, and is no
+/// difference, in [`check`](validation::check) either; an area that is neither is one.
+#[test]
+fn an_older_files_area_of_solids_and_sheets_is_no_difference() {
+    let (cube, flat) = (block([20.0; 3]), sheet(&at([0.0, 0.0, 30.0]), [30.0, 20.0]));
+    for with_cube in [false, true] {
+        let mut bodies = vec![Body::new("flat", &flat)];
+        if with_cube {
+            bodies.push(Body::new("cube", &cube));
+        }
+        let parts = [Part {
+            name: "part",
+            bodies,
+            ..Part::default()
+        }];
+        let text = file(&parts, &WriteOptions::default());
+        let mut lines: Vec<&str> = text.lines().collect();
+        lines.retain(|l| !l.contains("'sheet centroid of part'"));
+        let name = if with_cube {
+            lines.retain(|l| !l.contains("'sheet area of part'"));
+            "'surface area measure'"
+        } else {
+            "'independent surface area measure'"
+        };
+        let text = lines.join("\n");
+        let start = text.find(name).unwrap();
+        let end = start + text[start..].find("),").unwrap();
+        let older = |area: &str| {
+            let item = format!("'surface area measure',AREA_MEASURE({area}");
+            open(&format!("{}{item}{}", &text[..start], &text[end..]))
+        };
+        let outcomes = |opened: &Opened| {
+            let stated = validation::read(&opened.ex);
+            let found = validation::check(&opened.ex, &stated, &opened.parts, &opened.measured);
+            (of_kind(&opened.compare(), Kind::Area)[0].1, found.len())
+        };
+        let why = Why::AreaOfBoth;
+        let together = if with_cube { "3000." } else { "600." };
+        let (outcome, found) = outcomes(&older(together));
+        assert_eq!(outcome, Outcome::NotChecked { why });
+        assert_eq!(found, 0);
+        let (outcome, found) = outcomes(&older("3100."));
+        if with_cube {
+            assert!(matches!(outcome, Outcome::Differs { .. }), "{outcome:?}");
+            assert_eq!(found, 1);
+        } else {
+            let why = Why::NoBodies;
+            assert_eq!(outcome, Outcome::NotChecked { why });
+        }
+    }
+}
+
+/// The reader cuts what is nested deeper than 32 assemblies. An assembly it comes to there first,
+/// and finds whole beside the chain, is compared where it is whole.
+#[test]
+fn an_assembly_cut_in_one_place_is_compared_where_it_is_whole() {
+    let cube = block([20.0; 3]);
+    for chain in 30..36 {
+        let mut parts = vec![
+            Part {
+                name: "cube",
+                bodies: vec![Body::new("cube", &cube)],
+                ..Part::default()
+            },
+            Part {
+                name: "row",
+                children: vec![child(0, at([0.0; 3])), child(0, at([100.0, 0.0, 0.0]))],
+                ..Part::default()
+            },
+        ];
+        // Each link holds the one before it, the first of them the row.
+        for i in 0..chain {
+            parts.push(Part {
+                name: "link",
+                children: vec![child(i + 1, at([1.0, 0.0, 0.0]))],
+                ..Part::default()
+            });
+        }
+        parts.push(Part {
+            name: "root",
+            children: vec![
+                child(chain + 1, at([0.0; 3])),
+                child(1, at([0.0, 500.0, 0.0])),
+            ],
+            ..Part::default()
+        });
+        let report = open(&file(&parts, &WriteOptions::default())).compare();
+        let row: Vec<_> = report
+            .answers
+            .iter()
+            .filter(|a| &*a.name == "row")
+            .collect();
+        assert_eq!(row.len(), 2);
+        assert!(
+            row.iter().all(|a| a.outcome == Outcome::Matches),
+            "{chain}: {row:?}"
+        );
+    }
+}
+
+/// A mirrored part's centre is mirrored with it. Placed so large that its volume is more than a
+/// number holds, nothing is said of its centre.
+#[test]
+fn a_mirrored_part_and_one_past_all_numbers() {
+    use scx_num::math::Affine;
+    use scx_num::vector3d::{Point3, Vec3};
+    let mut opened = open(&cubes(&[at([0.0; 3])], &WriteOptions::default()));
+    let mut with = |x: f64, yz: f64| {
+        let map = Affine::from_axes(
+            Vec3::new(x, 0.0, 0.0),
+            Vec3::new(0.0, yz, 0.0),
+            Vec3::new(0.0, 0.0, yz),
+            Point3::ORIGIN,
+        );
+        for i in &mut opened.import.read.products.instances {
+            if i.parent.is_some() {
+                i.world = World::Placed(map);
+            }
+        }
+        placed(&opened.compare())[0]
+    };
+    let mirrored = with(-1.0, 1.0);
+    assert!(
+        matches!(
+            mirrored,
+            Outcome::Differs {
+                found: Value::Point([-10.0, 10.0, 10.0]),
+                ..
+            }
+        ),
+        "{mirrored:?}"
+    );
+    let why = Why::TooLarge;
+    assert_eq!(with(1e103, 1e103), Outcome::NotChecked { why });
+}
+
+/// At 1e11 mm neighbouring numbers are 1.5e-5 mm apart, and a few roundings of that are more than
+/// a millionth of the pair of cubes: the centre of the turned pair there is left out and listed,
+/// and that of a pair at 1 m is not. The reader takes no place that far out, and every value
+/// that needs one names the pair's occurrence for it, not the cubes', which have theirs.
+#[test]
+fn a_centre_rounding_may_take_past_the_accuracy_is_left_out() {
+    let cube = block([20.0; 3]);
+    for (far, left_out) in [(1e3, false), (1e11, true)] {
+        let turned = frame([far, far, 0.0], [0.0, 0.0, 1.0], [0.8, 0.6, 0.0]);
+        let parts = [
+            Part {
+                name: "cube",
+                bodies: vec![Body::new("cube", &cube)],
+                ..Part::default()
+            },
+            Part {
+                name: "pair",
+                children: vec![child(0, at([0.0; 3])), child(0, at([100.0, 0.0, 0.0]))],
+                ..Part::default()
+            },
+            Part {
+                name: "root",
+                children: vec![Child {
+                    name: "pair",
+                    ..child(1, turned)
+                }],
+                ..Part::default()
+            },
+        ];
+        let written = run(|cx| write(&parts, 2, &WriteOptions::default(), cx)).unwrap();
+        let listed = [(2, Omitted::Placed { child: 0 })];
+        assert_eq!(written.omitted, listed[usize::from(!left_out)..]);
+        let opened = open(&file(&parts, &WriteOptions::default()));
+        let report = opened.compare();
+        let not_checked = report.answers.iter().filter_map(|a| match a.outcome {
+            Outcome::Matches => None,
+            Outcome::NotChecked {
+                why: Why::Unplaced { occurrence },
+            } => Some(occurrence),
+            _ => panic!("{far:e}: {a:?}"),
+        });
+        let at_fault: Vec<u64> = not_checked.collect();
+        // The cubes' centres, and the notional centroids of the pair and of the root.
+        assert_eq!(at_fault.len(), if left_out { 4 } else { 0 });
+        let names = |id: u64| opened.ex.get(id).unwrap().params()[1].as_str().unwrap();
+        assert!(
+            at_fault.iter().all(|&id| names(id) == "pair"),
+            "{at_fault:?}"
+        );
+        assert_eq!(report.answers.len(), 3 + 4 + 2 + usize::from(!left_out));
+    }
 }

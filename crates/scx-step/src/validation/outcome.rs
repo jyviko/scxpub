@@ -205,6 +205,11 @@ pub enum Why {
     NoBodies,
     /// The bodies have no volume (or area) to have a centre of.
     NoSize,
+    /// The bodies an assembly places add up to more than a number holds.
+    TooLarge,
+    /// The value is stated as the solids' area and is that of the solids and the sheets together,
+    /// as files this crate wrote before it stated the two apart have it.
+    AreaOfBoth,
     /// The value is of the outer shells alone, and a body has an inner one: only the area of all
     /// the shells is measured.
     InnerShells,
@@ -241,6 +246,8 @@ impl fmt::Display for Why {
             }
             Self::NoBodies => f.write_str("the part has no body it could be of"),
             Self::NoSize => f.write_str("its bodies have no size"),
+            Self::TooLarge => f.write_str("its bodies add up to more than a number holds"),
+            Self::AreaOfBoth => f.write_str("it is the area of the solids and the sheets together"),
             Self::InnerShells => f.write_str("a body has inner shells"),
             Self::CentreOfVolume => f.write_str("a surface came in as a solid"),
             Self::TooMany => f.write_str("the file lists too many"),

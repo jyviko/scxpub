@@ -797,10 +797,28 @@ fn centre(stated: [f64; 3], weighted: [f64; 3], w: f64, size: f64) -> Judged {
     }
 }
 
+/// Figure `quantity` of a part against its bodies, `sums` giving the totals of its solids
+/// (`false`) or its sheets. A file this crate wrote before PF8662 states the area of both
+/// together under the solids' name: that is no difference, and not the solids' area either.
+fn judged_of_part(quantity: Quantity, mut sums: impl FnMut(bool) -> Totals) -> Judged {
+    let judged = judged(quantity, &sums(quantity.of_sheets()));
+    if let (Quantity::Area(area), Judged::Off { .. } | Judged::Skipped(Why::NoBodies)) =
+        (quantity, &judged)
+        && let (Totals::Known(solids), Totals::Known(sheets)) = (sums(false), sums(true))
+        && sheets.any
+        && matches!(scalar(area, solids.area + sheets.area), Judged::Matches)
+    {
+        return Judged::Skipped(Why::AreaOfBoth);
+    }
+    judged
+}
+
 /// Figure `quantity` against the totals `sum` of the bodies it is of.
 fn judged(quantity: Quantity, sum: &Totals) -> Judged {
     match *sum {
         Totals::Unknown(why) => Judged::Skipped(why),
+        // An assembly's: a part's own are told from the body at fault ([`totals`]).
+        Totals::Known(sum) if !sum.is_finite() => Judged::Skipped(Why::TooLarge),
         Totals::Known(Sum { any: false, .. }) => Judged::Skipped(Why::NoBodies),
         Totals::Known(Sum {
             volume,
@@ -852,11 +870,12 @@ pub fn check(
         let Some(part) = parts.get(&s.definition) else {
             continue;
         };
-        let sheets = s.quantity.of_sheets();
-        let sum = sums
-            .entry((s.definition, sheets))
-            .or_insert_with(|| totals(ex, part, sheets, measured));
-        let finding = match judged(s.quantity, sum) {
+        let judged = judged_of_part(s.quantity, |sheets| {
+            *sums
+                .entry((s.definition, sheets))
+                .or_insert_with(|| totals(ex, part, sheets, measured))
+        });
+        let finding = match judged {
             Judged::Off {
                 stated: Value::Number(stated),
                 found: Value::Number(measured),

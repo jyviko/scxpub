@@ -113,7 +113,9 @@ impl Stated {
 /// The product tree a caller read, by what a file states values of.
 pub(super) struct Placed<'a> {
     tree: &'a ProductTree,
-    /// The instance each definition is looked at in: its first that has a place, else its first.
+    /// The instance each definition is looked at in: one that has a place before one that has
+    /// none, then the one with the most below it, then the first. The reader cuts an assembly
+    /// nested too deep, and the same one may stand whole elsewhere.
     parts: BTreeMap<u64, usize>,
     /// The same for each occurrence.
     occurrences: BTreeMap<u64, usize>,
@@ -141,20 +143,6 @@ impl<'a> Placed<'a> {
             children: vec![Vec::new(); n],
             assemblies: BTreeMap::new(),
         };
-        // Those with a place first, so that they are the ones kept.
-        for placed in [true, false] {
-            for (i, instance) in tree.instances.iter().enumerate() {
-                if instance.world.placed().is_some() != placed {
-                    continue;
-                }
-                if let Some(part) = tree.parts.get(instance.part) {
-                    out.parts.entry(part.definition).or_insert(i);
-                }
-                if let Some(by) = &instance.by {
-                    out.occurrences.entry(by.entity).or_insert(i);
-                }
-            }
-        }
         for (i, instance) in tree.instances.iter().enumerate() {
             // An instance stands after the one it is placed in; a tree made by hand that has it
             // otherwise could go round in circles.
@@ -164,6 +152,36 @@ impl<'a> Placed<'a> {
                 .and_then(|p| out.children.get_mut(p))
             {
                 list.push(i);
+            }
+        }
+        // How many instances stand at and below each: they come after it.
+        let mut below = vec![1_usize; n];
+        for i in (0..n).rev() {
+            let children = out.children.get(i).map_or(&[][..], Vec::as_slice);
+            let sum: usize = children.iter().filter_map(|&c| below.get(c)).sum();
+            if let Some(b) = below.get_mut(i) {
+                *b += sum;
+            }
+        }
+        let better = |i: usize, than: usize| {
+            let rank = |i: usize| {
+                let placed = (tree.instances.get(i)).is_some_and(|x| x.world.placed().is_some());
+                (placed, below.get(i))
+            };
+            rank(i) > rank(than)
+        };
+        let keep = |kept: &mut BTreeMap<u64, usize>, id: u64, i: usize| {
+            let at = kept.entry(id).or_insert(i);
+            if better(i, *at) {
+                *at = i;
+            }
+        };
+        for (i, instance) in tree.instances.iter().enumerate() {
+            if let Some(part) = tree.parts.get(instance.part) {
+                keep(&mut out.parts, part.definition, i);
+            }
+            if let Some(by) = &instance.by {
+                keep(&mut out.occurrences, by.entity, i);
             }
         }
         out.assemblies = out
@@ -234,7 +252,25 @@ impl<'a> Placed<'a> {
             .and_then(|p| self.tree.instances.get(p)?.world.placed()?.inverse());
         match (parent, world) {
             (Some(parent), Some(world)) => Ok(parent * *world),
-            _ => Err(Why::Unplaced { occurrence: by }),
+            _ => Err(Why::Unplaced {
+                occurrence: self.unplaced(i).unwrap_or(by),
+            }),
+        }
+    }
+
+    /// The occurrence that keeps instance `i` from having a place: the outermost at or above it
+    /// that has none, as all below that one has none for its sake.
+    fn unplaced(&self, mut i: usize) -> Option<u64> {
+        let mut at_fault = None;
+        loop {
+            let instance = self.tree.instances.get(i)?;
+            if instance.world.placed().is_none() {
+                at_fault = instance.by.as_ref().map(|by| by.entity);
+            }
+            match instance.parent {
+                Some(parent) if parent < i => i = parent,
+                _ => return at_fault,
+            }
         }
     }
 
@@ -390,22 +426,22 @@ struct Notional {
 /// A notional solids centroid against the children's. The practice gives the notional solid no
 /// unit: a file in inches may mean ten of them, or 10 mm, and the centroid is right when it is
 /// so for either.
-fn judged_notional(stated: [f64; 3], unit: f64, found: &Notional) -> Judged {
+fn judged_notional(stated: [f64; 3], unit: f64, notional: &Notional) -> Judged {
     let at = |centre: f64| {
-        let c = found.origins + found.diagonals * centre;
+        let c = notional.origins + notional.diagonals * centre;
         let c = [c.x, c.y, c.z];
         (apart(stated, c), c)
     };
     let (mm, own) = (at(CENTRE), at(CENTRE * unit));
-    let (distance, found) = if own.0 < mm.0 { own } else { mm };
-    let limit = NOTIONAL + DIGITS * apart(found, [0.0; 3]);
+    let (distance, found_at) = if own.0 < mm.0 { own } else { mm };
+    let limit = NOTIONAL + DIGITS * apart(found_at, [0.0; 3]);
     // A distance that is not a number is past the limit.
     if distance <= limit {
         Judged::Matches
     } else {
         Judged::Off {
             stated: Value::Point(stated),
-            found: Value::Point(found),
+            found: Value::Point(found_at),
         }
     }
 }

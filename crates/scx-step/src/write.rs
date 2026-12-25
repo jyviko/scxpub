@@ -422,6 +422,14 @@ pub enum Omitted {
     /// ([`Validation::area_owed`], [`Validation::gaps_proved`]): the values (with their
     /// estimates) are here, and none is written.
     Inexact(Validation),
+    /// The centroid of what a child places, its solids' or its sheets': it is so far from the
+    /// origin of the part, or of one below it, that rounding alone may take it past the accuracy
+    /// asked, or the volumes it is a mean by are not known well enough for how far apart they
+    /// stand. The child is in the file, and counts in the part's own values.
+    Placed {
+        /// The child, by its index in the part's own list.
+        child: usize,
+    },
     /// The validation properties of a PMI record that is in the file (RP 4.1 §10.1.2): the
     /// edition named for the file takes none on a tolerance or an ordinary size.
     Check {
@@ -1271,19 +1279,26 @@ fn instances(
             placed.push(validation::assembly::Placed {
                 parent: pi,
                 child: c.part,
+                index: k,
                 placement: c.placement,
                 name: nm,
                 shape: pds,
             });
         }
     }
-    if opts.validation.is_some() {
+    if let Some(accuracy) = opts.validation {
         let ids = validation::assembly::Ids {
             definitions: &pd,
             shapes: &pds_of,
             ctx,
         };
-        validation::assembly::write(&mut w, &placed, parts, &out.validation, &ids)?;
+        let left_out =
+            validation::assembly::write(&mut w, &placed, parts, &out.validation, &ids, accuracy)?;
+        out.omitted.extend(
+            left_out
+                .into_iter()
+                .map(|(pi, child)| (pi, Omitted::Placed { child })),
+        );
     }
     if !styled.is_empty() {
         w.add_distinct(Instance::simple(

@@ -12,7 +12,7 @@ use super::assembly::{self, Placed};
 use super::outcome::{Answer, Kind, On, Outcome, Report, Value, Why};
 use super::{
     Judged, Measured, NAME, PartBodies, Property, Quantity, Scales, Totals, Unread, Walk,
-    is_definition, judged, properties, quantity, shape_of, solid, totals,
+    is_definition, judged, judged_of_part, properties, quantity, shape_of, solid, totals,
 };
 use crate::products::ProductTree;
 
@@ -143,18 +143,18 @@ impl<'a> Comparison<'a> {
 
     /// The outcome for a figure of a geometric property that reads.
     fn figure(&mut self, on: On, quantity: Quantity) -> Judged {
-        let sheets = quantity.of_sheets();
-        let sum = match on {
+        match on {
             On::Part(definition) => {
                 if self.parts.get(&definition).is_some_and(|p| p.assembly) {
                     return Judged::Skipped(Why::Assembly);
                 }
-                self.own(definition, sheets)
+                judged_of_part(quantity, |sheets| self.own(definition, sheets))
             }
-            On::Occurrence(occurrence) => self.placed(occurrence, sheets),
-            On::Other(_) => return Judged::Skipped(Why::NotOfAPart),
-        };
-        judged(quantity, &sum)
+            On::Occurrence(occurrence) => {
+                judged(quantity, &self.placed(occurrence, quantity.of_sheets()))
+            }
+            On::Other(_) => Judged::Skipped(Why::NotOfAPart),
+        }
     }
 
     /// What item `#item` of a geometric property says of `on`.

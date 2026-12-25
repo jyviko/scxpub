@@ -994,7 +994,12 @@ fn a_part_with_a_void_and_pmi_placed_twice_matches_every_value_it_states() {
         [
             (Kind::Volume, matches),
             (Kind::Area, matches),
-            (Kind::Centre, matches)
+            (Kind::Centre, matches),
+            // Where each of the two is placed, and what the pair states of its structure.
+            (Kind::Centre, matches),
+            (Kind::Centre, matches),
+            (Kind::Children, matches),
+            (Kind::NotionalCentre, matches)
         ]
     );
     assert_eq!(report.outcome(), matches);
