@@ -3054,7 +3054,7 @@ const POINT_ROUNDING: usize = 512;
 /// Points whose hull holds the curve of edge `g` over its interval: a line's ends, a spline of
 /// positive weights' control points for that piece, else its box's corners. `None` for an edge
 /// with no curve or no box.
-fn curve_hull(g: scx_brep::Edge<'_>) -> Option<Vec<Point3>> {
+pub(crate) fn curve_hull(g: scx_brep::Edge<'_>) -> Option<Vec<Point3>> {
     let EdgeShape::Curve { curve, interval } = g.shape() else {
         return None;
     };

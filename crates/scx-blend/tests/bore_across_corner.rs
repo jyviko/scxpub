@@ -16,13 +16,16 @@ use scx_bodyq::PointClass;
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
+use scx_curve::Curve;
 use scx_make::Span;
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Proofs;
+use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::Point3;
+use scx_nurbs::{KnotVector, NurbsCurve};
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_planar::{Region, Segment};
 use scx_surface::Surface;
@@ -617,9 +620,18 @@ fn a_tiny_bore_on_a_long_run_keeps_to_its_axis() {
 
 /// The leaning corner with an upright slot through both its faces, one side of the slot a cubic.
 fn spline_slot() -> Brep {
+    op(
+        &bar(-4.0),
+        &spline_tool(20.0, [-6.0, 30.0]),
+        BooleanOp::Subtract,
+    )
+}
+
+/// The tool of [`spline_slot`] about `x`, over the heights `span`.
+fn spline_tool(x: f64, span: [f64; 2]) -> Brep {
     let p = |x: f64, y: f64| Point2::new(x, y);
     let third = 0.5 / 3.0;
-    let tool = with_cx(|cx| {
+    with_cx(|cx| {
         let segs = vec![
             Segment::line(p(-0.25, -0.25), p(0.25, -0.25)),
             Segment::cubic(
@@ -632,12 +644,11 @@ fn spline_slot() -> Brep {
             Segment::line(p(-0.25, 0.25), p(-0.25, -0.25)),
         ];
         let region = Region::new(segs, vec![], cx.doc.resolution()).unwrap();
-        let f = frame([20.0, -1.0, 0.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
-        scx_make::extrude(&region, &f, Span::new(mm(-6.0), mm(30.0)), cx)
+        let f = frame([x, -1.0, 0.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+        scx_make::extrude(&region, &f, Span::new(mm(span[0]), mm(span[1])), cx)
             .unwrap()
             .body
-    });
-    op(&bar(-4.0), &tool, BooleanOp::Subtract)
+    })
 }
 
 /// What a chamfer of `d` adds beside [`spline_slot`].
@@ -755,5 +766,119 @@ fn a_slot_whose_spline_side_is_two_nets_is_right_or_refused() {
                 }
             }
         }
+    }
+}
+
+/// The slot of [`spline_slot`] with one of its spline sides given one more knot along the slot, and that side's mouth
+/// written as the same arc run through at `t = k u / (1 + (k - 1) u)`: nearly all of its parameter lies by one end,
+/// so points spread over it do not tell the arc from another. Refused or right as with the knot alone; a rational
+/// cubic is no footprint the kept cuts read, so the refusal may also be the plain one of a cut in the band.
+#[test]
+fn a_slot_whose_spline_mouth_is_run_through_unevenly_is_right_or_refused() {
+    let whole = spline_slot();
+    let nets: Vec<_> = whole
+        .faces()
+        .filter_map(|f| match f.surface() {
+            Surface::Nurbs(n) => Some((f.id(), n.clone(), f.bounding_box().unwrap().min().z)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(nets.len(), 2);
+    let third = 0.5 / 3.0;
+    let arc = [
+        [20.25, -1.25],
+        [20.55, third - 1.25],
+        [20.55, -0.75 - third],
+        [20.25, -0.75],
+    ];
+    for (side, net, low) in &nets {
+        let floor = *low < 0.0;
+        // the mouth's points, in the floor or in the wall over it
+        let points = arc.map(|[x, y]| [x, y, if floor { 0.0 } else { -3.0 * y }]);
+        let at = |k: usize| Point3::new(points[k][0], points[k][1], points[k][2]);
+        let mouth = whole
+            .edges()
+            .find(|e| {
+                let (p, q) = (e.start().point(), e.end().point());
+                let ends = |a: Point3, b: Point3| (p - a).length() + (q - b).length() < 1e-4;
+                e.fins().any(|fin| fin.face == *side) && (ends(at(0), at(3)) || ends(at(3), at(0)))
+            })
+            .unwrap();
+        let along = (mouth.start().point() - at(0)).length() < 1e-4;
+        let faces: Vec<_> = mouth.fins().map(|fin| fin.face).collect();
+        let run = if net.degree(ParamAxis::U) == 1 {
+            ParamAxis::U
+        } else {
+            ParamAxis::V
+        };
+        for k in [64.0, 128.0] {
+            let weights = vec![1.0, k, k * k, k * k * k];
+            let mut held = points.to_vec();
+            if !along {
+                held.reverse();
+            }
+            let knots = KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]).unwrap();
+            let curve = NurbsCurve::new(knots, held, Some(weights)).unwrap();
+            let mut draft = whole.clone().into_draft();
+            draft.edge_mut(mouth.id()).unwrap().shape = EdgeShape::Curve {
+                curve: Curve::Nurbs(Arc::new(curve)),
+                interval: Extent1d::new(0.0, 1.0).unwrap(),
+            };
+            let more = net.insert_knot(run, net.knot_vector(run).domain().mid(), 1);
+            draft.face_mut(*side).unwrap().surface = Surface::Nurbs(Arc::new(more.unwrap()));
+            let (doc, mut budget, stop) = (Document::default(), Budget::unlimited(), Stop::new());
+            for &f in &faces {
+                draft
+                    .write_pcurves_fitting(f, &doc, Proofs::Prove, &mut budget, &stop)
+                    .unwrap();
+            }
+            let b = draft.finish(&doc).map_err(|u| u.cause).unwrap().0;
+            for proofs in [Proofs::Sample, Proofs::Prove] {
+                for d in [1.0, 2.0, 2.3, 2.5, 2.8, 3.0, 4.0] {
+                    let what = format!("{k}, floor {floor}, {d}, {proofs:?}");
+                    match under(proofs, |cx| blend(&b, &[ask(&b, -4.0, d, false)], cx)) {
+                        Ok(o) => {
+                            assert!(d < 2.37 && !floor, "{what} builds");
+                            near(&what, vol(&o.done.body) - vol(&b), beside_the_slot(d));
+                        }
+                        Err(e) => {
+                            println!("{what}: {e:?}");
+                            let plain = matches!(
+                                e,
+                                InsertError::TooLarge { .. } | InsertError::Consumed { .. }
+                            );
+                            assert!(
+                                (d > 2.37 || floor) && (plain || not_carried(&e)),
+                                "{what}: {e:?}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Two slots with a spline side each, one blind in the floor and one from the wall up, apart along the edge: proved two
+/// cuts, so each is carried as it is alone, and together they take what they take one by one.
+#[test]
+fn two_spline_slots_apart_along_the_edge_are_two_cuts() {
+    let (floor, wall) = (
+        spline_tool(10.0, [-6.0, 0.5]),
+        spline_tool(30.0, [1.0, 30.0]),
+    );
+    let one = |tool: &Brep| op(&bar(-4.0), tool, BooleanOp::Subtract);
+    let (below, above) = (one(&floor), one(&wall));
+    let both = op(&below, &wall, BooleanOp::Subtract);
+    for d in [2.0, 3.0, 4.0] {
+        let adds = |b: &Brep| {
+            let what = format!("{d}, {} faces", b.faces().count());
+            added(&what, b, &[ask(b, -4.0, d, false)], Proofs::Sample).0
+        };
+        near(
+            &format!("both, {d}"),
+            adds(&both),
+            adds(&below) + adds(&above) - adds(&bar(-4.0)),
+        );
     }
 }

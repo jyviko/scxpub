@@ -2257,10 +2257,9 @@ fn across_corner(
                 && far.iter().all(|a| in_other(a, near));
             let net = |(_, s): &(FaceId, Surface)| matches!(s, Surface::Nurbs(_));
             let nets = !told || near.iter().chain(&far).any(net);
-            // two nets of one wall may be written in two ways, so walls not matched are not yet two
-            // cuts: the mouths are, where they are not one outline either
+            // two nets of one wall may be written in two ways, so walls not matched are not yet two cuts
             if theirs.is_empty()
-                || !(same || nets && mouths_alike(own_loop, l))
+                || !(same || nets)
                 || !cut_at(body, l, (record, face.surface()), size, budget, cx)?
             {
                 continue;
@@ -2280,7 +2279,8 @@ fn across_corner(
             let square =
                 near.len() == walls.len() && near.iter().all(|(_, s)| runs_along(s, normal, tilt));
             if nets {
-                if square {
+                let ends = [(own_loop, near.as_slice()), (l, far.as_slice())];
+                if square || !same && told && two_cuts(ends, tilt, zone) {
                     continue;
                 }
                 return Err(not_carried(support, other, walls));
@@ -2319,91 +2319,59 @@ fn across_corner(
     Ok(None)
 }
 
-/// Whether two mouths are near enough alike, seen along the line through their centroids, to be the two ends of one
-/// straight cut: a straight cut's mouths are one outline along it, and that line is its way, whatever its walls
-/// are written as. Read by points along the edges, so only to a twentieth of the outline: a no is
-/// sure for a straight cut, a yes is not a proof of one. `true` where a mouth is not read.
-fn mouths_alike(one: scx_brep::Loop<'_>, two: scx_brep::Loop<'_>) -> bool {
-    /// Points along an edge.
-    const STEPS: u32 = 64;
-    /// The part of the outline's size two mouths may differ by. The chords of a whole circle stand off it by
-    /// 0.0012 of its radius.
-    const ALIKE: f64 = 0.05;
-    let points = |l: scx_brep::Loop<'_>| -> Option<Vec<Point3>> {
-        let mut out = Vec::new();
+/// Whether two mouths, each a loop with its walls, are proved to be of two cuts: every wall of both is shown to run
+/// along one line, which two flat walls or a round one fix ([`run_of`]), and seen along it a point of one mouth
+/// lies outside the other's certified extent. The two mouths of one such cut are one outline there, however
+/// its walls and edges are written. `false` is no proof of one cut.
+fn two_cuts(mouths: [(scx_brep::Loop<'_>, &[(FaceId, Surface)]); 2], tilt: f64, zone: f64) -> bool {
+    let [(one, walls), (two, theirs)] = mouths;
+    let Some(run) = run_of(walls) else {
+        return false;
+    };
+    let mut both = walls.iter().chain(theirs);
+    if !both.all(|(_, s)| runs_along(s, run, tilt)) {
+        return false;
+    }
+    let across = if run.x.abs() < 0.6 { Vec3::X } else { Vec3::Y };
+    let Some(view) = Frame::new(Point3::ORIGIN, run, across - run * across.dot(run)) else {
+        return false;
+    };
+    // the extent along `m` of the edges' hulls, and of their ends, points of the mouth itself
+    let extents = |l: scx_brep::Loop<'_>, m: Vec3| -> Option<[[f64; 2]; 2]> {
+        let mut out = [[f64::INFINITY, f64::NEG_INFINITY]; 2];
         for u in l.uses() {
             let edge = u.edge();
             let EdgeShape::Curve { curve, interval } = edge.shape() else {
                 return None;
             };
-            let forward = matches!(u.sense(), Sense::Forward);
-            let step = interval.length() / f64::from(STEPS);
-            out.extend((0..STEPS).map(|k| {
-                let k = if forward { k } else { STEPS - k };
-                curve.point(interval.min() + step * f64::from(k))
-            }));
+            let off = edge
+                .accuracy()
+                .map_or(zone, |r| r.acc.length().mm().max(zone));
+            let hull = crate::free_cap::curve_hull(edge)?;
+            let ends = [interval.min(), interval.max()].map(|t| curve.point(t));
+            for (span, points, grow) in [(0, hull.as_slice(), off), (1, ends.as_slice(), -off)] {
+                for p in points {
+                    let at = (*p - Point3::ORIGIN).dot(m);
+                    if let Some([lo, hi]) = out.get_mut(span) {
+                        *lo = lo.min(at - grow);
+                        *hi = hi.max(at + grow);
+                    }
+                }
+            }
         }
         Some(out)
     };
-    // a flat outline's centroid, by its triangles from one point
-    let centroid = |ps: &[Point3]| -> Option<Point3> {
-        let &base = ps.first()?;
-        let fans = || {
-            ps.windows(2).filter_map(move |w| match w {
-                [a, b] => Some((*a - base, *b - base)),
-                _ => None,
-            })
+    // each mouth's walls may drift by the zone from the line
+    let drift = 4.0 * zone;
+    [view.x(), view.y()].into_iter().any(|m| {
+        let (Some([hull, ends]), Some([other, others])) =
+            (extents(one, m.into()), extents(two, m.into()))
+        else {
+            return false;
         };
-        let area = fans().fold(Vec3::ZERO, |sum, (a, b)| sum + a.cross(b));
-        let whole = area.dot(area);
-        (whole > 0.0).then(|| {
-            fans().fold(base, |c, (a, b)| {
-                c + (a + b) * (a.cross(b).dot(area) / (3.0 * whole))
-            })
-        })
-    };
-    let read = |l| points(l).and_then(|ps| centroid(&ps).map(|c| (ps, c)));
-    let (Some((a, at)), Some((b, to))) = (read(one), read(two)) else {
-        return true;
-    };
-    let way = to - at;
-    let across = if way.x.abs() < 0.6 * way.length() {
-        Vec3::X
-    } else {
-        Vec3::Y
-    };
-    let square = across - way * (across.dot(way) / way.dot(way));
-    let Some(view) = Frame::new(at, way, square) else {
-        return true;
-    };
-    let (x, y) = (Vec3::from(view.x()), Vec3::from(view.y()));
-    let seen = |ps: &[Point3]| -> Vec<Point2> {
-        ps.iter()
-            .map(|&p| Point2::new((p - at).dot(x), (p - at).dot(y)))
-            .collect()
-    };
-    let (a, b) = (seen(&a), seen(&b));
-    let far = |ps: &[Point2]| {
-        ps.iter()
-            .map(|&p| (p - Point2::ORIGIN).length())
-            .fold(0.0, f64::max)
-    };
-    let off = ALIKE * far(&a).max(far(&b));
-    let on = |ps: &[Point2], of: &[Point2]| {
-        ps.iter().all(|&p| {
-            of.iter().zip(of.iter().cycle().skip(1)).any(|(&q, &r)| {
-                let (d, e) = (r - q, p - q);
-                let long = d.x * d.x + d.y * d.y;
-                let t = if long > 0.0 {
-                    ((e.x * d.x + e.y * d.y) / long).clamp(0.0, 1.0)
-                } else {
-                    0.0
-                };
-                (e - d * t).length() <= off
-            })
-        })
-    };
-    on(&a, &b) && on(&b, &a)
+        let past = |p: [f64; 2], h: [f64; 2]| p[0] < h[0] - drift || p[1] > h[1] + drift;
+        past(ends, other) || past(others, hull)
+    })
 }
 
 /// Whether the loop `l`, `record`ed on its face's surface, is the mouth of a cut: a hole in the face, every
