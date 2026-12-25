@@ -701,9 +701,21 @@ fn extend_resolved_gated(
                 faces: asks.iter().map(|a| a.0).collect(),
                 cause: None,
             });
-            return resolve(body, &with, changes, &mut budget, cx).map(Gated::unpassed);
+            let done = resolve(body, &with, changes, &mut budget, cx)?;
+            let sent: Vec<(FaceId, f64)> = asks.iter().map(|&(f, d)| (f, d.mm())).collect();
+            if crate::direct::along::loose(body, &sent, &done.body) {
+                let faces = asks.iter().map(|a| a.0).collect();
+                return Err(OffsetError::Local(
+                    LocalRefusal::Move(MoveRefusal::PassesEnd { faces }).into(),
+                ));
+            }
+            return Ok(Gated::unpassed(done));
         }
         cx.scratch.note_unreported(budget.used());
+        // The same on a body with rounds, by the direct move's rule (row PF8500).
+        if let Some(done) = crate::direct::along::along(body, asks, cx)? {
+            return Ok(Gated::passed(done.kind()));
+        }
     }
     // Planar ends pushed in past a face they become flush with cut their own footprints, by the
     // direct move's rule (row `PF7643`, `crate::direct::pull`), chosen by geometry before

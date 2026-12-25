@@ -12,9 +12,7 @@ use scx_num::frame::Frame;
 use scx_num::math::Affine;
 use scx_num::vector3d::{Point3, Vec3};
 
-use crate::past_an_end::{
-    block, builds, direct_only, less, mm, moved, plate, refused, run, split, top, with,
-};
+use crate::past_an_end::{block, builds, less, mm, moved, plate, refused, run, split, top, with};
 
 /// The block 40 x 40 x 60 with a hole 16 x 16 from its top down to 40.
 fn holed() -> Brep {
@@ -215,7 +213,7 @@ fn a_floor_open_in_its_corners_stands() {
 }
 
 /// A lone pin in the hole of a block with one upright edge rounded by 3, the top moved past the hole's
-/// floor: the direct move keeps the pin on the stock under it. Over a void it would come loose.
+/// floor: the pin stays on the stock under it. Over a void it would come loose.
 #[test]
 fn a_pin_beside_a_rounded_edge_stays() {
     let at = Frame::new(Point3::new(3., 3., -10.), Vec3::Z, Vec3::X).unwrap();
@@ -226,13 +224,13 @@ fn a_pin_beside_a_rounded_edge_stays() {
     let b = less(&with(&holed(), &[pin()]), &[edge]);
     let section = 1600. - (9. - 2.25 * PI);
     moved(&b, 60., -15., section * 45. - 256. * 5. + 360.);
-    direct_only(&b, 60., -21., section * 39. + 36. * 11.);
-    direct_only(&b, 60., -30., section * 30. + 36. * 20.);
+    moved(&b, 60., -21., section * 39. + 36. * 11.);
+    moved(&b, 60., -30., section * 30. + 36. * 20.);
     // A boss on the face itself stands too.
     let bossed = with(&b, &[block([32., 32., 60.], [36., 36., 65.])]);
-    direct_only(&bossed, 60., -21., section * 39. + 36. * 11. + 16. * 26.);
+    moved(&bossed, 60., -21., section * 39. + 36. * 11. + 16. * 26.);
     let hollow = less(&b, &[block([14., 14., 20.], [26., 26., 30.])]);
-    direct_only(&hollow, 60., -25., section * 35. - 1440. + 36. * 15.);
+    moved(&hollow, 60., -25., section * 35. - 1440. + 36. * 15.);
     refused(&hollow, 60., -35.);
 }
 

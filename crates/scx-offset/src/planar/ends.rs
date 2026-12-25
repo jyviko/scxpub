@@ -59,7 +59,7 @@ use super::{
 use crate::error::OffsetError;
 
 /// A loop of the body: its face and its place in it.
-type At = (FaceId, usize);
+pub(crate) type At = (FaceId, usize);
 
 /// `asks` on `body` with the faces that go along with them (module docs), or `None` where
 /// none does and none is left standing on the gap's walls, or `body` is not the winding path's input.
@@ -809,7 +809,7 @@ fn turning(run: &[Side], tol: f64) -> f64 {
 }
 
 /// The loops across the edge of `u`.
-fn across(u: Use<'_>) -> impl Iterator<Item = Loop<'_>> {
+pub(crate) fn across(u: Use<'_>) -> impl Iterator<Item = Loop<'_>> {
     let from = u.fin();
     u.edge()
         .uses()
@@ -817,12 +817,12 @@ fn across(u: Use<'_>) -> impl Iterator<Item = Loop<'_>> {
         .map(Use::lp)
 }
 
-fn at(l: Loop<'_>) -> At {
+pub(crate) fn at(l: Loop<'_>) -> At {
     (l.face().id(), l.index())
 }
 
 /// Whether `l` bounds its face from outside, or cannot be shown not to.
-fn outer(l: Loop<'_>) -> bool {
+pub(crate) fn outer(l: Loop<'_>) -> bool {
     l.record().is_outer(l.face().surface()) != Some(false)
 }
 

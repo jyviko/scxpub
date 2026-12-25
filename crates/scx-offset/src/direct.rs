@@ -64,6 +64,7 @@ use crate::OffsetError;
 use crate::breakthrough::Read;
 use crate::error::something_left;
 
+pub(crate) mod along;
 mod end;
 mod feature;
 mod lip;
@@ -773,15 +774,14 @@ fn construct(
         return Ok(include(followed(made), prior));
     }
     // A planar end pulled back past a face it becomes flush with. No
-    // bevel ends here: its walls are square to it. One that passes such faces only in its holes
-    // takes them along.
+    // bevel ends here: its walls are square to it. One that passes the floor of a hole in it, or the
+    // top of a boss on it, takes that along first.
     if let Some(asks) = levels(body, faces, request)
-        && let Some(made) = cx.metered(&mut remaining, |cx| {
-            match pull::through_holes(body, &asks, cx)? {
+        && let Some(made) =
+            cx.metered(&mut remaining, |cx| match along::along(body, &asks, cx)? {
                 None => pull::past_flush(body, &asks, cx),
                 made => Ok(made),
-            }
-        })?
+            })?
     {
         let parted = cx.metered(&mut remaining, |cx| pull::parted(body, &asks, &made, cx))?;
         if !parted.is_empty() {

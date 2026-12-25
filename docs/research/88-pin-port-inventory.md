@@ -165253,3 +165253,60 @@ The pin builds the depths asked, right by volume (ring's seams at five places, f
 - **Open.** At the angle suggested, under a hundredth below the most, the full check finds nothing but leaves the four corners' pairs
   undecided, 5e-6 mm up the rail (sag 4 at 0.82, 4.1 at 0.17, 4.125 at 0.058); clean at 0.8, 0.14 and 0.04. The loft itself is the same on main.
 - **Lab.** `near_cusp`, `limited_near_cusp` and their twins are refused points now, `bug:loft-swells-at-a-narrow-corner`.
+## PF8500, first slice as built (12-25): the direct move's raise past a round top is refused
+
+- **What was wrong.** `direct::move_faces` raised a plate past a round boss with the boss's gap still in
+  the swept footprint: a pit was left over the boss, 71434.5133 for 72000, clean and unsaid. So for bored,
+  cross-bored and stepped bosses, for two bosses, and for a flat boss beside a sloping one: 11 of the 90
+  moves asked by hand. Offset Face and `scx_local::move_faces` gave no wrong body on those 90.
+- **Now.** `shoulder.rs`, `advance_over`: where a side of the tool round a boss still stands in the
+  result, the move is refused, `PassesEnd`, as the cut already was. A side on the wall of a hole that goes
+  down from the face is no pit: the hole deepens. A side goes by the edge
+  of the face it stands on, and where that can't be told it is refused. Where the boss's walls stand all
+  round up to the new plane or over it, nothing is passed, whatever its top is (flat, sloping, chamfered,
+  pointed): a slot the plate stops in or over stays a void. That is read from a closed
+  chain of edges that one face shares with the walls, in one plane that is not upright, which seen along
+  the move lies on the boss's foot all round, and the foot on it, either split anywhere. A closed rim alone
+  does not show it: a post with a low tab has its whole top rim on walls that reach the plate, and the tab is
+  passed (56309.9644 for 56392.6991 with the plate 5 over the tab).
+- **Open.** The cure: round tops and floors go along as planar ones do, and a pin on a passed floor
+  stays standing.
+
+## PF8500 second slice, PF8810, PF8788, PF8790 as built (12-25): what a flat face takes along beside rounds
+
+- **What was wrong.** On a body with a round anywhere in it, `direct::move_faces` past the top of a rib, a
+  segment or a block standing in a hole cut it off without a word: pin and rib beside a rounded edge, top to
+  45, 70863.0863 for 71093.0863. Offset Face refused every hole floor and boss top passed on such a body.
+- **Now** `direct/along.rs`, for both commands. The rule is PF8476's and PF8789's (`planar/ends.rs`), read on
+  plane walls and cylinders square to the face. A front climbs from each inner loop of the face. The floors
+  and tops it joins (treads) are moved first, each by its own footprint, to the plane the face goes to; the
+  face goes last. A pin is a hole in the footprint of the floor it stands on, so it stays. This replaces
+  `through_holes`, which merged the face with whatever lay in its plane at each level, ribs' tops too.
+- **What stands.** In a round hole only a tread that runs the whole way round goes along (ruled 12-25). A
+  segment behind a chord stands: solidcore 0.68 gives 71387.7687 at 45, and refuses past the floor. In a hole
+  with plane walls a tread that fills one of them from neighbour to neighbour goes along too, also where the
+  corners are rounded. One that takes in a whole round between two walls, and no whole plane wall, is refused.
+- **A notch in the hole's wall** (a tread that drops down that wall alone) goes along: a hole that breaks into a
+  hollow part's cavity, 13533.6796 at 39.5 (PF8251's body at x 17 and 17.599988).
+- **A roof on the way.** Where something stands in a wider space the hole opens into, the face goes to that
+  space's roof first and on from there, as its gap is another below.
+- **Windows.** A window as wide as a wall of a boss cuts the wall in two. `over_all` counts the upper piece
+  as that wall where the rim also runs on a wall that stands on the foot. So a post with a tab builds again,
+  44158.862307 at 7 and 56198.168356 at 15. A roof held from elsewhere has no such edge.
+- **`lies_on`** measured what is not covered edge by edge, so many short edges in a row could each pass. It
+  measures the stretch over the ends of the edges now.
+- **Loose pieces (PF8788).** `along::loose`: more lumps than before, and more of them clear over the new
+  plane, is refused, `PassesEnd`, on bodies of planes as well. A pin over a void is refused from the void's roof
+  on; one that the void leaves connected builds. It is a screen, not a proof: lump counts and vertex heights
+  do not tell which piece came from which. Where one move parts a lump and also uses up or joins others, the
+  counts can cancel, and a round face can reach lower than its vertices. No such body was found in the surveys.
+- **The way an arc runs** is its frame's z, its own sense and the use's together. One arc can be stored two
+  ways with every parameter at the same point, and the answer is the same for both. Heights, runs along a wall
+  and outlines are read from points of the curve, so they do not depend on it.
+- **Stages.** A roof the face stops at on the way lies strictly inside the move, by more than the zone at
+  both ends, so each stage is shorter than the move it is part of.
+- **Exactly level (PF8790).** A plate raised to the height of a boss with a hole in it is the sweep of the
+  plate's footprint in Offset Face too: 63640, as solidcore gives; round 63717.2567.
+- **Still refused:** a cone, ball, drill tip or leaning top passed; a boss of which only a part is passed;
+  `scx_local::move_faces` past any of these.
+- **Sampled:** none. **Cost:** a prism and a Boolean for each tread, and exact region Booleans to place it.

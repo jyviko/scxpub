@@ -248,6 +248,7 @@ mod slant_cut_round;
 mod socket_through_rounded_foot;
 mod spline_round_shell;
 mod split_pocket;
+mod stands_beside_rounds;
 mod step_fillet;
 mod step_frames;
 mod step_landing;
