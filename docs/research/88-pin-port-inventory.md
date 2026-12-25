@@ -161566,7 +161566,8 @@ as written, or at the net's own knots, for one span's. One test each, run on the
   and mirrored, both ways: 586 cells, all within 2e-5 of the integral and Full clean.
 - Between NURBS walls the one blend still took the setback, without a word: `leaning_rim` asked for stored planes. It now reads the corner by its edges' own directions
   at the vertex (`saddle::across`), as the square corner beside nets is read (PF7351), so no net is recognized as a plane. The first pass's body gives the mitre; a corner without one is
-  refused (`RollRefused NoArc`). 28 cells of drafts 5, 15, 25 and 40 have the integral's volume, Full clean. Rounded in turn the nets were right before (21 cells).
+  refused (`RollRefused NoArc`). 28 cells of drafts 5, 15, 25 and 40 have the integral's volume, Full clean. In turn, the box on nets with its rim rounded was right before (21 cells); a rounded
+  box whose rounds are nets too was refused before, all 21 cells (`RollOn`, `Loop`), and is not cured (PF8757).
 - Whole NURBS twins (curves too) at the lab's corner of 127 degrees: the setback is no longer taken, but the second pass is refused (`trace_roll_on`, and `blend_loop`, a
   defect's name; PF8757). Main built wrong bodies there: 70381.995222 mm3 at 6 and 3 where 70392.422011 is right, 70533.893119 for 70536.802648 at 4 and 1, 70391.706667
   for 70400.024706 at 6 and 1. Twins of 3 at 2, a round larger than the rim's, are built as before.
