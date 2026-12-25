@@ -161586,9 +161586,9 @@ Readers of a stored blend's size or supports:
 **What is left of a radius (1281Q).** One decision, `round_left::Left`, for the drop, the exact route, a picked round and a law's
 values. The product `k r` is kept whole and the signs are read exactly, so a rest of `2^-15` beside a radius of `2^38` is a
 round. A map along the axes states its scale and it is taken as stated, not as a mean of three. Composed with a turn the scale is
-known within 64 roundings; where that leaves a collapse open, the round is gone if all that could be left is within the body's
-section tolerance, and is otherwise refused by name (`NotExact`; a law `Size`; the drop keeps the face). A law's pieces placed at different
-scales are no one law (`Size`).
+known within 64 roundings; where that leaves a collapse open it is refused by name, however little could be left (`NotExact`; a
+law `Size`; the drop keeps the face). A bound on the radius is none on the solid (1284J): the sharp edge of a 30 degree wedge
+stands 2.86 radii past its round. A law's pieces placed at different scales are no one law (`Size`).
 
 A mirrored cone's face could not be moved at all: `replace::placed_within` read the height of a vertex along the frame's
 `z` and compared it with the domain of `v`, which runs in the cone's sense (`ConePastApex`).
