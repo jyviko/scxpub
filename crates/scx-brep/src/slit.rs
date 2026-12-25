@@ -18,7 +18,9 @@
 //! counter-clockwise about the natural normal (an outer loop) the counter-clockwise run stays
 //! the loop and the clockwise one becomes a hole; on a clockwise loop (a hole) two clockwise
 //! runs are two holes. Where a sign does not show, or the signs say anything else (a cut between
-//! two outer loops), the slit is left and the check names it.
+//! two outer loops), the slit is left and the check names it. On a surface that closes on
+//! itself, a run that closes clear of the poles, clockwise, is a hole whatever the other run
+//! passes (`kept_by_area`).
 
 use core::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
@@ -707,6 +709,24 @@ mod tests {
         FaceRecord::new(surface, [s, s], vec![LoopRecord::new(uses)])
     }
 
+    /// Whether the wedge's outside run, as `rec` holds it, closes in uv clear of the pole
+    /// ([`closes_in_uv`]), by the records of `d`.
+    fn outside_closes(d: &Draft, rec: &FaceRecord) -> bool {
+        let uses = rec.loops.iter().flat_map(|l| &l.uses);
+        let outside: Vec<EdgeUse> = uses.filter(|u| u.edge.raw() < 9).cloned().collect();
+        let dom = rec.surface.domain();
+        let held = Held {
+            t: d.tables(),
+            zone: Length::from_mm(ZONE),
+        };
+        closes_in_uv(
+            &rec.surface,
+            &outside,
+            [period(dom.u), period(dom.v)],
+            &held,
+        )
+    }
+
     /// The sphere of radius 2 about the origin: near a pole `v` runs at `4 * sqrt(2)` mm, the
     /// end speed of a rational quarter circle over half a unit.
     fn ball() -> Surface {
@@ -715,14 +735,14 @@ mod tests {
     }
 
     /// The same cut in a wedge of a cap, between two meridians 0.3 of a turn apart that meet at the
-    /// pole with no use of it: under half a period, so no jump tells, and the cut stays all the
-    /// same (PF6930 review), also where the ends stand off the pole by less than their joint's
-    /// budget, six zones with no record. Cut off below that the wedge closes in uv, and its hole is
-    /// parted.
+    /// pole with no use of it: under half a period, so no jump tells, and its outside does not
+    /// close all the same (PF6930 review), also where the ends stand off the pole by less than their
+    /// joint's budget, six zones with no record. Cut off below that it closes. The hole closes clear
+    /// of the pole each time, clockwise, and is parted (PF8449).
     #[test]
-    fn a_cut_in_a_wedge_of_a_cap_up_to_the_pole_is_left() {
+    fn a_wedge_of_a_cap_closes_only_clear_of_the_pole_and_its_hole_is_parted() {
         // off the pole by 0; 5.7e-9; 1.41e-5, past the zone; 5.66e-5; 1.13e-4; and far
-        for (v, parted) in [
+        for (v, closes) in [
             (1.0, false),
             (1.0 - 1e-9, false),
             (0.999_997_5, false),
@@ -730,21 +750,24 @@ mod tests {
             (0.999_98, true),
             (0.9, true),
         ] {
-            let got = taken(&cut_wedge(ball(), [0.0, 0.3], v, parted), &slits(&[9]));
-            assert_eq!(got.map(|l| l.len()), parted.then_some(2), "up to {v}");
+            let f = cut_wedge(ball(), [0.0, 0.3], v, closes);
+            assert_eq!(outside_closes(&Draft::new(), &f), closes, "up to {v}");
+            let got = taken(&f, &slits(&[9]));
+            assert_eq!(got.map(|l| l.len()), Some(2), "up to {v}");
         }
     }
 
-    /// The wedge cut off 9.6e-4 mm below the pole: parted with no record; left where one use
-    /// that ends there, its edge or its vertex records 1e-3, for its end may then be the pole.
+    /// The wedge cut off 9.6e-4 mm below the pole: its outside closes with no record, and does not
+    /// where one use that ends there, its edge or its vertex records 1e-3, for its end may then be
+    /// the pole. The hole is parted each time.
     #[test]
-    fn a_cut_in_a_wedge_ending_within_its_records_of_the_pole_is_left() {
+    fn a_wedge_ending_within_its_records_of_the_pole_does_not_close() {
         let wide = || {
             let acc = scx_num::units::Accuracy::new(Length::from_mm(1e-3)).unwrap();
             let basis = scx_num::cert::Basis::Measured;
             Some(Arc::new(scx_num::cert::Recorded { acc, basis }))
         };
-        for (what, parted) in [
+        for (what, closes) in [
             ("none", true),
             ("use", false),
             ("edge", false),
@@ -769,16 +792,18 @@ mod tests {
                 "vertex" => d.vertex_mut(v).unwrap().accuracy = wide(),
                 _ => {}
             }
+            assert_eq!(outside_closes(&d, &rec), closes, "{what}");
             let got = taken_in(&d, &rec, &slits(&[9]));
-            assert_eq!(got.map(|l| l.len()), parted.then_some(2), "{what}");
+            assert_eq!(got.map(|l| l.len()), Some(2), "{what}");
         }
     }
 
     /// The wedge on a flat cone's net, 20 by 2 at its rim and 1 high, about its narrow side: 6e-6
     /// short of the apex in `v` its ends lift within 4e-5 of it, while the line round the apex there
-    /// is 2.4e-4 across. The cut stays; well below the apex it is parted.
+    /// is 2.4e-4 across. Its outside does not close; well below the apex it does. The hole is parted
+    /// each time.
     #[test]
-    fn a_cut_in_a_wedge_of_a_flat_cone_net_up_to_the_apex_is_left() {
+    fn a_wedge_of_a_flat_cone_net_closes_only_clear_of_the_apex() {
         let h = core::f64::consts::FRAC_1_SQRT_2;
         let round = [
             (1., 0.),
@@ -806,10 +831,11 @@ mod tests {
         .with_periods();
         let cone = Surface::Nurbs(Arc::new(net));
         assert_eq!(cone.domain().u.period(), Some(1.0));
-        for (v, parted) in [(1.0, false), (1.0 - 6e-6, false), (0.9, true)] {
-            let f = cut_wedge(cone.clone(), [0.2, 0.3], v, parted);
+        for (v, closes) in [(1.0, false), (1.0 - 6e-6, false), (0.9, true)] {
+            let f = cut_wedge(cone.clone(), [0.2, 0.3], v, closes);
+            assert_eq!(outside_closes(&Draft::new(), &f), closes, "up to {v}");
             let got = taken(&f, &slits(&[9]));
-            assert_eq!(got.map(|l| l.len()), parted.then_some(2), "up to {v}");
+            assert_eq!(got.map(|l| l.len()), Some(2), "up to {v}");
         }
     }
 

@@ -161576,6 +161576,12 @@ as written, or at the net's own knots, for one span's. One test each, run on the
   0.001 and 0.05 (docs/12).
 - **Not cured.** With the y seam at 0.01 degrees too the second union stalls beside (8.7e-4, 8.7e-4, 5): two seams beside one touch; solidcore builds it. Of two spindles 20 long and 6
   across, a seam a hair beside the touch is refused still where the section is; tracing the section on the form is PF7135 and PF7136.
+- **A slit across a neck.** Two spindles 45 degrees apart about one centre, the second wider by 1e-8 mm, the first's seam through the touch: read by the form
+  the pair builds, and the seam, which lies on the wider wall within the resolution there, was left imprinted across the wider face's neck, a `Slit`
+  (four such pairs had it already where the search answered). The union takes such an edge out (`Draft::take_out_slits`), but the cut joins the face's
+  outside, which runs through the tips, to the hole about the far side, and the runs were parted by their areas only where both close in uv clear of the
+  poles. Now one run that closes, clockwise, is enough: it bounds a disc on its right, the face is on its left, so it is a hole whatever the other run passes.
 - Tests: scx-ssi `a_seam_beside_a_touch_is_proved_to_cross_twice`, `a_dip_no_deeper_than_the_record_is_not_proved`, `the_cubic_is_the_two_quartics_difference_exactly`; scx-make
-  `spindles_join_with_a_seam_a_hair_beside_a_touch`.
+  `spindles_join_with_a_seam_a_hair_beside_a_touch`, `a_spindle_wider_by_a_hair_keeps_no_slit_across_its_neck`; scx-brep `a_cut_in_a_cap_round_a_pole_parts_the_hole_that_closes`,
+  and three wedge tests that now ask which run closes, their holes parted.
 - Sampled: none new. Retries: none.
