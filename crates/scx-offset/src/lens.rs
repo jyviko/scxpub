@@ -803,12 +803,12 @@ impl Notch {
 }
 
 /// `v` as it is, each part an interval of no width.
-fn enclosed(v: Vec3) -> [Ivl; 3] {
+pub(crate) fn enclosed(v: Vec3) -> [Ivl; 3] {
     [v.x, v.y, v.z].map(Ivl::from)
 }
 
 /// `p - q`, enclosed.
-fn apart(p: Point3, q: Point3) -> [Ivl; 3] {
+pub(crate) fn apart(p: Point3, q: Point3) -> [Ivl; 3] {
     [(p.x, q.x), (p.y, q.y), (p.z, q.z)].map(|(p, q)| Ivl::from(p) - Ivl::from(q))
 }
 
@@ -816,12 +816,12 @@ fn part(v: [Ivl; 3], i: usize) -> Ivl {
     v.get(i).copied().unwrap_or(Ivl::whole())
 }
 
-fn dot(a: [Ivl; 3], b: [Ivl; 3]) -> Ivl {
+pub(crate) fn dot(a: [Ivl; 3], b: [Ivl; 3]) -> Ivl {
     let [x, y, z] = [0, 1, 2].map(|i| part(a, i) * part(b, i));
     x + y + z
 }
 
-fn length(v: [Ivl; 3]) -> Ivl {
+pub(crate) fn length(v: [Ivl; 3]) -> Ivl {
     let [x, y, z] = v.map(Ivl::square);
     (x + y + z).sqrt()
 }

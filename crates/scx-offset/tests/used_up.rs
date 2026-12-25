@@ -580,7 +580,7 @@ fn pushed(b: &Brep, face: FaceId, d: f64, want: f64) -> (Brep, Vec<Warning>) {
     assert!((got - want).abs() < 1e-8 * want, "{got} is not {want}");
     assert_eq!(direct.report.warnings.len(), made.1.len());
     for (a, b) in direct.report.warnings.iter().zip(&made.1) {
-        assert_eq!(a.entity, b.entity);
+        assert_eq!((a.entity, a.kind), (b.entity, b.kind));
     }
     made
 }
@@ -624,6 +624,36 @@ fn a_tapered_pocket_pushed_past_its_point_comes_out_through_the_underside() {
         let want = 30.0 * 30.0 * 8.0 - whole(n) * (1.0 - 0.008);
         for by in [-3.0, -4.0, -9.0, -30.0] {
             assert_eq!(pushed(&b, floor, by, want).1, [], "{n} {by}");
+        }
+    }
+}
+
+/// The same with a foot under the block that ends below the pocket's point. Beside the way out it
+/// changes nothing, and nothing is said. One all round the way out is read as standing behind it
+/// though the way is free, and the end that is not reached is told.
+#[test]
+fn a_foot_beside_the_way_out_of_a_tapered_pocket_is_not_what_stops_it() {
+    let beside = cuboid([-14.0, -14.0, -14.0], [-10.0, -10.0, -8.0]);
+    let skirt = op(
+        &cuboid([-14.0, -14.0, -14.0], [14.0, 14.0, -8.0]),
+        &cuboid([-12.0, -12.0, -15.0], [12.0, 12.0, -7.0]),
+        BooleanOp::Subtract,
+    );
+    let round = 28.0 * 28.0 - 24.0 * 24.0;
+    for (n, (foot, area)) in [3, 4, 5]
+        .into_iter()
+        .flat_map(|n| [(n, (&beside, 16.0)), (n, (&skirt, round))])
+    {
+        let b = op(&pit(n, 8.0, Nets::None), foot, BooleanOp::Union);
+        let floor = level(&b, -6.0);
+        let want = 30.0 * 30.0 * 8.0 - whole(n) * (1.0 - 0.008) + 6.0 * area;
+        for by in [-3.0, -4.0, -9.0, -30.0] {
+            let said = pushed(&b, floor, by, want).1;
+            if area == 16.0 || by == -3.0 {
+                assert_eq!(said, [], "{n} {by}");
+            } else {
+                assert_eq!(said.len(), 1, "{n} {by}: {said:?}");
+            }
         }
     }
 }
@@ -770,6 +800,147 @@ fn a_top_whose_tip_runs_into_an_arm_is_joined_to_it() {
         let want = rest + 17.0 * 10.0 + area * (1000.0 - 8.0 + 1.0) / 3.0;
         let past = pushed(&through, top, 9.0, want);
         short(&past, top, (apex, apex), (Some(4.0), 9.0), Ended::Arm);
+    }
+}
+
+/// The arm 4 thick over the boss, on nets: once the boss's walls, which end where it does, so the tip
+/// runs on past them; once every face but those and the top, so that the arm the tip goes into is on
+/// them. The direct move does not take net walls as closing, with or without an arm: it refuses,
+/// naming the top.
+#[test]
+fn a_top_whose_tip_runs_into_an_arm_is_joined_to_it_on_nets() {
+    let plate = cuboid([-30.0, -20.0, -12.0], [30.0, 20.0, 0.0]);
+    let post = cuboid([12.0, -5.0, 0.0], [22.0, 5.0, 20.0]);
+    let arm = cuboid([-5.0, -5.0, 8.0], [12.0, 5.0, 12.0]);
+    for n in [3, 4, 5] {
+        let b = [&regular(n, false), &post, &arm]
+            .into_iter()
+            .fold(plate.clone(), |b, part| op(&b, part, BooleanOp::Union));
+        let top = level(&b, 6.0);
+        let walls: Vec<FaceId> = b
+            .face(top)
+            .unwrap()
+            .uses()
+            .flat_map(|u| u.edge().fins().map(|x| x.face))
+            .filter(|&f| f != top)
+            .collect();
+        assert_eq!(walls.len(), n);
+        let others: Vec<FaceId> = b
+            .faces()
+            .map(scx_brep::Face::id)
+            .filter(|f| *f != top && !walls.contains(f))
+            .collect();
+        let rest = 60.0 * 40.0 * 12.0 + 2000.0 + 17.0 * 10.0 * 4.0;
+        let want = rest + whole(n) * (1.0 - 0.008);
+        let apex = [0.0, 0.0, 10.0];
+
+        let leaning = on_nets(&b, &walls);
+        used_up(&moved(&leaning, &[(top, 4.0)], want).1, top, apex, 4.0, 0.0);
+        let past = moved(&leaning, &[(top, 9.0)], want).1;
+        short_unseen(&past, top, apex, (4.0, 9.0), Ended::Arm);
+        let by = scx_local::Motion::Offset(mm(9.0));
+        let direct = with_cx(|cx| scx_offset::direct::move_faces(&leaning, &[top], by, cx));
+        let said = format!("{:?}", direct.err());
+        assert!(
+            said.contains(&format!("GapDoesNotClose {{ faces: [{top:?}")),
+            "{n}: {said}"
+        );
+
+        let around = on_nets(&b, &others);
+        used_up(&pushed(&around, top, 4.0, want).1, top, apex, 4.0, 0.0);
+        let past = pushed(&around, top, 9.0, want).1;
+        short_unseen(&past, top, apex, (4.0, 9.0), Ended::Arm);
+    }
+}
+
+/// Two walls 2^28 long that meet in a ridge 256 up at one end and 2^-13 higher at the other, over
+/// six times the resolution: a slope so small that the closing is read as level. An arm across the
+/// low end keeps the tip from standing alone. Asked by 256, the ridge would stand past the asked
+/// plane, so the move is refused whichever end the face's loop starts from, and nothing past
+/// the plane is built. The
+/// same down, a pocket with a hollow across it.
+#[test]
+fn a_ridge_that_climbs_past_the_asked_plane_is_refused() {
+    let long = 268_435_456.0;
+    let wide = long / 562_949_953_421_312.0;
+    for side in [1.0, -1.0] {
+        // the block under the top, 4 across at its foot and 256 high, its top at 0
+        let ring = |r: f64, z: f64| {
+            [
+                [r, 0.0, z],
+                [r + wide, long, z],
+                [-r - wide, long, z],
+                [-r, 0.0, z],
+            ]
+            .map(|[x, y, z]| Point3::new(x, y, z * side))
+        };
+        let points: Vec<_> = ring(2.0, -256.0)
+            .into_iter()
+            .chain(ring(1.0, 0.0))
+            .collect();
+        let mut faces: Vec<Vec<usize>> = vec![vec![3, 2, 1, 0], vec![4, 5, 6, 7]];
+        faces.extend((0..4).map(|k| vec![k, (k + 1) % 4, (k + 1) % 4 + 4, k + 4]));
+        if side < 0.0 {
+            for f in &mut faces {
+                f.reverse();
+            }
+        }
+        let wedge = with_cx(|cx| scx_make::polyhedron(&points, &faces, cx))
+            .unwrap()
+            .body;
+        let whole = if side > 0.0 {
+            let post = cuboid([4.0, 1.0, -266.0], [6.0, 3.0, 120.0]);
+            let foot = cuboid([-6.0, 1.0, -266.0], [6.0, 3.0, -250.0]);
+            let arm = cuboid([-6.0, 1.0, 100.0], [6.0, 3.0, 120.0]);
+            [&foot, &post, &arm]
+                .into_iter()
+                .fold(wedge, |b, part| op(&b, part, BooleanOp::Union))
+        } else {
+            let block = cuboid([-8.0, -8.0, -300.0], [8.0, long + 8.0, 256.0]);
+            let hollow = cuboid([-6.0, 1.0, -120.0], [6.0, 3.0, -100.0]);
+            let holed = op(&block, &wedge, BooleanOp::Subtract);
+            op(&holed, &hollow, BooleanOp::Subtract)
+        };
+        let top = level(&whole, 0.0);
+        let mut starts = Vec::new();
+        for turn in 0..4 {
+            let mut d = whole.edit();
+            d.edit_face(top, |f| f.loops[0].uses.rotate_left(turn))
+                .unwrap();
+            let b = d
+                .finish(&Document::default())
+                .map_err(|u| u.cause)
+                .unwrap()
+                .0;
+            let start = b.face(top).unwrap().uses().next().unwrap().start().point();
+            starts.push(start.y > 1.0);
+            let by = mm(256.0 * side);
+            let refused = |e: &OffsetError| {
+                matches!(e, OffsetError::Unsupported(OffsetUnsupported::TopologyChanges {
+                    faces, ..
+                }) if faces.contains(&top))
+            };
+            let e = with_cx(|cx| offset_faces(&b, &[(top, by)], Join::Extend, cx)).err();
+            let motion = scx_local::Motion::Offset(by);
+            let direct = with_cx(|cx| scx_offset::direct::move_faces(&b, &[top], motion, cx)).err();
+            assert!(e.as_ref().is_some_and(refused), "{side} {turn}: {e:?}");
+            // Read from the high end the closing is not one, and the deletion the direct move asks
+            // for refuses instead, by the face its walls run into.
+            let blocked = |e: &OffsetError| {
+                matches!(
+                    e,
+                    OffsetError::Local(scx_local::LocalError::Refused(
+                        scx_local::LocalRefusal::Delete(_)
+                    ))
+                )
+            };
+            let named = |e: &OffsetError| refused(e) || (start.y > 1.0 && blocked(e));
+            assert!(
+                direct.as_ref().is_some_and(named),
+                "{side} {turn}: {direct:?}"
+            );
+        }
+        assert!(starts.contains(&true) && starts.contains(&false));
     }
 }
 

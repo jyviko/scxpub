@@ -22,12 +22,16 @@
 //!
 //! **What is said.** The face closed where its walls' planes meet, though that point may be inside the
 //! arm, or in the hollow. A pocket that comes out through the far side of the body short of the
-//! point ends in nothing, and nothing is said, as short of the closing. A point that just reaches
+//! point ends in nothing, and nothing is said, as short of the closing: no face of the body that
+//! reaches deeper than the point has it within its bounds seen along the way. So a foot beside the
+//! opening does not count, and one all round it does, though the way through it is free. A point that just reaches
 //! another part shares one vertex with it, as the Boolean joins every exact touch, and it is not said.
 //!
 //! **The tip.** Two planes bound it together along the part of their line that the others leave; its
 //! corners are the ends of those edges, one where they are within the resolution, and each plane's
-//! ring is its corners in order round their middle.
+//! ring is its corners in order round their middle. No corner may stand past the face's moved plane
+//! by more than the resolution, or the move is refused by the face's name: walls that lean as good as
+//! evenly close at one end of a long ridge and not yet at the other.
 
 use std::collections::BTreeSet;
 
@@ -37,6 +41,7 @@ use scx_brep::op::{Cx, Done, Mm};
 use scx_brep::{Brep, Entity, Face, FaceId, Origin};
 use scx_make::MakeError;
 use scx_num::fmath::atan2;
+use scx_num::interval::Ivl;
 use scx_num::math::EFF_ZERO_RAD;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
@@ -44,7 +49,7 @@ use scx_num::vector3d::{Point3, Vec3};
 use crate::consumed::extent;
 use crate::error::OffsetError;
 use crate::join::Offset;
-use crate::lens::{bends, clear_of, refused, shut};
+use crate::lens::{apart, bends, clear_of, dot, enclosed, length, refused, shut};
 use crate::shell::{operands_as, solid_boolean};
 use crate::used_up::shut_among_planes;
 
@@ -63,7 +68,7 @@ pub(crate) fn joined(
     cx: &mut Cx<'_>,
 ) -> Result<Option<Done<Offset>>, OffsetError> {
     let mut moved = asks.iter().filter(|a| a.1.mm() != 0.0);
-    let (Some(&(id, _)), None) = (moved.next(), moved.next()) else {
+    let (Some(&(id, d)), None) = (moved.next(), moved.next()) else {
         return Ok(None);
     };
     let Some(face) = body.face(id) else {
@@ -89,6 +94,11 @@ pub(crate) fn joined(
         || !bends(body, face, way, cx)?
     {
         return Ok(None);
+    }
+    // The closing is read within a rounding of each plane's slope, which over a long ridge is a
+    // height. So no corner of the tip itself may stand past the moved plane.
+    if !tip.within(d.mm() * side, tol) {
+        return Err(refused(id));
     }
     let made = scx_make::polyhedron(&tip.corners, &tip.rings, cx).map_err(|e| match e {
         MakeError::Stopped(_) => OffsetError::Stopped,
@@ -122,9 +132,16 @@ pub(crate) fn joined(
             used.met.clear();
         }
         // A pocket that comes out through the far side of the body ends in nothing: no part of the
-        // body is as deep as where its walls would meet.
-        let under = |f: Face<'_>| extent(f, shape.n).is_some_and(|(_, hi)| hi <= level(at));
-        left |= side < 0.0 && used.met.is_empty() && body.faces().all(under);
+        // body goes on under where its walls would meet.
+        let (u, v) = across(shape.n);
+        let holds = |f: Face<'_>, w: Vec3| {
+            let on = w.dot(at.to_vec());
+            extent(f, w).is_none_or(|(lo, hi)| lo <= on + tol && on - tol <= hi)
+        };
+        let behind = |f: Face<'_>| {
+            extent(f, shape.n).is_none_or(|(_, hi)| hi > level(at)) && holds(f, u) && holds(f, v)
+        };
+        left |= side < 0.0 && used.met.is_empty() && !body.faces().any(behind);
     }
     if left {
         done.report.closed.clear();
@@ -132,11 +149,20 @@ pub(crate) fn joined(
     Ok(Some(done))
 }
 
+/// Two directions square to `n` and to each other.
+fn across(n: Vec3) -> (Vec3, Vec3) {
+    let hint = if n.x.abs() < 0.6 { Vec3::X } else { Vec3::Y };
+    let u = n.cross(hint);
+    (u, n.cross(u))
+}
+
 /// The tip over a flat face, as a polyhedron: the face's own ring first, turned to look down,
 /// then one for each of `walls`.
 struct Tip {
     /// A point of the face.
     on: Point3,
+    /// The face's plane, its unit normal toward the tip.
+    plane: (Point3, Vec3),
     /// The faces round it, one for each of its edges, and their planes, normals to `side`.
     walls: Vec<FaceId>,
     planes: Vec<(Point3, Vec3)>,
@@ -149,7 +175,7 @@ impl Tip {
     /// (-1). `None` where one is not flat or bounds the face twice, or no solid is found.
     fn over(body: &Brep, face: Face<'_>, side: f64) -> Option<Self> {
         let tol = body.resolution().xsect().mm();
-        let n = face.outward_flat()?.1 * side;
+        let (plane, n) = face.outward_flat().map(|(q, n)| (q, n * side))?;
         let mut corners: Vec<Point3> = face.uses().map(|u| u.start().point()).collect();
         let on = *corners.first()?;
         let foot = corners.len();
@@ -201,11 +227,21 @@ impl Tip {
         all.append(&mut rings);
         Some(Self {
             on,
+            plane: (plane, n),
             walls,
             planes,
             corners,
             rings: all,
         })
+    }
+
+    /// Whether every corner is shown no more than `tol` past the face's plane moved `by` toward the
+    /// tip, the rounding of the reading counted.
+    fn within(&self, by: f64, tol: f64) -> bool {
+        let n = enclosed(self.plane.1);
+        let end = length(n) * Ivl::from(by);
+        let past = |c: &Point3| (dot(apart(*c, self.plane.0), n) - end).hi;
+        self.corners.iter().all(|c| past(c) <= tol)
     }
 }
 

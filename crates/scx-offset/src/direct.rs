@@ -702,6 +702,7 @@ fn construct(
             && let Some(mut made) =
                 cx.metered(&mut budget, |cx| crate::tip::joined(body, &asks, cx))?
         {
+            cx.metered(&mut budget, |cx| crate::join::gate_moved(&made.body, cx))?;
             made.report = scx_brep::op::Report {
                 work: budget.used(),
                 ..made.report
