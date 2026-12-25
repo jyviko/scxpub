@@ -163426,3 +163426,15 @@ base across the next side's edge, 0.5 from the corner, which is 2.8 degrees wide
   `blends.rs`, `pf8869`: `feet_that_turn_back_along_an_ellipse_show_no_overlap` (two parallel cuts of a unit cylinder, 6 apart),
   `an_arc_many_turns_up_is_read_where_it_runs` and
   `stretches_overlap_only_where_points_of_the_old_one_show_it`.
+
+## PF8447 as built (2026-12-25)
+
+- **Test only.** A chamfer on the rim of a ball pocket (r 5) in a 40 x 30 x 10 plate whose planes are nets,
+  the ball a sphere, took 40.605619 for 63.692195 (rim 9 from the side) and 30.808407 for 48.119018 (rim 4,
+  open), silent. Since PF1992 it takes 63.692141 and 48.118987. 40.605619 is, to the last digit, the ring of
+  the chord whose point stands 2 off each face, the old law by offsets, so the held law is read as the cure.
+- Test `a_ball_pocket_in_a_plate_of_nets_is_chamfered_as_in_planes`: sizes 0.5, 2 and 3.5, the ball upright and
+  leaning two ways, Sample and Prove, within 2e-4 of discs summed over the depth.
+- The band stays a net owing `ChamferAlong`, 1e-4 mm3 or less short, where the planes give the exact cone.
+- At 3.5 with the rim open the chamfer is refused naming 3.2174: the ball's circle in the side is 3 deep, which
+  is 5 asin 0.6 = 3.2175 round the ball.

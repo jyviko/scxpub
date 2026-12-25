@@ -716,3 +716,53 @@ fn a_round_of_a_rim_touching_another_edge_is_refused_on_every_side() {
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
+
+/// A ball of radius 5 cut out of a plate's top, `gap` from its side, the rim chamfered where the
+/// plate's planes are NURBS faces and the ball a sphere still (row `PF8447`): what the chamfer takes
+/// is what it takes off the plate of planes. Read as offsets from the faces it took the volume of
+/// feet 1.708 along the top and 1.450 round the ball for the 2 asked, 40.605619, with no word.
+///
+/// The volumes are the ring between the ball and the chord from `5 + d` on the top to the foot `d` of
+/// arc round the ball, cut off at the side: discs summed over the depth, apart from any kernel.
+#[test]
+fn a_ball_pocket_in_a_plate_of_nets_is_chamfered_as_in_planes() {
+    let axes = [[0.0, 0.0, 1.0], [0.3, -0.4, 0.86], [-0.5, 0.2, 0.7]];
+    for (gap, d, truth) in [
+        (9.0, 0.5, 3.979_316),
+        (9.0, 2.0, 63.692_195),
+        (9.0, 3.5, 184.697_637),
+        (4.0, 0.5, 3.113_462),
+        (4.0, 2.0, 48.119_018),
+    ] {
+        for axis in axes {
+            let plate = block([-20.0, gap - 30.0, -10.0], [40.0, 30.0, 10.0]);
+            let turned = frame([0.0; 3], axis, [1.0, 0.2, 0.0]);
+            let whole = with_cx(|cx| scx_make::sphere(&turned, mm(5.0), cx).unwrap().body);
+            let plain = cut(&plate, &whole);
+            let sphere: Vec<_> = (plain.faces())
+                .filter(|f| matches!(f.surface(), Surface::Sphere(_)))
+                .map(scx_brep::Face::id)
+                .collect();
+            let nets = scx_bodyq::nurbs_twin(&plain, &sphere).unwrap().body;
+            for proofs in [Proofs::Sample, Proofs::Prove] {
+                let name = format!("gap {gap} d {d} axis {axis:?} {proofs:?}");
+                let settings = Settings::new().with_proofs(proofs);
+                let doc = scx_brep::Document::default();
+                let (mut scratch, stop) = (Scratch::new(), Stop::new());
+                let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+                let ask = BlendAsk {
+                    edges: rim(&nets, 5.0),
+                    size: Size::Chamfer(Chamfer::Equal(mm(d))),
+                    section: Section::Chord,
+                };
+                let out = blend(&nets, &[ask], &mut cx)
+                    .unwrap_or_else(|e| panic!("{name}: {e:?}"))
+                    .done
+                    .body;
+                sound(&name, &out);
+                let taken = vol(&nets) - vol(&out);
+                assert!((taken - truth).abs() < 2e-4, "{name}: {taken}, not {truth}");
+            }
+        }
+    }
+}
