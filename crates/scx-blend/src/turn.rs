@@ -62,6 +62,7 @@ use scx_surface::{
 };
 
 use crate::corner::{At, CornerError};
+use crate::geom::GeomError;
 use crate::pole_fault::over_pole;
 use crate::retried::Retried;
 use crate::rib_march::Miss;
@@ -1458,14 +1459,14 @@ pub(crate) fn net_mitre(
             // the pin's route, the pin's march between the side point and its X (the one ball
             // both hold, [`rail_x`]), as the kept round of a stepped mitre reads its crossing off
             // the rails (row PF3781). Chosen from the faces up front.
-            traced_or_marched(
-                &nets,
-                pin && (leaning || split || nets.touching),
-                reach,
-                res,
-                budget,
-                stop,
-            )?
+            let route = if one_rail(&nets) {
+                MitreRoute::March
+            } else if pin && (leaning || split || nets.touching) {
+                MitreRoute::Pin
+            } else {
+                MitreRoute::Certified
+            };
+            traced_or_marched(&nets, route, reach, res, budget, stop)?
         }
     };
     let first = |f: &BlendFace, g: &BlendFace| {
@@ -2032,7 +2033,7 @@ pub(crate) fn net_side_turn(
                 stands,
             },
         retried,
-    } = traced_or_marched(&nets, false, reach, res, budget, stop)?;
+    } = traced_or_marched(&nets, MitreRoute::Certified, reach, res, budget, stop)?;
     // the large round's cut by the small one's side face, from the mitre's end to the large
     // side rail's end on the sharp edge
     let (large_face, large_side) = if a_large { (fa, a1) } else { (fb, b1) };
@@ -2376,7 +2377,36 @@ fn pin_route(proofs: Proofs) -> bool {
         .settle_with(|_| ())
 }
 
-/// The rib of a turn mitre where no section mitre takes it. With `pin` (a pair the pin's
+/// How a turn mitre's rib is found, chosen from the faces before any method is tried
+/// ([`traced_or_marched`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MitreRoute {
+    /// The certified intersector, and where it declines, the march.
+    Certified,
+    /// The pin's order: its two-point trace, and where that finds no rib, the intersector.
+    Pin,
+    /// The march alone ([`one_rail`]).
+    March,
+}
+
+/// Whether the two shared rails of a mitre of chamfers run on into each other along one curve
+/// (row `PF8080`): the two edges continue each other at the turn's vertex, beside one support, and
+/// neither blend touches it. A cylinder's flat top over walls that meet in a crease has such a
+/// corner: both chamfers' feet on the top lie on one circle. Run on past the corner, the two nets
+/// then share that circle beside the rib, at a vanishing angle toward the rib's end, so the
+/// intersector has a second branch there that it can't decide within the tolerance. The march
+/// goes from the side point to the crossing and reads neither net past it.
+fn one_rail(n: &Nets<'_>) -> bool {
+    let [[a, _], [b, _]] = n.rails;
+    if n.touching || a.face != b.face {
+        return false;
+    }
+    let [ea, eb] = n.edges.map(|e| crate::runout::leaving(n.body, e, n.v));
+    matches!((ea, eb), (Some(a), Some(b))
+        if a.dot(b) < 0.0 && a.cross(b).length() <= crate::crease::SMOOTH * a.length() * b.length())
+}
+
+/// The rib of a turn mitre where no section mitre takes it. With [`MitreRoute::Pin`] (a pair the pin's
 /// upright gate turned from its section mitre under [`Proofs::Sample`], the route chosen up
 /// front at the decision site [`DecisionSite::TwoPointDirect`], row PF4656, [`net_mitre`])
 /// the pin's order: the two-point trace first ([`two_point_or_marched`], the rib's basis
@@ -2386,22 +2416,26 @@ fn pin_route(proofs: Proofs) -> bool {
 /// the march ([`certified_first`]): every other turn keeps it, as the pin's two-point trace
 /// as ported leaves a kinked rib where two nets meet nearly tangent at their rails' crossing
 /// (blend-track 18653's tilted crease, which the intersector's branch re-traced by the pin's
-/// spans builds clean, row PF4442).
+/// spans builds clean, row PF4442). With [`MitreRoute::March`] the march alone: where it finds no
+/// rib the turn is refused, nothing else tried.
 fn traced_or_marched(
     n: &Nets<'_>,
-    pin: bool,
+    route: MitreRoute,
     reach: f64,
     res: Resolution,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Retried<Mitre, Vec<Owed>>, CornerError> {
-    let found = if pin {
-        match two_point_or_marched(n, reach, res, budget, stop)? {
+    let found = match route {
+        MitreRoute::March => Retried::owing_none(
+            two_point_or_marched(n, reach, res, budget, stop)?
+                .ok_or(CornerError::Trace(SsiError::Untraced { at: n.x }))?,
+        ),
+        MitreRoute::Pin => match two_point_or_marched(n, reach, res, budget, stop)? {
             Some(rib) => Retried::owing_none(rib),
             None => traced_mitre(n, reach, res, budget, stop)?,
-        }
-    } else {
-        certified_first(n, reach, res, budget, stop)?
+        },
+        MitreRoute::Certified => certified_first(n, reach, res, budget, stop)?,
     };
     match off_its_turn(n, &found.value, res) {
         Some(edge) => Err(CornerError::OffItsTurn { edge }),
@@ -2917,8 +2951,9 @@ type MitreEnds = [(Point3, [Point2; 2]); 2];
 /// [`net_mitre`]'s rib where the intersector declines: the pin's march of the two surfaces
 /// (`srf_srf_intersection`, [`crate::rib_march`]) from the side point to the shared rails'
 /// crossing, sampled and owed its certificate ([`Owed::RibTrace`], the pin's
-/// `fillet_geom`; [`Owed::RibTangentEnd`] where the crossing is a tangent end, as
-/// [`crate::rib_march`] closes on it). `None` where the rails do not cross within `reach` or the march finds
+/// `fillet_geom`); where the crossing is a tangent end, as [`crate::rib_march`] closes on it,
+/// proved on both nets ([`crate::geom::rib_on_both`]), and [`Owed::RibTangentEnd`] where that
+/// falls short. `None` where the rails do not cross within `reach` or the march finds
 /// no rib between the two.
 fn marched_mitre(
     n: &Nets<'_>,
@@ -2952,14 +2987,29 @@ fn marched_mitre(
     let (tb, _) = rail_foot(b0, c, budget, stop)?;
     let (sa, _) = rail_foot(a1, n.x, budget, stop)?;
     let (sb, _) = rail_foot(b1, n.x, budget, stop)?;
-    let acc = Accuracy::new(Length::from_mm(m.gap)).ok_or(CornerError::Shape)?;
-    Ok(Some(Mitre {
-        curve: m.curve,
-        over: m.over,
-        on: m.on,
-        ts: [[ta, sa], [tb, sb]],
-        sampled: Some(Arc::new(Recorded {
-            acc,
+    // a tangent end's rib is proved on both nets as an end face's is (row PF1001)
+    let proved = if m.tangent_end && m.owed.is_none() {
+        let [on_a, on_b] = &m.on;
+        crate::geom::rib_on_both(
+            n.proofs,
+            &[(n.s[0], on_a), (n.s[1], on_b)],
+            (&m.curve, m.over, m.gap),
+            tol,
+            budget,
+            stop,
+        )
+        .map_err(|e| match e {
+            GeomError::Exhausted(x) => CornerError::Exhausted(x),
+            GeomError::Stopped => CornerError::Stopped,
+            _ => CornerError::Shape,
+        })?
+    } else {
+        None
+    };
+    let record = match proved {
+        Some(rec) => rec,
+        None => Arc::new(Recorded {
+            acc: Accuracy::new(Length::from_mm(m.gap)).ok_or(CornerError::Shape)?,
             basis: Basis::Sampled {
                 owed: m.owed.unwrap_or(if m.tangent_end {
                     Owed::RibTangentEnd
@@ -2967,7 +3017,14 @@ fn marched_mitre(
                     Owed::RibTrace
                 }),
             },
-        })),
+        }),
+    };
+    Ok(Some(Mitre {
+        curve: m.curve,
+        over: m.over,
+        on: m.on,
+        ts: [[ta, sa], [tb, sb]],
+        sampled: Some(record),
         stands: None,
     }))
 }
