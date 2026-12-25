@@ -64,7 +64,7 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use scx_brep::op::{Cx, Memo, Scratch, Weigh};
-use scx_brep::{Brep, EdgeId, EdgeShape, Entity, Face, UseGeom, UvSide};
+use scx_brep::{Brep, Edge, EdgeId, EdgeShape, Entity, Face, UseGeom, UvSide};
 use scx_curve::arcs::Arcs;
 use scx_curve::{Curve, Curve2};
 use scx_num::budget::{Budget, Stop};
@@ -79,7 +79,7 @@ use scx_num::interval::{Ivl, round_down, round_up};
 use scx_num::ring::Ring;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
-use scx_nurbs::Approach;
+use scx_nurbs::{Approach, NurbsCurve};
 use scx_surface::{Definition, Generator, Motion, RadialLaw, Revolution, Screw, Surface};
 
 use crate::error::{BodyqDefect, BodyqError, BodyqRefusal};
@@ -208,13 +208,83 @@ fn raise(held: &mut [f64; 6], by: [f64; 6]) {
     }
 }
 
-/// A value `dir . S` is proved to reach at `at` in uv: the low end of its enclosure there;
-/// `-inf` where it has none.
+/// A value `dir . S` is proved to reach at `at` in uv: the low end of its enclosure there, less
+/// [`generator_off`]; `-inf` where it has none.
 fn proved_at(face: Face<'_>, dir: Vec3, at: Point2) -> f64 {
     Extent2d::from_point(at)
         .and_then(|cell| face.surface().range_along(dir, cell))
         .filter(|r| r.is_finite())
-        .map_or(f64::NEG_INFINITY, |r| r.lo)
+        .map_or(f64::NEG_INFINITY, |r| match generator_off(face) {
+            0.0 => r.lo,
+            off => round_down(r.lo - off),
+        })
+}
+
+/// How far, bounded above, the points of `curve` over `iv` lie from the curve of its control
+/// points. A rational curve's points are read from its stored numerators over its weights
+/// ([`Curve::point`], [`Curve::point_over`] at a point), its jets and its loose box from its
+/// control points, which those are only near ([`NurbsCurve::numerators_off`]). About a rounding of
+/// the points, but for weights so small that their numerators have lost their last places. 0 for
+/// any other curve.
+fn stored_off(curve: &Curve, iv: Extent1d) -> f64 {
+    match curve {
+        Curve::Nurbs(n) if n.is_rational() => n.numerators_off(iv.min(), iv.max()),
+        _ => 0.0,
+    }
+}
+
+/// [`stored_off`] for the generator that a face's surface turns or carries.
+fn generator_off(face: Face<'_>) -> f64 {
+    let Surface::Procedural(p) = face.surface() else {
+        return 0.0;
+    };
+    let (generator, range) = match p.definition() {
+        Definition::Revolution(r) => (r.generator(), r.range()),
+        Definition::Sweep(s) => (s.generator(), s.range()),
+        _ => return 0.0,
+    };
+    match generator {
+        Generator::Nurbs(n) if n.is_rational() => n.numerators_off(range.min(), range.max()),
+        _ => 0.0,
+    }
+}
+
+/// `b` grown by `off`; `None`, no bound, where that is not finite.
+fn grown_by_off(b: Extent3d, off: f64) -> Option<Extent3d> {
+    if off == 0.0 {
+        Some(b)
+    } else {
+        grown(Some(b), off)
+    }
+}
+
+/// The edge's loose box ([`Edge::bounding_box`]), holding the stored curve ([`stored_off`]).
+fn edge_loose(edge: Edge<'_>) -> Option<Extent3d> {
+    let off = match edge.shape() {
+        EdgeShape::Curve { curve, interval } => stored_off(curve, *interval),
+        EdgeShape::Collapsed => 0.0,
+    };
+    grown_by_off(edge.bounding_box()?, off)
+}
+
+/// The face's loose box ([`Face::bounding_box`]), holding what the surface carries of its
+/// stored generator ([`generator_off`]).
+fn face_loose(face: Face<'_>) -> Option<Extent3d> {
+    grown_by_off(face.bounding_box()?, generator_off(face))
+}
+
+/// The range of `sign * coordinate(axis)` of the control point `k` as the curve has it: its
+/// stored numerator over its weight. The control point itself where the weight is 1 or there
+/// is none.
+fn control(n: &NurbsCurve<3>, k: usize, axis: usize, sign: f64) -> Option<Ivl> {
+    if let (Some(weights), Some(weighted)) = (n.weights(), n.weighted_points()) {
+        let w = *weights.get(k)?;
+        if w != 1.0 {
+            let h = Ivl::from(*weighted.get(k)?.get(axis)?);
+            return Some(signed(h.div_ulp(Ivl::from(w)), sign));
+        }
+    }
+    Some(Ivl::from(sign * *n.points().get(k)?.get(axis)?))
 }
 
 /// `sign` along `axis`.
@@ -632,7 +702,7 @@ impl Run<'_> {
                 let margin = self.margin(face.accuracy().map(|a| a.length().mm()));
                 self.floor = so_far.floor(margin);
                 let raw = self.face_raw(face)?;
-                so_far.add(raw, self.floor, margin, face.bounding_box());
+                so_far.add(raw, self.floor, margin, face_loose(face));
                 self.floor = UNSEEDED;
                 fail.get_or_insert_with(|| {
                     BodyqError::Defect(BodyqDefect::NoFaceBox { face: face.id() })
@@ -644,7 +714,7 @@ impl Run<'_> {
                 if edge.is_wire() || edge.accuracy().is_some() {
                     let margin = self.margin(edge.accuracy().map(|r| r.acc.length().mm()));
                     let raw = self.edge_raw(edge.id())?;
-                    so_far.add(raw, UNSEEDED, margin, edge.bounding_box());
+                    so_far.add(raw, UNSEEDED, margin, edge_loose(edge));
                     fail.get_or_insert_with(|| {
                         BodyqError::Defect(BodyqDefect::NoEdgeBox { edge: edge.id() })
                     });
@@ -703,8 +773,7 @@ impl Run<'_> {
         Ok(TightBox {
             inner: raw.inner,
             held: raw.held,
-            outer: edge
-                .bounding_box()
+            outer: edge_loose(edge)
                 .and_then(|b| out.intersect(b))
                 .unwrap_or(out),
         })
@@ -866,6 +935,14 @@ impl Run<'_> {
             }
             None => (vec![(iv.min(), iv.max(), 0u32)], f64::NEG_INFINITY),
         };
+        // The cells' slopes are those of the curve of the control points, which may lie to
+        // either side of the stored one ([`stored_off`]): where a cell is dropped or narrowed
+        // by them, the stored curve passes the largest found by at most twice that.
+        let off = if stack.is_empty() {
+            0.0
+        } else {
+            stored_off(curve, iv)
+        };
         while let Some((a, b, depth)) = stack.pop() {
             self.charge(1)?;
             let cell = Ivl::new(a, b);
@@ -940,6 +1017,11 @@ impl Run<'_> {
             stack.push((mid, b, depth + 1));
             stack.push((a, mid, depth + 1));
         }
+        let best = if off > 0.0 {
+            round_up(best + 2.0 * off)
+        } else {
+            best
+        };
         Ok(Some(Side {
             outer: best.max(cap),
             inner: reached,
@@ -953,7 +1035,7 @@ impl Run<'_> {
     fn face_box(&mut self, face: Face<'_>) -> Res<TightBox> {
         // The loose box is a bound to meet, where the enclosures give one (a rational patch
         // of many spans may have none); the search does not need it.
-        let loose = face.bounding_box();
+        let loose = face_loose(face);
         let raw = self.face_raw(face)?;
         // The face's own accuracy over the whole, then each rim edge and vertex grown by its
         // own record: a record counts where it is (research 98, PF2329 S3).
@@ -1119,7 +1201,7 @@ impl Run<'_> {
                     // The loose box (the surface over the uv hull, grown by `margin`) bounds
                     // the side too: where the edges already reach it, the interior has
                     // nothing to add.
-                    let cap = face.bounding_box().map(|l| {
+                    let cap = face_loose(face).map(|l| {
                         let side = if sign > 0.0 {
                             pick(l.max().x, l.max().y, l.max().z, axis)
                         } else {
@@ -1521,8 +1603,14 @@ impl Run<'_> {
         let held = at
             .filter(|_| reached > lower)
             .map_or(f64::NEG_INFINITY, |q| proved_at(face, dir, q));
+        // As for a curve's cells ([`Run::curve_max`]).
+        let off = generator_off(face);
         Ok(Side {
-            outer: best,
+            outer: if off > 0.0 {
+                round_up(best + 2.0 * off)
+            } else {
+                best
+            },
             inner: reached,
             held,
         })
@@ -1602,14 +1690,13 @@ fn hull_met(curve: &Curve, a: f64, b: f64, axis: usize, sign: f64, r: Ivl) -> Iv
     };
     let p = n.degree();
     let first = sa.saturating_sub(p);
-    let Some(pts) = n.points().get(first..=sb.max(sa)) else {
-        return r;
-    };
     let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
-    for q in pts {
-        let v = sign * q.get(axis).copied().unwrap_or(f64::NAN);
-        lo = lo.min(v);
-        hi = hi.max(v);
+    for k in first..=sb.max(sa) {
+        let Some(v) = control(n, k, axis, sign) else {
+            return r;
+        };
+        lo = lo.min(v.lo);
+        hi = hi.max(v.hi);
     }
     // The control values are rounded; one ulp each way holds the combination's rounding.
     let (lo, hi) = (round_down(lo), round_up(hi));
@@ -1759,7 +1846,8 @@ struct HullScan {
     reached: f64,
     /// The parameter `reached` is at; `None` where it is a control point's.
     at: Option<f64>,
-    /// The largest coordinate of a control point the curve passes through there: exact.
+    /// The largest coordinate of a control point the curve passes through there, the low end
+    /// where it is a quotient ([`control`]).
     held: f64,
     /// The largest top over the spans left out of `loose`: a control hull's, or a conic
     /// span's closed form.
@@ -1811,7 +1899,6 @@ fn hull_scan(
         return None;
     }
     let knots = n.knots();
-    let points = n.points();
     let weights = n.weights();
     // A float value at `t`: only `reached` and the search's bar read it.
     let value = |t: f64| {
@@ -1833,32 +1920,27 @@ fn hull_scan(
         if k1 <= k0 {
             continue;
         }
-        let cps = points.get(i.checked_sub(p)?..=i)?;
+        let at_control = |k: usize| control(n, k, axis, sign);
         let (s0, s1) = (k0.max(a), k1.min(b));
         // A whole conic span: its largest in closed form, decided with no cell.
         let whole = s0 == k0 && s1 == k1;
-        let conic = match cps {
-            [q0, q1, q2]
-                if p == 2
-                    && whole
-                    && knots.get(i - 1) == Some(&k0)
-                    && knots.get(i + 2) == Some(&k1) =>
-            {
+        let conic =
+            if p == 2 && whole && knots.get(i - 1) == Some(&k0) && knots.get(i + 2) == Some(&k1) {
                 let w = match weights.map(|w| w.get(i - 2..=i)) {
                     None => Some([1.0; 3]),
                     Some(Some(&[w0, w1, w2])) => Some([w0, w1, w2]),
                     Some(_) => None,
                 };
-                match ([q0, q1, q2].map(|q| q.get(axis).copied()), w) {
+                // The largest rises with each control value, so the values' high ends bound it.
+                match ([at_control(i - 2), at_control(i - 1), at_control(i)], w) {
                     ([Some(x0), Some(x1), Some(x2)], Some(w)) => {
-                        let x = [sign * x0, sign * x1, sign * x2];
-                        conic_span_max(x, w).map(|peak| (peak, x[2]))
+                        conic_span_max([x0.hi, x1.hi, x2.hi], w).map(|peak| (peak, x2))
                     }
                     _ => None,
                 }
-            }
-            _ => None,
-        };
+            } else {
+                None
+            };
         // (`None` only for control values or weights not finite, which the hull below
         // reads as before.)
         if let Some((peak, end)) = conic {
@@ -1871,18 +1953,22 @@ fn hull_scan(
             }
             if s1 < b {
                 // The span ends at its last control point (a knot of multiplicity 2).
-                floor = floor.max(end);
-                held = held.max(end);
-                if end > reached {
-                    (reached, at) = (end, None);
+                floor = floor.max(end.mid());
+                held = held.max(end.lo);
+                if end.mid() > reached {
+                    (reached, at) = (end.mid(), None);
                 }
             }
             spans.push((s0, s1, peak.top, true));
             continue;
         }
         let mut top = f64::NEG_INFINITY;
-        for q in cps {
-            top = top.max(sign * q.get(axis).copied()?);
+        for k in i.checked_sub(p)?..=i {
+            let x = at_control(k)?;
+            if !x.is_finite() {
+                return None;
+            }
+            top = top.max(x.hi);
         }
         let top = round_up(top);
         if !top.is_finite() {
