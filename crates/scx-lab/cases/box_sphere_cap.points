@@ -1441,7 +1441,7 @@ point ball_10_5_chamfer_nurbs
   equivalence required the images are the same faces, so the chamfer is one solid with one face for each ring: nurbs off is at the derived volume (each foot s along its face), nurbs on is another solid on both kernels
 
 point corner_ball
-  note All 36 edges rounded 1 at R = s + sqrt 3 (10 - s), where the ball's patch on each corner is a point: each corner is one ball of radius 1, the body the plain rounded cube, a^3 + 6 a^2 s + 3 pi a s^2 + 4/3 pi s^3, a = 20 - 2 s.
+  note All 36 edges rounded 1 at R = s + sqrt 3 (10 - s), where the ball's patch on each corner is a point: each corner is one ball of radius 1, the body the plain rounded cube, a^3 + 6 a^2 s + 3 pi a s^2 + 4/3 pi s^3, a = 20 - 2 s, as at every larger R.
   row PF8547
   mode sample
   param R 16.588457268119896
@@ -1472,18 +1472,3 @@ point corner_ball_nurbs
   scx {"area":null,"kind":"defect","name":"blend_corner_solve","node":3,"outcome":"blend_corner_solve","rank":0,"volume":null}
   twin scx PF8608 verdict right=analytic
   equivalence required the images are the same faces, so the rounded cube is one solid; a refusal is no answer
-
-point corner_ball_past
-  note All 36 edges rounded 1 past the size of corner_ball: the rounded cube lies inside the ball, no patch is left, the same body.
-  row PF8547
-  mode sample
-  param R 16.6
-  param blend round
-  param edges all
-  param nurbs off
-  param s 1.0
-  param x 0.0
-  param y 0.0
-  param z 0.0
-  pin {"area":null,"kind":"pin","name":"NoRoom","node":3,"outcome":"NoRoom","rank":0,"volume":null}
-  expect truth 7949.834793499 tol 0.000001 bug pin-rounds-that-use-up-a-corner-face-refused

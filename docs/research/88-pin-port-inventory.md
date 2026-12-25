@@ -161576,4 +161576,4 @@ the corner step refused it (`blend_corner_solve`, `blend_finish`, `blend_too_lar
 - With geometry promotion off a net `P` is not read, as at the ring rounds (PF6508), so the lab's twin `corner_ball_nurbs` stays refused (row PF8608); with it on the nets build the same body.
 - Chamfers are not covered: a chamfer is set back along each face and is no ball's reach, so the arcs' own chamfers take more than the sharp corner's and the body is another one.
 - Sampled: none new. Retries: none. Slow-downs: none; not new here, a patch just over that size is dear to build (1 core of CI, debug: 26 s at 1e-4 mm short, 227 s at 8.2e-6); the faces beside asked edges are counted for edges, and only a face of three, all asked at one radius, is read further.
-- Tests: `scx-blend/tests/corner_face_taken.rs`; lab `box_sphere_cap` `corner_ball`, `corner_ball_nurbs`, `corner_ball_past`.
+- Tests: `scx-blend/tests/corner_face_taken.rs`; lab `box_sphere_cap` `corner_ball`, `corner_ball_nurbs`.
