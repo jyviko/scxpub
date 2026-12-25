@@ -408,19 +408,26 @@ type Unit = Option<u64>;
 /// another unit it is a mesh of another size.
 type Had = Option<Rc<BTreeSet<(Unit, u64)>>>;
 
-/// How much greater than another a length factor can be and be the same unit: 1 part in 10^12,
-/// which moves the farthest point a mesh can have by 0.001 mm, and 4 roundings of an `f64` for
-/// the conversions that gave the two (a foot of 304.8 mm and one of 12 inches differ in the last
-/// bit).
+/// The greatest ratio of two length factors that are the same unit: 1 part in 10^12 over one,
+/// which on its own moves the farthest point a mesh can have in its file by 0.001 mm, and 4
+/// roundings of an `f64` for the conversions that gave the two (a foot of 304.8 mm and one of 12
+/// inches differ in the last bit).
 const SAME_UNIT: f64 = 1.0 + (1e-12 + 4.0 * f64::EPSILON);
 
 /// Whether two length factors are one unit. Only the two decide it, no other unit of the file,
-/// and one that is the same unit as each of two others does not make those one.
+/// and one that is the same unit as each of two others does not make those one. The ratio is
+/// compared, not a product, which rounds up by more than this where the factors are so small that
+/// they have fewer digits; the ratio is one or more, and rounds by 1 part in 2^53 at most.
+///
+/// A mesh left out for another ([`Reach::place_mesh`]) is so within this ratio of the one that is
+/// placed, for each of their length factors. A face left out for its solid ([`Reach::had_among`])
+/// is within it of a listing of the solid, and as that can be left out for another, within its
+/// square of the one that is placed. Of the transforms they are mapped by it says nothing.
 fn same_unit(a: Unit, b: Unit) -> bool {
     match (a, b) {
         (Some(a), Some(b)) => {
             let (least, greatest) = (f64::from_bits(a.min(b)), f64::from_bits(a.max(b)));
-            greatest <= least * SAME_UNIT
+            greatest / least <= SAME_UNIT
         }
         _ => a == b,
     }
@@ -1172,4 +1179,37 @@ pub(crate) fn operator(o: &Operator) -> Option<Affine> {
     }
     let origin = Point3::new(o.origin[0], o.origin[1], o.origin[2]);
     Some(Affine::from_axes(x * sx, y * sy, z * sz, origin))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn one_unit_is_a_ratio_whatever_the_size_of_the_factors() {
+        let unit = |mm: f64| Some(mm.to_bits());
+        let one = |a, b| {
+            let one = same_unit(a, b);
+            assert_eq!(one, same_unit(b, a), "{a:?} and {b:?}");
+            one
+        };
+        for mm in [1.0, 25.4, 1e40, 1e-46, f64::MIN_POSITIVE, f64::MAX] {
+            assert!(one(unit(mm), unit(mm)), "{mm:e}");
+            assert!(one(unit(mm), unit(mm.next_down())), "{mm:e}");
+        }
+        assert!(one(unit(1.0), unit(1.000_000_000_001)));
+        assert!(!one(unit(1.0), unit(1.000_000_000_001_01)));
+        // Three neighbours where a number has so few digits that they are 1.8 parts in 10^12
+        // apart: times the ratio allowed, each rounds to the next.
+        let a = f64::from_bits(1 << 39);
+        let (b, c) = (a.next_up(), a.next_up().next_up());
+        assert!(a * SAME_UNIT >= b && b * SAME_UNIT >= c);
+        assert!(!one(unit(a), unit(b)) && !one(unit(b), unit(c)) && !one(unit(a), unit(c)));
+        let least = f64::from_bits(1);
+        assert!(!one(unit(least), unit(least.next_up())));
+        assert!(!one(unit(least), unit(f64::MAX)));
+        // A unit that is not known is that of no other.
+        assert!(one(None, None));
+        assert!(!one(None, unit(1.0)));
+    }
 }

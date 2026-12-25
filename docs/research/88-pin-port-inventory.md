@@ -162529,6 +162529,8 @@ wide enough to swallow the bore's mouth (from 0.602 / sin 20 = 1.760 on), asked 
 - **A face a listed solid or shell has** is no mesh of its own and is not placed twice, but beside one of another length unit: there it has
   another size. Two length units are one within 1 part in 10^12 and 4 roundings of an `f64`. Only the two decide it: a face is
   compared with the solids listed in its shape, a placement with those of the same mesh by the same mapped items in the same instance.
+  A placement left out is within that ratio of the one kept, for each of its length factors; a face left out is within its square of the
+  solid placed, as the solid's own listing between them can be a repeat.
 - **Limits, for the whole file:** 1,000,000 points, 2,000,000 triangles, 10,000 placed meshes, 2,000,000 look-ups for faces beside their solid,
   10,000,000 items looked at in the walk of the tree. Each limit met is an error of the item or a warning.
 - **Units.** An assumed length unit is said once for each representation it scales: of a mesh, a body or a mapped item, also one that only

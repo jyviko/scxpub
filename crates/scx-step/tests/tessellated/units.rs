@@ -497,3 +497,27 @@ fn units_in_small_steps_do_not_run_together() {
     // The first that is past the unit of the one placed is placed too, and stands for the rest.
     assert!(legs[1] > 1.000_000_000_001 && legs[1] < 1.000_000_000_001_01);
 }
+
+#[test]
+fn a_face_is_within_two_steps_of_the_solid_that_is_placed() {
+    // The solid is listed at 1 mm and at `near`, which is one unit with that, so it is placed
+    // once; its face is listed at `far`, one unit with `near` and not with 1 mm.
+    let (near, far) = (1.000_000_000_000_75_f64, 1.000_000_000_001_5_f64);
+    let placed = |second: &str| -> Vec<(u64, u64)> {
+        let more = format!(
+            "#92=AXIS2_PLACEMENT_3D('',#93,$,$);#93=CARTESIAN_POINT('',(0.,0.,0.));\
+             #96=TESSELLATED_SHAPE_REPRESENTATION('',(#20),#401);\
+             #401=(GEOMETRIC_REPRESENTATION_CONTEXT(3)GLOBAL_UNIT_ASSIGNED_CONTEXT((#402,#3))\
+             REPRESENTATION_CONTEXT('',''));\
+             #402=(CONVERSION_BASED_UNIT('Y',#403)LENGTH_UNIT()NAMED_UNIT(#6));\
+             #403=LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE({far:?}),#7);\
+             #98=SHAPE_REPRESENTATION_RELATIONSHIP('','',#90,#96);"
+        );
+        let got = read(&(shape_of_two("#10", &context(&odd_unit(near)), second) + &more));
+        let placed = got.read.products.meshes.iter();
+        placed.map(|p| (p.mesh, p.representation)).collect()
+    };
+    assert_eq!(placed("#10"), [(10, 90)]);
+    // Without the solid at `near` the face has none in its unit.
+    assert_eq!(placed("#92"), [(10, 90), (20, 96)]);
+}
