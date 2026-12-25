@@ -788,7 +788,8 @@ fn a_budget_that_ends_in_the_reading_of_a_foot_is_not_a_foot_kept() {
     let up = [0.0, 0.0, 1.0];
     let b = union(
         &cylinder([0.0, 0.0, -10.0], up, 20.0, 10.0),
-        &cylinder([0.0; 3], up, 19.5, 5.0),
+        // off the disc's axis: about it the foot is kept, on nets too (row PF8422)
+        &cylinder([0.2, 0.0, 0.0], up, 19.5, 5.0),
     );
     let b = scx_bodyq::nurbs_twin(&b, &[]).unwrap().body;
     let ask = [BlendAsk {
