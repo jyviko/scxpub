@@ -164511,3 +164511,33 @@ Left:
   stands: the disc proved about it is 2.2e-6, less than the square.
 
 Tests: `sphere_box_low_box`, `a_part_one_rounding_long_before_a_knot_is_measured`.
+## PF8251 as built (2026-12-24): a hole a wall as thick as the resolution from a cylinder's side (#37044)
+
+A hole r 2.4, 20 deep, cut from the top of a cylinder r 20, 60 high, 17.59999 off its axis: a wall 1e-5 thick along one line. scx refused the
+cut `ThinnerThanResolution`, hollow (walls 2.4) or not, and refused to move the top of every body with such a line. The pin builds all of them.
+
+- The cut. Stage 4 reads the two walls as one place, within the zone and the rounding of the operands; the guard (`thin_at_contacts`) asked for a
+  proof under the zone alone, which a wall of exactly the zone cannot give. A wall whose nominal readings, each less its own feet's rounding,
+  bound it within stage 4's reach is now pinched to a line of four fins as a thinner one is, warned of and recorded at its proved depth: an
+  exception to ruling (e), as PF4881's for a film between coincident walls. No tolerance
+  is raised: a wall at 17.599988, 1.2e-5 thick, stands as before.
+  Changed on purpose, accepted in review: `tilted_tangent_wall` held that a wall exactly as thick as the resolution is refused (ruling (e)). It is gone,
+  named and recorded, `a_wall_exactly_as_thick_as_the_resolution_is_gone`. A lens exactly that deep is still kept (D103). The lab's
+  `acid_3_padded_block` `notch_1e_5` was refused by the same ruling and now matches the pin's body.
+- The move. The side's loop runs down the line and back up it. Read in the side's uv that was a loop crossing itself
+  (`TopologyChanges`, `LoopCrossesItself`), though the body given holds it too. `uv_loops` now takes such a line out of its loop, as `Lobes`
+  does on a plane face, and `Region::holds_lines` holds the whole line against every other edge of the face and every other such line, but
+  where they share an end that is one vertex of the body, and asks that it lies in the face. The way down and the way back may differ within
+  the zone: each distance is asked to be greater by how far they do, so both are held. Beside a foot two share, where two straight
+  segments never read as crossing, a line whose ways differ is held past the joint's reach by as much: else a way back that ends across the
+  side the line leaves went unseen. Where such lines share an end off the loops, its places may differ too: all of them are held at one point,
+  chosen from the places and not from the order of the lines, and refused where they do not fit in the zone. A loop that does not close without its line, or a face with such a line and no region, is refused by name.
+- Truth: closed forms; the pin's 21473.6302896, 41290.2940936 and 94852.9760165 to every digit printed.
+- Tests: `sc_repin_c30_shells::a_top_moves_over_a_hole_whose_wall_is_as_thick_as_the_resolution`: hole at 17.59999 either side, 17.599991,
+  17.599995 and 17.599988, solid and hollow, the top moved by 1, -1 and 16.
+  `a_top_moved_past_a_hole_s_floor_is_right_or_refused`: the hollow one moved by -19.5, -20.5 and -30, past the cavity's roof and the hole's
+  floor. Pinched it is refused at all three (past the floor `PassesEnd`, `NoRoom`, `TopologyChanges` or `GapDoesNotClose`, by the call and the
+  seam); a wall that stands is right by -19.5.
+- Known fault (PF8871): by -19.5, short of the floor, the pinched body has a right answer. `scx_local::move_faces` ends there in a defect,
+  `Finish` with a shell inside out, and not in a refusal by name; the test names that one case and allows it nowhere else.
+- sampled: none. retries: none. slow-downs: none.

@@ -16,7 +16,9 @@
 //!   refused where its solid is kept elsewhere (ruling (b), Brett 12-12: to be built valid
 //!   with a warning, PF3319): a wall between two voids, thinner than the resolution along the line, is closed there into an edge of four fins, a body
 //!   touching itself where the exact one is a manifold wall (a tube bored a micron from its
-//!   wall, brep-bench `tangent/bore-a-micron-from-the-wall`, research 88 `PF506`). Surfaces
+//!   wall, brep-bench `tangent/bore-a-micron-from-the-wall`, research 88 `PF506`). One as thick
+//!   as the resolution, within the reach stage 4 read its two surfaces as one place at, is
+//!   closed so too (`PF8251`). Surfaces
 //!   tangent within rounding (a wall of nothing) build the four-fin edge as D5 has it. Faces stage 4 found coincident over a
 //!   patch are asked the same at points of the patch (`MR1q`, 74 §106): a cube less a copy of
 //!   itself raised by less than the resolution would otherwise lose the slab between them, and
@@ -402,11 +404,17 @@ pub(crate) fn thin_at_contacts(
                 more,
                 bend: contact_bend(ops, ff, key),
                 depth: [None; 3],
+                rounding: [0.0; 3],
                 wall: false,
                 mid_wall: false,
             });
             if let Some(slot) = at_part.depth.get_mut(part) {
                 *slot = height;
+            }
+            if let Some((a, b)) = ops.a.face(faces[0]).zip(ops.b.face(faces[1]))
+                && let Some(slot) = at_part.rounding.get_mut(part)
+            {
+                *slot = feet_rounding([a, b], at);
             }
             at_part.wall |= matches!(reading, Reading::Lost { kind, .. } if solid_kept(kind));
             at_part.mid_wall |=
@@ -496,8 +504,16 @@ pub(crate) fn thin_at_contacts(
             (0, i, _) => Seat::Section(i),
             (_, i, _) => Seat::Lying(i),
         };
-        if a.bound(more) < zone {
+        let bound = a.bound(more);
+        // PF8251: a wall as thick as the resolution to rounding, whose nominal readings bound it
+        // within the coincidence reach stage 4 holds nominal distances to ([`Along::nominal`]),
+        // is pinched with the thinner ones. That bound decides only which rule holds here; the
+        // wall is recorded at its proved depth, `bound`.
+        if bound < zone {
             thin.pinch(a.faces, seat);
+        } else if a.mid_wall && a.nominal(more) <= ops.coincidence(None, None) {
+            thin.pinch(a.faces, seat);
+            thin.at_reach(a.faces, bound);
         } else if a.mid_wall {
             let piece = match key {
                 (1, i, own) if !a.section && more.is_infinite() => ff.lying.get(i).zip(Some(own)),
@@ -2460,6 +2476,8 @@ struct Along {
     /// How much the wall may stand above the lines through its readings ([`line_bend`]).
     bend: f64,
     depth: [Option<f64>; 3],
+    /// What the feet's rounding adds to each reading of `depth`.
+    rounding: [f64; 3],
     wall: bool,
     mid_wall: bool,
 }
@@ -2497,7 +2515,20 @@ impl Along {
     /// contact (filleted boxes 1e-4 apart: 0 at one end, a quarter at the middle, 2.5e-7 at
     /// the other, the lean's `more` 5e-4).
     fn bound(&self, more: f64) -> f64 {
-        let [start, mid, end] = self.depth;
+        self.bound_of(self.depth, more)
+    }
+
+    /// [`Self::bound`] of the distances as they were read, each reading less what its own
+    /// feet's rounding adds to it: what a nominal distance is held to, not a proof.
+    fn nominal(&self, more: f64) -> f64 {
+        let mut read = self.depth;
+        for (d, r) in read.iter_mut().zip(self.rounding) {
+            *d = d.map(|d| d - r);
+        }
+        self.bound_of(read, more)
+    }
+
+    fn bound_of(&self, [start, mid, end]: [Option<f64>; 3], more: f64) -> f64 {
         let Some(mid) = mid else {
             return f64::INFINITY;
         };
@@ -2835,10 +2866,12 @@ pub(crate) struct Thin {
     /// side of the planes' crossing ([`pair_depth`] with a side), the largest read: a sheet
     /// dropped on that pair is proved under the zone by it (PF3261/PF3262).
     pub(crate) depths: BTreeMap<[FaceId; 2], f64>,
-    /// Each coincident pair whose film is proved within the coincidence reach stage 4 read
-    /// the pair at, but not under the zone, with that proved depth, the largest read
-    /// (PF4881): the pair is one place, so a sheet dropped on it is proved by the reach, and
-    /// the solid recorded at that depth, not the zone.
+    /// Each coincident pair whose film is proved within the coincidence reach stage 4 read the
+    /// pair at, but not under the zone, with that proved depth, the largest read (PF4881): the
+    /// pair is one place, so a sheet dropped on it is proved by the reach, and the solid
+    /// recorded at that depth, not the zone. Also each pinched pair whose wall's nominal
+    /// readings bound it within that reach ([`Along::nominal`], PF8251), with its proved depth,
+    /// which their rounding may put past the reach: the solid is recorded at that depth.
     pub(crate) at_reach: BTreeMap<[FaceId; 2], f64>,
     /// Each pair (`a`'s face, then `b`'s) at whose tangent section a wall kept elsewhere,
     /// proved thinner than the resolution along it, is pinched to an edge of four fins: built
@@ -2876,8 +2909,8 @@ impl Thin {
         }
     }
 
-    /// The depth `depth` proved at the coincident pair `faces` within its reach but not under
-    /// the zone, the largest kept (PF4881).
+    /// The depth `depth` proved at the pair `faces`, not under the zone, whose film or wall is
+    /// within the pair's reach as [`Self::at_reach`] has it, the largest kept (PF4881).
     fn at_reach(&mut self, faces: [FaceId; 2], depth: f64) {
         let d = self.at_reach.entry(faces).or_insert(depth);
         *d = d.max(depth);
@@ -3617,6 +3650,7 @@ mod tests {
             more,
             bend: f64::INFINITY,
             depth: [None; 3],
+            rounding: [0.0; 3],
             wall: false,
             mid_wall: false,
         }
@@ -3814,6 +3848,24 @@ mod tests {
         // As filled before (the start read as within the rounding): under the true wall.
         a.depth[0] = Some(1e-13);
         assert!(a.bound(more) < 1.02 * ZONE);
+    }
+
+    /// PF8251: each reading is held to the reach less its own feet's rounding: a middle whose
+    /// spread bounds the wall borrows no larger rounding from an end, nor from one that gave no
+    /// height.
+    #[test]
+    fn a_reading_borrows_no_rounding_from_another() {
+        let mut a = along(0.2 * ZONE);
+        a.depth = [None, Some(ZONE), None];
+        a.rounding = [0.5 * ZONE, 1e-15, 0.5 * ZONE];
+        assert!(a.nominal(a.more) >= 1.19 * ZONE);
+        a.depth = [Some(ZONE), Some(ZONE), Some(3.0 * ZONE)];
+        assert!(a.nominal(a.more) >= 1.19 * ZONE);
+        a.rounding = [1e-15; 3];
+        a.depth = [Some(ZONE + 1e-15); 3];
+        a.bend = 0.0;
+        assert!((a.nominal(a.more) - ZONE).abs() < 1e-18);
+        assert!(a.bound(a.more) > ZONE);
     }
 
     /// PF3439: a line tangent to a fillet's cylinder (radius 2) square to its axis, as the

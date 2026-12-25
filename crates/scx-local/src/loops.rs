@@ -19,7 +19,7 @@ use scx_num::interval::Ivl;
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{Approach, NurbsCurve};
-use scx_planar::Segment;
+use scx_planar::{InnerLine, Segment};
 use scx_surface::Surface;
 /// Face `face`'s loops as plane segments, outer first, one segment a use: `None` when the face
 /// is not on a plane, or an edge is other than a line, a circle, an ellipse arc or a parabola's
@@ -811,16 +811,128 @@ fn shortened(seg: &Segment, start: bool, end: bool, s: f64) -> Option<Segment> {
 /// `tol` (it crosses no seam). A traced pcurve is read as its Bezier spans, each a cubic,
 /// over the use's interval. A pole's point use adds nothing. `None` for any other face: it
 /// is not checked (research 78 `LO8n`; task `CO29b`).
-pub(crate) fn uv_loops(face: Face<'_>, tol: f64) -> Option<Vec<Vec<Segment>>> {
-    let mut loops: Vec<Vec<Segment>> = Vec::new();
-    for lp in uv_use_pieces(face)? {
-        let segs: Vec<Segment> = lp.into_iter().flatten().collect();
-        if segs.len() < 2 || !closes(&segs, tol) {
+///
+/// A line of four fins the body touches itself along, which a loop runs down and straight
+/// back up (a hole's wall pinched to a line on the face, row PF8251), bounds nothing, as a
+/// lobe of such edges on a plane face ([`Lobes::of`]) does not: it is taken out of its loop
+/// ([`fold_lines`]) and given beside the loops, to be held against them whole
+/// ([`scx_planar::Region::holds_lines`]).
+pub(crate) fn uv_loops(face: Face<'_>, tol: f64) -> Option<UvLoops> {
+    let mut walks = Vec::new();
+    for (lp, pieces) in face.loops().zip(uv_use_pieces(face)?) {
+        walks.push(
+            lp.uses()
+                .zip(pieces)
+                .map(|(u, piece)| {
+                    let e = u.edge();
+                    Walked {
+                        edge: e.id(),
+                        shared: e.uses().any(|w| w.face().id() != face.id()),
+                        ends: [u.start().id(), u.end().id()],
+                        piece,
+                    }
+                })
+                .collect(),
+        );
+    }
+    fold_lines(walks, tol)
+}
+
+/// A curved face's loops in its uv, and the lines they ran down and back ([`uv_loops`]).
+#[derive(Debug)]
+pub(crate) struct UvLoops {
+    pub(crate) loops: Vec<Vec<Segment>>,
+    pub(crate) lines: Vec<InnerLine>,
+    /// Whether a loop keeps a line it runs down and back, as it does not close without it: no
+    /// region.
+    pub(crate) kept: bool,
+}
+
+/// One use of a loop as [`fold_lines`] walks it: its edge, whether another face uses that
+/// edge too, its first and last vertex and its uv segments.
+#[derive(Debug, Clone)]
+struct Walked {
+    edge: EdgeId,
+    shared: bool,
+    ends: [VertexId; 2],
+    piece: Vec<Segment>,
+}
+
+/// The loops `walks` without the lines run down and straight back up in one place of the uv,
+/// wherever a loop starts, and those lines. Only a line of an edge another face uses too is
+/// taken out: one the face alone uses is a cut into it. A loop that would not close without
+/// its lines, or be no loop, keeps them ([`UvLoops::kept`]), for the caller to refuse. `None` where a loop
+/// as given does not close ([`uv_loops`]).
+fn fold_lines(walks: Vec<Vec<Walked>>, tol: f64) -> Option<UvLoops> {
+    let mut found: Vec<([VertexId; 2], [Point2; 2], f64)> = Vec::new();
+    let mut on_loop = BTreeSet::new();
+    let mut loops = Vec::new();
+    let mut kept = false;
+    let line = |down: &Walked, up: &Walked| {
+        (down.shared && down.edge == up.edge)
+            .then(|| there_and_back(&down.piece, &up.piece, tol))
+            .flatten()
+            .map(|(at, spread)| (down.ends, at, spread))
+    };
+    let closed = |segs: &[Segment]| segs.len() >= 2 && closes(segs, tol);
+    for uses in walks {
+        let whole: Vec<Segment> = uses.iter().flat_map(|w| w.piece.iter().copied()).collect();
+        if !closed(&whole) {
             return None;
         }
-        loops.push(segs);
+        let joints: Vec<VertexId> = uses.iter().flat_map(|w| w.ends).collect();
+        let before = found.len();
+        let mut walk: Vec<Walked> = Vec::new();
+        for u in uses {
+            if let Some(l) = walk.last().and_then(|down| line(down, &u)) {
+                walk.pop();
+                found.push(l);
+            } else {
+                walk.push(u);
+            }
+        }
+        // The loop may start at the line's far end.
+        while let [up, .., down] = walk.as_slice()
+            && let Some(l) = line(down, up)
+        {
+            found.push(l);
+            walk.pop();
+            walk.remove(0);
+        }
+        let left: Vec<VertexId> = walk.iter().flat_map(|w| w.ends).collect();
+        let segs: Vec<Segment> = walk.into_iter().flat_map(|w| w.piece).collect();
+        if closed(&segs) {
+            on_loop.extend(left);
+            loops.push(segs);
+        } else {
+            kept = true;
+            found.truncate(before);
+            on_loop.extend(joints);
+            loops.push(whole);
+        }
     }
-    Some(loops)
+    let lines = found
+        .into_iter()
+        .map(|(names, ends, spread)| InnerLine {
+            ends,
+            names: names.map(VertexId::raw),
+            on_loop: names.map(|v| on_loop.contains(&v)),
+            spread,
+        })
+        .collect();
+    Some(UvLoops { loops, lines, kept })
+}
+
+/// The ends of a line run `down` and back `up`, as `down` has them, the one it leaves its loop
+/// at first, and how far `up`'s lie from them ([`InnerLine::spread`]). `None` where the two are
+/// not one straight line each or are apart (a seam's two sides, a period from each other).
+fn there_and_back(down: &[Segment], up: &[Segment], tol: f64) -> Option<([Point2; 2], f64)> {
+    let (&[Segment::Line { start, end }], &[Segment::Line { start: b, end: a }]) = (down, up)
+    else {
+        return None;
+    };
+    let spread = start.distance(a).max(end.distance(b));
+    (spread <= tol).then_some(([start, end], spread))
 }
 
 /// Whether each segment of `segs` ends within `tol` of where the next (the first, after the
@@ -2187,14 +2299,17 @@ fn bisect(rings: &mut [Ring<'_>], suspect: Vec<Vec<bool>>, sc: [f64; 2], pad: f6
 #[cfg(test)]
 mod tests {
     use scx_brep::{Brep, Document, Draft, EdgeGeom, EdgeUse, FaceRecord, LoopRecord, ShellRecord};
-    use scx_brep::{RegionId, VertexRecord};
+    use scx_brep::{FaceId, RegionId, VertexRecord};
     use scx_curve::{Curve, Line, Line2};
     use scx_num::extent1d::Extent1d;
     use scx_num::frame::Frame;
+    use scx_num::units::Resolution;
     use scx_num::vector3d::Vec3;
     use scx_surface::Plane;
 
     use super::*;
+    use crate::extend::ExtendRefusal;
+    use crate::replace::{ReplaceRefusal, Verdict};
 
     /// A sheet face of the plane `z = 0` (its uv the xy) bounded by one loop of straight
     /// edges through `corners` in order, each edge's pcurve its exact line.
@@ -2235,6 +2350,224 @@ mod tests {
         ))
         .unwrap();
         d.finish_unoriented(&Document::default()).unwrap().0
+    }
+
+    /// A line of four fins run down and back is held whole against every other edge of the
+    /// face, wherever its loop starts (row PF8251). Lengths are in resolutions: the outer loop's
+    /// bottom is at 0, the line runs from (0, 0) to (0, 100). A hole across it from (-10, 1.3) to
+    /// (10, 2.7) at its foot, a hole 2 wide about it, one it ends in and one it touches are found;
+    /// holes clear of it are not. A line the face alone uses stays in its loop.
+    #[test]
+    fn a_line_run_down_and_back_is_held_whole_wherever_its_loop_starts() {
+        let res = Document::default().resolution();
+        let tol = res.zone().mm();
+        let at = |x: f64, y: f64| Point2::new(x * tol, y * tol);
+        let corners = [
+            at(0.0, 0.0),
+            at(200.0, 0.0),
+            at(200.0, 300.0),
+            at(-200.0, 300.0),
+            at(-200.0, 0.0),
+        ];
+        let tip = at(0.0, 100.0);
+        // the loop's five sides from the line's foot round to it, then the line up and back
+        let walk = |shared: bool, start: usize| {
+            let use_of = |edge, shared, ends: [u32; 2], a, b| Walked {
+                edge: EdgeId::from_raw(edge),
+                shared,
+                ends: ends.map(VertexId::from_raw),
+                piece: vec![Segment::line(a, b)],
+            };
+            let mut uses: Vec<Walked> = (0..5_u32)
+                .map(|i| {
+                    let (a, b) = (i as usize, (i as usize + 1) % 5);
+                    use_of(i, true, [i, (i + 1) % 5], corners[a], corners[b])
+                })
+                .collect();
+            uses.push(use_of(9, shared, [0, 7], corners[0], tip));
+            uses.push(use_of(9, shared, [7, 0], tip, corners[0]));
+            uses.rotate_left(start);
+            uses
+        };
+        let holds = |start: usize, holes: &[[f64; 4]]| {
+            let UvLoops {
+                mut loops, lines, ..
+            } = fold_lines(vec![walk(true, start)], tol).unwrap();
+            assert_eq!((loops.len(), loops[0].len(), lines.len()), (1, 5, 1));
+            let holes = holes
+                .iter()
+                .map(|&[x0, y0, x1, y1]| {
+                    let c = [at(x0, y0), at(x1, y0), at(x1, y1), at(x0, y1)];
+                    (0..4)
+                        .map(|i| Segment::line(c[i], c[(i + 1) % 4]))
+                        .collect()
+                })
+                .collect();
+            scx_planar::Region::new(loops.remove(0), holes, res)
+                .unwrap()
+                .holds_lines(&lines)
+        };
+        // 6 starts the loop at the line's far end
+        for start in 0..7 {
+            assert!(holds(start, &[]), "{start}");
+            assert!(holds(start, &[[-30.0, 20.0, -5.0, 60.0]]), "{start}");
+            assert!(holds(start, &[[-30.0, 105.0, 30.0, 120.0]]), "{start}");
+            for hole in [
+                [-10.0, 1.3, 10.0, 2.7],
+                [-1.0, 40.0, 1.0, 60.0],
+                [-10.0, 40.0, 10.0, 60.0],
+                [-10.0, 90.0, 10.0, 110.0],
+                [0.5, 40.0, 10.0, 60.0],
+            ] {
+                assert!(!holds(start, &[hole]), "{start}: {hole:?}");
+                let clear = [-30.0, 20.0, -15.0, 60.0];
+                assert!(!holds(start, &[clear, hole]), "{start}: {hole:?}");
+            }
+            let own = fold_lines(vec![walk(false, start)], tol).unwrap();
+            assert_eq!((own.loops[0].len(), own.lines.len()), (7, 0), "{start}");
+        }
+    }
+
+    /// Two lines run down and back whose traces back start up to 0.9 resolutions from where the
+    /// ones down end: the two ways down stay 1.5 apart, the two ways back cross. Neither is left
+    /// out of the check; with the tips 10 apart both hold. Lengths as in the test above.
+    #[test]
+    fn two_lines_whose_ways_back_cross_do_not_hold() {
+        let res = Document::default().resolution();
+        let tol = res.zone().mm();
+        let use_of = |edge, ends: [u32; 2], a: [f64; 2], b: [f64; 2]| Walked {
+            edge: EdgeId::from_raw(edge),
+            shared: true,
+            ends: ends.map(VertexId::from_raw),
+            piece: vec![Segment::line(
+                Point2::new(a[0] * tol, a[1] * tol),
+                Point2::new(b[0] * tol, b[1] * tol),
+            )],
+        };
+        // the tips of the ways down at -x and x, those of the ways back `off` further in
+        let holds = |x: f64, off: f64, start: usize| {
+            let (l, r) = ([-10.0, 0.0], [10.0, 0.0]);
+            let corners = [[200.0, 0.0], [200.0, 300.0], [-200.0, 300.0], [-200.0, 0.0]];
+            let mut uses = vec![
+                use_of(0, [3, 4], corners[3], l),
+                use_of(1, [4, 5], l, [-x, 100.0]),
+                use_of(1, [5, 4], [off - x, 100.0], l),
+                use_of(2, [4, 6], l, r),
+                use_of(3, [6, 7], r, [x, 100.0]),
+                use_of(3, [7, 6], [x - off, 100.0], r),
+                use_of(4, [6, 0], r, corners[0]),
+                use_of(5, [0, 1], corners[0], corners[1]),
+                use_of(6, [1, 2], corners[1], corners[2]),
+                use_of(7, [2, 3], corners[2], corners[3]),
+            ];
+            uses.rotate_left(start);
+            let UvLoops {
+                mut loops, lines, ..
+            } = fold_lines(vec![uses], tol).unwrap();
+            assert_eq!((loops[0].len(), lines.len()), (6, 2));
+            scx_planar::Region::new(loops.remove(0), Vec::new(), res)
+                .unwrap()
+                .holds_lines(&lines)
+        };
+        for start in 0..10 {
+            assert!(!holds(0.75, 0.9, start), "{start}");
+            assert!(holds(0.75, 0.0, start), "{start}");
+            assert!(holds(5.0, 0.9, start), "{start}");
+        }
+    }
+
+    /// A loop that is nothing but a line run down and back, or that closes only with its line,
+    /// keeps it, and both callers refuse it by name: it is not left unchecked.
+    #[test]
+    fn a_loop_that_needs_its_line_keeps_it_and_is_refused() {
+        let res = Document::default().resolution();
+        let tol = res.zone().mm();
+        let use_of = |edge, ends: [u32; 2], a: [f64; 2], b: [f64; 2]| Walked {
+            edge: EdgeId::from_raw(edge),
+            shared: true,
+            ends: ends.map(VertexId::from_raw),
+            piece: vec![Segment::line(
+                Point2::new(a[0] * tol, a[1] * tol),
+                Point2::new(b[0] * tol, b[1] * tol),
+            )],
+        };
+        let tip = [0.0, 100.0];
+        let line = || {
+            vec![
+                use_of(0, [0, 1], [0.0, 0.0], tip),
+                use_of(0, [1, 0], tip, [0.0, 0.0]),
+            ]
+        };
+        let mut gap = line();
+        gap.extend([
+            use_of(1, [0, 2], [0.9, 0.0], [200.0, 0.0]),
+            use_of(2, [2, 3], [200.0, 0.0], [0.0, 300.0]),
+            use_of(3, [3, 0], [0.0, 300.0], [-0.9, 0.0]),
+        ]);
+        for (uses, n) in [(line(), 2), (gap, 5)] {
+            let read = || fold_lines(vec![uses.clone()], tol).unwrap();
+            assert_eq!((read().loops[0].len(), read().lines.len()), (n, 0));
+            assert_refused(&read, res);
+        }
+    }
+
+    /// Both callers of [`uv_loops`] refuse the face `read` gives, by name.
+    fn assert_refused(read: &dyn Fn() -> UvLoops, res: Resolution) {
+        let f = FaceId::from_raw(3);
+        assert_eq!(
+            crate::replace::uv_verdict(f, read(), res),
+            Verdict::Refused(ReplaceRefusal::LoopCrossesItself { face: f })
+        );
+        let err = crate::extend::uv_holds(f, read(), res).unwrap_err();
+        assert_eq!(err, ExtendRefusal::Crosses(f).into());
+    }
+
+    /// A way back that ends across the side its line leaves, 0.9 resolutions past the foot,
+    /// crosses that side 12.4 along it, past what the joint forgives, though the line itself
+    /// only shares the foot with it: both callers refuse it, wherever the loop starts. Back on
+    /// the way down exactly, and square to the side as far off, it holds.
+    #[test]
+    fn a_way_back_across_the_side_its_line_leaves_is_refused() {
+        let res = Document::default().resolution();
+        let tol = res.zone().mm();
+        let at = |p: [f64; 2]| Point2::new(p[0] * tol, p[1] * tol);
+        let foot = [0.0, 0.0];
+        let read = |tip: [f64; 2], back: [f64; 2], start: usize| {
+            let corners = [
+                foot,
+                [200.0, 0.0],
+                [200.0, 300.0],
+                [-200.0, 300.0],
+                [-200.0, 0.0],
+            ];
+            let use_of = |edge, ends: [u32; 2], a, b| Walked {
+                edge: EdgeId::from_raw(edge),
+                shared: true,
+                ends: ends.map(VertexId::from_raw),
+                piece: vec![Segment::line(at(a), at(b))],
+            };
+            let mut uses: Vec<Walked> = (0..5_u32)
+                .map(|i| {
+                    let (a, b) = (i as usize, (i as usize + 1) % 5);
+                    use_of(i, [i, (i + 1) % 5], corners[a], corners[b])
+                })
+                .collect();
+            uses.push(use_of(9, [0, 7], foot, tip));
+            uses.push(use_of(9, [7, 0], tip, back));
+            uses.rotate_left(start);
+            let read = fold_lines(vec![uses], tol).unwrap();
+            assert_eq!((read.loops[0].len(), read.lines.len()), (5, 1), "{start}");
+            read
+        };
+        let f = FaceId::from_raw(3);
+        for start in 0..7 {
+            assert_refused(&|| read([150.0, 10.0], [0.0, -0.9], start), res);
+            for (tip, back) in [([150.0, 10.0], foot), ([0.0, 100.0], [0.0, -0.9])] {
+                let held = crate::replace::uv_verdict(f, read(tip, back, start), res);
+                assert_eq!(held, Verdict::Holds, "{start}: {tip:?}");
+                crate::extend::uv_holds(f, read(tip, back, start), res).unwrap();
+            }
+        }
     }
 
     fn verdict(corners: &[(f64, f64)]) -> BoxVerdict {
@@ -2643,7 +2976,7 @@ mod tests {
         use crate::error::{LocalError, LocalRefusal};
         use crate::replace::{ReplaceRefusal, touches_hold};
         let res = Document::default().resolution();
-        let f = scx_brep::FaceId::from_raw(0);
+        let f = FaceId::from_raw(0);
         // Tangent there, and within the zone of it: the circles cross at the vertex and again
         // `2 r sin(a / 2)` on, `r (1 - cos(a / 2))` deep.
         for a in [0.0, 1e-3, -1e-3] {
@@ -2835,9 +3168,9 @@ mod tests {
     }
 
     /// What `touches_hold` says of `lobes`, `None` where they hold.
-    fn refused(lobes: &Lobes) -> Option<crate::replace::ReplaceRefusal> {
+    fn refused(lobes: &Lobes) -> Option<ReplaceRefusal> {
         use crate::error::{LocalError, LocalRefusal};
-        let f = scx_brep::FaceId::from_raw(0);
+        let f = FaceId::from_raw(0);
         match crate::replace::touches_hold(f, lobes, Document::default().resolution()) {
             Ok(()) => None,
             Err(LocalError::Refused(LocalRefusal::Replace(r))) => Some(r),
