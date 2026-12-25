@@ -2265,6 +2265,10 @@ fn settled_to(
     if let Some(at) = untraced {
         return Err(SsiError::Untraced { at });
     }
+    let undecided = |at: Point3| SsiError::Unresolved {
+        at,
+        size: Length::from_mm(tol),
+    };
     if seeds.is_empty()
         && nodes.is_empty()
         && aside.is_empty()
@@ -2273,10 +2277,7 @@ fn settled_to(
     {
         // The curves beside a touch left out are walked from their seeds: with none they are lost.
         if let Some(at) = missed {
-            return Err(SsiError::Unresolved {
-                at,
-                size: Length::from_mm(tol),
-            });
+            return Err(undecided(at));
         }
         return Ok((
             Traced {
@@ -2317,10 +2318,6 @@ fn settled_to(
             stop,
         )
     };
-    let undecided = |at: Point3| SsiError::Unresolved {
-        at,
-        size: Length::from_mm(tol),
-    };
     let mut m = marched(&seeds, budget)?;
     // The pin's order (`find_interior_curves_from_node_pairs`, after the boundary traces):
     // each pair set aside, unless a curve found so far (or a rim found before) passes its
@@ -2358,6 +2355,11 @@ fn settled_to(
         }
         seeds.push(Seed::found(point, uv, Site::Interior));
         m = marched(&seeds, budget)?;
+    }
+    // So with the curves beside a touch left out, whatever pairs were searched: no start landed on
+    // one, or none gave a curve.
+    if let Some(at) = missed.filter(|_| m.branches.is_empty()) {
+        return Err(undecided(at));
     }
     // A proved crossing node has branches through it, which the march reaches from the
     // seeds of the other pairs (row PF1102). One it reached by none has lost them: every
@@ -2432,25 +2434,23 @@ fn settled_to(
             size: Length::from_mm(tol),
         });
     }
-    Ok((
-        Traced {
-            branches: m.branches,
-            nodes: m.nodes,
-            touches,
-            coincident: Vec::new(),
-            owed: sampled_seeds(m.owed, rule, search, found)
-                .into_iter()
-                .chain((!sampled_nodes.is_empty()).then_some(Owed::SampledNode))
-                .chain(missed.map(|_| Owed::NodeNotCrossing))
-                .min(),
-            also: Vec::new(),
-            beside: false,
-            start_unheld: false,
-            strips: Vec::new(),
-            by_fits: false,
-        },
-        searched,
-    ))
+    let mut traced = Traced {
+        branches: m.branches,
+        nodes: m.nodes,
+        touches,
+        owed: m.owed,
+        ..Traced::default()
+    };
+    // Each site its own debt, beside the march's.
+    let sites = [
+        sampled_seeds(None, rule, search, found),
+        (!sampled_nodes.is_empty()).then_some(Owed::SampledNode),
+        missed.map(|_| Owed::NodeNotCrossing),
+    ];
+    for owed in sites.into_iter().flatten() {
+        traced.owe(owed);
+    }
+    Ok((traced, searched))
 }
 
 /// Whether a start the search of [`settled`] lands on (its point, and its parameters in the
@@ -2573,6 +2573,7 @@ fn searched(
         Err(_) => Ok(None),
         // Owed whatever was found, no curve included: no solve landing is no proof that the pairs
         // searched hold none. The lesser kind where the march also owes (a sampled node, PF3963).
+        // What else it owes stays in its own debts.
         Ok(t) => Ok(t.map(|t| {
             let owed = t
                 .owed

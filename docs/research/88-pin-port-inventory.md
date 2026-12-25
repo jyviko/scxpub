@@ -161421,9 +161421,16 @@ as written, or at the net's own knots, for one span's. One test each, run on the
     along and past, where the patches do not meet, is `Class::Beside`.
 - The pin cuts rightly at 5e-7 and at most offsets, refuses 1e-7, and hands the body back uncut for the offsets under zero (docs/12
   `cut-a-hair-inside-a-body-edge-takes-nothing`). No pin function was ported.
-- Truths: the volume in closed form at 16 offsets from -1.5e-5 to 1.5e-5, both modes, full check clean (`scx-offset/tests/cut_on_body_edge.rs`); the curve on both surfaces
+- The curve's size is read as the smaller patch's diagonal, a choice of the Sample arm, not a proof: the same place on longer faces has a wider limit. #36755's contact turns
+  at the limit where the plane stands 2e-8 to 6e-8 off; there the crossing is two branches at a node or one curve, by the faces' size, and the cut has its volume either way.
+- `beside_patch` is a veto from three readings, the side's start, middle and end: it can keep a range from being a stretch, never make one.
+- A contact gone by with no curve found is refused (`Unresolved`), whatever pairs were searched. Its debt stands beside the others of the answer (`Traced::owe`).
+- Truths: the volume in closed form at 16 offsets from -1.5e-5 to 1.5e-5, and at 6 about that limit with a tool 35 and 75 high, both modes, full check clean but for the first of the open cases (`scx-offset/tests/cut_on_body_edge.rs`); the curve on both surfaces
   and its ends on their sides at 13 offsets (`general/tests/rim_curves.rs`).
 - retries: none. sampled: `Owed::NodeNotCrossing` at the touch ends of the Sample march (prove + sample).
 - Open: from 8.5e-7 to the resolution the sides leave the pair undecided (the plane's upright side against the wall), and the march answers it; the whole cut is asked at
   9e-7 on both sides.
+- Open, Prove only, by the height of the tool, the same without the Sample arm's rule: with one 50 or 75 high and the plane 2.4e-8 to 5.4e-8 short of the edge the volume is right and
+  the check leaves the leg's wall against the cut's front undecided (`FacesCross`, `AtAllowance`); with one 50 high and the plane 5e-7 off either way the pair is refused
+  (`Uncertified`, where the crossing leaves the wall's top). With one 35 high every offset is built and clean. Sample builds all of these, clean.
 - Cost, the cut alone, in instructions (Sample, Prove): 0.12 and 0.13 G on the edge, 0.71 and 0.78 G at 5e-7, 0.39 and 0.47 G at 2e-6. The pin: 0.505, 5.687 and 1.503 G.

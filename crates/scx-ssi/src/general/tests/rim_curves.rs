@@ -6,7 +6,7 @@
 use std::sync::Arc;
 
 use scx_num::budget::{Budget, Stop};
-use scx_num::cert::Owed;
+use scx_num::cert::{Owed, Proofs};
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
@@ -17,11 +17,13 @@ use scx_nurbs::{Approach, KnotVector};
 use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
 use scx_surface::{Cylinder, Plane, Sphere, Surface};
 
+use super::super::loops::Survey;
+use super::super::march::Rule;
 use super::super::rim_curves::{edge_crossings_last, trace};
 use super::super::rims::{normal, rims};
-use super::super::touch_end::{self, touch_end};
+use super::super::touch_end::{self, Bend, TouchEnd, touch_end};
 use super::super::{
-    Branch, End, Ends, NodeKind, OnSurface, Rim, Traced, intersect, intersect_sampled,
+    Branch, End, Ends, NodeKind, OnSurface, Rim, Traced, intersect, intersect_sampled, settled,
 };
 use super::rims::{Patch, TOL, floor, fold, frames, line, near, patch, place, res, wall};
 use super::{mm, tpipe};
@@ -1038,7 +1040,7 @@ fn a_start_on_both_patches_sides_is_marched_last() {
                 [&pair[0].1, &pair[1].1],
                 res(),
                 res().zone(),
-                scx_num::cert::Proofs::Prove,
+                Proofs::Prove,
                 &mut budget,
                 &stop,
             )
@@ -1285,5 +1287,135 @@ fn a_plane_a_hair_off_the_side_a_wall_twists_from_meets_it_in_one_curve() {
             ends.iter().all(|p| past(*p, off).abs() < apart),
             "{off:e}: {ends:?}"
         );
+    }
+}
+
+/// The contact of [`twisted`]'s two patches, at the foot of the wall.
+fn contact_of(f: &Frame, [a, b]: [&Patch; 2], off: f64) -> TouchEnd {
+    let turn = 5f64.to_radians();
+    let x = -10.5 * (1.0 - fmath::cos(turn)) / fmath::sin(turn);
+    let at = place(f, [x, 0.5 * off, 0.0]);
+    let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+    let zone = res().zone().mm();
+    touch_end(
+        [&a.0, &b.0],
+        [&a.1, &b.1],
+        at,
+        0.0,
+        zone,
+        &mut budget,
+        &stop,
+    )
+    .unwrap()
+    .unwrap()
+    .0
+}
+
+/// What the Sample arm answers of a pair whose contact `t` is told to it; `search` as in [`settled`].
+fn sampled_with(
+    [a, b]: [&Patch; 2],
+    t: TouchEnd,
+    search: bool,
+) -> Result<(usize, usize, Vec<Owed>), SsiError> {
+    let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+    let (s, e) = ([&a.0, &b.0], [&a.1, &b.1]);
+    let survey = Survey::new(s[0], e[0], s[1], e[1], ACC, res(), &mut budget, &stop)?;
+    assert!(!survey.candidates().pairs().is_empty());
+    let rule = Rule::SAMPLED.under(Proofs::Sample);
+    let (t, _) = settled(
+        s,
+        e,
+        &survey,
+        false,
+        search,
+        &[t],
+        None,
+        None,
+        rule,
+        &[],
+        None,
+        &mut budget,
+        &stop,
+    )?;
+    Ok((t.branches.len(), t.nodes.len(), t.debts().collect()))
+}
+
+/// Either side of the least radius a curve may turn on, a ten-thousandth of the smaller patch (row
+/// PF7890). Tighter, the contact is a corner: a branch along the wall's foot and one up the wall end at
+/// it. Wider, they are one curve that goes by it. The same place under a longer plane has a longer
+/// curve to be judged by, so an offset between the two limits is a curve on the short plane and a
+/// corner on the long one. At the limit itself, and at ten coincidences off, it is a corner.
+#[test]
+fn a_contact_is_a_corner_or_gone_by_either_side_of_the_least_bend() {
+    let [f, _] = frames();
+    // The plane 20 wide and 40 or 100 high: 44.72 and, the wall being smaller then, 56.60 across.
+    for (off, by) in [
+        (2.5e-8, [false, false]),
+        (3.2e-8, [true, false]),
+        (4e-8, [true, false]),
+        (5e-8, [true, true]),
+        (-3e-8, [false, false]),
+        (-4e-8, [true, false]),
+        (-6e-8, [true, true]),
+    ] {
+        for (high, by) in [35.0, 95.0].into_iter().zip(by) {
+            let [a, mut b] = twisted(&f, off);
+            b.1 = Extent2d::from_bounds(-10.0, -5.0, 10.0, high).unwrap();
+            let t = contact_of(&f, [&a, &b], off);
+            let (s, e) = ([&a.0, &b.0], [&a.1, &b.1]);
+            assert_eq!(t.is_passed_by(s, e, TOL), by, "{off:e} {high}");
+            let (curves, nodes, _) = sampled_with([&a, &b], t, false).unwrap();
+            let want = if by { (1, 0) } else { (2, 1) };
+            assert_eq!((curves, nodes), want, "{off:e} {high}");
+        }
+    }
+    let [a, b] = twisted(&f, 5e-7);
+    let t = contact_of(&f, [&a, &b], 5e-7);
+    let (s, e) = ([&a.0, &b.0], [&a.1, &b.1]);
+    let across = |k: usize| s[k].box_over(*e[k]).unwrap().size().length();
+    let least = across(0).min(across(1)) / 1e4;
+    let passes = |off: f64, radius: f64| {
+        let bend = Some(Bend { off, radius });
+        TouchEnd { bend, ..t }.is_passed_by(s, e, TOL)
+    };
+    let wide = 10.0 * TOL;
+    assert!(!passes(2.0 * wide, least) && passes(2.0 * wide, least.next_up()));
+    assert!(!passes(wide, 2.0 * least) && passes(wide.next_up(), 2.0 * least));
+}
+
+/// An answer whose pairs were seeded by samples and that went by a contact owes both, each by name.
+#[test]
+fn a_contact_gone_by_is_owed_beside_the_sampled_starts() {
+    let [f, _] = frames();
+    let [a, b] = twisted(&f, 5e-7);
+    let t = contact_of(&f, [&a, &b], 5e-7);
+    let (curves, nodes, owed) = sampled_with([&a, &b], t, false).unwrap();
+    assert_eq!((curves, nodes), (1, 0));
+    assert_eq!(owed, [Owed::InteriorStart, Owed::NodeNotCrossing]);
+}
+
+/// Windows about the contact smaller than the curves pass it by: the patches are candidates, within
+/// the resolution of each other, and no start from their middles gives a curve. With the contact gone
+/// by nothing is left to answer with, and an empty answer would say the patches do not cross.
+#[test]
+fn a_contact_gone_by_with_no_curve_found_is_refused() {
+    let [f, _] = frames();
+    let [(wall, _), (plane, _)] = twisted(&f, 5e-7);
+    let turn = 5f64.to_radians();
+    let x = -10.5 * (1.0 - fmath::cos(turn)) / fmath::sin(turn);
+    let u = |x: f64| (x + 23.5) / 47.0;
+    for h in [0.002, 0.005, 0.01] {
+        let a = Extent2d::from_bounds(u(x - h), 0.0, u(x + h), h / 30.0).unwrap();
+        let b = Extent2d::from_bounds(x - h, -h, x + h, h).unwrap();
+        let (a, b) = ((wall.clone(), a), (plane.clone(), b));
+        let t = contact_of(&f, [&a, &b], 5e-7);
+        assert!(t.is_passed_by([&a.0, &b.0], [&a.1, &b.1], TOL), "{h}");
+        for search in [false, true] {
+            let got = sampled_with([&a, &b], t, search);
+            assert!(
+                matches!(got, Err(SsiError::Unresolved { at, .. }) if at == t.point),
+                "{h} {search}: {got:?}"
+            );
+        }
     }
 }

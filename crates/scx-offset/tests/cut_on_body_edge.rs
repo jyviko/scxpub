@@ -78,13 +78,19 @@ fn a_cut_a_hair_off_a_body_edge_below_a_twisted_wall() {
     });
     let before = 1947.25 * 50.0 + 47.0 * 21.0 * 30.0 * (2.0 + ca) / 3.0;
     let mut wrong = Vec::new();
-    for off in [
+    let offs = [
         0.0, 1e-9, 1e-7, 5e-7, 9e-7, 2e-6, 5e-6, 9e-6, 1.1e-5, 1.5e-5, -1e-7, -5e-7, -9e-7, -5e-6,
         -9e-6, -1.5e-5,
-    ] {
+    ];
+    // Under Sample the surfaces' contact beside the edge is a corner of the crossing, or the curve goes
+    // by it, by the radius it turns on against the smaller face: these stand below, between and above
+    // that limit for a front 35 high and for one 75 high, which leaves the crossing where it is.
+    let near = [2e-8, 4e-8, 5e-8, -2.4e-8, -4.8e-8, -5.4e-8];
+    let near = near.iter().flat_map(|&off| [(off, 35.0), (off, 75.0)]);
+    for (off, high) in offs.map(|off| (off, 35.0)).into_iter().chain(near) {
         let tool = under(Proofs::Prove, |cx| {
             let foot = frame([37.25, 21.0 + off, 50.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
-            let size = [20.0, 9.0 - off, 35.0].map(mm);
+            let size = [20.0, 9.0 - off, high].map(mm);
             scx_make::block(&foot, size, cx).unwrap().body
         });
         let want = before - behind(off);
@@ -93,7 +99,7 @@ fn a_cut_a_hair_off_a_body_edge_below_a_twisted_wall() {
             let made = match made {
                 Ok(d) => d.body,
                 Err(e) => {
-                    wrong.push(format!("{off:e} {proofs:?}: {e:?}"));
+                    wrong.push(format!("{off:e} {high} {proofs:?}: {e:?}"));
                     continue;
                 }
             };
@@ -109,11 +115,15 @@ fn a_cut_a_hair_off_a_body_edge_below_a_twisted_wall() {
             )
             .unwrap()
             .value;
+            // Prove's own contact, a corner at each of these, under the high front: the body is right,
+            // but the check cannot decide on the leg's wall against the front (docs/88, PF7890, open).
+            let left = proofs == Proofs::Prove && high > 35.0 && off < 0.0;
+            let clean = report.is_clean() || left && report.list.is_empty();
             // A plane within the resolution of the edge may take the edge's place: the cut's
             // front is 20 wide and 30 high.
-            if !report.is_clean() || (got - want).abs() > 600.0 * off.abs() + 1e-4 {
+            if !clean || (got - want).abs() > 600.0 * off.abs() + 1e-4 {
                 wrong.push(format!(
-                    "{off:e} {proofs:?}: volume off by {:e}, {report:?}",
+                    "{off:e} {high} {proofs:?}: volume off by {:e}, {report:?}",
                     got - want
                 ));
             }

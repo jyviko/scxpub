@@ -1668,9 +1668,10 @@ impl Work<'_> {
         }
     }
 
-    /// How the side stands beside the other patch over `over`, read at the start, the middle and
-    /// the end: off it on one side at all three ([`Beside`]), else `None`. A side that comes through
-    /// the patch, or down to it, is not beside it.
+    /// A veto on taking `over` for a stretch, from three readings: how the side stands to the other
+    /// patch at the start, the middle and the end, where it is off it on one side at all three
+    /// ([`Beside`]), else `None`. It proves nothing of the points between, and can only keep a range
+    /// from being a stretch, never make one.
     fn beside_patch(&mut self, rim: &Rim, over: Extent1d) -> Result<Option<Beside>, Cut> {
         let (mut way, mut least, mut away) = (0.0, f64::INFINITY, 0.0_f64);
         for (t, end) in [(over.min(), true), (over.mid(), false), (over.max(), true)] {
