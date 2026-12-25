@@ -86,7 +86,9 @@
 //!   start, all in one blend; as a list, one law per selection of `edges`, any key left out
 //!   as the round gives it ([`crate::law`], PF6354, PF8126); and `setback: d` (without a law) sets every corner where
 //!   three or more of the edges meet `d` back along each of them, the corner then filled
-//!   (each kernel's own default when not given);
+//!   (each kernel's own default when not given), and `corner: "setback"` sets back and fills the
+//!   corners where two of them meet beside an edge that stays sharp too (each kernel's default
+//!   when not given: a mitre);
 //! - `expect(shape, #{check: "clean", faces, edges, vertices, solids, volume, seams, rails, smooth, reduced})`, `show(shape)`,
 //!   `solids` how many solids the body is, `volume: [v, tol]` its volume and how closely that is known (mm³), derived outside both kernels,
 //!   `seams` how many curve edges are proved G2 with no crease above 1e-9 rad witnessed, every other one a crease ([`crate::case::Expect::seams`]),
@@ -651,6 +653,7 @@ struct Options {
     wall_foot: Option<Foot>,
     law: Option<Law>,
     setback: Option<f64>,
+    turns_set_back: bool,
 }
 
 /// One selection's own law in a round's `each` list: a map of `radius`, `law` and `start`, any
@@ -683,6 +686,7 @@ fn own_law(name: &str, own: &Dynamic, size: f64, law: &Law) -> Fallible<Law> {
 /// The [`Options`] of the map `m`, given to the blend `name` of size `size`.
 fn options_of(name: &str, kind: BlendKind, m: &Map, size: f64) -> Fallible<Options> {
     let (mut overflow, mut wall_foot, mut setback) = (None, None, None);
+    let mut turns_set_back = false;
     let (mut stations, mut smooth, mut start) = (None, None, None);
     let (mut along, mut each, mut laws) = (None, None, None);
     for (k, v) in m {
@@ -706,6 +710,13 @@ fn options_of(name: &str, kind: BlendKind, m: &Map, size: f64) -> Fallible<Optio
                     return fail(format!("{name} setback: {d} is not above 0"));
                 }
                 setback = Some(d);
+            }
+            "corner" => {
+                let corner = v.to_string();
+                if corner != "setback" {
+                    return fail(format!("{name} corner: {corner} is not \"setback\""));
+                }
+                turns_set_back = true;
             }
             "smooth" => {
                 smooth = Some(
@@ -775,6 +786,7 @@ fn options_of(name: &str, kind: BlendKind, m: &Map, size: f64) -> Fallible<Optio
         wall_foot,
         law,
         setback,
+        turns_set_back,
     })
 }
 
@@ -806,6 +818,7 @@ fn blend(
         wall_foot,
         law,
         setback,
+        turns_set_back,
     } = match opts {
         Some(m) => options_of(name, kind, m, size)?,
         None => Options::default(),
@@ -836,6 +849,7 @@ fn blend(
         wall_foot,
         law,
         setback,
+        turns_set_back,
     }))
 }
 

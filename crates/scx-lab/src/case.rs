@@ -344,6 +344,9 @@ pub enum Node {
         /// How far back along its edges every corner of three or more of them is set
         /// (PF6565), else each kernel's default.
         setback: Option<f64>,
+        /// Whether a corner of two of them beside an edge that stays sharp is set back and
+        /// filled (row PF8521), else each kernel's default (a mitre).
+        turns_set_back: bool,
     },
     /// A tapered extrusion of a profile ([`crate::taper`]).
     Tapered(crate::taper::Tapered),

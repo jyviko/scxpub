@@ -49,6 +49,9 @@
 //             corner where an octant 20 on a side is cut from it (concave), all rounded in one
 //             blend, each with its own law, `r0` at its far end to its own radius at the
 //             corner: `corner_radii` equal (3, 3, 3), or unequal (2, 3, 4).
+//   corner2   two of those three edges rounded by one radius `r0`, no law, the third left sharp,
+//             the corner asked set back (row PF8521, user case 48). The sharp edge ends short of
+//             the corner and the two rounds run into each other past it, bending one way.
 //
 // The gate (edge, arc, chain) is the rails, not a volume: the ball of radius r(s) touches each
 // face at the foot of its centre, so each rail lies r(s) / tan(angle / 2) from the edge at the
@@ -71,7 +74,7 @@
 
 describe("variable_fillets", "Variable-radius rounds (user cases 40 and 41): a straight edge at several angles, a half-cylinder's arc, a tangent chain, a box's top loop and a pocket's floor loop, three edges at a corner; linear and smooth laws. The rails are sampled against the law on edges, arcs and chains; loops and corners are clean checks and pin comparisons only");
 
-let shape   = choice("shape", "edge", ["edge", "arc", "chain", "loop_out", "loop_in", "corner3"]);
+let shape   = choice("shape", "edge", ["edge", "arc", "chain", "loop_out", "loop_in", "corner3", "corner2"]);
 let side    = choice("side", "convex", ["convex", "concave"]);
 let angle   = param("angle", 90.0, #{ min: 45.0, max: 135.0, unit: "deg" });
 let law     = choice("law", "linear", ["linear", "smooth"]);
@@ -248,6 +251,15 @@ if shape == "edge" {
     }
     expect(out, #{ check: "clean", reduced: COMPARED });
     show(out);
+} else if shape == "corner2" {
+    let body = box(frame([0.0, 0.0, 0.0], Z, X), 40.0, 40.0, 40.0);
+    expect(body, #{ check: "clean" });
+    show(body);
+    let top = [40.0, 40.0, 40.0];
+    let picks = [meeting(body, top, Z, top, X), meeting(body, top, Z, top, [0.0, 1.0, 0.0])];
+    let out = round(body, picks, r0, #{ corner: "setback" });
+    expect(out, #{ check: "clean" });
+    show(out);
 } else {
     let body = box(frame([0.0, 0.0, 0.0], Z, X), 40.0, 40.0, 40.0);
     // the corner and the far end of each edge from it, along x, y and z
@@ -311,3 +323,4 @@ gate(#{ shape: "loop_in", stations: "two", r0: 4.0, r1: 6.0 });
 gate(#{ shape: "loop_in", loop_law: "per_edge", r0: 4.0, r_mid: 6.0, r1: 4.0 });
 gate(#{ shape: "loop_in", loop_law: "per_edge", stations: "two", r0: 4.0, r1: 6.0 });
 gate(#{ shape: "corner3", corner_radii: "unequal" });
+gate(#{ shape: "corner2" });

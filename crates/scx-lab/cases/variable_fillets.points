@@ -3050,3 +3050,51 @@ point edge_past_side_90_r14_nurbs
   expect ahead
   twin pin PF7157 verdict right=analytic
   equivalence required the NURBS twin is the same solid as the analytic input, so the same law must give the same rounded body on both
+
+point corner2_set_back
+  note Two edges at a 40 cube corner rounded 2 and set back, the third left sharp (user case 48, PF8521): the sharp edge fades out into the corner, which bends one way.
+  mode sample
+  param angle 90.0
+  param chain_end cut
+  param corner_radii equal
+  param corners sharp
+  param law linear
+  param loop_law whole
+  param nurbs off
+  param r0 2.0
+  param r1 2.0
+  param r_mid 3.0
+  param r_mid2 2.5
+  param shape corner2
+  param side convex
+  param split on
+  param start_end a
+  param stations three
+  param t_mid 0.5
+  param t_mid2 0.75
+  pin {"area":null,"kind":"pin","name":"CornerRefused","node":1,"outcome":"CornerRefused","rank":0,"volume":null}
+  expect ahead
+
+point corner2_set_back_nurbs
+  note NURBS twin of corner2_set_back: Two edges at a 40 cube corner rounded 2 and set back, the third left sharp (user case 48, PF8521): the sharp edge fades out into the corner, which bends one way.
+  mode sample
+  param angle 90.0
+  param chain_end cut
+  param corner_radii equal
+  param corners sharp
+  param law linear
+  param loop_law whole
+  param nurbs on
+  param r0 2.0
+  param r1 2.0
+  param r_mid 3.0
+  param r_mid2 2.5
+  param shape corner2
+  param side convex
+  param split on
+  param start_end a
+  param stations three
+  param t_mid 0.5
+  param t_mid2 0.75
+  pin {"area":null,"kind":"pin","name":"CornerRefused","node":1,"outcome":"CornerRefused","rank":0,"volume":null}
+  expect ahead
