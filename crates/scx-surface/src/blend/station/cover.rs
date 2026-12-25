@@ -16,7 +16,9 @@
 //! [`GROWN`] part of itself: a section that touches a line. A stretch that shows neither is halved. What is still not known at [`SHORTEST`] is not
 //! known, and the section does not read.
 //!
-//! A section that runs along a line is read on the span above it. The line's points are both spans'
+//! A section that runs along a line may meet it nowhere in the stretch; an end stands for the crossing
+//! then only where the way across to the line is nothing in space ([`beside`]). Such a section is read
+//! on the span above the line. The line's points are both spans'
 //! own, so the length is the same from either side, on a crease too.
 //!
 //! What is left to the nodes is the quadrature's error on spans they stand in, stated as sampled
@@ -591,7 +593,7 @@ fn stretch(
             }
             continue;
         }
-        let mut thin = |(k, [below, above]): &(f64, [f64; 2])| {
+        let thin = |(k, [below, above]): &(f64, [f64; 2])| {
             to.hi - k <= *above
                 || k - to.lo <= *below
                 || along(g, cut, (axis, *k), [a, b], held, work)
