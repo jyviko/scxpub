@@ -17930,11 +17930,18 @@ fn once(
         return Ok(made);
     }
     // a blend whose two ends' planes meet before one of its contact lines (row PF9282): the region between
-    // them, cut at the creases, its refusal the answer
+    // them, cut at the creases. A part the trim does not take (a net whose top or side a pocket parts
+    // where the ends meet) goes to the routes below
     if built && let Some(o) = crate::turned_wall::ends_meet(body, plan, asks, budget, cx)? {
-        let made = crate::crease::crease(body, plan, asks, o, budget, cx)?;
-        crate::room::room(&made.0, &made.1, &made.2, &made.3, budget, cx)?;
-        return Ok(made);
+        let mark = cx.scratch.owed_mark();
+        match crate::crease::crease(body, plan, asks, o, budget, cx) {
+            Err(InsertError::Unrolled { .. }) => drop(cx.scratch.take_owed(mark)),
+            made => {
+                let made = made?;
+                crate::room::room(&made.0, &made.1, &made.2, &made.3, budget, cx)?;
+                return Ok(made);
+            }
+        }
     }
     // a turn of a cylinder and a torus on one plane support (row BL54d): a pass that cannot
     // finish elsewhere answers the refusal the corner had before the row

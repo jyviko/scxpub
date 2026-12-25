@@ -165908,8 +165908,9 @@ line left on the top.
 - **Through the meeting** (PF9282, `turned_wall::ends_meet`): from the size at which the ends' planes meet, the crease trim
   takes the region between them from the part as it stands. The routes before it ran a rail out to the one end's plane,
   past the other's: `RunOut` from there to 1.6 to 1.8 times that size where both ends' sides run on (edge 10, 10.8
-  degrees: 1.91 and 2.00), `EdgeTooShort` or `Empty` at the meeting itself. A conic is still refused there, by name:
-  the crease trim takes none.
+  degrees: 1.91 and 2.00), `EdgeTooShort` or `Empty` at the meeting itself. A part the trim does not take (nets with a
+  pocket or a notch under the top where the planes meet) goes on to the routes that built it before. A conic is still
+  refused there, by name: the crease trim takes none.
 - **Told** (`turned_wall.rs`, `WarningKind::BlendLostContact`): the edge, the face the blend no longer reaches and the size up to
   which it does (to a few resolutions where the line is lost below the face). The two planes meet along a line; the contact is lost to them where the section takes a point of that
   line inside the material. The line is met with every face and the stretches between are read by a point each, midway

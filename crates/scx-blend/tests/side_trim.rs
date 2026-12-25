@@ -1245,7 +1245,7 @@ fn a_flange_far_from_the_edge_is_nothing_to_a_chamfer_on_a_narrow_face() {
 
 /// Row `PF9124`: the chamfer is told that its line on the top is gone where the two ends' planes meet inside the
 /// material, 2 in from the side. A hole beside that place changes nothing; over a notch there the
-/// chamfer ends on the notch; a pocket 1 deep puts the place 1 down, first taken at 3.
+/// chamfer ends on the notch; a pocket 1 deep puts the place 1 down, first taken at 3. On nets alike.
 #[test]
 fn a_hole_or_a_notch_where_the_ends_meet_decides_what_is_told() {
     let wide = beside_a_slope(&[[20.0, 0.0], [20.0, 15.0]]);
@@ -1256,13 +1256,17 @@ fn a_hole_or_a_notch_where_the_ends_meet_decides_what_is_told() {
         ("pocket", [1.5, -1.0, 19.0], [1.5, 5.0, 30.0], 3.0),
         ("undercut", [1.5, -1.0, -1.0], [1.5, 5.0, 20.0], 2.0),
     ] {
-        let body = cut(&wide, &block(corner, size));
-        band_holds(
-            what,
-            &body,
-            &[1.9, 2.1, 2.9, 3.1, 6.0],
-            limit,
-            Proofs::Sample,
-        );
+        let planes = cut(&wide, &block(corner, size));
+        let nets = scx_bodyq::nurbs_twin(&planes, &[]).unwrap().body;
+        for (on, body) in [("planes", &planes), ("nets", &nets)] {
+            let sizes = [1.9, 2.1, 2.9, 3.1, 6.0];
+            band_holds(
+                &format!("{what}, {on}"),
+                body,
+                &sizes,
+                limit,
+                Proofs::Sample,
+            );
+        }
     }
 }
