@@ -11,7 +11,7 @@ use scx_blend::{BlendAsk, BlendOptions, Chamfer, Size, blend_with};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId};
-use scx_check::{Class, Scope, Undecided};
+use scx_check::{Class, Scope};
 use scx_make::{block, cylinder};
 use scx_mass::{RelAccuracy, face_area, volume};
 use scx_num::budget::{Budget, Stop};
@@ -21,7 +21,6 @@ use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_offset::{Join, OffsetError, offset_faces, shell};
-use scx_ssi::SsiError;
 use scx_surface::Surface;
 use scx_surface::blend::Section;
 
@@ -158,18 +157,8 @@ fn a_rim_chamfer_split_at_its_joints_is_refused_by_offset_by_name_or_shelled_at_
 ///
 /// The miss allowed is what the chamfer's faces are held to, the zone, over their area on both
 /// skins, measured here: the other faces are exact planes and cylinders.
-///
-/// Row `PF8080`: under Prove three pairs are left undecided, each by its place and size
-/// ([`OWED`]): the outer skin's two, the chamfered body's own, and one on the inner skin between
-/// two pieces across the edge they share. Nothing is found, and the shell made and checked under
-/// Sample is clean at the same volume.
 fn shelled_at_its_truth(body: &Brep) {
     const TRUTH: f64 = 23_127.081_833 - 19_800.717_146;
-    const OWED: [([f64; 3], f64); 3] = [
-        ([10.249_037, 20.316_341, 9.000_253], 1e-5),
-        ([10.166_658, 30.185_447, 9.5], 1e-5),
-        ([10.056_161, 19.502_056, 9.124_350], 1e-5),
-    ];
     for proofs in [Proofs::Prove, Proofs::Sample] {
         let doc = Document::default();
         let mut settings = Settings::new();
@@ -200,29 +189,9 @@ fn shelled_at_its_truth(body: &Brep) {
             (v - TRUTH).abs() <= allowed,
             "{proofs:?}: {v} against {TRUTH}, {allowed:e} allowed"
         );
-        let owed = |u: &Undecided| {
-            let Undecided::SsiRefused {
-                cause: SsiError::Unresolved { at, size },
-                ..
-            } = u
-            else {
-                return false;
-            };
-            OWED.iter().any(|&([x, y, z], most)| {
-                (*at - Point3::new(x, y, z)).length() < 1e-3 && size.mm() <= most
-            })
-        };
         assert!(
-            report.list.is_empty() && report.class == Class::Solid,
+            report.is_clean() && report.class == Class::Solid,
             "{proofs:?}: {report:?}"
-        );
-        assert!(
-            report
-                .undecided
-                .iter()
-                .all(|u| proofs == Proofs::Prove && owed(u)),
-            "{proofs:?}: {:?}",
-            report.undecided
         );
     }
 }
