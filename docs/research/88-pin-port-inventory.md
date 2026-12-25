@@ -161415,5 +161415,6 @@ as written, or at the net's own knots, for one span's. One test each, run on the
   the flat one and 5.324e-2 over on the others. On the NURBS twins 5.5e-8 before and after. `Prove` refuses the bowed twin before and after: a rail crosses a knot line.
 - Refused by name, by reading and not run: a foot on a floor stored as a net whose upright is rounded smaller than the foot edges, where the upright's cap corner is a companion and the group cannot
   go first. The foot wants the upright second and the cap wants it first, so `larger_first` gives `ViaSetback`. Where `rolled` takes the whole group the foot is planned apart, and this does not arise.
-- Controls: the bowed cap with its seam ending at the upright's top corner, and with its seam 0.3 beside it, so that one cap edge begins with a link the upright's round takes whole.
+- Controls: the bowed top as the side of a whole cylinder, which keeps its seam (trimmed to the block it has none), the seam ending at the upright's top corner, and 0.3 beside it, so that one cap
+  edge begins with a link the upright's round takes whole. Both 0 off in both modes, 5.5e-8 on their nets under `Sample`; `Prove` refuses their nets for the bowed twin's knot line.
 - sampled: none new. retries: none. Tests: `pass_order::a_foot_corner_is_rolled_round_under_any_top`, `pass_order::a_round_wraps_a_concave_corner_under_a_bowed_top`.
