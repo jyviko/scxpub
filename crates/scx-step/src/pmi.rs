@@ -850,7 +850,7 @@ impl<'a> Reader<'a> {
             }
         };
         // Each document's standard, then each context's, then each product definition's: the
-        // first in the file of several.
+        // first in id order of several.
         let mut of_document: BTreeMap<u64, Standard> = BTreeMap::new();
         for (documents, related) in &equivalent {
             if let Some(standard) = related.iter().find_map(|&r| standard_of(r)) {

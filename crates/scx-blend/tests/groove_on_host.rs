@@ -822,10 +822,9 @@ fn turned_slits(
         if (tilt, Some(s)) == (15.0, open) && !nets {
             // what the body says it owes, and nothing else: the chamfer's `ChamferAlong`, what
             // the slit's cut under Sample left on it, and the pair the union did not ask
-            // (`EditPairs`, on the edge the two bevels share). That edge is one curve: the stretch
-            // between the rail's rim run and the arc after it is proved to belong to the run (row
-            // `PF7189`), so no second, sampled curve is made beside it (`BoundaryCurve`,
-            // `RimStripWidth`)
+            // (`EditPairs`, on the edge the two bevels share). With row `PF7189` that edge is made
+            // without a second curve beside it, so `BoundaryCurve` and `RimStripWidth` are not on
+            // the list; the pair below is as open as it was
             let mut kinds: Vec<Owed> = scx_brep::op::sampled_warnings(&out)
                 .iter()
                 .filter_map(|w| match w.kind {
