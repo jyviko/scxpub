@@ -2629,7 +2629,7 @@ fn height_over(wall: &Surface, p: Point3) -> Option<f64> {
             let across = (from - z * up).length();
             (across > 0.0).then(|| {
                 let slope = w.slope();
-                (across - w.radius().mm() - slope * up) / slope.hypot(1.0)
+                (across - w.radius().mm() - slope * up) / scx_num::fmath::hypot(slope, 1.0)
             })
         }
         _ => None,

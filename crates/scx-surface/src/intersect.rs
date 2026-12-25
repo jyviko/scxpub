@@ -91,7 +91,6 @@ use scx_num::vector3d::{Point3, Vec3};
 
 use crate::common::Axes;
 use crate::error::SurfaceError;
-use crate::invert::Inversion;
 use crate::nurbs_hits::{Hunt, MidFoot};
 use crate::surface::Surface;
 use scx_curve::arcs::Arcs;
