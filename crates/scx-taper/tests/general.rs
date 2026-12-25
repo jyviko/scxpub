@@ -1299,6 +1299,45 @@ fn a_line_between_a_line_and_an_ellipse_arc_tapers_at_every_slope() {
     }
 }
 
+/// PF8650, far from the origin: the [`sector`] moved by 1e6 both ways, its line along x broken in
+/// two that turn by `2^-21`. The built corner stands where the moved lines meet, to the rounding
+/// of its coordinates, and the body is the plain sector's but for the sliver under the break.
+#[test]
+fn a_sector_far_from_the_origin_tapers_to_where_its_lines_meet() {
+    let (h, t, k) = (2.0, 0.5, fmath::exp2(-21.0));
+    let o = p(999_997.499_93, 1_000_000.0);
+    let by = Vec2::new(o.x, o.y);
+    let (x, y) = (p(5.0, 0.0) + by, p(0.0, 3.0) + by);
+    let broken = p(2.5, -1.25 * k) + by;
+    let r = region(
+        vec![
+            Segment::line(o, broken),
+            Segment::line(broken, x),
+            Segment::ellipse(o, Vec2::new(5.0, 0.0), 0.6, [x, y], Sense::Forward),
+            Segment::line(y, o),
+        ],
+        vec![],
+    );
+    let (body, _) = cornered_built(&r, h, t, Corner::Tangent);
+    // the stored joint's own two directions: its coordinates round
+    let (a, c) = (broken - o, x - broken);
+    let half = 0.5 * (c.y / c.x - a.y / a.x);
+    let d = t * h;
+    let lean = 0.5 * (a.y / a.x + c.y / c.x);
+    let want = Point3::new(broken.x - d * lean, broken.y + d, h);
+    assert!(half > 0.0);
+    let nearest = body
+        .vertices()
+        .map(|v| v.point().distance(want))
+        .fold(f64::INFINITY, f64::min);
+    assert!(nearest < 1e-9, "{nearest:e}");
+    let [top, midway] = sector_areas(d);
+    let ruled = h * (15.0 * PI / 4.0 + 4.0 * midway + top) / 6.0;
+    let v = volume(&body, Point3::new(o.x + 1.0, o.y + 1.0, h / 2.0));
+    let length = ellipse_perimeter(5.0, 3.0) / 4.0;
+    assert!((v - ruled).abs() <= 1e-5 * length * h, "{v} for {ruled}");
+}
+
 /// The [`sector`] leaning out: Steiner's area at every height, its three right angles closed by
 /// planes that meet, and one arc turning a quarter.
 #[test]

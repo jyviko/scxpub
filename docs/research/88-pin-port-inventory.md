@@ -161591,11 +161591,13 @@ as written, or at the net's own knots, for one span's. One test each, run on the
   Leaning in it was refused at every slope tried from 0.1 to 0.5, leaning out at 0.3 and 0.5; so was a cubic's sector leaning in from 0.2. A circle's built at all of them.
 - **Two causes, both in the clearance (`walls_apart_cut`), not in the walls.**
   - A line at a corner of two lines had no box for its wall, since its moved end runs past its normal to the meet. It was held by its distance from the other segment alone, more than twice the
-    farthest travel. Its wall's box is now taken from its two moved ends (`meet_travel`): the section at any height lies between the piece and the like part of the straight run between them.
+    farthest travel. Its wall's box is now taken from its two moved ends as the taper stores them (`MovedLine`): the section at any height lies between the piece and the like part of the straight run between them.
   - A cut corner's two walls were proved to meet only on their seam within a cell about the joint, both sides halved together, about one direction, the joint's bisector. A curve was followed only as far as
     it kept within a quarter turn of that direction, and no way at all where the cut leaves only the part of its moved curve past there. The cell is gone. Each pair of pieces at a cut corner is now asked whether the
     path between them through the joint keeps within some open half turn (`cut_corner_ahead`), which is the test pairs on one smooth run have had all along (`chained`).
   - Tried one at a time: the box alone built 0.1 and not 0.2; the box and a cell whose sides grow apart, 0.2 and not 0.3.
+- **The ends as built.** The box was first taken from the exact meet, and the built end can stand elsewhere: `meet` solved for coordinates, and a turn of 2^-21 at 1e6 from the origin put the end 7e-5 from
+  the meet, seven zones past the box. So the clearance is given the stored points, and `meet` solves for the travel from the joint, which puts that end within its coordinates' rounding of the meet.
 - **Cost.** Pairs of pieces asked, in the ten other tests of scx-taper's `general` file that were counted: never more than before, and fewer wherever a corner is cut (594 to 234 on the lens of two ellipse arcs). A pair costs a
   line's box more, and at a cut corner the tangents' cone instead of a comparison; that was not measured in instructions. A profile of lines and arcs alone never comes here.
 - **What is built** is the ruled wall of PF1473, with its debt (`RuledCorner`), and the steeper the slope the farther it stands from the constant lean: 2.8e-5 mm at 0.01, 3.3e-3 at 0.1, 0.016 at 0.2, 0.19 at 0.5, measured on the
@@ -161610,5 +161612,6 @@ as written, or at the net's own knots, for one span's. One test each, run on the
 
   A circle's sector is ruled the same way and built at 0.5 before, at solidcore's volume. The cubic's now builds at 0.2 to 0.5 too; its volumes there were not compared with anything.
 - Tests: scx-taper `a_line_between_a_line_and_an_ellipse_arc_tapers_at_every_slope` (0.01 to 0.5, from each segment, up and down, both rules, against both integrals) and `..._leans_out_at_every_slope`
-  (against Steiner's closed form).
+  (against Steiner's closed form); `a_sector_far_from_the_origin_tapers_to_where_its_lines_meet`; in the modules `two_lines_meet_where_they_do_far_from_the_origin` and
+  `a_lines_wall_box_holds_the_ends_it_is_given`.
 - sampled: `RuledCorner` (154, pending), the existing site. retries: none. splits: none. pin-shape: none new.

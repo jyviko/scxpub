@@ -49,8 +49,8 @@ use scx_nurbs::fit::{End, interpolate};
 use scx_nurbs::{CompatibleCurves, KnotVector, NurbsCurve};
 use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
 use scx_planar::{
-    Clearance, ConicPieces, Corner, CornerCut, EllipseRun, Joint, JointPlan, LoopId, PieceCarrier,
-    PlanPiece, Region, Segment, SegmentRef, smooth_joint_moved, walls_apart_cut,
+    Clearance, ConicPieces, Corner, CornerCut, EllipseRun, Joint, JointPlan, LoopId, MovedLine,
+    PieceCarrier, PlanPiece, Region, Segment, SegmentRef, smooth_joint_moved, walls_apart_cut,
 };
 use scx_surface::{DraftWall, Fold, Plane, Procedural, ProceduralError, Surface, SurfaceError};
 
@@ -252,7 +252,9 @@ pub(super) fn solid(
     let d = b.slope * b.h_top;
     let mut reach = d.abs();
     let mut cuts = Vec::new();
-    for r in &loops {
+    let mut lines = Vec::new();
+    let ids = core::iter::once(LoopId::Outer).chain((0..region.holes().len()).map(LoopId::Hole));
+    for (in_loop, r) in ids.zip(&loops) {
         for (k, s) in r.segs.iter().enumerate() {
             let p = s.end();
             let moved = [
@@ -265,8 +267,21 @@ pub(super) fn solid(
             }
         }
         cuts.extend_from_slice(&r.cuts);
+        // each line's wall by the ends stored for it (PF8650)
+        for (k, s) in r.segs.iter().enumerate() {
+            let prev = (k + r.segs.len() - 1) % r.segs.len();
+            if let (Segment::Line { .. }, Some(&q0), Some(&q1)) =
+                (s, r.outs.get(prev), r.tops.get(k))
+            {
+                let at = SegmentRef {
+                    in_loop,
+                    segment: k,
+                };
+                lines.push(MovedLine { at, ends: [q0, q1] });
+            }
+        }
     }
-    if let Clearance::Undecided { between } = walls_apart_cut(region, d, reach, &cuts) {
+    if let Clearance::Undecided { between } = walls_apart_cut(region, d, reach, &cuts, &lines) {
         return Err(TaperError::Unsupported(TaperUnsupported::Undecided {
             between,
         }));
@@ -333,18 +348,23 @@ fn left(v: Vec2) -> Option<Vec2> {
     (l > 0.0 && l.is_finite()).then(|| Vec2::new(-v.y / l, v.x / l))
 }
 
-/// The meet of the lines through `p` along `ta` and `tc`, each moved `d` to its left.
+/// The meet of the lines through `p` along `ta` and `tc`, each moved `d` to its left. Solved for
+/// its travel from `p`, so that no product of a coordinate far from the origin is divided by the
+/// small determinant of a slight turn (PF8650: 7e-5 off at 1e6 for a turn of 5e-7).
 fn meet(p: Point2, ta: Vec2, tc: Vec2, d: f64) -> Option<Point2> {
     let (na, nc) = (left(ta)?, left(tc)?);
     let det = na.x * nc.y - na.y * nc.x;
     if det.abs() <= 1e-12 {
         return None;
     }
-    let (ra, rc) = (na.x * p.x + na.y * p.y + d, nc.x * p.x + nc.y * p.y + d);
-    Some(Point2::new(
-        (ra * nc.y - rc * na.y) / det,
-        (na.x * rc - nc.x * ra) / det,
-    ))
+    // the travel `v` has `v . na = v . nc = d`; the form whose divisor loses nothing
+    let along = na.x * nc.x + na.y * nc.y;
+    let v = if along > 0.0 {
+        (na + nc) * (d / (1.0 + along))
+    } else {
+        Vec2::new(nc.y - na.y, na.x - nc.x) * (d / det)
+    };
+    Some(p + v)
 }
 
 fn defect() -> TaperError {
@@ -1504,6 +1524,30 @@ mod tests {
             ends,
             Sense::Forward,
         )
+    }
+
+    /// Two lines that turn by `2^-21` at a joint 1e6 from the origin (PF8650): the moved lines meet
+    /// `d tan(turn / 2)` before the joint, and the stored point is there to its own rounding. It
+    /// was 7e-5 off, seven zones. A square corner and one that nearly turns back beside it.
+    #[test]
+    fn two_lines_meet_where_they_do_far_from_the_origin() {
+        let p = Point2::new(999_999.999_93, 1_000_000.0);
+        let k = fmath::exp2(-21.0);
+        // the half turn's tangent, by the turn: slight, square, and back but for 1e-3
+        for (out, half) in [
+            (Vec2::new(1.0, k), 0.5 * k),
+            (Vec2::new(0.0, 1.0), 1.0),
+            (
+                Vec2::new(-fmath::cos(1e-3), fmath::sin(1e-3)),
+                1.0 / fmath::tan(5e-4),
+            ),
+        ] {
+            for d in [1.0, -1.0] {
+                let q = meet(p, Vec2::new(1.0, 0.0), out, d).unwrap();
+                let off = q - (p + Vec2::new(-d * half, d));
+                assert!(off.length() < 1e-9, "{out:?} {d}: {off:?}");
+            }
+        }
     }
 
     /// The point of the wall's ruling at the parameter `t`, `v` out along the left normal.

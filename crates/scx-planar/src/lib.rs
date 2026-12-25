@@ -146,7 +146,7 @@ pub use error::{Degenerate, LoopId, PlanarError, SegmentRef};
 pub use fit::{FitError, FitOptions, Fitted, FittedPath, fit_path, fit_piece};
 pub use general::conic_share_lift;
 pub use general::{
-    Clearance, CornerCut, EllipseRun, one_wall_across, one_wall_over_cut, smooth_joint,
+    Clearance, CornerCut, EllipseRun, MovedLine, one_wall_across, one_wall_over_cut, smooth_joint,
     smooth_joint_moved, surely_one_curve, walls_apart, walls_apart_cut,
 };
 pub use join::{
