@@ -162529,8 +162529,9 @@ the bore. At some places of the bore wall's seam it was refused: `blend_trim` (l
   edge again); a blend past the foot of a ridge runs into the ridge, where main refused 6, 8 and 28.
 - **Something standing in an opening** (a loose chip, an arm, a wall across it) ends the choice before anything is filled (`stands_clear`), and
   the blend at each end answers as before: `pin_c28_run_out` holds those answers. Every opening that would be filled is asked, by the
-  Boolean of its own cylinder with the part, over four sizes either side of the gap (more in a sharp corner, whose rails run further). No
-  point is sampled for it; under Sample the Boolean owes its own tags. Where it does not tell, the opening is not clear.
+  Boolean of its own cylinder with the part, right through the part: along a bore nearly parallel to the edge the blend reaches far, so no
+  shorter stretch is asked. So a thing in the bore far from the blend leaves the request to its old route too. No edge point is sampled for
+  it; under Sample the Boolean owes its own tags. Where it does not tell, the opening is not clear.
 - **Concave edges too.** At a wall's foot parted by a bore the round of both pieces was refused at most sizes past the bore
   (`geom_overflows_side_edge`, `blend_corner`), or two rounds met in the bore; now it is one round.
 - **Once chosen it is the answer.** A step that gives nothing is refused as `PastPartedEdge` (`blend_past_parted_edge`); a blend too large on
@@ -162542,7 +162543,7 @@ the bore. At some places of the bore wall's seam it was refused: `blend_trim` (l
 - **PF8893.** Two such bores 2 mm apart, only the outer pieces picked: PF8589's guard already keeps the middle piece sharp; only a test is new.
 - Tests: `unpicked_past_opening::both_pieces_are_blended_past_the_bore_wherever_its_seam_lies` (volumes from the integral over the section),
   `a_round_deeper_than_the_front_is_the_plain_blocks_less_the_bore`,
-  `what_stands_in_a_bore_is_seen_in_each_that_would_be_filled`,
+  `what_stands_in_a_bore_is_seen_in_each_that_would_be_filled`, `a_chip_far_along_a_bore_that_runs_near_the_edge_is_seen`,
   `a_blend_into_a_ridge_behind_the_edge_is_the_undrilled_parts_less_the_bore`, `the_middle_piece_between_two_bores_stays_sharp`. sampled: none new. retries: none
   added; the fill's Boolean joins the bore's wall again across its seam and there takes a fallback of its own more often (`Owed::ScxRetry`; which of its sites
   was not traced).

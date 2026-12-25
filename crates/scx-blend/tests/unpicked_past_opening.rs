@@ -355,6 +355,40 @@ fn what_stands_in_a_bore_is_seen_in_each_that_would_be_filled() {
     }
 }
 
+/// A square foot along x, a bore of 0.3 through the middle of its edge along (30, 1, 1), nearly
+/// parallel to it, both pieces picked for a round of 2 (t2's review 1291M). The bore meets the
+/// round 17.6 along itself from the edge: a cube standing there, clear of the part, is seen and
+/// refused as the blend at each end refuses it. Without it, the round of the whole foot less the bore.
+#[test]
+fn a_chip_far_along_a_bore_that_runs_near_the_edge_is_seen() {
+    let foot = union(
+        &block([-40.0, -10.0, -10.0], [80.0, 10.0, 20.0]),
+        &block([-40.0, -10.0, -10.0], [80.0, 20.0, 10.0]),
+    );
+    let f = frame([-60.0, -2.0, -2.0], [30.0, 1.0, 1.0], [0.0, 1.0, -1.0]);
+    let bore = with_cx(|cx| scx_make::cylinder(&f, mm(0.3), mm(160.0), cx).unwrap().body);
+    let part = cut(&foot, &bore);
+    let q = 2.0 - 2.0_f64.sqrt();
+    let chipped = union(&part, &block([30.0 * q - 0.05, 0.54, 0.54], [0.1; 3]));
+    for proofs in MODES {
+        let whole = blended(&foot, &[[-22.0, 0.0, 0.0]], round_ask, 2.0, proofs).unwrap();
+        let truth = vol(&cut(&whole.done.body, &bore));
+        for xs in [[-22.0, 22.0], [22.0, -22.0]] {
+            let (case, picks) = (format!("{proofs:?} {xs:?}"), xs.map(|x| [x, 0.0, 0.0]));
+            match blended(&chipped, &picks, round_ask, 2.0, proofs) {
+                Err(InsertError::PastPartedEdge { .. }) => panic!("{case}: filled across the chip"),
+                Err(_) => {}
+                Ok(done) => panic!("{case}: built {}", vol(&done.done.body)),
+            }
+            let done = blended(&part, &picks, round_ask, 2.0, proofs)
+                .unwrap_or_else(|e| panic!("{case}: {e:?}"));
+            sound(&case, &done.done.body);
+            let v = vol(&done.done.body);
+            assert!((v - truth).abs() < 1e-6, "{case}: {v}, not {truth}");
+        }
+    }
+}
+
 /// Two bores 2 mm apart through the edge, only the two outer pieces picked: the short middle
 /// piece stays sharp (row PF8893; main blended it too, with no warning). Each outer piece's blend
 /// ends square at its bore, 29 - 0.602 long. Under Sample a prism that only touches the bore's

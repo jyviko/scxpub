@@ -261,9 +261,6 @@ struct PastOpening {
     /// Whether the fill is the column within both faces' material (a convex round, whose part
     /// is what lies behind both faces); else within either face's (a concave round's).
     both: bool,
-    /// The stretch of the column, along its axis, that a blend of the whole edge can reach at the
-    /// opening ([`stands_clear`], row PF8894); `None` where it is not read.
-    gap: Option<[f64; 2]>,
 }
 
 /// A step's answer: `None` where it gives nothing (the refusal stands).
@@ -844,7 +841,6 @@ fn plan_at(
             tolerance: near,
             wall,
             both: false,
-            gap: None,
         };
         if found.is_some() {
             // two floors: which opening the round runs into is not decided
@@ -998,17 +994,6 @@ fn plan_over_at(
         return None;
     }
     let beyond = end + onward * half.min(0.25 * radius);
-    // about the gap's middle, [`MARGIN`] of the blend's own extent across its section (a round
-    // in a sharp corner runs further along the faces than its radius)
-    let gap = crate::cliff::outward_at(body, s0, end)
-        .zip(crate::cliff::outward_at(body, s1, end))
-        .map(|(n0, n1)| {
-            let turn = fmath::atan2(n0.cross(n1).length(), n0.dot(n1));
-            let within = half + MARGIN * radius * fmath::tan(0.5 * turn).max(1.0);
-            let at = (end + onward * half - base).dot(axis);
-            [at - within, at + within]
-        })
-        .filter(|g| g.iter().all(|h| h.is_finite()));
     let frame = frame_square_to(base, axis)?;
     let ext = body.bounding_box()?;
     // the part's extent along the axis
@@ -1089,7 +1074,6 @@ fn plan_over_at(
         tolerance: near,
         wall,
         both,
-        gap,
     })
 }
 
@@ -1166,6 +1150,7 @@ fn plan_over(
         }
         if let Some(p) = plan_over_at(body, e, v, radius, size * FIND, size, both, cx) {
             witnessed |= p.wall == failed.1 && run.contains(&e);
+            // any end's plan on a wall spans that wall's cylinder right through the part
             if !plans.iter().any(|q| q.wall == p.wall) {
                 plans.push(p);
             }
@@ -2070,11 +2055,12 @@ enum Columns {
     Failed,
 }
 
-/// Whether nothing of `body` stands in any of the `plans`' openings where the blend can reach
-/// (`PastOpening::gap`): the opening's own cylinder there has no material in common with the
-/// part, by the Boolean, so what comes in through a face's inside is found as an edge is. A blend
-/// of the whole edge would run through what stands there (a loose chip, an arm). Where the Boolean
-/// does not tell, the opening is not clear.
+/// Whether nothing of `body` stands in any of the `plans`' openings: each opening's own cylinder,
+/// over its whole planned length (past the part's box, `PastOpening::levels`), has no material in
+/// common with the part, by the Boolean, so what comes in through a face's inside is found as an
+/// edge is. A blend of the whole edge would run through what stands there (a loose chip, an arm),
+/// and along a bore nearly parallel to the edge it reaches far, so no shorter stretch is asked.
+/// Where the Boolean does not tell, the opening is not clear.
 ///
 /// # Errors
 ///
@@ -2085,9 +2071,8 @@ fn stands_clear(
     m: &mut Meter,
     cx: &mut Cx<'_>,
 ) -> Result<bool, InsertError> {
-    let mut empty = |p: &PastOpening, levels| -> Step<bool> {
-        let outer = p.profile.outer().segments().to_vec();
-        let Some(col) = m.prism(&p.frame, outer, Vec::new(), levels, cx)? else {
+    let mut empty = |p: &PastOpening| -> Step<bool> {
+        let Some(col) = column(p, m, cx)? else {
             return Ok(None);
         };
         // perf: PF8894: one Boolean per opening, on this route only
@@ -2095,10 +2080,7 @@ fn stands_clear(
         Ok(meet.map(|x| x.body.faces().len() == 0))
     };
     for p in plans {
-        let Some(levels) = p.gap else {
-            return Ok(false);
-        };
-        match empty(p, levels) {
+        match empty(p) {
             Ok(Some(true)) => {}
             Err(e) if stops(e.kind()) => return Err(e),
             Ok(_) | Err(_) => return Ok(false),
