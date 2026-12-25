@@ -91,6 +91,7 @@ use scx_num::vector3d::{Point3, Vec3};
 
 use crate::common::Axes;
 use crate::error::SurfaceError;
+use crate::invert::Inversion;
 use crate::nurbs_hits::{Hunt, MidFoot};
 use crate::surface::Surface;
 use scx_curve::arcs::Arcs;
@@ -202,6 +203,121 @@ pub fn intersect_curve(
     intersect_curve_apart(c, ce, s, se, res, [false; 2], budget, stop)
 }
 
+/// The hits of a circle coaxial with the cone `s`, or a line in a plane through its axis,
+/// that stands off it by a gap past `res`, `None` for any other pair or one within `res` (left to
+/// the general reading). The gap is measured square to the wall, the difference of the radii at a
+/// height times the cosine of the half angle, as two coaxial cones are told apart (D138, PF8382;
+/// PF5236 read the difference of the radii): a rim or ruling of one is read against the other by
+/// the same gap, so while the cones are two it is not read lying on the other. Such a circle keeps
+/// its gap all round and meets the cone nowhere; such a line meets it only where its radius crosses
+/// the cone's (a ruling through the shared apex, there), each crossing in closed form.
+fn off_coaxial_cone(
+    c: &Curve,
+    ce: &Extent1d,
+    s: &Surface,
+    se: &Extent2d,
+    res: Resolution,
+) -> Option<Vec<CurveSurfaceHit>> {
+    let Surface::Cone(n) = s else {
+        return None;
+    };
+    // The height `v` runs along the frame's z turned by the cone's sense (`Axes::new`).
+    let (o, z): (Point3, Vec3) = (n.frame().origin(), *n.frame().z() * n.sense().sign());
+    let (r, k) = (n.radius().mm(), n.slope());
+    let tol = res.zone().mm();
+    // A gap of the radii over this stands `res` square to the wall.
+    let lean = fmath::hypot(1.0, k);
+    match c {
+        Curve::Circle(q) => {
+            let off = q.frame().origin() - o;
+            let size = [q.frame().origin(), o]
+                .iter()
+                .flat_map(|p| [p.x, p.y, p.z])
+                .fold(0.0_f64, |m, x| m.max(x.abs()))
+                + q.radius().mm()
+                + r;
+            let rounding = scx_num::tol::rounding_of_copies(size).mm();
+            let h = off.dot(z);
+            if z.cross(*q.frame().z()).length() > 1e-12 || (off - z * h).length() > rounding {
+                return None;
+            }
+            let gap = (q.radius().mm() - (r + k * h).abs()).abs();
+            (gap > tol * lean + rounding).then(Vec::new)
+        }
+        Curve::Line(l) => {
+            let (a, b) = (l.point(ce.min()), l.point(ce.max()));
+            let size = [a, b, o]
+                .iter()
+                .flat_map(|p| [p.x, p.y, p.z])
+                .fold(0.0_f64, |m, x| m.max(x.abs()))
+                + r;
+            let rounding = scx_num::tol::rounding_of_copies(size).mm();
+            let (ha, hb) = ((a - o).dot(z), (b - o).dot(z));
+            let (ra, rb) = ((a - o) - z * ha, (b - o) - z * hb);
+            // In a plane through the axis: the two radial vectors are parallel (or one is on
+            // the axis); `e` the half-plane's direction, the radii signed along it.
+            let e = if ra.length() >= rb.length() { ra } else { rb };
+            let e = e.normalized()?;
+            let e: Vec3 = *e;
+            if ra.cross(e).length() > rounding || rb.cross(e).length() > rounding {
+                return None;
+            }
+            let (sa, sb) = (ra.dot(e), rb.dot(e));
+            let (ca, cb) = (r + k * ha, r + k * hb);
+            // Either nappe: the cone's section in the plane is the two lines `s = +-rc`.
+            let within = |sign: f64| {
+                (sa - sign * ca).abs() <= tol * lean + rounding
+                    && (sb - sign * cb).abs() <= tol * lean + rounding
+            };
+            if within(1.0) || within(-1.0) {
+                return None;
+            }
+            let mut hits: Vec<CurveSurfaceHit> = Vec::new();
+            for sign in [1.0, -1.0] {
+                // `sa - sign ca` to `sb - sign cb`, linear in the parameter: its root.
+                let (ga, gb) = (sa - sign * ca, sb - sign * cb);
+                if ga == gb || ga.signum() == gb.signum() && ga != 0.0 && gb != 0.0 {
+                    continue;
+                }
+                let f = ga / (ga - gb);
+                let t = ce.min() + f * (ce.max() - ce.min());
+                // Only an end of the line at the cone's apex (a ruling of a coaxial cone
+                // through the shared apex) is placed here. Any other crossing, inside the line
+                // or at an end on the cone's rim or wall, is left to the general reading,
+                // which places it against the face's extent and classifies it.
+                let at_end = (l.point(ce.min()).distance(l.point(t)))
+                    .min(l.point(ce.max()).distance(l.point(t)))
+                    <= tol;
+                let at_apex = (r + k * (ha + f * (hb - ha))).abs() <= tol + rounding;
+                if !(at_end && at_apex) {
+                    return None;
+                }
+                let point = l.point(t);
+                if hits.iter().any(|h| match h {
+                    CurveSurfaceHit::Point { point: p, .. } => p.distance(point) <= tol,
+                    CurveSurfaceHit::Overlap { .. } => false,
+                }) {
+                    continue;
+                }
+                // A crossing off the surface's extent is no hit of it.
+                let Inversion::Inside(foot) = n.invert(point, Some(se)) else {
+                    continue;
+                };
+                let uv = foot.at;
+                hits.push(CurveSurfaceHit::Point {
+                    t,
+                    uv,
+                    point,
+                    contact: Contact::Crossing,
+                });
+            }
+            hits.sort_by(|x, y| x.order_t().total_cmp(&y.order_t()));
+            Some(hits)
+        }
+        _ => None,
+    }
+}
+
 /// [`intersect_curve`] where the caller knows that an end of the extent (`apart[0]` its
 /// start, `apart[1]` its end) is apart from the surface though within `tol` of it: a sphere's
 /// pole in the band of a shallow crossing, the sphere crossing the surface beyond the
@@ -231,6 +347,9 @@ pub fn intersect_curve_apart(
 ) -> Result<Vec<CurveSurfaceHit>, SurfaceError> {
     if let Surface::Nurbs(n) = s {
         return crate::nurbs_hits::intersect(c, ce, s, n, se, res, budget, stop);
+    }
+    if let Some(hits) = off_coaxial_cone(c, ce, s, se, res) {
+        return Ok(hits);
     }
     if let Surface::Procedural(q) = s
         && let Some(x) = across_axis::AcrossAxis::of(c, q, res)

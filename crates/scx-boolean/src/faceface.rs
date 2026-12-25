@@ -1695,7 +1695,7 @@ fn line_on_line(
 }
 
 /// A round piece whose ends are at points the merge holds on one round edge `e` of one of its
-/// faces runs along `e`, with no sampling, where every point of it is within the merge's own
+/// faces, a cone's rim, runs along `e`, with no sampling, where every point of it is within the merge's own
 /// hold of the ends of a point of `e` ([`line_on_line`] for circles, PF8382: a cone's rim beside
 /// the rim of the cone it is one place with, up to `sqrt(2)` of the resolution across the flat
 /// face both end at, where the strip of wall between the rims is under it). A curve may bow away
@@ -1730,7 +1730,12 @@ fn ring_on_ring(
                 else {
                     return false;
                 };
-                held_on(ops, p, of.side, e.id())
+                // A cone's rim: only there are ends held past the reach by the strip between rims.
+                let body = ops.of(of.side);
+                e.fins()
+                    .filter_map(|fin| body.face(fin.face))
+                    .any(|f| matches!(f.surface(), Surface::Cone(_)))
+                    && held_on(ops, p, of.side, e.id())
                     && held_on(ops, q, of.side, e.id())
                     && foot_map_monotone(a, b)
                     && circles_apart(a, b) <= hold

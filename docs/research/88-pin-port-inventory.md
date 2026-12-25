@@ -161561,12 +161561,13 @@ as written, or at the net's own knots, for one span's. One test each, run on the
 - The cut of a leaning wall exactly the resolution thick is a row of its own.
 - **Cones (D138: one rule, square to the wall).** Coaxial cones follow the planes; this replaces PF5236's radii gap, which was the pin's.
   - Two are one place where the difference of their radii times the cosine of the half angle, the larger cosine for unequal slopes, is within the
-    tolerance at both ends of the shared heights (`coaxial::lines`). `off_cone_by_radii` and `off_cone_ruling` read the radii and are gone.
+    tolerance at both ends of the shared heights (`coaxial::lines`). A rim or ruling against the other cone reads the same measure
+    (`off_coaxial_cone`, was `off_cone_by_radii`); `off_cone_ruling` could decide nothing square to the wall and is gone.
   - `points::rests_on_rim` takes a round rim: the strip and the gap are read in the half-plane of the axis through the corner.
     Where both cones' material is on one side (a cut's wall, an intersection) the strip does not count, up to twice the reach, as flat corners join.
   - `points::ruling_over_rim`: a cone's seam meets the other wall's rim, though it leaves the level face past the reach from it.
   - A seam's crossing at its own joined corner is that corner: no edge piece is recorded as shortened there.
-  - `faceface::ring_on_ring`: a round piece whose ends the merge holds on one round edge runs along it, as `line_on_line` does for a straight one.
+  - `faceface::ring_on_ring`: a round piece whose ends the merge holds on one cone rim runs along it, as `line_on_line` does for a straight one.
     The whole distance between the circles is bounded, as a curve can bow away between its ends.
   - A cone wall from 0.71 (at 45 degrees) to 1.0 of the resolution thick is gone, where it was built before. A cone united with one a hair taller
     is the taller one only where their walls part past the resolution square to them.

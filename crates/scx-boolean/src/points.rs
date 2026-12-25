@@ -2070,15 +2070,23 @@ fn shortened_in<'c>(ops: Operands<'_>, group: impl Iterator<Item = &'c Contact>)
         }
     };
     let group: Vec<&Contact> = group.collect();
-    // PF8382: the vertices two closed walls' corners were joined at past any contact's reach
+    // PF8382: the vertices two cone walls' corners were joined at past any contact's reach
     // ([`coincident_corners`]), each with its point. An edge that crosses at its own such end
     // crosses there as that corner: the piece from it to another crossing here is of the gap
     // between the walls, whose film records it where one is removed.
+    let on_a_cone = |side: Side, v: VertexId| {
+        let body = ops.of(side);
+        body.vertex(v).is_some_and(|v| {
+            (v.edges().flat_map(scx_brep::Edge::fins)).any(|fin| {
+                (body.face(fin.face)).is_some_and(|f| matches!(f.surface(), Surface::Cone(_)))
+            })
+        })
+    };
     let corners: Vec<(Side, VertexId, Point3)> = (group.iter())
         .filter(|c| !c.banded && c.members[0].point.distance(c.members[1].point) > c.reach)
         .flat_map(|c| Side::BOTH.map(|side| (side, member(c, side))))
         .filter_map(|(side, m)| match m.on {
-            On::Vertex(v) => Some((side, v, m.point)),
+            On::Vertex(v) if on_a_cone(side, v) => Some((side, v, m.point)),
             _ => None,
         })
         .collect();
@@ -2600,7 +2608,8 @@ fn rests_on_rim(
     }
     // At the rim's own end (two cones whose seams are in line) the two are corners of one place.
     let rounding = scx_num::tol::rounding_of_copies(ops.size()).mm();
-    let at_end = (ed.ends().into_iter())
+    let round = matches!(curve, Curve::Circle(_));
+    let at_end = (ed.ends().into_iter().filter(|_| round))
         .find(|&u| (other.vertex(u)).is_some_and(|u| u.point().distance(foot) <= rounding));
     Some(Contact::of(
         side,
