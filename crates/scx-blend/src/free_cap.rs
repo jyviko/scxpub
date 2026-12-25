@@ -1628,12 +1628,13 @@ fn tangent_class(
         return Ok(Ledge::Not);
     }
     // past a split support the flat end stands only on a level nose, `F` itself square to the edge
-    // at the vertex: a log's side edge is level too, and its flat end was a wrong one (t2 1283Q)
+    // at the vertex as [`class_along`] asks it: a log's side edge is level too, and its flat end was
+    // a wrong one however near to square the log meets the wall (t2 1283Q, 1288V)
     if chamfer && split && level {
         let Some(n) = tangent_outward_by(body, end, v, None, budget, stop)? else {
             return Ok(Ledge::Open(end));
         };
-        if n.cross(out).length() <= corner::PIN_TANGENCY_SIN {
+        if n.cross(out).length() <= corner::FLUSH {
             return Ok(Ledge::Not);
         }
     }
