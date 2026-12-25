@@ -1355,7 +1355,7 @@ pt/pt-8bf500d6f18466e7#0 held (kept 1 faces)
 pt/pt-8c2a5c742f6370f4#0 held faces 10->11 edges 19->22
 pt/pt-8c31fd5aa11e3ac8#0 refuses blend_bands_cross
 pt/pt-8cace4039a399a26#0 refuses blend_rail_at_seam
-pt/pt-8d024e2f5657e09f#0 held
+pt/pt-8d024e2f5657e09f#0 held faces 21->22 edges 49->54
 pt/pt-8d2b4ab9148ffae9#0 held
 pt/pt-8d47ecfd8f612c0f#0 held
 pt/pt-8d4cd735be913f3f#0 refuses blend_mitre
