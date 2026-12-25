@@ -198,11 +198,11 @@ fn a_balls_corners_are_one_ball_from_the_exact_size_up() {
     }
 }
 
-/// Short of that size by `d`, the balls at the patch's corners stand `sqrt(6) d` apart. Up to twice
+/// Short of that size by `d`, the centres of the balls at the patch's corners stand `sqrt(6) d` apart. Up to twice
 /// the resolution, 1e-5 mm, two vertices there are one, and the patch is left out with a record that holds the
 /// volume moved; farther apart it is there, and the body goes on from one to the other.
 #[test]
-fn a_balls_patch_is_left_out_where_its_corners_are_one_vertex() {
+fn a_balls_patch_is_left_out_where_its_balls_are_one_vertex_apart() {
     // the first size kept, `one * 1.001`, takes minutes to build: `corner_face`'s own test reads it
     let one = 2e-5 / 6f64.sqrt();
     for (d, left) in [

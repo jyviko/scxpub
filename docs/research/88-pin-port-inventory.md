@@ -161561,7 +161561,7 @@ as written, or at the net's own knots, for one span's. One test each, run on the
 
 ## PF8547 as built (2026-12-24): a corner face its rounds use up whole
 
-A cube cut by a centred ball, every edge rounded at `s`: from `R = s + sqrt(3) (10 - s)` up the balls at the ball patch's corners are one, the patch is a point or gone, and
+A cube cut by a centred ball, every edge rounded at `s`: from `R = s + sqrt(3) (10 - s)` up the balls that rest at the ball patch's corners are one, the patch is a point or gone, and
 the corner step refused it (`blend_corner_solve`, `blend_finish`, `blend_too_large`). Beyond the pin, which refuses the same sizes (docs/12 `pin-rounds-that-use-up-a-corner-face-refused`).
 
 - Rule (`scx-blend/src/corner_face.rs`). Every convex edge of a corner rounded at `r` leaves what a ball of radius `r` inside the part reaches. With the face `P` taken off and its
@@ -161570,8 +161570,11 @@ the corner step refused it (`blend_corner_solve`, `blend_finish`, `blend_too_lar
   a net proved one where the operation promotes nets.
 - Build: `P` deleted (`scx_local::delete_faces`), the picks of its edges gone with it, the blend of the rest. Reported `FeatureRemoved { Rounded }`, bound 0. It is the flat corner's rule
   (PF3962) at a vertex; the space between `P` and the vertex is checked clear by the same `Sliver`.
-- Just short of that size the three balls stand apart. Up to twice the resolution (2e-5 mm) apart, the distance within which the draft makes two vertices one, the patch is left out as
-  `FeatureRemoved { Collapsed }` with a bound on the volume moved, `2 pi r^2` times the farthest ball's shift. Before, those sizes failed (`blend_finish`, `blend_pinched`); wider ones build with the patch as before.
+- Shown by enclosures (`Ivl`, from the face's first vertex, so a far origin costs nothing): the least depth of the ball's centre and of the centres at the three edges' middles is at least `r`,
+  a promoted net's deviation taken off. The centres that deep are a convex set, so the hull of those four is in it; no more of the cone is claimed. At the double nearest the exact size
+  (16.588457268119896) the enclosure holds both sides: it is taken by the next rule, as `Collapsed` with a bound of the enclosure's own width (under 1e-10 mm^3), not as `Rounded`.
+- Just short of that size the three balls stand apart. While their centres are up to twice the resolution (2e-5 mm) apart, the distance within which the draft makes two vertices one, the patch is left out as
+  `FeatureRemoved { Collapsed }` with a bound on the volume moved, `2 pi r^2` times the farthest ball's shift. The limit is on the centres: the patch's corners, the feet, are farther apart by `R / (R - r)`. Before, those sizes failed (`blend_finish`, `blend_pinched`); wider ones build with the patch as before.
 - Not taken: other than three edges, a curved side, a scooped face, unequal radii, corner styles, setbacks and turn rules, another face in the space. The refusals stand.
 - With geometry promotion off a net `P` is not read, as at the ring rounds (PF6508), so the lab's twin `corner_ball_nurbs` stays refused (row PF8608); with it on the nets build the same body.
 - Chamfers are not covered: a chamfer is set back along each face and is no ball's reach, so the arcs' own chamfers take more than the sharp corner's and the body is another one.
