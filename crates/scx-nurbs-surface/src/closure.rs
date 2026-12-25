@@ -857,6 +857,14 @@ impl NurbsSurface<3> {
         self.closed_length(axis).is_some()
     }
 
+    /// Whether the surface [`closes`](Self::closes) along `axis` with no crease at the cut
+    /// ([`NurbsSurface::with_smooth_periods`]' reading), whatever period it records: past
+    /// either end it goes on as its own other end.
+    #[must_use]
+    pub fn closes_smoothly(&self, axis: ParamAxis) -> bool {
+        self.closes(axis) && self.smooth_at_cut(axis)
+    }
+
     /// The surface with its period in each direction [`NurbsSurface::with_period`] proves
     /// one in, and in no other: a surface closed in neither is returned as it was.
     #[must_use]

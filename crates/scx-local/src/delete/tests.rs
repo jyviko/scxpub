@@ -340,6 +340,35 @@ fn a_cylinder_along_an_axis_is_held_in_world_coordinates_whatever_its_seam() {
     assert!(!Held::of(&b, &[side]).is_world());
 }
 
+/// A turned cylinder's side held as a net gives the frame of its axis, and one along a world axis
+/// the world's, as the cylinder itself does; so does a turned block's flat net (row PF7739).
+#[test]
+fn a_net_of_a_cylinder_or_a_plane_gives_the_frame_it_would() {
+    let nets = |b: &Brep| scx_bodyq::nurbs_twin(b, &[]).unwrap().body;
+    // A point 5 along `z`: the frame's image of it lies on one of its axes.
+    let on_axis = |held: &Held, z: Vec3| {
+        let p = held.vec(z * 5.0);
+        let far = p.x.abs().max(p.y.abs()).max(p.z.abs());
+        (far - 5.0).abs() < 1e-9
+    };
+    let s = core::f64::consts::FRAC_1_SQRT_2;
+    let lean = Vec3::new(s, s, 0.0);
+    let b = nets(&cylinder_side(lean, Vec3::new(0.0, 0.0, 1.0)));
+    let all: Vec<_> = b.faces().map(Face::id).collect();
+    let held = Held::of(&b, &all);
+    assert!(!held.is_world() && on_axis(&held, lean));
+    let up = nets(&cylinder_side(
+        Vec3::new(0.0, 0.0, 1.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    ));
+    let all: Vec<_> = up.faces().map(Face::id).collect();
+    assert!(Held::of(&up, &all).is_world());
+    let b = nets(&turned_block(core::f64::consts::FRAC_PI_4));
+    let top: Vec<_> = b.faces().map(Face::id).take(1).collect();
+    let held = Held::of(&b, &top);
+    assert!(!held.is_world() && on_axis(&held, Vec3::new(0.0, 0.0, 1.0)));
+}
+
 fn about(o: [f64; 3], z: Vec3) -> Frame {
     let x = if z.x == 0.0 && z.y == 0.0 {
         Vec3::new(1.0, 0.0, 0.0)
