@@ -6195,7 +6195,7 @@ fn close_rim_gaps(
     form: &Implicit,
     ne: &Extent2d,
     chains: &[Chain],
-    spans: &mut Vec<(Extent2d, RimSpan, f64)>,
+    spans: &mut Vec<(Extent2d, RimSpan, [f64; 2])>,
     tol: f64,
 ) {
     // A span as its side, the side's fixed parameter and its ends along the side.
@@ -6261,7 +6261,7 @@ fn close_rim_gaps(
             if between {
                 continue;
             }
-            if let Some((uv, strip, sign, d2)) = stretch_strip(
+            if let Some((uv, strip, sign, bends)) = stretch_strip(
                 ns,
                 form,
                 ne,
@@ -6275,7 +6275,7 @@ fn close_rim_gaps(
                     strip,
                     sign,
                 };
-                added.push((uv, span, d2));
+                added.push((uv, span, bends));
             }
         }
     }
@@ -6292,7 +6292,7 @@ fn stretch_strip(
     (edge, fixed): (usize, f64),
     [a, b]: [f64; 2],
     tol: f64,
-) -> Option<(Extent2d, f64, i8, f64)> {
+) -> Option<(Extent2d, f64, i8, [f64; 2])> {
     let over = |depth: f64| match edge {
         0 => Extent2d::from_bounds(fixed, a, (fixed + depth).min(ne.x_max()), b),
         1 => Extent2d::from_bounds((fixed - depth).max(ne.x_min()), a, fixed, b),
@@ -6310,14 +6310,15 @@ fn stretch_strip(
     .length();
     let uv = over(tol / across)?;
     let g = form.field(&Net::of(ns, &uv)?)?;
-    let (_, j, d2) = cell_bounds(ns, &uv)?;
+    let (cell, j, d2) = cell_bounds(ns, &uv)?;
     let (len, jac) = if edge < 2 {
         (uv.x_length(), *j.first()?)
     } else {
         (uv.y_length(), *j.get(1)?)
     };
     let (strip, sign) = strip_off(&g, edge, Ivl::from(len) * Ivl::from(jac))?;
-    (strip <= 0.125 * tol).then_some((uv, strip, sign, d2))
+    let bend = edge_bend(&cell, &uv, edge).unwrap_or(d2).min(d2);
+    (strip <= 0.125 * tol).then_some((uv, strip, sign, [d2, bend]))
 }
 
 /// The loose ends of `chains`, in the net side's uv.

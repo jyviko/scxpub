@@ -1495,14 +1495,7 @@ impl Pair<'_> {
         let tol = self.tol;
         let mut survey =
             Survey::new(a, ae, b, be, self.acc, self.res, budget, stop).map_err(Cut::End)?;
-        let seeds: Vec<Seed> = starts
-            .iter()
-            .map(|p| {
-                let (surface, side) = p.on;
-                Seed::found(p.point, p.uv, Site::Edge { surface, side })
-            })
-            .collect();
-        let traced = self.marched(&survey, stretches, &seeds, budget, stop)?;
+        let traced = self.marched(&survey, stretches, starts, budget, stop)?;
         let lines: Vec<(Curve, Extent1d)> = traced
             .branches
             .iter()
