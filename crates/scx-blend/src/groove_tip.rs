@@ -90,7 +90,7 @@ use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_planar::{Region, Segment};
 use scx_ssi::SsiError;
 use scx_surface::blend::{Blend, Section, Side, Support};
-use scx_surface::{Surface, pcurve_of};
+use scx_surface::{Surface, SurfaceError, pcurve_of};
 
 use crate::carry_on::{own, stopped, stops};
 use crate::insert::{Blended, InsertError, MadeFace};
@@ -122,6 +122,8 @@ pub enum GrooveTipError {
     /// On the host cut by one wall alone, not exactly one loop of the wall runs through the
     /// groove's rim, or (with its cause) whether one does was not decided.
     RimLoop(Option<CurveError>),
+    /// The host's point nearest the wall's whole rim was not found on its net (row `PF7393`).
+    HostFoot(SurfaceError),
     /// The part runs out through the sides of the slab one wall is cut by: the host comes back
     /// beside the wall's whole rim (row `PF7095`).
     SlabSide,
@@ -158,6 +160,7 @@ impl GrooveTipError {
             Self::Boolean(e) => e.kind(),
             Self::Check(e) => e.kind(),
             Self::RimLoop(Some(e)) => e.kind(),
+            Self::HostFoot(e) => e.kind(),
             Self::LeavesNone | Self::NoConeFace | Self::Definition => ErrorKind::Defect,
             Self::RimLoop(None)
             | Self::SlabSide
@@ -185,6 +188,7 @@ impl core::fmt::Display for GrooveTipError {
                 )
             }
             Self::RimLoop(Some(e)) => write!(f, "the rim's loop is not found: {e}"),
+            Self::HostFoot(e) => write!(f, "the host is not read along the rim: {e}"),
             Self::SlabSide => write!(f, "the part runs out beside one wall's whole rim"),
             Self::WallNet => write!(f, "a wall's net does not run on as far as its cut"),
             Self::NotHeld => write!(f, "a wall's whole rim is not chamfered at one distance"),
@@ -207,6 +211,7 @@ impl Located for GrooveTipError {
             Self::Unresolved { at } => at.map_or_else(Vec::new, |p| p.loci()),
             Self::Check(_)
             | Self::RimLoop(_)
+            | Self::HostFoot(_)
             | Self::SlabSide
             | Self::WallNet
             | Self::NotHeld
@@ -773,6 +778,7 @@ fn refused(cause: GrooveTipError, vertex: VertexId, cx: &Cx<'_>) -> InsertError 
         GrooveTipError::Boolean(e) => Some(e.kind()),
         GrooveTipError::Check(e) => Some(e.kind()),
         GrooveTipError::RimLoop(Some(e)) => Some(e.kind()),
+        GrooveTipError::HostFoot(e) => Some(e.kind()),
         _ => None,
     };
     if let Some(k) = kind

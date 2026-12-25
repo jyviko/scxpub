@@ -1154,7 +1154,7 @@ fn wall_on_net(
 ///
 /// # Errors
 ///
-/// The search's on a net, [`GrooveTipError::RimLoop`].
+/// The search's on a net, [`GrooveTipError::HostFoot`].
 fn off_host(
     host: &Surface,
     p: Point3,
@@ -1177,7 +1177,7 @@ fn off_host(
         Surface::Nurbs(_) => {
             let near = host
                 .invert(p, None, None, budget, stop)
-                .map_err(|e| GrooveTipError::RimLoop(Some(e)))?;
+                .map_err(GrooveTipError::HostFoot)?;
             let n = host.normal(near.foot().at, [Approach::Above; 2]);
             return Ok(n.map(Vec3::from));
         }
@@ -1517,14 +1517,19 @@ mod tests {
     fn wall(ring: &Brep, at: Point3, axis: Vec3, root: Vec3, on_rim: Point3) -> Wall {
         let host = surface(ring);
         let mut budget = Budget::unlimited();
+        let face = ring.faces().next().unwrap().id();
         with_cx(|cx| {
+            let away = half_space(at, -axis, 120.0, &mut budget, cx).unwrap();
+            // the wall is a plane: no face of the ring is asked for its net
+            let cut = WallCut::new(ring, face, away, (at, axis), 120.0, cx)
+                .unwrap()
+                .0;
             Wall::read(
-                ring,
+                (face, &cut),
                 &host,
                 (at, axis),
                 (root, -Vec3::Z),
                 (on_rim, 1e-6),
-                120.0,
                 &mut budget,
                 cx,
             )
