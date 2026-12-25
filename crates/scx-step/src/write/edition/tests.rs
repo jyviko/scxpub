@@ -3,6 +3,8 @@
 //! every PMI record there is, so the tests say themselves which edition a record needs, and run
 //! the whole write with that ([`write_with`]).
 
+use std::collections::BTreeMap;
+
 use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings};
 use scx_brep::{Brep, Document};
 use scx_num::budget::Stop;
@@ -136,7 +138,7 @@ fn written(
     let (doc, settings, stop) = (Document::default(), Settings::new(), Stop::new());
     let mut scratch = Scratch::default();
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-    write_with(parts, 0, opts, first, &mut cx).map_err(Box::new)
+    write_with(parts, 0, &BTreeMap::new(), opts, first, &mut cx).map_err(Box::new)
 }
 
 fn part(b: &Brep, pmi: Pmi<On>) -> [Part<'_>; 1] {

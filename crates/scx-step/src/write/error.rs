@@ -328,6 +328,13 @@ pub enum WriteError {
     },
     /// The exchange structure refused an instance.
     Exchange(Box<P21Error>),
+    /// The name of a file of [`write_files`](crate::write::write_files) is missing, is another
+    /// file's too, or is no plain path below the structure file's folder
+    /// ([`Location::Marked`](crate::external::Location::Marked)).
+    FileName {
+        /// The part whose file it is; `None` for the structure file.
+        part: Option<usize>,
+    },
     /// A part's semantic PMI does not write, and the options leave nothing out
     /// ([`OnUnwritable::Refuse`](crate::write::OnUnwritable::Refuse)): there is no file.
     Pmi {
@@ -376,9 +383,11 @@ impl WriteError {
     #[must_use]
     pub fn kind(&self) -> ErrorKind {
         match self {
-            Self::Nothing | Self::BadReference { .. } | Self::Recursive | Self::Pmi { .. } => {
-                ErrorKind::Refused
-            }
+            Self::Nothing
+            | Self::BadReference { .. }
+            | Self::Recursive
+            | Self::FileName { .. }
+            | Self::Pmi { .. } => ErrorKind::Refused,
             Self::Body { cause, .. } => cause.kind(),
             Self::Exchange(e) => e.kind(),
         }
@@ -391,6 +400,7 @@ impl WriteError {
             Self::Nothing => "step_write_nothing",
             Self::BadReference { .. } => "step_write_bad_reference",
             Self::Recursive => "step_write_recursive",
+            Self::FileName { .. } => "step_write_file_name",
             Self::Body { cause, .. } => cause.name(),
             Self::Exchange(e) => e.name(),
             Self::Pmi { cause, .. } => cause.name(),
@@ -457,6 +467,13 @@ impl fmt::Display for WriteError {
             Self::Nothing => f.write_str("nothing to write"),
             Self::BadReference { part } => write!(f, "part {part} has a child that is not a part"),
             Self::Recursive => f.write_str("the part tree contains a part inside itself"),
+            Self::FileName { part } => {
+                match part {
+                    Some(part) => write!(f, "the file name of part {part}")?,
+                    None => f.write_str("the structure file's name")?,
+                }
+                f.write_str(" is missing, not the only one, or leads out of the folder")
+            }
             Self::Body { part, body, cause } => {
                 write!(f, "body {body} of part {part}: {cause}")
             }
@@ -552,9 +569,11 @@ impl scx_brep::Located for WriteError {
         match self {
             Self::Body { cause, .. } => cause.loci(),
             Self::Pmi { cause, .. } => cause.loci(),
-            Self::Nothing | Self::BadReference { .. } | Self::Recursive | Self::Exchange(..) => {
-                Vec::new()
-            }
+            Self::Nothing
+            | Self::BadReference { .. }
+            | Self::Recursive
+            | Self::FileName { .. }
+            | Self::Exchange(..) => Vec::new(),
         }
     }
 }

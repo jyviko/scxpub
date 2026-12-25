@@ -878,7 +878,7 @@ impl Walk<'_> {
 /// range or loses an axis (scales whose product overflows, or underflows to nothing), so
 /// that one placement is not placed and the rest of the file still is (PF3203). Each map
 /// alone is regular; only their product is not.
-fn composed(outer: &Affine, inner: &Affine, entity: u64) -> World {
+pub(crate) fn composed(outer: &Affine, inner: &Affine, entity: u64) -> World {
     let map = *outer * *inner;
     let regular = map.is_finite()
         && [map.x_axis(), map.y_axis(), map.z_axis()]

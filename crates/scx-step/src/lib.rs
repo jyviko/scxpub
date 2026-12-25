@@ -39,6 +39,8 @@
 //!
 //! - **External files** ([`external`]) are the files a part of the structure is defined by
 //!   elsewhere, as text: the kernel opens none of them.
+//!   [`external::join`] puts files the caller has read into one assembly, and
+//!   [`write::write_files`] writes an assembly that way.
 //!
 //! `scx-step` never heals. The raises the build makes to enclosed gaps are recorded
 //! ([`ImportReport::raised`]); gap closing is `scx-stitch`'s and is requested with

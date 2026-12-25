@@ -163276,3 +163276,17 @@ Not a port: scx's own, by maxwxyz.
 - Not read: the REFERENCE section of an edition 3 file, and a document tied to a shape alone. Invisible characters and those that turn the
   direction of writing are not marked, which the module's documentation says.
 - Tests: `external_files`, `unused` and `write` in `scx-step`.
+
+## PF8668 as built (2026-12-25): STEP files joined into one assembly, and written so (PR #464, #430)
+
+Not a port: scx's own, by maxwxyz.
+- **Joining.** `external::join` puts trees the caller has read into one assembly, each read in its own unit. Files that name each other, a
+  file not read, more than 32 levels over all files, 100 000 instances or 10 000 bodies: left out and said once a part, the rest kept. Names
+  are compared as text, only with those the caller gives; nothing is opened.
+- **Writing.** `write::write_files` gives a structure file and one file per part with bodies, as text. A fault in any part refuses them all.
+- **Ours.** A file joined to a part that says another one, not read, is its shape: `JoinWarning::NotTheShape`. A second file read for a part
+  with the same claim: `JoinWarning::AlsoRead`. Both went unsaid. `write::plan_files` says before a write what each file leaves out and its
+  edition (#436, decisions 3 and 4); each file takes the lowest edition that holds what is in it.
+- **Limits.** A structure file states no validation values for the whole assembly. Names that differ only in the way an accent is encoded
+  count as two.
+- Tests: `external_join` in `scx-step` writes, reads back and joins: volumes in closed form, places, colour, layer, material and PMI.
