@@ -172,6 +172,32 @@ impl Readings {
         .reading())
     }
 
+    /// The ball or the torus `face`, a NURBS face, is, and how far off it the net may be, in mm.
+    /// `None` for any other face, and where the operation promotes no geometry (row `PF6194`).
+    ///
+    /// # Errors
+    ///
+    /// [`read`]'s.
+    pub(crate) fn turned(
+        &mut self,
+        ops: Operands<'_>,
+        side: Side,
+        face: Face<'_>,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<(Surface, f64)>, BooleanError> {
+        if let Some((k, gap)) = self.ball(ops, side, face, budget, stop)? {
+            return Ok(Some((Surface::Sphere(k), gap)));
+        }
+        if self.1 == Balls::Unread {
+            return Ok(None);
+        }
+        Ok(self
+            .of(ops, side, face, budget, stop)?
+            .filter(|r| matches!(r.surface, Surface::Torus(_)))
+            .map(|r| (r.surface.clone(), r.gap)))
+    }
+
     /// The ball `face`, a NURBS face, is, and how far off it the net may be, in mm. `None` for any
     /// other face, and where the operation promotes no geometry (row `PF6194`).
     ///

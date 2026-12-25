@@ -82,7 +82,7 @@ use scx_surface::{
     curve_surface_end_gaps, curve_surface_gap, one_period, read_as,
 };
 
-use crate::ball_ring::{SeamAtPlane, seam_at_plane, seam_ball, seam_dip};
+use crate::ball_ring::{SeamAtPlane, passes_by, seam_at_plane, seam_dip, seam_surface};
 use crate::boolean::Interference;
 use crate::contact::{ByPlace, On, Refusal, Span, Touched, lies_all_along, near_face};
 use crate::coplanar_circles;
@@ -1426,6 +1426,15 @@ fn judge(
             } else {
                 (side, nearest)
             };
+            // PF8672: a section's piece between the two crossings of a ball's or a ring's seam with a
+            // plane is not that seam: the two are farther apart than the coincidence, by
+            // less than the section's own accuracy where the crossings are only just told.
+            if read.is_none()
+                && let [Some(p), Some(q)] = ends
+                && passes_seam(ops, faces, (side, nearest), [p, q])
+            {
+                return Ok(Verdict::Keep);
+            }
             // The samples stop at eighths of the piece. Where the piece and the edge are a circle
             // and a line, a point where the piece may bulge off the edge is one sample more,
             // placed as they are: a boss's foot circle over a block's edge by a hair more than
@@ -9224,6 +9233,11 @@ fn pairs<'o>(
         )?;
 
         for &p in &found_here.points {
+            // PF8672: the intersector reads a ring's side of the pair in its uv box, and gives where
+            // the seam comes within the reach of a plane as a touch.
+            if off_the_seam([face_a, face_b], ops, p, reach) {
+                continue;
+            }
             // A touch within reach of a merged point is that point: the build places it at
             // the point's vertex (`cells::touches`), which stage 3 placed, so a foot the tests
             // below take on a curved NURBS edge there is not built on and owes nothing (row
@@ -13054,13 +13068,129 @@ pub(crate) fn dip_closed(
     Ok(true)
 }
 
+/// Whether the points `ends` stand between the two crossings of the seam `e` of `side`, a ball's or a
+/// ring's, with a plane face of `faces` ([`seam_at_plane`]), both beside the seam's own arc and at
+/// least one of them on it. A ring's other seam may cut the section between the two.
+// perf: per section's piece read along an edge with an end at a point on it: one kind match, and
+// the closed form for such a seam.
+fn passes_seam(
+    ops: Operands<'_>,
+    faces: &[Of<'_>],
+    (side, e): (Side, EdgeId),
+    ends: [&Point; 2],
+) -> bool {
+    let Some(ed) = ops.of(side).edge(e) else {
+        return false;
+    };
+    let EdgeShape::Curve {
+        curve: Curve::Circle(c),
+        interval,
+    } = ed.shape()
+    else {
+        return false;
+    };
+    let on_seam = |p: &Point| {
+        let [a, b] = &p.on;
+        let on = match side {
+            Side::A => a,
+            Side::B => b,
+        };
+        on.iter().find_map(|o| match *o {
+            On::Edge { edge, t } if edge == e => Some(t),
+            _ => None,
+        })
+    };
+    let ([Some(t0), other] | [other, Some(t0)]) = ends.map(on_seam) else {
+        return false;
+    };
+    let Some(k) = seam_surface(ops.of(side), ed) else {
+        return false;
+    };
+    let about = |p: &Point| {
+        let (f, d) = (c.frame(), p.at - c.frame().origin());
+        fmath::atan2(
+            d.dot(f.y().as_vec()) * c.sense().sign(),
+            d.dot(f.x().as_vec()),
+        )
+    };
+    let [p, q] = ends;
+    let t1 = other.unwrap_or_else(|| about(if on_seam(p).is_some() { q } else { p }));
+    let reach = ops.coincidence(recorded(ed.accuracy()), None);
+    let slack = reach / c.radius().mm();
+    faces.iter().filter(|o| o.side != side).any(|o| {
+        let Surface::Plane(p) = o.face.surface() else {
+            return false;
+        };
+        let Some(SeamAtPlane::Crosses([lo, hi])) = seam_at_plane((k, 0.0), c, (p, 0.0), t0, reach)
+        else {
+            return false;
+        };
+        // the crossings are told for the turn about `t0`, which may still lie on the seam's other
+        // arc; the other end may be a turn on from its own parameter
+        let between = |t: f64| {
+            (lo - slack..=hi + slack).contains(&t)
+                && (interval.min() - slack..=interval.max() + slack).contains(&t)
+        };
+        between(t0) && [t1, t1 - TAU, t1 + TAU].into_iter().any(between)
+    })
+}
+
+/// Whether `p`, a touch of a ball or a ring with a plane, is only where a seam of the one comes near
+/// the other: the seam is told to cross the plane or to miss it ([`seam_at_plane`]), `p` is beside the
+/// seam's own arc, and from the seam's place there the plane is farther along the surface than the
+/// reach ([`passes_by`]), so the two surfaces' section passes `p` by.
+// perf: per touch of such a pair, one distance per circle edge of the turned face, and the closed
+// form for a seam the touch is on.
+fn off_the_seam(faces: [Face<'_>; 2], ops: Operands<'_>, p: Point3, reach: f64) -> bool {
+    let [a, b] = faces;
+    [(Side::A, a, b), (Side::B, b, a)]
+        .into_iter()
+        .any(|(side, own, other)| {
+            let (k @ (Surface::Sphere(_) | Surface::Torus(_)), Surface::Plane(plane)) =
+                (own.surface(), other.surface())
+            else {
+                return false;
+            };
+            own.loops().flat_map(scx_brep::Loop::uses).any(|u| {
+                let EdgeShape::Curve {
+                    curve: Curve::Circle(c),
+                    interval,
+                } = u.edge().shape()
+                else {
+                    return false;
+                };
+                let (o, z) = (c.frame().origin(), c.frame().z().as_vec());
+                let off = p - o;
+                let up = off.dot(z);
+                let (flat, r) = (off - z * up, c.radius().mm());
+                let out = flat.length();
+                if !(out > 0.0 && fmath::hypot(up, out - r) <= reach)
+                    || seam_surface(ops.of(side), u.edge()) != Some(k)
+                {
+                    return false;
+                }
+                // the seam's own place beside `p`, on its arc
+                let t = fmath::atan2(
+                    flat.dot(c.frame().y().as_vec()) * c.sense().sign(),
+                    flat.dot(c.frame().x().as_vec()),
+                );
+                let (min, max) = (interval.min(), interval.max());
+                let t = min + (t - min).rem_euclid(TAU);
+                let slack = reach / r;
+                (t <= max + slack || t >= min + TAU - slack)
+                    && seam_at_plane((k, 0.0), c, (plane, 0.0), t, reach).is_some()
+                    && passes_by((k, 0.0), o + flat * (r / out), plane, reach)
+            })
+        })
+}
+
 /// PF6889: [`inside_between_crossings`] for a ball's seam `ed` of `side`, on the curve `e`,
 /// against another ball `s`, where the two balls cross in a circle: the stretch `t` lies between
 /// the seam's two crossings ([`seam_dip`]), each end of `t` between them or within `reach` of one.
-/// PF8530: the same against a plane `s` ([`seam_at_plane`]).
+/// PF8530, PF8672: the same for a seam of a ball or a ring against a plane `s` ([`seam_at_plane`]).
 /// `false` for any other edge or surface: an edge that bounds its faces is read as before.
-// perf: one kind match per window or stretch; two closed forms for a ball's seam near a ball or a
-// plane.
+// perf: one kind match per window or stretch; two closed forms for a ball's seam near a ball, and
+// for a ball's or a ring's near a plane.
 fn seam_inside(
     ops: Operands<'_>,
     (side, ed): (Side, Edge<'_>),
@@ -13077,7 +13207,7 @@ fn seam_inside(
             let read = (reach, ops.a.resolution().zone().mm());
             seam_dip(ops.of(side), ed, c, k, t.mid(), read)
         }
-        Surface::Plane(p) => seam_ball(ops.of(side), ed)
+        Surface::Plane(p) => seam_surface(ops.of(side), ed)
             .and_then(|k| seam_at_plane((k, 0.0), c, (p, 0.0), t.mid(), reach))
             .and_then(|met| match met {
                 SeamAtPlane::Crosses(dip) => Some(dip),

@@ -73,11 +73,12 @@ use scx_surface::{
     Aim, Bracket, GapError, Short, Surface, curve_surface_gap, curve_surface_gap_then,
 };
 
+use crate::ball_ring::{SeamAtPlane, dip_clears, seam_at_plane, seam_surface};
 use crate::boolean::Interference;
 use crate::contact::On;
 use crate::error::{BooleanDefect, BooleanError, BooleanUnsupported};
 use crate::faceface::FaceFace;
-use crate::geom::{Operands, Side, accuracy_near};
+use crate::geom::{Operands, Side, accuracy_near, recorded};
 use crate::standing;
 use pole_pass::Poles;
 use scx_curve::circle_gap::distance_range;
@@ -1300,10 +1301,9 @@ impl Build<'_> {
                     if let Some(rec) = self.draft.vertex_mut(va)
                         && (rec.point != p.at
                             || b_bound
-                                > self.ops.coincidence(
-                                    crate::geom::recorded(rec.accuracy.as_deref()),
-                                    None,
-                                ))
+                                > self
+                                    .ops
+                                    .coincidence(recorded(rec.accuracy.as_deref()), None))
                     {
                         let bound = if rec.point == p.at {
                             b_bound
@@ -1382,7 +1382,7 @@ impl Build<'_> {
                     .ok_or(BooleanError::Defect(BooleanDefect::Draft))?;
                 let held = self
                     .ops
-                    .coincidence(crate::geom::recorded(rec.accuracy.as_deref()), None);
+                    .coincidence(recorded(rec.accuracy.as_deref()), None);
                 // A NaN gap stays NaN (recorded, refused).
                 let gap = if !p.banded {
                     p.crossed
@@ -2048,8 +2048,7 @@ impl Build<'_> {
         let pole = curve.point(at);
         let holds = |v: VertexId| {
             self.draft.vertex(v).is_some_and(|x| {
-                let reach =
-                    zone + crate::geom::recorded(x.accuracy()).map_or(0.0, |a| a.length().mm());
+                let reach = zone + recorded(x.accuracy()).map_or(0.0, |a| a.length().mm());
                 (pole - x.point()).length() <= reach
             })
         };
@@ -2643,10 +2642,9 @@ impl Build<'_> {
             let (Some(lp), Some(op)) = (self.piece(side, keep), self.piece(side, other)) else {
                 continue;
             };
-            let reach = self.ops.coincidence(
-                crate::geom::recorded(ep.accuracy()),
-                crate::geom::recorded(eq.accuracy()),
-            );
+            let reach = self
+                .ops
+                .coincidence(recorded(ep.accuracy()), recorded(eq.accuracy()));
             if !self.within(side, (keep.0, lp), (other.0, op), reach) {
                 continue;
             }
@@ -3826,7 +3824,12 @@ impl Build<'_> {
                 Some((h.lo > rounding && h.hi >= zone) || (h.hi < -rounding && h.lo <= -zone))
             }) == Some(true)
         };
-        if !past(gx, gr) && !past(gr, gx) && !self.line_circle_apart(x, gx, gr, zone) {
+        if !past(gx, gr)
+            && !past(gr, gx)
+            && !self.line_circle_apart(x, gx, gr, zone)
+            && !self.seam_apart((x.edge, gx), (r.edge, gr), zone)
+            && !self.seam_apart((r.edge, gr), (x.edge, gx), zone)
+        {
             return None;
         }
         let middle = |g: &EdgeGeom| match &g.shape {
@@ -3837,6 +3840,64 @@ impl Build<'_> {
         };
         let end = self.draft.vertex(x.from)?.point();
         Some((middle(gx)? - end, middle(gr)? - end))
+    }
+
+    /// Whether the edge `e` is a piece of a ball's or a ring's seam between the seam's two crossings
+    /// with a plane face that `q` lies on ([`seam_at_plane`], PF8672), and meets `q` nowhere but within
+    /// the zone of its ends. A circle meets a plane in two points at most, so the piece leaves the
+    /// plane between them; `q`, a section fitted to it or an edge counted on it, stays as near it
+    /// all along as its own curve is bounded to ([`dip_clears`]). The vertex a ring's two seams
+    /// meet in may end the piece between the two crossings, within the reach of the plane and held on it:
+    /// the section of the two faces then leaves that vertex from up to the reach beside the seam, in a
+    /// direction that may cross the seam's.
+    // perf: a scan of the operand pieces and one closed form per lens tie at a traced vertex, only
+    // where no reading above has decided; `q`'s control points once.
+    fn seam_apart(
+        &self,
+        (e, g): (EdgeId, &EdgeGeom),
+        (q, on): (EdgeId, &EdgeGeom),
+        zone: f64,
+    ) -> bool {
+        let EdgeShape::Curve { curve: other, .. } = &on.shape else {
+            return false;
+        };
+        let EdgeShape::Curve {
+            curve: Curve::Circle(c),
+            interval,
+        } = &g.shape
+        else {
+            return false;
+        };
+        let mut own = self
+            .edges
+            .iter()
+            .filter(|(_, ps)| ps.iter().any(|p| p.edge == e));
+        own.any(|(&(side, seam), _)| {
+            let body = self.ops.of(side);
+            let Some(ed) = body.edge(seam) else {
+                return false;
+            };
+            let Some(k) = seam_surface(body, ed) else {
+                return false;
+            };
+            let reach = self.ops.coincidence(recorded(ed.accuracy()), None);
+            let slack = reach / c.radius().mm();
+            self.lies_on(q).into_iter().any(|(s, f)| {
+                let theirs = self.ops.of(side.other()).face(f);
+                let (true, Some(Surface::Plane(plane))) =
+                    (s != side, theirs.map(scx_brep::Face::surface))
+                else {
+                    return false;
+                };
+                matches!(
+                    seam_at_plane((k, 0.0), c, (plane, 0.0), interval.mid(), reach),
+                    Some(SeamAtPlane::Crosses([lo, hi]))
+                        if lo - slack <= interval.min()
+                            && interval.max() <= hi + slack
+                            && dip_clears((c, *interval), [lo, hi], plane, other, zone)
+                )
+            })
+        })
     }
 
     /// Whether a line and a circle joining the same two vertices (`x`'s, the edges `gx` and
@@ -4289,7 +4350,7 @@ pub(crate) fn met(
     f: FaceId,
 ) -> f64 {
     let view = draft.edge(edge);
-    let acc = view.and_then(|v| crate::geom::recorded(v.accuracy()));
+    let acc = view.and_then(|v| recorded(v.accuracy()));
     let ends = ends_gap(draft, [edge]);
     let side = if operand == Side::A.operand() {
         Side::A
@@ -4398,8 +4459,7 @@ pub(crate) fn left_off<'u>(
         let EdgeShape::Curve { curve, interval } = &g.shape else {
             continue;
         };
-        let reach = crate::geom::recorded(g.accuracy.as_deref())
-            .map_or(zone, |a| a.length().mm().max(zone));
+        let reach = recorded(g.accuracy.as_deref()).map_or(zone, |a| a.length().mm().max(zone));
         let bound = stated.acc.length().mm();
         let projected = || fitted.iter().any(|f| f.edge == u.edge && f.fits == 0);
         if bound <= reach
@@ -4481,7 +4541,7 @@ pub(crate) fn ends_gap(draft: &Draft, edges: impl IntoIterator<Item = EdgeId>) -
         .into_iter()
         .filter_map(|e| draft.edge(e))
         .flat_map(|v| v.geometry().ends)
-        .filter_map(|x| crate::geom::recorded(draft.vertex(x)?.accuracy()))
+        .filter_map(|x| recorded(draft.vertex(x)?.accuracy()))
         .map(|a| a.length().mm())
         .fold(0.0, f64::max)
 }
