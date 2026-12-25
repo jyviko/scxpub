@@ -8187,6 +8187,11 @@ fn straight_past(spine: Spine, [ta, tb]: [f64; 2], ends: [bool; 2]) -> Spine {
     out
 }
 
+/// The part of the tolerance [`met_past`]'s curve may be moved by to leave the edge with the
+/// edge's own curvature ([`Spine::curved_at_last_joint`]): the rest is its march's, and
+/// [`spine_on_walls`] holds the two together to the whole. The share [`rim`] gives its own.
+const CURVE_SHARE: f64 = 0.125;
+
 /// Row `PF1992`: `spine`, the fitted edge `e`'s curve over `[ta, tb]`, carried on past each end `open`
 /// by the curve its supports go on meeting in there. A held chamfer's sections are measured from
 /// the spine's point, so past the end it must stay on both walls; the fit's last cubic carried on
@@ -8195,7 +8200,8 @@ fn straight_past(spine: Spine, [ta, tb]: [f64; 2], ends: [bool; 2]) -> Spine {
 /// the walls do, and an end already run on (the next link's edge, a ruled wall's tangent line)
 /// keeps that. Which ends are run on is read from the geometry there: not one where the walls
 /// touch, nor one a wall's domain ends at (no wall is there to measure from); those keep the
-/// edge's own curve. It runs as far as the run may past each end (`far`), no less than the edge's
+/// edge's own curve. It leaves the edge with the edge's point, tangent and curvature. It runs as
+/// far as the run may past each end (`far`), no less than the edge's
 /// own length, or to where the walls stop crossing. The curve is sampled, not bounded: such a run is
 /// [`Blend::held_along`], a wall being no plane, and owes [`Owed::ChamferAlong`] ([`Run::sampled`]).
 ///
@@ -8285,7 +8291,12 @@ fn met_past(
         let Ok(joined) = out.joined(after, t, on.curve, on.over.min(), true, gap) else {
             return Err(stalled);
         };
-        out = joined.tangent_at_last_joint(after).0;
+        // row PF8640: one curve gone on, so one curvature. The edge's fit is right in place, and
+        // off in its curvature at its end (1.2e-4 per mm at a groove's rim); left so, the
+        // chamfer's face turned at the joint where its walls do not, and was split there, on a
+        // section the corner's mitre had trimmed away
+        let joined = joined.tangent_at_last_joint(after).0;
+        out = joined.curved_at_last_joint(after, CURVE_SHARE * tol).0;
     }
     Ok(out)
 }
