@@ -402,6 +402,8 @@ scx spindles axes_chamfered
 scx spindles axes_chamfered_nurbs
 scx spindles axes_rounded
 scx spindles axes_rounded_nurbs
+scx spindles crossed_tilt_1
+scx spindles crossed_tilt_1_nurbs
 scx spindles valleys_all
 scx spindles valleys_all_nurbs
 scx spindles valleys_opposite

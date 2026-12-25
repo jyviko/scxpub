@@ -162428,3 +162428,49 @@ now, so from 9.9999901079 the blend builds without the wall, 9 faces, whichever 
 - Not covered: today's refusal of a folded patch also holds for the older construction, so a recorded patch that folds is refused `OtherPatch`.
 - Tests: `a_corner_an_older_version_made_moves_as_today_s`; `a_stop_or_a_limit_inside_the_older_construction_is_itself`; `a_failure_that_is_no_refusal_says_nothing_of_the_patch`; the two hand-shaped patches in `direct.rs` are still refused, now by the new name. Sampled: none new. Retries: the older construction is laid where today's is not the recorded patch; what is built never comes
   from it. Slow-downs: such a corner costs a second rounding of its sharp body before it is moved or refused. Not measured.
+
+
+## PF7507 as built (12-24): a march crosses the seam before a crossing node; a touch on a torus's tube side is kept
+
+- Fault: a walk that came within a step of a crossing node or a touch end was joined to it by one span, with the end's own uv. Where a
+  seam lay between the two, that uv was on the other side of the period (u 0.99 to 0), so the span ran the whole period back and could
+  not be certified: `ssi_pair`, `Uncertified`.
+- Fix (scx-ssi `general/march.rs`, `end_uv_from`): the end is taken at the copy the walk's own velocity leads to. Where that copy lies
+  past a seam the end is not joined yet; an ordinary step meets the seam, the run is cut there as at any seam, and the walk comes to the
+  end from the seam's other side. The same in Prove and Sample. An end on the seam is taken on the side the walk comes from.
+- Second fault, the rounds of two hole rims: before the row 70 of 202 spacings of the axes (8.01 to 9.99 by 0.01, and 9.995, 9.999,
+  9.9999) were refused, 5 below 9.37 and most above it; with the walk cured 9 still were, others whenever the code before them rounded
+  otherwise. The circle a round ends on touches the other round's torus where the two circles cross, exactly on the side of that
+  torus's tube range. scx-surface `Target::uv_near` brings a point beside a side onto it, but not at a torus's tube side, so the last
+  bit of the tube angle dropped the touch, no point was made there and the crease ended loose (`LooseSection`, given as `TooLarge`).
+- Fix (`Target::tube_side`, asked by `uv_near`): past a tube side a point is measured by the chord between the two directions round the
+  tube, in the torus's own axes; within the rounding of its place in the model (64 ulps of the sizes in it) it is on the side. Not
+  within the tolerance: a cone's rim beside a flat comes by such a side 4e-7 to 5e-6 past it (`touching_flat`, radius 14), and points
+  made there left an edge shorter than the resolution. Far off that rounding outgrows the tolerance, so the point must also be within
+  the zone of the patch's own point there, its distance from the full torus and past the sides taken together (`away`), and
+  one the error leaves open is `Undecided`: 2^30 mm off, a circle on the torus 1.81e-5 past the side, and one 8e-6 outside it and
+  7.9e-6 past, are both clear. Where the side decides a piece of
+  a curve (`Path::clip`), one point does not stand for it. The curve is cut where it crosses the ray at the side's angle in the
+  meridian plane (`Path::tube_cuts`; a side's height does not tell the two sides of a crest apart), and where its distance from the
+  axis, its height or how far it is past the side turns, so the ends of a piece give the least and the most of that distance
+  over it (`Path::off_side`). A piece inside is kept; one outside is dropped where it goes past by more than the rounding, else kept or
+  dropped where all of it is within the tolerance or none is, and `Undecided` between: a circle on the torus but 8e-6 off its axis,
+  and one about its crest 2e-5 off, were kept or dropped whole by the way their own frame turned. The cuts are worked out
+  on the curve taken into the torus's axes, as its points are: in the model's numbers a line 4.2e-5 long lost its motion 2^38 mm off, and
+  was kept whole over the rim. Where the curve's error there, with what adding whole turns moves a cut on a conic
+  (`Path::placing_error`; on a closed curve the turn over its join on top), is more than a sixteenth of the tolerance, or roots the solver did not
+  part could hide that it goes over a side, it is `Undecided`.
+- Now all of these but 9.9999 build, Prove and Sample alike, each its closed form within 1e-7, 10 faces. Nearer the touch, where the
+  bands overlap by less than 1e-3 and the crease is under 1e-7 deep, 9.9991 to 9.9993, 9.9998, 9.99998 and 9.99999 build and
+  9.9994 to 9.9997, 9.9999 and 9.99991 to 9.99997 are refused (causes seen: the tori's section `Uncertified`, a face not
+  classified); before the row all of these but 9.99998 and 9.99999 were. Which of them are refused moves with the rounding of the code
+  before them: on earlier bases 9.9999 built, or 9.99992 and 9.99993 did.
+- Still refused in Sample: the spindles with seams at 1, 2, 3 (first union, `pcurve_loop_winds`; Prove builds them). The seeded
+  curve-surface search starts one solve per pair of a whole Bezier patch and a piece of the curve, and the seam comes in a quarter of
+  the patch from its middle. The pin starts one a leaf of its surface tree. Those leaves alone cure these seams but lose two spindles
+  leaning 0.1 and 0.3 (lab `one_tilt_0_1`, `one_tilt_0_3`): a crossing 6e-4 from a corner of four leaves is missed from all of them.
+- Two crossed spindles leaning 1, joined with a copy turned 45 degrees (lab `crossed_tilt_1` and its twin), build with the first fix:
+  631.521522698, the pin's volume, whose own body does not pass its check.
+- Tests: scx-make `axes_spindles` `spindles_join_with_a_seam_beside_a_crossing`; scx-surface
+  `a_circle_touching_a_torus_on_its_tube_side_is_found`, `a_circle_past_a_torus_s_tube_side_is_clear_of_it_wherever_it_stands`;
+  scx-blend `rounds_of_two_hole_rims_cross_in_a_crease_and_chamfers_are_refused`. sampled: none. retries: none.

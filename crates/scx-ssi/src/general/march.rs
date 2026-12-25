@@ -4299,6 +4299,46 @@ impl March<'_, '_> {
         None
     }
 
+    /// Where a node or a touch end at `uv`, `dist` ahead of `st` along `sign` times its frame
+    /// `fr`'s tangent, lies on the extents as the walk comes to it: its uv, on a seam axis the
+    /// copy the walk's own velocity leads to (a node on the seam has one on either side). `None`
+    /// where that copy is past a seam: the curve crosses the seam before the node, and a span
+    /// straight to it would run the whole period back in uv (row PF7507).
+    fn end_uv_from(
+        &self,
+        st: &State,
+        fr: &Frame,
+        sign: f64,
+        mut uv: [Point2; 2],
+        dist: f64,
+    ) -> Option<[Point2; 2]> {
+        for (k, v) in fr.vel.iter().enumerate() {
+            let sd = self.side(k);
+            for axis in 0..2 {
+                if !sd.seam.get(axis).copied().unwrap_or(false) {
+                    continue;
+                }
+                let (lo, hi) = (sd.lo(axis), sd.hi(axis));
+                let rate = sign * if axis == 0 { v.x } else { v.y };
+                let x = coord(&uv, k, axis);
+                let off = coord(&st.uv, k, axis) + rate * dist - x;
+                if off.abs() <= 0.5 * (hi - lo) {
+                    continue;
+                }
+                let (edge, past) = if off > 0.0 {
+                    (hi, x - lo)
+                } else {
+                    (lo, hi - x)
+                };
+                if past > self.uv_tol(st, k, axis) {
+                    return None;
+                }
+                set_coord(&mut uv, k, axis, edge);
+            }
+        }
+        Some(uv)
+    }
+
     /// The march from `st` along `sign` times `n_A x n_B` until it ends (module docs), as
     /// runs cut at seams. `first` is a vertex before `st` (a node it left) with the step
     /// taken from it. `found` holds the arcs the march has made so far: a walk from a seed
@@ -4367,7 +4407,11 @@ impl March<'_, '_> {
             let mut h = last_h.map_or(bound, |l: f64| bound.min(2.0 * l));
             // A touch end ahead: halfway first, then the arc ends on it (row PF1102), unless a
             // seed lies beside that last span: then halfway again, as to a node (PF1894).
-            if let Some((t, dist)) = self.touch_ahead(&st, dir, h) {
+            // Not one past a seam: a step meets the seam first (`end_uv_from`).
+            if let Some((t, dist)) = self
+                .touch_ahead(&st, dir, h)
+                .filter(|(t, dist)| self.end_uv_from(&st, &fr, sign, t.uv, *dist).is_some())
+            {
                 // A crossing-corner end is joined only from within its node bound's reach (row
                 // PF2550): the pair of its arms the slope term pinches off turns back short of it.
                 // perf: up to log2(dist / cap) more halvings per corner arrival (49 on the slot
@@ -4411,7 +4455,14 @@ impl March<'_, '_> {
             {
                 // Halfway first, so the span to the node is within a step's bound.
                 h = 0.5 * dist;
-            } else if let Some((n, slot, dist)) = ahead {
+            } else if let Some((n, slot, dist)) = ahead
+                // Else a seam lies before the node: a step meets it, and the walk comes to the
+                // node from its other side.
+                && let Some(uv) = self
+                    .nodes
+                    .get(n)
+                    .and_then(|r| self.end_uv_from(&st, &fr, sign, r.uv, dist))
+            {
                 if self
                     .nodes
                     .get(n)
@@ -4426,7 +4477,10 @@ impl March<'_, '_> {
                     .get(n)
                     .and_then(|r| r.slots.get(slot))
                     .map_or(dir, |s| -s.0);
-                let nv = self.node_vert(n, t).ok_or_else(|| stalled(st.p, h))?;
+                let nv = Vert {
+                    uv,
+                    ..self.node_vert(n, t).ok_or_else(|| stalled(st.p, h))?
+                };
                 // The seeds the last span passes (a piece edge between the vertex and the
                 // node), used as a step's are. One beside it is met by a shorter step first.
                 let last = Hermite::new(st.p, dir, nv.p, nv.t);

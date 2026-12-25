@@ -52,6 +52,10 @@ fn union(a: &Brep, b: &Brep, proofs: Proofs, doc: Document) -> Result<Brep, Bool
 /// first two spindles touch: the third union's faces end there, past the point by no more
 /// than their trim curves' fit.
 fn joined_at(seams: [f64; 3]) {
+    joined_in(seams, &[Proofs::Sample, Proofs::Prove]);
+}
+
+fn joined_in(seams: [f64; 3], modes: &[Proofs]) {
     let doc = Document::default();
     let [x, y, z] = [
         Vec3::new(1.0, 0.0, 0.0),
@@ -61,7 +65,7 @@ fn joined_at(seams: [f64; 3]) {
     let sx = spindle(x, y, seams[0], doc);
     let sy = spindle(y, z, seams[1], doc);
     let sz = spindle(z, x, seams[2], doc);
-    for proofs in [Proofs::Sample, Proofs::Prove] {
+    for &proofs in modes {
         let two = union(&sz, &sx, proofs, doc)
             .unwrap_or_else(|e| panic!("{proofs:?} {seams:?}, z and x: {e:?}"));
         let all = union(&two, &sy, proofs, doc)
@@ -117,4 +121,14 @@ fn a_seam_touching_beside_another_seam_joins() {
             assert!((v - TWO).abs() <= 1e-9 * TWO, "{proofs:?} {turn}: {v}");
         }
     }
+}
+
+/// A seam within a step of a point where two of the spindles touch: the walk from where the
+/// seam meets the pair's curve crosses the seam before it ends at that point (row PF7507).
+#[test]
+fn spindles_join_with_a_seam_beside_a_crossing() {
+    joined_at([359.0, 1.0, 0.0]);
+    joined_at([3.0, 2.0, 1.0]);
+    // Sampled, the first union is refused at these seams (`pcurve_loop_winds`).
+    joined_in([1.0, 2.0, 3.0], &[Proofs::Prove]);
 }
