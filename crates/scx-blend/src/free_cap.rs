@@ -562,8 +562,10 @@ fn into_side(body: &Brep, s: FaceId, e: EdgeId, v: VertexId, net: bool) -> Optio
 /// The unit direction into the plane or net support `s` from its line edge `e`, square to it: the
 /// face's normal crossed with the way its loop runs along `e`, the face to the loop's left.
 /// It asks nothing of the support's other edge at `v`, which may be a curve or run away from the
-/// round ([`corner::into_face`] reads that edge's line). A net's normal is its own at `v`. `None`
-/// for a support that is neither, or which `e` bounds twice.
+/// round ([`corner::into_face`] reads that edge's line). A net's normal is its own at `v`. A fitted
+/// edge that is a line within the approximation is read along its chord ([`is_line`]): its tangent
+/// at `v` may point well off it (row PF8697). `None` for a support that is neither, or which `e`
+/// bounds twice.
 pub(crate) fn into_support(body: &Brep, s: FaceId, e: EdgeId, v: VertexId) -> Option<Vec3> {
     let f = body.face(s)?;
     let n = normal_at(body, s, v)?;
@@ -571,7 +573,19 @@ pub(crate) fn into_support(body: &Brep, s: FaceId, e: EdgeId, v: VertexId) -> Op
     let (Some(u), None) = (on.next(), on.next()) else {
         return None;
     };
-    let off = leaving(body, e, v)?;
+    let edge = u.edge();
+    let chord = match edge.shape() {
+        EdgeShape::Curve {
+            curve: curve @ Curve::Nurbs(_),
+            interval,
+        } => crate::flat::line_of(curve, *interval, body.resolution().approx().mm()),
+        _ => None,
+    };
+    let off = match chord {
+        Some((_, along)) if edge.start().id() == v => along,
+        Some((_, along)) if edge.end().id() == v => -along,
+        _ => leaving(body, e, v)?,
+    };
     let way = if u.end().id() == v { -off } else { off };
     n.cross(way)
         .normalized()

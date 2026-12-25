@@ -101,7 +101,9 @@
 
 use scx_brep::op::{Cx, Mm, NotHonoured, Removal, Removed, Warning, WarningKind};
 use scx_brep::{Brep, EdgeId, EdgeShape, Entity, FaceId, FaceSide};
+use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
+use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
 use scx_num::frame::Frame;
@@ -668,7 +670,7 @@ fn feature_in_band(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<bool, InsertError> {
-    let (Some((_, _, len)), Some(edge), Some(pick)) =
+    let (Some((at, along, len)), Some(edge), Some(pick)) =
         (line(body, e, tol), body.edge(e), pick_of(asks, e))
     else {
         return Ok(false);
@@ -677,12 +679,16 @@ fn feature_in_band(
         Pick::Round(r) => r * half_turn_tan(a, b),
         Pick::Chamfer(d) => d,
     };
-    let v = edge.start();
-    for f in on {
-        // the band's frame: along the edge, into the face, off the face
-        let frame = crate::free_cap::into_support(body, f, e, v.id()).and_then(|into| {
-            let along = crate::runout::leaving(body, e, v.id())?;
-            Frame::new(v.point(), along.cross(into), along)
+    for (f, out) in on.into_iter().zip([a, b]) {
+        // the band's frame: along the edge's chord, into the face, off the face. A fitted edge is a
+        // line within `tol`, but its tangent at an end may point well off the chord. The face lies
+        // to its loop's left about its own normal, which runs into a solid in front of it
+        let frame = body.face(f).and_then(|face| {
+            let u = face.uses().find(|u| u.edge().id() == e)?;
+            let solid = face.shell(FaceSide::Front).region().is_solid();
+            let with = u.start().id() == edge.start().id();
+            let off = if solid == with { -out } else { out };
+            Frame::new(at, off, along)
         });
         let Some(frame) = frame else {
             continue;
@@ -730,8 +736,28 @@ fn edge_over(
     let EdgeShape::Curve { curve, interval } = x.shape() else {
         return Ok(true);
     };
-    if line_of(curve, *interval, tol).is_some() {
-        let [p, q] = [x.start(), x.end()].map(|v| frame.to_local(v.point()));
+    curve_over(curve, *interval, frame, size, tol, budget, stop)
+}
+
+/// [`edge_over`] of the edge's curve.
+///
+/// # Errors
+///
+/// A spent budget or a stop.
+fn curve_over(
+    curve: &Curve,
+    interval: Extent1d,
+    frame: &Frame,
+    size: [f64; 2],
+    tol: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, InsertError> {
+    // one that is a line only within `tol` is read by its own pieces: its chord may miss by less
+    // than the curve stands off it
+    let clear = |lo: f64, hi: f64, size: f64| hi < -tol || lo > size + tol;
+    if matches!(curve, Curve::Line(_)) {
+        let [p, q] = [interval.min(), interval.max()].map(|t| frame.to_local(curve.point(t)));
         // the part of the segment, 0 to 1, between each pair of sides
         let (mut from, mut to) = (0.0_f64, 1.0_f64);
         for (p, q, size) in [(p.x, q.x, size[0]), (p.y, q.y, size[1])] {
@@ -746,7 +772,7 @@ fn edge_over(
         }
         return Ok(from <= to);
     }
-    let Some(seen) = Framed::of(curve, *interval, frame) else {
+    let Some(seen) = Framed::of(curve, interval, frame) else {
         return Ok(true);
     };
     let found = seen.least(tol, budget, stop, |_, _, piece| {
@@ -1516,6 +1542,21 @@ mod tests {
     /// A 30 x 12 x 5 plate on nets with `hole` right through it, turned by `turn` about z, the
     /// top's edge along y = 0 asked round 1: how many faces go to their planes.
     fn on_planes(hole: Vec<Segment>, turn: f64) -> usize {
+        flattened(hole, turn, 5.0, None)
+    }
+
+    /// The quadratic with these poles over 0 to 1.
+    fn quadratic(poles: [Point3; 3]) -> Curve {
+        let knots = scx_nurbs::KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+        let poles = poles.map(Point3::to_array).to_vec();
+        let curve = scx_nurbs::NurbsCurve::<3>::new(knots, poles, None).unwrap();
+        Curve::Nurbs(std::sync::Arc::new(curve))
+    }
+
+    /// [`on_planes`] with the edge along y = 0 at height `z` asked, written, where `hook` is given,
+    /// as a quadratic whose middle pole stands `4 t` from its end `hook` along it and `t / 2` into
+    /// the plate, `t` the approximation: a line within `t` whose tangent there turns by an eighth.
+    fn flattened(hole: Vec<Segment>, turn: f64, z: f64, hook: Option<usize>) -> usize {
         let doc = Document::default();
         let mut plain = PlainCx::new();
         let mut cx = plain.cx(&doc);
@@ -1527,18 +1568,39 @@ mod tests {
         let plate = scx_make::extrude(&region, &frame, span, &mut cx)
             .unwrap()
             .body;
-        let body = scx_bodyq::nurbs_twin(&plate, &[]).unwrap().body;
+        let mut body = scx_bodyq::nurbs_twin(&plate, &[]).unwrap().body;
         let picked: Vec<EdgeId> = body
             .edges()
             .filter(|e| {
                 [e.start(), e.end()].iter().all(|v| {
                     let p = frame.to_local(v.point());
-                    p.y.abs() < 1e-9 && (p.z - 5.0).abs() < 1e-9
+                    p.y.abs() < 1e-9 && (p.z - z).abs() < 1e-9
                 })
             })
             .map(scx_brep::Edge::id)
             .collect();
         assert_eq!(picked.len(), 1);
+        if let Some(hook) = hook {
+            let edge = body.edge(picked[0]).unwrap();
+            let ends = [edge.start(), edge.end()].map(scx_brep::Vertex::point);
+            let faces: Vec<FaceId> = edge.fins().map(|f| f.face).collect();
+            let t = doc.resolution().approx().mm();
+            let along = (ends[1 - hook] - ends[hook]) / 30.0;
+            let into = Vec3::new(-s, c, 0.0);
+            let middle = ends[hook] + along * (4.0 * t) + into * (0.5 * t);
+            let curve = quadratic([ends[0], middle, ends[1]]);
+            let interval = Extent1d::new(0.0, 1.0).unwrap();
+            assert!(line_of(&curve, interval, t).is_some());
+            let mut d = body.edit();
+            d.edge_mut(picked[0]).unwrap().shape = EdgeShape::Curve { curve, interval };
+            for f in faces {
+                let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+                let proofs = scx_brep::op::Proofs::Prove;
+                d.write_pcurves_fitting(f, &doc, proofs, &mut budget, &stop)
+                    .unwrap();
+            }
+            body = d.finish(&doc).map_err(|u| u.cause).unwrap().0;
+        }
         let asks = [BlendAsk {
             edges: picked,
             size: Size::Radius(Length::from_mm(1.0)),
@@ -1579,6 +1641,48 @@ mod tests {
                 ("a corner 0.01 in it", slanted(0.99), true),
             ] {
                 assert_eq!(on_planes(hole, turn) > 0, hit, "{what}, turned {turn}");
+            }
+        }
+    }
+
+    /// Row `PF8697`: the band runs along the picked edge's chord. A fitted edge's tangent at an end
+    /// may turn off it by an eighth, and the band read along that misses a hole it holds or takes one
+    /// beside it. The top's loop runs with the edge and the bottom's against it.
+    #[test]
+    fn a_band_runs_along_a_fitted_edge_s_chord() {
+        let hole = |y: f64| outline(&[[15.0, y], [18.0, y], [18.0, y + 0.5], [15.0, y + 0.5]]);
+        for z in [0.0, 5.0] {
+            for hook in [None, Some(0), Some(1)] {
+                for turn in [0.0, 0.3] {
+                    for (y, hit) in [(0.25, true), (1.5, false)] {
+                        let got = flattened(hole(y), turn, z, hook) > 0;
+                        assert_eq!(got, hit, "hole at {y}, z {z}, hook {hook:?}, turn {turn}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// Row `PF8697`: a loop's edge that is a line only within the tolerance counts by where it runs,
+    /// not by its chord: the chord here misses the band by more than the tolerance either way.
+    #[test]
+    fn a_fitted_edge_beside_the_band_counts_by_its_curve() {
+        let t = Document::default().resolution().approx().mm();
+        let interval = Extent1d::new(0.0, 1.0).unwrap();
+        for (off, hit) in [(1.3, true), (1.7, false)] {
+            let y = 1.0 + off * t;
+            for flip in [false, true] {
+                let mut poles = [[10.0, y], [15.0, y - 0.99 * t], [20.0, y]]
+                    .map(|[x, y]| Point3::new(x, y, 0.0));
+                if flip {
+                    poles.reverse();
+                }
+                let curve = quadratic(poles);
+                assert!(line_of(&curve, interval, t).is_some());
+                let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+                let size = [30.0, 1.0];
+                let got = curve_over(&curve, interval, &Frame::WORLD, size, t, &mut budget, &stop);
+                assert_eq!(got.unwrap(), hit, "{off}, flipped {flip}");
             }
         }
     }
