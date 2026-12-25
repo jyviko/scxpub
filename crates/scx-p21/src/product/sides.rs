@@ -13,6 +13,7 @@
 //! for both items the order is not guessed ([`Order::Unclear`]).
 
 use super::Representation;
+use crate::units::Unit;
 
 /// The order in which a file has the two items of an `ITEM_DEFINED_TRANSFORMATION`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -58,29 +59,36 @@ impl Says {
     }
 }
 
-/// Who lists what: (item's entity id, who lists it, the first representation it does so by),
-/// sorted, one entry for an item and who lists it.
-struct Listed(Vec<(u64, usize, usize)>);
+/// Who lists what: (item's entity id, who lists it, the length unit of the representations it does
+/// so by), sorted, one entry for an item and who lists it.
+struct Listed(Vec<(u64, usize, Unit)>);
 
 impl Listed {
     /// The items of `reps`, each listed by `who` of its representation's index.
     fn new(reps: &[Representation], who: impl Fn(usize) -> usize) -> Self {
-        let mut all: Vec<(u64, usize, usize)> = Vec::new();
+        let mut all: Vec<(u64, usize, Unit)> = Vec::new();
         for (r, rep) in reps.iter().enumerate() {
             let who = who(r);
-            all.extend(rep.items.iter().map(|i| (i.entity, who, r)));
+            let unit = rep.units.length;
+            all.extend(rep.items.iter().map(|i| (i.entity, who, unit)));
         }
-        all.sort_unstable();
-        all.dedup_by_key(|&mut (item, who, _)| (item, who));
+        all.sort_by_key(|&(item, who, _)| (item, who));
+        all.dedup_by(|next, kept| {
+            let same = (next.0, next.1) == (kept.0, kept.1);
+            if same {
+                kept.2 = agreed(kept.2, next.2);
+            }
+            same
+        });
         Self(all)
     }
 
-    /// The first representation by which `who` lists `item`.
-    fn by(&self, who: usize, item: u64) -> Option<usize> {
+    /// The length unit `who` lists `item` in; none where it does not list it.
+    fn by(&self, who: usize, item: u64) -> Option<Unit> {
         let at = self
             .0
             .binary_search_by_key(&(item, who), |&(i, w, _)| (i, w));
-        self.0.get(at.ok()?).map(|&(_, _, r)| r)
+        self.0.get(at.ok()?).map(|&(_, _, unit)| unit)
     }
 
     /// Whether `one` lists `item` and `other` does not.
@@ -148,16 +156,29 @@ impl Sides {
         }
     }
 
-    /// The representation whose list `item` is in on the side of representation `rep`: `rep`
-    /// itself where it lists the item, else the first plainly linked one that does.
-    pub(super) fn lister(&self, rep: usize, item: u64) -> Option<usize> {
-        self.by_one
-            .by(rep, item)
-            .or_else(|| self.by_group.by(self.group_of(rep), item))
+    /// The length unit `item` is listed in on the side of representation `rep`, where `rep` itself
+    /// does not list it: the one all the linked representations that do and name one agree on.
+    pub(super) fn linked_unit(&self, rep: usize, item: u64) -> Unit {
+        if self.by_one.by(rep, item).is_some() {
+            return Unit::Missing;
+        }
+        self.by_group
+            .by(self.group_of(rep), item)
+            .unwrap_or_default()
     }
 
     fn group_of(&self, rep: usize) -> usize {
         self.group.get(rep).copied().unwrap_or(rep)
+    }
+}
+
+/// The unit two representations name for one item: the one that names one, or both alike but for
+/// the rounding of a conversion (an inch by way of the metre).
+fn agreed(a: Unit, b: Unit) -> Unit {
+    match (a, b) {
+        (Unit::Missing, unit) | (unit, Unit::Missing) => unit,
+        (Unit::Named(x), Unit::Named(y)) if (x - y).abs() <= 4.0 * f64::EPSILON * x.max(y) => a,
+        _ => Unit::Conflicting,
     }
 }
 

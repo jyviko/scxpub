@@ -161411,5 +161411,6 @@ as written, or at the net's own knots, for one span's. One test each, run on the
 - Where the sides leave the order open (each lists both items, say), the two named representations decide if both items are crossed there. If only one item says so, it may be an origin both products use: the relationship is left out with
   `InvalidValue::ItemOrder` and the use has no placement. Main crossed these, right for a crossed file and wrong for one in order; the pin reads them as written, the other way about. Over the 512 ways four representations can list two
   items in either order (a model of the rule), a listing with the part's origin on the part's side and the assembly's placement on the assembly's that main reads right is read right or left out, 20 of 180.
-- An item listed only in a linked representation is read in that one's length unit. Main and the pin read it in the named one's.
+- An item listed only in linked representations is read in the length unit they agree on, those without a unit left aside; if none has one, in the named one's. If two differ and the item has a length, the relationship is left out with
+  `InvalidValue::ItemUnits`. Main and the pin read it in the named one's.
 - sampled: none. retries: none.

@@ -299,7 +299,10 @@ pub enum Transformation {
     /// non-conformant writing some exporters use) has its two items swapped on reading. An item
     /// listed in a representation that a relationship without a transformation links to `rep_1`
     /// or `rep_2`, directly or through others, is listed on that side too. Its lengths are in that
-    /// one's units, unless `rep_1` or `rep_2` itself lists it (or that one names no length unit).
+    /// one's units, unless `rep_1` or `rep_2` itself lists it. Of several that list it those
+    /// that name a length unit count; if none does, the unit of `rep_1` or `rep_2` holds, and if
+    /// two name different ones, and the item has a length, the relationship is left out with
+    /// [`InvalidValue::ItemUnits`](crate::error::InvalidValue::ItemUnits).
     ///
     /// The exceptions:
     /// - A relationship that places a component links no two representations so, nor does any
@@ -982,11 +985,24 @@ fn transformation(
     };
     // An item's lengths are in the units of the representation that lists it.
     let item = |rep: usize, item: u64| {
-        let lister = sides.lister(rep, item).filter(|&r| {
-            let of = out.representations.get(r);
-            of.is_some_and(|r| matches!(r.units.length, Unit::Named(_)))
-        });
-        frame(ex, item, units_of(lister.unwrap_or(rep))).map_err(|e| e.within(op))
+        let within = |len: f64| {
+            let ang = f64::NAN;
+            frame(ex, item, Ok(Units { len, ang }))
+        };
+        let read = match sides.linked_unit(rep, item) {
+            Unit::Missing => frame(ex, item, units_of(rep)),
+            Unit::Named(len) => within(len),
+            // Several units, and none is taken for the right one. An origin has no length that they
+            // could change.
+            Unit::Conflicting => within(1.0).and_then(|one| {
+                if one == within(2.0)? {
+                    Ok(one)
+                } else {
+                    refuse(item, EntityCause::Invalid(InvalidValue::ItemUnits))
+                }
+            }),
+        };
+        read.map_err(|e| e.within(op))
     };
     Ok(Some(Transformation::Items {
         entity: op,

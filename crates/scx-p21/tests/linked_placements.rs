@@ -193,37 +193,101 @@ fn an_order_no_list_tells_is_left_out() {
     assert_eq!((item_1, item_2), (&at(0.0), &at(50.0)));
 }
 
-/// A linked representation may have other units than the one the relationship names. An item's
-/// lengths are in the units of the one that lists it: 50 in metres is x = 50000. Where the
-/// named one lists it too, its own hold; where the linked one names no unit, the named one's.
+/// Contexts beside #20's millimetres: metres (#30), no unit (#32), and an inch by way of the
+/// metre (#33) and by way of the millimetre (#36).
+const CONTEXTS: &str = "\
+#30=(GEOMETRIC_REPRESENTATION_CONTEXT(3)GLOBAL_UNIT_ASSIGNED_CONTEXT((#31,#22))REPRESENTATION_CONTEXT('',''));\n\
+#31=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT($,.METRE.));\n\
+#32=REPRESENTATION_CONTEXT('','');\n\
+#33=(GEOMETRIC_REPRESENTATION_CONTEXT(3)GLOBAL_UNIT_ASSIGNED_CONTEXT((#34,#22))REPRESENTATION_CONTEXT('',''));\n\
+#34=(CONVERSION_BASED_UNIT('INCH',#35)LENGTH_UNIT()NAMED_UNIT(*));\n\
+#35=LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(0.0254),#31);\n\
+#36=(GEOMETRIC_REPRESENTATION_CONTEXT(3)GLOBAL_UNIT_ASSIGNED_CONTEXT((#37,#22))REPRESENTATION_CONTEXT('',''));\n\
+#37=(CONVERSION_BASED_UNIT('INCH',#38)LENGTH_UNIT()NAMED_UNIT(*));\n\
+#38=LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(25.4),#21);\n";
+
+/// The placement #2 listed by the representations `linked`, each with its context and linked to
+/// the assembly's #160, which lists `own`: where it stands, or `None` where it is left out for its
+/// units. The same for every order of `linked`, of its ids and of the two items.
+#[track_caller]
+fn placement_listed_by(own: &[u64], linked: &[u64]) -> Option<f64> {
+    let part = rep(170, &[]) + &rep(171, &[101, 1]) + &plain(181, 170, 171);
+    let (forward, back): (Vec<u64>, Vec<u64>) =
+        (linked.to_vec(), linked.iter().rev().copied().collect());
+    let mut found: Vec<Option<f64>> = Vec::new();
+    for (contexts, items) in [
+        (&forward, IN_ORDER),
+        (&forward, CROSSED),
+        (&back, IN_ORDER),
+        (&back, CROSSED),
+    ] {
+        let mut shapes = CONTEXTS.to_owned() + &part + &rep(160, own);
+        for (id, context) in (161..).zip(contexts) {
+            let _ = writeln!(shapes, "#{id}=SHAPE_REPRESENTATION('',(#1,#2),#{context});");
+            shapes += &plain(id + 30, 160, id);
+        }
+        let s = structure(&(shapes + &placed(items)));
+        let link = s.links.iter().find(|l| l.entity == 93);
+        found.push(link.map(|l| match &l.transformation {
+            Some(Transformation::Items { item_1, item_2, .. }) => {
+                assert_eq!(item_1, &at(0.0));
+                let Frame::Placement(p) = item_2 else {
+                    panic!("{item_2:?}");
+                };
+                p.origin[0]
+            }
+            other => panic!("{other:?}"),
+        }));
+        let why = P21Error::entity(2, EntityCause::Invalid(InvalidValue::ItemUnits))
+            .within(92)
+            .within(93);
+        assert_eq!(
+            s.left_out.contains(&why),
+            link.is_none(),
+            "{:?}",
+            s.left_out
+        );
+    }
+    let near = |a: Option<f64>, b: Option<f64>| match (a, b) {
+        (Some(a), Some(b)) => (a - b).abs() < 1e-9,
+        (a, b) => a == b,
+    };
+    assert!(found.iter().all(|x| near(*x, found[0])), "{found:?}");
+    found[0]
+}
+
+/// An item's lengths are in the units of the representation that lists it: 50 in metres is
+/// x = 50000. The one the relationship names goes first. Of the linked ones those that name a unit
+/// count, whichever is first in the file, and where two name different ones the placement is left
+/// out, not a thousand times too far or too near.
 #[test]
 fn an_items_lengths_are_in_the_units_of_the_representation_that_lists_it() {
-    let metres = "#30=(GEOMETRIC_REPRESENTATION_CONTEXT(3)GLOBAL_UNIT_ASSIGNED_CONTEXT((#31,#22))REPRESENTATION_CONTEXT('',''));\n\
-#31=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT($,.METRE.));\n\
-#32=REPRESENTATION_CONTEXT('','');\n";
-    let linked = plain(180, 160, 161) + &plain(181, 170, 171);
-    let part = rep(170, &[]) + &rep(171, &[101, 1]);
-    for (own, context, x) in [
-        (&[3][..], 30, 50_000.0),
-        (&[3, 2], 30, 50.0),
-        (&[3], 32, 50.0),
-    ] {
-        let other = format!("#161=SHAPE_REPRESENTATION('',(#2),#{context});\n");
-        for items in [IN_ORDER, CROSSED] {
-            let shapes = format!("{metres}{part}{}{other}{linked}", rep(160, own));
-            let s = structure(&format!("{shapes}{}", placed(items)));
-            let link = s.links.iter().find(|l| l.entity == 93).unwrap();
-            assert_eq!(
-                link.transformation,
-                Some(Transformation::Items {
-                    entity: 92,
-                    item_1: at(0.0),
-                    item_2: at(x),
-                }),
-                "own {own:?} context #{context} items {items:?}"
-            );
-        }
-    }
+    let (mm, metre, none, inch, other_inch) = (20, 30, 32, 33, 36);
+    let by = |linked: &[u64]| placement_listed_by(&[3], linked);
+    assert_eq!(by(&[metre]), Some(50_000.0));
+    assert_eq!(by(&[none]), Some(50.0));
+    assert_eq!(by(&[none, none]), Some(50.0));
+    assert_eq!(by(&[none, metre]), Some(50_000.0));
+    assert_eq!(by(&[metre, metre, none]), Some(50_000.0));
+    assert_eq!(by(&[mm, metre]), None);
+    assert_eq!(by(&[mm, none, metre]), None);
+    assert!((by(&[inch, other_inch]).unwrap() - 1270.0).abs() < 1e-9);
+    assert_eq!(placement_listed_by(&[3, 2], &[mm, metre]), Some(50.0));
+}
+
+/// An origin has no length, so different units of the representations that list it change nothing:
+/// the products of a file often share one.
+#[test]
+fn an_origin_listed_in_different_units_is_the_same_origin() {
+    stands_at_50(
+        &(CONTEXTS.to_owned()
+            + &rep(160, &[3, 2])
+            + &rep(170, &[])
+            + &rep(171, &[101, 1])
+            + "#172=SHAPE_REPRESENTATION('',(#1),#30);\n"
+            + &plain(181, 170, 171)
+            + &plain(182, 170, 172)),
+    );
 }
 
 /// Links that run in a ring, twice between the same two or from one representation to itself
