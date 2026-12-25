@@ -8,7 +8,7 @@ use core::f64::consts::{FRAC_PI_2, PI};
 
 use scx_boolean::{BooleanOp, Tool, boolean, split_faces};
 use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings, WarningKind};
-use scx_brep::{Brep, Document, FaceId};
+use scx_brep::{Brep, Document, EdgeShape, Entity, FaceId};
 use scx_check::{Class, Scope};
 use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
@@ -17,7 +17,7 @@ use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_offset::{Join, OffsetError, offset_faces, shell};
-use scx_surface::{Plane, Surface};
+use scx_surface::{Plane, Sphere, Surface};
 
 /// The lean at which the ball's pole is on the new rim of a wall of 1, at 13: `acos(3 / 5)`.
 const POLE_ON_RIM: f64 = 0.927_295_218_001_612_2;
@@ -552,4 +552,73 @@ fn a_capsule_on_nets_is_hollowed_closed() {
         }
     }
     assert!(found.is_empty(), "{}", found.join("\n"));
+}
+
+/// The dome in two by a plane beside or through its pole, the first piece's net of the ball itself and the others' of
+/// one larger by a two-thousandth of the zone: they open as one, on the first one's sphere. What the result
+/// says of each piece that holds the pole is its net's distance from the sphere it was put on, that
+/// difference with it, not from its own (row PF8809).
+#[test]
+fn a_net_dome_of_unlike_halves_says_how_far_each_was_moved() {
+    let (mut found, mut moved) = (Vec::new(), 0);
+    for (x, way) in [
+        (0.3, 1.0),
+        (0.3, -1.0),
+        (-0.3, 1.0),
+        (-0.3, -1.0),
+        (0.0, 1.0),
+    ] {
+        let halves = Plane::new(frame([x, 0.0, 0.0], [way, 0.0, 0.0], [0.0, 1.0, 0.0]));
+        let b = capsule((0.0, 0.0), 15.0);
+        let halves = Surface::Plane(halves);
+        let b = with_cx(|cx| split_faces(&b, &top(&b), &[Tool::Surface(&halves)], cx))
+            .unwrap()
+            .body;
+        let open = top(&b);
+        let apart = 5e-4 * b.resolution().zone().mm();
+        let mut draft = b.edit();
+        for &f in &open[1..] {
+            draft.edit_face(f, |r| {
+                if let Surface::Sphere(s) = r.surface {
+                    let larger = Sphere::new(*s.frame(), Length::from_mm(5.0 + apart), s.sense());
+                    r.surface = Surface::Sphere(larger.unwrap());
+                }
+            });
+        }
+        let b = draft.finish(&Document::default()).unwrap().0;
+        let nets = scx_bodyq::nurbs_twin_of(&b, &open).unwrap().body;
+        let at_pole: Vec<FaceId> = (open.iter().copied())
+            .filter(|&f| {
+                let mut uses = nets.face(f).unwrap().uses();
+                uses.any(|u| matches!(u.edge().shape(), EdgeShape::Collapsed))
+            })
+            .collect();
+        let made = with_cx(|cx| shell(&nets, &open, Length::from_mm(-1.0), Join::Extend, cx));
+        let said: Vec<(FaceId, f64)> = (made.iter())
+            .flat_map(|d| &d.report.warnings)
+            .filter_map(|w| match (w.entity, w.kind) {
+                (Entity::Face(f), WarningKind::PolesMadePoints { within, .. }) => {
+                    Some((f, within.mm()))
+                }
+                _ => None,
+            })
+            .collect();
+        let right = |&(f, within): &(FaceId, f64)| {
+            let by = if f == open[0] { 0.0 } else { apart };
+            by <= within && within < by + 1e-10
+        };
+        if said.iter().map(|s| s.0).ne(at_pole.iter().copied()) || !said.iter().all(right) {
+            found.push(format!(
+                "x {x} {way}: {said:?} of {open:?}, pole {at_pole:?}"
+            ));
+        }
+        moved += said.iter().filter(|s| s.0 != open[0]).count();
+        let why = unclean(made.map(|d| d.body), volume_of(1.0, 15.0), 4 + open.len());
+        found.extend(why.map(|w| format!("x {x} {way}: {w}")));
+    }
+    assert!(found.is_empty(), "{}", found.join("\n"));
+    assert!(
+        moved > 0,
+        "no piece at the pole was put on another's sphere"
+    );
 }

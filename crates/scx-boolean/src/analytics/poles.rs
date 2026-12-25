@@ -6,9 +6,12 @@ use scx_brep::op::{Mm, Warning, WarningKind};
 use scx_brep::{EdgeShape, Entity, Face, FaceId};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Owed;
+use scx_num::domain::ParamDomain;
 use scx_num::extent2d::Extent2d;
+use scx_num::interval::Ivl;
 use scx_num::units::Accuracy;
 use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs_surface::ParamAxis;
 use scx_surface::{Recognized, Surface, SurfaceError};
 
 /// A net taken for the sphere it is with its rounded poles made points ([`repaired`]), mm.
@@ -38,7 +41,9 @@ impl Repair {
 /// ([`Owed::RoundedPole`] alone, row `PF7505`): with its rounded poles made points it is proved to take the
 /// sphere's side over all of `over` ([`scx_surface::repaired_side`]), the sphere is within `acc` of the net and
 /// that repair together, and each pole over `over` is a collapsed edge of the face, the face having no other.
-/// `r` is of the net over `over` or more. The net's own debt stands; the edit that takes it says the net
+/// `r` is of the net over `over` or more, and `over` holds the whole face: at an end of the net every use is proved on
+/// the near side but for the rounding of its stored numbers ([`overrun`], which the answer's `within` counts), so
+/// that only the padding of a box is cut away there; a trim that runs further past the end keeps the net. The net's own debt stands; the edit that takes it says the net
 /// was repaired ([`Repair`]). `None` where any of it is not so.
 ///
 /// # Errors
@@ -55,6 +60,9 @@ pub fn repaired(
     if r.owed != [Owed::RoundedPole] || !matches!(r.surface, Surface::Sphere(_)) {
         return Ok(None);
     }
+    let Some(past) = overrun(f, over) else {
+        return Ok(None);
+    };
     let side = match scx_surface::repaired_side(&r.surface, f.surface(), over, budget, stop) {
         Ok(Some(side)) => side,
         Err(e @ (SurfaceError::Exhausted(_) | SurfaceError::Stopped)) => return Err(e),
@@ -64,7 +72,7 @@ pub fn repaired(
     let ends: Vec<Point3> = collapsed(f).collect();
     let poles: Vec<Point3> = side.poles.iter().map(|p| p.point).collect();
     let near = |a: &Point3, on: &[Point3]| on.iter().any(|b| (*a - *b).length() <= tol);
-    let within = (r.deviation.mm() + side.by.mm()).next_up();
+    let within = ((r.deviation.mm() + side.by.mm()).next_up() + past).next_up();
     let holds = !side.opposed
         && within <= tol
         && ends.len() == poles.len()
@@ -74,6 +82,70 @@ pub fn repaired(
         by: side.by.mm(),
         within,
     }))
+}
+
+/// How far past an end of `over` a use may run and still be said to end there: 64 units in the last
+/// place of the end (of 1 for a smaller one), the rounding of a pcurve's stored angles and of its enclosure.
+const ROUNDED: f64 = 64.0 * f64::EPSILON;
+
+/// How far at most, in mm, a point of `f` is from the net's own points over `over`; `None` where a use is not
+/// proved to stay in `over` but for a rounding ([`ROUNDED`]). What the face covers ([`Face::uv_cover`]) is cut
+/// to the ends of a bounded direction without a word, be it padding or trim that is cut away: a side of it
+/// at such an end, or past `over`, tells nothing, and there every use is asked
+/// ([`scx_brep::UseGeom::overrun`]). What a use does run past is no further on the net than its length by
+/// the net's greatest speed there.
+fn overrun(f: Face<'_>, over: &Extent2d) -> Option<f64> {
+    let whole = f.surface().domain();
+    let b = f.uv_cover()?;
+    let past = |axis, at: f64, above| {
+        let most = ROUNDED * at.abs().max(1.0);
+        f.uses().try_fold(0.0_f64, |far, u| {
+            Some(far.max(u.geom().overrun(axis, at, above, most)?))
+        })
+    };
+    let ends = |axis, d: ParamDomain, (lo, hi): (f64, f64), (least, most): (f64, f64)| {
+        let (cut_lo, cut_hi) = match d {
+            ParamDomain::Bounded(e) => (least <= e.min(), e.max() <= most),
+            _ => (false, false),
+        };
+        let clear = |held: bool, at, above| {
+            if held {
+                Some(0.0)
+            } else {
+                past(axis, at, above)
+            }
+        };
+        Some((
+            clear(lo <= least && !cut_lo, lo, true)?,
+            clear(most <= hi && !cut_hi, hi, false)?,
+        ))
+    };
+    let (u0, u1) = ends(
+        ParamAxis::U,
+        whole.u,
+        (over.x_min(), over.x_max()),
+        (b.x_min(), b.x_max()),
+    )?;
+    let (v0, v1) = ends(
+        ParamAxis::V,
+        whole.v,
+        (over.y_min(), over.y_max()),
+        (b.y_min(), b.y_max()),
+    )?;
+    let (u, v) = (u0.max(u1), v0.max(v1));
+    if u == 0.0 && v == 0.0 {
+        return Some(0.0);
+    }
+    let reached = Extent2d::from_bounds(
+        (over.x_min() - u0).next_down(),
+        (over.y_min() - v0).next_down(),
+        (over.x_max() + u1).next_up(),
+        (over.y_max() + v1).next_up(),
+    )?;
+    let jet = f.surface().jet1_over(reached)?;
+    let speed = |d: Vec3<Ivl>| d.dot(d).sqrt();
+    let far = (speed(jet.su) * Ivl::from(u) + speed(jet.sv) * Ivl::from(v)).hi;
+    far.is_finite().then_some(far)
 }
 
 /// Whether every pole of `f` (its collapsed edges) is within `tol` of a pole of the sphere `s`; `true`

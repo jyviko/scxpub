@@ -90,8 +90,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use scx_boolean::{
-    BooleanError, BooleanOp, Fact, Incidences, NoItems, ReadRepaired, analytic_reading, boolean,
-    boolean_given, manifold, with_analytics_repaired,
+    BooleanError, BooleanOp, Fact, Incidences, NoItems, ReadRepaired, Repair, analytic_reading,
+    boolean, boolean_given, manifold, with_analytics_repaired,
 };
 use scx_brep::op::{Cx, Done, NotHonoured, Proofs, Report, Warning, WarningKind};
 use scx_brep::{
@@ -286,18 +286,19 @@ pub fn shell(
     // such a pole made that point, and the result says so (row `PF8809`).
     // perf: the reading's proofs, for a solid with a net of such a surface's structure only, and once
     // more where net pieces are put on one net.
-    let (mut read, mut repairs) = analytic(body, cx)?.unzip();
+    let (mut read, repairs) = analytic(body, cx)?.unzip();
+    let mut repairs = repairs.unwrap_or_default();
     let balls = open_balls(read.as_ref().unwrap_or(body), open, cx)?;
     let nets = match one_nets(body, open, |f| balls.contains_key(&f), cx) {
         Some((on, nets)) => {
             let (again, made) = analytic(&on, cx)?.unzip();
             read = Some(again.unwrap_or(on));
-            repairs = made;
+            repairs = made.unwrap_or_default();
             Some(nets)
         }
         None => None,
     };
-    if let Some(one) = one_balls(read.as_ref().unwrap_or(body), &balls, cx)? {
+    if let Some(one) = one_balls(read.as_ref().unwrap_or(body), &balls, &mut repairs, cx)? {
         read = Some(one);
     }
     let (body, nets) = (read.as_ref().unwrap_or(body), nets.as_ref());
@@ -332,7 +333,7 @@ pub fn shell(
     }
     .and_then(|done| declared_openings(body, open, t, done, cx))
     .map(|mut done| {
-        let said = repairs.iter().flatten().map(|&(f, r)| r.warning(f));
+        let said = repairs.iter().map(|&(f, r)| r.warning(f));
         done.report.warnings.extend(said);
         done.report.warnings.sort();
         done
@@ -1257,15 +1258,17 @@ fn open_balls(
 /// [`ShellWhy::SplitBall`] for a piece that does not go on its group's sphere: its net was read as
 /// the ball, but the face could not be written on it; the two are more than [`ONE_BALL`] apart (no
 /// point of one is farther from the other than their centres and radii are together); or its loops are
-/// not written there exactly or by a proved fit within what its edges state.
+/// not written there exactly or by a proved fit within what its edges state; or its net, its poles made points
+/// (`repairs`, whose `within` is made what it is to that sphere), would be past the zone from it.
 /// [`OffsetError::Exhausted`] and [`OffsetError::Stopped`] from those fits.
 fn one_balls(
     body: &Brep,
     balls: &BTreeMap<FaceId, scx_surface::Sphere>,
+    repairs: &mut [(FaceId, Repair)],
     cx: &mut Cx<'_>,
 ) -> Result<Option<Brep>, OffsetError> {
     let mut budget = cx.budget();
-    let made = on_one_ball(body, balls, *cx.doc, |draft, _, on, loops| {
+    let made = on_one_ball(body, balls, repairs, *cx.doc, |draft, _, on, loops| {
         // proved in every mode: a debt recorded on a piece would go unsaid with the opened face
         let proofs = Proofs::Prove;
         draft.fitted_loops(on, loops, &[], cx.doc, proofs, &mut budget, cx.stop)
@@ -1281,6 +1284,7 @@ type Fitted = Result<(Vec<LoopRecord>, Vec<FittedUse>), PcurveWriteError>;
 fn on_one_ball(
     body: &Brep,
     balls: &BTreeMap<FaceId, scx_surface::Sphere>,
+    repairs: &mut [(FaceId, Repair)],
     doc: scx_brep::Document,
     mut write: impl FnMut(&Draft, FaceId, &Surface, &[Vec<(EdgeId, Sense)>]) -> Fitted,
 ) -> Result<Option<Brep>, OffsetError> {
@@ -1329,6 +1333,14 @@ fn on_one_ball(
                 + (own.radius().mm() - first.radius().mm()).abs();
             if off > ONE_BALL * res.zone().mm() {
                 return Err(apart(g));
+            }
+            // the net of a piece with its poles made points is as far from the group's sphere as from its
+            // own and that one from the group's, `off` rounded up
+            if let Some((_, repair)) = repairs.iter_mut().find(|(f, _)| *f == g) {
+                repair.within = (repair.within + off * (1.0 + 16.0 * f64::EPSILON)).next_up();
+                if repair.within > res.zone().mm() {
+                    return Err(apart(g));
+                }
             }
             let loops: Vec<Vec<_>> = (face.record().loops.iter())
                 .map(|l| l.uses.iter().map(|u| (u.edge, u.sense)).collect())
@@ -3925,6 +3937,7 @@ mod tests {
         let nets = scx_bodyq::nurbs_twin_of(&body, &open).unwrap().body;
         let read = analytic(&nets, cx).unwrap().unwrap().0;
         let balls = open_balls(&read, &open, cx).unwrap();
+        let none = &mut [][..];
         assert_eq!(balls.len(), open.len());
         let first = *balls.first_key_value().unwrap().1;
         let moved: Vec<FaceId> = (balls.iter())
@@ -3941,12 +3954,31 @@ mod tests {
             let (mut budget, stop) = (scx_num::budget::Budget::unlimited(), Stop::new());
             draft.fitted_loops(on, loops, &[], &doc, Proofs::Prove, &mut budget, &stop)
         };
-        let one = on_one_ball(&read, &balls, doc, |d, _, on, loops| fit(d, on, loops))
-            .unwrap()
-            .unwrap();
+        let one = on_one_ball(&read, &balls, none, doc, |d, _, on, loops| {
+            fit(d, on, loops)
+        })
+        .unwrap()
+        .unwrap();
         for &f in &open {
             assert_eq!(*one.face(f).unwrap().surface(), Surface::Sphere(first));
         }
+        // a piece whose net was repaired says how far that is from the sphere it is put on, and is refused where
+        // that is past the zone
+        let zone = read.resolution().zone().mm();
+        let told = |within: f64| {
+            let mut repairs = [(moved[0], Repair { by: 0.0, within })];
+            let made = on_one_ball(&read, &balls, &mut repairs, doc, |d, _, on, loops| {
+                fit(d, on, loops)
+            });
+            (made, repairs[0].1.within)
+        };
+        let (made, within) = told(1e-9);
+        assert!(made.is_ok() && within > 1e-9 && within < 1.001e-9);
+        assert!(matches!(
+            told(zone).0,
+            Err(OffsetError::Unsupported(OffsetUnsupported::Shell(ShellWhy::SplitBall { face })))
+                if face == moved[0]
+        ));
         let edge = read.edges().next().unwrap().id();
         let sound = FittedUse {
             edge,
@@ -3977,7 +4009,7 @@ mod tests {
         ];
         for &bad in &moved {
             for how in 0..=unsound.len() {
-                let made = on_one_ball(&read, &balls, doc, |d, f, on, loops| {
+                let made = on_one_ball(&read, &balls, none, doc, |d, f, on, loops| {
                     if f != bad {
                         return fit(d, on, loops);
                     }
@@ -4007,7 +4039,7 @@ mod tests {
         let left = draft.finish(&doc).unwrap().0;
         let again = open_balls(&left, &open, cx).unwrap();
         assert_eq!(again.len(), open.len());
-        let made = one_balls(&left, &again, cx);
+        let made = one_balls(&left, &again, none, cx);
         assert!(matches!(
             made,
             Err(OffsetError::Unsupported(OffsetUnsupported::Shell(ShellWhy::SplitBall { face })))

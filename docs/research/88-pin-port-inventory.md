@@ -161588,14 +161588,20 @@ across at `SplitBall`. The pin (d917cbe37f, every fix on) builds both at 124 pi 
 - **Cure.** `with_analytics_repaired`: such a face goes on the sphere where the net with those poles made points is proved to take the sphere's side (`repaired`, the proof
   of `PF7505`, moved from scx-blend to scx-boolean and shared), every pole is a collapsed edge of the face and stays on the sphere's axis, and the loops are
   written exactly or by a proved fit, as for any face read. The result says so: `PolesMadePoints`, with both bounds. Only `shell` asks for it.
+- **What the bounds hold for.** The proof is read over the face's cover cut to the net's ends, and the cut may take away a box's padding only, for the check lets a trim run a little
+  past an end. So at an end of a bounded direction every use's overrun is bounded (`UseGeom::overrun`: its enclosure over parts of its interval, halved as needed). Past 64 units in the last
+  place the net is kept; what is left, the rounding of a full turn's stored angles, is no further on the net than its length by the net's greatest speed, and `within` counts it.
+  The blend's `PF7505` asks the same, in the shared `repaired`. Where the pieces of a split ball are put on one sphere, what that moved a repaired piece is added to its `within`, and
+  past the zone the shell is refused (`SplitBall`).
 - **What stands.** `with_analytics` itself, and so the Boolean's result, the thicken, the pull and the moves, leaves such a face on its net. With geometry promotion disabled nothing is read, and the
   shell is refused as before. A net split or refined along its pole's row is not repaired (`PF7505`).
 - **Table**, radii 0.7, 3.3, 4, 5 and 33.3, at x 0 and 2000, the ball upright and leaning 0.4, whole and cut at two heights, walls 0.05 to 0.9 of the radius inward, Prove and
   Sample. Open at the dome on nets: 480 of 480 clean and right; before, the 240 upright were all refused (the leaning ones not run over the table). Hollowed closed on
   nets, 0.2 outward too: 600 of 600 clean and right; before, all 600 built, 200 of them (Prove, the dome split) not clean in the full check. The analytic twins are as before, and the net shells have their faces.
   Outward and open at the dome is refused, on the ball's own faces too.
-- Cost, shell alone, CI runner, one run each, wall time, Prove, radius 5, wall 1: open on nets 4.4 ms whole and 5.1 split (own faces 0.8 and 1.5; refused before); closed on nets 4.3 and 4.6 ms,
+- Cost, shell alone, CI runner, one run each, wall time, Prove, radius 5, wall 1: open on nets 4.6 ms whole and 5.2 split (own faces 0.8 and 1.5; refused before); closed on nets 4.5 and 4.8 ms,
   before 360 and 564. The pin's shell takes 421 ms and 2.0 s on the open two (another machine, release).
 - The pin refuses the leaning ball on nets whole (`EdgeVanishes`) and split at 12 (`LoopGapUncertified`); both are built here.
-- Tests: `capsule_wall::a_whole_capsule_on_nets_opens_at_its_dome`, `a_capsule_on_nets_is_hollowed_closed`.
+- Tests: `capsule_wall::a_whole_capsule_on_nets_opens_at_its_dome`, `a_capsule_on_nets_is_hollowed_closed`,
+  `a_net_dome_of_unlike_halves_says_how_far_each_was_moved`; `ball_net_ends` (scx-boolean): a trim 1e-9 and 1e-12 past the net's end keeps the net, a box alone past it does not.
 - sampled: none. retries: none. splits: none.

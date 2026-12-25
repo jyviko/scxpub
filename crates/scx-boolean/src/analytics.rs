@@ -44,8 +44,6 @@ use scx_brep::{Brep, Document, Draft, EdgeId, EdgeShape, FaceId, FitCause, Pcurv
 use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Owed;
-use scx_num::domain::ParamDomain;
-use scx_num::extent2d::Extent2d;
 use scx_num::frame::Frame;
 use scx_num::frame::Sense;
 use scx_num::units::Accuracy;
@@ -158,16 +156,8 @@ fn made_points(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<Repair>, BooleanError> {
-    let whole = f.surface().domain();
-    let ends = |d, lo: f64, hi: f64| match d {
-        ParamDomain::Bounded(e) => (lo.max(e.min()), hi.min(e.max())),
-        _ => (lo, hi),
-    };
-    let over = f.uv_cover().and_then(|b| {
-        let (u0, u1) = ends(whole.u, b.x_min(), b.x_max());
-        let (v0, v1) = ends(whole.v, b.y_min(), b.y_max());
-        Extent2d::from_bounds(u0, v0, u1, v1)
-    });
+    // cut to the net's ends; `repaired` asks that nothing of the face went with it
+    let over = f.uv_cover();
     let Some(over) = over.filter(|_| poles_stay(f, &read.surface, 0.5 * acc.length().mm())) else {
         return Ok(None);
     };

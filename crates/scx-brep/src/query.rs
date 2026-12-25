@@ -11,7 +11,7 @@ use scx_num::domain::ParamDomain;
 use scx_num::expansion::Expansion;
 use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
-use scx_num::interval::round_up;
+use scx_num::interval::{Ivl, round_up};
 use scx_num::units::{Accuracy, Resolution};
 use scx_num::vector2d::Point2;
 use scx_nurbs_surface::ParamAxis;
@@ -221,6 +221,55 @@ impl UseGeom {
                 if above { x.lo >= knot } else { x.hi <= knot }
             }
         }
+    }
+
+    /// How far at most the use's image in uv runs past `knot` along `axis` (it is asked to be `above` it, or
+    /// below), where that is no more than `most`: zero where [`UseGeom::stays`] proves it, else the
+    /// greatest excess of its enclosure over parts of its interval, halved where a part's is over `most`.
+    /// `None` where a part runs further, or is not enclosed so close down to neighbouring parameters or
+    /// in 512 parts.
+    #[must_use]
+    pub fn overrun(&self, axis: ParamAxis, knot: f64, above: bool, most: f64) -> Option<f64> {
+        if self.stays(axis, knot, above) {
+            return Some(0.0);
+        }
+        // how far past the knot a stretch of the axis reaches, at least and at most
+        let past = |x: Ivl| {
+            let d = if above {
+                Ivl::from(knot) - x
+            } else {
+                x - Ivl::from(knot)
+            };
+            (d.lo, d.hi)
+        };
+        let along = |p: Point2<Ivl>| match axis {
+            ParamAxis::U => p.x,
+            ParamAxis::V => p.y,
+        };
+        let (curve, over) = match self {
+            Self::Point(p) => {
+                let far = past(along(Point2::new(p.x.into(), p.y.into()))).1;
+                return (far <= most).then_some(far.max(0.0));
+            }
+            Self::Pcurve { curve, interval } => (curve, *interval),
+        };
+        let (mut parts, mut worst) = (vec![(over.min(), over.max())], 0.0_f64);
+        for _ in 0..512 {
+            let Some((a, b)) = parts.pop() else {
+                return Some(worst);
+            };
+            let (least, far) = past(along(curve.enclose_held_over(a, b)));
+            if far <= most {
+                worst = worst.max(far);
+                continue;
+            }
+            let m = 0.5 * (a + b);
+            if least > most || !(a < m && m < b) {
+                return None;
+            }
+            parts.extend([(a, m), (m, b)]);
+        }
+        None
     }
 }
 
