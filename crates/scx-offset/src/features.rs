@@ -502,9 +502,13 @@ fn split(
     let delete = |faces: &[FaceId], cx: &mut Cx<'_>| {
         scx_local::delete_faces(body, faces, cx).map_err(OffsetError::Local)
     };
-    // Each pocket's deletion alone, for whether it closes; a piece whose deletion refuses is
-    // not a pocket, but for a landed one, which was chosen. A through feature whose deletion refuses would stay in `A`, whose offset
-    // then meets the same change of topology: the split declines at once.
+    // Each pocket's deletion alone, for whether it closes; a piece whose deletion refuses is no
+    // feature to split off and stays in `A`, but for a landed one, which was chosen. A through
+    // feature stays so too (row PF7833: a bore through a boss that has no filling, beside the
+    // notch that crosses the wall): where it is the one that breaks through, `A`'s offset
+    // meets the same change of topology and the split declines there.
+    // perf: PF7833: such a body, refused as before, pays the other features' deletions and
+    // `A`'s offset first; with no other feature it still declines at once.
     let mut alone: Vec<Vec<FaceId>> = Vec::new();
     let mut deleted = Report::<NoItems>::empty(0);
     for piece in pieces {
@@ -513,7 +517,7 @@ fn split(
                 alone.push(piece.faces);
                 deleted.extend(one.report.kind());
             }
-            Err(e) if piece.through || !landed.is_empty() => return Err(e.into()),
+            Err(e) if !landed.is_empty() => return Err(e.into()),
             Err(e) => {
                 kept::<()>(e)?;
             }

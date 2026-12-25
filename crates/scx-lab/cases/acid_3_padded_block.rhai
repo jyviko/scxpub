@@ -16,12 +16,13 @@
 //   the same + notch              143316.440   (at any clearance)
 //   pads, wall 1.2                 20738.304
 //   pads, wall 1.2, rounds         20723.330
-// Not derived: pads + drilled, wall 1.2.
+//   pads + drilled, wall 1.2      22311.894   (the void is the block's, less the bores grown by the
+//                                 wall; two of them take the middle pads' columns whole)
 //
 // The notch at 1e-5 leaves a sliver of wall 1e-5 thick at its rim, which is thinner than the
 // resolution, so scx refuses it. That is the resolution rule at work, no fault with a row.
 
-describe("acid_3_padded_block", "Acid test 3: a padded block, drilled, notched 1e-5 from a corner, shelled closed, its outline rounded. Fails today: drilled with a wall (PF7693); the notch at 1e-5 is under the resolution. Not in the lab yet: the M6x1 thread");
+describe("acid_3_padded_block", "Acid test 3: a padded block, drilled, notched 1e-5 from a corner, shelled closed, its outline rounded. The notch at 1e-5 is under the resolution. Not in the lab yet: the M6x1 thread");
 
 let drilled = choice("drilled", "yes", ["yes", "no"]);
 let notch   = param("notch", 0.0, #{ min: 0.0, max: 1.0, unit: "mm" });    // the test's is 1e-5; 0: no notch
@@ -59,10 +60,10 @@ if notch > 0.0 {
     show(out);
 }
 if wall > 0.0 {
-    // PF7693: scx refuses here with the bores
+    // PF7693: with the bores solidcore refuses here
     out = shell(out, [], wall);
-    if wall == 1.2 && drilled == "no" && notch == 0.0 {
-        truth = 20738.304;
+    if wall == 1.2 && notch == 0.0 {
+        truth = if drilled == "yes" { 22311.894 } else { 20738.304 };
         expect(out, #{ check: "clean", solids: 1, volume: [truth, 0.01] });
     } else {
         truth = 0.0;    // not derived

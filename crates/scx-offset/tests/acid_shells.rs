@@ -21,8 +21,8 @@ use scx_offset::{Join, shell};
 use scx_surface::Surface;
 
 use crate::sc_b11::{
-    block, common, cut, cylinder, extrude_xy, face_at, fillet, polygon, shelled, sound, sphere,
-    torus, vol, with_cx,
+    at, block, common, cut, cylinder, extrude_xy, face_at, fillet, mm, polygon, shelled, sound,
+    sphere, torus, vol, with_cx,
 };
 
 /// Half a ring torus, or half a ball (`major` zero), standing on `z = 0`, with a round notch
@@ -359,6 +359,28 @@ fn a_notch_s_nurbs_twin_is_refused_or_right() {
     }
 }
 
+/// `b` with every face a net, shelled closed by the wall `t` under Sample, its faces read as the
+/// nets they are: the shell, Full-clean.
+fn nets_shelled(case: &str, b: &Brep, t: f64) -> Brep {
+    let twin = scx_bodyq::nurbs_twin(b, &[]).unwrap().body;
+    assert!(
+        twin.faces()
+            .all(|f| matches!(f.surface(), Surface::Nurbs(_)))
+    );
+    let doc = Document::default();
+    let settings = Settings::new()
+        .with_proofs(Proofs::Sample)
+        .with_geometry_promotion_disabled(true);
+    let (mut scratch, stop) = (Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let made = shell(&twin, &[], Length::from_mm(-t), Join::Extend, &mut cx)
+        .unwrap_or_else(|e| panic!("{case}: {e:?}"))
+        .body;
+    let found = scx_check::check(&made, &mut cx, scx_check::Scope::Full).unwrap();
+    assert!(found.is_clean(), "{case}: {found:?}");
+    made
+}
+
 /// Half the ring torus as NURBS faces, its rims sharp or rounded, shelled as its own faces are:
 /// the offset of the skin's net is a torus, whose seam runs along the tube where the net's did
 /// (row PF7833; it was laid round the axis, and the shell refused).
@@ -385,22 +407,7 @@ fn a_half_torus_of_nets_is_shelled_as_its_own_faces_are() {
             let [out, inner] = [1.0, -1.0].map(|s| TORUS.major + s * TORUS.tube);
             b = fillet(&b, &[[0.0, out, 0.0], [0.0, inner, 0.0]], ROUND);
         }
-        let twin = scx_bodyq::nurbs_twin(&b, &[]).unwrap().body;
-        assert!(
-            twin.faces()
-                .all(|f| matches!(f.surface(), Surface::Nurbs(_)))
-        );
-        let doc = Document::default();
-        let settings = Settings::new()
-            .with_proofs(Proofs::Sample)
-            .with_geometry_promotion_disabled(true);
-        let (mut scratch, stop) = (Scratch::new(), Stop::new());
-        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-        let made = shell(&twin, &[], Length::from_mm(-t), Join::Extend, &mut cx)
-            .unwrap_or_else(|e| panic!("rounded {rims}, wall {t}: {e:?}"))
-            .body;
-        let found = scx_check::check(&made, &mut cx, scx_check::Scope::Full).unwrap();
-        assert!(found.is_clean(), "rounded {rims}, wall {t}: {found:?}");
+        let made = nets_shelled(&format!("rounded {rims}, wall {t}"), &b, t);
         let area = if rims {
             rounded(0.0) - rounded(t)
         } else {
@@ -412,6 +419,25 @@ fn a_half_torus_of_nets_is_shelled_as_its_own_faces_are() {
             "rounded {rims}, wall {t}: {v:.9}, want {want:.9}"
         );
     }
+}
+
+/// A cone's frustum as NURBS faces, shelled closed (row PF7834): the wall and its own cap meet
+/// at a crease along a side of both nets, decided there as a wall and a plane are, where the
+/// search for a crossing ran to its limit. The void is the frustum whose wall is moved in by
+/// `t / cos` of its lean and whose caps are moved in by `t`.
+#[test]
+fn a_cone_of_nets_is_shelled_as_its_own_faces_are() {
+    let (r, high, lean, t) = (100.0, 200.0, 0.3_f64, 2.0);
+    let made =
+        with_cx(|cx| scx_make::cone(&at([0.0; 3]), [r, r - lean * high].map(mm), mm(high), cx))
+            .unwrap()
+            .body;
+    let frustum = |a: f64, b: f64, h: f64| PI * h * (a * a + a * b + b * b) / 3.0;
+    let at_height = |z: f64| r - lean * z - t * (1.0 + lean * lean).sqrt();
+    let want = frustum(r, r - lean * high, high)
+        - frustum(at_height(t), at_height(high - t), high - 2.0 * t);
+    let v = vol(&nets_shelled("cone", &made, t));
+    assert!((v - want).abs() <= 1e-3, "{v:.9}, want {want:.9}");
 }
 
 /// A five-sided notch through the same rim: its ceiling's cycle runs over four walls and the
