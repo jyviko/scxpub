@@ -23,7 +23,7 @@ use scx_lab::run::{Mode, surface_kind};
 use scx_mass::{Mass, MassSpec, RelAccuracy, mass};
 use scx_num::budget::Stop;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_step::write::{Body, Omitted, WriteOptions, write_bodies};
+use scx_step::write::{Body, WriteOptions, write_bodies};
 use scx_step::{Built, Import, Note, ReadOptions, SolidOrSheet, Uncertainty, import};
 use scx_surface::Surface;
 
