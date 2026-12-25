@@ -284,7 +284,7 @@ fn holds(bar: Bar, sizes: &[f64], build: impl Fn(f64, Section, Proofs) -> f64) {
             let want = truth(bar, r, weight);
             for proofs in [Proofs::Prove, Proofs::Sample] {
                 let off = build(r, section, proofs) - want;
-                if !(off.abs() <= within * r) {
+                if off.is_nan() || off.abs() > within * r {
                     wrong.push((r, section, proofs, off));
                 }
             }
