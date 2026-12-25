@@ -7130,9 +7130,9 @@ fn run<R: Reach>(
         Ok(own)
     };
     let [start_join, end_join] = joins;
-    let at_open = |join: Option<_>, v| join.map_or_else(|| own(v), |_| Ok(None));
-    let own_low = at_open(start_join.map(drop), vertices[0])?;
-    let own_high = at_open(end_join.map(drop), vertices[1])?;
+    let at_open = |joined: bool, v| if joined { Ok(None) } else { own(v) };
+    let own_low = at_open(start_join.is_some(), vertices[0])?;
+    let own_high = at_open(end_join.is_some(), vertices[1])?;
     let least = |a: Option<f64>, b: Option<f64>| a.into_iter().chain(b).reduce(f64::min);
     let (closing_low, closing_high) = (least(closing, own_low), least(closing, own_high));
     // a spine with no speed at an end (row `PF1246`) is not run on past it: its pieces'
