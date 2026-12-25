@@ -37,8 +37,10 @@ use std::sync::Arc;
 
 use scx_brep::op::{Cx, LawUnmapped};
 use scx_brep::{Brep, Changes, EdgeId, EdgeShape, FaceId, SplitError, VertexId};
-use scx_curve::Curve;
+use scx_curve::proximity::Overlap;
+use scx_curve::{Curve, CurveError};
 use scx_num::budget::{Budget, Stop};
+use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
 use scx_num::interval::Ivl;
 use scx_num::vector3d::{Point3, Vec3};
@@ -374,16 +376,11 @@ pub(crate) fn zero_ends(body: &Brep, asks: &[BlendAsk]) -> Result<(), InsertErro
     Ok(())
 }
 
-/// An asked edge's end on touching walls: the edge, the vertex and, per wall, the way its foot leaves.
-type Closing = (EdgeId, VertexId, [(FaceId, Vec3); 2]);
-
 /// A wall, the way a foot leaves the vertex on it, and whether the wall is a bore's ([`closing_feet`]).
 type Foot = (FaceId, Vec3, bool);
 
-/// Two equal chamfers of held distances that end at one vertex `v` where the walls of their
-/// edges turn tangent, and run into each other along a wall they share (row `PF7293`): refused
-/// by name before any trace, as the corner they would need, the two meeting in an edge from `v`,
-/// is not built.
+/// The wall along which two equal chamfers of held distances, on edges `e` and `g` that end at `v`,
+/// run into each other, where the walls of each edge turn tangent there (rows `PF7293`, `PF8082`).
 ///
 /// **Why they meet.** The walls are cylinders of one radius that bend away from the wedge and
 /// touch at `v`, so their axes cross and one plane, the common tangent plane at `v`, touches
@@ -393,77 +390,61 @@ type Foot = (FaceId, Vec3, bool);
 /// pass through the walls: the distance narrows to the chord that touches both. That chord lies
 /// in the tangent plane, so its feet are on the two rulings, exactly, at every station until the
 /// whole distance fits. Two chamfers whose feet leave `v` the same way along one ruling thus
-/// share it up to the nearer of their whole sections.
+/// share it up to the nearer of their whole sections: there they meet in one edge.
 ///
-/// **What is proved.** The point where each axis is nearest `v`'s, one radius inside its wall:
+/// **What is read.** The point where each axis is nearest `v`'s, one radius inside its wall:
 /// where these stand within the body's resolution of each other the walls touch and are of one
-/// radius within it, so either foot is on the ruling within the resolution. Walls of another
-/// kind, unequal distances, a wall that bends towards the wedge, and any reading that does not
-/// decide are left to the trace.
+/// radius within it. Walls of another kind, unequal distances, a wall that bends towards the
+/// wedge, and any reading that does not decide give `None`. That the rails as built do run
+/// together is [`rails_together`]'s to prove.
 ///
 /// # Errors
 ///
-/// [`InsertError::ViaSetback`] of [`SetbackWhy::ChamfersMeetAlong`]; [`InsertError::Exhausted`]
-/// and [`InsertError::Stopped`].
-pub(crate) fn chamfers_meet(
+/// [`InsertError::Exhausted`] and [`InsertError::Stopped`].
+fn meet_along(
     body: &Brep,
     asks: &[BlendAsk],
+    v: VertexId,
+    pair: [EdgeId; 2],
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<(), InsertError> {
-    // each asked edge's end on touching walls: the vertex and, per wall, the way its foot leaves
-    let mut ends: Vec<Closing> = Vec::new();
-    for a in asks {
-        let d = match a.size {
-            Size::Chamfer(Chamfer::Equal(d)) => d,
-            Size::Chamfer(Chamfer::Distances { first, second, .. }) if first == second => first,
-            _ => continue,
+) -> Result<Option<FaceId>, InsertError> {
+    let mut ends: Vec<[(FaceId, Vec3); 2]> = Vec::with_capacity(2);
+    for e in pair {
+        let asked = asks.iter().find(|a| a.edges.contains(&e));
+        let d = match asked.map(|a| &a.size) {
+            Some(Size::Chamfer(Chamfer::Equal(d))) => *d,
+            Some(Size::Chamfer(Chamfer::Distances { first, second, .. })) if first == second => {
+                *first
+            }
+            _ => return Ok(None),
         };
-        for &e in &a.edges {
-            let Some(edge) = body.edge(e) else { continue };
-            let [from, to] = edge.ends();
-            if from == to {
-                continue;
-            }
-            for v in [from, to] {
-                let Some(feet) = closing_feet(body, e, v, budget, stop)? else {
-                    continue;
-                };
-                let hollow = match crate::plan::character(body, e, d.mm(), budget, stop) {
-                    Ok(crate::plan::Character::Sharp(bend)) => bend == crate::plan::Bend::Convex,
-                    Err(PlanError::Exhausted(x)) => return Err(InsertError::Exhausted(x)),
-                    Err(PlanError::Stopped) => return Err(InsertError::Stopped),
-                    Ok(crate::plan::Character::Smooth) | Err(_) => continue,
-                };
-                // the wedge a chamfer fills lies off a boss's wall, the one it takes off lies
-                // off a bore's: the wall bends away from it in both
-                if feet.iter().any(|f| f.2 != hollow) {
-                    continue;
-                }
-                let own = feet.map(|(f, way, _)| (f, way));
-                for (g, w, others) in &ends {
-                    if *w != v || *g == e {
-                        continue;
-                    }
-                    for (f, way) in own {
-                        if others.iter().any(|(o, x)| *o == f && x.dot(way) > 0.0) {
-                            return Err(InsertError::ViaSetback {
-                                vertex: v,
-                                event: CornerEvent::End(EndKind::Vanishes),
-                                why: SetbackWhy::ChamfersMeetAlong { face: f },
-                            });
-                        }
-                    }
-                }
-                ends.push((e, v, own));
-            }
+        let Some(feet) = closing_feet(body, e, v, budget, stop)? else {
+            return Ok(None);
+        };
+        let hollow = match crate::plan::character(body, e, d.mm(), budget, stop) {
+            Ok(crate::plan::Character::Sharp(bend)) => bend == crate::plan::Bend::Convex,
+            Err(PlanError::Exhausted(x)) => return Err(InsertError::Exhausted(x)),
+            Err(PlanError::Stopped) => return Err(InsertError::Stopped),
+            Ok(crate::plan::Character::Smooth) | Err(_) => return Ok(None),
+        };
+        // the wedge a chamfer fills lies off a boss's wall, the one it takes off lies
+        // off a bore's: the wall bends away from it in both
+        if feet.iter().any(|f| f.2 != hollow) {
+            return Ok(None);
         }
+        ends.push(feet.map(|(f, way, _)| (f, way)));
     }
-    Ok(())
+    let [a, b] = ends.as_slice() else {
+        return Ok(None);
+    };
+    Ok(a.iter()
+        .find(|(f, way)| b.iter().any(|(o, x)| o == f && x.dot(*way) > 0.0))
+        .map(|&(f, _)| f))
 }
 
 /// The two walls of edge `e` where they are cylinders of one radius that touch at its end `v`
-/// ([`chamfers_meet`]): each with the way along its ruling through `v` that leaves the edge
+/// ([`meet_along`]): each with the way along its ruling through `v` that leaves the edge
 /// into it, and whether it is a bore's (its material outside the cylinder). `None` where they
 /// are not, or a way does not read (the edge runs along the ruling).
 fn closing_feet(
@@ -525,10 +506,13 @@ fn closing_feet(
 /// # Errors
 ///
 /// [`InsertError::ViaSetback`] of [`SetbackWhy::RailsNotApart`] where the rails are not
-/// proved apart; [`InsertError::Exhausted`] or [`InsertError::Stopped`] where the reading
+/// proved apart, and of [`SetbackWhy::ChamfersMeetAlong`] where two chamfers run into each other
+/// along a wall ([`meet_along`]) and their rails are not proved one line there
+/// ([`rails_together`]); [`InsertError::Exhausted`] or [`InsertError::Stopped`] where the reading
 /// runs out of `budget` or is stopped ([`spans_apart`]).
 pub(crate) fn apart_at_zeros(
     body: &Brep,
+    asks: &[BlendAsk],
     plan: &Plan,
     all: &[Vec<BlendFace>],
     budget: &mut Budget,
@@ -554,8 +538,33 @@ pub(crate) fn apart_at_zeros(
         let faces: Vec<&BlendFace> = all.iter().flatten().filter(ends_here).collect();
         for (i, f) in faces.iter().enumerate() {
             for g in faces.iter().skip(i + 1) {
-                if rails_apart(body, v, &vanishing, f, g, budget, stop)? != Some(true) {
+                let Some(close) = rails_close(body, v, &vanishing, f, g, budget, stop)? else {
                     return Err(not_apart(v));
+                };
+                if close.is_empty() {
+                    continue;
+                }
+                // perf: PF8082: on rails not read apart only, the walls' reading at `v` and one
+                // overlap proved a pair of them
+                let pair = [f.sole(), g.sole()];
+                let Some(face) = meet_along(body, asks, v, pair, budget, stop)? else {
+                    return Err(not_apart(v));
+                };
+                let end = |x: &BlendFace| {
+                    x.ends()
+                        .iter()
+                        .position(|e| matches!(e, FaceEnd::Corner { vertex } if *vertex == v))
+                };
+                let together = match (end(f), end(g)) {
+                    (Some(i), Some(k)) => rails_together(body, v, &close, [i, k], budget, stop)?,
+                    _ => false,
+                };
+                if !together {
+                    return Err(InsertError::ViaSetback {
+                        vertex: v,
+                        event: CornerEvent::End(EndKind::Vanishes),
+                        why: SetbackWhy::ChamfersMeetAlong { face },
+                    });
                 }
             }
         }
@@ -563,8 +572,8 @@ pub(crate) fn apart_at_zeros(
     Ok(())
 }
 
-/// Whether the rails of `f` and `g` on each face they share meet nowhere but at `v` (and at
-/// another vanishing corner both faces end at); `None` where that is not read.
+/// The rails of `f` and `g` on a face they share that are not proved to meet nowhere but at `v`
+/// (and at another vanishing corner both faces end at), in pairs; `None` where that is not read.
 ///
 /// The rails are read span by span ([`spans_apart`]): two spans are apart where their
 /// certified boxes are, or where a plane through `v`, or through another vertex the two
@@ -576,15 +585,16 @@ pub(crate) fn apart_at_zeros(
 /// and a rail's hull projected on its tangent plane folds back over the apex once the rail
 /// turns round the face. The cones are then read in the face's parameter plane
 /// ([`uv_cone`]), the edges half a turn apart there too.
-fn rails_apart(
+fn rails_close<'f>(
     body: &Brep,
     v: VertexId,
     vanishing: &[VertexId],
-    f: &BlendFace,
-    g: &BlendFace,
+    f: &'f BlendFace,
+    g: &'f BlendFace,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Option<bool>, InsertError> {
+) -> Result<Option<Vec<[&'f FaceRail; 2]>>, InsertError> {
+    let mut close = Vec::new();
     let Some(p) = body.vertex(v).map(scx_brep::Vertex::point) else {
         return Ok(None);
     };
@@ -611,11 +621,11 @@ fn rails_apart(
                     return Ok(None);
                 };
                 if !cones_apart(cr, cs, core::f64::consts::PI) {
-                    return Ok(Some(false));
+                    close.push([r, s]);
                 }
             }
         }
-        return Ok(Some(true));
+        return Ok(Some(close));
     };
     // the other vertex both edges end at, where their rails may close in again: a contact
     // there is let pass only where both faces end there and it is a vanishing corner
@@ -646,11 +656,112 @@ fn rails_apart(
                 over: [x.over().min(), x.over().max()],
             });
             if !spans_apart(rails, &apexes, least, budget, stop)? {
-                return Ok(Some(false));
+                close.push([r, s]);
             }
         }
     }
-    Ok(Some(true))
+    Ok(Some(close))
+}
+
+/// Whether each two rails of `close` run together from `v` to the end of one of them
+/// ([`one_from`]): they meet along that rail and nowhere else, and the insert makes one edge of
+/// them there ([`crate::touch`], "Rails that run together"). `at` is the index of each face's end
+/// at `v`.
+fn rails_together(
+    body: &Brep,
+    v: VertexId,
+    close: &[[&FaceRail; 2]],
+    at: [usize; 2],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, InsertError> {
+    let Some(p) = body.vertex(v).map(scx_brep::Vertex::point) else {
+        return Ok(false);
+    };
+    let within = body.resolution().zone().mm();
+    for pair in close {
+        let rails = pair.map(|x| Rail {
+            curve: x.curve(),
+            over: [x.over().min(), x.over().max()],
+        });
+        if !one_from(rails, at, p, within, budget, stop)? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// Whether two rails, whose ends `at` (0 the low parameter's, 1 the high one's) are to be at `p`,
+/// run together from there to the other end of one of them, proved to `within`.
+///
+/// [`Curve::proved_overlap`] proves every point of the run it gives on either rail within `within`
+/// of the run on the other, and says nothing of what the run leaves out. That is read here
+/// ([`left_out`]).
+fn one_from(
+    [r, s]: [Rail<'_>; 2],
+    at: [usize; 2],
+    p: Point3,
+    within: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, InsertError> {
+    let (Some(ro), Some(so)) = (
+        Extent1d::new(r.over[0], r.over[1]),
+        Extent1d::new(s.over[0], s.over[1]),
+    ) else {
+        return Ok(false);
+    };
+    match r
+        .curve
+        .proved_overlap(&ro, s.curve, &so, within, budget, stop)
+    {
+        Ok(Overlap::Proved(run)) => Ok(left_out(
+            [r, s],
+            run.intervals.map(|i| [i.min(), i.max()]),
+            at,
+            p,
+            within,
+        )),
+        Err(CurveError::Exhausted(x)) => Err(InsertError::Exhausted(x)),
+        Err(CurveError::Stopped) => Err(InsertError::Stopped),
+        Ok(_) | Err(_) => Ok(false),
+    }
+}
+
+/// Whether a proved `run` of two rails (its parameters on each) leaves out only what stays within
+/// `within` of its ends: on both rails the stretch before it from the end `at`, which is at `p`,
+/// and on one of them the stretch past it too, so that one is covered whole. A stretch is read by
+/// its certified box, never by its two ends: a rail may bow out past the run and end back at it.
+fn left_out(
+    rails: [Rail<'_>; 2],
+    run: [[f64; 2]; 2],
+    at: [usize; 2],
+    p: Point3,
+    within: f64,
+) -> bool {
+    let small = |curve: &Curve, a: f64, b: f64| {
+        if a >= b {
+            return a == b;
+        }
+        let q = curve.enclose_over(a, b);
+        let w = |i: Ivl| i.hi - i.lo;
+        fmath::hypot(fmath::hypot(w(q.x), w(q.y)), w(q.z)) <= within
+    };
+    // a rail's stretch left out at its low end, or at its high one
+    let tail = |rail: &Rail<'_>, [lo, hi]: [f64; 2], low: bool| {
+        if low {
+            small(rail.curve, rail.over[0], lo)
+        } else {
+            small(rail.curve, hi, rail.over[1])
+        }
+    };
+    let from = |rail: &Rail<'_>, run: [f64; 2], low: bool| {
+        let end = if low { rail.over[0] } else { rail.over[1] };
+        (rail.curve.point(end) - p).length() <= within && tail(rail, run, low)
+    };
+    let ([r, s], [on_r, on_s]) = (&rails, run);
+    let [r_low, s_low] = at.map(|k| k == 0);
+    from(r, on_r, r_low) && from(s, on_s, s_low) && (tail(r, on_r, !r_low) || tail(s, on_s, !s_low))
 }
 
 /// A rail as [`spans_apart`] reads it: its 3-D curve and the run of parameters it spans.
@@ -1351,7 +1462,7 @@ mod tests {
     use scx_num::vector3d::{Point3, Vec3};
     use scx_nurbs::{KnotVector, NurbsCurve};
 
-    use super::{Apex, Rail, each_span, spans_apart};
+    use super::{Apex, Rail, each_span, left_out, one_from, spans_apart};
     use crate::InsertError;
 
     /// The default resolution's `least`, in mm.
@@ -1439,6 +1550,83 @@ mod tests {
         let ap = Apex::new(Point3::new(0.0, 0.0, 0.0), a, b, Some((0, 0))).unwrap();
         let l = line([0.0; 3], [2.0, -1.0, 1.0]);
         assert!(!apart(&l, &l, &ap));
+    }
+
+    /// The degree-one NURBS through `pts`, its knots at 0, 1, 2, ...
+    fn through(pts: &[[f64; 3]]) -> (Curve, [f64; 2]) {
+        let end = f64::from(u32::try_from(pts.len()).unwrap() - 1);
+        let mut knots = vec![0.0];
+        knots.extend((0..pts.len()).map(|i| f64::from(u32::try_from(i).unwrap())));
+        knots.push(end);
+        let k = KnotVector::new(1, knots).unwrap();
+        let c = NurbsCurve::new(k, pts.to_vec(), None).unwrap();
+        (Curve::Nurbs(Arc::new(c)), [0.0, end])
+    }
+
+    fn rails<'a>(r: &'a (Curve, [f64; 2]), s: &'a (Curve, [f64; 2])) -> [Rail<'a>; 2] {
+        [r, s].map(|(curve, over)| Rail { curve, over: *over })
+    }
+
+    /// The zone the rails below are held to, in mm.
+    const ZONE: f64 = 1e-5;
+
+    fn one(r: &(Curve, [f64; 2]), s: &(Curve, [f64; 2]), at: [usize; 2]) -> bool {
+        let o = Point3::new(0.0, 0.0, 0.0);
+        let (mut budget, stop) = (Budget::unlimited(), Stop::default());
+        [(rails(r, s), at), (rails(s, r), [at[1], at[0]])]
+            .map(|(x, at)| one_from(x, at, o, ZONE, &mut budget, &stop).unwrap())
+            .iter()
+            .all(|&x| x)
+    }
+
+    /// Rails of one line from the touch, one the shorter: one edge up to its end, whichever way
+    /// either runs. The far end of both at one point is no touch.
+    #[test]
+    fn rails_of_one_line_from_the_touch_are_one_to_the_shorter_end() {
+        let (long, short) = (
+            through(&[[0.0; 3], [2.0, 0.0, 0.0]]),
+            through(&[[0.0; 3], [1.0, 0.0, 0.0]]),
+        );
+        let back = through(&[[1.0, 0.0, 0.0], [0.0; 3]]);
+        let turned = through(&[[0.0; 3], [1.0, 0.0, 0.0], [2.0, 1.0, 0.0]]);
+        assert!(one(&long, &short, [0, 0]));
+        assert!(one(&long, &back, [0, 1]));
+        assert!(one(&turned, &short, [0, 0]));
+        assert!(!one(&long, &back, [0, 0]), "the wrong end at the touch");
+        let off = through(&[[-1.0, 0.0, 0.0], [1.0, 0.0, 0.0]]);
+        assert!(!one(&off, &short, [0, 0]), "one passes the touch");
+    }
+
+    /// t2's control (review of row PF8082): both run together from the touch to x = 1; one turns
+    /// away and ends at x = 2, the other bows out 0.01 and ends back within half a zone of x = 1.
+    /// The proved run up to x = 1 leaves the bow out, and its two ends lie at one point.
+    #[test]
+    fn a_rail_that_bows_out_and_ends_back_at_the_run_is_not_covered() {
+        let turned = through(&[[0.0; 3], [1.0, 0.0, 0.0], [2.0, 1.0, 0.0]]);
+        let bowed = through(&[
+            [0.0; 3],
+            [1.0, 0.0, 0.0],
+            [1.0, -0.01, 0.0],
+            [1.0, 0.4 * ZONE, 0.0],
+        ]);
+        let o = Point3::new(0.0, 0.0, 0.0);
+        let run = [[0.0, 1.0]; 2];
+        assert!(!left_out(rails(&turned, &bowed), run, [0, 0], o, ZONE));
+        assert!(!left_out(rails(&bowed, &turned), run, [0, 0], o, ZONE));
+        assert!(!one(&turned, &bowed, [0, 0]));
+        // the same bow inside the shared stretch
+        let inside = through(&[
+            [0.0; 3],
+            [0.5, 0.0, 0.0],
+            [0.5, -0.01, 0.0],
+            [0.5, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+        ]);
+        assert!(!one(
+            &through(&[[0.0; 3], [2.0, 0.0, 0.0]]),
+            &inside,
+            [0, 0]
+        ));
     }
 
     /// The pair walk's work is charged to the operation's budget (review of row PF5982): a set

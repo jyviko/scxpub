@@ -356,8 +356,8 @@ pub enum SetbackWhy {
     RailsNotApart,
     /// Two chamfers of held distances end where the two walls of their edges turn tangent, and
     /// near the vertex both run along one line of a wall they share: nothing of the wall is
-    /// left between them, and they would have to meet in an edge there, a corner scx does not
-    /// build (row `PF7293`).
+    /// left between them, and they meet in an edge there (row `PF7293`). Refused where their rails
+    /// as built are not proved one line (row `PF8082`).
     ChamfersMeetAlong {
         /// The wall both chamfers run along.
         face: FaceId,
