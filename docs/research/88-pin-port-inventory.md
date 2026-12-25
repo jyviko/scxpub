@@ -161157,3 +161157,14 @@ in it gives 5892.50836 at 1.875 where the body had 5892.29743, short by `3 * 0.3
 Six ties ended in `Defect(Surface(Undecided))`. The ball stands twice round the gap, so `kept_corner` asked where the edge between the ball and the flat that stays meets the ball it lies on. A sphere answers with an overlap, no
 point; a net's intersector leaves it undecided. `Work::carries` (the certified gap, PF2752) is now asked first on a net, up front, and the gap is refused by name, `GapDoesNotClose`, as the other crossing flats on a net ball are.
 - Test: `delete_across_seam::one_of_two_crossing_flats_whose_rim_ends_a_nurbs_ball_s_seam_is_refused_by_name`. sampled: none. retries: none.
+## PF8567 as built (2026-12-24): two walls that share only the end of a seam
+
+An oval loft (four quarter walls) less a countersunk drill whose bore touches the base's outline at `(0, 15, 0)`. The body is right: two lobes meet at that point, so the full check names one `VertexNotManifold { pieces: 2 }` there (docs/12 `check-passes-non-manifold-vertex`); solidcore's check has no such test. solidcore's 7 faces against 8 are its loft's one wall against four, less what its cut splits.
+
+The fault was in the check, under Prove, on the drilled solid and on the two joined: the pair of walls either side of the seam at `x = 0` was left undecided (`SsiRefused`, `DegenerateForm` at `(0, 10, 20)`). The bore takes the seam edge away but for its lower end, so the walls share a vertex and no edge, while both uv boxes still reach the whole seam line, along which the two nets meet smoothly: a contact of every order to the general intersector.
+
+- `cross.rs` "Surfaces that run on past a shared vertex": where two faces share vertices and no edge, and at one the two tangent planes keep within the allowance for the length of the smaller face (`corner::runs_on`, which only chooses), each ask goes first to the faces' cells (`parted`), cells with no point of their face dropped. An ask is left out only where every pair of cells left is certified further apart than the reach (the allowance or the coincidence, the larger, so never under the resolution), or has a cell inside a shared vertex's ball.
+- **The neighbourhood of the vertex.** The ball's radius is the allowance less the vertex's gap (the distance to the nearest boundary end there). A common point inside it is within the allowance of the edges that end at the vertex, so its depth in either face is no crossing, by the rule every shared corner is read by. Outside it the walls stand on opposite sides of the lost seam. Cells are cut to an eighth of the reach there, since two faces leaving a ball on opposite sides are its diameter apart less a cell each.
+- Nothing is accepted on failure: an ask the cells do not part (4096 pairs of cells at most) is asked as before.
+
+Not cured: the drill less the solid, two solids that meet at the point (PF8609).
