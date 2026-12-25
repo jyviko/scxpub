@@ -194,9 +194,9 @@ use scx_surface::blend::{
 use scx_surface::{Closest, Definition, ProceduralError, Surface, pcurve_of};
 
 mod clear;
+mod end_piece;
 mod lone;
 mod tip;
-mod whole_edge;
 
 use crate::chain::{decide_sides, read};
 use crate::crease_end::{Band, EndSolid, EndWall, Foot};
@@ -220,9 +220,9 @@ mod rings;
 pub(crate) use rings::{rims_touch, rings, rings_meet};
 mod square_rim;
 mod tied_end;
+pub(crate) use end_piece::past_its_piece;
 use square_rim::{SquareRim, square_rim};
 pub(crate) use tip::Tip;
-pub(crate) use whole_edge::whole_edge;
 
 /// Why a crease trim the checks took did not finish.
 #[derive(Debug, Clone, PartialEq)]
@@ -237,6 +237,12 @@ pub enum CreaseError {
     /// The part under a top its blend takes whole runs past the ends of the blend's solid
     /// ([`crate::used_up`], row `PF8743`): not built.
     PastEnds,
+    /// The side `face` past the end of a round's edge is not shown to turn out from the edge or in, so
+    /// where the round ends is not known (row `PF9250`).
+    SideUnread {
+        /// The side.
+        face: FaceId,
+    },
     /// The NURBS faces proved planes were not put on their planes (row `BL16n`).
     Flatten(LocalError),
     /// A curved law's net was not made ([`crate::crease_net`]).
@@ -259,6 +265,7 @@ impl CreaseError {
             Self::Boolean(e) => e.kind(),
             Self::NoRound => ErrorKind::Defect,
             Self::PastEnds => ErrorKind::Unsupported,
+            Self::SideUnread { .. } => ErrorKind::Refused,
             Self::Region(e) => e.kind(),
             Self::Flatten(e) => e.kind(),
             Self::Net(e) => e.kind(),
@@ -275,6 +282,10 @@ impl core::fmt::Display for CreaseError {
             Self::Boolean(e) => write!(f, "the Boolean does not finish: {e}"),
             Self::NoRound => write!(f, "a round's region has no face on the round"),
             Self::PastEnds => write!(f, "the part runs past the ends of the blend's solid"),
+            Self::SideUnread { .. } => write!(
+                f,
+                "whether the side past the edge's end turns out from it or in is not read"
+            ),
             Self::Flatten(e) => write!(f, "the faces read as planes are not put on them: {e}"),
             Self::Net(e) => write!(f, "a curved law's net is not made: {e}"),
             Self::Surface(e) => write!(f, "a curved law's net is no surface: {e}"),
@@ -11951,6 +11962,9 @@ impl scx_brep::Located for CreaseError {
             Self::Boolean(c0) => c0.loci(),
             Self::Flatten(c0) => c0.loci(),
             Self::Region(c0) => c0.loci(),
+            Self::SideUnread { face } => {
+                vec![scx_brep::Locus::Entity(Entity::Face(*face))]
+            }
             Self::NoRound | Self::PastEnds | Self::Net(..) | Self::Surface(..) | Self::Stopped => {
                 Vec::new()
             }

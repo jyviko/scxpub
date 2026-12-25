@@ -8621,3 +8621,13 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (d917cbe37f, every fix on, run): (a) `TooLarge`, fits 19.99, `CornersTakeWholeEdge`; (b) `TooLarge`, fits 9.99, `FaceConsumed`; (c) `BlendFailed`, `trim_leaks`. The same on blocks with sides 20, 30 and 40. A thousandth below, all three build and are right. All twelve edges at 10 build (its `ball_filled`).
 - scx (PF8803, PF8908; (c) before them): builds all three, Full clean.
 - Row: none (scx right). Evidence: crates/scx-blend/tests/ball_ends.rs.
+
+### `chamfer-wider-than-its-face-beside-a-turned-side`
+
+**A chamfer wider than its face, on an edge past whose end the side turns out a little, takes a sliver.**
+
+- Input: a prism z 0..20 over (0,-5), (0,0), (0,10), (-0.1,15), (10,15), (10,-5), with a block x 10..15, y -5..15, z 0..30 joined on; the top's edge from (0,0) to (0,10) chamfered. Also without the block, the side turned out by 0.8 over 5 at both ends of the edge.
+- Truth: the triangle over the edge's 10, less what of it is past the top's far edge: 600 at 11, 700 at 12.
+- solidcore (d917cbe37f, every fix on, run): with the block 255.221267 at 11 and 233.164800 at 12; without it 42.933333 and 46.933333. At 10 it is right (500) on both. It carries the turned side on through the part as a wall over the face, and keeps all the chamfer would take behind it.
+- scx took 10.933333 and 11.933333 with the block until PF8833, and was wrong at exactly 10 as well; both are now right.
+- Row: PF8833. Evidence: crates/scx-blend/tests/side_trim.rs.

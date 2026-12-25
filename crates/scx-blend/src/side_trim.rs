@@ -17,11 +17,15 @@
 
 use scx_brep::op::Cx;
 use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, VertexId};
+use scx_curve::Curve;
 use scx_num::budget::Budget;
+use scx_num::extent1d::Extent1d;
+use scx_num::fmath;
+use scx_num::interval::Ivl;
 use scx_num::vector3d::{Point3, Vec3};
 
 use crate::carry_on::concave_edge;
-use crate::corner::Cap;
+use crate::corner::{Cap, FLUSH};
 use crate::flat::{Flats, line_of};
 use crate::round_into_wall::{Reached, leaving};
 use crate::{BlendAsk, InsertError, Size, opening};
@@ -35,40 +39,195 @@ pub(crate) struct Covering {
     plane: (Point3, Vec3),
 }
 
-/// The edge of `side` after `pick` at its end `v`, where its line, read on through the edges that
+/// What the edge of a picked edge's face past the pick's end tells of the pick's own stations.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Foot {
+    /// It runs back over the picked edge.
+    Over(EdgeId),
+    /// It covers no station of the edge: it leaves square to it or past its end.
+    Clear,
+    /// It is no line and is not shown to turn out from the edge ([`stays_out`]), or the walls after its first turn run back over the edge.
+    Unread,
+}
+
+/// The edge of `side` after `pick` at its end `v`, by whether its line, read on through the edges that
 /// carry it on (a wall parted in two covers what the whole one does), runs back over the picked edge,
-/// the unit way `back` from its end, by more than `zone`. `None` where it does not, or is no line.
-fn foot_over(
+/// the unit way `back` from its end, by more than `zone`.
+fn foot_past(
     body: &Brep,
     (side, pick, v): (FaceId, EdgeId, VertexId),
     back: Vec3,
     (zone, tol): (f64, f64),
-) -> Option<EdgeId> {
+) -> Option<Foot> {
     let (uses, at) = opening::ring_of(body, side, pick)?;
     let n = uses.len();
     let on = uses.get(at)?.1[1] == v;
     let from = body.vertex(v)?.point();
-    // the edge `k` on from the pick, and its far end from the pick's
+    // the edge `k` on from the pick, the end it is come to at, and its far end from the pick's
     let step = |k: usize| {
         let &(e, [a, b]) = uses.get((if on { at + k } else { at + n - k }) % n)?;
-        Some((e, body.vertex(if on { b } else { a })?.point() - from))
+        let (near, far) = if on { (a, b) } else { (b, a) };
+        Some((e, near, body.vertex(far)?.point() - from))
     };
-    let (foot, first) = step(1)?;
+    let (foot, _, first) = step(1)?;
     let along = Vec3::from(first.normalized()?);
+    let mut turned = false;
     for k in 1..n {
-        let (e, far) = step(k)?;
-        if !straight(body, e, tol) || far.cross(along).length() > tol {
-            return None;
+        let (e, near, far) = step(k)?;
+        turned |= !straight(body, e, tol) || far.cross(along).length() > tol;
+        if !turned {
+            if far.dot(back) > zone {
+                return Some(Foot::Over(foot));
+            }
+            continue;
         }
-        if far.dot(back) > zone {
-            return Some(foot);
+        // (a foot that is no line can curve back over the edge, and the face narrow there, wall or none:
+        // only one shown to keep outside both is read on)
+        if k == 1 {
+            // (the face lies to the left of its loop, which comes to `v` along the pick or leaves it so)
+            let way = if on { -back } else { back };
+            // (a net's normal is read at the vertex, and the foot's poles against its plane there)
+            let away = crate::outline::outward_at(body, side, (v, from))
+                .and_then(|out| out.cross(way).normalized())
+                .is_some_and(|into| stays_out(body, e, from, [back, into.as_vec()], zone));
+            if away {
+                continue;
+            }
+            return Some(Foot::Unread);
+        }
+        // no wall stands on the face over a convex edge, and none is read on past one
+        if convex(body, e, near) {
+            return Some(Foot::Clear);
+        }
+        if !straight(body, e, tol) || far.dot(back) > zone {
+            return Some(Foot::Unread);
         }
     }
-    None
+    Some(Foot::Clear)
+}
+
+/// Whether no point of the edge `e` lies further than `zone` from `from` along either of the unit directions
+/// `ways` ([`curve_stays_out`]).
+fn stays_out(body: &Brep, e: EdgeId, from: Point3, ways: [Vec3; 2], zone: f64) -> bool {
+    let Some(EdgeShape::Curve { curve, interval }) = body.edge(e).map(scx_brep::Edge::shape) else {
+        return false;
+    };
+    curve_stays_out(curve, *interval, from, ways, zone)
+}
+
+/// [`stays_out`] of `curve` over `interval`: an arc by its ends and where it turns, a NURBS curve by its poles, which
+/// hold it where its weights are positive. `false` for any other curve, and where the bound is not shown.
+fn curve_stays_out(
+    curve: &Curve,
+    interval: Extent1d,
+    from: Point3,
+    ways: [Vec3; 2],
+    zone: f64,
+) -> bool {
+    let near = |p: Point3| ways.iter().all(|w| (p - from).dot(*w) <= zone);
+    match curve {
+        Curve::Circle(c) => {
+            let (x, y) = (Vec3::from(c.frame().x()), Vec3::from(c.frame().y()));
+            // (whichever way round the circle is run, a turn lies at the angle or at its opposite)
+            let furthest = |w: &Vec3| {
+                let t = fmath::atan2(w.dot(y), w.dot(x));
+                [t, -t]
+            };
+            let turns = ways.iter().flat_map(furthest).filter_map(|t| {
+                let tau = core::f64::consts::TAU;
+                let t = t + tau * ((interval.min() - t) / tau).ceil();
+                (t < interval.max()).then_some(t)
+            });
+            [interval.min(), interval.max()]
+                .into_iter()
+                .chain(turns)
+                .all(|t| near(curve.point(t)))
+        }
+        Curve::Nurbs(n) => {
+            // the curve runs on the stored products `w P` over the weights, not on the points: each product is
+            // bounded from `w from` against `w zone`, outward, with no division
+            let of = |k: usize| n.weights().map_or(Some(1.0), |w| w.get(k).copied());
+            let poles = n.weighted_points().unwrap_or_else(|| n.points());
+            let from = [from.x, from.y, from.z];
+            let held = |h: &[f64; 3], w: f64| {
+                ways.iter().all(|way| {
+                    let along = [way.x, way.y, way.z];
+                    let far = (h.iter().zip(from).zip(along))
+                        .map(|((h, o), d)| {
+                            (Ivl::from(*h) - Ivl::from(w) * Ivl::from(o)) * Ivl::from(d)
+                        })
+                        .fold(Ivl::from(0.0), |a, b| a + b);
+                    // (`false` where a bound is no number)
+                    (far - Ivl::from(w) * Ivl::from(zone)).hi <= 0.0
+                })
+            };
+            (poles.iter().enumerate()).all(|(k, h)| of(k).is_some_and(|w| w > 0.0 && held(h, w)))
+        }
+        _ => false,
+    }
+}
+
+/// Whether the edge `e` is proved convex at its end `v`.
+pub(crate) fn convex(body: &Brep, e: EdgeId, v: VertexId) -> bool {
+    matches!(
+        scx_bodyq::convex_at(body, e, v, FLUSH),
+        Ok(scx_bodyq::Convexity::Convex)
+    )
+}
+
+/// Whether no wall beside the straight picked edge covers a station of it from its end `v`: the walls'
+/// feet there leave square to the edge or past its end, in a line or a curve that keeps out. Such an end is the end of the whole section
+/// (row `PF8833`), at every size: the wall past it is carried on over nothing. `false` too where a foot is
+/// not read.
+pub(crate) fn clear(body: &Brep, pick: EdgeId, v: VertexId) -> bool {
+    body.edge(pick)
+        .is_some_and(|e| e.fins().all(|f| clear_on(body, (f.face, pick, v))))
+}
+
+/// [`clear`] of the walls on the pick's face `side` alone.
+pub(crate) fn clear_on(body: &Brep, (side, pick, v): (FaceId, EdgeId, VertexId)) -> bool {
+    let (tol, zone) = (
+        body.resolution().approx().mm(),
+        body.resolution().zone().mm(),
+    );
+    leaving(body, pick, v).is_some_and(|back| {
+        straight(body, pick, tol)
+            && foot_past(body, (side, pick, v), back, (zone, tol)) == Some(Foot::Clear)
+    })
+}
+
+/// Whether the walls over `feet` on `side` meet the edges `picks` of that face only at ends where the edge
+/// runs on smoothly into another and no wall covers a station of it ([`clear`]): they hold nothing
+/// of those blends, which end there on their whole section. `false` where they meet none of them.
+pub(crate) fn past_the_ends(body: &Brep, side: FaceId, feet: &[EdgeId], picks: &[EdgeId]) -> bool {
+    let mut met = false;
+    for &pick in picks {
+        for v in body.edge(pick).into_iter().flat_map(scx_brep::Edge::ends) {
+            let Some(x) = body.vertex(v) else {
+                continue;
+            };
+            if !x.edges().any(|e| feet.contains(&e.id())) {
+                continue;
+            }
+            met = true;
+            if !(runs_on(body, pick, v) && clear_on(body, (side, pick, v))) {
+                return false;
+            }
+        }
+    }
+    met
+}
+
+/// Whether another edge runs on smoothly from `pick` at its end `v` ([`crate::plan::continues_at`]).
+pub(crate) fn runs_on(body: &Brep, pick: EdgeId, v: VertexId) -> bool {
+    body.vertex(v).is_some_and(|x| {
+        x.edges()
+            .any(|o| crate::plan::continues_at(body, pick, o.id(), v))
+    })
 }
 
 /// Whether the edge `e` is a line, to `tol`.
-fn straight(body: &Brep, e: EdgeId, tol: f64) -> bool {
+pub(crate) fn straight(body: &Brep, e: EdgeId, tol: f64) -> bool {
     body.edge(e).is_some_and(|e| match e.shape() {
         EdgeShape::Curve { curve, interval } => line_of(curve, *interval, tol).is_some(),
         EdgeShape::Collapsed => false,
@@ -108,7 +267,7 @@ pub(crate) fn covering(
     let mut flats = Flats::default();
     for side in edge.fins().map(|f| f.face) {
         // (no bend is read before a foot is seen to run back over the edge)
-        let Some(foot) = foot_over(body, (side, pick, v), back, (zone, tol)) else {
+        let Some(Foot::Over(foot)) = foot_past(body, (side, pick, v), back, (zone, tol)) else {
             continue;
         };
         if concave_edge(body, pick, size, budget, cx)? != Some(false) {
@@ -203,11 +362,7 @@ pub(crate) fn beside_refused(
 ) -> Result<Vec<Reached>, InsertError> {
     let mut found = Vec::new();
     for v in body.edge(pick).into_iter().flat_map(scx_brep::Edge::ends) {
-        let runs_on = body.vertex(v).is_some_and(|x| {
-            x.edges()
-                .any(|o| crate::plan::continues_at(body, pick, o.id(), v))
-        });
-        if !runs_on {
+        if !runs_on(body, pick, v) {
             continue;
         }
         let mut budget = cx.budget();
@@ -220,3 +375,6 @@ pub(crate) fn beside_refused(
     }
     Ok(found)
 }
+
+#[cfg(test)]
+mod tests;

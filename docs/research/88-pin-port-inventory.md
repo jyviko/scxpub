@@ -156525,6 +156525,10 @@ round rolled past the edge and said nothing: seven recorded calls, 9296.0766 for
   wide as the end cap stay refused.
 - Test change: `net_end_overflow` and `overflow`'s round past a wall written as nets expected the
   round rolled past by default; the wider ones ask for `RollPast` now, their sizes unchanged.
+- A side past the edge's end that turns out from it by up to 10 degrees does not end the kept round (row PF9250, 12-25): it ends square at the vertex, on
+  planes and nets. Since this row a net side there was read as an end wall and the round cut on its plane: on an edge 10 long and a top 10 wide, 11 took 37.77 at 5
+  degrees and 67.80 at 10, for 254.9616, the check clean. On planes the strip was put before the side in place of behind it, and refused (`KeptEdge`). Turned in, or in line, is as it was. A side whose normal is not read at the
+  vertex is told by its two edges there and the outward side of the face beside them; where neither shows its turn the round kept is refused (`SideUnread`).
 
 
 ## PF7889 as built, first landing (2026-12-24): a pole a face passes twice is one pole
@@ -161912,13 +161916,10 @@ each. At 9.9999 as at 9.9.
   "its corners take the whole of the edge". scx refused it too (`PassesOverEndFace`), but only after every route had
   failed; since PF7818 the crease trim cuts an end on the wall its edge runs into (`crease::ends_on_wall`), so
   the trim built it and the question was not asked. With both ends turned it was built before that as well.
-- **Now** (`crease/whole_edge.rs`): asked in `insert::once` before a route is chosen. On each face beside the edge, the
-  lengths the two end planes take of the contact line are read in closed form. Where nothing is left to
-  the edge's accuracy, and at least one of the planes is carried on into the part there, it is refused `PassesOverEndFace`, naming
-  the size that leaves some, less the fit margin of 1000 accuracies (1.99 for a limit of 2). Sizes between the two build; the
-  limit itself is refused. Rounds and chamfers, one end or both, planes and nets.
-- **Not refused.** Walls that stand where the contact line ends (a face closing to a point); a line longer than its
-  edge because the other wall leans out, which counts at its own length.
+- **First** it was refused again (`PassesOverEndFace`), before any route. **Since PF9124** (t2 1299D, area-lab-side-out-1) it is
+  built: the section between the two ends' planes, clipped to the part, at every size, with the warning `BlendLostContact` from the
+  size on at which they meet. That refusal, and with it the rounds as wide as the top beside a side turned out by 10.1 to 45
+  degrees (PF9251: 152.859 kept, 154.174 rolled past at 11 and 30 degrees), are gone. What stays is PF8942's (`crease/end_piece.rs`).
 - **Not asked.** An edge that meets another picked edge, a chain not on one line, a curved wall, a changing size.
 - **One side at both ends.** The two ends' lengths are added per side, so the sides are matched as a pair: the
   two contact feet of every edge of the chain lie at the same places from the line, one way round only. Face ids do not say it: where a
@@ -165871,6 +165872,77 @@ Case lab `disc_rim_overflow` (R 50, h 20, b 10), two bites closer than they are 
   `sliver_passed_over`. A failed read: `past_opening::tests::an_unread_edge_does_not_clear_an_unpicked_piece`.
 - slow-downs: at a crest end one walk of a face's outline; on a crease refusal of a chain off its face, that walk per chain end and
   one End's read; on the route, a containment read of the edges to be blended per unpicked edge beside the rim. Not measured. sampled: none new. retries: none new (a body built by the route owes `ScxRetry`, as before). No pin function was ported.
+
+## PF8833 as built (12-25, area-lab-side-trim-5): a chamfer as wide as its face, beside a side that turns out
+
+A prism 20 high, its top 10 wide beside an edge 10 long, the side past the edge's end turned out by 0.1 over 5: a
+chamfer of 10 took 9.9333 for 500, and so at a millionth either side; the full check clean, nothing said.
+
+- **Causes.** At full width the plan has no crossing to cap the smooth end by, and only a ball round went to the crease
+  trim there: the chamfer was refused at the corner. The later route into a wall then took the turned side for a wall
+  leaning over the face (PF6516) and carried it on through the part.
+- **Fix.** One reading, `side_trim`'s `foot_past`: does the foot past the edge's end cover a station of the edge (PF8917's
+  rule, t2 1284G)? Where it covers none and the edge runs on smoothly, that wall is no column of `round_into_wall`'s
+  plan (`past_the_ends`), and a chamfer ends on its section at the vertex by the crease trim, as a round does (`clear`,
+  in `corner.rs`). It does not ask how wide the face is, so the sizes either side of full width take the same way.
+- A foot whose later walls turn back over the edge is not read, and its end is as before.
+- **Not cured: a side that starts as a curve past the edge's end** (an arc of 30, the edge 10 long). Its foot is not read:
+  turned out by 5 or 30 degrees 9.9 is right, 10 and 11 are refused (`AtSmooth`, `TooLarge`; 11 took 953.1 and 891.8 for 600
+  until PF9226); turned in by 5, 5 takes 186.1 for 125 and 10 takes 768.4 for 500, clean, nothing said.
+- **Table** (prisms with the side turned by -0.5 to 0.5, a box, steps, far faces leaning and bent; 9.9 to 15; planes and
+  nets; Prove and Sample; 3360 chamfers): 265 wrong and 1285 refused on the base are right, none wrong, none lost.
+- **Open.** Nets at exactly 10 where both faces are used up at once are refused (`CapShort`, `Crossing`), with no lean too.
+- pin: d917cbe37f is right at 10 and wrong past it (docs/12 `chamfer-wider-than-its-face-beside-a-turned-side`).
+- Tests: scx-blend `side_trim`, volumes in closed form.
+- sampled: none new. retries: none new.
+
+## PF9124 as built (12-25, area-lab-side-trim-5): a blend whose ends' planes meet before its contact line says so
+
+A side turned out by more than 10 degrees past the edge's end ends the blend on its own plane, here and in the pin.
+Off the edge that plane leans back along it, `x / tan a` at `x` in. On an edge 10 long beside a side turned by
+`tan a = 0.19` it meets the edge's other end at 1.9: a chamfer of 6 takes 50.98 there, 180 with a square end, and has no
+line left on the top.
+
+- **Rule** (t2 1299D): a blend is its section between its two ends' planes, clipped to the part, at every size, through
+  the one at which they meet. scx built that already; a refusal past the meeting, as first written for this row, is dropped.
+- **Through the meeting** (PF9282, `turned_wall::ends_meet`): from the size at which the ends' planes meet, the crease trim
+  takes the region between them from the part as it stands. The routes before it ran a rail out to the one end's plane,
+  past the other's: `RunOut` from there to 1.6 to 1.8 times that size where both ends' sides run on (edge 10, 10.8
+  degrees: 1.91 and 2.00), `EdgeTooShort` or `Empty` at the meeting itself. A part the trim does not take (nets with a
+  pocket or a notch under the top where the planes meet) goes on to the routes that built it before. A conic is still
+  refused there, by name: the crease trim takes none.
+- **Beside an arc** (PF9251): a side that turns out as a circle or a NURBS curve covers none of the edge either, where its
+  ends and turns, or its poles, lie past the edge's end and outside the face. A rational foot is held by its stored products over its weights, bounded outward: its points can all keep out where the curve comes back (t2 1302Y). A chamfer of 10 and wider on a top 10
+  wide is its whole section there; it was refused (`AtSmooth`).
+- **Nets, long edges** (PF9160, `round_into_wall::carried_under`): the box in which a leaning wall is carried on into the
+  part reached four sizes past its foot. At 10.8 degrees the wall stands 5.2 sizes on where the blend is a size deep,
+  so a sliver past its plane stayed uncut (edge 60, chamfer 3.093: 258.644 for 258.300). The box now holds the
+  wall down to that depth, or as far on as the edge is long.
+- **Told** (`turned_wall.rs`, `WarningKind::BlendLostContact`): the edge, the face the blend no longer reaches and the size up to
+  which it does. The two planes meet along a line; the contact is lost to them where the section takes a point of that
+  line with material beside it, in the angle between the planes. The line is met with every face near it and each
+  stretch between is read at its middle. Inside the part that is the region there. On its skin (a square end's own face
+  holds the line) it is what lies under the plane faces there against the angle: all of them at a convex edge, any at a
+  concave one (t2 1300K; a line moved off the skin missed a lip thinner than the move). On a face narrower than that, or
+  over a hole or a notch there, the blend ends on the part's own faces and nothing is said, whatever the part does
+  elsewhere. What a section takes is in closed form for the chord, the circle and a conic.
+- **Not known** (`WarningKind::BlendContactsUnread`, on the edge, no face): the budget ended in the read, or the part or the
+  section could not be told where the loss hangs on it (a face the line is not met with, a curved face along it, a Gn
+  section below its faces past where a chord would take the line). `BlendLostContact` with no size: the loss is known
+  and an earlier one can't be ruled out.
+- **Which walls.** One that lies past the edge's end and covers none of the edge: its foot leaves the end square to the edge or
+  away from it. A wall whose foot runs back over a part of the edge bounds the blend only there (PF8917).
+- **Beside a curved wall** (t2 1301U): a round ends on its tangent plane at the edge's end, and is told of alike. One that ends
+  on the wall's own surface (asked to follow it, or `EndFollowsFace`), and a chamfer, which always does, is read on no
+  tangent plane (t2 1302Y): the wall carried on comes over the edge sooner than its plane, 3.60 in for 5.77 beside an arc of 30
+  at 30 degrees. It is `BlendContactsUnread`, unless the wall is a cylinder shown to stop short of the edge's other end over the
+  whole section (`stops_short`); a net wall followed is never shown to. So is a wall whose side is not read at the vertex.
+- Not told: an edge with another asked edge at its end, a curved edge, a size by a law, a corner of more than three
+  edges.
+- pin: d917cbe37f refuses such sizes (`too large`) or builds a leftover (2.15 at 11).
+- Tests: scx-blend `side_trim`, every size by its integral.
+- sampled: none new. retries: none new.
+
 ## PF8876 as built (2026-12-25)
 
 A round or a chamfer as wide as a column's side, beside a shelf that slopes and runs on into a tangent

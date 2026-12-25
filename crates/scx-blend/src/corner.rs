@@ -1767,10 +1767,13 @@ fn auto_route(
                 }
                 // a convex ball round wider than its face, or leaving it, that the crease trim
                 // takes: cut there by its section through the vertex (the pin's section end in a
-                // cliff overflow, `fillet_cliff_overflow::section_end`, a fillet's). A concave
-                // round or a chamfer stays with its other paths (`crate::rollover::concave`, the
-                // refusal)
-                [e] if ball_round(plan, asks, *e)
+                // cliff overflow, `fillet_cliff_overflow::section_end`). So is a chamfer where no
+                // wall covers a station of its edge from that end (row `PF8833`): one that leaves
+                // some of the face ends there on the same section. A concave blend and a chamfer
+                // beside a foot not read stay with their other paths
+                // (`crate::rollover::concave`, the refusal)
+                [e] if (ball_round(plan, asks, *e)
+                    || (chamfered(plan, asks, *e) && crate::side_trim::clear(body, *e, v)))
                     && bend_of(plan, *e) == Some(Bend::Convex)
                     && crease_takes(body, plan, *e) =>
                 {
@@ -4224,6 +4227,13 @@ pub(crate) fn ball_round(plan: &Plan, asks: &[BlendAsk], e: EdgeId) -> bool {
     planned_of(plan, e)
         .and_then(|c| asks.get(c.ask()))
         .is_some_and(|a| a.section == Section::Circle && a.size.radius().is_some())
+}
+
+/// Whether `e` is asked a chamfer.
+fn chamfered(plan: &Plan, asks: &[BlendAsk], e: EdgeId) -> bool {
+    planned_of(plan, e)
+        .and_then(|c| asks.get(c.ask()))
+        .is_some_and(|a| matches!(a.size, Size::Chamfer(_)))
 }
 
 /// Whether two radii in millimetres are one: to a part in 10^12 of the larger, at least of 1 mm

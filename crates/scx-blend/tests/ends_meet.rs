@@ -1,26 +1,27 @@
 // Written for solidcorex. Apache-2.0.
-//! Row `PF8852`: a chamfer or a round whose contact line the walls at its edge's ends, carried on
-//! over the edge, take whole is refused, naming the size that leaves some of it.
+//! A chamfer or a round whose contact line the walls at its edge's ends, carried on over the edge,
+//! take whole is its section between the two ends' planes, at every size, and says that the line is gone
+//! (row `PF9124`; row `PF8852` refused it). On an edge in pieces a plane that runs past the end's own piece is
+//! refused, naming the size that stays in it (row `PF8942`).
 //!
 //! The top edge from (0, 0) to (0, 10) of a prism 20 high, the wall at an end turning outwards by
 //! `e` over 5 (11.3 degrees at `e` 1): its plane, carried on into the part, meets the top at
 //! `y = 10 - 5 x / e`. What a blend of size `d` takes is `int_0^d (10 - s x) h(x) dx`, `s` the
 //! turned walls' slopes together and `h` the section's height at `x`: `d - x` for a chamfer,
 //! `d - sqrt(d^2 - (d - x)^2)` for a round. Its contact line on the top has `10 - s d` left, so
-//! nothing at `d = 10 / s`. Past that it built the wedge under the planes with no word: 43.33 for a
-//! chamfer of 5, where the edge's own length would give 125.
+//! nothing at `d = 10 / s`; past that the integral stops where the planes meet, at `x = 10 / s`: 43.33
+//! for a chamfer of 5 at `e` 1, where the edge's own length would give 125.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
-
-use core::f64::consts::PI;
 
 use scx_blend::{BlendAsk, BlendOptions, Chamfer, GeomError, InsertError, Size, blend_with};
 use scx_bodyq::{faces_at, nurbs_twin};
 use scx_boolean::{BooleanOp, Tool, boolean, split_faces};
-use scx_brep::op::{NoTrace, Proofs, Scratch, Settings};
+use scx_brep::op::{NoTrace, Proofs, Scratch, Settings, WarningKind};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
 use scx_local::split_edge;
 use scx_num::budget::{Budget, Stop};
+use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::vector3d::Vec3;
 use scx_surface::blend::{Rho, Section};
@@ -75,6 +76,17 @@ fn blended(
     d: f64,
     proofs: Proofs,
 ) -> Result<Brep, InsertError> {
+    both(b, edges, round, d, proofs).map(|x| x.0)
+}
+
+/// The round or chamfer of `d` along `edges`, and the size its contact is told to go at.
+fn both(
+    b: &Brep,
+    edges: &[EdgeId],
+    round: bool,
+    d: f64,
+    proofs: Proofs,
+) -> Result<(Brep, Option<f64>), InsertError> {
     let (size, section) = if round {
         (Size::Radius(mm(d)), Section::Circle)
     } else {
@@ -83,13 +95,13 @@ fn blended(
     asked(b, edges, (size, section), proofs)
 }
 
-/// `edges` blended by `size` on `section`.
+/// `edges` blended by `size` on `section`, and the size up to which the blend keeps its contact, where told.
 fn asked(
     b: &Brep,
     edges: &[EdgeId],
     (size, section): (Size, Section),
     proofs: Proofs,
-) -> Result<Brep, InsertError> {
+) -> Result<(Brep, Option<f64>), InsertError> {
     let ask = BlendAsk {
         edges: edges.to_vec(),
         size,
@@ -99,60 +111,89 @@ fn asked(
     let settings = Settings::new().with_proofs(proofs);
     let (mut scratch, stop, trace) = (Scratch::new(), Stop::new(), NoTrace);
     let mut cx = scx_brep::op::Cx::new(&doc, &settings, &mut scratch, &stop, &trace);
-    blend_with(b, &[ask], &BlendOptions::default(), &mut cx).map(|x| x.done.body)
+    let done = blend_with(b, &[ask], &BlendOptions::default(), &mut cx)?.done;
+    let lost = done.report.warnings.iter().find_map(|w| match w.kind {
+        WarningKind::BlendLostContact { up_to, .. } => Some(up_to.expect("read").mm()),
+        _ => None,
+    });
+    Ok((done.body, lost))
 }
 
-/// `int_0^d (10 - s x) h(x) dx`.
+/// `int (l - s x) h(x) dx` from 0 to `d`, or to where the ends meet on an edge `l` long; at `x = d (1 - cos t)` a
+/// round is `d (1 - sin t)` high.
+fn takes_on(l: f64, round: bool, s: f64, d: f64) -> f64 {
+    let to = d.min(l / s);
+    if !round {
+        let (one, first) = (
+            d * to - to * to / 2.0,
+            d * to * to / 2.0 - to * to * to / 3.0,
+        );
+        return l * one - s * first;
+    }
+    let n = 100_000;
+    let step = fmath::acos(1.0 - to / d) / f64::from(n);
+    (0..n)
+        .map(|i| {
+            let t = (f64::from(i) + 0.5) * step;
+            let (up, x) = (fmath::sin(t), d * (1.0 - fmath::cos(t)));
+            (l - s * x) * d * (1.0 - up) * d * up * step
+        })
+        .sum()
+}
+
+/// [`takes_on`] the edges here.
 fn takes(round: bool, s: f64, d: f64) -> f64 {
-    let (area, moment) = if round {
-        (1.0 - PI / 4.0, 5.0 / 6.0 - PI / 4.0)
-    } else {
-        (0.5, 1.0 / 6.0)
-    };
-    LENGTH * area * d * d - s * moment * d * d * d
+    takes_on(LENGTH, round, s, d)
 }
 
-/// Under the limit the closed form, at it and past it the refusal, whose size builds.
+/// The closed form at every size, and told of from the one on at which the ends meet.
 fn check(what: &str, b: &Brep, s: f64, proofs: Proofs) {
     let limit = LENGTH / s;
     let picked = edge_at(b, [0.0, 5.0, 20.0]);
     let along = chain(b, &[picked]);
-    let built = |round: bool, edges: &[EdgeId], d: f64| {
-        let case = format!("{what} {proofs:?} round {round} d {d}");
-        let done = blended(b, edges, round, d, proofs).unwrap_or_else(|x| panic!("{case}: {x:?}"));
-        sound(&case, &done);
-        let (took, want) = (vol(b) - vol(&done), takes(round, s, d));
-        assert!(
-            (took - want).abs() < 1e-5,
-            "{case}: {took}, expected {want}"
-        );
-    };
     for round in [false, true] {
         for edges in [&[picked][..], &along[..]] {
-            built(round, edges, 0.25 * limit);
-            built(round, edges, limit - 0.02);
-            // between the size a refusal names and the limit itself
-            built(round, edges, limit - 0.001);
-            for d in [limit, limit + 0.01, 1.5 * limit, 9.9] {
+            for d in [
+                0.25 * limit,
+                limit - 0.02,
+                limit - 0.001,
+                limit,
+                limit + 0.01,
+                1.5 * limit,
+                9.9,
+            ] {
                 let case = format!("{what} {proofs:?} round {round} d {d}");
-                match blended(b, edges, round, d, proofs) {
-                    Err(InsertError::Geom {
-                        cause: GeomError::PassesOverEndFace { fits, .. },
-                        ..
-                    }) => {
-                        assert!(fits < limit && fits > limit - 0.02, "{case}: fits {fits}");
-                        built(round, edges, fits);
-                    }
-                    Ok(x) => panic!("{case}: built, {} taken", vol(b) - vol(&x)),
-                    Err(x) => panic!("{case}: {x:?}"),
+                let got = both(b, edges, round, d, proofs);
+                let (done, lost) = got.unwrap_or_else(|x| panic!("{case}: {x:?}"));
+                sound(&case, &done);
+                let (took, want) = (vol(b) - vol(&done), takes(round, s, d));
+                assert!(
+                    (took - want).abs() < 1e-5,
+                    "{case}: {took}, expected {want}"
+                );
+                // (at the limit itself either is right)
+                if (d - limit).abs() > 1e-9 {
+                    assert_eq!(lost.is_some(), d > limit, "{case}: told {lost:?}");
                 }
+                assert!(
+                    lost.is_none_or(|at| (at - limit).abs() < 1e-4 * limit),
+                    "{case}: told {lost:?}"
+                );
             }
         }
     }
 }
 
 #[test]
-fn a_blend_the_next_walls_plane_takes_whole_is_refused_naming_its_size() {
+fn a_blend_the_next_walls_plane_takes_whole_is_what_the_ends_leave() {
+    // (the slope is 5 / e)
+    for (e, d, want) in [
+        (1.0, 5.0, 43.333_333),
+        (1.0, 9.9, 92.333_333),
+        (2.0, 5.0, 73.333_333),
+    ] {
+        assert!((takes(false, 5.0 / e, d) - want).abs() < 1e-5, "{e} {d}");
+    }
     for proofs in [Proofs::Sample, Proofs::Prove] {
         for e in [1.0, 2.0] {
             check(&format!("one end {e}"), &one_end(e), 5.0 / e, proofs);
@@ -161,42 +202,37 @@ fn a_blend_the_next_walls_plane_takes_whole_is_refused_naming_its_size() {
     }
 }
 
-/// A round on the first body and a chamfer on the second, one size either side of the limit each: a
+/// A round on the first body and a chamfer on the second, a size either side of the limit each: a
 /// net's blend under Prove takes seconds.
 #[test]
-fn the_same_part_as_nurbs_refuses_at_the_same_sizes() {
+fn the_same_part_as_nurbs_takes_the_same() {
     for proofs in [Proofs::Sample, Proofs::Prove] {
-        for (b, s, round) in [(one_end(2.0), 2.5, true), (both_ends(2.0), 5.0, false)] {
-            let case = format!("{proofs:?} round {round}");
+        for (b, s, round, past) in [
+            (one_end(2.0), 2.5, true, 1.01),
+            (both_ends(2.0), 5.0, false, 1.5),
+        ] {
             let twin = nurbs_twin(&b, &[]).unwrap().body;
             let edges = [edge_at(&twin, [0.0, 5.0, 20.0])];
             let limit = LENGTH / s;
-            let done = blended(&twin, &edges, round, limit - 0.02, proofs)
-                .unwrap_or_else(|x| panic!("{case}: {x:?}"));
-            let (took, want) = (vol(&twin) - vol(&done), takes(round, s, limit - 0.02));
-            assert!(
-                (took - want).abs() < 1e-5,
-                "{case}: {took}, expected {want}"
-            );
-            let got = blended(&twin, &edges, round, limit + 0.01, proofs);
-            let Err(InsertError::Geom {
-                cause: GeomError::PassesOverEndFace { fits, .. },
-                ..
-            }) = got
-            else {
-                panic!("{case}: {:?}", got.map(|x| vol(&twin) - vol(&x)));
-            };
-            assert!((fits - (limit - 0.01)).abs() < 1e-3, "{case}: fits {fits}");
+            for d in [limit - 0.02, past * limit] {
+                let case = format!("{proofs:?} round {round} d {d}");
+                let done = blended(&twin, &edges, round, d, proofs)
+                    .unwrap_or_else(|x| panic!("{case}: {x:?}"));
+                let (took, want) = (vol(&twin) - vol(&done), takes(round, s, d));
+                assert!(
+                    (took - want).abs() < 1e-5,
+                    "{case}: {took}, expected {want}"
+                );
+            }
         }
     }
 }
 
 /// The first body a hundred times as large, its far wall 5 to 0.02 long and carried on 400, turned
-/// and moved off the axes, as nets: refused past the limit at every length and size, and right
-/// under it. A net's own rounding and the hair the plane read for it stands off it, carried that
-/// far, are no turn of the wall (two of the lengths built when they were read as one).
+/// and moved off the axes, as nets: right at every length and size, either side of the limit. A net's own rounding and the hair the plane read for it stands off it, carried that
+/// far, are no turn of the wall.
 #[test]
-fn a_short_wall_of_a_turned_net_is_refused_at_the_same_size() {
+fn a_short_wall_of_a_turned_net_ends_the_blend_on_the_same_plane() {
     let f = Frame::new(
         p3([700.3, -411.7, 93.1]),
         Vec3::new(0.3, -0.5, 0.77),
@@ -215,19 +251,14 @@ fn a_short_wall_of_a_turned_net_is_refused_at_the_same_size() {
         let on = f.to_world(p3([0.0, 500.0, 1000.0]));
         let twin = nurbs_twin(&b, &[]).unwrap().body;
         let edge = edge_at(&twin, [on.x, on.y, on.z]);
-        let done = blended(&twin, &[edge], true, 390.0, Proofs::Sample).unwrap();
-        let (took, want) = (vol(&twin) - vol(&done), 25_532_273.483_681);
-        assert!((took - want).abs() < 1e-6 * want, "{short}: {took}");
-        for d in [400.5, 600.0, 900.0] {
-            let got = blended(&twin, &[edge], true, d, Proofs::Sample);
-            let Err(InsertError::Geom {
-                cause: GeomError::PassesOverEndFace { fits, .. },
-                ..
-            }) = got
-            else {
-                panic!("{short} {d}: {:?}", got.map(|x| vol(&twin) - vol(&x)));
-            };
-            assert!((fits - 399.99).abs() < 1e-3, "{short} {d}: fits {fits}");
+        for d in [390.0, 400.5, 600.0, 900.0] {
+            let done = blended(&twin, &[edge], true, d, Proofs::Sample)
+                .unwrap_or_else(|x| panic!("{short} {d}: {x:?}"));
+            let (took, want) = (vol(&twin) - vol(&done), takes_on(1000.0, true, 2.5, d));
+            assert!(
+                (took - want).abs() < 1e-6 * want,
+                "{short} {d}: {took}, expected {want}"
+            );
         }
     }
 }
@@ -418,10 +449,10 @@ fn tilted() -> Brep {
         .body
 }
 
-/// The top falling 3 in 4 from the edge: the edge is not square, and the size named is still the
-/// chamfer's distance. The foot on the top goes in 0.8 per unit of it, so the wall's plane takes 4.
+/// The top falling 3 in 4 from the edge: the edge is not square. The chamfer's foot on the top goes in 0.8 per
+/// unit of its distance, so the wall's plane takes 4 of the line per unit and meets the other end at 2.5.
 #[test]
-fn an_edge_that_is_not_square_names_the_chamfers_distance() {
+fn an_edge_that_is_not_square_keeps_what_the_ends_leave() {
     let b = tilted();
     let picks = [edge_at(&b, [0.0, 5.0, 20.0])];
     for d in [1.0, 2.0, 2.4] {
@@ -429,14 +460,14 @@ fn an_edge_that_is_not_square_names_the_chamfers_distance() {
         takes_all(&format!("tilted, {d}"), &b, &picks, (false, d), want);
     }
     for d in [2.5, 3.0] {
-        refused(&format!("tilted, {d}"), &b, &picks, (false, d), 2.49);
+        let want = 10.0 * d - 25.0 / 3.0;
+        takes_all(&format!("tilted, {d}"), &b, &picks, (false, d), want);
     }
 }
 
 /// A chamfer with a conic section between the same feet, a parabola: it leaves a sixth of the feet's
 /// square, its first moment along the top a thirtieth. Under the limit it takes its closed form; at the
-/// limit and past it is refused, by the routes themselves and with no size named: the crease trim, whose
-/// section this refusal reads, takes no conic.
+/// limit and past it is refused by name, by the routes themselves: the crease trim takes no conic.
 #[test]
 fn a_conic_chamfer_is_refused_from_the_same_size() {
     for (name, b, s) in [
@@ -449,7 +480,7 @@ fn a_conic_chamfer_is_refused_from_the_same_size() {
         let conic = |d: f64| {
             let size = Size::Chamfer(Chamfer::Equal(mm(d)));
             let section = Section::Conic(Rho::new(0.5).unwrap());
-            asked(&b, &picks, (size, section), Proofs::Sample)
+            asked(&b, &picks, (size, section), Proofs::Sample).map(|x| x.0)
         };
         for d in [0.5 * limit, 0.95 * limit] {
             let done = conic(d).unwrap_or_else(|x| panic!("{name}, conic, {d}: {x:?}"));

@@ -2678,7 +2678,9 @@ pub fn blend_with(
         report.warnings.sort();
         report.warnings.dedup();
     }
-    crate::cut_edges::noted(body, asks, made, spent + read, cx)
+    let made = crate::cut_edges::noted(body, asks, made, spent + read, cx)?;
+    let spent = cx.scratch.charged().saturating_sub(before);
+    crate::turned_wall::noted(body, asks, made, (spent, opts.surface_extension), cx)
 }
 
 /// [`blend_with`] as a step of another operation, whose body is not the one the user blended (a
@@ -17615,9 +17617,9 @@ fn once(
     if let Some(owed) = owed {
         cx.scratch.owe(owed, None);
     }
-    // a blend that the walls at its edge's ends, carried on over the edge, leave no length of
-    // (row PF8852): refused naming the size that leaves some, whatever route would cut it
-    if let Some(refused) = crate::crease::whole_edge(body, plan, asks, budget, cx)? {
+    // a blend whose end cut, the plane of a wall carried on over the edge, runs past the end's own piece of an
+    // edge in several (row PF8942): refused naming the size that stays in it, whatever route would cut it
+    if let Some(refused) = crate::crease::past_its_piece(body, plan, asks, budget, cx)? {
         return Err(refused);
     }
     // a chamfer that fills the whole of a floor its body's outer wall closes round (row PF5114,
@@ -17926,6 +17928,20 @@ fn once(
         let made = crate::crease::crease(body, plan, asks, o, budget, cx)?;
         crate::room::room(&made.0, &made.1, &made.2, &made.3, budget, cx)?;
         return Ok(made);
+    }
+    // a blend whose two ends' planes meet before one of its contact lines (row PF9282): the region between
+    // them, cut at the creases. A part the trim does not take (a net whose top or side a pocket parts
+    // where the ends meet) goes to the routes below
+    if built && let Some(o) = crate::turned_wall::ends_meet(body, plan, asks, budget, cx)? {
+        let mark = cx.scratch.owed_mark();
+        match crate::crease::crease(body, plan, asks, o, budget, cx) {
+            Err(InsertError::Unrolled { .. }) => drop(cx.scratch.take_owed(mark)),
+            made => {
+                let made = made?;
+                crate::room::room(&made.0, &made.1, &made.2, &made.3, budget, cx)?;
+                return Ok(made);
+            }
+        }
     }
     // a turn of a cylinder and a torus on one plane support (row BL54d): a pass that cannot
     // finish elsewhere answers the refusal the corner had before the row

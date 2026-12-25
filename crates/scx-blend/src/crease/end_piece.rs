@@ -1,19 +1,16 @@
 // Written for solidcorex. Apache-2.0.
-//! A convex blend whose end cuts leave its contact line no length (row `PF8852`).
+//! A convex blend whose end cut runs past the end's own piece of its edge (row `PF8942`).
 //!
 //! A blend ends on the plane of the wall its edge ends on. Where that wall turns away from the edge,
 //! a face beside the edge goes on past the vertex and the wall's plane is carried on into the
 //! part, over the edge: the wider the blend, the more of its contact line on that face the plane
-//! takes, in proportion to the size. Once the planes at the edge's two ends meet or cross on that
-//! line, the blend reaches its width nowhere: what is left of it is a wedge under the planes, a
-//! third of a chamfer 5 wide on an edge of 10 whose next wall turns out by 1 in 5. Such a size is
-//! refused as the pin refuses it ("its corners take the whole of the edge") and as the
-//! crease trim did while it cut no such end on the wall's plane (before row `PF7818`), naming the
-//! size that leaves some of the line.
+//! takes, in proportion to the size. An edge in several pieces (its faces divided by a Boolean's cut, or a
+//! vertex on it) is cut at each end in the end's own piece only. Where a plane carried on runs past that
+//! piece, the blend would stand uncut in the next: refused, naming the size that stays in the piece.
 //!
-//! An edge in several pieces (its faces divided by a Boolean's cut, or a vertex on it) is cut at each end in
-//! the end's own piece only. Where a plane carried on runs past that piece, the blend would stand uncut
-//! in the next (row `PF8942`): refused too, naming the size that stays in the piece.
+//! On an edge in one piece nothing is refused here. Where the planes at its two ends meet before the contact line the
+//! blend is what is left between them, at every size (row `PF9124`, which replaced row `PF8852`'s
+//! refusal of it), and [`crate::turned_wall`] says so.
 //!
 //! Only a plane carried on refuses. Where the walls themselves stand at the contact line at both
 //! ends, the face narrows to a point between them and the blend takes what is there.
@@ -39,8 +36,8 @@ struct Taken {
     of: [(f64, bool); 2],
 }
 
-/// The refusal of the first chain of `plan` whose two end cuts leave no length of a contact line
-/// (module docs), as the round that passes over its end face
+/// The refusal of the first chain of `plan` in several links one of whose end cuts runs past the link
+/// at its end (module docs), as the round that passes over its end face
 /// ([`GeomError::PassesOverEndFace`]). `None` for every other chain: one that is concave, closed
 /// or not on one line, one an end of which is no plane its blend stops on, one whose two sides
 /// are not shown to go on as the same two all along ([`same_sides`]), and a changing size.
@@ -48,10 +45,10 @@ struct Taken {
 /// # Errors
 ///
 /// A spent budget or a stop, or a reading of the edge that fails.
-// perf: PF8852: on a convex chain with two ends on walls only: the ends' edges walked, and where
-// a face goes on past one of them, the section read on each edge of the chain and two lines cut
-// by two planes
-pub(crate) fn whole_edge(
+// perf: PF8942: on a convex chain of several links with two ends on walls only: the ends' edges walked,
+// and where a face goes on past one of them, the section read on each edge of the chain and two
+// lines cut by two planes
+pub(crate) fn past_its_piece(
     body: &Brep,
     plan: &Plan,
     asks: &[BlendAsk],
@@ -60,7 +57,7 @@ pub(crate) fn whole_edge(
 ) -> Result<Option<InsertError>, InsertError> {
     let mut flats = Flats::default();
     for (chain, planned) in plan.chains().iter().enumerate() {
-        if planned.bend() != Bend::Convex {
+        if planned.bend() != Bend::Convex || planned.chain().links().len() < 2 {
             continue;
         }
         let (Some(ends), Some(ask)) = (ends_of(plan, planned), asks.get(planned.ask())) else {
@@ -70,9 +67,9 @@ pub(crate) fn whole_edge(
         if !ends.iter().any(|&(e, v)| goes_on(body, e, v)) {
             continue;
         }
-        let Some(length) = on_one_line(body, planned, ends) else {
+        if !on_one_line(body, planned, ends) {
             continue;
-        };
+        }
         budget.charge(1)?;
         let Some(sections) = sections_of(body, (chain, planned), ask, &mut flats, budget, cx)?
         else {
@@ -93,9 +90,6 @@ pub(crate) fn whole_edge(
         if !sections.iter().all(goes_on) {
             continue;
         }
-        let Some(sides) = same_sides(ra.feet, rb.feet, accuracy) else {
-            continue;
-        };
         let (Some(a), Some(b)) = (
             taken(body, ra, (ea, va), &mut flats, budget, cx)?,
             taken(body, rb, (eb, vb), &mut flats, budget, cx)?,
@@ -117,20 +111,6 @@ pub(crate) fn whole_edge(
                         least = Some((fits, first));
                     }
                 }
-            }
-        }
-        for (&(ta, carried_a), other) in a.of.iter().zip(sides) {
-            let Some(&(tb, carried_b)) = b.of.get(other) else {
-                continue;
-            };
-            if !(carried_a || carried_b) || length - (ta + tb) > accuracy {
-                continue;
-            }
-            // both grow with the size, the section scaling about the edge
-            let fits = (size * length / (ta + tb) - FIT_MARGIN * accuracy).max(0.0);
-            let first = carried_a && (!carried_b || ta >= tb);
-            if least.is_none_or(|(l, _)| fits < l) {
-                least = Some((fits, first));
             }
         }
         if let Some((fits, first)) = least {
@@ -188,7 +168,7 @@ fn sections_of(
     Ok(Some(found))
 }
 
-/// How far from its end `v` the chain's link over `e` there runs; `None` where it is the whole chain.
+/// How far from its end `v` the chain's link over `e` there runs.
 fn own_length(body: &Brep, planned: &Planned, (e, v): (EdgeId, VertexId)) -> Option<f64> {
     let from = body.vertex(v)?.point();
     planned
@@ -266,8 +246,13 @@ fn goes_on(body: &Brep, e: EdgeId, v: VertexId) -> bool {
         .any(|x| crate::runout::leaving(body, x, v).is_some_and(|w| w.dot(d) < 0.0))
 }
 
-/// The distance between the chain's two ends where all of it lies on the line through them.
-fn on_one_line(body: &Brep, planned: &Planned, ends: [(EdgeId, VertexId); 2]) -> Option<f64> {
+/// Whether all of the chain lies on the line through its two ends.
+fn on_one_line(body: &Brep, planned: &Planned, ends: [(EdgeId, VertexId); 2]) -> bool {
+    straight_run(body, planned, ends).is_some()
+}
+
+/// [`on_one_line`], `None` where a part of it is not shown to.
+fn straight_run(body: &Brep, planned: &Planned, ends: [(EdgeId, VertexId); 2]) -> Option<()> {
     let [a, b] = [
         body.vertex(ends[0].1)?.point(),
         body.vertex(ends[1].1)?.point(),
@@ -290,7 +275,7 @@ fn on_one_line(body: &Brep, planned: &Planned, ends: [(EdgeId, VertexId); 2]) ->
             }
         }
     }
-    Some((b - a).length())
+    Some(())
 }
 
 /// What the wall at the end `v` of edge `e` takes of the contact lines of `r`; `None` where the
