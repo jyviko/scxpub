@@ -552,6 +552,50 @@ point rim_chamfer_1_corner_10_nurbs
   pin {"area":10433.874809306575,"edges":37,"faces":15,"outcome":"valid","rank":4,"vertices":24,"volume":71454.22879706133}
   expect truth 71450.00201 tol 0.0001 bug chamfer-open-chain-one-offset
 
+point side_chamfer_2_cut_chamfer_6
+  note Each foot of the chamfer 2 along its face's section (ruling D59), run on past its ends, the rim's round 1 over it: 71243.5898, an integral without a kernel. The pin holds the straight distance 2, its own law, whose integral is 71243.4654.
+  row PF8623
+  mode sample
+  param corner round
+  param corner_size 15.0
+  param cut chamfer
+  param cut_angle 24.094842552110705
+  param cut_size 6.0
+  param hole round
+  param hole_d 18.0
+  param hole_pos 0.0
+  param hole_size 1.0
+  param nurbs off
+  param side chamfer
+  param side_size 2.0
+  param together no
+  param top none
+  param top_size 8.0
+  pin {"area":10378.602504992647,"edges":51,"faces":19,"outcome":"valid","rank":4,"vertices":34,"volume":71243.46515054256}
+  expect truth 71243.5898 tol 0.0005 bug chamfer-section-chord-setback
+
+point side_chamfer_2_cut_chamfer_6_nurbs
+  note NURBS twin of side_chamfer_2_cut_chamfer_6: Each foot of the chamfer 2 along its face's section (ruling D59), run on past its ends, the rim's round 1 over it: 71243.5898, an integral without a kernel. The pin holds the straight distance 2, its own law, whose integral is 71243.4654.
+  row PF8623
+  mode sample
+  param corner round
+  param corner_size 15.0
+  param cut chamfer
+  param cut_angle 24.094842552110705
+  param cut_size 6.0
+  param hole round
+  param hole_d 18.0
+  param hole_pos 0.0
+  param hole_size 1.0
+  param nurbs on
+  param side chamfer
+  param side_size 2.0
+  param together no
+  param top none
+  param top_size 8.0
+  pin {"area":10378.602505235174,"edges":51,"faces":19,"outcome":"valid","rank":4,"vertices":34,"volume":71243.46515054246}
+  expect truth 71243.5898 tol 0.0005 bug chamfer-section-chord-setback
+
 point side_round_1_65_cut_15_rim_round_1_25
   note The bore's rim round runs over the breakout rounds beside it. The rim's round removes 0.564070 by an integral without a kernel (tests/angled_corner_block.rs).
   row PF7176
@@ -942,6 +986,98 @@ point side_round_1_65_cut_15_rim_round_1_35_nurbs
   param top_size 8.0
   pin {"area":10401.758817711854,"edges":51,"faces":21,"outcome":"valid","rank":4,"vertices":32,"volume":71389.15992168643}
   expect match
+
+point side_round_corner_10
+  note The ball touches the bore and the flat side past the corner round's tangent line, so the corner's radius does not matter. Truth 71443.421179: the round run on past its ends, an integral without a kernel.
+  row PF8896
+  mode sample
+  param corner round
+  param corner_size 10.0
+  param cut round
+  param cut_angle 24.094842552110705
+  param cut_size 15.0
+  param hole none
+  param hole_d 18.0
+  param hole_pos 0.0
+  param hole_size 1.0
+  param nurbs off
+  param side round
+  param side_size 2.0
+  param together no
+  param top none
+  param top_size 8.0
+  pin {"area":10420.84442059231,"edges":30,"faces":12,"outcome":"valid","rank":4,"vertices":20,"volume":71443.42117859908}
+  expect match
+
+point side_round_corner_10_8125
+  note The ball touches the bore and the flat side past the corner round's tangent line, so the corner's radius does not matter. Truth 71443.421179: the round run on past its ends, an integral without a kernel.
+  row PF8622
+  mode sample
+  param corner round
+  param corner_size 10.8125
+  param cut round
+  param cut_angle 24.094842552110705
+  param cut_size 15.0
+  param hole none
+  param hole_d 18.0
+  param hole_pos 0.0
+  param hole_size 1.0
+  param nurbs off
+  param side round
+  param side_size 2.0
+  param together no
+  param top none
+  param top_size 8.0
+  pin {"area":10420.844427260201,"edges":34,"faces":12,"outcome":"valid","rank":4,"vertices":24,"volume":71443.42117859908}
+  expect match
+
+point side_round_corner_10_8125_nurbs
+  note NURBS twin of side_round_corner_10_8125: The ball touches the bore and the flat side past the corner round's tangent line, so the corner's radius does not matter. Truth 71443.421179: the round run on past its ends, an integral without a kernel.
+  row PF8622
+  mode sample
+  param corner round
+  param corner_size 10.8125
+  param cut round
+  param cut_angle 24.094842552110705
+  param cut_size 15.0
+  param hole none
+  param hole_d 18.0
+  param hole_pos 0.0
+  param hole_size 1.0
+  param nurbs on
+  param side round
+  param side_size 2.0
+  param together no
+  param top none
+  param top_size 8.0
+  pin {"area":null,"kind":"pin","name":"NoRoom","node":7,"outcome":"NoRoom","rank":0,"volume":null}
+  expect ahead
+  twin pin PF8622 verdict right=analytic
+  equivalence required the NURBS images are the same faces, so the rounded body is one solid on either input
+
+point side_round_corner_10_nurbs
+  note NURBS twin of side_round_corner_10: The ball touches the bore and the flat side past the corner round's tangent line, so the corner's radius does not matter. Truth 71443.421179: the round run on past its ends, an integral without a kernel.
+  row PF8896
+  mode sample
+  param corner round
+  param corner_size 10.0
+  param cut round
+  param cut_angle 24.094842552110705
+  param cut_size 15.0
+  param hole none
+  param hole_d 18.0
+  param hole_pos 0.0
+  param hole_size 1.0
+  param nurbs on
+  param side round
+  param side_size 2.0
+  param together no
+  param top none
+  param top_size 8.0
+  pin {"area":null,"kind":"pin","name":"BlendFailed","node":7,"outcome":"BlendFailed","rank":0,"volume":null}
+  expect ahead
+  twin pin PF8896 verdict right=analytic
+  equivalence required the NURBS images are the same faces, so the rounded body is one solid on either input
 
 point top_round_with_cut
   note The cuts' top edges rounded 6 and the edge between them 3, in one blend: the smaller round runs on along their mitre. Integrated without a kernel: 70392.422011.

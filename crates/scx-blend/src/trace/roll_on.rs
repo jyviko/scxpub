@@ -1069,6 +1069,9 @@ fn march_piece(
     let blend = Blend::new(pair, spine, size.clone(), own.section())
         .map_err(|cause| TraceError::Blend { cause })?
         .narrowing_as(own);
+    let ring = body
+        .edge(e)
+        .is_some_and(|edge| edge.ends()[0] == edge.ends()[1]);
     let tracer = Tracer {
         sides: super::Sides::default(),
         inward: [scx_num::vector2d::Vec2::default(); 2],
@@ -1121,6 +1124,7 @@ fn march_piece(
         past: [false, false],
         grown: None,
         flat_past: [[None; 2]; 2],
+        ring_rail: ring.then_some(swap),
         planned: None,
         far_edge: [None; 2],
         free_end: free,
@@ -1256,8 +1260,9 @@ fn march_piece(
     let kept_on = pick(&leg.exits, keep).is_none() || (kept_may_leave && !left) || capped_before;
     // row PF5212: a rolled-on rail measured over the face it rolled off ends the leg at its
     // exit ([`super::Tracer::led_off`]): the piece is the part before it, and the roll-on
-    // past that exit carries the kept rail on to the join
-    let led_out = !free && pick(&leg.exits, swap).is_some() && tracer.led_off(swap);
+    // past that exit carries the kept rail on to the join. So does a rail rolled on round a
+    // closed edge (row PF8638, [`super::Tracer::ends_off`])
+    let led_out = !free && pick(&leg.exits, swap).is_some() && tracer.ends_off(swap);
     // row PF5642: a rolled-on rail that left its face and met its support's extended domain's
     // boundary hands the leg over ([`super::Leg::handed`]): as above, the roll-on past its exit
     // carries the kept rail on to the join

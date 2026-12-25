@@ -23,6 +23,12 @@
 //!   overflow the face is asked about too, by the contact's bound alone, between exact walls
 //!   under exact planes ([`level_unread`]). Each rail is read by itself ([`stand`]): one past a
 //!   face does not hide the other level with it;
+//! - the contacts past that face, or level with it, do not go on from the highest station read to
+//!   a free end of the link (row `PF8623`, [`runs_out`]): there the end's own routes take the
+//!   blend. Each link is read alone, at its own ends that no other link of the chain joins. A
+//!   contact is told against the face's plane, not its outline, so an end past that plane beyond
+//!   a dip below it does not count: it may be under a higher part of the solid. A station or an
+//!   end that does not solve is left out ([`contacts_along`]);
 //! - no edge of the part but those between the face and the walls comes into the column's box
 //!   ([`clear`], by enclosures), the columns stand apart ([`Pass::apart`]), and no fill has
 //!   material in common with the part;
@@ -196,6 +202,8 @@ struct Along {
     level: Vec<FaceId>,
     /// Whether some rail was read short of a face, which is by samples alone.
     sampled: bool,
+    /// The faces the blend's own end stands past or level with ([`runs_out`]).
+    ends: Vec<FaceId>,
 }
 
 impl Pass {
@@ -464,8 +472,10 @@ fn passes(
             let Some(found) = found else {
                 return Ok(None);
             };
-            out.extend(found.past);
-            level = level.or_else(|| found.level.first().copied());
+            // a face its own end is cut by is an end face, not one it passes (row PF8623)
+            let passed = |f: &FaceId| !found.ends.contains(f);
+            level = level.or_else(|| found.level.iter().copied().find(passed));
+            out.extend(found.past.into_iter().filter(|p| passed(&p.face)));
         }
         if let (Some(face), Some(o)) = (level, plan.overflows().first()) {
             return Err(InsertError::Unrolled {
@@ -834,21 +844,42 @@ fn passes_along(
     cx: &Cx<'_>,
     budget: &mut Budget,
 ) -> Step<Along> {
-    let ([a, b], Some(on)) = (&faces_of(body, e)[..], edge_middle(body, e)) else {
+    let (Some(on), Some(edge)) = (edge_middle(body, e), body.edge(e)) else {
         return Ok(None);
     };
-    let walls = [*a, *b];
+    let [a, b] = faces_of(body, e)[..] else {
+        return Ok(None);
+    };
+    let walls = [a, b];
     let refused = |cause| InsertError::Plan(crate::PlanError::Trace { ask: index, cause });
     let (_, [t0, t1]) = crate::chain::curve_of(body, e).map_err(refused)?;
     let step = (t1 - t0) / f64::from(STATIONS);
     let at: Vec<f64> = (1..STATIONS).map(|i| t0 + step * f64::from(i)).collect();
     let rims = crate::closed::Rims::new(body);
     let stations = contacts_along(body, e, chain, ask, &at, &rims, cx, budget).map_err(refused)?;
+    // the contacts at an end of the edge no other link of the chain is at
+    let [from, to] = edge.ends();
+    let ends: Vec<f64> = [(from, t0), (to, t1)]
+        .into_iter()
+        .filter(|(v, _)| {
+            from != to
+                && !chain
+                    .iter()
+                    .any(|&o| o != e && body.edge(o).is_some_and(|o| o.ends().contains(v)))
+        })
+        .map(|(_, t)| t)
+        .collect();
+    let at_ends = contacts_along(body, e, chain, ask, &ends, &rims, cx, budget).map_err(refused)?;
     let tolerance = cx.doc.resolution().approx().mm();
     let mut found = Along {
         past: Vec::new(),
         level: Vec::new(),
         sampled: false,
+        ends: beside
+            .iter()
+            .filter(|face| runs_out(&stations, &at_ends, face, least))
+            .map(|face| face.face)
+            .collect(),
     };
     for face in beside {
         let Some(frame) = crate::fill_past_rim::frame_square_to(face.origin, face.out) else {
@@ -917,6 +948,31 @@ fn passes_along(
         found.past.push(pass);
     }
     Ok(Some(found))
+}
+
+/// Whether the rise the highest of `stations` is on goes on to one of the free ends `at_ends` of
+/// the link and stands past the face, or level with it, there: the end faces cut the blend, and
+/// no neck goes (row `PF8623`). An end past the face's plane beyond a dip below it is another
+/// place, where the part may stand higher than the face: the neck goes as with no such end.
+fn runs_out(stations: &[Contacts], at_ends: &[Contacts], face: &Beside, least: f64) -> bool {
+    let reaches = |s: &Contacts| {
+        let short = -(s.bound + least + face.sag);
+        s.feet.iter().any(|&p| face.height(p) >= short)
+    };
+    let highest = |s: &Contacts| {
+        let heights = s.feet.iter().map(|&p| face.height(p));
+        heights.fold(f64::NEG_INFINITY, f64::max)
+    };
+    let peak = stations
+        .iter()
+        .max_by(|a, b| highest(a).total_cmp(&highest(b)))
+        .map(|s| s.t);
+    let between = |end: &Contacts, s: &Contacts| {
+        peak.is_some_and(|p| s.t > p.min(end.t) && s.t < p.max(end.t))
+    };
+    at_ends
+        .iter()
+        .any(|end| reaches(end) && stations.iter().filter(|s| between(end, s)).all(reaches))
 }
 
 /// The contacts read of rail `k`: at `stations`, `step` apart, and about the highest of them by

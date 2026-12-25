@@ -155,6 +155,7 @@ fn march_past(
         proofs: run.proofs,
         grown: room.as_ref().map(|r| r.grown),
         flat_past: [[None; 2]; 2],
+        ring_rail: None,
         planned: planned.filter(|_| held),
         far_edge: [None; 2],
         free_end: false,
