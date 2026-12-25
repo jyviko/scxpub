@@ -162571,5 +162571,5 @@ wide enough to swallow the bore's mouth (from 0.602 / sin 20 = 1.760 on), asked 
   refused `NonManifold` and the fourth closed the gap.
 - **Not covered.** `intersect`, `imprint` and a sheet's section draw records in too, but have no classes to hold: where the geometry needs the
   record they answer as before. Coaxial cones and concentric balls or tori are not proved apart.
-- Tests: `loose_rims_apart` (9), `clearance` (2: walls that meet on leaning axes, a gap off centre across the records' reach). sampled: none. retries: none. slow-downs: for operands with a record past the zone, a closed form per face pair, and where one
+- Tests: `loose_rims_apart` (9), `clearance` (3: walls that meet on leaning axes, a gap off centre across the records' reach, a lean far from the origin). sampled: none. retries: none. slow-downs: for operands with a record past the zone, a closed form per face pair, and where one
   reaches over a gap a gap search per loose edge; where it still does, a point per piece. pin-shape: none.

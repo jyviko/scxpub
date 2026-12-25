@@ -282,10 +282,11 @@ fn apart(
     Ok(nearer([sleeve(&ca, &cb, a, off), sleeve(&cb, &ca, b, off)]))
 }
 
-/// The one of two pairs of bounds whose farthest place is the nearer.
+/// The one of two pairs of bounds whose farthest place is the nearer, of two as far the one whose
+/// nearest is the farther: never the first given.
 fn nearer(found: [Option<[f64; 2]>; 2]) -> Option<[f64; 2]> {
     let found = found.into_iter().flatten();
-    found.min_by(|p, q| p[1].total_cmp(&q[1]))
+    found.min_by(|p, q| p[1].total_cmp(&q[1]).then(q[0].total_cmp(&p[0])))
 }
 
 /// The cylinder `face` lies in and how far off it the face may be, in mm: its own, or the one its
@@ -323,13 +324,16 @@ fn sleeve(a: &Cylinder, b: &Cylinder, on: Face<'_>, off: f64) -> Option<[f64; 2]
     let (ob, zb) = (b.frame().origin(), b.frame().z().as_vec());
     let bx = on.bounding_box()?;
     let (l, h) = (bx.min(), bx.max());
+    // from axis to axis: the foot of a corner is never placed in the world, where far out it rounds
+    // by more than the gap
+    let across = oa - ob;
     let (mut far, mut size) = (0.0_f64, 0.0_f64);
     for x in [l.x, h.x] {
         for y in [l.y, h.y] {
             for z in [l.z, h.z] {
                 let corner = Point3::new(x, y, z);
-                let at = oa + za * (corner - oa).dot(za);
-                far = far.max((at - ob).cross(zb).length());
+                let foot = across + za * (corner - oa).dot(za);
+                far = far.max(foot.cross(zb).length());
                 size = size.max((corner - oa).length() + (corner - ob).length());
             }
         }

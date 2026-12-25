@@ -85,3 +85,33 @@ fn a_gap_off_centre_is_as_wide_as_its_far_side() {
         }
     }
 }
+
+/// A wall of radius 5 leaning by 4e-8 over a length of 2, in a hole `g` wider: its top stands
+/// 8e-8 off the hole's axis. At `g` 4e-8 the two meet, and at 4e-8 past the faces' coincidence they
+/// come nearer than that. 2^30 out along x the same: a double there is 2.4e-7 from the next, and the
+/// axis is not to be read upright for it (review 1291N).
+#[test]
+fn a_lean_is_not_lost_far_from_the_origin() {
+    let lean = 4e-8;
+    for x in [0.0, 1_073_741_824.0] {
+        let plug = round(x, lean, 5.0, [0.0, 2.0]);
+        let hole = |g: f64| round(x, 0.0, 5.0 + g, [-1.0, 3.0]);
+        let meets = hole(4e-8);
+        for (a, b) in [(&plug, &meets), (&meets, &plug)] {
+            assert_eq!(read(a, b), (None, [false; 3]), "at {x}");
+        }
+        let ops = Operands {
+            a: &plug,
+            b: &meets,
+        };
+        let held = ops.coincidence(wall(&plug).accuracy(), wall(&meets).accuracy());
+        let within = hole(held + 4e-8);
+        for (a, b) in [(&plug, &within), (&within, &plug)] {
+            let (found, over) = read(a, b);
+            let [near, far] = found.unwrap();
+            assert!(near < held && near > held - 1e-7, "at {x}: {near}");
+            assert!(far > held + 1e-7 && far < held + 2e-7, "at {x}: {far}");
+            assert_eq!(over, [false; 3], "at {x}");
+        }
+    }
+}
