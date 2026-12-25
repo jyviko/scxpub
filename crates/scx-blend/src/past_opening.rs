@@ -1658,79 +1658,110 @@ pub(crate) fn edges_through(
     over: Option<FaceId>,
     cx: &mut Cx<'_>,
 ) -> Step<Vec<EdgeId>> {
-    // on the round over the opening `over` (row PF6211) a read's defect is the route's
-    // answer, whatever other edge the reads find (t2's review 1221zzQW); elsewhere a failed
-    // read leaves its edge out
-    let defect = |e: scx_bodyq::BodyqError, cx: &mut Cx<'_>, used: u64| match over {
-        Some(wall) if e.kind() == scx_num::error::ErrorKind::Defect => {
-            cx.scratch.note_charged(used);
-            Some(InsertError::OverOpening {
-                wall,
-                cause: Box::new(crate::insert::OverOpeningWhy::Bodyq(e)),
-            })
-        }
-        _ => None,
-    };
     let mut budget = cx.budget();
-    let mut out = Vec::new();
     let ids: Vec<EdgeId> = body.edges().map(scx_brep::Edge::id).collect();
+    let mut out = Vec::new();
+    let mut failed = None;
     for e in ids {
-        let faces = faces_of(body, e);
-        if faces.is_empty() {
-            continue;
-        }
-        let mut on = true;
-        for f in faces {
-            let read = face_contains(body, f, p, &mut budget, cx.stop);
-            // a defect put in this read on the round over an opening (the tests)
-            #[cfg(test)]
-            let read = if over.is_some() {
-                tests::injected(f, read, cx.stop)
-            } else {
-                read
-            };
-            match read {
-                Ok(true) => {}
-                Err(e) if stops(e.kind()) => {
-                    cx.scratch.note_charged(budget.used());
-                    return Err(stopped(e.kind(), cx));
-                }
-                Err(e) if let Some(hard) = defect(e, cx, budget.used()) => return Err(hard),
-                Ok(false) | Err(_) => {
-                    on = false;
-                    break;
-                }
+        // elsewhere than for [`takes_unpicked`] a failed read leaves its edge out
+        match edge_through(body, e, (p, along), tol, over, &mut budget, cx) {
+            Ok(Through::Yes) => out.push(e),
+            Ok(Through::No | Through::Unread) => {}
+            Err(e) => {
+                failed = Some(e);
+                break;
             }
-        }
-        if !on {
-            continue;
-        }
-        match closest_to_point(body, &[], &[e], p, &mut budget, cx.stop) {
-            Ok(Some(n)) if n.distance.mm() <= tol => {
-                let runs = runs_along(body, e, (p, along), tol, &mut budget, cx.stop);
-                match runs {
-                    Ok(true) => out.push(e),
-                    Ok(false) => {}
-                    Err(e) => {
-                        cx.scratch.note_charged(budget.used());
-                        return Err(e);
-                    }
-                }
-            }
-            Err(e) if stops(e.kind()) => {
-                cx.scratch.note_charged(budget.used());
-                return Err(stopped(e.kind(), cx));
-            }
-            Err(e) if let Some(hard) = defect(e, cx, budget.used()) => return Err(hard),
-            Ok(_) | Err(_) => {}
         }
     }
     cx.scratch.note_charged(budget.used());
-    Ok(Some(out))
+    failed.map_or(Ok(Some(out)), Err)
+}
+
+/// Whether an edge runs through a point ([`edge_through`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Through {
+    /// It does.
+    Yes,
+    /// Every read answered, and it does not.
+    No,
+    /// A read of it failed: not known.
+    Unread,
+}
+
+/// Whether edge `e` of `body` runs through `p` along `along`, as [`edges_through`] says it; a
+/// read that fails before one says it does not leaves it [`Through::Unread`]. The caller notes
+/// what `budget` was charged.
+///
+/// # Errors
+///
+/// A spent budget or a stop; on the round over the opening `over` (row PF6211) a read's defect,
+/// the route's answer whatever other edge the reads find (t2's review 1221zzQW).
+fn edge_through(
+    body: &Brep,
+    e: EdgeId,
+    (p, along): (Point3, Vec3),
+    tol: f64,
+    over: Option<FaceId>,
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<Through, InsertError> {
+    let failed = |e: scx_bodyq::BodyqError| {
+        if stops(e.kind()) {
+            return Err(stopped(e.kind(), cx));
+        }
+        match over {
+            Some(wall) if e.kind() == scx_num::error::ErrorKind::Defect => {
+                Err(InsertError::OverOpening {
+                    wall,
+                    cause: Box::new(crate::insert::OverOpeningWhy::Bodyq(e)),
+                })
+            }
+            _ => Ok(Through::Unread),
+        }
+    };
+    let faces = faces_of(body, e);
+    if faces.is_empty() {
+        return Ok(Through::No);
+    }
+    for f in faces {
+        let read = face_contains(body, f, p, budget, cx.stop);
+        // a defect put in this read on the round over an opening, or a failure (the tests)
+        #[cfg(test)]
+        let read = if over.is_some() {
+            tests::injected(f, read, cx.stop)
+        } else {
+            read
+        };
+        #[cfg(test)]
+        let read = tests::unread(tests::Read::Face, (body, e, p, tol), cx.stop, read, Err);
+        match read {
+            Ok(true) => {}
+            Ok(false) => return Ok(Through::No),
+            Err(e) => return failed(e),
+        }
+    }
+    let near = closest_to_point(body, &[], &[e], p, budget, cx.stop);
+    #[cfg(test)]
+    let near = tests::unread(tests::Read::Near, (body, e, p, tol), cx.stop, near, Err);
+    match near {
+        Ok(Some(n)) if n.distance.mm() <= tol => {}
+        Ok(_) => return Ok(Through::No),
+        Err(e) => return failed(e),
+    }
+    let runs = runs_along(body, e, (p, along), tol, budget, cx.stop)?;
+    #[cfg(test)]
+    let runs = tests::unread(tests::Read::Along, (body, e, p, tol), cx.stop, runs, |_| {
+        None
+    });
+    Ok(match runs {
+        Some(true) => Through::Yes,
+        Some(false) => Through::No,
+        None => Through::Unread,
+    })
 }
 
 /// Whether edge `e` runs along `along`, either way, at its point nearest `p`, to
-/// [`TURN_OVER_ANGLE`] ([`curve_runs_along`]). An edge with no curve does not.
+/// [`TURN_OVER_ANGLE`] ([`curve_runs_along`]); `None` for an edge with no curve.
 ///
 /// # Errors
 ///
@@ -1742,11 +1773,11 @@ fn runs_along(
     tol: f64,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<bool, InsertError> {
+) -> Result<Option<bool>, InsertError> {
     let Some(scx_brep::EdgeShape::Curve { curve, interval }) =
         body.edge(e).map(scx_brep::Edge::shape)
     else {
-        return Ok(false);
+        return Ok(None);
     };
     curve_runs_along(curve, interval, at, tol, budget, stop)
 }
@@ -1754,8 +1785,8 @@ fn runs_along(
 /// Whether the piece of `curve` over `interval` runs along `along`, either way, at its point
 /// nearest `p`, to [`TURN_OVER_ANGLE`]. That point is on the piece ([`Curve::foot_within`]):
 /// the foot of a `p` just past an end is the end, not the curve's own past it, where a small
-/// arc has turned on. A piece with no point within `tol` of `p`, no direction there, or
-/// whose foot is refused, does not.
+/// arc has turned on. A piece with no point within `tol` of `p` does not; `None` where its foot
+/// is refused or it has no direction there: not known.
 ///
 /// # Errors
 ///
@@ -1767,18 +1798,18 @@ fn curve_runs_along(
     tol: f64,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<bool, InsertError> {
+) -> Result<Option<bool>, InsertError> {
     let foot = match curve.invert_within(p, Some(interval), budget, stop) {
         Ok(inv) => curve.foot_within(interval, p, inv),
         Err(CurveError::Exhausted(x)) => return Err(InsertError::Exhausted(x)),
         Err(CurveError::Stopped) => return Err(InsertError::Stopped),
-        Err(_) => return Ok(false),
+        Err(_) => return Ok(None),
     };
     if foot.distance > tol {
-        return Ok(false);
+        return Ok(Some(false));
     }
     let there = direction(curve, interval, foot.at);
-    Ok(there.is_some_and(|d| d.cross(along).length() <= fmath::sin(TURN_OVER_ANGLE)))
+    Ok(there.map(|d| d.cross(along).length() <= fmath::sin(TURN_OVER_ANGLE)))
 }
 
 /// The unit direction of `curve` at `at`, read from inside `interval`.
@@ -2154,14 +2185,16 @@ fn untouched(own: &[FaceId], before: &Brep, after: &Brep, changes: &Changes) -> 
 /// Whether the edges `at` to be blended on `filled`, the part before its openings were cut, hold
 /// a piece of `body`'s edges that is not picked (row PF8693: the sliver of a rim between two
 /// bites, whole or parted at a vertex, or the rim on from a picked edge's end). Each unpicked
-/// edge between surfaces a picked one lies between is found again at its middle, as the picked
-/// ones are. An edge whose surfaces or middle are not read counts as held.
+/// edge between surfaces a picked one lies between is looked for at its middle on each edge of
+/// `at`, as the picked ones are found ([`edge_through`]). What is not read counts as held: its
+/// surfaces, its middle, or whether an edge of `at` runs through it, whatever the others say
+/// (t2's review 1288D). Only where every edge of `at` is read not to does it pass.
 ///
 /// # Errors
 ///
-/// A spent budget or a stop, and a read's defect ([`edges_through`]).
+/// A spent budget or a stop, and a read's defect ([`edge_through`]).
 // perf: PF8693: only on the round over an opening, once planned: a walk of the part's edges and,
-// for each unpicked one beside the rim's surfaces, a containment read of `filled`'s edges
+// for each unpicked one beside the rim's surfaces, a containment read of `at`'s edges
 fn takes_unpicked(
     body: &Brep,
     picked: &[EdgeId],
@@ -2198,12 +2231,28 @@ fn takes_unpicked(
         let Some((mid, along)) = edge_middle_along(body, x) else {
             return Ok(true);
         };
-        let through = m.run(
+        let held = m.run(
             cx,
-            |cx| edges_through(filled, mid, along, tolerance, over, cx),
+            |cx| {
+                #[cfg(test)]
+                tests::unpicked_pass(cx.stop, true);
+                let mut budget = cx.budget();
+                let mut held = Ok(false);
+                for &e in at {
+                    held = edge_through(filled, e, (mid, along), tolerance, over, &mut budget, cx)
+                        .map(|t| t != Through::No);
+                    if !matches!(held, Ok(false)) {
+                        break;
+                    }
+                }
+                #[cfg(test)]
+                tests::unpicked_pass(cx.stop, false);
+                cx.scratch.note_charged(budget.used());
+                held
+            },
             |_| 0,
         )??;
-        if through.is_none_or(|t| t.iter().any(|e| at.contains(e))) {
+        if held {
             return Ok(true);
         }
     }
@@ -2497,7 +2546,9 @@ mod tests {
         const PAST: f64 = 0.05;
         let quarter = Extent1d::new(0.0, core::f64::consts::FRAC_PI_2).unwrap();
         let runs = |c: &Curve, at: (Point3, Vec3), tol: f64| {
-            curve_runs_along(c, &quarter, at, tol, &mut Budget::unlimited(), &Stop::new()).unwrap()
+            curve_runs_along(c, &quarter, at, tol, &mut Budget::unlimited(), &Stop::new())
+                .unwrap()
+                .unwrap()
         };
         for sense in [Sense::Forward, Sense::Reversed] {
             let c = scx_curve::Circle::new(Frame::WORLD, Length::from_mm(R), sense).unwrap();
@@ -3079,6 +3130,176 @@ mod tests {
         );
         // and with no defect, the round
         assert!(blend_under(&body, &rims, 99_999_999).is_ok());
+    }
+
+    /// A read of [`edge_through`].
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub(super) enum Read {
+        /// Whether a face of the edge holds the point.
+        Face,
+        /// How far the edge is from the point.
+        Near,
+        /// Whether the edge runs along the direction there.
+        Along,
+    }
+
+    /// A failure asked of one call's unpicked pass (t2's review 1288D), as [`INJECT`] is one
+    /// call's own.
+    #[derive(Debug, Clone, Copy)]
+    struct Unread {
+        /// The call's stop ([`key`]).
+        call: usize,
+        /// The read that fails, for the edge that does run through the point.
+        which: Read,
+        /// Whether the pass is on.
+        on: bool,
+        /// How often the read failed.
+        failed: usize,
+    }
+
+    static UNREAD: std::sync::Mutex<Option<Unread>> = std::sync::Mutex::new(None);
+
+    /// The unpicked pass ([`takes_unpicked`]) of the call `stop` goes `on` or off.
+    pub(super) fn unpicked_pass(stop: &Stop, on: bool) {
+        if let Some(u) = UNREAD.lock().unwrap().as_mut()
+            && u.call == key(stop)
+        {
+            u.on = on;
+        }
+    }
+
+    /// `read`, or its failure where [`UNREAD`] asks for one: read `which` of an edge `e` that is
+    /// within `tol` of `p`, in the unpicked pass.
+    pub(super) fn unread<T>(
+        which: Read,
+        (body, e, p, tol): (&Brep, EdgeId, Point3, f64),
+        stop: &Stop,
+        read: T,
+        failed: impl FnOnce(scx_bodyq::BodyqError) -> T,
+    ) -> T {
+        let mut asked = UNREAD.lock().unwrap();
+        let Some(u) = asked
+            .as_mut()
+            .filter(|u| u.call == key(stop) && u.on && u.which == which)
+        else {
+            return read;
+        };
+        let near = closest_to_point(body, &[], &[e], p, &mut Budget::unlimited(), &Stop::new());
+        if near.unwrap().is_none_or(|x| x.distance.mm() > tol) {
+            return read;
+        }
+        u.failed += 1;
+        failed(scx_bodyq::BodyqError::Unsupported(
+            scx_bodyq::BodyqUnsupported::Nurbs {
+                at: Entity::Edge(e),
+            },
+        ))
+    }
+
+    /// The lab's disc (R 50, h 20) less two bites of radius 10, 23 degrees apart: the sliver
+    /// between them is a body of its own. And its top rim but the sliver's, in `pieces` edges.
+    fn sliver_disc(pieces: u32) -> (Brep, Vec<EdgeId>) {
+        let mm = Length::from_mm;
+        let at = |x: f64, y: f64, z: f64| {
+            Frame::new(Point3::new(x, y, z), Vec3::Z, Vec3::new(1.0, 0.0, 0.0)).unwrap()
+        };
+        let rims = |body: &Brep| -> Vec<EdgeId> {
+            body.edges()
+                .map(scx_brep::Edge::id)
+                .filter(|&e| {
+                    let m = edge_middle(body, e).unwrap();
+                    (m.z - 20.0).abs() < 1e-6 && (fmath::hypot(m.x, m.y) - 50.0).abs() < 1e-6
+                })
+                .collect()
+        };
+        let length = |body: &Brep, e: EdgeId| {
+            let [a, b] = body.edge(e).unwrap().ends();
+            let p = |v| body.vertex(v).unwrap().point();
+            p(a).distance(p(b))
+        };
+        in_cx(|cx| {
+            let tall = scx_make::cylinder(&at(0.0, 0.0, 0.0), mm(50.0), mm(40.0), cx).unwrap();
+            let slab = scx_make::block(&at(-100.0, -100.0, -1.0), [200.0, 200.0, 21.0].map(mm), cx);
+            let slab = slab.unwrap().body;
+            let mut body = boolean(&tall.body, &slab, BooleanOp::Intersect, cx)
+                .unwrap()
+                .body;
+            for a in [-85.0_f64, -62.0] {
+                let a = a.to_radians();
+                let axis = at(50.0 * fmath::cos(a), 50.0 * fmath::sin(a), -1.0);
+                let bite = scx_make::cylinder(&axis, mm(10.0), mm(22.0), cx)
+                    .unwrap()
+                    .body;
+                body = boolean(&body, &bite, BooleanOp::Subtract, cx).unwrap().body;
+            }
+            let sliver = rims(&body)
+                .into_iter()
+                .find(|&e| length(&body, e) < 2.0)
+                .unwrap();
+            for left in (2..=pieces).rev() {
+                // the piece the last cut left longest, parted where one share of it ends
+                let e = rims(&body)
+                    .into_iter()
+                    .filter(|&e| e != sliver)
+                    .max_by(|&a, &b| {
+                        let turn = |e| match body.edge(e).unwrap().shape() {
+                            EdgeShape::Curve { interval, .. } => interval.length(),
+                            EdgeShape::Collapsed => 0.0,
+                        };
+                        turn(a).total_cmp(&turn(b))
+                    })
+                    .unwrap();
+                let EdgeShape::Curve { interval, .. } = body.edge(e).unwrap().shape() else {
+                    panic!("the rim is a curve");
+                };
+                let t = interval.evaluate(1.0 / f64::from(left));
+                body = scx_local::split_edge(&body, e, t, cx).unwrap().done.body;
+            }
+            let rest: Vec<EdgeId> = rims(&body).into_iter().filter(|&e| e != sliver).collect();
+            assert_eq!(rest.len(), pieces as usize);
+            (body, rest)
+        })
+    }
+
+    /// t2's review 1288D: the sliver between two bites not picked, and the one filled rim edge
+    /// it lies on not readable where it is looked for. Not known is not clear: the refusal
+    /// stands, whichever read fails, also where the rest of the rim is in three edges and
+    /// another of them is read not to hold it.
+    #[test]
+    fn an_unread_edge_does_not_clear_an_unpicked_piece() {
+        for pieces in [1, 3] {
+            let (body, rest) = sliver_disc(pieces);
+            for which in [None, Some(Read::Face), Some(Read::Near), Some(Read::Along)] {
+                let (made, failed) = in_cx(|cx| {
+                    *UNREAD.lock().unwrap() = which.map(|which| Unread {
+                        call: key(cx.stop),
+                        which,
+                        on: false,
+                        failed: 0,
+                    });
+                    let ask = BlendAsk {
+                        edges: rest.clone(),
+                        size: Size::Radius(Length::from_mm(12.0)),
+                        section: Section::Circle,
+                    };
+                    let made = crate::blend_step(&body, &[ask], &BlendOptions::default(), cx)
+                        .map(|b| b.done.body.faces().len());
+                    let failed = UNREAD.lock().unwrap().take().map_or(0, |u| u.failed);
+                    (made, failed)
+                });
+                assert_eq!(failed > 0, which.is_some(), "{pieces} {which:?}: {failed}");
+                assert!(
+                    matches!(
+                        made,
+                        Err(InsertError::Geom {
+                            cause: crate::GeomError::PassesOverEndFace { .. },
+                            ..
+                        })
+                    ),
+                    "{pieces} {which:?}: {made:?}"
+                );
+            }
+        }
     }
 
     /// The sharp sheet's cusp heal under `limit` (Sample), `whole` as on the round over an

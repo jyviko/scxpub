@@ -161578,8 +161578,8 @@ Case lab `disc_rim_overflow` (R 50, h 20, b 10), two bites closer than they are 
   that rim's own piece (`past_opening::cut_loose`: between the rim's two surfaces, ending on two walls of the opening the rim runs on
   across). A sliver elsewhere on the part keeps its own refusal. An End not read is no pass over.
 - **What is not picked stays** (`past_opening::takes_unpicked`). On the part before its openings were cut, a piece of the rim nobody
-  picked may be one edge with a picked one. Each unpicked edge beside the rim's surfaces is found again there as the picked ones are;
-  where one lies on an edge to be blended the route has no answer: `geom_passes_over_end_face`. This holds for a sliver parted at a
+  picked may be one edge with a picked one. Each unpicked edge beside the rim's surfaces is looked for there on the edges to be blended;
+  where one of them runs through it, or a read of one fails, the route has no answer: `geom_passes_over_end_face`. This holds for a sliver parted at a
   vertex too, on the wall's seam or off it, where neither half reaches from bite to bite.
 - **One surface** is one to the body's resolution, no longer to 1e-6 of its size: cutters 4e-5 apart are cut where each stands.
 - **The ridge** (Brett, D158): sharp up to the bites' radius, that size included to the resolution (10.00001 is still sharp, 10.0001 is not), as in the pin; blended above it. The volume steps
@@ -161593,6 +161593,6 @@ Case lab `disc_rim_overflow` (R 50, h 20, b 10), two bites closer than they are 
 - Tests in `round_over_opening`: `a_blend_over_two_bites_is_the_blended_disc_less_both`, `the_ridge_between_two_bites_stays_sharp_up_to_their_radius`,
   `a_sliver_elsewhere_keeps_its_own_refusal`, `a_sliver_not_picked_is_not_blended`, `a_sliver_in_two_edges_is_blended_only_where_both_are_picked`,
   `a_rim_in_two_edges_past_a_bite_is_blended_as_far_as_it_is_picked`, `walls_a_hair_apart_are_cut_where_they_stand`; lab points `overlapping_bites_passed_over`,
-  `sliver_passed_over`.
+  `sliver_passed_over`. A failed read: `past_opening::tests::an_unread_edge_does_not_clear_an_unpicked_piece`.
 - slow-downs: at a crest end one walk of a face's outline; on a crease refusal of a chain off its face, that walk per chain end and
-  one End's read; on the route, a containment read of the filled part's edges per unpicked edge beside the rim. Not measured. sampled: none new. retries: none new (a body built by the route owes `ScxRetry`, as before). No pin function was ported.
+  one End's read; on the route, a containment read of the edges to be blended per unpicked edge beside the rim. Not measured. sampled: none new. retries: none new (a body built by the route owes `ScxRetry`, as before). No pin function was ported.
