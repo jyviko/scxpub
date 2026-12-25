@@ -599,7 +599,7 @@ impl Rests {
 #[derive(Debug)]
 pub(crate) struct Sampling {
     proofs: Proofs,
-    promotes: bool,
+    pub(crate) promotes: bool,
     taken: Vec<Taken>,
     refused: Vec<Site>,
 }

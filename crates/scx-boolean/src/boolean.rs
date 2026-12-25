@@ -441,6 +441,8 @@ pub(crate) fn staged(
     }
     let mut budget = cx.budget();
     let ops = Operands { a, b };
+    let drawn = crate::clearance::drawn_in(ops, *cx.doc, cx.promotes(), &mut budget, cx.stop)?;
+    let ops = drawn.ops(ops);
     let mut sampling = Sampling::new(cx.settings.proofs).promoting(cx.promotes());
     let (met, found) = meet_sampling(
         ops,
@@ -479,10 +481,11 @@ pub(crate) fn staged(
     let (mut body, mut warnings) = (built.body, built.warnings);
     let taken: Vec<_> = sampled.iter().map(|t| (t, true)).collect();
     record_sampled(&mut body, &mut warnings, &taken, &built.origins, cx);
+    let changes = drawn.since(built.changes, &body);
     Ok((
         Done::new(
             body,
-            built.changes,
+            changes,
             Report::new(warnings, Vec::new(), built.raised, budget.used()),
         ),
         (found, ff),
@@ -664,6 +667,17 @@ pub(crate) fn meet_sampling(
         }
     }
     ff.near = crate::near_touch::find(ops, &mut found, &ff, budget, stop)?;
+    let promotes = sampling.promotes;
+    crate::clearance::hold_classes(
+        ops,
+        &found.pairs,
+        &imprinted,
+        &classes,
+        proofs,
+        promotes,
+        budget,
+        stop,
+    )?;
     let met = Meet {
         imprinted,
         classes,

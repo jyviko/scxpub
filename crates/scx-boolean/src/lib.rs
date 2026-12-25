@@ -3,8 +3,9 @@
 //! §5, as ruled in §12.4 rows 3 and 4).
 //!
 //! [`boolean`] reads two `&Brep` of one document and returns a [`Done`](scx_brep::op::Done)
-//! whose body is built in `a.edit()`: `a` is operand 0, `b` operand 1. There is no
-//! tolerance rewriting: where the operands meet is judged within
+//! whose body is built in `a.edit()`: `a` is operand 0, `b` operand 1. A record of
+//! either that reaches over a proved gap between them is first drawn in to what its geometry
+//! needs (`clearance`); no other accuracy is rewritten. Where the operands meet is judged within
 //! [`coincident`](scx_num::units::coincident) of the document's resolution and the two
 //! entities' recorded accuracies.
 //!
@@ -53,6 +54,7 @@ mod build;
 mod cells;
 mod classify;
 mod clear;
+mod clearance;
 mod contact;
 mod coplanar_circles;
 mod corner_crossing;
