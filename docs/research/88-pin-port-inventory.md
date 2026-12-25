@@ -161588,7 +161588,7 @@ as written, or at the net's own knots, for one span's. One test each, run on the
   and one about its crest 2e-5 off, were kept or dropped whole by the way their own frame turned. The cuts are worked out
   on the curve taken into the torus's axes, as its points are: in the model's numbers a line 4.2e-5 long lost its motion 2^38 mm off, and
   was kept whole over the rim. Where the curve's error there, with what adding whole turns moves a cut on a conic
-  (`Path::turn_error`), is more than a sixteenth of the tolerance, or roots the solver did not
+  (`Path::placing_error`; on a closed curve the turn over its join on top), is more than a sixteenth of the tolerance, or roots the solver did not
   part could hide that it goes over a side, it is `Undecided`.
 - Now all of these but 9.9999 build, Prove and Sample alike, each its closed form within 1e-7, 10 faces. Nearer the touch, where the
   bands overlap by less than 1e-3 and the crease is under 1e-7 deep, 9.9991 to 9.9993, 9.9998, 9.99998 and 9.99999 build and

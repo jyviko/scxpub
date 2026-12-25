@@ -1895,13 +1895,7 @@ impl Path {
         // The most a cut's angle is moved by when whole turns are added to it, here or where the
         // pieces at the two ends of a closed curve join.
         let mut turned: f64 = 0.0;
-        let mut charge = |t: f64| {
-            let to = self.turned(t);
-            turned = turned.max(self.turn_error(t, to));
-            if self.closed {
-                turned = turned.max(self.turn_error(to, to + TAU));
-            }
-        };
+        let mut charge = |t: f64| turned = turned.max(self.placing_error(t));
         let mut along: Vec<SidePlane> = Vec::new();
         for side in target.sides(se) {
             if side.inward.is_some() && self.side_height(target, &side) <= tol {
@@ -2083,6 +2077,21 @@ impl Path {
                 t.max(lo)
             }
         }
+    }
+
+    /// The most a cut's angle `t` is moved by ([`Self::turn_error`]) in being placed in the extent,
+    /// and on a closed curve in being carried a turn on, where the pieces at its two ends join: that
+    /// turn's own, and both together, which can add.
+    fn placing_error(&self, t: f64) -> f64 {
+        let to = self.turned(t);
+        let placed = self.turn_error(t, to);
+        if !self.closed {
+            return placed;
+        }
+        let on = to + TAU;
+        placed
+            .max(self.turn_error(to, on))
+            .max(self.turn_error(t, on))
     }
 
     /// No less than the angle between a conic's directions at `t` and at `to`, the same angle
@@ -3098,3 +3107,6 @@ impl Bern {
         Self { c, n: self.n - 1 }
     }
 }
+
+#[cfg(test)]
+mod tests;
