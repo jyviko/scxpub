@@ -828,6 +828,7 @@ impl Out<'_, '_, '_> {
             Zone::Width => None,
             Zone::Diameter => Some("cylindrical or circular"),
             Zone::SphericalDiameter => Some("spherical"),
+            Zone::Unknown => Some("unknown"),
         };
         if let Some(form) = form {
             let form = self.add("TOLERANCE_ZONE_FORM", vec![s(form)])?;

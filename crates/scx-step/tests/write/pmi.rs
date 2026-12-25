@@ -22,6 +22,8 @@ use scx_surface::Surface;
 mod edition;
 #[path = "left_out.rs"]
 mod left_out;
+#[path = "losses.rs"]
+mod losses;
 
 /// The face of `b` on the plane `axis = v`.
 pub(super) fn plane(b: &Brep, axis: usize, v: f64) -> FaceId {
@@ -329,6 +331,12 @@ fn export(bodies: &[Brep], pmi: Pmi<On>) -> Result<Written, WriteError> {
     Ok(written)
 }
 
+/// The first part of `read` on `built`, and what is left out of it.
+fn first_on_bodies(read: &Read, built: &[scx_step::Built]) -> (Pmi<On>, Vec<(Record, FileItem)>) {
+    let first = on_bodies(read, built).parts.remove(0);
+    (first.pmi, first.left)
+}
+
 /// The first part's `pmi` on the file's entities the write gave for each item.
 fn on_file(w: &Written, pmi: &Pmi<On>) -> Pmi<FileItem> {
     on_file_of(w, 0, pmi)
@@ -428,7 +436,7 @@ fn the_pmi_of_a_write_comes_back_on_the_imported_bodies_and_writes_again() {
     let w = export(&bodies, pmi.clone()).unwrap();
     let (ex, imp) = read_back(&w.clone().into_parts().0.text);
     let got = read_pmi(&ex);
-    let (back, left) = on_bodies(&got.parts[0].pmi, &imp.built);
+    let (back, left) = first_on_bodies(&got, &imp.built);
     assert_eq!(left, vec![]);
     // Each imported item named by the file entity it came from.
     let (to_file, _) = back.map(|o: &On| -> Result<Vec<FileItem>, ()> {
@@ -508,7 +516,7 @@ fn a_file_without_pmi_reads_none_and_what_did_not_come_in_is_listed() {
         .filter(|b| b.faces.len() == 6)
         .collect();
     assert_eq!(block.len(), 1);
-    let (back, left) = on_bodies(&read_pmi(&ex).parts[0].pmi, &block);
+    let (back, left) = first_on_bodies(&read_pmi(&ex), &block);
     assert_eq!(back.datums.len(), 2);
     assert_eq!(
         back.tolerances
@@ -737,7 +745,7 @@ fn a_datum_on_a_size_is_one_size_with_datum_feature_that_applies_to_itself() {
         )],
         ..Pmi::default()
     };
-    let w = export(std::slice::from_ref(&b), pmi).unwrap();
+    let w = export(std::slice::from_ref(&b), pmi.clone()).unwrap();
     let ex = &w.clone().into_parts().0.exchange;
     let sized = named(ex, "DIMENSIONAL_SIZE_WITH_DATUM_FEATURE");
     let [(id, e)] = sized.as_slice() else {
@@ -762,7 +770,8 @@ fn a_datum_on_a_size_is_one_size_with_datum_feature_that_applies_to_itself() {
     let got = read_pmi(ex);
     assert_eq!(got.skipped, vec![]);
     assert_eq!(got.parts[0].pmi.dimensions[0].datum.as_deref(), Some("E"));
-    assert_eq!(got.parts[0].pmi.tolerances[0].datums, vec![to("E", None)]);
+    assert_eq!(pmi.tolerances[0].datums, vec![to("E", None)]);
+    assert_eq!(got.parts[0].pmi, on_file(&w, &pmi));
     assert_eq!(read_back(&w.clone().into_parts().0.text).1.built.len(), 1);
 }
 
@@ -1129,7 +1138,7 @@ fn a_distance_from_a_holes_centre_ends_on_the_axis_its_centre_is_identified_with
         assert_eq!(got.parts.len(), 1);
         assert_eq!(got.parts[0].pmi, on_file(&w, &pmi));
         let (_, back) = read_back(&file.text);
-        let (carried, left) = on_bodies(&got.parts[0].pmi, &back.built);
+        let (carried, left) = first_on_bodies(&got, &back.built);
         assert_eq!(left, vec![]);
         let [d] = &carried.dimensions[..] else {
             panic!("one dimension");
@@ -1892,10 +1901,8 @@ fn a_common_datum_is_one_compartment_of_a_common_datum_list() {
     ));
     let got = read_pmi(ex);
     assert_eq!(got.skipped, vec![]);
-    assert_eq!(
-        got.parts[0].pmi.tolerances[0].datums,
-        vec![common, to("C", None)]
-    );
+    assert_eq!(pmi.tolerances[0].datums, vec![common, to("C", None)]);
+    assert_eq!(got.parts[0].pmi, on_file(&w, &pmi));
     assert_eq!(got.parts[0].pmi, on_file(&w, &pmi));
 }
 
@@ -2462,7 +2469,8 @@ END-ISO-10303-21;
         got.skipped,
         vec![Skipped {
             entity: 45,
-            why: Skip::NotAnItem { entity: 17 }
+            why: Skip::NotAnItem { entity: 17 },
+            lost: vec![],
         }]
     );
     let [part] = got.parts.as_slice() else {
@@ -2482,7 +2490,7 @@ END-ISO-10303-21;
         ]
     );
     // No imported body has any of it: each record with some is left out, with its first.
-    let (on, left) = on_bodies(&part.pmi, &[]);
+    let (on, left) = first_on_bodies(&got, &[]);
     assert!(on.tolerances.is_empty());
     assert_eq!(
         left,
@@ -3525,7 +3533,7 @@ DATA;
     assert!(on.is_empty() && movable.is_none());
     assert_eq!(at.origin().z, 3.0);
     // Left out of the bodies: an area names a face none has here, a curve is supplemental.
-    let (on, left) = on_bodies(&part.pmi, &[]);
+    let (on, left) = first_on_bodies(&got, &[]);
     assert_eq!(on.targets.len(), 1);
     assert_eq!(
         left,

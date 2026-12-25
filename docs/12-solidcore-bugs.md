@@ -223,6 +223,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`step-pmi-applies-to-star`](#step-pmi-applies-to-star): a STEP export writes `*` for a datum size's `applies_to`, an explicit attribute, so the size says it applies to nothing.
 - [`step-pmi-datum-name`](#step-pmi-datum-name): a STEP export writes a datum's letters as its name, which AP242 requires empty.
 - [`step-crossed-items-beside-a-plain-link`](#step-crossed-items-beside-a-plain-link): a STEP part whose placement items are written the other way round goes to the wrong side where a plain relationship also joins the assembly's representation and the part's.
+- [`step-pmi-zone-name-as-width`](#step-pmi-zone-name-as-width): a STEP import reads a tolerance zone `within a cylinder`, and any zone name it does not know, as a zone between two planes.
 - [`step-offset-past-curvature`](#step-offset-past-curvature): a STEP offset surface that passes its basis's centre of curvature, and so folds, is read as a surface.
 - [`sphere-box-capped-foot-round-refused`](#sphere-box-capped-foot-round-refused): a box just above a sphere, its foot round wide enough to be capped by the box's top over most of a side, is refused (`TooLarge`); a little narrower it builds.
 - [`sphere-seam-loop-read-as-slit`](#sphere-seam-loop-read-as-slit): a ball less a cap, its sphere face's seam written pole to pole as a loop of its own beside the cap's hole, is read as the cap.
@@ -2398,6 +2399,15 @@ Evidence: a probe of the current pin on the inputs above (12-10); research 88, "
 - solidcore (pin d917cbe37f, `step/product.rs` `plain_link_groups`, run): puts both representations in one group, finds each item on both sides and reads them as written: x = -50, no word.
 - scx (PF8533): a link that places a component joins no two representations, nor another between the same two: x = 50.
 - Evidence: `crates/scx-p21/tests/linked_placements.rs`, `a_plain_link_beside_the_placement_joins_no_sides` and `a_placing_relationship_joins_no_sides`.
+### `step-pmi-zone-name-as-width`
+
+**A STEP import reads a tolerance zone named `within a cylinder` as a width.**
+
+- Input: a position tolerance whose `TOLERANCE_ZONE_FORM` is `within a cylinder`, `within a circle` or `within a sphere`, or a name of no table; NIST's `nist_stc_07_asme1_ap242-e3.stp` has the first.
+- Truth: the CAx-IF recommended practice 4.1, Table 13: the first two are Ø zones, the third SØ. What an unknown name means is not known.
+- solidcore (SolidCraft's adapter for it, `step_in/pmi.rs`, read, not run): only `cylindrical or circular` is Ø and `spherical` SØ; every other name is `PmiZone::Width`, with no line in `not_read`.
+- scx (PF8535): Ø and SØ; an unknown name is `Zone::Unknown` with one `Loss::ZoneForm`.
+- Evidence: `crates/scx-step/tests/write/losses.rs`, `a_zone_forms_name_is_its_zone_and_an_unknown_one_is_said`; research 100, slice 12.
 - Row: none (scx right). Seen: pin d917cbe37f.
 
 ### `step-offset-past-curvature`

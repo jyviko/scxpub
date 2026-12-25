@@ -161905,6 +161905,7 @@ cylinder of radius `5 - c` about a centre `c` past the conic's, `c = delta / (ro
   distance was: the records do not name each other, and either is written with no such size given at all. The list names the size.
 - A caller that hands on only the file has to ask for `Refuse`.
 - Tests: `scx-step` `tests/write/left_out.rs`, `src/write/edition/tests.rs`. Research 100, "Records left out".
+
 ## PF8545 as built (12-24): every validation value a STEP file states has an answer (PR #447)
 
 - `scx_step::validation::compare` gives an `Answer` for each value: `Matches`, `Differs`, `NotChecked` with the reason and the entity at fault, `NotStated`; `needed` names the bodies it wants measured. `check` keeps its signature. Both use one judgement (`judged`) and one limit, `RELATIVE` 1e-3, which is solidcore's own.
@@ -161938,6 +161939,7 @@ cylinder of radius `5 - c` about a centre `c` past the conic's, `c = delta / (ro
 - Tests: `scx-step` `short_names` (a block, the block in metres and a cylinder with every name short, nine names one at a time, and a
   block read from short names and written again), `scx-p21` `round_trip` and the table's own.
 - sampled: none. retries: none.
+
 
 ## PF8559 as built (2026-12-25): an import names what no reader takes (PR #459, #427)
 
@@ -163307,3 +163309,14 @@ Not a port: scx's own, by maxwxyz.
   edge of the loop (`tp_step` `a_hole_of_no_size_is_refused_by_its_edge`).
 - `tp_step` `a_line_edge_between_two_vertices_at_one_point_is_left_out_of_its_loop` expected the refusal until now; it is the unit square, area 1.
 - pin-shape: none. sampled: none. retries: none. slow-downs: none; the loops are walked only where such an edge exists.
+## PF8535 as built (2026-12-24, PR #444): a PMI import names what its records do not hold
+
+- `scx_step::pmi::read` dropped in silence what a record has no field for. Now each thing of the kinds
+  in research 100, slice 12, is one `Loss`: in `Read::partial` for a record that was read, in
+  `Skipped::lost` for an entity that was not. What is still not named is listed there too, with
+  NIST's figures.
+- A zone form's name is read by RP 4.1 Table 13; an unknown one is `Zone::Unknown`, no longer a width. The pin reads it as a width (docs/12 `step-pmi-zone-name-as-width`), and names none of the other losses.
+- On top of the PR: a dimension's value named by a label (`Linear Size.17`) is not said to follow a tolerance principle.
+- `on_bodies` takes the whole `Read`. The file's `DATUM`s are beside the records (`PartPmi::ids`, `PartOnBodies::ids`), not on them as in the PR: a record that is made has none.
+- Not kept, only named: the 35 dimensions of NIST's files with their limits as a range of values. A range beside deviations is named too, unless the two give the same limits; beside a fit always.
+- sampled: none. retries: none.

@@ -12,7 +12,7 @@ use scx_p21::Exchange;
 use scx_p21::exchange::{Instance, Param};
 use scx_p21::product::representation_params;
 
-use super::{Dimension, Pmi, Read, Reader, Tolerance, ToleranceKind};
+use super::{Dimension, Pmi, Read, Reader, Tolerance};
 
 /// The name every PMI validation property carries.
 const PROPERTY: &str = "pmi validation property";
@@ -141,7 +141,7 @@ pub struct Stated {
 #[must_use]
 pub fn stated(ex: &Exchange) -> Vec<Stated> {
     let mut out = Vec::new();
-    for (_, link) in ex.instances() {
+    for (_, link) in ex.in_id_order().iter() {
         let Some(link) = link.record("PROPERTY_DEFINITION_REPRESENTATION") else {
             continue;
         };
@@ -232,7 +232,9 @@ pub fn check(ex: &Exchange, read: &Read) -> Vec<Mismatch> {
     let reader = Reader::new(ex);
     let mut skipped: BTreeMap<(u64, Count), u64> = BTreeMap::new();
     for s in &read.skipped {
-        let Some(e) = ex.get(s.entity) else { continue };
+        let Some(e) = reader.find(s.entity) else {
+            continue;
+        };
         let Some((shape, kinds)) = reader.kinds_and_shape(s.entity, e) else {
             continue;
         };
@@ -283,8 +285,9 @@ impl Reader<'_> {
             Some((aspect_shape(Some(id)), &[Count::DatumTargets]))
         } else if e.name() == "GEOMETRIC_TOLERANCE_RELATIONSHIP" {
             // Only a composite one is counted; the part is the upper frame's.
-            let upper = self.composites.iter().find(|c| c.0 == id)?.1;
-            let gt = self.ex.get(upper)?;
+            let own = self.composites.binary_search_by_key(&id, |c| c.0).ok()?;
+            let upper = self.composites.get(own)?.1;
+            let gt = self.find(upper)?;
             let gt = gt
                 .record("GEOMETRIC_TOLERANCE")
                 .unwrap_or_else(|| gt.params());
@@ -293,19 +296,20 @@ impl Reader<'_> {
             Some((aspect_shape(Some(id)), DATUM))
         } else if e.has("DIMENSIONAL_SIZE_WITH_DATUM_FEATURE") {
             Some((aspect_shape(Some(id)), SIZE_DATUM))
-        } else if e.has("DIMENSIONAL_SIZE") {
+        } else if e.has("DIMENSIONAL_SIZE")
+            || e.has("ANGULAR_SIZE")
+            || e.has("DIMENSIONAL_SIZE_WITH_PATH")
+        {
             let p = e.record("DIMENSIONAL_SIZE").unwrap_or_else(|| e.params());
             Some((aspect_shape(at(p, 0)), SIZE))
         } else if e.has("DIMENSIONAL_LOCATION")
             || e.has("DIRECTED_DIMENSIONAL_LOCATION")
             || e.has("ANGULAR_LOCATION")
+            || e.has("DIMENSIONAL_LOCATION_WITH_PATH")
         {
-            Some((aspect_shape(at(e.params(), 2)), &[Count::Locations]))
-        } else if e
-            .records()
-            .iter()
-            .any(|x| ToleranceKind::of(&x.name).is_some())
-        {
+            let p = super::losses::attributes(e, "SHAPE_ASPECT_RELATIONSHIP", 0);
+            Some((aspect_shape(at(p, 2)), &[Count::Locations]))
+        } else if super::losses::is_tolerance(e) {
             let gt = e
                 .record("GEOMETRIC_TOLERANCE")
                 .unwrap_or_else(|| e.params());
