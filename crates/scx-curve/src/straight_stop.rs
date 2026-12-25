@@ -159,7 +159,7 @@ pub(crate) fn rounds_to_straight(c: &NurbsCurve<3>, end: usize) -> bool {
 /// the products alike), the quotient by its weight where it has one, and a placement, whose
 /// coordinate is a product and three sums: `p + 4`, and one more for a rational curve. Of
 /// `PF2421`'s rib edges none is more than two such units off a straight stop.
-fn rounding(c: &NurbsCurve<3>, q: &[f64; 3]) -> f64 {
+pub(crate) fn rounding(c: &NurbsCurve<3>, q: &[f64; 3]) -> f64 {
     let size = q.iter().fold(0.0_f64, |m, x| m.max(x.abs()));
     let steps = c.degree() + 4 + usize::from(c.weights().is_some());
     round_up(steps as f64 * (0.5 * f64::EPSILON) * size)

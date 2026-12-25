@@ -116,6 +116,7 @@ const ENCLOSED_PIECES: usize = 8;
 
 mod minimum;
 pub(crate) use minimum::Named;
+mod beside;
 mod sampled;
 
 /// What a scan answers: the verdict with the failures passed over, or the search's error.
@@ -698,6 +699,7 @@ impl ShapeCheck {
                         slow_at = Some(at);
                     }
                     let mut skip = [None; 2];
+                    let mut bent = false;
                     for (end, at, here) in [(0, lo_t, a == lo_t), (1, hi_t, b == hi_t)] {
                         if !here || !stops.get(end).copied().unwrap_or(false) {
                             continue;
@@ -732,7 +734,18 @@ impl ShapeCheck {
                             stretch
                         } else {
                             let read = self.limit_start(end, radius_tol);
-                            if read.is_some() {
+                            if let Some((from, local)) = &read {
+                                // the doubt is the end's alone: a bend of the curve's own in
+                                // the piece passed over is a finding (row `PF9038`)
+                                let bend = self.bends_beside(
+                                    local, end, *from, radius_tol, None, budget, stop,
+                                )?;
+                                if let Some(t) = bend {
+                                    if let Some(v) = fail(ShapeTest::Radius, t, true) {
+                                        return Ok(v);
+                                    }
+                                    bent = true;
+                                }
                                 note(ShapeTest::Radius, Undecided::Touch { at });
                             }
                             read
@@ -767,6 +780,10 @@ impl ShapeCheck {
                                 }
                             }
                         }
+                    }
+                    // the run's one failure of test 14 is told
+                    if bent {
+                        continue;
                     }
                     match run.radius_test(radius_tol, skip, slow_at, budget, stop)? {
                         None => {}
@@ -929,8 +946,9 @@ impl ShapeCheck {
         let turn = len(cross_ivl(a1, a2));
         let by_turn = (Ivl::from(tol) * w2 * turn / (Ivl::from(2.0) * cube)).hi;
         let by_speed = scx_num::fmath::cbrt((Ivl::from(tol) * w2 * speed * bend).hi) / bend.lo;
-        let from = 2.0 * by_turn.max(by_speed);
-        (from.is_finite() && from > 0.0 && from < d.length())
+        // never past the first break: what lies beyond it is searched
+        let from = (2.0 * by_turn.max(by_speed)).min(beside::first_span(&local, end));
+        (from.is_finite() && from > 0.0 && 2.0 * by_turn.max(by_speed) < d.length())
             .then_some((from, Curve::Nurbs(Arc::new(local))))
     }
 
@@ -3197,6 +3215,61 @@ mod tests {
                         let units = open * f64::from(k) / 16.0;
                         assert_eq!(read(units), "open", "{what}: {units}");
                     }
+                }
+            }
+        }
+    }
+
+    /// Row `PF9038` (its review): a curve far from the origin whose first leg, `delta / 5`, may be
+    /// rounding there: `x = delta t + 0.001 t^2`, `y = b t^3 + t^5`. It bends tightly well inside,
+    /// at `t = 0.1` to a radius of 4.98e-5 and at 0.0524 to 6.19e-6, against a tolerance of 1e-4. The end is in
+    /// doubt; the bend is not, and lies in the piece that doubt passed over, so it is found.
+    #[test]
+    fn a_tight_bend_beside_an_end_in_doubt_is_found() {
+        for (delta, b) in [(1e-5, 1e-8), (1e-6, 0.0)] {
+            let points: Vec<[f64; 3]> = (0..=5)
+                .map(f64::from)
+                .map(|i| {
+                    let x = delta * i / 5.0 + 0.001 * i * (i - 1.0) / 20.0;
+                    let last = if i == 5.0 { 1.0 } else { 0.0 };
+                    let y = b * i * (i - 1.0) * (i - 2.0) / 60.0 + last;
+                    [x, y, 1_073_741_824.0]
+                })
+                .collect();
+            for reversed in [false, true] {
+                let whole = leaves_at_rest(&points, None, reversed);
+                // the same curve with a break before the bend, which the doubt never passes
+                let at = if reversed { 0.98 } else { 0.02 };
+                let broken = ShapeCheck {
+                    curve: Arc::new(whole.curve.insert_knot(at, 1).unwrap()),
+                    ..whole.clone()
+                };
+                for (check, proofs) in [
+                    (&whole, Proofs::Prove),
+                    (&whole, Proofs::Sample),
+                    (&broken, Proofs::Prove),
+                    (&broken, Proofs::Sample),
+                ] {
+                    let spans = check.curve.knots().len() - 11;
+                    let what =
+                        format!("delta {delta} reversed {reversed} {proofs:?} spans {spans}");
+                    // the sampled search also reads the curve slow at the break: passed over here
+                    let mut slow = |test: ShapeTest, _: f64| test == ShapeTest::Speed;
+                    let mut budget = Budget::new(1_000_000);
+                    let d = check.run_passing_in(proofs, &mut slow, &mut budget, &Stop::new());
+                    let (v, _) = d.settle_with(|_| {}).unwrap();
+                    let ShapeVerdict::Fails { test, at } = v else {
+                        panic!("{what}: {v:?}");
+                    };
+                    println!("{what}: {test:?} at {at}");
+                    assert_eq!(test, ShapeTest::Radius, "{what}");
+                    let u = if reversed { 1.0 - at } else { at };
+                    // the radius by hand there
+                    let (dx, dy) = (delta + 0.002 * u, 3.0 * b * u * u + 5.0 * u * u * u * u);
+                    let (ddx, ddy) = (0.002, 6.0 * b * u + 20.0 * u * u * u);
+                    let speed = hypot(dx, dy);
+                    let radius = speed * speed * speed / (dx * ddy - dy * ddx).abs();
+                    assert!(radius < 1.0001e-4, "{what}: {radius:e} at {at}");
                 }
             }
         }
