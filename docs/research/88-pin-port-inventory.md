@@ -163187,3 +163187,15 @@ A Boolean returned a body that touches itself at one vertex without a word: two 
 - Open: 0.003 to 0.2 degrees are refused in under a second (`PF8719`: the pcurve writer; at 0.003 the imprint's walk). At 0.001 the body is
   built, 5.5e-12 off, and its Full check does not end in a minute with the tube first (`PF8720`). The Full check leaves the wall and the ball
   undecided where they are tangent, at 5 degrees and less (`PF8498`).
+### PF7833 (part) as built (2026-12-25): a net's seam on the torus its offset is
+- **Case.** The CAD acid tests' half torus as NURBS faces, geometry promotion off, Sample: its shell refused
+  (`TopologyChanges`, `NoPoint` at the seam's vertex; `EndsPassed` with the rims rounded). The pin builds it.
+- **Cause.** The offset of a net that is a circle turned about an axis is a torus (PF4546). `Work::runs_along_v`
+  (`scx_local::replace`) read whether the old seam ran along the tube on the old surface's period in `u`. A net bounded in
+  `u` has none, so the answer was no, and the new seam was laid round the axis.
+- **Change.** Such an edge is read on the new surface, which turns about the same axis. No other surface is read
+  differently.
+- **Built now:** `bare_nurbs`, `boss_only_nurbs`, `rounds_nurbs`, `boss_rounds_nurbs` of `acid_1_half_torus`, at the derived volumes.
+  `boss_notch_nurbs` stays refused: the feature split declines on a deletion (`MixedLoops`).
+- **Test.** `acid_shells::a_half_torus_of_nets_is_shelled_as_its_own_faces_are`: sharp and rounded rims, two walls each, against
+  Pappus and Steiner.
