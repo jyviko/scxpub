@@ -1410,15 +1410,6 @@ fn mid_run(body: &Brep, run: &Run, end: usize, [a, b]: [f64; 2]) -> Result<bool,
     Ok(short && spine.point(b).distance(spine.point(own)) > reach)
 }
 
-/// The boundary edges of face `face` other than `own`, with the surface across each.
-pub(crate) fn candidates(
-    body: &Brep,
-    own: EdgeId,
-    face: FaceId,
-) -> Result<Vec<Candidate<'_>>, TraceError> {
-    candidates_beside(body, &own.into(), face)
-}
-
 /// The boundary edges of face `face` other than the link's `own`, both of a pair, with the
 /// surface across each.
 pub(crate) fn candidates_beside<'a>(

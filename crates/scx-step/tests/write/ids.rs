@@ -85,11 +85,11 @@ fn box_part(b: &Brep, size: V) -> Part<'_> {
         part_number: "P-1",
         revision: "A",
         bodies: vec![Body::new("Box", b)],
-        children: vec![],
         pmi: Pmi {
             dimensions: vec![across],
             ..Pmi::default()
         },
+        ..Part::default()
     }
 }
 
@@ -617,11 +617,7 @@ fn identifiers_change_nothing_else_of_the_file() {
 #[test]
 fn each_part_of_an_assembly_has_its_own_identifiers() {
     let b = block([0.0; 3], [1.0; 3]);
-    let child = Child {
-        part: 1,
-        placement: at([5.0, 0.0, 0.0]),
-        name: "",
-    };
+    let child = Child::new(1, at([5.0, 0.0, 0.0]));
     let part = |name, children| Part {
         name,
         children,
@@ -675,11 +671,7 @@ fn identifiers_on_everything_come_back_where_they_were() {
     let hollow = run(|cx| boolean(&shell, &hole, BooleanOp::Subtract, cx))
         .unwrap()
         .body;
-    let place = |part, x| Child {
-        part,
-        placement: at([x, 0.0, 0.0]),
-        name: "",
-    };
+    let place = |part, x| Child::new(part, at([x, 0.0, 0.0]));
     let parts = [
         Part {
             name: "Top",
@@ -877,11 +869,7 @@ fn each_edge_named_is_written_in_its_own_part_and_body() {
         children,
         ..Part::default()
     };
-    let child = Child {
-        part: 1,
-        placement: at([50.0, 0.0, 0.0]),
-        name: "",
-    };
+    let child = Child::new(1, at([50.0, 0.0, 0.0]));
     let parts = [part(0, vec![child]), part(1, vec![])];
     let named = [(1, 0), (0, 1), (1, 2)];
     let identifiers = named.iter().enumerate().map(|(k, &(part, body))| {

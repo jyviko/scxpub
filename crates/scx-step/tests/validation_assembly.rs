@@ -35,11 +35,7 @@ fn cubes(frames: &[Frame], opts: &WriteOptions) -> String {
     let cube = block([20.0; 3]);
     let children = frames
         .iter()
-        .map(|&placement| Child {
-            part: 0,
-            placement,
-            name: "",
-        })
+        .map(|&placement| Child::new(0, placement))
         .collect();
     let parts = [
         Part {
@@ -300,9 +296,8 @@ fn the_notional_centroid_is_compared_closely() {
 fn an_assembly_in_an_assembly_has_values_of_its_own() {
     let (cube, plate) = (block([20.0; 3]), plate());
     let child = |part, placement, name| Child {
-        part,
-        placement,
         name,
+        ..Child::new(part, placement)
     };
     let part = |name, body| Part {
         name,
@@ -672,11 +667,7 @@ fn sheets_have_an_area_and_a_centre_of_their_own() {
             },
             Part {
                 name: "root",
-                children: vec![Child {
-                    part: 0,
-                    placement: turned,
-                    name: "",
-                }],
+                children: vec![Child::new(0, turned)],
                 ..Part::default()
             },
         ];
@@ -750,11 +741,7 @@ fn a_body_of_solids_and_a_sheet_states_both_areas() {
         },
         Part {
             name: "root",
-            children: vec![Child {
-                part: 0,
-                placement: at([5.0, 0.0, 0.0]),
-                name: "",
-            }],
+            children: vec![Child::new(0, at([5.0, 0.0, 0.0]))],
             ..Part::default()
         },
     ];
@@ -1053,11 +1040,7 @@ fn a_small_solids_area_is_not_lost_in_a_sheets() {
 fn a_deep_chain_of_shared_assemblies_is_summed() {
     const DEEP: usize = 10_000;
     let cube = block([20.0; 3]);
-    let child = |part, x: f64| Child {
-        part,
-        placement: at([x, 0.0, 0.0]),
-        name: "",
-    };
+    let child = |part, x: f64| Child::new(part, at([x, 0.0, 0.0]));
     let mut parts: Vec<Part<'_>> = (0..DEEP)
         .map(|i| Part {
             name: "link",
@@ -1150,11 +1133,7 @@ fn a_complex_shape_and_a_plain_context_are_read() {
 
 /// A child of a part, unnamed.
 fn child(part: usize, placement: Frame) -> Child<'static> {
-    Child {
-        part,
-        placement,
-        name: "",
-    }
+    Child::new(part, placement)
 }
 
 /// Two assemblies deep, everything placed twice, once turned: a block, a part of a solid and a

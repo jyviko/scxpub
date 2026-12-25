@@ -52,11 +52,7 @@ fn written() -> String {
         children,
         ..Part::default()
     };
-    let child = |placement| Child {
-        part: 1,
-        placement,
-        name: "",
-    };
+    let child = |placement| Child::new(1, placement);
     let on = vec![
         child(at([0.0, 0.0, 5.0], [1.0, 0.0, 0.0])),
         child(at([0.0, 0.0, 50.0], [0.0, 1.0, 0.0])),

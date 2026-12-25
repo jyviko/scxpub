@@ -553,11 +553,7 @@ fn an_assembly_keeps_its_parts() {
     let mut parts = parts(&b);
     parts.push(Part {
         name: "wing",
-        children: vec![Child {
-            part: 0,
-            placement: Frame::WORLD,
-            name: "",
-        }],
+        children: vec![Child::new(0, Frame::WORLD)],
         ..Part::default()
     });
     let doc = Document::default();

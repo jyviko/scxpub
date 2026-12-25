@@ -253,11 +253,7 @@ fn a_part_of_a_mesh_alone_is_placed_in_its_assembly() {
         Part {
             name: "Pair",
             children: [0.0, 9.0]
-                .map(|x| Child {
-                    part: 1,
-                    placement: at([x, 0.0, 0.0]),
-                    name: "",
-                })
+                .map(|x| Child::new(1, at([x, 0.0, 0.0])))
                 .to_vec(),
             ..Part::default()
         },
@@ -593,11 +589,7 @@ fn a_solid_and_a_shell_are_placed_where_their_turned_assembly_puts_them() {
     // a quarter about x. A frame has no mirrored form, so no child is mirrored.
     let turn_z = frame([10.0, 20.0, 30.0], [0.0, 0.0, 1.0], [0.0, 1.0, 0.0]);
     let turn_x = frame([0.0, 7.0, 0.0], [0.0, -1.0, 0.0], [1.0, 0.0, 0.0]);
-    let child = |part, placement| Child {
-        part,
-        placement,
-        name: "",
-    };
+    let child = Child::new;
     let parts = [
         Part {
             name: "Top",

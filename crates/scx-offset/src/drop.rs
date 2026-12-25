@@ -215,7 +215,7 @@ pub(crate) fn collapsing(
 /// ([`scx_surface::blend::BlendNet::sampled`]): its rails are tangent to its supports only as
 /// far as the samples show.
 fn only_measured(body: &Brep, f: FaceId) -> bool {
-    let Some(Surface::Procedural(p)) = body.face(f).map(scx_brep::Face::surface) else {
+    let Some(Surface::Procedural(p)) = body.face(f).map(Face::surface) else {
         return false;
     };
     matches!(p.definition(), Definition::Blend(b) if !b.bound().is_finite() && b.base().sampled().is_some())
@@ -780,10 +780,7 @@ mod tests {
             super::holds_row(&net, [u, v], 1.0e-5)
         };
         let length = |v: [f64; 2]| {
-            let [a, b] = v.map(|v| {
-                net.point([0.7, v], [scx_nurbs::Approach::Above; 2])
-                    .unwrap()
-            });
+            let [a, b] = v.map(|v| net.point([0.7, v], [Approach::Above; 2]).unwrap());
             a.iter()
                 .zip(b)
                 .map(|(a, b)| (a - b) * (a - b))

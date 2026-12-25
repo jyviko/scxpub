@@ -38,11 +38,7 @@ fn a_laminate_placed_twice_comes_back_beside_its_assembly() {
         made.unwrap().body
     };
     let (rib, plate) = (block([10.0, 10.0, 5.0]), block([200.0, 100.0, 0.5]));
-    let child = |placement| Child {
-        part: 1,
-        placement,
-        name: "",
-    };
+    let child = |placement| Child::new(1, placement);
     let part = |name, body, children| Part {
         name,
         bodies: vec![Body::new(name, body)],
@@ -122,10 +118,7 @@ fn a_laminate_as_a_layer_brings_its_mesh_and_identifier_with_it() {
     let mut mesh = Mesh::new(
         "drawn",
         vec![corner(0.0, 0.0), corner(200.0, 0.0), corner(0.0, 100.0)],
-        vec![MeshFace {
-            triangles: vec![[0, 1, 2]],
-            ..MeshFace::default()
-        }],
+        vec![MeshFace::new(vec![[0, 1, 2]])],
     );
     mesh.part = 1;
     let mut c = four(&sheets);
@@ -163,11 +156,7 @@ fn a_laminate_as_a_layer_brings_its_mesh_and_identifier_with_it() {
         ids.map_or(o.clone(), |ids| o.identifying(ids))
     };
     for placed in [false, true] {
-        let on = placed.then(|| Child {
-            part: 1,
-            placement: frame([0.0, 0.0, 5.0], [1.0, 0.0, 0.0]),
-            name: "",
-        });
+        let on = placed.then(|| Child::new(1, frame([0.0, 0.0, 5.0], [1.0, 0.0, 0.0])));
         let parts = [
             part("plate", &plate, on.into_iter().collect()),
             part("skin", &skin, vec![]),
@@ -397,10 +386,6 @@ fn a_part_no_table_uses_any_more_refuses_nothing() {
     for opts in [WriteOptions::default(), fourth] {
         assert_eq!(write_c(&parts, &opts).unwrap_err(), density);
     }
-    parts[0].children = vec![Child {
-        part: 1,
-        placement: Frame::WORLD,
-        name: "",
-    }];
+    parts[0].children = vec![Child::new(1, Frame::WORLD)];
     assert_eq!(write_c(&parts, &third).unwrap_err(), density);
 }

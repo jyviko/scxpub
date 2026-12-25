@@ -1075,7 +1075,7 @@ fn march_piece(
         sides: super::Sides::default(),
         inward: [scx_num::vector2d::Vec2::default(); 2],
         body,
-        edge: e.into(),
+        edge: e,
         faces,
         blend,
         edge_t,
