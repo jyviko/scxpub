@@ -161107,3 +161107,28 @@ From PR #388 by jyviko, with the rule of before kept as an option (Brett's D137:
 - **Cost** (user instructions of the loft alone, release, one core; a bowed square to a circle, the same with its sides split, two circles):
   the new rule is four to eight times the old, and about 0.3, 1.5 and 0.35 times the pin. Its walls have a higher degree along the
   sections; products of Bernstein forms are the first entry of a flat profile. Not traced further.
+
+
+## PF8460 as built (12-24): a side on the other surface to rounding is a rim run whatever its piece's box holds
+
+- **The case**: the nets of a cylinder of radius 4 and of a cone on its axis with the same circle at `z = 0`, the cone over half a turn. `general::intersect_sampled` answered 6.283 mm of the
+  12.566 they share, owing only `FittedForm`; 22 of 180 such pairs were short, by 0.33 to 6.28 mm. The pin gives the whole rim (asked of six of the pairs, in both orders, at two tolerances).
+- **The cause**: a side runs along the rim where its field is within `Bounds::coincident`, `m (tol - shift - delta)` with `m` the least gradient of the form over the piece's box. The box of
+  the cone's middle quarter reaches the axis, where a cylinder's gradient is 0, so nothing was within it. The piece was traced as a graph of its rounding, which gave no curve or a part of one.
+  `leave_rim` then took the neighbours' loose ends for places where the crossing leaves the patch.
+- **The cure** (`FieldRules::rim_zero`, read in `Cell::runs_along_the_rim`): a piece's whole side whose coefficients are all within their rounding bound is a rim run where `Cell::rim_span`
+  proves it: the quotient off the side signed, its strip within an eighth of the tolerance. `off_rim` and `beside_rim` read a zero side already, and so does the pin (`trace2d::zero_edges`).
+  A side not proved so is read as before, neither split nor refused for it.
+- **That it crosses is proved, not read from the rounding** (`zeros::crossing_past`): a side zero to its rounding with a signed quotient has its zeros near it if it has any, and
+  `5e-15 + 1e-7 s + s^2`, known to `1e-14`, has none. The derivative across the side must keep one sign over `[-d, d]` and outweigh the field's error and the form's there, so the exact
+  field crosses zero within `d` at every place along the side, past it on the net's own polynomials if need be. The run's distance is no less than `d` in space.
+  It is asked only of the piece's field as made: a field divided off a pole or a side has dropped that edge's row, and `eps + s t` divided by `s` is zero on `t = 0` where the field itself is not.
+  The signs prove a crossing at each fixed parameter of the side, not that it is the only one on the plane across the curve.
+- **Two wider rules were tried and refused bodies that build.** Any zero side taken as within the coincidence: 8 sweeps, 2 rounds of net walls and a mitre's rib. A zero side taken square by
+  square where its strip is proved: 4 sweeps, the run ending 5e-6 short of a corner, where the last square is not proved.
+- The rule is in both modes: it is a reading of the certified field, and samples nothing.
+- **Not covered**, on a piece whose box reaches the axis: a side that is off the form by more than its field's rounding and within the tolerance, and a zero side whose strip or crossing is
+  not proved over the whole piece. Both are still traced as graphs, and part of the curve may be lost there without a word. No such pair is known.
+- **Not changed**: a side admitted by the coincidence margin (`Rules::rim_within`) states its distance to the crossing with no proof that the crossing exists. `CurveBound` says so.
+- **Tests**: `general::tests::rim_along`: walls that share a rim, 144 answers in both modes against the closed form (36 short before, all of them of two nets under Sample; by proof two nets
+  may be refused); a wall beside the rim by a rounding, which claims no crossing. `zeros::tests::a_near_miss_along_the_rim_is_not_a_crossing`.
