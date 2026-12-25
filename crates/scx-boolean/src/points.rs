@@ -2457,6 +2457,21 @@ pub(crate) fn coincident_corners(
     Ok(out)
 }
 
+/// Whether the cone walls `f` of `side` and `g` of the other have their material on one side, as
+/// a tool's wall and the wall it cuts back to do; two walls either side of a gap have not.
+fn cones_face_alike(ops: Operands<'_>, side: Side, f: FaceId, g: FaceId) -> bool {
+    let from_axis = |s: Side, x: FaceId| {
+        let body = ops.of(s);
+        let Surface::Cone(_) = body.face(x)?.surface() else {
+            return None;
+        };
+        let away = crate::quadric::outward(body.face(x)?.surface())?;
+        Some(away == crate::classify::material_back(body, x).ok()?)
+    };
+    let (a, b) = (from_axis(side, f), from_axis(side.other(), g));
+    a.is_some() && a == b
+}
+
 /// Whether `on` is the edge `e` of `side` or a vertex at an end of it.
 fn met_by(ops: Operands<'_>, side: Side, e: EdgeId, on: On) -> bool {
     match on {
@@ -2526,6 +2541,11 @@ fn ruling_over_rim(
 ///   so both rims end at one face beside the walls;
 /// - `h` and `w` are both within the reach: `v` is then within `sqrt(2)` of it from `e`.
 ///
+/// Two cones whose material is on one side ([`cones_face_alike`]) have the flat faces at their
+/// rims over each other, so the strip is no face beside them but a part of the film: `w` does not
+/// count, as it does not for flat walls, whose corners [`joined`] makes one there. Only within the
+/// twice the reach the merge holds as one place.
+///
 /// Both are read at `v`'s foot on `e`, square to `e`: on a round rim in the half-plane of the
 /// cone's axis through `v`, where the wall is straight.
 fn rests_on_rim(
@@ -2560,7 +2580,10 @@ fn rests_on_rim(
     };
     let h = off.dot(wall);
     let w = (off - wall * h).length();
-    if off.length() <= reach || h.abs() > reach || w > reach {
+    if off.length() <= reach || h.abs() > reach {
+        return None;
+    }
+    if w > reach && !(off.length() <= 2.0 * reach && cones_face_alike(ops, side, f, g)) {
         return None;
     }
     // The face beside `g` across `e`, and one of `v`'s in its plane.
