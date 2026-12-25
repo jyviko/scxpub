@@ -4672,13 +4672,13 @@ fn section(
     // across the edge's wedge
     if walls.iter().any(Option::is_some) {
         let offsets = match ask.size {
-            Size::ChordWidth(width) => match wall_width(walls, [ia, ib], width.mm()) {
+            Size::ChordWidth(width) => match wall_width(walls, [ia, ib], dir, width.mm()) {
                 Some(r) => [r; 2],
                 None => return Ok(Err(RollWhy::Section)),
             },
             _ => at.offsets,
         };
-        let Some((at_feet, centre)) = walled(walls, [ia, ib], offsets, cusp) else {
+        let Some((at_feet, centre)) = walled(walls, [ia, ib], dir, offsets, cusp) else {
             return Ok(Err(RollWhy::Section));
         };
         feet = at_feet;
@@ -5066,11 +5066,12 @@ fn along(cy: &scx_surface::Cylinder, start: Point3, dir: Vec3, tol: f64) -> Opti
 fn walled(
     walls: [Option<Wall>; 2],
     into: [Vec3; 2],
+    dir: Vec3,
     offsets: [f64; 2],
     cusp: bool,
 ) -> Option<([Vec3; 2], Vec3)> {
     let w = match walls {
-        [Some(a), Some(b)] => return two_walls([a, b], into, offsets),
+        [Some(a), Some(b)] => return two_walls([a, b], into, dir, offsets),
         [Some(w), None] | [None, Some(w)] => w,
         [None, None] => return None,
     };
@@ -5118,7 +5119,17 @@ fn walled(
 /// two points where those circles meet, the one inside the edge's wedge nearest the edge;
 /// each foot is on the line from its wall's axis through it. `None` where the circles do not
 /// meet (an offset as wide as a wall, or no ball of the size between the walls).
-fn two_walls(w: [Wall; 2], into: [Vec3; 2], offsets: [f64; 2]) -> Option<([Vec3; 2], Vec3)> {
+///
+/// The circles meet on a line square to the axes' own line and to the edge `dir`, and it is read
+/// from those two (row `PF8943`). It was read from the walls' tangents, which say nothing where the
+/// wedge's middle runs along the axes' line: at a square corner of a hollow and a bulging wall of
+/// one radius only rounding was left of it, and the feet stood anywhere on the walls.
+fn two_walls(
+    w: [Wall; 2],
+    into: [Vec3; 2],
+    dir: Vec3,
+    offsets: [f64; 2],
+) -> Option<([Vec3; 2], Vec3)> {
     let d = |k: usize| -> Option<f64> {
         let wk = w.get(k)?;
         let q = *offsets.get(k)?;
@@ -5145,7 +5156,7 @@ fn two_walls(w: [Wall; 2], into: [Vec3; 2], offsets: [f64; 2]) -> Option<([Vec3;
     }
     let [ia, ib] = into;
     let mid = ia + ib;
-    let across = unit(mid - e * (mid.dot(e) / (l * l)))?;
+    let across = unit(dir.cross(e))?;
     let base = wa.centre + e * (a / l);
     let h = h2.sqrt();
     let c = [base + across * h, base - across * h]
@@ -5160,8 +5171,9 @@ fn two_walls(w: [Wall; 2], into: [Vec3; 2], offsets: [f64; 2]) -> Option<([Vec3;
 /// apart (the pin's chord-width round, its feet on the supports themselves): the feet's
 /// distance grows with the radius, so the root is bisected between 0 and the first
 /// doubling past it, to adjacent floats. `None` where no ball that fits reaches it.
-fn wall_width(walls: [Option<Wall>; 2], into: [Vec3; 2], width: f64) -> Option<f64> {
-    let apart = |r: f64| walled(walls, into, [r; 2], false).map(|([a, b], _)| (a - b).length());
+fn wall_width(walls: [Option<Wall>; 2], into: [Vec3; 2], dir: Vec3, width: f64) -> Option<f64> {
+    let apart =
+        |r: f64| walled(walls, into, dir, [r; 2], false).map(|([a, b], _)| (a - b).length());
     // a radius whose ball does not fit counts as past the root: the bisection then ends on
     // the widest that fits, refused below if it falls short
     let past = |r: f64| apart(r).is_none_or(|d| d >= width);
@@ -12458,6 +12470,56 @@ mod tests {
             let (sweep, on) = shared(&quarter, op, &mut cx);
             assert!((sweep - turn).abs() < 1e-9, "{sweep}");
             assert_eq!(on, [true, true, false, false], "{turn}");
+        }
+    }
+
+    /// Row PF8943: the ball between a bulging and a hollow wall, whatever their radii and their
+    /// angle. Where the radii are the same the wedge's middle runs along the axes' line, and the
+    /// feet stood anywhere on the walls (3.9 along one and 2.9 along the other for 1 at a square
+    /// corner of r 10).
+    #[test]
+    fn a_ball_between_a_bulging_and_a_hollow_wall_stands_its_offset_off_both() {
+        let along = Vec3::new(0.0, 0.0, 1.0);
+        for turn in [40.0_f64, 60.0, 90.0, 130.0].map(f64::to_radians) {
+            for (bulging, hollow) in [(10.0, 10.0), (10.0, 10.0 + 1e-9), (10.0, 11.0), (15.0, 9.0)]
+            {
+                // the hollow wall leaves along x, the bulging one `turn` round from it
+                let into = [
+                    Vec3::new(1.0, 0.0, 0.0),
+                    Vec3::new(fmath::cos(turn), fmath::sin(turn), 0.0),
+                ];
+                let to_x = Vec3::new(fmath::sin(turn), -fmath::cos(turn), 0.0);
+                let walls = [
+                    Wall {
+                        k: 0,
+                        centre: Vec3::new(0.0, -hollow, 0.0),
+                        radius: hollow,
+                    },
+                    Wall {
+                        k: 1,
+                        centre: to_x * bulging,
+                        radius: bulging,
+                    },
+                ];
+                for r in [0.1, 1.0, 2.0] {
+                    for dir in [along, -along] {
+                        let (feet, c) = two_walls(walls, into, dir, [r; 2]).unwrap();
+                        let at = format!("{turn} {bulging} {hollow} {r}: {feet:?} {c:?}");
+                        let off = [
+                            (c - walls[0].centre).length() - hollow,
+                            bulging - (c - walls[1].centre).length(),
+                        ];
+                        assert!(off.iter().all(|d| (d - r).abs() < 1e-12), "{at}");
+                        for (foot, w) in feet.iter().zip(&walls) {
+                            assert!(((*foot - c).length() - r).abs() < 1e-12, "{at}");
+                            let on = (*foot - w.centre).length() - w.radius;
+                            assert!(on.abs() < 1e-12, "{at}");
+                        }
+                        // the meeting beside the edge, not the walls' other one
+                        assert!(c.length() < 5.0 * r, "{at}");
+                    }
+                }
+            }
         }
     }
 
