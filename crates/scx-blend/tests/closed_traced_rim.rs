@@ -249,7 +249,7 @@ fn a_mouth_whose_holes_seam_is_a_hair_beside_the_section_is_blended_as_elsewhere
         (0.005, chamfer(0.866_824_107)),
     ];
     for (seam, blended) in sizes {
-        let b = drilled(seam);
+        let b = drilled(seam, -Vec3::Z);
         let mouth = rim(&b, radius_is(3.0), radius_is(10.0));
         assert_eq!((mouth.len(), closed(&b, &mouth)), (1, 1));
         let twin = scx_bodyq::nurbs_twin(&b, &[]).unwrap().body;
