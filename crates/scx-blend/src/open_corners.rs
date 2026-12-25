@@ -66,7 +66,9 @@ pub struct OpenBlended {
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub enum OpenError {
-    /// The blend's own refusal or failure.
+    /// The blend's own refusal or failure. The scale a [`crate::FillError::SetbackTooShort`]
+    /// names here opens the corner; it says nothing of a patch put in the hole, which may
+    /// need more ([`crate::blend_patched_sizes`]).
     Blend(InsertError),
     /// A filled corner's faces are not a disc between faces outside every fill (the module
     /// docs).

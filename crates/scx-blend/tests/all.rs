@@ -288,6 +288,7 @@ mod pass_order;
 mod past_side_edge_end;
 mod past_split;
 mod past_voids;
+mod patched_corners;
 mod pf1297_pin_built_corners;
 mod pf21_e1_thin_round_notch;
 mod pf21_e2_long_rim;

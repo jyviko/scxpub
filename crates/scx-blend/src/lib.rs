@@ -161,6 +161,7 @@ mod past_ends;
 mod past_opening;
 mod past_part;
 mod past_voids;
+mod patched_corners;
 mod pieces;
 mod pinched_wall;
 mod plan;
@@ -259,6 +260,10 @@ pub use mixed::{
 pub use open_corners::{Hole, HoleEdge, OpenBlended, OpenError, blend_open};
 pub use overflow::{NoRoomWhy, OverflowPlan, Roll, RollWhy, SeamsHeld, WallCause, plan_overflow};
 pub use past_voids::Voids;
+pub use patched_corners::{
+    BlendPatched, CornerPatch, CornerPatchSpec, JumpBasis, PatchedError, ReportedJump, ShortCorner,
+    blend_patched, blend_patched_sizes,
+};
 pub use pieces::EdgePieces;
 pub use plan::{
     Bend, BlendAsk, Corner, CornerKind, EndKind, JoinKind, Overflow, Plan, Planned, plan,
