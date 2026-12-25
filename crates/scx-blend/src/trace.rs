@@ -3723,13 +3723,7 @@ fn own_stretch_start(
     tv: [f64; 2],
     budget: &mut Budget,
 ) -> Result<Option<(f64, Run)>, TraceError> {
-    let own: Vec<FaceId> = ask
-        .body
-        .edge(ask.e)
-        .ok_or(TraceError::NoEdge { edge: ask.e })?
-        .fins()
-        .map(|f| f.face)
-        .collect();
+    let own = ask.e.faces(ask.body);
     let Some(t) = own_stretch(run, &own, tv) else {
         return Ok(None);
     };
@@ -8749,10 +8743,9 @@ fn met_past(
         // where the edge runs on smoothly into another beside a wall of it the blend runs on past
         // the vertex out of the part, its sections measured from the walls continued as the
         // stations read them: the spine is the curve those go on meeting in (row PF8817)
-        let runs_on = body.edge(e).is_some_and(|x| {
-            let v = if after { x.end().id() } else { x.start().id() };
-            crate::plan::runs_on_beside(body, e, v)
-        });
+        let [from, to] = e.ends(body)?;
+        let v = if after { to } else { from };
+        let runs_on = crate::plan::runs_on_beside(body, e.at_end(usize::from(after)), v);
         let dom = if runs_on {
             [a, b].map(|s| match s {
                 Surface::Nurbs(n) => room::continued(n),
@@ -14067,7 +14060,7 @@ impl<'a> Tracer<'a> {
         };
         // a held chamfer's feet close in on an edge that can stand beside where its faces meet
         let own = match on_faces {
-            Some(_) if self.blend.held_along() => Some(Own::new(self.body, self.edge, stop)?),
+            Some(_) if self.blend.held_along() => Some(Own::new(self.body, &self.edge, stop)?),
             _ => None,
         };
         if let Some(open) = on_faces
@@ -14114,7 +14107,7 @@ impl<'a> Tracer<'a> {
             let zone = self.body.resolution().zone().mm();
             let recorded = self
                 .body
-                .edge(self.edge)
+                .edge(self.edge.at(t_end).0)
                 .and_then(scx_brep::Edge::accuracy)
                 .map(|r| r.acc.length().mm());
             let placed = self.tol - tol;
@@ -18010,7 +18003,7 @@ mod tests {
                 );
                 let (spine, stops) = met_past(
                     &body,
-                    edge.id(),
+                    &edge.id().into(),
                     Spine::from(Curve::Nurbs(Arc::new(c.unwrap()))),
                     &supports,
                     [faces[0], faces[1]],

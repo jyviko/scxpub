@@ -2042,7 +2042,7 @@ fn cut_by_end_faces(
     }
     own_beyond_continues(
         body,
-        run.sole(),
+        (run.sole(), Reach::of_run(run)),
         run.faces(),
         l.rail(),
         l.onto(),
@@ -2160,7 +2160,7 @@ fn ends_on_end_faces(
 #[allow(clippy::too_many_arguments)]
 fn own_beyond_continues(
     body: &Brep,
-    e: EdgeId,
+    (e, reach): (EdgeId, Reach),
     supports: [FaceId; 2],
     rail: usize,
     onto: FaceId,
@@ -2171,7 +2171,7 @@ fn own_beyond_continues(
     if body.vertex(v).is_none() {
         return Ok(false);
     }
-    let others = others_at(body, v, &[e])?;
+    let others = others_at(body, v, &[(e, reach)])?;
     let Some((round, _)) = crate::corner::faces_round(body, &others, supports) else {
         return Ok(false);
     };
@@ -9337,9 +9337,19 @@ mod tests {
         onto[rt] = t;
         assert!(crate::corner::end_chain(&body, &others, supports, onto).is_some());
         let (mut budget, stop) = (Budget::new(50_000_000), Stop::new());
+        let none = super::Reach { foot: None };
         let mut cuts = |rail, face| {
-            super::own_beyond_continues(&body, e, supports, rail, face, v, &mut budget, &stop)
-                .unwrap()
+            super::own_beyond_continues(
+                &body,
+                (e, none),
+                supports,
+                rail,
+                face,
+                v,
+                &mut budget,
+                &stop,
+            )
+            .unwrap()
         };
         // a crease to each rail's own face beyond, the other rail's face beyond (no edge
         // with this rail's end face), and the end faces and supports themselves
@@ -9408,9 +9418,19 @@ mod tests {
             let mut onto = [r; 2];
             onto[rail] = t;
             assert!(crate::corner::end_chain(&body, &others, supports, onto).is_some());
+            let none = super::Reach { foot: None };
             let mut cuts = |face| {
-                super::own_beyond_continues(&body, e, supports, rail, face, v, &mut budget, &stop)
-                    .unwrap()
+                super::own_beyond_continues(
+                    &body,
+                    (e, none),
+                    supports,
+                    rail,
+                    face,
+                    v,
+                    &mut budget,
+                    &stop,
+                )
+                .unwrap()
             };
             assert!(!cuts(t), "rail {rail} onto its end face");
             assert!(cuts(r), "rail {rail} onto R");

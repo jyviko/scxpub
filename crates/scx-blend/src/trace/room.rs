@@ -1268,7 +1268,7 @@ mod tests {
     fn reach_at(b: &Brep, e: EdgeId, v: scx_brep::VertexId, d: f64) -> f64 {
         let mut fins = b.edge(e).unwrap().fins();
         let faces = [fins.next().unwrap().face, fins.next().unwrap().face];
-        side_reach(b, e, faces, v, [d, 0.0])
+        side_reach(b, &e.into(), faces, v, [d, 0.0])
     }
 
     /// Row PF8828 (review 1282J): the picked edge runs back along -x and the next side goes on to

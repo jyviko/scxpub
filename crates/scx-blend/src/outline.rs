@@ -3110,16 +3110,7 @@ pub(crate) fn roll_past(
         return Ok(None);
     }
     budget.charge(1)?;
-    let Some(t) = rolled(
-        body,
-        plan,
-        e,
-        r,
-        opts.edge_overflow == EdgeOverflow::KeepEdges,
-        budget,
-        cx.stop,
-    )?
-    else {
+    let Some(t) = rolled(body, plan, e, r, opts.edge_overflow, budget, cx.stop)? else {
         cx.stop.check()?;
         return Ok(None);
     };
@@ -3889,7 +3880,7 @@ fn rolled(
     plan: &Plan,
     e: EdgeId,
     r: f64,
-    keep: bool,
+    law: EdgeOverflow,
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<Touch>, InsertError> {
@@ -3929,7 +3920,9 @@ fn rolled(
     // decided ball whose arc stays clear of the axis is taken, a spindle too, row `PF6105`)
     // perf: the outline's reading is taken a second time here (the keep route read it first)
     // (an arc has no end cut, so the promotion setting changes nothing there)
-    if keep && touch(body, plan, e, Cut::Ball(r), true, budget, stop)?.is_some() {
+    if law == EdgeOverflow::KeepEdges
+        && touch(body, plan, e, Cut::Ball(r), true, budget, stop)?.is_some()
+    {
         return Ok(None);
     }
     let Some((pe, [s0, s1], _)) = sides_at(lines, c2, [r0, r1], tol) else {

@@ -252,7 +252,7 @@ pub(super) fn wide_at_middle(
     let (Some(s), Size::Constant(r)) = (ask.blend.supports().get(k), ask.blend.size()) else {
         return Ok(false);
     };
-    let (curve, [a, b]) = curve_of(ask.body, ask.edge)?;
+    let (curve, [a, b]) = ask.edge.curve(ask.body)?;
     let p = curve.point(0.5 * (a + b));
     let seed = ask.seeds.get(k).copied();
     let Some((uv, _)) = foot_on(s.surface(), p, seed, budget, stop)? else {

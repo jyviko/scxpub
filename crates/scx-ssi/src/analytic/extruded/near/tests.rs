@@ -187,6 +187,8 @@ fn a_plane_square_to_a_turned_wall_asks_for_no_turn() {
         v: [0.0, 1000.0],
         v_at: 0.0,
         off: 0.0,
+        held: 0.0,
+        read: 0.0,
         swapped: false,
         net: None,
     };
@@ -258,6 +260,8 @@ fn the_early_answer_stops_at_its_limits() {
             v: [-1.0, 1.0],
             v_at: 0.0,
             off: 0.0,
+            held: 0.0,
+            read: 0.0,
             swapped: false,
             net: None,
         };
@@ -287,6 +291,8 @@ fn a_trimmed_slivers_long_rest_is_not_its_width() {
         v: [-1.0, 1.0],
         v_at: 0.0,
         off: 0.0,
+        held: 0.0,
+        read: 0.0,
         swapped: false,
         net: None,
     };
@@ -312,6 +318,8 @@ fn heights_that_are_no_numbers_are_not_given() {
         v: [-1.0, 1.0],
         v_at: 0.0,
         off: 0.0,
+        held: 0.0,
+        read: 0.0,
         swapped: false,
         net: None,
     };

@@ -42,7 +42,7 @@ use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
 use scx_num::interval::Ivl;
-use scx_num::math::{EFF_ZERO, EFF_ZERO_SQRT};
+use scx_num::math::EFF_ZERO_SQRT;
 use scx_num::units::{Accuracy, Length, Resolution, coincident};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
@@ -1408,7 +1408,7 @@ impl Pair<'_> {
             {
                 if on_branch(at.point, &out.branches, tol, budget, stop)?
                     || on_stretch(at.point, &beside, tol, budget, stop)?
-                    || self.in_strip(at.uv, &found.stretches)
+                    || self.in_strip(at.uv, &found.stretches, false)
                 {
                     continue;
                 }

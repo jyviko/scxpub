@@ -672,7 +672,7 @@ pub(super) fn ends(
 #[allow(clippy::too_many_arguments)]
 fn net_ends(
     body: &Brep,
-    e: EdgeId,
+    e: &LinkEdge<'_>,
     curve: &Curve,
     [ta, tb]: [f64; 2],
     supports: &[Support; 2],
@@ -683,8 +683,9 @@ fn net_ends(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<[Option<SeamBallEnd>; 2], TraceError> {
-    let edge = body.edge(e).ok_or(TraceError::NoEdge { edge: e })?;
-    let vertices = [edge.start().id(), edge.end().id()];
+    // each end's vertex and the link's own edge there
+    let [from, to] = e.ends(body)?;
+    let ends = [(from, e.at_end(0)), (to, e.at_end(1))];
     // the net whose long seams both hold a ball
     let mut found = None;
     for (k, s) in supports.iter().enumerate() {
@@ -692,7 +693,7 @@ fn net_ends(
             continue;
         }
         let mut balls = [None, None];
-        for (v, slot) in vertices.into_iter().zip(&mut balls) {
+        for ((v, e), slot) in ends.into_iter().zip(&mut balls) {
             *slot = net_seam_ball(body, e, v, supports, faces, o, k, scale, budget, stop)?;
         }
         if let [Some(a), Some(b)] = balls {

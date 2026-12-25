@@ -196,6 +196,7 @@ impl Lone {
                 beside: None,
                 end_wall: None,
                 touches: false,
+                ledge: false,
             };
             let cuts = [cut(from, r.dir), cut(to, -r.dir)];
             region(r, &cuts, &[], None, body, budget, cx)?

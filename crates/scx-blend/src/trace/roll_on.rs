@@ -1963,7 +1963,7 @@ fn both_on_end_plane(
     blend: &Blend,
     at: Crossing,
     swap: usize,
-    mut seeds: [scx_num::vector2d::Point2; 2],
+    mut seeds: [Point2; 2],
     [start, mut t, dir]: [f64; 3],
     tol: f64,
     budget: &mut Budget,

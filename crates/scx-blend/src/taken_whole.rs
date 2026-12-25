@@ -2524,7 +2524,7 @@ mod tests {
                 section: Section::Circle,
             };
             let taken = taken_whole(&body, &[ask], true, &mut cx).unwrap();
-            assert_eq!(matches!(taken, Taken::AtLimit(_)), moved, "{what}");
+            assert_eq!(matches!(taken, Taken::AtLimit(..)), moved, "{what}");
             assert!(!matches!(taken, Taken::Refused(_)), "{what}");
         }
     }
