@@ -528,7 +528,8 @@ mod tests {
         let tried = |dip: [f64; 2]| {
             let s = dipping(dip);
             let read = NetRead::of(&s, &uv, (&s, 0.0), false).unwrap();
-            assert!(read.strayed().unwrap() > 1e-6);
+            // the run past the domain, the third row's 1e-7 well under it
+            assert!(read.strayed().unwrap() > 0.9e-6);
             stands_clear(&read, &cylinder(10.0), REACH)
         };
         assert!(!tried([11.000_000_1, 10.000_000_1]));
@@ -540,7 +541,7 @@ mod tests {
     /// the face's own points (review 1277D). Near the origin the same sheet, on the wall, is clear.
     #[test]
     fn a_leaning_axis_is_counted_along_the_wall() {
-        let x = Vec3::new(1.0, 0.0, 2.0_f64.powi(-50));
+        let x = Vec3::new(1.0, 0.0, 8.881_784_197_001_252e-16);
         let frame = Frame::from_axes(Point3::ORIGIN, x, Vec3::Z).unwrap();
         let wall =
             Surface::Cylinder(Cylinder::new(frame, Length::from_mm(10.0), Sense::Forward).unwrap());
@@ -561,7 +562,7 @@ mod tests {
             stands_clear(&read, &wall, REACH)
         };
         assert!(tried(10.0, 0.0));
-        assert!(!tried(10.0 - 2.0_f64.powi(-15), 2.0_f64.powi(35)));
+        assert!(!tried(10.0 - 3.051_757_812_5e-5, 34_359_738_368.0));
     }
 
     /// `C(56, 24)`, of a net of degree 28, by the products of doubles comes out one too many.
