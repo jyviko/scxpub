@@ -163435,12 +163435,13 @@ base across the next side's edge, 0.5 from the corner, which is 2.8 degrees wide
 - **The cure.** `own_plane::flush` measures the net against the cap's own plane through the vertex, over the whole face
   (`measured`, shared with PF7782's `of_net`): nothing is recognised, and geometry promotion on or off gives the same body. No sine
   between two normals is asked of a net: 5e-10 is 2.5e-5 at the end of 50000 mm. `Insert::step_wall` cuts a face proved on the plane.
-- **Past an open end** (t2 1288Z). every uv box of a face is cut to its surface's domain (`within_domain` in `scx-brep`), and
-  the hulls hold nothing past it, so a face that runs on over the end piece continued was proved on its plane by the part before the end. `flat::whole` puts a side on the
-  end only where every use is proved on the near side of it; else it reads the loops' own enclosures, and what lies past the end is enclosed too (64 boxes), and the points
-  tried are spread over the whole face. `carried_end::departs`, the bound stated beside that proof, reads the same box.
-  A finished body's uses keep within their own reach of an open end (`GeometryCause::OutsideDomain`), so there it is a strip of
-  that width; the test's face, twice as long as its net, is a draft's.
+- **Past an open end** (t2 1288Z). Every uv box of a face is cut to its surface's domain (`within_domain` in `scx-brep`), and
+  the hulls hold nothing past it, so a face that runs on over the end piece continued was proved on its plane by the part
+  before the end. `flat::whole` puts a side on the end only where every use is proved on the near side of it; else it reads the
+  loops' own enclosures, what lies past the end is enclosed too (64 boxes), and the points tried are spread over the whole face.
+  `carried_end::departs`, the bound stated beside that proof, reads the same box. A finished body's uses keep within their own
+  reach of an open end (`GeometryCause::OutsideDomain`), so there it is a strip of that width; the test's face, twice as long
+  as its net, is a draft's.
 - On a net step face beside exact supports the section is a circle, which has no closed form there: its image is fitted within the
   approximation tolerance, its bound proved (`Insert::image_on`), as a set-back corner's edge is (PF6266).
 - **Not told** (neither on the plane nor off it): under Sample the points tried decide, `Decided(NetOwnPlane)`, asked before the
