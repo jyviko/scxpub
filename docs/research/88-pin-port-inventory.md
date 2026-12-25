@@ -161598,19 +161598,25 @@ Readers of a stored blend's size or supports:
 
 | reader | under a scale | now |
 |---|---|---|
-| `blends::exact_radius`, `round_radius` | wrong radius | `k r - t d` |
-| `blends::picked` | wrong radius | `k r + t d` |
+| `blends::exact_radius`, `drop::whole` | wrong radius | `k r - t d`, `round_left::Left` |
+| `blends::picked` | wrong radius | `k r + t d`, `Left` against the zone |
 | `blends::stored` (radius, chord width, equal chamfer), and through it `in_place`, `read_nets`, `turn::mixed::round` | base size handed on | scaled |
 | `blends::law_round`, `law_stations_kept` | base law less the wall, base spine | law scaled, spine placed |
 | `blends::supports_of` | supports placed for a translation only | for every similarity |
 | `scx_local::blend::stored` (`FilletChain::circles`) | base radius | scaled; `None` under no similarity |
 | `scx_check::cross::corner::vanishing_reach` | base radius, sizes a march only | scaled |
 | `scx_lab::run::smooth::ball` | base radius | scaled |
-| `scx_offset::drop` | base radius | PF7689 |
 | `scx_check::cross::corner` run march | the net held against supports as made | placed |
 | `surface::identity`, `mixed::same_roll`, `scx_boolean::tangent_ball`, `turn` (scx-blend) | decline a scale | as before |
 | `groove_ring::rounded`, `chain::rolled_along`, `BlendSurface::kept`, `definition_jet`, `scx_mass`, `scx_record`, `moved_round` | place it, or read the placed net | as before |
 | `FilletChain::definitions` | stated to be in the base frame; no caller but tests | as before |
+
+**What is left of a radius (1281Q).** One decision, `round_left::Left`, for the drop, the exact route, a picked round and a law's
+values. The product `k r` is kept whole and the signs are read exactly, so a rest of `2^-15` beside a radius of `2^38` is a
+round. A map along the axes states its scale and it is taken as stated, not as a mean of three. Composed with a turn the scale is
+known within 64 roundings; where that leaves a collapse open, the round is gone if all that could be left is within the body's
+section tolerance, and is otherwise refused by name (`NotExact`; a law `Size`; the drop keeps the face). A law's pieces placed at different
+scales are no one law (`Size`).
 
 A mirrored cone's face could not be moved at all: `replace::placed_within` read the height of a vertex along the frame's
 `z` and compared it with the domain of `v`, which runs in the cone's sense (`ConePastApex`).
