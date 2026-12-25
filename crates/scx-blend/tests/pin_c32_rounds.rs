@@ -200,12 +200,7 @@ fn a_full_round_with_overflowing_uprights_rounds_every_edge() {
         for proofs in MODES {
             let r = round(&b, &edges, 5.0, proofs);
             let what = format!("{name}, {proofs:?}");
-            if takes > 5.0 * square {
-                // scx's second turn does not round the fin's edge into the crease yet
-                wrong.volume_or_refused(&what, &r, whole - takes, 1e-4);
-            } else {
-                wrong.volume(&what, &r, whole - takes, 1e-4);
-            }
+            wrong.volume(&what, &r, whole - takes, 1e-4);
         }
     }
     wrong.done();
@@ -1309,6 +1304,55 @@ fn rounds_as_wide_as_a_square_part_leave_the_lens() {
                 want,
                 1e-6,
             );
+        }
+    }
+    wrong.done();
+}
+
+/// solidcore's #37296, a size table (row `PF9074`): a plate `2 r` thick, all its edges and a fin's
+/// upright rounded `r`, the fin 4 thick, so that past 4 its round runs over the fin's thickness.
+/// The plate is its mid-plane's rectangle swelled by `r`; the fin's round takes 15 times the
+/// corner outside its circle, cut off at the fin's far side.
+#[test]
+fn a_full_round_beside_a_fin_rounds_it_at_every_size() {
+    let mut wrong = Wrong::default();
+    for r in [3.0, 3.9, 4.1, 4.5, 5.0, 6.0] {
+        let t = 2.0 * r;
+        let mut b = block([-40.0, -30.0, 0.0], [80.0, 60.0, t]);
+        for (corner, size) in [
+            ([-10.0, -10.0, t], [4.0, 20.0, 20.0]),
+            ([-10.0, -10.0, t], [7.0, 20.0, 5.0]),
+        ] {
+            b = union(&b, &block(corner, size));
+        }
+        let (l, w) = (80.0 - t, 60.0 - t);
+        let plate = l * w * t + (l + w) * PI * r * r + 4.0 / 3.0 * PI * r * r * r;
+        let wide = r.min(4.0);
+        let fin = 15.0 * summed(0.0, wide, |x| r - (r * r - (r - x) * (r - x)).sqrt());
+        let want = plate + 1600.0 + 300.0 - fin;
+        let mut picks = vec![[-6.0, 10.0, t + 12.0]];
+        for (x, y) in [(-40.0, -30.0), (40.0, -30.0), (40.0, 30.0), (-40.0, 30.0)] {
+            picks.push([x, y, r]);
+        }
+        for z in [0.0, t] {
+            picks.extend([
+                [0.0, -30.0, z],
+                [0.0, 30.0, z],
+                [-40.0, 0.0, z],
+                [40.0, 0.0, z],
+            ]);
+        }
+        let net = scx_bodyq::nurbs_twin(&b, &[]).unwrap().body;
+        for (form, b) in [("as made", &b), ("net", &net)] {
+            for proofs in MODES {
+                let what = format!("{r}, {form}, {proofs:?}");
+                wrong.volume(
+                    &what,
+                    &round(b, &edges_at(b, &picks), r, proofs),
+                    want,
+                    1e-4,
+                );
+            }
         }
     }
     wrong.done();

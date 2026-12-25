@@ -6028,6 +6028,23 @@ fn full_round_shorts(
     Ok(Some((radius, shorts)))
 }
 
+/// `edges` of `body` in groups, no edge of one with a vertex in common with an edge of another, in
+/// the order of each group's last edge; none for no edges.
+fn apart(body: &Brep, edges: Vec<EdgeId>) -> Vec<Vec<EdgeId>> {
+    let ends = |e: &EdgeId| body.edge(*e).map_or_default(|e| e.ends().to_vec());
+    let mut groups: Vec<Vec<EdgeId>> = Vec::new();
+    for e in edges {
+        let at = ends(&e);
+        let (meets, clear): (Vec<_>, Vec<_>) = (groups.into_iter())
+            .partition(|g: &Vec<EdgeId>| g.iter().flat_map(ends).any(|v| at.contains(&v)));
+        groups = clear;
+        let mut joined: Vec<EdgeId> = meets.into_iter().flatten().collect();
+        joined.push(e);
+        groups.push(joined);
+    }
+    groups
+}
+
 /// (pin #25477, #23551) Rounds of one radius refused at once where some asked edges have no
 /// length at it ([`full_round_shorts`]): a plate's twelve edges at half its thickness, each
 /// upright edge's two corner balls one ball. Built in two turns: those short edges first, then
@@ -6111,6 +6128,13 @@ fn full_round_in_turns(
             }
         }
     }
+    // the picks that share no vertex apart, each an ask of its own: a round wider than its face
+    // beside the full round goes first within the turn, as it would asked by itself (the pin's
+    // `overflow_first` in a turn, #37296, reads each edge; [`overflow_first`] each ask)
+    let second: Vec<(usize, Vec<EdgeId>)> = second
+        .into_iter()
+        .flat_map(|(i, edges)| apart(at, edges).into_iter().map(move |edges| (i, edges)))
+        .collect();
     let turn: Vec<BlendAsk> = second
         .iter()
         .map(|(_, edges)| round(edges.clone()))
