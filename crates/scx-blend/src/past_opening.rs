@@ -2894,7 +2894,7 @@ mod tests {
         });
     }
 
-    /// Two bores, one through each long edge of a block's top, both pieces picked at the first and
+    /// Two bores right through a block, one in at each long edge of its top, both pieces picked at the first and
     /// one at the second: the refusal names the second's pick, its other piece and its wall,
     /// in whichever order the edges are picked (t2's review 1276R).
     #[test]
@@ -2912,12 +2912,12 @@ mod tests {
                 .body;
             let lean = 20.0_f64.to_radians();
             let (s, c) = (fmath::sin(lean), fmath::cos(lean));
-            // each leans 20 degrees off the top, into the block, 5 long past its edge
-            for (y, way) in [(0.0, 1.0), (30.0, -1.0)] {
+            // each leans 20 degrees off the top and goes right through, clear of the other
+            for (x, y, way) in [(30.0, 0.0, 1.0), (20.0, 30.0, -1.0)] {
                 let d = Vec3::new(0.0, way * c, -s);
-                let at = Point3::new(30.0, y, 20.0) - d * 5.0;
+                let at = Point3::new(x, y, 20.0) - d * 20.0;
                 let f = Frame::new(at, d, Vec3::new(1.0, 0.0, 0.0)).unwrap();
-                let bore = scx_make::cylinder(&f, mm(0.602), mm(10.0), cx)
+                let bore = scx_make::cylinder(&f, mm(0.602), mm(80.0), cx)
                     .unwrap()
                     .body;
                 body = boolean(&body, &bore, BooleanOp::Subtract, cx).unwrap().body;
@@ -2933,12 +2933,14 @@ mod tests {
                     })
                     .unwrap()
             };
-            let (l, r) = (0.5 * 29.398, 60.0 - 0.5 * 29.398);
-            let first = [piece(l, 0.0), piece(r, 0.0)];
-            let (pick, other) = (piece(l, 30.0), piece(r, 30.0));
+            // the middles of the pieces either side of a bore at `x`
+            let middles = |x: f64| [0.5 * (x - 0.602), 0.5 * (x + 0.602 + 60.0)];
+            let first = middles(30.0).map(|x| piece(x, 0.0));
+            let [pick, other] = middles(20.0).map(|x| piece(x, 30.0));
             let wall = |e: EdgeId| {
-                faces_at(&body, e_end(&body, e))
-                    .into_iter()
+                let ends = body.edge(e).unwrap().ends();
+                ends.into_iter()
+                    .flat_map(|v| faces_at(&body, v))
                     .find(|&f| matches!(Quadric::of(&body, f), Some(Quadric::Cone { .. })))
                     .unwrap()
             };
@@ -2968,12 +2970,6 @@ mod tests {
                 }
             }
         });
-    }
-
-    /// The end of `e` at the middle of the block's length.
-    fn e_end(body: &Brep, e: EdgeId) -> VertexId {
-        let near = |v: &VertexId| (body.vertex(*v).unwrap().point().x - 30.0).abs() < 1.0;
-        body.edge(e).unwrap().ends().into_iter().find(near).unwrap()
     }
 
     /// The route is bound to the refusal's witness (row PF6211, t2's review): the traced
