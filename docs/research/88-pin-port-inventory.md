@@ -161557,3 +161557,28 @@ as written, or at the net's own knots, for one span's. One test each, run on the
 - **Open (PF8500).** The round hole's end itself, and a plate raised past a round boss in
   `direct::move_faces`: 71607.3009 for 72000, silent. Offset Face refuses that one. A leaning round hole passed by
   Offset Face is refused (PF8428's reading).
+
+## `PF8483` as built (2026-12-24): a crossing of nets read as cylinders or tori states how far both move it
+- The fault is PF8316's, on the other readings. A slab's top bowed by `5e-6` and a tube's wall pushed out by up to `5e-6` where they meet are
+  read as a plane and a cylinder. Their circle is `5.354e-6` from the nets' own crossing, and the edge stated `3.918e-6`, the larger of the
+  two readings' bounds.
+- `forms_shift` (`imprint.rs`) bounds the way from the curve to the faces' crossing. Over a stretch of the curve, widened by the reach looked in, each form's
+  unit gradient of distance is enclosed in outward intervals. A mean gradient is in the same box, so the way `v`, square to the curve, solves
+  `m.v = a`, `n.v = b`, `d.v = 0` with `m`, `n`, `d` in the boxes; stretches are halved until that is within a tenth of the largest figure at
+  a point, and it must stay inside the reach. The curve's own distance from each form (the gap search) is added to that form's bound.
+- A first version took the normals' turn from curvature times length on the surface (review 1271N): in a ball of radius `h` a cylinder's normal turns
+  `2 asin(h/2R)`, more than `h/R`, and the foot's rounding was not in it. Nothing is inverted now.
+- **Why the straight form lost bodies** (`1d3472f218`): two equal tubes cross in two ellipses that meet where the tubes touch, and there the
+  angle is 0. The body check refuses an edge no longer than the accuracy it states (`EdgeTooShort`, the pin's Edge 7); for the lofted tubes the
+  form came out longer than an edge (by reading, the figure itself was not printed). The faces' crossing does pass `sqrt(2 d r)` from
+  the touch, so no figure of that distance is both true and small there.
+- So where `forms_shift` proves nothing, the edge keeps its distance from each face and owes the other (`Owed::NetGap`); it is no certificate any more. Two equal
+  tubes with a net among them owe it on each ellipse, however near the net is to its cylinder. Contacts are as before.
+- One corpus answer changes: `tessellation/1615-crossed-lofted-tubes#6`, built and proved before, is now sampled and owes `NetGap` in both modes; its volume meets the truth and
+  the pin's as before. PF8593 is to give the proof back.
+- Tubes that are nets of unequal radius are not read by a closed form but traced, and are not this row's.
+- Sampled: `NetGap`, pending, at one more place. Retries: none. Slow-downs: two gap searches and some hundred gradient boxes for such a section, 4096 at most: 1.3 ms a section on the bowed slab and dented tube, 1.1 % of
+  those Booleans, and 35 us where two equal tubes touch (0.15 %), in the optimised test build.
+- A cone's heights run along its frame's axis times its sense. The first version read the axis alone (review 1278W): a reversed cone met at a slant got 1.202 of the plane's bound for 1.803.
+- Tests: `scx-boolean` `gradients_tests`, `a_plane_and_a_cylinders_bounds_move_their_line_no_farther_than_the_shift` (closed forms),
+  `nurbs::a_tube_through_a_bowed_top_states_its_distance_from_their_crossing`, `nurbs::an_edge_through_a_touch_of_two_nets_owes_its_distance_from_their_crossing`.
