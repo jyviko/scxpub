@@ -219,6 +219,45 @@ fn short(
     assert_eq!((lost, kind), (Some(face), what));
 }
 
+/// `warnings` but the one that the part touches itself at `at` alone (row `PF8581`), which is there.
+fn besides_the_touch(warnings: &[Warning], at: [f64; 3]) -> Vec<Warning> {
+    let touch = |w: &&Warning| matches!(w.kind, WarningKind::Pinched { .. });
+    let (touches, rest): (Vec<_>, Vec<_>) = warnings.iter().partition(touch);
+    let [w] = touches[..] else {
+        panic!("{warnings:?}")
+    };
+    if let WarningKind::Pinched { at: got } = w.kind {
+        close(got, at);
+    }
+    rest.into_iter().copied().collect()
+}
+
+/// `warnings` but the one that `by`, asked to go past `passed`, a face of the body given at height
+/// `z`, left it standing `above` the plane asked for (row `PF8520`), which is there.
+fn besides_standing(
+    warnings: &[Warning],
+    (passed, by): (FaceId, FaceId),
+    (z, above): (f64, f64),
+) -> Vec<Warning> {
+    let left = |w: &&Warning| matches!(w.kind, WarningKind::LeftStanding { .. });
+    let (stand, rest): (Vec<_>, Vec<_>) = warnings.iter().partition(left);
+    let [w] = stand[..] else {
+        panic!("{warnings:?}")
+    };
+    if let WarningKind::LeftStanding {
+        at,
+        above: a,
+        passed: p,
+        by: b,
+    } = w.kind
+    {
+        assert_eq!((p, b), (passed, by), "{w:?}");
+        assert!((at[2].mm() - z).abs() < 1e-9, "{w:?}");
+        assert!((a.mm() - above).abs() < 1e-9, "{w:?}");
+    }
+    rest.into_iter().copied().collect()
+}
+
 const PYRAMID: f64 = 1000.0 / 3.0;
 
 /// 10 x 10 at its foot, 6 high, the walls meeting at 10. The top up 2 is still there, 2 wide
@@ -798,7 +837,10 @@ fn a_top_whose_tip_runs_into_an_arm_is_joined_to_it() {
         let top = level(&through, 6.0);
         // and the last 1 of it over the arm
         let want = rest + 17.0 * 10.0 + area * (1000.0 - 8.0 + 1.0) / 3.0;
-        let past = pushed(&through, top, 9.0, want);
+        let (body, said) = pushed(&through, top, 9.0, want);
+        // asked to 15, the top goes past the arm's, which stays at 9
+        let arm = level(&through, 9.0);
+        let past = (body, besides_standing(&said, (arm, top), (9.0, 9.0 - 15.0)));
         short(&past, top, (apex, apex), (Some(4.0), 9.0), Ended::Arm);
     }
 }
@@ -970,8 +1012,8 @@ fn a_ridge_that_runs_into_an_arm_is_joined_to_it() {
 }
 
 /// An arm whose underside is just where the walls meet, 10 up: the whole tip is built, and its point
-/// and the arm share one vertex, as the Boolean joins every exact touch (row `PF3336`). The Full
-/// check finds nothing.
+/// and the arm share one vertex, as the Boolean joins every exact touch (row `PF3336`), and says so
+/// (row `PF8581`). The Full check finds nothing.
 #[test]
 fn a_top_whose_point_just_reaches_an_arm_touches_it_there() {
     let plate = cuboid([-30.0, -20.0, -12.0], [30.0, 20.0, 0.0]);
@@ -983,8 +1025,10 @@ fn a_top_whose_point_just_reaches_an_arm_touches_it_there() {
         let top = level(&b, 6.0);
         let want = 60.0 * 40.0 * 12.0 + 2000.0 + 17.0 * 10.0 * 4.0 + whole(n);
         let apex = [0.0, 0.0, 10.0];
-        used_up(&pushed(&b, top, 4.0, want).1, top, apex, 4.0, 0.0);
-        let past = pushed(&b, top, 9.0, want);
+        let exact = besides_the_touch(&pushed(&b, top, 4.0, want).1, apex);
+        used_up(&exact, top, apex, 4.0, 0.0);
+        let (body, said) = pushed(&b, top, 9.0, want);
+        let past = (body, besides_the_touch(&said, apex));
         short(&past, top, (apex, apex), (Some(4.0), 9.0), Ended::Arm);
         let body = &past.0;
         let mut there = body

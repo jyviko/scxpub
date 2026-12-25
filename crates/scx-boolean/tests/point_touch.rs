@@ -1416,11 +1416,18 @@ fn a_tip_set_on_its_foot_touches_the_slab_over_it_in_every_order() {
         ("slab last", unite(&foot, &tip), slab.clone()),
     ] {
         let done = op(&a, &b, BooleanOp::Union);
-        assert!(
-            done.report.warnings.is_empty(),
-            "{tag}: {:?}",
-            done.report.warnings
-        );
+        // the touch is said where this union makes it (row PF8581): the slab and the tip, joined
+        // before the foot, touch already
+        let said: Vec<_> = done.report.warnings.iter().map(|w| w.kind).collect();
+        match said[..] {
+            [] => assert_eq!(tag, "foot last"),
+            [WarningKind::Pinched { at }] => {
+                assert_ne!(tag, "foot last");
+                let at = Point3::new(at[0].mm(), at[1].mm(), at[2].mm());
+                assert!((at - apex).length() < 1e-9, "{tag}: {at:?}");
+            }
+            _ => panic!("{tag}: {said:?}"),
+        }
         let body = &done.body;
         assert!((volume(body) - 464.0).abs() < 1e-9, "{tag}");
         assert_eq!(body.faces().count(), 12, "{tag}");
