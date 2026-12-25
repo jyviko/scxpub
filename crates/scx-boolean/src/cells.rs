@@ -32,14 +32,15 @@ use scx_brep::{
 use scx_mass::Sign;
 use scx_num::budget::{Budget, Stop};
 use scx_num::frame::Sense;
+use scx_num::vector2d::Point2;
 use scx_num::vector3d::Point3;
 
 use crate::boolean::BooleanOp;
 use crate::build::unused;
 use crate::classify::Class;
-use crate::error::{BooleanDefect, BooleanError, BooleanUnsupported};
+use crate::error::{BooleanDefect, BooleanError, BooleanUnsupported, NurbsSite};
 use crate::faceface::Touch;
-use crate::geom::{Operands, Side};
+use crate::geom::{Operands, Side, recorded};
 use crate::imprint::{Imprint, draft_defect};
 use crate::pinch;
 
@@ -646,21 +647,36 @@ pub(crate) struct Pieces {
 /// a face at it is kept only as a part of one it was merged into: a tip set on its foot, whose
 /// walls are the foot's, under a slab its point reaches (`PF7500`; without this the slab held the
 /// point or not by which operand came first). Only a touch proved one point and proved, in each of
-/// its two faces, on the boundary or inside a piece; `None` for any other, also where a foot is not
-/// found, and the result is what it was without this reading.
+/// its two faces, on the boundary or inside a piece; `None` for any other, and the result is what it
+/// was without this reading. A piece may lie on the surface of the face it was merged into, a little
+/// off its own: it holds the touch only where that surface passes the shared point itself within the
+/// coincidence reach of the two.
+///
+/// # Errors
+///
+/// Those of [`foot_of`]: a foot not found for want of work is no answer.
 // perf: only for a touch one of whose faces has no piece of its own at it: a foot on each piece of
 // the two faces until one holds it.
 fn on_merged(
+    ops: Operands<'_>,
     m: &Imprint,
     t: &Touch,
     faces: &Pieces,
     merged: Option<VertexId>,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Option<Vec<(FaceId, scx_num::vector2d::Point2)>>, BooleanError> {
+) -> Result<Option<Vec<(FaceId, Point2)>>, BooleanError> {
     if !t.alone || faces.merged.is_empty() {
         return Ok(None);
     }
+    // The point the use would share: the merged vertex as it stands, or the touch's own.
+    let (shared, held) = match merged {
+        Some(v) => {
+            let v = m.draft.vertex(v).ok_or_else(defect)?;
+            (v.point(), recorded(v.accuracy()))
+        }
+        None => (t.at, None),
+    };
     let mut lone = Vec::new();
     for (side, of) in [Side::A, Side::B].into_iter().zip(t.faces) {
         let pieces = || {
@@ -673,17 +689,10 @@ fn on_merged(
         let mut inside = None;
         for f in pieces() {
             stop.check()?;
+            let uv = foot_of(m, f, t.at, (side, of), budget, stop)?;
             let view = m.draft.face(f).ok_or_else(defect)?;
-            let domain = view.uv_box();
-            let Ok(foot) = view
-                .surface()
-                .invert(t.at, None, domain.as_ref(), budget, stop)
-            else {
-                stop.check()?;
-                return Ok(None);
-            };
-            let uv = foot.foot().at;
-            if view.contains_uv(uv) == Some(UvSide::Inside) {
+            let off = view.surface().point(uv).distance(shared);
+            if off <= ops.coincidence(held, None) && view.contains_uv(uv) == Some(UvSide::Inside) {
                 inside = Some((f, uv));
                 break;
             }
@@ -698,6 +707,28 @@ fn on_merged(
         lone.push(at);
     }
     Ok(Some(lone))
+}
+
+/// The foot of `p` on the surface of the draft face `f`, a piece of the operand face `of`.
+///
+/// # Errors
+///
+/// The search's own: out of work, stopped, or its defect, by the operand face's name.
+fn foot_of(
+    m: &Imprint,
+    f: FaceId,
+    p: Point3,
+    (side, of): (Side, FaceId),
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Point2, BooleanError> {
+    let view = m.draft.face(f).ok_or_else(defect)?;
+    let found = view
+        .surface()
+        .invert(p, None, view.uv_box().as_ref(), budget, stop);
+    let site = NurbsSite::SurfaceFoot;
+    let foot = found.map_err(|e| BooleanError::of_surface(e, side.operand(), of, site))?;
+    Ok(foot.foot().at)
 }
 
 /// Writes each touch inside a face where both faces keep a piece (the result meeting
@@ -740,7 +771,7 @@ pub(crate) fn touches(
             Some(i) => Some(m.points.get(i).copied().ok_or_else(defect)?),
             None => None,
         };
-        let mut lone: Vec<(FaceId, scx_num::vector2d::Point2)> = Vec::new();
+        let mut lone: Vec<(FaceId, Point2)> = Vec::new();
         let mut unplaced = false;
         let mut absent = !both;
         for (side, of) in sides.into_iter().zip(t.faces).filter(|_| both) {
@@ -751,14 +782,8 @@ pub(crate) fn touches(
             }
             let (mut inside, mut near) = (None, false);
             for f in pieces(side, of) {
+                let uv = foot_of(m, f, t.at, (side, of), budget, stop)?;
                 let view = m.draft.face(f).ok_or_else(defect)?;
-                let domain = view.uv_box();
-                let uv = view
-                    .surface()
-                    .invert(t.at, None, domain.as_ref(), budget, stop)
-                    .map_err(|_| defect())?
-                    .foot()
-                    .at;
                 match view.contains_uv(uv) {
                     Some(UvSide::Inside) => {
                         inside = Some((f, uv));
@@ -777,7 +802,7 @@ pub(crate) fn touches(
             }
         }
         if absent {
-            let Some(at) = on_merged(m, t, faces, merged, budget, stop)? else {
+            let Some(at) = on_merged(ops, m, t, faces, merged, budget, stop)? else {
                 continue;
             };
             (lone, unplaced) = (at, false);
