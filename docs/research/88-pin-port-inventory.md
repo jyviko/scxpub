@@ -161557,3 +161557,16 @@ as written, or at the net's own knots, for one span's. One test each, run on the
 - **Open (PF8500).** The round hole's end itself, and a plate raised past a round boss in
   `direct::move_faces`: 71607.3009 for 72000, silent. Offset Face refuses that one. A leaning round hole passed by
   Offset Face is refused (PF8428's reading).
+
+### PF7833 (part) as built (2026-12-25): a net's seam on the torus its offset is
+- **Case.** The CAD acid tests' half torus as NURBS faces, geometry promotion off, Sample: its shell refused
+  (`TopologyChanges`, `NoPoint` at the seam's vertex; `EndsPassed` with the rims rounded). The pin builds it.
+- **Cause.** The offset of a net that is a circle turned about an axis is a torus (PF4546). `Work::runs_along_v`
+  (`scx_local::replace`) read whether the old seam ran along the tube on the old surface's period in `u`. A net bounded in
+  `u` has none, so the answer was no, and the new seam was laid round the axis.
+- **Change.** Such an edge is read on the new surface, which turns about the same axis. No other surface is read
+  differently.
+- **Built now:** `bare_nurbs`, `boss_only_nurbs`, `rounds_nurbs`, `boss_rounds_nurbs` of `acid_1_half_torus`, at the derived volumes.
+  `boss_notch_nurbs` stays refused: the feature split declines on a deletion (`MixedLoops`).
+- **Test.** `acid_shells::a_half_torus_of_nets_is_shelled_as_its_own_faces_are`: sharp and rounded rims, two walls each, against
+  Pappus and Steiner.

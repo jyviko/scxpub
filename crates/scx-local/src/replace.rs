@@ -4801,7 +4801,7 @@ impl Work<'_, '_> {
 
     /// Whether old edge `e` runs along `v` on face `f`'s old surface (its `u` the same at its
     /// start and middle, within a millionth of the period): a meridian of a torus, a
-    /// ruling of a cylinder.
+    /// ruling of a cylinder. On a net with no period it is read on `f`'s new surface.
     fn runs_along_v(&mut self, e: EdgeId, f: FaceId) -> Result<bool, LocalError> {
         let edge = self.body.edge(e).ok_or_else(|| absent(e.into()))?;
         let EdgeShape::Curve { curve, interval } = &edge.geometry().shape else {
@@ -4814,10 +4814,17 @@ impl Work<'_, '_> {
             .ok_or_else(|| absent(f.into()))?
             .surface()
             .clone();
-        let Some(period) = old.domain().u.period() else {
+        // A net bounded in `u` has no turn of its own, though its face may close round one (a
+        // revolution's net over a whole turn): the edge is read on the new surface, the old
+        // one's offset, which turns about the same axis (row PF7833).
+        let on = match old.domain().u.period() {
+            None if matches!(old, Surface::Nurbs(_)) => self.surface_of(f)?.clone(),
+            _ => old,
+        };
+        let Some(period) = on.domain().u.period() else {
             return Ok(false);
         };
-        let ((ua, _), (um, _)) = (self.foot(&old, a)?, self.foot(&old, m)?);
+        let ((ua, _), (um, _)) = (self.foot(&on, a)?, self.foot(&on, m)?);
         let du = (ua.x - um.x).rem_euclid(period);
         Ok(du.min(period - du) <= 1.0e-6 * period)
     }
