@@ -1,4 +1,6 @@
-# scx-fuzz: fuzz targets of the file readers
+# scx-fuzz
+
+Fuzz targets for the STEP readers.
 
 Every file is hostile input. This crate gives the readers changed copies of the repository's own
 test files and keeps each input that panics, ends the process, does not come back, takes too much
@@ -66,3 +68,11 @@ repository can download it.
    crate's `tests/data/` with a row in its `NOTICE` that names the seed it was made from.
 3. Say what the reader must answer (the error, the warning, the body), not only that it does not
    panic, and see the test fail before the fix.
+
+## How it fits
+
+- Builds on [scx-num](../scx-num/README.md), [scx-p21](../scx-p21/README.md),
+  [scx-brep](../scx-brep/README.md), [scx-make](../scx-make/README.md) and
+  [scx-step](../scx-step/README.md). Nothing depends on it.
+- `src/target.rs` holds the targets, `src/seeds.rs` the starting files, `src/mutate.rs` the changes
+  made to them, and `src/reduce.rs` the reduction of a finding.
