@@ -469,6 +469,45 @@ places, bodies, colours, layer, materials, part number and PMI. As no record nee
 `src/write/edition/tests.rs` says itself which one does and runs the whole write: what is left out,
 with which cause, and that the file is byte for byte the one of the PMI without it.
 
+## Records left out (12-24, #422)
+
+A record that does not write is left out and listed, by default (`WriteOptions::unwritable`,
+`OnUnwritable::LeaveOut`; the maintainers' decision of 12-24). `Refuse` is the strict option: no
+file, and the first such record with its cause, also where it is only the named edition that does
+not hold it. A fault in a body refuses with either. `Written::omitted` has every record left out
+(`Omitted::Pmi { record, cause }`, by part), every set of datum targets that got smaller
+(`Omitted::TargetSet`) and, before them, that none of a part's PMI is in the file
+(`Omitted::WholePmi`). A caller that can hand on nothing but the file has to ask for `Refuse`.
+
+- **Decided before the file is begun**, in two steps. `write/pmi/check.rs` finds what does not write
+  in any edition, with the causes in the order they were, so `Refuse` names the record it named.
+  What is left settles the edition, so a record that does not write never raises it; then what a
+  named edition does not hold goes (`write/pmi/records.rs`). A record left out leaves nothing
+  behind, a whole sphere's seam that only it was on included.
+- **Whether an item has an entity** is read off the body (`topology::writable`): every face, and the
+  edges and vertices its faces' loops run on, by the rule the write itself uses. The test
+  `a_record_on_any_edge_or_vertex_is_written_or_listed` holds the two together.
+- **What stays means what it meant.** A tolerance or a target whose datum was left out goes
+  (`step_pmi_datum_left_out`), a size taking the datum it establishes with it. A tolerance to a datum
+  one of whose targets was left out goes (`step_pmi_datum_target_left_out`): the targets are what
+  establishes the datum (ISO 5459, ASME Y14.5), so with fewer it is another datum. The datum stays
+  with the targets it has left, and the smaller set is listed; with none left it goes
+  (`step_pmi_no_target_left`), or the file would say that the whole feature is the datum. Letters
+  given twice count as left out for what names them, since which of the two was meant is not known. A
+  composite tolerance is one record.
+- **A target too large for its validation property** (a circle past about 1.5e154 mm, whose area is
+  no finite number) goes with `step_pmi_target_extent`. Without the properties it is written.
+- **The counts** are of what is in the file. A part none of whose records write has no PMI at all.
+- **`plan(parts, root, options, cx)`** gives the same list, the edition and what needs it before
+  anything is written. It is the write up to the header and the text, which cannot fail, so the two
+  cannot differ; it costs what the write does less those.
+
+Tests (`tests/write/left_out.rs`): for each way a record can fail (the cases of
+`pmi_that_cannot_be_written_refuses_the_whole_write`) the file is byte for byte the one of the PMI
+with the listed records taken out by hand, and the plan gives the same list. The two reasons
+together, and that a record which does not write asks for no edition, are in
+`src/write/edition/tests.rs`.
+
 ## Left for later
 - `equivalent unicode string` and `number of PMI presentation elements`, with presentation PMI.
 - A centre of several faces (10 NIST skips, kept by ruling Q-b); group against union.

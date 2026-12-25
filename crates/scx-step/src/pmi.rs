@@ -5,9 +5,11 @@
 //! each on the faces, edges and vertices it names.
 //!
 //! [`Pmi`] is the value both ways. The writer takes `Pmi<On>` per part
-//! ([`Part::pmi`](crate::write::Part::pmi)) and writes every record
-//! or refuses the whole file ([`WriteError::Pmi`](crate::write::WriteError::Pmi)): a file never
-//! carries half an annotation. [`read`] gives each part's `Pmi<FileItem>` on the file's own
+//! ([`Part::pmi`](crate::write::Part::pmi)) and writes each record whole. One that does not write
+//! is left out, with what would mean something else without it, and listed
+//! ([`Written::omitted`](crate::write::Written::omitted)), or refuses the whole file where the
+//! caller asks for that ([`OnUnwritable`](crate::write::OnUnwritable)): a file never carries half
+//! an annotation. [`read`] gives each part's `Pmi<FileItem>` on the file's own
 //! `ADVANCED_FACE`, `EDGE_CURVE` and `VERTEX_POINT` ids, and lists what it did not read with
 //! why; [`on_bodies`] carries it onto the imported bodies.
 //!

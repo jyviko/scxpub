@@ -2976,7 +2976,9 @@ mod dimensions {
             write(
                 &[part],
                 0,
-                &WriteOptions::default().without_validation(),
+                &WriteOptions::default()
+                    .without_validation()
+                    .refusing_unwritable(),
                 cx,
             )
         })
