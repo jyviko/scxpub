@@ -1940,7 +1940,9 @@ pub enum Removal {
 pub struct Removed {
     /// How it was left out.
     pub how: Removal,
-    /// An upper bound on its area, in mm²: of the faces either side of it, read on one.
+    /// An upper bound on its area, in mm²: of the faces either side of it, read on one. An
+    /// estimate, no upper bound, where [`Removed::owed`] is [`Owed::RimStripWidth`] or
+    /// [`Owed::LegacyRemoved`].
     pub area: f64,
     /// An upper bound on the volume it held or left (mm³): its area times the most its
     /// sides stood apart, at most the resolution (`area x resolution`, the ruling's (d)),
@@ -1948,7 +1950,14 @@ pub struct Removed {
     /// lean and carry it wider across its thickness than the face its area is read on
     /// (PF7541). 0 for [`Removal::Rounded`], whose
     /// result is exact.
+    /// Where [`Removed::owed`] names a debt it is an estimate, no upper bound: nothing may be
+    /// certified by it.
     pub bound: f64,
+    /// The proof [`Removed::bound`] lacks; `None` where it is an upper bound (PF7597).
+    /// [`Owed::FilmLocal`]: how far the film's faces part beside the area they share is not
+    /// bounded; `area` is. [`Owed::RimStripWidth`]: `area` is an estimate too.
+    /// [`Owed::LegacyRemoved`]: a file that did not say, so neither figure is known to be a bound.
+    pub owed: Option<Owed>,
 }
 
 /// What one edge or vertex's records owe: every debt of its own record and (an edge's) its

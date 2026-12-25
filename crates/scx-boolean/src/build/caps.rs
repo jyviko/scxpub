@@ -111,8 +111,8 @@ pub(crate) struct Copies {
     /// Whether each piece's outline reaches past the other's: a vertex of it farther than
     /// the zone from every vertex of the other.
     past: [bool; 2],
-    /// A bound on the larger piece's area (over its uv box).
-    area: f64,
+    /// A bound on each piece's area (over its uv box).
+    areas: [f64; 2],
 }
 
 /// Each coincident pair whose faces are one same-facing piece each (a cone and a cone one
@@ -159,23 +159,16 @@ pub(crate) fn parted_copies(m: &Imprint, cls: &Classes, ff: &FaceFace, zone: f64
         if !past.contains(&true) {
             continue;
         }
-        let area = [pa, pb]
-            .into_iter()
-            .map(|p| {
-                m.draft
-                    .face(p)
-                    .and_then(|f| {
-                        f.uv_box()
-                            .map(|b| crate::removed::area_over(f.surface(), b))
-                    })
-                    .unwrap_or(f64::INFINITY)
-            })
-            .fold(0.0_f64, f64::max);
+        let areas = [pa, pb].map(|p| {
+            let face = m.draft.face(p);
+            face.and_then(|f| Some(crate::removed::area_over(f.surface(), f.uv_cover()?)))
+                .unwrap_or(f64::INFINITY)
+        });
         out.push(Copies {
             pieces: [pa, pb],
             faces: c.faces,
             past,
-            area,
+            areas,
         });
     }
     out
@@ -213,7 +206,7 @@ impl Copies {
         &self,
         kept: impl Fn(FaceId) -> bool,
         solid: [bool; 2],
-    ) -> Option<(FaceId, scx_brep::op::Removal, f64)> {
+    ) -> Option<(FaceId, scx_brep::op::Removal, [f64; 2])> {
         let [ka, kb] = self.pieces.map(&kept);
         let (k, d) = match (ka, kb) {
             (true, false) => (0, 1),
@@ -221,13 +214,16 @@ impl Copies {
             _ => return None,
         };
         let piece = *self.pieces.get(k)?;
-        let how = if *self.past.get(d)? && *solid.get(d)? {
-            scx_brep::op::Removal::Opened
+        // The reach that goes is over its own piece.
+        let (how, of) = if *self.past.get(d)? && *solid.get(d)? {
+            (scx_brep::op::Removal::Opened, d)
         } else if *self.past.get(k)? && !*solid.get(k)? {
-            scx_brep::op::Removal::Closed
+            (scx_brep::op::Removal::Closed, k)
         } else {
             return None;
         };
-        Some((piece, how, self.area))
+        let [a, b] = self.areas;
+        let areas = if of == 0 { [a, 0.0] } else { [0.0, b] };
+        Some((piece, how, areas))
     }
 }

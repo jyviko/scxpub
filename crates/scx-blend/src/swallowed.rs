@@ -502,6 +502,7 @@ pub(crate) fn gone(
             how: Removal::Rounded,
             area: area_within(body, strip.face, p.x.cross(p.y), resolution)?,
             bound: 0.0,
+            owed: None,
         };
         out.push((strip.face, removed));
     }

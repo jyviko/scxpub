@@ -45,6 +45,8 @@ owed_kinds! {
     BoundaryCurve = 106, "boundary_curve", "solidcore::intersect::surface_intersector::p3::SurfaceIntersector::find_boundary_start_points_under", pending;
     CoincidentPatches = 105, "coincident_patches", "solidcore::surface::surface::p8::Surface::base_coincidence_check", pending;
     MorphFit = 48, "morph_fit", "solidcore::deform::brep::deform_brep", pending;
+    FilmLocal = 49, "film_local", "none", pending;
+    LegacyRemoved = 102, "legacy_removed", "none", pending;
     FootNet = 50, "foot_net", "solidcore::blend::foot_blend::FootBlend::prove_feet", pending;
     ColumnRise = 51, "column_rise", "solidcore::query::face_rise::spline_face_rise", pending;
     CrestMarch = 52, "crest_march", "solidcore::blend::blend_corner::end::cap_end_whose_rail_misses_side_edge", pending;

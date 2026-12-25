@@ -625,7 +625,7 @@ fn crevice_roof(
                 continue;
             };
             let area = m.draft.face(f).map_or(f64::INFINITY, |face| {
-                face.uv_box().map_or(f64::INFINITY, |b| {
+                face.uv_cover().map_or(f64::INFINITY, |b| {
                     crate::removed::area_over(face.surface(), b)
                 })
             });
@@ -846,7 +846,7 @@ fn selected(
             .filter_map(scx_brep::Use::start)
             .map(scx_brep::Vertex::point)
             .collect();
-        let area = face.uv_box().map_or(f64::INFINITY, |b| {
+        let area = face.uv_cover().map_or(f64::INFINITY, |b| {
             crate::removed::area_over(face.surface(), b)
         });
         let faces = match side {
@@ -928,7 +928,7 @@ fn selected(
     let mut face_area: BTreeMap<(Side, FaceId), f64> = BTreeMap::new();
     let mut area_of = |side: Side, of: FaceId, face: &scx_brep::Face| {
         *face_area.entry((side, of)).or_insert_with(|| {
-            face.uv_box().map_or(f64::INFINITY, |b| {
+            face.uv_cover().map_or(f64::INFINITY, |b| {
                 crate::removed::area_over_cells(face.surface(), b)
             })
         })
@@ -1329,16 +1329,16 @@ fn selected(
         m.draft.note_removed(r);
     }
     for copies in &parted {
-        if let Some((piece, how, area)) = copies.removed(|p| kept.contains_key(&p), solid_alone) {
+        if let Some((piece, how, areas)) = copies.removed(|p| kept.contains_key(&p), solid_alone) {
             warnings.push(Warning {
                 entity: Entity::Face(piece),
                 kind: WarningKind::FeatureRemoved { how },
             });
-            m.draft.note_removed(Removed {
+            lump_volume(ops, copies.faces(), areas, ops.a.resolution().zone().mm()).note(
+                &mut m.draft,
                 how,
-                area,
-                bound: lump_volume(ops, copies.faces(), area, ops.a.resolution().zone().mm()),
-            });
+                areas.iter().sum(),
+            );
         }
     }
     let zone = ops.a.resolution().zone().mm();
@@ -1372,17 +1372,12 @@ fn selected(
             entity: Entity::Face(p),
             kind: WarningKind::FeatureRemoved { how: film.how },
         }));
-        m.draft.note_removed(Removed {
-            how: film.how,
-            area: film.area,
-            // the strips' own gap where a face's accuracy widens it past what the film is
-            // read to (PF6749)
-            bound: film.volume.max(
-                strip_depth
-                    .get(&film.faces)
-                    .map_or(0.0, |&gap| film.area * gap),
-            ),
-        });
+        // The strips' own gap where a face's accuracy widens it past what the film is read to
+        // (PF6749).
+        let gap = strip_depth.get(&film.faces).copied().unwrap_or(0.0);
+        film.volume
+            .at_least(film.area * gap)
+            .note(&mut m.draft, film.how, film.area);
         filmed.insert(film.faces);
     }
     // PF3875 (the 12-12 sub-resolution rule: a dent thinner than the resolution is gone, named
@@ -1437,11 +1432,7 @@ fn selected(
                     how: Removal::Closed,
                 },
             }));
-            m.draft.note_removed(Removed {
-                how: Removal::Closed,
-                area: dent.area,
-                bound: dent.volume,
-            });
+            dent.volume.note(&mut m.draft, Removal::Closed, dent.area);
         }
     }
     // PF2786: each wall opened at a pinch ([`crate::mouth`]): the plane's pieces between its
@@ -1452,6 +1443,12 @@ fn selected(
         Removal::Closed
     } else {
         Removal::Opened
+    };
+    // The most a pair's faces part where they are read as one place: what a mouth or a traced
+    // strip between them is thick.
+    let reach = |[fa, fb]: [FaceId; 2]| {
+        let pair = ops.a.face(fa).zip(ops.b.face(fb));
+        pair.map_or(f64::INFINITY, |(a, b)| crate::footprint::reach(ops, [a, b]))
     };
     for pair in &ff.opened {
         let pieces: Vec<&([FaceId; 2], Side, FaceId, f64)> =
@@ -1466,16 +1463,15 @@ fn selected(
         }
         let named = |p: FaceId| warnings.iter().any(|w| w.entity == Entity::Face(p));
         let fresh: Vec<FaceId> = pieces.iter().map(|x| x.2).filter(|&p| !named(p)).collect();
-        let area: f64 = pieces.iter().map(|x| x.3).sum();
+        // Each piece's area is of its own side's face.
+        let on = |side| pieces.iter().filter(|x| x.1 == side).map(|x| x.3).sum();
+        let areas: [f64; 2] = [on(Side::A), on(Side::B)];
         warnings.extend(fresh.into_iter().map(|p| Warning {
             entity: Entity::Face(p),
             kind: WarningKind::FeatureRemoved { how },
         }));
-        m.draft.note_removed(Removed {
-            how,
-            area,
-            bound: area * ops.a.resolution().zone().mm(),
-        });
+        // The walls its lines end at may lean (PF7598).
+        lump_volume(ops, *pair, areas, reach(*pair)).note(&mut m.draft, how, areas.iter().sum());
         recorded.push((*pair, Place::Pieces(pieces.iter().map(|x| x.2).collect())));
     }
     // PF3631: a union whose crossing line, read whole across a lying hole's crossings, had a
@@ -1594,6 +1590,7 @@ fn selected(
             how: Removal::Closed,
             area: w.area(),
             bound: w.area() * ops.a.resolution().zone().mm(),
+            owed: None,
         });
         recorded.push((w.faces, Place::Ball(w.at, w.radius + w.rounding)));
     }
@@ -1630,6 +1627,7 @@ fn selected(
                 how: lens.how,
                 area,
                 bound: area * depth.max(ops.a.resolution().zone().mm()),
+                owed: None,
             };
             // PF6251: a neck is noted with the edges it is collapsed into, once they are the
             // result's (below).
@@ -1691,15 +1689,13 @@ fn selected(
         // rings' pinch by 24585 mm^2, 25 times the tube's 987.
         // perf: CELLS^2 normal enclosures per curved face of a record made here (PF3409's
         // cost, about 3.6M instructions a face), only where a wall is lost or pinched.
-        let area = [ops.a.face(faces[0]), ops.b.face(faces[1])]
-            .into_iter()
-            .map(|f| {
-                f.and_then(|f| f.uv_box().map(|b| (f, b)))
-                    .map_or(f64::INFINITY, |(f, b)| {
-                        crate::removed::area_over_cells(f.surface(), b)
-                    })
-            })
-            .fold(f64::INFINITY, f64::min);
+        let whole = [ops.a.face(faces[0]), ops.b.face(faces[1])];
+        let areas = crate::footprint::smaller(whole.map(|f| {
+            f.and_then(|f| f.uv_cover().map(|b| (f, b)))
+                .map_or(f64::INFINITY, |(f, b)| {
+                    crate::removed::area_over_cells(f.surface(), b)
+                })
+        }));
         warnings.extend(pieces.into_iter().map(|p| Warning {
             entity: Entity::Face(p),
             kind: WarningKind::FeatureRemoved {
@@ -1709,11 +1705,11 @@ fn selected(
         // PF4881: a pair proved one place within its reach, not under the zone, holds a
         // solid up to its proved depth thick.
         let depth = thin.at_reach.get(faces).map_or(zone, |&d| d.max(zone));
-        m.draft.note_removed(Removed {
-            how: Removal::Opened,
-            area,
-            bound: lump_volume(ops, *faces, area, depth),
-        });
+        lump_volume(ops, *faces, areas, depth).note(
+            &mut m.draft,
+            Removal::Opened,
+            areas.iter().sum(),
+        );
         said.insert(*faces);
     }
     // PF8353: two nets proved one place from above only, with no removal recorded over all they
@@ -1768,7 +1764,10 @@ fn selected(
         m.draft.note_removed(Removed {
             how,
             area: strip.area,
-            bound: strip.area * ops.a.resolution().zone().mm(),
+            // Sampled as the area is (`Owed::RimStripWidth`), what a wall beside it that leans
+            // adds with it (PF7598).
+            bound: strip.area * reach(*faces),
+            owed: Some(Owed::RimStripWidth),
         });
     }
     // PF3279 (route (A) of the coordinator's 12-12 ruling): the sliver between an edge and
@@ -1821,6 +1820,7 @@ fn selected(
             how: Removal::Collapsed,
             area,
             bound: area * ops.a.resolution().zone().mm(),
+            owed: None,
         });
     }
     // PF3958: a strip's copy of `b` standing for it stands for `a`'s face there too, in the
@@ -1856,12 +1856,14 @@ fn selected(
         }
         let lump = lumps
             .entry((copy.faces, how))
-            .or_insert((0.0, zone, Vec::new()));
-        lump.0 += copy.area;
+            .or_insert(([0.0; 2], zone, Vec::new()));
+        for (sum, area) in lump.0.iter_mut().zip(copy.areas) {
+            *sum += area;
+        }
         lump.1 = lump.1.max(copy.gap);
         lump.2.push(goes);
     }
-    for ((faces, how), (area, depth, goes)) in lumps {
+    for ((faces, how), (areas, depth, goes)) in lumps {
         let named = goes
             .iter()
             .any(|p| warnings.iter().any(|w| w.entity == Entity::Face(*p)));
@@ -1873,11 +1875,7 @@ fn selected(
             kind: WarningKind::FeatureRemoved { how },
         }));
         recorded.push((faces, Place::Pieces(goes)));
-        m.draft.note_removed(Removed {
-            how,
-            area,
-            bound: lump_volume(ops, faces, area, depth),
-        });
+        lump_volume(ops, faces, areas, depth).note(&mut m.draft, how, areas.iter().sum());
     }
     let keeps = |faces: [FaceId; 2]| {
         [Side::A, Side::B]
@@ -2252,7 +2250,7 @@ fn selected(
 
 /// The strips' lumps of one pair of faces: their area, in mm², the most their sides stand apart, in
 /// mm, and the dropped copies.
-type Lumps = (f64, f64, Vec<FaceId>);
+type Lumps = ([f64; 2], f64, Vec<FaceId>);
 
 /// What dropping `film` moved the result by (PF2684): each edge of a kept piece of either
 /// face of the pair stands off the exact result's by up to the film's `bound`, its recorded
@@ -4531,6 +4529,7 @@ fn drop_lenses(
             how: Removal::Collapsed,
             area,
             bound: area * width,
+            owed: None,
         });
     }
     Ok(())

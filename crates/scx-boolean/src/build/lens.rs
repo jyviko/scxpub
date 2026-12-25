@@ -1053,6 +1053,7 @@ fn collapse(
         how: Removal::Collapsed,
         area: c.area,
         bound: c.area * c.width.max(zone),
+        owed: None,
     });
     Ok(true)
 }
