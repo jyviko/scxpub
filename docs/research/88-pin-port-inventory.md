@@ -161905,6 +161905,9 @@ Not a port: scx's own, by maxwxyz.
 - Construction geometry is named and counted. What comes in as a body, and in which order, does not change.
 - Ours: what a read body is made of is left out before the outermost records are looked for, and only construction geometry holds through it.
   A used face listed by itself hid its plane, listed as construction geometry (t2 1274J).
+- PF8780, PR #489 (maxwxyz): geometry holds all it is made of, down to the points; a mapped item holds what it places, where that representation is no shape of its own; a
+  tessellated item holds its own kind, its coordinates and its placement, not the exact face it stands for. A document is used only where the PMI read takes a part's
+  dimensioning standard from it (also where the part has no other PMI); a document of any other product, silent until now, is reported. Our rule on used bodies stays.
 - Tests: `scx-step` `unused`; `write` reads back what scx writes and finds nothing unused.
 
 ## PF8560 as built (2026-12-25): a STEP file without its end, on request (PR #458, #427)
