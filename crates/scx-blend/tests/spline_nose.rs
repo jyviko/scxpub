@@ -734,7 +734,7 @@ fn a_spline_oval_ends_on_its_own_tangent() {
         .collect();
     let b = nosed(nose, false);
     let mut off = Vec::new();
-    for r in [3.0_f64, 9.0, 19.5] {
+    for r in [3.0_f64, 9.0, 15.5, 15.6, 17.0, 19.5, 24.0] {
         let want = over_corner(r, 0.0, r.min(20.0 / tan), |u| 20.0 - u * tan);
         off.extend(against(&b, end_round(&b, r), want).map(|m| format!("r {r}: {m}")));
     }

@@ -21,13 +21,14 @@
 use scx_brep::op::Cx;
 use scx_brep::{Brep, EdgeId, FaceId, VertexId};
 use scx_num::budget::Budget;
+use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 
 use super::{Nets, Round, at_end, end_face, rail_on_plane, section, unit};
 use crate::flat::{Flats, line_of};
 use crate::insert::InsertError;
 use crate::plan::FIT_MARGIN;
-use crate::{Bend, BlendAsk, CornerKind, EndKind, GeomError, Plan, Planned};
+use crate::{Bend, BlendAsk, CornerKind, EndKind, GeomError, Plan, Planned, TraceError};
 
 /// What the wall at one end takes of the contact lines on the two faces beside the edge.
 struct Taken {
@@ -293,7 +294,8 @@ fn on_one_line(body: &Brep, planned: &Planned, ends: [(EdgeId, VertexId); 2]) ->
 }
 
 /// What the wall at the end `v` of edge `e` takes of the contact lines of `r`; `None` where the
-/// end has no one planar wall. `r` is carried straight along the edge ([`sections_of`]).
+/// end has no one planar wall; a piece of a curved wall so short that it reads flat is none
+/// ([`curves_away`]). `r` is carried straight along the edge ([`sections_of`]).
 fn taken(
     body: &Brep,
     r: &Round,
@@ -325,11 +327,82 @@ fn taken(
         ) else {
             return Ok(None);
         };
+        // one piece of a curved wall, however flat it reads: the blend ends on its tangent plane
+        // and takes the corner as far back as that leaves it (row PF6136, D120)
+        if curves_away(body, wall, &es, (q - pv).length(), budget, cx)? {
+            return Ok(None);
+        }
         // the side edge leaves away from the foot: the face's angle at the vertex is more than
         // a half turn, and the plane meets the line within the face
         *slot = ((q - pv).dot(d), w.dot(foot) < 0.0);
     }
     Ok(Some(Taken { wall, of }))
+}
+
+/// Whether `wall`, read flat, is shown to be one piece of a curved wall, a spline nose's first
+/// 0.02 mm: it runs on smoothly into another face over an edge not at the vertex (`es`, the edges
+/// there), and turns by more than the resolution over the way `far` that its plane is carried, and
+/// by more than its own rounding. Where one of the two is not shown the wall is the plane read for
+/// it. A plane wall stored as a net ends at a crease, and its rounding carried far enough passes
+/// any bound on the turn alone.
+fn curves_away(
+    body: &Brep,
+    wall: FaceId,
+    es: &[EdgeId],
+    far: f64,
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<bool, InsertError> {
+    let Some((turn, rounding)) = turn_of(body, wall) else {
+        return Ok(false);
+    };
+    if turn <= rounding || turn * far <= body.resolution().zone().mm() {
+        return Ok(false);
+    }
+    let sides: Vec<EdgeId> = body
+        .face(wall)
+        .into_iter()
+        .flat_map(scx_brep::Face::loops)
+        .flat_map(|l| l.uses().map(|u| u.edge().id()))
+        .filter(|x| !es.contains(x))
+        .collect();
+    for x in sides {
+        match crate::chain::smooth_seam(body, x, budget, cx.stop) {
+            Ok(true) => return Ok(true),
+            Err(TraceError::Exhausted(x)) => return Err(InsertError::Exhausted(x)),
+            Err(TraceError::Stopped) => return Err(InsertError::Stopped),
+            Ok(false) | Err(_) => {}
+        }
+    }
+    Ok(false)
+}
+
+/// The most the unit normals of `wall` are seen to stand off the one at its middle, as a sine (read
+/// at its corners and the middles of its sides), and how much of that may be rounding: the points'
+/// own over the shorter way across the wall. Not held to the plane read for a net
+/// ([`Nets`]), which may stand a little off it: that is no turn of the wall.
+fn turn_of(body: &Brep, wall: FaceId) -> Option<(f64, f64)> {
+    let f = body.face(wall)?;
+    let over = crate::flat::patch(f)?;
+    let at =
+        |a: f64, b: f64| Point2::new(over.x_interval().evaluate(a), over.y_interval().evaluate(b));
+    let normal = |uv: Point2| {
+        let n = f.surface().normal(uv, [scx_nurbs::Approach::Above; 2])?;
+        Some(Vec3::from(n))
+    };
+    let mid = normal(at(0.5, 0.5))?;
+    let turn = [0.0, 0.5, 1.0]
+        .into_iter()
+        .flat_map(|a| [0.0, 0.5, 1.0].map(|b| at(a, b)))
+        .filter_map(normal)
+        .map(|m| m.cross(mid).length())
+        .fold(0.0, f64::max);
+    let point = |a: f64, b: f64| f.surface().point(at(a, b));
+    let across = (point(1.0, 0.5) - point(0.0, 0.5))
+        .length()
+        .min((point(0.5, 1.0) - point(0.5, 0.0)).length());
+    let size = point(0.5, 0.5).to_vec().length() + across;
+    Some((turn, 64.0 * f64::EPSILON * size / across))
 }
 
 #[cfg(test)]

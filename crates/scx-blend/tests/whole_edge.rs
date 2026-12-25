@@ -191,6 +191,47 @@ fn the_same_part_as_nurbs_refuses_at_the_same_sizes() {
     }
 }
 
+/// The first body a hundred times as large, its far wall 5 to 0.02 long and carried on 400, turned
+/// and moved off the axes, as nets: refused past the limit at every length and size, and right
+/// under it. A net's own rounding and the hair the plane read for it stands off it, carried that
+/// far, are no turn of the wall (two of the lengths built when they were read as one).
+#[test]
+fn a_short_wall_of_a_turned_net_is_refused_at_the_same_size() {
+    let f = Frame::new(
+        p3([700.3, -411.7, 93.1]),
+        Vec3::new(0.3, -0.5, 0.77),
+        Vec3::new(0.77, 0.6, 0.1),
+    )
+    .unwrap();
+    for short in [5.0, 0.5, 0.05, 0.02] {
+        let outline = [
+            [0.0, 0.0],
+            [1000.0, 0.0],
+            [1000.0, 1000.0 + short],
+            [-0.4 * short, 1000.0 + short],
+            [0.0, 1000.0],
+        ];
+        let b = extrude_in(&f, polygon(&outline), Vec::new(), 0.0, 1000.0);
+        let on = f.to_world(p3([0.0, 500.0, 1000.0]));
+        let twin = nurbs_twin(&b, &[]).unwrap().body;
+        let edge = edge_at(&twin, [on.x, on.y, on.z]);
+        let done = blended(&twin, &[edge], true, 390.0, Proofs::Sample).unwrap();
+        let (took, want) = (vol(&twin) - vol(&done), 25_532_273.483_681);
+        assert!((took - want).abs() < 1e-6 * want, "{short}: {took}");
+        for d in [400.5, 600.0, 900.0] {
+            let got = blended(&twin, &[edge], true, d, Proofs::Sample);
+            let Err(InsertError::Geom {
+                cause: GeomError::PassesOverEndFace { fits, .. },
+                ..
+            }) = got
+            else {
+                panic!("{short} {d}: {:?}", got.map(|x| vol(&twin) - vol(&x)));
+            };
+            assert!((fits - 399.99).abs() < 1e-3, "{short} {d}: fits {fits}");
+        }
+    }
+}
+
 /// The wall at the near end leans out, so the line is longer there than the edge: `10 + 2 x` less
 /// `5 x`. The far wall's plane passes the whole edge from d 2 on, and the chamfer keeps a contact
 /// line up to 10 / 3.
