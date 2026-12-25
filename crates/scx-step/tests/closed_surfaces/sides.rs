@@ -474,6 +474,30 @@ impl Part {
         self.add(&format!("PLANE('',#{a})"))
     }
 
+    /// A rational spline of degree 2 both ways, of `rows` of points and weights, with each
+    /// parameter's multiplicities and knots.
+    fn net(&mut self, rows: &[Vec<(Vec3, f64)>], dirs: [(&str, &str); 2]) -> u32 {
+        let list = |of: Vec<String>| format!("({})", of.join(","));
+        let (mut points, mut weights) = (Vec::new(), Vec::new());
+        for row in rows {
+            points.push(list(
+                row.iter()
+                    .map(|&(q, _)| format!("#{}", self.point(q)))
+                    .collect(),
+            ));
+            weights.push(list(row.iter().map(|(_, w)| format!("{w:?}")).collect()));
+        }
+        self.add(&format!(
+            "(BOUNDED_SURFACE()B_SPLINE_SURFACE(2,2,{},.UNSPECIFIED.,.F.,.F.,.F.)B_SPLINE_SURFACE_WITH_KNOTS({},{},{},{},.UNSPECIFIED.)GEOMETRIC_REPRESENTATION_ITEM()RATIONAL_B_SPLINE_SURFACE({})REPRESENTATION_ITEM('')SURFACE())",
+            list(points),
+            dirs[0].0,
+            dirs[1].0,
+            dirs[0].1,
+            dirs[1].1,
+            list(weights)
+        ))
+    }
+
     /// A closed shell of the faces so far.
     fn shell(&mut self) -> u32 {
         let faces: Vec<String> = self.faces.drain(..).map(|f| format!("#{f}")).collect();
@@ -1827,47 +1851,23 @@ fn ball_on_a_barrel(
             (1.0, -1.0),
             (1.0, 0.0),
         ];
-        let mut net = around.map(|(c, s)| {
-            profile
-                .map(|(r, h)| p.point((ACROSS * c + UP.cross(ACROSS) * s) * r + UP * h))
-                .to_vec()
-        });
-        let mut rows = net.to_vec();
-        let weight = |i: usize| if i % 2 == 1 { FRAC_1_SQRT_2 } else { 1.0 };
-        let mut weights: Vec<Vec<f64>> = (0..9).map(|i| vec![weight(i); 3]).collect();
+        let mut rows: Vec<Vec<(Vec3, f64)>> = (0..)
+            .zip(around)
+            .map(|(i, (c, s))| {
+                let w = if i % 2 == 1 { FRAC_1_SQRT_2 } else { 1.0 };
+                let at = |r: f64, h: f64| (ACROSS * c + UP.cross(ACROSS) * s) * r + UP * h;
+                profile.map(|(r, h)| (at(r, h), w)).to_vec()
+            })
+            .collect();
         let round = ("(3,2,2,2,3)", "(0.,1.,2.,3.,4.)");
-        let along = ("(3,3)", "(0.,1.)");
-        let mut dirs = [round, along];
+        let mut dirs = [round, ("(3,3)", "(0.,1.)")];
         if kind == Barrel::Swapped {
             rows = (0..3)
-                .map(|j| net.iter_mut().map(|r| r[j]).collect())
+                .map(|j| rows.iter().map(|r| r[j]).collect())
                 .collect();
-            weights = (0..3).map(|_| (0..9).map(weight).collect()).collect();
             dirs.reverse();
         }
-        let rows: Vec<String> = rows
-            .iter()
-            .map(|r| {
-                let r: Vec<String> = r.iter().map(|k| format!("#{k}")).collect();
-                format!("({})", r.join(","))
-            })
-            .collect();
-        let weights: Vec<String> = weights
-            .iter()
-            .map(|r| {
-                let r: Vec<String> = r.iter().map(|w| format!("{w:?}")).collect();
-                format!("({})", r.join(","))
-            })
-            .collect();
-        p.add(&format!(
-            "(BOUNDED_SURFACE()B_SPLINE_SURFACE(2,2,({}),.UNSPECIFIED.,.F.,.F.,.F.)B_SPLINE_SURFACE_WITH_KNOTS({},{},{},{},.UNSPECIFIED.)GEOMETRIC_REPRESENTATION_ITEM()RATIONAL_B_SPLINE_SURFACE(({}))REPRESENTATION_ITEM('')SURFACE())",
-            rows.join(","),
-            dirs[0].0,
-            dirs[1].0,
-            dirs[0].1,
-            dirs[1].1,
-            weights.join(",")
-        ))
+        p.net(&rows, dirs)
     };
     let bounds = if seam {
         let line = line(&mut p);
@@ -1950,15 +1950,12 @@ fn the_balls_and_the_ring_are_written_and_read_back() {
     }
     let mut cases = Vec::new();
     for (what, file, volume) in files {
-        match try_read(&file) {
-            Ok(b) => cases.push((
-                format!("{what}, read back"),
-                text(&b.body),
-                volume,
-                millionth(volume) + 16.0 * PI * off,
-            )),
-            Err(e) => panic!("{what}: {e}"),
-        }
+        let b = try_read(&file).unwrap_or_else(|e| panic!("{what}: {e}"));
+        let written = text(&b.body);
+        let again = try_read(&written).unwrap_or_else(|e| panic!("{what}, read back: {e}"));
+        assert_eq!(again.body.faces().len(), b.body.faces().len(), "{what}");
+        let within = millionth(volume) + 16.0 * PI * off;
+        cases.push((format!("{what}, read back"), written, volume, within));
     }
     all_sound(cases);
 }
@@ -2085,4 +2082,49 @@ fn many_hollows_in_a_flat_a_hair_off_are_hollows() {
         volume,
         millionth(volume) + 16.0 * 9.0 * PI * 1e-4,
     )]);
+}
+
+/// A ball written as a rational spline, its poles on the net's axis, cut flat at z = 3: the ball
+/// less its cap as on a sphere, whichever way the net's axis points.
+#[test]
+fn a_ball_on_a_spline_cut_flat_is_the_ball_less_the_cap() {
+    let half = [(0.0, -1.0), (1.0, -1.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)];
+    let square = [
+        (1.0, 0.0),
+        (1.0, 1.0),
+        (0.0, 1.0),
+        (-1.0, 1.0),
+        (-1.0, 0.0),
+        (-1.0, -1.0),
+        (0.0, -1.0),
+        (1.0, -1.0),
+        (1.0, 0.0),
+    ];
+    let weight = |i: usize| if i % 2 == 1 { FRAC_1_SQRT_2 } else { 1.0 };
+    let mut cases = Vec::new();
+    for (name, z, x) in AXES {
+        let (z, x) = (vec(z), vec(x));
+        let y = z.cross(x);
+        let mut rows = Vec::new();
+        for (i, (c, s)) in square.into_iter().enumerate() {
+            let at = |(r, h): (f64, f64)| ((x * c + y * s) * r + z * h) * 5.0;
+            let row = half.into_iter().enumerate();
+            rows.push(row.map(|(j, q)| (at(q), weight(i) * weight(j))).collect());
+        }
+        for off in [0.0, 1e-5] {
+            let mut p = Part::new();
+            let rim = p.circle(UP * 3.0, UP, ACROSS, 4.0);
+            let round = ("(3,2,2,2,3)", "(0.,1.,2.,3.,4.)");
+            let ball = p.net(&rows, [round, ("(3,2,3)", "(0.,1.,2.)")]);
+            let b = p.marked(rim, false, true);
+            p.face(&[b], ball, true);
+            let plane = p.plane(UP * (3.0 + off), UP, ACROSS);
+            let b = p.marked(rim, true, true);
+            p.face(&[b], plane, true);
+            let volume = 448.0 * PI / 3.0 + 16.0 * PI * off;
+            let what = format!("axis {name}, off {off:?}");
+            cases.push((what, p.file(1e-5), volume, millionth(volume)));
+        }
+    }
+    all_sound(cases);
 }
