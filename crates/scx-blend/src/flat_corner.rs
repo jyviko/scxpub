@@ -751,11 +751,15 @@ impl Run {
 /// the pin's plan asks (`run_out::plan_past_swallowed_edges`): the faces past `flat` make a
 /// convex corner (past parallel or closing ones the size is refused as too large), and no
 /// other asked edge ends where these do (a ball corner is no crossing of two rounds).
+///
+/// Two chamfers that are to meet in a ridge (`meet`, row `PF8849`) stand alone on one flat too, and
+/// whatever the faces past it do.
 pub(crate) fn each_alone(
     body: &Brep,
     asks: &[BlendAsk],
     flat: FaceId,
     edges: [EdgeId; 2],
+    meet: ChamfersMeet,
     tol: f64,
 ) -> bool {
     let read = || -> Option<bool> {
@@ -763,6 +767,7 @@ pub(crate) fn each_alone(
         if !overlap(body, asks, flat, edges, tol)? {
             return Some(false);
         }
+        let ridge = meet.is_ridge() && matches!(pick_of(asks, e)?, Pick::Chamfer(_));
         let n = outward(body, flat)?;
         let n_e = outward(body, side(body, flat, e)?)?;
         let n_g = outward(body, side(body, flat, g)?)?;
@@ -771,7 +776,7 @@ pub(crate) fn each_alone(
             let d = m.cross(t);
             if d.dot(n) > 0.0 { -d } else { d }
         };
-        if away(n_e).dot(n_g) >= -f64::EPSILON || away(n_g).dot(n_e) >= -f64::EPSILON {
+        if !ridge && (away(n_e).dot(n_g) >= -f64::EPSILON || away(n_g).dot(n_e) >= -f64::EPSILON) {
             return Some(false);
         }
         for x in edges {
@@ -786,6 +791,9 @@ pub(crate) fn each_alone(
             if met {
                 return Some(false);
             }
+        }
+        if ridge {
+            return Some(true);
         }
         let run = Run::of(body, asks, flat, edges, tol)?;
         Some(run.flats.len() > 1 && run.one_corner(body, asks, tol) != Some(true))

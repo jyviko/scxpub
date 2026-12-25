@@ -161,6 +161,21 @@ pub(crate) fn plan(
     {
         return Ok(None);
     }
+    // one pick beside the strip of the other's line, further along it: the spans of a split flat
+    let on_one = |i: usize, j: usize| {
+        let (Some(a), Some(c), Some(x), Some(y)) =
+            (wedges.get(i), wedges.get(j), each.get(i), each.get(j))
+        else {
+            return false;
+        };
+        let apart = line_distance(a.start, a.along, c.start, c.along);
+        one_prism([a, c], [x.1, y.1], apart, tolerance)
+    };
+    let across_a_strip = |i: usize, j: usize| {
+        strips
+            .iter()
+            .any(|&(k, l, _)| (on_one(i, k) && on_one(j, l)) || (on_one(i, l) && on_one(j, k)))
+    };
     for (i, ((a, pa), &(_, da))) in wedges.iter().zip(&plans).zip(each).enumerate() {
         for (j, ((c, pc), &(_, dc))) in wedges.iter().zip(&plans).zip(each).enumerate().skip(i + 1)
         {
@@ -169,6 +184,7 @@ pub(crate) fn plan(
                 && !one_prism([a, c], [da, dc], apart, tolerance)
                 && chain.get(i) != chain.get(j)
                 && !strips.iter().any(|s| (s.0, s.1) == (i, j))
+                && !(alone_each && across_a_strip(i, j))
             {
                 return Ok(None);
             }
@@ -210,6 +226,13 @@ pub(crate) fn plan(
         }
     }
     if alone_each {
+        for p in &mut out {
+            p.from_lines = strips.iter().any(|&(i, j, _)| {
+                [i, j]
+                    .iter()
+                    .any(|&k| plans.get(k).is_some_and(|q| q.edge == p.edge))
+            });
+        }
         return Ok(Some(out));
     }
     for &(i, j, face) in &strips {
@@ -313,7 +336,7 @@ fn strips(wedges: &[Wedge], plans: &[RunOut], tolerance: f64) -> Vec<(usize, usi
     out
 }
 
-/// The strips two chamfers share whose bands on them overlap, with the picks' places, each chamfer
+/// The strips two chamfers share whose bands on them overlap or just meet, with the picks' places, each chamfer
 /// to stand alone (row `PF8849`, Brett D159; the pin's `plan_past_swallowed_edges` for chamfers):
 /// the picks side by side, facing each other across the strip, parallel or not, whatever the faces
 /// past it do and whatever the two sizes are.
@@ -349,7 +372,7 @@ fn ridges(
                 |p: Point3| near.size - (p + far.strip * far.size - a.start).dot(near.strip);
             if beside <= tolerance
                 || near.strip.dot(far.strip) >= 0.0
-                || [c.start, c.end].into_iter().all(|p| inside(p) <= tolerance)
+                || [c.start, c.end].into_iter().all(|p| inside(p) < -tolerance)
             {
                 continue;
             }

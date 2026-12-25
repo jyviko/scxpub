@@ -267,7 +267,8 @@ fn a_ridge_on_nets_is_the_one_on_planes() {
     wrong.done();
 }
 
-/// One end of the flat picked too, and all four edges.
+/// One end of the flat picked too, and all four edges up to the size that takes the flat whole
+/// (past it four are refused as too large).
 #[test]
 fn an_end_picked_too_is_cut_as_well() {
     let f = &frames()[0];
@@ -279,6 +280,9 @@ fn an_end_picked_too_is_cut_as_well() {
             picks.push((at(f, [0.0, 5.0, 0.0]), d));
             let want = taken(lean, [d; 2], 30.0, [d, 0.0]);
             wrong.close(&format!("three, {lean:?}, {d}"), ridge(&b, &picks, 8), want);
+            if d > 5.0 {
+                continue;
+            }
             picks.push((at(f, [30.0, 5.0, 0.0]), d));
             let want = taken(lean, [d; 2], 30.0, [d; 2]);
             wrong.close(&format!("four, {lean:?}, {d}"), ridge(&b, &picks, 9), want);
