@@ -164,7 +164,7 @@ impl Measured {
     /// `t` as a record's accuracy and owed proof, or `None` where its deviation is NaN,
     /// infinite or negative.
     fn of(t: Taken) -> Option<Self> {
-        let Taken { dev, owed } = t;
+        let Taken { dev, owed, .. } = t;
         Some(Self {
             acc: Accuracy::new(Length::from_mm(dev))?,
             basis: Basis::Sampled { owed },
@@ -5231,13 +5231,25 @@ impl Found {
                     tol.mm(),
                     None,
                     // Under the march's sampled arm (`decided`) the pcurves are held to the
-                    // surfaces' bounded domains, as the pin holds each point (row PF3594).
-                    decided.is_some(),
+                    // surfaces' bounded domains, as the pin holds each point (row PF3594). The
+                    // crossing may itself run past a side fitted to it, so the hold may leave
+                    // an image as far as the zone (row PF8770).
+                    decided.is_some().then(|| res.zone().mm()),
                     shared,
                     budget,
                     stop,
                 )? {
-                    Some((curve, pcurves, dev)) => {
+                    Some((curve, pcurves, mut dev)) => {
+                        // not brought within the bar, it states no less than it did as traced
+                        if dev.past {
+                            let stated = stated_dev(c);
+                            // a NaN is kept, refused below; `dev` is a number
+                            dev.dev = if stated.is_nan() {
+                                stated
+                            } else {
+                                stated.max(dev.dev)
+                            };
+                        }
                         b.curve = Arc::new(curve);
                         b.pcurves = pcurves;
                         Some(dev)
@@ -5276,6 +5288,7 @@ impl Found {
                                 stated.max(off)
                             },
                             owed: Owed::TangentContact,
+                            past: false,
                         })
                     }
                     None => return Err(uncertified(&b.curve)),
@@ -5305,7 +5318,7 @@ impl Found {
                     surfaces,
                     tol.mm(),
                     None,
-                    true,
+                    Some(tol.mm()),
                     shared,
                     budget,
                     stop,
@@ -5321,12 +5334,14 @@ impl Found {
                     None => owed.map(|owed| Taken {
                         dev: stated_dev(c),
                         owed,
+                        past: false,
                     }),
                 }
             } else {
                 owed.map(|owed| Taken {
                     dev: stated_dev(c),
                     owed,
+                    past: false,
                 })
             };
             // A deviation that is no accuracy (NaN, infinite) is a branch the samples did
@@ -16044,12 +16059,14 @@ mod unbounded_tests {
             let t = Taken {
                 dev,
                 owed: Owed::TracedSpan,
+                past: false,
             };
             assert!(Measured::of(t).is_none(), "{dev}");
         }
         let m = Measured::of(Taken {
             dev: 0.25,
             owed: Owed::TracedSpan,
+            past: false,
         })
         .unwrap();
         let r = sampled_record(m);

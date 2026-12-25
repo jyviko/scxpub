@@ -162600,6 +162600,7 @@ wide enough to swallow the bore's mouth (from 0.602 / sin 20 = 1.760 on), asked 
   (at z = 2^34), `a_crossing_that_ends_in_a_strip_past_a_knot_is_never_lost`; in `field::tests`, the runs' joints, the bent wall on a plane, `a_straight_rim_is_not_the_copy_of_a_bow_it_shares_its_ends_with` and
   `an_edge_s_bend_is_its_own_on_a_cell_a_rounding_wide`.
 - Sampled: none. Retries: none. The pin was not run on the case.
+
 ## PF6337 as built (2026-12-24): a slit torus's rims are chamfered on nets as on its own faces
 
 - Before: the chamfer of both rims of a slit torus went to the blend's general answer where the faces were nets. At `zA` 8 it took 0.0037 more
@@ -162617,6 +162618,8 @@ wide enough to swallow the bore's mouth (from 0.602 / sin 20 = 1.760 on), asked 
   nets are extended for the whole-rim chamfers and the wall is put on the extended net (`wall_on_net`).
 - Where the bisector mirrors the net the two bevels are trimmed on it (`Slit::halved`). A turned slit with the ring or a wall on a net stays the
   blend's: `Slit::united` (PF7095) reads the host as a torus (`off_host`, `setback_error`) and the walls as planes. Told before anything is cut.
+- Where the bisector mirrors the net the two bevels are trimmed on it (`Slit::halved`). A turned slit with the ring or a wall on a net stayed the
+  blend's until PF7393 (below): `Slit::united` (PF7095) reads the host as a torus (`off_host`, `setback_error`) and the walls as planes. Told before anything is cut.
 - The mirror bound is of the reflection as its map is stored; it does not certify that map against the ideal bisector.
 - Volumes, half 10, chamfer 0.1, against an integral taken outside the kernel:
 
@@ -162627,6 +162630,7 @@ wide enough to swallow the bore's mouth (from 0.602 / sin 20 = 1.760 on), asked 
 
 - At half 5, zA 6.15 (`torus_tip_1_2`, `torus_wrap`) option F is met on nets under Prove, asked at 1.2 and 1.5, below and past `s*`. Under Sample it
   is refused from 0.6 up (PF8770), as it was before this row: on the bevel's rail the boolean's refit misses its 5e-6 bar by up to 0.26e-6. The two lab
+  is refused from 0.6 up (PF8770, cured below), as it was before this row: on the bevel's rail the boolean's refit misses its 5e-6 bar by up to 0.26e-6. The two lab
   twins stay `known` there.
 - Not changed: `trace::seam_at_turn`, `trace/joined_run.rs` and `unroll::at_cut` still read a closed net by the one-axis test. No refusal
   that only nets have was found there.
@@ -162637,6 +162641,7 @@ wide enough to swallow the bore's mouth (from 0.602 / sin 20 = 1.760 on), asked 
   Built on an older base the round had the torus's volume, and the full check left ring against round undecided near the start (PF8270): no test
   or lab point reaches that pair until PF8771.
 - Tests: `groove_on_host.rs` (PF8770's and PF8771's are there, ignored), both pick orders, both hands of the net, and a rim that meets the seam of either axis, rounded and chamfered.
+- Tests: `groove_on_host.rs` (PF8771's is there, ignored), both pick orders, both hands of the net, and a rim that meets the seam of either axis, rounded and chamfered.
 - sampled: the walls' extensions owe what `extend_sides` owes (`Owed::SurfaceClosure`), on the wall's face. retries: none. pin-shape: none,
   the pin takes its general blend here. solidcore bugs: none new (pin-groove-rim-chamfer-short-of-option-f).
 - slow-downs: a groove on nets now runs option F, with two extensions and two body edits besides; not measured.
@@ -163425,3 +163430,42 @@ base across the next side's edge, 0.5 from the corner, which is 2.8 degrees wide
   `blends.rs`, `pf8869`: `feet_that_turn_back_along_an_ellipse_show_no_overlap` (two parallel cuts of a unit cylinder, 6 apart),
   `an_arc_many_turns_up_is_read_where_it_runs` and
   `stretches_overlap_only_where_points_of_the_old_one_show_it`.
+## PF7393 as built (2026-12-25): a turned slit's rims are chamfered on nets as on the torus
+
+- Before: with its faces on nets, a slit torus turned off its symmetry was refused at every size (`Mitre`, `Untraced`): the two rims went to the
+  blend's general answer. On the torus itself the part is the union of the two walls' chamfered parts (PF7095).
+- Now `Slit::united` makes that union on nets too. Each wall's cut is made on the wall's own net carried on (`wall_on_net`), the host's foot
+  and normal are read on its net (`off_host`), and an edge of the tool that leans over the wall's net is fitted on it (`Draft::fitted_loops`, taken
+  only where no edge's record has to grow).
+- The finished walls stay on the nets carried on. The two bevels of a turned slit meet beside the groove's root, not on it, so the wall runs on past
+  its own net's side there, where that net has no surface and the wall's edge has no pcurve. What is lost: those two faces no longer carry the
+  part's own surface. Over the part's own net the two are one surface.
+- The host's own seam is not put back on nets, as it is on the torus (`host_seam::put_back`): three of the lab's twins have one face more
+  (6 for 5, PF6548; not looked at whether that is why), the same volume and shape.
+- The check decides `torus_tilt20_chamfer`'s twin too now, so its mark (PF6008) is gone.
+- Under Prove all 14 of PF7314's sizes have the torus's volumes (`a_turned_slit_s_nurbs_twin_is_chamfered_as_the_torus_proved`). Under Sample nine
+  of them need PF8770 (below).
+- pin-shape: none, the pin takes its general blend here and cuts short of option F (pin-groove-rim-chamfer-short-of-option-f).
+
+## PF8770 as built (2026-12-25): a crossing that runs past a side fitted to it
+
+- Before: under Sample the slit torus's net twins were refused where the bevel is cut by the ring's net (`Uncertified`). The bevel's rail is fitted
+  to its crossing with the ring, so that crossing can stand past the bevel's side by up to the coincidence. A loose branch is refitted with its
+  pcurves held to the surfaces' domains, as the pin clamps its points. At the failing spans the held images read 5.0000015e-6 to 5.29e-6 against
+  the bar of 5e-6, however short the span; as solved, the ones read stand 1e-14 off.
+- Now the refit of a loose branch may leave a held image as far as the zone (`refit_keeping`, `held`). It asks this only of a span with an end whose
+  held images already read past the bar (`held_off`), told before its samples: where the crossing runs on past the side, no halving brings it back. The span as solved keeps
+  the bar, and a span over it so is halved or refused as before.
+- A span could pass before with such an end, where the stretch past the side is short: the samples do not read the ends. It still passes, but its
+  edge now records no less than the branch's certificate. Not looked for in other bodies.
+- The distances are in space, of each image from the curve and of the two from each other. The edge records them, and no less than the branch's own
+  certificate stated (2.2e-5 to 2.7e-5 here): the refit does not make it look tighter.
+- The refit into the pin's Hermite form (PF4809) keeps the bar: it has the march's own spans to fall back on.
+- With it 13 of the 14 turned twins build under Sample. Of the nine that were refused, five were traced to this (tilt 2 at 0.6 and 0.9, tilt 15 at
+  0.6, 1.2 and 1.5); the other four were only seen to build with it.
+- The proving check leaves the two bevels' pair open on three of the 13, and its sampled arm finds nothing there: tilt 2 at 1.41 and 1.4125, which are
+  proved with PF8080's cure (tried on a merge), and tilt 15 at 1.41, which is not (PF8736, the same place as on the torus).
+- Open: tilt 2 at 1.412966, `Unresolved` at 8.4e-6 where the two chamfers have just passed each other (PF8842; an ignored test, no lab point has that
+  size). And where the branch's own bound of 2.2e-5 comes from.
+- Test: `a_crossing_past_a_side_is_held_within_the_zone`, just under and just over the bar and the zone.
+- retries: none. perf: at such a span only, seven more readings of both images.

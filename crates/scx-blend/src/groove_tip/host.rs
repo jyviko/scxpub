@@ -62,12 +62,14 @@
 //!   ([`wall_plane`]). The bisector and which side is which come from the two planes;
 //! - the bisector mirrors the host's net, by a bound over the whole net
 //!   ([`scx_nurbs_surface::NurbsSurface::image_gap`]), its parameters' start included: a ring whose
-//!   seam is off the bisector is the blend's, and so is a turned slit: the union reads the host
-//!   as a torus. The bound is of the reflection as its map is stored, not of the map's own
-//!   rounding from the ideal bisector;
+//!   start is off the bisector is united, as a turned slit is (row `PF7393`). The bound is of the
+//!   reflection as its map is stored, not of the map's own rounding from the ideal bisector;
 //! - the wall's cut is made by its own net carried on ([`wall_on_net`]): the working copy's wall and
 //!   the tool's face are put on that one net, so what the tool cuts and the wall are one face, and
-//!   the rim is a loop of the host's and the wall's edges alone. The part keeps its own wall.
+//!   the rim is a loop of the host's and the wall's edges alone. Trimmed on the bisector, the part
+//!   keeps its own wall. United, it has the net carried on: the two bevels of a turned slit meet
+//!   beside the root, so the wall runs on past its own net's side there, where that net has no
+//!   surface. Over the part's own net the two are one surface.
 //!
 //! Cost: a block and an extruded slab a wall, two equal chamfers of a closed rim, five
 //! Booleans by the union; two blocks a wall and the bisector, two chamfers, eight Booleans on the
@@ -161,14 +163,6 @@ pub(super) fn option_f(
         return Ok(None);
     };
     let mirrored = mirrors(&host, n, t0, reach, zone);
-    // the union reads the torus and the planes themselves (row PF6337)
-    let on_net = |f: FaceId| {
-        body.face(f)
-            .is_some_and(|f| matches!(f.surface(), Surface::Nurbs(_)))
-    };
-    if !mirrored && [g.ball, *w0, *w1].into_iter().any(on_net) {
-        return Ok(None);
-    }
     // from here the plan applies: where it does not build, that is the answer (but for a wall's
     // net that is not carried on, told before anything is cut)
     let tip = g.tips[0];
@@ -336,8 +330,8 @@ impl Slit<'_> {
                 });
                 continue;
             }
-            let Some((cut, owed)) = wall_on_net(body, *w, &surface, &away, (t0, axis), reach, cx)
-            else {
+            let on_net = wall_on_net(body, *w, &surface, &away, (t0, axis), reach, budget, cx);
+            let Some((cut, owed)) = on_net.map_err(|e| refused(e, tip, cx))? else {
                 return Ok(None);
             };
             cuts.push(cut);
@@ -440,8 +434,21 @@ impl Slit<'_> {
             zone,
             walls: _,
         } = self;
+        // each wall cut whole, before anything is: a wall's net that is not carried on over it is
+        // the blend's
+        let mut alone = Vec::with_capacity(2);
+        for (axis, (w, _)) in [a0, a1].into_iter().zip(self.walls) {
+            let away = half_space(t0, -axis, reach, budget, cx).map_err(|e| refused(e, tip, cx))?;
+            let cut = WallCut::new(body, *w, away, (t0, axis), reach, budget, cx);
+            let Some((cut, _)) = cut.map_err(|e| refused(e, tip, cx))? else {
+                return Ok(None);
+            };
+            alone.push(cut);
+        }
         let mut walls = Vec::with_capacity(2);
-        for ((axis, side), (_, rim)) in [(a0, n), (a1, -n)].into_iter().zip(self.walls) {
+        for (((axis, side), (w, rim)), alone) in
+            [(a0, n), (a1, -n)].into_iter().zip(self.walls).zip(&alone)
+        {
             let Some(&first) = rim.first() else {
                 return Ok(None);
             };
@@ -449,12 +456,11 @@ impl Slit<'_> {
                 return Ok(None);
             };
             let found = Wall::read(
-                body,
+                (*w, alone),
                 host,
                 (t0, axis),
                 (t1 - t0, if side == n { a1 } else { a0 }),
                 (at, accuracy(body, rim_edge)),
-                reach,
                 budget,
                 cx,
             );
@@ -473,11 +479,13 @@ impl Slit<'_> {
             return Err(refused(GrooveTipError::SlabSide, tip, cx));
         };
         let mut cuts = Vec::with_capacity(2);
+        let mut nets = Vec::with_capacity(2);
         let mut made_by = Vec::with_capacity(2);
         for ((wall, side, rim), slab) in walls.iter().zip([d0, d1]) {
             let cut = wall
                 .cut(body, host, &slab, budget, cx)
                 .map_err(|e| refused(e, tip, cx))?;
+            nets.push(cut.net);
             let whole = BlendAsk {
                 edges: cut.rim,
                 size: ask.size.clone(),
@@ -509,7 +517,7 @@ impl Slit<'_> {
         };
         let mut united = booled(&one.body, &other.body, BooleanOp::Union, budget, cx)
             .map_err(|e| refused(e, tip, cx))?;
-        self.name_root(&united.body, &mut united.changes);
+        self.name_root(&united.body, &nets, &mut united.changes);
         // what each wall's chamfer said besides, on what its entities became
         let mut said = carried(&one.report.warnings, None, &united.changes, &united.body);
         said.extend(carried(
@@ -532,6 +540,17 @@ impl Slit<'_> {
             done = done.then(seamed);
             super::host_seam::name(body, host, &mut done).map_err(|e| refused(e, tip, cx))?;
         }
+        // A wall cut on its net carried on stays on it: a tilted slit's bevels meet beside the
+        // root, not on it, so the wall runs on past its own net's side there, where that net
+        // has no surface. Over the part's own net the carried one is that net, on the same
+        // parameters.
+        for (net, owed) in nets.iter().flatten() {
+            for f in done.body.faces().filter(|f| f.surface() == net) {
+                for &o in owed {
+                    cx.scratch.owe(o, Some(Entity::Face(f.id())));
+                }
+            }
+        }
         Ok(Some(Trimmed {
             done,
             said,
@@ -543,7 +562,8 @@ impl Slit<'_> {
     /// `changes`, the union's own, are joined with the walls' histories. Each wall's cut takes the
     /// root away with the other wall's side, so neither part holds it and the union makes it again
     /// where the walls meet; two planes meet in one line, so an edge between them is a piece of it.
-    fn name_root(&self, body: &Brep, changes: &mut Changes) {
+    /// A wall on a net is there on that net carried on, its one of `nets`.
+    fn name_root(&self, body: &Brep, nets: &[CarriedNet], changes: &mut Changes) {
         let [t0, t1] = self.tips;
         let plane = |f: FaceId| self.body.face(f).map(|f| f.surface().clone());
         let [(w0, _), (w1, _)] = self.walls;
@@ -552,11 +572,14 @@ impl Slit<'_> {
         };
         let between = |b: &Brep, e: EdgeId| {
             let on = faces_of(b, e);
-            let has = |p: &Surface| {
-                on.iter()
-                    .any(|&f| b.face(f).is_some_and(|f| f.surface() == p))
+            let has = |k: usize, p: &Surface| {
+                let net = nets.get(k).and_then(|n| n.as_ref()).map(|n| &n.0);
+                on.iter().any(|&f| {
+                    b.face(f)
+                        .is_some_and(|f| f.surface() == p || Some(f.surface()) == net)
+                })
             };
-            has(&p0) && has(&p1)
+            has(0, &p0) && has(1, &p1)
         };
         let root = self.body.edges().find(|e| {
             let ends = [e.start().point(), e.end().point()];
@@ -582,6 +605,8 @@ struct Wall {
     pieces: Vec<Piece>,
     /// A point of the groove's rim and how near it is good to.
     on_rim: (Point3, f64),
+    /// The wall's face on the part.
+    face: FaceId,
 }
 
 /// A piece of a rim: a box holding it, by its centre and half sizes, and how far the host runs
@@ -616,6 +641,7 @@ struct Slab {
 struct Cut {
     done: Done<scx_boolean::NoItems>,
     rim: Vec<EdgeId>,
+    net: CarriedNet,
 }
 
 /// The pieces each rim edge is enclosed in: enough that a box is a small share of the rim
@@ -629,26 +655,24 @@ impl Wall {
     }
 
     /// The wall through `at` with its normal `axis` into its material, the root along `root` and
-    /// the other wall's material on the side of `other`; its whole rim read on `body` cut by the
-    /// wall's half-space alone.
+    /// the other wall's material on the side of `other`; its whole rim read on the part cut by the
+    /// wall's half-space alone, `cut`.
     ///
     /// # Errors
     ///
-    /// The block's, the Boolean's, and [`rim_loop`]'s.
+    /// The Boolean's, and [`rim_loop`]'s.
     fn read(
-        body: &Brep,
+        (face, cut): (FaceId, &WallCut),
         host: &Surface,
         (at, axis): (Point3, Vec3),
         (root, other): (Vec3, Vec3),
         on_rim: (Point3, f64),
-        reach: f64,
         budget: &mut Budget,
         cx: &mut Cx<'_>,
     ) -> Result<Self, GrooveTipError> {
-        let away = half_space(at, -axis, reach, budget, cx)?;
-        let alone = booled(body, &away, BooleanOp::Subtract, budget, cx)?.body;
-        let zone = body.resolution().zone().mm();
-        let loops = wall_loops(&alone, None, (at, axis), zone);
+        let alone = booled(&cut.part, &cut.away, BooleanOp::Subtract, budget, cx)?.body;
+        let zone = alone.resolution().zone().mm();
+        let loops = wall_loops(&alone, cut.net.as_ref(), (at, axis), zone);
         let rim = rim_loop(&alone, &loops, host, on_rim, budget, cx.stop)?;
         // y is z cross x: the root taken the way that sends it into the other wall's material
         let x = if (-axis).cross(root).dot(other) > 0.0 {
@@ -676,7 +700,8 @@ impl Wall {
                 let mid = |v: scx_num::interval::Ivl| 0.5 * (v.lo + v.hi);
                 let half = |v: scx_num::interval::Ivl| 0.5 * (v.hi - v.lo) + within;
                 let at = Point3::new(mid(b.x), mid(b.y), mid(b.z));
-                let g = off_host(host, at).ok_or(GrooveTipError::RimLoop(None))?;
+                let g =
+                    off_host(host, at, budget, cx.stop)?.ok_or(GrooveTipError::RimLoop(None))?;
                 let up = g.dot(-axis);
                 let level = g + axis * up;
                 pieces.push(Piece {
@@ -690,6 +715,7 @@ impl Wall {
             frame,
             pieces,
             on_rim,
+            face,
         })
     }
 
@@ -798,7 +824,6 @@ impl Wall {
             })
             .map_err(GrooveTipError::Tool)?
             .body;
-        let mut done = booled(body, &tool, BooleanOp::Subtract, budget, cx)?;
         // the ends along the root and the side above it stand square to the wall; the thinning
         // back does not
         let sides: Vec<Origin> = tool
@@ -809,12 +834,21 @@ impl Wall {
             })
             .map(|f| Origin::Operand(Operand::from_raw(1), Entity::Face(f.id())))
             .collect();
+        // no corner of the slab's face on the wall is farther from the root than this
+        let far = fmath::hypot(
+            slab.x[0].abs().max(slab.x[1].abs()),
+            slab.lo.abs().max(slab.hi.abs()),
+        );
+        let (cut, owed) = WallCut::new(body, self.face, tool, self.plane(), far, budget, cx)?
+            .ok_or(GrooveTipError::WallNet)?;
+        let WallCut { part, away, net } = cut;
+        let mut done = booled(&part, &away, BooleanOp::Subtract, budget, cx)?;
         let ran_out = |o: &scx_brep::Origins| sides.iter().any(|&s| o.contains(s));
         if done.changes.faces.created.iter().any(|(_, o)| ran_out(o)) {
             return Err(GrooveTipError::SlabSide);
         }
         let zone = body.resolution().zone().mm();
-        let loops = wall_loops(&done.body, None, (f.origin(), z), zone);
+        let loops = wall_loops(&done.body, net.as_ref(), (f.origin(), z), zone);
         let rim = rim_loop(&done.body, &loops, host, self.on_rim, budget, cx.stop)?;
         let on_host = |e: &EdgeId| {
             faces_of(&done.body, *e)
@@ -826,7 +860,8 @@ impl Wall {
         }
         // the slab is no operand of the blend's: what came of it is new
         done.changes = own(done.changes, &[]);
-        Ok(Cut { done, rim })
+        let net = net.map(|net| (net, owed));
+        Ok(Cut { done, rim, net })
     }
 }
 
@@ -999,12 +1034,44 @@ struct WallCut {
     net: Option<Surface>,
 }
 
+/// A wall's net as carried on for its cut, with what that owes; `None` for a wall on no net.
+type CarriedNet = Option<(Surface, Vec<Owed>)>;
+
+impl WallCut {
+    /// Wall `w` of `body` cut by `away`, whose one face on the plane through `at` square to `axis`
+    /// is no farther than `reach` from `at`: on the wall's net, where it is on one
+    /// ([`wall_on_net`], whose `None` and errors these are), with what that owes.
+    fn new(
+        body: &Brep,
+        w: FaceId,
+        away: Brep,
+        plane: (Point3, Vec3),
+        reach: f64,
+        budget: &mut Budget,
+        cx: &Cx<'_>,
+    ) -> Result<Option<(Self, Vec<Owed>)>, GrooveTipError> {
+        let Some(surface) = body.face(w).map(scx_brep::Face::surface) else {
+            return Ok(None);
+        };
+        if matches!(surface, Surface::Nurbs(_)) {
+            return wall_on_net(body, w, surface, &away, plane, reach, budget, cx);
+        }
+        let part = body.clone();
+        let net = None;
+        Ok(Some((Self { part, away, net }, Vec::new())))
+    }
+}
+
 /// Wall `w` of `body`, on the net `surface`, and the tool `away`'s face on the plane through
 /// `at` square to `axis`, both put on that net carried on past its sides ([`extend_sides`],
 /// ruled: a flat net's straight sides go on straight) as far as the tool goes. The tool's face
 /// keeps its edges, and is turned round where the net's normal is the other way. With what the
 /// net owes. `None` where the net is not carried on over the tool's whole face, or an edge of
-/// the tool is not proved on it.
+/// the tool does not lie on it to within what the edge records.
+///
+/// # Errors
+///
+/// [`GrooveTipError::Boolean`] where the budget or a stop ends the writing.
 fn wall_on_net(
     body: &Brep,
     w: FaceId,
@@ -1012,29 +1079,40 @@ fn wall_on_net(
     away: &Brep,
     (at, axis): (Point3, Vec3),
     reach: f64,
+    budget: &mut Budget,
     cx: &Cx<'_>,
-) -> Option<(WallCut, Vec<Owed>)> {
+) -> Result<Option<(WallCut, Vec<Owed>)>, GrooveTipError> {
     let zone = body.resolution().zone().mm();
     let mut caps = on_plane(away, at, axis, zone);
     let (Some(cap), None) = (caps.next(), caps.next()) else {
-        return None;
+        return Ok(None);
     };
-    let cap = away.face(cap)?;
+    let Some(cap) = away.face(cap) else {
+        return Ok(None);
+    };
     let Surface::Plane(flat) = cap.surface() else {
-        return None;
+        return Ok(None);
     };
     // no corner of the tool's face is farther from `at`, a point of the wall, than its side
     let side = 2.0 * reach * (1.0 + super::MARGIN);
-    let ExtendedSides {
+    let Ok(ExtendedSides {
         surface: net,
         to,
         owed,
         ..
-    } = extend_sides(surface, ContinueAs::Ruled, side).ok()?;
+    }) = extend_sides(surface, ContinueAs::Ruled, side)
+    else {
+        return Ok(None);
+    };
     let mut draft = body.edit();
-    draft.edit_face(w, |r| r.surface = net.clone())?;
-    let (part, _) = draft.finish(cx.doc).ok()?;
-    let normal = net.normal(to.mid(), [Approach::Above; 2])?;
+    let laid = draft.edit_face(w, |r| r.surface = net.clone());
+    let (Some(()), Ok((part, _)), Some(normal)) = (
+        laid,
+        draft.finish(cx.doc),
+        net.normal(to.mid(), [Approach::Above; 2]),
+    ) else {
+        return Ok(None);
+    };
     let turned = Vec3::from(normal).dot(Vec3::from(flat.frame().z())) < 0.0;
     let loops: Vec<Vec<_>> = cap
         .loops()
@@ -1051,7 +1129,14 @@ fn wall_on_net(
         })
         .collect();
     let mut draft = away.edit();
-    let loops = draft.exact_loops(&net, &loops, cx.doc).ok()?;
+    // a line that leans over the net has no exact form on it, its poles being rounded: it is fitted,
+    // within what its edge records already (row `PF7393`)
+    let (doc, proofs, stop) = (cx.doc, cx.settings.proofs, cx.stop);
+    let loops = match draft.fitted_loops(&net, &loops, &[], doc, proofs, budget, stop) {
+        Ok((loops, fitted)) if fitted.iter().all(|u| u.raise.is_none()) => loops,
+        Ok(_) => return Ok(None),
+        Err(e) => return super::host_seam::cut_short(&e, budget, cx).map_or(Ok(None), Err),
+    };
     let on_it = |uv: Point2| to.contains_point(uv, 0.0);
     let inside = loops.iter().flat_map(|lp| &lp.uses).all(|u| match &u.geom {
         UseGeom::Pcurve { curve, interval } => {
@@ -1060,40 +1145,61 @@ fn wall_on_net(
         UseGeom::Point(uv) => on_it(*uv),
     });
     if !inside {
-        return None;
+        return Ok(None);
     }
-    draft.edit_face(cap.id(), |r| {
+    let laid = draft.edit_face(cap.id(), |r| {
         r.surface = net.clone();
         if turned {
             r.sides.reverse();
         }
         r.loops = loops;
-    })?;
-    let (away, _) = draft.finish(cx.doc).ok()?;
+    });
+    let (Some(()), Ok((away, _))) = (laid, draft.finish(cx.doc)) else {
+        return Ok(None);
+    };
     let cut = WallCut {
         part,
         away,
         net: Some(net),
     };
-    Some((cut, owed))
+    Ok(Some((cut, owed)))
 }
 
-/// The direction square to the torus or cylinder `host` at its point nearest `p`; `None` for
-/// another kind, or where `p` is on its axis.
-fn off_host(host: &Surface, p: Point3) -> Option<Vec3> {
+/// The direction square to `host`, a torus, a cylinder or a net, at its point nearest `p`, either
+/// way; `None` for another kind, or where `p` is on its axis.
+///
+/// # Errors
+///
+/// The search's on a net, [`GrooveTipError::HostFoot`].
+fn off_host(
+    host: &Surface,
+    p: Point3,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Vec3>, GrooveTipError> {
     let across = |f: &Frame| {
         let (q, z) = (p - f.origin(), Vec3::from(f.z()));
         q - z * q.dot(z)
     };
     let g = match host {
         Surface::Torus(t) => {
-            let ring = across(t.frame()).normalized()?.as_vec() * t.major().mm();
-            (p - t.frame().origin()) - ring
+            let Some(out) = across(t.frame()).normalized() else {
+                return Ok(None);
+            };
+            (p - t.frame().origin()) - out.as_vec() * t.major().mm()
         }
         Surface::Cylinder(c) => across(c.frame()),
-        _ => return None,
+        // perf: one search a piece of the rim
+        Surface::Nurbs(_) => {
+            let near = host
+                .invert(p, None, None, budget, stop)
+                .map_err(GrooveTipError::HostFoot)?;
+            let n = host.normal(near.foot().at, [Approach::Above; 2]);
+            return Ok(n.map(Vec3::from));
+        }
+        _ => return Ok(None),
     };
-    g.normalized().map(scx_num::vector3d::UnitVec3::as_vec)
+    Ok(g.normalized().map(scx_num::vector3d::UnitVec3::as_vec))
 }
 
 /// `chamfer`'s made faces from the part's own rim edges alone. The rim the slab adds to a wall is
@@ -1427,14 +1533,20 @@ mod tests {
     fn wall(ring: &Brep, at: Point3, axis: Vec3, root: Vec3, on_rim: Point3) -> Wall {
         let host = surface(ring);
         let mut budget = Budget::unlimited();
+        let face = ring.faces().next().unwrap().id();
         with_cx(|cx| {
+            let away = half_space(at, -axis, 120.0, &mut budget, cx).unwrap();
+            // the wall is a plane: no face of the ring is asked for its net
+            let cut = WallCut::new(ring, face, away, (at, axis), 120.0, &mut budget, cx)
+                .unwrap()
+                .unwrap()
+                .0;
             Wall::read(
-                ring,
+                (face, &cut),
                 &host,
                 (at, axis),
                 (root, -Vec3::Z),
                 (on_rim, 1e-6),
-                120.0,
                 &mut budget,
                 cx,
             )
