@@ -4,7 +4,7 @@
 //! entity's accuracy and the body's resolution, so it holds every point of the exact entity
 //! and every place within the resolution of one.
 
-use scx_curve::{Curve2, CurveError};
+use scx_curve::{AngleAxis, Curve2, CurveError};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Recorded;
 use scx_num::domain::ParamDomain;
@@ -167,7 +167,8 @@ impl UseGeom {
     /// Whether the whole of the use's image in uv is proved at `knot` or on one side of it along
     /// `axis`: `above` it or below. A line is read at its two ends and a NURBS curve by its
     /// control points (it lies in their hull), on the stored numbers with no rounding
-    /// ([`Expansion`]); any other kind by its enclosure.
+    /// ([`Expansion`]); an angle line is read at its two ends too ([`scx_curve::AngleLine2::stays`]: exactly in
+    /// its affine coordinate and at a break of its arcs); any other kind by its enclosure.
     ///
     /// A rational curve is `sum N_i q_i / sum N_i w_i` of its stored homogeneous points `q_i`, so
     /// with positive weights it stays where every `q_i - knot w_i` does. Its points `P_i` do not
@@ -212,6 +213,13 @@ impl UseGeom {
                     }),
                 }
             }
+            Curve2::AngleLine(l) => {
+                let along = match axis {
+                    ParamAxis::U => AngleAxis::U,
+                    ParamAxis::V => AngleAxis::V,
+                };
+                l.stays(along, over, knot, above)
+            }
             _ => {
                 let p = curve.enclose_over(over.min(), over.max());
                 let x = match axis {
@@ -227,7 +235,7 @@ impl UseGeom {
     /// below), where that is no more than `most`: zero where [`UseGeom::stays`] proves it, else the
     /// greatest excess of its enclosure over parts of its interval, halved where a part's is over `most`.
     /// `None` where a part runs further, or is not enclosed so close down to neighbouring parameters or
-    /// in 512 parts.
+    /// in 512 parts. With `most` zero it is a proof that the use stays, finer than the whole's enclosure.
     #[must_use]
     pub fn overrun(&self, axis: ParamAxis, knot: f64, above: bool, most: f64) -> Option<f64> {
         if self.stays(axis, knot, above) {

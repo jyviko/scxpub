@@ -12,7 +12,8 @@ use scx_num::interval::Ivl;
 use scx_num::units::Accuracy;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs_surface::ParamAxis;
-use scx_surface::{Recognized, Surface, SurfaceError};
+use scx_nurbs_surface::closure::closed_exactly;
+use scx_surface::{Recognized, RepairedPole, Surface, SurfaceError};
 
 /// A net taken for the sphere it is with its rounded poles made points ([`repaired`]), mm.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -41,9 +42,11 @@ impl Repair {
 /// ([`Owed::RoundedPole`] alone, row `PF7505`): with its rounded poles made points it is proved to take the
 /// sphere's side over all of `over` ([`scx_surface::repaired_side`]), the sphere is within `acc` of the net and
 /// that repair together, and each pole over `over` is a collapsed edge of the face, the face having no other.
-/// `r` is of the net over `over` or more, and `over` holds the whole face: at an end of the net every use is proved on
-/// the near side but for the rounding of its stored numbers ([`overrun`], which the answer's `within` counts), so
-/// that only the padding of a box is cut away there; a trim that runs further past the end keeps the net. The net's own debt stands; the edit that takes it says the net
+/// `r` is of the net over `over` or more, and `over` holds the whole face: at an end of the net every use is
+/// proved on the near side, so that only the padding of a box is cut away there, but for a rounding of its
+/// stored angles past the seam of a closed net or past a pole, where the repair ends the trim at the pole
+/// too ([`overrun`]; the answer's `within` counts either). A trim that runs further past an end, or at all
+/// past any other, keeps the net. The net's own debt stands; the edit that takes it says the net
 /// was repaired ([`Repair`]). `None` where any of it is not so.
 ///
 /// # Errors
@@ -60,13 +63,13 @@ pub fn repaired(
     if r.owed != [Owed::RoundedPole] || !matches!(r.surface, Surface::Sphere(_)) {
         return Ok(None);
     }
-    let Some(past) = overrun(f, over) else {
-        return Ok(None);
-    };
     let side = match scx_surface::repaired_side(&r.surface, f.surface(), over, budget, stop) {
         Ok(Some(side)) => side,
         Err(e @ (SurfaceError::Exhausted(_) | SurfaceError::Stopped)) => return Err(e),
         Ok(None) | Err(_) => return Ok(None),
+    };
+    let Some(past) = overrun(f, over, &side.poles) else {
+        return Ok(None);
     };
     let tol = acc.length().mm();
     let ends: Vec<Point3> = collapsed(f).collect();
@@ -84,21 +87,55 @@ pub fn repaired(
     }))
 }
 
-/// How far past an end of `over` a use may run and still be said to end there: 64 units in the last
-/// place of the end (of 1 for a smaller one), the rounding of a pcurve's stored angles and of its enclosure.
+/// How far past a pole of a net, or the seam of one that closes on itself, a use may run and still be said to
+/// end there: 64 units in the last place of the end (of 1 for a smaller one), the rounding of a pcurve's
+/// stored angles and of its enclosure.
 const ROUNDED: f64 = 64.0 * f64::EPSILON;
 
 /// How far at most, in mm, a point of `f` is from the net's own points over `over`; `None` where a use is not
-/// proved to stay in `over` but for a rounding ([`ROUNDED`]). What the face covers ([`Face::uv_cover`]) is cut
-/// to the ends of a bounded direction without a word, be it padding or trim that is cut away: a side of it
-/// at such an end, or past `over`, tells nothing, and there every use is asked
-/// ([`scx_brep::UseGeom::overrun`]). What a use does run past is no further on the net than its length by
-/// the net's greatest speed there.
-fn overrun(f: Face<'_>, over: &Extent2d) -> Option<f64> {
+/// proved to stay in `over`, but for a rounding ([`ROUNDED`]) past the seam or one of the net's `poles`.
+///
+/// What the face covers ([`Face::uv_cover`]) is cut to the ends of a bounded direction without a word, be it
+/// padding or trim that is cut away: a side of it at such an end, or past `over`, tells nothing, and there
+/// every use is asked ([`scx_brep::UseGeom::overrun`]), an enclosure's padding told from a true step past.
+///
+/// A distance alone says nothing of the net's side past an end, so each step let by has its own reason:
+///
+/// - Past a pole the parallels are run the other way and the net's normal is turned, however small the step.
+///   So the trim is ended at the pole, as a part of the repair: every point of the loops past it is moved
+///   along its meridian to the pole's own line. That moves no point elsewhere and tears no loop (it is one
+///   continuous map of them all), and what is left of the face is what was on the near side, where the side
+///   is proved. The face has the pole as its collapsed edge ([`repaired`] asks it), so nothing but that
+///   edge's own point is on the line. The loops on the sphere are written from the edges, not from these.
+/// - Past the seam of a net that closes on itself, its first and last control points the same to the bit
+///   ([`closed_exactly`]), where `over` is all its turn: the net read round again is its own first strip,
+///   which `over` holds, and the side proved there is the side past the seam.
+/// - At any other end nothing is known beyond, and no step is let by.
+///
+/// The distance is of the net as stored, whose last piece runs on past the end: no further than the step by
+/// its greatest speed there.
+fn overrun(f: Face<'_>, over: &Extent2d, poles: &[RepairedPole]) -> Option<f64> {
+    let turn = poles.first()?.along;
     let whole = f.surface().domain();
     let b = f.uv_cover()?;
+    let spans = |d: ParamDomain, lo: f64, hi: f64| matches!(d, ParamDomain::Bounded(e) if lo <= e.min() && e.max() <= hi);
+    let round = match turn {
+        ParamAxis::U => spans(whole.u, over.x_min(), over.x_max()),
+        ParamAxis::V => spans(whole.v, over.y_min(), over.y_max()),
+    };
+    let seam =
+        round && matches!(f.surface(), Surface::Nurbs(n) if closed_exactly(n, turn).is_some());
     let past = |axis, at: f64, above| {
-        let most = ROUNDED * at.abs().max(1.0);
+        let ends = if axis == turn {
+            seam
+        } else {
+            poles.iter().any(|p| p.at == at)
+        };
+        let most = if ends {
+            ROUNDED * at.abs().max(1.0)
+        } else {
+            0.0
+        };
         f.uses().try_fold(0.0_f64, |far, u| {
             Some(far.max(u.geom().overrun(axis, at, above, most)?))
         })

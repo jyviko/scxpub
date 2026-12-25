@@ -1366,12 +1366,14 @@ pub enum WarningKind {
     /// The face's NURBS surface was put on the sphere it is, its poles made points first (row
     /// `PF7505`): the stored control points of each such end are one point's products with their
     /// weights, rounded apart, and the stored surface's side beside them is not proved. What is proved
-    /// is the side of the surface with those roundings taken off, over the whole face. The sphere is
-    /// in the net's place in the result.
+    /// is the side of the surface with those roundings taken off, over the whole face, a trim that ran
+    /// past such an end by a rounding of its own ended there (row `PF8809`). The sphere is in the net's
+    /// place in the result.
     PolesMadePoints {
         /// How far at most taking them off moves the net.
         by: Mm,
-        /// How far at most the sphere is from the stored net over the face, `by` included.
+        /// How far at most the sphere is from the stored net over the face, `by` and what a trim ran
+        /// past an end included.
         within: Mm,
     },
     /// The face was a side of a feature thinner than the resolution at every point, left out

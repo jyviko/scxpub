@@ -161589,8 +161589,11 @@ across at `SplitBall`. The pin (d917cbe37f, every fix on) builds both at 124 pi 
   of `PF7505`, moved from scx-blend to scx-boolean and shared), every pole is a collapsed edge of the face and stays on the sphere's axis, and the loops are
   written exactly or by a proved fit, as for any face read. The result says so: `PolesMadePoints`, with both bounds. Only `shell` asks for it.
 - **What the bounds hold for.** The proof is read over the face's cover cut to the net's ends, and the cut may take away a box's padding only, for the check lets a trim run a little
-  past an end. So at an end of a bounded direction every use's overrun is bounded (`UseGeom::overrun`: its enclosure over parts of its interval, halved as needed). Past 64 units in the last
-  place the net is kept; what is left, the rounding of a full turn's stored angles, is no further on the net than its length by the net's greatest speed, and `within` counts it.
+  past an end. So at an end of a bounded direction every use is proved on the near side (`UseGeom::overrun`: by its stored numbers, an angle line's too, `AngleLine2::stays`, else by its
+  enclosure over parts of its interval, halved as needed), or the net is kept. Two ends let by up to 64 units in the last place, the rounding of stored angles, counted in `within` by the net's greatest speed. The seam, where the net
+  closes on itself to the bit and the cover is all its turn: past it the net read round again is its own first strip, whose side is proved. A pole: past it the net's normal is turned,
+  however small the step, so the repair ends the trim at the pole. `PF7505`'s tilted pocket needs that: a meridian of its ball starts one unit below the pole. The loops on the sphere are
+  written from the edges.
   The blend's `PF7505` asks the same, in the shared `repaired`. Where the pieces of a split ball are put on one sphere, what that moved a repaired piece is added to its `within`, and
   past the zone the shell is refused (`SplitBall`).
 - **What stands.** `with_analytics` itself, and so the Boolean's result, the thicken, the pull and the moves, leaves such a face on its net. With geometry promotion disabled nothing is read, and the
