@@ -2248,10 +2248,15 @@ assumed unit, named or not.
 
 The four names that lost the bodies or the size (`ABSR`, `GUAC`, `CYLSRF`, `SUNT`) were not among the
 36 pairs `text.rs` carried. The table is now ISO's whole list, 2,407 pairs, in `short_names.rs`,
-whose header has its origin, date, digest and terms; an ignored test compares it with a copy of the
+whose header has its source, date and digest; an ignored test compares it with a copy of the
 list. Sorted by short name and searched by halves, as forty entities (`LINE`, `PLANE`, `CIRCLE`) are
 their own short names and are looked up in every file. No short name in the list is another
 entity's long one, so a file of long names reads as before.
+
+What the list covers (checked when it landed, 12-25): its long names are exactly the 2,407 entities of
+the AP242 schema. 45 entities of AP214 (third edition), 8 of AP203 (second edition) and more of AP209
+and AP210 are not in it (kinematic ranges, laminates, `SEAM_EDGE`), so their short names still do not
+read. None of the 3,359 entities of those schemas has a long name that is another entity's short one.
 
 With 36 pairs `parse(write(x)) == x` failed for an exchange that held an entity by a short name and
 the generated round trips never drew one; with the whole list they did (`SL`). `write` now refuses

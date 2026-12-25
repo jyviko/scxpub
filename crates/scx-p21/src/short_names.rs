@@ -1,30 +1,25 @@
 // Written for solidcorex. Apache-2.0.
 //! The short entity names of ISO 10303 with the long names they stand for (ISO 10303-21
-//! §12.2.11). A file may write any entity by its short name.
+//! §12.2.11). A file may write any entity by its short name. This file is the table alone; the
+//! lookup is `text::short_for`.
 //!
-//! - Origin: ISO's list of them,
+//! - Source: ISO's list,
 //!   <https://standards.iso.org/iso/10303/tech/short_names/short-names.txt>, last modified
 //!   2025-10-16, read 2026-12-24, 152,903 bytes, SHA-256
 //!   `2e5ca97270a5ae69e752cdc9ae826a1aace72d23aebd2f5b57a46a11186159fc`.
-//! - Terms: the list itself carries none. The portal it is on says of its files: "You are
-//!   permitted to use the electronic insert(s) available on this site, in their original format
-//!   without any modifications for the purposes specified in their respective ISO standard(s)."
-//! - Taken: the names, all 2,407 pairs, sorted by short name; none added, left out or changed.
-//!   The file is not copied. `the_table_is_isos_list` compares the two.
+//! - Taken: all 2,407 pairs, none added, left out or changed, sorted by short name and written as
+//!   a Rust table. `the_table_is_isos_list` compares the two.
+//! - Terms: the list states none of its own, and nothing here says that ISO has agreed to this
+//!   use. The licence line above is for our code.
+//! - Not in it: the long names are the 2,407 entities of the AP242 schema. An entity that only
+//!   another protocol has, as `SEAM_EDGE` of AP214, has no short name here and is read by its
+//!   long one alone.
 
 /// The length of the longest short name.
 pub(crate) const LONGEST: usize = 6;
 
-/// The entity that the short name `name` stands for; `None` for any other name.
-pub(crate) fn long(name: &str) -> Option<&'static str> {
-    let i = SHORT_NAMES
-        .binary_search_by(|(short, _)| (*short).cmp(name))
-        .ok()?;
-    SHORT_NAMES.get(i).map(|(_, long)| *long)
-}
-
 /// Short name, long name; by short name.
-static SHORT_NAMES: [(&str, &str); 2407] = [
+pub(crate) static SHORT_NAMES: [(&str, &str); 2407] = [
     ("A2PL2D", "AXIS2_PLACEMENT_2D"),
     ("A2PL3D", "AXIS2_PLACEMENT_3D"),
     ("A3EQCR", "A3M_EQUIVALENCE_CRITERION"),
@@ -2754,7 +2749,7 @@ mod tests {
     #[test]
     fn a_long_name_is_no_other_entitys_short_name() {
         for (_, name) in SHORT_NAMES {
-            assert!(long(name).is_none_or(|l| l == name), "{name}");
+            assert_eq!(crate::text::short_for(name), None, "{name}");
         }
     }
 

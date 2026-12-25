@@ -321,7 +321,7 @@ fn a_short_entity_name_is_not_written() {
 }
 
 /// A HEADER record is no entity: its name is read as written, a short name of an entity too, so
-/// it is written as it is (finding 5051128282).
+/// it is written as it is.
 #[test]
 fn a_header_record_with_a_short_name_is_written() {
     let sl = Record::new("SL", vec![Param::Int(1)]);

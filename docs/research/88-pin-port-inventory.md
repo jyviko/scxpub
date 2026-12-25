@@ -161400,3 +161400,14 @@ as written, or at the net's own knots, for one span's. One test each, run on the
   3.6e-7 of 20 and 2.0e-6 of 1001 mm2). `sphere_box` `chamfer_junction_nurbs`, a known failure 1.6 mm3 short, moved by 3.3e-6.
 - A body saved before keeps its missing records until it is rebuilt.
 - sampled: `StripArea` (41), an estimate on the measure, and `FitPastProof` (95), no sampled method: a maker's proof a measure contradicts. retries: none. No pin function was ported.
+
+## PF8707 as built (2026-12-25): every short entity name of ISO's list (PR #438, maxwxyz)
+
+- `scx_p21::short_names` holds the 2,407 pairs of ISO's list; `text.rs` had 36. solidcore has carried the same 2,407 pairs since
+  its #36579 (`step/short_names.rs`); compared entry by entry, the two tables are equal. Source and limits: the module's header
+  and research 74 §23.8. The list states no terms of its own, and ISO has not been asked: the table is a file of its own so that it can
+  be taken out alone if ISO objects (Brett, D154: take).
+- Beyond solidcore: `write` refuses an entity given by its short name (`Unwritable::ShortName`), which would read back under the long one.
+- Tests: `scx-step` `short_names` (a block, the block in metres and a cylinder with every name short, nine names one at a time, and a
+  block read from short names and written again), `scx-p21` `round_trip` and the table's own.
+- sampled: none. retries: none.

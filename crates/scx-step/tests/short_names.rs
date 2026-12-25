@@ -239,3 +239,23 @@ fn each_name_alone_reads_as_its_long_name() {
     }
     assert_eq!(tried, BTreeSet::from(NINE));
 }
+
+/// Read from short names and written again, the block's file has the long ones and gives the
+/// block back.
+#[test]
+fn a_block_read_from_short_names_is_written_in_long_ones() {
+    let i = read(&all_short(&block()));
+    let again = written("block", &i.built[0].body);
+    for (_, long) in NAMES.iter().filter(|(short, long)| short != long) {
+        let form = format!("{long}(");
+        assert_eq!(again.contains(&form), block().contains(&form), "{long}");
+    }
+    assert_eq!(
+        renamed(&again, |name| {
+            assert!(NAMES.iter().any(|(_, long)| *long == name), "{name}");
+            name.to_owned()
+        }),
+        again
+    );
+    assert_reads_as(&again, 6000.0, 6);
+}
