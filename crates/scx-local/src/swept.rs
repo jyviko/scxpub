@@ -258,7 +258,7 @@ fn beside(body: &Brep, f: FaceId) -> BTreeSet<FaceId> {
 
 /// How far the plane face `f` on `from` rises along its own normal to the plane `to`, over its
 /// uv box: `[least, most]`.
-fn rises(f: Face<'_>, from: &Plane, to: &Plane) -> Option<[f64; 2]> {
+pub(crate) fn rises(f: Face<'_>, from: &Plane, to: &Plane) -> Option<[f64; 2]> {
     let fr = from.frame();
     let (n, o) = (to.frame().z().as_vec(), to.frame().origin());
     let up = fr.z().as_vec().dot(n);
@@ -1061,7 +1061,7 @@ fn joined(
 }
 
 /// The Boolean of `a` and `b`, its stop the operation's.
-fn both(
+pub(crate) fn both(
     a: &Brep,
     b: &Brep,
     op: BooleanOp,

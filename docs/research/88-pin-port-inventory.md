@@ -161140,3 +161140,20 @@ The fillet twin `pt-e38c67c35421a03d#0` changed from one finding, `SurfaceFlaw` 
   parameter curves and both directions of a surface, after every count is checked against the lists as written. `Note::UnusedControlPoints` says so in the import.
 - The pin leaves out any number of such points; scx takes one per end and refuses more, as before.
 - pin-shape: none. sampled: none. retries: none. slow-downs: none.
+## PF8548 as built (2026-12-24): a bevel moved out from under a foot over its edge
+
+A bevel at setback 2.4 moved out to 1.875 under a post whose foot stands over its top edge came out 0.211 mm^3 short of the closed form, as a clean solid. The body was wrong, not the reference: an integral by slices with no kernel
+in it gives 5892.50836 at 1.875 where the body had 5892.29743, short by `3 * 0.375^2 / 2`, a slot cut through the foot where the bevel's plane comes out past the foot's far wall.
+- Cause: on the new plane the hole's loop crosses the outline, and `crossing` keeps what lies between as the underside of an overhang, which is right where a side runs in under a boss (solidcraft#18374), not on the face that moves.
+- Cure: `scx_local::without_cut_open`. Where a moved plane face comes out with a piece that faces the other way, the plain move is joined with the body as it was (faces moved out) or cut to it (moved in): a face moved out takes
+  nothing, one moved in adds nothing. Faces moved to different sides are refused there, `PassesEnd`. It is one more thing put right after the plain move, beside `without_engulfed`; the way is not chosen anew.
+- Asked by the move (`scx_local::move_faces` and the others), the direct edit to given planes, and `scx_offset::offset_faces`. `scx_local::replace_faces` alone keeps the overhang.
+- A top pushed down under a post over an edge that leans in was wrong the other way: the post gained 4 mm^3 of air under it. Cut to the body, it is 1850 by hand.
+- The pin (d917cbe37f) cuts the foot open too: docs/12 `bevel-moved-out-cuts-the-foot-over-its-edge`.
+- Tests: `bevel_under_foot.rs` (by motion, by plane, as an offset; at home and turned far off; both modes). sampled: none new. retries: none.
+
+## PF8531 as built (2026-12-24): a flat deleted on a net ball whose seam ends on its rim
+
+Six ties ended in `Defect(Surface(Undecided))`. The ball stands twice round the gap, so `kept_corner` asked where the edge between the ball and the flat that stays meets the ball it lies on. A sphere answers with an overlap, no
+point; a net's intersector leaves it undecided. `Work::carries` (the certified gap, PF2752) is now asked first on a net, up front, and the gap is refused by name, `GapDoesNotClose`, as the other crossing flats on a net ball are.
+- Test: `delete_across_seam::one_of_two_crossing_flats_whose_rim_ends_a_nurbs_ball_s_seam_is_refused_by_name`. sampled: none. retries: none.

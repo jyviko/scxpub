@@ -11,6 +11,7 @@ mod ball_side_shell;
 mod ball_strip;
 mod band_rims;
 mod bent_rod_shell;
+mod bevel_under_foot;
 mod blend_history;
 mod capsule_wall;
 mod cavity_past_zone;

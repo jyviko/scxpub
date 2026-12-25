@@ -8119,3 +8119,13 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (c72e97cac7, its own test's figures): 97.858437 and 87.557549.
 - scx: 97.575330 and 86.142011, Full clean.
 - Evidence: `crates/scx-blend/tests/leaning_rim.rs` `a_square_corner_and_a_larger_round_keep_their_corners`. Row: none (scx right).
+
+### `bevel-moved-out-cuts-the-foot-over-its-edge`
+
+**A bevel moved out from under a post whose foot stands over its top edge cuts a slot through the foot.**
+- Input: a block 20 x 18 x 16, its top edge over x = 0 bevelled by 2.4, united with a foot 1 x 3 x 4.5 at (1.25, 7.5, 15.5); the bevel offset outward to setbacks 2.2, 1.875 and 1.6.
+- Truth: the block with its smaller bevel and the whole foot, by hand 5729.49, 5740.921875 and 5749.14375 mm3. Moving a face out takes no material away.
+- solidcore (pin d917cbe37f, the application's fixes on, run): 5729.48625, 5740.7109375 and 5748.96. It lacks the triangle under the bevel's plane past its edge, inside the foot.
+  To 2.3, where the foot's far wall is still short of the edge, it is right.
+- scx did the same until PF8548; now right at all of them.
+- Row: PF8548. Evidence: crates/scx-offset/tests/bevel_under_foot.rs. Seen: pin d917cbe37f.
