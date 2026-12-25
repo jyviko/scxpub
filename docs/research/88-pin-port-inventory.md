@@ -161565,19 +161565,23 @@ as written, or at the net's own knots, for one span's. One test each, run on the
   it was joined like a ledge and cut off, a pin of one top with it, without a word. Block 40 x 40 x 60, hole 16 x 16 to
   40, pin 6 x 6 and rib 5 x 2 to 50, top in by 15: 70950 for 71180; a rib across the hole alone 70880 for 71040.
   The other way about the floor of a slot open to a boss's side was filled: 57200 for 57120.
-- **Cure.** `planar/ends.rs`, `Front::stands`: the outline of such a tread is read before it joins, with the treads
-  of its plane it meets as one. Its sides are walls of the hole or drops into what is left of the hole. It stands
-  where one run of drops turns round it (a rib from one wall, a block in a corner), where two runs that do not turn
-  back part the hole (a rib across). Else it goes along as a ledge if it fills a wall of the hole from neighbour to
-  neighbour. If it fills none it stands: a wedge in a corner, ribs that cross and, one shape with thick ones, a floor
-  with a hole in each corner (67264 at 41, as solidcore has it; PF8476 took it along, 65536). At 45 the winding
-  route refuses that floor, `TopologyChanges` (72640 by hand; PF8813).
+- **Cure.** `planar/ends.rs` asks two things of such a tread before it joins.
+- **Is it a ledge?** `Front::stands` reads its outline, with the treads of its plane it meets as one. The sides are walls
+  of the hole, drops into what is left of the hole, or sides of something higher in the hole. It stands where
+  one run of drops turns round it (a rib from one wall, a block in a corner), or where two runs that do not turn back
+  part the hole (a rib across). Else it goes along as a ledge if it fills a wall of the hole from neighbour to
+  neighbour. If it fills none it stands: a wedge in a corner, a step on a rib's side, ribs that cross and, one shape
+  with thick ones, a floor with a hole in each corner (67264 at 41, as solidcore has it; PF8476 took it along, 65536). At 45
+  the winding route refuses that floor, `TopologyChanges` (72640 by hand; PF8813).
+- **Is it held?** `Front::held`: somewhere under it the stock goes on down to the face's target, or it does under a
+  tread that is joined to it by faces in the hole. A bar on the walls alone is held as long as the face leaves
+  the walls some of it. From its underside on it goes along, and all that hangs with it: bar and strip beside it 75008 at
+  48, 68032 at 43. Where a part of that would stay, a pin on the bar, the move is refused, `PassesEnd`; so is one past a
+  leg that leans so far that no place has stock all the way down.
 - **A block flush along a whole wall, from neighbour to neighbour, is a ledge:** the body is the same as a hole
-  with a step in it, so there is one answer for both: 71200 for a block 6 x 16. A block 6 x 10, mid-wall or in a corner, stands: 71320.
+  with a step in it, so there is one answer for both: 71200 for a block 6 x 16. A block 6 x 10, mid-wall or in a corner,
+  stands: 71320.
 - **Past the floor** the floor joins and the rib keeps its height: 62906 and 48920 at 39 and 30.
-- **A bar held by the walls alone** stays while the face leaves the walls some of it, and goes along from its underside
-  on, where it would be loose. A leg that a side of the bar runs down holds it. With one set in from its sides the
-  move is refused, `PassesEnd`.
 - **Route.** Where something stands and nothing joins, the winding route still makes the body: the footprint cut would
   take the rib's end for a post left under the hole.
 - **Open.** A body with a round or a net in it is not this reading's: Offset Face refuses the rib there, and
