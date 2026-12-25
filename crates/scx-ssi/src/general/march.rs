@@ -1410,6 +1410,17 @@ struct SeedRec {
     /// On the very edge the curve leaves by there ([`March::at_edge`]).
     end: bool,
     used: bool,
+    /// Used by no walk, but set aside beside a crossing node a branch ended at
+    /// ([`reaches_found_end`]): a walk that comes to it all the same shows it on a curve of its
+    /// own, and takes it (row PF8658).
+    aside: bool,
+}
+
+impl SeedRec {
+    /// Whether an arc the march has made holds the seed: a walk that meets it is on that arc.
+    const fn taken(&self) -> bool {
+        self.used && !self.aside
+    }
 }
 
 /// A node the survey proved: the four directions its branches leave along.
@@ -1950,6 +1961,7 @@ pub(crate) fn search(
             rim,
             end,
             used: at_touch || walked,
+            aside: false,
         });
     }
     let mut by_x: Vec<usize> = (0..m.seeds.len()).collect();
@@ -2093,7 +2105,12 @@ pub(crate) fn search(
             _ => None,
         });
         if !lost.contains(&point) && reaches_found_end(m.tol, point, normals, reached) {
+            // Owed from here on, whatever walk comes to the seed later: it is taken on a chord
+            // that may yet be cut back, before any branch is made of it.
             m.found_curve_end = true;
+            if let Some(s) = m.seeds.get_mut(i) {
+                s.aside = true;
+            }
             continue;
         }
         if s_rim && matches!(m.inward(&st, point)?, Way::Along) {
@@ -2818,6 +2835,7 @@ impl March<'_, '_> {
     fn use_seed(&mut self, i: usize) {
         if let Some(s) = self.seeds.get_mut(i) {
             s.used = true;
+            s.aside = false;
         }
     }
 
@@ -4805,7 +4823,7 @@ impl March<'_, '_> {
             if self.owns(t, s.point) || (s.point - st.p).length() <= NEAR * self.tol {
                 continue;
             }
-            if s.used {
+            if s.taken() {
                 return Err(stalled(s.point, (t.point - st.p).length()));
             }
             self.use_seed(i);
@@ -5102,7 +5120,7 @@ impl March<'_, '_> {
                 for (a, fa, b, fb) in [(&st, &fr, &q, &qfr), (&q, &qfr, &far, &ffr)] {
                     for (_, i) in self.seeds_on(a, fa, b, fb, sign) {
                         let Some(s) = self.seeds.get(i) else { continue };
-                        if s.used {
+                        if s.taken() {
                             return Err(stalled(s.point, bound));
                         }
                         self.use_seed(i);
@@ -5297,7 +5315,7 @@ impl March<'_, '_> {
             // The seeds on the span, in order.
             for (_, i) in self.seeds_on(&st, &fr, &next, &nfr, sign) {
                 let Some(s) = self.seeds.get(i) else { continue };
-                if s.used {
+                if s.taken() {
                     // The seed this chord starts at (met by the last chord, or the start).
                     if (s.point - st.p).length() <= NEAR * self.tol {
                         continue;
@@ -5450,7 +5468,7 @@ impl March<'_, '_> {
                     // (the seed within `NEAR` coincidences of the chord, the step's end short
                     // of the rim) is this walk's own: the exit at it ends the arc there
                     // (row PF2811: a ridge mitre's ask stalled 3e-5 short of its corner seed).
-                    if s.used && !self.met.contains(&i) {
+                    if s.taken() && !self.met.contains(&i) {
                         return Err(stalled(s.point, h));
                     }
                     self.use_seed(i);
@@ -5723,6 +5741,8 @@ impl March<'_, '_> {
         let sin = t.cross(rim).length() / (rl * tl);
         let mut best: Option<(f64, usize)> = None;
         for (i, s) in self.seeds.iter().enumerate() {
+            // One set aside is no exit either: this rule moves the arc's end to the seed, and
+            // nothing shows the curve gets there (row PF8658).
             if s.used || s.rim.is_none() {
                 continue;
             }
@@ -8448,6 +8468,7 @@ mod node_tests {
                         rim: Some(rim),
                         end: true,
                         used: false,
+                        aside: false,
                     }
                 });
                 let (mut budget, stop) = (Budget::unlimited(), Stop::new());
@@ -8844,6 +8865,7 @@ mod node_tests {
                             rim: Some(if swap { Rim::B } else { Rim::A }),
                             end: true,
                             used: false,
+                            aside: false,
                         });
                         m.by_x = vec![0];
                     }
@@ -9000,6 +9022,177 @@ mod start_tests {
             &mut Budget::unlimited(),
             &Stop::new(),
         )
+    }
+
+    /// A walk along the line `y = 0` that comes to a seed set aside beside a found end takes it: the
+    /// seed is on this walk's own curve, and on no end (row PF8658). One an arc already holds still
+    /// stops the walk: the curve would be traced twice.
+    #[test]
+    fn a_walk_takes_a_seed_that_was_only_set_aside() {
+        let s = floor_and_wall([0.0; 3]);
+        let whole = [
+            Extent2d::from_bounds(0.0, -1.0, 1.0, 1.0).unwrap(),
+            Extent2d::from_bounds(0.0, -1.0, 1.0, 1.0).unwrap(),
+        ];
+        for aside in [true, false] {
+            let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+            let mut m = March::new(
+                [&s[0], &s[1]],
+                [&whole[0], &whole[1]],
+                &[],
+                TOL,
+                TOL,
+                None,
+                &mut budget,
+                &stop,
+            );
+            // The start, the seed on the way, and the two ends on the rims.
+            for (x, used, aside) in [
+                (0.3, true, false),
+                (0.6, true, aside),
+                (0.0, false, false),
+                (1.0, false, false),
+            ] {
+                let uv = [Point2::new(x, 0.0); 2];
+                let st = m.state(uv).unwrap();
+                m.seeds.push(SeedRec {
+                    point: st.p,
+                    uv,
+                    rim: m.seed_rim(&st),
+                    end: false,
+                    used,
+                    aside,
+                });
+            }
+            m.by_x = vec![2, 0, 1, 3];
+            let st = m.state([Point2::new(0.3, 0.0); 2]).unwrap();
+            let on = f64::copysign(1.0, frame(&st).unwrap().t.x);
+            let got = m.walk(st, on, Cut::Start, Some(0), None, &[]);
+            if aside {
+                let to = got.unwrap().last().unwrap().verts.last().unwrap().p.x;
+                assert!((to - 1.0).abs() < 1e-9, "{to}");
+                assert!(m.seeds[1].taken() && !m.seeds[1].aside);
+            } else {
+                match got {
+                    Err(SsiError::Stalled { at, .. }) => assert!((at.x - 0.6).abs() < 1e-9),
+                    Err(e) => panic!("{e:?}"),
+                    Ok(_) => panic!("a second arc over a seed an arc holds"),
+                }
+            }
+        }
+    }
+
+    /// A bilinear sheet over `x` by `y`, its `uv` its `x` and `y`, `z` at its corners (`x` slower).
+    fn sheet(x: [f64; 2], y: [f64; 2], z: [f64; 4]) -> Surface {
+        let kv = |[a, b]: [f64; 2]| KnotVector::new(1, vec![a, a, b, b]).unwrap();
+        let at = [(x[0], y[0]), (x[0], y[1]), (x[1], y[0]), (x[1], y[1])];
+        let net = at.iter().zip(z).map(|(&(x, y), z)| [x, y, z]).collect();
+        let net = Net::new(2, 2, net).unwrap();
+        Surface::Nurbs(Arc::new(
+            NurbsSurface::new(kv(x), kv(y), net, None).unwrap(),
+        ))
+    }
+
+    /// The floor cut at `y = 0`, met by `z = (y + x / 1000) / 100`: their line leaves the floor at the
+    /// origin, a thousandth off its rim's way. A seed set aside on the line a thousandth *before* that,
+    /// within the rim's reach and on the line to rounding, is no end of it: the arc leaves at the origin
+    /// and does not go back to the seed (row PF8658).
+    #[test]
+    fn an_exit_does_not_go_back_to_a_seed_set_aside() {
+        let slope = |x: f64, y: f64| 0.01 * (y + 0.001 * x);
+        let floor = sheet([-1.0, 1.0], [0.0, 1.0], [0.0; 4]);
+        let across = [(-1.0, -1.0), (-1.0, 1.0), (1.0, -1.0), (1.0, 1.0)].map(|(x, y)| slope(x, y));
+        let across = sheet([-1.0, 1.0], [-1.0, 1.0], across);
+        let cut = Extent2d::from_bounds(-1.0, 0.0, 1.0, 1.0).unwrap();
+        let whole = Extent2d::from_bounds(-1.0, -1.0, 1.0, 1.0).unwrap();
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let mut m = March::new(
+            [&floor, &across],
+            [&cut, &whole],
+            &[],
+            TOL,
+            TOL,
+            None,
+            &mut budget,
+            &stop,
+        );
+        m.rule = Rule::SAMPLED.at_starts();
+        for (x, aside) in [(-0.01, false), (-0.001, true)] {
+            let uv = [Point2::new(x, -0.001 * x); 2];
+            let st = m.state(uv).unwrap();
+            m.seeds.push(SeedRec {
+                point: st.p,
+                uv,
+                rim: m.seed_rim(&st),
+                end: false,
+                used: true,
+                aside,
+            });
+        }
+        m.by_x = vec![0, 1];
+        assert!(m.seeds[1].rim.is_some(), "the seed is on the rim");
+        let st = m.state(m.seeds[0].uv).unwrap();
+        let on = f64::copysign(1.0, frame(&st).unwrap().t.x);
+        let runs = m.walk(st, on, Cut::Start, Some(0), None, &[]).unwrap();
+        let to = runs.last().unwrap().verts.last().unwrap().p;
+        assert!((to - Point3::ORIGIN).length() < 1e-9, "{to:?}");
+        assert!(m.seeds[1].aside, "no walk ended at it");
+    }
+
+    /// The floor and a shallow saddle `z = x y / 500`, which touch at the origin and cross along both
+    /// axes. The curve along `x` is walked into the touch from its two rims; the seed a thousandth up
+    /// the other one is then set aside, within a found end's reach. The walk from the seed half way
+    /// up passes it on its way in, and the curve along `y` is whole. The debt for having set it aside
+    /// stays (row PF8658).
+    #[test]
+    fn a_seed_set_aside_and_walked_over_is_still_owed() {
+        let (span, c) = ([-1.0, 1.0], 0.002);
+        let floor = sheet(span, span, [0.0; 4]);
+        let saddle = sheet(span, span, [c, -c, -c, c]);
+        let e = Extent2d::from_bounds(-1.0, -1.0, 1.0, 1.0).unwrap();
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let end = TouchEnd {
+            point: Point3::ORIGIN,
+            uv: [Point2::new(0.0, 0.0); 2],
+            err: TOL,
+            by: TOL,
+            held: 0.0,
+            chart: None,
+            crossed: 0,
+            owes: false,
+            bend: None,
+        };
+        let seeds = [[-1.0, 0.0], [1.0, 0.0], [0.0, 1e-3], [0.0, 0.5]].map(|[x, y]| {
+            let uv = [Point2::new(x, y); 2];
+            Seed::found(Point3::new(x, y, 0.0), uv, Site::Interior)
+        });
+        let got = march(
+            [&floor, &saddle],
+            [&e, &e],
+            &seeds,
+            &[],
+            &[],
+            &[end],
+            TOL,
+            TOL,
+            None,
+            None,
+            false,
+            Rule::SAMPLED.at_starts(),
+            &mut budget,
+            &stop,
+        )
+        .unwrap();
+        let ends = |b: &Branch| {
+            let (lo, hi) = b.curve.knot_vector().ends();
+            [lo, hi].map(|t| b.curve.point(t, Approach::Above).unwrap())
+        };
+        let up = got.branches.iter().map(ends).any(|e| {
+            let (lo, hi) = (e[0][1].min(e[1][1]), e[0][1].max(e[1][1]));
+            lo.abs() < 1e-5 && (hi - 1.0).abs() < 1e-9
+        });
+        assert!(up, "the curve up `y` is not whole");
+        assert!(got.found_end);
     }
 
     /// The line `y = 0` from one start in its middle: it leaves the floor at both ends where no

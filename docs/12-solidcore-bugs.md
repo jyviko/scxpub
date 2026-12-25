@@ -7557,7 +7557,9 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (pin d917cbe37f, the application's fixes on, run): right at 0.01 and 0.1; at 0.05 the first union fails with status 1001; at 0.001 the second is refused, "the
   intersection loop is left open across the cut".
 - Not looked for: the cause.
-- scx (PF8449): right at all four, Sample and Prove.
+- With the y spindle's seam as far from the same touch (run): right at 0.001, 0.01 and 0.1 for both; at 0.003 the second union is refused, "left open across the cut"; at 0.02 and
+  0.05 the first fails with status 1001, at 0.03 it is refused, "the union lost material". All three seams at 0.003, 0.02 or 0.03: the second fails with status 1001; at 0.05 the first.
+- scx (PF8449, PF8658): right at all of these, Sample and Prove.
 - Row: none (scx right). Seen: pin d917cbe37f.
 
 ### `pushed-control-point-refused-before-it-folds`
@@ -8469,3 +8471,14 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (d917cbe37f, every fix on, run): refuses 0.85 for the pin and both holes, and everything from 2.05 on. Right from 0.05 to 0.6 and from 1 to 2.
 - scx: right at 0.85 for all, and for the pin from 2.1 on; refuses 2.05, where the wall touches the feature, and a hole or a pin 0.3 high the wall stands partly over.
 - Row: none (PF8697 tests it). Evidence: `crates/scx-offset/tests/moved_foot.rs`.
+
+
+### `edge-crossing-beside-a-corner-of-leaves-missed`
+
+**The curve-surface search misses a crossing that lies just beside a corner of four leaves of its surface tree.**
+- Input: two equal spindles (arcs of radius 109/6, 20 long, 6 across) through one middle, each leaning 0.1 or 0.3 mm at the tip from z, the second turned 45 degrees about z; the seam of one against the other's net (`Surface::global_curve_intersect`, tolerance 1e-5).
+- Truth: the seam crosses the other spindle twice, near a tip and near the middle (the points as far along one axis as along the other).
+- solidcore (pin d917cbe37f, the application's fixes on, run): gives the crossing near the tip alone, for either seam. Its local solve, held in a leaf, finds nothing from its guesses in any of the four leaves about the middle one.
+- What a user sees: nothing here. The union still has its vertex there, 4 faces and the right volume (311.324358591 and 315.492186995), so that vertex does not come from this search.
+- scx (PF8448): under Sample a solve starts in the leaf and may end anywhere on the patch, and finds both.
+- Row: none (scx right). Evidence: `a_seam_crosses_a_spindle_that_leans_a_hair_beside_a_corner_of_leaves` in crates/scx-surface/src/nurbs_hits/seeded.rs. Seen: pin d917cbe37f.
