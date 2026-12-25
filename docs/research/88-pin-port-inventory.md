@@ -161557,3 +161557,35 @@ as written, or at the net's own knots, for one span's. One test each, run on the
 - **Open (PF8500).** The round hole's end itself, and a plate raised past a round boss in
   `direct::move_faces`: 71607.3009 for 72000, silent. Offset Face refuses that one. A leaning round hole passed by
   Offset Face is refused (PF8428's reading).
+
+## PF8728, PF7563 as built (12-25): two form twins held again
+
+Two fillet form twins built the right body, but the full check left one or two face pairs
+undecided at a corner. Each had its own cause, both in the corner balls of `scx_check::cross::corner`.
+No body changed.
+
+- **`31207-fillet-closed-tangent-chain-pinching-at-a-revolve-boss#2`** (faces 6 and 60, 6 and 64).
+  Lost with PF8397 (PR #409), which holds the ball's bound beside the trims of the faces' other
+  edges. For a face drawn to a point it bounded such a strip by the most the face rises in its
+  reach. On this round that bound is 305 mm, read from the largest curvature quotient near the
+  point, so an edge 6 mm away cut the ball of 0.051 to nothing. A point of the strip
+  lies over a segment, in the corner's plane, from the edge to its trim. So an edge farther than
+  the ball's radius and the trim's distance from the vertex *in the plane* has no strip over the
+  ball, however high the face rises. `Rims::off_the_plane_disc` asks that first. PF8397's bounds stay as
+  they are for every edge it does not clear.
+- **`pt-8d024e2f5657e09f#0`** (faces 10 and 19). Undecided since PF6656 changed the body's corner.
+  The torus round's net ends at the corner, and its run is read a little past its end, as the
+  polynomial of its last span. How far was one parameter length for both directions, from the
+  slower one: 0.012, where the run needs about 0.0015. This round's last span is short, and its polynomial
+  turns back within 0.01, so the face was no graph there and had no ball. Where that length
+  proves no graph, `domain_growth` now reads each direction by its own stretch (`Stretch::Each`): the
+  distance asked, over how far apart the images of the lines a unit of that parameter apart lie. The
+  one length for both stays first. Read alone, each direction's own left no room for a curved face's images, and a slit's
+  corner on a torus lost its ball (`groove_on_host::a_corner_a_bevel_ends_off_says_how_far`).
+- Tests: `a_steep_pointed_faces_far_edge_cuts_the_ball_by_where_it_lies_in_the_plane` (a pointed
+  curved face beside a flat one, with the edge in and out of the ball) and
+  `a_domain_grows_along_each_axis_by_its_own_stretch` (a net that turns back past its end; growing both
+  directions alike finds no graph).
+- sampled: none. retries: none. splits: none. solidcore bugs: none.
+- slow-downs: up to 12 halvings of a far edge that the bound in space leaves, and two more domains read
+  for a face left with no graph; not measured alone.
