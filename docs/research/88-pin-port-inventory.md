@@ -161904,10 +161904,7 @@ each. At 9.9999 as at 9.9.
   the bores as nets) against an integral outside the kernel: 171 right on main stay right, 251 wrong
   and 11 refused on main are right, clean under the full check. The other 71 have a mouth in the wall alone and
   are unchanged.
-- **Open (PF8899).** A bore up through a tube standing on the floor, 0.5 in radius and 0.2 high: a direct blend
-  refuses it from a chamfer of 1 on, before and after this row alike. SolidCraft reports bodies through its
-  application, 168.866211 at 3 and 300.873780 at 4 for 168.866604 and 301.281891; that route is not
-  reproduced here, so whether this row changes it is not known.
+- **A tube round the bore's mouth**: PF8899, its own section below.
 ## PF8852 as built (2026-12-25)
 
 - **The fault.** A straight edge 10 long whose next wall turns out by `e` over 5 mm: that wall's plane, carried
@@ -167126,3 +167123,38 @@ be another body's. `PlacedBody::number` counted the layers of composite parts in
   length of the old list and `bodies` is the same. In 354 of them some places are gone, each of a part that has no instance now, in files without an assembly.
 - **An item listed twice** in one representation (a set, so the standard forbids it) was walked twice for the old list's limits. The count walks it so; a file with such an item has the second walk too. 1500 more random files, with items listed twice: 11 refused by both releases, 1489 agree.
 - sampled: none. retries: none. slow-downs: a second walk of the placed bodies, without meshes, for a file with alternatives or one that ends at `MAX_LOOKED_AT` (one with layers had it already).
+
+## PF8899 as built (12-25): a bore with a mouth in a tube's end is one bore across the corner too
+
+- **The fault.** An upright bore of 0.25 at 1 from the edge goes up through a tube (radius 0.5, 0.2 high) and
+  into a wall leaning 1 in 3. PF8695 keeps the tube under the fill and opens the bore from the tube's end, and PF8843
+  looked for a bore's other mouth in the edge's two faces alone. The tube's end is neither, so the wall's
+  mouth found no partner and was carried along the wall's normal, through fill beside the bore: 0.015406 lost at a chamfer of 3,
+  0.582783 at 4, up to 3.207184 with a bore of 0.45, with a clean full check. Where the fill reaches the wall's
+  mouth and not the tube's foot the bore stayed closed in part, 0.055044 too much at 3.2 (before PF8695 too).
+- **The rule.** The other mouth is looked for in the edge's other face and in the faces of the bosses that stand on it
+  (`on_bosses`, `to_other_mouths`' reading of a boss), and from a mouth in a boss's end the other face is that of the edge
+  the boss's support has (`Through::base`). What makes two mouths one bore, and which makes the prism, is PF8843's.
+  So a tube on the floor, on the wall or on each, a stepped tube, and a bore that leans in its tube go along the bore's axis.
+- **The shape** (Brett, D160 `cover`): the fill goes over what of the tube is lower than it, also over a part of the ring
+  alone; what stands higher stays; the bore is open. For the tube above: 142.901558 at 2.75, 170.126820 at 3,
+  181.684682 at 3.1, 193.624201 at 3.2, 231.732567 at 3.5, 302.871797 at 4, by two integrals (chords along the axis;
+  level slices in closed form).
+- **Measured** in 23 bodies (tube walls thin and thick, leans -45 to 60 degrees, blind and through bores, a counterbore), chamfers 0.5 to 4 and rounds 1 to 5,
+  Sample and Prove, and Sample on NURBS round walls: all right and clean under the full check, but for four rows, below.
+  Before PF8695 nearly all are refused (`Consumed`, `TooLarge`).
+- **Open.** On NURBS round walls, where the contact line crosses the wall's mouth and the tube's foot is out of reach, the
+  Boolean refuses the prism (`Kept`, `Unsupported`), four rows of the table; built wrong before. A tube grown together with the
+  wall is refused (`Consumed`, `TooLarge`), as before.
+- **An application that carries the floor on as a slab** and cuts the result back closes the bore's lower mouth by that slab, so the
+  bore has a mouth in the wall alone and goes along the wall's normal, PF7800's law. Rebuilt from plain values that gives 168.866211 at 3 and 300.873780 at 4,
+  and the reported volumes at 3.1, 3.2 and 3.5 too, to the last digit. The direct call builds, so that route is not needed here.
+- pin (d917cbe37f): refuses the tube and the bore alone at chamfers 1, 2, 2.75, 3, 3.1, 3.2, 3.5, 4 and rounds 2 and 3. Nothing to port.
+- **A boss with more than one foot** (t2, 1304C). The walk over a boss's faces was thrown away whole where it came to the support
+  again, so a tube tied to the floor at a second foot gave no mouth and the bore was closed in part (194.266037 for 194.210993 at 3.2, clean). A
+  walk that only looks (`Walk::Look`) ends at the support's other inner loops; one that takes faces off the body (`Walk::Own`) is as before. A boss
+  that is still not told (it runs over the floor's edge into the part) gives no mouth and says so: a cut elsewhere on the same walls, or on walls not told from
+  them, that does not lie beside the bore seen along it is then a possible partner, and the bore is refused `BoreNotCarried` (`hidden_mouth`). Where there is none, as beside
+  a boss that has nothing to do with the bore, the blend is built as before.
+- Tests: scx-blend `tube_at_mouth.rs` (11). sampled: none new. retries: none.
+- slow-downs: for each cut under a concave fill, the bends of the feet on the edge's other face and a walk over each boss's faces, and beside a boss that is not told a look at every loop of the body (`perf: PF8899`), not measured. A paired mouth saves its own extrusion and two Booleans.
