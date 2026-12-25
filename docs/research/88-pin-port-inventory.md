@@ -162519,3 +162519,22 @@ wide enough to swallow the bore's mouth (from 0.602 / sin 20 = 1.760 on), asked 
 - `plan` and `write` say the same, being one function.
 - Tests: `scx-step` `tests/write/edition.rs` (written and read back in both editions), `tests/write/left_out.rs`,
   `src/write/edition/tests.rs`. Research 100, "The editions of AP242".
+## PF7489 as built (12-25): what is left of a split opening keeps its split
+
+- Fault: a 30 x 16 x 14 block with an edge rounded 5, the round split along its middle, shelled 2 open at both halves: the right volume (3162.539816), 16 faces where the pin gives 18.
+  scx shelled the body with the halves joined (`shell::one_opening`), so the round's strips over the two end walls came back whole.
+- The pin (`open_splits::join`) joins the pieces on the copy the cavity is made from and cuts the cavity from the body as given. scx now does the same: every inward route
+  makes its cavity from the joined body and cuts it from `shell::Outer`, the body asked for. The seams are turned on the joined body alone, so nothing is turned back.
+- Outward the body is what is cut away, and nothing of the open face is left: the joined body is shelled as before.
+- A split opening is cut by the Boolean, which the direct writer (whole openings) is not; no fact is stated of a joined piece, which may lie clear of the opening.
+- Not carried: the pin's test that the join helps (`improves`) and its second try with the pieces apart. scx joins wherever the stored surfaces are equal, as before.
+- Tests: `a_block_open_at_a_round_whole_or_split_cuts_its_walls_square` (18 faces where split), `a_capsule_open_at_a_dome_split_any_way_opens_as_one_does`
+  (counts of the faces left). Sampled: none. Retries: none.
+- `a_cut_dome_in_several_faces_opens_as_one` and `a_dome_split_down_to_its_base_opens_as_one_does` count one face left per piece of the dome that reaches under
+  the rim. A dome whose ball leans, split across and upright, needs `PF7867`: its cavity's sphere is placed about the wall's axis, and the body's keeps its own.
+- **Cost**, shell alone, CI runner, best of 7, Sample, joined body shelled before / now: the block 3.60 / 3.69 ms, a capsule of radius 5 split across at wall 1
+  0.87 / 1.36 ms (whole: 0.7 ms). The capsule's half millisecond is the cut by Boolean in place of the direct writer.
+- Not cured: the split capsule with its curved faces on nets is refused, by name since `PF7670` (`SplitBall`), and so is the whole one (`EdgeSurface`).
+- **With `PF7670`** (12-25): pieces on nets of one surface are put on one net, every face kept, before the join. That body is what the cavity is cut from, and the
+  joined copy of it what the cavity is made of, so net pieces open as one and what is left of them keeps the split too. The joined copy is no longer read a second time for
+  surfaces its nets are: the body it is made of was read. Tests: `a_shell_open_at_a_net_round_is_never_closed_past_it`, `a_cut_dome_in_several_net_faces_opens_as_one`.

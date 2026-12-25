@@ -61,7 +61,7 @@ use crate::error::{OffsetError, OffsetSurfaceError, OffsetUnsupported, Part, She
 use crate::faces::offsets_by;
 use crate::join::{Join, Offset, offset_body_by};
 use crate::landing::Choose;
-use crate::shell::{Shelled, by_boolean, decided, wall};
+use crate::shell::{Outer, Shelled, by_boolean, decided, wall};
 use crate::surface::offset_over;
 
 /// The faces of `asks` whose offsets collapse whole, each edge of each proved tangent (module
@@ -481,7 +481,7 @@ fn after(
 
 /// The inward shell of `body` by `thickness` with `dropped` deleted from the cavity's source
 /// (module docs): the body less the offset of `delete(body, dropped)`, a slot whose moved floor
-/// lands there (as `choose` says) split off it (`crate::landing`). A refusal of the deletion or of that offset is
+/// lands there (as `choose` says) split off it (`crate::landing`); cut from `outer`. A refusal of the deletion or of that offset is
 /// the shell's.
 ///
 /// # Errors
@@ -491,6 +491,7 @@ fn after(
 pub(crate) fn hollow_dropped(
     body: &Brep,
     opened: &BTreeSet<FaceId>,
+    outer: Outer<'_>,
     region: RegionId,
     dropped: &Dropped,
     thickness: Length,
@@ -511,8 +512,8 @@ pub(crate) fn hollow_dropped(
     if let Some(answer) = decided(
         &source.body,
         &open,
-        body,
-        opened,
+        outer.body,
+        outer.opened,
         region,
         thickness.mm(),
         Join::Extend,
@@ -548,18 +549,19 @@ pub(crate) fn hollow_dropped(
     other.changes = deleted.then(other.changes, &other.body, |o| o);
     // Whether a dome run on over its flat meets what the cavity keeps of it is the Boolean's to
     // find: the cavity's begins above a low cut.
-    let mut on_each_other = opened.clone();
+    let mut on_each_other = outer.opened.clone();
     if let Some(on) = &dropped.run_on {
-        on_each_other.retain(|f| !on.domes.contains(f));
+        let pieces = outer.joined.map(|j| &j.faces);
+        on_each_other.retain(|&f| {
+            !on.domes.contains(&f)
+                && pieces.is_none_or(|p| !p.kept(f).iter().any(|k| on.domes.contains(k)))
+        });
     }
-    by_boolean(
-        body,
-        &other,
-        &on_each_other,
-        thickness.mm(),
-        Report::empty(0),
-        cx,
-    )
+    let outer = Outer {
+        opened: &on_each_other,
+        ..outer
+    };
+    by_boolean(outer, &other, thickness.mm(), Report::empty(0), cx)
 }
 
 /// The faces of the cavity's source that `opened`, faces of the body, went to through the
