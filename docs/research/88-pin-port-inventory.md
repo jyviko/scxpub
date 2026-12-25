@@ -161400,3 +161400,26 @@ as written, or at the net's own knots, for one span's. One test each, run on the
   3.6e-7 of 20 and 2.0e-6 of 1001 mm2). `sphere_box` `chamfer_junction_nurbs`, a known failure 1.6 mm3 short, moved by 3.3e-6.
 - A body saved before keeps its missing records until it is rebuilt.
 - sampled: `StripArea` (41), an estimate on the measure, and `FitPastProof` (95), no sampled method: a maker's proof a measure contradicts. retries: none. No pin function was ported.
+
+
+## PF8594 as built: shells open at a round a hair off a circle (12-25, `area-lab-near-circle-1`)
+
+A 16 x 14 x 30 block, one corner a conic tangent to both sides and `delta` off the circle of 5 at its middle. Up to 3e-5 the round is held as the
+cylinder of radius `5 - c` about a centre `c` past the conic's, `c = delta / (root 2 - 1)`: it touches both sides, `c` beside the round's edges.
+
+- **Cause.** Whether a wall was tangent to the round was asked of the ruling's place, within the tolerance: `c` is 2.4e-6 to 7.2e-5. A wall that
+  failed it counted as one that crosses the round already and kept its own crossing, which is the one off the round. The proof that two walls pass each
+  other before the round (`replace/across.rs`) asked the same and gave up.
+- **As built.** A plane touches a round where it stands no deeper in it than the tolerance (`beside::touches`, `r (1 - cos)`; here at most 5.2e-10). Such a wall
+  goes to the round's side, in its section as in its vertices. The passing proof adds the angle between the ruling and the line touched, and
+  places the square ends from it. One rule for every turn: nothing is kept for the smaller ones.
+- **Along the ruling.** A plane may lean along the axis by less than the tolerance, and near the meeting its line on the round moves by many
+  tolerances with that. The proof read the plane at the ruling's first end only. It now takes the least way over the stretch the two sides
+  face each other on, and the square ends' room over all of it, whichever way the ruling is stored
+  (`a_leaning_wall_passes_only_where_it_does_at_both_ends`: 4e-7 either side of the meeting over a length of 10).
+- **Sweep** (21 offsets, 7 openings, 14 walls, 2058 shells): 378 inward shells open at the round go from refused to the closed form of the held
+  cylinder, none is wrong, none is lost. Among them are the 100 PF8490 stopped, the 50 beside them, and 228 more of the same causes.
+- **On the base with PF7671** all 630 inward shells of the sweep open at the round are at their closed form, the 26 with the round held as a net
+  (5e-5 off) that were refused before among them. The round open outward is still refused; no code for that changed.
+- Tests: `a_round_a_hair_off_its_ends_opens_as_its_cylinder`, `walls_that_just_pass_or_just_miss_on_such_a_round_are_never_wrong`,
+  `a_round_that_crosses_its_sides_under_the_tolerance_opens_as_its_circle`. sampled: none. retries: none. pin-shape: none.

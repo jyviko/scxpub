@@ -10,23 +10,47 @@
 //! not: the section across it is an ellipse, and the wall's end moves along the ruling too.
 //!
 //! A plane that crosses the round there meets it in a second ruling already, and runs on from its
-//! own: such a cut keeps the ordinary order. The two are told apart by how far apart those rulings
-//! are, never by how long they are.
+//! own: such a cut keeps the ordinary order. The two are told apart by how deep the plane stands in
+//! the round between those rulings ([`touches`]), never by how long they are.
+//!
+//! The old edge may stand beside the line the plane touches the round along (row `PF8594`: a
+//! conic corner a hair off a circle, held as the cylinder that touches both its sides 2.4e-5 past
+//! its ends). By the tolerance the plane is tangent all the same, and of its two crossings once
+//! moved in the one off the round can be the nearer.
 
-use scx_brep::{EdgeShape, FaceId, UseGeom, VertexId};
+use scx_brep::{EdgeId, EdgeShape, FaceId, UseGeom, VertexId};
 use scx_num::fmath;
-use scx_num::vector3d::{Point3, Vec3};
+use scx_num::vector3d::{Point3, Vec3, sqrt};
 use scx_nurbs::Approach;
 use scx_surface::Surface;
 
 use super::flip::plane;
 use super::{SIDES, Work};
 
+/// The way into a round's face from its ruling with a tangent wall that moves in.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Into {
+    /// The ruling.
+    pub(super) edge: EdgeId,
+    /// The wall that moves.
+    pub(super) wall: FaceId,
+    /// Into the round's face, square to the ruling.
+    pub(super) way: Vec3,
+}
+
+/// Whether a plane along the rulings of a round of radius `bend`, at the angle of sine `turn` to its
+/// tangent plane at one of them, touches the round there by the tolerance: between that ruling and
+/// its other one it stands no deeper than `tol` in the round, `bend (1 - cos)`.
+pub(super) fn touches(bend: f64, turn: f64, tol: f64) -> bool {
+    let sin2 = turn * turn;
+    sin2 <= 1.0 && bend * sin2 / (1.0 + sqrt(1.0 - sin2)) <= tol
+}
+
 impl Work<'_, '_> {
     /// For each ruling at the vertex `v` between a cylinder or cone that keeps its surface and a
-    /// plane tangent to it there, moved parallel to itself: the direction into the round's
-    /// face, square to the ruling.
-    pub(super) fn round_sides(&self, v: VertexId) -> Vec<Vec3> {
+    /// plane tangent to it there, moved parallel to itself: the way into the round's
+    /// face.
+    pub(super) fn round_sides(&self, v: VertexId) -> Vec<Into> {
         let Some(vx) = self.body.vertex(v) else {
             return Vec::new();
         };
@@ -42,9 +66,14 @@ impl Work<'_, '_> {
                 let ends = curve
                     .as_line()
                     .map(|l| [interval.min(), interval.max()].map(|t| l.point(t)))?;
-                [(a, b), (b, a)]
-                    .into_iter()
-                    .find_map(|(round, wall)| self.round_side(round, wall, (e.id(), ends)))
+                [(a, b), (b, a)].into_iter().find_map(|(round, wall)| {
+                    let way = self.round_side(round, wall, (e.id(), ends))?;
+                    Some(Into {
+                        edge: e.id(),
+                        wall,
+                        way,
+                    })
+                })
             })
             .collect()
     }
@@ -54,7 +83,7 @@ impl Work<'_, '_> {
         &self,
         round: FaceId,
         wall: FaceId,
-        (edge, ends): (scx_brep::EdgeId, [Point3; 2]),
+        (edge, ends): (EdgeId, [Point3; 2]),
     ) -> Option<Vec3> {
         let after = self.new.get(&wall).and_then(plane)?.1.normalized()?;
         let before = plane(self.body.face(wall)?.surface())?.1.normalized()?;
@@ -84,9 +113,6 @@ impl Work<'_, '_> {
         let into = (j.get(1, 0)? * -along.y + j.get(0, 1)? * along.x) * left;
         let along = (ends[1] - ends[0]).normalized()?;
         let into = (into - *along * into.dot(*along)).normalized()?;
-        // Tangent there: the plane holds the direction round the round. One that turns from it by
-        // `a` meets the section again `2 bend sin a` on; half of that is what
-        // [`super::continues_circle_cut`] holds to the same tolerance.
-        (into.dot(*before).abs() * bend <= self.tol).then_some(*into)
+        touches(bend, into.dot(*before), self.tol).then_some(*into)
     }
 }
