@@ -22,8 +22,11 @@
 //!
 //! Why the faces round it: a post sunk 8e-5 into the plate has its bottom as far from the plate's
 //! top, but its sides pass through that top, within the record of the rim, and the two do meet
-//! there. That pair is read as before, and so is one where nothing is proved. Distances are read
-//! off enclosures, never samples ([`span`]).
+//! there. That pair is read as before, and so is one where nothing is proved. Both faces
+//! are held to it alike: each is enclosed along the plane's normal over what it covers in uv, every
+//! rounding counted ([`Heights`]), never sampled and never taken to lie on the plane it was drawn
+//! or read as. So a plane whose frame starts far off, where its own points round by more than the
+//! gap, is told from nothing, and a net is read past its knots as it goes on there.
 //!
 //! Why a sheet within the records' reach: a block turned against `g` that only comes near it at a
 //! loose corner has none, and whether that corner is `g`'s is for the merge to say (#24029): it
@@ -34,11 +37,15 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use scx_brep::{Face, FaceId};
+use scx_brep::{Face, FaceId, UseGeom};
+use scx_curve::Curve2;
 use scx_num::budget::{Budget, Stop};
+use scx_num::extent2d::Extent2d;
+use scx_num::interval::Ivl;
 use scx_num::vector2d::Point2;
-use scx_num::vector3d::{Point3, Vec3};
-use scx_surface::{Plane, Surface};
+use scx_num::vector3d::Vec3;
+use scx_nurbs_surface::ParamAxis;
+use scx_surface::Surface;
 
 use crate::contact::{Parts, Touched, walls_at};
 use crate::error::BooleanError;
@@ -53,8 +60,8 @@ impl Clear {
     /// Reads the pairs of `pairs` of which a face has a vertex or an edge recorded past the face's
     /// own accuracy; at any other a contact is within that already.
     ///
-    /// perf: a look at each pair's parts; for a pair with such a record and a plane face, a closed
-    /// form per face round the other.
+    /// perf: a look at each pair's parts; for a pair with such a record and a plane face, one
+    /// enclosure of each face round the other along its normal, kept for the operation.
     ///
     /// # Errors
     ///
@@ -69,6 +76,8 @@ impl Clear {
     ) -> Result<Self, BooleanError> {
         let mut out = BTreeSet::new();
         let mut round: BTreeMap<(Side, FaceId), Vec<FaceId>> = BTreeMap::new();
+        let mut normals: BTreeMap<(Side, FaceId), Option<Vec3>> = BTreeMap::new();
+        let mut heights = Heights::new(ops);
         for &(fa, fb) in pairs {
             let (Some(pa), Some(pb)) = (touched.parts(Side::A, fa), touched.parts(Side::B, fb))
             else {
@@ -78,29 +87,24 @@ impl Clear {
                 continue;
             }
             stop.check()?;
+            // every record of the two, as stage 2 asks for their contacts
+            let widest = |parts: &Parts| parts.accuracy_by(|_, _| Ok(true));
+            let reach = ops.coincidence(widest(pa)?, widest(pb)?);
             for (side, f, parts, g) in [(Side::A, fa, pa, fb), (Side::B, fb, pb, fa)] {
-                let Some(theirs) = ops.of(side.other()).face(g) else {
-                    continue;
+                let on = (side.other(), g);
+                let n = if let Some(&n) = normals.get(&on) {
+                    n
+                } else {
+                    let n = normal(ops, on, readings, budget, stop)?;
+                    *normals.entry(on).or_insert(n)
                 };
-                let Some((plane, off)) = plane(ops, side.other(), theirs, readings, budget, stop)?
-                else {
+                let Some(n) = n else {
                     continue;
                 };
                 let star = round
                     .entry((side, f))
                     .or_insert_with(|| star(ops, side, f, parts));
-                if !beyond(ops, side, star, theirs, &plane, off) {
-                    continue;
-                }
-                // every record of the two, as stage 2 asks for their contacts
-                let widest = |parts: &Parts| parts.accuracy_by(|_, _| Ok(true));
-                let reach = ops.coincidence(widest(pa)?, widest(pb)?);
-                let (o, n) = (plane.frame().origin(), plane.frame().z().as_vec());
-                let sheet = |&h: &FaceId| {
-                    let heights = ops.of(side).face(h).and_then(|h| span(h, o, n));
-                    heights.is_some_and(|h| h.iter().all(|h| h.abs() <= reach + off))
-                };
-                if star.iter().any(sheet) {
+                if heights.clear(side, star, on, n, reach) {
                     out.insert((fa, fb));
                     break;
                 }
@@ -131,22 +135,24 @@ impl Clear {
     }
 }
 
-/// The plane `face` lies in and how far off it the face may be, in mm: its own, or the one its
-/// net is read as.
-fn plane(
+/// The normal of the plane the face `on` lies in, or is read as; only a direction to measure
+/// along: nothing is taken from the plane itself.
+pub(crate) fn normal(
     ops: Operands<'_>,
-    side: Side,
-    face: Face<'_>,
+    on: (Side, FaceId),
     readings: &mut Readings,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Option<(Plane, f64)>, BooleanError> {
+) -> Result<Option<Vec3>, BooleanError> {
+    let Some(face) = ops.of(on.0).face(on.1) else {
+        return Ok(None);
+    };
     if let Surface::Plane(p) = face.surface() {
-        return Ok(Some((*p, 0.0)));
+        return Ok(Some(p.frame().z().as_vec()));
     }
-    let read = readings.of(ops, side, face, budget, stop)?;
+    let read = readings.of(ops, on.0, face, budget, stop)?;
     Ok(read.and_then(|r| match r.surface() {
-        Surface::Plane(p) => Some((*p, r.gap)),
+        Surface::Plane(p) => Some(p.frame().z().as_vec()),
         _ => None,
     }))
 }
@@ -161,111 +167,128 @@ fn star(ops: Operands<'_>, side: Side, f: FaceId, parts: &Parts) -> Vec<FaceId> 
     faces
 }
 
-/// Whether each of `side`'s faces `star` is proved farther from `plane`, which `theirs` is within
-/// `off` of, than its own accuracy and `theirs`' reach, all on one side of it.
-fn beyond(
-    ops: Operands<'_>,
-    side: Side,
-    star: &[FaceId],
-    theirs: Face<'_>,
-    plane: &Plane,
-    off: f64,
-) -> bool {
-    let (o, n) = (plane.frame().origin(), plane.frame().z().as_vec());
-    let (mut above, mut below) = (true, true);
-    for &f in star {
-        let Some(face) = ops.of(side).face(f) else {
-            return false;
-        };
-        // the coincidence holds the rounding of heights read at the operation's size
-        let band = ops.coincidence(face.accuracy(), theirs.accuracy()) + off;
-        let Some([lo, hi]) = span(face, o, n) else {
-            return false;
-        };
-        above &= lo > band;
-        below &= hi < -band;
-        if !above && !below {
-            return false;
-        }
-    }
-    above || below
+/// The faces' heights along the normals of the planes they are held against, each read once.
+struct Heights<'a> {
+    ops: Operands<'a>,
+    /// A face's height ([`height`]) along the normal of the plane face named second.
+    read: BTreeMap<[(Side, FaceId); 2], Option<Ivl>>,
 }
 
-/// The heights `face` keeps between over the plane through `o` square to the unit `n`:
-/// - of a plane face, its rim's, read at its feet on the plane ([`crate::guard::plane_heights`]),
-///   or its uv box's corners' where the rim is not of lines and arcs: the height is affine there;
-/// - of a cylinder or a cone, its whole turn's between the ends of its uv box: on a ruling the
-///   height is affine, and round a circle of radius `r` it swings by `r` times the sine between
-///   the axis and `n`;
-/// - of a ball or a torus, the whole surface's;
-/// - of a net with positive weights, its points': the net lies in their hull.
-///
-/// `None` for any other face, or one with no box.
-fn span(face: Face<'_>, o: Point3, n: Vec3) -> Option<[f64; 2]> {
-    let height = |p: Point3| (p - o).dot(n);
-    let hull = |points: &mut dyn Iterator<Item = f64>| {
-        points.fold([f64::INFINITY, f64::NEG_INFINITY], |[lo, hi], h| {
-            [lo.min(h), hi.max(h)]
-        })
-    };
-    // a turned part: its heights along the axis, each with the radius there
-    let turned = |axis: Vec3, ends: [(Point3, f64); 2]| {
-        let sine = axis.cross(n).length();
-        let swings = ends.map(|(c, r)| (height(c), r.abs() * sine));
-        hull(&mut swings.into_iter().flat_map(|(h, s)| [h - s, h + s]))
-    };
-    let found = match face.surface() {
-        Surface::Plane(p) => {
-            let edges = crate::guard::face_edges(face);
-            if let Some(h) = crate::guard::plane_heights(o, n, Some(p), edges) {
-                [h.lo, h.hi]
-            } else {
-                let b = face.uv_box()?;
-                let (l, h) = (b.min(), b.max());
-                let corners = [(l.x, l.y), (h.x, l.y), (h.x, h.y), (l.x, h.y)];
-                hull(
-                    &mut corners
-                        .into_iter()
-                        .map(|(u, v)| height(p.point(Point2::new(u, v)))),
-                )
+impl<'a> Heights<'a> {
+    const fn new(ops: Operands<'a>) -> Self {
+        let read = BTreeMap::new();
+        Self { ops, read }
+    }
+
+    fn of(&mut self, face: (Side, FaceId), on: (Side, FaceId), n: Vec3) -> Option<Ivl> {
+        let ops = self.ops;
+        *self
+            .read
+            .entry([face, on])
+            .or_insert_with(|| height(ops.of(face.0).face(face.1)?, n))
+    }
+
+    /// Whether each of `side`'s faces `star` is proved farther from the face `on`, whose plane has
+    /// the normal `n`, than their own accuracies reach, all on one side of it, one of them wholly
+    /// within `reach` of it.
+    fn clear(
+        &mut self,
+        side: Side,
+        star: &[FaceId],
+        on: (Side, FaceId),
+        n: Vec3,
+        reach: f64,
+    ) -> bool {
+        // the unit normal's own rounding: what is apart by `d` along it is `d` over its length
+        const UNIT: f64 = 1.0 - 8.0 * f64::EPSILON;
+        let (Some(theirs), Some(level)) = (self.ops.of(on.0).face(on.1), self.of(on, on, n)) else {
+            return false;
+        };
+        let (mut above, mut below, mut sheet) = (true, true, false);
+        for &f in star {
+            let (Some(face), Some(h)) = (self.ops.of(side).face(f), self.of((side, f), on, n))
+            else {
+                return false;
+            };
+            let off = h - level;
+            let band = self.ops.coincidence(face.accuracy(), theirs.accuracy());
+            above &= off.lo * UNIT > band;
+            below &= -off.hi * UNIT > band;
+            if !above && !below {
+                return false;
             }
+            sheet |= off.mag() <= reach;
         }
-        Surface::Cylinder(c) => {
-            let (b, z) = (face.uv_box()?, c.frame().z().as_vec());
-            let end = |v: f64| (c.frame().origin() + z * v, c.radius().mm());
-            turned(z, [end(b.min().y), end(b.max().y)])
-        }
-        Surface::Cone(c) => {
-            let (b, z) = (face.uv_box()?, c.frame().z().as_vec());
-            let end = |v: f64| (c.frame().origin() + z * v, c.radius().mm() + c.slope() * v);
-            turned(z, [end(b.min().y), end(b.max().y)])
-        }
-        Surface::Sphere(s) => {
-            let (h, r) = (height(s.frame().origin()), s.radius().mm());
-            [h - r, h + r]
-        }
-        Surface::Torus(t) => {
-            let sine = t.frame().z().as_vec().cross(n).length();
-            let h = height(t.frame().origin());
-            let r = t.major().mm() * sine + t.minor().mm();
-            [h - r, h + r]
-        }
-        Surface::Nurbs(s) => {
-            if !s
-                .weights()
-                .is_none_or(|w| w.points().iter().all(|&w| w > 0.0))
-            {
-                return None;
-            }
-            hull(
-                &mut s
-                    .points()
-                    .points()
-                    .iter()
-                    .map(|&[x, y, z]| height(Point3::new(x, y, z))),
-            )
-        }
-        _ => return None,
-    };
-    found.iter().all(|h| h.is_finite()).then_some(found)
+        sheet && (above || below)
+    }
 }
+
+/// An enclosure of `n . p` over the points `p` of `face`, rounded outward:
+/// - on a plane, where it is affine in uv, the hull of its loops' ([`rim_height`]);
+/// - on a net over its knots, that of the control points of the pieces the face meets, with their
+///   rounding ([`scx_nurbs_surface::NurbsSurface::visit_hulls_over`]);
+/// - on any other surface, and on a net the face passes the knots of, the surface's own range over
+///   the face's uv box, what it goes on as past them included ([`Surface::range_along`]).
+///
+/// `None` where the face has no uv box or the surface no enclosure over it.
+pub(crate) fn height(face: Face<'_>, n: Vec3) -> Option<Ivl> {
+    let over = face.uv_cover()?;
+    let read = match face.surface() {
+        Surface::Plane(_) => rim_height(face, n)?,
+        surface => height_over(surface, &over, n)?,
+    };
+    read.is_finite().then_some(read)
+}
+
+/// [`height`] of the part of `surface` over `over`.
+fn height_over(surface: &Surface, over: &Extent2d, n: Vec3) -> Option<Ivl> {
+    if let Surface::Nurbs(net) = surface {
+        let d = net.domain();
+        // a net repeats its pieces along a direction it has a period in
+        let u = net.period(ParamAxis::U).is_some()
+            || d.x_min() <= over.x_min() && over.x_max() <= d.x_max();
+        let v = net.period(ParamAxis::V).is_some()
+            || d.y_min() <= over.y_min() && over.y_max() <= d.y_max();
+        let mut held: Option<Ivl> = None;
+        let whole = (u && v).then(|| {
+            net.visit_hulls_over(over, |hull| {
+                let h = hull.range_along(n);
+                held = Some(held.map_or(h, |x| x.hull(h)));
+                Some(())
+            })
+        });
+        if whole.flatten().is_some() && held.is_some() {
+            return held;
+        }
+    }
+    surface.range_along(n, *over)
+}
+
+/// [`height`] of a plane face from its loops: a straight pcurve's at its ends, any other's over
+/// the box of its enclosure.
+fn rim_height(face: Face<'_>, n: Vec3) -> Option<Ivl> {
+    let at = |p: Point2<Ivl>| {
+        let over = Extent2d::from_bounds(p.x.lo, p.y.lo, p.x.hi, p.y.hi)?;
+        face.surface().range_along(n, over)
+    };
+    let mut held: Option<Ivl> = None;
+    for u in face.uses() {
+        let h = match u.geom() {
+            UseGeom::Point(p) => at(Point2::new(Ivl::from(p.x), Ivl::from(p.y)))?,
+            UseGeom::Pcurve { curve, interval } => {
+                let (s, e) = (interval.min(), interval.max());
+                if matches!(curve, Curve2::Line(_)) {
+                    let end = |t: f64| at(curve.point_over(Ivl::from(t)));
+                    end(s)?.hull(end(e)?)
+                } else {
+                    at(curve.enclose_over(s, e))?
+                }
+            }
+        };
+        held = Some(held.map_or(h, |x| x.hull(h)));
+    }
+    held
+}
+
+#[cfg(test)]
+mod tests;

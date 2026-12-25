@@ -162529,7 +162529,8 @@ wide enough to swallow the bore's mouth (from 0.602 / sin 20 = 1.760 on), asked 
 - **The rule** (`scx-boolean` `clear.rs`, `Clear`). Where either face of a pair has a vertex or an edge recorded past the face's own accuracy,
   a face is clear of a plane face if all of it, and all of every face at its rim, is proved farther from that plane than the faces' own
   accuracies reach, on one side of it, and one of those faces is wholly within the records' reach. No vertex or edge of the one then touches one of the other, and stage 4 reads the pair at the
-  faces' own accuracies. Distances are enclosures: a face's rim, an analytic surface's extent, a net's hull. A pair not proved is read as before.
+  faces' own accuracies. Both faces are enclosed along the plane's normal over what they cover in uv,
+  every rounding counted: a net past its knots as it goes on there, and the plane's own face too, so a frame that starts far off proves nothing. A pair not proved is read as before.
 - **Why a face within the records' reach.** Without that condition a turned block's corner beside a loose corner (#24029, PF1770, PF7494) no longer merged: six tests
   of `pf48_49`, `reach_cap` and `loose_corner_side` failed. Such a block stands at an angle and has no face that close.
 - **Either order.** The rule asks both faces of the pair and holds if either is clear, so it cannot tell which operand came first.
@@ -162542,5 +162543,5 @@ wide enough to swallow the bore's mouth (from 0.602 / sin 20 = 1.760 on), asked 
   The union is right, but for the NURBS twins with only their vertices loose: those give two overlapping lumps and say nothing, as they did
   before. The common part is refused `ThinnerThanResolution`, and the plate less the post keeps no pocket and states 8.0e-3.
   A plug a hair off the wall of its hole, its rims loose, is refused `NonManifold`: the rule needs a plane.
-- Tests: `loose_rims_apart` (7), `removed_features::a_gap_past_the_resolution_is_not_closed_at_a_corners_own_record`. sampled: none. retries: none.
-  slow-downs: for a pair with such a record and a plane face, one closed form per face round the other. pin-shape: none.
+- Tests: `clear` (2: a net's heights past its knots, a plane whose frame starts 2^35 off), `loose_rims_apart` (7), `removed_features::a_gap_past_the_resolution_is_not_closed_at_a_corners_own_record`. sampled: none. retries: none.
+  slow-downs: for a pair with such a record and a plane face, one enclosure of each face round the other. pin-shape: none.
