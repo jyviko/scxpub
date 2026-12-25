@@ -164688,3 +164688,39 @@ blend, read with the body on one side. Test: `direct::meet::a_chamfer_with_both_
 PR #398's third layer, which is not on this base; with both together, flats at 9 and 8 moved by 0.2 either way give the volume of the part
 made there afresh. Still open on that PR: a flat moved out from 7 or nearer, where the chamfer first reaches the wall beside the post's side
 round, gets the far end's small round there too (1.5e-4 of volume too little).
+### PF8829 as built (2026-12-25): the whole rim of a loft, its truth and its cost
+
+- Case: a loft from a square of 40 (z 0) to a circle of radius 10 (z 40), its whole top circle chamfered; a loft from a
+  circle of radius 20 to a hexagon of corner radius 10, 30 high, its whole foot circle chamfered. After PF1992 (the
+  distance held along both walls at every station) these cost 2 to 30 times what they did.
+- Truth first: the volumes PF1992 changed on the square loft are right, by an integral outside the kernel (the
+  distance along both faces in every plane square to the edge, the wedge run on past the edge's end). Left of the
+  loft's 35080.725116: 35037.221770 with a crease at 1.568, 35061.545658 with a bottom edge at 1, 34778.38211 to
+  34778.38223 with one at 4 (the wall's run past its corner, as an arc or straight, moves it), 35009.905060 with the
+  top circle at 1.568 and 35073.340607 at 0.5. Of the hexagon loft's 20889.030226: 20874.430588 with the foot at 0.5.
+- Cause, one for both: the mitre of neighbouring chamfers (`turn::net_mitre`) went to the general intersector, 94% and
+  78% of the operation. The rim is smooth at a crease and the crease lies in the plane square to it, so both chamfers
+  end on one section there: their nets share a whole ruling, and at its foot on the cap their tangent planes are one.
+  The survey proved that ruling's crossing with every knot line beside it.
+- Cure: PF8080's rule (`turn::one_rail`), which marches such a mitre. No second rule is added: one that took the
+  shared section's chord as the rib was built, measured the same and was dropped.
+- Costs (user instructions, release, operation and loft; round 42 is b5333a66c7, before f61b022f77, now a7fa053c36):
+
+  | case | round 42 | before | now | pin d917cbe37f |
+  |---|---|---|---|---|
+  | top circle 0.5, Sample | 3.0 G | 86.9 G | 5.1 G | 60.9 G |
+  | top circle 0.5, Prove | 8.1 G | 87.8 G | 6.2 G | |
+  | top circle 1.568, Sample | 2.7 G | 58.1 G | 4.7 G | 116.0 G |
+  | top circle 1.568, Prove | 16.5 G | 59.0 G | 5.6 G | |
+  | hexagon loft's foot 0.5, Sample | 11.0 G | 26.8 G | 6.0 G | 50.8 G |
+  | hexagon loft's foot 0.5, Prove | 19.9 G | 29.7 G | 8.8 G | |
+
+- Not changed (PF8873): a chamfer of one edge still costs 2 to 10 times round 42 (Sample: an arc 0.51 to 1.48 G, a
+  bottom edge at 1 0.34 to 1.83 G, a crease 0.36 to 3.78 G). There each station walks both walls for the held distance
+  (`station::held_lengths`, `section_arc`). The pin takes 13.5 G, 4.5 G and 1.1 G; its one-offset body is another one.
+- Test: `sc_kernel_chamfers::a_loft_s_whole_rim_is_chamfered_at_its_integral_and_within_its_work`, both proof modes:
+  volumes against the integrals, and the operation's own count of work under a limit: 50000 and 100000, where it
+  takes 11201 and 28260 now and took 2501480 and 703025 before.
+- Open (PF8901): the hexagon loft's foot under Prove at 0.1 and below (0.02, 0.05, 0.08, 0.1 tried) is refused
+  (`Untraced`), as at 0.05 and 0.1 before PF8080; it builds from 0.12 on, and under Sample at every size tried.
+- sampled: none. retries: none. slow-downs: none. splits: none.
