@@ -31,9 +31,9 @@ use scx_surface::{Cone, Cylinder, Plane, Sphere, Surface, Torus};
 use super::Held;
 use super::flat::Flat;
 use super::{
-    Band, Distances, Plan, RING_PIECES, Stretch, Tube, anchored, arc_between, keeps_out,
-    misses_boxes, nearest_run, net_apart, net_keeps_off, on_seam, only_joints, outside_trim,
-    planning, surface_pieces, within,
+    Band, Distances, Plan, RING_PIECES, Stretch, Tube, anchored, arc_between, held_toward,
+    keeps_out, misses_boxes, nearest_run, net_apart, net_keeps_off, on_seam, only_joints,
+    outside_trim, planning, surface_pieces, within,
 };
 use crate::error::{LocalDefect, LocalError};
 
@@ -2198,5 +2198,36 @@ fn a_cut_is_on_a_balls_seam_only_at_the_start_of_its_turn() {
     for (turn, want) in [(0.0, true), (1e-3, false), (0.5, false), (1.0, true)] {
         let uv = Point2::new(base + turn * period, 0.1);
         assert_eq!(on_seam(&ball, uv, ball.point(uv), 1e-6), want, "{turn}");
+    }
+}
+
+/// A piece far along a bore is boxed about the bore's own axis (1290H on row PF7689): a point of the
+/// cylinder is never shown clear of it, however far out, the cylinder where it was made, moved or
+/// tilted; one a radius off it is.
+#[test]
+fn a_point_of_a_far_cylinder_is_not_shown_clear_of_it() {
+    let zs = [Vec3::new(0.6, 0.8, 0.0), Vec3::new(1.0, 2.0, 3.0), Vec3::Z];
+    let origins = [Point3::ORIGIN, Point3::new(3e5, -2e5, 1e5)];
+    for (z, o) in zs.iter().flat_map(|z| origins.map(|o| (*z, o))) {
+        for (hint, h) in [
+            (Vec3::new(0.8, -0.6, 0.0), 1e6),
+            (Vec3::new(0.3, 0.5, -0.7), -7.3e5),
+            (Vec3::new(-0.2, 0.1, 0.9), 12.0),
+        ] {
+            let f = Frame::new(o, z, hint).unwrap();
+            let c = Surface::Cylinder(Cylinder::new(f, mm(1.0), Sense::Forward).unwrap());
+            for turn in 0..16 {
+                let a = f64::from(turn) * 0.4;
+                let out = f.x().as_vec() * fmath::cos(a) + f.y().as_vec() * fmath::sin(a);
+                let clear = |r: f64| {
+                    let p = o + f.z().as_vec() * h + out * r;
+                    let held = held_toward(&f, p).unwrap();
+                    let b = held.hull([p]).unwrap().expanded(1e-5).unwrap();
+                    misses_boxes(&c, held, &[b], 2e-5)
+                };
+                assert!(!clear(1.0), "{z:?} {o:?} {h} turn {turn}");
+                assert!(clear(2.0), "{z:?} {o:?} {h} turn {turn}");
+            }
+        }
     }
 }

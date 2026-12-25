@@ -1559,24 +1559,7 @@ fn plan(
         let (zones, gaps) = if added.fine {
             (added.parts.clone(), boxes.clone())
         } else if added.split {
-            let mut zones: Vec<Extent3d> = Vec::new();
-            for b in &boxes {
-                zones.push(*b);
-                zones.extend(
-                    added
-                        .parts
-                        .iter()
-                        .filter(|p| !p.are_disjoint(b, 0.0))
-                        .map(|p| b.union(*p)),
-                );
-            }
-            zones.extend(
-                added
-                    .parts
-                    .iter()
-                    .filter(|p| boxes.iter().all(|b| p.are_disjoint(b, 0.0))),
-            );
-            (zones, boxes)
+            (zones_of(&boxes, &added.parts), boxes)
         } else {
             (vec![hull], vec![gap])
         };
@@ -1728,6 +1711,18 @@ fn plan(
         // side of either is clear (a bend's inside round, its outside one deleted; PF7800).
         if !faces.iter().any(|f| plan.opened.contains(f)) {
             let clear = chord::clear_of_rounds(body, &near, &faces, held, zone, work.tol);
+            near.retain(|f| !clear.contains(f));
+            meets.retain(|f| !clear.contains(f));
+        }
+        // A band round a corner of a bored body boxes in the corner's inside, and the bore with it:
+        // read again square to the way from the bore to the band (PF7689).
+        if split {
+            let mut clear = BTreeSet::new();
+            for &f in &near {
+                if outside_bore(work, f, &faces, &gaps, &added)? {
+                    clear.insert(f);
+                }
+            }
             near.retain(|f| !clear.contains(f));
             meets.retain(|f| !clear.contains(f));
         }
@@ -2452,6 +2447,90 @@ fn filled_clear(
         Surface::Nurbs(net) => net_off_tube(work, face, net, &faces),
         _ => Ok(false),
     }
+}
+
+/// The boxes a band's heal is held to: each deleted face's box (`boxes`), alone and with each part
+/// the closure adds that meets it, and the parts that meet none.
+fn zones_of(boxes: &[Extent3d], parts: &[Extent3d]) -> Vec<Extent3d> {
+    let mut zones = Vec::new();
+    for b in boxes {
+        zones.push(*b);
+        let met = parts.iter().filter(|p| !p.are_disjoint(b, 0.0));
+        zones.extend(met.map(|p| b.union(*p)));
+    }
+    let alone = |p: &&Extent3d| boxes.iter().all(|b| p.are_disjoint(b, 0.0));
+    zones.extend(parts.iter().filter(alone));
+    zones
+}
+
+/// The frame about `axis`'s z axis with its x axis on the way to `p`, both cross axes made again
+/// square to z ([`Frame::new`]): the way less its part along z keeps some of it by rounding, which far
+/// along the axis moves a box off its place by more than its clearance (1290H). `None` for a point on
+/// the axis.
+fn held_toward(axis: &Frame, p: Point3) -> Option<Held> {
+    let f = Frame::new(axis.origin(), axis.z().as_vec(), p - axis.origin())?;
+    Some(Held::along(
+        [f.x(), f.y(), f.z()].map(scx_num::math::UnitVec3::as_vec),
+    ))
+}
+
+/// Whether the band's heal over the deleted `faces` (their boxes `boxes`), adding `added`, lies
+/// strictly outside the cylinder face `f` is on. The heal is held to the pieces the gate holds it to
+/// ([`zones_of`]): each deleted face, alone and with each part the closure adds that meets it, and the
+/// parts that meet none. Here each piece is boxed again in the frame about the cylinder's axis with
+/// one axis on the way to the piece's own middle, and kept out of by the cylinder ([`misses_boxes`]).
+/// In one frame for all, the box of a band that turns a corner holds the corner's inside, where a bore
+/// may stand near no part of the band (the rounds of a bored square tower cut to a ball: PF7689).
+/// `false` for any other surface, and for a piece about the axis.
+///
+/// perf: each piece of the band boxed once more, for each such face the gate is about to name.
+fn outside_bore(
+    work: &Work<'_, '_>,
+    f: FaceId,
+    faces: &[FaceId],
+    boxes: &[Extent3d],
+    added: &Reach,
+) -> Result<bool, LocalError> {
+    let body = work.body;
+    let face = body.face(f).ok_or_else(|| absent(f.into()))?;
+    let Surface::Cylinder(bore) = face.surface() else {
+        return Ok(false);
+    };
+    // (a piece with a loop left open has no deleted face's box)
+    if added.drawn.is_empty()
+        || added.drawn.len() != added.parts.len()
+        || boxes.len() != faces.len()
+    {
+        return Ok(false);
+    }
+    let toward = |b: &Extent3d| held_toward(bore.frame(), work.held.world(b.mid()));
+    let boxed = |held: Held, d: &Drawn| match d {
+        Drawn::Point(p) => held.hull([*p]).ok_or_else(|| LocalDefect::NoBox.into()),
+        Drawn::Run(c, lo, hi) => held.curve(c, *lo, *hi),
+    };
+    let parts = || added.parts.iter().zip(&added.drawn);
+    let clear = |held: Held, b: Extent3d| misses_boxes(face.surface(), held, &[b], work.tol);
+    for (&g, b) in faces.iter().zip(boxes) {
+        let Some(held) = toward(b) else {
+            return Ok(false);
+        };
+        let mut piece = gap_box(body, held, g)?;
+        for (_, d) in parts().filter(|(p, _)| !p.are_disjoint(b, 0.0)) {
+            piece = piece.union(boxed(held, d)?);
+        }
+        if !clear(held, piece) {
+            return Ok(false);
+        }
+    }
+    for (p, d) in parts().filter(|(p, _)| boxes.iter().all(|b| p.are_disjoint(b, 0.0))) {
+        let Some(held) = toward(p) else {
+            return Ok(false);
+        };
+        if !clear(held, boxed(held, d)?) {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 /// Whether every face of `faces` (each with its box's corners) lies strictly within `reach`
@@ -3619,6 +3698,18 @@ struct Reach {
     /// Where the heal is flat, the points the gap closes to: all it adds or takes off lies in
     /// the hull of the deleted faces' edges and these ([`plane_apart`]). Empty otherwise.
     tips: Vec<Point3>,
+    /// What a band's `parts` are the boxes of, one for each, in their order ([`band`]), for a
+    /// reading of them in other frames ([`outside_bore`]). Empty otherwise.
+    drawn: Vec<Drawn>,
+}
+
+/// The boxes of what a band adds ([`Reach::parts`]) and what each is the box of ([`Reach::drawn`]).
+type Boxed = (Vec<Extent3d>, Vec<Drawn>);
+
+/// A point, or a run of a curve, a closure adds ([`Reach::drawn`]).
+enum Drawn {
+    Point(Point3),
+    Run(Curve, f64, f64),
 }
 
 impl Reach {
@@ -3631,6 +3722,7 @@ impl Reach {
             pieces: Vec::new(),
             band: None,
             tips: Vec::new(),
+            drawn: Vec::new(),
         }
     }
 
@@ -3644,6 +3736,7 @@ impl Reach {
             pieces: Vec::new(),
             band: None,
             tips: Vec::new(),
+            drawn: Vec::new(),
         }
     }
 }
@@ -4681,7 +4774,7 @@ fn banded(
     old: LocalError,
 ) -> Result<Reach, LocalError> {
     match band(work, faces, cycles, reach, plan) {
-        Ok(Some(parts)) => Ok(Reach {
+        Ok(Some((parts, drawn))) => Ok(Reach {
             parts,
             split: true,
             fine: false,
@@ -4689,6 +4782,7 @@ fn banded(
             pieces: Vec::new(),
             band: None,
             tips: Vec::new(),
+            drawn,
         }),
         Err(
             e @ LocalError::Refused(LocalRefusal::Delete(DeleteRefusal::InsufficientReach {
@@ -5054,6 +5148,7 @@ fn ring_added(
             pieces: Vec::new(),
             band,
             tips: Vec::new(),
+            drawn: Vec::new(),
         });
     }
     let mut patch = work.held.curve(curve, ivl.min(), ivl.max())?;
@@ -7689,7 +7784,7 @@ fn band(
     cycles: &[Vec<Bound>],
     reach: &BTreeMap<FaceId, Length>,
     plan: &mut Plan,
-) -> Result<Option<Vec<Extent3d>>, LocalError> {
+) -> Result<Option<Boxed>, LocalError> {
     let body = work.body;
     let found = match cycles {
         [c0, c1] => {
@@ -7788,13 +7883,20 @@ fn band(
         }
     }
     let mut parts = Vec::new();
+    let mut drawn = Vec::new();
     for (v, p) in &found.places {
-        parts.extend(work.held.hull([*p]));
+        if let Some(b) = work.held.hull([*p]) {
+            parts.push(b);
+            drawn.push(Drawn::Point(*p));
+        }
         plan.points.insert(*v, *p);
     }
     plan.merges
         .extend(found.merges.iter().map(|(a, b)| (*a, *b)));
-    parts.extend(grown.into_iter().map(|(.., b)| b));
+    for (_, curve, lo, hi, b) in grown {
+        parts.push(b);
+        drawn.push(Drawn::Run(curve, lo, hi));
+    }
     plan.spokes.extend(found.spokes);
     for (face, bounds) in found.out.iter().chain([&found.cap]) {
         plan.touched.insert(*face);
@@ -7812,6 +7914,7 @@ fn band(
     let mut made = Vec::with_capacity(found.sides.len());
     for (b0, curve, ivl, ends) in found.sides {
         parts.push(work.held.curve(&curve, ivl.min(), ivl.max())?);
+        drawn.push(Drawn::Run(curve.clone(), ivl.min(), ivl.max()));
         let idx = plan.edges.len();
         plan.edges.push((curve, ivl, ends));
         plan.edits
@@ -7832,7 +7935,7 @@ fn band(
             .or_default()
             .push((Ins::New(idx), Sense::Reversed));
     }
-    Ok(Some(parts))
+    Ok(Some((parts, drawn)))
 }
 
 /// One band closure of `runs` (with `cap` the cap's cycle, closed; else `runs[0]` is the cap

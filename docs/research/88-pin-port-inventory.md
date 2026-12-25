@@ -164147,10 +164147,20 @@ sampled: none new; on nets the meets of walls and floor owe what they owed (`Mar
 - Bores by their distance from the waists, no ball: 0.01 inside builds, 20919.191847 (by integral 20919.1944); 5e-7 inside, touching and
   0.001 across are refused (`TopologyChanges`, `NonManifold`, `ClosedTraced`).
 - **Under Sample** the rounded tower is 1.2e-2 under the integral. The lab's `ball_rounds`, `bot_shell` and `bore_ball` match the pin.
-- **Not done.** Bore, ball and rounds together (the lab's `bore_ball_rounds`) are refused under both modes: `MeetsOtherFaces` on the bore.
-  The bore is filled first, and its fill is shown clear of balls, cylinders, cones and nets, not of a blend face; that this is the only cause is
-  read from the code, not tried. The lab's case left one short ball edge unrounded, parted from its neighbour by the ball's seam; it is
-  picked now.
+- **Bore, ball and rounds together** (12-25; the acid test's own stage 5) had two refusals, one behind the other. Neither was the
+  bore's fill, as read here before.
+  - `MeetsOtherFaces` on the bore came from taking the rounds off: the deletion's gate boxes a band of rounds in one frame, and a band that
+    turns the tower's corner has the corner's inside, the bore with it, in its box. For a cylinder about to be named so, each piece of the
+    band is boxed again square to its own way from the cylinder's axis (`outside_bore`). That box's cross axes are made again square to
+    the axis (`held_toward`): a way less its part along the axis keeps some of it, which 1e6 mm out moved a box 4.7e-5 off its place.
+  - `TopologyChanges` came next: with the rounds off, the grown bore breaks out through the sunk walls. The feature split makes such a
+    cavity, but a source with rounds taken off was never asked for it. It is now, chosen before any offset where a point of a wall, sunk, is
+    found within the grown bore (`features::breaks_out`). Only a plain bore is asked, run through or to one flat floor, with no face of
+    its feature open: a pin standing in a blind bore is inside the grown radius too, and is no wall broken through. The split's identity holds for any body, so a found point only picks the route.
+  - Cavity of the rounded body against the sharp body's, 40 bodies (twisted and square, bores 10 to 19.9, rounds 0.5 and 1, walls 0.5 to 1.5): square posts
+    agree with their section's integral to 3e-6, towers with the sharp tower's own shell to 1e-9. 2 are refused, both where the grown
+    bore just touches the sunk wall (`WallsTouch`). Rounds of 2 on the post are refused as before (`MixedLoops`).
+- The lab's case left one short ball edge unrounded, parted from its neighbour by the ball's seam; it is picked now.
 - Tests: `scx-offset/tests/acid_tower_shells.rs`, `scx-local/src/delete/tests.rs`. Sampled: none new. Retries: none.
 ## PF8521 as built (12-24): a setback corner beside a sharp edge bends one way
 

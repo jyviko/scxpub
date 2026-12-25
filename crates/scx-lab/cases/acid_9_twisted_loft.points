@@ -63,8 +63,7 @@ point bore_ball_nurbs
   equivalence required the exact NURBS twin is the same solid, so its shell is the same void
 
 point bore_ball_rounds
-  note Measured failure: scx refuses the shell, the pin builds it. The acid test's stage 5: bore, sphere and rounds, each of which builds without the other. Derived volume 20897.399, allowance 2 (the rounds' ends are left out).
-  row PF7689
+  note The acid test's stage 5: bore, sphere and rounds; scx refused it before PF7689. Derived volume 20897.399, allowance 2 (the rounds' ends are left out).
   mode sample
   param ball yes
   param bore yes
@@ -74,11 +73,10 @@ point bore_ball_rounds
   param top 0.0
   param wall 1.0
   pin {"area":42532.37289800683,"edges":151,"faces":56,"outcome":"valid","rank":4,"vertices":101,"volume":20896.480250213557}
-  expect known
-  scx {"area":null,"kind":"unsupported","name":"offset_local","node":6,"outcome":"offset_local","rank":0,"volume":null}
+  expect match
 
 point bore_ball_rounds_nurbs
-  note NURBS twin of bore_ball_rounds. With nurbs on: Both kernels refuse the shell. Of the body with nurbs off: Measured failure: scx refuses the shell, the pin builds it. The acid test's stage 5: bore, sphere and rounds, each of which builds without the other. Derived volume 20897.399, allowance 2 (the rounds' ends are left out).
+  note NURBS twin of bore_ball_rounds. With nurbs on: Both kernels refuse the shell. Of the body with nurbs off: The acid test's stage 5: bore, sphere and rounds; scx refused it before PF7689. Derived volume 20897.399, allowance 2 (the rounds' ends are left out).
   row PF7836
   mode sample
   param ball yes
@@ -91,6 +89,7 @@ point bore_ball_rounds_nurbs
   pin {"area":null,"kind":"pin","name":"OffsetRefused","node":6,"outcome":"OffsetRefused","rank":0,"volume":null}
   expect known
   scx {"area":null,"kind":"refused","name":"offset_wall_too_thin","node":6,"outcome":"offset_wall_too_thin","rank":0,"volume":null}
+  twin scx PF7836 verdict right=analytic
   twin pin PF7836 verdict right=analytic
   equivalence required the exact NURBS twin is the same solid, so its shell is the same void
 

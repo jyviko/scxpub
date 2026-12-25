@@ -789,6 +789,7 @@ pub(super) fn close(
         pieces: cut.into_iter().zip(piece_faces).collect(),
         band: None,
         tips: Vec::new(),
+        drawn: Vec::new(),
     }))
 }
 

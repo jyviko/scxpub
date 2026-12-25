@@ -11,8 +11,8 @@
 //   rounds  1 on every edge between the sphere and a wall (sixteen).
 //   shell   a wall of `wall` inside the faces, the top (z 100) open.
 //
-// Row PF7689 had two causes, the rounds and the bore. With either one the shell builds now; with
-// both it is refused still.
+// Row PF7689 had two causes, the rounds and the bore. Each alone,
+// and both together, the shell builds now.
 //
 // Truth: volumes after the shell (1), derived from the dimensions, no kernel in it: the void is
 // every point 1 or more inside each face that stays, by the distance to the twisted walls. Where
@@ -21,14 +21,14 @@
 //   loft + sphere                 16295.983 +- 0.1
 //   loft + sphere + rounds        16281.168 +- 2     (refused before PF7689: the rounds)
 //   loft + bore + sphere          20912.214 +- 0.1   (refused before PF7689: the bore)
-//   all                           20897.399 +- 2     (refused; the acid test's own stage 5)
+//   all                           20897.399 +- 2     (refused before PF7689; the acid test's own stage 5)
 //
 // Truth of the loft's own rounds, no shell: 144379.028330 less 39.285987 for r 1 at either end
 // (154.850911 for r 2): the ball's path along each twisted wall, and the wall's section less the
 // round's integrated over the height. The two ends are one shape, seen from either side. scx
 // shells the body with the lower one rounded (PF7689).
 
-describe("acid_9_twisted_loft", "Acid test 9: a square lofted to a turned square, bored, cut to a sphere, the sphere's edges rounded, shelled from the top. Fails today: ball with bore and rounds (PF7689); with rounds or bore and nurbs on (PF7836)");
+describe("acid_9_twisted_loft", "Acid test 9: a square lofted to a turned square, bored, cut to a sphere, the sphere's edges rounded, shelled from the top. Fails today: with rounds or bore and nurbs on (PF7836)");
 
 let bore   = choice("bore", "no", ["no", "yes"]);
 let ball   = choice("ball", "no", ["yes", "no"]);
@@ -93,7 +93,7 @@ if ball == "yes" && rounds == "yes" {
     show(out);
 }
 if wall > 0.0 {
-    // PF7689: scx refuses here with the bore and the rounds together (offset_local). PF7836: the same bodies with nurbs on.
+    // PF7836: scx refuses here with nurbs on and the bore or the rounds.
     out = shell(out, [[0.0, 22.0, 100.0]], wall);
     expect(out, #{ check: "clean" });
     show(out);
