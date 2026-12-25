@@ -1169,11 +1169,11 @@ fn colour_layer_material_and_pmi_come_back_on_their_parts_body() {
             panic!("{:?}", pmi.parts)
         };
         assert_eq!(on_part.pmi.standard, Some(Standard::Iso1101));
-        let (back, lost) = pmi::on_bodies(&on_part.pmi, &file.built);
-        assert!(lost.is_empty());
+        let back = pmi::on_bodies(&pmi, &file.built).parts.remove(0);
+        assert!(back.left.is_empty());
         let mut expected = datum.clone();
         expected.items[0].item = Item::Face(own_top);
-        assert_eq!(back.datums, [expected]);
+        assert_eq!(back.pmi.datums, [expected]);
     }
     assert_eq!(seen, ["rich", "plain"]);
     // The structure file repeats none of it.

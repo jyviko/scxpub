@@ -8,7 +8,7 @@ use super::same_file::differences;
 use super::*;
 use scx_brep::FaceId;
 use scx_num::math::Affine;
-use scx_step::pmi::{On, Pmi, Read, on_bodies, read as read_pmi};
+use scx_step::pmi::{On, Pmi, on_bodies, read as read_pmi};
 
 /// A body as the writer takes it, with what it borrows.
 struct OwnBody {
@@ -184,8 +184,9 @@ fn read_all(text: &str) -> (Vec<OwnPart>, Import) {
         Some(Colour::new(s.colour, s.opacity.unwrap_or(1.0), name).unwrap())
     };
     let materials = material::read(&ex);
-    let Read { parts, skipped } = read_pmi(&ex);
-    assert_eq!(skipped, []);
+    let pmi = on_bodies(&read_pmi(&ex), &imp.built);
+    assert_eq!((pmi.skipped, pmi.partial), (vec![], vec![]));
+    let parts = pmi.parts;
 
     let tree = &imp.read.products;
     let own = (0..tree.parts.len()).map(|k| {
@@ -228,9 +229,8 @@ fn read_all(text: &str) -> (Vec<OwnPart>, Import) {
             .iter()
             .find(|q| rid(&get(&ex, q.shape).params()[2]) == p.definition);
         let pmi = own_pmi.map_or_else(Pmi::default, |q| {
-            let (found, left) = on_bodies(&q.pmi, &imp.built);
-            assert_eq!(left, []);
-            let (own, _) = found.map(|o: &On| -> Result<Vec<On>, ()> {
+            assert_eq!(q.left, []);
+            let (own, _) = q.pmi.map(|o: &On| -> Result<Vec<On>, ()> {
                 let body = built.iter().position(|i| *i == o.body).unwrap();
                 Ok(vec![On { body, item: o.item }])
             });
