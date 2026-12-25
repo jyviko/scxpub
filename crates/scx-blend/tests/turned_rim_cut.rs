@@ -408,7 +408,7 @@ fn a_chamfer_a_hair_short_of_its_walls_height_turns_with_its_body() {
 /// from the curve its faces meet in (row `PF5548`).
 ///
 /// Left open, under `Prove` alone (debts, row `PF8080`): the two bands beside the joint, within
-/// 4e-4 of it; on the hole-first twin as drawn, the round's band and the bottom at the joint; and
+/// 4e-4 of it, unresolved or, on a turned body, a degenerate point (row `PF8424`); on the hole-first twin as drawn, the round's band and the bottom at the joint; and
 /// on the turned bodies the cut of the round's band by the next at the joint across the hole, a
 /// degenerate point within 1e-2 of it. Under `Sample` nothing is.
 #[test]
@@ -484,6 +484,18 @@ fn owes_what_is_known(
                 } else {
                     panic!("{what}: {u:?}");
                 }
+            }
+            // the two bands beside the joint again, read as a contact there and not as unresolved
+            Undecided::SsiRefused {
+                a,
+                b,
+                cause:
+                    SsiError::Singular {
+                        at,
+                        kind: SingularKind::DegenerateForm,
+                    },
+            } if proofs == Proofs::Prove && turned && band(*a) && band(*b) && near(*at, 4e-4) => {
+                bands += 1;
             }
             Undecided::SsiRefused {
                 a,
