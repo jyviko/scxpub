@@ -475,7 +475,6 @@ pub(crate) enum Dangling {
     clippy::too_many_arguments,
     reason = "the stages' outputs and the caller's context"
 )]
-
 pub(crate) fn imprint(
     ops: Operands<'_>,
     found: &Interference,
@@ -5860,7 +5859,7 @@ mod slant_shift_tests {
             let mm = Length::from_mm;
             let frame = |z: Vec3, x: Vec3| Frame::new(Point3::ORIGIN, z, x).unwrap();
             let long = Vec3::new(cos, 0.0, -sin);
-            let plane = Surface::Plane(scx_surface::Plane::new(frame(n, long)));
+            let plane = Surface::Plane(Plane::new(frame(n, long)));
             let wall_of = scx_surface::Cylinder::new(frame(axis, Vec3::X), mm(r), Sense::Forward);
             let round = Surface::Cylinder(wall_of.unwrap());
             let curve = if lean == 0.0 {
