@@ -768,6 +768,7 @@ fn a_slot_whose_spline_side_is_two_nets_is_right_or_refused() {
             for (how, part, proofs, sizes) in [
                 ("as drawn", &b, Proofs::Prove, &sizes[..]),
                 ("as drawn", &b, Proofs::Sample, &few),
+                ("turned", &turned, Proofs::Prove, &few),
                 ("turned", &turned, Proofs::Sample, &few),
             ] {
                 for &d in sizes {
