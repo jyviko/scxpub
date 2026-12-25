@@ -8,7 +8,7 @@
 
 use std::collections::BTreeSet;
 
-use scx_brep::{Brep, EdgeShape, Face, FaceId};
+use scx_brep::{Brep, EdgeShape, Face, FaceId, Use};
 use scx_num::fmath;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::{Cylinder, Plane, Surface};
@@ -164,7 +164,7 @@ fn runs_to(
     let beside: BTreeSet<FaceId> = body
         .face(side)
         .into_iter()
-        .flat_map(|s| s.uses())
+        .flat_map(Face::uses)
         .flat_map(|u| u.edge().fins().map(|n| n.face).collect::<Vec<_>>())
         .collect();
     let mut all = meeting(body, side, onto, axis, tol);
@@ -192,7 +192,7 @@ fn meeting(
     let Some(face) = body.face(f) else {
         return Vec::new();
     };
-    let edges = face.uses().map(|u| u.edge()).filter(|e| {
+    let edges = face.uses().map(Use::edge).filter(|e| {
         e.fins()
             .any(|n| n.face != f && body.face(n.face).is_some_and(&with))
     });
@@ -235,7 +235,7 @@ mod tests {
 
     use scx_boolean::{BooleanOp, boolean};
     use scx_brep::op::PlainCx;
-    use scx_brep::{Brep, Document, Edge, EdgeShape, FaceId};
+    use scx_brep::{Brep, Document, Edge, EdgeShape, FaceId, Use};
     use scx_num::frame::Frame;
     use scx_num::units::Length;
     use scx_num::vector2d::Point2;
@@ -379,7 +379,7 @@ mod tests {
                 .face(f)
                 .unwrap()
                 .uses()
-                .map(|u| u.edge())
+                .map(Use::edge)
                 .find(|e| rises(*e).abs() > 1.0 && e.fins().any(|n| n.face == g))
                 .unwrap();
             let EdgeShape::Curve { interval, .. } = e.shape() else {
