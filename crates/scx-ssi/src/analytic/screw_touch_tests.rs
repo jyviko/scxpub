@@ -16,6 +16,8 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{KnotVector, NurbsCurve};
 use scx_surface::{Closed, Cylinder, Procedural, Screw, Surface, Sweep};
 
+use super::screw::Asked;
+use super::screw_touch::touches;
 use super::{Contact, Intersection, intersect};
 
 const RADIUS: f64 = 5.0;
@@ -182,4 +184,76 @@ fn a_profile_that_leaves_and_comes_back_touches_each_time() {
     let points: Vec<_> = (0..9).map(|i| [xs[i], 0.0, i as f64 / 8.0]).collect();
     let weights = [1.0, 0.5, 0.25, 0.5, 1.0, 1.5, 2.0, 2.5, 3.0];
     all_ways(4, &points, &weights, &[Contact::Tangent; 3]);
+}
+
+/// The heights of the touches of the profile of degree 2 with these control points and these
+/// breakpoints, run as given and back; `None` where the reading declines.
+fn heights(points: &[[f64; 3]], breaks: &[f64]) -> [Option<Vec<f64>>; 2] {
+    let mut knots = vec![breaks[0]];
+    knots.extend(breaks.iter().flat_map(|&k| [k; 2]));
+    knots.push(breaks[breaks.len() - 1]);
+    let knots = KnotVector::new(2, knots).unwrap();
+    let there = NurbsCurve::new(knots, points.to_vec(), None).unwrap();
+    let back = there.reversed();
+    [there, back].map(|n| {
+        let (min, max) = (n.domain().min(), n.domain().max());
+        let at = Asked {
+            o: Point3::ORIGIN,
+            k: Vec3::Z,
+            radius: RADIUS,
+            range: Extent1d::new(min, max).unwrap(),
+            window: [min, max],
+            clear: RES,
+            quadratic: None,
+        };
+        touches(&n, &at).map(|roots| roots.iter().map(|r| r.at.z).collect())
+    })
+}
+
+/// A profile that passes the radius beside it, `(x, D (2 h - 1), h)`, nearest at its middle. Over a
+/// parameter of one unit in the last place no number stands for the middle, and both ends are 2.4e-5
+/// from the radius: the touch is then not told, never answered as none.
+#[test]
+fn a_touch_between_two_neighbouring_parameters_is_not_lost() {
+    const D: f64 = 1.0 / 64.0;
+    let past = |x: f64| [[x, -D, 0.0], [x, 0.0, 0.5], [x, D, 1.0]];
+    let (wide, narrow) = ([0.0, 1.0], [1.0, 1.0 + f64::EPSILON]);
+    for found in heights(&past(RADIUS), &wide) {
+        let found = found.unwrap();
+        assert!(
+            matches!(found[..], [z] if (z - 0.5).abs() < 1e-9),
+            "{found:?}"
+        );
+    }
+    assert_eq!(heights(&past(RADIUS), &narrow), [None, None]);
+    // Clear of the radius all along, it is none on both.
+    let none = [Some(Vec::new()), Some(Vec::new())];
+    assert_eq!(heights(&past(RADIUS + 5.0 * RES), &wide), none);
+    assert_eq!(heights(&past(RADIUS + 5.0 * RES), &narrow), none);
+    // Nearer than its ends show by what the bend holds: proved by halving where there is a middle.
+    assert_eq!(heights(&past(RADIUS + 1.5 * RES), &wide), none);
+}
+
+/// The same short piece after one that leaves the radius: the touch before it does not stand for
+/// the one in it.
+#[test]
+fn a_touch_in_a_short_piece_after_another_touch_is_not_lost() {
+    const D: f64 = 1.0 / 64.0;
+    let points = [
+        [RADIUS, 0.0, 0.0],
+        [RADIUS, -0.5 * D, 0.5],
+        [RADIUS, -D, 1.0],
+        [RADIUS, 0.0, 1.5],
+        [RADIUS, D, 2.0],
+    ];
+    for found in heights(&points, &[0.0, 1.0, 2.0]) {
+        let mut found = found.unwrap();
+        found.sort_by(f64::total_cmp);
+        assert!(
+            matches!(found[..], [a, b] if a.abs() < 1e-9 && (b - 1.5).abs() < 1e-9),
+            "{found:?}"
+        );
+    }
+    let short = heights(&points, &[0.0, 1.0, 1.0 + f64::EPSILON]);
+    assert_eq!(short, [None, None]);
 }

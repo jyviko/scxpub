@@ -23,11 +23,13 @@
 //!
 //! A stretch within that distance of the radius that is neither of the last two is a strip. The
 //! place of each stretch nearest the radius is then known, and which ways `d` runs from it, so the
-//! stretches in order part into valleys, each with one lowest place, proved ([`Valleys`]). Two
+//! stretches in order part into valleys, each with one lowest place ([`Valleys`]). Two
 //! valleys are two only where the profile is clear of the radius between them. A valley's lowest
-//! place is the touch, where it is within the distance; a turn inside a stretch is found by
-//! bisection of the profile's own derivative, and how far it stands from the radius is the curve's
-//! deviation. So a profile that comes within error and tolerance of the radius, from either side,
+//! place is the touch, where it is within the distance. A turn inside a stretch is placed by
+//! bisection of the profile's own derivative, to a rounded parameter: where the profile stands
+//! within the distance there it is the touch, and how far it stands from the radius is the curve's
+//! deviation; else the stretch is no touch only where all of it is proved clear, and the profile
+//! is not told where that fails. So a profile that comes within error and tolerance of the radius, from either side,
 //! touches it, and one that passes by more crosses it.
 //!
 //! | pin | here |
@@ -155,14 +157,17 @@ impl Stretch {
         )
     }
 
-    /// Its halves, the first first; `None` where its parameters have no middle.
+    /// Its halves, the first first; `None` where its parameters have no middle. They are parted at
+    /// the parameter the middle rounds to, not at half the stretch: over a few units in the last
+    /// place the two are far apart.
     fn halve(&self) -> Option<[Self; 2]> {
         let [a, b] = self.v;
         let mid = 0.5 * a + 0.5 * b;
         if !(a < mid && mid < b) {
             return None;
         }
-        let ((g0, g1), (w0, w1)) = (halves(&self.gap), halves(&self.weight));
+        let at = (Ivl::from(mid) - Ivl::from(a)) / (Ivl::from(b) - Ivl::from(a));
+        let ((g0, g1), (w0, w1)) = (parted(&self.gap, at), parted(&self.weight, at));
         let part = |v, gap, weight| Self {
             v,
             gap,
@@ -170,6 +175,25 @@ impl Stretch {
             depth: self.depth + 1,
         };
         Some([part([a, mid], g0, w0), part([mid, b], g1, w1)])
+    }
+
+    /// Whether it is proved farther from the radius than the clearance on `side` of it all along:
+    /// halved until each part shows it. `false` where one does not.
+    fn clears(self, side: f64, radius: f64, clear: f64) -> bool {
+        // perf: a turn past the clearance leaves a part or two open at each halving.
+        let mut stack = vec![self];
+        while let Some(s) = stack.pop() {
+            match s.reads(radius, clear) {
+                Reads::Clear(sign) if sign == side => {}
+                Reads::Clear(_) | Reads::Strip => return false,
+                _ if s.depth >= DEPTH => return false,
+                _ => match s.halve() {
+                    Some(parts) => stack.extend(parts),
+                    None => return false,
+                },
+            }
+        }
+        true
     }
 }
 
@@ -189,8 +213,10 @@ fn product(a: &[Ivl], b: &[Ivl]) -> Option<Vec<Ivl>> {
     Some(out)
 }
 
-/// The Bernstein coefficients of the two halves of a polynomial piece.
-fn halves(c: &[Ivl]) -> (Vec<Ivl>, Vec<Ivl>) {
+/// The Bernstein coefficients of a polynomial piece on both sides of the place `at` of its own
+/// fraction, enclosed.
+fn parted(c: &[Ivl], at: Ivl) -> (Vec<Ivl>, Vec<Ivl>) {
+    let before = Ivl::from(1.0) - at;
     let mut row = c.to_vec();
     let (mut left, mut right) = (Vec::with_capacity(c.len()), Vec::with_capacity(c.len()));
     while let (Some(&a), Some(&b)) = (row.first(), row.last()) {
@@ -199,7 +225,7 @@ fn halves(c: &[Ivl]) -> (Vec<Ivl>, Vec<Ivl>) {
         row = row
             .windows(2)
             .filter_map(|w| match w {
-                &[x, y] => Some((x + y).times_point(0.5)),
+                &[x, y] => Some(x * before + y * at),
                 _ => None,
             })
             .collect();
@@ -236,8 +262,9 @@ impl Profile<'_> {
         sine.is_finite().then_some(sine)
     }
 
-    /// The place in `[a, b]`, a stretch that turns toward `side` ([`Reads::Turns`]), nearest the
-    /// radius. `None` where it runs level at both ends: the place is not told.
+    /// About the place in `[a, b]`, a stretch that turns toward `side` ([`Reads::Turns`]), nearest
+    /// the radius: as near as the parameters there tell, which may be an end of it far from the
+    /// turn. `None` where it runs level at both ends: the place is not told.
     fn turn(&self, [a, b]: [f64; 2], side: f64) -> Option<f64> {
         let sine = |v, from| Some(side * self.sine(v, from)?);
         let (at_a, at_b) = (sine(a, Approach::Above)?, sine(b, Approach::Below)?);
@@ -343,7 +370,7 @@ pub(super) fn touches(n: &NurbsCurve<3>, at: &Asked) -> Option<Vec<Root>> {
             .filter(|&k| k > lo && k < hi),
     );
     cuts.push(hi);
-    let mut stretches: Vec<([f64; 2], Reads)> = Vec::new();
+    let mut stretches: Vec<(Stretch, Reads)> = Vec::new();
     for w in cuts.windows(2) {
         let &[a, b] = w else { return None };
         let (gap, weight) = n.radial_gap(a, b, at.o, x, y, at.radius)?;
@@ -377,7 +404,7 @@ pub(super) fn touches(n: &NurbsCurve<3>, at: &Asked) -> Option<Vec<Root>> {
                     continue;
                 }
             }
-            stretches.push((s.v, reads));
+            stretches.push((s, reads));
         }
     }
     if side == 0.0 {
@@ -390,7 +417,8 @@ pub(super) fn touches(n: &NurbsCurve<3>, at: &Asked) -> Option<Vec<Root>> {
         open: None,
         lowest: Vec::new(),
     };
-    for (v, reads) in stretches {
+    for (s, reads) in stretches {
+        let v = s.v;
         let least = match reads {
             Reads::Clear(_) => {
                 valleys.close();
@@ -398,7 +426,30 @@ pub(super) fn touches(n: &NurbsCurve<3>, at: &Asked) -> Option<Vec<Root>> {
             }
             Reads::OneWay(way) if way == side => v[0],
             Reads::OneWay(_) => v[1],
-            Reads::Turns(_) => profile.turn(v, side)?,
+            Reads::Turns(_) => {
+                // The turn's parameter is a rounded one, and over a short stretch the profile may
+                // go far within a rounding. A place within the clearance is a touch wherever the
+                // turn is, as the stretch passes the radius by no more than that (`Reads::Turns`)
+                // and rises from the place no higher. Any other says nothing of the turn, and the
+                // stretch is clear only where that is proved of all of it.
+                let near = profile.turn(v, side).filter(|&t| {
+                    let from = if t >= v[1] {
+                        Approach::Below
+                    } else {
+                        Approach::Above
+                    };
+                    let off = profile.off(t, from);
+                    off.is_some_and(|off| side * off <= at.clear)
+                });
+                let Some(t) = near else {
+                    if !s.clears(side, at.radius, at.clear) {
+                        return None;
+                    }
+                    valleys.close();
+                    continue;
+                };
+                t
+            }
             Reads::Strip | Reads::Halve => return None,
         };
         valleys.take(v, least)?;

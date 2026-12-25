@@ -995,11 +995,13 @@ fn helix_spread(
     2.0 * (off + w.bound().max(gap.mm()) + NORMAL_ROUNDING * (reach + rel.length()))
 }
 
-/// Whether a pcurve on a swept wall holds one value of the profile's parameter, `v`, exactly.
+/// Whether a pcurve on a swept wall holds one value of the profile's parameter, `v`, exactly: a line
+/// along the row, or a curve without weights whose control points all have that `v`. One with weights
+/// is not read: its control points are quotients, and equal ones do not prove the row.
 fn along_a_row(pc: &scx_curve::Curve2) -> bool {
     match pc {
         scx_curve::Curve2::Line(l) => l.direction().y == 0.0,
-        scx_curve::Curve2::Nurbs(n) => match n.points() {
+        scx_curve::Curve2::Nurbs(n) if n.weights().is_none() => match n.points() {
             [[_, v], rest @ ..] => rest.iter().all(|[_, x]| x == v),
             [] => false,
         },

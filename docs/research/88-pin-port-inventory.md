@@ -161408,8 +161408,9 @@ as written, or at the net's own knots, for one span's. One test each, run on the
   resolution, or the result's faces about the helix had no order.
 - The pin: `surface/procedural_sweep/cylinder_section.rs` (`touch` and its readers). Ported as `analytic::screw_touch`, on the profile alone: `w^2 (d^2 - R^2)` in
   Bernstein form (`NurbsCurve::radial_gap`), and the rate of `d` by its numerator `f' w - 2 f w'` from the same coefficients. The window is halved until in each stretch
-  the profile is clear of the radius, or `d` runs one way, or has at most one extremum, the one nearest the radius. So each valley of `d` has one lowest place, proved, and that is
-  the touch and gives its exact helix. The convexity of `f` alone does not do: with a weight that changes, a rational cubic convex in `f` is level at both ends, 1 mm off
+  the profile is clear of the radius, or `d` runs one way, or has at most one extremum, the one nearest the radius. So each valley of `d` has one lowest place, and that is
+  the touch and gives its exact helix. A turn is placed at a rounded parameter: where the profile there is not within the tolerance, the stretch counts as no touch only once all of it
+  is proved clear, else the reading declines (review 1274V: a turn between two neighbouring parameters was answered as no meeting). The convexity of `f` alone does not do: with a weight that changes, a rational cubic convex in `f` is level at both ends, 1 mm off
   at one and touching at the other (review 1267U). A straight side along the radius is a strip and is left to the routes it had. A profile that comes through the radius is
   a crossing and goes on as before.
 - One reading, not two. The pin joins on the exact helix, runs its check, and where that refuses reads the pair a second time without it. scx decides from the profile
