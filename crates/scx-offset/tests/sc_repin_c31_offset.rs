@@ -11,7 +11,7 @@ use std::f64::consts::{FRAC_PI_2, FRAC_PI_4, PI};
 use scx_brep::Brep;
 use scx_check::{Class, Scope};
 use scx_make::loft::{Loft, Section, loft};
-use scx_num::fmath::{acos, cos, sin, tan};
+use scx_num::fmath::{acos, asin, cos, sin, tan};
 use scx_num::frame::Sense;
 use scx_planar::Segment;
 
@@ -740,7 +740,7 @@ fn a_boss_near_a_corner_does_not_hold_its_round_back() {
 fn a_link_s_small_end_asked_itself_is_a_new_radius() {
     let (a, b, l) = (12.0, 5.0, 30.0);
     let part = link(a, b, l);
-    let h = ((a - b) / l).asin();
+    let h = asin((a - b) / l);
     let takes = |r: f64| 8.0 * r * r * (1.0 / tan(h) - (FRAC_PI_2 - h));
     let mut bad = Vec::new();
     for d in [0.5, -0.5] {
@@ -765,7 +765,7 @@ fn only_the_round_that_would_pass_the_bore_is_cut() {
     for y in [28.0, 2.0] {
         let part = cut(&plate, &cylinder([38.0, y, -1.0], UP, 0.2, 12.0));
         // what a round that stays takes off the corner up to the side's new plane, 3.5 past its axis
-        let cut_off = 17.5 - (3.5 * sqrt(25.0 - 3.5 * 3.5) + 25.0 * (3.5_f64 / 5.0).asin()) / 2.0;
+        let cut_off = 17.5 - (3.5 * sqrt(25.0 - 3.5 * 3.5) + 25.0 * asin(3.5 / 5.0)) / 2.0;
         let want = 10.0 * (38.5 * 30.0 - 25.0 * (1.0 - FRAC_PI_4) - cut_off - PI * 0.04);
         if let Some(e) = moved(&part, [40.0, 15.0, 5.0], -1.5, want, None) {
             bad.push(format!("bore at {y}: {e}"));

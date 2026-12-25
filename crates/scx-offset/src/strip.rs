@@ -146,10 +146,15 @@ pub(crate) fn eliminated(
 /// doubles down to its rounding.
 const CLOSING_STEPS: usize = 60;
 
-/// Of each run of the strips `mated` beside one another (each with its rails' other faces and
-/// its distance) that ends at two parallel planes, the one that closes last. Every strip was read
-/// with its neighbours in place; with the whole run gone the two planes would have to meet, and
-/// they never do. So the last wall between them stays, and its inset is the offset's to trim.
+/// Of each two strips of `mated` beside each other (each with its rails' other faces and its
+/// distance) between two parallel planes that face one way, the one that closes last. Each was
+/// read with the other in place; but once one is gone, the other spans the distance between those
+/// planes, which face one way and so move alike: it keeps that width at every wall, and stays.
+///
+/// The two never close at one distance unless the planes are one (a ridge's flanks on a flat
+/// side), and then both go. So a tie names none, and no choice hangs on a face's number. Planes
+/// that face apart close on each other, and a longer run may lose any of its walls first: neither
+/// is decided here, and all its strips go as each was read.
 ///
 /// The pin takes both out, is refused, and makes the shell again with every such wall left in
 /// (`shell_brep_simple_reporting`, #38105, row `PF8061`); here it is decided before.
@@ -181,10 +186,16 @@ fn last_between_parallels(
         let [Some(a), Some(b)] = ends.map(|e| plane_of(body, e)) else {
             continue;
         };
-        if run.len() < 2 || ends[0] == ends[1] || a.outward.cross(b.outward).length() > parallel {
+        let &[g, h] = run.as_slice() else {
+            continue;
+        };
+        if a.outward.dot(b.outward) <= 0.0
+            || a.outward.cross(b.outward).length() > parallel
+            || (b.origin - a.origin).dot(a.outward).abs() <= tol
+        {
             continue;
         }
-        // perf: a bisection of the section test, only for a run between two parallel planes
+        // perf: a bisection of the section test, only for two strips between parallel planes
         let closing = |g: FaceId| {
             let (mut open, mut shut) = (0.0, mated.get(&g).map_or(0.0, |m| m.1));
             for _ in 0..CLOSING_STEPS {
@@ -197,12 +208,10 @@ fn last_between_parallels(
             }
             shut
         };
-        out.extend(
-            run.into_iter()
-                .map(|g| (closing(g), g))
-                .max_by(|x, y| x.0.total_cmp(&y.0).then(x.1.cmp(&y.1)))
-                .map(|(_, g)| g),
-        );
+        let (first, second) = (closing(g), closing(h));
+        if (first - second).abs() > tol {
+            out.push(if first > second { g } else { h });
+        }
     }
     out
 }

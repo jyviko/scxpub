@@ -8,7 +8,7 @@
 
 use scx_brep::{Brep, EdgeShape, Face, FaceId};
 use scx_num::fmath;
-use scx_num::vector3d::Vec3;
+use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::{Cylinder, Plane, Surface};
 
 use super::{PIN_TANGENCY_DEG, rules};
@@ -50,12 +50,7 @@ pub(super) fn end_of_link(body: &Brep, f: FaceId) -> bool {
     if middle.length() <= PARALLEL {
         return false;
     }
-    turns_past_half(face, c, middle)
-        || [s1, s2]
-            .map(|s| plane_of(body, s))
-            .into_iter()
-            .collect::<Option<Vec<_>>>()
-            .is_some_and(|sides| larger_end(body, f, c, &sides, [r1, r2]))
+    turns_past_half(face, c, middle) || larger_end(body, f, c, [s1, s2], [r1, r2])
 }
 
 /// Whether the cylinder face `face` of `c`, touched at the directions whose sum is `middle`, turns
@@ -88,34 +83,122 @@ fn plane_of(body: &Brep, f: FaceId) -> Option<&Plane> {
 }
 
 /// Whether another cylinder of `body`, larger than `c` and on an axis beside its own, facing out
-/// as it does, touches both of `sides` from the side `c` touches them from (`contacts`): the
-/// large end, also where a cut has parted it from the sides (the pin's `small_end_of_cut_link`).
-/// It turns past half a circle as well: the larger round on another piece of the edge that `c`
-/// rounds touches the same two planes, and does not.
+/// as it does and turning past half a circle, is the large end of a link of which `f` is the small
+/// one (the pin's `small_end_of_cut_link`): it touches both `sides` from the side `c` touches them
+/// from (`contacts`), and both run to it ([`runs_to`]) in one section, at heights they share with
+/// `f`. A boss near a corner is neither joined to its sides nor parted from them by an opening.
 /// Two faces within the pin's tangency of tangent leave `R (1 - cos)` between them.
-fn larger_end(body: &Brep, f: FaceId, c: &Cylinder, sides: &[&Plane], contacts: [Vec3; 2]) -> bool {
+fn larger_end(
+    body: &Brep,
+    f: FaceId,
+    c: &Cylinder,
+    sides: [FaceId; 2],
+    contacts: [Vec3; 2],
+) -> bool {
     if c.sense().sign() < 0.0 {
         return false;
     }
     let tol = body.resolution().zone().mm();
     let slack = 1.0 - fmath::cos(PIN_TANGENCY_DEG.to_radians());
     let axis = c.frame().z().as_vec();
+    // the heights at which each side touches `f`
+    let own = sides.map(|s| meeting(body, s, |g| g.id() == f, axis));
     body.faces().filter(|g| g.id() != f).any(|g| {
         let Surface::Cylinder(o) = g.surface() else {
             return false;
         };
         let (at, big) = (o.frame().origin(), o.radius().mm());
         let apart = at - c.frame().origin();
-        o.sense().sign() > 0.0
-            && big > c.radius().mm() + tol
-            && turns_past_half(g, o, contacts[0] + contacts[1])
-            && axis.cross(o.frame().z().as_vec()).length() <= slack
-            && (apart - axis * axis.dot(apart)).length() > tol
-            && sides.iter().zip(contacts).all(|(p, to)| {
-                let n = p.frame().z().as_vec();
-                let n = n * n.dot(to).signum();
-                ((p.frame().origin() - at).dot(n) - big).abs() <= tol + big * slack
+        if o.sense().sign() < 0.0
+            || big <= c.radius().mm() + tol
+            || !turns_past_half(g, o, contacts[0] + contacts[1])
+            || axis.cross(o.frame().z().as_vec()).length() > slack
+            || (apart - axis * axis.dot(apart)).length() <= tol
+        {
+            return false;
+        }
+        let reach = |side: FaceId, to: Vec3| {
+            let p = plane_of(body, side)?;
+            let n = p.frame().z().as_vec();
+            let n = n * n.dot(to).signum();
+            if ((p.frame().origin() - at).dot(n) - big).abs() > tol + big * slack {
+                return None;
+            }
+            runs_to(body, side, g, at + n * big, axis)
+        };
+        let [s1, s2] = sides;
+        let runs = [
+            own[0],
+            own[1],
+            reach(s1, contacts[0]),
+            reach(s2, contacts[1]),
+        ];
+        runs.into_iter()
+            .try_fold([f64::NEG_INFINITY, f64::INFINITY], |[lo, hi], r| {
+                r.map(|[a, b]| [lo.max(a), hi.min(b)])
             })
+            .is_some_and(|[lo, hi]| hi - lo > tol)
+    })
+}
+
+/// The heights along `axis` at which the face `side` runs to the cylinder of `end`: along an edge
+/// they share, or up to an opening, a hole along the axis that holds the place `touch` where the
+/// two would touch and that meets both.
+fn runs_to(
+    body: &Brep,
+    side: FaceId,
+    end: Face<'_>,
+    touch: Point3,
+    axis: Vec3,
+) -> Option<[f64; 2]> {
+    let onto = |g: Face<'_>| g.surface() == end.surface();
+    if let Some(joined) = meeting(body, side, onto, axis) {
+        return Some(joined);
+    }
+    let slack = 1.0 - fmath::cos(PIN_TANGENCY_DEG.to_radians());
+    body.face(side)?
+        .uses()
+        .flat_map(|u| u.edge().fins().map(|n| n.face).collect::<Vec<_>>())
+        .filter_map(|h| body.face(h))
+        .filter(|h| match h.surface() {
+            Surface::Cylinder(w) => {
+                let off = touch - w.frame().origin();
+                w.sense().sign() < 0.0
+                    && axis.cross(w.frame().z().as_vec()).length() <= slack
+                    && (off - axis * axis.dot(off)).length() < w.radius().mm()
+            }
+            _ => false,
+        })
+        .find_map(|h| {
+            let [a, b] = meeting(body, side, |g| g.id() == h.id(), axis)?;
+            let [c, d] = meeting(body, h.id(), onto, axis)?;
+            (a.max(c) < b.min(d)).then(|| [a.max(c), b.min(d)])
+        })
+}
+
+/// The heights along `axis` of the edge along it that the face `f` shares with a face `with`
+/// takes; `None` where there is none.
+fn meeting(
+    body: &Brep,
+    f: FaceId,
+    with: impl Fn(Face<'_>) -> bool,
+    axis: Vec3,
+) -> Option<[f64; 2]> {
+    let slack = 1.0 - fmath::cos(PIN_TANGENCY_DEG.to_radians());
+    body.face(f)?.uses().find_map(|u| {
+        let e = u.edge();
+        if !e
+            .fins()
+            .any(|n| n.face != f && body.face(n.face).is_some_and(&with))
+        {
+            return None;
+        }
+        let ends = [e.start().point(), e.end().point()];
+        let along = ends[1] - ends[0];
+        let straight = along.length() > 0.0
+            && along.length() - along.dot(axis).abs() <= slack * along.length();
+        let [a, b] = ends.map(|p| (p - Point3::new(0.0, 0.0, 0.0)).dot(axis));
+        straight.then(|| [a.min(b), a.max(b)])
     })
 }
 

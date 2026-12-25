@@ -60,6 +60,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+use crate::extinct::plane_of;
 use scx_blend::{BlendAsk, Chamfer, EdgeLaw, Size as AskSize};
 use scx_brep::op::{Cx, Done, NotHonoured, Warning, WarningKind};
 use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, Origin, UseGeom, VertexId};
@@ -71,7 +72,7 @@ use scx_num::cert::Owed;
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
 use scx_num::units::Length;
-use scx_num::vector3d::Vec3;
+use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 use scx_surface::blend::{Blend, Law, Section, Size};
 use scx_surface::{Definition, Surface, same_surface};
@@ -202,8 +203,13 @@ fn found(
         if moves == Moves::Turned && asked.contains_key(&f) {
             continue;
         }
-        // a link's round ends stay where they are when a side of it moves (row PF8061)
-        if picks == Picks::Read && moves == Moves::Offset && link::end_of_link(body, f) {
+        // a link's round ends stay where they are when a side of it moves (row PF8061); one asked
+        // itself is read as any other round asked, below
+        if picks == Picks::Read
+            && moves == Moves::Offset
+            && !asked.contains_key(&f)
+            && link::end_of_link(body, f)
+        {
             continue;
         }
         if picks == Picks::Read
@@ -1552,24 +1558,41 @@ pub(crate) fn with_blends(
     if carried.is_empty() {
         return Ok(None);
     }
-    let staying = cut_rounds(body, asks, &carried, offsetting);
-    if staying.is_empty() {
+    let able = cut_rounds(body, asks, &carried, offsetting);
+    if able.is_empty() {
         return carried_offset(body, asks, carried, offsetting, None, cx);
     }
     // The pin's own second try (`offset_faces_or_leave_rounds`, #37343, row `PF8061`): a round
     // that cannot follow the side moved in, its faces meeting nowhere near, or that would take a
     // hole of the part with it, is cut by the side instead; that failing too, the first stands.
+    // Only that round: one the refusal names, or one that would pass the opening. Every other
+    // follows as it does on its own.
     // Only the deletion, run on the body, knows whether the gap a round leaves closes.
     // perf: a second offset, only where the first is refused or loses a hole
     let first = carried_offset(body, asks, carried.clone(), offsetting, None, cx);
-    let kept = match &first {
-        Ok(Some(done)) => Some(inner_loops(&done.body)),
+    let (staying, kept) = match &first {
+        Ok(Some(done)) => {
+            let kept = openings(&done.body);
+            if kept >= openings(body) {
+                return first;
+            }
+            let pass = |f: &FaceId| {
+                carried
+                    .iter()
+                    .any(|c| c.face == *f && passes_opening(body, asks, c))
+            };
+            let staying: BTreeSet<FaceId> = able.into_iter().filter(pass).collect();
+            (staying, Some(kept))
+        }
         Err(OffsetError::Local(LocalError::Refused(LocalRefusal::Delete(
-            DeleteRefusal::GapDoesNotClose { .. },
-        )))) => None,
+            DeleteRefusal::GapDoesNotClose { faces, .. },
+        )))) => (
+            able.into_iter().filter(|f| faces.contains(f)).collect(),
+            None,
+        ),
         Ok(None) | Err(_) => return first,
     };
-    if kept.is_some_and(|n| n >= inner_loops(body)) {
+    if staying.is_empty() {
         return first;
     }
     let rest: Vec<Carried> = carried
@@ -1585,7 +1608,7 @@ pub(crate) fn with_blends(
         // A hole the side itself runs into is lost either way: the round follows it then. The
         // pin cuts the round there too, but only one it can tell was no fillet; a cylinder says
         // nothing of how it was made here.
-        Ok(Some(done)) if kept.is_none_or(|n| inner_loops(&done.body) > n) => {
+        Ok(Some(done)) if kept.is_none_or(|n| openings(&done.body) > n) => {
             cx.scratch.owe(Owed::PinRetry, None);
             Ok(Some(done))
         }
@@ -1617,11 +1640,82 @@ fn cut_rounds(
         .collect()
 }
 
-/// How many loops the faces of `body` have beside one each: a hole or a pin on a face adds one.
-fn inner_loops(body: &Brep) -> usize {
-    body.faces()
-        .map(|f| f.loops().len().saturating_sub(1))
-        .sum()
+/// The loops of the plane face `f` that open into the part: what stands along them goes down from
+/// the face, into it, as a hole's wall does and the outline's; a post's goes up.
+fn openings_of(body: &Brep, f: FaceId) -> Vec<Vec<EdgeId>> {
+    let Some((face, plane)) = body.face(f).zip(plane_of(body, f)) else {
+        return Vec::new();
+    };
+    let tol = body.resolution().zone().mm();
+    let height = |p: Point3| (p - plane.origin).dot(plane.outward);
+    let down = |e: &EdgeId| {
+        body.edge(*e).is_some_and(|e| {
+            e.fins()
+                .filter(|n| n.face != f)
+                .filter_map(|n| body.face(n.face))
+                .all(|w| w.uses().all(|u| height(u.edge().start().point()) <= tol))
+        })
+    };
+    face.loops()
+        .map(|l| l.uses().map(|u| u.edge().id()).collect::<Vec<_>>())
+        .filter(|l| !l.is_empty() && l.iter().all(down))
+        .collect()
+}
+
+/// How many openings the plane faces of `body` have, each face's outline among them. A post is
+/// none ([`openings_of`]).
+fn openings(body: &Brep) -> usize {
+    body.faces().map(|f| openings_of(body, f.id()).len()).sum()
+}
+
+/// Whether the round `c`, following its two plane sides as `asks` move them, would pass an opening
+/// of a face it ends on: the opening lies whole beyond the round where it comes to rest, within
+/// the corner of the moved sides. Read at points along the opening's edges; it only says which
+/// round an opening found gone was lost to.
+fn passes_opening(body: &Brep, asks: &[(FaceId, Length)], c: &Carried) -> bool {
+    const POINTS: u32 = 16;
+    let Some(face) = body.face(c.face) else {
+        return false;
+    };
+    let (Surface::Cylinder(round), [Some(a), Some(b)]) =
+        (face.surface(), c.supports.map(|s| plane_of(body, s)))
+    else {
+        return false;
+    };
+    let moved = |s: FaceId| asks.iter().find(|k| k.0 == s).map_or(0.0, |k| k.1.mm());
+    let [d1, d2] = c.supports.map(moved);
+    let (n1, n2, axis) = (a.outward, b.outward, round.frame().z().as_vec());
+    let g = n1.dot(n2);
+    let det = 1.0 - g * g;
+    // the vector whose heights along the two normals are `p` and `q`, by its parts along them
+    let parts = |p: f64, q: f64| [(p - g * q) / det, (q - g * p) / det];
+    let [x, y] = parts(d1, d2);
+    let centre = round.frame().origin() + n1 * x + n2 * y;
+    let r = round.radius().mm();
+    let beyond = |p: Point3| {
+        let q = p - centre;
+        let (h1, h2) = (q.dot(n1), q.dot(n2));
+        let [x, y] = parts(h1, h2);
+        let far = (q - axis * axis.dot(q)).length();
+        x > 0.0 && y > 0.0 && far > r && h1 < r && h2 < r
+    };
+    let passed = |e: &EdgeId| {
+        body.edge(*e).is_some_and(|e| match e.shape() {
+            EdgeShape::Curve { curve, interval } => (0..=POINTS).all(|i| {
+                let t = f64::from(i) / f64::from(POINTS);
+                beyond(curve.point(interval.min() + t * interval.length()))
+            }),
+            EdgeShape::Collapsed => beyond(e.start().point()),
+        })
+    };
+    let ends: BTreeSet<FaceId> = face
+        .uses()
+        .flat_map(|u| u.edge().fins().map(|n| n.face).collect::<Vec<_>>())
+        .filter(|g| *g != c.face && !c.supports.contains(g))
+        .collect();
+    ends.into_iter()
+        .flat_map(|g| openings_of(body, g))
+        .any(|l| l.iter().all(passed))
 }
 
 /// A step on the body with its blends off and before the move, given the asks left on it:
