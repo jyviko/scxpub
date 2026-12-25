@@ -116,7 +116,18 @@ fn trace_in(
     window: &Extent2d,
     plane_first: bool,
 ) -> Result<Traced, SsiError> {
-    let plane = Surface::Plane(Plane::new(Frame::WORLD));
+    trace_on(net, uv, &Plane::new(Frame::WORLD), window, plane_first)
+}
+
+/// [`trace_in`] with the plane `plane` in place of `z = 0` over the world's x and y.
+fn trace_on(
+    net: &Surface,
+    uv: &Extent2d,
+    plane: &Plane,
+    window: &Extent2d,
+    plane_first: bool,
+) -> Result<Traced, SsiError> {
+    let plane = Surface::Plane(*plane);
     let (a, ae, b, be) = if plane_first {
         (&plane, window, net, uv)
     } else {
@@ -347,45 +358,29 @@ fn a_run_past_a_knot_where_the_rail_turns_holds_its_stated_bounds() {
 }
 
 /// Far from the parameters' origin a short chain has its ends within the rounding that tells two
-/// places apart, and far from the world's its ends evaluate to one point: it is no point all the
-/// same, along either parameter. One whose ends are the same bits is, unless its error or its
-/// sag says it may be longer.
+/// places apart, and is longer than the tolerance: it is no point. One whose ends are the same
+/// bits is, unless its error or its sag says it may be longer.
 #[test]
 fn a_short_chain_far_out_is_no_point() {
     let u = f64::from(1_u32 << 30);
-    let far = fmath::powi(2.0, 37);
-    let plane = |x: f64, y: f64| {
-        let o = Point3::new(x, y, 0.0);
-        Surface::Plane(Plane::new(
-            Frame::new(o, Vec3::new(0.0, 0.0, 1.0), Vec3::new(1.0, 0.0, 0.0)).unwrap(),
-        ))
-    };
-    let ne = Extent2d::from_bounds(u - 1.0, -1.0, u + 1.0, 1.0).unwrap();
-    let chain = |to: Point2, err: f64, sag: f64| Chain {
-        verts: vec![(Point2::new(u, 0.0), err), (to, err)],
-        ends: Some([Open::Rim; 2]),
-        sag,
-        net: 0.0,
-        d2: 0.0,
-    };
-    let is = |s: &Surface, c: &Chain| field::is_point(s, &ne, c, 1e-5);
     let same = Point2::new(u, 0.0);
-    assert!(!is(
-        &plane(0.0, 0.0),
-        &chain(Point2::new(u, 1e-3), 0.0, 0.0)
-    ));
-    assert!(!is(
-        &plane(0.0, far),
-        &chain(Point2::new(u, 11e-6), 0.0, 0.0)
-    ));
-    assert!(!is(
-        &plane(far, 0.0),
-        &chain(Point2::new(u + 11e-6, 0.0), 0.0, 0.0)
-    ));
-    assert!(is(&plane(0.0, 0.0), &chain(same, 0.0, 0.0)));
-    assert!(is(&plane(0.0, 0.0), &chain(Point2::new(u, 1e-7), 0.0, 0.0)));
-    assert!(!is(&plane(0.0, 0.0), &chain(same, 1e-6, 0.0)));
-    assert!(!is(&plane(0.0, 0.0), &chain(same, 0.0, 2e-6)));
+    let is = |to: Point2, err: f64, sag: f64| {
+        let c = Chain {
+            verts: vec![(same, err), (to, err)],
+            ends: Some([Open::Rim; 2]),
+            sag,
+            net: 0.0,
+            d2: 0.0,
+        };
+        field::is_point(&c, 1e-5)
+    };
+    assert!(!is(Point2::new(u, 1e-3), 0.0, 0.0));
+    assert!(!is(Point2::new(u, 11e-6), 0.0, 0.0));
+    assert!(!is(Point2::new(u + 11e-6, 0.0), 0.0, 0.0));
+    assert!(is(same, 0.0, 0.0));
+    assert!(is(same, 1e-7, 1e-7));
+    assert!(!is(same, 1e-6, 0.0));
+    assert!(!is(same, 0.0, 2e-6));
 }
 
 /// A bevel whose rail follows the plane to its knot, and a contact there by the span before it.
@@ -684,6 +679,39 @@ fn whole(row: [f64; 5], h: &dyn Fn(f64) -> f64) {
                 "{first} lost at {x}: {}",
                 h(x)
             );
+        }
+    }
+}
+
+/// The rail of [`a_crossing_at_a_knot_inside_a_run_is_a_point_of_it`], whose crossing by the knot
+/// is a chain of one place on the run, and a square window of the plane with a corner at the knot
+/// or up to `1e-6` beyond the rail, its sides at 45 degrees to it. The window holds the knot and
+/// of the run no more than `2e-6` beside it: the crossing is the pair's one touch, not lost with
+/// the run. With the corner a hair inside the bevel the window holds neither.
+#[test]
+fn a_crossing_at_a_knot_stands_where_the_windows_corner_leaves_no_run() {
+    let (s, e) = (1.7e-5, 1e-3);
+    let mut along = ALONG;
+    along[4] = 1e-14;
+    let past = cubic([1e-14, -1.2 * s * e, s * (1.2 + e), -s]);
+    let (net, uv) = straight(&[along, past]);
+    let half = 0.5_f64.sqrt();
+    let x = Vec3::new(half, half, 0.0);
+    let window = Extent2d::from_bounds(0.0, 0.0, 30.0, 30.0).unwrap();
+    for first in [false, true] {
+        for y in [-1e-6, -1e-8, -1e-10, 0.0, 1e-8, 1e-6] {
+            let frame = Frame::new(Point3::new(1.0, y, 0.0), Vec3::new(0.0, 0.0, 1.0), x);
+            let got = trace_on(&net, &uv, &Plane::new(frame.unwrap()), &window, first).unwrap();
+            assert!(got.branches.is_empty(), "{first} {y:e}: {got:?}");
+            if y > 0.0 {
+                assert!(got.touches.is_empty(), "{first} {y:e}: {got:?}");
+                continue;
+            }
+            let [touch] = &got.touches[..] else {
+                panic!("{first} {y:e}: {got:?}");
+            };
+            let off = (touch.point - Point3::new(1.0, 0.0, 0.0)).length();
+            assert!(off <= TOL, "{first} {y:e}: {off:e}");
         }
     }
 }

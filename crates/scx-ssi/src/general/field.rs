@@ -5782,7 +5782,7 @@ fn close_rim_gaps(
         .iter()
         .filter_map(|c| Some((c, c.ends?)))
         .flat_map(|(c, e)| {
-            let point = is_point(ns, ne, c, tol);
+            let point = is_point(c, tol);
             [(e[0], c.verts.first()), (e[1], c.verts.last())]
                 .into_iter()
                 .filter(|(o, _)| *o == Open::Rim)
@@ -5982,37 +5982,22 @@ fn same_place(a: Point2, b: Point2) -> bool {
     (a.x - b.x).abs() + (a.y - b.y).abs() <= 1e-12 * (1.0 + a.x.abs() + a.y.abs())
 }
 
-/// Whether the traced chain `c` is one place: its vertices are ([`same_place`]), and the
-/// section it stands for is proved within an eighth of the tolerance of its first vertex, a
-/// rim span's bar. The distance is bounded from the parameters, not read off two evaluated
-/// points, which far from the origin round to one: the first partials' bounds over the extent
-/// `ne` times the steps in `u` and `v`, with the vertices' errors and the chain's sag. Where
-/// nothing is proved the chain is taken to have length, and stays.
-pub(super) fn is_point(ns: &Surface, ne: &Extent2d, c: &Chain, tol: f64) -> bool {
+/// Whether the traced chain `c` is one place: its vertices are the same bits, and all of the
+/// section it stands for is within an eighth of the tolerance of them in space, a rim span's bar
+/// ([`point_spread`]). Vertices a few ulps apart are a chain with length: it is clipped to the
+/// field side's extent as any other is, which one place standing for all of it cannot be.
+pub(super) fn is_point(c: &Chain, tol: f64) -> bool {
     let Some(&(first, _)) = c.verts.first() else {
         return false;
     };
-    if !c.verts.iter().all(|v| same_place(v.0, first)) {
-        return false;
-    }
-    // Vertices of the same bits are one point whatever the partials are.
-    let far = if c.verts.iter().all(|v| same_bits(v.0, first)) {
-        0.0
-    } else {
-        let Some((_, [ju, jv], _)) = cell_bounds(ns, ne) else {
-            return false;
-        };
-        c.verts
-            .iter()
-            .map(|v| {
-                let step = |a: f64, b: f64, j: f64| up((Ivl::from(a) - Ivl::from(b)).mag() * j);
-                up(step(v.0.x, first.x, ju) + step(v.0.y, first.y, jv))
-            })
-            .fold(0.0, f64::max)
-    };
+    c.verts.iter().all(|v| same_bits(v.0, first)) && point_spread(c) <= 0.125 * tol
+}
+
+/// How far in space the section a chain of one place ([`is_point`]) stands for lies from that
+/// place at most: its vertices' errors and its sag.
+fn point_spread(c: &Chain) -> f64 {
     let err = c.verts.iter().fold(0.0_f64, |e, v| e.max(v.1));
-    let whole = up(up(far + 2.0 * err) + c.sag);
-    whole <= 0.125 * tol
+    up(up(2.0 * err) + c.sag)
 }
 
 /// Whether the traced chain `c` has no length and lies on the rim run `run`, off its ends: a
@@ -6020,7 +6005,7 @@ pub(super) fn is_point(ns: &Surface, ne: &Extent2d, c: &Chain, tol: f64) -> bool
 /// knot, row PF7189). Over a run the field leaves the rim at a signed rate, so its zeros by
 /// the rim are one graph over it, the curve the run stands for: the chain is a point of that
 /// curve, and written beside it would be a touch where there is none.
-fn point_of_run(ns: &Surface, ne: &Extent2d, c: &Chain, run: &Chain, tol: f64) -> bool {
+fn point_of_run(c: &Chain, run: &Chain, tol: f64) -> bool {
     let (Some(&(p, _)), Some(&(a, _)), Some(&(b, _))) =
         (c.verts.first(), run.verts.first(), run.verts.last())
     else {
@@ -6028,7 +6013,7 @@ fn point_of_run(ns: &Surface, ne: &Extent2d, c: &Chain, run: &Chain, tol: f64) -
     };
     let on = |x: f64, a: f64, b: f64| a.min(b) <= x && x <= a.max(b);
     c.ends.is_some()
-        && is_point(ns, ne, c, tol)
+        && is_point(c, tol)
         && !same_place(p, a)
         && !same_place(p, b)
         && on(p.x, a.x, b.x)
@@ -6074,6 +6059,83 @@ fn held_by(
         }
     }
     Ok(false)
+}
+
+/// Adds the touches of the contacts `near` and the point chains `points` (each its place and
+/// how far from it the chain may reach) that were left out as a rim run's ([`touch_of_run`],
+/// [`point_of_run`]), where no branch holds them in the end ([`held_by`]): the field side's
+/// extent clipped the run away there (row PF7189).
+///
+/// A contact is answered as any other ([`touches`]), a point by the rule of [`rim_contact`]: a
+/// touch where its place is on the face, or within the tolerance of its edge and the chain not
+/// proved to miss the face; nothing where it is proved to.
+///
+/// # Errors
+///
+/// [`SsiError::Unresolved`] where neither is shown, the budget's exhaustion and the stop's.
+fn stand_again(
+    out: &Out<'_>,
+    traced: &mut Traced,
+    near: &[Near],
+    points: &[(Point2, f64)],
+    arcs: &[ArcOut],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(), SsiError> {
+    let tol = out.tol;
+    let mut lost = Vec::new();
+    for n in near {
+        if !held_by(&traced.branches, out.ns.point(n.uv), tol, budget, stop)? {
+            lost.push(n.clone());
+        }
+    }
+    let mut stands = if lost.is_empty() {
+        Vec::new()
+    } else {
+        touches(out, &lost, arcs, tol, budget, stop)?
+    };
+    for &(uv, reach) in points {
+        if held_by(&traced.branches, out.ns.point(uv), tol, budget, stop)? {
+            continue;
+        }
+        let at = out.place(uv, 0.0, budget, stop)?;
+        if !at.inside {
+            let widen = up(reach + gamma(16) * largest(&[at.p]));
+            let whole = Extent3d::from_point(at.p)
+                .and_then(|b| b.expanded(widen))
+                .ok_or_else(|| unresolved_at(at.p, tol))?;
+            let mut left = MISS_PARTS;
+            if past_extent(out.fs, out.fe, out.sector, &whole, 0.0, 0.0).is_some()
+                || face_clear(out.fs, out.fe, &whole, &mut left, budget, stop)?
+            {
+                continue;
+            }
+        }
+        // Outside, `q` is the foot taken back to the face's edge.
+        let off = if at.inside {
+            at.residual
+        } else {
+            (out.fs.point(at.q) - at.p).length()
+        };
+        if off > tol {
+            return Err(unresolved_at(at.p, tol));
+        }
+        stands.push(Touch {
+            point: at.p,
+            uv: if out.nside == 0 {
+                [at.uv, at.q]
+            } else {
+                [at.q, at.uv]
+            },
+        });
+    }
+    for t in stands {
+        let known = |x: &Touch| (x.point - t.point).length() <= tol;
+        if !traced.touches.iter().any(known) {
+            traced.touches.push(t);
+        }
+    }
+    Ok(())
 }
 
 /// Joins each rim run's loose end to the traced chain whose end on the rim lies at the
@@ -7219,8 +7281,9 @@ pub(super) fn traced(
     let mut run_ends: Vec<Point2> = Vec::new();
     // The contacts that are no point of a rim run ([`touch_of_run`]).
     let mut alone = vec![true; near.len()];
-    // The places of the chains that are a point of one ([`point_of_run`]).
-    let mut run_points: Vec<Point2> = Vec::new();
+    // The places of the chains that are a point of one ([`point_of_run`]), and how far from
+    // its place each may reach.
+    let mut run_points: Vec<(Point2, f64)> = Vec::new();
     if !spans.is_empty() {
         close_rim_gaps(ns, &form, ne, &chains, &mut spans, tol);
         let runs = rim_runs(ns, ne, &spans, tol, bar);
@@ -7229,9 +7292,9 @@ pub(super) fn traced(
             *k = !runs.iter().any(|r| touch_of_run(ns, n, r, tol));
         }
         chains.retain(|c| {
-            let own = !runs.iter().any(|r| point_of_run(ns, ne, c, r, tol));
+            let own = !runs.iter().any(|r| point_of_run(c, r, tol));
             if !own {
-                run_points.extend(c.verts.first().map(|v| v.0));
+                run_points.extend(c.verts.first().map(|v| (v.0, point_spread(c))));
             }
             own
         });
@@ -7694,41 +7757,6 @@ pub(super) fn traced(
             }
         }
     }
-    // A contact or a point chain left out as a rim run's stands after all where no branch
-    // holds it: the field side's extent clipped the run away there (row PF7189).
-    let mut lost = Vec::new();
-    for n in of_runs {
-        if !held_by(&traced.branches, ns.point(n.uv), tol, budget, stop)? {
-            lost.push(n);
-        }
-    }
-    let mut stands = if lost.is_empty() {
-        Vec::new()
-    } else {
-        touches(&out, &lost, &arcs, tol, budget, stop)?
-    };
-    for uv in run_points {
-        let at = out.place(uv, 0.0, budget, stop)?;
-        if at.inside && at.residual <= tol && !held_by(&traced.branches, at.p, tol, budget, stop)? {
-            stands.push(Touch {
-                point: at.p,
-                uv: if nside == 0 {
-                    [at.uv, at.q]
-                } else {
-                    [at.q, at.uv]
-                },
-            });
-        }
-    }
-    for t in stands {
-        if !traced
-            .touches
-            .iter()
-            .any(|x| (x.point - t.point).length() <= tol)
-        {
-            traced.touches.push(t);
-        }
-    }
     // A crossing a floor may answer is answered only by a branch of that floor as built
     // ([`floor_kept`]); any other keeps its open end, which `runs` refuses (a typed
     // unresolved result at that end, as before PF5311): a floor clipped away, a crossing
@@ -7774,6 +7802,16 @@ pub(super) fn traced(
             }
         }
     }
+    // Last of all, as a lens answered by one branch takes two away.
+    stand_again(
+        &out,
+        &mut traced,
+        &of_runs,
+        &run_points,
+        &arcs,
+        budget,
+        stop,
+    )?;
     traced.coincident = overlaps
         .into_iter()
         .map(|o| {
