@@ -8161,3 +8161,13 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
   To 2.3, where the foot's far wall is still short of the edge, it is right.
 - scx did the same until PF8548; now right at all of them.
 - Row: PF8548. Evidence: crates/scx-offset/tests/bevel_under_foot.rs. Seen: pin d917cbe37f.
+
+### `shallow-side-pulled-as-its-chord`
+
+**A long side drawn in many short lines that turn a hair at each joint is extruded or swept straight as the one line between its ends.**
+- Input: a side of 128 lines, each 256 long, bowed `2^-24 i (i - 128)`, closed by a rectangle 256 high; extruded 10, or swept 10 along a line, with whole sides asked.
+- Truth: the bow is 2.4e-4 deep, 24 times the zone; the volume is 10 times the outline's area, 83886133.330.
+- solidcore (pin d917cbe37f, the application's fixes on, run): one plane for the side, volume 83886080.000, the rectangle's. With lines 16 long and `2^-28` the bow is 1.5e-5 and goes the same way. Swept with an end scale of 2 it is right (one wall through every joint).
+- Cause: `merged_lines` with `continues_straight` holds each line to the one before it (1e-9 of turn), and nothing holds the line made to the joints it passes.
+- scx (PF8291): one line only as far as it passes every joint within the zone: two planes for the short lines, six for the long ones. With an end scale of 2 two and eight, where solidcore has one wall.
+- Evidence: `crates/scx-make/tests/sweep_joined.rs` `a_side_asked_to_be_one_wall_is_one_only_where_one_line_follows_it`. Seen: pin d917cbe37f.
