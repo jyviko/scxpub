@@ -2500,9 +2500,12 @@ impl Procedural {
     /// is what the record saves its reader), and the bound is not taken on the writer's word:
     /// the net is proved against the placed definition by the certificate the fit accepts its
     /// own net by, on the net's own cells, as an offset's record is ([`Offset::from_written`]).
-    /// The surface keeps `stated` and `ended` where that proof comes within `stated`; elsewhere
-    /// its bound is the proof's and its fit [`Ended::Floor`]: what is written can only take a
-    /// certificate away, never give one.
+    /// The surface keeps `stated` and `ended` where that proof comes within `stated`. Elsewhere
+    /// its bound is the proof's: with `ended` where that is within the sweep's aim, all that
+    /// [`NetProof::Certified`] says (two readings of one net differ by a rounding, two versions'
+    /// certificates by more: a certified bound may grow on reading, never past the aim), and
+    /// [`Ended::Floor`] past it. What is written can only take a certificate away, never give
+    /// one.
     ///
     /// # Errors
     ///
@@ -2531,6 +2534,8 @@ impl Procedural {
         }
         let (bound, ended) = if proved.bound <= stated {
             (stated, ended)
+        } else if proved.bound <= m.aim() {
+            (proved.bound, ended)
         } else {
             (proved.bound, Ended::Floor)
         };
