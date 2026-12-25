@@ -1183,14 +1183,12 @@ impl Lexer<'_> {
         }
         // Instance names are unique across the exchange (§11.1): a name defined again in a later
         // section is kept, as read, and reported.
-        if ex.sections.len() > 1 {
-            let mut seen = HashSet::with_hasher(FixedState);
-            for (id, _) in ex.instances() {
-                if !seen.insert(id) {
-                    self.warnings.push(Warning::DuplicateId { id });
-                }
-            }
-        }
+        self.warnings.extend(
+            ex.sections
+                .fill()
+                .into_iter()
+                .map(|id| Warning::DuplicateId { id }),
+        );
         loop {
             match self.signature() {
                 Ok(Some(text)) => ex.signatures.push(text),

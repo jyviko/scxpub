@@ -446,7 +446,7 @@ fn generated_exchanges_round_trip() {
         }
         let mut ex = Exchange {
             header: header(),
-            sections,
+            sections: sections.into(),
             ..Exchange::default()
         };
         // Unique ids across sections, so the read gives no warning.
