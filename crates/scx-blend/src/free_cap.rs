@@ -3049,7 +3049,7 @@ impl Across {
 /// Operations, at the most, in a coordinate of a curve's point or of a control point of its piece
 /// ([`gamma`]): two cuts of a spline of degree under 32, each a few to a level, and the weights'
 /// quotient.
-pub(crate) const POINT_ROUNDING: usize = 512;
+const POINT_ROUNDING: usize = 512;
 
 /// Points whose hull holds the curve of edge `g` over its interval: a line's ends, a spline of
 /// positive weights' control points for that piece, else its box's corners. `None` for an edge

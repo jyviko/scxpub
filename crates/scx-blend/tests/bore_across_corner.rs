@@ -23,8 +23,9 @@ use scx_num::cert::Proofs;
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
 use scx_num::frame::Frame;
+use scx_num::math::Affine;
 use scx_num::vector2d::Point2;
-use scx_num::vector3d::Point3;
+use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{KnotVector, NurbsCurve};
 use scx_nurbs_surface::{NurbsSurface, ParamAxis};
 use scx_planar::{Region, Segment};
@@ -860,7 +861,7 @@ fn a_slot_whose_spline_mouth_is_run_through_unevenly_is_right_or_refused() {
 }
 
 /// Two slots with a spline side each, one blind in the floor and one from the wall up, apart along the edge: proved two
-/// cuts, so each is carried as it is alone, and together they take what they take one by one.
+/// cuts, so each is carried as it is alone, and together they take what they take one by one, however the part is turned.
 #[test]
 fn two_spline_slots_apart_along_the_edge_are_two_cuts() {
     let (floor, wall) = (
@@ -870,6 +871,12 @@ fn two_spline_slots_apart_along_the_edge_are_two_cuts() {
     let one = |tool: &Brep| op(&bar(-4.0), tool, BooleanOp::Subtract);
     let (below, above) = (one(&floor), one(&wall));
     let both = op(&below, &wall, BooleanOp::Subtract);
+    let turned = {
+        let (doc, mut draft) = (Document::default(), both.clone().into_draft());
+        let turn = Affine::rotation(Point3::ORIGIN, Vec3::new(1.0, 2.0, 3.0), 0.7).unwrap();
+        draft.transform(&turn, &doc).unwrap();
+        draft.finish(&doc).map_err(|u| u.cause).unwrap().0
+    };
     for d in [2.0, 3.0, 4.0] {
         let adds = |b: &Brep| {
             let what = format!("{d}, {} faces", b.faces().count());
@@ -880,5 +887,9 @@ fn two_spline_slots_apart_along_the_edge_are_two_cuts() {
             adds(&both),
             adds(&below) + adds(&above) - adds(&bar(-4.0)),
         );
+        // the same part, standing another way
+        let asks = [ask(&both, -4.0, d, false)];
+        let (got, _) = added(&format!("turned, {d}"), &turned, &asks, Proofs::Sample);
+        near(&format!("turned, {d}"), got, adds(&both));
     }
 }
