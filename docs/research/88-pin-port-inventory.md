@@ -161613,6 +161613,9 @@ as written, or at the net's own knots, for one span's. One test each, run on the
 - The wall's edge may be a curve that stays in the tangent plane (row PF7662's plate), under either choice: `Tangent` ends on the flat, `Follow` on
   the lower round carried on. `free_cap::stays_on` encloses each piece's height over that plane from the curve's own weighted points and
   knots. A curve cut to the piece first can lose the terms of its greatest weights, and was certified without them (t2 1252Z).
+- With row PF1992 (12-25): a chamfer's feet are held to its distances along the edge, whatever its end is, and its end is the chamfer's own: flat
+  on a level nose, on a log carried on. Both at once on a wall that bends, against integrals:
+  `spline_nose::a_chamfer_on_a_bent_wall_keeps_its_distances_over_a_nose_and_a_log`.
 - Truth: closed forms and integrals over the round's corner, no kernel. Tests: scx-blend `tests/spline_nose.rs`, `tests/carry_on.rs`; the case
   lab's `cylinder_out_of_nowhere`. The pin's side: docs/12 `pin-round-end-follows-nose-cylinder`.
 - sampled: none. retries: none. slow-downs: a ledge whose cap is not proved takes the crease trim, a Boolean. pin-shape: `Follow`. splits: none.

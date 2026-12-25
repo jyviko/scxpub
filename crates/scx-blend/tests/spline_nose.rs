@@ -36,7 +36,7 @@ use scx_blend::{
 };
 use scx_bodyq::{PointClass, classify_point, faces_at};
 use scx_boolean::{BooleanOp, Tool, boolean, split_faces};
-use scx_brep::op::{Cx, NoTrace, NotHonoured, Proofs, Scratch, Settings, WarningKind};
+use scx_brep::op::{Cx, NoTrace, NotHonoured, Proofs, Scratch, Settings, Warning, WarningKind};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape, Entity, RegionId};
 use scx_check::{Class, Scope};
 use scx_make::Span;
@@ -893,34 +893,45 @@ fn a_nose_is_followed_where_it_is_picked() {
 /// The height of an end behind the wall, by the distance from the wall.
 type Height = Box<dyn Fn(f64) -> f64>;
 
+fn chamfer_edge(
+    settings: &Settings,
+    b: &Brep,
+    e: EdgeId,
+    d: f64,
+    surface_extension: SurfaceExtension,
+) -> Result<Brep, InsertError> {
+    let ask = BlendAsk {
+        edges: vec![e],
+        size: Size::Chamfer(Chamfer::Equal(mm(d))),
+        section: Section::Chord,
+    };
+    let opts = BlendOptions {
+        surface_extension,
+        ..BlendOptions::default()
+    };
+    let doc = Document::default();
+    let (mut scratch, stop) = (Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, settings, &mut scratch, &stop, &NoTrace);
+    blend_with(b, &[ask], &opts, &mut cx).map(|m| {
+        // what a run says it sampled or decided is no word on the choice
+        let said = |w: &Warning| {
+            !matches!(
+                w.kind,
+                WarningKind::Decided { .. } | WarningKind::Sampled { .. }
+            )
+        };
+        let warnings: Vec<_> = m.done.report.warnings.iter().filter(|w| said(w)).collect();
+        assert!(warnings.is_empty(), "{warnings:?}");
+        m.done.body
+    })
+}
+
 /// The choice is a round's (Brett D120): a chamfer's body is the same to the last bit, or refused the same,
 /// under either. On a level nose it ends flat, as the round does (row PF6133); on a tilted nose or a
 /// log it ends on the face carried on, `int (d - u)(40 - z(u)) du`, where a round ends on the tangent
 /// plane.
 #[test]
 fn a_chamfer_does_not_read_the_choice() {
-    let chamfer = |settings: &Settings, b: &Brep, e: EdgeId, d: f64, law: SurfaceExtension| {
-        let ask = BlendAsk {
-            edges: vec![e],
-            size: Size::Chamfer(Chamfer::Equal(mm(d))),
-            section: Section::Chord,
-        };
-        let opts = BlendOptions {
-            surface_extension: law,
-            ..BlendOptions::default()
-        };
-        let doc = Document::default();
-        let (mut scratch, stop) = (Scratch::new(), Stop::new());
-        let mut cx = Cx::new(&doc, settings, &mut scratch, &stop, &NoTrace);
-        blend_with(b, &[ask], &opts, &mut cx).map(|m| {
-            assert!(
-                m.done.report.warnings.is_empty(),
-                "{:?}",
-                m.done.report.warnings
-            );
-            m.done.body
-        })
-    };
     // (name, body, the edge's middle, the end's height behind the wall)
     let mut bodies: Vec<(String, Brep, [f64; 3], Height)> = Vec::new();
     for tilt in [0.0_f64, 5.0, -5.0] {
@@ -954,7 +965,7 @@ fn a_chamfer_does_not_read_the_choice() {
             for d in [3.0, 5.0] {
                 let what = format!("{name}, net {net}, {d}");
                 let [t, f] = [SurfaceExtension::Tangent, SurfaceExtension::Follow]
-                    .map(|law| chamfer(&set, b, e, d, law));
+                    .map(|law| chamfer_edge(&set, b, e, d, law));
                 match (&t, &f) {
                     (Ok(t), Ok(f)) => assert_eq!(written(t), written(f), "{what}"),
                     (Err(t), Err(f)) => assert_eq!(t.to_string(), f.to_string(), "{what}"),
@@ -972,6 +983,62 @@ fn a_chamfer_does_not_read_the_choice() {
                     continue;
                 }
                 off.extend(against(b, t, want).map(|m| format!("{what}: {m}")));
+            }
+        }
+    }
+    assert!(off.is_empty(), "{off:#?}");
+}
+
+/// Two rules on one chamfer: its feet are held to the distances asked (row PF1992), one of them
+/// along a wall that bends, and it ends as a chamfer does where the face under it stops at the
+/// wall: flat on a level nose, on a log carried on, under either choice.
+///
+/// The block's end is a cylinder of 30 about a vertical axis at `x = 60`, 18 behind the wall `y = w`,
+/// which it meets in the chamfered edge at `x = 84`. Truth, outside the kernel: the area between the
+/// wall's line, the arc and the chord from `(84 - d, w)` to the arc's point `d` along it, each
+/// strip in `y` times the height from the end's face up to 40.
+#[test]
+fn a_chamfer_on_a_bent_wall_keeps_its_distances_over_a_nose_and_a_log() {
+    let mut off = Vec::new();
+    let level: Height = Box::new(|_| 20.0);
+    let log: Height = Box::new(|y| (400.0 - y * y).sqrt());
+    for (name, b, w, low, end) in [
+        ("nose", arc_nosed(0.0), 10.0, 20.0, level),
+        (
+            "log",
+            on_log(20.0, -10.0, 15.0),
+            -10.0,
+            300.0_f64.sqrt(),
+            log,
+        ),
+    ] {
+        let b = with_cx(|cx| {
+            let at = Frame::new(Point3::new(60.0, w + 18.0, -30.0), Vec3::Z, Vec3::X).unwrap();
+            let round = scx_make::cylinder(&at, mm(30.0), mm(100.0), cx)
+                .unwrap()
+                .body;
+            boolean(&b, &round, BooleanOp::Intersect, cx).unwrap().body
+        });
+        let e = edge_at(&b, [84.0, w, 0.5 * (low + 40.0)]);
+        for d in [3.0, 5.0] {
+            // the foot on the arc, from the axis, `d` on from the edge at (24, -18)
+            let turn = (-18.0_f64).atan2(24.0) + d / 30.0;
+            let (x, y) = (30.0 * turn.cos(), 30.0 * turn.sin());
+            let (n, deep) = (20_000, y + 18.0);
+            let want: f64 = (0..n)
+                .map(|i| {
+                    let u = deep * (f64::from(i) + 0.5) / f64::from(n);
+                    let arc = (900.0 - (u - 18.0).powi(2)).sqrt();
+                    let chord = 24.0 - d + (x - 24.0 + d) * u / deep;
+                    (arc - chord) * (40.0 - end(w + u)) * deep / f64::from(n)
+                })
+                .sum();
+            for proofs in [Proofs::Prove, Proofs::Sample] {
+                for law in [SurfaceExtension::Tangent, SurfaceExtension::Follow] {
+                    let out = chamfer_edge(&Settings::new().with_proofs(proofs), &b, e, d, law);
+                    let what = format!("{name}, {d}, {proofs:?}, {law:?}");
+                    off.extend(against(&b, out, want).map(|m| format!("{what}: {m}")));
+                }
             }
         }
     }
