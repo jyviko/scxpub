@@ -161595,3 +161595,23 @@ Replaces two lines of slice 2 above: "refused by name (`EdgeVanishes`) at 4 and 
   up, 5e-7 half a zone past the end, as far as a finished body lets a face run on with no bound recorded).
 
 sampled: none new; on nets the meets of walls and floor owe what they owed (`MarchCert`, `GateLiftSampled`) under Sample, nothing under Prove. retries: none. slow-downs: each flat net beside a moved face has its control points read once or more per offset; not measured.
+
+## PF7500 slice 4b as built (2026-12-25): a tip with another part of the body in it is joined to it
+
+A tapered top pushed to where its walls close it, or past, with an arm in the way, was refused (`PatchIntersectsFace`, or `NoRoom` for a pocket), while the same top pushed part of the way built.
+Part of the way the answer is the body with what the top swept; to the closing and past it that is the whole tip. So the body is united with the tip, or the tip is cut from it for a pocket's floor.
+
+- **Where.** `scx-offset` `tip.rs`, `tip::joined`, chosen before anything is built: one flat face alone moves, its flat neighbours close it (`used_up::shut_among_planes`), its edges bend one way, and
+  some other face is not shown clear of the tip (`lens::clear_of`, the test `tip_alone` had). A tip that stands alone still comes from deleting the face. `offset_faces` and the direct moves
+  (`construct`, where the picked face vanishes) take the same route. The tip is a polyhedron of the face's corners and its neighbours' planes; one Boolean.
+- **What is said.** `FaceUsedUp` or `EndedShort` at the point the walls' planes meet in, on the outside region where the point is inside the arm. Nothing for a pocket that comes out through the
+  far side before its point. A point that just reaches another part shares one vertex with it, as the Boolean joins every exact touch (PF3336), and is not said.
+- **Truth**, plate, boss 6 high closing at 10, post, arm 8 to 12: 31909.548600 (3 sides), 31810.666667 (4) at 3, 4, 9 and 19. An arm 1 thick lets the last 1 of the tip out on top. Pocket in a block 8
+  deep, 4 sides: 6869.333333; over a hollow from 7 down: 16955.666667. Closed forms for 3 to 5 sides in the tests.
+- Pin d917cbe37f: builds the arm at 1 and 2, refuses at 4 and 9 (`EdgeVanishes`), and the pocket 8 deep already at 3.9. Past the pin.
+- **Still refused:** another face moved with the top, as an arm pushed onto the tip (`an_arm_pushed_onto_the_tip_is_refused`).
+- Changed expectations: `a_top_under_an_arm_its_tip_would_meet_is_refused` is now `a_top_whose_tip_runs_into_an_arm_is_joined_to_it`; `a_tapered_pocket_whose_point_meets_the_body_is_refused` is now
+  `a_tapered_pocket_pushed_past_its_point_comes_out_through_the_underside` and `_opens_into_a_hollow`. New: `a_ridge_that_runs_into_an_arm_is_joined_to_it`,
+  `a_top_whose_point_just_reaches_an_arm_touches_it_there`.
+
+sampled: none new. retries: none. slow-downs: a closing test for each move of a single face, not measured; a face that closes on a tip of its own pays the tip's corners and clear test besides.

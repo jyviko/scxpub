@@ -562,30 +562,87 @@ fn walls_moved_into_a_tapered_pocket_use_up_its_floor() {
     }
 }
 
-/// The point of the pocket would come out through the underside, 8 down, or into a hollow
-/// between 7 and 12 down: the walls do not end the pocket alone, and it is refused, by the
-/// floor's name or for want of room behind it.
+/// `b` with `face` moved by `d` on its own, by the offset of faces in both proof modes and by the
+/// direct move: the sound solid of volume `want` each time, and the same words.
+fn pushed(b: &Brep, face: FaceId, d: f64, want: f64) -> (Brep, Vec<Warning>) {
+    let made = moved(b, &[(face, d)], want);
+    let by = scx_local::Motion::Offset(mm(d));
+    let direct = with_cx(|cx| scx_offset::direct::move_faces(b, &[face], by, cx)).unwrap();
+    let got = volume(
+        &direct.body,
+        RelAccuracy::new(1e-11).unwrap(),
+        &mut Scratch::new(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap()
+    .value;
+    assert!((got - want).abs() < 1e-8 * want, "{got} is not {want}");
+    assert_eq!(direct.report.warnings.len(), made.1.len());
+    for (a, b) in direct.report.warnings.iter().zip(&made.1) {
+        assert_eq!(a.entity, b.entity);
+    }
+    made
+}
+
+/// `warnings` are the one that the end asked of `face` is not reached, the walls meeting at `at`,
+/// `reached` of `asked` along, in no vertex of the result.
+fn short_unseen(
+    warnings: &[Warning],
+    face: FaceId,
+    at: [f64; 3],
+    (reached, asked): (f64, f64),
+    what: Ended,
+) {
+    let [w] = warnings else {
+        panic!("{warnings:?}")
+    };
+    let WarningKind::EndedShort {
+        at: got,
+        reached: Some(r),
+        asked: a,
+        lost,
+        what: kind,
+    } = w.kind
+    else {
+        panic!("{w:?}")
+    };
+    close(got, at);
+    assert_eq!(w.entity, Entity::Region(scx_brep::RegionId::OUTSIDE));
+    assert!((r.mm() - reached).abs() < 1e-9 && (a.mm() - asked).abs() < 1e-12);
+    assert_eq!((lost, kind), (Some(face), what));
+}
+
+/// A pocket whose point lies under the underside, 8 down: it comes out there, as wide as its walls
+/// are then, and pushed on nothing changes. No end is left to speak of.
 #[test]
-fn a_tapered_pocket_whose_point_meets_the_body_is_refused() {
-    let hollow = cuboid([-6.0, -6.0, -12.0], [6.0, 6.0, -7.0]);
-    for (n, by) in [3, 4, 5]
-        .into_iter()
-        .flat_map(|n| [(n, -4.0), (n, -9.0), (n, -30.0)])
-    {
-        let holed = op(&pit(n, 20.0, Nets::None), &hollow, BooleanOp::Subtract);
-        for b in [pit(n, 8.0, Nets::None), holed] {
-            let floor = level(&b, -6.0);
-            let refused = with_cx(|cx| offset_faces(&b, &[(floor, mm(by))], Join::Extend, cx));
-            // or there is no room behind it: the wall under the floor is 2 thick
-            let named = match &refused {
-                Err(OffsetError::Unsupported(OffsetUnsupported::TopologyChanges {
-                    faces, ..
-                })) => faces.contains(&floor),
-                Err(OffsetError::NoRoom { .. }) => true,
-                _ => false,
-            };
-            assert!(named, "{n} {by}: {refused:?}");
+fn a_tapered_pocket_pushed_past_its_point_comes_out_through_the_underside() {
+    for n in [3, 4, 5] {
+        let b = pit(n, 8.0, Nets::None);
+        let floor = level(&b, -6.0);
+        // all but the last 2 of the 10 to the point
+        let want = 30.0 * 30.0 * 8.0 - whole(n) * (1.0 - 0.008);
+        for by in [-3.0, -4.0, -9.0, -30.0] {
+            assert_eq!(pushed(&b, floor, by, want).1, [], "{n} {by}");
         }
+    }
+}
+
+/// A pocket whose point lies in a hollow between 7 and 12 down: it opens into the hollow. The body
+/// goes on under that, where the floor was asked to go and does not come.
+#[test]
+fn a_tapered_pocket_pushed_past_its_point_opens_into_a_hollow() {
+    let hollow = cuboid([-6.0, -6.0, -12.0], [6.0, 6.0, -7.0]);
+    for n in [3, 4, 5] {
+        let b = op(&pit(n, 20.0, Nets::None), &hollow, BooleanOp::Subtract);
+        let floor = level(&b, -6.0);
+        // all but the last 3 of the 10 to the point
+        let want = 30.0 * 30.0 * 20.0 - 12.0 * 12.0 * 5.0 - whole(n) * (1.0 - 0.027);
+        let point = [0.0, 0.0, -10.0];
+        assert_eq!(pushed(&b, floor, -3.0, want).1, []);
+        used_up(&pushed(&b, floor, -4.0, want).1, floor, point, 4.0, 0.0);
+        let past = pushed(&b, floor, -9.0, want).1;
+        short_unseen(&past, floor, point, (4.0, 9.0), Ended::Opening);
     }
 }
 
@@ -680,26 +737,101 @@ fn a_top_beside_a_higher_post_comes_off_as_it_does_alone() {
     }
 }
 
-/// The post with an arm out over the block, 8 to 12 up: the tip would run into it, so nothing
-/// is built without the top.
+/// The post with an arm out over the block, from 8 up: the tip runs into it and is joined to it, as
+/// the top is that stops inside it. An arm 4 thick holds the point; one 1 thick lets it out on top.
 #[test]
-fn a_top_under_an_arm_its_tip_would_meet_is_refused() {
+fn a_top_whose_tip_runs_into_an_arm_is_joined_to_it() {
     let plate = cuboid([-30.0, -20.0, -12.0], [30.0, 20.0, 0.0]);
     let post = cuboid([12.0, -5.0, 0.0], [22.0, 5.0, 20.0]);
-    let arm = cuboid([-5.0, -5.0, 8.0], [12.0, 5.0, 12.0]);
-    // Asked out by 19 every face of the result would be under the plane asked for.
-    for (n, by) in [(3, 4.0), (5, 4.0), (3, 19.0), (4, 19.0), (5, 19.0)] {
+    for n in [3, 4, 5] {
+        #[allow(clippy::cast_precision_loss)]
+        let area = n as f64 * scx_num::fmath::tan(PI / n as f64) / 4.0;
+        let b = op(&plate, &regular(n, false), BooleanOp::Union);
+        let b = op(&b, &post, BooleanOp::Union);
+        let rest = 60.0 * 40.0 * 12.0 + 2000.0;
+        let apex = [0.0, 0.0, 10.0];
+
+        let thick = cuboid([-5.0, -5.0, 8.0], [12.0, 5.0, 12.0]);
+        let under = op(&b, &thick, BooleanOp::Union);
+        let top = level(&under, 6.0);
+        // the spike up to 8, 2 short of its point
+        let want = rest + 17.0 * 10.0 * 4.0 + area * (1000.0 - 8.0) / 3.0;
+        assert_eq!(pushed(&under, top, 3.0, want).1, []);
+        used_up(&pushed(&under, top, 4.0, want).1, top, apex, 4.0, 0.0);
+        for (by, what) in [(9.0, Ended::Arm), (19.0, Ended::Part)] {
+            let past = pushed(&under, top, by, want).1;
+            short_unseen(&past, top, apex, (4.0, by), what);
+        }
+
+        let thin = cuboid([-5.0, -5.0, 8.0], [12.0, 5.0, 9.0]);
+        let through = op(&b, &thin, BooleanOp::Union);
+        let top = level(&through, 6.0);
+        // and the last 1 of it over the arm
+        let want = rest + 17.0 * 10.0 + area * (1000.0 - 8.0 + 1.0) / 3.0;
+        let past = pushed(&through, top, 9.0, want);
+        short(&past, top, (apex, apex), (Some(4.0), 9.0), Ended::Arm);
+    }
+}
+
+/// A top 6 by 0 over its ridge, 16 by 10 at the foot, under an arm across one end of the ridge: the
+/// ridge runs into the arm's side, and what is seen of it is its other end.
+#[test]
+fn a_ridge_that_runs_into_an_arm_is_joined_to_it() {
+    let plate = cuboid([-30.0, -20.0, -12.0], [30.0, 20.0, 0.0]);
+    let post = cuboid([12.0, -5.0, 0.0], [22.0, 5.0, 20.0]);
+    let arm = cuboid([0.0, -5.0, 8.0], [12.0, 5.0, 12.0]);
+    let b = op(&plate, &tapered(8.0, 5.0, 0.0, 1.0), BooleanOp::Union);
+    let b = op(&op(&b, &post, BooleanOp::Union), &arm, BooleanOp::Union);
+    let top = level(&b, 6.0);
+    // Over 8 the roof is 8 by 2 at its foot with a ridge of 6; the arm takes half.
+    let roof = 1900.0 / 3.0;
+    let over = 2.0 * 2.0 * (2.0 * 8.0 + 6.0) / 6.0;
+    let want = 60.0 * 40.0 * 12.0 + 2000.0 + 480.0 + roof - 0.5 * over;
+    let past = pushed(&b, top, 9.0, want);
+    let [w] = &past.1[..] else {
+        panic!("{:?}", past.1)
+    };
+    let WarningKind::EndedShort { at, reached, .. } = w.kind else {
+        panic!("{w:?}")
+    };
+    close(at, [-1.5, 0.0, 10.0]);
+    assert!((reached.unwrap().mm() - 4.0).abs() < 1e-9);
+}
+
+/// An arm whose underside is just where the walls meet, 10 up: the whole tip is built, and its point
+/// and the arm share one vertex, as the Boolean joins every exact touch (row `PF3336`). The Full
+/// check finds nothing.
+#[test]
+fn a_top_whose_point_just_reaches_an_arm_touches_it_there() {
+    let plate = cuboid([-30.0, -20.0, -12.0], [30.0, 20.0, 0.0]);
+    let post = cuboid([12.0, -5.0, 0.0], [22.0, 5.0, 20.0]);
+    let arm = cuboid([-5.0, -5.0, 10.0], [12.0, 5.0, 14.0]);
+    for n in [3, 4, 5] {
         let b = op(&plate, &regular(n, false), BooleanOp::Union);
         let b = op(&op(&b, &post, BooleanOp::Union), &arm, BooleanOp::Union);
         let top = level(&b, 6.0);
-        let refused = with_cx(|cx| offset_faces(&b, &[(top, mm(by))], Join::Extend, cx));
+        let want = 60.0 * 40.0 * 12.0 + 2000.0 + 17.0 * 10.0 * 4.0 + whole(n);
+        let apex = [0.0, 0.0, 10.0];
+        used_up(&pushed(&b, top, 4.0, want).1, top, apex, 4.0, 0.0);
+        let past = pushed(&b, top, 9.0, want);
+        short(&past, top, (apex, apex), (Some(4.0), 9.0), Ended::Arm);
+        let body = &past.0;
+        let mut there = body
+            .vertices()
+            .filter(|v| (v.point() - Point3::new(0.0, 0.0, 10.0)).length() < 1e-6);
+        let point = there.next().unwrap();
+        assert!(there.next().is_none(), "{n}: one vertex");
+        // the arm's underside holds it as a loop of one point
+        let round = body
+            .faces()
+            .filter(|f| f.uses().any(|u| u.start().id() == point.id()))
+            .count();
+        assert_eq!(round, n + 1, "the walls and the arm's underside");
+        let full = with_cx(|cx| scx_check::check(body, cx, Scope::Full)).unwrap();
+        assert_eq!(full.class, Class::Solid);
         assert!(
-            matches!(
-                &refused,
-                Err(OffsetError::Unsupported(OffsetUnsupported::TopologyChanges { faces, .. }))
-                    if faces.contains(&top)
-            ),
-            "{n}: {refused:?}"
+            full.list.is_empty() && full.undecided.is_empty(),
+            "{full:?}"
         );
     }
 }

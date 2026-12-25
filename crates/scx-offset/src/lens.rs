@@ -117,7 +117,9 @@
 //! lens's move from the surface by the same bound, and one vertex of each shell in the body's
 //! material, [`spline_clear`]). Among planes that close the face and meet over it only the
 //! faces they became are held to `P'`'s height: every other face of the body, high or low, must keep
-//! clear of the tip they make, before the move ([`tip_alone`]) and after it ([`Lens::tip_clear`]). A
+//! clear of the tip they make, before the move ([`tip_alone`]) and after it ([`Lens::tip_clear`]).
+//! Where only that face moves and something stands in the tip, the tip is joined to the body, or
+//! cut from it, instead (`crate::tip`). A
 //! deletion refused, or an offset not shown inside, is
 //! [`OffsetUnsupported::TopologyChanges`] naming the lens.
 //!
@@ -466,7 +468,12 @@ fn strip_of(face: Face<'_>) -> Option<[[FaceId; 2]; 2]> {
 /// [`OffsetError::Exhausted`] and [`OffsetError::Stopped`] where the context's budget runs
 /// out or its stop is set (PF1489); any other refusal of an edge's read is an edge that is not
 /// shown to be.
-fn bends(body: &Brep, face: Face<'_>, way: ConvexAlong, cx: &Cx<'_>) -> Result<bool, OffsetError> {
+pub(crate) fn bends(
+    body: &Brep,
+    face: Face<'_>,
+    way: ConvexAlong,
+    cx: &Cx<'_>,
+) -> Result<bool, OffsetError> {
     let mut budget = cx.budget();
     for u in face.loops().flat_map(scx_brep::Loop::uses) {
         match convex_along(body, u.edge().id(), EFF_ZERO_RAD, &mut budget, cx.stop) {
@@ -581,7 +588,7 @@ type Top = fn(&Brep, [FaceId; 2], &[(FaceId, Length)], Vec3) -> Option<f64>;
 /// evenly with the distances. They do beside planes, a cylinder and a cone (whose section only
 /// scales about its apex), not beside a ball that moves or whose cutting plane does: its circle's
 /// radius is `√(R² - e²)`. There, and on a curved face, how far the move had gone is not told.
-fn shut(body: &Brep, f: Face<'_>, asks: &[(FaceId, Length)]) -> Option<Closure> {
+pub(crate) fn shut(body: &Brep, f: Face<'_>, asks: &[(FaceId, Length)]) -> Option<Closure> {
     let far = crate::used_up::farthest(asks);
     let one = crate::used_up::one_distance(asks, far);
     let convex = crate::polygons::convex(body);
@@ -1910,7 +1917,6 @@ fn far(face: Face<'_>, about: About) -> Option<f64> {
 fn tip_alone(body: &Brep, cut: &Brep, face: FaceId, side: f64) -> Option<bool> {
     let flat = |f: Face<'_>| f.outward_flat().map(|(q, m)| (q, m * side));
     let zone = body.resolution().zone().mm();
-    let tol = body.resolution().xsect().mm();
     let p = body.face(face)?;
     let (o, n) = flat(p)?;
     let beside: BTreeSet<FaceId> = p
@@ -1943,6 +1949,24 @@ fn tip_alone(body: &Brep, cut: &Brep, face: FaceId, side: f64) -> Option<bool> {
             tip.push(at);
         }
     }
+    Some(clear_of(body, face, (o, n), &beside, &planes, &tip, side))
+}
+
+/// Whether every face of `body` but `face` and those `beside` it keeps clear of the tip with the
+/// corners `tip`, over `face` in the plane `(o, n)` and within `planes`, those of `beside`: every
+/// normal read out of the solid, or into it for a tip of air (`side` -1). How: [`tip_alone`].
+pub(crate) fn clear_of(
+    body: &Brep,
+    face: FaceId,
+    (o, n): (Point3, Vec3),
+    beside: &BTreeSet<FaceId>,
+    planes: &[(Point3, Vec3)],
+    tip: &[Point3],
+    side: f64,
+) -> bool {
+    let zone = body.resolution().zone().mm();
+    let tol = body.resolution().xsect().mm();
+    let flat = |f: Face<'_>| f.outward_flat().map(|(q, m)| (q, m * side));
     let clear = |f: Face<'_>| {
         extent(f, n).is_some_and(|(_, hi)| hi <= n.dot(o.to_vec()) + tol)
             || planes
@@ -1953,15 +1977,13 @@ fn tip_alone(body: &Brep, cut: &Brep, face: FaceId, side: f64) -> Option<bool> {
                     || tip.iter().all(|t| m.dot(*t - q) < -zone)
             })
     };
-    Some(
-        body.faces()
-            .filter(|f| f.id() != face && !beside.contains(&f.id()))
-            .all(clear),
-    )
+    body.faces()
+        .filter(|f| f.id() != face && !beside.contains(&f.id()))
+        .all(clear)
 }
 
 /// The refusal for a lens whose offset is not shown empty.
-fn refused(lens: FaceId) -> OffsetError {
+pub(crate) fn refused(lens: FaceId) -> OffsetError {
     OffsetError::Unsupported(OffsetUnsupported::TopologyChanges {
         faces: vec![lens],
         cause: None,

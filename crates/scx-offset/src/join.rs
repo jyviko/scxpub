@@ -555,6 +555,13 @@ fn joined(
             .collect();
         return Ok(joined(&cut.body, &rest, offsetting, join, cx)?.after(|done| cut.then(done)));
     }
+    // A flat face alone pushed to where its walls close it, or past, with another part of the
+    // body in the tip they make: the tip is joined to the body, or cut from it (`crate::tip`).
+    if join == Join::Extend
+        && let Some(done) = crate::tip::joined(body, asks, cx)?
+    {
+        return Ok(Gated::unpassed(done));
+    }
     // A lens whose offset is empty is deleted, its neighbours meeting across it, and the
     // rest offset; the offset must keep inside the lens's moved plane (the pin's
     // `empty_lens`, `crate::lens`).
