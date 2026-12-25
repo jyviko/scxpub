@@ -161607,7 +161607,7 @@ Readers of a stored blend's size or supports:
 | `scx_check::cross::corner::vanishing_reach` | base radius, sizes a march only | scaled |
 | `scx_lab::run::smooth::ball` | base radius | scaled |
 | `scx_offset::drop` | base radius | PF7689 |
-| `scx_check::cross::corner` run march | supports as made: proves less, never more | as before |
+| `scx_check::cross::corner` run march | the net held against supports as made | placed |
 | `surface::identity`, `mixed::same_roll`, `scx_boolean::tangent_ball`, `turn` (scx-blend) | decline a scale | as before |
 | `groove_ring::rounded`, `chain::rolled_along`, `BlendSurface::kept`, `definition_jet`, `scx_mass`, `scx_record`, `moved_round` | place it, or read the placed net | as before |
 | `FilletChain::definitions` | stated to be in the base frame; no caller but tests | as before |
