@@ -26,7 +26,7 @@
 
 use std::sync::Arc;
 
-use scx_curve::{Curve, Curve2};
+use scx_curve::{Curve, Curve2, INNER_POLE_ZONE};
 use scx_num::budget::{Budget, Exhausted, Stop, Stopped};
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
@@ -3294,7 +3294,9 @@ fn march(
     let tol = pair.tol;
     let fit = FIT * tol;
     let hmax = len / 8.0;
-    let mut h = len / 32.0;
+    // no first step under the zone the curve check reads a span as an inner pole by: a cut just
+    // past twice the zone long took one of 6.4e-7 (row `PF8620`)
+    let mut h = (len / 32.0).max(INNER_POLE_ZONE);
     let mut cur = first;
     let mut t = cur.tangent(along).ok_or(Miss::Declined)?;
     let mut rib = Rib {

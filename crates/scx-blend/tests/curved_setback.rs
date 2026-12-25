@@ -1346,7 +1346,9 @@ fn two_rounds_volume(deg: f64) -> f64 {
 /// cut is: read by distance, the cut's other end was as near, and the face did not close.
 #[test]
 fn two_rounds_beside_a_flat_that_hardly_leans_end_apart() {
-    for deg in [0.003, 0.01, 0.03, 0.1, 1.0, -0.01, -0.1, -1.0] {
+    for deg in [
+        0.0012, -0.0012, 0.003, 0.01, 0.03, 0.1, 1.0, -0.01, -0.1, -1.0,
+    ] {
         let (body, top) = slanted(deg);
         let [_, arc, chord] = slanted_edges(&body, top);
         with_cx(|cx| {

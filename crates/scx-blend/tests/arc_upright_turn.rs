@@ -392,6 +392,9 @@ fn a_torus_deeper_by_less_than_the_zone_still_runs_on() {
     for (wall, front) in [
         (Wall::Hollow, -0.47),
         (Wall::Hollow, -0.499),
+        // the two ends 2.002e-5 and 2.003e-5 apart: the cut is hardly longer than it may be
+        (Wall::Hollow, -0.49978),
+        (Wall::Crown, -0.50018),
         (Wall::Crown, -0.53),
         (Wall::Crown, -0.501),
     ] {
