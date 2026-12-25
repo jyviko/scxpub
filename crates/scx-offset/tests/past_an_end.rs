@@ -31,7 +31,7 @@ fn run<T>(proofs: Proofs, f: impl FnOnce(&mut Cx<'_>) -> T) -> T {
 }
 
 /// The box from corner to corner.
-fn block(lo: [f64; 3], hi: [f64; 3]) -> Brep {
+pub(crate) fn block(lo: [f64; 3], hi: [f64; 3]) -> Brep {
     let at = Frame::new(Point3::new(lo[0], lo[1], lo[2]), Vec3::Z, Vec3::X).unwrap();
     let size = [0, 1, 2].map(|i| mm(hi[i] - lo[i]));
     run(Proofs::Prove, |cx| scx_make::block(&at, size, cx))
@@ -47,11 +47,11 @@ fn all(start: &Brep, tools: &[Brep], op: BooleanOp) -> Brep {
     })
 }
 
-fn less(b: &Brep, tools: &[Brep]) -> Brep {
+pub(crate) fn less(b: &Brep, tools: &[Brep]) -> Brep {
     all(b, tools, BooleanOp::Subtract)
 }
 
-fn with(b: &Brep, tools: &[Brep]) -> Brep {
+pub(crate) fn with(b: &Brep, tools: &[Brep]) -> Brep {
     all(b, tools, BooleanOp::Union)
 }
 
@@ -61,7 +61,7 @@ fn stock() -> Brep {
 }
 
 /// The plate 40 x 40 x 20.
-fn plate() -> Brep {
+pub(crate) fn plate() -> Brep {
     block([0.; 3], [40., 40., 20.])
 }
 
@@ -71,7 +71,7 @@ fn bossed() -> Brep {
 }
 
 /// The face at the height `z` whose material is under it and that reaches nearest the origin.
-fn top(b: &Brep, z: f64) -> FaceId {
+pub(crate) fn top(b: &Brep, z: f64) -> FaceId {
     let near = |f: scx_brep::Face<'_>| {
         f.uses()
             .map(|u| u.start().point().x + u.start().point().y)
@@ -109,7 +109,7 @@ fn holds(made: &Brep, volume: f64, what: &str, cx: &mut Cx<'_>) {
 }
 
 /// `asks` offset, and a face alone moved by the direct move too, under both proof modes.
-fn builds(b: &Brep, asks: &[(FaceId, f64)], volume: f64) {
+pub(crate) fn builds(b: &Brep, asks: &[(FaceId, f64)], volume: f64) {
     let to: Vec<_> = asks.iter().map(|&(f, d)| (f, mm(d))).collect();
     for proofs in [Proofs::Prove, Proofs::Sample] {
         run(proofs, |cx| {
@@ -125,7 +125,7 @@ fn builds(b: &Brep, asks: &[(FaceId, f64)], volume: f64) {
 }
 
 /// The top face at `z` moved up by `by`.
-fn moved(b: &Brep, z: f64, by: f64, volume: f64) {
+pub(crate) fn moved(b: &Brep, z: f64, by: f64, volume: f64) {
     builds(b, &[(top(b, z), by)], volume);
 }
 
@@ -470,7 +470,7 @@ fn names(said: Option<&OffsetError>, f: FaceId) {
 }
 
 /// Neither command builds the top face at `z` moved up by `by`, and both say why.
-fn refused(b: &Brep, z: f64, by: f64) {
+pub(crate) fn refused(b: &Brep, z: f64, by: f64) {
     let (f, by) = (top(b, z), mm(by));
     for proofs in [Proofs::Prove, Proofs::Sample] {
         let offset = run(proofs, |cx| {

@@ -161557,3 +161557,29 @@ as written, or at the net's own knots, for one span's. One test each, run on the
 - **Open (PF8500).** The round hole's end itself, and a plate raised past a round boss in
   `direct::move_faces`: 71607.3009 for 72000, silent. Offset Face refuses that one. A leaning round hole passed by
   Offset Face is refused (PF8428's reading).
+
+## PF8789 as built (12-25): what stands in the hole and touches its wall, bodies of planes
+
+- **What was wrong.** The reading of PF8476 climbs down the hole's walls and joins each tread it comes to no
+  later than the tread's own height. The top of a rib that touches the wall shares an edge with it, so
+  it was joined like a ledge and cut off, a pin of one top with it, without a word. Block 40 x 40 x 60, hole 16 x 16 to
+  40, pin 6 x 6 and rib 5 x 2 to 50, top in by 15: 70950 for 71180; a rib across the hole alone 70880 for 71040.
+  The other way about the floor of a slot open to a boss's side was filled: 57200 for 57120.
+- **Cure.** `planar/ends.rs`, `Front::stands`: the outline of such a tread is read before it joins, with the treads
+  of its plane it meets as one. Its sides are walls of the hole or drops into what is left of the hole. It stands
+  where one run of drops turns round it (a rib from one wall, a block in a corner), where two runs that do not turn
+  back part the hole (a rib across). Else it goes along as a ledge if it fills a wall of the hole from neighbour to
+  neighbour. If it fills none it stands (a wedge in a corner, thin ribs that cross), but where several holes are
+  let into it from its sides and there is as much wall as drop the move is refused, `PassesEnd`: thick ribs
+  that cross and a floor with a hole in each corner are one shape. The latter was built, joined, by PF8476.
+- **A block flush along a whole wall, from neighbour to neighbour, is a ledge:** the body is the same as a hole
+  with a step in it, so there is one answer for both: 71200 for a block 6 x 16. A block 6 x 10, mid-wall or in a corner, stands: 71320.
+- **Past the floor** the floor joins and the rib keeps its height: 62906 and 48920 at 39 and 30.
+- **A bar held by the walls alone** stays while the face leaves the walls some of it, and goes along from its underside
+  on, where it would be loose. A leg that a side of the bar runs down holds it. With one set in from its sides the
+  move is refused, `PassesEnd`.
+- **Route.** Where something stands and nothing joins, the winding route still makes the body: the footprint cut would
+  take the rib's end for a post left under the hole.
+- **Open.** A body with a round or a net in it is not this reading's: Offset Face refuses the rib there, and
+  `direct::move_faces` past a rib beside a round still cuts it off, as it did before PF8476.
+  A rib over a void can be left loose, as a pin can (PF8788).
