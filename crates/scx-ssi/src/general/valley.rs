@@ -9,6 +9,10 @@
 //! valley square the net side passes the field side by no more than the tolerance; and no
 //! exact zero lies outside the band about the floor given below. Two crossings may lie inside
 //! that band: they are a contact here, the surfaces between them being within the tolerance.
+//! That is the depth rule (docs/04 11-27, SS4; confirmed for row PF8689) and nothing is owed for
+//! it: two lines 0.01 apart with 4e-7 between the surfaces are one tangency, as in the closed
+//! forms. A debt there was tried: every answer of the corpora it marked was a fitted wall
+//! tangent to a cylinder or plane, 1e-13 to 2e-5 into it, and none a pair of lines.
 //!
 //! In a *valley square* one second partial of `sigma g` (say `g_dd`, `d` the square's
 //! second parameter after orienting it) is proved at least `lambda > 0`, and

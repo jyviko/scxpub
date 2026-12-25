@@ -161557,3 +161557,17 @@ as written, or at the net's own knots, for one span's. One test each, run on the
 - **Open (PF8500).** The round hole's end itself, and a plate raised past a round boss in
   `direct::move_faces`: 71607.3009 for 72000, silent. Offset Face refuses that one. A leaning round hole passed by
   Offset Face is refused (PF8428's reading).
+
+## PF8689 as built (2026-12-25): a second line beside a side the walls are alike along
+
+`rim_curves::answer_beside` followed the pin's `add_boundary_curve`: a side stretch read `Coincident` ends the
+search of the rest unless a start is left. A line that ends on the stretch, or a closed one, leaves none and was lost.
+
+- `Pair::crossed_again` reads which side of the other wall the stretch's own wall is on, at the stations of
+  `touches_within` along the stretch and in 16 steps across the whole wall, the first halved 16 times towards the
+  stretch. Two neighbouring places more than the coincidence off, on opposite sides, have a crossing between them.
+- Each such crossing on no curve found is marched from. Where the march does not give it, the pair is refused, and
+  the later readings (fitted form, tangent curves, interior starts) are held to it by `Left`.
+- Sampled (`Owed::BoundaryCurve`, as the stretches are): a loop that passes between the places read is not seen.
+- Walls that part by no more than the coincidence between two crossings are one contact (docs/04 11-27) and owe nothing.
+- Refused still: two lines 5e-6 to 1e-3 apart along the stretch that part further on, and some rational sheets.

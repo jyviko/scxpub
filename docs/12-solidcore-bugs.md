@@ -8161,3 +8161,13 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
   To 2.3, where the foot's far wall is still short of the edge, it is right.
 - scx did the same until PF8548; now right at all of them.
 - Row: PF8548. Evidence: crates/scx-offset/tests/bevel_under_foot.rs. Seen: pin d917cbe37f.
+
+### `line-beside-a-coincident-side-lost`
+
+**Two walls alike to the second order along a side meet again along a second line, and the intersection gives the side alone.**
+- Input: the sheet `x = s`, `y = s (s^2 - g(z)^2)`, `0 <= s <= 1` (and 0.12), `0 <= z <= 20`, against the flat `y = 0`; `g` is 0 but over `10.02 <= z <= 10.29`, where it rises to 0.05 (and 0.11).
+- Truth: the side `s = 0` and the arc `s = g(z)`; between them the walls part by `2 g^3 / 27^(1/2)`, 4.8e-5 (and 5.1e-4) mm at the most, past the resolution.
+- solidcore (pin d917cbe37f, run): the side alone, in either order. With `g` 1e-3 away from the rise, on the sheet 1 wide, a second curve at `s` = 1e-3 all the way that skips the rise; with `g` 0.01 everywhere, one curve at `s` = 5.8e-3, on neither line.
+  A curve along a side read coincident turns the interior search off (`add_boundary_curve`, `check_for_interior_curves = false`), and a line that ends on that side leaves no start on another.
+- scx did the same until PF8689; now both lines, or a refusal where they run 5e-6 to 1e-3 apart beside the rise. `g` 0.01 everywhere is one contact by the depth rule (4e-7 between the walls).
+- Row: PF8689. Evidence: `crates/scx-ssi/src/general/tests/rim_contact_start.rs` `a_line_that_leaves_a_coincident_side_and_comes_back_is_never_lost`. Seen: pin d917cbe37f.

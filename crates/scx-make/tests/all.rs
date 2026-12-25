@@ -34,6 +34,7 @@ mod extrude_sheet;
 mod face;
 mod face_folds;
 mod face_nurbs;
+mod far_crossing;
 mod fill_matched_points;
 mod flat_nurbs_beside_plane;
 mod frames;
