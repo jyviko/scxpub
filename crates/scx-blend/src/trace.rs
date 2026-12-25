@@ -8644,6 +8644,11 @@ fn straight_past(spine: Spine, [ta, tb]: [f64; 2], ends: [bool; 2]) -> Spine {
     out
 }
 
+/// The part of the tolerance [`met_past`]'s curve may be moved by to leave the edge with the
+/// edge's own curvature ([`Spine::curved_at_last_joint`]): the rest is its march's, and
+/// [`spine_on_walls`] holds the two together to the whole. The share [`rim`] gives its own.
+const CURVE_SHARE: f64 = 0.125;
+
 /// For each end of a spine carried on along its walls' meeting ([`met_past`]), the spine's
 /// parameter where that curve ends, for the length asked or short of it; `None` where the walls
 /// were not continued past their domains.
@@ -8657,8 +8662,9 @@ type Stops = [Option<f64>; 2];
 /// the walls do, and an end already run on (the next link's edge, a ruled wall's tangent line)
 /// keeps that. Which ends are run on is read from the geometry there: not one where the walls
 /// touch, nor one a wall's domain ends at (no wall is there to measure from); those keep the
-/// edge's own curve. Only where another edge runs on from there beside a wall of this one
-/// ([`crate::plan::runs_on_beside`]) is a wall's domain no end: the blend runs on out of the part.
+/// edge's own curve. It leaves the edge with the edge's point, tangent and curvature. Only where
+/// another edge runs on from there beside a wall of this one ([`crate::plan::runs_on_beside`]) is a
+/// wall's domain no end: the blend runs on out of the part.
 /// It runs as far as the run may past each end (`far`), no less than the edge's own length, or to
 /// where the walls stop crossing or the domain of one ends. The curve is sampled, not bounded:
 /// such a run is [`Blend::held_along`], a wall being no plane, and owes [`Owed::ChamferAlong`]
@@ -8776,7 +8782,12 @@ fn met_past(
         let Ok(joined) = out.joined(after, t, on.curve, on.over.min(), true, gap) else {
             return Err(stalled);
         };
-        out = joined.tangent_at_last_joint(after).0;
+        // row PF8640: one curve gone on, so one curvature. The edge's fit is right in place, and
+        // off in its curvature at its end (1.2e-4 per mm at a groove's rim); left so, the
+        // chamfer's face turned at the joint where its walls do not, and was split there, on a
+        // section the corner's mitre had trimmed away
+        let joined = joined.tangent_at_last_joint(after).0;
+        out = joined.curved_at_last_joint(after, CURVE_SHARE * tol).0;
         // the curve's parameter runs at its own speed, the spine's at the edge's
         let piece = if after { out.after() } else { out.before() }.last();
         *stopped = piece.filter(|_| runs_on).map(|p| p.t(last));

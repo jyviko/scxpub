@@ -442,6 +442,8 @@ scx torus_box_corner fold_17_r_0_25
 scx torus_box_corner fold_17_r_0_5
 scx torus_groove_rim after_rim_round_0_501
 scx torus_groove_rim after_rim_round_1
+scx torus_groove_rim close_rims_chamfer
+scx torus_groove_rim close_rims_chamfer_nurbs
 scx torus_groove_rim flat_faces_chamfer
 scx torus_groove_rim flat_faces_chamfer_nurbs
 scx torus_groove_rim junction_chamfer_1

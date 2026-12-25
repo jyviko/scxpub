@@ -165088,3 +165088,17 @@ Both from the fillet map (PF8591), case lab `disc_rim_overflow`: a disc whose to
 - perf: on a stop beside the side edge the rail's closed form is read once more; not measured.
 - sampled: no new kind; the end at a touch owes `RailEnd` as every run-out end does (its doc names the tangent crossing). retries: none.
 - Tests: scx-blend `round_over_opening.rs` (one bite, two bites, a chamfer, a hair off the bite's radius, each law a hair over the wall), `runout.rs` `circles_meet_at_their_touch_or_their_first_crossing`, `outline.rs` `a_round_a_hair_past_its_wall_is_kept` (was `.._is_not_kept`, the pin's answer). Changed with it: `keeps_far_edge.rs` `a_round_a_hair_past_its_wall_keeps_the_far_edge` and `circle_bite.rs` `a_round_past_the_rim_by_the_zone_follows_the_law_asked`, both rolled past under keep_edges before.
+## PF8640 as built (2026-12-25): a held chamfer's run past its edge leaves it with the edge's curvature
+
+- The case lab's `torus_groove_rim`, cylinder 10.5, both rims of the groove chamfered 1.4: refused `blend_loop`. The bands of a cube face and of the cylinder meet at 8.3 to 12.0 degrees along one mitre at each corner; nothing touches.
+- Cause: past its end a held chamfer's spine goes on along the curve its two walls meet in (`trace::met_past`, row PF1992). The edge is a fit, right in place and about 1.2e-4 per mm off in its curvature at its end, so the
+  curvature jumped at the joint, the ruled face's normal turned there by 5.2e-6 where 2.1e-6 is let pass, and the face was marked to be split there (row PF6113). The mitre then trimmed one end of that section away, and the split found no loop.
+- Cure: the curve past the end takes the edge's curvature at the joint (`Spine::curved_at_last_joint`): the third control point from the joint moves, by an eighth of the tolerance at most, two knots put in near the joint where it would
+  move by more. Where even that is not enough the curve is left as it was. No other route, and no try after a refusal.
+- Checked, Sample: the design and 10.3 to 10.7 at 1.2 to 1.6, one rim and both, are within 1e-4 mm3 of the integral (`crates/scx-lab/tests/data/chamfer_wrap/groove_mitre_truth.py`), the NURBS twins to 1.5 too; of 160 neighbours, rounds included,
+  136 built before and all do now, no round changed. Prove builds the design at 5339.460780 (truth 5339.460781).
+- Open: joints are marked before the corners are mitred and not read again after, so a real turn beside a corner's mitre could still be refused this way. No case of it is known.
+- A changed refusal: `t7073-chamfer-holds-its-setback-along-a-cut-across-an-s-wall#1`, Sample, was refused `geom_joint_past_rail` at the same false turn (its edge 23, t 0, the vertex shared with edge 24). It gets on to that vertex's plain join now
+  and is refused `blend_corner_solve` there: `law_corner::side` finds the first band's own rail ends 5.940 and 6.458 mm from the vertex where its section there has radius 3.000, off by 3.458 mm. That is a mismatch within one band, no gap between two. Its six Sample lines say so (ruled 12-25): refused before and after, but as a defect now, until row PF8797 builds it.
+- pin-shape: none. The pin builds the case at one station's offsets, 9.73 mm3 over (docs/12 `equal-chamfer-distance-held-at-one-station`); its way past the edge's end was not traced and nothing of it was ported.
+- sampled: no new site (the run past the end owes `ChamferAlong` already). retries: none. slow-downs: none measurable: op and lab report, instructions, +0.1 % at 11 / 1 and -0.7 % at 10.6 / 1.4.
