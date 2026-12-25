@@ -653,32 +653,38 @@ fn a_round_on_one_end_of_a_chamfer_on_nets_is_refused() {
     });
 }
 
-/// Half of a ball behind the plane `x = 0`, or behind a wide cylinder about an upright axis that
-/// touches it, cut off at `z = 0`, with a bore of radius 1 along x from `from`, its axis `deep`
-/// under the top. Gives the body, its top, and the wall.
-fn bored_ball(curved: bool, [from, deep]: [f64; 2], cx: &mut Cx<'_>) -> (Brep, [FaceId; 2]) {
+/// Half of a ball behind the plane `x = 0`, or behind a wide cylinder that touches it, its axis
+/// `lean` radians from upright, cut off at `z = 0`, with a bore of radius 1 along x from `from`,
+/// its axis `deep` under the top. Gives the body, its top, and the wall.
+fn bored_ball(lean: Option<f64>, [from, deep]: [f64; 2], cx: &mut Cx<'_>) -> (Brep, [FaceId; 2]) {
     let ball = scx_make::sphere(&Frame::WORLD, mm(10.), cx).unwrap().body;
-    let behind = if curved {
+    // the block ends at x = 0 where it is the wall itself
+    let wide = if lean.is_some() { 150. } else { 90. };
+    let size = [mm(wide), mm(80.), mm(20.)];
+    let under = scx_make::block(&frame(-90., -40., -20.), size, cx)
+        .unwrap()
+        .body;
+    let rod = lean.map(|t| {
+        let (s, c) = (scx_num::fmath::sin(t), scx_num::fmath::cos(t));
         // its seam away from the ball
-        let back = Frame::new(Point3::new(-30., 0., -20.), Vec3::Z, -Vec3::X).unwrap();
-        scx_make::cylinder(&back, mm(30.), mm(20.), cx)
-            .unwrap()
-            .body
-    } else {
-        let size = [mm(20.), mm(40.), mm(20.)];
-        scx_make::block(&frame(-20., -20., -20.), size, cx)
-            .unwrap()
-            .body
-    };
+        let (up, back) = (Vec3::new(s, 0., c), Vec3::new(-c, 0., s));
+        let foot = Point3::new(-30. - 40. * s, 0., -40. * c);
+        let at = Frame::new(foot, up, back).unwrap();
+        scx_make::cylinder(&at, mm(30.), mm(80.), cx).unwrap().body
+    });
     let along = Frame::new(Point3::new(from, 0., -deep), Vec3::X, Vec3::Y).unwrap();
     let bore = scx_make::cylinder(&along, mm(1.), mm(40.), cx)
         .unwrap()
         .body;
     let mut cut = |a: &Brep, b: &Brep, op| scx_boolean::boolean(a, b, op, cx).unwrap().body;
-    let b = cut(&ball, &behind, scx_boolean::BooleanOp::Intersect);
+    let half = match &rod {
+        Some(rod) => cut(&ball, rod, scx_boolean::BooleanOp::Intersect),
+        None => ball,
+    };
+    let b = cut(&half, &under, scx_boolean::BooleanOp::Intersect);
     let b = cut(&b, &bore, scx_boolean::BooleanOp::Subtract);
     let top = flat(&b, Vec3::Z, 0.);
-    let wall = if curved {
+    let wall = if lean.is_some() {
         b.faces()
             .find(|f| matches!(f.surface(), Surface::Cylinder(c) if c.radius().mm() > 20.))
             .unwrap()
@@ -691,29 +697,31 @@ fn bored_ball(curved: bool, [from, deep]: [f64; 2], cx: &mut Cx<'_>) -> (Brep, [
 
 /// The ball's edge between top and wall rounded by 1. Each of the two has the ball alone beside
 /// the round, so their loops do not tell where it stood. The top moved down into the bore meets
-/// the wall in two pieces of that edge, a line or an arc, and both are rounded. The volumes are
-/// integrals of the section, worked out without the kernel to 1e-5.
+/// the wall in two pieces of that edge, a line, an arc or an ellipse's, and both are rounded. The
+/// volumes of the first two are integrals of the section, worked out without the kernel to 1e-5;
+/// the leaning wall's is that of the body cut at the new height and rounded there.
 #[test]
 fn a_round_cut_in_two_by_a_bore_goes_back_on_both_pieces() {
-    // (behind the cylinder, the top's move, faces, volume)
-    let check = |curved: bool, by: f64, faces: usize, want: f64, cx: &mut Cx<'_>| {
-        let (b, ids) = bored_ball(curved, [-20., 4.5], cx);
+    // (the wall's lean, the top's move, faces, volume)
+    let check = |lean: Option<f64>, by: f64, faces: usize, want: f64, cx: &mut Cx<'_>| {
+        let (b, ids) = bored_ball(lean, [-20., 4.5], cx);
         let edge = shared(&b, ids[0], ids[1]);
         let round = (Size::Radius(mm(1.)), Section::Circle);
         let (b, _, [top, _]) = put(&b, edge, round, ids, cx);
         let done = direct::move_faces(&b, &[top], Motion::Offset(mm(by)), cx)
-            .unwrap_or_else(|e| panic!("{curved} {by}: {e:?}"));
+            .unwrap_or_else(|e| panic!("{lean:?} {by}: {e:?}"));
         let v = valid(&done.body, cx);
-        assert!((v - want).abs() < 1e-5, "{curved} {by}: {v} {want}");
+        assert!((v - want).abs() < 1e-5, "{lean:?} {by}: {v} {want}");
         assert_eq!(done.body.faces().len(), faces);
     };
     modes(|cx| {
-        check(false, -1., 5, 858.428_474, cx);
-        check(false, -4., 7, 426.626_485, cx);
+        check(None, -1., 5, 858.428_474, cx);
+        check(None, -4., 7, 426.626_485, cx);
     });
-    // once: checking and measuring this body takes most of a minute
+    // once: checking and measuring these bodies takes long
     let doc = Document::default();
-    check(true, -4., 7, 402.120_057, &mut PlainCx::new().cx(&doc));
+    check(Some(0.), -4., 7, 402.120_057, &mut PlainCx::new().cx(&doc));
+    check(Some(0.1), -4., 7, 362.976_532, &mut PlainCx::new().cx(&doc));
 }
 
 /// A blind bore through the edge from the start, a round of 1 on one piece and of 0.5 on the other.
@@ -722,7 +730,7 @@ fn a_round_cut_in_two_by_a_bore_goes_back_on_both_pieces() {
 #[test]
 fn two_sizes_on_two_pieces_that_are_not_told_apart_are_refused() {
     modes(|cx| {
-        let (b, mut ids) = bored_ball(false, [-3., 0.5], cx);
+        let (b, mut ids) = bored_ball(None, [-3., 0.5], cx);
         let mut b = b;
         for size in [1., 0.5] {
             let edge = b
