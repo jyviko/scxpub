@@ -1,12 +1,10 @@
 // Written for solidcorex. Apache-2.0.
 //! The tessellated items a file's representations list, found before any geometry is read
-//! ([`ListedMesh`]), and each read with its name, look and layers ([`ImportedMesh`]).
+//! ([`ListedMesh`]), and what each is once it is read ([`ImportedMesh`]).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use scx_brep::Document;
-use scx_num::budget::Stop;
 use scx_p21::product::representation_params;
 use scx_p21::units::UnitsFault;
 use scx_p21::{Exchange, Instance, Param};
@@ -14,9 +12,10 @@ use scx_p21::{Exchange, Instance, Param};
 use super::facets::Reader;
 use super::held::Holders;
 use super::pieces::Form;
+use super::reads::Reads;
 use super::soup::TessellatedMesh;
 use super::{Contexts, MAX_ITEMS, MAX_LOOK_UPS, TessellatedError, is_item, kind_name};
-use crate::presentation::{Presentation, Style, presentation};
+use crate::presentation::Style;
 
 /// What kind of tessellated item a mesh is read from.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -79,6 +78,24 @@ pub struct ListedMesh {
     /// [`ReadOptions::assume_units`](crate::ReadOptions::assume_units) where it names none. A
     /// mesh has no angles, so the angle unit is not asked for.
     pub mm: Result<f64, UnitsFault>,
+}
+
+impl ListedMesh {
+    /// Item `entity`, `e`, listed by `representation` in `context`, whose length is `mm`.
+    fn new(
+        (entity, e): (u64, &Instance),
+        (representation, context): (u64, Option<u64>),
+        mm: Result<f64, UnitsFault>,
+    ) -> Self {
+        Self {
+            entity,
+            name: name_of(e).to_owned(),
+            kind: MeshKind::of(e),
+            representation,
+            context,
+            mm,
+        }
+    }
 }
 
 /// A mesh of the file, read ([`Import::meshes`](crate::Import::meshes)).
@@ -198,8 +215,15 @@ fn is_drawn(e: &Instance) -> bool {
 /// the drawn annotations, and those that a solid, shell, wire or set beside them has already.
 /// One that another representation lists alone is a mesh of its own, and so is one beside a
 /// solid, shell, wire or set that does not read. With them, the solids, shells, wires and sets
-/// that have a listed item.
-pub(crate) fn listed(ex: &Exchange, contexts: &mut Contexts<'_>) -> (Vec<ListedMesh>, Holders) {
+/// that have a listed item, and which of these are taken to read.
+///
+/// Whether one reads is looked at with a budget of its own, and only for so many. `reads`, where
+/// given, has what was read with the budget of the file, and reads those that were not.
+pub(crate) fn listed(
+    ex: &Exchange,
+    contexts: &mut Contexts<'_>,
+    mut reads: Option<&mut Reads<'_>>,
+) -> (Vec<ListedMesh>, Holders, BTreeSet<u64>) {
     let representations = representations(ex);
     let items: BTreeMap<u64, &Instance> = representations
         .iter()
@@ -221,10 +245,15 @@ pub(crate) fn listed(ex: &Exchange, contexts: &mut Contexts<'_>) -> (Vec<ListedM
     let mut reader = Reader::new(ex);
     let mut left = MAX_LOOK_UPS;
     holders.keep_read(&of, &nowhere, |holder, at| {
-        let context = representations.get(at).and_then(|r| r.context);
-        let Ok(mm) = contexts.length(context) else {
+        let Some((r, e)) = representations.get(at).zip(ex.get(holder)) else {
             return false;
         };
+        let Ok(mm) = contexts.length(r.context) else {
+            return false;
+        };
+        if let Some(reads) = reads.as_deref_mut() {
+            return reads.reads(ListedMesh::new((holder, e), (r.id, r.context), Ok(mm)));
+        }
         // All are looked through for as many items together; the rest is taken to read.
         let read = reader.reads(holder, mm, left);
         left -= left.min(MAX_ITEMS) - reader.items;
@@ -233,85 +262,21 @@ pub(crate) fn listed(ex: &Exchange, contexts: &mut Contexts<'_>) -> (Vec<ListedM
     for (at, (r, items)) in representations.iter().zip(&of).enumerate() {
         let had = nowhere.remove(&at).unwrap_or_else(|| holders.had(items));
         for &item in items.difference(&had) {
-            all.entry(item).or_insert((r.id, r.context));
+            // One that is read already stays where it was.
+            let kept = reads.as_deref().and_then(|reads| reads.listed(item));
+            let first = kept.map_or((r.id, r.context), |m| (m.representation, m.context));
+            all.entry(item).or_insert(first);
         }
     }
+    let read = holders.taken_to_read();
     // The tree asks again where it places those that are meshes.
     let holders = holders.only(|item| all.contains_key(item));
     let meshes = all
         .into_iter()
-        .filter_map(|(entity, (representation, context))| {
-            let e = ex.get(entity)?;
-            (!is_drawn(e)).then(|| ListedMesh {
-                entity,
-                name: name_of(e).to_owned(),
-                kind: MeshKind::of(e),
-                representation,
-                context,
-                mm: contexts.length(context),
-            })
+        .filter_map(|(entity, from)| {
+            let e = ex.get(entity).filter(|e| !is_drawn(e))?;
+            Some(ListedMesh::new((entity, e), from, contexts.length(from.1)))
         })
         .collect();
-    (meshes, holders)
-}
-
-/// Reads each of `listed` ([`Imported::meshes`](crate::Imported::meshes)) in millimetres
-/// within `doc`, with its look and layers, in the same order. The limits of a read ([`Reader`])
-/// are for all of them together. One that does not read says why and the rest are read, until
-/// `stop` is set: every one after that is [`TessellatedError::Cancelled`].
-#[must_use]
-pub fn read(
-    ex: &Exchange,
-    listed: &[ListedMesh],
-    doc: &Document,
-    stop: &Stop,
-) -> Vec<ImportedMesh> {
-    if listed.is_empty() {
-        return Vec::new();
-    }
-    let Presentation {
-        styles,
-        layers,
-        invisible,
-    } = presentation(ex);
-    let mut on: BTreeMap<u64, Vec<Arc<str>>> =
-        listed.iter().map(|m| (m.entity, Vec::new())).collect();
-    for layer in layers {
-        let name: Arc<str> = layer.name.into();
-        for item in layer.items {
-            if let Some(names) = on.get_mut(&item)
-                && names.last().is_none_or(|last| !Arc::ptr_eq(last, &name))
-            {
-                names.push(Arc::clone(&name));
-            }
-        }
-    }
-    let styles = styles.into_iter().map(|(id, s)| (id, Arc::new(s)));
-    let mut reader = Reader::styled(ex, styles.collect());
-    listed
-        .iter()
-        .map(|m| {
-            let link = ex.get(m.entity).and_then(|e| Form::of(e).link(e));
-            let mesh = if stop.is_set() {
-                Err(TessellatedError::Cancelled { entity: m.entity })
-            } else {
-                m.mm.map_err(|fault| TessellatedError::Units {
-                    representation: m.representation,
-                    fault,
-                })
-                .and_then(|mm| reader.read(m.entity, mm, doc))
-            };
-            ImportedMesh {
-                entity: m.entity,
-                name: m.name.clone(),
-                kind: m.kind.clone(),
-                representation: m.representation,
-                link,
-                style: reader.style(&[Some(m.entity), link]),
-                layers: on.remove(&m.entity).unwrap_or_default(),
-                invisible: invisible.contains(&m.entity),
-                mesh,
-            }
-        })
-        .collect()
+    (meshes, holders, read)
 }

@@ -42,10 +42,12 @@ use crate::geom::{self, NotMade};
 use crate::import::{
     AsSurfaces, BuildError, Built, GeomCause, Import, Note, Recognition, Unbuilt, Waits,
 };
+use crate::read::read_with;
 use crate::skeleton::{boolean, get, reference, refs, wrong};
+use crate::tessellated::Reads;
 use crate::{
     FacePlan, GapKind, ImportedBody, Raise, ReadOptions, ShellPlan, ShellRole, SolidOrSheet,
-    StepError, read,
+    StepError,
 };
 
 mod curveless;
@@ -1009,7 +1011,7 @@ pub fn import(
     opts: &ReadOptions,
     cx: &mut Cx<'_>,
 ) -> core::result::Result<Import, StepError> {
-    let mut read = read(ex, opts)?;
+    let (mut read, holders) = read_with(ex, opts, None)?;
     let mut built = Vec::new();
     let mut unbuilt = Vec::new();
     for body in &read.bodies {
@@ -1034,7 +1036,17 @@ pub fn import(
         }
     }
     read.report.raised.sort_by_key(|r| r.entity);
-    let meshes = crate::tessellated::read(ex, &read.meshes, cx.doc, cx.stop);
+    let mut meshes = Vec::new();
+    if !read.meshes.is_empty() {
+        let mut reads = Reads::new(ex, cx.doc, cx.stop);
+        if reads.fail(&read.meshes, &holders) {
+            // What was left out for a solid or set that does not read is listed and placed too.
+            let raised = core::mem::take(&mut read.report.raised);
+            read = read_with(ex, opts, Some(&mut reads))?.0;
+            read.report.raised = raised;
+        }
+        meshes = reads.of(&read.meshes);
+    }
     Ok(Import {
         read,
         built,

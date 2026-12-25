@@ -168,6 +168,17 @@ fn a_length_assumed_for_a_body_and_a_mesh_of_one_representation_is_said_once() {
 }
 
 #[test]
+fn the_lengths_assumed_are_by_representation_whatever_they_are_for() {
+    // The body of #95 is read before the mesh of #90.
+    let data = format!(
+        "#90=TESSELLATED_SHAPE_REPRESENTATION('',(#10),#2);\
+         #95=SHAPE_REPRESENTATION('',(#60),#2);{DEGREES}{BODY}"
+    );
+    let got = read_assuming(&(data + &box_of_faces(|_| [0.; 3])));
+    assert_eq!(assumed(&got), [(Some(90), SAID), (Some(95), SAID)]);
+}
+
+#[test]
 fn a_prefix_that_is_not_known_is_said_of_a_second_representation_too() {
     let odd = context("#1=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.GROSS.,.METRE.));");
     for data in [twice(&odd, "#10"), mapped_alone(&odd, "#10")] {

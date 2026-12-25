@@ -54,15 +54,18 @@ pub struct Reader<'a> {
     pub(super) items: usize,
     /// The lists read, by entity and the bits of the millimetres per file unit.
     lists: BTreeMap<(u64, u64), Vec<Point3>>,
-    /// The greatest coordinate of each list looked through, by size and in file units; `None`
+    /// The box around the points of each list looked through, in file units; `None`
     /// where one of its points is not three numbers. A list is looked through once, however many
     /// units it is used in, so that one which does not read costs no more than its length.
-    greatest: BTreeMap<u64, Option<f64>>,
+    boxes: BTreeMap<u64, Option<Bounds>>,
     /// The pieces checked.
     checked: BTreeMap<u64, Result<Checked>>,
     /// The look of each styled entity.
     styles: BTreeMap<u64, Arc<Style>>,
 }
+
+/// The least and the greatest of each coordinate.
+type Bounds = [[f64; 2]; 3];
 
 /// The points of a mesh being read, by coordinates list, placement and place in the list.
 type Used = HashMap<(u64, u32, usize), u32, FixedState>;
@@ -280,7 +283,7 @@ impl<'a> Reader<'a> {
             items: MAX_ITEMS,
             lists: BTreeMap::new(),
             checked: BTreeMap::new(),
-            greatest: BTreeMap::new(),
+            boxes: BTreeMap::new(),
             styles,
         }
     }
@@ -382,10 +385,38 @@ impl<'a> Reader<'a> {
             }
         }
         self.afford(id, checked.iter().map(|c| c.list), mm)?;
+        for (piece, c) in pieces.of.iter().zip(&checked) {
+            self.within(piece, c.list, pieces, mm)?;
+        }
         Ok(Whole {
             checked,
             triangles,
             corners,
+        })
+    }
+
+    /// Refuses `piece`, one of `pieces`, where its placement puts a corner of the box around the
+    /// points of `list`, its coordinates list, out of the range. The box is all that is looked at,
+    /// as a file can place one list of many points any number of times.
+    fn within(&self, piece: &Piece, list: u64, pieces: &Pieces, mm: f64) -> Result<()> {
+        let placed = match piece.placement {
+            0 => None,
+            at => pieces.placements.get(at as usize),
+        };
+        let (Some(placed), Some(&Some([x, y, z]))) = (placed, self.boxes.get(&list)) else {
+            return Ok(());
+        };
+        let fits = |x: f64, y: f64, z: f64| {
+            let p = placed.apply(Point3::new(x * mm, y * mm, z * mm));
+            [p.x, p.y, p.z].iter().all(|c| c.abs() < MAX_COORDINATE)
+        };
+        let all = |x| y.iter().all(|&y| z.iter().all(|&z| fits(x, y, z)));
+        if x.into_iter().all(all) {
+            return Ok(());
+        }
+        Err(TessellatedError::Malformed {
+            entity: piece.id,
+            what: Malformed::Coordinate,
         })
     }
 
@@ -452,9 +483,10 @@ impl<'a> Reader<'a> {
     fn sound(&mut self, id: u64, mm: f64) -> Result<&'a [Param]> {
         let bad = |what| TessellatedError::Malformed { entity: id, what };
         let points = coordinates(self.ex, id).ok_or_else(|| bad(Malformed::Coordinates))??;
-        let greatest = self.greatest.entry(id).or_insert_with(|| greatest(points));
-        // The greatest is the first to leave the range, as a scale keeps the order.
-        if greatest.is_some_and(|c| c * mm.abs() < MAX_COORDINATE) {
+        let bounds = *self.boxes.entry(id).or_insert_with(|| bounds(points));
+        // The least and the greatest are the first to leave the range, as a scale keeps the order.
+        let fits = |c: &f64| (c * mm).abs() < MAX_COORDINATE;
+        if bounds.is_some_and(|b| b.iter().flatten().all(fits)) {
             Ok(points)
         } else {
             Err(bad(Malformed::Coordinate))
@@ -581,11 +613,13 @@ fn numbers(p: &Param) -> Option<[f64; 3]> {
     Some([x.as_f64()?, y.as_f64()?, z.as_f64()?])
 }
 
-/// The greatest coordinate of `points` by size; `None` where one is not three numbers.
-fn greatest(points: &[Param]) -> Option<f64> {
-    points.iter().try_fold(0.0, |greatest: f64, p| {
-        let sizes = numbers(p)?.map(f64::abs);
-        Some(sizes.into_iter().fold(greatest, f64::max))
+/// The box around `points`; `None` where one is not three numbers.
+fn bounds(points: &[Param]) -> Option<Bounds> {
+    let none = [[f64::INFINITY, f64::NEG_INFINITY]; 3];
+    points.iter().try_fold(none, |[a, b, c], p| {
+        let [x, y, z] = numbers(p)?;
+        let with = |[least, greatest]: [f64; 2], v: f64| [least.min(v), greatest.max(v)];
+        Some([with(a, x), with(b, y), with(c, z)])
     })
 }
 

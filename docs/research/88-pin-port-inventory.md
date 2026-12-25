@@ -1124,6 +1124,11 @@ gap 1.0) and the body's volume sign went undecided. Now (`assemble.rs`):
   these two are read in a `TESSELLATED_WIRE` or `TESSELLATED_GEOMETRIC_SET`, and in a solid or
   shell they repeat points of its faces and are passed over. Every other tessellated kind of
   AP242 is read (issue #419), and the meshes are in `Import::meshes` and `ProductTree::meshes`.
+  Meshes are written as tessellated solids and shells where `WriteOptions::meshes` has them;
+  curves, points and sets are not written.
+- `scx-p21` refuses a text of fewer than four bytes for each parameter. A mesh of short
+  coordinates is denser (a flat grid of 100 x 100 points 1 mm apart: 505,642 bytes, over
+  126,410 parameters), so such a file, by any writer, does not read.
 - An end-to-end heal test on a faulted file (a hip roof with a sub-accuracy ridge written by
   hand); the heal itself is tested in scx-repair.
 - Styles are not carried onto the built Brep (scx's Brep holds no paint); callers join them

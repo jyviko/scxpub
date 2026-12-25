@@ -9,6 +9,7 @@ use scx_num::error::{ErrorKind, chain};
 use scx_p21::P21Error;
 use scx_p21::protocol::Ap242Edition;
 
+use super::mesh::MeshCause;
 use crate::pmi::{Item, On, Record};
 
 /// A curve or surface kind that has no form in the file.
@@ -328,6 +329,14 @@ pub enum WriteError {
     },
     /// The exchange structure refused an instance.
     Exchange(Box<P21Error>),
+    /// A mesh ([`WriteOptions::meshes`](crate::write::WriteOptions::meshes)) that does not
+    /// write; nothing of the file is written.
+    Mesh {
+        /// The mesh, by its index there.
+        mesh: usize,
+        /// Why.
+        cause: MeshCause,
+    },
     /// A part's semantic PMI does not write, and the options leave nothing out
     /// ([`OnUnwritable::Refuse`](crate::write::OnUnwritable::Refuse)): there is no file.
     Pmi {
@@ -381,6 +390,7 @@ impl WriteError {
             }
             Self::Body { cause, .. } => cause.kind(),
             Self::Exchange(e) => e.kind(),
+            Self::Mesh { cause, .. } => cause.kind(),
         }
     }
 
@@ -393,6 +403,7 @@ impl WriteError {
             Self::Recursive => "step_write_recursive",
             Self::Body { cause, .. } => cause.name(),
             Self::Exchange(e) => e.name(),
+            Self::Mesh { cause, .. } => cause.name(),
             Self::Pmi { cause, .. } => cause.name(),
         }
     }
@@ -461,6 +472,7 @@ impl fmt::Display for WriteError {
                 write!(f, "body {body} of part {part}: {cause}")
             }
             Self::Exchange(_) => f.write_str("the exchange structure refused an instance"),
+            Self::Mesh { mesh, .. } => write!(f, "mesh {mesh} does not write"),
             Self::Pmi { part, record, .. } => {
                 let (what, k) = match record {
                     Record::Datum(k) => ("datum", k),
@@ -489,6 +501,7 @@ impl std::error::Error for WriteError {
             Self::Exchange(e) => Some(e.as_ref()),
             Self::Body { cause, .. } => Some(cause),
             Self::Pmi { cause, .. } => Some(cause),
+            Self::Mesh { cause, .. } => Some(cause),
             _ => None,
         }
     }
@@ -552,6 +565,7 @@ impl scx_brep::Located for WriteError {
         match self {
             Self::Body { cause, .. } => cause.loci(),
             Self::Pmi { cause, .. } => cause.loci(),
+            Self::Mesh { cause, .. } => cause.loci(),
             Self::Nothing | Self::BadReference { .. } | Self::Recursive | Self::Exchange(..) => {
                 Vec::new()
             }
