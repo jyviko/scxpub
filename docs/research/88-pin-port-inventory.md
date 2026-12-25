@@ -128076,7 +128076,8 @@ pin's is its edge tolerance, 1000 x 1e-6 on the STEP read.
 - forgone: a run off between the ends judged into the material at its leave point (the pin's
   `inside_material` at `d_leave`); a closed edge's partial runs; the pin's `wraps` class.
 - Ledger: `rails_fit_their_faces_with_crossings_with_ops` and `inside_material` notes.
-- Test: `scx-blend` `overflow_no_room::a_boss_rim_round_taller_than_the_boss_is_too_large`.
+- Test: `scx-blend` `overflow_no_room::a_boss_rim_round_taller_than_the_boss_ends_on_the_floor` (since the join of
+  12-25 the round rolled past is built, 469.719004392 taken, its closed form).
 - Ruled (12-15): Sample refuses `RoundIntoMaterial` only where the analytic roll is not built;
   the roll's build stays (docs/12 `cliff-overflow-round-into-wall-refused` is an scx fix, not
   reverted). That the boss's answer turns on a hole off its axis (the roll's `NotLine`) is row
@@ -154267,7 +154268,8 @@ sampled: none. retries: none. slow-downs: none known. pin-shape: none. splits: n
 - The eight sizes of "PF7108 as built" keep their volumes to the last printed digit, their faces and their edges.
 - Tests: `torus_box_corner` `a_crease_near_the_largest_ball_that_stands_is_cut` and
   `a_ball_at_or_past_the_largest_that_stands_is_refused_with_a_size_that_builds`, in place of the one that held 16.5 / 0.95 refused; and
-  `a_creased_round_the_march_stops_on_is_refused_with_a_size_that_builds`.
+  `a_crease_is_cut_where_the_march_meets_a_joint_a_sliver_off_its_vertex`. Since the join of 12-25 (PF8847: a march's vertex a sliver off a knot line gives way
+  to the line's) the torus less one box builds at 1.25 too: 7208.879108, Full clean, against 7208.879117 by an integral over the places a ball stands.
 ## PF7677 as built (12-24): a lens crossing on a net's rail
 
 - `lens` (scx-blend `touch`) asked `Curve::invert` for the foot of a crossing on the other rail. That call refuses every NURBS curve of degree 2 or more, and
