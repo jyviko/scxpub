@@ -161666,3 +161666,43 @@ point where the crease meets the rim. Every round there was refused (`ViaSetback
   arch is refused because `delete_faces` finds no meet for the strip beside a half-turn net (`GapDoesNotClose NoMeet`).
 - Tests: `passed_strip`. sampled: `RollSections` (142) at one more site, pending. retries: none. slow-downs: a face deletion and 65 ball sections an edge where a strip is found, a look
   at the edges beside each asked edge where one is no line or circle; not measured.
+## PF8471 as built: a seam beside a knife tip (12-24, `area-lab-seam-ball-1`)
+
+The body of `PF7410` (sphere 25 less bar 15), plain: rounds of 6 and 7 refused with the sphere's seam at 135 or 225 degrees, where the pin
+d917cbe37f builds the opening (29812.247815, 26822.169710). The seam stays where it is.
+
+- **Since when.** r 7 built on `PF7410`'s earlier commits and not as merged, where an end's ball must grow from the edge: here none does, and the
+  end is refused (`EndBall`; the commit is told from that refusal, it does not compile alone). r 6 was refused before that too.
+- **The plane is no place to cut.** Beside a tip the wedge is thin, and the ball in the edge's plane at the seam's vertex stands past the edge's
+  centre of curvature: 24 from it at 6. As the plane goes on along the edge that ball runs back.
+- **An oblique end folds.** A link whose edge's planes fold runs on the path of the balls' centres. Ended in the edge's plane it turned off that path in
+  its last step, and was refused or not by where that step fell: r 5.75 at most seams (`Folds` 0.3 to 1.5 before the end).
+- **The fold test missed a tip.** `planes_may_fold` read one place between two crossings, its middle. With a far ball at one end it asks along the
+  whole link, and the middle is not the tip (seam 120, r 5, Sample).
+- **As built.** A seam's joint keeps the edge's plane only where both its links hold in their edges' planes (`seam_joint::folds`: at the ends and at the
+  tightest bend, a ball there short of the edge's axis of curvature; where that plane holds no ball, one as far off as the farther end's stands for it,
+  so a gentle bend at a link's outer end is no fold). Else it is cut square to the centres' path, as `PF7410` cuts. Decided before any
+  link is traced. `planes_may_fold` reads the tightest bend between two crossings too, of 65 places.
+  An end is read on the link's own side of it: at a knot the next piece can bend otherwise. A choice of section, not a proof: a bend between two of the places
+  read, or a fold where the edge does not bend the tightest, is not seen (t2 1273T).
+- **Measured** (volume against Steiner's formula, within 0.002 mm3). Plain, Sample, 41 seams x 28 sizes from 1 to 10: 1024 to 1147 of 1148, none lost.
+  Nets, Sample, promotion off, 8 seams x 12 sizes: 93 of 96 (74 before `PF8037`).
+  Plain, Prove, 24 seams x 7 sizes from 2 to 9: all 168, at most 7.9e-4 mm3 off. Full check clean in both modes, nothing undecided, at seams 0 r 6, 15 r 7,
+  30 r 5.35, 90 r 5.75, 120 r 5, 135 r 6 and 7, 150 r 3, 180 r 2, 225 r 6 and 7, 345 r 7.
+  Volume errors, Prove, seams 0, 45, 90 and 180 at eleven sizes: up to 7.7e-4 before and after, of 4e-3 to 1.2e-2 stated. Where the cut moved some are smaller
+  and some larger: seam 0 r 6 went from 7e-9 to 1.3e-4 (`a_loop_through_two_knife_tips_rounds_past_the_cylinder_seam` asked 1e-6 there and now 1e-3), 180 r 2
+  from 7e-10 to 5.5e-5, 45 r 5.5 from 3.7e-4 to 2.7e-5.
+  Instructions of the round alone, one host: seam 0 r 5, Sample 4.48G to 2.97G, Prove 70.2G to 48.3G; seam 90 r 4, Sample 3.44G to 2.56G, Prove 12.2G to
+  14.9G (22% more); seam 0 r 8 and 45 r 9, whose cuts did not move, 0.03% more.
+- **Still refused:** plain, seam 155 r 10 (`SeamUndecided`, before too). Nets at seam 45, 135 and 225 r 10.04 (`Folds`), 0.01 under the largest ball.
+- **Set aside:** reading a joint's ball as the one grown from the edge (`area-lab-net-knife-3`). Alone it lost 24 places of the plain grid; with this rule it
+  changed none of either grid.
+- **Pin route.** The pin turns the sphere about its axis until its seam meets the chain in the middle of its longest edge (`ball_turned_mid_chain`,
+  `blend/seam_pieces.rs`). Not ported: a seam is not turned away here.
+- Tests: `the_round_does_not_depend_on_a_seam_beside_a_knife_tip`, `a_fold_at_a_tip_away_from_the_link_s_middle_is_found`,
+  `a_run_on_the_centres_path_does_not_turn_at_its_last_step` (each within 1e-3 mm3 too), three of `seam_joint`'s own, the nets at seam 30. Lab `bar_through_sphere`: three points and their nets.
+  sampled: no new site. Under Prove, 24 seams x 7 sizes: `TraceContraction` (22) at 153 of the 158 places built before and at 157 of them now: seam 0 r 6,
+  180 r 2, 15 and 345 r 7 lost the certified trace of their round's faces. The ten places newly built owe it and `EndBallGrown` (39), as their neighbours do.
+  retries: none. pin-shape: none.
+- **Other bodies.** Refused before under Prove and built now, by the probe at the tightest bend: the twin of the post on a sphere with uprights 1 (`Stalled`,
+  `PF6099`; 4306.534889, closed form 4306.534892) and of the bitten post (`Folds`); their tests ask the volume and a clean check now.

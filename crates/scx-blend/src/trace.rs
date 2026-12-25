@@ -8612,11 +8612,7 @@ fn planes_may_fold(
         Err(_) => return Ok((false, false)),
     }
     // the curvature vector `K = κ N` at `t`
-    let bend = |t: f64| {
-        let [d1, d2] = curve.jet::<2>(t, Approach::Above).d;
-        let s2 = d1.dot(d1);
-        (d2 - d1 * (d2.dot(d1) / s2)) * (1.0 / s2)
-    };
+    let bend = |t: f64| bend(curve, t, Approach::Above);
     // `κ r` passes 1 exactly where `r κ - 1` (the curve's [`Property::Radius`] of `r`) has a
     // zero within the run, to `tol / r` (as `κ r` is read); with no zero it stays on the
     // side it starts on. A threshold, not an extreme: the curvature's greatest and least to
@@ -8795,11 +8791,23 @@ fn planes_may_fold(
     // each probe with the length of the stretch of `κ far` over 1 it stands for: a probe
     // between two marks the stretch between them, a crossing none (unbounded: `φ` there is
     // at most `κ far = 1` in size)
+    //
+    // row PF8471: and where the edge bends the tightest between two marks, read at
+    // [`BEND_READS`] places: `far` can be so long that `κ far` stays over 1 along the whole link
+    // (the ball at one end stands far off, beside a knife tip), and one probe at its middle
+    // says nothing of the tip, where the planes fold first (the sphere less a bar of
+    // `knife_tip_loop.rs`, its seam at 120 degrees at r 5: one probe at t 97.3, `φ` 0.31,
+    // for the tip at 77.3)
+    // perf: `BEND_READS` curvatures and one more probe a stretch, only where `κ far` passes 1
     let inside = marks
         .iter()
         .zip(marks.iter().skip(1))
-        .map(|(x, y)| (0.5 * (x + y), y - x))
-        .filter(|&(t, _)| kappa(t) * far >= 1.0);
+        .flat_map(|(&x, &y)| {
+            let mid = (0.5 * (x + y), Approach::Above);
+            [Some(mid), tightest_bend(curve, [x, y])].map(|at| at.map(|at| (at, y - x)))
+        })
+        .flatten()
+        .filter(|&((t, side), _)| self::bend(curve, t, side).length() * far >= 1.0);
     // perf: the zero searches and one edge read and station solve per probe, only where
     // `κ far` reaches 1. Split on the traced case report-peg-front-and-concave-rounds-together-r5
     // (SD138; whole case 25.80G on main, 38.26G with this decision before the reorder below,
@@ -8810,16 +8818,16 @@ fn planes_may_fold(
     // found into none, is asked only once a probe finds one. PF4258: a search asked again
     // for the same link takes its first answer (every mode), and a sampled run finds the
     // crossings by samples (hell.sc F21: 615G to 8.7G under Sample; Prove unchanged)
-    let probes: Vec<(f64, f64)> = at
+    let probes: Vec<((f64, Approach), f64)> = at
         .iter()
-        .map(|&t| (t, f64::INFINITY))
+        .map(|&t| ((t, Approach::Above), f64::INFINITY))
         .chain(inside)
         .collect();
     // row PF4073: the least stretch of the run on which the edge's route is decided, as
     // [`pieces_hold`] proves it piece by piece
     let least = LEAST_PIECE * (b - a);
     let mut folds = false;
-    for (t, stretch) in probes {
+    for ((t, side), stretch) in probes {
         match centre_at(t, budget)? {
             // `φ = κ (x - c) · N` reaches 1 here: the planes fold. Or (row PF4073) it reaches
             // -1 between two crossings of `κ far` closer than the least piece: the centre
@@ -8838,7 +8846,7 @@ fn planes_may_fold(
             // over a stretch of the run build on it, as the pin's results)
             Some(x)
                 if {
-                    let phi = bend(t).dot(x - curve.point(t));
+                    let phi = self::bend(curve, t, side).dot(x - curve.point(t));
                     phi >= 1.0 || (phi <= -1.0 && stretch < least)
                 } =>
             {
@@ -8866,6 +8874,33 @@ fn planes_may_fold(
         return Ok((false, pieces));
     }
     Ok((folds, pieces && !folds))
+}
+
+/// The curvature vector `K = κ N` of `curve` at `t`, on the `side` given: at a knot it can jump.
+fn bend(curve: &Curve, t: f64, side: Approach) -> Vec3 {
+    let [d1, d2] = curve.jet::<2>(t, side).d;
+    let s2 = d1.dot(d1);
+    (d2 - d1 * (d2.dot(d1) / s2)) * (1.0 / s2)
+}
+
+/// Where `curve` bends the tightest over `[x, y]`, of [`BEND_READS`] steps along it (row
+/// PF8471), and the side it is read on there: `y` from below, as a piece beyond a knot at `y` is
+/// not the stretch's. `None` where it has a curvature at none of them. A tighter bend between two
+/// steps is not seen.
+fn tightest_bend(curve: &Curve, [x, y]: [f64; 2]) -> Option<(f64, Approach)> {
+    let step = (y - x) / f64::from(BEND_READS);
+    (0..=BEND_READS)
+        .map(|i| {
+            if i == BEND_READS {
+                (y, Approach::Below)
+            } else {
+                (x + step * f64::from(i), Approach::Above)
+            }
+        })
+        .map(|(t, side)| ((t, side), bend(curve, t, side).length()))
+        .filter(|(_, k)| k.is_finite())
+        .max_by(|(_, k), (_, l)| k.total_cmp(l))
+        .map(|(at, _)| at)
 }
 
 /// Row PF4258: the crossings of `κ r = 1` [`planes_may_fold`] found on the links of one
@@ -10506,6 +10541,9 @@ const BOX_ROOM: f64 = 1.25;
 /// there before the refusal stands: the span's box is wider than the rails' path, so a
 /// line it touches may be met only closer in, or crossed only from closer to it.
 const JOINT_HALVINGS: u32 = 12;
+
+/// The places [`tightest_bend`] reads an edge's curvature at: a choice of method (a bend tighter over less of the stretch is not seen).
+const BEND_READS: u32 = 64;
 
 /// The centre march's step, as a share of the edge's length.
 const CENTRE_STEPS: f64 = 256.0;
