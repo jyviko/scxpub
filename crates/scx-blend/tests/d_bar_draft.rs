@@ -15,13 +15,15 @@
 
 use scx_blend::{BlendAsk, BlendOptions, Size, blend_with};
 use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings};
-use scx_brep::{Brep, Document};
+use scx_brep::{Brep, Document, FaceId};
+use scx_check::Undecided;
 use scx_num::budget::Stop;
 use scx_num::cert::Proofs;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::vector2d::Point2;
 use scx_planar::{Corner, Region, Segment};
+use scx_surface::Surface;
 use scx_surface::blend::{Fullness, Section, SmoothOrder};
 use scx_taper::{Span, Taper, extrude};
 
@@ -79,6 +81,9 @@ fn rounds(body: &Brep, r: f64, prove: bool, faces: usize, want: f64) {
             report.class == scx_check::Class::Solid && report.list.is_empty(),
             "r {r} {proofs:?}: {report:?}"
         );
+        if proofs == Proofs::Prove {
+            touches_alone(&got, &report);
+        }
         assert_eq!(got.faces().count(), faces, "r {r} {proofs:?}");
         let v = vol(&got);
         assert!(
@@ -86,6 +91,32 @@ fn rounds(body: &Brep, r: f64, prove: bool, faces: usize, want: f64) {
             "r {r} {proofs:?}: {v}, want {want}"
         );
     }
+}
+
+/// The crossings the Full check may leave open on the rounded bar, each once: the two rounds
+/// where their rails cross on the end, and the arc's wall and its round beside the upright,
+/// tangent there.
+#[track_caller]
+fn touches_alone(got: &Brep, report: &scx_check::Findings) {
+    let wall = |f: FaceId| matches!(got.face(f).unwrap().surface(), Surface::Cone(_));
+    let round = |f: FaceId| matches!(got.face(f).unwrap().surface(), Surface::Procedural(_));
+    let arc_s = |f: FaceId| {
+        let beside = |u: scx_brep::Use<'_>| u.edge().uses().any(|o| wall(o.face().id()));
+        round(f) && got.face(f).unwrap().uses().any(beside)
+    };
+    let (mut rounds, mut tangent) = (0, 0);
+    for u in &report.undecided {
+        match u {
+            Undecided::SsiRefused { a, b, .. } if round(*a) && round(*b) => rounds += 1,
+            Undecided::SsiRefused { a, b, .. }
+                if (wall(*a) && arc_s(*b)) || (wall(*b) && arc_s(*a)) =>
+            {
+                tangent += 1;
+            }
+            _ => panic!("{u:?}"),
+        }
+    }
+    assert!(rounds <= 1 && tangent <= 1, "{:?}", report.undecided);
 }
 
 /// A disc's segment, its arc 135 degrees of radius 10. The bar 20 tall whose walls lean in 10

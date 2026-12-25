@@ -4452,7 +4452,8 @@ fn ready(
             }
             // a turn between walls leaning over the shared face: two rounds' mitre bows out past
             // the rails' ends (row PF8832); two chamfers', not tangent to the walls, does not
-            // perf: PF8832: there the net is marched on and built to past the vertex
+            // perf: PF8832: there the net is marched on past the rails' end, by at most half its
+            // span: the vertex only says that it is, not how far
             Some(EndAt::Corner(v))
                 if exact.is_none()
                     && blend.section() != Section::Chord
@@ -4806,10 +4807,7 @@ fn build_face(
         if !on {
             continue;
         }
-        let spine = run.blend().spine();
-        let at = if end == 0 { along.min() } else { along.max() };
-        let planes =
-            (ends.get(end)).map_or_else(Vec::new, |e| end_planes(body, e, spine, (at, end)));
+        let planes = ends.get(end).map_or_else(Vec::new, |e| end_planes(body, e));
         let planned = (planes.as_slice(), inner);
         if let Some((r, over)) = run_on(&ctx, &run_ahead, wide, end, planned, budget, stop)? {
             (run_ahead, wide) = (r, over);
@@ -5540,39 +5538,30 @@ fn spans_on(
     over.unwrap_or(wide)
 }
 
-/// Whether the turn at `v` lies past the rails' end at `end`, the station `t` of `spine`
-/// (row `PF8832`): the two walls lean over the face the rounds share, so their edge runs on
-/// outward from the rounds' side rails to `v`. The rounds' mitre leaves their side rails'
-/// crossing along that edge, both rounds tangent to the walls there, so it bows out past the
-/// rails' ends before it turns in to the shared face, never as far as `v`: the net is built
-/// over it. Between walls square to the face, or leaning away, it turns in at once. `false`
-/// where the spine has no direction at `t`.
+/// Whether the turn at `v` lies past the rails' end at `end`, the station `t` of `spine`, by
+/// more than `tol` along the run (row `PF8832`): the two walls lean over the face the rounds
+/// share, so their edge runs on outward from the rounds' side rails to `v`. The rounds' mitre
+/// leaves their side rails' crossing along that edge, both rounds tangent to the walls there, so
+/// it bows out past the rails' ends before it turns in to the shared face. Between walls square
+/// to the face, or leaning away, it turns in at once. The vertex decides only whether the net is
+/// marched on, not how far (the march has its own room, at most half the run). `false` where the
+/// spine has no direction at `t`.
 fn turn_past(body: &Brep, spine: &Spine, (t, end): (f64, usize), v: VertexId, tol: f64) -> bool {
-    turn_plane(body, spine, (t, end), v)
-        .is_some_and(|f| (f.origin() - spine.point(t)).dot(f.z().as_vec()) > tol)
-}
-
-/// The plane through the vertex `v` square to `spine` at `t`, its rails' end at `end`, its
-/// normal out of the run.
-fn turn_plane(body: &Brep, spine: &Spine, (t, end): (f64, usize), v: VertexId) -> Option<Frame> {
     let (side, sign) = if end == 0 {
         (Approach::Above, -1.0)
     } else {
         (Approach::Below, 1.0)
     };
-    let out = spine.tangent_dir(t, side)?.as_vec() * sign;
-    let hint = if out.x.abs() < 0.5 { Vec3::X } else { Vec3::Y };
-    Frame::new(body.vertex(v)?.point(), out, hint)
+    let (Some(along), Some(v)) = (spine.tangent_dir(t, side), body.vertex(v)) else {
+        return false;
+    };
+    (v.point() - spine.point(t)).dot(along.as_vec()) * sign > tol
 }
 
 /// The planes of the end faces that cut the net at `end` past its rails' ends: an end face
 /// cut (`Cut`, `OnPlane`) or a chain of them (`Cuts`). Empty where the end is cut by none,
-/// or where any of them is not a plane (the net is then kept to its room alone). A turn's
-/// ([`turn_past`]) is the plane through its vertex square to the run at `at`, the rails' end.
-fn end_planes(body: &Brep, end: &EndAt, spine: &Spine, at: (f64, usize)) -> Vec<Frame> {
-    if let EndAt::Corner(v) = end {
-        return turn_plane(body, spine, at, *v).into_iter().collect();
-    }
+/// or where any of them is not a plane (the net is then kept to its room alone).
+fn end_planes(body: &Brep, end: &EndAt) -> Vec<Frame> {
     let faces: Vec<FaceId> = match end {
         EndAt::Cut(_, f) | EndAt::OnPlane(_, f) => vec![*f],
         EndAt::Cuts(_, chain) => chain.faces().to_vec(),

@@ -1239,8 +1239,6 @@ fn group(
         if !on {
             continue;
         }
-        let spine = jr.run.blend().spine();
-        let at = if end == 0 { along.min() } else { along.max() };
         // the planned end of the member whose end the group's is ([`super::planned_until`])
         let planes = members
             .iter()
@@ -1252,8 +1250,8 @@ fn group(
                 }
             })
             .and_then(|(_, (r, _), _)| r.ends.get(end))
-            .map_or_else(Vec::new, |e| super::end_planes(body, e, spine, (at, end)));
-        let planned = (planes.as_slice(), spine.point(along.mid()));
+            .map_or_else(Vec::new, |e| super::end_planes(body, e));
+        let planned = (planes.as_slice(), jr.run.blend().spine().point(along.mid()));
         if let Some((r, over)) = run_on(&ctx, &run_ahead, wide, end, planned, budget, stop)? {
             (run_ahead, wide) = (r, over);
         } else {
