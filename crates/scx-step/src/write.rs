@@ -33,6 +33,8 @@
 //! - **Meshes.** With [`WriteOptions::meshes`] a part has tessellated solids and shells too,
 //!   alone or beside the exact bodies they are of and tied to them. None is written unless
 //!   asked for.
+//! - **Composite parts.** [`write_composite`] takes the layers of the parts beside them: laminate
+//!   tables, plies, cores, materials and fibre directions ([`composite`]).
 //!
 //! - **The edition.** A file is in the lowest edition of AP242 that holds everything that is
 //!   written, or in the one [`WriteOptions::edition`] names, without what that one does not hold
@@ -51,6 +53,7 @@
 //!
 //! Faces are written as [`topology`] says; nothing is approximated. What the file has no form
 //! for is a typed [`WriteError`].
+pub mod composite;
 mod edition;
 mod error;
 mod files;
@@ -78,8 +81,9 @@ use scx_p21::{P21Error, Writer};
 
 use crate::pmi::{Item, On, Pmi};
 
+pub use composite::Composite;
 pub use edition::{EditionChoice, Element, Need};
-pub use error::{BodyCause, IdCause, IdPlace, PmiCause, Unwritable, WriteError};
+pub use error::{BodyCause, CompositeCause, IdCause, IdPlace, PmiCause, Unwritable, WriteError};
 pub use files::{FileNames, Files, FilesPlan, PartFile, PartPlan, plan_files, write_files};
 pub use ids::{Identifier, Ids, PRACTICE, Target};
 pub use mesh::{Mesh, MeshCause, MeshFace};
@@ -410,8 +414,9 @@ pub struct Written {
     /// each record in the order the writer comes to them (datums, dimensions, datum targets,
     /// tolerances), the sets of datum targets that got smaller, and its validation properties:
     /// those of single records that the edition does not take ([`Omitted::Check`]), then what
-    /// could not be measured. After all
-    /// parts come the persistent identifiers, in the order they were handed in ([`Omitted::Id`]).
+    /// could not be measured. After all parts come the layers of composite parts
+    /// ([`Omitted::Composite`]), then the persistent identifiers, in the order they were handed
+    /// in ([`Omitted::Id`]).
     pub omitted: Vec<(usize, Omitted)>,
     /// [`Owed::ScxRetry`] where scx's own integration retry (PF1222) made a face's or edge's
     /// figure in a PMI element's validation property, as [`Validation::owed`] does for the
@@ -474,6 +479,15 @@ pub enum Omitted {
         at: IdPlace,
         /// Why.
         cause: IdCause,
+    },
+    /// Layers of a composite part ([`write_composite`]) that do not write, or that the edition
+    /// named for the file does not hold. A table left out takes with it the plies, materials and
+    /// rosettes that no table in the file has. A record of no one part has the root's index.
+    Composite {
+        /// The record.
+        record: composite::Record,
+        /// Why.
+        cause: CompositeCause,
     },
     /// All of the part's PMI: each of its records is an [`Omitted::Pmi`] of its own.
     WholePmi {
@@ -795,7 +809,37 @@ pub fn write(
     opts: &WriteOptions,
     cx: &mut Cx<'_>,
 ) -> Result<Written, WriteError> {
-    write_with(parts, root, &BTreeMap::new(), opts, &pmi::first, cx)
+    write_composite(parts, root, &Composite::default(), opts, cx)
+}
+
+/// [`write`], with the layers `laminates` some of the parts are made of ([`composite`]). They
+/// need edition 4: by default the file is in that one, and one named before it is written
+/// without them, each table listed ([`Omitted::Composite`]). A table that would not read back as
+/// it is given is left out too, or refuses the file with [`OnUnwritable::Refuse`]. A part used
+/// as a layer is written, though nothing places it. How many layers one read follows
+/// ([`MAX_LINKS`](crate::composite::MAX_LINKS)) is the reader's own limit, for which no table is
+/// left out. With no layers this is [`write`].
+///
+/// # Errors
+///
+/// As [`write`], a body of a ply that does not write, and, only with [`OnUnwritable::Refuse`],
+/// layers that do not.
+pub fn write_composite(
+    parts: &[Part<'_>],
+    root: usize,
+    laminates: &Composite<'_>,
+    opts: &WriteOptions,
+    cx: &mut Cx<'_>,
+) -> Result<Written, WriteError> {
+    write_with(
+        parts,
+        root,
+        &BTreeMap::new(),
+        laminates,
+        opts,
+        &pmi::first,
+        cx,
+    )
 }
 
 /// [`write`], with the parts of `external` defined by the files it names ([`files`]), and `first`
@@ -804,16 +848,24 @@ fn write_with(
     parts: &[Part<'_>],
     root: usize,
     external: &BTreeMap<usize, &str>,
+    laminates: &Composite<'_>,
     opts: &WriteOptions,
     first: pmi::First<'_>,
     cx: &mut Cx<'_>,
 ) -> Result<Written, WriteError> {
-    let (mut out, w) = instances(parts, root, external, opts, first, cx)?;
+    let (mut out, w) = instances(parts, root, external, laminates, opts, first, cx)?;
     // A body not certified says so in the file, after the caller's own lines (research 105
     // §5.3: a reader takes the writer's from the end); a certified body's file is unchanged.
     let mut lines = opts.description.clone();
     if !external.is_empty() {
         lines.push(files::PRACTICE.to_owned());
+    }
+    if out
+        .needing
+        .iter()
+        .any(|n| matches!(n.element, Element::Table { .. }))
+    {
+        lines.push(composite::PRACTICE.to_owned());
     }
     let is_id = |o: &&(usize, Omitted)| matches!(o.1, Omitted::Id { .. });
     let identified = opts.ids.len() > out.omitted.iter().filter(is_id).count();
@@ -847,7 +899,29 @@ pub fn plan(
     opts: &WriteOptions,
     cx: &mut Cx<'_>,
 ) -> Result<Plan, WriteError> {
-    plan_with(parts, root, &BTreeMap::new(), opts, cx)
+    plan_with(
+        parts,
+        root,
+        &BTreeMap::new(),
+        &Composite::default(),
+        opts,
+        cx,
+    )
+}
+
+/// [`plan`] for [`write_composite`].
+///
+/// # Errors
+///
+/// As [`write_composite`].
+pub fn plan_composite(
+    parts: &[Part<'_>],
+    root: usize,
+    laminates: &Composite<'_>,
+    opts: &WriteOptions,
+    cx: &mut Cx<'_>,
+) -> Result<Plan, WriteError> {
+    plan_with(parts, root, &BTreeMap::new(), laminates, opts, cx)
 }
 
 /// [`plan`], with the parts of `external` defined by the files it names ([`files`]).
@@ -855,10 +929,11 @@ fn plan_with(
     parts: &[Part<'_>],
     root: usize,
     external: &BTreeMap<usize, &str>,
+    laminates: &Composite<'_>,
     opts: &WriteOptions,
     cx: &mut Cx<'_>,
 ) -> Result<Plan, WriteError> {
-    let out = instances(parts, root, external, opts, &pmi::first, cx)?.0;
+    let out = instances(parts, root, external, laminates, opts, &pmi::first, cx)?.0;
     Ok(Plan {
         edition: out.edition,
         needing: out.needing,
@@ -873,6 +948,7 @@ fn instances(
     parts: &[Part<'_>],
     root: usize,
     external: &BTreeMap<usize, &str>,
+    laminates: &Composite<'_>,
     opts: &WriteOptions,
     first: pmi::First<'_>,
     cx: &mut Cx<'_>,
@@ -880,7 +956,17 @@ fn instances(
     if root >= parts.len() {
         return Err(WriteError::Nothing);
     }
-    let reach = reached(parts, root)?;
+    let placed = reached(parts, root)?;
+    let refuse = opts.unwritable == OnUnwritable::Refuse;
+    // The tables that write, and the parts they use as layers. In an edition named before the
+    // fourth there are none, and a part used as a layer alone is in no place: `reach` is final
+    // before anything is asked of the parts.
+    let mut laid = composite::Held::check(laminates, parts.len());
+    let mut reach = laid.reached(laminates, parts, &placed)?;
+    if laid.within(opts.edition) {
+        reach = placed;
+    }
+    laid.refused(refuse)?;
     let order: Vec<usize> = (0..parts.len())
         .filter(|&i| reach.get(i).copied().unwrap_or(false))
         .collect();
@@ -935,6 +1021,7 @@ fn instances(
             held.insert(pi, checked);
         }
     }
+    laid.needs(&mut needs);
     let refused_id = |ids: &ids::Held<'_>| match ids.left.first() {
         Some((at, cause)) if opts.unwritable == OnUnwritable::Refuse => Err(WriteError::Id {
             at: *at,
@@ -946,6 +1033,8 @@ fn instances(
     refused_id(&ids)?;
     ids.needs(&mut needs);
     let mut taken = needs.take(opts.edition);
+    let given = laminates;
+    let (laminates, ply_of) = laid.kept(given);
     for (&pi, held) in &mut held {
         if let Some(p) = parts.get(pi) {
             held.within(&p.pmi, first, &taken);
@@ -1057,6 +1146,7 @@ fn instances(
         pmi_owed: None,
     };
     let (mut pd, mut shape_rep, mut pds_of) = (vec![0u64; n], vec![0u64; n], vec![0u64; n]);
+    let (mut product_of, mut formation_of) = (vec![0u64; n], vec![0u64; n]);
     let mut products = Vec::new();
     let mut styled: Vec<u64> = Vec::new();
     let mut layers: Vec<(&str, Vec<u64>)> = Vec::new();
@@ -1102,7 +1192,13 @@ fn instances(
             files::reference(&mut w, file, d, srep, ctx)?;
         }
         identified.part(pi, d, pds);
-        for slot in [(&mut pd, d), (&mut shape_rep, srep), (&mut pds_of, pds)] {
+        for slot in [
+            (&mut pd, d),
+            (&mut shape_rep, srep),
+            (&mut pds_of, pds),
+            (&mut product_of, prod),
+            (&mut formation_of, pdf),
+        ] {
             if let Some(x) = slot.0.get_mut(pi) {
                 *x = slot.1;
             }
@@ -1469,6 +1565,22 @@ fn instances(
             validation::assembly::write(&mut w, &placed, parts, &out.validation, &ids, accuracy)?;
         out.omitted.extend(left_out);
     }
+    if !laminates.is_empty() {
+        let at = composite::Anchors {
+            products: &product_of,
+            formations: &formation_of,
+            definitions: &pd,
+            pctx,
+            pdctx,
+            ctx,
+            mm: unit_ids[0],
+            rad: unit_ids[1],
+            validation: opts.validation,
+            zone,
+            ply_of: &ply_of,
+        };
+        composite::write(&mut w, &laminates, &at, &mut out, cx)?;
+    }
     if !styled.is_empty() {
         w.add_distinct(Instance::simple(
             "MECHANICAL_DESIGN_GEOMETRIC_PRESENTATION_REPRESENTATION",
@@ -1481,6 +1593,7 @@ fn instances(
             vec![s(name), s(""), refs(assigned)],
         ))?;
     }
+    out.omitted.extend(laid.omitted(given, root));
     ids.write(&mut w, &identified)?;
     let left = ids.left.into_iter();
     out.omitted.extend(left.map(|(at, cause)| {
@@ -1489,6 +1602,7 @@ fn instances(
         (part, Omitted::Id { at, cause })
     }));
     out.needing = taken.needing(|element| match element {
+        Element::Table { table } => !laid.holds(table),
         Element::Pmi { part, record } => out.omitted.iter().any(|(p, o)| {
             *p == part && matches!(o, Omitted::Pmi { record: r, .. } if *r == record)
         }),

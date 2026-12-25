@@ -11,6 +11,9 @@ use super::orientation::item_name;
 /// The deepest chain of conversions followed.
 const MAX_CONVERSIONS: usize = 8;
 
+/// The most elements of a derived unit read.
+const MAX_ELEMENTS: usize = 6;
+
 /// A measure that is one of its kind and has no value: no number, or a unit of no stated size.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct NoValue;
@@ -122,6 +125,35 @@ pub(super) fn length(ex: &Exchange, e: &Instance) -> Stated<f64> {
 /// The plane angle (radians) a measure item states.
 pub(super) fn angle(ex: &Exchange, e: &Instance) -> Stated<f64> {
     scaled(ex, e, "PLANE_ANGLE_MEASURE", UnitKind::Angle)
+}
+
+/// The square millimetres an area measure states, in a derived unit of length units whose size is
+/// stated and whose exponents add up to two.
+pub(super) fn area(ex: &Exchange, e: &Instance) -> Stated<f64> {
+    let (value, unit) = match measure(e, "AREA_MEASURE")? {
+        Ok(m) => m,
+        Err(e) => return Some(Err(e)),
+    };
+    let square = || {
+        let unit = ex.get(unit?)?;
+        let elements = ["DERIVED_UNIT", "AREA_UNIT"]
+            .iter()
+            .find_map(|n| unit.record(n)?.first()?.as_list())?;
+        let (mut sum, mut scale) = (0, 1.0);
+        for element in elements.get(..MAX_ELEMENTS.min(elements.len()))? {
+            let p = ex
+                .get(element.as_ref_id()?)?
+                .record("DERIVED_UNIT_ELEMENT")?;
+            let (UnitKind::Length, mm) = size(ex, p.first()?.as_ref_id()?)? else {
+                return None;
+            };
+            let power = p.get(1)?.as_i64().filter(|p| (-3..=3).contains(p))?;
+            sum += power;
+            scale *= scx_num::fmath::powi(mm, i32::try_from(power).ok()?);
+        }
+        (sum == 2 && elements.len() <= MAX_ELEMENTS).then_some(value * scale)
+    };
+    Some(square().filter(|a| a.is_finite()).ok_or(NoValue))
 }
 
 /// The number a ratio measure states, in a unit that is one of a ratio.

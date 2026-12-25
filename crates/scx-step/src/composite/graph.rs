@@ -98,6 +98,14 @@ const LAYER: [&str; 4] = [
     "composite assembly",
 ];
 
+/// The categories that say nothing of a material, as [`plain`] writes them.
+const NO_MATERIAL: [&str; 2] = ["part", "ply"];
+
+/// Whether `category`, given to a material, is not read back as its own ([`Categories::material`]).
+pub(crate) fn no_material(category: &str) -> bool {
+    NO_MATERIAL.contains(&plain(category).as_str())
+}
+
 /// What the categories of a product say. A file can put one product in any number of them.
 #[derive(Debug, Default)]
 pub(super) struct Categories<'a> {
@@ -115,7 +123,7 @@ impl<'a> Categories<'a> {
     fn add(&mut self, name: &'a str, plain: &str) {
         self.layer.extend(LAYER.iter().find(|n| **n == plain));
         let stock = STOCK.contains(&plain);
-        let other = !matches!(plain, "part" | "ply" | "");
+        let other = !NO_MATERIAL.contains(&plain) && !plain.is_empty();
         if (stock && !self.stock) || (other && self.material.is_none()) {
             self.material = Some(name);
         }

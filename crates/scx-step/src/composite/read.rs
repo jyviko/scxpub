@@ -653,9 +653,6 @@ impl<'a> Reading<'a> {
                 _ => {}
             }
         }
-        if material.is_none() && self.stated.contains_key(&d) {
-            material = Some(self.material(d));
-        }
         // A percentage ply is a definition of the part's own product: its name is its own.
         let own = self.ex.get(d).map_or("", |e| text(definition(e), 0));
         let name = if percentage && !own.is_empty() {
@@ -688,6 +685,12 @@ impl<'a> Reading<'a> {
         } else {
             PlyKind::Ply
         };
+        // One stated of the ply itself is its material. Of a laminate with a table it is the whole
+        // part's, as any part has one ([`crate::material::read`]), and no stock.
+        let part = laminate && kind == PlyKind::Laminate;
+        if material.is_none() && !part && self.stated.contains_key(&d) {
+            material = Some(self.material(d));
+        }
         let shapes = self.shapes(d);
         // One stated and rejected is not settled by another.
         let stated = self.thickness(d);

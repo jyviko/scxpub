@@ -307,6 +307,199 @@ impl fmt::Display for PmiCause {
 
 impl std::error::Error for PmiCause {}
 
+/// Why the layers of composite parts do not write
+/// ([`Composite`](super::composite::Composite)). Plies, rosettes and tables are named by their
+/// index in its lists.
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub enum CompositeCause {
+    /// The edition of AP242 asked for does not hold layers as the practice has them
+    /// ([`EditionChoice::Named`](super::EditionChoice::Named)).
+    Edition {
+        /// The first edition that does.
+        first: Ap242Edition,
+    },
+    /// A ply names a material, rosette, piece or part that is none, or is a laminate of no
+    /// part or of one with no table, or a part and no laminate.
+    BadReference {
+        /// The ply.
+        ply: usize,
+    },
+    /// A table names a ply or rosette that is none, or a part that is none or is in no place in
+    /// what is written.
+    BadTable {
+        /// The table.
+        table: usize,
+    },
+    /// A table has a layer its kind does not take, a thickness that is not its own to state, or
+    /// a ply of another part.
+    Mismatch {
+        /// The table.
+        table: usize,
+    },
+    /// A thickness table's description does not tell its chain from another's: a second one has
+    /// it, or it is blank beside another zone or a ply's pieces.
+    Zone {
+        /// The table; of two with one description the second.
+        table: usize,
+    },
+    /// A laminate that is a layer of the table was left out: with less than it the table would
+    /// be of another part.
+    LaminateLeftOut {
+        /// The laminate's table left out.
+        table: usize,
+    },
+    /// A ply comes twice where its records would lead back to it: in one sequence or zone, as a
+    /// piece of two plies, or as a piece and a layer.
+    Repeated {
+        /// The ply.
+        ply: usize,
+    },
+    /// A ply, material or rosette that no table has: in the file a ply would be taken for a
+    /// part.
+    Unused,
+    /// A material of the category `part` or `ply`, which a reader takes for no material's.
+    Category {
+        /// The material.
+        material: usize,
+    },
+    /// A thickness, share, density or angle that is not finite or below 0 (an angle may be).
+    NotANumber {
+        /// The value.
+        value: f64,
+    },
+    /// A basis whose placement makes no frame, whose curve has no form, or that has none.
+    Basis {
+        /// The rosette.
+        rosette: usize,
+    },
+    /// A laminate used as a layer is of a part with several tables, and does not say which of
+    /// them it is made from.
+    Tables {
+        /// The ply.
+        ply: usize,
+    },
+    /// Two layers are one part, and have different angles or bases: the file has one place for
+    /// both.
+    Angles {
+        /// The ply that has another than the layers before it.
+        ply: usize,
+    },
+    /// A ply has something the file has no place for: a share that is no percentage ply's, or a
+    /// laminate's material, shape, piece or a thickness that is not its table's.
+    Misplaced {
+        /// The ply.
+        ply: usize,
+    },
+    /// A base surface that has no form in the file.
+    Base {
+        /// The table.
+        table: usize,
+    },
+    /// A shape of a ply with no geometry, of a kind that is no ply's, of solids beside sheets
+    /// or curves, or with a curve that does not join or has no form in the file.
+    Shape {
+        /// The ply.
+        ply: usize,
+    },
+    /// A body of a ply's shape does not write.
+    Body {
+        /// The ply.
+        ply: usize,
+        /// Why.
+        cause: BodyCause,
+    },
+}
+
+impl CompositeCause {
+    /// The class of the cause (01 §5).
+    #[must_use]
+    pub fn kind(&self) -> ErrorKind {
+        match self {
+            Self::Edition { .. } => ErrorKind::Unsupported,
+            Self::Body { cause, .. } => cause.kind(),
+            _ => ErrorKind::Refused,
+        }
+    }
+
+    /// The stable name of the cause.
+    #[must_use]
+    pub const fn name(&self) -> &'static str {
+        match self {
+            Self::Edition { .. } => "step_composite_edition",
+            Self::BadReference { .. } => "step_composite_bad_reference",
+            Self::BadTable { .. } => "step_composite_bad_table",
+            Self::Mismatch { .. } => "step_composite_mismatch",
+            Self::Zone { .. } => "step_composite_zone",
+            Self::Repeated { .. } => "step_composite_repeated",
+            Self::LaminateLeftOut { .. } => "step_composite_laminate_left_out",
+            Self::Unused => "step_composite_unused",
+            Self::Category { .. } => "step_composite_category",
+            Self::NotANumber { .. } => "step_composite_not_a_number",
+            Self::Basis { .. } => "step_composite_basis",
+            Self::Tables { .. } => "step_composite_tables",
+            Self::Angles { .. } => "step_composite_angles",
+            Self::Misplaced { .. } => "step_composite_misplaced",
+            Self::Base { .. } => "step_composite_base",
+            Self::Shape { .. } => "step_composite_shape",
+            Self::Body { cause, .. } => cause.name(),
+        }
+    }
+}
+
+impl fmt::Display for CompositeCause {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Edition { first } => write!(f, "it needs edition {} of AP242", first.number()),
+            Self::LaminateLeftOut { table } => {
+                write!(f, "table {table}, of a laminate in it, was left out")
+            }
+            Self::BadReference { ply } => write!(f, "ply {ply} names something that is not there"),
+            Self::BadTable { table } => {
+                write!(f, "table {table} names something that is not written")
+            }
+            Self::Mismatch { table } => write!(f, "table {table} does not take one of its layers"),
+            Self::Zone { table } => write!(
+                f,
+                "table {table} has a description that does not tell its zone"
+            ),
+            Self::Repeated { ply } => write!(f, "ply {ply} comes twice in one chain"),
+            Self::Unused => f.write_str("no table has it"),
+            Self::Category { material } => {
+                write!(f, "material {material} has the category of a part or ply")
+            }
+            Self::NotANumber { value } => write!(f, "{value} is not a number it can have"),
+            Self::Basis { rosette } => write!(f, "rosette {rosette} has no direction to write"),
+            Self::Tables { ply } => write!(f, "the part of laminate {ply} has several tables"),
+            Self::Angles { ply } => {
+                write!(
+                    f,
+                    "ply {ply} is a part that is a layer at another angle too"
+                )
+            }
+            Self::Misplaced { ply } => write!(f, "ply {ply} has something its kind does not"),
+            Self::Base { table } => write!(f, "the base surface of table {table} has no form"),
+            Self::Shape { ply } => write!(f, "a shape of ply {ply} has no form in the file"),
+            Self::Body { ply, .. } => write!(f, "a body of ply {ply} does not write"),
+        }
+    }
+}
+
+impl std::error::Error for CompositeCause {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Body { cause, .. } => Some(cause),
+            _ => None,
+        }
+    }
+}
+
+impl From<CompositeCause> for WriteError {
+    fn from(cause: CompositeCause) -> Self {
+        Self::Composite { cause }
+    }
+}
+
 /// Which of the identifiers handed in ([`Ids`](super::Ids)), by its index in its list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum IdPlace {
@@ -516,6 +709,13 @@ pub enum WriteError {
         /// Why.
         cause: IdCause,
     },
+    /// The layers of the composite parts do not write, and the options leave nothing out
+    /// ([`OnUnwritable::Refuse`](crate::write::OnUnwritable::Refuse)), or a body of a ply does not:
+    /// there is no file.
+    Composite {
+        /// Why.
+        cause: CompositeCause,
+    },
 }
 
 impl BodyCause {
@@ -561,6 +761,7 @@ impl WriteError {
             | Self::Pmi { .. } => ErrorKind::Refused,
             Self::Body { cause, .. } => cause.kind(),
             Self::Id { cause, .. } => cause.kind(),
+            Self::Composite { cause } => cause.kind(),
             Self::Exchange(e) => e.kind(),
             Self::Mesh { cause, .. } => cause.kind(),
         }
@@ -579,6 +780,7 @@ impl WriteError {
             Self::Mesh { cause, .. } => cause.name(),
             Self::Pmi { cause, .. } => cause.name(),
             Self::Id { cause, .. } => cause.name(),
+            Self::Composite { cause } => cause.name(),
         }
     }
 
@@ -674,6 +876,7 @@ impl fmt::Display for WriteError {
                     write!(f, "relationship {k} between identifiers does not write")
                 }
             },
+            Self::Composite { .. } => f.write_str("the layers of a composite part do not write"),
         }
     }
 }
@@ -695,6 +898,7 @@ impl std::error::Error for WriteError {
             Self::Pmi { cause, .. } => Some(cause),
             Self::Mesh { cause, .. } => Some(cause),
             Self::Id { cause, .. } => Some(cause),
+            Self::Composite { cause } => Some(cause),
             _ => None,
         }
     }
@@ -753,6 +957,30 @@ impl scx_brep::Located for PmiCause {
     }
 }
 
+impl scx_brep::Located for CompositeCause {
+    fn loci(&self) -> Vec<scx_brep::Locus> {
+        match self {
+            Self::Body { cause, .. } => cause.loci(),
+            Self::Edition { .. }
+            | Self::BadReference { .. }
+            | Self::BadTable { .. }
+            | Self::Mismatch { .. }
+            | Self::Zone { .. }
+            | Self::Repeated { .. }
+            | Self::LaminateLeftOut { .. }
+            | Self::Unused
+            | Self::Category { .. }
+            | Self::NotANumber { .. }
+            | Self::Basis { .. }
+            | Self::Tables { .. }
+            | Self::Angles { .. }
+            | Self::Misplaced { .. }
+            | Self::Base { .. }
+            | Self::Shape { .. } => Vec::new(),
+        }
+    }
+}
+
 impl scx_brep::Located for IdCause {
     fn loci(&self) -> Vec<scx_brep::Locus> {
         match self {
@@ -778,6 +1006,7 @@ impl scx_brep::Located for WriteError {
             Self::Body { cause, .. } => cause.loci(),
             Self::Pmi { cause, .. } => cause.loci(),
             Self::Mesh { cause, .. } => cause.loci(),
+            Self::Composite { cause } => cause.loci(),
             Self::Nothing
             | Self::BadReference { .. }
             | Self::Recursive

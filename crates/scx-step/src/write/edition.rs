@@ -78,6 +78,12 @@ pub enum Element {
         /// Which of those handed in.
         at: IdPlace,
     },
+    /// A laminate table of the composite parts, with its layers
+    /// ([`Composite::tables`](super::composite::Composite::tables)).
+    Table {
+        /// The table.
+        table: usize,
+    },
 }
 
 /// Something a file holds that edition 1 of AP242 does not.

@@ -12,6 +12,8 @@ use scx_brep::op::Cx;
 use scx_p21::exchange::{Instance, Param};
 use scx_p21::{P21Error, Writer};
 
+use super::composite::Composite;
+
 use super::ids::{Share, share};
 use super::pmi::first;
 use super::{
@@ -250,8 +252,16 @@ pub fn write_files(
     }
     let (bare, own) = split.structure();
     let ids = Some(&split.shared);
-    let mut structure =
-        write_with(&bare, root, &split.external, &own, &first, cx).map_err(|e| in_place(e, ids))?;
+    let mut structure = write_with(
+        &bare,
+        root,
+        &split.external,
+        &Composite::default(),
+        &own,
+        &first,
+        cx,
+    )
+    .map_err(|e| in_place(e, ids))?;
     placed(ids, &mut structure.needing, &mut structure.omitted);
     Ok(Files {
         structure,
@@ -283,8 +293,15 @@ pub fn plan_files(
     }
     let (bare, own) = split.structure();
     let ids = Some(&split.shared);
-    let mut structure =
-        plan_with(&bare, root, &split.external, &own, cx).map_err(|e| in_place(e, ids))?;
+    let mut structure = plan_with(
+        &bare,
+        root,
+        &split.external,
+        &Composite::default(),
+        &own,
+        cx,
+    )
+    .map_err(|e| in_place(e, ids))?;
     placed(ids, &mut structure.needing, &mut structure.omitted);
     Ok(FilesPlan {
         structure,

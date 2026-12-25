@@ -495,6 +495,16 @@ pub fn sheet(f: Face<'_>) -> bool {
     f.record().sides[0] == f.record().sides[1]
 }
 
+/// Whether [`body`] writes solids of `b`, and whether it writes surface models.
+pub(crate) fn forms(b: &Brep) -> [bool; 2] {
+    let solids = b.regions().any(|r| r.is_solid() && !r.is_outside());
+    let sheets = b.faces().any(|f| {
+        let sides = FaceSide::BOTH.map(|side| f.shell(side).region());
+        sheet(f) || sides.iter().all(|r| !r.is_solid())
+    });
+    [solids, sheets]
+}
+
 /// Whether [`layout`] has `f` in a surface model and in no solid: a [`sheet`], also one with
 /// material all round it, or a face between two regions without material. The validation
 /// properties ask here too which area a face belongs to.

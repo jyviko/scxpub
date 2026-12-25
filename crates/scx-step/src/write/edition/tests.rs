@@ -13,6 +13,7 @@ use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_p21::protocol::{Ap242Edition, Protocol, of_exchange};
 
+use super::super::composite::Composite;
 use super::super::pmi::{First, first as real};
 use super::super::{Body, Omitted, Part, PmiCause, WriteError, WriteOptions, Written, write_with};
 use super::{Element, Need};
@@ -138,7 +139,16 @@ fn written(
     let (doc, settings, stop) = (Document::default(), Settings::new(), Stop::new());
     let mut scratch = Scratch::default();
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-    write_with(parts, 0, &BTreeMap::new(), opts, first, &mut cx).map_err(Box::new)
+    write_with(
+        parts,
+        0,
+        &BTreeMap::new(),
+        &Composite::default(),
+        opts,
+        first,
+        &mut cx,
+    )
+    .map_err(Box::new)
 }
 
 fn part(b: &Brep, pmi: Pmi<On>) -> [Part<'_>; 1] {

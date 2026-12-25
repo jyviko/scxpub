@@ -166165,4 +166165,21 @@ at a wall's line (fillets 25210 #2) 12.447 and 12.435 G, the pin 11.835; one wit
 - PF9108: `Tessellated::of` is `Some(NotPart::Layer)` for a mesh that only shapes of layers list, by the rule for the exact bodies
   (`composite::parts::layer_representations`), so that a caller that makes bodies of unplaced meshes makes none of a ply's.
 - Tests: `scx-step` `tests/composite/`. `land.rs`: an assembly scx writes, a plate in it twice, reads back the same with a laminate on the plate.
-- Open: no file of another program was at hand; nothing shows the data yet; writing is #463.
+- Open: no file of another program was at hand; nothing shows the data yet; writing is PF9029 below.
+
+## PF9029 as built (2026-12-25): composite parts are written in AP242 edition 4 and their stated counts are checked (PR #463, #435, maxwxyz)
+
+- `write::write_composite` writes a `write::composite::Composite` (materials, rosettes, plies, tables) beside the parts; `plan_composite` says the
+  edition and what is left out before. Layers need edition 4 (`Element::Table`); an earlier one named is the file of the parts alone.
+- A table that would not read back as given is left out whole, with the tables its part is a layer of, as `Omitted::Composite` with a typed
+  `CompositeCause`; `refusing_unwritable` refuses the file. All is decided before the first record (`Held`, `Sift`). A ply's body that does not
+  write, and a part that is a layer of itself, refuse the file either way.
+- `composite::validation::compare` answers each count and the ply area a file states: `Matches`, `Differs`, or `NotChecked` with why. Volumes,
+  centres, curve lengths and ordered lists are not compared and not written.
+- With no layers the text is the same byte for byte. `write_files` (external files) takes no layers.
+- Ours on top: `CompositeCause::Category` (a material in the category `part` or `ply` reads back with none), a base surface's side is tried on
+  the reader as its surface is, and categories are found by a map.
+- Tests: `tests/composite/write.rs`, `validation.rs`, `write_land.rs` (an assembly with a laminate in it twice).
+- Open: no other program has read such a file, and the written texts lose the blanks round them. The reader's limit of 1,000,000 layers over
+  all tables is its own: the writer leaves no table out for it.
+- A material stated of a part that is a layer is the part's. It is no stock and no table counts it; one stated of a real ply is the ply's.
