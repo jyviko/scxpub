@@ -37,10 +37,11 @@ use core::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use scx_brep::op::{Cx, Mm, Warning, WarningKind};
+use scx_boolean::{Repair, poles_stay, repaired};
+use scx_brep::op::Cx;
 use scx_brep::{
-    Brep, Changes, Edge, EdgeId, EdgeShape, Entity, Face, FaceId, FitCause, PcurveWriteError,
-    Stage, UseGeom, VertexId,
+    Brep, Changes, Edge, EdgeId, EdgeShape, Face, FaceId, FitCause, PcurveWriteError, Stage,
+    UseGeom, VertexId,
 };
 use scx_curve::{Curve, CurveError, Line};
 use scx_local::{LocalDefect, LocalError, LocalRefusal, ReplaceUnsupported};
@@ -602,80 +603,8 @@ fn named(
     }
 }
 
-/// A net taken for the sphere it is with its rounded poles made points ([`repaired`]), mm.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) struct Repair {
-    /// How far at most that moved the net.
-    pub by: f64,
-    /// How far at most the sphere is from the stored net, `by` included.
-    pub within: f64,
-}
-
 /// A cylinder or sphere a face is put on, and the repair of its net where it was taken for one.
 type Wall = (Surface, Option<Repair>);
-
-/// Whether the net of `f` may be put on the sphere `r` names though its side is owed beside a pole
-/// ([`Owed::RoundedPole`] alone, row `PF7505`): with its rounded poles made points it is proved to take the
-/// sphere's side over all of `over` ([`scx_surface::repaired_side`]), the sphere is within `acc` of the net and
-/// that repair together, and each pole is a collapsed edge of the face, the face having no other.
-/// The net's own debt stands; the edit that takes it says the net was repaired ([`Repair`]). `None` where
-/// any of it is not so.
-fn repaired(
-    f: Face<'_>,
-    r: &Recognized,
-    over: &Extent2d,
-    acc: Accuracy,
-    budget: &mut Budget,
-    stop: &Stop,
-) -> Result<Option<Repair>, Halt> {
-    if r.owed != [Owed::RoundedPole] || !matches!(r.surface, Surface::Sphere(_)) {
-        return Ok(None);
-    }
-    let side = match scx_surface::repaired_side(&r.surface, f.surface(), over, budget, stop) {
-        Ok(Some(side)) => side,
-        Err(SurfaceError::Exhausted(e)) => return Err(Halt::Exhausted(e)),
-        Err(SurfaceError::Stopped) => return Err(Halt::Stopped),
-        Ok(None) | Err(_) => return Ok(None),
-    };
-    let tol = acc.length().mm();
-    let ends: Vec<Point3> = f
-        .uses()
-        .map(scx_brep::Use::edge)
-        .filter(|e| matches!(e.shape(), EdgeShape::Collapsed))
-        .map(|e| e.start().point())
-        .collect();
-    let poles: Vec<Point3> = side.poles.iter().map(|p| p.point).collect();
-    let near = |a: &Point3, on: &[Point3]| on.iter().any(|b| (*a - *b).length() <= tol);
-    let within = (r.deviation.mm() + side.by.mm()).next_up();
-    let holds = !side.opposed
-        && within <= tol
-        && ends.len() == poles.len()
-        && ends.iter().all(|p| near(p, &poles))
-        && poles.iter().all(|p| near(p, &ends));
-    Ok(holds.then_some(Repair {
-        by: side.by.mm(),
-        within,
-    }))
-}
-
-/// Whether every pole of `f` (its collapsed edges) is within `tol` of a pole of the sphere `s`:
-/// [`turned_to`] turns the axis through the first alone.
-fn poles_stay(f: Face<'_>, s: &Surface, tol: f64) -> bool {
-    let Surface::Sphere(b) = s else {
-        return true;
-    };
-    let (o, z) = (
-        b.frame().origin(),
-        Vec3::from(b.frame().z()) * b.radius().mm(),
-    );
-    f.uses()
-        .map(scx_brep::Use::edge)
-        .filter(|e| matches!(e.shape(), EdgeShape::Collapsed))
-        .all(|e| {
-            let d = e.start().point() - o;
-            (d - z).length().min((d + z).length()) <= tol
-        })
-}
 
 /// What a face's surface is proved to be over a region ([`flatness_reaching`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1095,7 +1024,12 @@ impl Flats {
         let repair = if r.owed.is_empty() && r.side_reaches_ends() {
             None
         } else {
-            match repaired(f, &r, &over, acc, budget, cx.stop)? {
+            let made = match repaired(f, &r, &over, acc, budget, cx.stop) {
+                Err(SurfaceError::Exhausted(e)) => return Err(Halt::Exhausted(e).into()),
+                Err(_) => return Err(Halt::Stopped.into()),
+                Ok(made) => made,
+            };
+            match made {
                 Some(repair) => Some(repair),
                 None => return Ok(None),
             }
@@ -1569,16 +1503,10 @@ pub(crate) struct CornerFlats {
 }
 
 impl CornerFlats {
-    /// Notes each repair the edit made ([`WarningKind::PolesMadePoints`]).
+    /// Notes each repair the edit made ([`scx_brep::op::WarningKind::PolesMadePoints`]).
     pub(crate) fn note_repairs(&self, cx: &mut Cx<'_>) {
         for (face, r) in &self.repairs {
-            cx.scratch.note_warning(Warning {
-                entity: Entity::Face(*face),
-                kind: WarningKind::PolesMadePoints {
-                    by: Mm::new(r.by),
-                    within: Mm::new(r.within),
-                },
-            });
+            cx.scratch.note_warning(r.warning(*face));
         }
     }
 }

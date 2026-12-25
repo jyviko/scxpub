@@ -51,6 +51,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`elliptic-round-opening-cut-square`](#elliptic-round-opening-cut-square): a thin shell open at a round held as a net that is not quite a cylinder has its walls cut square instead of run on to the round, so it is up to 8.2 per cent too small.
 - [`capsule-cut-flat-wall-stops-short`](#capsule-cut-flat-wall-stops-short): the wall under a dome cut off flat, both open, ends at the tangent circle for a low cut and at the outside for a high one.
 - [`wall-moved-under-a-turned-ball-leaves-a-ledge`](#wall-moved-under-a-turned-ball-leaves-a-ledge): the wall under a round end moved inward runs on up to the ball or stops at a ledge, by where the ball's poles and seam are.
+- [`net-capsule-leaning-ball-refused`](#net-capsule-leaning-ball-refused): a capsule on nets opened at its dome is refused where the ball's poles are off the wall's axis.
 - [`symmetric-thicken-past-a-bend-loses-the-bend`](#symmetric-thicken-past-a-bend-loses-the-bend): a bent sheet thickened symmetrically, its axis's side past the bend's radius, loses the bend's outer round when the thickness is given along the sheet's normal; given against it, the solid is right.
 - [`flat-cap-corner-filled`](#flat-cap-corner-filled): two cap rounds that meet over a rounded concave edge on a flat cap are joined by a filled patch, not by the ball rolling on round the edge, so the body is up to 0.456 mm3 off.
 - [`chord-round-low-volume`](#chord-round-low-volume): a chord-width round between two pipes is a little too small.
@@ -8576,3 +8577,12 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (pin d917cbe37f, every fix on, run): right to 0.03 mm3 up to `D` 0.5 (878.700106). At 0.7, 1, 1.5, 2, 2.5 and 3 it returns 52 faces where it had 49, volume 0; read at 0.7 and 1, `check_solid` says `NotManifold`, while `check` at its fullest level lists no failure.
 - scx: builds all of them (880.433313 at 1), with a warning that the far corner is approximate: 0.038 mm3 short there at 1, 0.676 at 3 (PF9001).
 - Evidence: the table in docs/research/88, "PF8825 as built". Row: PF8825.
+### `net-capsule-leaning-ball-refused`
+
+**A capsule whose faces are nets, shelled open at its dome, is refused where the ball's poles are off the wall's axis.**
+- Input: a cylinder of radius 5 to z = 10 united with a ball of radius 5 at its end, the ball's axis leaning 0.4 rad, every face turned to its net (`turn_to_nurbs`); shelled by 1 inward, open at the dome,
+  whole or split at z = 12.
+- Truth: 124 pi mm3, closed form; the net is the ball wherever its poles are.
+- solidcore (pin d917cbe37f, every fix on, run): refused, `EdgeVanishes` whole and `LoopGapUncertified` split at 12. It builds 124 pi split at 14, with the ball upright, and on the ball's own faces.
+- scx: 124 pi, Full clean, at each of them.
+- Evidence: crates/scx-offset/tests/capsule_wall.rs, `a_whole_capsule_on_nets_opens_at_its_dome`. Row: none (scx right since PF8809).

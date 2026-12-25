@@ -22,6 +22,7 @@
 
 use core::f64::consts::{FRAC_1_SQRT_2, FRAC_PI_2, FRAC_PI_4};
 
+use scx_num::expansion::Expansion;
 use scx_num::fmath;
 use scx_num::interval::Ivl;
 use scx_num::math::EFF_ZERO;
@@ -189,6 +190,25 @@ impl Arcs {
         match self.sweep {
             Sweep::Mobius => Some(self.span),
             Sweep::Turn | Sweep::Half => None,
+        }
+    }
+
+    /// The angle, in quarter turns, of the break at the parameter `at`; `None` where `at` is not one to
+    /// the bit, and for a single arc. A turn has one at every multiple of its span, a half turn at its two
+    /// ends and its middle alone: past them the end arc's own formula runs on, and a multiple of the span is
+    /// no multiple of a quarter turn there. (Exact: a break under `2^20` spans out is a small multiple.)
+    pub(crate) fn break_quarters(self, at: f64) -> Option<f64> {
+        let k = (at / self.span).round();
+        let on = k.abs() < 1_048_576.0
+            && Expansion::of(k)
+                .mul(&Expansion::of(self.span))
+                .sub(&Expansion::of(at))
+                .sign()
+                == 0;
+        match self.sweep {
+            Sweep::Turn if on => Some(k),
+            Sweep::Half if on && (0.0..=2.0).contains(&k) => Some(k - 1.0),
+            _ => None,
         }
     }
 

@@ -4,14 +4,14 @@
 //! entity's accuracy and the body's resolution, so it holds every point of the exact entity
 //! and every place within the resolution of one.
 
-use scx_curve::{Curve2, CurveError};
+use scx_curve::{AngleAxis, Curve2, CurveError};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Recorded;
 use scx_num::domain::ParamDomain;
 use scx_num::expansion::Expansion;
 use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
-use scx_num::interval::round_up;
+use scx_num::interval::{Ivl, round_up};
 use scx_num::units::{Accuracy, Resolution};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
@@ -169,7 +169,8 @@ impl UseGeom {
     /// Whether the whole of the use's image in uv is proved at `knot` or on one side of it along
     /// `axis`: `above` it or below. A line is read at its two ends and a NURBS curve by its
     /// control points (it lies in their hull), on the stored numbers with no rounding
-    /// ([`Expansion`]); any other kind by its enclosure.
+    /// ([`Expansion`]); an angle line is read at its two ends too ([`scx_curve::AngleLine2::stays`]: exactly in
+    /// its affine coordinate and at a break of its arcs); any other kind by its enclosure.
     ///
     /// A rational curve is `sum N_i q_i / sum N_i w_i` of its stored homogeneous points `q_i`, so
     /// with positive weights it stays where every `q_i - knot w_i` does. Its points `P_i` do not
@@ -214,6 +215,13 @@ impl UseGeom {
                     }),
                 }
             }
+            Curve2::AngleLine(l) => {
+                let along = match axis {
+                    ParamAxis::U => AngleAxis::U,
+                    ParamAxis::V => AngleAxis::V,
+                };
+                l.stays(along, over, knot, above)
+            }
             _ => {
                 let p = curve.enclose_over(over.min(), over.max());
                 let x = match axis {
@@ -223,6 +231,55 @@ impl UseGeom {
                 if above { x.lo >= knot } else { x.hi <= knot }
             }
         }
+    }
+
+    /// How far at most the use's image in uv runs past `knot` along `axis` (it is asked to be `above` it, or
+    /// below), where that is no more than `most`: zero where [`UseGeom::stays`] proves it, else the
+    /// greatest excess of its enclosure over parts of its interval, halved where a part's is over `most`.
+    /// `None` where a part runs further, or is not enclosed so close down to neighbouring parameters or
+    /// in 512 parts. With `most` zero it is a proof that the use stays, finer than the whole's enclosure.
+    #[must_use]
+    pub fn overrun(&self, axis: ParamAxis, knot: f64, above: bool, most: f64) -> Option<f64> {
+        if self.stays(axis, knot, above) {
+            return Some(0.0);
+        }
+        // how far past the knot a stretch of the axis reaches, at least and at most
+        let past = |x: Ivl| {
+            let d = if above {
+                Ivl::from(knot) - x
+            } else {
+                x - Ivl::from(knot)
+            };
+            (d.lo, d.hi)
+        };
+        let along = |p: Point2<Ivl>| match axis {
+            ParamAxis::U => p.x,
+            ParamAxis::V => p.y,
+        };
+        let (curve, over) = match self {
+            Self::Point(p) => {
+                let far = past(along(Point2::new(p.x.into(), p.y.into()))).1;
+                return (far <= most).then_some(far.max(0.0));
+            }
+            Self::Pcurve { curve, interval } => (curve, *interval),
+        };
+        let (mut parts, mut worst) = (vec![(over.min(), over.max())], 0.0_f64);
+        for _ in 0..512 {
+            let Some((a, b)) = parts.pop() else {
+                return Some(worst);
+            };
+            let (least, far) = past(along(curve.enclose_held_over(a, b)));
+            if far <= most {
+                worst = worst.max(far);
+                continue;
+            }
+            let m = 0.5 * (a + b);
+            if least > most || !(a < m && m < b) {
+                return None;
+            }
+            parts.extend([(a, m), (m, b)]);
+        }
+        None
     }
 }
 

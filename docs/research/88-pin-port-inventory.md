@@ -162929,7 +162929,7 @@ the bore. At some places of the bore wall's seam it was refused: `blend_trim` (l
   the rim. A dome whose ball leans, split across and upright, needs `PF7867`: its cavity's sphere is placed about the wall's axis, and the body's keeps its own.
 - **Cost**, shell alone, CI runner, best of 7, Sample, joined body shelled before / now: the block 3.60 / 3.69 ms, a capsule of radius 5 split across at wall 1
   0.87 / 1.36 ms (whole: 0.7 ms). The capsule's half millisecond is the cut by Boolean in place of the direct writer.
-- Not cured: the split capsule with its curved faces on nets is refused, by name since `PF7670` (`SplitBall`), and so is the whole one (`EdgeSurface`).
+- Not cured: the split capsule with its curved faces on nets is refused, by name since `PF7670` (`SplitBall`), and so is the whole one (`EdgeSurface`): built since `PF8809`.
 - **With `PF7670`** (12-25): pieces on nets of one surface are put on one net, every face kept, before the join. That body is what the cavity is cut from, and the
   joined copy of it what the cavity is made of, so net pieces open as one and what is left of them keeps the split too. The joined copy is no longer read a second time for
   surfaces its nets are: the body it is made of was read. Tests: `a_shell_open_at_a_net_round_is_never_closed_past_it`, `a_cut_dome_in_several_net_faces_opens_as_one`.
@@ -166777,3 +166777,34 @@ No chain joins its links yet, so no result changes.
 - **The gate** (`Chain::one_edge_each`) stands where the chain's trace is handed on, and before anything takes a chain that starts
   off its face, be it the trace or the groove's width that says so. Past it the corners, the geometry and the insert read
   `EdgePieces::sole`, which itself still gives the first edge in a release build.
+
+## PF8809 as built (12-25): a shell takes a ball's net for its sphere, its rounded poles made points
+
+A capsule whose curved faces are nets, open at its dome, was refused: whole at the Boolean (`EdgeSurface`), or after minutes where the ball leans; the dome split
+across at `SplitBall`. The pin (d917cbe37f, every fix on) builds both at 124 pi with 5 and 6 faces, on a sphere and a cone it reads from the nets.
+
+- **Cause.** The top piece reaches the ball's pole. The stored products of that row are one point's to rounding only, so the net's side beside it is owed (`RoundedPole`,
+  `PF6664`) and `with_analytics` leaves the face on its net. The piece under it is read as its sphere, which is why a split dome was refused by name.
+- **Cure.** `with_analytics_repaired`: such a face goes on the sphere where the net with those poles made points is proved to take the sphere's side (`repaired`, the proof
+  of `PF7505`, moved from scx-blend to scx-boolean and shared), every pole is a collapsed edge of the face and stays on the sphere's axis, and the loops are
+  written exactly or by a proved fit, as for any face read. The result says so: `PolesMadePoints`, with both bounds. Only `shell` asks for it.
+- **What the bounds hold for.** The proof is read over the face's cover cut to the net's ends, and the cut may take away a box's padding only, for the check lets a trim run a little
+  past an end. So at an end of a bounded direction every use is proved on the near side (`UseGeom::overrun`: by its stored numbers, an angle line's too, `AngleLine2::stays`, else by its
+  enclosure over parts of its interval, halved as needed), or the net is kept. Two ends let by up to `64 eps max(1, |end|)`, the rounding of stored angles, counted in `within` by the net's greatest speed. The seam, where the net
+  closes on itself to the bit and the cover is all its turn: past it the net read round again is its own first strip, whose side is proved. A pole: past it the net's normal is turned,
+  however small the step, so the repair ends the trim at the pole. `PF7505`'s tilted pocket needs that: a meridian of its ball starts one unit below the pole. The loops on the sphere are
+  written from the edges.
+  The blend's `PF7505` asks the same, in the shared `repaired`. Where the pieces of a split ball are put on one sphere, what that moved a repaired piece is added to its `within`, and
+  past the zone the shell is refused (`SplitBall`).
+- **What stands.** `with_analytics` itself, and so the Boolean's result, the thicken, the pull and the moves, leaves such a face on its net. With geometry promotion disabled nothing is read, and the
+  shell is refused as before. A net split or refined along its pole's row is not repaired (`PF7505`).
+- **Table**, radii 0.7, 3.3, 4, 5 and 33.3, at x 0 and 2000, the ball upright and leaning 0.4, whole and cut at two heights, walls 0.05 to 0.9 of the radius inward, Prove and
+  Sample. Open at the dome on nets: 480 of 480 clean and right; before, the 240 upright were all refused (the leaning ones not run over the table). Hollowed closed on
+  nets, 0.2 outward too: 600 of 600 clean and right; before, all 600 built, 200 of them (Prove, the dome split) not clean in the full check. The analytic twins are as before, and the net shells have their faces.
+  Outward and open at the dome is refused, on the ball's own faces too.
+- Cost, shell alone, CI runner, one run each, wall time, Prove, radius 5, wall 1: open on nets 4.6 ms whole and 5.2 split (own faces 0.8 and 1.5; refused before); closed on nets 4.5 and 4.8 ms,
+  before 360 and 564. The pin's shell takes 421 ms and 2.0 s on the open two (another machine, release).
+- The pin refuses the leaning ball on nets whole (`EdgeVanishes`) and split at 12 (`LoopGapUncertified`); both are built here.
+- Tests: `capsule_wall::a_whole_capsule_on_nets_opens_at_its_dome`, `a_capsule_on_nets_is_hollowed_closed`,
+  `a_net_dome_of_unlike_halves_says_how_far_each_was_moved`; `ball_net_ends` (scx-boolean): a trim 1e-9 and 1e-12 past the net's end keeps the net, a box alone past it does not.
+- sampled: none. retries: none. splits: none.
