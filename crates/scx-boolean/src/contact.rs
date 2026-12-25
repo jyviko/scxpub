@@ -4361,7 +4361,7 @@ fn meridian_crossings(
             .then(|| spindle_pair([own, other], [&of, over], [0.0; 2], body.resolution()))
             .flatten();
         let (pair, by) = match traced {
-            Some(pair) => (pair, Proofs::Sample),
+            Some(pair) => (pair, proofs),
             None => (SpindlePair::new([on, to], [0.0; 2])?, Proofs::Prove),
         };
         pair.meridian_crossings(curve, *interval, reach, by)
