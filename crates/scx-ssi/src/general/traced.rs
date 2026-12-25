@@ -618,6 +618,15 @@ impl Branch {
 pub enum CurveBound {
     /// The surfaces cross: a unique true intersection point lies within this of the curve,
     /// on the plane across it, at every parameter.
+    ///
+    /// Along a side of a patch the true point may lie past the side by no more than this, on
+    /// the patch's own polynomials run on: two walls that share a rim to rounding cross there,
+    /// though the stored patches may part by a rounding. A side whose field is zero to its
+    /// rounding has this claim by a proof that the field crosses zero at every place along it
+    /// (`zeros::crossing_past`, row PF8460): a true point at each fixed parameter of the side.
+    /// That does not prove it the only one on the plane across the curve, where the patch's
+    /// parameter lines lean on the side. A side admitted by the coincidence margin alone
+    /// (`Rules::rim_within`) has the distance proved, not that the crossing exists.
     ToIntersection(Length),
     /// The surfaces touch: the curve lies within this of each surface.
     ToSurfaces(Length),
