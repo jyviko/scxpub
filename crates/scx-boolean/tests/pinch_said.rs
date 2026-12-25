@@ -6,7 +6,7 @@
 
 use std::f64::consts::PI;
 
-use scx_boolean::{BooleanOp, Merged, Rule, boolean, boolean_all, merge};
+use scx_boolean::{BooleanOp, Merged, Rule, boolean, boolean_all, boolean_all_proved, merge};
 use scx_brep::op::{Cx, Mm, NoTrace, Proofs, Report, Scratch, Settings, WarningKind};
 use scx_brep::{Brep, Document, Entity};
 use scx_mass::{RelAccuracy, volume};
@@ -190,6 +190,47 @@ fn many_operands_say_what_the_last_body_touches() {
             let want = 16.0 * 144.0 - truth(3.0) - truth(2.0);
             assert!((vol(&done.body) - want).abs() <= 1e-9 * want);
             assert_eq!(said(&done.body, &done.report).len(), 1, "{proofs:?}");
+        });
+    }
+}
+
+/// A touch one of many operands came with is old whichever step meets it first (t2 1279M): `c`
+/// touches itself at the origin, where `a` and `b` meet too. In the order a, b, c the first step
+/// makes that touch anew and the last finds it old. With a block far off the tools are united in
+/// groups, the other route.
+#[test]
+fn a_touch_one_of_many_came_with_is_old_in_every_order() {
+    let (a, b) = (block([-1.0; 3], [1.0; 3]), block([0.0; 3], [1.0; 3]));
+    let (low, high) = (block([-2.0; 3], [2.0; 3]), block([0.0; 3], [2.0; 3]));
+    let far = block([20.0, 0.0, 0.0], [1.0; 3]);
+    for proofs in MODES {
+        with(proofs, |cx| {
+            let c = boolean(&low, &high, OR, cx).unwrap();
+            assert_eq!(said(&c.body, &c.report), [[0.0; 3]]);
+            let c = &c.body;
+            let (a, b, far) = (&a, &b, &far);
+            // without `c` the touch is new; with it, old
+            let lists: [(&[&Brep], usize, f64); 9] = [
+                (&[a, b, far], 1, 3.0),
+                (&[a, b, c], 0, 16.0),
+                (&[c, a, b], 0, 16.0),
+                (&[a, c, b], 0, 16.0),
+                (&[b, a, c], 0, 16.0),
+                (&[c, a, b, far], 0, 17.0),
+                (&[a, b, c, far], 0, 17.0),
+                (&[far, a, b, c], 0, 17.0),
+                (&[far, a, b], 1, 3.0),
+            ];
+            for (i, (list, touches, want)) in lists.into_iter().enumerate() {
+                let one = boolean_all(list[0], &list[1..], OR, cx).unwrap();
+                let (two, _) = boolean_all_proved(list[0], &list[1..], OR, cx).unwrap();
+                for done in [one, two] {
+                    let told = said(&done.body, &done.report);
+                    assert_eq!(told.len(), touches, "list {i}, {proofs:?}: {told:?}");
+                    let v = vol(&done.body);
+                    assert!((v - want).abs() <= 1e-9 * want, "list {i}, {proofs:?}: {v}");
+                }
+            }
         });
     }
 }

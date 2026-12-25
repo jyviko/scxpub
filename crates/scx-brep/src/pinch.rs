@@ -172,10 +172,13 @@ const fn says_pinched(w: &Warning) -> bool {
 }
 
 /// `warnings` with its [`WarningKind::Pinched`] ones made those of `body`, an operation on
-/// `operands`: one for each vertex at which it touches itself alone and none of `operands` did, in
-/// as many pieces, at the same place (within the two vertices' accuracies).
+/// `operands`: one for each vertex at which it touches itself alone and none of `operands` did. A
+/// touch is an operand's own where that has one with at least as many pieces and the two points are
+/// no further apart than the larger reach, each vertex's being its recorded accuracy, the
+/// resolution's zone at the least.
 ///
-/// The operands are walked only where the result has such a vertex.
+/// The operands are walked only where the result has such a vertex. Each of its touches is then held
+/// against each of theirs: quadratic where both have many.
 pub(crate) fn say(warnings: &mut Vec<Warning>, body: &Brep, operands: &[&Brep]) {
     warnings.retain(|w| !says_pinched(w));
     let now: Vec<Placed> = placed(body).collect();
@@ -195,6 +198,9 @@ pub(crate) fn say(warnings: &mut Vec<Warning>, body: &Brep, operands: &[&Brep]) 
 /// Settles the [`WarningKind::Pinched`] warnings an operation's steps gave on its last body: each
 /// is kept once under the vertex `body` has at that place, and one whose place touches nothing any
 /// more (a later step filled it or cut it away) goes. No walk where there is none.
+///
+/// The place is where the step said it: a step that moves the body carries no warning along, and one
+/// still true at the new place goes too. An operation that moves its result asks [`say`] at the end.
 pub(crate) fn settle(warnings: &mut Vec<Warning>, body: &Brep) {
     let said: Vec<Point3> = warnings
         .iter()

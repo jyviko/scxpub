@@ -2596,7 +2596,8 @@ impl<C> Done<C> {
     /// alone (the owner, 12-12: a sampled result is indicated, never rejected; row PF3740).
     ///
     /// Its [`Pinched`](WarningKind::Pinched) warnings are settled on `body`: one a step gave is
-    /// kept, under the vertex's id here, only where `body` still touches itself.
+    /// kept, under the vertex's id here, only where `body` still touches itself at the place the
+    /// step named. After a step that moved the body, ask again with [`Done::say_pinched`].
     #[must_use]
     pub fn new(mut body: Brep, changes: Changes, mut report: Report<C>) -> Self {
         report.warnings = noted_marked(core::mem::take(&mut report.warnings), &mut body);
@@ -2610,7 +2611,9 @@ impl<C> Done<C> {
 
     /// Says each vertex at which the body touches itself alone ([`WarningKind::Pinched`]) and none
     /// of `operands`, the bodies the caller gave, did: for the end of an operation that joins or
-    /// cuts bodies (row `PF8581`). Asked again on one result it says the same, never twice.
+    /// cuts bodies (row `PF8581`). An operand's touch is known by its place: within the larger of the
+    /// two vertices' accuracies (the resolution at the least), in at least as many pieces. Asked again
+    /// on one result with the same operands it says the same, never twice.
     #[must_use]
     pub fn say_pinched(mut self, operands: &[&Brep]) -> Self {
         crate::pinch::say(&mut self.report.warnings, &self.body, operands);
@@ -2620,7 +2623,9 @@ impl<C> Done<C> {
     /// This result and then `next`, an operation on this one's body, as one: `next`'s body,
     /// the changes composed ([`Changes::then`], operands kept) and the reports composed
     /// ([`Report::then`]), so no step's warning is lost on the way (row `PF3482`). A step of
-    /// another kind is retyped first ([`Done::kind`]). What `next` used up is stated by the
+    /// another kind is retyped first ([`Done::kind`]). A [`Pinched`](WarningKind::Pinched) warning is
+    /// kept by its place, so one of this result is lost where `next` moved the body
+    /// ([`Done::say_pinched`] asks anew). What `next` used up is stated by the
     /// faces of the body this one was given, each whole face once (row `PF7500`).
     #[must_use]
     pub fn then(self, mut next: Self) -> Self {
