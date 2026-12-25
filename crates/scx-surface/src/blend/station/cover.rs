@@ -370,6 +370,8 @@ impl<'a> Graph<'a> {
         let ([ka, wa], [kb, wb]) = (pair(a.1), pair(b.1));
         let mut w = wa + (wb - wa) * ((k - ka) / (kb - ka));
         let (mut lo, mut hi) = (within.lo, within.hi);
+        // perf: the enclosed points and partials make reading a bent sheet's section 1.1 to 2 times as
+        // long as Newton alone did (row PF8352)
         for n in 0..CLOSING {
             let was = hi - lo;
             let inside = |w: &f64| lo < *w && *w < hi;
