@@ -3225,7 +3225,10 @@ fn section_pair<'a>(
         let [Some(la), Some(lb)] = at else {
             return Ok(Pair::Not);
         };
-        if !((la - lb).abs() <= UPRIGHT_AGREE) {
+        // where the walls lean over the plane the section turns back along them, so the rib
+        // passes the side point's stations and leaves the nets, which end there: the
+        // intersector meets such a pair on the nets run on
+        if !((la - lb).abs() <= UPRIGHT_AGREE) || la > UPRIGHT_AGREE {
             return Ok(Pair::Not);
         }
         let Some(profile) = sections.smooth_profile(ta) else {

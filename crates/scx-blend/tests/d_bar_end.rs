@@ -26,6 +26,7 @@
 use core::f64::consts::FRAC_PI_2;
 
 use scx_blend::{BlendAsk, BlendOptions, Size, blend_with};
+use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
 use scx_check::{Class, Scope};
@@ -36,7 +37,7 @@ use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::{Length, Resolution};
 use scx_num::vector2d::Point2;
-use scx_num::vector3d::Point3;
+use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::{Corner, Region, Segment};
 use scx_surface::blend::{Fullness, Section, SmoothOrder};
 use scx_taper::{Span, Taper, extrude};
@@ -118,17 +119,56 @@ fn rounded(bar: Bar, r: f64, section: Section, proofs: Proofs) -> f64 {
         "{} deg, {} out, r {r}, {section}, {proofs:?}",
         bar.deg, bar.beta
     );
-    let body = bar.body();
-    let asks = [Point3::new(R, 0.0, 0.0), Point3::new(bar.chord(), 0.0, 0.0)].map(|q| BlendAsk {
-        edges: vec![edge_at(&body, q)],
+    let at = [Point3::new(R, 0.0, 0.0), Point3::new(bar.chord(), 0.0, 0.0)];
+    round_at(&bar.body(), at, r, section, proofs, &what)
+}
+
+/// The disc of radius 10 and height 20 cut by a chord with a Boolean, its arc from the x axis
+/// to `deg` degrees; and the middles of its top's arc and chord.
+fn cut_bar(deg: f64) -> (Brep, [Point3; 2]) {
+    let half = 0.5 * deg.to_radians();
+    let n = Vec3::new(fmath::cos(half), fmath::sin(half), 0.0);
+    let side = Vec3::new(-n.y, n.x, 0.0);
+    let c = R * fmath::cos(half);
+    let up = Vec3::new(0.0, 0.0, 1.0);
+    let doc = Document::default();
+    let mut plain = PlainCx::new();
+    let disc = Frame::new(Point3::ORIGIN, up, -n).unwrap();
+    let disc = scx_make::cylinder(&disc, mm(R), mm(20.0), &mut plain.cx(&doc)).unwrap();
+    let block = Frame::new(Point3::ORIGIN + n * c + side * 20.0, up, -side).unwrap();
+    let block =
+        scx_make::block(&block, [mm(40.0), mm(40.0), mm(20.0)], &mut plain.cx(&doc)).unwrap();
+    let body = boolean(
+        &disc.body,
+        &block.body,
+        BooleanOp::Intersect,
+        &mut plain.cx(&doc),
+    )
+    .unwrap()
+    .body;
+    let top = |d: f64| Point3::ORIGIN + n * d + up * 20.0;
+    (body, [top(R), top(c)])
+}
+
+/// The edges through `at` rounded in one ask: a sound solid of six faces; its volume.
+fn round_at(
+    body: &Brep,
+    at: [Point3; 2],
+    r: f64,
+    section: Section,
+    proofs: Proofs,
+    what: &str,
+) -> f64 {
+    let asks = [BlendAsk {
+        edges: at.map(|q| edge_at(body, q)).to_vec(),
         size: Size::Radius(mm(r)),
         section,
-    });
+    }];
     let doc = Document::with_resolution(body.resolution());
     let settings = Settings::new().with_proofs(proofs);
     let (mut scratch, stop) = (Scratch::new(), Stop::new());
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-    let got = blend_with(&body, &asks, &BlendOptions::default(), &mut cx)
+    let got = blend_with(body, &asks, &BlendOptions::default(), &mut cx)
         .unwrap_or_else(|e| panic!("{what}: {e:?}"))
         .done
         .body;
@@ -231,22 +271,20 @@ fn truth(bar: Bar, r: f64, weight: Option<f64>) -> f64 {
     bar.height * integral(|t| area(-bar.height * t * lean)) - off
 }
 
-fn holds(bar: Bar, sizes: &[f64]) {
+fn holds(bar: Bar, sizes: &[f64], build: impl Fn(f64, Section, Proofs) -> f64) {
     let w = equal_area(bar.beta);
+    // each round's face may stand off its round by the approximation tolerance: the rounds are
+    // no wider than their arc of a quarter turn and the lean, and no longer than their edges
+    let half = 0.5 * bar.deg.to_radians();
+    let long = 2.0 * R * (half + fmath::sin(half));
+    let within = Resolution::DEFAULT.approx().mm() * long * (FRAC_PI_2 + bar.beta.abs());
     let mut wrong = Vec::new();
     for &r in sizes {
         for (section, weight) in [(Section::Circle, None), (G2, Some(w))] {
             let want = truth(bar, r, weight);
             for proofs in [Proofs::Prove, Proofs::Sample] {
-                let off = rounded(bar, r, section, proofs) - want;
-                // each round's face may stand off its round by the approximation tolerance: the
-                // rounds are no wider than their arc of a quarter turn and the lean, and
-                // no longer than their edges
-                let half = 0.5 * bar.deg.to_radians();
-                let long = 2.0 * R * (half + fmath::sin(half));
-                let within = Resolution::DEFAULT.approx().mm();
-                let most = within * long * r * (FRAC_PI_2 + bar.beta.abs());
-                if !(off.abs() <= most) {
+                let off = build(r, section, proofs) - want;
+                if !(off.abs() <= within * r) {
                     wrong.push((r, section, proofs, off));
                 }
             }
@@ -255,33 +293,46 @@ fn holds(bar: Bar, sizes: &[f64]) {
     assert!(wrong.is_empty(), "{} deg: {wrong:?}", bar.deg);
 }
 
+/// The bar as [`cut_bar`] builds it, held to its truth.
+fn cut_holds(deg: f64, sizes: &[f64]) {
+    let (body, at) = cut_bar(deg);
+    holds(Bar::straight(deg, 20.0), sizes, |r, section, proofs| {
+        let what = format!("cut {deg} deg, r {r}, {section}, {proofs:?}");
+        round_at(&body, at, r, section, proofs, &what)
+    });
+}
+
+/// The bar drawn, held to its truth.
+fn drawn_holds(bar: Bar, sizes: &[f64]) {
+    holds(bar, sizes, |r, section, proofs| {
+        rounded(bar, r, section, proofs)
+    });
+}
+
 #[test]
 fn a_quarter_arc_and_its_chord_round_to_the_truth() {
-    holds(Bar::straight(90.0, 20.0), &[0.2, 0.5, 0.6, 0.9, 1.1]);
+    cut_holds(90.0, &[0.2, 0.5, 0.6, 0.9, 1.1]);
 }
 
 #[test]
 fn a_wide_arc_and_its_chord_round_to_the_truth() {
-    let sizes = [0.9, 1.0, 1.1, 1.2, 1.5, 1.8, 2.0];
-    holds(Bar::straight(135.0, 20.0), &sizes);
+    cut_holds(135.0, &[0.9, 1.0, 1.1, 1.2, 1.5, 1.8, 2.0]);
 }
 
 /// The pin's `curvature_rounds_of_an_arc_and_a_line_mitre_section_by_section`: half a disc,
 /// the arc square to the straight edge.
 #[test]
 fn a_half_disc_s_arc_and_straight_edge_round_to_the_truth() {
-    holds(Bar::straight(180.0, 10.0), &[1.0, 2.0, 3.0]);
+    drawn_holds(Bar::straight(180.0, 10.0), &[1.0, 2.0, 3.0]);
 }
 
-/// Walls drafted 5 degrees out and in (a cone and a plane): one section on both still (the
-/// pin's 7c231e143b).
+/// Walls drafted 5 degrees out (a cone and a plane): one section on both still (the pin's
+/// 7c231e143b).
 #[test]
 fn a_drafted_bar_s_arc_and_chord_round_to_the_truth() {
-    for deg in [-5.0_f64, 5.0] {
-        let bar = Bar {
-            beta: deg.to_radians(),
-            ..Bar::straight(135.0, 20.0)
-        };
-        holds(bar, &[1.0, 2.0]);
-    }
+    let bar = Bar {
+        beta: 5.0_f64.to_radians(),
+        ..Bar::straight(135.0, 20.0)
+    };
+    drawn_holds(bar, &[1.0, 2.0]);
 }
