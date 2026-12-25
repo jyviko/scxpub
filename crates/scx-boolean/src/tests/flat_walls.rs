@@ -114,3 +114,37 @@ fn a_net_that_runs_on_past_its_knots_is_no_plane() {
     assert_eq!(read(1.0 + tall), (true, true), "on its own knots");
     assert_eq!(read(4.0), (false, false), "run on to z = 4");
 }
+
+/// An upright rectangle at `x = 1.0001`, `y` and `z` from 0 to 1, every weight `w`. A rational net
+/// is the quotient of its stored products: at `w = 2^-1064` they keep ten bits, and the rectangle
+/// stands at `x = 1`, `1e-4` off the plane all its points are on. A power of two in the normal
+/// range keeps them exactly.
+#[test]
+fn a_net_whose_products_leave_its_points_is_no_copy_of_their_plane() {
+    let x = 1.0001;
+    let read = |w: f64| {
+        let points = [[0.0, 0.0], [0.0, 1.0], [1.0, 0.0], [1.0, 1.0]];
+        let net = Net::new(2, 2, points.map(|[y, z]| [x, y, z]).to_vec()).unwrap();
+        let level = || KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let weights = Net::new(2, 2, vec![w; 4]).unwrap();
+        let net = NurbsSurface::new(level(), level(), net, Some(weights)).unwrap();
+        let surface = Surface::Nurbs(Arc::new(net));
+        let at = surface.point(Point2::new(0.5, 0.5)).x;
+        let on = Plane::new(Frame::new(Point3::new(x, 0.0, 0.0), Vec3::X, Vec3::Z).unwrap());
+        let body = unit(scx_brep::Document::default());
+        let ops = Operands { a: &body, b: &body };
+        let (d, f) = sheet(surface, [0.0; 2], [1.0; 2]);
+        let f = d.face(f).unwrap();
+        (
+            (at - x).abs() < REACH,
+            flat(ops, f).is_some(),
+            in_plane(f, &on, REACH),
+        )
+    };
+    assert_eq!(read(0.125), (true, true, true), "weights 1/8");
+    assert_eq!(
+        read(f64::from_bits(1 << 10)),
+        (false, false, false),
+        "weights 2^-1064"
+    );
+}

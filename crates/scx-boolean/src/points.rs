@@ -951,7 +951,7 @@ pub(crate) fn flat<S: Stage>(ops: Operands<'_>, f: scx_brep::Face<'_, S>) -> Opt
 }
 
 /// Whether the face `f` on `net` is proved to lie within `near` of the plane `on`: the net's
-/// control points do ([`scx_surface::Plane::holds`]), and every use of the face is proved on the
+/// control points do as they are stored ([`stored_near`]), and every use of the face is proved on the
 /// net's own parameters ([`scx_brep::UseGeom::stays`]). Past an open end a net goes on as its last
 /// span's polynomial, which leaves the hull of the points, and the face's uv box is cut to those
 /// ends, so it does not tell.
@@ -966,12 +966,40 @@ fn net_in_plane<S: Stage>(
         (ParamAxis::U, domain.x_interval()),
         (ParamAxis::V, domain.y_interval()),
     ];
-    on.holds(net, near)
+    stored_near(net, on, near)
         && f.uses().all(|x| {
             ends.iter().all(|&(axis, e)| {
                 x.geom().stays(axis, e.min(), true) && x.geom().stays(axis, e.max(), false)
             })
         })
+}
+
+/// Whether the patch `net` over its own knots is proved to lie within `near` of the plane `on`, from
+/// the numbers it is evaluated from. A rational net is `sum B N / sum B w` of its stored products
+/// `N`, which are rounded, so it need not lie in the hull of its control points `P`: at a weight of
+/// `2^-1064` the products keep ten bits. With every `w` positive its height over the plane
+/// is the average of the `(N - w o) . n / w`, so it is within `near` where each `|(N - w o) . n|` is
+/// within `w near`. Both sides are enclosed, so products too small to tell are declined.
+/// A net without weights is evaluated from its points themselves ([`scx_surface::Plane::holds`]).
+fn stored_near(net: &NurbsSurface<3>, on: &Plane, near: Length) -> bool {
+    // Room for the rounding of the normal's length.
+    const SLACK: f64 = 1.0 + 8.0 * f64::EPSILON;
+    let lift = |v: Vec3| v.map(Ivl::from);
+    let (o, n) = (lift(on.frame().origin().to_vec()), lift(*on.frame().z()));
+    let holds = |h: &[f64; 3], w: f64| {
+        let w = Ivl::from(w);
+        let off = (lift(Vec3::new(h[0], h[1], h[2])) - o.map(|x| x * w)).dot(n);
+        // a height not enclosed is NaN or infinite, and fails
+        w.lo > 0.0 && (Ivl::from(off.mag()) * Ivl::from(SLACK)).hi <= (w * Ivl::from(near.mm())).lo
+    };
+    match (net.weighted_points(), net.weights()) {
+        (Some(h), Some(w)) => {
+            let (h, w) = (h.points(), w.points());
+            h.len() == w.len() && h.iter().zip(w).all(|(h, &w)| holds(h, w))
+        }
+        (None, None) => on.holds(net, near),
+        _ => false,
+    }
 }
 
 /// Whether the flat face `f` is proved to lie within `reach` of the plane `on`: a plane face over

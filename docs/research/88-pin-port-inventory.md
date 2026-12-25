@@ -161567,7 +161567,7 @@ it was, for walls of any kind; this reads the crossings of an edge with a wall, 
   flush caps, `Defect(Trace)`, `Defect(Build)` or `NonManifold` at other overlapping heights. A wedge standing on the plate built (PF7886).
 - **Stage 2** (`points::beside_one_wall`, read by `face_touch_of_vertex`). Two walls are one where each is a plane, or a face on a net proved to lie in one
   to the rounding of copies, and the one is proved within the coincidence of the other's plane over its whole box. The distances are enclosed from the
-  stored frames, and a net's points count only where every trim is proved on its own knots; where neither shows it, the old bounds decide (`tests/flat_walls.rs`). The wall that leaves them is flat
+  stored frames, and a net is read by the stored products it is evaluated from, where every trim is proved on its own knots; where neither shows it, the old bounds decide (`tests/flat_walls.rs`). The wall that leaves them is flat
   too, along a straight edge at the corner. Its section with either copy is then that edge, moved by the gap over the sine of the angle and by the same
   all along, so the crossing is that vertex's touch, however far along, where the piece up to it is proved within reach. The touch carries the
   two copies, whose corner it is and the edge (`points::SharedWall`), and is recorded and warned as every other one is (PF3279).
