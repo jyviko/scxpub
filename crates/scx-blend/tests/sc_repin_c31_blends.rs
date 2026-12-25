@@ -8,7 +8,6 @@
 use core::f64::consts::PI;
 
 use scx_blend::{BehindOther, EdgeLaw, InsertError, Size, behind_other, carried_faces};
-use scx_boolean::{BooleanOp, boolean};
 use scx_brep::{Brep, EdgeId};
 use scx_check::{Class, Scope};
 use scx_num::fmath::{atan, cos, sin, tan};
@@ -17,8 +16,8 @@ use scx_num::vector3d::Vec3;
 use scx_surface::blend::{LawRound, Measure, Section};
 
 use crate::sc::{
-    arc, blended, block, common, cut, cylinder, edge_at, edges_at, extrude_in, extrude_xy, frame,
-    line, mm, polygon, round, union, vertex_at, vol, with_cx,
+    arc, blended, block, common, cut, edge_at, edges_at, extrude_in, extrude_xy, frame, line, mm,
+    polygon, round, union, vertex_at, vol, with_cx,
 };
 
 const UP: [f64; 3] = [0.0, 0.0, 1.0];
@@ -58,7 +57,6 @@ fn square(x: f64) -> f64 {
 /// in the corner the top edge's round took off, and the space leaves that corner out.
 #[test]
 fn both_edges_of_a_low_step_are_rounded_where_the_rounds_meet() {
-    let run = |a: &Brep, b: &Brep, op| with_cx(|cx| boolean(a, b, op, cx).unwrap().body);
     for (w, h, r) in [(1.742_f64, 7.558, 4.355), (2.409, 6.598, 4.818)] {
         let step = union(
             &block([0.0; 3], [30.0, 20.0, 10.0]),
@@ -110,7 +108,7 @@ fn both_edges_of_a_low_step_are_rounded_where_the_rounds_meet() {
         let space = |b: &BehindOther| {
             let f = frame(origin, xyz(c.along), xyz(b.x));
             let body = extrude_in(&f, polygon(&b.outline), Vec::new(), b.along[0], b.along[1]);
-            run(&added, &body, BooleanOp::Intersect).faces().count()
+            common(&added, &body).faces().count()
         };
         let behind = c.behind_other(room).unwrap().unwrap();
         assert_eq!(space(&behind), 0, "{w} {h} {r}");
