@@ -604,6 +604,59 @@ fn a_ball_cut_a_hair_off_its_rim_is_the_ball_less_the_cap() {
     all_sound(cases);
 }
 
+/// The same ball with a point something touches it at, as a `VERTEX_LOOP` beside its rim: the ball
+/// less the cap where the point is on the rest of it, at a pole of the sphere's axes or not; and on
+/// the cap that is cut off, which the face does not reach, never a body.
+#[test]
+fn a_cut_ball_with_a_point_on_it_is_the_ball_less_the_cap() {
+    let touched = |axes: [[f64; 3]; 2], off: f64, outer: bool, at: Vec3| {
+        let mut p = Part::new();
+        let rim = p.circle(UP * 3.0, UP, ACROSS, 4.0);
+        let sphere = p.sphere(vec(axes[0]), vec(axes[1]), 5.0);
+        let b = p.marked(rim, false, outer);
+        let v = p.vertex(at);
+        let l = p.add(&format!("VERTEX_LOOP('',#{v})"));
+        let touch = p.add(&format!("FACE_BOUND('',#{l},.T.)"));
+        p.face(&[b, touch], sphere, true);
+        let plane = p.plane(UP * (3.0 + off), UP, ACROSS);
+        let b = p.marked(rim, true, outer);
+        p.face(&[b], plane, true);
+        p.file(1e-6)
+    };
+    let volume = 448.0 * PI / 3.0;
+    let mut cases = Vec::new();
+    let mut built = Vec::new();
+    for (name, z, x) in AXES {
+        for off in [0.0, 1e-5] {
+            for outer in [true, false] {
+                let what = format!("axis {name}, off {off:?}, outer {outer}");
+                for at in [
+                    [0.0, 3.0, -4.0],
+                    [0.0, -3.0, -4.0],
+                    [4.0, 0.0, -3.0],
+                    [-5.0, 0.0, 0.0],
+                    [0.0, 5.0, 0.0],
+                    [0.0, 0.0, -5.0],
+                ] {
+                    cases.push((
+                        format!("{what}, at {at:?}"),
+                        touched([z, x], off, outer, vec(at)),
+                        volume + 16.0 * PI * off,
+                        millionth(volume),
+                    ));
+                }
+                for at in [[0.0, 0.0, 5.0], [1.4, 0.0, 4.8]] {
+                    if try_read(&touched([z, x], off, outer, vec(at))).is_ok() {
+                        built.push(format!("{what}, at {at:?}"));
+                    }
+                }
+            }
+        }
+    }
+    assert!(built.is_empty(), "built: {}", built.join("\n"));
+    all_sound(cases);
+}
+
 /// The same ball with its rim a hair wider or narrower than the ball is there, on the plane and
 /// off the ball or off both: the side does not change. The gap is closed by a strip as wide as it.
 #[test]

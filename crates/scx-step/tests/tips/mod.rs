@@ -163,10 +163,9 @@ fn outcome(file: &File) -> Result<Option<String>, String> {
 }
 
 /// The rim and the notch each say which way round the face is. Where they agree the face is turned
-/// or not, and is then refused for the notch's corner at the tip, which the reader does not take
-/// yet, however it is written. Where the rim alone is wrong they contradict each other, and it is
+/// or not, and the body is right. Where the rim alone is wrong they contradict each other, and it is
 /// refused as that; asked in turn they would turn the face over and back for ever. Where the notch
-/// alone is wrong it is turned if a bound is marked the outer one, and the body is right.
+/// alone is wrong it is turned if a bound is marked the outer one, else refused too.
 #[test]
 fn a_cone_notched_at_its_tip_is_read_to_an_end_whichever_loops_disagree() {
     for pit in [false, true] {
@@ -180,10 +179,8 @@ fn a_cone_notched_at_its_tip_is_read_to_an_end_whichever_loops_disagree() {
                         marked,
                     };
                     let refused = match (against, marked) {
-                        ([true, false], _) => "waits: Seamless",
-                        ([false, true], None) => "LoopOrientation",
-                        ([false, true], Some(_)) => "",
-                        _ => "PoleEdgeOffPole",
+                        ([true, false], _) | ([false, true], None) => "waits: Seamless",
+                        _ => "",
                     };
                     match outcome(&body.step()) {
                         Ok(differs) => {
@@ -201,6 +198,312 @@ fn a_cone_notched_at_its_tip_is_read_to_an_end_whichever_loops_disagree() {
             }
         }
     }
+}
+
+/// The cone `r = z` up to 10 with a cut for each `(from, wide, high)` of `cuts`: what is between
+/// the cone and the flat through its rulings at the angles `from` and `from + wide`, up to the height
+/// `high`. Every cut ends at the tip. The rim has its vertex at the angle `rim`; `against` the first
+/// cut's loop on the cone is the wrong way round, and `marked` the rim is the outer bound.
+fn cut(cuts: &[[f64; 3]], rim: f64, against: bool, marked: bool) -> File {
+    let mut w = Lines::default();
+    let (up, x) = ([0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    let mut at = |p: V| {
+        let c = w.point(p);
+        w.add(format!("VERTEX_POINT('',#{c})"))
+    };
+    let on = |angle: f64, z: f64| [z * fmath::cos(angle), z * fmath::sin(angle), z];
+    let tip = at([0.0; 3]);
+    let start = at(on(rim, 10.0));
+    let corners: Vec<_> = cuts
+        .iter()
+        .map(|&[from, wide, high]| [from, from + wide].map(|a| (on(a, high), at(on(a, high)))))
+        .collect();
+    let f = w.frame(
+        [0.0, 0.0, 10.0],
+        up,
+        [fmath::cos(rim), fmath::sin(rim), 0.0],
+    );
+    let ring = w.circle(f, 10.0, [start, start]);
+    let f = w.frame([0.0, 0.0, 10.0], up, x);
+    let cone = w.add(format!("CONICAL_SURFACE('',#{f},10.,{:.16})", PI / 4.0));
+    let lid = w.add(format!("PLANE('',#{f})"));
+    let outer = ["FACE_BOUND", "FACE_OUTER_BOUND"][usize::from(marked)];
+    let mut bounds = vec![(outer, vec![(ring, false)])];
+    let mut flats: Vec<Face> = Vec::new();
+    let (mut volume, mut area) = (1000.0 * PI / 3.0, 100.0 * PI * (1.0 + 2.0_f64.sqrt()));
+    for (k, (&[from, wide, high], &[(a, va), (b, vb)])) in cuts.iter().zip(&corners).enumerate() {
+        let rulings = [(a, va), (b, vb)].map(|(p, v)| line(&mut w, [tip, v], [0.0; 3], p));
+        let chord = line(&mut w, [va, vb], a, off(b, a, -1.0));
+        let f = w.frame(
+            [0.0, 0.0, high],
+            up,
+            [fmath::cos(from), fmath::sin(from), 0.0],
+        );
+        let arc = w.circle(f, high, [va, vb]);
+        let mut hole = vec![(rulings[0], true), (arc, true), (rulings[1], false)];
+        if against && k == 0 {
+            turned(&mut hole);
+        }
+        bounds.push(("FACE_BOUND", hole));
+        let out = [
+            b[1] * a[2] - b[2] * a[1],
+            b[2] * a[0] - b[0] * a[2],
+            b[0] * a[1] - b[1] * a[0],
+        ];
+        let f = w.frame([0.0; 3], out, a);
+        let steep = w.add(format!("PLANE('',#{f})"));
+        let uses = vec![(rulings[1], true), (chord, false), (rulings[0], false)];
+        flats.push((vec![("FACE_OUTER_BOUND", uses)], steep, true));
+        let f = w.frame([0.0, 0.0, high], [0.0, 0.0, -1.0], x);
+        let level = w.add(format!("PLANE('',#{f})"));
+        let uses = vec![(chord, true), (arc, false)];
+        flats.push((vec![("FACE_OUTER_BOUND", uses)], level, true));
+        let (segment, half) = (0.5 * (wide - fmath::sin(wide)), fmath::sin(0.5 * wide));
+        volume -= segment * high * high * high / 3.0;
+        area += high
+            * high
+            * (segment - 0.5 * 2.0_f64.sqrt() * wide + half * (2.0 - half * half).sqrt());
+    }
+    let mut faces: Vec<Face> = vec![(bounds, cone, true)];
+    faces.extend(flats);
+    faces.push((vec![("FACE_OUTER_BOUND", vec![(ring, true)])], lid, true));
+    let order: Vec<usize> = (0..faces.len()).collect();
+    w.solid(&faces, &order, &BTreeSet::new(), volume, area)
+}
+
+/// A cone's face with one to three holes that all have a corner at its tip, from narrow to more
+/// than half round it, listed in any order round it, the rim's vertex beside a hole, above one or in
+/// line with its side: whole, with nothing a full check finds, and the same written again and read
+/// (row PF8939). A hole written the wrong way round is turned beside a marked outer bound and
+/// refused without one.
+#[test]
+fn a_cone_cut_to_its_tip_from_several_sides_is_whole() {
+    let all = [[0.3, 1.2, 4.0], [4.0, 0.2, 7.0], [2.0, 1.5, 2.0]];
+    let wide = [[1.0, 4.0, 3.0]];
+    let mut failed = Vec::new();
+    for cuts in [&all[..1], &all[..2], &all, &wide] {
+        for rim in [0.0, 0.3, 0.9, 2.5, 5.5] {
+            for marked in [false, true] {
+                let what = format!("{} cuts, {cuts:?}, rim {rim}, marked {marked}", cuts.len());
+                if let Some(why) = fault(&cut(cuts, rim, false, marked), true, true) {
+                    failed.push(format!("{what}: {why}"));
+                }
+                match (marked, outcome(&cut(cuts, rim, true, marked))) {
+                    (true, Ok(None)) => {}
+                    (false, Err(why)) if why.contains("waits: Seamless") => {}
+                    (_, got) => failed.push(format!("{what}, against: {got:?}")),
+                }
+            }
+        }
+    }
+    assert!(failed.is_empty(), "{}", failed.join("\n"));
+}
+
+/// Two holes with a corner at the cone's tip and a side on one ruling have no face between them:
+/// with an edge each along it, or one edge for both, they are never joined as if they had, but
+/// refused by name. A hundredth of a radian apart they are two holes.
+#[test]
+fn holes_that_share_a_ruling_at_the_tip_are_not_two() {
+    let side = |gap: f64| [[0.3, 0.9, 4.0], [1.2 + gap, 0.8, 2.0]];
+    assert_eq!(fault(&cut(&side(0.01), 5.0, false, true), true, true), None);
+    for rim in [0.0, 5.0] {
+        for marked in [false, true] {
+            for (what, file) in [
+                ("an edge each", cut(&side(0.0), rim, false, marked)),
+                ("1e-9 apart", cut(&side(1e-9), rim, false, marked)),
+                ("one edge", one_ruling(rim, marked)),
+            ] {
+                let got = outcome(&file);
+                assert!(
+                    matches!(&got, Err(why) if why.contains("waits: Seamless")),
+                    "{what}, rim {rim}, marked {marked}: {got:?}"
+                );
+            }
+        }
+    }
+}
+
+/// [`cut`] twice to one height with a side of each on the ruling at 1.2, one edge for both.
+fn one_ruling(rim: f64, marked: bool) -> File {
+    let mut file = cut(&[[0.3, 0.9, 4.0], [1.2, 0.8, 4.0]], rim, false, marked);
+    // The first cut's second ruling and the second's first: the same points under two edges.
+    let edges: Vec<(String, String)> = file
+        .text
+        .lines()
+        .filter(|l| l.contains("=EDGE_CURVE("))
+        .map(|l| {
+            let (id, rest) = l.split_once('=').unwrap();
+            (id.to_owned(), rest.to_owned())
+        })
+        .collect();
+    let ends = |rest: &str| -> [String; 2] {
+        let mut it = rest.split(',').skip(1).map(str::to_owned);
+        [it.next().unwrap(), it.next().unwrap()]
+    };
+    // The rim, then for each cut its two rulings, its chord and its arc.
+    let (first, second) = (&edges[2], &edges[5]);
+    let (kept, gone) = (ends(&first.1)[1].clone(), ends(&second.1)[1].clone());
+    assert_eq!(ends(&first.1)[0], ends(&second.1)[0]);
+    let mut text = String::new();
+    for l in file.text.lines() {
+        let l = if l.starts_with(&format!("{}=", second.0)) {
+            l.to_owned()
+        } else {
+            l.replace(&format!("{},", gone), &format!("{kept},"))
+                .replace(&format!("{},.", second.0), &format!("{},.", first.0))
+        };
+        text.push_str(&l);
+        text.push('\n');
+    }
+    file.text = text;
+    file
+}
+
+/// The half ball of radius 5 over `z = 0` with a notch at its pole for each `(from, wide, low)`
+/// of `cuts`: what is between the ball, the flat through the pole and the ball's points at the
+/// angles `from` and `from + wide` and the height `low`, and that height. The sides of a notch on the
+/// ball are meridians from the pole; `bent`, the first is the ball's cut by a flat through the same
+/// two points turned off the axis instead. `down`, the ball's own frame stands on its head.
+fn capped(cuts: &[[f64; 3]], down: bool, bent: bool) -> File {
+    const R: f64 = 5.0;
+    let mut w = Lines::default();
+    let (up, x) = ([0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    let pole = [0.0, 0.0, R];
+    let mut at = |p: V| {
+        let c = w.point(p);
+        w.add(format!("VERTEX_POINT('',#{c})"))
+    };
+    let (tip, start) = (at(pole), at([R, 0.0, 0.0]));
+    let ends: Vec<_> = cuts
+        .iter()
+        .map(|&[from, wide, low]| {
+            [from, from + wide].map(|a| {
+                let r = (R * R - low * low).sqrt();
+                let p = [r * fmath::cos(a), r * fmath::sin(a), low];
+                (p, at(p))
+            })
+        })
+        .collect();
+    let cross = |a: V, b: V| {
+        [
+            a[1] * b[2] - a[2] * b[1],
+            a[2] * b[0] - a[0] * b[2],
+            a[0] * b[1] - a[1] * b[0],
+        ]
+    };
+    let dot = |a: V, b: V| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    let unit = |a: V| off([0.0; 3], a, 1.0 / dot(a, a).sqrt());
+    let f = w.frame([0.0; 3], up, x);
+    let ring = w.circle(f, R, [start, start]);
+    let lid = {
+        let f = w.frame([0.0; 3], [0.0, 0.0, -1.0], x);
+        w.add(format!("PLANE('',#{f})"))
+    };
+    let f = w.frame([0.0; 3], if down { [0.0, 0.0, -1.0] } else { up }, x);
+    let ball = w.add(format!("SPHERICAL_SURFACE('',#{f},{R:.16})"));
+    let mut bounds = vec![("FACE_OUTER_BOUND", vec![(ring, true)])];
+    let mut flats: Vec<Face> = Vec::new();
+    let (mut volume, mut area) = (2.0 * PI * R * R * R / 3.0, 3.0 * PI * R * R);
+    for (k, (&[_, wide, low], &[(a, va), (b, vb)])) in cuts.iter().zip(&ends).enumerate() {
+        // Each side of the notch on the ball, run from the pole down, and its chord. The flat of the
+        // side looks out of the solid, into the notch.
+        let mut sides = Vec::new();
+        for (j, (p, v)) in [(a, va), (b, vb)].into_iter().enumerate() {
+            let chord = off(p, pole, -1.0);
+            // About this the arc runs from the pole to `p`.
+            let mut n = unit(cross(pole, p));
+            if bent && k == 0 && j == 0 {
+                n = unit(off(n, unit(cross(n, chord)), 0.3));
+            }
+            let centre = off([0.0; 3], n, dot(n, pole));
+            let r = (R * R - dot(centre, centre)).sqrt();
+            let f = w.frame(centre, n, off(pole, centre, -1.0));
+            let arc = w.circle(f, r, [tip, v]);
+            let l = line(&mut w, [tip, v], pole, chord);
+            let out = if j == 0 { n } else { off([0.0; 3], n, -1.0) };
+            let f = w.frame(pole, out, chord);
+            let flat = w.add(format!("PLANE('',#{f})"));
+            sides.push((arc, l, flat));
+        }
+        let across = line(&mut w, [va, vb], a, off(b, a, -1.0));
+        let r = (R * R - low * low).sqrt();
+        let f = w.frame([0.0, 0.0, low], up, off(a, [0.0, 0.0, low], -1.0));
+        let arc = w.circle(f, r, [va, vb]);
+        // The ball's face is on the right of the way round the notch, seen from outside.
+        bounds.push((
+            "FACE_BOUND",
+            vec![(sides[1].0, true), (arc, false), (sides[0].0, false)],
+        ));
+        let [(arc_a, chord_a, flat_a), (arc_b, chord_b, flat_b)] = [sides[0], sides[1]];
+        flats.push((
+            vec![("FACE_OUTER_BOUND", vec![(arc_a, true), (chord_a, false)])],
+            flat_a,
+            true,
+        ));
+        flats.push((
+            vec![("FACE_OUTER_BOUND", vec![(chord_b, true), (arc_b, false)])],
+            flat_b,
+            true,
+        ));
+        let out = cross(off(a, pole, -1.0), off(b, pole, -1.0));
+        let steep = {
+            let f = w.frame(pole, out, off(a, pole, -1.0));
+            w.add(format!("PLANE('',#{f})"))
+        };
+        flats.push((
+            vec![(
+                "FACE_OUTER_BOUND",
+                vec![(chord_a, true), (across, true), (chord_b, false)],
+            )],
+            steep,
+            true,
+        ));
+        let level = {
+            let f = w.frame([0.0, 0.0, low], up, x);
+            w.add(format!("PLANE('',#{f})"))
+        };
+        flats.push((
+            vec![("FACE_OUTER_BOUND", vec![(arc, true), (across, false)])],
+            level,
+            true,
+        ));
+        let (sin, bend) = (fmath::sin(wide), fmath::acos(low / R));
+        let r2 = R * R - low * low;
+        volume -=
+            wide * R * R * (R - low) / 3.0 - low * r2 * (wide - sin) / 6.0 - R * r2 * sin / 6.0;
+        area += R * R * (bend - fmath::sin(bend))
+            + r2 * (wide - sin) / 2.0
+            + dot(out, out).sqrt() / 2.0
+            - wide * R * (R - low);
+    }
+    let mut faces: Vec<Face> = vec![(bounds, ball, true)];
+    faces.extend(flats);
+    faces.push((vec![("FACE_OUTER_BOUND", vec![(ring, false)])], lid, true));
+    let order: Vec<usize> = (0..faces.len()).collect();
+    w.solid(&faces, &order, &BTreeSet::new(), volume, area)
+}
+
+/// A half ball with one or two notches between meridians at its pole, its frame either way up,
+/// the notches side by side or across the pole from each other: whole. A notch with a side through the
+/// pole that is no meridian may reach any angle there, and is refused by name.
+#[test]
+fn a_ball_notched_at_its_pole_is_whole_and_waits_where_a_side_is_no_meridian() {
+    let two = [[0.4, 1.0, 3.0], [2.5, 1.4, 4.0]];
+    // The one's last side and the other's first are halves of one circle.
+    let across = [[0.4, 1.0, 3.0], [1.4 + PI, 0.7, 3.0]];
+    let mut failed = Vec::new();
+    for down in [false, true] {
+        for cuts in [&two[..1], &two, &across] {
+            if let Some(why) = fault(&capped(cuts, down, false), true, true) {
+                failed.push(format!("{cuts:?}, down {down}: {why}"));
+            }
+            match outcome(&capped(cuts, down, true)) {
+                Err(why) if why.contains("waits: Seamless") => {}
+                got => failed.push(format!("{cuts:?}, down {down}, bent: {got:?}")),
+            }
+        }
+    }
+    assert!(failed.is_empty(), "{}", failed.join("\n"));
 }
 
 /// A quarter of the flat cone 10 wide and 0.001 high, its round face bounded by one loop

@@ -402,12 +402,12 @@ const TRIPS: &[Trip] = &[
         SAMPLE,
         &["edges 26 -> 27", "vertices 17 -> 18", OTHER],
     ),
-    // Two solids that touch at a point, a `VERTEX_LOOP` on the flat face: the reader refuses that
-    // face, and its solid is lost (row PF8777).
+    // Two solids that touch at a point, a `VERTEX_LOOP` on the flat face. Each is a body of its
+    // own when read, with a vertex of its own there.
     trip(
         "acid_4_bored_cube/pair",
         SAMPLE,
-        &["not built: step_waits_vertex_loop", "bodies 2 -> 1"],
+        &["vertices 6 -> 7", OTHER],
     ),
 ];
 

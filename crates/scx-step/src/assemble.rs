@@ -366,8 +366,9 @@ struct FaceIn {
     /// Its loops in the source's senses about the face's normal, the outer bound first, with
     /// a collapsed edge at each joint at a pole.
     loops: Vec<Vec<(EdgeId, Sense)>>,
-    /// The vertices of its point bounds: each must be a pole of the surface, which the seam
-    /// pass ([`seam`]) takes into the loop it adds there.
+    /// The vertices of its point bounds. The seam pass ([`seam`]) takes one at a pole of the
+    /// surface into the loop it adds there; any other is a loop of its own
+    /// ([`Self::point_loops`]).
     points: Vec<VertexId>,
     /// The pcurves the source gives, by edge and the use's sense as given ([`BoundSpec`]),
     /// each with the edge's curve it was given over: taken only while the edge still runs
@@ -2140,29 +2141,34 @@ impl<'a> Assembler<'a> {
         doc: Document,
         allowance: f64,
     ) -> Option<EdgeGeom> {
-        let mut edge = EdgeGeom::new(EdgeShape::Collapsed, [v, v]);
         let zone = doc.resolution().zone().mm();
         let vx = draft.vertex(v)?;
         let own = zone + vx.accuracy().map_or(0.0, |r| r.acc.length().mm());
-        let Some(far) = pcurve::pole_reach(surface, vx.point()).filter(|&far| far > own) else {
-            return Some(edge);
-        };
-        if far > allowance {
+        let far = pcurve::pole_reach(surface, vx.point()).filter(|&far| far > own);
+        if far.is_some_and(|far| far > allowance) {
             return None;
         }
-        let bound = Length::from_mm(far);
-        edge.accuracy = Accuracy::new(bound).map(|acc| {
-            Arc::new(Recorded {
-                acc,
-                basis: Basis::Certified(Cert {
-                    claim: Claim::CurveOnSurfaces,
-                    bound,
-                    method: Method::Interval,
-                    reads: Reads::NONE,
-                }),
+        Some(Self::collapsed_at(v, far))
+    }
+
+    /// A collapsed edge at vertex `v`, which stands off the point of the face its use is by `far`
+    /// where that is past the vertex's own reach: a certified bound, recorded on the edge.
+    fn collapsed_at(v: VertexId, far: Option<f64>) -> EdgeGeom {
+        let mut edge = EdgeGeom::new(EdgeShape::Collapsed, [v, v]);
+        edge.accuracy = far.map(Length::from_mm).and_then(|bound| {
+            Accuracy::new(bound).map(|acc| {
+                Arc::new(Recorded {
+                    acc,
+                    basis: Basis::Certified(Cert {
+                        claim: Claim::CurveOnSurfaces,
+                        bound,
+                        method: Method::Interval,
+                        reads: Reads::NONE,
+                    }),
+                })
             })
         });
-        Some(edge)
+        edge
     }
 
     /// What the fitter is handed for `about`'s uses with no exact pcurve: on a B-spline
@@ -2459,6 +2465,9 @@ impl<'a> Assembler<'a> {
                 self.draft
                     .add_face(FaceRecord::new(f.surface.clone(), sides, records))?,
             );
+        }
+        for fi in 0..self.faces.len() {
+            self.point_loops(fi, fit.budget, fit.stop)?;
         }
         Ok(())
     }

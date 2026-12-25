@@ -21,6 +21,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 
 - [`step-ring-in-patches-all-reversed-seven-fold`](#step-ring-in-patches-all-reversed-seven-fold): a STEP ring in eight patches, every loop written the wrong way round, comes in as a solid of seven times its volume.
 - [`step-face-between-circles-unasked`](#step-face-between-circles-unasked): a STEP bend bounded by its two circles alone, or a dome bounded by its rim alone, comes in as the rest of its torus or ball where its loops are written the wrong way round.
+- [`step-cone-notched-to-its-tip-unsound`](#step-cone-notched-to-its-tip-unsound): a STEP cone with a notch that ends at its tip comes in as a body that fails the check, or is refused, by where its rim's vertex is.
 - [`step-sphere-face-round-a-pole-unasked`](#step-sphere-face-round-a-pole-unasked): a STEP sphere face whose loop is the wrong way round and goes round a pole of its sphere comes in as the rest of the sphere.
 - [`step-squashed-ball-half-by-where-its-ellipse-starts`](#step-squashed-ball-half-by-where-its-ellipse-starts): a STEP ball squashed along its axis with a hole or a cut comes in as the piece cut away where the file starts its ellipse on the other side.
 - [`sheet-crossing-its-solid-stitched-valid`](#sheet-crossing-its-solid-stitched-valid): a sheet stitched onto a solid's shared edges that runs into the solid, or through a second such sheet, gives a solid that lacks material or counts it twice, and passes the check.
@@ -7964,6 +7965,16 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (d917cbe37f, run through `read_solids_with`): (a) 28424.460675; (b) 97906.475659, and a body with no volume; (c) 3166.725395. All pass its own check, with no failure reported. With the loops right, and in (c) with the seam to the pole written, each reads right. `assembly/seams.rs` `seam_faces` joins the rims by the way they run and asks no face beside.
 - scx (row PF8763): right, each face turned named. Before the row, wrong bodies for all of them.
 - Evidence: `crates/scx-step/tests/bent_tube.rs` `a_rod_bent_between_circles_alone_imports_whole_whichever_loops_disagree`, and `bars/mod.rs` `a_bar_that_ends_in_a_point_or_a_dome_imports_whole_whichever_loops_disagree`.
+- Row: none.
+
+### `step-cone-notched-to-its-tip-unsound`
+
+**A STEP cone's face with a rim and a hole that has a corner at the cone's tip comes in as a body that fails solidcore's own check, or is refused, by where the rim's vertex stands.**
+- Input: the cone `r = z` up to 10, less what is between it and the flat through its rulings at 0.3 and 1.5 rad, up to the height 4; the same with a second such notch from 4.0 to 4.2 rad, up to 7; and one from 1 to 5 rad, up to 3. The rim's vertex at 0 or at 0.9 rad.
+- Truth: `1000 pi / 3` less `h^3 (w - sin w) / 6` for each notch: 1044.339301, 1044.263232, 1025.791940.
+- solidcore (d917cbe37f, run through `read_solids_with`): those volumes with the rim's vertex at 0, and the third at 0.9 too, each body failing its check; the first two with the vertex at 0.9 refused, "the imported face's seam edit left a trim crossing the base period".
+- scx (row PF8939): all read, Full check clean. Before the row all were refused (`PoleEdgeOffPole`).
+- Evidence: `crates/scx-step/tests/tips/mod.rs` `a_cone_cut_to_its_tip_from_several_sides_is_whole`.
 - Row: none.
 
 ### `step-sphere-face-round-a-pole-unasked`

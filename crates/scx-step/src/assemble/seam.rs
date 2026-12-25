@@ -19,7 +19,14 @@
 //!   other along an iso line (split at the crossing where the second has no vertex there).
 //!   A ring torus face with no bounds at all is the whole torus and gets both its seams.
 //!   The seam is an edge of the face's entity that is not the file's. Any other shape waits
-//!   ([`Waits::Seamless`]), and a `VERTEX_LOOP` no seam took waits ([`Waits::VertexLoop`]).
+//!   ([`Waits::Seamless`]).
+//! - **Points.** A `VERTEX_LOOP` at a pole is taken by the seam that ends there. One anywhere
+//!   else, on any surface, is where something touches the inside of the face: it stays a loop
+//!   of its own ([`Assembler::point_loops`]). One that fits neither waits
+//!   ([`Waits::VertexLoop`]).
+//! - **Loops through a pole.** Beside a loop that winds round the axis, a hole with a corner at
+//!   the pole (a notch that ends at a cone's tip) is taken into the seam's loop there
+//!   ([`Assembler::through_pole`]).
 
 use core::f64::consts::{FRAC_PI_2, PI};
 use scx_brep::{Draft, EdgeGeom, EdgeId, EdgeShape, FaceRecord, ShellId, VertexId, VertexRecord};
@@ -63,6 +70,7 @@ mod outside;
 mod round_slit;
 mod slit;
 mod sphere_run;
+mod tips;
 mod told;
 
 /// Where `edge` passes within `reach` of one of `poles` of `surface` (a sphere's poles or a
@@ -1493,11 +1501,22 @@ impl Assembler<'_> {
             return self.seam_face(fi, work);
         }
         // A point already on the face's edges is in its loops.
-        let mut points: Vec<VertexId> = f
+        let bounds: Vec<VertexId> = f
             .points
             .iter()
             .copied()
             .filter(|v| !ends.contains(v))
+            .collect();
+        // One off the poles is a place where something else touches the inside of the face: it
+        // takes nothing from the face and settles no seam, which only keeps clear of it, and
+        // the face is written with it ([`Assembler::point_loops`]). A sphere bounded by points
+        // alone is turned to have its poles at them.
+        let ps = poles(&surface);
+        let whole_ball = f.loops.is_empty() && matches!(surface, Surface::Sphere(_));
+        let mut points: Vec<VertexId> = bounds
+            .iter()
+            .copied()
+            .filter(|&v| whole_ball || self.at_poles(&[v], &ps))
             .collect();
         let domain = surface.domain();
         let pers = [domain.u.period(), domain.v.period()];
@@ -1530,7 +1549,6 @@ impl Assembler<'_> {
         } else {
             f.loops.iter().map(|l| reversed(l)).collect()
         };
-        let ps = poles(&surface);
         let mut lifted = Vec::with_capacity(nat.len());
         for l in &nat {
             match self.lift(l, &surface, &ps, work) {
@@ -1556,7 +1574,7 @@ impl Assembler<'_> {
             return self.seam_face(fi, work);
         }
         // Loops winding round more than twice: one face per band, each seamed as its own.
-        if winding.len() > 2 && self.split_bands(fi, &lifted, &winding, &points, work) {
+        if winding.len() > 2 && self.split_bands(fi, &lifted, &winding, &bounds, work) {
             return self.seam_face(fi, work);
         }
         // A band with a rim the writer gave backwards: that rim turned.
@@ -1671,19 +1689,51 @@ impl Assembler<'_> {
             // axis (PF3089). The face holds the pole, so it is the outside of every rim: a
             // meridian from pole to pole clear of them all is its outer bound.
             [] if matches!(surface, Surface::Sphere(_)) && self.at_poles(&points, &ps) => {
-                match self.clear_meridian(&surface, &nat, &points) {
+                match self.clear_meridian(&surface, &nat, &bounds) {
                     Some(u) => self.whole_meridian(&surface, &mut points, u)?,
                     None => return wait(Waits::VertexLoop),
                 }
             }
             [] => return wait(Waits::VertexLoop),
             [a] => {
-                let hull = self.hull(&surface, &nat, &points, [a, a]);
-                self.seam_to_pole(&surface, &lifted, a, pers, hull.as_ref(), &mut points, work)?
+                // Loops through the pole's vertex: the seam ends at that vertex.
+                let tips = self.vertices_at(&nat, a, &ps);
+                let hull = if tips.is_empty() {
+                    self.hull(&surface, &nat, &bounds, [a, a])
+                } else {
+                    let (rest, far) = self.less_meridians(&nat, &lifted, a, &tips);
+                    let bounds: Vec<VertexId> = bounds.iter().copied().chain(far).collect();
+                    self.hull(&surface, &rest, &bounds, [a, a])
+                };
+                // A hole that may reach every angle leaves none to run the seam at.
+                if !tips.is_empty()
+                    && hull
+                        .as_ref()
+                        .is_some_and(|(_, blocked)| blocked.widest_clear().is_none())
+                {
+                    return wait(Waits::Seamless);
+                }
+                points.extend(&tips);
+                let seam = self.seam_to_pole(
+                    &surface,
+                    &lifted,
+                    a,
+                    pers,
+                    hull.as_ref(),
+                    &mut points,
+                    work,
+                )?;
+                points.retain(|v| !tips.contains(v));
+                match seam {
+                    Some(seam) if tips.contains(&seam.vb) => {
+                        self.through_pole(fi, &surface, &lifted, seam, pers)
+                    }
+                    seam => seam,
+                }
             }
             [a, b] if self.wound(&surface, &nat, [a, b]) => {
                 wound = true;
-                self.wound_band(&surface, &nat, &points, &lifted, [a, b], work)?
+                self.wound_band(&surface, &nat, &bounds, &lifted, [a, b], work)?
             }
             [a, b] => match self.band(
                 &surface,
@@ -1691,7 +1741,7 @@ impl Assembler<'_> {
                 a,
                 b,
                 pers,
-                self.hull(&surface, &nat, &points, [a, b]).as_ref(),
+                self.hull(&surface, &nat, &bounds, [a, b]).as_ref(),
                 work,
             )? {
                 None if points.is_empty()
@@ -2983,7 +3033,7 @@ impl Assembler<'_> {
                 }
             }
             f.loops.insert(0, merged);
-            f.points.clear();
+            f.points.retain(|v| !ends.contains(v));
         }
         Ok(())
     }

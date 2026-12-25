@@ -163480,3 +163480,14 @@ base across the next side's edge, 0.5 from the corner, which is 2.8 degrees wide
   for main's 1.78, 64 take 0.52 for 0.45. Charged to the budget. Not cached.
 - solidcore was not run on these bodies.
 - Tests: `tests/closed_surfaces/sides.rs`, closed forms; the four files and twelve that stay as they were are SolidCraft's (`NOTICE`).
+
+## PF8777 and PF8939 as built (12-25)
+
+STEP reading, `scx-step` `assemble/seam/tips.rs`: shapes a right file holds, scx's own among them, that were refused.
+
+- **A point something touches a face at (PF8777).** Two bodies that touch inside a face are written with a `VERTEX_LOOP` there. Off a pole such a bound was refused on every surface, and its solid lost. It is now a loop of one collapsed edge, as a union leaves it. The point has to be certainly inside the face and within the file's allowance of it, else the face waits by name as before. A seam the reader adds keeps clear of it.
+- **A notch that ends at a cone's tip (PF8939).** Its hole has a corner at the pole the face's seam runs to. The holes there are joined, in their order round the pole, into the seam's loop. One that runs the wrong way round is turned beside a marked outer bound (`InnerLoopTurned`) and refused (`Seamless`) without one. The pin: docs/12 `step-cone-notched-to-its-tip-unsound`.
+- **How far off a point may be.** The distance is measured from the surface's own origin, so a part far out along the face is judged as one at the origin; only the last digits of the coordinates across the face are allowed for, at most a thousandth of the allowance.
+- **Two holes at a tip** are two only with face between them: their nearest sides, at the middle or the end of the shorter, farther apart than the allowance. Sides on one ruling, under one edge or two, wait by name. Only an edge whose pcurve is one `u` by its form counts as a ruling or a meridian; any other through the tip leaves no angle for the seam, and the face waits.
+- Changed answers: a `VERTEX_LOOP` on a cone's side, or on a half ball, off the pole builds, at the closed form; two tests held its refusal.
+- sampled: none. retries: none. splits: none. slow-downs: not measured (a face with neither shape does one more pass over its points and pole vertices).
