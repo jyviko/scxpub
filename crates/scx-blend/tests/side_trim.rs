@@ -682,7 +682,7 @@ fn a_round_as_high_as_the_shelf_s_foot_ends_is_no_special_size() {
 /// A round just past the height the shelf's foot ends at, where the shelf's edge on the bottom leaves the
 /// picked edge's line at a little under and a little over 10 degrees, the angle at which an end is
 /// no smooth one and a round too large is not sent to the wall for it: the same material is
-/// kept on either side, or the round is refused.
+/// kept on either side.
 #[test]
 fn a_round_past_the_foot_s_end_keeps_the_same_either_side_of_a_smooth_end() {
     let mut wrong = Vec::new();
@@ -695,8 +695,11 @@ fn a_round_past_the_foot_s_end_keeps_the_same_either_side_of_a_smooth_end() {
                     let edge = [edge_at(&body, [way * 50.0, 0.0, 0.0])];
                     for over in [1e-3, 0.02, 0.3] {
                         let r = t * to + over;
-                        if let Ok(out) = round(&body, &edge, r) {
-                            wrong.extend(round_holds((&body, &out), (t, s, to, way), r).err());
+                        match round(&body, &edge, r) {
+                            Ok(out) => {
+                                wrong.extend(round_holds((&body, &out), (t, s, to, way), r).err());
+                            }
+                            Err(e) => wrong.push(format!("{degrees} {s} {to} {way} {r}: {e:?}")),
                         }
                     }
                 }
