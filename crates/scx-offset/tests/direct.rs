@@ -4934,7 +4934,12 @@ fn a_tread_raised_past_two_shoulders_leaves_both() {
             if rise < 5. {
                 assert_eq!(made.report.warnings, []);
             } else {
-                let [w] = &made.report.warnings[..] else {
+                // The middle step is left standing once it is passed; the highest is not beside
+                // the lowest and is not said (row PF8520).
+                let (left, used) = vanish::left_and_rest(&made);
+                let want: &[f64] = if rise > 5. { &[5. - rise] } else { &[] };
+                assert_eq!(left, want, "{rise}");
+                let [w] = &used[..] else {
                     panic!("{rise}: {:?}", made.report.warnings)
                 };
                 let WarningKind::FaceUsedUp {

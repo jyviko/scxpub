@@ -56,7 +56,7 @@ use scx_brep::{
     Brep, Entity, FaceId, Origin, Origins,
     op::{Closure, Cx, Done},
 };
-use scx_local::{LocalRefusal, Motion, MoveRefusal, Moved, ReplaceRefusal};
+use scx_local::{Goes, LocalRefusal, Motion, MoveRefusal, Moved, ReplaceRefusal};
 use scx_num::{math::Affine, units::Length, vector3d::Vec3};
 use scx_surface::Surface;
 
@@ -90,14 +90,17 @@ mod window;
 /// exhaustion are reported to the caller.
 ///
 /// A face used up on the way, and an end asked for that is not reached, is said once for each
-/// event (`FaceUsedUp`, `EndedShort`, row `PF7500`).
+/// event (`FaceUsedUp`, `EndedShort`, row `PF7500`). A face that a flat one went past and left
+/// where it was is said too (`LeftStanding`, row `PF8520`).
 pub fn move_faces(
     body: &Brep,
     faces: &[FaceId],
     by: Motion,
     cx: &mut Cx<'_>,
 ) -> Result<Done<Moved>, OffsetError> {
-    edit(body, faces, Request::Motion(by), cx).map(|done| done.say_used_up(body, faces))
+    let request = Request::Motion(by);
+    let done = edit(body, faces, request, cx)?.say_used_up(body, faces);
+    Ok(left_standing(done, body, faces, request, cx))
 }
 
 /// Delete the selected faces and heal the opening. A complete corner
@@ -137,7 +140,29 @@ pub fn replace_faces(
     cx: &mut Cx<'_>,
 ) -> Result<Done<Moved>, OffsetError> {
     let ids: Vec<_> = with.iter().map(|(id, _)| *id).collect();
-    edit(body, &ids, Request::Supports(with), cx).map(|done| done.say_used_up(body, &ids))
+    let request = Request::Supports(with);
+    let done = edit(body, &ids, request, cx)?.say_used_up(body, &ids);
+    Ok(left_standing(done, body, &ids, request, cx))
+}
+
+/// `done`, the edit of `faces` by `request`, with the faces they went past and left standing
+/// said ([`scx_local::say_left_standing`]).
+fn left_standing(
+    done: Done<Moved>,
+    body: &Brep,
+    faces: &[FaceId],
+    request: Request<'_>,
+    cx: &mut Cx<'_>,
+) -> Done<Moved> {
+    let goes = |id: FaceId| match request {
+        Request::Motion(by) => body.face(id).map(|f| Goes::of(f, by)),
+        Request::Supports(with) => {
+            let to = with.iter().find(|w| w.0 == id);
+            to.map(|w| Goes::Onto(w.1.clone()))
+        }
+    };
+    let asks: Vec<_> = faces.iter().filter_map(|&f| Some((f, goes(f)?))).collect();
+    scx_local::say_left_standing(done, body, &asks, cx)
 }
 
 #[derive(Clone, Copy)]
@@ -362,7 +387,7 @@ fn corner_target(body: &Brep, patch: FaceId, by: Motion) -> Result<Surface, Offs
         }
         _ => {
             original
-                .transformed(&rigid(by).ok_or_else(|| invalid_corner(patch))?)
+                .transformed(&by.rigid().ok_or_else(|| invalid_corner(patch))?)
                 .map_err(|_| invalid_corner(patch))?
                 .0
         }
@@ -599,7 +624,8 @@ impl Prepared<'_> {
         })
         .map(|done| {
             let picked: Vec<_> = self.faces.iter().chain(&self.corner).copied().collect();
-            done.say_used_up(self.body, &picked)
+            let done = done.say_used_up(self.body, &picked);
+            left_standing(done, self.body, &picked, Request::Motion(by), cx)
         })
     }
 }
@@ -786,7 +812,7 @@ fn construct(
         let target = match request {
             Request::Supports([(_, new)]) => Some(new.clone()),
             Request::Motion(by) if matches!(s, Surface::Plane(_)) => {
-                rigid(by).and_then(|m| s.transformed(&m).ok().map(|v| v.0))
+                by.rigid().and_then(|m| s.transformed(&m).ok().map(|v| v.0))
             }
             _ => None,
         };
@@ -1082,20 +1108,6 @@ fn topology(faces: &[FaceId]) -> OffsetError {
         faces: faces.to_vec(),
         cause: None,
     })
-}
-
-fn rigid(m: Motion) -> Option<Affine> {
-    match m {
-        Motion::Translate(v) => Some(Affine::translation(v)),
-        Motion::Rotate { point, axis, angle } => Affine::rotation(point, axis.as_vec(), angle).ok(),
-        Motion::TurnThenShift {
-            point,
-            axis,
-            angle,
-            shift,
-        } => Some(Affine::translation(shift) * Affine::rotation(point, axis.as_vec(), angle).ok()?),
-        Motion::Offset(_) => None,
-    }
 }
 
 #[cfg(test)]
