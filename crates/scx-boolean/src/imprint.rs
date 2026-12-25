@@ -73,7 +73,7 @@ use scx_surface::{
     Aim, Bracket, GapError, Short, Surface, curve_surface_gap, curve_surface_gap_then,
 };
 
-use crate::ball_ring::{SeamAtPlane, seam_at_plane, seam_surface};
+use crate::ball_ring::{SeamAtPlane, dip_clears, seam_at_plane, seam_surface};
 use crate::boolean::Interference;
 use crate::contact::On;
 use crate::error::{BooleanDefect, BooleanError, BooleanUnsupported};
@@ -3575,8 +3575,8 @@ impl Build<'_> {
         if !past(gx, gr)
             && !past(gr, gx)
             && !self.line_circle_apart(x, gx, gr, zone)
-            && !self.seam_apart((x.edge, gx), r.edge)
-            && !self.seam_apart((r.edge, gr), x.edge)
+            && !self.seam_apart((x.edge, gx), (r.edge, gr), zone)
+            && !self.seam_apart((r.edge, gr), (x.edge, gx), zone)
         {
             return None;
         }
@@ -3591,14 +3591,24 @@ impl Build<'_> {
     }
 
     /// Whether the edge `e` is a piece of a ball's or a ring's seam between the seam's two crossings
-    /// with a plane face that `q` lies on ([`seam_at_plane`], PF8672). A circle meets a plane in two
-    /// points at most, so the piece has none on that plane, nor on `q`, but the crossing it may
-    /// end at. The vertex a ring's two seams meet in may end it between the two, within the
-    /// reach of the plane and held on it: the section of the two faces then leaves that vertex from
-    /// up to the reach beside the seam, in a direction that may cross the seam's.
+    /// with a plane face that `q` lies on ([`seam_at_plane`], PF8672), and meets `q` nowhere but within
+    /// the zone of its ends. A circle meets a plane in two points at most, so the piece leaves the
+    /// plane between them; `q`, a section fitted to it or an edge counted on it, stays as near it
+    /// all along as its own curve is bounded to ([`dip_clears`]). The vertex a ring's two seams
+    /// meet in may end the piece between the two crossings, within the reach of the plane and held on it:
+    /// the section of the two faces then leaves that vertex from up to the reach beside the seam, in a
+    /// direction that may cross the seam's.
     // perf: a scan of the operand pieces and one closed form per lens tie at a traced vertex, only
-    // where no reading above has decided.
-    fn seam_apart(&self, (e, g): (EdgeId, &EdgeGeom), q: EdgeId) -> bool {
+    // where no reading above has decided; `q`'s control points once.
+    fn seam_apart(
+        &self,
+        (e, g): (EdgeId, &EdgeGeom),
+        (q, on): (EdgeId, &EdgeGeom),
+        zone: f64,
+    ) -> bool {
+        let EdgeShape::Curve { curve: other, .. } = &on.shape else {
+            return false;
+        };
         let EdgeShape::Curve {
             curve: Curve::Circle(c),
             interval,
@@ -3621,16 +3631,18 @@ impl Build<'_> {
             let reach = self.ops.coincidence(recorded(ed.accuracy()), None);
             let slack = reach / c.radius().mm();
             self.lies_on(q).into_iter().any(|(s, f)| {
-                let other = self.ops.of(side.other()).face(f);
+                let theirs = self.ops.of(side.other()).face(f);
                 let (true, Some(Surface::Plane(plane))) =
-                    (s != side, other.map(scx_brep::Face::surface))
+                    (s != side, theirs.map(scx_brep::Face::surface))
                 else {
                     return false;
                 };
                 matches!(
                     seam_at_plane((k, 0.0), c, (plane, 0.0), interval.mid(), reach),
                     Some(SeamAtPlane::Crosses([lo, hi]))
-                        if lo - slack <= interval.min() && interval.max() <= hi + slack
+                        if lo - slack <= interval.min()
+                            && interval.max() <= hi + slack
+                            && dip_clears((c, *interval), [lo, hi], plane, other, zone)
                 )
             })
         })

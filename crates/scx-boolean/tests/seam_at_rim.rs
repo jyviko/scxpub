@@ -421,3 +421,40 @@ fn a_vertex_where_a_ring_s_split_seam_crosses_a_flat_is_on_it() {
         }
     }
 }
+
+/// Four unions the Full check does not decide (PF8969): the section stops short of the seam round the axis,
+/// `1e-4` rad beside the vertex the two seams share, and the check's own intersector leaves the ring
+/// against a side of the block unresolved. The bodies are right by volume; before PF8672 the check
+/// passed them. When it does again, this test is to say so.
+#[test]
+fn a_union_short_of_a_ring_s_seam_beside_its_vertex_is_left_undecided_by_the_check() {
+    let mm = Length::from_mm;
+    let doc = Document::default();
+    let f = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
+    let ring = torus(&f, mm(RING.0), mm(RING.1), &doc).unwrap().body;
+    let whole = 2.0 * PI * PI * RING.0 * RING.1 * RING.1;
+    for k in [-2.5, -3.0, -3.5, -3.9] {
+        let (n, far) = beside_seam(&f, true, 1e-4, -0.528, k * 5e-6);
+        // the block's sides as the sweep had them, 27.5 along the seam and across it
+        let along = Vec3::new(-1e-4_f64.sin(), 1e-4_f64.cos(), 0.0);
+        let side = 2.5 * (RING.0 + RING.1);
+        let corner =
+            Point3::ORIGIN + n * far - along * (side / 2.0) - n.cross(along) * (side / 2.0);
+        let at = Frame::new(corner, n, along).unwrap();
+        let tool = block(&at, [mm(side); 3], &doc).unwrap().body;
+        let of = format!("k {k}");
+        let how = (Proofs::Prove, true);
+        let (body, volume) = built(&ring, &tool, BooleanOp::Union, how, &of).unwrap();
+        let want = whole + side.powi(3) - past_plane(far, n.z);
+        assert!((volume - want).abs() <= 1e-3, "{of}: {volume} not {want}");
+        let settings = Settings::new();
+        let (mut scratch, stop) = (Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+        let full = scx_check::check(&body, &mut cx, scx_check::Scope::Full).unwrap();
+        let left = matches!(
+            full.undecided[..],
+            [scx_check::Undecided::SsiRefused { .. }]
+        );
+        assert!(full.list.is_empty() && left, "{of}: {:?}", full.undecided);
+    }
+}

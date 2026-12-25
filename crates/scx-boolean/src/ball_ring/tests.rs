@@ -12,8 +12,7 @@ use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::{Plane, Sphere, Surface, Torus};
 
-use super::{Ring, SeamAtPlane, on_edge, seam_at_plane, short_arc};
-use crate::contact::passes_by;
+use super::{Ring, SeamAtPlane, dip_clears, on_edge, passes_by, seam_at_plane, short_arc};
 
 const ZONE: f64 = 1e-5;
 
@@ -331,5 +330,97 @@ fn a_place_on_a_ring_s_seam_is_clear_of_a_plane_by_the_surface_there() {
     }
     for t in [0.0, half / 2.0, half + 1e-3, half - 1e-3, 1.0] {
         assert!(clear(t), "{t}");
+    }
+}
+
+/// A plane that a point of the ring within the reach is on is never told clear, by however little a
+/// step along the ring is shorter than one along its tangent (PF8672, review 1286O): a ring 0.08/0.03
+/// under a plane square to its axis, `(a/r)^2 / 4` of the reach `a` nearer than the reach.
+#[test]
+fn a_small_ring_that_bends_to_a_plane_within_the_reach_is_not_clear_of_it() {
+    let mm = Length::from_mm;
+    let f = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
+    let (r, a) = (0.03, 1e-5_f64);
+    let ring = Surface::Torus(Torus::new(f, mm(0.08), mm(r), Sense::Forward).unwrap());
+    let p = Point3::new(0.11, 0.0, 0.0);
+    let clear = |h: f64| {
+        let at = Frame::new(Point3::new(0.0, 0.0, h), Vec3::Z, Vec3::X).unwrap();
+        passes_by((&ring, 0.0), p, &Plane::new(at), a)
+    };
+    let h = a * (1.0 - (a / r) * (a / r) / 4.0);
+    let on = Point3::new(0.08 + (r * r - h * h).sqrt(), 0.0, h);
+    assert!(on.distance(p) < a);
+    assert!(!clear(h) && !clear(-h));
+    assert!(clear(a * (1.0 + 1e-6)) && clear(-a * (1.0 + 1e-6)));
+}
+
+/// The bound against the ring itself: planes of every lean through the nearest of the ring's points at
+/// the reach from a place, found by a fine turn round it. A plane a little nearer the place is never
+/// told clear, one farther by a third of the bend over the reach is.
+#[test]
+fn a_ring_s_reach_towards_a_plane_is_bounded_on_the_safe_side() {
+    use scx_num::fmath::{asin, cos, sin};
+    let mm = Length::from_mm;
+    let f = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
+    let (major, r, a) = (0.08, 0.03, 1e-3);
+    let ring = Surface::Torus(Torus::new(f, mm(major), mm(r), Sense::Forward).unwrap());
+    let at = |u: f64, v: f64| {
+        let rho = major + r * cos(v);
+        Point3::new(rho * cos(u), rho * sin(u), r * sin(v))
+    };
+    for v in [0.0, 0.8, 2.0, 3.1, 4.4] {
+        let p = at(0.0, v);
+        let rho = major + r * cos(v);
+        for i in 0..12 {
+            for tip in [0.3, 1.0, 1.5] {
+                let turn = TAU * f64::from(i) / 12.0;
+                let own = Vec3::new(cos(v), 0.0, sin(v));
+                let along = Vec3::new(-sin(v), 0.0, cos(v)) * cos(turn) + Vec3::Y * sin(turn);
+                let n = own * cos(tip) + along * sin(tip);
+                // the lowest of the ring's points at the reach and within it
+                let mut low = 0.0_f64;
+                for j in 0..20_000 {
+                    let w = TAU * f64::from(j) / 20_000.0;
+                    for part in [0.9, 0.99, 1.0] {
+                        let y = 2.0 * asin(part * a * cos(w) / (2.0 * r));
+                        let next = major + r * cos(v + y);
+                        let x = part * a * sin(w) / (2.0 * (rho * next).sqrt());
+                        low = low.min((at(2.0 * asin(x), v + y) - p).dot(n));
+                    }
+                }
+                let clear = |h: f64| {
+                    let o = p - n * h;
+                    let plane = Plane::new(Frame::new(o, n, n.cross(along)).unwrap());
+                    passes_by((&ring, 0.0), p, &plane, a)
+                };
+                let of = format!("v {v} turn {turn} tip {tip} low {low}");
+                assert!(!clear(-low * (1.0 - 1e-9)), "{of}");
+                assert!(clear(-low + 0.3 * a * a / r), "{of}");
+            }
+        }
+    }
+}
+
+/// A seam's arc over a plane has a curve on the plane beside it only where that curve is nearer the plane
+/// than the arc is but at the arc's ends (PF8672, review 1286O): a curve within `1e-9` mm of the plane
+/// is clear, and one as far off as the arc rises, which may cross it, is not.
+#[test]
+fn a_dipping_seam_is_clear_of_a_curve_only_as_near_the_plane_as_it_is_bounded() {
+    let mm = Length::from_mm;
+    let f = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
+    let c = Circle::new(f, mm(11.0), Sense::Forward).unwrap();
+    // the circle rises 1e-3 over the plane x = 10.999, between these two crossings
+    let at = Point3::new(10.999, 0.0, 0.0);
+    let plane = Plane::new(Frame::new(at, Vec3::X, Vec3::Y).unwrap());
+    let half = scx_num::fmath::acos(10.999 / 11.0);
+    let arc = Extent1d::new(0.0, half).unwrap();
+    let clear = |off: f64| {
+        let to = Frame::new(Point3::new(10.999 + off, 0.0, 0.0), Vec3::X, Vec3::Y).unwrap();
+        let q = scx_curve::Curve::Circle(Circle::new(to, mm(0.2), Sense::Forward).unwrap());
+        dip_clears((&c, arc), [-half, half], &plane, &q, 1e-5)
+    };
+    assert!(clear(0.0) && clear(1e-9) && clear(-1e-9));
+    for off in [1e-6, 5e-4, 1.0e-3, 2e-3, -5e-4] {
+        assert!(!clear(off), "{off}");
     }
 }

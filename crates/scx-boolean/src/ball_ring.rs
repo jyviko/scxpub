@@ -19,12 +19,13 @@ use core::f64::consts::{PI, TAU};
 
 use scx_bodyq::{Along, Sides};
 use scx_brep::{Brep, Edge, Face, FaceSide};
-use scx_curve::Circle;
+use scx_curve::{Circle, Curve};
 use scx_num::certified::gamma;
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
 use scx_num::frame::Sense;
 use scx_num::interval::Ivl;
+use scx_num::tol::rounding_of_copies;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 use scx_surface::{Plane, Sphere, Surface};
@@ -296,6 +297,182 @@ fn beside(k: &Surface, c: &Circle, p: &Plane, reach: f64) -> Option<[Heights; 2]
         }
         _ => None,
     }
+}
+
+/// Whether the ball or the ring `k` comes nowhere within `reach` of its point `p` to the plane
+/// `plane` (PF8672), by more than the rounding of the coordinates and than the face stands `off` `k`.
+/// Asked at the one place, of nothing beside it: a seam may cross the plane farther on and `p` still
+/// be on it. `false` where that is not proved ([`left_over`]).
+// perf: one closed form in intervals.
+pub(crate) fn passes_by((k, off): (&Surface, f64), p: Point3, plane: &Plane, reach: f64) -> bool {
+    let size = [p, plane.frame().origin()]
+        .iter()
+        .flat_map(|q| [q.x, q.y, q.z])
+        .fold(0.0, |m: f64, x| m.max(x.abs()));
+    left_over(k, p, plane, reach).is_some_and(|left| left > rounding_of_copies(size).mm() + off)
+}
+
+/// A lower bound of the height over the plane `plane`, on the side `p` is on, of every point of the
+/// ball or the ring `k` within `reach` of `p`. `None` for any other surface, and where `k` is
+/// square to the plane's normal at `p`, or bends within an eighth of its radius over the reach.
+///
+/// With `p` taken to its foot on `k` (`d` off, which `reach` grows and the height falls by), `n` the
+/// unit normal of the plane towards `p`, and `a` the reach:
+///
+/// - A ball: a point `q` of it is `T - no |q - p|^2 / 2r` from `p`, `T` along the tangent plane and
+///   no longer than `a`, `no` the ball's normal. Its height falls by at most `a |n x no|` and
+///   `a^2 (n . no) / 2r` where that is a fall.
+/// - A ring of radii `R`, `r`, `p` at the angle `v` on the tube and `rho = R + r cos v` from the axis:
+///   the point turned by `x` about the axis and by `y` on the tube has, with
+///   `Y = 2 r sin(y / 2)` and `X = 2 (rho rho')^(1/2) sin(x / 2)`, `|q - p|^2 = X^2 + Y^2` exactly,
+///   and by the parts of `n` round the axis (`np`), along the tube (`nt`), out from the axis (`nr`)
+///   and along the ring's normal (`nn`) its height changes by
+///   `np X + nt Y - nn Y^2 / 2r - nr X^2 / 2rho - np sin v X Y / 2rho`, and terms of the third
+///   order no greater than `a^3 (|nt| / 4r^2 + |np| (1 / 2r rho + 1 / rho^2))`.
+///   With `s = |(np, nt)|` the linear part at `T` is `|T - T*|^2 s / 2a - s a` at least, `T*` the
+///   steepest step of `a`, and the quadratic part falls from its value at `T*` by at most
+///   `2 a m |T - T*|`, `m` its norm: together no lower than `T*`'s value less `2 m^2 a^3 / s`.
+fn left_over(k: &Surface, p: Point3, plane: &Plane, reach: f64) -> Option<f64> {
+    let num = |x: f64| Ivl::from(x);
+    let z = plane.frame().z().as_vec().map(Ivl::from);
+    let long = length(z);
+    if !long.is_positive() {
+        return None;
+    }
+    let up = dot(between(plane.frame().origin(), p), z) / long;
+    let side = num(if up.mid() < 0.0 { -1.0 } else { 1.0 });
+    let (n, h) = (z.map(|x| x * side / long), up * side);
+    let (d, falls) = match k {
+        Surface::Sphere(k) => {
+            let (from, r) = (between(k.frame().origin(), p), num(k.radius().mm()));
+            let far = length(from);
+            if !far.is_positive() {
+                return None;
+            }
+            let own = from.map(|x| x / far);
+            let nn = dot(n, own);
+            let d = (far - r).mag();
+            let a = num(reach) + num(d);
+            let along = length(n - own.map(|x| x * nn));
+            (
+                d,
+                along * a + num(nn.hi.max(0.0)) * a.square() / (num(2.0) * r),
+            )
+        }
+        Surface::Torus(k) => {
+            let z = k.frame().z().as_vec().map(Ivl::from);
+            let long = length(z);
+            if !long.is_positive() {
+                return None;
+            }
+            let z = z.map(|x| x / long);
+            let (major, r) = (num(k.major().mm()), num(k.minor().mm()));
+            let from = between(k.frame().origin(), p);
+            let level = dot(from, z);
+            let out = from - z.map(|x| x * level);
+            let far = length(out);
+            if !far.is_positive() {
+                return None;
+            }
+            let out = out.map(|x| x / far);
+            let wide = far - major;
+            let tube = (wide.square() + level.square()).sqrt();
+            if !tube.is_positive() {
+                return None;
+            }
+            let (cv, sv) = (wide / tube, level / tube);
+            let rho = major + r * cv;
+            let d = (tube - r).mag();
+            let a = num(reach) + num(d);
+            if !(r - num(8.0) * a).is_positive() || !(rho - num(8.0) * a).is_positive() {
+                return None;
+            }
+            let (nr, np, nz) = (dot(n, out), dot(n, cross(z, out)), dot(n, z));
+            let (nt, nn) = (nz * cv - nr * sv, nr * cv + nz * sv);
+            let steep = np.square() + nt.square();
+            let s = steep.sqrt();
+            if !s.is_positive() {
+                return None;
+            }
+            let (two, size) = (num(2.0), |x: Ivl| num(x.mag()));
+            let bent = nn * nt.square() / (two * r) + np.square() * (nr + nt * sv) / (two * rho);
+            let m = size(nn) / (two * r) + size(nr) / (two * rho) + size(np) / (num(4.0) * rho);
+            let third = size(nt) / (num(4.0) * r.square())
+                + size(np) * (num(1.0) / (two * r * rho) + num(1.0) / rho.square());
+            let cube = a.square() * a;
+            let falls =
+                s * a + a.square() * bent / steep + two * m.square() * cube / s + third * cube;
+            (d, falls)
+        }
+        _ => return None,
+    };
+    let left = (h - num(d) - falls).lo;
+    left.is_finite().then_some(left)
+}
+
+/// The most the curve `q` is off the plane `p` anywhere: by its control points, or a conic's own
+/// terms, with the rounding of its coordinates. `None` for an open conic, a line, and a NURBS
+/// curve with a weight not above 0.
+fn off_plane(q: &Curve, p: &Plane) -> Option<f64> {
+    let (o, n) = (p.frame().origin(), p.frame().z().as_vec());
+    let round = |mid: Point3, x: Vec3, y: Vec3| {
+        let far = fmath::hypot(x.dot(n), y.dot(n));
+        let size = (mid - Point3::ORIGIN).length() + x.length().max(y.length());
+        ((mid - o).dot(n).abs() + far, size)
+    };
+    let (most, size) = match q {
+        Curve::Circle(c) => {
+            let (f, r) = (c.frame(), c.radius().mm());
+            round(f.origin(), f.x().as_vec() * r, f.y().as_vec() * r)
+        }
+        Curve::Nurbs(c) => {
+            if c.weights()
+                .is_some_and(|w| w.iter().any(|&w| w.is_nan() || w <= 0.0))
+            {
+                return None;
+            }
+            c.points()
+                .iter()
+                .fold((0.0_f64, 0.0_f64), |(most, size), &[x, y, z]| {
+                    let at = Point3::new(x, y, z);
+                    let far = (at - Point3::ORIGIN).length();
+                    (most.max((at - o).dot(n).abs()), size.max(far))
+                })
+        }
+        _ => return None,
+    };
+    let size = size.max((o - Point3::ORIGIN).length());
+    let most = most + rounding_of_copies(size).mm();
+    most.is_finite().then_some(most)
+}
+
+/// Whether the arc `t` of the seam's circle `c`, between the seam's crossings `dip` with the plane `p`
+/// ([`seam_at_plane`]), has no point in common with the curve `q` but within `zone` of an end of the arc:
+/// `q` is nowhere farther off the plane than [`off_plane`], and the arc farther off it than that all
+/// along but beside the crossings, where it ends.
+pub(crate) fn dip_clears(
+    (c, t): (&Circle, Extent1d),
+    dip: [f64; 2],
+    p: &Plane,
+    q: &Curve,
+    zone: f64,
+) -> bool {
+    let Some(most) = off_plane(q, p) else {
+        return false;
+    };
+    let (f, n, r) = (c.frame(), p.frame().z().as_vec(), c.radius().mm());
+    let level = (f.origin() - p.frame().origin()).dot(n).abs();
+    let far = r * fmath::hypot(f.x().as_vec().dot(n), f.y().as_vec().dot(n));
+    let size = (f.origin() - Point3::ORIGIN).length() + r;
+    // past the plane by `far cos w - level` at the angle `w` from the dip's middle
+    let cos = (level + most + rounding_of_copies(size).mm()) / far;
+    if cos.is_nan() || cos >= 1.0 {
+        return false;
+    }
+    let (half, mid) = (fmath::acos(cos), f64::midpoint(dip[0], dip[1]));
+    [t.min(), t.max()]
+        .into_iter()
+        .all(|t| r * ((t - mid).abs() - half) <= zone)
 }
 
 /// Where a seam of the ball or the ring `k` ([`seam_surface`]), on the circle `c`, meets the plane

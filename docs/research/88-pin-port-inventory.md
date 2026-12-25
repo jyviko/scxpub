@@ -162534,12 +162534,13 @@ The pin builds the depths asked, right by volume (ring's seams at five places, f
   reviews 1273U and 1275G are as they were: the stored circle has to agree, and far parameters are not told.
 - **Where the two seams meet.** The ring's seams share a vertex, as smooth a place as a ball's pole, and it was held on the plane by its
   distance alone. `pole_apart` is asked of it too, against a plane (`smooth_at`); a net's is asked before stage 2 (`net_corners`).
-  The vertex is asked of the surface there alone (`passes_by`: a step of the coincidence along the ring, the steepest way, ends short of the
-  plane), not of its seams: a seam may cross the plane twice well away along itself and the vertex still be on it (review 1282A).
+  The vertex is asked of the surface there alone (`passes_by`: every point of the ring within the coincidence of the vertex
+  stands over the plane, by a closed form with its third-order remainder taken off, review 1286O), not of its seams: a seam may cross the plane twice well away along itself and the vertex still be on it (review 1282A).
 - **A lens at that vertex.** Beside the vertex, a section may pass the one seam by a hair over the coincidence and the vertex by less. The
   vertex is then on the plane between the seam's two crossings, and the section leaves it across the seam's direction though the
-  two do not cross; the walk took them in the wrong order, `Defect(Seeds)`. A circle meets a plane twice at most, so the seam's piece between
-  its crossings has no point on a section in that plane, and the two are ordered by their middles (`imprint.rs` `seam_apart`).
+  two do not cross; the walk took them in the wrong order, `Defect(Seeds)`. A circle meets a plane twice at most, so the seam's piece leaves the
+  plane between its crossings; the other edge stays as near the plane as its own control points say, so the two can meet only within
+  the zone of the piece's ends, and are ordered by their middles (`imprint.rs` `seam_apart`). Where that is not proved the tie is left as it was.
 - **The touch the closed form gives.** The plane's section is clipped to the ring's uv box, and a section stopping within the
   coincidence of the box's side came back as a touch as well. Where the seam rule tells crossings or none, the touch is beside the seam's own arc, and the
   plane is farther than the coincidence along the surface from the seam there (`passes_by`), that touch is dropped (`off_the_seam`); a union refused `TouchUnshared` on it.
@@ -162550,5 +162551,7 @@ The pin builds the depths asked, right by volume (ring's seams at five places, f
 - Open as before: where the section is a touch a little short of the seam, the full check finds a sharp trim (`TrimShape`, `Sharp`) at two of
   the 16 places swept, a net ring and a moved one. The values are those from before this row; six of eighteen such bodies are gone.
 - Not covered: a seam of a cylinder, a cone or a revolved wall, and a ring's seam against anything but a plane.
+- Open (PF8969): four unions 1e-4 rad beside that vertex, short of the seam round the axis by 1.25 to 1.95 resolutions, are built right but
+  left undecided by the full check (`SsiRefused`), which passed them before. `seam_at_rim` states them.
 - Tests: `scx-boolean` `seam_at_rim` (all three operations, both seams, both leans, moved) and `ball_ring`.
 - sampled: none. retries: none. No pin function was ported.

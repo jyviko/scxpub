@@ -44,7 +44,9 @@ use scx_surface::{
     intersect_curve_ranged, read_as,
 };
 
-use crate::ball_ring::{Ring, SeamAtPlane, on_edge, seam_at_plane, seam_dip, seam_surface};
+use crate::ball_ring::{
+    Ring, SeamAtPlane, on_edge, passes_by, seam_at_plane, seam_dip, seam_surface,
+};
 use crate::error::{BooleanDefect, BooleanError, BooleanUnsupported, NurbsSite};
 use crate::geom::{EdgeFoot, Operands, Side, edge_foot, face_foot, recorded, surface_foot};
 use crate::given::{Given, Lies, Rail, Rails, false_fact, of_edge_face};
@@ -3226,36 +3228,6 @@ fn round_through(k: &Surface, p: Point3) -> Option<(Point3, f64)> {
         }
         _ => None,
     }
-}
-
-/// Whether the ball or the ring `k` comes nowhere within `reach` of its point `p` to the plane
-/// `plane` (PF8672): a step of `reach` along `k` the steepest way towards the plane ends short of it by
-/// more than the rounding and than the face stands `off` `k`. Asked at the one place, of nothing beside
-/// it: a seam may cross the plane farther on and `p` still be on it. The steepest way is the
-/// nearest to the square of the bend over the step, which is why `k` has to slope far more than it
-/// bends within `reach`; `false` where it does not.
-// perf: one closed-form foot on `k`.
-pub(crate) fn passes_by((k, off): (&Surface, f64), p: Point3, plane: &Plane, reach: f64) -> bool {
-    let Some((c, r)) = round_through(k, p) else {
-        return false;
-    };
-    let Some(no) = (p - c).normalized() else {
-        return false;
-    };
-    let (o, n) = (plane.frame().origin(), plane.frame().z().as_vec());
-    let h = (p - o).dot(n);
-    let w = n - *no * n.dot(*no);
-    let sin = w.length();
-    if sin.is_nan() || sin <= 1e3 * reach / r {
-        return false;
-    }
-    let to = p - w * (h.signum() * reach / sin);
-    let q = match k {
-        Surface::Torus(k) => k.invert(to, None).foot().point,
-        Surface::Sphere(k) => k.invert(to, None).foot().point,
-        _ => return false,
-    };
-    (q - o).dot(n) * h.signum() > rounding_of_copies(size_of(&[p, o])).mm() + off
 }
 
 /// Whether the place `p` of the surface `k`, smooth there, is apart from `other`, a face of the side

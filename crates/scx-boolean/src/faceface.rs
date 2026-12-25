@@ -81,9 +81,9 @@ use scx_surface::{
     curve_surface_gap, one_period, read_as,
 };
 
-use crate::ball_ring::{SeamAtPlane, seam_at_plane, seam_dip, seam_surface};
+use crate::ball_ring::{SeamAtPlane, passes_by, seam_at_plane, seam_dip, seam_surface};
 use crate::boolean::Interference;
-use crate::contact::{ByPlace, On, Refusal, Span, Touched, lies_all_along, near_face, passes_by};
+use crate::contact::{ByPlace, On, Refusal, Span, Touched, lies_all_along, near_face};
 use crate::coplanar_circles;
 use crate::error::{BooleanDefect, BooleanError, BooleanRefusal, BooleanUnsupported};
 use crate::geom::{
@@ -12387,11 +12387,13 @@ fn passes_seam(
         else {
             return false;
         };
-        // the other end may be a turn on from its own parameter
-        [t1, t1 - TAU, t1 + TAU].into_iter().any(|t| {
+        // the crossings are told for the turn about `t0`, which may still lie on the seam's other
+        // arc; the other end may be a turn on from its own parameter
+        let between = |t: f64| {
             (lo - slack..=hi + slack).contains(&t)
                 && (interval.min() - slack..=interval.max() + slack).contains(&t)
-        })
+        };
+        between(t0) && [t1, t1 - TAU, t1 + TAU].into_iter().any(between)
     })
 }
 
