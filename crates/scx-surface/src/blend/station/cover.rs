@@ -16,6 +16,9 @@
 //! [`GROWN`] part of itself: a section that touches a line. A stretch that shows neither is halved. What is still not known at [`SHORTEST`] is not
 //! known, and the section does not read.
 //!
+//! A section that runs along a line is read on the span above it. The line's points are both spans'
+//! own, so the length is the same from either side, on a crease too.
+//!
 //! What is left to the nodes is the quadrature's error on spans they stand in, stated as sampled
 //! (`Owed::ChamferAlong`).
 
@@ -464,10 +467,48 @@ fn stands_on(axis: usize, k: f64, p: &Place) -> bool {
     (x - k).abs() <= 1e3 * f64::EPSILON * (1.0 + k.abs())
 }
 
-/// Whether the section runs along the line `k` of `axis` from `a` to `b`: both stand on it, and the
-/// whole line lies in the section's plane.
-fn along(g: &Graph<'_>, axis: usize, k: f64, a: &Place, b: &Place) -> bool {
-    if !(stands_on(axis, k, a) && stands_on(axis, k, b)) {
+/// Whether the section's way across from the place `p` to the line `k` of `axis` is no longer in space
+/// than [`WALKED`], how far each node may stand off its planes: by the partial across the line,
+/// enclosed over the box between them, `held` in the other direction. Nearness in the parameter says
+/// nothing of it: whole spans may lie within its rounding (t2 1277O).
+fn beside(
+    g: &Graph<'_>,
+    cut: &Cut,
+    (axis, k): (usize, f64),
+    p: &Place,
+    held: [Ivl; 2],
+    work: &mut Work<'_>,
+) -> bool {
+    let x = if axis == 0 { p.1.x } else { p.1.y };
+    let across = Ivl::new(x.min(k).next_down(), x.max(k).next_up());
+    let [u, v] = if axis == 0 {
+        [across, held[1]]
+    } else {
+        [held[0], across]
+    };
+    let over = Extent2d::from_bounds(u.lo, v.lo, u.hi, v.hi);
+    let Some(parts) = over.and_then(|over| cut.partials(g.s, over, work)) else {
+        return false;
+    };
+    let way = (across.hi - across.lo).next_up();
+    parts.into_iter().all(|(su, sv)| {
+        let s = if axis == 0 { su } else { sv };
+        s.dot(s).hi.max(0.0).sqrt() * way <= WALKED
+    })
+}
+
+/// Whether the section runs along the line `k` of `axis` from `a` to `b`: both stand on it, in the
+/// parameter and in space ([`beside`]), and the whole line lies in the section's plane.
+fn along(
+    g: &Graph<'_>,
+    cut: &Cut,
+    (axis, k): (usize, f64),
+    [a, b]: [&Place; 2],
+    held: [Ivl; 2],
+    work: &mut Work<'_>,
+) -> bool {
+    let mut on = |p| stands_on(axis, k, p) && beside(g, cut, (axis, k), p, held, work);
+    if !(on(a) && on(b)) {
         return false;
     }
     let net = match g.s {
@@ -538,19 +579,22 @@ fn stretch(
                 (p, q.next_up())
             };
             for (k, _) in cut.between(axis, lo, hi) {
-                // an end that stands on the line is where it is met: of a section at a small angle to
-                // the line the plane may meet it well past that end, by the end's own rounding
-                // (row PF8352)
-                let met = [a, b].into_iter().find(|p| stands_on(axis, k, p));
-                crossed.push(match met {
-                    Some(end) => (end.0, end.1),
-                    None => g.crossing(axis, k, a, b)?,
+                // of a section along the line the plane may meet it past the stretch, by the ends' own
+                // rounding, or nowhere: an end the line is beside is then where it is met (row
+                // PF8352). What lies between that end and the true place adds nothing in space
+                let met = g.crossing(axis, k, a, b).or_else(|| {
+                    let mut ends = [a, b].into_iter();
+                    let end = ends.find(|p| beside(g, cut, (axis, k), p, held, work))?;
+                    Some((end.0, end.1))
                 });
+                crossed.push(met?);
             }
             continue;
         }
-        let thin = |(k, [below, above]): &(f64, [f64; 2])| {
-            to.hi - k <= *above || k - to.lo <= *below || along(g, axis, *k, a, b)
+        let mut thin = |(k, [below, above]): &(f64, [f64; 2])| {
+            to.hi - k <= *above
+                || k - to.lo <= *below
+                || along(g, cut, (axis, *k), [a, b], held, work)
         };
         if !cut.between(axis, to.lo, to.hi).iter().all(thin) {
             return None;

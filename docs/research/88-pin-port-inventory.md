@@ -161557,3 +161557,26 @@ as written, or at the net's own knots, for one span's. One test each, run on the
 - **Open (PF8500).** The round hole's end itself, and a plate raised past a round boss in
   `direct::move_faces`: 71607.3009 for 72000, silent. Offset Face refuses that one. A leaning round hole passed by
   Offset Face is refused (PF8428's reading).
+
+## PF8352 as built (2026-12-25): a held chamfer's section that runs along a knot line
+- **Case.** A shaft of radius 10 with a crosswise hole of radius 3, its seam at 0 degrees, the shaft held as a net; the mouth
+  chamfered. Refused `NoSection` at the mouth's vertex, for every size, under Prove and Sample. With the shaft's own seam through
+  the mouth and the hole's 1e-9 degrees off it, refused the same way.
+- **Cause.** The section runs along a knot line of the net, the station's plane a rounding off it. The rate across the line has
+  one sign, so `cover::stretch` asked for the one place the plane meets the line, and there is none to find.
+- **Cure.** The crossing is solved for first, and a place found is a cut. Where none is found, an end of the stretch stands for it
+  only if the way across from that end to the line is no longer than 1e-9 mm in space, by the partial across the line enclosed over
+  a box that holds the way (`cover::beside`). Else the stretch is halved, and at the shortest the section does not read. Nearness
+  in the parameter alone shows nothing: on a net whose parameters are 2^-35 wide a whole rib lies within a rounding of the start
+  (t2 1277O: 1 mm read for 1.396112823; `a_rib_within_a_rounding_of_the_start_is_part_of_the_section`). A section is held to
+  run along a line (`cover::along`) by the same distance.
+- **Sides.** A section along a line is read on the span above it. Its length is the same from either side, on a crease too
+  (`a_section_along_a_crease_reads_alike_from_both_sides`).
+- **Truth** by an integral of the sections square to the rim: 0.094222086, 0.866824107 and 10.360511596 mm3 for chamfers of 0.1,
+  0.3 and 1. The cured bodies are within 5.8e-8 of them.
+- **Neighbours.** Hole seam 0, 1e-9, 0.01, 45 and 180 degrees; shaft seam 0, 45, 90, 174.26 and 180 degrees from its underside; the
+  shaft as made and as a net; chamfers 0.1, 0.3, 1 and a round of 0.5; Prove and Sample: 400 bodies. The base builds 367; this row
+  379, each solid, checked clean and within the zone's bound of its integral. None is lost. The other 21 all have the hole's seam
+  at 0.01 degrees, are refused on the shaft as made too, and have another cause: `SeamUndecided` for the chamfer of 0.3,
+  `EdgeEndOffVertex` for the round of 0.5 under Prove (2.24e-5 where 2e-5 is allowed).
+- sampled: no new site (`Owed::ChamferAlong` as before). retries: none. slow-downs: none expected, not measured. No pin function was ported.

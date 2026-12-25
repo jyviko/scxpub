@@ -2555,6 +2555,48 @@ fn a_section_along_a_knot_line_reads_as_on_one_span() {
     assert!(lost.is_empty(), "{lost:?}");
 }
 
+/// t2 1277O: a rib on a flat strip, whole, within a rounding of the section's start in the parameter.
+/// The strip is `x = u / h`, so at `h = 2^-35` the rib's three lines are within 1.8e-13 of `u = 0`
+/// and 6e-3 mm off it in space. It is up and down again, whatever the parameters' scale.
+#[test]
+fn a_rib_within_a_rounding_of_the_start_is_part_of_the_section() {
+    let foot = 1.0 / 512.0;
+    let want = 1.0 - 2.0 * foot + 2.0 * scx_num::fmath::hypot(foot, 0.2);
+    let rows = [
+        (-1.0, 0.0),
+        (foot, 0.0),
+        (2.0 * foot, 0.2),
+        (3.0 * foot, 0.0),
+        (2.0, 0.0),
+    ];
+    for k in [0, 20, 35] {
+        let h = scx_num::fmath::powi(2.0, -k);
+        let ends = [-1.0, -1.0, foot, 2.0 * foot, 3.0 * foot, 2.0, 2.0];
+        let along = KnotVector::new(1, ends.map(|x| x * h).to_vec()).unwrap();
+        let up = KnotVector::new(1, vec![-1.0, -1.0, 1.0, 1.0]).unwrap();
+        for axis in [0, 1] {
+            let (net, us, vs, at) = if axis == 0 {
+                let net = (rows.iter()).flat_map(|&(x, y)| [[x, y, -1.0], [x, y, 1.0]]);
+                let net = Net::new(5, 2, net.collect()).unwrap();
+                (net, along.clone(), up.clone(), Point2::new(h, 0.0))
+            } else {
+                let net = [-1.0, 1.0].into_iter();
+                let net = net.flat_map(|z| rows.map(|(x, y)| [x, y, z]));
+                let net = Net::new(2, 5, net.collect()).unwrap();
+                (net, up.clone(), along.clone(), Point2::new(0.0, h))
+            };
+            let face = Surface::Nurbs(Arc::new(NurbsSurface::new(us, vs, net, None).unwrap()));
+            let len =
+                super::alone(|w| super::section_arc(&face, Vec3::ZERO, Vec3::Z, Vec3::ZERO, at, w))
+                    .unwrap_or_else(|| panic!("h 2^-{k}, axis {axis}: not read"));
+            assert!(
+                (len - want).abs() < 1e-9,
+                "h 2^-{k}, axis {axis}: {len} for {want}"
+            );
+        }
+    }
+}
+
 /// The line the section runs along may be a crease: a roof `z = x (1 - x) + slope |y|`, its slopes
 /// apart, cut along its ridge and leaned off it by a rounding and more, either way. The section's
 /// points are the ridge's, one curve read from either side, so its length is that of the parabola
