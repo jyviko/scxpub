@@ -161,7 +161,7 @@ pub(super) fn option_f(
     let mut budget = cx.budget();
     let plain = match ends {
         Some((c, long)) => {
-            Some(plain_rod(c, long, &mut budget, cx).map_err(|e| refused(e, tip, cx))?)
+            Some(plain_rod(c, long, a0 + a1, &mut budget, cx).map_err(|e| refused(e, tip, cx))?)
         }
         None => None,
     };
@@ -645,9 +645,12 @@ fn rod_ends(c: &Cylinder, at: Point3, axes: [Vec3; 2], s: f64) -> Option<[f64; 2
     Some([lo - s - r, hi + s + r])
 }
 
-/// The rod on `c` from `lo` to `hi` along its axis with nothing else on it, and its round side's
+/// The rod on `c` from `lo` to `hi` along its axis with nothing else on it, its seam on the side
+/// `far` points to, and its round side's
 /// surface. The bevels are made on it and then taken off the part ([`Slit::less`]), so a wall's
 /// plane that runs on through the rod's end, a hole or a step beside the slit meets none of them.
+/// The seam goes across the rod from the groove, where bevels that meet leave nothing of either:
+/// elsewhere it would cut each in two.
 ///
 /// # Errors
 ///
@@ -655,12 +658,13 @@ fn rod_ends(c: &Cylinder, at: Point3, axes: [Vec3; 2], s: f64) -> Option<[f64; 2
 fn plain_rod(
     c: &Cylinder,
     [lo, hi]: [f64; 2],
+    far: Vec3,
     budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<(Brep, Surface), GrooveTipError> {
     let defect = || GrooveTipError::Tool(MakeError::Defect(scx_make::Defect::PlaneFrame));
-    let (x, z) = (Vec3::from(c.frame().x()), Vec3::from(c.frame().z()));
-    let foot = Frame::new(c.frame().origin() + z * lo, z, x).ok_or_else(defect)?;
+    let z = Vec3::from(c.frame().z());
+    let foot = Frame::new(c.frame().origin() + z * lo, z, far).ok_or_else(defect)?;
     let long = Length::from_mm(hi - lo);
     let rod = cx
         .metered(budget, |cx| scx_make::cylinder(&foot, c.radius(), long, cx))
