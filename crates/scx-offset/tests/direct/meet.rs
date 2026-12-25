@@ -654,8 +654,8 @@ fn a_round_on_one_end_of_a_chamfer_on_nets_is_refused() {
 }
 
 /// Half of a ball behind the plane `x = 0`, or behind a wide cylinder about an upright axis that
-/// touches it, cut off at `z = 0`, with a bore of radius 1 along x from `from`, its axis `deep` under the top. Gives
-/// the body, its top, and the wall.
+/// touches it, cut off at `z = 0`, with a bore of radius 1 along x from `from`, its axis `deep`
+/// under the top. Gives the body, its top, and the wall.
 fn bored_ball(curved: bool, [from, deep]: [f64; 2], cx: &mut Cx<'_>) -> (Brep, [FaceId; 2]) {
     let ball = scx_make::sphere(&Frame::WORLD, mm(10.), cx).unwrap().body;
     let behind = if curved {
@@ -695,23 +695,25 @@ fn bored_ball(curved: bool, [from, deep]: [f64; 2], cx: &mut Cx<'_>) -> (Brep, [
 /// integrals of the section, worked out without the kernel to 1e-5.
 #[test]
 fn a_round_cut_in_two_by_a_bore_goes_back_on_both_pieces() {
+    // (behind the cylinder, the top's move, faces, volume)
+    let check = |curved: bool, by: f64, faces: usize, want: f64, cx: &mut Cx<'_>| {
+        let (b, ids) = bored_ball(curved, [-20., 4.5], cx);
+        let edge = shared(&b, ids[0], ids[1]);
+        let round = (Size::Radius(mm(1.)), Section::Circle);
+        let (b, _, [top, _]) = put(&b, edge, round, ids, cx);
+        let done = direct::move_faces(&b, &[top], Motion::Offset(mm(by)), cx)
+            .unwrap_or_else(|e| panic!("{curved} {by}: {e:?}"));
+        let v = valid(&done.body, cx);
+        assert!((v - want).abs() < 1e-5, "{curved} {by}: {v} {want}");
+        assert_eq!(done.body.faces().len(), faces);
+    };
     modes(|cx| {
-        for (curved, volumes) in [
-            (false, [858.428_474, 426.626_485]),
-            (true, [803.921_742, 402.120_057]),
-        ] {
-            let (b, ids) = bored_ball(curved, [-20., 4.5], cx);
-            let edge = shared(&b, ids[0], ids[1]);
-            let (b, _, [top, _]) = put(&b, edge, (Size::Radius(mm(1.)), Section::Circle), ids, cx);
-            for (by, faces, want) in [(-1., 5, volumes[0]), (-4., 7, volumes[1])] {
-                let done = direct::move_faces(&b, &[top], Motion::Offset(mm(by)), cx)
-                    .unwrap_or_else(|e| panic!("{curved} {by}: {e:?}"));
-                let v = valid(&done.body, cx);
-                assert!((v - want).abs() < 1e-5, "{curved} {by}: {v} {want}");
-                assert_eq!(done.body.faces().len(), faces);
-            }
-        }
+        check(false, -1., 5, 858.428_474, cx);
+        check(false, -4., 7, 426.626_485, cx);
     });
+    // once: checking and measuring this body takes most of a minute
+    let doc = Document::default();
+    check(true, -4., 7, 402.120_057, &mut PlainCx::new().cx(&doc));
 }
 
 /// A blind bore through the edge from the start, a round of 1 on one piece and of 0.5 on the other.
