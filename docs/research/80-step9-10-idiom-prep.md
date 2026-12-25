@@ -18637,7 +18637,7 @@ Two built answers move by 1.1e-5 of themselves, towards the truth: `15505-chamfe
 `slice_pin.txt`: points called inside turn outside at 558 places (#37454), 15 the other way, 3 fail. On the points whose side is certain the pin is wrong at 210, in 26 recipes, where it was at 589 in 37; scx is right at all.
 
 **Cases.** `sync-pin-cases` adds 13. The pin meets the case's own figure in the eleven fillet calls, 38242 within 1.5e-4 mm3.
-- scx builds nine: `booleans/37154-…`, `fillets/36165-…` (3), `36240-…` (2), `38397-…`, `shell/shell-three-quarter-disc-chamfered-rim`, `surfaces/stitch-half-turned-blunt-nose-…`, all at the figure but one. `36165-chamfer-an-upright-edge-beside-a-cylinder-seam`: the case takes the wall's foot at the chord 1 (8882.949627822, the pin's), scx at the arc 1 as ruled (Brett D59), 8882.951895107 by the case's own method.
+- scx builds nine: `booleans/37154-…`, `fillets/36165-…` (3), `36240-…` (2), `38397-…`, `shell/shell-three-quarter-disc-chamfered-rim`, `surfaces/stitch-half-turned-blunt-nose-…`, all at the figure but one. `36165-chamfer-an-upright-edge-beside-a-cylinder-seam`: the case takes the wall's foot at the chord 1 (8882.949627822, the pin's), scx at the arc 1 as ruled (Brett D59), 8882.951895107 by the case's own method. Under Sample the two `36240-…` calls are sampled (TraceMargin), at the same volumes.
 - scx refuses four: `18424-…-r0-3` (`blend_corner`), `36231-…` (`blend_too_large`), `3650-…-r2` (`blend_via_setback`), `38242-…` (`blend_unrolled`). The first two are PF8953's (#35081, #36232), the others PF8952's (#36569, #38319).
 - The full check of `38397-…` #6 takes 369 s: on the slow lists, PF2126.
 
