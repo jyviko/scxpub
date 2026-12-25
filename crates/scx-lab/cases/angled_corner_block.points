@@ -906,6 +906,7 @@ point side_round_1_65_cut_15_rim_round_1_33
   param cut round
   param cut_angle 24.094842552110705
   param cut_size 15.0
+  param flat none
   param hole round
   param hole_d 18.0
   param hole_pos 0.0
@@ -927,6 +928,7 @@ point side_round_1_65_cut_15_rim_round_1_33_nurbs
   param cut round
   param cut_angle 24.094842552110705
   param cut_size 15.0
+  param flat none
   param hole round
   param hole_d 18.0
   param hole_pos 0.0
@@ -949,6 +951,7 @@ point side_round_1_65_cut_15_rim_round_1_35
   param cut round
   param cut_angle 24.094842552110705
   param cut_size 15.0
+  param flat none
   param hole round
   param hole_d 18.0
   param hole_pos 0.0
@@ -970,6 +973,7 @@ point side_round_1_65_cut_15_rim_round_1_35_nurbs
   param cut round
   param cut_angle 24.094842552110705
   param cut_size 15.0
+  param flat none
   param hole round
   param hole_d 18.0
   param hole_pos 0.0
@@ -991,6 +995,7 @@ point top_round_with_cut
   param cut round
   param cut_angle 15.0
   param cut_size 3.0
+  param flat none
   param hole none
   param hole_d 2.0
   param hole_pos 25.0
@@ -1013,6 +1018,7 @@ point top_round_with_cut_nurbs
   param cut round
   param cut_angle 15.0
   param cut_size 3.0
+  param flat none
   param hole none
   param hole_d 2.0
   param hole_pos 25.0
@@ -1030,3 +1036,47 @@ point top_round_with_cut_nurbs
   twin scx PF8757 verdict right=analytic
   twin pin PF8757 patches,volume,shape right=analytic
   equivalence required the same solid, its faces and curves stored as NURBS
+
+point flat_ridge
+  note PF8849: both edges of the corner's 15 chamfer chamfered 15 again, meeting in a ridge.
+  mode sample
+  param corner chamfer
+  param corner_size 15.0
+  param cut none
+  param cut_angle 24.094842552110705
+  param cut_size 15.0
+  param flat ridge
+  param hole none
+  param hole_d 18.0
+  param hole_pos 25.0
+  param hole_size 1.0
+  param nurbs off
+  param side none
+  param side_size 2.0
+  param together no
+  param top none
+  param top_size 8.0
+  pin {"area":11197.707620355439,"edges":26,"faces":11,"outcome":"valid","rank":4,"vertices":17,"volume":59394.72985888138}
+  expect match
+
+point flat_ridge_nurbs
+  note NURBS twin of flat_ridge: PF8849: both edges of the corner's 15 chamfer chamfered 15 again, meeting in a ridge.
+  mode sample
+  param corner chamfer
+  param corner_size 15.0
+  param cut none
+  param cut_angle 24.094842552110705
+  param cut_size 15.0
+  param flat ridge
+  param hole none
+  param hole_d 18.0
+  param hole_pos 25.0
+  param hole_size 1.0
+  param nurbs on
+  param side none
+  param side_size 2.0
+  param together no
+  param top none
+  param top_size 8.0
+  pin {"area":11197.70781322708,"edges":26,"faces":11,"outcome":"valid","rank":4,"vertices":17,"volume":59394.729858881285}
+  expect match
