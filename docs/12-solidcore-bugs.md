@@ -2926,6 +2926,7 @@ Evidence: pin probe (ledger-surface-4, 303f928276); research 88 "ledger-surface-
 - Truth: the curve is a line reparametrised to stop at its start; its curvature is 0 everywhere and its radius unbounded, so no radius falls below the tolerance anywhere on it.
 - solidcore: `zero_speed_radius_stretch` reads the radius growth from `C'' x C'''`, which is 0 on a line, so it gives no stretch, and the sampled radius solution at the stopped end stands: test 14 fails there (a false positive).
 - scx (row `PF2421`, blend-rails-9 slice 1, ruling 12-09 radius): at a tangent zero-speed end the stretch does not clear, the radius is read by its limit along the curve (`ShapeCheck::limit_start`), `3 |A'|^3 / (w^2 |A' x A'''|)`; on a line `A' x A'''` is 0, so the limit is unbounded and the curve has no findings. `scx-check curve_shape::a_seam_s_coincident_start_poles_are_a_tangent_end` holds it (it asserted the Radius finding until then).
+- The same rule reads a curve that starts at rest and bends only by the rounding of its control points: a turn past `1e-12` of `|C''|^2` counts, whatever the degree and the place (solidcore d917cbe37f, read, not run). scx had it too until row `PF9038`; it now holds the turn to the rounding of the curve's own points and leaves the end open.
 - Evidence: scx-check's test, built on the same curve the pin's rule reads; the pin's `zero_speed_radius_stretch` read at the current pin.
 - Seen: current pin, by reading.
 

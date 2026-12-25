@@ -4463,6 +4463,58 @@ fn a_concave_nxn_corner_with_a_chamfered_k_on_a_curved_t_builds_g1() {
     }
 }
 
+/// Row `PF9038`: a step in a block with one round side, and a post on a wall, the edge into the
+/// corner chamfered wide and every other edge rounded 0.5. Where the corner's patch meets a
+/// round its edge starts at rest, and only the rounding of its control points bends it there:
+/// at these sizes by more than the pin's zero, which the full check called too sharp. Both bodies
+/// are sound, so nothing may be found; whether such a start is tight stays open (row `PF6654`).
+#[test]
+fn a_wide_chamfer_among_rounds_at_a_corner_has_no_edge_found_too_sharp() {
+    let block = bx([-5.0, -5.0, -5.0], [10.0, 10.0, 10.0]);
+    let round_side = op(
+        &block,
+        &cyl([-15.0, 0.0, -6.0], 20.0, 12.0),
+        BooleanOp::Intersect,
+    );
+    let step = minus(&round_side, &bx([0.0, 1.0, 0.0], [30.0, 6.0, 6.0]));
+    let post = op(
+        &bx([0.0, 1.0, 0.0], [5.0, 4.5, 4.5]),
+        &bx([5.0, -6.0, -7.0], [4.0, 18.0, 18.0]),
+        BooleanOp::Union,
+    );
+    for (at, b, wide) in [
+        ("step", &step, [1.8, 2.0, 2.15]),
+        ("post", &post, [2.0, 2.15, 2.3]),
+    ] {
+        let into = edge_at(b, [2.5, 1.0, 0.0]).ok().unwrap();
+        // every other edge but a closed face's own seam
+        let rest: Vec<EdgeId> = b
+            .edges()
+            .filter(|e| {
+                let faces: Vec<_> = e.uses().map(|u| u.face().id()).collect();
+                e.id() != into && !matches!(faces[..], [a, b] if a == b)
+            })
+            .map(|e| e.id())
+            .collect();
+        for d in wide {
+            let done = blend_body(
+                b,
+                &[round(&rest, 0.5), chamfer(&[into], d)],
+                &BlendOptions::default(),
+            )
+            .unwrap_or_else(|e| panic!("{at} {d}: {:?}", e.map(|e| format!("{e:?}"))));
+            for proofs in [Proofs::Prove, Proofs::Sample] {
+                let doc = Document::with_resolution(done.resolution());
+                let settings = Settings::new().with_proofs(proofs);
+                let (mut scratch, stop) = (Scratch::new(), Stop::new());
+                let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+                let full = scx_check::check(&done, &mut cx, scx_check::Scope::Full).unwrap();
+                assert!(full.list.is_empty(), "{at} {d} {proofs:?}: {:?}", full.list);
+            }
+        }
+    }
+}
+
 /// Row `PF2421`: the largest angle (radians) between the normals of the corner face of a
 /// concave N x N corner (the NURBS face of four edges whose ends all lie `near`) and of each
 /// neighbour, along each of its four edges from 1% to 99% of the edge: 0 where the face is G1
