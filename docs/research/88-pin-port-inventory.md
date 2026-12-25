@@ -161565,12 +161565,13 @@ as written, or at the net's own knots, for one span's. One test each, run on the
 - **Cause.** The section runs along a knot line of the net, the station's plane a rounding off it. The rate across the line has
   one sign, so `cover::stretch` asked for the one place the plane meets the line, and there is none to find.
 - **Cure.** The crossing is solved for first (`cover::Graph::crossing`). In the box that holds the section the plane's distance
-  has one rate's sign along the line, so the line's piece in the box brackets the one meeting there can be. The bracket is closed
-  by Newton's steps, halved where they leave it or are slow, to 1e-9 mm along the line, by the partial enclosed there. A step count
-  run out, or a sign that does not change, gives no crossing. One found past an end, no more than 1e-9 mm from it, is at that end.
-  Where none is found, an end of the stretch stands for it only if the section runs along the line: its velocity across over the
-  whole stretch, enclosed, is no more than 1e-9 mm (`cover::runs_along`). Else the stretch is halved, and at the shortest the
-  section does not read.
+  goes one way along the line, so the line's piece in the box brackets the one meeting there can be. Only a point surely on one side
+  of the plane, by its enclosure, shrinks the bracket; Newton's steps say where to ask. A bracket no longer in space than 1e-9 mm is
+  the crossing (`Met::At`). A longer one, where the points are not known well enough, is `Met::Near`, with how far off the crossing
+  may be along the chord; it is a cut only if the section runs along the line over that part: its velocity across, enclosed, times
+  the part is no more than 1e-9 mm (`cover::runs_along`). Else the stretch is halved, and at the shortest the section does not read.
+- **A distance of zero is not enough:** at 1536 mm from the origin a point 7.6e-6 mm from the crossing reads as on the plane (t2
+  1285W; `a_point_that_reads_as_on_the_plane_is_no_crossing_located`).
 - **Nearness to the plane is not enough** either: Newton along the line may go to and fro and stop 6.1e-11 mm off the plane,
   0.89 mm from the crossing (t2 1282Z; `a_crossing_is_located_along_its_line_or_not_given`).
 - **Nearness of an end is not enough,** in the parameter or in space. On a net whose parameters are 2^-35 wide a whole rib lies

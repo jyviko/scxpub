@@ -2690,7 +2690,9 @@ fn a_crossing_is_located_along_its_line_or_not_given() {
                 };
                 for (lo, hi) in [(-0.25, 1.25), (0.05, 1.01), (0.99, 1.49)] {
                     let what = format!("h 2^-{k}, axis {axis}, runs on {runs_on}, {lo} to {hi}");
-                    let (tau, at) = found(lo, hi).unwrap_or_else(|| panic!("{what}: none"));
+                    let Some(super::cover::Met::At(tau, at)) = found(lo, hi) else {
+                        panic!("{what}: {:?}", found(lo, hi));
+                    };
                     let (across, along) = if axis == 0 {
                         (at.x, at.y)
                     } else {
@@ -2701,6 +2703,75 @@ fn a_crossing_is_located_along_its_line_or_not_given() {
                     assert!((tau - r).abs() < 1e-9, "{what}: tau {tau}");
                 }
                 assert_eq!(found(-0.25, 0.9), None, "h 2^-{k}, axis {axis}");
+            }
+        }
+    }
+}
+
+/// t2 1285W: points known no better than the rounding of where they stand. The face is
+/// `(v, u, z + h (2 v - 1) + u (1 + e sign u))`, `h = 2^-28`, `e = 2^-16`, its section by the plane at
+/// `z` crosses `u = 0` at `v = 1/2`, 7.5e-9 off the line at each end. At `z = 1536` the line's point a
+/// first guess comes to, 7.6e-6 before that, reads as on the plane exactly. The crossing is then said
+/// to be near, not there, by as much as it may be off; at `z = 0` it is located. Both are read whole.
+#[test]
+fn a_point_that_reads_as_on_the_plane_is_no_crossing_located() {
+    use super::cover::{Cut, Graph, Met};
+    let (h, e) = (
+        scx_num::fmath::powi(2.0, -28),
+        scx_num::fmath::powi(2.0, -16),
+    );
+    let us = KnotVector::new(1, vec![-1.0, -1.0, 0.0, 1.0, 1.0]).unwrap();
+    let vs = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+    for z in [1536.0, -1536.0, 0.0] {
+        let at = |u: f64, v: f64| [v, u, z + h * (2.0 * v - 1.0) + u * (1.0 + e * u)];
+        for axis in [0, 1] {
+            for turned in [false, true] {
+                let what = format!("z {z}, axis {axis}, turned {turned}");
+                let (rows, cols) = ([-1.0, 0.0, 1.0], [0.0, 1.0]);
+                let by = |u: f64, v: f64| {
+                    if axis == 0 {
+                        Point2::new(u, v)
+                    } else {
+                        Point2::new(v, u)
+                    }
+                };
+                let face = if axis == 0 {
+                    let net = rows.iter().flat_map(|&u| cols.map(|v| at(u, v)));
+                    let net = Net::new(3, 2, net.collect()).unwrap();
+                    NurbsSurface::new(us.clone(), vs.clone(), net, None).unwrap()
+                } else {
+                    let net = cols.iter().flat_map(|&v| rows.map(|u| at(u, v)));
+                    let net = Net::new(2, 3, net.collect()).unwrap();
+                    NurbsSurface::new(vs.clone(), us.clone(), net, None).unwrap()
+                };
+                let face = Surface::Nurbs(Arc::new(face));
+                // the section's ends at `v = 0` and `v = 1`
+                let ends = [(h / (1.0 + e), 0.0), (-h / (1.0 - e), 1.0)];
+                let [from, to] = if turned { [ends[1], ends[0]] } else { ends };
+                let (start, foot) = (Vec3::new(from.1, from.0, z), by(to.0, to.1));
+                let plane = (Vec3::new(0.0, 0.0, z), Vec3::Z);
+                let g = Graph::new(&face, plane, start, foot).unwrap();
+                let cut = Cut::of(&face).unwrap();
+                let a = g.settled(foot, 1.0).unwrap();
+                let b = g.settled(by(from.0, from.1), 0.0).unwrap();
+                let (u, v) = (Ivl::new(-2.0 * h, 2.0 * h), Ivl::new(0.0, 1.0));
+                let held = if axis == 0 { [u, v] } else { [v, u] };
+                let met = super::alone(|w| g.crossing(&cut, (axis, 0.0), [&a, &b], held, w));
+                match met {
+                    Some(Met::At(tau, _)) => {
+                        assert!(z == 0.0, "{what}: {met:?}");
+                        assert!((tau - 0.5).abs() < 2e-9, "{what}: {met:?}");
+                    }
+                    Some(Met::Near(tau, _, part)) => {
+                        assert!(z != 0.0, "{what}: {met:?}");
+                        assert!((tau - 0.5).abs() <= part, "{what}: {met:?}");
+                    }
+                    None => panic!("{what}: none"),
+                }
+                let len =
+                    super::alone(|w| super::section_arc(&face, plane.0, plane.1, start, foot, w))
+                        .unwrap_or_else(|| panic!("{what}: not read"));
+                assert!((len - 1.0).abs() < 1e-9, "{what}: {len}");
             }
         }
     }
