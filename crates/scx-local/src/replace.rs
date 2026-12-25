@@ -152,6 +152,7 @@ mod circle_cut_tests;
 #[cfg(test)]
 mod closure_tests;
 mod continued;
+mod ends_short;
 mod flip;
 mod kept;
 mod nodes;
@@ -166,6 +167,8 @@ mod socket_corner;
 mod split;
 mod step;
 mod touch;
+use ends_short::OnRun;
+
 use crate::feet::Feet;
 use crate::loops::{
     BoxVerdict, Lobes, UvLoops, loops_apart, plane_held_loops, plane_loops, uv_boxes_apart,
@@ -2942,7 +2945,13 @@ enum Loose {
 
 /// A curve [`Work::vertex`] places a vertex on: its rank, the curve, the faces it lies on,
 /// the run of an unchanged edge of a curved face that stays, and an unchanged edge's record.
-type Candidate = (u8, Curve, Vec<FaceId>, Option<Extent1d>, Option<HeldEdge>);
+type Candidate = (
+    u8,
+    Curve,
+    Vec<FaceId>,
+    Option<(EdgeId, Extent1d)>,
+    Option<HeldEdge>,
+);
 
 /// An unchanged edge's run and its recorded accuracy, the reach within which every point of
 /// that run lies of each face the edge bounds.
@@ -5113,7 +5122,7 @@ impl Work<'_, '_> {
                                 .face(*f)
                                 .is_some_and(|x| !matches!(x.surface(), Surface::Plane(_)))
                     });
-                    let run = kept_curved.then_some(*interval);
+                    let run = kept_curved.then_some((id, *interval));
                     // A straight edge stored as a NURBS line is its line (same parameter),
                     // which runs on past its knots to a face moved past its end (#14412's
                     // cone seam, a recorded body's).
@@ -5225,7 +5234,11 @@ impl Work<'_, '_> {
                         old,
                         self.tol,
                     );
-                let run = run.as_ref().filter(|_| !across);
+                let run = match run.as_ref().filter(|_| !across) {
+                    Some((e, run)) if self.ends_short(*e, v, t, &s) => Some(OnRun::Never(run)),
+                    Some((_, run)) => Some(OnRun::First(run)),
+                    None => None,
+                };
                 let into = if across { &[] } else { ways.as_slice() };
                 match self.hit_contact(c, &s, (old, run), (&prefer, &touching, into), corners) {
                     Ok(Some((at, p, HitContact::Crossing))) => {
@@ -5554,7 +5567,7 @@ impl Work<'_, '_> {
     /// the surface there. Hits as
     /// near the first of `prefer` as each other too are told apart by the next. With `run`,
     /// the interval of an unchanged edge of a curved face that stays, hits on the run come
-    /// first: a surface that crosses the face's arc cuts the face back there (a plane turned
+    /// first, or where a plane moved off the edge's end ([`Self::ends_short`]) not at all: a surface that crosses the face's arc cuts the face back there (a plane turned
     /// into a round it was tangent to cuts the round's arc, not the circle past it, PF1430).
     /// With `touching`, two moved faces tangent at the vertex ([`Self::touching_at`]), a hit
     /// whose lead in nearness is less than how much farther it lies past those faces' own
@@ -5565,12 +5578,20 @@ impl Work<'_, '_> {
         &mut self,
         c: &Curve,
         s: &Surface,
-        (old, run): (Point3, Option<&Extent1d>),
+        (old, run): (Point3, Option<OnRun<'_>>),
         (prefer, touching, into): (&[Point3], &[FaceId], &[Vec3]),
         corners: &[Point3; 8],
     ) -> Result<Option<(f64, Point3, HitContact)>, LocalError> {
         let Some(mut hits) = self.crossings(c, s, old, corners)? else {
             return Ok(None);
+        };
+        let run = match run {
+            Some(OnRun::Never(run)) => {
+                hits.retain(|&(t, _, _)| !self.on_run(c, run, t));
+                None
+            }
+            Some(OnRun::First(run)) => Some(run),
+            None => None,
         };
         if !into.is_empty() && hits.len() > 1 {
             let faces = |p: Point3| into.iter().all(|&d| (p - old).dot(d) > self.tol);
@@ -7739,7 +7760,7 @@ mod reach_extent_tests {
     }
 
     /// The work of moving the faces `new` of `body` beside a shell's open face `open`.
-    fn beside_open<'a, 'b>(
+    pub(super) fn beside_open<'a, 'b>(
         body: &'a Brep,
         new: BTreeMap<FaceId, Surface>,
         open: FaceId,

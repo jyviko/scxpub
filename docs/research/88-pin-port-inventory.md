@@ -165044,3 +165044,29 @@ and `MadeFill` is gone. The pin has no such record.
 - **Result on nets:** rim chamfers off by 5e-5 and 2e-5 mm3 at 4 from the side, within the zone over the chamfer's area (the traced sheet, as on any net wall); the upright edge at its closed form. The side itself moves too (`move_faces`).
 - **Not covered:** the offset's meets (`scx_offset::meets`) continue a recognized net by `extend_by_side_margins`, without the stop.
 - **slow-downs:** the patches of the face and of each grown side per continued net of these kinds; a stopped side's 30 times. Not measured. **retries:** none. **sampled:** none. **splits:** none.
+## PF8710 as built (12-25): a coil's end moved out keeps every turn
+
+- **What was wrong.** Offset Face on a coil's end, moved outwards, took one whole turn off: coil
+  diameter 20, pitch 8, section 2 x 2, by 1: 1 turn 4.00677 for 255.33418, 3 turns 506.66159 for
+  757.98900, the body clean and nothing said. 0.6 of a turn was refused.
+- **Cause.** The replacement places an end of an unchanged edge at its crossing with the new surface,
+  and took one on the edge's own run before any past it (PF1430: a surface that cuts into the edge
+  cuts it back there). A coil's edge crosses the plane of its own end again in every turn. That one
+  is on the run, so it was taken where the plane had moved off the end and the edge has to run on.
+- **Cure.** `replace/ends_short.rs`: where a plane moves parallel to itself off the edge's end, by more
+  than the tolerance, no crossing on the run is that end. The edge's side is read from its direction at
+  the end; no retry.
+- **Parallel** means the same recorded normal, or its negative, number for number, and a move past the
+  rounding of the distance to the new plane's recorded point. Of a plane turned by 2^-47 a point
+  2^34 mm away stood on the other side of the end than the plane at the edge (review 1284I).
+- **Only there.** On a curved wall the nearest point to the old end does not tell which side the wall
+  went (review 1281W: a cylinder of radius 5 about (3, -4) put about (4, 4) cuts an edge along x at 1,
+  on the run), so it keeps the old order (`end_on_another_wall`). So do a plane turned, an edge that leaves
+  along the plane, and an inward shell that opens faces: its cavity's walls cut the opened faces' edges
+  back (`torus_shell`, the part opened at its bottom cap with its tangent chain).
+- **Not changed.** A wall that is no cylinder runs on straight from the end, not along the helix: a
+  thread's end out by 1 adds 2.4311, where the helix run on would add 2.4043, at a quarter turn as at
+  three. That is the pin's straight continuation too (one turn: 149.87654 in both). A round
+  wire's end moved out is refused at every length (`NoPoint`); from one turn on it was the same silent
+  loss (3.14689 for 200.53898). The pin builds it, straight on: 200.53368.
+- **Beside it.** `scx_local::move_faces` refuses a coil's end in either direction (PF8753).
