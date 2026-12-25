@@ -6,7 +6,7 @@
 
 use core::f64::consts::PI;
 
-use scx_boolean::{BooleanOp, boolean};
+use scx_boolean::{BooleanOp, Tool, boolean, split_faces};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, FaceId, FaceSide};
 use scx_local::{LocalError, LocalRefusal, Motion, MoveRefusal};
@@ -53,6 +53,30 @@ pub(crate) fn less(b: &Brep, tools: &[Brep]) -> Brep {
 
 pub(crate) fn with(b: &Brep, tools: &[Brep]) -> Brep {
     all(b, tools, BooleanOp::Union)
+}
+
+/// `b` with its faces in the plane through `on` across the axis `z` cut by the plane through `at` across `n`.
+pub(crate) fn split(b: &Brep, (on, z): ([f64; 3], Vec3), (at, n): ([f64; 3], Vec3)) -> Brep {
+    let point = |p: [f64; 3]| Point3::new(p[0], p[1], p[2]);
+    let flat = |f: &scx_brep::Face<'_>| {
+        let Surface::Plane(p) = f.surface() else {
+            return false;
+        };
+        let (o, w) = (p.frame().origin(), p.frame().z().as_vec());
+        w.dot(z).abs() > 1. - 1e-9 && (o - point(on)).dot(z).abs() < 1e-9
+    };
+    let faces: Vec<FaceId> = b.faces().filter(flat).map(|f| f.id()).collect();
+    let along = if n.x.abs() < 0.5 { Vec3::X } else { Vec3::Y };
+    let tool = Surface::Plane(scx_surface::Plane::new(
+        Frame::new(point(at), n, along).unwrap(),
+    ));
+    let made = run(Proofs::Prove, |cx| {
+        split_faces(b, &faces, &[Tool::Surface(&tool)], cx)
+    })
+    .unwrap()
+    .body;
+    assert!(made.faces().count() > b.faces().count(), "nothing was cut");
+    made
 }
 
 /// The block 40 x 30 x 60.

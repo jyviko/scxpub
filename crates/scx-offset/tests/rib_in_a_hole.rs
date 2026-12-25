@@ -8,7 +8,7 @@ use scx_brep::{Brep, Document};
 use scx_num::math::Affine;
 use scx_num::vector3d::{Point3, Vec3};
 
-use crate::past_an_end::{block, builds, less, moved, plate, refused, top, with};
+use crate::past_an_end::{block, builds, less, moved, plate, refused, split, top, with};
 
 /// The block 40 x 40 x 60 with a hole 16 x 16 from its top down to 40.
 fn holed() -> Brep {
@@ -93,6 +93,55 @@ fn a_block_on_the_wall_stays_unless_it_fills_it() {
         let b = with(&holed(), &[bar([12., 12. + wide], [12., 28.], z)]);
         moved(&b, 60., -15., 1600. * 45. - (256. - 16. * wide) * 5.);
         moved(&b, 60., -21., 1600. * 39.);
+    }
+}
+
+/// The hole's wall at x = 12 in two pieces of one plane, cut level at 55, on a slope and twice; a wall at
+/// its side cut too; and cut upright.
+fn walls_cut(b: &Brep) -> Vec<Brep> {
+    let wall = ([12.; 3], Vec3::X);
+    let level = |z: f64| ([12., 20., z], Vec3::Z);
+    let slope = ([12., 20., 55.], Vec3::new(0., 0.2, 1.));
+    let one = split(b, wall, level(55.));
+    vec![
+        split(&one, wall, level(52.)),
+        split(&one, ([12.; 3], Vec3::Y), level(54.)),
+        split(b, wall, slope),
+        split(b, wall, ([12., 20., 55.], Vec3::Y)),
+        one,
+    ]
+}
+
+/// A wall cut in its own plane is one wall: each body answers as it does uncut.
+#[test]
+fn a_wall_in_pieces_is_one_wall() {
+    let wide = bar([12., 18.], [12., 28.], [40., 50.]);
+    let block = with(&holed(), &[wide]);
+    let side = ([18.; 3], Vec3::X);
+    let own = split(&block, side, ([18., 20., 47.], Vec3::Z));
+    let top_cut = split(&block, ([50.; 3], Vec3::Z), ([15., 20., 50.], Vec3::Y));
+    let mut blocks = vec![block.clone(), own.clone(), top_cut];
+    blocks.extend(walls_cut(&block));
+    blocks.extend(walls_cut(&own));
+    for b in blocks {
+        moved(&b, 60., -15., 71200.);
+        moved(&b, 60., -21., 62400.);
+    }
+    let hung = with(&holed(), &[bar([12., 28.], [19., 21.], [45., 50.])]);
+    let own = split(&hung, ([19.; 3], Vec3::Y), ([20., 19., 47.], Vec3::Z));
+    let mut bars = vec![hung.clone(), own];
+    bars.extend(walls_cut(&hung));
+    for b in bars {
+        moved(&b, 60., -12., 1600. * 48. - 256. * 8. + 160.);
+        moved(&b, 60., -17., 68032.);
+        moved(&b, 60., -21., 62400.);
+    }
+    for b in walls_cut(&with(&hung, &[bar([12., 14.], [19.5, 20.5], [40., 45.])])) {
+        moved(&b, 60., -17., 68202.);
+        moved(&b, 60., -21., 62572.);
+    }
+    for b in walls_cut(&across()) {
+        stand(&b, &[(32., 50.)]);
     }
 }
 

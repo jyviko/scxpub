@@ -161578,6 +161578,9 @@ as written, or at the net's own knots, for one span's. One test each, run on the
   the walls some of it. From its underside on it goes along, and all that hangs with it: bar and strip beside it 75008 at
   48, 68032 at 43. Where a part of that would stay, a pin on the bar, the move is refused, `PassesEnd`; so is one past a
   leg that leans so far that no place has stock all the way down.
+- **A wall in pieces is one wall.** Both questions read the hole's walls from `Front::round`, which goes on across any
+  edge to a piece in the same plane that looks the same way, as a split leaves it, and across a level convex edge
+  to the wall under a bevel. A round hole's wall does not come here: the reading is for bodies of planes (PF8810).
 - **A block flush along a whole wall, from neighbour to neighbour, is a ledge:** the body is the same as a hole
   with a step in it, so there is one answer for both: 71200 for a block 6 x 16. A block 6 x 10, mid-wall or in a corner,
   stands: 71320.

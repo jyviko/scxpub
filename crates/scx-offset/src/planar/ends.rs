@@ -346,8 +346,9 @@ impl<'b> Front<'b> {
         Ok((turned || parts || !filled, walls))
     }
 
-    /// The faces `walls` round the gap and those that carry them on: across an edge that is level and
-    /// convex, as from a bevel to the wall under it.
+    /// The faces `walls` round the gap and those that carry them on: across any edge the other pieces of a
+    /// wall cut in its own plane, and across an edge that is level and convex, as from a bevel to the wall
+    /// under it. Every wall set [`Front::sides`] and [`Front::held`] read is made here.
     fn round(&self, walls: impl Iterator<Item = Face<'b>>) -> BTreeSet<FaceId> {
         let mut next: Vec<Face<'b>> = walls.collect();
         let mut all = BTreeSet::new();
@@ -355,20 +356,22 @@ impl<'b> Front<'b> {
             if f.id() == self.me.id || !all.insert(f.id()) {
                 continue;
             }
+            let Some(of) = self.ins.get(&f.id()) else {
+                continue;
+            };
             for u in f.uses() {
                 let [a, b] = [u.start(), u.end()].map(|v| self.height(v.point().to_vec()));
-                let convex = || {
-                    scx_bodyq::convex_mid(self.body, u.edge().id(), scx_num::math::EFF_ZERO_RAD)
-                        .is_ok_and(|c| c == Convexity::Convex)
+                let bevel = (a - b).abs() <= self.tol
+                    && scx_bodyq::convex_mid(self.body, u.edge().id(), scx_num::math::EFF_ZERO_RAD)
+                        .is_ok_and(|c| c == Convexity::Convex);
+                let on = |g: &Face<'b>| {
+                    self.ins.get(&g.id()).is_some_and(|g| {
+                        // They share an edge, so one way is one plane.
+                        let piece = (g.n - of.n).max_dimension() <= SAME_DIR;
+                        self.turn(g) != Turn::Tread && (piece || bevel)
+                    })
                 };
-                if (a - b).abs() <= self.tol && convex() {
-                    let wall = |g: &Face<'b>| {
-                        self.ins
-                            .get(&g.id())
-                            .is_some_and(|g| self.turn(g) != Turn::Tread)
-                    };
-                    next.extend(across(u).map(Loop::face).filter(wall));
-                }
+                next.extend(across(u).map(Loop::face).filter(on));
             }
         }
         all
