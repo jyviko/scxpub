@@ -232,7 +232,7 @@ fn merge_on<'a>(
     for (i, &b) in middle.iter().enumerate() {
         let k = number(i + 1);
         let ops = Operands { a: left.get(), b };
-        let drawn = crate::clearance::drawn_in(ops, doc, cx.promotes(), &mut budget, cx.stop)?;
+        let drawn = crate::clearance::drawn_in(ops, doc, cx.promotes(), budget, cx.stop)?;
         if let Some((body, changes)) = drawn.a {
             fold = Some(match fold {
                 Some(f) => f.then(changes, &body, |o| o),
@@ -294,7 +294,7 @@ fn merge_on<'a>(
         a: left.get(),
         b: tool.get(),
     };
-    let made = crate::clearance::drawn_in(ops, doc, cx.promotes(), &mut budget, cx.stop)?;
+    let made = crate::clearance::drawn_in(ops, doc, cx.promotes(), budget, cx.stop)?;
     let drawn = [made.a.is_some(), made.b.is_some()];
     if let Some((body, changes)) = made.a {
         match fold.take() {
