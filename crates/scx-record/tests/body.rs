@@ -599,13 +599,15 @@ fn a_removed_feature_keeps_the_debt_of_its_figure() {
         // Before the sides' flag, the empty list of contacts and the notes, two bytes each.
         let at = bytes.len() - 4 - 1 - 2 * notes.len() - 4 - 1;
         assert_eq!(bytes[at], 49);
-        // 18 was given out and never used.
+        // No debt was given 112. When one is, take a code here that none has.
+        let unknown = 112;
+        assert_eq!(Owed::from_record_code(unknown), None);
         let mut other = bytes.clone();
-        other[at] = 18;
+        other[at] = unknown;
         let e = dec(&other).unwrap_err();
         let cause = ReadCause::BadTag {
             record: "owed",
-            found: 18,
+            found: unknown,
         };
         assert_eq!((e.at, e.cause), (at, cause));
     }
