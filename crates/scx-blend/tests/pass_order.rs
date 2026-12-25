@@ -1013,14 +1013,37 @@ fn bowed_from(seam: Vec3) -> Brep {
 /// A block under `top`, a step cut into it up to its upright concave edge at the origin, and a
 /// pocket in the step's wall.
 fn stepped(top: &Brep) -> Brep {
-    let body = joined(
+    with_step(&joined(
         &bx([-10.0, -10.0, -5.0], [10.0, 10.0, 12.0]),
         top,
         BooleanOp::Intersect,
-    );
+    ))
+}
+
+/// The step of a [`stepped`] block in a whole cylinder, flat at `x` 10 beside the step and round
+/// behind it, so that its side keeps the seam, which runs along `y` at `x` and ends at the step.
+fn stepped_cylinder(x: f64) -> Brep {
+    let up = Vec3::new(x, 0.0, (20.0_f64 * 20.0 - x * x).sqrt()) * (1.0 / 20.0);
+    let flat = bx([10.0, -5.0, -40.0], [40.0, 40.0, 40.0]);
+    let body = with_step(&joined(&bowed_from(up), &flat, BooleanOp::Subtract));
+    let near = |v: f64, w: f64| (v - w).abs() < 1e-6;
+    let seams = (body.edges().map(scx_brep::Edge::id))
+        .filter(|&e| {
+            let at = ends(&body, e);
+            at.iter()
+                .any(|p| near(p[0], x) && near(p[1], 0.0) && p[2] > 7.0)
+                && at.iter().any(|p| near(p[0], x) && p[1] < -5.0)
+        })
+        .count();
+    assert_eq!(seams, 1, "the seam at {x} ends at the step");
+    body
+}
+
+/// The step up to its upright and the pocket of a [`stepped`] block, cut into `body`.
+fn with_step(body: &Brep) -> Brep {
     let step = bx([0.0, 0.0, 0.0], [30.0, 30.0, 30.0]);
     let pocket = bx([-4.0, 4.0, 0.0], [1.0, 6.0, 3.0]);
-    let body = joined(&body, &step, BooleanOp::Subtract);
+    let body = joined(body, &step, BooleanOp::Subtract);
     joined(&body, &pocket, BooleanOp::Subtract)
 }
 
@@ -1097,8 +1120,9 @@ fn a_round_wraps_a_concave_corner_under_a_bowed_top() {
 /// setback fill, 0.0532 over. On the bowed tops' NURBS twins `Prove` may refuse the trace of a rail
 /// that crosses a knot line, as it did with the fill.
 ///
-/// Two more bowed tops have their seam at the upright: ending at its top corner, and 0.3 beside it,
-/// so that one top edge begins with a link shorter than the upright's round reaches.
+/// On two more bodies the bowed top runs round a whole cylinder and keeps its seam ([`stepped_cylinder`]):
+/// ending at the upright's top corner, and 0.3 beside it, so that one top edge begins with a link
+/// shorter than the upright's round reaches.
 #[test]
 fn a_foot_corner_is_rolled_round_under_any_top() {
     // the block below a top through (0, 0, 10) that falls along `x` and `y`
@@ -1118,17 +1142,14 @@ fn a_foot_corner_is_rolled_round_under_any_top() {
     let feet = S * r * r * (9.0 + 3.0 - 2.0 * q) + FRAC_PI_2 * (S * q * r * r - M * r * r * r);
     // the upright's fill, on the floor's own height
     let truth = sharp + S * q * q * 5.0 + feet;
-    let (d, big): (f64, f64) = (0.3, 20.0);
-    let beside = Vec3::new(d, 0.0, (big * big - d * d).sqrt()) * (1.0 / big);
-    let tops = [
-        ("flat", flat, 2),
-        ("bowed", bowed_top(), 2),
-        ("sloping", slope, 2),
-        ("seam at the corner", bowed_from(Vec3::Z), 2),
-        ("seam beside the corner", bowed_from(beside), 3),
+    let bodies = [
+        ("flat", stepped(&flat), 2),
+        ("bowed", stepped(&bowed_top()), 2),
+        ("sloping", stepped(&slope), 2),
+        ("seam at the corner", stepped_cylinder(0.0), 2),
+        ("seam beside the corner", stepped_cylinder(0.3), 3),
     ];
-    for (what, top, caps) in tops {
-        let body = stepped(&top);
+    for (what, body, caps) in bodies {
         let twin = scx_bodyq::nurbs_twin(&body, &[]).unwrap().body;
         for (form, body) in [("planes", &body), ("nets", &twin)] {
             let [top, k, low] = step_edges(body, caps);
