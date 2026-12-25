@@ -50,9 +50,6 @@ doubt ramp_pinched_round r2
 doubt ramp_pinched_round r2_nurbs
 doubt ramp_pinched_round r6
 doubt ramp_pinched_round r6_nurbs
-doubt sphere_box edges_all_285_nurbs
-doubt sphere_box edges_all_seam_15_nurbs
-doubt sphere_box edges_all_seam_20_nurbs
 doubt torus_box_corner fold_16_25_r_1_25
 doubt torus_box_corner one_curve_0_75
 doubt torus_box_corner one_curve_1
@@ -297,6 +294,7 @@ scx post_cross_cut_seam chamfer_1_seam_180
 scx post_cross_cut_seam chamfer_1_seam_180_nurbs
 scx post_cross_cut_seam ring_seam_100
 scx post_cross_cut_seam ring_seam_101
+scx post_cross_cut_seam ring_seam_265_nurbs
 scx post_cross_cut_seam ring_seam_272_nurbs
 scx post_cross_cut_seam ring_seam_274_nurbs
 scx post_cross_cut_seam ring_seam_276_nurbs
@@ -308,6 +306,9 @@ scx post_cross_cut_seam ring_seam_86_nurbs
 scx post_cross_cut_seam ring_seam_87_nurbs
 scx post_cross_cut_seam ring_seam_88_nurbs
 scx post_cross_cut_seam ring_seam_91
+scx post_cross_cut_seam ring_seam_91_nurbs
+scx post_cross_cut_seam ring_seam_93_nurbs
+scx post_cross_cut_seam ring_seam_95_nurbs
 scx post_cross_cut_seam ring_seam_95_r1_45
 scx post_cross_cut_seam ring_seam_98
 scx post_cross_cut_seam seam_100
@@ -361,9 +362,12 @@ scx sphere_box chamfer_junction_nurbs
 scx sphere_box corner_nurbs
 scx sphere_box edges_all
 scx sphere_box edges_all_285
+scx sphere_box edges_all_285_nurbs
 scx sphere_box edges_all_nurbs
 scx sphere_box edges_all_seam_15
+scx sphere_box edges_all_seam_15_nurbs
 scx sphere_box edges_all_seam_20
+scx sphere_box edges_all_seam_20_nurbs
 scx sphere_box edges_all_seam_corner
 scx sphere_box edges_all_seam_corner_nurbs
 scx sphere_box edges_all_seam_in_setback_wd

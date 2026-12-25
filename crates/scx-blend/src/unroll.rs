@@ -43,6 +43,22 @@ fn exact_sum(x: f64, y: f64) -> Option<f64> {
 /// check reads too).
 pub(crate) use scx_nurbs_surface::closure::closed_exactly_axis as closed_axis;
 
+/// The most the unit normals on the two sides of a cut may be apart for one support to run on
+/// across it: the angle in radians up to which the offset takes an edge as smooth.
+const CUT_NORMALS: f64 = 1e-4;
+
+/// Whether the oriented tangent planes of `n` on the two sides of its cut across `axis`, where it
+/// closes ([`closed_axis`]), are shown to be one to [`CUT_NORMALS`] all along the cut
+/// ([`NurbsSurface::seam_normals_within`], the offset by 1 closing to that): a ball rolls on
+/// across it. The partials across the cut alone do not say it, as
+/// [`NurbsSurface::with_smooth_periods`] reads them: where they lean along the cut by far more
+/// than they leave it, they are near each other over a right angle between the normals. A cut
+/// that is not decided is not smooth here.
+pub(crate) fn one_plane_at_cut(n: &NurbsSurface<3>, axis: ParamAxis) -> bool {
+    n.seam_normals_within(axis, 1.0, 2.0 * CUT_NORMALS)
+        .unwrap_or(false)
+}
+
 /// Whole lengths moved per axis, with the lengths ([`scx_brep::pcurve::shifted`]'s `m` and
 /// `periods`).
 pub(crate) type Moves = ([f64; 2], [Option<f64>; 2]);
@@ -432,6 +448,7 @@ pub(crate) fn unrolled(n: &NurbsSurface<3>, axis: ParamAxis, l: f64) -> Option<N
 #[cfg(test)]
 mod tests {
     use super::*;
+    use scx_num::frame::{Frame, Sense};
     use scx_num::interval::round_up;
     use scx_nurbs::Approach;
 
@@ -482,6 +499,52 @@ mod tests {
                     let gap = (0..3).map(|i| (got[i] - at[i]).abs()).fold(0.0, f64::max);
                     assert!(gap < 1e-12, "u {u} copy {c}: {gap}");
                 }
+            }
+        }
+    }
+
+    /// A closed wall 50 high over one span of degree 5, its first leg leaning along the cut by
+    /// 10 for 0.0005 off it, its last leg `last`.
+    fn leaning(last: [f64; 3]) -> NurbsSurface<3> {
+        let u = KnotVector::new(5, [[0.0; 6], [1.0; 6]].concat()).unwrap();
+        let v = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let end = [0.0; 3];
+        let before = last.map(|x| 0.0 - x);
+        let rows = [
+            end,
+            [0.0005, 0.0, 10.0],
+            [2.0, 0.0, 0.0],
+            [0.0, -2.0, 0.0],
+            before,
+            end,
+        ];
+        let pts = rows
+            .iter()
+            .flat_map(|p| [0.0, 50.0].map(|z| [p[0], p[1], p[2] + z]))
+            .collect();
+        NurbsSurface::new(u, v, Net::new(6, 2, pts).unwrap(), None).unwrap()
+    }
+
+    /// Row `PF7311`: the legs of the two sides are within 1e-4 of each other's length, and the
+    /// normals at a right angle: a crease, whichever parameter closes. The same wall with its
+    /// last leg as its first is smooth, and so is a ball's image, whose cut ends at its poles.
+    #[test]
+    fn a_crease_whose_legs_lean_along_the_cut_is_not_one_plane() {
+        let ten = scx_num::units::Length::from_mm(10.0);
+        let ball = scx_surface::Sphere::new(Frame::WORLD, ten, Sense::Forward).unwrap();
+        let over = scx_num::extent2d::Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
+        let ball = ball.to_nurbs(&over).unwrap();
+        for (n, smooth) in [
+            (leaning([0.0, 0.0005, 10.0]), false),
+            (leaning([0.0005, 0.0, 10.0]), true),
+            (ball, true),
+        ] {
+            for n in [n.swapped(), n] {
+                let (axis, _) = closed_axis(&n).unwrap();
+                assert_eq!(one_plane_at_cut(&n, axis), smooth, "{axis:?}");
+                // what the partials alone say
+                let said = std::sync::Arc::new(n).with_smooth_periods();
+                assert!(said.period(axis).is_some(), "{axis:?}");
             }
         }
     }
