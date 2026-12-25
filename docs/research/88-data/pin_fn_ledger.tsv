@@ -45919,7 +45919,7 @@ solidcore::boolean::wall_strips::lens_boundary_hull	solidcore-kernel	boolean/wal
 solidcore::curve::from_parameters::line_record_interval	solidcore-kernel	curve/from_parameters.rs	488	11	curve	unmapped			PI-ledger	new at pin d917cbe37f (repin-c31)
 solidcore::curve::from_parameters::RecordParameters::of	solidcore-kernel	curve/from_parameters.rs	521	13	curve	unmapped			PI-ledger	new at pin d917cbe37f (repin-c31)
 solidcore::curve::from_parameters::RecordParameters::kernel	solidcore-kernel	curve/from_parameters.rs	543	6	curve	unmapped			PI-ledger	new at pin d917cbe37f (repin-c31)
-solidcore::curve::line::Line::read_over	solidcore-kernel	curve/line.rs	2473	15	curve	unmapped			PI-ledger	new at pin d917cbe37f (repin-c31)
+solidcore::curve::line::Line::read_over	solidcore-kernel	curve/line.rs	2473	15	curve	not-needed			PI-ledger	PF8061 (12-25): an edge's curve here carries its own interval and its pcurves are read by nearest point: moving an end shares no parameters
 solidcore::eval::curve::CurveEval::derivatives	solidcore-kernel	eval/curve.rs	235	42	curve	unmapped			PI-ledger	new at pin d917cbe37f (repin-c31)
 solidcore::eval::pcurve::on_edge_interval	solidcore-kernel	eval/pcurve.rs	1274	4	brep	unmapped			PI-ledger	new at pin d917cbe37f (repin-c31)
 solidcore::eval::pcurve::widest_gap	solidcore-kernel	eval/pcurve.rs	1283	18	brep	unmapped			PI-ledger	new at pin d917cbe37f (repin-c31)
@@ -46306,17 +46306,17 @@ solidcore::offset::offset_executive::p1::domain_without_sliver_ends	solidcore-of
 solidcore::offset::offset_executive::p1::sliver_free_domain	solidcore-offset	offset/offset_executive/p1.rs	5987	25	offset	unmapped			PI-ledger	new at pin d917cbe37f (repin-c31)
 solidcore::offset::offset_executive::p1::without_sliver_ends	solidcore-offset	offset/offset_executive/p1.rs	6016	40	offset	unmapped			PI-ledger	new at pin d917cbe37f (repin-c31)
 solidcore::offset::offset_executive::p2::shell_cutting_again	solidcore-offset	offset/offset_executive/p2.rs	5681	49	offset	unmapped			PI-ledger	new at pin d917cbe37f (repin-c31)
-solidcore::offset::offset_faces::identify_round	solidcore-offset	offset/offset_faces.rs	603	12	offset	unmapped			PI-ledger	new at pin d917cbe37f (repin-c31)
-solidcore::offset::offset_faces::trimmed_round	solidcore-offset	offset/offset_faces.rs	621	16	offset	unmapped			PI-ledger	new at pin d917cbe37f (repin-c31)
-solidcore::offset::offset_faces::trimmed_fillet	solidcore-offset	offset/offset_faces.rs	651	28	offset	unmapped			PI-ledger	new at pin d917cbe37f (repin-c31)
-solidcore::offset::offset_faces::round_across_seam	solidcore-offset	offset/offset_faces.rs	689	30	offset	unmapped			PI-ledger	new at pin d917cbe37f (repin-c31)
-solidcore::offset::offset_faces::stands_out	solidcore-offset	offset/offset_faces.rs	723	15	offset	unmapped			PI-ledger	new at pin d917cbe37f (repin-c31)
-solidcore::offset::offset_faces::small_end_of_cut_link	solidcore-offset	offset/offset_faces.rs	748	54	offset	unmapped			PI-ledger	new at pin d917cbe37f (repin-c31)
-solidcore::offset::offset_faces::OffsetFacesExecutive::trimmed_beside	solidcore-offset	offset/offset_faces.rs	1038	28	offset	unmapped			PI-ledger	new at pin d917cbe37f (repin-c31)
-solidcore::offset::offset_faces::inner_outlines	solidcore-offset	offset/offset_faces.rs	3077	8	offset	unmapped			PI-ledger	new at pin d917cbe37f (repin-c31)
-solidcore::offset::offset_faces::OffsetFacesExecutive::offset_faces_or_leave_rounds	solidcore-offset	offset/offset_faces.rs	5603	47	offset	unmapped			PI-ledger	new at pin d917cbe37f (repin-c31)
-solidcore::offset::offset_geometry_creation::OffsetGeometryCreation::own_uv_trim_cut_to	solidcore-offset	offset/offset_geometry_creation.rs	11725	46	offset	unmapped			PI-ledger	new at pin d917cbe37f (repin-c31)
-solidcore::offset::wall_room::bulge_box	solidcore-offset	offset/wall_room.rs	139	9	offset	unmapped			PI-ledger	new at pin d917cbe37f (repin-c31)
+solidcore::offset::offset_faces::identify_round	solidcore-offset	offset/offset_faces.rs	603	12	offset	replaced	scx_offset::blends::analytic		PI-ledger	PF8061 (12-25): a cylinder here has no patch of its own: a round is told by its trim only
+solidcore::offset::offset_faces::trimmed_round	solidcore-offset	offset/offset_faces.rs	621	16	offset	replaced	scx_offset::blends::analytic		PI-ledger	PF8061 (12-25): as identify_round
+solidcore::offset::offset_faces::trimmed_fillet	solidcore-offset	offset/offset_faces.rs	651	28	offset	replaced	scx_offset::blends::analytic		PI-ledger	PF8061 (12-25): as identify_round
+solidcore::offset::offset_faces::round_across_seam	solidcore-offset	offset/offset_faces.rs	689	30	offset	replaced	scx_offset::blends::analytic		PI-ledger	PF8061 (12-25): no step of its own is needed: the lug test turns the cylinder's seam to four places, once onto the tip
+solidcore::offset::offset_faces::stands_out	solidcore-offset	offset/offset_faces.rs	723	15	offset	replaced	scx_offset::blends::cut_rounds		PI-ledger	PF8061 (12-25): convex cylinders only; a cone round is not cut
+solidcore::offset::offset_faces::small_end_of_cut_link	solidcore-offset	offset/offset_faces.rs	748	54	offset	ported	scx_offset::blends::link::larger_end		PI-ledger	PF8061 (12-25): whole
+solidcore::offset::offset_faces::OffsetFacesExecutive::trimmed_beside	solidcore-offset	offset/offset_faces.rs	1038	28	offset	replaced	scx_offset::blends::cut_rounds		PI-ledger	PF8061 (12-25): which rounds can stay is read off the body once, not noted while they are met
+solidcore::offset::offset_faces::inner_outlines	solidcore-offset	offset/offset_faces.rs	3077	8	offset	ported	scx_offset::blends::inner_loops		PI-ledger	PF8061 (12-25): whole
+solidcore::offset::offset_faces::OffsetFacesExecutive::offset_faces_or_leave_rounds	solidcore-offset	offset/offset_faces.rs	5603	47	offset	ported	scx_offset::blends::with_blends		PI-ledger	PF8061 (12-25): the second try (Owed::PinRetry): after GapDoesNotClose only, or where it keeps a hole the first lost
+solidcore::offset::offset_geometry_creation::OffsetGeometryCreation::own_uv_trim_cut_to	solidcore-offset	offset/offset_geometry_creation.rs	11725	46	offset	not-needed			PI-ledger	PF8061 (12-25): a rolling ball's face is a surface of its own here, no net a dropped trim must be certified on
+solidcore::offset::wall_room::bulge_box	solidcore-offset	offset/wall_room.rs	139	9	offset	not-needed			PI-ledger	PF8061 (12-25): a face's box here is its whole surface's over its trim (scx_surface::Surface::box_over, certified), so a bulge is in it
 solidcore::offset::wall_room::wall_kept	solidcore-offset	offset/wall_room.rs	793	58	offset	unmapped			PI-ledger	new at pin d917cbe37f (repin-c31)
 solidcore::offset::wall_room::edge_points	solidcore-offset	offset/wall_room.rs	853	13	offset	unmapped			PI-ledger	new at pin d917cbe37f (repin-c31)
 solidcore::sweep::loft_rails::centerline::turn_between	solidcore-sweep	sweep/loft_rails/centerline.rs	166	4	make	unmapped			PI-ledger	new at pin d917cbe37f (repin-c31)
