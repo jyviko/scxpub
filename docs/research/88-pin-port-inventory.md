@@ -161586,3 +161586,31 @@ Replaces two lines of slice 2 above: "refused by name (`EdgeVanishes`) at 4 and 
   up, 5e-7 half a zone past the end, as far as a finished body lets a face run on with no bound recorded).
 
 sampled: none new; on nets the meets of walls and floor owe what they owed (`MarchCert`, `GateLiftSampled`) under Sample, nothing under Prove. retries: none. slow-downs: each flat net beside a moved face has its control points read once or more per offset; not measured.
+## PF8767 as built (2026-12-25)
+
+A blend face keeps its definition in the lengths it was made in and a placement beside it. A length read from
+`BlendSurface::base` is a length of the face only times `BlendSurface::scale`, and the face's normal points to the ball's
+centre or away from it whatever the definition's sides say, since a mirror or a parameter run back turns it
+(`scx_offset::surface::towards_centre`). `None` from `scale` (a map that is no similarity): no ball's round any more, an
+ordinary face.
+
+Readers of a stored blend's size or supports:
+
+| reader | under a scale | now |
+|---|---|---|
+| `blends::exact_radius`, `round_radius` | wrong radius | `k r - t d` |
+| `blends::picked` | wrong radius | `k r + t d` |
+| `blends::stored` (radius, chord width, equal chamfer), and through it `in_place`, `read_nets`, `turn::mixed::round` | base size handed on | scaled |
+| `blends::law_round`, `law_stations_kept` | base law less the wall, base spine | law scaled, spine placed |
+| `blends::supports_of` | supports placed for a translation only | for every similarity |
+| `scx_local::blend::stored` (`FilletChain::circles`) | base radius | scaled; `None` under no similarity |
+| `scx_check::cross::corner::vanishing_reach` | base radius, sizes a march only | scaled |
+| `scx_lab::run::smooth::ball` | base radius | scaled |
+| `scx_offset::drop` | base radius | PF7689 |
+| `scx_check::cross::corner` run march | supports as made: proves less, never more | as before |
+| `surface::identity`, `mixed::same_roll`, `scx_boolean::tangent_ball`, `turn` (scx-blend) | decline a scale | as before |
+| `groove_ring::rounded`, `chain::rolled_along`, `BlendSurface::kept`, `definition_jet`, `scx_mass`, `scx_record`, `moved_round` | place it, or read the placed net | as before |
+| `FilletChain::definitions` | stated to be in the base frame; no caller but tests | as before |
+
+A mirrored cone's face could not be moved at all: `replace::placed_within` read the height of a vertex along the frame's
+`z` and compared it with the domain of `v`, which runs in the cone's sense (`ConePastApex`).
