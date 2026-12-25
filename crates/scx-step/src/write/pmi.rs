@@ -1,9 +1,11 @@
 // Written for solidcorex (docs/research/100-step-pmi.md). Ported from SolidCraft's
 // `kernel-solidcore` `step_out/pmi.rs` (`write_pmi`), written into the export's own section
 // in place of a re-parse of its text. Apache-2.0.
-//! One part's semantic PMI ([`crate::pmi`]), written after its representations: every record
-//! the file's edition holds ([`records`]) as given, or the whole write refused.
+//! One part's semantic PMI ([`crate::pmi`]), written after its representations: the records that
+//! go into the file, as given. [`records`] says which these are before the file is begun, by what
+//! [`check`] and the file's edition say of each, so what is below writes records that passed.
 
+mod check;
 mod records;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -13,6 +15,7 @@ use scx_brep::{Brep, EdgeId, FaceId, VertexId};
 use scx_mass::{MassError, RelAccuracy, edge_length, face_area};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Owed;
+use scx_num::frame::Frame;
 use scx_p21::Writer;
 use scx_p21::exchange::{Instance, Param, Record as P21Record};
 use scx_surface::Surface;
@@ -22,11 +25,12 @@ use super::topology::Named;
 use super::{WriteError, geometry, p42, r, refs, s};
 use crate::pmi::counts::Count;
 use crate::pmi::{
-    Compartment, Datum, DatumRef, Dimension, Item, Limits, Material, Measured, On, Qualifier,
-    Record, Standard, Target, TargetKind, TargetShape, Tolerance, Zone,
+    Compartment, Datum, DatumRef, Dimension, Item, Limits, Material, Measured, On, Record,
+    Standard, Target, TargetKind, TargetShape, Tolerance, Zone,
 };
 
-pub(crate) use records::{First, Held, Records, first, held, needs};
+pub(crate) use check::check;
+pub(crate) use records::{First, Held, Records, first, needs};
 
 /// What one body of the part wrote.
 pub(crate) struct BodyOut<'a> {
@@ -51,6 +55,54 @@ pub(crate) struct Anchors<'a> {
     pub solid_rep: Option<u64>,
     pub sheet_rep: Option<u64>,
     pub bodies: &'a [BodyOut<'a>],
+}
+
+impl Anchors<'_> {
+    /// The written entities of `on` with their representations.
+    fn entities(&self, on: On) -> Result<Vec<(u64, u64)>, PmiCause> {
+        let not = || PmiCause::NotWritten { item: on };
+        let b = self.bodies.get(on.body).ok_or_else(not)?;
+        let ids: Vec<u64> = match on.item {
+            Item::Face(f) => b.faces.iter().filter(|x| x.0 == f).map(|x| x.1).collect(),
+            Item::Edge(e) => b.edges.iter().filter(|x| x.0 == e).map(|x| x.1).collect(),
+            Item::Vertex(v) => b
+                .vertices
+                .iter()
+                .filter(|x| x.0 == v)
+                .map(|x| x.1)
+                .collect(),
+            Item::Centre(_) => return Err(PmiCause::CentreNotAlone),
+        };
+        let mut out = Vec::with_capacity(ids.len());
+        for id in ids {
+            let sheet = b.sheets_from.is_some_and(|f| id >= f);
+            let rep = if sheet {
+                self.sheet_rep
+            } else {
+                self.solid_rep
+            };
+            out.push((rep.ok_or_else(not)?, id));
+        }
+        if out.is_empty() {
+            return Err(not());
+        }
+        Ok(out)
+    }
+
+    /// The frame of the written cylinder face `face` and the representation that holds it.
+    fn cylinder(&self, body: usize, face: FaceId) -> Result<(Frame, u64), PmiCause> {
+        let on = On {
+            body,
+            item: Item::Face(face),
+        };
+        let not = || PmiCause::NotWritten { item: on };
+        let b = self.bodies.get(body).ok_or_else(not)?;
+        let Some(Surface::Cylinder(c)) = b.brep.face(face).map(scx_brep::Face::surface) else {
+            return Err(PmiCause::NotACylinder { item: on });
+        };
+        let rep = self.entities(on)?.first().map(|e| e.0).ok_or_else(not)?;
+        Ok((*c.frame(), rep))
+    }
 }
 
 type Fail = (Record, PmiCause);
@@ -83,8 +135,6 @@ struct Out<'w, 'a, 'm> {
     at: &'a Anchors<'a>,
     datums: BTreeMap<String, u64>,
     systems: BTreeMap<String, u64>,
-    /// The (datum letters, number) of each datum target written.
-    targets: BTreeSet<(String, String)>,
     /// With validation properties: how to measure what each element affects.
     measure: Option<Measure<'m>>,
     done: Written,
@@ -103,27 +153,26 @@ fn logical(b: bool) -> Param {
 }
 
 /// Writes `records` for the part `at` names, with their validation properties if `validation`
-/// is given. Refused with the first record that does not write.
+/// is given.
 pub(crate) fn write(
     w: &mut Writer,
     at: &Anchors<'_>,
     records: &Records<'_>,
     validation: Option<Measure<'_>>,
 ) -> Result<Written, WriteError> {
+    let fail = |(record, cause): Fail| WriteError::Pmi {
+        part: at.part,
+        record,
+        cause,
+    };
     let counts = validation.is_some();
     let mut out = Out {
         w,
         at,
         datums: BTreeMap::new(),
         systems: BTreeMap::new(),
-        targets: BTreeSet::new(),
         measure: validation,
         done: Written::default(),
-    };
-    let fail = |(record, cause): Fail| WriteError::Pmi {
-        part: at.part,
-        record,
-        cause,
     };
     for &(k, d) in &records.datums {
         out.datum(k, d).map_err(|e| e.into_write(fail))?;
@@ -223,47 +272,13 @@ impl Out<'_, '_, '_> {
         vec![s(name), Param::Unset, r(self.at.pds), logical(definitional)]
     }
 
-    /// The written entities of `on` with their representations.
-    fn entities(&self, on: On) -> Result<Vec<(u64, u64)>, PmiCause> {
-        let not = || PmiCause::NotWritten { item: on };
-        let b = self.at.bodies.get(on.body).ok_or_else(not)?;
-        let ids: Vec<u64> = match on.item {
-            Item::Face(f) => b.faces.iter().filter(|x| x.0 == f).map(|x| x.1).collect(),
-            Item::Edge(e) => b.edges.iter().filter(|x| x.0 == e).map(|x| x.1).collect(),
-            Item::Vertex(v) => b
-                .vertices
-                .iter()
-                .filter(|x| x.0 == v)
-                .map(|x| x.1)
-                .collect(),
-            Item::Centre(_) => return Err(PmiCause::CentreNotAlone),
-        };
-        let mut out = Vec::with_capacity(ids.len());
-        for id in ids {
-            let sheet = b.sheets_from.is_some_and(|f| id >= f);
-            let rep = if sheet {
-                self.at.sheet_rep
-            } else {
-                self.at.solid_rep
-            };
-            out.push((rep.ok_or_else(not)?, id));
-        }
-        if out.is_empty() {
-            return Err(not());
-        }
-        Ok(out)
-    }
-
     /// The usages naming `items` as the aspect's: per representation, one
     /// `GEOMETRIC_ITEM_SPECIFIC_USAGE` of one item or an `ITEM_IDENTIFIED_REPRESENTATION_USAGE`
     /// of the set.
     fn usages(&mut self, rec: Record, aspect: u64, items: &[On]) -> R<()> {
-        if items.is_empty() {
-            return Err(E::Pmi((rec, PmiCause::NoItems)));
-        }
         let mut by_rep: BTreeMap<u64, Vec<u64>> = BTreeMap::new();
         for on in items {
-            for (rep, id) in self.entities(*on).map_err(|c| E::Pmi((rec, c)))? {
+            for (rep, id) in self.at.entities(*on).map_err(|c| E::Pmi((rec, c)))? {
                 let v = by_rep.entry(rep).or_default();
                 if !v.contains(&id) {
                     v.push(id);
@@ -300,15 +315,7 @@ impl Out<'_, '_, '_> {
     }
 
     /// The `DATUM` of `letters` established by `feature`.
-    fn datum_of(&mut self, rec: Record, letters: &str, feature: u64) -> R<u64> {
-        if letters.is_empty() || self.datums.contains_key(letters) {
-            return Err(E::Pmi((
-                rec,
-                PmiCause::Letters {
-                    letters: letters.to_owned(),
-                },
-            )));
-        }
+    fn datum_of(&mut self, letters: &str, feature: u64) -> R<u64> {
         let mut p = self.four("", false);
         p.push(s(letters));
         let datum = self.add("DATUM", p)?;
@@ -319,18 +326,10 @@ impl Out<'_, '_, '_> {
 
     fn datum(&mut self, k: usize, d: &Datum<On>) -> R<()> {
         let rec = Record::Datum(k);
-        if d.letters.is_empty() || self.datums.contains_key(&d.letters) {
-            return Err(E::Pmi((
-                rec,
-                PmiCause::Letters {
-                    letters: d.letters.clone(),
-                },
-            )));
-        }
         let p = self.four("", true);
         let feature = self.add("DATUM_FEATURE", p)?;
         self.usages(rec, feature, &d.items)?;
-        let datum = self.datum_of(rec, &d.letters, feature)?;
+        let datum = self.datum_of(&d.letters, feature)?;
         self.element(rec, datum, &d.items, None)
     }
 
@@ -360,20 +359,7 @@ impl Out<'_, '_, '_> {
             body,
             item: Item::Face(face),
         };
-        let b = self
-            .at
-            .bodies
-            .get(body)
-            .ok_or(E::Pmi((rec, PmiCause::NotWritten { item: on })))?;
-        let Some(Surface::Cylinder(c)) = b.brep.face(face).map(scx_brep::Face::surface) else {
-            return Err(E::Pmi((rec, PmiCause::NotACylinder { item: on })));
-        };
-        let axis = *c.frame();
-        let shape = self
-            .entities(on)
-            .ok()
-            .and_then(|e| e.first().map(|x| x.0))
-            .ok_or(E::Pmi((rec, PmiCause::NotWritten { item: on })))?;
+        let (axis, shape) = self.at.cylinder(body, face).map_err(|c| E::Pmi((rec, c)))?;
         let source = self.aspect(rec, &[on])?;
         let p = self.four("", false);
         let centre = self.add("CENTRE_OF_SYMMETRY", p)?;
@@ -423,38 +409,7 @@ impl Out<'_, '_, '_> {
 
     fn dimension(&mut self, k: usize, d: &Dimension<On>) -> R<()> {
         let rec = Record::Dimension(k);
-        let no = |c: PmiCause| E::Pmi((rec, c));
         let angle = matches!(d.measured, Measured::Angle { .. });
-        if angle {
-            if !(d.value.is_finite() && d.value > 0.0 && d.value < core::f64::consts::TAU) {
-                return Err(no(PmiCause::NotAnAngle { value: d.value }));
-            }
-        } else if !(d.value.is_finite() && d.value > 0.0) {
-            return Err(no(PmiCause::NotALength { value: d.value }));
-        }
-        match (&d.limits, d.qualifier) {
-            (Some(_), Some(Qualifier::Theoretical)) => {
-                return Err(no(PmiCause::TheoreticalToleranced));
-            }
-            (Some(Limits::Deviations { upper, lower }), _)
-                if !(upper.is_finite() && lower.is_finite() && upper > lower) =>
-            {
-                return Err(no(PmiCause::Deviations {
-                    upper: *upper,
-                    lower: *lower,
-                }));
-            }
-            (Some(Limits::Fit { .. }), _) if angle => return Err(no(PmiCause::FitOnAngle)),
-            (Some(Limits::Fit { deviation, grade }), _) if !fit_class(deviation, grade) => {
-                return Err(no(PmiCause::NotAFit {
-                    class: format!("{deviation}{grade}"),
-                }));
-            }
-            _ => {}
-        }
-        if d.datum.is_some() && !matches!(d.measured, Measured::Size { .. }) {
-            return Err(no(PmiCause::DatumNotOnASize));
-        }
         let dimension = match &d.measured {
             Measured::Size { size, items } => match &d.datum {
                 None => {
@@ -470,15 +425,12 @@ impl Out<'_, '_, '_> {
                     let feature = self.add("DIMENSIONAL_SIZE_WITH_DATUM_FEATURE", p)?;
                     debug_assert_eq!(feature, me);
                     self.usages(rec, feature, items)?;
-                    let datum = self.datum_of(rec, letters, feature)?;
+                    let datum = self.datum_of(letters, feature)?;
                     self.element(rec, datum, items, None)?;
                     feature
                 }
             },
             Measured::Pattern { size, features } => {
-                if features.len() < 2 {
-                    return Err(no(PmiCause::PatternTooSmall));
-                }
                 let p = vec![
                     s(""),
                     s("pattern of features"),
@@ -681,16 +633,6 @@ impl Out<'_, '_, '_> {
     /// The datum system of `refs`, shared with an equal one written before: named by its
     /// references, as a system's name and shape are unique (UR1).
     fn system(&mut self, rec: Record, refs_: &[Compartment]) -> R<u64> {
-        let no = |c: PmiCause| E::Pmi((rec, c));
-        for c in refs_ {
-            let repeats =
-                c.0.iter()
-                    .enumerate()
-                    .any(|(k, d)| c.0.iter().skip(k + 1).any(|e| e.letters == d.letters));
-            if c.0.is_empty() || repeats {
-                return Err(no(PmiCause::Compartment));
-            }
-        }
         let name = refs_
             .iter()
             .map(|c| {
@@ -759,12 +701,6 @@ impl Out<'_, '_, '_> {
                 letters: t.datum.clone(),
             })
         })?;
-        if t.id.is_empty() || !self.targets.insert((t.datum.clone(), t.id.clone())) {
-            return Err(no(PmiCause::TargetId {
-                datum: t.datum.clone(),
-                id: t.id.clone(),
-            }));
-        }
         let sizes = match *shape {
             TargetShape::Point => vec![],
             TargetShape::Line { length } => vec![("target length", length)],
@@ -775,16 +711,6 @@ impl Out<'_, '_, '_> {
                 vec![("target length", length), ("target width", width)]
             }
         };
-        for &(_, v) in &sizes {
-            if !(v.is_finite() && v > 0.0) {
-                return Err(no(PmiCause::NotALength { value: v }));
-            }
-        }
-        if let Some(d) = movable
-            && !(d.iter().all(|v| v.is_finite()) && d.iter().any(|v| *v != 0.0))
-        {
-            return Err(no(PmiCause::TargetMovable));
-        }
         let aspect = self.add(
             "PLACED_DATUM_TARGET_FEATURE",
             vec![
@@ -854,19 +780,6 @@ impl Out<'_, '_, '_> {
 
     /// One frame: a geometric tolerance with its zone and validation property.
     fn frame(&mut self, rec: Record, t: &Tolerance<On>) -> R<u64> {
-        let no = |c: PmiCause| E::Pmi((rec, c));
-        if t.datums.len() > 3 {
-            return Err(no(PmiCause::TooManyDatums));
-        }
-        if t.kind.needs_datums() && t.datums.is_empty() {
-            return Err(no(PmiCause::NeedsDatum));
-        }
-        if t.kind.takes_no_datums() && !t.datums.is_empty() {
-            return Err(no(PmiCause::TakesNoDatum));
-        }
-        if !(t.value_mm.is_finite() && t.value_mm >= 0.0) {
-            return Err(no(PmiCause::NotALength { value: t.value_mm }));
-        }
         let aspect = self.aspect(rec, &t.items)?;
         let mm = self.at.mm;
         let magnitude = self.add(
@@ -1083,18 +996,4 @@ impl Out<'_, '_, '_> {
         )?;
         Ok(())
     }
-}
-
-/// Whether `deviation` and `grade` are an ISO 286-1 class: one or two letters of one case,
-/// grade `01`, `0` or `1` to `18`.
-fn fit_class(deviation: &str, grade: &str) -> bool {
-    let letters = (1..=2).contains(&deviation.len())
-        && deviation.chars().all(|c| c.is_ascii_alphabetic())
-        && (deviation.chars().all(|c| c.is_ascii_uppercase())
-            || deviation.chars().all(|c| c.is_ascii_lowercase()));
-    let grade_ok = grade == "01"
-        || grade
-            .parse::<u8>()
-            .is_ok_and(|g| g <= 18 && grade == g.to_string());
-    letters && grade_ok
 }

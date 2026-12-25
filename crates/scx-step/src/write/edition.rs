@@ -5,7 +5,8 @@
 //! holds everything that is written; nothing is left out to stay on a lower one. A named edition
 //! ([`EditionChoice::Named`]) is taken as it is, also where a lower one would do; what it does
 //! not hold is left out, with what would be wrong without it, and each is listed with its cause
-//! in [`Written::omitted`](super::Written::omitted). Never the shape: all of it is in edition 1.
+//! in [`Written::omitted`](super::Written::omitted), or refuses the file with
+//! [`OnUnwritable::Refuse`](super::OnUnwritable::Refuse). Never the shape: all of it is in edition 1.
 //!
 //! It is settled before the first instance, since the second states the protocol's year. So
 //! whatever came with a later edition is reported to [`Needs::add`] first, with the first edition
@@ -46,7 +47,8 @@ pub enum EditionChoice {
     LowestThatFits,
     /// This one, also where a lower one would do. What it does not hold is left out, with what
     /// would be wrong without it (a tolerance without its datum), and listed in
-    /// [`Written::omitted`](super::Written::omitted) with the cause.
+    /// [`Written::omitted`](super::Written::omitted) with the cause, or refuses the file
+    /// ([`WriteOptions::unwritable`](super::WriteOptions::unwritable)).
     Named(Ap242Edition),
 }
 

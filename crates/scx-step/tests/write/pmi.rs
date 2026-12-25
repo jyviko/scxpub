@@ -20,6 +20,8 @@ use scx_surface::Surface;
 
 #[path = "edition.rs"]
 mod edition;
+#[path = "left_out.rs"]
+mod left_out;
 
 /// The face of `b` on the plane `axis = v`.
 fn plane(b: &Brep, axis: usize, v: f64) -> FaceId {
@@ -317,7 +319,9 @@ fn export(bodies: &[Brep], pmi: Pmi<On>) -> Result<Written, WriteError> {
         children: Vec::new(),
         pmi,
     };
-    let opts = WriteOptions::default().without_validation();
+    let opts = WriteOptions::default()
+        .without_validation()
+        .refusing_unwritable();
     run(|cx| write(&[part], 0, &opts, cx))
 }
 
@@ -1280,12 +1284,9 @@ fn a_feature_of_several_faces_is_one_usage_and_equal_datum_systems_are_one() {
     assert_eq!(read_pmi(ex).parts[0].pmi, on_file(&w, &pmi));
 }
 
-/// The pin's `pmi_that_cannot_be_written_refuses_the_export`: each record that cannot be
-/// written refuses the whole file with its record and cause, and no text.
-#[test]
-fn pmi_that_cannot_be_written_refuses_the_whole_write() {
-    let (bodies, good) = every_kind();
-    let cases: Vec<Case> = vec![
+/// Each way a record of `every_kind` can be one that is not written.
+fn refusals() -> Vec<Case> {
+    vec![
         (
             Box::new(|p| p.datums[1].letters = "A".into()),
             Record::Datum(1),
@@ -1480,8 +1481,15 @@ fn pmi_that_cannot_be_written_refuses_the_whole_write() {
             Record::Target(0),
             "step_pmi_target_geometry",
         ),
-    ];
-    for (edit, record, name) in cases {
+    ]
+}
+
+/// The pin's `pmi_that_cannot_be_written_refuses_the_export`: each record that cannot be
+/// written refuses the whole file with its record and cause, and no text.
+#[test]
+fn pmi_that_cannot_be_written_refuses_the_whole_write() {
+    let (bodies, good) = every_kind();
+    for (edit, record, name) in refusals() {
         let mut pmi = good.clone();
         edit(&mut pmi);
         match export(&bodies, pmi) {

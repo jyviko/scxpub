@@ -1,6 +1,8 @@
 // Written for solidcorex. Apache-2.0.
-//! The records of a part's PMI that go into the file, decided before the file is begun: those
-//! the edition it is written in holds ([`super::super::edition`]).
+//! The records of a part's PMI that go into the file, decided before the file is begun: of those
+//! that write at all ([`super::check`]) the ones the edition it is written in holds
+//! ([`super::super::edition`]). In this order, so that a record that does not write asks for no
+//! edition.
 //!
 //! **What hangs on a record left out goes with it.** A tolerance to `A` without its datum `A` is
 //! a different requirement, and so is one to an `A` that rests on fewer datum targets than it
@@ -8,11 +10,16 @@
 //! written; each is listed with the cause [`PmiCause::DatumLeftOut`] or
 //! [`PmiCause::DatumTargetLeftOut`]. Where letters are given twice, the datum a frame means is
 //! not known, so the frames that name them go too, though one of the two is written.
+//!
+//! A datum itself stays with the targets it has left, and that they are fewer is listed
+//! ([`Omitted::TargetSet`]). With none left it goes, and so does a size that establishes it: the
+//! file would say that the whole feature is the datum ([`PmiCause::NoTargetLeft`]).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use scx_p21::protocol::Ap242Edition;
 
+use super::super::Omitted;
 use super::super::edition::{Element, Needs, Taken};
 use super::super::error::PmiCause;
 use crate::pmi::counts::{self, Count};
@@ -27,12 +34,18 @@ pub(crate) const fn first(_: &Pmi<On>, _: Record) -> Ap242Edition {
     Ap242Edition::First
 }
 
-/// Reports each record of the PMI `pmi` of the part `part` with the edition it needs.
-pub(crate) fn needs(part: usize, pmi: &Pmi<On>, first: First<'_>, needs: &mut Needs) {
-    let datums = (0..pmi.datums.len()).map(Record::Datum);
-    let dimensions = (0..pmi.dimensions.len()).map(Record::Dimension);
-    let targets = (0..pmi.targets.len()).map(Record::Target);
-    let tolerances = (0..pmi.tolerances.len()).map(Record::Tolerance);
+/// Reports each of `records`, of the PMI `pmi` of the part `part`, with the edition it needs.
+pub(crate) fn needs(
+    part: usize,
+    pmi: &Pmi<On>,
+    records: &Records<'_>,
+    first: First<'_>,
+    needs: &mut Needs,
+) {
+    let datums = records.datums.iter().map(|r| Record::Datum(r.0));
+    let dimensions = records.dimensions.iter().map(|r| Record::Dimension(r.0));
+    let targets = records.targets.iter().map(|r| Record::Target(r.0));
+    let tolerances = records.tolerances.iter().map(|r| Record::Tolerance(r.0));
     for record in datums.chain(dimensions).chain(targets).chain(tolerances) {
         needs.add(Element::Pmi { part, record }, first(pmi, record));
     }
@@ -71,28 +84,37 @@ impl Records<'_> {
     }
 }
 
-/// The records of a part that its file holds, and those it does not.
-#[derive(Default)]
-pub(crate) struct Held<'p> {
-    pub records: Records<'p>,
-    /// Why each of the others is left out, in the order the writer comes to them.
-    pub left: Vec<(Record, PmiCause)>,
+/// One record of a part's PMI, to be looked at.
+#[derive(Clone, Copy)]
+pub(super) enum One<'p> {
+    Datum(&'p Datum<On>),
+    Dimension(&'p Dimension<On>),
+    Target(&'p Target<On>),
+    Tolerance(&'p Tolerance<On>),
 }
 
 pub(super) type Check = Result<(), PmiCause>;
 
+/// The records of a part that go into its file, and those that do not.
+pub(crate) struct Held<'p> {
+    pub records: Records<'p>,
+    /// Why each of the others is left out, in the order found: the first is one that goes on its
+    /// own account, not because of another.
+    pub left: Vec<(Record, PmiCause)>,
+}
+
 /// The datums the records left out take with them.
 #[derive(Default)]
-pub(super) struct Lost<'p> {
+struct Lost<'p> {
     /// The letters a record left out was to establish.
-    pub datums: BTreeSet<&'p str>,
+    datums: BTreeSet<&'p str>,
     /// The letters of the datums a target of which is left out.
-    pub reduced: BTreeSet<&'p str>,
+    reduced: BTreeSet<&'p str>,
 }
 
 impl Lost<'_> {
     /// That the datum `letters` was not left out, for a target of it.
-    pub fn datum(&self, letters: &str) -> Check {
+    fn datum(&self, letters: &str) -> Check {
         if self.datums.contains(letters) {
             return Err(PmiCause::DatumLeftOut {
                 letters: letters.to_owned(),
@@ -102,7 +124,7 @@ impl Lost<'_> {
     }
 
     /// That the datum `letters` is as it was given, for a tolerance to it.
-    pub fn whole(&self, letters: &str) -> Check {
+    fn whole(&self, letters: &str) -> Check {
         self.datum(letters)?;
         if self.reduced.contains(letters) {
             return Err(PmiCause::DatumTargetLeftOut {
@@ -113,53 +135,145 @@ impl Lost<'_> {
     }
 }
 
-/// The records of `pmi` that a file in the edition `taken` holds, `first` saying which each
-/// needs, without those that rest on one it does not hold.
-pub(crate) fn held<'p>(pmi: &'p Pmi<On>, first: First<'_>, taken: &Taken) -> Held<'p> {
-    let own = |record| match first(pmi, record) {
-        first if taken.holds(first) => Ok(()),
-        first => Err(PmiCause::Edition { first }),
-    };
-    let mut out = Held::default();
-    out.records.standard = pmi.standard;
-    let mut lost = Lost::default();
-    for (k, d) in pmi.datums.iter().enumerate() {
-        match own(Record::Datum(k)) {
-            Ok(()) => out.records.datums.push((k, d)),
-            Err(cause) => {
+/// Keeps the records of `list` that `own` passes; the others go into `left`, as `record` names
+/// them.
+fn pass<'p, T>(
+    list: &mut Vec<(usize, &'p T)>,
+    left: &mut Vec<(Record, PmiCause)>,
+    record: fn(usize) -> Record,
+    mut own: impl FnMut(Record, &'p T) -> Check,
+) {
+    list.retain(|&(k, one)| match own(record(k), one) {
+        Ok(()) => true,
+        Err(cause) => {
+            left.push((record(k), cause));
+            false
+        }
+    });
+}
+
+impl<'p> Held<'p> {
+    /// Every record of `pmi`.
+    pub fn all(pmi: &'p Pmi<On>) -> Self {
+        Self {
+            records: Records {
+                standard: pmi.standard,
+                datums: pmi.datums.iter().enumerate().collect(),
+                dimensions: pmi.dimensions.iter().enumerate().collect(),
+                targets: pmi.targets.iter().enumerate().collect(),
+                tolerances: pmi.tolerances.iter().enumerate().collect(),
+            },
+            left: Vec::new(),
+        }
+    }
+
+    /// Leaves out the records that a file in the edition `taken` does not hold, `first` saying
+    /// which each of `pmi` needs.
+    pub fn within(&mut self, pmi: &Pmi<On>, first: First<'_>, taken: &Taken) {
+        self.sift(|record, _| match first(pmi, record) {
+            first if taken.holds(first) => Ok(()),
+            first => Err(PmiCause::Edition { first }),
+        });
+    }
+
+    /// Leaves out the records `own` gives a cause for, in the order they are written, and those
+    /// that rest on one of them: datums, then dimensions (a size may establish a datum), targets
+    /// and tolerances.
+    pub(super) fn sift(&mut self, mut own: impl FnMut(Record, One<'p>) -> Check) {
+        let Self { records, left } = self;
+        let mut lost = Lost::default();
+        pass(&mut records.datums, left, Record::Datum, |record, d| {
+            own(record, One::Datum(d)).inspect_err(|_| {
                 lost.datums.insert(&d.letters);
-                out.left.push((Record::Datum(k), cause));
-            }
-        }
-    }
-    for (k, d) in pmi.dimensions.iter().enumerate() {
-        match own(Record::Dimension(k)) {
-            Ok(()) => out.records.dimensions.push((k, d)),
-            Err(cause) => {
-                lost.datums.extend(d.datum.as_deref());
-                out.left.push((Record::Dimension(k), cause));
-            }
-        }
-    }
-    for (k, t) in pmi.targets.iter().enumerate() {
-        match own(Record::Target(k)).and_then(|()| lost.datum(&t.datum)) {
-            Ok(()) => out.records.targets.push((k, t)),
-            Err(cause) => {
-                lost.reduced.insert(&t.datum);
-                out.left.push((Record::Target(k), cause));
-            }
-        }
-    }
-    for (k, t) in pmi.tolerances.iter().enumerate() {
-        let rests = || {
-            let frames = t.frames().into_iter();
-            let mut datums = frames.flat_map(|t| t.datums.iter().flat_map(|c| &c.0));
-            datums.try_for_each(|d| lost.whole(&d.letters))
+            })
+        });
+        pass(
+            &mut records.dimensions,
+            left,
+            Record::Dimension,
+            |record, d| {
+                own(record, One::Dimension(d))
+                    .inspect_err(|_| lost.datums.extend(d.datum.as_deref()))
+            },
+        );
+        let mut based = BTreeSet::new();
+        pass(&mut records.targets, left, Record::Target, |record, t| {
+            let at = t.datum.as_str();
+            let kept = own(record, One::Target(t)).and_then(|()| lost.datum(at));
+            let of = if kept.is_ok() {
+                &mut based
+            } else {
+                &mut lost.reduced
+            };
+            of.insert(at);
+            kept
+        });
+        // A datum with no target left is not the one its targets were to establish.
+        let bare: BTreeSet<&str> = lost.reduced.difference(&based).copied().collect();
+        let on_targets = |letters: Option<&str>| match letters {
+            Some(l) if bare.contains(l) => Err(PmiCause::NoTargetLeft {
+                letters: l.to_owned(),
+            }),
+            _ => Ok(()),
         };
-        match own(Record::Tolerance(k)).and_then(|()| rests()) {
-            Ok(()) => out.records.tolerances.push((k, t)),
-            Err(cause) => out.left.push((Record::Tolerance(k), cause)),
-        }
+        pass(&mut records.datums, left, Record::Datum, |_, d| {
+            on_targets(Some(&d.letters))
+        });
+        pass(&mut records.dimensions, left, Record::Dimension, |_, d| {
+            on_targets(d.datum.as_deref())
+        });
+        lost.datums.extend(bare);
+        pass(
+            &mut records.tolerances,
+            left,
+            Record::Tolerance,
+            |record, t| {
+                own(record, One::Tolerance(t))?;
+                let frames = t.frames().into_iter();
+                let mut datums = frames.flat_map(|t| t.datums.iter().flat_map(|c| &c.0));
+                datums.try_for_each(|d| lost.whole(&d.letters))
+            },
+        );
     }
-    out
+
+    /// What the file's list says of the PMI `pmi` these are the records of
+    /// ([`Written::omitted`](super::super::Written::omitted)).
+    pub fn omitted(&self, pmi: &Pmi<On>) -> Vec<Omitted> {
+        let mut out = Vec::new();
+        if self.records.is_empty() && !self.left.is_empty() {
+            out.push(Omitted::WholePmi {
+                records: self.left.len(),
+            });
+        }
+        let mut left: Vec<_> = self.left.iter().collect();
+        left.sort_by_key(|(record, _)| match *record {
+            Record::Datum(k) => (0, k),
+            Record::Dimension(k) => (1, k),
+            Record::Target(k) => (2, k),
+            Record::Tolerance(k) => (3, k),
+        });
+        out.extend(
+            left.into_iter()
+                .cloned()
+                .map(|(record, cause)| Omitted::Pmi { record, cause }),
+        );
+        // The targets given and written, by datum.
+        let mut sets: BTreeMap<&str, (usize, usize)> = BTreeMap::new();
+        for t in &pmi.targets {
+            sets.entry(&t.datum).or_default().0 += 1;
+        }
+        for (_, t) in &self.records.targets {
+            sets.entry(&t.datum).or_default().1 += 1;
+        }
+        sets.retain(|_, (given, written)| written < given);
+        out.extend(
+            sets.into_iter()
+                .map(|(datum, (given, written))| Omitted::TargetSet {
+                    datum: datum.to_owned(),
+                    given,
+                    written,
+                }),
+        );
+        out
+    }
 }
