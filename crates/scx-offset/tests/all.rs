@@ -192,6 +192,7 @@ mod sc_repin_c30_shells;
 mod sc_smlib_ops_offset;
 mod sc_two_sweeps_shell;
 mod sc_weld;
+mod scaled_rounds;
 mod scaled_up_and_back;
 mod screw_flank;
 mod seamed_circle_bodies;

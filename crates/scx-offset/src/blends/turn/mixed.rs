@@ -74,9 +74,7 @@ fn round(b: &Brep, id: FaceId) -> Option<([FaceId; 2], Length)> {
             let Definition::Blend(net) = p.definition() else {
                 return None;
             };
-            let (pair, AskSize::Radius(r), Section::Circle) =
-                stored(b, id, net.base().blend()).ok()??
-            else {
+            let (pair, AskSize::Radius(r), Section::Circle) = stored(b, id, net).ok()?? else {
                 return None;
             };
             Some((pair, r))

@@ -5168,7 +5168,10 @@ impl Work<'_, '_> {
         for &f in all {
             let s = self.surface_of(f)?.clone();
             if let Surface::Cone(c) = &s {
-                let h = (p - c.frame().origin()).dot(c.frame().z().as_vec());
+                // `v` is the height along the frame's z in the cone's sense: against it on a
+                // mirrored cone (row PF8767)
+                let up = c.frame().z().as_vec() * c.sense().sign();
+                let h = (p - c.frame().origin()).dot(up);
                 let past = match s.domain().v {
                     ParamDomain::AtLeast { from, .. } => from - h,
                     ParamDomain::AtMost { to, .. } => h - to,

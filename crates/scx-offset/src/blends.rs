@@ -24,7 +24,8 @@
 //!   spine has, as its feet, the old feet moved by `d` along the normals, so it *is* the
 //!   offset of the round; it is made again on the moved supports at `r'` (zero or less
 //!   leaves the edge sharp, the extended join's truth). A stored round's `r'` is the
-//!   identity `r - s_0 d` of [`scx_surface::blend::Blend::offset`], read off its definition,
+//!   identity `r - s_0 d` of [`scx_surface::blend::Blend::offset`], read off its definition where
+//!   the body stands (its radius scaled as its placement scales, row `PF8767`),
 //!   never by offsetting its surface: a round whose net is not rebuilt (a plane and a
 //!   cylinder at a slant, the pin's #22985) would offset to a procedural offset whose
 //!   certification costs minutes and is no blend. A constant circle that runs over a crease of
@@ -73,8 +74,8 @@ use scx_num::fmath;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
-use scx_surface::blend::{Blend, Law, Section, Size};
-use scx_surface::{Definition, Surface, same_surface};
+use scx_surface::blend::{Law, Section, Size};
+use scx_surface::{BlendSurface, Definition, Surface, same_surface};
 
 use crate::error::{
     BlendWhy, OffsetError, OffsetFacesError, OffsetSurfaceError, OffsetUnsupported,
@@ -82,6 +83,7 @@ use crate::error::{
 use crate::faces::{offset_surfaces, offsets_by};
 use crate::join::{Offset, extend_resolved, gate_as};
 use crate::law_wall::{self, Piece, Stretch};
+use crate::round_left::Left;
 
 /// A blend face the offset carries, and how.
 #[derive(Debug, Clone)]
@@ -235,8 +237,7 @@ fn found(
                     if out.iter().any(|c| c.face == f) {
                         continue;
                     }
-                    let blend = b.base().blend();
-                    if let Some((supports, d)) = law_in_place(body, f, blend, &asked)? {
+                    if let Some((supports, d)) = law_in_place(body, f, b, &asked)? {
                         let (pieces, balls, again) = law_round(body, f, supports, d, cx)?;
                         let (law, route, stretches) = match again {
                             Again::Whole(law) => (law, Route::Reblend, None),
@@ -272,7 +273,7 @@ fn found(
                     }
                     continue;
                 }
-                Definition::Blend(b) => stored(body, f, b.base().blend())?,
+                Definition::Blend(b) => stored(body, f, b)?,
                 _ => None,
             },
             Surface::Cylinder(c) => {
@@ -511,8 +512,8 @@ fn picked(
     // the chain read with this round, kept only where it is a pick
     let mut chain = linked.clone();
     // `s`: the sign of the new radius's change against the distance along the surface's
-    // normal (`r' = r + s along` for a cylinder's or torus's offset, `r - s_0 along` for a
-    // stored round's, `round_radius`; the pick goes the other way)
+    // normal (`r' = r + s along` for a cylinder's or torus's offset, `r - t along` for a
+    // stored round's, `Left::of_round`; the pick goes the other way)
     let (read, s) = match face.surface() {
         Surface::Cylinder(c) => (
             analytic(
@@ -522,7 +523,7 @@ fn picked(
                 (asked, Moves::Offset, &mut chain, true),
                 cx,
             ),
-            -c.sense().sign(),
+            Some(-c.sense().sign()),
         ),
         Surface::Torus(t) => (
             analytic(
@@ -532,12 +533,11 @@ fn picked(
                 (asked, Moves::Offset, &mut chain, true),
                 cx,
             ),
-            -t.sense().sign(),
+            Some(-t.sense().sign()),
         ),
         Surface::Procedural(p) => match p.definition() {
             Definition::Blend(b) if matches!(b.base().blend().size(), Size::Constant(_)) => {
-                let [s0, _] = b.base().blend().supports();
-                (stored(body, f, b.base().blend()), s0.side().sign())
+                (stored(body, f, b), None)
             }
             _ => return Ok(None),
         },
@@ -566,15 +566,27 @@ fn picked(
         .map_err(OffsetError::Faces)?
         .first()
         .map_or(d, |m| m.2);
-    let radius = r.mm() + s * along.mm();
-    let zone = body.resolution().zone().mm();
+    let left = match (s, face.surface()) {
+        (Some(s), _) => Some(Left::plain(r.mm(), -s * along.mm())),
+        (None, Surface::Procedural(p)) => match p.definition() {
+            Definition::Blend(b) => Left::of_round(face.surface(), b, -along.mm()),
+            _ => None,
+        },
+        _ => None,
+    };
+    let Some(left) = left else {
+        return Ok(None);
+    };
+    let radius = left
+        .radius(body.resolution().zone().mm())
+        .ok_or_else(|| unsupported(f, BlendWhy::NotExact))?;
     *linked = chain;
     Ok(Some(Carried {
         face: f,
         supports,
         size: AskSize::Radius(r),
         section: Section::Circle,
-        route: Route::Exact((radius >= zone).then(|| Length::from_mm(radius))),
+        route: Route::Exact((radius > 0.0).then(|| Length::from_mm(radius))),
         linked: linked.contains(&f),
         picked: true,
         stretches: None,
@@ -637,7 +649,7 @@ fn in_place(
                     // Alone on smooth walls, the exact route remakes it at `r'`; one that
                     // meets another round (a corner of a chain), or runs over a crease of a
                     // wall's offset, is moved in place.
-                    stored(body, f, blend)?
+                    stored(body, f, b)?
                         .filter(|(supports, _, _)| supports.iter().all(|&g| at_d(g)))
                         .filter(|(supports, _, _)| {
                             meets_round(body, f, *supports, at_d)
@@ -729,9 +741,11 @@ pub(crate) type Read = Option<([FaceId; 2], AskSize, Section)>;
 /// order, row `PF4819`), each with its law, in the order of the spine: one law of the round as
 /// scx-blend cut it at its breaks (`scx_blend`'s `law_split`). [`BlendWhy::Size`] where they
 /// are not one law along one spine: a piece run against the spine, pieces of other kinds or
-/// degrees, or pieces that do not meet end to end with one value at each meet.
+/// degrees, pieces that do not meet end to end with one value at each meet, or pieces placed at
+/// different scales, whose values are not in one length.
 fn law_pieces(body: &Brep, supports: [FaceId; 2]) -> Result<Vec<(FaceId, Law)>, OffsetError> {
     let mut pieces: Vec<(FaceId, Law)> = Vec::new();
+    let mut scale = None;
     for g in body.faces() {
         let Surface::Procedural(p) = g.surface() else {
             continue;
@@ -743,8 +757,11 @@ fn law_pieces(body: &Brep, supports: [FaceId; 2]) -> Result<Vec<(FaceId, Law)>, 
         let Size::Law(law) = blend.size() else {
             continue;
         };
-        if blend.section() == Section::Circle && supports_of(body, g.id(), blend)? == Some(supports)
-        {
+        if blend.section() == Section::Circle && supports_of(body, g.id(), b)? == Some(supports) {
+            let own = b.scale_bounds();
+            if *scale.get_or_insert(own) != own {
+                return Err(unsupported(g.id(), BlendWhy::Size));
+            }
             pieces.push((g.id(), law.clone()));
         }
     }
@@ -854,18 +871,24 @@ fn law_round(
         .map_err(OffsetError::Faces)?
         .first()
         .map_or(d, |m| m.2);
-    let Some(Surface::Procedural(p)) = body.face(f).map(scx_brep::Face::surface) else {
+    let face = body.face(f).map(scx_brep::Face::surface).ok_or_else(bad)?;
+    let Surface::Procedural(p) = face else {
         return Err(bad());
     };
     let Definition::Blend(b) = p.definition() else {
         return Err(bad());
     };
-    let [s0, _] = b.base().blend().supports();
-    let by = s0.side().sign() * along.mm();
-    // the pieces over shares of the law's run, each Bernstein value less the wall
+    let (Some(k), Some(bounds), Some(toward)) =
+        (b.scale(), b.scale_bounds(), toward_centre(face, b))
+    else {
+        return Err(bad());
+    };
+    let by = toward * along.mm();
+    // the pieces over shares of the law's run, each Bernstein value less the wall; none where
+    // one's sign is not decided ([`Left::value`])
     let (t0, t1) = (first.origin(), last.origin() + 1.0 / last.scale());
     let n = pieces.len();
-    let shares = |by: f64| -> Vec<Piece> {
+    let shares = |by: f64| -> Option<Vec<Piece>> {
         pieces
             .iter()
             .enumerate()
@@ -874,11 +897,12 @@ fn law_round(
                 let b = pieces
                     .get(j + 1)
                     .map_or(1.0, |(_, l)| (l.origin() - t0) / (t1 - t0));
-                Piece {
+                let left = |&v: &f64| Left::of(v, (k, bounds), by).value();
+                Some(Piece {
                     a,
                     b: if j + 1 == n { 1.0 } else { b },
-                    values: law.values().iter().map(|&v| v - by).collect(),
-                }
+                    values: law.values().iter().map(left).collect::<Option<_>>()?,
+                })
             })
             .collect()
     };
@@ -889,10 +913,12 @@ fn law_round(
         .map(|u| u.edge().ends()[0])
         .ok_or_else(bad)?;
     let (measure, round) = (first.measure(), first.round());
-    let found = law_wall::stretches(&shares(by), true, measure, round, from).ok_or_else(bad)?;
+    let found = law_wall::stretches(&shares(by).ok_or_else(bad)?, true, measure, round, from)
+        .ok_or_else(bad)?;
     let again = match found.as_slice() {
         [] => {
-            let recorded = law_wall::law_of(&shares(0.0), measure, round, from).ok_or_else(bad)?;
+            let recorded = law_wall::law_of(&shares(0.0).ok_or_else(bad)?, measure, round, from)
+                .ok_or_else(bad)?;
             Again::Gone(Arc::new(recorded))
         }
         [one] if one.from == 0.0 && one.to == 1.0 => {
@@ -931,7 +957,8 @@ fn law_stations_kept(
         return None;
     };
     let spine = b.base().blend().spine();
-    let supports = supports_of(body, piece, b.base().blend()).ok()??;
+    let place = b.place();
+    let supports = supports_of(body, piece, b).ok()??;
     let pieces = law_pieces(body, supports).ok()?;
     let (first, last) = (&pieces.first()?.1, &pieces.last()?.1);
     let (t0, t1) = (first.origin(), last.origin() + 1.0 / last.scale());
@@ -959,8 +986,12 @@ fn law_stations_kept(
             ) else {
                 return false;
             };
+            // the spine where the round stands
+            let Some(dt) = place.apply_vec(Vec3::from(dt)).normalized() else {
+                return false;
+            };
             let along = Vec3::from(dn).dot(Vec3::from(dt));
-            let off = curve.point(u) - spine.point(t);
+            let off = curve.point(u) - place.apply(spine.point(t));
             (if against { along < 0.0 } else { along > 0.0 })
                 && off.dot(Vec3::from(dt)).abs() <= zone
         })
@@ -980,7 +1011,7 @@ fn law_stations_kept(
 fn law_in_place(
     body: &Brep,
     f: FaceId,
-    blend: &Blend,
+    blend: &BlendSurface,
     asked: &BTreeMap<FaceId, Length>,
 ) -> Result<Option<([FaceId; 2], Length)>, OffsetError> {
     let Some([s1, s2]) = supports_of(body, f, blend)? else {
@@ -998,37 +1029,46 @@ fn law_in_place(
 }
 
 /// A stored blend's supports (the faces across its edges on the definition's support
-/// surfaces, one face each) and its size as the blend asks it.
-pub(crate) fn stored(body: &Brep, f: FaceId, blend: &Blend) -> Result<Read, OffsetError> {
-    let Some([s1, s2]) = supports_of(body, f, blend)? else {
+/// surfaces, one face each) and its size as the blend asks it, in the body's lengths: the
+/// definition's scaled as its placement scales (row `PF8767`).
+pub(crate) fn stored(body: &Brep, f: FaceId, b: &BlendSurface) -> Result<Read, OffsetError> {
+    let (Some([s1, s2]), Some(k)) = (supports_of(body, f, b)?, b.scale()) else {
         return Ok(None);
     };
+    let blend = b.base().blend();
+    let placed = |l: Length| Length::from_mm(k * l.mm());
     let size = match *blend.size() {
-        Size::Constant(r) => AskSize::Radius(r),
-        Size::ChordWidth(w) => AskSize::ChordWidth(w),
+        Size::Constant(r) => AskSize::Radius(placed(r)),
+        Size::ChordWidth(w) => AskSize::ChordWidth(placed(w)),
         // a chamfer held one distance along both faces (row PF1992) is asked again at it; two
         // distances would name a face of the moved body, and are refused as two offsets are
-        Size::Chords([a, b]) if a == b => AskSize::Chamfer(Chamfer::Equal(a)),
+        Size::Chords([a, b]) if a == b => AskSize::Chamfer(Chamfer::Equal(placed(a))),
         _ => return Err(unsupported(f, BlendWhy::Size)),
     };
     Ok(Some(([s1, s2], size, blend.section())))
 }
 
 /// A stored blend's supports: the faces across its edges on the definition's support
-/// surfaces, one face each; `None` where they are not beside it (not this body's blend).
-fn supports_of(body: &Brep, f: FaceId, blend: &Blend) -> Result<Option<[FaceId; 2]>, OffsetError> {
+/// surfaces, one face each; `None` where they are not beside it (not this body's blend), and
+/// for a blend under a map that does not scale all ways alike, which is no blend of its
+/// definition's section any more: an ordinary face (row `PF8767`).
+fn supports_of(
+    body: &Brep,
+    f: FaceId,
+    surface: &BlendSurface,
+) -> Result<Option<[FaceId; 2]>, OffsetError> {
     let Some(face) = body.face(f) else {
         return Ok(None);
     };
-    // A translated round stores the original blend and a separate
-    // placement. Compare its supports in the same frame as the body.
-    // The base radius and rail parameters are unchanged by translation.
-    let placed = if let Surface::Procedural(p) = face.surface()
-        && let Definition::Blend(surface) = p.definition()
-        && *surface.place() != scx_num::math::Affine::IDENTITY
-        && *surface.place()
-            == scx_num::math::Affine::translation(surface.place().translation_part())
-    {
+    if surface.scale().is_none() {
+        return Ok(None);
+    }
+    let blend = surface.base().blend();
+    // A body moved, turned, mirrored or scaled keeps the blend as it was made and its
+    // placement apart: its supports are compared where the body stands.
+    let placed = if *surface.place() == scx_num::math::Affine::IDENTITY {
+        None
+    } else {
         let [a, b] = blend.supports();
         let image = |s: &Surface| {
             s.transformed(surface.place())
@@ -1036,8 +1076,6 @@ fn supports_of(body: &Brep, f: FaceId, blend: &Blend) -> Result<Option<[FaceId; 
                 .map_err(|_| unsupported(f, BlendWhy::Supports))
         };
         Some([image(a.surface())?, image(b.surface())?])
-    } else {
-        None
     };
     let mut on: [BTreeSet<FaceId>; 2] = [BTreeSet::new(), BTreeSet::new()];
     let res = body.resolution();
@@ -1542,14 +1580,11 @@ pub(crate) fn rules(round: &Surface, edge: &EdgeShape) -> bool {
     }
 }
 
-/// A constant round's radius offset by `along` along its own normal: `r - s_0 along`, the
-/// first support's side `s_0` (module docs); `None` for a round whose size varies.
-pub(crate) fn round_radius(blend: &Blend, along: f64) -> Option<f64> {
-    let Size::Constant(r) = blend.size() else {
-        return None;
-    };
-    let [s0, _] = blend.supports();
-    Some(r.mm() - s0.side().sign() * along)
+/// Whether the normal of the round `face`, whose blend is `b`, points to the centre of its
+/// ball (`1`) or away (`-1`), read once at the middle of its run where it stands: a mirror and a
+/// parameter run back turn the normal and leave the definition's sides as they were.
+fn toward_centre(face: &Surface, b: &BlendSurface) -> Option<f64> {
+    crate::surface::towards_centre(face, b, b.scale()?)
 }
 
 /// The radius of a constant circular round offset by `d` away from the material, `None`
@@ -1560,19 +1595,19 @@ fn exact_radius(
     d: Length,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Length>, OffsetError> {
-    // A stored constant circle: `r - s_0 d`, `d` along the round's own normal (module docs).
-    if let Some(Surface::Procedural(p)) = body.face(f).map(scx_brep::Face::surface)
+    // A stored constant circle: its placed radius less `d` along the round's own normal
+    // (module docs).
+    if let Some(face) = body.face(f)
+        && let Surface::Procedural(p) = face.surface()
         && let Definition::Blend(b) = p.definition()
     {
-        let blend = b.base().blend();
-        if !matches!(blend.size(), Size::Constant(_)) {
-            return Err(unsupported(f, BlendWhy::NotExact));
-        }
         let along = offsets_by(body, &[(f, d)], cx.stop, |_, along| Ok(along))
             .map_err(OffsetError::Faces)?
             .first()
             .map_or(d, |m| m.2);
-        let r1 = round_radius(blend, along.mm()).unwrap_or(0.0);
+        let r1 = Left::of_round(face.surface(), b, along.mm())
+            .and_then(|left| left.radius(0.0))
+            .ok_or_else(|| unsupported(f, BlendWhy::NotExact))?;
         return Ok((r1 > 0.0).then(|| Length::from_mm(r1)));
     }
     let aim = body.resolution().xsect().mm();
@@ -3266,5 +3301,118 @@ mod pf8869 {
             &cut(0.1, [3.8, 4.9]),
             REACH
         ));
+    }
+}
+
+mod pf8767 {
+    #![allow(clippy::unwrap_used, clippy::panic)]
+
+    use scx_boolean::{BooleanOp, boolean};
+    use scx_brep::Document;
+    use scx_brep::op::PlainCx;
+    use scx_num::frame::Frame;
+    use scx_num::math::Affine;
+    use scx_num::vector3d::Point3;
+    use scx_nurbs_surface::ParamAxis;
+
+    use super::*;
+
+    /// A rolled round of `r` between a cone and the plane through its axis, as made.
+    fn rolled(r: f64) -> Surface {
+        let doc = Document::default();
+        let mut pc = PlainCx::new();
+        let cx = &mut pc.cx(&doc);
+        let at =
+            |x: f64, y: f64, z: f64| Frame::new(Point3::new(x, y, z), Vec3::Z, Vec3::X).unwrap();
+        let mm = Length::from_mm;
+        let whole = scx_make::cone(&at(0.0, 0.0, 10.0), [mm(5.0), mm(15.0)], mm(20.0), cx);
+        let half = scx_make::block(&at(-40.0, -40.0, -5.0), [80.0, 40.0, 60.0].map(mm), cx);
+        let (whole, half) = (whole.unwrap().body, half.unwrap().body);
+        let b = boolean(&whole, &half, BooleanOp::Subtract, cx)
+            .unwrap()
+            .body;
+        let mid = Point3::new(10.0, 0.0, 20.0);
+        let edge = b.edges().find(|e| {
+            let [p, q] = [e.start().point(), e.end().point()];
+            (p + (q - p) * 0.5).distance(mid) < 1e-6
+        });
+        let ask = BlendAsk {
+            edges: vec![edge.unwrap().id()],
+            size: AskSize::Radius(mm(r)),
+            section: Section::Circle,
+        };
+        let done = scx_blend::blend(&b, &[ask], cx).unwrap().done.body;
+        let mut round = done
+            .faces()
+            .filter(|f| matches!(f.surface(), Surface::Procedural(_)));
+        round.next().unwrap().surface().clone()
+    }
+
+    fn radius(s: &Surface, along: f64) -> Option<f64> {
+        let Surface::Procedural(p) = s else {
+            panic!("another kind")
+        };
+        let Definition::Blend(b) = p.definition() else {
+            panic!("another kind")
+        };
+        Left::of_round(s, b, along)?.radius(0.0)
+    }
+
+    /// The radius a round has after an offset goes by the face's own normal where it stands: the
+    /// same step grows it on one side of the face and shrinks it on the other, whichever way its
+    /// parameters run, scaled and mirrored. A map that is not the same all ways gives none,
+    /// however little it is off.
+    #[test]
+    fn a_placed_rounds_radius_goes_by_the_normal_it_shows() {
+        let made = rolled(1.0);
+        let axes = |x: f64, y: f64, z: f64| {
+            Affine::from_axes(Vec3::X * x, Vec3::Y * y, Vec3::Z * z, Point3::ORIGIN)
+        };
+        for k in [1.0, 4.0, -4.0] {
+            let s = made.transformed(&axes(k, k, k)).unwrap().0;
+            let r = k.abs();
+            let run = [
+                s.clone(),
+                s.reversed(ParamAxis::U).0,
+                s.reversed(ParamAxis::V).0,
+            ];
+            let grown = run.map(|s| {
+                assert_eq!(radius(&s, 0.0), Some(r), "{k}");
+                let (out, back) = (radius(&s, 0.5).unwrap(), radius(&s, -0.5).unwrap());
+                assert_eq!((out - r).abs(), 0.5, "{k}");
+                assert_eq!(out + back, 2.0 * r, "{k}");
+                out > r
+            });
+            let [as_it_stands, u_back, v_back] = grown;
+            assert!(as_it_stands != u_back && as_it_stands != v_back, "{k}");
+        }
+        for off in [
+            axes(4.0, 4.0, 5.0),
+            axes(0.5, 0.5 + 1.0 / 4_294_967_296.0, 0.5),
+        ] {
+            let s = made.transformed(&off).unwrap().0;
+            assert_eq!(radius(&s, 0.5), None);
+        }
+    }
+
+    /// What a wall leaves of a placed round's radius is read with no rounding of its own (1281Q
+    /// on row PF8767): the scale is the length the map states, not a mean of three alike, and
+    /// the part of the product its rounding drops is kept. By either rounding the round below
+    /// was read as used up, and at `2^36` times its size what is left is over the resolution.
+    #[test]
+    fn a_hair_left_of_a_placed_round_is_not_nothing() {
+        let left = |r: f64, k: f64, by: f64| {
+            let map = Affine::from_axes(Vec3::X * k, Vec3::Y * k, Vec3::Z * k, Point3::ORIGIN);
+            let s = rolled(r).transformed(&map).unwrap().0;
+            let [a, b] = [by, -by].map(|along| radius(&s, along).unwrap());
+            a.min(b)
+        };
+        // the mean of three lengths 1.4 is one unit of the last place under it
+        let mean = (1.4 + 1.4 + 1.4) / 3.0;
+        assert!(mean < 1.4);
+        assert_eq!(left(1.0, 1.4, mean), 1.4 - mean);
+        assert_eq!(left(1.0, 1.4, 1.4), 0.0);
+        // 1.25 times the double nearest 1.1 is 2^-53 over 1.375, which it rounds to
+        assert_eq!(left(1.1, 1.25, 1.375), f64::EPSILON / 2.0);
     }
 }

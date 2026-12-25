@@ -1022,8 +1022,10 @@ fn stored(body: &Brep, f: FaceId, b: &BlendSurface) -> Local {
         return Local::Not(NotAFillet::SupportsNotBeside);
     }
     let [a, c] = sides;
+    // the definition's radius is in the lengths it was made in (row PF8767); under a map that
+    // is no similarity the section is no circle
     let radius = match blend.size() {
-        Size::Constant(r) => Some(r.mm()),
+        Size::Constant(r) => b.scale().map(|k| k * r.mm()),
         _ => None,
     };
     Local::Round(Box::new(Round {
