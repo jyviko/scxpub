@@ -23,7 +23,7 @@ use scx_local::split_edge;
 use scx_num::budget::{Budget, Stop};
 use scx_num::frame::Frame;
 use scx_num::vector3d::Vec3;
-use scx_surface::blend::Section;
+use scx_surface::blend::{Rho, Section};
 use scx_surface::{Plane, Surface};
 
 use crate::sc::{chain, edge_at, extrude_in, extrude_xy, mm, p3, polygon, sound, vol, with_cx};
@@ -80,6 +80,16 @@ fn blended(
     } else {
         (Size::Chamfer(Chamfer::Equal(mm(d))), Section::Chord)
     };
+    asked(b, edges, (size, section), proofs)
+}
+
+/// `edges` blended by `size` on `section`.
+fn asked(
+    b: &Brep,
+    edges: &[EdgeId],
+    (size, section): (Size, Section),
+    proofs: Proofs,
+) -> Result<Brep, InsertError> {
     let ask = BlendAsk {
         edges: edges.to_vec(),
         size,
@@ -379,5 +389,46 @@ fn an_edge_that_is_not_square_names_the_chamfers_distance() {
     }
     for d in [2.5, 3.0] {
         refused(&format!("tilted, {d}"), &b, &picks, (false, d), 2.49);
+    }
+}
+
+/// A chamfer with a conic section between the same feet, a parabola: it leaves a sixth of the feet's
+/// square, its first moment along the top a thirtieth. Under the limit it takes its closed form; at the
+/// limit and past it is refused, by the routes themselves and with no size named: the crease trim, whose
+/// section this refusal reads, takes no conic.
+#[test]
+fn a_conic_chamfer_is_refused_from_the_same_size() {
+    for (name, b, s) in [
+        ("one end", one_end(1.0), 5.0),
+        ("both ends", both_ends(1.0), 10.0),
+        ("leaning out", leaning_out(), 3.0),
+    ] {
+        let picks = [edge_at(&b, [0.0, 5.0, 20.0])];
+        let limit = LENGTH / s;
+        let conic = |d: f64| {
+            let size = Size::Chamfer(Chamfer::Equal(mm(d)));
+            let section = Section::Conic(Rho::new(0.5).unwrap());
+            asked(&b, &picks, (size, section), Proofs::Sample)
+        };
+        for d in [0.5 * limit, 0.95 * limit] {
+            let done = conic(d).unwrap_or_else(|x| panic!("{name}, conic, {d}: {x:?}"));
+            sound(&format!("{name}, conic, {d}"), &done);
+            let want = d * d * (LENGTH / 6.0 - s * d / 30.0);
+            let took = vol(&b) - vol(&done);
+            assert!(
+                (took - want).abs() < 2e-5,
+                "{name}, conic, {d}: {took}, expected {want}"
+            );
+        }
+        for d in [limit, 1.02 * limit, 2.5 * limit] {
+            match conic(d) {
+                Err(InsertError::Geom {
+                    cause: GeomError::Empty { .. } | GeomError::RunOut { .. },
+                    ..
+                }) => {}
+                Ok(x) => panic!("{name}, conic, {d}: built, {} taken", vol(&b) - vol(&x)),
+                Err(x) => panic!("{name}, conic, {d}: {x:?}"),
+            }
+        }
     }
 }
