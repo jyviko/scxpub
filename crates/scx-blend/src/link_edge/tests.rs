@@ -16,7 +16,7 @@ use crate::chain::across_seam_vertex;
 /// A rod of radius 1 and length 6 along x and a rod of radius 0.49 from its middle, leaning 15
 /// degrees off it, that one's seam `turn` degrees round it: the seam ends on the edge between
 /// the leaning rod's wall and the first rod's end, and parts it.
-fn rods(turn: f64) -> Brep {
+pub(crate) fn rods(turn: f64) -> Brep {
     let doc = Document::default();
     let mm = Length::from_mm;
     let lean = 15.0_f64.to_radians();
@@ -55,6 +55,14 @@ fn parted(body: &Brep) -> Vec<[EdgeId; 2]> {
         }
     }
     out
+}
+
+/// The first joined pair of `body`.
+pub(crate) fn a_pair(body: &Brep) -> LinkEdge<'_> {
+    parted(body)
+        .into_iter()
+        .find_map(|[a, b]| LinkEdge::of(body, &EdgePieces::pair([a, b])).ok())
+        .unwrap()
 }
 
 /// The two parts of an edge read as one, from whichever is named first: its ends are the outer

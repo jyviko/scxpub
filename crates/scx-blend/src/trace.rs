@@ -9707,7 +9707,8 @@ fn first_reads(
     }
     if let Some(rail) = crate::meridian::rail_below_resolution(
         tracer.body,
-        e,
+        // reads the one edge's chord
+        tracer.edge.single()?,
         &tracer.blend,
         tm,
         tracer.tol,
@@ -10006,11 +10007,19 @@ fn march_run<R: Reach>(
     let read = [bwd.clear, fwd.clear];
     chord_clear(&blend, feet_on, &spans, (rails, read), tracer, budget, stop)?;
     let exact = blend.exact();
-    let grown = room::grown(tracer.body, e, reading.faces, &blend, [reach, along_reach]);
+    // reads the one edge's pcurve at its middle
+    let one = tracer.edge.single()?;
+    let grown = room::grown(
+        tracer.body,
+        one,
+        reading.faces,
+        &blend,
+        [reach, along_reach],
+    );
     let periods = room::periods(&blend);
     let wedge_unkept = tracer.sides.unkept(&spans);
     Ok(R::ran(Run {
-        pieces: e.into(),
+        pieces: tracer.edge.into(),
         faces: reading.faces,
         blend,
         spans,
@@ -19569,6 +19578,32 @@ mod tests {
         let seed = [Point2::new(t0, 0.1), Point2::new(t0, -0.1)];
         let st = t.blend.station_from(t0, seed).unwrap();
         t.rail_knot(&st, Approach::Below).unwrap()
+    }
+
+    /// Row `PF7118`: what the first station's refusals read is one edge's chord, so a pair a seam
+    /// parts is refused there, not read as its first edge.
+    #[test]
+    fn a_pair_is_refused_where_the_first_station_reads_one_edge() {
+        let body = crate::link_edge::tests::rods(90.0);
+        let pair = crate::link_edge::tests::a_pair(&body);
+        let stop = Stop::new();
+        let mut budget = Budget::new(1_000_000);
+        let (_, [t0, t1]) = pair.curve(&body).unwrap();
+        let reading = pair
+            .read(&body, 0.5 * (t0 + t1), &mut budget, &stop)
+            .unwrap();
+        let mut reads = |edge: LinkEdge<'_>| {
+            let t = Tracer {
+                edge,
+                ..straight(&body)
+            };
+            let seed = [Point2::new(0.5, 0.1), Point2::new(0.5, -0.1)];
+            let first = t.blend.station_from(0.5, seed).unwrap().near();
+            first_reads(&t, &reading, 0.5, &first, &mut budget, &stop)
+        };
+        let first = pair.named();
+        assert_eq!(reads(first.into()), Ok(()));
+        assert_eq!(reads(pair), Err(TraceError::SeveralEdges { edge: first }));
     }
 
     /// Row `PF6332` (t2 1222fQ): a later span kept because its bound is wider than it is long
