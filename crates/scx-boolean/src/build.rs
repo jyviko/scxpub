@@ -50,14 +50,16 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Basis, Cert, Claim, Method, Owed, Reads, Recorded};
 use scx_num::domain::ParamDomain;
 use scx_num::error::ErrorKind;
+use scx_num::expansion::Expansion;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent3d::Extent3d;
 use scx_num::fmath;
 use scx_num::frame::Sense;
+use scx_num::interval::Ivl;
 use scx_num::tol::rounding_of_copies;
 use scx_num::units::{Accuracy, Length};
 use scx_num::vector2d::{Point2, Vec2};
-use scx_num::vector3d::Point3;
+use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 use scx_ssi::analytic::{self, Intersection};
 use scx_surface::{Aim, Closed, GapError, Short, Surface, curve_surface_gap};
@@ -4851,6 +4853,36 @@ pub(crate) fn lines_run_on(
     Some((*line, Extent1d::new(s, e)?))
 }
 
+/// How far any point of `a` over `t` is from the line `b`, at most: farthest at an end. Zero where
+/// `a` runs along `b` to the bit, which is read exactly, so an edge cut in two and joined again
+/// states what it did.
+pub(crate) fn line_gap(a: &scx_curve::Line, t: Extent1d, b: &scx_curve::Line) -> f64 {
+    let of = Expansion::of;
+    let d = b.direction();
+    let off = |t: f64| {
+        // a point of `a` from `b`'s origin, exactly
+        let along = |o: f64, d: f64, p: f64| Expansion::difference(o, p).add(&of(d).mul(&of(t)));
+        let (o, e, p) = (a.origin(), a.direction(), b.origin());
+        let [x, y, z] = [
+            along(o.x, e.x, p.x),
+            along(o.y, e.y, p.y),
+            along(o.z, e.z, p.z),
+        ];
+        let [u, v, w] = [d.x, d.y, d.z].map(of);
+        let cross = [
+            y.mul(&w).sub(&z.mul(&v)),
+            z.mul(&u).sub(&x.mul(&w)),
+            x.mul(&v).sub(&y.mul(&u)),
+        ];
+        if cross.iter().all(|c| c.sign() == 0) {
+            return Ivl::from(0.0);
+        }
+        let [x, y, z] = cross.map(|c| c.enclosure());
+        Vec3::new(x, y, z).norm() / d.map(Ivl::from).norm()
+    };
+    off(t.min()).hi.max(off(t.max()).hi)
+}
+
 /// The edge run the other way, `C'(t) = C(-t)`, its interval negated: exact for a line and a
 /// circle (the same points to the bit). `None` for every other curve.
 pub(crate) fn backwards(curve: &Curve, i: Extent1d) -> Option<(Curve, Extent1d)> {
@@ -4933,8 +4965,10 @@ fn join_plan(ops: Operands<'_>, m: &Imprint, v: VertexId, e0: EdgeId, e1: EdgeId
     if beside {
         return None;
     }
-    // The larger of what the pieces claim ([`joined_accuracy`]), and how far the joined curve
-    // lies from the piece it was not taken from.
+    // The larger of what the pieces claim ([`joined_accuracy`]), and how far the joined curve may
+    // lie from the piece it was not taken from: a bound, zero only where the two are one curve to
+    // the bit. No allowance for rounding is taken off it: a short piece's line carried on is off by
+    // its slope times the whole joined length (row PF8466).
     let accuracy;
     let mut by = 0.0;
     let one_curve = !turned
@@ -4958,6 +4992,7 @@ fn join_plan(ops: Operands<'_>, m: &Imprint, v: VertexId, e0: EdgeId, e1: EdgeId
             reach,
             rounding_of_copies(ops.size()).mm(),
         )?;
+        by = arc_gap(k1, *i1, k0);
         (c0.clone(), i)
     } else if let (Curve::Line(l0), Curve::Line(l1)) = (c0, c1) {
         // One line within the edges' coincidence: every end of both pieces lies that near
@@ -4965,39 +5000,34 @@ fn join_plan(ops: Operands<'_>, m: &Imprint, v: VertexId, e0: EdgeId, e1: EdgeId
         // front merged across its jog, §14.42). The joined edge claims the larger of the two
         // pieces' accuracies ([`joined_accuracy`]; PF1179: a joined top's run, one piece on the
         // plane, the other recorded its gap off it) and the distance between the lines, which
-        // is in neither (row PF8402): past the rounding of copies, as for circles.
+        // is in neither (row PF8402).
         let reach = ops.coincidence(recorded(first.accuracy()), recorded(second.accuracy()));
         let (line, i) = lines_run_on((l0, *i0), (l1, *i1), runs_in, reach)?;
         accuracy = joined_accuracy(first.accuracy(), second.accuracy());
         let (gone, over) = if runs_in { (l1, i1) } else { (l0, i0) };
-        by = [over.min(), over.max()]
-            .map(|t| {
-                (gone.point(t) - line.origin())
-                    .cross(line.direction())
-                    .length()
-            })
-            .into_iter()
-            .fold(0.0, f64::max)
-            / line.direction().length();
-        if by <= rounding_of_copies(ops.size()).mm() {
-            by = 0.0;
-        }
+        by = line_gap(gone, *over, &line);
         (Curve::Line(line), i)
     } else {
         return None;
     };
     let mut faces: Vec<FaceId> = fa.into_iter().map(|f| f.0).collect();
     faces.dedup();
-    // A length stated is one of both pieces. A pair that states none lies within the resolution.
+    // A length stated is one of both pieces. A pair that states none lies within the resolution,
+    // and its joined curve is held to that where it is not the curve of both.
+    let zone = ops.a.resolution().zone();
+    let moved = Length::from_mm(by);
     let accuracy = match accuracy {
         Some(r) if r.stated().is_some() => Some(m.draft.joined_record(
             r,
             [keep.id(), gone.id()],
             &faces,
-            Length::from_mm(by),
-            (ops.a.resolution().zone(), m.proofs),
+            moved,
+            (zone, m.proofs),
         )?),
-        r => r,
+        r if by == 0.0 => r,
+        r => m
+            .draft
+            .joined_unstated(r, (&curve, &interval), &faces, moved, zone)?,
     };
     Some(Join {
         keep: keep.id(),
@@ -5020,8 +5050,7 @@ fn join_plan(ops: Operands<'_>, m: &Imprint, v: VertexId, e0: EdgeId, e1: EdgeId
 /// claim both (PF6511: a foot round's rail kept a vertex under Sample wherever its pieces owed
 /// different proofs):
 /// - the two circles are the same but for `rounding`, so the second piece's length, stated about
-///   its own circle, holds about the first's. A displacement would add to it, and is in neither
-///   record;
+///   its own circle, holds about the first's but for that rounding, which [`join_plan`] adds;
 /// - the joined record owes a proof ([`Basis::owes`]), so it claims no bound: the larger length
 ///   and one of the proofs owed ([`joined_accuracy`]), the same whichever piece comes first. Two
 ///   records that owe none, a certificate beside a measured length or another certificate, stay

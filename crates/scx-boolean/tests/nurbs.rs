@@ -17,7 +17,7 @@ use scx_boolean::{
     BooleanError, BooleanOp, boolean, planar_faces_on, plane_section_regions, section,
 };
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings, WarningKind};
-use scx_brep::{Brep, Document, EdgeShape, FaceId};
+use scx_brep::{Brep, Document, EdgeShape, FaceId, UseGeom};
 use scx_check::Contacts;
 use scx_curve::Curve;
 use scx_mass::RelAccuracy;
@@ -29,6 +29,7 @@ use scx_num::frame::Frame;
 use scx_num::math::Affine;
 use scx_num::units::{Accuracy, Length};
 use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs::Approach;
 use scx_nurbs_surface::{Net, ParamAxis};
 use scx_surface::{Plane, Surface};
 use scx_testkit::bodies::made;
@@ -2347,4 +2348,143 @@ fn a_cut_keeps_a_debt_that_states_a_length() {
             );
         }
     }
+}
+
+/// How far `e` is from the crossing of its two faces in `body`, at most, to first order in its
+/// distances from them on their images of it.
+fn off_crossing(body: &Brep, e: scx_brep::EdgeId) -> Option<f64> {
+    let EdgeShape::Curve { curve, interval } = body.edge(e)?.shape() else {
+        return None;
+    };
+    let on: Vec<_> = body
+        .faces()
+        .flat_map(|f| f.uses().map(move |u| (f, u)))
+        .filter(|(_, u)| u.record().edge == e)
+        .collect();
+    let mut most = 0.0_f64;
+    for k in 0..=64 {
+        let t = interval.min() + interval.length() * f64::from(k) / 64.0;
+        let off: Vec<_> = on
+            .iter()
+            .filter_map(|(f, u)| {
+                let UseGeom::Pcurve { curve: image, .. } = u.geom() else {
+                    return None;
+                };
+                let at = image.point(t);
+                let n = f.surface().normal(at, [Approach::Above; 2])?.as_vec();
+                Some((n, (curve.point(t) - f.surface().point(at)).dot(n)))
+            })
+            .collect();
+        let [(n, a), (m, b)] = off[..] else {
+            return None;
+        };
+        let sin = n.cross(m).length();
+        most = most.max((a * a + b * b - 2.0 * a * b * n.dot(m)).max(0.0).sqrt() / sin);
+    }
+    Some(most)
+}
+
+/// Every edge of `body` that states a length is no farther from its faces' crossing than that; how
+/// far the farthest of them is, and what it states.
+fn stated_and_off(body: &Brep, what: &str) -> [f64; 2] {
+    let mut most = [0.0; 2];
+    for e in body.edges() {
+        let Some(states) = e.accuracy().and_then(Recorded::stated) else {
+            continue;
+        };
+        let (states, is) = (states.length().mm(), off_crossing(body, e.id()).unwrap());
+        assert!(
+            is <= states,
+            "{what}: {:?} is {is:e} off and states {states:e}",
+            e.id()
+        );
+        if states > most[1] {
+            most = [is, states];
+        }
+    }
+    most
+}
+
+/// Row `PF8483`: a tube through a slab's top, its wall pushed out by up to `dent` where the top,
+/// bowed by `bow`, meets it. The Boolean reads the wall as a cylinder and the top as a plane, and
+/// their circle is off the faces' own crossing by both distances at once, which the edge states:
+/// it stated the larger, `3.92e-6` for `5.35e-6`.
+#[test]
+fn a_tube_through_a_bowed_top_states_its_distance_from_their_crossing() {
+    let doc = Document::default();
+    for (dent, bow) in [(5e-6, 5e-6), (5e-6, -5e-6), (3e-6, 3e-6)] {
+        let tube = dented(&cyl([0.0, 0.0, -4.0], Z, X, 1.0, 8.0, doc), dent);
+        let slab = bulged(&cuboid([-6.0, -5.0, -10.0], [4.0, 5.0, 0.0], doc), bow);
+        for (op, want) in [
+            (BooleanOp::Union, 1000.0 + 4.0 * PI),
+            (BooleanOp::Subtract, 1000.0 - 4.0 * PI),
+        ] {
+            let what = format!("dent {dent:e} bow {bow:e} {op:?}");
+            let got = run(&slab, &tube, op, doc).unwrap_or_else(|e| panic!("{what}: {e:?}"));
+            checked(&got);
+            let v = volume(&got).unwrap();
+            // each net moves its own area by no more than it is pushed out
+            let bound = bow.abs() * 100.0 + dent * 16.0 * PI;
+            assert!((v - want).abs() <= bound, "{what}: {v} want {want}");
+            let [is, states] = stated_and_off(&got, &what);
+            assert!(is > dent && states < 1.3 * is, "{what}: {is:e} {states:e}");
+        }
+    }
+}
+
+/// Row `PF8483`, review 1271N: two equal tubes, one dented, cross in ellipses that meet where the
+/// tubes touch. No distance from the walls' own crossing is proved there, so each ellipse keeps its
+/// distance from each wall and owes the other: as made, once another cut has gone through the
+/// ellipses, and read back from a record. It never comes to read as a proved distance.
+#[test]
+fn an_edge_through_a_touch_of_two_nets_owes_its_distance_from_their_crossing() {
+    let doc = Document::default();
+    let half = 0.5 * doc.resolution().zone().mm();
+    let a = dented(&cyl([0.0, 0.0, -2.0], Z, X, 1.0, 8.0, doc), 1.2 * half);
+    let b = curved(&cyl([-4.0, 0.0, 0.0], X, Z, 1.0, 8.0, doc));
+    let owes = |body: &Brep, what: &str| {
+        let mut ellipses = 0;
+        for e in body.edges() {
+            let EdgeShape::Curve { curve, interval } = e.shape() else {
+                continue;
+            };
+            // the two tubes' own crossing: in the planes x = z and x = -z
+            let crosses = [0.2, 0.5, 0.9].into_iter().all(|k| {
+                let p = curve.point(interval.min() + k * interval.length());
+                (p.x.abs() - p.z.abs()).abs() < 1e-3
+            });
+            if !crosses {
+                continue;
+            }
+            ellipses += 1;
+            let r = e.accuracy().unwrap_or_else(|| panic!("{what}: no record"));
+            assert!(
+                r.basis
+                    .debts()
+                    .iter()
+                    .any(|b| b == Basis::Sampled { owed: Owed::NetGap }),
+                "{what}: {r:?}"
+            );
+            // the distance from each wall, kept
+            let states = r.stated().unwrap().length().mm();
+            assert!(
+                states > 0.25 * half && states <= 2.0 * half,
+                "{what}: {states:e}"
+            );
+        }
+        assert!(ellipses > 0, "{what}: no ellipse");
+    };
+    let again = |body: &Brep| {
+        let bytes = scx_record::encode(body).unwrap();
+        scx_record::decode(&bytes, &doc, scx_record::Limits::default()).unwrap()
+    };
+    let made = run(&a, &b, BooleanOp::Union, doc).unwrap();
+    owes(&made, "made");
+    owes(&again(&made), "read back");
+    // one of the two touches cut away, and the ellipses cut short
+    let past = cuboid([-9.0, 0.5, -9.0], [9.0, 9.0, 9.0], doc);
+    let cut = run(&again(&made), &past, BooleanOp::Subtract, doc).unwrap();
+    checked(&cut);
+    owes(&cut, "cut");
+    owes(&again(&cut), "cut and read back");
 }
