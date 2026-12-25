@@ -481,7 +481,7 @@ fn offset_source(
     let asks: Vec<(FaceId, Length)> = source
         .body
         .faces()
-        .map(scx_brep::Face::id)
+        .map(Face::id)
         .filter(|f| !opened.contains(f))
         .map(|f| (f, distance))
         .collect();

@@ -1559,8 +1559,7 @@ fn clamped_circle(cut: f64) -> Curve {
 
 /// A stretch of two fifths of a closed section, from .8 to .2 of a turn, holds the one from .85
 /// to .95 and shares nothing with the one from .4 to .6, wherever the section is cut and
-/// whichever way it and the edges run. Two that share an end are apart on a circle; a net's
-/// section may cross itself for all its parameters say, so there it is not shown.
+/// whichever way it and the edges run. Two that share an end are apart.
 #[test]
 fn stretches_of_a_closed_section_are_told_apart_by_the_arc_each_runs_over() {
     let doc = Document::default();
@@ -1588,7 +1587,6 @@ fn stretches_of_a_closed_section_are_told_apart_by_the_arc_each_runs_over() {
     sections.extend([0.0, 0.9, 0.5, 0.3].map(|t| clamped_circle(angle(t))));
     let (long, inside, across, next) = ([0.8, 1.2], [0.85, 0.95], [0.4, 0.6], [0.2, 0.3]);
     for c in sections.iter().flat_map(|c| [c.clone(), c.reversed()]) {
-        let conic = matches!(c, Curve::Circle(_));
         for turned in [false, true] {
             let mut stretch = |[a, b]: [f64; 2]| {
                 let (from, to) = if turned {
@@ -1603,12 +1601,12 @@ fn stretches_of_a_closed_section_are_told_apart_by_the_arc_each_runs_over() {
                 let edge = run.build(&mut work).unwrap().unwrap();
                 assert!(edge.0.point(edge.1.mid()).distance(middle) < 1.0);
                 let ends = if against { [to, from] } else { [from, to] };
-                Stretch::of(&mut work, face, &c, edge, ends).unwrap()
+                Stretch::of(&mut work, face, &c, ends).unwrap()
             };
             let [l, i, a, n] = [long, inside, across, next].map(&mut stretch);
-            for (s, o, want) in [(&l, &i, false), (&l, &a, true), (&l, &n, conic)] {
-                assert_eq!(s.clear_of(o, &work.held).unwrap(), want, "{c:?} {turned}");
-                assert_eq!(o.clear_of(s, &work.held).unwrap(), want, "{c:?} {turned}");
+            for (s, o, want) in [(&l, &i, false), (&l, &a, true), (&l, &n, true)] {
+                assert_eq!(s.clear_of(o), want, "{c:?} {turned}");
+                assert_eq!(o.clear_of(s), want, "{c:?} {turned}");
             }
         }
     }
