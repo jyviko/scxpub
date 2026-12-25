@@ -861,8 +861,7 @@ impl March<'_, '_> {
                                 }
                                 if closed && i == 0 {
                                     if let Some(l) = vs.last_mut() {
-                                        set_coord(&mut l.uv, k, axis, at);
-                                        l.sided = false;
+                                        self.copy_moved(l, &a, k, axis, at);
                                     }
                                     if let Some(l) = spans.last_mut() {
                                         l.proved = None;
@@ -890,8 +889,7 @@ impl March<'_, '_> {
                                 }
                                 if closed && i + 2 == vs.len() {
                                     if let Some(f) = out_v.first_mut() {
-                                        set_coord(&mut f.uv, k, axis, at);
-                                        f.sided = false;
+                                        self.copy_moved(f, &b, k, axis, at);
                                     }
                                     if let Some(f) = out_s.first_mut() {
                                         f.proved = None;
@@ -1065,6 +1063,18 @@ impl March<'_, '_> {
                 stretch: None,
             },
         ))
+    }
+
+    /// The end `v` of a closed branch moved with its other end, which stood at `was` and is put
+    /// on the knot line `at` of surface `k`'s `axis`: by as much, within the extent, so that where
+    /// the branch goes round a seam each end keeps to its own side of it. Both put on the one
+    /// line, the last span ran the whole period back (row PF9141: a rim's start `4e-14` before a
+    /// sphere's knot at 0, its end at 1).
+    fn copy_moved(&self, v: &mut Vert, was: &Vert, k: usize, axis: usize, at: f64) {
+        let sd = self.side(k);
+        let x = at + (coord(&v.uv, k, axis) - coord(&was.uv, k, axis));
+        set_coord(&mut v.uv, k, axis, x.max(sd.lo(axis)).min(sd.hi(axis)));
+        v.sided = false;
     }
 
     /// Each vertex not yet `sided`: where it lies on a knot line of a NURBS side across which

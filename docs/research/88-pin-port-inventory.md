@@ -166916,3 +166916,19 @@ others that built, and which ones moved with every change of rounding: 1.53125 w
   same in both modes and with NURBS walls. With PF8695 all 47 are right in all four.
 - The pin has none of the tubes tried right (docs/12 `concave-fill-in-a-tube-s-bore`).
 - Tests: `scx-blend` `tube_in_fill.rs`, to integrals of the fill's height over each circle.
+## PF9141 as built (2026-12-25): a loop round a seam that lies a rounding off a knot
+
+- The case: a ball of radius 5 cut out of a 40 x 30 x 10 plate of NURBS faces, the ball a sphere still, its axis along (0.3, -0.4, 0.86); the rim chamfered by 0.5 or 2.
+  Under Sample the chamfer took 192 s, under Prove 0.12 s. The body was right in both.
+- Why: the march finds the rim as one loop round the ball, from the ball's seam to the seam. The face's extent began `3.7e-14` of a turn before the ball's knot at 0, so the
+  loop's first span had that knot inside it, and its start, within the resolution of the knot, was put on it. A closed branch's last vertex is its first again, and was put on the
+  same line: at `u = 0`, a whole turn from the `u = 1` it was reached at. The last span then ran back round the whole ball.
+- Since when: the ends are put on one line since row `OF3n`. The curve so made went round twice, 62.43 long for a rim of 31.42, on 2,398 vertices, and was taken: each sample lies
+  on both surfaces. Since row PF8424 a sampled span is asked which way the walls cross, the span back was found to be on no curve of its own, and it was split down to the
+  resolution all the way round.
+- The change (scx-ssi `general/march/certify.rs`, `copy_moved`): the other end is moved by as much as the first, within the extent, so each end of a loop round a seam keeps to its own side.
+  Where both ends have the same parameter, as on a loop that goes round no seam, it is what it was. The same where the last span's end is the one put on a knot.
+- Tests: `seam_close_tests::a_loop_from_a_seam_a_rounding_off_a_knot_goes_round_once` (a plane and a leaning sphere, the extent on the knot and `4e-14` to either side, both rules: once round, in
+  `u` and in length); `sc_d3_ball_rims::a_leaning_ball_pocket_s_rim_in_nets_is_chamfered_in_little_work` (the case, both sizes and modes, held to the volume and by the work the operation counts: 1,963 for the wider under Sample, 3,344,573 before).
+- Open: a sampled span that is on no curve of its own, as that one was, is still split to the resolution before its run is refused. No other body is known that has one.
+- sampled: none new. retries: none. slow-downs: none.

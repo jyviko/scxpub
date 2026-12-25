@@ -7596,6 +7596,84 @@ mod seam_close_tests {
         }
     }
 
+    /// Row PF9141: the plane `z = 0` through the centre of a sphere of radius 5 whose axis leans,
+    /// its extent one turn from `from`, so that the sphere's knot at 0 or at 1 lies `4e-14` of a
+    /// turn inside the seam the loop is seeded on. The end beside the knot is put on it, and the
+    /// loop's other end was put on the same line, a turn away from where it stands: the last span
+    /// ran the whole turn back, and was split to the resolution under the sampled rule.
+    #[test]
+    fn a_loop_from_a_seam_a_rounding_off_a_knot_goes_round_once() {
+        let x = Vec3::new(1.0, 0.2, 0.0);
+        let lean = Frame::new(Point3::ORIGIN, Vec3::new(0.3, -0.4, 0.86), x).unwrap();
+        let ball = Sphere::new(lean, Length::from_mm(5.0), Sense::Forward).unwrap();
+        let ball = Surface::Sphere(ball);
+        let level = Frame::new(Point3::ORIGIN, Vec3::new(0.0, 0.0, 1.0), x).unwrap();
+        let ex = Vec3::from(level.x());
+        let ey = Vec3::from(level.z()).cross(ex);
+        let level = Surface::Plane(Plane::new(level));
+        let flat = Extent2d::from_bounds(-10.0, -10.0, 10.0, 10.0).unwrap();
+        for from in [0.0, -4e-14, 4e-14] {
+            let turn = Extent2d::from_bounds(from, 0.0, from + 1.0, 1.0).unwrap();
+            // where the seam's meridian, from the pole below to the one above, is level
+            let (mut lo, mut hi) = (0.0, 1.0);
+            for _ in 0..60 {
+                let mid = 0.5 * (lo + hi);
+                if ball.point(Point2::new(from, mid)).z < 0.0 {
+                    lo = mid;
+                } else {
+                    hi = mid;
+                }
+            }
+            let on = Point2::new(from, 0.5 * (lo + hi));
+            let at = ball.point(on);
+            let foot = {
+                let v = at - Point3::ORIGIN;
+                Point2::new(v.dot(ex), v.dot(ey))
+            };
+            for rule in [Rule::SAMPLED, Rule::CERTIFIED] {
+                let seed = Seed::found(at, [foot, on], super::super::loops::Site::Interior);
+                // 119 steps round, each span tested once or twice
+                let mut budget = Budget::new(2_000);
+                let got = march(
+                    [&level, &ball],
+                    [&flat, &turn],
+                    &[seed],
+                    &[],
+                    &[],
+                    &[],
+                    1e-5,
+                    1e-9,
+                    Some(Length::from_mm(1e-6)),
+                    None,
+                    false,
+                    rule,
+                    &mut budget,
+                    &Stop::new(),
+                )
+                .unwrap_or_else(|e| panic!("from {from:e}: {e:?}"));
+                let (mut long, mut gone) = (0.0, 0.0);
+                for b in &got.branches {
+                    let mut ks = b.curve.knots().to_vec();
+                    ks.dedup();
+                    let p = |t: f64| {
+                        let [x, y, z] = b.curve.point(t, Approach::Above).unwrap();
+                        Point3::new(x, y, z)
+                    };
+                    for w in ks.windows(2) {
+                        long += p(w[0]).distance(p(w[1]));
+                        gone += (b.pcurves[1].point(w[1]).x - b.pcurves[1].point(w[0]).x).abs();
+                    }
+                }
+                let once = 10.0 * core::f64::consts::PI;
+                assert!((gone - 1.0).abs() < 1e-9, "from {from:e}: {gone} turns");
+                assert!(
+                    long < once + 1e-6 && long > 0.99 * once,
+                    "from {from:e}: {long}"
+                );
+            }
+        }
+    }
+
     /// Row PF8339: a cylinder and a cone about one axis cross in a circle of radius 10, their
     /// seams `gap` apart along it. The loop is seeded on the cylinder's seam, just before the
     /// cone's or just past it. Just past, the walk met its start again before it was moved across

@@ -717,6 +717,48 @@ fn a_round_of_a_rim_touching_another_edge_is_refused_on_every_side() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
+/// Row PF9141: the rim of a ball pocket kept a sphere in a plate of nets, its axis leaning so that
+/// the rim goes round it from the sphere's seam. The loop a sampled march finds there was closed by
+/// a span run back round the ball and split to the resolution, 192 s for a chamfer of 0.15 s, with
+/// the right body at the end. Held by the work the operation counts, not by a time.
+///
+/// The volumes are the ring between the ball and the chord from `5 + d` on the top to the foot `d`
+/// of arc round the ball: discs summed over the depth, apart from any kernel (row PF8447).
+#[test]
+fn a_leaning_ball_pocket_s_rim_in_nets_is_chamfered_in_little_work() {
+    let plate = block([-20.0, -21.0, -10.0], [40.0, 30.0, 10.0]);
+    let turned = frame([0.0; 3], [0.3, -0.4, 0.86], [1.0, 0.2, 0.0]);
+    let whole = with_cx(|cx| scx_make::sphere(&turned, mm(5.0), cx).unwrap().body);
+    let plain = cut(&plate, &whole);
+    let sphere: Vec<_> = (plain.faces())
+        .filter(|f| matches!(f.surface(), Surface::Sphere(_)))
+        .map(scx_brep::Face::id)
+        .collect();
+    let nets = scx_bodyq::nurbs_twin(&plain, &sphere).unwrap().body;
+    for (d, truth) in [(0.5, 3.979_316), (2.0, 63.692_195)] {
+        // 1,963 and 22,825 as counted for the wider; the span run back took 3,344,573 under Sample.
+        for (proofs, most) in [(Proofs::Sample, 10_000), (Proofs::Prove, 50_000)] {
+            let name = format!("{d} {proofs:?}");
+            let settings = Settings::new().with_proofs(proofs);
+            let doc = scx_brep::Document::default();
+            let (mut scratch, stop) = (Scratch::new(), Stop::new());
+            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            let ask = BlendAsk {
+                edges: rim(&nets, 5.0),
+                size: Size::Chamfer(Chamfer::Equal(mm(d))),
+                section: Section::Chord,
+            };
+            let done = blend(&nets, &[ask], &mut cx)
+                .unwrap_or_else(|e| panic!("{name}: {e:?}"))
+                .done;
+            assert!(done.report.work <= most, "{name}: {}", done.report.work);
+            sound(&name, &done.body);
+            let taken = vol(&nets) - vol(&done.body);
+            assert!((taken - truth).abs() < 2e-4, "{name}: {taken}, not {truth}");
+        }
+    }
+}
+
 /// A ball of radius 5 cut out of a plate's top, `gap` from its side, the rim chamfered where the
 /// plate's planes are NURBS faces and the ball a sphere still (row `PF8447`): what the chamfer takes
 /// is what it takes off the plate of planes. Read as offsets from the faces it took the volume of
