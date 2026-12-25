@@ -28,10 +28,11 @@
 
 use std::collections::BTreeSet;
 
-use scx_brep::{EdgeId, FaceRecord, ShellId};
+use scx_brep::{EdgeId, FaceRecord, ShellId, VertexId};
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::{Frame, Sense};
 use scx_num::interval::Ivl;
+use scx_num::math::UnitVec3;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
@@ -184,14 +185,9 @@ impl Assembler<'_> {
             if !settled {
                 continue;
             }
-            // The polar axis is the frame's `z` turned by the sense.
-            let up = frame.z().as_vec() * sphere.sense().sign();
-            let Some(seated) = Frame::new(centre, up, frame.x().as_vec())
-                .and_then(|f| Sphere::new(f, sphere.radius(), sphere.sense()).ok())
-            else {
+            let Some(seated) = turned_to(sphere, frame.z().as_vec(), frame.x().as_vec()) else {
                 continue;
             };
-            let seated = Surface::Sphere(seated);
             let room = rims.len() == 1
                 || self
                     .hull(&seated, nat, &[], [li, opposite])
@@ -207,6 +203,26 @@ impl Assembler<'_> {
             .then(|| self.clear_meridian(surface, nat, &[]))
             .flatten()
             .map(Outside::Meridian)
+    }
+
+    /// Sphere `surface` turned about its centre to have a pole at each of `points`, where a face
+    /// that is all of it is bounded by them alone (one point, or two opposite each other): they
+    /// may lie anywhere on it (ISO 10303-42 5.5.14 and 5.5.21), and its seam runs from pole to
+    /// pole. `None` where no turn does, or another surface.
+    pub(super) fn seated_at(&self, surface: &Surface, points: &[VertexId]) -> Option<Surface> {
+        let Surface::Sphere(sphere) = surface else {
+            return None;
+        };
+        let frame = sphere.frame();
+        let up = self.point_of(*points.first()?)? - frame.origin();
+        let [x, y] = [frame.x(), frame.y()].map(UnitVec3::as_vec);
+        let across = if x.dot(up).abs() <= y.dot(up).abs() {
+            x
+        } else {
+            y
+        };
+        let seated = turned_to(sphere, up, across)?;
+        self.at_poles(points, &poles(&seated)).then_some(seated)
     }
 
     /// [`Sweep::ends_held`] of loop `l` about the axis through `centre` along `axis`. `None` too
@@ -676,6 +692,14 @@ const fn tells(surface: &Surface) -> bool {
         surface,
         Surface::Plane(_) | Surface::Cylinder(_) | Surface::Cone(_)
     )
+}
+
+/// `sphere` turned about its centre: its upper pole towards `up`, its seam on the side of `x`. Its
+/// polar axis is its frame's `z` turned by its sense.
+fn turned_to(sphere: &Sphere, up: Vec3, x: Vec3) -> Option<Surface> {
+    let frame = Frame::new(sphere.frame().origin(), up * sphere.sense().sign(), x)?;
+    let turned = Sphere::new(frame, sphere.radius(), sphere.sense()).ok()?;
+    Some(Surface::Sphere(turned))
 }
 
 /// Whether every point of either sphere is within `reach` of the other: their centres' distance

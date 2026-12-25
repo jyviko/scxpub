@@ -1618,6 +1618,19 @@ impl Assembler<'_> {
                 }
                 return Ok(());
             }
+            // A whole sphere bounded by a point that is not at a pole of its frame, or by two
+            // opposite each other: turned to have its poles there.
+            [] if nat.is_empty()
+                && !points.is_empty()
+                && !self.at_poles(&points, &ps)
+                && let Some(seated) = self.seated_at(&surface, &points) =>
+            {
+                if let Some(f) = self.faces.get_mut(fi) {
+                    f.surface = seated;
+                    f.given.clear();
+                }
+                return self.seam_face(fi, work);
+            }
             [] if nat.is_empty() && matches!(surface, Surface::Sphere(_)) => {
                 self.whole_meridian(&surface, &mut points, 0.0)?
             }

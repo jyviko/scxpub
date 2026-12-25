@@ -1534,20 +1534,121 @@ fn a_ball_bounded_by_vertex_loops_at_its_poles_is_a_ball() {
     }
 }
 
-/// A `VERTEX_LOOP` at a point of a sphere that is not a pole: no seam the read adds reaches
-/// it, so the face waits by name.
-#[test]
-fn a_vertex_loop_off_the_poles_waits() {
+/// A ball of radius 5 about (1, 2, 3) whose one face is bounded by a `VERTEX_LOOP` at each of
+/// `points`, given from its centre.
+fn ball_bounded_by_points(points: &[[f64; 3]], same_sense: bool) -> Exchange {
     let mut w = W::default();
-    let a = w.axis([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    let centre = [1.0, 2.0, 3.0];
+    let a = w.axis(centre, [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
     let sphere = w.add(format!("SPHERICAL_SURFACE('',#{a},5.)"));
-    let p = w.vertex([5.0, 0.0, 0.0]);
-    let lp = w.add(format!("VERTEX_LOOP('',#{p})"));
-    let bp = w.add(format!("FACE_OUTER_BOUND('',#{lp},.T.)"));
-    let face = w.face(&[bp], sphere, true);
+    let bounds: Vec<u64> = points
+        .iter()
+        .map(|p| {
+            let v = w.vertex([centre[0] + p[0], centre[1] + p[1], centre[2] + p[2]]);
+            let lp = w.add(format!("VERTEX_LOOP('',#{v})"));
+            w.add(format!("FACE_BOUND('',#{lp},.T.)"))
+        })
+        .collect();
+    let face = w.face(&bounds, sphere, same_sense);
     let shell = closed_shell(&mut w, &[face]);
     let solid = w.add(format!("MANIFOLD_SOLID_BREP('ball',#{shell})"));
-    let e = try_built(&w.file(&[solid])).unwrap_err();
+    w.file(&[solid])
+}
+
+/// A whole sphere's face may be bounded by any one point of it, not only a pole of its frame: it
+/// is the ball, a pole at the point, as it is by two points opposite each other, and in either
+/// sense of the face.
+#[test]
+fn a_ball_bounded_by_a_vertex_loop_anywhere_is_a_ball() {
+    for p in [
+        [0.0, 0.0, 5.0],
+        [0.0, 0.0, -5.0],
+        [5.0, 0.0, 0.0],
+        [0.0, -5.0, 0.0],
+        [2.4, 3.0, 3.2],
+        [-2.4, 3.0, -3.2],
+    ] {
+        let opposite = p.map(|x: f64| -x);
+        for (points, same_sense) in [
+            (&[p][..], true),
+            (&[p][..], false),
+            (&[p, opposite][..], true),
+            (&[p, opposite][..], false),
+        ] {
+            let s = built(&ball_bounded_by_points(points, same_sense));
+            let [regions, shells, faces, _, vertices] = counts(&s);
+            assert_eq!(
+                [regions, shells, faces, vertices],
+                [2, 2, 1, 2],
+                "{points:?} {same_sense}"
+            );
+            near(vol(&s), 4.0 / 3.0 * PI * 125.0);
+            near(sheet_area(&s), 4.0 * PI * 25.0);
+        }
+    }
+}
+
+/// Half a ball of radius 5 on the plane z = 0, its sphere's axis along `axis`, the round face
+/// bounded by its rim where `rim` and by a `VERTEX_LOOP` at `point`.
+fn half_ball_with_a_point(axis: V, rim: bool, point: V) -> Exchange {
+    let (x, z) = ([1.0, 0.0, 0.0], [0.0, 0.0, 1.0]);
+    let mut w = W::default();
+    let v = w.vertex([3.0, 4.0, 0.0]);
+    let k = w.circle([0.0; 3], z, [0.6, 0.8, 0.0], 5.0);
+    let e = w.add(format!("EDGE_CURVE('',#{v},#{v},#{k},.T.)"));
+    let plane = w.plane([0.0; 3], [0.0, 0.0, -1.0], x);
+    let o = w.oe(e, false);
+    let bx = w.bound(&[o], true, true);
+    let flat = w.face(&[bx], plane, true);
+    let a = w.axis([0.0; 3], axis, [0.0, 1.0, 0.0]);
+    let sphere = w.add(format!("SPHERICAL_SURFACE('',#{a},5.)"));
+    let mut bounds = Vec::new();
+    if rim {
+        let o = w.oe(e, true);
+        bounds.push(w.bound(&[o], true, true));
+    }
+    let p = w.vertex(point);
+    let lp = w.add(format!("VERTEX_LOOP('',#{p})"));
+    bounds.push(w.add(format!("FACE_BOUND('',#{lp},.T.)")));
+    let dome = w.face(&bounds, sphere, true);
+    let shell = closed_shell(&mut w, &[flat, dome]);
+    let solid = w.add(format!("MANIFOLD_SOLID_BREP('half',#{shell})"));
+    w.file(&[solid])
+}
+
+/// Only a face with no other bound is the whole sphere: beside its rim a `VERTEX_LOOP` off the
+/// poles, on the dome or on the half cut off, leaves the face waiting by name; and a dome whose
+/// rim the file left out is no ball either, its flat's edge then bounding one face alone.
+#[test]
+fn a_half_ball_with_a_stray_vertex_loop_is_never_the_whole_ball() {
+    for axis in [[0.0, 0.0, 1.0], [1.0, 0.0, 0.0]] {
+        for point in [[2.4, 3.2, 3.0], [-2.4, 3.2, 3.0], [2.4, 3.2, -3.0]] {
+            let e = try_built(&half_ball_with_a_point(axis, true, point)).unwrap_err();
+            assert!(
+                matches!(
+                    e,
+                    BuildError::Pending {
+                        waits: Waits::VertexLoop,
+                        ..
+                    }
+                ),
+                "{axis:?} {point:?}: {e:?}"
+            );
+            if let Ok(s) = try_built(&half_ball_with_a_point(axis, false, point)) {
+                panic!("{axis:?} {point:?}: {:?} {:?}", s.kind, counts(&s));
+            }
+        }
+    }
+}
+
+/// Two `VERTEX_LOOP`s not opposite each other: no one seam reaches both, so the face waits by name.
+#[test]
+fn two_vertex_loops_no_axis_holds_wait() {
+    let e = try_built(&ball_bounded_by_points(
+        &[[5.0, 0.0, 0.0], [0.0, 5.0, 0.0]],
+        true,
+    ))
+    .unwrap_err();
     assert!(
         matches!(
             e,
