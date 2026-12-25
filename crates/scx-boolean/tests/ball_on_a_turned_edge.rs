@@ -104,7 +104,7 @@ fn judge(poles: Poles, axis: [f64; 2], a: f64, checked: bool) {
             Ok(done) => {
                 let solids = done.body.regions().filter(|r| r.is_solid()).count();
                 let got = volume(&done.body);
-                if solids != 1 || (got - want).abs() > slack {
+                if solids != 1 || !got.is_finite() || (got - want).abs() > slack {
                     wrong.push(format!(
                         "{op:?}: {solids} solids, volume {got}, want {want}"
                     ));

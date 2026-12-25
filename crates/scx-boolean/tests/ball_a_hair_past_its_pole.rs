@@ -71,7 +71,7 @@ fn answer(slab: &Brep, ball: &Brep, op: BooleanOp, proofs: Proofs) -> Result<(),
     let faces = body.faces().count();
     let seen = check(&body, &mut cx, Scope::Full).map_err(|e| format!("check {e}"))?;
     let off = got - want;
-    if off.abs() > 1e-6 {
+    if !off.is_finite() || off.abs() > 1e-6 {
         Err(format!(
             "WRONG volume off {off:e}, {faces} faces, clean {}",
             seen.list.is_empty()
