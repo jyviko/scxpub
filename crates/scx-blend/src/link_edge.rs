@@ -70,15 +70,15 @@ fn lift_onto(curve: &Curve, one: [f64; 2], two: [f64; 2]) -> Result<f64, Parted>
     if !advances {
         return Err(Parted::Still);
     }
-    // rounding of the two edges' own length, or of the two turns an angle is read within.
-    // Not of the parameters: the farther out they start, the wider the gap that would fill
-    let long = turn.map_or((one[1] - one[0]) + (two[1] - two[0]), |p| 2.0 * p);
-    let room = 8.0 * f64::EPSILON * long;
+    // an angle is read within rounding of two turns, as a turn is taken off it. A curve with no
+    // turn starts the second at the first's own end: over any gap, however short, a spline can
+    // leave and come back to the same point
+    let room = turn.map_or(0.0, |p| 16.0 * f64::EPSILON * p);
     let meet = (two[0] + lift - one[1]).abs() <= room;
     if !meet {
         return Err(Parted::Apart);
     }
-    // and in space: over a fast stretch of the curve the same rounding is a gap
+    // and in space: on a large circle the same rounding is a gap
     let (p, q) = (curve.point(one[1]), curve.point(two[0]));
     let size = [p, q, curve.point(one[0]), curve.point(two[1])]
         .iter()
