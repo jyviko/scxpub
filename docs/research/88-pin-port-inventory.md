@@ -163596,3 +163596,20 @@ base across the next side's edge, 0.5 from the corner, which is 2.8 degrees wide
   `blends.rs`, `pf8869`: `feet_that_turn_back_along_an_ellipse_show_no_overlap` (two parallel cuts of a unit cylinder, 6 apart),
   `an_arc_many_turns_up_is_read_where_it_runs` and
   `stretches_overlap_only_where_points_of_the_old_one_show_it`.
+
+## PF9090 as built (2026-12-25): a post at the rim of its face, or past it, deleted (PR #535)
+
+- **What was missing.** Most of these posts already closed locally. Two planes across a gap were mated along their line only where one of them grew and the other shrank; a post over the rim grows both,
+  and went to the extended rebuild, which refused it (`NotEnclosed`).
+- **Now** (`delete/lens.rs`, `two_planes`): two planes have one line in common, both junctions lie on it, so nothing else can close the gap, and that line is taken whichever way the runs turn. Decided from
+  the two surfaces before anything is tried. The pin's planar heal does the same (`kernel-solidcore` `delete_face.rs`, `heal`: a straight edge between the moved corners).
+- **The underside** (`delete/underside.rs`). A post over the rim has a face in the plane it stands on, looking down. Picked, it goes. Not picked, the deletion is refused as
+  `DeleteRefusal::LeavesUnderside`, which names it, in place of the neighbour count. The pin refuses it too, and names the face where only one face is left beside it (`open_gap_with_faces_to_add`); its
+  `delete_faces_grown` adds that face to the pick and says so. PR #535 took the underside along unasked.
+- **A post across the whole face without its undersides** fused the two halves of the face through them: `LoopOrientation` upright, and on a turned body a result whose face had no box. The fuse now passes by a
+  side that is back to back with the pair, and the deletion is refused as above.
+- **A post half over a hole** left the run of its foot from the hole to the rim as a cut in the healed face (two `Slit` findings, the volume right). `Draft::take_out_slits` takes it out.
+- **Not taken from PR #535**: a second route, a split and a subtraction, for the gaps the local heal refused. No case of the table needs it.
+- **Left.** A net that is flat is not read as a plane here, with recognition of nets on or off, so a post at the rim of two nets stays refused.
+- **Tests**: scx-local `delete_at_rim`, scx-offset `direct::heal_posts_at_the_stock_rim_keeps_the_other_posts` (voki6).
+

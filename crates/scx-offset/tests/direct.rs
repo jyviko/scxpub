@@ -6259,6 +6259,20 @@ fn heal_posts_at_the_stock_rim_keeps_the_other_posts() {
             draft.transform(&turn, &doc).unwrap();
             let tilted = draft.finish(&doc).unwrap().0;
             for target in [&b, &tilted] {
+                // The underside of a post over the rim goes only when it is picked.
+                if x == 8. && !underside {
+                    let refused = direct::delete_faces(target, &ids, cx).unwrap_err();
+                    let scx_offset::OffsetError::Local(scx_local::LocalError::Refused(
+                        scx_local::LocalRefusal::Delete(
+                            scx_local::DeleteRefusal::LeavesUnderside { faces },
+                        ),
+                    )) = refused
+                    else {
+                        panic!("{refused:?}");
+                    };
+                    assert_eq!(faces.len(), 1);
+                    continue;
+                }
                 let out = direct::delete_faces(target, &ids, cx).unwrap();
                 no_tool(&out.changes);
                 assert!(ids.iter().all(|&id| out.changes.faces.kept(id).is_empty()));
