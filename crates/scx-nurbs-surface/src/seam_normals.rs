@@ -26,8 +26,9 @@
 //!
 //! **Beside a pole** the reduced normal vanishes on the collapsed side, so a patch with one
 //! side collapsed to one point reads the normal with that side's linear factor divided out. The
-//! side is a clamped end of the net whose control points are all the same point, so the surface
-//! itself is one point there and what is zeroed below is the rounding of `w P` alone. The pin's
+//! side is a clamped end of the net whose control points are all the same point `P`, each stored
+//! product `w P` as that point rounds to it, so what is zeroed below is the rounding of `w P`
+//! alone. The pin's
 //! `detect_pole` takes a side to `gamma(32)`: the factored normals of a side only that near a
 //! point are another surface's, and may agree over a crease (review 1274B). Such a side is read
 //! by the plain normal, which nearly vanishes there and proves nothing it should not. Beside
@@ -113,8 +114,11 @@ impl NurbsSurface<3> {
     }
 
     /// The sides of the net that are one point: clamped ends whose control points are all the
-    /// same, so every combination of them is that point whatever the weights. Each with the
-    /// parameter of its end.
+    /// same, each homogeneous point stored there the rounded product of that point and its weight.
+    /// The patches are cut from the stored products, and a net made of products
+    /// ([`NurbsSurface::from_homogeneous`]) may hold rows whose quotients round to one point and
+    /// that no one point gives: what they differ by is the surface's own. Each with the parameter
+    /// of its end.
     fn poles(&self) -> Vec<Pole> {
         let net = self.points();
         let (last_u, last_v) = (net.nrows().saturating_sub(1), net.ncols().saturating_sub(1));
@@ -137,7 +141,22 @@ impl NurbsSurface<3> {
                     ParamAxis::V => net.get(k, at),
                 };
                 let apex = *point(0)?;
-                let one = knots.is_clamped() && (0..=across).all(|k| point(k) == Some(&apex));
+                let stored = |k: usize| {
+                    let (i, j) = match axis {
+                        ParamAxis::U => (at, k),
+                        ParamAxis::V => (k, at),
+                    };
+                    let Some((products, weights)) = self.weighted_points().zip(self.weights())
+                    else {
+                        return true;
+                    };
+                    products
+                        .get(i, j)
+                        .zip(weights.get(i, j))
+                        .is_some_and(|(x, &w)| *x == apex.map(|c| w * c))
+                };
+                let one = knots.is_clamped()
+                    && (0..=across).all(|k| point(k) == Some(&apex) && stored(k));
                 one.then_some(Pole { side, end, apex })
             })
             .collect()

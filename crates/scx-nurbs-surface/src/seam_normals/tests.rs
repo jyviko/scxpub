@@ -180,3 +180,50 @@ fn a_side_near_one_point_is_not_read_as_a_pole() {
         }
     }
 }
+
+/// The wall of [`near_pole`] made of its products at the weight 1.5, its foot on `(y, y)` and
+/// its top `y` but for the second point's `x` and the last but one's `y`, both `x`.
+fn of_products([x, y]: [f64; 2]) -> NurbsSurface<3> {
+    let a = powi(2.0, -20);
+    let foot = [
+        (0.0, 0.0),
+        (a, 0.0),
+        (1.0, 1.0),
+        (-1.0, 1.0),
+        (-a, 0.0),
+        (0.0, 0.0),
+    ];
+    let top = [(y, y), (x, y), (y, y), (y, y), (y, x), (y, y)];
+    let products = foot
+        .iter()
+        .zip(&top)
+        .flat_map(|(p, q)| [[y + p.0, y + p.1, 0.0], [q.0, q.1, 75.0]])
+        .collect();
+    NurbsSurface::from_homogeneous(
+        KnotVector::new(5, [[0.0; 6], [1.0; 6]].concat()).unwrap(),
+        KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+        Net::new(6, 2, products).unwrap(),
+        Net::new(6, 2, vec![1.5; 12]).unwrap(),
+    )
+    .unwrap()
+}
+
+/// Row `PF7311` (review 1274T): products an ulp apart divide to one point and are not one. The
+/// legs at the top are that ulp, at a right angle, and just below it the normals are 2.4e-4
+/// apart, over a limit of 1e-4. With one product all along the top the cut is smooth. Whichever
+/// parameter closes.
+#[test]
+fn products_that_divide_to_one_point_are_not_a_pole_by_that() {
+    let x = 1.875 + f64::EPSILON;
+    let y = x + f64::EPSILON;
+    for (top, within) in [([x, y], false), ([y, y], true)] {
+        let n = of_products(top);
+        let first = n.points().get(0, 1).unwrap();
+        assert!((0..6).all(|i| n.points().get(i, 1) == Some(first)));
+        for (n, axis) in [(n.swapped(), ParamAxis::V), (n, ParamAxis::U)] {
+            assert!(n.closes(axis), "{within} {axis:?}");
+            let got = n.seam_normals_within(axis, 1.0, 2e-4).unwrap();
+            assert_eq!(got, within, "{axis:?}");
+        }
+    }
+}
