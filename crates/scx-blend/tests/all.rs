@@ -285,6 +285,7 @@ mod nx1_overhang;
 mod nx1_side_edges;
 mod octahedron_mitres;
 mod odd_edge;
+mod off_centre_rims;
 mod open_base;
 mod open_corners;
 mod open_round_seam;

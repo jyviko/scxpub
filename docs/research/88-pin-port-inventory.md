@@ -163426,3 +163426,19 @@ base across the next side's edge, 0.5 from the corner, which is 2.8 degrees wide
   `blends.rs`, `pf8869`: `feet_that_turn_back_along_an_ellipse_show_no_overlap` (two parallel cuts of a unit cylinder, 6 apart),
   `an_arc_many_turns_up_is_read_where_it_runs` and
   `stretches_overlap_only_where_points_of_the_old_one_show_it`.
+
+### PF8587 (12-25): three rounds of a ball in a cube, cured by PF7507
+
+**A touch in the rail a round ends at, kept or lost by its last bit.** A ball 1.53125 and 3 off a cube's middle (R 11), its circles rounded by 0.5: the ball's own seam
+is a circle through the axis of the `+x` round's torus, and touches the tube exactly in the rail, the tube-angle side of that face's box. The touch read `1e-16`
+outside and gave no hit, the seam's piece on the ball ended at no merged point (`LooseSpan`), and the blend was refused `blend_crease`. Single places failed between
+others that built, and which ones moved with every change of rounding: 1.53125 was lost with PF7175 (24222c5f95), 1.5 was refused before that commit and builds now.
+
+- **Cure:** `Target::tube_side`, "PF7507 as built" above; no code of this row's own. Of 44 places along the stretch 31 built before and 43 do with it, the same ones in
+  both modes.
+- **Truth:** the solid is star-shaped about the ball's centre, so its volume is one integral over directions of the least reach, apart from any kernel: 4817.289245.
+  The pin refuses it (`TooLarge`).
+- The row's other two places build too: R 15, round 1.5 at 1.25 and 3 off, 7546.63135; round 1.6625 at 2 off, 7764.35277.
+- **Left:** 2.98 along y is refused in both modes (`blend_rib`), before the loss too. Under Prove the round of 1.6625 leaves four places of the full check undecided;
+  Sample builds it clean.
+- Tests: scx-blend `off_centre_rims.rs`, both modes; lab point `offset_xy_seam_touch` and its NURBS twin (known, PF6508).
