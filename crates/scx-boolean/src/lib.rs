@@ -58,6 +58,7 @@ mod clearance;
 mod contact;
 mod coplanar_circles;
 mod corner_crossing;
+mod covered;
 mod crescent;
 pub mod curve_sweep;
 mod error;

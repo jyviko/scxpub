@@ -5,8 +5,8 @@
 
 use std::sync::Arc;
 
-use scx_brep::{Draft, EdgeGeom, EdgeId, EdgeShape, EdgeUse, UseGeom, VertexRecord};
-use scx_curve::Curve;
+use scx_brep::{Draft, EdgeGeom, EdgeId, EdgeShape, EdgeUse, FittedUse, UseGeom, VertexRecord};
+use scx_curve::{Curve, Curve2};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Basis, Cert, Claim, Method, Owed, Reads, Recorded};
 use scx_num::extent1d::Extent1d;
@@ -15,6 +15,7 @@ use scx_num::units::{Accuracy, Length};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::Point3;
 use scx_nurbs::{KnotVector, NurbsCurve};
+use scx_nurbs_surface::{Net, NurbsSurface};
 use scx_surface::{Plane, Surface};
 
 use super::record_left_off;
@@ -143,4 +144,74 @@ fn the_gap_joins_what_the_edge_has() {
     assert_eq!(states(&draft, plain).unwrap().basis, Basis::Measured);
     assert_eq!(states(&draft, owing).unwrap().basis.owed(), Some(owed));
     assert_eq!(states(&draft, within), Some(*held));
+}
+
+/// Row PF8605 (t2 1294F): an edge past the end of a net, its image on the net's continuation and
+/// certified there at 0, stands off the net by as much: recorded, where the use's bound is within
+/// the edge's reach. The same edge on a net that runs on under it records nothing.
+#[test]
+fn an_edge_past_the_end_of_a_net_is_not_held_by_its_use() {
+    let x = 1.0 + OFF;
+    let flat = |end: f64| {
+        let u = KnotVector::new(1, vec![0.0, 0.0, end, end]).unwrap();
+        let v = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let points = [[0.0, 0.0], [0.0, 1.0], [end, 0.0], [end, 1.0]];
+        let net = Net::new(2, 2, points.map(|[x, y]| [x, y, 0.0]).to_vec()).unwrap();
+        Surface::Nurbs(Arc::new(NurbsSurface::new(u, v, net, None).unwrap()))
+    };
+    for (end, off) in [(1.0, true), (2.0, false)] {
+        let mut draft = Draft::new();
+        let ends = [0.2, 0.8].map(|y| {
+            let at = Point3::new(x, y, 0.0);
+            draft.add_vertex(VertexRecord::new(at)).unwrap()
+        });
+        let knots = || KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let line = NurbsCurve::new(knots(), vec![[x, 0.2, 0.0], [x, 0.8, 0.0]], None).unwrap();
+        let image = NurbsCurve::new(knots(), vec![[x, 0.2], [x, 0.8]], None).unwrap();
+        let interval = Extent1d::new(0.0, 1.0).unwrap();
+        let shape = EdgeShape::Curve {
+            curve: Curve::Nurbs(Arc::new(line)),
+            interval,
+        };
+        let e = draft.add_edge(EdgeGeom::new(shape, ends)).unwrap();
+        let mut u = on_plane(e, Sense::Forward);
+        u.geom = UseGeom::Pcurve {
+            curve: Curve2::Nurbs(Arc::new(image)),
+            interval,
+        };
+        u.bound = Some(recorded(
+            0.0,
+            Basis::Certified(Cert {
+                claim: Claim::PcurveOnSurface,
+                bound: Length::ZERO,
+                method: Method::Interval,
+                reads: Reads::NONE,
+            }),
+        ));
+        let projected = FittedUse {
+            edge: e,
+            bound: 0.0,
+            proved: true,
+            deferred: false,
+            fits: 0,
+            raise: None,
+        };
+        let (budget, stop) = (&mut Budget::unlimited(), Stop::new());
+        record_left_off(
+            &mut draft,
+            &[u],
+            &[projected],
+            &flat(end),
+            ZONE,
+            budget,
+            &stop,
+        )
+        .unwrap();
+        let mm = states(&draft, e).map(|r| r.acc.length().mm());
+        assert_eq!(mm.is_some(), off, "{mm:?}");
+        assert!(
+            mm.is_none_or(|mm| (OFF * (1.0 - 1e-9)..OFF + ZONE / 32.0).contains(&mm)),
+            "{mm:?}"
+        );
+    }
 }

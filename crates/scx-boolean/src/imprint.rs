@@ -44,6 +44,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use scx_algo::box_tree::{BoxTree, Overlaps};
+use scx_bodyq::face_surface;
 use scx_brep::op::{Removal, Removed, Warning, WarningKind, carry_debts, owing};
 use scx_brep::{
     Document, Draft, EdgeGeom, EdgeId, EdgeShape, EdgeUse, Entity, ExactLoop, FaceId, FaceRecord,
@@ -70,12 +71,13 @@ use scx_nurbs_surface::ParamAxis;
 use scx_ssi::analytic::Contact;
 use scx_ssi::general::CurveBound;
 use scx_surface::{
-    Aim, Bracket, GapError, Short, Surface, curve_surface_gap, curve_surface_gap_then,
+    Aim, Bracket, GapError, Plane, Short, Surface, curve_surface_gap, curve_surface_gap_then,
 };
 
 use crate::ball_ring::{SeamAtPlane, dip_clears, seam_at_plane, seam_surface};
 use crate::boolean::Interference;
 use crate::contact::On;
+use crate::covered::Outline;
 use crate::error::{BooleanDefect, BooleanError, BooleanUnsupported};
 use crate::faceface::FaceFace;
 use crate::geom::{Operands, Side, accuracy_near, recorded};
@@ -473,6 +475,7 @@ pub(crate) enum Dangling {
     clippy::too_many_arguments,
     reason = "the stages' outputs and the caller's context"
 )]
+
 pub(crate) fn imprint(
     ops: Operands<'_>,
     found: &Interference,
@@ -510,6 +513,7 @@ pub(crate) fn imprint(
         }
     }
     b.none_lost()?;
+    b.past_rims(ff, stop)?;
     let own_contacts = own_contacts(ops, &b.edges);
     let mut pairs: Vec<(Owed, Vec<EdgeId>)> = ff
         .sampled
@@ -1044,6 +1048,120 @@ fn planes_shift([m, n]: [Vec3; 2], [a, b]: [f64; 2]) -> Option<f64> {
         .div_ulp(across.enclosure().sqrt_ulp())
         .hi;
     far.is_finite().then_some(far)
+}
+
+/// The evaluations [`off_net`] may spend on one curve and net ([`Build::past_rims`]), apart from the
+/// operation's own budget.
+const RIM_GAP: u64 = 100_000;
+
+/// The share of the resolution a gap proved within it is asked to be bracketed to by [`off_net`]: a
+/// target, which a large part's coordinates widen and a search that runs out does not reach. On a curved net
+/// the bound falls as slowly as the evaluations rise: a finer share would cost in proportion.
+const RIM_SHARE: f64 = 0.5;
+
+/// The share of that width the figure an edge already states must stand over the gap for
+/// [`off_net`] to go on until the figure is proved or not.
+const RIM_ROOM: f64 = 0.0625;
+
+/// Whether the image of a use is proved to stay within each end `surface` has: its enclosure over
+/// the edge's interval does.
+///
+/// A use's bound is of the distance to `S(p(t))`, and a net's first and last spans are evaluated on
+/// past its ends: where `p` runs a hair over one, as the body check allows, the bound is to that
+/// continuation and says nothing of the surface (t2 1294F).
+fn on_domain(geom: &UseGeom, surface: &Surface) -> bool {
+    let at = match geom {
+        UseGeom::Pcurve { curve, interval } => {
+            curve.enclose_held_over(interval.min(), interval.max())
+        }
+        UseGeom::Point(p) => Point2::new(Ivl::from(p.x), Ivl::from(p.y)),
+    };
+    let dom = surface.domain();
+    [(dom.u, at.x), (dom.v, at.y)]
+        .iter()
+        .all(|(d, x)| d.holds(x.lo) && d.holds(x.hi))
+}
+
+/// How far the bound of `u` proves its edge to stay within of `surface`: infinite for one that is not
+/// certified, or whose image is not proved to stay on the surface ([`on_domain`]).
+fn certified_on(u: &EdgeUse, surface: &Surface) -> f64 {
+    match u.bound.as_deref() {
+        Some(r) if matches!(r.basis, Basis::Certified(_)) && on_domain(&u.geom, surface) => {
+            r.acc.length().mm()
+        }
+        _ => f64::INFINITY,
+    }
+}
+
+/// A proved bound of how far `curve` over `interval` stands off `net`, the whole of it and its rim
+/// included, where the edge states `had` and the curve's uses there `own` (infinite for none
+/// certified): `own` where it is within the width the gap search asks, else the less of `own` and the
+/// search's upper end, which bounds the gap wherever the search ends. `None` where no use states a
+/// bound and the search ends past `zone`: that says how far the search got, not where the curve lies.
+///
+/// Bracketed to that width, the gap may still be within `had`. Where the points read leave room for
+/// it ([`RIM_ROOM`]) the same search goes on until that is decided, or its evaluations are spent.
+///
+/// No piece is let off by where it lies against the rim: that the face's part of the net is one with
+/// the surface read says nothing of the net past the face's box, where a point's foot may be (t2 1283N).
+fn off_net(
+    (curve, interval): (&Curve, &Extent1d),
+    net: &Surface,
+    [had, own, zone]: [f64; 3],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<f64>, BooleanError> {
+    let size = [interval.min(), interval.max()]
+        .map(|t| curve.point(t))
+        .iter()
+        .fold(0.0_f64, |m, p| {
+            m.max(p.x.abs()).max(p.y.abs()).max(p.z.abs())
+        });
+    // never as fine as a net's own points are read ([`Aim::finest`]), where the search may not end
+    let width = (RIM_SHARE * zone).max(1e-11 * (1.0 + size));
+    // the use's own bound brackets the gap to that width already
+    if own <= width {
+        return Ok(Some(own));
+    }
+    let first = Aim::Bound {
+        allowance: zone,
+        width,
+    };
+    let room = |b: Bracket| b.upper() > had && had - b.lower() > RIM_ROOM * width;
+    let then = Aim::near(had);
+    let far = match curve_surface_gap_then(curve, interval, net, first, then, room, budget, stop) {
+        Err(GapError::Undecided {
+            why: Short::Stopped,
+            ..
+        }) => return Err(BooleanError::Cancelled),
+        Ok((a, b)) => b.unwrap_or(a).upper(),
+        Err(GapError::Undecided { reached, .. }) => reached.upper(),
+        Err(_) => f64::INFINITY,
+    };
+    Ok(if own.is_finite() {
+        Some(own.min(far))
+    } else {
+        Some(far).filter(|&d| d <= zone)
+    })
+}
+
+/// The record of a section, `basis` before, that lies within `most` of each net: certified as it was,
+/// or the figure with the debt it had; no figure and the debt where nothing bounds it.
+fn net_record(basis: Basis, most: Option<f64>) -> Result<Arc<Recorded>, BooleanError> {
+    let net = Basis::Sampled { owed: Owed::NetGap };
+    let Some(mm) = most else {
+        return Ok(owing(net, None));
+    };
+    if !matches!(basis, Basis::Certified(_)) {
+        let acc = Accuracy::new(Length::from_mm(mm));
+        return Ok(acc.map_or_else(|| owing(net, None), |acc| Arc::new(Recorded { acc, basis })));
+    }
+    stated_record(Cert {
+        claim: Claim::CurveOnSurfaces,
+        bound: Length::from_mm(mm),
+        method: Method::Interval,
+        reads: Reads::NONE,
+    })
 }
 
 /// The unit gradients of the signed distance from `s` at the points of the box `x`, each side of
@@ -3213,6 +3331,136 @@ impl Build<'_> {
         }))
     }
 
+    /// Raises the record of each section of a net read as the plane, cylinder or torus it is
+    /// ([`crate::reading`]) to how far the section stands off the net itself (row PF8605). The
+    /// reading's bound is of the surface read, which runs on past the net's rim. A section ends at
+    /// its merged points, and one of those may stand past the rim by up to the coincidence: the
+    /// curve there is that far from the face's surface, though it lies on the plane read. By the
+    /// reading alone a line `3.4e-6` past a rim stated `2e-13`.
+    ///
+    /// The record is of the distance to the whole of each net, over its own domain. That is less than is
+    /// said of a face's part of it: nothing of its trims, a hole, or which sheet is near.
+    ///
+    /// The uses' own certified bounds on the net prove the record where they are within it and the
+    /// use's image is proved to stay on the net ([`certified_on`]).
+    /// Elsewhere, of a net read as a plane, the outline of its box tells how far the curve is from it
+    /// ([`Outline::within`]); on any other, and near a bowed side, the curve's gap from the net is
+    /// searched ([`off_net`]). A certified [`Claim::CurveOnSurfaces`] is raised, and a distance from
+    /// each face kept beside the debt of the crossing ([`Shift::EachFace`]), which it goes on owing.
+    /// One neither the search nor a use bounds states no figure and owes it ([`Owed::NetGap`]), as
+    /// [`crossing_within`]'s.
+    // perf: PF8605: a pass over the uses of the faces read, and for each section whose use there
+    // states no bound, or more than the section does, a look at the net's outline or one gap search a
+    // net ([`RIM_GAP`]).
+    fn past_rims(&mut self, ff: &FaceFace, stop: &Stop) -> Result<(), BooleanError> {
+        let mut raised: Vec<(EdgeId, Basis, Option<f64>)> = Vec::new();
+        let mut outlines: BTreeMap<(Side, FaceId), Option<Outline>> = BTreeMap::new();
+        for (s, &e) in ff.sections.iter().zip(&self.sections) {
+            let Some((walls, gaps)) = ff.readings.get(&s.faces) else {
+                continue;
+            };
+            let Some(g) = self.draft.edge(e) else {
+                continue;
+            };
+            let (Some(record), Some(EdgeShape::Curve { curve, interval })) =
+                (g.accuracy(), g.shape())
+            else {
+                continue;
+            };
+            let basis = record.basis;
+            let read = match basis {
+                Basis::Certified(c) => c.claim == Claim::CurveOnSurfaces,
+                Basis::Sampled { owed } => owed == Owed::NetGap,
+                Basis::Several(d) => d.debts().sampled().any(|owed| owed == Owed::NetGap),
+                Basis::Measured
+                | Basis::Unproven(_)
+                | Basis::Stated
+                | Basis::Deferred { .. }
+                | Basis::Decided { .. } => false,
+            };
+            if !read || record.stated().is_none() {
+                continue;
+            }
+            let had = record.acc.length().mm();
+            let zone = self.doc.resolution().zone().mm();
+            let mut most = Some(had);
+            for (k, (side, face)) in Side::BOTH.into_iter().zip(s.faces).enumerate() {
+                let Some(f) = self.ops.of(side).face(face) else {
+                    continue;
+                };
+                if !matches!(f.surface(), Surface::Nurbs(_)) {
+                    continue;
+                }
+                let own = self.use_bound(side, face, e, f.surface());
+                let Some(own) = own.filter(|&own| own > had) else {
+                    continue;
+                };
+                let outline = outlines.entry((side, face)).or_insert_with(|| {
+                    let (Surface::Plane(p), &gap) = walls.get(k).zip(gaps.get(k))? else {
+                        return None;
+                    };
+                    self.outline(side, face, p, gap, zone)
+                });
+                let over = outline
+                    .as_ref()
+                    .and_then(|o| o.within(curve, interval, stop));
+                let far = if let Some(d) = over {
+                    Some(own.min(d))
+                } else {
+                    let budget = &mut Budget::new(RIM_GAP);
+                    off_net(
+                        (curve, interval),
+                        f.surface(),
+                        [had, own, zone],
+                        budget,
+                        stop,
+                    )?
+                };
+                most = most.zip(far).map(|(m, d)| m.max(d));
+            }
+            if most != Some(had) {
+                raised.push((e, basis, most));
+            }
+        }
+        for (e, basis, most) in raised {
+            let record = net_record(basis, most)?;
+            if let Some(g) = self.draft.edge_mut(e) {
+                g.accuracy = Some(record);
+            }
+        }
+        Ok(())
+    }
+
+    /// The outline of `face`'s net on `plane`, which it is read as within `gap`, its curved sides
+    /// drawn to `zone`.
+    fn outline(
+        &self,
+        side: Side,
+        face: FaceId,
+        plane: &Plane,
+        gap: f64,
+        zone: f64,
+    ) -> Option<Outline> {
+        let view = face_surface(self.ops.of(side), face).ok()?;
+        let Surface::Nurbs(net) = view.surface() else {
+            return None;
+        };
+        Outline::new(net, &view.box_read().ok()?, plane, gap, zone)
+    }
+
+    /// The largest bound the uses of `edge` on `side`'s `face` prove of its distance from `net`, the
+    /// face's surface ([`certified_on`]); `None` where the face's pieces do not use it.
+    fn use_bound(&self, side: Side, face: FaceId, edge: EdgeId, net: &Surface) -> Option<f64> {
+        let pieces = self.pieces.get(&(side, face))?;
+        pieces
+            .iter()
+            .filter_map(|&f| self.draft.face(f))
+            .flat_map(scx_brep::Face::uses)
+            .filter(|u| u.record().edge == edge)
+            .map(|u| certified_on(u.record(), net))
+            .reduce(f64::max)
+    }
+
     /// The pieces of a face on `surface` whose boundary runs through `boundary`'s uses
     /// (the first the face's first) and whose cuts are `cuts`, each with whether it holds
     /// the first boundary use.
@@ -4467,7 +4715,12 @@ pub(crate) fn left_off<'u>(
             continue;
         };
         let reach = recorded(g.accuracy.as_deref()).map_or(zone, |a| a.length().mm().max(zone));
-        let bound = stated.acc.length().mm();
+        // a bound to the surface's continuation past its end says nothing of the surface
+        let bound = if on_domain(&u.geom, surface) {
+            stated.acc.length().mm()
+        } else {
+            f64::INFINITY
+        };
         let projected = || fitted.iter().any(|f| f.edge == u.edge && f.fits == 0);
         if bound <= reach
             || !(matches!(surface, Surface::Plane(_)) || projected())
@@ -5419,6 +5672,174 @@ mod next_foot_tests {
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod off_net_tests {
+    use std::sync::Arc;
+
+    use scx_brep::{EdgeId, EdgeUse, UseGeom};
+    use scx_curve::{Circle, Curve, Curve2};
+    use scx_num::budget::{Budget, Stop};
+    use scx_num::cert::{Basis, Cert, Claim, Method, Owed, Reads};
+    use scx_num::extent1d::Extent1d;
+    use scx_num::frame::{Frame, Sense};
+    use scx_num::units::Length;
+    use scx_num::vector3d::{Point3, Vec3};
+    use scx_nurbs::{KnotVector, NurbsCurve};
+    use scx_nurbs_surface::{Net, NurbsSurface};
+    use scx_surface::{Plane, Surface};
+
+    use super::{
+        BooleanError, Outline, RIM_GAP, RIM_SHARE, certified_on, net_record, off_net, stated_record,
+    };
+
+    const ZONE: f64 = 1e-5;
+
+    /// The net `(u, v, 1e-4 max(0, u - 1 - 1e-7))` over `0..2` by `0..1`: flat over the unit square,
+    /// a face's trim, and turned up a hair past it.
+    fn creased() -> Surface {
+        let u = KnotVector::new(1, vec![0.0, 0.0, 1.0 + 1e-7, 2.0, 2.0]).unwrap();
+        let v = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let points = [[0.0, 0.0], [1.0 + 1e-7, 0.0], [2.0, 1e-4 * (1.0 - 1e-7)]]
+            .iter()
+            .flat_map(|&[x, z]| [[x, 0.0, z], [x, 1.0, z]])
+            .collect();
+        let net = Net::new(3, 2, points).unwrap();
+        Surface::Nurbs(Arc::new(NurbsSurface::new(u, v, net, None).unwrap()))
+    }
+
+    /// The unit circle in the square's plane about `(3e-6, 1/2, 0)`, a millionth of a turn about its
+    /// point `(1 + 3e-6, 1/2, 0)`: past the crease all along.
+    fn arc() -> (Curve, Extent1d) {
+        let f = Frame::new(Point3::new(3e-6, 0.5, 0.0), Vec3::Z, Vec3::X).unwrap();
+        let c = Circle::new(f, Length::from_mm(1.0), Sense::Forward).unwrap();
+        (Curve::Circle(c), Extent1d::new(-5e-7, 5e-7).unwrap())
+    }
+
+    fn asked(own: f64, evaluations: u64) -> Option<f64> {
+        let (c, over) = arc();
+        let budget = &mut Budget::new(evaluations);
+        off_net(
+            (&c, &over),
+            &creased(),
+            [0.0, own, ZONE],
+            budget,
+            &Stop::new(),
+        )
+        .unwrap()
+    }
+
+    /// Row PF8605 (t2 1283N): a curve past a face's box stands off the net there, though the face's
+    /// part of the net is flat to the bit and the net's foot is `2.9e-10` away. The middle is
+    /// `1e-4 (2.9e-6)` over the net's slope, square to it.
+    #[test]
+    fn a_curve_past_the_box_is_bounded_from_the_net_it_stands_over() {
+        let slope = 1e-4_f64;
+        let least = slope * 2.9e-6 / (1.0 + slope * slope).sqrt();
+        let got = asked(f64::INFINITY, RIM_GAP).unwrap();
+        assert!(got >= least * (1.0 - 1e-6), "{got:e} under {least:e}");
+        // and no farther than the search's own width
+        assert!(got <= least + RIM_SHARE * ZONE, "{got:e}");
+    }
+
+    /// The unit square's net `(u, v, 0)`, a line of it at `u = x` from `v = 0.2` to `0.8`, and the
+    /// line's use on the net, its image the same line and its bound `1e-12`.
+    fn beside(x: f64) -> (Arc<NurbsSurface<3>>, (Curve, Extent1d), EdgeUse) {
+        let knots = || KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let points = [[0.0, 0.0], [0.0, 1.0], [1.0, 0.0], [1.0, 1.0]];
+        let net = Net::new(2, 2, points.map(|[x, y]| [x, y, 0.0]).to_vec()).unwrap();
+        let net = NurbsSurface::new(knots(), knots(), net, None).unwrap();
+        let line = NurbsCurve::new(knots(), vec![[x, 0.2, 0.0], [x, 0.8, 0.0]], None).unwrap();
+        let image = NurbsCurve::new(knots(), vec![[x, 0.2], [x, 0.8]], None).unwrap();
+        let interval = Extent1d::new(0.0, 1.0).unwrap();
+        let geom = UseGeom::Pcurve {
+            curve: Curve2::Nurbs(Arc::new(image)),
+            interval,
+        };
+        let mut u = EdgeUse::new(EdgeId::from_raw(1), Sense::Forward, geom);
+        let sure = stated_record(Cert {
+            claim: Claim::PcurveOnSurface,
+            bound: Length::from_mm(1e-12),
+            method: Method::Interval,
+            reads: Reads::NONE,
+        });
+        u.bound = Some(sure.unwrap());
+        (Arc::new(net), (Curve::Nurbs(Arc::new(line)), interval), u)
+    }
+
+    /// Row PF8605 (t2 1294F): a use whose image runs past the end of its net is certified against the
+    /// net's continuation, and proves nothing of the net: not the figure the edge has, larger or
+    /// smaller than the use's, nor one where the search may do no work. On the net and at its very end
+    /// the use's bound stands, whatever the search may do.
+    #[test]
+    fn a_use_past_the_end_of_its_net_proves_nothing_of_it() {
+        let (net, (line, over), u) = beside(1.0 + 3e-6);
+        let surface = Surface::Nurbs(Arc::clone(&net));
+        let own = certified_on(&u, &surface);
+        assert_eq!(own, f64::INFINITY);
+        // the figure is the line's distance from the square's side
+        let true_to = |d: f64| (d - 3e-6).abs() < 1e-9;
+        let flat = Plane::new(Frame::WORLD);
+        let outline = Outline::new(&net, &net.domain(), &flat, 0.0, ZONE).unwrap();
+        let d = outline.within(&line, &over, &Stop::new()).unwrap();
+        assert!(true_to(own.min(d)), "{d:e}");
+        for had in [1e-11, 1e-12, 1e-14] {
+            assert!(own > had, "the use is not taken to prove {had:e}");
+            let asked = |evaluations: u64| {
+                let budget = &mut Budget::new(evaluations);
+                let states = [had, own, ZONE];
+                off_net((&line, &over), &surface, states, budget, &Stop::new()).unwrap()
+            };
+            let got = asked(RIM_GAP).unwrap();
+            assert!(got >= 3e-6 * (1.0 - 1e-9), "{got:e} with {had:e}");
+            assert!(got <= 3e-6 + RIM_SHARE * ZONE, "{got:e} with {had:e}");
+            let none = asked(0);
+            assert!(none.is_none_or(|d| d >= 3e-6 * (1.0 - 1e-9)), "{none:?}");
+        }
+        for x in [1.0 - 3e-6, 1.0] {
+            let (net, (line, over), u) = beside(x);
+            let surface = Surface::Nurbs(net);
+            let own = certified_on(&u, &surface);
+            assert_eq!(own, 1e-12);
+            let states = [1e-14, own, ZONE];
+            let none = &mut Budget::new(0);
+            let got = off_net((&line, &over), &surface, states, none, &Stop::new());
+            assert_eq!(got.unwrap(), Some(1e-12));
+        }
+    }
+
+    /// A search stopped at once leaves the use's certified bound, or, with none, no figure and the
+    /// debt. A stop asked for is the caller's.
+    #[test]
+    fn a_search_cut_short_keeps_the_uses_bound_or_owes_the_proof() {
+        assert_eq!(asked(6e-6, 0), Some(6e-6));
+        let none = asked(f64::INFINITY, 0);
+        assert_eq!(none, None);
+        let sure = Basis::Certified(Cert {
+            claim: Claim::CurveOnSurfaces,
+            bound: Length::ZERO,
+            method: Method::Interval,
+            reads: Reads::NONE,
+        });
+        let record = net_record(sure, none).unwrap();
+        assert!(record.stated().is_none(), "{record:?}");
+        assert_eq!(record.basis, Basis::Sampled { owed: Owed::NetGap });
+        let kept = net_record(sure, Some(3e-6)).unwrap();
+        assert_eq!(kept.stated().unwrap().length().mm(), 3e-6);
+        assert!(matches!(kept.basis, Basis::Certified(_)));
+        // a figure beside a debt is raised and the debt kept
+        let owed = net_record(record.basis, Some(3e-6)).unwrap();
+        assert_eq!(owed.stated().unwrap().length().mm(), 3e-6);
+        assert_eq!(owed.basis, record.basis);
+
+        let (stop, (c, over)) = (Stop::new(), arc());
+        stop.set();
+        let budget = &mut Budget::new(RIM_GAP);
+        let stopped = off_net((&c, &over), &creased(), [0.0, 6e-6, ZONE], budget, &stop);
+        assert!(matches!(stopped, Err(BooleanError::Cancelled)));
+    }
+}
+
+#[cfg(test)]
 mod slant_shift_tests {
     #![allow(clippy::unwrap_used)]
 
@@ -5597,7 +6018,7 @@ mod planes_shift_tests {
         };
         let wall = |deep: f64| {
             let at = Frame::new(Point3::new(deep, 0.0, 0.0), Vec3::X, Vec3::Y).unwrap();
-            Surface::from(scx_surface::Plane::new(at))
+            Surface::from(Plane::new(at))
         };
         for deep in [0.0_f64, 3.0, 4.9, 4.999] {
             for [a, b] in [[4e-6, 3e-6], [0.0, 5e-6], [5e-6, 0.0]] {
@@ -5636,7 +6057,7 @@ mod planes_shift_tests {
         let slant = {
             let normal = Vec3::new(1.0, 0.0, 0.2);
             let at = Frame::new(Point3::new(5.0, 0.0, 0.0), normal, Vec3::Y).unwrap();
-            Surface::from(scx_surface::Plane::new(at))
+            Surface::from(Plane::new(at))
         };
         let quarter = core::f64::consts::FRAC_PI_4;
         let cone = |half_angle: f64, sense: Sense| {
@@ -5709,7 +6130,7 @@ mod gradients_tests {
         .unwrap();
         let out = Sense::Forward;
         let forms = [
-            Surface::from(scx_surface::Plane::new(at)),
+            Surface::from(Plane::new(at)),
             scx_surface::Cylinder::new(at, mm(5.0), out).unwrap().into(),
             scx_surface::Sphere::new(at, mm(5.0), out).unwrap().into(),
             scx_surface::Torus::new(at, mm(5.0), mm(2.0), out)

@@ -166237,3 +166237,55 @@ occurrence (maxwxyz). Research 74, "Materials that are products, and on one occu
 - Not read: what a casting is made from in turn, a category below `raw material`, a material on a `SPECIFIED_HIGHER_USAGE_OCCURRENCE`.
 - sampled: none. retries: none. slow-downs: `material::read` walks the file twice more for the usages and categories; an import does not
   call it.
+## PF8605 as built (2026-12-25): a section states how far it runs past a net's rim
+
+- **Fault.** `two_rotated_boxes` `join_typed_angle`, NURBS twin: 13 section edges recorded
+  `Certified(CurveOnSurfaces)` at 1.1e-13 to 2.4e-13 lie 6.9e-7 to 3.4e-6 off a net they bound.
+- **Writer.** `scx-boolean`'s `reading.rs`, `Answer::bound`: two nets read as planes are answered in
+  closed form, and each curve states the nets' distance from the planes. That holds up to a net's rim, as
+  the module says. A plane runs on past it, and a section that ends at a merged point (four crossings
+  miss by 2.4e-6 and close to one vertex) runs on with it, off the end of the net. Analytic faces
+  have no such end: the same join on planes states nothing false. The uses stated their own gap rightly.
+- **Cure.** `Build::past_rims` (`imprint.rs`), after the faces' loops are written: a use whose certified
+  bound is within the edge's record proves it, where its pcurve is proved to stay on the net. Otherwise the curve is bounded from the net itself, and the
+  record takes the less of that and the use's certified bound. A crossing that keeps its distance from each
+  face and owes its own proof (PF8483) has that distance raised alike, and goes on owing. No check is widened, and
+  no curve moves.
+- **Claim.** `CurveOnSurfaces` here is the distance to the whole of each bounded net, over its own domain. It says
+  nothing of the face's trims, of a hole in it, or of which sheet of the net is near.
+- **A use past the net's end** (t2 1294F). A use's bound is of the distance to `S(p(t))`, and a net's end spans are
+  evaluated on past its ends. On the unit square a use at `u = 1 + 3e-6` is certified at 1e-12 while the net is 3e-6 away.
+  So `certified_on` takes a use's bound only where the enclosure of its pcurve stays within each end the net has
+  (`on_domain`), and it is ignored elsewhere: in the early skip, beside the outline and the search, and where the search
+  runs out. `left_off` had the same fault: an edge past the end of its net was let off by its use's bound.
+- **A net read as a plane** (`covered.rs`, `Outline`). The four sides of the face's uv box go round a closed
+  outline on the plane. Where its winding number about a point off it is not zero, the net has a point straight
+  over that point (the map's degree), within the reading's bound. A piece of the section that no side comes near
+  is so covered, or not, whole. Any other piece is as far as from a straight side at most: the segment, not its
+  line, the piece's bow, the side's own allowance and the distance off the plane all counted. A side within
+  1e-11 of its chord is straight. The outline shows more than the claim asks, a point of the net over the face's
+  box, but nothing of feet, folds or which way the net faces.
+  Near a bowed side, or past the resolution, there is no answer and the search is asked.
+- **Any other net** (`off_net`). The gap from the whole net is searched, rim included, until it is proved within
+  the resolution, and bracketed to half of it: a target, not a bound on how far the figure stands over the gap (a large
+  part's coordinates widen it, and a search that runs out ends short of it); where the points read leave room under the figure the edge states
+  already, the search goes on to decide that. One search, of at most 100,000 evaluations. Where no use states
+  a bound and the search ends past the resolution, the edge states no figure and owes `Owed::NetGap`. A cheaper form let off pieces clear of the rim by the reading's
+  bound; it is out (t2 1283N): the foot it read could lie on the net past the face's box, which no reading covers.
+- **Reach.** Every section of a pair answered by a reading, so a Boolean with at least one NURBS face
+  that is a plane, a cylinder or a torus within the resolution's half.
+- **Cost.** Only where the use states no bound, or more than the edge. A section of a net read as a plane: 5 to 70 us.
+  On a curved net the bound falls as slowly as the evaluations rise, so the search is asked no finer than half the
+  resolution, and not at all where a use is certified within that; the figure is loose, up to 5e-6 past the gap.
+  Whole tests, billions of instructions before and after: `near_axes::rods_on_nearly_one_axis_join_as_nets` 1866 to 2083,
+  `figure_eight_far::a_torus_net_touched_in_its_hole_is_the_same_far_from_the_origin` 331 to 403 (17 of its 20 searches need
+  over 20,000 evaluations, 36,000 on average, to come within half the resolution),
+  `bowed_tip::an_arc_leaving_a_corner_near_a_leaning_face_is_cut_where_it_crosses_it` 38.5 to 41.6. A closed form
+  for those rims is PF8898, and so is the budget, which is apart from the operation's own.
+- **Test.** `near_records::a_section_states_how_far_it_runs_past_the_rim_of_a_net` measures each edge
+  against the rectangle each net is, from its corners alone, and compares it with what the edge states.
+  `imprint::off_net_tests` asks a net creased a hair past a face's box for an arc beyond it, and stops a search at
+  once: the use's bound is kept, or no figure and the debt. It holds t2's use past the net's end against larger and
+  smaller earlier figures, with the search and without, beside one on the net and one at its very end;
+  `left_off_tests::an_edge_past_the_end_of_a_net_is_not_held_by_its_use` does so for `left_off`. `covered::tests` asks the outline for curves over
+  the net, on a side, past a side, past a corner and beside a side, of nets bowed, turned about and folded.
