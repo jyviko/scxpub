@@ -102,6 +102,27 @@ impl<'a> Graph<'a> {
         })
     }
 
+    /// The parameters of the section's point beside `from`, a point that may stand off the surface:
+    /// the one square across `on`, a direction along the section there, sought from `near`. `None`
+    /// where Newton does not settle.
+    pub(super) fn beside(
+        s: &'a Surface,
+        (c, d): (Vec3, Vec3),
+        (from, on): (Vec3, Vec3),
+        near: Point2,
+    ) -> Option<Vec3> {
+        let (e, ee) = (on, on.dot(on));
+        let g = Self {
+            s,
+            c,
+            d,
+            from,
+            e,
+            ee,
+        };
+        g.settled(near, 0.0).map(|(_, _, at)| at.p)
+    }
+
     /// The system at `uv` for the node `tau`, on the piece `side` picks.
     pub(super) fn read(&self, uv: Point2, tau: f64, side: [Approach; 2]) -> Option<Read> {
         let j = self.s.jet::<1>(uv, side);

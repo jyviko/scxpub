@@ -216,6 +216,7 @@ mod law_peak_on_cone_rim;
 mod law_turn;
 mod lean_boss_round_past_rod_end;
 mod lean_cylinders_joint;
+mod leaning_end_chamfer;
 mod leaning_rim;
 mod leaning_rim_chamfer;
 mod leaning_walls;

@@ -1370,8 +1370,8 @@ pub(super) fn lengths_at(blend: &Blend, t: f64, uv: [Point2; 2]) -> Option<[f64;
 /// seam's span nearest the foot, or a sample where it is zero, then Newton), its `uv` on the
 /// surface rolled off (Newton from the lead's seed, no search), and [`section_arc`] on each side of
 /// it, the second signed: negative for a foot on `s` read back short of the seam (away from `c`'s
-/// side of `X` along the chord `X - c`). `None` where no sample changes sign or is zero, or a solve
-/// fails.
+/// side of `X` along the chord `X - c`). `None` where no sample changes sign or is zero, a solve
+/// fails, or the seam's point stands off `s` by more than [`SEAM_OFF`].
 ///
 /// Row PF5629: at the station through the vertex where the seam ends ([`super::SeamVertex`],
 /// the roll-on piece's End plane at an open end on the seam's vertex) the seam's point is the
@@ -1398,7 +1398,7 @@ fn led_arc(
     // the slope's sense at the seam is the section's own way across it ([`lead_on`]), as the
     // length's below: the chord `X - c` has no direction where the plane meets the seam at the
     // spine's point
-    let slope = led_slope(&lead.surface, x_uv, s, uv, d, (x, on), work)?;
+    let (slope, x_on_s) = led_slope(&lead.surface, x_uv, s, uv, d, (x, on), work)?;
     let x = x - Point3::ORIGIN;
     // row PF1992: a lead rolled off an earlier lead's face measures over that one first (the
     // spine's `t`: the seam's own parameter was read here once, shadowing it)
@@ -1413,7 +1413,18 @@ fn led_arc(
         }
         Some(earlier) => led_arc(earlier, &lead.surface, t, c, d, x_uv, work)?.0,
     };
-    let after = section_arc(s, c, d, x, uv, work)?;
+    // from the seam's place on `s` itself: the seam's curve stands off `s` by up to its edge's
+    // accuracy, and a leg from the curve's point, never shorter than that, would jump by twice it
+    // as the foot passes the seam. A station through a rail's crossing has its foot there, and found
+    // no root (row PF7802: a chamfer run on past a leaning end's round, 1e-8 off the spline top)
+    let x_s = cover::Graph::beside(s, (c, d), (x, on), x_on_s)?;
+    // that place is square across the section's way on, however far off along the other direction:
+    // the seam run on past its trim leaves a net that curves away from it, and a length does not
+    // jump the space between
+    if (x_s - x).length() > SEAM_OFF {
+        return None;
+    }
+    let after = section_arc(s, c, d, x_s, uv, work)?;
     // `before` reads only the spine's point and the seam's: the foot moves `after` alone
     // signed: a foot short of the seam (the surface rolled onto read on back past it, as a
     // support is) shortens the length, so the length runs on through the seam with no fold
@@ -1422,7 +1433,7 @@ fn led_arc(
     // the chord `X - c`: where the plane meets the seam at the spine's point (a station
     // through the seam's end, `X = c` within rounding) the chord's direction was rounding and
     // the length came out negated (-0.8 for 0.8)
-    let ahead = (f - x).dot(on) >= 0.0;
+    let ahead = (f - x_s).dot(on) >= 0.0;
     Some(if ahead {
         (before + after, slope)
     } else {
@@ -1545,12 +1556,13 @@ fn seam_crossing(
     (aside.length() <= SEAM_OFF).then_some(Crossing::At(x, x_uv, s_at))
 }
 
-/// How far, in millimetres along the face rolled off, the point read there for the seam's may
-/// stand from it ([`seam_crossing`]): as far as a seam's curve may stand off the end of its face's
-/// domain in a sound body at the default resolution. A crossing past the domain stands farther.
-/// It holds for bodies at that resolution alone, and measures only what lies along the face: a seam
-/// recorded looser than this, as one of a body of a coarser resolution may be, is refused, and how
-/// far the seam stands off the face is not read here.
+/// How far, in millimetres, the seam's point may stand from the points read for it on its two
+/// faces: as far as a seam's curve may stand off a face in a sound body at the default resolution.
+/// On the face rolled off only what lies along the face is measured ([`seam_crossing`]; a crossing
+/// past its domain stands farther), how far the seam stands off it is not; on the face rolled onto
+/// it is the whole distance ([`led_arc`]), past the seam's trim too. A lead carries no accuracy
+/// of its seam's edge, so a seam recorded looser than this, as one of a body of a coarser resolution
+/// may be, is refused.
 const SEAM_OFF: f64 = 1e-5;
 
 /// The seam's point of [`seam_crossing`] and the seam's parameter there, its `uv` not read:
@@ -1731,7 +1743,7 @@ fn first_leg<'a>(
 /// the lead's forward tangent there, and `t_F` is that same field at the foot. `None` where a
 /// jet is missing, `X` has no point on `s` near the foot's `uv`, the sense at the seam is
 /// undetermined (`s`'s tangent there square to the lead's) or the section turns square to its
-/// leg.
+/// leg. With it, `X`'s parameters on `s`.
 fn led_slope(
     lead: &Surface,
     x_uv: Point2,
@@ -1740,7 +1752,7 @@ fn led_slope(
     d: Vec3,
     (x, out): (Point3, Vec3),
     work: &mut Work<'_>,
-) -> Option<Vec3> {
+) -> Option<(Vec3, Point2)> {
     // the section's unit tangent `n x d` on `surface` at `uv` (in the plane square to `d`), in
     // the sense of the surface's own normal
     let tangent = |surface: &Surface, uv: Point2| {
@@ -1762,7 +1774,7 @@ fn led_slope(
     let m = at_x + at_f;
     let mt = m.dot(at_f);
     let g = m * (1.0 / mt);
-    (mt > 0.0 && vec_finite(g)).then_some(g)
+    (mt > 0.0 && vec_finite(g)).then_some((g, x_on_s))
 }
 
 /// The section's way on across the seam at its parameter `t` (`uv` on the surface rolled off), in

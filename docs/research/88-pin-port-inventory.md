@@ -161557,3 +161557,29 @@ as written, or at the net's own knots, for one span's. One test each, run on the
 - **Open (PF8500).** The round hole's end itself, and a plate raised past a round boss in
   `direct::move_faces`: 71607.3009 for 72000, silent. Offset Face refuses that one. A leaning round hole passed by
   Offset Face is refused (PF8428's reading).
+
+### PF7802 slice 5 as built (12-25): a chamfer that runs on round the rounded end of a leaning wall (pin #36947)
+
+- The pin's fault was one offset for the whole chain: the upright edge's, 0.444 deep along the top for 0.4 asked at 3 degrees. scx had
+  it too, 0.7204 to 0.8884 mm3 along the top for 0.8 where the top is one curve. Row PF1992's law, each foot its distance at every
+  station, ended that here, and `two_offsets::steady_beside_planes` has no counterpart: no offset of a chain is left to choose.
+- What was left was a refusal. One-curve top, lean 0.5, 1 and 3 degrees: `CornerSolve Shape` where the straight edge meets the end's round.
+  The end's rail rolls over the seam 0.02 mm (at 3 degrees) past the join, so the straight link runs on to the station
+  through that crossing, whose foot is on the seam. `led_arc` measures over the face rolled off to the seam's point and on over the support, the
+  second leg signed. The seam's curve stands off the spline by about 1e-8 mm, within its edge's accuracy, and the leg started at the
+  curve's point: never shorter than that, it jumped by twice it where its sign turned, and no foot stood at the length asked. The station
+  was `Undecided` and the link ran out at its vertex.
+- The leg starts at the seam's place on the support now (`cover::Graph::beside`: in the station's plane, square across the section from the
+  curve's point), from the parameters `led_slope` had found already. No tolerance moved.
+  That equation leaves the distance along the third direction free, so the place must lie within `SEAM_OFF` (1e-5, the limit
+  the face rolled off is held to) of the curve's point, measured in space at the solved station, where the seam runs on past its trim too.
+  Farther off the length is refused. A lead carries no accuracy of its seam's edge, so a looser seam (a coarser body's) is refused with it.
+- Tests: `leaning_end_chamfer` (24 cells: two tops, six leans, two ways to ask; each to 1e-5 of the closed form),
+  `a_length_runs_on_through_a_seam_that_stands_off_the_support`, `a_length_does_not_jump_to_a_support_the_seam_is_not_on`,
+  `a_seam_run_on_past_its_trim_is_read_while_the_support_holds_it`. The pin's top, one spline of two spans, is not a profile scx's
+  sketch segments can say: a quintic Bezier flat to its fourth order stands for it.
+- Open: the pin's small round along the chamfer's upper edge (`examine_n_fix_fillet_geoms`, `holds_both`). It builds at lean 0, and
+  with the one-curve top is refused at -3 degrees (`Rib`, at r 0.2 `NoCrossing`); with two curves also at 0.5, 1 and 3 (`RollOn`, once `Loop`).
+  Both supports change at that joint, one at its seam 0.002 mm short of the join and the other at the join; `trace::centre::crossing_ball` takes a joint
+  whose links share one face.
+- sampled: the held length, `ChamferAlong`, as before. retries: none. slow-downs: one Newton solve more at each station of a led support.
