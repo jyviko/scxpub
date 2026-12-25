@@ -18,6 +18,9 @@ use scx_step::pmi::{
 use scx_step::write::PmiCause;
 use scx_surface::Surface;
 
+#[path = "edition.rs"]
+mod edition;
+
 /// The face of `b` on the plane `axis = v`.
 fn plane(b: &Brep, axis: usize, v: f64) -> FaceId {
     b.faces()
@@ -318,26 +321,31 @@ fn export(bodies: &[Brep], pmi: Pmi<On>) -> Result<Written, WriteError> {
     run(|cx| write(&[part], 0, &opts, cx))
 }
 
-/// `pmi` on the file's entities the write gave for each item.
+/// The first part's `pmi` on the file's entities the write gave for each item.
 fn on_file(w: &Written, pmi: &Pmi<On>) -> Pmi<FileItem> {
+    on_file_of(w, 0, pmi)
+}
+
+/// The same of the part `part`.
+fn on_file_of(w: &Written, part: usize, pmi: &Pmi<On>) -> Pmi<FileItem> {
     let (got, left) = pmi.map(|o: &On| -> Result<Vec<FileItem>, ()> {
         Ok(match o.item {
-            Item::Face(f) => w.faces[0][o.body]
+            Item::Face(f) => w.faces[part][o.body]
                 .iter()
                 .filter(|x| x.0 == f)
                 .map(|x| FileItem::Face(x.1))
                 .collect(),
-            Item::Centre(f) => w.faces[0][o.body]
+            Item::Centre(f) => w.faces[part][o.body]
                 .iter()
                 .filter(|x| x.0 == f)
                 .map(|x| FileItem::Centre(x.1))
                 .collect(),
-            Item::Edge(e) => w.edges[0][o.body]
+            Item::Edge(e) => w.edges[part][o.body]
                 .iter()
                 .filter(|x| x.0 == e)
                 .map(|x| FileItem::Edge(x.1))
                 .collect(),
-            Item::Vertex(v) => w.vertices[0][o.body]
+            Item::Vertex(v) => w.vertices[part][o.body]
                 .iter()
                 .filter(|x| x.0 == v)
                 .map(|x| FileItem::Vertex(x.1))
