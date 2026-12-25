@@ -161557,3 +161557,18 @@ as written, or at the net's own knots, for one span's. One test each, run on the
 - **Open (PF8500).** The round hole's end itself, and a plate raised past a round boss in
   `direct::move_faces`: 71607.3009 for 72000, silent. Offset Face refuses that one. A leaning round hole passed by
   Offset Face is refused (PF8428's reading).
+## PF8694 as built (12-25): a smaller round between leaning NURBS walls runs on along the rim's mitre
+
+- Case: the box 50 x 30 x 14, walls drafted 25 degrees about z 18, its top edges rounded 8, then its corner edges rounded 1 or 3. The ball leaves 7.9264244 and
+  71.7698262 mm3 (integrated over the ball's centres, by two scripts of their own). The setback in its place takes 103.71724 and 166.47133.
+- Between stored planes PF8003 cured it, in one blend and rounded in turn. A sweep of drafts 5 to 40, rim rounds 2 to 8 and smaller rounds 0.5 to 7, as built, turned
+  and mirrored, both ways: 586 cells, all within 2e-5 of the integral and Full clean.
+- Between NURBS walls the one blend still took the setback, without a word: `leaning_rim` asked for stored planes. It now reads the corner by its edges' own directions
+  at the vertex (`saddle::across`), as the square corner beside nets is read (PF7351), so no net is recognized as a plane. The first pass's body gives the mitre; a corner without one is
+  refused (`RollRefused NoArc`). 28 cells of drafts 5, 15, 25 and 40 have the integral's volume, Full clean. Rounded in turn the nets were right before (21 cells).
+- Refused by name, not cured: a square corner beside leaning ones on nets (`ViaSetback`, PF8553); the mitres of a rounded or chamfered rim chamfered in turn;
+  walls leaning 25 and 0 degrees at 3 after 4.
+- A million millimetres out the body has the right volume, but Full reports the rounds' closed ends as nearly singular (`health::base::nearly_singular`, whose
+  zero does not grow with the coordinates); a square box's corner gives the same.
+- Lab: `angled_corner_block` has `top`, `top_size` and `together`; `round` takes an array of radii, one a selection.
+- sampled: none added. retries: none. slow-downs: two passes in place of one at these corners on nets.
