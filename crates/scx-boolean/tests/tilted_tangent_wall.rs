@@ -156,7 +156,8 @@ fn a_block_less_a_cylinder_leaning_a_hair_along_its_side() {
 
 /// 1000 mm out the strip's distance from the wall is under the zone by less than the
 /// coordinates' rounding: read from the axis, it is still proved under it. The record is the
-/// strip's: its area on the side, and that times the resolution, which bounds its thickness.
+/// strip's: its area on the side, and that times the resolution, with the coordinates' rounding
+/// the pair is read as one place within (PF7598): 7e-7 of it here.
 #[test]
 fn a_block_less_a_cylinder_leaning_a_hair_away_from_the_origin() {
     let wrong: Vec<String> = [1e-10_f64, 1e-8, 1e-7, 5e-7]
@@ -180,7 +181,7 @@ fn a_block_less_a_cylinder_leaning_a_hair_away_from_the_origin() {
             strip(t)
         );
         assert!(
-            (gone.bound - gone.area * ZONE).abs() <= 1e-12 * gone.bound,
+            gone.bound >= gone.area * ZONE && gone.bound <= gone.area * ZONE * (1.0 + 1e-6),
             "{t:e}: bound {:e} on {}",
             gone.bound,
             gone.area

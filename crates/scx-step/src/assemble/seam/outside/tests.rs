@@ -113,7 +113,7 @@ fn seam_first(asm: &mut Assembler<'_>, case: &str) {
         budget: &mut budget,
         stop: &stop,
     };
-    asm.read_neighbours(&mut work);
+    asm.read_neighbours(BTreeMap::default());
     asm.seam_face(0, &mut work)
         .unwrap_or_else(|e| panic!("{case}: {e:?}"));
 }

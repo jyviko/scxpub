@@ -37,6 +37,7 @@ use scx_p21::product::{
 use scx_p21::units::UnitsFault;
 
 use crate::error::StepError;
+use crate::external::ExternalFile;
 use crate::report::{ImportWarning, MappedFault};
 
 /// The most bodies the tree places: the pin's `MAX_BODIES` (10 000, `import_records`, which
@@ -59,6 +60,10 @@ pub struct Part {
     pub part_number: String,
     /// The `PRODUCT_DEFINITION_FORMATION`'s id, its revision as the file gives it (empty: none).
     pub revision: String,
+    /// The files outside this one the file names for it, in entity order of the records that
+    /// give them to it; those of a managed document stand where the document is given to the
+    /// part, in the order in which it is given them ([`crate::external`]).
+    pub external_files: Vec<ExternalFile>,
 }
 
 /// The assembly occurrence that places an [`Instance`] in its parent.
@@ -235,23 +240,7 @@ pub(crate) fn tree(
             .collect(),
         ..Reach::default()
     };
-    let mut plain: Vec<Vec<usize>> = vec![Vec::new(); ps.representations.len()];
-    // A relationship a CONTEXT_DEPENDENT_SHAPE_REPRESENTATION gives an occurrence places a
-    // component; it does not say two representations are one shape, even without a
-    // transformation, or where the occurrence itself was left out.
-    for (i, link) in ps.links.iter().enumerate() {
-        if link.transformation.is_some() || ps.placing.binary_search(&i).is_ok() {
-            continue;
-        }
-        if link.rep_1 < plain.len() && link.rep_2 < plain.len() {
-            if let Some(l) = plain.get_mut(link.rep_1) {
-                l.push(link.rep_2);
-            }
-            if let Some(l) = plain.get_mut(link.rep_2) {
-                l.push(link.rep_1);
-            }
-        }
-    }
+    let plain = plain_links(ps);
     let mut read_in = BTreeMap::new();
     for rep in &ps.representations {
         for item in &rep.items {
@@ -355,6 +344,29 @@ pub(crate) fn tree(
         },
         reach.warnings,
     ))
+}
+
+/// Representations related to each by a relationship without a transformation: the same shape
+/// written in another representation.
+pub(crate) fn plain_links(ps: &ProductStructure) -> Vec<Vec<usize>> {
+    let mut plain: Vec<Vec<usize>> = vec![Vec::new(); ps.representations.len()];
+    // A relationship a CONTEXT_DEPENDENT_SHAPE_REPRESENTATION gives an occurrence places a
+    // component; it does not say two representations are one shape, even without a
+    // transformation, or where the occurrence itself was left out.
+    for (i, link) in ps.links.iter().enumerate() {
+        if link.transformation.is_some() || ps.placing.binary_search(&i).is_ok() {
+            continue;
+        }
+        if link.rep_1 < plain.len() && link.rep_2 < plain.len() {
+            if let Some(l) = plain.get_mut(link.rep_1) {
+                l.push(link.rep_2);
+            }
+            if let Some(l) = plain.get_mut(link.rep_2) {
+                l.push(link.rep_1);
+            }
+        }
+    }
+    plain
 }
 
 /// What the walk of bodies has spent and said ([`Walk::rep`]).
@@ -475,6 +487,7 @@ fn part(ps: &ProductStructure, d: &Definition) -> Part {
         description: d.description.clone(),
         part_number: product.map_or_else(String::new, |p| p.id.clone()),
         revision: d.revision.clone(),
+        external_files: Vec::new(),
     }
 }
 
@@ -865,7 +878,7 @@ impl Walk<'_> {
 /// range or loses an axis (scales whose product overflows, or underflows to nothing), so
 /// that one placement is not placed and the rest of the file still is (PF3203). Each map
 /// alone is regular; only their product is not.
-fn composed(outer: &Affine, inner: &Affine, entity: u64) -> World {
+pub(crate) fn composed(outer: &Affine, inner: &Affine, entity: u64) -> World {
     let map = *outer * *inner;
     let regular = map.is_finite()
         && [map.x_axis(), map.y_axis(), map.z_axis()]

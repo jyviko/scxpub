@@ -340,6 +340,18 @@ fn a_spindles_parts_join_along_both_their_sides() {
     assert!((got - want).abs() <= 1e-7 * whole, "{got}, want {want}");
 }
 
+/// `a` less `b` is empty, which `scx_check::contract` does not take ([`tried`]).
+fn leaves_nothing(a: &Brep, b: &Brep, doc: Document, what: &str) {
+    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let left = boolean(a, b, BooleanOp::Subtract, &mut cx);
+    assert!(
+        left.as_ref().is_ok_and(|d| d.body.faces().count() == 0),
+        "{what}: {:?}",
+        left.map(|d| volume(&d.body)).map_err(|e| e.to_string())
+    );
+}
+
 /// Nothing is left of a spindle less itself turned.
 #[test]
 fn a_spindle_less_itself_turned_is_nothing() {
@@ -348,14 +360,7 @@ fn a_spindle_less_itself_turned_is_nothing() {
         spindle(Point3::ORIGIN, 0.0, 0.0, 0.0, doc),
         spindle(Point3::ORIGIN, 0.0, 0.0, 45.0, doc),
     );
-    let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
-    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-    let left = boolean(&a, &b, BooleanOp::Subtract, &mut cx);
-    assert!(
-        left.as_ref().is_ok_and(|d| d.body.faces().count() == 0),
-        "{:?}",
-        left.map(|d| volume(&d.body)).map_err(|e| e.to_string())
-    );
+    leaves_nothing(&a, &b, doc, "turned 45");
 }
 
 /// What two spindles on one axis share, the second slid along it by `by`: over the overlap of
@@ -398,6 +403,57 @@ fn a_spindle_turned_and_slid_along_its_axis_crosses_itself() {
             ] {
                 let what = format!("{which:?} at {at:?} slid {by} flip {flip} spin {spin}");
                 is(&op(p, q, which, doc), 2, want, &what);
+            }
+        }
+    }
+}
+
+/// PF8463: the same by a hair. A slide under the resolution (1e-5) leaves one spindle, whose seam
+/// stands beside its twin's by the slide, and nothing of the one less the other; past it the two
+/// cross in a circle at half the slide, though their walls are nowhere farther apart than the
+/// slide. Turned, the other way up, and off the origin about an axis that leans, both orders.
+/// Not here: slides from 1.1e-5 to 3e-3, refused by name (a seam runs within the resolution of
+/// the other wall for a stretch, which no exact reading answers yet).
+#[test]
+fn a_spindle_slid_by_a_hair_along_its_axis_joins_itself() {
+    let doc = Document::default();
+    let one = spindle_volume();
+    let off = Point3::new(31.0, -17.0, 8.5);
+    let (sin, cos) = fmath::sin_cos(33.0_f64.to_radians());
+    let (st, ct) = fmath::sin_cos(20.0_f64.to_radians());
+    let leaning = Vec3::new(sin * ct, sin * st, cos);
+    for (at, axis, lean, flip, spin) in [
+        (Point3::ORIGIN, Vec3::Z, 0.0, 0.0, 0.0),
+        (off, leaning, 33.0, 180.0, 137.0),
+    ] {
+        let a = spindle(at, lean, 20.0, 0.0, doc);
+        for by in [5e-6, 9e-6, 3e-2] {
+            let b = spindle(at + axis * by, lean + flip, 20.0, spin, doc);
+            for (p, q) in [(&a, &b), (&b, &a)] {
+                let what = |which| format!("{which:?} at {at:?} slid {by}");
+                let built = |which| (op(p, q, which, doc), what(which));
+                let (union, common) = (built(BooleanOp::Union), built(BooleanOp::Intersect));
+                if by < 1e-5 {
+                    is(&union.0, 1, one, &union.1);
+                    is(&common.0, 1, one, &common.1);
+                    leaves_nothing(p, q, doc, &what(BooleanOp::Subtract));
+                    continue;
+                }
+                let less = built(BooleanOp::Subtract);
+                // what each has alone, to the volumes' own rounding
+                let both = shared_volume(by);
+                for ((body, what), want) in [
+                    (&union, 2.0 * one - both),
+                    (&common, both),
+                    (&less, one - both),
+                ] {
+                    let got = volume(body);
+                    assert!(
+                        (got - want).abs() <= 1e-9 * one,
+                        "{what}: {got}, want {want}"
+                    );
+                    assert_eq!(body.faces().count(), 2, "{what}: faces");
+                }
             }
         }
     }

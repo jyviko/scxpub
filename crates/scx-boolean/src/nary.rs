@@ -57,7 +57,9 @@ struct Folded<'a> {
 /// **Report**: every step's, composed ([`Report::then`]): each warning and raise a step
 /// reports is kept (a crevice a step closes warns `FeatureRemoved` as the single Boolean does,
 /// row PF3563), and the work is their sum. A step before the last names the entities of its
-/// own body or draft, as a chain of single Booleans would.
+/// own body or draft, as a chain of single Booleans would. A point at which the result touches
+/// itself alone (`Pinched`) is asked of the finished body against every operand given, not step by
+/// step, so it does not depend on their order (row PF8581).
 ///
 /// **Changes** describe the final step only, against the body of its left operand (the fold
 /// of the leading operands); the lineage of the earlier steps is not composed. For lineage
@@ -127,14 +129,21 @@ fn all(
     let wired = core::iter::once(first)
         .chain(rest.iter().copied())
         .any(crate::wires::has_wires);
-    if !wired
+    let (done, proof) = if !wired
         && matches!(op, BooleanOp::Subtract | BooleanOp::Union)
         && rest.len() >= 2
         && let Some(split) = Split::of(rest)
     {
-        return composed(first, &split, op, limit, prove, cx);
-    }
-    folded(first, rest, op, limit, cx).map(|done| (done, None))
+        composed(first, &split, op, limit, prove, cx)?
+    } else {
+        (folded(first, rest, op, limit, cx)?, None)
+    };
+    // A step knows its own two operands only: a touch is old where any body the caller gave had it,
+    // and new where only the tools together make it (row PF8581).
+    let given: Vec<&Brep> = core::iter::once(first)
+        .chain(rest.iter().copied())
+        .collect();
+    Ok((done.say_pinched(&given), proof))
 }
 
 /// The balanced fold of `first` and `rest` (BO11): `rest` unioned then subtracted for a

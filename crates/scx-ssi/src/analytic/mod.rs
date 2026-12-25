@@ -179,6 +179,7 @@ mod screw_corner;
 mod screw_cross;
 mod screw_meridian;
 mod screw_plane;
+mod screw_touch;
 mod section;
 pub(crate) use section::{beside_tangents, may_meet};
 mod spindle;
@@ -932,7 +933,10 @@ fn lens_by(
             // bend's two sides past its axis). perf: a definition match and an axis test per
             // procedural pair; the generators' control points where on one axis.
             .or_else(|| axis_touch::at_poles(a, ae, b, be, tol.mm()))
-            .map_or_else(|| coaxial::coaxial(a, ae, b, be, tol, res.zone().mm()), Closed::Solved)
+            .map(Closed::Solved)
+            // Two parts of spindle tori on one axis: circles about it (row PF8463).
+            .or_else(|| spindle::coaxial_parts(a, ae, b, be, tol.mm(), res.zone().mm()))
+            .unwrap_or_else(|| coaxial::coaxial(a, ae, b, be, tol, res.zone().mm()))
         }
         (_, Surface::Plane(p)) => {
             section::section(a, ae, p, be, tol, res, Order::PlaneSecond, rims)
@@ -1141,6 +1145,8 @@ mod screw_cross_tests;
 mod screw_meridian_tests;
 #[cfg(test)]
 mod screw_plane_tests;
+#[cfg(test)]
+mod screw_touch_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]

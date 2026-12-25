@@ -75,7 +75,7 @@ point fold_16_25_r_1
 
 point fold_16_25_r_1_25
   note Past the size where the ball folds at the corner a creased ring is the round. TRUTH 7208.8791 mm3, the opening by the ball, on three grids within 0.0003. The pin's volume is +0.8984 off it, but its corner rounds are folded, no crease (docs/12 pin-torus-box-corner-folded-round). scx refuses (row PF7108); before row PF7081 it built 7216.8908..
-  row PF7108
+  row PF8731
   mode sample
   param edges corner
   param half 16.25

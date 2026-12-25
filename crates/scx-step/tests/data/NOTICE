@@ -85,3 +85,13 @@ https://github.com/tangency-labs/solidcraft at commit c72e97cac7, files
 tests/step-regressions/tiny_rounds_stepped_bar.step (written entity by entity from formulas) and
 crates/engine/src/tests/fixtures/rounded-cylinder-0.69.0.step (a synthetic part exported by
 SolidCraft 0.69.0). Copyright the SolidCraft contributors, MIT OR Apache-2.0.
+
+plate_pmi.step is no input: it is the file scx's own writer (Apache-2.0) wrote at commit 3e3dc89396
+for the plate with a hole and PMI of crates/scx-step/tests/write/edition.rs, kept to hold the
+default options to the same bytes (the test
+a_file_asked_for_no_edition_is_the_one_written_before_there_were_editions). None of it comes from
+another program.
+
+The STEP text in tests/write/losses.rs is written by hand for that test, entity by entity; none of
+it comes from another file or program. The NIST PMI files the test also reads are not in this
+repository (cargo xtask corpus fetch nist-pmi).

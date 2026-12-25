@@ -162,7 +162,7 @@ fn shape(
     // ([`crossing`]) and the end face is the other side's
     let seams: Vec<(FaceId, EdgeId)> = supports
         .iter()
-        .filter_map(|&s| own_seam(body, s, v).map(|x| (s, x.id())))
+        .filter_map(|&s| side_seam(body, s, v, e).map(|x| (s, x.id())))
         .collect();
     let others: Vec<EdgeId> = corner
         .others()
@@ -541,6 +541,65 @@ pub(crate) enum Missed {
     Unread,
 }
 
+/// Whether a rail that stands at `p` where it meets the line `curve` of a side edge is off the
+/// edge, past the end at the vertex (`first`: its interval's start) by more than `tol`.
+fn off_near_end(
+    p: Point3,
+    curve: &Curve,
+    (first, interval): (bool, &Extent1d),
+    tol: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, Missed> {
+    match curve.invert_within(p, Some(interval), budget, stop) {
+        Ok(Inversion::Outside(_)) => {
+            let to = |x: f64| (p - curve.point(x)).length();
+            let (a, b) = (to(interval.min()), to(interval.max()));
+            let (near, far) = if first { (a, b) } else { (b, a) };
+            Ok(near < far && near > tol)
+        }
+        Ok(Inversion::Inside(_)) => Ok(false),
+        Err(CurveError::Exhausted(x)) => Err(Missed::Exhausted(x)),
+        Err(CurveError::Stopped) => Err(Missed::Stopped),
+        Err(_) => Err(Missed::Unread),
+    }
+}
+
+/// The first parameter of `[a, b]` where support `s`'s rail, standing at `stands(t)`, crosses the
+/// edge itself, within `tol` of a point of its interval; `None` where every crossing the scan
+/// sees is off it.
+fn crossing_on_edge(
+    (s, stands): (&Support, impl Fn(f64) -> Point3),
+    (curve, line, interval): (&Curve, Option<(usize, f64)>, &Extent1d),
+    [a, b]: [f64; 2],
+    tol: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<f64>, Missed> {
+    let side =
+        |t: f64, budget: &mut Budget| side_of(s, (curve, line), (t, stands(t)), budget, stop);
+    let mut lo = (a, side(a, budget)?.ok_or(Missed::NoCrossing)?);
+    for i in 1..=SCAN {
+        let t = a + (b - a) * (i as f64 / SCAN as f64);
+        let g = side(t, budget)?.ok_or(Missed::NoCrossing)?;
+        if g == 0.0 || (lo.1 != 0.0 && (g > 0.0) != (lo.1 > 0.0)) {
+            let at = if g == 0.0 {
+                t
+            } else {
+                bisect(lo.1 > 0.0, [lo.0, t], side, budget)?
+            };
+            match curve.invert_within(stands(at), Some(interval), budget, stop) {
+                Ok(Inversion::Inside(f)) if f.distance <= tol => return Ok(Some(at)),
+                Err(CurveError::Exhausted(x)) => return Err(Missed::Exhausted(x)),
+                Err(CurveError::Stopped) => return Err(Missed::Stopped),
+                _ => {}
+            }
+        }
+        lo = (t, g);
+    }
+    Ok(None)
+}
+
 /// Row `PF7438`: what the plan proved of a run's end on an end face written as a net
 /// ([`crate::end_sheet`]); empty at every other end.
 #[derive(Clone, Copy)]
@@ -897,6 +956,7 @@ fn crossing_owing(
         support: (s, support),
         stands: &stands,
         at: (f, v),
+        asked: run.sole(),
         net,
         edge: ek.id(),
         curve,
@@ -1049,6 +1109,34 @@ fn crossing_owing(
             return Err(Missed::NoCrossing);
         }
     };
+    // PF8269: a rail traced on its support continued past its face ([`Run::past`]) can cross a
+    // straight edge's line twice, once either side of the vertex: a circle about the round's
+    // axis meets the line tangent to the round as far off on both. The end is on the edge. On
+    // the line past the vertex there is no end face, and a face cut there folds over itself.
+    // perf: one more scan, only where such a rail's first crossing is off the edge.
+    let t = if end.past
+        && !touches
+        && curve.as_line().is_some()
+        && off_near_end(
+            stands(t),
+            curve,
+            (ek.start().id() == v, interval),
+            tol,
+            budget,
+            stop,
+        )?
+        && let Some(own) = crossing_on_edge(
+            (s, stands),
+            (curve, line, interval),
+            [start, reached],
+            tol,
+            budget,
+            stop,
+        )? {
+        own
+    } else {
+        t
+    };
     end.admits(t, touches, budget, stop, retried)
 }
 
@@ -1061,6 +1149,8 @@ struct SideEnd<'a> {
     stands: &'a dyn Fn(f64) -> Point3,
     /// The end face, and the vertex the side edge leaves the end from.
     at: (FaceId, VertexId),
+    /// The asked edge the run ends on there.
+    asked: EdgeId,
     net: EndNet<'a>,
     edge: EdgeId,
     curve: &'a Curve,
@@ -1190,6 +1280,7 @@ impl SideEnd<'_> {
             support: (s, support),
             stands,
             at: (f, v),
+            asked,
             net,
             edge,
             curve,
@@ -1223,7 +1314,7 @@ impl SideEnd<'_> {
                     _ => {
                         return beyond(
                             body,
-                            (s, support, f, v),
+                            (s, support, f, v, asked),
                             net,
                             (curve, [near, far]),
                             (span, t),
@@ -1249,7 +1340,7 @@ impl SideEnd<'_> {
                 } else if matches!(curve, Curve::Nurbs(_)) {
                     return beyond(
                         body,
-                        (s, support, f, v),
+                        (s, support, f, v, asked),
                         net,
                         (curve, [near, far]),
                         (span, t),
@@ -1854,7 +1945,7 @@ fn near_branch(
 #[allow(clippy::too_many_arguments)]
 fn beyond(
     body: &Brep,
-    (s, support, f, v): (&Support, FaceId, FaceId, VertexId),
+    (s, support, f, v, e): (&Support, FaceId, FaceId, VertexId, EdgeId),
     net: EndNet<'_>,
     (curve, [near, far]): (&Curve, [f64; 2]),
     (span, t): ([f64; 2], f64),
@@ -1862,7 +1953,7 @@ fn beyond(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<(f64, bool), Missed> {
-    let Some(seam) = own_seam(body, support, v) else {
+    let Some(seam) = side_seam(body, support, v, e) else {
         return past_vertex(
             body,
             s,
@@ -1910,7 +2001,7 @@ pub(crate) fn seam_in_end(body: &Brep, plan: &Plan, v: VertexId, e: EdgeId) -> O
     let (run, _) = run_of(plan, e)?;
     run.faces()
         .iter()
-        .find_map(|&s| own_seam(body, s, v).map(scx_brep::Edge::id))
+        .find_map(|&s| side_seam(body, s, v, e).map(scx_brep::Edge::id))
 }
 
 /// Whether edge `x` runs on into edge `y` at their common vertex `v`: they leave `v`
@@ -1921,6 +2012,11 @@ pub(crate) fn runs_on(body: &Brep, x: EdgeId, y: EdgeId, v: VertexId) -> bool {
         (Some(a), Some(b)) => a.dot(b) <= -fmath::cos(PARALLEL_ANGLE_RAD),
         _ => false,
     }
+}
+
+/// [`own_seam`] where the seam is an edge of the end of `e`: a ball's at its pole or along `e` is not ([`crate::ball_seam`]).
+fn side_seam(body: &Brep, face: FaceId, v: VertexId, e: EdgeId) -> Option<scx_brep::Edge<'_>> {
+    own_seam(body, face, v).filter(|x| crate::ball_seam::at_end(body, v, x.id(), e).is_none())
 }
 
 /// The edge at `v` whose two fins are both on `face`: the face's own seam ending there.
@@ -3145,6 +3241,57 @@ mod tests {
         }
     }
 
+    /// The crossing on the edge is where the rail stands, not where its trace does (rows PF7932,
+    /// PF8269). The rail stands on the unit circle in a plane, its trace on one 1e-3 wider, and
+    /// the edge runs from the axis along x = `at`. At 0.8 the stand crosses it 0.6 up, half a
+    /// thousandth and more beside the trace; at 1.0005 only the trace crosses it.
+    #[test]
+    fn a_crossing_on_the_edge_is_where_the_rail_stands() {
+        let plane = Plane::new(Frame::WORLD);
+        let circle = scx_curve::Circle2::new(
+            scx_num::frame::Frame2::new(Point2::ORIGIN, scx_num::vector2d::Vec2::X).unwrap(),
+            Length::from_mm(1.001),
+            scx_num::frame::Sense::Forward,
+        )
+        .unwrap();
+        let s = Support::new(
+            Arc::new(Surface::Plane(plane)),
+            scx_surface::blend::Side::Front,
+            Curve2::Circle(circle),
+        );
+        let traced = |t: f64| s.surface().point(s.rail().point(t));
+        let stands = |t: f64| Point3::new(fmath::cos(t), fmath::sin(t), 0.0);
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        let interval = Extent1d::new(0.0, 10.0).unwrap();
+        for (at, up) in [(0.8, Some(0.6)), (1.0005, None)] {
+            let foot = Point3::new(at, 0.0, 0.0);
+            let edge = Curve::Line(Line::new(foot, Vec3::Y).unwrap());
+            // by the edge's own inversion, and by the line of the plane's parameters it is
+            for line in [None, Some((0, at))] {
+                let mut find = |to: &dyn Fn(f64) -> Point3| {
+                    let on = (&edge, line, &interval);
+                    crossing_on_edge((&s, to), on, [-1.0, 1.1], 1e-9, &mut budget, &stop)
+                        .ok()
+                        .unwrap()
+                };
+                let by_trace = find(&traced).unwrap();
+                let t = find(&stands);
+                assert_eq!(t.is_some(), up.is_some(), "{at} {line:?}");
+                if let (Some(t), Some(up)) = (t, up) {
+                    assert!((stands(t) - Point3::new(at, up, 0.0)).length() < 1e-9);
+                    assert!((stands(by_trace) - stands(t)).length() > 5e-4);
+                }
+            }
+        }
+        // The first crossing, 0.6 below the edge's end, is off it; one within the reach is not.
+        let edge = Curve::Line(Line::new(Point3::new(0.8, 0.0, 0.0), Vec3::Y).unwrap());
+        for (y, off) in [(-0.6, true), (-1e-3, false), (0.6, false)] {
+            let p = Point3::new(0.8, y, 0.0);
+            let got = off_near_end(p, &edge, (true, &interval), 2e-3, &mut budget, &stop);
+            assert_eq!(got.ok(), Some(off), "{y}");
+        }
+    }
+
     /// A block of 10 whose front (y = 0) is a net of degree 2 across x and 1 up z, its middle
     /// row `bulge` off the plane (the net is `bulge` x 2t(1 - t) off it at t across), and the
     /// front.
@@ -3214,6 +3361,7 @@ mod tests {
                 support: (&s, front),
                 stands: &|t| s.surface().point(s.rail().point(t)),
                 at: (front, near.id()),
+                asked: edge.id(),
                 net: EndNet {
                     written: None,
                     exit: None,

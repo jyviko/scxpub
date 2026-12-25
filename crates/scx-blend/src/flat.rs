@@ -107,7 +107,7 @@ impl From<Halt> for crate::PlanError {
 }
 
 /// The plane `face`'s surface is: a plane as it is, or a NURBS surface proved within `acc`
-/// of one over the face's uv box (clipped to the surface's own domain) by
+/// of one over the whole face ([`cover`]) by
 /// [`scx_surface::recognize`]'s certificate. `None` where none is proved, or for another
 /// surface.
 ///
@@ -131,7 +131,7 @@ pub(crate) fn proved_plane(
     if !matches!(s, Surface::Nurbs(_)) {
         return Ok(None);
     }
-    let Some(over) = patch(f) else {
+    let Some(over) = cover(f) else {
         return Ok(None);
     };
     plane_over(s, &over, acc, budget, stop)
@@ -154,7 +154,7 @@ pub(crate) fn plane_bound(
         return Ok(None);
     };
     let s = f.surface();
-    match (s, patch(f)) {
+    match (s, cover(f)) {
         (Surface::Plane(p), _) => Ok(Some((*p, Length::ZERO))),
         (Surface::Nurbs(_), Some(over)) => plane_bound_over(s, &over, acc, budget, stop),
         _ => Ok(None),
@@ -168,7 +168,7 @@ pub(crate) fn plane_bound(
 ///
 /// The corners give the plane, not its side: a regular patch can turn past a half turn between
 /// them, `(1 + v)(1 - u^2, 2 u, 0)` over `u` in `[-2, 2]` (t2's review 1222zB). The side is the
-/// one [`natural_side`] proves over the face's uv box; `None` where it proves none.
+/// one [`natural_side`] proves over the whole face ([`cover`]); `None` where it proves none.
 ///
 /// # Errors
 ///
@@ -191,7 +191,7 @@ pub(crate) fn exact_plane(
     let Some(normal) = corners_plane(n) else {
         return Ok(None);
     };
-    let Some(over) = f.uv_box().and_then(|b| clipped(s, b)) else {
+    let Some(over) = cover(f) else {
         return Ok(None);
     };
     Ok(match natural_side(s, over, normal, budget, stop)? {
@@ -298,7 +298,7 @@ pub(crate) fn extruded_along(body: &Brep, face: FaceId) -> Option<Vec3> {
 }
 
 /// `face`'s surface as what it is over the face: a NURBS surface proved within `tol` of a
-/// plane, cylinder or cone over the face's uv box ([`scx_surface::recognize`]'s certificate,
+/// plane, cylinder or cone over the whole face ([`cover`]; [`scx_surface::recognize`]'s certificate,
 /// which also proves the normals agree) is read as that, any other surface as it is. For a
 /// step that uses the surface on the face only. `None` for no such face.
 ///
@@ -321,10 +321,7 @@ pub(crate) fn read_as(
     if !matches!(s, Surface::Nurbs(_)) {
         return Ok(Some(s.clone()));
     }
-    let (Some(over), Some(acc)) = (
-        f.uv_box().and_then(|b| clipped(s, b)),
-        Accuracy::new(Length::from_mm(tol)),
-    ) else {
+    let (Some(over), Some(acc)) = (cover(f), Accuracy::new(Length::from_mm(tol))) else {
         return Ok(Some(s.clone()));
     };
     match recognize(s, &over, acc, budget, stop) {
@@ -341,7 +338,7 @@ pub(crate) fn read_as(
 }
 
 /// The plane or the sphere the NURBS surface of `face` is proved to be within `tol` over the
-/// face's uv box ([`scx_surface::recognize`]'s certificate). `None` where neither is proved, or
+/// whole face ([`cover`]; [`scx_surface::recognize`]'s certificate). `None` where neither is proved, or
 /// for another surface.
 ///
 /// # Errors
@@ -363,7 +360,7 @@ pub(crate) fn proved_plane_or_ball(
     if !matches!(s, Surface::Nurbs(_)) {
         return Ok(None);
     }
-    let (Some(over), Some(acc)) = (patch(f), Accuracy::new(Length::from_mm(tol))) else {
+    let (Some(over), Some(acc)) = (cover(f), Accuracy::new(Length::from_mm(tol))) else {
         return Ok(None);
     };
     match recognize(s, &over, acc, budget, stop) {
@@ -409,8 +406,8 @@ pub(crate) fn whole_plane(
     }
 }
 
-/// The patch of `f`'s surface [`proved_plane`] proves: the face's uv box clipped to the
-/// surface's own domain. `None` where there is no box, or nothing is left of it.
+/// The face's uv box clipped to its surface's own domain, for a place on the face; a proof of
+/// the whole face reads [`cover`]. `None` where there is no box, or nothing is left of it.
 pub(crate) fn patch(f: Face<'_>) -> Option<Extent2d> {
     f.uv_box().and_then(|b| clipped(f.surface(), b))
 }
@@ -445,7 +442,7 @@ pub(crate) fn proved_patch(
         return Ok(None);
     };
     let s = f.surface();
-    let (Surface::Nurbs(n), Some(over)) = (s, patch(f)) else {
+    let (Surface::Nurbs(n), Some(over)) = (s, cover(f)) else {
         return Ok(None);
     };
     let over = trimmed(f, n, &over);
@@ -650,7 +647,7 @@ pub(crate) enum Flatness {
 }
 
 /// Row PF5487: what `face`'s surface is over the region a decision at its uv point `at`
-/// relies on: the face's uv box grown to hold `at`, clipped to the surface's own domain. A
+/// relies on: the whole face's box ([`Face::uv_cover`]) grown to hold `at`, clipped to the surface's own domain. A
 /// plane certificate over the face alone does not reach a point off it, where a net may
 /// curve; one over this region does. A plane is [`Flatness::Plane`] as it is; a NURBS
 /// surface where the certificate proves it so; any surface ([`Surface::Plane`] aside)
@@ -677,7 +674,7 @@ pub(crate) fn flatness_reaching(
     }
     let reach = Extent2d::from_bounds(at.x, at.y, at.x, at.y);
     let Some(over) = f
-        .uv_box()
+        .uv_cover()
         .zip(reach)
         .and_then(|(b, a)| clipped(s, b.union(a)))
     else {
@@ -821,8 +818,8 @@ impl Flats {
 
     /// The plane `face`'s surface is, for `chain`: a plane as it is, or a NURBS surface
     /// proved within the approximation tolerance of one, on the net's own side, over the
-    /// face's uv box (clipped to the surface's own domain): the face may be put on it
-    /// ([`sided`]). `None` where none is proved.
+    /// whole face ([`cover`]: also what runs past the cut of a closed net): the face may be put
+    /// on it ([`sided`]). `None` where none is proved.
     ///
     /// # Errors
     ///
@@ -856,7 +853,7 @@ impl Flats {
         let Some(acc) = Accuracy::new(cx.doc.resolution().approx()) else {
             return Ok(None);
         };
-        let p = match patch(f) {
+        let p = match cover(f) {
             Some(over) => sided(s, &over, acc, RecognizeKinds::Plane, budget, cx.stop)?,
             None => None,
         };
@@ -974,6 +971,31 @@ impl Flats {
             return Err(face);
         }
         Ok(self.facing(body, face))
+    }
+
+    /// [`crate::corner::reflex_at`] of `face`, a plane or a net read and proved one, or the face to
+    /// read first, as [`Self::facing_read`]. A net's front normal is its own at the vertex.
+    pub(crate) fn reflex_read(
+        &self,
+        body: &Brep,
+        face: FaceId,
+        v: VertexId,
+        promotes: bool,
+    ) -> Result<Option<bool>, FaceId> {
+        let Some(f) = body
+            .face(face)
+            .filter(|f| matches!(f.surface(), Surface::Nurbs(_)))
+        else {
+            return Ok(crate::corner::reflex_at(body, face, v));
+        };
+        if promotes && !self.tried(face) {
+            return Err(face);
+        }
+        if self.get(face).is_none() {
+            return Ok(None);
+        }
+        Ok(crate::corner::net_normal_at(f, f.surface(), v)
+            .and_then(|n| crate::corner::turns_right(body, f, n, v)))
     }
 
     /// Adds to `with` the NURBS planes at the ends of `edges`, as [`Self::at_ends`], each a
@@ -1619,18 +1641,38 @@ pub(crate) fn corner_flats<R>(
     }
     // row PF7241: a rim on a ball that is a net. Its blend past the face is no closed form's
     // while the ball is a net, and the traced sheet has no certified net over the ball; on
-    // the sphere it is the analytic rim. Other walls keep the traced sheet (row PF6115)
+    // the sphere it is the analytic rim. Row PF8422: nor is it while the plate's planes are nets
+    // beside a wall that is a quadric or torus already, and the sheet of a cylinder that is a net
+    // is not taken past the plate's side: where every face of the rim is one of these or a
+    // plane, the blend is the analytic rim's
     let rim = leaving_rim(body, plan);
+    let mut on_rim: BTreeMap<FaceId, Wall> = BTreeMap::new();
+    let (mut curved, mut exact) = (false, true);
     for face in faces_beside(body, &rim) {
-        if let Some(s @ (Surface::Sphere(_), _)) = Flats::wall(body, face, budget, cx)? {
-            walls.insert(face, s);
-            edges.extend(rim.iter().copied());
-            if let Some(e) = rim.first().and_then(|e| body.edge(*e)) {
-                from.push((e.start().id(), true));
+        budget.charge(1)?;
+        match body.face(face).map(Face::surface) {
+            Some(Surface::Nurbs(_)) => {
+                if let Some(s) = Flats::wall(body, face, budget, cx)? {
+                    curved = true;
+                    on_rim.insert(face, s);
+                } else if flats.plane(body, face, 0, budget, cx)?.is_none() {
+                    exact = false;
+                }
             }
+            Some(Surface::Plane(_)) => {}
+            Some(
+                Surface::Cylinder(_) | Surface::Cone(_) | Surface::Sphere(_) | Surface::Torus(_),
+            ) => curved = true,
+            _ => exact = false,
         }
     }
-    if !with.is_empty() || !walls.is_empty() {
+    on_rim.retain(|_, (s, _)| exact || matches!(s, Surface::Sphere(_)));
+    let ringed = (exact && curved) || !on_rim.is_empty();
+    walls.extend(on_rim);
+    if ringed {
+        edges.extend(rim.iter().copied());
+    }
+    if ringed || !with.is_empty() || !walls.is_empty() {
         flats.at_ends(body, &edges, &mut with, budget, cx)?;
         for face in faces_at_ends(body, &edges) {
             if !with.contains_key(&face)
@@ -1643,7 +1685,7 @@ pub(crate) fn corner_flats<R>(
     }
     // a rim's blend runs over the plate's sides and to their far edges, each read by the crease
     // trim: the planes beside the rim's faces and beside the faces its rails leave onto
-    if !rim.is_empty() && !walls.is_empty() {
+    if ringed || (!rim.is_empty() && !walls.is_empty()) {
         let mut beside = faces_beside(body, &rim);
         beside.extend(plan.overflows().iter().filter_map(|o| match o {
             crate::Overflow::Leaves { leave, .. } => Some(leave.onto()),
@@ -1655,6 +1697,13 @@ pub(crate) fn corner_flats<R>(
             .flat_map(|f| f.uses().map(|u| u.record().edge).collect::<Vec<_>>())
             .collect();
         flats.planes_of(body, faces_beside(body, &edges), &mut with, budget, cx)?;
+    }
+    // an analytic part has nothing to put, and is blended as it is
+    if ringed
+        && !(with.is_empty() && walls.is_empty())
+        && let Some(e) = rim.first().and_then(|e| body.edge(*e))
+    {
+        from.push((e.start().id(), true));
     }
     let mut on = surfaces(with);
     let mut repairs = Vec::new();
@@ -2138,6 +2187,108 @@ mod tests {
     use scx_planar::{Region, Segment};
 
     const TOL: f64 = 5e-6;
+
+    /// A side of a plate on a closed net that runs 1/128 past its cut, its knots at 2^34, bowed only
+    /// there (t2 1273Q): the uv box takes the rest off as a rounding, so the side was put on the
+    /// plane of what is before the cut when a bore's rim beside it was chamfered past it, and the bow
+    /// was gone. It is no plane, read first or again. Without the bow it is one, and the chamfer
+    /// takes off the closed form.
+    #[test]
+    fn a_side_bowed_a_little_past_its_nets_cut_is_not_put_on_a_plane() {
+        use scx_boolean::{BooleanOp, boolean};
+        use scx_mass::{RelAccuracy, volume};
+        use scx_nurbs_surface::ParamAxis;
+        let mm = Length::from_mm;
+        let far = scx_num::fmath::powi(2.0, 34);
+        let vol = |b: &Brep| {
+            let (scratch, budget) = (&mut Scratch::new(), &mut Budget::unlimited());
+            let acc = RelAccuracy::new(1e-12).unwrap();
+            volume(b, acc, scratch, budget, &Stop::new()).unwrap().value
+        };
+        for bow in [0.0, 1e-3] {
+            let (doc, settings) = (Document::default(), Settings::new());
+            let (mut scratch, stop) = (Scratch::new(), Stop::new());
+            let cx = &mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+            // the plate lies in x and z, 10 thick along y, the side at z = 30
+            let (plate, _) = crate::own_plane::tests::passing(
+                [40.0, 10.0, 30.0],
+                ParamAxis::U,
+                far,
+                1.0 / 128.0,
+                bow,
+            );
+            let axis = Frame::new(Point3::new(20.0, -5.0, 24.0), Vec3::Y, Vec3::X).unwrap();
+            let bore = scx_make::cylinder(&axis, mm(5.0), mm(20.0), cx)
+                .unwrap()
+                .body;
+            let body = boolean(&plate, &bore, BooleanOp::Subtract, cx)
+                .unwrap()
+                .body;
+            let side = (body.faces())
+                .find(|f| {
+                    f.surface().domain().u.period().is_some()
+                        && matches!(f.surface(), Surface::Nurbs(_))
+                })
+                .unwrap()
+                .id();
+            // every reader of what a net is over its face
+            let acc = Accuracy::new(cx.doc.resolution().approx()).unwrap();
+            let (budget, stop) = (&mut Budget::unlimited(), &Stop::new());
+            let tol = acc.length().mm();
+            let at = body.face(side).unwrap().uv_box().unwrap().mid();
+            let read = [
+                proved_plane(&body, side, acc, budget, stop)
+                    .unwrap()
+                    .is_some(),
+                plane_bound(&body, side, acc, budget, stop)
+                    .unwrap()
+                    .is_some(),
+                proved_plane_or_ball(&body, side, tol, budget, stop)
+                    .unwrap()
+                    .is_some(),
+                proved_patch(&body, side, acc, budget, stop)
+                    .unwrap()
+                    .is_some(),
+                matches!(
+                    read_as(&body, side, tol, budget, stop),
+                    Ok(Some(Surface::Plane(_)))
+                ),
+                flatness_reaching(&body, side, at, acc, budget, stop).unwrap() == Flatness::Plane,
+            ];
+            let mut flats = Flats::default();
+            assert_eq!(read, [bow == 0.0; 6], "bow {bow}");
+            for _ in 0..2 {
+                let p = flats
+                    .plane(&body, side, 0, &mut Budget::unlimited(), cx)
+                    .unwrap();
+                assert_eq!(p.is_some(), bow == 0.0, "bow {bow}: {p:?}");
+            }
+            let edges: Vec<EdgeId> = (body.edges())
+                .filter(|e| match e.shape() {
+                    EdgeShape::Curve {
+                        curve: Curve::Circle(c),
+                        ..
+                    } => (c.frame().origin().y - 10.0).abs() < 1e-9,
+                    _ => false,
+                })
+                .map(Edge::id)
+                .collect();
+            assert!(!edges.is_empty(), "no rim");
+            let ask = crate::BlendAsk {
+                edges,
+                size: crate::Size::Chamfer(crate::Chamfer::Equal(mm(2.0))),
+                section: scx_surface::blend::Section::Chord,
+            };
+            let made = crate::blend(&body, &[ask], cx).map(|b| b.done.body);
+            if bow == 0.0 {
+                let taken = vol(&body) - vol(&made.unwrap());
+                assert!((taken - 69.286_654).abs() < 1e-6, "{taken}");
+            } else {
+                // the trim has no pcurve on the net: refused, not built without the bow
+                assert_eq!(made.unwrap_err().name(), "blend_crease");
+            }
+        }
+    }
 
     /// Geometry promotion (PF6194): a block's NURBS twin's top face is read as its plane with
     /// promotion on, and not read at all with it disabled (so nothing is flattened); the

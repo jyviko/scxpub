@@ -36,6 +36,13 @@
 // Every other record that cannot be read is left out and named too (row PF7478, the pin's
 // kernel `index`, which skips it unsaid): `Faults` (new) and `ProductStructure::left_out`;
 // `index_of` became `Faults::needed`, and a definition's formation and product are optional.
+// The two items of an `ITEM_DEFINED_TRANSFORMATION` are looked for in every representation
+// plainly linked to either side, as the pin does since #31491 (`plain_link_groups`), written anew
+// in `product::sides`; a link that places a component joins no two, nor does any other between
+// the same two (the pin joins them, and then reads crossed items as written). Where the sides
+// leave the order open the two named representations are asked, and an order still open is
+// `InvalidValue::ItemOrder` (the pin reads both as written); an item is read in the units of the
+// representation that lists it (the pin: in the named one's).
 //! The product structure of a STEP file as plain data: the products and their definitions
 //! (ISO 10303-41), the shape representations with their items and contexts (ISO 10303-43),
 //! the relationships between representations with or without a transformation and the
@@ -69,11 +76,14 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::P21Error;
-use crate::error::{EntityCause, Limit};
+use crate::error::{EntityCause, InvalidValue, Limit};
 use crate::exchange::{Exchange, Instance, Param};
 use crate::part42::geom::{P3, Placement};
 use crate::part42::read::{MAX_COORD, Reader};
 use crate::units::{self, Context, MissingUnits, Unit, Units, UnitsFault};
+
+mod sides;
+use sides::{Order, Sides};
 
 type Result<T> = core::result::Result<T, P21Error>;
 
@@ -281,18 +291,36 @@ pub struct Link {
 /// The `transformation_operator` of a relationship with transformation.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Transformation {
-    /// `ITEM_DEFINED_TRANSFORMATION`: `item_1` (in `rep_1`'s units) is placed onto `item_2` (in
-    /// `rep_2`'s units).
+    /// `ITEM_DEFINED_TRANSFORMATION`: `item_1` (of `rep_1`) is placed onto `item_2` (of `rep_2`),
+    /// each read in the units of the representation that lists it.
     ///
     /// `item_1` is always the item of `rep_1` and `item_2` that of `rep_2`. A file that lists
     /// `transform_item_1` in `rep_2`'s items and `transform_item_2` in `rep_1`'s (a
-    /// non-conformant writing some exporters use) has its two items swapped on reading.
+    /// non-conformant writing some exporters use) has its two items swapped on reading. An item
+    /// listed in a representation that a relationship without a transformation links to `rep_1`
+    /// or `rep_2`, directly or through others, is listed on that side too. Its lengths are in that
+    /// one's units, unless `rep_1` or `rep_2` itself lists it. Of several that list it those
+    /// that name a length unit count; if none does, the unit of `rep_1` or `rep_2` holds, and if
+    /// two name different ones, and the item has a length, the relationship is left out with
+    /// [`InvalidValue::ItemUnits`](crate::error::InvalidValue::ItemUnits).
+    ///
+    /// The exceptions:
+    /// - A relationship that places a component links no two representations so, nor does any
+    ///   other between the same two.
+    /// - Where links join `rep_1` and `rep_2` all the same, by way of a third, only what these
+    ///   two list themselves is asked.
+    /// - So it is where the two sides leave the order open (each lists both items, say). If
+    ///   `rep_1` and `rep_2` then have both items crossed, they are, also where one of them lists
+    ///   both; if only one of the items says so and the other is not listed where crossing
+    ///   puts it, it may be an origin that both products use, and the relationship is left out
+    ///   with [`InvalidValue::ItemOrder`](crate::error::InvalidValue::ItemOrder).
+    /// - Items about which the lists say nothing at all are read as written.
     Items {
         /// The entity id.
         entity: u64,
-        /// The item that lives in `rep_1`, in `rep_1`'s units.
+        /// The item that lives in `rep_1`, in mm.
         item_1: Frame,
-        /// The item that lives in `rep_2`, in `rep_2`'s units.
+        /// The item that lives in `rep_2`, in mm.
         item_2: Frame,
     },
     /// A placement or an operator, in `rep_2`'s units.
@@ -526,13 +554,25 @@ pub fn body_kind(name: &str) -> Option<BodyKind> {
     }
 }
 
-fn occurrence_kind(name: &str) -> Option<OccurrenceKind> {
+/// The kind of assembly occurrence an entity type names, if it is one [`read`] takes.
+#[must_use]
+pub fn occurrence_kind(name: &str) -> Option<OccurrenceKind> {
     match name {
         "NEXT_ASSEMBLY_USAGE_OCCURRENCE" => Some(OccurrenceKind::NextAssemblyUsage),
         "ASSEMBLY_COMPONENT_USAGE" => Some(OccurrenceKind::AssemblyComponentUsage),
         "SPECIFIED_HIGHER_USAGE_OCCURRENCE" => Some(OccurrenceKind::SpecifiedHigherUsage),
         _ => None,
     }
+}
+
+/// Whether an entity type is a product definition, as [`read`] takes them
+/// ([`ProductStructure::definitions`]).
+#[must_use]
+pub fn is_definition(name: &str) -> bool {
+    matches!(
+        name,
+        "PRODUCT_DEFINITION" | "PRODUCT_DEFINITION_WITH_ASSOCIATED_DOCUMENTS"
+    )
 }
 
 /// Where a relationship's attributes are: the record holding `rep_1` (at 2) and `rep_2` (at
@@ -918,10 +958,12 @@ fn context_id(ex: &Exchange, rep: u64) -> Option<u64> {
 }
 
 /// The transformation of relationship `#id` between `rep_1` and `rep_2` (indices into
-/// `out.representations`), whose operator is parameter `index` of record `p`.
+/// `out.representations`), whose operator is parameter `index` of record `p`; `sides` says
+/// which of the two lists an item.
 fn transformation(
     ex: &Exchange,
     out: &ProductStructure,
+    sides: &Sides,
     id: u64,
     (rep_1, rep_2): (usize, usize),
     operator: Option<(&[Param], usize)>,
@@ -946,27 +988,39 @@ fn transformation(
     let written_2 = reference(op, p, 3)?;
     // Some exporters write the items the other way round from the representations
     // (`transform_item_1` listed in `rep_2`); where the items live decides.
-    let holds = |r: usize, item: u64| {
-        out.representations
-            .get(r)
-            .is_some_and(|r| r.items.iter().any(|i| i.entity == item))
+    // Both items listed on the one side (the assembly's, say) say nothing about the order: one
+    // item's evidence for swapping is met by the other's for the written order, so the items
+    // are read as ISO writes them, `transform_item_1` in `rep_1`.
+    let (item_1, item_2) = match sides.order((rep_1, rep_2), (written_1, written_2)) {
+        Order::AsWritten => (written_1, written_2),
+        Order::Crossed => (written_2, written_1),
+        Order::Unclear => return refuse(op, EntityCause::Invalid(InvalidValue::ItemOrder)),
     };
-    // Both items listed in the one representation (the assembly's, say) say nothing about the
-    // order: one item's evidence for swapping is met by the other's for the written order, so
-    // the items are read as ISO writes them, `transform_item_1` in `rep_1`.
-    let only_in = |r: usize, o: usize, item: u64| holds(r, item) && !holds(o, item);
-    let for_swap = only_in(rep_2, rep_1, written_1) || only_in(rep_1, rep_2, written_2);
-    let for_written = only_in(rep_1, rep_2, written_1) || only_in(rep_2, rep_1, written_2);
-    let swapped = for_swap && !for_written;
-    let (item_1, item_2) = if swapped {
-        (written_2, written_1)
-    } else {
-        (written_1, written_2)
+    // An item's lengths are in the units of the representation that lists it.
+    let item = |rep: usize, item: u64| {
+        let within = |len: f64| {
+            let ang = f64::NAN;
+            frame(ex, item, Ok(Units { len, ang }))
+        };
+        let read = match sides.linked_unit(rep, item) {
+            Unit::Missing => frame(ex, item, units_of(rep)),
+            Unit::Named(len) => within(len),
+            // Several units, and none is taken for the right one. An origin has no length that they
+            // could change.
+            Unit::Conflicting => within(1.0).and_then(|one| {
+                if one == within(2.0)? {
+                    Ok(one)
+                } else {
+                    refuse(item, EntityCause::Invalid(InvalidValue::ItemUnits))
+                }
+            }),
+        };
+        read.map_err(|e| e.within(op))
     };
     Ok(Some(Transformation::Items {
         entity: op,
-        item_1: frame(ex, item_1, units_of(rep_1)).map_err(|e| e.within(op))?,
-        item_2: frame(ex, item_2, units_of(rep_2)).map_err(|e| e.within(op))?,
+        item_1: item(rep_1, item_1)?,
+        item_2: item(rep_2, item_2)?,
     }))
 }
 
@@ -1022,9 +1076,7 @@ pub fn read_assuming(ex: &Exchange, assume: Option<Units>) -> Result<ProductStru
                     description: text(p.get(2)),
                 });
             }
-            "PRODUCT_DEFINITION" | "PRODUCT_DEFINITION_WITH_ASSOCIATED_DOCUMENTS" => {
-                definition_ids.push(id);
-            }
+            n if is_definition(n) => definition_ids.push(id),
             "PRODUCT_DEFINITION_SHAPE" | "PROPERTY_DEFINITION" => {
                 let of = reference(id, p, 2).and_then(|of| entity(ex, of).map(|_| of));
                 if let Some(of) = faults.keep(id, of) {
@@ -1227,6 +1279,31 @@ pub fn read_assuming(ex: &Exchange, assume: Option<Units>) -> Result<ProductStru
             d.shapes.push(r);
         }
     }
+    // What a relationship is for is kept apart from whether the occurrence was read: one left
+    // out must not turn its placement into a link that joins two products' shapes.
+    for &(_, rel, d) in &cdsrs {
+        let occurs = pds
+            .get(&d)
+            .and_then(|&of| ex.get(of))
+            .is_none_or(|e| occurrence_kind(e.name()).is_some());
+        if occurs {
+            placing.insert(rel);
+        }
+    }
+    let ends = |[r1, r2]: &[u64; 2]| Some((*rep_index.get(r1)?, *rep_index.get(r2)?));
+    // The two representations a placement relates are an assembly and its part: no other link
+    // between the same two makes them one shape.
+    let placed: BTreeSet<(usize, usize)> = link_ids
+        .iter()
+        .filter(|(id, _)| placing.contains(id))
+        .filter_map(|(_, of)| ends(of))
+        .flat_map(|(a, b)| [(a, b), (b, a)])
+        .collect();
+    let plain = link_ids.iter().filter_map(|(id, of)| {
+        let joins = link_params(ex.get(*id)?)?.operator.is_none() && !placing.contains(id);
+        ends(of).filter(|of| joins && !placed.contains(of))
+    });
+    let sides = Sides::new(&out.representations, plain);
     // Relationships between representations.
     let mut links: BTreeMap<u64, usize> = BTreeMap::new();
     for (id, [r1, r2]) in link_ids {
@@ -1237,7 +1314,8 @@ pub fn read_assuming(ex: &Exchange, assume: Option<Units>) -> Result<ProductStru
         ) else {
             continue;
         };
-        let transformation = transformation(ex, &out, id, (rep_1, rep_2), l.operator, assume);
+        let transformation =
+            transformation(ex, &out, &sides, id, (rep_1, rep_2), l.operator, assume);
         let Some(transformation) = faults.keep(id, transformation) else {
             continue;
         };
@@ -1289,15 +1367,6 @@ pub fn read_assuming(ex: &Exchange, assume: Option<Units>) -> Result<ProductStru
         });
     }
     for &(id, rel, d) in &cdsrs {
-        // Kept apart from whether the occurrence was read: one left out must not turn its
-        // placement into a link that joins two products' shapes.
-        let occurs = pds
-            .get(&d)
-            .and_then(|&of| ex.get(of))
-            .is_none_or(|e| occurrence_kind(e.name()).is_some());
-        if occurs {
-            placing.insert(rel);
-        }
         let placed = || {
             let of = faults.needed(ex, &pds, d, PROPERTY)?;
             let link = faults.needed(ex, &links, rel, "a representation relationship")?;

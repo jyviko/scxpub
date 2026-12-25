@@ -160,6 +160,7 @@ mod past_tangent;
 mod reach;
 #[cfg(test)]
 pub(crate) mod retry_tests;
+mod returned;
 mod saddle_end;
 mod split;
 mod step;
@@ -3473,6 +3474,7 @@ impl Work<'_, '_> {
         // or flipped.
         let mut decided = fixed.clone();
         decided.extend(splits.iter().map(|s| s.v));
+        self.came_back(&vertices)?;
         let reshape = self.reshape(&touched, &changed, &mut vertices, &decided)?;
         let gone: BTreeSet<EdgeId> = reshape.gone().collect();
         // A far end not originally moved can now be part of a
@@ -4801,7 +4803,7 @@ impl Work<'_, '_> {
 
     /// Whether old edge `e` runs along `v` on face `f`'s old surface (its `u` the same at its
     /// start and middle, within a millionth of the period): a meridian of a torus, a
-    /// ruling of a cylinder.
+    /// ruling of a cylinder. On a net with no period it is read on `f`'s new surface.
     fn runs_along_v(&mut self, e: EdgeId, f: FaceId) -> Result<bool, LocalError> {
         let edge = self.body.edge(e).ok_or_else(|| absent(e.into()))?;
         let EdgeShape::Curve { curve, interval } = &edge.geometry().shape else {
@@ -4814,10 +4816,17 @@ impl Work<'_, '_> {
             .ok_or_else(|| absent(f.into()))?
             .surface()
             .clone();
-        let Some(period) = old.domain().u.period() else {
+        // A net bounded in `u` has no turn of its own, though its face may close round one (a
+        // revolution's net over a whole turn): the edge is read on the new surface, the old
+        // one's offset, which turns about the same axis (row PF7833).
+        let on = match old.domain().u.period() {
+            None if matches!(old, Surface::Nurbs(_)) => self.surface_of(f)?.clone(),
+            _ => old,
+        };
+        let Some(period) = on.domain().u.period() else {
             return Ok(false);
         };
-        let ((ua, _), (um, _)) = (self.foot(&old, a)?, self.foot(&old, m)?);
+        let ((ua, _), (um, _)) = (self.foot(&on, a)?, self.foot(&on, m)?);
         let du = (ua.x - um.x).rem_euclid(period);
         Ok(du.min(period - du) <= 1.0e-6 * period)
     }
@@ -4861,6 +4870,7 @@ impl Work<'_, '_> {
         // Candidates in order: unchanged edges, carried or given edges, seams, new sections.
         // Each with the run of an unchanged edge of a curved face that stays, whose hits on it
         // come first, and an unchanged edge's interval and recorded accuracy ([`HeldEdge`]).
+        let into = self.round_sides(v);
         let mut cands: Vec<Candidate> = Vec::new();
         for e in round {
             let id = e.id();
@@ -4897,12 +4907,15 @@ impl Work<'_, '_> {
                 Some(NewCurve::Seam(c)) => cands.push((2, c.clone(), fins, None, None)),
                 Some(c) => {
                     // A loose branch is refused where it is picked (row PF2487).
+                    // Beside a round a tangent wall moves in from, the section on the round's
+                    // side (row PF8594).
+                    let way = into.iter().find(|i| i.edge == id).map(|i| i.way);
                     let picked = c.picks().map(|ps| {
                         ps.pick(id, |ps| {
                             let near = nearest_piece_toward(
                                 ps,
                                 old,
-                                (&prefer, self.tol),
+                                (&prefer, way, self.tol),
                                 &mut self.feet,
                                 self.budget,
                                 self.stop,
@@ -4958,7 +4971,7 @@ impl Work<'_, '_> {
         // Two moved faces tangent at the vertex (a touch end of their meet): hits there are
         // told apart first by how far each lies past the faces' own domains (row PF2571).
         let touching = self.touching_at(&faces, old)?;
-        let into = self.round_sides(v);
+        let ways: Vec<Vec3> = into.iter().map(|i| i.way).collect();
         let mut targets: Vec<FaceId> = faces.iter().copied().collect();
         targets.sort_by_key(|f| !self.new.contains_key(f));
         // The first crossing places the vertex; a touch (a curve tangent to the surface, as a
@@ -4976,8 +4989,10 @@ impl Work<'_, '_> {
                     continue;
                 }
                 let s = self.surface_of(t)?.clone();
-                // a cut that crossed the circle here runs on along its own branch
+                // a cut that crossed the circle here runs on along its own branch; a wall that
+                // touched the round has none, and goes to the round's side
                 let across = self.new.contains_key(&t)
+                    && !into.iter().any(|i| i.wall == t)
                     && continues_circle_cut(
                         c,
                         matches!(fins.as_slice(), [a, b] if a == b),
@@ -4987,7 +5002,7 @@ impl Work<'_, '_> {
                         self.tol,
                     );
                 let run = run.as_ref().filter(|_| !across);
-                let into = if across { &[] } else { into.as_slice() };
+                let into = if across { &[] } else { ways.as_slice() };
                 match self.hit_contact(c, &s, (old, run), (&prefer, &touching, into), corners) {
                     Ok(Some((at, p, HitContact::Crossing))) => {
                         found = Some(p);
@@ -5022,9 +5037,11 @@ impl Work<'_, '_> {
             // solidcraft#32528: a closed edge whose one vertex meets no other edge has no
             // neighbour to pin its vertex, and keeps any closed candidate whole over its
             // natural interval; row PF4886, a section a surface's seam starts away from the
-            // old vertex).
+            // old vertex). So too on a curve carried by the faces' rigid map or given by the
+            // caller (row PF8422: the rim of a ball leaning in a plate, given while the plate's
+            // net goes on its plane; the ball's seam, laid again after, places nothing).
             None => match (all.as_slice(), cands.first()) {
-                ([_, _], Some((3, c, _, _, _))) => {
+                ([_, _], Some((1 | 3, c, _, _, _))) => {
                     if let Some(shut) = self.lone_closed_start(vx, c) {
                         return self.placed(v, shut, &all);
                     }
@@ -6208,7 +6225,25 @@ impl Work<'_, '_> {
             let by_faces = if closed {
                 None
             } else {
-                self.run_against_faces(&faces, (old.point(old_ivl.min()), old_dir), (p0, dir))?
+                let at = (old.point(old_ivl.min()), old_dir);
+                let same = self.run_against_faces(&faces, at, (p0, dir))?;
+                if same.is_none() && matches!(faces[..], [a, b] if a != b) {
+                    // The faces touch at the start (a round's wall where a ball blend on the
+                    // round's end leaves it): the same is read at the edge's end. Comparing
+                    // the runs alone took the crossing on the far side there (row PF8456).
+                    // perf: such an edge's end is inverted twice.
+                    let t = self
+                        .feet
+                        .invert(&curve, p1, None, self.budget, self.stop)?
+                        .foot()
+                        .at;
+                    let ran = old.jet::<1>(old_ivl.max(), Approach::Below).d[0];
+                    let runs = curve.jet::<1>(t, Approach::Below).d[0];
+                    let at = (old.point(old_ivl.max()), ran);
+                    self.run_against_faces(&faces, at, (p1, runs))?
+                } else {
+                    same
+                }
             };
             let turn = if let Some(same) = by_faces.or(round) {
                 !same
@@ -6893,16 +6928,17 @@ fn nearest_piece(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Option<Curve> {
-    nearest_piece_toward(ps, p, (&[], 0.0), feet, budget, stop)
+    nearest_piece_toward(ps, p, (&[], None, 0.0), feet, budget, stop)
 }
 
 /// The piece whose curve passes nearest `p`; pieces as near `p` as each other (within `tol`)
 /// told apart by their nearness to each of `prefer` in turn, as [`Work::hit_contact`] tells
-/// hits apart (row PF4827), so the pick never rests on the pieces' order.
+/// hits apart (row PF4827), so the pick never rests on the pieces' order. With `into`, pieces that
+/// pass `p` on that side of it, if any, come before all others.
 fn nearest_piece_toward(
     ps: &[IntersectionCurve],
     p: Point3,
-    (prefer, tol): (&[Point3], f64),
+    (prefer, into, tol): (&[Point3], Option<Vec3>, f64),
     feet: &mut Feet,
     budget: &mut Budget,
     stop: &Stop,
@@ -6910,15 +6946,24 @@ fn nearest_piece_toward(
     fn nearest<'a>(tied: &[(f64, &'a Curve)]) -> Option<(f64, &'a Curve)> {
         tied.iter().copied().min_by(|a, b| a.0.total_cmp(&b.0))
     }
-    let mut dist = |c: &Curve, q: Point3| {
-        feet.invert(c, q, None, budget, stop)
-            .ok()
-            .map(|i| i.foot().distance)
+    let mut foot = |c: &Curve, q: Point3| {
+        let inv = feet.invert(c, q, None, budget, stop).ok()?;
+        let f = inv.foot();
+        Some((f.distance, f.at))
     };
-    let mut tied: Vec<(f64, &Curve)> = ps
+    let mut near: Vec<(f64, f64, &Curve)> = ps
         .iter()
-        .filter_map(|pc| Some((dist(&pc.curve, p)?, &pc.curve)))
+        .filter_map(|pc| foot(&pc.curve, p).map(|(d, t)| (d, t, &pc.curve)))
         .collect();
+    if let Some(way) = into
+        && near.len() > 1
+    {
+        let faces = |&(_, t, c): &(f64, f64, &Curve)| (c.point(t) - p).dot(way) > tol;
+        if near.iter().any(faces) {
+            near.retain(faces);
+        }
+    }
+    let mut tied: Vec<(f64, &Curve)> = near.into_iter().map(|(d, _, c)| (d, c)).collect();
     let mut best = nearest(&tied)?;
     for &q in prefer {
         if tied.len() < 2 {
@@ -6928,7 +6973,7 @@ fn nearest_piece_toward(
         tied.retain(|&(d, _)| d <= near + tol);
         tied = tied
             .into_iter()
-            .filter_map(|(_, c)| Some((dist(c, q)?, c)))
+            .filter_map(|(_, c)| Some((foot(c, q)?.0, c)))
             .collect();
         best = nearest(&tied)?;
     }
@@ -6983,7 +7028,7 @@ mod piece_tie_tests {
         let got = nearest_piece_toward(
             ps,
             Point3::new(20.0, 5.0, 0.0),
-            (prefer, 2.0e-5),
+            (prefer, None, 2.0e-5),
             &mut Feet::default(),
             &mut Budget::unlimited(),
             &Stop::new(),

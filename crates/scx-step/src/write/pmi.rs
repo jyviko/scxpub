@@ -1,8 +1,12 @@
 // Written for solidcorex (docs/research/100-step-pmi.md). Ported from SolidCraft's
 // `kernel-solidcore` `step_out/pmi.rs` (`write_pmi`), written into the export's own section
 // in place of a re-parse of its text. Apache-2.0.
-//! One part's semantic PMI ([`crate::pmi`]), written after its representations: every record
-//! as given, or the whole write refused.
+//! One part's semantic PMI ([`crate::pmi`]), written after its representations: the records that
+//! go into the file, as given. [`records`] says which these are before the file is begun, by what
+//! [`check`] and the file's edition say of each, so what is below writes records that passed.
+
+mod check;
+mod records;
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -11,17 +15,23 @@ use scx_brep::{Brep, EdgeId, FaceId, VertexId};
 use scx_mass::{MassError, RelAccuracy, edge_length, face_area};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Owed;
+use scx_num::frame::Frame;
 use scx_p21::Writer;
 use scx_p21::exchange::{Instance, Param, Record as P21Record};
+use scx_p21::protocol::Ap242Edition;
 use scx_surface::Surface;
 
 use super::error::PmiCause;
 use super::topology::Named;
 use super::{WriteError, geometry, p42, r, refs, s};
+use crate::pmi::counts::Count;
 use crate::pmi::{
-    Compartment, Datum, DatumRef, Dimension, Item, Limits, Material, Measured, On, Pmi, Qualifier,
-    Record, Standard, Target, TargetKind, TargetShape, Tolerance, Zone,
+    Compartment, Datum, DatumRef, Dimension, Item, Limits, Material, Measured, On, Record,
+    Standard, Target, TargetKind, TargetShape, Tolerance, Zone,
 };
+
+pub(crate) use check::check;
+pub(crate) use records::{First, Held, Records, first, needs};
 
 /// What one body of the part wrote.
 pub(crate) struct BodyOut<'a> {
@@ -46,6 +56,54 @@ pub(crate) struct Anchors<'a> {
     pub solid_rep: Option<u64>,
     pub sheet_rep: Option<u64>,
     pub bodies: &'a [BodyOut<'a>],
+}
+
+impl Anchors<'_> {
+    /// The written entities of `on` with their representations.
+    fn entities(&self, on: On) -> Result<Vec<(u64, u64)>, PmiCause> {
+        let not = || PmiCause::NotWritten { item: on };
+        let b = self.bodies.get(on.body).ok_or_else(not)?;
+        let ids: Vec<u64> = match on.item {
+            Item::Face(f) => b.faces.iter().filter(|x| x.0 == f).map(|x| x.1).collect(),
+            Item::Edge(e) => b.edges.iter().filter(|x| x.0 == e).map(|x| x.1).collect(),
+            Item::Vertex(v) => b
+                .vertices
+                .iter()
+                .filter(|x| x.0 == v)
+                .map(|x| x.1)
+                .collect(),
+            Item::Centre(_) => return Err(PmiCause::CentreNotAlone),
+        };
+        let mut out = Vec::with_capacity(ids.len());
+        for id in ids {
+            let sheet = b.sheets_from.is_some_and(|f| id >= f);
+            let rep = if sheet {
+                self.sheet_rep
+            } else {
+                self.solid_rep
+            };
+            out.push((rep.ok_or_else(not)?, id));
+        }
+        if out.is_empty() {
+            return Err(not());
+        }
+        Ok(out)
+    }
+
+    /// The frame of the written cylinder face `face` and the representation that holds it.
+    fn cylinder(&self, body: usize, face: FaceId) -> Result<(Frame, u64), PmiCause> {
+        let on = On {
+            body,
+            item: Item::Face(face),
+        };
+        let not = || PmiCause::NotWritten { item: on };
+        let b = self.bodies.get(body).ok_or_else(not)?;
+        let Some(Surface::Cylinder(c)) = b.brep.face(face).map(scx_brep::Face::surface) else {
+            return Err(PmiCause::NotACylinder { item: on });
+        };
+        let rep = self.entities(on)?.first().map(|e| e.0).ok_or_else(not)?;
+        Ok((*c.frame(), rep))
+    }
 }
 
 type Fail = (Record, PmiCause);
@@ -78,10 +136,12 @@ struct Out<'w, 'a, 'm> {
     at: &'a Anchors<'a>,
     datums: BTreeMap<String, u64>,
     systems: BTreeMap<String, u64>,
-    /// The (datum letters, number) of each datum target written.
-    targets: BTreeSet<(String, String)>,
     /// With validation properties: how to measure what each element affects.
     measure: Option<Measure<'m>>,
+    /// With them: those on a tolerance or an ordinary size itself.
+    checks: Option<&'m Checks>,
+    /// Whether the file's edition takes those.
+    on_records: bool,
     done: Written,
 }
 
@@ -97,71 +157,75 @@ fn logical(b: bool) -> Param {
     Param::Enum(if b { "T" } else { "F" }.to_owned())
 }
 
-/// Writes `pmi` for the part `at` names, with its validation properties if `validation` is
-/// given. Refused with the first record that does not write.
+/// Writes `records` for the part `at` names, with their validation properties if `validation`
+/// is given.
 pub(crate) fn write(
     w: &mut Writer,
     at: &Anchors<'_>,
-    pmi: &Pmi<On>,
-    validation: Option<Measure<'_>>,
+    records: &Records<'_>,
+    validation: Option<(Measure<'_>, &Checks)>,
 ) -> Result<Written, WriteError> {
-    let counts = validation.is_some();
-    let mut out = Out {
-        w,
-        at,
-        datums: BTreeMap::new(),
-        systems: BTreeMap::new(),
-        targets: BTreeSet::new(),
-        measure: validation,
-        done: Written::default(),
-    };
     let fail = |(record, cause): Fail| WriteError::Pmi {
         part: at.part,
         record,
         cause,
     };
-    for (k, d) in pmi.datums.iter().enumerate() {
+    let counts = validation.is_some();
+    let (measure, checks) = validation.unzip();
+    let mut out = Out {
+        w,
+        at,
+        datums: BTreeMap::new(),
+        systems: BTreeMap::new(),
+        measure,
+        checks,
+        on_records: checks.is_some_and(|c| c.held),
+        done: Written::default(),
+    };
+    for &(k, d) in &records.datums {
         out.datum(k, d).map_err(|e| e.into_write(fail))?;
     }
     // Dimensions before tolerances: a sized feature may establish a datum a frame names.
-    for (k, d) in pmi.dimensions.iter().enumerate() {
+    for &(k, d) in &records.dimensions {
         out.dimension(k, d).map_err(|e| e.into_write(fail))?;
     }
     // Targets after the datums (and sizes) that may establish theirs.
-    for (k, t) in pmi.targets.iter().enumerate() {
+    for &(k, t) in &records.targets {
         out.target(k, t).map_err(|e| e.into_write(fail))?;
     }
-    for (k, t) in pmi.tolerances.iter().enumerate() {
+    for &(k, t) in &records.tolerances {
         out.tolerance(k, t).map_err(|e| e.into_write(fail))?;
     }
-    out.context(pmi.standard).map_err(|e| e.into_write(fail))?;
+    out.context(records.standard)
+        .map_err(|e| e.into_write(fail))?;
     if counts {
-        out.counts(pmi).map_err(|e| e.into_write(fail))?;
+        out.counts(records.counts())
+            .map_err(|e| e.into_write(fail))?;
     }
     Ok(out.done)
 }
 
-/// The edges and vertices of the part's body `body` that `pmi` is on. The writer gives each an
+/// The edges and vertices of the part's body `body` that `records` are on. The writer gives each an
 /// entity to refer to even where it is a whole sphere's seam or that seam's end, which it
 /// otherwise leaves out.
-pub(crate) fn named(pmi: &Pmi<On>, body: usize) -> Named {
-    let measured = pmi.dimensions.iter().flat_map(|d| match &d.measured {
+pub(crate) fn named(records: &Records<'_>, body: usize) -> Named {
+    let measured = records.dimensions.iter().flat_map(|d| match &d.1.measured {
         Measured::Size { items, .. } => items.iter().collect::<Vec<_>>(),
         Measured::Pattern { features, .. } => features.iter().flatten().collect(),
         Measured::Distance { from, to, .. } | Measured::Angle { from, to } => {
             from.iter().chain(to).collect()
         }
     });
-    let targets = pmi.targets.iter().flat_map(|t| match &t.kind {
+    let targets = records.targets.iter().flat_map(|t| match &t.1.kind {
         TargetKind::Placed { on, .. } | TargetKind::Area(on) | TargetKind::Curve(on) => on,
     });
-    let mut frames: Vec<&Tolerance<On>> = pmi.tolerances.iter().collect();
+    let mut frames: Vec<&Tolerance<On>> = records.tolerances.iter().map(|t| t.1).collect();
     let mut toleranced = Vec::new();
     while let Some(t) = frames.pop() {
         toleranced.extend(&t.items);
         frames.extend(&t.lower);
     }
-    let datums = pmi.datums.iter().flat_map(|d| &d.items);
+    let datums = records.datums.iter().flat_map(|d| &d.1.items);
     let mut out = Named::default();
     for on in datums.chain(measured).chain(targets).chain(toleranced) {
         match on.item {
@@ -216,47 +280,13 @@ impl Out<'_, '_, '_> {
         vec![s(name), Param::Unset, r(self.at.pds), logical(definitional)]
     }
 
-    /// The written entities of `on` with their representations.
-    fn entities(&self, on: On) -> Result<Vec<(u64, u64)>, PmiCause> {
-        let not = || PmiCause::NotWritten { item: on };
-        let b = self.at.bodies.get(on.body).ok_or_else(not)?;
-        let ids: Vec<u64> = match on.item {
-            Item::Face(f) => b.faces.iter().filter(|x| x.0 == f).map(|x| x.1).collect(),
-            Item::Edge(e) => b.edges.iter().filter(|x| x.0 == e).map(|x| x.1).collect(),
-            Item::Vertex(v) => b
-                .vertices
-                .iter()
-                .filter(|x| x.0 == v)
-                .map(|x| x.1)
-                .collect(),
-            Item::Centre(_) => return Err(PmiCause::CentreNotAlone),
-        };
-        let mut out = Vec::with_capacity(ids.len());
-        for id in ids {
-            let sheet = b.sheets_from.is_some_and(|f| id >= f);
-            let rep = if sheet {
-                self.at.sheet_rep
-            } else {
-                self.at.solid_rep
-            };
-            out.push((rep.ok_or_else(not)?, id));
-        }
-        if out.is_empty() {
-            return Err(not());
-        }
-        Ok(out)
-    }
-
     /// The usages naming `items` as the aspect's: per representation, one
     /// `GEOMETRIC_ITEM_SPECIFIC_USAGE` of one item or an `ITEM_IDENTIFIED_REPRESENTATION_USAGE`
     /// of the set.
     fn usages(&mut self, rec: Record, aspect: u64, items: &[On]) -> R<()> {
-        if items.is_empty() {
-            return Err(E::Pmi((rec, PmiCause::NoItems)));
-        }
         let mut by_rep: BTreeMap<u64, Vec<u64>> = BTreeMap::new();
         for on in items {
-            for (rep, id) in self.entities(*on).map_err(|c| E::Pmi((rec, c)))? {
+            for (rep, id) in self.at.entities(*on).map_err(|c| E::Pmi((rec, c)))? {
                 let v = by_rep.entry(rep).or_default();
                 if !v.contains(&id) {
                     v.push(id);
@@ -293,15 +323,7 @@ impl Out<'_, '_, '_> {
     }
 
     /// The `DATUM` of `letters` established by `feature`.
-    fn datum_of(&mut self, rec: Record, letters: &str, feature: u64) -> R<u64> {
-        if letters.is_empty() || self.datums.contains_key(letters) {
-            return Err(E::Pmi((
-                rec,
-                PmiCause::Letters {
-                    letters: letters.to_owned(),
-                },
-            )));
-        }
+    fn datum_of(&mut self, letters: &str, feature: u64) -> R<u64> {
         let mut p = self.four("", false);
         p.push(s(letters));
         let datum = self.add("DATUM", p)?;
@@ -312,18 +334,10 @@ impl Out<'_, '_, '_> {
 
     fn datum(&mut self, k: usize, d: &Datum<On>) -> R<()> {
         let rec = Record::Datum(k);
-        if d.letters.is_empty() || self.datums.contains_key(&d.letters) {
-            return Err(E::Pmi((
-                rec,
-                PmiCause::Letters {
-                    letters: d.letters.clone(),
-                },
-            )));
-        }
         let p = self.four("", true);
         let feature = self.add("DATUM_FEATURE", p)?;
         self.usages(rec, feature, &d.items)?;
-        let datum = self.datum_of(rec, &d.letters, feature)?;
+        let datum = self.datum_of(&d.letters, feature)?;
         self.element(rec, datum, &d.items, None)
     }
 
@@ -353,20 +367,7 @@ impl Out<'_, '_, '_> {
             body,
             item: Item::Face(face),
         };
-        let b = self
-            .at
-            .bodies
-            .get(body)
-            .ok_or(E::Pmi((rec, PmiCause::NotWritten { item: on })))?;
-        let Some(Surface::Cylinder(c)) = b.brep.face(face).map(scx_brep::Face::surface) else {
-            return Err(E::Pmi((rec, PmiCause::NotACylinder { item: on })));
-        };
-        let axis = *c.frame();
-        let shape = self
-            .entities(on)
-            .ok()
-            .and_then(|e| e.first().map(|x| x.0))
-            .ok_or(E::Pmi((rec, PmiCause::NotWritten { item: on })))?;
+        let (axis, shape) = self.at.cylinder(body, face).map_err(|c| E::Pmi((rec, c)))?;
         let source = self.aspect(rec, &[on])?;
         let p = self.four("", false);
         let centre = self.add("CENTRE_OF_SYMMETRY", p)?;
@@ -416,38 +417,7 @@ impl Out<'_, '_, '_> {
 
     fn dimension(&mut self, k: usize, d: &Dimension<On>) -> R<()> {
         let rec = Record::Dimension(k);
-        let no = |c: PmiCause| E::Pmi((rec, c));
         let angle = matches!(d.measured, Measured::Angle { .. });
-        if angle {
-            if !(d.value.is_finite() && d.value > 0.0 && d.value < core::f64::consts::TAU) {
-                return Err(no(PmiCause::NotAnAngle { value: d.value }));
-            }
-        } else if !(d.value.is_finite() && d.value > 0.0) {
-            return Err(no(PmiCause::NotALength { value: d.value }));
-        }
-        match (&d.limits, d.qualifier) {
-            (Some(_), Some(Qualifier::Theoretical)) => {
-                return Err(no(PmiCause::TheoreticalToleranced));
-            }
-            (Some(Limits::Deviations { upper, lower }), _)
-                if !(upper.is_finite() && lower.is_finite() && upper > lower) =>
-            {
-                return Err(no(PmiCause::Deviations {
-                    upper: *upper,
-                    lower: *lower,
-                }));
-            }
-            (Some(Limits::Fit { .. }), _) if angle => return Err(no(PmiCause::FitOnAngle)),
-            (Some(Limits::Fit { deviation, grade }), _) if !fit_class(deviation, grade) => {
-                return Err(no(PmiCause::NotAFit {
-                    class: format!("{deviation}{grade}"),
-                }));
-            }
-            _ => {}
-        }
-        if d.datum.is_some() && !matches!(d.measured, Measured::Size { .. }) {
-            return Err(no(PmiCause::DatumNotOnASize));
-        }
         let dimension = match &d.measured {
             Measured::Size { size, items } => match &d.datum {
                 None => {
@@ -463,15 +433,12 @@ impl Out<'_, '_, '_> {
                     let feature = self.add("DIMENSIONAL_SIZE_WITH_DATUM_FEATURE", p)?;
                     debug_assert_eq!(feature, me);
                     self.usages(rec, feature, items)?;
-                    let datum = self.datum_of(rec, letters, feature)?;
+                    let datum = self.datum_of(letters, feature)?;
                     self.element(rec, datum, items, None)?;
                     feature
                 }
             },
             Measured::Pattern { size, features } => {
-                if features.len() < 2 {
-                    return Err(no(PmiCause::PatternTooSmall));
-                }
                 let p = vec![
                     s(""),
                     s("pattern of features"),
@@ -511,14 +478,14 @@ impl Out<'_, '_, '_> {
                 )?
             }
         };
-        let affected: Vec<On> = match &d.measured {
-            Measured::Size { items, .. } => items.clone(),
-            Measured::Pattern { features, .. } => features.concat(),
-            Measured::Distance { from, to, .. } | Measured::Angle { from, to } => {
-                from.iter().chain(to).copied().collect()
+        match self.checks.and_then(|c| c.sizes.get(&k)) {
+            // With no figure there is no property for the edition to take, only one to list.
+            Some(found) if self.on_records || (found.area, found.length) == (None, None) => {
+                self.figures(rec, dimension, found, None)?;
             }
-        };
-        self.element(rec, dimension, &affected, None)?;
+            Some(_) => {}
+            None => self.element(rec, dimension, &affected(d), None)?,
+        }
         let mut items = vec![self.measure_item(d.value, angle, "nominal value")?];
         if let Some(q) = d.qualifier {
             items.push(self.add(
@@ -629,8 +596,7 @@ impl Out<'_, '_, '_> {
     /// The part's semantic PMI validation properties (RP 4.1 §10.1.1): the number of its
     /// records and of each PMI type of Table 22, every one given (0 for none), combined in one
     /// property (§10.3). An integer representation item's value is written as a real (§10.1).
-    fn counts(&mut self, pmi: &Pmi<On>) -> R<()> {
-        let counts = pmi.counts();
+    fn counts(&mut self, counts: [(Count, u64); 7]) -> R<()> {
         let mut items = Vec::with_capacity(counts.len());
         for (count, n) in counts {
             let value = Param::Real(f64::from(u32::try_from(n).unwrap_or(u32::MAX)));
@@ -675,16 +641,6 @@ impl Out<'_, '_, '_> {
     /// The datum system of `refs`, shared with an equal one written before: named by its
     /// references, as a system's name and shape are unique (UR1).
     fn system(&mut self, rec: Record, refs_: &[Compartment]) -> R<u64> {
-        let no = |c: PmiCause| E::Pmi((rec, c));
-        for c in refs_ {
-            let repeats =
-                c.0.iter()
-                    .enumerate()
-                    .any(|(k, d)| c.0.iter().skip(k + 1).any(|e| e.letters == d.letters));
-            if c.0.is_empty() || repeats {
-                return Err(no(PmiCause::Compartment));
-            }
-        }
         let name = refs_
             .iter()
             .map(|c| {
@@ -753,12 +709,6 @@ impl Out<'_, '_, '_> {
                 letters: t.datum.clone(),
             })
         })?;
-        if t.id.is_empty() || !self.targets.insert((t.datum.clone(), t.id.clone())) {
-            return Err(no(PmiCause::TargetId {
-                datum: t.datum.clone(),
-                id: t.id.clone(),
-            }));
-        }
         let sizes = match *shape {
             TargetShape::Point => vec![],
             TargetShape::Line { length } => vec![("target length", length)],
@@ -769,16 +719,6 @@ impl Out<'_, '_, '_> {
                 vec![("target length", length), ("target width", width)]
             }
         };
-        for &(_, v) in &sizes {
-            if !(v.is_finite() && v > 0.0) {
-                return Err(no(PmiCause::NotALength { value: v }));
-            }
-        }
-        if let Some(d) = movable
-            && !(d.iter().all(|v| v.is_finite()) && d.iter().any(|v| *v != 0.0))
-        {
-            return Err(no(PmiCause::TargetMovable));
-        }
         let aspect = self.add(
             "PLACED_DATUM_TARGET_FEATURE",
             vec![
@@ -848,19 +788,6 @@ impl Out<'_, '_, '_> {
 
     /// One frame: a geometric tolerance with its zone and validation property.
     fn frame(&mut self, rec: Record, t: &Tolerance<On>) -> R<u64> {
-        let no = |c: PmiCause| E::Pmi((rec, c));
-        if t.datums.len() > 3 {
-            return Err(no(PmiCause::TooManyDatums));
-        }
-        if t.kind.needs_datums() && t.datums.is_empty() {
-            return Err(no(PmiCause::NeedsDatum));
-        }
-        if t.kind.takes_no_datums() && !t.datums.is_empty() {
-            return Err(no(PmiCause::TakesNoDatum));
-        }
-        if !(t.value_mm.is_finite() && t.value_mm >= 0.0) {
-            return Err(no(PmiCause::NotALength { value: t.value_mm }));
-        }
         let aspect = self.aspect(rec, &t.items)?;
         let mm = self.at.mm;
         let magnitude = self.add(
@@ -901,6 +828,7 @@ impl Out<'_, '_, '_> {
             Zone::Width => None,
             Zone::Diameter => Some("cylindrical or circular"),
             Zone::SphericalDiameter => Some("spherical"),
+            Zone::Unknown => Some("unknown"),
         };
         if let Some(form) = form {
             let form = self.add("TOLERANCE_ZONE_FORM", vec![s(form)])?;
@@ -921,7 +849,9 @@ impl Out<'_, '_, '_> {
         } else {
             references.join(",")
         };
-        self.element(rec, tolerance, &t.items, Some(&references))?;
+        if self.on_records {
+            self.element(rec, tolerance, &t.items, Some(&references))?;
+        }
         Ok(tolerance)
     }
 
@@ -939,87 +869,28 @@ impl Out<'_, '_, '_> {
         let Some(m) = self.measure.as_mut() else {
             return Ok(());
         };
-        let (mut area, mut length) = (Some((0.0, 0.0)), Some((0.0, 0.0)));
-        let (mut faces, mut edges) = (BTreeSet::new(), BTreeSet::new());
-        let mut failed = None;
-        for on in items {
-            let Some(b) = self.at.bodies.get(on.body) else {
-                continue;
+        let bodies = self.at.bodies;
+        let found = figures(|k| bodies.get(k).map(|b| b.brep), items, m);
+        self.figures(rec, entity, &found, references)
+    }
+
+    /// The validation property of `entity` stating what was `found`; what was not is listed.
+    fn figures(
+        &mut self,
+        rec: Record,
+        entity: u64,
+        found: &Figures,
+        references: Option<&str>,
+    ) -> R<()> {
+        self.done.owed = self.done.owed.or(found.owed);
+        if let Some(miss) = found.failed {
+            let error = match miss {
+                Miss::Refused(error) => Some(error),
+                Miss::Inexact => None,
             };
-            match on.item {
-                Item::Face(f) | Item::Centre(f) => {
-                    if faces.insert((on.body, f)) {
-                        let got = b
-                            .brep
-                            .face(f)
-                            .map(|face| face_area(face, m.accuracy, m.scratch, m.budget, m.stop));
-                        if let Some(sum) = area.as_mut() {
-                            match got {
-                                // an estimate no bound stands behind, as the part's own
-                                Some(Ok(e)) if e.area_owed.is_some() || !e.gaps_proved => {
-                                    self.done.owed = self.done.owed.or(e.owed);
-                                    failed = failed.or(Some(None));
-                                    area = None;
-                                }
-                                Some(Ok(e)) => {
-                                    sum.0 += e.value;
-                                    sum.1 += e.error;
-                                    self.done.owed = self.done.owed.or(e.owed);
-                                }
-                                Some(Err(e)) => {
-                                    failed = failed.or(Some(Some(e)));
-                                    area = None;
-                                }
-                                None => area = None,
-                            }
-                        }
-                    }
-                }
-                Item::Edge(e) => {
-                    if edges.insert((on.body, e)) {
-                        let got = b
-                            .brep
-                            .edge(e)
-                            .map(|edge| edge_length(edge, m.accuracy, m.budget, m.stop));
-                        if let Some(sum) = length.as_mut() {
-                            match got {
-                                Some(Ok(x)) => {
-                                    sum.0 += x.value;
-                                    sum.1 += x.error;
-                                    self.done.owed = self.done.owed.or(x.owed);
-                                }
-                                Some(Err(x)) => {
-                                    failed = failed.or(Some(Some(x)));
-                                    length = None;
-                                }
-                                None => length = None,
-                            }
-                        }
-                    }
-                }
-                Item::Vertex(_) => {}
-            }
-        }
-        let accuracy = m.accuracy.get();
-        // What the integrator is held to is "within the accuracy asked", as the part's own.
-        let mut stated = |sum: Option<(f64, f64)>| match sum {
-            Some((v, e)) if e <= accuracy * v.abs() => Some(v),
-            Some(_) => {
-                failed = failed.or(Some(None));
-                None
-            }
-            None => None,
-        };
-        let area = if faces.is_empty() { None } else { stated(area) };
-        let length = if edges.is_empty() {
-            None
-        } else {
-            stated(length)
-        };
-        if let Some(error) = failed {
             self.done.unstated.push(Unstated { record: rec, error });
         }
-        self.state(entity, area, length, references)
+        self.state(entity, found.area, found.length, references)
     }
 
     /// The `pmi validation property` of `entity` stating the figures it is given: the affected
@@ -1079,16 +950,189 @@ impl Out<'_, '_, '_> {
     }
 }
 
-/// Whether `deviation` and `grade` are an ISO 286-1 class: one or two letters of one case,
-/// grade `01`, `0` or `1` to `18`.
-fn fit_class(deviation: &str, grade: &str) -> bool {
-    let letters = (1..=2).contains(&deviation.len())
-        && deviation.chars().all(|c| c.is_ascii_alphabetic())
-        && (deviation.chars().all(|c| c.is_ascii_uppercase())
-            || deviation.chars().all(|c| c.is_ascii_lowercase()));
-    let grade_ok = grade == "01"
-        || grade
-            .parse::<u8>()
-            .is_ok_and(|g| g <= 18 && grade == g.to_string());
-    letters && grade_ok
+/// Why a figure is not stated.
+#[derive(Clone, Copy)]
+enum Miss {
+    /// The integrator refused.
+    Refused(MassError),
+    /// Its estimate is past the accuracy asked, or no bound.
+    Inexact,
+}
+
+/// What an element's validation property states of the geometry it affects.
+struct Figures {
+    area: Option<f64>,
+    length: Option<f64>,
+    /// Why one could not be stated, the first where neither could.
+    failed: Option<Miss>,
+    owed: Option<Owed>,
+}
+
+/// The area of the faces and the length of the edges `items` name, each once, on the bodies
+/// `brep` gives.
+fn figures<'b>(
+    brep: impl Fn(usize) -> Option<&'b Brep>,
+    items: &[On],
+    m: &mut Measure<'_>,
+) -> Figures {
+    let (mut area, mut length) = (Some((0.0, 0.0)), Some((0.0, 0.0)));
+    let (mut faces, mut edges) = (BTreeSet::new(), BTreeSet::new());
+    let (mut failed, mut owed) = (None, None);
+    for on in items {
+        let Some(b) = brep(on.body) else {
+            continue;
+        };
+        match on.item {
+            Item::Face(f) | Item::Centre(f) => {
+                if faces.insert((on.body, f)) {
+                    let got = b
+                        .face(f)
+                        .map(|face| face_area(face, m.accuracy, m.scratch, m.budget, m.stop));
+                    if let Some(sum) = area.as_mut() {
+                        match got {
+                            // an estimate no bound stands behind, as the part's own
+                            Some(Ok(e)) if e.area_owed.is_some() || !e.gaps_proved => {
+                                owed = owed.or(e.owed);
+                                failed = failed.or(Some(Miss::Inexact));
+                                area = None;
+                            }
+                            Some(Ok(e)) => {
+                                sum.0 += e.value;
+                                sum.1 += e.error;
+                                owed = owed.or(e.owed);
+                            }
+                            Some(Err(e)) => {
+                                failed = failed.or(Some(Miss::Refused(e)));
+                                area = None;
+                            }
+                            None => area = None,
+                        }
+                    }
+                }
+            }
+            Item::Edge(e) => {
+                if edges.insert((on.body, e)) {
+                    let got = b
+                        .edge(e)
+                        .map(|edge| edge_length(edge, m.accuracy, m.budget, m.stop));
+                    if let Some(sum) = length.as_mut() {
+                        match got {
+                            Some(Ok(x)) => {
+                                sum.0 += x.value;
+                                sum.1 += x.error;
+                                owed = owed.or(x.owed);
+                            }
+                            Some(Err(x)) => {
+                                failed = failed.or(Some(Miss::Refused(x)));
+                                length = None;
+                            }
+                            None => length = None,
+                        }
+                    }
+                }
+            }
+            Item::Vertex(_) => {}
+        }
+    }
+    let accuracy = m.accuracy.get();
+    // What the integrator is held to is "within the accuracy asked", as the part's own.
+    let mut stated = |sum: Option<(f64, f64)>| match sum {
+        Some((v, e)) if e <= accuracy * v.abs() => Some(v),
+        Some(_) => {
+            failed = failed.or(Some(Miss::Inexact));
+            None
+        }
+        None => None,
+    };
+    let area = if faces.is_empty() { None } else { stated(area) };
+    let length = if edges.is_empty() {
+        None
+    } else {
+        stated(length)
+    };
+    Figures {
+        area,
+        length,
+        failed,
+        owed,
+    }
+}
+
+/// The first edition whose `characterized_definition` takes a tolerance or a
+/// `dimensional_size` (`characterized_item`). The other elements with a validation property are
+/// shape aspects or relationships of two, which edition 1 takes: datums, datum targets,
+/// locations, and a size that is its datum's feature.
+const ON_A_RECORD: Ap242Edition = Ap242Edition::Second;
+
+/// The validation properties of a part that stand on a tolerance or an ordinary size itself.
+pub(crate) struct Checks {
+    /// What each ordinary size affects, by its index: measured before the file is begun, since a
+    /// size nothing is stated of has no property and asks for no edition.
+    sizes: BTreeMap<usize, Figures>,
+    /// The records with such a property, in the order they are written.
+    on: Vec<Record>,
+    /// Whether the file's edition takes them.
+    held: bool,
+}
+
+/// The [`Checks`] of `records`, on the part's `bodies`.
+pub(crate) fn checks(
+    bodies: &[super::Body<'_>],
+    records: &Records<'_>,
+    mut measure: Measure<'_>,
+) -> Checks {
+    let mut sizes = BTreeMap::new();
+    let mut on = Vec::new();
+    for &(k, d) in &records.dimensions {
+        if ordinary_size(d) {
+            let brep = |b: usize| bodies.get(b).map(|b| b.body);
+            let found = figures(brep, &affected(d), &mut measure);
+            if found.area.is_some() || found.length.is_some() {
+                on.push(Record::Dimension(k));
+            }
+            sizes.insert(k, found);
+        }
+    }
+    // A tolerance's always states its datum references, `none` where it has none.
+    on.extend(records.tolerances.iter().map(|t| Record::Tolerance(t.0)));
+    Checks {
+        sizes,
+        on,
+        held: true,
+    }
+}
+
+impl Checks {
+    /// Asks `holds` for each of the records whether the file holds what needs that edition.
+    pub fn settle(&mut self, mut holds: impl FnMut(Record, Ap242Edition) -> bool) {
+        for record in &self.on {
+            self.held &= holds(*record, ON_A_RECORD);
+        }
+    }
+
+    /// The records whose validation properties the file's edition does not take, each with why.
+    pub fn left(&self) -> impl Iterator<Item = (Record, PmiCause)> + '_ {
+        let left = self.on.iter().filter(|_| !self.held);
+        left.map(|record| (*record, PmiCause::CheckEdition { first: ON_A_RECORD }))
+    }
+}
+
+/// Whether `d` is written as a `DIMENSIONAL_SIZE` that is no shape aspect.
+fn ordinary_size(d: &Dimension<On>) -> bool {
+    match d.measured {
+        Measured::Size { .. } => d.datum.is_none(),
+        Measured::Pattern { .. } => true,
+        Measured::Distance { .. } | Measured::Angle { .. } => false,
+    }
+}
+
+/// The items a dimension's validation property is about.
+fn affected(d: &Dimension<On>) -> Vec<On> {
+    match &d.measured {
+        Measured::Size { items, .. } => items.clone(),
+        Measured::Pattern { features, .. } => features.concat(),
+        Measured::Distance { from, to, .. } | Measured::Angle { from, to } => {
+            from.iter().chain(to).copied().collect()
+        }
+    }
 }

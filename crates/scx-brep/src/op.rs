@@ -22,13 +22,14 @@ use scx_num::cert::{
     Basis, BoundSite, Cert, Debts, Decision, DecisionSite, Estimate, Licence, Mark, MarkSampled,
     NoteId, Owed, Recorded, Site, Stamp, Unproved,
 };
+use scx_num::frame::Sense;
 use scx_num::hash::{Rng, mix};
 use scx_num::units::{Accuracy, Length};
 use scx_num::vector3d::{Point3, Vec3};
 
 use crate::{
-    Brep, Changes, Document, EdgeId, Entity, EntityChanges, FaceId, FaceSide, Origin, RegionId,
-    VertexId,
+    Brep, Changes, Document, EdgeId, Entity, EntityChanges, FaceId, FaceSide, LoopRecord, Origin,
+    RegionId, VertexId,
 };
 
 /// Whether an operation may merge two faces on one surface across an edge an operand already
@@ -1470,10 +1471,13 @@ pub enum WarningKind {
         at: [Mm; 3],
     },
     /// The result touches itself at the entity, a vertex, alone: the faces round it are in several
-    /// pieces that share nothing else, as where a pocket's side just meets a hole's rim and that point
-    /// is all that holds the two parts beside it together. The solid is built as it is; the full check
-    /// names the same vertex (`vertex_not_manifold`). Where the parts are joined elsewhere too, a cut
-    /// takes each back to a vertex of its own instead ([`Removal::Opened`], row `PF8475`).
+    /// pieces that share nothing else there, as where a pocket's side just meets a hole's rim and that
+    /// point is all that holds the two parts beside it together, a drill just meets a wall's outline,
+    /// or two balls touch. The body is built as it is, and no operand touched itself there before.
+    /// Said once a vertex. The full check names the same vertex (`vertex_not_manifold`) but where one
+    /// piece is the inside of a face, which it passes. Where a cut leaves thin ends of a part joined
+    /// elsewhere too at a rim, it takes each back to a vertex of its own instead
+    /// ([`Removal::Opened`], row `PF8475`).
     Pinched {
         /// Where, x, y and z.
         at: [Mm; 3],
@@ -1939,7 +1943,9 @@ pub enum Removal {
 pub struct Removed {
     /// How it was left out.
     pub how: Removal,
-    /// An upper bound on its area, in mm²: of the faces either side of it, read on one.
+    /// An upper bound on its area, in mm²: of the faces either side of it, read on one. An
+    /// estimate, no upper bound, where [`Removed::owed`] is [`Owed::RimStripWidth`] or
+    /// [`Owed::LegacyRemoved`].
     pub area: f64,
     /// An upper bound on the volume it held or left (mm³): its area times the most its
     /// sides stood apart, at most the resolution (`area x resolution`, the ruling's (d)),
@@ -1947,7 +1953,14 @@ pub struct Removed {
     /// lean and carry it wider across its thickness than the face its area is read on
     /// (PF7541). 0 for [`Removal::Rounded`], whose
     /// result is exact.
+    /// Where [`Removed::owed`] names a debt it is an estimate, no upper bound: nothing may be
+    /// certified by it.
     pub bound: f64,
+    /// The proof [`Removed::bound`] lacks; `None` where it is an upper bound (PF7597).
+    /// [`Owed::FilmLocal`]: how far the film's faces part beside the area they share is not
+    /// bounded; `area` is. [`Owed::RimStripWidth`]: `area` is an estimate too.
+    /// [`Owed::LegacyRemoved`]: a file that did not say, so neither figure is known to be a bound.
+    pub owed: Option<Owed>,
 }
 
 /// What one edge or vertex's records owe: every debt of its own record and (an edge's) its
@@ -2139,6 +2152,52 @@ pub fn rewrite(slot: &mut Option<Arc<Recorded>>, new: Option<Arc<Recorded>>) {
         } else {
             Arc::new(Recorded { acc: n.acc, basis })
         });
+    }
+}
+
+/// Whether a debt is of a use's pcurve alone: how far its image lies from the edge's curve. A
+/// pcurve written afresh from the curve settles them, its own gap being found and recorded.
+#[must_use]
+pub const fn of_pcurve_gap(owed: Owed) -> bool {
+    matches!(owed, Owed::PcurveEdgeGap | Owed::CurveOnSurface)
+}
+
+/// The record of an entity whose form is written afresh: `new`, the fresh form's own, and every
+/// debt of `old` but the kinds the caller says are `settled`, which the fresh form no longer owes
+/// (row PF8524). The length `old` states was the old form's: `new`'s stands, or none
+/// ([`Recorded::stated`]) where `new` is `None`. Where the form is the same and only its record is made again, [`rewrite`] keeps the
+/// length as well.
+#[must_use]
+pub fn afresh(
+    old: Option<&Recorded>,
+    new: Option<Arc<Recorded>>,
+    settled: impl Fn(Owed) -> bool,
+) -> Option<Arc<Recorded>> {
+    let left = old.and_then(|o| o.basis.debts().less(settled).basis());
+    let Some(left) = left else {
+        return new;
+    };
+    match new {
+        Some(n) if n.basis.join(left) == n.basis => Some(n),
+        new => Some(owing(left, new.as_deref())),
+    }
+}
+
+/// `loops`, whose pcurves were written afresh, each use owing what the uses of `was` on its edge in
+/// its sense owed beside their old pcurve's gap ([`afresh`], [`of_pcurve_gap`]): for a caller that puts
+/// loops on a face itself. A writer of a face the draft holds ([`Draft::write_pcurves`](
+/// crate::Draft::write_pcurves) and its kin) does so on its own.
+pub fn carry_debts(was: &[(EdgeId, Sense, Arc<Recorded>)], loops: &mut [LoopRecord]) {
+    let owing: Vec<_> = (was.iter())
+        .filter(|(_, _, r)| r.basis.owes().is_some())
+        .collect();
+    if owing.is_empty() {
+        return;
+    }
+    for w in loops.iter_mut().flat_map(|l| &mut l.uses) {
+        for (_, _, r) in owing.iter().filter(|o| (o.0, o.1) == (w.edge, w.sense)) {
+            w.bound = afresh(Some(r), w.bound.take(), of_pcurve_gap);
+        }
     }
 }
 
@@ -2591,9 +2650,14 @@ impl<C> Done<C> {
     /// are made the ones `body`'s records give ([`marked`]): every Sampled or Decided record
     /// the result holds, built or carried, is returned as a warning, never left to the record
     /// alone (the owner, 12-12: a sampled result is indicated, never rejected; row PF3740).
+    ///
+    /// Its [`Pinched`](WarningKind::Pinched) warnings are settled on `body`: one a step gave is
+    /// kept, under the vertex's id here, only where `body` still touches itself at the place the
+    /// step named. After a step that moved the body, ask again with [`Done::say_pinched`].
     #[must_use]
     pub fn new(mut body: Brep, changes: Changes, mut report: Report<C>) -> Self {
         report.warnings = noted_marked(core::mem::take(&mut report.warnings), &mut body);
+        crate::pinch::settle(&mut report.warnings, &body);
         Self {
             body,
             changes,
@@ -2601,10 +2665,23 @@ impl<C> Done<C> {
         }
     }
 
+    /// Says each vertex at which the body touches itself alone ([`WarningKind::Pinched`]) and none
+    /// of `operands`, the bodies the caller gave, did: for the end of an operation that joins or
+    /// cuts bodies (row `PF8581`). An operand's touch is known by its place: within the larger of the
+    /// two vertices' accuracies (the resolution at the least), in at least as many pieces. Asked again
+    /// on one result with the same operands it says the same, never twice.
+    #[must_use]
+    pub fn say_pinched(mut self, operands: &[&Brep]) -> Self {
+        crate::pinch::say(&mut self.report.warnings, &self.body, operands);
+        self
+    }
+
     /// This result and then `next`, an operation on this one's body, as one: `next`'s body,
     /// the changes composed ([`Changes::then`], operands kept) and the reports composed
     /// ([`Report::then`]), so no step's warning is lost on the way (row `PF3482`). A step of
-    /// another kind is retyped first ([`Done::kind`]). What `next` used up is stated by the
+    /// another kind is retyped first ([`Done::kind`]). A [`Pinched`](WarningKind::Pinched) warning is
+    /// kept by its place, so one of this result is lost where `next` moved the body
+    /// ([`Done::say_pinched`] asks anew). What `next` used up is stated by the
     /// faces of the body this one was given, each whole face once (row `PF7500`).
     #[must_use]
     pub fn then(self, mut next: Self) -> Self {

@@ -837,7 +837,14 @@ fn build(case: &Case, i: usize, built: &Built, cx: &mut Cx<'_>) -> Result<Made, 
         }
         Some(Node::Tapered(t)) => {
             let f = frame(&t.at).ok_or_else(|| lab_refusal(i, "lab_frame_degenerate"))?;
-            crate::taper::build(t, i, &f, cx).map(|b| Made::new(b, i, &[]))
+            let body = crate::taper::build(t, i, &f, cx)?;
+            // what the maker sampled is kept on its body
+            let (owed, warnings) = debt_of(&scx_brep::op::sampled_warnings(&body));
+            Ok(Made {
+                owed,
+                warnings,
+                ..Made::new(body, i, &[])
+            })
         }
         Some(Node::Extruded(x)) => {
             let o = x
@@ -927,6 +934,7 @@ fn build(case: &Case, i: usize, built: &Built, cx: &mut Cx<'_>) -> Result<Made, 
             from,
             kind,
             size,
+            sizes,
             overflow,
             wall_foot,
             law,
@@ -950,6 +958,21 @@ fn build(case: &Case, i: usize, built: &Built, cx: &mut Cx<'_>) -> Result<Made, 
                 mixed_chamfers: MixedChamfers::Flat,
                 ..BlendOptions::default()
             };
+            if !sizes.is_empty() {
+                let mut asks: Vec<BlendAsk> = Vec::with_capacity(sizes.len());
+                for (sel, &r) in from.iter().zip(sizes) {
+                    let mut own = selected(case, i, m, sel)?;
+                    own.retain(|e| !asks.iter().any(|a| a.edges.contains(e)));
+                    if !own.is_empty() {
+                        asks.push(BlendAsk {
+                            edges: own,
+                            size: Size::Radius(mm(r)),
+                            section: Section::Circle,
+                        });
+                    }
+                }
+                return blended(i, *body, m, &edges, &asks, &options, cx);
+            }
             let (size, section, asked) = match (kind, law) {
                 (BlendKind::Round, Some(law)) if law.along => {
                     let asks = along_asks(i, &m.body, &edges, law, cx.stop)?;

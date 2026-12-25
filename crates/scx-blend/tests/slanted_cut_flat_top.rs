@@ -289,6 +289,21 @@ fn the_ring_with_its_seam_at_the_creases_end() {
     }
 }
 
+/// The wall's seam beside a crossing (row `PF7321`): the ring's band and the crease's cross on the
+/// slanted face at an azimuth of 224.8 degrees, 0.04 mm from this seam. The march from the crossing
+/// stopped there and the size was refused `blend_whole_rim` in both modes, where it built with the
+/// seam at 0. The body is the same one, so its volume is the integral of
+/// [`both_edges_past_the_rims_end`].
+#[test]
+fn the_ring_with_its_seam_beside_a_crossing() {
+    let s = slanted(Post::Cone, 23.0, 0.3, 225.0);
+    for proofs in MODES {
+        let out = built("seam 225", &s.body, s.around(), ball(2.0), proofs);
+        near("seam 225", &out, 18_367.689_747, 3e-4);
+        assert!(has_flat(&out, 25.0));
+    }
+}
+
 /// The ring is one closed edge whatever the wall's seam is near: the crease's old ends parted the
 /// rim, and with the seam just past one of them (181, 350 degrees) a link shorter than the rail's
 /// own step round the wall was refused `blend_trim`, as was a cylinder's at `h` 41.

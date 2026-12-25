@@ -90,7 +90,7 @@ use scx_surface::{Surface, SurfaceError};
 
 use crate::error::OffsetError;
 use crate::join::{Join, offset_body_by};
-use crate::shell::{Shelled, by_boolean, operands_as, solid_boolean};
+use crate::shell::{Outer, Shelled, by_boolean, operands_as, solid_boolean};
 
 /// How close two directions are to parallel (the sine of their angle).
 const PARALLEL: f64 = 1.0e-9;
@@ -629,6 +629,7 @@ pub(crate) fn net_hull(
 pub(crate) fn shell_without_pins(
     body: &Brep,
     opened: &BTreeSet<FaceId>,
+    outer: Outer<'_>,
     thickness: Length,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Done<Shelled>>, OffsetError> {
@@ -684,7 +685,7 @@ pub(crate) fn shell_without_pins(
         crate::apex::capped(&base.body, &asks, Join::Extend, other, cx)
             .map_err(|e| crate::shell::wall(e, thickness, body))?
     };
-    let mut done = match by_boolean(body, &other, opened, thickness.mm(), base.report.kind(), cx) {
+    let mut done = match by_boolean(outer, &other, thickness.mm(), base.report.kind(), cx) {
         Ok(done) => done,
         Err(e) => return kept(e),
     };

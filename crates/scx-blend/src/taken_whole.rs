@@ -30,12 +30,21 @@
 //! How near the bound that is, is read on the face ([`judged`]): the bands that meet there each stand
 //! off their place at the bound by no more than their own edge's accuracy, so the strip left is
 //! no wider than the section tolerance. A round's foot moves by its radius's change over
-//! `tan(wedge / 2)`, many times that change beside a sharp edge: such a strip is kept. That holds
-//! between planes, so nothing is built at its limit where a support of a picked edge is anything
-//! else: beside a cylinder the foot does not move in proportion to the size, and a ball read
-//! near the edge does not tell where it stands. Only the
+//! `tan(wedge / 2)`, many times that change beside a sharp edge: such a strip is kept. The bands
+//! that only end what is left (the ends of a ridge) are not asked: there is no strip for them to
+//! keep the width of, and they take the bound's size with the others, as the pin's do. Only the
 //! ring round such a face takes the bound's size (row `PF7857`: the strip was built with its ends one
-//! vertex, a body that failed its check).
+//! vertex, a body that failed its check). A strip wider than the zone that goes so, or one a band's
+//! foot moves more than the zone to close, is warned of and recorded ([`Lost`], row `PF8426`).
+//!
+//! **Beside a cylinder** (row `PF8426`) a straight edge is one of its rulings, so a band's foot is
+//! a line on the face as between planes, but it does not move in proportion to the radius: inside
+//! a wall of radius 24 square to the top a round of `r` stands `d` in, `r = d - d^2 / 48`. The foot
+//! is a closed form ([`Beside::foot`]), and the programme is read with each such band's line
+//! tangent to it at the size asked: what is left there is then exact, and how it moves with the
+//! size is right to the first order. The bound itself is Newton's on those lines. A chamfer's
+//! foot is its setback along the plane whatever the wall is (ruling D59). Beside any other
+//! surface the balls are compared as before, and nothing is built at its limit.
 //!
 //! Chamfers are judged in setbacks, not in their balls' radii: equal setbacks between unequal
 //! walls have unequal balls, and the bound of a common ball is no common setback.
@@ -57,6 +66,7 @@
 // the pin's NaN-safe tests (`!(a > b)`) are kept as written
 #![allow(clippy::neg_cmp_op_on_partial_ord)]
 
+use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 
 use scx_brep::op::Cx;
@@ -64,8 +74,12 @@ use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, VertexId};
 use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
 use scx_num::certified::gamma;
+use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
+use scx_num::interval::Ivl;
+use scx_num::predicates::orient2d;
 use scx_num::units::Length;
+use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_surface::Surface;
 use scx_surface::blend::Section;
@@ -177,8 +191,21 @@ pub(crate) enum Taken {
     /// A face is taken whole: the refusal, naming the size that leaves some of it.
     Refused(InsertError),
     /// Every face taken is taken at its limit by mitred blends (module docs): built each alone
-    /// and intersected, each ask at its size here, its own where `None`.
-    AtLimit(Vec<Option<Length>>),
+    /// and intersected, each ask at its size here, its own where `None`; with each strip wider
+    /// than the zone that goes so.
+    AtLimit(Vec<Option<Length>>, Vec<Lost>),
+}
+
+/// What is left of a face at the size asked, narrower than the section tolerance, that the blends
+/// at the bound do not leave (row `PF8426`).
+pub(crate) struct Lost {
+    /// The face it was of.
+    pub(crate) face: FaceId,
+    /// Its area, an upper bound (mm²): [`left_of`].
+    pub(crate) area: f64,
+    /// An upper bound on the volume between the blends asked and those at the bound (mm³):
+    /// [`between`].
+    pub(crate) bound: f64,
 }
 
 /// Whether `asks` take a convex polygon face whole (module docs). Refused:
@@ -212,11 +239,12 @@ pub(crate) fn taken_whole(
             faces.extend(edge.fins().map(|f| f.face));
         }
     }
-    // only between planes does a band's foot move in proportion to its size (module docs)
-    let flat = asks
+    // beside planes and cylinders alone is a band's foot a line, known at every size (module docs)
+    let ruled = asks
         .iter()
         .flat_map(|a| &a.edges)
-        .all(|&e| between_planes(body, e));
+        .all(|&e| between_ruled(body, e));
+    let mut lost: Vec<Lost> = Vec::new();
     let mut taken = false;
     // the edges round faces met at their bound, with it, and whether one is passed
     let (mut limit, mut past): (BTreeMap<EdgeId, f64>, bool) = (BTreeMap::new(), false);
@@ -236,11 +264,15 @@ pub(crate) fn taken_whole(
             continue;
         }
         let frame = plane.frame();
-        let (x, y): (Vec3, Vec3) = (*frame.x(), *frame.y());
-        let o = frame.origin();
-        let local = |p: Point3| [(p - o).dot(x), (p - o).dot(y)];
+        let Some(at) = l.uses().next().map(|u| u.start().point()) else {
+            continue;
+        };
+        let ground = Ground {
+            at,
+            axes: [*frame.x(), *frame.y()],
+        };
         // the loop's corners in order, and the loop convex
-        let corners: Vec<[f64; 2]> = l.uses().map(|u| local(u.start().point())).collect();
+        let corners: Vec<[f64; 2]> = l.uses().map(|u| ground.local(u.start().point())).collect();
         if !convex(&corners) {
             continue;
         }
@@ -250,11 +282,12 @@ pub(crate) fn taken_whole(
             .iter()
             .fold([0.0, 0.0], |m, c| [m[0] + c[0] / n, m[1] + c[1] / n]);
         // chamfers alone are read in setbacks (module docs), anything else in balls' radii
-        let setbacks = flat
+        let setbacks = ruled
             && edges
                 .iter()
                 .all(|&e| of(e).is_some_and(|a| matches!(a.size, Size::Chamfer(_))));
         let mut bands: Vec<Band> = Vec::with_capacity(edges.len());
+        let mut feet: Vec<Foot> = Vec::with_capacity(edges.len());
         let mut first: Option<(EdgeId, f64)> = None;
         let mut fits = true;
         for &e in &edges {
@@ -271,9 +304,8 @@ pub(crate) fn taken_whole(
                 fits = false;
                 break;
             }
-            let (pa, pb) = (curve.point(interval.min()), curve.point(interval.max()));
-            let half = curve.point(interval.mid());
-            let length = (pb - pa).length();
+            let span = Span::of(curve, *interval, accuracy);
+            let length = span.length;
             if !(length > accuracy) {
                 fits = false;
                 break;
@@ -286,17 +318,31 @@ pub(crate) fn taken_whole(
                 fits = false;
                 break;
             };
-            // the edge's line in the face's plane, its unit normal toward the face's middle
-            let [ux, uy] = local(pa);
-            let [vx, vy] = local(pb);
-            let (dx, dy) = ((vx - ux) / length, (vy - uy) / length);
-            let (mut ax, mut ay) = (-dy, dx);
-            let mut b = -(ax * ux + ay * uy);
-            if ax * middle[0] + ay * middle[1] + b < 0.0 {
-                (ax, ay, b) = (-ax, -ay, -b);
-            }
+            // the band's line, its foot and its slope are measured from one place: the line the two
+            // surfaces meet in, whatever the edge's accuracy lets the edge do
+            let top = Top {
+                ground,
+                corners: &corners,
+                middle,
+            };
+            let met = ruled
+                .then(|| Meet::of(&ball, k))
+                .flatten()
+                .and_then(|m| m.met(&top, &span, setbacks))
+                .or_else(|| {
+                    Some(Met {
+                        laid: top.laid(&span.line)?,
+                        at: span.half,
+                        foot: Foot::Read,
+                    })
+                });
+            let Some(Met { laid, at, foot }) = met else {
+                fits = false;
+                break;
+            };
+            let [ax, ay, b] = laid.line;
             let d_in = STEP_IN * length;
-            let q = half + (x * ax + y * ay) * d_in;
+            let q = at + laid.inward * d_in;
             let touch = ball_through(
                 crate::fit::Feet::Proved,
                 &ball,
@@ -319,18 +365,28 @@ pub(crate) fn taken_whole(
             } else {
                 (1.0, roll.per_radius)
             };
+            // a chamfer's foot stands its setback in along the plane, whatever the wall is
+            let slope = foot.slope().unwrap_or(if setbacks {
+                1.0
+            } else {
+                through.rho / d_in * unit
+            });
             bands.push(Band {
-                line: [ax, ay, b, through.rho / d_in * unit],
+                line: [ax, ay, b, slope],
                 size: roll.radius * unit,
                 accuracy,
+                along: laid.along,
+                swing: laid.swing,
+                off: laid.off,
             });
+            feet.push(foot);
             first = first.or(Some((e, own)));
         }
         if !fits {
             continue;
         }
-        let j = if flat {
-            judged(&bands)
+        let j = if ruled {
+            judged_beside(&bands, &feet)
         } else {
             judged_by_balls(&bands)
         };
@@ -344,6 +400,29 @@ pub(crate) fn taken_whole(
             Reach::At => {
                 taken |= j.point;
                 limit.extend(edges.iter().map(|&e| (e, j.best * own)));
+                let rest = left_of(&corners, &bands, &feet);
+                let way = moves(&bands, &feet, j.best);
+                if ruled && (matches!(rest, Rest::Unread) || way.is_none()) {
+                    // what goes cannot be measured: nothing is built at the limit
+                    (taken, past) = (true, true);
+                }
+                if let (Rest::Some(left), Some(way)) = (rest, way)
+                    && (left.width > near.0 || way > near.0)
+                {
+                    let bound = body
+                        .bounding_box()
+                        .and_then(|b| between(&bands, &feet, j.best, b.max() - b.min()));
+                    if let Some(bound) = bound {
+                        lost.push(Lost {
+                            face: f,
+                            area: left.area,
+                            bound,
+                        });
+                    } else {
+                        // what goes cannot be bounded: nothing is built at the limit
+                        (taken, past) = (true, true);
+                    }
+                }
             }
         }
         // open: less the pin's fit margin, in the ask's own size
@@ -352,14 +431,14 @@ pub(crate) fn taken_whole(
             least = Some((named, first));
         }
     }
-    if flat
+    if ruled
         && mitres
         && !limit.is_empty()
         && !past
         && let Some(own) = mitred(body, asks, &mut budget, cx.stop)?
     {
         if let Some(sizes) = sizes_at(asks, own, &limit) {
-            return Ok(Taken::AtLimit(sizes));
+            return Ok(Taken::AtLimit(sizes, lost));
         }
         // one ask of two rings that would take two sizes: neither is what was asked
         taken = true;
@@ -372,14 +451,679 @@ pub(crate) fn taken_whole(
         }))
 }
 
-/// Whether both faces of edge `e` are planes (a net put on its plane is one, `flat_corner::nets`).
-fn between_planes(body: &Brep, e: EdgeId) -> bool {
+/// Whether both faces of edge `e` are planes (a net put on its plane is one, `flat_corner::nets`)
+/// or cylinders, whose straight edges are rulings.
+fn between_ruled(body: &Brep, e: EdgeId) -> bool {
     body.edge(e).is_some_and(|x| {
         x.fins().all(|f| {
             body.face(f.face)
-                .is_some_and(|f| matches!(f.surface(), Surface::Plane(_)))
+                .is_some_and(|f| matches!(f.surface(), Surface::Plane(_) | Surface::Cylinder(_)))
         })
     })
+}
+
+/// A plane face's own place and axes, for its corners and edges: seen from one of its corners, not
+/// from the plane's origin, which may lie far off and take their digits.
+#[derive(Debug, Clone, Copy)]
+struct Ground {
+    at: Point3,
+    axes: [Vec3; 2],
+}
+
+/// A polygon face as its edges are laid on it: its corners in its own axes, and their middle.
+#[derive(Debug, Clone, Copy)]
+struct Top<'a> {
+    ground: Ground,
+    corners: &'a [[f64; 2]],
+    middle: [f64; 2],
+}
+
+impl Top<'_> {
+    fn laid(&self, line: &Drawn) -> Option<Laid> {
+        self.ground.laid(line, self.middle, self.corners)
+    }
+}
+
+/// A straight edge: its line, its midpoint, its length and how far it may stand off its curve.
+#[derive(Debug, Clone, Copy)]
+struct Span {
+    line: Drawn,
+    half: Point3,
+    length: f64,
+    accuracy: f64,
+}
+
+impl Span {
+    fn of(curve: &Curve, interval: Extent1d, accuracy: f64) -> Self {
+        let line = Drawn::of(curve, interval);
+        Self {
+            line,
+            half: curve.point(interval.mid()),
+            length: (curve.point(interval.max()) - line.at).length(),
+            accuracy,
+        }
+    }
+}
+
+/// How a plane face meets the surface beside it.
+#[derive(Debug, Clone, Copy)]
+enum Meet {
+    Crease(Crease),
+    Wall(Wall),
+}
+
+/// An edge laid where its surfaces meet ([`Meet::met`]).
+#[derive(Debug, Clone, Copy)]
+struct Met {
+    laid: Laid,
+    /// A place on the line, which the foot and any step into the face are measured from.
+    at: Point3,
+    foot: Foot,
+}
+
+impl Meet {
+    /// How support `k` of `ball` meets the other; `None` but for a plane beside a plane or a
+    /// cylinder.
+    fn of(ball: &Ball<'_>, k: usize) -> Option<Self> {
+        (Crease::of(ball, k).map(Self::Crease)).or_else(|| Wall::of(ball, k).map(Self::Wall))
+    }
+
+    /// The edge `span` of `top` laid where the surfaces meet, with the foot of its blend in from
+    /// there, a chamfer's where `setbacks`; `None` where that line cannot be read.
+    fn met(&self, top: &Top<'_>, span: &Span, setbacks: bool) -> Option<Met> {
+        match self {
+            Self::Crease(crease) => {
+                let line = crease.line(span.half)?;
+                Some(Met {
+                    laid: top.laid(&line)?,
+                    at: line.at,
+                    foot: if setbacks {
+                        Foot::Setback(Ivl::from(0.0))
+                    } else {
+                        crease.foot()
+                    },
+                })
+            }
+            Self::Wall(wall) => {
+                let near = wall.generator(span)?;
+                let laid = top.laid(&near)?;
+                // from the edge to the generator the cylinder leaves the face by
+                let rim = Beside::seen(wall, span.half, &laid).rim();
+                let line = Drawn {
+                    at: span.half + laid.inward * rim.map_or(0.0, Ivl::mid),
+                    ..near
+                };
+                let laid = top.laid(&line)?;
+                let seen = Beside::seen(wall, line.at, &laid);
+                Some(Met {
+                    laid,
+                    at: line.at,
+                    foot: if setbacks {
+                        // what is left of the way to it: its roundings
+                        seen.rim().map_or(Foot::Read, Foot::Setback)
+                    } else {
+                        Foot::Beside(seen)
+                    },
+                })
+            }
+        }
+    }
+}
+
+/// A line in space, on its way to a face's plane: a straight edge as its curve gives it, or the one
+/// its two surfaces meet in ([`Wall::generator`], [`Crease::line`]).
+#[derive(Debug, Clone, Copy)]
+struct Drawn {
+    /// A place on it.
+    at: Point3,
+    /// The way it runs, of any length, and how far a unit of it may be off.
+    run: Vec3,
+    swing: f64,
+    /// How far `at` may be off by the parameter's own size: a line whose origin lies far off
+    /// multiplies, then adds two large numbers that all but cancel.
+    read: f64,
+}
+
+impl Drawn {
+    /// A line runs as it is stored; any other curve from end to end, as its two rounded ends say.
+    fn of(curve: &Curve, interval: Extent1d) -> Self {
+        let at = curve.point(interval.min());
+        if let Curve::Line(l) = curve {
+            let most = interval.min().abs().max(interval.max().abs());
+            return Self {
+                at,
+                run: l.direction(),
+                swing: PLACED,
+                // half a rounding for the product, half for the sum, in each coordinate
+                read: 2.0 * f64::EPSILON * (l.direction().length() * most + far(l.origin())),
+            };
+        }
+        let end = curve.point(interval.max());
+        let run = end - at;
+        let place = far(at).max(far(end));
+        Self {
+            at,
+            run,
+            swing: PLACED * (1.0 + 2.0 * place / run.length()),
+            read: 0.0,
+        }
+    }
+}
+
+/// An edge's line on its face ([`Ground::laid`]).
+#[derive(Debug, Clone, Copy)]
+struct Laid {
+    /// Its unit normal toward the face's middle, and its place: `[ax, ay, b]`.
+    line: [f64; 3],
+    /// That normal in space, and the edge's direction, both units.
+    inward: Vec3,
+    along: Vec3,
+    /// How far either may stand from the true one, a length ([`Drawn`]).
+    swing: f64,
+    /// How far the face goes from the place the line is laid through.
+    reach: f64,
+    /// How far the line may stand off the edge's own over the face, by that and by the roundings of
+    /// its places.
+    off: f64,
+}
+
+impl Ground {
+    fn local(&self, p: Point3) -> [f64; 2] {
+        self.axes.map(|a| (p - self.at).dot(a))
+    }
+
+    /// The line `drawn`, of an edge of the face with `corners` about `middle`. Its direction is
+    /// taken in space and made a unit in the plane: two places projected apart and divided by the
+    /// length in space give one that is off a unit by the roundings of the places, and a cylinder's
+    /// whole radius is read along it. `None` for an edge with no direction there.
+    fn laid(&self, drawn: &Drawn, middle: [f64; 2], corners: &[[f64; 2]]) -> Option<Laid> {
+        let [x, y] = self.axes;
+        let (run, swing) = (drawn.run, drawn.swing);
+        let (dx, dy) = (run.dot(x), run.dot(y));
+        let length = fmath::hypot(dx, dy);
+        if !(length > 0.0) {
+            return None;
+        }
+        let (dx, dy) = (dx / length, dy / length);
+        let [ux, uy] = self.local(drawn.at);
+        let (mut ax, mut ay) = (-dy, dx);
+        let mut b = -(ax * ux + ay * uy);
+        if ax * middle[0] + ay * middle[1] + b < 0.0 {
+            (ax, ay, b) = (-ax, -ay, -b);
+        }
+        let places = far(drawn.at).max(far(self.at));
+        let reach = corners
+            .iter()
+            .map(|c| fmath::hypot(c[0] - ux, c[1] - uy))
+            .fold(0.0, f64::max);
+        Some(Laid {
+            line: [ax, ay, b],
+            inward: x * ax + y * ay,
+            along: x * dx + y * dy,
+            swing,
+            reach,
+            off: 2.0 * PLACED * places + drawn.read + swing * reach,
+        })
+    }
+}
+
+/// Two planes that meet in an edge, as they are stored: each one's unit normal on the ball's side
+/// and a place on it, the face's own first.
+#[derive(Debug, Clone, Copy)]
+struct Crease {
+    normals: [Vec3; 2],
+    places: [Point3; 2],
+}
+
+impl Crease {
+    /// The planes of `ball`, its support `k` first; `None` where one is none.
+    fn of(ball: &Ball<'_>, k: usize) -> Option<Self> {
+        let j = 1 - k.min(1);
+        let (Surface::Plane(face), Surface::Plane(wall)) =
+            (ball.surfaces.get(k)?, ball.surfaces.get(j)?)
+        else {
+            return None;
+        };
+        Some(Self {
+            normals: [
+                Vec3::from(face.frame().z()) * ball.sides.get(k)?.sign(),
+                Vec3::from(wall.frame().z()) * ball.sides.get(j)?.sign(),
+            ],
+            places: [face, wall].map(|p| p.frame().origin()),
+        })
+    }
+
+    /// The line the planes meet in, through its place nearest `at`. An edge without a record may
+    /// stand the resolution off it, one with a record that much, and a straight curve says nothing
+    /// of where it lies; the feet are measured from the planes. `None` for planes that all but lie
+    /// in one another.
+    fn line(&self, at: Point3) -> Option<Drawn> {
+        let [n, m] = self.normals;
+        let run = n.cross(m);
+        let sine = run.length();
+        if !(sine > SLACK) {
+            return None;
+        }
+        // down on the face's plane, then in it to the other
+        let [face, wall] = self.places;
+        let (up, over) = ((at - face).dot(n), (at - wall).dot(m));
+        let cosine = n.dot(m);
+        let across = (m - n * cosine) / sine;
+        let on = at - n * up - across * ((over - up * cosine) / sine);
+        let size = far(at) + far(face) + far(wall);
+        Some(Drawn {
+            at: on,
+            run,
+            swing: PLACED * (1.0 + 1.0 / sine),
+            read: PLACED * size * (1.0 + 1.0 / sine),
+        })
+    }
+
+    /// The foot of a round between the planes.
+    fn foot(&self) -> Foot {
+        let [u, v] = self.normals;
+        if !(1.0 + u.dot(v) > SLACK) {
+            return Foot::Read;
+        }
+        // both hold their few roundings; by the test before, the divisor is well past its own
+        let about = |a: f64| Ivl::checked(a - PLACED, a + PLACED);
+        Foot::Radii(about(u.cross(v).length()) / about(1.0 + u.dot(v)))
+    }
+}
+
+/// A cylinder beside a plane face, as the two surfaces are stored.
+#[derive(Debug, Clone, Copy)]
+struct Wall {
+    /// A place on the axis, and the axis' unit direction.
+    axis: Point3,
+    along: Vec3,
+    radius: f64,
+    /// `1` for a ball outside the cylinder, `-1` for one inside.
+    out: f64,
+    /// The plane's unit normal on the ball's side, and a place on it.
+    up: Vec3,
+    flat: Point3,
+}
+
+impl Wall {
+    /// The wall of `ball` across from its plane support `k`; `None` where it is no cylinder.
+    fn of(ball: &Ball<'_>, k: usize) -> Option<Self> {
+        let j = 1 - k.min(1);
+        let (Surface::Plane(face), Surface::Cylinder(wall)) =
+            (ball.surfaces.get(k)?, ball.surfaces.get(j)?)
+        else {
+            return None;
+        };
+        Some(Self {
+            axis: wall.frame().origin(),
+            along: Vec3::from(wall.frame().z()),
+            radius: wall.radius().mm(),
+            out: ball.sides.get(j)?.sign() * wall.sense().sign(),
+            up: Vec3::from(face.frame().z()) * ball.sides.get(k)?.sign(),
+            flat: face.frame().origin(),
+        })
+    }
+
+    /// How far the axis may lean out of the plane, a length.
+    fn lean(&self) -> f64 {
+        self.along.dot(self.up).abs() + PLACED
+    }
+
+    /// The generator the straight edge `span` stands for, through its midpoint: the feet run along
+    /// the cylinder, and an edge good to its accuracy may turn against it, by little over its own
+    /// length and by much over the way to where the axis is given. `None` for an edge that turns, or
+    /// an axis that leans, by more than that accuracy allows.
+    fn generator(&self, span: &Span) -> Option<Drawn> {
+        let run = span.line.run;
+        let turn = run.cross(self.along).length() / run.length();
+        let most = 2.0 * span.accuracy / span.length;
+        (turn <= most && self.lean() <= most).then_some(Drawn {
+            at: span.half,
+            run: self.along,
+            swing: PLACED,
+            read: 0.0,
+        })
+    }
+}
+
+/// The cylinder beside a plane face along one of its straight edges, in the section square to the
+/// edge: a point there is how far in from the edge it lies on the face, and how far off the face on
+/// the ball's side.
+#[derive(Debug, Clone, Copy)]
+struct Beside {
+    /// The axis.
+    axis: [f64; 2],
+    radius: f64,
+    /// `1` for a ball outside the cylinder, `-1` for one inside.
+    out: f64,
+    /// How far the axis may stand from where it was read, by roundings and by how far it leans out
+    /// of the plane.
+    loose: f64,
+}
+
+impl Beside {
+    /// `wall` seen from `at` near its generator `laid`, in the section square to that. Only the two
+    /// surfaces are read: `at` is a place to measure from, on the edge or not.
+    fn seen(wall: &Wall, at: Point3, laid: &Laid) -> Self {
+        // to the axis' place nearest `at`, wherever along itself it is given
+        let whole = wall.axis - at;
+        let to = whole - wall.along * whole.dot(wall.along);
+        // an axis that leans out of the plane goes up and down over the face, and is cut aslant
+        let lean = wall.lean();
+        let leant = lean * (laid.reach + lean * (wall.radius + to.length()));
+        Self {
+            axis: [to.dot(laid.inward), ((at - wall.flat) + to).dot(wall.up)],
+            radius: wall.radius,
+            out: wall.out,
+            loose: PLACED * (far(wall.axis) + far(at) + far(wall.flat))
+                + laid.swing * to.length()
+                + leant,
+        }
+    }
+
+    /// Where the cylinder itself meets the face, in from the place it is seen from: a ball of no
+    /// size, from which every foot is measured. `None` where it only grazes the face.
+    fn rim(&self) -> Option<Ivl> {
+        let loosened = |a: f64| Ivl::checked(a - self.loose, a + self.loose);
+        let [across, off] = self.axis.map(loosened);
+        let radius = Ivl::from(self.radius);
+        let square = (radius + off) * (radius - off);
+        if !square.is_positive() || across.mig() == 0.0 {
+            return None;
+        }
+        let root = square.sqrt();
+        let rim = if across.is_positive() {
+            across - root
+        } else {
+            across + root
+        };
+        rim.is_finite().then_some(rim)
+    }
+
+    /// Where the ball of radius `size` that touches both stands on the face, in from the edge, and
+    /// how fast the radius grows with that. Its centre is `size` off the face and `radius` more or
+    /// less `size` from the axis, on the edge's side of the axis. `None` where no such ball is.
+    fn foot(&self, size: f64) -> Option<[f64; 2]> {
+        let [across, off] = self.axis;
+        let (reach, rise) = (self.radius + self.out * size, size - off);
+        let square = reach * reach - rise * rise;
+        if !(reach > 0.0) || !(square > 0.0) {
+            return None;
+        }
+        let root = square.sqrt();
+        let side = -across.signum();
+        let foot = across + side * root;
+        let slope = root / (side * (self.out * reach - rise));
+        (foot > 0.0 && slope > 0.0 && slope.is_finite()).then_some([foot, slope])
+    }
+
+    /// Intervals that hold the foot and how fast it goes with the size, for any size in `size` and
+    /// the axis within `loose` of where it was read: [`Self::foot`] with its difference of squares
+    /// as a product, in which the size's own square is gone. `None` where they do not part the root
+    /// or the foot from 0.
+    fn enclosed(&self, size: Ivl) -> Option<[Ivl; 2]> {
+        let loosened = |a: f64| Ivl::checked(a - self.loose, a + self.loose);
+        let [across, off] = self.axis.map(loosened);
+        let radius = Ivl::from(self.radius);
+        // out: (R + off) (R + 2 r - off); in: (R - off) (R - 2 r + off)
+        let (whole, rest) = if self.out > 0.0 {
+            (radius + off, radius + size + size - off)
+        } else {
+            (radius - off, radius - size - size + off)
+        };
+        let square = whole * rest;
+        if !(whole.is_positive() && rest.is_positive() && square.is_positive()) {
+            return None;
+        }
+        let root = square.sqrt();
+        let foot = if across.is_positive() {
+            across - root
+        } else if across.hi < 0.0 {
+            across + root
+        } else {
+            return None;
+        };
+        // the root's own derivative is `out * whole / root`, taken on the edge's side of the axis
+        let cot = whole / root;
+        let grows = (self.out > 0.0) == (across.hi < 0.0);
+        (grows && foot.is_positive() && foot.is_finite() && cot.is_finite()).then_some([foot, cot])
+    }
+}
+
+/// Where a band's foot stands on its face, in from the edge, by the size: closed forms, read from
+/// the edge's two surfaces.
+#[derive(Debug, Clone, Copy)]
+enum Foot {
+    /// A chamfer's: its setback, along the face, from where the surfaces meet: this far in from
+    /// the band's line.
+    Setback(Ivl),
+    /// A round's between planes: this many radii, `cot(w / 2)` of their wedge.
+    Radii(Ivl),
+    /// A round's beside a cylinder.
+    Beside(Beside),
+    /// None is known: the band's slope is all there is.
+    Read,
+}
+
+impl Foot {
+    /// The size whose foot stands a unit in, where that is one number and known.
+    fn slope(&self) -> Option<f64> {
+        match self {
+            Self::Setback(_) => Some(1.0),
+            Self::Radii(cot) => Some(1.0 / cot.mid()),
+            Self::Beside(_) | Self::Read => None,
+        }
+    }
+
+    /// Intervals that hold how far in the foot stands at `size`, itself known to its roundings, and
+    /// how fast it goes with the size there; `None` where they cannot be read.
+    fn enclosed(&self, size: f64) -> Option<[Ivl; 2]> {
+        let size = Ivl::checked(size * (1.0 - PLACED), size * (1.0 + PLACED));
+        match self {
+            Self::Setback(rim) => Some([size + *rim, Ivl::from(1.0)]),
+            Self::Radii(cot) => cot.is_finite().then(|| [size * *cot, *cot]),
+            Self::Beside(wall) => wall.enclosed(size),
+            Self::Read => None,
+        }
+    }
+}
+
+/// How far a place read from a body's coordinates, or a direction, may be off, for each unit of its
+/// size: the roundings of a few products and sums.
+const PLACED: f64 = 64.0 * f64::EPSILON;
+
+/// How far out `p` lies.
+fn far(p: Point3) -> f64 {
+    (p - Point3::ORIGIN).length()
+}
+
+/// What the bands leave of a face.
+#[derive(Debug, Clone, Copy)]
+struct Left {
+    area: f64,
+    /// Its least width over all directions.
+    width: f64,
+}
+
+/// [`left_of`]'s answer.
+#[derive(Debug, Clone, Copy)]
+enum Rest {
+    /// A foot cannot be read: nothing is known of what is left.
+    Unread,
+    /// Nothing is left, shown with every line at its furthest out.
+    Nothing,
+    Some(Left),
+}
+
+/// What the `bands` at the sizes asked leave of the convex face with `corners`: the polygon within
+/// their feet, an upper bound of its area and its width.
+///
+/// Each foot is taken at the lower end of what it may be ([`Foot::enclosed`]), and its line outward
+/// by how far the line the two surfaces meet in may stand off it, and by a thousand roundings of the face's
+/// coordinates, so what is cut out holds the strip: a corner found between two of the lines is off
+/// them by a few roundings, however sharp it is. The shoelace sum, about its first corner, is off
+/// by a few roundings times the way round. The least width of a convex
+/// polygon is square to one of its sides.
+fn left_of(corners: &[[f64; 2]], bands: &[Band], feet: &[Foot]) -> Rest {
+    let most = corners
+        .iter()
+        .flatten()
+        .chain(bands.iter().map(|b| &b.size))
+        .fold(0.0_f64, |m, c| m.max(c.abs()));
+    let rounding = gamma(1024) * most;
+    let mut left = corners.to_vec();
+    for (b, foot) in bands.iter().zip(feet) {
+        let [ax, ay, c, _] = b.line;
+        let Some([foot, _]) = foot.enclosed(b.size) else {
+            return Rest::Unread;
+        };
+        let inside = |q: &[f64; 2]| ax * q[0] + ay * q[1] + c - foot.lo + b.off + rounding;
+        let mut kept = Vec::with_capacity(left.len() + 1);
+        for (p, q) in left.iter().zip(left.iter().cycle().skip(1)) {
+            let (at_p, at_q) = (inside(p), inside(q));
+            if at_p >= 0.0 {
+                kept.push(*p);
+            }
+            if (at_p < 0.0) != (at_q < 0.0) {
+                let t = at_p / (at_p - at_q);
+                kept.push([p[0] + t * (q[0] - p[0]), p[1] + t * (q[1] - p[1])]);
+            }
+        }
+        left = kept;
+    }
+    let Some(&first) = left.first() else {
+        return Rest::Nothing;
+    };
+    let (mut twice, mut round, mut width) = (0.0, 0.0, f64::INFINITY);
+    for (p, q) in left.iter().zip(left.iter().cycle().skip(1)) {
+        let (px, py) = (p[0] - first[0], p[1] - first[1]);
+        let (qx, qy) = (q[0] - first[0], q[1] - first[1]);
+        twice += px * qy - py * qx;
+        let (dx, dy) = (q[0] - p[0], q[1] - p[1]);
+        let length = fmath::hypot(dx, dy);
+        round += length;
+        if length > 0.0 {
+            let far = |v: &[f64; 2]| ((v[0] - p[0]) * dy - (v[1] - p[1]) * dx).abs() / length;
+            width = width.min(left.iter().map(far).fold(0.0, f64::max));
+        }
+    }
+    if left.len() < 3 || width == f64::INFINITY {
+        // a point or a segment, of lines that all stand outward: the strip in it has no area
+        return Rest::Nothing;
+    }
+    let area = 0.5 * twice.abs() + round * rounding;
+    if !area.is_finite() {
+        return Rest::Unread;
+    }
+    Rest::Some(Left { area, width })
+}
+
+/// The furthest any band's foot may go from the size asked to the bound `best`, the bands that only
+/// end the strip among them; `None` where one cannot be read.
+fn moves(bands: &[Band], feet: &[Foot], best: f64) -> Option<f64> {
+    bands.iter().zip(feet).try_fold(0.0_f64, |most, (b, foot)| {
+        let [to, from] = [foot.enclosed(best)?[0], foot.enclosed(b.size)?[0]];
+        Some(most.max((to - from).mag()))
+    })
+}
+
+/// `bands` with the line of each beside a cylinder tangent to its foot at `size`; `None` where one
+/// has no foot there.
+fn tangent_at(bands: &[Band], feet: &[Foot], size: f64) -> Option<Vec<Band>> {
+    bands
+        .iter()
+        .zip(feet)
+        .map(|(b, foot)| {
+            let Foot::Beside(wall) = foot else {
+                return Some(*b);
+            };
+            let [foot, slope] = wall.foot(size)?;
+            let [ax, ay, c, _] = b.line;
+            Some(Band {
+                line: [ax, ay, c + size / slope - foot, slope],
+                ..*b
+            })
+        })
+        .collect()
+}
+
+/// Newton's steps on the bound beside cylinders, at most: each doubles the digits, and 53 bits are
+/// there in seven from one.
+const TANGENTS: usize = 8;
+
+/// [`judged`] where some of the bands stand beside a cylinder (module docs). Where a ball of the
+/// size asked fits none of the walls, or the bound is not reached, the balls are compared as they
+/// are near the edges ([`judged_by_balls`]), which only names a size.
+fn judged_beside(bands: &[Band], feet: &[Foot]) -> Option<Judged> {
+    if !feet.iter().any(|f| matches!(f, Foot::Beside(_))) {
+        return judged(bands);
+    }
+    let near_edges = judged_by_balls(bands)?;
+    // at the size asked: whether some of the face is left is exact
+    let asked = bands.iter().map(|b| b.size).fold(f64::INFINITY, f64::min);
+    let first = tangent_at(bands, feet, asked).and_then(|b| judged(&b));
+    if let Some(j) = first
+        && j.reach == Reach::Short
+    {
+        return Some(j);
+    }
+    let named = Some(Judged {
+        reach: match near_edges.reach {
+            Reach::At => Reach::Past,
+            r => r,
+        },
+        ..near_edges
+    });
+    let mut best = first.map_or(near_edges.best, |j| j.best);
+    for _ in 0..TANGENTS {
+        let Some(j) = tangent_at(bands, feet, best).and_then(|b| judged(&b)) else {
+            return named;
+        };
+        if (j.best - best).abs() <= gamma(1024) * best {
+            return Some(j);
+        }
+        best = j.best;
+    }
+    named
+}
+
+/// An upper bound on the volume between the blends of `bands` at the sizes asked and at the bound
+/// `best`, on a body whose box is `size` on its sides; `None` where a foot is not known.
+///
+/// The blends take what each alone does ([`mitred`]), so what changes is within the sum over the
+/// edges of what each one's own blend changes: a section square to the edge, the same all along it
+/// since both supports are ruled along it, times how far it runs.
+///
+/// - A round's section, as its radius grows by `dr`: its arc's normal speed summed along it is
+///   `2 r (cot(w / 2) - (pi - w) / 2)`, `w` the wedge of the walls at its two feet, beside a
+///   cylinder too. `cot(w / 2)` is how fast the foot goes. Between planes it is constant; beside a
+///   cylinder the slope's square is linear in `r` ([`Beside::foot`]: its divisor is the axis' own),
+///   so it is most at one end of the way, at the smaller radius outside the cylinder. The share
+///   grows with it, and `r` is most at the larger size.
+/// - A chamfer's: two chords no longer than `2 s` with feet `ds` apart on each wall enclose no more
+///   than `2 s ds`, and the wall between two feet bows out of its own chord by less than `ds^2`.
+///
+/// It may run further than the edge: under a top whose ends flare, a blend's lower rail goes on
+/// past the edge's own ends. Both its rails lie on the body's own faces, though, so along the edge
+/// it runs no further than the body's box does.
+fn between(bands: &[Band], feet: &[Foot], best: f64, size: Vec3) -> Option<f64> {
+    let mut volume = 0.0;
+    for (b, foot) in bands.iter().zip(feet) {
+        let most = best.max(b.size) * (1.0 + PLACED);
+        let way = (best - b.size).abs() + 2.0 * PLACED * most;
+        let cot = foot.enclosed(best)?[1].hi.max(foot.enclosed(b.size)?[1].hi);
+        let section = if matches!(foot, Foot::Setback(_)) {
+            2.0 * way * (most + way)
+        } else {
+            2.0 * way * most * (cot - fmath::atan2(cot, 1.0) + PLACED * cot)
+        };
+        let run = (b.along.x * size.x).abs()
+            + (b.along.y * size.y).abs()
+            + (b.along.z * size.z).abs()
+            + 2.0 * b.swing * size.length();
+        volume += section * run;
+    }
+    volume.is_finite().then(|| volume * (1.0 + gamma(1024)))
 }
 
 /// Each ask's size where the edges of `limit` take their faces' bounds and any other keeps `own`:
@@ -779,6 +1523,11 @@ struct Band {
     size: f64,
     /// How far the edge may stand off its curve.
     accuracy: f64,
+    /// The edge's direction, a unit, and how far it may stand from the true one.
+    along: Vec3,
+    swing: f64,
+    /// How far the line the edge's two surfaces meet in may stand off this one on the face.
+    off: f64,
 }
 
 /// How far the bands round a face take it.
@@ -788,8 +1537,7 @@ enum Reach {
     Short,
     /// Nothing of it but a point or a segment, to the edges' accuracy.
     At,
-    /// They pass its bound; or the bands that bound it meet to the accuracy, and another of the
-    /// ring would have to move by more than its own to meet them there.
+    /// They pass its bound.
     Past,
 }
 
@@ -816,7 +1564,7 @@ fn judged_by_balls(bands: &[Band]) -> Option<Judged> {
     let left = best - smallest;
     Some(Judged {
         best,
-        point: spread(&deep) <= accuracy,
+        point: within(&deep, accuracy),
         accuracy,
         reach: if left < -accuracy {
             Reach::Past
@@ -828,14 +1576,28 @@ fn judged_by_balls(bands: &[Band]) -> Option<Judged> {
     })
 }
 
-/// How far apart the points `deep` lie.
-fn spread(deep: &[[f64; 3]]) -> f64 {
-    deep.iter()
-        .flat_map(|a| {
+/// Whether no two of the points `deep` lie further apart than `reach`. Their box says so but where
+/// it is all but that size.
+fn within(deep: &[Point2], reach: f64) -> bool {
+    let side = |c: fn(&Point2) -> f64| {
+        let (lo, hi) = deep
+            .iter()
+            .map(c)
+            .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), x| {
+                (lo.min(x), hi.max(x))
+            });
+        (hi - lo).max(0.0)
+    };
+    let (wide, high) = (side(|p| p.x), side(|p| p.y));
+    if wide.max(high) > reach {
+        return false;
+    }
+    fmath::hypot(wide, high) <= reach
+        || deep.iter().enumerate().all(|(i, a)| {
             deep.iter()
-                .map(move |b| fmath::hypot(a[0] - b[0], a[1] - b[1]))
+                .skip(i + 1)
+                .all(|b| fmath::hypot(a.x - b.x, a.y - b.y) <= reach)
         })
-        .fold(0.0, f64::max)
 }
 
 /// Where the least of the bands' sizes stands against the face's bound (module docs: **At the
@@ -858,14 +1620,10 @@ fn judged(bands: &[Band]) -> Option<Judged> {
     let bounds = |b: &Band| {
         let [ax, ay, c, t] = b.line;
         deep.iter()
-            .all(|[x, y, _]| t * (ax * x + ay * y + c) - best <= rounding + SLACK * (1.0 + best))
+            .all(|q| t * (ax * q.x + ay * q.y + c) - best <= rounding + SLACK * (1.0 + best))
     };
     let reach = if bands.iter().filter(|b| bounds(b)).all(near) {
-        if bands.iter().all(near) {
-            Reach::At
-        } else {
-            Reach::Past
-        }
+        Reach::At
     } else if left < 0.0 {
         Reach::Past
     } else {
@@ -873,7 +1631,7 @@ fn judged(bands: &[Band]) -> Option<Judged> {
     };
     Some(Judged {
         best,
-        point: spread(&deep) <= accuracy,
+        point: within(&deep, accuracy),
         accuracy,
         reach,
     })
@@ -881,15 +1639,47 @@ fn judged(bands: &[Band]) -> Option<Judged> {
 
 /// The programme's best: the largest `rho > 0` with `rho <= t (a . q + b)` for every line
 /// `[ax, ay, b, t]`, at a vertex where three are tight (the pin's Cramer's rule over each
-/// triple), and the vertices at that best (a rectangle's two ends of its middle line, or a
-/// single point, once a triple); `None` where no vertex is feasible.
-fn deepest(lines: &[[f64; 4]]) -> Option<(f64, Vec<[f64; 3]>)> {
+/// triple), and the corners of the convex hull of the vertices at that best (a rectangle's two ends
+/// of its middle line, or a single point); `None` where no vertex is feasible. The hull has every
+/// band's farthest vertex and the two farthest apart, all that is asked of them. On a regular
+/// outline every triple meets at the one point, millions of them on a few hundred edges, and the
+/// hull of their roundings has a few corners. The best is found first: were vertices let go under a
+/// lower one, those that let them go might not be at the best themselves.
+fn deepest(lines: &[[f64; 4]]) -> Option<(f64, Vec<Point2>)> {
+    let feasible = |[qx, qy, rho]: [f64; 3]| {
+        lines
+            .iter()
+            .all(|&[ax, ay, b, t]| rho <= t * (ax * qx + ay * qy + b) * (1.0 + SLACK) + SLACK)
+    };
+    let mut best = 0.0_f64;
+    each_vertex(lines, |v| {
+        if v[2] > best && feasible(v) {
+            best = v[2];
+        }
+    });
+    if !(best > 0.0) {
+        return None;
+    }
+    // the vertices at the best, to the programme's slack
+    let least = best * (1.0 - SLACK) - SLACK;
+    let mut hull: Vec<Point2> = Vec::new();
+    each_vertex(lines, |v| {
+        let q = Point2::new(v[0], v[1]);
+        if v[2] > 0.0 && v[2] >= least && !in_hull(&hull, q) && feasible(v) {
+            hull.push(q);
+            hull = hull_of(core::mem::take(&mut hull));
+        }
+    });
+    Some((best, hull))
+}
+
+/// Every triple's vertex `[qx, qy, rho]`, where the three lines are tight.
+fn each_vertex(lines: &[[f64; 4]], mut see: impl FnMut([f64; 3])) {
     let det3 = |m: &[[f64; 3]; 3]| -> f64 {
         m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1])
             - m[0][1] * (m[1][0] * m[2][2] - m[1][2] * m[2][0])
             + m[0][2] * (m[1][0] * m[2][1] - m[1][1] * m[2][0])
     };
-    let mut vertices: Vec<[f64; 3]> = Vec::new();
     let n = lines.len();
     for i in 0..n {
         for j in i + 1..n {
@@ -920,34 +1710,67 @@ fn deepest(lines: &[[f64; 4]]) -> Option<(f64, Vec<[f64; 3]>)> {
                     }
                     *s = det3(&cm) / det;
                 }
-                let [qx, qy, rho] = sol;
-                let feasible = rho > 0.0
-                    && lines.iter().all(|&[ax, ay, b, t]| {
-                        rho <= t * (ax * qx + ay * qy + b) * (1.0 + SLACK) + SLACK
-                    });
-                if feasible {
-                    vertices.push([qx, qy, rho]);
-                }
+                see(sol);
             }
         }
     }
-    let best = vertices
-        .iter()
-        .map(|v| v[2])
-        .fold(f64::NEG_INFINITY, f64::max);
-    if !(best > 0.0) {
-        return None;
+}
+
+/// Whether `q` lies in the convex hull whose corners are `hull`, counter-clockwise (one point, or
+/// the two ends of a segment, too). Exact.
+fn in_hull(hull: &[Point2], q: Point2) -> bool {
+    let Some(&last) = hull.last() else {
+        return false;
+    };
+    let mut from = last;
+    for &to in hull {
+        if orient2d(from, to, q) == Ordering::Less {
+            return false;
+        }
+        from = to;
     }
-    // the vertices at the best, to the programme's slack
-    let at: Vec<[f64; 3]> = vertices
-        .into_iter()
-        .filter(|v| v[2] >= best * (1.0 - SLACK) - SLACK)
-        .collect();
-    Some((best, at))
+    // of a point or a segment only its line is asked so far
+    let spans = |c: fn(&Point2) -> f64| {
+        hull.iter().any(|p| c(p) <= c(&q)) && hull.iter().any(|p| c(p) >= c(&q))
+    };
+    hull.len() > 2 || (spans(|p| p.x) && spans(|p| p.y))
+}
+
+/// The corners of the convex hull of `points`, counter-clockwise. Exact.
+fn hull_of(mut points: Vec<Point2>) -> Vec<Point2> {
+    // `+ 0.0`: the two zeros are one
+    points.sort_by(|a, b| {
+        let [ax, ay, bx, by] = [a.x, a.y, b.x, b.y].map(|c| c + 0.0);
+        ax.total_cmp(&bx).then(ay.total_cmp(&by))
+    });
+    points.dedup();
+    if points.len() < 3 {
+        return points;
+    }
+    // the corners from the first point to the last, the hull on the left
+    let side = |way: &mut dyn Iterator<Item = Point2>| {
+        let mut kept: Vec<Point2> = Vec::new();
+        for p in way {
+            while let [.., a, b] = kept.as_slice()
+                && orient2d(*a, *b, p) != Ordering::Greater
+            {
+                kept.pop();
+            }
+            kept.push(p);
+        }
+        // the other side starts there
+        kept.pop();
+        kept
+    };
+    let mut hull = side(&mut points.iter().copied());
+    hull.extend(side(&mut points.iter().rev().copied()));
+    hull
 }
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use super::*;
 
     /// The bands of a rectangle `[l, w]`: `t` a pair for its long sides and one for its short,
@@ -963,6 +1786,9 @@ mod tests {
             line,
             size,
             accuracy: 1e-5,
+            along: Vec3::new(-line[1], line[0], 0.0),
+            swing: 0.0,
+            off: 0.0,
         })
     }
 
@@ -996,8 +1822,8 @@ mod tests {
     }
 
     /// The foot moves by the size's change over `t`: beside a sharp edge (`t` a quarter) four times
-    /// as far, so the strip is kept where a square wall's is not. An end band that would
-    /// have to move further than its edge's accuracy leaves nothing to build.
+    /// as far, so the strip is kept where a square wall's is not. An end band beside a sharp edge
+    /// does not count: it only ends the ridge.
     #[test]
     fn a_strip_is_measured_on_the_face_and_band_by_band() {
         for (off, reach) in [(-0.9e-5, Reach::Short), (-0.2e-5, Reach::At)] {
@@ -1006,7 +1832,7 @@ mod tests {
             assert_eq!(j.reach, reach, "off {off:e}");
         }
         let j = from_each_start(rectangle([120.0, 10.0], [1.0, 0.25], 5.0 - 0.9e-5));
-        assert_eq!(j.reach, Reach::Past);
+        assert_eq!(j.reach, Reach::At);
         // the bounding bands' own accuracy counts, not the ends'
         let mut bands = rectangle([30.0, 10.0], [1.0, 1.0], 5.0 - 0.9e-5);
         for b in bands.iter_mut().skip(1).step_by(2) {
@@ -1017,6 +1843,627 @@ mod tests {
             b.accuracy = 1e-6;
         }
         assert_eq!(from_each_start(bands).reach, Reach::Short);
+    }
+
+    /// Two vertices 2e-11 apart may still disagree on whether an end beside a sharp edge sets the
+    /// bound. It does on a top of 15 x 10, which closes to a point: its foot is 1.6e-5 off there. It
+    /// does not on one 2e-11 longer, which closes to a ridge whose other end is off it. Both ends are
+    /// asked, whichever comes first.
+    #[test]
+    fn an_end_that_all_but_sets_the_bound_does_not_count_from_any_start() {
+        for (longer, off, reach) in [
+            (2e-11, 8e-6, Reach::At),
+            (2e-11, -8e-6, Reach::At),
+            (2e-11, 1.2e-5, Reach::Past),
+            (2e-11, -1.2e-5, Reach::Short),
+            (0.0, 8e-6, Reach::Past),
+            (0.0, -8e-6, Reach::Short),
+            (0.0, 4e-6, Reach::At),
+            (0.0, -4e-6, Reach::At),
+        ] {
+            // the half-slope end's foot at the bound is 10 in, the others' 5
+            let mut bands = rectangle([15.0 + longer, 10.0], [1.0, 1.0], 5.0 + off);
+            bands[1].line[3] = 0.5;
+            let j = from_each_start(bands);
+            assert_eq!((j.reach, j.point), (reach, true), "{longer:e}, {off:e}");
+        }
+    }
+
+    /// The corners alone are kept, whatever order the points come in, and what lies in or on the hull
+    /// adds nothing.
+    #[test]
+    fn a_hull_is_its_corners() {
+        let p = |x: f64, y: f64| Point2::new(x, y);
+        let square = [p(0.0, 0.0), p(2.0, 0.0), p(2.0, 2.0), p(0.0, 2.0)];
+        let mut all = vec![p(1.0, 1.0), p(1.0, 0.0), p(2.0, 2.0)];
+        all.extend(square);
+        for _ in 0..all.len() {
+            all.rotate_left(1);
+            assert_eq!(hull_of(all.clone()), square);
+        }
+        for (q, inside) in [
+            (p(1.0, 1.0), true),
+            (p(1.0, 0.0), true),
+            (p(2.0, 2.0), true),
+            (p(1.0, -f64::MIN_POSITIVE), false),
+            (p(3.0, 0.0), false),
+        ] {
+            assert_eq!(in_hull(&square, q), inside, "{q:?}");
+        }
+        // a segment and a point
+        let ends = [p(0.0, 0.0), p(2.0, 2.0)];
+        assert_eq!(hull_of(vec![ends[1], p(1.0, 1.0), ends[0], ends[1]]), ends);
+        assert!(in_hull(&ends, p(1.0, 1.0)) && in_hull(&ends, ends[1]));
+        assert!(!in_hull(&ends, p(3.0, 3.0)) && !in_hull(&ends, p(1.0, 1.5)));
+        assert!(in_hull(&ends[..1], ends[0]) && !in_hull(&ends[..1], ends[1]));
+        assert!(!in_hull(&[], ends[0]));
+    }
+
+    /// Inside a wall of radius 24 square to the face a ball of `r` stands `24 - sqrt(576 - 48 r)`
+    /// in; outside one of radius `R`, `sqrt(R^2 + 2 R r) - R` past the ruling facing the face.
+    /// A top 30 x 20 with its long sides such walls closes at `10 - 100 / 48`, one with its ends
+    /// such at 10.
+    #[test]
+    fn a_top_beside_cylinders_closes_where_their_feet_meet() {
+        let inside = Beside {
+            axis: [24.0, 0.0],
+            radius: 24.0,
+            out: -1.0,
+            loose: 0.0,
+        };
+        for r in [0.5, 7.0, 95.0 / 12.0, 10.0, 11.9] {
+            let [foot, slope] = inside.foot(r).unwrap();
+            let want = 24.0 - (576.0 - 48.0 * r).sqrt();
+            assert!((foot - want).abs() < 1e-13 * 24.0, "{r}: {foot}, {want}");
+            assert!((slope - (1.0 - want / 24.0)).abs() < 1e-12, "{r}: {slope}");
+        }
+        assert!(inside.foot(12.1).is_none());
+        let outside = Beside {
+            axis: [-5.0, 0.0],
+            radius: 5.0,
+            out: 1.0,
+            loose: 0.0,
+        };
+        let [foot, slope] = outside.foot(2.0).unwrap();
+        assert!((foot - (45.0_f64.sqrt() - 5.0)).abs() < 1e-14, "{foot}");
+        // d (d + 10) = 10 r
+        assert!((slope - (2.0 * foot + 10.0) / 10.0).abs() < 1e-14);
+        let closes = 95.0 / 12.0;
+        for (long, bound, sizes) in [
+            (
+                true,
+                closes,
+                [
+                    (closes - 0.9e-5, Reach::Short),
+                    (closes - 0.5e-5, Reach::At),
+                    (closes, Reach::At),
+                    (7.0, Reach::Short),
+                    (closes + 0.9e-5, Reach::Past),
+                    (9.0, Reach::Past),
+                    (11.0, Reach::Past),
+                ],
+            ),
+            (
+                false,
+                10.0,
+                [
+                    (10.0 - 1.2e-5, Reach::Short),
+                    (10.0 - 0.9e-5, Reach::At),
+                    (10.0, Reach::At),
+                    (7.0, Reach::Short),
+                    (10.0 + 1.2e-5, Reach::Past),
+                    (11.0, Reach::Past),
+                    (11.9, Reach::Past),
+                ],
+            ),
+        ] {
+            let walls = [0, 1, 2, 3]
+                .map(|i| ((i % 2 == 0) == long).then_some(inside))
+                .map(|w| w.map_or_else(|| Foot::Radii(Ivl::from(1.0)), Foot::Beside));
+            for (size, reach) in sizes {
+                let bands = rectangle([30.0, 20.0], [1.0, 1.0], size);
+                let j = judged_beside(&bands, &walls).unwrap();
+                assert_eq!(j.reach, reach, "long {long}, {size}: {j:?}");
+                if reach != Reach::Short {
+                    assert!((j.best - bound).abs() < 1e-11, "long {long}, {size}: {j:?}");
+                }
+            }
+        }
+    }
+
+    fn kept(rest: Rest) -> Left {
+        let Rest::Some(left) = rest else {
+            panic!("{rest:?}")
+        };
+        left
+    }
+
+    /// Inside a wall nearly flat against the size of the top, and at one whose feet all but reach the
+    /// far side of the circle, the foot worked out plainly is too far in by more than the top's
+    /// roundings, and the strip came out smaller than it is. The strips, to 60 digits: the foot is
+    /// `R - sqrt(R (R - 2 s))`, the area `(20 - 2 foot) (30 - 2 s)`, both rounded down here.
+    #[test]
+    fn a_strip_beside_a_cylinder_is_never_recorded_short() {
+        let corners = [[0.0, 0.0], [30.0, 0.0], [30.0, 20.0], [0.0, 20.0]];
+        for (radius, size, area, foot) in [
+            (1.0e6, 9.999941, 1.800_039_240_434e-4, 9.999_990_999_909_998),
+            (
+                10.0 + 7.0 / 131_072.0,
+                5.000_026_702_686_136,
+                3.600_018_186_084e-4,
+                9.999_990_999_930_502,
+            ),
+        ] {
+            let wall = |loose: f64| {
+                Foot::Beside(Beside {
+                    axis: [radius, 0.0],
+                    radius,
+                    out: -1.0,
+                    loose,
+                })
+            };
+            let bands = rectangle([30.0, 20.0], [1.0, 1.0], size);
+            let ends = Foot::Radii(Ivl::from(1.0));
+            let [held, _] = wall(0.0).enclosed(size).unwrap();
+            assert!(held.lo <= foot && foot <= held.hi, "{held:?}, {foot}");
+            // near the double root a rounding of the size moves the foot 2e5 times as far
+            let left = kept(left_of(
+                &corners,
+                &bands,
+                &[wall(0.0), ends, wall(0.0), ends],
+            ));
+            assert!(
+                left.area >= area && left.area <= area * (1.0 + 1e-2),
+                "{radius}: {left:?}, {area}"
+            );
+            // an axis known only to 1e-9 widens it by as much, unless the root is within that of 0:
+            // then the foot is not read, whatever the plain formula says
+            let loose = left_of(&corners, &bands, &[wall(1e-9), ends, wall(1e-9), ends]);
+            if radius > 11.0 {
+                assert!(
+                    kept(loose).width >= left.width + 1.8e-9,
+                    "{loose:?}, {left:?}"
+                );
+            } else {
+                assert!(matches!(loose, Rest::Unread), "{loose:?}");
+            }
+        }
+        // a ball that reaches the axis' far side has no foot to read, and that is not "nothing left"
+        let shut = Foot::Beside(Beside {
+            axis: [10.0, 0.0],
+            radius: 10.0,
+            out: -1.0,
+            loose: 0.0,
+        });
+        let bands = rectangle([30.0, 20.0], [1.0, 1.0], 5.0);
+        let left = left_of(&corners, &bands, &[shut; 4]);
+        assert!(matches!(left, Rest::Unread), "{left:?}");
+        assert!(moves(&bands, &[shut; 4], 5.0).is_none());
+        assert!(between(&bands, &[shut; 4], 5.0, Vec3::new(1.0, 1.0, 1.0)).is_none());
+    }
+
+    fn straight(a: Point3, b: Point3) -> (Curve, Extent1d) {
+        let line = scx_curve::Line::through(a, b).unwrap();
+        (Curve::Line(line), Extent1d::new(0.0, 1.0).unwrap())
+    }
+
+    /// A cylinder rounded from inside, on the plane `z = 0`.
+    fn wall(axis: Point3, along: Vec3, radius: f64) -> Wall {
+        Wall {
+            axis,
+            along,
+            radius,
+            out: -1.0,
+            up: Vec3::Z,
+            flat: Point3::ORIGIN,
+        }
+    }
+
+    /// The bands and feet of rounds of `size` on a four-sided top in the plane `z = 0` as they are
+    /// read from its edges' curves: the first and third beside `walls`, where there are any, the others beside
+    /// the upright planes through the corners.
+    fn laid_out(
+        ground: &Ground,
+        corners: &[[f64; 2]; 4],
+        curves: &[(Curve, Extent1d); 4],
+        walls: Option<[Wall; 2]>,
+        (size, setbacks): (f64, bool),
+    ) -> (Vec<Band>, Vec<Foot>) {
+        let top = Top {
+            ground: *ground,
+            corners,
+            middle: [0, 1].map(|i| corners.iter().map(|c| c[i]).sum::<f64>() / 4.0),
+        };
+        (0..4)
+            .map(|i| {
+                let (curve, interval) = &curves[i];
+                let [a, b] = [corners[i], corners[(i + 1) % 4]]
+                    .map(|c| ground.at + ground.axes[0] * c[0] + ground.axes[1] * c[1]);
+                let upright = Meet::Crease(Crease {
+                    normals: [Vec3::Z * -1.0, Vec3::Z.cross(b - a) / (b - a).length()],
+                    places: [Point3::ORIGIN, a],
+                });
+                let meet = walls
+                    .filter(|_| i % 2 == 0)
+                    .map_or(upright, |w| Meet::Wall(w[i / 2]));
+                let span = Span::of(curve, *interval, 1e-5);
+                let Met { laid, foot, .. } = meet.met(&top, &span, setbacks).unwrap();
+                assert!((laid.inward.length() - 1.0).abs() < 1e-15, "{laid:?}");
+                let [ax, ay, b] = laid.line;
+                let band = Band {
+                    // (beside a cylinder the foot's own tangent takes the slope's place)
+                    line: [ax, ay, b, foot.slope().unwrap_or(1.0)],
+                    size,
+                    accuracy: 1e-5,
+                    along: laid.along,
+                    swing: laid.swing,
+                    off: laid.off,
+                };
+                (band, foot)
+            })
+            .unzip()
+    }
+
+    /// The same where it is an edge's line that starts far off, 3e8 away: its far end is read 1.5e-8
+    /// off, which over 30 turns the inward direction by 4e-10, and the axis, given by a point 10000
+    /// along it, stood 4e-6 too far in. The line's own direction does not turn.
+    #[test]
+    fn a_strip_is_never_recorded_short_beside_an_edge_drawn_from_far_away() {
+        let far_off = 67_108_864.0; // 2^26
+        let hair = 1.0 / far_off;
+        let (radius, size) = (1000.0, 9.949_991_09);
+        // to 60 digits, rounded down: `(20 - 2 foot) (long - 2 s)`, `long` 30 + 5 / 2^26
+        let area = 1.818_003_212_898e-4;
+        let (t, n) = (Vec3::new(0.6, 0.8, 0.0), Vec3::new(-0.8, 0.6, 0.0));
+        let step = Vec3::new(3.0, 4.0, 0.0);
+        let o = Point3::ORIGIN;
+        let end = o + step * (6.0 + hair);
+        let over = Vec3::new(-16.0, 12.0, 0.0);
+        let places = [o, end, end + over, o + over];
+        let first = scx_curve::Line::new(o - step * far_off, step).unwrap();
+        let spans = Extent1d::new(far_off, far_off + 6.0 + hair).unwrap();
+        assert!(first.point(spans.max()) != end, "the far end reads exactly");
+        let curves = [
+            (Curve::Line(first), spans),
+            straight(places[1], places[2]),
+            straight(places[2], places[3]),
+            straight(places[3], places[0]),
+        ];
+        let ground = Ground {
+            at: o,
+            axes: [Vec3::X, Vec3::Y],
+        };
+        let corners = places.map(|p| ground.local(p));
+        for slid in [0.0, 1.0e4, -1.0e4] {
+            let walls = [
+                wall(o + n * radius + t * slid, t, radius),
+                wall(o + n * (20.0 - radius), t, radius),
+            ];
+            let (bands, feet) = laid_out(&ground, &corners, &curves, Some(walls), (size, false));
+            let left = kept(left_of(&corners, &bands, &feet));
+            assert!(
+                left.area >= area && left.area <= area * 1.1,
+                "{slid}: {left:?}, {area}"
+            );
+        }
+    }
+
+    /// An edge good to 1e-5 may turn against its cylinder: here it rises 1e-7 a unit, 1.5e-6 off at
+    /// either end. Read along the edge, an axis given 300 further along stood 3e-5 further in, and
+    /// the strip came out smaller than it is, or not at all. The foot is the cylinder's own, wherever
+    /// its axis is given; at the bound itself nothing is there to warn of; and an edge that turns
+    /// more than its accuracy lets it is not measured.
+    #[test]
+    fn a_strip_beside_a_cylinder_does_not_turn_with_its_edge() {
+        let radius = 1000.0;
+        let places = [[0.0, 0.0], [30.0, 0.0], [30.0, 20.0], [0.0, 20.0]]
+            .map(|[x, y]| Point3::new(x, y, 0.0));
+        let ground = Ground {
+            at: places[0],
+            axes: [Vec3::X, Vec3::Y],
+        };
+        let corners = places.map(|p| ground.local(p));
+        let mut curves = [0, 1, 2, 3].map(|i| straight(places[i], places[(i + 1) % 4]));
+        let rising = |by: f64| straight(Point3::new(0.0, -by, 0.0), Point3::new(30.0, by, 0.0));
+        curves[0] = rising(1.5e-6);
+        for slid in [0.0, -300.0, 300.0] {
+            let walls = [
+                wall(Point3::new(slid, radius, 0.0), Vec3::X, radius),
+                wall(Point3::new(0.0, 20.0 - radius, 0.0), Vec3::X, radius),
+            ];
+            // to 60 digits, rounded down: `(20 - 2 foot) (30 - 2 s)`
+            let (size, area) = (9.949_991_09, 1.818_003_199_487e-4);
+            let (bands, feet) = laid_out(&ground, &corners, &curves, Some(walls), (size, false));
+            let left = kept(left_of(&corners, &bands, &feet));
+            assert!(
+                left.area >= area && left.area <= area * (1.0 + 1e-3),
+                "{slid}: {left:?}, {area}"
+            );
+            // the feet meet at 10, by a round of `10 - 100 / 2000`
+            let (bands, feet) = laid_out(&ground, &corners, &curves, Some(walls), (9.95, false));
+            if let Rest::Some(left) = left_of(&corners, &bands, &feet) {
+                assert!(left.width < 1e-8, "{slid}: {left:?}");
+            }
+            let way = moves(&bands, &feet, 9.95).unwrap();
+            assert!(way < 1e-8, "{slid}: {way}");
+        }
+        let (curve, interval) = rising(1.5e-4);
+        let level = wall(Point3::new(0.0, radius, 0.0), Vec3::X, radius);
+        let span = Span::of(&curve, interval, 1e-5);
+        assert!(level.generator(&span).is_none());
+    }
+
+    /// An edge between two planes need not lie where they meet: a net from `(off, 20)` to `(off, 0)`
+    /// is as straight as can be and, with no accuracy on record, may stand the resolution off. The
+    /// round's foot is measured from the plane, so the strip goes on to that, and it is recorded the
+    /// same beside either edge, net or line. At the bound itself there is nothing to warn of.
+    #[test]
+    fn a_strip_ends_where_the_planes_put_it_not_the_edge() {
+        let places = [[0.0, 0.0], [20.25, 0.0], [20.25, 20.0], [0.0, 20.0]]
+            .map(|[x, y]| Point3::new(x, y, 0.0));
+        let ground = Ground {
+            at: places[0],
+            axes: [Vec3::X, Vec3::Y],
+        };
+        let corners = places.map(|p| ground.local(p));
+        // to 60 digits, rounded down: `(20.25 - 2 s) (20 - 2 s)`
+        let (size, area) = (9.999_991, 4.500_324_000_184e-6);
+        for off in [0.0, 6e-6, -6e-6] {
+            let net = scx_nurbs::NurbsCurve::new(
+                scx_nurbs::KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+                vec![[off, 20.0, 0.0], [off, 0.0, 0.0]],
+                None,
+            )
+            .unwrap();
+            let span = Extent1d::new(0.0, 1.0).unwrap();
+            let line = straight(Point3::new(off, 20.0, 0.0), Point3::new(off, 0.0, 0.0));
+            for end in [(Curve::Nurbs(Arc::new(net)), span), line] {
+                let mut curves = [0, 1, 2, 3].map(|i| straight(places[i], places[(i + 1) % 4]));
+                curves[3] = end;
+                let (bands, feet) = laid_out(&ground, &corners, &curves, None, (size, false));
+                let left = kept(left_of(&corners, &bands, &feet));
+                assert!(
+                    left.area >= area && left.area <= area * (1.0 + 1e-4),
+                    "{off}: {left:?}, {area}"
+                );
+                let (bands, feet) = laid_out(&ground, &corners, &curves, None, (10.0, false));
+                if let Rest::Some(left) = left_of(&corners, &bands, &feet) {
+                    assert!(left.width < 1e-8, "{off}: {left:?}");
+                }
+                let way = moves(&bands, &feet, 10.0).unwrap();
+                assert!(way < 1e-8, "{off}: {way}");
+            }
+        }
+    }
+
+    /// Every three of a regular outline's sides meet at its middle: one vertex says it, not one for
+    /// each of the 341,376 triples of 128 sides, which were then compared in pairs.
+    #[test]
+    fn a_regular_outline_is_deepest_at_one_place() {
+        let n = 128;
+        let lines: Vec<[f64; 4]> = (0..n)
+            .map(|i| {
+                let turn = f64::from(i) * core::f64::consts::TAU / f64::from(n);
+                [fmath::cos(turn), fmath::sin(turn), 50.0, 1.0]
+            })
+            .collect();
+        let (best, deep) = deepest(&lines).unwrap();
+        // to the slack a vertex is feasible within
+        assert!((best - 50.0).abs() <= SLACK * 51.0, "{best}");
+        assert!(deep.len() < 100, "{} places", deep.len());
+        assert!(within(&deep, 1e-9));
+        let two = [[0.0, 0.0], [3.0, 4.0]].map(|[x, y]| Point2::new(x, y));
+        assert!(!within(&two, 4.9) && within(&two, 5.0));
+        // within the box' corners' way, not within any pair's
+        let three = [[0.0, 0.0], [2.0, 1.0], [1.0, 2.0]].map(|[x, y]| Point2::new(x, y));
+        assert!(within(&three, 2.3) && !within(&three, 2.2));
+    }
+
+    /// The side that sets the bound may be the one drawn off: 6e-6 either way it moved the bound of 10
+    /// by 1.5e-3, as the step into the face was taken from the edge and the band's line from where
+    /// the surfaces meet. Both are measured from there now: rounds meet at 10 between planes and at
+    /// `10 - 100 / 48` between cylinders of radius 24, chamfers at 10 in both, and what is left just
+    /// under that is the strip between the feet.
+    #[test]
+    fn the_bound_does_not_move_with_the_edge_that_sets_it() {
+        let places = [[0.0, 0.0], [30.0, 0.0], [30.0, 20.0], [0.0, 20.0]]
+            .map(|[x, y]| Point3::new(x, y, 0.0));
+        let ground = Ground {
+            at: places[0],
+            axes: [Vec3::X, Vec3::Y],
+        };
+        let corners = places.map(|p| ground.local(p));
+        let sides = [24.0, -4.0].map(|y| wall(Point3::new(0.0, y, 0.0), Vec3::X, 24.0));
+        for (walls, setbacks, bound, cot) in [
+            (None, false, 10.0, 1.0),
+            (None, true, 10.0, 1.0),
+            (Some(sides), false, 95.0 / 12.0, 24.0 / 14.0),
+            (Some(sides), true, 10.0, 1.0),
+        ] {
+            for off in [0.0, 6e-6, -6e-6] {
+                let mut curves = [0, 1, 2, 3].map(|i| straight(places[i], places[(i + 1) % 4]));
+                curves[0] = straight(Point3::new(0.0, off, 0.0), Point3::new(30.0, off, 0.0));
+                let what = format!("{} {setbacks} {off:e}", walls.is_some());
+                for (short, reach) in [
+                    (0.0, Reach::At),
+                    (3e-6, Reach::At),
+                    (3e-5, Reach::Short),
+                    (-3e-5, Reach::Past),
+                ] {
+                    let size = bound - short;
+                    let (bands, feet) =
+                        laid_out(&ground, &corners, &curves, walls, (size, setbacks));
+                    let j = judged_beside(&bands, &feet).unwrap();
+                    assert_eq!(j.reach, reach, "{what} {short:e}: {j:?}");
+                    if reach == Reach::Past {
+                        continue;
+                    }
+                    // (short of the bound beside a cylinder it is the tangent's, not the bound)
+                    if reach == Reach::At {
+                        assert!((j.best - bound).abs() < 1e-10, "{what} {short:e}: {j:?}");
+                    }
+                    if short > 0.0 {
+                        let left = kept(left_of(&corners, &bands, &feet));
+                        let width = 2.0 * cot * short;
+                        assert!(
+                            (left.width - width).abs() < 1e-4 * width,
+                            "{what} {short:e}: {left:?}, {width}"
+                        );
+                        let area = width * (30.0 - 2.0 * size);
+                        assert!(
+                            (left.area - area).abs() < 1e-3 * area,
+                            "{what} {short:e}: {left:?}, {area}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    /// The first strip above, from the plane's own frame on: its origin a million millimetres along
+    /// the long sides, whose length is a hair under 30, so that the two ends projected apart lose
+    /// that hair and the direction between them came out 2e-12 too long. The walls' whole radius of
+    /// a million was read along it, 2e-6 too far in.
+    #[test]
+    fn a_strip_is_never_recorded_short_from_a_plane_seen_from_far_away() {
+        let long = 30.0 - 1.0 / 17_179_869_184.0;
+        let (radius, size) = (1.0e6, 9.999941);
+        // to 60 digits, rounded down: `(20 - 2 foot) (long - 2 s)`
+        let area = 1.800_039_240_424e-4;
+        let places = [[0.0, 0.0], [long, 0.0], [long, 20.0], [0.0, 20.0]]
+            .map(|[x, y]| Point3::new(x, y, 0.0));
+        for at in [places[0], places[2], Point3::new(-1_048_576.0, 0.0, 0.0)] {
+            let ground = Ground {
+                at,
+                axes: [Vec3::X, Vec3::Y],
+            };
+            let corners = places.map(|p| ground.local(p));
+            let walls =
+                [radius, 20.0 - radius].map(|y| wall(Point3::new(0.0, y, 0.0), Vec3::X, radius));
+            let curves = [0, 1, 2, 3].map(|i| straight(places[i], places[(i + 1) % 4]));
+            let (bands, feet) = laid_out(&ground, &corners, &curves, Some(walls), (size, false));
+            let left = kept(left_of(&corners, &bands, &feet));
+            assert!(
+                left.area >= area && left.area <= area * 1.1,
+                "{at:?}: {left:?}, {area}"
+            );
+        }
+    }
+
+    /// What is left of a triangle all of whose bands are `d` short of its inradius is the triangle
+    /// itself, scaled: its area `d^2 (a + b + c) / (2 r)`, its width its least height. The sharp corner of a
+    /// 5, 12, 13 is over three times as long as the inradius says. Of a rectangle it is the
+    /// rectangle, and its ends count where they go further than the strip is wide.
+    #[test]
+    fn what_is_left_is_measured_as_it_is() {
+        for [a, b] in [[30.0, 40.0], [50.0, 120.0], [3.0, 400.0]] {
+            let c = fmath::hypot(a, b);
+            let r = (a + b - c) / 2.0;
+            let corners = [[0.0, 0.0], [a, 0.0], [0.0, b]];
+            let lines = [
+                [0.0, 1.0, 0.0, 1.0],
+                [-b / c, -a / c, a * b / c, 1.0],
+                [1.0, 0.0, 0.0, 1.0],
+            ];
+            for d in [9e-6, 1e-3, 0.1 * r] {
+                let bands = lines.map(|line| Band {
+                    line,
+                    size: r - d,
+                    accuracy: 1e-5,
+                    along: Vec3::new(-line[1], line[0], 0.0),
+                    swing: 0.0,
+                    off: 0.0,
+                });
+                let left = kept(left_of(
+                    &corners,
+                    &bands,
+                    &[Foot::Setback(Ivl::from(0.0)); 3],
+                ));
+                let k = d / r;
+                let (area, width) = (0.5 * a * b * k * k, a * b / c * k);
+                assert!(left.area >= area, "{a} {b} {d}: {left:?}, {area}");
+                assert!(
+                    left.area <= area * (1.0 + 1e-3),
+                    "{a} {b} {d}: {left:?}, {area}"
+                );
+                assert!(
+                    (left.width - width).abs() <= 1e-3 * width,
+                    "{left:?}, {width}"
+                );
+            }
+            let bands = lines.map(|line| Band {
+                line,
+                size: r + 1e-6,
+                accuracy: 1e-5,
+                along: Vec3::new(-line[1], line[0], 0.0),
+                swing: 0.0,
+                off: 0.0,
+            });
+            let left = left_of(&corners, &bands, &[Foot::Setback(Ivl::from(0.0)); 3]);
+            assert!(matches!(left, Rest::Nothing), "{left:?}");
+        }
+        let corners = [[0.0, 0.0], [120.0, 0.0], [120.0, 10.0], [0.0, 10.0]];
+        let bands = rectangle([120.0, 10.0], [1.0, 0.01], 5.0 - 1e-6);
+        let feet = [1.0, 100.0, 1.0, 100.0].map(|cot| Foot::Radii(Ivl::from(cot)));
+        let left = left_of(&corners, &bands, &feet);
+        // the ends, 500 in, have passed each other: nothing is left
+        assert!(matches!(left, Rest::Nothing), "{left:?}");
+        let feet = [1.0, 11.0, 1.0, 11.0].map(|cot| Foot::Radii(Ivl::from(cot)));
+        let left = kept(left_of(&corners, &bands, &feet));
+        let area = 2e-6 * (120.0 - 22.0 * (5.0 - 1e-6));
+        assert!(
+            left.area >= area && left.area <= area * (1.0 + 1e-4),
+            "{left:?}, {area}"
+        );
+        assert!((left.width - 2e-6).abs() < 1e-10, "{left:?}");
+        let way = moves(&bands, &feet, 5.0).unwrap();
+        assert!((1.1e-5 - 1e-15..1.1e-5 + 1e-11).contains(&way), "{way}");
+    }
+
+    /// The bound on what goes holds what a round's section loses on the way, over ways long
+    /// enough for the wedge at its feet to change: inside a cylinder the foot goes faster with the
+    /// size, outside slower. The section lost is the wedge's corner less the ball's sector, integrated.
+    #[test]
+    fn the_volume_bound_holds_whichever_way_the_wall_bends() {
+        let inside = Beside {
+            axis: [24.0, 0.0],
+            radius: 24.0,
+            out: -1.0,
+            loose: 0.0,
+        };
+        let outside = Beside {
+            axis: [-5.0, 0.0],
+            radius: 5.0,
+            out: 1.0,
+            loose: 0.0,
+        };
+        for (wall, faster) in [(inside, true), (outside, false)] {
+            let foot = Foot::Beside(wall);
+            let [from, to] = [1.0, 9.0];
+            let rate = |r: f64| {
+                let cot = foot.enclosed(r).unwrap()[1].mid();
+                2.0 * r * (cot - fmath::atan2(cot, 1.0))
+            };
+            assert_eq!(
+                foot.enclosed(to).unwrap()[1].lo > foot.enclosed(from).unwrap()[1].hi,
+                faster
+            );
+            let n = 2000;
+            let step = (to - from) / f64::from(n);
+            let lost: f64 = (0..n)
+                .map(|i| rate(from + step * (f64::from(i) + 0.5)) * step)
+                .sum();
+            let band = Band {
+                line: [0.0, 1.0, 0.0, 1.0],
+                size: from,
+                accuracy: 1e-5,
+                along: Vec3::new(1.0, 0.0, 0.0),
+                swing: 0.0,
+                off: 0.0,
+            };
+            let held = between(&[band], &[foot], to, Vec3::new(1.0, 7.0, 7.0)).unwrap();
+            assert!(held >= lost && held < 8.0 * lost, "{held}, {lost}");
+        }
     }
 
     #[test]

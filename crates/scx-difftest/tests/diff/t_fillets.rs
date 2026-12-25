@@ -1372,6 +1372,14 @@ const PROVED_VOLUMES: &[(&str, usize, f64)] = &[
         5,
         29_812.247_815,
     ),
+    // the pin refuses it, as its edge runs on into one not asked. Not compared with Prove: an
+    // integral without a kernel (docs/research/88, "PF8645 as built"), 49713.28247 and
+    // 49713.28248 at its two step counts. Both modes owe the touch beside the net (PF8734)
+    (
+        "1207-fillet-bar-top-edge-after-boss-arc-round-partial-chain",
+        3,
+        49_713.282_476,
+    ),
 ];
 
 /// Named open sheets whose area is compared with the one recorded under Prove, in the place of the
@@ -4044,7 +4052,7 @@ fn a_turn_mitre_s_nets_are_sampled_decisions_under_sample_only() {
                 found.list,
                 found.undecided
             );
-            // the four corners' ribs, met by the march: their proof is still owed (row `PF8080`)
+            // the four corners' ribs, met by the march, are proved on both nets (row `PF8080`)
             let ribs = sampled_warnings(&body)
                 .iter()
                 .filter(|w| {
@@ -4056,11 +4064,7 @@ fn a_turn_mitre_s_nets_are_sampled_decisions_under_sample_only() {
                     )
                 })
                 .count();
-            assert_eq!(
-                ribs,
-                if proofs == Proofs::Sample { 0 } else { 4 },
-                "{proofs:?}"
-            );
+            assert_eq!(ribs, 0, "{proofs:?}");
             let shape = [
                 body.vertices().count(),
                 body.edges().count(),

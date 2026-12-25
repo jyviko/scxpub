@@ -318,7 +318,9 @@ pub(crate) fn corner(
     )
     .map_err(patch)?;
     // refined and its side rows projected into the sides' tangent planes, as the pin's WR-547
-    let face = Surface::Nurbs(Arc::new(tangent_to_sides(&srf, &on).map_err(patch)?));
+    let face = Surface::Nurbs(Arc::new(
+        tangent_to_sides(&srf, &on, crate::MixedPatch::Current).map_err(patch)?,
+    ));
     // tangent to the blends only to the fields' fit: the ribs are Sampled
     let acc = Accuracy::new(tolerance).ok_or(CornerError::Patch)?;
     let fitted = Arc::new(Recorded {

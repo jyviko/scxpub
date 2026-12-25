@@ -581,8 +581,8 @@ point torus_tip_1_2
   expect truth 69036.95441 tol 0.001524 bug pin-groove-rim-chamfer-short-of-option-f
 
 point torus_tip_1_2_nurbs
-  note NURBS twin of torus_tip_1_2: Torus, 5 degrees, zA 6.15, chamfer 1.2 below s* (1.412942): F truth (zzME, wrap_truth.py) 69036.95441 (1e-5); the pin builds 69056.385691. The pin builds 69056.385691, cutting less than F.
-  row PF6337
+  note NURBS twin of torus_tip_1_2: Torus, 5 degrees, zA 6.15, chamfer 1.2 below s* (1.412942): F truth (zzME, wrap_truth.py) 69036.95441 (1e-5); the pin builds 69056.385691. The pin builds 69056.385691, cutting less than F. Under Sample scx refuses the held bevel's cut (PF8770).
+  row PF8770
   mode sample
   param blend chamfer
   param cut groove
@@ -596,9 +596,9 @@ point torus_tip_1_2_nurbs
   pin {"area":13877.29537612502,"edges":37,"faces":11,"outcome":"valid","rank":4,"vertices":27,"volume":69056.38569071391}
   pin_wrong pin-groove-rim-chamfer-short-of-option-f truth 69036.95441
   expect known
-  scx {"area":null,"kind":"unsupported","name":"blend_overflow","node":5,"outcome":"blend_overflow","rank":0,"volume":null}
-  twin scx PF6337 verdict right=analytic
-  equivalence required the shape exists on either input: the pin builds it from the NURBS images as from the analytic faces, and option F is one solid whichever form the rod or torus is given in; scx's option F arm (groove_tip::host) takes analytic cylinders and tori only, so the images stay on the blend (PF6337)
+  scx {"area":null,"kind":"unsupported","name":"blend_groove_tip","node":5,"outcome":"blend_groove_tip","rank":0,"volume":null}
+  twin scx PF8770 verdict right=analytic
+  equivalence required the shape exists on either input: the pin builds it from the NURBS images as from the analytic faces, and option F is one solid whichever form the rod or torus is given in; scx builds option F on the nets under Prove, and under Sample the bevel's rail is not refitted on the ring's net (PF8770)
 
 point torus_wrap
   note Torus, 5 degrees, zA 6.15, chamfer 1.5: the rim chamfers wrap round the minor circle (option F): F truth (zzME, wrap_truth.py) 69010.15243 (1e-5). The pin builds 69048.892387, cutting less than F. scx: F (groove_tip::host); tol 4 pi 10 s 1e-5 / cos(half) + 1e-5 (rails in the zone).
@@ -617,8 +617,8 @@ point torus_wrap
   expect truth 69010.15243 tol 0.001902 bug pin-groove-rim-chamfer-short-of-option-f
 
 point torus_wrap_nurbs
-  note NURBS twin of torus_wrap: Torus, 5 degrees, zA 6.15, chamfer 1.5: the rim chamfers wrap round the minor circle (option F): F truth (zzME, wrap_truth.py) 69010.15243 (1e-5). The pin builds 69048.892387, cutting less than F.
-  row PF6337
+  note NURBS twin of torus_wrap: Torus, 5 degrees, zA 6.15, chamfer 1.5: the rim chamfers wrap round the minor circle (option F): F truth (zzME, wrap_truth.py) 69010.15243 (1e-5). The pin builds 69048.892387, cutting less than F. Under Sample scx refuses the held bevel's cut (PF8770).
+  row PF8770
   mode sample
   param blend chamfer
   param cut groove
@@ -632,9 +632,9 @@ point torus_wrap_nurbs
   pin {"area":13875.504925490312,"edges":37,"faces":11,"outcome":"valid","rank":4,"vertices":27,"volume":69048.89238687546}
   pin_wrong pin-groove-rim-chamfer-short-of-option-f truth 69010.15243
   expect known
-  scx {"area":null,"kind":"unsupported","name":"blend_overflow","node":5,"outcome":"blend_overflow","rank":0,"volume":null}
-  twin scx PF6337 verdict right=analytic
-  equivalence required the shape exists on either input: the pin builds it from the NURBS images as from the analytic faces, and option F is one solid whichever form the rod or torus is given in; scx's option F arm (groove_tip::host) takes analytic cylinders and tori only, so the images stay on the blend (PF6337)
+  scx {"area":null,"kind":"unsupported","name":"blend_groove_tip","node":5,"outcome":"blend_groove_tip","rank":0,"volume":null}
+  twin scx PF8770 verdict right=analytic
+  equivalence required the shape exists on either input: the pin builds it from the NURBS images as from the analytic faces, and option F is one solid whichever form the rod or torus is given in; scx builds option F on the nets under Prove, and under Sample the bevel's rail is not refitted on the ring's net (PF8770)
 
 point torus_tilt_wrap
   note Torus, slit turned 15 degrees, half 5, zA 6.15, chamfer 1.5, past the wrap. Truth: the two walls' chamfered parts' union (union_truth.py: two grids and a second integral of the same D59 section, which they do not check). The pin builds 69049.519527, cutting 38.99 less. scx's check of it leaves nothing undecided since PF7435. tol 4 pi 10 s 1e-5 / cos(half) + 1e-5 (rails in the zone).
@@ -767,6 +767,37 @@ point cyl_chamfer_prove_nurbs
   param zA 8.0
   pin {"area":5665.54895076124,"edges":16,"faces":8,"outcome":"valid","rank":4,"vertices":11,"volume":25105.25910642154}
   expect truth 25105.411001 tol 0.0001 bug pin-groove-rim-chamfer-short-of-option-f
+
+point torus_narrow_chamfer
+  note Torus, a narrow groove, both rims chamfered 0.1: option F truth (tests/data/chamfer_wrap's integral, spread 2e-9) 69074.387759. The rail touches the torus at its knots; a trace that reads its corner knots as crossed once refuses it (`Unresolved`).
+  row PF7189
+  mode sample
+  param blend chamfer
+  param cut groove
+  param half 10.0
+  param host torus
+  param nurbs off
+  param rims both
+  param s 0.1
+  param tilt 0.0
+  param zA 7.0
+  pin {"area":13864.870960236642,"edges":9,"faces":5,"outcome":"valid","rank":4,"vertices":5,"volume":69074.38113187243}
+  expect truth 69074.387759 tol 0.000138 bug pin-groove-rim-chamfer-short-of-option-f
+
+point torus_narrow_chamfer_nurbs
+  note NURBS twin of torus_narrow_chamfer: Torus, a narrow groove, both rims chamfered 0.1: option F truth (tests/data/chamfer_wrap's integral) 69074.387759. The pin removes 0.0066 more.
+  mode sample
+  param blend chamfer
+  param cut groove
+  param half 10.0
+  param host torus
+  param nurbs on
+  param rims both
+  param s 0.1
+  param tilt 0.0
+  param zA 7.0
+  pin {"area":13864.870960236643,"edges":9,"faces":5,"outcome":"valid","rank":4,"vertices":5,"volume":69074.38113187243}
+  expect truth 69074.387759 tol 0.0001 bug pin-groove-rim-chamfer-short-of-option-f
 
 point torus_chamfer
   note Torus, both rims chamfered 0.3: option F truth (zzME, tests/data/chamfer_wrap; t2 zzQK) 69059.89578 (1e-5). scx: F (groove_tip::host); tol 4 pi 10 s 1e-5 / cos(half) + 1e-5 (rails in the zone).

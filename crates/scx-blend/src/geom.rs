@@ -1864,6 +1864,16 @@ impl fmt::Display for GeomError {
                 "the round along the edge has no closed-form cut by the end face: \
                  row BL7n's intersector"
             ),
+            // row PF7374: the end face is the general intersector's operand 1; what it is, not
+            // its place in that call
+            Self::RibTrace {
+                cause: SsiError::Procedural { operand: 1 },
+                ..
+            } => write!(
+                f,
+                "the round along the edge ends at a face it cannot be cut by yet: a swept, \
+                 offset or blended face with no closed form"
+            ),
             Self::RibTrace { cause, .. } => write!(
                 f,
                 "the round along the edge has no traced cut by the end face: {cause}"
@@ -10229,24 +10239,14 @@ impl Ctx<'_> {
                     && m.standoff.is_none()
                     && m.corner.is_none()
                 {
-                    let Ok(est) = self.proofs.fork_bound(
-                        BoundSite::RibOnSurfaces,
-                        &mut *budget,
-                        (),
-                        |budget, ()| {
-                            Ok(on_surfaces(
-                                &[(surface, &on_blend), (fs, &on_face)],
-                                &m.curve,
-                                m.over,
-                                tol,
-                                budget,
-                                self.stop,
-                            ))
-                        },
-                        |_, lic, ()| sampled::rib_on_surfaces(lic, m.gap),
-                    );
-                    // the stamp's basis is the record's own (Deferred where the arm ran)
-                    est.into_parts().0?
+                    rib_on_both(
+                        self.proofs,
+                        &[(surface, &on_blend), (fs, &on_face)],
+                        (&m.curve, m.over, m.gap),
+                        tol,
+                        budget,
+                        self.stop,
+                    )?
                 } else {
                     None
                 };
@@ -12378,6 +12378,29 @@ fn on_walls(off: Length) -> Result<Arc<Recorded>, GeomError> {
             reads: Reads::NONE,
         }),
     }))
+}
+
+/// The record of a rib marched from a tangent end, `(curve, over, gap)` with its pcurves on both
+/// surfaces, at the bound site [`BoundSite::RibOnSurfaces`] (row `PF1081`): under Prove
+/// [`on_surfaces`]'s proof, `None` where it falls short of `tol`; under Defer and Sample the march's own
+/// gap, recorded with the site's basis. Nothing reads the record to choose a route.
+pub(crate) fn rib_on_both(
+    proofs: Proofs,
+    on: &[(&Surface, &Curve2)],
+    (curve, over, gap): (&Curve, Extent1d, f64),
+    tol: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Arc<Recorded>>, GeomError> {
+    let Ok(est) = proofs.fork_bound(
+        BoundSite::RibOnSurfaces,
+        budget,
+        (),
+        |budget, ()| Ok(on_surfaces(on, curve, over, tol, budget, stop)),
+        |_, lic, ()| sampled::rib_on_surfaces(lic, gap),
+    );
+    // the stamp's basis is the record's own (Deferred where the arm ran)
+    est.into_parts().0
 }
 
 /// The record of a `curve` over `over` proved within `tol` of each surface at its pcurve

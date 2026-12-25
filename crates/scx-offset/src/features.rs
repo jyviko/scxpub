@@ -41,8 +41,8 @@
 //! edge it shares with the rest convex along its whole length, with something of the body
 //! left beside it. Its deletion fills it from its neighbours, so `A` holds the body, and the
 //! same identity and joins hold: the concave edges are `B`'s convex ones, the convex rim is
-//! where `A`'s moved faces meet `B`'s moved walls. A notch whose deletion refuses declines
-//! the split, as a through feature does. The pin's merge builds such a body with the notch's
+//! where `A`'s moved faces meet `B`'s moved walls. A notch whose deletion refuses
+//! stays in `A`, as a through feature does. The pin's merge builds such a body with the notch's
 //! back wall inset ended at the round's step under the opening, a wall thinner than asked
 //! there (docs/12 `shell-notch-wall-ends-at-step`); the split carries it up to the opening.
 //! A hollow round (a cylinder with its material outside) tangent to a notch's wall is of the
@@ -89,7 +89,7 @@ use scx_surface::Surface;
 use crate::error::{OffsetDefect, OffsetError, OffsetUnsupported, ShellWhy};
 use crate::join::{Join, Offset, offset_body_by, offset_faces_opened};
 use crate::landing::Landed;
-use crate::shell::{Shelled, solid_boolean};
+use crate::shell::{Outer, Shelled, solid_boolean};
 use crate::thin::outward_plane;
 
 /// Whether `lp` is a hole of its face that leaves the face its outer loop when dropped: it
@@ -279,8 +279,8 @@ fn hollow_round(face: Face<'_>) -> bool {
 /// two or more faces joined by edges concave along their whole length, or tangent along it to a
 /// hollow round, every edge it shares
 /// with the rest of the body convex along its whole length, with something of the body left
-/// beside it. Each is a feature that leaves the body across several faces, so a deletion that
-/// refuses declines the split (as a through feature's), but for one a tangent edge joins.
+/// beside it. Each is a feature that leaves the body across several faces, so one
+/// whose deletion refuses stays in `A` (as a through feature does).
 fn notches(body: &Brep, taken: &BTreeSet<FaceId>, cx: &Cx<'_>) -> Vec<Feature> {
     let mut budget = Budget::unlimited();
     // Each edge's side, asked once; `None` where it is not read. Convex bounds a notch, concave
@@ -357,6 +357,7 @@ fn notches(body: &Brep, taken: &BTreeSet<FaceId>, cx: &Cx<'_>) -> Vec<Feature> {
 pub(crate) fn shell_by_features(
     body: &Brep,
     opened: &BTreeSet<FaceId>,
+    outer: Outer<'_>,
     thickness: Length,
     join: Join,
     cx: &mut Cx<'_>,
@@ -364,7 +365,7 @@ pub(crate) fn shell_by_features(
     let Some(inner) = cavity(body, opened, thickness, join, cx)? else {
         return Ok(None);
     };
-    let done = match solid_boolean(body, &inner.body, BooleanOp::Subtract, cx) {
+    let done = match solid_boolean(outer.body, &inner.body, BooleanOp::Subtract, cx) {
         Ok(d) => d,
         Err(e) => return kept(OffsetError::Boolean(e)),
     };
@@ -501,9 +502,13 @@ fn split(
     let delete = |faces: &[FaceId], cx: &mut Cx<'_>| {
         scx_local::delete_faces(body, faces, cx).map_err(OffsetError::Local)
     };
-    // Each pocket's deletion alone, for whether it closes; a piece whose deletion refuses is
-    // not a pocket, but for a landed one, which was chosen. A through feature whose deletion refuses would stay in `A`, whose offset
-    // then meets the same change of topology: the split declines at once.
+    // Each pocket's deletion alone, for whether it closes; a piece whose deletion refuses is no
+    // feature to split off and stays in `A`, but for a landed one, which was chosen. A through
+    // feature stays so too (row PF7833: a bore through a boss that has no filling, beside the
+    // notch that crosses the wall): where it is the one that breaks through, `A`'s offset
+    // meets the same change of topology and the split declines there.
+    // perf: PF7833: such a body, refused as before, pays the other features' deletions and
+    // `A`'s offset first; with no other feature it still declines at once.
     let mut alone: Vec<Vec<FaceId>> = Vec::new();
     let mut deleted = Report::<NoItems>::empty(0);
     for piece in pieces {
@@ -512,7 +517,7 @@ fn split(
                 alone.push(piece.faces);
                 deleted.extend(one.report.kind());
             }
-            Err(e) if piece.through || !landed.is_empty() => return Err(e.into()),
+            Err(e) if !landed.is_empty() => return Err(e.into()),
             Err(e) => {
                 kept::<()>(e)?;
             }

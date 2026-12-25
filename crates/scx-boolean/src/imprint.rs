@@ -44,7 +44,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use scx_algo::box_tree::{BoxTree, Overlaps};
-use scx_brep::op::{Removal, Removed, Warning, WarningKind, owing};
+use scx_brep::op::{Removal, Removed, Warning, WarningKind, carry_debts, owing};
 use scx_brep::{
     Document, Draft, EdgeGeom, EdgeId, EdgeShape, EdgeUse, Entity, ExactLoop, FaceId, FaceRecord,
     FaceSide, FitCause, FittedUse, Given, LoopRecord, Origin, PcurveWriteError, RegionId, ShellId,
@@ -60,8 +60,8 @@ use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
 use scx_num::fmath::{atan2, cos};
-use scx_num::frame::Sense;
-use scx_num::interval::Ivl;
+use scx_num::frame::{Frame, Sense};
+use scx_num::interval::{Ivl, round_up};
 use scx_num::units::{Accuracy, Length};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
@@ -69,13 +69,16 @@ use scx_nurbs::Approach;
 use scx_nurbs_surface::ParamAxis;
 use scx_ssi::analytic::Contact;
 use scx_ssi::general::CurveBound;
-use scx_surface::{Aim, Bracket, GapError, Short, Surface, curve_surface_gap_then};
+use scx_surface::{
+    Aim, Bracket, GapError, Short, Surface, curve_surface_gap, curve_surface_gap_then,
+};
 
 use crate::boolean::Interference;
 use crate::contact::On;
 use crate::error::{BooleanDefect, BooleanError, BooleanUnsupported};
 use crate::faceface::FaceFace;
 use crate::geom::{Operands, Side, accuracy_near};
+use crate::standing;
 use pole_pass::Poles;
 use scx_curve::circle_gap::distance_range;
 
@@ -292,7 +295,10 @@ impl Imprint {
             self.draft.note_removed(Removed {
                 how: Removal::Collapsed,
                 area,
-                bound: area * zone,
+                // It lies in the ball round the vertex, which holds more than its disc the
+                // resolution thick from a gap of 3/4 of that on (PF7598).
+                bound: area * zone.max(4.0 / 3.0 * gap),
+                owed: None,
             });
         }
         // PF4177: each corner sliver folded out of a face's loop, named on the faces with an
@@ -325,6 +331,7 @@ impl Imprint {
                 how: Removal::Collapsed,
                 area,
                 bound: area * width,
+                owed: None,
             });
         }
     }
@@ -492,6 +499,7 @@ pub(crate) fn imprint(
     b.doubled(ff, budget, stop)?;
     b.paired(ff, found.pinch, budget, stop)?;
     b.alike()?;
+    b.restate(budget, stop)?;
     let shells = b.shells()?;
     for side in Side::BOTH {
         for face in ops.of(side).faces() {
@@ -1027,23 +1035,203 @@ fn planes_shift([m, n]: [Vec3; 2], [a, b]: [f64; 2]) -> Option<f64> {
     far.is_finite().then_some(far)
 }
 
+/// The unit gradients of the signed distance from `s` at the points of the box `x`, each side of
+/// `s` alike, enclosed: `None` where the box may reach a point the distance has no gradient at, or
+/// for a kind with no closed form of it (a cone's points all on its nappe opening along the axis;
+/// a torus that meets itself nowhere, or only where its hole has just closed).
+///
+/// `g` is the farthest from `s` a point asked about lies: a cone is read only where its other
+/// nappe is farther off than that.
+fn gradients(s: &Surface, x: Point3<Ivl>, g: f64) -> Option<Vec3<Ivl>> {
+    let of = |p: Point3| p.map(Ivl::from);
+    // stored axes are of unit length but for their rounding
+    let axis = |f: &Frame| Vec3::from(f.z()).map(Ivl::from).unit();
+    // from the axis through `o` along `z`: the direction out from it, the distance, the height
+    let about = |o: Point3, z: Vec3<Ivl>| {
+        let d = x - of(o);
+        let h = d.dot(z);
+        let out = d - z * h;
+        Some((out.unit()?, out.norm(), h))
+    };
+    match s {
+        Surface::Plane(p) => axis(p.frame()),
+        Surface::Cylinder(c) => Some(about(c.frame().origin(), axis(c.frame())?)?.0),
+        Surface::Sphere(b) => (x - of(b.frame().origin())).unit(),
+        Surface::Torus(t) => {
+            let (far, near) = (t.major().mm(), t.minor().mm());
+            // Off the axis the half of the tube on a point's own side is as near as the other
+            // half or nearer: with `d` and `e` the point's distances from their two circles' points in
+            // its plane through the axis, `d + e >= 2 far >= 2 near`. One whose hole has just
+            // closed is read too, and no spindle.
+            if near > far {
+                return None;
+            }
+            let z = axis(t.frame())?;
+            let (out, w, h) = about(t.frame().origin(), z)?;
+            (out * (w - Ivl::from(far)) + z * h).unit()
+        }
+        Surface::Cone(c) => {
+            // a cone's heights run along its frame's axis turned by its sense (`Cone::point`), the
+            // one kind here that is not the same set of points both ways
+            let z = axis(c.frame())? * Ivl::from(c.sense().sign());
+            let (out, w, h) = about(c.frame().origin(), z)?;
+            let k = Ivl::from(c.slope());
+            // the other nappe's distance, in the plane through the axis
+            let other =
+                (w + Ivl::from(c.radius().mm()) + k * h) / (Ivl::from(1.0) + k.square()).sqrt();
+            if other.lo <= g {
+                return None;
+            }
+            (out - z * k).unit()
+        }
+        _ => None,
+    }
+}
+
+/// How far a point `q` may lie from `c`, a point of `curve` over the parameters `t`, where `q - c` is
+/// square to the curve and within `reach`, and going from `c` to `q` moves the signed distance from
+/// each of `walls` by up to its `g`.
+///
+/// Along the segment each distance changes by its mean gradient there dotted with `v = q - c`, and
+/// a mean of vectors of a box is in the box. So with `m` and `n` in the two boxes of
+/// [`gradients`] over the curve's points widened by `reach`, and `d` in the box of its tangents,
+/// `m.v = a`, `n.v = b`, `d.v = 0`, or `v = (a n x d + b d x m) / m.(n x d)`, `|a|` and `|b|`
+/// within `g`. In outward intervals; `None` where they do not part the determinant from zero.
+fn crossing_moved(
+    walls: [&Surface; 2],
+    curve: &Curve,
+    t: Ivl,
+    reach: f64,
+    g: [f64; 2],
+) -> Option<f64> {
+    // the shift is a share of the larger bound, so nothing is squared at its own size
+    let most = g[0].max(g[1]);
+    if most == 0.0 {
+        return Some(0.0);
+    }
+    let [a, b] = g.map(|g| Ivl::from(g) / Ivl::from(most));
+    let jet = curve.enclose_derivs_over::<1>(t);
+    let x = jet.point.map(|c| c + Ivl::new(-reach, reach));
+    let [d] = jet.d;
+    let m = gradients(walls[0], x, g[0])?;
+    let n = gradients(walls[1], x, g[1])?;
+    let (u, v) = (n.cross(d), d.cross(m));
+    let two = Ivl::from(2.0) * a * b * Ivl::from(u.dot(v).mag());
+    let far = (a.square() * u.norm_squared() + b.square() * v.norm_squared() + two).sqrt();
+    let across = m.dot(u).mig();
+    if across <= 0.0 {
+        return None;
+    }
+    let far = (far / Ivl::from(across) * Ivl::from(most)).hi;
+    far.is_finite().then_some(far)
+}
+
+/// How far the crossing of two faces may lie, at most, from `curve` over `over`, the crossing of
+/// the closed forms `walls` they are read as, each face within its `g` of its form (row PF8483).
+///
+/// The curve's own distance from each form (its rounding, or the near section it stands for) is
+/// bounded by the gap search and added to that form's `g`: a point of the faces' crossing is
+/// within `g` of the form, so the signed distance changes by no more than the sum on the way from
+/// the curve to it. [`crossing_moved`] bounds that way over a stretch of the curve for every point
+/// within a reach of it, and the stretch is halved until the figure is within a tenth or so of
+/// the largest read at a point. It is less than the reach, so the two strips' common part about the
+/// curve ends inside the reach, and the faces' crossing in it lies within the figure.
+///
+/// It speaks of the crossing beside the piece: square to the curve at one of its points.
+///
+/// `None` where that is not shown: the forms touch on the piece, or run so near one another that
+/// the faces may cross anywhere along their strip, or not at all (two equal tubes, each within
+/// `d` of its cylinder, touch where their two ellipses meet, and the faces' crossing passes
+/// `sqrt(2 d r)` from there); a form with no gradient read; or the search ends first.
+// perf: PF8483: two gap searches, then two gradient boxes a stretch, some hundred stretches for a
+// circle at a right angle and more at a shallow one, 4096 at most; only for a crossing with a net
+// read as a cylinder or a torus on it.
+fn forms_shift(walls: [&Surface; 2], curve: &Curve, over: Extent1d, g: [f64; 2]) -> Option<f64> {
+    /// The most stretches read: past it the forms are nearly along one another somewhere.
+    const STRETCHES: usize = 4096;
+    /// The points a curve's distance from a form is searched at, at most.
+    const POINTS: u64 = 4096;
+    // no finer than a rounding of a part's size, which a reading's bound may be itself
+    let aim = Aim::Width((g[0].max(g[1]) / 1024.0).max(1e-12));
+    let own = |wall: &Surface| {
+        let mut budget = Budget::new(POINTS);
+        match curve_surface_gap(curve, &over, wall, aim, &mut budget, &Stop::new()) {
+            Ok(b) | Err(GapError::Undecided { reached: b, .. }) => Some(b.upper()),
+            Err(_) => None,
+        }
+    };
+    let g = [
+        round_up(g[0] + own(walls[0])?),
+        round_up(g[1] + own(walls[1])?),
+    ];
+    let at = |t: f64, reach: f64| crossing_moved(walls, curve, Ivl::from(t), reach, g);
+    // The largest figure at a point: it sets the reach, and is no part of the proof.
+    let mut most = 0.0_f64;
+    for k in 0..=16 {
+        most = most.max(at(over.min() + over.length() * f64::from(k) / 16.0, 0.0)?);
+    }
+    let mut left = vec![(over.min(), over.max())];
+    let mut worst = 0.0_f64;
+    for _ in 0..STRETCHES {
+        let Some((lo, hi)) = left.pop() else {
+            return Some(worst);
+        };
+        let t = 0.5 * (lo + hi);
+        let here = at(t, 0.0)?;
+        if here > 1.05 * most {
+            // a larger one: every stretch is read again at its reach
+            most = here;
+            worst = 0.0;
+            left = vec![(over.min(), over.max())];
+            continue;
+        }
+        let reach = 2.0 * most;
+        match crossing_moved(walls, curve, Ivl::new(lo, hi), reach, g) {
+            Some(far) if far <= 1.1 * most && far < reach => worst = worst.max(far),
+            _ => {
+                // no stretch is short enough where its middle alone is not
+                if t <= lo || t >= hi || at(t, reach)? >= reach {
+                    return None;
+                }
+                left.extend([(lo, t), (t, hi)]);
+            }
+        }
+    }
+    left.is_empty().then_some(worst)
+}
+
+/// What the readings of two faces' nets say of how far the faces' own crossing lies from the
+/// section of their forms ([`Build::read_shift`]).
+#[derive(Clone, Copy, Debug)]
+enum Shift {
+    /// No farther than this.
+    Within(Accuracy),
+    /// No bound is proved, and the edge states no figure.
+    Unknown,
+    /// No bound is proved: the edge keeps its distance from each face, which is no bound of this
+    /// one, and owes it.
+    EachFace,
+}
+
 /// The record of a crossing whose curve `r` states within its bound of each face
-/// ([`Claim::CurveOnSurfaces`]), where the faces' own crossing lies up to `shift` from it: the
-/// certificate at the larger of the two figures, since it holds of a larger one too. Any other
-/// record is left as it is. With no `shift` proved the edge states no figure and owes the proof.
-fn crossing_within(
-    r: Option<Arc<Recorded>>,
-    shift: Result<Accuracy, Owed>,
-) -> Option<Arc<Recorded>> {
+/// ([`Claim::CurveOnSurfaces`]), or of the crossing of the forms they are read as
+/// ([`Claim::CurveToIntersection`]), where the faces' own crossing lies up to `shift` from it: the
+/// certificate at the larger of the two figures, which either claim holds of. Any other record is
+/// left as it is. With no shift proved the edge owes that proof ([`Owed::NetGap`]), so
+/// the figure it may keep is never read as a proved distance from the crossing, whatever becomes
+/// of the edge later.
+fn crossing_within(r: Option<Arc<Recorded>>, shift: Shift) -> Option<Arc<Recorded>> {
+    let net = Basis::Sampled { owed: Owed::NetGap };
     let acc = match shift {
-        Ok(acc) => acc,
-        Err(owed) => return Some(owing(Basis::Sampled { owed }, None)),
+        Shift::Within(acc) => acc,
+        Shift::Unknown => return Some(owing(net, None)),
+        Shift::EachFace => return Some(owing(net, r.as_deref())),
     };
     match r.as_deref() {
         Some(&Recorded {
             acc: had,
             basis: Basis::Certified(c),
-        }) if had < acc && c.claim == Claim::CurveOnSurfaces => Some(Arc::new(Recorded {
+        }) if had < acc => Some(Arc::new(Recorded {
             acc,
             basis: Basis::Certified(Cert {
                 bound: acc.length(),
@@ -1679,29 +1867,33 @@ impl Build<'_> {
         Ok(())
     }
 
-    /// How far a crossing the closed forms gave of two faces read as planes, one of them a net at
-    /// least, may lie from the faces' own crossing (row PF8316): [`planes_shift`] of the readings'
-    /// bounds, where the larger bound alone is its distance from the farther face. A net `2.04e-6`
+    /// How far a crossing the closed forms gave of two faces, one of them a net read as the plane,
+    /// cylinder or torus it is, may lie from the faces' own crossing: the readings' bounds move it
+    /// by [`planes_shift`] between planes (row PF8316) and by [`forms_shift`] otherwise (row
+    /// PF8483), where the larger bound alone is its distance from the farther face. A net `2.04e-6`
     /// off its plane and one `0.21e-6` off its own, square to one another, cross `2.051e-6` from
     /// the planes' line. The bounds are over the whole faces, so the figure may be larger than the
     /// distance along this section.
     ///
-    /// The debt where no finite bound is proved, and `None` for any other section. One of a cylinder
-    /// or a torus read keeps its distance from each face: two equal tubes that cross touch where
-    /// their two sections meet, and beside a touch the faces' own crossing may lie any way off.
-    fn read_shift(ff: &FaceFace, s: &crate::faceface::Section) -> Option<Result<Accuracy, Owed>> {
+    /// Where none is proved, planes have no figure to keep. Any other crossing, through or beside a
+    /// touch above all, keeps its distance from each face ([`Shift::EachFace`]): a touch of the
+    /// readings fixes no one place where the faces cross. `None` for a section with no net read,
+    /// and for a contact, which is held to each face and to no crossing.
+    fn read_shift(ff: &FaceFace, s: &crate::faceface::Section) -> Option<Shift> {
         if s.contact != Contact::Transversal || s.sampled.is_some() {
             return None;
         }
-        let ([Surface::Plane(a), Surface::Plane(b)], g) = ff.readings.get(&s.faces)? else {
-            return None;
-        };
-        let shift = planes_shift([a, b].map(|p| p.frame().z().into()), *g);
-        let acc = shift.and_then(|d| {
-            let d = scx_num::interval::round_up(d + s.near.mm());
-            Accuracy::new(Length::from_mm(d))
-        });
-        Some(acc.ok_or(Owed::NetGap))
+        let ([a, b], g) = ff.readings.get(&s.faces)?;
+        let within = |d: f64| Accuracy::new(Length::from_mm(d)).map(Shift::Within);
+        Some(if let (Surface::Plane(a), Surface::Plane(b)) = (a, b) {
+            planes_shift([a, b].map(|p| p.frame().z().into()), *g)
+                .and_then(|d| within(round_up(d + s.near.mm())))
+                .unwrap_or(Shift::Unknown)
+        } else {
+            forms_shift([a, b], &s.curve, s.t, *g)
+                .and_then(within)
+                .unwrap_or(Shift::EachFace)
+        })
     }
 
     /// How far the gaps `g` of a section's two nets (row PF2656) may move the crossing of the
@@ -2043,6 +2235,37 @@ impl Build<'_> {
         }
     }
 
+    /// [`record_left_off`], a gap no search tells from the edge's reach recorded with the
+    /// certificate the loops writer gives such a one ([`Build::on_own_faces`]).
+    fn record_left<'u>(
+        &mut self,
+        uses: impl IntoIterator<Item = &'u EdgeUse>,
+        fitted: &[FittedUse],
+        surface: &Surface,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<(), BooleanError> {
+        let zone = self.doc.resolution().zone().mm();
+        let left = left_off(&self.draft, uses, fitted, surface, zone, budget, stop)?;
+        // every certificate is sought before the first record is written
+        let mut certs = Vec::with_capacity(left.len());
+        for l in &left {
+            let shape = self.draft.edge(l.edge).map(|v| v.geometry().shape.clone());
+            let Some(EdgeShape::Curve { curve, interval }) = shape else {
+                continue;
+            };
+            let cert = self.on_own_faces(l.edge, &curve, interval, l.mm, l.held, budget, stop)?;
+            certs.push((l, cert));
+        }
+        for (l, cert) in certs {
+            match cert {
+                Some(cert) => self.record_cert(l.edge, cert)?,
+                None => self.record_gap(l.edge, l.mm)?,
+            }
+        }
+        Ok(())
+    }
+
     /// The certificate of a draft `edge` the loops writer found `mm` off a face, its bracket
     /// `held`: carried on to the search's own resolution, from the zone or under it
     /// ([`Build::write_loops`], PF3550). [`Claim::CurveOnSurfaces`] at `mm`, where the
@@ -2089,20 +2312,13 @@ impl Build<'_> {
             return Ok(None);
         }
         for s in faces {
-            match scx_surface::curve_surface_gap(
-                curve,
-                &interval,
-                s,
-                Aim::Against(mm),
-                budget,
-                stop,
-            ) {
-                Ok(gap) if gap.exceeds(mm) == Some(false) => {}
-                Err(GapError::Undecided {
-                    why: Short::Stopped,
-                    ..
-                }) => return Err(BooleanError::Cancelled),
-                _ => return Ok(None),
+            let gap = match curve_surface_gap(curve, &interval, s, Aim::Against(mm), budget, stop) {
+                Ok(gap) => gap,
+                Err(GapError::Undecided { reached, why }) => reached_by(edge, reached, why)?,
+                Err(_) => return Ok(None),
+            };
+            if gap.exceeds(mm) != Some(false) {
+                return Ok(None);
             }
         }
         Ok(Some(Cert {
@@ -2422,6 +2638,45 @@ impl Build<'_> {
                 o.edge = lp.edge;
                 o.reversed = op.ends[0] != start;
                 o.shared = true;
+            }
+        }
+        Ok(())
+    }
+
+    /// Makes what a piece of an operand's edge states hold on each face of the other edges it stands
+    /// for, and on each face it cuts (row PF8592): a record is of the walls its own operand gave the
+    /// edge, and another face may stand up to the coincidence from it. Before any face is written, so
+    /// the uses read it.
+    // perf: one gap search ([`standing::restate`]) for each such face of an edge that states a length.
+    fn restate(&mut self, budget: &mut Budget, stop: &Stop) -> Result<(), BooleanError> {
+        let ops = self.ops;
+        let zone = self.doc.resolution().zone().mm();
+        let mut own: BTreeSet<EdgeId> = BTreeSet::new();
+        let mut on: BTreeSet<(EdgeId, Side, FaceId)> = BTreeSet::new();
+        for (&(side, e), pieces) in &self.edges {
+            for p in pieces {
+                if p.shared {
+                    let fins = ops
+                        .of(side)
+                        .edge(e)
+                        .into_iter()
+                        .flat_map(scx_brep::Edge::fins);
+                    on.extend(fins.map(|x| (p.edge, side, x.face)));
+                } else {
+                    own.insert(p.edge);
+                }
+            }
+        }
+        for (&(side, f), cuts) in &self.cut {
+            on.extend(
+                cuts.iter()
+                    .filter(|e| own.contains(e))
+                    .map(|&e| (e, side, f)),
+            );
+        }
+        for (e, side, f) in on {
+            if let Some(face) = ops.of(side).face(f) {
+                standing::restate(&mut self.draft, e, face.surface(), zone, budget, stop)?;
             }
         }
         Ok(())
@@ -2794,7 +3049,7 @@ impl Build<'_> {
                 }
             }
         }
-        let written: Vec<(Vec<LoopRecord>, bool)> = if cuts.is_empty() && pinches.is_empty() {
+        let mut written: Vec<(Vec<LoopRecord>, bool)> = if cuts.is_empty() && pinches.is_empty() {
             let lr = if shared {
                 let seq: Vec<Vec<(EdgeId, Sense)>> = loops
                     .iter()
@@ -2814,6 +3069,8 @@ impl Build<'_> {
                     )
                     .map_err(|e| self.on_rim(e, side, f, rec, &cuts))?;
                 certified(&fitted, operand, f)?;
+                let uses = lr.iter().flat_map(|l| &l.uses);
+                self.record_left(uses, &fitted, view.surface(), budget, stop)?;
                 lr
             } else {
                 loops
@@ -2865,6 +3122,14 @@ impl Build<'_> {
             )
             .map_err(|e| self.on_rim(e, side, f, rec, &cuts))?
         };
+        // A boundary piece owes what its use did, on any surface: only on a net or a procedural
+        // face is that use's record given to the writer above (row PF8524).
+        let was: Vec<_> = (loops.iter().flatten())
+            .filter_map(|(p, s, u)| Some((p.edge, *s, u.bound.clone()?)))
+            .collect();
+        for (made, _) in &mut written {
+            carry_debts(&was, made);
+        }
         let surface = view.surface().clone();
         let mut ids = Vec::with_capacity(written.len());
         for (lr, keeps) in written {
@@ -3022,6 +3287,8 @@ impl Build<'_> {
                 d.fitted_loops_alone(surface, &seqs, given, doc, proofs, budget, stop)
             })?;
         certified(&fitted, operand, f)?;
+        let uses = alone.iter().flat_map(|l| &l.record().uses);
+        self.record_left(uses, &fitted, surface, budget, stop)?;
         // Each cycle alone as a face: whether it runs counter-clockwise (a piece) or
         // clockwise (a hole), proved by the certified signed area (EC2: a sampled polygon's
         // area turns where a chord's sag outweighs a thin loop's area), and the point test
@@ -4037,6 +4304,144 @@ fn record_gap(draft: &mut Draft, edge: EdgeId, mm: f64) -> Result<(), BooleanErr
     Ok(())
 }
 
+/// What a gap search that ended before its aim says of `edge`: the bracket it `reached` where
+/// floating point ended it, a sound one that no more work narrows.
+///
+/// # Errors
+///
+/// The budget's exhaustion, a stop's cancel, and the search's own fault as
+/// [`BooleanDefect::EdgeGap`]: none of them is a measurement.
+const fn reached_by(edge: EdgeId, reached: Bracket, why: Short) -> Result<Bracket, BooleanError> {
+    match why {
+        Short::Precision => Ok(reached),
+        Short::Exhausted(e) => Err(BooleanError::of_budget(e)),
+        Short::Stopped => Err(BooleanError::Cancelled),
+        Short::Defect(cause) => Err(BooleanError::Defect(BooleanDefect::EdgeGap { edge, cause })),
+        _ => Err(BooleanError::Defect(BooleanDefect::EdgeGap {
+            edge,
+            cause: "the search ended for a reason of another query",
+        })),
+    }
+}
+
+/// An edge a fitting writer left farther off a face than the edge's reach says ([`left_off`]).
+pub(crate) struct LeftOff {
+    edge: EdgeId,
+    /// A bound on how far off it stands (mm).
+    mm: f64,
+    /// Whether the gap is the reach itself as far as the search can tell, `mm` its upper end at
+    /// the search's own resolution; else it is proved past the reach.
+    held: bool,
+}
+
+/// The edges of the `uses` just written on `surface` that are not proved within their reach
+/// (their accuracy, at least the `zone`) of it, each with what it should record. The exact
+/// writer hands an edge off the surface to the fitting one where its own rounded reading is
+/// within that reach, so a gap a rounding past it is stated on the use alone, and the Full check
+/// finds the edge off its face (PF8515: a wall's rim left 1.0000000000011e-5 off the leaning wall
+/// it runs along, read 9.999999999843e-6). A use whose bound is within the reach says the edge
+/// is; of the others, those on a plane and those on the curve's exact projection (`fitted` with
+/// no fits, its bound the gap itself) are asked.
+///
+/// A gap told from the reach is stated as the loops writer states one ([`Build::write_loops`]):
+/// to its search's width, which the check's own search can confirm, or as the use's certified
+/// bound where that is less.
+///
+/// # Errors
+///
+/// A search ended by the budget, a stop or its own fault ([`reached_by`]).
+// perf: one certified curve-surface gap for each such use, whose bound is past the edge's reach.
+pub(crate) fn left_off<'u>(
+    draft: &Draft,
+    uses: impl IntoIterator<Item = &'u EdgeUse>,
+    fitted: &[FittedUse],
+    surface: &Surface,
+    zone: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Vec<LeftOff>, BooleanError> {
+    let mut left: Vec<LeftOff> = Vec::new();
+    for u in uses {
+        let Some(stated) = u.bound.as_deref() else {
+            continue;
+        };
+        let Some(g) = draft.edge(u.edge).map(scx_brep::Edge::geometry) else {
+            continue;
+        };
+        let EdgeShape::Curve { curve, interval } = &g.shape else {
+            continue;
+        };
+        let reach = crate::geom::recorded(g.accuracy.as_deref())
+            .map_or(zone, |a| a.length().mm().max(zone));
+        let bound = stated.acc.length().mm();
+        let projected = || fitted.iter().any(|f| f.edge == u.edge && f.fits == 0);
+        if bound <= reach
+            || !(matches!(surface, Surface::Plane(_)) || projected())
+            || left.iter().any(|l| l.edge == u.edge)
+        {
+            continue;
+        }
+        let scale = [interval.min(), interval.max()]
+            .map(|t| curve.point(t))
+            .iter()
+            .map(|p| p.x.abs().max(p.y.abs()).max(p.z.abs()))
+            .fold(0.0, f64::max);
+        // a short search asks the stop nowhere itself
+        stop.check()?;
+        let aim = Aim::finest(scale);
+        let gap = match curve_surface_gap(curve, interval, surface, aim, budget, stop) {
+            Ok(gap) => gap,
+            Err(GapError::Undecided { reached, why }) => reached_by(u.edge, reached, why)?,
+            Err(_) => continue,
+        };
+        let held = match gap.exceeds(reach) {
+            Some(false) => continue,
+            Some(true) => false,
+            None => true,
+        };
+        let upper = if held {
+            gap.upper()
+        } else {
+            gap.upper() + zone / 64.0
+        };
+        // the use's certified bound holds the gap too, also where the search has no upper end
+        let mm = if matches!(stated.basis, Basis::Certified(_)) {
+            upper.min(bound)
+        } else {
+            upper
+        };
+        if mm.is_finite() {
+            left.push(LeftOff {
+                edge: u.edge,
+                mm,
+                held,
+            });
+        }
+    }
+    Ok(left)
+}
+
+/// Records on each edge [`left_off`] finds how far it stands off `surface`, `Measured`, a debt the
+/// edge has kept. Every search ends before the first record is written.
+///
+/// # Errors
+///
+/// As [`left_off`], the draft unchanged.
+pub(crate) fn record_left_off<'u>(
+    draft: &mut Draft,
+    uses: impl IntoIterator<Item = &'u EdgeUse>,
+    fitted: &[FittedUse],
+    surface: &Surface,
+    zone: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<(), BooleanError> {
+    for l in left_off(draft, uses, fitted, surface, zone, budget, stop)? {
+        record_gap(draft, l.edge, l.mm)?;
+    }
+    Ok(())
+}
+
 /// The largest gap the end vertices of the draft's `edges` record. A merged point's gap is
 /// how far its places stand from its vertex, so a piece of the draft between merged points
 /// lies on a face within the coincidence plus that gap, as stage 4 reads such a piece
@@ -4819,6 +5224,9 @@ mod paired;
 mod pole_pass;
 
 #[cfg(test)]
+mod left_off_tests;
+
+#[cfg(test)]
 mod lens_tests;
 
 #[cfg(test)]
@@ -4922,6 +5330,7 @@ mod planes_shift_tests {
 
     use super::*;
     use scx_num::fmath;
+    use scx_num::frame::Frame;
 
     /// Row PF8316: two planes, each up to its own bound from the face it stands for, move their line
     /// to the far corner of the parallelogram the two strips share; parallel ones have none.
@@ -4982,14 +5391,216 @@ mod planes_shift_tests {
     fn a_crossing_with_no_bound_proved_states_none_and_owes_it() {
         let on = |d: f64| CurveBound::ToSurfaces(Length::from_mm(d)).cert(Reads::NONE);
         let had = || Some(stated_record(on(1e-6)).unwrap());
-        let owes = crossing_within(had(), Err(Owed::NetGap)).unwrap();
+        let owes = crossing_within(had(), Shift::Unknown).unwrap();
         assert_eq!(owes.basis, Basis::Sampled { owed: Owed::NetGap });
         assert_eq!(owes.stated(), None);
         let acc = Accuracy::new(Length::from_mm(2e-6)).unwrap();
         assert_eq!(
-            crossing_within(had(), Ok(acc)),
+            crossing_within(had(), Shift::Within(acc)),
             Some(stated_record(on(2e-6)).unwrap())
         );
+        // one that speaks of the forms' crossing says no less of the faces'
+        let to = |d: f64| CurveBound::ToIntersection(Length::from_mm(d)).cert(Reads::NONE);
+        assert_eq!(
+            crossing_within(Some(stated_record(to(1e-7)).unwrap()), Shift::Within(acc)),
+            Some(stated_record(to(2e-6)).unwrap())
+        );
+        // the distance from each face kept: no certificate, and the crossing's owed
+        let kept = crossing_within(had(), Shift::EachFace).unwrap();
+        assert_eq!(kept.basis, owes.basis);
+        assert_eq!(kept.stated(), had().unwrap().stated());
+    }
+
+    /// Row PF8483: a plane `deep` from the axis of a cylinder of radius 5 cuts it in a line. The
+    /// cylinder grown and the plane moved, each by up to its own bound, cut in a line no farther
+    /// from it than the shift, and nearly that far. A plane that all but touches has no bound, nor
+    /// have two equal cylinders whose axes cross, where their ellipses meet.
+    #[test]
+    fn a_plane_and_a_cylinders_bounds_move_their_line_no_farther_than_the_shift() {
+        let frame = |z: Vec3, x: Vec3| Frame::new(Point3::ORIGIN, z, x).unwrap();
+        let tube = |z: Vec3, x: Vec3| {
+            let r = Length::from_mm(5.0);
+            Surface::from(scx_surface::Cylinder::new(frame(z, x), r, Sense::Forward).unwrap())
+        };
+        let up = tube(Vec3::Z, Vec3::X);
+        let over = Extent1d::new(-3.0, 4.0).unwrap();
+        let line = |deep: f64| {
+            let y = (25.0 - deep * deep).sqrt();
+            Curve::Line(scx_curve::Line::new(Point3::new(deep, y, 0.0), Vec3::Z).unwrap())
+        };
+        let wall = |deep: f64| {
+            let at = Frame::new(Point3::new(deep, 0.0, 0.0), Vec3::X, Vec3::Y).unwrap();
+            Surface::from(scx_surface::Plane::new(at))
+        };
+        for deep in [0.0_f64, 3.0, 4.9, 4.999] {
+            for [a, b] in [[4e-6, 3e-6], [0.0, 5e-6], [5e-6, 0.0]] {
+                let got = forms_shift([&up, &wall(deep)], &line(deep), over, [a, b]).unwrap();
+                let far = [[a, b], [a, -b], [-a, b], [-a, -b]]
+                    .map(|[a, b]| {
+                        let y = ((5.0 + a) * (5.0 + a) - (deep + b) * (deep + b)).sqrt();
+                        fmath::hypot(y - (25.0 - deep * deep).sqrt(), b)
+                    })
+                    .into_iter()
+                    .fold(0.0, f64::max);
+                assert!(
+                    far <= got && got < 1.3 * far,
+                    "{deep} {a} {b}: {got} for {far}"
+                );
+            }
+        }
+        // bounds that turn the cylinder's normal within the reach by more than the piece is long
+        for (deep, [a, b]) in [(0.0_f64, [0.02, 0.015]), (3.0, [0.02, 0.015])] {
+            let short = Extent1d::new(0.0, 1e-3).unwrap();
+            let got = forms_shift([&up, &wall(deep)], &line(deep), short, [a, b]).unwrap();
+            let y = ((5.0 - a) * (5.0 - a) - (deep + b) * (deep + b)).sqrt();
+            let far = fmath::hypot(y - (25.0 - deep * deep).sqrt(), b);
+            assert!(far <= got && got < 1.3 * far, "{deep}: {got} for {far}");
+        }
+        // a bound whose square is under the doubles
+        let g = [1e-200, 0.0];
+        let tiny = crossing_moved([&up, &wall(3.0)], &line(3.0), Ivl::new(0.0, 1.0), 0.0, g);
+        assert!(
+            tiny.is_some_and(|d| (1.25e-200..1.3e-200).contains(&d)),
+            "{tiny:?}"
+        );
+        // A cone whose heights run against its frame's axis, `r = 5 - z`, met at a slant: normals
+        // `(1, 0, 1)` and `(1, 0, 0.2)`, the plane alone off by `g`. Along the cone `dx = -dz`, and
+        // `|dx + 0.2 dz| = sqrt(1.04) g`. The other way round, `r = 5 + z`, it is met steeper.
+        let slant = {
+            let normal = Vec3::new(1.0, 0.0, 0.2);
+            let at = Frame::new(Point3::new(5.0, 0.0, 0.0), normal, Vec3::Y).unwrap();
+            Surface::from(scx_surface::Plane::new(at))
+        };
+        let quarter = core::f64::consts::FRAC_PI_4;
+        let cone = |half_angle: f64, sense: Sense| {
+            let (at, r) = (frame(Vec3::Z, Vec3::X), Length::from_mm(5.0));
+            Surface::from(scx_surface::Cone::new(at, r, half_angle, sense).unwrap())
+        };
+        let across = scx_curve::Line::new(Point3::new(5.0, 0.0, 0.0), Vec3::Y).unwrap();
+        let (across, short) = (Curve::Line(across), Extent1d::new(-1e-6, 1e-6).unwrap());
+        let g = 1e-6;
+        for (cones, by) in [
+            (
+                [(quarter, Sense::Reversed), (-quarter, Sense::Forward)],
+                0.8,
+            ),
+            (
+                [(quarter, Sense::Forward), (-quarter, Sense::Reversed)],
+                1.2,
+            ),
+        ] {
+            let far = 2.08_f64.sqrt() * g / by;
+            let got = cones.map(|(half_angle, sense)| {
+                let cone = cone(half_angle, sense);
+                [
+                    forms_shift([&cone, &slant], &across, short, [0.0, g]).unwrap(),
+                    forms_shift([&slant, &cone], &across, short, [g, 0.0]).unwrap(),
+                ]
+            });
+            for got in got.into_iter().flatten() {
+                assert!(far <= got && got < 1.12 * far, "{by}: {got:e} for {far:e}");
+            }
+        }
+        let near = 5.0 - 1e-6;
+        assert_eq!(
+            forms_shift([&up, &wall(near)], &line(near), over, [4e-6, 3e-6]),
+            None
+        );
+        // the ellipse of two equal cylinders about z and about x, in the plane x = z
+        let across = tube(Vec3::X, Vec3::Y);
+        let slant = Vec3::new(0.5_f64.sqrt(), 0.0, 0.5_f64.sqrt());
+        let [long, short] = [50.0_f64.sqrt(), 5.0].map(Length::from_mm);
+        let normal = slant.cross(Vec3::Y);
+        let ellipse = scx_curve::Ellipse::new(frame(normal, slant), long, short, Sense::Forward);
+        let ellipse = Curve::Ellipse(ellipse.unwrap());
+        let half = Extent1d::new(0.0, core::f64::consts::PI).unwrap();
+        assert_eq!(
+            forms_shift([&up, &across], &ellipse, half, [4e-6, 3e-6]),
+            None
+        );
+    }
+}
+
+#[cfg(test)]
+mod gradients_tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::*;
+    use scx_num::fmath;
+
+    /// Row PF8483: over a box beside each kind of form, the way from the nearest point of the form
+    /// to a point of the box is in the box of gradients, one way or the other; and no box is read
+    /// where the distance has no gradient, or a cone's other nappe is as near.
+    #[test]
+    fn a_box_of_gradients_holds_the_way_from_the_form_at_each_of_its_points() {
+        let mm = Length::from_mm;
+        let at = Frame::new(
+            Point3::new(1.0, -2.0, 0.5),
+            Vec3::new(0.3, -0.4, 0.8),
+            Vec3::new(0.7, 0.2, 0.1),
+        )
+        .unwrap();
+        let out = Sense::Forward;
+        let forms = [
+            Surface::from(scx_surface::Plane::new(at)),
+            scx_surface::Cylinder::new(at, mm(5.0), out).unwrap().into(),
+            scx_surface::Sphere::new(at, mm(5.0), out).unwrap().into(),
+            scx_surface::Torus::new(at, mm(5.0), mm(2.0), out)
+                .unwrap()
+                .into(),
+            scx_surface::Torus::horn(at, mm(5.0), out).unwrap().into(),
+            scx_surface::Cone::new(at, mm(5.0), 0.4, out)
+                .unwrap()
+                .into(),
+            scx_surface::Cone::new(at, mm(5.0), 0.4, Sense::Reversed)
+                .unwrap()
+                .into(),
+            scx_surface::Cone::new(at, mm(5.0), -0.4, Sense::Reversed)
+                .unwrap()
+                .into(),
+            scx_surface::Cone::new(at, mm(5.0), -0.4, out)
+                .unwrap()
+                .into(),
+        ];
+        let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+        for s in &forms {
+            let c = s.point(Point2::new(0.2, 0.7));
+            for half in [1e-6, 0.05, 0.4] {
+                let x = c.map(|c| Ivl::new(c - half, c + half));
+                let held = gradients(s, x, half).unwrap_or_else(|| panic!("{half} {s:?}"));
+                for k in 0..125_i32 {
+                    let step = |k: i32| half * (0.5 * f64::from(k) - 0.99);
+                    let q = c + Vec3::new(step(k % 5), step(k / 5 % 5), step(k / 25));
+                    let foot = s.point(s.invert_along(q, None, &mut budget, &stop).unwrap());
+                    let way = q - foot;
+                    if way.length() < 1e-3 * half {
+                        continue;
+                    }
+                    // the foot and the point are rounded at the part's size
+                    let slack = 1e-14 / way.length();
+                    let way = way * (1.0 / way.length());
+                    let holds = |w: Vec3| {
+                        [(w.x, held.x), (w.y, held.y), (w.z, held.z)]
+                            .iter()
+                            .all(|(w, h)| h.lo - slack <= *w && *w <= h.hi + slack)
+                    };
+                    assert!(
+                        holds(way) || holds(-way),
+                        "{half} {s:?}: {way:?} in {held:?}"
+                    );
+                }
+            }
+            let whole = c.map(|c| Ivl::new(c - 20.0, c + 20.0));
+            assert_eq!(
+                gradients(s, whole, 0.0).is_some(),
+                matches!(s, Surface::Plane(_))
+            );
+        }
+        // beside a cone's apex the other nappe is as near
+        let cone = &forms[5];
+        let apex = at.origin() + at.z().as_vec() * (-5.0 / fmath::tan(0.4));
+        let beside = (apex + at.x().as_vec() * 1e-6).map(Ivl::from);
+        assert_eq!(gradients(cone, beside, 1e-5), None);
     }
 }
 

@@ -152,7 +152,7 @@ enum Pick {
 }
 
 /// A line edge's point and unit direction, within `tol`.
-fn line(body: &Brep, e: EdgeId, tol: f64) -> Option<(Point3, Vec3, f64)> {
+pub(crate) fn line(body: &Brep, e: EdgeId, tol: f64) -> Option<(Point3, Vec3, f64)> {
     let edge = body.edge(e)?;
     let EdgeShape::Curve { curve, interval } = edge.shape() else {
         return None;
@@ -164,7 +164,7 @@ fn line(body: &Brep, e: EdgeId, tol: f64) -> Option<(Point3, Vec3, f64)> {
 }
 
 /// The two faces of `e`, `None` unless it has exactly two distinct ones.
-fn two_faces(body: &Brep, e: EdgeId) -> Option<[FaceId; 2]> {
+pub(crate) fn two_faces(body: &Brep, e: EdgeId) -> Option<[FaceId; 2]> {
     let fins: Vec<FaceId> = body.edge(e)?.fins().map(|f| f.face).collect();
     match fins.as_slice() {
         [a, b] if a != b => Some([*a, *b]),
@@ -380,7 +380,7 @@ fn flat_at(
         ends,
         (tol, zone, reach),
     )?;
-    if sliver.met(body, [flat, sa, sb, caps[0], caps[1]])? {
+    if sliver.met(body, &[flat, sa, sb, caps[0], caps[1]])? {
         return None;
     }
     // a curved end face that collapses to a point over the corner (a sphere's pole or a
@@ -414,6 +414,7 @@ fn flat_at(
         // exact: the sliver between the flat and the corner is inside what the blend
         // takes, so the volume stands nowhere off the exact one
         bound: 0.0,
+        owed: None,
     };
     let (edges, sides, size, section, smaller) = match blend {
         Corner::Round { r1, r2 } if r2 > r1 + tol => (
@@ -801,12 +802,16 @@ enum Corner {
 /// The sliver between a narrow flat and its virtual corner (row `PF4058`): the prism over the
 /// triangle of the flat's two asked edges' lines and the corner line, between the end planes
 /// (each an end face's plane, or the plane square to the edges through the flat's farthest
-/// point that way where the end face is curved), as half-spaces `n . x <= h`.
-struct Sliver {
-    /// The half-spaces: `A`'s and `B`'s planes, the flat's (outside it), the two ends'.
-    sides: [(Vec3, f64); 5],
-    /// Its six corners: the asked edges' and the corner's lines at each end plane.
-    corners: [[Point3; 3]; 2],
+/// point that way where the end face is curved), as half-spaces `n . x <= h`. Also the space
+/// between a corner face and the sharp corner of its three sides (row `PF8547`,
+/// [`crate::corner_face`]).
+pub(crate) struct Sliver {
+    /// The half-spaces: `A`'s and `B`'s planes, the flat's (outside it), the two ends'; a
+    /// corner's three sides and the plane of the face's vertices (outside it).
+    sides: Vec<(Vec3, f64)>,
+    /// Its corners: the asked edges' and the corner's lines at each end plane; a corner's
+    /// vertex and its face's.
+    corners: Vec<Point3>,
     /// Its own frame, from the body alone: the corner `K`, `z` along the edges, `x` the
     /// flat's outward normal. A face read by its box is boxed in it, so the read does not
     /// depend on where the part stands in the world.
@@ -906,20 +911,49 @@ impl Sliver {
         }
         let face = |n: Vec3, p: Point3| (n, n.dot(p - Point3::ORIGIN));
         Some(Self {
-            sides: [
+            sides: vec![
                 face(n_a, q1),
                 face(n_b, q2),
                 face(-n_f, q1),
                 planes[0],
                 planes[1],
             ],
-            corners,
+            corners: corners.into_iter().flatten().collect(),
             frame,
             local,
             zone,
             tol,
             reach,
             span,
+        })
+    }
+
+    /// The space between the sharp corner `k` of three planes of outward normals `n` and the
+    /// plane through `at`, a point on each of its edges (row `PF8547`); `None` where the three
+    /// points lie on one line.
+    pub(crate) fn of_corner(
+        k: Point3,
+        n: [Vec3; 3],
+        at: [Point3; 3],
+        (tol, zone, reach): (f64, f64, f64),
+    ) -> Option<Self> {
+        let [p, q, r] = at;
+        let up = (q - p).cross(r - p);
+        let size = up.length();
+        (size > 0.0).then_some(())?;
+        // out of the space is away from the corner
+        let up = if up.dot(k - p) > 0.0 { -up } else { up } / size;
+        let frame = Frame::new(k, up, q - p)?;
+        let face = |n: Vec3, p: Point3| (n, n.dot(p - Point3::ORIGIN));
+        Some(Self {
+            sides: vec![face(n[0], k), face(n[1], k), face(n[2], k), face(up, p)],
+            corners: vec![k, p, q, r],
+            frame,
+            local: frame.to_affine().inverse()?,
+            zone,
+            tol,
+            reach,
+            span: (0.0, 0.0),
         })
     }
 
@@ -936,7 +970,7 @@ impl Sliver {
     /// [`Self::reach`] (Sutherland-Hodgman: one half-space at a time keeps a polygon's sense).
     fn clipped_area(&self, pts: &[Point3], n: Vec3) -> f64 {
         let mut poly = pts.to_vec();
-        for (m, h) in self.sides {
+        for &(m, h) in &self.sides {
             let d = |p: Point3| m.dot(p - Point3::ORIGIN) - (h - self.reach);
             let mut next = Vec::with_capacity(poly.len() + 1);
             for (i, &p) in poly.iter().enumerate() {
@@ -972,20 +1006,17 @@ impl Sliver {
     /// sliver's by more than four zones along every axis (the deletion's own box gate), and
     /// that no side of the sliver shrunk by the reach and the zone keeps out, is taken as
     /// meeting it. Neither read depends on the world frame.
-    fn met(&self, body: &Brep, skip: [FaceId; 5]) -> Option<bool> {
+    pub(crate) fn met(&self, body: &Brep, skip: &[FaceId]) -> Option<bool> {
         let (tol, zone) = (self.tol, self.zone);
-        let world = Extent3d::hull(self.corners.iter().flatten().copied())?;
-        let own = Extent3d::hull(
-            self.corners
-                .iter()
-                .flatten()
-                .map(|p| self.frame.to_local(*p)),
-        )?;
+        let world = Extent3d::hull(self.corners.iter().copied())?;
+        let own = Extent3d::hull(self.corners.iter().map(|p| self.frame.to_local(*p)))?;
         // the sides in the sliver's frame: n . x <= h is n' . x' <= h - n . o
         let o = self.frame.origin() - Point3::ORIGIN;
-        let sides = self
+        let sides: Vec<(Vec3, f64)> = self
             .sides
-            .map(|(n, h)| (self.frame.dir_to_local(n), h - n.dot(o)));
+            .iter()
+            .map(|&(n, h)| (self.frame.dir_to_local(n), h - n.dot(o)))
+            .collect();
         for face in body.faces() {
             if skip.contains(&face.id()) {
                 continue;
@@ -1024,11 +1055,7 @@ impl Sliver {
                 if let Surface::Plane(plane) = face.surface() {
                     let n = Vec3::from(plane.frame().z());
                     let h = n.dot(plane.frame().origin() - Point3::ORIGIN);
-                    let d = self
-                        .corners
-                        .iter()
-                        .flatten()
-                        .map(|c| n.dot(*c - Point3::ORIGIN) - h);
+                    let d = self.corners.iter().map(|c| n.dot(*c - Point3::ORIGIN) - h);
                     let (lo, hi) = d.fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), x| {
                         (lo.min(x), hi.max(x))
                     });

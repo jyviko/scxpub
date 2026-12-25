@@ -13,7 +13,7 @@ point drilled
   expect match
 
 point drilled_shell
-  note Measured failure: scx refuses the closed shell with the bores (stage 6). The volume is not derived.
+  note The closed shell with the bores (stage 6): two bores grown by the wall take the middle pads' columns of the void. Derived volume 22311.894; the pin refuses.
   row PF7693
   mode sample
   param drilled yes
@@ -22,8 +22,7 @@ point drilled_shell
   param rounds no
   param wall 1.2
   pin {"area":null,"kind":"pin","name":"OffsetRefused","node":31,"outcome":"OffsetRefused","rank":0,"volume":null}
-  expect known
-  scx {"area":null,"kind":"unsupported","name":"offset_unsupported_topology_change","node":31,"outcome":"offset_unsupported_topology_change","rank":0,"volume":null}
+  expect ahead
 
 point pads_shell_rounds
   note Stages 6 and 7 without the bores: shelled closed, then the top outline rounded 0.5. Derived volume 20723.330.

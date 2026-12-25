@@ -42,7 +42,7 @@ use scx_surface::{
     intersect_curve_ranged, read_as,
 };
 
-use crate::ball_ring::{Ring, on_edge, seam_dip};
+use crate::ball_ring::{Ring, SeamAtPlane, on_edge, seam_at_plane, seam_ball, seam_dip};
 use crate::error::{BooleanDefect, BooleanError, BooleanUnsupported, NurbsSite};
 use crate::geom::{EdgeFoot, Operands, Side, edge_foot, face_foot, recorded, surface_foot};
 use crate::given::{Given, Lies, Rail, Rails, false_fact, of_edge_face};
@@ -4334,6 +4334,103 @@ fn ef(
     }
 }
 
+/// [`seam_ball`] for a net: the ball the one face on both sides of `ed` is proved to be, and how
+/// far off it the net may be, in mm. `None` where the operation does not promote (row `PF6194`):
+/// the general intersector's answer stands.
+// perf: the net is read here again, not from the operation's readings, once per touch.
+fn net_ball(
+    ops: Operands<'_>,
+    side: Side,
+    ed: Edge<'_>,
+    promotes: bool,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<(Sphere, f64)>, BooleanError> {
+    let mut own = ed.fins().map(|fin| fin.face);
+    let (Some(f), Some(g), None) = (own.next(), own.next(), own.next()) else {
+        return Ok(None);
+    };
+    match ops.of(side).face(f) {
+        Some(face) if f == g => Readings::promoting(promotes).ball(ops, side, face, budget, stop),
+        _ => Ok(None),
+    }
+}
+
+/// The spindle torus a face on `s` over `over` is recorded on.
+fn spindle_torus(s: &Surface, over: &Extent2d) -> Option<scx_surface::SpindleTorus> {
+    match s {
+        Surface::Procedural(p) => match p.definition() {
+            scx_surface::Definition::Revolution(r) => r.spindle_torus(over),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// Where the edge `ed` of `body`, an arc `interval` of `curve` on a face recorded on a spindle
+/// torus, crosses the torus part the face `other` is recorded on
+/// ([`scx_ssi::general::SpindlePair::meridian_crossings`]); `None` where that does not decide it.
+fn meridian_crossings(
+    body: &Brep,
+    ed: Edge<'_>,
+    (curve, interval): (&Curve, &Extent1d),
+    other: Face<'_>,
+    over: &Extent2d,
+    reach: f64,
+) -> Option<Vec<f64>> {
+    let to = spindle_torus(other.surface(), over)?;
+    ed.fins().find_map(|fin| {
+        let own = body.face(fin.face)?;
+        let on = spindle_torus(own.surface(), &own.uv_box()?)?;
+        scx_ssi::general::SpindlePair::new([on, to])?.meridian_crossings(curve, *interval, reach)
+    })
+}
+
+/// The crossings of `curve` at the parameters `at` that lie on `surface` over `over`, within
+/// `reach` of its extent.
+fn crossings_on(
+    curve: &Curve,
+    at: &[f64],
+    surface: &Surface,
+    over: &Extent2d,
+    reach: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Vec<CurveSurfaceHit>, SurfaceError> {
+    let mut hits = Vec::with_capacity(at.len());
+    for &t in at {
+        let point = curve.point(t);
+        let foot = surface
+            .invert(point, None, Some(over), budget, stop)?
+            .into_foot()
+            .at;
+        // The foot in the extent's own turn: the extent may lie a turn on from the surface's, or
+        // end at the seam on the other side of it. Held in the extent, its place decides.
+        let turn = surface.domain().u.period();
+        let turns = turn.map(|p| lifts(p, over.x_interval(), 0.5 * p, foot.x).collect());
+        let near = |uv: &Point2| surface.point(*uv).distance(point) <= reach;
+        let on = turns
+            .unwrap_or_else(|| vec![foot.x])
+            .into_iter()
+            .map(|x| {
+                Point2::new(
+                    x.clamp(over.x_min(), over.x_max()),
+                    foot.y.clamp(over.y_min(), over.y_max()),
+                )
+            })
+            .find(near);
+        if let Some(uv) = on {
+            hits.push(CurveSurfaceHit::Point {
+                t,
+                uv,
+                point,
+                contact: HitContact::Crossing,
+            });
+        }
+    }
+    Ok(hits)
+}
+
 /// The contacts and spans of an edge of `side` against a face of the other: where a fact
 /// covers the pair, read through [`curve_on_surface`] (the same hits; a stated fact the
 /// edge leaves is refused).
@@ -4413,6 +4510,7 @@ fn on_face(
         (s, g, uv_box)
     };
     let is_read = reading.is_some();
+    let promotes = sampling.promotes;
     let res = Resolution::new(Length::from_mm(reach + gap)).unwrap_or_else(|| ops.a.resolution());
     let on_surface = |x| of_edge_face(x, side, e, curve, f);
     let own = || own_edge(ops.of(fside), parts, curve, interval, reach);
@@ -4421,11 +4519,29 @@ fn on_face(
     // it by its line intersector), so no sampled arm. A NURBS curve that is straight, and a
     // curve decided before the check is reached, is still marked: over-marking is safe.
     let nurbs = matches!(&*surface, Surface::Nurbs(_)) && !matches!(curve, Curve::Line(_));
+    // Along a meridian of one spindle torus, a face on another is read by the difference of the two
+    // tori's forms (row PF8449): the form proves every crossing, or leaves the pair to the search
+    // below. The search gives a seam that dips into the other spindle by less than the coincidence as
+    // one touch, and the section, which crosses the seam on either side of it, then goes over it uncut.
+    let by_form = if given.edge(side, e, f).is_none() {
+        meridian_crossings(ops.of(side), ed, (curve, interval), fc, &uv_box, reach)
+    } else {
+        None
+    };
+    let by_form = match by_form {
+        // `surface` may be the face's net, which stands up to `gap` off it: the search counts it too.
+        Some(at) => Some(
+            crossings_on(curve, &at, &surface, &over, reach + gap, budget, stop)
+                .map_err(on_surface)?,
+        ),
+        None => None,
+    };
     let mut read = |uv_box: &Extent2d,
                     budget: &mut Budget|
      -> Result<(Vec<CurveSurfaceHit>, bool), BooleanError> {
         Ok(match given.edge(side, e, f) {
             None if let Some(t) = own() => (vec![CurveSurfaceHit::Overlap { t }], false),
+            None if let Some(hits) = &by_form => (hits.clone(), false),
             None => {
                 let proofs = sampling.proofs;
                 let d = proofs.fork_decision_when(
@@ -4503,29 +4619,57 @@ fn on_face(
     // PF6889: a seam of a ball crosses another ball where the two balls' one circle does, twice,
     // though it dips no deeper between than the reach (a lens exactly the resolution deep), where
     // the intersector gives the dip as one touch.
-    if let (Curve::Circle(c), Surface::Sphere(s)) = (curve, &*surface)
-        && let [CurveSurfaceHit::Point { t, .. }] = hits[..]
-        && let Some(dip) = seam_dip(
-            ops.of(side),
-            ed,
-            c,
-            s,
-            t,
-            (reach, ops.a.resolution().zone().mm()),
-        )
-    {
-        let slack = reach / c.radius().mm();
-        hits = dip
-            .into_iter()
-            .filter_map(|t| on_edge(t, *interval, slack))
-            .map(|t| {
-                let point = curve.point(t);
+    // PF8530: against a plane it meets the plane where the circle the plane cuts the ball in does,
+    // though the seam dips no deeper than the reach: a touch only where the two are that near.
+    // perf: one kind match per edge and face; the circle's closed form for a ball's seam with one
+    // touch on a plane, and the reading of its face where that is a net.
+    let zone = ops.a.resolution().zone().mm();
+    let met = match (curve, &*surface, &hits[..]) {
+        (Curve::Circle(c), Surface::Sphere(s), &[CurveSurfaceHit::Point { t, .. }]) => {
+            seam_dip(ops.of(side), ed, c, s, t, (reach, zone))
+                .map(|dip| (c, SeamAtPlane::Crosses(dip)))
+        }
+        (
+            Curve::Circle(c),
+            Surface::Plane(p),
+            &[
                 CurveSurfaceHit::Point {
                     t,
-                    uv: s.invert(point, Some(&over)).foot().at,
+                    contact: HitContact::Tangent,
+                    ..
+                },
+            ],
+        ) => match seam_ball(ops.of(side), ed) {
+            Some(k) => Some((*k, 0.0)),
+            None => net_ball(ops, side, ed, promotes, budget, stop)?,
+        }
+        .and_then(|(k, off)| seam_at_plane((&k, off), c, (p, gap), t, reach))
+        .map(|met| (c, met)),
+        _ => None,
+    };
+    if let Some((c, met)) = met {
+        let slack = reach / c.radius().mm();
+        let dip = match met {
+            SeamAtPlane::Crosses(dip) => Some(dip),
+            SeamAtPlane::Apart => None,
+        };
+        hits = dip
+            .into_iter()
+            .flatten()
+            .filter_map(|t| on_edge(t, *interval, slack))
+            .filter_map(|t| {
+                let point = curve.point(t);
+                let uv = match &*surface {
+                    Surface::Sphere(s) => s.invert(point, Some(&over)).foot().at,
+                    Surface::Plane(p) => p.invert(point, Some(&over)).foot().at,
+                    _ => return None,
+                };
+                Some(CurveSurfaceHit::Point {
+                    t,
+                    uv,
                     point,
-                    contact: scx_surface::Contact::Crossing,
-                }
+                    contact: HitContact::Crossing,
+                })
             })
             .collect();
     }

@@ -12,7 +12,7 @@ use scx_p21::Exchange;
 use scx_p21::exchange::{Instance, Param};
 use scx_p21::product::representation_params;
 
-use super::{Pmi, Read, Reader, ToleranceKind};
+use super::{Dimension, Pmi, Read, Reader, Tolerance};
 
 /// The name every PMI validation property carries.
 const PROPERTY: &str = "pmi validation property";
@@ -82,33 +82,46 @@ impl<I> Pmi<I> {
     /// Each count of `Count::WRITTEN` of these records.
     #[must_use]
     pub fn counts(&self) -> [(Count, u64); 7] {
-        use super::Measured::{Angle, Distance};
-        let n = |len: usize| u64::try_from(len).unwrap_or(u64::MAX);
-        let frames: usize = self.tolerances.iter().map(|t| t.frames().len()).sum();
-        let locations = self
-            .dimensions
-            .iter()
-            .filter(|d| matches!(d.measured, Distance { .. } | Angle { .. }))
-            .count();
-        // A datum's letters are written once, whether from a datum feature or from a size.
-        let datums =
-            self.datums.len() + self.dimensions.iter().filter(|d| d.datum.is_some()).count();
-        [
-            (
-                Count::Elements,
-                n(self.datums.len() + self.dimensions.len() + frames + self.targets.len()),
-            ),
-            (Count::Locations, n(locations)),
-            (Count::Sizes, n(self.dimensions.len() - locations)),
-            (Count::Tolerances, n(frames)),
-            (
-                Count::CompositeTolerances,
-                n(frames - self.tolerances.len()),
-            ),
-            (Count::Datums, n(datums)),
-            (Count::DatumTargets, n(self.targets.len())),
-        ]
+        let dimensions: Vec<_> = self.dimensions.iter().collect();
+        let tolerances: Vec<_> = self.tolerances.iter().collect();
+        of_records(
+            self.datums.len(),
+            &dimensions,
+            &tolerances,
+            self.targets.len(),
+        )
     }
+}
+
+/// Each count of `Count::WRITTEN` of these records, `features` of them datum features and
+/// `targets` datum targets.
+pub(crate) fn of_records<I>(
+    features: usize,
+    dimensions: &[&Dimension<I>],
+    tolerances: &[&Tolerance<I>],
+    targets: usize,
+) -> [(Count, u64); 7] {
+    use super::Measured::{Angle, Distance};
+    let n = |len: usize| u64::try_from(len).unwrap_or(u64::MAX);
+    let frames: usize = tolerances.iter().map(|t| t.frames().len()).sum();
+    let locations = dimensions
+        .iter()
+        .filter(|d| matches!(d.measured, Distance { .. } | Angle { .. }))
+        .count();
+    // A datum's letters are written once, whether from a datum feature or from a size.
+    let datums = features + dimensions.iter().filter(|d| d.datum.is_some()).count();
+    [
+        (
+            Count::Elements,
+            n(features + dimensions.len() + frames + targets),
+        ),
+        (Count::Locations, n(locations)),
+        (Count::Sizes, n(dimensions.len() - locations)),
+        (Count::Tolerances, n(frames)),
+        (Count::CompositeTolerances, n(frames - tolerances.len())),
+        (Count::Datums, n(datums)),
+        (Count::DatumTargets, n(targets)),
+    ]
 }
 
 /// One figure a file states for a part.
@@ -128,7 +141,7 @@ pub struct Stated {
 #[must_use]
 pub fn stated(ex: &Exchange) -> Vec<Stated> {
     let mut out = Vec::new();
-    for (_, link) in ex.instances() {
+    for (_, link) in ex.in_id_order().iter() {
         let Some(link) = link.record("PROPERTY_DEFINITION_REPRESENTATION") else {
             continue;
         };
@@ -219,7 +232,9 @@ pub fn check(ex: &Exchange, read: &Read) -> Vec<Mismatch> {
     let reader = Reader::new(ex);
     let mut skipped: BTreeMap<(u64, Count), u64> = BTreeMap::new();
     for s in &read.skipped {
-        let Some(e) = ex.get(s.entity) else { continue };
+        let Some(e) = reader.find(s.entity) else {
+            continue;
+        };
         let Some((shape, kinds)) = reader.kinds_and_shape(s.entity, e) else {
             continue;
         };
@@ -264,14 +279,16 @@ impl Reader<'_> {
         const SIZE: &[Count] = &[Count::Sizes];
         // A size on a datum feature is both.
         const SIZE_DATUM: &[Count] = &[Count::Sizes, Count::Datums, Count::DatumFeatures];
+        const LOCATION_DATUM: &[Count] = &[Count::Locations, Count::Datums, Count::DatumFeatures];
         let aspect_shape = |a: Option<u64>| a.and_then(|a| self.shape(a)).unwrap_or(0);
         let at = |p: &[Param], k: usize| p.get(k).and_then(Param::as_ref_id);
         if e.has("PLACED_DATUM_TARGET_FEATURE") || e.has("DATUM_TARGET") {
             Some((aspect_shape(Some(id)), &[Count::DatumTargets]))
         } else if e.name() == "GEOMETRIC_TOLERANCE_RELATIONSHIP" {
             // Only a composite one is counted; the part is the upper frame's.
-            let upper = self.composites.iter().find(|c| c.0 == id)?.1;
-            let gt = self.ex.get(upper)?;
+            let own = self.composites.binary_search_by_key(&id, |c| c.0).ok()?;
+            let upper = self.composites.get(own)?.1;
+            let gt = self.find(upper)?;
             let gt = gt
                 .record("GEOMETRIC_TOLERANCE")
                 .unwrap_or_else(|| gt.params());
@@ -280,19 +297,25 @@ impl Reader<'_> {
             Some((aspect_shape(Some(id)), DATUM))
         } else if e.has("DIMENSIONAL_SIZE_WITH_DATUM_FEATURE") {
             Some((aspect_shape(Some(id)), SIZE_DATUM))
-        } else if e.has("DIMENSIONAL_SIZE") {
+        } else if e.has("DIMENSIONAL_LOCATION_WITH_DATUM_FEATURE") {
+            // Simple: a complex one is the datum feature above, as it is read.
+            Some((aspect_shape(Some(id)), LOCATION_DATUM))
+        } else if e.has("DIMENSIONAL_SIZE")
+            || e.has("ANGULAR_SIZE")
+            || e.has("DIMENSIONAL_SIZE_WITH_PATH")
+            || e.has("EXTERNALLY_DEFINED_DIMENSION_DEFINITION")
+        {
             let p = e.record("DIMENSIONAL_SIZE").unwrap_or_else(|| e.params());
             Some((aspect_shape(at(p, 0)), SIZE))
         } else if e.has("DIMENSIONAL_LOCATION")
             || e.has("DIRECTED_DIMENSIONAL_LOCATION")
             || e.has("ANGULAR_LOCATION")
+            || e.has("DIMENSIONAL_LOCATION_WITH_PATH")
+            || e.has("DIMENSIONAL_LOCATION_WITH_NORMAL_CONSTRAINT")
         {
-            Some((aspect_shape(at(e.params(), 2)), &[Count::Locations]))
-        } else if e
-            .records()
-            .iter()
-            .any(|x| ToleranceKind::of(&x.name).is_some())
-        {
+            let p = super::losses::attributes(e, "SHAPE_ASPECT_RELATIONSHIP", 0);
+            Some((aspect_shape(at(p, 2)), &[Count::Locations]))
+        } else if super::losses::is_tolerance(e) {
             let gt = e
                 .record("GEOMETRIC_TOLERANCE")
                 .unwrap_or_else(|| e.params());

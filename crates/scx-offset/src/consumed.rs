@@ -48,7 +48,7 @@ use scx_surface::Surface;
 
 use crate::error::OffsetError;
 use crate::join::{Join, offset_body_by};
-use crate::shell::{Shelled, by_boolean};
+use crate::shell::{Outer, Shelled, by_boolean};
 use crate::thin::{net_hull, outward_plane};
 
 /// A face's plane: a point on it and its unit normal pointing away from the material.
@@ -305,6 +305,7 @@ fn clear_beyond(body: &Brep, inside: &BTreeSet<FaceId>, s: Side, tol: f64) -> bo
 pub(crate) fn shell_without_consumed(
     body: &Brep,
     opened: &BTreeSet<FaceId>,
+    outer: Outer<'_>,
     thickness: Length,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Done<Shelled>>, OffsetError> {
@@ -344,7 +345,7 @@ pub(crate) fn shell_without_consumed(
         Ok(o) => o,
         Err(e) => return kept(e),
     };
-    match by_boolean(body, &other, opened, thickness.mm(), before, cx) {
+    match by_boolean(outer, &other, thickness.mm(), before, cx) {
         Ok(done) => Ok(Some(done)),
         Err(e) => kept(e),
     }

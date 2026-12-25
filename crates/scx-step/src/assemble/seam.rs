@@ -1406,7 +1406,8 @@ impl Assembler<'_> {
     /// takes each `VERTEX_LOOP` at a pole into the loop there.
     pub(super) fn seams(&mut self, budget: &mut Budget, stop: &Stop) -> Result<()> {
         let mut work = Work { budget, stop };
-        self.read_neighbours(&mut work);
+        let bands = self.turn_band_rims(&mut work)?;
+        self.read_neighbours(bands);
         // A face split into bands ([`Self::split_bands`]) adds faces after the last: each is
         // seamed in turn.
         let mut fi = 0;
@@ -1453,6 +1454,14 @@ impl Assembler<'_> {
                 // The source's pcurves are in the surface's uv as given.
                 g.given.clear();
             }
+        }
+        if self.neighbours.open(fi)
+            && let Some(f) = self.faces.get(fi)
+        {
+            return Err(BuildError::Pending {
+                entity: f.entity,
+                waits: Waits::Seamless,
+            });
         }
         let Some(f) = self.faces.get(fi) else {
             return Ok(());
@@ -1541,20 +1550,21 @@ impl Assembler<'_> {
         if winding.len() > 2 && self.split_bands(fi, &lifted, &winding, &points, work) {
             return self.seam_face(fi, work);
         }
-        // A cone band with a rim the writer gave backwards: that rim turned.
-        if self.turn_cone_rim(fi, &lifted, &winding) {
+        // A band with a rim the writer gave backwards: that rim turned.
+        if self.turn_band_rim(fi, &lifted, &winding, work)? {
             return self.seam_face(fi, work);
         }
         let mut wound = false;
         let seam = match *winding.as_slice() {
-            [] if nat.is_empty() && points.is_empty() => {
-                return match &surface {
-                    Surface::Torus(t) if t.pole().is_none() => {
-                        self.whole_torus(fi, entity, &surface)
-                    }
-                    _ => Ok(()),
-                };
-            }
+            [] if nat.is_empty() && points.is_empty() => match &surface {
+                Surface::Torus(t) if t.pole().is_none() => {
+                    return self.whole_torus(fi, entity, &surface);
+                }
+                _ => match self.whole_spline(&surface, &ps, &mut points)? {
+                    None => return Ok(()),
+                    seam => seam,
+                },
+            },
             [] if points.is_empty() => {
                 // A sphere face with a slit among its bounds: the slit, which lies on the face,
                 // says which side of the other loops the face is (the pin's
@@ -1591,7 +1601,7 @@ impl Assembler<'_> {
                 }
                 // A rim [`Self::read_neighbours`] could not turn for a slit beside it, now left
                 // out.
-                if self.rim_contradicted(fi) == Some(true) {
+                if self.rim_contradicted(fi) == Some(outside::Rim::Wrong) {
                     self.turn_rim(fi);
                     return self.seam_face(fi, work);
                 }
@@ -1610,6 +1620,17 @@ impl Assembler<'_> {
             }
             [] if nat.is_empty() && matches!(surface, Surface::Sphere(_)) => {
                 self.whole_meridian(&surface, &mut points, 0.0)?
+            }
+            // So is a spline closed round u with a pole at either end, as some writers leave an
+            // ellipsoid (the pin's `whole_spline`): its seam its first column.
+            [] if nat.is_empty()
+                && matches!(surface, Surface::Nurbs(_))
+                && self.at_poles(&points, &ps) =>
+            {
+                match self.whole_spline(&surface, &ps, &mut points)? {
+                    None => return wait(Waits::VertexLoop),
+                    seam => seam,
+                }
             }
             // A sphere less holes that all miss its seam, as OpenCASCADE writes a ball with
             // holes: a `VERTEX_LOOP` at a pole and one loop per rim, none winding round the
@@ -2018,6 +2039,25 @@ impl Assembler<'_> {
             interval,
             owed: None,
         }))
+    }
+
+    /// A NURBS surface closed round `u` alone with a pole at each end of `v` (its `ps`), whole:
+    /// its first column from the one to the other ([`Self::whole_meridian`]). `None` for any
+    /// other surface, and where the two poles are one point within the allowance, which bounds
+    /// nothing.
+    fn whole_spline(
+        &mut self,
+        surface: &Surface,
+        ps: &[Pole],
+        points: &mut Vec<VertexId>,
+    ) -> Result<Option<Seam>> {
+        let (Surface::Nurbs(n), [south, north]) = (surface, ps) else {
+            return Ok(None);
+        };
+        if (south.point - north.point).length() <= self.allowance() {
+            return Ok(None);
+        }
+        self.whole_meridian(surface, points, n.knot_vector(ParamAxis::U).ends().0)
     }
 
     /// One loop winding once round a sphere's, a cone's or a closed NURBS surface's axis: a

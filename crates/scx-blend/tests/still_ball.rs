@@ -778,10 +778,23 @@ fn the_still_ball_clears_a_smaller_round_at_the_other_end() {
 /// less what the ball leaves outside it, run on along the arc to the end curve's end, good to 1e-3.
 #[test]
 fn a_ball_just_under_the_first_round_leaves_a_proved_solid() {
+    leaves_a_proved_solid(&[(1.85, 1592.4975), (1.9, 1592.1976), (1.95, 1591.8930)]);
+}
+
+/// Row `PF8113`: the same with 3 to 1 hundredths left between the radii. The integral is on 640 by
+/// 640 columns, within 7e-4 of its value on 400 by 400.
+#[test]
+fn a_ball_a_hundredth_under_the_first_round_leaves_a_proved_solid() {
+    leaves_a_proved_solid(&[(1.97, 1591.7699), (1.98, 1591.7077), (1.99, 1591.6454)]);
+}
+
+/// Rounds the end curve and the upright of the hollow wall whose front edge is rounded 2 at each
+/// radius of `sizes`, and holds the solid to the volume beside it, to 2e-3.
+fn leaves_a_proved_solid(sizes: &[(f64, f64)]) {
     let (wall, first) = (Wall::Hollow, First::Front);
     let one = round(&wall.part(), &[wall.edge(first)], 2.0).unwrap();
     let [_, m, b] = chain(wall, first, 2.0);
-    for (r, want) in [(1.85, 1592.4975), (1.9, 1592.1976)] {
+    for &(r, want) in sizes {
         let got = round(&one, &[m, b], r).unwrap_or_else(|e| panic!("{r}: {e}"));
         crate::sc::b3::full_clean(&got, &format!("{r}"));
         assert_eq!(got.faces().count(), 11, "{r}");

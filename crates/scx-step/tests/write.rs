@@ -38,11 +38,15 @@ use scx_step::write::{
     BadColour, Body, BodyCause, Child, Colour, ContextUncertainty, FaceName, Material, Omitted,
     Part, WriteError, WriteOptions, Written, write, write_bodies,
 };
-use scx_step::{Import, Note, ReadOptions, Uncertainty, import, read};
+use scx_step::{Import, ImportReport, ImportWarning, Note, ReadOptions, Uncertainty, import, read};
 use scx_testkit::bodies::{Kind, loose};
 
+#[path = "write/everything.rs"]
+mod everything;
 #[path = "write/pmi.rs"]
 mod pmi;
+#[path = "x/same_file.rs"]
+mod same_file;
 
 type V = [f64; 3];
 
@@ -110,7 +114,15 @@ fn written(body: &Brep, name: &str) -> Written {
 fn read_back(text: &str) -> (Exchange, Import) {
     let ex = parse(text).unwrap().exchange;
     let imp = run(|cx| import(&ex, &ReadOptions::default(), cx)).unwrap();
+    assert_all_used(&imp.read.report);
     (ex, imp)
+}
+
+/// What the crate writes, one of its readers takes: no content is reported unused.
+fn assert_all_used(report: &ImportReport) {
+    let unused = |w: &&ImportWarning| matches!(w, ImportWarning::Unused { .. });
+    let unused: Vec<_> = report.warnings.iter().filter(unused).collect();
+    assert!(unused.is_empty(), "{unused:?}");
 }
 
 /// Writes `body`, reads it back, and checks what every round trip keeps: one body built, none
@@ -780,6 +792,105 @@ fn the_context_states_the_resolution_and_a_worse_entity_is_listed_by_its_entity(
     )
     .unwrap();
     assert_eq!(imp.bodies[0].context.uncertainty, Uncertainty::Stated(bad));
+}
+
+/// A 20 x 30 x 10 block whose upright edge at (20, 30) is cut by a plane, 5 mm along both sides at
+/// the bottom and so far at the top that the cut's edge there is `short` mm long; and its volume,
+/// the block less the cut's triangles over the height.
+fn block_with_a_short_edge(short: f64) -> (Brep, f64) {
+    let near = short * std::f64::consts::FRAC_1_SQRT_2;
+    let corners = [
+        [0.0, 0.0, 0.0],
+        [20.0, 0.0, 0.0],
+        [20.0, 25.0, 0.0],
+        [15.0, 30.0, 0.0],
+        [0.0, 30.0, 0.0],
+        [0.0, 0.0, 10.0],
+        [20.0, 0.0, 10.0],
+        [20.0, 30.0 - near, 10.0],
+        [20.0 - near, 30.0, 10.0],
+        [0.0, 30.0, 10.0],
+    ]
+    .map(|[x, y, z]| Point3::new(x, y, z));
+    let mut faces = vec![vec![4, 3, 2, 1, 0], vec![5, 6, 7, 8, 9]];
+    faces.extend((0..5).map(|k| {
+        let next = (k + 1) % 5;
+        vec![k, next, next + 5, k + 5]
+    }));
+    let body = scx_make::polyhedron(&corners, &faces, &mut PlainCx::new().cx(&doc()))
+        .unwrap()
+        .body;
+    let cut = 10.0 * (25.0 + 5.0 * near + near * near) / 6.0;
+    (body, 6000.0 - cut)
+}
+
+/// An edge longer than the resolution is an edge, whatever accuracy the file states: a block with
+/// one edge just above it, written with the default and with the loosest uncertainty, that one
+/// as the block is and with a vertex elsewhere recorded a hundred times worse, comes back with
+/// the edge, as long as it was, and every other.
+#[test]
+fn an_edge_just_above_the_resolution_is_there_after_reading() {
+    let zone = doc().resolution().zone().mm();
+    let bad = 100.0 * zone;
+    for over in [1.001, 1.1, 1.9] {
+        let short = over * zone;
+        let (body, volume) = block_with_a_short_edge(short);
+        // The vertex at the origin, away from the short edge.
+        let mut d = body.edit();
+        let far = body
+            .vertices()
+            .find(|v| (v.point() - Point3::new(0.0, 0.0, 0.0)).length() == 0.0)
+            .unwrap()
+            .id();
+        let rec = Recorded {
+            acc: Accuracy::new(mm(bad)).unwrap(),
+            basis: Basis::Certified(Cert {
+                claim: Claim::EndsAtVertex(EdgeEnd::Start),
+                bound: mm(bad),
+                method: Method::Interval,
+                reads: Reads::NONE,
+            }),
+        };
+        d.vertex_mut(far).unwrap().accuracy = Some(Arc::new(rec));
+        let (marked, _) = d.finish(&doc()).unwrap();
+        for (body, stating, stated) in [
+            (&body, ContextUncertainty::Resolution, zone),
+            (&body, ContextUncertainty::Loosest, zone),
+            (&marked, ContextUncertainty::Resolution, zone),
+            (&marked, ContextUncertainty::Loosest, bad),
+        ] {
+            let what = format!("{short} mm in a file stating {stated} mm");
+            let opts = WriteOptions::default().stating(stating);
+            let w = run(|cx| write_bodies("part", &[Body::new("Block", body)], &opts, cx)).unwrap();
+            assert_eq!(w.uncertainty, stated, "{what}");
+            let (_, imp) = read_back(&w.into_parts().0.text);
+            assert!(imp.unbuilt.is_empty(), "{what}: {:?}", imp.unbuilt);
+            assert_eq!(imp.built.len(), 1, "{what}");
+            let built = &imp.built[0];
+            assert_eq!(
+                imp.read.bodies[0].context.uncertainty,
+                Uncertainty::Stated(stated),
+                "{what}"
+            );
+            assert!(built.notes.is_empty(), "{what}: {:?}", built.notes);
+            let b = &built.body;
+            assert_eq!(
+                [b.faces().len(), b.edges().len(), b.vertices().len()],
+                [7, 15, 10],
+                "{what}"
+            );
+            let at = |v| b.vertex(v).unwrap().point();
+            let lengths: Vec<f64> = b
+                .edges()
+                .map(|e| e.ends().map(at))
+                .map(|[p, q]| (p - q).length())
+                .filter(|l| *l < 1.0)
+                .collect();
+            assert_eq!(lengths.len(), 1, "{what}: {lengths:?}");
+            assert!((lengths[0] - short).abs() <= 1e-13, "{what}: {lengths:?}");
+            close(measure(b).0, volume, 1e-12);
+        }
+    }
 }
 
 #[test]
@@ -1783,6 +1894,60 @@ fn colours_and_layers_round_trip_through_the_reader() {
     assert_eq!(body.name.as_deref(), Some("Signal"));
     assert_eq!(body.opacity, Some(0.25));
     assert!(!look.styles.contains_key(&sb), "B has no colour");
+    // ISO 10303-46: a side style's elements are the fill and a rendering, which alone takes the
+    // transparency, of the body's own colour.
+    let one = |name: &str| {
+        let mut of = ex.instances().filter(|(_, e)| e.name() == name);
+        let found = of.next().unwrap();
+        assert!(of.next().is_none(), "two {name}");
+        found
+    };
+    let (transparent, _) = one("SURFACE_STYLE_TRANSPARENT");
+    let (rendering, e) = one("SURFACE_STYLE_RENDERING_WITH_PROPERTIES");
+    assert_eq!(e.params()[0], Param::Enum("NORMAL_SHADING".into()));
+    let colour = ex.get(e.params()[1].as_ref_id().unwrap()).unwrap();
+    assert_eq!(colour.params()[0].as_str(), Some("Signal"));
+    assert_eq!(e.params()[2], Param::List(vec![Param::Ref(transparent)]));
+    let sides: Vec<&Param> = ex
+        .instances()
+        .filter(|(_, e)| e.name() == "SURFACE_SIDE_STYLE")
+        .flat_map(|(_, e)| e.params()[1].as_list().unwrap())
+        .collect();
+    assert_eq!(
+        sides.len(),
+        3,
+        "the red's fill and rendering, the green's fill"
+    );
+    assert!(sides.contains(&&Param::Ref(rendering)));
+    assert!(!sides.contains(&&Param::Ref(transparent)));
+    // A file of ours from before, its transparency an element of the side style itself, still
+    // gives the same look.
+    let text = w.clone().into_parts().0.text;
+    let (new, old) = (format!("#{rendering})"), format!("#{transparent})"));
+    assert_eq!(
+        text.matches(&new).count(),
+        1,
+        "the side style alone names it"
+    );
+    let before = text
+        .replace(&new, &old)
+        .lines()
+        .filter(|l| {
+            !l.starts_with(&format!("#{rendering}=")) && !l.starts_with(&format!("#{rendering} ="))
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    let before = parse(&before).unwrap().exchange;
+    assert!(
+        !before
+            .instances()
+            .any(|(_, e)| e.name() == "SURFACE_STYLE_RENDERING_WITH_PROPERTIES")
+    );
+    let was = &presentation(&before).styles[&sa];
+    assert_eq!(
+        (was.colour, was.name.as_deref(), was.opacity),
+        ([1.0, 0.0, 0.0], Some("Signal"), Some(0.25))
+    );
     let face = w.faces[0][0].iter().find(|f| f.0 == top).unwrap().1;
     let own = &look.styles[&face];
     assert_eq!(

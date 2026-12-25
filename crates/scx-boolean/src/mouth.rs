@@ -1132,7 +1132,7 @@ pub(crate) fn opened_piece(
                 .flat_map(scx_brep::Loop::uses)
                 .any(|u| edges.contains(&u.record().edge))
         })?;
-    let area = face.uv_box().map_or(f64::INFINITY, |b| {
+    let area = face.uv_cover().map_or(f64::INFINITY, |b| {
         crate::removed::area_over(face.surface(), b)
     });
     Some((pair, area))

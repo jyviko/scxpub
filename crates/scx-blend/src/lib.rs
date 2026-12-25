@@ -80,6 +80,7 @@
 mod apart;
 mod asked_rail;
 mod ball_crease;
+mod ball_seam;
 pub(crate) mod band_cut;
 mod blended_fans;
 mod capped_foot;
@@ -96,6 +97,7 @@ mod cone_flat;
 mod cone_join;
 mod cone_wall;
 mod corner;
+mod corner_face;
 mod crease;
 mod crease_end;
 mod crease_net;
@@ -157,6 +159,7 @@ mod outline;
 mod overflow;
 mod own_plane;
 mod own_splits;
+mod passed_strip;
 mod past_ends;
 mod past_opening;
 mod past_part;
@@ -211,6 +214,7 @@ mod turned_back;
 mod turns_passed;
 mod two_distance;
 mod unroll;
+mod used_up;
 mod vertex_chamfer;
 mod wedge;
 mod whole_rim;
@@ -226,8 +230,8 @@ pub use corner::curved::certify::CurvedFillWhy;
 pub use corner::{
     BlendOptions, ChamferCorner, CornerAt, CornerChoice, CornerError, CornerEvent, CornerRoute,
     CrossingMiss, EdgeOverflow, EdgeSetback, EdgeTurn, Fallback, LeastSetback, LeastSetbackError,
-    MixedChamfers, NamedFit, Order2Fill, SetBack, SetbackError, SetbackStyleWhy, SetbackWhy,
-    SweptRefusal, TakenWhole, TurnChoice, TurnKind, WallFoot, classify, least_setback,
+    MixedChamfers, MixedPatch, NamedFit, Order2Fill, SetBack, SetbackError, SetbackStyleWhy,
+    SetbackWhy, SweptRefusal, TakenWhole, TurnChoice, TurnKind, WallFoot, classify, least_setback,
     patch_sphere, setbacks, vertex_least_setback,
 };
 pub use crease::CreaseError;

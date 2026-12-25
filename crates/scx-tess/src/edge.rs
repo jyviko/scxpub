@@ -38,7 +38,9 @@
 //! equator's own triangles could never meet). A plane, cylinder or cone gives
 //! none: developable, its curvature across a segment is at most the curve's own along it
 //! (the triangle test there must use the developable bound). A sphere gives `1/r`, a torus
-//! `max(1/r, 1/(R − r))`.
+//! its tube's in a proved mesh: a hole narrower than the tube bends tighter round the axis, but
+//! the face bounds that apart ([`crate::curved::torus_line_length`]), and cuts a side it finds
+//! too long. A display takes the lesser of the tube's radius and the hole's.
 //!
 //! Every non-line edge has at least two segments and a closed one at least three, so no face
 //! closes into a sliver: but an open edge with no point found apart from both its vertices by
@@ -64,7 +66,7 @@ use scx_nurbs::piece_bounds::BezierPiece;
 use scx_nurbs::{Approach, NurbsCurve};
 use scx_surface::{CurveKind, Surface, SurfaceKind};
 
-use crate::curved::Rules;
+use crate::curved::{Rules, tighter_round_axis};
 use crate::error::{CurveSampleError, GuideFault, TessError, TessRefusal, TessUnsupported};
 use crate::grid::{self, Cells, Grid, Grids, Step};
 use crate::ids::{edge_index, face_index};
@@ -394,6 +396,8 @@ pub(crate) fn sample_edge_for(
         return Ok(EdgeSamples::collapsed());
     };
     let id = edge.id();
+    // The body's longest lattice side in a display mesh, infinite in a proved one.
+    let most = grids.map_or(f64::INFINITY, Grids::most);
     let mut face_len = f64::INFINITY;
     let mut bend_len = f64::INFINITY;
     // The pin's `edge_h`: the smaller pin size of the edge's faces (a plane none).
@@ -404,17 +408,20 @@ pub(crate) fn sample_edge_for(
     // rule and needs no grid. Skip its loop search even on a rim shared
     // with a curved face, which can still set a limit.
     for u in edge.uses_on(|f| meshed(f.id()) && !matches!(f.surface(), Surface::Plane(_))) {
-        match face_need(u.face().surface(), spec) {
+        match face_need(u.face().surface(), spec, most) {
             Ok(len) => {
                 // A ring torus's parallel or meridian: the turn along it, not the face's
-                // tightest (PF1697).
+                // tightest (PF1697), which on a torus tighter round its axis than its tube may
+                // be the faster.
                 let along = if let UseGeom::Pcurve { curve, .. } = u.geom() {
-                    crate::curved::torus_turn_length(u.face().surface(), spec, curve)
-                        .map_or(len, |t| chord_need(u.face().surface(), spec).min(t))
+                    crate::curved::torus_line_length(u.face().surface(), spec, most, curve)
+                        .map_or(len, |t| chord_need(u.face().surface(), spec, most).min(t))
                 } else {
                     len
                 };
-                face_len = face_len.min(along.max(len));
+                let apart = !most.is_finite()
+                    && matches!(u.face().surface(), Surface::Torus(t) if tighter_round_axis(t));
+                face_len = face_len.min(if apart { along } else { along.max(len) });
                 // The Sample arm's segments on the face: no longer than the side across its
                 // sharpest bend (the display cap before its stretch along a straight direction
                 // and its floor from the body's size). A sampled edge running round a small
@@ -436,8 +443,7 @@ pub(crate) fn sample_edge_for(
                 // A display mesh: the pin's size of the face (`mesher::size::face_size`), so
                 // the edge takes the smaller of its two faces' (the pin's `edge_h`) and the
                 // face's lattice meets its edges at about its own spacing.
-                if let Some(cap) = grids
-                    .map(Grids::most)
+                if let Some(cap) = Some(most)
                     .filter(|m| m.is_finite())
                     .and_then(|most| Rules::of(u.face().surface(), spec).map(|r| r.with_most(most)))
                     .and_then(|r| {
@@ -1227,22 +1233,13 @@ fn proved(
     }
 }
 
-/// The largest face curvature's longest segment: `Err` names a kind with no bound.
-fn face_need(surface: &Surface, spec: &TessSpec) -> Result<f64, SurfaceKind> {
+/// The longest segment of an edge by its face's curvature: `Err` names a kind with no bound.
+/// `most` as for [`Rules::with_most`].
+fn face_need(surface: &Surface, spec: &TessSpec, most: f64) -> Result<f64, SurfaceKind> {
     let kappa = match surface {
         Surface::Plane(_) | Surface::Cylinder(_) | Surface::Cone(_) => return Ok(f64::INFINITY),
         Surface::Sphere(s) => 1.0 / s.radius().mm(),
-        Surface::Torus(t) => {
-            let (major, minor) = (t.major().mm(), t.minor().mm());
-            // A horn torus's tube meets the axis: its parallels' curvature has no bound, but
-            // its boundary is the meridian and the pole's line, so the tube's is the one that
-            // bounds an edge's segments (the face's own triangles are bounded one by one).
-            if t.pole().is_some() {
-                1.0 / minor
-            } else {
-                (1.0 / minor).max(1.0 / (major - minor))
-            }
-        }
+        Surface::Torus(t) => 1.0 / torus_radius(t, most),
         other => return Err(SurfaceKind::of(other)),
     };
     let rho = 1.0 / kappa;
@@ -1259,14 +1256,25 @@ fn chord_side(rho: f64, spec: &TessSpec) -> f64 {
     crate::curved::SIDE * sqrt(3.0) * sqrt(c * (2.0 * rho - c))
 }
 
-/// [`face_need`]'s chord side alone, on a ring torus (its tightest radius's): the bound
-/// [`crate::curved::torus_turn_length`] is read with.
-fn chord_need(surface: &Surface, spec: &TessSpec) -> f64 {
+/// The radius of curvature that sizes the segments of a torus face's edges: its tube's. Round the
+/// axis it may bend tighter ([`tighter_round_axis`]), at a pole without bound: that bend is bounded
+/// at each triangle's own ring, and a parallel's segments by theirs
+/// ([`crate::curved::torus_line_length`]). A display mesh (a finite `most`) keeps the tighter of
+/// the two, a horn torus's tube, as its faces do ([`Rules::with_most`]).
+fn torus_radius(t: &scx_surface::Torus, most: f64) -> f64 {
+    let (major, minor) = (t.major().mm(), t.minor().mm());
+    if most.is_finite() && t.pole().is_none() {
+        minor.min(major - minor)
+    } else {
+        minor
+    }
+}
+
+/// [`face_need`]'s chord side alone, on a ring torus: the bound
+/// [`crate::curved::torus_line_length`] is read with.
+fn chord_need(surface: &Surface, spec: &TessSpec, most: f64) -> f64 {
     match surface {
-        Surface::Torus(t) => {
-            let (major, minor) = (t.major().mm(), t.minor().mm());
-            chord_side(minor.min(major - minor), spec)
-        }
+        Surface::Torus(t) => chord_side(torus_radius(t, most), spec),
         _ => f64::INFINITY,
     }
 }
@@ -3876,7 +3884,7 @@ mod tests {
         let fold = |order: &[usize]| {
             order
                 .iter()
-                .map(|&i| face_need(&surfaces[i], &spec).unwrap())
+                .map(|&i| face_need(&surfaces[i], &spec, f64::INFINITY).unwrap())
                 .fold(f64::INFINITY, f64::min)
         };
         let all = fold(&[0, 1, 2]);

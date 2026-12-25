@@ -18,8 +18,15 @@ use scx_step::pmi::{
 use scx_step::write::PmiCause;
 use scx_surface::Surface;
 
+#[path = "edition.rs"]
+mod edition;
+#[path = "left_out.rs"]
+mod left_out;
+#[path = "losses.rs"]
+mod losses;
+
 /// The face of `b` on the plane `axis = v`.
-fn plane(b: &Brep, axis: usize, v: f64) -> FaceId {
+pub(super) fn plane(b: &Brep, axis: usize, v: f64) -> FaceId {
     b.faces()
         .find(|f| match f.surface() {
             Surface::Plane(p) => {
@@ -34,7 +41,7 @@ fn plane(b: &Brep, axis: usize, v: f64) -> FaceId {
 }
 
 /// The cylinder faces of `b`, by their axis's x.
-fn cylinders(b: &Brep) -> Vec<(f64, FaceId)> {
+pub(super) fn cylinders(b: &Brep) -> Vec<(f64, FaceId)> {
     let mut v: Vec<(f64, FaceId)> = b
         .faces()
         .filter_map(|f| match f.surface() {
@@ -135,7 +142,7 @@ fn dim(
 /// tolerances with zones and modifiers, a size of two like features, distances between faces,
 /// edges, a vertex and a centre, an angle, a basic and a reference dimension, and a fit (the
 /// pin's `every_kind`).
-fn every_kind() -> (Vec<Brep>, Pmi<On>) {
+pub(super) fn every_kind() -> (Vec<Brep>, Pmi<On>) {
     let b = block([0.0; 3], [40.0, 30.0, 10.0]);
     let pins = [pin(60.0), pin(80.0)];
     let face = |axis, v| on(0, Item::Face(plane(&b, axis, v)));
@@ -314,30 +321,47 @@ fn export(bodies: &[Brep], pmi: Pmi<On>) -> Result<Written, WriteError> {
         children: Vec::new(),
         pmi,
     };
-    let opts = WriteOptions::default().without_validation();
-    run(|cx| write(&[part], 0, &opts, cx))
+    let opts = WriteOptions::default()
+        .without_validation()
+        .refusing_unwritable();
+    let written = run(|cx| write(&[part], 0, &opts, cx))?;
+    let text = &written.clone().into_parts().0.text;
+    let ex = parse(text).unwrap().exchange;
+    assert_all_used(&read(&ex, &ReadOptions::default()).unwrap().report);
+    Ok(written)
 }
 
-/// `pmi` on the file's entities the write gave for each item.
+/// The first part of `read` on `built`, and what is left out of it.
+fn first_on_bodies(read: &Read, built: &[scx_step::Built]) -> (Pmi<On>, Vec<(Record, FileItem)>) {
+    let first = on_bodies(read, built).parts.remove(0);
+    (first.pmi, first.left)
+}
+
+/// The first part's `pmi` on the file's entities the write gave for each item.
 fn on_file(w: &Written, pmi: &Pmi<On>) -> Pmi<FileItem> {
+    on_file_of(w, 0, pmi)
+}
+
+/// The same of the part `part`.
+fn on_file_of(w: &Written, part: usize, pmi: &Pmi<On>) -> Pmi<FileItem> {
     let (got, left) = pmi.map(|o: &On| -> Result<Vec<FileItem>, ()> {
         Ok(match o.item {
-            Item::Face(f) => w.faces[0][o.body]
+            Item::Face(f) => w.faces[part][o.body]
                 .iter()
                 .filter(|x| x.0 == f)
                 .map(|x| FileItem::Face(x.1))
                 .collect(),
-            Item::Centre(f) => w.faces[0][o.body]
+            Item::Centre(f) => w.faces[part][o.body]
                 .iter()
                 .filter(|x| x.0 == f)
                 .map(|x| FileItem::Centre(x.1))
                 .collect(),
-            Item::Edge(e) => w.edges[0][o.body]
+            Item::Edge(e) => w.edges[part][o.body]
                 .iter()
                 .filter(|x| x.0 == e)
                 .map(|x| FileItem::Edge(x.1))
                 .collect(),
-            Item::Vertex(v) => w.vertices[0][o.body]
+            Item::Vertex(v) => w.vertices[part][o.body]
                 .iter()
                 .filter(|x| x.0 == v)
                 .map(|x| FileItem::Vertex(x.1))
@@ -412,7 +436,7 @@ fn the_pmi_of_a_write_comes_back_on_the_imported_bodies_and_writes_again() {
     let w = export(&bodies, pmi.clone()).unwrap();
     let (ex, imp) = read_back(&w.clone().into_parts().0.text);
     let got = read_pmi(&ex);
-    let (back, left) = on_bodies(&got.parts[0].pmi, &imp.built);
+    let (back, left) = first_on_bodies(&got, &imp.built);
     assert_eq!(left, vec![]);
     // Each imported item named by the file entity it came from.
     let (to_file, _) = back.map(|o: &On| -> Result<Vec<FileItem>, ()> {
@@ -473,6 +497,101 @@ fn the_pmi_of_a_write_comes_back_on_the_imported_bodies_and_writes_again() {
     assert_eq!(p.dimensions.len(), pmi.dimensions.len());
 }
 
+/// An application holds the PMI on items of its own, here names it gives to faces, edges, a vertex
+/// and an axis. Its records go onto the bodies for the write, and what the file brings back goes
+/// onto its names again: the same records, whatever they hold. Among them are a composite
+/// tolerance of three frames, a zone of unknown form, a common datum and two datum targets.
+#[test]
+fn an_applications_own_items_come_back_from_a_file_as_they_were() {
+    use std::collections::BTreeMap;
+
+    let (bodies, mut given) = every_kind();
+    let at = |axis, v| on(0, Item::Face(plane(&bodies[0], axis, v)));
+    let position = |name: &str, value, datums, lower| Tolerance {
+        lower,
+        ..tol(
+            ToleranceKind::Position,
+            name,
+            value,
+            Zone::Diameter,
+            None,
+            datums,
+            vec![at(0, 40.0)],
+        )
+    };
+    let common = Compartment(vec![one("A", None), one("B", None)]);
+    let bottom = position("bottom", 0.1, vec![], vec![]);
+    let middle = position("middle", 0.2, vec![to("A", None)], vec![bottom]);
+    let whole = position("top", 0.4, vec![common], vec![middle]);
+    let unknown = Tolerance {
+        zone: Zone::Unknown,
+        lower: vec![],
+        ..position("unknown zone", 0.3, vec![to("A", None)], vec![])
+    };
+    given.tolerances.extend([whole, unknown]);
+    let shapes = [
+        TargetShape::Point,
+        TargetShape::Rectangle {
+            length: 6.0,
+            width: 3.0,
+        },
+    ];
+    for (id, x, shape) in [("1", 10.0, shapes[0]), ("2", 25.0, shapes[1])] {
+        given.targets.push(Target {
+            datum: "A".into(),
+            id: id.into(),
+            kind: TargetKind::Placed {
+                shape,
+                at: frame([x, 15.0, 0.0], [0.0, 0.0, -1.0], [1.0, 0.0, 0.0]),
+                on: vec![at(2, 0.0)],
+                movable: None,
+            },
+        });
+    }
+
+    // Every item the records name, by a name of the application's.
+    let mut names = BTreeMap::<On, String>::new();
+    let (mine, left) = given.map(|o| -> Result<Vec<String>, ()> {
+        let n = names.len();
+        let name = names.entry(*o).or_insert_with(|| format!("item {n}"));
+        Ok(vec![name.clone()])
+    });
+    assert_eq!(left, vec![]);
+    let item: BTreeMap<&str, On> = names.iter().map(|(o, n)| (n.as_str(), *o)).collect();
+
+    let (to_write, left) = mine.map(|n| {
+        item.get(n.as_str())
+            .map(|o| vec![*o])
+            .ok_or_else(|| n.clone())
+    });
+    assert_eq!(left, vec![]);
+    assert_eq!(to_write, given);
+    let w = export(&bodies, to_write).unwrap();
+    let got = read_pmi(&parse(&w.clone().into_parts().0.text).unwrap().exchange);
+    assert_eq!(got.skipped, vec![]);
+
+    // The file's entities, by the application's names of what was written as them.
+    let of_file: BTreeMap<FileItem, &String> = names
+        .iter()
+        .map(|(o, n)| {
+            let single = Pmi {
+                datums: vec![Datum {
+                    letters: "A".into(),
+                    items: vec![*o],
+                }],
+                ..Pmi::default()
+            };
+            (on_file(&w, &single).datums[0].items[0], n)
+        })
+        .collect();
+    assert_eq!(of_file.len(), names.len());
+    let (back, left) = got.parts[0]
+        .pmi
+        .map(|i| of_file.get(i).map(|n| vec![(*n).clone()]).ok_or(*i));
+    assert_eq!(left, vec![]);
+    assert_eq!(back, mine);
+}
+
 /// The pin's `a_file_without_pmi_reads_none_and_what_cannot_be_read_is_listed`: a file with no
 /// PMI reads as none; carried onto the block alone, what is on the pins is left out and said,
 /// the rest still read.
@@ -492,7 +611,7 @@ fn a_file_without_pmi_reads_none_and_what_did_not_come_in_is_listed() {
         .filter(|b| b.faces.len() == 6)
         .collect();
     assert_eq!(block.len(), 1);
-    let (back, left) = on_bodies(&read_pmi(&ex).parts[0].pmi, &block);
+    let (back, left) = first_on_bodies(&read_pmi(&ex), &block);
     assert_eq!(back.datums.len(), 2);
     assert_eq!(
         back.tolerances
@@ -721,7 +840,7 @@ fn a_datum_on_a_size_is_one_size_with_datum_feature_that_applies_to_itself() {
         )],
         ..Pmi::default()
     };
-    let w = export(std::slice::from_ref(&b), pmi).unwrap();
+    let w = export(std::slice::from_ref(&b), pmi.clone()).unwrap();
     let ex = &w.clone().into_parts().0.exchange;
     let sized = named(ex, "DIMENSIONAL_SIZE_WITH_DATUM_FEATURE");
     let [(id, e)] = sized.as_slice() else {
@@ -746,7 +865,8 @@ fn a_datum_on_a_size_is_one_size_with_datum_feature_that_applies_to_itself() {
     let got = read_pmi(ex);
     assert_eq!(got.skipped, vec![]);
     assert_eq!(got.parts[0].pmi.dimensions[0].datum.as_deref(), Some("E"));
-    assert_eq!(got.parts[0].pmi.tolerances[0].datums, vec![to("E", None)]);
+    assert_eq!(pmi.tolerances[0].datums, vec![to("E", None)]);
+    assert_eq!(got.parts[0].pmi, on_file(&w, &pmi));
     assert_eq!(read_back(&w.clone().into_parts().0.text).1.built.len(), 1);
 }
 
@@ -1113,7 +1233,7 @@ fn a_distance_from_a_holes_centre_ends_on_the_axis_its_centre_is_identified_with
         assert_eq!(got.parts.len(), 1);
         assert_eq!(got.parts[0].pmi, on_file(&w, &pmi));
         let (_, back) = read_back(&file.text);
-        let (carried, left) = on_bodies(&got.parts[0].pmi, &back.built);
+        let (carried, left) = first_on_bodies(&got, &back.built);
         assert_eq!(left, vec![]);
         let [d] = &carried.dimensions[..] else {
             panic!("one dimension");
@@ -1272,12 +1392,9 @@ fn a_feature_of_several_faces_is_one_usage_and_equal_datum_systems_are_one() {
     assert_eq!(read_pmi(ex).parts[0].pmi, on_file(&w, &pmi));
 }
 
-/// The pin's `pmi_that_cannot_be_written_refuses_the_export`: each record that cannot be
-/// written refuses the whole file with its record and cause, and no text.
-#[test]
-fn pmi_that_cannot_be_written_refuses_the_whole_write() {
-    let (bodies, good) = every_kind();
-    let cases: Vec<Case> = vec![
+/// Each way a record of `every_kind` can be one that is not written.
+fn refusals() -> Vec<Case> {
+    vec![
         (
             Box::new(|p| p.datums[1].letters = "A".into()),
             Record::Datum(1),
@@ -1472,8 +1589,15 @@ fn pmi_that_cannot_be_written_refuses_the_whole_write() {
             Record::Target(0),
             "step_pmi_target_geometry",
         ),
-    ];
-    for (edit, record, name) in cases {
+    ]
+}
+
+/// The pin's `pmi_that_cannot_be_written_refuses_the_export`: each record that cannot be
+/// written refuses the whole file with its record and cause, and no text.
+#[test]
+fn pmi_that_cannot_be_written_refuses_the_whole_write() {
+    let (bodies, good) = every_kind();
+    for (edit, record, name) in refusals() {
         let mut pmi = good.clone();
         edit(&mut pmi);
         match export(&bodies, pmi) {
@@ -1872,10 +1996,8 @@ fn a_common_datum_is_one_compartment_of_a_common_datum_list() {
     ));
     let got = read_pmi(ex);
     assert_eq!(got.skipped, vec![]);
-    assert_eq!(
-        got.parts[0].pmi.tolerances[0].datums,
-        vec![common, to("C", None)]
-    );
+    assert_eq!(pmi.tolerances[0].datums, vec![common, to("C", None)]);
+    assert_eq!(got.parts[0].pmi, on_file(&w, &pmi));
     assert_eq!(got.parts[0].pmi, on_file(&w, &pmi));
 }
 
@@ -2442,7 +2564,8 @@ END-ISO-10303-21;
         got.skipped,
         vec![Skipped {
             entity: 45,
-            why: Skip::NotAnItem { entity: 17 }
+            why: Skip::NotAnItem { entity: 17 },
+            lost: vec![],
         }]
     );
     let [part] = got.parts.as_slice() else {
@@ -2462,7 +2585,7 @@ END-ISO-10303-21;
         ]
     );
     // No imported body has any of it: each record with some is left out, with its first.
-    let (on, left) = on_bodies(&part.pmi, &[]);
+    let (on, left) = first_on_bodies(&got, &[]);
     assert!(on.tolerances.is_empty());
     assert_eq!(
         left,
@@ -3505,7 +3628,7 @@ DATA;
     assert!(on.is_empty() && movable.is_none());
     assert_eq!(at.origin().z, 3.0);
     // Left out of the bodies: an area names a face none has here, a curve is supplemental.
-    let (on, left) = on_bodies(&part.pmi, &[]);
+    let (on, left) = first_on_bodies(&got, &[]);
     assert_eq!(on.targets.len(), 1);
     assert_eq!(
         left,
@@ -3568,5 +3691,69 @@ fn pmi_on_a_whole_spheres_seam_has_it_written() {
             .filter(|(id, e)| e.name() == "ADVANCED_FACE" && look.styles.contains_key(id))
             .count();
         assert_eq!(faces, 1, "{items:?}");
+    }
+}
+
+/// A part written with a dimensioning standard names no external file. The standard is stated as a
+/// document reference, the record a part's files are named with, and as a document that is a
+/// product, as a managed file is; but it is a title, not a file. That holds as it is written, given
+/// to the part's own tolerancing context, and where another system gives it to the part itself.
+#[test]
+fn a_part_written_with_a_standard_names_no_external_file() {
+    let b = block([0.0; 3], [40.0, 30.0, 10.0]);
+    for standard in Standard::ALL {
+        let part = Part {
+            name: "Plate",
+            bodies: vec![Body::new("Block", &b)],
+            pmi: Pmi {
+                standard: Some(standard),
+                datums: vec![Datum {
+                    letters: "A".into(),
+                    items: vec![on(0, Item::Face(plane(&b, 2, 0.0)))],
+                }],
+                ..Pmi::default()
+            },
+            ..Part::default()
+        };
+        let w = run(|cx| write(&[part], 0, &WriteOptions::default(), cx)).unwrap();
+        let file = w.into_parts().0;
+        let ex = &file.exchange;
+        // The standard is there, as a document reference, and is read back as the standard.
+        let applied = named(ex, "APPLIED_DOCUMENT_REFERENCE");
+        assert_eq!(applied.len(), 1, "{standard:?}");
+        assert_eq!(read_pmi(ex).parts[0].pmi.standard, Some(standard));
+
+        let context = applied[0].1.params()[2].as_list().unwrap()[0].clone();
+        let definition = named(ex, "PRODUCT_DEFINITION")[0].0;
+        let document = rid(&applied[0].1.params()[0]);
+        let given = |to: u64| format!("APPLIED_DOCUMENT_REFERENCE(#{document},'',(#{to}))");
+        let to_part = file.text.replace(&given(rid(&context)), &given(definition));
+        assert_ne!(to_part, file.text);
+        // Given to the part itself, a standard is not read: the import says its document is unused.
+        for (text, unread) in [(&file.text, None), (&to_part, Some(document))] {
+            let ex = parse(text).unwrap().exchange;
+            let imp = run(|cx| import(&ex, &ReadOptions::default(), cx)).unwrap();
+            let unused = |w: &&ImportWarning| matches!(w, ImportWarning::Unused { .. });
+            let said: Vec<_> = imp.read.report.warnings.iter().filter(unused).collect();
+            match (said.as_slice(), unread) {
+                ([], None) => {}
+                (
+                    [
+                        ImportWarning::Unused {
+                            what,
+                            count: 1,
+                            first,
+                        },
+                    ],
+                    Some(document),
+                ) if *what == "documents" && *first == document => {}
+                _ => panic!("{standard:?}: {said:?}"),
+            }
+            assert_eq!(imp.built.len(), 1);
+            let tree = &imp.read.products;
+            assert_eq!(tree.parts.len(), 1, "{standard:?}");
+            assert_eq!(tree.parts[0].external_files, vec![], "{standard:?}");
+            assert!(scx_step::external::named(tree).is_empty());
+        }
     }
 }

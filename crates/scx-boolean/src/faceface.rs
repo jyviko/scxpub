@@ -81,7 +81,7 @@ use scx_surface::{
     curve_surface_gap, one_period, read_as,
 };
 
-use crate::ball_ring::seam_dip;
+use crate::ball_ring::{SeamAtPlane, seam_at_plane, seam_ball, seam_dip};
 use crate::boolean::Interference;
 use crate::contact::{ByPlace, On, Refusal, Span, Touched, lies_all_along, near_face};
 use crate::coplanar_circles;
@@ -7762,8 +7762,11 @@ fn traced_as<'s>(
     Ok(read)
 }
 
-/// A side's gap from its face's surface at the same uv, where the face was read through a
-/// net standing for it (row PF2656, [`FaceFace::nets`]).
+/// A side's gap from its face's surface, where the face was read through a net standing for it
+/// (row PF2656, [`FaceFace::nets`]): at the same uv where the net has that uv. Where the face's box
+/// runs a little past the net's knots (row PF8450), the net is not carried on past them: it is the
+/// distance from the face's point to the net cut at its edge, one coordinate moved back to the knots
+/// and then the other, with the net's own bound there. A trace on the net stays inside its knots.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct NetGap {
     /// The gap, in mm: the net's stated bound (0 for a surface read as itself).
@@ -8169,16 +8172,19 @@ fn pairs<'o>(
             // on the plane's far side meets it only along that rim, which stage 2's
             // edge-face tests answer (PF2714, `tangent_along::stands_clear`): nothing to
             // trace. A loft's wall leaving a cylinder's end rim is such a pair.
-            // A procedural face, a round's, is read through its net (PF7660).
+            // A procedural face, a round's, is read through its net (PF7660). A round against the
+            // cylinder or cone it leaves, on the other body, meets it only along its rim too
+            // (PF8516, `tangent_wall::stands_clear`): a rounded boss drawn longer.
             let clear = |(own, uv): (&Surface, &Extent2d),
                          read: &(Cow<'_, Surface>, f64),
                          (other, other_uv): (&Surface, Extent2d)| {
                 let stated = rests_on_estimate(own, proofs);
-                crate::tangent_along::NetRead::of(own, uv, (&read.0, read.1), stated)
-                    .and_then(|net| {
-                        crate::tangent_along::stands_clear(&net, other, other_uv, reach)
-                    })
-                    .is_some()
+                crate::tangent_along::NetRead::of(own, uv, (&read.0, read.1), stated).is_some_and(
+                    |net| {
+                        crate::tangent_along::stands_clear(&net, other, other_uv, reach).is_some()
+                            || crate::tangent_wall::stands_clear(&net, other, reach)
+                    },
+                )
             };
             if clear((sa, &ua), &ta, (sb, ub)) || clear((sb, &ub), &tb, (sa, ua)) {
                 continue;
@@ -12319,8 +12325,10 @@ pub(crate) fn dip_closed(
 /// PF6889: [`inside_between_crossings`] for a ball's seam `ed` of `side`, on the curve `e`,
 /// against another ball `s`, where the two balls cross in a circle: the stretch `t` lies between
 /// the seam's two crossings ([`seam_dip`]), each end of `t` between them or within `reach` of one.
+/// PF8530: the same against a plane `s` ([`seam_at_plane`]).
 /// `false` for any other edge or surface: an edge that bounds its faces is read as before.
-// perf: one kind match per window or stretch; two closed forms for a ball's seam near a ball.
+// perf: one kind match per window or stretch; two closed forms for a ball's seam near a ball or a
+// plane.
 fn seam_inside(
     ops: Operands<'_>,
     (side, ed): (Side, Edge<'_>),
@@ -12329,11 +12337,23 @@ fn seam_inside(
     s: &Surface,
     reach: f64,
 ) -> bool {
-    let (Curve::Circle(c), Surface::Sphere(k)) = (e, s) else {
+    let Curve::Circle(c) = e else {
         return false;
     };
-    let read = (reach, ops.a.resolution().zone().mm());
-    seam_dip(ops.of(side), ed, c, k, t.mid(), read).is_some_and(|dip| {
+    let dip = match s {
+        Surface::Sphere(k) => {
+            let read = (reach, ops.a.resolution().zone().mm());
+            seam_dip(ops.of(side), ed, c, k, t.mid(), read)
+        }
+        Surface::Plane(p) => seam_ball(ops.of(side), ed)
+            .and_then(|k| seam_at_plane((k, 0.0), c, (p, 0.0), t.mid(), reach))
+            .and_then(|met| match met {
+                SeamAtPlane::Crosses(dip) => Some(dip),
+                SeamAtPlane::Apart => None,
+            }),
+        _ => None,
+    };
+    dip.is_some_and(|dip| {
         let slack = reach / c.radius().mm();
         dip[0] - slack <= t.min() && t.max() <= dip[1] + slack
     })
@@ -13136,8 +13156,10 @@ fn closed_rims(mine: Of<'_>, on: &[On]) -> Vec<EdgeId> {
 
 /// The spans of a dip's rim between the merged points inside the dip. Each of its crossings `ends` is joined to the point
 /// next to it on the rim ([`edge_end`]); where the dip about `q` holds more than one, as a rim's vertex beside the place it
-/// touches, the rim lies on the other face between those too. Each stretch is proved within the reach and its points' gaps, and one
-/// stage 2 has a span over is left out.
+/// touches, the rim lies on the other face between those too. One stage 2 has a span over is left out.
+///
+/// Each stretch is proved within the reach, each point's gap given only to the part next to that point
+/// ([`window_within`]), as [`edge_end`] proves its own.
 #[expect(clippy::too_many_arguments, reason = "the stage's read-only context")]
 fn spans_between(
     ops: Operands<'_>,
@@ -13188,15 +13210,16 @@ fn spans_between(
             {
                 continue;
             }
-            match curve_surface_gap(
+            match window_within(
                 curve,
-                &over,
+                over,
+                [g0, g1],
                 other.face.surface(),
-                Aim::Against(within),
+                reach,
                 budget,
                 stop,
             ) {
-                Ok(gap) if gap.exceeds(within) == Some(false) => out.push(Span {
+                Ok(true) => out.push(Span {
                     side,
                     edge: e,
                     face,
@@ -13210,7 +13233,7 @@ fn spans_between(
                     why: Short::Stopped,
                     ..
                 }) => return Err(BooleanError::Cancelled),
-                Ok(_) | Err(_) => {}
+                Ok(false) | Err(_) => {}
             }
         }
     }
@@ -14591,9 +14614,14 @@ fn missed_end(
 /// [`lying`] judges): `E` is cut at both, a short edge between them, as the pin builds it (12
 /// edges, 8 vertices). The end is within the edge's coincidence of `E` (a certified foot), farther
 /// than `q`'s reach from `q` (nearer, the cut was missed: a different failure), `q` is a
-/// contact of the other face, and the stretch between them is proved within `reach` and
-/// `q`'s gap of the other face's surface ([`curve_surface_gap`]), never sampled. Read only on
-/// the way to a refusal. `None` where the end is no such crossing.
+/// contact of the other face, and the stretch between them is proved within `reach` of the other
+/// face's surface, `q`'s gap given only to the part next to `q` ([`window_within`]), never
+/// sampled. Read only on the way to a refusal. `None` where the end is no such crossing.
+///
+/// `q`'s gap read over the whole stretch took half a rod's rim, 1.0006e-5 off the other rod's end
+/// at its middle, to lie on that end from a `q` 1.8e-7 wide (PF8569). The first operand's rim is
+/// asked first, and only the thinner rod's has its middle inside the other's end: the two orders
+/// parted, and the body was refused with the thinner rod first.
 ///
 /// With `band`, the end is a ruling of a band the closed form answered (two parallel
 /// cylinders crossing at a small angle: `scx_ssi::analytic` band, PF670): the band is where
@@ -14764,17 +14792,22 @@ fn edge_end(
                         });
                     let proved = band.is_some()
                         || related.is_some()
-                        || match pieces.first().map(|over| {
-                            curve_surface_gap(
+                        || match pieces.first().map(|&over| {
+                            // the slack past `reach + stand` is the next point's own gap,
+                            // so it holds by that point alone
+                            let own = (within - reach - stand).max(0.0);
+                            let ends = if tn <= foot.t { [own, 0.0] } else { [0.0, own] };
+                            window_within(
                                 curve,
                                 over,
+                                ends,
                                 other.face.surface(),
-                                Aim::Against(within),
+                                reach + stand,
                                 budget,
                                 stop,
                             )
                         }) {
-                            Some(Ok(gap)) => gap.exceeds(within) == Some(false),
+                            Some(Ok(proved)) => proved,
                             Some(Err(GapError::Undecided {
                                 why: Short::Stopped,
                                 ..

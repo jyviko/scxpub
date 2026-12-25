@@ -172,6 +172,30 @@ impl Readings {
         .reading())
     }
 
+    /// The ball `face`, a NURBS face, is, and how far off it the net may be, in mm. `None` for any
+    /// other face, and where the operation promotes no geometry (row `PF6194`).
+    ///
+    /// # Errors
+    ///
+    /// [`read`]'s.
+    pub(crate) fn ball(
+        &mut self,
+        ops: Operands<'_>,
+        side: Side,
+        face: Face<'_>,
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<(Sphere, f64)>, BooleanError> {
+        if self.1 == Balls::Unread {
+            return Ok(None);
+        }
+        self.of(ops, side, face, budget, stop)?;
+        Ok(match self.0.get(&(side, face.id())) {
+            Some(Read::Ball(s, gap)) => Some((*s, *gap)),
+            _ => None,
+        })
+    }
+
     /// Two faces on one ball, at least one of them a net proved to be it (a net whose whole ball
     /// holds a round's narrow ring: PF6508, PF6451): the region they share, by
     /// [`in_both`] (two analytic ones are `crate::one_sphere`'s). The centres `d` apart, the
@@ -207,13 +231,7 @@ impl Readings {
         for (side, face) in sides {
             let ball = match face.surface() {
                 Surface::Sphere(s) => Some((*s, 0.0)),
-                Surface::Nurbs(_) => {
-                    let _ = self.of(ops, side, face, budget, stop)?;
-                    match self.0.get(&(side, face.id())) {
-                        Some(Read::Ball(s, gap)) => Some((*s, *gap)),
-                        _ => None,
-                    }
-                }
+                Surface::Nurbs(_) => self.ball(ops, side, face, budget, stop)?,
                 _ => None,
             };
             let Some(ball) = ball else {

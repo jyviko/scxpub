@@ -30,6 +30,11 @@
 //! A range the side goes through the other patch in, leaving the tolerance on opposite sides of
 //! it, is no stretch but the point where it does ([`Work::passed_through`]).
 //!
+//! A side the other patch passes at a small angle may lie within the tolerance of it all along while
+//! the two surfaces cross far from it: the gap between them, over the sine of that angle. Where that is
+//! past the tolerance at an end, the side is no stretch: the crossing is a curve of its own, found from
+//! where it meets the patches' sides (row PF7890, [`Work::beside_patch`]).
+//!
 //! An end that is no corner of its side is where the side crosses the other patch's side
 //! ([`Curve::meetings`]), not where it has gone past that by the tolerance.
 //!
@@ -91,6 +96,19 @@ const REFINE: usize = 16;
 /// The most pieces a pcurve is halved into to show it holds clipped into the patch's extent
 /// ([`Work::holds_clipped`]; a choice of the search).
 const CLIPPED: usize = 256;
+
+/// The width a pcurve's gap is read to, in tolerances.
+const WIDTH: f64 = 1e-3;
+
+/// How far a side stands beside the other patch along a range ([`Work::beside_patch`]).
+#[derive(Clone, Copy, Debug)]
+struct Beside {
+    /// The least of its distances from the patch.
+    least: f64,
+    /// The farther of its ends' distances from where the two surfaces cross there, by the angle
+    /// between them; zero where they are parallel at both.
+    away: f64,
+}
 
 /// How the two surfaces stand to each other along a stretch.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1572,7 +1590,18 @@ impl Work<'_> {
         };
         let (qm, film) = self.foot(rim.other, mid)?;
         let feet = self.unseam(rim, [p0, mid, p1], [q0, qm, q1]);
-        let own = self.other_pcurve(rim, over, feet, self.approx)?;
+        let beside = self.beside_patch(rim, over)?;
+        // Two walls that lean little to each other cross far from a side that is near both: where
+        // they cross farther than the tolerance from an end of it, the crossing is a curve of its
+        // own, and the faces beside this one are cut where it runs (row PF7890). And beside the
+        // patch by more than a pcurve there may be, there is none: a fit cannot say so, it only
+        // fails. Either way the range is no stretch, and a film where the two read as one place.
+        let bar = self.approx - WIDTH * self.tol;
+        let own = if beside.is_some_and(|b| b.away > self.tol || b.least > bar) {
+            None
+        } else {
+            self.other_pcurve(rim, over, feet, self.approx)?
+        };
         // Along one wall read twice the side stands off the other patch by the film between the
         // two readings, one place up to the coincidence (row PF4990), and its pcurve there by
         // that and the approximation. Such a range is only proposed ([`Rims::films`]).
@@ -1639,6 +1668,30 @@ impl Work<'_> {
         }
     }
 
+    /// A veto on taking `over` for a stretch, from three readings: how the side stands to the other
+    /// patch at the start, the middle and the end, where it is off it on one side at all three
+    /// ([`Beside`]), else `None`. It proves nothing of the points between, and can only keep a range
+    /// from being a stretch, never make one.
+    fn beside_patch(&mut self, rim: &Rim, over: Extent1d) -> Result<Option<Beside>, Cut> {
+        let (mut way, mut least, mut away) = (0.0, f64::INFINITY, 0.0_f64);
+        for (t, end) in [(over.min(), true), (over.mid(), false), (over.max(), true)] {
+            let Some(h) = self.height(rim, t)? else {
+                return Ok(None);
+            };
+            if h.over.abs() <= WIDTH * self.tol || h.over * way < 0.0 {
+                return Ok(None);
+            }
+            (way, least) = (h.over, least.min(h.over.abs()));
+            let sine = normal(rim.this.s, rim.this_uv(t))
+                .zip(normal(rim.other.s, h.foot))
+                .map_or(0.0, |(a, b)| a.cross(b).length());
+            if end && sine > SAME {
+                away = away.max(h.over.abs() / sine);
+            }
+        }
+        Ok(Some(Beside { least, away }))
+    }
+
     /// The points where a stretch's side meets the other patch away from the stretch, and its
     /// twin side this patch: where a sheet folds back to the shared side, so that a curve
     /// across the sheet ends on it. The pin's solve of the side finds those apart from the
@@ -1692,7 +1745,7 @@ impl Work<'_> {
         rim: &Rim,
         over: Extent1d,
     ) -> Result<Option<Length>, Cut> {
-        let width = 1e-3 * self.tol;
+        let width = WIDTH * self.tol;
         let mut gap = |aim| {
             match pcurve_edge_gap(on.s, pc, &rim.curve, &over, aim, self.budget, self.stop) {
                 Ok(b) => Ok(b),

@@ -50,6 +50,7 @@ use crate::{
 
 mod curveless;
 mod ellipsoid;
+mod no_length;
 mod slivers;
 mod voids;
 
@@ -1050,12 +1051,15 @@ fn past_last_entity(ex: &Exchange) -> u64 {
         .map_or(1, |id| id.saturating_add(1))
 }
 
-/// The `EDGE_CURVE`s of `body`, each once, in the order its faces list them, with their two
-/// `VERTEX_POINT`s and `same_sense`. A reference the walk cannot follow is skipped; the build
-/// reads it and refuses it.
-fn body_edges(ex: &Exchange, body: &ImportedBody) -> Vec<(u64, [u64; 2], bool)> {
-    let mut seen = BTreeSet::new();
-    let mut out = Vec::new();
+/// Gives `on` each `EDGE_LOOP` of `body` with the face it bounds, in the file's order: its
+/// `EDGE_CURVE`s, each with its `ORIENTED_EDGE` orientation, `None` where that is not one. Each
+/// loop is read by itself, whatever else bounds the face. A reference the walk cannot follow is
+/// skipped; the build reads it and refuses it.
+fn each_edge_loop(
+    ex: &Exchange,
+    body: &ImportedBody,
+    mut on: impl FnMut(u64, &[(u64, Option<bool>)]),
+) {
     let list = |p: &[scx_p21::Param], i: usize| {
         p.get(i)
             .and_then(scx_p21::Param::as_list)
@@ -1079,24 +1083,42 @@ fn body_edges(ex: &Exchange, body: &ImportedBody) -> Vec<(u64, [u64; 2], bool)> 
                 ex.get(bp.get(1)?.as_ref_id()?)?.record("EDGE_LOOP")
             });
             let Some(lp) = lp else { continue };
-            for oid in list(lp, 1) {
-                let edge = ex.get(oid).and_then(|oe| {
+            let uses: Vec<(u64, Option<bool>)> = list(lp, 1)
+                .into_iter()
+                .filter_map(|oid| {
+                    let oe = ex.get(oid)?;
                     let op = oe
                         .record("ORIENTED_EDGE")
                         .or_else(|| oe.record("SEAM_EDGE"))?;
-                    let ec = op.get(3)?.as_ref_id()?;
-                    let p = ex.get(ec)?.record("EDGE_CURVE")?;
-                    let ends = [p.get(1)?.as_ref_id()?, p.get(2)?.as_ref_id()?];
-                    Some((ec, ends, p.get(4)?.as_bool()?))
-                });
-                if let Some(e) = edge
-                    && seen.insert(e.0)
-                {
-                    out.push(e);
-                }
-            }
+                    let way = op.get(4).and_then(scx_p21::Param::as_bool);
+                    Some((op.get(3)?.as_ref_id()?, way))
+                })
+                .collect();
+            on(plan.entity, &uses);
         }
     }
+}
+
+/// The `EDGE_CURVE`s of `body`, each once, in the order its faces list them, with their two
+/// `VERTEX_POINT`s and `same_sense`. A reference the walk cannot follow is skipped, and so is a
+/// use without an orientation; the build reads it and refuses it.
+fn body_edges(ex: &Exchange, body: &ImportedBody) -> Vec<(u64, [u64; 2], bool)> {
+    let mut seen = BTreeSet::new();
+    let mut out = Vec::new();
+    each_edge_loop(ex, body, |_, uses| {
+        for &(ec, _) in uses.iter().filter(|(_, way)| way.is_some()) {
+            let edge = ex.get(ec).and_then(|e| {
+                let p = e.record("EDGE_CURVE")?;
+                let ends = [p.get(1)?.as_ref_id()?, p.get(2)?.as_ref_id()?];
+                Some((ec, ends, p.get(4)?.as_bool()?))
+            });
+            if let Some(e) = edge
+                && seen.insert(ec)
+            {
+                out.push(e);
+            }
+        }
+    });
     out
 }
 
@@ -1184,6 +1206,9 @@ struct Joins {
     root: BTreeMap<u64, u64>,
     /// The `EDGE_CURVE`s collapsed to their one vertex, which no loop uses.
     collapsed: BTreeSet<u64>,
+    /// The `EDGE_CURVE`s on a `LINE` whose two ends the file writes at one point: of no length,
+    /// each left out with the narrow face it bounds or by itself ([`Reading::no_length`]).
+    no_length: BTreeSet<u64>,
     /// The faces left out as slivers ([`Reading::slivers`]).
     dropped: BTreeSet<u64>,
     /// Each `EDGE_CURVE` of a sliver made one with its pair's other: that edge, and whether
@@ -1239,7 +1264,9 @@ impl Reading<'_> {
     /// - An `EDGE_CURVE` whose two `VERTEX_POINT`s are written at one point (their coordinates
     ///   equal) is closed on one vertex (the pin's `Builder::edge` with `at_one_point` and
     ///   `meet`, solidcraft#18784, PF1122): a full circle or a closed spline so written is the
-    ///   whole curve, as when the file writes that vertex once ([`Note::EndsJoined`]).
+    ///   whole curve, as when the file writes that vertex once ([`Note::EndsJoined`]). On a
+    ///   `LINE` such an edge, or one on one vertex, has no length: no loop uses it
+    ///   ([`Reading::no_length`], [`Note::EdgeCollapsed`]).
     /// - An `EDGE_CURVE` whose certified length is no more than the document's `zone` is no
     ///   edge at its resolution (the body check refuses an edge no longer than its accuracy):
     ///   its two vertices are made one and no loop uses it ([`Note::EdgeCollapsed`], PF1121,
@@ -1258,12 +1285,18 @@ impl Reading<'_> {
     fn joins(&mut self, body: &ImportedBody, zone: f64, budget: &mut Budget, stop: &Stop) {
         for (edge, [a, z], same) in body_edges(self.ex, body) {
             if a == z {
+                if no_length::on_line(self.ex, edge) {
+                    self.joins.no_length.insert(edge);
+                }
                 continue;
             }
             let (Some(pa), Some(pz)) = (self.vertex_at(a), self.vertex_at(z)) else {
                 continue;
             };
             if pa == pz {
+                if no_length::on_line(self.ex, edge) {
+                    self.joins.no_length.insert(edge);
+                }
                 if self.joins.join(a, z) {
                     self.joins.notes.push(Note::EndsJoined {
                         edge,
@@ -1286,6 +1319,7 @@ impl Reading<'_> {
         let allowance = self.asm.allowance();
         self.lenses(body, allowance, zone, budget, stop);
         self.hairpins(body, allowance, budget, stop);
+        self.no_length(body);
         for n in self.joins.notes.clone() {
             self.asm.note(n);
         }

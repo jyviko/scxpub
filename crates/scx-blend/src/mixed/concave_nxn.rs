@@ -894,7 +894,7 @@ fn pin_face(
         FillBlend::Homogeneous,
     )
     .map_err(patch)?;
-    let face = tangent_to_sides(&srf, &on).map_err(patch)?;
+    let face = tangent_to_sides(&srf, &on, crate::MixedPatch::Current).map_err(patch)?;
     Ok(Surface::Nurbs(Arc::new(face)))
 }
 

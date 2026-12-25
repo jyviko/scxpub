@@ -809,9 +809,10 @@ fn as_high_as_the_wall(proofs: Proofs) {
         );
         // the top, the round, the bite's wall and the bottom
         assert_eq!(out.faces().count(), 4, "{proofs:?} b {b}");
-        // The full check costs seconds a body under Prove: it is run at the lost size and both
-        // ends there, at every size under Sample.
-        if proofs == Proofs::Prove && ![16.0, 16.3125, 16.6].contains(&b) {
+        // The full check costs seconds a body under Prove. There it is run at both ends, at the
+        // lost size and at 16.28, whose round once met the bite's wall in an edge that began with
+        // a span of 7e-15; under Sample it is run at every size.
+        if proofs == Proofs::Prove && ![16.0, 16.28, 16.3125, 16.6].contains(&b) {
             continue;
         }
         let report = scx_check::check(&out, &mut cx, Scope::Full).unwrap();

@@ -375,6 +375,11 @@ pub enum BlendWhy {
     /// - a smooth round (G2 or higher): it parts from its supports so slowly beside its rails
     ///   that the check can't tell a moved net from one that crosses them (row `PF918`).
     NotExact,
+    /// The face is the patch of a corner between two rounds that bend opposite ways, and
+    /// the kernel could not reproduce it from them, by today's construction or the one before
+    /// (row `PF8439`): it may be shaped by hand or made by a still older version. The edit would
+    /// replace it. With the rounds taken off and made again the edit has a patch it knows.
+    OtherPatch,
     /// The blend meets another blend (a chain or a corner), and they are not a chain of rounds
     /// that all follow the asked faces.
     Chain,
@@ -409,6 +414,11 @@ pub enum BlendWhy {
     /// A NURBS round's section across its rails is not read: the middle of a rail does not
     /// invert onto it to give its normal there (the pin's `BlendSectionNotFound`).
     NoSection,
+    /// The face is a net that runs on smoothly into the moved face and into another one, as a
+    /// round between them does, and it is not read as a round of one radius. Moved as an
+    /// ordinary face it would be cut where the moved face now passes, and touch it no more
+    /// (row `PF8350`).
+    Unread,
 }
 
 /// How two loops of a face of the offset meet without crossing ([`OffsetError::WallsTouch`]).
@@ -594,6 +604,12 @@ impl fmt::Display for OffsetUnsupported {
             }
             Self::Shell(_) => "this shell is not built yet",
             Self::Sheet(_) => "this sheet is not built yet",
+            Self::Blend {
+                why: BlendWhy::OtherPatch,
+                ..
+            } => {
+                "could not reproduce the patch where two rounds meet, so the edit would replace it with another shape; remove the rounds, make them again, and repeat the edit"
+            }
             Self::Blend { .. } => "a blend cannot be carried through the offset",
         })
     }
@@ -1167,12 +1183,14 @@ impl scx_brep::Located for BlendWhy {
             Self::RunsOn { edge } | Self::NotTangent { edge } => edge.loci(),
             Self::Distance
             | Self::NotExact
+            | Self::OtherPatch
             | Self::Chain
             | Self::Supports
             | Self::Size
             | Self::NoEdge
             | Self::Standing
-            | Self::NoSection => Vec::new(),
+            | Self::NoSection
+            | Self::Unread => Vec::new(),
         }
     }
 }

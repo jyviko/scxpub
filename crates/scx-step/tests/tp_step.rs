@@ -2074,11 +2074,12 @@ fn a_closed_spline_edge_between_two_vertices_at_one_point_is_its_one_vertex_edge
     );
 }
 
-/// The pin's `a_line_edge_between_two_vertices_at_one_point_is_refused_as_a_closed_edge`
-/// (PF1122): a LINE edge between two vertices at one point is the closed LINE edge on one
-/// vertex, refused as that is: joining its ends never makes an edge of no length.
+/// A LINE edge between two vertices at one point, or from a vertex to itself, has no length: it
+/// is left out of the loop and noted, and the unit square is the unit square (issue 418). It
+/// was refused as a closed LINE edge until then (PF1122), as the pin refuses the one on a
+/// single vertex.
 #[test]
-fn a_line_edge_between_two_vertices_at_one_point_is_refused_as_a_closed_edge() {
+fn a_line_edge_between_two_vertices_at_one_point_is_left_out_of_its_loop() {
     for twin_ends in [false, true] {
         let mut w = W::default();
         let q = |x: f64, y: f64| [x, y, 0.0];
@@ -2102,10 +2103,13 @@ fn a_line_edge_between_two_vertices_at_one_point_is_refused_as_a_closed_edge() {
         let face = w.face(&[bound], plane, true);
         let shell = w.add(format!("OPEN_SHELL('',(#{face}))"));
         let model = w.add(format!("SHELL_BASED_SURFACE_MODEL('',(#{shell}))"));
-        let e = try_built(&w.file(&[model])).unwrap_err();
+        let one = built(&w.file(&[model]));
+        near(sheet_area(&one), 1.0);
+        assert_eq!(one.body.edges().len(), 4, "twin ends {twin_ends}");
         assert!(
-            matches!(e, BuildError::Degenerate { edge } if edge == closed),
-            "twin ends {twin_ends}: {e:?}"
+            matches!(*one.notes, [Note::EdgeCollapsed { edge, .. }] if edge == closed),
+            "twin ends {twin_ends}: {:?}",
+            one.notes
         );
     }
 }
@@ -7949,6 +7953,17 @@ fn box_corner(c: usize) -> V {
 /// its outward normal, with its plane's x and y axes; line edges between consecutive
 /// corners, one `EDGE_CURVE` to each pair. Uncertainty `uncertainty` mm.
 fn planar_solid(points: &[V], faces: &[(Vec<usize>, V, V)], uncertainty: f64) -> Exchange {
+    // A line from a point to itself: written along z, as a writer gives any line a direction.
+    planar_solid_along(points, faces, uncertainty, [0.0, 0.0, 1.0])
+}
+
+/// [`planar_solid`], a line from a point to itself written with the direction `still`.
+fn planar_solid_along(
+    points: &[V],
+    faces: &[(Vec<usize>, V, V)],
+    uncertainty: f64,
+    still: V,
+) -> Exchange {
     let mut w = W::default();
     let vs: Vec<(u64, V)> = points.iter().map(|&p| (w.vertex(p), p)).collect();
     let mut edges: std::collections::BTreeMap<(usize, usize), u64> = Default::default();
@@ -7962,9 +7977,7 @@ fn planar_solid(points: &[V], faces: &[(Vec<usize>, V, V)], uncertainty: f64) ->
                 Some(e) => *e,
                 None => {
                     let e = if points[key.0] == points[key.1] {
-                        // A line from a point to itself: written along z, as a writer gives
-                        // any line a direction.
-                        let (o, d) = (w.pt(points[key.0]), w.dir([0.0, 0.0, 1.0]));
+                        let (o, d) = (w.pt(points[key.0]), w.dir(still));
                         let v = w.add(format!("VECTOR('',#{d},1.)"));
                         let l = w.add(format!("LINE('',#{o},#{v})"));
                         w.add(format!(
@@ -8148,6 +8161,168 @@ fn a_face_of_no_size_that_cannot_be_read_is_left_out_and_named() {
     assert_eq!(counts(&point), [2, 2, 6, 12, 8], "{:?}", point.notes);
     assert_eq!(slivers_dropped(&point), [0], "{:?}", point.notes);
     near(vol(&point), 6000.0);
+}
+
+/// The box with its corner 0 cut off by nothing (a triangle of three lines from a point to
+/// itself, with the direction `still`) and a sliver of `width` at the edge from corner 6 to 7;
+/// the triangle listed `first` or the sliver.
+fn box_with_a_cut_of_no_size_and_a_sliver(width: f64, first: bool, still: V) -> Exchange {
+    let mut points: Vec<V> = (0..8).map(box_corner).collect();
+    points.extend([[0.0; 3]; 3]);
+    for c in [6, 7] {
+        let mut p = box_corner(c);
+        p[2] -= width;
+        points.push(p);
+    }
+    let (x, y, z) = ([1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]);
+    let (s6, s2) = (6f64.sqrt(), 2f64.sqrt());
+    let (u, v) = ([1.0 / s6, 1.0 / s6, -2.0 / s6], [1.0 / s2, -1.0 / s2, 0.0]);
+    let mut faces: Vec<(Vec<usize>, V, V)> = vec![
+        (vec![8, 9, 2, 3, 1], y, x),
+        (vec![4, 5, 7, 6], x, y),
+        (vec![8, 1, 5, 4, 10], x, z),
+        (vec![2, 11, 12, 3], z, x),
+        (vec![10, 4, 6, 11, 2, 9], z, y),
+        (vec![1, 3, 12, 7, 5], y, z),
+        (vec![9, 8, 10], u, v),
+        (vec![12, 11, 6, 7], z, x),
+    ];
+    if !first {
+        faces.swap(6, 7);
+    }
+    planar_solid_along(&points, &faces, 1e-6, still)
+}
+
+/// Lines of no length are left for the face they bound to be left out with them: a face of
+/// nothing else, wherever the file lists it, takes no part in whether a sliver elsewhere in the
+/// shell goes. Both go, and the box is the box, whatever direction such a line is given.
+#[test]
+fn a_sliver_beside_a_face_of_no_size_is_left_out_with_it() {
+    for still in [[0.0, 0.0, 1.0], [0.0; 3]] {
+        for (width, first) in [(1e-7, false), (0.0, false), (1e-7, true), (0.0, true)] {
+            let s = built(&box_with_a_cut_of_no_size_and_a_sliver(width, first, still));
+            let what = format!("width {width}, cut first {first}, along {still:?}");
+            assert_eq!(counts(&s), [2, 2, 6, 12, 8], "{what}: {:?}", s.notes);
+            let pairs = if first { [0, 1] } else { [1, 0] };
+            assert_eq!(slivers_dropped(&s), pairs, "{what}: {:?}", s.notes);
+            assert!(s.findings.list.is_empty(), "{what}: {:?}", s.findings.list);
+            near(vol(&s), 6000.0);
+        }
+    }
+}
+
+/// The box with its corners 0 and 7 cut off, `sizes` wide, each cut one triangle or, where
+/// `parted`, two that share the line from its first corner to the middle of its opposite side.
+/// The cuts are the last faces, the one at corner 0 before the one at corner 7 or, where not
+/// `first`, after it. A line from a point to itself has the direction `still`.
+fn box_with_two_corners_cut(sizes: [f64; 2], parted: bool, first: bool, still: V) -> Exchange {
+    let mut points: Vec<V> = (0..8).map(box_corner).collect();
+    for (c, size, way) in [(0, sizes[0], 1.0), (7, sizes[1], -1.0)] {
+        let cut: [V; 3] = std::array::from_fn(|k| {
+            let mut p = box_corner(c);
+            p[k] += way * size;
+            p
+        });
+        points.extend(cut);
+        points.push(std::array::from_fn(|k| 0.5 * (cut[1][k] + cut[2][k])));
+    }
+    let (x, y, z) = ([1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]);
+    let (s6, s2) = (6f64.sqrt(), 2f64.sqrt());
+    let (u, v) = ([1.0 / s6, 1.0 / s6, -2.0 / s6], [1.0 / s2, -1.0 / s2, 0.0]);
+    // Points 8 to 11 cut corner 0 and 12 to 15 corner 7: on x, on y, on z and the middle.
+    let mut faces: Vec<(Vec<usize>, V, V)> = vec![
+        (vec![8, 9, 2, 3, 1], y, x),
+        (vec![4, 5, 13, 12, 6], x, y),
+        (vec![8, 1, 5, 4, 10], x, z),
+        (vec![2, 6, 12, 14, 3], z, x),
+    ];
+    let (low, high) = if parted {
+        faces.push((vec![10, 4, 6, 2, 9, 11], z, y));
+        faces.push((vec![1, 3, 14, 15, 13, 5], y, z));
+        (
+            vec![vec![8, 10, 11], vec![8, 11, 9]],
+            vec![vec![12, 13, 15], vec![12, 15, 14]],
+        )
+    } else {
+        faces.push((vec![10, 4, 6, 2, 9], z, y));
+        faces.push((vec![1, 3, 14, 13, 5], y, z));
+        (vec![vec![9, 8, 10]], vec![vec![12, 13, 14]])
+    };
+    let low: Vec<_> = low.into_iter().map(|l| (l, u, v)).collect();
+    let high: Vec<_> = high.into_iter().map(|l| (l, v, u)).collect();
+    let cuts = if first { [low, high] } else { [high, low] };
+    faces.extend(cuts.into_iter().flatten());
+    planar_solid_along(&points, &faces, 1e-6, still)
+}
+
+/// Faces of no size in one shell do not hold each other back: each is left out whatever else is
+/// one and wherever the file lists it, be its edges lines from a point to itself or shorter than
+/// the zone, and where two share an edge. The box is the box.
+#[test]
+fn faces_of_no_size_are_left_out_in_any_order() {
+    for sizes in [[0.0, 0.0], [0.0, 1e-7], [1e-7, 0.0], [1e-7, 1e-7]] {
+        for (parted, first) in [(false, true), (false, false), (true, true), (true, false)] {
+            for still in [[0.0, 0.0, 1.0], [0.0; 3]] {
+                let what = format!("{sizes:?}, parted {parted}, first {first}, along {still:?}");
+                let ex = box_with_two_corners_cut(sizes, parted, first, still);
+                let s = try_built(&ex).unwrap_or_else(|e| panic!("{what}: {e}"));
+                assert_eq!(counts(&s), [2, 2, 6, 12, 8], "{what}: {:?}", s.notes);
+                let cuts = if parted { 4 } else { 2 };
+                assert_eq!(slivers_dropped(&s), vec![0; cuts], "{what}: {:?}", s.notes);
+                assert!(s.findings.list.is_empty(), "{what}: {:?}", s.findings.list);
+                near(vol(&s), 6000.0);
+            }
+        }
+    }
+}
+
+/// A hole of no size in the box's top, three lines of 1e-7 mm or none, closed by a face of no
+/// size: that face goes, but the top is no sliver and its hole is left without an edge. The body
+/// is refused by an edge of the hole, not built as if the file had none.
+#[test]
+fn a_hole_of_no_size_is_refused_by_its_edge() {
+    for size in [0.0, 1e-7] {
+        let mut w = W::default();
+        let corners = [[0.0, 0.0], [size, 0.0], [0.0, size]].map(|[x, y]| [5.0 + x, 5.0 + y, 30.0]);
+        let vs = corners.map(|p| (w.vertex(p), p));
+        let rim: Vec<u64> = (0..3)
+            .map(|k| {
+                let (a, z) = (vs[k], vs[(k + 1) % 3]);
+                let (o, d) = (w.pt(a.1), w.dir([1.0, 0.0, 0.0]));
+                if size == 0.0 {
+                    let v = w.add(format!("VECTOR('',#{d},1.)"));
+                    let l = w.add(format!("LINE('',#{o},#{v})"));
+                    w.add(format!("EDGE_CURVE('',#{},#{},#{l},.T.)", a.0, z.0))
+                } else {
+                    w.line_edge(a, z, true)
+                }
+            })
+            .collect();
+        let mut faces = box_faces(
+            &mut w,
+            [0.0; 3],
+            [10.0, 20.0, 30.0],
+            BoxStyle::default(),
+            &mut |w, sign| {
+                if sign < 0.0 {
+                    return Vec::new();
+                }
+                let oes: Vec<u64> = rim.iter().rev().map(|&e| w.oe(e, false)).collect();
+                vec![w.bound(&oes, false, true)]
+            },
+        );
+        let oes: Vec<u64> = rim.iter().map(|&e| w.oe(e, true)).collect();
+        let bound = w.bound(&oes, true, true);
+        let lid = w.plane(corners[0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+        faces.push(w.face(&[bound], lid, true));
+        let shell = closed_shell(&mut w, &faces);
+        let solid = w.add(format!("MANIFOLD_SOLID_BREP('box',#{shell})"));
+        let e = try_built(&w.file_in(&[solid], 1e-6, false)).expect_err("a hole with no edge");
+        assert!(
+            matches!(e, BuildError::Degenerate { edge } if rim.contains(&edge)),
+            "{size}: {e:?}"
+        );
+    }
 }
 
 /// A face of two pairs of coincident long edges and no width (an L out and back) is left out,
@@ -10199,7 +10374,7 @@ fn a_grooved_cone_with_apex_cap_and_band_in_one_face_splits_and_closes() {
 /// `cone_band_rims_same_winding.step` and `cone_band_split_rim_same_winding.step`): a capped
 /// cone band from r = 3 to r = 5, height 2, whose two rims both run +u in the cone's face (the
 /// upper one whole or as two half circles), and the same files with both bounds turned to
-/// run -u. The rim written backwards is turned (`bands::turn_cone_rim`), so each is one
+/// run -u. The rim written backwards is turned (`bands::turn_band_rim`), so each is one
 /// closed frustum of three faces: volume `98 pi / 3` and area `(34 + 16 sqrt 2) pi`.
 #[test]
 fn a_cone_band_with_two_rims_winding_alike_imports_closed() {

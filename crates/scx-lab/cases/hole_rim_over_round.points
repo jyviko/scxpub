@@ -176,6 +176,30 @@ point through_9_nurbs
   pin {"area":null,"kind":"pin","name":"NoRoom","node":8,"outcome":"NoRoom","rank":0,"volume":null}
   expect ahead
 
+point short_of_10
+  note Chamfer 9.999985: the wall is left 1.5e-5 tall, more than the resolution, so it stands (11 faces); truth 20749.446533 mm3, from the section integrals at 9.999 and 10, 518.904 mm3 a mm (PF7665). The pin refuses (NoRoom).
+  row PF7665
+  mode sample
+  param R 10.0
+  param d 9.999985
+  param hx 10.0
+  param nurbs off
+  param second chamfer
+  pin {"area":null,"kind":"pin","name":"NoRoom","node":8,"outcome":"NoRoom","rank":0,"volume":null}
+  expect ahead
+
+point short_of_10_nurbs
+  note NURBS twin of short_of_10: Chamfer 9.999985: the wall is left 1.5e-5 tall, more than the resolution, so it stands (11 faces); truth 20749.446533 mm3, from the section integrals at 9.999 and 10, 518.904 mm3 a mm (PF7665). The pin refuses (BlendFailed).
+  row PF7665
+  mode sample
+  param R 10.0
+  param d 9.999985
+  param hx 10.0
+  param nurbs on
+  param second chamfer
+  pin {"area":null,"kind":"pin","name":"BlendFailed","node":8,"outcome":"BlendFailed","rank":0,"volume":null}
+  expect ahead
+
 point through_10
   note Chamfer 10: the wall's whole height: scx builds the truth 20749.438749 mm3 (docs/12, PF5548), the wall gone; the pin refuses (NoRoom).
   row PF5548

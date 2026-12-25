@@ -84,7 +84,7 @@ point saved_rule_nurbs
 
 point near_cusp
   note Failure: at sag 4 (corner angle 2.8 deg) scx refuses, loft_walls_cross. Its wall holds the asked angle all along the square's bent sides, and so built its two walls at a corner pass through each other just above the square: this wall's limit, not a proof that no wall holds the angle there. The pin builds 21135.135311, its walls up to 66 deg off the angle (PF6128).
-  row PF6128
+  row PF8730
   mode sample
   param a0 15.0
   param a1 30.0
@@ -107,7 +107,7 @@ point near_cusp
 
 point near_cusp_nurbs
   note NURBS twin of near_cusp: Failure: at sag 4 (corner angle 2.8 deg) scx refuses, loft_walls_cross. Its wall holds the asked angle all along the square's bent sides, and so built its two walls at a corner pass through each other just above the square: this wall's limit, not a proof that no wall holds the angle there. The pin builds 21135.135311, its walls up to 66 deg off the angle (PF6128).
-  row PF6128
+  row PF8730
   mode sample
   param a0 15.0
   param a1 30.0
@@ -130,7 +130,7 @@ point near_cusp_nurbs
 
 point near_cusp_seams
   note Sag 4 with the seams: both refuse (scx at the loft, loft_walls_cross, as at near_cusp; the pin at the round, TooLarge).
-  row PF6128
+  row PF8730
   mode sample
   param a0 15.0
   param a1 30.0
@@ -759,7 +759,7 @@ point limited_sag2_nurbs
 
 point limited_near_cusp
   note Failure: the swell limited at sag 4: scx refuses, loft_walls_cross, as at near_cusp: the walls that hold the asked angle cross at the corners before any limit is applied; this wall's limit. The pin has no limit and builds 21135.135311, its walls up to 66 deg off the angle (PF6128).
-  row PF6128
+  row PF8730
   mode sample
   param a0 15.0
   param a1 30.0
@@ -782,7 +782,7 @@ point limited_near_cusp
 
 point limited_near_cusp_nurbs
   note NURBS twin of limited_near_cusp: Failure: the swell limited at sag 4: scx refuses, loft_walls_cross, as at near_cusp: the walls that hold the asked angle cross at the corners before any limit is applied; this wall's limit. The pin has no limit and builds 21135.135311, its walls up to 66 deg off the angle (PF6128).
-  row PF6128
+  row PF8730
   mode sample
   param a0 15.0
   param a1 30.0
@@ -802,3 +802,93 @@ point limited_near_cusp_nurbs
   expect known
   scx {"area":null,"kind":"refused","name":"loft_walls_cross","node":0,"outcome":"loft_walls_cross","rank":0,"volume":null}
   wrong pin
+
+point saved_base
+  note The split loft at sag 4 by the rule a saved one keeps (hold points; a new one is refused, PF8131), base round 0.8: scx 6699.164169, its check clean. Lost to blend_unrolled until PF8657. The pin's 8177.309379 is another body: its loft takes the halves of a side as two curves (PF7098).
+  row PF8657
+  mode sample
+  param a0 15.0
+  param a1 30.0
+  param bot 0.8
+  param cw no
+  param hold points
+  param leave both
+  param limit_swell off
+  param nurbs off
+  param sag 4.0
+  param sag_odd -1.0
+  param side 0.0
+  param split on
+  param start 0.0
+  param top 0.0
+  pin {"area":4546.4894887403325,"edges":40,"faces":18,"outcome":"valid","rank":4,"vertices":24,"volume":8177.309379292548}
+  expect known
+  scx {"area":4495.338339218467,"edges":40,"faces":18,"outcome":"warned","rank":3,"vertices":24,"volume":6699.164169352708}
+  undecided pin
+
+point saved_seams
+  note Failure, of the count alone: a seam round of 0.1 on the unsplit loft at sag 4 by the rule a saved one keeps (hold points; a new one is refused, PF8131). scx 21131.416918, the pin 21131.416981, its check clean, 24 edges against 20 (PF6130). Refused trace_folds until PF8634.
+  row PF6130
+  mode sample
+  param a0 15.0
+  param a1 30.0
+  param bot 0.0
+  param cw no
+  param hold points
+  param leave both
+  param limit_swell off
+  param nurbs off
+  param sag 4.0
+  param sag_odd -1.0
+  param side 0.1
+  param split off
+  param start 0.0
+  param top 0.0
+  pin {"area":5519.990764414807,"edges":20,"faces":10,"outcome":"valid","rank":4,"vertices":12,"volume":21131.416980726768}
+  expect known
+  scx {"area":5519.990189538007,"edges":24,"faces":10,"outcome":"differs","rank":2,"vertices":12,"volume":21131.41691802301}
+
+point saved_base_nurbs
+  note NURBS twin of saved_base: The split loft at sag 4 by the rule a saved one keeps (hold points; a new one is refused, PF8131), base round 0.8: scx 6699.164169, its check clean. Lost to blend_unrolled until PF8657. The pin's 8177.309379 is another body: its loft takes the halves of a side as two curves (PF7098).
+  row PF8657
+  mode sample
+  param a0 15.0
+  param a1 30.0
+  param bot 0.8
+  param cw no
+  param hold points
+  param leave both
+  param limit_swell off
+  param nurbs on
+  param sag 4.0
+  param sag_odd -1.0
+  param side 0.0
+  param split on
+  param start 0.0
+  param top 0.0
+  pin {"area":4546.489430758283,"edges":40,"faces":18,"outcome":"valid","rank":4,"vertices":24,"volume":8177.309379292543}
+  expect known
+  scx {"area":4495.338339218467,"edges":40,"faces":18,"outcome":"warned","rank":3,"vertices":24,"volume":6699.164169352709}
+  undecided pin
+
+point saved_seams_nurbs
+  note NURBS twin of saved_seams: Failure, of the count alone: a seam round of 0.1 on the unsplit loft at sag 4 by the rule a saved one keeps (hold points; a new one is refused, PF8131). scx 21131.416918, the pin 21131.416981, its check clean, 24 edges against 20 (PF6130). Refused trace_folds until PF8634.
+  row PF6130
+  mode sample
+  param a0 15.0
+  param a1 30.0
+  param bot 0.0
+  param cw no
+  param hold points
+  param leave both
+  param limit_swell off
+  param nurbs on
+  param sag 4.0
+  param sag_odd -1.0
+  param side 0.1
+  param split off
+  param start 0.0
+  param top 0.0
+  pin {"area":5519.990948194479,"edges":20,"faces":10,"outcome":"valid","rank":4,"vertices":12,"volume":21131.41698072722}
+  expect known
+  scx {"area":5519.990189538007,"edges":24,"faces":10,"outcome":"differs","rank":2,"vertices":12,"volume":21131.41691802301}

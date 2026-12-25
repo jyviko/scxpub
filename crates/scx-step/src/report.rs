@@ -2,6 +2,7 @@
 //! What a read says besides the bodies: the protocol, the units it was told to assume, the
 //! bodies it skipped, and (from SP2) the accuracy raises it made to enclosed gaps.
 
+use scx_p21::EndsEarly;
 use scx_p21::protocol::{Declared, Doubt};
 use scx_p21::units::{UnitKind, Units};
 
@@ -181,10 +182,40 @@ pub enum ImportWarning {
         /// Why.
         why: MappedFault,
     },
+    /// The file has no end and only its whole records were read, as the caller asked
+    /// ([`scx_p21::ParseOptions::cut_off`]): bodies, placements and units may be missing that
+    /// nothing read names. Always the first warning.
+    EndsEarly(EndsEarly),
+    /// The references to external files, or their text, pass a limit of [`crate::external`];
+    /// the rest are left out of [`Part::external_files`](crate::Part).
+    ExternalFilesLeftOut {
+        /// The most references followed.
+        limit: usize,
+    },
     /// The tree placed [`MAX_PLACED`](crate::MAX_PLACED) bodies; the rest are left out.
     BodiesLeftOut {
         /// The limit met.
         limit: usize,
+    },
+    /// The file holds content no reader of this crate takes, given once for every kind of
+    /// content ([`MAX_UNUSED`](crate::MAX_UNUSED) at most). Records that belong to another one
+    /// given, or only serve what was read (points, units, links), are not counted.
+    Unused {
+        /// What it is, in words (`drawn annotations`, `curves`), or the entity name of a kind
+        /// this crate has no word for.
+        what: String,
+        /// How many there are; at least one.
+        count: usize,
+        /// The first one (entity id).
+        first: u64,
+    },
+    /// The file holds more kinds of unused content than are given
+    /// ([`Unused`](Self::Unused)): the totals of all of them.
+    UnusedInAll {
+        /// The kinds of content, those given included.
+        groups: usize,
+        /// Their records.
+        records: usize,
     },
 }
 
@@ -312,9 +343,21 @@ impl core::fmt::Display for ImportWarning {
                 f,
                 "mapped item #{item}: left out: its placement is not finite"
             ),
+            Self::EndsEarly(early) => early.fmt(f),
+            Self::ExternalFilesLeftOut { limit } => write!(
+                f,
+                "more than {limit} references to external files, or too much text in them: the rest are left out"
+            ),
             Self::BodiesLeftOut { limit } => {
                 write!(f, "more than {limit} bodies: the rest are left out")
             }
+            Self::Unused { what, count, first } => {
+                write!(f, "not used: {what}, {count} record(s), first #{first}")
+            }
+            Self::UnusedInAll { groups, records } => write!(
+                f,
+                "not used in all: {groups} kinds of content, {records} record(s)"
+            ),
         }
     }
 }
@@ -324,7 +367,7 @@ impl core::fmt::Display for ImportWarning {
 pub struct ImportReport {
     /// The protocol the file declares, and any doubt about it.
     pub declared: Declared,
-    /// Warnings, in the order of representation ids.
+    /// Warnings, in the order of representation ids; what the file holds unused comes last.
     pub warnings: Vec<ImportWarning>,
     /// Units assumed where a context names none, by representation id.
     pub assumed: Vec<AssumedUnits>,

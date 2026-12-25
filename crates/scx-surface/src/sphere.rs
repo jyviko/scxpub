@@ -151,9 +151,22 @@ impl Sphere {
         let (cl, sl) = V.cos_sin(uv.y, V.piece(uv.y, Approach::Above));
         let cs = U.cos_sin(uv.x, U.piece(uv.x, Approach::Above));
         let axes = self.axes();
-        let turn = if cl < 0.0 { -1.0 } else { 1.0 };
-        let n = (axes.radial(cs) * cl + axes.z * sl) * (self.sense.sign() * turn);
+        let n = (axes.radial(cs) * cl + axes.z * sl) * self.outward(cl);
         unit(n, self.frame.z())
+    }
+
+    /// `1` where [`Self::normal`] points out of the ball, `-1` where it points in, at a latitude
+    /// of cosine `cl`: the sense, turned past a pole.
+    fn outward(&self, cl: f64) -> f64 {
+        self.sense.sign() * if cl < 0.0 { -1.0 } else { 1.0 }
+    }
+
+    /// The curvature about [`Self::normal`], one in every direction and at the poles too:
+    /// `-1/r` where the normal points out of the ball. Read from the chart, not from a placed
+    /// point, which far from the origin rounds to the ball's centre.
+    pub(crate) fn curvature(&self, uv: Point2) -> f64 {
+        let (cl, _) = V.cos_sin(uv.y, V.piece(uv.y, Approach::Above));
+        -self.outward(cl) / self.radius
     }
 
     /// The poles: the iso lines `v = 0` (at `O - r Z`) and `v = 1` (at `O + r Z`).

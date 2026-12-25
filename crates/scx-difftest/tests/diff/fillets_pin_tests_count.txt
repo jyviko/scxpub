@@ -34,7 +34,7 @@ pt-053cbd96a6325a8a#0 built - pin=built -
 pt-053f3c996fecb966#0 refused - pin=refused trace_ball_folds (the rolling ball of radius 3 folds over itself along the edge (its touch circles move back), and scx does not build a round past that: a radius below 0.6543571595102549 fits)
 pt-05f3106eeee19e7f#0 built - pin=built -
 pt-0608568c3da11c37#0 built sampled pin=built owed=ChamferAlong differs=1e-6
-pt-062092aada2c187e#0 built sampled pin=built owed=RibTangentEnd differs=1e-3
+pt-062092aada2c187e#0 built sampled pin=built owed=ChamferAlong differs=1e-3
 pt-0661bb9e75931853#0 built - pin=built -
 pt-06ae552d22355040#0 built - pin=built -
 pt-06bd6d73b8746f03#0 built - pin=built -
@@ -320,7 +320,7 @@ pt-336d7769c9e58844#0 built - pin=built -
 pt-337d09fba7e71a94#0 built - pin=built -
 pt-341ca86fce90dddb#0 built - pin=built -
 pt-34cddf181f10efca#0 built - pin=built -
-pt-34d9b975e8e893d6#0 unsupported - pin=refused BL16: blend_unrolled Concave
+pt-34d9b975e8e893d6#0 refused - pin=refused blend_too_large
 pt-34e1163148df3b25#0 built - pin=built -
 pt-34e2a9cc8df66839#0 built - pin=built -
 pt-34f85ebf7300f804#0 built - pin=built -
@@ -362,7 +362,7 @@ pt-3b00333edd228914#0 built - pin=built -
 pt-3b1aa87652e1a25e#0 built - pin=built -
 pt-3b1bbbae6452f27f#0 built sampled pin=built owed=RailBand
 pt-3b1cace50ff3cac2#0 built - pin=built -
-pt-3b55f1bc13b899e2#0 built sampled pin=built owed=RibTangentEnd differs=1e-5
+pt-3b55f1bc13b899e2#0 built sampled pin=built owed=ChamferAlong differs=1e-5
 pt-3b8a208cd6c2fad9#0 built - pin=built -
 pt-3bcb4c3cc3509107#0 unsupported - pin=refused BL16: blend_unrolled Blocked
 pt-3bcdafb31ec710fa#0 built - pin=built - differs=1e-2
@@ -1035,7 +1035,7 @@ pt-9bcb72880d3a2e28#0 built - pin=built -
 pt-9c0a755104bfe4b3#0 built - pin=built -
 pt-9c1142f78790bdde#0 built - pin=built - differs=1e-2
 pt-9c177653667a7d37#0 refused - pin=refused trace_offset_collapses (the ball is as wide as a face it rolls on: its centre does not move along the edge, and at an end of the edge no round ends: a radius below 0.625157620406324 fits)
-pt-9c4050fffb0588f5#0 built sampled pin=built owed=RibTangentEnd differs=1e-5
+pt-9c4050fffb0588f5#0 built sampled pin=built owed=ChamferAlong differs=1e-5
 pt-9c45e97bc4e5c1ac#0 refused - pin=refused trace_ball_folds (the rolling ball of radius 0.5 folds over itself along the edge (its touch circles move back), and scx does not build a round past that: a radius below 0.3177971253171563 fits)
 pt-9c48775abe9ce096#0 built - pin=built -
 pt-9c4be826f09409c5#0 built - pin=built -
@@ -1261,7 +1261,7 @@ pt-ba89b862164af82f#0 built - pin=refused -
 pt-bab5ba7e466b1415#0 built sampled pin=built owed=RibTrace
 pt-baba5fd72096d235#0 refused - pin=refused blend_breaks_through
 pt-bac5d6e398b3ce20#0 built sampled pin=built owed=RibTrace
-pt-bac8e6ead49a6121#0 built sampled pin=built owed=RibTangentEnd differs=1e-3
+pt-bac8e6ead49a6121#0 built sampled pin=built owed=ChamferAlong differs=1e-3
 pt-badcaf29a00188c4#0 built sampled pin=built owed=RibTangentEnd
 pt-bb22e7451faf2132#0 built - pin=built -
 pt-bb259223c077cc13#0 built - pin=built -

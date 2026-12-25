@@ -194,6 +194,7 @@ use scx_surface::blend::{
 use scx_surface::{Closest, Definition, ProceduralError, Surface, pcurve_of};
 
 mod clear;
+mod lone;
 mod tip;
 mod whole_edge;
 
@@ -213,6 +214,7 @@ use crate::{
 
 mod nets;
 mod own_seam;
+pub(crate) use lone::Lone;
 pub(crate) use nets::Nets;
 mod rings;
 pub(crate) use rings::{rims_touch, rings, rings_meet};
@@ -812,31 +814,66 @@ pub(crate) fn meet(
     take(body, plan, asks, ready, budget, cx).map(Some)
 }
 
-/// Convex blends one of whose ends lies on a planar end face narrower than the blend, its rail
-/// run out past that face ([`EndKind::RunsOut`]) and the cap past it ([`crate::narrow_end`], row
+/// Blends one of whose ends lies on a planar end face narrower than the blend, its rail run out
+/// past that face ([`EndKind::RunsOut`]) and the cap past it ([`crate::narrow_end`], row
 /// `PF8133`): the route is the crease trim's, whose end cut is that cap, decided here up front
 /// from the sections; its refusals are the answer. A rail that goes on to leave its face is an
 /// overflow already ([`leaves`]) and takes the same trim, so the end does not turn on how far
-/// the trace ran past the vertex. `None` where no end is such a one, a chain is concave or not
-/// the trim's: the insert then answers as before.
+/// the trace ran past the vertex. `None` where no end is such a one.
+///
+/// Where the trim is not for the plan the blend is refused (row `PF8578`): the insert has no such
+/// cap, and cut on the end face's plane carried on it takes too much. So where a concave chain
+/// meets a convex one at a vertex, which keeps both in one build (one apart from them waits for a
+/// second pass, row `PF8295`, `insert::overflow_first`), and where `routed`, a corner of the plan
+/// is not one the trim cuts (a setback).
 ///
 /// # Errors
 ///
-/// As [`crease`].
+/// As [`crease`]; [`RollWhy::NarrowEnd`].
+// perf: PF8578: the run-out ends' topology read on every plan that comes here, as PF8133 did on
+// convex ones; where an end face runs on past one, its section
 pub(crate) fn past_narrow(
     body: &Brep,
     plan: &Plan,
     asks: &[BlendAsk],
+    routed: bool,
     budget: &mut Budget,
     cx: &mut Cx<'_>,
 ) -> Result<Option<Creased>, InsertError> {
-    let tol = cx.doc.resolution().approx().mm();
-    if !plan.overflows().is_empty()
-        || plan.chains().iter().any(|c| c.bend() != Bend::Convex)
-        || !crease_shaped(body, plan, tol)
-    {
+    let Some(overflow) = narrow(body, plan, asks, budget, cx)? else {
         return Ok(None);
+    };
+    let tol = cx.doc.resolution().approx().mm();
+    if !routed
+        && plan.chains().iter().all(|c| c.bend() == Bend::Convex)
+        && crease_shaped(body, plan, tol)
+    {
+        return crease(body, plan, asks, overflow, budget, cx).map(Some);
     }
+    let Overflow::End { face, .. } = overflow else {
+        return Ok(None);
+    };
+    Err(InsertError::Unrolled {
+        overflow: Box::new(overflow),
+        why: RollWhy::NarrowEnd { face },
+    })
+}
+
+/// The first run-out end of a convex chain of `plan` that is capped past an end face narrower
+/// than its blend ([`crate::narrow_end::run_out`]), read from the sections; `None` where there
+/// is none. Whether the plan also overflows, or holds concave chains, is the caller's to ask.
+///
+/// # Errors
+///
+/// A spent budget or a stop.
+pub(crate) fn narrow(
+    body: &Brep,
+    plan: &Plan,
+    asks: &[BlendAsk],
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<Option<Overflow>, InsertError> {
+    let tol = cx.doc.resolution().approx().mm();
     let mut flats = Flats::default();
     for c in plan.corners() {
         let ([e], Some(vx)) = (c.blended(), body.vertex(c.vertex())) else {
@@ -862,7 +899,9 @@ pub(crate) fn past_narrow(
             .chains()
             .iter()
             .enumerate()
-            .find(|(_, p)| p.chain().links().iter().any(|l| l.covers(*e)))
+            .find(|(_, p)| {
+                p.bend() == Bend::Convex && p.chain().links().iter().any(|l| l.covers(*e))
+            })
             .map(|(k, p)| (k, p.ask()))
         else {
             continue;
@@ -903,13 +942,12 @@ pub(crate) fn past_narrow(
             }
         };
         if cap.is_some() {
-            let overflow = Overflow::End {
+            return Ok(Some(Overflow::End {
                 chain,
                 vertex: v,
                 face: g,
                 met: None,
-            };
-            return crease(body, plan, asks, overflow, budget, cx).map(Some);
+            }));
         }
     }
     Ok(None)
@@ -5632,7 +5670,17 @@ fn end_cut(
             };
             let n: Vec3 = p.frame().z().into();
             match r.turned {
-                None => line_cap(plan, r, &es, body, (v, into), at, (*g, n), tol),
+                None => line_cap(
+                    plan,
+                    r,
+                    &es,
+                    body,
+                    (v, into),
+                    at,
+                    (*g, n),
+                    (flats, promotes),
+                    tol,
+                ),
                 Some(t) => turned_cap(plan, r, &t, &es, body, (v, *g), at, n, tol),
             }
         }
@@ -6315,6 +6363,7 @@ fn line_cap(
     (v, into): (VertexId, bool),
     at: Point3,
     (g, n): (FaceId, Vec3),
+    nets: (&Flats, bool),
     tol: f64,
 ) -> Check<Cut> {
     let (d, _, _) = at_end(r, v);
@@ -6347,7 +6396,11 @@ fn line_cap(
             continue;
         }
         match r.faces.get(k).copied() {
-            Some(f) if cliff.is_none() && ended_past_side(body, r, es, (f, g), at, (o, q), tol) => {
+            Some(f)
+                if cliff.is_none()
+                    && ended_past_side(body, r, es, (f, g), at, (o, q), nets, tol)
+                        .map_err(|face| RollWhy::NotPlane { face })? =>
+            {
                 cliff = Some(f);
             }
             _ => runs_on = true,
@@ -7654,7 +7707,14 @@ fn crease_end(
 /// `cut_fillet_at_open_end`), or `f` goes on beside the edge's line past its far vertex while
 /// `g` stops there (the turned-back end, [`crate::turned_back`]). A rail on `f` at the vertex
 /// that only crosses `g`'s plane past the end of an edge `f` ends at (a shallow crease,
-/// [`crease_end`]) is neither.
+/// [`crease_end`]) is neither. A side edge written as a NURBS curve is read as the line it is
+/// within `tol`, and a net `f` as the plane it is (row PF8606).
+///
+/// # Errors
+///
+/// `f`, a NURBS face to read as a plane first ([`Flats::plane`]), where the operation `promotes`
+/// nets to the planes they are.
+#[allow(clippy::too_many_arguments)]
 fn ended_past_side(
     body: &Brep,
     r: &Round,
@@ -7662,42 +7722,45 @@ fn ended_past_side(
     (f, g): (FaceId, FaceId),
     at: Point3,
     (o, q): (Point3, Point3),
+    (flats, promotes): (&Flats, bool),
     tol: f64,
-) -> bool {
+) -> Result<bool, FaceId> {
     // along the rail through `o` and `q` (a law's leans with its section)
     let rd = if r.taper.is_some() { q - o } else { r.dir };
     let uu = rd.dot(rd);
     if uu.partial_cmp(&0.0) != Some(std::cmp::Ordering::Greater) {
-        return false;
+        return Ok(false);
     }
     let pv = o + rd * ((at - o).dot(rd) / uu);
-    es.iter().filter(|e| **e != r.edge).any(|e| {
+    for e in es.iter().filter(|e| **e != r.edge) {
         let Some(edge) = body.edge(*e) else {
-            return false;
+            continue;
         };
-        if !matches!(edge.shape(), EdgeShape::Curve { curve, .. } if matches!(curve, Curve::Line(_)))
-        {
-            return false;
+        let EdgeShape::Curve { curve, interval } = edge.shape() else {
+            continue;
+        };
+        if line_of(curve, *interval, tol).is_none() {
+            continue;
         }
         let mut faces = edge.fins().map(|x| x.face);
         if !(faces.clone().any(|x| x == f) && faces.any(|x| x == g)) {
-            return false;
+            continue;
         }
         let (a, b) = (edge.start().point(), edge.end().point());
         let far = if (a - at).length() <= tol { b } else { a };
         let c = far - at;
         let len2 = c.dot(c);
         if len2 <= tol * tol {
-            return false;
+            continue;
         }
         let t = (q - at).dot(c) / len2;
         let off = q - (at + c * t);
         let tv = (pv - at).dot(c) / len2;
         if !(t > 1.0 && off.dot(off) <= tol * tol) {
-            return false;
+            continue;
         }
         if tv > 1.0 && (pv - far).length() > tol {
-            return true;
+            return Ok(true);
         }
         // the turned-back end: `f` goes on beside the edge's line past its far vertex, where
         // `g` stops
@@ -7706,9 +7769,13 @@ fn ended_past_side(
         } else {
             edge.start().id()
         };
-        crate::corner::reflex_at(body, f, w) == Some(true)
-            && crate::turned_back::stops_at(body, *e, w, (f, g), c) == Some(true)
-    })
+        if crate::turned_back::stops_at(body, *e, w, (f, g), c) == Some(true)
+            && flats.reflex_read(body, f, w, promotes)? == Some(true)
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// Whether `q` lies on one of the edges `es` at the vertex other than `r`'s own.

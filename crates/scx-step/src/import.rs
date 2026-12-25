@@ -703,11 +703,15 @@ pub enum Note {
     },
     /// The edge's certified length is no more than the document's zone: it is no edge at the
     /// document's resolution, its two `VERTEX_POINT`s are one vertex, under the lower entity number, and
-    /// no loop uses it. A document whose resolution is as fine as the file's keeps it.
+    /// no loop uses it. A document whose resolution is as fine as the file's keeps it. Or the
+    /// edge is on a `LINE` and both its ends are at one point (one `VERTEX_POINT`, or two with
+    /// equal coordinates): it has no length in any document. Such an edge that goes with a face
+    /// left out ([`Self::SliverDropped`]) is noted where another face's loop has it at another
+    /// corner, or with an orientation that cannot be read: the file is wrong there.
     EdgeCollapsed {
         /// The `EDGE_CURVE`.
         edge: u64,
-        /// Its two `VERTEX_POINT`s, as the file lists them.
+        /// Its two `VERTEX_POINT`s, as the file lists them (the same twice where it lists one).
         vertices: [u64; 2],
     },
     /// The edge's certified length is no more than the accuracy its certified gap from its
@@ -810,9 +814,9 @@ pub enum Note {
         /// The faces it is split into.
         bands: usize,
     },
-    /// The face is a band of a cone whose two rims the file gave running the same way round
-    /// its axis, their heights apart: the upper rim (or, for a band below both, the lower)
-    /// is turned (the pin's `cone_band_rims`, counted in its "inner loops turned").
+    /// The face is a band whose two rims the file gave running the same way round its surface,
+    /// apart from each other: the upper rim (or, for a band below both, the lower) is turned
+    /// (the pin's `cone_band_rims` and `band_rims`, counted in its "inner loops turned").
     RimTurned {
         /// The face.
         face: u64,

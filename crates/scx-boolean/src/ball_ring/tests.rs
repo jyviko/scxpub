@@ -1,15 +1,18 @@
 // Written for solidcorex. Apache-2.0.
 //! What makes two balls cross in a circle, wherever the pair stands, and what is clear of it.
-#![allow(clippy::unwrap_used)]
+#![allow(clippy::unwrap_used, clippy::panic)]
 
+use core::f64::consts::TAU;
+
+use scx_curve::Circle;
 use scx_num::extent1d::Extent1d;
 use scx_num::frame::{Frame, Sense};
 use scx_num::tol::rounding_of_copies;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_surface::Sphere;
+use scx_surface::{Plane, Sphere};
 
-use super::{Ring, on_edge};
+use super::{Ring, SeamAtPlane, on_edge, seam_at_plane, short_arc};
 
 const ZONE: f64 = 1e-5;
 
@@ -98,7 +101,7 @@ fn a_circle_not_proved_real_excludes_nothing() {
 fn a_crossing_at_an_end_is_kept() {
     let edge = Extent1d::new(1.0, 2.5).unwrap();
     let on = |t| on_edge(t, edge, 2e-6);
-    let turn = core::f64::consts::TAU;
+    let turn = TAU;
     assert_eq!(on(1.0 - 1e-12), Some(1.0));
     assert_eq!(on(2.5 + 1.9e-6), Some(2.5));
     assert_eq!(on(1.0 - 3e-6), None);
@@ -138,5 +141,90 @@ fn the_left_of_the_circle_is_told_from_the_other_ball() {
             assert_eq!(ring.left_is_in(p, along), Some(gap < 0.0), "{d} {r} {y:e}");
             assert_eq!(ring.left_is_in(p, along * -1.0), Some(gap >= 0.0));
         }
+    }
+}
+
+/// The ball of radius 11, and a plane `0.02` round from its seam's far point that stands `up` over
+/// the height of that point: the plane, read against the seam's circle of radius `11 + grown`.
+fn against_seam(up: f64, grown: f64, off: f64, gap: f64) -> Option<SeamAtPlane> {
+    about(0.0, up, grown, off, gap)
+}
+
+/// [`against_seam`] in the turn about the parameter `near`.
+fn about(near: f64, up: f64, grown: f64, off: f64, gap: f64) -> Option<SeamAtPlane> {
+    let mm = Length::from_mm;
+    let ball = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
+    let ball = Sphere::new(ball, mm(11.0), Sense::Forward).unwrap();
+    // in the plane y = 0, run from +x
+    let seam = Frame::new(Point3::ORIGIN, -Vec3::Y, Vec3::X).unwrap();
+    let seam = Circle::new(seam, mm(11.0 + grown), Sense::Forward).unwrap();
+    let (sin, cos) = scx_num::fmath::sin_cos(0.02);
+    let n = Vec3::new(cos, sin, 0.0);
+    let at = Point3::ORIGIN + n * (11.0 * cos + up);
+    let plane = Plane::new(Frame::new(at, n, Vec3::Z).unwrap());
+    seam_at_plane((&ball, off), &seam, (&plane, gap), near, 1.1e-5)
+}
+
+/// The ball's section passes its seam by 2e-5 where the plane is 4e-7 under the seam's far point,
+/// and stops as far short of it where it is 4e-7 over. The stored seam 1e-6 inside the ball does
+/// not reach the first plane at all, and 1e-6 outside it cuts the second twice: neither is told.
+#[test]
+fn a_stored_seam_off_its_ball_is_asked_where_it_meets_the_plane() {
+    let Some(SeamAtPlane::Crosses([s, t])) = against_seam(-4e-7, 0.0, 0.0, 0.0) else {
+        panic!("the seam on its ball crosses");
+    };
+    assert!(11.0 * (t - s) > 5e-3 && (s + t).abs() < 1e-9, "{s} {t}");
+    assert_eq!(against_seam(4e-7, 0.0, 0.0, 0.0), Some(SeamAtPlane::Apart));
+    assert_eq!(against_seam(-4e-7, -1e-6, 0.0, 0.0), None);
+    assert_eq!(against_seam(4e-7, 1e-6, 0.0, 0.0), None);
+}
+
+/// A plane 0.02 off the ball's tangent plane turns a bound of the ball or of the plane into fifty
+/// times that along the ball: 3e-7 is 1.5e-5 there, and leaves nothing told.
+#[test]
+fn a_bound_on_the_ball_or_the_plane_counts_as_wide_as_the_cut_makes_it() {
+    for up in [-4e-7, 4e-7] {
+        for (off, gap) in [(1e-9, 0.0), (0.0, 1e-9)] {
+            assert!(
+                against_seam(up, 0.0, off, gap).is_some(),
+                "{up} {off} {gap}"
+            );
+        }
+        for (off, gap) in [(3e-7, 0.0), (0.0, 3e-7)] {
+            assert_eq!(against_seam(up, 0.0, off, gap), None, "{up} {off} {gap}");
+        }
+    }
+}
+
+/// A few turns on the seam has the same two places. 2^43 on, where parameters are 0.002 apart, the
+/// two 0.0005 apart came out as one, given twice as a crossing: nothing is told there, either way
+/// round (review 1275G). The same for a seam against a ball.
+#[test]
+fn two_places_that_a_far_turn_cannot_hold_are_not_told() {
+    let Some(SeamAtPlane::Crosses(first)) = about(0.0, -4e-7, 0.0, 0.0, 0.0) else {
+        panic!("the seam crosses");
+    };
+    let far = (8_796_093_022_208.0 / TAU).round() * TAU;
+    for way in [1.0, -1.0] {
+        for turns in [1.0, 3.0, 1000.0] {
+            let turn = way * turns * TAU;
+            let Some(SeamAtPlane::Crosses(at)) = about(turn, -4e-7, 0.0, 0.0, 0.0) else {
+                panic!("the seam crosses {turn}");
+            };
+            for (p, q) in at.into_iter().zip(first) {
+                assert!((p - turn - q).abs() < 1e-11, "{p} {q} {turn}");
+            }
+        }
+        assert_eq!(about(way * far, -4e-7, 0.0, 0.0, 0.0), None);
+
+        // a ball of radius 5 with another 1e-3 deep in it, on its seam
+        let mm = Length::from_mm;
+        let seam = Frame::new(Point3::ORIGIN, -Vec3::Y, Vec3::X).unwrap();
+        let seam = Circle::new(seam, mm(5.0), Sense::Forward).unwrap();
+        let other = ball(10.0 - 1e-3, 0.0);
+        let dip = |near| short_arc(&seam, &other, near, 1.1e-5);
+        let [s, t] = dip(way * TAU).unwrap();
+        assert!(t - s > 0.01 && (s + t - 2.0 * way * TAU).abs() < 1e-11);
+        assert_eq!(dip(way * far), None);
     }
 }

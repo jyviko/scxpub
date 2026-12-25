@@ -73,7 +73,7 @@
 //!   corner by `at_corner(edges, [x, y])` ([`crate::swept`], PF6366);
 //! - `round(body, edges, radius)`, `chamfer(body, edges, distance)`, the edges `between`,
 //!   `in_plane`, `meeting`, `convex`, `concave`, `loft_seams` or `sweep_edges`, or an array of them (one blend
-//!   of all their edges), and an optional
+//!   of all their edges, for which `round` also takes an array of radii, one a selection), and an optional
 //!   fourth argument, the options map `#{ overflow: "keep_edges" | "roll_past" }` (what a round
 //!   larger than a face beside its edge does at that face's far edge; each kernel's default,
 //!   `keep_edges` on both, when not given) or `#{ wall_foot: "stop" | "cut_under" }` (what it does
@@ -800,7 +800,29 @@ fn blend(
     opts: Option<&Map>,
 ) -> Fallible<Shape> {
     let joints = joints_of(name, joints)?;
-    let size = finite(num(size, "blend size")?, "blend size")?;
+    let sizes: Vec<f64> = match size.read_lock::<Array>() {
+        Some(own) => own
+            .iter()
+            .map(|r| finite(num(r, "blend size")?, "blend size"))
+            .collect::<Fallible<_>>()?,
+        None => Vec::new(),
+    };
+    let size = match sizes.first() {
+        Some(&first) => first,
+        None => finite(num(size, "blend size")?, "blend size")?,
+    };
+    if !sizes.is_empty() && (kind != BlendKind::Round || opts.is_some()) {
+        return fail(format!(
+            "{name}: a size for each selection is a plain round's"
+        ));
+    }
+    if !sizes.is_empty() && sizes.len() != joints.len() {
+        return fail(format!(
+            "{name}: {} sizes for {} selections",
+            sizes.len(),
+            joints.len()
+        ));
+    }
     let Options {
         overflow,
         wall_foot,
@@ -832,6 +854,7 @@ fn blend(
         from: joints,
         kind,
         size,
+        sizes,
         overflow,
         wall_foot,
         law,
@@ -1017,20 +1040,48 @@ fn engine(state: &Rc<Mutex<State>>) -> Engine {
         },
     );
     let s = Rc::clone(state);
+    let make = move |at: Place,
+                     profile: crate::taper::Profile,
+                     height: &Dynamic,
+                     draft: &Dynamic,
+                     corner: crate::taper::CornerRule|
+          -> Fallible<Shape> {
+        let node = Node::Tapered(crate::taper::Tapered {
+            at,
+            profile,
+            height: finite(num(height, "height")?, "height")?,
+            draft: finite(num(draft, "draft")?, "draft")?,
+            corner,
+        });
+        Ok(s.lock().unwrap_or_else(PoisonError::into_inner).push(node))
+    };
+    let plain = make.clone();
+    e.register_fn(
+        "tapered",
+        move |at: Place, profile: crate::taper::Profile, height: Dynamic, draft: Dynamic| {
+            plain(
+                at,
+                profile,
+                &height,
+                &draft,
+                crate::taper::CornerRule::Extend,
+            )
+        },
+    );
     e.register_fn(
         "tapered",
         move |at: Place,
               profile: crate::taper::Profile,
               height: Dynamic,
-              draft: Dynamic|
+              draft: Dynamic,
+              corner: ImmutableString|
               -> Fallible<Shape> {
-            let node = Node::Tapered(crate::taper::Tapered {
-                at,
-                profile,
-                height: finite(num(&height, "height")?, "height")?,
-                draft: finite(num(&draft, "draft")?, "draft")?,
-            });
-            Ok(s.lock().unwrap_or_else(PoisonError::into_inner).push(node))
+            let corner = match corner.as_str() {
+                "extend" => crate::taper::CornerRule::Extend,
+                "tangent" => crate::taper::CornerRule::Tangent,
+                other => return fail(format!("corner: {other} is neither extend nor tangent")),
+            };
+            make(at, profile, &height, &draft, corner)
         },
     );
     for with_ends in [false, true] {

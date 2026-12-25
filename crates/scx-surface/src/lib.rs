@@ -285,7 +285,7 @@ pub use same::{same_surface, uv_twin_gap};
 pub use sector::Sector;
 pub use sheet_reach::{CoverError, SheetCover, sheet_reach};
 pub use sphere::Sphere;
-pub use spindle::{SpindlePart, SpindleView, TorusPart};
+pub use spindle::{SpindlePart, SpindleTorus, SpindleView, TorusPart};
 pub use spline_circle::{SplineCircle, spline_circle};
 pub use stall::Stall;
 pub use stand_in::{StandIn, StandInError};

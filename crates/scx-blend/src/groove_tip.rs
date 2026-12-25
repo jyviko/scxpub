@@ -62,11 +62,13 @@
 //! The same groove on an analytic torus (a torus's tube) has no cone for a rim's chamfer:
 //! there the law is built from each wall's whole-rim chamfer by the blend ([`host`], rows
 //! `PF6268`, `PF6270`), chosen up front from the host's kind. A rod's joins it with row
-//! `PF1992` (its whole rim's chamfer holding its setbacks). Any other chamfer (one rim, a rod,
-//! NURBS images of a torus, a coil's helicoidal walls) is the blend's.
+//! `PF1992` (its whole rim's chamfer holding its setbacks). So is it on a net that closes both ways,
+//! as a torus's image does (row `PF6337`), read as the net it is. Any other chamfer (one rim, a
+//! rod, a coil's helicoidal walls) is the blend's.
 
 mod host;
 mod host_seam;
+pub(crate) use host::carried;
 
 use std::sync::Arc;
 
@@ -529,10 +531,7 @@ pub(crate) fn chamfer_closing_groove(
     // mirrors the torus, five on a turned one; measured (release, build wall s, Sample / Prove, the
     // groove's own cut in it): untilted s 0.3 6.14 / 4.41 against the pin's 0.17 / 0.40, s 1.2
     // 1.49 / 2.28 against 1.01 / 1.79; turned 20 degrees, s 1.5, 1.52 / 2.19, which the pin refuses
-    if body
-        .face(g.ball)
-        .is_some_and(|f| matches!(f.surface(), Surface::Torus(_)))
-    {
+    if body.face(g.ball).is_some_and(|f| host::rings(f.surface())) {
         return host::option_f(body, asks, &g, opts, cx);
     }
     // an isolated grooved ball: the ball and the two walls and no other face, so a bevel run

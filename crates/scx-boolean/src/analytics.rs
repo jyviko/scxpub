@@ -36,7 +36,7 @@
 //! the pin also reads is not read here (scx writes those as procedural surfaces from their
 //! definitions, and no net is read back as one): those faces keep their nets.
 
-use scx_brep::op::Proofs;
+use scx_brep::op::{Proofs, carry_debts};
 use std::collections::BTreeSet;
 
 use scx_brep::{Brep, Document, Draft, EdgeId, EdgeShape, FaceId, FitCause, PcurveWriteError};
@@ -97,19 +97,34 @@ pub(crate) fn add(
             .iter()
             .map(|l| l.uses.iter().map(|u| (u.edge, u.sense)).collect())
             .collect();
-        let written = match draft.fitted_loops(&found, &loops, &[], &doc, proofs, budget, stop) {
-            Ok((w, fit)) if fit.iter().all(|u| u.proved && u.raise.is_none()) => w,
-            Err(PcurveWriteError::Fit {
-                cause: FitCause::Exhausted(x),
-                ..
-            }) => return Err(BooleanError::of_budget(x)),
-            Err(PcurveWriteError::Fit {
-                cause: FitCause::Stopped,
-                ..
-            }) => return Err(BooleanError::Cancelled),
-            Ok(_) | Err(_) => continue,
-        };
+        let (mut written, fitted) =
+            match draft.fitted_loops(&found, &loops, &[], &doc, proofs, budget, stop) {
+                Ok((w, fit)) if fit.iter().all(|u| u.proved && u.raise.is_none()) => (w, fit),
+                Err(PcurveWriteError::Fit {
+                    cause: FitCause::Exhausted(x),
+                    ..
+                }) => return Err(BooleanError::of_budget(x)),
+                Err(PcurveWriteError::Fit {
+                    cause: FitCause::Stopped,
+                    ..
+                }) => return Err(BooleanError::Cancelled),
+                Ok(_) | Err(_) => continue,
+            };
+        crate::imprint::record_left_off(
+            draft,
+            written.iter().flat_map(|l| &l.uses),
+            &fitted,
+            &found,
+            doc.resolution().zone().mm(),
+            budget,
+            stop,
+        )?;
         draft.edit_face(f, |r| {
+            let uses = r.loops.iter().flat_map(|l| &l.uses);
+            let was: Vec<_> = uses
+                .filter_map(|u| Some((u.edge, u.sense, u.bound.clone()?)))
+                .collect();
+            carry_debts(&was, &mut written);
             r.surface = found;
             r.loops = written;
         });

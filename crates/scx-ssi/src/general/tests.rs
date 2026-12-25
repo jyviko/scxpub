@@ -826,7 +826,7 @@ fn every_cause_has_a_kind_a_name_and_a_line() {
             SsiError::Uncertified { at },
             ErrorKind::Unsupported,
             "ssi_uncertified",
-            "a span through (1, 2, 3) could not be certified",
+            "a stretch of the crossing through (1, 2, 3) could not be traced",
         ),
         (
             SsiError::Refuted { at, gap: mm(0.5) },
@@ -995,6 +995,7 @@ mod pole_floor;
 mod pole_limit;
 mod region;
 mod restated;
+mod rim_along;
 mod rim_and_crossing;
 mod rim_contact;
 mod rim_contact_start;
@@ -1010,6 +1011,7 @@ mod rim_saddle;
 mod rim_seed;
 mod rim_sliver;
 mod rim_start;
+mod rim_stray;
 mod rim_touch;
 mod rims;
 mod saddles;
@@ -1026,7 +1028,10 @@ mod tangent;
 mod through_share;
 mod tiny_windows;
 mod tube_top;
+mod walk_end_span;
+mod window_arm;
 mod window_exit;
+mod window_node;
 
 /// A procedural operand is refused at once by name, either side, with nothing spent.
 #[test]

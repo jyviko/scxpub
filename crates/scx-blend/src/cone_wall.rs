@@ -431,8 +431,8 @@ fn tool(
         for (s, [r_lo, r_hi]) in run.blend().supports().iter().zip(rails) {
             let rail = |t: f64| s.surface().point(s.rail().point(t));
             // settled to rounding: the rail's end there is a vertex on the cap's plane
-            let Some(c) = crate::corner::crossing_settled(rail, (at, dir), t, run.spans(), tol)
-            else {
+            let spans = run.spans().iter().map(scx_surface::blend::RailSpan::t);
+            let Some(c) = crate::corner::crossing_in_spans(rail, (at, dir), t, spans, tol) else {
                 return Ok(None);
             };
             if !(r_lo <= c && c <= r_hi) {

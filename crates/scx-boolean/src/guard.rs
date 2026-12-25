@@ -51,12 +51,12 @@ use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 use scx_ssi::general::SharedRegion;
-use scx_surface::Surface;
+use scx_surface::{Surface, revolution_twin, turning};
 
 use crate::cells::{Labels, Membership, Rule};
 use crate::classify::material_back;
 use crate::error::{BooleanDefect, BooleanError, BooleanRefusal, NurbsSite};
-use crate::faceface::{Coincidence, FaceFace, Lying};
+use crate::faceface::{Coincidence, FaceFace, Lying, Section};
 use crate::film::{NetFilms, NetRead};
 use crate::geom::{Operands, Side, nurbs_at, surface_foot};
 use scx_ssi::analytic::Contact;
@@ -327,6 +327,10 @@ pub(crate) fn thin_at_contacts(
             // within the resolution of its wall) by their moves off that axis
             // ([`circle_spread`]).
             (scx_curve::Curve::Circle(c), Some((sa, sb))) => circle_spread(c, &[sa, sb]),
+            // PF7888: the helix a screw wall and a cylinder on its axis touch along
+            // ([`helix_spread`]).
+            (_, Some((Surface::Procedural(w), Surface::Cylinder(c)))) => helix_spread(sec, 0, w, c),
+            (_, Some((Surface::Cylinder(c), Surface::Procedural(w)))) => helix_spread(sec, 1, w, c),
             // PF3347: any other straight section (a cylinder beside a cone along its
             // generator) by its surfaces' leans along it.
             (_, Some((sa, sb))) => {
@@ -871,7 +875,7 @@ pub(crate) fn pair_depth(ops: Operands<'_>, [fa, fb]: [FaceId; 2], side: Option<
             return one_side(h.lo, h.hi, toward.map(|u| u.dot(n))) + 4.0 * h.rounding();
         }
         within(of)
-            .and_then(|x| film_bound(on.surface(), of.surface(), &x, toward))
+            .and_then(|x| film_bound(ops, on.surface(), of.surface(), &x, toward))
             .map_or(f64::INFINITY, |f| f.bound)
     };
     off(face_a, face_b, side).min(off(face_b, face_a, side.map(|u| -u)))
@@ -938,6 +942,71 @@ fn line_spread(
         };
     }
     reach * lean
+}
+
+/// How much more than at its middle the wall between a screw wall `w`, of the operand `on`, and a
+/// cylinder `c` on the screw's axis may stand along the section `sec` of the two (PF7888), where that
+/// runs along one row of the wall. The screw's own motion carries both surfaces onto themselves,
+/// and the row with them, so with the axes one the wall is as high all along. The cylinder's axis
+/// stands off the screw's by at most their distance at the screw's origin and their angle over the
+/// section's reach from it, and the wall's surface off its definition by its bound, or the section
+/// off the row by the pcurve's gap where that is more: a height is read off each at both places.
+///
+/// The row is the section's own pcurve on the wall, one value of the profile's parameter all along
+/// ([`along_a_row`]), as the closed form gives a helix. Infinite where the section carries none (a
+/// traced one, tangent or not, may wander over the profile), for a wall that is no screw, one whose
+/// radius grows with the turn, and a curve with no control points to bound its reach by.
+fn helix_spread(
+    sec: &Section,
+    on: usize,
+    w: &scx_surface::Procedural,
+    c: &scx_surface::Cylinder,
+) -> f64 {
+    let t = sec.t;
+    let row = sec.pcurves.get(on).and_then(Option::as_ref);
+    if !row.is_some_and(along_a_row) {
+        return f64::INFINITY;
+    }
+    let Some(gap) = sec.gaps.get(on).copied().flatten() else {
+        return f64::INFINITY;
+    };
+    let scx_surface::Definition::Sweep(sweep) = w.definition() else {
+        return f64::INFINITY;
+    };
+    let scx_surface::Motion::Screw(m) = sweep.motion() else {
+        return f64::INFINITY;
+    };
+    let scx_curve::Curve::Nurbs(n) = &sec.curve else {
+        return f64::INFINITY;
+    };
+    if m.law().is_some() || t.min() >= t.max() {
+        return f64::INFINITY;
+    }
+    let (o, k) = (m.origin(), m.axis().as_vec());
+    let z = c.frame().z().as_vec();
+    let rel = o - c.frame().origin();
+    // The section lies in the hull of its control points.
+    let reach = n
+        .points()
+        .iter()
+        .map(|&p| Point3::from_array(p).distance(o))
+        .fold(0.0, f64::max);
+    let off = (rel - z * rel.dot(z)).length() + z.cross(k).length() * reach;
+    2.0 * (off + w.bound().max(gap.mm()) + NORMAL_ROUNDING * (reach + rel.length()))
+}
+
+/// Whether a pcurve on a swept wall holds one value of the profile's parameter, `v`, exactly: a line
+/// along the row, or a curve without weights whose control points all have that `v`. One with weights
+/// is not read: its control points are quotients, and equal ones do not prove the row.
+fn along_a_row(pc: &scx_curve::Curve2) -> bool {
+    match pc {
+        scx_curve::Curve2::Line(l) => l.direction().y == 0.0,
+        scx_curve::Curve2::Nurbs(n) if n.weights().is_none() => match n.points() {
+            [[_, v], rest @ ..] => rest.iter().all(|[_, x]| x == v),
+            [] => false,
+        },
+        _ => false,
+    }
 }
 
 /// How much deeper than at one point the wall between two surfaces of revolution may stand
@@ -2656,7 +2725,7 @@ fn lost_sliver(
         // their pieces ([`crate::film`]); else they are in contact, read as `Within` below.
         let read = face_b
             .bounding_box()
-            .and_then(|x| film_bound(face_a.surface(), face_b.surface(), &x, None))
+            .and_then(|x| film_bound(ops, face_a.surface(), face_b.surface(), &x, None))
             .or_else(|| {
                 let off = film + feet_rounding([face_a, face_b], at);
                 let n = net.filter(|n| n.apart || s.abs() > off)?;
@@ -3264,7 +3333,8 @@ struct FilmBound {
 }
 
 /// The largest distance from any point of `b`'s surface inside `within` to `a`'s surface,
-/// with rounding, where the two are cylinders or cones, balls or planes; `None` for any other
+/// with rounding, where the two are cylinders or cones, balls, planes or procedural revolutions
+/// of one generator within the coincidence reach of `ops`; `None` for any other
 /// pair, whose film is not bounded here.
 ///
 /// Two cylinders or cones (PF3318; axes `LA`, `LB` along the directions `v` runs, radii
@@ -3283,6 +3353,7 @@ struct FilmBound {
 /// affine function's largest over the box; with `toward` (a direction off `a`'s plane), only
 /// the heights on that side. `toward` is read for two planes only.
 fn film_bound(
+    ops: Operands<'_>,
     a: &Surface,
     b: &Surface,
     within: &scx_num::extent3d::Extent3d,
@@ -3383,6 +3454,22 @@ fn film_bound(
             let far = one_side(lo, hi, toward.map(|u| u.dot(n)));
             Some(FilmBound {
                 bound: far + rounding,
+                rounding,
+            })
+        }
+        // Two revolutions of one generator (PF8463: a spindle less itself slid 5e-6 along its
+        // axis): every point of `b`'s has its pair on `a`'s within the twins' own bound, read in
+        // intervals, whatever part of them `within` holds. Asked within the coincidence reach: a
+        // generator is paired with the other either way along it, the first within the tolerance
+        // taken, and only the true pairing is within that.
+        // perf: two generators' control nets read once, per coincident pair of such walls
+        // whose film a lost solid asks for.
+        (Surface::Procedural(_), Surface::Procedural(_)) => {
+            let (ta, tb) = (turning(a)?, turning(b)?);
+            let twin =
+                revolution_twin(&ta.revolution, &tb.revolution, ops.coincidence(None, None))?;
+            Some(FilmBound {
+                bound: twin.gap + ta.gap + tb.gap + rounding,
                 rounding,
             })
         }

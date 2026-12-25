@@ -5,7 +5,7 @@
 use scx_brep::op::Scratch;
 use scx_brep::{Brep, Entity, Face, FaceSide};
 use scx_num::budget::{Budget, Stop};
-use scx_num::cert::Owed;
+use scx_num::cert::{Basis, Owed};
 use scx_num::vector3d::{Point3, Vec3};
 
 use crate::error::{MassError, MassRefusal, MassUnsupported};
@@ -336,17 +336,27 @@ pub fn mass(
         reach: reach(body, about),
         guard,
         removed: removed_bound(body),
-        removed_owed: (body.noted().iter()).find_map(|n| {
-            n.owed()
-                .filter(|o| matches!(o, Owed::LensBound | Owed::FilmReadApart))
-        }),
+        removed_owed: removed_owed(body),
         owed,
     })
 }
 
+/// Why [`removed_bound`]'s sum is no bound, if it is none: what it may hold no figure for first (a
+/// lens, or a film between two nets, whichever the body notes first), then the first record whose
+/// figure is an estimate.
+fn removed_owed(body: &Brep) -> Option<Owed> {
+    let missing = body
+        .noted()
+        .iter()
+        .filter_map(Basis::owed)
+        .find(|o| matches!(o, Owed::LensBound | Owed::FilmReadApart));
+    missing.or_else(|| body.removed().iter().find_map(|r| r.owed))
+}
+
 /// The most the operations that made `body` may have moved its volume by leaving out
 /// features thinner than the resolution: the sum of the recorded bounds (PF2791). A flat a
-/// round took whole (`Removal::Rounded`) records bound 0, so it adds nothing.
+/// round took whole (`Removal::Rounded`) records bound 0, so it adds nothing. An estimate among
+/// them is summed as it stands, and [`removed_owed`] says so.
 fn removed_bound(body: &Brep) -> f64 {
     let mut sum = Sum::default();
     for r in body.removed() {

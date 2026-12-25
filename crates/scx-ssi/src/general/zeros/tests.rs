@@ -1962,3 +1962,59 @@ fn a_rims_corner_may_be_zero_to_one_square_and_signed_to_the_next() {
     assert_eq!(off_rim(&fine, 0).unwrap().1, [false, true]);
     assert!(zero_off_rim(&fine, 0, true));
 }
+
+/// A rim that could be zero is proved a crossing only by the field's derivative across it (row
+/// PF8460): `5e-15 + 1e-7 s + s^2`, known to `1e-14`, is zero to its rounding on `s = 0` and
+/// its quotient off that edge is positive, but it is never zero, on either side of the edge.
+/// With a slope of 1 for the `1e-7` it crosses zero within `4 (5e-15 + 1e-14)` of the edge.
+#[test]
+fn a_near_miss_along_the_rim_is_not_a_crossing() {
+    let at = |a: f64, b: f64, c: f64| {
+        // a + b s + c s^2 in Bernstein form, the same all along t.
+        field([[a; 2], [a + 0.5 * b; 2], [a + b + c; 2]], 1e-14)
+    };
+    let one = field([[1.0; 2]; 3], 0.0);
+    let near = at(5e-15, 1e-7, 1.0);
+    let (_, h) = quotient(&near, 0).unwrap();
+    assert_eq!(strict_sign(&h), Some(1), "the quotient alone allows it");
+    for sign in [1.0, -1.0] {
+        let near = at(sign * 5e-15, sign * 1e-7, sign);
+        assert_eq!(crossing_past(&near, Some(&one), 0, 0.0), None);
+        let real = at(5e-15, sign, 1.0);
+        let d = crossing_past(&real, Some(&one), 0, 0.0).unwrap();
+        assert!((6e-14..6.1e-14).contains(&d), "{d:e}");
+        // What the exact field may differ by is held too.
+        let d = crossing_past(&real, Some(&one), 0, 1e-12).unwrap();
+        assert!(d > 4e-12, "{d:e}");
+        // The same edge as `t = 0`.
+        let d = crossing_past(&transpose(&real).unwrap(), Some(&one), 2, 0.0).unwrap();
+        assert!((6e-14..6.1e-14).contains(&d), "{d:e}");
+    }
+    // The far edge, `s = 1`: `(1 - s) + (1 - s)^2` is `2 - 3 s + s^2`.
+    let far = at(2.0, -3.0, 1.0);
+    assert!(crossing_past(&far, Some(&one), 1, 0.0).is_some());
+    assert_eq!(crossing_past(&far, Some(&one), 0, 0.0), None, "2 there");
+}
+
+/// The same stop for a field that is no saddle (row PF7189): `s + s^2`, zero along the rim to
+/// a rounding whose strip, `err / max |h|`, is over the bar. A split halves the quotient with
+/// the side, so no part of the rim bounds a narrower strip: refused by name at the first
+/// square, however deep the grid goes.
+#[test]
+fn a_rounding_over_the_bar_along_the_rim_is_refused_at_once() {
+    let s = flat_square();
+    let over = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
+    let mut budget = Budget::new(10_000);
+    let got = trace_zeros_on_rim(
+        &s,
+        &over,
+        [(over, field([[0.0, 0.0], [0.5, 0.5], [2.0, 2.0]], 1e-6))],
+        Length::from_mm(1e-6),
+        &mut budget,
+        &Stop::new(),
+    )
+    .unwrap()
+    .unwrap_err();
+    assert_eq!(got.why, StallWhy::AlongRim);
+    assert_eq!(budget.used(), 1);
+}
