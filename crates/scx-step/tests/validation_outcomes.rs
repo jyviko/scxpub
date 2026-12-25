@@ -358,6 +358,39 @@ fn what_was_built_can_keep_a_value_from_being_checked() {
     assert_eq!(because(volume, |p, _| p.definition = 99), Why::NotRead);
 }
 
+/// Bodies whose measures are numbers can add up to more than a number holds. Nothing compares
+/// with such a total or such a moment: neither a centre far from both bodies nor one far from
+/// where they are matches, and [`check`] says that it was not checked.
+#[test]
+fn a_total_that_is_not_finite_is_not_compared() {
+    let one = |volume, centroid| Measured {
+        volume,
+        area: 600.0,
+        shells: 1,
+        centroid,
+        closed: true,
+    };
+    let item = |item, body| PartItem {
+        item,
+        body: Some(body),
+    };
+    let far = "#102=CARTESIAN_POINT('centre point',(1.E105,0.,0.));\n";
+    // Two volumes whose sum is infinite, and two whose sum is not but whose moment is.
+    for solid in [one(1e308, [0.0; 3]), one(1e300, [1e9, 0.0, 0.0])] {
+        let ([mut two], _) = bodies();
+        two.items = vec![item(20, 0), item(20, 1)];
+        let measured = BTreeMap::from([(0, solid), (1, solid)]);
+        let ex = part(&property(13, 5, "#102", far));
+        let report = compare(&ex, &Found::new(std::slice::from_ref(&two), &measured));
+        let why = Unchecked::Unmeasured;
+        let not_checked = not(Why::Bodies { why, item: 20 });
+        assert_eq!(stated(&report), [(On::Part(12), Kind::Centre, not_checked)]);
+        let old = check(&ex, &read(&ex), &[two], &measured);
+        assert_eq!(old.len(), 1);
+        assert_eq!(old[0].finding, Finding::Unchecked(why));
+    }
+}
+
 /// A body keeps only the values of its own kind from being checked: with the sheet not come in,
 /// or not measured, the solid's volume is compared, and with the solid so, the sheet's area.
 /// [`check`] adds up the same bodies, so it too says that the volume differs.
@@ -547,7 +580,10 @@ fn an_item_two_properties_share_is_compared_for_each() {
         .answers
         .iter()
         .filter(|a| a.outcome != Outcome::NotStated)
-        .map(|a| (a.property.unwrap(), a.item.unwrap(), a.outcome))
+        .map(|a| {
+            let by = (a.property.unwrap(), a.representation.unwrap());
+            (by, a.item.unwrap(), a.outcome)
+        })
         .collect();
     let inches = Outcome::Differs {
         stated: Value::Point([127.0; 3]),
@@ -555,10 +591,10 @@ fn an_item_two_properties_share_is_compared_for_each() {
     };
     let unsupported = not(Why::Unsupported);
     let want = [
-        (100, 102, Outcome::Matches),
-        (100, 103, unsupported),
-        (110, 102, inches),
-        (110, 103, unsupported),
+        ((100, 101), 102, Outcome::Matches),
+        ((100, 101), 103, unsupported),
+        ((110, 111), 102, inches),
+        ((110, 111), 103, unsupported),
     ];
     // The properties stand in the order of their representations' links.
     of.sort_by_key(|a| (a.0, a.1));
@@ -653,49 +689,60 @@ fn a_file_is_judged_by_its_worst_value() {
 }
 
 /// Properties that each list every item of the file ask for a number of steps that grows with
-/// the square of its size: the comparison stops and says so, and [`read`] stops with it.
-/// What it did not come to, here the volume after them all, is not said to be missing.
+/// the square of its size: the comparison stops and says so. What it did not come to, here the
+/// volume after them all, is not said to be missing. [`read`] cannot say that it stopped, so it
+/// goes on, and [`check`] finds that volume wrong, whether the properties share one
+/// representation or have one each.
 #[test]
 fn a_file_that_lists_its_items_over_and_over_is_cut_off() {
     use std::fmt::Write as _;
-    let mut entities = String::new();
-    let items: Vec<String> = (1000..3000).map(|i| format!("#{i}")).collect();
-    for i in &items {
-        writeln!(entities, "{i}=CARTESIAN_POINT('centre point',(5.,5.,5.));").unwrap();
+    let points: Vec<String> = (1000..1060).map(|i| format!("#{i}")).collect();
+    let list = points.join(",");
+    for own in [false, true] {
+        let mut entities = format!("#101=REPRESENTATION('',({list}),#5);\n");
+        for i in &points {
+            writeln!(entities, "{i}=CARTESIAN_POINT('centre point',(5.,5.,5.));").unwrap();
+        }
+        for i in (10_000..10_180).step_by(3) {
+            let (link, representation) = (i + 1, if own { i + 2 } else { 101 });
+            writeln!(
+                entities,
+                "#{i}=PROPERTY_DEFINITION('geometric validation property','',#13);\n\
+                 #{link}=PROPERTY_DEFINITION_REPRESENTATION(#{i},#{representation});"
+            )
+            .unwrap();
+            if own {
+                writeln!(
+                    entities,
+                    "#{representation}=REPRESENTATION('',({list}),#5);"
+                )
+                .unwrap();
+            }
+        }
+        entities.push_str(
+            "#20000=PROPERTY_DEFINITION('geometric validation property','',#13);\n\
+             #20001=REPRESENTATION('',(#20003),#5);\n\
+             #20002=PROPERTY_DEFINITION_REPRESENTATION(#20000,#20001);\n\
+             #20003=MEASURE_REPRESENTATION_ITEM('volume measure',VOLUME_MEASURE(1100.),#40);\n",
+        );
+        let ex = part(&entities);
+        let (parts, measured) = bodies();
+        let report = compare(&ex, &Found::new(&parts, &measured));
+        assert_eq!(report.outcome(), not(Why::TooMany));
+        let missing = |a: &&Answer| a.outcome == Outcome::NotStated;
+        assert_eq!(report.answers.iter().find(missing), None);
+        let figures = read(&ex);
+        assert_eq!(figures.len(), 61);
+        let findings: Vec<_> = check(&ex, &figures, &parts, &measured)
+            .iter()
+            .map(|m| m.finding)
+            .collect();
+        let differs = Finding::Differs {
+            stated: 1100.0,
+            measured: 1000.0,
+        };
+        assert_eq!(findings, [differs]);
     }
-    writeln!(
-        entities,
-        "#101=REPRESENTATION('',({}),#5);",
-        items.join(",")
-    )
-    .unwrap();
-    for i in (10_000..13_000).step_by(3) {
-        writeln!(
-            entities,
-            "#{i}=PRODUCT_DEFINITION_SHAPE('','',#12);\n\
-             #{}=PROPERTY_DEFINITION('geometric validation property','',#{i});\n\
-             #{}=PROPERTY_DEFINITION_REPRESENTATION(#{},#101);",
-            i + 1,
-            i + 2,
-            i + 1
-        )
-        .unwrap();
-    }
-    writeln!(
-        entities,
-        "#20000=PROPERTY_DEFINITION('geometric validation property','',#13);\n\
-         #20001=REPRESENTATION('',(#20003),#5);\n\
-         #20002=PROPERTY_DEFINITION_REPRESENTATION(#20000,#20001);\n\
-         #20003=MEASURE_REPRESENTATION_ITEM('volume measure',VOLUME_MEASURE(1000.),#40);"
-    )
-    .unwrap();
-    let ex = part(&entities);
-    let (parts, measured) = bodies();
-    let report = compare(&ex, &Found::new(&parts, &measured));
-    assert_eq!(report.outcome(), not(Why::TooMany));
-    let missing = |a: &&Answer| a.outcome == Outcome::NotStated;
-    assert_eq!(report.answers.iter().find(missing), None);
-    assert_eq!(read(&ex).len(), 2000);
 }
 
 /// The answers in words, as an application shows them.

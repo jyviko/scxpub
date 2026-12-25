@@ -239,6 +239,9 @@ pub struct Answer {
     pub kind: Kind,
     /// The `PROPERTY_DEFINITION` that states it (entity id); `None` where none does.
     pub property: Option<u64>,
+    /// The `REPRESENTATION` it is stated in (entity id), whose context gives a point its unit;
+    /// `None` where none does.
+    pub representation: Option<u64>,
     /// The item that states it (entity id); `None` where none does.
     pub item: Option<u64>,
     /// What the comparison says.

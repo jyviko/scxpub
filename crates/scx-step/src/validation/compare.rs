@@ -62,7 +62,14 @@ struct Comparison<'a> {
 }
 
 impl Comparison<'_> {
-    fn answer(&mut self, on: On, kind: Kind, by: Option<(u64, Option<u64>)>, outcome: Outcome) {
+    /// Adds the answer for a value the item of `by` states, or its property as a whole.
+    fn answer(
+        &mut self,
+        on: On,
+        kind: Kind,
+        by: Option<(&Property<'_>, Option<u64>)>,
+        outcome: Outcome,
+    ) {
         let name = match on {
             On::Part(definition) => self.parts.get(&definition).map(|p| Arc::clone(&p.1)),
             On::Other(_) => None,
@@ -71,7 +78,8 @@ impl Comparison<'_> {
             on,
             name: name.unwrap_or_default(),
             kind,
-            property: by.map(|b| b.0),
+            property: by.map(|b| b.0.id),
+            representation: by.and_then(|b| b.0.representation),
             item: by.and_then(|b| b.1),
             outcome,
         });
@@ -114,7 +122,7 @@ impl Comparison<'_> {
             },
         };
         let Some(items) = property.items else {
-            self.answer(on, Kind::Other, Some((property.id, None)), unreadable);
+            self.answer(on, Kind::Other, Some((property, None)), unreadable);
             return;
         };
         // The values of names this crate does not compare are said once for each name, and a
@@ -123,7 +131,7 @@ impl Comparison<'_> {
             why: Why::Unsupported,
         };
         if property.is_cloud() {
-            self.answer(on, Kind::Other, Some((property.id, None)), unsupported);
+            self.answer(on, Kind::Other, Some((property, None)), unsupported);
             return;
         }
         let mut names: BTreeSet<&str> = BTreeSet::new();
@@ -135,7 +143,7 @@ impl Comparison<'_> {
             let Some(item) = item.as_ref_id() else {
                 // The representation lists something that is no item: said once for it.
                 if all_refer {
-                    self.answer(on, Kind::Other, Some((property.id, None)), unreadable);
+                    self.answer(on, Kind::Other, Some((property, None)), unreadable);
                 }
                 all_refer = false;
                 continue;
@@ -165,7 +173,7 @@ impl Comparison<'_> {
                     (kind, Outcome::NotChecked { why })
                 }
             };
-            self.answer(on, kind, Some((property.id, Some(item))), outcome);
+            self.answer(on, kind, Some((property, Some(item))), outcome);
         }
     }
 
@@ -261,12 +269,15 @@ fn first_of_each(parts: &[PartBodies]) -> BTreeMap<u64, &PartBodies> {
 /// What `ex`'s geometric validation properties state against what was built from it: an
 /// [`Answer`] for each value, so that a value that was not checked (in a unit this reader cannot
 /// size, of a body that did not come in, of a name this crate does not compare) is told from one
-/// that is right.
+/// that is right. Two kinds of value have one answer together: a cloud of sampling points, and
+/// the values of one representation that share a name this crate does not compare.
 ///
-/// The parts, the totals and the limits are [`check`](super::check)'s, which gives the same
-/// differences; what `check` passes over in silence is a [`Outcome::NotChecked`] here. A measure
-/// in a unit whose size the file does not state (a `CONTEXT_DEPENDENT_UNIT`), or a centre in a
-/// context of such a length, is one of those.
+/// The parts, the totals and the limits are [`check`](super::check)'s, and what `check` passes
+/// over in silence is a [`Outcome::NotChecked`] here. A measure in a unit whose size the file
+/// does not state (a `CONTEXT_DEPENDENT_UNIT`), or a centre in a context of such a length, is one
+/// of those. The two can differ on an item that several representations of a part list: it has an
+/// answer here for each, in that one's units, and `check` takes it once, from the first that
+/// gives it a size.
 ///
 /// A file whose properties list more than four times as many items as it has entities is compared
 /// to there: the last answer is then a [`Why::TooMany`] of the file, and no value is said not to

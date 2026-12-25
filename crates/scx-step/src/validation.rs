@@ -6,8 +6,10 @@
 //! millimetres; [`compare`] compares them with what the caller measured of the bodies it built
 //! and gives an [`Answer`] for each: it matches, it differs, it was not checked and why, or the
 //! file does not state it. A face left out, a hole not cut or a part placed wrong shows there,
-//! where the import would otherwise look whole. [`check`] gives the same differences alone, a
-//! [`Mismatch`] each.
+//! where the import would otherwise look whole. [`check`] is the older form: a [`Mismatch`] for
+//! each of [`read`]'s figures that differs. An item that a part has through two representations
+//! is one figure there, in the first context that gives it a size, and one for each
+//! representation in [`compare`].
 //!
 //! A property is a `PROPERTY_DEFINITION` named `geometric validation property` on a part's
 //! `PRODUCT_DEFINITION_SHAPE`, whose `PROPERTY_DEFINITION_REPRESENTATION` gives a representation
@@ -202,7 +204,7 @@ fn properties<'e>(ex: &'e Exchange, wanted: &str) -> Vec<Property<'e>> {
 
 /// The items a walk of a file's validation properties may still look at. The properties of a
 /// file of n entities can list n items each, so a file made to can ask for n² steps; one that
-/// states its values once needs fewer steps than it has entities.
+/// states its values once needs fewer steps than it has entities. [`compare`] keeps to it.
 struct Walk {
     left: usize,
     over: bool,
@@ -233,23 +235,25 @@ impl Walk {
 
 /// Every figure the file's geometric validation properties state for its parts, in the order of
 /// their `PROPERTY_DEFINITION_REPRESENTATION`s and, within one, of the representation's items;
-/// an item a part's properties list again is read once, from the first that gives it a size. A
-/// file whose properties list more than four times as many items as it has entities is read to
-/// there ([`compare`] says so).
+/// an item a part's properties list again is read once, from the first that gives it a size.
+///
+/// The list is whole however often a file lists its items, since [`check`] has no way to say
+/// that a figure is missing from it; [`compare`], which has, stops at a limit.
 #[must_use]
 pub fn read(ex: &Exchange) -> Vec<Stated> {
     let mut stated = Vec::new();
     let mut seen: BTreeSet<(u64, u64)> = BTreeSet::new();
-    let mut walk = Walk::new(ex);
+    let mut walked: BTreeSet<(u64, Option<u64>)> = BTreeSet::new();
     let mut scales = Scales::new();
     for p in properties(ex, NAME) {
         let Some(definition) = p.of.and_then(|t| part(ex, t)) else {
             continue;
         };
+        // A representation reads the same for a part each time it is linked to it.
+        if !walked.insert((definition, p.representation)) {
+            continue;
+        }
         for item in p.items.unwrap_or(&[]) {
-            if !walk.step() {
-                return stated;
-            }
             let Some(item) = item.as_ref_id() else {
                 continue;
             };
@@ -471,7 +475,7 @@ pub fn covered(stated: &[Stated], parts: &[PartBodies]) -> Vec<usize> {
 pub enum Unchecked {
     /// A body item of its part did not come in.
     NotImported,
-    /// A body could not be measured, or measured to a number that is not finite.
+    /// A body could not be measured, or it, or the bodies' total with it, is not finite.
     Unmeasured,
     /// A solid came in as an open surface of the faces that read (for the solids' figures).
     Opened,
@@ -512,6 +516,7 @@ fn totals(
     let (mut volume, mut area) = (0.0, 0.0);
     let (mut by_volume, mut by_area) = ([0.0; 3], [0.0; 3]);
     let (mut single_shells, mut any, mut unmeasured, mut opened) = (true, false, None, None);
+    let mut overflowed = None;
     for i in &part.items {
         // A body of the other kind has no part in these totals, whatever became of it.
         if solid(ex, i.item) == sheets {
@@ -541,10 +546,15 @@ fn totals(
                 *a += c * m.area;
             }
         }
+        // Finite bodies can add up to more than a number holds, and nothing compares with that.
+        let sums = [volume, area].into_iter().chain(by_volume).chain(by_area);
+        if !sums.into_iter().all(f64::is_finite) {
+            overflowed = overflowed.or(Some(i.item));
+        }
         single_shells &= m.shells <= 1;
         any = true;
     }
-    if let Some(item) = unmeasured {
+    if let Some(item) = unmeasured.or(overflowed) {
         Totals::Unchecked(Unchecked::Unmeasured, item)
     } else if let Some(item) = opened {
         Totals::Unchecked(Unchecked::Opened, item)
