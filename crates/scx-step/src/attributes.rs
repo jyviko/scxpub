@@ -231,6 +231,22 @@ pub fn read(ex: &Exchange, limits: &Limits) -> Read {
     reader.out
 }
 
+/// The `GENERAL_PROPERTY`s of `ex` that [`read`] comes to: those an association names, whose
+/// attribute it returns or lists, and the groups whose names it gives with their members.
+pub(crate) fn taken(ex: &Exchange) -> BTreeSet<u64> {
+    let all = ex.in_id_order();
+    let links = Links::new(all.iter().map(|(_, e)| e));
+    let mut out = BTreeSet::new();
+    for (_, e) in all.iter() {
+        if let Some(p) = e.record("GENERAL_PROPERTY_ASSOCIATION") {
+            let general = reference(p, 2);
+            out.extend(general);
+            out.extend(reference(p, 3).and_then(|property| links.group(property, general)));
+        }
+    }
+    out
+}
+
 /// The relations between the file's properties, gathered once.
 #[derive(Default)]
 struct Links {
@@ -265,6 +281,12 @@ impl Links {
             }
         }
         out
+    }
+
+    /// The group of an attribute: the one its property is in, or the one its general property is.
+    fn group(&self, property: u64, general: Option<u64>) -> Option<u64> {
+        let of = |id| self.groups.get(&id).copied();
+        of(property).or_else(|| of(general?))
     }
 }
 
@@ -633,8 +655,7 @@ impl<'a> Reader<'a> {
         let (of, name) = found.name;
         let name = self.values.short(name)?;
         let name = self.values.text(of, Held::Name, name);
-        let of = |id| self.links.groups.get(&id).copied();
-        let group = of(found.property).or_else(|| of(found.general?));
+        let group = self.links.group(found.property, found.general);
         let group = group.and_then(|id| {
             let e = ex.get(id)?;
             let name = match e.record("GENERAL_PROPERTY") {

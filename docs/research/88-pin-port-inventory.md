@@ -163426,3 +163426,17 @@ base across the next side's edge, 0.5 from the corner, which is 2.8 degrees wide
   `blends.rs`, `pf8869`: `feet_that_turn_back_along_an_ellipse_show_no_overlap` (two parallel cuts of a unit cylinder, 6 apart),
   `an_arc_many_turns_up_is_read_where_it_runs` and
   `stretches_overlap_only_where_points_of_the_old_one_show_it`.
+
+## PF8556 as built (2026-12-25): user attributes and descriptions of a STEP part (PR #460, #420)
+
+`scx_step::attributes::read` gives a file's user attributes, typed and with their units, and lists what it leaves out with a reason;
+`Part` has the formation's and the product's description beside the definition's (maxwxyz). Research 74, "User attributes as built".
+- A quantity has no size under an SI prefix STEP does not define: `length_mm`, `angle_rad`, `grams` and `seconds` give `None`, and an
+  attribute in it stays as written, under the unit's name. Geometry is read as before.
+- The strict unit readers read a unit that is a simple instance, and a simple measure item as a conversion factor. So a density, a
+  validation value and a PMI figure in such a unit are read too, where before they had no unit.
+- Ours on top: an import no longer names a `GENERAL_PROPERTY` as unused (PF8559) where the attribute reader comes to it. One that no
+  association names, or a group of groups, is named as before (`attributes::taken`).
+- Ours: a file this crate writes reads back with none of its own properties as an attribute, and an attribute added by hand to a written
+  face comes in on that face (`a_written_part_reads_back_with_an_attribute_added_to_a_face`). Nothing here writes attributes yet (#469).
+- sampled: none. retries: none. slow-downs: one pass over the links at an import, only for a file with general properties.

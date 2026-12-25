@@ -20,7 +20,7 @@ use scx_step::attributes::{
     Attribute, Item, LeftOut, Limits, Measure, On, Quantity, Read, Reason, Unit, Value, read,
 };
 use scx_step::material::Target;
-use scx_step::write::{WriteOptions, write_bodies};
+use scx_step::write::{Body, Material, Part, WriteOptions, write, write_bodies};
 use scx_step::{ReadOptions, import};
 
 const MM: &str = "( LENGTH_UNIT() NAMED_UNIT(*) SI_UNIT(.MILLI.,.METRE.) )";
@@ -878,7 +878,7 @@ fn an_attribute_without_a_value_does_not_stop_the_import() {
     let at = Frame::new(Point3::new(0.0, 0.0, 0.0), Vec3::Z, Vec3::X).unwrap();
     let size = [20.0, 10.0, 5.0].map(Length::from_mm);
     let block = scx_make::block(&at, size, &mut cx).unwrap().body;
-    let body = scx_step::write::Body::new("block", &block);
+    let body = Body::new("block", &block);
     let written = write_bodies("block", &[body], &WriteOptions::default(), &mut cx).unwrap();
     let text = written.into_parts().0.text;
     let plain = scx_p21::parse(&text).unwrap().exchange;
@@ -903,6 +903,86 @@ fn an_attribute_without_a_value_does_not_stop_the_import() {
     assert_eq!(&*read.left_out[0].name, "coating");
     // The writer's own properties are not attributes.
     assert_eq!(all(&plain), Read::default());
+}
+
+/// A file this crate wrote, of a part with a number, a revision and two bodies of two materials:
+/// nothing of it reads as a user attribute, and its materials stay the material reader's. An
+/// attribute added to one of its faces, in inches, comes in on that face of the imported body.
+#[test]
+fn a_written_part_reads_back_with_an_attribute_added_to_a_face() {
+    let (doc, settings, stop) = (Document::default(), Settings::new(), Stop::new());
+    let mut scratch = Scratch::default();
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let size = [20.0, 10.0, 5.0].map(Length::from_mm);
+    let blocks = [0.0, 50.0].map(|x| {
+        let at = Frame::new(Point3::new(x, 0.0, 0.0), Vec3::Z, Vec3::X).unwrap();
+        scx_make::block(&at, size, &mut cx).unwrap().body
+    });
+    let materials = [("steel", 7.85), ("brass", 8.5)].map(|(name, density)| Material {
+        name: name.into(),
+        density,
+    });
+    let bodies = blocks.iter().zip(&materials).map(|(b, m)| Body {
+        material: Some(m),
+        ..Body::new(&m.name, b)
+    });
+    let part = Part {
+        name: "bracket",
+        part_number: "BR-7",
+        revision: "C",
+        bodies: bodies.collect(),
+        ..Part::default()
+    };
+    let written = write(&[part], 0, &WriteOptions::default(), &mut cx).unwrap();
+    let face = written.faces[0][1][2].1;
+    let text = written.into_parts().0.text;
+    let plain = scx_p21::parse(&text).unwrap().exchange;
+    assert_eq!(all(&plain), Read::default());
+    let mut names: Vec<_> = scx_step::material::read(&plain)
+        .into_iter()
+        .map(|s| s.name.unwrap())
+        .collect();
+    names.sort();
+    assert_eq!(names, ["brass", "steel"]);
+
+    let (shape, _) = plain
+        .instances()
+        .find(|(_, e)| e.has("PRODUCT_DEFINITION_SHAPE"))
+        .unwrap();
+    let added = format!(
+        "#900000=SHAPE_ASPECT('','',#{shape},.T.);\n\
+         #900001=GEOMETRIC_ITEM_SPECIFIC_USAGE('','',#900000,#900009,#{face});\n\
+         #900002=GENERAL_PROPERTY('','plating',$);\n#900003=PROPERTY_DEFINITION('plating','',#900000);\n\
+         #900004=GENERAL_PROPERTY_ASSOCIATION('','',#900002,#900003);\n\
+         #900005=PROPERTY_DEFINITION_REPRESENTATION(#900003,#900009);\n\
+         #900006=( LENGTH_UNIT() NAMED_UNIT(*) SI_UNIT(.MILLI.,.METRE.) );\n\
+         #900007=LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(25.4),#900006);\n\
+         #900008=( CONVERSION_BASED_UNIT('INCH',#900007) LENGTH_UNIT() NAMED_UNIT(*) );\n\
+         #900009=REPRESENTATION('',(#900010),#900011);\n\
+         #900010=MEASURE_REPRESENTATION_ITEM('',LENGTH_MEASURE(0.5),#900008);\n\
+         #900011=REPRESENTATION_CONTEXT('','');\n"
+    );
+    let (data, end) = text.rsplit_once("ENDSEC;").unwrap();
+    let ex = scx_p21::parse(&format!("{data}{added}ENDSEC;{end}"))
+        .unwrap()
+        .exchange;
+    let [a] = &whole(&ex)[..] else {
+        panic!("{:?}", all(&ex))
+    };
+    assert_eq!(&*a.name, "plating");
+    assert_eq!(a.value, measure(Quantity::Length, 12.7, Unit::Millimetre));
+    let On::Shape { items, .. } = &a.on else {
+        panic!("{:?}", a.on)
+    };
+    assert_eq!(items[..], [Item::Face(face)]);
+    let imported = import(&ex, &ReadOptions::default(), &mut cx).unwrap();
+    let on: Vec<usize> = imported
+        .built
+        .iter()
+        .map(|b| b.faces.iter().filter(|(id, _)| *id == face).count())
+        .collect();
+    assert_eq!(on, [0, 1]);
+    assert_eq!(imported.read.products.parts[0].part_number, "BR-7");
 }
 
 /// A small file whose attributes share a long list of values, or an aspect whose list is long,

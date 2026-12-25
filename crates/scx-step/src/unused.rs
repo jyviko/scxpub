@@ -24,6 +24,9 @@
 //! callout holds its annotations and they their curves: that is one callout, not a callout,
 //! three annotations and three curve sets ([`Kinds::held`]).
 //!
+//! A `GENERAL_PROPERTY` is reported only where [`crate::attributes`] does not come to it: that
+//! reader goes by the associations, and lists itself what it leaves out of those.
+//!
 //! What is not told: a property without a `GENERAL_PROPERTY` (its values may be read as
 //! validation or material, by name), a point a shape representation lists (a centroid for
 //! validation is given so), a placement among construction geometry (every such list has its
@@ -37,6 +40,7 @@ use scx_num::hash::FixedState;
 use scx_p21::product::{body_kind, representation_params};
 use scx_p21::{Exchange, Instance, Param, Record};
 
+use crate::attributes;
 use crate::pmi::standard_documents;
 use crate::report::ImportWarning;
 use crate::tessellated;
@@ -204,7 +208,7 @@ pub(crate) fn warnings(
     files: impl Iterator<Item = u64>,
 ) -> Vec<ImportWarning> {
     let mut kinds = Kinds::new(ex);
-    kinds.documents.extend(files);
+    kinds.read.extend(files);
     let used = kinds.used(taken);
     let mut unused: Vec<(u64, Group<'_>)> = Vec::new();
     for (id, e) in ex.in_id_order().iter() {
@@ -263,8 +267,9 @@ struct Kinds<'a> {
     /// The shape and construction representations that are only there for a `REPRESENTATION_MAP`
     /// to place: what holds the mapped item holds what they list.
     mapped: BTreeSet<u64>,
-    /// The documents that are read: for a standard by the PMI read, or as a part's external file.
-    documents: BTreeSet<u64>,
+    /// The documents that are read, for a standard by the PMI read or as a part's external file,
+    /// and the general properties that the attribute reader takes ([`attributes::taken`]).
+    read: BTreeSet<u64>,
 }
 
 impl<'a> Kinds<'a> {
@@ -282,18 +287,21 @@ impl<'a> Kinds<'a> {
             geometry,
             placed: BTreeMap::new(),
             mapped: BTreeSet::new(),
-            documents: standard_documents(ex),
+            read: standard_documents(ex),
         };
         kinds.place();
         kinds
     }
 
-    /// Fills [`Self::placed`] and [`Self::mapped`], in one pass over the file.
+    /// Fills [`Self::placed`], [`Self::mapped`] and [`Self::read`], in one pass over the file and,
+    /// where it has general properties, another over their links.
     fn place(&mut self) {
         let curves = GROUPS.iter().position(|(name, _)| *name == "curves");
         // The representations a product's shape or another representation has as well.
         let mut own = BTreeSet::new();
+        let mut properties = false;
         for (_, e) in self.ex.instances() {
+            properties |= e.has("GENERAL_PROPERTY");
             if let Some(map) = e.record("REPRESENTATION_MAP") {
                 self.mapped.extend(map.get(1).and_then(Param::as_ref_id));
             }
@@ -331,6 +339,9 @@ impl<'a> Kinds<'a> {
         }
         let shape = |id: &u64| self.ex.get(*id).is_some_and(lists_shape);
         self.mapped.retain(|id| !own.contains(id) && shape(id));
+        if properties {
+            self.read.extend(attributes::taken(self.ex));
+        }
     }
 
     /// The group `#id` is unused in, by itself: `None` where a reader takes it, or it only
@@ -345,7 +356,7 @@ impl<'a> Kinds<'a> {
         let mut other = None;
         for r in e.records() {
             match self.table.get(r.name.as_str()) {
-                Some(Some(_)) if self.documents.contains(&id) => return None,
+                Some(Some(_)) if self.read.contains(&id) => return None,
                 Some(Some(i)) => return Some(Group::Table(*i)),
                 Some(None) => {}
                 None if LINKS.iter().any(|l| r.name.ends_with(l)) => {}
