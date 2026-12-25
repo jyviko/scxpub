@@ -12,6 +12,8 @@ use core::fmt;
 
 use scx_num::error::{ErrorKind, chain};
 
+use crate::exchange::EndsEarly;
+
 /// Why a text could not be read or an exchange could not be written.
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
@@ -887,11 +889,16 @@ pub enum Warning {
         /// The page letter, `B` to `I` (ISO 8859-2 to -9).
         page: char,
     },
-    /// Text after `END-ISO-10303-21;` that is not a SIGNATURE section was ignored.
+    /// Text after `END-ISO-10303-21;` that is not a SIGNATURE section, or not a whole one
+    /// ([`crate::ParseOptions::cut_off`]), was ignored.
     TextAfterEnd {
         /// Where it starts.
         line: usize,
     },
+    /// The text ended before `END-ISO-10303-21;` and only its whole records were read, as the
+    /// caller asked ([`crate::ParseOptions::cut_off`]); [`crate::Exchange::ends_early`] says the
+    /// same.
+    EndsEarly(EndsEarly),
 }
 
 impl fmt::Display for Warning {
@@ -913,6 +920,7 @@ impl fmt::Display for Warning {
             Self::TextAfterEnd { line } => {
                 write!(f, "line {line}: text after END-ISO-10303-21 ignored")
             }
+            Self::EndsEarly(early) => early.fmt(f),
         }
     }
 }

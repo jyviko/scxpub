@@ -26,7 +26,8 @@ pub enum ShellRole {
     /// `Assembly::closed` over `Kind::Model`). The assembly makes the shells that do not
     /// close [`ShellRole::Sheet`] and keeps this role on those that do.
     Model,
-    /// A shell of a surface model read as the surface it is ([`ClosedModels::Surfaces`]):
+    /// A shell of a surface model read as the surface it is ([`ClosedModels::Surfaces`]), or a
+    /// shell on its own in a file that ends early ([`Exchange::ends_early`]):
     /// where its edges close, it bounds a region that holds no material; the assembly makes
     /// one that does not close [`ShellRole::Sheet`].
     ///
@@ -398,6 +399,10 @@ pub(crate) fn unlisted(ex: &Exchange) -> Vec<(u64, Unlisted)> {
 /// An unlisted item's kind and shells ([`unlisted`]): a solid or model as [`body`] reads it,
 /// a shell on its own as a surface model of it ([`ShellRole::Model`]: material where its edges
 /// close, as the pin's `item_shells` reads it), a face on its own as a sheet of it.
+///
+/// Of a file that ends early ([`Exchange::ends_early`]) a shell on its own is the surface it is
+/// ([`ShellRole::Surface`]), never material: the record that listed it may be missing, and with
+/// it the solid's other shells (a solid without its voids would read as a whole one).
 pub(crate) fn unlisted_body(
     ex: &Exchange,
     id: u64,
@@ -406,7 +411,14 @@ pub(crate) fn unlisted_body(
 ) -> Result<(SolidOrSheet, Vec<ShellPlan>)> {
     match kind {
         Unlisted::Body(k) => body(ex, id, k, closed_models),
-        Unlisted::Shell => Ok((SolidOrSheet::Sheet, vec![shell(ex, id, ShellRole::Model)?])),
+        Unlisted::Shell => {
+            let role = if ex.ends_early.is_some() {
+                ShellRole::Surface
+            } else {
+                ShellRole::Model
+            };
+            Ok((SolidOrSheet::Sheet, vec![shell(ex, id, role)?]))
+        }
         Unlisted::Face => Ok((
             SolidOrSheet::Sheet,
             vec![ShellPlan {
