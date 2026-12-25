@@ -74,6 +74,7 @@ mod interference;
 mod intersect;
 mod iso_tool;
 mod junction;
+mod loss;
 mod lump;
 mod merge;
 mod mouth;

@@ -20,6 +20,7 @@ use scx_num::extent3d::Extent3d;
 use scx_num::vector3d::{Axis, Point3, UnitVec3};
 
 use crate::error::{BodyqDefect, BodyqError, BodyqRefusal};
+use crate::on::on_kinds;
 use crate::rays::{Cast, RAYS, cast_in};
 
 /// Which side of a closed shell a point lies on.
@@ -65,6 +66,12 @@ pub fn shell_side(
     };
     if !b.contains_point(p, 0.0) {
         return Ok(Some(ShellSide::Unbounded));
+    }
+    // A ray that starts on the shell's far side of a touch leaves it clean: a point the shell passes
+    // within the coincidence, on either side, tells nothing (PF8415).
+    // perf: a foot on each face of the shell whose box holds the point, before the rays.
+    if on_kinds(body, Some(shell), p, true, budget, stop)?.is_some() {
+        return Ok(None);
     }
     let len = b.max_distance_to_point(p) * 1.0625 + 1.0;
     for &d in &RAYS {
