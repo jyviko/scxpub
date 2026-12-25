@@ -2733,7 +2733,7 @@ fn share_turn(
     mut further: [Option<f64>; 2],
     crossed: [Option<f64>; 2],
 ) -> [Option<f64>; 2] {
-    let Some(gap) = open_turn(body, run.sole(), joins, tv) else {
+    let Some(gap) = open_turn(body, &run.sole().into(), joins, tv) else {
         return further;
     };
     for end in 0..2 {
@@ -2768,22 +2768,19 @@ fn share_turn(
 /// end (the chain's spine runs on along the next link) or a closed edge.
 pub(crate) fn open_turn(
     body: &Brep,
-    e: EdgeId,
+    e: &crate::link_edge::LinkEdge<'_>,
     joins: [Option<VertexId>; 2],
     tv: [f64; 2],
 ) -> Option<f64> {
     if joins.iter().any(Option::is_some) {
         return None;
     }
-    let edge = body.edge(e)?;
-    let EdgeShape::Curve { curve, .. } = edge.shape() else {
-        return None;
-    };
+    let (curve, _) = e.curve(body).ok()?;
     if !matches!(curve, Curve::Circle(_) | Curve::Ellipse(_)) {
         return None;
     }
     let gap = core::f64::consts::TAU - (tv[1] - tv[0]).abs();
-    (gap > 0.0 && edge.start().id() != edge.end().id()).then_some(gap)
+    (gap > 0.0 && !e.is_closed(body).ok()?).then_some(gap)
 }
 
 /// Whether runs past an open arc's ends to `on` (spine parameters, its ends at `tv`) fit in

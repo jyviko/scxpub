@@ -9522,7 +9522,7 @@ impl Ctx<'_> {
     /// Edge `x`'s end away from the round's edge (0 its start) and that vertex, where `x` has
     /// one end on it.
     fn far_end(&self, x: EdgeId) -> Option<(usize, VertexId)> {
-        let ours = self.body.edge(self.sole())?.ends();
+        let ours = self.run.pieces().ends(self.body)?;
         match self.body.edge(x)?.ends() {
             [a, b] if ours.contains(&a) && !ours.contains(&b) => Some((1, b)),
             [a, b] if ours.contains(&b) && !ours.contains(&a) => Some((0, a)),
@@ -14028,7 +14028,7 @@ fn chain_ends(body: &Brep, plan: &Plan, e: EdgeId) -> Option<[VertexId; 2]> {
         return None;
     }
     let end_of = |l: &crate::chain::Link, last: bool| {
-        let [a, b] = body.edge(l.sole())?.ends();
+        let [a, b] = l.pieces().ends(body)?;
         Some(if l.is_forward() == last { b } else { a })
     };
     Some([

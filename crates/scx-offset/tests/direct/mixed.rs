@@ -357,17 +357,17 @@ fn leaning_block_and_post([side, end]: [f64; 2], by: MixedPatch, cx: &mut Cx<'_>
 }
 
 /// PF8238, the walls of outside PR #387's reproduction: the top leans against the post, so the bent
-/// round is a rolling blend, and the post's seam cuts it in two. Each move gives the moved block
+/// round is a rolling blend, one face past the post's seam (row PF7705). Each move gives the moved block
 /// rounded afresh.
 #[test]
-fn planes_beside_a_rolling_round_in_two_pieces_move_with_their_corner() {
+fn planes_beside_a_rolling_round_past_a_seam_move_with_their_corner() {
     let doc = Document::default();
     let settings = Settings::new();
     let (mut scratch, stop) = (Scratch::new(), Stop::new());
     let cx = &mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
     let body = leaning_block_and_post([0., 0.], MixedPatch::Current, cx);
     let bent = |f: &scx_brep::Face<'_>| matches!(f.surface(), Surface::Procedural(_));
-    assert_eq!(body.faces().filter(bent).count(), 2);
+    assert_eq!(body.faces().filter(bent).count(), 1);
     let plane = |n: Vec3, at: Point3| {
         body.faces()
             .find(|f| {

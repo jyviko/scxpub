@@ -44,6 +44,7 @@ use super::ABOVE;
 use crate::TraceError;
 use crate::chain::curve_of;
 use crate::leave::iso::iso_of;
+use crate::link_edge::LinkEdge;
 
 /// The most plane boxes [`plane_misses`] judges before it gives up undecided: a bound on the
 /// work of a decision, not a tolerance (an undecided plane keeps the edge's route).
@@ -594,7 +595,7 @@ pub(super) type SeamBallEnd = (Point3, Vec3, SeamCross);
 #[allow(clippy::too_many_arguments)]
 pub(super) fn ends(
     body: &Brep,
-    e: EdgeId,
+    e: &LinkEdge<'_>,
     curve: &Curve,
     [ta, tb]: [f64; 2],
     supports: &[Support; 2],
@@ -621,17 +622,26 @@ pub(super) fn ends(
             stop,
         );
     };
-    let edge = body.edge(e).ok_or(TraceError::NoEdge { edge: e })?;
-    let vertices = [edge.start().id(), edge.end().id()];
+    let vertices = e.ends(body)?;
     let jets = [
         curve.jet::<1>(ta, scx_nurbs::Approach::Above),
         curve.jet::<1>(tb, scx_nurbs::Approach::Below),
     ];
     let mut balls = [None, None];
-    for ((jet, v), slot) in jets.iter().zip(vertices).zip(&mut balls) {
+    for (((jet, v), slot), end) in jets.iter().zip(vertices).zip(&mut balls).zip([0, 1]) {
         let [d] = jet.d;
         if plane_misses([a, b], jet.point, d, sampled, budget)? {
-            *slot = seam_ball(body, e, v, supports, faces, o, scale, budget, stop)?;
+            *slot = seam_ball(
+                body,
+                e.at_end(end),
+                v,
+                supports,
+                faces,
+                o,
+                scale,
+                budget,
+                stop,
+            )?;
         }
     }
     let [s, t] = balls;

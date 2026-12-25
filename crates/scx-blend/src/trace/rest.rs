@@ -63,7 +63,7 @@ use scx_surface::{NEAR, Surface, SurfaceError};
 use super::Tracer;
 use crate::TraceError;
 use crate::asked_rail::{self, Asked, Built};
-use crate::chain::{curve_of, read, tangent};
+use crate::chain::tangent;
 use crate::far_edge::{Left, Wedge};
 use crate::flat::{Halt, line_of};
 
@@ -102,14 +102,11 @@ pub(super) fn rests(
     let mut rest = Rest::default();
     let body = tracer.body;
     let zone = body.resolution().zone().mm();
-    let (curve, [ta, tb]) = curve_of(body, tracer.edge)?;
-    let Some(edge) = body.edge(tracer.edge) else {
+    let (curve, [ta, tb]) = tracer.edge.curve(body)?;
+    let Some(interval) = Extent1d::new(ta, tb) else {
         return Ok(rest);
     };
-    let EdgeShape::Curve { interval, .. } = edge.shape() else {
-        return Ok(rest);
-    };
-    let Some((_, d)) = line_of(curve, *interval, tracer.tol) else {
+    let Some((_, d)) = line_of(curve, interval, tracer.tol) else {
         return Ok(rest);
     };
     let [from, to] = [ta, tb].map(|t| (curve.point(t) - middle.p).dot(d));
@@ -140,7 +137,7 @@ pub(super) fn rests(
         // row PF2782: another asked edge of the face at one of this edge's vertices; row
         // PF3151: or an asked edge off the face at one of the face's other vertices, whose
         // round ends on the face; row PF3185: or the face's own edge there (its far edge)
-        let ends = edge.ends();
+        let ends = tracer.edge.ends(body)?;
         let meets_asked = || {
             f.uses().any(|u| {
                 let Some(e) = body.edge(u.record().edge) else {
@@ -162,7 +159,7 @@ pub(super) fn rests(
                         };
                         // of the face at this edge's vertex, or off the face at another, or
                         // the face's own far edge along the whole rail
-                        x != tracer.edge
+                        !tracer.edge.covers(x)
                             && rims.is_asked(x)
                             && (at_end == of_face || (of_face && !at_end && covers()))
                     })
@@ -205,7 +202,7 @@ pub(super) fn rests(
             else {
                 continue;
             };
-            if x == tracer.edge {
+            if tracer.edge.covers(x) {
                 continue;
             }
             let beside = if line_of(curve, *interval, tracer.tol).is_some() {
@@ -227,7 +224,7 @@ pub(super) fn rests(
                 {
                     asked_rail::stands(
                         body,
-                        (tracer.edge, *face),
+                        (tracer.edge.single()?, *face),
                         size,
                         Built::Foot(foot),
                         (curve, run),
@@ -269,7 +266,7 @@ pub(super) fn rests(
             let mut holds = !tangent(body, x, tracer.scale, budget, stop)?;
             for t in [ta, tb] {
                 budget.charge(1)?;
-                let end = read(body, tracer.edge, t, budget, stop)?;
+                let end = tracer.edge.read(body, t, budget, stop)?;
                 for (n, m) in end.n.iter().zip(middle.n) {
                     holds &= n.cross(m).length() * (foot - middle.p).length()
                         <= zone * n.length() * m.length();
@@ -334,13 +331,13 @@ fn used_up(
     let along = from - zone..=to + zone;
     // as far as the trace runs on past either end
     let reach = runs[0].min(runs[1]).min(from) - zone..=runs[0].max(runs[1]).max(to) + zone;
-    let Some(edge) = body.edge(tracer.edge) else {
+    let Ok(outer) = tracer.edge.ends(body) else {
         return Ok(false);
     };
     // the end faces at each of the edge's vertices: its faces at the vertex, less the edge's
     // (read only where an edge is not a line or a vertex is past the span)
     let ends = std::cell::OnceCell::new();
-    let ends = || ends.get_or_init(|| end_faces(body, &edge, tracer.faces, middle, d));
+    let ends = || ends.get_or_init(|| end_faces(body, outer, tracer.faces, middle, d));
     let is_end_face = |g: scx_brep::FaceId| ends().iter().any(|(.., fs)| fs.contains(&g));
     // row PF6353: the edges that must be of the face's side past a vertex ([`end_sides`]), read
     // only once the whole boundary is found within the strip
@@ -494,12 +491,12 @@ fn end_sides(
     let body = tracer.body;
     let on_face = |x: &scx_brep::Edge<'_>| x.fins().any(|fin| fin.face == face);
     let mut sides = Vec::new();
-    for v in body.edge(tracer.edge).iter().flat_map(|e| e.ends()) {
+    for v in tracer.edge.ends(body)? {
         let first: Vec<_> = body
             .vertex(v)
             .iter()
             .flat_map(|v| v.edges())
-            .filter(|x| x.id() != tracer.edge && on_face(x))
+            .filter(|x| !tracer.edge.covers(x.id()) && on_face(x))
             .collect();
         let &[first] = first.as_slice() else {
             continue;
@@ -576,12 +573,12 @@ fn reaches(
 /// (the faces at the vertex that are not the edge's `faces`).
 fn end_faces(
     body: &scx_brep::Brep,
-    edge: &scx_brep::Edge<'_>,
+    outer: [scx_brep::VertexId; 2],
     faces: [scx_brep::FaceId; 2],
     middle: Point3,
     d: Vec3,
 ) -> Vec<(Point3, f64, Vec<scx_brep::FaceId>)> {
-    edge.ends()
+    outer
         .iter()
         .filter_map(|v| body.vertex(*v))
         .map(|v| {

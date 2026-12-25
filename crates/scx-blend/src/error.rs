@@ -34,6 +34,12 @@ pub enum TraceError {
         /// The edge after the gap.
         edge: EdgeId,
     },
+    /// The link runs over two edges a seam parted, and the step that read it knows links of
+    /// one edge only (row `PF7118`).
+    SeveralEdges {
+        /// The first of them.
+        edge: EdgeId,
+    },
     /// Two consecutive edges turn at their shared vertex: a chain is tangent-continuous.
     NotSmooth {
         /// The vertex.
@@ -512,6 +518,7 @@ impl TraceError {
         if let Self::NoEdge { edge }
         | Self::Repeated { edge }
         | Self::Gap { edge }
+        | Self::SeveralEdges { edge }
         | Self::Collapsed { edge }
         | Self::NotTwoFaces { edge }
         | Self::Smooth { edge }
@@ -549,6 +556,7 @@ impl TraceError {
             | Self::NoEdge { .. }
             | Self::Repeated { .. }
             | Self::Gap { .. }
+            | Self::SeveralEdges { .. }
             | Self::NotSmooth { .. }
             | Self::Collapsed { .. }
             | Self::NotTwoFaces { .. }
@@ -648,6 +656,7 @@ impl TraceError {
             Self::NoEdge { .. } => "trace_no_edge",
             Self::Repeated { .. } => "trace_repeated",
             Self::Gap { .. } => "trace_gap",
+            Self::SeveralEdges { .. } => "trace_several_edges",
             Self::NotSmooth { .. } => "trace_not_smooth",
             Self::Collapsed { .. } => "trace_collapsed",
             Self::NotTwoFaces { .. } => "trace_not_two_faces",
@@ -705,6 +714,12 @@ impl fmt::Display for TraceError {
             Self::NoEdge { .. } => write!(f, "the edge is not in the body"),
             Self::Repeated { .. } => write!(f, "the edge appears twice in the chain"),
             Self::Gap { .. } => write!(f, "the edge does not meet the edge before it"),
+            Self::SeveralEdges { .. } => {
+                write!(
+                    f,
+                    "a seam parts the edge, and the blend needs it in one piece here"
+                )
+            }
             Self::NotSmooth { .. } => write!(f, "the chain turns at the vertex"),
             Self::Collapsed { .. } => write!(f, "the edge has no curve"),
             Self::NotTwoFaces { .. } => write!(f, "the edge is not between two faces"),
@@ -1160,6 +1175,7 @@ impl scx_brep::Located for TraceError {
             Self::NoEdge { edge }
             | Self::Repeated { edge }
             | Self::Gap { edge }
+            | Self::SeveralEdges { edge }
             | Self::Collapsed { edge }
             | Self::NotTwoFaces { edge }
             | Self::Smooth { edge }

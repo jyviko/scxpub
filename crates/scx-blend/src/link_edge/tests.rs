@@ -1,0 +1,135 @@
+// Written for solidcorex. Apache-2.0.
+#![allow(clippy::unwrap_used, clippy::indexing_slicing)]
+
+use scx_boolean::{BooleanOp, boolean};
+use scx_brep::Document;
+use scx_brep::op::PlainCx;
+use scx_num::fmath;
+use scx_num::frame::Frame;
+use scx_num::units::Length;
+use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs::Approach;
+
+use super::*;
+use crate::chain::across_seam_vertex;
+
+/// A rod of radius 1 and length 6 along x and a rod of radius 0.49 from its middle, leaning 15
+/// degrees off it, that one's seam `turn` degrees round it: the seam ends on the edge between
+/// the leaning rod's wall and the first rod's end, and parts it.
+pub(crate) fn rods(turn: f64) -> Brep {
+    let doc = Document::default();
+    let mm = Length::from_mm;
+    let lean = 15.0_f64.to_radians();
+    let (c, s) = (fmath::cos(lean), fmath::sin(lean));
+    let (x, y) = (Vec3::new(s, 0.0, -c), Vec3::new(0.0, 1.0, 0.0));
+    let t = turn.to_radians();
+    let along = Frame::new(Point3::new(-3.0, 0.0, 0.0), Vec3::new(1.0, 0.0, 0.0), y).unwrap();
+    let leaning = Frame::new(
+        Point3::new(0.0, 0.0, 0.0),
+        Vec3::new(c, 0.0, s),
+        x * fmath::cos(t) + y * fmath::sin(t),
+    )
+    .unwrap();
+    let rod = |f: &Frame, r: f64, l: f64| {
+        scx_testkit::bodies::made::cylinder(f, mm(r), mm(l), &doc)
+            .unwrap()
+            .body
+    };
+    let (a, b) = (rod(&along, 1.0, 6.0), rod(&leaning, 0.49, 1.0 / s + 2.0));
+    boolean(&a, &b, BooleanOp::Union, &mut PlainCx::new().cx(&doc))
+        .unwrap()
+        .body
+}
+
+/// The pairs of open edges a seam parts, each once.
+fn parted(body: &Brep) -> Vec<[EdgeId; 2]> {
+    let mut out: Vec<[EdgeId; 2]> = Vec::new();
+    for e in body.edges() {
+        for v in e.ends() {
+            if let Some(n) = across_seam_vertex(body, e.id(), v).unwrap() {
+                let pair = [e.id().min(n), e.id().max(n)];
+                if !out.contains(&pair) {
+                    out.push(pair);
+                }
+            }
+        }
+    }
+    out
+}
+
+/// The first joined pair of `body`.
+pub(crate) fn a_pair(body: &Brep) -> LinkEdge<'_> {
+    parted(body)
+        .into_iter()
+        .find_map(|[a, b]| LinkEdge::of(body, &EdgePieces::pair([a, b])).ok())
+        .unwrap()
+}
+
+/// The two parts of an edge read as one, from whichever is named first: its ends are the outer
+/// vertices, its curve runs through the seam's vertex, and each station is on the part there.
+/// A reader of one edge is refused, not given the first part.
+#[test]
+fn two_parts_of_an_edge_are_one_link() {
+    // the seam beside either corner of the edge on the rod's end, and between them
+    for turn in [86.0, 90.0, 180.0, 270.0, 274.0] {
+        let body = rods(turn);
+        let joined: Vec<_> = parted(&body)
+            .into_iter()
+            .filter_map(|[a, b]| Some((a, b, JoinedEdge::of(&body, a, b).unwrap().ok()?)))
+            .collect();
+        assert!(!joined.is_empty(), "{turn}: {:?}", parted(&body));
+        for (a, b, pair) in joined {
+            let back = JoinedEdge::of(&body, b, a).unwrap().unwrap();
+            assert_eq!(pair.parts, back.parts, "{turn}");
+            let link = LinkEdge::of(&body, &EdgePieces::pair([b, a])).unwrap();
+            let [first, last] = link.edges();
+            assert!(link.covers(a) && link.covers(b) && first != last);
+            let (curve, [t0, t1]) = link.curve(&body).unwrap();
+            let [start, end] = link.ends(&body).unwrap();
+            assert!(start != end && !link.is_closed(&body).unwrap());
+            assert_eq!(link.at_vertex(&body, start), Some(first));
+            assert_eq!(link.at_vertex(&body, end), Some(last));
+            for (t, v) in [(t0, start), (t1, end)] {
+                let gap = (curve.point(t) - body.vertex(v).unwrap().point()).length();
+                assert!(gap < 1e-6, "{turn}: {gap}");
+            }
+            // the ends' stations are the two edges' own, to the bit
+            let own = |e| curve_of(&body, e).unwrap().1;
+            assert_eq!(link.at(t0), (first, own(first)[0]));
+            assert_eq!(link.at(t1), (last, own(last)[1]));
+            let joint = pair.parts[0].own[1];
+            let (mut budget, stop) = (Budget::new(1_000_000), Stop::new());
+            for k in 0..=8 {
+                let t = t0 + (t1 - t0) * f64::from(k) / 8.0;
+                let (e, s) = link.at(t);
+                assert_eq!(e, if t <= joint { first } else { last });
+                let p = curve_of(&body, e)
+                    .unwrap()
+                    .0
+                    .jet::<0>(s, Approach::Above)
+                    .point;
+                assert!((p - curve.point(t)).length() < 1e-9);
+                let read = link.read(&body, t, &mut budget, &stop).unwrap();
+                assert!((read.p - p).length() < 1e-9);
+            }
+            let first_only = TraceError::SeveralEdges { edge: first };
+            assert_eq!(link.single(), Err(first_only));
+        }
+    }
+}
+
+/// Two edges with a corner between them, and one edge twice, are no pair.
+#[test]
+fn edges_that_no_seam_parts_stay_apart() {
+    let body = rods(90.0);
+    let pairs = parted(&body);
+    for e in body.edges() {
+        for n in body.edges().filter(|n| n.id() >= e.id()) {
+            let pair = [e.id(), n.id()];
+            if !pairs.contains(&pair) {
+                let got = JoinedEdge::of(&body, pair[0], pair[1]).unwrap();
+                assert_eq!(got.err(), Some(Parted::NoSeam), "{pair:?}");
+            }
+        }
+    }
+}

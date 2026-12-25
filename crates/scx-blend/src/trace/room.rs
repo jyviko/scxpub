@@ -30,6 +30,7 @@
 
 use std::sync::Arc;
 
+use crate::link_edge::LinkEdge;
 use scx_brep::{Brep, EdgeId, FaceId, UseGeom};
 use scx_num::budget::{Stop, Stopped};
 use scx_num::domain::ParamDomain;
@@ -756,7 +757,7 @@ fn trim_tangent(body: &Brep, e: EdgeId, f: FaceId) -> Option<scx_num::vector2d::
 /// side as straight ([`crate::flat::line_of`]).
 pub(crate) fn along_reach(
     body: &Brep,
-    e: EdgeId,
+    e: &LinkEdge<'_>,
     faces: [FaceId; 2],
     [d_rail, radius]: [f64; 2],
     tol: f64,
@@ -764,10 +765,9 @@ pub(crate) fn along_reach(
     // the pin's `MIN_SLOPE_SIN` and `EFF_ZERO_RAD` (1e-4 degrees)
     const MIN_SLOPE_SIN: f64 = 1.0e-3;
     let eff_zero_rad = 1.0e-4 * core::f64::consts::PI / 180.0;
-    let Some(edge) = body.edge(e) else {
+    let Ok([v0, v1]) = e.ends(body) else {
         return 0.0;
     };
-    let [v0, v1] = edge.ends();
     if v0 == v1 {
         return 0.0;
     }
@@ -787,7 +787,7 @@ pub(crate) fn along_reach(
     };
     let mut most = 0.0_f64;
     for v in [v0, v1] {
-        let Some(t_fil) = leaving(e, v) else {
+        let Some(t_fil) = e.at_vertex(body, v).and_then(|e| leaving(e, v)) else {
             continue;
         };
         let Some(vertex) = body.vertex(v) else {
@@ -796,7 +796,7 @@ pub(crate) fn along_reach(
         for side in vertex.edges() {
             let id = side.id();
             let [a, b] = side.ends();
-            if id == e || a == b || !side.fins().any(|fin| faces.contains(&fin.face)) {
+            if e.covers(id) || a == b || !side.fins().any(|fin| faces.contains(&fin.face)) {
                 continue;
             }
             let Some(t_side) = leaving(id, v) else {
@@ -855,7 +855,7 @@ fn runs_straight_on(
 /// about 7 `d` past the end, where the trace's own reach is about 3 `d` (row PF1992).
 pub(crate) fn side_reach(
     body: &Brep,
-    e: EdgeId,
+    e: &LinkEdge<'_>,
     faces: [FaceId; 2],
     v: scx_brep::VertexId,
     [d, radius]: [f64; 2],
@@ -881,7 +881,8 @@ pub(crate) fn side_reach(
         let len = dir.length();
         (len > 0.0).then(|| (dir * (1.0 / len), long))
     };
-    let (Some((into, _)), Some(vertex)) = (leaving(e), body.vertex(v)) else {
+    let (Some((into, _)), Some(vertex)) = (e.at_vertex(body, v).and_then(leaving), body.vertex(v))
+    else {
         return 0.0;
     };
     let straight_on = |side: scx_brep::Edge<'_>| {
@@ -896,7 +897,7 @@ pub(crate) fn side_reach(
     };
     let mut most = 0.0_f64;
     for side in vertex.edges() {
-        if side.id() == e || !side.fins().any(|f| faces.contains(&f.face)) {
+        if e.covers(side.id()) || !side.fins().any(|f| faces.contains(&f.face)) {
             continue;
         }
         let Some((out, long)) = leaving(side.id()) else {
@@ -1090,7 +1091,7 @@ mod tests {
         let mut fins = body.edge(e).unwrap().fins().map(|f| f.face);
         let faces = [fins.next().unwrap(), fins.next().unwrap()];
         let (d, r) = (1.0, 0.5);
-        let got = along_reach(&body, e, faces, [d, r], 1e-9);
+        let got = along_reach(&body, &e.into(), faces, [d, r], 1e-9);
         assert!((got - (2.0 * 0.4 * d + r)).abs() < 1e-12, "{got}");
         // the grown domains hold the feet at the edge's middle on both faces
         let blendless = Room {

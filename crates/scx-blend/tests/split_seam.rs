@@ -838,9 +838,8 @@ fn a_seam_beside_the_ring_s_round_keeps_its_place() {
 /// The seam ends on the cut's own edge, and the cut has taken the seam's short end above it: the
 /// vertex that end stood on parts the edge and has no other edge (row `PF7705`). The two pieces are
 /// one edge to the round, so the piece beside the corner, 0.25 long at 83 degrees, needs no section of
-/// its own. The seam keeps its place and ends at the rail; the solid is that of the post with its seam
-/// on the far side. Still open: the round is two faces, parted where the seam meets it, for the one
-/// face it has with the seam elsewhere (18 faces, 39 edges, 26 vertices).
+/// its own. The seam keeps its place, ends at the rail, and does not part the round where it still ends
+/// on the edge: the body is that of the post with its seam on the far side.
 #[test]
 fn a_vertex_the_seam_left_on_the_cut_is_no_corner() {
     for (r, seams) in [(1.45, &[83.0, 276.0][..]), (2.0, &[83.0, 86.0, 277.0][..])] {
@@ -848,7 +847,7 @@ fn a_vertex_the_seam_left_on_the_cut_is_no_corner() {
         for &seam in seams {
             let out = crossed(&RING, seam, r).unwrap_or_else(|e| panic!("{r}, {seam}: {e}"));
             let end = 15.0 - rail_over(seam, r);
-            assert_cut(&out, far, (19, 42, 28), &[[0.0, 0.4], [1.0, end]]);
+            assert_cut(&out, far, (18, 39, 26), &[[0.0, 0.4], [1.0, end]]);
         }
     }
 }
@@ -905,7 +904,7 @@ fn a_pick_a_wider_round_takes_is_named_beside_a_bare_vertex() {
         .map(|w| w.entity)
         .collect();
     assert_eq!(taken, [Entity::Edge(y), Entity::Edge(z)]);
-    assert_eq!(out.body.faces().count(), 19 + 5);
+    assert_eq!(out.body.faces().count(), 18 + 5);
     let ring = vol(&crossed(&RING, 83.0, 2.0).unwrap());
     // the cube with its R21 alone, SolidCraft's figure
     let want = ring + 6_107.529;

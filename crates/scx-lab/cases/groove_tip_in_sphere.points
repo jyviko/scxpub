@@ -60,7 +60,6 @@ point chamfer_both_nurbs
   param zA 8.0
   pin {"area":1265.844517807791,"edges":11,"faces":6,"outcome":"valid","rank":4,"vertices":7,"volume":4162.677860146161}
   expect match
-  twin scx PF6008 patches right=analytic
   twin pin PF6008 undecided-shape right=undecided
   equivalence required the setback feet lie on the input trims clear of the tips: t2 measured scx's nurbs-on setbacks 0.3057 and 0.3148 against the 0.3 asked, the analytic feet exact (D59)
 
@@ -93,7 +92,6 @@ point narrow_chamfer_nurbs
   param zA 8.0
   pin {"area":1280.4432955531788,"edges":14,"faces":7,"outcome":"valid","rank":4,"vertices":9,"volume":4182.792779536078}
   expect truth 4182.861817 tol 0.001 bug pin-chamfer-volume-changes-over-nurbs
-  twin scx PF6008 patches right=analytic
   twin pin pin-chamfer-volume-changes-over-nurbs undecided-shape right=undecided
   equivalence required the shape exists on either input: the pin builds it from the NURBS images as scx and the pin build it from the analytic faces, so a refusal of the images is no answer; the pin's own move is an observation (docs/12)
 
@@ -126,8 +124,6 @@ point round_both_nurbs
   param zA 8.0
   pin {"area":1267.0884699179862,"edges":11,"faces":6,"outcome":"valid","rank":4,"vertices":7,"volume":4163.664083836528}
   expect match
-  twin scx PF6041 patches right=both
-  equivalence required the bodies match face for face; the patch count differs only because the comparison's recognition reads a procedural round or chamfer as itself (PF6041), not because either body differs
 
 point chamfer_one
   note One rim chamfered 0.3.
@@ -158,7 +154,6 @@ point chamfer_one_nurbs
   param zA 8.0
   pin {"area":1265.844517807791,"edges":11,"faces":6,"outcome":"valid","rank":4,"vertices":7,"volume":4162.677860146161}
   expect match
-  twin scx PF6008 patches right=analytic
   twin pin PF6008 undecided-shape right=undecided
   equivalence required the setback feet lie on the input trims clear of the tips: t2 measured scx's nurbs-on setbacks 0.3057 and 0.3148 against the 0.3 asked, the analytic feet exact (D59)
 
@@ -191,7 +186,6 @@ point shallow_chamfer_nurbs
   param zA 7.0
   pin {"area":1282.18380431399,"edges":14,"faces":7,"outcome":"valid","rank":4,"vertices":9,"volume":4141.659856821578}
   expect truth 4145.513905 tol 0.001 bug pin-chamfer-volume-changes-over-nurbs
-  twin scx PF6008 patches right=analytic
   twin pin pin-chamfer-volume-changes-over-nurbs volume,shape right=undecided
   equivalence required the shape exists on either input: the pin builds it from the NURBS images as scx and the pin build it from the analytic faces, so a refusal of the images is no answer; the pin's own move is an observation (docs/12)
 
@@ -224,8 +218,6 @@ point deep_round_nurbs
   param zA 9.0
   pin {"area":1262.9569411874975,"edges":14,"faces":7,"outcome":"valid","rank":4,"vertices":9,"volume":4186.079700517576}
   expect match
-  twin scx PF6041 patches right=both
-  equivalence required the bodies match face for face; the patch count differs only because the comparison's recognition reads a procedural round or chamfer as itself (PF6041), not because either body differs
 
 point chamfer_runs_round
   note The report's groove (5 degree walls, zA 6.15), both rims chamfered 1.5: past s* 1.408929 each rim's bevel runs on round the ball and closes on itself (ruling D95, F). The warning, ChamferRanRound where the rail closes, is expected. Truth: ball less wedge 4177.177488613 (base.py) less 67.386706597 (wrap_truth.py). The pin cuts the bevels off at its box, 4150.268738.

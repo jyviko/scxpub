@@ -104,6 +104,7 @@ use scx_surface::{
 };
 
 use crate::leave::{self, Candidate};
+use crate::link_edge::LinkEdge;
 use crate::meridian::point_zero;
 use crate::{Leave, TraceEnd, TraceError};
 
@@ -396,6 +397,28 @@ impl<'a> Rims<'a> {
         self.rolled.iter().find(|r| r.edge == e && r.off == face)
     }
 
+    /// [`Self::rolled_off`] for a link.
+    ///
+    /// # Errors
+    ///
+    /// [`TraceError::SeveralEdges`] for a pair with an edge rolled off `face`: what it rolls
+    /// onto is known for that edge alone.
+    pub(crate) fn rolled_link(
+        &self,
+        e: &LinkEdge<'_>,
+        face: FaceId,
+    ) -> Result<Option<&crate::tangent_roll::RolledOver>, TraceError> {
+        if let LinkEdge::One(e) = *e {
+            return Ok(self.rolled_off(e, face));
+        }
+        for part in e.edges() {
+            if self.rolled_off(part, face).is_some() {
+                e.single()?;
+            }
+        }
+        Ok(None)
+    }
+
     /// These rims with the ends of asked edges the plan settles by its roll-on to an End.
     pub(crate) fn rolling_to(mut self, ends: Vec<(EdgeId, VertexId)>) -> Self {
         self.to_ends = ends;
@@ -405,11 +428,11 @@ impl<'a> Rims<'a> {
     /// At `e`'s start and end, whether the plan settles the end by its roll-on to an End
     /// (the pin's `end_past_tangent_edge`): a march toward it that stalls after a rail left
     /// its face runs out there (the pin's #2406). Neither for an edge not asked.
-    pub(crate) fn to_ends(&self, e: EdgeId) -> [bool; 2] {
-        let Some(edge) = self.body.edge(e) else {
+    pub(crate) fn to_ends(&self, e: &LinkEdge<'_>) -> [bool; 2] {
+        let Ok([a, b]) = e.ends(self.body) else {
             return [false; 2];
         };
-        [edge.start().id(), edge.end().id()].map(|v| self.to_ends.contains(&(e, v)))
+        [(e.at_end(0), a), (e.at_end(1), b)].map(|end| self.to_ends.contains(&end))
     }
 
     /// These rims for the plan's traces, whose every run's stall the plan reads (row

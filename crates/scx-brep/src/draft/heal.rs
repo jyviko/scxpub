@@ -2803,7 +2803,7 @@ fn same_pcurve(a: &Curve2, b: &Curve2) -> bool {
 }
 
 /// The pcurve of two uses, `a` then `b` along the edge, when they are one curve (or two lifts
-/// of one, [`scx_curve::OnChart::serves`]) and `b`
+/// of one, [`scx_curve::OnChart::joined`]) and `b`
 /// starts where `a` ends in parameter (no period between): over the joined interval.
 pub(crate) fn joined_geom(a: &UseGeom, b: &UseGeom, interval: Extent1d) -> Option<UseGeom> {
     let (
@@ -2819,19 +2819,11 @@ pub(crate) fn joined_geom(a: &UseGeom, b: &UseGeom, interval: Extent1d) -> Optio
     else {
         return None;
     };
-    // two lifts of one curve, each over its own piece, are one pcurve where one serves the
-    // other's piece too (row PF7073)
+    // two lifts of one curve, each over its own piece, are one pcurve where one is lifted over
+    // both pieces (rows PF7073, PF7705)
     let one = match (ca, cb) {
-        (Curve2::OnChart(p), Curve2::OnChart(q)) => {
-            if p.serves(q, ib.min(), ib.max()) {
-                ca
-            } else if q.serves(p, ia.min(), ia.max()) {
-                cb
-            } else {
-                return None;
-            }
-        }
-        _ if same_pcurve(ca, cb) => ca,
+        (Curve2::OnChart(p), Curve2::OnChart(q)) => Curve2::from(p.joined(*ia, q, *ib)?),
+        _ if same_pcurve(ca, cb) => ca.clone(),
         _ => return None,
     };
     let scale = 1.0 + ia.max().abs().max(ib.min().abs());
@@ -2846,7 +2838,7 @@ pub(crate) fn joined_geom(a: &UseGeom, b: &UseGeom, interval: Extent1d) -> Optio
         && (ia.min() - interval.min()).abs() <= RUN_ON * scale
         && (ib.max() + shift - interval.max()).abs() <= RUN_ON * (scale + shift.abs());
     runs.then(|| UseGeom::Pcurve {
-        curve: one.clone(),
+        curve: one,
         interval,
     })
 }

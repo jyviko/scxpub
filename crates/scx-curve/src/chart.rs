@@ -790,6 +790,46 @@ impl OnChart {
         self.nears_line(self, a, b).then_some(on)
     }
 
+    /// The pcurve of this one over `mine` and `next`, a pcurve of the same 3-D curve, over `theirs`:
+    /// the one of the two that serves the other's span too ([`OnChart::serves`]), else, where the two
+    /// turn there and back so far that neither's line, run on, stays near both, their curve lifted by
+    /// a level line amid the values of both (row `PF7705`: a round's rail round half a wall, in two
+    /// pieces). `None` where neither is proved.
+    #[must_use]
+    pub fn joined(&self, mine: Extent1d, next: &Self, theirs: Extent1d) -> Option<Self> {
+        if self.serves(next, theirs.min(), theirs.max()) {
+            return Some(self.clone());
+        }
+        if next.serves(self, mine.min(), mine.max()) {
+            return Some(next.clone());
+        }
+        if self.curve != next.curve || self.chart != next.chart || self.shift != next.shift {
+            return None;
+        }
+        // perf: 64 boxes a piece, only where neither serves
+        let boxes = |of: &Self, over: Extent1d| -> Vec<Point2<Ivl>> {
+            let at = |i: u32| over.min() + over.length() * f64::from(i) / 64.0;
+            (0..64)
+                .map(|i| of.enclose_over(at(i), if i == 63 { over.max() } else { at(i + 1) }))
+                .collect()
+        };
+        let all = [boxes(self, mine), boxes(next, theirs)].concat();
+        let amid = |pick: fn(&Point2<Ivl>) -> Ivl| {
+            let hull = all.iter().map(pick).reduce(Ivl::hull)?;
+            let mid = 0.5 * (hull.lo + hull.hi);
+            mid.is_finite().then_some(mid)
+        };
+        let level = Point2::new(amid(|p| p.x)?, amid(|p| p.y)?);
+        let out = Self {
+            over: self.over.union(next.over),
+            reference: [level; 2],
+            ..self.clone()
+        };
+        (out.nears_line(self, mine.min(), mine.max())
+            && out.nears_line(next, theirs.min(), theirs.max()))
+        .then_some(out)
+    }
+
     /// Whether `other`'s values over `[a, b]` are proved within a quarter period of this one's
     /// reference line, run on past its own span; `other` is on this one's chart at its shift.
     fn nears_line(&self, other: &Self, a: f64, b: f64) -> bool {
@@ -1532,6 +1572,42 @@ pub(crate) mod tests {
             let jet = oc.enclose_jet_over(a, b);
             assert!(jet.point.x.hi - jet.point.x.lo < 4e-5, "{k}: {jet:?}");
         }
+    }
+
+    #[test]
+    fn two_pieces_that_turn_back_are_lifted_by_a_line_amid_both() {
+        // PF7705: a circle beside a cylinder's axis, seen 48.6 degrees either side of the x axis.
+        // One piece runs across from side to side, the next back again: each one's own line, run on,
+        // is more than a quarter period off the other.
+        let f = frame();
+        let ch = chart(ChartKind::Cylinder { radius: mm(1.0) }, Sense::Forward);
+        let c = circle(at(&f, 2.0, 0.0, 0.0), *f.x(), *f.z(), 1.5);
+        let far = fmath::acos(-0.75);
+        let mine = Extent1d::new(-far, far).unwrap();
+        let theirs = Extent1d::new(far, TAU - far).unwrap();
+        let ends = [ch.inverse(c.point(far)), ch.inverse(c.point(-far))];
+        // the inverse reads u in one turn from 0; the lower side is lifted beside the upper
+        let low = Point2::new(ends[1].x - TAU, ends[1].y);
+        let a = OnChart::new(c.clone(), ch, mine, [low, ends[0]]).unwrap();
+        let b = OnChart::new(c.clone(), ch, theirs, [ends[0], low]).unwrap();
+        assert!(!a.serves(&b, theirs.min(), theirs.max()));
+        assert!(!b.serves(&a, mine.min(), mine.max()));
+        let one = a.joined(mine, &b, theirs).unwrap();
+        for (of, over) in [(&a, mine), (&b, theirs)] {
+            for i in 0..=50 {
+                let t = over.min() + over.length() * f64::from(i) / 50.0;
+                assert!((one.point(t) - of.point(t)).length() < 1e-12, "{t}");
+            }
+        }
+        // a piece lifted a whole turn on is not run on from the other
+        let on = OnChart::new(
+            c,
+            ch,
+            theirs,
+            [Point2::new(ends[0].x + TAU, ends[0].y), ends[1]],
+        )
+        .unwrap();
+        assert!(a.joined(mine, &on, theirs).is_none());
     }
 
     #[test]
