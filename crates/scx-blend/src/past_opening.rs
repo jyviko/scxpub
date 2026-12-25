@@ -49,6 +49,7 @@ use scx_num::cert::Owed;
 use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
+use scx_num::interval::Ivl;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
@@ -77,6 +78,9 @@ const FIND: f64 = 1e-6;
 
 /// The pin's `TURN_OVER_ANGLE`, 2 degrees: the tangent chain's join angle for the run-on.
 const TURN_OVER_ANGLE: f64 = 0.034_906_585_039_886_59;
+
+/// The rounding allowed a height worked in `f64`, in sizes of what it is worked from.
+const ROUNDING: f64 = 64.0 * f64::EPSILON;
 
 /// A plane, or a cone about a line (a cylinder where `tan` is 0): `radius + tan h` from the
 /// axis at height `h` along `axis` from `origin` (the pin's `Implicit` of those kinds).
@@ -117,6 +121,48 @@ impl Quadric {
                 tan: c.slope(),
             },
             _ => return None,
+        })
+    }
+
+    /// Whether the plane through `o` with the unit normal `n` supports the surface over the heights
+    /// `at` stand at along its axis: no point of it there is above the plane by more than the
+    /// rounding of the coordinates. A section across the axis is a circle, whose highest point's
+    /// height over the plane is linear along the axis, so the two end heights tell. Only on the
+    /// nappe where the radius is above zero; `false` for a plane, or for no place.
+    fn under(&self, o: Point3, n: Vec3, at: &[Point3]) -> bool {
+        let Self::Cone {
+            origin,
+            axis,
+            radius,
+            tan,
+        } = *self
+        else {
+            return false;
+        };
+        let Some(over) = at
+            .iter()
+            .map(|&p| Ivl::from((p - origin).dot(axis)))
+            .reduce(Ivl::hull)
+        else {
+            return false;
+        };
+        let wide = |v: Vec3| v.map(Ivl::from);
+        let (n, axis) = (wide(n), wide(axis));
+        let start = Vec3::new(
+            Ivl::from(origin.x) - Ivl::from(o.x),
+            Ivl::from(origin.y) - Ivl::from(o.y),
+            Ivl::from(origin.z) - Ivl::from(o.z),
+        );
+        let lean = n.dot(axis);
+        // how much of the normal is square to the axis
+        let across = (n.dot(n) - lean.square()).sqrt();
+        let size = [o, origin].map(|p| (p - Point3::ORIGIN).length());
+        [over.lo, over.hi].into_iter().all(|h| {
+            let h = Ivl::from(h);
+            let r = Ivl::from(radius) + Ivl::from(tan) * h;
+            let crown = start.dot(n) + h * lean + r * across;
+            let scale = size[0] + size[1] + r.mag() + h.mag();
+            r.lo > 0.0 && crown.hi <= ROUNDING * scale
         })
     }
 

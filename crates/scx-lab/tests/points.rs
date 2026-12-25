@@ -721,8 +721,8 @@ fn a_body_with_evidence_against_it_is_in_neither_list() {
                 "seams_from_y_cw_nurbs",
                 "seams_from_mx",
                 "seams_from_mx_nurbs",
-                "seams_base",
                 "seams_base_nurbs",
+                "design_base_nurbs",
                 "leave_first",
                 "leave_first_nurbs",
                 "design",
@@ -750,11 +750,11 @@ fn a_body_with_evidence_against_it_is_in_neither_list() {
             &["r6", "r6_nurbs"],
             Passing::Undecided,
         ),
-        // their loft, and their analytic twins, are not judged
+        // the pin rounds a loft off the asked angles; scx's body is on the rolling ball's integral
         (
             "concave_square_loft",
-            &["design_base", "design_base_nurbs"],
-            Passing::Undecided,
+            &["seams_base", "design_base"],
+            Passing::Scx,
         ),
         (
             "six_edge_vertex",

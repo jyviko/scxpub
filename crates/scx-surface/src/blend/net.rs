@@ -2342,7 +2342,7 @@ fn knot_with(
     // line, `sm_FeetOnKnots`, `solve_before`; rows PF7425, PF7466). Read on one side for both,
     // the span on the other left its sections by the jump times its length however short it was
     // cut: 1.2e-3 mm where a round of 9.995 meets the seam of a wall of least radius 10.
-    let two = at_spine || (!proved && breaks::on_a_crease(blend, x));
+    let two = at_spine || (!proved && blend.on_crease(t, x));
     let lines = |a| {
         if two {
             knot_lines(blend, t, a, x)
@@ -2478,15 +2478,23 @@ fn on_a_line(lines: Lines) -> bool {
 
 /// The feet of the station `x` at `t` on a knot line of their support, with the side each is
 /// read on from `approach` ([`station::feet_on_lines`] to the knot's series order): the
-/// side the feet's derivative along `t` there moves them into, read from the series about
-/// the point ([`point_over`]); none where that is not reached.
+/// side the feet's derivative along `t` there moves them into, which the station's equations
+/// give at the feet themselves ([`Blend::rate_on`], only its sign read); none where that
+/// is not reached. Read from the series about Newton's root of the system on the feet's own
+/// piece, it was not reached where that root lies a rounding past the line, the one place
+/// the side is asked (row PF6126). A chamfer held by its feet's distances has no such rate but
+/// a difference across the very line: its side is the series' own, about the point.
 fn knot_lines(blend: &Blend, t: f64, approach: Approach, x: [f64; 4]) -> Lines {
-    station::feet_on_lines(blend, x, approach, KNOT_ORDER, |on| {
-        let ov = point_over(blend, t, approach, x, on)?;
-        let homes = station::homes_on(x, on);
-        let spine = spine_series(blend, Ivl::from(t), approach);
-        let rate = feet_series(blend, homes, &spine, &ov, 2, Centres::Joined).ok()?;
-        Some(rate.map(|s| s.at(1).mid()))
+    station::feet_on_lines(blend, t, x, approach, KNOT_ORDER, |on| {
+        if blend.held_by_distance() {
+            let ov = point_over(blend, t, approach, x, on)?;
+            let homes = station::homes_on(x, on);
+            let spine = spine_series(blend, Ivl::from(t), approach);
+            let rate = feet_series(blend, homes, &spine, &ov, 2, Centres::Joined).ok()?;
+            return Some(rate.map(|s| s.at(1).mid()));
+        }
+        let near = |u: f64| station::feet_from(blend, u, x).map(|f| feet_x(&f));
+        blend.rate_on(t, x, approach, false, near).ok().flatten()
     })
 }
 
@@ -3686,7 +3694,9 @@ fn closing_feet(blend: &Blend, c: &TangentClose, ts: Ivl) -> Option<station::Ser
     } else {
         Approach::Above
     };
-    let lines = station::feet_on_lines(blend, home, toward, 2, |_| Some(duv.map(Ivl::mid)));
+    let lines = station::feet_on_lines(blend, ts.mid(), home, toward, 2, |_| {
+        Some(duv.map(Ivl::mid))
+    });
     station::feet_over_run(blend, ts, uv, duv, home, lines)
 }
 

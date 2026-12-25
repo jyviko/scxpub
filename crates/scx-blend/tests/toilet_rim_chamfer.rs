@@ -1075,14 +1075,20 @@ fn holed_beside_round(big: f64, hx: f64) -> (Brep, Vec<EdgeId>) {
 /// rim's arcs there and names the first face it reads, here the hole's wall, as no plane. Under
 /// Sample, as the case lab runs its twins (`hole_rim_over_round`, where the crease names
 /// another face of the rim). The block met from three boxes in this file is still refused at 9.8
-/// by the trim itself, and is not tested. Truths as above. The pin refuses both.
+/// by the trim itself, and is not tested. At 9.9 the round's last section stands on the seam it
+/// rolls over next to a rounding, on either side of it (row `PF6126`). Truths as above. The pin
+/// refuses all three.
 #[test]
 fn the_toilet_rim_chamfer_builds_on_nurbs_faces() {
     let doc = Document::default();
     let (b, rim) = toilet_holed_first();
     assert_eq!(rim.len(), 3);
     let twin = scx_bodyq::nurbs_twin(&b, &[]).unwrap().body;
-    for (d, truth) in [(9.8, 20_852.627_392), (10.5, 20_488.739_840)] {
+    for (d, truth) in [
+        (9.8, 20_852.627_392),
+        (9.9, TRUTH_9_9),
+        (10.5, 20_488.739_840),
+    ] {
         let settings = Settings::new()
             .with_proofs(Proofs::Sample)
             .with_geometry_promotion_disabled(true);

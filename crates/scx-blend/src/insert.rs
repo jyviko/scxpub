@@ -11404,6 +11404,8 @@ fn blend_metered(
     if let Some(done) = carried? {
         return Ok(done);
     }
+    // built by another route, a rail level with a face owes the side it was read on (row PF6126)
+    crate::past_opening::past_face::owe_level(body, &plan, asks, cx, budget)?;
     // a convex blend that would take all of the part between its rails somewhere along its
     // edge, cutting it in pieces, refused naming the size that keeps it whole (row `PF1258`,
     // the pin's `refuse_blends_cutting_the_part`, #21937): after the trace, as the pin's

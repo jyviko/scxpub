@@ -2165,7 +2165,7 @@ fn end_face(body: &Brep, e: EdgeId, es: &[EdgeId]) -> Option<FaceId> {
 }
 
 /// The chain of an overflow.
-const fn overflow_chain(o: &Overflow) -> usize {
+pub(crate) const fn overflow_chain(o: &Overflow) -> usize {
     match *o {
         Overflow::Leaves { chain, .. }
         | Overflow::Off { chain, .. }

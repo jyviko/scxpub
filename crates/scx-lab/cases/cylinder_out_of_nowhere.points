@@ -969,7 +969,7 @@ point drafted_f2_12
   scx {"area":null,"kind":"defect","name":"blend_finish","node":4,"outcome":"blend_finish","rank":0,"volume":null}
 
 point drafted_f2_12_nurbs
-  note NURBS twin of drafted_f2_12: the final operation's inputs exact NURBS first. scx geom_run_out, the pin BlendFailed. Should build drafted_f2_12's intended body, 133463.158902 (the nose's tangent-plane end).
+  note NURBS twin of drafted_f2_12: the final operation's inputs exact NURBS first. scx geom_crossing, the pin BlendFailed. Should build drafted_f2_12's intended body, 133463.158902 (the nose's tangent-plane end).
   row PF6136
   mode sample
   param fillet1 full
@@ -982,7 +982,7 @@ point drafted_f2_12_nurbs
   param t 10.0
   pin {"area":null,"kind":"pin","name":"BlendFailed","node":4,"outcome":"BlendFailed","rank":0,"volume":null}
   expect known
-  scx {"area":null,"kind":"unsupported","name":"geom_run_out","node":4,"outcome":"geom_run_out","rank":0,"volume":null}
+  scx {"area":null,"kind":"unsupported","name":"geom_crossing","node":4,"outcome":"geom_crossing","rank":0,"volume":null}
 
 point drafted_f2_20
   note Arc nose tilted 5 deg, Fillet2 20: scx refuses (the one-face nose). Intended (tangent-plane end): 132390.700911.
