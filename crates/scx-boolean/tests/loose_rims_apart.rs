@@ -11,7 +11,7 @@
 
 use std::sync::Arc;
 
-use scx_boolean::{BooleanOp, boolean};
+use scx_boolean::{BooleanError, BooleanOp, BooleanRefusal, boolean};
 use scx_brep::op::{PlainCx, Removal, Scratch};
 use scx_brep::{Brep, Document};
 use scx_check::Contacts;
@@ -310,25 +310,128 @@ fn a_web_thinner_than_the_tool_s_records_stays() {
 }
 
 /// A post sunk past the resolution but within its records is as far from the plate's top as one
-/// standing off it, yet its sides pass through that top: the two are one body.
+/// standing off it, yet its sides pass through that top: the two share a slab as thick as the
+/// post is sunk, and every operation answers as with exact records (PF8878, PF8879).
 #[test]
-fn a_post_sunk_within_its_records_still_joins_the_plate() {
-    for at in SETTINGS.into_iter().filter(|s| !s.nets) {
+fn a_post_sunk_within_its_records_shares_what_it_is_sunk_by() {
+    let round = 25.0 * core::f64::consts::PI;
+    for at in SETTINGS {
         let plate = at.plate();
         for which in LOOSE {
             for (held, deep) in [(3e-5, 1.2e-5), (1e-4, 8e-5)] {
-                let area = 25.0 * core::f64::consts::PI;
-                for (post, area) in [(at.post(-deep), 100.0), (at.round_post(-deep), area)] {
-                    let want = 4800.0 + area * (3.0 - deep);
+                for (post, area) in [(at.post(-deep), 100.0), (at.round_post(-deep), round)] {
                     let post = recorded(&post, which, held);
-                    for (a, b, order) in [(&plate, &post, "ab"), (&post, &plate, "ba")] {
-                        let tag = format!("{at:?} {which:?} sunk {deep} area {area} {order}");
-                        let (v, lumps, closed) = run(a, b, BooleanOp::Union, &tag);
-                        assert_eq!((lumps, closed), (1, 0), "{tag}");
+                    let shared = area * deep;
+                    for (op, a, b, want) in [
+                        (
+                            BooleanOp::Union,
+                            &plate,
+                            &post,
+                            4800.0 + 3.0 * area - shared,
+                        ),
+                        (
+                            BooleanOp::Union,
+                            &post,
+                            &plate,
+                            4800.0 + 3.0 * area - shared,
+                        ),
+                        (BooleanOp::Intersect, &plate, &post, shared),
+                        (BooleanOp::Intersect, &post, &plate, shared),
+                        (BooleanOp::Subtract, &plate, &post, 4800.0 - shared),
+                        (BooleanOp::Subtract, &post, &plate, 3.0 * area - shared),
+                    ] {
+                        let tag = format!("{at:?} {which:?} sunk {deep} area {area} {op:?}");
+                        let (v, lumps, removed) = run(a, b, op, &tag);
+                        assert_eq!((lumps, removed), (1, 0), "{tag}");
                         assert!((v - want).abs() < 1e-7, "{tag}: {v} against {want}");
                     }
                 }
             }
         }
     }
+}
+
+/// A plug a hair smaller than its hole, its rims loose: the sleeve between them is a gap past the
+/// resolution, so the two stay two bodies (PF8880).
+#[test]
+fn a_plug_a_hair_off_its_hole_stays_apart_in_either_order() {
+    for at in SETTINGS {
+        let (r, h) = (Length::from_mm(5.0), Length::from_mm(12.0));
+        let doc = Document::default();
+        let drill = cylinder(&at.frame([0.0, 0.0, -4.0], 0.0), r, h, &doc);
+        let mut plain = PlainCx::new();
+        let block = Setting { nets: false, ..at }.plate();
+        let holed = boolean(
+            &block,
+            &drill.unwrap().body,
+            BooleanOp::Subtract,
+            &mut plain.cx(&doc),
+        );
+        let holed = at.made(holed.unwrap().body);
+        for which in LOOSE {
+            for (held, gap) in [(3e-5, 1.2e-5), (1e-4, 8e-5)] {
+                let (r, h) = (Length::from_mm(5.0 - gap), Length::from_mm(3.0));
+                let plug = cylinder(&at.frame([0.0, 0.0, -3.0], 0.0), r, h, &doc);
+                let plug = at.made(plug.unwrap().body);
+                let tag = format!("{at:?} {which:?} plug {gap}");
+                stay_two(&holed, &recorded(&plug, which, held), &tag);
+                stay_two(
+                    &recorded(&holed, which, held),
+                    &plug,
+                    &format!("{tag} hole loose"),
+                );
+            }
+        }
+    }
+}
+
+/// Corners really stored off their edges need their records, and those still reach over the
+/// slab: the crossing beside such a corner may be read as the corner. The answer is then right or
+/// refused by name; it was two lumps one inside the other for the NURBS twins, with no word.
+#[test]
+fn a_sunk_post_with_corners_stored_off_it_is_never_two_lumps_one_in_the_other() {
+    let mut refused = 0;
+    for nets in [false, true] {
+        let at = Setting {
+            turned: false,
+            nets,
+        };
+        let plate = at.plate();
+        for deep in [1.2e-5, 8e-5] {
+            for off in [-9e-5, -5e-5, 5e-5, 9e-5] {
+                let post = at.post(-deep);
+                let mut d = post.edit();
+                for v in post.vertices().filter(|v| v.point().z < 1.0) {
+                    let p = v.point();
+                    let corner = d.vertex_mut(v.id()).unwrap();
+                    corner.point = Point3::new(p.x, p.y, p.z + off);
+                    corner.accuracy = Some(Arc::new(Recorded {
+                        acc: Accuracy::new(Length::from_mm(1e-4)).unwrap(),
+                        basis: Basis::Measured,
+                    }));
+                }
+                let (post, _) = d.finish(&Document::default()).map_err(|u| u.cause).unwrap();
+                for (a, b) in [(&plate, &post), (&post, &plate)] {
+                    let tag = format!("nets {nets} deep {deep} off {off}");
+                    let doc = Document::default();
+                    match boolean(a, b, BooleanOp::Union, &mut PlainCx::new().cx(&doc)) {
+                        Ok(done) => {
+                            assert_eq!(done.body.lumps().count(), 1, "{tag}");
+                            let (v, want) = (volume(&done.body), 5100.0 - 100.0 * deep);
+                            assert!((v - want).abs() < 1e-7, "{tag}: {v} against {want}");
+                        }
+                        Err(e) => {
+                            let thin = matches!(
+                                e,
+                                BooleanError::Refused(BooleanRefusal::ThinnerThanResolution { .. })
+                            );
+                            assert!(thin, "{tag}: {e:?}");
+                            refused += 1;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(refused <= 10, "{refused} refused");
 }

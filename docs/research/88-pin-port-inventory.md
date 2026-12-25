@@ -162545,3 +162545,31 @@ wide enough to swallow the bore's mouth (from 0.602 / sin 20 = 1.760 on), asked 
   A plug a hair off the wall of its hole, its rims loose, is refused `NonManifold`: the rule needs a plane.
 - Tests: `clear` (2: a net's heights past its knots, a plane whose frame starts 2^35 off), `loose_rims_apart` (7), `removed_features::a_gap_past_the_resolution_is_not_closed_at_a_corners_own_record`. sampled: none. retries: none.
   slow-downs: for a pair with such a record and a plane face, one enclosure of each face round the other. pin-shape: none.
+
+## PF8878, PF8879, PF8880 as built (2026-12-25): a record that reaches over a proved gap is drawn in before the Boolean
+
+- **What was wrong.** A 10 x 10 x 3 post sunk 8e-5 into a plate, its corners recorded to 1e-4. Each upright crosses the plate's top 8e-5 from its
+  lower corner, within the corner's record, and the crossing was taken for the corner. The NURBS twins came out as two lumps one inside
+  the other (16 of 16, silent); the common part was refused `ThinnerThanResolution`; the plate less the post kept no pocket and stated 8.0e-3.
+  A plug 8e-5 smaller than its hole, its rims loose, was refused `NonManifold` in both orders.
+- **The rule** (`clearance.rs`, `drawn_in`, the pin's `tighten_for_clearance`). Two faces are proved apart when they are
+  cylinders about one axis, or one is a plane face lying whole beside the other's plane within the records' reach (a turned block runs past
+  it, and its corner within a record still meets the plane, as in the pin), farther than their own accuracies reach; heights over a plane are `clear::height`'s enclosures of both
+  faces, and a net counts as the cylinder it is read as. Where a record of either body reaches over such a gap, every record of both bodies is measured again and written as what the
+  stored geometry needs. Both bodies or neither: if a record still reaches over a gap, both are read as they came.
+- **Reach** is twice the record and the zone: a corner may stand off by its record, and is read within it again from there.
+- **What a user sees.** Material thicker than the resolution (1e-5) is real, however loose the records beside it: the union is one body, the
+  common part is the slab, the pocket is cut, and the plug stays a second body. The same answers as with exact records, and as the pin.
+- **Where the geometry needs the record** (a corner really stored off its edges). `hold_classes` asks a point inside each piece against the class it was
+  given, and refuses `ThinnerThanResolution` where they disagree. Before, the NURBS twins gave two overlapping lumps, and a turned post whose
+  far top edges lay 5e-5 off its faces was dropped whole from the union (4800 for 5099.992); both said nothing.
+- **Stage 4** (`planes::parted`) reads a net as the plane it is: a net pair apart was never parted, whatever the gap.
+- **Against the pin.** It asks exactly parallel planes and circular rims about one centre; it sets every record to a quarter of the smallest gap and
+  grows it back to its need. With only the plug's vertices loose the pin fails (status 1001); scx builds it.
+- **`Clear` (PF8400) stays.** With it switched off, the 912 cases and its own tests come out the same, but a post 8e-5 over the plate whose corners are
+  really stored 5e-5 or 9e-5 down towards it does not: those records are needed, so they are not drawn in, and three of the four unions were
+  refused `NonManifold` and the fourth closed the gap.
+- **Not covered.** `intersect`, `imprint` and a sheet's section draw records in too, but have no classes to hold: where the geometry needs the
+  record they answer as before. Coaxial cones and concentric balls or tori are not proved apart.
+- Tests: `loose_rims_apart` (9). sampled: none. retries: none. slow-downs: for operands with a record past the zone, a closed form per face pair, and where one
+  reaches over a gap a gap search per loose edge; where it still does, a point per piece. pin-shape: none.

@@ -82,6 +82,11 @@ struct Fold<'a> {
     bit: Membership,
     /// The fold's changes so far, against operand 0: `None` where `left` is operand 0.
     changes: Option<Changes>,
+    /// What drawing in operand 0's records changed ([`crate::clearance`]), where `left` is
+    /// operand 0 so drawn in.
+    first: Option<Changes>,
+    /// Whether the last stages' operands were drawn in: such a one's own pairs are asked again.
+    drawn: [bool; 2],
     /// The last operand's number.
     last: Operand,
     /// How many operands.
@@ -213,8 +218,19 @@ pub(crate) fn merge_for<'a>(
     let mut cells: Option<BTreeMap<RegionId, Membership>> = None;
     let mut sampled = Vec::new();
     let mut fold: Option<Changes> = None;
+    let mut first: Option<Changes> = None;
     for (i, &b) in middle.iter().enumerate() {
         let k = number(i + 1);
+        let ops = Operands { a: left.get(), b };
+        let drawn = crate::clearance::drawn_in(ops, doc, cx.promotes(), &mut budget, cx.stop)?;
+        if let Some((body, changes)) = drawn.a {
+            fold = Some(match fold {
+                Some(f) => f.then(changes, &body, |o| o),
+                None => changes,
+            });
+            left = Held::Made(body);
+        }
+        let b = drawn.b.as_ref().map_or(b, |(b, _)| b);
         let ops = Operands { a: left.get(), b };
         let labels = Labels {
             cells: cells.as_ref(),
@@ -263,6 +279,23 @@ pub(crate) fn merge_for<'a>(
         left = Held::Made(body);
     }
     let last = number(count.max(2) - 1);
+    let mut tool = tool;
+    let ops = Operands {
+        a: left.get(),
+        b: tool.get(),
+    };
+    let made = crate::clearance::drawn_in(ops, doc, cx.promotes(), &mut budget, cx.stop)?;
+    let drawn = [made.a.is_some(), made.b.is_some()];
+    if let Some((body, changes)) = made.a {
+        match fold.take() {
+            Some(f) => fold = Some(f.then(changes, &body, |o| o)),
+            None => first = Some(changes),
+        }
+        left = Held::Made(body);
+    }
+    if let Some((body, _)) = made.b {
+        tool = Held::Made(body);
+    }
     let ops = Operands {
         a: left.get(),
         b: tool.get(),
@@ -293,6 +326,8 @@ pub(crate) fn merge_for<'a>(
             cells,
             bit,
             changes: fold,
+            first,
+            drawn,
             last,
             count,
             work: budget.used(),
@@ -536,7 +571,8 @@ impl Fold<'_> {
         })?;
         let proof = prove
             .filter(|_| self.count == 2 && self.changes.is_none())
-            .map(|inherit| {
+            .map(|[a, b]| {
+                let inherit = [a && !self.drawn[0], b && !self.drawn[1]];
                 crate::proof::proved(
                     &built.body,
                     ops,
@@ -547,7 +583,8 @@ impl Fold<'_> {
                     inherit,
                 )
             });
-        let changes = compose(self.changes.clone(), built.changes, &built.body, self.last);
+        let before = self.changes.clone().or_else(|| self.first.clone());
+        let changes = compose(before, built.changes, &built.body, self.last);
         let (mut body, mut warnings) = (built.body, built.warnings);
         let taken: Vec<_> = (self.sampled.iter().map(|t| (t, false)))
             .chain(meet.sampled.iter().map(|t| (t, true)))
