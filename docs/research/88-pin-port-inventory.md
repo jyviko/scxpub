@@ -161419,7 +161419,7 @@ The pin's changes #37511, #34720, #38526, #37335 and #38532 as tests on plain va
   the coordinates. The end's line answers for it, its `near` the proved distance, which may pass the tolerance: at most the 29 tolerances a strip's
   end may be out. Only at the wall's own end, and only where every height there is that rounding.
 - A ruling the extents cut to the tolerance or less is a point only where the point is within the tolerance of all the line answers for, the move to
-  its middle counted. A point carries no `near`; else the pair is the general method's.
+  its middle counted: from the point as it is stored to the ruling's ends, enclosed. A point carries no `near`; else the pair is the general method's.
 - `Fine::turns` takes a coefficient for zero only where it is known to be: products that cannot underflow are exact, and any other coefficient on
   neither side keeps the search open, however small. The binomials of a rational slope are exact integers; where they pass 64 bits (degrees over
   31) the closed form declines.
