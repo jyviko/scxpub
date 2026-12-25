@@ -18794,6 +18794,8 @@ struct Insert<'a> {
     /// ([`SideGap::Gone`], row `PF4342`), with a bound on the gap's area: recorded on the
     /// result and named by a warning.
     gaps_gone: Vec<(FaceId, f64)>,
+    /// Where a side face's cut meets its mitre ([`Self::off_side_edge`]).
+    turned_off: Vec<VertexId>,
     /// Row PF5338 item 3 (D64): each valley inside a cap whose lune clipped is no wider than
     /// the resolution, its two pieces sharing one foot ([`crate::SharedFoot`]): the rounded
     /// edge and a bound on the sphere's area left out (`valley::shared_area`); recorded on the
@@ -19621,7 +19623,8 @@ struct SeamHit {
 /// The new vertices an edge may be re-ended at ([`Insert::reend_onto`]).
 #[derive(Debug, Clone, Copy)]
 enum Onto {
-    /// The nearest to its curve of those made at the corner for a rail on one of its faces.
+    /// The nearest to its curve of those made at the corner for a rail on one of its faces, but
+    /// those a turn's mitre leaves the side face at ([`Insert::off_side_edge`]).
     Nearest,
     /// This one, whatever old vertex it was made at, on one of its faces (row PF5718: a seam
     /// cut for its corner, [`SeamCut`]).
@@ -19717,6 +19720,7 @@ impl<'a> Insert<'a> {
             refitted: Vec::new(),
             on_grown: Vec::new(),
             gaps_gone: Vec::new(),
+            turned_off: Vec::new(),
             feet_shared: Vec::new(),
             capped: Vec::new(),
             crowded: Vec::new(),
@@ -20016,6 +20020,9 @@ impl Insert<'_> {
                             let shared = self.shared(*vertex, Some(*slot), mitre)?;
                             let id = self.rib(*vertex, cut.curve(), cut.over())?;
                             self.sampled(id, cut);
+                            if gap.is_none() {
+                                self.off_side_edge(id, shared);
+                            }
                             let on_face = cut.on_face().ok_or(InsertError::Loop { face: *face })?;
                             match (gap, cut.grown) {
                                 // a side whose continuation is one regular piece with it has run
@@ -20065,6 +20072,7 @@ impl Insert<'_> {
                         } => {
                             let [cut0, mitre, cut1] = &**three;
                             let mut chain = Vec::with_capacity(3);
+                            let mut halves = Vec::with_capacity(2);
                             for (i, (face, cut)) in
                                 [(faces[0], cut0), (faces[1], cut1)].into_iter().enumerate()
                             {
@@ -20081,6 +20089,12 @@ impl Insert<'_> {
                                     chain.push(self.shared(*vertex, Some(*slot), mitre)?);
                                 }
                                 chain.push(id);
+                                halves.push(id);
+                            }
+                            if let [_, shared, _] = *chain {
+                                for id in halves {
+                                    self.off_side_edge(id, shared);
+                                }
                             }
                             let first = chain.first().copied();
                             mitred.push((c, r, k, chain));
@@ -26481,6 +26495,23 @@ impl Insert<'_> {
         Ok(())
     }
 
+    /// Notes where a side face's cut `cut` meets its mitre `mitre`: the point the shallower
+    /// round's rail leaves that face at, never an end of the sharp edge beside it, which ends
+    /// at the cut's other end, where the deeper round's rail reaches it. The pin splits the two
+    /// the same way (`adjust_topology_nx2`: the farther point stays on the side edge, the other
+    /// goes on the side face). Read by distance alone, the inner point of a cut that leaves the
+    /// edge by less than the reach is as near the edge as the end is (row `PF8620`).
+    fn off_side_edge(&mut self, cut: EdgeId, mitre: EdgeId) {
+        let ends = |x: EdgeId| self.draft.edge(x).map(scx_brep::Edge::ends);
+        if let (Some([a, b]), Some(m)) = (ends(cut), ends(mitre)) {
+            match (m.contains(&a), m.contains(&b)) {
+                (true, false) => self.turned_off.push(a),
+                (false, true) => self.turned_off.push(b),
+                _ => {}
+            }
+        }
+    }
+
     /// The vertex at `p` made for `at` already, as [`Insert::vertex_at`] finds it, else a new
     /// one there on `face`. Unlike [`Insert::vertex_at`], a vertex found is left as it is.
     fn vertex_or_new(
@@ -27813,7 +27844,7 @@ impl Insert<'_> {
         // neither support with them
         let one = self.vanishes(v);
         for n in self.verts.iter().filter(|n| match onto {
-            Onto::Nearest => n.at == key,
+            Onto::Nearest => n.at == key && !self.turned_off.contains(&n.id),
             Onto::Cut(o) | Onto::HandedOn(o) => n.id == o,
         }) {
             let handed_on = matches!(onto, Onto::HandedOn(_));
