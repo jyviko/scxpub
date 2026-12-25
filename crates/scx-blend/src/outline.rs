@@ -2934,7 +2934,7 @@ pub(crate) fn angle_past(
         return Ok(None);
     };
     budget.charge(1)?;
-    let Some(s) = setup(body, plan, e, distance.mm(), budget, stop)? else {
+    let Some(s) = setup(body, plan, e, distance.mm(), budget, stop)?.filter(|s| !s.uncut) else {
         return Ok(None);
     };
     let [r0, r1] = &s.rims;
@@ -3214,6 +3214,9 @@ struct Setup {
     /// face: the ledge's point and its normal into the round
     /// ([`crate::free_cap::ledge_plane`]).
     ledges: [Option<(Point3, Vec3)>; 2],
+    /// Whether an end stands on a curved face no plane is read for, so that no region is cut there: the
+    /// far edge is not kept.
+    uncut: bool,
     /// A side past an end whose turn from the edge is not read ([`SideTurn::Unread`]).
     unread: Option<FaceId>,
     spine: Spine,
@@ -3357,6 +3360,7 @@ fn setup(
     let mut ends: Vec<FaceId> = Vec::new();
     let mut ledges = [None, None];
     let mut unread = None;
+    let mut uncut = false;
     let mut nets: Vec<(FaceId, OwnPlane)> = Vec::new();
     // how near its plane a net is held: half the zone the section is read to
     let held = body.resolution().approx().mm();
@@ -3404,9 +3408,7 @@ fn setup(
                     *ledge = Some(own.plane());
                     nets.push((*g, own));
                 }
-                if ledge.is_none() {
-                    return Ok(None);
-                }
+                uncut |= ledge.is_none();
             }
             ends.push(*g);
         }
@@ -3566,6 +3568,7 @@ fn setup(
         closed,
         ends,
         ledges,
+        uncut,
         unread,
         spine,
         spine_curve,
@@ -3611,6 +3614,7 @@ fn touch(
         closed,
         ends,
         ledges,
+        uncut,
         mut unread,
         spine,
         spine_curve,
@@ -3765,6 +3769,11 @@ fn touch(
     }
     if foot_only && !foot {
         return Ok(None);
+    }
+    // no region is cut at an end on a curved face with no plane there: past an outer edge the
+    // round rolls, and says so as beside a net's end
+    if uncut {
+        return Ok((!foot).then_some(Taken::Past { edge: e, far }));
     }
     let Some(onto) = faces_of(body, far).into_iter().find(|g| *g != off) else {
         return Ok(None);
@@ -4024,6 +4033,7 @@ fn rolled(
         closed,
         ends,
         ledges: _,
+        uncut: _,
         unread: _,
         spine,
         spine_curve,

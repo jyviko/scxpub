@@ -26,7 +26,8 @@ use scx_num::fmath;
 use scx_surface::blend::Section;
 
 use crate::sc::{
-    block, cut, cylinder, edge_at, extrude_in, frame, mm, polygon, union, vol, with_cx,
+    arc, block, cut, cylinder, edge_at, extrude_in, extrude_xy, frame, line, mm, polygon, union,
+    vol, with_cx,
 };
 
 /// Every case of a test, printed; those that went wrong said together at its end.
@@ -1358,4 +1359,47 @@ fn two_feet_on_a_crowded_lip_leave_each_other_no_room() {
             assert!(matches!(e, InsertError::TooLarge { .. }), "{w}: {e:?}");
         }
     }
+}
+
+/// A plate whose picked edge ends on an arc turned in by 0 or 5 degrees, its top 10 wide: no plane is
+/// read at that end, so a kept round wider than the top rolls past the top's far edge there, and
+/// says so on exact faces as on nets (it said so on nets alone). The body is the one rolling past
+/// builds, which asks for no edge to be kept and says nothing.
+#[test]
+fn a_round_that_ends_on_an_arc_says_it_rolled_past_on_exact_faces_too() {
+    let mut cases = Cases::default();
+    for turned in [0.0_f64, 5.0] {
+        let (t, back) = (turned.to_radians(), 15.885_280_65);
+        let c = [30.0 * fmath::cos(t), 10.0 - 30.0 * fmath::sin(t)];
+        let far = [c[0] - (900.0 - (back - c[1]) * (back - c[1])).sqrt(), back];
+        let from = fmath::atan2(far[1] - c[1], far[0] - c[0]);
+        let outer = vec![
+            line([0.0, 0.0], [10.0, 0.0]),
+            line([10.0, 0.0], [10.0, back]),
+            line([10.0, back], far),
+            arc(c, 30.0, from, PI - t - from),
+            line([0.0, 10.0], [0.0, 0.0]),
+        ];
+        let exact = extrude_xy(outer, Vec::new(), 0.0, 20.0);
+        let nets = scx_bodyq::nurbs_twin(&exact, &[]).unwrap().body;
+        for (on, b) in [("exact", &exact), ("nets", &nets)] {
+            let e = edge_at(b, [0.0, 5.0, 20.0]);
+            for r in [10.1, 11.0, 15.0] {
+                let made = |edge_overflow| {
+                    let opts = BlendOptions {
+                        edge_overflow,
+                        ..BlendOptions::default()
+                    };
+                    blended(b, e, Size::Radius(mm(r)), &opts)
+                };
+                let what = format!("in {turned}, {on}, round {r}");
+                let (past, said) = made(EdgeOverflow::RollPast).unwrap();
+                assert_eq!(said, [], "{what}, rolled past");
+                let took = vol(b) - vol(&past);
+                let kept = made(EdgeOverflow::KeepEdges);
+                cases.took(&what, b, kept, took, &[NotHonoured::EdgeRolledPast]);
+            }
+        }
+    }
+    cases.done();
 }
