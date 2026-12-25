@@ -93,7 +93,7 @@ fn foot_past(
 }
 
 /// Whether the edge `e` is proved convex at its end `v`.
-fn convex(body: &Brep, e: EdgeId, v: VertexId) -> bool {
+pub(crate) fn convex(body: &Brep, e: EdgeId, v: VertexId) -> bool {
     matches!(
         scx_bodyq::convex_at(body, e, v, FLUSH),
         Ok(scx_bodyq::Convexity::Convex)
@@ -110,7 +110,7 @@ pub(crate) fn clear(body: &Brep, pick: EdgeId, v: VertexId) -> bool {
 }
 
 /// [`clear`] of the walls on the pick's face `side` alone.
-fn clear_on(body: &Brep, (side, pick, v): (FaceId, EdgeId, VertexId)) -> bool {
+pub(crate) fn clear_on(body: &Brep, (side, pick, v): (FaceId, EdgeId, VertexId)) -> bool {
     let (tol, zone) = (
         body.resolution().approx().mm(),
         body.resolution().zone().mm(),
@@ -143,8 +143,16 @@ pub(crate) fn past_the_ends(body: &Brep, side: FaceId, feet: &[EdgeId], picks: &
     met
 }
 
+/// Whether another edge runs on smoothly from `pick` at its end `v` ([`crate::plan::continues_at`]).
+pub(crate) fn runs_on(body: &Brep, pick: EdgeId, v: VertexId) -> bool {
+    body.vertex(v).is_some_and(|x| {
+        x.edges()
+            .any(|o| crate::plan::continues_at(body, pick, o.id(), v))
+    })
+}
+
 /// Whether the edge `e` is a line, to `tol`.
-fn straight(body: &Brep, e: EdgeId, tol: f64) -> bool {
+pub(crate) fn straight(body: &Brep, e: EdgeId, tol: f64) -> bool {
     body.edge(e).is_some_and(|e| match e.shape() {
         EdgeShape::Curve { curve, interval } => line_of(curve, *interval, tol).is_some(),
         EdgeShape::Collapsed => false,
@@ -262,14 +270,6 @@ pub(crate) fn reached(
     }
     cx.scratch.note_charged(budget.used());
     found
-}
-
-/// Whether another edge runs on smoothly from `pick` at its end `v` ([`crate::plan::continues_at`]).
-pub(crate) fn runs_on(body: &Brep, pick: EdgeId, v: VertexId) -> bool {
-    body.vertex(v).is_some_and(|x| {
-        x.edges()
-            .any(|o| crate::plan::continues_at(body, pick, o.id(), v))
-    })
 }
 
 /// The walls that cover part of `pick`, refused as too large or as running into the material, from

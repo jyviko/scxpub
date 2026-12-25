@@ -219,6 +219,7 @@ mod touching_faces;
 mod trace;
 mod turn;
 mod turned_back;
+mod turned_wall;
 mod turns_passed;
 mod two_distance;
 mod unroll;

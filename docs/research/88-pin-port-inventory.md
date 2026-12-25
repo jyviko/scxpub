@@ -165899,6 +165899,32 @@ chamfer of 10 took 9.9333 for 500, and so at a millionth either side; the full c
 - Tests: scx-blend `side_trim`, volumes in closed form.
 - sampled: none new. retries: none new.
 
+## PF9124 as built (12-25, area-lab-side-trim-5): a blend whose ends' planes meet before its contact line says so
+
+A side turned out by more than 10 degrees past the edge's end ends the blend on its own plane, here and in the pin.
+Off the edge that plane leans back along it, `x / tan a` at `x` in. On an edge 10 long beside a side turned by
+`tan a = 0.19` it meets the edge's other end at 1.9: a chamfer of 6 takes 50.98 there, 180 with a square end, and has no
+line left on the top.
+
+- **Rule** (t2 1299D): a blend is its section between its two ends' planes, clipped to the part, at every size, through
+  the one at which they meet. scx built that already; a refusal past the meeting, as first written for this row, is dropped.
+- **Refused still**, by name (`RunOut`): sizes just past the meeting where the side runs on past the edge's other end too (edge 10,
+  10.8 degrees: 1.91 and 2.00, not 3.43 on). Those are not built yet; the refusal is older than this row.
+- **Told** (`turned_wall.rs`, `WarningKind::BlendLostContact`): the edge, the face the blend no longer reaches and the size up to
+  which it does (to a few resolutions where the line is lost below the face). The two planes meet along a line; the contact is lost to them where the section takes a point of that
+  line inside the material. The line is met with every face and the stretches between are read by a point each, midway
+  between the planes just before they meet (on the line itself a square end's own face is the skin). On a face narrower
+  than that, or over a hole or a notch there, the blend ends on the part's own faces and nothing is said, whatever the
+  part does elsewhere. What a section takes is in closed form for the chord, the circle and a conic.
+- **Which walls.** One that lies past the edge's end and covers none of the edge: its foot leaves the end square to the edge or
+  away from it. A wall whose foot runs back over a part of the edge bounds the blend only there (PF8917).
+- Not told: an edge with another asked edge at its end, a curved edge or wall, a size by a law, a corner of more than three
+  edges. Told with no size where the reading fails: a face the line cannot be met with, a Gn section taken below its faces, a
+  spent budget.
+- pin: d917cbe37f refuses such sizes (`too large`) or builds a leftover (2.15 at 11).
+- Tests: scx-blend `side_trim`, every size by its integral.
+- sampled: none new. retries: none new.
+
 ## PF8876 as built (2026-12-25)
 
 A round or a chamfer as wide as a column's side, beside a shelf that slopes and runs on into a tangent
