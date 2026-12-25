@@ -189,6 +189,29 @@ fn every_parameter_form_round_trips() {
     round_trip(&ex);
 }
 
+/// The writer puts nothing between short parameters, two bytes each: what it wrote of a file in
+/// a looser form is read again.
+#[test]
+fn lists_of_short_parameters_round_trip() {
+    let one = || Param::Int(1);
+    for list in [
+        vec![one(); 1000],
+        vec![Param::Unset; 1000],
+        vec![Param::List(vec![]); 1000],
+        vec![Param::List(vec![one()]); 1000],
+        vec![Param::List(vec![Param::List(vec![one(), one()])]); 1000],
+    ] {
+        for params in [list.clone(), vec![Param::List(list)]] {
+            let e = Instance::Simple(Record::new("A", params));
+            let (data, _) = DataSection::new(None, vec![(1, e)]);
+            round_trip(&Exchange::new(header(), data));
+        }
+    }
+    let loose = format!("#1=A(({} 1));", "1 , ".repeat(1000));
+    let t = format!("ISO-10303-21;HEADER;ENDSEC;DATA;{loose}ENDSEC;END-ISO-10303-21;");
+    round_trip(&parse(&t).unwrap().exchange);
+}
+
 #[test]
 fn a_value_with_no_part21_form_is_refused() {
     let refused = |p: Param| {
