@@ -8248,3 +8248,12 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
   d = 0, 5e-7, 2e-6, 5e-6, 9e-6, 1.1e-5 and 1.5e-5 are right.
 - scx (row PF7890): right for each of these.
 - Row: none (scx right). Evidence: `crates/scx-offset/tests/cut_on_body_edge.rs`.
+### `peg-rounds-as-high-as-the-bar-lose-volume`
+
+**A peg on a bar, its front edge and its concave arc rounded together as high as the bar, comes out 2.2e-3 mm3 short.**
+
+- Input: the peg of scx-blend `rails_cross.rs` (`peg`), its front edge and concave arc rounded 9 and 10 in one call.
+- Truth: the peg less the front round's cut outside the cylinder, with the fill under the ball rolled along the arc, summed in columns without a kernel: 9048.358953 at 9, 8961.165304 at 10; two grids agree to 8e-5.
+- solidcore (bce254529d): 9048.357373 and 8961.163130, ten faces, its check clean.
+- scx: 9048.358952 and 8961.165299 (`rails_cross.rs::the_peg_s_front_edge_and_concave_arc_rounded_together_as_high_as_the_bar_roll_over`).
+- Row: none (scx right, PF5830).

@@ -2813,6 +2813,9 @@ pub struct Plan {
     /// Row `BL16u`: whether a run lies off its edge's own faces (on a smooth neighbour) or a
     /// roll-on rolls on again, which the insert does not take yet.
     neighbours: bool,
+    /// Row `PF7374`: whether it was planned across seams ([`plan_across_seams`]), with or
+    /// without a run on a neighbour.
+    across: bool,
     /// Row `PF102`: the arcs bridged, each out of the chains.
     bridges: Vec<crate::tight::Bridge>,
     /// Row `PF80`: the asked edges' sides that roll over onto the face beyond, traced there
@@ -3492,8 +3495,10 @@ pub(crate) fn plan_across_seams_after(
 /// so a blend the roll builds keeps its route and its work. `before`
 /// is that plan, of the same asks: a chain it traced on its own faces,
 /// each link from its middle, is not traced again (row `PF840`). Where `before` was planned
-/// across seams ([`Plan::on_neighbours`], row `PF4478`: a chain's rolled-off face settled
-/// there, another chain's leave left), so is this one, its rolled-on pieces planned as there.
+/// across seams (row `PF4478`: a chain's rolled-off face settled there, another chain's leave
+/// left), so is this one, its rolled-on pieces planned as there; also where no run of it lies on
+/// a neighbour (row `PF7374`: a link off its face at its middle started where its ball touches
+/// it, which a plan on the faces alone would read as rolled off).
 /// `ends` says which of those leaves run out.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn plan_run_out(
@@ -3514,7 +3519,7 @@ pub(crate) fn plan_run_out(
         budget,
         stop,
         ends,
-        before.on_neighbours(),
+        before.across,
         TracePast::No,
         Some(before),
         (Earlier::default(), &[]),
@@ -4353,6 +4358,9 @@ fn plan_body(
                             && !rolls_on
                             && !turn_end
                             && !capped
+                            // row PF7374: a plan on the faces alone whose crossing there is
+                            // not settled overflows below, for the plan across seams
+                            && (neighbours || unsettled.is_none())
                         {
                             return Err(PlanError::trace(ask, stalled));
                         }
@@ -4886,6 +4894,7 @@ fn plan_body(
         beyond,
         turned,
         neighbours: *tried,
+        across: neighbours,
         bridges,
         rolled_over,
         folded,

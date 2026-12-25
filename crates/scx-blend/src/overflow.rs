@@ -265,9 +265,6 @@ impl fmt::Display for WallCause {
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[non_exhaustive]
 pub enum SeamsHeld {
-    /// The chain is concave and stays on its own faces there: that plan may cut another round
-    /// down to a sliver (row `PF5830`).
-    Concave,
     /// A rail's crossing out of its face does not settle there.
     Unsettled,
     /// A rail leaves only past the round's planar end face, and the chain cut there does not
@@ -574,11 +571,6 @@ impl fmt::Display for RollWhy {
             Self::Partway => write!(f, "a rail leaves its face partway along the edge"),
             Self::Chain => write!(f, "the chain is more than one edge"),
             Self::AcrossSeams { held } => match held {
-                SeamsHeld::Concave => write!(
-                    f,
-                    "the concave chain runs off its face, and its round across the smooth seam \
-                     is not built"
-                ),
                 SeamsHeld::Unsettled => write!(
                     f,
                     "the round runs on across a smooth seam, and where a rail leaves its face \

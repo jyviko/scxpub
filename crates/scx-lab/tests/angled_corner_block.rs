@@ -60,11 +60,22 @@ fn the_bore_rims_chamfer_holds_its_size_at_every_station() {
 fn the_bore_rims_round_runs_over_the_breakout_rounds_in_whole_edges() {
     // the body before the rim's round, by the cut's size (both kernels, to 1e-8)
     let (cut_15, cut_10) = (71_389.825_013_68, 71_430.346_465_94);
-    for (cut, before, size, truth) in [
-        (15.0, cut_15, 1.25, 0.564_070),
-        (15.0, cut_15, 1.3, 0.613_399),
-        (10.0, cut_10, 0.8, 0.324_573),
-        (10.0, cut_10, 1.3, 0.876_875),
+    // the integral's own error is 5e-6, or 1e-5 on the coarser grid of the larger sizes (row
+    // PF7374: from 1.33 at the cut of 15 and at 1.5 at the cut of 10 a link of the rim touches
+    // its own two faces only near its end). Those are built under both proof modes
+    let (sample, both) = (&[Mode::Sample][..], &[Mode::Sample, Mode::Prove][..]);
+    for (cut, before, size, truth, within, modes) in [
+        (15.0, cut_15, 1.25, 0.564_070, 5e-6, sample),
+        (15.0, cut_15, 1.3, 0.613_399, 5e-6, sample),
+        (10.0, cut_10, 0.8, 0.324_573, 5e-6, sample),
+        (10.0, cut_10, 1.3, 0.876_875, 5e-6, sample),
+        (15.0, cut_15, 1.33, 0.644_132, 1e-5, both),
+        (15.0, cut_15, 1.35, 0.665_092, 1e-5, sample),
+        (15.0, cut_15, 1.4, 0.719_187, 1e-5, sample),
+        (15.0, cut_15, 1.5, 0.834_740, 1e-5, sample),
+        // the ball touches a link's own faces between two of the stations it is tried at
+        (15.0, cut_15, 1.52, 0.859_052, 1e-5, sample),
+        (10.0, cut_10, 1.5, 1.176_969, 1e-5, both),
     ] {
         let p: Point = [
             ("cut_size", Value::Num(cut)),
@@ -76,13 +87,19 @@ fn the_bore_rims_round_runs_over_the_breakout_rounds_in_whole_edges() {
         .into_iter()
         .map(|(k, v)| (k.to_string(), v))
         .collect();
-        let (m, body) = run_mode_body(&load(CASE, &p).unwrap_or_default(), Mode::Sample);
-        let got = m.volume.map(|(v, _)| before - v);
-        assert!(
-            got.is_some_and(|r| (r - truth).abs() < 5e-6),
-            "cut {cut}, rim {size}: {got:?}, not {truth}"
-        );
-        let counts = body.map(|b| (b.faces().count(), b.edges().count(), b.vertices().count()));
-        assert_eq!(counts, Some((21, 51, 32)), "cut {cut}, rim {size}");
+        for &mode in modes {
+            let (m, body) = run_mode_body(&load(CASE, &p).unwrap_or_default(), mode);
+            let got = m.volume.map(|(v, _)| before - v);
+            assert!(
+                got.is_some_and(|r| (r - truth).abs() < within),
+                "cut {cut}, rim {size}, {mode:?}: {got:?}, not {truth}"
+            );
+            let counts = body.map(|b| (b.faces().count(), b.edges().count(), b.vertices().count()));
+            assert_eq!(
+                counts,
+                Some((21, 51, 32)),
+                "cut {cut}, rim {size}, {mode:?}"
+            );
+        }
     }
 }

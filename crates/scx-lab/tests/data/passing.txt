@@ -79,9 +79,6 @@ pin acid_9_twisted_loft bore_ball
 pin acid_9_twisted_loft bore_ball_nurbs
 pin acid_9_twisted_loft bore_ball_rounds
 pin acid_9_twisted_loft bot_shell
-pin angled_corner_block side_round_1_65_cut_10_rim_round_1_5
-pin angled_corner_block side_round_1_65_cut_10_rim_round_1_5_nurbs
-pin angled_corner_block side_round_1_65_cut_15_rim_round_1_5_nurbs
 pin cone_flat_rim unblended_inside_nurbs
 pin cone_flat_rim unblended_touch_nurbs
 pin post_pushed_back under_7_push_nurbs
