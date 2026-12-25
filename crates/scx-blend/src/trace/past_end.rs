@@ -37,7 +37,6 @@ use scx_num::budget::{Budget, Stop};
 use scx_surface::blend::{Blend, RailSpan, rail_curve_closed};
 
 use crate::TraceError;
-use crate::chain::curve_of;
 
 /// A ball's open end is traced on past by this share of the trace's span (the pin's
 /// `surface_extension_factor`).
@@ -87,7 +86,7 @@ fn march_past(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<Run>, TraceError> {
-    let e = run.sole();
+    let e = run.along(body)?;
     let (Some(first), Some(last)) = (run.spans.first(), run.spans.last()) else {
         return Ok(None);
     };
@@ -122,12 +121,12 @@ fn march_past(
     if !((limit - t0) * dir > 0.0) {
         return Ok(None);
     }
-    let (_, edge_t) = curve_of(body, e)?;
+    let (_, edge_t) = e.curve(body)?;
     let tracer = Tracer {
         sides: super::Sides::default(),
         inward: [scx_num::vector2d::Vec2::default(); 2],
         body,
-        edge: e.into(),
+        edge: e,
         faces: run.faces,
         blend: run.blend.clone(),
         edge_t,
@@ -168,7 +167,10 @@ fn march_past(
     let station = tracer
         .blend
         .station_from(t0, seeds)
-        .map_err(|cause| TraceError::Station { edge: e, cause })?;
+        .map_err(|cause| TraceError::Station {
+            edge: e.named(),
+            cause,
+        })?;
     // the room in the turn of the feet the march leaves from
     let room = room.map(|r| r.aligned(station.near().uv));
     let tracer = Tracer {
@@ -182,7 +184,10 @@ fn march_past(
     budget.charge(1)?;
     let k0 = tracer
         .first_knot(&station, dir)
-        .map_err(|cause| TraceError::Rail { edge: e, cause })?;
+        .map_err(|cause| TraceError::Rail {
+            edge: e.named(),
+            cause,
+        })?;
     tracer.held_before(&run.spans, &k0, dir, budget)?;
     let leg = tracer.march(&k0, dir, limit, None, false, budget, stop)?;
     if leg.spans.is_empty() {
@@ -217,7 +222,7 @@ fn march_past(
         });
     }
     let [r0, r1] =
-        <[Curve2; 2]>::try_from(curves).map_err(|_| TraceError::NotTwoFaces { edge: e })?;
+        <[Curve2; 2]>::try_from(curves).map_err(|_| TraceError::NotTwoFaces { edge: e.named() })?;
     let [s0, s1] = own;
     let blend = Blend::new(
         [s0.with_rail(r0), s1.with_rail(r1)],

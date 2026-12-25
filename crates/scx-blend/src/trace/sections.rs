@@ -108,10 +108,9 @@ pub(crate) fn reach(body: &Brep, run: &Run) -> Result<[f64; 2], TraceError> {
     if run.blend().supports().iter().all(|s| s.leads().is_empty()) {
         return Ok(out);
     }
-    let (_, over) = curve_of(body, run.sole())?;
-    let Some(ends) = body.edge(run.sole()).map(scx_brep::Edge::ends) else {
-        return Ok(out);
-    };
+    let along = run.along(body)?;
+    let (_, over) = along.curve(body)?;
+    let ends = along.ends(body)?;
     for (i, (end, slot)) in ends.into_iter().zip(out.iter_mut()).enumerate() {
         let at = run.ends().map(|e| pick(e, i == 0));
         let joined = at
@@ -139,12 +138,11 @@ pub(crate) fn reach(body: &Brep, run: &Run) -> Result<[f64; 2], TraceError> {
 /// Whether at `end` of `run` a rail leaves a face that is not its edge's own: the smooth
 /// neighbour the run lay on there, from which it rolls back.
 fn left_neighbour(body: &Brep, run: &Run, end: usize) -> bool {
-    body.edge(run.sole()).is_some_and(|edge| {
-        run.faces().iter().zip(run.ends()).any(|(f, ends)| {
-            matches!(pick(ends, end == 0), TraceEnd::Boundary { .. })
-                && edge.fins().all(|fin| fin.face != *f)
+    let own: Vec<FaceId> = run.pieces().faces(body).collect();
+    !own.is_empty()
+        && run.faces().iter().zip(run.ends()).any(|(f, ends)| {
+            matches!(pick(ends, end == 0), TraceEnd::Boundary { .. }) && !own.contains(f)
         })
-    })
 }
 
 /// The sections of `run` at the parameters `ts` (ascending, within [`span`]), each solved
@@ -505,13 +503,13 @@ impl Rolling<'_> {
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<Option<Station>, TraceError> {
-        let edge = self.run.sole();
-        let (_, edge_t) = curve_of(self.body, edge)?;
+        let edge = self.run.along(self.body)?;
+        let (_, edge_t) = edge.curve(self.body)?;
         let tracer = Tracer {
             sides: super::Sides::default(),
             inward: [scx_num::vector2d::Vec2::default(); 2],
             body: self.body,
-            edge: edge.into(),
+            edge,
             faces: self.faces,
             blend: self.blend.clone(),
             edge_t,
@@ -577,7 +575,7 @@ impl Rolling<'_> {
             let moved = if matches!(size, DefSize::Chords(_)) {
                 led_across(
                     self.body,
-                    &edge.into(),
+                    &edge,
                     left,
                     (face, seam, onto),
                     pick(s.uv(), first),

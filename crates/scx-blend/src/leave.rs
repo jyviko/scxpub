@@ -431,7 +431,7 @@ fn at_far_end(
         return Ok(None);
     };
     let zone = body.resolution().zone().mm();
-    let candidates = candidates(body, run.sole(), face)?;
+    let candidates = candidates_beside(body, &run.along(body)?, face)?;
     // the edge beside the rail, both ends of it, and its end the rail runs on to
     let far_end = candidates.iter().find_map(|c| {
         c.curve
@@ -485,9 +485,7 @@ fn at_far_end(
     }
     let lv = Leaver {
         body,
-        end_vertex: body
-            .edge(run.sole())
-            .and_then(|x| [x.start().id(), x.end().id()].get(end).copied()),
+        end_vertex: (run.pieces().ends(body)).and_then(|x| x.get(end).copied()),
         run,
         blend: run.blend(),
         j,
@@ -830,7 +828,7 @@ fn leave_read(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Leave, TraceError> {
-    let e = run.sole();
+    let e = run.lead();
     let face_id = run
         .faces()
         .get(j)
@@ -841,18 +839,17 @@ fn leave_read(
         .supports()
         .get(j)
         .ok_or(TraceError::NotTwoFaces { edge: e })?;
-    let mut candidates = candidates(body, e, face_id)?;
+    let mut candidates = candidates_beside(body, &run.along(body)?, face_id)?;
     // the face's own sharp seams, listed after its edges onto other faces (row PF1930)
-    let sharp: Vec<(usize, [(usize, f64); 2])> = seam::sharp(body, e, face_id, support.surface())
-        .into_iter()
-        .map(|s| {
-            candidates.push(s.candidate);
-            (candidates.len() - 1, s.isos)
-        })
-        .collect();
-    let end_vertex = body
-        .edge(e)
-        .and_then(|x| [x.start().id(), x.end().id()].get(end).copied());
+    let sharp: Vec<(usize, [(usize, f64); 2])> =
+        seam::sharp(body, run.pieces(), face_id, support.surface())
+            .into_iter()
+            .map(|s| {
+                candidates.push(s.candidate);
+                (candidates.len() - 1, s.isos)
+            })
+            .collect();
+    let end_vertex = run.pieces().ends(body).and_then(|x| x.get(end).copied());
     let lv = Leaver {
         body,
         end_vertex,
@@ -1378,10 +1375,10 @@ fn leave_read(
 /// spine point farther from the spine's at that end than the trace's bound and four of the
 /// edge's accuracies (row `PF1143`). A rail that leaves at or past its end vertex did not.
 fn mid_run(body: &Brep, run: &Run, end: usize, [a, b]: [f64; 2]) -> Result<bool, TraceError> {
-    let e = run.sole();
-    let (_, [t0, t1]) = curve_of(body, e)?;
-    let edge = body.edge(e).ok_or(TraceError::NoEdge { edge: e })?;
-    let reach = run.bound() + 4.0 * accuracy(body, edge);
+    let e = run.along(body)?;
+    let (_, [t0, t1]) = e.curve(body)?;
+    let missing = || TraceError::NoEdge { edge: e.named() };
+    let reach = run.bound() + 4.0 * e.accuracy(body).ok_or_else(missing)?;
     let (own, short) = if end == 0 {
         (t0, a.min(b) > t0)
     } else {
@@ -1391,16 +1388,8 @@ fn mid_run(body: &Brep, run: &Run, end: usize, [a, b]: [f64; 2]) -> Result<bool,
     Ok(short && spine.point(b).distance(spine.point(own)) > reach)
 }
 
-/// The boundary edges of face `face` other than `own`, with the surface across each.
-pub(crate) fn candidates(
-    body: &Brep,
-    own: EdgeId,
-    face: FaceId,
-) -> Result<Vec<Candidate<'_>>, TraceError> {
-    candidates_beside(body, &own.into(), face)
-}
-
-/// [`candidates`] of a link's edge: a pair passes over both its own.
+/// The boundary edges of face `face` other than the link's `own`, both of a pair, with the
+/// surface across each.
 pub(crate) fn candidates_beside<'a>(
     body: &'a Brep,
     own: &LinkEdge<'_>,
@@ -1409,7 +1398,7 @@ pub(crate) fn candidates_beside<'a>(
     listed(body, |e| own.covers(e), face)
 }
 
-/// [`candidates`], every boundary edge where `own` is `None`: the list a face's links share,
+/// [`candidates_beside`], every boundary edge where `own` is `None`: the list a face's links share,
 /// each passing over its own edge in it.
 pub(crate) fn candidates_of(
     body: &Brep,
@@ -2093,7 +2082,8 @@ impl<'l> Leaver<'_, 'l> {
         found: &Best,
         budget: &mut Budget,
     ) -> Result<bool, TraceError> {
-        let Ok((_, ends)) = curve_of(self.body, self.run.sole()) else {
+        let link = self.run.along(self.body);
+        let Ok((_, ends)) = link.and_then(|e| e.curve(self.body)) else {
             return Ok(false);
         };
         let Some(&te) = ends.get(end) else {

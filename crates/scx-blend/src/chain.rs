@@ -68,6 +68,15 @@ impl Link {
         self.pieces.sole()
     }
 
+    /// The edge or the pair it is traced along.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`LinkEdge::of`].
+    pub(crate) fn along<'a>(&self, body: &'a Brep) -> Result<LinkEdge<'a>, TraceError> {
+        LinkEdge::of(body, &self.pieces)
+    }
+
     /// The edge the chain leaves it by (`exit`), or enters it by.
     pub(crate) fn end_piece(&self, exit: bool) -> EdgeId {
         self.pieces.at_end(exit)
@@ -127,8 +136,9 @@ pub struct Chain {
 
 impl Chain {
     /// Refuses a link over several edges, in this chain or the one its wedge is measured along
-    /// (row `PF7118`): the readers behind a trace's entry still take a link's one edge
-    /// ([`Link::sole`]), which of several is the first, without a word in a release build.
+    /// (row `PF7118`): what takes a finished trace, or a chain that starts off its face, still
+    /// reads a link's one edge ([`Link::sole`]), which of several is the first, without a word in
+    /// a release build.
     ///
     /// # Errors
     ///
@@ -1569,9 +1579,12 @@ pub(crate) fn measure_chain(
     let mut own: Vec<Own> = links
         .iter()
         .map(|link| {
-            let e = link.sole();
-            let reading = curve_of(body, e)
-                .and_then(|(_, [a, b])| read(body, e, 0.5 * (a + b), budget, stop));
+            // a pair is read on the edge its own middle lies on
+            let (e, t) = match link.along(body).and_then(|e| e.middle(body)) {
+                Ok(at) => at,
+                Err(cause) => return (Err(cause), None),
+            };
+            let reading = read(body, e, t, budget, stop);
             let wedge = reading.as_ref().ok().and_then(|r| wedge_of(e, r));
             (reading, wedge)
         })
@@ -1618,7 +1631,8 @@ pub(crate) fn measure_chain(
     // spent budget cut short says nothing of the law (row PF5145, t2 1221zzTB)
     let chain_bends = links
         .iter()
-        .any(|link| crate::chamfer_section::held_from_edge(body, link.sole()));
+        .flat_map(|link| link.pieces().iter())
+        .any(|e| crate::chamfer_section::held_from_edge(body, e));
     let chain_bend = match (chain_bends, conflict) {
         (false, _) => ChainBend::Straight,
         (true, false) => ChainBend::Bends,
@@ -1697,9 +1711,12 @@ fn run_middle(body: &Brep, links: &[Link], run: &[usize]) -> Option<(EdgeId, f64
     let mut parts = Vec::with_capacity(run.len());
     for &k in run {
         let link = links.get(k)?;
-        let (curve, [a, b]) = curve_of(body, link.sole()).ok()?;
-        let width = accuracy(body, body.edge(link.sole())?);
-        parts.push((link, curve, a, b, width));
+        // every piece in the chain's order, each over its own interval
+        for e in link.pieces().iter() {
+            let (curve, [a, b]) = curve_of(body, e).ok()?;
+            let width = accuracy(body, body.edge(e)?);
+            parts.push(((link, e), curve, a, b, width));
+        }
     }
     let (_, first, ..) = parts.first()?;
     let shared = parts.iter().all(|(_, c, ..)| c == first);
@@ -1717,7 +1734,7 @@ fn run_middle(body: &Brep, links: &[Link], run: &[usize]) -> Option<(EdgeId, f64
     }
     let half = 0.5 * spans.iter().sum::<f64>();
     let mut before = 0.0;
-    for ((link, c, a, b, width), s) in parts.iter().zip(&spans) {
+    for (((link, e), c, a, b, width), s) in parts.iter().zip(&spans) {
         if before + s < half {
             before += s;
             continue;
@@ -1741,7 +1758,7 @@ fn run_middle(body: &Brep, links: &[Link], run: &[usize]) -> Option<(EdgeId, f64
                 | scx_nurbs::arc_length::AtLength::PastEnd { param, .. } => param,
             }
         };
-        return Some((link.sole(), t));
+        return Some((*e, t));
     }
     None
 }

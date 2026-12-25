@@ -42,7 +42,7 @@ pub(crate) fn rods(turn: f64) -> Brep {
 }
 
 /// The pairs of open edges a seam parts, each once.
-fn parted(body: &Brep) -> Vec<[EdgeId; 2]> {
+pub(crate) fn parted(body: &Brep) -> Vec<[EdgeId; 2]> {
     let mut out: Vec<[EdgeId; 2]> = Vec::new();
     for e in body.edges() {
         for v in e.ends() {

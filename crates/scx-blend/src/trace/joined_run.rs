@@ -107,14 +107,14 @@ fn march_joined(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<JoinedRun>, TraceError> {
-    let e = first.sole();
+    let e = first.along(body)?;
     if first.closed.is_some() || first.closes.iter().any(Option::is_some) {
         return Ok(None);
     }
     let (Some(from), Some(until)) = (first.spans.first(), first.spans.last()) else {
         return Ok(None);
     };
-    let (_, edge_t) = curve_of(body, e)?;
+    let (_, edge_t) = e.curve(body)?;
     // the spine joined across the links, each from the far end of the one before
     // (row PF7073: a first run already traced on past an end, along the next link's edge to the
     // section their join holds ([`super::spine_past`]): what is joined at its other end stays,
@@ -128,7 +128,7 @@ fn march_joined(
     let Ok(mut spine) = Spine::from_pieces(held.own().clone(), before, after) else {
         return Ok(None);
     };
-    let (mut link, mut at_end) = (e, end);
+    let (mut link, mut at_end) = (e.at_end(end), end);
     let mut joint = if end == 0 { edge_t[0] } else { edge_t[1] };
     let mut maps = Vec::with_capacity(links.len());
     // the faces whose own seam a joint is on (row PF2703): the rails cross it there
@@ -313,7 +313,7 @@ fn march_joined(
         sides: super::Sides::default(),
         inward: [scx_num::vector2d::Vec2::default(); 2],
         body,
-        edge: e.into(),
+        edge: e,
         faces: first.faces,
         blend,
         edge_t,
@@ -358,11 +358,17 @@ fn march_joined(
     let station = tracer
         .blend
         .station_from(t0, seeds)
-        .map_err(|cause| TraceError::Station { edge: e, cause })?;
+        .map_err(|cause| TraceError::Station {
+            edge: e.named(),
+            cause,
+        })?;
     budget.charge(1)?;
     let k0 = tracer
         .first_knot(&station, dir)
-        .map_err(|cause| TraceError::Rail { edge: e, cause })?;
+        .map_err(|cause| TraceError::Rail {
+            edge: e.named(),
+            cause,
+        })?;
     tracer.held_before(&first.spans, &k0, dir, budget)?;
     let leg = tracer.march(&k0, dir, limit, None, false, budget, stop)?;
     if leg.out || leg.reached != limit || leg.spans.is_empty() {
@@ -395,7 +401,7 @@ fn march_joined(
         });
     }
     let [r0, r1] =
-        <[Curve2; 2]>::try_from(curves).map_err(|_| TraceError::NotTwoFaces { edge: e })?;
+        <[Curve2; 2]>::try_from(curves).map_err(|_| TraceError::NotTwoFaces { edge: e.named() })?;
     let [s0, s1] = own;
     let blend = Blend::new(
         [s0.with_rail(r0), s1.with_rail(r1)],

@@ -4154,6 +4154,12 @@ fn plan_body(
             }
             _ => false,
         };
+        // row PF7118: whatever takes a chain that starts off its face reads one edge a link,
+        // whether the trace says so or the groove's width does before one is asked
+        let traced = match traced {
+            Err(TraceError::StartsOutside { .. }) => chain.one_edge_each().and(traced),
+            traced => traced,
+        };
         let traced = match traced {
             Err(TraceError::StartsOutside { edge, face })
                 if past == TracePast::Off
@@ -4162,21 +4168,15 @@ fn plan_body(
                         // row PF1953: not a chain the edge roll takes (its far edge sharp and
                         // convex, the ball on it): the pin decides that (`sharp`) before its
                         // trace, and the chain stays off its face for `crate::on_edge`
-                        && {
-                            // it reads one edge (row PF7118)
-                            chain
-                                .one_edge_each()
-                                .map_err(|cause| PlanError::trace(ask, cause))?;
-                            !crate::on_edge::takes(
-                                body,
-                                edge,
-                                face,
-                                a,
-                                tolerance.mm(),
-                                budget,
-                                stop,
-                            )?
-                        }) =>
+                        && !crate::on_edge::takes(
+                            body,
+                            edge,
+                            face,
+                            a,
+                            tolerance.mm(),
+                            budget,
+                            stop,
+                        )?) =>
             {
                 // row PF6216: round a closed chain every face of its links is continued, not
                 // only the one along the chain: the sheet is cut by the faces beyond them, and

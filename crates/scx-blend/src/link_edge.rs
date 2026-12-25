@@ -318,6 +318,17 @@ impl<'a> LinkEdge<'a> {
         }
     }
 
+    /// The edge at the middle of [`LinkEdge::curve`]'s interval, and the parameter on it: where
+    /// a link is measured ([`crate::chain::measure_chain`]).
+    ///
+    /// # Errors
+    ///
+    /// Those of [`LinkEdge::curve`].
+    pub(crate) fn middle(&self, body: &'a Brep) -> Result<(EdgeId, f64), TraceError> {
+        let (_, [a, b]) = self.curve(body)?;
+        Ok(self.at(0.5 * (a + b)))
+    }
+
     /// [`crate::chain::read`] at station `t`: a pair's on the edge there, so its feet are on
     /// that edge's side of the seam.
     ///

@@ -374,9 +374,10 @@ fn kept_leaves_at_end_side(
     stop: &Stop,
 ) -> Result<bool, TraceError> {
     let kept = *pick(&run.faces(), keep);
-    let Some(w) = body
-        .edge(next.sole())
-        .and_then(|x| x.ends().into_iter().find(|v| *v != at.vertex))
+    let Some(w) = next
+        .pieces()
+        .ends(body)
+        .and_then(|x| x.into_iter().find(|v| *v != at.vertex))
     else {
         return Ok(false);
     };
@@ -428,9 +429,10 @@ fn joins_across_kept_seam(
     if kf == g || pick(&pf, other) != pick(&nf, other) {
         return Ok(false);
     }
-    let Some(j) = body
-        .edge(next.sole())
-        .and_then(|x| x.ends().iter().position(|v| *v == at.vertex))
+    let Some(j) = next
+        .pieces()
+        .ends(body)
+        .and_then(|x| x.iter().position(|v| *v == at.vertex))
     else {
         return Ok(false);
     };
@@ -461,8 +463,8 @@ fn joins_across_kept_seam(
 /// Whether `next` runs on `face` though its edge is not on it: it rolled over whole onto that
 /// face ([`crate::tangent_roll`], row `PF1495`).
 fn rolled_onto(body: &Brep, next: &Run, face: FaceId) -> bool {
-    body.edge(next.sole())
-        .is_some_and(|x| !x.fins().any(|fin| fin.face == face))
+    let mut own = next.pieces().faces(body).peekable();
+    own.peek().is_some() && !own.any(|f| f == face)
 }
 
 /// Whether faces `a` and `b` meet at `v` across an edge that is smooth (row `PF1495`).
@@ -562,11 +564,10 @@ pub(crate) struct Marched {
 /// `r`'s at its end there, face by face within `tol`: the link may hold the two faces in the
 /// other slots. False where `r`'s edge does not end at `vertex`.
 fn feet_meet(body: &Brep, piece: &Run, end: usize, r: &Run, vertex: VertexId, tol: f64) -> bool {
-    let (Some(edge), Some(p)) = (body.edge(r.sole()), piece.feet_at(end)) else {
+    let (Some(ends), Some(p)) = (r.pieces().ends(body), piece.feet_at(end)) else {
         return false;
     };
-    edge.ends()
-        .iter()
+    ends.iter()
         .enumerate()
         .filter(|&(_, v)| *v == vertex)
         .filter_map(|(far, _)| r.feet_at(far))
@@ -628,7 +629,7 @@ fn march_piece(
         (run.held_at()).map(|h| Size::Chords(h.distances.map(scx_num::units::Length::from_mm)));
     let size = held.as_ref().unwrap_or(size);
     let kept_may_leave = leave != KeptLeave::Stays;
-    let e = run.sole();
+    let e = run.along(body)?;
     let keep = 1 - swap;
     let kept = *pick(&run.faces(), keep);
     if kept == at.onto {
@@ -639,7 +640,7 @@ fn march_piece(
     } else {
         [at.onto, kept]
     };
-    let (edge_curve, edge_t) = curve_of(body, e)?;
+    let (edge_curve, edge_t) = e.curve(body)?;
     // row PF8645: at an End at a smooth vertex the cap cuts the kept rail where it meets the
     // End's plane, though the run's march past the vertex took it off its face further on (the
     // bar beside a boss: 2.9 mm past the plane the side ends at the boss). The pin's rollover
@@ -774,8 +775,8 @@ fn march_piece(
         return Ok(None);
     };
     // the seeds: the shared face's foot as it is, the seam foot found on the round
-    let round = body.face(at.onto).ok_or(TraceError::NoFoot {
-        edge: e,
+    let round = body.face(at.onto).ok_or_else(|| TraceError::NoFoot {
+        edge: e.named(),
         face: at.onto,
     })?;
     if !round.is_region_proved() {
@@ -821,14 +822,14 @@ fn march_piece(
     // either (a roll-on piece that rolls on again, row BL16u) is led over the face it rolled
     // off and that face's own lead in turn: read on the face rolled onto alone, its station at
     // the crossing was not the run's (seam_neighbour's groove, 0.0023 apart)
-    let own_faces = crate::on_edge::faces_of(body, e);
+    let own_faces = e.faces(body);
     let rolled_back = !own_faces.contains(pick(&run.faces(), swap)) && own_faces.contains(&at.onto);
     // the lead's seam edge, kept for the End's vertex (row PF5629, t2 1218zzB5)
     let mut seam_edge = None;
     let round_s = match (size, pick(&run.faces(), swap)) {
         (Size::Chords(_), _) if rolled_back => round_s,
         (Size::Chords(_), &off) => {
-            match seam_at(body, e, off, at.onto, seam_foot, tol, budget, stop)? {
+            match seam_at(body, e.named(), off, at.onto, seam_foot, tol, budget, stop)? {
                 Some(seam) => {
                     seam_edge = Some(seam);
                     let (curve, span) = curve_of(body, seam)?;
@@ -893,7 +894,7 @@ fn march_piece(
     let on_rim = matches!(own.size(), Size::Chords(_))
         && own.spine().is_single()
         && edge_curve.as_line().is_none()
-        && super::edge_piece(body, &e.into(), edge_curve, edge_t).is_none();
+        && super::edge_piece(body, &e, edge_curve, edge_t).is_none();
     let centred_run = own.spine().single() != Some(edge_curve) && !on_rim;
     // a piece of a run whose ball was grown is that ball rolled on ([`Run::grown`])
     let mut grown = run.grown();
@@ -1020,7 +1021,7 @@ fn march_piece(
                     return Err(TraceError::Stopped);
                 }
                 budget.charge(1)?;
-                return no.undecided(e).map_or(Ok(None), Err);
+                return no.undecided(e.named()).map_or(Ok(None), Err);
             }
         }
     } else {
@@ -1042,7 +1043,7 @@ fn march_piece(
         sides: super::Sides::default(),
         inward: [scx_num::vector2d::Vec2::default(); 2],
         body,
-        edge: e.into(),
+        edge: e,
         faces,
         blend,
         edge_t,
@@ -1146,7 +1147,7 @@ fn march_piece(
         let kk = curvature_toward(surface, uv, first.centre() - *pick(&first.feet(), k));
         if 1.0 - offset * kk < -FOCAL {
             return Err(TraceError::TooTight {
-                edge: e,
+                edge: e.named(),
                 face: *face,
                 offset,
                 fits: 1.0 / kk,
@@ -1190,7 +1191,10 @@ fn march_piece(
     } else {
         tracer.blend.rail_knot(&first, Approach::Above)
     }
-    .map_err(|cause| TraceError::Rail { edge: e, cause })?;
+    .map_err(|cause| TraceError::Rail {
+        edge: e.named(),
+        cause,
+    })?;
     // row PF2639: the piece is a trace from its first knot, so the trace's own route up front
     // holds for it too: a certified march its box test holds far under the rails' own steps
     // is the pin's sampled trace from that knot (row `BB1b`, [`Tracer::contracted`]).
@@ -1205,7 +1209,10 @@ fn march_piece(
         budget.charge(1)?;
         let k0 = sampled
             .first_knot(&first, dir)
-            .map_err(|cause| TraceError::Rail { edge: e, cause })?;
+            .map_err(|cause| TraceError::Rail {
+                edge: e.named(),
+                cause,
+            })?;
         (sampled, k0)
     } else {
         (tracer, k0)
@@ -1293,7 +1300,7 @@ fn march_piece(
         });
     }
     let [c0, c1] =
-        <[Curve2; 2]>::try_from(curves).map_err(|_| TraceError::NotTwoFaces { edge: e })?;
+        <[Curve2; 2]>::try_from(curves).map_err(|_| TraceError::NotTwoFaces { edge: e.named() })?;
     // the piece's sections are on the spine it was marched on: its own centre curve past a
     // rollover to an End (row PF1568), else the run's
     let [p0, p1] = tracer.blend.supports();
@@ -1434,7 +1441,7 @@ pub(crate) fn chained(
         let Some(side) = side_across(body, boundary, from, at.onto, own, budget, stop)? else {
             return Ok(None);
         };
-        let section = join_link_section(body, runs, k, first.sole(), cur, swap, at);
+        let section = join_link_section(body, runs, k, first.lead(), cur, swap, at);
         let Some(m) = march_piece(
             body,
             cur,
@@ -1472,9 +1479,7 @@ pub(crate) fn chained(
                             && feet_meet(body, &m.run, at.end, r, at.vertex, tol)
                     } else {
                         r.faces() == faces
-                            && body
-                                .edge(r.sole())
-                                .is_some_and(|x| x.ends().contains(&at.vertex))
+                            && (r.pieces().ends(body)).is_some_and(|x| x.contains(&at.vertex))
                     }
             });
             // row PF2010: across both seams, the kept rail may reach its own seam exactly at
@@ -1520,9 +1525,7 @@ pub(crate) fn chained(
                 // it rolled onto (the run's own where it rolled back), the piece from the
                 // run's other end meeting it there
                 None if round_closed
-                    && body
-                        .edge(first.sole())
-                        .is_some_and(|x| x.ends().contains(&at.vertex)) =>
+                    && (first.pieces().ends(body)).is_some_and(|x| x.contains(&at.vertex)) =>
                 {
                     Some(k)
                 }
@@ -1530,7 +1533,7 @@ pub(crate) fn chained(
                 // same round, its kept rail running on to the join: the two pieces meet there
                 // ([`meets_at`]), as the pin's one fillet geometry per tangent chain runs on
                 // from one link to the next across the join (`create_smooth_edge_sequence`)
-                None if !round_closed => meets_at(body, runs, k, first.sole(), &m.run, at),
+                None if !round_closed => meets_at(body, runs, k, first.lead(), &m.run, at),
                 None => None,
             };
             pieces.push((at, boundary, m.run));
@@ -1617,9 +1620,7 @@ fn join_link_section(
         if i == k
             || r.covers(first)
             || !(faces == [f0, f1] || faces == [f1, f0])
-            || !body
-                .edge(r.sole())
-                .is_some_and(|x| x.ends().contains(&at.vertex))
+            || !(r.pieces().ends(body)).is_some_and(|x| x.contains(&at.vertex))
         {
             continue;
         }
@@ -1667,9 +1668,10 @@ fn leaves_before_join(body: &Brep, run: &Run, kept: FaceId, vertex: VertexId) ->
     let Some(j) = run.faces().iter().position(|f| *f == kept) else {
         return false;
     };
-    let Some(e) = body
-        .edge(run.sole())
-        .and_then(|x| x.ends().iter().position(|v| *v == vertex))
+    let Some(e) = run
+        .pieces()
+        .ends(body)
+        .and_then(|x| x.iter().position(|v| *v == vertex))
     else {
         return false;
     };
@@ -1790,9 +1792,7 @@ pub(crate) fn next_on(
         i != k
             && !run.pieces().meets(r.pieces())
             && r.faces().contains(&onto)
-            && body
-                .edge(r.sole())
-                .is_some_and(|x| x.ends().contains(&vertex))
+            && (r.pieces().ends(body)).is_some_and(|x| x.contains(&vertex))
     })
 }
 
@@ -1850,7 +1850,7 @@ fn end_plane_at(body: &Brep, run: &Run, v: VertexId) -> Option<(Point3, Vec3)> {
     let point = body.vertex(v)?.point();
     let out = match crate::corner::held_out(body, run, v)? {
         Some(n) => n,
-        None => -crate::runout::leaving(body, run.sole(), v)?,
+        None => -crate::runout::leaving(body, run.along(body).ok()?.at_vertex(body, v)?, v)?,
     };
     Some((point, out))
 }
