@@ -163447,10 +163447,11 @@ nothing found at Full (71436.352 at 9.02 and 71441.897 at 10 for 71443.421). Pro
 
 - The side edge ends 0.1 from the edge between the two flat faces at the top, so one rail ends on the face beside the one the edge ends on. `past_face::carried` (PF7084) is for a neck between the ends of an edge: a flat face no end of the
   edge is on, which a contact passes. That face is one here, passed at the end only. It put a column on it and the blend made there was refused.
-- A flat face that a contact at the chain's own end stands past, or level with, is no longer taken there. The crease trim cuts the chamfer at the two end faces, as at cuts of 5 and 7.
+- A flat face that a contact at the link's own free end stands past, or level with, is no longer taken there, where no station between the highest one and that end dips below the face. An end past the face's plane beyond a dip is under a
+  higher part of the solid (a neck between two bores beside a step), and the neck still goes. The crease trim cuts the chamfer at the two end faces, as at cuts of 5 and 7.
 - 71243.589699 (truth 71243.5898, D59), and 71243.721873 without the rim's round (71243.721872). The pin's 71243.465 is the straight distance 2 (docs/12 `chamfer-section-chord-setback`).
 - Cuts of 5.9 and 6 were refused; 5, 5.5, 6.1, 6.5 and 7 built and are the same.
-- Tests: scx-lab `angled_corner_block::a_breakout_chamfer_ends_on_two_flat_faces`. Upright prisms with a level and a falling top (slopes 0.3 to 1.5, walls hollow or bulging) build without the change too and do not show it. Lab point `side_chamfer_2_cut_chamfer_6`.
+- Tests: scx-lab `angled_corner_block::a_breakout_chamfer_ends_on_two_flat_faces`; scx-blend `neck_beside_step` (the neck kept). Upright prisms with a level and a falling top (slopes 0.3 to 1.5, walls hollow or bulging) build without the change too and do not show it. Lab point `side_chamfer_2_cut_chamfer_6`.
 
 ### PF8638 as built (12-25)
 
@@ -163458,7 +163459,7 @@ nothing found at Full (71436.352 at 9.02 and 71441.897 at 10 for 71443.421). Pro
 
 - The rim is one closed edge, and the middle of its parameter is where it comes nearest the round. The first station's foot there is off the flat top, past the tangent line, so the link was told off its face from the start. With the edge's own
   vertex there instead, the run starts on the flat and PF2381's pieces roll over and back.
-- `trace::off_over_smooth`: where that foot is off over a smooth edge, the closed edge starts a quarter in (`lone_starts`), as a lone open one does. It is not asked for end faces at its ends (PF2602): it has none.
+- `trace::off_over_smooth`: where that foot is off over a smooth edge, the closed edge starts at the first of its two quarters (`lone_starts`) that is on its faces, told by the first station alone, and that quarter's one trace is the answer (`started_on_its_own`): no second trace after a failed one. It is not asked for end faces at its ends (PF2602): it has none.
 - The piece on the round was then marched for a whole turn, to the edge's own start. Past the exit back onto the flat the ball stands on the bare cylinder, and at the height of its axis the march stops. A piece round a closed edge now ends
   where its rolled-on rail leaves its face (`Tracer::ends_off`), and the roll-on past that exit carries it on, as a held chamfer's does (PF5212).
 - Rounds within 1.1e-5 of the integral under Sample and 1e-8 under Prove at seven sizes; the round 1 at 4.5 is 23990.198226 (the pin's 23990.198225). Chamfers hold D59: 23980.539404 and 23980.539334 for 23980.539333; the pin's 23980.2555 has a

@@ -74,6 +74,11 @@ fn blended(
 
 /// The block with its round `big` and the hole about `(hx, 25)`, and the hole's top rim.
 fn holed(big: f64, hx: f64) -> (Brep, EdgeId) {
+    holed_from(big, hx, 5.0, 0.0)
+}
+
+/// [`holed`], the hole's radius `r` and its seam (its rim's own vertex) turned `seam` degrees from `+x`.
+fn holed_from(big: f64, hx: f64, r: f64, seam: f64) -> (Brep, EdgeId) {
     let doc = Document::default();
     let sizes = [mm(50.0), mm(50.0), mm(10.0)];
     let b = block(&up(Point3::ORIGIN), sizes, &mut PlainCx::new().cx(&doc))
@@ -82,9 +87,15 @@ fn holed(big: f64, hx: f64) -> (Brep, EdgeId) {
     let top = edge(&b, |q| q.x.abs() < 1e-9 && (q.z - 10.0).abs() < 1e-9);
     let radius = Size::Radius(mm(big));
     let rounded = blended(&b, top, radius, Section::Circle, Proofs::Prove).unwrap();
+    let (sin, cos) = fmath::sin_cos(seam.to_radians());
     let hole = cylinder(
-        &up(Point3::new(hx, 25.0, -1.0)),
-        mm(5.0),
+        &Frame::new(
+            Point3::new(hx, 25.0, -1.0),
+            Vec3::new(0.0, 0.0, 1.0),
+            Vec3::new(cos, sin, 0.0),
+        )
+        .unwrap(),
+        mm(r),
         mm(12.0),
         &mut PlainCx::new().cx(&doc),
     )
@@ -95,7 +106,7 @@ fn holed(big: f64, hx: f64) -> (Brep, EdgeId) {
         .unwrap()
         .body;
     let rim = edge(&holed, |q| {
-        (fmath::hypot(q.x - hx, q.y - 25.0) - 5.0).abs() < 1e-7 && (q.z - 10.0).abs() < 1e-9
+        (fmath::hypot(q.x - hx, q.y - 25.0) - r).abs() < 1e-7 && (q.z - 10.0).abs() < 1e-9
     });
     (holed, rim)
 }
@@ -137,6 +148,34 @@ fn a_rims_blend_runs_over_a_rounds_tangent_line_and_back() {
                 let got = vol(&out);
                 assert!((got - truth).abs() < 1e-3, "{at}: {got}, not {truth}");
             }
+        }
+    }
+}
+
+/// The hole r 2, its blend 1.1: the rail, 3.1 from the hole's axis, is off the top over more
+/// than a quarter turn (the tangent line 2.1 from the axis: 94.7 degrees). With the rim's own
+/// vertex turned 45 degrees either way its middle and one quarter are off and the other quarter
+/// is on: the run starts at the quarter on the top, the first or the second, and the blend is
+/// the one with the vertex away from the round (integrated as above).
+#[test]
+fn a_rims_blend_starts_at_the_quarter_on_its_face() {
+    for (size, section, truth) in [
+        (Size::Radius(mm(1.1)), Section::Circle, 24_183.817_023),
+        (
+            Size::Chamfer(Chamfer::Equal(mm(1.1))),
+            Section::Chord,
+            24_178.581_419,
+        ),
+    ] {
+        for seam in [0.0, 45.0, -45.0] {
+            let (body, rim) = holed_from(8.0, 10.1, 2.0, seam);
+            let out = blended(&body, rim, size.clone(), section, Proofs::Sample)
+                .unwrap_or_else(|e| panic!("{section:?}, seam at {seam}: {e:?}"));
+            let got = vol(&out);
+            assert!(
+                (got - truth).abs() < 1e-3,
+                "seam at {seam}: {got}, not {truth}"
+            );
         }
     }
 }

@@ -259,6 +259,7 @@ mod narrow_end_round;
 mod narrow_wall_strip;
 mod narrowing_top_chain;
 mod near_straight;
+mod neck_beside_step;
 mod neck_under_round;
 mod neighbour;
 mod net_bend_chamfer;

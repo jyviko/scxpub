@@ -20,9 +20,12 @@
 //!   face beside a wall by more than its certified bound and the part's tolerance
 //!   ([`highest`]), and no end of the edge is on that face. Where the highest contact found is
 //!   within them of the face the blend is refused, naming the face ([`RollWhy::Level`]);
-//! - at no end of the chain does a contact stand past that face or level with it (row `PF8623`):
-//!   there the end faces cut the blend, the flat face one of them or beside one, and the end's own
-//!   routes take it. A neck goes between the ends;
+//! - the contacts past that face, or level with it, do not go on from the highest station read to
+//!   a free end of the link (row `PF8623`): there the end's own routes take the blend. Each link
+//!   is read alone, at its own ends that no other link of the chain joins. A contact is told
+//!   against the face's plane, not its outline, so an end past that plane beyond a dip below it
+//!   does not count: it may be under a higher part of the solid. A station or an end that does
+//!   not solve is left out ([`contacts_along`]);
 //! - no edge of the part but those between the face and the walls comes into the column's box
 //!   ([`clear`], by enclosures), the columns stand apart ([`Pass::apart`]), and no fill has
 //!   material in common with the part;
@@ -487,14 +490,33 @@ fn passes_along(
             return Ok(None);
         };
         let height = |p: Point3| (p - origin).dot(n);
-        // the blend stands past the face, or level with it, at the chain's own end: its end faces
-        // cut it there, and no neck goes (row PF8623)
-        let at_end = |s: &Contacts| {
+        // the rise the highest station is on goes on to a free end of the link and stands past
+        // the face, or level with it, there: the end faces cut the blend, and no neck goes (row
+        // PF8623). An end past the face's plane beyond a dip below it is another place, where
+        // the part may stand higher than the face: the neck goes as with no such end
+        let reaches = |s: &Contacts| {
             s.feet
                 .iter()
                 .any(|&p| height(p) >= -(s.bound + least + sag))
         };
-        if at_ends.iter().any(at_end) {
+        let highest_foot = |s: &Contacts| {
+            s.feet
+                .iter()
+                .map(|&p| height(p))
+                .fold(f64::NEG_INFINITY, f64::max)
+        };
+        let peak = stations
+            .iter()
+            .max_by(|a, b| highest_foot(a).total_cmp(&highest_foot(b)))
+            .map(|s| s.t);
+        let cut_there = |end: &Contacts| {
+            reaches(end)
+                && stations
+                    .iter()
+                    .filter(|s| peak.is_some_and(|p| s.t > p.min(end.t) && s.t < p.max(end.t)))
+                    .all(reaches)
+        };
+        if at_ends.iter().any(cut_there) {
             continue;
         }
         let top = match stand(&stations, step, height, sag, least, &mut read)? {

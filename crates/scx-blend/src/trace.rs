@@ -3496,12 +3496,31 @@ fn started<'r, R: Reach, S: Fn(Option<f64>) -> Option<&'r Run>>(
             if matches!(outside, TraceError::Station { .. }) && middle_starts(ask, budget)? {
                 return Err(outside);
             }
-            match started_on_its_own::<R, _>(ask, &outside, tv, was, &same, budget)? {
+            let inner = inner_stations(tv);
+            match started_on_its_own::<R, _>(ask, &outside, tv, was, &inner, &same, budget)? {
                 Some(s) => return Ok(Begun::Started(s)),
                 // perf: the middle's station is solved again, for the swap
                 None if ask.neighbours => ask.run::<R>(None, [None; 2], budget),
                 None => Err(outside),
             }
+        }
+        // row PF8638: a closed edge alone, its middle's foot off over a smooth edge, starts at
+        // the first of its quarters on its faces, traced once, or stays off as from its middle
+        Err(outside @ TraceError::StartsOutside { face, .. }) if n == 1 && ring(ask.joins) => {
+            if off_over_smooth(ask, face, budget)?
+                && let Some(s) = started_on_its_own::<R, _>(
+                    ask,
+                    &outside,
+                    tv,
+                    was,
+                    &lone_starts(tv),
+                    &same,
+                    budget,
+                )?
+            {
+                return Ok(Begun::Started(s));
+            }
+            Err(outside)
         }
         r => r,
     };
@@ -3512,10 +3531,6 @@ fn started<'r, R: Reach, S: Fn(Option<f64>) -> Option<&'r Run>>(
         Err(TraceError::StartsOutside { face, .. }) if lone(n, ask.joins) => {
             (ask.cornered || off_past_an_end(ask, *face, budget)?)
                 && !middle_on_boundary(ask, *face, budget)?
-        }
-        // row PF8638: so too a closed edge alone, its middle's foot off over a smooth edge
-        Err(TraceError::StartsOutside { face, .. }) if n == 1 && ring(ask.joins) => {
-            off_over_smooth(ask, *face, budget)?
         }
         _ => false,
     };
@@ -3594,8 +3609,8 @@ fn middle_starts(ask: &LinkAsk<'_, '_>, budget: &mut Budget) -> Result<bool, Tra
 }
 
 /// Rows `PF5771`, `PF7374`: the link of `ask` whose middle answered `outside` started on its
-/// edge's own two faces at the first of [`inner_stations`] where its ball touches both, or
-/// `None` where it touches them at none: the pin rolls a side onto a smooth neighbour only
+/// edge's own two faces at the first of the stations `at` (a chain's link's
+/// [`inner_stations`]) where its ball touches both, or `None` where it touches them at none: the pin rolls a side onto a smooth neighbour only
 /// where its contact is off the face at every station (`sides_wholly_off`), and else traces
 /// the link on its own faces and rolls its rail over the seam partway (`ProcessRollOver`): the
 /// twisted notch's cap round, on the notch's bottom round beside the join and on the wall past
@@ -3609,6 +3624,7 @@ fn started_on_its_own<'r, R: Reach, S: Fn(Option<f64>) -> Option<&'r Run>>(
     outside: &TraceError,
     tv: [f64; 2],
     was: Option<f64>,
+    at: &[f64],
     same: S,
     budget: &mut Budget,
 ) -> Result<Option<Started<R::Out>>, TraceError> {
@@ -3622,7 +3638,7 @@ fn started_on_its_own<'r, R: Reach, S: Fn(Option<f64>) -> Option<&'r Run>>(
     let stations: Vec<f64> = was
         .filter(|&t| tv[0] < t && t < tv[1])
         .into_iter()
-        .chain(inner_stations(tv))
+        .chain(at.iter().copied())
         .collect();
     own_face_start(
         &stations,
@@ -4481,8 +4497,8 @@ fn ring(joins: [Option<VertexId>; 2]) -> bool {
 /// told outside the face ([`TraceError::StartsOutside`]), is off it past a smooth edge, the
 /// face's edge nearest the foot. The ball rolls over that edge part way round a closed edge (a
 /// bore's rim whose blend reaches over an earlier round of the block's edge on one side), so the
-/// run starts where its feet are on their faces ([`lone_starts`]) and its rails' crossings of
-/// that edge are rolled over, wherever the closed edge's own vertex lies (the pin traces the
+/// run starts at the first of its quarters ([`lone_starts`]) whose feet are on their faces, by
+/// that quarter's one trace ([`started_on_its_own`]), and its rails' crossings of that edge are rolled over, wherever the closed edge's own vertex lies (the pin traces the
 /// whole ring and splits it at those crossings, `Recovery::segments`).
 ///
 /// # Errors
@@ -21464,5 +21480,43 @@ mod tests {
             |_, ()| Ok(7),
         );
         assert!(matches!(ok, Some(Ok((t, 7, false))) if t == 0.25));
+    }
+
+    /// Row `PF8638`: a closed edge alone whose middle is off its faces starts at the first of
+    /// its quarters that is on them, by one trace: the second where the first is off, and where
+    /// the first is on and its march fails, that failure, the second not asked.
+    #[test]
+    fn a_closed_edge_starts_at_its_first_quarter_on_its_faces_only() {
+        let edge = EdgeId::from_raw(0);
+        let quarters = lone_starts([0.0, 1.0]);
+        let second = own_face_start(
+            &quarters,
+            &mut (),
+            |t, ()| {
+                Ok(if t < 0.5 {
+                    OwnProbe::Off
+                } else {
+                    OwnProbe::Touches
+                })
+            },
+            |t, ()| Ok(t),
+        );
+        assert!(matches!(second, Some(Ok((t, at, false))) if t == 0.75 && at == t));
+        let mut traced = Vec::new();
+        let failed = own_face_start(
+            &quarters,
+            &mut (),
+            |_, ()| Ok(OwnProbe::Touches),
+            |t, ()| {
+                traced.push(t);
+                if t < 0.5 {
+                    Err(TraceError::Smooth { edge })
+                } else {
+                    Ok(())
+                }
+            },
+        );
+        assert!(matches!(failed, Some(Err(TraceError::Smooth { .. }))));
+        assert_eq!(traced, [0.25]);
     }
 }
