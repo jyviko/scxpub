@@ -1646,6 +1646,7 @@ impl Path {
             loose: Vec::new(),
             spread: [0.0; 2],
             error: err.iter().sum::<f64>() + path.rounding(&here),
+            turned: 0.0,
         };
         let mut first = None;
         for p in path.pieces(&here) {
@@ -1877,7 +1878,7 @@ impl Path {
     /// the outside ([`Self::tube_cuts`]). A piece past such a side is kept or dropped by its distance
     /// from it over the whole piece, not at its middle: [`SurfaceError::Undecided`] where neither all
     /// of it nor none is within the tolerance ([`Target::uv_near_over`]), and where the curve's
-    /// error in the torus's axes, or a stretch whose crossings are not told apart, could hide that
+    /// error in the torus's axes, the turns added to a conic's angle to place a cut, or a stretch whose crossings are not told apart, could hide that
     /// it goes over a side.
     fn clip(
         &self,
@@ -1891,6 +1892,16 @@ impl Path {
         let mut cuts: Vec<f64> = Vec::with_capacity(18);
         cuts.push(lo);
         cuts.push(end);
+        // The most a cut's angle is moved by when whole turns are added to it, here or where the
+        // pieces at the two ends of a closed curve join.
+        let mut turned: f64 = 0.0;
+        let mut charge = |t: f64| {
+            let to = self.turned(t);
+            turned = turned.max(self.turn_error(t, to));
+            if self.closed {
+                turned = turned.max(self.turn_error(to, to + TAU));
+            }
+        };
         let mut along: Vec<SidePlane> = Vec::new();
         for side in target.sides(se) {
             if side.inward.is_some() && self.side_height(target, &side) <= tol {
@@ -1902,21 +1913,29 @@ impl Path {
                 .into_iter()
                 .flatten()
             {
+                if matches!(target.shape, Shape::Torus { .. }) {
+                    charge(t);
+                }
                 if let Some(t) = self.place(t).filter(|t| *t > lo && *t < end) {
                     cuts.push(t);
                 }
             }
         }
-        let tube = match target.shape {
+        let mut tube = match target.shape {
             Shape::Torus { big, .. } if se.max().y - se.min().y < 1.0 => {
                 Some(self.tube_cuts(target, se, big))
             }
             _ => None,
         };
-        if let Some(tube) = &tube {
-            // Past a rim by a sixteenth of the tolerance is within 1.002 of it of the patch: a
-            // change the error can hide is no more.
-            if tube.error > tol / 16.0 {
+        if let Some(tube) = &mut tube {
+            tube.at.iter().for_each(|t| charge(*t));
+            charge(lo);
+            tube.turned = turned;
+            // A cut is off the place it stands for by the curve's error there and by what the turns
+            // to it moved it, whether or not that took it out of the extent. Past a rim by a
+            // sixteenth of the tolerance is within 1.002 of it of the patch: a change they can
+            // hide is no more.
+            if tube.error + self.speed() * turned > tol / 16.0 {
                 return Err(SurfaceError::Undecided {
                     t: 0.5 * (lo + end),
                 });
@@ -2040,7 +2059,18 @@ impl Path {
     /// `None` outside it.
     fn place(&self, t: f64) -> Option<f64> {
         let (lo, hi) = (self.extent.min(), self.extent.max());
-        let t = match self.kind {
+        let t = self.turned(t);
+        if self.closed {
+            (t < lo + TAU).then_some(t)
+        } else {
+            (lo..=hi).contains(&t).then_some(t)
+        }
+    }
+
+    /// A conic's angle wrapped to the turn from `ce.min()`; another curve's `t` as it is.
+    fn turned(&self, t: f64) -> f64 {
+        let lo = self.extent.min();
+        match self.kind {
             PathKind::Line { .. } | PathKind::Parabola { .. } | PathKind::Hyperbola { .. } => t,
             PathKind::Conic { .. } => {
                 let mut t = t + TAU * ((lo - t) / TAU).ceil();
@@ -2052,12 +2082,22 @@ impl Path {
                 }
                 t.max(lo)
             }
-        };
-        if self.closed {
-            (t < lo + TAU).then_some(t)
-        } else {
-            (lo..=hi).contains(&t).then_some(t)
         }
+    }
+
+    /// No less than the angle between a conic's directions at `t` and at `to`, the same angle
+    /// some whole turns on: what the turns' own rounding and that of the sum moved it by. The sine
+    /// and cosine are of the double as it stands, however many turns are in it.
+    fn turn_error(&self, t: f64, to: f64) -> f64 {
+        if t == to || !matches!(self.kind, PathKind::Conic { .. }) {
+            return 0.0;
+        }
+        let chord = fmath::hypot(
+            fmath::cos(to) - fmath::cos(t),
+            fmath::sin(to) - fmath::sin(t),
+        );
+        // An angle is no more than pi/2 of its chord.
+        0.5 * PI * chord + 8.0 * f64::EPSILON
     }
 }
 
@@ -2159,6 +2199,8 @@ struct TubeCuts {
     spread: [f64; 2],
     /// A bound of a point's error in the axes, with that of what is worked out from it.
     error: f64,
+    /// The most a parameter of `at` is moved by in being placed ([`Path::turn_error`]).
+    turned: f64,
 }
 
 impl TubeCuts {
@@ -2182,6 +2224,7 @@ impl TubeCuts {
         let mid = 0.5 * (a + b);
         let turn = matches!(path.kind, PathKind::Conic { .. });
         let inside = self.loose.iter().any(|&[lo, hi]| {
+            let (lo, hi) = (lo - self.turned, hi + self.turned);
             let t = if turn {
                 mid - TAU * ((mid - lo) / TAU).floor()
             } else {

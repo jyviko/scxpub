@@ -1953,3 +1953,47 @@ fn a_line_over_a_torus_s_rim_is_cut_there_where_the_place_hides_its_motion() {
         );
     }
 }
+
+/// Review 1275J of row PF7507: a torus's (radii 5 and 2) own meridian circle over a radian that
+/// goes over the crest, where the patch ends. In the ordinary turn, and one turn either way, the
+/// part up to the crest is the overlap. Some `2^40` along, the doubles are 2.4e-4 apart and none
+/// stands for the crest to the tolerance: undecided, on either side of zero, never an end `7.8e-5`
+/// off the patch.
+#[test]
+fn a_meridian_is_cut_at_a_torus_s_rim_only_where_its_angle_can_say_it() {
+    let at = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
+    let s = Surface::from(Torus::new(at, len(5.0), len(2.0), Sense::Forward).unwrap());
+    let round = Frame::new(Point3::new(5.0, 0.0, 0.0), -Vec3::Y, Vec3::X).unwrap();
+    let c = Curve::from(Circle::new(round, len(2.0), Sense::Forward).unwrap());
+    let hits = |turns: f64| {
+        let from = turns * TAU;
+        intersect_curve(
+            &c,
+            &Extent1d::new(from + 1.0, from + 2.0).unwrap(),
+            &s,
+            &Extent2d::from_bounds(0.0, 0.0, 1.0, 0.25).unwrap(),
+            zone(1e-5),
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+    };
+    for turns in [0.0, 1.0, -1.0] {
+        let on = hits(turns).unwrap();
+        let [CurveSurfaceHit::Overlap { t }] = on.as_slice() else {
+            panic!("{turns}: {on:?}");
+        };
+        let from = turns * TAU;
+        assert!(
+            t.min() == from + 1.0 && (t.max() - from - 0.5 * PI).abs() < 1e-12,
+            "{turns}: {t:?}"
+        );
+    }
+    let many = (f64::from(1 << 20) * f64::from(1 << 20) / TAU).round();
+    for turns in [many, -many] {
+        let far = hits(turns);
+        assert!(
+            matches!(far, Err(SurfaceError::Undecided { .. })),
+            "{turns}: {far:?}"
+        );
+    }
+}
