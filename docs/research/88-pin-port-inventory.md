@@ -161627,7 +161627,7 @@ Sample, geometry promotion off; the pin builds each. All three refused (`Topolog
 - **Case.** Acid test 7 with its rounds, every face a net, geometry promotion off, Sample: the shell refused, first `WallTooThin`, then
   `MixedLoops`. With its own faces it builds (PF7688).
 - **The rounds are asked for** (`scx_offset::drop`, `rules_net`). A round held as a net is a revolution turned along `u`; an edge whose pcurve holds `v`
-  to a millionth of the net's range and to the tolerance in length runs along it, as a torus's parallel does (the part alone would take a short edge across a long net). Without that reading its end on the next round's side was not taken for a rail.
+  to a millionth of the net's range and to the tolerance in length runs along it, as a torus's parallel does (the part alone would take a short edge across a long net). The length is the most `|S_v|` is over the pcurve's box, times the box's height, on the net continued where the box lies past an open end; where that is not bounded the edge is no rail. Without that reading its end on the next round's side was not taken for a rail.
 - **The band** (`scx_local::delete`, `band_try`). Four things stood in the way on nets:
   - *The cap.* Where a side takes several stretches the cap had to be a `Surface::Plane`, for the region gate. It may be a flat net too: `loops::flat_net` reads the
     plane its control points lie in, within the tolerance, and `plane_region_loops` reads the loop along that plane's normal. The net stays the
@@ -161653,4 +161653,4 @@ Sample, geometry promotion off; the pin builds each. All three refused (`Topolog
   to the drum's seam, and then with rounds too. The rounds come off all of them (PF9055).
 - **Tests.** `rim_through_holes::a_rim_s_rounds_come_off_faces_that_are_nets`, `stretches_that_would_cross_on_a_flat_net_are_refused`, the cone with one hole as nets;
   `a_cone_of_nets_loses_both_its_rounds_and_keeps_no_more_side_than_it_uses`; `a_net_s_turn_is_continued_neither_over_itself_nor_past_a_half_turn`,
-  `a_turn_is_continued_to_parameters_inside_its_room`, `a_continued_net_keeps_what_its_uses_reach_on_every_side`, `a_short_run_across_a_long_net_holds_no_row`; the lab holds acid-7 itself.
+  `a_turn_is_continued_to_parameters_inside_its_room`, `a_continued_net_keeps_what_its_uses_reach_on_every_side`, `a_short_run_across_a_long_net_holds_no_row`, `a_run_across_the_rows_past_a_net_s_end_holds_no_row`; the lab holds acid-7 itself.
