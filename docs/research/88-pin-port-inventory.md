@@ -161557,8 +161557,6 @@ as written, or at the net's own knots, for one span's. One test each, run on the
 - **Open (PF8500).** The round hole's end itself, and a plate raised past a round boss in
   `direct::move_faces`: 71607.3009 for 72000, silent. Offset Face refuses that one. A leaning round hole passed by
   Offset Face is refused (PF8428's reading).
-||||||| parent of aee53d8d5f (A sampled mitre is held to the line its rounds cross in (PF8590))
-||||||| parent of e5f8d5621f (A sampled mitre is held to the line its rounds cross in (PF8590))
 
 ### PF8590 as built (12-25)
 
