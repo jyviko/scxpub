@@ -1995,3 +1995,26 @@ fn a_near_miss_along_the_rim_is_not_a_crossing() {
     assert!(crossing_past(&far, Some(&one), 1, 0.0).is_some());
     assert_eq!(crossing_past(&far, Some(&one), 0, 0.0), None, "2 there");
 }
+
+/// The same stop for a field that is no saddle (row PF7189): `s + s^2`, zero along the rim to
+/// a rounding whose strip, `err / max |h|`, is over the bar. A split halves the quotient with
+/// the side, so no part of the rim bounds a narrower strip: refused by name at the first
+/// square, however deep the grid goes.
+#[test]
+fn a_rounding_over_the_bar_along_the_rim_is_refused_at_once() {
+    let s = flat_square();
+    let over = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
+    let mut budget = Budget::new(10_000);
+    let got = trace_zeros_on_rim(
+        &s,
+        &over,
+        [(over, field([[0.0, 0.0], [0.5, 0.5], [2.0, 2.0]], 1e-6))],
+        Length::from_mm(1e-6),
+        &mut budget,
+        &Stop::new(),
+    )
+    .unwrap()
+    .unwrap_err();
+    assert_eq!(got.why, StallWhy::AlongRim);
+    assert_eq!(budget.used(), 1);
+}

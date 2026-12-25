@@ -29,7 +29,8 @@ use super::super::zeros::{Rules as _, column, crossing_past};
 use super::{
     Chain, Claim, Near, Open, Out, Placed, SsiError, Touch, along_convex, clear_by,
     collapse_pole_spans, edge_bend, face_gap, face_hull, feet_on, floor_answered, left_by_valleys,
-    nearest_cross, off_traced_poles, placed_skipping, runs, runs_from, standing, touches,
+    nearest_cross, off_traced_poles, placed_skipping, point_of_run, runs, runs_from, stand_again,
+    standing, touches,
 };
 
 /// A cylinder of radius 10 about z as a NURBS net, over most of a turn (`u` is its arc
@@ -1993,4 +1994,131 @@ fn a_run_of_no_length_is_a_touch_only_where_one_point_stands_for_it() {
             .unwrap()
             .is_none()
     );
+}
+
+/// A chain on a rim run whose ends are a few ulps apart, a tent of height `2^-23` far out along
+/// the rim, and the field side starting half way up it (row PF7189, review 1279L): the rim and
+/// both the tent's ends are outside, its top is inside. It is no point of the run, so it is
+/// clipped as any chain is, and the part inside is left.
+#[test]
+fn a_short_chain_on_a_run_keeps_the_part_the_window_holds() {
+    let u = f64::from(1_u32 << 20);
+    let h = 1.0 / f64::from(1_u32 << 23);
+    let mut points = Vec::new();
+    for v in [0.0, 1.0] {
+        for (x, g) in [(-1.0, 0.0), (0.0, 0.0), (h, h), (2.0 * h, 0.0), (1.0, 0.0)] {
+            points.push((v, [x, v, v - g]));
+        }
+    }
+    // the rows of a net run along v first
+    let points = (0..5)
+        .flat_map(|k| [points[k].1, points[k + 5].1])
+        .collect::<Vec<_>>();
+    let ns = Surface::Nurbs(Arc::new(
+        NurbsSurface::new(
+            KnotVector::new(
+                1,
+                vec![u - 1.0, u - 1.0, u, u + h, u + 2.0 * h, u + 1.0, u + 1.0],
+            )
+            .unwrap(),
+            KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+            Net::new(5, 2, points).unwrap(),
+            None,
+        )
+        .unwrap(),
+    ));
+    let ne = Extent2d::from_bounds(u - 1.0, 0.0, u + 1.0, 1.0).unwrap();
+    let straight = |verts: &[(f64, f64)], ends| Chain {
+        verts: verts
+            .iter()
+            .map(|&(x, y)| (Point2::new(x, y), 0.0))
+            .collect(),
+        ends: Some(ends),
+        sag: 0.0,
+        net: 0.0,
+        d2: 0.0,
+    };
+    let run = straight(&[(u - 1.0, 0.0), (u + 1.0, 0.0)], [Open::Loose; 2]);
+    let tent = straight(&[(u, 0.0), (u + h, h), (u + 2.0 * h, 0.0)], [Open::Rim; 2]);
+    assert!(!point_of_run(&tent, &run, 1e-5));
+    let fs = Surface::Plane(Plane::new(Frame::WORLD));
+    let fe = Extent2d::from_bounds(-2.0, 0.5 * h, 2.0, 2.0).unwrap();
+    for nside in [0, 1] {
+        let o = Out {
+            nside,
+            ..out(&ns, &ne, &fs, &fe)
+        };
+        let kept = runs(
+            &o,
+            &tent,
+            None,
+            &mut Vec::new(),
+            &mut BTreeMap::new(),
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap();
+        let [part] = &kept[..] else {
+            panic!("{nside}: {} runs", kept.len());
+        };
+        assert!(
+            part.0.iter().any(|v| v.p.y.to_bits() == h.to_bits()),
+            "{nside}"
+        );
+    }
+    // Its first end alone, the same bits over, is a point of the run.
+    let point = straight(&[(u, 0.0), (u, 0.0)], [Open::Rim; 2]);
+    assert!(point_of_run(&point, &run, 1e-5));
+}
+
+/// A point chain left to a rim run that no branch holds (row PF7189): a touch where the field
+/// side holds its place, or its edge is within the chain's reach of it; nothing where the chain
+/// is proved past the edge; refused where the place is on the face and off the surface.
+#[test]
+fn a_point_no_branch_holds_stands_or_is_proved_off_the_face() {
+    // the plane y = 0, its uv along x and z
+    let up = Frame::new(
+        Point3::ORIGIN,
+        Vec3::new(0.0, -1.0, 0.0),
+        Vec3::new(1.0, 0.0, 0.0),
+    );
+    let ns = Surface::Plane(Plane::new(up.unwrap()));
+    let ne = Extent2d::from_bounds(-2.0, 0.0, 2.0, 2.0).unwrap();
+    let fs = Surface::Plane(Plane::new(Frame::WORLD));
+    let at = |from: f64, z: f64, reach: f64, nside: usize| {
+        let fe = Extent2d::from_bounds(-2.0, from, 2.0, 2.0).unwrap();
+        let o = Out {
+            nside,
+            ..out(&ns, &ne, &fs, &fe)
+        };
+        let mut traced = super::Traced::default();
+        stand_again(
+            &o,
+            &mut traced,
+            &[],
+            &[(Point2::new(1.0, z), reach)],
+            &[],
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .map(|()| traced.touches)
+    };
+    for nside in [0, 1] {
+        for (from, reach) in [(-1.0, 0.0), (0.0, 0.0), (5e-7, 1e-6)] {
+            let found = at(from, 0.0, reach, nside).unwrap();
+            let [t] = &found[..] else {
+                panic!("{from:e} {nside}: {found:?}");
+            };
+            assert!((t.point - Point3::new(1.0, 0.0, 0.0)).length() <= 1e-12);
+            assert_eq!(t.uv[nside], Point2::new(1.0, 0.0), "{from:e} {nside}");
+        }
+        for (from, reach) in [(5e-7, 1e-9), (2e-5, 1e-6)] {
+            let found = at(from, 0.0, reach, nside).unwrap();
+            assert!(found.is_empty(), "{from:e} {nside}: {found:?}");
+        }
+        assert!(matches!(
+            at(-1.0, 2e-5, 1e-6, nside),
+            Err(SsiError::Unresolved { .. })
+        ));
+    }
 }

@@ -768,6 +768,37 @@ point cyl_chamfer_prove_nurbs
   pin {"area":5665.54895076124,"edges":16,"faces":8,"outcome":"valid","rank":4,"vertices":11,"volume":25105.25910642154}
   expect truth 25105.411001 tol 0.0001 bug pin-groove-rim-chamfer-short-of-option-f
 
+point torus_narrow_chamfer
+  note Torus, a narrow groove, both rims chamfered 0.1: option F truth (tests/data/chamfer_wrap's integral, spread 2e-9) 69074.387759. The rail touches the torus at its knots; a trace that reads its corner knots as crossed once refuses it (`Unresolved`).
+  row PF7189
+  mode sample
+  param blend chamfer
+  param cut groove
+  param half 10.0
+  param host torus
+  param nurbs off
+  param rims both
+  param s 0.1
+  param tilt 0.0
+  param zA 7.0
+  pin {"area":13864.870960236642,"edges":9,"faces":5,"outcome":"valid","rank":4,"vertices":5,"volume":69074.38113187243}
+  expect truth 69074.387759 tol 0.000138 bug pin-groove-rim-chamfer-short-of-option-f
+
+point torus_narrow_chamfer_nurbs
+  note NURBS twin of torus_narrow_chamfer: Torus, a narrow groove, both rims chamfered 0.1: option F truth (tests/data/chamfer_wrap's integral) 69074.387759. The pin removes 0.0066 more.
+  mode sample
+  param blend chamfer
+  param cut groove
+  param half 10.0
+  param host torus
+  param nurbs on
+  param rims both
+  param s 0.1
+  param tilt 0.0
+  param zA 7.0
+  pin {"area":13864.870960236643,"edges":9,"faces":5,"outcome":"valid","rank":4,"vertices":5,"volume":69074.38113187243}
+  expect truth 69074.387759 tol 0.0001 bug pin-groove-rim-chamfer-short-of-option-f
+
 point torus_chamfer
   note Torus, both rims chamfered 0.3: option F truth (zzME, tests/data/chamfer_wrap; t2 zzQK) 69059.89578 (1e-5). scx: F (groove_tip::host); tol 4 pi 10 s 1e-5 / cos(half) + 1e-5 (rails in the zone).
   row PF6268

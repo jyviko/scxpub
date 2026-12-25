@@ -1376,9 +1376,12 @@ enum Along {
     Edge(RimSpan),
     /// Along two edges meeting at a corner of the cell.
     Corner([RimSpan; 2]),
-    /// Along one edge, whose quotient off it is strictly signed on the edge itself, with the
-    /// strip it bounds there within the bar, but not signed over the whole square (another
-    /// zero lies across it): the quarters by the edge settle it as a [`RimSpan`] (row PF1861).
+    /// Along one edge, whose quotient off it is strictly signed on the edge itself, but which
+    /// is no span whole: another zero lies across the square (row PF1861), or the field strays
+    /// from the edge by more than the bar between its zeros there (row PF7189). The quarters
+    /// by the edge settle it: each a [`RimSpan`], or signed, or crossed once
+    /// ([`Cell::rim_settles`]). Also an edge zero at both its ends alone, which the grid's
+    /// signs cannot read until it is split.
     Settles,
     /// Along one edge, whose quotient off it crosses zero on the edge only at simple zeros
     /// more than the tolerance apart ([`crossed`]): at each, a zero leaves the rim into the
@@ -1760,6 +1763,7 @@ impl<R: Rules> Cell<'_, R> {
                 // determinant `-h_t^2`), not a junction, and splitting toward a node at
                 // every point of the edge doubles the squares per level: refused here.
                 if let Err(k) = along
+                    && Self::zero_on_edge(q, k)
                     && self.strip_floor(q, k).is_some_and(|f| f > 0.125 * self.tol)
                 {
                     return Err(self.stall(StallWhy::AlongRim, q, bbox));
@@ -1969,8 +1973,30 @@ impl<R: Rules> Cell<'_, R> {
                     strict_sign(&g.deriv_u()).is_some()
                 }
         };
+        // Whether the field, monotone along the edge, is within its rounding from one end of it
+        // on past the window a crossing is taken at that end in ([`Self::crossings`]): where on
+        // that stretch the zero lies is not known to the window, so it is no one crossing there
+        // (row PF7189: a rail that touches the other surface at a knot, a rounding under it,
+        // was one such point in each square by the knot and no run, where its twins at the
+        // other knots were spans). A rail that crosses the surface at a knot is past the
+        // rounding within the window, and is read as crossed there. Only for a rail on the
+        // surface at both its knots ([`Self::knotted`]): one that comes onto it at one end alone
+        // is the graph a hair beside the edge, and a span here would end apart from it.
+        let at_end = |g: &Bounded, k: usize| {
+            let c = g.f.coefficients();
+            let (Some(&a), Some(&b), Some(l)) = (c.first(), c.last(), length(k)) else {
+                return false;
+            };
+            let w = if l > 0.0 {
+                (0.25 * self.tol / l).min(0.125)
+            } else {
+                0.125
+            };
+            let zero = |x: f64| x.abs() <= 4.0 * g.err;
+            zero(a) && zero(eval1(c, w)) || zero(b) && zero(eval1(c, 1.0 - w))
+        };
         // Whether the field runs along the rim edge `k` (on the rim, within the margin, not
-        // monotone), with the edge's restriction.
+        // monotone but for a zero at an end), with the edge's restriction.
         let along = |k: usize| -> Option<Bounded> {
             if !(self.rim.get(k).copied().unwrap_or(false) && on.get(k).copied().unwrap_or(false)) {
                 return None;
@@ -1980,7 +2006,20 @@ impl<R: Rules> Cell<'_, R> {
                 Some(wk) => edge(wk, k).is_some_and(|wk| self.rules.rim_within(&g, Some(&wk))),
                 None => self.rules.rim_within(&g, None),
             };
-            (!monotone(&g, k) && within).then_some(g)
+            (within && (!monotone(&g, k) || self.knotted(k) && at_end(&g, k))).then_some(g)
+        };
+        // An edge zero at both its ends, to the rounding, and past the margin between them (row
+        // PF7189: a rail on the other surface at its knots, off it between). The rail is by the
+        // other surface near each end, a run or a contact there, and no sign of the whole edge
+        // shows it. The parts by the ends do.
+        let blind = |k: usize| {
+            self.rim.get(k).copied().unwrap_or(false)
+                && on.get(k).copied().unwrap_or(false)
+                && edge(&q.g, k).is_some_and(|g| {
+                    let c = g.f.coefficients();
+                    let zero = |x: Option<&f64>| x.is_some_and(|x| x.abs() <= g.err);
+                    zero(c.first()) && zero(c.last()) && c.iter().any(|x| x.abs() > g.err)
+                })
         };
         // Whether the field is zero to its rounding along the cell's whole rim edge `k`
         // ([`Rules::rim_zero`]). A side has one reading: proved a run square by square, it
@@ -2008,6 +2047,9 @@ impl<R: Rules> Cell<'_, R> {
                         ..span
                     })));
                 }
+                if R::RIM && blind(k) {
+                    return Some(Ok(Along::Settles));
+                }
                 continue;
             };
             if R::RIM {
@@ -2024,7 +2066,17 @@ impl<R: Rules> Cell<'_, R> {
                 {
                     return Some(Ok(Along::Corner(spans)));
                 }
+                // Monotone, its zero at an end: split to a span by that end, where one is there.
+                if monotone(&g, k) {
+                    if self.rim_settles(q, k) {
+                        return Some(Ok(Along::Settles));
+                    }
+                    continue;
+                }
                 if length(k).is_some_and(|l| crossed(&g, l, self.tol)) {
+                    if blind(k) {
+                        return Some(Ok(Along::Settles));
+                    }
                     continue;
                 }
                 if self.rim_settles(q, k) {
@@ -2072,20 +2124,55 @@ impl<R: Rules> Cell<'_, R> {
         Some([span(k, [t0, t1]), span(k2, [s0, s1])])
     }
 
-    /// Whether the zeros of `q` run along its rim edge `k` with the field leaving the edge at a
-    /// signed rate all along it, so that a split settles them as a span: the quotient off the
-    /// edge ([`quotient`]) restricted to the edge is strictly signed past its rounding, and the
-    /// strip it bounds there, `(max |g0| + err) / min |h on the edge|` times the side in space,
-    /// is within [`rim_span`](Self::rim_span)'s bar, although the quotient is not signed over
-    /// the whole square. That strip does not shrink as the square is halved (the quotient
-    /// shrinks with the side), so a strip wider than the bar is refused here, not split toward
-    /// (a small joint whose walls meet at a small angle along the rim). Row PF1861: a hole's
-    /// wall through an extruded spline's seam meets the spline wall along the seam (the rim)
-    /// and again about 0.038 away across the piece, so the quotient over the whole piece holds
-    /// that second zero.
+    /// Whether the zeros of `q` by its rim edge `k` are told apart by splitting, the field
+    /// leaving the edge at a signed rate all along it: the quotient off the edge
+    /// ([`quotient`]) restricted to the edge is strictly signed past its rounding, and that
+    /// rounding alone bounds a strip within [`rim_span`](Self::rim_span)'s bar
+    /// ([`strip_floor`](Self::strip_floor)), where the cell's edge is on the other surface at
+    /// both its knots ([`knotted`](Self::knotted)). Beside the edge the zeros are then the graph
+    /// `d = -g0 / h` over it, and each part of the edge, once short enough, is one of three:
+    /// `|g0 / h|` within the bar, a span; `g0` signed, the graph off the edge or no zero; or
+    /// `g0` strictly monotone through its zero, where the graph crosses the edge. The rounding's
+    /// strip does not shrink as the square is halved (the quotient shrinks with the side), so
+    /// one wider than the bar is refused here, not split toward (a small joint whose walls
+    /// meet at a small angle along the rim).
+    ///
+    /// Row PF1861: a hole's wall through an extruded spline's seam meets the spline wall along
+    /// the seam (the rim) and again about 0.038 away across the piece, so the quotient over the
+    /// whole piece holds that second zero. Row PF7189: a bevel's rail lies on a torus at its
+    /// knots, to second order, and up to 6.4e-6 off it between them; the strip of the whole
+    /// edge is 8e-6 against a bar of 1.25e-6, and the parts by the knots are spans, the rest
+    /// the graph. An edge that is not on the other surface at both knots settles only where its
+    /// whole strip is within the bar: a rail that merely passes the surface at a small angle, or
+    /// that starts on it and leaves the extent, is not the pair's shared edge.
+    // perf: PF7189, such an edge is split where it was refused at once; a piece that is
+    // refused in the end costs those squares more.
     fn rim_settles(&self, q: &Square, k: usize) -> bool {
-        self.edge_strip(q, k)
-            .is_some_and(|strip| !strip.is_nan() && strip <= 0.125 * self.tol)
+        let Some(strip) = self.edge_strip(q, k) else {
+            return false;
+        };
+        let strip = if self.knotted(k) {
+            self.strip_floor(q, k)
+        } else {
+            Some(strip)
+        };
+        strip.is_some_and(|strip| strip <= 0.125 * self.tol)
+    }
+
+    /// Whether the cell's edge `k` is on the other surface, to a few roundings, at both its
+    /// ends: the rail of a fitted net, which its fit holds on the surface at its knots and
+    /// which may stray between them (row PF7189). The zeros by it are then the rail itself by
+    /// each knot and a graph beside it between, and the parts of the edge tell them apart.
+    fn knotted(&self, k: usize) -> bool {
+        let (du, dv) = self.g.f.degrees();
+        let c = match k {
+            0 => row(&self.g.f, 0),
+            1 => row(&self.g.f, du),
+            2 => column(&self.g.f, 0),
+            _ => column(&self.g.f, dv),
+        };
+        let zero = |x: Option<&f64>| x.is_some_and(|x| x.abs() <= 4.0 * self.g.err);
+        zero(c.first()) && zero(c.last())
     }
 
     /// Whether the zeros of `q` along its rim edge `k` (of `length` in space at most) leave
@@ -2105,18 +2192,14 @@ impl<R: Rules> Cell<'_, R> {
     }
 
     /// The least strip any square split from `q` may bound along its rim edge `k`
-    /// ([`rim_span`](Self::rim_span), [`rim_settles`](Self::rim_settles)), where the field is
-    /// zero along the edge to its rounding: that rounding over the largest of the quotient's
-    /// coefficients on the edge (and its rounding), times the side in space. A split square's quotient
+    /// ([`rim_span`](Self::rim_span), [`rim_settles`](Self::rim_settles)): the field's rounding
+    /// over the largest of the quotient's coefficients on the edge (and its rounding), times
+    /// the side in space. A split square's quotient
     /// coefficients on its piece of the edge are convex combinations of these (de Casteljau),
     /// scaled with its side as its strip's side factor is, and its rounding is no smaller;
-    /// so its strip is no smaller either. `None` where the field is not zero along the edge to its
-    /// rounding (a split may still shrink the strip), or at degree 0.
+    /// so its strip is no smaller either. `None` at degree 0.
     fn strip_floor(&self, q: &Square, k: usize) -> Option<f64> {
-        let (first, h) = quotient(&q.g, k)?;
-        if first.iter().any(|x| x.abs() > q.g.err) {
-            return None;
-        }
+        let (_, h) = quotient(&q.g, k)?;
         // The split squares' coefficients are within the quotient's rounding of those
         // convex combinations.
         let most = row(&h.f, 0).iter().fold(0.0_f64, |a, x| a.max(x.abs())) + h.err;
@@ -2134,7 +2217,12 @@ impl<R: Rules> Cell<'_, R> {
         Some(strip.lo)
     }
 
-    /// The strip [`rim_settles`](Self::rim_settles) reads: `None` where the quotient is not
+    /// Whether the field is zero along the rim edge `k` of `q` to its rounding.
+    fn zero_on_edge(q: &Square, k: usize) -> bool {
+        quotient(&q.g, k).is_some_and(|(first, _)| first.iter().all(|x| x.abs() <= q.g.err))
+    }
+
+    /// The strip the quotient on the rim edge `k` alone bounds there: `None` where it is not
     /// signed on the edge.
     fn edge_strip(&self, q: &Square, k: usize) -> Option<f64> {
         let (first, h) = quotient(&q.g, k)?;
@@ -2202,22 +2290,13 @@ impl<R: Rules> Cell<'_, R> {
     /// root is taken at its end within is a quarter of the tolerance; an eighth keeps
     /// every zero on the square's other edges inside it.
     fn rim_span(&self, q: &Square, k: usize) -> Option<RimSpan> {
-        let (first, h) = quotient(&q.g, k)?;
-        let sign = strict_sign(&h)?;
-        let r = range(&h);
-        let least = if sign > 0 { r.lo } else { -r.hi };
-        let g0 = first.iter().fold(0.0_f64, |a, x| a.max(x.abs()));
         let side = q.side() as f64 / SCALE;
         let (jac, len) = if k < 2 {
             (self.j.first().copied()?, self.uv.x_length())
         } else {
             (self.j.get(1).copied()?, self.uv.y_length())
         };
-        let strip = (((Ivl::from(g0) + Ivl::from(q.g.err)) / Ivl::from(least))
-            * Ivl::from(side)
-            * Ivl::from(len)
-            * Ivl::from(jac))
-        .hi;
+        let (strip, sign) = strip_off(&q.g, k, Ivl::from(side) * Ivl::from(len) * Ivl::from(jac))?;
         if strip.is_nan() || strip > 0.125 * self.tol {
             return None;
         }
@@ -2299,6 +2378,19 @@ pub(super) fn crossing_past(
     let ends =
         Ivl::from(d) * (Ivl::from(least) - Ivl::from(0.5) * bent) - Ivl::from(a) - Ivl::from(off);
     (signed && ends.lo > 0.0).then_some(d)
+}
+
+/// The strip along the edge `k` of the unit square that holds every zero of `g` in it, where
+/// the quotient off the edge is strictly signed, and that sign ([`Cell::rim_span`]'s proof);
+/// `across` is the square's side across the edge in space, an upper bound.
+pub(super) fn strip_off(g: &Bounded, k: usize, across: Ivl) -> Option<(f64, i8)> {
+    let (first, h) = quotient(g, k)?;
+    let sign = strict_sign(&h)?;
+    let r = range(&h);
+    let least = if sign > 0 { r.lo } else { -r.hi };
+    let g0 = first.iter().fold(0.0_f64, |a, x| a.max(x.abs()));
+    let strip = (((Ivl::from(g0) + Ivl::from(g.err)) / Ivl::from(least)) * across).hi;
+    Some((strip, sign))
 }
 
 /// Whether the zero set only crosses the rim edge `g` (one variable, its Bernstein
@@ -4950,7 +5042,7 @@ pub(super) struct Chain {
 }
 
 /// Whether two points are the same bits.
-fn same_bits(p: Point2, q: Point2) -> bool {
+pub(super) fn same_bits(p: Point2, q: Point2) -> bool {
     p.x.to_bits() == q.x.to_bits() && p.y.to_bits() == q.y.to_bits()
 }
 
