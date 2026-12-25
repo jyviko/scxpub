@@ -9,7 +9,12 @@
 //! The post stands square on its plate, so the fill is a ring sector at every distance `q` from the
 //! post's axis, `q` in `[r, r + d]`, and only how far it turns past the front's ends differs.
 
-#![allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::panic)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::indexing_slicing,
+    clippy::panic,
+    clippy::float_cmp
+)]
 
 use scx_blend::{BlendAsk, Chamfer, InsertError, Size, blend};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
@@ -163,7 +168,8 @@ fn added(kind: Kind, Foot(arc, r, d, sides): Foot) -> Result<f64, InsertError> {
 
 /// The fill: over the front's sweep, less at each end `x` degrees off its tangent what the side's
 /// plane, carried out, takes. That plane is at `r cos x` from the axis, so at distance `q` it stands
-/// `acos(r cos x / q) - x` inside the front's end. A side within 10 degrees is a square end.
+/// `acos(r cos x / q) - x` inside the front's end. A side within 10 degrees is a square end,
+/// and one along the tangent is a wall the blend runs on to, `acos(r / q)` past the end.
 fn fill(kind: Kind, Foot(arc, r, d, sides): Foot) -> f64 {
     let n = 20_000;
     (0..n)
@@ -180,7 +186,13 @@ fn fill(kind: Kind, Foot(arc, r, d, sides): Foot) -> f64 {
                 .iter()
                 .map(|&x| {
                     let turn = fmath::acos(r * fmath::cos(x.to_radians()) / q);
-                    if x > 10.0 { turn - x.to_radians() } else { 0.0 }
+                    if x > 10.0 {
+                        turn - x.to_radians()
+                    } else if x == 0.0 {
+                        -turn
+                    } else {
+                        0.0
+                    }
                 })
                 .sum();
             height * q * (arc.to_radians() - lost).max(0.0) * 2.0 * d * u
@@ -233,5 +245,20 @@ fn a_square_end_is_not_taken_half_a_turn_round() {
                 is_the_fill(kind, Foot(arc, r, d, [8.0, side]));
             }
         }
+    }
+}
+
+/// A side square to the front runs at its axis. The plate's face under the blend was read as going
+/// on round to that side's far crossing, half a turn on, by the last bits of the radius: the far
+/// parts of the outline then stood in the blend's way. The other side runs on from the front.
+#[test]
+fn a_side_square_to_the_front_leaves_the_plate_free_round_it() {
+    for (arc, r, d) in [
+        (200.0, 0.5, 0.1),
+        (182.0, 0.15, 0.1),
+        (182.0, 0.5, 0.4),
+        (182.0, 0.5, 1.0),
+    ] {
+        is_the_fill(Kind::Chamfer, Foot(arc, r, d, [0.0, 90.0]));
     }
 }
