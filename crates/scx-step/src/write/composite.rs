@@ -34,7 +34,7 @@ use super::{r, refs, s};
 use crate::composite::shape::CARRIERS;
 use crate::composite::tally::{Entry, Tally, tally};
 use crate::composite::validation::{NAME, Quantity, surface_rank};
-use crate::composite::{Basis, Outline, PlyKind, ShapeKind, TableKind};
+use crate::composite::{Basis, Outline, PlyKind, ShapeKind, TableKind, no_material};
 
 /// The practice's identification, for `FILE_DESCRIPTION` (its section 2).
 pub(super) const PRACTICE: &str = "CAx-IF Rec.Pracs.---Composite Materials---4.4---2025-12-03";
@@ -45,6 +45,10 @@ const FIRST: Ap242Edition = Ap242Edition::Fourth;
 
 /// The layers of the parts of one file. Its lists name one another by index, so that tables can
 /// share plies, and plies a material or a basis.
+///
+/// [`crate::composite::read`] gives every text without the blanks round it, and the id of a
+/// material with no name as its name. It follows up to [`MAX_LINKS`](crate::composite::MAX_LINKS)
+/// layers over all tables: a file with more is written, and its last tables are not read.
 #[derive(Clone, Debug, Default)]
 pub struct Composite<'a> {
     /// The stock materials.
@@ -604,8 +608,11 @@ impl<'a, 'c> Sift<'a, 'c> {
             return Err(CompositeCause::Misplaced { ply });
         }
         if let Some(m) = p.material {
-            let m = c.materials.get(m).ok_or_else(|| missing.clone())?;
-            size(m.density, f64::MIN_POSITIVE)?;
+            let of = c.materials.get(m).ok_or_else(|| missing.clone())?;
+            size(of.density, f64::MIN_POSITIVE)?;
+            if no_material(of.category) {
+                return Err(CompositeCause::Category { material: m });
+            }
         }
         if let Some(a) = p.angle {
             size(Some(a.radians), f64::MIN)?;
@@ -679,8 +686,12 @@ impl<'a, 'c> Sift<'a, 'c> {
                 return Err(CompositeCause::NotANumber { value: 0.0 });
             }
         }
-        if let Some((surface, _)) = &t.base
-            && !reads(|w| p42::surface(w, surface), |r, id| r.surface(id).is_ok())
+        if let Some((surface, side)) = &t.base
+            && !(reads(|w| p42::surface(w, surface), |r, id| r.surface(id).is_ok())
+                && reads(
+                    |w| p42::direction(w, *side),
+                    |r, id| r.direction(id).is_ok(),
+                ))
         {
             return Err(CompositeCause::Base { table });
         }
@@ -976,6 +987,8 @@ struct Writing<'a, 'w> {
     turned: BTreeSet<u64>,
     /// The products of each category, in the order first met.
     categories: Vec<(String, Vec<u64>)>,
+    /// Where each is in that list.
+    category: BTreeMap<String, usize>,
 }
 
 type Exchanged<T> = Result<T, P21Error>;
@@ -997,6 +1010,7 @@ pub(super) fn write(
         usages: 0,
         turned: BTreeSet::new(),
         categories: Vec::new(),
+        category: BTreeMap::new(),
     };
     let mut materials = Vec::with_capacity(c.materials.len());
     for m in &c.materials {
@@ -1055,9 +1069,13 @@ impl Writing<'_, '_> {
     }
 
     fn categorised(&mut self, product: u64, category: &str) {
-        match self.categories.iter_mut().find(|(n, _)| n == category) {
-            Some((_, products)) => products.push(product),
-            None => self.categories.push((category.to_owned(), vec![product])),
+        let known = self.category.get(category);
+        if let Some((_, products)) = known.and_then(|&at| self.categories.get_mut(at)) {
+            products.push(product);
+        } else {
+            let at = self.categories.len();
+            self.category.insert(category.to_owned(), at);
+            self.categories.push((category.to_owned(), vec![product]));
         }
     }
 

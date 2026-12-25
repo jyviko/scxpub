@@ -26,7 +26,7 @@ use scx_step::{ReadOptions, build_body, import};
 use super::file::{FOUR, File, Layer, plate};
 
 /// A sheet of 200 × 100 mm at height `z`.
-fn sheet(z: f64) -> Brep {
+pub(super) fn sheet(z: f64) -> Brep {
     let mut f = File::new();
     let model = f.sheet([200.0, 100.0], z);
     let (_, d) = f.product("sheet", "part");
@@ -52,13 +52,13 @@ fn block() -> Brep {
     made.unwrap().body
 }
 
-const UP: Placement = Placement {
+pub(super) const UP: Placement = Placement {
     origin: [0.0; 3],
     axis: Some([0.0, 0.0, 1.0]),
     ref_direction: Some([1.0, 0.0, 0.0]),
 };
 
-fn laid(b: &Brep) -> PlyShape<'_> {
+pub(super) fn laid(b: &Brep) -> PlyShape<'_> {
     PlyShape {
         kind: ShapeKind::Laid,
         manufacturing: false,
@@ -68,7 +68,7 @@ fn laid(b: &Brep) -> PlyShape<'_> {
 }
 
 /// The four plies of the issue, each on its own sheet, for part 0.
-fn four(sheets: &[Brep]) -> Composite<'_> {
+pub(super) fn four(sheets: &[Brep]) -> Composite<'_> {
     let angles = [(0.0_f64, "0"), (45.0, "45"), (-45.0, "-45"), (90.0, "90")];
     let names = ["P1", "P2", "P3", "P4"];
     let plies = sheets
@@ -117,17 +117,17 @@ fn four(sheets: &[Brep]) -> Composite<'_> {
     }
 }
 
-fn sheets() -> Vec<Brep> {
+pub(super) fn sheets() -> Vec<Brep> {
     (0..4).map(|i| sheet(0.125 * f64::from(i))).collect()
 }
 
 /// Whatever does not write refuses the file: these tests are to see all of it written.
-fn strict() -> WriteOptions {
+pub(super) fn strict() -> WriteOptions {
     WriteOptions::default().refusing_unwritable()
 }
 
 /// One part, `plate`, with the body `b`.
-fn parts(b: &Brep) -> Vec<Part<'_>> {
+pub(super) fn parts(b: &Brep) -> Vec<Part<'_>> {
     vec![Part {
         name: "plate",
         bodies: vec![Body::new("plate", b)],
@@ -135,7 +135,7 @@ fn parts(b: &Brep) -> Vec<Part<'_>> {
     }]
 }
 
-fn written(
+pub(super) fn written(
     parts: &[Part<'_>],
     c: &Composite<'_>,
     opts: &WriteOptions,
@@ -154,12 +154,12 @@ fn cause(c: &Composite<'_>) -> CompositeCause {
     }
 }
 
-fn near(a: f64, b: f64) -> bool {
+pub(super) fn near(a: f64, b: f64) -> bool {
     (a - b).abs() <= 1e-9 * b.abs().max(1.0)
 }
 
 /// Every value the file states of its layers is what is read of them.
-fn all_match(ex: &Exchange, c: &Composites) -> usize {
+pub(super) fn all_match(ex: &Exchange, c: &Composites) -> usize {
     let doc = Document::default();
     let measured = areas(
         ex,

@@ -355,6 +355,11 @@ pub enum CompositeCause {
     /// A ply, material or rosette that no table has: in the file a ply would be taken for a
     /// part.
     Unused,
+    /// A material of the category `part` or `ply`, which a reader takes for no material's.
+    Category {
+        /// The material.
+        material: usize,
+    },
     /// A thickness, share, density or angle that is not finite or below 0 (an angle may be).
     NotANumber {
         /// The value.
@@ -426,6 +431,7 @@ impl CompositeCause {
             Self::Repeated { .. } => "step_composite_repeated",
             Self::LaminateLeftOut { .. } => "step_composite_laminate_left_out",
             Self::Unused => "step_composite_unused",
+            Self::Category { .. } => "step_composite_category",
             Self::NotANumber { .. } => "step_composite_not_a_number",
             Self::Basis { .. } => "step_composite_basis",
             Self::Tables { .. } => "step_composite_tables",
@@ -456,6 +462,9 @@ impl fmt::Display for CompositeCause {
             ),
             Self::Repeated { ply } => write!(f, "ply {ply} comes twice in one chain"),
             Self::Unused => f.write_str("no table has it"),
+            Self::Category { material } => {
+                write!(f, "material {material} has the category of a part or ply")
+            }
             Self::NotANumber { value } => write!(f, "{value} is not a number it can have"),
             Self::Basis { rosette } => write!(f, "rosette {rosette} has no direction to write"),
             Self::Tables { ply } => write!(f, "the part of laminate {ply} has several tables"),
@@ -771,6 +780,7 @@ impl scx_brep::Located for CompositeCause {
             | Self::Repeated { .. }
             | Self::LaminateLeftOut { .. }
             | Self::Unused
+            | Self::Category { .. }
             | Self::NotANumber { .. }
             | Self::Basis { .. }
             | Self::Tables { .. }
