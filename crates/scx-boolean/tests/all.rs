@@ -190,6 +190,7 @@ mod seam_vertex_ball;
 mod section;
 mod section_regions;
 mod shared_corner;
+mod shared_wall;
 mod sheet_operands;
 mod shelf_beside_rod;
 mod shifted_corner;

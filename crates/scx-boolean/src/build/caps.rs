@@ -21,9 +21,10 @@
 //! the result's own material, thinner than the resolution: gone, the walls (as before) and
 //! the caps with them, recorded as the walls' film.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
-use scx_brep::{EdgeId, FaceId};
+use scx_brep::{EdgeId, FaceId, VertexId};
+use scx_num::frame::Sense;
 
 use crate::classify::{Class, Classes};
 use crate::faceface::FaceFace;
@@ -172,6 +173,73 @@ pub(crate) fn parted_copies(m: &Imprint, cls: &Classes, ff: &FaceFace, zone: f64
         });
     }
     out
+}
+
+/// Each piece of a coincident wall of which `b`'s copy stands in the common part (row `PF8764`):
+/// `b`'s piece, `a`'s, and `a`'s face. The wall ends at a corner where another flat wall of `b`
+/// leaves it at a shallow angle ([`crate::points::SharedWall`]), and in the common part the two meet
+/// there: `b`'s copy meets the other wall at the corner's edge, where `a`'s, a gap within the
+/// coincidence off it, crosses it that gap over the sine of the angle away (`5.1e-5` for `8e-6` at 9
+/// degrees), past what the edge records. A piece that also has a corner of `a`'s keeps `a`'s copy, as
+/// any coincident pair does. In a difference or a union the shared wall and the wall leaving it
+/// do not both bound the result there.
+///
+/// The two pieces are those of the two walls the corner was read by that have its vertex on their
+/// boundary and are bounded alike: the same edges, each used as often and the same way round (all
+/// the other way where the two surfaces face apart). Two copies of one plane so bounded are one
+/// region. A piece with none, or more than one, such twin is left as it was.
+// perf: nothing where no touch was read by a shared wall; else the walls' pieces per corner.
+pub(crate) fn corner_copies(m: &Imprint, ff: &FaceFace) -> Vec<(FaceId, FaceId, FaceId)> {
+    // a piece's boundary, turned round where `flip`
+    let bounds = |f: FaceId, flip: bool| -> Vec<(EdgeId, bool)> {
+        let mut uses: Vec<(EdgeId, bool)> = m.draft.face(f).map_or_default(|x| {
+            x.uses()
+                .map(|u| {
+                    (
+                        u.record().edge,
+                        (u.record().sense == Sense::Forward) != flip,
+                    )
+                })
+                .collect()
+        });
+        uses.sort_unstable();
+        uses
+    };
+    let has = |f: FaceId, v: VertexId| {
+        m.draft.face(f).is_some_and(|x| {
+            x.uses()
+                .filter_map(|u| m.draft.edge(u.record().edge))
+                .any(|e| e.ends().contains(&v))
+        })
+    };
+    let twins = |pa: FaceId, pb: FaceId| {
+        let (to, back) = (bounds(pa, false), bounds(pa, true));
+        let b = bounds(pb, false);
+        !b.is_empty() && (b == to || b == back)
+    };
+    let mut found: BTreeMap<(FaceId, FaceId, FaceId), BTreeSet<Side>> = BTreeMap::new();
+    for (shared, at) in &ff.shared_corners {
+        let Some(&v) = m.points.get(*at) else {
+            continue;
+        };
+        let [fa, fb] = shared.walls;
+        let of = |side: Side, f: FaceId| -> Vec<FaceId> {
+            let pieces = m.pieces.get(&(side, f)).into_iter().flatten().copied();
+            pieces.filter(|&p| has(p, v)).collect()
+        };
+        let (of_a, of_b) = (of(Side::A, fa), of(Side::B, fb));
+        for &pa in &of_a {
+            let mut alike = of_b.iter().copied().filter(|&pb| twins(pa, pb));
+            if let (Some(pb), None) = (alike.next(), alike.next()) {
+                found.entry((pb, pa, fa)).or_default().insert(shared.corner);
+            }
+        }
+    }
+    found
+        .into_iter()
+        .filter(|(_, sides)| !sides.contains(&Side::A))
+        .map(|(one, _)| one)
+        .collect()
 }
 
 impl Copies {

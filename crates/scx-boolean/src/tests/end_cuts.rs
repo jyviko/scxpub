@@ -152,6 +152,7 @@ fn a_closed_edges_two_ends_are_two_removals() {
                         &touched,
                         &crate::given::Given::NONE,
                         &contacts,
+                        &[],
                         &held,
                         c,
                         &mut budget,
@@ -192,6 +193,7 @@ fn an_ends_crossings_are_ordered_along_the_edge() {
         faces: vec![FaceId::from_raw(1)],
         at: round(t),
         removes,
+        corner: None,
     };
     let (start, end) = (EdgeEnd::Start, EdgeEnd::End);
     assert!(round(5.0).distance(round(0.0)) < round(3.0).distance(round(0.0)));

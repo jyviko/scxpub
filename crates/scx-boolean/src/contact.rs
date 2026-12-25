@@ -1465,6 +1465,7 @@ pub(crate) fn interferences(
                 &touched,
                 given,
                 &found.contacts,
+                &found.spans,
                 &held,
                 c,
                 budget,
