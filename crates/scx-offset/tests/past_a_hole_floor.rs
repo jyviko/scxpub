@@ -498,6 +498,68 @@ fn a_boss_sunk_into_its_plate_past_a_void() {
     builds(&round, &[level(&round, 40.)], -25., 32000. - pocket);
 }
 
+/// Two bosses sunk in one plain move leave a pocket each: neither comes to the other's foot. Where
+/// another face of the move comes down round the foot, a boss is refused, as what has no foot in one
+/// plate is.
+#[test]
+fn two_bosses_sunk_at_once_leave_two_pockets() {
+    let plate = block([0.; 3], [40., 40., 20.]);
+    let boss = joined(
+        &plate,
+        &block([15., 15., 20.], [10., 10., 20.]),
+        BooleanOp::Union,
+    );
+    let first = less(&boss, &[ball([20., 20., 30.], 3.)]);
+    let go = |b: &Brep, picks: &[FaceId], proofs: Proofs| {
+        run(proofs, |cx| {
+            let to = Motion::Translate(Vec3::Z * -25.);
+            let made = move_faces(b, picks, to, cx)?;
+            Ok::<_, LocalError>(clean_volume(&made.body, cx))
+        })
+    };
+    let two = joined(
+        &first,
+        &block([30., 30., 20.], [6., 6., 20.1]),
+        BooleanOp::Union,
+    );
+    let tops = [level(&two, 40.), level(&two, 40.1)];
+    // An arm on a leg behind the boss reaches round it on both sides, clear of its walls.
+    let arm = less(
+        &block([12., 11., 26.], [21., 18., 10.]),
+        &[block([11., 14., 25.], [16., 12., 12.])],
+    );
+    let leg = block([29., 18., 20.], [3., 4., 6.]);
+    let round = joined(
+        &joined(&first, &leg, BooleanOp::Union),
+        &arm,
+        BooleanOp::Union,
+    );
+    let under = [level(&round, 40.), level(&round, 26.)];
+    for proofs in [Proofs::Prove, Proofs::Sample] {
+        for turned in [false, true] {
+            let order = |mut p: [FaceId; 2]| {
+                if turned {
+                    p.reverse();
+                }
+                p
+            };
+            let got = go(&two, &order(tops), proofs).unwrap();
+            let want = 32000. - 100. * 5. - 36. * 4.9;
+            assert!((got - want).abs() < 1e-5, "{got} for {want}");
+            let got = go(&round, &order(under), proofs);
+            assert!(
+                matches!(
+                    got,
+                    Err(LocalError::Refused(LocalRefusal::Move(
+                        MoveRefusal::PassesEnd { .. }
+                    )))
+                ),
+                "{got:?}"
+            );
+        }
+    }
+}
+
 /// A step's lower face raised past the riser, a bar over the riser on the way: the step stands the
 /// other way about. The added side over the riser is no pit, so the outline of an add is not asked.
 #[test]

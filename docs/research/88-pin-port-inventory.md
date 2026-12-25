@@ -161217,7 +161217,8 @@ Not cured: the drill less the solid, two solids that meet at the point (PF8609).
   an open notch on its outer loop, or the plate under a boss, stays and the face cuts its own footprint (D129).
   `scx_local::move_faces` still refuses the shelf and the notch, `PassesEnd` (PF8482). It builds the sunk boss:
   a foot that is one hole in one face, with all the outline's walls round it and no other, is no gap
-  (`swept.rs`, `stands_in`). A boss flush with its plate's side has no such foot and is refused there.
+  (`swept.rs`, `stands_in`), while no other face of the same move comes to that foot.
+  A boss flush with its plate's side has no such foot and is refused there.
 - **A cup's rim is a face with a hole in it.** Moved in past the cavity's floor it takes the floor along:
   30 x 20 x 10 with walls 1.5, rim in by 8.6, gives 840, 1.4 thick, and from 10 on nothing is left
   and the move is refused (`NoRoom`, with how far it can go). This changes what the test `TG23` in `pin_move_pm1_5c.rs` asked for, 885.9, which kept the
@@ -161230,4 +161231,4 @@ Not cured: the drill less the solid, two solids that meet at the point (PF8609).
   lost by that, a round, a square and a stepped hole beside a void among them. Offset Face does not take it yet.
 - **Open (PF8500).** The round hole's end itself, and a plate raised past a round boss in
   `direct::move_faces`: 71607.3009 for 72000, silent. Offset Face refuses that one. A leaning round hole passed by
-  Offset Face: 56341.3226 for 56454.4200, silent, as before.
+  Offset Face is refused (PF8428's reading).
