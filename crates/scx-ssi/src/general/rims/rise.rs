@@ -203,6 +203,7 @@ fn on_rim<T>(
         out: Rims::default(),
         beside: Vec::new(),
         met: Vec::new(),
+        runs: Vec::new(),
     };
     let Some(rim) = w.rim(own, side, this, other)? else {
         return Ok(None);
@@ -980,6 +981,7 @@ mod reach_tests {
             out: Rims::default(),
             beside: Vec::new(),
             met: Vec::new(),
+            runs: Vec::new(),
         };
         // Made by hand: [`Work::rim`] gives no side whose curve is off the other patch all along.
         let (axis, at, ivl) = this.held(Side::UHigh);
@@ -1070,6 +1072,7 @@ mod reach_tests {
             out: Rims::default(),
             beside: Vec::new(),
             met: Vec::new(),
+            runs: Vec::new(),
         };
         let rim = w.rim(0, Side::VLow, &this, &other).ok().flatten().unwrap();
         ask(&mut w, &rim)
@@ -1157,6 +1160,7 @@ mod reach_tests {
             out: Rims::default(),
             beside: Vec::new(),
             met: Vec::new(),
+            runs: Vec::new(),
         };
         let rim = w.rim(0, Side::VLow, &this, &other).ok().flatten().unwrap();
         ask(&mut w, &rim)

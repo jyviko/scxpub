@@ -161573,7 +161573,7 @@ as written, or at the net's own knots, for one span's. One test each, run on the
 - Any side standing for a crossing, to half or to the whole, claims its distance from the two walls alone (`CurveBound::ToSurfaces`, `walls` empty as the
   crossing's mark, `Certificate::stretch`): at a small angle the crossing is far off it, `1.8e-4` for a foot `9e-6` off at 0.05 rad, or past the side's patch.
   It claimed `ToIntersection` before, on main too. The check scores such a branch as before; its edge is recorded `CurveOnSurfaces`.
-- For every operation: where a side follows the patch's own side, that neither ends nor cuts the range (`Work::past_run`, proved over the middle half). In the
+- For every operation: where a side follows the patch's own side, that neither ends nor cuts the range (`Work::apart`, proved over the middle half). In the
   quarter at each end a meeting is a crossing of its own unless the way from it to the middle is proved within the coincidence too;
   a span ending at a touch concedes no more than its distance from
   the walls, and its branch then claims the walls alone (`CurveBound::ToSurfaces`).
