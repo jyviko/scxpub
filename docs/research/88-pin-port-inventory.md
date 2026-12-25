@@ -167029,3 +167029,15 @@ modes, rounded 0.5 `EdgeEndOffVertex` under Prove; at -0.01 degrees the chamfer 
   0.001 degrees, where every blend is refused `NotSolid`; scx builds them.
 - Test: scx-blend `closed_traced_rim::a_mouth_whose_holes_seam_is_a_hair_beside_the_section_is_blended_as_elsewhere`, and `an_end_is_beside_only_a_seam_its_closed_rail_crosses` and `an_ordinary_cut_takes_the_vertex_within_reach` in `insert.rs`.
 - sampled: none new. retries: none. slow-downs: one crossing solve for a closed rail whose end is between the zone and the reach off the seam, refused before.
+
+## PF9323 as built (12-25): a piece on one face of the other operand is no strip with a second
+
+- A round of a bar's top rim (r 12) whose contact circle ends 0.1 inside the far side of a boss: boss 7 at 0.5 off the axis under a round of 4.6, boss 10 at 0.5 under 1.6. The boss hangs over the round by a slit up to 1.1e-3 and 3.1e-3
+  deep, and its walls carried down fill it (`keep_features`). Both were right until PF7411 and PF6749, and refused as too large since.
+- No crossing was lost: the tracer's answer for the torus and the column's wall is the same before and after both. The last union, the column under the boss, failed (`Defect(Build)`). At the slit's tip three pieces have the same edges: the
+  round's, the boss's underside and the column's end, which lies on the underside. `classify::strips` reads a bent piece within the coincidence of a plane as one place with it (since PF7411; PF6749 halves the cells, so it reads the
+  deeper tip of the second shape too). So the round's piece took the class of the column's end, stood as a boundary, and nothing closed.
+- A piece found lying on a face of the other operand is one place with that face, and with no second face of the same operand: those two bound a slit of their own. The round's piece is then placed by its exact height off the column's end
+  (`exact_side`, past the rounding, no tolerance), or as any other piece where that proves nothing. Before PF7411 it was placed by its inside point, after a looser box did not show it to lie on the end: right, and not proved.
+- Volumes against an integral of the slit: within 2e-5 for slits of 1.5e-4 and 6.2e-4 mm3, checked in full, upright, turned and as nets, in both modes.
+- Tests: scx-blend `rim_under_boss`. The tests and tables of PF7411 and PF6749 are as they were.
