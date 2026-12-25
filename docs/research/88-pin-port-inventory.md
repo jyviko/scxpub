@@ -154176,6 +154176,9 @@ sampled: none. retries: none. slow-downs: none known. pin-shape: none. splits: n
 - **Refused still.** Half 16.25 at 1.25 (truth 7208.87910), 1.25001, 1.25005 and 1.2501, by name, `TraceError::Folds`: the curve where an upright's round meets the
   torus has two stations 2.0e-5 mm apart at the joint, and the span between them bends as no part of the curve does. The planes do not fold there; the row stays open for
   it. 1.24999 and 1.2503 build, so no size there is wrong. Half 16.25 at 1.27, `BallFolds`, naming 1.0881, which builds. Past 1.2732 no ball stands (PF7132).
+- **The NURBS twin** at half 16.25 builds 1, 1.2, 1.24, 1.25 and 1.26, each within 2e-5 of the truth with 33 faces (1.25: 7208.87911), so it is the analytic
+  form's short span alone that refuses 1.25. Read by volume and face count only, not by the Full check. At 1.27, 1.28 and 1.3 both forms are refused `BallFolds`,
+  naming the same size (1.0881, 1.0916 and 1.0984).
 - The eight sizes of "PF7108 as built" keep their volumes to the last printed digit, their faces and their edges.
 - Tests: `torus_box_corner` `a_crease_near_the_largest_ball_that_stands_is_cut` and
   `a_ball_at_or_past_the_largest_that_stands_is_refused_with_a_size_that_builds`, in place of the one that held 16.5 / 0.95 refused.
