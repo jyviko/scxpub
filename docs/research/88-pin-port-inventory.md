@@ -161557,7 +161557,7 @@ as written, or at the net's own knots, for one span's. One test each, run on the
 - **Open (PF8500).** The round hole's end itself, and a plate raised past a round boss in
   `direct::move_faces`: 71607.3009 for 72000, silent. Offset Face refuses that one. A leaning round hole passed by
   Offset Face is refused (PF8428's reading).
-||||||| parent of 3d4def7d65 (PF8516: as built)
+
 ## PF8516 as built (2026-12-24): a rounded boss or hole and its own wall again
 
 - The case: a boss with its foot rounded, joined with the same boss drawn longer (or a hole with a rounded rim, cut again or plugged). The tool's wall is the very cylinder or cone the round leaves, tangent to the round along
@@ -161567,6 +161567,8 @@ as written, or at the net's own knots, for one span's. One test each, run on the
 - The weight there is read beside the rim. The least weight of the whole patch was taken first: a smooth round's weights fall steeply to its middle, and under Sample two tapered bosses and the rod's stayed refused.
 - The net must also be proved to leave the wall: all of its side across from the rim stands off by more than the coincidence. Without that a film a few 1e-6 mm thick, the wall and a net along it all over, was taken as a contact along the rim,
   and `nurbs::a_film_as_thick_as_a_net_is_proved_is_no_solid` refused what is no solid.
+- Away from the rim a sign is not enough (review 1277D): the face may cross the wall where its net comes within the gap of it. Every patch there must stand off by more than the gap. The lean of the wall's axes is taken over the world's distance from its
+  frame's origin, the way along the axis with it, and the binomials are enclosed. A pair not proved so is intersected as any other.
 - Volumes, both modes unless said: half a boss (draft 5) under a law 3.6, 6, 3.6 22707.6488, the pin 22707.64888; draft 0 24107.4508, the pin 24107.45088; whole boss, smooth foot, draft 5 45565.6399, the pin 45565.6406; on the
   rod 47008.9887 (Sample).
 - Not covered: the wall held as a NURBS net (PF8611: the twins stay refused), and a wall that is a sphere or a torus.

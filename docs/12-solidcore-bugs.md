@@ -8143,6 +8143,7 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (d917cbe37f, every fix on, run): `Status(1001)` for the first in both orders and for the other two with the right block first. With the left block first those two are built, 12 faces, valid. At 0.99 of the resolution it builds all of them.
 - scx (PF8382): builds all of them in both orders, 12 faces, clean under the Full check.
 - Row: none (scx right). Evidence: a probe of both programs on the same numbers; the shapes at 45 and 11 degrees, which both build, are in crates/scx-boolean/tests/leaning_gap.rs.
+
 ### `square-corner-takes-more-than-the-ball`
 
 **Where a smaller round runs into two equal rounds of a rim square to it, solidcore's corner takes off more than the ball does.**
@@ -8161,7 +8162,6 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
   To 2.3, where the foot's far wall is still short of the edge, it is right.
 - scx did the same until PF8548; now right at all of them.
 - Row: PF8548. Evidence: crates/scx-offset/tests/bevel_under_foot.rs. Seen: pin d917cbe37f.
-||||||| parent of 3c0ca1217f (PF8516: the half boss drawn longer as a lab point, with its NURBS twin (PF8611))
 
 ### `pin-net-wall-drawn-longer-keeps-its-old-rim`
 

@@ -12,8 +12,10 @@
 //! `X / w`, so `N = w² (rho² - R²)` is a polynomial of twice the net's degrees over each Bézier
 //! patch, whose Bernstein coefficients are sums of products of the net's own ([`heights`]).
 //!
-//! - Every coefficient of the patches away from the rim has one sign, `s`, and is not 0: no zero of
-//!   `N` there. The patches at the rim are read in pieces along it, each by itself. On a piece let
+//! - On the patches away from the rim every coefficient `c` has one sign, `s`, and `s c` is above the
+//!   most `|N|` of a point within `g` of the wall (`g` and that bound: below), so no point of the face
+//!   that a point of such a patch stands for is on the wall. A sign alone would not do: the face may
+//!   cross the wall where its net comes within `g` of it. The patches at the rim are read in pieces along it, each by itself. On a piece let
 //!   the rows from the `k`th on have `s c >= m > 0` and the rows before it `s c >= -e`.
 //! - With `x` the parameter across from the rim, 0 to 1 over the piece, and `d` the degree across,
 //!   the shares of the rows from `k` on add to `P(X >= k)`, `X ~ Bin(d, x)`, so `s N >= -e + m P`.
@@ -59,8 +61,11 @@ struct Wall {
     slope: Ivl,
     /// The cosine of the half-angle.
     cos: Ivl,
-    /// How far a point of the face may stand off the wall about the stored axis, for each unit of
-    /// its distance from the origin of the frame ([`leaning`]).
+    /// How far a point of the face may stand off the wall as [`Wall::local`] reads it, for each unit
+    /// of its distance from the origin of the frame. The point is `o + rho (X cos u + Y sin u) + v Z`,
+    /// `rho` and `|v|` under twice that distance, and `local` takes its products with `X`, `Y` and `Z`:
+    /// they are off by at most `rho (||X|² - 1| + ||Y|² - 1| + 2 |X.Y| + |X.Z| + |Y.Z|)` and
+    /// `|v| (|X.Z| + |Y.Z| + ||Z|² - 1|)`, no more than twice [`leaning`].
     lean: Ivl,
 }
 
@@ -78,7 +83,7 @@ impl Wall {
             r: Ivl::from(r),
             slope: Ivl::from(slope),
             cos: one / (one + Ivl::from(slope).square()).sqrt(),
-            lean: leaning(frame),
+            lean: Ivl::from(2.0) * leaning(frame),
         })
     }
 
@@ -95,6 +100,16 @@ impl Wall {
         [x, y, w * self.r + z * self.slope, w]
     }
 
+    /// At least the distance of the point `(x, y, z, w)`, `w` positive, from the frame's origin, along
+    /// the world's axes: the frame's own are square only within a tolerance.
+    fn off_origin(&self, [x, y, z, w]: [Ivl; 4]) -> Ivl {
+        [(x, self.o.x), (y, self.o.y), (z, self.o.z)]
+            .into_iter()
+            .fold(Ivl::from(0.0), |s, (c, o)| {
+                s + Ivl::from((c / w - Ivl::from(o)).mag())
+            })
+    }
+
     /// Whether `p` is within `reach` of the wall, as computed: which rims are worth the proof.
     fn near(&self, p: Point3, reach: f64) -> bool {
         let [x, y, r, _] = self.local([p.x, p.y, p.z, 1.0].map(Ivl::from));
@@ -103,13 +118,13 @@ impl Wall {
     }
 }
 
-/// `C(n, k)`, exact at the degrees of a net.
+/// `C(n, k)`, enclosed: past degree 27 across the products are rounded.
 fn choose(n: usize, k: usize) -> Ivl {
-    Ivl::from((0..k).fold(1.0, |c, i| {
+    (0..k).fold(Ivl::from(1.0), |c, i| {
         #[allow(clippy::cast_precision_loss)] // degrees
         let (a, b) = ((n - i) as f64, (i + 1) as f64);
-        c * a / b
-    }))
+        c * Ivl::from(a) / Ivl::from(b)
+    })
 }
 
 /// `x` to the power `k`.
@@ -127,7 +142,9 @@ struct Heights {
     rim: f64,
     /// The wall's radius at the points' heights.
     r: Ivl,
-    /// The most distance of a point from the frame's origin.
+    /// The most `rho + R` of a point of it.
+    sum: f64,
+    /// The most distance of a point of it from the frame's origin.
     far: f64,
 }
 
@@ -137,7 +154,8 @@ fn heights(patch: &Patch, wall: &Wall, along_v: bool, high: bool) -> Option<Heig
     let (p, q) = patch.degrees;
     // the degrees across from the side and along it
     let (da, db) = if along_v { (p, q) } else { (q, p) };
-    let (mut w, mut r, mut far) = (None::<Ivl>, None::<Ivl>, 0.0_f64);
+    let (mut w, mut r) = (None::<Ivl>, None::<Ivl>);
+    let (mut sum, mut far) = (0.0_f64, 0.0_f64);
     let mut rim = f64::INFINITY;
     let mut net = Vec::with_capacity(da + 1);
     for from_side in 0..=da {
@@ -151,10 +169,9 @@ fn heights(patch: &Patch, wall: &Wall, along_v: bool, high: bool) -> Option<Heig
             })?;
             let [h0, h1, h2, h3] = *h;
             let [e0, e1, e2, e3] = *e;
-            let c = wall.local(
-                [(h0, e0), (h1, e1), (h2, e2), (h3, e3)]
-                    .map(|(h, e)| Ivl::from(h) + Ivl::new(-e, e)),
-            );
+            let own = [(h0, e0), (h1, e1), (h2, e2), (h3, e3)]
+                .map(|(h, e)| Ivl::from(h) + Ivl::new(-e, e));
+            let c = wall.local(own);
             let [x, y, rad, weight] = c;
             if !weight.is_positive() || !rad.is_positive() {
                 return None;
@@ -165,7 +182,10 @@ fn heights(patch: &Patch, wall: &Wall, along_v: bool, high: bool) -> Option<Heig
             let at = rad / weight;
             w = Some(w.map_or(weight, |o| o.hull(weight)));
             r = Some(r.map_or(at, |o| o.hull(at)));
-            far = far.max((x / weight).mag() + (y / weight).mag() + at.mag());
+            let size = |v: Ivl| Ivl::from(v.mag());
+            // convex in the point, so its most is at a point of the net (the weights positive)
+            sum = sum.max((size(x / weight) + size(y / weight) + size(at)).hi);
+            far = far.max(wall.off_origin(own).hi);
             row.push(c);
         }
         net.push(row);
@@ -189,6 +209,7 @@ fn heights(patch: &Patch, wall: &Wall, along_v: bool, high: bool) -> Option<Heig
         w: w?,
         rim,
         r: r?,
+        sum,
         far,
     })
 }
@@ -353,15 +374,17 @@ fn clear_from(
             .map(|r| r.iter().map(|c| *c * Ivl::from(s)).collect())
             .collect();
         let g = Ivl::from(gap) + wall.lean * Ivl::from(h.far);
+        // The most of `|N|` at a point of the patch within `by` of the wall.
+        let within = |by: Ivl| (by * h.w.square() * Ivl::from(h.sum) / wall.cos).hi;
         if at_far {
-            // `h.far` is no less than `rho + R` at any point of the patch
-            let off = (Ivl::from(reach) + g) * h.w.square() * Ivl::from(h.far) / wall.cos;
-            if !rows.last().is_some_and(|r| r.iter().all(|c| c.lo > off.hi)) {
+            let off = within(Ivl::from(reach) + g);
+            if !rows.last().is_some_and(|r| r.iter().all(|c| c.lo > off)) {
                 return false;
             }
         }
         if !at_rim {
-            return rows.iter().flatten().all(|c| c.is_positive());
+            let off = within(g);
+            return rows.iter().flatten().all(|c| c.lo > off);
         }
         // `rho + R` at a point within the coincidence of the wall
         let about = Ivl::from(2.0) * h.r + Ivl::new(-1.0, 1.0) * Ivl::from(reach) / wall.cos;
@@ -472,6 +495,81 @@ mod tests {
     #[test]
     fn a_film_along_the_wall_does_not_leave_it() {
         assert!(!clear(&[[10.0, 0.0], [10.0, 0.1], [9.998, 0.2]], 10.0));
+    }
+
+    /// Straight in both directions, `v` in three spans: the rim (10, 0), then out to (11, 0.001), back
+    /// to `dip` (1 at one end, 0 at the other, in the first coordinate) and out again.
+    fn dipping(dip: [f64; 2]) -> Surface {
+        let along = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let across = KnotVector::new(1, vec![0.0, 0.0, 1.0, 2.0, 3.0, 3.0]).unwrap();
+        let points = [0.0, 1.0]
+            .into_iter()
+            .zip(dip)
+            .flat_map(|(z, x)| {
+                [
+                    [10.0, 0.0, z],
+                    [11.0, 0.001, z],
+                    [x, 0.002, z],
+                    [11.0, 0.003, z],
+                ]
+            })
+            .collect();
+        Surface::Nurbs(std::sync::Arc::new(
+            NurbsSurface::new(along, across, Net::new(2, 4, points).unwrap(), None).unwrap(),
+        ))
+    }
+
+    /// The net keeps one side of the wall over its domain, and the face, whose box runs a millionth
+    /// past it, crosses the wall again on that run, far from the rim (review 1277D). With the third
+    /// row well away from the wall the same box is clear.
+    #[test]
+    fn a_net_that_comes_within_the_gap_of_the_wall_away_from_its_rim_is_not_clear() {
+        let uv = Extent2d::from_bounds(0.0, 0.0, 1.0 + 1e-6, 3.0).unwrap();
+        let tried = |dip: [f64; 2]| {
+            let s = dipping(dip);
+            let read = NetRead::of(&s, &uv, (&s, 0.0), false).unwrap();
+            assert!(read.strayed().unwrap() > 1e-6);
+            stands_clear(&read, &cylinder(10.0), REACH)
+        };
+        assert!(!tried([11.000_000_1, 10.000_000_1]));
+        assert!(!tried([10.000_000_1, 10.000_000_1]));
+        assert!(tried([11.1, 10.1]));
+    }
+
+    /// An axis that leans by `2^-50`: `2^35` along it the wall read about the stored axes is `3e-5` off
+    /// the face's own points (review 1277D). Near the origin the same sheet, on the wall, is clear.
+    #[test]
+    fn a_leaning_axis_is_counted_along_the_wall() {
+        let x = Vec3::new(1.0, 0.0, 2.0_f64.powi(-50));
+        let frame = Frame::from_axes(Point3::ORIGIN, x, Vec3::Z).unwrap();
+        let wall =
+            Surface::Cylinder(Cylinder::new(frame, Length::from_mm(10.0), Sense::Forward).unwrap());
+        let tried = |x: f64, z: f64| {
+            let along = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+            let points = vec![
+                [x, 0.0, z],
+                [11.0, 0.0, z],
+                [x, 0.0, z + 1.0],
+                [11.0, 0.0, z + 1.0],
+            ];
+            let net = Net::new(2, 2, points).unwrap();
+            let s = Surface::Nurbs(std::sync::Arc::new(
+                NurbsSurface::new(along.clone(), along, net, None).unwrap(),
+            ));
+            let uv = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
+            let read = NetRead::of(&s, &uv, (&s, 0.0), false).unwrap();
+            stands_clear(&read, &wall, REACH)
+        };
+        assert!(tried(10.0, 0.0));
+        assert!(!tried(10.0 - 2.0_f64.powi(-15), 2.0_f64.powi(35)));
+    }
+
+    /// `C(56, 24)`, of a net of degree 28, by the products of doubles comes out one too many.
+    #[test]
+    fn a_binomial_of_a_high_degree_is_enclosed() {
+        let (c, exact) = (choose(56, 24), 4_355_031_703_297_275.0);
+        assert!(c.lo <= exact && exact <= c.hi, "{c:?}");
+        assert!(c.hi - c.lo < 1e3, "{c:?}");
     }
 
     /// A rim within the coincidence of the wall is on it, by the pair's own reading; past it is not.

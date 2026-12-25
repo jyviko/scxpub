@@ -105,9 +105,8 @@ pub mod stop;
 mod strip_crossing;
 mod tangent_along;
 mod tangent_ball;
-mod together;
-||||||| parent of 990646546f (PF8516: a round meets the cylinder or cone it leaves only along its rim, proved from its net)
 mod tangent_wall;
+mod together;
 mod trim;
 mod trim_dropped;
 mod twin_faces;
