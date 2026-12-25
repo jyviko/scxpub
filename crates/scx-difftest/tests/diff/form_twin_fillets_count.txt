@@ -13,7 +13,6 @@
 # differs PF6876: 32020-chamfer-ball-pocket-ends-meet-at-side-x-plus#4 32020-chamfer-ball-pocket-ends-meet-at-side-y-minus#4 32020-chamfer-ball-pocket-ends-meet-at-side-y-plus#4 32020-chamfer-ball-pocket-ends-meet-beside-seam#4
 # differs PF6877: pt/pt-a324a057b28c50aa#0
 # differs PF7566: pt/pt-0f9096fb11969558#0 pt/pt-186afd8434ea1115#0 pt/pt-2536d6fc01bf04c7#0 pt/pt-3f6b12ca506f4361#0 pt/pt-40523afb4e5ef95d#0 pt/pt-44a9ac321149d726#0 pt/pt-5d15dafa28871b8e#0 pt/pt-5dc59f2019e81603#0 pt/pt-5dfe25dc6faa0d9b#0 pt/pt-616cfdd339c208c2#0 pt/pt-63c9730d5caefe57#0 pt/pt-6431e16cd9777ac8#0 pt/pt-7ff65977fa58480f#0 pt/pt-9ecde5ae981c34e9#0 pt/pt-a49c343304c7d40f#0 pt/pt-aac9a175300f2db0#0 pt/pt-b77293b139cc8232#0 pt/pt-bff6e1ecb2035e58#0 pt/pt-c2e712175365dd8c#0 pt/pt-c5bbed1128c661ca#0 pt/pt-c785bce9b2e1b811#0 pt/pt-cb52cc8dd37b5b7d#0 pt/pt-d3d552efd42424e6#0
-# differs PF7576: 18823-chain-and-wall-window-s1p65-top5p1-d0p4-bands-apart#3 18823-chain-and-wall-window-s1p65-top5p15-d0p4-bands-apart#3 18823-chain-and-wall-window-s1p65-top5p2-d0p3881-bands-apart#3 18823-chain-and-wall-window-s1p75-top5p05-d0p4-bands-apart#3 18823-chain-and-wall-window-s1p75-top5p15-d0p376-bands-apart#3 18823-chain-and-wall-window-s1p75-top5p2-d0p3557-bands-apart#3 18823-chain-and-wall-window-s1p8-top5-d0p4-bands-apart#3 18823-chain-and-wall-window-s1p85-top4p95-d0p4-bands-apart#3 18823-chain-and-wall-window-s1p85-top5p1-d0p3616-bands-apart#3 18823-chain-and-wall-window-s1p9-top4p95-d0p4-bands-apart#3 18823-chamfer-slot-wall-edge-running-on-into-a-round#3
 # differs PF7720: pt/pt-0a4b738d70c42f4a#0 pt/pt-a0512a39dbdc302e#0 pt/pt-db652d229c288211#0 pt/pt-e6c65d5958312ddd#0
 # differs PF7782: 12342-round-wall-edge-r5-past-the-wall-refused#0 pt/pt-20c3ed08a5ab6016#0 pt/pt-3a2e79b72b2b67d1#0 pt/pt-8ea88a463935eb56#0 pt/pt-c963274792443a41#0 pt/pt-d3a1be8c33422976#0 pt/pt-efc53f20c289ac76#0
 # differs PF7785: chamfer-slot-back-wall-across-a-rounded-groove-0-4#25
@@ -88,17 +87,17 @@
 17600-fillet-rim-and-slot-edge-mitred-at-a-four-edge-corner#3 held
 17600-fillet-rim-and-slot-edge-mitred-at-a-four-edge-corner-r0-3#12 held
 17600-fillet-rim-and-slot-edge-mitred-at-a-four-edge-corner-r0-3#3 held
-18823-chain-and-wall-window-s1p65-top5p1-d0p4-bands-apart#3 differs volume 4961.453334917712 vs 4961.748769764831 (differ 2.954e-1, band 3.627e-2) edges 72->70
-18823-chain-and-wall-window-s1p65-top5p15-d0p4-bands-apart#3 differs volume 4961.453334917712 vs 4961.748769764831 (differ 2.954e-1, band 3.627e-2) edges 72->70
-18823-chain-and-wall-window-s1p65-top5p2-d0p3881-bands-apart#3 differs volume 4961.481461214843 vs 4961.758694891916 (differ 2.772e-1, band 3.627e-2) edges 72->70
-18823-chain-and-wall-window-s1p75-top5p05-d0p4-bands-apart#3 differs volume 4961.453334896158 vs 4961.748769743277 (differ 2.954e-1, band 3.627e-2) edges 72->70
-18823-chain-and-wall-window-s1p75-top5p15-d0p376-bands-apart#3 differs volume 4961.509097017401 vs 4961.768454219878 (differ 2.594e-1, band 3.627e-2) edges 72->70
-18823-chain-and-wall-window-s1p75-top5p2-d0p3557-bands-apart#3 differs volume 4961.553290360033 vs 4961.784077681997 (differ 2.308e-1, band 3.628e-2) edges 72->70
-18823-chain-and-wall-window-s1p8-top5-d0p4-bands-apart#3 differs volume 4961.45333488538 vs 4961.7487697325 (differ 2.954e-1, band 3.627e-2) edges 72->70
-18823-chain-and-wall-window-s1p85-top4p95-d0p4-bands-apart#3 differs volume 4961.453334874604 vs 4961.748769721723 (differ 2.954e-1, band 3.627e-2) edges 72->70
-18823-chain-and-wall-window-s1p85-top5p1-d0p3616-bands-apart#3 differs volume 4961.540725540698 vs 4961.779633404491 (differ 2.389e-1, band 3.627e-2) edges 72->70
-18823-chain-and-wall-window-s1p9-top4p95-d0p4-bands-apart#3 differs volume 4961.453334863827 vs 4961.748769710946 (differ 2.954e-1, band 3.627e-2) edges 72->70
-18823-chamfer-slot-wall-edge-running-on-into-a-round#3 differs volume 4961.569335271955 vs 4961.864770119075 (differ 2.954e-1, band 3.624e-2) edges 57->55
+18823-chain-and-wall-window-s1p65-top5p1-d0p4-bands-apart#3 held
+18823-chain-and-wall-window-s1p65-top5p15-d0p4-bands-apart#3 held
+18823-chain-and-wall-window-s1p65-top5p2-d0p3881-bands-apart#3 held
+18823-chain-and-wall-window-s1p75-top5p05-d0p4-bands-apart#3 held
+18823-chain-and-wall-window-s1p75-top5p15-d0p376-bands-apart#3 held
+18823-chain-and-wall-window-s1p75-top5p2-d0p3557-bands-apart#3 held
+18823-chain-and-wall-window-s1p8-top5-d0p4-bands-apart#3 held
+18823-chain-and-wall-window-s1p85-top4p95-d0p4-bands-apart#3 held
+18823-chain-and-wall-window-s1p85-top5p1-d0p3616-bands-apart#3 held
+18823-chain-and-wall-window-s1p9-top4p95-d0p4-bands-apart#3 held
+18823-chamfer-slot-wall-edge-running-on-into-a-round#3 held
 190-fillet-disc-rim-past-its-2mm-wall#3 refuses BL16: blend_unrolled RunsOff
 190-fillet-rim-as-tall-as-wall#3 held
 193-paste-copies-the-fillets#3 held
