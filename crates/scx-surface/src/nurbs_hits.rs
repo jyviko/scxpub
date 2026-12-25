@@ -3402,6 +3402,9 @@ impl<'a> Search<'a> {
             let clear = !meets(&k, &job.clip) && !within(&k, &on);
             let out = clear && self.past_side(&k, &self.on_clip(job, self.clip));
             let beyond = clear && (out || !meets(&k, &on));
+            // Across a crease the patch goes on past its own part of the side while the face turns
+            // away: such a piece is read by its distance from the part itself, below.
+            let astride = clear && !beyond && self.at_crease(k);
             if beyond && (!out || self.clear_of_near(job, k)) {
                 if out {
                     self.exits.push(t);
@@ -3426,13 +3429,30 @@ impl<'a> Search<'a> {
             if delta.lo > self.tol || delta.hi < -self.tol {
                 if beyond {
                     self.exits.push(t);
-                } else {
+                } else if !astride {
                     self.signs.push((t, delta.lo > self.tol));
                 }
                 continue;
             }
             let len = width(t) * mag(dc);
             let at_floor = len <= floor;
+            // Kept across a crease only where the whole piece is within `tol` of the patch's own
+            // part; else cut there, each patch keeping the pieces on its side, and what stays
+            // open below the floor is unsure (t2's review of PF8784).
+            // perf: one more enclosure of the first partials per such piece, and its halvings
+            // down to a crease beside a side.
+            if astride && !self.near_inside(job, job.clip, k, delta, tm) {
+                if len <= floor / EDGE_PARTS {
+                    self.unsure.push((t, km.map(Ivl::mid)));
+                    self.exits.push(t);
+                } else {
+                    let [lo, hi] = halves(t).ok_or(Halt::Undecided(tm))?;
+                    let sub = if at_floor { y } else { sub };
+                    stack.push((hi, sub));
+                    stack.push((lo, sub));
+                }
+                continue;
+            }
             // Past a side of the extent, how near the face the curve is by its `|delta|`
             // ([`Self::edge`], PF2008, PF2739, PF2812).
             // perf: one or two enclosures of the second partials per such box.

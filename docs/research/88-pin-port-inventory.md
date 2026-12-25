@@ -161571,7 +161571,12 @@ quarter turn, was refused ("edge on surface") from the landing of PF2812 and PF7
   gap is older; that check made it a refusal.
 - **Cure.** A foot within the coincidence past a side is left to the patch beside it only where its box misses
   this patch's own part of the side too. The check of PF2812 stands as it was.
+- **Across a crease** (a knot line where the net is only C0) the patch goes on past its own part of the side while
+  the face turns away, so such a piece is kept only where all of it is within the tolerance of that part
+  itself (`near_inside` on the patch's clip). Else it is cut there until each part lies on one side of the
+  crease, and what is still open below the floor is unsure (t2's review, 1280N).
 - **Tests.** `scx-surface` `nurbs_hits`: a line along the knot line of a saddle and along a ridge is one
   overlap to the sides, both ways round; a line across the knot line is hit once, in the patch, on its side
-  and half a tolerance past it. `scx-offset` `twisted_joins`: the joins, cuts and commons at 100, 60 and
+  and half a tolerance past it; a line past the side of a face that falls away at a crease ends there.
+  `scx-offset` `twisted_joins`: the joins, cuts and commons at 100, 60 and
   200 high, 5 and 2 thick, on either side of the sheet, under Sample and Prove, one body held to its closed form.

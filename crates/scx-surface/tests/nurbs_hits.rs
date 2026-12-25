@@ -3490,3 +3490,30 @@ fn a_line_across_a_knot_line_is_hit_once() {
         }
     }
 }
+
+/// A line half a tolerance past the side of a face that is flat up to a crease and falls away
+/// past it, across the crease, `0.4` tolerances above the flat part there: it lies along the flat
+/// part and leaves at the crease. The flat part continued past the crease stays within `0.71`
+/// tolerances of it to its end, and the face there is 0.05 mm away: no overlap reaches it (t2's
+/// review of PF8784).
+#[test]
+fn a_line_past_the_side_of_a_creased_face_leaves_it_at_the_crease() {
+    let faces = knotted(1, &[-25.0, 0.0, 25.0], |x, y| {
+        -0.1 * y.max(0.0) * (1.0 + 0.00001 * x)
+    });
+    let at = |y: f64| [5.0 + 0.5 * TOL, y, (0.4 + 0.1 * y) * TOL];
+    for (s, se) in &faces {
+        for (a, b) in [(-1.0, 1.0), (1.0, -1.0), (-1.0, 0.3), (0.7, -1.0)] {
+            let (c, ce) = straight(at(a), at(b));
+            let say = format!("from {a} to {b}");
+            let got = hits(&c, &ce, s, se).unwrap_or_else(|e| panic!("{say}: {e:?}"));
+            let [CurveSurfaceHit::Overlap { t }] = got.as_slice() else {
+                panic!("{say}: {got:?}");
+            };
+            let y = [t.min(), t.max()].map(|t| c.point(t).y);
+            let (lo, hi) = (y[0].min(y[1]), y[0].max(y[1]));
+            assert!(lo == -1.0, "{say}: from {lo}");
+            assert!(hi.abs() <= 10.0 * TOL, "{say}: to {hi}");
+        }
+    }
+}
