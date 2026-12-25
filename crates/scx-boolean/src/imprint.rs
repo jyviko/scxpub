@@ -1145,7 +1145,8 @@ fn crossing_moved(
 /// within `g` of the form, so the signed distance changes by no more than the sum on the way from
 /// the curve to it. [`crossing_moved`] bounds that way over a stretch of the curve for every point
 /// within a reach of it, and the stretch is halved until the figure is within a tenth or so of
-/// the largest read at a point. It is less than the reach, so the two strips' common part about the
+/// the largest read at a point, or of its own middle's over the whole reach where that is more (a
+/// wall that turns much within the reach: halving takes nothing off it). It is less than the reach, so the two strips' common part about the
 /// curve ends inside the reach, and the faces' crossing in it lies within the figure.
 ///
 /// It speaks of the crossing beside the piece: square to the curve at one of its points.
@@ -1197,16 +1198,22 @@ fn forms_shift(walls: [&Surface; 2], curve: &Curve, over: Extent1d, g: [f64; 2])
             continue;
         }
         let reach = 2.0 * most;
-        match crossing_moved(walls, curve, Ivl::new(lo, hi), reach, g) {
-            Some(far) if far <= 1.1 * most && far < reach => worst = worst.max(far),
-            _ => {
-                // no stretch is short enough where its middle alone is not
-                if t <= lo || t >= hi || at(t, reach)? >= reach {
-                    return None;
-                }
-                left.extend([(lo, t), (t, hi)]);
-            }
+        // any figure less than the reach is proved; how near the least one it is, is a choice
+        let far = crossing_moved(walls, curve, Ivl::new(lo, hi), reach, g).filter(|f| *f < reach);
+        if let Some(far) = far.filter(|f| *f <= 1.1 * most) {
+            worst = worst.max(far);
+            continue;
         }
+        let middle = at(t, reach)?;
+        if let Some(far) = far.filter(|f| *f <= 1.1 * middle) {
+            worst = worst.max(far);
+            continue;
+        }
+        // no stretch is short enough where its middle alone is not
+        if t <= lo || t >= hi || middle >= reach {
+            return None;
+        }
+        left.extend([(lo, t), (t, hi)]);
     }
     left.is_empty().then_some(worst)
 }
@@ -5421,8 +5428,8 @@ mod slant_shift_tests {
 
     /// The figure holds of points taken on a moved plane and a moved wall, and is reached where the
     /// plane is square to the axis or leans (row PF8537; [`forms_shift`] since row PF8483).
-    /// Moved by the coincidence: a figure is given only where it hardly changes over its own reach,
-    /// and at the steepest lean the ellipse turns on a sixth of the radius.
+    /// By the coincidence and by a hundred times it, a thousandth of the radius: at the steepest lean
+    /// the ellipse turns on a sixth of the radius, and the figure's own reach is about a twelfth of that.
     #[test]
     fn a_leaning_plane_moves_its_ellipse_by_no_more() {
         let (axis, r) = (Vec3::new(0.0, 0.0, 1.0), 1.0_f64);
@@ -5444,7 +5451,15 @@ mod slant_shift_tests {
                 Curve::Ellipse(e.unwrap())
             };
             let over = Extent1d::new(0.0, TAU).unwrap();
-            for [flat, wall] in [[0.0, 1e-5], [1e-5, 0.0], [2e-6, 1e-5]] {
+            for [flat, wall] in [
+                [0.0, 1e-5],
+                [1e-5, 0.0],
+                [2e-6, 1e-5],
+                [0.0, 1e-3],
+                [1e-3, 0.0],
+                [2e-4, 1e-3],
+            ] {
+                let step = 0.05 * f64::max(flat, wall);
                 let far = forms_shift([&plane, &round], &curve, over, [flat, wall]).unwrap();
                 let mut most = 0.0_f64;
                 for (e, d) in [(1.0, 1.0), (1.0, -1.0), (-1.0, 1.0), (-1.0, -1.0)] {
@@ -5457,7 +5472,7 @@ mod slant_shift_tests {
                         };
                         let q = at(r + e * wall, d * flat, u);
                         let near = (-400..=400)
-                            .map(|j| (q - at(r, 0.0, u + f64::from(j) * 5e-7)).length())
+                            .map(|j| (q - at(r, 0.0, u + f64::from(j) * step)).length())
                             .fold(f64::INFINITY, f64::min);
                         // The samples' own rounding.
                         assert!(
