@@ -1787,6 +1787,81 @@ fn a_spine_point_past_the_seam_reads_its_part_back() {
     assert!((l - 0.1875).abs() < 1e-12, "{l}");
 }
 
+/// Row PF7802: the seam `x = 1` drawn 1e-8 off the support rolled onto, as an edge may stand off
+/// a face within its accuracy. The length to a foot at `x` is `x` right through the seam. Measured
+/// from the seam's point the second leg was never shorter than 1e-8: the length jumped from
+/// `1 - 1e-8` to `1 + 1e-8` there, and no foot stood at a length of 1.
+#[test]
+fn a_length_runs_on_through_a_seam_that_stands_off_the_support() {
+    let seam = Line::new(Point3::new(1.0, 0.0, 0.0), Vec3::new(0.0, 1.0, 0.0)).unwrap();
+    let (lead, _) = coplanar_lead(0.0, seam, [-1.0, 1.0], Point2::new(1.0, 0.0));
+    let up = Vec3::new(0.0, 0.0, 1.0);
+    let frame = Frame::new(Point3::new(0.0, 0.0, 1e-8), up, Vec3::new(1.0, 0.0, 0.0)).unwrap();
+    let on = Surface::Plane(Plane::new(frame));
+    let (c, d) = (Vec3::ZERO, Vec3::new(0.0, 1.0, 0.0));
+    for past in [-1e-3, -1e-8, -1e-10, 0.0, 1e-10, 1e-8, 1e-3] {
+        let l = led_len(&lead, &on, 0.0, c, d, Point2::new(1.0 + past, 0.0)).unwrap();
+        assert!((l - 1.0 - past).abs() < 1e-14, "{past}: {l}");
+    }
+}
+
+/// A seam farther off the support than a sound body's edge stands has no place on it: the length
+/// is refused, where the place square across the section's way on would give a foot 0.25 away a
+/// length of 1.
+#[test]
+fn a_length_does_not_jump_to_a_support_the_seam_is_not_on() {
+    let seam = Line::new(Point3::new(1.0, 0.0, 0.0), Vec3::new(0.0, 1.0, 0.0)).unwrap();
+    let (lead, _) = coplanar_lead(0.0, seam, [-1.0, 1.0], Point2::new(1.0, 0.0));
+    let (c, d) = (Vec3::ZERO, Vec3::new(0.0, 1.0, 0.0));
+    let up = Vec3::new(0.0, 0.0, 1.0);
+    for (z, held) in [(9e-6, true), (-9e-6, true), (1.1e-5, false), (0.25, false)] {
+        let at = Frame::new(Point3::new(0.0, 0.0, z), up, Vec3::new(1.0, 0.0, 0.0)).unwrap();
+        let on = Surface::Plane(Plane::new(at));
+        for x in [1.0, 1.5] {
+            let l = led_len(&lead, &on, 0.0, c, d, Point2::new(x, 0.0));
+            assert_eq!(l.is_some(), held, "{z}, {x}: {l:?}");
+            assert!(l.is_none_or(|l| (l - x).abs() < 1e-14), "{z}, {x}: {l:?}");
+        }
+    }
+}
+
+/// The seam `x = 1` lies on the support all along its trim `|y| <= 1`, and past it the support
+/// `z = max(y - 1, 0)^2 / 4` curves away from the seam's line. A station past the trim is read
+/// while the line is still on the support to an edge's accuracy, and refused beyond: at `y = 2` the
+/// line stands 0.25 off.
+#[test]
+fn a_seam_run_on_past_its_trim_is_read_while_the_support_holds_it() {
+    let seam = Line::new(Point3::new(1.0, 0.0, 0.0), Vec3::new(0.0, 1.0, 0.0)).unwrap();
+    let (lead, _) = coplanar_lead(0.0, seam, [-1.0, 1.0], Point2::new(1.0, 0.0));
+    let mut net = Vec::new();
+    for x in [-1.0, 3.0] {
+        net.extend([[x, -1.0, 0.0], [x, 0.0, 0.0], [x, 2.0, 0.0], [x, 3.0, 1.0]]);
+    }
+    let u = KnotVector::new(1, vec![-1.0, -1.0, 3.0, 3.0]).unwrap();
+    let v = KnotVector::new(2, vec![-1.0, -1.0, -1.0, 1.0, 3.0, 3.0, 3.0]).unwrap();
+    let sheet = NurbsSurface::new(u, v, Net::new(2, 4, net).unwrap(), None).unwrap();
+    let on = Surface::Nurbs(Arc::new(sheet));
+    let d = Vec3::new(0.0, 1.0, 0.0);
+    for (y, held) in [
+        (0.5, true),
+        (1.0, true),
+        (1.004, true),
+        (1.01, false),
+        (2.0, false),
+    ] {
+        let l = led_len(
+            &lead,
+            &on,
+            0.0,
+            Vec3::new(0.0, y, 0.0),
+            d,
+            Point2::new(1.5, y),
+        );
+        assert_eq!(l.is_some(), held, "{y}: {l:?}");
+        assert!(l.is_none_or(|l| (l - 1.5).abs() < 1e-12), "{y}: {l:?}");
+    }
+}
+
 /// t2's reproducer (1218zzB5) for PF5629's vertex shortcut: a curved seam through the vertex
 /// that meets the section's plane twice. The face rolled off is `z = (y + x - x^2)^2 / 4` on
 /// `y >= x^2 - x` (one Bezier patch of degree (4, 2), `u = x`, `v = y`), the face beyond it the
