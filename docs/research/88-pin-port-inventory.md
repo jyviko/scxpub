@@ -163474,6 +163474,8 @@ base across the next side's edge, 0.5 from the corner, which is 2.8 degrees wide
   drum with a hollow ball, 1030.44 for 1554.04; one of two joined balls as scooped, 414.69 for 938.29; a round hollow in a rounded rim as a ball in
   it, 1112.70 for 589.10. With the axis across, main read these three as meant, and so the right files of the other bodies wrong.
 - Left: a cylinder between a ball and a flat, its wall turned over as a whole, reads as the post with a dimple, 183.260 for 706.858, as on main (row PF8940).
+- Left: a ball written as a rational spline, its poles' axis at right angles to the cut's: of radius 5 cut at 3 it still comes in as its cap, 54.454 for
+  469.145, closed and with no finding, as on main. The seating and the faces beside are asked only of an exact sphere. Cut across its axis it is right.
 - pin-shape: none. sampled: none. retries: none. splits: none. slow-downs: a flat a hair off is judged again for every ball on it: 256 hollows in one take 2.98 s
   for main's 1.78, 64 take 0.52 for 0.45. Charged to the budget. Not cached.
 - solidcore was not run on these bodies.
