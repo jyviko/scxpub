@@ -80,7 +80,9 @@ use scx_num::ring::Ring;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, UnitVec3, Vec3};
 use scx_nurbs::{Approach, NurbsCurve};
-use scx_surface::{Definition, Generator, Motion, RadialLaw, Revolution, Screw, Surface};
+use scx_surface::{
+    Definition, Generator, Motion, PathMotion, RadialLaw, Revolution, Screw, Surface,
+};
 
 use crate::error::{BodyqDefect, BodyqError, BodyqRefusal};
 
@@ -103,6 +105,9 @@ const TOL_OF_ZONE: f64 = 1e-3;
 /// The tolerance's floor as a fraction of the entity's largest coordinate (above the
 /// rounding of its enclosures).
 const TOL_FLOOR: f64 = 9.1e-13;
+/// How far from a turn and a shift a path sweep's placement may be to keep sizes ([`carried_off`]):
+/// far above the rounding of a turn's entries.
+const RIGID: f64 = 1e-12;
 
 /// A certified box of `e`: the hull of its edges' and faces' tight boxes, each as tight as
 /// its trims allow, grown by its accuracy and the body's resolution (so it is within
@@ -209,14 +214,15 @@ fn raise(held: &mut [f64; 6], by: [f64; 6]) {
 }
 
 /// A value `dir . S` is proved to reach at `at` in uv: the low end of its enclosure there, less
-/// [`generator_off`]; `-inf` where it has none.
+/// [`face_off`]; `-inf` where it has none.
 fn proved_at(face: Face<'_>, dir: Vec3, at: Point2) -> f64 {
     Extent2d::from_point(at)
         .and_then(|cell| face.surface().range_along(dir, cell))
         .filter(|r| r.is_finite())
-        .map_or(f64::NEG_INFINITY, |r| match generator_off(face) {
-            0.0 => r.lo,
-            off => round_down(r.lo - off),
+        .map_or(f64::NEG_INFINITY, |r| match face_off(face) {
+            Some(0.0) => r.lo,
+            Some(off) => round_down(r.lo - off),
+            None => f64::NEG_INFINITY,
         })
 }
 
@@ -233,18 +239,76 @@ fn stored_off(curve: &Curve, iv: Extent1d) -> f64 {
     }
 }
 
-/// [`stored_off`] for the generator that a face's surface turns or carries.
-fn generator_off(face: Face<'_>) -> f64 {
-    let Surface::Procedural(p) = face.surface() else {
-        return 0.0;
+/// How far, bounded above, the points of the face's surface lie from the surface of its
+/// generator's control points ([`stored_off`]): what its loose box and its cells' ranges may miss.
+/// `None` where that is not bounded ([`carried_off`]).
+fn face_off(face: Face<'_>) -> Option<f64> {
+    carried_off(face.surface())
+}
+
+/// [`face_off`] of a surface: its generator's own distance times the most the surface scales the
+/// generator by. `None` for a rational generator with a distance that is read for its tangent or
+/// normal too (a drafted wall, an offset, an image under a volume map, a meridian section): how
+/// much further those lie apart is not bounded here. 0 for any other surface; a blend is its net,
+/// read as any NURBS surface is.
+fn carried_off(surface: &Surface) -> Option<f64> {
+    let Surface::Procedural(p) = surface else {
+        return Some(0.0);
     };
-    let (generator, range) = match p.definition() {
-        Definition::Revolution(r) => (r.generator(), r.range()),
-        Definition::Sweep(s) => (s.generator(), s.range()),
-        _ => return 0.0,
+    let (off, scale) = match p.definition() {
+        Definition::Revolution(r) => (profile_off(&r.generator(), r.range()), Some(1.0)),
+        Definition::Extrusion(e) => (profile_off(&e.generator(), e.range()), Some(1.0)),
+        Definition::Sweep(s) => {
+            let scale = match (s.motion(), s.generator()) {
+                (_, Generator::Meridian { .. }) => None,
+                // A radial law adds the same shift to every point of a turn.
+                (Motion::Screw(_), _) => Some(1.0),
+                (Motion::Path(m), _) => path_scale(m, p.domain().u),
+                _ => None,
+            };
+            (profile_off(&s.generator(), s.range()), scale)
+        }
+        Definition::DraftWall(d) => (profile_off(&d.generator(), d.range()), None),
+        Definition::Offset(o) => (carried_off(o.base())?, None),
+        Definition::InVolume(i) => (carried_off(i.base())?, None),
+        Definition::Blend(_) => return Some(0.0),
+        _ => return None,
     };
+    if off == 0.0 {
+        return Some(0.0);
+    }
+    // A turn's own rounding, and a placement's within [`RIGID`].
+    scale.map(|k| round_up(off * k * (1.0 + 8.0 * RIGID)))
+}
+
+/// The most a path sweep scales its profile by over its range `u` (its law, 1 at the path's start
+/// and [`PathMotion::end_scale`] at its end, runs on past both), and at least 1: what lies along
+/// its axis keeps its size. A placement that is no turn and shift stretches by no more than the
+/// root of its axes' squares.
+fn path_scale(m: &PathMotion, u: ParamDomain) -> Option<f64> {
+    let ParamDomain::Bounded(range) = u else {
+        return None;
+    };
+    let place = m.place();
+    let placed = if place.is_rigid(RIGID) {
+        1.0
+    } else {
+        let axes = [place.x_axis(), place.y_axis(), place.z_axis()];
+        axes.iter().map(|a| a.dot(*a)).sum::<f64>().sqrt()
+    };
+    let at = |u: f64| {
+        let a = if m.flipped() { -u } else { u };
+        1.0 + (m.end_scale() - 1.0) * a / m.path().length()
+    };
+    Some(placed * at(range.min()).max(at(range.max())).max(1.0))
+}
+
+/// [`stored_off`] of a generator over its range.
+fn profile_off(generator: &Generator, range: Extent1d) -> f64 {
     match generator {
-        Generator::Nurbs(n) if n.is_rational() => n.numerators_off(range.min(), range.max()),
+        Generator::Nurbs(n) | Generator::Meridian { source: n, .. } if n.is_rational() => {
+            n.numerators_off(range.min(), range.max())
+        }
         _ => 0.0,
     }
 }
@@ -268,9 +332,9 @@ fn edge_loose(edge: Edge<'_>) -> Option<Extent3d> {
 }
 
 /// The face's loose box ([`Face::bounding_box`]), holding what the surface carries of its
-/// stored generator ([`generator_off`]).
+/// stored generator ([`face_off`]); `None`, no bound, where that is not proved.
 fn face_loose(face: Face<'_>) -> Option<Extent3d> {
-    grown_by_off(face.bounding_box()?, generator_off(face))
+    grown_by_off(face.bounding_box()?, face_off(face)?)
 }
 
 /// The range of `sign * coordinate(axis)` of the control point `k` as the curve has it: its
@@ -1135,11 +1199,17 @@ impl Run<'_> {
             .ok_or_else(|| BodyqError::Defect(BodyqDefect::NoUvBox { face: face.id() }))?;
         // A revolution about a world axis: its sides in closed form from its generator. A
         // surface affine along `v` needs none: its boundary holds every side ([`interior`]).
-        let revolved = if face.surface().affine_along_v() {
+        let affine = face.surface().affine_along_v();
+        let revolved = if affine {
             None
         } else {
             self.revolved(face, uv, tol)?
         };
+        // Past the boundary the sides are read off the surface of the generator's control points: no
+        // box where the face's own is not proved near it.
+        if !affine && face_off(face).is_none() {
+            return Err(fail);
+        }
         let mut sides = Sides::default();
         for axis in 0..3 {
             for sign in [1.0, -1.0] {
@@ -1604,7 +1674,7 @@ impl Run<'_> {
             .filter(|_| reached > lower)
             .map_or(f64::NEG_INFINITY, |q| proved_at(face, dir, q));
         // As for a curve's cells ([`Run::curve_max`]).
-        let off = generator_off(face);
+        let off = face_off(face).unwrap_or(f64::INFINITY);
         Ok(Side {
             outer: if off > 0.0 {
                 round_up(best + 2.0 * off)
@@ -2439,4 +2509,113 @@ fn face_key(words: &[u64], tol: f64, floor: &[u64; 6]) -> u64 {
     w.extend(floor);
     w.extend_from_slice(words);
     mix(&w)
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    //! How far a face's surface is off that of its generator's control points.
+
+    use scx_num::eft::two_prod;
+    use scx_num::math::Affine;
+    use scx_num::units::{Length, Resolution};
+    use scx_nurbs::KnotVector;
+    use scx_nurbs_surface::ParamAxis;
+    use scx_surface::frames::{Path, Piece};
+    use scx_surface::{DraftWall, Extrusion, Procedural, Sweep, extend};
+
+    use super::*;
+
+    /// Two arcs that meet at a double knot, at the control point `(h, 2, 0)` of weight 0.7: every
+    /// other product `w P` is exact, so the curve's joint is off that point by the rounding of
+    /// `0.7 h` over 0.7, along x, and nothing is further off.
+    fn joint_at(h: f64) -> NurbsCurve<3> {
+        let points = [[0.0, 0.0], [0.5, 1.0], [h, 2.0], [0.5, 3.0], [0.0, 4.0]];
+        NurbsCurve::new(
+            KnotVector::new(2, vec![0.0, 0.0, 0.0, 0.5, 0.5, 1.0, 1.0, 1.0]).unwrap(),
+            points.iter().map(|p| [p[0], p[1], 0.0]).collect(),
+            Some(vec![1.0, 1.0, 0.7, 1.0, 1.0]),
+        )
+        .unwrap()
+    }
+
+    /// PF8904 (review 1291W): a path sweep that grows its profile grows the distance between the
+    /// stored curve and its control points as much, past the path's end too, whichever side of the
+    /// control point the stored joint is on. An extrusion keeps it; a drafted wall, which
+    /// reads the tangent, has no bound, but for a curve with no such distance.
+    #[test]
+    fn a_sweep_s_growth_grows_the_distance_of_its_stored_generator() {
+        let res = Resolution::DEFAULT;
+        let (range, heights) = (
+            Extent1d::new(0.0, 1.0).unwrap(),
+            Extent1d::new(0.0, 10.0).unwrap(),
+        );
+        let z = Vec3::new(0.0, 0.0, 1.0);
+        let solid = |p: Procedural| Surface::Procedural(Arc::new(p));
+        let swept = |g: &Curve, end: f64| {
+            let line = Piece::Line {
+                from: Point3::new(0.0, 0.0, 0.0),
+                to: Point3::new(0.0, 0.0, 10.0),
+            };
+            let m = PathMotion::new(Path::new(&[line], res).unwrap(), 0.0, end, res).unwrap();
+            Procedural::new(Sweep::new(g, range, m).unwrap()).unwrap()
+        };
+        // the product's rounding, from either side
+        let rest = |h: f64| two_prod(0.7, h).1;
+        let joint = |side: f64| {
+            (0..100)
+                .map(|i| 1.0 + 0.01 * f64::from(i))
+                .find(|&h| side * rest(h) > 3e-17)
+                .unwrap()
+        };
+        for h in [joint(1.0), joint(-1.0)] {
+            let n = joint_at(h);
+            let off = n.numerators_off(0.0, 1.0);
+            let apart = rest(h).abs() / 0.7;
+            assert!(apart <= off && off < 1.01 * apart, "{h}: {off:e} {apart:e}");
+            let g = Curve::Nurbs(Arc::new(n));
+            let past = |s: &Surface, u0: f64, u1: f64| {
+                let to = Extent2d::from_bounds(u0, 0.0, u1, 1.0).unwrap();
+                extend(s, to).unwrap().surface
+            };
+            let (grown, shrunk) = (swept(&g, 8.0), swept(&g, 0.5));
+            let back = solid(grown.reversed(ParamAxis::U).0);
+            let (grown, shrunk) = (solid(grown), solid(shrunk));
+            let straight = Extrusion::new(&g, range, z, heights).unwrap();
+            let straight = solid(Procedural::new(straight).unwrap());
+            for (what, surface, by) in [
+                ("grown", grown.clone(), 8.0),
+                ("grown, run on", past(&grown, 0.0, 12.0), 9.4),
+                ("grown, reversed", back, 8.0),
+                ("shrunk", shrunk.clone(), 1.0),
+                ("shrunk, run on back", past(&shrunk, -5.0, 10.0), 1.25),
+                ("carried", solid(swept(&g, 1.0)), 1.0),
+                ("extruded", straight, 1.0),
+            ] {
+                let got = carried_off(&surface).unwrap();
+                assert!(
+                    by * apart <= got && got < 1.02 * by * apart,
+                    "{what} {h}: {got:e} for {by} times {apart:e}"
+                );
+            }
+            // twice the size: the placement's own stretch, by the bound of any map
+            let twice = Affine::uniform_scaling(Point3::new(0.0, 0.0, 0.0), 2.0).unwrap();
+            let got = carried_off(&grown.transformed(&twice).unwrap().0).unwrap() / apart;
+            assert!((16.0..28.5).contains(&got), "placed {h}: {got}");
+            let draft = |g: &Curve| {
+                let aim = Length::from_mm(1e-3);
+                let d = DraftWall::new(g, range, z, 0.05, heights, aim).unwrap();
+                solid(Procedural::new(d).unwrap())
+            };
+            assert_eq!(carried_off(&draft(&bend(Some(vec![1.0, 0.7, 1.0])))), None);
+            assert_eq!(carried_off(&draft(&bend(None))), Some(0.0));
+        }
+    }
+
+    /// One arc with the weights, the middle product `0.7 x 0.3` rounded.
+    fn bend(weights: Option<Vec<f64>>) -> Curve {
+        let knots = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+        let points = vec![[0.0, 0.0, 0.0], [0.3, 1.0, 0.0], [0.0, 2.0, 0.0]];
+        Curve::Nurbs(Arc::new(NurbsCurve::new(knots, points, weights).unwrap()))
+    }
 }

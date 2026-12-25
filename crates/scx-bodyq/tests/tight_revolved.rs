@@ -9,7 +9,9 @@
 use std::f64::consts::{PI, TAU};
 use std::sync::Arc;
 
-use scx_bodyq::{TightBox, tight_body_boxes, tight_box_charged, tight_boxes};
+use scx_bodyq::{
+    BodyqDefect, BodyqError, TightBox, tight_body_boxes, tight_box_charged, tight_boxes,
+};
 use scx_brep::iso_face::{box_loops, iso_sheet};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, Entity};
@@ -26,7 +28,8 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{KnotVector, NurbsCurve};
 use scx_surface::frames::{Path, Piece};
 use scx_surface::{
-    DraftWall, Extrusion, NetProof, PathMotion, Procedural, Revolution, Screw, Surface, Sweep,
+    DraftWall, Extrusion, NetProof, Offset, PathMotion, Procedural, Revolution, Screw, Surface,
+    Sweep,
 };
 
 fn pt(p: [f64; 3]) -> Point3 {
@@ -334,9 +337,14 @@ fn a_quarter_turn_screw_is_boxed_to_its_turn() {
 
 /// One face on `def` over its whole `u` range `(0, 1)` and the heights `v` in `(0, 10)`.
 fn ruled_sheet(def: impl Into<scx_surface::Definition>) -> Brep {
+    sheet(def, (1.0, 10.0))
+}
+
+/// One face on the surface `def` over `[0, u] x [0, v]`.
+fn sheet(def: impl Into<scx_surface::Definition>, (u, v): (f64, f64)) -> Brep {
     let doc = Document::default();
     let p = Procedural::new(def).unwrap();
-    let over = Extent2d::from_bounds(0.0, 0.0, 1.0, 10.0).unwrap();
+    let over = Extent2d::from_bounds(0.0, 0.0, u, v).unwrap();
     let net = p.net_over(&over).unwrap().0.clone();
     let s = Surface::Procedural(Arc::new(p));
     iso_sheet(
@@ -575,5 +583,75 @@ fn lines_revolved_screwed_or_carried_are_boxed_by_their_boundary() {
             acc,
         );
         assert_eq!(work, 0, "{what}: the face searches no cell");
+    }
+}
+
+/// PF8904: a quarter arc of radius 5 held as a rational curve, whose stored numerators are a
+/// rounding off its control points, carried 10 mm along z and grown to 8 times its size, and
+/// drafted, keeps a box that holds its boundary to the zone. An offset of its extrusion reads the
+/// arc's tangent too, and how far that is off is not bounded: it gets no box, by name.
+#[test]
+fn walls_of_a_rational_arc_are_boxed_where_their_size_is_known() {
+    let res = Document::default().resolution();
+    let range = Extent1d::new(0.0, 1.0).unwrap();
+    let up = Extent1d::new(0.0, 10.0).unwrap();
+    let z = v3([0.0, 0.0, 1.0]);
+    let arc = Curve::Nurbs(Arc::new(
+        NurbsCurve::<3>::new(
+            KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap(),
+            vec![[5.1, 0.3, 0.0], [5.1, 5.3, 0.0], [0.1, 5.3, 0.0]],
+            Some(vec![1.0, 0.5f64.sqrt(), 1.0]),
+        )
+        .unwrap(),
+    ));
+    let line = Piece::Line {
+        from: pt([0.0; 3]),
+        to: pt([0.0, 0.0, 10.0]),
+    };
+    let grown = PathMotion::new(Path::new(&[line], res).unwrap(), 0.0, 8.0, res).unwrap();
+    let extrusion = Extrusion::new(&arc, range, z, up).unwrap();
+    let draft = DraftWall::new(&arc, range, z, 0.05, up, res.approx()).unwrap();
+    for (what, body) in [
+        (
+            "grown",
+            sheet(Sweep::new(&arc, range, grown).unwrap(), (10.0, 1.0)),
+        ),
+        ("drafted", sheet(draft, (1.0, 10.0))),
+    ] {
+        let face = body.faces().next().unwrap();
+        let truth = boundary_truth(face.surface(), face.uv_box().unwrap());
+        let got = corners(&boxes(&body).outer);
+        for (k, (g, t)) in got.iter().zip(truth).enumerate() {
+            let past = if k < 3 { t - g } else { g - t };
+            assert!(
+                (0.0..=2.0 * (zone(&body) + res.approx().mm())).contains(&past),
+                "{what} side {k}: {g} for {t}"
+            );
+        }
+    }
+    let base = Surface::Procedural(Arc::new(Procedural::new(extrusion).unwrap()));
+    let over = Extent2d::from_bounds(0.0, 0.0, 1.0, 10.0).unwrap();
+    let offset = Offset::new(
+        base,
+        Length::from_mm(0.5),
+        over,
+        res.approx().mm(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    )
+    .unwrap();
+    let body = sheet(offset, (1.0, 10.0));
+    let mut scratch = Scratch::new();
+    let (doc, settings, stop) = (Document::default(), Settings::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let face = body.faces().next().unwrap().id();
+    for got in [
+        tight_boxes(&body, Entity::Face(face), &mut cx),
+        tight_body_boxes(&body, &mut cx),
+    ] {
+        assert!(
+            matches!(got, Err(BodyqError::Defect(BodyqDefect::NoFaceBox { face: f })) if f == face),
+            "{got:?}"
+        );
     }
 }
