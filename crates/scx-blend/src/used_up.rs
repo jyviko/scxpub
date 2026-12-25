@@ -903,7 +903,8 @@ mod tests {
     /// so half the box's diagonal does not reach the other.
     #[test]
     fn a_piece_whose_middle_rounds_is_not_clear_of_the_foot_it_ends_on() {
-        let (h, u) = (2f64.powi(38), 2f64.powi(-14));
+        // 2^38 and 2^-14
+        let (h, u) = (274_877_906_944.0, 1.0 / 16_384.0);
         let knots = KnotVector::new(1, vec![0.0, 0.0, 0.5, 1.0, 1.0]).unwrap();
         let points = vec![[h, 0.0, 0.0], [h, 2e-5, 0.0], [h + u, 4e-5, 0.0]];
         let curve = Curve::Nurbs(Arc::new(
