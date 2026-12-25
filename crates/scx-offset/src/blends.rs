@@ -1908,6 +1908,15 @@ fn rebuild<K>(
             Some(Surface::Nurbs(_))
         )
     };
+    let was = Stood {
+        body,
+        carried,
+        gone: &gone,
+        stretches: carried
+            .iter()
+            .map(|c| stretches_of(body, &removed, carried, c.supports))
+            .collect(),
+    };
     let Done {
         body: mut moved,
         mut changes,
@@ -1944,8 +1953,7 @@ fn rebuild<K>(
         let size = match (c.route, &c.size) {
             // a law round's law starts at the moved edge's vertex, where it keeps the stations
             (Route::Reblend, AskSize::Law(law)) => {
-                let edges = left_by(body, &moved, &changes, (carried, &gone), c.supports)
-                    .ok_or_else(no_edge)?;
+                let edges = left_by(&was, &moved, &changes, c.supports).ok_or_else(no_edge)?;
                 let [e] = edges.as_slice() else {
                     return Err(no_edge());
                 };
@@ -1981,8 +1989,7 @@ fn rebuild<K>(
             // moves in place out.
             (Route::Exact(None) | Route::Moved(_), _) => continue,
         };
-        let mut edges =
-            left_by(body, &moved, &changes, (carried, &gone), c.supports).ok_or_else(no_edge)?;
+        let mut edges = left_by(&was, &moved, &changes, c.supports).ok_or_else(no_edge)?;
         if !alike {
             let rivals: Vec<FaceId> = carried
                 .iter()
@@ -2553,29 +2560,92 @@ fn went_to(moved: &Brep, changes: &Changes, f: FaceId) -> Vec<FaceId> {
         .collect()
 }
 
-/// The edges [`made_between`] finds that the blends of `carried` on this pair of supports left,
-/// without those at the far end of a support. Two faces can meet at both ends of a third thing
-/// (a chamfer along the foot of a flat on a round post runs out on the wall at either end), and
-/// a move can make them meet at the end that had no blend: that edge stays sharp (row PF8869).
-/// `None` where they meet in more places than these blends stood in and an edge's end is not
-/// told ([`at_own_end`]): the blend could go where nobody asked for one.
-fn left_by(
+/// Where the blends of `carried` stood on `body`, read before the move.
+struct Stood<'a> {
+    body: &'a Brep,
+    carried: &'a [Carried],
+    /// The faces that came off with them.
+    gone: &'a [FaceId],
+    /// For each blend, the edges its supports met in with the blends off and nothing moved yet
+    /// ([`stretches_of`]).
+    stretches: Vec<Vec<Run>>,
+}
+
+/// A stretch of a line or circle, and how near its ends are known (mm).
+struct Run {
+    curve: Curve,
+    from: f64,
+    to: f64,
+    reach: f64,
+}
+
+/// The edge `e` of `b` as a [`Run`]; `None` for any curve but a line or a circle.
+fn run_of(b: &Brep, e: EdgeId) -> Option<Run> {
+    let edge = b.edge(e)?;
+    let EdgeShape::Curve { curve, interval } = edge.shape() else {
+        return None;
+    };
+    if !matches!(curve, Curve::Line(_) | Curve::Circle(_)) {
+        return None;
+    }
+    let zone = b.resolution().zone().mm();
+    let reach = edge
+        .ends()
+        .into_iter()
+        .filter_map(|v| b.vertex(v)?.accuracy())
+        .fold(zone, |most, r| most.max(r.acc.length().mm()));
+    Some(Run {
+        curve: curve.clone(),
+        from: interval.min(),
+        to: interval.max(),
+        reach,
+    })
+}
+
+/// The edges the `supports` of blends of `carried` met in once those came off (`removed`), before
+/// any move. None where that is not one run for each blend at most, or not lines and circles.
+fn stretches_of<K>(
     body: &Brep,
-    moved: &Brep,
-    changes: &Changes,
-    (carried, gone): (&[Carried], &[FaceId]),
+    removed: &Done<K>,
+    carried: &[Carried],
     supports: [FaceId; 2],
-) -> Option<Vec<EdgeId>> {
-    let ours: Vec<&Carried> = carried
+) -> Vec<Run> {
+    let edges = made_between(body, &removed.body, &removed.changes, supports);
+    let blends = carried
         .iter()
         .filter(|c| c.supports.iter().all(|s| supports.contains(s)))
-        .collect();
+        .count();
+    if end_to_end(&removed.body, &edges).is_none_or(|runs| runs.len() > blends) {
+        return Vec::new();
+    }
+    edges
+        .into_iter()
+        .map(|e| run_of(&removed.body, e))
+        .collect::<Option<_>>()
+        .unwrap_or_default()
+}
+
+/// The edges [`made_between`] finds that the blends on this pair of supports left, without those
+/// at the far end of a support. Two faces can meet at both ends of a third thing (a chamfer
+/// along the foot of a flat on a round post runs out on the wall at either end), and a move can
+/// make them meet at the end that had no blend: that edge stays sharp (row PF8869). `None` where
+/// they meet in several places and an edge's place is not told ([`at_own_end`]): the blend could
+/// go where nobody asked for one, or two blends change places.
+fn left_by(
+    was: &Stood<'_>,
+    moved: &Brep,
+    changes: &Changes,
+    supports: [FaceId; 2],
+) -> Option<Vec<EdgeId>> {
     let mut told = true;
-    let mut edges = made_between(body, moved, changes, supports);
+    let mut edges = made_between(was.body, moved, changes, supports);
     edges.retain(|&e| {
-        let own: Vec<_> = ours
+        let own: Vec<_> = was
+            .carried
             .iter()
-            .map(|c| at_own_end(body, moved, changes, (c, gone), e))
+            .zip(&was.stretches)
+            .filter(|(c, _)| c.supports.iter().all(|s| supports.contains(s)))
+            .map(|(c, runs)| at_own_end(was, moved, changes, (c, runs), e))
             .collect();
         if own.contains(&Some(true)) {
             return true;
@@ -2584,30 +2654,29 @@ fn left_by(
         told &= far;
         !far
     });
-    (told || end_to_end(moved, &edges)?.len() <= ours.len()).then_some(edges)
+    (told || end_to_end(moved, &edges)?.len() <= 1).then_some(edges)
 }
 
-/// Whether edge `e` of `moved`, between the supports of the blend `c` of `body`, is at the end
-/// of them that `c` was at. Round a support's loop `c` stood between two faces: at its own place
-/// the new edge comes between them the same way round, at the far end the other way round. Faces
-/// that go with the blend (`gone`) or are new to the loop are passed over. Where neither support
-/// tells (its loop has one other face, or none), a straight edge beside the blend's own stretch
-/// is at its end ([`along_own`]). `None` where that does not tell either, or the supports tell
-/// different things.
+/// Whether edge `e` of `moved`, between the supports of the blend `c`, is at the end of them that
+/// `c` was at. Round a support's loop `c` stood between two faces: at its own place the new edge
+/// comes between them the same way round, at the far end the other way round. Faces that go with
+/// the blend or are new to the loop are passed over. Where neither support tells (its loop has
+/// one other face, or none), an edge beside `c`'s own stretch is at its end ([`beside_own`]).
+/// `None` where that does not tell either, or the supports tell different things.
 fn at_own_end(
-    body: &Brep,
+    was: &Stood<'_>,
     moved: &Brep,
     changes: &Changes,
-    (c, gone): (&Carried, &[FaceId]),
+    (c, runs): (&Carried, &[Run]),
     e: EdgeId,
 ) -> Option<bool> {
     let own = |s: FaceId| -> Option<bool> {
-        let old = body.face(s)?;
+        let old = was.body.face(s)?;
         let [before, after] = old
             .uses()
             .map(scx_brep::Use::edge)
             .filter(|r| r.fins().any(|n| n.face == c.face))
-            .find_map(|r| rails_round(old, r.id(), |f| (!gone.contains(&f)).then_some(f)))?;
+            .find_map(|r| rails_round(old, r.id(), |f| (!was.gone.contains(&f)).then_some(f)))?;
         if before == after {
             return None;
         }
@@ -2625,35 +2694,60 @@ fn at_own_end(
     };
     match c.supports.map(own) {
         [Some(a), Some(b)] => (a == b).then_some(a),
-        [None, None] => along_own(body, moved, c.face, e).then_some(true),
+        [None, None] => beside_own(moved, runs, e).then_some(true),
         [a, b] => a.or(b),
     }
 }
 
-/// Whether the straight edge `e` of `moved` runs beside a part of the blend face `blend` of
-/// `body`, read along the edge's line: a piece of the edge the blend stood on, cut by an opening
-/// the move took it into.
-fn along_own(body: &Brep, moved: &Brep, blend: FaceId, e: EdgeId) -> bool {
-    let (Some(edge), Some(face)) = (moved.edge(e), body.face(blend)) else {
+/// Whether edge `e` of `moved` lies beside one of `runs`, the edges its two faces met in before
+/// the move: a piece of the edge a blend stood on, cut by an opening the move took it into.
+///
+/// Read only where the faces' surfaces meet in one curve and no other, so that `e` is on the
+/// blend's own: two planes in a line, a plane and a cylinder, cone or ball in a circle. A plane
+/// along a cylinder meets it in two lines, and is not told. The old stretch is dropped square
+/// onto that curve. The two must overlap by more than the reach of both, their ends' recorded
+/// accuracies, each at least the zone: stretches that only touch end to end do not count.
+fn beside_own(moved: &Brep, runs: &[Run], e: EdgeId) -> bool {
+    let (Some(edge), Some(new)) = (moved.edge(e), run_of(moved, e)) else {
         return false;
     };
-    let EdgeShape::Curve {
-        curve: Curve::Line(line),
-        interval,
-    } = edge.shape()
-    else {
-        return false;
+    let on: Vec<&Surface> = edge
+        .fins()
+        .filter_map(|n| moved.face(n.face).map(scx_brep::Face::surface))
+        .collect();
+    let line = matches!(new.curve, Curve::Line(_));
+    let one_curve = match on.as_slice() {
+        [Surface::Plane(_), Surface::Plane(_)] => line,
+        [Surface::Plane(_), other] | [other, Surface::Plane(_)] => {
+            !line
+                && matches!(
+                    other,
+                    Surface::Cylinder(_) | Surface::Cone(_) | Surface::Sphere(_)
+                )
+        }
+        _ => false,
     };
-    let mut on = face
-        .uses()
-        .flat_map(|u| u.edge().ends())
-        .filter_map(|v| body.vertex(v))
-        .map(|v| line.closest(v.point()).at);
-    let Some(first) = on.next() else {
-        return false;
-    };
-    let (from, to) = on.fold((first, first), |(a, b), t| (a.min(t), b.max(t)));
-    from < interval.max() && to > interval.min()
+    one_curve
+        && runs.iter().any(|old| {
+            let reach = old.reach + new.reach;
+            match (&old.curve, &new.curve) {
+                (Curve::Line(was), Curve::Line(now)) => {
+                    let [a, b] = [old.from, old.to].map(|t| now.closest(was.point(t)).at);
+                    a.max(b).min(new.to) - a.min(b).max(new.from) > reach
+                }
+                (Curve::Circle(was), Curve::Circle(now)) => {
+                    let mid = was.point(0.5 * (old.from + old.to));
+                    let scx_curve::Closest::One(foot) = now.closest(mid) else {
+                        return false;
+                    };
+                    let turn = core::f64::consts::TAU;
+                    let apart = (foot.at - 0.5 * (new.from + new.to)).rem_euclid(turn);
+                    let halves = 0.5 * (old.to - old.from + new.to - new.from);
+                    (halves - apart.min(turn - apart)) * now.radius().mm() > reach
+                }
+                _ => false,
+            }
+        })
 }
 
 /// `edges` in runs, each run's edges end to end (a seam of a support parts them) with the

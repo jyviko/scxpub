@@ -653,83 +653,98 @@ fn a_round_on_one_end_of_a_chamfer_on_nets_is_refused() {
     });
 }
 
-/// A quarter of a ball with a bore, the quarter's straight edge rounded by 1. Its flat faces
-/// have the ball alone beside the round, so their loops do not tell where the round stood. The
-/// top moved down into the bore meets the wall in two pieces of that edge, and both are rounded.
-/// The volumes are integrals of the section, worked out without the kernel to 1e-5.
+/// Half of a ball behind the plane `x = 0`, or behind a wide cylinder about an upright axis that
+/// touches it, cut off at `z = 0`, with a bore of radius 1 along x, its axis `deep` under the top. Gives
+/// the body, its top, and the wall.
+fn bored_ball(curved: bool, deep: f64, cx: &mut Cx<'_>) -> (Brep, [FaceId; 2]) {
+    let ball = scx_make::sphere(&Frame::WORLD, mm(10.), cx).unwrap().body;
+    let behind = if curved {
+        // its seam away from the ball
+        let back = Frame::new(Point3::new(-30., 0., -20.), Vec3::Z, -Vec3::X).unwrap();
+        scx_make::cylinder(&back, mm(30.), mm(20.), cx)
+            .unwrap()
+            .body
+    } else {
+        let size = [mm(20.), mm(40.), mm(20.)];
+        scx_make::block(&frame(-20., -20., -20.), size, cx)
+            .unwrap()
+            .body
+    };
+    let along = Frame::new(Point3::new(-20., 0., -deep), Vec3::X, Vec3::Y).unwrap();
+    let bore = scx_make::cylinder(&along, mm(1.), mm(40.), cx)
+        .unwrap()
+        .body;
+    let mut cut = |a: &Brep, b: &Brep, op| scx_boolean::boolean(a, b, op, cx).unwrap().body;
+    let b = cut(&ball, &behind, scx_boolean::BooleanOp::Intersect);
+    let b = cut(&b, &bore, scx_boolean::BooleanOp::Subtract);
+    let top = flat(&b, Vec3::Z, 0.);
+    let wall = if curved {
+        b.faces()
+            .find(|f| matches!(f.surface(), Surface::Cylinder(c) if c.radius().mm() > 20.))
+            .unwrap()
+            .id()
+    } else {
+        flat(&b, Vec3::X, 0.)
+    };
+    (b, [top, wall])
+}
+
+/// The ball's edge between top and wall rounded by 1. Each of the two has the ball alone beside
+/// the round, so their loops do not tell where it stood. The top moved down into the bore meets
+/// the wall in two pieces of that edge, a line or an arc, and both are rounded. The volumes are
+/// integrals of the section, worked out without the kernel to 1e-5.
 #[test]
 fn a_round_cut_in_two_by_a_bore_goes_back_on_both_pieces() {
     modes(|cx| {
-        let ball = scx_make::sphere(&Frame::WORLD, mm(10.), cx).unwrap().body;
-        let half = scx_make::block(&frame(-20., -20., -20.), [mm(20.), mm(40.), mm(20.)], cx)
-            .unwrap()
-            .body;
-        let along = Frame::new(Point3::new(-20., 0., -4.5), Vec3::X, Vec3::Y).unwrap();
-        let bore = scx_make::cylinder(&along, mm(1.), mm(40.), cx)
-            .unwrap()
-            .body;
-        let b = scx_boolean::boolean(&ball, &half, scx_boolean::BooleanOp::Intersect, cx)
-            .unwrap()
-            .body;
-        let b = scx_boolean::boolean(&b, &bore, scx_boolean::BooleanOp::Subtract, cx)
-            .unwrap()
-            .body;
-        let ids = [flat(&b, Vec3::Z, 0.), flat(&b, Vec3::X, 0.)];
-        let edge = shared(&b, ids[0], ids[1]);
-        let (b, _, [top, _]) = put(&b, edge, (Size::Radius(mm(1.)), Section::Circle), ids, cx);
-        for (by, faces, want) in [(-1., 5, 858.428_474), (-4., 7, 426.626_485)] {
-            let done = direct::move_faces(&b, &[top], Motion::Offset(mm(by)), cx).unwrap();
-            let v = valid(&done.body, cx);
-            assert!((v - want).abs() < 1e-5, "{by}: {v} {want}");
-            assert_eq!(done.body.faces().len(), faces);
+        for (curved, volumes) in [
+            (false, [858.428_474, 426.626_485]),
+            (true, [803.921_742, 402.120_057]),
+        ] {
+            let (b, ids) = bored_ball(curved, 4.5, cx);
+            let edge = shared(&b, ids[0], ids[1]);
+            let (b, _, [top, _]) = put(&b, edge, (Size::Radius(mm(1.)), Section::Circle), ids, cx);
+            for (by, faces, want) in [(-1., 5, volumes[0]), (-4., 7, volumes[1])] {
+                let done = direct::move_faces(&b, &[top], Motion::Offset(mm(by)), cx)
+                    .unwrap_or_else(|e| panic!("{curved} {by}: {e:?}"));
+                let v = valid(&done.body, cx);
+                assert!((v - want).abs() < 1e-5, "{curved} {by}: {v} {want}");
+                assert_eq!(done.body.faces().len(), faces);
+            }
         }
     });
 }
 
-/// The same with a curved wall: the edge is an arc, and nothing here tells whose its two pieces
-/// are. Refused by name, not made on a piece nobody asked for.
+/// The bore through the edge from the start, a round of 1 on one piece and of 0.5 on the other.
+/// Both pieces lie between the ball and the bore, so which was whose is not told from what they
+/// end on. Refused by name, never the two sizes swapped or one of them on both.
 #[test]
-fn a_round_on_an_arc_cut_in_two_is_refused_where_no_loop_tells_its_place() {
+fn two_sizes_on_two_pieces_that_are_not_told_apart_are_refused() {
     modes(|cx| {
-        let ball = scx_make::sphere(&Frame::WORLD, mm(10.), cx).unwrap().body;
-        let back = Frame::new(Point3::new(-30., 0., -20.), Vec3::Z, -Vec3::X).unwrap();
-        let rod = scx_make::cylinder(&back, mm(30.), mm(20.), cx)
-            .unwrap()
-            .body;
-        let along = Frame::new(Point3::new(-20., 0., -4.5), Vec3::X, Vec3::Y).unwrap();
-        let bore = scx_make::cylinder(&along, mm(1.), mm(40.), cx)
-            .unwrap()
-            .body;
-        let b = scx_boolean::boolean(&ball, &rod, scx_boolean::BooleanOp::Intersect, cx)
-            .unwrap()
-            .body;
-        let b = scx_boolean::boolean(&b, &bore, scx_boolean::BooleanOp::Subtract, cx)
-            .unwrap()
-            .body;
-        let wall = b
-            .faces()
-            .find(|f| matches!(f.surface(), Surface::Cylinder(c) if c.radius() > 20.))
-            .unwrap()
-            .id();
-        let ids = [flat(&b, Vec3::Z, 0.), wall];
-        let edge = shared(&b, ids[0], ids[1]);
-        let round = (Size::Radius(mm(1.)), Section::Circle);
-        let (b, _, [top, _]) = put(&b, edge, round, ids, cx);
-        let one = direct::move_faces(&b, &[top], Motion::Offset(mm(-1.)), cx).unwrap();
-        valid(&one.body, cx);
-        let two = direct::move_faces(&b, &[top], Motion::Offset(mm(-4.)), cx);
-        assert!(
-            matches!(
-                two,
-                Err(scx_offset::OffsetError::Unsupported(
-                    scx_offset::OffsetUnsupported::Blend {
+        let (b, mut ids) = bored_ball(false, 0.5, cx);
+        let mut b = b;
+        for size in [1., 0.5] {
+            let edge = b
+                .edges()
+                .find(|e| ids.iter().all(|&f| e.fins().any(|n| n.face == f)))
+                .unwrap()
+                .id();
+            let round = (Size::Radius(mm(size)), Section::Circle);
+            (b, _, ids) = put(&b, edge, round, ids, cx);
+        }
+        for by in [-0.1, 0.1] {
+            let e = direct::move_faces(&b, &ids[..1], Motion::Offset(mm(by)), cx)
+                .map(|m| valid(&m.body, cx))
+                .unwrap_err();
+            assert!(
+                matches!(
+                    e,
+                    scx_offset::OffsetError::Unsupported(scx_offset::OffsetUnsupported::Blend {
                         why: scx_offset::BlendWhy::NoEdge,
                         ..
-                    }
-                ))
-            ),
-            "{:?}",
-            two.map(|m| valid(&m.body, cx))
-        );
+                    })
+                ),
+                "{by}: {e:?}"
+            );
+        }
     });
 }
