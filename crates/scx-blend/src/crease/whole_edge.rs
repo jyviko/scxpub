@@ -21,7 +21,6 @@
 use scx_brep::op::Cx;
 use scx_brep::{Brep, EdgeId, FaceId, VertexId};
 use scx_num::budget::Budget;
-use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 
 use super::{Nets, Round, at_end, end_face, rail_on_plane, section, unit};
@@ -294,8 +293,7 @@ fn on_one_line(body: &Brep, planned: &Planned, ends: [(EdgeId, VertexId); 2]) ->
 }
 
 /// What the wall at the end `v` of edge `e` takes of the contact lines of `r`; `None` where the
-/// end has no one planar wall; a piece of a curved wall so short that it reads flat is none
-/// ([`turn_of`]). `r` is carried straight along the edge ([`sections_of`]).
+/// end has no one planar wall. `r` is carried straight along the edge ([`sections_of`]).
 fn taken(
     body: &Brep,
     r: &Round,
@@ -313,7 +311,6 @@ fn taken(
         return Ok(None);
     };
     let (d, feet, _) = at_end(r, v);
-    let turn = turn_of(body, wall, n);
     let mut of = [(0.0, false); 2];
     for ((slot, foot), face) in of.iter_mut().zip(feet).zip(r.faces) {
         let side = es.iter().copied().find(|x| {
@@ -328,36 +325,11 @@ fn taken(
         ) else {
             return Ok(None);
         };
-        // a wall that turns away from its plane by more than the resolution over the way it is
-        // carried is a curved one, however flat its own short piece reads: the blend ends on its
-        // tangent plane and takes the corner as far back as that leaves it (row PF6136, D120)
-        if turn * (q - pv).length() > body.resolution().zone().mm() {
-            return Ok(None);
-        }
         // the side edge leaves away from the foot: the face's angle at the vertex is more than
         // a half turn, and the plane meets the line within the face
         *slot = ((q - pv).dot(d), w.dot(foot) < 0.0);
     }
     Ok(Some(Taken { wall, of }))
-}
-
-/// The most the unit normal of `wall` is seen to stand off its plane's `n`, either way round, as a
-/// sine: read at its corners, the middles of its sides and its middle. Rounding for a stored plane and
-/// for a net that is one.
-fn turn_of(body: &Brep, wall: FaceId, n: Vec3) -> f64 {
-    let Some((f, over)) = body
-        .face(wall)
-        .and_then(|f| Some((f, crate::flat::patch(f)?)))
-    else {
-        return 0.0;
-    };
-    let (u, v) = (over.x_interval(), over.y_interval());
-    [0.0, 0.5, 1.0]
-        .into_iter()
-        .flat_map(|a| [0.0, 0.5, 1.0].map(|b| Point2::new(u.evaluate(a), v.evaluate(b))))
-        .filter_map(|uv| f.surface().normal(uv, [scx_nurbs::Approach::Above; 2]))
-        .map(|m| Vec3::from(m).cross(n).length())
-        .fold(0.0, f64::max)
 }
 
 #[cfg(test)]
