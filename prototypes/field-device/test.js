@@ -105,7 +105,8 @@ async function probe(device, data) {
   const prefix = await pipeline(device.createShaderModule({code:data.prefix}),"prefix");
   for (const costs of data.scans) {
     const input = buffer(257*4, u.STORAGE, new Uint32Array(costs));
-    const output = buffer(256*4, u.STORAGE|u.COPY_SRC);
+    // Neither flag value, so a word the pass leaves unwritten fails below.
+    const output = buffer(256*4, u.STORAGE|u.COPY_SRC, new Uint32Array(256).fill(0xffffffff));
     const enc = device.createCommandEncoder();
     pass(enc, prefix, [[0,input],[1,output]], 1);
     const {words} = await read(enc, output);

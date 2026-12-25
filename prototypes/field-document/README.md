@@ -8,6 +8,10 @@ Create and rebuild stage the document beside its destination and publish
 with a hard link after verification. The destination filesystem must support
 hard links. An existing path is never replaced.
 
+The author of #484 ran the five tests on Windows with those versions. CI does
+not build or run this prototype: it needs Node and solidcraft-cli. The Rust
+helper depends on SCX crates only.
+
 From the SCX root, with solidcraft-cli on PATH and fresh output filenames:
 
 ~~~sh

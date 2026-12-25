@@ -1,5 +1,9 @@
 // Written for SCX. Trusted generated vectors only.
 #![forbid(unsafe_code)]
+#![expect(
+    clippy::disallowed_types,
+    reason = "it measures the wait for the GPU, no result depends on it"
+)]
 use serde_json::Value;
 use std::time::Instant;
 use wgpu::{BufferUsages as U, util::DeviceExt, *};
@@ -228,6 +232,7 @@ impl Host {
         for page in data["scans"].as_array().unwrap() {
             let costs: Vec<u32> = serde_json::from_value(page.clone()).unwrap();
             let input = self.buffer(&costs, U::STORAGE);
+            // Neither flag value, so a word the pass leaves unwritten fails below.
             let output = self.buffer(&[u32::MAX; 256], U::STORAGE | U::COPY_SRC);
             let mut enc = self.0.create_command_encoder(&Default::default());
             self.pass(&mut enc, &scan, &[(0, &input), (1, &output)], 1, None);
