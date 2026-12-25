@@ -28,6 +28,9 @@
 //!   of all the way round, a bore's circle a ball's rim up to the tolerance (PF8360);
 //! - a line ending a rounding short of a patch meets it at its end, the hit's `uv` the end's
 //!   own foot, whichever end it is and however steeply it leaves (PF6533);
+//! - a line leaving a loft's rounded wall at a corner, along the section, touches it there
+//!   once, however far from square the wall's rulings are to the section;
+//! - a second contact along a skew wall's side, the feet past it, is found or undecided;
 //! - the budget and the stop end the search with their errors; a search that finishes gives
 //!   the same bits under any budget (a NURBS curve: `nurbs_curve_hits.rs`).
 
@@ -3514,6 +3517,94 @@ fn a_line_past_the_side_of_a_creased_face_leaves_it_at_the_crease() {
             let (lo, hi) = (y[0].min(y[1]), y[0].max(y[1]));
             assert!(lo == -1.0, "{say}: from {lo}");
             assert!(hi.abs() <= 10.0 * TOL, "{say}: to {hi}");
+        }
+    }
+}
+
+/// A quarter round of radius 8 in `z = 0` ending at the origin along `y`, ruled to its copy
+/// moved by `to`: a loft's corner wall, its rulings along `to`.
+fn corner_wall(to: [f64; 3]) -> Surface {
+    let u = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+    let v = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+    let points = [[8.0, -8.0, 0.0], [0.0, -8.0, 0.0], [0.0, 0.0, 0.0]]
+        .into_iter()
+        .flat_map(|p: [f64; 3]| [[p[0] + to[0], p[1] + to[1], p[2] + to[2]], p])
+        .collect();
+    let half = 0.5_f64.sqrt();
+    let weights = Net::new(3, 2, vec![1.0, 1.0, half, half, 1.0, 1.0]).unwrap();
+    NurbsSurface::new(u, v, Net::new(3, 2, points).unwrap(), Some(weights))
+        .unwrap()
+        .into()
+}
+
+/// A line leaving a corner wall in its tangent plane, the wall's rulings at 58 down to 27
+/// degrees to it (from 35 on no box down to the tolerance once proved the line's foot).
+#[test]
+fn a_line_leaving_a_skew_corner_wall_along_its_section_touches_it_once() {
+    let se = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
+    let ce = Extent1d::new(0.0, 24.0).unwrap();
+    let c = line([0.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
+    for to in [
+        [1.0, 2.0, 3.0],
+        [1.0, 2.0, 1.5],
+        [1.0, 2.0, 1.0],
+        [0.0, 2.0, 1.0],
+        [1.0, 2.0, 0.5],
+    ] {
+        let h = hits(&c, &ce, &corner_wall(to), &se).unwrap_or_else(|e| panic!("{to:?}: {e}"));
+        let [(t, p, contact)] = points(&h)[..] else {
+            panic!("{to:?}: {h:?}");
+        };
+        assert!(
+            t <= TOL && p.distance(Point3::ORIGIN) <= TOL,
+            "{to:?}: {h:?}"
+        );
+        assert_eq!(contact, Contact::Tangent, "{to:?}");
+    }
+}
+
+/// A side that leaves the line and comes back along it nine tenths of the tolerance off, of walls
+/// skew to it: the feet there lie past the side by more than the tolerance along the wall, the
+/// side itself does not. That second contact is found or the call undecided, never passed over.
+#[test]
+fn a_second_contact_past_a_skew_walls_side_is_not_passed_over() {
+    let side = [[0.0, 0.0], [7.0, -9.0], [13.0, -0.9], [20.0, -0.9]];
+    let ce = Extent1d::new(0.0, 48.0 * TOL).unwrap();
+    let se = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
+    for lean in [
+        [100.0, 50.0, 30.0],
+        [100.0, 10.0, 30.0],
+        [100.0, 5.0, 10.0],
+        [100.0, 50.0, 3.0],
+    ] {
+        let points = [lean, [0.0; 3]]
+            .iter()
+            .flat_map(|l| side.map(|[x, y]| [x - l[0], y - l[1], -l[2]]))
+            .map(|p| p.map(|x| x * TOL))
+            .collect();
+        let s = Surface::from(
+            NurbsSurface::new(
+                KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+                KnotVector::new(3, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]).unwrap(),
+                Net::new(2, 4, points).unwrap(),
+                None,
+            )
+            .unwrap(),
+        );
+        for (o, d) in [(-3.0, 1.0), (45.0, -1.0)] {
+            let got = hits(&line([o * TOL, 0.0, 0.0], [d, 0.0, 0.0]), &ce, &s, &se);
+            let t = (20.0 - o) * d * TOL;
+            let found = |h: &CurveSurfaceHit| match h {
+                CurveSurfaceHit::Point { t: at, .. } => (at - t).abs() <= TOL,
+                CurveSurfaceHit::Overlap { t: over } => {
+                    over.min() - TOL <= t && t <= over.max() + TOL
+                }
+            };
+            match got {
+                Err(SurfaceError::Undecided { .. }) => {}
+                Ok(h) => assert!(h.iter().any(found), "{lean:?} from {o}: {h:?}"),
+                Err(e) => panic!("{lean:?} from {o}: {e:?}"),
+            }
         }
     }
 }

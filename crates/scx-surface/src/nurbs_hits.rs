@@ -239,6 +239,20 @@ const TOUCH_REL: f64 = 64.0 * f64::EPSILON;
 /// An interval 3-vector.
 type V3 = [Ivl; 3];
 
+/// The foot equations `G` at a point of the patch, for `t` over a range about its middle
+/// ([`Search::foot_middle`]).
+struct Middle {
+    /// `G` over the range.
+    g: [Ivl; 2],
+    /// `G` at the range's middle, `(C' . S_u, C' . S_v)` over the range, and the range about its
+    /// middle: `G` is in `at - slope dt`.
+    at: [Ivl; 2],
+    slope: [Ivl; 2],
+    dt: Ivl,
+    /// `G`'s columns at the middle.
+    cols: [[Ivl; 2]; 2],
+}
+
 /// Why a search stopped.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum Halt {
@@ -2180,14 +2194,9 @@ impl<'a> Search<'a> {
     /// `G(m, tm) - (C'(ts) . S_u, C'(ts) . S_v) (ts - tm)`. The direct form holds `C` over
     /// `ts` in a box along the axes, so a curve moving along `S_v` widens the `S_u` row as
     /// much as the `S_v` row; a grazing curve's foot proof then fails on that width alone
-    /// (fillets case 14755: the `S_u` row 6.6e-6 wide where the feet move 5e-7).
-    fn foot_middle(
-        &self,
-        job: &Job,
-        m: [f64; 2],
-        ts: Ivl,
-        o: [f64; 3],
-    ) -> Option<([Ivl; 2], [[Ivl; 2]; 2])> {
+    /// (fillets case 14755: the `S_u` row 6.6e-6 wide where the feet move 5e-7). The
+    /// mean-value form's two parts are given too, for [`Search::foot_image_new`].
+    fn foot_middle(&self, job: &Job, m: [f64; 2], ts: Ivl, o: [f64; 3]) -> Option<Middle> {
         let j = self.surface::<2>(job, m.map(Ivl::from), o)?;
         let (s, su, sv) = (j.point(), j.get(1, 0)?, j.get(0, 1)?);
         let (suu, suv, svv) = (j.get(2, 0)?, j.get(1, 1)?, j.get(0, 2)?);
@@ -2196,16 +2205,25 @@ impl<'a> Search<'a> {
         let (cm, _) = self.curve(Ivl::from(tm), o);
         let (r, rm) = (sub(s, c), sub(s, cm));
         let dt = ts - Ivl::from(tm);
+        let at = [dot(rm, su), dot(rm, sv)];
+        let slope = [dot(dc, su), dot(dc, sv)];
         let g = [
-            meet(dot(r, su), dot(rm, su) - dot(dc, su) * dt),
-            meet(dot(r, sv), dot(rm, sv) - dot(dc, sv) * dt),
+            meet(dot(r, su), at[0] - slope[0] * dt),
+            meet(dot(r, sv), at[1] - slope[1] * dt),
         ];
         let uv = dot(su, sv) + dot(rm, suv);
         let cols = [
             [dot(su, su) + dot(rm, suu), uv],
             [uv, dot(sv, sv) + dot(rm, svv)],
         ];
-        (finite(&g) && cols.iter().all(finite)).then_some((g, cols))
+        let finite = finite(&g) && finite(&at) && finite(&slope) && cols.iter().all(finite);
+        finite.then_some(Middle {
+            g,
+            at,
+            slope,
+            dt,
+            cols,
+        })
     }
 
     /// The box holding the one foot in `y` of every `t` in `ts`, proved by Krawczyk (module
@@ -2233,15 +2251,25 @@ impl<'a> Search<'a> {
         self.images.get_or(key, || self.foot_image_new(job, y, ts))
     }
 
-    /// [`Search::foot_image`], taken afresh.
+    /// [`Search::foot_image`], taken afresh: the operator with `G` over `ts` met with the one
+    /// in which `t - tm` stands once, `K_0 + (P (C' . S_u, C' . S_v)) (ts - tm)` for the
+    /// preconditioner `P` and `K_0` the operator at `tm`. Both hold `K` at each `t`. Where
+    /// `S_u` and `S_v` are far from square the rows of `P` nearly cancel, and with `t - tm` in
+    /// each row of `G` a curve along `S_u` widens the image along `S_v` by a multiple of its own
+    /// step however small the box is (a line leaving a loft wall's corner along the section,
+    /// the wall's rulings at 35 degrees to it).
     fn foot_image_new(&self, job: &Job, y: [Ivl; 2], ts: Ivl) -> Option<[Ivl; 2]> {
         let o = self.origin(ts.mid());
         let m = y.map(Ivl::mid);
-        let (gm, cm) = self.foot_middle(job, m, ts, o)?;
-        let c = mids(&cm).inverse_of_columns()?;
+        let at = self.foot_middle(job, m, ts, o)?;
+        let c = mids(&at.cols).inverse_of_columns()?;
         let (_, cols) = self.foot_system(job, y, ts, o)?;
         let (cx, _) = contraction(&c, &rows(&cols));
-        Some(k_operator(&m, &c, &gm, &cx, &y))
+        let [ku, kv] = k_operator(&m, &c, &at.g, &cx, &y);
+        let [mu, mv] = k_operator(&m, &c, &at.at, &cx, &y);
+        let [ru, rv] = at.slope;
+        let [su, sv] = c.map(|[a, b]| ru * Ivl::from(a) + rv * Ivl::from(b));
+        Some([meet(ku, mu + su * at.dt), meet(kv, mv + sv * at.dt)])
     }
 
     /// What the feet of `ts` in `y` (a box holding the search box's `U x V`, `uv`) are: proved
