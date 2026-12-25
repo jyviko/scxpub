@@ -1019,7 +1019,7 @@ point cyl_wrap_za6_nurbs
   equivalence required the images are the same faces, so the chamfer is one solid: scx builds it from the analytic faces
 
 point cyl_tilt_chamfer
-  note PF6375 at the tilt it asked for: the rod's slit turned 20 degrees, both rims chamfered 1.5. Truth 25053.643489, the union of the two parts each wall alone cuts (tests/data/chamfer_wrap/union_truth.py, docs/12 pin-groove-rim-chamfer-short-of-option-f). Both kernels refuse it from the analytic faces: scx builds it as that union (PF7999). The pin refuses it from the analytic faces (FaceClosesToPoint).
+  note PF6375 at the tilt it asked for: the rod's slit turned 20 degrees, both rims chamfered 1.5. Truth 25053.643489, the union of the two parts each wall alone cuts (tests/data/chamfer_wrap/union_truth.py, docs/12 pin-groove-rim-chamfer-short-of-option-f). scx builds it as that union (PF7999); the pin refuses it (FaceClosesToPoint).
   row PF6375
   mode sample
   param blend chamfer
