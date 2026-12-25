@@ -385,6 +385,19 @@ fn a_cut_reference_section_names_its_whole_entries() {
         );
         assert_eq!(got.reference, None, "{at}");
     }
+    // Of two REFERENCE sections the exchange keeps the last, also where that names nothing.
+    let other = "REFERENCE;#5=<x>;ENDSEC;";
+    for (last, missing) in [
+        ("REFERENCE;#6=<y>;ENDSEC;", 2),
+        ("REFERENCE;ENDSEC;", 3),
+        ("REFERENCE;/* #6=<y>; */ENDSEC;", 3),
+        // One the text ends in is not kept: the exchange has the one before it.
+        ("REFERENCE;", 2),
+        ("REFERENCE;#6=<y>;", 1),
+    ] {
+        let got = cut(&format!("{data}{other}{last}")).unwrap().exchange;
+        assert_eq!(got.ends_early.unwrap().references, missing, "{last}");
+    }
     // The entries are those of a REFERENCE section, not of an ANCHOR section before it.
     for (text, missing) in [
         ("ANCHOR;<a>=#5;ENDSEC;REFERENCE", 4),

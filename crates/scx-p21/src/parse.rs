@@ -1116,7 +1116,11 @@ impl Lexer<'_> {
                 ex.sections.push(section);
             }
             "ANCHOR" => ex.anchor = Some(self.raw_section("ANCHOR")?),
-            "REFERENCE" => ex.reference = Some(self.raw_section("REFERENCE")?),
+            "REFERENCE" => {
+                // A second section takes the place of the first.
+                self.given = &[];
+                ex.reference = Some(self.raw_section("REFERENCE")?);
+            }
             "END-ISO-10303-21" => {
                 self.expect(b';')?;
                 return Ok(false);
