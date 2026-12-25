@@ -49,9 +49,14 @@
 //! feet, deeper than the prism and beside the wall: a face of the same solid that may stand in it is
 //! refused by name before anything is built ([`WholeRim::beside`]).
 //!
-//! **One solid.** The ring is built on the picked post's own solid ([`stock_of`]: with the solids it
-//! shares a face, an edge or a vertex with). The body's others are set aside first and joined back
-//! as they were, so no tool takes from them, wherever they stand.
+//! **One solid.** Where all else in the body stands clear of the prism and of the cone's tool, the
+//! ring is built on the body as it is. Where another solid stands in their way ([`WholeRim::clear`]),
+//! the ring is built on the picked post's own solid ([`stock_of`]: with the solids it shares a face,
+//! an edge or a vertex with); the body's others are set aside first and joined back as they were, so
+//! no tool takes from them. Solids alone can be set aside so. With a wire, a vertex in space or a
+//! sheet in the body too ([`loose`]), or in the way itself, the picks are refused by name; where
+//! `F`'s own rim is not picked and it is a face that stands in the way, they keep the corners' own
+//! path.
 //!
 //! **The largest size.** The band's foot on `S` is the centre's ellipse moved along `S`'s
 //! normal. `S` is used up where that ellipse no longer reaches past the crease (past the
@@ -126,6 +131,8 @@ pub(crate) struct WholeRim {
     slant: FaceId,
     /// The solid they are on, with those that touch it.
     stock: BTreeSet<RegionId>,
+    /// Whether another solid stands in the tools' way: the others are set aside for the ring.
+    aside: bool,
     /// The picked arc's edges.
     rim: Vec<EdgeId>,
     /// The rim's ask, and the crease's where it is picked.
@@ -308,6 +315,36 @@ fn stock_of(body: &Brep, f: FaceId) -> Option<BTreeSet<RegionId>> {
     }
 }
 
+/// The corners of the boxes of the body's faces that no solid has, `None` for one with no box.
+fn sheets(body: &Brep) -> impl Iterator<Item = Option<[Point3; 8]>> + '_ {
+    let solid = |f: &scx_brep::Face<'_>| {
+        FaceSide::BOTH
+            .iter()
+            .any(|&s| f.shell(s).region().is_solid())
+    };
+    body.faces()
+        .filter(move |f| !solid(f))
+        .map(|f| f.bounding_box().map(corners))
+}
+
+/// The corners of the boxes of the body's wires and lone vertices in space, `None` for one with
+/// no box.
+fn lines(body: &Brep) -> impl Iterator<Item = Option<[Point3; 8]>> + '_ {
+    let space = || body.shells().filter(|s| !s.region().is_solid());
+    let wires = space()
+        .flat_map(scx_brep::Shell::wires)
+        .map(scx_brep::Edge::bounding_box);
+    let points = space()
+        .flat_map(scx_brep::Shell::lone_vertices)
+        .map(scx_brep::Vertex::bounding_box);
+    wires.chain(points).map(|b| b.map(corners))
+}
+
+/// Whether the body has a sheet, a wire or a vertex in space.
+fn loose(body: &Brep) -> bool {
+    sheets(body).chain(lines(body)).next().is_some()
+}
+
 fn faces_of(body: &Brep, e: EdgeId) -> Option<[FaceId; 2]> {
     let fs: Vec<FaceId> = body.edge(e)?.fins().map(|f| f.face).collect();
     <[FaceId; 2]>::try_from(fs).ok()
@@ -361,7 +398,8 @@ fn size_of(asks: &[BlendAsk]) -> Option<&Size> {
 ///
 /// [`InsertError::TooLarge`] where the bands take the whole slanted face;
 /// [`InsertError::WholeRim`] where another face of the solid may stand in what the band of the
-/// flat's own rim takes ([`KeepError::Beside`]);
+/// flat's own rim takes ([`KeepError::Beside`]), or what is no solid is in the body with something
+/// in the tools' way ([`KeepError::Loose`]);
 /// [`InsertError::Exhausted`] and [`InsertError::Stopped`].
 pub(crate) fn ahead(
     body: &Brep,
@@ -405,6 +443,13 @@ pub(crate) fn ahead(
     if !(used_up || gone) || !found.alone(body, size) {
         return Ok(None);
     }
+    let clear = |ps: Option<[Point3; 8]>| ps.is_some_and(|ps| found.clear(&ps, size, tol));
+    let a_face = !found.others_of(body).chain(sheets(body)).all(clear);
+    found.aside = a_face || !lines(body).all(clear);
+    let mixed = found.aside && loose(body);
+    if mixed && a_face && found.own.is_none() {
+        return Ok(None);
+    }
     if used_up {
         return found.used_up(size, tol).map_or(Ok(None), Err);
     }
@@ -412,6 +457,9 @@ pub(crate) fn ahead(
         && let Some(face) = found.beside(body, size.scale().mm(), tol)
     {
         return Err(found.refuse(KeepError::Beside { face }));
+    }
+    if mixed {
+        return Err(found.refuse(KeepError::Loose));
     }
     Ok(Some(found))
 }
@@ -533,6 +581,7 @@ fn shape_on(
         end,
         slant,
         stock: stock_of(body, end)?,
+        aside: false,
         rim,
         asks: (rim_ask, crease_ask),
         crease,
@@ -782,6 +831,12 @@ impl WholeRim {
 
     /// Whether no other face of the solid reaches into the prism.
     fn alone(&self, body: &Brep, size: &Size) -> bool {
+        self.others(body)
+            .all(|(_, ps)| ps.is_some_and(|ps| self.off_prism(&ps, size)))
+    }
+
+    /// Whether the box of these corners is off the prism.
+    fn off_prism(&self, ps: &[Point3; 8], size: &Size) -> bool {
         let reach = self.reach(size);
         let deep = match self.own {
             Some(_) => reach.setback.max(size.scale().mm()),
@@ -789,17 +844,31 @@ impl WholeRim {
         };
         let [y, z] = self.axes;
         let x = y.cross(z);
-        self.others(body).all(|(_, ps)| {
-            ps.is_some_and(|ps| {
-                let ps = ps.map(|p| p - self.at);
-                let apart = |d: Vec3, lo: f64, hi: f64| {
-                    ps.iter().all(|p| p.dot(d) < lo) || ps.iter().all(|p| p.dot(d) > hi)
-                };
-                apart(x, -reach.half, reach.half)
-                    || apart(y, -reach.far, reach.near.x)
-                    || apart(z, -deep, reach.top)
+        let ps = ps.map(|p| p - self.at);
+        let apart = |d: Vec3, lo: f64, hi: f64| {
+            ps.iter().all(|p| p.dot(d) < lo) || ps.iter().all(|p| p.dot(d) > hi)
+        };
+        apart(x, -reach.half, reach.half)
+            || apart(y, -reach.far, reach.near.x)
+            || apart(z, -deep, reach.top)
+    }
+
+    /// Whether the box of these corners is clear of the prism and, where `F`'s own rim is picked, of
+    /// all that [`Self::own_band`] takes.
+    fn clear(&self, ps: &[Point3; 8], size: &Size, tol: f64) -> bool {
+        self.off_prism(ps, size)
+            && (self.own.is_none() || self.off_band(ps, size.scale().mm(), tol))
+    }
+
+    /// The corners of the boxes of the faces of the solids that are not in the stock.
+    fn others_of<'a>(&self, body: &'a Brep) -> impl Iterator<Item = Option<[Point3; 8]>> + use<'a> {
+        let stock = self.stock.clone();
+        body.faces()
+            .filter(move |f| {
+                let on = FaceSide::BOTH.map(|s| f.shell(s).region());
+                on.iter().any(|r| r.is_solid()) && !on.iter().any(|r| stock.contains(&r.id()))
             })
-        })
+            .map(|f| f.bounding_box().map(corners))
     }
 
     /// The section of what the band of `F`'s own rim takes, of the chamfer `d`, in `x` from the
@@ -825,36 +894,39 @@ impl WholeRim {
     }
 
     /// A face of the solid, none of the bands' own, that is not proved clear of all that
-    /// [`Self::own_band`] takes: by its box over, under, outside or within the turned section.
+    /// [`Self::own_band`] takes.
     fn beside(&self, body: &Brep, d: f64, tol: f64) -> Option<FaceId> {
+        self.others(body)
+            .find(|(_, ps)| !ps.is_some_and(|ps| self.off_band(&ps, d, tol)))
+            .map(|(f, _)| f)
+    }
+
+    /// Whether the box of these corners is clear of all that [`Self::own_band`] takes: over, under,
+    /// outside or within the turned section.
+    fn off_band(&self, ps: &[Point3; 8], d: f64, tol: f64) -> bool {
         let [inner, outer, wide, _] = self.own_section(d);
         let out = self.axes[1];
-        let clear = |ps: [Point3; 8]| {
-            let ps = ps.map(|p| {
-                let v = p - self.wall.at;
-                let z = v.dot(out);
-                (v - out * z, z)
-            });
-            let highest = ps.iter().map(|p| p.1).fold(f64::NEG_INFINITY, f64::max);
-            if highest < outer.y - tol || ps.iter().all(|p| p.1 > inner.y + tol) {
+        let ps = ps.map(|p| {
+            let v = p - self.wall.at;
+            let z = v.dot(out);
+            (v - out * z, z)
+        });
+        let highest = ps.iter().map(|p| p.1).fold(f64::NEG_INFINITY, f64::max);
+        if highest < outer.y - tol || ps.iter().all(|p| p.1 > inner.y + tol) {
+            return true;
+        }
+        // beyond a plane along the axis, outside the turned section
+        let sum = ps.iter().fold(Vec3::ZERO, |s, p| s + p.0);
+        if let Some(way) = sum.normalized() {
+            let way = Vec3::from(way);
+            if ps.iter().all(|p| p.0.dot(way) > wide.x + tol) {
                 return true;
             }
-            // beyond a plane along the axis, outside the turned section
-            let sum = ps.iter().fold(Vec3::ZERO, |s, p| s + p.0);
-            if let Some(way) = sum.normalized() {
-                let way = Vec3::from(way);
-                if ps.iter().all(|p| p.0.dot(way) > wide.x + tol) {
-                    return true;
-                }
-            }
-            // nearer the axis than the chord, which stands nearest at the box's highest place
-            let at = highest.min(inner.y);
-            let chord = inner.x + (inner.y - at) * (outer.x - inner.x) / (inner.y - outer.y);
-            ps.iter().all(|p| p.0.length() < chord - tol)
-        };
-        self.others(body)
-            .find(|(_, ps)| !ps.is_some_and(clear))
-            .map(|(f, _)| f)
+        }
+        // nearer the axis than the chord, which stands nearest at the box's highest place
+        let at = highest.min(inner.y);
+        let chord = inner.x + (inner.y - at) * (outer.x - inner.x) / (inner.y - outer.y);
+        ps.iter().all(|p| p.0.length() < chord - tol)
     }
 
     /// What the band of `F`'s own rim takes, turned about the wall's axis, its face on the band and
@@ -1051,14 +1123,15 @@ impl WholeRim {
     }
 }
 
-/// The blend of `body` with the whole rim's band (module docs), on the picked post's solid alone;
-/// the body's others are joined to it as they are.
+/// The blend of `body` with the whole rim's band (module docs): of the body as it is or, where
+/// another solid stands in the way, of the picked post's solid alone, the others joined to it as
+/// they are.
 ///
 /// # Errors
 ///
 /// Those of [`ring_alone`], and [`InsertError::WholeRim`] where the others are not set aside or
-/// joined back.
-// perf: PF8677: beside other solids, two parts and one Boolean more than the post alone
+/// joined back, or something of the body is on neither side ([`KeepError::Loose`]).
+// perf: PF8677: with another solid in the way, two parts and one Boolean more than the post alone
 pub(crate) fn ring(
     body: &Brep,
     asks: &[BlendAsk],
@@ -1066,14 +1139,27 @@ pub(crate) fn ring(
     opts: &BlendOptions,
     cx: &mut Cx<'_>,
 ) -> Result<Blended, InsertError> {
-    let others: Vec<RegionId> = body.lumps().filter(|r| !found.stock.contains(r)).collect();
-    if others.is_empty() {
+    if !found.aside {
         return ring_alone(body, asks, found, opts, cx);
     }
+    let others: Vec<RegionId> = body.lumps().filter(|r| !found.stock.contains(r)).collect();
     let own: Vec<RegionId> = found.stock.iter().copied().collect();
     let aside = |e: scx_brep::PartError| found.refuse(KeepError::Others(e.kind()));
     let (post, apart) = body.part(&own, cx.doc).map_err(aside)?;
     let (rest, _) = body.part(&others, cx.doc).map_err(aside)?;
+    // a part keeps what bounds its solids: all else would go with no word
+    let carried = body
+        .faces()
+        .all(|f| post.face(f.id()).is_some() || rest.face(f.id()).is_some())
+        && body
+            .edges()
+            .all(|e| post.edge(e.id()).is_some() || rest.edge(e.id()).is_some())
+        && body
+            .vertices()
+            .all(|v| post.vertex(v.id()).is_some() || rest.vertex(v.id()).is_some());
+    if !carried {
+        return Err(found.refuse(KeepError::Loose));
+    }
     // what the body left out before is on the post's list: the join adds its operands' lists
     let mut rest = rest.edit();
     rest.retain_removed(|_| false);

@@ -163434,7 +163434,8 @@ base across the next side's edge, 0.5 from the corner, which is 2.8 degrees wide
   open), silent. Since PF1992 it takes 63.692141 and 48.118987. 40.605619 is, to the last digit, the ring of
   the chord whose point stands 2 off each face, the old law by offsets, so the held law is read as the cure.
 - Test `a_ball_pocket_kept_a_sphere_in_a_plate_of_nets_is_chamfered_as_in_planes`: sizes 0.5, 2 and 3.5, the ball upright and
-  leaning two ways, Sample and Prove, within 2e-4 of discs summed over the depth.
+  leaning two ways, Sample and Prove, within 2e-4 of discs summed over the depth. One way of leaning is held in
+  Prove only: in Sample its blend takes 192 s at 0.5 and 2 on main since f61b022f77 (row PF9141).
 - The band stays a net owing `ChamferAlong`, 1e-4 mm3 or less short, where the planes give the exact cone.
 - At 3.5 with the rim open the chamfer is refused naming 3.2174: the ball's circle in the side is 3 deep, which
   is 5 asin 0.6 = 3.2175 round the ball.
@@ -163457,8 +163458,11 @@ base across the next side's edge, 0.5 from the corner, which is 2.8 degrees wide
 - **Where each band ends** is held by the body's height at points either side of every change of band, at both
   corners, with the crease picked and left out, within 2e-4 of the closed forms.
 - **One solid.** The cone's tool runs on past its feet, under the prism that is checked and beside the wall. It took
-  a loose block 0.6 clear of the post with no word. The ring is now built on the picked solid (with those it
-  touches) alone and the others are joined back as they were; another face of that solid whose box may stand in the
+  a loose block 0.6 clear of the post with no word. With another solid in the way the ring is now built on the
+  picked solid (with those it touches) alone and the others are joined back as they were; with all else clear it is
+  built on the body as it is. Setting aside keeps solids only: with a sheet, a wire or a vertex in space in the body
+  too, or itself in the way, the picks are refused by name (`KeepError::Loose`). Over the flat, a vertex or a wire
+  went with no word before, the rim picked or not. Another face of the picked solid whose box may stand in the
   tool, run-on included, is refused by name first (`KeepError::Beside`). By boxes, so a flange or a slot between
   one and one and a half times the chamfer's depth under the flat is refused though its body exists.
 - **Open.** Just under that size some corners are still refused `Mitre` (`Untraced`): 28 degrees, `h` 23 at

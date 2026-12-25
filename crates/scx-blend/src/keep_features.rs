@@ -243,6 +243,9 @@ pub enum KeepError {
     },
     /// The body's other solids were not set aside from the one the picks are on (row PF8677).
     Others(ErrorKind),
+    /// Something of the body stands in the way of the cuts at a flat end, and a sheet, a wire or a
+    /// vertex in space is in the body, which is not set aside as a solid is (row PF8677).
+    Loose,
 }
 
 impl KeepError {
@@ -257,7 +260,8 @@ impl KeepError {
             Self::OtherRound { .. }
             | Self::SidesNotTold { .. }
             | Self::Planes { .. }
-            | Self::Beside { .. } => ErrorKind::Unsupported,
+            | Self::Beside { .. }
+            | Self::Loose => ErrorKind::Unsupported,
             Self::Others(kind) => *kind,
             Self::SealedCut { .. } | Self::SidesDoNotClose { why: None, .. } => ErrorKind::Refused,
             Self::Unbounded { why: Some(e), .. } => e.kind(),
@@ -292,6 +296,11 @@ impl core::fmt::Display for KeepError {
                 f,
                 "another face of the solid stands in or beside what the band of the flat's own rim \
                  takes"
+            ),
+            Self::Loose => write!(
+                f,
+                "something stands in the way of the cuts at the flat end, and the body has a sheet, \
+                 a wire or a loose vertex, which is not set aside for them"
             ),
             Self::Others(_) => write!(
                 f,
@@ -4062,7 +4071,7 @@ impl scx_brep::Located for KeepError {
             Self::Make(c0) => c0.loci(),
             Self::Boolean(c0) => c0.loci(),
             Self::OtherRound { face } | Self::Beside { face } => face.loci(),
-            Self::Others(_) => Vec::new(),
+            Self::Others(_) | Self::Loose => Vec::new(),
             Self::SealedCut { edge, cut } => [edge.loci(), cut.loci()].concat(),
             Self::Unbounded { support, .. } => support.loci(),
             Self::Planes { edge } => edge.loci(),

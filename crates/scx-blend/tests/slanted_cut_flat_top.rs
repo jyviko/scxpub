@@ -34,9 +34,14 @@ use scx_blend::{
     blend, blend_with,
 };
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
-use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId, Origin};
+use scx_brep::{
+    Brep, Document, Draft, EdgeGeom, EdgeId, EdgeShape, FaceId, Origin, RegionId, ShellRecord,
+    VertexRecord,
+};
+use scx_curve::{Curve, Line};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Proofs;
+use scx_num::extent1d::Extent1d;
 use scx_num::fmath;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::Surface;
@@ -831,6 +836,149 @@ fn a_solid_beside_the_post_goes_through_untouched() {
                 assert_eq!(now.len(), 1, "{name}: {f:?} is {now:?}");
                 assert!(made.made.iter().all(|m| m.face() != now[0]), "{name}");
             }
+        }
+    }
+}
+
+/// `b` and beside it, apart from it, what is in space with no solid.
+fn with(b: &Brep, loose: &Brep) -> Brep {
+    scx_brep::compound(&[b, loose], &Document::default())
+        .unwrap()
+        .0
+}
+
+/// A vertex in space.
+fn point(at: [f64; 3]) -> Brep {
+    let mut d = Draft::new();
+    let v = d
+        .add_vertex(VertexRecord::new(Point3::new(at[0], at[1], at[2])))
+        .unwrap();
+    let mut shell = ShellRecord::new(RegionId::OUTSIDE);
+    shell.lone_vertices.push(v);
+    d.add_shell(shell).unwrap();
+    d.finish(&Document::default()).unwrap().0
+}
+
+/// A straight wire of 2 along x.
+fn wire(at: [f64; 3]) -> Brep {
+    let mut d = Draft::new();
+    let from = Point3::new(at[0], at[1], at[2]);
+    let ends = [0.0, 2.0].map(|x| {
+        d.add_vertex(VertexRecord::new(from + Vec3::new(x, 0.0, 0.0)))
+            .unwrap()
+    });
+    let e = d
+        .add_edge(EdgeGeom::new(
+            EdgeShape::Curve {
+                curve: Curve::Line(Line::new(from, Vec3::X).unwrap()),
+                interval: Extent1d::new(0.0, 2.0).unwrap(),
+            },
+            ends,
+        ))
+        .unwrap();
+    let mut shell = ShellRecord::new(RegionId::OUTSIDE);
+    shell.wires.push(e);
+    d.add_shell(shell).unwrap();
+    d.finish(&Document::default()).unwrap().0
+}
+
+/// One face of a cube of 2, alone.
+fn sheet(at: [f64; 3]) -> Brep {
+    let cube = block(at, at.map(|x| x + 2.0));
+    let gone: Vec<FaceId> = cube.faces().skip(1).map(scx_brep::Face::id).collect();
+    cube.without_faces(&gone, &Document::default()).unwrap()
+}
+
+/// How many faces have no solid, wires and lone vertices `b` has.
+fn in_space(b: &Brep) -> [usize; 3] {
+    let sheets = b.faces().filter(|f| {
+        !scx_brep::FaceSide::BOTH
+            .iter()
+            .any(|&s| f.shell(s).region().is_solid())
+    });
+    let count = |of: &dyn Fn(scx_brep::Shell<'_>) -> usize| b.shells().map(of).sum();
+    [
+        sheets.count(),
+        count(&|s| s.wires().count()),
+        count(&|s| s.lone_vertices().count()),
+    ]
+}
+
+/// What is in the body with no solid, a vertex, a wire or a sheet, stays as it is or the picks are
+/// refused by name; it went with no word where a block in the cone's way was set aside, which only a
+/// solid can be. Clear of the cuts it stays, with the block beside it too where that is in no cut's
+/// way (the flat's own rim left out), as the ring built without the rim has always kept it. A vertex
+/// or a wire over the flat, in the way itself, went with no word there too.
+#[test]
+fn what_is_in_space_stays_or_is_refused_by_name() {
+    let s = slanted(Post::Cylinder, 37.6, 0.3, 30.0);
+    let beside = union(&s.body, &block([10.6, -0.2, 38.65], [10.8, 0.2, 38.85]));
+    let (far, over) = ([70.0, 0.0, 0.0], [0.0, -9.0, 41.0]);
+    for (kind, thing) in [(0, sheet as fn([f64; 3]) -> Brep), (1, wire), (2, point)] {
+        for (post, at, own, kept) in [
+            (&s.body, far, true, true),
+            (&beside, far, true, false),
+            (&s.body, over, true, false),
+            (&s.body, far, false, true),
+            (&beside, far, false, true),
+            (&s.body, over, false, false),
+        ] {
+            let two = Slanted {
+                body: with(post, &thing(at)),
+                ..s
+            };
+            let was = in_space(&two.body);
+            assert_eq!(was[kind], 1, "{was:?}");
+            for proofs in MODES {
+                let picks = if own { two.all_round().0 } else { two.around() };
+                let name = format!("kind {kind} at {at:?} own rim {own} {proofs:?}");
+                match run(&two.body, picks, flat(1.0), proofs) {
+                    Ok(made) => {
+                        assert!(kept, "{name}");
+                        let out = &made.done.body;
+                        assert_eq!(in_space(out), was, "{name}");
+                        assert_eq!(out.lumps().count(), post.lumps().count(), "{name}");
+                    }
+                    Err(InsertError::WholeRim {
+                        cause: KeepError::Loose,
+                        ..
+                    }) => assert!(!kept, "{name}"),
+                    // a face over the flat, the rim not picked: the corners' own path answers
+                    Err(e) => assert!(!kept && !own && kind == 0, "{name}: {e:?}"),
+                }
+            }
+        }
+    }
+}
+
+/// A solid that touches the post at one vertex is kept with it, alone and with a block set aside: no
+/// solid is lost and the band takes what it takes off the post alone.
+#[test]
+fn a_solid_touching_at_a_vertex_goes_with_the_post() {
+    let s = slanted(Post::Cylinder, 37.6, 0.3, 30.0);
+    let foot = (s.body.vertices())
+        .map(scx_brep::Vertex::point)
+        .find(|p| p.z == 0.0)
+        .unwrap();
+    // the seam's foot, at 30 degrees: the block's own corner there lies outside the wall's tangent
+    let touching = block([foot.x, foot.y, -2.0], [foot.x + 2.0, foot.y + 2.0, 0.0]);
+    let loose = block([10.6, -0.2, 38.65], [10.8, 0.2, 38.85]);
+    let doc = Document::default();
+    for others in [vec![&touching], vec![&touching, &loose]] {
+        let all: Vec<&Brep> = [&s.body].into_iter().chain(others).collect();
+        let two = Slanted {
+            body: scx_brep::compound(&all, &doc).unwrap().0,
+            ..s
+        };
+        assert_eq!(two.body.region_contacts().len(), 1);
+        for proofs in MODES {
+            let name = format!("{} solids {proofs:?}", all.len());
+            let made = run(&two.body, two.all_round().0, flat(1.0), proofs)
+                .unwrap_or_else(|e| panic!("{name}: {e:?}"));
+            let out = &made.done.body;
+            assert_eq!(out.lumps().count(), all.len(), "{name}");
+            let beside: f64 = all.iter().skip(1).map(|b| vol(b)).sum();
+            near(&name, out, 11_776.638_879 + beside, 1e-3);
         }
     }
 }
