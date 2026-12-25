@@ -225,7 +225,8 @@ fn wedge() -> Brep {
 }
 
 /// Rounded 12, wider than the bites' radius, the disc's round passes right over both bites and is
-/// one with the sliver's. Not built yet: refused, naming an edge asked, never one piece alone.
+/// one with the sliver's (row PF8693): the rounded disc less both, 142997.729258 by the quadrature
+/// of `round_over_opening`, never one piece alone.
 #[test]
 fn a_round_over_both_bites_does_not_take_the_sliver_alone() {
     let on_rim = |at: f64| {
@@ -237,18 +238,19 @@ fn a_round_over_both_bites_does_not_take_the_sliver_alone() {
         edge_at(&body, [50.0, 0.0, 20.0]),
         edge_at(&body, [-50.0, 0.0, 20.0]),
     ];
-    let refused = with_proofs(Proofs::Sample, |cx| {
-        let asks = [round_ask(picks.clone(), 12.0)];
-        scx_blend::blend_with(&body, &asks, &BlendOptions::default(), cx)
-    })
-    .err()
-    .unwrap();
-    assert_eq!(refused.name(), "blend_unrolled", "{refused:?}");
-    let named = refused.input_entities();
-    assert!(
-        named.contains(&scx_brep::Entity::Edge(picks[0])),
-        "{refused:?}"
-    );
+    for proofs in [Proofs::Sample, Proofs::Prove] {
+        let done = with_proofs(proofs, |cx| {
+            let asks = [round_ask(picks.clone(), 12.0)];
+            scx_blend::blend_with(&body, &asks, &BlendOptions::default(), cx)
+        })
+        .unwrap()
+        .done
+        .body;
+        sound(&format!("both bites {proofs:?}"), &done);
+        let v = vol(&done);
+        assert!((v - 142_997.729_258).abs() < 1e-5, "{proofs:?}: {v}");
+        assert_eq!(done.faces().len(), 11, "{proofs:?}");
+    }
 }
 
 /// A tab on one of the flat walls within the round's depth joins the column to what is beside it:

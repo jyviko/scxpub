@@ -65,11 +65,16 @@ if blend != "none" {
     // point: the seam and the top's piece of that edge are gone.
     if b > 0.0 && r < h && !two && r != b { expect(out, #{ faces: 5, edges: 9, vertices: 6 }); }
     if b > 0.0 && r < h && !two && r == b { expect(out, #{ faces: 5, edges: 8, vertices: 5 }); }
-    // A sliver (row PF8550) is a body of its own; a blend wider than it is deep takes its top whole.
     if two && apart && r < h && r > b { expect(out, #{ faces: 7, edges: 15, vertices: 10 }); }
     if two && apart && r < h && r == b { expect(out, #{ faces: 8, edges: 16, vertices: 10 }); }
     if two && apart && r < b { expect(out, #{ faces: 8, edges: 18, vertices: 12 }); }
+    // A sliver (row PF8550) is a body of its own; a blend wider than it is deep takes its top whole.
     if deep > 0.0 && r > deep && r <= b && r < h { expect(out, #{ faces: 11, edges: 21, vertices: 14 }); }
+    // Bites that overlap (row PF8692) are one opening: the wall, the bottom rim and a blend wider
+    // than they are deep are whole again. Such a blend over a sliver (row PF8693) leaves the same
+    // bodies' faces: a bottom, a wall, the blend and a face of each bite.
+    if two && !apart && deep < 0.0 && r < h && r > b { expect(out, #{ faces: 6 }); }
+    if deep > 0.0 && r < h && r > b { expect(out, #{ faces: 11 }); }
     show(out);
 }
 

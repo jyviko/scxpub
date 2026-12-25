@@ -27,12 +27,14 @@ use scx_brep::{Brep, Document};
 use scx_num::budget::Stop;
 use scx_num::cert::Proofs;
 use scx_num::fmath;
+use scx_num::vector3d::Point3;
+use scx_surface::Surface;
 
 use scx_blend::BlendAsk;
 use scx_brep::EdgeId;
 
 use crate::sc::b5::{chamfer_ask, round_ask};
-use crate::sc::{block, common, cut, cylinder, edge_at, sound, vol};
+use crate::sc::{SEAM_ANGLE, block, common, cut, cylinder, edge_at, sound, union, vol};
 
 /// `f` under a fresh operation context running `proofs`.
 fn with_proofs<T>(proofs: Proofs, f: impl FnOnce(&mut Cx<'_>) -> T) -> T {
@@ -323,6 +325,454 @@ fn a_round_a_hair_past_the_wall_follows_the_law_asked() {
                 assert!((v - expected).abs() < 1e-5, "{case}: {v}");
                 assert_eq!(counts(&done), [4, 6, 4], "{case}");
             }
+        }
+    }
+}
+
+/// The top-rim edges of `body`: those between a level face at `h` and the disc's wall.
+fn rim_edges(body: &Brep, big: f64, h: f64) -> Vec<EdgeId> {
+    let on = |f: scx_brep::FaceId| body.face(f).unwrap().surface().clone();
+    body.edges()
+        .filter(|e| {
+            let faces: Vec<Surface> = e.fins().map(|f| on(f.face)).collect();
+            faces
+                .iter()
+                .any(|s| matches!(s, Surface::Plane(p) if (p.frame().origin().z - h).abs() < 1e-6))
+                && faces.iter().any(
+                    |s| matches!(s, Surface::Cylinder(c) if (c.radius().mm() - big).abs() < 1e-6),
+                )
+        })
+        .map(scx_brep::Edge::id)
+        .collect()
+}
+
+/// Two bites of radius 10 in the lab's disc (R 50, h 20), `turn` degrees apart, every edge of
+/// the top rim blended wider than the bites are deep: the blended disc less both bites, whether
+/// the bites overlap out past the rim (row PF8692: each one's wall was read as a lid over the
+/// other, and the round of 12 at 22.9 degrees took 25.49 too little), cross inside it with a
+/// sliver of the disc left between them, a body of its own (23 degrees, row PF8693), or stand
+/// apart. The pin refuses all three (`TooLarge`).
+///
+/// Expected volumes by hand: the blended disc (its section turned) less twice the half of the
+/// bites' union on one side of the plane between them, the height under the blend integrated
+/// in polar coordinates about that bite's centre, split where the outline or the blend's rail
+/// turns, by tanh-sinh quadrature.
+#[test]
+fn a_blend_over_two_bites_is_the_blended_disc_less_both() {
+    let (big, h, b) = (50.0, 20.0, 10.0);
+    // the faces: top, bottom, wall, the two bites and the blend; the sliver's bottom, wall,
+    // bites and blend; with the bites apart, the wall in two
+    let cases = [
+        (10.0, "round", 12.0, 144_164.517_026, 6),
+        (20.0, "round", 14.0, 140_286.216_119, 6),
+        (22.9, "round", 10.5, 144_861.105_865, 6),
+        (22.9, "round", 12.0, 142_999.855_109, 6),
+        (22.9, "chamfer", 12.0, 132_612.031_288, 6),
+        (23.0, "round", 12.0, 142_997.729_258, 11),
+        (23.0, "round", 14.0, 140_146.318_950, 11),
+        (23.0, "chamfer", 12.0, 132_610.506_334, 11),
+        (40.0, "round", 12.0, 142_996.877_789, 7),
+    ];
+    for (turn, kind, size, expected, faces) in cases {
+        let body = cut(
+            &cut(&disc(big, h), &bite(big, h, b, -85.0)),
+            &bite(big, h, b, -85.0 + turn),
+        );
+        let ask = if kind == "round" {
+            round_ask
+        } else {
+            chamfer_ask
+        };
+        let rims = rim_edges(&body, big, h);
+        for proofs in [Proofs::Sample, Proofs::Prove] {
+            let what = format!("{turn} {kind} {size} {proofs:?}");
+            let done = with_proofs(proofs, |cx| {
+                scx_blend::blend_with(
+                    &body,
+                    &[ask(rims.clone(), size)],
+                    &BlendOptions::default(),
+                    cx,
+                )
+            })
+            .unwrap_or_else(|e| panic!("{what}: {e:?}"))
+            .done
+            .body;
+            sound(&what, &done);
+            let v = vol(&done);
+            assert!((v - expected).abs() < 1e-5, "{what}: {v} vs {expected}");
+            assert_eq!(done.faces().len(), faces, "{what}");
+        }
+    }
+}
+
+/// The ridge between two overlapping bites (22.9 degrees) on both sides of the bites' radius
+/// (Brett, D158): sharp up to it, the radius itself included, as the pin builds it; blended
+/// above it. The volume steps there by the ridge's share, 9.88 for the round and 57.30 for the
+/// chamfer. With the sliver (23 degrees) there is no ridge: the radius itself takes the
+/// sliver's top whole (row PF8550), the blended disc less both bites.
+///
+/// Expected volumes by the quadrature of [`a_blend_over_two_bites_is_the_blended_disc_less_both`],
+/// up to the radius with the ridge's share left on.
+#[test]
+fn the_ridge_between_two_bites_stays_sharp_up_to_their_radius() {
+    type Ask = fn(Vec<EdgeId>, f64) -> BlendAsk;
+    let (body, apart) = (two_bites(0.0, 22.9), two_bites(0.0, 23.0));
+    let cases: [(Ask, f64, f64); 6] = [
+        (round_ask, 9.99, 145_449.285_306_69),
+        (round_ask, 10.0, 145_438.261_591_62),
+        (round_ask, 10.0001, 145_428.270_152_91),
+        (chamfer_ask, 9.99, 138_242.284_421_55),
+        (chamfer_ask, 10.0, 138_217.324_458_90),
+        (chamfer_ask, 10.0001, 138_159.769_290_56),
+    ];
+    for (i, (ask, size, expected)) in cases.into_iter().enumerate() {
+        for proofs in [Proofs::Sample, Proofs::Prove] {
+            let run = |b: &Brep| {
+                with_proofs(proofs, |cx| {
+                    let asks = [ask(rim_edges(b, 50.0, 20.0), size)];
+                    scx_blend::blend_with(b, &asks, &BlendOptions::default(), cx)
+                })
+            };
+            let what = format!("case {i}, {size} {proofs:?}");
+            let done = run(&body).unwrap().done.body;
+            sound(&what, &done);
+            let v = vol(&done);
+            assert!((v - expected).abs() < 1e-5, "{what}: {v} vs {expected}");
+            if size == 10.0 {
+                let done = run(&apart).unwrap().done.body;
+                sound(&what, &done);
+                let rounded = blend_rim(&disc(50.0, 20.0), 50.0, 20.0, 0.0, ask, size, proofs);
+                let less = |b: &Brep, at: f64| cut(b, &bite(50.0, 20.0, 10.0, at));
+                let truth = vol(&less(&less(&rounded, -85.0), -62.0));
+                assert!(
+                    (vol(&done) - truth).abs() < 1e-5,
+                    "{what}: {} vs {truth}",
+                    vol(&done)
+                );
+            }
+        }
+    }
+}
+
+/// The disc of the lab (R 50, h 20) less two bites of radius 10, `turn` degrees apart, moved
+/// `x` along x.
+fn two_bites(x: f64, turn: f64) -> Brep {
+    let (big, h, b) = (50.0, 20.0, 10.0);
+    let up = |x: f64, y: f64, r: f64, z: f64, h: f64| cylinder([x, y, z], [0.0, 0.0, 1.0], r, h);
+    let tall = up(x, 0.0, big, 0.0, 2.0 * h);
+    let disc = common(
+        &tall,
+        &block([x - 100.0, -100.0, -1.0], [200.0, 200.0, 21.0]),
+    );
+    [-85.0_f64, -85.0 + turn].iter().fold(disc, |d, at| {
+        let a = at.to_radians();
+        let (px, py) = (x + big * fmath::cos(a), big * fmath::sin(a));
+        cut(&d, &up(px, py, b, -1.0, h + 2.0))
+    })
+}
+
+/// How long edge `e` of `body` is across, end to end.
+fn span(body: &Brep, e: EdgeId) -> f64 {
+    let [a, b] = body
+        .edge(e)
+        .unwrap()
+        .ends()
+        .map(|v| body.vertex(v).unwrap().point());
+    a.distance(b)
+}
+
+/// A sliver whose blend is off its top, 200 away from the rim that passes over two bites and
+/// cut by bites of its own (row PF8693, t2's review 1279C): nothing ties it to that rim, so it
+/// is blended for itself, its top gone (row PF8550), in one ask and in two, either order, sizes
+/// alike or not. The rim alone is the blended disc less its bites, the sliver beside it
+/// untouched (0.0932880).
+#[test]
+fn a_sliver_elsewhere_is_blended_for_itself() {
+    let main = two_bites(0.0, 22.9);
+    let a = (-73.5_f64).to_radians();
+    let round_it = [200.0 + 50.0 * fmath::cos(a), 50.0 * fmath::sin(a), -1.0];
+    let around = cylinder(round_it, [0.0, 0.0, 1.0], 1.9, 22.0);
+    let far = common(&two_bites(200.0, 23.0), &around);
+    // the sliver of a disc blended by `r` before its bites were cut
+    let far_blended = |r: f64| {
+        let axis = [0.0, 0.0, 1.0];
+        let tall = cylinder([200.0, 0.0, 0.0], axis, 50.0, 40.0);
+        let disc = common(&tall, &block([100.0, -100.0, -1.0], [200.0, 200.0, 21.0]));
+        let rim = rim_edges(&disc, 50.0, 20.0);
+        let blended = with_proofs(Proofs::Prove, |cx| {
+            scx_blend::blend_with(&disc, &[round_ask(rim, r)], &BlendOptions::default(), cx)
+        })
+        .unwrap();
+        let bitten = [-85.0_f64, -62.0].iter().fold(blended.done.body, |d, at| {
+            let a = at.to_radians();
+            let foot = [200.0 + 50.0 * fmath::cos(a), 50.0 * fmath::sin(a), -1.0];
+            cut(&d, &cylinder(foot, axis, 10.0, 22.0))
+        });
+        vol(&common(&bitten, &around))
+    };
+    let blended = [12.0, 11.0].map(far_blended);
+    let body = union(&main, &far);
+    let (away, near): (Vec<EdgeId>, Vec<EdgeId>) = rim_edges(&body, 50.0, 20.0)
+        .into_iter()
+        .partition(|&e| span(&body, e) < 2.0);
+    assert_eq!((away.len(), near.len()), (1, 1));
+    let both: Vec<EdgeId> = near.iter().chain(&away).copied().collect();
+    let ask = |e: &Vec<EdgeId>, r: f64| round_ask(e.clone(), r);
+    let mut wrong = Vec::new();
+    for proofs in [Proofs::Sample, Proofs::Prove] {
+        let run = |asks: &[BlendAsk]| {
+            with_proofs(proofs, |cx| {
+                scx_blend::blend_with(&body, asks, &BlendOptions::default(), cx)
+            })
+        };
+        let alone = run(&[ask(&near, 12.0)]).unwrap().done.body;
+        let expected = 142_999.855_109 + vol(&far);
+        assert!((vol(&alone) - expected).abs() < 1e-5, "{}", vol(&alone));
+        for (what, asks, sliver) in [
+            ("one ask", vec![ask(&both, 12.0)], blended[0]),
+            (
+                "rim first",
+                vec![ask(&near, 12.0), ask(&away, 12.0)],
+                blended[0],
+            ),
+            (
+                "sliver first",
+                vec![ask(&away, 12.0), ask(&near, 12.0)],
+                blended[0],
+            ),
+            (
+                "rim 12, sliver 11",
+                vec![ask(&near, 12.0), ask(&away, 11.0)],
+                blended[1],
+            ),
+            (
+                "sliver 11, rim 12",
+                vec![ask(&away, 11.0), ask(&near, 12.0)],
+                blended[1],
+            ),
+        ] {
+            let expected = 142_999.855_109 + sliver;
+            match run(&asks) {
+                Ok(b) => {
+                    let v = vol(&b.done.body);
+                    if (v - expected).abs() > 1e-5 {
+                        wrong.push(format!("{what} {proofs:?}: {v} vs {expected}"));
+                    }
+                    sound(what, &b.done.body);
+                }
+                Err(e) => wrong.push(format!("{what} {proofs:?}: {e:?}")),
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// The sliver between two bites (23 degrees), not picked with the rest of the rim: the blend
+/// passing over both bites would take it as well, so it is refused naming both (row PF8589). Asked beside the
+/// rest at another size it is refused too, in either order.
+#[test]
+fn a_sliver_not_picked_is_not_blended() {
+    let body = two_bites(0.0, 23.0);
+    let (sliver, rest): (Vec<EdgeId>, Vec<EdgeId>) = rim_edges(&body, 50.0, 20.0)
+        .into_iter()
+        .partition(|&e| span(&body, e) < 2.0);
+    assert_eq!((sliver.len(), rest.len()), (1, 1));
+    let ask = |e: &Vec<EdgeId>, r: f64| round_ask(e.clone(), r);
+    for proofs in [Proofs::Sample, Proofs::Prove] {
+        let refused = |asks: &[BlendAsk]| {
+            with_proofs(proofs, |cx| {
+                scx_blend::blend_with(&body, asks, &BlendOptions::default(), cx)
+            })
+            .err()
+            .unwrap()
+        };
+        let e = refused(&[ask(&rest, 12.0)]);
+        assert!(
+            matches!(
+                e,
+                scx_blend::InsertError::RunsIntoUnpicked { edge, unpicked, .. }
+                    if (edge, unpicked) == (rest[0], sliver[0])
+            ),
+            "{proofs:?}: {e:?}"
+        );
+        for asks in [
+            [ask(&rest, 12.0), ask(&sliver, 11.0)],
+            [ask(&sliver, 11.0), ask(&rest, 12.0)],
+        ] {
+            let e = refused(&asks);
+            assert!(
+                matches!(e, scx_blend::InsertError::Unrolled { .. }),
+                "{proofs:?}: {e:?}"
+            );
+        }
+    }
+}
+
+/// `body` with a vertex on its top rim (radius 50 at height 20) at `at` degrees: that edge in
+/// two, between the same two faces, and nothing else changed.
+fn rim_parted(body: &Brep, at: f64) -> Brep {
+    let a = at.to_radians();
+    let p = Point3::new(50.0 * fmath::cos(a), 50.0 * fmath::sin(a), 20.0);
+    let e = edge_at(body, [p.x, p.y, p.z]);
+    let scx_brep::EdgeShape::Curve { curve, interval } = body.edge(e).unwrap().shape() else {
+        panic!("the rim is a curve");
+    };
+    // the parameter there: the circle's points run evenly
+    let t = (0..=100_000)
+        .map(|i| interval.evaluate(f64::from(i) / 100_000.0))
+        .min_by(|s, t| {
+            let d = |t: f64| curve.point(t).distance(p);
+            d(*s).total_cmp(&d(*t))
+        })
+        .unwrap();
+    let halves = with_proofs(Proofs::Prove, |cx| scx_local::split_edge(body, e, t, cx)).unwrap();
+    let parted = halves.done.body;
+    assert_eq!(parted.faces().len(), body.faces().len());
+    assert_eq!(parted.edges().count(), body.edges().count() + 1);
+    parted
+}
+
+/// The sliver between two bites with its rim in two edges, at a vertex that parts nothing else,
+/// away from the seam of the disc's wall and on it (t2's review 1283X): neither edge reaches from
+/// bite to bite. And with the seam through it, its rim whole. Picked whole with the rest it is blended as one edge is, 142997.729258 as in
+/// [`a_blend_over_two_bites_is_the_blended_disc_less_both`]. With neither picked the blend of the
+/// rest would take them, and is refused naming one of them (row PF8589); with one of them picked, that
+/// one's own refusal stands: its blend is off the sliver's top.
+#[test]
+fn a_sliver_in_two_edges_is_blended_only_where_both_are_picked() {
+    // the wall's seam through the sliver: a Boolean leaves no vertex where it meets the rim
+    let seam = SEAM_ANGLE.to_degrees();
+    let on_seam = [seam - 11.5, seam + 11.5]
+        .iter()
+        .fold(disc(50.0, 20.0), |d, &at| {
+            cut(&d, &bite(50.0, 20.0, 10.0, at))
+        });
+    for (what, body, pieces) in [
+        ("vertex", rim_parted(&two_bites(0.0, 23.0), -73.5), 2),
+        ("vertex at the seam", rim_parted(&on_seam, seam), 2),
+        ("seam", on_seam.clone(), 1),
+    ] {
+        let (sliver, rest): (Vec<EdgeId>, Vec<EdgeId>) = rim_edges(&body, 50.0, 20.0)
+            .into_iter()
+            .partition(|&e| span(&body, e) < 2.0);
+        assert_eq!((sliver.len(), rest.len()), (pieces, 1), "{what}");
+        let with = |more: &[EdgeId]| -> Vec<EdgeId> { rest.iter().chain(more).copied().collect() };
+        for proofs in [Proofs::Sample, Proofs::Prove] {
+            let run = |edges: Vec<EdgeId>| {
+                with_proofs(proofs, |cx| {
+                    let ask = round_ask(edges, 12.0);
+                    scx_blend::blend_with(&body, &[ask], &BlendOptions::default(), cx)
+                })
+            };
+            let whole = run(with(&sliver))
+                .unwrap_or_else(|e| panic!("{what} {proofs:?}: {e:?}"))
+                .done
+                .body;
+            sound(what, &whole);
+            let v = vol(&whole);
+            assert!((v - 142_997.729_258).abs() < 1e-5, "{what} {proofs:?}: {v}");
+            let e = run(with(&[])).map(|b| vol(&b.done.body));
+            assert!(
+                matches!(
+                    e,
+                    Err(scx_blend::InsertError::RunsIntoUnpicked { edge, unpicked, .. })
+                        if edge == rest[0] && sliver.contains(&unpicked)
+                ),
+                "{what} {proofs:?}: {e:?}"
+            );
+            for half in sliver.iter().filter(|_| pieces > 1) {
+                let e = run(with(&[*half])).map(|b| vol(&b.done.body));
+                assert!(
+                    matches!(e, Err(scx_blend::InsertError::Unrolled { .. })),
+                    "{what} {half:?} {proofs:?}: {e:?}"
+                );
+            }
+        }
+    }
+}
+
+/// One bite, the rest of the rim in two edges at a vertex across from it: with both picked the
+/// rounded disc less the bite, 145444.300370; with one, that half alone, ending square at the
+/// vertex and at the bite's middle, so half of what both take (the part's volume before is
+/// 154071.507123).
+#[test]
+fn a_rim_in_two_edges_past_a_bite_is_blended_as_far_as_it_is_picked() {
+    let (big, h) = (50.0, 20.0);
+    let body = rim_parted(&cut(&disc(big, h), &bite(big, h, 10.0, -85.0)), 95.0);
+    let rims = rim_edges(&body, big, h);
+    for proofs in [Proofs::Sample, Proofs::Prove] {
+        let run = |edges: &[EdgeId]| {
+            with_proofs(proofs, |cx| {
+                let ask = round_ask(edges.to_vec(), 12.0);
+                scx_blend::blend_with(&body, &[ask], &BlendOptions::default(), cx)
+            })
+            .map(|b| vol(&b.done.body))
+        };
+        let whole = run(&rims).unwrap();
+        assert!(
+            (whole - 145_444.300_370).abs() < 1e-5,
+            "{proofs:?}: {whole}"
+        );
+        let half = f64::midpoint(vol(&body), 145_444.300_370);
+        for &e in &rims {
+            let one = run(&[e]).unwrap();
+            assert!((one - half).abs() < 1e-5, "{proofs:?} {e:?}: {one}");
+        }
+    }
+}
+
+/// Two cutters of one bite that are not one cylinder at the body's resolution (1e-5), though
+/// nearer than a search tells apart: axes 5e-5 and 1e-4 apart along the rim, and radii 4e-5
+/// apart. Each wall is cut again where it was, so the volume is the blended disc less both (the
+/// difference from one bite is 7.5e-3 and more). One cylinder cut in two halves is one opening.
+#[test]
+fn walls_a_hair_apart_are_cut_where_they_stand() {
+    let (big, h, b, r) = (50.0, 20.0, 10.0, 12.0);
+    let a = (-85.0_f64).to_radians();
+    let at = |off: f64, b: f64| {
+        let (c, s) = (fmath::cos(a), fmath::sin(a));
+        let foot = [big * c - off * s, big * s + off * c, -1.0];
+        cylinder(foot, [0.0, 0.0, 1.0], b, h + 2.0)
+    };
+    let whole = at(0.0, b);
+    let half = |y: f64| block([0.0, y, -2.0], [200.0, 100.0, 30.0]);
+    let east = cylinder([big, 0.0, -1.0], [0.0, 0.0, 1.0], b, h + 2.0);
+    let one = 145_444.300_370;
+    for (what, tools, moved) in [
+        ("axes 5e-5", [whole.clone(), at(5e-5, b)], true),
+        ("axes 1e-4", [whole.clone(), at(1e-4, b)], true),
+        ("radii", [whole.clone(), at(5e-5, b + 4e-5)], true),
+        (
+            "halves",
+            [common(&east, &half(0.0)), common(&east, &half(-100.0))],
+            false,
+        ),
+    ] {
+        let less = |d: &Brep| tools.iter().fold(d.clone(), |d, t| cut(&d, t));
+        let body = less(&disc(big, h));
+        let expected = vol(&less(&round_rim(
+            &disc(big, h),
+            big,
+            h,
+            0.0,
+            r,
+            Proofs::Prove,
+        )));
+        assert_eq!((expected - one).abs() > 1e-3, moved, "{what}: {expected}");
+        for proofs in [Proofs::Sample, Proofs::Prove] {
+            let done = with_proofs(proofs, |cx| {
+                let ask = round_ask(rim_edges(&body, big, h), r);
+                scx_blend::blend_with(&body, &[ask], &BlendOptions::default(), cx)
+            })
+            .unwrap()
+            .done
+            .body;
+            sound(&format!("{what} {proofs:?}"), &done);
+            let v = vol(&done);
+            assert!(
+                (v - expected).abs() < 1e-5,
+                "{what} {proofs:?}: {v} vs {expected}"
+            );
         }
     }
 }

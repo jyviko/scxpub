@@ -302,8 +302,9 @@ struct PastOpening {
     beyond: Point3,
     /// The part's tolerance for finding the edges again.
     tolerance: f64,
-    /// The end face, the opening's wall the end lies on.
-    wall: FaceId,
+    /// The end face, the opening's wall the end lies on, and the same opening's walls at the
+    /// chain's other ends.
+    walls: Vec<FaceId>,
     /// Whether the fill is the column within both faces' material (a convex round, whose part
     /// is what lies behind both faces); else within either face's (a concave round's).
     both: bool,
@@ -885,7 +886,7 @@ fn plan_at(
             lids,
             beyond,
             tolerance: near,
-            wall,
+            walls: vec![wall],
             both: false,
         };
         if found.is_some() {
@@ -984,24 +985,153 @@ pub(crate) fn passes_over(e: &InsertError) -> Option<(EdgeId, FaceId)> {
     }
 }
 
-/// The plan at the chain's end vertex `v` on its edge `e` where the end face is the wall of
-/// an opening cut through the part (row PF6211): one face, exactly a cylinder, the part
-/// lying outside it there. The column is the cylinder's whole disc along its axis, past the
-/// part's box by the margin; the supports, the round's two faces' material carried on; the
-/// lids, the material of every other face across the wall's edges, where the opening comes
-/// out of the part. With `both` (a convex round) the fill is the column within both
-/// supports. `None` where it does not apply.
-#[allow(clippy::too_many_arguments)]
-fn plan_over_at(
+/// Whether the edges `picked` run on past the end `v` of `e` across an opening of several walls
+/// (row PF8692): the outline of `e`'s face `on`, followed from `v` away from `e` over edges not
+/// picked, comes back to a picked edge between the same two surfaces, each of the two ends
+/// lying ahead of the other. The rim is then parted by the opening alone, and a blend whose
+/// rail passes over the walls runs on to the other side ([`round_over_opening`]): a cap at
+/// either end would leave the material between the walls and the rail unblended. Where the
+/// outline does not come back so, the rim past `v` is not asked and the cap is the end.
+///
+/// An opening of one wall is not read here: its two ends face each other on one side edge, and
+/// their caps meet or leave room as the pin's do ([`crate::insert`]'s `facing_crests`).
+pub(crate) fn runs_on_across(
     body: &Brep,
-    e: EdgeId,
-    v: VertexId,
+    picked: impl Fn(EdgeId) -> bool,
+    (e, v): (EdgeId, VertexId),
+    on: FaceId,
+) -> bool {
+    across(body, picked, (e, v), on).is_some()
+}
+
+/// Whether faces `f` and `g` of `body` lie on one exact surface, to the body's resolution. Two
+/// cutters nearer each other than the search tolerance ([`FIND`]) but not one within the
+/// resolution are two surfaces.
+fn one_surface(body: &Brep, f: FaceId, g: FaceId) -> bool {
+    let Some(size) = body.bounding_box().map(|b| b.min().distance(b.max())) else {
+        return f == g;
+    };
+    let zone = body.resolution().zone().mm();
+    f == g
+        || Quadric::of(body, f)
+            .zip(Quadric::of(body, g))
+            .is_some_and(|(a, b)| a.same(&b, zone, size))
+}
+
+/// Whether the picked run `loose` is a piece of the rim `e` that the opening past `e`'s end `v`
+/// cut loose, so that one blend over the opening is the blend of both (row PF8693): the rim runs
+/// on across the opening ([`runs_on_across`]) over walls [`round_over_opening`] plans, every edge
+/// of `loose` lies between `e`'s own two surfaces, and `loose` ends on two different walls of
+/// that opening. A run elsewhere on the part, or one another opening cut, is not.
+pub(crate) fn cut_loose(
+    body: &Brep,
+    picked: impl Fn(EdgeId) -> bool,
+    (e, v): (EdgeId, VertexId),
+    on: FaceId,
+    (loose, ends): (&[EdgeId], [(EdgeId, VertexId); 2]),
+) -> bool {
+    let Some(walls) = across(body, picked, (e, v), on) else {
+        return false;
+    };
+    let one = |f: FaceId, g: FaceId| one_surface(body, f, g);
+    let beside = |x: EdgeId| {
+        let ([a, b], [c, d]) = (&faces_of(body, e)[..], &faces_of(body, x)[..]) else {
+            return false;
+        };
+        (one(*a, *c) && one(*b, *d)) || (one(*a, *d) && one(*b, *c))
+    };
+    let wall_at = |(x, w): (EdgeId, VertexId)| {
+        let wall = opened_at(body, x, w)?.wall;
+        walls.iter().position(|&u| one(u, wall))
+    };
+    wall_at((e, v)).is_some()
+        && !loose.is_empty()
+        && loose.iter().all(|&x| x != e && beside(x))
+        && matches!(ends.map(wall_at), [Some(i), Some(j)] if i != j)
+}
+
+/// Whether `asks` are blends [`round_over_opening`] takes: one constant size and section.
+pub(crate) fn takes(asks: &[BlendAsk], opts: &BlendOptions) -> bool {
+    one_size(asks, opts).is_some()
+}
+
+/// The walls [`runs_on_across`] passes, one face for each surface; `None` where the rim does not
+/// run on so, or a record is not read.
+fn across(
+    body: &Brep,
+    picked: impl Fn(EdgeId) -> bool,
+    (e, v): (EdgeId, VertexId),
+    on: FaceId,
+) -> Option<Vec<FaceId>> {
+    let one = |f: FaceId, g: FaceId| one_surface(body, f, g);
+    let beside = |x: EdgeId| faces_of(body, x).into_iter().find(|&f| f != on);
+    let wall = beside(e)?;
+    let face = body.face(on)?;
+    let outline: Vec<EdgeId> = face
+        .loops()
+        .map(|l| l.uses().map(|u| u.edge().id()).collect::<Vec<_>>())
+        .find(|l| l.contains(&e))?;
+    let n = outline.len();
+    let from = outline.iter().position(|&x| x == e)?;
+    let ends = |x: EdgeId| body.edge(x).map(scx_brep::Edge::ends);
+    let forward = ends(*outline.get((from + 1) % n)?)?.contains(&v);
+    let (mut at, mut walls) = (v, Vec::<FaceId>::new());
+    for i in 1..=n {
+        let x = *outline.get(if forward { from + i } else { from + n - i } % n)?;
+        let side = beside(x)?;
+        if picked(x) {
+            if walls.len() < 2 || !one(side, wall) {
+                return None;
+            }
+            let (p, out, _) = end_onward(body, e, v)?;
+            let (q, back, _) = end_onward(body, x, at)?;
+            return ((q - p).dot(out) > 0.0 && (p - q).dot(back) > 0.0).then_some(walls);
+        }
+        // the rim goes on, not asked
+        if one(side, wall) {
+            return None;
+        }
+        if !walls.iter().any(|&w| one(w, side)) {
+            walls.push(side);
+        }
+        let [a, b] = ends(x)?;
+        at = if a == at { b } else { a };
+    }
+    None
+}
+
+/// A free end of the picked run on the wall of an opening cut through the part: one end face,
+/// exactly a cylinder, the part lying outside it there.
+struct Opened {
+    /// The run's edge ending there.
+    edge: EdgeId,
+    /// The round's two faces.
+    sides: [FaceId; 2],
+    /// The end face.
+    wall: FaceId,
+    /// The point of its axis level with the end.
+    base: Point3,
+    /// Its unit axis.
+    axis: Vec3,
+    /// Its radius.
     radius: f64,
-    near: f64,
-    size: f64,
-    both: bool,
-    cx: &mut Cx<'_>,
-) -> Option<PastOpening> {
+    /// Where the edge ends, the way it runs on there, and a point of it near the end.
+    end: (Point3, Vec3, Point3),
+}
+
+impl Opened {
+    /// Whether `self` and `o` are ends on one opening: walls on one cylinder, between round
+    /// faces on the same two surfaces ([`one_surface`]).
+    fn one_with(&self, o: &Self, body: &Brep) -> bool {
+        let one = |f: FaceId, g: FaceId| one_surface(body, f, g);
+        let ([a, b], [c, d]) = (self.sides, o.sides);
+        one(self.wall, o.wall) && ((one(a, c) && one(b, d)) || (one(a, d) && one(b, c)))
+    }
+}
+
+/// The opening the chain's end vertex `v` on its edge `e` lies on ([`Opened`]); `None` where
+/// the end face is no such wall.
+fn opened_at(body: &Brep, e: EdgeId, v: VertexId) -> Option<Opened> {
     let [s0, s1] = faces_of(body, e)[..] else {
         return None;
     };
@@ -1012,26 +1142,65 @@ fn plan_over_at(
     let [wall] = others[..] else {
         return None;
     };
-    let Some(Quadric::Cone {
+    let Quadric::Cone {
         origin,
         axis,
-        radius: rw,
+        radius,
         tan,
-    }) = Quadric::of(body, wall)
+    } = Quadric::of(body, wall)?
     else {
         return None;
     };
-    if tan != 0.0 || !(rw > 0.0 && rw.is_finite()) {
+    if tan != 0.0 || !(radius > 0.0 && radius.is_finite()) {
         return None;
     }
     let (end, onward, p_end) = end_onward(body, e, v)?;
     // the part lies outside the cylinder: the wall faces in toward its axis
     let n = crate::cliff::outward_at(body, wall, end)?;
-    let q = end - origin;
-    let base = origin + axis * q.dot(axis);
+    let base = origin + axis * (end - origin).dot(axis);
     if (end - base).dot(n) >= 0.0 {
         return None;
     }
+    Some(Opened {
+        edge: e,
+        sides: [s0, s1],
+        wall,
+        base,
+        axis,
+        radius,
+        end: (end, onward, p_end),
+    })
+}
+
+/// The plan at the end `at` of the chain on the wall of an opening cut through the part (row
+/// PF6211). The column is the wall's whole cylinder along its axis, past the part's box by the
+/// margin; the supports, the round's two faces' material carried on; the lids, the material of
+/// every other face across the wall's edges, where the opening comes out of the part. A face
+/// on the wall of one of the chain's `openings`, this one or another it runs into (row
+/// PF8692), is no lid: what lies past it is that opening, filled as well. An opening another
+/// one cuts in two has a wall face on each piece of the part: they are one opening's `walls`,
+/// under the lids of all (row PF8693). With `both` (a convex round) the fill is the column
+/// within both supports. `None` where it does not apply.
+#[allow(clippy::too_many_arguments)]
+fn plan_over_at(
+    body: &Brep,
+    at: &Opened,
+    walls: &[FaceId],
+    openings: &[Opened],
+    radius: f64,
+    near: f64,
+    size: f64,
+    both: bool,
+    cx: &mut Cx<'_>,
+) -> Option<PastOpening> {
+    let Opened {
+        sides: [s0, s1],
+        base,
+        axis,
+        radius: rw,
+        end: (end, onward, p_end),
+        ..
+    } = *at;
     let frame = frame_square_to(base, axis)?;
     let ext = body.bounding_box()?;
     // the part's extent along the axis
@@ -1083,16 +1252,18 @@ fn plan_over_at(
         .into_iter()
         .filter_map(|f| Quadric::of(body, f))
         .collect();
-    let wf = body.face(wall)?;
     let mut lid_faces: Vec<FaceId> = Vec::new();
     let mut lids = Vec::new();
-    for u in wf.loops().flat_map(scx_brep::Loop::uses) {
+    let around = walls.iter().filter_map(|&w| body.face(w));
+    for u in around.flat_map(|w| w.loops().flat_map(scx_brep::Loop::uses)) {
         let we = u.edge();
         for h in faces_of(body, we.id()) {
-            if h == wall || h == s0 || h == s1 || lid_faces.contains(&h) {
+            if walls.contains(&h) || h == s0 || h == s1 || lid_faces.contains(&h) {
                 continue;
             }
-            if Quadric::of(body, h).is_some_and(|i| own.iter().any(|o| o.same(&i, near, size))) {
+            if openings.iter().any(|o| one_surface(body, o.wall, h))
+                || Quadric::of(body, h).is_some_and(|i| own.iter().any(|o| o.same(&i, near, size)))
+            {
                 continue;
             }
             let mid = edge_middle(body, we.id())?;
@@ -1111,7 +1282,7 @@ fn plan_over_at(
         // a step past the end along the edge, inside the opening
         beyond: end + onward * (0.25 * radius),
         tolerance: near,
-        wall,
+        walls: walls.to_vec(),
         both,
     })
 }
@@ -1181,17 +1352,34 @@ fn plan_over(
         .note_charged(meter.budget.used().saturating_sub(before));
     let both = bend == Some(Bend::Convex);
     let run = run_of(body, edges, failed.0);
+    let openings: Vec<Opened> = seen_at
+        .into_iter()
+        .filter(|&(_, n, _)| n == 1)
+        .filter_map(|(v, _, e)| opened_at(body, e, v))
+        .collect();
+    let near = size * FIND;
     let mut plans: Vec<PastOpening> = Vec::new();
     let mut witnessed = false;
-    for (v, n, e) in seen_at {
-        if n != 1 {
+    for at in &openings {
+        // an opening's walls are planned together, once
+        if plans.iter().any(|p| p.walls.contains(&at.wall)) {
             continue;
         }
-        if let Some(p) = plan_over_at(body, e, v, radius, size * FIND, size, both, cx) {
-            witnessed |= p.wall == failed.1 && run.contains(&e);
-            if !plans.iter().any(|q| q.wall == p.wall) {
-                plans.push(p);
+        let of_one: Vec<&Opened> = openings
+            .iter()
+            .filter(|o| o.wall == at.wall || o.one_with(at, body))
+            .collect();
+        let mut walls: Vec<FaceId> = Vec::new();
+        for o in &of_one {
+            if !walls.contains(&o.wall) {
+                walls.push(o.wall);
             }
+        }
+        if let Some(p) = plan_over_at(body, at, &walls, &openings, radius, near, size, both, cx) {
+            witnessed |= of_one
+                .iter()
+                .any(|o| o.wall == failed.1 && run.contains(&o.edge));
+            plans.push(p);
         }
     }
     Ok(witnessed.then_some(plans))
@@ -2075,11 +2263,13 @@ fn seam_run(body: &Brep, e: EdgeId) -> Vec<EdgeId> {
 /// the opening the piece ends on. The middle's distance rules an edge out first; one that is
 /// close and whose direction is not read, its own or the filled edge's, is
 /// [`Unpicked::NotRead`], never passed over. A collapsed edge (a pole) has no curve and is no
-/// piece of one that is blended.
+/// piece of one that is blended. No other edge read to lie elsewhere clears one that is not read
+/// (row PF8693).
 ///
 /// # Errors
 ///
-/// A spent budget or a stop.
+/// A spent budget or a stop, and on the round over an opening ([`Meter::hard_wall`]) a defect of
+/// the middle's distance.
 fn unpicked_on(
     body: &Brep,
     picks: &[Vec<EdgeId>],
@@ -2089,18 +2279,20 @@ fn unpicked_on(
     cx: &mut Cx<'_>,
 ) -> Result<Unpicked, InsertError> {
     let before = m.budget.used();
-    let found = lying_on(body, picks, (filled, at), tol, &mut m.budget, cx);
+    let over = m.hard_wall();
+    let found = lying_on(body, picks, (filled, at), (tol, over), &mut m.budget, cx);
     cx.scratch
         .note_charged(m.budget.used().saturating_sub(before));
     found
 }
 
-/// [`unpicked_on`] on `budget`.
+/// [`unpicked_on`] on `budget`; `over` the wall of the round over an opening, which a read's
+/// defect is the answer of.
 fn lying_on(
     body: &Brep,
     picks: &[Vec<EdgeId>],
     (filled, at): (&Brep, &[EdgeId]),
-    tol: f64,
+    (tol, over): (f64, Option<FaceId>),
     budget: &mut Budget,
     cx: &Cx<'_>,
 ) -> Result<Unpicked, InsertError> {
@@ -2113,10 +2305,21 @@ fn lying_on(
             continue;
         };
         for &f in at {
-            match closest_to_point(filled, &[], &[f], mid, budget, cx.stop) {
+            let near = closest_to_point(filled, &[], &[f], mid, budget, cx.stop);
+            #[cfg(test)]
+            let near = tests::unread_near((filled, f, tol), cx.stop, near);
+            match near {
                 Ok(Some(n)) if n.distance.mm() > tol => continue,
                 Ok(Some(_)) => {}
                 Err(x) if stops(x.kind()) => return Err(stopped(x.kind(), cx)),
+                Err(x)
+                    if let (Some(wall), scx_num::error::ErrorKind::Defect) = (over, x.kind()) =>
+                {
+                    return Err(InsertError::OverOpening {
+                        wall,
+                        cause: Box::new(crate::insert::OverOpeningWhy::Bodyq(x)),
+                    });
+                }
                 Ok(None) | Err(_) => {
                     found = Unpicked::NotRead;
                     continue;
@@ -2132,6 +2335,8 @@ fn lying_on(
                 }
                 _ => None,
             };
+            #[cfg(test)]
+            let on = tests::unread_along(cx.stop, on);
             match on {
                 Some(true) => return Ok(Unpicked::Piece { edge: e, on: f }),
                 Some(false) => {}
@@ -2144,7 +2349,7 @@ fn lying_on(
 
 /// The pick and the opening's wall that lead to the `unpicked` piece: of the `picks` found on the
 /// filled edge it lies on and the walls of `plans`, a pick that ends on a wall the piece ends on
-/// too; else the one pick and wall there are, the piece ending on another wall of that
+/// too, or on another face of that wall's surface (a sliver between two bites has its own); else the one pick and wall there are, the piece ending on another wall of that
 /// opening. `None` where neither tells.
 fn led_to(
     body: &Brep,
@@ -2156,14 +2361,20 @@ fn led_to(
         body.edge(e).is_some_and(|x| {
             x.ends()
                 .into_iter()
-                .any(|v| faces_at(body, v).contains(&wall))
+                .flat_map(|v| faces_at(body, v))
+                .any(|f| one_surface(body, f, wall))
         })
     };
     let mut pairs = Vec::new();
     for run in picks {
         for p in plans {
-            if let (Some(&pick), true) = (run.first(), run.iter().any(|&e| ends_on(e, p.wall))) {
-                pairs.push((pick, p.wall));
+            // the walls of one plan are one surface: one opening's, and one pair
+            let wall = p
+                .walls
+                .iter()
+                .find(|&&w| run.iter().any(|&e| ends_on(e, w)));
+            if let (Some(&pick), Some(&wall)) = (run.first(), wall) {
+                pairs.push((pick, wall));
             }
         }
     }
@@ -2877,12 +3088,12 @@ mod tests {
                 assert!(
                     ends(picked)
                         .into_iter()
-                        .any(|v| faces_at(&body, v).contains(&plans[0].wall))
+                        .any(|v| faces_at(&body, v).contains(&plans[0].walls[0]))
                 );
                 assert!(
                     !ends(other)
                         .into_iter()
-                        .any(|v| faces_at(&body, v).contains(&plans[0].wall))
+                        .any(|v| faces_at(&body, v).contains(&plans[0].walls[0]))
                 );
                 let mut mt = Meter::new(cx, 0, false, None).unwrap();
                 let Columns::Made(made) = columns(&body, &plans, false, &mut mt, cx).unwrap()
@@ -3096,7 +3307,7 @@ mod tests {
                     let bite = plan_over(&body, &picks, 26.0, (traced, wall), &mut mt, cx)
                         .unwrap()
                         .unwrap();
-                    assert!(bite.iter().all(|p| p.wall == wall), "{picks:?}");
+                    assert!(bite.iter().all(|p| p.walls == [wall]), "{picks:?}");
                 }
             }
         });
@@ -3294,6 +3505,186 @@ mod tests {
         );
         // and with no defect, the round
         assert!(blend_under(&body, &rims, 99_999_999).is_ok());
+    }
+
+    /// How a read of [`lying_on`] fails.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum Fails {
+        /// How far the filled edge is from the piece's middle: not supported.
+        Near,
+        /// The same read, with a defect.
+        NearDefect,
+        /// Whether the filled edge runs along the piece there.
+        Along,
+    }
+
+    /// A failure asked of one call's reads of the pieces nobody picked (t2's review 1288D), as
+    /// [`INJECT`] is one call's own.
+    #[derive(Debug, Clone, Copy)]
+    struct Unread {
+        /// The call's stop ([`key`]).
+        call: usize,
+        /// The read that fails, for a filled edge a piece lies near.
+        which: Fails,
+        /// How often it failed.
+        failed: usize,
+    }
+
+    static UNREAD: std::sync::Mutex<Option<Unread>> = std::sync::Mutex::new(None);
+
+    /// `read`, how far edge `e` of `body` is from a piece's middle, or its failure where [`UNREAD`] asks for
+    /// one and it is within `tol`.
+    pub(super) fn unread_near(
+        (body, e, tol): (&Brep, EdgeId, f64),
+        stop: &Stop,
+        read: Result<Option<scx_bodyq::Nearest>, scx_bodyq::BodyqError>,
+    ) -> Result<Option<scx_bodyq::Nearest>, scx_bodyq::BodyqError> {
+        let mut asked = UNREAD.lock().unwrap();
+        let Some(u) = asked.as_mut().filter(|u| u.call == key(stop)) else {
+            return read;
+        };
+        if !matches!(&read, Ok(Some(n)) if n.distance.mm() <= tol) {
+            return read;
+        }
+        let e = match u.which {
+            Fails::Along => return read,
+            Fails::Near => scx_bodyq::BodyqError::Unsupported(scx_bodyq::BodyqUnsupported::Nurbs {
+                at: Entity::Edge(e),
+            }),
+            Fails::NearDefect => scx_bodyq::BodyqError::Defect(scx_bodyq::BodyqDefect::Surface {
+                face: faces_of(body, e)[0],
+            }),
+        };
+        u.failed += 1;
+        Err(e)
+    }
+
+    /// `read`, or `None` where [`UNREAD`] asks for that failure.
+    pub(super) fn unread_along(stop: &Stop, read: Option<bool>) -> Option<bool> {
+        let mut asked = UNREAD.lock().unwrap();
+        match asked.as_mut() {
+            Some(u) if u.call == key(stop) && u.which == Fails::Along => {
+                u.failed += 1;
+                None
+            }
+            _ => read,
+        }
+    }
+
+    /// The lab's disc (R 50, h 20) less two bites of radius 10, 23 degrees apart: the sliver
+    /// between them is a body of its own. And its top rim but the sliver's, in `pieces` edges.
+    fn sliver_disc(pieces: u32) -> (Brep, Vec<EdgeId>) {
+        let mm = Length::from_mm;
+        let at = |x: f64, y: f64, z: f64| {
+            Frame::new(Point3::new(x, y, z), Vec3::Z, Vec3::new(1.0, 0.0, 0.0)).unwrap()
+        };
+        let rims = |body: &Brep| -> Vec<EdgeId> {
+            body.edges()
+                .map(scx_brep::Edge::id)
+                .filter(|&e| {
+                    let m = edge_middle(body, e).unwrap();
+                    (m.z - 20.0).abs() < 1e-6 && (fmath::hypot(m.x, m.y) - 50.0).abs() < 1e-6
+                })
+                .collect()
+        };
+        let length = |body: &Brep, e: EdgeId| {
+            let [a, b] = body.edge(e).unwrap().ends();
+            let p = |v| body.vertex(v).unwrap().point();
+            p(a).distance(p(b))
+        };
+        in_cx(|cx| {
+            let tall = scx_make::cylinder(&at(0.0, 0.0, 0.0), mm(50.0), mm(40.0), cx).unwrap();
+            let slab = scx_make::block(&at(-100.0, -100.0, -1.0), [200.0, 200.0, 21.0].map(mm), cx);
+            let slab = slab.unwrap().body;
+            let mut body = boolean(&tall.body, &slab, BooleanOp::Intersect, cx)
+                .unwrap()
+                .body;
+            for a in [-85.0_f64, -62.0] {
+                let a = a.to_radians();
+                let axis = at(50.0 * fmath::cos(a), 50.0 * fmath::sin(a), -1.0);
+                let bite = scx_make::cylinder(&axis, mm(10.0), mm(22.0), cx)
+                    .unwrap()
+                    .body;
+                body = boolean(&body, &bite, BooleanOp::Subtract, cx).unwrap().body;
+            }
+            let sliver = rims(&body)
+                .into_iter()
+                .find(|&e| length(&body, e) < 2.0)
+                .unwrap();
+            for left in (2..=pieces).rev() {
+                // the piece the last cut left longest, parted where one share of it ends
+                let e = rims(&body)
+                    .into_iter()
+                    .filter(|&e| e != sliver)
+                    .max_by(|&a, &b| {
+                        let turn = |e| match body.edge(e).unwrap().shape() {
+                            EdgeShape::Curve { interval, .. } => interval.length(),
+                            EdgeShape::Collapsed => 0.0,
+                        };
+                        turn(a).total_cmp(&turn(b))
+                    })
+                    .unwrap();
+                let EdgeShape::Curve { interval, .. } = body.edge(e).unwrap().shape() else {
+                    panic!("the rim is a curve");
+                };
+                let t = interval.evaluate(1.0 / f64::from(left));
+                body = scx_local::split_edge(&body, e, t, cx).unwrap().done.body;
+            }
+            let rest: Vec<EdgeId> = rims(&body).into_iter().filter(|&e| e != sliver).collect();
+            assert_eq!(rest.len(), pieces as usize);
+            (body, rest)
+        })
+    }
+
+    /// t2's review 1288D: the sliver between two bites not picked, and the one filled rim edge
+    /// it lies on not readable where it is looked for. Not known is not clear: the refusal
+    /// stands, whichever read fails, also where the rest of the rim is in three edges and
+    /// another of them is read not to hold it; a read's defect is the answer. Read, the sliver
+    /// is named (row PF8589).
+    #[test]
+    fn an_unread_edge_does_not_clear_an_unpicked_piece() {
+        for pieces in [1, 3] {
+            let (body, rest) = sliver_disc(pieces);
+            let reads = [Fails::Near, Fails::Along, Fails::NearDefect].map(Some);
+            for which in reads.into_iter().chain([None]) {
+                let (made, failed) = in_cx(|cx| {
+                    *UNREAD.lock().unwrap() = which.map(|which| Unread {
+                        call: key(cx.stop),
+                        which,
+                        failed: 0,
+                    });
+                    let ask = BlendAsk {
+                        edges: rest.clone(),
+                        size: Size::Radius(Length::from_mm(12.0)),
+                        section: Section::Circle,
+                    };
+                    let made = crate::blend_step(&body, &[ask], &BlendOptions::default(), cx)
+                        .map(|b| b.done.body.faces().len());
+                    let failed = UNREAD.lock().unwrap().take().map_or(0, |u| u.failed);
+                    (made, failed)
+                });
+                assert_eq!(failed > 0, which.is_some(), "{pieces} {which:?}: {failed}");
+                let as_expected = match which {
+                    None => matches!(
+                        &made,
+                        Err(InsertError::RunsIntoUnpicked { edge, unpicked, .. })
+                            if rest.contains(edge) && !rest.contains(unpicked)
+                    ),
+                    Some(Fails::NearDefect) => matches!(
+                        &made,
+                        Err(e @ InsertError::OverOpening { .. }) if e.kind() == ErrorKind::Defect
+                    ),
+                    Some(Fails::Near | Fails::Along) => matches!(
+                        made,
+                        Err(InsertError::Geom {
+                            cause: crate::GeomError::PassesOverEndFace { .. },
+                            ..
+                        })
+                    ),
+                };
+                assert!(as_expected, "{pieces} {which:?}: {made:?}");
+            }
+        }
     }
 
     /// The sharp sheet's cusp heal under `limit` (Sample), `whole` as on the round over an

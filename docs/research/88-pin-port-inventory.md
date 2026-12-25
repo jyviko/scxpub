@@ -165733,3 +165733,43 @@ curvature-continuous sections. The blend built, and under Prove its volume faile
 - **What is no longer built.** Of 1,559 changes of one number in `b19_torus_patch_and_rest.step`, 31 gave a solid of 2.4e-10 to 2.2e-4 mm3 before and are undecided now. The file describes a torus of 947.482 mm3, which the pin builds in all 31: they were wrong bodies (PF9043: the rest of the torus is read as the patch).
 - **True bodies as thin:** none lost in the survey (two bowed spline sheets, a cone on a disc, a flat tetrahedron; 234 files, the same bodies and work). One whose enclosure narrows slowly could still be left undecided. A lens of two spherical caps is undecided at the cell cap before and after (PF4363).
 - **Left.** `#67=CARTESIAN_POINT('',(0.0,0.0,-0.02))` in the torus file still refines to the cell cap, 2,397,225 units.
+
+## PF8692 and PF8693 as built (12-25): a blend over two bites that run into each other
+
+Case lab `disc_rim_overflow` (R 50, h 20, b 10), two bites closer than they are wide, the rim blended wider than they are deep.
+
+- **What was wrong.** Not a lid of `past_opening`, as the row read it: that route was never asked. The ordinary insert built the
+  body. The round's rail on the top passes each bite's wall and comes nearest it at the bite's deepest point; the crest end there
+  (`Missed::Crest`, row NG4, the pin's `cap_end_whose_rail_misses_side_edge`) caps the round square. With one bite the two caps
+  meet and the End is refused, so the over route runs. With two walls they stand apart, and the ridge between walls and rail stayed:
+  143025.345764 for 142999.855109 at 22.9 degrees, r 12. The same with a slot, a cone or a smaller bite beside the first.
+- **The rule** (`past_opening::runs_on_across`), read at the crest before anything is built: the outline of the rail's face, followed
+  from the end over edges not picked, comes back to a picked edge between the same two surfaces, over two walls or more, each end
+  ahead of the other. The rim is then parted by the opening alone and the End is refused `PassesOverEndFace`, whose route is
+  `round_over_opening`. Where the outline does not come back so (the rim past the end is not picked) the crest cap stands.
+- **The route.** A face on another planned opening's wall is no lid: past it is that opening, filled as well. The walls of one
+  cylinder that a second bite cut in two are planned as one opening, under the lids of both.
+- **The sliver** (PF8693, turn 22.957 to 23.074): its rim's ball is off its top, so the crease refused before the main rim's End was
+  read. `geom::passes_over_beside` reads that End, as it is read alone, where the asks are ones the route takes and the sliver is
+  that rim's own piece (`past_opening::cut_loose`: between the rim's two surfaces, ending on two walls of the opening the rim runs on
+  across). A sliver elsewhere on the part is blended for itself (PF8550). An End not read is no pass over.
+- **What is not picked stays.** On the part before its openings were cut, a piece of the rim nobody picked may be one edge with a
+  picked one. PF8589's guard (`past_opening::unpicked_on`) stands for these bites too: the piece is refused as `RunsIntoUnpicked`, with
+  its pick and wall, the wall read as a surface, since a sliver has its own face of each bite (`led_to`). Kept of this row's own guard,
+  now gone: a read that fails clears no edge, whatever the others say, and a read's defect is the answer on this route. This
+  holds for a sliver parted at a vertex too, on the wall's seam or off it, where neither half reaches from bite to bite.
+- **One surface** is one to the body's resolution, no longer to 1e-6 of its size: cutters 4e-5 apart are cut where each stands.
+- **The ridge** (Brett, D158): sharp up to the bites' radius, that size included to the resolution (10.00001 is still sharp, 10.0001 is not), as in the pin; blended above it. The volume steps
+  there by 9.88 (round) and 57.30 (chamfer) at 22.9 degrees.
+- **Volumes** (the turned section less twice half the bites' union, polar about a bite's centre, tanh-sinh; scx within 1e-5, Sample
+  and Prove, Full clean): r 12 at 10, 22.9, 23 and 40 degrees 144164.517026, 142999.855109, 142997.729258, 142996.877789; chamfer 12 at
+  22.9 and 23: 132612.031288, 132610.506334; r 14 at 20 and 23: 140286.216119, 140146.318950.
+- **Still refused by name** (`geom_passes_over_end_face`): a cone beside the bite (a wrong body before), a slot no deeper than the
+  blend is wide, and three bites in a row, where the middle one ends no picked edge; the sliver's rim asked apart
+  from the main one (asks are blended in turn). Up to the bites' radius PF8550 takes the sliver's top whole.
+- Tests in `round_over_opening`: `a_blend_over_two_bites_is_the_blended_disc_less_both`, `the_ridge_between_two_bites_stays_sharp_up_to_their_radius`,
+  `a_sliver_elsewhere_is_blended_for_itself`, `a_sliver_not_picked_is_not_blended`, `a_sliver_in_two_edges_is_blended_only_where_both_are_picked`,
+  `a_rim_in_two_edges_past_a_bite_is_blended_as_far_as_it_is_picked`, `walls_a_hair_apart_are_cut_where_they_stand`; lab points `overlapping_bites_passed_over`,
+  `sliver_passed_over`. A failed read: `past_opening::tests::an_unread_edge_does_not_clear_an_unpicked_piece`.
+- slow-downs: at a crest end one walk of a face's outline; on a crease refusal of a chain off its face, that walk per chain end and
+  one End's read; on the route, a containment read of the edges to be blended per unpicked edge beside the rim. Not measured. sampled: none new. retries: none new (a body built by the route owes `ScxRetry`, as before). No pin function was ported.
