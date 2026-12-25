@@ -13,7 +13,9 @@
 //! constant size, no other edge at its corners picked; a line has a curved face at one of its ends
 //! at least (between plane ends the crease trim, [`crate::crease`], answers). A curved face at an
 //! end is a bite's, hollow and at a corner: a bulging one carried on past its corner runs through the part, and
-//! where the blend ends there is the run-out's to say ([`crate::runout`]). Every wall
+//! where the blend ends there is the run-out's to say ([`crate::runout`]). No wall at an end of the
+//! picked edge turns out past it (row `PF9226`): `F` would lie partly beyond the edge's end, where the
+//! blend stops, and taking all of it would run the blend on along the part. Every wall
 //! round `F` is a plane, a cylinder or a cone, square to `F` or leaning (row `PF8743`), and at
 //! every corner of `F` one edge runs down into the part and out of the blend's solid. The material
 //! under `F` is then the column on `F`, and what of it the blend takes is joined to nothing beside
@@ -498,8 +500,9 @@ impl Column {
             .any(|f| !matches!(nets.surface(body, f), None | Some(Surface::Plane(_))))
     }
 
-    /// Whether each curved wall at the picked edge's ends is hollow and meets the picked wall at a
-    /// corner: past a bulging one, or one that runs on smoothly, the blend's end is the run-out's
+    /// Whether no wall at the picked edge's ends turns out past it, where some of the top would lie
+    /// beyond the blend's end (row `PF9226`), and each curved one is hollow and meets the picked wall
+    /// at a corner: past a bulging one, or one that runs on smoothly, the blend's end is the run-out's
     /// to say ([`crate::runout`]).
     fn bitten(&self, body: &Brep, nets: &Nets) -> bool {
         let Some(edge) = body.edge(self.edge) else {
@@ -512,9 +515,9 @@ impl Column {
                 return false;
             };
             let axis = match s {
-                Surface::Cylinder(c) => c.frame(),
-                Surface::Cone(c) => c.frame(),
-                _ => return true,
+                Surface::Cylinder(c) => Some(c.frame()),
+                Surface::Cone(c) => Some(c.frame()),
+                _ => None,
             };
             edge.ends()
                 .into_iter()
@@ -522,6 +525,12 @@ impl Column {
                 .filter_map(|v| body.vertex(v))
                 .all(|v| {
                     let p = v.point();
+                    let turns_in = outward(*side, p)
+                        .zip(crate::runout::leaving(body, self.edge, v.id()))
+                        .is_some_and(|(away, back)| under(away.dot(back), -crate::crease::SMOOTH));
+                    let Some(axis) = axis.filter(|_| turns_in) else {
+                        return turns_in;
+                    };
                     let w = p - axis.origin();
                     let z = axis.z().as_vec();
                     let radial = w - z * w.dot(z);
