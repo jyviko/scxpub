@@ -666,8 +666,8 @@ impl Surfaces<'_> {
             t,
             rate: [ra[0], ra[1], rb[0], rb[1]],
             s: 0.0,
-            // `p` is halfway between the two
-            stands: [0.5 * pa.distance(pb); 2],
+            // far out `p` is rounded onto one of the two, and the other is the whole way off
+            stands: [p.distance(pa), p.distance(pb)],
         })
     }
 
@@ -2236,13 +2236,20 @@ mod tests {
         for w in breaks.windows(2) {
             for i in 0..=200 {
                 let t = (w[0] + (w[1] - w[0]) * f64::from(i) / 200.0).min(w[1]);
-                let p = got.curve.point(t, Approach::Below).unwrap();
-                let p = Point3::new(p[0], p[1], p[2]);
-                for (s, pc) in sides.iter().zip(&got.pcurves) {
-                    let q = pc.point(t, Approach::Below).unwrap();
-                    most = most.max(s.point(Point2::new(q[0], q[1])).distance(p));
-                }
+                most = most.max(off_at(got, sides, t));
             }
+        }
+        most
+    }
+
+    /// The larger distance of `got`'s curve at `t` from its pcurves' points there on `sides`.
+    fn off_at(got: &Between, sides: [&Surface; 2], t: f64) -> f64 {
+        let p = got.curve.point(t, Approach::Below).unwrap();
+        let p = Point3::new(p[0], p[1], p[2]);
+        let mut most = 0.0_f64;
+        for (s, pc) in sides.iter().zip(&got.pcurves) {
+            let q = pc.point(t, Approach::Below).unwrap();
+            most = most.max(s.point(Point2::new(q[0], q[1])).distance(p));
         }
         most
     }
@@ -2380,5 +2387,59 @@ mod tests {
         assert!(half > 4e-7 && got.gap >= half, "{} under {half}", got.gap);
         let most = stands_off(&got, [&floor, &wall]);
         assert!(most <= got.gap, "{most} off, {} stated", got.gap);
+    }
+
+    /// Row PF8787: far out the middle of an end's two feet is rounded onto one of them, and the
+    /// other stands the whole way off, not half of it. A level plane and an upright one meet at
+    /// the height `H`; the first end's foot on the upright one is given one step of `H` higher.
+    #[test]
+    fn what_a_trace_states_covers_an_end_rounded_onto_one_side() {
+        use scx_num::frame::Frame;
+        use scx_surface::Plane;
+        let ext = Extent2d::from_bounds(-1.0, -1.0, 2.0, 1.0).unwrap();
+        for power in [30, 33, 35] {
+            let height = fmath::powi(2.0, power);
+            let step = height * f64::EPSILON;
+            let at = Point3::new(0.0, 0.0, height);
+            let level = Plane::new(Frame::new(at, Vec3::Z, Vec3::X).unwrap());
+            let upright = Plane::new(Frame::new(at, Vec3::Y * -1.0, Vec3::X).unwrap());
+            let sides = [level, upright].map(Surface::Plane);
+            let from = [Point2::new(0.0, 0.0), Point2::new(0.0, 0.51 * step)];
+            let to = [Point2::new(1.0, 0.0); 2];
+            for [i, j] in [[0, 1], [1, 0]] {
+                let [a, b] = [&sides[i], &sides[j]];
+                let from = [from[i], from[j]];
+                assert_eq!(a.point(from[0]).distance(b.point(from[1])), step);
+                let got = Proofs::Sample
+                    .fork_decision(
+                        DecisionSite::SideCutTwoPoint,
+                        &mut (),
+                        (),
+                        |(), ()| Ok(Err(BetweenMiss::Miss)),
+                        |(), lic, ()| {
+                            let (mut all, stop) = (Budget::unlimited(), Stop::new());
+                            Ok::<_, core::convert::Infallible>(
+                                match between_points(
+                                    lic, a, &ext, b, &ext, from, to, false, None, 1e-5, &mut all,
+                                    &stop,
+                                ) {
+                                    Ok(u) => u.map(Ok),
+                                    Err(e) => lic.unproved(Err(e)),
+                                },
+                            )
+                        },
+                    )
+                    .unwrap_or_else(|never| match never {})
+                    .settle_with(|_| ())
+                    .unwrap();
+                let breaks = got.curve.knot_vector().breakpoints();
+                let most = breaks.fold(0.0_f64, |m, (t, _)| m.max(off_at(&got, [a, b], t)));
+                assert!(
+                    most == step && most <= got.gap && got.gap <= 1.5 * step,
+                    "2^{power} {i}: {most} off, {} stated",
+                    got.gap
+                );
+            }
+        }
     }
 }

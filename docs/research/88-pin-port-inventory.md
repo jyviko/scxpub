@@ -163602,17 +163602,18 @@ base across the next side's edge, 0.5 from the corner, which is 2.8 degrees wide
   inner stations of each span as it was stepped. It could be less than the curve it returns stands off:
   - a last span under a tenth of the one before is merged into it, and the merged span's own reading was dropped (as the pin does, docs/12
     `merged-last-span-states-the-short-one`). An error of the fourth order is up to `1.1^4 = 1.46` times as large there;
-  - the spans' ends were not read: an end kept as given stands half its two feet's distance off each;
+  - the spans' ends were not read: an end kept as given stands half its two feet's distance off each, or the whole
+    of it off one where the middle is rounded onto the other (planes meeting 2^30 to 2^35 out, feet a step apart);
   - a span peaks between two stations.
 - **Seen.** Two crossing cylinders, radii 5 and 8, axes square, meeting or 1.5 apart, from 0.3 rad to 400 ends in 0.8 to 1.5, tolerance 1e-3 and
-  1e-5: 1582 traces of 1600, each read at 201 points a span. Before, 654 stood off more than stated, by up to 1.37 times; now none, the nearest at 0.984 of it. 18
-  miss before and after (counted; only the first six were compared, and are the same). By reading, the curves are the same: no step or merge is decided otherwise.
+  1e-5: 1582 traces of 1600, each read at 201 points a span. Before, 654 stood off more than stated, by up to 1.37 times; now none, the nearest at 0.984 of it. The
+  same 18 miss before and after. By reading, the curves are the same: no step or merge is decided otherwise.
 - **Now.** Each span's readings are kept with it and a merge replaces the two spans' by its own. The figure is `general::sampled::record` over each span's ends and
   stations, each side on its own: the largest reading and the sag its second differences give, the rule the march (PF3824) and the refit (PF7070) state by. Still a reading, not a
-  bound: basis and debts are as before. It can pass the tolerance the stations are held to, by 1.07 on that table. The merge is made as before, only
+  bound: basis and debts are as before. Rounding in evaluating the curve is not in it: 2^30 out, a level curve read between its ends is up to a step lower than its ends. It can pass the tolerance the stations are held to, by 1.07 on that table. The merge is made as before, only
   where the merged span passes the span test. `Pair::gap` gives both sides' distances. A distance that is not a number is `Miss`.
-- **Cost.** Instructions a trace, before and after (test build, one core, best of 3): the cylinders meeting, 712,637 and 720,191 (+1.1%); 1.5 apart, 718,893 and
-  729,107 (+1.4%); two flat nets, 2,484,445 and 2,489,191 (+0.2%). A station carries its distances from the two sides, so no point is read again.
+- **Cost.** Instructions a trace, before and after (test build, one core, best of 3): the cylinders meeting, 707,352 and 721,279 (+2.0%); 1.5 apart, 710,927 and
+  722,964 (+1.7%); two flat nets, 2,236,005 and 2,240,742 (+0.2%). A station carries its distances from the two sides, so no point is read again.
 - **Who reads it.** `turn::sampled::mitre_between` and `side_cut` (the rib's accuracy), `mixed::round::trace_pin`; `two_point_mitre` takes the larger of it and a
   certified gap of each image.
 - **The other traces and fits that state a distance**, read for the same fault (points or spans changed after the distance was taken):
@@ -163632,4 +163633,5 @@ base across the next side's edge, 0.5 from the corner, which is 2.8 degrees wide
   | `scx-surface` `geodesic_offset` `fitted` | right: the last pass reads the curve given, and says at which points |
   | `scx-surface` `procedural::revolved`, `meridian` | right: what moves the net after the fit is added to the bound |
   | `scx-surface` `blend::net` extension, `blend::corrected` | right: the spans are certified on the rows given; the moves are charged |
-- **Tests**, `two_point.rs`: `what_a_trace_states_covers_the_curve_it_returns`, `what_a_trace_states_covers_its_given_ends`.
+- **Tests**, `two_point.rs`: `what_a_trace_states_covers_the_curve_it_returns`, `what_a_trace_states_covers_its_given_ends`,
+  `what_a_trace_states_covers_an_end_rounded_onto_one_side`.
