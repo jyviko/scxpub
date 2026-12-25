@@ -161557,3 +161557,16 @@ as written, or at the net's own knots, for one span's. One test each, run on the
 - **Open (PF8500).** The round hole's end itself, and a plate raised past a round boss in
   `direct::move_faces`: 71607.3009 for 72000, silent. Offset Face refuses that one. A leaning round hole passed by
   Offset Face is refused (PF8428's reading).
+
+## PF8640 as built (2026-12-25): a held chamfer's run past its edge leaves it with the edge's curvature
+
+- The case lab's `torus_groove_rim`, cylinder 10.5, both rims of the groove chamfered 1.4: refused `blend_loop`. The bands of a cube face and of the cylinder meet at 8.3 to 12.0 degrees along one mitre at each corner; nothing touches.
+- Cause: past its end a held chamfer's spine goes on along the curve its two walls meet in (`trace::met_past`, row PF1992). The edge is a fit, right in place and about 1.2e-4 per mm off in its curvature at its end, so the
+  curvature jumped at the joint, the ruled face's normal turned there by 5.2e-6 where 2.1e-6 is let pass, and the face was marked to be split there (row PF6113). The mitre then trimmed one end of that section away, and the split found no loop.
+- Cure: the curve past the end takes the edge's curvature at the joint (`Spine::curved_at_last_joint`): the third control point from the joint moves, by an eighth of the tolerance at most, two knots put in near the joint where it would
+  move by more. Where even that is not enough the curve is left as it was. No other route, and no try after a refusal.
+- Checked, Sample: the design and 10.3 to 10.7 at 1.2 to 1.6, one rim and both, are within 1e-4 mm3 of the integral (`crates/scx-lab/tests/data/chamfer_wrap/groove_mitre_truth.py`), the NURBS twins to 1.5 too; of 160 neighbours, rounds included,
+  136 built before and all do now, no round changed. Prove builds the design at 5339.460780 (truth 5339.460781).
+- Open: joints are marked before the corners are mitred and not read again after, so a real turn beside a corner's mitre could still be refused this way. No case of it is known.
+- pin-shape: none. The pin builds the case at one station's offsets, 9.73 mm3 over (docs/12 `equal-chamfer-distance-held-at-one-station`); its way past the edge's end was not traced and nothing of it was ported.
+- sampled: no new site (the run past the end owes `ChamferAlong` already). retries: none. slow-downs: none measurable: op and lab report, instructions, +0.1 % at 11 / 1 and -0.7 % at 10.6 / 1.4.

@@ -119,7 +119,7 @@ point rims_round_nurbs
   expect match
 
 point close_rims_chamfer
-  note Row PF8640: a closer cylinder and a deeper chamfer, the cube face's band and the cylinder's meeting at only 8.3 to 12.0 deg along the mitre. truth=5339.460781 tol=2e-4: 5443.700267 less 104.239486 (D59 held at every station, the arcs mitred; a height field over the torus, tests/data/chamfer_wrap/groove_mitre_truth.py, three grids alike to 1e-6; it gives rims_chamfer's 59.30340 too). The pin takes one station and a chord on the cylinder (9.73 over): docs/12 equal-chamfer-distance-held-at-one-station.
+  note Row PF8640: a closer cylinder, a deeper chamfer; the bands meet at only 8.3 to 12.0 deg along the mitre. truth=5339.460781 tol=2e-4: 5443.700267 less 104.239486 (D59 at every station, mitred; tests/data/chamfer_wrap/groove_mitre_truth.py, which gives rims_chamfer's 59.30340 too). The pin is 9.73 over: docs/12 equal-chamfer-distance-held-at-one-station.
   mode sample
   param blend chamfer
   param jblend none
@@ -138,7 +138,7 @@ point close_rims_chamfer
   expect truth 5339.460781 tol 0.0002 bug equal-chamfer-distance-held-at-one-station
 
 point close_rims_chamfer_nurbs
-  note NURBS twin of close_rims_chamfer: Row PF8640: a closer cylinder and a deeper chamfer, the cube face's band and the cylinder's meeting at only 8.3 to 12.0 deg along the mitre. truth=5339.460781 tol=2e-4: 5443.700267 less 104.239486 (D59 held at every station, the arcs mitred; a height field over the torus, tests/data/chamfer_wrap/groove_mitre_truth.py, three grids alike to 1e-6; it gives rims_chamfer's 59.30340 too). The pin takes one station and a chord on the cylinder (28.33 over): docs/12 equal-chamfer-distance-held-at-one-station.
+  note NURBS twin of close_rims_chamfer: Row PF8640: a closer cylinder, a deeper chamfer; the bands meet at only 8.3 to 12.0 deg along the mitre. truth=5339.460781 tol=2e-4: 5443.700267 less 104.239486 (D59 at every station, mitred; tests/data/chamfer_wrap/groove_mitre_truth.py, which gives rims_chamfer's 59.30340 too). The pin is 28.33 over: docs/12 equal-chamfer-distance-held-at-one-station.
   mode sample
   param blend chamfer
   param jblend none
