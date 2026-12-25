@@ -34,7 +34,8 @@
 //! general method's. Each range is the coincident
 //! pieces of the range swept over the extent and cut to the plane's (the in-plane answer's
 //! [`region`]); each point is the directrix cut to the plane's extent and the sweep's, a
-//! point where that is no longer than the tolerance. A directrix along a side of the plane's
+//! point where that is no longer than the tolerance and the point is within it of all the line
+//! answers for (else the pair is the general method's). A directrix along a side of the plane's
 //! extent and within the tolerance of it is on that side (kept, cut exactly along it).
 //!
 //! | pin | here |
@@ -302,7 +303,14 @@ pub(super) fn parallel(
             Contact::Transversal
         };
         let (pa, pb) = (q + along * va, q + along * vb);
-        if (pb - pa).length() <= tol {
+        let long = (pb - pa).length();
+        if long <= tol {
+            // A point says nothing of how far off the section may be, and is read as within the
+            // tolerance: its middle must be that near all the line answers for. How short the ruling
+            // is does not tell, the section may be off across it (PF8063).
+            if near + 0.5 * long > tol {
+                return None;
+            }
             points.push(IntersectionPoint {
                 point: pa + (pb - pa) * 0.5,
                 contact,

@@ -651,7 +651,8 @@ fn a_rise_and_a_dip_beside_a_strip_keep_their_lines_when_turned() {
 
 /// The same side upright, the plane turned by 1e-15 about its x, so that along the rulings its height
 /// changes by 4e-16 mm: the true section leaves the side's end along a curve, and is as far from it as
-/// where the side is 4e-16 up, over 1e-5 mm on. The end's line answers for it and says so.
+/// where the side is 4e-16 up, over 1e-5 mm on. The end's line answers for it and says so, and
+/// where the plane keeps too little of it for a line, no point is given in its place.
 #[test]
 fn a_side_s_end_answers_for_the_rounding_beside_it_with_its_true_bound() {
     let points = (0..12)
@@ -679,23 +680,31 @@ fn a_side_s_end_answers_for_the_rounding_beside_it_with_its_true_bound() {
     let (s, se) = swept(c, Vec3::Z, [0.0, 0.4]);
     let top = plane(Point3::ORIGIN, Vec3::new(0.0, 1.0, -1e-15), Vec3::X);
     let mm = |x: f64| Length::from_mm(x);
-    let got = intersect(
-        &s,
-        &se,
-        &top,
-        &rect(-5.0, -5.0, 5.0, 5.0),
-        [Accuracy::new(mm(1e-5)).unwrap(); 2],
-        Resolution::new(mm(1e-5)).unwrap(),
-    );
-    let Closed::Solved(Intersection::Mixed { curves, .. }) = got else {
-        panic!("{got:?}");
+    let ask = |over: Extent2d, flip: bool| {
+        let acc = [Accuracy::new(mm(1e-5)).unwrap(); 2];
+        let res = Resolution::new(mm(1e-5)).unwrap();
+        if flip {
+            intersect(&top, &over, &s, &se, acc, res)
+        } else {
+            intersect(&s, &se, &top, &over, acc, res)
+        }
     };
-    let end = curves.iter().find(|c| ends(c)[0].x.abs() < 1e-12);
-    let near = end.map(|c| c.near.mm());
-    assert!(
-        near.is_some_and(|n| n >= far && n <= 2.0 * far),
-        "{far:e} {near:?}"
-    );
+    for flip in [false, true] {
+        let got = ask(rect(-5.0, -5.0, 5.0, 5.0), flip);
+        let Closed::Solved(Intersection::Mixed { curves, .. }) = got else {
+            panic!("{flip}: {got:?}");
+        };
+        let end = curves.iter().find(|c| ends(c)[0].x.abs() < 1e-12);
+        let near = end.map(|c| c.near.mm());
+        assert!(
+            near.is_some_and(|n| n >= far && n <= 2.0 * far),
+            "{flip}: {far:e} {near:?}"
+        );
+        // The plane's second axis is -z: it keeps the last 5e-6 mm of the rulings, where the section
+        // is `far` from the end's. A point there could not say so (t2's control).
+        let got = ask(rect(-5.0, -5.0, 5.0, -0.399_995), flip);
+        assert!(matches!(got, Closed::General), "{flip}: {got:?}");
+    }
 }
 
 /// scx's own extrude of the partly coincident polyline (a ruled net of two rows `10 y`
