@@ -7,7 +7,7 @@
 
 use core::f64::consts::PI;
 
-use scx_blend::{BehindOther, EdgeLaw, InsertError, Size, behind_other, carried_faces};
+use scx_blend::{BehindOther, EdgeLaw, InsertError, OtherTurns, Size, behind_other, carried_faces};
 use scx_brep::{Brep, EdgeId};
 use scx_check::{Class, Scope};
 use scx_num::fmath::{atan, cos, sin, tan};
@@ -89,7 +89,9 @@ fn both_edges_of_a_low_step_are_rounded_where_the_rounds_meet() {
             .iter()
             .find(|c| c.along.cross(c.across).z > 0.5)
             .unwrap();
-        let [from, back] = c.other_turns.unwrap();
+        let OtherTurns::Back { from, deep: back } = c.other_turns else {
+            panic!("{:?}", c.other_turns);
+        };
         assert!((from - (h - r)).abs() < 1e-9 && (back - r).abs() < 1e-9);
         let xyz = |v: Vec3| [v.x, v.y, v.z];
         let origin = [c.origin.x, c.origin.y, c.origin.z];

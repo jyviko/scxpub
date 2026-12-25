@@ -46234,7 +46234,7 @@ solidcore::surface::surface::p8::singular_inversions	solidcore-kernel	surface/su
 solidcore::surface::surface::plane_crossings::meetings	solidcore-kernel	surface/surface/plane_crossings.rs	36	42	surface	unmapped			PI-ledger	new at pin d917cbe37f (repin-c31)
 solidcore::surface::surface::plane_crossings::bernstein_over	solidcore-kernel	surface/surface/plane_crossings.rs	82	19	surface	unmapped			PI-ledger	new at pin d917cbe37f (repin-c31)
 solidcore::surface::surface::plane_crossings::crossings_left_out	solidcore-kernel	surface/surface/plane_crossings.rs	137	91	surface	unmapped			PI-ledger	new at pin d917cbe37f (repin-c31)
-solidcore::blend::carried_face::turns_back	solidcore-blend	blend/carried_face.rs	374	54	blend	ported	scx_blend::carried::turns_back		PI-ledger	PF8062 (12-25): the start bounded below by the curve's hull, the depth above by the face's range, not nine points an edge | was: new at pin d917cbe37f (repin-c31)
+solidcore::blend::carried_face::turns_back	solidcore-blend	blend/carried_face.rs	374	54	blend	ported	scx_blend::carried::turns_back		PI-ledger	PF8062 (12-25): start and depth bounded over the whole turned face by halving its uv box, not nine points an edge; a start not above the line is left out only past the edge's ends | was: new at pin d917cbe37f (repin-c31)
 solidcore::blend::consume::points_on	solidcore-blend	blend/consume.rs	132	10	blend	unmapped			PI-ledger	new at pin d917cbe37f (repin-c31)
 solidcore::blend::consume::runs_on	solidcore-blend	blend/consume.rs	144	26	blend	unmapped			PI-ledger	new at pin d917cbe37f (repin-c31)
 solidcore::blend::edge_support::FanReach::past	solidcore-blend	blend/edge_support.rs	99	6	blend	unmapped			PI-ledger	new at pin d917cbe37f (repin-c31)

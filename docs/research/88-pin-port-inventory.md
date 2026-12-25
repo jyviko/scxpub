@@ -161563,8 +161563,11 @@ as written, or at the net's own knots, for one span's. One test each, run on the
   face it carries on, the other face's normal (`CarriedFace::other`) and where that face, a plane, runs on smoothly into
   one that turns back behind it (`other_turns`: a round of the wall's top edge). `CarriedFace::behind_other` gives the
   space where a round of the edge adds nothing, starting deeper past such a round. The pin measures the turned face at
-  nine points an edge; here its start is bounded from below by the edge's hull and its depth from above by the face's
-  range, so no part of the turned face is in the space.
+  nine points an edge; here its start and depth are bounds over the whole face, the uv box halved until they are within
+  the body's tolerance, so the answer does not depend on how the face's frame lies. A face whose start is not shown to be
+  above the edge's line is left out only where it is proved to lie past the edge's ends; else it counts from the line on.
+  (The pin leaves out each that starts at or below the line.) A smooth neighbour that is not read gives no space
+  (`OtherTurns::Unread`).
   The construction itself is the application's: it must ask `behind_other` of what it added, and give that face up where the
   two meet. The plain blend refuses the low step's foot round, `TooLarge`, as the pin's plain blend does.
 - **Open: the round over a tube with bores.** The construction leaves a pit over the tube (44.07919 added, which is what the

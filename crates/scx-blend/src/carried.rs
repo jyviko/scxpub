@@ -33,9 +33,11 @@
 //! off the edge's other face onto a sharp edge of it ([`rolled_off_other_face`]). Both read
 //! `&Brep` only; the composition (slab, union, round, cut, keep) stays the application's.
 
-use scx_brep::{Brep, Edge, EdgeId, EdgeShape, FaceId, FaceSide, VertexId};
+use scx_brep::{Brep, EdgeId, EdgeShape, Face, FaceId, FaceSide, VertexId};
+use scx_curve::CurveError;
 use scx_num::budget::{Budget, Stop};
 use scx_num::error::ErrorKind;
+use scx_num::extent2d::Extent2d;
 use scx_num::units::{Accuracy, Length};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
@@ -133,11 +135,28 @@ pub struct CarriedFace {
     /// The other face's outward unit normal in the plane square to the edge, along `across`
     /// and along the carried face's normal, where that face is a plane that holds the edge.
     pub other: Option<[f64; 2]>,
-    /// Where the other face, a plane, runs on smoothly into a face that turns back behind its
-    /// plane (a round of the wall's top edge): how far from the edge's line the first such
-    /// face starts at the least, and how far behind the plane the furthest of them reaches at
-    /// the most.
-    pub other_turns: Option<[f64; 2]>,
+    /// Whether the other face, a plane, runs on smoothly into a face that turns back behind its
+    /// plane (a round of the wall's top edge), and where.
+    pub other_turns: OtherTurns,
+}
+
+/// What is known of the faces that the other face of a carried-on edge runs on into smoothly
+/// ([`CarriedFace::other_turns`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum OtherTurns {
+    /// None of them turns back behind the plane where a round of the edge could reach it.
+    No,
+    /// One or more do. No part of them that is behind the plane lies nearer the edge's line than
+    /// `from` (measured in the plane, away from the edge; at least 0), nor further than `deep`
+    /// behind the plane. Both are proved bounds, not samples.
+    Back {
+        /// Where the first of them starts, at the least.
+        from: f64,
+        /// How far behind the plane the furthest of them reaches, at the most.
+        deep: f64,
+    },
+    /// One of them could not be read, so where the body stands back is not known.
+    Unread,
 }
 
 impl CarriedFace {
@@ -154,16 +173,22 @@ impl CarriedFace {
     /// The space behind the other face, as far as `room` from the edge's line, where that face
     /// is a plane ([`behind_other`]): a round of the edge adds no material there. It leaves out
     /// the corner that a round of that face's far edge took off. `None` where the other face is
-    /// no plane.
+    /// no plane, and where what it runs on into is not known ([`OtherTurns::Unread`]): no space
+    /// is shown to be free of the round there.
     ///
     /// # Errors
     ///
     /// As [`behind_other`].
     pub fn behind_other(&self, room: f64) -> Result<Option<BehindOther>, CarryError> {
+        let turns = match self.other_turns {
+            OtherTurns::No => None,
+            OtherTurns::Back { from, deep } => Some([from, deep]),
+            OtherTurns::Unread => return Ok(None),
+        };
         self.other
             .map(|other| {
                 let frame = [self.along, self.across];
-                behind_other(frame, self.length, other, self.other_turns, room)
+                behind_other(frame, self.length, other, turns, room)
             })
             .transpose()
     }
@@ -194,15 +219,15 @@ const BEHIND: f64 = 1e-5;
 /// adds material in front of both, so none of it lies here. (The pin's
 /// `carried_face::behind_other`.)
 ///
-/// `turns` ([`CarriedFace::other_turns`]): from `turns[0]` off the edge's line on, the body
-/// itself stands back from the plane by up to `turns[1]`, and a round that rolls onto the face
-/// there rightly adds material behind the plane. From there on the space starts that much
+/// `turns` ([`OtherTurns::Back`]'s `from` and `deep`): from `turns[0]` off the edge's line on, the
+/// body itself stands back from the plane by up to `turns[1]`, and a round that rolls onto the
+/// face there rightly adds material behind the plane. From there on the space starts that much
 /// deeper.
 ///
 /// # Errors
 ///
-/// [`CarryError::Argument`] for a `room` that is not finite and positive, or another argument
-/// that is not finite.
+/// [`CarryError::Argument`] for a `room` that is not finite and positive, another argument that
+/// is not finite, or a negative one in `turns`.
 pub fn behind_other(
     [along, across]: [Vec3; 2],
     length: f64,
@@ -215,7 +240,7 @@ pub fn behind_other(
         .chain(turns.iter().flatten())
         .chain(&[along.x, along.y, along.z, across.x, across.y, across.z])
         .all(|x| x.is_finite());
-    if !(finite && room > 0.0) {
+    if !(finite && room > 0.0 && turns.iter().flatten().all(|x| *x >= 0.0)) {
         return Err(CarryError::Argument);
     }
     let [u, w] = other;
@@ -430,51 +455,130 @@ fn planar(
 /// the other: half the pin kernel's angle tolerance, 0.25 degrees (the pin's `SMOOTH`).
 const SMOOTH: f64 = 1e-5;
 
-/// The least of `off` · (p - `origin`) over the edge's curve, from below: over the points whose
-/// hull holds it ([`scx_curve::Curve::hull_points`]). `None` for an edge without a curve or a
-/// hull.
-fn least_off(edge: Edge<'_>, origin: Point3, off: Vec3) -> Option<f64> {
-    let EdgeShape::Curve { curve, interval } = edge.shape() else {
-        return None;
+/// How many boxes [`least_along`] cuts a face's uv box into at the most.
+const CUTS: usize = 256;
+
+/// A lower bound on `dir` · p over the points p of `face`, within `tol` of the least over its
+/// uv box where [`CUTS`] boxes are enough: the box with the lowest bound
+/// ([`scx_surface::Surface::along`]) is halved until a point of the surface is as low. The bound
+/// holds wherever that stops. `None` where the face or a part of it has no enclosure.
+///
+/// One enclosure of the whole box ([`scx_bodyq::face_range_along`]) depends on how the
+/// surface's frame lies to `dir`; this one does so by no more than `tol`.
+fn least_along(
+    face: Face<'_>,
+    dir: Vec3,
+    (tol, budget, stop): (f64, &mut Budget, &Stop),
+) -> Result<Option<f64>, CarryError> {
+    // the box the region reaches; the face's own holds its pcurves' enclosures, which pass it
+    let tight = match face.uv_enclosure_within(budget, stop) {
+        Ok(tight) => tight,
+        Err(CurveError::Exhausted(x)) => return Err(CarryError::Read(PlanError::Exhausted(x))),
+        Err(CurveError::Stopped) => return Err(CarryError::Read(PlanError::Stopped)),
+        Err(_) => None,
     };
-    let (points, rounding) = curve.hull_points(interval.min(), interval.max())?;
-    let least = points
-        .iter()
-        .map(|&p| (p - origin).dot(off))
-        .fold(f64::INFINITY, f64::min);
-    // each coordinate is within `rounding`, and `off` is a unit direction
-    let least = least - rounding * 3.0_f64.sqrt();
-    least.is_finite().then_some(least)
+    let surface = face.surface();
+    let mut read = |uv: Extent2d| {
+        budget
+            .charge(1)
+            .map_err(|x| CarryError::Read(PlanError::Exhausted(x)))?;
+        stop.check()
+            .map_err(|_| CarryError::Read(PlanError::Stopped))?;
+        Ok(surface
+            .along(dir, uv)
+            .filter(|a| a.range.lo.is_finite())
+            .map(|a| (a, uv)))
+    };
+    let Some(whole) = tight.or_else(|| face.uv_box()) else {
+        return Ok(None);
+    };
+    let Some(first) = read(whole)? else {
+        return Ok(None);
+    };
+    let mut boxes = vec![first];
+    let mut reached = f64::INFINITY;
+    loop {
+        let lowest = boxes
+            .iter()
+            .enumerate()
+            .min_by(|(_, (a, _)), (_, (b, _))| a.range.lo.total_cmp(&b.range.lo));
+        let Some((at, &(bound, uv))) = lowest else {
+            return Ok(None);
+        };
+        let least = bound.range.lo;
+        reached = reached.min((surface.point(uv.mid()) - Point3::ORIGIN).dot(dir));
+        // halved across the direction it changes more in
+        let (x, y) = (uv.x_interval(), uv.y_interval());
+        let in_x = bound.du.mag() * x.length() >= bound.dv.mag() * y.length();
+        let cut = if in_x { x } else { y };
+        let mid = 0.5 * (cut.min() + cut.max());
+        if reached - least <= tol || boxes.len() >= CUTS || !(cut.min() < mid && mid < cut.max()) {
+            return Ok(Some(least));
+        }
+        let (low, high) = if in_x {
+            (
+                Extent2d::from_bounds(x.min(), y.min(), mid, y.max()),
+                Extent2d::from_bounds(mid, y.min(), x.max(), y.max()),
+            )
+        } else {
+            (
+                Extent2d::from_bounds(x.min(), y.min(), x.max(), mid),
+                Extent2d::from_bounds(x.min(), mid, x.max(), y.max()),
+            )
+        };
+        let (Some(low), Some(high)) = (low, high) else {
+            return Ok(Some(least));
+        };
+        // a half that is not read leaves the box's own bound
+        let (Some(low), Some(high)) = (read(low)?, read(high)?) else {
+            return Ok(Some(least));
+        };
+        boxes.swap_remove(at);
+        boxes.extend([low, high]);
+    }
 }
 
 /// Where the flat face `face` of the edge `edge` runs on smoothly into faces that turn back
 /// behind its plane ([`CarriedFace::other_turns`]; the pin's `carried_face::turns_back`):
 /// `normal` is its outward unit normal, `off` the unit direction in it away from the edge and
-/// `origin` a point of the edge's line. Such a face is found by its normal at the middle of the
-/// edge it shares with `face`. One that starts at the edge's line itself (a round of the wall's
-/// upright edge) is left out, as is one that is not read.
+/// `along` the edge's, of length `length`, from `origin`. Such a face is found by its normal at
+/// the middle of the edge it shares with `face`.
 ///
-/// The pin measures at nine points of each edge. Here the start is bounded from below
-/// ([`least_off`]) and the depth from above ([`scx_bodyq::face_range_along`], over the whole
-/// face), so no part of the turned face lies in the space that [`behind_other`] builds.
+/// The pin measures nine points of each edge. Here the start and the depth are bounds over the
+/// whole turned face ([`least_along`]), so one that comes back below the edge it shares counts
+/// from its lowest point. Three answers are kept apart:
+/// - The bound on the start is above the edge's line: the space starts deeper from there on.
+/// - It is not, and the face is proved to lie past the edge's ends (a round of the wall's upright
+///   edge, or a hole beside the edge): it is left out. A round of the edge ends in the planes
+///   square to it there (`square`), so it adds nothing where that face is. The pin leaves out
+///   each face that starts at or below the line.
+/// - It is not, and the face is not proved past the ends: it counts from the line on. A round
+///   adds nothing below the line.
+///
+/// A smooth neighbour that is not read, or has no bound, makes the answer
+/// [`OtherTurns::Unread`].
 fn turns_back(
     body: &Brep,
     (face, edge): (FaceId, EdgeId),
-    origin: Point3,
-    [normal, off]: [Vec3; 2],
+    (origin, length, square): (Point3, f64, bool),
+    [normal, off, along]: [Vec3; 3],
     (tol, budget, stop): (f64, &mut Budget, &Stop),
-) -> Result<Option<[f64; 2]>, CarryError> {
+) -> Result<OtherTurns, CarryError> {
     let Some(wall) = body.face(face) else {
         return Err(CarryError::NoFace(face));
     };
-    let base = (origin - Point3::ORIGIN).dot(normal);
+    let from_origin = |d: Vec3| (origin - Point3::ORIGIN).dot(d);
     let mut turns: Option<[f64; 2]> = None;
     for shared in wall
         .loops()
         .flat_map(scx_brep::Loop::uses)
         .map(scx_brep::Use::edge)
     {
-        if shared.id() == edge {
+        // a seam or a collapsed edge has no other face
+        if shared.id() == edge
+            || matches!(shared.shape(), EdgeShape::Collapsed)
+            || shared.fins().all(|fin| fin.face == face)
+        {
             continue;
         }
         let sides = match outward(body, shared.id(), budget, stop) {
@@ -482,27 +586,47 @@ fn turns_back(
             Err(x @ (TraceError::Exhausted(_) | TraceError::Stopped)) => {
                 return Err(CarryError::read(shared.id(), x));
             }
-            // a seam or a collapsed edge: no other face there
-            Err(_) => continue,
+            Err(_) => return Ok(OtherTurns::Unread),
         };
         for (next, turned) in sides {
             if next == face || turned.dot(normal) < 1.0 - SMOOTH {
                 continue;
             }
-            let (Some(from), Some(next)) = (least_off(shared, origin, off), body.face(next)) else {
-                continue;
+            let Some(next) = body.face(next) else {
+                return Err(CarryError::NoFace(next));
             };
-            let Ok(range) = scx_bodyq::face_range_along(next, normal) else {
-                continue;
+            // the least of `d` over the face, from `origin`
+            let mut least = |d: Vec3| {
+                let least = least_along(next, d, (tol, &mut *budget, stop))?;
+                Ok::<_, CarryError>(least.map(|x| x - from_origin(d)))
             };
-            let back = base - range.lo;
-            if from <= tol || back <= tol {
+            let Some(front) = least(normal)? else {
+                return Ok(OtherTurns::Unread);
+            };
+            let deep = -front;
+            if deep <= tol {
                 continue;
             }
-            turns = Some(turns.map_or([from, back], |[f, d]| [f.min(from), d.max(back)]));
+            let Some(from) = least(off)? else {
+                return Ok(OtherTurns::Unread);
+            };
+            if from <= tol && square {
+                let before = least(-along)?.is_some_and(|x| x >= -tol);
+                let after = least(along)?.is_some_and(|x| x >= length - tol);
+                if before || after {
+                    continue;
+                }
+            }
+            let from = from.max(0.0);
+            turns = Some(turns.map_or([from, deep], |[f, d]| [f.min(from), d.max(deep)]));
         }
     }
-    Ok(turns)
+    Ok(
+        turns.map_or(OtherTurns::No, |[from, deep]| OtherTurns::Back {
+            from,
+            deep,
+        }),
+    )
 }
 
 /// The flat faces of the straight concave edge `edge` that a round of radius `radius` can be
@@ -603,9 +727,10 @@ pub fn carried_faces(
             let off = other.cross(along);
             let off = if off.dot(normal) < 0.0 { -off } else { off };
             let reads = (tol, &mut *budget, stop);
-            turns_back(body, (other_face, edge), origin, [other, off], reads)?
+            let span = (origin, length, at_start == 0.0 && at_end == 0.0);
+            turns_back(body, (other_face, edge), span, [other, off, along], reads)?
         } else {
-            None
+            OtherTurns::No
         };
         out.push(CarriedFace {
             face,
