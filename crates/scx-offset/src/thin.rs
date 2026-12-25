@@ -237,15 +237,15 @@ fn thin_feature(
                 let positive = s
                     .weights()
                     .is_none_or(|w| w.points().iter().all(|&x| x > 0.0));
-                let uv = face.net_cover()?;
                 if !positive {
                     return None;
                 }
+                let (uv, pad) = net_cover(face, s)?;
                 nets.push(NetFace {
                     face: f,
                     net: s,
                     uv,
-                    pad: 0.0,
+                    pad,
                 });
             }
             // A procedural face (a thread's flank and root, a screw sweep) lies within its
@@ -584,6 +584,21 @@ fn curve_hull(
         }
     }
     Some(out)
+}
+
+/// The part of its net `s` a face is on, and how far from the net over it the face goes where it
+/// runs on past an open end: [`Face::net_cover_past`] in millimetres, by the control points' box. Every
+/// hull of the net over the part, whole or in pieces, holds the face with that much round it.
+pub(crate) fn net_cover(
+    face: Face<'_>,
+    s: &scx_nurbs_surface::NurbsSurface<3>,
+) -> Option<(scx_num::extent2d::Extent2d, f64)> {
+    let (uv, past) = face.net_cover_past()?;
+    if past == 0.0 {
+        return Some((uv, 0.0));
+    }
+    let hull = scx_num::extent3d::Extent3d::hull(net_hull(s, uv, 1)?)?;
+    Some((uv, past * (hull.max() - hull.min()).length()))
 }
 
 /// The control points of `s` over the box `uv` cut into `pieces` by `pieces` boxes, or

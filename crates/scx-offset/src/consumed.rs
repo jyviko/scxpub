@@ -49,7 +49,7 @@ use scx_surface::Surface;
 use crate::error::OffsetError;
 use crate::join::{Join, offset_body_by};
 use crate::shell::{Shelled, by_boolean};
-use crate::thin::{net_hull, outward_plane};
+use crate::thin::{net_cover, net_hull, outward_plane};
 
 /// A face's plane: a point on it and its unit normal pointing away from the material.
 #[derive(Debug, Clone, Copy)]
@@ -153,9 +153,9 @@ pub(crate) fn extent_from(face: Face<'_>, from: Point3, u: Vec3) -> Option<(f64,
             if !positive {
                 return None;
             }
-            let uv = face.net_cover()?;
+            let (uv, pad) = net_cover(face, s)?;
             for p in net_hull(s, uv, 1)? {
-                take(u.dot(p - from), 0.0);
+                take(u.dot(p - from), pad * u.length());
             }
         }
         _ => return None,
@@ -347,5 +347,80 @@ pub(crate) fn shell_without_consumed(
     match by_boolean(body, &other, opened, thickness.mm(), before, cx) {
         Ok(done) => Ok(Some(done)),
         Err(e) => kept(e),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use std::sync::Arc;
+
+    use scx_brep::Document;
+    use scx_brep::op::{PlainCx, Proofs};
+    use scx_num::budget::{Budget, Stop};
+    use scx_num::frame::Frame;
+    use scx_nurbs::KnotVector;
+    use scx_nurbs_surface::{Net, NurbsSurface};
+
+    /// The level sheet at height 1 over `x` from 0 to `8192 end` and `y` from -0.5 to 1.5, `x`
+    /// going 8192 for each unit of `u`, or of `v` where `swapped`.
+    fn sheet(end: f64, swapped: bool) -> Surface {
+        let knots = |e: f64| KnotVector::new(1, vec![0.0, 0.0, e, e]).unwrap();
+        let x = 8192.0 * end;
+        let (points, u, v) = if swapped {
+            let p = [[0.0, 1.5], [x, 1.5], [0.0, -0.5], [x, -0.5]];
+            (p, 1.0, end)
+        } else {
+            let p = [[0.0, -0.5], [0.0, 1.5], [x, -0.5], [x, 1.5]];
+            (p, end, 1.0)
+        };
+        let points = points.map(|[x, y]| [x, y, 1.0]).to_vec();
+        let net = Net::new(2, 2, points).unwrap();
+        Surface::Nurbs(Arc::new(
+            NurbsSurface::new(knots(u), knots(v), net, None).unwrap(),
+        ))
+    }
+
+    /// A face that runs on past the end of its net by a 2^-30 of the net's length, 7.6e-6, under
+    /// the zone a finished body allows, leaves the control points' hull by as much: its bound goes
+    /// as far, and no further than the net's size times that. One that ends on the end stops there.
+    #[test]
+    fn a_face_a_hair_past_the_end_of_its_net_is_bounded_as_far_as_it_goes() {
+        let doc = Document::default();
+        let over = 1.0 + 1.0 / 1_073_741_824.0;
+        for (swapped, reach) in [(false, over), (true, over), (false, 1.0), (true, 1.0)] {
+            let size = [8192.0 * reach, 1.0, 1.0].map(Length::from_mm);
+            let frame = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
+            let block = scx_make::block(&frame, size, &mut PlainCx::new().cx(&doc))
+                .unwrap()
+                .body;
+            let top = block
+                .faces()
+                .find(|f| f.uses().all(|u| u.start().point().z > 0.5))
+                .unwrap()
+                .id();
+            let mut d = block.edit();
+            d.face_mut(top).unwrap().surface = sheet(1.0 + 1.0 / 64.0, swapped);
+            d.write_pcurves_fitting(
+                top,
+                &doc,
+                Proofs::Prove,
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )
+            .unwrap();
+            let long = d.finish(&doc).unwrap().0;
+            let (_, hi) = extent(long.face(top).unwrap(), Vec3::X).unwrap();
+            assert!(hi >= 8192.0 * reach && hi < 8192.0 * reach + 1e-9, "{hi}");
+            // the same loop on the net that ends at 1
+            let mut d = long.edit();
+            d.face_mut(top).unwrap().surface = sheet(1.0, swapped);
+            let ended = d.finish(&doc).unwrap().0;
+            let read = extent(ended.face(top).unwrap(), Vec3::X);
+            let (_, hi) = read.unwrap();
+            let far = 8192.0 * reach;
+            assert!(hi >= far && hi < far + 1e-9, "swapped {swapped}: {hi}");
+        }
     }
 }

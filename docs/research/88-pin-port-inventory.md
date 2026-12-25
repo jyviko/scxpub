@@ -161577,7 +161577,9 @@ Replaces two lines of slice 2 above: "refused by name (`EdgeVanishes`) at 4 and 
   walls moved in; the refusals.
 
 - **Past a net's end (12-25, t2 1272Q).** The control points enclose a net over its own parameters alone; past an open end it goes on as its last span's polynomial. `Face::net_cover` gives the
-  parameters that hold the whole face, and none for a face that runs past an open end by more than a billionth of the end span (times the least weight over the largest). It reads the loops' own box: the uv box and `uv_cover` are cut to an open end, and hide what runs past it. `outward_flat` reads it, with the stored
+  parameters that hold the whole face, and none for a face that runs past an open end, however little; `Face::net_cover_past` gives them with a bound on how far such a face is from the net over them,
+  `((1 + 2t)^p - 1) / 2` of the control points' diameter for `t` of the last span at degree `p` (with weights `N r / (1 - N r)`, `N` twice that and `r` the largest weight over the least). A loop the fit writes on an end passes it by a rounding, so refusing every such face refuses
+  the closed forms on nets (tried: 2 of the 20 tests); and no fixed allowance will do, as over a span 8192 long a billionth past the end is 7.6e-6 of travel (t2 1280Q; `consumed.rs`, `a_face_a_hair_past_the_end_of_its_net_is_bounded_as_far_as_it_goes`). It reads the loops' own box: the uv box and `uv_cover` are cut to an open end, and hide what runs past it. `outward_flat` reads the second, with the stored
   homogeneous points of a net with weights. So do the bounds of a net face in `scx-offset` (`consumed::extent`, `lens::far`, the lens on a net, `thin`'s net faces), which cut the face's box to the
   net's domain before and so left out what ran past it, or past the cut of a period.
 - Tests, `scx-local` `delete.rs`: `a_lid_on_a_flat_net_over_five_walls_closes_as_on_a_plane` (plain deletion) and `a_face_that_runs_on_past_the_end_of_a_flat_net_is_not_read_as_flat` (last row 6e-9

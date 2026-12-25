@@ -153,7 +153,7 @@ use scx_surface::Surface;
 use crate::consumed::extent;
 use crate::error::{OffsetError, OffsetUnsupported};
 use crate::join::Offset;
-use crate::thin::{net_hull, outward_plane};
+use crate::thin::{net_cover, net_hull, outward_plane};
 use crate::used_up::Tip;
 
 mod twin;
@@ -1320,9 +1320,11 @@ fn spline_lens(
             (None, None) => return Ok(None),
         },
     };
-    let Some(uv) = f.net_cover() else {
+    let Some((uv, pad)) = net_cover(f, net) else {
         return Ok(None);
     };
+    // the face is within `pad` of the net over `uv`
+    let keep = keep + pad;
     let least = keep - tol;
     let clear = keeps_off(
         net,
@@ -1879,9 +1881,14 @@ fn far(face: Face<'_>, about: About) -> Option<f64> {
             if !positive {
                 return None;
             }
-            let uv = face.net_cover()?;
+            let (uv, pad) = net_cover(face, s)?;
+            // a cone's reach grows by no more than its slope along the axis on top
+            let grows = match about {
+                About::Cone(_, _, k) => 1.0 + k.abs(),
+                About::Point(_) | About::Line(..) => 1.0,
+            };
             for p in net_hull(s, uv, 1)? {
-                most = most.max(about.from(p));
+                most = most.max(about.from(p) + pad * grows);
             }
         }
         _ => return None,
