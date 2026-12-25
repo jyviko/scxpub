@@ -163621,3 +163621,13 @@ base across the next side's edge, 0.5 from the corner, which is 2.8 degrees wide
   plane is refused; so is a boss whose stepped bore has NURBS walls.
 - Tests: `scx-blend` `leaning_foot_features.rs`, to integrals of the fill's height over each circle; `scx-lab` `step_edge_pocket` with `feature` "hole" and "bored pin".
 - sampled: none new. retries: none. slow-downs: for each bore of a boss an extrusion and two Booleans more, one plane Boolean for a cut's mouth that lies in another's box (`// perf:`).
+
+## PF9075 as built (12-25): the blind bore of a tube in a fill stays empty
+
+- A tube standing in the fill of a wall's foot, with a blind bore: the blend filled the bore up to the fill's own height, 0.471239 too much for a bore r 0.25 from 0.5 under a chamfer 4, with no
+  warning. The tube was put back on the filled body as a boss, and a union takes nothing out of its bore. It needs no hole beside it.
+- PF8695's cure covers it: each bore in a boss's top is a cut of its own, blind ones too. No code of its own here.
+- On main, of 47 bodies (bore depth, radius and place, tube's place and height, chamfers and rounds 1.2 to 6, a hole beside), 31 came out wrong with no warning, 7 were refused and 9 were right, the
+  same in both modes and with NURBS walls. With PF8695 all 47 are right in all four.
+- The pin has none of the tubes tried right (docs/12 `concave-fill-in-a-tube-s-bore`).
+- Tests: `scx-blend` `tube_in_fill.rs`, to integrals of the fill's height over each circle.
