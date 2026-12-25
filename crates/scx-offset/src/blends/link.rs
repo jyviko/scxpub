@@ -209,7 +209,7 @@ mod tests {
 
     use scx_boolean::{BooleanOp, boolean};
     use scx_brep::op::PlainCx;
-    use scx_brep::{Brep, Document, FaceId};
+    use scx_brep::{Brep, Document, Edge, EdgeShape, FaceId};
     use scx_num::frame::Frame;
     use scx_num::units::Length;
     use scx_num::vector2d::Point2;
@@ -316,6 +316,124 @@ mod tests {
             let boss = disc([32.0 - gap, 22.0 - gap], 8.0, 10.0, 15.0);
             let b = with(&plate, &boss, BooleanOp::Union);
             assert!(!end_of_link(&b, round(&b, 5.0, [35.0, 25.0])), "{gap}");
+        }
+    }
+
+    /// A box over `x` and `y` between the heights `z`.
+    fn slab(x: [f64; 2], y: [f64; 2], z: [f64; 2]) -> Brep {
+        let at = [[x[0], y[0]], [x[1], y[0]], [x[1], y[1]], [x[0], y[1]]];
+        let at = at.map(|p| Point2::new(p[0], p[1]));
+        let outline = (0..4).map(|i| Segment::line(at[i], at[(i + 1) % 4]));
+        prism(outline.collect(), z[0], z[1])
+    }
+
+    /// The side face of a link above the x axis, or below it.
+    fn side(b: &Brep, up: bool) -> FaceId {
+        let facing = |s: &Surface| match s {
+            Surface::Plane(p) => p.frame().z().as_vec(),
+            _ => Vec3::Z,
+        };
+        b.faces()
+            .find(|f| {
+                let n = facing(f.surface());
+                n.dot(Vec3::Z).abs() < 0.5
+                    && f.uses().all(|u| (u.edge().start().point().y > 0.0) == up)
+            })
+            .unwrap()
+            .id()
+    }
+
+    /// `b` with the upright edge between each two faces cut in two half way up, and the loop of the
+    /// first of them started at the upper piece or the lower one.
+    fn halved(b: &Brep, pairs: &[([FaceId; 2], bool)]) -> Brep {
+        let rises = |e: Edge<'_>| e.end().point().z - e.start().point().z;
+        let mut d = b.edit();
+        for &([f, g], upper) in pairs {
+            let e = b
+                .face(f)
+                .unwrap()
+                .uses()
+                .map(|u| u.edge())
+                .find(|e| rises(*e).abs() > 1.0 && e.fins().any(|n| n.face == g))
+                .unwrap();
+            let EdgeShape::Curve { interval, .. } = e.shape() else {
+                panic!("a curve");
+            };
+            let (_, rest) = d.split_edge(e.id(), interval.mid()).unwrap();
+            let first = if (rises(e) > 0.0) == upper {
+                rest
+            } else {
+                e.id()
+            };
+            d.edit_face(f, |r| {
+                for l in &mut r.loops {
+                    if let Some(i) = l.uses.iter().position(|u| u.edge == first) {
+                        l.uses.rotate_left(i);
+                    }
+                }
+            })
+            .unwrap();
+        }
+        d.finish(&Document::default()).unwrap().0
+    }
+
+    /// The sides reach both ends of the link along all its height, in however many edges, and
+    /// whichever of them their loops begin with.
+    #[test]
+    fn a_link_s_ends_do_not_hang_on_how_its_edges_are_cut() {
+        let whole = link();
+        let hole = disc([0.0, 12.0], 4.0, -1.0, 9.0);
+        let drilled = with(&whole, &hole, BooleanOp::Subtract);
+        let mut bad = Vec::new();
+        for order in 0..8 {
+            let [p, q, r] = [1, 2, 4].map(|bit| order & bit != 0);
+            let big = round(&whole, 12.0, [0.0, 0.0]);
+            let pairs = [
+                ([side(&whole, true), big], p),
+                ([side(&whole, false), big], q),
+            ];
+            let b = halved(&whole, &pairs);
+            if !end_of_link(&b, round(&b, 5.0, [30.0, 0.0])) {
+                bad.push(format!("whole {p} {q}"));
+            }
+            let big = round(&drilled, 12.0, [0.0, 0.0]);
+            let wall = round(&drilled, 4.0, [0.0, 12.0]);
+            let pairs = [
+                ([side(&drilled, true), wall], p),
+                ([wall, big], r),
+                ([side(&drilled, false), big], q),
+            ];
+            let b = halved(&drilled, &pairs);
+            if !end_of_link(&b, round(&b, 5.0, [30.0, 0.0])) {
+                bad.push(format!("drilled {p} {q} {r}"));
+            }
+        }
+        assert!(bad.is_empty(), "{bad:?}");
+    }
+
+    /// Pockets part the sides from the large end over some heights. The upper side is left touching
+    /// it from 0 to 2 and from 6 to 8: a stretch the lower side touches between them is shared by
+    /// neither, one that reaches into either is.
+    #[test]
+    fn the_sides_of_a_link_must_reach_its_large_end_at_one_height() {
+        let pocket = |b: &Brep, up: bool, z: [f64; 2]| {
+            let y = if up { [10.5, 13.0] } else { [-13.0, -10.5] };
+            with(b, &slab([0.0, 6.0], y, z), BooleanOp::Subtract)
+        };
+        let small = |b: &Brep| end_of_link(b, round(b, 5.0, [30.0, 0.0]));
+        let upper = pocket(&link(), true, [2.0, 6.0]);
+        for (lower, one) in [([2.5, 5.5], false), ([1.0, 5.5], true), ([2.5, 7.0], true)] {
+            let b = pocket(&upper, false, [-1.0, lower[0]]);
+            let b = pocket(&b, false, [lower[1], 9.0]);
+            assert_eq!(small(&b), one, "{lower:?}");
+        }
+        // half way down the upper side runs into a hole, under it into the round itself
+        let hole = disc([0.0, 12.0], 4.0, 4.0, 9.0);
+        let half = with(&link(), &hole, BooleanOp::Subtract);
+        for lower in [[1.0, 3.0], [5.0, 7.0]] {
+            let b = pocket(&half, false, [-1.0, lower[0]]);
+            let b = pocket(&b, false, [lower[1], 9.0]);
+            assert!(small(&b), "{lower:?}");
         }
     }
 }

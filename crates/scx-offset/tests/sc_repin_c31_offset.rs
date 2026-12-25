@@ -8,7 +8,7 @@
 
 use std::f64::consts::{FRAC_PI_2, FRAC_PI_4, PI};
 
-use scx_brep::Brep;
+use scx_brep::{Brep, Document, EdgeId, EdgeShape};
 use scx_check::{Class, Scope};
 use scx_make::loft::{Loft, Section, loft};
 use scx_num::fmath::{acos, asin, cos, sin, tan};
@@ -197,6 +197,54 @@ fn a_link_s_side_moves_between_its_round_ends() {
             if let Some(e) = moved(&part, on, -d, want, Some(6)) {
                 bad.push(format!("{a} {b} {how}: {e}"));
             }
+        }
+    }
+    none(&bad);
+}
+
+/// The same move on the link of 12 and 5 with the edges where its sides touch the large round cut in
+/// two half way up, and each side's loop begun with the lower piece or the upper: a body that
+/// differs in nothing but where its edges end.
+#[test]
+fn a_link_s_side_moves_alike_with_its_edges_cut_in_two() {
+    let (a, b, l, d) = (12.0, 5.0, 30.0, 1.5);
+    let [p, q] = link_side(a, b, l);
+    let part = link(a, b, l);
+    let length = sqrt(l * l - (a - b) * (a - b));
+    let want = vol(&part) - 8.0 * (length * d + half_segment(a, d) + half_segment(b, d));
+    let on = [(p[0] + q[0]) / 2.0, (p[1] + q[1]) / 2.0, 4.0];
+    let mut bad = Vec::new();
+    for upper in [[false, false], [false, true], [true, false], [true, true]] {
+        let mut draft = part.edit();
+        for (y, up) in [(p[1], upper[0]), (-p[1], upper[1])] {
+            let e = part
+                .edges()
+                .find(|e| {
+                    [e.start(), e.end()].iter().all(|v| {
+                        let v = v.point();
+                        (v.x - p[0]).abs() < 1e-9 && (v.y - y).abs() < 1e-9
+                    })
+                })
+                .unwrap();
+            let EdgeShape::Curve { interval, .. } = e.shape() else {
+                panic!("a curve");
+            };
+            let (_, rest) = draft.split_edge(e.id(), interval.mid()).unwrap();
+            let rises = e.end().point().z > e.start().point().z;
+            let first: EdgeId = if rises == up { rest } else { e.id() };
+            for n in e.fins() {
+                draft.edit_face(n.face, |r| {
+                    for lp in &mut r.loops {
+                        if let Some(i) = lp.uses.iter().position(|u| u.edge == first) {
+                            lp.uses.rotate_left(i);
+                        }
+                    }
+                });
+            }
+        }
+        let cut = draft.finish(&Document::default()).unwrap().0;
+        if let Some(e) = moved(&cut, on, -d, want, Some(6)) {
+            bad.push(format!("{upper:?}: {e}"));
         }
     }
     none(&bad);
