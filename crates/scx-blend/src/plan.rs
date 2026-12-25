@@ -217,6 +217,9 @@ pub struct Corner {
     /// At a closed edge's Join: the seams that lie inside the round's band, taken out of
     /// [`Corner::others`] (the pin's `seams_short_of_rails`, [`crate::short_seam`]).
     short_seams: Vec<crate::short_seam::ShortSeam>,
+    /// The balls' own seams that end at the vertex, which are no edges of the corner, taken out
+    /// of [`Corner::others`] ([`crate::ball_seam`], rows `PF7447`, `PF7490`).
+    own_seams: Vec<crate::ball_seam::BallSeam>,
     /// At a [`CornerKind::Turn`]: the seams of the support both blends run along (both fins on
     /// it), taken out of [`Corner::others`] (row `PF4882`). The pin's corner ring counts such a
     /// seam as one more edge and classifies the Turn the same (`total_eus` 3 or 4,
@@ -273,6 +276,12 @@ impl Corner {
     /// not among [`Corner::others`] ([`crate::short_seam`]).
     pub(crate) fn short_seams(&self) -> &[crate::short_seam::ShortSeam] {
         &self.short_seams
+    }
+
+    /// The balls' own seams at the vertex, not among [`Corner::others`]: each goes, and is laid
+    /// again to the face's new boundary ([`crate::ball_seam`]).
+    pub(crate) fn own_seams(&self) -> &[crate::ball_seam::BallSeam] {
+        &self.own_seams
     }
 
     /// The seams at a Turn of the support both blends run along, not among
@@ -1377,7 +1386,7 @@ fn free_end_at(
     let Some(&mine) = bend_of.get(&e) else {
         return Ok(Retried::clean(false));
     };
-    let others = others_at(body, v, &[e])?;
+    let others = others_at(body, v, &[(e, Reach::of_run(run))])?;
     let support = |x: EdgeId| {
         body.edge(x)
             .is_some_and(|g| g.fins().any(|fin| run.faces().contains(&fin.face)))
@@ -1897,7 +1906,7 @@ fn cap_holds(
     let e = run.sole();
     let sin = crate::corner::PIN_TANGENCY_SIN;
     let read = ends_read(run.proofs()).is_some();
-    for o in others_at(body, v, &[e])? {
+    for o in others_at(body, v, &[(e, Reach::of_run(run))])? {
         // an edge that turns away takes no round on
         let turns = if read {
             !continues_at(body, e, o, v)
@@ -2053,7 +2062,7 @@ fn ends_on_end_faces(
         return Ok(Retried::clean(false));
     }
     let e = run.sole();
-    let others = others_at(body, v, &[e])?;
+    let others = others_at(body, v, &[(e, Reach::of_run(run))])?;
     let Some((round, _)) = crate::corner::faces_round(body, &others, run.faces()) else {
         return Ok(Retried::clean(false));
     };
@@ -2206,7 +2215,7 @@ fn section_end(
     if !rims.rolls_to_end(e, v) || !cap_cuts(body, run, v, l) {
         return Ok(Retried::clean(false));
     }
-    let others = others_at(body, v, &[e])?;
+    let others = others_at(body, v, &[(e, Reach::of_run(run))])?;
     let sized = (size, Reach::of_run(run));
     let found = at_smooth(body, v, e, &others, sized, (bend_of, earlier), budget, stop)?;
     let retried = found.retried;
@@ -2387,7 +2396,7 @@ fn at_smooth_end(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Retried<bool>, PlanError> {
-    let others = others_at(body, v, &[e])?;
+    let others = others_at(body, v, &[(e, size.1)])?;
     let mut smooth = false;
     for &g in &others {
         smooth |= continues_at(body, e, g, v);
@@ -3679,6 +3688,7 @@ fn plan_body(
                 .map_err(|cause| PlanError::Read { edge: a, cause })?
         {
             let size = ask_of.get(&a).and_then(|&i| asks.get(i));
+            let reach = |e: EdgeId| (e, asked_reach(&ask_of, asks, e));
             let size = size.map_or(0.0, |a| a.size.scale().mm());
             // Row PF7170: where the faces meet tangentially at the vertex the round's section
             // has no width, so neither round has anything to run on into the other with: each
@@ -3688,7 +3698,7 @@ fn plan_body(
             if closing == Closing::Closes {
                 continue;
             }
-            let others = others_at(body, v, &[a, b])?;
+            let others = others_at(body, v, &[reach(a), reach(b)])?;
             let pair = crate::join_gap::asked([a, b], asks, &ask_of);
             let chamfer = ask_of
                 .get(&a)
@@ -4832,6 +4842,7 @@ fn plan_body(
                         others,
                         sides: None,
                         short_seams: Vec::new(),
+                        own_seams: Vec::new(),
                         turn_seams: Vec::new(),
                         slight: false,
                         runs_out: false,
@@ -5006,13 +5017,27 @@ fn corner_at(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Retried<Corner>, PlanError> {
-    let others = others_at(body, v, &blended)?;
     let first_ask = blended
         .first()
         .and_then(|e| ctx.ask_of.get(e))
         .and_then(|&i| ctx.asks.get(i));
     let size = first_ask.map_or(0.0, |a| a.size.scale().mm());
     let reach = first_ask.map_or(Reach { foot: None }, Reach::of_ask);
+    let rounds: Vec<_> = blended
+        .iter()
+        .map(|&e| (e, asked_reach(ctx.ask_of, ctx.asks, e)))
+        .collect();
+    let (mut others, mut own_seams) = corner_edges(body, v, &rounds)?;
+    // where only seams that are no edges stand between two links of an open chain, the chain runs
+    // on through no corner (row PF7490)
+    if let [a, b] = blended[..]
+        && ctx.links.contains_key(&v)
+        && !one_closed_chain(ctx, a, b)
+    {
+        let (rest, seams) = crate::ball_seam::parted(body, v, others, &rounds);
+        others = rest;
+        own_seams.extend(seams);
+    }
     let bend = |e: &EdgeId| ctx.bend_of.get(e).copied();
     let join = |spans: &mut crate::join_gap::Spans<'_>,
                 budget: &mut Budget|
@@ -5182,6 +5207,7 @@ fn corner_at(
             others,
             sides,
             short_seams,
+            own_seams,
             turn_seams,
             slight,
             runs_out: runs_out && kind == CornerKind::End(EndKind::OnEndFace),
@@ -5320,10 +5346,35 @@ fn turn_of_two(
     Ok(at.len() == 3 && others == 1)
 }
 
+/// The reach of the round asked on `e`, none where it is not asked.
+fn asked_reach(ask_of: &BTreeMap<EdgeId, usize>, asks: &[BlendAsk], e: EdgeId) -> Reach {
+    let ask = ask_of.get(&e).and_then(|&i| asks.get(i));
+    ask.map_or(Reach { foot: None }, Reach::of_ask)
+}
+
 /// The edges at `v` besides the `blended` ones, each once. A collapsed edge (a pole of a
 /// sphere the rim runs through, which a record's body gains on import) is a point: it stands
 /// between no side faces, so it is not one of them (PF1369; the pin's body has no such edge).
-fn others_at(body: &Brep, v: VertexId, blended: &[EdgeId]) -> Result<Vec<EdgeId>, PlanError> {
+///
+/// Nor is a ball's own seam that ends there, `v` on the ball's pole, the pole inside the band of the
+/// one round over both edges beside it (each of `blended` has its round's reach), or the seam along
+/// a `blended` arc ([`crate::ball_seam`], rows `PF7447`, `PF7490`): the face lies on both its sides.
+fn others_at(
+    body: &Brep,
+    v: VertexId,
+    blended: &[(EdgeId, Reach)],
+) -> Result<Vec<EdgeId>, PlanError> {
+    corner_edges(body, v, blended).map(|(others, _)| others)
+}
+
+/// [`others_at`], with the balls' own seams left out of them. They stay among the edges at a
+/// closed edge's vertex, and where nothing else stands between two blended edges, which may be
+/// links of a closed chain: no corners ([`crate::short_seam`]'s).
+fn corner_edges(
+    body: &Brep,
+    v: VertexId,
+    blended: &[(EdgeId, Reach)],
+) -> Result<(Vec<EdgeId>, Vec<crate::ball_seam::BallSeam>), PlanError> {
     let vertex = body.vertex(v).ok_or(PlanError::NoVertex { vertex: v })?;
     let mut others = Vec::new();
     for e in vertex.edges() {
@@ -5331,11 +5382,20 @@ fn others_at(body: &Brep, v: VertexId, blended: &[EdgeId]) -> Result<Vec<EdgeId>
         if matches!(e.shape(), EdgeShape::Collapsed) {
             continue;
         }
-        if !blended.contains(&id) && !others.contains(&id) {
+        if blended.iter().all(|b| b.0 != id) && !others.contains(&id) {
             others.push(id);
         }
     }
-    Ok(others)
+    for &(e, _) in blended {
+        if is_closed(body, e)? {
+            return Ok((others, Vec::new()));
+        }
+    }
+    let (rest, seams) = crate::ball_seam::parted(body, v, others.clone(), blended);
+    if rest.is_empty() && blended.len() == 2 {
+        return Ok((others, Vec::new()));
+    }
+    Ok((rest, seams))
 }
 
 /// How two blends whose edges run on into each other at a vertex meet across the edges
@@ -6401,7 +6461,7 @@ fn ends_past_bend(
     let Some(&mine) = bend_of.get(&e) else {
         return Ok(Retried::clean(false));
     };
-    let others = others_at(body, v, &[e])?;
+    let others = others_at(body, v, &[(e, Reach::of_run(run))])?;
     if others.iter().any(|o| bend_of.contains_key(o)) {
         return Ok(Retried::clean(false));
     }
@@ -6666,6 +6726,11 @@ impl Reach {
         } else {
             [half.min(zone), half.max(zone)]
         }
+    }
+
+    /// The radius of the ball that rolls the round, where one does ([`Self::of_ask`]'s circle).
+    pub(crate) fn ball(self) -> Option<f64> {
+        self.foot.filter(|k| *k > 0.0).map(f64::recip)
     }
 
     /// The deepest material the run-on takes off, where the edge it runs on along leaves

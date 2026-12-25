@@ -162,7 +162,7 @@ fn shape(
     // ([`crossing`]) and the end face is the other side's
     let seams: Vec<(FaceId, EdgeId)> = supports
         .iter()
-        .filter_map(|&s| own_seam(body, s, v).map(|x| (s, x.id())))
+        .filter_map(|&s| side_seam(body, s, v, e).map(|x| (s, x.id())))
         .collect();
     let others: Vec<EdgeId> = corner
         .others()
@@ -956,6 +956,7 @@ fn crossing_owing(
         support: (s, support),
         stands: &stands,
         at: (f, v),
+        asked: run.sole(),
         net,
         edge: ek.id(),
         curve,
@@ -1148,6 +1149,8 @@ struct SideEnd<'a> {
     stands: &'a dyn Fn(f64) -> Point3,
     /// The end face, and the vertex the side edge leaves the end from.
     at: (FaceId, VertexId),
+    /// The asked edge the run ends on there.
+    asked: EdgeId,
     net: EndNet<'a>,
     edge: EdgeId,
     curve: &'a Curve,
@@ -1277,6 +1280,7 @@ impl SideEnd<'_> {
             support: (s, support),
             stands,
             at: (f, v),
+            asked,
             net,
             edge,
             curve,
@@ -1310,7 +1314,7 @@ impl SideEnd<'_> {
                     _ => {
                         return beyond(
                             body,
-                            (s, support, f, v),
+                            (s, support, f, v, asked),
                             net,
                             (curve, [near, far]),
                             (span, t),
@@ -1336,7 +1340,7 @@ impl SideEnd<'_> {
                 } else if matches!(curve, Curve::Nurbs(_)) {
                     return beyond(
                         body,
-                        (s, support, f, v),
+                        (s, support, f, v, asked),
                         net,
                         (curve, [near, far]),
                         (span, t),
@@ -1941,7 +1945,7 @@ fn near_branch(
 #[allow(clippy::too_many_arguments)]
 fn beyond(
     body: &Brep,
-    (s, support, f, v): (&Support, FaceId, FaceId, VertexId),
+    (s, support, f, v, e): (&Support, FaceId, FaceId, VertexId, EdgeId),
     net: EndNet<'_>,
     (curve, [near, far]): (&Curve, [f64; 2]),
     (span, t): ([f64; 2], f64),
@@ -1949,7 +1953,7 @@ fn beyond(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<(f64, bool), Missed> {
-    let Some(seam) = own_seam(body, support, v) else {
+    let Some(seam) = side_seam(body, support, v, e) else {
         return past_vertex(
             body,
             s,
@@ -1997,7 +2001,7 @@ pub(crate) fn seam_in_end(body: &Brep, plan: &Plan, v: VertexId, e: EdgeId) -> O
     let (run, _) = run_of(plan, e)?;
     run.faces()
         .iter()
-        .find_map(|&s| own_seam(body, s, v).map(scx_brep::Edge::id))
+        .find_map(|&s| side_seam(body, s, v, e).map(scx_brep::Edge::id))
 }
 
 /// Whether edge `x` runs on into edge `y` at their common vertex `v`: they leave `v`
@@ -2008,6 +2012,11 @@ pub(crate) fn runs_on(body: &Brep, x: EdgeId, y: EdgeId, v: VertexId) -> bool {
         (Some(a), Some(b)) => a.dot(b) <= -fmath::cos(PARALLEL_ANGLE_RAD),
         _ => false,
     }
+}
+
+/// [`own_seam`] where the seam is an edge of the end of `e`: a ball's at its pole or along `e` is not ([`crate::ball_seam`]).
+fn side_seam(body: &Brep, face: FaceId, v: VertexId, e: EdgeId) -> Option<scx_brep::Edge<'_>> {
+    own_seam(body, face, v).filter(|x| crate::ball_seam::at_end(body, v, x.id(), e).is_none())
 }
 
 /// The edge at `v` whose two fins are both on `face`: the face's own seam ending there.
@@ -3352,6 +3361,7 @@ mod tests {
                 support: (&s, front),
                 stands: &|t| s.surface().point(s.rail().point(t)),
                 at: (front, near.id()),
+                asked: edge.id(),
                 net: EndNet {
                     written: None,
                     exit: None,
