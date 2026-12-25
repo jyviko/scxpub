@@ -5654,21 +5654,29 @@ fn end_at(
     let side = usize::from(s != v);
     // a link past the chain's end (row PF997) runs on to the march's limit: its End is the
     // end face's
-    let runs_out = ctx
+    let run = ctx
         .chains
         .iter()
         .filter(|p| p.past_end.is_none_or(|at| at.link != e))
         .filter_map(|p| p.trace.as_ref())
         .flat_map(Trace::runs)
-        .find(|r| r.covers(e))
-        .is_some_and(|r| {
-            // row PF5695: a rail cut at its partner's led exit ([`Run::led_cut`]) does not run
-            // out there: the roll-on piece past the exit carries it on
-            r.ends().iter().enumerate().any(|(j, rail)| {
-                matches!(rail.get(side), Some(TraceEnd::RunsOut { .. })) && !r.led_cut(1 - j, side)
-            })
-        });
+        .find(|r| r.covers(e));
+    let runs_out = run.is_some_and(|r| {
+        // row PF5695: a rail cut at its partner's led exit ([`Run::led_cut`]) does not run
+        // out there: the roll-on piece past the exit carries it on
+        r.ends().iter().enumerate().any(|(j, rail)| {
+            matches!(rail.get(side), Some(TraceEnd::RunsOut { .. })) && !r.led_cut(1 - j, side)
+        })
+    });
     if runs_out {
+        // a blend that runs on out of the part has no cap where its walls end before it has left
+        // (rows BL41, PF8817)
+        if past
+            && let Some(cause) = run.and_then(|r| r.walls_end(side))
+            && let Some(&ask) = ctx.ask_of.get(&e)
+        {
+            return Err(PlanError::trace(ask, cause));
+        }
         return Ok(Retried {
             value: (CornerKind::End(EndKind::RunsOut), past),
             retried,

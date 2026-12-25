@@ -44,7 +44,9 @@
 
 use std::sync::Arc;
 
-use scx_blend::{BlendAsk, Chamfer, InsertError, Overflow, RollWhy, Size, blend};
+use scx_blend::{
+    BlendAsk, Chamfer, InsertError, Overflow, PlanError, RollWhy, Size, TraceError, blend,
+};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{
     Cx, NoTrace, Proofs, Scratch, Settings, Warning, WarningKind, decided, deferred,
@@ -666,7 +668,8 @@ const SHORT_ARC: [(f64, f64); 4] = [
 /// there followed the fitted arcs' last cubics, up to 8e-4 off the walls, and took off 0.4 to 1.7
 /// per cent too much. The round is built in both modes. The fit the certified one gives the arc has
 /// a step in its curvature that shows on the chamfer from 0.04 up (the crease, its own row), so
-/// the last size is read on the sampled one alone.
+/// the last size is read on the sampled one alone. From 0.055 a rail is still on the part where
+/// the round's net, continued, ends: refused.
 #[test]
 fn a_chamfer_of_the_rounds_arc_on_the_end_disc_runs_on_along_the_walls() {
     let joined = joined(30.7);
@@ -727,6 +730,28 @@ fn a_chamfer_of_the_rounds_arc_on_the_end_disc_runs_on_along_the_walls() {
                         report.list, report.undecided
                     ));
                 }
+            }
+        }
+        // a rail still on the wall where the round's net, continued, ends has nothing to go on
+        // along: the chamfer is refused there by name, not capped
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            let ask = BlendAsk {
+                edges: edges.clone(),
+                size: Size::Chamfer(Chamfer::Equal(mm(0.055))),
+                section: Section::Chord,
+            };
+            let got = within(proofs, |cx| blend(&body, &[ask], cx));
+            if !matches!(
+                got,
+                Err(InsertError::Plan(PlanError::Trace {
+                    cause: TraceError::SpineOffWall { .. },
+                    ..
+                }))
+            ) {
+                failed.push(format!(
+                    "{built:?} 0.055 {proofs:?}: {:?}",
+                    got.map(|d| vol(&d.done.body))
+                ));
             }
         }
     }
