@@ -492,7 +492,7 @@ fn down(b: &Brep) -> Vec<EdgeId> {
 /// `b` with each of its faces a NURBS image of itself over its own box.
 fn on_nets(b: &Brep) -> Brep {
     let mut draft = b.clone().into_draft();
-    let faces: Vec<_> = b.faces().map(|f| f.id()).collect();
+    let faces: Vec<_> = b.faces().map(scx_brep::Face::id).collect();
     for f in faces {
         let face = b.face(f).unwrap();
         let image = face.surface().to_nurbs(&face.uv_box().unwrap()).unwrap();

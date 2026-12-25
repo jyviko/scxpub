@@ -812,7 +812,9 @@ fn blend(
         None => finite(num(size, "blend size")?, "blend size")?,
     };
     if !sizes.is_empty() && (kind != BlendKind::Round || opts.is_some()) {
-        return fail(format!("{name}: a size for each selection is a plain round's"));
+        return fail(format!(
+            "{name}: a size for each selection is a plain round's"
+        ));
     }
     if !sizes.is_empty() && sizes.len() != joints.len() {
         return fail(format!(
