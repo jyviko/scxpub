@@ -5765,10 +5765,11 @@ fn runs_on(
 /// only the shallower surface's continuation past its rail. Ends no further apart along the
 /// edge than `reach` are neither order, and refused.
 ///
-/// The other order is taken only where the right one has no cut, or a torus's marched cut
-/// where the deeper round takes no more than `reach` of the shallower side rail (a sliver
-/// under the zone), and is as right there: [`between_rails`] lets it pass only where what it
-/// leaves out is within `reach`.
+/// The other order is taken only where the right one has no cut: [`between_rails`] lets it pass
+/// only where what it leaves out is within `reach`. It is never taken for a cut that is merely
+/// thin (row `PF8620`): the shallower round run on past its own rail turns back over the
+/// material, and its cut runs back along the sharp edge, a spike as long as the two ends are
+/// apart (6e-3 mm for a depth of 7e-6).
 ///
 /// **The cut** is the deeper round's section by the shallower one's side plane: in closed
 /// form where there is one ([`side_cut`]); a torus cut off its axis has none, and is the pin's
@@ -5815,24 +5816,9 @@ fn exact_side_turn(
         let (fd, fs) = (face(all, deep)?, face(all, shallow)?);
         runs_on(body, fd, fs, shallow.2, vertex, reach, res, budget, stop)
     };
-    // where the deeper round takes no more than the reach of the shallower side rail (its
-    // end on the deeper round within the reach of its own end), the marched cut bounds a
-    // sliver under the zone: there the other order, the shallower round run on, is the true
-    // part within it, as where the right order has no cut at all
-    let first = ordered(deep, shallow)?;
-    let thin = match &first {
-        Some(turn) if matches!(turn.cut, Cut::Marched) => {
-            side_ends(body, v, &[], all, [deep, shallow])
-                .is_ok_and(|[_, end]| !((turn.fv - end).length() > reach))
-        }
-        _ => false,
-    };
-    let (deep, shallow, turn) = match first {
-        Some(turn) if !thin => (deep, shallow, turn),
-        first => match ordered(shallow, deep)? {
-            Some(other) => (shallow, deep, other),
-            None => (deep, shallow, first.ok_or(apart)?),
-        },
+    let (deep, shallow, turn) = match ordered(deep, shallow)? {
+        Some(turn) => (deep, shallow, turn),
+        None => (shallow, deep, ordered(shallow, deep)?.ok_or(apart)?),
     };
     let (fd, fs) = (face(all, deep)?, face(all, shallow)?);
     let (Some((d0, d1)), Some((s0, s1))) = (pair(fd, fs), pair(fs, fd)) else {

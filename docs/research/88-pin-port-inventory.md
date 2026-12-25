@@ -166541,3 +166541,29 @@ Chamfers on both edges of a flat, together wider than it, each stand alone and m
   a symmetric corner's rails cross one each at one station; behind it stand the mitre's spine and joint, which need the round's cylinder from the operation that made it.
 - PF8758: a chamfered rim, chamfered on along its mitre, is right in both kernels (polyhedra). A rounded rim's mitre chamfered with a leaning wall edge is refused by
   both, at every size asked (0.05 to 2). Between upright walls the chamfer of the wall edge alone builds (`sc_g5_fit.rs`). Open.
+## PF8620 as built (2026-12-25): two rounds that reach a sharp edge apart, however little
+
+A cube of side 20 cut by a ball R 13 at (3.03125, 3, 0), its arcs rounded 1.5: 6112.908023 as the pin's, but
+`EdgesOverlap` four times. At the cube's edge the two rounds' side rails end 0.0064 mm apart, and the sharp edge ran on to the wrong
+one, with the side face's cut back beside it.
+
+- **The order.** `exact_side_turn` has one rule, the pin's (`adjust_topology_nx2`): the end farther from the corner
+  stays on the sharp edge, the other goes on the side face. scx took the other order where a marched cut was under
+  the zone deep; that is gone. The depth says nothing of the length: 7.2e-6 deep there, 6.4e-3 long.
+- **The sharp edge's end.** The insert ended a side edge at the new vertex nearest its curve. The two ends of a thin cut
+  stand off the edge by 4e-12 and 3e-11 on a disc with a flat leaning 0.01 degrees, so rounding chose, and where it chose
+  the inner one the side face's loop did not close (`Loop`). The point where the cut meets the mitre is now known
+  as such (`turned_off`) and is never a side edge's end. With the old order the same refusal stood at leans of -0.01 and -0.1 degrees.
+- **The shortest cuts.** Between two ends 2.0e-5 (the least the march takes) and 2.13e-5 mm apart its initial trial step, a
+  thirty-second of the length, was a span the curve check reads as an inner pole (`CurveShape`): the trial is now at least
+  `INNER_POLE_ZONE` where that is within the tolerance and the longest step allowed. This is settled once,
+  before the march, and only where each surface is one piece: a plane, quadric or torus, or a net of a single span each way.
+  With any other net the march is the old one, station for station, so a cut that short can still have its `CurveShape`.
+  A step that does not fit is still halved. The old order hid it on the walls (a closed cut); x 3.0001 of the cube and ball had it before.
+- **Before and after.** The disc's arc and chord rounded 1, lean 0.0001 to 1 degree either way (19 leans): same volumes, and the
+  integral's within 5e-10; findings at 0.01 to 0.2 gone, -0.01 and -0.1 build. An upright and an arc on a hollow and a crowned
+  wall, fronts 0.1 to 1e-6 off the tie (44): findings gone at 7, vertices at the closed form's within 1e-14 where they stood up to 5.6e-6 off,
+  volumes the same.
+- Tests: `arc_upright_turn::a_torus_deeper_by_less_than_the_zone_still_runs_on`,
+  `curved_setback::two_rounds_beside_a_flat_that_hardly_leans_end_apart`.
+- sampled: none new. retries: none. slow-downs: none; a thin cut no longer solves the turn twice.

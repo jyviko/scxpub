@@ -26,7 +26,7 @@
 
 use std::sync::Arc;
 
-use scx_curve::{Curve, Curve2};
+use scx_curve::{Curve, Curve2, INNER_POLE_ZONE};
 use scx_num::budget::{Budget, Exhausted, Stop, Stopped};
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
@@ -288,6 +288,25 @@ impl Eval {
             (g11 * r2 - g12 * r1) / det,
         ))
     }
+}
+
+/// Whether the surface is one piece everywhere: a plane, a quadric or a torus, or a net of a
+/// single span each way that does not repeat.
+fn one_piece(s: &Surface) -> bool {
+    let net = match s {
+        Surface::Plane(_)
+        | Surface::Cylinder(_)
+        | Surface::Cone(_)
+        | Surface::Sphere(_)
+        | Surface::Torus(_) => return true,
+        Surface::Nurbs(n) => n,
+        Surface::Procedural(p) => p.net(),
+        // a kind not known here is not shown to be one piece
+        _ => return false,
+    };
+    [ParamAxis::U, ParamAxis::V]
+        .into_iter()
+        .all(|axis| net.period(axis).is_none() && net.knot_vector(axis).span_count() == 1)
 }
 
 /// The pair being marched.
@@ -3294,7 +3313,15 @@ fn march(
     let tol = pair.tol;
     let fit = FIT * tol;
     let hmax = len / 8.0;
+    // the first trial is no shorter than the zone the curve check reads a span as an inner pole
+    // by: a cut just past twice the zone long took a step of 6.4e-7 (row `PF8620`). Only where the
+    // zone is within the tolerance and a step may be that long, and each surface is one piece
+    // ([`one_piece`]): on a net of more spans every later station moves with the first, and the
+    // readings can pass over a bow that those of a thirty-second meet
     let mut h = len / 32.0;
+    if INNER_POLE_ZONE <= tol.min(hmax) && pair.s.into_iter().all(one_piece) {
+        h = h.max(INNER_POLE_ZONE);
+    }
     let mut cur = first;
     let mut t = cur.tangent(along).ok_or(Miss::Declined)?;
     let mut rib = Rib {
@@ -5277,6 +5304,194 @@ mod tests {
             .flat_map(|w| (1..8).map(move |i| w[0] + (w[1] - w[0]) * f64::from(i) / 8.0))
             .map(|t| m.curve.point(t))
             .collect()
+    }
+
+    /// Row `PF8620`: at a resolution far under the default the zone the first trial step is held
+    /// to is many tolerances. The cut bows 4e-8 off its chord beside one end, then runs straight.
+    /// On one 1.2e-6 long a first step of the zone's length landed on the far end, on one 1e-5
+    /// long it ended on the straight part: either way the bow was passed over. From the bow's end
+    /// of the shorter cut no step over 5e-9 fits, so at that tolerance the march refuses.
+    ///
+    /// Not held here: the longer cut marched from its straight end. The steps grow there to an
+    /// eighth of the cut, and the last lands past the bow whatever the first was.
+    #[test]
+    fn a_first_step_does_not_pass_over_a_bow_beside_its_end() {
+        for (l, q, tol, back) in [
+            (1.2e-6, 3e-7, 5e-9, true),
+            (1.2e-6, 3e-7, 2e-9, false),
+            (1.2e-6, 3e-7, 2e-9, true),
+            (1e-5, 2.5e-7, 2e-9, false),
+        ] {
+            let (off, highest) = past_a_bow([l, 0.0, q, BOW], tol, back).unwrap();
+            assert!(off <= tol, "{l:e} long, back {back}: {off:e} off the cut");
+            assert!((highest - BOW).abs() <= tol, "{l:e} long: {highest:e}");
+        }
+        let fast = past_a_bow([1.2e-6, 0.0, 3e-7, BOW], 5e-9, false);
+        assert!(matches!(fast, Err(Miss::Declined)), "{fast:?}");
+        // at the default tolerance, a first step raised to the pole zone would start past the
+        // whole bow or shift the later ones past it, and the rib be its chord, four tolerances
+        // off (reviews 1288L, 1290J)
+        for high in HIGH {
+            let near = past_a_bow(high, 5e-6, false);
+            assert!(matches!(near, Err(Miss::Declined)), "{high:?}: {near:?}");
+        }
+    }
+
+    /// The high bows marched to from their straight end: the last steps land past them,
+    /// whatever the first is. This states what the rib should be, and fails until row
+    /// `PF8995` is cured.
+    #[test]
+    #[should_panic(expected = "PF8995: the rib is off the cut")]
+    fn a_landing_does_not_pass_over_a_bow_beside_the_end() {
+        let off: Vec<_> = HIGH
+            .into_iter()
+            .map(|high| (high, past_a_bow(high, 5e-6, true)))
+            .filter(|(high, rib)| {
+                rib.as_ref().is_ok_and(|(off, highest)| {
+                    !(*off <= 5e-6 && (highest - high[3]).abs() <= 5e-6)
+                })
+            })
+            .collect();
+        assert!(off.is_empty(), "PF8995: the rib is off the cut: {off:?}");
+    }
+
+    /// The wall's cut runs from `x = 0` out over its knots at `v = a` and `b` and back, bowing
+    /// 2e-5 between them, where its first partials at both ends reach neither: a first step of the
+    /// pole zone took the chord. On a net of more than one span the march keeps its thirty-second,
+    /// and refuses (review 1292X).
+    #[test]
+    fn a_first_step_does_not_pass_over_a_bow_between_knots_far_off() {
+        let (l, b) = (20.1e-6, 185e-6);
+        for wide in [5e-8, 1e-7, 1.5e-7, 2e-7, 2.5e-7] {
+            let a = b - wide;
+            let v = [&[-1e-3; 5][..], &[a; 3], &[b; 3], &[1e-3; 5]].concat();
+            let points: Vec<[f64; 3]> = (0..5_u8)
+                .flat_map(|i| {
+                    let out = if i == 2 { 16.0 * b / 6.0 } else { 0.0 };
+                    v.windows(4).skip(1).take(11).map(move |w| {
+                        let bow = if *w == [a, a, b, b] {
+                            16.0 * 2e-5 / 6.0
+                        } else {
+                            0.0
+                        };
+                        let at = w.iter().sum::<f64>() / 4.0;
+                        [f64::from(i) * l / 4.0, bow, at - out]
+                    })
+                })
+                .collect();
+            let wall = NurbsSurface::new(
+                KnotVector::new(4, [[0.0; 5], [l; 5]].concat()).unwrap(),
+                KnotVector::new(4, v.clone()).unwrap(),
+                Net::new(5, 11, points).unwrap(),
+                None,
+            )
+            .unwrap();
+            let rib = between(
+                &Surface::Nurbs(Arc::new(wall)),
+                &plane(Point3::ORIGIN, Vec3::new(0.0, 0.0, 1.0)),
+                [None, None],
+                [0.0, l].map(|x| (Point3::new(x, 0.0, 0.0), [Point2::new(x, 0.0); 2])),
+                5e-6,
+                5e-6,
+                None,
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            );
+            assert!(matches!(rib, Err(Miss::Declined)), "{wide:e}: {rib:?}");
+        }
+    }
+
+    /// A net is one piece where it has a single span each way, a plane always.
+    #[test]
+    fn a_net_is_one_piece_of_a_single_span_each_way() {
+        let wall = |knots: Vec<f64>| {
+            let row = |x: f64| [[x, 0.0, 0.0], [x, 0.0, 1.0]];
+            let count = knots.len() - 2;
+            let points = knots.iter().skip(1).take(count).flat_map(|x| row(*x));
+            let net = NurbsSurface::new(
+                KnotVector::new(1, knots.clone()).unwrap(),
+                KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+                Net::new(count, 2, points.collect()).unwrap(),
+                None,
+            );
+            Surface::Nurbs(Arc::new(net.unwrap()))
+        };
+        assert!(one_piece(&wall(vec![0.0, 0.0, 2.0, 2.0])));
+        assert!(!one_piece(&wall(vec![0.0, 0.0, 1.0, 2.0, 2.0])));
+        assert!(one_piece(&plane(Point3::ORIGIN, Vec3::new(0.0, 0.0, 1.0))));
+    }
+
+    /// The height of [`past_a_bow`]'s low bow.
+    const BOW: f64 = 4e-8;
+
+    /// The high ones, four default tolerances over a cut five of them long: at its end, and past
+    /// where a first step of the pole zone lands.
+    const HIGH: [[f64; 4]; 2] = [
+        [2.4e-5, 0.0, 2.4e-7, 2e-5],
+        [2.4e-5, 1.02e-6, 1.26e-6, 2e-5],
+    ];
+
+    /// The rib between `z = 0` and a wall over `y = f(x)`, `l` long, that bows by `bow` from
+    /// `x = a` to `b` and is straight beside it, marched at `tol` from `x = 0` or `back` to it:
+    /// the farthest of 401 places on it from the cut, and the highest `y` of them.
+    fn past_a_bow([l, a, b, bow]: [f64; 4], tol: f64, back: bool) -> Result<(f64, f64), Miss> {
+        // `16 bow u^2 (1 - u)^2`, `u = (x - a) / (b - a)`: a quartic, `x` its parameter
+        let first: &[f64] = if a > 0.0 { &[a; 3] } else { &[] };
+        let knots = [&[0.0; 5], first, &[b; 3], &[l; 5]].concat();
+        let count = knots.len() - 5;
+        let points: Vec<[f64; 3]> = knots
+            .windows(4)
+            .skip(1)
+            .take(count)
+            .flat_map(|w| {
+                let x = w.iter().sum::<f64>() / 4.0;
+                let y = if *w == [a, a, b, b] {
+                    16.0 * bow / 6.0
+                } else {
+                    0.0
+                };
+                [[x, y, -1.0], [x, y, 1.0]]
+            })
+            .collect();
+        let wall = NurbsSurface::new(
+            KnotVector::new(4, knots).unwrap(),
+            KnotVector::new(1, vec![-1.0, -1.0, 1.0, 1.0]).unwrap(),
+            Net::new(count, 2, points).unwrap(),
+            None,
+        )
+        .unwrap();
+        let wall = Surface::Nurbs(Arc::new(wall));
+        let flat = plane(Point3::new(0.0, 0.0, 0.0), Vec3::new(0.0, 0.0, 1.0));
+        let f = |x: f64| {
+            let u = ((x - a) / (b - a)).clamp(0.0, 1.0);
+            let v = u * (1.0 - u);
+            16.0 * bow * v * v
+        };
+        let at = |x: f64| (Point3::new(x, 0.0, 0.0), [Point2::new(x, 0.0); 2]);
+        let ends = if back {
+            [at(l), at(0.0)]
+        } else {
+            [at(0.0), at(l)]
+        };
+        let m = between(
+            &wall,
+            &flat,
+            [None, None],
+            ends,
+            tol,
+            tol,
+            None,
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )?;
+        let (lo, hi) = (m.over.min(), m.over.max());
+        let (mut off, mut highest) = (0.0_f64, 0.0_f64);
+        for i in 0..=400 {
+            let p = m.curve.point(lo + (hi - lo) * f64::from(i) / 400.0);
+            off = off.max((p.y - f(p.x)).abs()).max(p.z.abs());
+            highest = highest.max(p.y);
+        }
+        Ok((off, highest))
     }
 
     /// Review CAA1, item 1: the unit cylinder cut by the plane `z = k x + y` from `(1, 0, k)`
