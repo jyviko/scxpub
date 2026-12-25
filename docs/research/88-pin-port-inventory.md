@@ -163397,3 +163397,22 @@ base across the next side's edge, 0.5 from the corner, which is 2.8 degrees wide
   `write colours_and_layers_round_trip_through_the_reader`.
 - Open: two vertices written at one point stay two (04, SP2).
 - pin-shape: none. sampled: none new (the side of a loop on a spline wall is read as its seam is, `Owed::SeamWinding`). retries: none. splits: none.
+
+## PF8629, PF8630 as built (12-25)
+
+Both from the fillet map (PF8591), case lab `disc_rim_overflow`: a disc whose top rim is rounded, with a through bite on that rim.
+
+**PF8629, the round of the bite's own radius.** The rail on the top (radius `R - r`) touches the bite's circle from outside in one point.
+
+- Cause: the trace stopped beside the bite's edge within the tolerance of it, and `runout::crossing_owing` took the stop as the end (row PF3176's rule). Along a touch that is anywhere within `sqrt(tol)` of it: at r 2, 1e-3 mm past it at either end, so the rail overlapped itself by 2e-3 mm (`blend_trim`). Larger radii stopped farther on and were read by the least distance, right to `sqrt` of its rounding.
+- Now: where the trace stopped beside the edge and the rail (`geom::analytic_rail`) and the side edge are both circles, in one plane, that meet from outside and overlap by no more than the tolerance, `runout::circles_meet` gives the end in closed form: the touch, on the line of the centres, where they stand apart or their two crossings are one point within the tolerance; else the crossing the rail comes to first. The place must lie on the window searched, from its start to the trace's stop; a crossing before that start, or a touch past the stop, is left to the ordinary search (review 1284P). No other pair is moved: a rail near an edge may cross it, leave it and come back, and its end is where it first does (a first version that searched for where the two run along each other could take two crossings for one touch; review 1278K).
+- A rail whose trace ran on past the touch ends at its least distance as before, right to about 3e-7 mm. Read in closed form too, that end moved so little, and yet the mesh of a round grazing a boss (difftest 16654) cut its rail into 533 pieces for 513 at the cusp; no row needs it.
+- `geom::close_touching` then makes a rail that is such a circle, its two ends one point a turn apart, exactly one turn long.
+- The pin solves the crossing on the edge itself from guesses along it (`calc_rail_int_edgeuse`).
+- Radii 1.99998 and 1.999999 beside a bite of 2 end at their first crossings from either side, 2.000001 and 2.00002 pass the bite; each at the volume of the rounded disc less the bite.
+
+**PF8630, a radius a hair over the wall.** `outline::sides_at` counted a rim only where the rolled ball passes inside it by more than the resolution (the pin's test), so r 20.007812 on 20 (1.5e-6) was to roll past, and `rolled` refuses a crossing that near the rim. Now a rim counts where the rail runs past it: the rim is kept at every radius over the wall. Asked to roll past, such a round on an open arc is still the rolled one (`MadeBlend::Rolled`), its region run on down the arc to its foot on the wall continued and closed a thousandth of the radius past the wall, for want of a side as short as the 1.5e-6 between arc and rim; where anything else of the part reaches that strip (a small ball in the bite 0.015 off the wall, `circle_bite.rs`), or the strip is no wider than four tolerances, the round is refused as before. docs/12 `pin-keep-edges-hair-past-rolls-past`.
+
+- perf: on a stop beside the side edge the rail's closed form is read once more; not measured.
+- sampled: no new kind; the end at a touch owes `RailEnd` as every run-out end does (its doc names the tangent crossing). retries: none.
+- Tests: scx-blend `round_over_opening.rs` (one bite, two bites, a chamfer, a hair off the bite's radius, each law a hair over the wall), `runout.rs` `circles_meet_at_their_touch_or_their_first_crossing`, `outline.rs` `a_round_a_hair_past_its_wall_is_kept` (was `.._is_not_kept`, the pin's answer). Changed with it: `keeps_far_edge.rs` `a_round_a_hair_past_its_wall_keeps_the_far_edge` and `circle_bite.rs` `a_round_past_the_rim_by_the_zone_follows_the_law_asked`, both rolled past under keep_edges before.

@@ -61,9 +61,13 @@ if blend != "none" {
     // the blend.
     // With two bites (row PF7105) the wall and the bottom rim are in two; so is the blend, by
     // each bite, unless its top rail passes inside both (r > b): then it is one face.
-    if b > 0.0 && r < h && !two { expect(out, #{ faces: 5, edges: 9, vertices: 6 }); }
+    // A blend of the bite's own size (row PF8629) has its top rail touch the bite's edge in one
+    // point: the seam and the top's piece of that edge are gone.
+    if b > 0.0 && r < h && !two && r != b { expect(out, #{ faces: 5, edges: 9, vertices: 6 }); }
+    if b > 0.0 && r < h && !two && r == b { expect(out, #{ faces: 5, edges: 8, vertices: 5 }); }
     // A sliver (row PF8550) is a body of its own; a blend wider than it is deep takes its top whole.
     if two && apart && r < h && r > b { expect(out, #{ faces: 7, edges: 15, vertices: 10 }); }
+    if two && apart && r < h && r == b { expect(out, #{ faces: 8, edges: 16, vertices: 10 }); }
     if two && apart && r < b { expect(out, #{ faces: 8, edges: 18, vertices: 12 }); }
     if deep > 0.0 && r > deep && r <= b && r < h { expect(out, #{ faces: 11, edges: 21, vertices: 14 }); }
     show(out);

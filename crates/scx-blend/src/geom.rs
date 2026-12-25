@@ -2795,6 +2795,26 @@ fn roll_on_run(
     })
 }
 
+/// Row `PF8629`: a rail round a circular edge whose two ends are one point a turn apart (the
+/// round of a rim, of the radius of the bite in it: its rail touches the bite's edge at one
+/// point, read from either side) is the whole circle, exactly one turn from its first end. Read
+/// apart, the ends would overlap or leave a gap by their rounding.
+fn close_touching(run: &Run, runs: &mut [[f64; 2]; 2], tol: f64) {
+    let turn = core::f64::consts::TAU;
+    for ([a, b], s) in runs.iter_mut().zip(run.blend().supports()) {
+        if ((*b - *a) / turn).round() != 1.0 {
+            continue;
+        }
+        // a rail proved the circle repeats after a turn; no other is closed here
+        let rail = Extent1d::new(*a, *b).and_then(|over| analytic_rail(run, s, over, tol));
+        if let Some(rail @ Curve::Circle(_)) = rail
+            && rail.point(*a).distance(rail.point(*b)) <= tol
+        {
+            *b = *a + turn;
+        }
+    }
+}
+
 /// Each rail of a run whose end is a roll-on's seam (row `BL47b`) ends at the crossing.
 fn seam_runs(runs: &mut [[f64; 2]; 2], seams: [Option<crate::plan::SeamEnd>; 2]) {
     for r in runs.iter_mut() {
@@ -4007,6 +4027,7 @@ fn ready(
         run.one_point(tol),
         budget,
     )?;
+    close_touching(run, &mut runs, body.resolution().approx().mm());
     seam_runs(&mut runs, seams);
     // a rail that ends past its side edge's far end, where the end face stops (the pin's
     // #15767): it ends where it crosses that edge's line, on the end face's surface beyond

@@ -29,6 +29,8 @@
 //! [`run_on`]), as the pin's run-out rail runs to its crossing with the extended edge use. A
 //! side that falls to a least value inside the scan and rises again without changing sign is
 //! a rail touching `e_k`: the least (golden section) is its end, kept by the same reach.
+//! Where both are circles that touch from outside, a trace that stopped beside `e_k` ends at
+//! their touch, in closed form (row `PF8629`, [`circles_meet`]).
 //! Where that least lies inside `e_k`'s interval but farther than the reach, the edge dips
 //! away from the rail short of it: the rail ends there, the crest, and the round is capped
 //! past the vertex ([`FaceEnd::Crest`](crate::FaceEnd::Crest), row NG4, #23675).
@@ -39,7 +41,7 @@
 use std::borrow::Cow;
 
 use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, FaceSide, UseGeom, VertexId};
-use scx_curve::{Curve, Curve2, CurveError, Inversion, Line};
+use scx_curve::{Circle, Curve, Curve2, CurveError, Inversion, Line};
 use scx_num::budget::{Budget, Exhausted, Stop};
 use scx_num::cert::Recorded;
 use scx_num::consts::PARALLEL_ANGLE_RAD;
@@ -47,6 +49,7 @@ use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
 use scx_num::extent3d::Extent3d;
 use scx_num::fmath;
+use scx_num::frame::Sense;
 use scx_num::interval::{Ivl, norm3_upper};
 use scx_num::units::{Accuracy, Resolution};
 use scx_num::vector2d::Point2;
@@ -973,9 +976,29 @@ fn crossing_owing(
         facing,
         turned,
     };
+    // row PF8629: a rail and a side edge known to be circles that touch from outside
+    let circles = |t: f64| {
+        let over = Extent1d::new(start.min(reached), start.max(reached))?;
+        let near = body.resolution().approx().mm();
+        match (crate::geom::analytic_rail(run, s, over, near)?, curve) {
+            (Curve::Circle(rail), Curve::Circle(edge)) => {
+                circles_meet(&rail, edge, tol, [start, reached], t)
+            }
+            _ => None,
+        }
+    };
     let stopped = s.surface().point(s.rail().point(reached));
     match curve.invert_within(stopped, Some(interval), budget, stop) {
         Ok(Inversion::Inside(f)) if f.distance <= tol => {
+            // such a stop is anywhere within `sqrt(tol)` of the touch
+            if let Some(t) = circles(reached) {
+                let p = stands(t);
+                let on =
+                    crate::foot::on_curve(curve.invert_within(p, Some(interval), budget, stop))?;
+                if matches!(on, Inversion::Inside(f) if f.distance <= tol) {
+                    return Ok((t, false));
+                }
+            }
             if let Some(t) = end.before_stop(tol, budget, stop, retried)? {
                 return Ok((t, false));
             }
@@ -1138,6 +1161,55 @@ fn crossing_owing(
         t
     };
     end.admits(t, touches, budget, stop, retried)
+}
+
+/// Row `PF8629`: where circle `rail`, run from `span[0]` toward `span[1]`, first meets circle
+/// `edge` from outside, within a step of the scan from `t`: `None` unless the two are in one
+/// plane and overlap there by no more than `tol` ([`circles_meet`]'s callers have the rail at or
+/// beside the edge). Two circles meet nowhere else near, and between their two crossings the
+/// rail is no farther than that overlap past the edge. Where the crossings are one point within
+/// `tol`, or the circles stand apart, it is the touch, on the line of the centres; else the
+/// first crossing. No other pair is read: a rail near an edge may cross it, leave it and come
+/// back, and its end is where it first does.
+///
+/// The place given lies on the window searched, `span`: a first crossing before its start is not
+/// one the rail comes to there (review 1284P), and nothing past the trace's stop is given. `None`
+/// for either, and the end is sought as any other.
+fn circles_meet(rail: &Circle, edge: &Circle, tol: f64, span: [f64; 2], t: f64) -> Option<f64> {
+    let (o, x) = (rail.frame().origin(), Vec3::from(rail.frame().x()));
+    let (y, z) = (Vec3::from(rail.frame().y()), Vec3::from(rail.frame().z()));
+    let (rho, b) = (rail.radius().mm(), edge.radius().mm());
+    let to = edge.frame().origin() - o;
+    let tilt = Vec3::from(edge.frame().z()).cross(z).length() * b;
+    if to.dot(z).abs() > tol || tilt > tol {
+        return None;
+    }
+    let d = to.length();
+    let overlap = rho + b - d;
+    // from outside: neither centre inside the other circle
+    if d <= rho.max(b) || overlap > tol {
+        return None;
+    }
+    let angle = fmath::atan2(to.dot(y), to.dot(x));
+    let angle = match rail.sense() {
+        Sense::Forward => angle,
+        Sense::Reversed => -angle,
+    };
+    let turn = core::f64::consts::TAU;
+    let touch = angle + turn * ((t - angle) / turn).round();
+    let [start, reached] = span;
+    if (touch - t).abs() > (reached - start).abs() / SCAN as f64 {
+        return None;
+    }
+    // half the angle between the crossings, as the rail's centre sees them
+    let half = overlap.max(0.0) * (b + d - rho) / (4.0 * d * rho);
+    let half = 2.0 * fmath::asin(half.sqrt().min(1.0));
+    let at = if 2.0 * rho * half <= tol {
+        touch
+    } else {
+        touch - half.copysign(reached - start)
+    };
+    (at >= start.min(reached) && at <= start.max(reached)).then_some(at)
 }
 
 /// A run-out rail and the side edge its end is sought on ([`crossing`]), as read.
@@ -3217,18 +3289,70 @@ mod tests {
     use scx_nurbs::KnotVector;
     use scx_nurbs_surface::{Net, NurbsSurface};
 
+    /// A rail of radius 48 beside a circle of radius 2 (row PF8629), run either way and in either
+    /// sense: at 50 off the end is the touch; at a hair less, two crossings 3.9e-3 apart, it is
+    /// the first of them the rail comes to, not the place between; a deeper overlap, a circle
+    /// inside the other and one in another plane are not read.
+    #[test]
+    fn circles_meet_at_their_touch_or_their_first_crossing() {
+        let circle = |o: Point3, r: f64, sense: Sense| {
+            let f = Frame::new(o, Vec3::Z, Vec3::new(0.6, 0.8, 0.0)).unwrap();
+            Circle::new(f, Length::from_mm(r), sense).unwrap()
+        };
+        let edge = circle(Point3::new(50.0, 0.0, 0.0), 2.0, Sense::Forward);
+        for sense in [Sense::Forward, Sense::Reversed] {
+            let rail = |r: f64| circle(Point3::ORIGIN, r, sense);
+            // the direction to the other centre, in the frame turned by (0.6, 0.8)
+            let touch = match sense {
+                Sense::Forward => -fmath::atan2(0.8, 0.6),
+                Sense::Reversed => fmath::atan2(0.8, 0.6),
+            };
+            let p = rail(48.0).point(touch);
+            assert!(p.distance(Point3::new(48.0, 0.0, 0.0)) < 1e-12, "{p:?}");
+            for way in [1.0, -1.0] {
+                // the trace stopped 1e-3 mm past the touch
+                let stop = touch + way * 1e-3 / 48.0;
+                let span = [stop - way * 0.3, stop];
+                let meet =
+                    |rail: &Circle, edge: &Circle| circles_meet(rail, edge, 1e-5, span, stop);
+                let at = meet(&rail(48.0), &edge).unwrap();
+                assert!((at - touch).abs() < 1e-14, "{at} {touch}");
+                let over = rail(48.000_001);
+                let at = meet(&over, &edge).unwrap();
+                assert!((touch - at) * way > 0.0, "the first: {at} {touch}");
+                let p = over.point(at);
+                assert!((p.distance(edge.frame().origin()) - 2.0).abs() < 1e-12);
+                assert!((p.y.abs() - 1.959_6e-3).abs() < 1e-6, "{p:?}");
+                assert!(meet(&rail(48.000_1), &edge).is_none());
+                assert!(meet(&rail(52.0), &edge).is_none());
+                let up = circle(Point3::new(50.0, 0.0, 1e-3), 2.0, Sense::Forward);
+                assert!(meet(&rail(48.0), &up).is_none());
+                // a trace that stopped short of the touch: nothing past its stop is given
+                let short = touch - way * 1e-3 / 48.0;
+                let span = [short - way * 0.3, short];
+                assert!(circles_meet(&rail(48.0), &edge, 1e-5, span, short).is_none());
+                // review 1284P: unit circles 1.999999 apart cross 1e-3 either side of the touch,
+                // where the trace stopped. The first is on a long window, and 6e-4 before the
+                // start of a short one
+                let (one, two) = (rail(1.0), Point3::new(1.999_999, 0.0, 0.0));
+                let two = circle(two, 1.0, Sense::Forward);
+                let from =
+                    |back: f64| circles_meet(&one, &two, 1e-5, [touch - way * back, touch], touch);
+                let at = from(0.3).unwrap();
+                assert!(((touch - at) * way - 1e-3).abs() < 1e-6, "{at} {touch}");
+                assert_eq!(from(4e-4), None);
+            }
+        }
+    }
+
     /// The side by a line of the parameters is read where the rail stands: a contact 1e-6 off the
     /// traced foot, along and off the line, has its own parameters to the step's square, and the
     /// foot itself keeps its own to the bit.
     #[test]
     fn the_contact_beside_a_foot_has_its_own_parameters() {
         let s = Surface::Cylinder(
-            scx_surface::Cylinder::new(
-                Frame::WORLD,
-                Length::from_mm(10.0),
-                scx_num::frame::Sense::Forward,
-            )
-            .unwrap(),
+            scx_surface::Cylinder::new(Frame::WORLD, Length::from_mm(10.0), Sense::Forward)
+                .unwrap(),
         );
         let uv = Point2::new(0.3, 2.0);
         assert_eq!(params_at(&s, uv, s.point(uv)), uv);
@@ -3251,7 +3375,7 @@ mod tests {
         let circle = scx_curve::Circle2::new(
             scx_num::frame::Frame2::new(Point2::ORIGIN, scx_num::vector2d::Vec2::X).unwrap(),
             Length::from_mm(1.001),
-            scx_num::frame::Sense::Forward,
+            Sense::Forward,
         )
         .unwrap();
         let s = Support::new(

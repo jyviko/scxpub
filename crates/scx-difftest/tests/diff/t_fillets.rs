@@ -150,7 +150,12 @@ const KNOWN: [(&str, &str); 0] = [];
 /// capsule) meet the arc's figure; the rest (the split disc, the rims through a ball's
 /// poles, the cylinder meeting a ball, the narrow ball slice) carry no truth in this suite
 /// and are listed so the list names every call the law moves.
-const DIFFERS: [(&str, &str); 58] = [
+const DIFFERS: [(&str, &str); 59] = [
+    // 5e-6 past the rim, less than the resolution: scx keeps the rim, 7139.876979156 (closed form)
+    (
+        "5158-fillet-round-just-past-a-10mm-face#3",
+        "bug:pin-keep-edges-hair-past-rolls-past",
+    ),
     (
         "15505-chamfer-end-cap-between-two-faces-of-one-cylinder#3",
         "bug:equal-chamfer-distance-held-at-one-station",

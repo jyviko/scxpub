@@ -214,7 +214,7 @@
 5129-fillet-concave-edge-where-cylinder-meets-block#3 built truth pin=built -
 5157-chamfer-bottom-loop-of-box-with-rounded-corners#3 built truth pin=built -
 5158-fillet-adjacent-plate-edges-as-thick-as-plate#3 built truth pin=built -
-5158-fillet-round-just-past-a-10mm-face#3 built truth pin=built -
+5158-fillet-round-just-past-a-10mm-face#3 built truth pin=built - differs=1e-6
 5181-two-distance-chamfer-runs-past-tapered-sides#3 built truth pin=built -
 5236-fillet-cylinder-end-with-its-own-radius#3 built truth pin=built -
 5300-fillet-tube-rim-as-wide-as-its-wall#3 built truth pin=built -

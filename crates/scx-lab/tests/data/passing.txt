@@ -201,6 +201,7 @@ scx disc_rim_overflow rim_bite_one_chamfer_face
 scx disc_rim_overflow rim_bite_one_round_face
 scx disc_rim_overflow rim_bite_passes_over
 scx disc_rim_overflow rim_bite_passes_over_small
+scx disc_rim_overflow round_a_hair_past_the_wall
 scx disc_rim_overflow sliver_between_bites
 scx disc_rim_overflow sliver_between_bites_small
 scx disc_rim_overflow two_bites_chamfer
