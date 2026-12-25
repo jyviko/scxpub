@@ -295,7 +295,7 @@ fn edges_that_are_not_parallel_meet_in_a_sloping_ridge() {
     let f = frame([0.0, 0.0, -20.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
     let plan = [[0.0, 0.0], [WIDE, 0.0], [WIDE, 8.0], [0.0, 10.0]];
     let b = extrude_in(&f, polygon(&plan), Vec::new(), 0.0, 20.0);
-    let s = fmath::sqrt(1.04);
+    let s = 1.04_f64.sqrt();
     let mut wrong = Wrong::default();
     for d in [4.2, 4.9, 5.0, 5.5, 7.0] {
         let over = |x: f64| (d * (1.0 + s) - (10.0 - 0.2 * x)).max(0.0);
