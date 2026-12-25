@@ -161607,7 +161607,9 @@ as written, or at the net's own knots, for one span's. One test each, run on the
   moves a rail by 6.3e-7.
   Between 1.95 and 1.98 the march can still be certified and slow, 13 to 52 s.
 - A net's seam ball is proved only where the proof's box lies in the seam's range and both supports' own domains, and meets no knot of
-  full multiplicity, where the normal may jump (`whole`, review 1274L). Elsewhere the link has no seam ball and keeps the edge's planes.
+  full multiplicity, where the normal may jump (`whole`, review 1274L). A rational seam is declined
+  where one of its stored products is rounded: the jet reads its control points, and a coordinate they share moves along the stored curve
+  (review 1281L). Elsewhere the link has no seam ball and keeps the edge's planes.
 - Two seam balls no further apart than an intersection's tolerance give the centres no direction (a ball 2.6e-9 wider than a net's
   round of 2): the edge's planes stay (`net_ends`).
 - sampled: `FocalSampled` (as before) on the still ball, `TraceContraction` near the side's radius; no new site. retries: none. slow-downs: a pair of nets reads one face's bending
