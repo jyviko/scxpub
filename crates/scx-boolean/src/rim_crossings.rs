@@ -170,25 +170,28 @@ fn roots(c: &Circle, interval: Extent1d, wall: &Surface, at: f64, reach: f64) ->
     }
     let ts = [on(interval, mid - half)?, on(interval, mid + half)?];
     // The places handed back, after the lift and its rounding, against the enclosed crossings:
-    // the direction above turned by the half angle, in the circle's own axes.
+    // the direction above turned by the half angle, in the circle's own axes. In all three
+    // coordinates: far from the origin the rounding takes a place off the circle's plane too.
     let places = ts.map(|t| c.point(t));
     let (cos, sin) = (i(1.0) - i(2.0) * q, i(2.0) * s * (i(1.0) - q).sqrt());
     let towards = if turn == 0.0 { i(1.0) } else { i(-1.0) };
     let (ux, uy) = (towards * px / d, towards * py / d);
+    let between = |a: Point3, b: Point3| [i(b.x) - i(a.x), i(b.y) - i(a.y), i(b.z) - i(a.z)];
+    let axes = [(cx.x, cy.x), (cx.y, cy.y), (cx.z, cy.z)];
     for (p, side) in places.into_iter().zip([-1.0, 1.0]) {
-        let v = p - c.frame().origin();
         let turned = i(side * c.sense().sign()) * sin;
-        let off = [
-            dot(v, cx) - r * (ux * cos - uy * turned),
-            dot(v, cy) - r * (uy * cos + ux * turned),
-        ];
-        let off = norm3_upper([off[0].mag(), off[1].mag(), 0.0]) + slack;
+        let (a, b) = (r * (ux * cos - uy * turned), r * (uy * cos + ux * turned));
+        let mut off = [0.0; 3];
+        for ((off, v), (x, y)) in off.iter_mut().zip(between(c.frame().origin(), p)).zip(axes) {
+            *off = (v - (a * i(x) + b * i(y))).mag();
+        }
+        let off = norm3_upper(off) + slack;
         if off.is_nan() || off > PLACED * reach {
             return None;
         }
     }
-    let apart = places[1] - places[0];
-    (dot(apart, apart).sqrt().lo > reach).then_some(ts)
+    let [x, y, z] = between(places[0], places[1]);
+    ((x * x + y * y + z * z).sqrt().lo > reach).then_some(ts)
 }
 
 /// The unit normal of `s` at its point nearest `p`.
@@ -451,6 +454,26 @@ mod tests {
                 // and with the crossings sought a turn on
                 let turn = Extent1d::new(t, t + TAU).unwrap();
                 assert_eq!(roots(&c, turn, &wall, t, REACH), None, "{sense:?} {turns}");
+            }
+        }
+    }
+
+    /// A leaning circle 2^40 out along X, where neighbouring coordinates stand 2.4e-4 apart: the
+    /// crossings' 3.1e-5 in X rounds away, nearly all of it square to the circle's plane. In that
+    /// plane they are 6.3e-7 off, so only the third coordinate tells. The same circle at the
+    /// origin gives both.
+    #[test]
+    fn places_rounded_off_the_circles_plane_keep_the_touch() {
+        let z = Vec3::new((1.0_f64 - 0.02 * 0.02).sqrt(), 0.0, 0.02);
+        for sense in [Sense::Forward, Sense::Reversed] {
+            for (out, found) in [(0.0, true), (fmath::powi(2.0, 40), false)] {
+                let at = |y| Frame::from_axes(Point3::new(out, y, 0.0), Vec3::Y, z).unwrap();
+                let c = Circle::new(at(0.0), Length::from_mm(R), sense).unwrap();
+                let wall = Cylinder::new(at(R - WALL + DIP), Length::from_mm(WALL), Sense::Forward);
+                let wall = Surface::Cylinder(wall.unwrap());
+                let near = Extent1d::new(-1.0, 1.0).unwrap();
+                let ts = roots(&c, near, &wall, 0.0, REACH);
+                assert_eq!(ts.is_some(), found, "{sense:?} {out}: {ts:?}");
             }
         }
     }
