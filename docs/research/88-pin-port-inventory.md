@@ -161557,3 +161557,25 @@ as written, or at the net's own knots, for one span's. One test each, run on the
 - **Open (PF8500).** The round hole's end itself, and a plate raised past a round boss in
   `direct::move_faces`: 71607.3009 for 72000, silent. Offset Face refuses that one. A leaning round hole passed by
   Offset Face is refused (PF8428's reading).
+
+## PF8062 as built (12-25): blends of repin c31 (pin c72e97cac7 -> d917cbe37f)
+- **#38410 (and #37295): the space behind a carried-on edge's other face.** `scx_blend::carried_faces` now says, for each
+  face it carries on, the other face's normal (`CarriedFace::other`) and where that face, a plane, runs on smoothly into
+  one that turns back behind it (`other_turns`: a round of the wall's top edge). `CarriedFace::behind_other` gives the
+  space where a round of the edge adds nothing, starting deeper past such a round. The pin measures the turned face at
+  nine points an edge; here its start is bounded from below by the edge's hull and its depth from above by the face's
+  range, so no part of the turned face is in the space.
+  The construction itself is the application's: it must ask `behind_other` of what it added, and give that face up where the
+  two meet. The plain blend refuses the low step's foot round, `TooLarge`, as the pin's plain blend does.
+- **Open: the round over a tube with bores.** The construction leaves a pit over the tube (44.07919 added, which is what the
+  pin's test asks for; 44.11619 with the part and the fill joined). `behind_other` does not find it: nothing is behind the
+  wall. The plain blend's refusal of a bored boss is PF8695.
+- **#36206.** The radius a refusal names builds: half the width of a bar within 1e-10, and for a pentagon's rim. No code.
+- **#38517.** A pcurve is fitted on knots of its own, so two knots of its edge nearly together leave no span between them. No
+  code, one test.
+- **#38212.** The pin's test takes the envelope of the balls; the law round here has its circle in each cross section
+  (`LawRound::CrossSection`), and is held to that integral.
+- **#38048, #38259 (speed).** Nothing to port, by reading: no second blend is asked for square walls, and no volume is
+  measured to see whether a blend turned the part inside out.
+- **Open: #37900.** The round of a notch's edge, an arc, whose rail crosses the notch beside it partway is refused,
+  `Unrolled` with `Leaves`, for a circular section as for a curvature one. The pin builds it.

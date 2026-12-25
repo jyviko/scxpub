@@ -469,7 +469,11 @@ fn turns_back(
     };
     let base = (origin - Point3::ORIGIN).dot(normal);
     let mut turns: Option<[f64; 2]> = None;
-    for shared in wall.loops().flat_map(|l| l.uses()).map(|u| u.edge()) {
+    for shared in wall
+        .loops()
+        .flat_map(scx_brep::Loop::uses)
+        .map(scx_brep::Use::edge)
+    {
         if shared.id() == edge {
             continue;
         }

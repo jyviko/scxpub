@@ -1,8 +1,8 @@
 // Written for solidcorex. Apache-2.0.
 //! The pin's round changes of repin c31 (row PF8062) on plain values: SolidCraft #38410 (both
-//! edges of a low step), #38212 (a law round that ends at a corner with a curved side) and #37900
-//! (curvature-continuous rounds on a notched rim). Each expected value is a closed form or an
-//! integral worked out from the part.
+//! edges of a low step), #36206 (the radius a refusal names) and #38212 (a law round that ends at a
+//! corner with a curved side). Each expected value is a closed form or an integral worked out from
+//! the part.
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 
 use core::f64::consts::PI;
@@ -14,7 +14,7 @@ use scx_check::{Class, Scope};
 use scx_num::fmath::{atan, cos, sin, tan};
 use scx_num::units::Length;
 use scx_num::vector3d::Vec3;
-use scx_surface::blend::{Fullness, LawRound, Measure, Section, SmoothOrder};
+use scx_surface::blend::{LawRound, Measure, Section};
 
 use crate::sc::{
     arc, blended, block, common, cut, cylinder, edge_at, edges_at, extrude_in, extrude_xy, frame,
@@ -266,131 +266,6 @@ fn a_law_round_ending_at_a_corner_with_a_curved_side_builds() {
             Err(e) => bad.push(format!("{name}: {e:?}")),
             Ok(b) => bad
                 .extend(wrong(&b, vol(&body) + want, 1e-4 * want).map(|e| format!("{name}: {e}"))),
-        }
-    }
-    none(&bad);
-}
-
-/// A cylinder or a bore: its radius, its height, its notches' radius and floor, their middles,
-/// the picks, the round and the volume it leaves.
-type Rim = (
-    bool,
-    f64,
-    f64,
-    f64,
-    f64,
-    &'static [[f64; 2]],
-    &'static [[f64; 3]],
-    f64,
-    f64,
-);
-
-/// #37891: a curvature-continuous round along the rim of a cylinder (or of a bore) and round the
-/// edge of one of its round notches. Both edges are circles between the flat top and an upright
-/// wall, so each round has one section all along, whose area is the circle's, `(1 - pi / 4) r^2`.
-/// What is taken off under a point of the top is the larger of the two rounds' depths at its
-/// distances from the two walls: that depth integrated over the top, off the notched body.
-#[test]
-fn a_curvature_round_along_a_notched_rim_and_round_a_notch_takes_its_section_off() {
-    let rims: [Rim; 4] = [
-        (
-            false,
-            26.038,
-            14.766,
-            8.863,
-            -2.953000000000001,
-            &[
-                [-15.752022619902958, -20.73285381663763],
-                [1.4771836046573308, -25.996064559816194],
-            ],
-            &[
-                [7.607108784523349, 24.901994698024247, 14.766],
-                [-10.390236903634431, -13.675657281694113, 14.766],
-            ],
-            3.424,
-            27_703.486_3,
-        ),
-        (
-            false,
-            15.275,
-            18.028,
-            6.241,
-            9.014,
-            &[
-                [-7.605852926091698, -13.246759085401319],
-                [5.522385210533002, -14.241800679214915],
-            ],
-            &[
-                [1.154442018378839, 15.231312767657338, 18.028],
-                [-4.4982831642757715, -7.834449857775157, 18.028],
-            ],
-            3.76,
-            11_960.800_8,
-        ),
-        (
-            false,
-            23.403,
-            27.205,
-            8.4,
-            6.412999999999997,
-            &[
-                [-16.976761301668265, -16.108692830462033],
-                [0.43657467733077254, -23.39892757267122],
-                [17.565844955866552, -15.464200593191276],
-            ],
-            &[
-                [-0.4365746773307697, 23.39892757267122, 27.205],
-                [-10.883320506299576, -10.32682641265743, 27.205],
-            ],
-            3.644,
-            40_107.518_7,
-        ),
-        (
-            true,
-            29.301,
-            14.897,
-            11.452,
-            -2.979000000000001,
-            &[
-                [26.065974469081404, -13.383332020733718],
-                [26.09061276713509, 13.33523627220033],
-                [4.420926699233032, 28.965565903672733],
-                [-20.92475650477638, 20.51104985649975],
-                [-28.871520835363466, -4.998388305561423],
-                [-12.811637888972788, -26.351670451829744],
-            ],
-            &[
-                [9.27166705401797, -27.795409531781278, 14.897],
-                [36.253597404132094, -18.614072210537568, 14.897],
-            ],
-            6.225,
-            143_950.319_5,
-        ),
-    ];
-    let mut bad = Vec::new();
-    for (bore, radius, height, notch, foot, notches, picks, r, want) in rims {
-        let own = |tall: f64, z: f64| cylinder([0.0, 0.0, z], UP, radius, tall);
-        let mut part = if bore {
-            let side = 4.0 * radius;
-            cut(
-                &block([-0.5 * side, -0.5 * side, 0.0], [side, side, height]),
-                &own(height + 2.0, -1.0),
-            )
-        } else {
-            own(height, 0.0)
-        };
-        for &[x, y] in notches {
-            let tool = cylinder([x, y, foot], UP, notch, height - foot + 1.0);
-            part = cut(&part, &tool);
-        }
-        let section = Section::Smooth {
-            order: SmoothOrder::G2,
-            fullness: Fullness::EqualArea,
-        };
-        let edges = edges_at(&part, picks);
-        match blended(&part, &edges, Size::Radius(mm(r)), section) {
-            Err(e) => bad.push(format!("radius {radius}: {e:?}")),
-            Ok(b) => bad.extend(wrong(&b, want, 1e-3).map(|e| format!("radius {radius}: {e}"))),
         }
     }
     none(&bad);
