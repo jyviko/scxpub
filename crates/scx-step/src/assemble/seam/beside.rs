@@ -16,12 +16,14 @@ use std::collections::{BTreeMap, BTreeSet};
 use scx_brep::{EdgeId, VertexId};
 use scx_num::frame::Sense;
 use scx_num::interval::Ivl;
+use scx_nurbs::Approach;
 use scx_surface::{Surface, Torus};
 
-use super::outside::{Rim, same_sphere};
+use super::outside::same_sphere;
 use super::told::Told;
 use super::{Work, poles, reversed, revolution, slit};
 use crate::assemble::{Assembler, FaceIn, Result};
+use crate::skeleton::ShellRole;
 
 /// A face as the file has it, before the seam pass.
 pub(super) struct Seen {
@@ -46,8 +48,7 @@ pub(in crate::assemble) struct Neighbours {
     settled: BTreeSet<usize>,
     /// The walls whose two rims are proved right ([`Assembler::turn_band_rims`]).
     bands: Bands,
-    /// The faces whose side the file contradicts itself about ([`Assembler::told_from_afar`],
-    /// [`Rim::Open`]).
+    /// The faces whose side the file contradicts itself about ([`Assembler::told_from_afar`]).
     open: BTreeSet<usize>,
 }
 
@@ -90,15 +91,16 @@ impl Neighbours {
         self.faces.get(fi)
     }
 
+    /// Whether face `gi` runs edge `e`.
+    fn shared(&self, gi: usize, e: EdgeId) -> bool {
+        self.users
+            .get(&e)
+            .is_some_and(|u| u.iter().any(|&(k, _)| k == gi))
+    }
+
     /// Whether face `fi`, on a sphere, has its side settled: its loops are right.
     pub(in crate::assemble) fn settled(&self, fi: usize) -> bool {
         self.settled.contains(&fi)
-    }
-
-    /// Whether the file contradicts itself about which side of its rims face `fi` is, and nothing
-    /// tells.
-    pub(super) fn open(&self, fi: usize) -> bool {
-        self.open.contains(&fi)
     }
 
     /// Whether every edge of `rim` that bounds face `gi` is one of two rims of it proved right.
@@ -108,6 +110,17 @@ impl Neighbours {
         };
         let mut shared = g.loops.iter().flatten().filter(|(e, _)| rim.contains(e));
         shared.all(|(e, _)| right.contains(e))
+    }
+
+    /// Whether the file contradicts itself about which side of its rims face `fi` is, and nothing
+    /// tells.
+    pub(super) fn open(&self, fi: usize) -> bool {
+        self.open.contains(&fi)
+    }
+
+    /// The edges of the two rims of face `gi`, where it is a wall whose rims are proved right.
+    pub(super) fn band(&self, gi: usize) -> Option<&BTreeSet<EdgeId>> {
+        self.bands.get(&gi)
     }
 
     /// The other face at edge `e` of face `fi` and the way it runs it, where the two run it once
@@ -229,8 +242,9 @@ pub(super) fn one_surface(a: &Surface, b: &Surface, reach: f64) -> bool {
 
 impl Assembler<'_> {
     /// Reads what lies beside each face for the seam pass, where the body has a face on a
-    /// surface that may be closed all round. First each run of faces on one sphere is read as its
-    /// areas allow ([`Self::settle_sphere_runs`]). Then every rim a face beside it, or the face's own other rim, says
+    /// surface that may be closed all round. First a loop that joins the rims of its face is taken
+    /// apart ([`Self::part_joined_rims`]), and each run of faces on one sphere is read as its areas
+    /// allow ([`Self::settle_sphere_runs`]). Then every rim a face beside it, or the face's own other rim, says
     /// is written the wrong way round is turned: it then says what it should to the faces beside
     /// it, wherever they are in the order.
     ///
@@ -241,43 +255,36 @@ impl Assembler<'_> {
     /// way).
     ///
     /// `bands` are the walls [`Self::turn_band_rims`] found right.
-    pub(super) fn read_neighbours(&mut self, bands: Bands, work: &mut Work<'_>) {
+    pub(super) fn read_neighbours(&mut self, bands: Bands, work: &mut Work<'_>) -> Result<()> {
         if !self.may_ask() {
-            return;
+            return Ok(());
         }
         let reach = self.allowance();
+        let mut settled = self.part_joined_rims(work)?;
         self.neighbours = Neighbours::of(&self.faces, reach, bands);
-        let mut settled = self.settle_sphere_runs();
-        if !settled.is_empty() {
+        let runs = self.settle_sphere_runs();
+        if !runs.is_empty() {
             let bands = core::mem::take(&mut self.neighbours.bands);
             self.neighbours = Neighbours::of(&self.faces, reach, bands);
-            self.neighbours.settled.clone_from(&settled);
         }
-        // Whether a rim is turned is told by planes, cylinders, cones and walls between two rims, and
-        // only the one rim of a face on another surface is: no turn bears on another. Those the faces
-        // beside them do not tell are told by the next ones that do, as the file has them all.
+        settled.extend(runs);
+        self.neighbours.settled.clone_from(&settled);
+        // Whether a rim is turned is told by planes, cylinders and cones alone, and only rims on
+        // other surfaces are: no turn bears on another. Those the faces beside them do not tell
+        // are told by the next ones that do, as the file has them all.
         let Told {
             wrong: mut told,
             mut open,
-        } = self.told_from_afar(work);
+        } = self.told_from_afar(work)?;
         for fi in 0..self.faces.len() {
-            match self.rim_contradicted(fi) {
-                Some(Rim::Open) if !told.contains_key(&fi) => {
-                    open.insert(fi);
-                }
-                Some(Rim::Open) | None => {}
-                Some(rim) => {
-                    told.insert(fi, rim == Rim::Wrong);
-                    open.remove(&fi);
-                }
+            if let Some(wrong) = self.rim_contradicted(fi, work)? {
+                told.insert(fi, wrong);
+                open.remove(&fi);
             }
         }
         let mut turned = false;
         for (fi, wrong) in told {
-            if wrong {
-                self.turn_rim(fi);
-                turned = true;
-            }
+            turned |= wrong && self.turn_rim(fi);
             if matches!(
                 self.faces.get(fi).map(|f| &f.surface),
                 Some(Surface::Sphere(_))
@@ -291,6 +298,7 @@ impl Assembler<'_> {
         }
         self.neighbours.settled = settled;
         self.neighbours.open = open;
+        Ok(())
     }
 
     /// Whether a face of the body may ask the faces beside it for its side: one on a surface that
@@ -360,7 +368,7 @@ impl Assembler<'_> {
                 .map(|&(e, _)| e)
                 .collect();
             if self.turn_band_rim(fi, &lifted, &winding, work)?
-                || (!rims.is_disjoint(&asking)
+                || (f.loops.iter().flatten().any(|(e, _)| asking.contains(e))
                     && self.rims_face_each_other(fi, &lifted, &winding, work)?)
             {
                 bands.insert(fi, rims);
@@ -378,17 +386,28 @@ impl Assembler<'_> {
     ///
     /// - a face of its own kind ([`is_kin`]), where the whole run of them agrees with the faces
     ///   beside it ([`Neighbours::runs_of_kin`]); or
-    /// - a face whose own loops tell that they run the right way round ([`Self::runs_right`]).
+    /// - a face whose own loops tell that they run the right way round ([`Self::runs_right`]); or
+    /// - a face on another sphere or ring, where both runs of kin agree with the faces beside
+    ///   them. Such a face is a patch or the rest of its own surface as this one is: two balls
+    ///   joined are each a ball less the cap inside the other, one scooped out of the other is
+    ///   that cap. A loop that alone were wrong would run the edge the other way. The two must
+    ///   cross ([`Self::cross_soundly`]): one tangent along the edge may be this face's own sphere,
+    ///   written a hair off.
     ///
     /// The void shells the reader leaves out are gone before the assembly
     /// (`without_flat_voids`), so every face here counts, as the pin's faces of its shells do.
-    pub(super) fn patch_beside(&self, fi: usize, mine: &[(EdgeId, Sense)]) -> bool {
+    pub(super) fn patch_beside(
+        &self,
+        fi: usize,
+        mine: &[(EdgeId, Sense)],
+        work: &mut Work<'_>,
+    ) -> Result<bool> {
         let Some(own) = self.neighbours.face(fi) else {
-            return false;
+            return Ok(false);
         };
         let beside = self.neighbours.beside(fi, mine);
         if beside.values().any(|&against| !against) {
-            return false;
+            return Ok(false);
         }
         let kin = |gi: &usize| {
             self.neighbours
@@ -396,12 +415,118 @@ impl Assembler<'_> {
                 .is_some_and(|g| is_kin(own, g, self.allowance()))
         };
         if self.neighbours.agree.get(&fi) == Some(&true) && beside.keys().any(kin) {
-            return true;
+            return Ok(true);
         }
         let rim: BTreeSet<EdgeId> = mine.iter().map(|&(e, _)| e).collect();
-        beside
-            .keys()
-            .any(|&gi| self.runs_right(gi, &rim) == Some(true))
+        let agrees = |k: &usize| self.neighbours.agree.get(k) == Some(&true);
+        let other = |gi: &usize| {
+            agrees(&fi)
+                && agrees(gi)
+                && self
+                    .neighbours
+                    .face(*gi)
+                    .is_some_and(|g| match (&own.surface, &g.surface) {
+                        (Surface::Sphere(a), Surface::Sphere(b)) => {
+                            !same_sphere(a, b, self.allowance())
+                        }
+                        (Surface::Sphere(_), Surface::Torus(_))
+                        | (Surface::Torus(_), Surface::Sphere(_)) => true,
+                        (a @ Surface::Torus(_), b @ Surface::Torus(_)) => {
+                            !one_surface(a, b, self.allowance())
+                        }
+                        _ => false,
+                    })
+        };
+        for gi in beside.keys() {
+            if self.runs_right(*gi, &rim, work)? == Some(true)
+                || other(gi) && self.cross_soundly(fi, *gi, mine, work)
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    /// Whether faces `fi` and `gi`, each on a sphere or a torus, cross along an edge of `mine` they
+    /// share, read at its middle, as two faces of a body do. Where that cannot be read they are
+    /// taken not to.
+    ///
+    /// They do not where they are tangent within what the file may have meant so: an edge an
+    /// allowance off on a surface of radius `r` turns its normal by the allowance over `r`, and
+    /// each of the two may be as far off on its own.
+    ///
+    /// Nor do they where the shell is inside out there. Two balls that cross bound the two joined,
+    /// the lens in both, or one less the other. Face `fi` looking into its ball, `gi` out of its
+    /// own and the material all round the edge are the last with every face turned over, or the
+    /// lens with the wrong sense on `fi`.
+    fn cross_soundly(
+        &self,
+        fi: usize,
+        gi: usize,
+        mine: &[(EdgeId, Sense)],
+        work: &mut Work<'_>,
+    ) -> bool {
+        let Some([f, g]) = self
+            .neighbours
+            .face(fi)
+            .zip(self.neighbours.face(gi))
+            .map(<[_; 2]>::from)
+        else {
+            return false;
+        };
+        // Whether it looks out of its ball or ring, and how far its normal may be off.
+        let look = |face: &Seen| {
+            let (sense, r) = match &face.surface {
+                Surface::Sphere(s) => (s.sense(), s.radius()),
+                Surface::Torus(t) => (t.sense(), t.minor()),
+                _ => return None,
+            };
+            let out = (sense == Sense::Forward) == face.natural;
+            Some((out, self.allowance() / r.mm()))
+        };
+        let (Some((f_out, a)), Some((g_out, b)), Some(shell)) =
+            (look(f), look(g), self.shells.get(f.shell))
+        else {
+            return false;
+        };
+        let shared = mine
+            .iter()
+            .filter(|&&(e, _)| self.neighbours.shared(gi, e))
+            .find_map(|&(e, way)| {
+                let x = self.edge_in(e)?;
+                let t = x.interval.mid();
+                let p = x.curve.point(t);
+                let mut normal = |face: &Seen| {
+                    let at = face
+                        .surface
+                        .invert(p, None, None, work.budget, work.stop)
+                        .ok()?;
+                    let n = face
+                        .surface
+                        .normal(at.into_foot().at, [Approach::Above; 2])?
+                        .as_vec();
+                    Some(if face.natural { n } else { -n })
+                };
+                let across = normal(g)?.cross(normal(f)?);
+                let along = x.curve.tangent_dir(t, Approach::Above)?.as_vec();
+                // `f` lies left of the edge: the material is all round it where this is positive.
+                let hollow = across.dot(along);
+                Some((
+                    across.length(),
+                    if way == Sense::Forward {
+                        hollow
+                    } else {
+                        -hollow
+                    },
+                ))
+            });
+        let Some((sine, hollow)) = shared else {
+            return false;
+        };
+        // Round a void, or in a shell the file turns, the faces look into what they enclose.
+        let outer = (shell.role != ShellRole::Void) != shell.reversed;
+        let inside_out = f_out != outer && g_out == outer && (hollow > 0.0) == outer;
+        sine > a + b && !inside_out
     }
 
     /// The faces sharing an edge with `mine` of face `fi` that are its kin on one and the same

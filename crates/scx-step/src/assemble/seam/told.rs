@@ -24,11 +24,10 @@ use scx_num::frame::Sense;
 use scx_surface::Surface;
 
 use super::beside::{has_seam, one_surface};
-use super::outside::tells;
 use super::slit::Ring;
 use super::{Lifted, Work, co, poles};
 use crate::ShellRole;
-use crate::assemble::{Assembler, FaceIn, reversed};
+use crate::assemble::{Assembler, FaceIn, Result, reversed};
 
 /// The faces reached from one, each with whether its loops are right where the first's are.
 struct Reached {
@@ -82,7 +81,7 @@ impl Assembler<'_> {
     /// with whether they are the wrong way round: faces of one rim on a sphere, by
     /// [`Self::told_through`], and faces between two rims round a torus, by that or else by
     /// [`Self::told_by_turns`]. As the file has the faces: none is turned here.
-    pub(super) fn told_from_afar(&self, work: &mut Work<'_>) -> Told {
+    pub(super) fn told_from_afar(&self, work: &mut Work<'_>) -> Result<Told> {
         let bands: BTreeMap<usize, f64> = self
             .faces
             .iter()
@@ -108,7 +107,7 @@ impl Assembler<'_> {
             if !asked || seen.contains(&fi) || !(bands.contains_key(&fi) || self.capped(fi, f)) {
                 continue;
             }
-            let Some(reached) = self.told_through(fi) else {
+            let Some(reached) = self.told_through(fi, work)? else {
                 continue;
             };
             seen.extend(reached.faces.keys().copied());
@@ -137,7 +136,7 @@ impl Assembler<'_> {
                 }
             }
         }
-        Told { wrong, open }
+        Ok(Told { wrong, open })
     }
 
     /// The shells with an edge that two faces run the same way, so that one has its loops wrong.
@@ -219,14 +218,19 @@ impl Assembler<'_> {
 
     /// The faces reached from face `start` across edges that two faces of one shell share, no
     /// further than the first whose own loops prove right.
-    fn told_through(&self, start: usize) -> Option<Reached> {
+    ///
+    /// A face that can but confirm a rim ([`Self::may_turn`]) is such a one only where it runs the
+    /// edge against the face it is reached from: where the two disagree it does not tell which is
+    /// wrong, and the search goes on through it.
+    fn told_through(&self, start: usize, work: &mut Work<'_>) -> Result<Option<Reached>> {
         let mut faces = BTreeMap::from([(start, true)]);
         let mut said = [false; 2];
         let (mut contradicted, mut torn) = (false, false);
         let mut next = vec![start];
         while let Some(k) = next.pop() {
-            let same = *faces.get(&k)?;
-            let face = self.neighbours.face(k)?;
+            let (Some(&same), Some(face)) = (faces.get(&k), self.neighbours.face(k)) else {
+                return Ok(None);
+            };
             for &(e, way) in face.loops.iter().flatten() {
                 let Some((gi, theirs)) = self.neighbours.across(k, e) else {
                     continue;
@@ -235,13 +239,16 @@ impl Assembler<'_> {
                     continue;
                 };
                 contradicted |= theirs == way;
-                let same = same == (theirs != way);
+                let against = theirs != way;
+                let same = same == against;
                 if let Some(&before) = faces.get(&gi) {
                     torn |= before != same;
                     continue;
                 }
                 let edges = g.loops.iter().flatten().map(|&(e, _): &(_, Sense)| e);
-                if tells(&g.surface) && self.runs_right(gi, &edges.collect()) == Some(true) {
+                if (against || self.may_turn(g))
+                    && self.runs_right(gi, &edges.collect(), work)? == Some(true)
+                {
                     if same {
                         said[0] = true;
                     } else {
@@ -253,12 +260,12 @@ impl Assembler<'_> {
                 }
             }
         }
-        Some(Reached {
+        Ok(Some(Reached {
             faces,
             said,
             contradicted,
             torn,
-        })
+        }))
     }
 
     /// Whether the loops of the first of `faces` are right, all of them `bands` of one torus: the

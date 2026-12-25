@@ -22,9 +22,7 @@
 //!   ([`Waits::Seamless`]), and a `VERTEX_LOOP` no seam took waits ([`Waits::VertexLoop`]).
 
 use core::f64::consts::{FRAC_PI_2, PI};
-use scx_brep::{
-    Draft, EdgeGeom, EdgeId, EdgeShape, FaceRecord, OnSurface, ShellId, VertexId, VertexRecord,
-};
+use scx_brep::{Draft, EdgeGeom, EdgeId, EdgeShape, FaceRecord, ShellId, VertexId, VertexRecord};
 use scx_curve::arcs::Arcs;
 use scx_curve::{ChartKind, Circle, Curve, Curve2, Ellipse, Line, OnChart};
 use scx_num::budget::{Budget, Stop};
@@ -43,7 +41,7 @@ use scx_surface::{
 };
 use std::sync::Arc;
 
-use super::{Assembler, EdgeIn, Reach, Result, reversed};
+use super::{Assembler, EdgeIn, Result, reversed};
 use crate::import::{BuildError, Waits};
 use about::{
     Blocked, Meet, Meets, Perpendicular, Piece, meets, overlap, overlapping_pairs, padded, turns,
@@ -58,7 +56,9 @@ mod about;
 mod bands;
 mod beside;
 mod inside_out;
+mod joined;
 mod lunes;
+mod near;
 mod outside;
 mod round_slit;
 mod slit;
@@ -1409,7 +1409,7 @@ impl Assembler<'_> {
     pub(super) fn seams(&mut self, budget: &mut Budget, stop: &Stop) -> Result<()> {
         let mut work = Work { budget, stop };
         let bands = self.turn_band_rims(&mut work)?;
-        self.read_neighbours(bands, &mut work);
+        self.read_neighbours(bands, &mut work)?;
         // A face split into bands ([`Self::split_bands`]) adds faces after the last: each is
         // seamed in turn.
         let mut fi = 0;
@@ -1593,7 +1593,7 @@ impl Assembler<'_> {
                 // A sphere face that is the outside of its loops: seated so one of them winds
                 // round the new axis, it gets its seam to the lower pole as a cap does; or,
                 // where no seat has room for that, the sphere's own seam as its outer bound.
-                match self.sphere_outside(&surface, fi, &nat, &lifted) {
+                match self.sphere_outside(&surface, fi, &nat, &lifted, work)? {
                     Some(Outside::Seated(seated)) => {
                         if let Some(f) = self.faces.get_mut(fi) {
                             f.surface = seated;
@@ -1611,7 +1611,7 @@ impl Assembler<'_> {
                 }
                 // A face on a revolution closed at both poles that is the outside of its loops:
                 // the revolution's own seam is its outer bound.
-                if let Some(u) = self.revolved_outside(&surface, fi, &nat) {
+                if let Some(u) = self.revolved_outside(&surface, fi, &nat, work)? {
                     let Some(seam) = self.whole_meridian(&surface, &mut points, u)? else {
                         return wait(Waits::Seamless);
                     };
@@ -1619,8 +1619,7 @@ impl Assembler<'_> {
                 }
                 // A rim [`Self::read_neighbours`] could not turn for a slit beside it, now left
                 // out.
-                if self.rim_contradicted(fi) == Some(outside::Rim::Wrong) {
-                    self.turn_rim(fi);
+                if self.rim_contradicted(fi, work)? == Some(true) && self.turn_rim(fi) {
                     return self.seam_face(fi, work);
                 }
                 // A torus face that is the outside of its loops: the torus less what they
@@ -1828,7 +1827,7 @@ impl Assembler<'_> {
             .into_iter()
             .flat_map(|f| f.loops.iter().flatten().copied())
             .collect();
-        if !self.patch_beside(fi, &mine) {
+        if !self.neighbours.settled(fi) && !self.patch_beside(fi, &mine, work)? {
             return Ok(None);
         }
         // Two faces that meet on one torus are not both the rest of it: a ring in patches with
@@ -1875,50 +1874,12 @@ impl Assembler<'_> {
         nat: &[Vec<(EdgeId, Sense)>],
         work: &mut Work<'_>,
     ) -> Result<bool> {
-        let sides = [ShellId::from_raw(0); 2];
-        let near = self.near_proofs(surface, nat, work)?;
-        Ok(nat.iter().all(|l| {
-            self.draft
-                .exact_loops_proved(surface, core::slice::from_ref(l), &near, self.doc)
-                .is_ok_and(|written| {
-                    FaceRecord::new(surface.clone(), sides, written.records).is_bounded_region()
-                        == Some(false)
-                })
-        }))
-    }
-
-    /// The proofs that the edges of `loops` lie near `surface`, as the gap pass proves them
-    /// ([`Assembler::edge_gap`]), so that the exact writer places an edge whose form lies off
-    /// the surface past the allowance but within its proved gap (#25133: a ring cut flat whose
-    /// flat's edge is a spline 1.3e-4 mm off the torus, past the file's 1e-5 mm), as the face's
-    /// own records are written later. The gap pass proves them again for the face's records.
-    fn near_proofs(
-        &self,
-        surface: &Surface,
-        loops: &[Vec<(EdgeId, Sense)>],
-        work: &mut Work<'_>,
-    ) -> Result<Vec<OnSurface>> {
-        let zone = self.doc.resolution().zone().mm();
-        let mut near = Vec::new();
-        for &(e, _) in loops.iter().flatten() {
-            let Some(edge) = self.edges.by_id(e) else {
-                continue;
-            };
-            // perf: each edge's gap to the torus proved here and again by the gap pass,
-            // only for a torus face whose loops wind round neither way.
-            // The document's reach whatever the body's `ProvedTo`: these proofs are made
-            // before the gap pass measures the body's smallest feature.
-            let (_, proved) = Self::edge_gap(
-                Reach::document(zone),
-                edge.entity,
-                (edge.id, &edge.curve, edge.interval),
-                surface,
-                work.budget,
-                work.stop,
-            )?;
-            near.extend(proved);
+        for l in nat {
+            if self.region(surface, core::slice::from_ref(l), work)? != Some(false) {
+                return Ok(false);
+            }
         }
-        Ok(near)
+        Ok(true)
     }
 
     /// Whether face `gi`, on a plane, has its loops the right way round: written about the

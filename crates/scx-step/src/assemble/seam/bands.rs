@@ -390,7 +390,7 @@ impl Assembler<'_> {
     /// Whether `surface` may be closed in direction `across`: it has a period there, or its two
     /// ends are one point somewhere, as those of a revolved closed spline are, whose domain has
     /// no period.
-    fn closes_across(&self, surface: &Surface, across: usize) -> bool {
+    pub(super) fn closes_across(&self, surface: &Surface, across: usize) -> bool {
         let domain = surface.domain();
         let (along, over) = if across == 0 {
             (domain.v, domain.u)
@@ -456,7 +456,12 @@ impl Assembler<'_> {
     /// period `per` where the surface closes that way): each use's pcurve's extent over its
     /// interval, shifted into the loop's chain. On a periodic `across` the range is moved by
     /// whole periods to start in `[0, per)`, and a loop reaching a period or more has none.
-    fn across_range(&self, l: &Lifted, across: usize, per: Option<f64>) -> Option<[f64; 2]> {
+    pub(super) fn across_range(
+        &self,
+        l: &Lifted,
+        across: usize,
+        per: Option<f64>,
+    ) -> Option<[f64; 2]> {
         let tol = self.doc.resolution().zone().mm();
         let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
         for u in &l.uses {
