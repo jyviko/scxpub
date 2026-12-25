@@ -456,3 +456,38 @@ fn a_station_where_the_edge_stands_still_is_none() {
     let t = leg.station(above, 5e-6).unwrap();
     assert!((t - 0.9).abs() < 1e-12, "{t}");
 }
+
+/// Row `PF8464`: a net face folds up 45 degrees along `x = 0`. A centre held 1 over the flat part, its box
+/// clear of the fold, has its normal; one whose box reaches 0.03 past the fold does not: a centre
+/// there is `0.97 / sqrt 2` from the rising part, not 1.
+#[test]
+fn a_centre_s_box_past_a_crease_of_a_net_proves_no_distance() {
+    use super::Free;
+    use scx_num::interval::Ivl;
+    use scx_num::vector2d::Point2;
+    use scx_nurbs_surface::{Net, NurbsSurface};
+    let points = [(-1.0, 0.0), (0.0, 0.0), (1.0, 1.0)]
+        .iter()
+        .flat_map(|&(x, z)| [[x, 0.0, z], [x, 1.0, z]])
+        .collect();
+    let n = NurbsSurface::new(
+        KnotVector::new(1, vec![-1.0, -1.0, 0.0, 1.0, 1.0]).unwrap(),
+        KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+        Net::new(3, 2, points).unwrap(),
+        None,
+    )
+    .unwrap();
+    let surface = scx_surface::Surface::Nurbs(std::sync::Arc::new(n));
+    let found = |x: f64| {
+        let free = Free {
+            surface: surface.clone(),
+            sign: 1.0,
+            start: Point2::new(x, 0.5),
+            at: Point3::new(x, 0.5, 0.0),
+        };
+        let held = [Ivl::new(-0.05, 0.05), Ivl::from(0.0), Ivl::from(1.0)];
+        free.normal_from(v(0.0, 0.0, 1.0), held, 1.0, 1e-6)
+    };
+    assert!(found(-0.5).is_some());
+    assert!(found(-0.02).is_none());
+}

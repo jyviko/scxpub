@@ -1297,6 +1297,9 @@ mod tests {
                 assert_eq!(s.copy_span(ParamAxis::U, t, side), None, "{t}");
             }
         }
+        // 4096 copies are listed, one more is not
+        let met = |hi: f64| s.copies_met(ParamAxis::U, 0.25, hi);
+        assert_eq!((met(4095.25), met(4096.25)), (Some(0..=4095), None));
         let near = (1_u64 << 49) as f64;
         for m in [near, -near] {
             assert_eq!(lines(m + 0.25, m + 1.25), Some(vec![m + 0.5, m + 1.0]));

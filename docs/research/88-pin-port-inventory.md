@@ -161255,3 +161255,26 @@ pole and its two walls pass the pole within two zones, `1e-10` under the cube's 
   Full check clean. The file's tests of PF8387 and PF8388 (`Defect(Seeds)`) are asked since PR #401 (PF8299)
   and pass without this change or PF8331's.
 - sampled: none. retries: none. slow-downs: two distances an edge at a pinched touch; not measured.
+## PF8464 as built (2026-12-24): a box past a net's cut is read through every span it holds
+A copy of a net with a period has its knot lines rounded as written. `Patch::new` and `Patch::at` give one span's formula over whatever box they are asked, and the readers below took a box cut at a line
+as written, or at the net's own knots, for one span's. One test each, run on the code before the cure:
+- `sheet_reach.rs`, WRONG: a box of the covered net past its cut was cut at the net's own knots, which are none of its lines there. A piece of a square tube round a corner, up to 0.3 off
+  the floor, was proved within 1e-6 of it (one period on; refused on the net's own copy). Cut at the copies' lines now, and read through every span where a line rounds
+  (the mean value bound alone, the middle too). Every read of a box goes through the pieces it lies on themselves (`patch::Met`), never through the one at its middle: the middle of a box one
+  `f64` long rounds onto the line it ends on, and that box was read on the floor side of a wall it lies on (t2 1269V). Where the box meets a cut,
+  also where it only ends at one from below (the point there is the other end's, t2 1270J) or next to one, where the
+  reader's own rounding takes the point over it (t2 1272H), the bound pays what the net's two ends are
+  apart (`NurbsSurface::cut_gap`, up to 1e-8 of its size on a stated period), which no partial counts, and is refused where that has no bound. The box is read out to the parameters its own points are read at (`Met::as_read`), so a point
+  rounded past any line into a steeper span is held too, and the bound pays that travel (t2 1273N).
+- `Patch::new` had the same middle: it takes the piece below where the middle rounds onto the box's upper end.
+- scx-check `cross/ruling.rs` `cells`, WRONG in the same way: the cells of that box had height 0. `cells_on_copies`; each span is paid for.
+- scx-ssi `tangent/tracer.rs` `meets`, WRONG by a line's rounding: a plane through the surface's own point on a line was told not to meet it. Both sides of a line are read.
+- scx-blend `corner/quadric_ball.rs`, WRONG on the net's own copy too: a foot's Krawczyk box was read by the span at its middle, however far past a line it ran. A centre's box past a crease was
+  proved to stand 1 off a net it is `0.97 / sqrt 2` from. `Patch::jet_over_pieces` reads every span, and refuses a box over a line repeated as often as the degree, or over the cut, where the first
+  partials are not known continuous.
+- scx-ssi `general/loops.rs`: its pieces are cut at the copies' lines, so off by the rounding only. No wrong plan was built from it. What was false is the cover: the sliver between the exact
+  knot and the line as written was in neither piece's enclosure. Cured in `Patch` (`OnCopy::cell`): an end written on the piece's line reaches the knot. Each piece keeps one smooth formula, so no
+  proof is weakened. Left: a point whose parameter is within the rounding of a line may be in the piece beside its own, and an extent that ends inside that rounding is read by its last piece.
+- `enclose.rs` `jet1_over_unless` and the walk over the parts CANNOT fail so: the box is taken into the net's own copy, outward, before it is cut, and the knots there are exact. Left alone;
+  `a_box_taken_home_before_it_is_cut_holds_both_slopes` holds before and after.
+- sampled: none added. retries: none. splits: none. pin-shape: none. The pin was not run: no case of it is known.
