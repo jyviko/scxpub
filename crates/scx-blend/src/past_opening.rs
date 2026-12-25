@@ -51,7 +51,7 @@ use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::interval::Ivl;
 use scx_num::units::Length;
-use scx_num::vector2d::Point2;
+use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 use scx_planar::{Place, Region, Segment};
@@ -272,6 +272,50 @@ enum Support {
     },
 }
 
+impl Support {
+    /// The other side of the same surface.
+    fn turned_over(self) -> Self {
+        match self {
+            // the frame's directions exchanged: `x × y` turns round
+            Self::Behind {
+                origin,
+                x,
+                y,
+                half,
+                from,
+                to,
+            } => Self::Behind {
+                origin,
+                x: y,
+                y: x,
+                half,
+                from,
+                to,
+            },
+            Self::Turned {
+                axis_from,
+                rim_from,
+                rim_to,
+                axis_to,
+                axis,
+                inside,
+            } => Self::Turned {
+                axis_from,
+                rim_from,
+                rim_to,
+                axis_to,
+                axis,
+                inside: !inside,
+            },
+            Self::Net { by, front, block } => Self::Net {
+                by,
+                front: !front,
+                block,
+            },
+        }
+    }
+}
+
 /// A box over ranges of `frame`'s axes.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Block {
@@ -456,7 +500,8 @@ impl Meter {
 
 /// Whether the blend's refusal `e` is the one this route answers: the End's rail overflowing
 /// its side edge on the end face (the pin's `EndOverflowsSideEdge`), or, where scx reads the
-/// same End as a rail leaving its face there, that leave.
+/// same End as a rail leaving its face there, that leave, or as a rail that runs out of its
+/// reach at the vertex, that corner (the pin's `Unsupported`; #38102, a hole nicking the wall).
 pub(crate) fn answers(e: &InsertError) -> bool {
     match e {
         InsertError::Geom { cause, .. } => {
@@ -464,6 +509,9 @@ pub(crate) fn answers(e: &InsertError) -> bool {
         }
         InsertError::Unrolled { overflow, .. } => {
             matches!(**overflow, crate::plan::Overflow::Leaves { .. })
+        }
+        InsertError::Corner { kind, .. } => {
+            matches!(kind, crate::CornerKind::End(crate::plan::EndKind::RunsOut))
         }
         _ => false,
     }
@@ -870,13 +918,24 @@ fn plan_at(
                     let Some(sp) = support(body, h, mid, &corners, reach) else {
                         return Ok(None);
                     };
-                    lids.push(sp);
+                    // a ceiling (a blind cut's end, where the opening is let into one of the
+                    // round's faces) bounds the fill from above: its own material lies over it
+                    let ceiling = crate::cliff::outward_at(body, h, mid)
+                        .is_some_and(|out| out.dot(d) < -SQUARE);
+                    lids.push(if ceiling { sp.turned_over() } else { sp });
                     lid_faces.push(h);
                 }
             }
         }
-        // a step past the end along the edge, inside the opening
-        let beyond = end + onward * (0.25 * radius);
+        // a step past the end along the edge, inside the opening: where the edge's line leaves it
+        // again before that (a hole that only nicks the edge), half way across it. A floor the
+        // line does not run over (the ceiling of a hole let into one of the round's faces, seen
+        // from below) is not the opening the round ends in (#38102)
+        let Some(step) = step_inside(&profile, seen(&frame, end + onward), 0.25 * radius, near)
+        else {
+            continue;
+        };
+        let beyond = end + onward * step;
         let plan = PastOpening {
             frame,
             profile,
@@ -896,6 +955,55 @@ fn plan_at(
         found = Some(plan);
     }
     Ok(found)
+}
+
+/// How far from the profile frame's origin along the edge's line, seen in it as `along` a unit of
+/// length, a point is inside the opening of `profile`: `step`, or where that is past it half way
+/// to where the line next meets the outline, farther than `near` from the origin; `None` where
+/// the line does not run over it, or its outline has pieces other than lines and arcs.
+fn step_inside(profile: &Region, along: Point2, step: f64, near: f64) -> Option<f64> {
+    let at = |t: f64| Point2::new(along.x * t, along.y * t);
+    let place = |t: f64| profile.classify(at(t));
+    match place(step) {
+        Ok(Place::Outside) => {}
+        // the class the column is asked for next
+        _ => return Some(step),
+    }
+    let length = fmath::hypot(along.x, along.y);
+    if !(length.is_finite() && length > 0.0) {
+        return None;
+    }
+    let unit = Vec2::new(along.x / length, along.y / length);
+    let mut first: Option<f64> = None;
+    let loops = std::iter::once(profile.outer()).chain(profile.holes());
+    for piece in loops.flat_map(scx_planar::Loop::segments) {
+        let circle = |centre: Point2, radius: f64| {
+            let c = Vec2::new(centre.x, centre.y);
+            let (middle, off) = (unit.dot(c), unit.cross(c));
+            // half the chord the line cuts from the circle, squared
+            let half = ((radius - off) * (radius + off)).max(0.0).sqrt();
+            [Some(middle - half), Some(middle + half)].map(|t| t.filter(|_| half > 0.0))
+        };
+        let met = match *piece {
+            Segment::Line { start, end } => {
+                let (a, e) = (Vec2::new(start.x, start.y), end - start);
+                let across = unit.cross(e);
+                // a piece along the line is left at the next piece's end
+                let crosses = across.abs() > SQUARE * fmath::hypot(e.x, e.y);
+                [crosses.then(|| a.cross(e) / across), None]
+            }
+            Segment::Arc { centre, start, .. } => circle(centre, centre.distance(start)),
+            Segment::Circle { centre, radius, .. } => circle(centre, radius),
+            _ => return None,
+        };
+        for t in met.into_iter().flatten() {
+            if t > near && first.is_none_or(|f| t < f) && place(t / length) == Ok(Place::Boundary) {
+                first = Some(t);
+            }
+        }
+    }
+    let half = 0.5 * first? / length;
+    (place(half) == Ok(Place::Inside)).then_some(half)
 }
 
 /// The profile's box in its plane: each segment's ends, and an arc's whole circle.
@@ -2975,6 +3083,31 @@ mod tests {
             acc: Accuracy::new(Length::from_mm(mm)).unwrap(),
             basis: Basis::Measured,
         })
+    }
+
+    /// The pin's unit tests of `next_crossing` (#38102): the circle of radius 1 whose centre lies
+    /// 0.998 to the side of the line along x through the origin, where the line enters it, is left
+    /// a chord of `2 sqrt(1 - 0.998^2) = 0.126428` on, so a step past that is halved to the
+    /// chord's middle, whatever the length of the line's image; the other way the line meets
+    /// nothing. A step short of the chord's end stands.
+    #[test]
+    fn a_step_past_a_nick_ends_half_way_across_it() {
+        let chord = 2.0 * (1.0_f64 - 0.998 * 0.998).sqrt();
+        let centre = Point2::new(0.5 * chord, -0.998);
+        let side = Point2::new(0.5 * chord + 1.0, -0.998);
+        let circle = Segment::circle_seamed_at(centre, 1.0, side, Sense::Forward).unwrap();
+        let hole = Region::new(vec![circle], vec![], Resolution::DEFAULT).unwrap();
+        for unit in [1.0, 0.5] {
+            let along = Point2::new(unit, 0.0);
+            let got = step_inside(&hole, along, 0.75 / unit, 1e-6).unwrap();
+            assert!((got * unit - 0.5 * chord).abs() < 1e-12, "{got}");
+            assert_eq!(
+                step_inside(&hole, along, 0.1 / unit, 1e-6),
+                Some(0.1 / unit)
+            );
+        }
+        let away = Point2::new(-1.0, 0.0);
+        assert_eq!(step_inside(&hole, away, 0.75, 1e-6), None);
     }
 
     /// Row PF7104 (t2's review 1239M): a quarter of a circle of radius 1e-4, `p` on the circle
