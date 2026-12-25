@@ -163605,8 +163605,8 @@ base across the next side's edge, 0.5 from the corner, which is 2.8 degrees wide
   - the spans' ends were not read: an end kept as given stands half its two feet's distance off each;
   - a span peaks between two stations.
 - **Seen.** Two crossing cylinders, radii 5 and 8, axes square, meeting or 1.5 apart, from 0.3 rad to 400 ends in 0.8 to 1.5, tolerance 1e-3 and
-  1e-5: 1582 traces of 1600, each read at 201 points a span. Before, 654 stood off more than stated, by up to 1.37 times; now none, the nearest at 0.984 of it. The 18
-  that miss are the same ones before and after. The curves are the same.
+  1e-5: 1582 traces of 1600, each read at 201 points a span. Before, 654 stood off more than stated, by up to 1.37 times; now none, the nearest at 0.984 of it. 18
+  miss before and after (counted; only the first six were compared, and are the same). By reading, the curves are the same: no step or merge is decided otherwise.
 - **Now.** Each span's readings are kept with it and a merge replaces the two spans' by its own. The figure is `general::sampled::record` over each span's ends and
   stations, each side on its own: the largest reading and the sag its second differences give, the rule the march (PF3824) and the refit (PF7070) state by. Still a reading, not a
   bound: basis and debts are as before. It can pass the tolerance the stations are held to, by 1.07 on that table. The merge is made as before, only
