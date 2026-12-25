@@ -10823,6 +10823,17 @@ fn sections(
                         BooleanUnsupported::SectionBesidePole { faces },
                     ));
                 }
+                // Both ends at crossings a shared wall read as corners (row `PF8764`,
+                // [`wall_corner`]): the piece is the edge between those corners.
+                if ends == [None, None]
+                    && !closed
+                    && let [Some(i), Some(j)] = [t.min(), t.max()].map(|at| {
+                        wall_corner(points, near, of, curve.point(at), reach, read_touches)
+                    })
+                    && i != j
+                {
+                    continue;
+                }
                 // The piece's extent, its open ends brought back onto the faces (`back_on`).
                 let mut cut = [t.min(), t.max()];
                 // An open end at a crossing stage 2 read as a vertex's touch ends at that
@@ -11118,6 +11129,41 @@ fn corner_of(
                 .iter()
                 .any(|o| matches!(o, On::Vertex(v) if *v == vt.vertex))
                 .then(|| (i, q.at.distance(p)))
+        })
+    })
+}
+
+/// Row `PF8764`: the merged point of the corner the crossing at `p`, an open end of a section of
+/// the pair `of`, was read as by a wall the two operands share
+/// ([`crate::points::VertexTouch::corner`]). The section is one operand's copy of that wall
+/// against the wall that leaves it at the corner; the other operand's own two walls meet along
+/// the corner's edge, which lies on the first copy. So a piece of the section from one such corner
+/// to another is that edge once more, the gap of the two copies over the sine of the angle
+/// away from it, and is no section of its own.
+// perf: a distance per crossing read as a touch; nothing where stage 2 read none.
+fn wall_corner(
+    points: [&[Point]; 2],
+    near: &[usize],
+    of: &[Of<'_>; 2],
+    p: Point3,
+    reach: f64,
+    touches: &[VertexTouch],
+) -> Option<usize> {
+    touches.iter().find_map(|vt| {
+        let mine = of.iter().find(|o| o.side == vt.side)?;
+        let other = of.iter().find(|o| o.side != vt.side)?;
+        if vt.corner.is_none()
+            || !vt.faces.contains(&other.face.id())
+            || vt.at.distance(p) > reach
+            || !mine.face.uses().any(|u| u.record().edge == vt.edge)
+        {
+            return None;
+        }
+        let k = usize::from(vt.side == Side::B);
+        near.iter().copied().find(|&i| {
+            merged(points, i)
+                .and_then(|q| q.on.get(k))
+                .is_some_and(|on| on.contains(&On::Vertex(vt.vertex)))
         })
     })
 }

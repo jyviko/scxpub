@@ -54,7 +54,6 @@ mod cells;
 mod classify;
 mod contact;
 mod coplanar_circles;
-mod corner_crossing;
 mod crescent;
 pub mod curve_sweep;
 mod error;

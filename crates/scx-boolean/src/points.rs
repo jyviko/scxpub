@@ -49,7 +49,7 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_ssi::analytic::Intersection;
 use scx_surface::{Closed, Surface};
 
-use crate::contact::{Contact, Member, On, Touched, pair_accuracy};
+use crate::contact::{Contact, Member, On, Span, Touched, pair_accuracy};
 use scx_num::budget::{Budget, Stop};
 
 use crate::error::{BooleanError, BooleanRefusal};
@@ -539,6 +539,10 @@ pub(crate) struct VertexTouch {
     /// "inside the coincidence" ruling); `true` where a sliver thinner than the resolution
     /// but past those accuracies may be cut, which is recorded and warned.
     pub(crate) removes: bool,
+    /// Where the crossing was read by a wall the two operands share ([`beside_one_wall`]): the
+    /// side whose own copy of that wall meets the wall crossing it at the corner itself. The
+    /// other side's copy meets it at the crossing.
+    pub(crate) corner: Option<Side>,
 }
 
 /// The sliver the crossings read as one end's touch cut off an edge ([`end_cuts`]).
@@ -670,6 +674,7 @@ pub(crate) fn face_touch_of_vertex(
     touched: &Touched,
     given: &Given,
     contacts: &[Contact],
+    spans: &[Span],
     held_vertices: &BTreeSet<(Side, VertexId)>,
     c: &Contact,
     budget: &mut Budget,
@@ -723,7 +728,12 @@ pub(crate) fn face_touch_of_vertex(
             {
                 continue;
             }
-            if let Some((e, te)) = rim
+            let at = PieceTo { side, g, tg, v, tv };
+            let corner =
+                beside_one_wall(ops, touched, contacts, spans, c, at, &faces, budget, stop)?;
+            let one_wall = corner.is_some();
+            if !one_wall
+                && let Some((e, te)) = rim
                 && !within_edge_crossing(ops, (gc, tg, tv), (other, e, te), c.reach)
             {
                 continue;
@@ -731,15 +741,8 @@ pub(crate) fn face_touch_of_vertex(
             // read as one touch of every face, whose sliver is recorded where any of them
             // may lose one
             if let Some((e, te)) = rim
-                && let Some(removes) = one_corner(
-                    ops,
-                    contacts,
-                    PieceTo { side, g, tg, v, tv },
-                    (e, te),
-                    c.reach,
-                    budget,
-                    stop,
-                )?
+                && let Some(removes) =
+                    one_corner(ops, contacts, at, (e, te), c.reach, budget, stop)?
             {
                 return Ok(Some(VertexTouch {
                     side,
@@ -750,12 +753,13 @@ pub(crate) fn face_touch_of_vertex(
                     faces,
                     at: member(c, side).point,
                     removes,
+                    corner,
                 }));
             }
             let mut removes = false;
             for &f in &faces {
-                let at = PieceTo { side, g, tg, v, tv };
-                let Some(cut) = piece_touches_face(ops, touched, contacts, c, at, f, budget, stop)?
+                let Some(cut) =
+                    piece_touches_face(ops, touched, contacts, c, at, one_wall, f, budget, stop)?
                 else {
                     continue 'ends;
                 };
@@ -775,6 +779,7 @@ pub(crate) fn face_touch_of_vertex(
                 faces,
                 at: member(c, side).point,
                 removes,
+                corner,
             }));
         }
     }
@@ -907,6 +912,142 @@ struct PieceTo {
     tv: f64,
 }
 
+/// Whether the crossing `c` of the edge `g` with `faces` of the other side can only be `g`'s
+/// end `v`, by a wall the two operands share there (rows `PF7886` and `PF8764`, the pin's
+/// `crossing_at_shared_corner`, #36782, read on faces instead of on pairs of coincident line
+/// edges). `v` is held on a vertex or an edge of the other side that bounds every one of
+/// `faces`, and either
+///
+/// - a face of `g` is one at `v` with a face of the other side that the held entity bounds and
+///   that is none of `faces`: that face meets each of `faces` at the corner; or
+/// - another face of `g`'s side at `v` is one there with one of `faces`, an edge of it lying on
+///   all of them: `g` meets that face at `v`.
+///
+/// A face is one with another at `v` where one of its edges that ends at `v` lies on the other from
+/// there, at least as far as the crossing, and each of them does or ends within the coincidence
+/// of the plane that touches the other at the corner (two walls one above the other lie in one
+/// plane and share a rim alone). One edge does not show it: the corner's own edge lies on every wall round the corner. `g` then leaves `faces` at the corner. The crossing was
+/// computed off it only because the two copies of the one wall stand a gap `d` within the
+/// coincidence apart: it lies `d / sin(angle)` along `g`, past any bound on the solve's own error for
+/// a shallow angle (`5.1e-5` for `8e-6` at 9 degrees). Kept, it cuts the wall's edge of one
+/// operand and not its twin in the other. Without such a wall the crossing stays: two walls that
+/// leave a corner at a shallow angle and cross beyond it are one up to the crossing and two past
+/// it. The caller still proves the piece within the coincidence of `faces` all along. The answer
+/// is the side whose own two walls meet at the corner ([`VertexTouch::corner`]).
+///
+/// The pin keeps the crossing where the two bodies' caps are flush, as its merge refuses some of
+/// those without it; here the caps make no difference.
+// perf: per crossing with an end held, a scan of the contacts; where the held entity bounds the
+// faces, a scan of the spans per edge at the corner.
+#[expect(clippy::too_many_arguments, reason = "the stage's read-only context")]
+fn beside_one_wall(
+    ops: Operands<'_>,
+    touched: &Touched,
+    contacts: &[Contact],
+    spans: &[Span],
+    c: &Contact,
+    PieceTo { side, g, v, .. }: PieceTo,
+    faces: &[FaceId],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<Side>, BooleanError> {
+    let other = side.other();
+    if c.tangent {
+        return Ok(None);
+    }
+    let bounds = |f: FaceId, on: On| {
+        touched.parts(other, f).is_some_and(|p| match on {
+            On::Face { .. } => false,
+            On::Edge { edge, .. } => p.edges.contains(&edge),
+            On::Vertex(u) => p.vertices.contains(&u),
+        })
+    };
+    let corners: Vec<On> = contacts
+        .iter()
+        .filter(|k| member(k, side).on == On::Vertex(v))
+        .map(|k| member(k, other).on)
+        .filter(|&on| faces.iter().all(|&f| bounds(f, on)))
+        .collect();
+    if corners.is_empty() {
+        return Ok(None);
+    }
+    let Some(vx) = ops.of(side).vertex(v) else {
+        return Ok(None);
+    };
+    let piece = member(c, side).point.distance(vx.point());
+    // Whether the edge `h` from `v` lies on `f` from there as far as the crossing. A span is cut
+    // to the face's box, so it may start past `v` by what the corner's gap runs along the face.
+    let lies = |h: scx_brep::Edge<'_>, f: FaceId| {
+        let EdgeShape::Curve { curve, .. } = h.shape() else {
+            return false;
+        };
+        spans
+            .iter()
+            .filter(|s| s.side == side && s.edge == h.id() && s.face == f)
+            .any(|s| {
+                let [p, q] = [s.t.min(), s.t.max()].map(|t| curve.point(t).distance(vx.point()));
+                p.min(q) <= c.reach && p.max(q) >= piece
+            })
+    };
+    let mut one = |f: FaceId, with: FaceId| -> Result<bool, BooleanError> {
+        let Some(on) = ops.of(other).face(with) else {
+            return Ok(false);
+        };
+        let mut lying = false;
+        for h in vx.edges().filter(|h| h.fins().any(|x| x.face == f)) {
+            if lies(h, with) {
+                lying = true;
+                continue;
+            }
+            // The plane that touches the other face at the corner: the face itself, a net above
+            // all, need not go on past its rim.
+            let (uv, foot, _) = surface_foot(on, other, vx.point(), budget, stop)?;
+            let from = [scx_nurbs::Approach::Below; 2];
+            let Some(n) = on.surface().normal(uv, from) else {
+                return Ok(false);
+            };
+            let off = |w: scx_brep::Vertex<'_>| (w.point() - foot).dot(*n).abs();
+            if !(off(h.start()) <= c.reach && off(h.end()) <= c.reach) {
+                return Ok(false);
+            }
+        }
+        Ok(lying)
+    };
+    let at_v: BTreeSet<FaceId> = vx.edges().flat_map(|h| h.fins().map(|x| x.face)).collect();
+    let of_g = |f: FaceId| {
+        ops.of(side)
+            .edge(g)
+            .is_some_and(|e| e.fins().any(|x| x.face == f))
+    };
+    let theirs: BTreeSet<FaceId> = spans
+        .iter()
+        .filter(|s| s.side == side && s.edge == g && !faces.contains(&s.face))
+        .map(|s| s.face)
+        .filter(|&f| corners.iter().any(|&on| bounds(f, on)))
+        .collect();
+    for &w in at_v.iter().filter(|&&w| of_g(w)) {
+        for &h in &theirs {
+            if one(w, h)? {
+                return Ok(Some(other));
+            }
+        }
+    }
+    for &h in at_v.iter().filter(|&&h| !of_g(h)) {
+        let on_all = vx
+            .edges()
+            .any(|x| x.fins().any(|fin| fin.face == h) && faces.iter().all(|&f| lies(x, f)));
+        if !on_all {
+            continue;
+        }
+        for &f in faces {
+            if one(h, f)? {
+                return Ok(Some(side));
+            }
+        }
+    }
+    Ok(None)
+}
+
 /// [`face_touch_of_vertex`]'s reading of one end `v` of the crossing's edge against one face
 /// `f` of the other side: whether the piece may stand off the face past what the operands
 /// cannot tell apart ([`VertexTouch::removes`]); `None` where it is no touch of the face.
@@ -917,6 +1058,7 @@ fn piece_touches_face(
     contacts: &[Contact],
     c: &Contact,
     PieceTo { side, g, tg, v, tv }: PieceTo,
+    one_wall: bool,
     f: FaceId,
     budget: &mut Budget,
     stop: &Stop,
@@ -956,7 +1098,7 @@ fn piece_touches_face(
         return Ok(None);
     };
     let (uv, _, _) = surface_foot(face, other, member(c, side).point, budget, stop)?;
-    if !within_crossing_uncertainty(gc, tg, face, uv, length, approx) {
+    if !one_wall && !within_crossing_uncertainty(gc, tg, face, uv, length, approx) {
         return Ok(None);
     }
     // The vertex's own gap to the surface, measured: the distance to a found
@@ -970,7 +1112,7 @@ fn piece_touches_face(
         return Ok(None);
     };
     let gap_v = surface_foot(face, other, at_v, budget, stop)?.2;
-    if gap_v.is_nan() || gap_v * 4.0 * (1.0 + 4.0 * f64::EPSILON) > approx {
+    if !one_wall && (gap_v.is_nan() || gap_v * 4.0 * (1.0 + 4.0 * f64::EPSILON) > approx) {
         return Ok(None);
     }
     let near = |p: Point3, budget: &mut Budget| -> Result<f64, BooleanError> {
@@ -2885,9 +3027,19 @@ mod rim_touch_tests {
             tv: 0.0,
         };
         let on_faces = faces.iter().all(|&f| {
-            piece_touches_face(ops, &touched, &contacts, c, piece, f, &mut budget, &stop)
-                .unwrap()
-                .is_some()
+            piece_touches_face(
+                ops,
+                &touched,
+                &contacts,
+                c,
+                piece,
+                false,
+                f,
+                &mut budget,
+                &stop,
+            )
+            .unwrap()
+            .is_some()
         });
         let near = piece_near_edge(
             ops,
@@ -2905,6 +3057,7 @@ mod rim_touch_tests {
             &touched,
             &crate::given::Given::NONE,
             &contacts,
+            &[],
             &held,
             c,
             &mut budget,
@@ -3052,6 +3205,7 @@ mod rim_touch_tests {
             &Touched::of(ops, &pairs),
             &crate::given::Given::NONE,
             &contacts,
+            &[],
             &BTreeSet::from([(Side::A, ends[0]), (Side::B, ends[1])]),
             &contacts[0],
             &mut budget,

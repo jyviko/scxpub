@@ -21,13 +21,13 @@
 //! the result's own material, thinner than the resolution: gone, the walls (as before) and
 //! the caps with them, recorded as the walls' film.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use scx_brep::{EdgeId, FaceId};
 
 use crate::classify::{Class, Classes};
 use crate::faceface::FaceFace;
-use crate::geom::Side;
+use crate::geom::{Operands, Side};
 use crate::imprint::Imprint;
 
 /// An opposite coincident pair whose outlines part across a cap ([`capped`]).
@@ -177,6 +177,71 @@ pub(crate) fn parted_copies(m: &Imprint, cls: &Classes, ff: &FaceFace, zone: f64
             past,
             area,
         });
+    }
+    out
+}
+
+/// Each coincident wall of which `b`'s copy stands in the common part (row `PF8764`): `b`'s piece,
+/// `a`'s, and `a`'s face. The wall ends at a corner where another wall of `b` leaves it at a
+/// shallow angle ([`crate::points::VertexTouch::corner`]), and in the common part the two meet
+/// there: `b`'s copy meets the other wall at the corner's edge, where `a`'s, a gap within the
+/// coincidence off it, crosses it that gap over the sine of the angle away (`5.1e-5` for `8e-6` at 9
+/// degrees), past what the edge records. Where another corner of the wall is `a`'s, `a`'s copy
+/// stands, as for any coincident pair. In a difference or a union the shared wall and the wall
+/// leaving it do not both bound the result there. The two copies' pieces are those with the same
+/// edges.
+// perf: nothing where no touch was read by a shared wall; else the coincident pairs per touch.
+pub(crate) fn corner_copies(
+    ops: Operands<'_>,
+    m: &Imprint,
+    ff: &FaceFace,
+) -> Vec<(FaceId, FaceId, FaceId)> {
+    let mut stands: BTreeMap<[FaceId; 2], BTreeSet<Side>> = BTreeMap::new();
+    for t in &ff.vertex_touches {
+        let Some(corner) = t.corner else {
+            continue;
+        };
+        let own: Vec<FaceId> = ops
+            .of(t.side)
+            .edge(t.edge)
+            .map_or_default(|e| e.fins().map(|x| x.face).collect());
+        // the faces of the side that is `corner` which the crossing lies on, and the other's
+        let (leaving, crossed) = if corner == t.side {
+            (&own, &t.faces)
+        } else {
+            (&t.faces, &own)
+        };
+        for c in &ff.coincident {
+            let [fa, fb] = c.faces;
+            let (mine, theirs) = if corner == Side::A {
+                (fa, fb)
+            } else {
+                (fb, fa)
+            };
+            if crossed.contains(&theirs) && !leaving.contains(&mine) {
+                stands.entry(c.faces).or_default().insert(corner);
+            }
+        }
+    }
+    let edges = |f: FaceId| -> BTreeSet<EdgeId> {
+        m.draft
+            .face(f)
+            .map_or_default(|x| x.uses().map(|u| u.record().edge).collect())
+    };
+    let mut out = Vec::new();
+    for ([fa, fb], sides) in stands {
+        if sides.contains(&Side::A) {
+            continue;
+        }
+        let of = |side: Side, f: FaceId| m.pieces.get(&(side, f)).into_iter().flatten().copied();
+        for pa in of(Side::A, fa) {
+            let bounds = edges(pa);
+            out.extend(
+                of(Side::B, fb)
+                    .find(|&pb| edges(pb) == bounds)
+                    .map(|pb| (pb, pa, fa)),
+            );
+        }
     }
     out
 }

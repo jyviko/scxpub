@@ -161557,3 +161557,28 @@ as written, or at the net's own knots, for one span's. One test each, run on the
 - **Open (PF8500).** The round hole's end itself, and a plate raised past a round boss in
   `direct::move_faces`: 71607.3009 for 72000, silent. Offset Face refuses that one. A leaning round hole passed by
   Offset Face is refused (PF8428's reading).
+
+## PF8764 as built (2026-12-25): a wall the two bodies share decides a crossing beside its corner, at any heights
+
+Second landing of PF7886; its module `corner_crossing` is gone, one rule in its place.
+- **The case.** A wedge along a plate's slanted wall, `8e-6` lower. Its top leaves the corner they share at 9 degrees and crosses the
+  plate's wall `5.1e-5` along. The plate's wall was cut there and the wedge's own long wall, which is the same place, was not: `Defect(Piece)` with
+  flush caps, `Defect(Trace)`, `Defect(Build)` or `NonManifold` at other overlapping heights. A wedge standing on the plate built (PF7886).
+- **Stage 2** (`points::beside_one_wall`, read by `face_touch_of_vertex`). The pin's proof, on faces instead of pairs of
+  coincident line edges: where a face of one body is one at the corner with a face of the other, the wall that leaves it there meets
+  both at the corner alone. The crossing is that vertex's touch, however far along, where the piece up to it is proved within reach. The
+  touch is recorded and warned as every other one is (PF3279).
+- **Stage 4** (`faceface::wall_corner`). The section of the one copy of the shared wall with the wall that leaves it runs beside the
+  corner's edge from one such crossing to the next. It is that edge once more and is left out.
+- **Build** (`caps::corner_copies`). In the common part the shared wall and the wall that leaves it meet at the corner's edge. The copy
+  whose own body has that corner stands: the other crosses its neighbour the same `5.1e-5` off the edge, past what the edge records. If each copy has
+  such a corner, `a`'s stands as before.
+- **Flush caps** make no difference here. The pin keeps the crossing there (`flush_faces`), as its merge refuses some of those without it.
+- **Pin.** Its kernel call refuses most of these at overlapping heights and gaps of `3.5e-6` to `1.01e-5` (flush, through, out of the top: all six
+  operations from `8e-6` on); SolidCraft 0.68 builds the flush case.
+- **Open.** (1) A gap a hair past the resolution whose walls, measured square, are still within it (`1.01e-5` at 9 degrees): the walls are
+  one and the corners are not; most operations are refused, by the pin as well. (2) A wedge taller than the plate against the middle of a longer wall:
+  its upright edge crosses the plate's rim, there is no vertex at the crossing; refused, by the pin as well. (3) A wedge in a slot's
+  corner whose slanted side crosses the plate's edge 2e-5 to 5e-5 from it, no shared wall between the two: `Defect(Build)` or
+  `NonManifold` as before; the pin builds it with the plate first.
+- `ProtoTopologyManager::crossing_at_shared_corner -> scx_boolean::points::beside_one_wall (whole)`; `flush_faces -> not needed`.
