@@ -21,7 +21,7 @@ use crate::exchange::{DataSection, Instance};
 #[derive(Clone, Default)]
 pub struct Sections {
     list: Vec<DataSection>,
-    /// Every id's first definition, in id order; never filled for fewer than two sections.
+    /// Every id's first definition, in id order; empty or not filled for fewer than two sections.
     index: OnceLock<Vec<Place>>,
 }
 

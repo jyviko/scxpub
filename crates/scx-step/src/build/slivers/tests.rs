@@ -205,7 +205,8 @@ fn the_faces_answer_as_the_walk_over_their_copies() {
                 continue;
             };
             let twice = |e: u64| uses.get(&e) == Some(&2);
-            let Some((l, found)) = faces.only_loop(face) else {
+            let only = faces.only_loop(face);
+            if only.is_none_or(|(l, _)| faces.loops[l].bounds > 1) {
                 // A loop another bound shares: no two of its edges part two faces from this one,
                 // and its edges alone are another face's whole loop.
                 shared += 1;
@@ -220,11 +221,18 @@ fn the_faces_answer_as_the_walk_over_their_copies() {
                         .enumerate()
                         .any(|(g, (_, o))| g != k && o.contains(es))
                 );
+            }
+            let Some((l, found)) = only else {
+                // Bounds more than two: a use of each at every one.
+                assert!(es.iter().all(|(e, _)| uses[e] > 2));
                 continue;
             };
             assert_eq!(found, es.as_slice());
             for &(e, _) in es {
-                assert_eq!(faces.twice(e).is_some(), twice(e));
+                assert_eq!(faces.used_twice(e), twice(e));
+                // Where one loop is both bounds, no face is across.
+                let parted = twice(e) && faces.loops[l].bounds == 1;
+                assert_eq!(faces.twice(e).is_some(), parted);
                 let Some(other) = faces.across(e, l) else {
                     continue;
                 };

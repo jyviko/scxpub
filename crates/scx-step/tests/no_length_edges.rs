@@ -709,6 +709,56 @@ fn an_edge_on_a_second_vertex_at_the_corner_is_left_out() {
     }
 }
 
+/// Two faces of no size may share one loop, and one may be listed twice: the loop's edges are used
+/// twice in all, by nothing else, so both go and the block is the block. A third use of the loop
+/// is one too many for a solid, and the body is refused by an edge of it.
+#[test]
+fn faces_of_no_size_on_one_loop_go_together() {
+    for (faces_of_loop, times) in [(2, 1), (1, 2), (3, 1), (1, 3)] {
+        let what = format!("{faces_of_loop} faces, each listed {times} times");
+        let mut w = W::default();
+        let vertices: Vec<u64> = (0..8).map(|i| w.vertex(corner(i))).collect();
+        let still = [X, Z].map(|along| {
+            let line = w.line(corner(0), along);
+            w.edge(vertices[0], vertices[0], line)
+        });
+        let plane = w.placed("PLANE", corner(0), Z, X, "");
+        let bound = w.bound(&still.map(|e| (e, true)));
+        let dots: Vec<u64> = (0..faces_of_loop)
+            .map(|_| w.add(format!("ADVANCED_FACE('',(#{bound}),#{plane},.T.)")))
+            .collect();
+        let mut faces = block_faces(&mut w, &vertices, |_, _| Vec::new());
+        let listed = dots.repeat(times);
+        faces.extend(&listed);
+        let b = built(&solid(w, &faces));
+        if listed.len() > 2 {
+            let e = b.expect_err(&what);
+            assert!(
+                matches!(e, BuildError::Degenerate { edge } if still.contains(&edge)),
+                "{what}: {e:?}"
+            );
+            continue;
+        }
+        let b = b.unwrap_or_else(|e| panic!("{what}: {e}"));
+        assert_eq!(counts(&b), (6, 12, 8), "{what}: {:?}", b.notes);
+        assert!(b.findings.list.is_empty(), "{:?}", b.findings.list);
+        let noted: Vec<Note> = (listed.iter())
+            .map(|&face| Note::SliverDropped { face, pairs: 0 })
+            .collect();
+        assert_eq!(b.notes, noted, "{what}");
+        let v = volume(
+            &b.body,
+            RelAccuracy::new(1e-10).unwrap(),
+            &mut Scratch::default(),
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap()
+        .value;
+        assert!((v - 6000.0).abs() <= 1e-6, "{what}: {v}");
+    }
+}
+
 /// The counts of the faces, the edges and the vertices of `b`.
 fn counts(b: &Built) -> (usize, usize, usize) {
     let b = &b.body;

@@ -444,8 +444,7 @@ impl<'a> InIdOrder<'a> {
             .chain(merged.into_iter().flatten().copied())
     }
 
-    /// The instance `#id`, the one [`Exchange::get`] finds. That one asks each DATA section in
-    /// turn, and a file may have as many of them as instances; this one halves the one list.
+    /// The instance `#id`, the one [`Exchange::get`] finds, by one search.
     #[must_use]
     pub fn get(&self, id: u64) -> Option<&'a Instance> {
         self.search(|x| x.cmp(&id))

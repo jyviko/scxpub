@@ -215,14 +215,15 @@ impl FileFaces {
     }
 
     /// The one loop of `face`, by its place, and its uses. `None` where it has another bound, or
-    /// where the loop bounds another face too (or this one again): its edges are then used by
-    /// each, and no face of it is a sliver or a lens.
+    /// where the loop is a bound more than twice: each of its edges is then used more than
+    /// twice, and no face of it is a sliver or a lens. One that is a bound twice may be a dot's
+    /// ([`Reading::sliver`]); no two of its edges part two other faces.
     fn only_loop(&self, face: &FileFace) -> Option<(usize, &[Use])> {
         let &[l] = face.loops.as_slice() else {
             return None;
         };
         let lp = self.loops.get(l)?;
-        (!face.points && lp.bounds == 1).then_some((l, lp.uses.as_slice()))
+        (!face.points && lp.bounds <= 2).then_some((l, lp.uses.as_slice()))
     }
 
     /// The loops that use `edge`, each as often as it does.
@@ -233,6 +234,13 @@ impl FileFaces {
             .skip(from)
             .take_while(move |&&(e, _)| e == edge)
             .map(|&(_, l)| l)
+    }
+
+    /// Whether the faces of the body, as it lists them, use `edge` twice in all.
+    fn used_twice(&self, edge: u64) -> bool {
+        let bounds = |l: usize| self.loops.get(l).map_or(0, |l| l.bounds);
+        // Each loop here is a bound: three of them settle it.
+        self.loops_of(edge).take(3).map(bounds).sum::<usize>() == 2
     }
 
     /// The loops of the two uses of `edge`; `None` where the faces of the body use it once or
@@ -342,7 +350,8 @@ impl Reading<'_> {
     ) {
         // Read once a face first needs it: most bodies have no face that does.
         let mut left = None;
-        for face in &body.faces {
+        // As the body lists them: two dots may share one loop, or be one face listed twice.
+        for face in body.listed.iter().filter_map(|&k| body.faces.get(k)) {
             let Some(c) = self.sliver(body, face, &mut left, zone, budget, stop) else {
                 continue;
             };
@@ -589,7 +598,7 @@ impl Reading<'_> {
         }
         // A dot's edges each join it to one other face, none more: the shell is manifold
         // there.
-        if matched.is_empty() && short.iter().any(|&e| body.twice(e).is_none()) {
+        if matched.is_empty() && short.iter().any(|&e| !body.used_twice(e)) {
             return None;
         }
         // No other edge is made to run from a vertex to itself.
