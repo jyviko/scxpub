@@ -635,8 +635,9 @@ impl Slit<'_> {
 /// Whether the slit of the planes through `at` square to `axes` in the rod `c` is the blend's: its
 /// walls lean on the rod by two angles, and bevels `s` wide stop at each other, which the blend's
 /// own mitre at the tips makes option F (row `PF7999`, measured on nine sizes). The union of the
-/// two parts refuses single sizes of such a slit. Walls of one lean are option F's at every size,
-/// as are bevels that run round, which no mitre at the tips makes.
+/// two parts refuses single sizes of such a slit. Option F's at every size are walls of one
+/// lean, a wall square to the rod, whose corner at the tip the blend does not solve, and bevels
+/// that run round, which no mitre at the tips makes.
 ///
 /// Along the axis the walls stand `|w . (p - at)|` apart at a point `p` of the section, `w` the
 /// difference of their normals each over its part along the axis; the bevels run round where the
@@ -647,7 +648,9 @@ fn mitre_stops_them(c: &Cylinder, at: Point3, axes: [Vec3; 2], s: f64, zone: f64
     let to_axis = from - z * from.dot(z);
     let [a0, a1] = axes;
     let [up0, up1] = axes.map(|n| n.dot(z));
-    if (up0.abs() - up1.abs()).abs() * (r + to_axis.length()) <= zone {
+    if (up0.abs() - up1.abs()).abs() * (r + to_axis.length()) <= zone
+        || axes.iter().any(|n| n.cross(z).length() * r <= zone)
+    {
         return false;
     }
     let mut w = a0 * (1.0 / up0) - a1 * (1.0 / up1);

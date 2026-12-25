@@ -161572,8 +161572,8 @@ as written, or at the net's own knots, for one span's. One test each, run on the
 - **Two leans.** Walls that lean on the rod by two angles stay with the blend while the bevels stop at each other
   (`mitre_stops_them`, asked up front of the slit's planes): the blend's mitre is at option F there on all nine sizes
   measured, and the union refuses single ones (zA 7, leans 5 and 30, s 1: the intersector leaves the bevel against the
-  other part's round side `Unresolved`; s 0.5 and 1.4, or a lean of 31, build). Where they run round, option F. A
-  wall square to the rod beside a leaning one is still refused by the blend.
+  other part's round side `Unresolved`; s 0.5 and 1.4, or a lean of 31, build). Where they run round, option F, and
+  with a wall square to the rod too, whose corner the blend refuses (`blend_corner_solve`).
 - `holds` reads one pair of offsets on a rod by `rod_setback_error`, and a chamfer of one radius (a wall square to the
   rod) as two equal offsets.
 - Pin route: none to port, its chamfer never wraps (docs/12 `pin-groove-rim-chamfer-short-of-option-f`).

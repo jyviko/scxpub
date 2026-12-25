@@ -1263,7 +1263,7 @@ fn a_slit_torus_s_nurbs_twin_is_chamfered_as_the_torus_past_the_closing_size() {
 /// bevels: that stretch integrated over the section, each bevel the chord between its D59 feet
 /// (`rod_union.py` of the case lab's `tests/data/chamfer_wrap`, good to 1e-4). The untilted ones
 /// agree with the mirror plane's trim, `wrap_truth.py`, to that.
-const RODS: [(f64, [f64; 2], f64, f64, f64); 16] = [
+const RODS: [(f64, [f64; 2], f64, f64, f64); 18] = [
     (8.0, [45.0; 2], 0.0, 0.3, 25_105.411_038),
     (8.0, [45.0; 2], 15.0, 0.3, 25_104.454_810),
     (6.15, [5.0; 2], 0.0, 1.2, 25_082.417_399),
@@ -1275,6 +1275,9 @@ const RODS: [(f64, [f64; 2], f64, f64, f64); 16] = [
     (6.0, [5.0; 2], 5.0, 1.5, 25_053.648_425),
     (6.0, [5.0; 2], 20.0, 1.2, 25_080.293_669),
     (6.0, [5.0; 2], 20.0, 1.5, 25_053.643_497),
+    // one wall square to the rod
+    (7.0, [0.0, 30.0], 0.0, 1.0, 25_094.615_707),
+    (7.0, [30.0, 0.0], 0.0, 1.0, 25_094.615_707),
     // two leans, the bevels meeting: the blend's own mitre
     (7.0, [5.0, 30.0], 0.0, 1.0, 25_091.886_283),
     (7.0, [30.0, 5.0], 0.0, 1.0, 25_091.886_283),
