@@ -161627,26 +161627,30 @@ Sample, geometry promotion off; the pin builds each. All three refused (`Topolog
 - **Case.** Acid test 7 with its rounds, every face a net, geometry promotion off, Sample: the shell refused, first `WallTooThin`, then
   `MixedLoops`. With its own faces it builds (PF7688).
 - **The rounds are asked for** (`scx_offset::drop`, `rules_net`). A round held as a net is a revolution turned along `u`; an edge whose pcurve holds `v`
-  runs along it, as a torus's parallel does. Without that reading its end on the next round's side was not taken for a rail.
+  to a millionth of the net's range and to the tolerance in length runs along it, as a torus's parallel does (the part alone would take a short edge across a long net). Without that reading its end on the next round's side was not taken for a rail.
 - **The band** (`scx_local::delete`, `band_try`). Four things stood in the way on nets:
   - *The cap.* Where a side takes several stretches the cap had to be a `Surface::Plane`, for the region gate. It may be a flat net too: `loops::flat_net` reads the
     plane its control points lie in, within the tolerance, and `plane_region_loops` reads the loop along that plane's normal. The net stays the
     face's surface.
   - *The side's continuation.* `continue_nurbs` grows a net by twice its size each way, as the pin does. A hole's wall of most of a turn has no such room: an end
-    piece's weights do not stay positive past a half turn, `extend` refused, and the wall was left short of the cap along its rulings too. `turn_room` now stops
-    the turn at half of what is left of it, or at an end piece of 170 degrees.
+    piece's weights do not stay positive past a half turn, `extend` refused, and the wall was left short of the cap along its rulings too. `turn_ends` now stops
+    the turn at half of what is left of it, or at an end piece of 170 degrees. The end is a parameter inside that room, and the net continued to the two ends is
+    measured: where its angles are not shown to stay within both limits, the turn keeps its own range.
   - *Stretches apart.* Two stretches of one net's section were asked to have boxes apart, which a cone's round the rim never have. They must
     share no parameters of the section; crossings are left to the region gate, which refuses any on the cap once built.
-  - *What the face keeps.* The whole continuation of a cone's net runs through its apex, and the shell's offset of it is not certified (`Uncertified`). A continued
-    net now keeps only as much as its face uses (`continued_to_uses`); its pcurves are fitted again on it.
+  - *What the face keeps.* The shell's offset of acid-7's cone was not certified over the net's whole continuation (`Uncertified`), and is over the part used. A continued
+    net now keeps as much as the enclosures of its face's pcurves reach (`continued_to_uses`), and those are fitted again on it. Nothing asks where the apex is: an enclosure that
+    reaches far, or a net that cannot be continued so and keeps the whole, may still cost the certificate. A side passed by under 1e-9 of the net's range, an allowance in its
+    parameter and not a length, stays put.
 - **Built now:** `rounds_nurbs` 202861.597289 and `rounds_pocket_nurbs` 288338.050208, solidcore's volumes to 1e-6, with its counts of faces, edges and vertices.
 - **By wall, Sample, the nets against the body's own faces:** 0.6: 61145.823946 both; 1: 101795.749226 both; 2: 202861.597289 both; 3: 302901.818804 both; 2 with a
   hole's seam in its arc: 202861.597289 both (42 faces for 41). Before, every net body there was refused. 0.4, under the rounds' radius, is refused with either
   (`FacesUndecided`), as before. The bodies with their own faces are the same as before to the last digit, at the same work.
 - **Under Prove** the lab's body of nets has the same volume at wall 2, and its Full check leaves 6 decisions undecided (none with its own faces). The same cone made in the test, from plain
-  blends, checks clean under Prove as nets, before the shell, after the rounds come off, and shelled. What the 6 are was not looked at.
+  blends, checks clean under Prove as nets, before the shell, after the rounds come off, and shelled. What the 6 are was not looked at (PF9055).
 - **The pin** takes no round off (PF7688 as built); it mates the collapsed rounds' neighbours across them. The source of the cavity is the same body.
 - **Open.** Drums of nets with holes through the rim: with their sharp edges some refuse `FacesUndecided` (`Ceiling`) or `LoopCrossesItself`, by where the holes stand
-  to the drum's seam, and then with rounds too. The rounds come off all of them.
+  to the drum's seam, and then with rounds too. The rounds come off all of them (PF9055).
 - **Tests.** `rim_through_holes::a_rim_s_rounds_come_off_faces_that_are_nets`, `stretches_that_would_cross_on_a_flat_net_are_refused`, the cone with one hole as nets;
-  `a_net_s_turn_is_continued_neither_over_itself_nor_past_a_half_turn`; the lab holds acid-7 itself.
+  `a_cone_of_nets_loses_both_its_rounds_and_keeps_no_more_side_than_it_uses`; `a_net_s_turn_is_continued_neither_over_itself_nor_past_a_half_turn`,
+  `a_turn_is_continued_to_parameters_inside_its_room`, `a_continued_net_keeps_what_its_uses_reach_on_every_side`, `a_short_run_across_a_long_net_holds_no_row`; the lab holds acid-7 itself.

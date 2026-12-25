@@ -182,6 +182,40 @@ fn a_rim_s_rounds_come_off_faces_that_are_nets() {
     }
 }
 
+/// A cone from r 10 to r 0.5 over 10, its apex 0.53 above the top, both rims rounded, every
+/// face a net: the side runs on past both its ends, and keeps no more than its rims reach.
+#[test]
+fn a_cone_of_nets_loses_both_its_rounds_and_keeps_no_more_side_than_it_uses() {
+    let sharp = with_cx(|cx| {
+        scx_make::cone(&at([0.0; 3]), [mm(10.0), mm(0.5)], mm(10.0), cx)
+            .unwrap()
+            .body
+    });
+    let b = fillet(&sharp, &[[10.0, 0.0, 0.0], [0.5, 0.0, 10.0]], 0.05);
+    assert_eq!(rounds(&b).len(), 2);
+    let (b, gone) = as_nets(&b, &rounds(&b));
+    let want = PI * 10.0 / 3.0 * (100.0 + 5.0 + 0.25);
+    for proofs in [Proofs::Prove, Proofs::Sample] {
+        let d = unread(proofs, |cx| delete_faces(&b, &gone, cx))
+            .unwrap()
+            .body;
+        sound("cone, both rims", &d);
+        assert!(rel(vol(&d), want) < 1e-9, "{proofs:?}: {}", vol(&d));
+        assert_eq!(d.faces().count(), 3);
+        // the side's net ends at the two rims
+        let side = d.faces().find(|f| {
+            let on = |z: f64| f.uses().any(|u| (u.start().point().z - z).abs() < 1e-6);
+            on(0.0) && on(10.0)
+        });
+        let Surface::Nurbs(n) = side.unwrap().surface() else {
+            panic!("no net")
+        };
+        let z = n.points().points().iter().map(|p| p[2]);
+        let (lo, hi) = z.fold((f64::MAX, f64::MIN), |(lo, hi), z| (lo.min(z), hi.max(z)));
+        assert!(lo.abs() < 1e-4 && (hi - 10.0).abs() < 1e-4, "{lo} {hi}");
+    }
+}
+
 /// A block's top, chamfered 0.5 all round, with two pockets through its front whose walls lean
 /// out 1 in 3 up to z = 9 and are closed in by lips from there to the top at z = 10; `lips`
 /// false, the pockets lean out to the top and nothing is chamfered.

@@ -10,7 +10,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use scx_brep::op::PlainCx;
-use scx_brep::{Brep, Document, Face, Finished, UseGeom};
+use scx_brep::{Brep, Document, EdgeId, EdgeUse, Face, Finished, LoopRecord, UseGeom};
 use scx_curve::{Circle, Curve, Curve2, CurveError, Ellipse};
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
@@ -23,7 +23,7 @@ use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::{KnotVector, NurbsCurve};
-use scx_nurbs_surface::ParamAxis;
+use scx_nurbs_surface::{Net, NurbsSurface, ParamAxis};
 use scx_surface::{Cone, Cylinder, Plane, Sphere, Surface, Torus};
 
 use super::Held;
@@ -1780,8 +1780,8 @@ fn a_degree_one_net_that_bends_inside_is_not_bounded_by_its_rim() {
             ]
         })
         .collect();
-    let points = scx_nurbs_surface::Net::new(3, 3, points).unwrap();
-    let net = scx_nurbs_surface::NurbsSurface::new(kv.clone(), kv, points, None).unwrap();
+    let points = Net::new(3, 3, points).unwrap();
+    let net = NurbsSurface::new(kv.clone(), kv, points, None).unwrap();
     assert!(!super::ruled(&Surface::Nurbs(Arc::new(net.clone()))));
     let sheet = scx_make::nurbs_sheet(net, None, &mut PlainCx::new().cx(&Document::default()))
         .unwrap()
@@ -1860,8 +1860,26 @@ fn bezier2(points: &[[f64; 2]]) -> Curve2 {
     ))
 }
 
-/// A net of part of a turn has room past each end for half the rest of the turn, or up to an end
-/// piece of 170 degrees where that is less; a whole turn has none, and a flat net does not turn.
+/// The angle, less than a half turn, between the ends of each piece `s` turns through about `z`
+/// over `breaks`.
+fn pieces_about_z(s: &Surface, turn: ParamAxis, across: f64, breaks: &[f64]) -> Vec<f64> {
+    let at = |t: f64| {
+        let p = s.point(match turn {
+            ParamAxis::U => Point2::new(t, across),
+            ParamAxis::V => Point2::new(across, t),
+        });
+        Vec3::new(p.x, p.y, 0.0)
+    };
+    let angle = |a: f64, b: f64| {
+        let (p, q) = (at(a), at(b));
+        fmath::atan2(p.cross(q).length(), p.dot(q))
+    };
+    let pairs = breaks.iter().zip(breaks.iter().skip(1));
+    pairs.map(|(a, b)| angle(*a, *b)).collect()
+}
+
+/// A net of part of a turn is continued past each end by half the rest of the turn, or up to an
+/// end piece of 170 degrees where that is less; a whole turn is not, and a flat net does not turn.
 #[test]
 fn a_net_s_turn_is_continued_neither_over_itself_nor_past_a_half_turn() {
     use core::f64::consts::TAU;
@@ -1873,38 +1891,156 @@ fn a_net_s_turn_is_continued_neither_over_itself_nor_past_a_half_turn() {
         let over = Extent2d::from_bounds(0.0, 0.0, 0.25 * quarters * TAU * 5.0, 20.0).unwrap();
         let net = wall.to_nurbs(&over).unwrap();
         let s = Surface::Nurbs(Arc::new(net.clone()));
-        let (axis, room) = super::turn_room(&s, &net).unwrap();
+        let (axis, to) = super::turn_ends(&s, &net, 1.0e3).unwrap();
         assert_eq!(axis, ParamAxis::U);
+        let d = net.domain();
         if want == 0.0 {
-            assert_eq!(room, [0.0; 2]);
+            assert_eq!(to, d.x_interval());
             continue;
         }
         let want = want.to_radians();
-        let d = net.domain();
-        let to = Extent2d::from_bounds(
-            d.min().x - room[0],
-            d.min().y,
-            d.max().x + room[1],
-            d.max().y,
-        );
-        let grown = scx_surface::extend(&s, to.unwrap()).unwrap().surface;
-        let e = grown.domain();
-        let at = |u: f64| {
-            let p = grown.point(Point2::new(u, d.min().y));
-            Vec3::new(p.x, p.y, 0.0)
-        };
-        for (end, own) in [
-            (d.min().x - room[0], d.min().x),
-            (d.max().x + room[1], d.max().x),
-        ] {
-            assert!(e.u.holds(end));
-            let (p, q) = (at(end), at(own));
-            let by = fmath::atan2(p.cross(q).length(), p.dot(q));
-            assert!((by - want).abs() < 1e-9, "{quarters}: {by} for {want}");
+        let grown = scx_surface::extend(&s, Extent2d::from_intervals(to, d.y_interval()));
+        let grown = grown.unwrap().surface;
+        for ends in [[to.min(), d.min().x], [d.max().x, to.max()]] {
+            let by = pieces_about_z(&grown, axis, 0.0, &ends)[0];
+            assert!(
+                by <= want && by > want - 1e-6,
+                "{quarters}: {by} for {want}"
+            );
         }
+        // asked for less than there is room for, it takes that
+        let (_, to) = super::turn_ends(&s, &net, 0.01).unwrap();
+        let by = 0.01 * d.x_interval().length();
+        assert!((d.min().x - to.min() - by).abs() < 1e-12);
+        assert!((to.max() - d.max().x - by).abs() < 1e-12);
     }
     let flat = Surface::Plane(Plane::new(upright()));
     let flat = flat.to_nurbs(&Extent2d::from_bounds(0.0, 0.0, 4.0, 3.0).unwrap());
     let flat = flat.unwrap();
-    assert!(super::turn_room(&Surface::Nurbs(Arc::new(flat.clone())), &flat).is_none());
+    assert!(super::turn_ends(&Surface::Nurbs(Arc::new(flat.clone())), &flat, 2.0).is_none());
+}
+
+/// Three quarters of a turn from `a`, a quarter every `step`, height 10 along the other
+/// parameter; `swapped`, turning along `v`.
+fn three_quarters(a: f64, step: f64, swapped: bool) -> NurbsSurface<3> {
+    let k = |i: f64| a + i * step;
+    let u = [0., 0., 0., 1., 1., 2., 2., 3., 3., 3.].map(k).to_vec();
+    let h = core::f64::consts::FRAC_1_SQRT_2;
+    let around = [
+        [1.0, 0.0],
+        [1.0, 1.0],
+        [0.0, 1.0],
+        [-1.0, 1.0],
+        [-1.0, 0.0],
+        [-1.0, -1.0],
+        [0.0, -1.0],
+    ];
+    let points = around
+        .iter()
+        .flat_map(|p| [[p[0], p[1], 0.0], [p[0], p[1], 10.0]]);
+    let weights = (0..7).flat_map(|i| [if i % 2 == 0 { 1.0 } else { h }; 2]);
+    let net = NurbsSurface::new(
+        KnotVector::new(2, u).unwrap(),
+        KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+        Net::new(7, 2, points.collect()).unwrap(),
+        Some(Net::new(7, 2, weights.collect()).unwrap()),
+    )
+    .unwrap();
+    if swapped { net.swapped() } else { net }
+}
+
+/// Parameters so far from zero (2^52 and a million) that they stand 1 apart: the end of the room, 2.83 past the
+/// net's, is no parameter and the nearest one, 3, is past it, so both ends would run over each
+/// other. The ends taken are parameters inside the room, whatever the scale, on either axis;
+/// where none stands inside it the net keeps its range.
+#[test]
+fn a_turn_is_continued_to_parameters_inside_its_room() {
+    use core::f64::consts::TAU;
+    let far = 4_503_599_627_370_496.0 + 1.0e6;
+    let cases = [
+        (0.0, 1.0),
+        (far, 1.0),
+        (far, 2.0),
+        (far, 4.0),
+        (far, 32.0),
+        (far, 128.0),
+        (-far, 4.0),
+    ];
+    for (a, step) in cases {
+        for swapped in [false, true] {
+            let net = three_quarters(a, step, swapped);
+            let s = Surface::Nurbs(Arc::new(net.clone()));
+            let (axis, to) = super::turn_ends(&s, &net, 2.0).unwrap();
+            assert_eq!(axis, if swapped { ParamAxis::V } else { ParamAxis::U });
+            let (own, across) = (net.domain().x_interval(), net.domain().y_interval());
+            let (own, across) = if swapped {
+                (across, own)
+            } else {
+                (own, across)
+            };
+            let over = if swapped {
+                Extent2d::from_intervals(across, to)
+            } else {
+                Extent2d::from_intervals(to, across)
+            };
+            let grown = scx_surface::extend(&s, over).unwrap().surface;
+            let breaks = [to.min(), a + step, a + 2.0 * step, to.max()];
+            let turned: f64 = pieces_about_z(&grown, axis, 0.5, &breaks).iter().sum();
+            assert!(turned <= TAU, "{a} {step} {swapped}: {turned}");
+            assert!(to.min() <= own.min() && to.max() >= own.max());
+            if step >= 4.0 || a == 0.0 {
+                assert!(turned > 0.76 * TAU, "{a} {step} {swapped}: {turned}");
+            }
+            if a == far && step == 4.0 {
+                assert_eq!([own.min() - to.min(), to.max() - own.max()], [2.0; 2]);
+            }
+        }
+    }
+}
+
+/// A net keeps the part of its continuation its uses reach, on all four sides at once: a
+/// millionth of its range past one end, a good part of it past the others. A side run past by
+/// less than the parameter allowance is left where it is.
+#[test]
+fn a_continued_net_keeps_what_its_uses_reach_on_every_side() {
+    let net = three_quarters(0.0, 1.0, false);
+    let own = Surface::Nurbs(Arc::new(net));
+    let along = |a: Point2, b: Point2| {
+        let line = scx_curve::Line2::through(a, b).unwrap();
+        let geom = UseGeom::Pcurve {
+            curve: Curve2::Line(line),
+            interval: Extent1d::new(0.0, 1.0).unwrap(),
+        };
+        LoopRecord::new(vec![EdgeUse::new(
+            EdgeId::from_raw(0),
+            Sense::Forward,
+            geom,
+        )])
+    };
+    let kept = |a: [f64; 2], b: [f64; 2]| {
+        let uses = [along(Point2::new(a[0], a[1]), Point2::new(b[0], b[1]))];
+        let kept = super::continued_to_uses(&uses, &own).unwrap();
+        let Surface::Nurbs(n) = &kept else { panic!() };
+        // the same points where the net already was
+        for uv in [[0.0, 0.0], [1.3, 0.4], [3.0, 1.0]] {
+            let uv = Point2::new(uv[0], uv[1]);
+            assert!(kept.point(uv).distance(own.point(uv)) < 1e-13);
+        }
+        let d = n.domain();
+        [d.min().x, d.min().y, d.max().x, d.max().y]
+    };
+    let near = |got: [f64; 4], want: [f64; 4]| {
+        assert!(
+            got.iter().zip(want).all(|(g, w)| (g - w).abs() < 1e-12),
+            "{got:?}"
+        );
+    };
+    near(
+        kept([-3e-6, -0.2], [3.2, 1.0 + 1e-6]),
+        [-3e-6, -0.2, 3.2, 1.0 + 1e-6],
+    );
+    assert_eq!(
+        kept([-1e-10, 0.0], [3.0 + 1e-10, 1.0]),
+        [0.0, 0.0, 3.0, 1.0]
+    );
 }

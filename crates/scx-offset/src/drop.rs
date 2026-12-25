@@ -51,7 +51,10 @@ use scx_brep::op::{Cx, Done, Report};
 use scx_brep::{Brep, EdgeId, EdgeShape, Face, FaceId, RegionId, UseGeom};
 use scx_local::TANGENT_ANGLE;
 use scx_local::blend::{Recognised, identify, stored_supports};
+use scx_num::extent2d::Extent2d;
+use scx_num::interval::Ivl;
 use scx_num::units::Length;
+use scx_num::vector2d::Point2;
 use scx_surface::blend::Section;
 use scx_surface::{Definition, Surface, collapses_everywhere};
 
@@ -147,7 +150,7 @@ pub(crate) fn collapsing(
             let ruling = body
                 .edge(e)
                 .is_some_and(|x| rules(face.surface(), x.shape()))
-                || rules_net(face, e);
+                || rules_net(face, e, tol);
             match tangent_all_along(body, e, TANGENT_ANGLE, &mut budget, stop) {
                 Ok(Tangency::Tangent { .. }) => {
                     let to = body
@@ -222,24 +225,33 @@ fn in_a_corner(body: &Brep, f: FaceId, rails: &[FaceId], cx: &Cx<'_>) -> bool {
 /// [`rules`] for a round held as a net: whether the edge `e` runs along it as a torus's
 /// parallel does (row PF7834). A net [`whole`] takes is a revolution turned along `u`
 /// ([`collapses_everywhere`]), so its parallels are its rows, and the edge is one where its
-/// pcurve holds `v`, by the pcurve's enclosure.
-fn rules_net(face: Face<'_>, e: EdgeId) -> bool {
+/// pcurve holds one ([`holds_row`]).
+fn rules_net(face: Face<'_>, e: EdgeId, tol: f64) -> bool {
     let Surface::Nurbs(n) = face.surface() else {
         return false;
     };
-    let rows = n.domain().max().y - n.domain().min().y;
     face.uses().filter(|u| u.edge().id() == e).all(|u| {
         let UseGeom::Pcurve { curve, interval } = u.geom() else {
             return false;
         };
         let p = curve.enclose_over(interval.min(), interval.max());
-        p.y.hi - p.y.lo <= ROW_SLACK * rows
+        holds_row(face.surface(), n.domain(), [p.x, p.y], tol)
     })
 }
 
-/// How far a net's row, as an edge's pcurve holds it, may run off one `v`, as a part of the
-/// net's own range: the fit of a pcurve, far under any crossing edge's run.
-const ROW_SLACK: f64 = 1.0e-6;
+/// Whether a curve in the box `[u, v]` of the net `s` over `d` keeps to one row of it: its run
+/// in `v` a part of the net's range no crossing edge of an ordinary round has, and no longer on
+/// the net than `tol`. The part alone would take a short edge across a much longer net; the
+/// length alone, one round a closed row and back.
+fn holds_row(s: &Surface, d: Extent2d, [u, v]: [Ivl; 2], tol: f64) -> bool {
+    /// How far a net's row may run off one `v`, as a part of the net's own range: the fit of a
+    /// pcurve.
+    const ROW_SLACK: f64 = 1.0e-6;
+    let rows = d.y_interval();
+    let at = (0.5 * (u.lo + u.hi)).clamp(d.min().x, d.max().x);
+    let on = |v: f64| s.point(Point2::new(at, v.clamp(rows.min(), rows.max())));
+    v.hi - v.lo <= ROW_SLACK * rows.length() && on(v.lo).distance(on(v.hi)) <= tol
+}
 
 /// Whether `surface` offset by `along` (along its natural normal) collapses whole.
 fn whole(
@@ -650,6 +662,25 @@ mod tests {
             Vec3::new(1.0, 0.0, 0.0),
         )
         .unwrap()
+    }
+
+    /// A net 100,000 long, turned about its length: a parallel holds a row, fitted to 1e-7 too;
+    /// an edge 0.05 long across the rows does not, though that is under a millionth of the net.
+    #[test]
+    fn a_short_run_across_a_long_net_holds_no_row() {
+        use scx_num::frame::Sense;
+        use scx_num::interval::Ivl;
+        let tube = scx_surface::Cylinder::new(at([0.0; 3]), Length::from_mm(1.0), Sense::Forward);
+        let over = scx_num::extent2d::Extent2d::from_bounds(0.0, 0.0, 1.5, 1.0e5).unwrap();
+        let net = scx_surface::Surface::from(tube.unwrap().to_nurbs(&over).unwrap());
+        let holds = |u: [f64; 2], v: [f64; 2]| {
+            let [u, v] = [u, v].map(|[lo, hi]| Ivl { lo, hi });
+            super::holds_row(&net, over, [u, v], 1.0e-5)
+        };
+        assert!(holds([0.0, 1.5], [5.0, 5.0]));
+        assert!(holds([0.0, 1.5], [5.0, 5.0 + 1.0e-7]));
+        assert!(!holds([0.7, 0.7], [5.0, 5.05]));
+        assert!(!holds([0.7, 0.7], [0.0, 1.0e5]));
     }
 
     /// A cylinder boss of radius 1 on a plate, every face asked 2 inward: the boss wall's
