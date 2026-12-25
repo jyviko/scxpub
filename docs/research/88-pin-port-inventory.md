@@ -161585,7 +161585,7 @@ as written, or at the net's own knots, for one span's. One test each, run on the
 - **An outline that is not told** is not paired: one with a wall that stays a spline (its corners alone do not say which stretch
   of it is cut), or with an edge on a round wall that is no circle, ellipse or rational quadratic (by reading, no body of it was run). So is
   one with a net wall that is not matched at the other mouth (two nets of one wall may be written in two ways), unless the two are proved to be
-  two cuts (`two_cuts`): by their stored numbers every wall of both runs along one line, the same for all (a plane holds it, a cylinder's axis and every ruling follow it), and seen along it the places of the two whole mouths, a spline's by all its control points, lie strictly apart. The cut goes on
+  two cuts (`two_cuts`): every wall of both runs exactly along one line in its stored numbers, the same for all (a plane holds it, a cylinder's axis and every ruling are parallel to it), and seen along it the places of the two whole mouths, a spline's by all its control points, lie strictly apart. The cut goes on
   along the face's normal from a mouth its walls are shown square to, as before; reached at a mouth it leans to it is refused by name
   (`BoreNotCarried`), until PF8968 builds it. An upright slot with a spline side under a wall leaning 1 in 3, 0.5 wide at 1 from the edge: right at 2.37 and refused
   at 2.38, the wall's mouth being 2.3717 from the edge. Main goes on right to 2.7 and silently loses 0.001107 at 2.8, 0.032513 at 3, 0.939311 at 4.
