@@ -218,8 +218,8 @@ mod whole_rim;
 pub use band_cut::BAND_CUT_BASIS;
 pub use capped_foot::{CappedFootError, FootPart};
 pub use carried::{
-    CarriedFace, CarryError, LEAN, SQUARE, carried_faces, past_edge_outline, plane_face_survives,
-    rolled_off_other_face, slab_outline,
+    BehindOther, CarriedFace, CarryError, LEAN, SQUARE, behind_other, carried_faces,
+    past_edge_outline, plane_face_survives, rolled_off_other_face, slab_outline,
 };
 pub use chain::{Chain, Link, seam_continuation, sides};
 pub use corner::curved::certify::CurvedFillWhy;

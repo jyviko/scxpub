@@ -7,7 +7,9 @@
 
 use std::sync::Arc;
 
-use scx_blend::{CarriedFace, CarryError, carried_faces, past_edge_outline, slab_outline};
+use scx_blend::{
+    CarriedFace, CarryError, behind_other, carried_faces, past_edge_outline, slab_outline,
+};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId};
@@ -503,4 +505,100 @@ fn a_round_that_leaves_its_face_at_an_angle_rolled_off_it() {
         ),
         Err(CarryError::Argument)
     );
+}
+
+/// The signed area of the polygon `p`: positive where it runs counter-clockwise.
+fn area(p: &[[f64; 2]]) -> f64 {
+    p.iter()
+        .zip(p.iter().cycle().skip(1))
+        .map(|(a, b)| 0.5 * (a[0] * b[1] - b[0] * a[1]))
+        .sum()
+}
+
+/// A floor facing (0, 0, 1) and a wall facing (0, -0.8, 0.6) meet along x: the space behind
+/// the wall starts a hair (1e-5 of the room) behind its plane and is as deep as the room and
+/// twice as wide; along the edge it reaches the room past both ends. (The pin's
+/// `the_space_behind_the_other_face_starts_at_its_plane`.)
+#[test]
+fn the_space_behind_the_other_face_starts_at_its_plane() {
+    let (x, y) = (Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, 1.0, 0.0));
+    let b = behind_other([x, y], 7.0, [-0.8, 0.6], None, 10.0).unwrap();
+    assert_eq!((b.x, b.y), (y, Vec3::new(0.0, 0.0, 1.0)));
+    assert_eq!(b.along, [-10.0, 17.0]);
+    let off = b.outline.iter().map(|p| 0.6 * p[1] - 0.8 * p[0]);
+    let nearest = off.clone().fold(f64::NEG_INFINITY, f64::max);
+    let farthest = off.fold(f64::INFINITY, f64::min);
+    assert!((nearest + 1e-4).abs() < 1e-12, "{nearest}");
+    assert!((farthest + 10.0001).abs() < 1e-9, "{farthest}");
+    assert!((area(&b.outline) - 200.0).abs() < 1e-9);
+    for bad in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+        let asked = behind_other([x, y], 7.0, [-0.8, 0.6], None, bad);
+        assert_eq!(asked, Err(CarryError::Argument), "{bad}");
+    }
+}
+
+/// The same wall, rounded from 3 off the edge's line on so that it stands up to 2 behind its
+/// plane there: the space keeps a hair behind the plane below 3, and past it starts 2 deeper,
+/// so it is smaller by 2 times what is left of the 10 past 3 (and the hair, 1e-4, below it).
+/// Rounds that start past the room change nothing; one deeper than the room leaves nothing
+/// past its start. Whichever way the wall faces, the outline runs counter-clockwise. (The pin's
+/// `the_space_behind_a_wall_with_a_round_top_starts_deeper_there`.)
+#[test]
+fn the_space_behind_a_wall_with_a_round_top_starts_deeper_there() {
+    let (x, y) = (Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, 1.0, 0.0));
+    for u in [-0.8_f64, 0.8] {
+        let space = |turns: Option<[f64; 2]>| {
+            let b = behind_other([x, y], 7.0, [u, 0.6], turns, 10.0).unwrap();
+            for p in &b.outline {
+                let back = -p[0] * u - p[1] * 0.6;
+                let off = (p[1] * u - p[0] * 0.6) * u.signum();
+                assert!((1e-4 - 1e-12..=10.0001 + 1e-9).contains(&back), "{back}");
+                if let Some([from, deep]) = turns {
+                    assert!(off < from || back > deep || from > 10.0, "{off}, {back}");
+                }
+            }
+            area(&b.outline)
+        };
+        assert!((space(None) - 200.0).abs() < 1e-9);
+        assert!((space(Some([3.0, 2.0])) - (200.0 - 2.0 * 7.0001)).abs() < 1e-9);
+        assert!((space(Some([11.0, 2.0])) - 200.0).abs() < 1e-9);
+        assert!((space(Some([3.0, 20.0])) - 10.0 * 12.9999).abs() < 1e-9);
+    }
+}
+
+/// A step 10 long whose wall, from the floor at y = 20 up to y = 36, turns back at the top in a
+/// quarter round of 4: seen from the floor's concave edge the wall runs on into a face that
+/// starts 16 off and reaches 4 back. The floor runs into nothing smooth, and neither does a
+/// wall whose top is sharp. (The pin's `a_wall_with_a_round_top_turns_back`.)
+#[test]
+fn a_wall_with_a_round_top_turns_back() {
+    const STEP: [[f64; 2]; 6] = [
+        [0.0, 0.0],
+        [40.0, 0.0],
+        [40.0, 20.0],
+        [20.0, 20.0],
+        [20.0, 40.0],
+        [0.0, 40.0],
+    ];
+    let sharp = prism(&STEP, 10.0);
+    let top = edge_at(&sharp, Point3::new(20.0, 40.0, 5.0));
+    let rounded = crate::sc::round(&sharp, &[top], 4.0).unwrap();
+    for (b, turns) in [(&sharp, None), (&rounded, Some([16.0, 4.0]))] {
+        let e = edge_at(b, Point3::new(20.0, 20.0, 5.0));
+        let found = carried(b, e, 6.0).unwrap();
+        assert_eq!(found.len(), 2);
+        for c in &found {
+            assert!(c.other.is_some());
+            let floor = c.along.cross(c.across).y > 0.5;
+            let want = if floor { turns } else { None };
+            match (c.other_turns, want) {
+                (None, None) => {}
+                (Some([from, back]), Some([f, d])) => assert!(
+                    (from - f).abs() < 1e-9 && (back - d).abs() < 1e-9,
+                    "{from}, {back}"
+                ),
+                (got, want) => panic!("{got:?} against {want:?}"),
+            }
+        }
+    }
 }
