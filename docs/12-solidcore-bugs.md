@@ -225,6 +225,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`sphere-seam-loop-read-as-slit`](#sphere-seam-loop-read-as-slit): a ball less a cap, its sphere face's seam written pole to pole as a loop of its own beside the cap's hole, is read as the cap.
 - [`spline-seam-loop-round-v-read-as-slit`](#spline-seam-loop-round-v-read-as-slit): a closed spline ball less a cap, `v` going round and its seam a loop of its own, is read as the cap.
 - [`part21-grammar-accepted-or-garbled`](#part21-grammar-accepted-or-garbled): the STEP text reader accepts text the grammar forbids, and garbles some it allows.
+- [`part21-short-parameters-refused`](#part21-short-parameters-refused): the STEP text reader refuses a valid file dense with short parameters.
 - [`iges-surface-altered-on-read`](#iges-surface-altered-on-read): reading an IGES spline surface can change its shape.
 - [`iges-empty-header-string-0h`](#iges-empty-header-string-0h): the IGES writer writes an empty author or organization as `0H`, which is not an IGES string.
 - [`faceted-import-short-vectors`](#faceted-import-short-vectors): small parts in a faceted import get wrong sweeps, arcs and half spaces.
@@ -2419,6 +2420,17 @@ Evidence: a probe of the current pin on the inputs above (12-10); research 88, "
 - solidcore: accepts the first four, and leaves the string as written.
 - scx: refuses them, and decodes the string.
 - Evidence: `pin_defects::p21_empty_complex`, `p21_typed_many`, `p21_typed_none`, `p21_enum_dash`, `p21_page_latin`.
+- Seen: current pin.
+
+### `part21-short-parameters-refused`
+
+**The STEP text reader refuses a valid file dense with short parameters.**
+
+- Input: a file of 126 bytes whose one instance holds a list of 31 ones.
+- Truth: valid; a parameter takes two bytes, `1,`.
+- solidcore: `parse` allows one parameter for every four bytes of the text and refuses it. `parse_compact_with` allows more, at twice the memory estimate.
+- scx: reads it, within the same 32 bytes of memory for each byte of text.
+- Evidence: `the_densest_text_is_read` (scx-p21); solidcore's `BYTES_PER_PARAM`, by reading.
 - Seen: current pin.
 
 ### `iges-surface-altered-on-read`

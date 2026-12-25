@@ -89,7 +89,8 @@ const MAX_COMPLEX_PARTS: usize = 64;
 /// The memory a parse takes at its peak, per byte of text, at most.
 ///
 /// A text of nothing but short parameters comes closest: `Lexer::push` keeps the storage of its
-/// lists within this.
+/// lists within this. A HEADER can take more, its records not being counted: of nothing but
+/// records like `A();` a little more, of nothing but lines that are skipped about twice this.
 pub const PEAK_PER_BYTE: usize = 32;
 
 /// Twice a parameter's storage for the fewest bytes of text it takes: what `Lexer::push` allows.

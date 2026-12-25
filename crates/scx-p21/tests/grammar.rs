@@ -647,15 +647,14 @@ fn hostile_text_is_refused() {
         let e = parse(&t).unwrap_err();
         assert_eq!(e.kind(), ErrorKind::Refused, "{t:.60}: {e}");
     }
-    // Padded so that the density limit (a parameter per four bytes) is not what refuses it.
-    let pad = format!("/*{}*/", " ".repeat(1000));
+    // Two bytes a parameter: it is the depth that refuses it, not the count.
     assert_eq!(
-        syntax(&format!("{pad}#1=A({}{});", "(".repeat(65), ")".repeat(65))),
+        syntax(&format!("#1=A({}{});", "(".repeat(65), ")".repeat(65))),
         Syntax::NestedTooDeeply { limit: 64 }
     );
     assert!(
         parse(&file(&format!(
-            "{pad}#1=A({}{});",
+            "#1=A({}{});",
             "(".repeat(64),
             ")".repeat(64)
         )))
