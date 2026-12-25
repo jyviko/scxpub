@@ -29,6 +29,11 @@
 //!   the two are one place from the rim to wherever they may meet, by the pair's own reading, as
 //!   [`crate::tangent_ball`] has it: the rim is the one place they meet.
 //!
+//! - The net leaves the wall: the face runs on to the net's side across from the rim, and all of that
+//!   side stands off the wall by more than the coincidence and `g`. There `|N| >= m'`, the least
+//!   coefficient of the last row, so the distance is at least `m' cos a / (w² (rho + R))`. A film,
+//!   which lies along the wall all over, is one place with it and no contact along a rim.
+//!
 //! The coefficients are enclosed (the extraction's error bounds carried, the products in `Ivl`).
 //! A net whose distance from its definition is an estimate is not read here
 //! ([`NetRead::of`]), so nothing is owed.
@@ -293,8 +298,11 @@ pub(crate) fn stands_clear(read: &NetRead<'_>, wall: &Surface, reach: f64) -> bo
     // rim that starts on the wall, the net's Bézier patches, which the general intersector
     // would otherwise build to trace the pair
     let mut pieces = None;
+    let across =
+        |along_v: bool, high: bool| sides.iter().any(|s| s.0 == along_v && s.1 != high && s.2);
     sides.into_iter().any(|(along_v, high, reaches, at)| {
         reaches
+            && across(along_v, high)
             && wall.near(read.net().point(at), reach)
             && clear_from(
                 net,
@@ -325,6 +333,12 @@ fn clear_from(
             (false, false) => p.lo.y <= d.y_min(),
             (false, true) => p.hi.y >= d.y_max(),
         };
+        let at_far = match (along_v, high) {
+            (true, false) => p.hi.x >= d.x_max(),
+            (true, true) => p.lo.x <= d.x_min(),
+            (false, false) => p.hi.y >= d.y_max(),
+            (false, true) => p.lo.y <= d.y_min(),
+        };
         let Some(h) = heights(p, wall, along_v, high) else {
             return false;
         };
@@ -338,10 +352,17 @@ fn clear_from(
             .iter()
             .map(|r| r.iter().map(|c| *c * Ivl::from(s)).collect())
             .collect();
+        let g = Ivl::from(gap) + wall.lean * Ivl::from(h.far);
+        if at_far {
+            // `h.far` is no less than `rho + R` at any point of the patch
+            let off = (Ivl::from(reach) + g) * h.w.square() * Ivl::from(h.far) / wall.cos;
+            if !rows.last().is_some_and(|r| r.iter().all(|c| c.lo > off.hi)) {
+                return false;
+            }
+        }
         if !at_rim {
             return rows.iter().flatten().all(|c| c.is_positive());
         }
-        let g = Ivl::from(gap) + wall.lean * Ivl::from(h.far);
         // `rho + R` at a point within the coincidence of the wall
         let about = Ivl::from(2.0) * h.r + Ivl::new(-1.0, 1.0) * Ivl::from(reach) / wall.cos;
         let scale = h.w.square() * about / wall.cos;
@@ -444,6 +465,13 @@ mod tests {
         let s = [[10.0, 0.0], [10.0, 5.0], [12.0, 10.0]];
         assert!(!clear(&s, 9.99));
         assert!(!clear(&s, 10.01));
+    }
+
+    /// `x² + y² - 100` along the section (10, 0), (10, 0.1), (9.998, 0.2) is `y⁴ / 400`, 4e-6 at most:
+    /// to one side of the wall, but within 2e-7 of it all over. The two are one place.
+    #[test]
+    fn a_film_along_the_wall_does_not_leave_it() {
+        assert!(!clear(&[[10.0, 0.0], [10.0, 0.1], [9.998, 0.2]], 10.0));
     }
 
     /// A rim within the coincidence of the wall is on it, by the pair's own reading; past it is not.
