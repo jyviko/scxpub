@@ -6111,7 +6111,6 @@ fn full_round_in_turns(
             }
         }
     }
-    second.retain(|(_, edges)| !edges.is_empty());
     let turn: Vec<BlendAsk> = second
         .iter()
         .map(|(_, edges)| round(edges.clone()))
@@ -20134,6 +20133,8 @@ struct Insert<'a> {
     /// Each cut whose face took on another continuation than its own, with no distance noted in
     /// `stood` or `held`, and what its uses are charged for it ([`Insert::charge_grown`]).
     run_past: Vec<(EdgeId, RunPast)>,
+    /// Each cut on one end face with the body's vertex it cuts off ([`Insert::close_gap_with`]).
+    cut_at: Vec<(EdgeId, VertexId)>,
     /// The rails recorded past the zone off their support, with it ([`Insert::rails_on_grown`]).
     rails_off: Vec<(EdgeId, FaceId)>,
     /// Each standoff rib's edge with its sampled record ([`Rib::standoff`]), recorded on its
@@ -21030,6 +21031,7 @@ impl<'a> Insert<'a> {
             retried: Vec::new(),
             stood: Vec::new(),
             run_past: Vec::new(),
+            cut_at: Vec::new(),
             rails_off: Vec::new(),
             held: Vec::new(),
             cornered: Vec::new(),
@@ -21219,6 +21221,7 @@ impl Insert<'_> {
                         FaceEnd::Seam { vertex, rib } => self.seam_shared(*vertex, rib)?,
                         FaceEnd::Cut { vertex, face, rib } => {
                             let id = self.rib(*vertex, rib.curve(), rib.over())?;
+                            self.cut_at.push((id, *vertex));
                             self.sampled(id, rib);
                             if self.plan.corner(*vertex).map(crate::Corner::kind)
                                 == Some(CornerKind::Join(JoinKind::Cliff))
@@ -31552,7 +31555,9 @@ impl Insert<'_> {
 
     /// Puts `pieces` (edges with their pcurves on `face`) into `face`'s loop where one use
     /// ends at a vertex and the next starts at another that the pieces chain between, in
-    /// either direction.
+    /// either direction. Where they fit two gaps (row `PF9074`: two rounds as wide as a square part
+    /// leave two points of the end face's loop, and each cut runs between them on its own side), a
+    /// cut goes where the vertex it cuts off was, between that vertex's two edges.
     fn close_gap_with(
         &mut self,
         face: FaceId,
@@ -31570,7 +31575,7 @@ impl Insert<'_> {
         for (id, _, _) in pieces {
             with.push((*id, self.draft.edge(*id).ok_or_else(|| bad.clone())?.ends()));
         }
-        let mut at = None;
+        let mut fits = Vec::new();
         for (li, l) in ends.iter().enumerate() {
             let n = l.len();
             for k in 0..n {
@@ -31583,13 +31588,21 @@ impl Insert<'_> {
                 let Some(run) = chain_between(&with, a[1], b[0]) else {
                     continue;
                 };
-                if at.is_some() {
-                    return Err(bad);
-                }
-                at = Some((li, k + 1, run));
+                fits.push((li, k + 1, run));
             }
         }
-        let (li, k, run) = at.ok_or_else(|| bad.clone())?;
+        if fits.len() > 1 {
+            let cut_off = (pieces.iter())
+                .find_map(|(id, _, _)| self.cut_at.iter().find(|(x, _)| x == id))
+                .map(|&(_, v)| v);
+            let held = |li: usize, k: usize| {
+                let e = rec.loops.get(li).and_then(|l| l.uses.get(k % l.uses.len()));
+                e.and_then(|u| self.body.edge(u.edge))
+                    .is_some_and(|e| cut_off.is_some_and(|v| e.ends().contains(&v)))
+            };
+            fits.retain(|&(li, k, _)| held(li, k - 1) && held(li, k));
+        }
+        let [(li, k, run)] = <[_; 1]>::try_from(fits).map_err(|_| bad.clone())?;
         let mut news = Vec::with_capacity(run.len());
         for (i, sense) in run {
             let (id, on_face, over) = pieces.get(i).ok_or_else(|| bad.clone())?;

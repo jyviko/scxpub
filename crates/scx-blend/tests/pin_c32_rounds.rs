@@ -1250,3 +1250,66 @@ fn a_round_as_wide_as_the_bar_keeps_the_boss_on_its_end() {
     }
     wrong.done();
 }
+
+/// solidcore's #37358, `rounds_of_opposite_edges_that_just_meet_are_built`, a size table (row
+/// `PF9074`): the rounds of two opposite uprights of a square part, as wide as it is, leave the
+/// lens two quarter discs share, `r^2 (pi/2 - 1)`, whose end faces are two arcs between two
+/// points; just under it the closed form of what both leave, and just over it, where solidcore refuses,
+/// that or a refusal. A net may be refused.
+#[test]
+fn rounds_as_wide_as_a_square_part_leave_the_lens() {
+    let mut wrong = Wrong::default();
+    for side in [3.0, 20.0, 30.0, 45.0] {
+        let b = block([0.0; 3], [side, side, 20.0]);
+        let net = scx_bodyq::nurbs_twin(&b, &[]).unwrap().body;
+        let half = Affine::rotation(Point3::ORIGIN, Vec3::new(1.0, 2.0, 3.0), 0.7).unwrap();
+        for corners in [[[side, 0.0], [0.0, side]], [[0.0, 0.0], [side, side]]] {
+            for (r, want) in [
+                (0.999 * side, None),
+                (side, Some(side * side * (PI / 2.0 - 1.0))),
+                (1.001 * side, None),
+            ] {
+                let reach = |t: f64| {
+                    if t < r {
+                        r - (r * r - (r - t) * (r - t)).sqrt()
+                    } else {
+                        0.0
+                    }
+                };
+                let want = 20.0
+                    * want.unwrap_or_else(|| {
+                        summed(0.0, side, |y| (side - reach(y) - reach(side - y)).max(0.0))
+                    });
+                for (form, b) in [("as made", &b), ("net", &net)] {
+                    let edges = edges_at(b, &corners.map(|[x, y]| [x, y, 10.0]));
+                    for proofs in MODES {
+                        let what = format!("{side}, {corners:?}, {r}, {form}, {proofs:?}");
+                        let got = round(b, &edges, r, proofs);
+                        // past the side solidcore refuses, and a net may be refused
+                        if r > side || form == "net" {
+                            wrong.volume_or_refused(&what, &got, want, 2e-4);
+                        } else {
+                            wrong.volume(&what, &got, want, 2e-4);
+                        }
+                    }
+                }
+            }
+        }
+        let turned = moved(&b, &half);
+        let at = |p: [f64; 3]| {
+            let q = half.apply(p3(p));
+            [q.x, q.y, q.z]
+        };
+        let edges = edges_at(&turned, &[at([side, 0.0, 10.0]), at([0.0, side, 10.0])]);
+        for proofs in MODES {
+            let want = 20.0 * side * side * (PI / 2.0 - 1.0);
+            wrong.volume(
+                &format!("{side}, turned, {proofs:?}"),
+                &round(&turned, &edges, side, proofs),
+                want,
+                1e-6,
+            );
+        }
+    }
+    wrong.done();
+}
