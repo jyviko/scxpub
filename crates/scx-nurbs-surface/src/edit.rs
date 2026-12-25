@@ -26,7 +26,7 @@ use scx_num::certified::gamma;
 use scx_num::eft::less_product;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent2d::Extent2d;
-use scx_num::interval::{norm3_upper, round_up};
+use scx_num::interval::{Ivl, norm3_upper, round_up};
 use scx_num::math::Affine;
 use scx_num::vector3d::Point3;
 use scx_nurbs::{Approach, Coarse, CompatibleCurves, KnotVector, NurbsError, less_point};
@@ -684,6 +684,56 @@ impl NurbsSurface<3> {
             rational,
         )
         .with_periods_of(self.periods()))
+    }
+
+    /// [`Self::transformed`], and a certified bound on how far it is, at any parameter of the knot
+    /// domain, from this surface's exact image under `a`, and of no parameter past it, where a point
+    /// is no convex combination of the control points (row `PF7671`): each homogeneous point stored here is
+    /// mapped exactly (its vector by the linear part, its weight times the shift added) and
+    /// enclosed, and the largest coordinate `b` it lies from the one stored there, the products with
+    /// the weights included, moves a point by at most `sqrt(3) b` over the least weight: the two
+    /// have the same weights, bit for bit. `None` where that is not finite.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Self::transformed`].
+    pub fn transformed_within(&self, a: &Affine) -> Result<(Self, Option<f64>)> {
+        let made = self.transformed(a)?;
+        let of = |s: &Self| -> Vec<[f64; 3]> {
+            let points = s.weighted_points().unwrap_or_else(|| s.points());
+            points.points().to_vec()
+        };
+        let weights = self.weights().map(|w| w.points().to_vec());
+        let (x, y, z, d) = (a.x_axis(), a.y_axis(), a.z_axis(), a.translation_part());
+        let rows = [
+            [x.x, y.x, z.x, d.x],
+            [x.y, y.y, z.y, d.y],
+            [x.z, y.z, z.z, d.z],
+        ];
+        let mut apart = 0.0_f64;
+        for (i, (p, q)) in of(self).iter().zip(&of(&made)).enumerate() {
+            let w = weights.as_ref().map_or(Some(1.0), |w| w.get(i).copied());
+            let Some(w) = w else {
+                return Ok((made, None));
+            };
+            for ([l, m, n, t], q) in rows.iter().zip(q) {
+                let [px, py, pz] = p.map(Ivl::from);
+                let exact = Ivl::from(*l) * px
+                    + Ivl::from(*m) * py
+                    + Ivl::from(*n) * pz
+                    + Ivl::from(*t) * Ivl::from(w);
+                let off = (exact - Ivl::from(*q)).mag();
+                if !off.is_finite() {
+                    return Ok((made, None));
+                }
+                apart = apart.max(off);
+            }
+        }
+        let least = self.weights().map_or(1.0, |w| {
+            w.points().iter().copied().fold(f64::INFINITY, f64::min)
+        });
+        let within = (Ivl::from(norm3_upper([apart; 3])) / Ivl::from(least)).hi;
+        Ok((made, (least > 0.0 && within.is_finite()).then_some(within)))
     }
 }
 

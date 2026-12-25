@@ -155,6 +155,7 @@ mod continued;
 mod flip;
 mod kept;
 mod nodes;
+mod oval;
 mod past_tangent;
 mod reach;
 #[cfg(test)]
@@ -2455,8 +2456,9 @@ pub(crate) struct Work<'a, 'b> {
     /// past the tolerance of a face the edge bounds, each with that edge, the face it crossed
     /// and those faces ([`Riding`]); the vertex keeps the edge's record (row PF6282).
     pub(crate) riding: BTreeMap<VertexId, Riding>,
-    /// The shell's open net faces proved to be cylinders ([`across`], row `PF7518`).
-    pub(crate) rounds: BTreeMap<FaceId, scx_surface::Cylinder>,
+    /// The shell's open net faces proved to be cylinders, or elliptic ones ([`across`],
+    /// rows `PF7518` and `PF7671`).
+    pub(crate) rounds: BTreeMap<FaceId, oval::OpenRound>,
 }
 
 /// A vertex placed where an unchanged edge's recorded run crosses a face, standing past the

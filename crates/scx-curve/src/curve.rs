@@ -783,6 +783,40 @@ impl Curve2 {
         }
     }
 
+    /// [`Curve2::enclose_boxed_over`], and no wider than what the curve's own numbers say
+    /// exactly, so that a pcurve along its surface's end is not taken past it by an enclosure's
+    /// rounding. A NURBS curve with no weights keeps within its control points, a line at the
+    /// coordinate it does not move along. A rational curve is its weighted points over its
+    /// weights, and those products are rounded where it is made, so its control points do not
+    /// bound it: its enclosure stands.
+    #[must_use]
+    pub fn enclose_held_over(&self, a: f64, b: f64) -> Point2<Ivl> {
+        let near = self.enclose_boxed_over(a, b);
+        let [x, y] = match self {
+            Self::Line(line) => {
+                let (o, d) = (line.origin(), line.direction());
+                [(o.x, d.x), (o.y, d.y)].map(|(o, d)| (d == 0.0).then_some(Ivl::from(o)))
+            }
+            Self::Nurbs(n)
+                if n.domain().min() <= a && b <= n.domain().max() && !n.is_rational() =>
+            {
+                let over = |k: usize| {
+                    let at = n.points().iter().filter_map(|p| p.get(k)).copied();
+                    Extent1d::hull(at).map(|e| Ivl::new(e.min(), e.max()))
+                };
+                [over(0), over(1)]
+            }
+            _ => [None, None],
+        };
+        let meet = |x: Ivl, exact: Option<Ivl>| {
+            exact.map_or(x, |e| {
+                let (lo, hi) = (x.lo.max(e.lo), x.hi.min(e.hi));
+                if lo <= hi { Ivl::new(lo, hi) } else { x }
+            })
+        };
+        Point2::new(meet(near.x, x), meet(near.y, y))
+    }
+
     /// An enclosure of the points and first derivatives over `[a, b]`, `a < b`, each
     /// apart, as [`Curve2::enclose_over`]: else [`Curve2::jet_over`]'s from above.
     #[must_use]

@@ -39,6 +39,7 @@ mod nary;
 mod nonmanifold;
 mod own_crossing;
 mod own_edge;
+mod own_net;
 mod rim_fold;
 mod runs_beside;
 mod sampled_span;

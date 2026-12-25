@@ -89,14 +89,14 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use scx_boolean::{
-    BooleanError, BooleanOp, Fact, Incidences, NoItems, boolean, boolean_given, manifold,
-    with_analytics,
+    BooleanError, BooleanOp, Fact, Incidences, NoItems, analytic_reading, boolean, boolean_given,
+    manifold, with_analytics,
 };
-use scx_brep::op::{Cx, Done, NotHonoured, Report, Warning, WarningKind};
+use scx_brep::op::{Cx, Done, NotHonoured, Proofs, Report, Warning, WarningKind};
 use scx_brep::{
     Brep, Changes, Draft, EdgeGeom, EdgeId, EdgeShape, EdgeUse, Entity, FaceId, FaceRecord,
-    FaceSide, Fin, LoopRecord, Origin, Origins, RegionId, ShellId, ShellRecord, UseGeom, UvSide,
-    VertexId,
+    FaceSide, Fin, FitCause, FittedUse, LoopRecord, Origin, Origins, PcurveWriteError, RegionId,
+    ShellId, ShellRecord, UseGeom, UvSide, VertexId,
 };
 use scx_curve::Curve;
 use scx_local::{
@@ -267,26 +267,36 @@ pub fn shell(
     if body.resolution() != cx.doc.resolution() {
         return Err(OffsetError::OtherDocument);
     }
+    // Before any join: a joined body has not all the faces asked for.
+    asked_open(body, open)?;
     // The solid's NURBS faces that are a plane, cone, cylinder or sphere are read as that surface,
     // every id kept, as the thicken's are (row `PF7975`): what is decided from the faces' closed
     // forms (a wall that closes, a round that is gone) is then decided for them too, on the body
     // that is shelled, and a hole's wall runs on as its cylinder where a net of it would pass over
     // its own start (row `PF8119`). That reading is geometry promotion (PF6194): with it disabled
     // the solid is shelled as given.
-    // perf: the reading's proofs, for a solid with a net of such a surface's structure only.
-    let read_as = if cx.promotes() {
-        let mut budget = cx.budget();
-        let read = with_analytics(body, cx.doc, cx.settings.proofs, &mut budget, cx.stop);
-        cx.scratch.note_unreported(budget.used());
-        read.map_err(|e| match e.kind() {
-            ErrorKind::Cancelled => OffsetError::Stopped,
-            ErrorKind::Exhausted => OffsetError::Exhausted,
-            _ => OffsetError::Defect(OffsetDefect::Geometry),
-        })?
-    } else {
-        None
+    //
+    // An open round's pieces on nets of one surface go on one net first: read as a cylinder each,
+    // they would be two, apart by their own roundings (row `PF7670`). A ball's pieces are read each by
+    // itself, as a net run on over them all has not a ball's structure, and go on one ball after. Every id
+    // is kept, so that what is said of the faces asked open is told on this body.
+    // perf: the reading's proofs, for a solid with a net of such a surface's structure only, and once
+    // more where net pieces are put on one net.
+    let mut read = analytic(body, cx)?;
+    let balls = open_balls(read.as_ref().unwrap_or(body), open, cx)?;
+    let nets = one_nets(body, open, |f| balls.contains_key(&f), cx)
+        .map(|(on, nets)| analytic(&on, cx).map(|again| (again.unwrap_or(on), nets)));
+    let nets = match nets.transpose()? {
+        Some((on, nets)) => {
+            read = Some(on);
+            Some(nets)
+        }
+        None => None,
     };
-    let body = read_as.as_ref().unwrap_or(body);
+    if let Some(one) = one_balls(read.as_ref().unwrap_or(body), &balls, cx)? {
+        read = Some(one);
+    }
+    let (body, nets) = (read.as_ref().unwrap_or(body), nets.as_ref());
     // A solid with closed cavities shelled inward, shell by shell: its cavities stay empty
     // (the pin's `shell_brep_full` takes `shell_by_shell` before `shell_brep`,
     // solidcraft#32524, pin #32578, row `PF4579`). Decided up front from the body's regions
@@ -313,7 +323,7 @@ pub fn shell(
                     ShellWhy::OverhangsRound { vertex },
                 )));
             }
-            hollowed_once_or_twice(body, open, thickness, join, cx)
+            hollowed_once_or_twice(body, open, nets, (thickness, join), cx)
         }
     }
     .and_then(|done| declared_openings(body, open, t, done, cx));
@@ -752,49 +762,82 @@ fn no_room(
     )
 }
 
+/// The faces asked open.
+///
+/// # Errors
+///
+/// [`OffsetError::Faces`] for one not in `body` or given twice.
+fn asked_open(body: &Brep, open: &[FaceId]) -> Result<BTreeSet<FaceId>, OffsetError> {
+    let mut opened: BTreeSet<FaceId> = BTreeSet::new();
+    for &f in open {
+        if body.face(f).is_none() {
+            return Err(OffsetError::Faces(OffsetFacesError::NoFace { face: f }));
+        }
+        if !opened.insert(f) {
+            return Err(OffsetError::Faces(OffsetFacesError::Repeated { face: f }));
+        }
+    }
+    Ok(opened)
+}
+
+/// The shell of `body` with its open faces that are pieces of one joined ([`one_opening`]), `nets`
+/// those put on one net; `None` where there are none.
+fn opened_as_one(
+    body: &Brep,
+    open: &[FaceId],
+    nets: Option<&BTreeSet<FaceId>>,
+    (thickness, join): (Length, Join),
+    cx: &mut Cx<'_>,
+) -> Result<Option<Done<Shelled>>, OffsetError> {
+    let Some((whole, joined)) = one_opening(body, open, nets, cx)? else {
+        return Ok(None);
+    };
+    let left: Vec<FaceId> = open
+        .iter()
+        .copied()
+        .filter(|&f| whole.face(f).is_some())
+        .collect();
+    let mut done = shell(&whole, &left, thickness, join, cx)?;
+    // What is said of the one face is said of each piece asked open that it is made of.
+    let faces = &joined.faces;
+    let pieces = |f: FaceId| {
+        open.iter()
+            .copied()
+            .filter(move |&p| p != f && faces.kept(p).contains(&f))
+    };
+    let said: Vec<Warning> = done
+        .report
+        .warnings
+        .iter()
+        .filter_map(|w| match w.entity {
+            Entity::Face(f) => Some(pieces(f).map(|p| Warning {
+                entity: Entity::Face(p),
+                kind: w.kind,
+            })),
+            _ => None,
+        })
+        .flatten()
+        .collect();
+    done.report.warnings.extend(said);
+    done.report.warnings.sort();
+    let changes = joined.then(done.changes, &done.body, |o| o);
+    Ok(Some(Done::new(done.body, changes, done.report)))
+}
+
 /// [`shell`] past its up-front refusals: the open face's pieces joined, the seams cleared, and the pin's
 /// retry with the seams clear of their rims' features, then with its spheres placed about their
 /// rims' axes.
 fn hollowed_once_or_twice(
     body: &Brep,
     open: &[FaceId],
-    thickness: Length,
-    join: Join,
+    nets: Option<&BTreeSet<FaceId>>,
+    (thickness, join): (Length, Join),
     cx: &mut Cx<'_>,
 ) -> Result<Done<Shelled>, OffsetError> {
     let mark = cx.scratch.owed_mark();
     // A dome or round in several faces opens as one (`one_opening`).
-    if let Some((whole, joined)) = one_opening(body, open, cx)? {
-        let left: Vec<FaceId> = open
-            .iter()
-            .copied()
-            .filter(|&f| whole.face(f).is_some())
-            .collect();
-        let mut done = shell(&whole, &left, thickness, join, cx)?;
-        // What is said of the one face is said of each piece asked open that it is made of.
-        let faces = &joined.faces;
-        let pieces = |f: FaceId| {
-            open.iter()
-                .copied()
-                .filter(move |&p| p != f && faces.kept(p).contains(&f))
-        };
-        let said: Vec<Warning> = done
-            .report
-            .warnings
-            .iter()
-            .filter_map(|w| match w.entity {
-                Entity::Face(f) => Some(pieces(f).map(|p| Warning {
-                    entity: Entity::Face(p),
-                    kind: w.kind,
-                })),
-                _ => None,
-            })
-            .flatten()
-            .collect();
-        done.report.warnings.extend(said);
-        done.report.warnings.sort();
-        let changes = joined.then(done.changes, &done.body, |o| o);
-        return Ok(Done::new(done.body, changes, done.report));
+    if let Some(done) = opened_as_one(body, open, nets, (thickness, join), cx)? {
+        return Ok(done);
     }
     let hollowed = |body: &Brep, cx: &mut Cx<'_>| hollow(body, open, thickness, join, cx);
     let on = |cleared: Option<crate::seams::Cleared>, cx: &mut Cx<'_>| match cleared {
@@ -873,12 +916,13 @@ fn fell_back(
     made
 }
 
-/// `body` with the open faces that meet on one stored sphere or cylinder merged into one, and
+/// `body` with the open faces that meet on one sphere, cylinder or net merged into one, and
 /// the changes of it; `None` where no two do. The wall's rim on an open dome or round is where
 /// the wall's offset meets its surface, wherever on it that is, so a split of the face must not
 /// decide it: with the faces apart, the face the wall ends at would be the only one it is
 /// carried onto (the pin's `open_splits::join`, solidcraft#33991, which keeps the split in what
-/// is left of the face; cylinders since row `PF7356`). A ball's pieces between rims that are circles
+/// is left of the face; cylinders since row `PF7356`, nets since `PF7670`: [`one_nets`]). A ball's
+/// pieces between rims that are circles
 /// are joined whole with its own seam laid again ([`scx_local::ball_in_one`], row `PF7876`): merged
 /// one by one, a dome in halves and then across kept a zigzag of their edges for its seam.
 ///
@@ -889,14 +933,16 @@ fn fell_back(
 fn one_opening(
     body: &Brep,
     open: &[FaceId],
+    nets: Option<&BTreeSet<FaceId>>,
     cx: &Cx<'_>,
 ) -> Result<Option<(Brep, Changes)>, OffsetError> {
     let ball = |f: FaceId| {
+        let on_net = nets.is_some_and(|n| n.contains(&f));
         open.contains(&f)
             .then(|| body.face(f))
             .flatten()
             .map(scx_brep::Face::surface)
-            .filter(|s| matches!(s, Surface::Sphere(_) | Surface::Cylinder(_)))
+            .filter(|s| on_net || matches!(s, Surface::Sphere(_) | Surface::Cylinder(_)))
     };
     let splits = open.iter().any(|&f| {
         ball(f).is_some_and(|s| {
@@ -962,9 +1008,10 @@ fn one_opening(
         let across: Vec<Point2> = e
             .fins()
             .filter(|fin| ball(fin.face).is_some())
-            .filter_map(|fin| body.face(fin.face))
-            .flat_map(|f| f.uses().filter(|u| u.edge().id() == e.id()))
-            .filter_map(|u| match u.geom() {
+            .filter_map(|fin| draft.face(fin.face))
+            .flat_map(|f| f.record().loops.iter().flat_map(|l| &l.uses))
+            .filter(|u| u.edge == e.id())
+            .filter_map(|u| match &u.geom {
                 UseGeom::Pcurve { curve, interval } => Some(curve.point(interval.mid())),
                 UseGeom::Point(_) => None,
             })
@@ -984,6 +1031,21 @@ fn one_opening(
     if !whole && !merged && healed.faces.is_empty() {
         return Ok(None);
     }
+    // The rim's pieces beside a stretched round are two curves, each over its own window, which the
+    // heal does not join: what the split cut is one curve again.
+    if let Some(on) = nets {
+        let ends: BTreeSet<VertexId> = body
+            .edges()
+            .filter(|e| e.fins().all(|fin| on.contains(&fin.face)))
+            .flat_map(|e| [e.start().id(), e.end().id()])
+            .collect();
+        for v in ends {
+            if draft.vertex(v).is_some_and(|x| x.edges().count() == 2) {
+                // one refused leaves its vertex on the rim, as the heal does
+                let _joined = draft.join_curves_at(v, cx.doc);
+            }
+        }
+    }
     match draft.finish(cx.doc) {
         Ok(made) => Ok(Some(made)),
         Err(un) if whole => Err(unjoined(LocalDefect::Finish(un.cause))),
@@ -994,6 +1056,250 @@ fn one_opening(
 /// The error of a ball whose pieces were taken to be joined ([`one_opening`]) and could not be.
 const fn unjoined(cause: LocalDefect) -> OffsetError {
     OffsetError::Local(LocalError::Defect(cause))
+}
+
+/// `body`'s open faces on nets that go on one another across the edges between them, each such
+/// group put on one net, the first face's run on over the others, and those faces; `None`
+/// where there is none (row `PF7670`). A round split in two and then stretched has a net for each
+/// piece, over its own window of the one surface: the two records differ, the surface does not,
+/// proved and not sampled ([`scx_blend::OneNet`]). The pin reads each net as its cylinder and
+/// compares those (`same_analytic_surface`); a net that is no cylinder it leaves split. A net that
+/// `is_ball` is left to [`one_balls`].
+fn one_nets(
+    body: &Brep,
+    open: &[FaceId],
+    is_ball: impl Fn(FaceId) -> bool,
+    cx: &Cx<'_>,
+) -> Option<(Brep, BTreeSet<FaceId>)> {
+    let net = |f: FaceId| {
+        open.contains(&f)
+            && !is_ball(f)
+            && body
+                .face(f)
+                .is_some_and(|x| matches!(x.surface(), Surface::Nurbs(_)))
+    };
+    let across = |f: FaceId| -> BTreeSet<FaceId> {
+        let uses = body.face(f).into_iter().flat_map(scx_brep::Face::uses);
+        uses.flat_map(|u| u.edge().fins().map(|fin| fin.face).collect::<Vec<_>>())
+            .filter(|&g| g != f && net(g))
+            .collect()
+    };
+    let seeds: BTreeSet<FaceId> = open.iter().copied().filter(|&f| net(f)).collect();
+    let mut on: BTreeSet<FaceId> = BTreeSet::new();
+    let mut draft: Option<Draft> = None;
+    // perf: one proof for each open net face beside another and for those before it in the group, on
+    // every shell open at two or more
+    for f in seeds {
+        if on.contains(&f) {
+            continue;
+        }
+        let mut group = vec![f];
+        let mut one = None;
+        let mut next = 0;
+        while let Some(&g) = group.get(next) {
+            next += 1;
+            for h in across(g) {
+                if group.contains(&h) || on.contains(&h) {
+                    continue;
+                }
+                group.push(h);
+                match scx_blend::OneNet::of(body, &group) {
+                    Some(more) => one = Some(more),
+                    None => _ = group.pop(),
+                }
+            }
+        }
+        if let Some(one) = one {
+            one.put(draft.get_or_insert_with(|| body.edit()))?;
+            on.extend(group);
+        }
+    }
+    // surfaces alone are written, so every id is kept; one that does not finish leaves the pieces apart
+    let (made, _) = draft?.finish(cx.doc).ok()?;
+    Some((made, on))
+}
+
+/// `body` with its NURBS faces that are a plane, cone, cylinder or sphere written as that surface
+/// ([`with_analytics`]); `None` where there are none, or geometry promotion is disabled.
+fn analytic(body: &Brep, cx: &mut Cx<'_>) -> Result<Option<Brep>, OffsetError> {
+    if !cx.promotes() {
+        return Ok(None);
+    }
+    let mut budget = cx.budget();
+    let read = with_analytics(body, cx.doc, cx.settings.proofs, &mut budget, cx.stop);
+    cx.scratch.note_unreported(budget.used());
+    read.map_err(|e| unread(&e))
+}
+
+/// The error of a reading of a net that stopped.
+fn unread(e: &BooleanError) -> OffsetError {
+    match e.kind() {
+        ErrorKind::Cancelled => OffsetError::Stopped,
+        ErrorKind::Exhausted => OffsetError::Exhausted,
+        _ => OffsetError::Defect(OffsetDefect::Geometry),
+    }
+}
+
+/// How far apart, in shares of the resolution, two open pieces of a ball may lie and be put on one
+/// ([`one_balls`]): what their nets may be apart by for one net ([`scx_blend::OneNet`]).
+const ONE_BALL: f64 = 1e-3;
+
+/// The faces across the edges of `f` in `body`.
+fn beside(body: &Brep, f: FaceId) -> impl Iterator<Item = FaceId> + '_ {
+    let uses = body.face(f).into_iter().flat_map(scx_brep::Face::uses);
+    uses.flat_map(|u| u.edge().fins().map(|fin| fin.face).collect::<Vec<_>>())
+        .filter(move |&g| g != f)
+}
+
+/// The spheres the open faces of `body` are that lie beside another open face: a face's own, or the
+/// one its net is read as ([`analytic_reading`]) though the face could not be written on it.
+fn open_balls(
+    body: &Brep,
+    open: &[FaceId],
+    cx: &mut Cx<'_>,
+) -> Result<BTreeMap<FaceId, scx_surface::Sphere>, OffsetError> {
+    let mut balls = BTreeMap::new();
+    let mut budget = cx.budget();
+    // perf: one more reading of a net the solid's reading left, only of an open one beside another
+    for &f in open {
+        let Some(face) = body.face(f) else {
+            continue;
+        };
+        let read = match face.surface() {
+            Surface::Sphere(s) => Some(*s),
+            net @ Surface::Nurbs(_)
+                if cx.promotes() && beside(body, f).any(|g| open.contains(&g)) =>
+            {
+                match analytic_reading(net, body.resolution(), &mut budget, cx.stop)
+                    .map_err(|e| unread(&e))?
+                    .map(|r| r.surface)
+                {
+                    Some(Surface::Sphere(s)) => Some(s),
+                    _ => None,
+                }
+            }
+            _ => None,
+        };
+        balls.extend(read.map(|s| (f, s)));
+    }
+    cx.scratch.note_unreported(budget.used());
+    Ok(balls)
+}
+
+/// `body` with each group of its open faces `balls` that are one ball in pieces, a net each read by
+/// itself, on one sphere, its first face's by id; `None` where every group is already. The spheres of a
+/// group meet across edges and are the same within the resolution: opened apart, each would have the
+/// cavity end on it alone, a sound solid of another volume.
+///
+/// # Errors
+///
+/// [`ShellWhy::SplitBall`] for a piece that does not go on its group's sphere: its net was read as
+/// the ball, but the face could not be written on it; the two are more than [`ONE_BALL`] apart (no
+/// point of one is farther from the other than their centres and radii are together); or its loops are
+/// not written there exactly or by a proved fit within what its edges state.
+/// [`OffsetError::Exhausted`] and [`OffsetError::Stopped`] from those fits.
+fn one_balls(
+    body: &Brep,
+    balls: &BTreeMap<FaceId, scx_surface::Sphere>,
+    cx: &mut Cx<'_>,
+) -> Result<Option<Brep>, OffsetError> {
+    let mut budget = cx.budget();
+    let made = on_one_ball(body, balls, *cx.doc, |draft, _, on, loops| {
+        // proved in every mode: a debt recorded on a piece would go unsaid with the opened face
+        let proofs = Proofs::Prove;
+        draft.fitted_loops(on, loops, &[], cx.doc, proofs, &mut budget, cx.stop)
+    });
+    cx.scratch.note_unreported(budget.used());
+    made
+}
+
+/// What writes a face's loops on another surface ([`Draft::fitted_loops`]).
+type Fitted = Result<(Vec<LoopRecord>, Vec<FittedUse>), PcurveWriteError>;
+
+/// [`one_balls`] with `write` for what writes a face's loops on its group's sphere.
+fn on_one_ball(
+    body: &Brep,
+    balls: &BTreeMap<FaceId, scx_surface::Sphere>,
+    doc: scx_brep::Document,
+    mut write: impl FnMut(&Draft, FaceId, &Surface, &[Vec<(EdgeId, Sense)>]) -> Fitted,
+) -> Result<Option<Brep>, OffsetError> {
+    let apart = |face: FaceId| {
+        OffsetError::Unsupported(OffsetUnsupported::Shell(ShellWhy::SplitBall { face }))
+    };
+    let Some(over) = body.bounding_box() else {
+        return Ok(None);
+    };
+    let res = body.resolution();
+    let on = |s: scx_surface::Sphere| Surface::Sphere(s);
+    let same = |a: scx_surface::Sphere, b: scx_surface::Sphere| {
+        a.sense() == b.sense() && scx_surface::same_surface(&on(a), &on(b), &over, res)
+    };
+    let sound = |u: &FittedUse| u.proved && !u.deferred && u.raise.is_none();
+    let mut seen: BTreeSet<FaceId> = BTreeSet::new();
+    let mut draft: Option<Draft> = None;
+    let mut placed = None;
+    for (&f, &first) in balls {
+        let mut group = BTreeSet::new();
+        let mut next = vec![(f, first)];
+        while let Some((g, s)) = next.pop() {
+            if seen.insert(g) {
+                group.insert(g);
+                next.extend(
+                    beside(body, g)
+                        .filter_map(|h| Some((h, *balls.get(&h)?)))
+                        .filter(|&(_, t)| same(s, t)),
+                );
+            }
+        }
+        if group.len() < 2 {
+            continue;
+        }
+        let sphere = on(first);
+        // the whole group is on the one sphere, or none of the shell is made
+        for g in group {
+            let face = body.face(g).ok_or_else(|| apart(g))?;
+            let Surface::Sphere(own) = face.surface() else {
+                return Err(apart(g));
+            };
+            if *own == first {
+                continue;
+            }
+            let off = (own.frame().origin() - first.frame().origin()).length()
+                + (own.radius().mm() - first.radius().mm()).abs();
+            if off > ONE_BALL * res.zone().mm() {
+                return Err(apart(g));
+            }
+            let loops: Vec<Vec<_>> = (face.record().loops.iter())
+                .map(|l| l.uses.iter().map(|u| (u.edge, u.sense)).collect())
+                .collect();
+            let draft = draft.get_or_insert_with(|| body.edit());
+            let written = match write(draft, g, &sphere, &loops) {
+                Ok((written, fits)) if fits.iter().all(sound) => written,
+                Err(PcurveWriteError::Fit {
+                    cause: FitCause::Exhausted(_),
+                    ..
+                }) => return Err(OffsetError::Exhausted),
+                Err(PcurveWriteError::Fit {
+                    cause: FitCause::Stopped,
+                    ..
+                }) => return Err(OffsetError::Stopped),
+                Ok(_) | Err(_) => return Err(apart(g)),
+            };
+            draft
+                .edit_face(g, |rec| {
+                    rec.surface = sphere.clone();
+                    rec.loops = written;
+                })
+                .ok_or_else(|| apart(g))?;
+            placed.get_or_insert(g);
+        }
+    }
+    let (Some(draft), Some(g)) = (draft, placed) else {
+        return Ok(None);
+    };
+    // surfaces and their pcurves alone are written, so every id is kept
+    let (made, _) = draft.finish(&doc).map_err(|_| apart(g))?;
+    Ok(Some(made))
 }
 
 /// Whether `refusal` can come from where a seam of `body` ends: a seam's end passed on its
@@ -1039,15 +1345,7 @@ pub(crate) fn hollow_choosing(
 ) -> Result<Done<Shelled>, OffsetError> {
     let t = thickness.mm();
     let pair = pair(body)?;
-    let mut opened: BTreeSet<FaceId> = BTreeSet::new();
-    for &f in open {
-        if body.face(f).is_none() {
-            return Err(OffsetError::Faces(OffsetFacesError::NoFace { face: f }));
-        }
-        if !opened.insert(f) {
-            return Err(OffsetError::Faces(OffsetFacesError::Repeated { face: f }));
-        }
-    }
+    let opened = asked_open(body, open)?;
     let asks: Vec<(FaceId, Length)> = body
         .faces()
         .map(scx_brep::Face::id)
@@ -3485,10 +3783,138 @@ pub fn offset_sheet(
 mod tests {
     use super::*;
     use scx_brep::Document;
-    use scx_brep::op::{NoTrace, PlainCx, Proofs, Scratch, Settings};
+    use scx_brep::op::{NoTrace, PlainCx, Scratch, Settings};
     use scx_num::budget::Stop;
     use scx_num::extent2d::Extent2d;
     use scx_num::frame::Frame;
+
+    /// A ball's pieces go on one sphere all of them, or the shell is refused at the one that does not:
+    /// its fit unavailable, unproved, or with its edge raised, whichever piece it is, the one between the
+    /// others too. None is passed over (t2 1270X).
+    #[test]
+    fn a_ball_in_pieces_goes_on_one_sphere_whole_or_is_refused() {
+        use scx_boolean::{Tool, split_faces};
+        let doc = Document::default();
+        let mut plain = PlainCx::new();
+        let cx = &mut plain.cx(&doc);
+        let mm = Length::from_mm;
+        let at = |o: [f64; 3], z: scx_num::vector3d::Vec3, x: scx_num::vector3d::Vec3| {
+            Frame::new(Point3::new(o[0], o[1], o[2]), z, x).unwrap()
+        };
+        let (x, y, z) = (
+            scx_num::vector3d::Vec3::X,
+            scx_num::vector3d::Vec3::Y,
+            scx_num::vector3d::Vec3::Z,
+        );
+        // the ball of radius 5 between z = 1 and z = 3, its round side in three by x = -1.5 and 1.5
+        let ball = scx_make::sphere(&at([0.0; 3], z, x), mm(5.0), cx).unwrap();
+        let slab = scx_make::block(&at([-9.0, -9.0, 1.0], z, x), [18.0, 18.0, 2.0].map(mm), cx);
+        let mut body = boolean(&ball.body, &slab.unwrap().body, BooleanOp::Intersect, cx)
+            .unwrap()
+            .body;
+        let round = |b: &Brep| -> Vec<FaceId> {
+            let on = |f: &scx_brep::Face<'_>| !matches!(f.surface(), Surface::Plane(_));
+            b.faces().filter(on).map(scx_brep::Face::id).collect()
+        };
+        for cut in [-1.5, 1.5] {
+            let plane = Surface::Plane(scx_surface::Plane::new(at([cut, 0.0, 0.0], x, y)));
+            body = split_faces(&body, &round(&body), &[Tool::Surface(&plane)], cx)
+                .unwrap()
+                .body;
+        }
+        let open = round(&body);
+        let nets = scx_bodyq::nurbs_twin_of(&body, &open).unwrap().body;
+        let read = analytic(&nets, cx).unwrap().unwrap();
+        let balls = open_balls(&read, &open, cx).unwrap();
+        assert_eq!(balls.len(), open.len());
+        let first = *balls.first_key_value().unwrap().1;
+        let moved: Vec<FaceId> = (balls.iter())
+            .filter(|&(_, s)| *s != first)
+            .map(|(&f, _)| f)
+            .collect();
+        // one of them has open pieces on both its sides
+        let sides = |f: FaceId| {
+            let near: BTreeSet<FaceId> = beside(&read, f).filter(|g| open.contains(g)).collect();
+            near.len()
+        };
+        assert!(moved.iter().any(|&f| sides(f) > 1), "{moved:?}");
+        let fit = |draft: &Draft, on: &Surface, loops: &[Vec<(EdgeId, Sense)>]| {
+            let (mut budget, stop) = (scx_num::budget::Budget::unlimited(), Stop::new());
+            draft.fitted_loops(on, loops, &[], &doc, Proofs::Prove, &mut budget, &stop)
+        };
+        let one = on_one_ball(&read, &balls, doc, |d, _, on, loops| fit(d, on, loops))
+            .unwrap()
+            .unwrap();
+        for &f in &open {
+            assert_eq!(*one.face(f).unwrap().surface(), Surface::Sphere(first));
+        }
+        let edge = read.edges().next().unwrap().id();
+        let sound = FittedUse {
+            edge,
+            bound: 1e-6,
+            proved: true,
+            deferred: false,
+            fits: 1,
+            raise: None,
+        };
+        let raise = scx_brep::op::Raise {
+            entity: Entity::Edge(edge),
+            before: scx_num::units::Accuracy::ZERO,
+            after: scx_num::units::Accuracy::ZERO,
+        };
+        let unsound = [
+            FittedUse {
+                proved: false,
+                ..sound
+            },
+            FittedUse {
+                deferred: true,
+                ..sound
+            },
+            FittedUse {
+                raise: Some(raise),
+                ..sound
+            },
+        ];
+        for &bad in &moved {
+            for how in 0..=unsound.len() {
+                let made = on_one_ball(&read, &balls, doc, |d, f, on, loops| {
+                    if f != bad {
+                        return fit(d, on, loops);
+                    }
+                    if how == 0 {
+                        let cause = FitCause::WideBand;
+                        return Err(PcurveWriteError::Fit { edge, cause });
+                    }
+                    fit(d, on, loops).map(|(l, _)| (l, vec![unsound[how - 1]]))
+                });
+                assert!(
+                    matches!(
+                        made,
+                        Err(OffsetError::Unsupported(OffsetUnsupported::Shell(
+                            ShellWhy::SplitBall { face }
+                        ))) if face == bad
+                    ),
+                    "{bad:?}, {how}"
+                );
+            }
+        }
+        // a piece read as the ball whose face is still on its net
+        let mut draft = read.edit();
+        let net = nets.face(moved[0]).unwrap().record().clone();
+        draft.edit_face(moved[0], |rec| {
+            (rec.surface, rec.loops) = (net.surface, net.loops);
+        });
+        let left = draft.finish(&doc).unwrap().0;
+        let again = open_balls(&left, &open, cx).unwrap();
+        assert_eq!(again.len(), open.len());
+        let made = one_balls(&left, &again, cx);
+        assert!(matches!(
+            made,
+            Err(OffsetError::Unsupported(OffsetUnsupported::Shell(ShellWhy::SplitBall { face })))
+                if face == moved[0]
+        ));
+    }
 
     /// #29729 (row PF4751): a closed inward shell whose result has no region more than the
     /// body (the body itself) lost its cavity; one with the cavity did not, and neither an
