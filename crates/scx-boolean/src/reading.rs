@@ -1309,20 +1309,36 @@ fn keeps_to(
 ///
 /// Along a period that is the whole of it as soon as the face is not proved within one copy
 /// ([`Face::uv_cover`]: [`Face::uv_box`] takes a real run past the cut for a rounding where the knots
-/// are far from 0). `None` where a box is not there or misses the domain.
+/// are far from 0). The whole of it is from the net's first knot to its last: `base + period`, both
+/// rounded, can lose a knot span at the end. `None` where a box is not there or misses the domain.
 fn covered(face: Face<'_>) -> Option<(Extent2d, Extent2d)> {
+    let Surface::Nurbs(net) = face.surface() else {
+        return None;
+    };
     let (cover, uncut, d) = (face.uv_cover()?, face.uv_uncut()?, face.surface().domain());
-    let along = |d: ParamDomain, cover: Extent1d, uncut: Extent1d| match d {
-        ParamDomain::Periodic { period, base, .. } => {
-            let whole = Extent1d::new(base, base + period)?;
+    let along = |d: ParamDomain, whole: Extent1d, cover: Extent1d, uncut: Extent1d| match d {
+        ParamDomain::Periodic { .. } => {
             let within = whole.min() <= cover.min() && cover.max() <= whole.max();
             Some((if within { cover } else { whole }, cover))
         }
         ParamDomain::Bounded(e) => Some((uncut.intersect(e)?, uncut)),
         _ => None,
     };
-    let u = along(d.u, cover.x_interval(), uncut.x_interval())?;
-    let v = along(d.v, cover.y_interval(), uncut.y_interval())?;
+    let whole = net.domain();
+    let [u, v] = [
+        along(
+            d.u,
+            whole.x_interval(),
+            cover.x_interval(),
+            uncut.x_interval(),
+        )?,
+        along(
+            d.v,
+            whole.y_interval(),
+            cover.y_interval(),
+            uncut.y_interval(),
+        )?,
+    ];
     let on = |u: Extent1d, v: Extent1d| Extent2d::from_bounds(u.min(), v.min(), u.max(), v.max());
     Some((on(u.0, v.0)?, on(u.1, v.1)?))
 }
@@ -2001,20 +2017,23 @@ mod tests {
         turn: [f64; 2],
         up: [f64; 2],
     ) -> scx_brep::Brep {
-        let doc = scx_brep::Document::default();
         let held = wall_net(axis, base, 1, up, bump);
         let [a, b] = turn.map(|t| base + t);
         let over = match axis {
             ParamAxis::U => Extent2d::from_bounds(a, up[0], b, up[1]),
             ParamAxis::V => Extent2d::from_bounds(up[0], a, up[1], b),
         };
-        let ring = box_loops(&over.unwrap()).unwrap();
+        let wall = wall_net(axis, base, 0, [0.0, 1.0], bump);
+        sheet_of(&held, over.unwrap(), wall.with_period(axis).unwrap())
+    }
+
+    /// The sheet over the box `over` of `held`, its face then put on `wall`, the same surface there.
+    fn sheet_of(held: &NurbsSurface<3>, over: Extent2d, wall: NurbsSurface<3>) -> scx_brep::Brep {
+        let doc = scx_brep::Document::default();
+        let ring = box_loops(&over).unwrap();
         let on = Surface::Nurbs(std::sync::Arc::new(held.clone()));
         let mut budget = Budget::new(100_000);
-        let sheet = iso_sheet(&on, &held, ring, false, &mut budget, doc);
-        let (sheet, id) = sheet.unwrap();
-        let wall = wall_net(axis, base, 0, [0.0, 1.0], bump);
-        let wall = wall.with_period(axis).unwrap();
+        let (sheet, id) = iso_sheet(&on, held, ring, false, &mut budget, doc).unwrap();
         let mut d = sheet.into_draft();
         d.face_mut(id).unwrap().surface = Surface::Nurbs(std::sync::Arc::new(wall));
         d.finish(&doc).unwrap().0
@@ -2073,6 +2092,63 @@ mod tests {
                 let p = face.unwrap().surface().point(p);
                 let out = (p.x * p.x + p.y * p.y).sqrt() - 12.0;
                 assert!((out - 0.04).abs() < 1e-3, "{axis:?} from {base}: {out}");
+            }
+        }
+    }
+
+    /// t2 1290I: a net whose knots go from `-2^40` to `2^-14`. Its period rounds to `2^40`, which ends
+    /// at 0, a whole quarter of the turn short, and the wall was read as a cylinder by the other three
+    /// while a pole of the last one stood 0.2 mm out. With that pole on the circle it is the cylinder.
+    #[test]
+    fn a_period_that_rounds_a_knot_span_away_does_not_hide_it() {
+        let (b, end) = (fmath::powi(2.0, 40), fmath::powi(2.0, -14));
+        let corners = [-b, -0.75 * b, -0.5 * b, 0.0, end];
+        assert_eq!(-b + (end + b), 0.0);
+        let knots = [0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 4].map(|i: usize| corners[i]);
+        let knots = scx_nurbs::KnotVector::new(2, knots.to_vec()).unwrap();
+        let line = scx_nurbs::KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let turn = [0.0, 1.0, 1.0, 1.0, 0.0, -1.0, -1.0, -1.0];
+        for axis in [ParamAxis::U, ParamAxis::V] {
+            for pole in [12.2, 12.0] {
+                let round = axis == ParamAxis::U;
+                let cells: Vec<(usize, usize)> = if round {
+                    (0..18).map(|k| (k / 2, k % 2)).collect()
+                } else {
+                    (0..18).map(|k| (k % 9, k / 9)).collect()
+                };
+                let at = |&(i, j): &(usize, usize)| {
+                    let x = if i == 7 {
+                        pole
+                    } else {
+                        12.0 * turn[(i + 2) % 8]
+                    };
+                    [x, 12.0 * turn[i % 8], [0.0, 10.0][j]]
+                };
+                let weight = |c: &(usize, usize)| [1.0, 0.5_f64.sqrt()][c.0 % 2];
+                let (n, m) = if round { (9, 2) } else { (2, 9) };
+                let points = cells.iter().map(at).collect();
+                let points = scx_nurbs_surface::Net::new(n, m, points).unwrap();
+                let weights = cells.iter().map(weight).collect();
+                let weights = scx_nurbs_surface::Net::new(n, m, weights).unwrap();
+                let (over, u, v) = if round {
+                    let over = Extent2d::from_bounds(corners[1], 0.0, end, 1.0);
+                    (over, knots.clone(), line.clone())
+                } else {
+                    let over = Extent2d::from_bounds(0.0, corners[1], 1.0, end);
+                    (over, line.clone(), knots.clone())
+                };
+                let net = NurbsSurface::new(u, v, points, Some(weights)).unwrap();
+                let body = sheet_of(&net, over.unwrap(), net.clone().with_period(axis).unwrap());
+                let read = wall_read(&body);
+                if pole > 12.0 {
+                    assert_eq!(read, None, "{axis:?}");
+                } else {
+                    let (r, off) = read.unwrap();
+                    assert!(
+                        (r - 12.0).abs() < 1e-9 && off < 1e-9,
+                        "{axis:?}: {r}, {off}"
+                    );
+                }
             }
         }
     }
