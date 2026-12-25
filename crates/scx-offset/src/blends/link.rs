@@ -6,6 +6,8 @@
 //! small end is the round of the sides' corner, and would follow a side that moves; but the large
 //! end stays, and the small one stays with it. Both are ordinary faces of the move.
 
+use std::collections::BTreeSet;
+
 use scx_brep::{Brep, EdgeShape, Face, FaceId};
 use scx_num::fmath;
 use scx_num::vector3d::{Point3, Vec3};
@@ -87,7 +89,7 @@ fn plane_of(body: &Brep, f: FaceId) -> Option<&Plane> {
 /// as it does and turning past half a circle, is the large end of a link of which `f` is the small
 /// one (the pin's `small_end_of_cut_link`): it touches both `sides` from the side `c` touches them
 /// from (`contacts`), and both run to it ([`runs_to`]) in one section, at heights they share with
-/// `f`. A boss near a corner is neither joined to its sides nor parted from them by an opening.
+/// `f`, in however many edges. A boss near a corner is neither joined to its sides nor parted from them by an opening.
 /// Two faces within the pin's tangency of tangent leave `R (1 - cos)` between them.
 fn larger_end(
     body: &Brep,
@@ -103,7 +105,7 @@ fn larger_end(
     let slack = 1.0 - fmath::cos(PIN_TANGENCY_DEG.to_radians());
     let axis = c.frame().z().as_vec();
     // the heights at which each side touches `f`
-    let own = sides.map(|s| meeting(body, s, |g| g.id() == f, axis));
+    let own = sides.map(|s| meeting(body, s, |g| g.id() == f, axis, tol));
     body.faces().filter(|g| g.id() != f).any(|g| {
         let Surface::Cylinder(o) = g.surface() else {
             return false;
@@ -119,88 +121,112 @@ fn larger_end(
             return false;
         }
         let reach = |side: FaceId, to: Vec3| {
-            let p = plane_of(body, side)?;
+            let Some(p) = plane_of(body, side) else {
+                return Vec::new();
+            };
             let n = p.frame().z().as_vec();
             let n = n * n.dot(to).signum();
             if ((p.frame().origin() - at).dot(n) - big).abs() > tol + big * slack {
-                return None;
+                return Vec::new();
             }
-            runs_to(body, side, g, at + n * big, axis)
+            runs_to(body, side, g, at + n * big, axis, tol)
         };
         let [s1, s2] = sides;
-        let runs = [
-            own[0],
-            own[1],
-            reach(s1, contacts[0]),
-            reach(s2, contacts[1]),
-        ];
-        runs.into_iter()
-            .try_fold([f64::NEG_INFINITY, f64::INFINITY], |[lo, hi], r| {
-                r.map(|[a, b]| [lo.max(a), hi.min(b)])
-            })
-            .is_some_and(|[lo, hi]| hi - lo > tol)
+        let ends = shared(&reach(s1, contacts[0]), &reach(s2, contacts[1]));
+        shared(&shared(&own[0], &own[1]), &ends)
+            .iter()
+            .any(|[lo, hi]| hi - lo > tol)
     })
 }
 
-/// The heights along `axis` at which the face `side` runs to the cylinder of `end`: along an edge
-/// they share, or up to an opening, a hole along the axis that holds the place `touch` where the
-/// two would touch and that meets both.
+/// The heights along `axis` at which the face `side` runs to the cylinder of `end`: along the edges
+/// they share, and up to each opening, a hole along the axis that holds the place `touch` where the
+/// two would touch, over the heights at which it meets both.
 fn runs_to(
     body: &Brep,
     side: FaceId,
     end: Face<'_>,
     touch: Point3,
     axis: Vec3,
-) -> Option<[f64; 2]> {
+    tol: f64,
+) -> Vec<[f64; 2]> {
     let onto = |g: Face<'_>| g.surface() == end.surface();
-    if let Some(joined) = meeting(body, side, onto, axis) {
-        return Some(joined);
-    }
     let slack = 1.0 - fmath::cos(PIN_TANGENCY_DEG.to_radians());
-    body.face(side)?
-        .uses()
+    let holds = |h: Face<'_>| match h.surface() {
+        Surface::Cylinder(w) => {
+            let off = touch - w.frame().origin();
+            hollow_round(h)
+                && axis.cross(w.frame().z().as_vec()).length() <= slack
+                && (off - axis * axis.dot(off)).length() < w.radius().mm()
+        }
+        _ => false,
+    };
+    let beside: BTreeSet<FaceId> = body
+        .face(side)
+        .into_iter()
+        .flat_map(|s| s.uses())
         .flat_map(|u| u.edge().fins().map(|n| n.face).collect::<Vec<_>>())
-        .filter_map(|h| body.face(h))
-        .filter(|h| match h.surface() {
-            Surface::Cylinder(w) => {
-                let off = touch - w.frame().origin();
-                hollow_round(*h)
-                    && axis.cross(w.frame().z().as_vec()).length() <= slack
-                    && (off - axis * axis.dot(off)).length() < w.radius().mm()
-            }
-            _ => false,
-        })
-        .find_map(|h| {
-            let [a, b] = meeting(body, side, |g| g.id() == h.id(), axis)?;
-            let [c, d] = meeting(body, h.id(), onto, axis)?;
-            (a.max(c) < b.min(d)).then(|| [a.max(c), b.min(d)])
-        })
+        .collect();
+    let mut all = meeting(body, side, onto, axis, tol);
+    for h in beside.into_iter().filter_map(|h| body.face(h)) {
+        if holds(h) {
+            all.extend(shared(
+                &meeting(body, side, |g| g.id() == h.id(), axis, tol),
+                &meeting(body, h.id(), onto, axis, tol),
+            ));
+        }
+    }
+    joined(all, tol)
 }
 
-/// The heights along `axis` of the edge along it that the face `f` shares with a face `with`
-/// takes; `None` where there is none.
+/// The heights along `axis` of the edges along it that the face `f` shares with a face `with`
+/// takes, those that follow each other as one.
 fn meeting(
     body: &Brep,
     f: FaceId,
     with: impl Fn(Face<'_>) -> bool,
     axis: Vec3,
-) -> Option<[f64; 2]> {
+    tol: f64,
+) -> Vec<[f64; 2]> {
     let slack = 1.0 - fmath::cos(PIN_TANGENCY_DEG.to_radians());
-    body.face(f)?.uses().find_map(|u| {
-        let e = u.edge();
-        if !e
-            .fins()
+    let Some(face) = body.face(f) else {
+        return Vec::new();
+    };
+    let edges = face.uses().map(|u| u.edge()).filter(|e| {
+        e.fins()
             .any(|n| n.face != f && body.face(n.face).is_some_and(&with))
-        {
-            return None;
-        }
+    });
+    let heights = edges.filter_map(|e| {
         let ends = [e.start().point(), e.end().point()];
         let along = ends[1] - ends[0];
         let straight = along.length() > 0.0
             && along.length() - along.dot(axis).abs() <= slack * along.length();
         let [a, b] = ends.map(|p| (p - Point3::new(0.0, 0.0, 0.0)).dot(axis));
         straight.then(|| [a.min(b), a.max(b)])
-    })
+    });
+    joined(heights.collect(), tol)
+}
+
+/// The stretches `all` in order, those that overlap or lie no more than `tol` apart as one: where
+/// an edge ends is nothing to the sides, a gap between two is.
+fn joined(mut all: Vec<[f64; 2]>, tol: f64) -> Vec<[f64; 2]> {
+    all.sort_by(|a, b| a[0].total_cmp(&b[0]));
+    let mut out: Vec<[f64; 2]> = Vec::with_capacity(all.len());
+    for [lo, hi] in all {
+        match out.last_mut() {
+            Some(last) if lo - last[1] <= tol => last[1] = last[1].max(hi),
+            _ => out.push([lo, hi]),
+        }
+    }
+    out
+}
+
+/// The stretches that lie in one of `a` and in one of `b`.
+fn shared(a: &[[f64; 2]], b: &[[f64; 2]]) -> Vec<[f64; 2]> {
+    a.iter()
+        .flat_map(|p| b.iter().map(move |q| [p[0].max(q[0]), p[1].min(q[1])]))
+        .filter(|[lo, hi]| lo < hi)
+        .collect()
 }
 
 #[cfg(test)]
