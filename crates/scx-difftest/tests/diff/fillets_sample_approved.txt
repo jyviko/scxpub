@@ -43,8 +43,8 @@
 14755-round-between-cone-and-plane-chamfers#0 built sampled pin=built owed=EndBallGrown
 1488-fillet-slab-end-after-nudged-loft-join#3 built - pin=built -
 15437-fillet-round-ends-at-crease-beside-drafted-side#13 built truth pin=built -
-15505-chamfer-end-cap-between-two-faces-of-one-cylinder#3 built sampled pin=built owed=BandCutSections differs=1e-4
-15505-chamfer-end-cap-on-one-cylinder-face#3 built sampled pin=built owed=BandCutSections differs=1e-4
+15505-chamfer-end-cap-between-two-faces-of-one-cylinder#3 built sampled pin=built owed=BandCutSections
+15505-chamfer-end-cap-on-one-cylinder-face#3 built sampled pin=built owed=BandCutSections
 1557-fillet-vertical-corners-after-bottom-rounds#3 built truth pin=built -
 15768-fillet-ledge-concave-edge-beside-bore-mirror-r0-5#3 built truth pin=built -
 15768-fillet-ledge-concave-edge-beside-bore-r0-5#3 built truth pin=built -
@@ -71,6 +71,7 @@
 17600-fillet-rim-and-slot-edge-mitred-at-a-four-edge-corner-r0-3#12 built sampled pin=built owed=RibTangentEnd
 17600-fillet-rim-and-slot-edge-mitred-at-a-four-edge-corner#3 built - pin=built -
 17600-fillet-rim-and-slot-edge-mitred-at-a-four-edge-corner#12 built sampled pin=built owed=RibTangentEnd
+18424-rim-round-across-a-pocket-wall-closing-its-ledge-r0-3#8 unsupported - pin=built BL12: blend_corner Join(Cliff)
 18823-chain-and-wall-window-s1p65-top5p1-d0p4-bands-apart#3 built sampled pin=built owed=RailBand differs=1e-4
 18823-chain-and-wall-window-s1p65-top5p15-d0p4-bands-apart#3 built sampled pin=built owed=RailBand differs=1e-4
 18823-chain-and-wall-window-s1p65-top5p2-d0p3881-bands-apart#3 built sampled pin=built owed=RailBand differs=1e-4
@@ -185,12 +186,22 @@
 3314-round-running-on-into-an-earlier-round#8 unsupported - pin=built BL12: blend_corner Join(Cliff)
 334-fillet-top-outline-after-concave-rounds#3 built truth pin=built -
 3369-fillet-edge-ends-on-tangent-seam#3 built truth pin=built -
+36165-chamfer-an-upright-edge-beside-a-cylinder-seam#4 built truth pin=built - differs=1e-6
+36165-round-a-rib-s-root-beside-a-boss-seam#6 built sampled pin=built owed=SideFaceTurn
+36165-round-an-upright-edge-beside-a-cylinder-seam#4 built truth pin=built -
+36231-round-on-ball-rim-stops-on-leg-standing-on-ball#6 refused - pin=built blend_too_large
+36240-round-a-rib-s-top-edge-at-a-boss-seam-r1#4 built sampled pin=built owed=TraceMargin
+36240-round-a-rib-s-top-edge-at-a-boss-seam-r2#4 built sampled pin=built owed=TraceMargin
+3650-round-plate-edge-past-a-foot-round-onto-a-curved-rib-r2#0 setback - pin=built NotPlanar
 3655-chamfer-edge-order-box#3 built truth pin=built -
 3662-round-mirror-set-r0-5#2 built sampled pin=built owed=RailBand
 3750-fillet-top-face-slot-rims-into-rounded-wall-foot-r0-5#1 refused - pin=refused trace_ball_folds (the rolling ball of radius 0.5 folds over itself along the edge (its touch circles move back), and scx does not build a round past that; no size shown to build is named)
 3753-circular-pattern-of-hole-and-its-rim-chamfer#3 built truth pin=built -
 3779-chamfer-all-spline-spans#3 built sampled pin=built owed=BandCutSections
 3779-fillet-all-spline-spans#3 built - pin=built -
+38242-foot-round-past-rim-of-ball#6 unsupported - pin=built BL16: blend_unrolled NotExact
+38397-floor-round-a-hair-under-the-upright-ones#4 built - pin=built -
+38397-floor-round-a-hair-under-the-upright-ones#6 built sampled pin=built owed=TraceContraction
 3868-chamfer-concave-edge-adds-material#3 built truth pin=built -
 4055-chamfer-bar-edge-over-joined-pin#3 built truth pin=built - differs=1e-4
 4101-chamfer-tapered-plug-corners#3 built truth pin=built -
