@@ -31,7 +31,9 @@
 //!   both run at once the second derivative is `|a - b|^2 + D.P - D.Q`. Where it is negative at every pair
 //!   no pair of the two stretches, their ends included, is a nearest one, and none is lost: the edges
 //!   overlap, bending toward each other, and both contacts are of the overlap's one deep stretch. The
-//!   bore's rims are this case. Where neither is shown, two nearest places can stand there, and stay two.
+//!   bore's rims are this case. That says something of a stretch's own ends only where the curve goes on
+//!   smoothly past them: a net can have a corner at a knot, and be nearest there. So this second reading is
+//!   not taken where a hit is at a knot of either curve. Where neither is shown, two nearest places can stand there, and stay two.
 //!
 //! Two edges running along each other meet or bend alike, and keep both ends.
 //!
@@ -230,7 +232,7 @@ fn one_place(a: &Curve, ta: [f64; 2], b: &Curve, tb: [f64; 2], reach: f64) -> Op
     let one_nearest = (Ivl::from(1.0) + p).lo > 0.0 && (p - q - p * q).lo > 0.0;
     let tilt = a.first - b.first;
     let bent = tilt.x.square() + tilt.y.square() + tilt.z.square() + p - q;
-    let none_nearest = bent.hi < 0.0;
+    let none_nearest = a.goes_on && b.goes_on && bent.hi < 0.0;
     (one_nearest || none_nearest).then_some([a.at, b.at])
 }
 
@@ -256,6 +258,8 @@ struct Run {
     /// The two places' lengths from the middle, and every place's between them.
     to: [Ivl; 2],
     half: Ivl,
+    /// Whether the curve is smooth through both places: neither is a knot of a net.
+    goes_on: bool,
 }
 
 impl Run {
@@ -298,6 +302,10 @@ impl Run {
             bend: (over[1] - first * over[1].dot(first)) / speeds.square(),
             to,
             half: to[0].hull(to[1]),
+            goes_on: match c {
+                Curve::Nurbs(n) => !n.knots().iter().any(|k| ends.contains(k)),
+                _ => true,
+            },
         })
     }
 
@@ -316,10 +324,13 @@ impl Run {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use scx_curve::{Circle, Curve, Line};
     use scx_num::frame::{Frame, Sense};
     use scx_num::units::Length;
     use scx_num::vector3d::{Point3, Vec3};
+    use scx_nurbs::{KnotVector, NurbsCurve};
 
     use super::one_place;
 
@@ -416,6 +427,34 @@ mod tests {
             let on = [-s, s].map(|y| way * scx_num::fmath::asin(y));
             assert_eq!(joined(&round, on, &line, [-s, s]), one, "{far} {s}");
         }
+    }
+
+    /// t2's control in 1293M: a quadratic net over a line, 3.3e-7 off it, with a corner at double
+    /// knots `s` either way of the middle. It rises away from both, outward as well as inward, so
+    /// they are two nearest places 1.5e-5 apart, though between them it bends as an overlap does.
+    /// Two hits inside the knots are of that overlap, and one.
+    #[test]
+    fn two_corners_of_a_net_are_two_nearest_places() {
+        let (s, g) = (7.5e-6, 3.3e-7);
+        let left = [
+            [0.0, -1.0, g + 2.0 * s * (1.0 - s)],
+            [0.0, -0.5 * (1.0 + s), g + s * (1.0 - s)],
+            [0.0, -s, g],
+        ];
+        let mut points = left.to_vec();
+        points.push([0.0, 0.0, g + 2.0 * s * s]);
+        points.extend(left.iter().rev().map(|&[x, y, z]| [x, -y, z]));
+        let knots = vec![-1.0, -1.0, -1.0, -s, -s, s, s, 1.0, 1.0, 1.0];
+        let knots = KnotVector::new(2, knots).unwrap();
+        let net = Curve::Nurbs(Arc::new(NurbsCurve::new(knots, points, None).unwrap()));
+        let line = along_y(0.0, 0.0);
+        let off = |y: f64| net.point(y).distance(line.point(y));
+        for y in [-1.1 * s, -0.9 * s, 0.0, 0.9 * s, 1.1 * s] {
+            assert!(off(y) > off(s) && off(y) > off(-s), "{y}");
+        }
+        assert!(!joined(&net, [-s, s], &line, [-s, s]));
+        let inside = [-0.9 * s, 0.9 * s];
+        assert!(joined(&net, inside, &line, inside));
     }
 
     /// Two stretches that stick out past each other, asked in both orders. 5e-6 mm along, over an
