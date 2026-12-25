@@ -865,8 +865,14 @@ fn a_tessellated_item_does_not_hide_the_exact_one() {
 #40=(GEOMETRIC_REPRESENTATION_ITEM()REPOSITIONED_TESSELLATED_ITEM(#41)REPRESENTATION_ITEM('')TESSELLATED_GEOMETRIC_SET(())TESSELLATED_ITEM());
 #41=AXIS2_PLACEMENT_3D('',#30,$,$);";
     assert_eq!(
-        groups(&report(&part("#18,#40", placed))),
+        groups(&report(&part("#18", placed))),
         [("tessellated shapes", 1, 40)]
+    );
+    // One that the part's shape lists is read (row PF8841), and is no unused record that the point
+    // could count with: what is listed as construction geometry is reported, used or not.
+    assert_eq!(
+        groups(&report(&part("#18,#40", placed))),
+        [("construction geometry", 1, 30)]
     );
 }
 
