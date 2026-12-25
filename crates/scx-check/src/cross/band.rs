@@ -3271,7 +3271,13 @@ fn proved(
             band.along.is_none()
                 && (Ivl::from(gap.max(0.0)) * Ivl::from(speed)).hi + s.acc >= allowed
         };
-        let (cut_lo, cut_hi) = (falls_short(low - a0), falls_short(a1 - high));
+        // A short edge's band is already cut, to that enclosure of the whole pcurve: where the
+        // pieces stop inside it the band ends with them, however little that is.
+        let (cut_lo, cut_hi) = if band.along.is_some() {
+            (low > a0, high < a1)
+        } else {
+            (falls_short(low - a0), falls_short(a1 - high))
+        };
         // At a cut end the band stops at the farthest image of a cut point, not at the
         // pieces' enclosures, which overshoot the pcurve's own end by about a piece's length
         // in interval rounding (row `PF2420`: rig r36 #9's smooth joints, the overshoot past
@@ -5553,7 +5559,8 @@ mod tests {
     /// than a piece's length (the chart's own turn over a box is narrowed to its corners).
     /// The end pieces then carry no slack past the end, so the bands are proved with nothing
     /// dropped; cut at the enclosures, the end pieces' slack kept them past the allowance at
-    /// every count.
+    /// every count. So too where the band comes cut to the whole arc's enclosure, as a short
+    /// edge's does: proved at the same count, the same stretch.
     #[test]
     fn a_band_cut_short_of_its_box_stops_at_the_edges_end_images() {
         use scx_curve::{Circle, OnChart};
@@ -5591,7 +5598,8 @@ mod tests {
         let (u0, u1) = (arcs.parameter(span.0), arcs.parameter(span.1));
         // The faces' boxes run on past both ends of the arc, by a millimetre or so.
         let (b0, b1) = (arcs.parameter(0.4), arcs.parameter(2.1));
-        let side = |k: usize| {
+        let whole = pcurve.enclose_over(span.0, span.1).x;
+        let side = |k: usize, along: Option<(f64, f64)>| {
             let (lo, hi) = if k == 0 { (-1.0, 0.0) } else { (0.0, 1.0) };
             let bx = Extent2d::from_bounds(b0, lo, b1, hi).unwrap_or_else(|| unreachable!());
             let band = Band {
@@ -5599,7 +5607,7 @@ mod tests {
                 high: k == 0,
                 side: 0.0,
                 width: 0.05,
-                along: None,
+                along,
             };
             Side {
                 acc: 0.0,
@@ -5615,41 +5623,50 @@ mod tests {
                 },
             }
         };
-        let sides = [side(0), side(1)];
         let counts = [FIRST_PIECES, 16, 32, 64, 128, 256, MAX_PIECES];
         // The end piece's enclosure overshoots the end's image by more than the allowance
         // over the speed along, at the finest count too.
         let h = (span.1 - span.0) / f64::from(u32::try_from(MAX_PIECES).unwrap_or(u32::MAX));
         let first = pcurve.enclose_over(span.0, span.0 + h);
         assert!(u0 - first.x.lo > allowed, "{} {u0}", first.x.lo);
-        let proved_at = counts.into_iter().find_map(|n| {
-            match proved(
-                &edge,
-                None,
-                span,
-                false,
-                &sides,
-                Cut::even(n),
-                allowed,
-                false,
-                None,
-                &mut KeptBoxes::default(),
-                &mut Budget::unlimited(),
-            ) {
-                Some(Verdict::Proved(tubes, stretches)) => Some((tubes, stretches)),
-                _ => None,
+        assert!(
+            whole.lo < u0 - allowed || whole.hi > u1 + allowed,
+            "{whole:?}"
+        );
+        let mut at = Vec::new();
+        for along in [None, Some((whole.lo, whole.hi))] {
+            let sides = [side(0, along), side(1, along)];
+            let proved_at = counts.into_iter().find_map(|n| {
+                match proved(
+                    &edge,
+                    None,
+                    span,
+                    false,
+                    &sides,
+                    Cut::even(n),
+                    allowed,
+                    false,
+                    None,
+                    &mut KeptBoxes::default(),
+                    &mut Budget::unlimited(),
+                ) {
+                    Some(Verdict::Proved(tubes, stretches)) => Some((n, tubes, stretches)),
+                    _ => None,
+                }
+            });
+            assert!(proved_at.is_some(), "not proved at any count");
+            let (n, tubes, stretches) = proved_at.unwrap_or_else(|| unreachable!());
+            assert!(tubes.iter().all(|t| t.1 == [0.0; 2]), "dropped");
+            for st in stretches {
+                let (lo, hi) = st.unwrap_or_else(|| unreachable!());
+                assert!(
+                    (lo - u0).abs() < 1e-9 && (hi - u1).abs() < 1e-9,
+                    "{lo} {hi} {u0} {u1}"
+                );
             }
-        });
-        assert!(proved_at.is_some(), "not proved at any count");
-        let (tubes, stretches) = proved_at.unwrap_or_else(|| unreachable!());
-        assert!(tubes.iter().all(|t| t.1 == [0.0; 2]), "dropped");
-        for st in stretches {
-            let (lo, hi) = st.unwrap_or_else(|| unreachable!());
-            assert!(
-                (lo - u0).abs() < 1e-9 && (hi - u1).abs() < 1e-9,
-                "{lo} {hi} {u0} {u1}"
-            );
+            at.push(n);
         }
+        assert_eq!(at[0], at[1]);
     }
 
     /// Two band pieces whose boxes meet but whose images do not (row PF2564): two parallel
