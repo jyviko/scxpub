@@ -606,6 +606,7 @@ mod wall_carried_down;
 mod wall_foot;
 mod wall_foot_setting;
 mod wall_rail_on_rim;
+mod whole_edge;
 mod window_blend_ends;
 mod wing_cap;
 mod x;

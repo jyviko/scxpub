@@ -195,6 +195,7 @@ use scx_surface::{Closest, Definition, ProceduralError, Surface, pcurve_of};
 
 mod clear;
 mod tip;
+mod whole_edge;
 
 use crate::chain::{decide_sides, read};
 use crate::crease_end::{Band, EndSolid, EndWall, Foot};
@@ -219,6 +220,7 @@ mod square_rim;
 mod tied_end;
 use square_rim::{SquareRim, square_rim};
 pub(crate) use tip::Tip;
+pub(crate) use whole_edge::whole_edge;
 
 /// Why a crease trim the checks took did not finish.
 #[derive(Debug, Clone, PartialEq)]

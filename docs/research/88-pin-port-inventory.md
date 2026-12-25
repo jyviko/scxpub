@@ -161557,3 +161557,30 @@ as written, or at the net's own knots, for one span's. One test each, run on the
 - **Open (PF8500).** The round hole's end itself, and a plate raised past a round boss in
   `direct::move_faces`: 71607.3009 for 72000, silent. Offset Face refuses that one. A leaning round hole passed by
   Offset Face is refused (PF8428's reading).
+
+## PF8852 as built (2026-12-25)
+
+- **The fault.** A straight edge 10 long whose next wall turns out by `e` over 5 mm: that wall's plane, carried
+  on into the part, takes `5 d / e` of the contact line of a chamfer `d`. From `d = 2 e` on it takes all of it, and
+  the blend was the wedge under the plane (e 1, d 5: 43.333 for a section of 125) with no word. solidcore refuses it,
+  "its corners take the whole of the edge". scx refused it too (`PassesOverEndFace`), but only after every route had
+  failed; since PF7818 the crease trim cuts an end on the wall its edge runs into (`crease::ends_on_wall`), so
+  the trim built it and the question was not asked. With both ends turned it was built before that as well.
+- **Now** (`crease/whole_edge.rs`): asked in `insert::once` before a route is chosen. On each face beside the edge, the
+  lengths the two end planes take of the contact line are read in closed form. Where nothing is left to
+  the edge's accuracy, and at least one of the planes is carried on into the part there, it is refused `PassesOverEndFace`, naming
+  the size that leaves some, less the fit margin of 1000 accuracies (1.99 for a limit of 2). Sizes between the two build; the
+  limit itself is refused. Rounds and chamfers, one end or both, planes and nets.
+- **Not refused.** Walls that stand where the contact line ends (a face closing to a point); a line longer than its
+  edge because the other wall leans out, which counts at its own length.
+- **Not asked.** An edge that meets another picked edge, a chain not on one line, a curved wall, a changing size.
+- **One side at both ends.** The two ends' lengths are added per side, so the sides are matched as a pair: the
+  two contact feet of every edge of the chain lie at the same places from the line, one way round only. Face ids do not say it: where a
+  Boolean's cut divides the top or the wall across the edge (equal chamfers keep such a cut), the ends hold other faces, in either
+  order. Not shown for every edge: not asked.
+- **Past the end piece (PF8942).** An edge in several pieces, its faces so divided or a vertex on it, is cut at each
+  end in the end's own piece only. After b5333a66c7 (by reading, PF7818) a carried-on plane that ran past that piece left
+  the blend uncut in the next (one end turned, pieces of 4 and 6, chamfer 1.9: 12.620 taken for 12.334). Refused now,
+  `PassesOverEndFace` naming the size that stays in the piece (1.19); not built over the pieces. The size named must
+  build, or the caller clears it. Exactly at the piece's length a chamfer on divided faces still fails `EdgeTooShort`.
+- **Not square.** The refusal carries a ball's radius, which the caller reads back as the chamfer's distance.
