@@ -161571,9 +161571,10 @@ one, with the side face's cut back beside it.
   stand off the edge by 4e-12 and 3e-11 on a disc with a flat leaning 0.01 degrees, so rounding chose, and where it chose
   the inner one the side face's loop did not close (`Loop`). The point where the cut meets the mitre is now known
   as such (`turned_off`) and is never a side edge's end. With the old order the same refusal stood at leans of -0.01 and -0.1 degrees.
-- **The shortest cuts.** Between two ends 2.0e-5 (the least the march takes) and 2.13e-5 mm apart its first step, a
-  thirty-second of the length, was a span the curve check reads as an inner pole (`CurveShape`): it is now at least
-  `INNER_POLE_ZONE`. The old order hid it on the walls (a closed cut); x 3.0001 of the cube and ball had it before.
+- **The shortest cuts.** Between two ends 2.0e-5 (the least the march takes) and 2.13e-5 mm apart its initial trial step, a
+  thirty-second of the length, was a span the curve check reads as an inner pole (`CurveShape`): the trial is now at least
+  `INNER_POLE_ZONE` where the longest step allowed is (a cut of 8e-6 or more); a shorter cut, at a smaller resolution, keeps
+  the thirty-second. A trial that does not fit is still halved. The old order hid it on the walls (a closed cut); x 3.0001 of the cube and ball had it before.
 - **Before and after.** The disc's arc and chord rounded 1, lean 0.0001 to 1 degree either way (19 leans): same volumes, and the
   integral's within 5e-10; findings at 0.01 to 0.2 gone, -0.01 and -0.1 build. An upright and an arc on a hollow and a crowned
   wall, fronts 0.1 to 1e-6 off the tie (44): findings gone at 7, vertices at the closed form's within 1e-14 where they stood up to 5.6e-6 off,

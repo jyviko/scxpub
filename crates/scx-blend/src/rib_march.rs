@@ -3294,9 +3294,14 @@ fn march(
     let tol = pair.tol;
     let fit = FIT * tol;
     let hmax = len / 8.0;
-    // no first step under the zone the curve check reads a span as an inner pole by: a cut just
-    // past twice the zone long took one of 6.4e-7 (row `PF8620`)
-    let mut h = (len / 32.0).max(INNER_POLE_ZONE);
+    // the first trial is no shorter than the zone the curve check reads a span as an inner pole
+    // by: a cut just past twice the zone long took a step of 6.4e-7 (row `PF8620`). Only where a
+    // step may be that long: on a cut shorter still, as a smaller resolution asks, it would pass
+    // over what the longest step does not
+    let mut h = len / 32.0;
+    if INNER_POLE_ZONE <= hmax {
+        h = h.max(INNER_POLE_ZONE);
+    }
     let mut cur = first;
     let mut t = cur.tangent(along).ok_or(Miss::Declined)?;
     let mut rib = Rib {
@@ -5279,6 +5284,72 @@ mod tests {
             .flat_map(|w| (1..8).map(move |i| w[0] + (w[1] - w[0]) * f64::from(i) / 8.0))
             .map(|t| m.curve.point(t))
             .collect()
+    }
+
+    /// Row `PF8620`: at a resolution far under the default a rib may be hardly longer than the
+    /// zone its first trial step is held to. The cut of `z = 0` and a wall over `y = f(x)`, 1.2e-6
+    /// long, bows 4e-8 off its chord on its first quarter alone. A first step of the zone's length
+    /// landed on the far end and read the chord past the bow. From the bow's own end the cut turns
+    /// too fast for a step over 5e-9, so at that tolerance the march refuses there; it follows
+    /// the cut from the other end, and from both at a finer one.
+    #[test]
+    fn a_rib_under_the_pole_zone_follows_a_bow_beside_its_end() {
+        const L: f64 = 1.2e-6;
+        const BOW: f64 = 4e-8;
+        let q = 0.25 * L;
+        // `16 BOW u^2 (1 - u)^2`, `u = x / q`, then straight: a quartic, `x` its parameter
+        let knots = [[0.0; 4].as_slice(), &[0.0], &[q; 3], &[L; 5]].concat();
+        let poles = knots.windows(4).skip(1).take(8).enumerate();
+        let points: Vec<[f64; 3]> = poles
+            .flat_map(|(i, w)| {
+                let x = w.iter().sum::<f64>() / 4.0;
+                let y = if i == 2 { 16.0 * BOW / 6.0 } else { 0.0 };
+                [[x, y, -1.0], [x, y, 1.0]]
+            })
+            .collect();
+        let wall = NurbsSurface::new(
+            KnotVector::new(4, knots).unwrap(),
+            KnotVector::new(1, vec![-1.0, -1.0, 1.0, 1.0]).unwrap(),
+            Net::new(8, 2, points).unwrap(),
+            None,
+        )
+        .unwrap();
+        let wall = Surface::Nurbs(Arc::new(wall));
+        let flat = plane(Point3::new(0.0, 0.0, 0.0), Vec3::new(0.0, 0.0, 1.0));
+        let f = |x: f64| {
+            let u = (x / q).min(1.0);
+            let v = u * (1.0 - u);
+            16.0 * BOW * v * v
+        };
+        let at = |x: f64| (Point3::new(x, 0.0, 0.0), [Point2::new(x, 0.0); 2]);
+        let [near, far] = [[at(0.0), at(L)], [at(L), at(0.0)]];
+        for (ends, tol) in [(near, 5e-9), (far, 5e-9), (near, 2e-9), (far, 2e-9)] {
+            let rib = between(
+                &wall,
+                &flat,
+                [None, None],
+                ends,
+                tol,
+                tol,
+                None,
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            );
+            if tol > 2e-9 && ends[0].0.x < ends[1].0.x {
+                assert!(matches!(rib, Err(Miss::Declined)), "{rib:?}");
+                continue;
+            }
+            let m = rib.unwrap();
+            let (lo, hi) = (m.over.min(), m.over.max());
+            let mut highest = 0.0_f64;
+            for i in 0..=400 {
+                let p = m.curve.point(lo + (hi - lo) * f64::from(i) / 400.0);
+                let off = (p.y - f(p.x)).abs().max(p.z.abs());
+                assert!(off <= tol, "{off:e} off the cut at {p:?}");
+                highest = highest.max(p.y);
+            }
+            assert!((highest - BOW).abs() <= tol, "{highest:e}");
+        }
     }
 
     /// Review CAA1, item 1: the unit cylinder cut by the plane `z = k x + y` from `(1, 0, k)`
