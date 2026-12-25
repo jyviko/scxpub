@@ -1966,7 +1966,11 @@ fn the_balls_and_the_ring_are_written_and_read_back() {
 /// A pencil: a cone to its tip, a cylinder and a round end, the cone and the round end each as it
 /// should be or with its sense, its loop or both the wrong way round. The faces beside the round
 /// end turn its rim before the seam pass, and the pass turns the cone over by its own rim. The two
-/// come to one end whichever faces the file lists first, and never to another body.
+/// come to one end whichever faces the file lists first.
+///
+/// With the round end's sense wrong the file is that of a pencil hollowed out by the rest of the
+/// ball, which is wider than the pencil: its faces cross, its volume is negative and its shell is
+/// turned. It is read so, as with a pencil wide enough for the hollow.
 #[test]
 fn a_rim_turned_and_a_face_turned_over_come_to_one_end_in_any_order() {
     const HOW: [(bool, bool); 4] = [(false, false), (true, false), (false, true), (true, true)];
@@ -1981,9 +1985,14 @@ fn a_rim_turned_and_a_face_turned_over_come_to_one_end_in_any_order() {
     let profile = [(-8.0, 0.0), (-4.0, 3.0), (4.0, 3.0), (5.0, 0.0)];
     let mut faults = Vec::new();
     for (name, z, x) in AXES {
-        let (right, volume) = revolved((vec(z), vec(x)), &profile, 2, false);
+        let (right, whole) = revolved((vec(z), vec(x)), &profile, 2, false);
         for cone in HOW {
             for ball in HOW {
+                let volume = if ball.0 {
+                    500.0 * PI / 3.0 - whole
+                } else {
+                    whole
+                };
                 let text = turned_over(&right, "CONICAL_SURFACE(", cone);
                 let text = turned_over(&text, "SPHERICAL_SURFACE(", ball);
                 let shell = text.lines().find(|l| l.contains("CLOSED_SHELL(")).unwrap();
