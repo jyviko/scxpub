@@ -82,7 +82,7 @@ mod spec;
 mod tseries;
 mod turn;
 
-pub use body::{area, face_area, mass, shell_estimate, volume};
+pub use body::{area, face_area, face_area_moment, mass, shell_estimate, volume};
 pub use edge::edge_length;
 pub use enclose::{
     CELL_BUDGET, ORDER, Settle, Sign, SignedVolume, VolumeEnclosure, enclose_net_volume,
@@ -93,4 +93,4 @@ pub use error::{MassDefect, MassError, MassRefusal, MassUnsupported};
 pub use faceted::faceted_volume;
 pub use moved::Motion;
 pub use placed::Placement;
-pub use spec::{Estimate, Mass, MassErrors, MassSpec, RelAccuracy, Sym3};
+pub use spec::{AreaMoment, Estimate, Mass, MassErrors, MassSpec, RelAccuracy, Sym3};

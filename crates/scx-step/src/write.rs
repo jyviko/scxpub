@@ -458,6 +458,21 @@ pub enum Omitted {
     /// ([`Validation::area_owed`], [`Validation::gaps_proved`]): the values (with their
     /// estimates) are here, and none is written.
     Inexact(Validation),
+    /// The notional solids centroid of an assembly: its children stand so far out that the
+    /// rounding of their places, of the sum and of the division may take it past the 0.0001 mm
+    /// the practice lets it be off. The number of children is written all the same.
+    Notional {
+        /// How far it may be off, mm; infinite where nothing is known of it.
+        error: f64,
+    },
+    /// The centroid of what a child places, its solids' or its sheets': it is so far from the
+    /// origin of the part, or of one below it, that rounding alone may take it past the accuracy
+    /// asked, or the volumes it is a mean by are not known well enough for how far apart they
+    /// stand. The child is in the file, and counts in the part's own values.
+    Placed {
+        /// The child, by its index in the part's own list.
+        child: usize,
+    },
     /// The validation properties of a PMI record that is in the file (RP 4.1 §10.1.2): the
     /// edition named for the file takes none on a tolerance or an ordinary size.
     Check {
@@ -1281,9 +1296,10 @@ fn instances(
             }));
         }
         if let Some(accuracy) = opts.validation.filter(|_| !p.bodies.is_empty()) {
-            let bodies: Vec<&Brep> = p.bodies.iter().map(|b| b.body).collect();
+            let faces = out.faces.get(pi).into_iter().flatten().map(Vec::as_slice);
+            let bodies = p.bodies.iter().map(|b| b.body).zip(faces);
             let mut budget = cx.budget();
-            match validation::totals(pi, &bodies, accuracy, cx.scratch, &mut budget, cx.stop) {
+            match validation::totals(pi, bodies, accuracy, cx.scratch, &mut budget, cx.stop) {
                 Ok(v) if validation::within(&v, accuracy) => {
                     validation::write(&mut w, &v, &name, pds, ctx)?;
                     out.validation.push(v);
@@ -1299,6 +1315,7 @@ fn instances(
             vec![s("part"), s(""), refs(&products)],
         ))?;
     }
+    let mut placed = Vec::new();
     for &pi in &order {
         let Some(p) = parts.get(pi) else { continue };
         for (k, c) in p.children.iter().enumerate() {
@@ -1361,7 +1378,25 @@ fn instances(
                 "CONTEXT_DEPENDENT_SHAPE_REPRESENTATION",
                 vec![r(rr), r(pds)],
             ))?;
+            placed.push(validation::assembly::Placed {
+                parent: pi,
+                child: c.part,
+                index: k,
+                placement: c.placement,
+                name: nm,
+                shape: pds,
+            });
         }
+    }
+    if let Some(accuracy) = opts.validation {
+        let ids = validation::assembly::Ids {
+            definitions: &pd,
+            shapes: &pds_of,
+            ctx,
+        };
+        let left_out =
+            validation::assembly::write(&mut w, &placed, parts, &out.validation, &ids, accuracy)?;
+        out.omitted.extend(left_out);
     }
     if !styled.is_empty() {
         w.add_distinct(Instance::simple(

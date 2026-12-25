@@ -223,7 +223,7 @@ pub fn layout<'b>(
                 at: Entity::Face(face.id()),
             });
         }
-        if regions.iter().all(|r| !r.is_solid()) {
+        if in_surface_model(face) {
             walls.insert(face.id());
         }
     }
@@ -493,6 +493,14 @@ pub(crate) fn writable(b: &Brep) -> Named {
 /// A face with the same shell on both sides: a sheet.
 pub fn sheet(f: Face<'_>) -> bool {
     f.record().sides[0] == f.record().sides[1]
+}
+
+/// Whether [`layout`] has `f` in a surface model and in no solid: a [`sheet`], also one with
+/// material all round it, or a face between two regions without material. The validation
+/// properties ask here too which area a face belongs to.
+pub(crate) fn in_surface_model(f: Face<'_>) -> bool {
+    let empty = |side: &FaceSide| !f.shell(*side).region().is_solid();
+    sheet(f) || FaceSide::BOTH.iter().all(empty)
 }
 
 /// A solid region's outer shell and its voids' linings, in shell id order. A region with one

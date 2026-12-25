@@ -15,7 +15,7 @@ use crate::integrand::{FIRST_MONOMIAL, Set, monomial, shift};
 use crate::kronrod::{MAX_COMPONENTS, Meter};
 use crate::memo;
 use crate::rounding::{Sum, gamma};
-use crate::spec::{Estimate, Mass, MassErrors, MassSpec, RelAccuracy, Sym3};
+use crate::spec::{AreaMoment, Estimate, Mass, MassErrors, MassSpec, RelAccuracy, Sym3};
 
 /// Whether the region on `side` of `face` is solid.
 fn solid(face: Face<'_>, side: FaceSide) -> bool {
@@ -211,6 +211,42 @@ pub fn face_area(
         gaps_proved: r.gaps_proved,
         area_owed: r.area_owed,
         owed: r.owed,
+    })
+}
+
+/// One face's area and that area's first moment about `about`: what the face adds to
+/// [`Mass::area`] and [`Mass::area_first`], whatever is on its sides. A face [`mass`] measured at
+/// `accuracy` is read from the memo.
+///
+/// # Errors
+///
+/// As [`volume`], for the face; [`MassRefusal::BadReference`] for `about`.
+pub fn face_area_moment(
+    face: Face<'_>,
+    about: Point3,
+    accuracy: RelAccuracy,
+    scratch: &mut Scratch,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<AreaMoment, MassError> {
+    if !(about.x.is_finite() && about.y.is_finite() && about.z.is_finite()) {
+        return Err(MassError::Refused(MassRefusal::BadReference));
+    }
+    let mut meter = Meter::new(budget, stop);
+    let mut r = memo::integrate(face, Set::Full, accuracy.get(), scratch, &mut meter)?;
+    shift(Set::Full, r.reference - about, &mut r.value, &mut r.error);
+    let area = Estimate {
+        value: r.value[0],
+        error: r.error[0],
+        edges: r.edges,
+        gaps_proved: r.gaps_proved,
+        area_owed: r.area_owed,
+        owed: r.owed,
+    };
+    Ok(AreaMoment {
+        area,
+        first: Vec3::new(r.value[1], r.value[2], r.value[3]),
+        first_error: Vec3::new(r.error[1], r.error[2], r.error[3]),
     })
 }
 

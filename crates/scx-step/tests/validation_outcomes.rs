@@ -614,13 +614,13 @@ fn the_bodies_a_comparison_needs_are_those_of_the_parts_with_a_property() {
     let ex = part(&property(13, 5, "#102", volume));
     let (mut parts, measured) = bodies();
     assert_eq!(covered(&read(&ex), &parts), [0, 1]);
-    assert_eq!(needed(&ex, &parts), [0, 1]);
+    assert_eq!(needed(&ex, &parts, None), [0, 1]);
     assert_eq!(outcome(5, volume), Outcome::Matches);
     let twice = [parts[0].clone(), parts[0].clone()];
-    assert_eq!(needed(&ex, &twice), [0, 1]);
-    assert_eq!(needed(&part(""), &parts), [0_usize; 0]);
+    assert_eq!(needed(&ex, &twice, None), [0, 1]);
+    assert_eq!(needed(&part(""), &parts, None), [0_usize; 0]);
     parts[0].assembly = true;
-    assert_eq!(needed(&ex, &parts), [0_usize; 0]);
+    assert_eq!(needed(&ex, &parts, None), [0_usize; 0]);
     let nothing = compare(&ex, &Found::new(&parts, &measured));
     assert_eq!(nothing.outcome(), not(Why::Assembly));
 }
@@ -994,7 +994,12 @@ fn a_part_with_a_void_and_pmi_placed_twice_matches_every_value_it_states() {
         [
             (Kind::Volume, matches),
             (Kind::Area, matches),
-            (Kind::Centre, matches)
+            (Kind::Centre, matches),
+            // Where each of the two is placed, and what the pair states of its structure.
+            (Kind::Centre, matches),
+            (Kind::Centre, matches),
+            (Kind::Children, matches),
+            (Kind::NotionalCentre, matches)
         ]
     );
     assert_eq!(report.outcome(), matches);

@@ -11,19 +11,24 @@
 )]
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
-use scx_boolean::{BooleanOp, boolean};
+use scx_boolean::{BooleanOp, Faces, Membership, Rule, boolean, merge};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
-use scx_brep::{Brep, Document};
+use scx_brep::{Brep, Document, FaceId, RegionId, UseGeom};
 use scx_mass::{MassSpec, RelAccuracy, mass};
 use scx_num::budget::Stop;
+use scx_num::cert::{Basis, Cert, Claim, Method, Owed, Reads, Recorded};
 use scx_num::frame::Frame;
-use scx_num::units::Length;
+use scx_num::units::{Accuracy, Length};
+use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_p21::Exchange;
+use scx_planar::{Region, Segment};
 use scx_step::validation::{self, Found, Measured, PartBodies, PartItem, Report};
 use scx_step::write::{Part, WriteOptions, write};
-use scx_step::{Import, ReadOptions, SolidOrSheet, import};
+use scx_step::{ClosedModels, Import, ReadOptions, SolidOrSheet, import};
+use scx_testkit::bodies::{Kind, loose};
 
 pub fn run<R>(f: impl FnOnce(&mut Cx<'_>) -> R) -> R {
     let (doc, settings, stop) = (Document::default(), Settings::new(), Stop::new());
@@ -57,6 +62,123 @@ pub fn block_at(o: [f64; 3], size: [f64; 3]) -> Brep {
     run(|cx| scx_make::block(&at(o), size.map(Length::from_mm), cx))
         .unwrap()
         .body
+}
+
+/// A cube of 10 mm with a sheet inside it: 4 x 4 mm across z, its middle at (2, 5, 5), with one
+/// side on the cube's wall at x = 0. One solid of one shell, which the sheet has on both sides.
+pub fn cube_with_a_flap() -> Brep {
+    let half = |z: f64| {
+        let size = [4.0, 4.0, 2.0].map(Length::from_mm);
+        run(|cx| scx_make::block(&at([0.0, 3.0, z]), size, cx))
+            .unwrap()
+            .body
+    };
+    // Of the faces of two blocks in the cube the one between them stays.
+    let (below, above) = (half(3.0), half(5.0));
+    run(|cx| {
+        let flap = |m: Membership, o: Membership| (m.bits() | o.bits()) & 0b110 == 0b110;
+        let rule = Rule {
+            solid: &|m: Membership| m.bits() & 1 == 1,
+            faces: Faces::Where(&flap),
+        };
+        merge(&[&block([10.0; 3]), &below, &above], cx)
+            .unwrap()
+            .select(&rule, cx)
+            .unwrap()
+            .body
+    })
+}
+
+/// A rectangular sheet of one face, `size` from the origin of `on` along its x and y.
+pub fn sheet(on: &Frame, size: [f64; 2]) -> Brep {
+    let [w, h] = size;
+    let corners = [[0.0, 0.0], [w, 0.0], [w, h], [0.0, h]].map(|[x, y]| Point2::new(x, y));
+    let next = [corners[1], corners[2], corners[3], corners[0]];
+    let sides = corners.iter().zip(next).map(|(&a, b)| Segment::line(a, b));
+    let region = |cx: &Cx<'_>| Region::new(sides.collect(), vec![], cx.doc.resolution()).unwrap();
+    run(|cx| scx_make::sheet(&[region(cx)], on, cx))
+        .unwrap()
+        .body
+}
+
+/// What a gap of 1e-5 mm between a trim and its edge rests on: samples, or a proof.
+fn basis(sampled: bool) -> Basis {
+    if sampled {
+        let owed = Owed::CurveOnSurface;
+        return Basis::Sampled { owed };
+    }
+    Basis::Certified(Cert {
+        claim: Claim::PcurveOnSurface,
+        bound: Length::from_mm(1e-5),
+        method: Method::Interval,
+        reads: Reads::NONE,
+    })
+}
+
+/// `body` with a gap of 1e-5 mm recorded for the trims of each face that has material on both sides.
+pub fn gaps_inside(body: Brep, sampled: bool) -> Brep {
+    let inside = |f: &scx_brep::Face<'_>| {
+        let sides = scx_brep::FaceSide::BOTH;
+        sides.iter().all(|&side| f.shell(side).region().is_solid())
+    };
+    let faces: Vec<FaceId> = (body.faces().filter(inside).map(scx_brep::Face::id)).collect();
+    assert!(!faces.is_empty());
+    let acc = Accuracy::new(Length::from_mm(1e-5)).unwrap();
+    let mut d = body.into_draft();
+    for f in faces {
+        for u in (d.face_mut(f).unwrap().loops.iter_mut()).flat_map(|l| &mut l.uses) {
+            let basis = basis(sampled);
+            if matches!(u.geom, UseGeom::Pcurve { .. }) {
+                u.bound = Some(Arc::new(Recorded { acc, basis }));
+            }
+        }
+    }
+    run(|cx| d.finish(cx.doc)).map_err(|u| u.cause).unwrap().0
+}
+
+/// A cube of 10 mm around a cone 4 mm high, or a cylinder, each a solid of its own: the inner one's
+/// faces are between the two, and touch no other.
+pub fn round_in_a_cube(cone: bool) -> Brep {
+    let round = run(|cx| {
+        let radii = [2.0, if cone { 0.0 } else { 2.0 }].map(Length::from_mm);
+        scx_make::cone(&at([5.0, 5.0, 3.0]), radii, Length::from_mm(4.0), cx)
+    })
+    .unwrap()
+    .body;
+    run(|cx| {
+        let every = |_: Membership, _: Membership| true;
+        let rule = Rule {
+            solid: &|m: Membership| m.bits() != 0,
+            faces: Faces::Where(&every),
+        };
+        merge(&[&block([10.0; 3]), &round], cx)
+            .unwrap()
+            .select(&rule, cx)
+            .unwrap()
+            .body
+    })
+}
+
+/// A body of `kind` whose faces' trims stand 1e-5 off their edges. The gaps of face `f` (its place
+/// in the body's list) are proved, or only sampled where `sampled(f)`. Its material is in the
+/// regions `solid` says, in their order, the outside not counted.
+pub fn stood_off(kind: Kind, solid: &[bool], sampled: impl Fn(usize) -> bool) -> Brep {
+    let mut d = loose(kind, 0, 1, 1e-5).unwrap();
+    let faces: Vec<FaceId> = d.faces().map(scx_brep::Face::id).collect();
+    for (at, f) in faces.into_iter().enumerate() {
+        let basis = basis(sampled(at));
+        for u in (d.face_mut(f).unwrap().loops.iter_mut()).flat_map(|l| &mut l.uses) {
+            let made = u.bound.take();
+            u.bound = made.map(|r| Arc::new(Recorded { acc: r.acc, basis }));
+        }
+    }
+    let material = d.regions().filter(|r| r.is_solid());
+    let regions: Vec<RegionId> = material.map(scx_brep::Region::id).collect();
+    assert_eq!(regions.len(), solid.len());
+    for (region, &solid) in regions.into_iter().zip(solid) {
+        d.region_mut(region).unwrap().solid = solid;
+    }
+    run(|cx| d.finish(cx.doc)).map_err(|u| u.cause).unwrap().0
 }
 
 /// The plate 40 x 30 x 12 with two holes of diameter 6 through it.
@@ -96,8 +218,15 @@ pub struct Opened {
 /// `text` read and built, and every built body measured: each part's items are those its
 /// instances' own representations list.
 pub fn open(text: &str) -> Opened {
+    open_as(text, ClosedModels::Solids)
+}
+
+/// [`open`], with the surface models of closed shells read as `closed`.
+pub fn open_as(text: &str, closed: ClosedModels) -> Opened {
     let ex = scx_p21::parse(text).unwrap().exchange;
-    let opts = ReadOptions::default().keeping_refused_as_surfaces();
+    let opts = ReadOptions::default()
+        .keeping_refused_as_surfaces()
+        .reading_closed_models(closed);
     let import = run(|cx| import(&ex, &opts, cx)).unwrap();
     let tree = &import.read.products;
     let index = |entity: u64| import.built.iter().position(|b| b.entity == entity);
@@ -161,6 +290,8 @@ pub fn open(text: &str) -> Opened {
 
 impl Opened {
     pub fn compare(&self) -> Report {
-        validation::compare(&self.ex, &Found::new(&self.parts, &self.measured))
+        let found = Found::new(&self.parts, &self.measured);
+        let tree = &self.import.read.products;
+        validation::compare(&self.ex, &found.placed_by(tree))
     }
 }

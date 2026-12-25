@@ -14,6 +14,9 @@ use super::{Unchecked, apart};
 pub enum On {
     /// A part: its `PRODUCT_DEFINITION` (entity id).
     Part(u64),
+    /// A part placed in an assembly: the `NEXT_ASSEMBLY_USAGE_OCCURRENCE` that places it (entity
+    /// id). Its values are of all it places, in the assembly's coordinates.
+    Occurrence(u64),
     /// Anything else a file states a value of (the entity its `PROPERTY_DEFINITION` names;
     /// `None`: it names none). Its values are not compared.
     Other(Option<u64>),
@@ -35,12 +38,17 @@ pub enum Kind {
     Centre,
     /// The surface models' centre.
     SheetCentre,
+    /// How many parts an assembly places itself, each use counted.
+    Children,
+    /// The centre of the notional solids of an assembly: the mean of the points (10, 10, 10) of
+    /// all it places itself.
+    NotionalCentre,
     /// A value of another name, which this crate does not compare ([`Why::Unsupported`]).
     Other,
 }
 
 impl Kind {
-    /// The kinds a file's items have names for.
+    /// The kinds the items of a geometric validation property have names for.
     const NAMED: [Self; 6] = [
         Self::Volume,
         Self::Area,
@@ -51,19 +59,21 @@ impl Kind {
     ];
 
     /// The name of the item that states it.
-    const fn item(self) -> &'static str {
+    pub(super) const fn item(self) -> &'static str {
         match self {
             Self::Volume => "volume measure",
             Self::Area => "surface area measure",
             Self::WettedArea => "wetted area measure",
             Self::SheetArea => "independent surface area measure",
-            Self::Centre => "centre point",
+            Self::Centre | Self::NotionalCentre => "centre point",
             Self::SheetCentre => "surface centre point",
+            Self::Children => "number of children",
             Self::Other => "",
         }
     }
 
-    /// The kind an item named `name` states, whatever its case and the spaces around it.
+    /// The kind an item of a geometric validation property named `name` states, whatever its case
+    /// and the spaces around it.
     pub(super) fn of(name: &str) -> Option<Self> {
         let name = name.trim();
         Self::NAMED
@@ -81,13 +91,18 @@ impl Kind {
             Self::SheetArea => "sheet area",
             Self::Centre => "centre",
             Self::SheetCentre => "sheet centre",
+            Self::Children => "number of children",
+            Self::NotionalCentre => "notional solids centroid",
             Self::Other => "value",
         }
     }
 
     /// Whether its values are points.
     pub(super) const fn is_point(self) -> bool {
-        matches!(self, Self::Centre | Self::SheetCentre)
+        matches!(
+            self,
+            Self::Centre | Self::SheetCentre | Self::NotionalCentre
+        )
     }
 
     /// The unit its values are given in here.
@@ -95,13 +110,13 @@ impl Kind {
         match self {
             Self::Volume => " mm³",
             Self::Area | Self::WettedArea | Self::SheetArea => " mm²",
-            Self::Centre | Self::SheetCentre => " mm",
-            Self::Other => "",
+            Self::Centre | Self::SheetCentre | Self::NotionalCentre => " mm",
+            Self::Children | Self::Other => "",
         }
     }
 }
 
-/// A value, in millimetres.
+/// A value, in millimetres where it has a unit.
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[non_exhaustive]
 pub enum Value {
@@ -109,6 +124,8 @@ pub enum Value {
     Number(f64),
     /// A point (mm).
     Point([f64; 3]),
+    /// A count.
+    Count(u64),
 }
 
 impl Value {
@@ -119,6 +136,8 @@ impl Value {
         match (self, other) {
             (Self::Number(a), Self::Number(b)) => Some((a - b).abs()),
             (Self::Point(a), Self::Point(b)) => Some(apart(a, b)),
+            #[allow(clippy::cast_precision_loss)] // a count past 2^53 is told to some digits
+            (Self::Count(a), Self::Count(b)) => Some(a.abs_diff(b) as f64),
             _ => None,
         }
     }
@@ -129,6 +148,7 @@ impl fmt::Display for Value {
         match self {
             Self::Number(x) => write!(f, "{x:.6}"),
             Self::Point([x, y, z]) => write!(f, "({x:.4}, {y:.4}, {z:.4})"),
+            Self::Count(n) => write!(f, "{n}"),
         }
     }
 }
@@ -153,12 +173,27 @@ pub enum Why {
     },
     /// This crate does not compare values of the name the file's item has.
     Unsupported,
-    /// It is not a value of a part ([`On::Other`]).
+    /// It is a value of nothing this crate compares values of ([`On::Other`]).
     NotOfAPart,
-    /// The caller read no part of this definition.
+    /// The caller read no part of this definition, or gave no placements
+    /// ([`Found::placed_by`](super::Found::placed_by)) to find the assembly or the occurrence in.
     NotRead,
-    /// It is a total over the parts an assembly places, which the import does not compose.
+    /// It is a volume, an area or a centre of an assembly: whether the file means all it places
+    /// or its own bodies alone is not said.
     Assembly,
+    /// The file gives no place for the part, or one that cannot be read.
+    Unplaced {
+        /// The occurrence that places it (entity id).
+        occurrence: u64,
+    },
+    /// The part is placed by a map that does not scale every direction alike, so its area there
+    /// does not follow from its own.
+    Stretched {
+        /// The occurrence that places it (entity id).
+        occurrence: u64,
+    },
+    /// The part is no assembly: it places nothing to have a notional solids centroid of.
+    NoChildren,
     /// The part's bodies of the kind the value is of (solids, or surface models) do not allow it.
     Bodies {
         /// What is wrong with them.
@@ -170,9 +205,26 @@ pub enum Why {
     NoBodies,
     /// The bodies have no volume (or area) to have a centre of.
     NoSize,
+    /// What it is compared with, or how far the two are apart, is more than a number holds.
+    TooLarge,
+    /// It is so near its limit, or stands so far out, that rounding could decide whether it is
+    /// right.
+    Uncertain,
+    /// The import does not have all that a part places (an assembly nested too deep is cut), and
+    /// the value depends on it.
+    Incomplete {
+        /// The part's definition (entity id).
+        definition: u64,
+    },
+    /// The value is stated as the solids' area and is that of the solids and the sheets together,
+    /// as files this crate wrote before it stated the two apart have it.
+    AreaOfBoth,
     /// The value is of the outer shells alone, and a body has an inner one: only the area of all
     /// the shells is measured.
     InnerShells,
+    /// The value is the centre of the surface models' area, and one of them came in as a closed
+    /// solid, of which the centre of the volume is measured.
+    CentreOfVolume,
     /// The file's validation properties list more items than it has entities, several times over:
     /// the rest is not read.
     TooMany,
@@ -190,6 +242,9 @@ impl fmt::Display for Why {
             Self::NotOfAPart => f.write_str("it is not a value of a part"),
             Self::NotRead => f.write_str("the part was not read"),
             Self::Assembly => f.write_str("it is a total over an assembly"),
+            Self::Unplaced { occurrence } => write!(f, "#{occurrence} gives its part no place"),
+            Self::Stretched { occurrence } => write!(f, "#{occurrence} stretches its part"),
+            Self::NoChildren => f.write_str("the part is no assembly"),
             Self::Bodies { why, item } => {
                 let why = match why {
                     Unchecked::NotImported => "was not imported",
@@ -200,7 +255,14 @@ impl fmt::Display for Why {
             }
             Self::NoBodies => f.write_str("the part has no body it could be of"),
             Self::NoSize => f.write_str("its bodies have no size"),
+            Self::TooLarge => f.write_str("it is of more than a number holds"),
+            Self::Uncertain => f.write_str("rounding could decide it"),
+            Self::Incomplete { definition } => {
+                write!(f, "not all that #{definition} places was imported")
+            }
+            Self::AreaOfBoth => f.write_str("it is the area of the solids and the sheets together"),
             Self::InnerShells => f.write_str("a body has inner shells"),
+            Self::CentreOfVolume => f.write_str("a surface came in as a solid"),
             Self::TooMany => f.write_str("the file lists too many"),
         }
     }
@@ -253,6 +315,8 @@ impl fmt::Display for Answer {
         match (self.on, &*self.name) {
             (On::Part(_), "") => f.write_str("a part")?,
             (On::Part(_), name) => write!(f, "part '{name}'")?,
+            (On::Occurrence(_), "") => f.write_str("a placed part")?,
+            (On::Occurrence(_), name) => write!(f, "placed part '{name}'")?,
             (On::Other(Some(id)), _) => write!(f, "#{id}")?,
             (On::Other(None), _) => f.write_str("the file")?,
         }
@@ -288,7 +352,8 @@ impl fmt::Display for Answer {
 #[derive(Clone, Debug, Default, PartialEq)]
 #[non_exhaustive]
 pub struct Report {
-    /// An answer for each value the file states, in the file's order, then one
+    /// An answer for each value the file states, in the file's order (the geometric ones, then
+    /// those of assemblies), then one
     /// ([`Outcome::NotStated`]) for each value the practice asks every file to state and this
     /// one does not.
     pub answers: Vec<Answer>,
