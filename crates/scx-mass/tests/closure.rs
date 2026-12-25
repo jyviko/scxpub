@@ -461,8 +461,8 @@ fn a_loose_bodys_area_holds_far_out_and_scaled() {
 
 /// Row PF7143: the error rests on the gaps' records, and says where nobody proved one. A body whose
 /// records are a sampled maker's is measured to the bit as one whose are proved, and is told
-/// apart: the sampled records are the gaps themselves, which no search tells from them. With the
-/// fixture's room over them (a thousandth) a short search proves them, and the figures are the same
+/// apart: the sampled records are the gaps themselves, which no search tells from them. With
+/// records twice the gaps a short search proves them, and the figures are the proved ones' to the bit
 /// (row PF8739).
 #[test]
 fn an_error_that_rests_on_an_unproved_record_says_so() {
@@ -489,7 +489,7 @@ fn an_error_that_rests_on_an_unproved_record_says_so() {
     let seen = Basis::Sampled {
         owed: Owed::CurveOnSurface,
     };
-    let [wide, searched] = [certified, seen].map(|b| measure(&with(b, 1.0), 1e-6, ORIGIN));
+    let [wide, searched] = [certified, seen].map(|b| measure(&with(b, 0.5), 1e-6, ORIGIN));
     assert!(wide.gaps_proved && searched.gaps_proved);
     assert_eq!(wide, searched);
     let (proved, sampled) = (with(certified, 1.001), with(seen, 1.001));

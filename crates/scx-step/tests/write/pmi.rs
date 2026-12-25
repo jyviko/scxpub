@@ -2912,7 +2912,7 @@ fn an_estimate_past_the_accuracy_asked_is_listed_and_the_elements_other_figures_
 #[test]
 fn an_affected_area_no_bound_stands_behind_is_left_out_and_listed() {
     let mut opts = WriteOptions::default();
-    opts.validation = Some(RelAccuracy::new(1e-2).unwrap());
+    opts.validation = Some(RelAccuracy::new(1e-6).unwrap());
     for (kind, basis, written) in [
         (Kind::Cylinder, gap_proved(), true),
         (Kind::Cylinder, GAP_SAMPLED, true),

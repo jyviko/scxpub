@@ -955,13 +955,14 @@ fn an_area_no_bound_stands_behind_is_not_in_the_file() {
 }
 
 /// Row PF8739: a body whose gaps are only sampled has its volume, area and centroid in the file, and the
-/// file's own lines say that they rest on sampling. The figures are the proved twin's.
+/// file's own lines say that they rest on sampling. The figures are the proved twin's. (Asked for no more
+/// than 1e-2, a bound a hair past the record is narrow enough, and the gaps are proved.)
 #[test]
 fn figures_on_sampled_gaps_are_written_and_the_file_says_so() {
-    let (w, stated) = figures_at(&stood_off(Kind::Cylinder, GAP_SAMPLED), 1e-2);
+    let (w, stated) = figures_at(&stood_off(Kind::Cylinder, GAP_SAMPLED), 1e-6);
     assert_eq!((stated.len(), &w.omitted[..]), (3, &[][..]), "{stated:?}");
     assert!(!w.validation[0].gaps_proved && w.validation[0].area_owed.is_none());
-    let (twin, _) = figures_at(&stood_off(Kind::Cylinder, gap_proved()), 1e-2);
+    let (twin, _) = figures_at(&stood_off(Kind::Cylinder, gap_proved()), 1e-6);
     let (v, t) = (w.validation[0], twin.validation[0]);
     assert_eq!(
         (v.volume, v.area, v.centroid),
