@@ -162738,7 +162738,8 @@ the corner step refused it (`blend_corner_solve`, `blend_finish`, `blend_too_lar
   brackets) goes to the search, as before.
 - Measured, both modes: the closed integrals 2767.778173020 for two and 3764.929775500 for three with the x seam at 0.001, 0.01 and 0.1 degrees. solidcore builds 0.01 and 0.1, and fails
   0.001 and 0.05 (docs/12).
-- **Not cured.** With the y seam at 0.01 degrees too the second union stalls beside (8.7e-4, 8.7e-4, 5): two seams beside one touch; solidcore builds it. Of two spindles 20 long and 6
+- With the y seam at 0.01 degrees too the second union stalled beside (8.7e-4, 8.7e-4, 5), two seams beside one touch: cured by PF8658.
+- **Not cured.** Of two spindles 20 long and 6
   across, a seam a hair beside the touch is refused still where the section is; tracing the section on the form is PF7135 and PF7136.
 - **The parameter given** (t2 1277J). The proof is of the rational arc on `[0, 1]`; the curve's own point at each parameter given, and at the ends asked over, is enclosed and held within an
   eighth of the resolution of the arc's (`Arc::stands_off`). A curve whose parameters are too coarse for that, or whose knots are not clamped, goes to the search. The slopes
@@ -163461,3 +163462,17 @@ base across the next side's edge, 0.5 from the corner, which is 2.8 degrees wide
   `an_arc_meets_a_saddle_over_one_line_of_it`, `an_arc_meets_a_tube_once_over_the_line_its_leaves_are_split_at` (both no hit before),
   `a_patch_that_cannot_be_cut_out_is_one_leaf`, `a_stopped_call_keeps_no_leaves`;
   scx-make `spindles_join_where_a_seam_comes_in_far_from_a_patchs_middle`. sampled: none new (`Owed::CurveSurfaceSeeds`). retries: none.
+
+## PF8658 as built (12-25): a seed set aside beside a found end is still a point of the curve that passes it
+
+- Fault: three spindles 40 long and 10 across, the x and y seams both 0.001 to 0.02 degrees off the touch at (0, 0, 5): the second union stalled in both modes
+  (under Prove at 0.05 too). solidcore builds 0.01.
+- **First wrong decision.** Two seams beside the touch leave two seeds 1.2e-3 mm from it, one on each of the two curves that cross there. The first curve is walked into the
+  touch. The other curve's seed is then left over within the pin's reach of a found end (`reaches_found_end`, 7.7e-3 mm here), so it is set aside as a point of that end, by marking it as if
+  an arc held it. The walk of its own curve, from a seed farther off, comes to it on its way to the touch and takes the mark for a curve traced twice: stalled. At 0.1 degrees the seed is
+  outside the reach, and it built.
+- **Now.** A seed set aside is kept apart from one an arc holds (`SeedRec::aside`). A walk that comes to it takes it. One an arc holds stalls the walk as before. The answer owes
+  `Owed::FoundCurveEnd` only where a seed is still aside when the march is done.
+- The pin has no such mark: `reaches_found_curve_end` stops a trace that has reached the end, and says nothing of other traces.
+- Tests: scx-ssi `a_walk_takes_a_seed_that_was_only_set_aside` (and one an arc holds stops it); scx-make `spindles_join_with_two_seams_a_hair_beside_one_touch`.
+- Sampled: none new. Retries: none.

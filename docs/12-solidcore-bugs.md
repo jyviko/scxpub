@@ -7517,7 +7517,9 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (pin d917cbe37f, the application's fixes on, run): right at 0.01 and 0.1; at 0.05 the first union fails with status 1001; at 0.001 the second is refused, "the
   intersection loop is left open across the cut".
 - Not looked for: the cause.
-- scx (PF8449): right at all four, Sample and Prove.
+- With the y spindle's seam as far from the same touch (run): right at 0.001, 0.01 and 0.1 for both; at 0.003 the second union is refused, "left open across the cut"; at 0.02 and
+  0.05 the first fails with status 1001, at 0.03 it is refused, "the union lost material". All three seams at 0.003, 0.02 or 0.03: the second fails with status 1001; at 0.05 the first.
+- scx (PF8449, PF8658): right at all of these, Sample and Prove.
 - Row: none (scx right). Seen: pin d917cbe37f.
 
 ### `pushed-control-point-refused-before-it-folds`
