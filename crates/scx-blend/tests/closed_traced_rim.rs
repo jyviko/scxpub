@@ -199,10 +199,9 @@ fn chamfer(truth: f64) -> (f64, Size, f64) {
 /// round the rim, 18.960156 long: of the sections square to it, each foot 0.3 of arc along its wall,
 /// and for the round of the sections square to the ball's centre curve, each with its moment
 /// times the curve's curvature. One ball for the whole rim takes off 0.659922 for the chamfer.
-/// With the seam at 37 the shaft is asked on its NURBS image too (the hole's wall, its loops past
-/// one turn, has none). With the seam at 0 the chamfer on that image is still refused
-/// (row `PF8352`: `NoSection` at the rim's vertex, half a turn from the shaft's seam), so it is not
-/// asked here.
+/// The shaft is asked on its NURBS image too (the hole's wall, its loops past one turn, has none).
+/// With the seam at 0 the rim's vertex is on a knot line of that image, half a turn from its seam,
+/// and the section there runs along the line (row `PF8352`).
 #[test]
 fn a_drilled_shafts_mouth_is_blended_at_the_size_asked_wherever_its_vertex_is() {
     for seam in [0.0, 37.0] {
@@ -216,18 +215,16 @@ fn a_drilled_shafts_mouth_is_blended_at_the_size_asked_wherever_its_vertex_is() 
         ];
         for blended in blends {
             takes_off(&what, &b, &mouth, 18.960_156, blended.clone());
-            if seam != 0.0 {
-                let twin = scx_bodyq::nurbs_twin(&b, &[]).unwrap().body;
-                let nets = rim(&twin, |s| matches!(s, Surface::Nurbs(_)), radius_is(3.0));
-                assert!(nets.contains(&mouth[0]), "the shaft is no net");
-                takes_off(
-                    &format!("{what} on nets"),
-                    &twin,
-                    &mouth,
-                    18.960_156,
-                    blended,
-                );
-            }
+            let twin = scx_bodyq::nurbs_twin(&b, &[]).unwrap().body;
+            let nets = rim(&twin, |s| matches!(s, Surface::Nurbs(_)), radius_is(3.0));
+            assert!(nets.contains(&mouth[0]), "the shaft is no net");
+            takes_off(
+                &format!("{what} on nets"),
+                &twin,
+                &mouth,
+                18.960_156,
+                blended,
+            );
         }
     }
 }

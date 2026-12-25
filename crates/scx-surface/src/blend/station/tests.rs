@@ -2555,6 +2555,47 @@ fn a_section_along_a_knot_line_reads_as_on_one_span() {
     assert!(lost.is_empty(), "{lost:?}");
 }
 
+/// The line the section runs along may be a crease: a roof `z = x (1 - x) + slope |y|`, its slopes
+/// apart, cut along its ridge and leaned off it by a rounding and more, either way. The section's
+/// points are the ridge's, one curve read from either side, so its length is that of the parabola
+/// to what the lean moves it, and the roof seen from its other end (slopes, lean and start turned
+/// round) reads the same.
+#[test]
+fn a_section_along_a_crease_reads_alike_from_both_sides() {
+    let roof = |below: f64, above: f64| {
+        let us = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+        let vs = KnotVector::new(1, vec![-1.0, -1.0, 0.0, 1.0, 1.0]).unwrap();
+        let net = [[0.0, 0.0], [0.5, 0.5], [1.0, 0.0]];
+        let net = (net.iter())
+            .flat_map(|&[x, z]| [[x, -1.0, z + below], [x, 0.0, z], [x, 1.0, z + above]]);
+        let net = Net::new(3, 3, net.collect()).unwrap();
+        Surface::Nurbs(Arc::new(NurbsSurface::new(us, vs, net, None).unwrap()))
+    };
+    // the arc of `z = x (1 - x)` from 0 to 1
+    let ridge = 0.5 * (2.0_f64.sqrt() + scx_num::fmath::ln(1.0 + 2.0_f64.sqrt()));
+    let read = |below: f64, above: f64, lean: f64, start: f64| {
+        let slope = if start < 0.0 { below } else { above };
+        let from = Vec3::new(0.0, start, slope * start.abs());
+        let (s, d) = (roof(below, above), Vec3::new(lean, 1.0, 0.0));
+        let to = Point2::new(1.0, start - lean);
+        super::alone(|w| super::section_arc(&s, from, d, from, to, w))
+    };
+    for (below, above) in [(0.5, -0.25), (-1.0, -1.0), (0.0, 1.0)] {
+        for k in 5..=16 {
+            for lean in [1.0, -1.0].map(|s| s * 4.9 * scx_num::fmath::powi(10.0, -k)) {
+                for start in [0.0, 5.6e-17, -5.6e-17, 1e-12, -1e-12] {
+                    let what = format!("{below} {above}, lean {lean}, start {start}");
+                    let one = read(below, above, lean, start).expect(&what);
+                    let other = read(above, below, -lean, -start).expect(&what);
+                    let moved = 2.0 * (lean.abs() + start.abs());
+                    assert!((one - other).abs() < 1e-12, "{what}: {one}, {other}");
+                    assert!((one - ridge).abs() < 1e-6 + moved, "{what}: {one}, {ridge}");
+                }
+            }
+        }
+    }
+}
+
 /// t2 1245C: a point's distance is read at a station the chamfer has. Along the `x` axis over
 /// `[0, 1]` the point `(100, 1, 0)` of the plane stands 1 from the axis, at `t = 100`: no distance of
 /// this chamfer's, as it is over a span that holds that station, or its end.
