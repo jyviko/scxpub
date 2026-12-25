@@ -78,12 +78,12 @@ pub(super) fn parts_of(ex: &Exchange, graph: &Graph<'_>, id: u64) -> Vec<u64> {
     }
 }
 
-/// The material each definition states as a property of its own: its name and density.
-fn stated_materials(ex: &Exchange) -> BTreeMap<u64, (Option<String>, Option<f64>)> {
+/// The material each definition states as a property of its own.
+fn stated_materials(ex: &Exchange) -> BTreeMap<u64, material::Stated> {
     material::read(ex)
         .into_iter()
         .filter_map(|s| match s.target {
-            Target::Definition(d) => Some((d, (s.name, s.density))),
+            Target::Definition(d) => Some((d, s)),
             Target::Items { .. } => None,
         })
         .collect()
@@ -146,7 +146,7 @@ struct Reading<'a> {
     plies: BTreeMap<u64, usize>,
     rosettes: BTreeMap<u64, Option<usize>>,
     materials: BTreeMap<u64, usize>,
-    stated: BTreeMap<u64, (Option<String>, Option<f64>)>,
+    stated: BTreeMap<u64, material::Stated>,
     /// Which representations are the parts', and those of layers whose bodies are not met yet.
     border: Border,
     /// The representations a property gives.
@@ -855,7 +855,7 @@ impl<'a> Reading<'a> {
             return m;
         }
         let (product, name) = self.product(d);
-        let (stated, density) = self.stated.get(&d).cloned().unwrap_or_default();
+        let stated = self.stated.get(&d);
         let id = product
             .and_then(|p| self.ex.get(p)?.record("PRODUCT"))
             .map_or("", |p| text(p, 0));
@@ -864,15 +864,15 @@ impl<'a> Reading<'a> {
             .and_then(|c: &Categories<'_>| c.material);
         // A ply that states its material as a property is not itself the material.
         let own = self.graph.sources(d).is_empty() && !self.graph.made_into.contains_key(&d);
+        let stands = own || name.is_empty();
+        let by_name = stated.filter(|_| stands);
         self.out.materials.push(Material {
             definition: d,
             id: self.geometry.copied(d, id),
-            name: match stated {
-                Some(s) if own || name.is_empty() => s,
-                _ => name,
-            },
+            name: by_name.and_then(|s| s.name.clone()).unwrap_or(name),
+            name_too_long: by_name.is_some_and(|s| s.name_too_long),
             category: self.geometry.copied(d, category.unwrap_or("")),
-            density,
+            density: stated.and_then(|s| s.density),
         });
         let at = self.out.materials.len() - 1;
         self.materials.insert(d, at);

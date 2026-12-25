@@ -34,6 +34,7 @@ fn one_part<'a>(bodies: &'a [Brep], pmi: &Pmi<On>) -> Part<'a> {
         bodies: bodies.iter().map(|b| Body::new("Body", b)).collect(),
         children: Vec::new(),
         pmi: pmi.clone(),
+        ..Part::default()
     }
 }
 
@@ -497,11 +498,7 @@ fn a_part_left_with_no_record_has_no_pmi() {
 fn the_entries_name_their_part_and_stand_beside_the_validation_properties() {
     let (b, mut pmi) = plate();
     pmi.dimensions[1].value = 0.0;
-    let bare = |part| Child {
-        part,
-        placement: at([0.0; 3]),
-        name: "",
-    };
+    let bare = |part| Child::new(part, at([0.0; 3]));
     let b = [b];
     let mut parts = [
         Part {

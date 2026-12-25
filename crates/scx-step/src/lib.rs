@@ -1,3 +1,4 @@
+
 // Written for solidcorex (docs/research/74-step6-idiom-prep.md §6, §19, §29).
 //! STEP import and export of solids and sheets, on [`scx_p21`].
 //!
@@ -28,6 +29,11 @@
 //!   their plies, cores, materials and fibre directions. The layers are no parts of the tree,
 //!   and their bodies a list of their own ([`Imported::layers`]); every body keeps the number it
 //!   had among all ([`Imported::numbered`]).
+//! - **User attributes** ([`attributes`]) are what a writer added to a part, an occurrence, its
+//!   geometry or its PMI under a name of its own, typed and with their units. Each
+//!   `GENERAL_PROPERTY_ASSOCIATION` that is not returned is listed with its reason. A property
+//!   without one is taken only where it is named, on a part, with one text, and is not listed
+//!   where it is not.
 //!
 //! - **The build** ([`build`], [`import`]) makes a [`Built`] body of planes, quadrics and tori
 //!   bounded by lines and conics: draft, then each enclosed gap past the file's uncertainty
@@ -73,6 +79,7 @@
 
 #![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 pub mod assemble;
+pub mod attributes;
 mod build;
 pub mod carriers;
 pub mod composite;

@@ -228,6 +228,8 @@ pub enum ImportWarning {
     /// The file holds content no reader of this crate takes, given once for every kind of
     /// content ([`MAX_UNUSED`](crate::MAX_UNUSED) at most). Records that belong to another one
     /// given, or only serve what was read (points, units, links), are not counted.
+    /// Nor is what has a reader of its own, which the import does not call: [`crate::attributes`],
+    /// [`crate::material`], [`crate::pmi`] and [`crate::validation`].
     Unused {
         /// What it is, in words (`drawn annotations`, `curves`), or the entity name of a kind
         /// this crate has no word for.

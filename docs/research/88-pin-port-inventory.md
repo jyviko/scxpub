@@ -166183,3 +166183,57 @@ at a wall's line (fillets 25210 #2) 12.447 and 12.435 G, the pin 11.835; one wit
 - Open: no other program has read such a file, and the written texts lose the blanks round them. The reader's limit of 1,000,000 layers over
   all tables is its own: the writer leaves no table out for it.
 - A material stated of a part that is a layer is the part's. It is no stock and no table counts it; one stated of a real ply is the ply's.
+## PF8556 as built (2026-12-25): user attributes and descriptions of a STEP part (PR #460, #420)
+
+`scx_step::attributes::read` gives a file's user attributes, typed and with their units, and lists what it leaves out with a reason;
+`Part` has the formation's and the product's description beside the definition's (maxwxyz). Research 74, "User attributes as built".
+- A quantity has no size under an SI prefix STEP does not define: `length_mm`, `angle_rad`, `grams` and `seconds` give `None`, and an
+  attribute in it stays as written, under the unit's name. Geometry is read as before.
+- The strict unit readers read a unit that is a simple instance, and a simple measure item as a conversion factor. So a density, a
+  validation value and a PMI figure in such a unit are read too, where before they had no unit.
+- Ours on top: an import no longer names a `GENERAL_PROPERTY` as unused (PF8559) where the attribute reader comes to it. One that no
+  association names, or a group of groups, is named as before (`attributes::taken`).
+- Ours: a file this crate writes reads back with none of its own properties as an attribute, and an attribute added by hand to a written
+  face comes in on that face (`a_written_part_reads_back_with_an_attribute_added_to_a_face`). Writing them: PF8903.
+- sampled: none. retries: none. slow-downs: one pass over the links at an import, only for a file with general properties.
+
+## PF8903 as built (2026-12-25): a STEP export writes descriptions, designators and user attributes (PR #469, #420)
+
+`write::Part` has a `description` and `attributes`, `write::Child` a `reference_designator` and `attributes`, `write::Body` its
+`face_attributes` (maxwxyz). Research 74, "User attributes as built, the writing half", has the form in the file and the choices.
+- What cannot be written is left out and listed with its place and its cause (`Omitted::Attribute`), or refuses the file
+  (`OnUnwritable::Refuse`), as PMI is (PF8546). `plan` has the same list. No attribute asks for an edition.
+- A part or a face that is written once states its attributes once, however often the part is placed; an occurrence's are counted at the
+  assembly it is in (`Written::attributes`). The writer cuts nothing: how many and how long is a limit of the reader alone.
+- The reader: of an aspect related twice the items come where it is named first. That a value whose unit is no unit is listed, his fix
+  too, came with PF8556 already.
+- Ours on top: `CONVERSION_BASED_UNIT_WITH_OFFSET` as a simple instance is a unit still. The test is of the type's spelling alone.
+- The names the writer refuses are the whole names that readers know (`semantic text`, `material property`, and the practices'
+  `geometric`, `pmi`, `attribute` and `tessellated validation property`); one that only ends like them is written.
+  The last two are the writer's policy: the reader can return them.
+- A product of SI units with a factor twice (`kilogram metre metre second^-2`) has an element for each: `DERIVED_UNIT.elements` is a set.
+- Ours: tests that attributes on every face leave the PMI of a part as it was and the import calls nothing unused; that a length read in
+  inches is written, read and imported on its face as the same length; that repeated names keep their order and a long text is whole.
+- With `write_files` a part with bodies has its attributes in its own file alone, as its PMI, an occurrence's are in the structure file, and
+  a refusal names the part by its place in the whole list (`each_attribute_is_in_one_of_the_files`). PF8600's machine has attributes too.
+- Attributes on edges, vertices, bodies and PMI records are read and not written.
+- sampled: none. retries: none. slow-downs: none for a file without attributes, which is byte for byte the earlier one.
+
+## PF8933 as built (2026-12-25): materials that are products, or on one occurrence, in STEP (PR #474, #420)
+
+`scx_step::material::read` gives a part the material product it is made from (`MAKE_FROM_USAGE_OPTION`), `material::occurrences` the material
+of one occurrence, `material::products` the products that are materials and no parts; `write::Child::material` is written on the
+occurrence (maxwxyz). Research 74, "Materials that are products, and on one occurrence", has the rules.
+- An occurrence's material is never among `read`'s. A density that is no number above 0 refuses the file (`WriteError::ChildDensity`).
+- A material's name of over 4,096 bytes is not given, where before it was. `Stated::name_too_long` and the same of `OnOccurrence` say that
+  it is there, also where no density is; the density beside it is given, and a part with such a name takes nothing from a product. The
+  writer writes the name whole: left out or cut, the body or occurrence would seem to have another material.
+- Where it is the source's name that is too long, a part without a name shows the product's label or id. A part with a name of its own takes
+  no density from there, also where that label or id is the same as its name: the source's own name is another one.
+- Ours on top: `products` lists nothing with a shape or in an assembly, so leaving out what it lists loses no body and no component.
+- Ours: a casting that is ranked before every material leaves the part without one; before, the material ranked after it was taken.
+- Ours: the attribute reader lists an occurrence's material as `Reason::Material`, as a part's, and returns it no second time.
+- With `write_files` an occurrence's material is in the structure file, a part's in its own. PF8600's machine has materials on occurrences.
+- Not read: what a casting is made from in turn, a category below `raw material`, a material on a `SPECIFIED_HIGHER_USAGE_OCCURRENCE`.
+- sampled: none. retries: none. slow-downs: `material::read` walks the file twice more for the usages and categories; an import does not
+  call it.

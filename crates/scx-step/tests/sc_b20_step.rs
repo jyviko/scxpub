@@ -2548,17 +2548,15 @@ fn assembly_names_colours_round_trip() {
             }],
             children: vec![
                 Child {
-                    part: 1,
-                    placement: shift,
                     name: "Pin:1",
+                    ..Child::new(1, shift)
                 },
                 Child {
-                    part: 1,
-                    placement: rot90,
                     name: "Pin:2",
+                    ..Child::new(1, rot90)
                 },
             ],
-            pmi: Default::default(),
+            ..Part::default()
         },
         Part {
             name: "Pin",
@@ -2566,7 +2564,7 @@ fn assembly_names_colours_round_trip() {
             revision: "",
             bodies: vec![Body::new("Shaft", &pin)],
             children: vec![],
-            pmi: Default::default(),
+            ..Part::default()
         },
     ];
     let w = run(|cx| write(&parts, 0, &WriteOptions::default(), cx)).unwrap();
@@ -2617,12 +2615,8 @@ fn assembly_names_colours_round_trip() {
         part_number: "",
         revision: "",
         bodies: vec![Body::new("B", &bx)],
-        children: vec![Child {
-            part: 0,
-            placement: shift,
-            name: "",
-        }],
-        pmi: Default::default(),
+        children: vec![Child::new(0, shift)],
+        ..Part::default()
     }];
     let e = run(|cx| write(&own, 0, &WriteOptions::default(), cx)).unwrap_err();
     assert_eq!(e, WriteError::Recursive);
@@ -2971,6 +2965,7 @@ mod dimensions {
                 dimensions,
                 ..Pmi::default()
             },
+            ..Part::default()
         };
         run(|cx| {
             write(

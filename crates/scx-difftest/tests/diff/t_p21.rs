@@ -1163,16 +1163,18 @@ fn product_x(
         Some(shared) => format!("{shared} }}"),
         None => panic!("ProductStructure no longer ends in `placing` and `left_out`"),
     };
-    // Every definition has its formation and product here, the pin's plain fields. The formation's id (the revision) is scx's own field (PF6089): the pin's definition has
-    // none, so it is left out of the text compared.
+    // Every definition has its formation and product here, the pin's plain fields. The formation's id
+    // (the revision, PF6089) and its description (scx#420) are scx's own fields: the pin's definition
+    // has neither, so they are left out of the text compared.
     for d in &ps.definitions {
         let (Some(formation), Some(product)) = (d.formation, d.product) else {
             return ProductRead::Partial;
         };
         text = text.replace(
             &format!(
-                "formation: Some({formation}), revision: {:?}, product: Some({product}), ",
-                d.revision
+                "formation: Some({formation}), revision: {:?}, formation_description: {:?}, \
+                 product: Some({product}), ",
+                d.revision, d.formation_description
             ),
             &format!("formation: {formation}, product: {product}, "),
         );

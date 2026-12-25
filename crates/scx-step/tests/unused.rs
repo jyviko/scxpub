@@ -1108,6 +1108,48 @@ fn a_document_no_standard_is_read_from_is_reported() {
     assert_eq!(groups(&report(&part("#18", &two))), [("documents", 1, 38)]);
 }
 
+/// The general property of an association, and the group it is in, are the attribute reader's.
+/// Reported are one that nothing associates and the group of a group, whose name it does not give.
+#[test]
+fn a_general_property_no_attribute_has_is_reported() {
+    let records = "#30=GENERAL_PROPERTY('','colour',$);
+#31=PROPERTY_DEFINITION('colour','',#7);
+#32=GENERAL_PROPERTY_ASSOCIATION('','',#30,#31);
+#33=GENERAL_PROPERTY('','finish',$);
+#34=GENERAL_PROPERTY_RELATIONSHIP('decomposition','',#33,#30);
+#35=GENERAL_PROPERTY('','surfaces',$);
+#36=GENERAL_PROPERTY_RELATIONSHIP('decomposition','',#35,#33);
+#37=GENERAL_PROPERTY('','supplier',$);
+#38=DESCRIPTIVE_REPRESENTATION_ITEM('','red');
+#39=REPRESENTATION('',(#38),#40);
+#40=REPRESENTATION_CONTEXT('','');
+#41=PROPERTY_DEFINITION_REPRESENTATION(#31,#39);";
+    let text = part("#18", records);
+    assert_eq!(groups(&report(&text)), [("attributes", 2, 35)]);
+    let read = scx_step::attributes::read(&exchange(&text), &Default::default());
+    let [a] = &read.attributes[..] else {
+        panic!("{read:?}")
+    };
+    assert_eq!((&*a.name, a.group.as_deref()), ("colour", Some("finish")));
+}
+
+/// An association or a group that names another entity for its general property does not make that
+/// one the attribute reader's: it is reported as ever.
+#[test]
+fn an_entity_named_for_a_general_property_is_reported() {
+    let records = "#30=DOCUMENT_TYPE('');
+#31=DOCUMENT_FILE('a.pdf','','',#30,'',$);
+#32=DOCUMENT_FILE('b.pdf','','',#30,'',$);
+#33=PROPERTY_DEFINITION('colour','',#7);
+#34=GENERAL_PROPERTY_ASSOCIATION('','',#31,#33);
+#35=PROPERTY_DEFINITION_RELATIONSHIP('decomposition','',#32,#33);
+#36=GENERAL_PROPERTY('','supplier',$);";
+    assert_eq!(
+        groups(&report(&part("#18", records))),
+        [("attributes", 1, 36), ("documents", 2, 31)]
+    );
+}
+
 /// A body no product's representation lists is not read, and the import says so.
 #[test]
 fn a_body_of_no_product_is_reported() {
@@ -1126,7 +1168,8 @@ fn a_body_of_no_product_is_reported() {
 
 /// NIST's `nist_ctc_01` (US Government work, fetched by `cargo xtask corpus fetch nist-pmi`,
 /// never committed): its 23 drawn callouts and its one saved view, the one curve set beside
-/// the solid (a point, named so) and its five attributes, and nothing else. Without
+/// the solid (a point, named so), and nothing else: the attribute reader takes its five general
+/// properties. Without
 /// `SCX_CORPUS_CACHE` (or the file) the test says so and passes.
 #[test]
 fn nist_ctc_01_names_its_callouts_and_its_view() {
@@ -1148,7 +1191,6 @@ fn nist_ctc_01_names_its_callouts_and_its_view() {
             ("drawn annotations", 23, 607),
             ("saved views", 1, 16),
             ("curves", 1, 634),
-            ("attributes", 5, 4296),
         ]
     );
 }

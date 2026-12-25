@@ -10,8 +10,10 @@ use super::same_file::differences;
 use super::*;
 use scx_brep::FaceId;
 use scx_num::math::Affine;
+use scx_step::attributes::{self, Item as AttributeItem, Limits, On as AttributeOn, Reason, Value};
 use scx_step::ids::{self, FileTarget, Relationship, Role, Version};
 use scx_step::pmi::{Item, On, Pmi, Record, on_bodies, read as read_pmi};
+use scx_step::write::Attribute;
 use scx_step::write::{Identifier, Ids, Target as Stands};
 
 /// A body as the writer takes it, with what it borrows.
@@ -23,16 +25,42 @@ struct OwnBody {
     layer: String,
     material: Option<Material>,
     named: Vec<(FaceId, String)>,
+    attributes: Vec<(FaceId, OwnAttribute)>,
 }
 
-/// A part likewise; its children are parts, placements and names.
+/// A user attribute: its name, its value and its group.
+#[derive(Clone)]
+struct OwnAttribute(String, Value, String);
+
+impl OwnAttribute {
+    fn given(&self) -> Attribute<'_> {
+        Attribute {
+            group: &self.2,
+            ..Attribute::new(&self.0, self.1.clone())
+        }
+    }
+}
+
+/// A child: a part, its placement, its name, its designator, its attributes and its own material.
+struct OwnChild {
+    part: usize,
+    placement: Frame,
+    name: String,
+    designator: String,
+    attributes: Vec<OwnAttribute>,
+    material: Option<Material>,
+}
+
+/// A part likewise.
 struct OwnPart {
     name: String,
     part_number: String,
     revision: String,
+    description: String,
     bodies: Vec<OwnBody>,
-    children: Vec<(usize, Frame, String)>,
+    children: Vec<OwnChild>,
     pmi: Pmi<On>,
+    attributes: Vec<OwnAttribute>,
 }
 
 fn write_all(parts: &[OwnPart]) -> String {
@@ -52,33 +80,48 @@ fn write_with(parts: &[OwnPart], ids: Ids) -> String {
             }));
         }
     }
+    let on_faces: Vec<Vec<Vec<(FaceId, Attribute<'_>)>>> = parts
+        .iter()
+        .map(|p| {
+            let of = p.bodies.iter().map(|b| &b.attributes);
+            of.map(|l| l.iter().map(|(f, a)| (*f, a.given())).collect())
+                .collect()
+        })
+        .collect();
     let parts: Vec<Part<'_>> = parts
         .iter()
-        .map(|p| Part {
+        .zip(&on_faces)
+        .map(|(p, on_faces)| Part {
             name: &p.name,
             part_number: &p.part_number,
             revision: &p.revision,
+            description: &p.description,
             bodies: p
                 .bodies
                 .iter()
-                .map(|b| Body {
+                .zip(on_faces)
+                .map(|(b, on_faces)| Body {
                     colour: b.colour.as_ref(),
                     faces: &b.faces,
                     layer: &b.layer,
                     material: b.material.as_ref(),
+                    face_attributes: on_faces,
                     ..Body::new(&b.name, &b.body)
                 })
                 .collect(),
             children: p
                 .children
                 .iter()
-                .map(|(part, placement, name)| Child {
-                    part: *part,
-                    placement: *placement,
-                    name,
+                .map(|c| Child {
+                    name: &c.name,
+                    reference_designator: &c.designator,
+                    attributes: c.attributes.iter().map(OwnAttribute::given).collect(),
+                    material: c.material.as_ref(),
+                    ..Child::new(c.part, c.placement)
                 })
                 .collect(),
             pmi: p.pmi.clone(),
+            attributes: p.attributes.iter().map(OwnAttribute::given).collect(),
         })
         .collect();
     let opts = WriteOptions::default()
@@ -93,7 +136,9 @@ fn write_with(parts: &[OwnPart], ids: Ids) -> String {
 /// A machine: a plate, and twice a unit of the same plate and of a group of a block and two
 /// pins, once turned a quarter about z and once laid over. The plate has a part number, a
 /// revision, a colour, a green hole, a named top and a layer it shares with the block; every
-/// kind of PMI is on the group, whose pins are of two materials.
+/// kind of PMI is on the group, whose pins are of two materials. The plate has a description and
+/// attributes, on itself, on its top and on one of its places, which has a designator and is of
+/// another material. So is one of the group, in the unit that is placed twice.
 fn machine() -> Vec<OwnPart> {
     let own = |name: &str, body: Brep| OwnBody {
         name: name.to_owned(),
@@ -103,15 +148,27 @@ fn machine() -> Vec<OwnPart> {
         layer: String::new(),
         material: None,
         named: vec![],
+        attributes: vec![],
     };
     let part = |name: &str, bodies, children| OwnPart {
         name: name.to_owned(),
         part_number: String::new(),
         revision: String::new(),
+        description: String::new(),
         bodies,
         children,
         pmi: Pmi::default(),
+        attributes: vec![],
     };
+    let child = |part, placement, name: &str| OwnChild {
+        part,
+        placement,
+        name: name.to_owned(),
+        designator: String::new(),
+        attributes: vec![],
+        material: None,
+    };
+    let said = |name: &str, value, group: &str| OwnAttribute(name.into(), value, group.into());
     let of = |name: &str, density| Material {
         name: name.to_owned(),
         density,
@@ -136,7 +193,9 @@ fn machine() -> Vec<OwnPart> {
     plate.faces = vec![(cylinders(&plate.body)[0].1, green)];
     plate.layer = "Sheets".to_owned();
     plate.material = Some(of("Steel", 7.85));
-    plate.named = vec![(plane(&plate.body, 2, 5.0), "Top".to_owned())];
+    let top = plane(&plate.body, 2, 5.0);
+    plate.named = vec![(top, "Top".to_owned())];
+    plate.attributes = vec![(top, said("finish", Value::Text("ground".into()), ""))];
 
     let (bodies, pmi) = every_kind();
     let mut group: Vec<OwnBody> = ["Block", "Pin 1", "Pin 2"]
@@ -153,23 +212,32 @@ fn machine() -> Vec<OwnPart> {
             "Machine",
             vec![],
             vec![
-                (2, at([0.0, 0.0, 100.0]), "low plate".to_owned()),
-                (1, frame([200.0, 0.0, 0.0], z, y), "turned".to_owned()),
-                (1, frame([0.0, 300.0, 0.0], x, y), "laid".to_owned()),
+                child(2, at([0.0, 0.0, 100.0]), "low plate"),
+                child(1, frame([200.0, 0.0, 0.0], z, y), "turned"),
+                child(1, frame([0.0, 300.0, 0.0], x, y), "laid"),
             ],
         ),
         part(
             "Unit",
             vec![],
             vec![
-                (2, at([0.0, 0.0, 20.0]), "its plate".to_owned()),
-                (3, frame([5.0, 6.0, 7.0], z, y), "its group".to_owned()),
+                child(2, at([0.0, 0.0, 20.0]), "its plate"),
+                child(3, frame([5.0, 6.0, 7.0], z, y), "its group"),
             ],
         ),
         part("Plate", vec![plate], vec![]),
         part("Group", group, vec![]),
     ];
     (parts[2].part_number, parts[2].revision) = ("P-100".to_owned(), "B".to_owned());
+    parts[2].description = "Base plate".to_owned();
+    parts[2].attributes = vec![
+        said("drawing", Value::Text("D-7".into()), "Papers"),
+        said("pieces", Value::Integer(3), ""),
+    ];
+    parts[0].children[0].designator = "PL1".to_owned();
+    parts[0].children[0].attributes = vec![said("checked", Value::Boolean(true), "")];
+    parts[0].children[0].material = Some(of("Zinc", 7.14));
+    parts[1].children[1].material = Some(of("Iron", 7.87));
     parts[3].pmi = pmi;
     parts
 }
@@ -196,9 +264,17 @@ fn read_all(text: &str) -> (Vec<OwnPart>, Import) {
         Some(Colour::new(s.colour, s.opacity.unwrap_or(1.0), name).unwrap())
     };
     let materials = material::read(&ex);
+    let of_places = material::occurrences(&ex);
     let pmi = on_bodies(&read_pmi(&ex), &imp.built);
     assert_eq!((pmi.skipped, pmi.partial), (vec![], vec![]));
     let parts = pmi.parts;
+    let read = attributes::read(&ex, &Limits::default());
+    let lost = |l: &&attributes::LeftOut| l.reason != Reason::Material;
+    assert_eq!(read.left_out.iter().find(lost), None);
+    let said_of = |on: &AttributeOn| -> Vec<OwnAttribute> {
+        let of = read.attributes.iter().filter(|a| a.on == *on);
+        of.map(own_attribute).collect()
+    };
 
     let tree = &imp.read.products;
     let own = (0..tree.parts.len()).map(|k| {
@@ -235,6 +311,18 @@ fn read_all(text: &str) -> (Vec<OwnPart>, Import) {
                     .iter()
                     .map(|(id, f)| (*f, get(&ex, *id).params()[0].as_str().unwrap().to_owned()))
                     .collect(),
+                attributes: read
+                    .attributes
+                    .iter()
+                    .filter_map(|a| {
+                        let AttributeOn::Shape { items, .. } = &a.on else {
+                            return None;
+                        };
+                        let on =
+                            |(id, _): &&(u64, FaceId)| items.contains(&AttributeItem::Face(*id));
+                        Some((b.faces.iter().find(on)?.1, own_attribute(a)))
+                    })
+                    .collect(),
             }
         });
         let own_pmi = parts
@@ -258,19 +346,38 @@ fn read_all(text: &str) -> (Vec<OwnPart>, Import) {
                 let a = back * placed(tree, n);
                 let o = a.translation_part();
                 let f = frame([o.x, o.y, o.z], arr(a.z_axis()), arr(a.x_axis()));
-                (i.part, f, i.by.as_ref().unwrap().name.clone())
+                let by = i.by.as_ref().unwrap();
+                let own = of_places.iter().find(|m| m.occurrence == by.entity);
+                OwnChild {
+                    part: i.part,
+                    placement: f,
+                    name: by.name.clone(),
+                    designator: by.reference_designator.clone().unwrap_or_default(),
+                    attributes: said_of(&AttributeOn::Occurrence(by.entity)),
+                    material: own.map(|m| Material {
+                        name: m.name.clone().unwrap(),
+                        density: m.density.unwrap(),
+                    }),
+                }
             })
             .collect();
         OwnPart {
             name: p.name.clone(),
             part_number: p.part_number.clone(),
             revision: p.revision.clone(),
+            description: p.product_description.clone(),
             bodies: bodies.collect(),
             children,
             pmi,
+            attributes: said_of(&AttributeOn::Part(p.definition)),
         }
     });
     (own.collect(), imp)
+}
+
+fn own_attribute(a: &attributes::Attribute) -> OwnAttribute {
+    let group = a.group.as_deref().unwrap_or_default();
+    OwnAttribute(a.name.to_string(), a.value.clone(), group.to_owned())
 }
 
 /// An identifier on everything of `parts` that takes one: each part and its version, each use of

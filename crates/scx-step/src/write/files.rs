@@ -394,6 +394,7 @@ impl<'a, 'b> Split<'a, 'b> {
                 Part {
                     bodies: Vec::new(),
                     pmi: Pmi::default(),
+                    attributes: Vec::new(),
                     ..p.clone()
                 }
             } else {
@@ -448,6 +449,14 @@ fn of_part(e: WriteError, pi: usize, ids: Option<&Share>) -> WriteError {
         WriteError::Pmi { record, cause, .. } => WriteError::Pmi {
             part: pi,
             record,
+            cause,
+        },
+        WriteError::Attribute {
+            at, name, cause, ..
+        } => WriteError::Attribute {
+            part: pi,
+            at,
+            name,
             cause,
         },
         e => e,

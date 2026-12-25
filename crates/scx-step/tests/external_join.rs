@@ -27,6 +27,7 @@ use scx_p21::exchange::Param;
 use scx_p21::product::MAX_VISITS;
 use scx_p21::protocol::Ap242Edition;
 use scx_p21::{Exchange, parse};
+use scx_step::attributes::{self, Limits, Value};
 use scx_step::external::join::{In, JoinWarning, Joined, Place, ReadFile, join, join_with};
 use scx_step::external::{ExternalFile, named};
 use scx_step::ids::{self, FileTarget, Relationship, Role, Version};
@@ -34,8 +35,9 @@ use scx_step::material;
 use scx_step::pmi::{self, Datum, Dimension, Item, Measured, On, Pmi, Record, Size, Standard};
 use scx_step::presentation::presentation;
 use scx_step::write::{
-    Body, Child, Colour, Element, FileNames, Files, IdCause, IdPlace, Identifier, Ids, Material,
-    Omitted, Part, PmiCause, Target, WriteError, WriteOptions, plan_files, write, write_files,
+    Attribute, Body, Child, Colour, Element, FileNames, Files, IdCause, IdPlace, Identifier, Ids,
+    Material, Omitted, Part, PmiCause, Target, WriteError, WriteOptions, Written, plan_files,
+    write, write_files,
 };
 use scx_step::{
     Import, ImportWarning, Instance, PlacedBody, ProductTree, ReadOptions, Unplaced, World, import,
@@ -115,11 +117,7 @@ fn assert_same(mut a: Vec<Stands>, mut b: Vec<Stands>) {
 }
 
 fn child(part: usize, placement: Frame) -> Child<'static> {
-    Child {
-        part,
-        placement,
-        name: "",
-    }
+    Child::new(part, placement)
 }
 
 /// A root with a plate of its own, a sub-assembly used twice (turned once) and a brick; the
@@ -174,7 +172,7 @@ fn split(parts: &[Part<'_>], names: &FileNames) -> Files {
 
 /// Every file of `f`, read: the structure file first.
 fn read_all(f: &Files, names: &FileNames) -> Vec<(String, Import)> {
-    let text = |w: &scx_step::write::Written| w.clone().into_parts().0.text;
+    let text = |w: &Written| w.clone().into_parts().0.text;
     std::iter::once((names.structure.clone(), import_text(&text(&f.structure))))
         .chain(
             f.parts
@@ -360,6 +358,76 @@ fn the_plan_of_the_files_is_what_the_write_leaves_out() {
     assert_eq!(w, error);
     let p = run(|cx| plan_files(&parts, 0, &names, &refuse, cx)).unwrap_err();
     assert_eq!(p, error);
+}
+
+/// What is said of a part with bodies stands in its own file alone, and what is said of an
+/// occurrence, or of a part without bodies, in the structure file: each once. One that does not
+/// write is listed once, or refuses the files under its part's place in the whole list.
+#[test]
+fn each_attribute_is_in_one_of_the_files() {
+    let [plate, brick, pin] = solids();
+    let mut parts = assembly(&plate, &brick, &pin);
+    let text = |name| Attribute::new(name, Value::Text("x".into()));
+    parts[0].attributes = vec![text("of the root")];
+    parts[1].attributes = vec![text("of the sub")];
+    parts[2].attributes = vec![text("of the brick"), text("semantic text")];
+    parts[1].children[0].attributes = vec![text("of the brick's place")];
+    let names = FileNames::of_parts("root.stp", &parts);
+    let f = split(&parts, &names);
+    let said = |w: &Written| {
+        let ex = parse(&w.clone().into_parts().0.text).unwrap().exchange;
+        let read = attributes::read(&ex, &Limits::default());
+        assert_eq!(read.left_out, []);
+        let names = read.attributes.iter().map(|a| a.name.to_string());
+        names.collect::<Vec<_>>()
+    };
+    assert_eq!(said(&f.structure), ["of the sub", "of the brick's place"]);
+    let of_parts: Vec<_> = f.parts.iter().map(|p| said(&p.written)).collect();
+    assert_eq!(
+        of_parts,
+        [vec!["of the root"], vec!["of the brick"], vec![]]
+    );
+    let left: Vec<_> = f.parts.iter().map(|p| p.written.omitted.len()).collect();
+    assert_eq!((left, f.structure.omitted.len()), (vec![0, 1, 0], 0));
+
+    let refuse = WriteOptions::default().refusing_unwritable();
+    let e = run(|cx| write_files(&parts, 0, &names, &refuse, cx)).unwrap_err();
+    assert!(
+        matches!(&e, WriteError::Attribute { part: 2, name, .. } if name == "semantic text"),
+        "{e:?}"
+    );
+}
+
+/// The material of one occurrence stands in the structure file, where the occurrence is, and the
+/// part's own in the part's file.
+#[test]
+fn an_occurrences_material_is_in_the_structure_file() {
+    let [plate, brick, pin] = solids();
+    let of = |name: &str, density| Material {
+        name: name.into(),
+        density,
+    };
+    let (steel, brass) = (of("Steel", 7.85), of("Brass", 8.5));
+    let mut parts = assembly(&plate, &brick, &pin);
+    parts[2].bodies[0].material = Some(&steel);
+    parts[1].children[0].material = Some(&brass);
+    let names = FileNames::of_parts("root.stp", &parts);
+    let f = split(&parts, &names);
+    let read = |w: &Written| {
+        let ex = parse(&w.clone().into_parts().0.text).unwrap().exchange;
+        let own = material::read(&ex).into_iter().map(|m| (m.name, m.density));
+        let places = material::occurrences(&ex).into_iter();
+        let places = places.map(|m| (m.name, m.density));
+        assert_eq!(material::products(&ex), []);
+        (own.collect::<Vec<_>>(), places.collect::<Vec<_>>())
+    };
+    let said = |m: &Material| vec![(Some(m.name.clone()), Some(m.density))];
+    assert_eq!(read(&f.structure), (vec![], said(&brass)));
+    let of_parts: Vec<_> = f.parts.iter().map(|p| read(&p.written)).collect();
+    assert_eq!(
+        of_parts,
+        [(vec![], vec![]), (said(&steel), vec![]), (vec![], vec![])]
+    );
 }
 
 /// Each identifier is in the files that have what it stands on, under the place it was handed in
@@ -1319,6 +1387,7 @@ fn colour_layer_material_and_pmi_come_back_on_their_parts_body() {
                 target: material::Target::Definition(part.definition),
                 name: Some("Steel".into()),
                 density: Some(7.85),
+                name_too_long: false,
             }]
         );
 

@@ -156,6 +156,8 @@ pub struct Definition {
     pub formation: Option<u64>,
     /// That formation's `id`, the product's revision (empty when `$`).
     pub revision: String,
+    /// That formation's `description` (empty when `$`).
+    pub formation_description: String,
     /// The product of that formation (index into [`ProductStructure::products`]); `None` where
     /// the file has none, which [`ProductStructure::left_out`] says.
     pub product: Option<usize>,
@@ -1148,6 +1150,7 @@ pub fn read_assuming(ex: &Exchange, assume: Option<Units>) -> Result<ProductStru
             description: text(p.get(1)),
             formation: formation.map(|(f, _)| f),
             revision: text(formation.and_then(|(_, params)| params.first())),
+            formation_description: text(formation.and_then(|(_, params)| params.get(1))),
             product,
             shapes: Vec::new(),
         });

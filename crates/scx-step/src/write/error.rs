@@ -3,11 +3,13 @@
 
 use core::fmt;
 
-use scx_brep::Entity;
+use scx_brep::{Entity, FaceId};
 use scx_mass::MassError;
 use scx_num::error::{ErrorKind, chain};
 use scx_p21::P21Error;
 use scx_p21::protocol::Ap242Edition;
+
+use super::attributes::AttributePlace;
 
 use super::ids::Target;
 
@@ -306,6 +308,53 @@ impl fmt::Display for PmiCause {
 }
 
 impl std::error::Error for PmiCause {}
+
+/// Why a user attribute is not written.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum AttributeCause {
+    /// Its name is one that readers take for a PMI note, a validation property or a material.
+    Reserved,
+    /// Its value is not a finite number.
+    NotFinite,
+    /// Its unit is not one of its quantity (a length in grams, a force in `metre`).
+    Unit,
+    /// Its quantity is of a type the schema does not have.
+    Quantity,
+    /// It is on a face the body does not have.
+    NotItsFace {
+        /// The face.
+        face: FaceId,
+    },
+}
+
+impl AttributeCause {
+    /// The stable name of the cause.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Reserved => "step_write_attribute_reserved",
+            Self::NotFinite => "step_write_attribute_not_finite",
+            Self::Unit => "step_write_attribute_unit",
+            Self::Quantity => "step_write_attribute_quantity",
+            Self::NotItsFace { .. } => "step_write_attribute_not_its_face",
+        }
+    }
+}
+
+impl fmt::Display for AttributeCause {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Reserved => "its name is one of a PMI note, a validation property or a material",
+            Self::NotFinite => "its value is not a finite number",
+            Self::Unit => "its unit does not measure its quantity",
+            Self::Quantity => "its quantity is of no type the file has",
+            Self::NotItsFace { .. } => "it is on a face the body does not have",
+        })
+    }
+}
+
+impl std::error::Error for AttributeCause {}
 
 /// Why the layers of composite parts do not write
 /// ([`Composite`](super::composite::Composite)). Plies, rosettes and tables are named by their
@@ -663,6 +712,13 @@ pub enum WriteError {
         /// The part with the bad child.
         part: usize,
     },
+    /// The material of one occurrence has a density that is not a finite number above 0.
+    ChildDensity {
+        /// The part the occurrence is in.
+        part: usize,
+        /// Its place among the part's children.
+        child: usize,
+    },
     /// A part that contains itself, or a tree deeper than [`MAX_LEVELS`](crate::write::MAX_LEVELS).
     Recursive,
     /// A body that does not write.
@@ -690,6 +746,19 @@ pub enum WriteError {
         mesh: usize,
         /// Why.
         cause: MeshCause,
+    },
+    /// A user attribute of a part, of one of its occurrences or of a face does not write, and the
+    /// options leave nothing out ([`OnUnwritable::Refuse`](crate::write::OnUnwritable::Refuse)):
+    /// there is no file.
+    Attribute {
+        /// The part, or the one the occurrence is in.
+        part: usize,
+        /// Where the part has it.
+        at: AttributePlace,
+        /// Its name.
+        name: String,
+        /// Why.
+        cause: AttributeCause,
     },
     /// A part's semantic PMI does not write, and the options leave nothing out
     /// ([`OnUnwritable::Refuse`](crate::write::OnUnwritable::Refuse)): there is no file.
@@ -756,8 +825,10 @@ impl WriteError {
         match self {
             Self::Nothing
             | Self::BadReference { .. }
+            | Self::ChildDensity { .. }
             | Self::Recursive
             | Self::FileName { .. }
+            | Self::Attribute { .. }
             | Self::Pmi { .. } => ErrorKind::Refused,
             Self::Body { cause, .. } => cause.kind(),
             Self::Id { cause, .. } => cause.kind(),
@@ -773,11 +844,13 @@ impl WriteError {
         match self {
             Self::Nothing => "step_write_nothing",
             Self::BadReference { .. } => "step_write_bad_reference",
+            Self::ChildDensity { .. } => "step_write_child_density",
             Self::Recursive => "step_write_recursive",
             Self::FileName { .. } => "step_write_file_name",
             Self::Body { cause, .. } => cause.name(),
             Self::Exchange(e) => e.name(),
             Self::Mesh { cause, .. } => cause.name(),
+            Self::Attribute { cause, .. } => cause.name(),
             Self::Pmi { cause, .. } => cause.name(),
             Self::Id { cause, .. } => cause.name(),
             Self::Composite { cause } => cause.name(),
@@ -853,6 +926,10 @@ impl fmt::Display for WriteError {
         match self {
             Self::Nothing => f.write_str("nothing to write"),
             Self::BadReference { part } => write!(f, "part {part} has a child that is not a part"),
+            Self::ChildDensity { part, child } => write!(
+                f,
+                "the material of child {child} of part {part}: its density is not a number above 0"
+            ),
             Self::Recursive => f.write_str("the part tree contains a part inside itself"),
             Self::FileName { part } => {
                 match part {
@@ -866,6 +943,9 @@ impl fmt::Display for WriteError {
             }
             Self::Exchange(_) => f.write_str("the exchange structure refused an instance"),
             Self::Mesh { mesh, .. } => write!(f, "mesh {mesh} does not write"),
+            Self::Attribute { part, name, .. } => {
+                write!(f, "attribute `{name}` of part {part} does not write")
+            }
             Self::Pmi { part, record, .. } => {
                 let (what, k) = record_words(*record);
                 write!(f, "PMI {what} {k} of part {part} does not write")
@@ -895,6 +975,7 @@ impl std::error::Error for WriteError {
         match self {
             Self::Exchange(e) => Some(e.as_ref()),
             Self::Body { cause, .. } => Some(cause),
+            Self::Attribute { cause, .. } => Some(cause),
             Self::Pmi { cause, .. } => Some(cause),
             Self::Mesh { cause, .. } => Some(cause),
             Self::Id { cause, .. } => Some(cause),
@@ -920,6 +1001,15 @@ impl scx_brep::Located for BodyCause {
             | Self::NotItsFace { at } => at.loci(),
             Self::Sign(c0) => c0.loci(),
             Self::NotFinite | Self::Density => Vec::new(),
+        }
+    }
+}
+
+impl scx_brep::Located for AttributeCause {
+    fn loci(&self) -> Vec<scx_brep::Locus> {
+        match self {
+            Self::NotItsFace { face } => face.loci(),
+            Self::Reserved | Self::NotFinite | Self::Unit | Self::Quantity => Vec::new(),
         }
     }
 }
@@ -1004,11 +1094,13 @@ impl scx_brep::Located for WriteError {
     fn loci(&self) -> Vec<scx_brep::Locus> {
         match self {
             Self::Body { cause, .. } => cause.loci(),
+            Self::Attribute { cause, .. } => cause.loci(),
             Self::Pmi { cause, .. } => cause.loci(),
             Self::Mesh { cause, .. } => cause.loci(),
             Self::Composite { cause } => cause.loci(),
             Self::Nothing
             | Self::BadReference { .. }
+            | Self::ChildDensity { .. }
             | Self::Recursive
             | Self::FileName { .. }
             | Self::Exchange(..) => Vec::new(),

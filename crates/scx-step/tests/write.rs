@@ -41,9 +41,11 @@ use scx_step::write::{
 use scx_step::{Import, ImportReport, ImportWarning, Note, ReadOptions, Uncertainty, import, read};
 use scx_testkit::bodies::{Kind, loose};
 
+#[path = "write/attributes.rs"]
+mod attributes;
+
 #[path = "write/mesh.rs"]
 mod mesh;
-
 #[path = "write/everything.rs"]
 mod everything;
 #[path = "write/pmi.rs"]
@@ -1138,18 +1140,13 @@ fn an_assembly_places_each_child_where_its_frame_says() {
             revision: "",
             bodies: vec![],
             children: vec![
+                Child::new(1, turned),
                 Child {
-                    part: 1,
-                    placement: turned,
-                    name: "",
-                },
-                Child {
-                    part: 1,
-                    placement: lifted,
                     name: "second",
+                    ..Child::new(1, lifted)
                 },
             ],
-            pmi: Default::default(),
+            ..Part::default()
         },
         Part {
             name: "Brick",
@@ -1157,7 +1154,7 @@ fn an_assembly_places_each_child_where_its_frame_says() {
             revision: "",
             bodies: vec![Body::new("Brick", &unit)],
             children: vec![],
-            pmi: Default::default(),
+            ..Part::default()
         },
     ];
     let w = run(|cx| write(&parts, 0, &WriteOptions::default(), cx)).unwrap();
@@ -1206,12 +1203,8 @@ fn named_faces_are_written_with_their_names_and_nothing_else_changes() {
             part_number: "",
             revision: "",
             bodies: vec![Body::new("Air", &unit), Body::new("Steel", &unit)],
-            children: vec![Child {
-                part: 1,
-                placement: at([5.0, 0.0, 0.0]),
-                name: "",
-            }],
-            pmi: Default::default(),
+            children: vec![Child::new(1, at([5.0, 0.0, 0.0]))],
+            ..Part::default()
         },
         Part {
             name: "Insert",
@@ -1219,7 +1212,7 @@ fn named_faces_are_written_with_their_names_and_nothing_else_changes() {
             revision: "",
             bodies: vec![Body::new("Magnet", &unit)],
             children: vec![],
-            pmi: Default::default(),
+            ..Part::default()
         },
     ];
     let plain = run(|cx| write(&parts, 0, &WriteOptions::default(), cx)).unwrap();
@@ -1267,7 +1260,7 @@ fn the_files_that_cannot_be_written_are_typed_errors() {
             revision: "",
             bodies: vec![Body::new("B", unit)],
             children,
-            pmi: Default::default(),
+            ..Part::default()
         }
     }
     let unit = block([0.0, 0.0, 0.0], [1.0, 1.0, 1.0]);
@@ -1283,26 +1276,12 @@ fn the_files_that_cannot_be_written_are_typed_errors() {
         WriteError::Nothing
     );
     // A child that is not a part, and a part inside itself.
-    let bad = [part(
-        &unit,
-        vec![Child {
-            part: 3,
-            placement: at([0.0; 3]),
-            name: "",
-        }],
-    )];
+    let bad = [part(&unit, vec![Child::new(3, at([0.0; 3]))])];
     assert_eq!(
         run(|cx| write(&bad, 0, &opts, cx)).unwrap_err(),
         WriteError::BadReference { part: 0 }
     );
-    let own = [part(
-        &unit,
-        vec![Child {
-            part: 0,
-            placement: at([0.0; 3]),
-            name: "",
-        }],
-    )];
+    let own = [part(&unit, vec![Child::new(0, at([0.0; 3]))])];
     let e = run(|cx| write(&own, 0, &opts, cx)).unwrap_err();
     assert_eq!(e, WriteError::Recursive);
     assert_eq!(e.name(), "step_write_recursive");
@@ -2143,7 +2122,8 @@ fn materials_are_written_as_the_parts_or_each_bodys() {
         vec![Stated {
             target: Target::Definition(first(&ex, "PRODUCT_DEFINITION")),
             name: Some("Steel".into()),
-            density: Some(7.85)
+            density: Some(7.85),
+            name_too_long: false,
         }]
     );
     assert!(text.contains("POSITIVE_RATIO_MEASURE(7.85)"), "{text}");
@@ -2167,7 +2147,8 @@ fn materials_are_written_as_the_parts_or_each_bodys() {
                     items: vec![solid_named(&ex, "A")]
                 },
                 name: Some("Steel".into()),
-                density: Some(7.85)
+                density: Some(7.85),
+                name_too_long: false,
             },
             Stated {
                 target: Target::Items {
@@ -2175,7 +2156,8 @@ fn materials_are_written_as_the_parts_or_each_bodys() {
                     items: vec![solid_named(&ex, "B")]
                 },
                 name: Some("Brass".into()),
-                density: Some(8.5)
+                density: Some(8.5),
+                name_too_long: false,
             },
         ]
     );
