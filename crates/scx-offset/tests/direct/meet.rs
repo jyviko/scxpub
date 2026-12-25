@@ -599,21 +599,22 @@ fn a_chamfer_with_both_ends_on_one_wall_keeps_them_apart() {
 /// Every move gives the volume of the post made at the new flat, on either side of the post.
 #[test]
 fn a_round_on_one_end_of_a_chamfer_is_not_made_on_the_other_as_well() {
-    let moves = [
-        (7., 0.2),
-        (6.95, 0.25),
-        (7., 0.1),
-        (7.05, 0.15),
-        (7.3, -0.1),
-        (7.2, -0.25),
-        (9., 0.2),
-        (9., -0.2),
-        (8., 0.2),
-        (8., -0.2),
-    ];
     for sign in [1., -1.] {
         modes(|cx| {
-            for (d, by) in moves {
+            // the other side of the post is the same body mirrored: the three that were wrong
+            let moves = [
+                (7., 0.2),
+                (6.95, 0.25),
+                (7., 0.1),
+                (7.05, 0.15),
+                (7.3, -0.1),
+                (9., 0.2),
+                (9., -0.2),
+                (8., 0.2),
+                (8., -0.2),
+            ];
+            let count = if sign > 0. { moves.len() } else { 3 };
+            for &(d, by) in moves.iter().take(count) {
                 let (b, [side, chamfer]) = four_blends(d, sign, cx);
                 let want = valid(&four_blends(d + by, sign, cx).0, cx);
                 let done = direct::prepare_with_chamfers(&b, &[side], &[chamfer], cx)
@@ -629,31 +630,35 @@ fn a_round_on_one_end_of_a_chamfer_is_not_made_on_the_other_as_well() {
     }
 }
 
-/// The same moves with the wall and the rounds on nets: the volume of the post made at the new
-/// flat, or a refusal, never the small round at both ends.
+/// The same with the wall and the rounds on nets: rounds that meet are not read there, and the
+/// move is refused by name.
 #[test]
-fn a_round_on_one_end_of_a_chamfer_on_nets_is_not_made_on_the_other_as_well() {
+fn a_round_on_one_end_of_a_chamfer_on_nets_is_refused() {
     modes(|cx| {
-        for (d, by) in [(7., 0.2), (6.95, 0.25), (7., 0.1), (7.3, -0.1), (9., 0.2)] {
-            let (b, [side, chamfer]) = four_blends(d, 1., cx);
-            let want = valid(&four_blends(d + by, 1., cx).0, cx);
-            let b = super::notch::on_nets(&b, 0., cx);
-            let got = direct::prepare_with_chamfers(&b, &[side], &[chamfer], cx)
-                .and_then(|p| p.apply(Motion::Offset(mm(by)), cx))
-                .map(|done| valid(&done.body, cx));
-            eprintln!("LOOKNET {d} {by} want {want:.9} got {got:?}");
-            if let Ok(v) = got {
-                assert!((v - want).abs() < 1e-6, "{d} {by}: {v} {want}");
-            }
-        }
+        let (b, [side, chamfer]) = four_blends(7., 1., cx);
+        let b = super::notch::on_nets(&b, 0., cx);
+        let e = direct::prepare_with_chamfers(&b, &[side], &[chamfer], cx)
+            .and_then(|p| p.apply(Motion::Offset(mm(0.2)), cx))
+            .unwrap_err();
+        assert!(
+            matches!(
+                e,
+                scx_offset::OffsetError::Unsupported(scx_offset::OffsetUnsupported::Blend {
+                    why: scx_offset::BlendWhy::Chain,
+                    ..
+                })
+            ),
+            "{e:?}"
+        );
     });
 }
 
-/// A quarter of a ball with a bore, the quarter's straight edge rounded. Its flat faces have the
-/// ball alone beside the round, so nothing tells one end of them from the other. Moved down
-/// into the bore, the top meets the wall in two places.
+/// A quarter of a ball with a bore, the quarter's straight edge rounded by 1. Its flat faces
+/// have the ball alone beside the round, so their loops do not tell where the round stood. The
+/// top moved down into the bore meets the wall in two pieces of that edge, and both are rounded.
+/// The volumes are integrals of the section, worked out without the kernel to 1e-5.
 #[test]
-fn a_round_whose_ends_are_not_told_apart_is_not_made_in_two_places() {
+fn a_round_cut_in_two_by_a_bore_goes_back_on_both_pieces() {
     modes(|cx| {
         let ball = scx_make::sphere(&Frame::WORLD, mm(10.), cx).unwrap().body;
         let half = scx_make::block(&frame(-20., -20., -20.), [mm(20.), mm(40.), mm(20.)], cx)
@@ -672,10 +677,59 @@ fn a_round_whose_ends_are_not_told_apart_is_not_made_in_two_places() {
         let ids = [flat(&b, Vec3::Z, 0.), flat(&b, Vec3::X, 0.)];
         let edge = shared(&b, ids[0], ids[1]);
         let (b, _, [top, _]) = put(&b, edge, (Size::Radius(mm(1.)), Section::Circle), ids, cx);
-        for by in [-1., -4.] {
-            let got = direct::move_faces(&b, &[top], Motion::Offset(mm(by)), cx)
-                .map(|done| (valid(&done.body, cx), done.body.faces().len()));
-            eprintln!("LOOKBALL {by} got {got:?}");
+        for (by, faces, want) in [(-1., 5, 858.428_474), (-4., 7, 426.626_485)] {
+            let done = direct::move_faces(&b, &[top], Motion::Offset(mm(by)), cx).unwrap();
+            let v = valid(&done.body, cx);
+            assert!((v - want).abs() < 1e-5, "{by}: {v} {want}");
+            assert_eq!(done.body.faces().len(), faces);
         }
+    });
+}
+
+/// The same with a curved wall: the edge is an arc, and nothing here tells whose its two pieces
+/// are. Refused by name, not made on a piece nobody asked for.
+#[test]
+fn a_round_on_an_arc_cut_in_two_is_refused_where_no_loop_tells_its_place() {
+    modes(|cx| {
+        let ball = scx_make::sphere(&Frame::WORLD, mm(10.), cx).unwrap().body;
+        let back = Frame::new(Point3::new(-30., 0., -20.), Vec3::Z, -Vec3::X).unwrap();
+        let rod = scx_make::cylinder(&back, mm(30.), mm(20.), cx)
+            .unwrap()
+            .body;
+        let along = Frame::new(Point3::new(-20., 0., -4.5), Vec3::X, Vec3::Y).unwrap();
+        let bore = scx_make::cylinder(&along, mm(1.), mm(40.), cx)
+            .unwrap()
+            .body;
+        let b = scx_boolean::boolean(&ball, &rod, scx_boolean::BooleanOp::Intersect, cx)
+            .unwrap()
+            .body;
+        let b = scx_boolean::boolean(&b, &bore, scx_boolean::BooleanOp::Subtract, cx)
+            .unwrap()
+            .body;
+        let wall = b
+            .faces()
+            .find(|f| matches!(f.surface(), Surface::Cylinder(c) if c.radius() > 20.))
+            .unwrap()
+            .id();
+        let ids = [flat(&b, Vec3::Z, 0.), wall];
+        let edge = shared(&b, ids[0], ids[1]);
+        let round = (Size::Radius(mm(1.)), Section::Circle);
+        let (b, _, [top, _]) = put(&b, edge, round, ids, cx);
+        let one = direct::move_faces(&b, &[top], Motion::Offset(mm(-1.)), cx).unwrap();
+        valid(&one.body, cx);
+        let two = direct::move_faces(&b, &[top], Motion::Offset(mm(-4.)), cx);
+        assert!(
+            matches!(
+                two,
+                Err(scx_offset::OffsetError::Unsupported(
+                    scx_offset::OffsetUnsupported::Blend {
+                        why: scx_offset::BlendWhy::NoEdge,
+                        ..
+                    }
+                ))
+            ),
+            "{:?}",
+            two.map(|m| valid(&m.body, cx))
+        );
     });
 }

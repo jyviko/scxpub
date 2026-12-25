@@ -2590,8 +2590,10 @@ fn left_by(
 /// Whether edge `e` of `moved`, between the supports of the blend `c` of `body`, is at the end
 /// of them that `c` was at. Round a support's loop `c` stood between two faces: at its own place
 /// the new edge comes between them the same way round, at the far end the other way round. Faces
-/// that go with the blend (`gone`) or are new to the loop are passed over. `None` where neither
-/// support tells (its loop has one other face, or none), or they tell different things.
+/// that go with the blend (`gone`) or are new to the loop are passed over. Where neither support
+/// tells (its loop has one other face, or none), a straight edge beside the blend's own stretch
+/// is at its end ([`along_own`]). `None` where that does not tell either, or the supports tell
+/// different things.
 fn at_own_end(
     body: &Brep,
     moved: &Brep,
@@ -2623,8 +2625,35 @@ fn at_own_end(
     };
     match c.supports.map(own) {
         [Some(a), Some(b)] => (a == b).then_some(a),
+        [None, None] => along_own(body, moved, c.face, e).then_some(true),
         [a, b] => a.or(b),
     }
+}
+
+/// Whether the straight edge `e` of `moved` runs beside a part of the blend face `blend` of
+/// `body`, read along the edge's line: a piece of the edge the blend stood on, cut by an opening
+/// the move took it into.
+fn along_own(body: &Brep, moved: &Brep, blend: FaceId, e: EdgeId) -> bool {
+    let (Some(edge), Some(face)) = (moved.edge(e), body.face(blend)) else {
+        return false;
+    };
+    let EdgeShape::Curve {
+        curve: Curve::Line(line),
+        interval,
+    } = edge.shape()
+    else {
+        return false;
+    };
+    let mut on = face
+        .uses()
+        .flat_map(|u| u.edge().ends())
+        .filter_map(|v| body.vertex(v))
+        .map(|v| line.closest(v.point()).at);
+    let Some(first) = on.next() else {
+        return false;
+    };
+    let (from, to) = on.fold((first, first), |(a, b), t| (a.min(t), b.max(t)));
+    from < interval.max() && to > interval.min()
 }
 
 /// `edges` in runs, each run's edges end to end (a seam of a support parts them) with the
