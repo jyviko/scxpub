@@ -4909,7 +4909,7 @@ pub(super) struct Chain {
 }
 
 /// Whether two points are the same bits.
-fn same_bits(p: Point2, q: Point2) -> bool {
+pub(super) fn same_bits(p: Point2, q: Point2) -> bool {
     p.x.to_bits() == q.x.to_bits() && p.y.to_bits() == q.y.to_bits()
 }
 

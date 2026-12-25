@@ -22,6 +22,7 @@ use scx_num::fmath;
 use scx_num::frame::Frame;
 use scx_num::units::{Accuracy, Length, Resolution};
 use scx_num::vector2d::Point2;
+use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::KnotVector;
 use scx_nurbs_surface::{Net, NurbsSurface};
 use scx_surface::{Plane, Surface};
@@ -104,12 +105,22 @@ fn turned(heights: &[[f64; 5]], turn: f64) -> (Surface, Extent2d) {
 /// The field path's answer between the plane and `net` over `uv`, in either order of the two,
 /// no march after it.
 fn trace(net: &Surface, uv: &Extent2d, plane_first: bool) -> Result<Traced, SsiError> {
-    let plane = Surface::Plane(Plane::new(Frame::WORLD));
     let wide = Extent2d::from_bounds(-30.0, -30.0, 30.0, 30.0).unwrap();
+    trace_in(net, uv, &wide, plane_first)
+}
+
+/// [`trace`] with the plane over `window` alone.
+fn trace_in(
+    net: &Surface,
+    uv: &Extent2d,
+    window: &Extent2d,
+    plane_first: bool,
+) -> Result<Traced, SsiError> {
+    let plane = Surface::Plane(Plane::new(Frame::WORLD));
     let (a, ae, b, be) = if plane_first {
-        (&plane, &wide, net, uv)
+        (&plane, window, net, uv)
     } else {
-        (net, uv, &plane, &wide)
+        (net, uv, &plane, window)
     };
     let exact = Accuracy::new(Length::from_mm(0.0)).unwrap();
     let res = Resolution::new(Length::from_mm(1e-5)).unwrap();
@@ -335,23 +346,83 @@ fn a_run_past_a_knot_where_the_rail_turns_holds_its_stated_bounds() {
     }
 }
 
-/// Far from the parameters' origin a chain a thousandth long has its ends within the rounding
-/// that tells two places apart, and is no point; one whose ends are the same bits is.
+/// Far from the parameters' origin a short chain has its ends within the rounding that tells two
+/// places apart, and far from the world's its ends evaluate to one point: it is no point all the
+/// same, along either parameter. One whose ends are the same bits is, unless its error or its
+/// sag says it may be longer.
 #[test]
-fn a_short_chain_far_out_in_the_parameters_is_no_point() {
-    let plane = Surface::Plane(Plane::new(Frame::WORLD));
-    let chain = |to: f64| {
-        let u = f64::from(1_u32 << 30);
-        Chain {
-            verts: vec![(Point2::new(u, 0.0), 0.0), (Point2::new(u, to), 0.0)],
-            ends: Some([Open::Rim; 2]),
-            sag: 0.0,
-            net: 0.0,
-            d2: 0.0,
-        }
+fn a_short_chain_far_out_is_no_point() {
+    let u = f64::from(1_u32 << 30);
+    let far = fmath::powi(2.0, 37);
+    let plane = |x: f64, y: f64| {
+        let o = Point3::new(x, y, 0.0);
+        Surface::Plane(Plane::new(
+            Frame::new(o, Vec3::new(0.0, 0.0, 1.0), Vec3::new(1.0, 0.0, 0.0)).unwrap(),
+        ))
     };
-    assert!(!field::is_point(&plane, &chain(1e-3), 1e-5));
-    assert!(field::is_point(&plane, &chain(0.0), 1e-5));
+    let ne = Extent2d::from_bounds(u - 1.0, -1.0, u + 1.0, 1.0).unwrap();
+    let chain = |to: Point2, err: f64, sag: f64| Chain {
+        verts: vec![(Point2::new(u, 0.0), err), (to, err)],
+        ends: Some([Open::Rim; 2]),
+        sag,
+        net: 0.0,
+        d2: 0.0,
+    };
+    let is = |s: &Surface, c: &Chain| field::is_point(s, &ne, c, 1e-5);
+    let same = Point2::new(u, 0.0);
+    assert!(!is(
+        &plane(0.0, 0.0),
+        &chain(Point2::new(u, 1e-3), 0.0, 0.0)
+    ));
+    assert!(!is(
+        &plane(0.0, far),
+        &chain(Point2::new(u, 11e-6), 0.0, 0.0)
+    ));
+    assert!(!is(
+        &plane(far, 0.0),
+        &chain(Point2::new(u + 11e-6, 0.0), 0.0, 0.0)
+    ));
+    assert!(is(&plane(0.0, 0.0), &chain(same, 0.0, 0.0)));
+    assert!(is(&plane(0.0, 0.0), &chain(Point2::new(u, 1e-7), 0.0, 0.0)));
+    assert!(!is(&plane(0.0, 0.0), &chain(same, 1e-6, 0.0)));
+    assert!(!is(&plane(0.0, 0.0), &chain(same, 0.0, 2e-6)));
+}
+
+/// A bevel whose rail follows the plane to its knot, and a contact there by the span before it.
+/// Where the plane's window holds the rail, the run answers the contact and there is no touch.
+/// Where the window starts inside the bevel by less than the coincidence, it clips the run
+/// away, and the contact, within the coincidence of the window, stands: it is not lost with
+/// the run.
+#[test]
+fn a_contact_of_a_run_the_window_clips_away_stands() {
+    let s = 16.0 * DIP;
+    let mut before = cubic([0.0, 0.0, -1.2 * s, 0.0]);
+    before.reverse();
+    let (net, uv) = straight(&[before, dips(s, 1e-4)]);
+    for first in [false, true] {
+        let whole = trace(&net, &uv, first).unwrap();
+        assert!(whole.touches.is_empty(), "{first}: {whole:?}");
+        assert!(!whole.branches.is_empty(), "{first}");
+        // The window's edge below the rail keeps the curve, and the curve answers the contact.
+        for y in [-1.0, -5e-6] {
+            let window = Extent2d::from_bounds(-30.0, y, 30.0, 30.0).unwrap();
+            let kept = trace_in(&net, &uv, &window, first).unwrap();
+            assert!(kept.touches.is_empty(), "{first} {y:e}: {kept:?}");
+            assert_eq!(kept.branches.len(), whole.branches.len(), "{first} {y:e}");
+        }
+        // Past the rail, by less than the coincidence, it clips the curve away. The contact at
+        // the knot is still within the coincidence of the window, and nothing else answers it.
+        for y in [5e-7, 2e-6, 5e-6, 9e-6] {
+            let window = Extent2d::from_bounds(-30.0, y, 30.0, 30.0).unwrap();
+            let cut = trace_in(&net, &uv, &window, first).unwrap();
+            assert!(cut.branches.is_empty(), "{first} {y:e}: {cut:?}");
+            let [touch] = &cut.touches[..] else {
+                panic!("{first} {y:e}: {cut:?}");
+            };
+            let off = (touch.point - Point3::new(1.0, 0.0, 0.0)).length();
+            assert!(off <= TOL, "{first} {y:e}: {off:e}");
+        }
+    }
 }
 
 /// The rail lies over the plane by up to `6e-6`, dips under it for `e` before its knot at 1,
