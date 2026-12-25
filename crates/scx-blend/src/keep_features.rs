@@ -155,10 +155,12 @@ use scx_curve::Curve;
 use scx_local::LocalError;
 use scx_make::{MakeError, Span, extrude};
 use scx_num::error::ErrorKind;
+use scx_num::expansion::Expansion as X;
 use scx_num::extent1d::Extent1d;
 use scx_num::extent3d::Extent3d;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
+use scx_num::interval::Ivl;
 use scx_num::units::{Accuracy, Length};
 use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::{Point3, Vec3};
@@ -2219,8 +2221,8 @@ fn along_run(
 ///
 /// # Errors
 ///
-/// [`KeepError::BoreNotCarried`] where the walls of both mouths do not all run along one line (a taper), or the two outlines are
-/// not told and they do not stand square on `support`; a
+/// [`KeepError::BoreNotCarried`] where the walls of both mouths do not all run along one line (a taper), or the two outlines, or
+/// whether their walls are the same, are not told and they do not stand square on `support`; a
 /// spent budget and a stop.
 fn across_corner(
     body: &Brep,
@@ -2291,10 +2293,14 @@ fn across_corner(
             let in_other = |a: &(FaceId, Surface), of: &[(FaceId, Surface)]| {
                 of.iter().any(|b| one_wall(body, a, b))
             };
-            if !told
-                || theirs.is_empty()
-                || !near.iter().all(|a| in_other(a, &far))
-                || !far.iter().all(|a| in_other(a, near))
+            let same = told
+                && near.iter().all(|a| in_other(a, &far))
+                && far.iter().all(|a| in_other(a, near));
+            let net = |(_, s): &(FaceId, Surface)| matches!(s, Surface::Nurbs(_));
+            let nets = !told || near.iter().chain(&far).any(net);
+            // two nets of one wall may be written in two ways, so walls not matched are not yet two cuts
+            if theirs.is_empty()
+                || !(same || nets)
                 || !cut_at(body, l, (record, face.surface()), size, budget, cx)?
             {
                 continue;
@@ -2311,10 +2317,10 @@ fn across_corner(
             // Where the outlines are not told (a wall that stays a net, or a mouth's edge on a round wall
             // whose turn is not known) the cut goes on right along the face's normal from a mouth its walls
             // stand square on, and from no other: refused there until row PF8968 builds it.
-            let square = near.iter().all(|(_, s)| runs_along(s, normal, tilt));
-            let net = |(_, s): &(FaceId, Surface)| matches!(s, Surface::Nurbs(_));
-            if near.iter().chain(&far).any(net) {
-                if square {
+            let square =
+                near.len() == walls.len() && near.iter().all(|(_, s)| runs_along(s, normal, tilt));
+            if nets {
+                if square || !same && told && two_cuts([own_loop, l], zone) {
                     continue;
                 }
                 return Err(not_carried(support, other, walls));
@@ -2351,6 +2357,231 @@ fn across_corner(
         }
     }
     Ok(None)
+}
+
+/// Whether two mouths are proved to be of two cuts. A narrow sufficient case: `false` is no proof of one cut.
+///
+/// Every wall of both runs exactly along one line, the same for all, in its stored numbers as they are ([`shared_way`]).
+/// The outline of a cut with such walls is carried along that line unchanged, so seen along it the two mouths of one cut
+/// are one outline; they are of two where the places of the two whole mouths ([`span`]) lie strictly apart on an axis across
+/// it. A part turned off its axes has its walls rounded each by itself, so they share no line exactly and
+/// nothing is claimed.
+fn two_cuts(mouths: [scx_brep::Loop<'_>; 2], zone: f64) -> bool {
+    let [Some(mut walls), Some(more)] = mouths.map(own_walls) else {
+        return false;
+    };
+    walls.extend(more);
+    let Some(way) = shared_way(&walls) else {
+        return false;
+    };
+    let [x, y, z] = way.map(Ivl::mid);
+    let run = Vec3::new(x, y, z);
+    let hint = if run.x.abs() < 0.6 * run.length() {
+        Vec3::X
+    } else {
+        Vec3::Y
+    };
+    let [one, two] = mouths;
+    let (Some(view), Some(about)) = (
+        Frame::new(Point3::ORIGIN, run, hint),
+        one.uses().next().map(|u| u.start().point()),
+    ) else {
+        return false;
+    };
+    let run = exact(view.z().into());
+    [view.x(), view.y()].into_iter().any(|m| {
+        // the axis square to the line itself: a point and what the line carries it to have one place on it
+        let m = exact(m.into());
+        let off = dot_over(way, m) / dot_over(way, run);
+        let m = each(m, run, |m, r| m - r * off);
+        let places = [one, two].map(|l| span(l, m, about, zone));
+        matches!(places, [Some(p), Some(q)] if apart(p, q))
+    })
+}
+
+/// Whether the places `p` and `q` lie strictly apart.
+fn apart(p: Ivl, q: Ivl) -> bool {
+    p.hi < q.lo || q.hi < p.lo
+}
+
+fn each(a: [Ivl; 3], b: [Ivl; 3], f: impl Fn(Ivl, Ivl) -> Ivl) -> [Ivl; 3] {
+    let ([a, b, c], [p, q, r]) = (a, b);
+    [f(a, p), f(b, q), f(c, r)]
+}
+
+fn dot_over(a: [Ivl; 3], b: [Ivl; 3]) -> Ivl {
+    let [x, y, z] = each(a, b, |a, b| a * b);
+    x + y + z
+}
+
+fn exact(v: Vec3) -> [Ivl; 3] {
+    v.to_array().map(Ivl::from)
+}
+
+/// The surfaces of the faces across the mouth's edges. `None` where an edge has no one other face.
+fn own_walls(l: scx_brep::Loop<'_>) -> Option<Vec<&Surface>> {
+    let own = l.face().id();
+    l.uses()
+        .map(|u| {
+            let mut walls = u.edge().uses().filter(|w| w.face().id() != own);
+            match (walls.next(), walls.next()) {
+                (Some(w), None) => Some(w.face().surface()),
+                _ => None,
+            }
+        })
+        .collect()
+}
+
+/// The way each ruling of a net runs that has them ([`NurbsSurface::ruling_pairs`]), exactly as stored, the two ends of
+/// each of one positive weight.
+///
+/// [`NurbsSurface::ruling_pairs`]: scx_nurbs_surface::NurbsSurface::ruling_pairs
+fn rulings(n: &scx_nurbs_surface::NurbsSurface<3>) -> Option<Vec<[X; 3]>> {
+    let points = n.weighted_points().unwrap_or_else(|| n.points());
+    let weight = |i, j| n.weights().map_or(Some(1.0), |w| w.get(i, j).copied());
+    n.ruling_pairs()?
+        .into_iter()
+        .map(|[(i, j), (k, l)]| {
+            let ([a, b, c], [d, e, f]) = (*points.get(i, j)?, *points.get(k, l)?);
+            let (w, v) = (weight(i, j)?, weight(k, l)?);
+            (w == v && w > 0.0).then(|| {
+                [
+                    X::difference(d, a),
+                    X::difference(e, b),
+                    X::difference(f, c),
+                ]
+            })
+        })
+        .collect()
+}
+
+/// The one line that every one of `walls` runs along, exactly, in its stored numbers: a plane's normal is square to it, a
+/// cylinder's axis and each ruling of a net are parallel to it. It is one of those numbers itself, a cylinder's axis or a
+/// net's ruling, else the cross product of two flat walls' normals; enclosed only once it is proved. `None` where a wall is not
+/// along it, or is of another kind.
+fn shared_way(walls: &[&Surface]) -> Option<[Ivl; 3]> {
+    let of = |v: Vec3| v.to_array().map(X::of);
+    let cross = |[a, b, c]: &[X; 3], [p, q, r]: &[X; 3]| {
+        [
+            b.mul(r).sub(&c.mul(q)),
+            c.mul(p).sub(&a.mul(r)),
+            a.mul(q).sub(&b.mul(p)),
+        ]
+    };
+    let none = |v: &[X; 3]| v.iter().all(|x| x.sign() == 0);
+    let square =
+        |[a, b, c]: &[X; 3], [p, q, r]: &[X; 3]| a.mul(p).add(&b.mul(q)).add(&c.mul(r)).sign() == 0;
+    let normals = || {
+        walls.iter().filter_map(|s| match s {
+            Surface::Plane(p) => Some(Vec3::from(p.frame().z())),
+            _ => None,
+        })
+    };
+    let way = walls
+        .iter()
+        .find_map(|s| match s {
+            Surface::Cylinder(c) => Some(of(c.frame().z().into())),
+            Surface::Nurbs(n) => rulings(n)?.into_iter().next(),
+            _ => None,
+        })
+        .or_else(|| {
+            normals()
+                .flat_map(|n| normals().map(move |m| (n, m)))
+                .max_by(|(a, b), (c, d)| a.cross(*b).length().total_cmp(&c.cross(*d).length()))
+                .map(|(n, m)| cross(&of(n), &of(m)))
+        })
+        .filter(|way| !none(way))?;
+    let along = |v: &[X; 3]| !none(v) && none(&cross(v, &way));
+    let follows = |s: &Surface| match s {
+        Surface::Plane(p) => square(&of(p.frame().z().into()), &way),
+        Surface::Cylinder(c) => along(&of(c.frame().z().into())),
+        Surface::Nurbs(n) => rulings(n).is_some_and(|all| all.iter().all(along)),
+        _ => false,
+    };
+    walls
+        .iter()
+        .all(|s| follows(s))
+        .then(|| way.each_ref().map(X::enclosure))
+}
+
+/// The places along `m`, counted from `about`, of the whole mouth `l`: every edge and its ends, each with its accuracy.
+/// `None` where an edge is not enclosed.
+fn span(l: scx_brep::Loop<'_>, m: [Ivl; 3], about: Point3, zone: f64) -> Option<Ivl> {
+    let mut all: Option<Ivl> = None;
+    let mut add = |x: Ivl, off: f64| {
+        let x = x + Ivl::new(-off, off);
+        all = Some(all.map_or(x, |a| a.hull(x)));
+    };
+    let off = |acc: Option<Accuracy>| acc.map_or(zone, |a| a.length().mm().max(zone));
+    for u in l.uses() {
+        let edge = u.edge();
+        let EdgeShape::Curve { curve, interval } = edge.shape() else {
+            return None;
+        };
+        add(
+            curve_span(curve, *interval, m, about)?,
+            off(edge.accuracy().map(|r| r.acc)),
+        );
+        for v in [u.start(), u.end()] {
+            add(
+                place(exact(v.point().to_vec()), m, about),
+                off(v.accuracy().map(|r| r.acc)),
+            );
+        }
+    }
+    all.filter(|x| x.is_finite())
+}
+
+/// The place of `p` along `m`, counted from `about`.
+fn place(p: [Ivl; 3], m: [Ivl; 3], about: Point3) -> Ivl {
+    let o = exact(about.to_vec());
+    dot_over(each(p, o, |p, o| p - o), m)
+}
+
+/// The places along `m`, counted from `about`, of `curve` over `interval`: a line's ends, a whole circle or ellipse, and a
+/// spline's every stored control point, the homogeneous one over its weight, however little of the spline is
+/// asked: the points computed for a piece may lose the one that carries its bulge. `None` for a weight not positive, an
+/// interval past the knots' domain, and any other curve.
+fn curve_span(curve: &Curve, interval: Extent1d, m: [Ivl; 3], about: Point3) -> Option<Ivl> {
+    let round = |centre: Point3, r: f64| {
+        let m2 = dot_over(m, m).sqrt();
+        place(exact(centre.to_vec()), m, about) + Ivl::new(-r, r) * m2
+    };
+    match curve {
+        Curve::Line(l) => {
+            let at = |t: f64| {
+                let p = l.point_over(Ivl::from(t));
+                place([p.x, p.y, p.z], m, about)
+            };
+            Some(at(interval.min()).hull(at(interval.max())))
+        }
+        Curve::Circle(c) => Some(round(c.frame().origin(), c.radius().mm())),
+        Curve::Ellipse(c) => Some(round(
+            c.frame().origin(),
+            c.semi_x().mm().max(c.semi_y().mm()),
+        )),
+        Curve::Nurbs(n) => {
+            let domain = n.domain();
+            if !(domain.min() <= interval.min() && interval.max() <= domain.max()) {
+                return None;
+            }
+            let points = n.weighted_points().unwrap_or_else(|| n.points());
+            let mut all: Option<Ivl> = None;
+            for (i, p) in points.iter().enumerate() {
+                let w = n.weights().map_or(Some(1.0), |w| w.get(i).copied())?;
+                if !(w > 0.0 && w.is_finite()) {
+                    return None;
+                }
+                let at = place(p.map(|x| Ivl::from(x) / Ivl::from(w)), m, about);
+                if !at.is_finite() {
+                    return None;
+                }
+                all = Some(all.map_or(at, |a| a.hull(at)));
+            }
+            all
+        }
+        _ => None,
+    }
 }
 
 /// Whether the loop `l`, `record`ed on its face's surface, is the mouth of a cut: a hole in the face, every
@@ -4795,6 +5026,184 @@ impl scx_brep::Located for KeepError {
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
 mod tests {
     use super::*;
+
+    /// The prism over the polygon `p`, 1 high along `up` from `at`.
+    fn prism_of(p: &[[f64; 2]], at: Point3, up: Vec3) -> Brep {
+        let doc = scx_brep::Document::default();
+        let q = |i: usize| Point2::new(p[i % p.len()][0], p[i % p.len()][1]);
+        let segs = (0..p.len())
+            .map(|i| Segment::line(q(i), q(i + 1)))
+            .collect();
+        let region = Region::new(segs, vec![], doc.resolution()).unwrap();
+        let to = Frame::new(at, up, Vec3::new(up.z, 0.0, -up.x)).unwrap();
+        let span = Span::new(Length::from_mm(0.0), Length::from_mm(1.0));
+        let mut plain = scx_brep::op::PlainCx::new();
+        extrude(&region, &to, span, &mut plain.cx(&doc))
+            .unwrap()
+            .body
+    }
+
+    /// The loop of an end of the prism `b` along `up`.
+    fn end_of(b: &Brep, up: Vec3) -> scx_brep::Loop<'_> {
+        let end = b.faces().find(|f| match f.surface() {
+            Surface::Plane(s) => Vec3::from(s.frame().z()).cross(up).length() < 1e-6,
+            _ => false,
+        });
+        end.unwrap().loops().next().unwrap()
+    }
+
+    /// Mouths of straight prisms with one corner on one line, 3 up it, are not two cuts, and 3 across it they are,
+    /// along an axis of the part, near home and far out, in either order. Along any other line two may be claimed or not.
+    #[test]
+    fn mouths_on_one_line_are_not_two_cuts_wherever_the_part_stands() {
+        let tip = [[0.0, 0.0], [-1.0, 0.5], [-1.0, -0.5]];
+        // a slanted prism is not made 2^39 out: its rounding is past the zone
+        for (up, home) in [
+            (Vec3::Z, 0.0),
+            (Vec3::Z, 549_755_813_888.0),
+            (Vec3::new(1.0, 0.0, 1.0), 0.0),
+            (Vec3::new(1.0, 2.0, 3.0), 0.0),
+            (Vec3::new(1.0, 2.0, 3.0), 1e4),
+        ] {
+            let p = Point3::new(home + 7.0, 0.0, home + 9.0);
+            let unit = up.normalized().unwrap().as_vec();
+            let across = Vec3::new(up.z, 0.0, -up.x).normalized().unwrap().as_vec();
+            let told = |by: Vec3| {
+                let made = [p, p + by].map(|at| prism_of(&tip, at, up));
+                let [a, b] = made.each_ref().map(|b| end_of(b, unit));
+                let found = two_cuts([a, b], 1e-5);
+                assert_eq!(found, two_cuts([b, a], 1e-5), "{up:?} {home} {by:?}");
+                found
+            };
+            assert!(!told(unit * 3.0), "{up:?} {home}");
+            // the walls of a slanted prism are rounded each by itself and may share no line exactly
+            if up == Vec3::Z {
+                assert!(told(across * 3.0), "{home}");
+            }
+        }
+    }
+
+    /// Two needles that run off z by a few thousandths, one along its own length and one across the axes, move by
+    /// more than their length over 1000: their two mouths lie apart seen along z and are of one cut. With an upright mouth of
+    /// the same outline there is no one line, though each wall leans by less than 1e-5.
+    #[test]
+    fn a_needle_that_leans_along_itself_is_one_cut() {
+        let a = 0.0022 / core::f64::consts::SQRT_2;
+        let c = ((1.0 + 2.0 * a * a) / (2.0 + 2.0 * a * a)).sqrt();
+        let (d, h) = ((1.0 - c * c).sqrt(), 5.8e-6);
+        for (up, needle) in [
+            (
+                Vec3::new(0.003, 0.0, 1.0),
+                [[1.0, 0.0], [0.0, 0.002], [-1.0, 0.0], [0.0, -0.002]],
+            ),
+            (
+                Vec3::new(a, a, 1.0),
+                [[c, d], [-h * d, h * c], [-c, -d], [h * d, -h * c]],
+            ),
+        ] {
+            let slanted = [0.0, 1000.0].map(|z| prism_of(&needle, Point3::ORIGIN + up * z, up));
+            let upright = prism_of(&needle, Point3::ORIGIN, Vec3::Z);
+            let [low, high] = slanted.each_ref().map(|b| end_of(b, up));
+            let other = end_of(&upright, Vec3::Z);
+            let place = |l| span(l, exact(Vec3::X), Point3::ORIGIN, 1e-5).unwrap();
+            assert!(apart(place(low), place(high)) && apart(place(other), place(high)));
+            for (p, q) in [(low, high), (other, high)] {
+                assert!(!two_cuts([p, q], 1e-5) && !two_cuts([q, p], 1e-5), "{up:?}");
+            }
+        }
+    }
+
+    /// A net of two rows, the second `by` from the first.
+    fn swept(row: &[[f64; 3]], by: [f64; 3]) -> Surface {
+        let moved = row
+            .iter()
+            .map(|p| [p[0] + by[0], p[1] + by[1], p[2] + by[2]]);
+        let points: Vec<_> = row.iter().copied().chain(moved).collect();
+        let points = scx_nurbs_surface::Net::new(2, row.len(), points).unwrap();
+        let rows = scx_nurbs::KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let ends = |x: f64| vec![x; row.len()];
+        let knots = [ends(0.0), ends(1.0)].concat();
+        let knots = scx_nurbs::KnotVector::new(row.len() - 1, knots).unwrap();
+        let net = scx_nurbs_surface::NurbsSurface::new(rows, knots, points, None).unwrap();
+        Surface::Nurbs(std::sync::Arc::new(net))
+    }
+
+    /// Walls share a line only exactly: not with a flank that leans off it by 1e-9, nor with a net that does under a
+    /// spline steep at both ends.
+    #[test]
+    fn walls_that_lean_share_no_line() {
+        let plane = |n: Vec3| {
+            let frame = Frame::new(Point3::new(21.0, -1.0, 0.0), n, Vec3::Z).unwrap();
+            Surface::Plane(scx_surface::Plane::new(frame))
+        };
+        let shared = |flank: f64, by: [f64; 3]| {
+            let row = [
+                [0.0, 0.0, 0.0],
+                [0.0, 1.0, 0.0],
+                [1.0, 1.0, 0.0],
+                [1.0, 2.0, 0.0],
+            ];
+            let walls = [
+                plane(Vec3::X),
+                plane(Vec3::new(0.002, 1.0, flank)),
+                swept(&row, by),
+            ];
+            shared_way(&walls.each_ref()).is_some()
+        };
+        assert!(shared(0.0, [0.0, 0.0, 1.0]));
+        assert!(!shared(-1e-9, [0.0, 0.0, 1.0]));
+        assert!(!shared(0.0, [1e-9, 0.0, 1.0]));
+        assert!(!shared(0.0, [0.0, 0.0, 0.0]));
+    }
+
+    /// A channel that runs along (0.00036, 0, 1) between two flat nets whose own rulings run along z: no one line for
+    /// their stored rulings, at home and 2^35 up, where the short rulings of the curved walls are a few roundings long.
+    #[test]
+    fn nets_whose_rulings_differ_share_no_line_however_far_out() {
+        for h in [0.0, 34_359_738_368.0] {
+            let flat = |y: f64| swept(&[[-1.0, y, h], [0.0, y, h], [1.0, y, h]], [0.0, 0.0, 100.0]);
+            let bent = |x: f64| {
+                let row = [[x, 0.0, h], [x + 0.000_06, 0.5, h], [x, 1.0, h]];
+                swept(&row, [0.000_36, 0.0, 1.0])
+            };
+            let walls = [flat(0.0), bent(0.0), flat(1.0), bent(0.000_12)];
+            assert!(shared_way(&walls.each_ref()).is_none(), "{h}");
+            let [a, b, c, d] = walls.each_ref();
+            assert!(shared_way(&[b, a, d, c]).is_none(), "{h}");
+        }
+    }
+
+    /// An arc whose weights run over 2^120, cut to its last 32 of 2^60: the points computed for that piece lose the
+    /// one that carries its bulge, so its place is that of all the stored ones, the same for the piece and its halves.
+    #[test]
+    fn the_place_of_an_uneven_arc_holds_its_bulge_however_it_is_cut() {
+        let long = fmath::powi(2.0, 60);
+        let knots = vec![-long, -long, -long, 0.0, 0.0, 0.0];
+        let knots = scx_nurbs::KnotVector::new(2, knots).unwrap();
+        let mouth = |lift: f64| {
+            let xy = [[20.0, -2.0], [22.0, -1.5], [20.0, -1.0]];
+            let points = xy.map(|[x, y]| [x, y, lift * y]).to_vec();
+            let weights = Some(vec![long * long, long, 1.0]);
+            let n = scx_nurbs::NurbsCurve::new(knots.clone(), points, weights).unwrap();
+            Curve::Nurbs(std::sync::Arc::new(n))
+        };
+        let part = |c: &Curve, a: f64, b: f64| {
+            curve_span(
+                c,
+                Extent1d::new(a, b).unwrap(),
+                exact(Vec3::X),
+                Point3::ORIGIN,
+            )
+        };
+        let (floor, wall) = (mouth(0.0), mouth(-3.0));
+        let whole = part(&floor, -32.0, 0.0).unwrap();
+        for (a, b) in [(-32.0, -1.0), (-1.0, 0.0)] {
+            let half = part(&wall, a, b).unwrap();
+            assert!(half.hi > 21.0 && whole.hi > 21.0);
+            assert!(!apart(whole, half) && !apart(half, whole));
+        }
+        assert!(part(&floor, -1.0, 1.0).is_none());
+    }
 
     /// A bore's mouth, square to it or slanted, turns by one whole turn about its axis, in one edge or in two
     /// halves whichever way each half's own curve runs, and by the same turn the other way with the loop.
