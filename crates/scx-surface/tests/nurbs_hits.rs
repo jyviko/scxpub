@@ -31,6 +31,8 @@
 //! - a line leaving a loft's rounded wall at a corner, along the section, touches it there
 //!   once, however far from square the wall's rulings are to the section;
 //! - a second contact along a skew wall's side, the feet past it, is found or undecided;
+//! - a tube's ring past the seam a face ends at meets it at the seam alone; a line through a
+//!   round wall beside its rim meets it once, and one within the tolerance to its ends overlaps;
 //! - the budget and the stop end the search with their errors; a search that finishes gives
 //!   the same bits under any budget (a NURBS curve: `nurbs_curve_hits.rs`).
 
@@ -3604,6 +3606,184 @@ fn a_second_contact_past_a_skew_walls_side_is_not_passed_over() {
                 Err(SurfaceError::Undecided { .. }) => {}
                 Ok(h) => assert!(h.iter().any(found), "{lean:?} from {o}: {h:?}"),
                 Err(e) => panic!("{lean:?} from {o}: {e:?}"),
+            }
+        }
+    }
+}
+
+/// A closed tube flaring along `u`, its section a cubic ring round `v` whose ends join in a
+/// seam and its middle row at `mid` of its length, with its ring at `u = u0` scaled by
+/// `1 + off`.
+fn flared_tube(r: f64, [mid, flare]: [f64; 2], u0: f64, off: f64) -> (Surface, Curve) {
+    let u = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+    let mut knots = vec![0.0; 4];
+    knots.extend([0.25, 0.25, 0.25, 0.5, 0.5, 0.5, 0.75, 0.75, 0.75]);
+    knots.extend([1.0; 4]);
+    let v = KnotVector::new(3, knots).unwrap();
+    // the four quarter arcs' cubics
+    let h = 4.0 / 3.0 * (2.0_f64.sqrt() - 1.0);
+    let mut ring: Vec<[f64; 2]> = Vec::new();
+    for turn in [[1.0, 0.0], [0.0, 1.0], [-1.0, 0.0], [0.0, -1.0]] {
+        ring.extend(
+            [[1.0, 0.0], [1.0, h], [h, 1.0]]
+                .map(|[x, y]| [x * turn[0] - y * turn[1], x * turn[1] + y * turn[0]]),
+        );
+    }
+    ring.push([1.0, 0.0]);
+    let row = |z: f64, r: f64| {
+        ring.iter()
+            .map(|p| [p[0] * r, p[1] * r, z])
+            .collect::<Vec<_>>()
+    };
+    let long = 6.0 * r;
+    let rows = [
+        row(0.0, r),
+        row(mid * long, r * (1.0 + 0.2 * flare)),
+        row(long, r * (1.0 + flare)),
+    ];
+    let w = [(1.0 - u0) * (1.0 - u0), 2.0 * u0 * (1.0 - u0), u0 * u0];
+    let at = |p: usize| {
+        let c = |i: usize| (0..3).map(|j| w[j] * rows[j][p][i]).sum::<f64>();
+        [c(0) * (1.0 + off), c(1) * (1.0 + off), c(2)]
+    };
+    let ring = NurbsCurve::new(v.clone(), (0..13).map(at).collect(), None).unwrap();
+    let net = Net::new(3, 13, rows.concat()).unwrap();
+    (
+        NurbsSurface::new(u, v, net, None).unwrap().into(),
+        ring.into(),
+    )
+}
+
+/// A tube's ring along a side of a face that ends at the tube's seam, read from the seam on: it
+/// meets the face at the seam's corner alone (it was an overlap running on past the face, or
+/// undecided, by which side of the foot box the proof closed on first).
+#[test]
+fn a_ring_past_the_seam_a_face_ends_at_meets_it_at_the_seam_alone() {
+    let shapes = [
+        [0.5, 0.1],
+        [0.1, 0.1],
+        [0.02, 0.1],
+        [0.02, 1.0],
+        [0.0, 0.5],
+        [0.01, -0.5],
+    ];
+    let mut wrong = Vec::new();
+    for (u0, r) in [0.02, 0.04, 0.1].map(|u| [(u, 10.0), (u, 100.0)]).concat() {
+        for shape in shapes {
+            for off in [0.0, 1e-9, 1e-8] {
+                let (s, c) = flared_tube(r, shape, u0, off / r);
+                let se = Extent2d::from_bounds(u0, 0.75, 1.0 - u0, 1.0).unwrap();
+                let ce = Extent1d::new(0.0, 0.25).unwrap();
+                let got = hits(&c, &ce, &s, &se);
+                let at_seam = |h: &CurveSurfaceHit| {
+                    let last = match h {
+                        CurveSurfaceHit::Point { point, .. } => *point,
+                        CurveSurfaceHit::Overlap { t } => c.point(t.max()),
+                    };
+                    last.distance(c.point(0.0)) <= 2.0 * TOL
+                };
+                if !got
+                    .as_ref()
+                    .is_ok_and(|h| !h.is_empty() && h.iter().all(at_seam))
+                {
+                    wrong.push(format!(
+                        "side {u0} r {r} shape {shape:?} off {off:e}: {got:?}"
+                    ));
+                }
+            }
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "{} tubes:\n{}",
+        wrong.len(),
+        wrong.join("\n")
+    );
+}
+
+/// A line through a round wall at a slight angle, crossing it at the rim, or a tenth of the
+/// tolerance past it or inside: it meets the wall once, inside at the crossing and past the rim
+/// at the line's point nearest the rim. Every line that does not is counted: the two of `STILL`
+/// are read as an overlap about that point, which is wrong.
+#[test]
+fn a_line_through_a_round_wall_beside_its_rim_meets_it_once() {
+    const STILL: [&str; 2] = [
+        "r 1 at 0.3 steep 0.02 climb 0.45 past 0.1",
+        "r 1 at 0.9 steep 0.02 climb 0.45 past 0.1",
+    ];
+    let (mut wrong, mut still) = (Vec::new(), Vec::new());
+    let mut lines = 0;
+    for (r, angle) in [(1.0, 0.3), (1.0, 0.9), (10.0, 0.3), (10.0, 0.9)] {
+        let ((s, se), _) = quarter(r);
+        let (x, y) = (fmath::cos(angle), fmath::sin(angle));
+        for steep in [0.005, 0.02, 0.1] {
+            for climb in [0.0, 0.1, 0.3, -0.3, 0.45] {
+                for past in [0.1, 1e-3, -0.1] {
+                    let dir = Vec3::new(x * steep - y, y * steep + x, climb * steep);
+                    let p = Point3::new(r * x, r * y, -past * TOL);
+                    // short of the round's second meeting, `2 r steep` back
+                    let half = r * steep;
+                    let o = p - dir * half;
+                    let c = line([o.x, o.y, o.z], [dir.x, dir.y, dir.z]);
+                    let ce = Extent1d::new(0.0, 2.0 * half).unwrap();
+                    // The nearest point, from the line and the rim alone, not from an answer:
+                    // least of `(steep x)^2 + (climb steep x - past)^2`, `x` along the line.
+                    let on = past.max(0.0) * TOL * climb / (steep * (1.0 + climb * climb));
+                    let want = p + dir * on;
+                    let got = hits(&c, &ce, &s, &se);
+                    let once = got.as_ref().is_ok_and(|h| {
+                        matches!(h[..], [CurveSurfaceHit::Point { point, .. }]
+                            if point.distance(want) <= 3.0 * TOL)
+                    });
+                    lines += 1;
+                    let name = format!("r {r} at {angle} steep {steep} climb {climb} past {past}");
+                    if once {
+                        continue;
+                    }
+                    if STILL.contains(&name.as_str())
+                        && matches!(got.as_deref(), Ok([CurveSurfaceHit::Overlap { .. }]))
+                    {
+                        still.push(name);
+                    } else {
+                        wrong.push(format!("{name}: {got:?}"));
+                    }
+                }
+            }
+        }
+    }
+    let count = wrong.len() + still.len();
+    assert!(
+        wrong.is_empty(),
+        "{count} of {lines} lines:\n{}",
+        wrong.join("\n")
+    );
+    assert_eq!(still, STILL, "a line of `STILL` is right now: take it out");
+}
+
+/// A line that goes through the wall at so slight an angle that it is within half the tolerance
+/// of the rim to both its ends lies along the rim.
+#[test]
+fn a_line_within_the_tolerance_of_a_rim_to_both_its_ends_overlaps_it() {
+    for r in [1.0, 10.0] {
+        let ((s, se), _) = quarter(r);
+        let (x, y) = (fmath::cos(0.9), fmath::sin(0.9));
+        for steep in [0.005, 0.02] {
+            for climb in [0.0, 0.3] {
+                for past in [0.1, 1e-3] {
+                    let dir = Vec3::new(x * steep - y, y * steep + x, climb * steep);
+                    let half = 0.5 * TOL / steep;
+                    let o = Point3::new(r * x, r * y, -past * TOL) - dir * half;
+                    let ce = Extent1d::new(0.0, 2.0 * half).unwrap();
+                    let got = hits(&line([o.x, o.y, o.z], [dir.x, dir.y, dir.z]), &ce, &s, &se);
+                    let whole = got.as_ref().is_ok_and(|h| {
+                        matches!(h[..], [CurveSurfaceHit::Overlap { t }]
+                            if t.min() <= TOL && t.max() >= 2.0 * half - TOL)
+                    });
+                    assert!(
+                        whole,
+                        "r {r} steep {steep} climb {climb} past {past}: {got:?}"
+                    );
+                }
             }
         }
     }
