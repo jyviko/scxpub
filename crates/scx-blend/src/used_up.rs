@@ -367,7 +367,7 @@ impl Column {
 
     /// Whether an edge of the top faces the picked one: it has no corner in common with it.
     fn faces_an_edge(&self, body: &Brep) -> bool {
-        let ends = |e: EdgeId| body.edge(e).map(|e| e.ends());
+        let ends = |e: EdgeId| body.edge(e).map(scx_brep::Edge::ends);
         let Some(picked) = ends(self.edge) else {
             return false;
         };
