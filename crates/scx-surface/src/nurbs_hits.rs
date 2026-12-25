@@ -148,7 +148,6 @@ use crate::trim_image::KNOT_RANGE_SLACK;
 mod exact_gap;
 mod extruded;
 mod flat;
-mod leaves;
 mod rim;
 pub(crate) mod seeded;
 mod side_touch;

@@ -163068,8 +163068,7 @@ the corner step refused it (`blend_corner_solve`, `blend_finish`, `blend_too_lar
   brackets) goes to the search, as before.
 - Measured, both modes: the closed integrals 2767.778173020 for two and 3764.929775500 for three with the x seam at 0.001, 0.01 and 0.1 degrees. solidcore builds 0.01 and 0.1, and fails
   0.001 and 0.05 (docs/12).
-- With the y seam at 0.01 degrees too the second union stalled beside (8.7e-4, 8.7e-4, 5), two seams beside one touch: cured by PF8658.
-- **Not cured.** Of two spindles 20 long and 6
+- **Not cured.** With the y seam at 0.01 degrees too the second union stalls beside (8.7e-4, 8.7e-4, 5): two seams beside one touch; solidcore builds it. Of two spindles 20 long and 6
   across, a seam a hair beside the touch is refused still where the section is; tracing the section on the form is PF7135 and PF7136.
 - **The parameter given** (t2 1277J). The proof is of the rational arc on `[0, 1]`; the curve's own point at each parameter given, and at the ends asked over, is enclosed and held within an
   eighth of the resolution of the arc's (`Arc::stands_off`). A curve whose parameters are too coarse for that, or whose knots are not clamped, goes to the search. The slopes
@@ -165492,56 +165491,6 @@ curvature-continuous sections. The blend built, and under Prove its volume faile
   `wrap_truth.py`'s and `union_truth.py`'s figures to 1e-5 and takes walls of two leans.
 - PF6374's turned torus is at its truth since PF7095, 2.8e-4 off; nothing here moves it.
 - NURBS twins of the rod are still refused: they need PF6337's reading of nets.
-
-## PF8448 as built (12-24): the sampled curve-surface search starts from the pin's leaves, and a solve may leave its leaf
-
-- Fault (Sample): three spindles with seams at 1, 2 and 3 degrees were refused in the first union (`pcurve_loop_winds`). The seeded
-  search started one solve per pair of a whole Bezier patch and a piece of the curve, from their middles; a seam coming in a quarter of
-  the patch from its middle was not found.
-- Ported: the pin's surface leaves (`cache_tolerances`, `test_against_tolerances`, `subdivide_to_tolerances` to scx-surface
-  `nurbs_hits/leaves.rs`), made once a patch and kept with the surface's hulls.
-- **Departs from the pin**: the pin holds a local solve in its leaf and the leaf's piece of the curve. scx starts it there and lets it end
-  anywhere on the patch and on the piece the curve came to it with (`Search::local_pair`, `room`). Why: held in the leaf, the seam of a
-  spindle leaning 0.1 or 0.3 mm loses its crossing with the other near the middle, 6e-4 from a corner of four leaves; the two lab points
-  `one_tilt_0_1` and `one_tilt_0_3` were then refused. The pin's own search loses it as well (docs/12
-  `edge-crossing-beside-a-corner-of-leaves-missed`); its union has the vertex from elsewhere, not traced. So its `nearby_intersection`, its
-  iso step at inner C0 sides and its iso/curve solve, all parts of that search, are not what was missing, and stay unported.
-- A root is still kept only within the tolerance, and roots within it of each other are one, by the rules that were there. Prove is unchanged.
-- A leaf and a piece of the curve are also no pair where their boxes along their own shapes (`PseudoBox`) miss, as in the pin
-  (`pseudo_box.are_disjoint` in `SmCSIGlobalSolver::LocalSolve`): 14 and 18 % fewer instructions on the two searches below.
-- Cost, user instructions of one cold search, the seam of a spindle leaning 0.1 and 0.3 mm on the other's face, three runs each on one core:
-  14.8 and 15.3 million, against 9.3 and 9.6 before this row and 19.0 and 14.3 in the pin, whose search returns one hit of the two.
-- A patch is met with the curve first, its box with the curve's pieces halved as for a leaf, and its leaves are made only where a piece comes
-  near. A circle on a wavy sheet of 1600 patches, one cold search: 64 million instructions near one patch and 76 across the sheet, 65 and 75
-  before this row (731 and 743 with every patch's leaves made); of 64 patches 5.6 and 7.1, 7.2 and 6.9 before.
-- A search over one line of the surface, a box of no width, starts in each leaf that holds the line, on both sides of a split. A patch whose
-  net cannot be cut out is one leaf in its hull's box; one with no box leaves the call to the certified search. The halving asks the stop
-  flag, and a stopped call keeps no leaves; its pieces are charged to no budget, since they are kept.
-- One spindle on another, leaning 0.1, 0.2, 0.3, 0.5 and 1 mm, turned 20, 45, 77, 90 and 135 degrees: all 25 joined under Sample, 4 faces,
-  no finding, each volume Prove's within 5e-14 of it (relative).
-- The pin's solve also turns to the closest pair's equations where it stalls within half a degree of the tangent plane
-  (`CsIntersectEnfo::evaluate`, `do_minimize`); scx has no such step, and no case here needs one.
-- Seams 1, 2, 3 in the second union need PF7507's walk over a seam.
-- Tests: scx-surface `a_seam_crosses_a_spindle_that_leans_a_hair_beside_a_corner_of_leaves` (42 leans and turns against the certified search
-  and the geometry; red with the solves held in their leaves), `a_flat_patch_is_one_leaf`, `a_quarter_tube_is_halved_round_and_never_along`;
-  `an_arc_meets_a_saddle_over_one_line_of_it`, `an_arc_meets_a_tube_once_over_the_line_its_leaves_are_split_at` (both no hit before),
-  `a_patch_that_cannot_be_cut_out_is_one_leaf`, `a_stopped_call_keeps_no_leaves`;
-  scx-make `spindles_join_where_a_seam_comes_in_far_from_a_patchs_middle`. sampled: none new (`Owed::CurveSurfaceSeeds`). retries: none.
-
-## PF8658 as built (12-25): a seed set aside beside a found end is still a point of the curve that passes it
-
-- Fault: three spindles 40 long and 10 across, the x and y seams both 0.001 to 0.02 degrees off the touch at (0, 0, 5): the second union stalled in both modes
-  (under Prove at 0.05 too). solidcore builds 0.01.
-- **First wrong decision.** Two seams beside the touch leave two seeds 1.2e-3 mm from it, one on each of the two curves that cross there. The first curve is walked into the
-  touch. The other curve's seed is then left over within the pin's reach of a found end (`reaches_found_end`, 7.7e-3 mm here), so it is set aside as a point of that end, by marking it as if
-  an arc held it. The walk of its own curve, from a seed farther off, comes to it on its way to the touch and takes the mark for a curve traced twice: stalled. At 0.1 degrees the seed is
-  outside the reach, and it built.
-- **Now.** A seed set aside is kept apart from one an arc holds (`SeedRec::aside`). A walk that comes to it takes it. One an arc holds stalls the walk as before. No arc is
-  ended by moving it to such a seed (`shallow_seed`), and the answer owes `Owed::FoundCurveEnd` from when a seed is set aside, whether or not a walk takes it later.
-- The pin has no such mark: `reaches_found_curve_end` stops a trace that has reached the end, and says nothing of other traces.
-- Tests: scx-ssi `a_walk_takes_a_seed_that_was_only_set_aside` (and one an arc holds stops it),
-  `an_exit_does_not_go_back_to_a_seed_set_aside`, `a_seed_set_aside_and_walked_over_is_still_owed`; scx-make `spindles_join_with_two_seams_a_hair_beside_one_touch`.
-- Sampled: none new. Retries: none.
 ## PF8750 as built (12-25): an SI prefix STEP does not define states no size (PR #485, #292)
 
 - `scx_p21::units`: a unit whose `SI_UNIT` has such a prefix, and a conversion of one, has no factor (maxwxyz). A density, a validation value and a PMI area or length in it give no figure; they were read as if there were no prefix. solidcore reads them so.
