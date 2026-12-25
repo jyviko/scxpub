@@ -7286,8 +7286,7 @@ fn run<R: Reach>(
                         budget: &mut Budget| {
         // row PF1992: a rail along its face's far edge is on the face, decided once
         let along_far;
-        let held = matches!(tracer.blend.size(), DefSize::Chords(_));
-        let tracer = if held && joins.iter().all(Option::is_some) {
+        let tracer = if keeps_beside_edge(&tracer.blend) && joins.iter().all(Option::is_some) {
             let asked = rims.asked_edges();
             along_far = Tracer {
                 blend: tracer.blend.clone(),
@@ -9145,12 +9144,36 @@ fn feet_off(
     Ok(None)
 }
 
-/// Row `PF1992`: per support, how the rail of a held chamfer joined at both ends lies along its
+/// Whether `blend` is a chamfer whose feet keep their distances from the edge all along it, so that
+/// feet read at a few stations tell where its rails run ([`along_far_edge`]): one held at every
+/// station ([`DefSize::Chords`]), or (row `PF8845`) one of constant offsets along a line two prismatic
+/// supports share ([`centre_is_edge_line`]), whose section is one all along. Constant offsets alone do
+/// not say so: beside a wall whose lean changes, the foot on a plane moves to and from the edge.
+///
+/// The second is a straight link of a chain held elsewhere. Its offsets are worked out from the
+/// distances asked, and off by more than the vertices' own rounding, all that [`rest`] allows for: in
+/// a slot wrapped on a cylinder and chamfered as deep as it is, one straight wall's rail was read a
+/// rounding past the wall, the round walls' on theirs, and the chain refused.
+fn keeps_beside_edge(blend: &Blend) -> bool {
+    match blend.size() {
+        DefSize::Chords(_) => true,
+        DefSize::Offsets(_) => {
+            blend.section() == Section::Chord
+                && (blend.spine().single())
+                    .is_some_and(|c| centre_is_edge_line(c, blend.supports()))
+        }
+        _ => false,
+    }
+}
+
+/// Row `PF1992`: per support, how the rail of a chamfer joined at both ends lies along its
 /// face's far edge, `None` where it does not. A chamfer as deep as its wall has its rail there
 /// (a round pocket in a cylinder chamfered as deep as it is, PF6410), the feet a rounding error
 /// either side of the edge. So it is decided once here and the march reads the rail on its face
 /// throughout: read foot by foot, the rail left the wall and came back by rounding, and its
 /// ends had no vertex.
+///
+/// Asked only of a chamfer whose rails keep to the edge ([`keeps_beside_edge`]).
 ///
 /// Known ([`parallel`]) where the rail and one far edge are lines, or circles on one axis, and
 /// the rail's feet at the run's ends and its first station lie within the tracer's tolerance of
@@ -18277,6 +18300,73 @@ mod tests {
         ] {
             assert_eq!(bumped(h), [want, None], "bump {h}");
         }
+    }
+
+    /// Row PF8845: a chamfer of unit offsets along `y = z = 0`, between the floor `z = 0` and the
+    /// wall `y = k(x) z`. Where `k` is 0 the floor's foot is on the line `y = 1`: at both ends and in
+    /// the middle. A quarter along `k` is 0.2 and the foot at `k + (1 + k^2)^(1/2)`, 0.22 past it. All
+    /// of the line, the spine and the floor are what [`parallel`] takes for known, so such a chamfer
+    /// is not asked; one between two planes, whose section is one all along, is.
+    #[test]
+    fn a_chamfer_beside_a_wall_that_changes_its_lean_is_not_read_along_a_far_edge() {
+        use scx_curve::{Line, Line2};
+        use scx_num::frame::Frame;
+        use scx_num::vector2d::Vec2;
+        use scx_nurbs::KnotVector;
+        use scx_nurbs_surface::Net;
+        use scx_surface::Plane;
+
+        let lean = [0.0, 0.0, 0.2, 0.2, 0.2, 0.0, 0.0, 0.0, 0.0, 0.0];
+        let along = [0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 8.0, 10.0, 12.0];
+        let wall = |k: [f64; 10]| {
+            // each row over `x` from the edge, `z` 0, to `z` 3
+            let net: Vec<[f64; 3]> = (along.iter().zip(k))
+                .flat_map(|(x, k)| [[x / 0.12, 0.0, 0.0], [x / 0.12, 3.0 * k, 3.0]])
+                .collect();
+            let u = vec![
+                0.0, 0.0, 0.0, 0.0, 0.25, 0.25, 0.25, 0.5, 0.5, 0.5, 1.0, 1.0, 1.0, 1.0,
+            ];
+            let u = KnotVector::new(3, u).unwrap();
+            let v = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+            let net = Net::new(10, 2, net).unwrap();
+            Surface::Nurbs(Arc::new(NurbsSurface::new(u, v, net, None).unwrap()))
+        };
+        let x = Vec3::new(1.0, 0.0, 0.0);
+        let chamfer = |wall: Surface| {
+            let on = |s: Surface, side: Side| {
+                let rail = Line2::new(Point2::ORIGIN, Vec2::new(1.0, 0.0)).unwrap();
+                Support::new(Arc::new(s), side, Curve2::Line(rail))
+            };
+            let mm = Length::from_mm;
+            Blend::new(
+                [
+                    on(Surface::Plane(Plane::new(Frame::WORLD)), Side::Front),
+                    // its normal is along -y
+                    on(wall, Side::Back),
+                ],
+                Curve::Line(Line::new(Point3::ORIGIN, x).unwrap()),
+                DefSize::Offsets([mm(1.0); 2]),
+                Section::Chord,
+            )
+            .unwrap()
+        };
+        let changing = chamfer(wall(lean));
+        let foot = |at: f64| {
+            let seed = [Point2::new(at, 1.0), Point2::new(at / 100.0, 1.0 / 3.0)];
+            changing.station_from(at, seed).unwrap().feet()[0]
+        };
+        for at in [1.0, 50.0, 99.0] {
+            let near = if at < 25.0 { 0.01 } else { 1e-9 };
+            assert!((foot(at).y - 1.0).abs() < near, "{at}: {:?}", foot(at));
+        }
+        let quarter = 0.2 + 1.04_f64.sqrt();
+        assert!((foot(25.0).y - quarter).abs() < 1e-9, "{:?}", foot(25.0));
+        assert!(!keeps_beside_edge(&changing));
+
+        let upright = Frame::new(Point3::ORIGIN, Vec3::new(0.0, -1.0, 0.0), x).unwrap();
+        assert!(keeps_beside_edge(&chamfer(Surface::Plane(Plane::new(
+            upright
+        )))));
     }
 
     /// Row PF6877 (t2 1262W, 1268E): on a step whose floor ends at x 10 under a wall 30 long, both
