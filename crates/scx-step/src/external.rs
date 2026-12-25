@@ -496,9 +496,16 @@ fn is_product(ex: &All<'_>, e: u64) -> bool {
 
 /// Whether `#e` is a representation: it lists items. The links to one (a
 /// `SHAPE_DEFINITION_REPRESENTATION` and its like) are named alike and list none.
+/// [`representation_params`] knows a simple instance by the end of its name, which two subtypes
+/// of `SHAPE_REPRESENTATION` do not have; their attributes start the same.
 fn is_representation(ex: &All<'_>, e: u64) -> bool {
+    let own = |i| {
+        representation_params(i)
+            .or_else(|| i.record("SHAPE_REPRESENTATION_WITH_PARAMETERS"))
+            .or_else(|| i.record("TESSELLATED_SHAPE_REPRESENTATION_WITH_ACCURACY_PARAMETERS"))
+    };
     ex.get(e)
-        .and_then(representation_params)
+        .and_then(own)
         .and_then(|p| p.get(1))
         .is_some_and(|items| items.as_list().is_some())
 }
