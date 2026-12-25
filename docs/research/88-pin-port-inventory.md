@@ -161574,3 +161574,6 @@ as written, or at the net's own knots, for one span's. One test each, run on the
 - **Cost**, shell alone, CI runner, best of 7, Sample, joined body shelled before / now: the block 3.60 / 3.69 ms, a capsule of radius 5 split across at wall 1
   0.87 / 1.36 ms (whole: 0.7 ms). The capsule's half millisecond is the cut by Boolean in place of the direct writer.
 - Not cured: the split capsule with its curved faces on nets is refused `TopologyChanges` (`FaceCloses`), as before, and so is the whole one (`EdgeSurface`).
+- **With `PF7670`** (12-25): pieces on nets of one surface are put on one net, every face kept, before the join. That body is what the cavity is cut from, and the
+  joined copy of it what the cavity is made of, so net pieces open as one and what is left of them keeps the split too. The joined copy is no longer read a second time for
+  surfaces its nets are: the body it is made of was read. Tests: `a_shell_open_at_a_net_round_is_never_closed_past_it`, `a_cut_dome_in_several_net_faces_opens_as_one`.
