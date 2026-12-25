@@ -248,6 +248,8 @@ struct Kinds<'a> {
     ex: &'a Exchange,
     /// Every kind the tables name: `None` a known one.
     table: HashMap<&'static str, Option<usize>, FixedState>,
+    /// [`CURVES`], [`SURFACES`] and [`THROUGH`]: asked of every reference a walk meets.
+    geometry: HashSet<&'static str, FixedState>,
     /// The records whose place says what they are.
     placed: BTreeMap<u64, Group<'a>>,
     /// The shape and construction representations that are only there for a `REPRESENTATION_MAP`
@@ -264,9 +266,12 @@ impl<'a> Kinds<'a> {
         for (i, (_, kinds)) in GROUPS.iter().enumerate() {
             table.extend(kinds.iter().map(|k| (*k, Some(i))));
         }
+        let mut geometry = HashSet::with_hasher(FixedState);
+        geometry.extend(CURVES.iter().chain(&SURFACES).chain(&THROUGH).copied());
         let mut kinds = Self {
             ex,
             table,
+            geometry,
             placed: BTreeMap::new(),
             mapped: BTreeSet::new(),
             standards: standard_documents(ex),
@@ -348,9 +353,7 @@ impl<'a> Kinds<'a> {
     fn holds(&self, e: &Instance) -> bool {
         e.records().iter().any(|r| {
             let name = r.name.as_str();
-            THROUGH.contains(&name)
-                || CURVES.contains(&name)
-                || SURFACES.contains(&name)
+            self.geometry.contains(name)
                 || match self.table.get(name) {
                     Some(group) => group.is_some(),
                     None => !LINKS.iter().any(|l| name.ends_with(l)),
