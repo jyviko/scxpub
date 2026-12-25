@@ -1087,7 +1087,7 @@ point spline_f2_20_nurbs
 
 point drafted_f2_9
   note Arc nose tilted 5 deg, Fillet2 9, Tangent (Brett, D120): the end on the nose's tangent plane along the junction, removing 20 k r^2 - (5/6 - pi/4) r^3 tan from the unrounded body (k = 1 - pi/4): 133729.367626. Follow is the pin's end.
-  row PF6137
+  row PF8732
   mode sample
   param ext 0.0
   param fillet1 full
@@ -1105,7 +1105,7 @@ point drafted_f2_9
 
 point drafted_f2_9_nurbs
   note NURBS twin: Arc nose tilted 5 deg, Fillet2 9, Tangent (Brett, D120): the end on the nose's tangent plane along the junction, removing 20 k r^2 - (5/6 - pi/4) r^3 tan from the unrounded body (k = 1 - pi/4): 133729.367626. Follow is the pin's end.
-  row PF6137
+  row PF8732
   mode sample
   param ext 0.0
   param fillet1 full
@@ -1125,7 +1125,7 @@ point drafted_f2_9_nurbs
 
 point drafted_f2_12
   note Arc nose tilted 5 deg, Fillet2 12, Tangent (Brett, D120): the end on the nose's tangent plane along the junction, removing 20 k r^2 - (5/6 - pi/4) r^3 tan from the unrounded body (k = 1 - pi/4): 133463.158902. Follow is the pin's end.
-  row PF6137
+  row PF8732
   mode sample
   param ext 0.0
   param fillet1 full
@@ -1143,7 +1143,7 @@ point drafted_f2_12
 
 point drafted_f2_12_nurbs
   note NURBS twin: Arc nose tilted 5 deg, Fillet2 12, Tangent (Brett, D120): the end on the nose's tangent plane along the junction, removing 20 k r^2 - (5/6 - pi/4) r^3 tan from the unrounded body (k = 1 - pi/4): 133463.158902. Follow is the pin's end.
-  row PF6136
+  row PF8732
   mode sample
   param ext 0.0
   param fillet1 full
@@ -1161,7 +1161,7 @@ point drafted_f2_12_nurbs
 
 point drafted_f2_20
   note Arc nose tilted 5 deg, Fillet2 20, Tangent (Brett, D120): the end on the nose's tangent plane along the junction, removing 20 k r^2 - (5/6 - pi/4) r^3 tan from the unrounded body (k = 1 - pi/4): 132390.700911. Follow is the pin's end.
-  row PF6137
+  row PF8732
   mode sample
   param ext 0.0
   param fillet1 full
@@ -1179,7 +1179,7 @@ point drafted_f2_20
 
 point drafted_f2_20_nurbs
   note NURBS twin: Arc nose tilted 5 deg, Fillet2 20, Tangent (Brett, D120): the end on the nose's tangent plane along the junction, removing 20 k r^2 - (5/6 - pi/4) r^3 tan from the unrounded body (k = 1 - pi/4): 132390.700911. Follow is the pin's end.
-  row PF6136
+  row PF8732
   mode sample
   param ext 0.0
   param fillet1 full
