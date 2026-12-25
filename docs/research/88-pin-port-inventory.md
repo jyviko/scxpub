@@ -163618,4 +163618,4 @@ base across the next side's edge, 0.5 from the corner, which is 2.8 degrees wide
   what the closed forms give, built or refused. With promotion off, as the lab blends its twins, nothing is read and the old refusal stands.
 - Still refused: a neck that opens inside the blend's solid, or a blend that reaches the part's far end.
 - Pin functions ported: none. Sampled: none new. Retries: none.
-- Tests: `face_used_up.rs`, seven of them for this row, volumes by quadrature, both modes, each on the closed forms and on nets.
+- Tests: `face_used_up.rs`, five of them for this row, volumes by quadrature, both modes, on the closed forms and on nets (the tab only as built).
