@@ -161651,7 +161651,14 @@ as written, or at the net's own knots, for one span's. One test each, run on the
   measures the stretch over the ends of the edges now.
 - **Loose pieces (PF8788).** `along::loose`: more lumps than before, and more of them clear over the new
   plane, is refused, `PassesEnd`, on bodies of planes as well. A pin over a void is refused from the void's roof
-  on; one that the void leaves connected builds.
+  on; one that the void leaves connected builds. It is a screen, not a proof: lump counts and vertex heights
+  do not tell which piece came from which. Where one move parts a lump and also uses up or joins others, the
+  counts can cancel, and a round face can reach lower than its vertices. No such body was found in the surveys.
+- **The way an arc runs** is its frame's z, its own sense and the use's together. One arc can be stored two
+  ways with every parameter at the same point, and the answer is the same for both. Heights, runs along a wall
+  and outlines are read from points of the curve, so they do not depend on it.
+- **Stages.** A roof the face stops at on the way lies strictly inside the move, by more than the zone at
+  both ends, so each stage is shorter than the move it is part of.
 - **Exactly level (PF8790).** A plate raised to the height of a boss with a hole in it is the sweep of the
   plate's footprint in Offset Face too: 63640, as solidcore gives; round 63717.2567.
 - **Still refused:** a cone, ball, drill tip or leaning top passed; a boss of which only a part is passed;

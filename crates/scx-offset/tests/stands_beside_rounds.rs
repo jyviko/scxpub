@@ -7,13 +7,15 @@
 use std::f64::consts::PI;
 
 use scx_boolean::{BooleanOp, boolean};
-use scx_brep::Brep;
+use scx_brep::{Brep, Document, EdgeShape};
+use scx_curve::{Circle, Curve};
+
 use scx_num::cert::Proofs;
 use scx_num::fmath::{acos, asin};
 use scx_num::frame::Frame;
 use scx_num::vector3d::{Point3, Vec3};
 
-use crate::past_an_end::{block, less, mm, moved, plate, refused, run, with};
+use crate::past_an_end::{block, less, mm, moved, plate, refused, run, split, with};
 
 /// An upright rod about (`x`, `y`) from `z[0]` to `z[1]`.
 fn rod([x, y]: [f64; 2], r: f64, z: [f64; 2]) -> Brep {
@@ -199,5 +201,58 @@ fn a_plate_lands_level_with_a_bored_boss() {
     for (b, hole) in [(&square, 36.), (&round, 9. * PI)] {
         moved(b, 20., 20., 64000. - 10. * hole);
         moved(b, 20., 21., 65600. - 11. * hole);
+    }
+}
+
+/// `b` with each circle `which` picks, by its place among them, stored the other way: its frame's z and its
+/// sense both turned over, so that every parameter gives the point it gave.
+fn stored_over(b: &Brep, which: impl Fn(usize) -> bool) -> Brep {
+    let round = |e: scx_brep::Edge<'_>| match e.shape() {
+        EdgeShape::Curve {
+            curve: Curve::Circle(c),
+            interval,
+        } => Some((e.id(), *c, *interval)),
+        _ => None,
+    };
+    let circles: Vec<_> = b.edges().filter_map(round).collect();
+    assert!(!circles.is_empty());
+    let mut d = b.edit();
+    for (i, (id, c, interval)) in circles.into_iter().enumerate() {
+        if !which(i) {
+            continue;
+        }
+        let f = c.frame();
+        let over = Frame::new(f.origin(), -f.z().as_vec(), f.x().as_vec()).unwrap();
+        let over = Circle::new(over, c.radius(), c.sense().reversed()).unwrap();
+        for t in [0.3, 2.5] {
+            assert!((over.point(t) - c.point(t)).length() < 1e-12);
+        }
+        let curve = Curve::Circle(over);
+        d.edge_mut(id).unwrap().shape = EdgeShape::Curve { curve, interval };
+    }
+    d.finish_checking_all(&Document::default()).unwrap().0
+}
+
+/// A block on the floor of a square hole, behind an arc that bows into the hole, stands however the arc is
+/// stored, in one piece or in two. So does a segment behind a chord in a round hole.
+#[test]
+fn the_way_an_arc_is_stored_does_not_matter() {
+    let slab = block([12., 12., 40.], [28., 28., 50.]);
+    let lens = meet(&slab, &rod([10., 20.], 10., [30., 70.]));
+    let turn = 2. * asin(0.8);
+    let area = 64. + 50. * (turn - scx_num::fmath::sin(turn));
+    let bowed = with(&pocket(), &[lens]);
+    let halves = split(&bowed, ([20., 20., 50.], Vec3::Z), ([20.; 3], Vec3::Y));
+    let (part, segment) = segment(4., [40., 50.]);
+    let behind_chord = with(&holed(), &[part]);
+    for (b, hole, area) in [
+        (&bowed, 256., area),
+        (&halves, 256., area),
+        (&behind_chord, 64. * PI, segment),
+    ] {
+        let volume = 72000. - 5. * hole + 10. * area;
+        moved(b, 60., -15., volume);
+        moved(&stored_over(b, |_| true), 60., -15., volume);
+        moved(&stored_over(b, |i| i % 2 == 0), 60., -15., volume);
     }
 }

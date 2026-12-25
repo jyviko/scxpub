@@ -293,6 +293,10 @@ fn named(e: OffsetError, id: FaceId) -> OffsetError {
 /// Whether `made`, `b` with the faces of `asks` moved, has more lumps than `b`, and more that lie clear over
 /// the plane a face moved in went to: what stood in a hole of it over a void, and hangs in the air now (row
 /// PF8788).
+///
+/// It is a screen: counts of lumps and the heights of vertices do not tell which piece came from which. Where
+/// one move both parts a lump and uses up or joins others, the counts can cancel, and a round face can reach
+/// lower than its vertices.
 pub(crate) fn loose(b: &Brep, asks: &[(FaceId, f64)], made: &Brep) -> bool {
     if made.lumps().count() <= b.lumps().count() {
         return false;
@@ -518,6 +522,10 @@ impl<'b> Front<'b> {
             if (stood || self.holds(gap, lid, z, found, cx, budget)?)
                 && self.widens(gap, lid, z, cx, budget)?
             {
+                // Each stage is strictly shorter than the move it is part of.
+                if z <= self.zone || z >= self.travel - self.zone {
+                    return Err(self.refused());
+                }
                 found.roof = Some(found.roof.map_or(z, |a| a.min(z)));
                 return Ok(());
             }
@@ -923,12 +931,9 @@ impl<'b> Front<'b> {
                 ))
             }
             Curve::Circle(c) => {
+                // The way round is the frame's, the circle's own sense and the use's together.
                 let about = c.frame().z().as_vec().dot(self.out).signum();
-                let run = if u.sense() == scx_num::frame::Sense::Forward {
-                    1.
-                } else {
-                    -1.
-                };
+                let run = c.sense().sign() * u.sense().sign();
                 let turn = about * run * (interval.max() - interval.min());
                 let r = c.radius().mm();
                 let tangent = |q: Point3| self.out.cross(q - c.frame().origin()) * turn;
