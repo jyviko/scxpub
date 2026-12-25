@@ -219,14 +219,23 @@ fn rim_round_beside_the_vertical(b: &Brep) -> (bool, Tangency) {
     (matches!(round.surface(), Surface::Torus(_)), across)
 }
 
-/// The same shell of the block rounded by samples: its rounds' nets claim no bound, so that
-/// their rails are tangent, on which the drop rests, is only measured. The shell says so on its
-/// result under Prove too; the shell of the certified rounds has nothing of the kind to say.
-/// The volume is the certified one's (the bar as above).
+/// The same shell of the block rounded by samples. With geometry promotion disabled the rounds
+/// beside the vertical ones are nets that claim no bound, so that their rails are tangent, on
+/// which the drop rests, is only measured. The shell says so on its result under Prove too.
+/// With promotion they are exact tori (row PF8757): the vertical rounds, nets still, stay, and
+/// each torus is proved tangent to the one beside it, so the drop rests on nothing measured, as
+/// on the certified rounds. The volume is the certified one's (the bar as above).
 #[test]
 fn a_drop_that_rests_on_sampled_rounds_says_so() {
-    for (rounds, says) in [(Proofs::Prove, false), (Proofs::Sample, true)] {
-        let b = holed_block_rounded(rounds);
+    let (torus, across) = rim_round_beside_the_vertical(&holed_block_rounded(Proofs::Sample));
+    assert!(torus);
+    assert!(matches!(across, Tangency::Tangent { .. }), "{across:?}");
+    for (rounds, bare, says) in [
+        (Proofs::Prove, false, false),
+        (Proofs::Sample, false, false),
+        (Proofs::Sample, true, true),
+    ] {
+        let b = holed_block_rounded_under(rounds, bare);
         let made = with_cx(|cx| shell(&b, &[], mm(-2.0), Join::Extend, cx))
             .unwrap_or_else(|e| panic!("{rounds:?}: {e:?}"));
         let cavity = vol(&b) - vol(&made.body);
@@ -234,16 +243,17 @@ fn a_drop_that_rests_on_sampled_rounds_says_so() {
         assert!((cavity - pin).abs() <= 1e-6 * pin, "{rounds:?}: {cavity}");
         let noted = made.body.noted();
         let rests = noted.iter().any(|n| n.owed() == Some(Owed::TraceAtSeam));
-        assert_eq!(rests, says, "{rounds:?}: {noted:?}");
+        assert_eq!(rests, says, "{rounds:?}, bare {bare}: {noted:?}");
     }
 }
 
-/// The block rounded by samples, then moved aside and turned: its rounds go by their definitions
-/// where they stand now (row PF7689), so it shells to the same volume, and owes the same.
+/// The block rounded by samples with geometry promotion disabled, then moved aside and turned:
+/// its rounds go by their definitions where they stand now (row PF7689), so it shells to the
+/// same volume, and owes the same.
 #[test]
 fn a_block_rounded_by_samples_and_moved_is_shelled_as_it_was() {
     let doc = Document::default();
-    let b = holed_block_rounded(Proofs::Sample);
+    let b = holed_block_rounded_under(Proofs::Sample, true);
     let axis = Vec3::new(1.0, 2.0, 3.0);
     let aside = Affine::translation(Vec3::new(30.0, -7.0, 2.0));
     let turned = Affine::rotation(Point3::new(5.0, 0.0, 1.0), axis, 0.7).unwrap();
