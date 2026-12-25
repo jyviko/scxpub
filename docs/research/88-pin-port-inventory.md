@@ -161916,13 +161916,10 @@ each. At 9.9999 as at 9.9.
   "its corners take the whole of the edge". scx refused it too (`PassesOverEndFace`), but only after every route had
   failed; since PF7818 the crease trim cuts an end on the wall its edge runs into (`crease::ends_on_wall`), so
   the trim built it and the question was not asked. With both ends turned it was built before that as well.
-- **Now** (`crease/whole_edge.rs`): asked in `insert::once` before a route is chosen. On each face beside the edge, the
-  lengths the two end planes take of the contact line are read in closed form. Where nothing is left to
-  the edge's accuracy, and at least one of the planes is carried on into the part there, it is refused `PassesOverEndFace`, naming
-  the size that leaves some, less the fit margin of 1000 accuracies (1.99 for a limit of 2). Sizes between the two build; the
-  limit itself is refused. Rounds and chamfers, one end or both, planes and nets.
-- **Not refused.** Walls that stand where the contact line ends (a face closing to a point); a line longer than its
-  edge because the other wall leans out, which counts at its own length.
+- **First** it was refused again (`PassesOverEndFace`), before any route. **Since PF9124** (t2 1299D, area-lab-side-out-1) it is
+  built: the section between the two ends' planes, clipped to the part, at every size, with the warning `BlendLostContact` from the
+  size on at which they meet. That refusal, and with it the rounds as wide as the top beside a side turned out by 10.1 to 45
+  degrees (PF9251: 152.859 kept, 154.174 rolled past at 11 and 30 degrees), are gone. What stays is PF8942's (`crease/end_piece.rs`).
 - **Not asked.** An edge that meets another picked edge, a chain not on one line, a curved wall, a changing size.
 - **One side at both ends.** The two ends' lengths are added per side, so the sides are matched as a pair: the
   two contact feet of every edge of the chain lie at the same places from the line, one way round only. Face ids do not say it: where a

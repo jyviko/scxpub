@@ -17617,9 +17617,9 @@ fn once(
     if let Some(owed) = owed {
         cx.scratch.owe(owed, None);
     }
-    // a blend that the walls at its edge's ends, carried on over the edge, leave no length of
-    // (row PF8852): refused naming the size that leaves some, whatever route would cut it
-    if let Some(refused) = crate::crease::whole_edge(body, plan, asks, budget, cx)? {
+    // a blend whose end cut, the plane of a wall carried on over the edge, runs past the end's own piece of an
+    // edge in several (row PF8942): refused naming the size that stays in it, whatever route would cut it
+    if let Some(refused) = crate::crease::past_its_piece(body, plan, asks, budget, cx)? {
         return Err(refused);
     }
     // a chamfer that fills the whole of a floor its body's outer wall closes round (row PF5114,

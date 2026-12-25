@@ -194,9 +194,9 @@ use scx_surface::blend::{
 use scx_surface::{Closest, Definition, ProceduralError, Surface, pcurve_of};
 
 mod clear;
+mod end_piece;
 mod lone;
 mod tip;
-mod whole_edge;
 
 use crate::chain::{decide_sides, read};
 use crate::crease_end::{Band, EndSolid, EndWall, Foot};
@@ -220,9 +220,9 @@ mod rings;
 pub(crate) use rings::{rims_touch, rings, rings_meet};
 mod square_rim;
 mod tied_end;
+pub(crate) use end_piece::past_its_piece;
 use square_rim::{SquareRim, square_rim};
 pub(crate) use tip::Tip;
-pub(crate) use whole_edge::whole_edge;
 
 /// Why a crease trim the checks took did not finish.
 #[derive(Debug, Clone, PartialEq)]
