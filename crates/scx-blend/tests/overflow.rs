@@ -32,7 +32,6 @@ use scx_brep::{Brep, Document, EdgeId, EdgeShape};
 use scx_check::{Class, Contacts, Scope};
 use scx_mass::{RelAccuracy, area, volume};
 use scx_num::budget::{Budget, Stop};
-use scx_num::error::ErrorKind;
 use scx_num::extent2d::Extent2d;
 use scx_num::fmath;
 use scx_num::frame::Frame;
@@ -765,10 +764,11 @@ fn rolling_past_a_hole_rim_round_past_the_plate_trims_the_bottom() {
     assert!(out.edge(bottom).is_some());
 }
 
-/// Row `BL36`: a disc whose bottom carries a second rim close inside the crossing (a boss
-/// under it) is refused by name: the crossing would cut the boss's rim.
+/// Row `BL36`: a second hole through the plate stands inside the region the r12 roll takes. It was
+/// refused by name; row `PF8643` rolls the plate without it and takes it from the result: the
+/// round's height `sqrt(144 - (17 - rho)^2) - 2` over the hole's disc comes off, by midpoint sums.
 #[test]
-fn rolling_past_a_rim_roll_blocked_by_another_edge_is_refused_by_name() {
+fn rolling_past_a_rim_roll_opens_another_hole_in_its_band() {
     let doc = Document::default();
     let hole = made::Hole {
         centre: [20.0, 20.0],
@@ -783,9 +783,25 @@ fn rolling_past_a_rim_roll_blocked_by_another_edge_is_refused_by_name() {
         .unwrap()
         .body;
     let e = rim_at(&body, 20.0, 20.0, 10.0, 5.0);
-    let err = run_rolling_past(&body, e, 12.0).unwrap_err();
-    assert_eq!(err.name(), "blend_unrolled", "{err:?}");
-    assert_eq!(err.kind(), ErrorKind::Unsupported);
+    let got = run_rolling_past(&body, e, 12.0).unwrap();
+    let out = &got.done.body;
+    sound(out);
+    let s140 = 140.0_f64.sqrt();
+    let big_s = 36.0 * PI - s140 - 72.0 * fmath::asin(1.0 / 6.0);
+    let taken = PI * (4080.0 - 1720.0 / 3.0 - 34.0 * big_s);
+    let (n, m) = (2000_u32, 720_u32);
+    let mut column = 0.0;
+    for i in 0..n {
+        let s = 2.0 * (f64::from(i) + 0.5) / f64::from(n);
+        for j in 0..m {
+            let a = 2.0 * PI * (f64::from(j) + 0.5) / f64::from(m);
+            let rho = fmath::hypot(11.0 + s * fmath::cos(a), s * fmath::sin(a));
+            let h = (144.0 - (17.0 - rho) * (17.0 - rho)).sqrt() - 2.0;
+            column += h * s * (2.0 / f64::from(n)) * (2.0 * PI / f64::from(m));
+        }
+    }
+    let want = 16000.0 - 250.0 * PI - taken - column;
+    assert!((vol(out) - want).abs() < 1e-4, "{} for {want}", vol(out));
 }
 
 /// `∫ sqrt(r² - u²) du` from 0 to `u`.

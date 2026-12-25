@@ -39,7 +39,7 @@
 //! all convex (a cut), its faces cut off from the rest of the body by the rim, or a cut that runs
 //! on through the body to other mouths, each told a hole in its face (row `PF8643`: its void goes
 //! from mouth to mouth, and each is run out); a support that is a net proved a plane or a cylinder
-//! is read as that (row `PF8157`); the footprint
+//! is read as that where geometry promotion is on (row `PF8157`); the footprint
 //! lies strictly inside the band ([`crate::trace::contact`] at the edge gives the contact).
 //! The band is read on its closed form, as slabs measured exactly from the footprint's curves
 //! (lines, circles, ellipses, NURBS of positive weights by their control polygons): on a
@@ -413,8 +413,12 @@ pub(crate) fn ahead(
             if !candidates(fa.face) && !candidates(fb.face) {
                 continue;
             }
-            // a net proved to be a plane or a cylinder is read as that (row PF8157)
+            // a net proved to be a plane or a cylinder is read as that (row PF8157), unless
+            // promotion is off
             let mut read_as = |f: FaceId| {
+                if !cx.settings.promotes() {
+                    return Ok(body.face(f).map(|f| f.surface().clone()));
+                }
                 crate::flat::read_as(body, f, 1e-3 * zone, &mut budget, cx.stop)
                     .map_err(|h| InsertError::Plan(h.into()))
             };
@@ -699,6 +703,22 @@ pub(crate) fn ahead(
                                 cut: feature.faces,
                             },
                         });
+                    }
+                    // a cut whose mouth lies in the band of a convex and of a concave round
+                    // goes up through the fill, whichever was asked first: its prism opens the
+                    // round that takes away too, its void not the fill (row PF8643)
+                    if feature.through.is_some() {
+                        features.retain(|k| {
+                            k.column.is_some()
+                                || k.through.is_some()
+                                || !k.faces.iter().any(|f| feature.faces.contains(f))
+                        });
+                        for f in &feature.faces {
+                            taken.remove(f);
+                        }
+                        for k in &features {
+                            taken.extend(k.faces.iter().copied());
+                        }
                     }
                     if feature.faces.iter().any(|f| taken.contains(f)) {
                         continue;
