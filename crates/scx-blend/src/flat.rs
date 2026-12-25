@@ -973,6 +973,31 @@ impl Flats {
         Ok(self.facing(body, face))
     }
 
+    /// [`crate::corner::reflex_at`] of `face`, a plane or a net read and proved one, or the face to
+    /// read first, as [`Self::facing_read`]. A net's front normal is its own at the vertex.
+    pub(crate) fn reflex_read(
+        &self,
+        body: &Brep,
+        face: FaceId,
+        v: VertexId,
+        promotes: bool,
+    ) -> Result<Option<bool>, FaceId> {
+        let Some(f) = body
+            .face(face)
+            .filter(|f| matches!(f.surface(), Surface::Nurbs(_)))
+        else {
+            return Ok(crate::corner::reflex_at(body, face, v));
+        };
+        if promotes && !self.tried(face) {
+            return Err(face);
+        }
+        if self.get(face).is_none() {
+            return Ok(None);
+        }
+        Ok(crate::corner::net_normal_at(f, f.surface(), v)
+            .and_then(|n| crate::corner::turns_right(body, f, n, v)))
+    }
+
     /// Adds to `with` the NURBS planes at the ends of `edges`, as [`Self::at_ends`], each a
     /// face to put on its plane.
     pub(crate) fn round_edges(

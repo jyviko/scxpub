@@ -5632,7 +5632,17 @@ fn end_cut(
             };
             let n: Vec3 = p.frame().z().into();
             match r.turned {
-                None => line_cap(plan, r, &es, body, (v, into), at, (*g, n), tol),
+                None => line_cap(
+                    plan,
+                    r,
+                    &es,
+                    body,
+                    (v, into),
+                    at,
+                    (*g, n),
+                    (flats, promotes),
+                    tol,
+                ),
                 Some(t) => turned_cap(plan, r, &t, &es, body, (v, *g), at, n, tol),
             }
         }
@@ -6315,6 +6325,7 @@ fn line_cap(
     (v, into): (VertexId, bool),
     at: Point3,
     (g, n): (FaceId, Vec3),
+    nets: (&Flats, bool),
     tol: f64,
 ) -> Check<Cut> {
     let (d, _, _) = at_end(r, v);
@@ -6347,7 +6358,11 @@ fn line_cap(
             continue;
         }
         match r.faces.get(k).copied() {
-            Some(f) if cliff.is_none() && ended_past_side(body, r, es, (f, g), at, (o, q), tol) => {
+            Some(f)
+                if cliff.is_none()
+                    && ended_past_side(body, r, es, (f, g), at, (o, q), nets, tol)
+                        .map_err(|face| RollWhy::NotPlane { face })? =>
+            {
                 cliff = Some(f);
             }
             _ => runs_on = true,
@@ -7654,7 +7669,14 @@ fn crease_end(
 /// `cut_fillet_at_open_end`), or `f` goes on beside the edge's line past its far vertex while
 /// `g` stops there (the turned-back end, [`crate::turned_back`]). A rail on `f` at the vertex
 /// that only crosses `g`'s plane past the end of an edge `f` ends at (a shallow crease,
-/// [`crease_end`]) is neither.
+/// [`crease_end`]) is neither. A side edge written as a NURBS curve is read as the line it is
+/// within `tol`, and a net `f` as the plane it is (row PF8606).
+///
+/// # Errors
+///
+/// `f`, a NURBS face to read as a plane first ([`Flats::plane`]), where the operation `promotes`
+/// nets to the planes they are.
+#[allow(clippy::too_many_arguments)]
 fn ended_past_side(
     body: &Brep,
     r: &Round,
@@ -7662,42 +7684,45 @@ fn ended_past_side(
     (f, g): (FaceId, FaceId),
     at: Point3,
     (o, q): (Point3, Point3),
+    (flats, promotes): (&Flats, bool),
     tol: f64,
-) -> bool {
+) -> Result<bool, FaceId> {
     // along the rail through `o` and `q` (a law's leans with its section)
     let rd = if r.taper.is_some() { q - o } else { r.dir };
     let uu = rd.dot(rd);
     if uu.partial_cmp(&0.0) != Some(std::cmp::Ordering::Greater) {
-        return false;
+        return Ok(false);
     }
     let pv = o + rd * ((at - o).dot(rd) / uu);
-    es.iter().filter(|e| **e != r.edge).any(|e| {
+    for e in es.iter().filter(|e| **e != r.edge) {
         let Some(edge) = body.edge(*e) else {
-            return false;
+            continue;
         };
-        if !matches!(edge.shape(), EdgeShape::Curve { curve, .. } if matches!(curve, Curve::Line(_)))
-        {
-            return false;
+        let EdgeShape::Curve { curve, interval } = edge.shape() else {
+            continue;
+        };
+        if line_of(curve, *interval, tol).is_none() {
+            continue;
         }
         let mut faces = edge.fins().map(|x| x.face);
         if !(faces.clone().any(|x| x == f) && faces.any(|x| x == g)) {
-            return false;
+            continue;
         }
         let (a, b) = (edge.start().point(), edge.end().point());
         let far = if (a - at).length() <= tol { b } else { a };
         let c = far - at;
         let len2 = c.dot(c);
         if len2 <= tol * tol {
-            return false;
+            continue;
         }
         let t = (q - at).dot(c) / len2;
         let off = q - (at + c * t);
         let tv = (pv - at).dot(c) / len2;
         if !(t > 1.0 && off.dot(off) <= tol * tol) {
-            return false;
+            continue;
         }
         if tv > 1.0 && (pv - far).length() > tol {
-            return true;
+            return Ok(true);
         }
         // the turned-back end: `f` goes on beside the edge's line past its far vertex, where
         // `g` stops
@@ -7706,9 +7731,13 @@ fn ended_past_side(
         } else {
             edge.start().id()
         };
-        crate::corner::reflex_at(body, f, w) == Some(true)
-            && crate::turned_back::stops_at(body, *e, w, (f, g), c) == Some(true)
-    })
+        if crate::turned_back::stops_at(body, *e, w, (f, g), c) == Some(true)
+            && flats.reflex_read(body, f, w, promotes)? == Some(true)
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// Whether `q` lies on one of the edges `es` at the vertex other than `r`'s own.
