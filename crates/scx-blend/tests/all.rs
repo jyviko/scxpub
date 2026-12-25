@@ -607,6 +607,7 @@ mod unequal_chamfers;
 mod unequal_join_chain;
 mod unequal_nets;
 mod unequal_turn;
+mod unpicked_past_opening;
 mod valley_end_faces;
 mod valley_lune;
 mod vertex_chamfer;

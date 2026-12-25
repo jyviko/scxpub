@@ -162474,3 +162474,36 @@ now, so from 9.9999901079 the blend builds without the wall, 9 faces, whichever 
 - Tests: scx-make `axes_spindles` `spindles_join_with_a_seam_beside_a_crossing`; scx-surface
   `a_circle_touching_a_torus_on_its_tube_side_is_found`, `a_circle_past_a_torus_s_tube_side_is_clear_of_it_wherever_it_stands`;
   scx-blend `rounds_of_two_hole_rims_cross_in_a_crease_and_chamfers_are_refused`. sampled: none. retries: none.
+
+## PF8589 as built: a blend over an opening leaves the edge's unpicked piece sharp (12-25, `area-lab-quiet-wrong-1`)
+
+A block 60 x 30 x 20 with a bore of radius 0.602, leaning 20 degrees, through the middle of its top front edge: the edge is two pieces. A blend
+wide enough to swallow the bore's mouth (from 0.602 / sin 20 = 1.760 on), asked of one piece, was built on both, with no warning.
+
+- **Cause.** `past_opening::round_over_opening` (row PF6211) fills the opening, blends the picked edge there and cuts the opening again. On the
+  filled part the two pieces are one edge. Which piece was hit depended on the pick's side and on the bore wall's seam.
+- **As built.** Before the blend on the filled part, the middle of each edge of the part that is not picked is held against the filled edges about to
+  be blended (`unpicked_on`; a piece only a seam parts from the pick counts as picked). One that lies on them stops the route, whichever wall
+  of the opening it ends on. The distance of the middle comes first; one that is close and whose direction, or the filled edge's, is not
+  read stops the route too (`Unpicked::NotRead`), and the blend's own refusal stands. A convex blend is then carried on by `carry_on`, which ends it square at the pick's end (the pin's #34776, main's answer for
+  the other side already), and where that builds nothing it is refused as `RunsIntoUnpicked` (`blend_runs_into_unpicked`), naming both
+  pieces and the wall at the picked end: the filled edge it was found on is carried back to its pick, and the pick and wall the
+  piece shares are named (`led_to`); where they are not told, the blend's own refusal stands.
+- **What it does not claim.** It is the guard of this one module's blends on a filled part, not of every route. A close piece that cannot be read
+  against a filled edge ends the route with nothing; but the filled edges themselves come from `edges_through`, which leaves a candidate out on a nonfatal
+  read error, and one left out is neither compared nor blended. Where the concave retry (`round_past_opening`) gives nothing, the blend's
+  refusal goes on to `full_round_in_turns`, which has its own conditions (convex short edges) and is not guarded here.
+- **The concave retry.** A pocket with slanted end walls across a step's edge: the two pieces end on different walls, and the guard finds the
+  unpicked one on the filled edge (unit test, both ways round). With square end walls the pocket's long walls read as floors too, and the plan
+  decides on none, so nothing is filled.
+- **Measured.** 256 blends (rounds and chamfers of 1.8, 2, 2.5 and 4, both pieces, 8 seams, Prove and Sample): 246 take the section's
+  area times 29.398 to 2e-6 mm3; 10 are refused by name, all rounds under Sample. None is wrong.
+- **Beside a curved face** no square end is built: a half rod's round of 1.8, built on both pieces before, is refused by name.
+- **Not changed.** From about 0.64 to 1.76 the round runs on under the bore to its axis, 0.602 past the pick's end, and from 1.761 it ends square at
+  the pick's end: what is taken drops by 0.09 mm3 there. One rule for both ends is row PF7443.
+- PF8588 (a round of a 0.2 step ending on a post's face) was wrong on b5333a66c7 (4019.943495, 14 faces) and is right on this branch's base
+  (4020.039119, 13 faces): only its test is new.
+- Tests: `unpicked_past_opening` (6), and in the module `a_piece_that_ends_on_the_pockets_other_wall_is_found_on_the_filled_edge`,
+  `a_piece_whose_middle_has_no_direction_is_not_passed_over` (a cubic A, B, A, B) and
+  `the_refusal_names_the_pick_and_the_wall_that_lead_to_the_piece` (two bores, either order of the picks). sampled: none new. retries: the square end is the pin's own retry, its faces owe `PinRetry`.
+  slow-downs: on that route alone, a point of each unpicked edge of the part held against the filled edges. pin-shape: none.

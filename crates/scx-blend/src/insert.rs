@@ -1039,6 +1039,18 @@ pub enum InsertError {
         /// The step's failure.
         cause: Box<OverOpeningWhy>,
     },
+    /// The blend is wider than the opening its edge ends on, so it runs on over the opening
+    /// into the edge's other piece, which was not picked (row `PF8589`). Only the picked
+    /// piece may be blended (Brett D133); between planes the blend ends square at the pick's end
+    /// ([`crate::carry_on`]), and elsewhere, as here, no such end is built.
+    RunsIntoUnpicked {
+        /// The picked edge.
+        edge: EdgeId,
+        /// The piece past the opening, not picked.
+        unpicked: EdgeId,
+        /// The opening's wall.
+        wall: FaceId,
+    },
     /// The intersection of the passes of chamfers whose bands cover a whole picked edge
     /// ([`intersect_turns`], row `PF7628`) did not finish: the ask's answer, no other
     /// construction is tried.
@@ -1406,6 +1418,7 @@ impl InsertError {
     pub const fn kind(&self) -> ErrorKind {
         match self {
             Self::OtherDocument
+            | Self::RunsIntoUnpicked { .. }
             | Self::RimTopology { .. }
             | Self::BreaksThrough(_)
             | Self::BandsCross { .. }
@@ -1591,6 +1604,7 @@ impl InsertError {
             Self::EndFaces { .. } => "blend_end_faces",
             Self::Swallowed { .. } => "blend_swallowed",
             Self::OverOpening { .. } => "blend_over_opening",
+            Self::RunsIntoUnpicked { .. } => "blend_runs_into_unpicked",
             Self::RunOutDefect { .. } => "blend_run_out_defect",
             Self::CrossingPasses { .. } => "blend_crossing_passes",
             Self::Fill { .. } => "blend_setback_fill",
@@ -1866,6 +1880,11 @@ impl fmt::Display for InsertError {
                 f,
                 "chamfers that cover another picked edge whole are built apart and intersected; \
                  the intersection did not finish: {cause}"
+            ),
+            Self::RunsIntoUnpicked { .. } => write!(
+                f,
+                "the blend is wider than the opening its edge ends on and runs on into an edge \
+                 past it that is not picked; an end at the opening is not built here"
             ),
             Self::OverOpening { cause, .. } => write!(
                 f,
@@ -5000,18 +5019,27 @@ fn blend_uncut(
             // nothing the refusal is the answer
             // perf: PF6211: on such a refusal only, a read of the chain's ends' faces; where an
             // end is planned, the fill's Booleans, the round on the filled part and the cut
-            if let Some(failed) = crate::past_opening::passes_over(&refused)
-                && let crate::past_opening::Over::Planned(made) =
-                    crate::past_opening::round_over_opening(
-                        body,
-                        asks,
-                        opts,
-                        failed,
-                        cx.scratch.charged().saturating_sub(charged),
-                        cx,
-                    )?
-            {
-                return made.map(|m| *m).ok_or(refused);
+            if let Some(failed) = crate::past_opening::passes_over(&refused) {
+                let spent = cx.scratch.charged().saturating_sub(charged);
+                match crate::past_opening::round_over_opening(body, asks, opts, failed, spent, cx) {
+                    Ok(crate::past_opening::Over::Planned(made)) => {
+                        return made.map(|m| *m).ok_or(refused);
+                    }
+                    Ok(crate::past_opening::Over::NotPlanned) => {}
+                    // the edge goes on past the opening, not picked (row PF8589, Brett D133):
+                    // the blend ends square at its pick's end where that end builds
+                    Err(named @ InsertError::RunsIntoUnpicked { .. }) => {
+                        return crate::carry_on::carry_on(
+                            body,
+                            asks,
+                            opts,
+                            crate::carry_on::Route::PinRetry,
+                            cx,
+                        )?
+                        .ok_or(named);
+                    }
+                    Err(e) => return Err(e),
+                }
             }
             // a refusal at a corner goes there too, only where the foot of a wall leaning over
             // the face leaves the picked edge at that corner (the pin's no room there,
@@ -35492,6 +35520,11 @@ impl scx_brep::Located for InsertError {
             Self::EndFaces { vertex, cause, .. } => [vertex.loci(), cause.loci()].concat(),
             Self::Swallowed { edge, cause } => [edge.loci(), cause.loci()].concat(),
             Self::OverOpening { wall, .. } => wall.loci(),
+            Self::RunsIntoUnpicked {
+                edge,
+                unpicked,
+                wall,
+            } => [edge.loci(), unpicked.loci(), wall.loci()].concat(),
             Self::Fill { vertex, cause } => [vertex.loci(), cause.loci()].concat(),
             Self::CornerSolve { vertex, at, cause } => {
                 [vertex.loci(), at.loci(), cause.loci()].concat()
@@ -35586,6 +35619,11 @@ impl InsertError {
             | Self::CrossingPasses { edge, .. }
             | Self::TooSmall { edge, .. } => edge.loci(),
             Self::OverOpening { wall, .. } => wall.loci(),
+            Self::RunsIntoUnpicked {
+                edge,
+                unpicked,
+                wall,
+            } => [edge.loci(), unpicked.loci(), wall.loci()].concat(),
             Self::Crease { .. }
             | Self::KeptEdge { .. }
             | Self::Geom { .. }

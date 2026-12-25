@@ -59,6 +59,7 @@ use scx_surface::Surface;
 use scx_surface::blend::Section;
 
 use crate::carry_on::{own, stopped, stops};
+use crate::chain::seam_continuation;
 use crate::fill_past_rim::{Ruling, SQUARE, faces_profile, frame_square_to, seen, walls_direction};
 use crate::insert::{Blended, InsertError, MadeFace};
 use crate::plan::{Character, character};
@@ -1580,17 +1581,34 @@ fn curve_runs_along(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<bool, InsertError> {
+    Ok(curve_along(curve, interval, (p, along), tol, budget, stop)?.unwrap_or(false))
+}
+
+/// [`curve_runs_along`], `None` where it is not read: `p` not inverted on the curve, or no unit
+/// tangent at its foot.
+///
+/// # Errors
+///
+/// A spent budget or a stop.
+fn curve_along(
+    curve: &Curve,
+    interval: &Extent1d,
+    (p, along): (Point3, Vec3),
+    tol: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<bool>, InsertError> {
     let foot = match curve.invert_within(p, Some(interval), budget, stop) {
         Ok(inv) => curve.foot_within(interval, p, inv),
         Err(CurveError::Exhausted(x)) => return Err(InsertError::Exhausted(x)),
         Err(CurveError::Stopped) => return Err(InsertError::Stopped),
-        Err(_) => return Ok(false),
+        Err(_) => return Ok(None),
     };
     if foot.distance > tol {
-        return Ok(false);
+        return Ok(Some(false));
     }
     let there = direction(curve, interval, foot.at);
-    Ok(there.is_some_and(|d| d.cross(along).length() <= fmath::sin(TURN_OVER_ANGLE)))
+    Ok(there.map(|d| d.cross(along).length() <= fmath::sin(TURN_OVER_ANGLE)))
 }
 
 /// The unit direction of `curve` at `at`, read from inside `interval`.
@@ -1963,6 +1981,145 @@ fn untouched(own: &[FaceId], before: &Brep, after: &Brep, changes: &Changes) -> 
     })
 }
 
+/// What [`unpicked_on`] finds.
+#[derive(Debug, PartialEq, Eq)]
+enum Unpicked {
+    /// No unpicked edge lies on an edge to be blended.
+    None,
+    /// This one does.
+    Piece {
+        /// The edge of the part.
+        edge: EdgeId,
+        /// The edge of the filled part it lies on.
+        on: EdgeId,
+    },
+    /// Whether one that comes to an edge to be blended lies on it was not read.
+    NotRead,
+}
+
+/// The picked edge `e` and the pieces of its own curve that only seams part from it
+/// ([`seam_continuation`]); one the seam step cannot read is not among them.
+fn seam_run(body: &Brep, e: EdgeId) -> Vec<EdgeId> {
+    let mut run = vec![e];
+    let mut i = 0;
+    while let Some(&e) = run.get(i) {
+        i += 1;
+        for v in body.edge(e).into_iter().flat_map(scx_brep::Edge::ends) {
+            if let Ok(Some(next)) = seam_continuation(body, e, v)
+                && !run.contains(&next)
+            {
+                run.push(next);
+            }
+        }
+    }
+    run
+}
+
+/// The first edge of `body` in none of the `picks` ([`seam_run`]s) that lies on one of the edges
+/// `at` of the part `filled`: its middle within `tol` of the edge and its direction the edge's
+/// ([`curve_along`]). It is read on the filled edge itself, so it does not matter which wall of
+/// the opening the piece ends on. The middle's distance rules an edge out first; one that is
+/// close and whose direction is not read, its own or the filled edge's, is
+/// [`Unpicked::NotRead`], never passed over. A collapsed edge (a pole) has no curve and is no
+/// piece of one that is blended.
+///
+/// # Errors
+///
+/// A spent budget or a stop.
+fn unpicked_on(
+    body: &Brep,
+    picks: &[Vec<EdgeId>],
+    (filled, at): (&Brep, &[EdgeId]),
+    tol: f64,
+    m: &mut Meter,
+    cx: &mut Cx<'_>,
+) -> Result<Unpicked, InsertError> {
+    let before = m.budget.used();
+    let found = lying_on(body, picks, (filled, at), tol, &mut m.budget, cx);
+    cx.scratch
+        .note_charged(m.budget.used().saturating_sub(before));
+    found
+}
+
+/// [`unpicked_on`] on `budget`.
+fn lying_on(
+    body: &Brep,
+    picks: &[Vec<EdgeId>],
+    (filled, at): (&Brep, &[EdgeId]),
+    tol: f64,
+    budget: &mut Budget,
+    cx: &Cx<'_>,
+) -> Result<Unpicked, InsertError> {
+    let mut found = Unpicked::None;
+    for e in body.edges().map(scx_brep::Edge::id) {
+        if picks.iter().any(|run| run.contains(&e)) {
+            continue;
+        }
+        let Some(mid) = edge_middle(body, e) else {
+            continue;
+        };
+        for &f in at {
+            match closest_to_point(filled, &[], &[f], mid, budget, cx.stop) {
+                Ok(Some(n)) if n.distance.mm() > tol => continue,
+                Ok(Some(_)) => {}
+                Err(x) if stops(x.kind()) => return Err(stopped(x.kind(), cx)),
+                Ok(None) | Err(_) => {
+                    found = Unpicked::NotRead;
+                    continue;
+                }
+            }
+            let on = match (
+                edge_middle_along(body, e),
+                filled.edge(f).map(scx_brep::Edge::shape),
+            ) {
+                // within `tol` by the distance above: the foot found here may round past it
+                (Some(middle), Some(scx_brep::EdgeShape::Curve { curve, interval })) => {
+                    curve_along(curve, interval, middle, 2.0 * tol, budget, cx.stop)?
+                }
+                _ => None,
+            };
+            match on {
+                Some(true) => return Ok(Unpicked::Piece { edge: e, on: f }),
+                Some(false) => {}
+                None => found = Unpicked::NotRead,
+            }
+        }
+    }
+    Ok(found)
+}
+
+/// The pick and the opening's wall that lead to the `unpicked` piece: of the `picks` found on the
+/// filled edge it lies on and the walls of `plans`, a pick that ends on a wall the piece ends on
+/// too; else the one pick and wall there are, the piece ending on another wall of that
+/// opening. `None` where neither tells.
+fn led_to(
+    body: &Brep,
+    picks: &[&Vec<EdgeId>],
+    plans: &[PastOpening],
+    unpicked: EdgeId,
+) -> Option<(EdgeId, FaceId)> {
+    let ends_on = |e: EdgeId, wall: FaceId| {
+        body.edge(e).is_some_and(|x| {
+            x.ends()
+                .into_iter()
+                .any(|v| faces_at(body, v).contains(&wall))
+        })
+    };
+    let mut pairs = Vec::new();
+    for run in picks {
+        for p in plans {
+            if let (Some(&pick), true) = (run.first(), run.iter().any(|&e| ends_on(e, p.wall))) {
+                pairs.push((pick, p.wall));
+            }
+        }
+    }
+    let shared = pairs.iter().find(|(_, wall)| ends_on(unpicked, *wall));
+    match (shared, pairs.as_slice()) {
+        (Some(&pair), _) | (None, &[pair]) => Some(pair),
+        _ => None,
+    }
+}
+
 /// The rounds `asks` built on the part filled within the columns, the openings cut again.
 #[allow(clippy::too_many_lines)]
 fn built(
@@ -2039,8 +2196,10 @@ fn built(
     // the picked edges on the filled part, and their run-on within the columns
     let tolerance = plans.iter().map(|p| p.tolerance).fold(0.0_f64, f64::max);
     let mut at: Vec<EdgeId> = Vec::new();
+    // each filled edge with the pick found on it
+    let mut found_by: Vec<(EdgeId, EdgeId)> = Vec::new();
     let over = m.hard_wall();
-    for &(_, (mid, along)) in &mids {
+    for &(pick, (mid, along)) in &mids {
         let Some(through) = m.run(
             cx,
             |cx| edges_through(&filled, mid, along, tolerance, over, cx),
@@ -2053,6 +2212,7 @@ fn built(
             return Ok(None);
         }
         for e in through {
+            found_by.push((e, pick));
             if !at.contains(&e) {
                 at.push(e);
             }
@@ -2087,6 +2247,35 @@ fn built(
         }
         if inside {
             at.push(e);
+        }
+    }
+    // the pieces of one edge an opening parts are one edge on the filled part: a piece nobody
+    // picked is not blended with the picked one, whichever of the opening's walls it ends on
+    // (row PF8589)
+    // perf: PF8589: a point of each unpicked edge of the part held against the filled edges
+    let runs: Vec<Vec<EdgeId>> = picked.iter().map(|&e| seam_run(body, e)).collect();
+    match unpicked_on(body, &runs, (&filled, &at), tolerance, m, cx)? {
+        Unpicked::None => {}
+        // the retry gives nothing, and so does a comparison that is not read
+        Unpicked::NotRead => return Ok(None),
+        Unpicked::Piece { .. } if retry => return Ok(None),
+        Unpicked::Piece { edge: unpicked, on } => {
+            let here: Vec<&Vec<EdgeId>> = runs
+                .iter()
+                .filter(|run| {
+                    run.first()
+                        .is_some_and(|&pick| found_by.contains(&(on, pick)))
+                })
+                .collect();
+            // where the pick or the wall is not told, the blend's own refusal stands
+            let Some((edge, wall)) = led_to(body, &here, plans, unpicked) else {
+                return Ok(None);
+            };
+            return Err(InsertError::RunsIntoUnpicked {
+                edge,
+                unpicked,
+                wall,
+            });
         }
     }
     let ask = BlendAsk {
@@ -2566,6 +2755,221 @@ mod tests {
                 .unwrap();
             (body, rims, wall, top)
         })
+    }
+
+    /// A step's concave edge parted by a pocket whose floor lies below the step (row PF8589, t2's
+    /// review 1275L): the plan at the left piece keeps the left wall, the right piece ends on the
+    /// wall across from it, and on the filled part both are one edge. The guard names the piece
+    /// nobody picked, either way round; with both picked there is none.
+    #[test]
+    fn a_piece_that_ends_on_the_pockets_other_wall_is_found_on_the_filled_edge() {
+        let mm = Length::from_mm;
+        in_cx(|cx| {
+            let mut block = |at: [f64; 3], size: [f64; 3]| {
+                let z = Vec3::new(0.0, 0.0, 1.0);
+                let x = Vec3::new(1.0, 0.0, 0.0);
+                let f = Frame::new(Point3::new(at[0], at[1], at[2]), z, x).unwrap();
+                scx_make::block(&f, size.map(mm), cx).unwrap().body
+            };
+            let low = block([0.0; 3], [60.0, 20.0, 10.0]);
+            let high = block([0.0, 10.0, 0.0], [60.0, 10.0, 20.0]);
+            let step = boolean(&low, &high, BooleanOp::Union, cx).unwrap().body;
+            // the end walls slant, so the pocket is a prism along z alone: with square ones its
+            // long walls read as floors too, and the plan does not decide between them
+            let line = |a: [f64; 2], b: [f64; 2]| {
+                Segment::line(Point2::new(a[0], a[1]), Point2::new(b[0], b[1]))
+            };
+            let pocket = |c: [[f64; 2]; 4], cx: &mut Cx<'_>| {
+                let sides = (0..4).map(|i| line(c[i], c[(i + 1) % 4])).collect();
+                let z = Vec3::new(0.0, 0.0, 1.0);
+                let f = Frame::new(Point3::ORIGIN, z, Vec3::new(1.0, 0.0, 0.0)).unwrap();
+                let tool = prism(&f, sides, Vec::new(), [6.0, 26.0], cx)
+                    .unwrap()
+                    .unwrap();
+                boolean(&step, &tool, BooleanOp::Subtract, cx).unwrap().body
+            };
+            let square = pocket([[25.0, 9.0], [35.0, 9.0], [35.0, 11.0], [25.0, 11.0]], cx);
+            let body = pocket([[24.0, 9.0], [36.0, 9.0], [34.0, 11.0], [26.0, 11.0]], cx);
+            let piece = |b: &Brep, x: f64| {
+                b.edges()
+                    .map(scx_brep::Edge::id)
+                    .find(|&e| {
+                        edge_middle(b, e)
+                            .unwrap()
+                            .distance(Point3::new(x, 10.0, 10.0))
+                            < 1e-6
+                    })
+                    .unwrap()
+            };
+            let (left, right) = (piece(&body, 12.5), piece(&body, 47.5));
+            assert!(
+                plan(&square, &[piece(&square, 12.5)], 2.0, cx)
+                    .unwrap()
+                    .is_none()
+            );
+            for (picked, other) in [(left, right), (right, left)] {
+                let plans = plan(&body, &[picked], 2.0, cx).unwrap().unwrap();
+                assert_eq!(plans.len(), 1);
+                let ends = |e: EdgeId| body.edge(e).unwrap().ends();
+                assert!(
+                    ends(picked)
+                        .into_iter()
+                        .any(|v| faces_at(&body, v).contains(&plans[0].wall))
+                );
+                assert!(
+                    !ends(other)
+                        .into_iter()
+                        .any(|v| faces_at(&body, v).contains(&plans[0].wall))
+                );
+                let mut mt = Meter::new(cx, 0, false, None).unwrap();
+                let Columns::Made(made) = columns(&body, &plans, false, &mut mt, cx).unwrap()
+                else {
+                    panic!("no columns");
+                };
+                let mut filled = body.clone();
+                for fill in &made[0].fills {
+                    filled = boolean(&filled, fill, BooleanOp::Union, cx).unwrap().body;
+                }
+                let on: Vec<VertexId> = filled.vertices().map(scx_brep::Vertex::id).collect();
+                let (filled, _) = join_run_on(filled, &on, cx).unwrap();
+                let tol = plans[0].tolerance;
+                let at = [piece(&filled, 30.0)];
+                let mut read = |picks: &[EdgeId]| {
+                    let runs: Vec<_> = picks.iter().map(|&e| seam_run(&body, e)).collect();
+                    unpicked_on(&body, &runs, (&filled, &at), tol, &mut mt, cx)
+                };
+                assert_eq!(
+                    read(&[picked]).unwrap(),
+                    Unpicked::Piece {
+                        edge: other,
+                        on: at[0]
+                    }
+                );
+                assert_eq!(read(&[left, right]).unwrap(), Unpicked::None);
+            }
+        });
+    }
+
+    /// A straight piece whose curve stands still at its middle (the cubic of poles A, B, A, B: its
+    /// fraction 3t - 6t^2 + 4t^3 grows all the way, its derivative 0 at 1/2) has no direction
+    /// read there: close to a filled edge it is not read, never passed over as a pole is; far
+    /// from it, it is ruled out. The same piece drawn evenly is found (t2's review 1276R).
+    #[test]
+    fn a_piece_whose_middle_has_no_direction_is_not_passed_over() {
+        let still = cubic_sheet([[0., 0.], [9., 0.], [0., 0.], [9., 0.]]);
+        let even = cubic_sheet([[0., 0.], [3., 0.], [6., 0.], [9., 0.]]);
+        in_cx(|cx| {
+            let line_at = |z: f64, cx: &mut Cx<'_>| {
+                let up = Vec3::new(0.0, 0.0, 1.0);
+                let x = Vec3::new(1.0, 0.0, 0.0);
+                let f = Frame::new(Point3::new(0.0, 0.0, z), up, x).unwrap();
+                let b = scx_make::block(&f, [9.0, 5.0, 1.0].map(Length::from_mm), cx)
+                    .unwrap()
+                    .body;
+                let mid = Point3::new(4.5, 0.0, z);
+                let e = b
+                    .edges()
+                    .map(scx_brep::Edge::id)
+                    .find(|&e| edge_middle(&b, e).unwrap().distance(mid) < 1e-9)
+                    .unwrap();
+                (b, e)
+            };
+            let bottom = |b: &Brep| {
+                b.edges()
+                    .map(scx_brep::Edge::id)
+                    .find(|&e| edge_middle(b, e).unwrap().y.abs() < 1e-9)
+                    .unwrap()
+            };
+            assert!(edge_middle_along(&still, bottom(&still)).is_none());
+            let mut mt = Meter::new(cx, 0, false, None).unwrap();
+            let (near, on) = line_at(0.0, cx);
+            let (far, off) = line_at(3.0, cx);
+            let mut read = |b: &Brep, filled: (&Brep, &[EdgeId])| {
+                unpicked_on(b, &[], filled, 1e-6, &mut mt, cx).unwrap()
+            };
+            assert_eq!(read(&still, (&near, &[on])), Unpicked::NotRead);
+            assert_eq!(read(&still, (&far, &[off])), Unpicked::None);
+            let edge = bottom(&even);
+            assert_eq!(read(&even, (&near, &[on])), Unpicked::Piece { edge, on });
+        });
+    }
+
+    /// Two bores right through a block, one in at each long edge of its top, both pieces picked at the first and
+    /// one at the second: the refusal names the second's pick, its other piece and its wall,
+    /// in whichever order the edges are picked (t2's review 1276R).
+    #[test]
+    fn the_refusal_names_the_pick_and_the_wall_that_lead_to_the_piece() {
+        let mm = Length::from_mm;
+        in_cx(|cx| {
+            let f = Frame::new(
+                Point3::ORIGIN,
+                Vec3::new(0.0, 0.0, 1.0),
+                Vec3::new(1.0, 0.0, 0.0),
+            )
+            .unwrap();
+            let mut body = scx_make::block(&f, [mm(60.0), mm(30.0), mm(20.0)], cx)
+                .unwrap()
+                .body;
+            let lean = 20.0_f64.to_radians();
+            let (s, c) = (fmath::sin(lean), fmath::cos(lean));
+            // each leans 20 degrees off the top and goes right through, clear of the other
+            for (x, y, way) in [(30.0, 0.0, 1.0), (20.0, 30.0, -1.0)] {
+                let d = Vec3::new(0.0, way * c, -s);
+                let at = Point3::new(x, y, 20.0) - d * 20.0;
+                let f = Frame::new(at, d, Vec3::new(1.0, 0.0, 0.0)).unwrap();
+                let bore = scx_make::cylinder(&f, mm(0.602), mm(80.0), cx)
+                    .unwrap()
+                    .body;
+                body = boolean(&body, &bore, BooleanOp::Subtract, cx).unwrap().body;
+            }
+            let piece = |x: f64, y: f64| {
+                body.edges()
+                    .map(scx_brep::Edge::id)
+                    .find(|&e| {
+                        edge_middle(&body, e)
+                            .unwrap()
+                            .distance(Point3::new(x, y, 20.0))
+                            < 1e-6
+                    })
+                    .unwrap()
+            };
+            // the middles of the pieces either side of a bore at `x`
+            let middles = |x: f64| [0.5 * (x - 0.602), 0.5 * (x + 0.602 + 60.0)];
+            let first = middles(30.0).map(|x| piece(x, 0.0));
+            let [pick, other] = middles(20.0).map(|x| piece(x, 30.0));
+            let wall = |e: EdgeId| {
+                let ends = body.edge(e).unwrap().ends();
+                ends.into_iter()
+                    .flat_map(|v| faces_at(&body, v))
+                    .find(|&f| matches!(Quadric::of(&body, f), Some(Quadric::Cone { .. })))
+                    .unwrap()
+            };
+            let picks = [[first[0], first[1], pick], [pick, first[1], first[0]]];
+            for (edges, failed) in picks.into_iter().flat_map(|p| [(p, first[0]), (p, pick)]) {
+                let ask = BlendAsk {
+                    edges: edges.to_vec(),
+                    size: Size::Radius(mm(1.8)),
+                    section: Section::Circle,
+                };
+                let got = round_over_opening(
+                    &body,
+                    &[ask],
+                    &BlendOptions::default(),
+                    (failed, wall(failed)),
+                    0,
+                    cx,
+                );
+                match got {
+                    Err(InsertError::RunsIntoUnpicked {
+                        edge,
+                        unpicked,
+                        wall: named,
+                    }) => assert_eq!((edge, unpicked, named), (pick, other, wall(pick))),
+                    Err(e) => panic!("{edges:?} {failed:?}: {e:?}"),
+                    Ok(_) => panic!("{edges:?} {failed:?}: not refused"),
+                }
+            }
+        });
     }
 
     /// The route is bound to the refusal's witness (row PF6211, t2's review): the traced
