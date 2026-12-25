@@ -53,9 +53,14 @@
 //! foreign text: only control characters are marked, not those that are invisible or turn the
 //! direction of writing.
 //!
+//! The files the caller did read are joined into one assembly by [`join`](join::join), and
+//! [`write_files`](crate::write::write_files) writes an assembly this way.
+//!
 //! A document that states it is physical (a printout) is no file and is not listed. The
 //! REFERENCE section of a Part 21 edition 3 file, which names single entities of other files,
 //! is not read here.
+
+pub mod join;
 
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, BinaryHeap};
@@ -322,7 +327,7 @@ fn escaped(text: &str) -> Option<(u8, &str)> {
 
 /// Whether Windows takes the step `step` of a path for a device: its name up to the first dot,
 /// less the spaces at its end, in any case.
-fn device(step: &str) -> bool {
+pub(crate) fn device(step: &str) -> bool {
     let name = step.split('.').next().unwrap_or_default().trim();
     let is = |n: &str| name.eq_ignore_ascii_case(n);
     if ["con", "prn", "aux", "nul", "conin$", "conout$"]
