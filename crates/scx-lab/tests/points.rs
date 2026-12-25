@@ -674,13 +674,14 @@ fn recorded(case: &str) -> PointFile {
 fn a_body_with_evidence_against_it_is_in_neither_list() {
     for (case, names, want) in [
         // solidcore's corner rounds are folded at all nine, whatever the volume (row PF7108); scx
-        // cuts eight of them along the crease
+        // cuts them along the crease
         (
             "torus_box_corner",
             &[
                 "fold_15_75_r_1_5",
                 "fold_16_r_1_25",
                 "fold_16_25_r_1",
+                "fold_16_25_r_1_25",
                 "fold_16_5_r_0_75",
                 "fold_16_75_r_0_5",
                 "fold_17_r_0_25",
@@ -689,7 +690,6 @@ fn a_body_with_evidence_against_it_is_in_neither_list() {
             ][..],
             Passing::Scx,
         ),
-        ("torus_box_corner", &["fold_16_25_r_1_25"], Passing::Neither),
         // the pin's body misses a truth derived from neither kernel (`pin_wrong`)
         (
             "groove_tip_in_sphere",
