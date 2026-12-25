@@ -154154,7 +154154,8 @@ sampled: none. retries: none. slow-downs: none known. pin-shape: none. splits: n
   before the centre there (they were thought to).
 - **Three causes, all in `scx_blend::ball_crease`.** Near that size the centre curve turns sharply at the corner.
   - Its series was read through 48 stations whatever the curve. Now their number doubles until the series' tail is under 1e-8 of the radius, up to 384
-    (`Centres::resolved`), else the fold is refused as before; and a contact's integral takes as many sets of nodes as the series turns over it.
+    (`Centres::resolved`), else the fold is refused as before; and a contact's integral takes as many sets of nodes as the series turns over it, at most 48:
+    a step of the solve that puts the two stations farther apart than the whole curve is declined first (`Centres::contact`).
   - The crease was fitted with at most 128 knots; 256 is tried now.
   - That no other ball covers a point of the crease was read from the sign of a fourth derivative, which is only sufficient: it refused sound creases. The least
     of the balls' distance is asked instead, `g / ((u - a)^2 (u - b)^2)` over the run, `a` and `b` the crease's own two stations (`clear_of_both`).
@@ -154177,8 +154178,9 @@ sampled: none. retries: none. slow-downs: none known. pin-shape: none. splits: n
 - **Refused still: the torus less one box**, analytic, at 1.25, 1.25001, 1.25005 and 1.2501 (1.24999 and 1.2503 build), so the row stays open. There an upright round's
   curve on the torus has its first knot 2.0e-5 mm from the joint. The spine of the cut edge runs on along that curve, and `tangent_end` (scx-surface
   `blend/spine.rs`) moves its end by 6.4e-9 mm onto the edge's; the move fades out over that one span, which bends it 95.5 per mm where the curve bends 0.74.
-  The march's guard refuses such a spine rightly. The refusal is `BallFolds` with the size that fits, 1.0812: the fold is the arc's beside the edge,
-  whose run the chain already holds when the edge is traced again (`of_the_fold`).
+  The march's guard refuses such a spine rightly. The refusal is `BallFolds` with the size that fits, 1.0812: the fold is the arc's beside the edge.
+  Each joint whose spine is run on along a link that folds keeps that link's refusal, and it stands in only for a fold on the stretch run on, the joint
+  included (`of_the_fold`); any other fold keeps its own edge and station.
 - Refused in both forms, `BallFolds`: 16.25 at 1.27, 1.28 and 1.3, naming 1.0881, 1.0916 and 1.0984. Past 1.2732 no ball stands (PF7132).
 - The eight sizes of "PF7108 as built" keep their volumes to the last printed digit, their faces and their edges.
 - Tests: `torus_box_corner` `a_crease_near_the_largest_ball_that_stands_is_cut` and

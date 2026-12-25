@@ -1675,18 +1675,44 @@ type LinkAsked = (
     [bool; 2],
 );
 
-/// The refusal `e` of a link traced again to a joint moved onto a neighbour's section. Where the
-/// ball of a round of its chain folds over itself (`folding`, that round and what the scan found:
-/// it was to be cut along its crease, row `PF7108`) and `e` is the stations' planes folding, the
-/// chain is refused as such a round is where it is not cut, with the largest radius that does not
-/// fold (row `PF8731`). Any other refusal is as it is.
-fn of_the_fold(folding: Option<(EdgeId, Creased)>, e: TraceError) -> TraceError {
-    match (e, folding) {
-        (TraceError::Folds { .. }, Some((edge, Creased { radius, fits, .. }))) => {
-            TraceError::BallFolds { edge, radius, fits }
-        }
-        (e, _) => e,
+/// The refusal `e` of `link`, whose edge is over `[ta, tb]`, traced again with its ends moved to
+/// `first` and `last` (row `PF8731`). `before` and `after`: at an end whose spine was run on
+/// along a link whose ball folds over itself, that link's refusal ([`folding_ball`]). Where `e`
+/// is the stations' planes folding on the stretch run on along it, the joint included, the fold
+/// is that link's and so is the refusal, with the largest radius that does not fold. Any other
+/// refusal, and a fold anywhere else, is as it is.
+fn of_the_fold(
+    e: TraceError,
+    link: EdgeId,
+    [ta, tb]: [f64; 2],
+    [first, last]: [Option<f64>; 2],
+    [before, after]: [Option<TraceError>; 2],
+) -> TraceError {
+    let TraceError::Folds { edge, t } = e else {
+        return e;
+    };
+    if edge != link {
+        return e;
     }
+    let theirs = if first.is_some_and(|s| (s..=ta).contains(&t)) {
+        before
+    } else if last.is_some_and(|s| (tb..=s).contains(&t)) {
+        after
+    } else {
+        None
+    };
+    theirs.unwrap_or(e)
+}
+
+/// The refusal of a run whose ball folds over itself where it is not cut along its crease
+/// (rows `PF7108`, `PF8731`); `None` for any other run.
+fn folding_ball(run: &Run) -> Option<TraceError> {
+    run.creased()
+        .map(|Creased { radius, fits, .. }| TraceError::BallFolds {
+            edge: run.lead(),
+            radius,
+            fits,
+        })
 }
 
 /// Row `PF101`: the refusal of the first link left waiting ([`Begun::Waits`]) where `e` ends
@@ -2224,6 +2250,9 @@ fn trace_links(
     // per link, the ends past a turned joint whose crossing is proved (row PF3165,
     // [`LinkAsk::crossed`])
     let mut crossed = vec![[false; 2]; runs.len()];
+    // per link, at the ends moved on a spine run on along the link across, that link's refusal
+    // where its ball folds (row PF8731)
+    let mut ran_on = vec![[None; 2]; runs.len()];
     // per link, what the place of a joint moved to a rail's crossing owes (row PF6732)
     let mut met_along = vec![[None; 2]; runs.len()];
     // a smooth joint where one link's rail crosses the seam onto the other's face before the
@@ -2385,6 +2414,11 @@ fn trace_links(
                     {
                         *end = true;
                     }
+                    if on.is_some()
+                        && let Some(end) = ran_on.get_mut(jt).and_then(|x| x.get_mut(te))
+                    {
+                        *end = folding_ball(from);
+                    }
                     if run_on.is_some()
                         && let Some(end) = crossed.get_mut(jt).and_then(|x| x.get_mut(te))
                     {
@@ -2408,14 +2442,13 @@ fn trace_links(
             }
         }
     }
-    // row PF8731: a round of the chain whose ball folds over itself, to be cut along its crease
-    let folding = (runs.iter()).find_map(|r| r.creased().map(|c| (r.lead(), c)));
-    for ((((r, on), (m, first, joins, beside, _, on_beside)), sp), cr) in runs
+    for (((((r, on), (m, first, joins, beside, _, on_beside)), sp), cr), ran) in runs
         .iter_mut()
         .zip(again)
         .zip(asked)
         .zip(spined)
         .zip(crossed)
+        .zip(ran_on)
     {
         if let Some(on) = on {
             let across = across_of_edge(r.sole(), joins, beside);
@@ -2428,8 +2461,9 @@ fn trace_links(
                 crossed: cr,
                 ..ask_of(r.sole(), m, joins, beside, across)
             };
+            let over = curve_of(body, r.sole())?.1;
             *r = (ask.run_from::<Whole>(first, true, on, budget))
-                .map_err(|e| of_the_fold(folding, e))?;
+                .map_err(|e| of_the_fold(e, r.sole(), over, on, ran))?;
             *off |= off_own(body, r);
         }
     }
@@ -16151,6 +16185,53 @@ mod tests {
     #![allow(clippy::unwrap_used)]
 
     use super::*;
+
+    /// Review 1285B: a link over `[1, 9]` whose start is run on to 0.5 along a link that folds.
+    /// Only a fold on that stretch is that link's; one farther on, at the other end, of another
+    /// edge or with no joint run on there stays its own, with its edge and station. An end moved
+    /// back into the link has no such stretch.
+    #[test]
+    fn only_a_fold_on_the_stretch_run_on_along_a_folding_link_is_that_links() {
+        let [link, beside, far] = [0, 1, 2].map(EdgeId::from_raw);
+        let ball = |edge| {
+            Some(TraceError::BallFolds {
+                edge,
+                radius: 1.25,
+                fits: Some(1.0),
+            })
+        };
+        let folds = |edge, t| TraceError::Folds { edge, t };
+        let over = [1.0, 9.0];
+        let on = [Some(0.5), Some(9.5)];
+        let read = |e, on, ran| of_the_fold(e, link, over, on, ran);
+        // the joint itself, where the torus corner's folds, and the stretch before it
+        for t in [1.0, 0.7, 0.5] {
+            let got = read(folds(link, t), on, [ball(beside), ball(far)]);
+            assert_eq!(Some(got), ball(beside), "{t}");
+        }
+        for t in [9.0, 9.2, 9.5] {
+            let got = read(folds(link, t), on, [ball(beside), ball(far)]);
+            assert_eq!(Some(got), ball(far), "{t}");
+        }
+        // the crease is at the other end, or the fold on the link's own edge
+        for (t, ran) in [
+            (0.7, [None, ball(far)]),
+            (1.0, [None, ball(far)]),
+            (9.2, [ball(beside), None]),
+            (5.0, [ball(beside), ball(far)]),
+            (0.7, [None, None]),
+        ] {
+            assert_eq!(read(folds(link, t), on, ran), folds(link, t), "{t}");
+        }
+        let both = [ball(beside), ball(far)];
+        assert_eq!(read(folds(far, 0.7), on, both), folds(far, 0.7));
+        for back in [[None; 2], [Some(1.5), Some(8.5)]] {
+            for t in [1.0, 1.2, 8.8, 9.0] {
+                assert_eq!(read(folds(link, t), back, both), folds(link, t), "{t}");
+            }
+        }
+        assert_eq!(read(TraceError::Stopped, on, both), TraceError::Stopped);
+    }
 
     /// The room of an edge with nothing recorded on a body of the default resolution.
     const ROOM: Room = Room {
