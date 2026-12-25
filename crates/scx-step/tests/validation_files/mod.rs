@@ -13,12 +13,14 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use scx_bodyq::tight_body_box;
 use scx_boolean::{BooleanOp, Faces, Membership, Rule, boolean, merge};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
 use scx_brep::{Brep, Document, FaceId, RegionId, UseGeom};
 use scx_mass::{MassSpec, RelAccuracy, mass};
 use scx_num::budget::Stop;
 use scx_num::cert::{Basis, Cert, Claim, Method, Owed, Reads, Recorded};
+use scx_num::extent3d::Extent3d;
 use scx_num::frame::Frame;
 use scx_num::units::{Accuracy, Length};
 use scx_num::vector2d::Point2;
@@ -27,7 +29,7 @@ use scx_nurbs::KnotVector;
 use scx_nurbs_surface::{Net, NurbsSurface};
 use scx_p21::Exchange;
 use scx_planar::{Region, Segment};
-use scx_step::validation::{self, Found, Measured, PartBodies, PartItem, Report};
+use scx_step::validation::{self, Found, Measured, PartBodies, PartItem, Report, measure_items};
 use scx_step::write::{Part, WriteOptions, write};
 use scx_step::{ClosedModels, Import, ReadOptions, SolidOrSheet, import};
 use scx_surface::Surface;
@@ -65,6 +67,31 @@ pub fn block_at(o: [f64; 3], size: [f64; 3]) -> Brep {
     run(|cx| scx_make::block(&at(o), size.map(Length::from_mm), cx))
         .unwrap()
         .body
+}
+
+/// Two cells side by side, 1 x 1 x 1 at x = 0 and 2 x 1 x 1 at x = 1, with the face between them,
+/// each solid or empty: one body of 11 faces.
+pub fn cells(solid: [bool; 2]) -> Brep {
+    let second = run(|cx| {
+        let size = [2.0, 1.0, 1.0].map(Length::from_mm);
+        scx_make::block(&at([1.0, 0.0, 0.0]), size, cx)
+    })
+    .unwrap()
+    .body;
+    run(|cx| {
+        let every = |_: Membership, _: Membership| true;
+        let rule = Rule {
+            solid: &|m: Membership| {
+                (m == Membership::A && solid[0]) || (m == Membership::B && solid[1])
+            },
+            faces: Faces::Where(&every),
+        };
+        merge(&[&block([1.0; 3]), &second], cx)
+            .unwrap()
+            .select(&rule, cx)
+            .unwrap()
+            .body
+    })
 }
 
 /// A cube of 10 mm with a sheet inside it: 4 x 4 mm across z, its middle at (2, 5, 5), with one
@@ -238,6 +265,10 @@ pub struct Opened {
     pub import: Import,
     pub parts: Vec<PartBodies>,
     pub measured: BTreeMap<usize, Measured>,
+    /// The bodies' tight boxes.
+    pub boxes: BTreeMap<usize, Extent3d>,
+    /// The faces and edges the file states a value of.
+    pub sizes: BTreeMap<u64, f64>,
 }
 
 /// `text` read and built, and every built body measured: each part's items are those its
@@ -254,7 +285,6 @@ pub fn open_as(text: &str, closed: ClosedModels) -> Opened {
         .reading_closed_models(closed);
     let import = run(|cx| import(&ex, &opts, cx)).unwrap();
     let tree = &import.read.products;
-    let index = |entity: u64| import.built.iter().position(|b| b.entity == entity);
     let mut parts: Vec<PartBodies> = tree
         .instances
         .iter()
@@ -273,16 +303,27 @@ pub fn open_as(text: &str, closed: ClosedModels) -> Opened {
     for p in tree.placed.iter().filter(|p| p.mapped_by.is_empty()) {
         let items = &mut parts[p.instance].items;
         if !items.iter().any(|i| i.item == p.body) {
-            items.push(PartItem {
-                item: p.body,
-                body: index(p.body),
-            });
+            // A surface model of open and closed shells comes in as a body for each kind.
+            let built = import.built.iter().enumerate();
+            let mut bodies: Vec<Option<usize>> = built
+                .filter(|(_, b)| b.entity == p.body)
+                .map(|(i, _)| Some(i))
+                .collect();
+            if bodies.is_empty() {
+                bodies.push(None);
+            }
+            items.extend(
+                bodies
+                    .into_iter()
+                    .map(|body| PartItem { item: p.body, body }),
+            );
         }
     }
-    let mut measured = BTreeMap::new();
+    let (mut measured, mut boxes) = (BTreeMap::new(), BTreeMap::new());
     for (i, b) in import.built.iter().enumerate() {
         let spec =
             MassSpec::new(RelAccuracy::new(1e-7).unwrap()).with_about(Point3::new(0.0, 0.0, 0.0));
+        boxes.extend(run(|cx| tight_body_box(&b.body, cx)).ok().map(|e| (i, e)));
         let Ok(m) = run(|cx| mass(&b.body, &spec, cx.scratch, &mut cx.budget(), cx.stop)) else {
             continue;
         };
@@ -305,18 +346,28 @@ pub fn open_as(text: &str, closed: ClosedModels) -> Opened {
             },
         );
     }
+    let accuracy = RelAccuracy::new(1e-7).unwrap();
+    let sizes = run(|cx| measure_items(&ex, &import.built, accuracy, cx)).unwrap();
     Opened {
         ex,
         import,
         parts,
         measured,
+        boxes,
+        sizes,
     }
 }
 
 impl Opened {
+    /// All that was built.
+    pub fn found(&self) -> Found<'_> {
+        Found::new(&self.parts, &self.measured)
+            .placed_by(&self.import.read.products)
+            .boxed(&self.boxes)
+            .sizes(&self.sizes)
+    }
+
     pub fn compare(&self) -> Report {
-        let found = Found::new(&self.parts, &self.measured);
-        let tree = &self.import.read.products;
-        validation::compare(&self.ex, &found.placed_by(tree))
+        validation::compare(&self.ex, &self.found())
     }
 }

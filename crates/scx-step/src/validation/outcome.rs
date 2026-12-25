@@ -17,6 +17,9 @@ pub enum On {
     /// A part placed in an assembly: the `NEXT_ASSEMBLY_USAGE_OCCURRENCE` that places it (entity
     /// id). Its values are of all it places, in the assembly's coordinates.
     Occurrence(u64),
+    /// Some of a part's geometry, bodies, faces or edges: the `SHAPE_ASPECT` that names them
+    /// (entity id). Its values are their totals.
+    Aspect(u64),
     /// Anything else a file states a value of (the entity its `PROPERTY_DEFINITION` names;
     /// `None`: it names none). Its values are not compared.
     Other(Option<u64>),
@@ -38,6 +41,10 @@ pub enum Kind {
     Centre,
     /// The surface models' centre.
     SheetCentre,
+    /// The length of edges.
+    Length,
+    /// The box about it with its sides along the axes, given by two opposite corners.
+    BoundingBox,
     /// How many parts an assembly places itself, each use counted.
     Children,
     /// The centre of the notional solids of an assembly: the mean of the points (10, 10, 10) of
@@ -49,13 +56,15 @@ pub enum Kind {
 
 impl Kind {
     /// The kinds the items of a geometric validation property have names for.
-    const NAMED: [Self; 6] = [
+    const NAMED: [Self; 8] = [
         Self::Volume,
         Self::Area,
         Self::WettedArea,
         Self::SheetArea,
         Self::Centre,
         Self::SheetCentre,
+        Self::Length,
+        Self::BoundingBox,
     ];
 
     /// The name of the item that states it.
@@ -67,6 +76,8 @@ impl Kind {
             Self::SheetArea => "independent surface area measure",
             Self::Centre | Self::NotionalCentre => "centre point",
             Self::SheetCentre => "surface centre point",
+            Self::Length => "curve length measure",
+            Self::BoundingBox => "bounding box corner point",
             Self::Children => "number of children",
             Self::Other => "",
         }
@@ -91,17 +102,19 @@ impl Kind {
             Self::SheetArea => "sheet area",
             Self::Centre => "centre",
             Self::SheetCentre => "sheet centre",
+            Self::Length => "length",
+            Self::BoundingBox => "bounding box",
             Self::Children => "number of children",
             Self::NotionalCentre => "notional solids centroid",
             Self::Other => "value",
         }
     }
 
-    /// Whether its values are points.
+    /// Whether the items that state it are points.
     pub(super) const fn is_point(self) -> bool {
         matches!(
             self,
-            Self::Centre | Self::SheetCentre | Self::NotionalCentre
+            Self::Centre | Self::SheetCentre | Self::NotionalCentre | Self::BoundingBox
         )
     }
 
@@ -110,7 +123,11 @@ impl Kind {
         match self {
             Self::Volume => " mm³",
             Self::Area | Self::WettedArea | Self::SheetArea => " mm²",
-            Self::Centre | Self::SheetCentre | Self::NotionalCentre => " mm",
+            Self::Centre
+            | Self::SheetCentre
+            | Self::NotionalCentre
+            | Self::Length
+            | Self::BoundingBox => " mm",
             Self::Children | Self::Other => "",
         }
     }
@@ -120,22 +137,40 @@ impl Kind {
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[non_exhaustive]
 pub enum Value {
-    /// A volume (mm³) or an area (mm²).
+    /// A volume (mm³), an area (mm²) or a length (mm).
     Number(f64),
     /// A point (mm).
     Point([f64; 3]),
     /// A count.
     Count(u64),
+    /// A box, by its least and its greatest corner (mm).
+    Box([[f64; 3]; 2]),
 }
 
 impl Value {
-    /// How far apart two values are: the distance of two points, the difference of two numbers.
-    /// `None` for values of two forms.
+    /// Whether it is a number, or all its coordinates are.
+    pub(super) fn is_finite(self) -> bool {
+        match self {
+            Self::Number(x) => x.is_finite(),
+            Self::Point(p) => p.iter().all(|x| x.is_finite()),
+            Self::Box(corners) => corners.iter().flatten().all(|x| x.is_finite()),
+            Self::Count(_) => true,
+        }
+    }
+
+    /// How far apart two values are: the distance of two points, the difference of two numbers,
+    /// the larger of the distances between two boxes' corners. `None` for values of two forms.
     #[must_use]
     pub fn distance(self, other: Self) -> Option<f64> {
         match (self, other) {
             (Self::Number(a), Self::Number(b)) => Some((a - b).abs()),
             (Self::Point(a), Self::Point(b)) => Some(apart(a, b)),
+            (Self::Box([a, b]), Self::Box([c, d])) => {
+                let (low, high) = (apart(a, c), apart(b, d));
+                // `max` passes over one that is no number.
+                let none = low.is_nan() || high.is_nan();
+                Some(if none { f64::NAN } else { low.max(high) })
+            }
             #[allow(clippy::cast_precision_loss)] // a count past 2^53 is told to some digits
             (Self::Count(a), Self::Count(b)) => Some(a.abs_diff(b) as f64),
             _ => None,
@@ -148,6 +183,7 @@ impl fmt::Display for Value {
         match self {
             Self::Number(x) => write!(f, "{x:.6}"),
             Self::Point([x, y, z]) => write!(f, "({x:.4}, {y:.4}, {z:.4})"),
+            Self::Box([a, b]) => write!(f, "{} to {}", Self::Point(*a), Self::Point(*b)),
             Self::Count(n) => write!(f, "{n}"),
         }
     }
@@ -194,6 +230,21 @@ pub enum Why {
     },
     /// The part is no assembly: it places nothing to have a notional solids centroid of.
     NoChildren,
+    /// The file states it of an item no such value is compared for: one that is no body of the
+    /// part, no face and no edge, or a volume of a face.
+    Item {
+        /// The item (entity id).
+        item: u64,
+    },
+    /// The file states it of an aspect of the part that names no item.
+    NoItem,
+    /// The caller gave no size of the item ([`Found::sizes`](super::Found::sizes)).
+    ItemUnmeasured {
+        /// The face or edge (entity id).
+        item: u64,
+    },
+    /// The caller gave no boxes of the bodies ([`Found::boxed`](super::Found::boxed)).
+    NoBoxes,
     /// The part's bodies of the kind the value is of (solids, or surface models) do not allow it.
     Bodies {
         /// What is wrong with them.
@@ -245,6 +296,10 @@ impl fmt::Display for Why {
             Self::Unplaced { occurrence } => write!(f, "#{occurrence} gives its part no place"),
             Self::Stretched { occurrence } => write!(f, "#{occurrence} stretches its part"),
             Self::NoChildren => f.write_str("the part is no assembly"),
+            Self::Item { item } => write!(f, "scx does not compare one of #{item}"),
+            Self::NoBoxes => f.write_str("the bodies' boxes were not given"),
+            Self::NoItem => f.write_str("the file does not say which items it is of"),
+            Self::ItemUnmeasured { item } => write!(f, "#{item} was not measured"),
             Self::Bodies { why, item } => {
                 let why = match why {
                     Unchecked::NotImported => "was not imported",
@@ -271,7 +326,8 @@ impl fmt::Display for Why {
 /// What a comparison of one value says.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Outcome {
-    /// The file states it, and what was built has it.
+    /// The file states it, and what was built has it, to within the limit it was compared by
+    /// ([`Answer::compared`]).
     Matches,
     /// The file states it, and what was built differs.
     Differs {
@@ -308,6 +364,20 @@ pub struct Answer {
     pub item: Option<u64>,
     /// What the comparison says.
     pub outcome: Outcome,
+    /// How far apart the file's value and what was built are, and how far they may be: a value
+    /// that [`Matches`](Outcome::Matches) was compared to within that and no closer. `None` for a
+    /// count, which has to be the same, and where nothing was compared.
+    pub compared: Option<Compared>,
+}
+
+/// How near two values were compared, in the value's own unit (mm³, mm² or mm).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Compared {
+    /// How far apart they are ([`Value::distance`]).
+    pub off: f64,
+    /// How far they may be ([`Limits`](super::Limits)); no number where the caller's limit is
+    /// none or below 0.
+    pub limit: f64,
 }
 
 impl fmt::Display for Answer {
@@ -317,12 +387,20 @@ impl fmt::Display for Answer {
             (On::Part(_), name) => write!(f, "part '{name}'")?,
             (On::Occurrence(_), "") => f.write_str("a placed part")?,
             (On::Occurrence(_), name) => write!(f, "placed part '{name}'")?,
+            (On::Aspect(id), "") => write!(f, "shape aspect #{id}")?,
+            (On::Aspect(id), name) => write!(f, "shape aspect #{id} '{name}'")?,
             (On::Other(Some(id)), _) => write!(f, "#{id}")?,
             (On::Other(None), _) => f.write_str("the file")?,
         }
         let (what, unit) = (self.kind.name(), self.kind.unit());
         match self.outcome {
-            Outcome::Matches => write!(f, ": its {what} is as the file states"),
+            Outcome::Matches => match self.compared {
+                None => write!(f, ": its {what} is as the file states"),
+                Some(Compared { off, limit }) => write!(
+                    f,
+                    ": its {what} is as the file states, compared to within {limit:.6}{unit} ({off:.6}{unit} off)"
+                ),
+            },
             Outcome::NotStated => write!(f, ": the file does not state its {what}"),
             Outcome::NotChecked { why } => {
                 write!(f, ": its {what}")?;
@@ -340,7 +418,7 @@ impl fmt::Display for Answer {
                     (Value::Number(s), Some(d)) if s != 0.0 => {
                         write!(f, " ({:.3}% off)", 100.0 * d / s.abs())
                     }
-                    (Value::Point(_), Some(d)) => write!(f, ", {d:.4} mm away"),
+                    (Value::Point(_) | Value::Box(_), Some(d)) => write!(f, ", {d:.4} mm away"),
                     _ => Ok(()),
                 }
             }

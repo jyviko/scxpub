@@ -21,21 +21,15 @@ use scx_num::vector3d::Vec3;
 use scx_p21::Exchange;
 use scx_p21::exchange::{Instance, Param};
 
-use super::outcome::{Kind, Value, Why};
+use super::outcome::{Compared, Kind, Value, Why};
 use super::sums::{Total, norm};
-use super::{Judged, Property, Sum, Totals, Unread, apart, is_occurrence, item_name, point};
+use super::{
+    Judged, Limits, Property, Sum, Totals, Unread, apart, is_occurrence, item_name, point,
+};
 use crate::products::ProductTree;
 
 /// The name every assembly validation property carries.
 pub(crate) const NAME: &str = "assembly validation property";
-
-/// How far a notional solids centroid may be from the file's, mm (the practice's section
-/// 4.13.3).
-pub(crate) const NOTIONAL: f64 = 1e-4;
-
-/// How much further, for each millimetre the centroid is from the origin: a file may write six
-/// digits of a coordinate, which is less than [`NOTIONAL`] a few metres out.
-const DIGITS: f64 = 1e-6;
 
 /// The coordinate, on each axis of what is placed, of its notional solid's centre.
 const CENTRE: f64 = 10.0;
@@ -340,7 +334,7 @@ impl<'a> Placed<'a> {
     }
 
     /// What the file states of definition `#definition` against what the reader placed in it.
-    pub(super) fn judged(&self, definition: u64, stated: Stated) -> Judged {
+    pub(super) fn judged(&self, definition: u64, stated: Stated, limits: &Limits) -> Judged {
         if !self.parts.contains_key(&definition) {
             return Judged::Skipped(Why::NotRead);
         }
@@ -349,16 +343,17 @@ impl<'a> Placed<'a> {
             Stated::Children(stated) => {
                 let found = assembly.map_or(0, |a| a.children);
                 if stated == found {
-                    Judged::Matches
+                    Judged::Matches(None)
                 } else {
                     Judged::Off {
                         stated: Value::Count(stated),
                         found: Value::Count(found),
+                        compared: None,
                     }
                 }
             }
             Stated::Notional(stated, unit) => match assembly.map(|a| &a.notional) {
-                Some(Ok(found)) => judged_notional(stated, unit, found),
+                Some(Ok(found)) => judged_notional(stated, unit, found, limits),
                 Some(Err(why)) => Judged::Skipped(*why),
                 None => Judged::Skipped(Why::NoChildren),
             },
@@ -523,31 +518,38 @@ impl Notional {
 /// A notional solids centroid against the children's. The practice gives the notional solid no
 /// unit: a file in inches may mean ten of them, or 10 mm, and the centroid is right when it is
 /// so for either. Where rounding could take it over the limit nothing is said of it.
-fn judged_notional(stated: [f64; 3], unit: f64, notional: &Notional) -> Judged {
-    let (mut uncertain, mut nearest) = (false, (f64::INFINITY, stated));
+fn judged_notional(stated: [f64; 3], unit: f64, notional: &Notional, limits: &Limits) -> Judged {
+    let (mut uncertain, mut nearest) = (false, None::<([f64; 3], Compared)>);
     for centre in [CENTRE, CENTRE * unit] {
         let (found, error) = notional.centroid(centre);
-        let distance = apart(stated, found);
-        let limit = NOTIONAL + DIGITS * norm(found);
-        // The limit goes by the centroid found, and may be off with it.
-        let error = error * (1.0 + 2.0 * DIGITS)
-            + 8.0 * f64::EPSILON * (norm(stated) + norm(found) + limit);
-        if ![distance, limit, error].iter().all(|x| x.is_finite()) {
+        let off = apart(stated, found);
+        let Some(limit) = limits.notional.of(norm(found)).filter(|_| off.is_finite()) else {
             return Judged::Skipped(Why::TooLarge);
+        };
+        let compared = Compared { off, limit };
+        // Nothing is within a limit that is none, or below 0, however uncertain.
+        if !limit.is_nan() {
+            // The limit goes by the centroid found, and may be off with it.
+            let error = error * (1.0 + 2.0 * limits.notional.of_size)
+                + 8.0 * f64::EPSILON * (norm(stated) + norm(found) + limit);
+            if ![limit, error].iter().all(|x| x.is_finite()) {
+                return Judged::Skipped(Why::TooLarge);
+            }
+            if off + error <= limit {
+                return Judged::Matches(Some(compared));
+            }
+            uncertain |= off - error <= limit;
         }
-        if distance + error <= limit {
-            return Judged::Matches;
-        }
-        uncertain |= distance - error <= limit;
-        if distance < nearest.0 {
-            nearest = (distance, found);
+        if nearest.is_none_or(|(_, nearest)| off < nearest.off) {
+            nearest = Some((found, compared));
         }
     }
-    if uncertain {
+    let Some((found, compared)) = nearest.filter(|_| !uncertain) else {
         return Judged::Skipped(Why::Uncertain);
-    }
+    };
     Judged::Off {
         stated: Value::Point(stated),
-        found: Value::Point(nearest.1),
+        found: Value::Point(found),
+        compared: Some(compared),
     }
 }

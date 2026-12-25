@@ -18,7 +18,7 @@ use scx_p21::{P21Error, Writer};
 
 use super::{GEOMETRIC, Property, SHEET_CENTROID, Validation, point, property, s};
 use crate::validation::sums::{Total, known, norm};
-use crate::validation::{ASSEMBLY, NOTIONAL, NOTIONAL_NAME};
+use crate::validation::{ASSEMBLY, Limits, NOTIONAL_NAME};
 use crate::write::{Omitted, Part};
 
 /// A child as it was written.
@@ -276,7 +276,7 @@ pub(crate) fn write(
                     of: c.shape,
                     description: &format!("centroid of instance {}", c.name),
                     name,
-                    item,
+                    items: &[item],
                     ctx: ids.ctx,
                 };
                 property(w, &p)?;
@@ -319,14 +319,14 @@ fn structure(
         of: definition,
         description: count,
         name: count,
-        item,
+        items: &[item],
         ctx,
     };
     property(w, &p)?;
     let mean = sum.map(|sum| sum.value / n);
     let error = norm(sum.map(|sum| (sum.error + f64::EPSILON * sum.value.abs()) / n));
     // An error that is no number is not within it.
-    if !known(error, NOTIONAL, 1.0) {
+    if !known(error, Limits::PRACTICE.notional.distance, 1.0) {
         return Ok(Some(if error.is_nan() { f64::INFINITY } else { error }));
     }
     let item = point(w, "centre point", mean)?;
@@ -335,7 +335,7 @@ fn structure(
         of: shape,
         description: NOTIONAL_NAME,
         name: NOTIONAL_NAME,
-        item,
+        items: &[item],
         ctx,
     };
     property(w, &p).map(|()| None)

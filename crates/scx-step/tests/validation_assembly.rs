@@ -25,7 +25,7 @@ use scx_testkit::bodies::Kind as Shape;
 mod validation_files;
 
 use validation_files::{
-    Opened, at, block, cube_with_a_flap, file, frame, gaps_inside, open, open_as, plate,
+    Opened, at, block, cells, cube_with_a_flap, file, frame, gaps_inside, open, open_as, plate,
     round_in_a_cube, run, sheet, stood_off,
 };
 
@@ -385,8 +385,8 @@ fn an_assembly_in_an_assembly_has_values_of_its_own() {
         report.answers.iter().all(|a| a.outcome == Outcome::Matches),
         "{report:?}"
     );
-    // Volume, area and centre of two parts, two values of two assemblies, four placed parts.
-    assert_eq!(report.answers.len(), 6 + 4 + 4);
+    // Volume, area, centre and box of two parts, two values of two assemblies, four placed parts.
+    assert_eq!(report.answers.len(), 8 + 4 + 4);
 }
 
 /// A file in which only what the reader makes of the placements is written by hand: an assembly
@@ -711,9 +711,13 @@ fn sheets_have_an_area_and_a_centre_of_their_own() {
             report.answers.iter().all(|a| a.outcome == Outcome::Matches),
             "{report:#?}"
         );
-        // Of the part: its sheet's two values and its cube's three. Of the root: two. Of the
-        // placed part: a centre of each kind.
-        let kinds = if with_cube { 2 + 3 + 2 + 2 } else { 2 + 2 + 1 };
+        // Of the part: its sheet's two values, its cube's three and its box. Of the root: two. Of
+        // the placed part: a centre of each kind.
+        let kinds = if with_cube {
+            2 + 3 + 1 + 2 + 2
+        } else {
+            2 + 1 + 2 + 1
+        };
         assert_eq!(report.answers.len(), kinds);
     }
 }
@@ -789,34 +793,13 @@ fn measure(ex: &Exchange, name: &str) -> Option<f64> {
 ///   9, with their centre at x = (4 * 2 * 2 + 3) / 9 = 19 / 9.
 #[test]
 fn a_face_written_twice_counts_twice() {
-    use scx_boolean::{Faces, Membership, Rule, merge};
-    let one = Length::from_mm;
-    let (a, b) = (
-        block([1.0; 3]),
-        run(|cx| scx_make::block(&at([1.0, 0.0, 0.0]), [one(2.0), one(1.0), one(1.0)], cx))
-            .unwrap()
-            .body,
-    );
     let cases = [
         ([true, true], [Some(16.0), None], 0.0),
         ([false, false], [None, Some(16.0)], 23.0 / 16.0),
         ([true, false], [Some(6.0), Some(9.0)], 19.0 / 9.0),
     ];
     for (solid, [solids, sheets], x) in cases {
-        let body = run(|cx| {
-            let every = |_: Membership, _: Membership| true;
-            let rule = Rule {
-                solid: &|m: Membership| {
-                    (m == Membership::A && solid[0]) || (m == Membership::B && solid[1])
-                },
-                faces: Faces::Where(&every),
-            };
-            merge(&[&a, &b], cx)
-                .unwrap()
-                .select(&rule, cx)
-                .unwrap()
-                .body
-        });
+        let body = cells(solid);
         assert_eq!(body.faces().len(), 11);
         let parts = [Part {
             name: "cells",
@@ -1222,9 +1205,9 @@ fn an_assembly_of_every_kind_of_child_comes_back() {
         report.answers.iter().all(|a| a.outcome == Outcome::Matches),
         "{report:#?}"
     );
-    // Of the parts 3 and 5, of the three assemblies 2 each. Of what is placed a centre of each
+    // Of the parts 3 and 5 and a box each, of the three assemblies 2 each. Of what is placed a centre of each
     // kind it has: in the sub 1 and 2 and none, in the mid 2 and 2, in the root 2, 2, 1 and none.
-    assert_eq!(report.answers.len(), 3 + 5 + 3 * 2 + 3 + 4 + 5);
+    assert_eq!(report.answers.len(), 4 + 6 + 3 * 2 + 3 + 4 + 5);
 }
 
 /// A file written before the two areas were told apart has them together under the solids' name,
@@ -1423,7 +1406,8 @@ fn a_centre_rounding_may_take_past_the_accuracy_is_left_out() {
             at_fault.iter().all(|&id| names(id) == "pair"),
             "{at_fault:?}"
         );
-        assert_eq!(report.answers.len(), 3 + 4 + 2 + usize::from(!left_out));
+        // Of the cube three and its box, of the two assemblies two each, and the placed centres.
+        assert_eq!(report.answers.len(), 4 + 4 + 2 + usize::from(!left_out));
     }
 }
 
