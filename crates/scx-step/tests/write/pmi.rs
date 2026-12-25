@@ -3729,8 +3729,26 @@ fn a_part_written_with_a_standard_names_no_external_file() {
         let given = |to: u64| format!("APPLIED_DOCUMENT_REFERENCE(#{document},'',(#{to}))");
         let to_part = file.text.replace(&given(rid(&context)), &given(definition));
         assert_ne!(to_part, file.text);
-        for text in [&file.text, &to_part] {
-            let (_, imp) = read_back(text);
+        // Given to the part itself, a standard is not read: the import says its document is unused.
+        for (text, unread) in [(&file.text, None), (&to_part, Some(document))] {
+            let ex = parse(text).unwrap().exchange;
+            let imp = run(|cx| import(&ex, &ReadOptions::default(), cx)).unwrap();
+            let unused = |w: &&ImportWarning| matches!(w, ImportWarning::Unused { .. });
+            let said: Vec<_> = imp.read.report.warnings.iter().filter(unused).collect();
+            match (said.as_slice(), unread) {
+                ([], None) => {}
+                (
+                    [
+                        ImportWarning::Unused {
+                            what,
+                            count: 1,
+                            first,
+                        },
+                    ],
+                    Some(document),
+                ) if *what == "documents" && *first == document => {}
+                _ => panic!("{standard:?}: {said:?}"),
+            }
             assert_eq!(imp.built.len(), 1);
             let tree = &imp.read.products;
             assert_eq!(tree.parts.len(), 1, "{standard:?}");
