@@ -427,14 +427,7 @@ fn a_knob_grown_onto_a_pad_in_the_same_move_is_refused() {
         &block([40., 9., 0.], [8., 7., 36.]),
         BooleanOp::Union,
     );
-    let under = b
-        .faces()
-        .find(|f| {
-            let on = f.bounding_box().unwrap();
-            (on.z_min() - 38.).abs() < 1e-6 && (on.z_max() - 38.).abs() < 1e-6
-        })
-        .unwrap()
-        .id();
+    let under = level(&b, 38.);
     let top = level(&b, 60.);
     let down = |f: FaceId, z: f64| {
         let at = Frame::new(Point3::new(0., 0., z), Vec3::Z, Vec3::X).unwrap();
