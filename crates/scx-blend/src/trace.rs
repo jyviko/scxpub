@@ -2045,8 +2045,10 @@ fn trace_links(
                 continue;
             }
         };
-        // the swap onto a neighbour was picked at stations: its run says whether it holds
-        let (first, r) = if neighbours && n > 1 && past.is_empty() && !ran_on {
+        // the swap onto a neighbour was picked at stations: its run says whether it holds (a
+        // held chamfer's is led there from its own face, as in [`started`])
+        let ball = !ask.size.held_law(ask.section);
+        let (first, r) = if neighbours && n > 1 && past.is_empty() && !ran_on && ball {
             let own =
                 own_stretch_start(&ask, &r, tv, budget).map_err(|e| first_waiting(&waiting, e))?;
             own.map_or((first, r), |(t, own)| (Some(t), own))
@@ -3472,18 +3474,20 @@ fn started<'r, R: Reach, S: Fn(Option<f64>) -> Option<&'r Run>>(
     // row PF7374 (PF5771, PF5828): the swap onto a neighbour (row BL16u) is for a ball that
     // touches the face nowhere along the link, asked only in a trace on the body's faces of a
     // chain's link: a chain the plan found off its face from the start and traces past it (row
-    // BL63c, `traced_past`) keeps the swap
-    let own_first = n > 1 && ask.neighbours && ask.past.is_empty();
+    // BL63c, `traced_past`) keeps the swap. So does a chamfer held from the edge (row PF1992,
+    // [`Size::held_law`]): it has no ball, and its run is led from the edge over its own face
+    // onto the neighbour ([`neighbour::on_neighbour`], row PF5695 A), reading the stations whose
+    // feet stay on the own face too (`chain_beside_a_window`'s round link, started on its own
+    // faces mid-edge, left the chain's groove link running out)
+    let on_own = n > 1 && ask.past.is_empty() && !ask.size.held_law(ask.section);
+    let own_first = on_own && ask.neighbours;
     let middle = ask.run_with::<R>(None, false, [None; 2], ask.neighbours && !own_first, budget);
     let middle = match middle {
         // a middle with no ball on the link's own two faces says no more than one off them, in
         // the plain trace too, which else refuses the plan whole. perf: up to 14 stations tried
         // before that refusal
         Err(outside @ (TraceError::StartsOutside { .. } | TraceError::Station { .. }))
-            if own_first
-                || (n > 1
-                    && ask.past.is_empty()
-                    && matches!(outside, TraceError::Station { .. })) =>
+            if own_first || (on_own && matches!(outside, TraceError::Station { .. })) =>
         {
             // a station refused further along says nothing of where the link starts: from a
             // middle that is a start the refusal stands, with no other start and no swap.

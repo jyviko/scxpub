@@ -150911,6 +150911,7 @@ touches the edge's own two faces only near one end, and scx, which looked at the
   link that trace had moved to their shared section, it was not moved with it (`Rib`, #23831's chamfers over the fold).
   Only a middle that is no start lets the search begin: where a station is refused, the middle's own is solved again by the whole run's route (`middle_starts`), and
   where it stands on both faces the refusal came later in the march and is the answer, with no other start and no swap.
+  A chamfer held from the edge (PF1992, `Size::held_law`) has no ball and is left out of all of this, here and in `own_stretch_start`: its run is led from its own face onto the neighbour.
 - **What the stations do not prove** (`own_stretch_start`). A ball off at every station may touch between two. The run on the neighbour says more:
   its rail is read from the middle to its first exit each way (proved under Prove), and nothing past one. Where it leaves at neither end the swap stands; where it leaves back
   over the seam at one end, the link starts in that stretch on its own faces, marched a second time; where it leaves at both, the run stands and the plan reads the two crossings. Cut 15 at 1.52 under
