@@ -3611,7 +3611,7 @@ fn touch(
         closed,
         ends,
         ledges,
-        unread,
+        mut unread,
         spine,
         spine_curve,
         over,
@@ -3842,14 +3842,28 @@ fn touch(
                 } else {
                     du
                 };
-                let past_end = || {
-                    let v = body.edge(e).and_then(|x| x.ends().get(i).copied());
-                    v.is_some_and(|v| crate::side_trim::clear(body, e, v))
+                let v = body.edge(e).and_then(|x| x.ends().get(i).copied());
+                let past_end = || v.is_some_and(|v| crate::side_trim::clear(body, e, v));
+                // (a flat net's plane is turned to the strip whatever the end is, so it is turned back where a
+                // flat face would not be: a narrowing window's jamb leaves such a round refused on
+                // either, row PF9251)
+                let net = ledge.is_some()
+                    && !matches!(
+                        body.face(*g).map(scx_brep::Face::surface),
+                        Some(Surface::Plane(_))
+                    )
+                    && v.is_some_and(|v| !crate::side_trim::runs_on(body, e, v));
+                let out = if net {
+                    v.and_then(|v| outward_at(body, *g, (v, at)))
+                } else {
+                    crate::cliff::outward_at(body, *g, at)
                 };
-                if ledge.is_none()
-                    && (foot || past_end())
-                    && crate::cliff::outward_at(body, *g, at).is_some_and(|n| n.dot(into) > 0.0)
-                {
+                let beside = (ledge.is_none() || net) && (foot || past_end()) != net;
+                // (a net whose side is not read is not taken for either)
+                if beside && net && out.is_none() {
+                    unread = Some(*g);
+                }
+                if beside && out.is_some_and(|n| n.dot(into) > 0.0) {
                     cut.front = !cut.front;
                 }
                 cuts.push((cut, (at - ends3[0]).dot(du)));

@@ -1141,6 +1141,73 @@ fn a_blend_is_its_section_between_its_ends_past_where_they_meet() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
+/// Row `PF9160`: a flat NURBS side turned out by little more than 10 degrees is carried on into the part as far as
+/// the blend is deep, over five sizes along the edge. On an edge of 60 a chamfer of 3.093 took 258.6438
+/// for 258.2998.
+#[test]
+fn a_net_beside_a_long_edge_is_carried_on_to_the_contact_line() {
+    let mut wrong = Vec::new();
+    for turns in [[10.8, 60.0], [60.0, 10.1]] {
+        let k = leans(turns[0]) + leans(turns[1]);
+        let nets = scx_bodyq::nurbs_twin(&turned_ends(60.0, turns), &[])
+            .unwrap()
+            .body;
+        let edge = edge_at(&nets, [0.0, 30.0, 40.0]);
+        for (round, d) in [(false, 2.0), (false, 3.093), (true, 3.0)] {
+            wrong.extend(missed(
+                &format!("turns {turns:?}"),
+                (&nets, edge),
+                (round, d, Proofs::Sample),
+                (takes_between(round, d, 60.0, k), 60.0 / k),
+            ));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// Row `PF9251`: a side that turns out past the edge's end as an arc covers none of the edge either, so a
+/// chamfer as wide as the top, 10, and wider is its whole section there, as one of 9.9 is.
+#[test]
+fn a_side_turned_out_as_an_arc_ends_a_wide_chamfer_whole() {
+    for leave in [0.0_f64, 5.0] {
+        let a = leave.to_radians();
+        let c = [-30.0 * fmath::cos(a), 10.0 - 30.0 * fmath::sin(a)];
+        let far = [
+            c[0] + 30.0 * fmath::cos(a + 0.2),
+            c[1] + 30.0 * fmath::sin(a + 0.2),
+        ];
+        let line = crate::sc::line;
+        let planes = extrude_xy(
+            vec![
+                line([0.0, 0.0], [10.0, 0.0]),
+                line([10.0, 0.0], [10.0, far[1]]),
+                line([10.0, far[1]], far),
+                crate::sc::arc(c, 30.0, a + 0.2, -0.2),
+                line([0.0, 10.0], [0.0, 0.0]),
+            ],
+            Vec::new(),
+            0.0,
+            20.0,
+        );
+        let nets = scx_bodyq::nurbs_twin(&planes, &[]).unwrap().body;
+        for (on, body) in [("planes", &planes), ("nets", &nets)] {
+            let edge = edge_at(body, [0.0, 5.0, 20.0]);
+            for d in [9.9, 9.999_999, 10.0, 11.0, 12.0] {
+                for proofs in [Proofs::Sample, Proofs::Prove] {
+                    let what = format!("{on}, leaving by {leave}, {d}, {proofs:?}");
+                    let out = chamfer_under(body, edge, Chamfer::Equal(mm(d)), proofs)
+                        .unwrap_or_else(|x| panic!("{what}: {x:?}"));
+                    sound(&what, &out);
+                    let over = (d - 10.0_f64).max(0.0);
+                    let want = 5.0 * (d * d - over * over);
+                    let took = vol(body) - vol(&out);
+                    assert!((took - want).abs() < 1e-6, "{what}: {took} for {want}");
+                }
+            }
+        }
+    }
+}
+
 /// Row `PF9124`: on a part 10 wide whose side turns out by `x = -t (y - 10)`, the ends meet at `10 t`. The figures
 /// of the row and of t2's 1299D: a round of 5, 9.9 and 10 at 30 degrees, a chamfer of 6 where the ends meet at 1.9
 /// and at 10.8 degrees.

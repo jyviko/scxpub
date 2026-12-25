@@ -17,7 +17,9 @@
 
 use scx_brep::op::Cx;
 use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, VertexId};
+use scx_curve::Curve;
 use scx_num::budget::Budget;
+use scx_num::fmath;
 use scx_num::vector3d::{Point3, Vec3};
 
 use crate::carry_on::concave_edge;
@@ -42,7 +44,7 @@ enum Foot {
     Over(EdgeId),
     /// It covers no station of the edge: it leaves square to it or past its end.
     Clear,
-    /// It is no line, or the walls after its first turn run back over the edge.
+    /// It is no line and is not shown to turn out from the edge ([`stays_out`]), or the walls after its first turn run back over the edge.
     Unread,
 }
 
@@ -77,8 +79,18 @@ fn foot_past(
             }
             continue;
         }
-        // (a foot that is no line can curve back over the edge, and the face narrow there, wall or none)
+        // (a foot that is no line can curve back over the edge, and the face narrow there, wall or none:
+        // only one shown to keep outside both is read on)
         if k == 1 {
+            // (the face lies to the left of its loop, which comes to `v` along the pick or leaves it so)
+            let way = if on { -back } else { back };
+            let away = scx_bodyq::outward_plane(body, side)
+                .ok()
+                .and_then(|p| p.outward.cross(way).normalized())
+                .is_some_and(|into| stays_out(body, e, from, [back, into.as_vec()], zone));
+            if away {
+                continue;
+            }
             return Some(Foot::Unread);
         }
         // no wall stands on the face over a convex edge, and none is read on past one
@@ -92,6 +104,42 @@ fn foot_past(
     Some(Foot::Clear)
 }
 
+/// Whether no point of the edge `e` lies further than `zone` from `from` along either of the unit directions
+/// `ways`: an arc by its ends and where it turns, a NURBS curve by its poles, which hold it. `false` for any
+/// other curve.
+fn stays_out(body: &Brep, e: EdgeId, from: Point3, ways: [Vec3; 2], zone: f64) -> bool {
+    let Some(EdgeShape::Curve { curve, interval }) = body.edge(e).map(scx_brep::Edge::shape) else {
+        return false;
+    };
+    let near = |p: Point3| ways.iter().all(|w| (p - from).dot(*w) <= zone);
+    match curve {
+        Curve::Circle(c) => {
+            let (x, y) = (Vec3::from(c.frame().x()), Vec3::from(c.frame().y()));
+            // (whichever way round the circle is run, a turn lies at the angle or at its opposite)
+            let furthest = |w: &Vec3| {
+                let t = fmath::atan2(w.dot(y), w.dot(x));
+                [t, -t]
+            };
+            let turns = ways.iter().flat_map(furthest).filter_map(|t| {
+                let tau = core::f64::consts::TAU;
+                let t = t + tau * ((interval.min() - t) / tau).ceil();
+                (t < interval.max()).then_some(t)
+            });
+            [interval.min(), interval.max()]
+                .into_iter()
+                .chain(turns)
+                .all(|t| near(curve.point(t)))
+        }
+        Curve::Nurbs(n) => {
+            n.weights().is_none_or(|w| w.iter().all(|w| *w > 0.0))
+                && n.points()
+                    .iter()
+                    .all(|p| near(Point3::new(p[0], p[1], p[2])))
+        }
+        _ => false,
+    }
+}
+
 /// Whether the edge `e` is proved convex at its end `v`.
 pub(crate) fn convex(body: &Brep, e: EdgeId, v: VertexId) -> bool {
     matches!(
@@ -101,7 +149,7 @@ pub(crate) fn convex(body: &Brep, e: EdgeId, v: VertexId) -> bool {
 }
 
 /// Whether no wall beside the straight picked edge covers a station of it from its end `v`: the walls'
-/// feet there leave square to the edge or past its end. Such an end is the end of the whole section
+/// feet there leave square to the edge or past its end, in a line or a curve that keeps out. Such an end is the end of the whole section
 /// (row `PF8833`), at every size: the wall past it is carried on over nothing. `false` too where a foot is
 /// not read.
 pub(crate) fn clear(body: &Brep, pick: EdgeId, v: VertexId) -> bool {

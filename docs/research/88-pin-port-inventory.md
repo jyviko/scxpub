@@ -165911,6 +165911,13 @@ line left on the top.
   degrees: 1.91 and 2.00), `EdgeTooShort` or `Empty` at the meeting itself. A part the trim does not take (nets with a
   pocket or a notch under the top where the planes meet) goes on to the routes that built it before. A conic is still
   refused there, by name: the crease trim takes none.
+- **Beside an arc** (PF9251): a side that turns out as a circle or a NURBS curve covers none of the edge either, where its
+  ends and turns, or its poles, lie past the edge's end and outside the face. A chamfer of 10 and wider on a top 10
+  wide is its whole section there; it was refused (`AtSmooth`).
+- **Nets, long edges** (PF9160, `round_into_wall::carried_under`): the box in which a leaning wall is carried on into the
+  part reached four sizes past its foot. At 10.8 degrees the wall stands 5.2 sizes on where the blend is a size deep,
+  so a sliver past its plane stayed uncut (edge 60, chamfer 3.093: 258.644 for 258.300). The box now holds the
+  wall down to that depth, or as far on as the edge is long.
 - **Told** (`turned_wall.rs`, `WarningKind::BlendLostContact`): the edge, the face the blend no longer reaches and the size up to
   which it does (to a few resolutions where the line is lost below the face). The two planes meet along a line; the contact is lost to them where the section takes a point of that
   line inside the material. The line is met with every face and the stretches between are read by a point each, midway

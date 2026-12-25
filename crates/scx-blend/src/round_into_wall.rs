@@ -1230,6 +1230,33 @@ fn crossing([p, q]: [Point2; 2], [a, b]: [Point2; 2]) -> Option<Point2> {
     (s > 0.0 && s < 1.0 && t > 0.0 && t < 1.0).then(|| p + u * s)
 }
 
+/// The line in which a wall `w` turned out past the end of the edge `q`, its foot `g` across that end, stands
+/// `deep` under the face of outward normal `up` when carried on into the part; no farther along `q` than that is
+/// long. At a small angle with the face it is many sizes on from the foot (row PF9160). `None` for a wall that
+/// starts at neither end of `q`, or is not carried on under it.
+fn carried_under(body: &Brep, q: EdgeId, (g, w): Foot, up: Vec3, deep: f64) -> Option<[Point3; 2]> {
+    let (mine, other) = (ends(body, q)?, ends(body, g)?);
+    let v = mine.into_iter().find(|v| other.contains(v))?;
+    let back = leaving(body, q, v)?;
+    let out = scx_bodyq::outward_plane(body, w).ok()?.outward;
+    // the way across the foot in the face, and how far the wall goes along it for each unit down
+    let flat = out - up * out.dot(up);
+    let slope = out.dot(up) / flat.dot(flat);
+    let on = flat * (slope * deep);
+    if on.dot(back).is_nan() || on.dot(back) <= 0.0 {
+        return None;
+    }
+    let [a, b] = mine.map(|v| body.vertex(v).map(|x| x.point()));
+    let long = (b? - a?).length();
+    let on = if on.length() > long {
+        on * (long / on.length())
+    } else {
+        on
+    };
+    let [a, z] = other.map(|v| body.vertex(v).map(|x| x.point() + on));
+    Some([a?, z?])
+}
+
 /// The rectangle around `pieces` in their plane (an arc within its circle's box), grown by
 /// `grow`, corner to corner (the pin's `box_around`).
 fn box_around(pieces: &[Segment], grow: f64) -> Option<[Point2; 4]> {
@@ -1963,7 +1990,16 @@ fn plan(
                 if let ([_], Some(beside), None) = (on_face.as_slice(), here.next(), here.next()) {
                     walls.until = covered_until(body, &run, walls.convex, beside);
                 }
-                let Some(rect_corners) = box_around(&outline, GROW * size) else {
+                let mut spanned = outline.clone();
+                for &q in &on_face {
+                    let under = run
+                        .iter()
+                        .filter_map(|&at| carried_under(body, q, at, up, size));
+                    spanned.extend(
+                        under.map(|[a, z]| Segment::line(seen(&frame, a), seen(&frame, z))),
+                    );
+                }
+                let Some(rect_corners) = box_around(&spanned, GROW * size) else {
                     continue;
                 };
                 let [c0, _, c2, _] = rect_corners;
