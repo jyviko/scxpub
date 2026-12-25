@@ -717,7 +717,7 @@
 //! cell with no point of its face dropped: an ask is left out where every pair of cells is
 //! proved further apart than the reach, or has one inside a shared vertex's ball. The ball's
 //! radius is the allowance less the vertex's gap, so a common point in it is within the allowance
-//! of the edges that end there: no crossing.
+//! of an edge that ends there, on one face or the other: no crossing.
 //!
 //! **Budget** (74 R6): each pair in order gets an equal share of what is left; each piece
 //! scored costs one unit and the foot and edge searches inside it charge their own.
@@ -3674,8 +3674,8 @@ fn pair<'n, 'b: 'n>(
         let mut ranges = BTreeMap::new();
         let mut sides = [a.cell_sides(), b.cell_sides()];
         // Chosen from the topology and the two normals before anything is asked. A common point
-        // of the faces within `allowed - gap` of a shared vertex is within the allowance of both
-        // faces' edges that end there, so no crossing.
+        // of the faces within `allowed - gap` of a shared vertex is within the allowance of an
+        // edge's end there, on one face or the other, so no crossing.
         let runs_on = !check_contact && !refused_at_once && pads == [0.0; 2] && {
             let span = span_of_box(box_a).min(span_of_box(box_b));
             at_corners

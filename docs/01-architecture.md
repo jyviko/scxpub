@@ -403,7 +403,8 @@ what was reviewed:
   is renamed, inherited from the workspace or for one platform only.
 - **`[external-locked]`** names every outside crate, at its version in `Cargo.lock`, that the
   libraries' normal and build dependencies pull in, direct or indirect. An update of one is an edit
-  of this list, so it is reviewed too. The check refuses a lock file it cannot read in full.
+  of this list, so it is reviewed too. The check refuses a lock
+  file whose dependency graph it cannot read unambiguously.
 - **A library that names no outside crate reaches none.** It may not depend on a library that
   brings one. So `scx-step` stays free of what a format crate beside it uses.
 - **Nothing is listed ahead of its first use.** A line that nothing uses is an error. `[base]` crates
