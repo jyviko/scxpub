@@ -7972,7 +7972,8 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - Truth: the tube and the ball less what they share, 64.687743835 at 5 degrees and 63.976388282 at 10, in either order.
 - solidcore (pin d917cbe37f, all fixes on, run at 1, 1.5, 2, 3, 5 and 10 degrees): tube first it is right at 5 and 10. Ball first it is refused there (`Status(1001)`). At 3 it gives the right volume in both orders, but the body fails its own check. At 1, 1.5 and 2 it is refused in both orders (`Status(1001)` or `UnionLostMaterial`). With the ball's poles along the tube both orders build at 3, 5 and 10, and pass.
 - scx (row PF8326): the closed form at 1.5, 2, 3, 5 and 10 degrees, in both orders, with the ball's poles at the touches, along the tube and clear of both. At 5 degrees and less the Full check leaves some of these bodies undecided at a touch.
-- Row: none (scx right). Evidence: crates/scx-make/tests/tube_ball.rs.
+- The same tube made as a sweep, the circle tilted at the line's start (same pin, fixes on): tube first it is right to 1e-7 at 0.5 and 1 degree, and at 5 and 10 it gives the right volume but the body fails its own check. Ball first it is refused at 0.5, 1, 2 and 10, and at 5 it builds a body 6.4 % too large that fails its check. At 0.001, 0.01, 0.1 and 2 it is refused in both orders. scx (row PF8675): the closed form from 0.3 to 10 degrees in both orders; refused from 0.003 to 0.2 (PF8719).
+- Row: none (scx right). Evidence: crates/scx-make/tests/tube_ball.rs, tilted_sweep_ball.rs.
 
 ### `pin-short-rational-leg-kink-rounded-away`
 

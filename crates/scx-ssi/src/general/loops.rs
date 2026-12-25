@@ -3459,10 +3459,19 @@ impl<'s> System<4> for IsoTouch<'_, 's> {
     /// solve meets the floor at its first undecided box instead of walking the stretch box
     /// by box (PF1535). `lambda` is decided by the zero and Krawczyk tests as the box
     /// shrinks about it.
+    ///
+    /// The partials are the surfaces' own, not the columns, whose terms in `lambda` say
+    /// nothing of the points' box (PF8675). Near a ball's pole the normal goes to nothing and
+    /// `lambda` runs to the gap over it, `5e4` against a radius of 1: read by the columns, the
+    /// solve halved `v` alone, for ever, its box `1.5e-5` long in the line's own direction.
+    // perf: the other surface's first partials once more per halving.
     fn halve(&self, x: &[Ivl; 4], e: &Enclosed<4>) -> Option<[[Ivl; 4]; 2]> {
-        solve::halve_by(x, |i, side| {
-            let rows = e.columns.get(i)?.get(..3)?;
-            (i < 3).then(|| solve::reach(side, rows))
+        let o = self.iso.other.jet1(x[1], x[2])?;
+        solve::halve_by(x, |i, side| match i {
+            0 => Some(solve::reach(side, e.columns.first()?.get(..3)?)),
+            1 => Some(solve::reach(side, &[o.su.x, o.su.y, o.su.z])),
+            2 => Some(solve::reach(side, &[o.sv.x, o.sv.y, o.sv.z])),
+            _ => None,
         })
     }
 }
@@ -3807,6 +3816,44 @@ mod tests {
         assert_eq!(got, touch);
         let r = got.unwrap().at;
         assert!(r.root[0].lo <= 0.5 && 0.5 <= r.root[0].hi, "{r:?}");
+    }
+
+    #[test]
+    fn a_touch_beside_a_balls_pole_is_halved_where_its_box_is_longest() {
+        // PF8675: a swept tube's rim, 3e-6 off the ball about its end, beside the ball's pole.
+        // The ball's normal is nearly nothing there, so `lambda` runs to 5e4, and the columns it
+        // is in made `v`, 1e-8 long in space, look the longest side: the solve halved it for
+        // ever, the line's 5e-6 left as it was. The box is halved across the line.
+        use scx_num::frame::{Frame, Sense};
+        use scx_surface::Sphere;
+        let ball = Sphere::new(Frame::WORLD, Length::from_mm(1.0), Sense::Forward).unwrap();
+        let (line, ball) = (flat(-1.0 - 3e-6), Surface::Sphere(ball));
+        let whole = Extent2d::from_bounds(0.0, 0.0, 1.0, 1.0).unwrap();
+        // one quarter arc each way, from the pole: a patch reads its arcs at its middle
+        let piece = Extent2d::from_bounds(0.0, 0.0, 0.25, 0.5).unwrap();
+        let iso = Iso::new(
+            Patch::new(&line, &whole).unwrap(),
+            true,
+            0.5,
+            Patch::new(&ball, &piece).unwrap(),
+        );
+        let sys = IsoTouch {
+            iso: &iso,
+            near: [Expansions::new(iso.curve), Expansions::new(iso.other)],
+        };
+        let about = |m: f64, w: f64| Ivl::new(m - 0.5 * w, m + 0.5 * w);
+        let x = [
+            about(0.5, 2.6e-6),
+            about(0.2, 3.8e-4),
+            about(6.0e-6, 4.5e-9),
+            Ivl::new(-5e4, 5e4),
+        ];
+        let [lo, hi] = sys.halve(&x, &sys.over(&x).unwrap()).unwrap();
+        assert_eq!((lo[0].hi, hi[0].lo), (x[0].mid(), x[0].mid()));
+        assert_eq!(
+            (lo[1..].to_vec(), hi[1..].to_vec()),
+            (x[1..].to_vec(), x[1..].to_vec())
+        );
     }
 
     #[test]

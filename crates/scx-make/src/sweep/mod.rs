@@ -2605,6 +2605,22 @@ fn from_start(
     // parallel along one straight line from its start is on the plain walls, the pin's
     // linear sweep (PF4240).
     let oblique = plain && smooth && !on_start && !linear_translate;
+    // Along one straight line it is only moved: the pin's linear sweep of the profile's own form
+    // (`walls_along`, a line piece), so each wall is the exact oblique prism on the plain walls
+    // (PF8675). The procedural walls' net is a fit within the resolution: a tube's rim there
+    // is up to 3e-6 off the ball about its end, on which it lies, and their section is refused. Where it starts beside the path the line is moved with it: every point goes the
+    // same way.
+    if oblique
+        && profile.pinches().is_empty()
+        && let Some([from, to]) = walls::straight(path, *doc)
+    {
+        let from_here = Piece::Line {
+            from: plane.origin(),
+            to: plane.origin() + (to - from),
+        };
+        let line = Path::new(&[from_here], doc.resolution())?;
+        return ends::plain(profile, joins, plane, &line, cx);
+    }
     // Rails, or a helix piece, along a smooth open path: the skin through the stations
     // (module `skin`, the pin's `sweep_controlled`), decided up front.
     let skinned =
