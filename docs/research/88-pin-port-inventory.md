@@ -162747,3 +162747,34 @@ the corner step refused it (`blend_corner_solve`, `blend_finish`, `blend_too_lar
   `spindles_join_with_a_seam_a_hair_beside_a_touch`, `a_spindle_wider_by_a_hair_keeps_no_slit_across_its_neck`; scx-brep `a_cut_in_a_cap_round_a_pole_parts_the_hole_that_closes`,
   and three wedge tests that now ask which run closes, their holes parted.
 - Sampled: none new. Retries: none.
+## PF8450 as built (2026-12-25): a chamfer whose rail touches a pocket's rim
+
+The row's case, a round pocket (radius 0.36, 0.2 deep) wrapped on a rod of radius 30, its floor chamfered by the whole depth, was cut or refused by where its outline's arcs met. The chamfer
+held 0.2 at one station, so its rail only touched the rim at two points. Since PF1992 it holds 0.2 at every station: the wall, 0.2 high all round, goes, and nothing touches. The band is built at all 15 drawings tried
+(0 to 2 rad, both modes), 4 faces, 0.0444159 mm3 for 0.0444162 by an integral outside the kernel. The 0.04457 that scx had before and solidcore has is wrong (`equal-chamfer-distance-held-at-one-station`).
+
+A touch is still there where the wall is not level: a round pocket with a flat floor in a rod, its floor chamfered by the height of its lowest wall (`scx-plastic`, `probe3_band_cut_by_chamfered_slot.rs`). Three causes, each
+kept because a part fails without it:
+
+- **A touch read as a run** (`scx_blend::insert`, `touch_edges_across`). Within the reach of a touch the two curves lie together over a stretch, and `Curve::meetings`
+  may give it as an `Overlap`, or as several between the curves' breaks. Those were passed over, so the wall had no corner there, and a band cut by the body was refused (`Nurbs`).
+  `touch_stretches` joins the pieces, and `touch_across` places the touch where the rail turns along the face across the rim, as for a point. It is a touch only
+  where the rail comes in all the way to one turn and goes out all the way after, at four places on either side; a rail that does run along the rim is left as it was.
+- **Two pieces that are one edge** (`one_to_an_end`). Where the pocket's seam meets the rim just beside the touch, the strip of wall between the two is narrower than the resolution. A
+  corner there makes a piece of rail and a piece of rim with the same ends and no room between, which the check finds wrong. No
+  corner is made there. That is read at seven places, and a strip may bow out between two of them, so the vertex the strip ends at owes `RailMeetings` (`owe_unsplit`), as the edge's
+  nearest vertex does where an unproved stretch is not placed as a touch. So does the end a stretch runs into, which gets no corner either, where its overlap is not proved or it was joined from more
+  than one meeting (`ran_on_samples`). A proof that the two stay together all along is to follow (`PF8699`). Where a strip's rim crosses its rail and comes back, by 2e-4 or 0.02 mm, the check does
+  not pass the body, with the debt or without, but it leaves the crossing undecided (`LoopsCross`, `PF8700`).
+- **A face a little past its net** (`scx_surface::read`, `past_the_edge`). A slanted profile wrapped on a rod (PT38b, refused there as open) has helicoid walls, and a section's uv on one runs a hair past the wall's
+  net, which was then not read at all. The box is cut back to the net and the strip, its width times the
+  definition's greatest speed over it, goes into the gap, as at a period's seam: the distance to the net cut at its edge, which is not carried on past its knots. Past the zone it is refused as before. The profile builds,
+  raised and sunk, to its closed form.
+
+- **Sampled:** a touch read as a stretch owes `RailMeetings`, under Prove too. One corpus call, a round on a branch tube under a flange, is recorded as sampled for it: it was built before with the touch
+  passed over and nothing said. Its volume is the pin's.
+- **Retries:** none.
+- **Slow-downs:** a rail and rim that share a stretch are asked for up to 16 more points each. Not timed.
+- **Open:** of 48 flat-floored drawings (rods of radius 10, 22 and 30, eight seam angles, both modes) 18 bands build, 9 before; the other 30 are still refused, `LoopSense` or `Nurbs`. At radius 22, pocket 0.5, floor at 21.6, seam at
+  0.0492 rad, Sample, the chamfered body itself has one finding, as before.
+

@@ -7762,8 +7762,11 @@ fn traced_as<'s>(
     Ok(read)
 }
 
-/// A side's gap from its face's surface at the same uv, where the face was read through a
-/// net standing for it (row PF2656, [`FaceFace::nets`]).
+/// A side's gap from its face's surface, where the face was read through a net standing for it
+/// (row PF2656, [`FaceFace::nets`]): at the same uv where the net has that uv. Where the face's box
+/// runs a little past the net's knots (row PF8450), the net is not carried on past them: it is the
+/// distance from the face's point to the net cut at its edge, one coordinate moved back to the knots
+/// and then the other, with the net's own bound there. A trace on the net stays inside its knots.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct NetGap {
     /// The gap, in mm: the net's stated bound (0 for a surface read as itself).
