@@ -163426,3 +163426,25 @@ base across the next side's edge, 0.5 from the corner, which is 2.8 degrees wide
   `blends.rs`, `pf8869`: `feet_that_turn_back_along_an_ellipse_show_no_overlap` (two parallel cuts of a unit cylinder, 6 apart),
   `an_arc_many_turns_up_is_read_where_it_runs` and
   `stretches_overlap_only_where_points_of_the_old_one_show_it`.
+
+## PF8951 as built (12-25): rounds of the c32 repin
+
+Fourteen pin PRs that cure silently wrong rounds, asked on scx first (`crates/scx-blend/tests/pin_c32_rounds.rs`).
+Nine of the families were right or refused by name already. What was ported or cured:
+
+| Pin | scx |
+|---|---|
+| `spine law`: end knots past the degree (#38560) | `size.rs` `without_idle_ends`, read by `EdgeLaw::bspline`: scx gave the same silent other radius |
+| `past_opening::next_crossing`, `in_profile`, the turned lids, `ends` (#38102) | `past_opening.rs` `step_inside`, `Support::turned_over`; the piece not picked is PF8589's check |
+| `RunOut::slab_shows_ends` (#38102) | `carry_on.rs` `shows_ends`, on the faces' tight levels |
+| `curve::beside`, `datum::edge_beside` (#37372) | `scx_curve::datum::beside`, `scx_bodyq::edge_beside`. Which edge a copied fillet's point means stays the application's |
+
+- **A hole that nicks a wall at its foot is not a run-out to fill.** Where the end face's own reach behind the wall
+  is no more than the gap the slab stands off by, the slab does not see it, and the run-out filled the hole.
+  Such a run-out now builds nothing and the round goes round the opening. A corner whose rail runs out of its reach goes that way too:
+  the pin asks its route on any `Unsupported`, scx only on the two refusals and this one.
+- **A law's corner by an edge's end is refused, `LawCornerPastEnd`.** The curve the two sides meet on bows along the
+  edge by the slope times the radius; past the end face the round's face crossed itself. This is scx's own (#36213 is the nearest pin PR).
+- **Not built, refused by name:** the fin's edge in a full round (#37296), a flush boss a hair inside the second
+  round (#38653), both rounds of a low step (#38561), a ball's blind hole (#37689), 30 x 30 at exactly 30
+  (#37358), and the chamfer or one piece alone beside a nick.
