@@ -161615,10 +161615,13 @@ as written, or at the net's own knots, for one span's. One test each, run on the
   moves asked by hand. Offset Face and `scx_local::move_faces` gave no wrong body on those 90.
 - **Now.** `shoulder.rs`, `advance_over`: where a side of the tool round a boss still stands in the
   result, the move is refused, `PassesEnd`, as the cut already was. A side on the wall of a hole that goes
-  down from the face is no pit: the hole deepens. The two are told apart by the walls' surfaces, and a
-  side that is on neither, or on both, is refused. Where the boss's walls stand all
+  down from the face is no pit: the hole deepens. A side goes by the edge
+  of the face it stands on, and where that can't be told it is refused. Where the boss's walls stand all
   round up to the new plane or over it, nothing is passed, whatever its top is (flat, sloping, chamfered,
   pointed): a slot the plate stops in or over stays a void. That is read from a closed
-  chain of edges that one face shares with the walls, in one plane that is not upright.
+  chain of edges that one face shares with the walls, in one plane that is not upright, which seen along
+  the move lies on the boss's foot all round, and the foot on it, either split anywhere. A closed rim alone
+  does not show it: a post with a low tab has its whole top rim on walls that reach the plate, and the tab is
+  passed (56309.9644 for 56392.6991 with the plate 5 over the tab).
 - **Open.** The cure: round tops and floors go along as planar ones do, and a pin on a passed floor
   stays standing.

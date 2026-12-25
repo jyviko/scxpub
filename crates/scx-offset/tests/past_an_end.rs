@@ -702,6 +702,84 @@ fn a_plate_stops_in_or_over_a_window_in_a_round_boss() {
     raised(&stepped, 15., None);
 }
 
+/// A post with a tab half as high, one foot under both. The post's round wall is wider above the tab than
+/// at the foot, so its top rim closes over the disc alone: past the tab it is not the whole boss that is
+/// still over the plate, and the pit over the tab is refused (row PF8500).
+#[test]
+fn a_plate_raised_past_a_low_tab_on_a_post_is_refused() {
+    let col = 25. * PI;
+    // The tab outside the post.
+    let beyond = 36. - 2. * 21_f64.sqrt() - 25. * scx_num::fmath::asin(0.4);
+    let tab = |top: f64| block([20., 18., 20.], [29., 22., top]);
+    for seam in [Vec3::X, -Vec3::X] {
+        let at = frame([20., 20., 20.], Vec3::Z, seam);
+        let post = run(Proofs::Prove, |cx| {
+            scx_make::cylinder(&at, mm(5.), mm(20.), cx)
+        });
+        let post = post.unwrap().body;
+        let low = with(&plate(), &[post.clone(), tab(30.)]);
+        raised(&low, 5., Some(1600. * 25. + 15. * col + 5. * beyond));
+        raised(&low, 15., None);
+        raised(&low, 25., None);
+        // As high as the post, with a window through both.
+        let slot = block([10., 19., 25.], [30., 21., 30.]);
+        let whole = less(&with(&plate(), &[post, tab(40.)]), &[slot]);
+        let open = 5. * (18. + 24_f64.sqrt() + 25. * scx_num::fmath::asin(0.2));
+        raised(&whole, 7., Some(1600. * 27. + 13. * (col + beyond) - open));
+        raised(&whole, 15., Some(1600. * 35. + 5. * (col + beyond) - open));
+    }
+}
+
+/// Half a post under a lid that rises from 40 at its flat side, with a window: the lid's rim is part of
+/// an ellipse that would go lower than the lid does. The plate stops at 38, under all of it.
+#[test]
+fn a_plate_stops_just_under_a_sloping_lid() {
+    let up = Vec3::new(-1., 0., 1.) / 2_f64.sqrt();
+    let mid = Frame::new(Point3::new(20., 20., 40.), up, Vec3::Y).unwrap();
+    let corner = mid.origin() - mid.x().as_vec() * 20. - mid.y().as_vec() * 20.;
+    let at = Frame::new(corner, up, Vec3::Y).unwrap();
+    let off = run(Proofs::Prove, |cx| scx_make::block(&at, [mm(40.); 3], cx));
+    let side = block([10., 10., 19.], [20., 30., 70.]);
+    let post = less(&rod([20., 20., 20.], 5., 40.), &[side, off.unwrap().body]);
+    let b = less(
+        &with(&plate(), &[post]),
+        &[block([10., 18., 25.], [30., 22., 30.])],
+    );
+    let open = 5. * (2. * 21_f64.sqrt() + 25. * scx_num::fmath::asin(0.4));
+    let over = |z: f64| (40. - z) * 12.5 * PI + 250. / 3. - open;
+    raised(&b, 7., Some(1600. * 27. + over(27.)));
+    raised(&b, 18., Some(1600. * 38. + over(38.)));
+}
+
+/// A boss with a domed top, which is not read as whole, and a blind hole with a wall in the plane of one
+/// of the boss's: the hole deepens as the plate goes on past a shelf, and the boss is not passed.
+#[test]
+fn a_hole_in_the_plane_of_a_bosss_wall_deepens() {
+    let at = frame([20., 20., 34.], Vec3::Z, Vec3::X);
+    let ball = run(Proofs::Prove, |cx| scx_make::sphere(&at, mm(8.), cx))
+        .unwrap()
+        .body;
+    let ball = with(&ball, &[block([10., 10., 10.], [30., 30., 34.])]);
+    let post = block([16., 16., 20.], [24., 24., 60.]);
+    let dome = run(Proofs::Prove, |cx| {
+        boolean(&post, &ball, BooleanOp::Intersect, cx)
+    });
+    let dome = dome.unwrap().body;
+    let part = scx_mass::volume(
+        &dome,
+        scx_mass::RelAccuracy::new(1e-10).unwrap(),
+        &mut Scratch::new(),
+        &mut Budget::unlimited(),
+        &Stop::new(),
+    );
+    let part = part.unwrap().value;
+    let shelf = block([32., 0., 20.], [40., 40., 26.]);
+    let hole = block([24., 4., 5.], [28., 10., 70.]);
+    let b = less(&with(&plate(), &[dome, shelf]), &[hole]);
+    let volume = 1280. * 28. + 320. * 26. + part - 64. * 8. - 24. * 23.;
+    raised(&b, 8., Some(volume));
+}
+
 /// The refusal is of a boss's pit alone: a round hole in the plate deepens as the plate is raised past
 /// a shelf at its side.
 #[test]
