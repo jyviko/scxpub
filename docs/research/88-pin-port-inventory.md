@@ -161557,3 +161557,16 @@ as written, or at the net's own knots, for one span's. One test each, run on the
 - **Open (PF8500).** The round hole's end itself, and a plate raised past a round boss in
   `direct::move_faces`: 71607.3009 for 72000, silent. Offset Face refuses that one. A leaning round hole passed by
   Offset Face is refused (PF8428's reading).
+
+## PF8290 as built (12-24): a revolved body's rising chain held to its highest point
+
+The rising chain of a revolved body's sweep (`sweep_revolved::hull`).
+- Wrong before: each piece of the section's outer chain might fall by up to the zone. A cap on a stem, its underside falling outwards in arcs of 8e-6 each, was swept with the lip
+  under it left open where the move fills it. Slid 8: 3.4e-4 short of 234.827 at 20 arcs, 3.1e-3 at 60, 3.6e-2 at 200; turned 1 rad about a line 20 off 5.8e-4, 5.2e-3 and 5.9e-2 short.
+  The full check found nothing. solidcore refuses all of them.
+- Now: each piece ends no more than the zone under the highest point before it. More is refused (`Profile`), as one deep fall is.
+- This is a zone allowance: the slot under a shallower lip is left open, and that changes the volume.
+- Not the sum of the falls against rounding, as the hole's wall has it (PF7805): there the lip breaks the rule the whole cut rests on. Here it leaves a slot open, and a slot under a lip less
+  than a zone deep is nowhere more than a zone thick; ripples side by side do not add up. Measured: one line falling 8e-6 over 1.8 slides 3.3e-4 short, a layer 8e-6 thick, built as before.
+- The turn about a line that meets the axis fills by planar Booleans and has no such chain.
+- sampled: none. retries: none. slow-downs: none.
