@@ -866,6 +866,94 @@ fn step_spandrel(r: f64) -> f64 {
     16.0 * r * r * (fmath::tan(t / 2.0) - t / 2.0)
 }
 
+/// Row PF7720: the same end where the step face, the cheek's side, is a net: alone, with every
+/// other face, or the one face that is none. The step face was cut only where its surface was a
+/// plane by kind, so on a net the side ran on to the slope and covered the part of the cap's
+/// plane below the web's front a second time: no volume, but twice that part's area
+/// (2.386 mm2 at 15). The area here is a closed form, no kernel's. The cut is the same with
+/// geometry promotion off, where no net may be read as a plane.
+#[test]
+fn a_smooth_end_across_a_sloped_step_cuts_a_net_step_face() {
+    let mut wrong = Vec::new();
+    for mirror_x in [false, true] {
+        let part = sloped_step_part(mirror_x);
+        let (before, skin) = (vol(&part), surface_area(&part));
+        let [x_mid, x_end] = if mirror_x { [12.0, 4.0] } else { [8.0, 16.0] };
+        let step: Vec<_> = part
+            .faces()
+            .filter(|f| {
+                f.uses()
+                    .flat_map(|u| part.edge(u.record().edge).unwrap().ends())
+                    .all(|v| (part.vertex(v).unwrap().point().x - x_end).abs() <= 1e-9)
+            })
+            .map(scx_brep::Face::id)
+            .collect();
+        assert_eq!(step.len(), 1);
+        let forms = [
+            ("made", part.clone()),
+            (
+                "every face",
+                scx_bodyq::nurbs_twin(&part, &[]).unwrap().body,
+            ),
+            (
+                "step face",
+                scx_bodyq::nurbs_twin_of(&part, &step).unwrap().body,
+            ),
+            (
+                "all but it",
+                scx_bodyq::nurbs_twin(&part, &step).unwrap().body,
+            ),
+        ];
+        for (form, b) in &forms {
+            let e = edge_at(b, [x_mid, 0.0, 0.0]);
+            let cases = [0.5, 5.0, 15.0, 60.0].map(|r| [(r, false), (r, true)]);
+            for (r, off) in cases.into_iter().flatten() {
+                let case = format!("mirror_x {mirror_x} {form} r {r} promotion off {off}");
+                let settings = Settings::new().with_geometry_promotion_disabled(off);
+                let doc = Document::default();
+                let (mut scratch, stop) = (Scratch::new(), Stop::new());
+                let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+                let asked = [ask(vec![e], r, Section::Circle)];
+                let made = match blend(b, &asked, &mut cx).map(|d| d.done.body) {
+                    Ok(made) => made,
+                    Err(e) => {
+                        wrong.push(format!("{case}: {e:?}"));
+                        continue;
+                    }
+                };
+                let taken = before - vol(&made) - step_spandrel(r);
+                let area = surface_area(&made) - skin - step_skin(r);
+                let counts = [
+                    made.faces().len(),
+                    made.edges().len(),
+                    made.vertices().len(),
+                ];
+                let full = with_cx(|cx| scx_check::check(&made, cx, Scope::Full).unwrap());
+                let said = format!("{case}: volume {taken:.1e} area {area:.1e} {counts:?}");
+                println!("{said}");
+                if taken.abs() > 1e-6 || area.abs() > 1e-6 || counts != [11, 26, 17] {
+                    wrong.push(said);
+                } else if !full.is_clean() {
+                    wrong.push(format!("{said} {full:?}"));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// What the round of the sloped step adds to the part's area: its band for the two strips it
+/// takes, less its section on the far side; at the step it bares the section's part over the web
+/// (`y > 0`) and takes the rest off the cheek's side. The arc is centred `(d, -r)`, `d` the
+/// setback on the web's top.
+fn step_skin(r: f64) -> f64 {
+    let t = fmath::atan2(60.0, 80.0);
+    let d = r * fmath::tan(t / 2.0);
+    let section = step_spandrel(r) / 16.0;
+    let over = r * d - 0.5 * (d * (r * r - d * d).sqrt() + r * r * fmath::asin(d / r));
+    16.0 * (r * t - 2.0 * d) - section + over - (section - over)
+}
+
 /// Row PF1300: the concave twin of the sloped step (the cheek's slope rising), its edge over
 /// the slope rounded alone. At the step corner (16, 0, 0) the web's top runs straight on
 /// past the edge, and the round ends on the cheek's side x = 16, the squarer of its two end

@@ -173,6 +173,38 @@ pub(crate) fn of_net(
     Some(OwnPlane::Untold { at, normal, seen })
 }
 
+/// How a face stands to a plane through one of its vertices ([`flush`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Flush {
+    /// It lies on the plane.
+    On,
+    /// It does not.
+    Not,
+    /// A net whose corners span the plane, but the face is proved neither on it nor off it.
+    Untold,
+}
+
+/// Whether `face` lies on the plane through its vertex `at` square to the unit `n`: a plane by its
+/// normal ([`crate::corner::flush_with`]), a net by the plane its corners span and the net's
+/// measured distance from it ([`of_net`]). No other surface does.
+pub(crate) fn flush(body: &Brep, face: FaceId, at: Point3, n: Vec3, tol: f64) -> Flush {
+    let Some(own) = of_net(body, face, at, None, n, tol) else {
+        return if crate::corner::flush_with(body, face, n) {
+            Flush::On
+        } else {
+            Flush::Not
+        };
+    };
+    if n.cross(own.plane().1).length() > crate::corner::FLUSH {
+        return Flush::Not;
+    }
+    match own {
+        OwnPlane::On { .. } => Flush::On,
+        OwnPlane::Off { .. } => Flush::Not,
+        OwnPlane::Untold { .. } => Flush::Untold,
+    }
+}
+
 /// The plane through `at` square to the unit `normal`, as a surface whose natural normal it is.
 pub(crate) fn surface(at: Point3, normal: Vec3) -> Option<Surface> {
     let frame = Frame::toward_first(at, normal, &[Vec3::X, Vec3::Y, Vec3::Z])?;
@@ -418,6 +450,25 @@ pub(crate) mod tests {
                 assert_eq!((cut, cover.1), (base + 1.0, base + 1.0), "{what}");
             }
         }
+    }
+
+    /// Row `PF7720`: a flat net is flush with its own plane and with no other, one bowed across is
+    /// not, and one bowed in a corner no point tried falls in is left untold, never called flush.
+    #[test]
+    fn a_net_is_flush_with_the_plane_it_is_measured_on() {
+        let read = |(body, id): (Brep, FaceId), n| {
+            let at = body.face(id).unwrap().uses().next().unwrap();
+            let at = at.edge().start().point();
+            flush(&body, id, at, n, tol())
+        };
+        let strip = |bow| passing([8.0; 3], ParamAxis::U, 0.0, 1.0 / 128.0, bow);
+        assert_eq!(read(strip(0.0), Vec3::Z), Flush::On);
+        assert_eq!(read(strip(0.0), -Vec3::Z), Flush::On);
+        assert_eq!(read(strip(1e-3), Vec3::Z), Flush::Untold);
+        let tilted = Vec3::new(1e-6, 0.0, 1.0);
+        assert_eq!(read(strip(0.0), tilted), Flush::Not);
+        let bowed = closed([10.0; 3], ParamAxis::U, 0.0, Some((0, 1e-3)));
+        assert_eq!(read(bowed, Vec3::Z), Flush::Not);
     }
 
     /// A face over the cut of a closed net is read on both sides of the cut, along either
