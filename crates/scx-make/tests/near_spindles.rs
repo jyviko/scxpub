@@ -256,20 +256,16 @@ fn both_seams_a_tenth_of_a_micron_beside_the_touch() {
     joins("2 degrees", [&a, &b], want, Proofs::Sample);
 }
 
-/// A seam 1e-6 mm beside that point is nearer than either method tells two places apart: refused by
-/// name, not joined with an edge that turns back on itself (two Full findings, at 90 degrees). The
-/// pin joins them; when this does too, the case moves to [`a_seam_runs_beside_the_touch`].
+/// A seam 1e-6 mm beside that point, nearer than either method tells two places apart: the crossing
+/// there is the point of touch, and no edge turns back on itself. Under Prove too.
 #[test]
-fn a_seam_nearer_the_touch_than_two_places_is_refused() {
+fn a_seam_nearer_the_touch_than_two_places_runs_through_it() {
     let doc = Document::default();
-    for (deg, seams) in [(90.0, [AWAY, 1e-6]), (45.0, [1e-6, AWAY])] {
+    for (k, seams) in [(2, [AWAY, 1e-6]), (1, [1e-6, AWAY])] {
+        let (deg, want) = UNIONS[k];
         let [a, b] = touching(deg, seams, 0.0, doc);
-        for (a, b) in [(&a, &b), (&b, &a)] {
-            let settings = Settings::new().with_proofs(Proofs::Sample);
-            let (mut scratch, stop) = (Scratch::new(), Stop::new());
-            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-            let e = boolean(a, b, BooleanOp::Union, &mut cx).unwrap_err();
-            assert_eq!(e.name(), "ssi_pair", "{deg} {seams:?}: {e}");
+        for proofs in [Proofs::Sample, Proofs::Prove] {
+            joins(&format!("{deg} {seams:?}"), [&a, &b], want, proofs);
         }
     }
 }
