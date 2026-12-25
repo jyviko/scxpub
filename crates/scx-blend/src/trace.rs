@@ -1791,6 +1791,7 @@ fn trace_links<'a>(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Trace, TraceError> {
+    chain.one_edge_each()?;
     let links = chain.links();
     let n = links.len();
     let mut restarted = Vec::new();
@@ -3705,6 +3706,7 @@ impl<'a, 'b> FirstAsk<'a, 'b> {
         let Some(link) = chain.links().get(at) else {
             return Ok(None);
         };
+        chain.one_edge_each()?;
         let unfolded = crate::wedge::measured(body, chain, size, section, budget, stop)?;
         let mut measured = unfolded.value;
         let sizes = chain.link_sizes(body, size);
@@ -5644,7 +5646,8 @@ fn search_reach(reach: f64, crossing: f64) -> f64 {
 ///
 /// # Errors
 ///
-/// [`TraceError::Exhausted`] and [`TraceError::Stopped`] from any reading; no other.
+/// [`TraceError::Exhausted`] and [`TraceError::Stopped`] from any reading, and
+/// [`TraceError::SeveralEdges`] of the other chain; no other.
 #[allow(clippy::too_many_arguments)]
 fn concave_crossing(
     body: &Brep,
@@ -5672,6 +5675,7 @@ fn concave_crossing(
     let Some((neighbour, k)) = rims.asked_chain(other) else {
         return Ok(0.0);
     };
+    neighbour.chain.one_edge_each()?;
     // the neighbour's offsets, as its own trace measures them (a stop asked before then ends
     // the run here, as the measurement may not look)
     stop.check()?;
@@ -19674,6 +19678,63 @@ mod tests {
         let seed = [Point2::new(t0, 0.1), Point2::new(t0, -0.1)];
         let st = t.blend.station_from(t0, seed).unwrap();
         t.rail_knot(&st, Approach::Below).unwrap()
+    }
+
+    /// Row `PF7118`: a chain of one link over a pair a seam parts is refused by its cause before
+    /// any reader of one edge, by the whole trace and by a first station's; its first edge alone
+    /// is not.
+    #[test]
+    fn a_link_over_a_pair_is_refused_before_any_reader_of_one_edge() {
+        let body = crate::link_edge::tests::rods(90.0);
+        let [first, last] = crate::link_edge::tests::a_pair(&body).edges();
+        let size = Size::Radius(Length::from_mm(0.01));
+        let rims = closed::Rims::new(&body);
+        let stop = Stop::new();
+        let tol = Length::from_mm(1e-4);
+        let traced = |chain: &Chain| {
+            trace_links(
+                &body,
+                chain,
+                &size,
+                Section::Circle,
+                tol,
+                &[],
+                None,
+                false,
+                false,
+                None,
+                [None; 2],
+                &rims,
+                &mut false,
+                &mut Budget::unlimited(),
+                &stop,
+            )
+            .map(|_| ())
+        };
+        let asked = |chain: &Chain| {
+            FirstAsk {
+                body: &body,
+                chain,
+                size: &size,
+                section: Section::Circle,
+                tolerance: tol,
+                neighbours: false,
+                rims: &rims,
+                stop: &stop,
+                link: 0,
+            }
+            .ask(&mut Budget::unlimited())
+            .map(|_| ())
+        };
+        let refused = Err(TraceError::SeveralEdges { edge: first });
+        let pair = Chain::over_pair([first, last]);
+        assert_eq!(traced(&pair), refused);
+        assert_eq!(asked(&pair), refused);
+        let one = Chain::new(&body, &[first]).unwrap();
+        assert_ne!(traced(&one), refused);
+        assert_eq!(asked(&one), Ok(()));
+        // the chain a chamfer's wedge is measured along counts too
+        assert_eq!(traced(&one.wedged(Some(pair))), refused);
     }
 
     /// Row `PF6332` (t2 1222fQ): a later span kept because its bound is wider than it is long
