@@ -70,7 +70,7 @@ mod rims;
 mod ring_pair;
 mod same_place;
 mod sampled;
-pub(crate) use sampled::PIN_SPAN_TURN;
+pub(crate) use sampled::{PIN_SPAN_TURN, record};
 mod shared;
 mod solve;
 mod spindle_edge;

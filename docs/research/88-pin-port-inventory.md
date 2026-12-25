@@ -163596,3 +163596,40 @@ base across the next side's edge, 0.5 from the corner, which is 2.8 degrees wide
   `blends.rs`, `pf8869`: `feet_that_turn_back_along_an_ellipse_show_no_overlap` (two parallel cuts of a unit cylinder, 6 apart),
   `an_arc_many_turns_up_is_read_where_it_runs` and
   `stretches_overlap_only_where_points_of_the_old_one_show_it`.
+
+### PF8787 as built (12-25)
+- **What was wrong.** `two_point::trace` states how far its curve stands off the two sides (`Trace::gap`, `Between::gap`), the largest reading at five
+  inner stations of each span as it was stepped. It could be less than the curve it returns stands off:
+  - a last span under a tenth of the one before is merged into it, and the merged span's own reading was dropped (as the pin does, docs/12
+    `merged-last-span-states-the-short-one`). An error of the fourth order is up to `1.1^4 = 1.46` times as large there;
+  - the spans' ends were not read: an end kept as given stands half its two feet's distance off each;
+  - a span peaks between two stations.
+- **Seen.** Two crossing cylinders, radii 5 and 8, axes square, meeting or 1.5 apart, from 0.3 rad to 400 ends in 0.8 to 1.5, tolerance 1e-3 and
+  1e-5: 1582 traces of 1600, each read at 201 points a span. Before, 654 stood off more than stated, by up to 1.37 times; now none, the nearest at 0.984 of it. The 18
+  that miss are the same ones before and after. The curves are the same.
+- **Now.** Each span's readings are kept with it and a merge replaces the two spans' by its own. The figure is `general::sampled::record` over each span's ends and
+  stations, each side on its own: the largest reading and the sag its second differences give, the rule the march (PF3824) and the refit (PF7070) state by. Still a reading, not a
+  bound: basis and debts are as before. It can pass the tolerance the stations are held to, by 1.07 on that table. The merge is made as before, only
+  where the merged span passes the span test. `Pair::gap` gives both sides' distances. A distance that is not a number is `Miss`.
+- **Cost.** Instructions a trace, before and after (test build, one core, best of 3): the cylinders meeting, 712,637 and 720,191 (+1.1%); 1.5 apart, 718,893 and
+  729,107 (+1.4%); two flat nets, 2,484,445 and 2,489,191 (+0.2%). A station carries its distances from the two sides, so no point is read again.
+- **Who reads it.** `turn::sampled::mitre_between` and `side_cut` (the rib's accuracy), `mixed::round::trace_pin`; `two_point_mitre` takes the larger of it and a
+  certified gap of each image.
+- **The other traces and fits that state a distance**, read for the same fault (points or spans changed after the distance was taken):
+
+  | place | verdict |
+  |---|---|
+  | `general::sampled` `refit_within`, `kept_spans` | right: the whole is read after the chain is made; a dropped kept span leaves before its bound is taken |
+  | `general::sampled` `held_as_traced` | right: a span the clamp moves is read again |
+  | `general::march` `branch`, `join_by`, `close` | right: certified on the vertices left |
+  | `general::closed_walk` `branches` | right: bounds after equal points go and the run is clipped |
+  | `general::valley` chords | right: the corner's vertex is put in before the spans are proved |
+  | `general::field` `away_from_nodes` | right: from the vertices' own bounds |
+  | `general::tangent` `refine`, `branch` | nothing changed after the last pass; but one reading a span, and none where the span is under ten tolerances or no contact is found near its middle. On troughs along four parabolas, two frames, it states 3 to 47 times what the branch stands off. Not changed |
+  | `analytic::crossing` `joined` | right: the joined cubic is proved again |
+  | `scx-surface` `fit_pcurve` `fit_by_pieces`, `joined` | right: joined at one point, no span moved |
+  | `scx-surface` `approximate` `close_seams` | right: before the net is measured |
+  | `scx-surface` `geodesic_offset` `fitted` | right: the last pass reads the curve given, and says at which points |
+  | `scx-surface` `procedural::revolved`, `meridian` | right: what moves the net after the fit is added to the bound |
+  | `scx-surface` `blend::net` extension, `blend::corrected` | right: the spans are certified on the rows given; the moves are charged |
+- **Tests**, `two_point.rs`: `what_a_trace_states_covers_the_curve_it_returns`, `what_a_trace_states_covers_its_given_ends`.
