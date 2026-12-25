@@ -212,6 +212,22 @@ impl Form {
 /// - [`MeshError::Exhausted`], [`MeshError::Stopped`], and the errors of the forms' own
 ///   construction and union.
 pub fn reconstruct(mesh: &TriMesh, fit: Fit, cx: &mut Cx<'_>) -> Result<Reconstructed, MeshError> {
+    let mut budget = cx.budget();
+    reconstruct_with_budget(mesh, fit, cx, &mut budget)
+}
+
+/// As [`reconstruct`], with a caller-owned budget to share across recognition,
+/// fitting and the operations before and after reconstruction.
+///
+/// # Errors
+///
+/// The same as [`reconstruct`].
+pub fn reconstruct_with_budget(
+    mesh: &TriMesh,
+    fit: Fit,
+    cx: &mut Cx<'_>,
+    budget: &mut Budget,
+) -> Result<Reconstructed, MeshError> {
     let zone = cx.doc.resolution().zone().mm();
     let deviation = fit.deviation.mm();
     if !(deviation.is_finite() && deviation >= zone) {
@@ -227,19 +243,12 @@ pub fn reconstruct(mesh: &TriMesh, fit: Fit, cx: &mut Cx<'_>) -> Result<Reconstr
             triangles,
         }));
     }
-    let mut budget = cx.budget();
-    let Some(clean) = threaded(mesh, zone, &mut budget, cx.stop)? else {
-        let mut made = whole(mesh, &[], fit, cx, &mut budget)?;
+    let Some(clean) = threaded(mesh, zone, budget, cx.stop)? else {
+        let mut made = whole(mesh, &[], fit, cx, budget)?;
         made.warnings.extend(fins_removed(mesh));
         return Ok(made);
     };
-    let mut made = whole(
-        &clean.mesh,
-        &clean.turned,
-        clean.fit(fit, zone),
-        cx,
-        &mut budget,
-    )?;
+    let mut made = whole(&clean.mesh, &clean.turned, clean.fit(fit, zone), cx, budget)?;
     made.warnings.extend(fins_removed(mesh));
     made.proof = clean.proof(made.proof, fit);
     let (body, warning) = clean.noted(made.body, *cx.doc)?;
