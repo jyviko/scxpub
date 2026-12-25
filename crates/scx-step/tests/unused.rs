@@ -641,8 +641,9 @@ fn construction_geometry_is_a_group_of_its_own() {
     );
 }
 
-/// A document that stands for a product (a dimensioning standard) is read as that product;
-/// another one is not used.
+/// A document that stands for a product (a dimensioning standard) is read as that product, and a
+/// part's file (#35), with all that is said of it, is one of its external files. Not used are a
+/// file given to nothing (#37) and a printout (#38), which is no file.
 #[test]
 fn a_document_that_is_a_product_is_used() {
     let records = "#30=DOCUMENT_TYPE('configuration controlled document');
@@ -651,10 +652,23 @@ fn a_document_that_is_a_product_is_used() {
 #33=PRODUCT('ISO 16792','ISO 16792','',(#3));
 #34=DOCUMENT_TYPE('');
 #35=DOCUMENT_FILE('drawing.pdf','','',#34,'',$);
-#36=APPLIED_DOCUMENT_REFERENCE(#35,'',(#7));";
+#36=APPLIED_DOCUMENT_REFERENCE(#35,'',(#7));
+#37=DOCUMENT_FILE('loose.pdf','','',#34,'',$);
+#38=DOCUMENT_FILE('print','','',#34,'',$);
+#39=DOCUMENT_REPRESENTATION_TYPE('physical',#38);
+#40=APPLIED_DOCUMENT_REFERENCE(#38,'',(#7));
+#41=EXTERNAL_SOURCE(IDENTIFIER('drawings/'));
+#42=IDENTIFICATION_ROLE('external document id and location',$);
+#43=APPLIED_EXTERNAL_IDENTIFICATION_ASSIGNMENT('drawing.pdf',#42,#41,(#35));
+#44=IDENTIFICATION_ROLE('version',$);
+#45=APPLIED_IDENTIFICATION_ASSIGNMENT('B',#44,(#35));
+#46=PROPERTY_DEFINITION('document property','',#35);
+#47=PROPERTY_DEFINITION_REPRESENTATION(#46,#48);
+#48=REPRESENTATION('document format',(#49),#3);
+#49=DESCRIPTIVE_REPRESENTATION_ITEM('data format','PDF');";
     assert_eq!(
         groups(&report(&part("#18", records))),
-        [("documents", 1, 35)]
+        [("documents", 2, 37)]
     );
 }
 

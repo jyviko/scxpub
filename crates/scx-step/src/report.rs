@@ -186,6 +186,12 @@ pub enum ImportWarning {
     /// ([`scx_p21::ParseOptions::cut_off`]): bodies, placements and units may be missing that
     /// nothing read names. Always the first warning.
     EndsEarly(EndsEarly),
+    /// The references to external files, or their text, pass a limit of [`crate::external`];
+    /// the rest are left out of [`Part::external_files`](crate::Part).
+    ExternalFilesLeftOut {
+        /// The most references followed.
+        limit: usize,
+    },
     /// The tree placed [`MAX_PLACED`](crate::MAX_PLACED) bodies; the rest are left out.
     BodiesLeftOut {
         /// The limit met.
@@ -338,6 +344,10 @@ impl core::fmt::Display for ImportWarning {
                 "mapped item #{item}: left out: its placement is not finite"
             ),
             Self::EndsEarly(early) => early.fmt(f),
+            Self::ExternalFilesLeftOut { limit } => write!(
+                f,
+                "more than {limit} references to external files, or too much text in them: the rest are left out"
+            ),
             Self::BodiesLeftOut { limit } => {
                 write!(f, "more than {limit} bodies: the rest are left out")
             }

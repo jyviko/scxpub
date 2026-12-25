@@ -3590,3 +3590,49 @@ fn pmi_on_a_whole_spheres_seam_has_it_written() {
         assert_eq!(faces, 1, "{items:?}");
     }
 }
+
+/// A part written with a dimensioning standard names no external file. The standard is stated as a
+/// document reference, the record a part's files are named with, and as a document that is a
+/// product, as a managed file is; but it is a title, not a file. That holds as it is written, given
+/// to the part's own tolerancing context, and where another system gives it to the part itself.
+#[test]
+fn a_part_written_with_a_standard_names_no_external_file() {
+    let b = block([0.0; 3], [40.0, 30.0, 10.0]);
+    for standard in Standard::ALL {
+        let part = Part {
+            name: "Plate",
+            bodies: vec![Body::new("Block", &b)],
+            pmi: Pmi {
+                standard: Some(standard),
+                datums: vec![Datum {
+                    letters: "A".into(),
+                    items: vec![on(0, Item::Face(plane(&b, 2, 0.0)))],
+                }],
+                ..Pmi::default()
+            },
+            ..Part::default()
+        };
+        let w = run(|cx| write(&[part], 0, &WriteOptions::default(), cx)).unwrap();
+        let file = w.into_parts().0;
+        let ex = &file.exchange;
+        // The standard is there, as a document reference, and is read back as the standard.
+        let applied = named(ex, "APPLIED_DOCUMENT_REFERENCE");
+        assert_eq!(applied.len(), 1, "{standard:?}");
+        assert_eq!(read_pmi(ex).parts[0].pmi.standard, Some(standard));
+
+        let context = applied[0].1.params()[2].as_list().unwrap()[0].clone();
+        let definition = named(ex, "PRODUCT_DEFINITION")[0].0;
+        let document = rid(&applied[0].1.params()[0]);
+        let given = |to: u64| format!("APPLIED_DOCUMENT_REFERENCE(#{document},'',(#{to}))");
+        let to_part = file.text.replace(&given(rid(&context)), &given(definition));
+        assert_ne!(to_part, file.text);
+        for text in [&file.text, &to_part] {
+            let (_, imp) = read_back(text);
+            assert_eq!(imp.built.len(), 1);
+            let tree = &imp.read.products;
+            assert_eq!(tree.parts.len(), 1, "{standard:?}");
+            assert_eq!(tree.parts[0].external_files, vec![], "{standard:?}");
+            assert!(scx_step::external::named(tree).is_empty());
+        }
+    }
+}

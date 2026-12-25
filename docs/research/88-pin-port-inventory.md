@@ -163263,3 +163263,16 @@ Not a port: the pin has no fields. Nothing outside `prototypes/` depends on eith
   graph and mesh, in a SolidCraft design, and say when the mesh is stale. The graph's bytes are not kept:
   they may change between versions, and the script makes them again.
 - **Open.** Every figure on a GPU, in a browser or through `solidcraft-cli` is the author's, from one machine.
+
+## PF8558 as built (2026-12-25): the external files a STEP part names (PR #450, #430)
+
+Not a port: scx's own, by maxwxyz.
+- `Part::external_files` lists the files the records name for a part, as text: document, id, version, name, folder, kind, format, and whether
+  the file says that it is the part's shape. `external::named` gives each file of an assembly once, with the parts that name it.
+- **Nothing opens, resolves or normalises a path.** `ExternalFile::location` gives the text unchanged, marked where it is not a plain path
+  below the folder of the file that names it. What to open is the caller's decision, and the text is a stranger's.
+- Bounds: 100 000 references and 16 MiB of text a read, then `ImportWarning::ExternalFilesLeftOut`. A managed document is followed one level.
+- Ours: a document listed so is not counted by PF8559 as unused. One given to nothing, and a printout, still are.
+- Not read: the REFERENCE section of an edition 3 file, and a document tied to a shape alone. Invisible characters and those that turn the
+  direction of writing are not marked, which the module's documentation says.
+- Tests: `external_files`, `unused` and `write` in `scx-step`.
