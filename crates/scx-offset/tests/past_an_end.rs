@@ -19,11 +19,11 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_offset::{Join, OffsetError, direct, offset_faces};
 use scx_surface::Surface;
 
-fn mm(x: f64) -> Length {
+pub(crate) fn mm(x: f64) -> Length {
     Length::from_mm(x)
 }
 
-fn run<T>(proofs: Proofs, f: impl FnOnce(&mut Cx<'_>) -> T) -> T {
+pub(crate) fn run<T>(proofs: Proofs, f: impl FnOnce(&mut Cx<'_>) -> T) -> T {
     let doc = Document::default();
     let settings = Settings::new().with_proofs(proofs);
     let (mut scratch, stop) = (Scratch::new(), Stop::new());
@@ -509,7 +509,7 @@ pub(crate) fn refused(b: &Brep, z: f64, by: f64) {
 }
 
 /// The direct move builds the top face at `z` moved up by `by`, and Offset Face says why it does not.
-fn direct_only(b: &Brep, z: f64, by: f64, volume: f64) {
+pub(crate) fn direct_only(b: &Brep, z: f64, by: f64, volume: f64) {
     let (f, by) = (top(b, z), mm(by));
     for proofs in [Proofs::Prove, Proofs::Sample] {
         let offset = run(proofs, |cx| {
