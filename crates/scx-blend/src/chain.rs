@@ -20,6 +20,7 @@ use scx_surface::blend::{Section, Side};
 use scx_surface::{Definition, Plane, Surface};
 
 use crate::TraceError;
+use crate::link_edge::LinkEdge;
 use crate::pieces::EdgePieces;
 
 /// Directions closer than this (the sine of the angle between unit vectors) are one: a
@@ -65,6 +66,22 @@ impl Link {
     /// The edge, for a reader that knows only links of one piece ([`EdgePieces::sole`]).
     pub(crate) fn sole(&self) -> EdgeId {
         self.pieces.sole()
+    }
+
+    /// The edge the chain leaves it by (`exit`), or enters it by.
+    pub(crate) fn end_piece(&self, exit: bool) -> EdgeId {
+        self.pieces.at_end(exit)
+    }
+
+    /// The vertex the chain leaves it at (`exit`), or enters it at.
+    ///
+    /// # Errors
+    ///
+    /// [`TraceError::NoEdge`].
+    pub(crate) fn end_vertex(&self, body: &Brep, exit: bool) -> Result<VertexId, TraceError> {
+        let edge = self.end_piece(exit);
+        let [start, end] = body.edge(edge).ok_or(TraceError::NoEdge { edge })?.ends();
+        Ok(if exit == self.forward { end } else { start })
     }
 
     /// Whether the chain runs along the edge's own direction.
@@ -273,8 +290,8 @@ impl Chain {
             .links
             .iter()
             .map(|l| {
-                let edge = body.edge(l.sole())?;
-                let mut f = edge.fins().map(|f| f.face);
+                // a joined link's edges lie between the same two, in the same order
+                let mut f = l.pieces().faces(body);
                 Some([f.next()?, f.next()?])
             })
             .collect();
@@ -526,7 +543,8 @@ pub(crate) fn one_direction(
 
 /// The unit tangent of `link`'s edge at its end at the join, along the chain.
 fn chain_tangent(body: &Brep, link: &Link, at_exit: bool) -> Result<Tangent, TraceError> {
-    let (curve, [a, b]) = curve_of(body, link.sole())?;
+    // the edge at the join, on its own parameter: a pair's far edge has its joint elsewhere
+    let (curve, [a, b]) = curve_of(body, link.end_piece(at_exit))?;
     // the end the join is at: the exit of a link runs at its far end along the chain
     let at_end = at_exit == link.forward;
     let (t, side) = if at_end {
@@ -661,18 +679,18 @@ fn fitted_joint(body: &Brep, prev: &Link, next: &Link, read: [Vec3; 2]) -> Optio
         return None;
     }
     let of = |link: &Link, at_exit: bool, unit: Vec3| {
-        let (curve, _) = curve_of(body, link.sole()).ok()?;
+        let (curve, _) = curve_of(body, link.end_piece(at_exit)).ok()?;
         if !matches!(curve, Curve::Nurbs(_)) {
             return Some(unit);
         }
-        let d = faces_tangent(body, link.sole(), at_exit == link.forward)?;
+        let d = faces_tangent(body, link.pieces(), at_exit == link.forward)?;
         Some(if d.dot(unit) < 0.0 { -d } else { d })
     };
     let (a, b) = (of(prev, true, a)?, of(next, false, b)?);
     (a.cross(b).length() <= ROUNDING && a.dot(b) > 0.0).then_some(a)
 }
 
-/// The unit direction (either sense) `e`'s two faces cross in at its end (its last
+/// The unit direction (either sense) the two faces of `pieces` cross in at its end (its last
 /// parameter `at_end`, else its first); `None` where they meet there within
 /// [`PARALLEL_ANGLE_RAD`], or the edge's end cannot be turned onto it ([`turns`]), or a
 /// face has no normal there. A net face is read as an analytic one: the edge is where the
@@ -680,15 +698,17 @@ fn fitted_joint(body: &Brep, prev: &Link, next: &Link, read: [Vec3; 2]) -> Optio
 /// has it. A net's own fit is the face's, and the joint is held to [`ROUNDING`] all the same,
 /// so a corner stays a corner unless the net's normal turns by the corner's own angle to the
 /// bit (row PF840, the concave round first).
-fn faces_tangent(body: &Brep, e: EdgeId, at_end: bool) -> Option<Vec3> {
-    let (curve, [a, b]) = curve_of(body, e).ok()?;
+fn faces_tangent(body: &Brep, pieces: &EdgePieces, at_end: bool) -> Option<Vec3> {
+    // over a pair the edge ends where the two of them do: neither runs the curve's whole length
+    let e = LinkEdge::of(body, pieces).ok()?;
+    let (curve, [a, b]) = e.curve(body).ok()?;
     let Curve::Nurbs(c) = curve else { return None };
     if !turns(c, [a, b]) {
         return None;
     }
     let p = curve.point(if at_end { b } else { a });
-    let mut fins = body.edge(e)?.fins();
-    let (f, g) = (fins.next()?.face, fins.next()?.face);
+    let faces = e.faces(body);
+    let (f, g) = (*faces.first()?, *faces.get(1)?);
     let normal = |f: FaceId| {
         let s = body.face(f)?.surface();
         let at = s

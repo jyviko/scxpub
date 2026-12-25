@@ -10,7 +10,7 @@
 //!
 //! Every link holds one piece today: the chain does not join any yet.
 
-use scx_brep::{Brep, EdgeId, VertexId};
+use scx_brep::{Brep, EdgeId, FaceId, VertexId};
 
 /// The edges a link runs over, first to last: never none, and none twice.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -108,6 +108,21 @@ impl EdgePieces {
             before = [a, b];
         }
         Some(at)
+    }
+
+    /// The first edge, or the last: of one edge, that one.
+    pub(crate) fn at_end(&self, last: bool) -> EdgeId {
+        match self.rest.last() {
+            Some(&e) if last => e,
+            _ => self.lead,
+        }
+    }
+
+    /// The faces beside them, each edge's in its fins' order: one face once per edge it borders.
+    pub(crate) fn faces<'a>(&'a self, body: &'a Brep) -> impl Iterator<Item = FaceId> + 'a {
+        self.iter()
+            .filter_map(|e| body.edge(e))
+            .flat_map(|e| e.fins().map(|f| f.face))
     }
 
     /// The edge, for a reader of its curve, its ends or its uses that knows only links of one

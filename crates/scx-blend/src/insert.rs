@@ -9992,8 +9992,9 @@ fn left_face(body: &Brep, plan: &Plan) -> Option<(FaceId, Option<Point3>, Option
 /// 0.9 in a groove round of 1, its centre on an ellipse 0.2 across, stalled after the
 /// trace's whole span budget).
 pub(crate) fn along_every_link(body: &Brep, chain: &crate::Chain, face: FaceId) -> bool {
-    chain.links().iter().all(|l| {
-        body.edge(l.sole())
+    let mut edges = chain.links().iter().flat_map(|l| l.pieces().iter());
+    edges.all(|e| {
+        body.edge(e)
             .is_some_and(|x| x.fins().any(|f| f.face == face))
     })
 }

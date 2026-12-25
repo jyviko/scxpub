@@ -3454,9 +3454,9 @@ fn along_the_chain(body: &Brep, chain: &Chain, face: FaceId) -> FaceId {
     if along(face) {
         return face;
     }
-    let first = chain.links().first().and_then(|l| body.edge(l.sole()));
+    let first = chain.links().first().map(crate::chain::Link::pieces);
     first
-        .and_then(|e| e.fins().map(|f| f.face).find(|&f| along(f)))
+        .and_then(|p| p.faces(body).find(|&f| along(f)))
         .unwrap_or(face)
 }
 
@@ -3971,8 +3971,7 @@ fn plan_body(
             let mut walls: Vec<FaceId> = chain
                 .links()
                 .iter()
-                .filter_map(|l| body.edge(l.sole()))
-                .flat_map(|e| e.fins().map(|f| f.face))
+                .flat_map(|l| l.pieces().faces(body))
                 .filter(|f| *f != base)
                 .collect();
             walls.sort_unstable();
@@ -4069,7 +4068,8 @@ fn plan_body(
                     && same.is_none()
                     && bend == Bend::Concave =>
             {
-                match beyond_the_end(body, &chain, edge, a, tolerance, &rims, budget, stop)? {
+                match beyond_the_end(body, &chain, edge, (ask, a), tolerance, &rims, budget, stop)?
+                {
                     Some((t, at)) => {
                         past_end = Some(at);
                         Ok(t)
@@ -4123,9 +4123,7 @@ fn plan_body(
                 && !chain.is_closed()
                 && plane(face)
                 && match chain.links() {
-                    [l] => body
-                        .edge(l.sole())
-                        .is_some_and(|x| x.fins().any(|fin| fin.face != face && !plane(fin.face))),
+                    [l] => l.pieces().faces(body).any(|f| f != face && !plane(f)),
                     _ => false,
                 }
         };
@@ -4133,20 +4131,24 @@ fn plan_body(
         // of the edge, where the end faces cut it (pin #36708: a wall on a floor between two
         // barrels)
         let past_an_end = match (&traced, &a.size, chain.links()) {
-            (Err(TraceError::StartsOutside { edge, face }), Size::Radius(r), [_])
+            (Err(TraceError::StartsOutside { face, .. }), Size::Radius(r), [l])
                 if past == TracePast::No
                     && !neighbours
                     && same.is_none()
                     && !chain.is_closed()
                     && bend == Bend::Concave
                     && a.section == Section::Circle
-                    && body.edge(*edge).is_some_and(|x| {
-                        x.ends()
-                            .iter()
-                            .all(|&v| crate::runout::one_end(body, *edge, v))
+                    && l.pieces().ends(body).is_some_and(|ends| {
+                        // each end with the edge that ends there
+                        (ends.into_iter().zip([false, true])).all(|(v, last)| {
+                            crate::runout::one_end(body, l.pieces().at_end(last), v)
+                        })
                     }) =>
             {
-                crate::enters_past_end::rail_middle(body, *edge, *face, r.mm(), budget, stop)
+                crate::link_edge::LinkEdge::of(body, l.pieces())
+                    .and_then(|e| {
+                        crate::enters_past_end::rail_middle(body, &e, *face, r.mm(), budget, stop)
+                    })
                     .map_err(|cause| PlanError::trace(ask, cause))?
                     .is_some()
             }
@@ -4160,15 +4162,21 @@ fn plan_body(
                         // row PF1953: not a chain the edge roll takes (its far edge sharp and
                         // convex, the ball on it): the pin decides that (`sharp`) before its
                         // trace, and the chain stays off its face for `crate::on_edge`
-                        && !crate::on_edge::takes(
-                            body,
-                            edge,
-                            face,
-                            a,
-                            tolerance.mm(),
-                            budget,
-                            stop,
-                        )?) =>
+                        && {
+                            // it reads one edge (row PF7118)
+                            chain
+                                .one_edge_each()
+                                .map_err(|cause| PlanError::trace(ask, cause))?;
+                            !crate::on_edge::takes(
+                                body,
+                                edge,
+                                face,
+                                a,
+                                tolerance.mm(),
+                                budget,
+                                stop,
+                            )?
+                        }) =>
             {
                 // row PF6216: round a closed chain every face of its links is continued, not
                 // only the one along the chain: the sheet is cut by the faces beyond them, and
@@ -4179,13 +4187,9 @@ fn plan_body(
                 let mut faces = vec![along];
                 if chain.is_closed() {
                     for l in chain.links() {
-                        for f in body
-                            .edge(l.sole())
-                            .into_iter()
-                            .flat_map(scx_brep::Edge::fins)
-                        {
-                            if !faces.contains(&f.face) {
-                                faces.push(f.face);
+                        for f in l.pieces().faces(body) {
+                            if !faces.contains(&f) {
+                                faces.push(f);
                             }
                         }
                     }
@@ -8026,7 +8030,7 @@ fn beyond_the_end(
     body: &Brep,
     chain: &Chain,
     link: EdgeId,
-    ask: &BlendAsk,
+    (index, ask): (usize, &BlendAsk),
     tolerance: Length,
     rims: &crate::closed::Rims<'_>,
     budget: &mut Budget,
@@ -8037,18 +8041,16 @@ fn beyond_the_end(
         return Ok(None);
     }
     let (first, last) = (links.first(), links.last());
-    let k = if first.is_some_and(|l| l.covers(link)) {
-        1
-    } else if last.is_some_and(|l| l.covers(link)) {
-        links.len() - 2
-    } else {
-        return Ok(None);
+    let (own, k) = match (first, last) {
+        (Some(l), _) if l.covers(link) => (l.pieces(), 1),
+        (_, Some(l)) if l.covers(link) => (l.pieces(), links.len() - 2),
+        _ => return Ok(None),
     };
     let Some(before) = links.get(k) else {
         return Ok(None);
     };
     // the end link's vertices: the join with the link before, and the chain's end
-    let [s, t] = ends(body, link)?;
+    let [s, t] = stretch_ends(body, own)?;
     let join = if stretch_ends(body, before.pieces())?.contains(&s) {
         s
     } else {
@@ -8059,16 +8061,13 @@ fn beyond_the_end(
     // ([`side_crossing`], asked of the traced run below): a support with no edge there but the
     // end link has none to cross, and the chain is not traced for it (row PF5493: a notch's
     // second pass, whose end arc leaves the rib's side behind)
-    let Some(run) = body.edge(before.sole()) else {
-        return Ok(None);
-    };
     let has_side = |support: FaceId| {
         body.vertex(end).is_some_and(|v| {
             v.edges()
-                .any(|x| x.id() != link && x.fins().any(|f| f.face == support))
+                .any(|x| !own.covers(x.id()) && x.fins().any(|f| f.face == support))
         })
     };
-    if !run.fins().all(|f| has_side(f.face)) {
+    if !before.pieces().faces(body).all(has_side) {
         return Ok(None);
     }
     let trace = match crate::trace::trace_past_end(
@@ -8085,6 +8084,10 @@ fn beyond_the_end(
         Ok(t) => t,
         Err(TraceError::Exhausted(x)) => return Err(PlanError::Exhausted(x)),
         Err(TraceError::Stopped) => return Err(PlanError::Stopped),
+        // a link the trace does not read yet, not one it cannot run past the end (row PF7118)
+        Err(cause @ TraceError::SeveralEdges { .. }) => {
+            return Err(PlanError::trace(index, cause));
+        }
         Err(_) => return Ok(None),
     };
     // a run stalled toward an end no roll-on to an End settles (row PF1602's run-out, which
@@ -8460,15 +8463,19 @@ fn irregular_link(
         return Ok(None);
     }
     for link in chain.links() {
-        let e = link.sole();
-        if e == off {
+        if link.covers(off) {
             continue;
         }
-        let one = Chain::new(body, &[e]).map_err(|cause| PlanError::trace(ask, cause))?;
+        let edges: Vec<EdgeId> = link.pieces().iter().collect();
+        let one = Chain::new(body, &edges).map_err(|cause| PlanError::trace(ask, cause))?;
         match trace_on_rims(
             body, &one, &a.size, a.section, tolerance, rims, budget, stop,
         ) {
-            Err(cause @ (TraceError::TooTight { .. } | TraceError::BallFolds { .. })) => {
+            Err(
+                cause @ (TraceError::TooTight { .. }
+                | TraceError::BallFolds { .. }
+                | TraceError::SeveralEdges { .. }),
+            ) => {
                 return Ok(Some(cause));
             }
             Err(TraceError::Exhausted(x)) => return Err(PlanError::Exhausted(x)),
