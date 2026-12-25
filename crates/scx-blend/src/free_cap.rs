@@ -1265,6 +1265,50 @@ pub(crate) fn ledge_sides(
     Ok(None)
 }
 
+/// Whether the end face of a ledge past a split support ([`ledge_sides`]) falls behind the wall, the
+/// support that is whole: its edge on the split one's continuation leaves the vertex to the wall's
+/// open side, so none of the face is under the blend ([`tangent_class`] asks the same). It meets the
+/// wall and the continuation sharply: one that goes on smoothly from either (a raised cone over the
+/// cone that carries the support on, the lab's `tapered_stadium`) is no end of the rail.
+pub(crate) fn falls_behind(
+    body: &Brep,
+    v: VertexId,
+    others: &[EdgeId],
+    (end, sides): (FaceId, [Side; 2]),
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, SurfaceError> {
+    let whole = |s: &Side| s.on == s.support;
+    let (Some(wall), Some(split)) = (
+        sides.iter().find(|s| whole(s)),
+        sides.iter().find(|s| !whole(s)),
+    ) else {
+        return Ok(false);
+    };
+    let trace = others.iter().copied().find(|&y| {
+        body.edge(y).is_some_and(|g| {
+            g.fins().any(|f| f.face == split.on) && g.fins().any(|f| f.face == end)
+        })
+    });
+    let Some(out) = trace.and_then(|y| leaving(body, y, v)) else {
+        return Ok(false);
+    };
+    let Some(open) = tangent_outward_by(body, wall.on, v, None, budget, stop)? else {
+        return Ok(false);
+    };
+    if out.dot(open) <= ALONG {
+        return Ok(false);
+    }
+    let (Some(n), Some(next)) = (
+        tangent_outward_by(body, end, v, None, budget, stop)?,
+        tangent_outward_by(body, split.on, v, None, budget, stop)?,
+    ) else {
+        return Ok(false);
+    };
+    let sharp = |m: Vec3| n.cross(m).length() > corner::PIN_TANGENCY_SIN;
+    Ok(sharp(open) && sharp(next))
+}
+
 /// One side of a ledge's end ([`ledge_sides`]).
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Side {

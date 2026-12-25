@@ -4464,7 +4464,7 @@ fn plan_body(
                         // rows PF7673, PF7884: one past the end face's surface where the rail's
                         // support is split at the vertex runs out on that surface
                         if let Some(v) = at
-                            && past_split(body, asks, run, l, v, budget, stop)?
+                            && past_split(body, (asks, &bend_of), run, l, v, budget, stop)?
                         {
                             pasts.push(Some(Past::Split));
                             continue;
@@ -7381,6 +7381,10 @@ enum Past {
 /// ([`crate::runout::end_shape`]): where the rail is found to cross it before it leaves, the leave
 /// is behind the end, whether or not the trace got so far.
 ///
+/// `F` is a ledge as [`crate::free_cap`] reads one: curved, the edge convex, and `F` running off to
+/// the open side of the whole support, the wall ([`crate::free_cap::falls_behind`]). A flat end, or one
+/// that stands in the way of the blend, ends it as it did.
+///
 /// The crossing is the first one detected: a change of side between two of the 32 steps from the
 /// edge's middle to the leave, or, where there is none, a dip through the surface at the rail's
 /// nearest approach beside the least of them ([`crate::runout::end_surface_dip`]). One not read is
@@ -7392,7 +7396,7 @@ enum Past {
 /// The budget's and the stop's.
 fn past_split(
     body: &Brep,
-    asks: &[BlendAsk],
+    (asks, bend_of): (&[BlendAsk], &BTreeMap<EdgeId, Bend>),
     run: &Run,
     l: &Leave,
     v: VertexId,
@@ -7411,7 +7415,7 @@ fn past_split(
         0 => (hi < interval.min(), hi),
         _ => (lo > interval.max(), lo),
     };
-    if !past {
+    if !past || bend_of.get(&run.sole()) != Some(&Bend::Convex) {
         return Ok(false);
     }
     let others: Vec<EdgeId> = vertex
@@ -7436,6 +7440,19 @@ fn past_split(
         .any(|s| s.on != s.support && Some(s.support) == support)
     {
         return Ok(false);
+    }
+    // a flat end cuts the blend by its plane, and a short edge beside it has its own ends
+    let Some(acc) = scx_num::units::Accuracy::new(body.resolution().approx()) else {
+        return Ok(false);
+    };
+    if crate::flat::proved_plane(body, end, acc, budget, stop)?.is_some() {
+        return Ok(false);
+    }
+    match crate::free_cap::falls_behind(body, v, &others, (end, sides), budget, stop) {
+        Ok(true) => {}
+        Err(scx_surface::SurfaceError::Exhausted(x)) => return Err(PlanError::Exhausted(x)),
+        Err(scx_surface::SurfaceError::Stopped) => return Err(PlanError::Stopped),
+        Ok(false) | Err(_) => return Ok(false),
     }
     let span = [interval.mid(), inside];
     match crate::runout::end_surface_dip(run, l.rail(), body, end, span, budget, stop) {

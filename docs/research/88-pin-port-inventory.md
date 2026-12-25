@@ -161625,7 +161625,8 @@ as written, or at the net's own knots, for one span's. One test each, run on the
   that follows was refused from 6 up; both were right to 5. The rail on the block's end runs on beside the log's end face, and from 6 up its
   trace got as far as the block's lower edge and left there onto the log's disc; that leave made the end a crowded one. The end is the log's
   surface, which the rail crosses first: `plan::past_split` lets such a leave go wherever the support is split at the vertex
-  (`free_cap::ledge_sides`) and a crossing is detected before it, and the rail runs out as at the small sizes. Detected is a change of side
+  (`free_cap::ledge_sides`), the end face is curved and falls behind the wall (`falls_behind`; a flat end beside a short edge or a notch keeps
+  the end it had) and a crossing is detected before it, and the rail runs out as at the small sizes. Detected is a change of side
   between two of 32 steps from the edge's middle to the leave, else at the rail's nearest approach beside the least of them
   (`runout::end_surface_dip`): a chamfer of 29.99 on a wider block all but grazes the log, and the steps alone missed it (7603.489651, a flat end,
   for 9615.476389; t2 1283Q). A point not read leaves the leave in place. A chamfer at a split support is classed `Ledge::Follows`, so no flat
