@@ -581,7 +581,7 @@ fn several_values_and_a_shared_one() {
 }
 
 /// What has a place of its own is listed as read there, not returned a second time: a PMI note, a
-/// validation property and a part's material. That of one occurrence stays an attribute too.
+/// validation property and the material of a part or of one occurrence.
 #[test]
 fn what_is_read_elsewhere_is_not_an_attribute() {
     let entities = attribute(100, "semantic text", 13, &text("Deburr"))
@@ -597,14 +597,12 @@ fn what_is_read_elsewhere_is_not_an_attribute() {
             (105, Reason::Note),
             (115, Reason::Note),
             (125, Reason::Validation),
-            (135, Reason::Material)
+            (135, Reason::Material),
+            (145, Reason::Material)
         ]
     );
     assert!(read.left_out.iter().all(|l| !l.reason.is_loss()));
-    let [a] = &read.attributes[..] else {
-        panic!("{:?}", read.attributes)
-    };
-    assert_eq!((a.entity, &a.on), (145, &On::Occurrence(41)));
+    assert_eq!(read.attributes, []);
 }
 
 /// The other readers know a property by its own whole name. One that only ends like theirs is an

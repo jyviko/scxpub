@@ -417,9 +417,12 @@ fn a_product_with_a_material_property_and_no_shape_is_a_material() {
             part.unwrap().shapes.len()
         };
         assert_eq!(shapes(&ex), 1, "{property}");
-        // In a material's category it is one with its shape too.
-        let ex = part(&(stock("Aluminium", "raw material") + &shape));
-        assert_eq!((products(&ex), shapes(&ex)), (vec![84], 1), "{property}");
+        // In a material's category it is one with its shape too, but not listed: a caller that
+        // leaves out what is listed would lose its bodies.
+        let ex = part(&(stock("Aluminium", "raw material") + &made_from(90, 84, 1) + &shape));
+        assert_eq!((products(&ex), shapes(&ex)), (vec![], 1), "{property}");
+        let named = stated(Target::Definition(12), Some("Aluminium"), None);
+        assert_eq!(read(&ex), vec![named], "{property}");
     }
     // Nor is a product in no such category that says nothing of a material.
     let ex = part(&(stock("Blank", "detail") + &made_from(90, 84, 1)));
@@ -468,6 +471,103 @@ fn a_parts_own_material_and_the_lowest_ranking_go_first() {
     );
     let steel = stated(Target::Definition(12), Some("Steel"), None);
     assert_eq!(of_part(&part(&(base + &own("Steel")))), steel);
+}
+
+/// A product that an assembly has as a component, or that is one, is no bare material and is not
+/// listed: whoever leaves it out of a tree would lose the component. In a material's category it
+/// still gives its material.
+#[test]
+fn what_is_in_an_assembly_is_not_listed_as_a_material() {
+    let own = material(100, "#84", "", "Aluminium", "2700.", "#60") + KG_PER_M3;
+    let known = |of| stated(Target::Definition(of), Some("Aluminium"), Some(2.7));
+    for usage in [
+        "#73=NEXT_ASSEMBLY_USAGE_OCCURRENCE('1','','',#70,#84,$);\n",
+        "#73=NEXT_ASSEMBLY_USAGE_OCCURRENCE('1','','',#84,#70,$);\n",
+        "#73=( ASSEMBLY_COMPONENT_USAGE($) NEXT_ASSEMBLY_USAGE_OCCURRENCE() \
+         PRODUCT_DEFINITION_RELATIONSHIP('1','','',#84,#70) PRODUCT_DEFINITION_USAGE() );\n",
+    ] {
+        let of = |category| {
+            let assembly = &ASSEMBLY[..ASSEMBLY.find("#73=").unwrap()];
+            part(&(stock("Aluminium", category) + &made_from(90, 84, 1) + &own + assembly + usage))
+        };
+        let ex = of("detail");
+        assert_eq!((read(&ex), products(&ex)), (vec![known(84)], vec![]));
+        let ex = of("raw material");
+        let both = vec![known(84), known(12)];
+        assert_eq!((read(&ex), products(&ex)), (both, vec![]), "{usage}");
+    }
+}
+
+/// A casting (#94) ranked before a material: the part is made from the casting, so the material
+/// is not its. Ranked after it, alike or not at all, the material counts; and a usage of nothing or
+/// of the part itself is no choice at all.
+#[test]
+fn a_casting_ranked_first_leaves_the_part_without_the_material() {
+    let stocks = stock("Aluminium", "raw material")
+        + &made_from(90, 84, 2)
+        + "#92=PRODUCT('','Casting','',());\n#93=PRODUCT_DEFINITION_FORMATION('','',#92);\n\
+           #94=PRODUCT_DEFINITION('design','',#93,$);\n#87=PRODUCT_DEFINITION_SHAPE('','',#94);\n\
+           #88=SHAPE_DEFINITION_REPRESENTATION(#87,#30);\n"
+        + &material(100, "#94", "", "Iron", "7200.", "#60")
+        + KG_PER_M3;
+    let iron = stated(Target::Definition(94), Some("Iron"), Some(7.2));
+    let aluminium = stated(Target::Definition(12), Some("Aluminium"), None);
+    for (from, ranking, given) in [
+        ("#94", "1", false),
+        ("#94", "2", true),
+        ("#94", "3", true),
+        ("#94", "$", true),
+        ("#12", "1", true),
+        ("#999", "1", true),
+    ] {
+        let usage = format!("#91=MAKE_FROM_USAGE_OPTION('','','',#12,{from},{ranking},'',#99);\n");
+        let ex = part(&(stocks.clone() + &usage));
+        let mut expected = vec![iron.clone()];
+        expected.extend(given.then(|| aluminium.clone()));
+        assert_eq!(read(&ex), expected, "{from} {ranking}");
+        assert_eq!(products(&ex), [84]);
+    }
+}
+
+/// A long chain of parts each made from the next, closed to a loop, is walked once: only the part
+/// next to the material has it.
+#[test]
+#[allow(clippy::disallowed_types)] // the bound reads the wall clock; no result depends on it
+fn a_long_chain_of_usages_is_not_followed() {
+    let last = 100_000_u64;
+    let mut entities = stock("Aluminium", "raw material") + &made_from(90, 84, 1);
+    entities.extend((1000..1000 + last).map(|id| {
+        let next = if id + 1 == 1000 + last { 1000 } else { id + 1 };
+        format!(
+            "#{id}=PRODUCT_DEFINITION('design','',#11,$);\n\
+             #{}=MAKE_FROM_USAGE_OPTION('','','',#{id},#{next},1,'',$);\n",
+            id + 200_000
+        )
+    }));
+    entities += "#91=MAKE_FROM_USAGE_OPTION('','','',#5000,#84,0,'',$);\n";
+    let ex = part(&entities);
+    let start = std::time::Instant::now();
+    let (read, listed) = (read(&ex), products(&ex));
+    let took = start.elapsed();
+    assert!(took < std::time::Duration::from_secs(10), "{took:?}");
+    let of = |id| stated(Target::Definition(id), Some("Aluminium"), None);
+    assert_eq!((read, listed), (vec![of(12), of(5000)], vec![84]));
+}
+
+/// Of a material's product a density under a prefix STEP does not define has no size and is not
+/// given; the name is.
+#[test]
+fn a_products_density_under_an_unknown_prefix_is_not_given() {
+    let ex = part(
+        &(stock("Aluminium", "raw material")
+            + &made_from(90, 84, 1)
+            + &material(100, "#84", "", "Aluminium", "2700.", "#60")
+            + "#60=DERIVED_UNIT((#61,#62));\n#61=DERIVED_UNIT_ELEMENT(#64,1.);\n\
+               #62=DERIVED_UNIT_ELEMENT(#3,-3.);\n\
+               #64=( MASS_UNIT() NAMED_UNIT(*) SI_UNIT(.KILOO.,.GRAM.) );\n"),
+    );
+    let named = |of| stated(Target::Definition(of), Some("Aluminium"), None);
+    assert_eq!(read(&ex), vec![named(84), named(12)]);
 }
 
 /// Usages that name themselves, one another or nothing end.

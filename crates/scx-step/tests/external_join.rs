@@ -394,6 +394,38 @@ fn each_attribute_is_in_one_of_the_files() {
     );
 }
 
+/// The material of one occurrence stands in the structure file, where the occurrence is, and the
+/// part's own in the part's file.
+#[test]
+fn an_occurrences_material_is_in_the_structure_file() {
+    let [plate, brick, pin] = solids();
+    let of = |name: &str, density| Material {
+        name: name.into(),
+        density,
+    };
+    let (steel, brass) = (of("Steel", 7.85), of("Brass", 8.5));
+    let mut parts = assembly(&plate, &brick, &pin);
+    parts[2].bodies[0].material = Some(&steel);
+    parts[1].children[0].material = Some(&brass);
+    let names = FileNames::of_parts("root.stp", &parts);
+    let f = split(&parts, &names);
+    let read = |w: &Written| {
+        let ex = parse(&w.clone().into_parts().0.text).unwrap().exchange;
+        let own = material::read(&ex).into_iter().map(|m| (m.name, m.density));
+        let places = material::occurrences(&ex).into_iter();
+        let places = places.map(|m| (m.name, m.density));
+        assert_eq!(material::products(&ex), []);
+        (own.collect::<Vec<_>>(), places.collect::<Vec<_>>())
+    };
+    let said = |m: &Material| vec![(Some(m.name.clone()), Some(m.density))];
+    assert_eq!(read(&f.structure), (vec![], said(&brass)));
+    let of_parts: Vec<_> = f.parts.iter().map(|p| read(&p.written)).collect();
+    assert_eq!(
+        of_parts,
+        [(vec![], vec![]), (said(&steel), vec![]), (vec![], vec![])]
+    );
+}
+
 /// A file that was not read leaves its part in the assembly, placed and empty.
 #[test]
 fn a_missing_file_is_said_and_the_rest_is_joined() {

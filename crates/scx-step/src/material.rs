@@ -53,6 +53,14 @@ const CATEGORIES: [&str; 8] = [
     "stock core",
 ];
 
+/// The relations of an assembly to a component, as the product reader has them
+/// ([`scx_p21::product::OccurrenceKind`]).
+const ASSEMBLY: [&str; 3] = [
+    "NEXT_ASSEMBLY_USAGE_OCCURRENCE",
+    "ASSEMBLY_COMPONENT_USAGE",
+    "SPECIFIED_HIGHER_USAGE_OCCURRENCE",
+];
+
 /// The items of aspects read in all, for each entity of the file: a file whose aspects each list
 /// solids of their own needs one, and many aspects may share one long list.
 const ITEMS_PER_ENTITY: usize = 4;
@@ -107,6 +115,10 @@ pub struct OnOccurrence {
 /// does not change which statement wins. The parts whose material is a product alone come last, in
 /// id order. A material of one occurrence is not among these ([`occurrences`]).
 ///
+/// Of the products a part can be made from, the one of the lowest ranking counts, of equal ones or
+/// ones without a ranking the first. Where a casting or another part is ranked before every
+/// material, the part has none from there: its material is the casting's, which is not followed.
+///
 /// Many aspects may share one long list of solids. So the lists of all aspects together are read
 /// up to four items for each entity of the file; the material of an aspect whose list goes past
 /// that is not given. Nor is a name of more than 4,096 bytes.
@@ -154,21 +166,23 @@ pub fn read(ex: &Exchange) -> Vec<Stated> {
 }
 
 /// The products of the file that are materials and no parts, each its `PRODUCT_DEFINITION`, in id
-/// order. An import has each among its parts all the same.
+/// order. An import has each among its parts all the same; a caller that leaves them out of its
+/// tree loses no body and no component.
 ///
 /// A material is in a category that says so (`raw material`, or one of the composite materials
-/// practice such as `isotropic_material`), or a part is made from it, it states a material
-/// property and it has no shape. A casting that a part is made from is none of these. One in such a
-/// category may have a shape, and its bodies are in the import then: being listed here does not say
-/// that a product is empty.
+/// practice such as `isotropic_material`), or a part is made from it and it states a material
+/// property. One with a shape, or that an assembly has as a component or is itself, is not listed:
+/// of those in such a category [`read`] still gives the material to the parts made from them, and
+/// any other is a part, such as a casting. A shape in a file of its own is not asked for: a caller
+/// looks at [`Part::external_files`](crate::Part::external_files) for that.
 #[must_use]
 pub fn products(ex: &Exchange) -> Vec<u64> {
     let all = ex.in_id_order();
     let stated = properties(ex);
-    MadeFrom::new(ex, &all, &stated)
-        .materials
-        .into_iter()
-        .collect()
+    let MadeFrom {
+        materials, present, ..
+    } = MadeFrom::new(ex, &all, &stated);
+    materials.difference(&present).copied().collect()
 }
 
 /// The materials the file states of one occurrence each, in the order [`read`] gives those of
@@ -190,6 +204,9 @@ pub fn occurrences(ex: &Exchange) -> Vec<OnOccurrence> {
 struct MadeFrom {
     /// The `PRODUCT_DEFINITION`s that are materials.
     materials: BTreeSet<u64>,
+    /// The `PRODUCT_DEFINITION`s that have a shape or are in an assembly, as the whole or as a
+    /// component.
+    present: BTreeSet<u64>,
     /// Each part made from one: its `PRODUCT_DEFINITION` with the material's.
     parts: BTreeMap<u64, u64>,
 }
@@ -198,7 +215,7 @@ impl MadeFrom {
     fn new(ex: &Exchange, all: &InIdOrder<'_>, stated: &[Stated]) -> Self {
         let reference = |p: &[Param], at: usize| p.get(at).and_then(Param::as_ref_id);
         let mut categorised = BTreeSet::new();
-        let mut shaped = BTreeSet::new();
+        let mut present = BTreeSet::new();
         // Of each usage in id order: the part, its ranking, what it is made from.
         let mut usages = Vec::new();
         for (_, e) in all.iter() {
@@ -211,7 +228,11 @@ impl MadeFrom {
                     categorised.extend(products.iter().filter_map(Param::as_ref_id));
                 }
             } else if let Some(p) = shape_link(e) {
-                shaped.extend(reference(p, 0).and_then(|shape| shaped_part(ex, shape)));
+                present.extend(reference(p, 0).and_then(|shape| shaped_part(ex, shape)));
+            } else if ASSEMBLY.iter().any(|name| e.has(name)) {
+                let relates = e.record("PRODUCT_DEFINITION_RELATIONSHIP");
+                let relates = relates.unwrap_or_else(|| e.params());
+                present.extend([3, 4].into_iter().filter_map(|at| reference(relates, at)));
             } else if let Some(p) = e.record("MAKE_FROM_USAGE_OPTION") {
                 let (relates, own) = match e.record("PRODUCT_DEFINITION_RELATIONSHIP") {
                     Some(relates) => (relates, p),
@@ -237,16 +258,19 @@ impl MadeFrom {
                 Target::Items { .. } => None,
             })
             .collect();
-        let bare = |id: &u64| with_property.contains(id) && !shaped.contains(id);
+        let bare = |id: &u64| with_property.contains(id) && !present.contains(id);
         materials.extend(usages.iter().map(|u| u.2).filter(bare));
-        // The most preferred of a part's, a lower ranking; of equal ones the first.
-        usages.retain(|(made, _, from)| {
-            materials.contains(from) && !materials.contains(made) && part(ex, *made) == Some(*made)
+        let is_part = |id: u64| part(ex, id) == Some(id);
+        usages.retain(|&(made, _, from)| {
+            made != from && !materials.contains(&made) && is_part(made) && is_part(from)
         });
-        usages.sort_by_key(|(made, ranking, _)| (*made, *ranking));
+        // The most preferred of a part's, a lower ranking; of equal ones a material, the first.
+        usages.sort_by_key(|(made, ranking, from)| (*made, *ranking, !materials.contains(from)));
         usages.dedup_by_key(|u| u.0);
+        usages.retain(|(_, _, from)| materials.contains(from));
         Self {
             materials,
+            present,
             parts: usages.into_iter().map(|(made, _, of)| (made, of)).collect(),
         }
     }
@@ -297,14 +321,16 @@ fn properties(ex: &Exchange) -> Vec<Stated> {
         .collect()
 }
 
-/// The `PROPERTY_DEFINITION`s (entity ids) of which [`read`] gives every value: each is its
-/// target's name or density, or says the same again. One with another name than the target's, a
-/// value that is neither, or a target that is none, or whose solids [`read`] does not come to, is
-/// not among them.
+/// The `PROPERTY_DEFINITION`s (entity ids) of which [`read`] or [`occurrences`] gives every value:
+/// each is its target's name or density, or says the same again. One with another name than the
+/// target's, a value that is neither, or a target that is none, or whose solids [`read`] does not
+/// come to, is not among them.
 pub(crate) fn given(ex: &Exchange) -> BTreeSet<u64> {
-    let given = Gather::new(ex, Gather::part_or_solids).given;
-    given
+    let of_parts = Gather::new(ex, Gather::part_or_solids).given;
+    let of_occurrences = Gather::new(ex, |found, of| occurrence(found.ex, of)).given;
+    of_parts
         .into_iter()
+        .chain(of_occurrences)
         .filter_map(|(property, all)| all.then_some(property))
         .collect()
 }

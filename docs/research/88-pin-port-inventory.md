@@ -163462,3 +163462,18 @@ base across the next side's edge, 0.5 from the corner, which is 2.8 degrees wide
   a refusal names the part by its place in the whole list (`each_attribute_is_in_one_of_the_files`). PF8600's machine has attributes too.
 - Attributes on edges, vertices, bodies and PMI records are read and not written.
 - sampled: none. retries: none. slow-downs: none for a file without attributes, which is byte for byte the earlier one.
+
+## PF8933 as built (2026-12-25): materials that are products, or on one occurrence, in STEP (PR #474, #420)
+
+`scx_step::material::read` gives a part the material product it is made from (`MAKE_FROM_USAGE_OPTION`), `material::occurrences` the material
+of one occurrence, `material::products` the products that are materials and no parts; `write::Child::material` is written on the
+occurrence (maxwxyz). Research 74, "Materials that are products, and on one occurrence", has the rules.
+- An occurrence's material is never among `read`'s. A density that is no number above 0 refuses the file (`WriteError::ChildDensity`).
+- A material's name of over 4,096 bytes is not taken, where before it was; the writer writes it whole.
+- Ours on top: `products` lists nothing with a shape or in an assembly, so leaving out what it lists loses no body and no component.
+- Ours: a casting that is ranked before every material leaves the part without one; before, the material ranked after it was taken.
+- Ours: the attribute reader lists an occurrence's material as `Reason::Material`, as a part's, and returns it no second time.
+- With `write_files` an occurrence's material is in the structure file, a part's in its own. PF8600's machine has materials on occurrences.
+- Not read: what a casting is made from in turn, a category below `raw material`, a material on a `SPECIFIED_HIGHER_USAGE_OCCURRENCE`.
+- sampled: none. retries: none. slow-downs: `material::read` walks the file twice more for the usages and categories; an import does not
+  call it.

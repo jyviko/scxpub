@@ -162,7 +162,8 @@ pub enum Reason {
     Note,
     /// It is a validation property that [`crate::validation`] or [`crate::pmi`] reads.
     Validation,
-    /// It is a material, which [`crate::material::read`] gives.
+    /// It is a material, which [`crate::material::read`] gives, or of one occurrence
+    /// [`crate::material::occurrences`].
     Material,
 }
 
@@ -365,7 +366,7 @@ struct Reader<'a> {
     /// The representations and items that may still be read. Attributes with a value each of
     /// their own need fewer than the file has entities.
     looks: usize,
-    /// The properties [`crate::material::read`] gives, gathered at the first material asked about.
+    /// The properties of materials ([`material::given`]), gathered at the first one asked about.
     materials: Option<BTreeSet<u64>>,
     /// How many values each property's representations give, from each one on ([`Self::values`]).
     counts: BTreeMap<u64, Vec<usize>>,
@@ -512,10 +513,9 @@ impl<'a> Reader<'a> {
         .then_some(Reason::Validation)
     }
 
-    /// Whether [`crate::material::read`] gives every value of property `#property`. One of which it
-    /// gives less is an attribute: what is left of it would be lost there.
-    /// The material of one occurrence, which [`crate::material::occurrences`] gives, is an attribute
-    /// here as well.
+    /// Whether [`crate::material::read`] or, of one occurrence, [`crate::material::occurrences`]
+    /// gives every value of property `#property`. One of which they give less is an attribute: what
+    /// is left of it would be lost there.
     fn is_material(&mut self, property: u64) -> bool {
         let ex = self.ex;
         let named = self

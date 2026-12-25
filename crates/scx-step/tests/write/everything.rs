@@ -37,13 +37,14 @@ impl OwnAttribute {
     }
 }
 
-/// A child: a part, its placement, its name, its designator and its attributes.
+/// A child: a part, its placement, its name, its designator, its attributes and its own material.
 struct OwnChild {
     part: usize,
     placement: Frame,
     name: String,
     designator: String,
     attributes: Vec<OwnAttribute>,
+    material: Option<Material>,
 }
 
 /// A part likewise.
@@ -106,6 +107,7 @@ fn write_all(parts: &[OwnPart]) -> String {
                     name: &c.name,
                     reference_designator: &c.designator,
                     attributes: c.attributes.iter().map(OwnAttribute::given).collect(),
+                    material: c.material.as_ref(),
                     ..Child::new(c.part, c.placement)
                 })
                 .collect(),
@@ -123,7 +125,8 @@ fn write_all(parts: &[OwnPart]) -> String {
 /// pins, once turned a quarter about z and once laid over. The plate has a part number, a
 /// revision, a colour, a green hole, a named top and a layer it shares with the block; every
 /// kind of PMI is on the group, whose pins are of two materials. The plate has a description and
-/// attributes, on itself, on its top and on one of its places, which has a designator.
+/// attributes, on itself, on its top and on one of its places, which has a designator and is of
+/// another material. So is one of the group, in the unit that is placed twice.
 fn machine() -> Vec<OwnPart> {
     let own = |name: &str, body: Brep| OwnBody {
         name: name.to_owned(),
@@ -151,6 +154,7 @@ fn machine() -> Vec<OwnPart> {
         name: name.to_owned(),
         designator: String::new(),
         attributes: vec![],
+        material: None,
     };
     let said = |name: &str, value, group: &str| OwnAttribute(name.into(), value, group.into());
     let of = |name: &str, density| Material {
@@ -220,6 +224,8 @@ fn machine() -> Vec<OwnPart> {
     ];
     parts[0].children[0].designator = "PL1".to_owned();
     parts[0].children[0].attributes = vec![said("checked", Value::Boolean(true), "")];
+    parts[0].children[0].material = Some(of("Zinc", 7.14));
+    parts[1].children[1].material = Some(of("Iron", 7.87));
     parts[3].pmi = pmi;
     parts
 }
@@ -246,6 +252,7 @@ fn read_all(text: &str) -> (Vec<OwnPart>, Import) {
         Some(Colour::new(s.colour, s.opacity.unwrap_or(1.0), name).unwrap())
     };
     let materials = material::read(&ex);
+    let of_places = material::occurrences(&ex);
     let pmi = on_bodies(&read_pmi(&ex), &imp.built);
     assert_eq!((pmi.skipped, pmi.partial), (vec![], vec![]));
     let parts = pmi.parts;
@@ -327,12 +334,17 @@ fn read_all(text: &str) -> (Vec<OwnPart>, Import) {
                 let o = a.translation_part();
                 let f = frame([o.x, o.y, o.z], arr(a.z_axis()), arr(a.x_axis()));
                 let by = i.by.as_ref().unwrap();
+                let own = of_places.iter().find(|m| m.occurrence == by.entity);
                 OwnChild {
                     part: i.part,
                     placement: f,
                     name: by.name.clone(),
                     designator: by.reference_designator.clone().unwrap_or_default(),
                     attributes: said_of(&AttributeOn::Occurrence(by.entity)),
+                    material: own.map(|m| Material {
+                        name: m.name.clone().unwrap(),
+                        density: m.density.unwrap(),
+                    }),
                 }
             })
             .collect();

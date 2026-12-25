@@ -16452,20 +16452,23 @@ an import.
   `NEXT_ASSEMBLY_USAGE_OCCURRENCE`, or of its shape. It goes before the part's own there and nowhere
   else. `material::read` leaves it out as before, because its targets are parts and their solids, and
   a caller that takes it for the part's would weigh every occurrence wrong. `write::Child::material`
-  writes it. Where the property also has a `GENERAL_PROPERTY`, the attribute reader still returns it as
-  an attribute of the occurrence.
+  writes it. Where the property also has a `GENERAL_PROPERTY`, the attribute reader lists it as a
+  material, as it does a part's: returned twice, a caller that writes both again would be told that an
+  attribute is lost, because the writer leaves out attributes of that name.
 - **As a product.** A `MAKE_FROM_USAGE_OPTION` from a part to a material's product gives the part that
   material (PDM schema usage guide 4.3, section 4.5.3; composite materials practice 4.4, section
-  3.1.3). Of several the lowest ranking counts. What a property states of the part itself goes before
+  3.1.3). Of several the lowest ranking counts, of equal ones the first. Where a part that is no
+  material, such as a casting, is ranked before every material, the part is made from that one and has
+  no material from there. Only the next product is looked at, not what that is made from. What a property states of the part itself goes before
   it, and the product's density is taken only with its name.
 - **Which product is a material.** `MAKE_FROM_USAGE_OPTION` also says that a part is made from a
   casting or a blank. So a product counts as a material only where a category says it (`raw material`
   and the seven stock materials of the composite practice), or where a part is made from it, a property
   states its material and it has no shape.
 - **It is still one of the import's parts,** since the product structure does not tell it from any
-  other. `material::products` lists these, so that a caller can leave them out of its tree. One that
-  only its property makes a material has no shape. One in a material's category may have a shape, and
-  its bodies are in the import then, so a caller that keeps all geometry looks for bodies first.
+  other. `material::products` lists these, so that a caller can leave them out of its tree. One with a
+  shape, or in an assembly as a component or as the whole, is not listed, also in a material's
+  category: leaving it out would lose bodies or components.
 
 No file at hand has either form: none of the 17 NIST AP242 files names a `MAKE_FROM_USAGE_OPTION`. The
 tests are of small files written after the two documents.

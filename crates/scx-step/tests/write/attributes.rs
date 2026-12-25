@@ -1222,3 +1222,102 @@ fn an_occurrence_keeps_its_own_material() {
         );
     }
 }
+
+/// A material on an occurrence inside an assembly that is itself placed twice is written once, on
+/// the occurrence each of its placements goes back to, in every edition; what is read is written
+/// and read again as the same.
+#[test]
+fn a_material_on_a_nested_occurrence_comes_back_at_each_placement() {
+    let b = block([0.0; 3], [1.0; 3]);
+    let of = |name: &str, density| Material {
+        name: name.to_owned(),
+        density,
+    };
+    let (steel, brass, zinc) = (of("Steel", 7.85), of("Brass", 8.5), of("Zinc", 7.14));
+    let pins = two_pins(&b, &steel, &brass);
+    // The top has the assembly of two pins twice, the second time of zinc, and a pin of its own.
+    let [mut pair, pin] = pins;
+    pair.name = "Pair";
+    let top = Part {
+        name: "Top",
+        children: vec![
+            Child::new(1, at([0.0; 3])),
+            Child {
+                material: Some(&zinc),
+                ..Child::new(1, at([0.0, 9.0, 0.0]))
+            },
+            Child::new(2, at([0.0, 0.0, 9.0])),
+        ],
+        ..Part::default()
+    };
+    for c in &mut pair.children {
+        c.part = 2;
+    }
+    let parts = [top, pair, pin];
+    // The material of each placement of a part, from the top down, by the occurrence it has.
+    let placed = |ex: &Exchange| {
+        let of: Vec<_> = material::occurrences(ex);
+        let read = read(ex, &ReadOptions::default()).unwrap();
+        let tree = read.products;
+        let name = |i: &scx_step::Instance| tree.parts[i.part].name.clone();
+        let mut all: Vec<_> = tree.instances.iter().collect();
+        all.sort_by_key(|i| i.parent);
+        all.iter()
+            .map(|i| {
+                let by = i.by.as_ref().map(|by| by.entity);
+                let mut own = of.iter().filter(|m| Some(m.occurrence) == by);
+                let own = own.next().map(|m| (m.name.clone(), m.density));
+                (name(i), own)
+            })
+            .collect::<Vec<_>>()
+    };
+    for edition in [
+        Ap242Edition::First,
+        Ap242Edition::Second,
+        Ap242Edition::Third,
+        Ap242Edition::Fourth,
+    ] {
+        let options = WriteOptions::default().in_edition(edition);
+        let w = run(|cx| write(&parts, 0, &options, cx)).unwrap();
+        assert_eq!((w.edition, &w.omitted[..]), (edition, &[][..]));
+        let (ex, imported) = read_back(&text_of(&w));
+        assert_eq!(imported.built.len(), 1);
+        let found = placed(&ex);
+        let count = |name: &str, own: Option<&Material>| {
+            let own = own.map(|m| (Some(m.name.clone()), Some(m.density)));
+            let same = found.iter().filter(|(n, o)| n == name && *o == own);
+            same.count()
+        };
+        assert_eq!(found.len(), 8, "{found:?}");
+        assert_eq!((count("Top", None), count("Pair", None)), (1, 1));
+        assert_eq!(count("Pair", Some(&zinc)), 1);
+        assert_eq!((count("Pin", None), count("Pin", Some(&brass))), (3, 2));
+        // Two occurrences state one, not each of their placements; the part keeps its own.
+        assert_eq!(material::occurrences(&ex).len(), 2);
+        let own: Vec<_> = material::read(&ex).into_iter().map(|m| m.name).collect();
+        assert_eq!(own, [Some("Steel".to_owned())]);
+        assert_eq!(material::products(&ex), []);
+        assert_eq!(attributes_of(&ex), []);
+
+        // Written once more from what was read.
+        let of_read = |occurrence: u64| {
+            let all = material::occurrences(&ex);
+            let m = all.into_iter().find(|m| m.occurrence == occurrence)?;
+            Some(of(&m.name?, m.density?))
+        };
+        let links = ids(&ex, "NEXT_ASSEMBLY_USAGE_OCCURRENCE");
+        let again: Vec<_> = links.iter().map(|&id| of_read(id)).collect();
+        let mut next = 0;
+        let mut second = parts.clone();
+        // The writer has the occurrences of a part before those of the parts below it.
+        for part in [0, 1] {
+            for c in &mut second[part].children {
+                c.material = again[next].as_ref();
+                next += 1;
+            }
+        }
+        assert_eq!(next, links.len());
+        let w2 = run(|cx| write(&second, 0, &options, cx)).unwrap();
+        assert!(text_of(&w2) == text_of(&w), "{edition:?}");
+    }
+}
