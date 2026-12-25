@@ -1408,12 +1408,12 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 
 **Points clearly outside a solid, but close to it, are called inside.**
 
-- Input: 37 of the 68 T12 recipes, each asked about some 1,300 points. `c` is the resolution.
+- Input: 26 of the 68 T12 recipes (37 up to d917cbe37f), each asked about some 1,300 points. `c` is the resolution.
 - Truth: the recipe's exact point test. Only points certain to be on one side count.
-- solidcore: 4 to 52 points per recipe on the wrong side, all within 1.5·√3·`c` of the boundary. Most lie 2`c` outside a face and are called in.
+- solidcore: 1 to 28 points per recipe on the wrong side, 210 of 34,727 (589 up to d917cbe37f; #37454 took the points just above a rim out), all within 1.5·√3·`c` of the boundary. Most lie 2`c` outside a face and are called in.
 - scx: right on all of them.
 - Evidence: `pin_defects::slice` (its `Classification` findings); research 72 §14.13.
-- Seen: current pin.
+- Seen: pin 0b976da3bc.
 
 ### `loft-sheet-crosses-itself`
 
