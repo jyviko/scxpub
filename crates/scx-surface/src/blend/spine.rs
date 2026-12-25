@@ -701,7 +701,7 @@ impl Spine {
         };
         let (own, past) = (self.jet::<2>(p.joint, side), self.jet::<2>(p.joint, beyond));
         let speed2 = own.d[0].dot(own.d[0]);
-        if !(speed2 > 0.0) {
+        if speed2.is_nan() || speed2 <= 0.0 {
             return (self, 0.0);
         }
         // the part of the second derivatives' difference square to the spine: the rest is a
@@ -1104,7 +1104,7 @@ fn curved_end(
     let (_, u1, u2) = third(n)?;
     let mut out = n.clone();
     let mut raising = 0.0;
-    if !(size * u1 * u2 / c <= 0.5 * most) {
+    if size * u1 * u2 / c > 0.5 * most {
         let w = (most * c / size).sqrt();
         let w = w.min(u1);
         let away = if side == Approach::Above { 1.0 } else { -1.0 };
