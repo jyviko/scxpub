@@ -2233,10 +2233,11 @@ fn trace_links<'a>(
         // the next link's section square to its edge
         let centred = |r: &Run| -> Result<bool, TraceError> {
             let spine = r.blend().spine().single();
-            let rounds = r.blend().supports().each_ref().map(|s| match s.surface() {
-                Surface::Cylinder(c) => Some(c.radius()),
-                _ => None,
-            });
+            let rounds = r
+                .blend()
+                .supports()
+                .each_ref()
+                .map(|s| centre::cylinder(s, rims.promotes()).map(|(c, _)| c.radius()));
             // a chamfer held from its edge has no ball: its spine may be the curve its faces meet
             // in, which is not the edge's own (row PF5548)
             Ok(!r.blend().held_along()
@@ -6560,6 +6561,8 @@ fn run<R: Reach>(
         let mut own = true;
         // whether the net put in its place is a blend's own (row PF6129)
         let mut blend_net = false;
+        // whether that net is a blend's face, for which what the plan read it as stands
+        let mut of_round = false;
         // a rolled side's face beyond is often an earlier round, whose points are exactly its
         // net at the same `uv`: the station's proof and the leaves read the net
         if let Some((net, _)) = crate::geom::exact_net(s) {
@@ -6567,6 +6570,10 @@ fn run<R: Reach>(
             on_round |= rolled.get(k).copied().unwrap_or(false);
             own = false;
             blend_net = true;
+            // row PF8757: a round's face is that net, and what the plan read it as was proved
+            // of the net, so the net stands for it
+            of_round = matches!(s, Surface::Procedural(p)
+                if matches!(p.definition(), Definition::Blend(_)));
         }
         // the pin's closed chamfer on an offset whose fitted net meets itself at an angle:
         // the support is a net of the exact section closing smoothly, proved within the
@@ -6672,7 +6679,7 @@ fn run<R: Reach>(
         // a NURBS or offset face the plan read as a quadric stands for it (the pin's
         // `BlendQuadric::from_surface`): the exact class reads that quadric
         let support = match rims.analytic(*face_id) {
-            Some(a) if own => {
+            Some(a) if own || of_round => {
                 Support::standing_for(Arc::new(surface), side, placeholder(seed)?, a.clone())
             }
             // a wall revolved from an arc that passes its axis is a spindle torus, which no
@@ -7517,7 +7524,16 @@ fn run<R: Reach>(
             None
         } else {
             single
-                .and_then(|c| centre::mitre(c, tracer.blend.supports(), &size, at.offsets, tol))
+                .and_then(|c| {
+                    centre::mitre(
+                        c,
+                        tracer.blend.supports(),
+                        &size,
+                        at.offsets,
+                        tol,
+                        rims.promotes(),
+                    )
+                })
                 .map(|spine| Blend::new([s0.clone(), s1.clone()], spine, size.clone(), section))
                 .transpose()
                 .map_err(|cause| TraceError::Blend { cause })?
@@ -7764,7 +7780,16 @@ fn run<R: Reach>(
     let mitred = if centred {
         None
     } else {
-        single.and_then(|c| centre::mitre(c, tracer.blend.supports(), &size, at.offsets, tol))
+        single.and_then(|c| {
+            centre::mitre(
+                c,
+                tracer.blend.supports(),
+                &size,
+                at.offsets,
+                tol,
+                rims.promotes(),
+            )
+        })
     };
     // row PF7256: an edge that is a chain by itself (closed on itself or open at both ends) has no
     // neighbour to meet, so where its own planes fold over the centre's ellipse, or miss it, the

@@ -3884,7 +3884,7 @@ fn plan_body(
     // arc leaves the chains and each flank ends there (the `tight` module docs).
     // The faces beside the asked edges read as the quadrics they stand for (a NURBS or offset
     // face), once, for the bridges here and the rims and corners below.
-    let stood = crate::stand_in::of_edges(body, &order, budget, stop)?;
+    let stood = crate::stand_in::of_edges(body, &order, promotes, budget, stop)?;
     let mut retried = stood.retried;
     // what a run's end reads owe, where they were read in `f64` (row PF7319)
     let mut ends_owed = None;

@@ -30,6 +30,7 @@ use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_offset::{Join, shell};
 use scx_planar::{Region, Segment};
+use scx_surface::Surface;
 use scx_surface::blend::Section;
 
 fn mm(x: f64) -> Length {
@@ -50,6 +51,11 @@ fn with_proofs<T>(proofs: Proofs, f: impl FnOnce(&mut Cx<'_>) -> T) -> T {
 /// The block less its hole, extruded from z = 0 to z = 10, every edge rounded by 1 under
 /// `proofs`.
 fn holed_block_rounded(proofs: Proofs) -> Brep {
+    holed_block_rounded_under(proofs, false)
+}
+
+/// [`holed_block_rounded`] with geometry promotion disabled where `bare` (row PF6194).
+fn holed_block_rounded_under(proofs: Proofs, bare: bool) -> Brep {
     let p = |x: f64, y: f64| Point2::new(x, y);
     let line = |a: Point2, b: Point2| Segment::line(a, b);
     let doc = Document::default();
@@ -87,7 +93,12 @@ fn holed_block_rounded(proofs: Proofs) -> Brep {
         size: Size::Radius(mm(1.0)),
         section: Section::Circle,
     };
-    with_proofs(proofs, |cx| blend(&b, &[ask], cx))
+    let settings = Settings::new()
+        .with_proofs(proofs)
+        .with_geometry_promotion_disabled(bare);
+    let (mut scratch, stop) = (Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    blend(&b, &[ask], &mut cx)
         .unwrap_or_else(|e| panic!("{e:?}"))
         .done
         .body
@@ -138,31 +149,59 @@ fn the_rounded_holed_block_shells_inward_by_2() {
         let r = with_cx(|cx| scx_check::check(&made.body, cx, scx_check::Scope::Full).unwrap());
         assert!(r.is_clean(), "{proofs:?}: {r:?}");
     }
-    // the rim round at the cubic's (10, 10) end is a round by its stored definition, between
-    // the bottom cap and the vertical round there (on its net) (row PF3022); the faces'
-    // numbers follow the order the extrusion and the blend make them in, so all three are
-    // found by geometry
+    // the vertical round's net is its cylinder (row PF8757), so the round between it and the
+    // plane is the exact torus, and proved tangent to it all along
+    let (torus, across) = rim_round_beside_the_vertical(&b);
+    assert!(torus);
+    assert!(matches!(across, Tangency::Tangent { .. }), "{across:?}");
+}
+
+/// With geometry promotion disabled the vertical round's net is read as no cylinder: the rim
+/// round beside it is a round by its stored definition, and the two nets themselves are past
+/// the drop's angle across the rail, by their fit (rows PF3022, PF2475).
+#[test]
+fn a_rim_round_beside_a_rounds_net_is_not_tangent_by_the_nets() {
+    let (torus, across) =
+        rim_round_beside_the_vertical(&holed_block_rounded_under(Proofs::Prove, true));
+    assert!(!torus);
+    match across {
+        Tangency::NotTangent { angle, .. } => {
+            assert!(angle.lo > TANGENT_ANGLE && angle.hi < 3e-8, "{angle:?}");
+        }
+        t => panic!("{t:?}"),
+    }
+}
+
+/// The rim round of `b` at the cubic's (10, 10) end, between the bottom cap and the vertical
+/// round there: whether it is a torus, and how it meets the vertical round along their rail.
+fn rim_round_beside_the_vertical(b: &Brep) -> (bool, Tangency) {
+    // the faces' numbers follow the order the extrusion and the blend make them in, so all
+    // three are found by geometry
     let bottom = b
         .faces()
-        .find(|f| !mids(&b, f.id()).is_empty() && mids(&b, f.id()).iter().all(|m| m.z.abs() < 1e-9))
+        .find(|f| !mids(b, f.id()).is_empty() && mids(b, f.id()).iter().all(|m| m.z.abs() < 1e-9))
         .unwrap()
         .id();
     let verticals: Vec<_> = b
         .faces()
         .filter(|f| {
-            stored_supports(&b, f.id()).is_some()
-                && mids(&b, f.id())
+            stored_supports(b, f.id()).is_some()
+                && mids(b, f.id())
                     .iter()
                     .all(|m| (m.x - 10.0).abs() < 0.5 && (m.y - 10.0).abs() < 0.5)
         })
         .collect();
     assert_eq!(verticals.len(), 1);
     let f11 = verticals[0];
+    let beside = |f: &scx_brep::Face<'_>, g: scx_brep::FaceId| {
+        let g = b.face(g).unwrap();
+        f.uses()
+            .any(|u| g.uses().any(|v| v.record().edge == u.record().edge))
+    };
     let rounds: Vec<_> = b
         .faces()
         .filter(|f| {
-            stored_supports(&b, f.id())
-                .is_some_and(|s| s.len() == 2 && s.contains(&bottom) && s.contains(&f11.id()))
+            ![bottom, f11.id()].contains(&f.id()) && beside(f, bottom) && beside(f, f11.id())
         })
         .collect();
     assert_eq!(rounds.len(), 1);
@@ -174,16 +213,10 @@ fn the_rounded_holed_block_shells_inward_by_2() {
         .filter(|&e| f11.uses().any(|v| v.record().edge == e))
         .collect();
     assert_eq!(rails.len(), 1);
-    // the nets themselves: past the drop's angle across the rail, by the net's fit
     let rail = rails[0];
     let mut budget = Budget::new(1_000_000_000);
-    let across = tangent_all_along(&b, rail, TANGENT_ANGLE, &mut budget, &Stop::new()).unwrap();
-    match across {
-        Tangency::NotTangent { angle, .. } => {
-            assert!(angle.lo > TANGENT_ANGLE && angle.hi < 3e-8, "{angle:?}");
-        }
-        t => panic!("{t:?}"),
-    }
+    let across = tangent_all_along(b, rail, TANGENT_ANGLE, &mut budget, &Stop::new()).unwrap();
+    (matches!(round.surface(), Surface::Torus(_)), across)
 }
 
 /// The same shell of the block rounded by samples: its rounds' nets claim no bound, so that
