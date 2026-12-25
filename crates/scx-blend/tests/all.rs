@@ -387,6 +387,7 @@ mod rim_over_corner;
 mod rim_ring_on_nurbs;
 mod rim_roll_at_plate_corner;
 mod rim_round_off_short_wall;
+mod rim_round_past_wall;
 mod rim_split_points;
 mod rim_tangent_chamfer;
 mod ring_and_boss_foot;

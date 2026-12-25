@@ -332,8 +332,8 @@ struct Round {
     /// face the plan names off, and the other judged by the pin's own judge
     /// ([`turned_off`]). Unread for other rounds.
     off: [bool; 2],
-    /// For a turned chamfer that stops on a [`Floor`] past a short face, that face's far point
-    /// and where the chord meets the floor there, from the edge ([`chord_floors`], row `PF7856`),
+    /// For a turned chamfer or round that stops on a [`Floor`] past a short face, that face's far
+    /// point and where the chord or arc meets the floor there, from the edge ([`chord_floors`], row `PF7856`),
     /// in the order of `feet`: the section stops at the floor.
     floors: [Option<[Vec3; 2]>; 2],
     /// The warning on a chamfer beside a wall that bends, its faces bending on an exact
@@ -8585,7 +8585,7 @@ fn turned_off(
     Ok(off)
 }
 
-/// A floor a turned chamfer stops on (row `PF7856`): a concave circle about the axis of the
+/// A floor a turned chamfer or round stops on (rows `PF7856`, `PF8766`): a concave circle about the axis of the
 /// picked edge's own, the far side of a face shorter than the chamfer reaches (the foot of a low
 /// boss, of a shallow counterbore's wall). [`coaxial_floor`] reads it; the judgement of a wall's
 /// foot under [`crate::WallFoot::Stop`] names it, and the section is cut there.
@@ -8776,6 +8776,50 @@ impl ReadFloor {
         let stray = Ivl::from(self.strays(to)) + Ivl::from(off(to).mag());
         (stray.hi <= (Ivl::from(tol) * Ivl::from(sine)).lo).then_some((s, to))
     }
+
+    /// [`Self::meets`] for a round's section (row `PF8766`): where the arc from `fa` to `fb` of the
+    /// circle about `centre` of radius `radius` meets the section's line, as its share of the
+    /// arc's turn and its place. The feet lie on either side of the line, and the arc is shorter
+    /// than half the circle, so it meets the line once. A floor off the line by at most
+    /// [`Self::strays`] meets the circle no farther along than half the chord it cuts changes by.
+    fn meets_arc(
+        &self,
+        [fa, fb]: [Vec3; 2],
+        (centre, radius): (Vec3, f64),
+        tol: f64,
+    ) -> Option<(f64, Vec3)> {
+        let off = |p: Vec3| (held(p) - held(self.far)).dot(self.n);
+        let (a, b) = (off(fa), off(fb));
+        if !((a.lo > 0.0 && b.hi < 0.0) || (a.hi < 0.0 && b.lo > 0.0)) {
+            return None;
+        }
+        let n = unit(self.n.map(Ivl::mid))?;
+        let (ca, cb) = (fa - centre, fb - centre);
+        let along = unit(ca.cross(cb).cross(n))?;
+        let depth = off(centre);
+        // half the chord cut by a line up to `stray` off this one
+        let half = |stray: f64| {
+            let d = depth + Ivl::new(-stray, stray);
+            let left = Ivl::from(radius) * Ivl::from(radius) - d * d;
+            (left.lo > 0.0).then(|| left.sqrt())
+        };
+        let middle = centre - n * depth.mid();
+        // of the line's two places on the circle, the one within the arc's turn
+        let turn = |q: Vec3| fmath::atan2(ca.cross(q).length(), ca.dot(q));
+        let whole = turn(cb);
+        let reach = half(0.0)?.mid();
+        let within = |q: &Vec3| {
+            let v = *q - centre;
+            ca.cross(v).dot(ca.cross(cb)) > 0.0 && turn(v) < whole
+        };
+        let to = [middle + along * reach, middle - along * reach]
+            .into_iter()
+            .find(within)?;
+        let stray = (Ivl::from(self.strays(to)) + Ivl::from(off(to).mag())).hi;
+        let cut = half(stray)?;
+        let moved = Ivl::from(cut.hi) - Ivl::from(cut.lo) + Ivl::from(stray);
+        (moved.hi <= tol).then(|| (turn(to - centre) / whole, to))
+    }
 }
 
 /// `f`'s far point in the half plane through `start` and the floor there. `None` unless the picked edge and the foot are circles about the axis
@@ -8849,7 +8893,7 @@ enum Chord {
     Gone(EdgeId),
 }
 
-/// Where the section of the turned chamfer `r` is cut by `floors`. `None` where a floor it
+/// Where the section of the turned chamfer or round `r` is cut by `floors`. `None` where a floor it
 /// reaches does not cut it so.
 fn chord_floors(body: &Brep, r: &Round, floors: &[Floor], tol: f64) -> Option<Chord> {
     let mut cut = [None; 2];
@@ -8869,7 +8913,10 @@ fn chord_floors(body: &Brep, r: &Round, floors: &[Floor], tol: f64) -> Option<Ch
         if !(width > tol && (far - into * width).length() <= tol) {
             return None;
         }
-        let (s, to) = floor.meets(r.feet, tol)?;
+        let (s, to) = match r.circle {
+            Some(circle) => floor.meets_arc(r.feet, circle, tol)?,
+            None => floor.meets(r.feet, tol)?,
+        };
         *cut.get_mut(k)? = Some([far, to]);
         *at.get_mut(k)? = s;
         last = Some(f.foot);
@@ -11133,6 +11180,14 @@ fn runs_along(body: &Brep, rim: EdgeId, r: &Round, tol: f64) -> Option<bool> {
     Some(a.min(b) <= tol && a.max(b) >= len - tol)
 }
 
+/// [`Round::floors`] as the section ends on them: within the resolution of the face's far point
+/// there is no floor between, and the chord or arc ends at that point.
+fn floor_ends(r: &Round, doc: scx_brep::Document) -> [Option<[Vec3; 2]>; 2] {
+    let res = doc.resolution().approx().mm();
+    r.floors
+        .map(|f| f.map(|[far, q]| [far, if (q - far).length() > res { q } else { far }]))
+}
+
 /// The turned round `r`'s section as a region in the plane through the axis at the edge's
 /// start (x out from the axis, y along it), that plane's frame and `x0`, its direction out
 /// from the axis; `None` where the section has no such plane.
@@ -11153,7 +11208,8 @@ fn turned_profile(
     let local = |q: Vec3| Point2::new(q.dot(x0), q.dot(t.axis));
     let [fa, fb] = r.feet;
     let (p, a, b) = (local(w), local(w + fa), local(w + fb));
-    let mid = match r.circle {
+    // the blend's own side, or the part of it between two floors
+    let mid = |from: Point2, to: Point2| match r.circle {
         Some((c, _)) => {
             let c2 = local(w + c);
             let (u, v) = (a - c2, b - c2);
@@ -11162,9 +11218,9 @@ fn turned_profile(
             } else {
                 Sense::Reversed
             };
-            Segment::arc(c2, a, b, sense)
+            Segment::arc(c2, from, to, sense)
         }
-        None => Segment::line(a, b),
+        None => Segment::line(from, to),
     };
     // each side from the edge to a foot: a line on a plane, cylinder or cone, the short arc
     // on a sphere or torus
@@ -11183,26 +11239,29 @@ fn turned_profile(
     };
     let mut segs = Vec::with_capacity(5);
     if r.floors == [None; 2] {
-        segs.extend([side(0, p, a), mid, side(1, b, p)]);
+        segs.extend([side(0, p, a), mid(a, b), side(1, b, p)]);
     } else {
-        // the chord cut off at a floor (row `PF7856`): along the floor from the face's far side
-        // to the chord
-        let [fl0, fl1] = r.floors.map(|f| f.map(|f| f.map(|v| local(w + v))));
+        // the chord or arc cut off at a floor (rows `PF7856`, `PF8766`): along the floor from the
+        // face's far side to it, but where they meet at that side there is no floor between
+        let [fl0, fl1] = floor_ends(r, *doc).map(|f| f.map(|f| f.map(|v| local(w + v))));
         let from = if let Some([far, q]) = fl0 {
-            segs.extend([Segment::line(p, far), Segment::line(far, q)]);
+            segs.push(Segment::line(p, far));
+            if q != far {
+                segs.push(Segment::line(far, q));
+            }
             q
         } else {
             segs.push(side(0, p, a));
             a
         };
         if let Some([far, q]) = fl1 {
-            segs.extend([
-                Segment::line(from, q),
-                Segment::line(q, far),
-                Segment::line(far, p),
-            ]);
+            segs.push(mid(from, q));
+            if q != far {
+                segs.push(Segment::line(q, far));
+            }
+            segs.push(Segment::line(far, p));
         } else {
-            segs.extend([Segment::line(from, b), side(1, b, p)]);
+            segs.extend([mid(from, b), side(1, b, p)]);
         }
     }
     let reg =
@@ -11305,17 +11364,20 @@ fn turned_region(
         w_body = less_foot(w_body, p, cx)?;
     }
     // the round's face: the torus (the fixed ball's sphere, row PF5630; or the chord's cone,
-    // plane or cylinder) through the feet and the section's middle, each taken at another
-    // angle
+    // plane or cylinder) through the section's ends and middle, each taken at another angle.
+    // The ends are the feet, or where a floor cuts the section off: past it a torus that
+    // crosses itself is not carried on
+    let [fl0, fl1] = floor_ends(r, *doc);
+    let (ea, eb) = (fl0.map_or(fa, |[_, q]| q), fl1.map_or(fb, |[_, q]| q));
     let middle = match r.circle {
         Some((c, rad)) => {
-            let m = unit((fa + fb) * 0.5 - c).unwrap_or(fa);
+            let m = unit((ea + eb) * 0.5 - c).unwrap_or(ea);
             c + m * rad
         }
-        None => (fa + fb) * 0.5,
+        None => (ea + eb) * 0.5,
     };
     let samples =
-        [(fa, 0.3), (middle, 0.5), (fb, 0.7)].map(|(f, s)| t.centre + t.turn(w + f, s * t.sweep));
+        [(ea, 0.3), (middle, 0.5), (eb, 0.7)].map(|(f, s)| t.centre + t.turn(w + f, s * t.sweep));
     // a sphere only for the fixed ball (row PF5630, review 1218zzBV): the round's definition is
     // that same sphere, centre and radius to the precision `fixed_ball` snaps to; any other
     // circular section's face is its torus, so the face and its record are one analytic class
@@ -11334,6 +11396,9 @@ fn turned_region(
             (Surface::Sphere(_), Some(_)) => ball(s),
             (Surface::Torus(_), Some(_))
             | (Surface::Cone(_) | Surface::Plane(_) | Surface::Cylinder(_), None) => true,
+            // cut off at a floor, a ball wider than its centre's circle: its torus crosses
+            // itself, and its arc is turned as it is
+            (Surface::Procedural(_), Some(_)) => r.floors != [None; 2],
             _ => false,
         };
         if !kind {

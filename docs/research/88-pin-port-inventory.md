@@ -163426,3 +163426,10 @@ base across the next side's edge, 0.5 from the corner, which is 2.8 degrees wide
   `blends.rs`, `pf8869`: `feet_that_turn_back_along_an_ellipse_show_no_overlap` (two parallel cuts of a unit cylinder, 6 apart),
   `an_arc_many_turns_up_is_read_where_it_runs` and
   `stretches_overlap_only_where_points_of_the_old_one_show_it`.
+
+## PF8766 as built (2026-12-25)
+
+- **A low rim's round rolled past its foot (PF8766)**, `EdgeOverflow::RollPast` only: as PF7856 for the chamfer, the
+  section is cut at the floor the foot stands on, here an arc by a line. Boss 8 x 0.5 on a plate at 0.6,
+  0.8904 and 1: 16096.726695, 16092.766736, 16091.130149. Where the arc comes to the floor within the resolution of
+  the foot there is no floor between, and it ends at the foot. `EdgeOverflow::KeepEdges` is PF7858's and unchanged.

@@ -14836,8 +14836,8 @@ fn off_into_material(
             {
                 continue;
             }
-            // a rim's chamfer rolled past a foot about its own axis: its section is cut at the
-            // floor there, no wall's column needed (row PF7856). Where the far edge is to be kept
+            // a rim's chamfer or round rolled past a foot about its own axis: its section is cut at
+            // the floor there, no wall's column needed (rows PF7856, PF8766). Where the far edge is to be kept
             // (`EdgeOverflow::KeepEdges`) the blend fitted to it is another (row PF7858)
             let floor = |foot| crate::crease::Floor { edge, face, foot };
             let rolled = |foot| {
@@ -15035,12 +15035,13 @@ pub(crate) fn kept_over_foot(
     Ok(())
 }
 
-/// Whether `ask`, a chamfer of one size along its edge, stops on the floor `f`
+/// Whether `ask`, a chamfer or a round of one size along its edge, stops on the floor `f`
 /// ([`crate::crease::coaxial_floor`]).
 fn rim_floor(body: &Brep, ask: &BlendAsk, f: crate::crease::Floor, tol: f64) -> bool {
     if !matches!(
         (&ask.size, ask.section),
         (crate::Size::Chamfer(_), scx_surface::blend::Section::Chord)
+            | (crate::Size::Radius(_), scx_surface::blend::Section::Circle)
     ) {
         return false;
     }
@@ -16893,7 +16894,7 @@ fn once(
         }
     }
     refuse_corners(body, plan, asks, opts, routes)?;
-    // a rim's chamfer that stops on the floor past a short face (row PF7856): the crease trim
+    // a rim's blend that stops on the floor past a short face (rows PF7856, PF8766): the crease trim
     // alone cuts its section there, so no other route is asked; a plan it is not for is refused
     // by the foot's name
     if let Some(f) = floors.first() {
