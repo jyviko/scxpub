@@ -18,7 +18,7 @@ use scx_brep::{
 use scx_num::cert::{Basis, Cert, Claim, EdgeEnd, Method, Proofs, Reads, Recorded};
 use scx_num::frame::Sense;
 use scx_num::units::{Accuracy, Length};
-use scx_surface::Surface;
+use scx_surface::{Surface, vertex_curve_gap};
 
 use super::Work;
 use crate::assemble::{Assembler, Reach, Result};
@@ -112,7 +112,9 @@ impl Assembler<'_> {
                 let Some(p) = self.point_of(*v) else {
                     return Ok(None);
                 };
-                let off = (x.curve.point(t) - p).length();
+                let Ok(off) = vertex_curve_gap(p, &x.curve, t).map(|b| b.upper()) else {
+                    return Ok(None);
+                };
                 let (id, worst) = match corners.get(v) {
                     Some(&c) => c,
                     None => (draft.add_vertex(VertexRecord::new(p))?, 0.0),
