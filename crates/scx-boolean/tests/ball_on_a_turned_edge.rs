@@ -12,9 +12,6 @@
 //! disc of area pi/2, so the shared volume grows by `a (kx - ky) pi/2`. What is left out is under
 //! `2 a^2`: the product of the two shifts, at most `a^2 / 2`, counted over a chord of length 2,
 //! and terms of higher order (the caps cut by the bottom and top planes are of order `a^4`).
-//!
-//! The ignored tests are refused today with two different defects. No turned pair was seen to
-//! give a wrong volume.
 #![allow(
     clippy::disallowed_methods, // the closed form and the turn; the tested paths use fmath
     clippy::unwrap_used,
@@ -140,7 +137,8 @@ fn a_ball_on_the_edge_of_a_cube_that_is_square_to_it_or_nearly_so_combines_with_
 
 /// The cube's bottom plane cuts a cap about `a^2 / 2` deep from the ball, far below the
 /// coincidence, and the pair is answered as one touch with no section. The bottom edge through
-/// that cap still crosses the ball twice, and the stretch between the crossings lies on it.
+/// that cap still crosses the ball twice: the stretch between the crossings lies on the ball, and
+/// parts the pieces inside it from those outside. Where it did not, all three were `Defect(Seeds)`.
 #[test]
 fn a_cube_turned_until_its_bottom_cuts_a_cap_thinner_than_the_resolution_combines_with_the_ball() {
     all_three_hold(Poles::Open, [1.0, 0.0], 1e-3);
@@ -154,17 +152,18 @@ fn a_cube_turned_until_its_bottom_plane_touches_the_ball_beside_the_face_combine
 }
 
 /// The ball's seam lies in the cube's side face y = 0 and its poles are at the ends of the edge.
-/// Only the subtraction fails. It opens the touch with the bottom plane into a circle where the
-/// two part by the zone (`mouth`), and that circle cuts the seam 4.5e-3 from the pole. The stretch
-/// of the seam from the pole to the cut is read as running along the cube's bottom edge, as its far
-/// end is within the coincidence of that edge (`on_rim`), but the merge holds that end on the bottom
-/// face alone. The edge is not cut there, so it has no piece between the same two points
-/// (`Build::shared`). With the stretch not read along the edge the subtraction ends in
-/// `Defect(Build)` instead: a second fault stands behind this one.
+/// Which way the cube is turned says on which side of the cube's corner the ball touches the bottom
+/// plane, by a billionth: inside the face, past one of its edges, or past both. The touch is at the
+/// corner each time, so no wall is opened there (`mouth`). Past both edges it was, by a circle that
+/// cut the seam 4.5e-3 from the pole beside the bottom's edge, and the subtraction ended in
+/// `Defect(Piece)`.
 #[test]
-#[ignore = "BO-defect: Defect(Piece) in the subtraction, a seam's stretch read along an edge that is not cut at its end"]
 fn a_cube_turned_by_a_billionth_combines_with_a_ball_whose_seam_lies_in_its_face() {
-    all_three_hold(Poles::OnTheEdge, [-0.6, 0.8], 1e-9);
+    for axis in [[-0.6, 0.8], [-0.6, -0.8], [0.6, 0.8], [0.6, -0.8]] {
+        for a in [1e-9, 1e-8, 1e-7, 1e-6, 3e-6] {
+            all_three_hold_and_check_clean(Poles::OnTheEdge, axis, a);
+        }
+    }
 }
 
 /// The cube's upper corner stands 2e-5 from the ball's upper pole: past the coincidence, so the

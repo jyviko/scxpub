@@ -375,7 +375,11 @@ fn outward(s: &Surface, at: Point3) -> Option<scx_num::vector3d::Vec3> {
 }
 
 /// Whether `at` lies within `zone` of an edge of `face` (of `side`) that is no seam and no
-/// split of the face's surface ([`split_of`]).
+/// split of the face's surface ([`split_of`]), its ends included: a touch a hair past a corner of
+/// the face has no foot inside either edge there ([`crate::geom::edge_foot`]), and stands at both
+/// (PF8386: a ball on a cube's edge, the cube turned 1e-9, touched the bottom's plane 1e-9 outside
+/// its corner; the wall was opened there by a circle that cut the ball's seam beside the bottom's
+/// edge, and the seam ran along an edge not cut at its end).
 ///
 /// Its work is one foot per edge of the face.
 fn at_edge(
@@ -395,8 +399,9 @@ fn at_edge(
         if split_of(body, edge, face)? {
             continue;
         }
-        if crate::geom::edge_foot(edge, side, at, zone, budget, stop)?
-            .is_some_and(|f| f.distance <= zone)
+        if crate::faceface::end_within(edge, at, zone).is_some()
+            || crate::geom::edge_foot(edge, side, at, zone, budget, stop)?
+                .is_some_and(|f| f.distance <= zone)
         {
             return Ok(true);
         }

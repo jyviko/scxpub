@@ -161226,3 +161226,16 @@ pole and its two walls pass the pole within two zones, `1e-10` under the cube's 
   (`pcurve_loop_winds`, refused). Cube less ball is refused `TouchUnshared` where the pole touches the top inside the face.
 - Tests: `scx-boolean` `cube_corner_beside_pole`. retries: none. sampled: none. pin-shape: none.
 - slow-downs: a second pass of stage 4 where a pole point is on an edge; one foot per edge near a pole point.
+
+## PF8386 as built (2026-12-24): a touch a hair past a face's corner opens no wall
+
+- Case: a ball r 1 centred on a cube's edge, poles at the edge's ends, seam in the face y = 0, the cube turned 1e-9 about
+  (-0.6, 0.8, 0): cube less ball was `Defect(Piece)`. The pin builds it valid.
+- Cause: the ball touches the bottom's plane 1e-9 outside the bottom's corner. A touch at a face's edge opens no wall
+  (`mouth::pinched_at`), but `at_edge` asked only for a foot inside each edge, and past a corner neither edge has one. The
+  wall was opened by a circle that cut the ball's seam 4.5e-3 from the pole, beside the bottom's edge, which had no cut there.
+- Now `at_edge` counts an edge's ends (`end_within`), as the other readers of a rim do.
+- Tests: `ball_on_a_turned_edge`: four axes (the touch inside the corner, past either edge, past both), turns 1e-9 to 3e-6,
+  Full check clean. The file's tests of PF8387 and PF8388 (`Defect(Seeds)`) are asked since PR #401 (PF8299)
+  and pass without this change or PF8331's.
+- sampled: none. retries: none. slow-downs: two distances an edge at a pinched touch; not measured.
