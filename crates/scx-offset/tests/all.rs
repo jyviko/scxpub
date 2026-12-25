@@ -21,6 +21,7 @@ mod chamfered_tray_floor;
 mod chamfers_consumed;
 mod closed_chain;
 mod closed_shell_no_cavity;
+mod coil_end;
 mod cone_offset_wall;
 mod cone_top_notch;
 mod crevice_parting;
