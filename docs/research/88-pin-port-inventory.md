@@ -160889,5 +160889,9 @@ The arc and the chord on the end of a D-shaped bar (disc of radius 10, height 20
   within 1e-10 of it at all 12 sizes, scx within 1e-7 under Prove and 6e-5 under Sample, where each round's face stands up to 5e-6 off its
   round. At 90 degrees: r 0.2 570.544394127, 0.5 569.263121644, 0.6 568.608818739, 0.9 566.015047903, 1.1 563.799118183. At 135: r 0.9
   1642.072831829, 1 1640.468219997, 1.1 1638.707748108, 1.2 1636.793982517, 1.5 1630.158965864, 1.8 1622.239252574, 2 1616.282187875.
+- **Cost, a slow-down.** On sizes the intersector settled (90 degrees), both rounds, op only, instructions: r 0.2 Sample 2.18G to 7.00G (3.2
+  times), Prove 4.90G to 10.04G (2.1); r 0.9 Sample 2.45G to 11.82G (4.8), Prove 6.06G to 15.56G (2.6). Most of it is enclosing the nets for
+  the pcurves' gaps. Half the stations cost 2.0 to 3.1 times under Sample, but miss the closed form of a block's corner mitre by more than the
+  1e-8 its test holds, so the rib keeps them all. The pin's cost was not measured.
 - Tests: `d_bar_end` (four), `g2_turn_mitre::g2_rounds_of_walls_that_turn_and_lean_alike_mitre` (the pin's #36224). sampled: none new. retries:
   none.

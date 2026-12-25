@@ -3511,6 +3511,11 @@ fn section_mitre(
 /// stations. `None` where the rib through every other station stands off the ones between by
 /// more than a quarter of the approximation tolerance, or a pcurve is not certified within it of
 /// the rib on its net.
+///
+/// perf: PF8641: a slow-down on the sizes the intersector settled. Both rounds of a D-shaped
+/// bar's end cost 3.2 (r 0.2) to 4.8 (r 0.9) times the instructions under Sample, 2.1 to 2.6
+/// under Prove: most of it is enclosing the two nets for the pcurves' gaps. Half the stations
+/// cost 2.0 to 3.1 times, but the mitre of a block's corner is then not right to 1e-8.
 fn smooth_rib(
     n: &Nets<'_>,
     stations: &[([f64; 2], Point3, f64)],
