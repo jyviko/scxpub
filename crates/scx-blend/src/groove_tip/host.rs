@@ -78,8 +78,10 @@
 //! - a net that runs straight ([`Straight`]), as a rod's image does, is always united (row `PF6375`):
 //!   the union builds every size tried, mirrored or not, where the trim on the bisector is refused
 //!   on some under Prove and the blend's mitre on most turned ones. It is taken only where the
-//!   picked solid is the grooved rod alone, its ends clear of both whole rims; beside anything else the
-//!   chamfer is the blend's;
+//!   root's line, seen along the rod, meets the section at the two tips alone ([`Straight::once`]:
+//!   else a wall's plane cuts more of the rod than its side of the groove) and the picked solid is
+//!   the grooved rod alone, its ends clear of both whole rims. Beside anything else the chamfer is
+//!   the blend's;
 //! - the wall's cut is made by its own net carried on ([`wall_on_net`]): the working copy's wall and
 //!   the tool's face are put on that one net, so what the tool cuts and the wall are one face, and
 //!   the rim is a loop of the host's and the wall's edges alone. Trimmed on the bisector, the part
@@ -213,7 +215,8 @@ pub(super) fn option_f(
             };
             let clear = |rod: &Straight| {
                 let long = rod_ends((rod.at, rod.z, rod.r), t0, [a0, a1], s)?;
-                rod.alone(picked, [g.ball, *w0, *w1], long).then_some(())
+                (rod.once([t0, t1], zone) && rod.alone(picked, [g.ball, *w0, *w1], long))
+                    .then_some(())
             };
             if straight.as_ref().and_then(clear).is_none() {
                 return Ok(None);
@@ -1355,12 +1358,14 @@ struct Straight {
     z: Vec3,
     /// How far from the line through `at` along `z` it can be: its control points' farthest.
     r: f64,
+    /// Its first row of control points, once round.
+    ring: Vec<Point3>,
 }
 
 impl Straight {
     /// `s` as one: it closes exactly one way round and not the other, records no period (row
     /// `PF6703`), and its rows of control points across are the first moved along one line, each
-    /// point to within the `zone` and with the weight it has there. The surface is then within the
+    /// point to within the `zone` and with the weight it has there, all weights positive. The surface is then within the
     /// zone of its end curve moved along that line. `None` for anything else.
     fn read(s: &Surface, zone: f64) -> Option<Self> {
         let Surface::Nurbs(net) = s else {
@@ -1395,7 +1400,8 @@ impl Straight {
             for i in 0..round {
                 // (written so that a distance that is not a number is refused)
                 let near = (pole(i, j)? - pole(i, 0)? - step).length() <= zone;
-                if !near || weight(i, j)?.to_bits() != weight(i, 0)?.to_bits() {
+                let w = weight(i, 0)?;
+                if !near || w <= 0.0 || weight(i, j)?.to_bits() != w.to_bits() {
                     return None;
                 }
             }
@@ -1413,29 +1419,101 @@ impl Straight {
             at: from + middle,
             z,
             r: r + zone,
+            ring: ring.iter().map(|&p| from + p).collect(),
         })
+    }
+
+    /// Whether the line through a groove's `tips`, seen along the rod, meets the section at the tips
+    /// alone, so that the section is one piece on either side of it and the groove is all that its
+    /// two walls cut of the rod. A section of two lobes, the groove in one, is not that: each wall's
+    /// plane would cut the other too (review 1292P). Asked of the control points: a curve of positive
+    /// weights crosses a line no more often than its control polygon does (the variation diminishing
+    /// property), and a point too near the line to tell is taken on the side that crosses most.
+    fn once(&self, tips: [Point3; 2], zone: f64) -> bool {
+        let root = tips[1] - tips[0];
+        let Some(m) = self
+            .z
+            .cross(root)
+            .normalized()
+            .map(scx_num::vector3d::UnitVec3::as_vec)
+        else {
+            return false;
+        };
+        // the rows are each other's to the zone and the tips are the root's to it, which turns the
+        // line by up to two zones over its length
+        let wide = self.z.cross(root).length();
+        let side = |p: &Point3| {
+            let off = *p - tips[0];
+            let near = 2.0 * zone * (1.0 + off.length() / wide);
+            let h = off.dot(m);
+            if h > near {
+                Some(true)
+            } else if h < -near {
+                Some(false)
+            } else {
+                None
+            }
+        };
+        let sides: Vec<_> = self.ring.iter().map(side).collect();
+        most_crossings(&sides).is_some_and(|n| n <= 2)
+    }
+
+    /// Whether the whole of an end face on `s` is past `lo` or `hi` along the rod from `self.at`: a
+    /// flat one where its plane is within the rod's reach of the axis, a net's by its control points,
+    /// which hold it. No other kind is asked.
+    fn past(&self, s: &Surface, [lo, hi]: [f64; 2]) -> bool {
+        let up = |p: Point3| (p - self.at).dot(self.z);
+        match s {
+            Surface::Plane(p) => {
+                let n = Vec3::from(p.frame().z());
+                let along = n.dot(self.z);
+                let mid = (p.frame().origin() - self.at).dot(n) / along;
+                let half = self.r * n.cross(self.z).length() / along.abs();
+                mid - half >= hi || mid + half <= lo
+            }
+            Surface::Nurbs(net) => {
+                let ups = || net.points().points().iter().map(|&p| up(Point3::from(p)));
+                ups().all(|x| x >= hi) || ups().all(|x| x <= lo)
+            }
+            _ => false,
+        }
     }
 
     /// Whether `body` is this rod and the slit in it and nothing else: the faces `slit`, its side
     /// first and then the two walls, and two ends of one loop each, whose edges are all the side's
-    /// and stand clear of `lo` to `hi` along the rod from `self.at`.
-    fn alone(&self, body: &Brep, slit: [FaceId; 3], [lo, hi]: [f64; 2]) -> bool {
+    /// and which stand clear of `lo` to `hi` along the rod from `self.at`, all of each ([`Self::past`]).
+    fn alone(&self, body: &Brep, slit: [FaceId; 3], ends: [f64; 2]) -> bool {
         let [side, ..] = slit;
-        let up = |p: Point3| (p - self.at).dot(self.z);
-        let clear = |e: EdgeId| {
-            let past = least(body, e, up).is_some_and(|(x, _)| x >= hi)
-                || least(body, e, |p| -up(p)).is_some_and(|(x, _)| -x <= lo);
-            past && faces_of(body, e).contains(&side)
+        let mut others = body.faces().filter(|f| !slit.contains(&f.id()));
+        let end = |f: scx_brep::Face<'_>| {
+            f.loops().count() == 1
+                && f.uses()
+                    .all(|u| faces_of(body, u.edge().id()).contains(&side))
+                && self.past(f.surface(), ends)
         };
-        let ends: Vec<_> = body.faces().filter(|f| !slit.contains(&f.id())).collect();
-        ends.len() == 2
-            && ends.iter().all(|f| {
-                f.loops().count() == 1
-                    && f.loops()
-                        .flat_map(scx_brep::Loop::uses)
-                        .all(|u| clear(u.edge().id()))
-            })
+        others.next().is_some_and(end) && others.next().is_some_and(end) && others.next().is_none()
     }
+}
+
+/// How often at most a closed run of points crosses a line, each on the side given or, with `None`,
+/// on either; `None` where no point's side is known.
+fn most_crossings(sides: &[Option<bool>]) -> Option<usize> {
+    let start = sides.iter().position(Option::is_some)?;
+    let first = usize::from(sides.get(start).copied()??);
+    // the most crossings so far that end on each side
+    let mut most = [None; 2];
+    *most.get_mut(first)? = Some(0_usize);
+    let rest = sides.iter().cycle().skip(start + 1).take(sides.len());
+    for side in rest {
+        let [no, yes] = most;
+        let over = |stay: Option<usize>, cross: Option<usize>| stay.max(cross.map(|n| n + 1));
+        most = match side {
+            Some(true) => [None, over(yes, no)],
+            Some(false) => [over(no, yes), None],
+            None => [over(no, yes), over(yes, no)],
+        };
+    }
+    most.get(first).copied().flatten()
 }
 
 /// Whether a groove's host on `s` is a ring that option F takes: an analytic torus, or a net that
@@ -2497,6 +2575,67 @@ mod tests {
         let part = Extent2d::from_intervals(half, turn);
         let arc = torus.to_nurbs(&part).unwrap();
         assert!(!rings(&Surface::Nurbs(std::sync::Arc::new(arc))));
+    }
+
+    /// Review 1292P: a point whose side is not known counts as whichever crosses most, round the end.
+    #[test]
+    fn the_crossings_of_a_closed_run_are_never_counted_short() {
+        let run = |s: &str| {
+            let side = |c| match c {
+                '+' => Some(true),
+                '-' => Some(false),
+                _ => None,
+            };
+            most_crossings(&s.chars().map(side).collect::<Vec<_>>())
+        };
+        for (s, n) in [
+            ("++--", 2),
+            ("+0--", 2),
+            ("0+--", 2),
+            ("0+--0", 4),
+            ("+0+-", 4),
+            ("+-+-", 4),
+            ("--+--+", 4),
+            ("+00+", 2),
+            ("+++", 0),
+        ] {
+            assert_eq!(run(s), Some(n), "{s}");
+        }
+        assert_eq!(run("000"), None);
+    }
+
+    /// Review 1292P: an end of the rod is past a bound with all of itself: a flat one leaning by its
+    /// plane over the whole section, a net by its middle too, wherever its edges are.
+    #[test]
+    fn an_end_stands_clear_with_all_of_it() {
+        let rod = Straight {
+            at: Point3::ORIGIN,
+            z: Vec3::X,
+            r: 10.0,
+            ring: Vec::new(),
+        };
+        let past = |s: &Surface| rod.past(s, [-30.0, 30.0]);
+        let flat = |x: f64, lean: f64| {
+            let (sn, c) = fmath::sin_cos(lean);
+            let frame = Frame::new(Point3::new(x, 0.0, 0.0), Vec3::new(c, sn, 0.0), Vec3::Z);
+            Surface::Plane(Plane::new(frame.unwrap()))
+        };
+        assert!(past(&flat(31.0, 0.0)) && past(&flat(-31.0, 0.0)));
+        assert!(!past(&flat(29.0, 0.0)));
+        // leaning 0.2 it comes back by 10 tan 0.2, 2.03
+        assert!(past(&flat(32.1, 0.2)) && !past(&flat(31.9, 0.2)));
+        let knots = || KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+        let dented = |middle: f64| {
+            let at = |i: usize, j: usize| {
+                let x = if (i, j) == (1, 1) { middle } else { 40.0 };
+                [x, 12.0 * (i as f64 - 1.0), 12.0 * (j as f64 - 1.0)]
+            };
+            let points = (0..9).map(|k| at(k / 3, k % 3)).collect();
+            let net = Net::new(3, 3, points).unwrap();
+            let net = NurbsSurface::<3>::new(knots(), knots(), net, None).unwrap();
+            Surface::Nurbs(std::sync::Arc::new(net))
+        };
+        assert!(past(&dented(35.0)) && !past(&dented(-20.0)));
     }
 
     /// Row `PF6375`: a rod's net is read as straight, its line the rod's axis. A cone's is not, nor half

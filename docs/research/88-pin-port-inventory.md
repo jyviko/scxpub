@@ -163514,8 +163514,12 @@ base across the next side's edge, 0.5 from the corner, which is 2.8 degrees wide
 - **One construction, the union** (`Slit::united`, PF7095, PF7393), mirrored or not. On the 20 slits of `RODS` in both modes:
   the union builds all 40; the trim on the bisector with the blend's mitre below the wrap 32, and under Prove it lost one
   (zA 8, 45 degrees, s 0.3) the blend had built; the blend alone 14.
+- **Taken only where the groove is all its walls cut** (review 1292P): seen along the rod, the root's line meets the section at
+  the two tips alone. Asked of the control points, by the variation diminishing property; else the blend's. A closed section
+  need not be round: with two lobes and the groove in one, each wall's plane cuts both, and the union took the other lobe's
+  share out of the solid (2.330 for about 0.096), the check clean.
 - **Taken only where the picked solid is the grooved rod alone** (the body may have others, which are not met): the rod, two walls and two ends of one loop each, clear of both whole rims by the
-  size and the rod's reach. The analytic rod has a plain rod made for it (`plain_rod`), a net has none, so beside a hole or
+  size and the rod's reach, with all of each end (an enclosure). The analytic rod has a plain rod made for it (`plain_rod`), a net has none, so beside a hole or
   near an end the chamfer is the blend's as before (tested: it takes the integral's).
 - **248 slits** (zA 6 to 8, leans 0 to 45, turned 0 to 20, s 0.3 to 1.6, close by 1.39 to 1.42), each in Sample and Prove, against
   the integral of `chamfer_wrap/rod_union.py`:
