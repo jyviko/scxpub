@@ -166560,8 +166560,7 @@ Chamfers on both edges of a flat, together wider than it, each stand alone and m
   open), silent. Since PF1992 it takes 63.692141 and 48.118987. 40.605619 is, to the last digit, the ring of
   the chord whose point stands 2 off each face, the old law by offsets, so the held law is read as the cure.
 - Test `a_ball_pocket_kept_a_sphere_in_a_plate_of_nets_is_chamfered_as_in_planes`: sizes 0.5, 2 and 3.5, the ball upright and
-  leaning two ways, Sample and Prove, within 2e-4 of discs summed over the depth. One way of leaning is held in
-  Prove only: in Sample its blend takes 192 s at 0.5 and 2 on main since f61b022f77 (row PF9141).
+  leaning two ways, Sample and Prove, within 2e-4 of discs summed over the depth.
 - The band stays a net owing `ChamferAlong`, 1e-4 mm3 or less short, where the planes give the exact cone.
 - At 3.5 with the rim open the chamfer is refused naming 3.2174: the ball's circle in the side is 3 deep, which
   is 5 asin 0.6 = 3.2175 round the ball.
