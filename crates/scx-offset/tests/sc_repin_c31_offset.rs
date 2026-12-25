@@ -633,3 +633,81 @@ fn two_short_walls_beside_each_other_are_hollowed() {
     }
     none(&bad);
 }
+
+/// #37380: a block with a round of 0.3 along a tunnel's rim, up the tunnel's side and over its
+/// arch, on a wall turned 3 degrees from square: over the arch the ball rolls along an ellipse.
+/// The top, the far side and the floor each move in 0.01 past the round, and a shell of 0.1 is
+/// made beside it. (The part from the app has a tunnel that climbs as well, whose round is not
+/// made here yet.)
+#[test]
+fn faces_beside_a_round_on_a_slanting_tunnel_rim_move_in() {
+    let t = tan(3.0_f64.to_radians());
+    let wall = |y: f64| -(y + 1.0) * t;
+    let whole = extrude_xy(
+        polygon(&[
+            [wall(-2.2), -2.2],
+            [1.5, -2.2],
+            [1.5, 2.0],
+            [wall(2.0), 2.0],
+        ]),
+        0.0,
+        5.0,
+    );
+    let (big, spring) = (3.0, 1.2);
+    let tunnel = extrude_in(
+        &frame([0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]),
+        vec![
+            line([0.0, -1.0], [0.0, spring]),
+            arc(
+                [-big, spring],
+                [0.0, spring],
+                [-big, spring + big],
+                Sense::Forward,
+            ),
+            line([-big, spring + big], [-6.0, spring + big]),
+            line([-6.0, spring + big], [-6.0, -1.0]),
+            line([-6.0, -1.0], [0.0, -1.0]),
+        ],
+        Vec::new(),
+        -3.0,
+        3.0,
+    );
+    let sharp = cut(&whole, &tunnel);
+    let arch = |y: f64| spring + sqrt(big * big - (y + big) * (y + big));
+    let r = 0.3;
+    let part = fillet(
+        &sharp,
+        &[[wall(0.0), 0.0, 0.6], [wall(-1.0), -1.0, arch(-1.0)]],
+        r,
+    );
+    assert!(vol(&part) < vol(&sharp));
+    // the floor's corner between the tunnel's side and the wall, 93 degrees
+    let a = 93.0_f64.to_radians();
+    let off = r * r * (1.0 / tan(a / 2.0) - (PI - a) / 2.0);
+    let d = 0.01;
+    let mut bad = Vec::new();
+    for (name, on, taken) in [
+        ("top", [1.0, 1.0, 5.0], d * (6.3 + 3.78 * t)),
+        (
+            "side",
+            [1.0, 2.0, 1.0],
+            5.0 * (d * (1.5 + 3.0 * t) - d * d * t / 2.0),
+        ),
+        ("floor", [1.0, 1.0, 0.0], d * (3.0 + 4.0 * t - off)),
+    ] {
+        if let Some(e) = moved(&part, on, -d, vol(&part) - taken, None) {
+            bad.push(format!("{name}: {e}"));
+        }
+    }
+    match shelled(&part, &[[1.5, 1.0, 1.0]], 0.1) {
+        Err(e) => bad.push(format!("shell: {e:?}")),
+        Ok(b) => {
+            let report = with_cx(|cx| scx_check::check(&b, cx, Scope::Full).unwrap());
+            if !(report.is_clean() && report.class == Class::Solid) {
+                bad.push(format!("shell: {report:?}"));
+            }
+            println!("the shell has {}", vol(&b));
+        }
+    }
+    none(&bad);
+}
