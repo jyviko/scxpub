@@ -4072,10 +4072,12 @@ pub(crate) fn planned_of(plan: &Plan, e: EdgeId) -> Option<&crate::Planned> {
 }
 
 /// The faces of `run`'s rails at its end `end`. Row PF2402: where a rail crossed a split of its
-/// own surface, the end faces are read round from the face across it, which the rail ends on.
+/// own surface, the end faces are read round from the face across it, which the rail ends on. Row
+/// PF8622: where a side rolled over, from the face it rolled off, which stands for the face beyond
+/// at both ends of the edge ([`crate::tangent_roll::at_ends`]).
 pub(crate) fn split_faces(plan: &Plan, run: &Run, end: usize) -> [FaceId; 2] {
     let e = run.sole();
-    let mut faces = run.faces();
+    let mut faces = crate::tangent_roll::at_ends(plan.rolled_over(), e, run.faces());
     let planned = planned_of(plan, e);
     for (j, slot) in faces.iter_mut().enumerate() {
         if let Some(c) = planned.and_then(|p| p.split_cross(e, j))

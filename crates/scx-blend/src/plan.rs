@@ -4640,7 +4640,16 @@ fn plan_body(
                                     || end_face_corner(body, run, l, v).is_some()
                                     || at_end_corner_side(body, &chain, run, l)
                                     || past_end.is_some_and(|p: PastEnd| p.takes(body, run, l, v))
-                                    || past_end_faces(body, run, &ls, l, v, budget, stop)?
+                                    || past_end_faces(
+                                        body,
+                                        &rolled_over,
+                                        run,
+                                        &ls,
+                                        l,
+                                        v,
+                                        budget,
+                                        stop,
+                                    )?
                                     || rolled_back(body, &rolled_over, run, l, v, budget, stop)?
                                     || joins_rolled_link(body, &t, k, &rolled_over, l, v)?
                                     || match beyond_end_section(body, run, l, v, budget, stop)? {
@@ -7808,9 +7817,11 @@ fn dropped(
 /// tangent edges round the vertex, `make_nx1_corner_topology`): the end face's surface runs on
 /// into it and still cuts the round there. Across a crease the rail leaves its face before the
 /// end, an overflow. A face beyond on the end face's own surface is a split of it (row
-/// `PF953` B's roll-on), not this end.
+/// `PF953` B's roll-on), not this end. A side that `rolled` over is read at the vertex by the face it
+/// rolled off (row `PF8622`): the end faces go round from that one.
 fn past_end_faces(
     body: &Brep,
+    rolled: &[crate::tangent_roll::RolledOver],
     run: &Run,
     ls: &[Leave],
     l: &Leave,
@@ -7836,7 +7847,8 @@ fn past_end_faces(
     if let Some(slot) = onto.get_mut(other.rail()) {
         *slot = other.onto();
     }
-    let Some((faces, edges)) = crate::corner::end_chain(body, &others, run.faces(), onto) else {
+    let supports = crate::tangent_roll::at_ends(rolled, run.sole(), run.faces());
+    let Some((faces, edges)) = crate::corner::end_chain(body, &others, supports, onto) else {
         return Ok(false);
     };
     if others.len() == 3 {

@@ -105,6 +105,18 @@ pub(crate) fn support_of(
         .filter(|o| supports.contains(o))
 }
 
+/// The faces of `edge`'s own at its two ends, where its run is on `supports`: a support the round
+/// rolled onto ([`RolledOver::onto`]) stands beyond the vertices, and the face it rolled off holds
+/// them (row `PF8622`), [`support_of`] read the other way.
+pub(crate) fn at_ends(rolled: &[RolledOver], edge: EdgeId, supports: [FaceId; 2]) -> [FaceId; 2] {
+    supports.map(|s| {
+        rolled
+            .iter()
+            .find(|r| r.edge == edge && r.onto == s)
+            .map_or(s, |r| r.off)
+    })
+}
+
 /// [`decide`]'s answer: the sides that roll over, and those whose ball is off its face past
 /// a smooth far edge but whose face beyond is not proved to carry it (its offset by the ball
 /// folds, or is not proved unfolded): no ball of the asked size rolls on there (the pin
