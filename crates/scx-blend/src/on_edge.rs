@@ -425,6 +425,10 @@ pub(crate) struct RolledPast {
     pub(crate) w: Point2,
     /// The ball's side of the face rolled off.
     pub(crate) off_side: Side,
+    /// Where `x` is within the resolution of the rim (row `PF8630`), how far past the face
+    /// rolled off, away from the ball, the section region goes: `P' F (arc) W W'` in place of
+    /// `P F (arc) X Q`, `P'` and `W'` that far past `P` and `W`.
+    pub(crate) past: Option<f64>,
 }
 
 /// An end face of a line edge's strip where some end is not a plane square to the edge (the
@@ -1892,6 +1896,30 @@ pub(crate) fn section_of(t: &Touch, res: Resolution) -> Option<Region> {
             Segment::line(a, b),
             Segment::line(b, t.p),
         ];
+        return Region::new(segs, Vec::new(), res).ok();
+    }
+    // row `PF8630`: a side `X Q` shorter than the resolution is none, and at `W` the arc runs along
+    // the face rolled off, so the region closes past that face instead
+    if let Some(RolledPast {
+        w, past: Some(d), ..
+    }) = t.rolled
+    {
+        let [p1, w1] = [t.p, w].map(|u| Point2::new(u.x + d, u.y));
+        let segs = if ccw {
+            vec![
+                kept(p1, t.f),
+                Segment::arc(t.c, t.f, w, short(t.f, w)),
+                Segment::line(w, w1),
+                Segment::line(w1, p1),
+            ]
+        } else {
+            vec![
+                Segment::line(p1, w1),
+                Segment::line(w1, w),
+                Segment::arc(t.c, w, t.f, short(w, t.f)),
+                kept(t.f, p1),
+            ]
+        };
         return Region::new(segs, Vec::new(), res).ok();
     }
     let segs = match (t.rolled.map(|x| x.x), ccw) {

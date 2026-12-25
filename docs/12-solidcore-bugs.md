@@ -6864,6 +6864,17 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - scx (PF6105): builds the kept round on the spindle's apple band at every R where the region clears the axis, at the closed forms above (main rolled the closed rim past as the pin does and refused the bitten one, `blend_unrolled`).
 - Row: none for the pin (PF6105 is the scx work). Seen: pin 040be9a512.
 
+### `pin-keep-edges-hair-past-rolls-past`
+
+**solidcore rolls a kept (keep_edges) round past the far rim, without saying so, where its radius is larger than the wall by so little that the rolled ball passes the rim by less than the tolerance; with a small bite in the rim it refuses it.**
+
+- Input (case lab `disc_rim_overflow`, row PF8630): a disc of radius 50, z 0..20, a through bite of radius b on its rim, the top rim rounded 20.007812 with `overflow: keep_edges`.
+- Truth: the kept ball is tangent to the top and passes through the bottom rim, `c = sqrt(r^2 - (r - 20)^2)` in from it. Tanh-sinh over the radius: b 20 124163.006677712, b 2 132469.768875883. Rolled past: 124162.999032859 and 132469.760163086.
+- solidcore (pin c72e97cac7 by the lab's pin side): b 20 124162.99903285927, the rolled-past body; b 2 refused, `BlendFailed`. `fillet_outline` counts a rim only where the ball on the face's continuation passes inside it by more than the tolerance (here 1.5e-6).
+- scx (PF8630): keeps the rim, Full clean in both modes, at the truths above to 1e-5 (`crates/scx-blend/tests/round_over_opening.rs` `a_round_a_hair_past_the_wall_follows_the_law_asked`). Before, it followed the pin's test and then refused, `blend_unrolled`.
+- Also `5158-fillet-round-just-past-a-10mm-face` (a 40 x 10 x 20 bar's edge rounded 10.01 on a top 10 deep, 5e-6 past): solidcore 7139.874981156, rolled past, as the case's own derivation has it; the rim kept is 40 x 10 x 4.995e-6 more, 7139.876979156, scx's body.
+- Row: none (scx right).
+
 ### `round-into-boss-ends-not-mirror-alike`
 
 **A round along a tapered stadium's top, convex on the side walls and concave into the bosses, ends differently at mirror-image ends.**

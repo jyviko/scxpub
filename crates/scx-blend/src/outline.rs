@@ -37,10 +37,11 @@
 //! **Decided** as the pin decides it, in the round's section, where it is exact ([`decide`]):
 //! along a straight edge between two planes, or along a closed circular edge between a plane
 //! square to its axis and a coaxial cylinder. A rim of a face counts where the ball's rail on
-//! that face runs past it and the ball on the face's continuation passes inside it by more than
-//! the body's tolerance ([`rims_of_face`]: a convex sharp edge of the face along the whole
-//! round). The ball then touches the rim and is tangent to the other face, if its foot there
-//! lies on that face (short of its own rim) and it cuts neither face; exactly one such ball, or
+//! that face runs past it by more than the body's tolerance ([`rims_of_face`]: a convex sharp
+//! edge of the face along the whole round). How far the ball on the face's continuation then
+//! passes inside the rim does not matter (row `PF8630`): a radius a hair over the wall passes it
+//! by less than the tolerance, where the pin rolls past. The ball then touches the rim and is
+//! tangent to the other face, if its foot there lies on that face (short of its own rim) and it cuts neither face; exactly one such ball, or
 //! the round rolls past. Along a straight edge the ball's contact line must stay on the kept
 //! face over the edge's length ([`contact_on_face`]); about an axis the region the round
 //! takes must stay clear of the axis (`on_edge::folds`: a ring torus, or a spindle torus
@@ -301,12 +302,12 @@ struct Outline {
 }
 
 /// Each face's side in the section ([`SideAt`]) and whether the ball's rail on it runs past its
-/// nearest rim ([`decide`], `hair` its), with the edge's point. `None` where a rail does not leave the edge.
+/// nearest rim by more than `tol` ([`decide`]); with the edge's point. `None` where a rail does not leave the
+/// edge.
 fn sides_at(
     lines: [Line2; 2],
     c2: Point2,
     rims: [&[Point2]; 2],
-    hair: bool,
     tol: f64,
 ) -> Option<(Point2, [SideAt; 2], [bool; 2])> {
     let [l0, l1] = lines;
@@ -331,12 +332,10 @@ fn sides_at(
                 rim = Some((p, s));
             }
         }
-        // the rail runs past the rim, and the ball on the continued face passes inside it: by
-        // more than `tol` for an outer edge, however little for a foot
+        // the rail runs past the rim (row PF8630: however little the ball on the continued
+        // face passes inside it)
         if let Some(x) = passed.get_mut(k) {
-            *x = rim.is_some_and(|(p, s)| {
-                s < reach - tol && (hair || p.distance(c2) - line.signed(c2).abs() > tol)
-            });
+            *x = rim.is_some_and(|(_, s)| s < reach - tol);
         }
         if let Some(x) = sides.get_mut(k) {
             *x = Some(SideAt { line, along, rim });
@@ -352,9 +351,8 @@ fn sides_at(
 /// `lines` the faces' lines in the section, `c2` the centre of the ball on the faces'
 /// continuations, `rims[i]` the rims of face `i` in the section.
 ///
-/// A rim counts when the ball's rail on that face runs past it and the ball on the face's
-/// continuation passes inside it by more than `tol`, or, with `hair`, by any amount. The ball then touches that rim and stays
-/// tangent to the other face, if its foot there lies on that face (up to that face's own
+/// A rim counts when the ball's rail on that face runs past it by more than `tol`. The ball then touches
+/// that rim and stays tangent to the other face, if its foot there lies on that face (up to that face's own
 /// nearest rim) and it cuts neither face. Otherwise (no rim passed, or no such ball, or two)
 /// `None`.
 fn decide(
@@ -362,10 +360,9 @@ fn decide(
     c2: Point2,
     radius: f64,
     rims: [&[Point2]; 2],
-    hair: bool,
     tol: f64,
 ) -> Option<Outline> {
-    let (e, [s0, s1], [p0, p1]) = sides_at(lines, c2, rims, hair, tol)?;
+    let (e, [s0, s1], [p0, p1]) = sides_at(lines, c2, rims, tol)?;
     if !p0 && !p1 {
         return None;
     }
@@ -2921,7 +2918,7 @@ pub(crate) fn angle_past(
         return Ok(None);
     };
     let [r0, r1] = &s.rims;
-    let Some((at, sides, _)) = sides_at(s.lines, s.c2, [r0, r1], false, s.tol) else {
+    let Some((at, sides, _)) = sides_at(s.lines, s.c2, [r0, r1], s.tol) else {
         return Ok(None);
     };
     let Some(back) = setbacks(c, s.rd.faces, [sides[0].along, sides[1].along]) else {
@@ -3541,16 +3538,9 @@ fn touch(
         // read as its ball before it comes here ([`decided`])
         Cut::Width(_) => return Ok(None),
         Cut::Ball(_) => {
-            // a ball a hair wider than its side: a foot is kept, an outer edge is trimmed at its
-            // crease, a tolerance off (the pin's), read below
-            let outline = if let Some(outline) = decide(lines, c2, r, [r0, r1], false, tol) {
-                outline
-            } else {
-                foot_only = true;
-                let Some(outline) = decide(lines, c2, r, [r0, r1], true, tol) else {
-                    return Ok(None);
-                };
-                outline
+            // however little past the side: a foot and an outer edge are kept alike (row PF8630)
+            let Some(outline) = decide(lines, c2, r, [r0, r1], tol) else {
+                return Ok(None);
             };
             let (kk, q) = match outline.touches {
                 [Some(q), None] => (1, q),
@@ -3563,7 +3553,7 @@ fn touch(
             (kk, q, outline.centre, line.foot(outline.centre))
         }
         Cut::Chord(chamfer) => {
-            let Some((at, sides, _)) = sides_at(lines, c2, [r0, r1], false, tol) else {
+            let Some((at, sides, _)) = sides_at(lines, c2, [r0, r1], tol) else {
                 return Ok(None);
             };
             let into = [sides[0].along, sides[1].along];
@@ -3855,6 +3845,10 @@ fn touch(
     }))
 }
 
+/// How far past the wall the region of a round rolled past by a hair closes, of its radius
+/// (row `PF8630`).
+const HAIR_PAST: f64 = 1e-3;
+
 /// Whether the circle a chamfer ends on, on the cylinder `kept` about the axis `(o, a)`, stays on
 /// that face: no edge of it but the chamfered `e`, its own seams and, for an open arc, those on
 /// the faces `ends` it ends at ([`open_arc_clear`] judges them) reaches the heights between the rim
@@ -3938,7 +3932,7 @@ fn rolled(
     if keep && touch(body, plan, e, Cut::Ball(r), true, budget, stop)?.is_some() {
         return Ok(None);
     }
-    let Some((pe, [s0, s1], _)) = sides_at(lines, c2, [r0, r1], false, tol) else {
+    let Some((pe, [s0, s1], _)) = sides_at(lines, c2, [r0, r1], tol) else {
         return Ok(None);
     };
     // the face rolled off: the one whose rail runs past its nearest rim, exactly one
@@ -4007,7 +4001,24 @@ fn rolled(
     };
     let x = *x;
     // X on the face across, past Q the way the kept face runs from the edge
-    if !((x - q).dot(sk.along) > tol && x.x > tol) {
+    let past = (x - q).dot(sk.along);
+    // row PF8630: asked to roll past, a radius a hair over the wall leaves the rim by less than
+    // the resolution (r 20.0078 past a wall of 20: 1.5e-6). The round is still the rolled one:
+    // its region runs on down the arc to its foot `W` on the wall continued, below the face
+    // across, and closes a little past the wall ([`RolledPast::past`])
+    let hair = law == EdgeOverflow::RollPast && past > 0.0 && past <= tol;
+    if !((hair || past > tol) && x.x > tol) {
+        return Ok(None);
+    }
+    // (`W` past the wall is at `W`'s own angle about the centre, so the arc read there is the
+    // region's, and nothing else of the part may reach the strip past the wall)
+    let past = hair.then(|| (w.x - c2.x).signum() * HAIR_PAST * r);
+    // too narrow to build: not this route's
+    if past.is_some_and(|d| d.abs() <= 4.0 * tol) {
+        return Ok(None);
+    }
+    let end = past.map_or(x, |d| Point2::new(w.x + d, w.y));
+    if !(end.x > tol) {
         return Ok(None);
     }
     // the round a ring, horn or spindle torus (row `PF5959`: a spindle's apple band, the
@@ -4022,7 +4033,7 @@ fn rolled(
         [kept, off, onto],
         &ends,
         (o, a),
-        ([p, f, q], Some(x)),
+        ([p, f, q], Some(end)),
         (c2, r),
         false,
         tol,
@@ -4059,7 +4070,12 @@ fn rolled(
         f,
         c: c2,
         q,
-        rolled: Some(RolledPast { x, w, off_side }),
+        rolled: Some(RolledPast {
+            x,
+            w,
+            off_side,
+            past,
+        }),
         r,
         kept_centre: None,
         kept_side,
@@ -5264,7 +5280,7 @@ mod tests {
             let lines = [line([-1.0, 0.0], 0.0), line([0.0, 1.0], t)];
             let c2 = Point2::new(r, t - r);
             let rims: [&[Point2]; 2] = [&[Point2::new(0.0, 0.0)], &[Point2::new(100.0, t)]];
-            let o = decide(lines, c2, r, rims, false, 1e-5).expect("kept");
+            let o = decide(lines, c2, r, rims, 1e-5).expect("kept");
             let xc = (r * r - (r - t) * (r - t)).sqrt();
             assert!((o.centre.x - xc).abs() <= 1e-9 * r, "{r}: {:?}", o.centre);
             assert!(
@@ -5285,21 +5301,23 @@ mod tests {
         let lines = [line([-1.0, 0.0], 0.0), line([0.0, 1.0], t)];
         let rims: [&[Point2]; 2] = [&[Point2::new(0.0, 0.0)], &[Point2::new(l, t)]];
         let r = bound + 10.0;
-        assert!(decide(lines, Point2::new(r, t - r), r, rims, false, 1e-5).is_none());
+        assert!(decide(lines, Point2::new(r, t - r), r, rims, 1e-5).is_none());
         let r = bound - 10.0;
-        assert!(decide(lines, Point2::new(r, t - r), r, rims, false, 1e-5).is_some());
+        assert!(decide(lines, Point2::new(r, t - r), r, rims, 1e-5).is_some());
     }
 
-    /// A round passing the rim within the tolerance (rig `fillets/5158`'s r 10.01 on a 10 wall,
-    /// 5e-6 inside) is not kept: it rolls past. A foot is (`hair`, row `PF7858`).
+    /// A ball passing inside the rim by less than the tolerance (rig `fillets/5158`'s r 10.01 on
+    /// a 10 wall, 5e-6 inside) keeps it as any other does: `xc = sqrt(r² - (r - t)²)` (row
+    /// PF8630; the pin rolls past).
     #[test]
-    fn a_round_a_hair_past_its_wall_keeps_a_foot_alone() {
+    fn a_round_a_hair_past_its_wall_is_kept() {
         let (t, r) = (10.0, 10.01);
         let lines = [line([-1.0, 0.0], 0.0), line([0.0, 1.0], t)];
         let rims: [&[Point2]; 2] = [&[Point2::new(0.0, 0.0)], &[Point2::new(20.0, t)]];
-        let read = |hair| decide(lines, Point2::new(r, t - r), r, rims, hair, 1e-5);
-        assert!(read(false).is_none());
-        assert!(read(true).is_some());
+        let o = decide(lines, Point2::new(r, t - r), r, rims, 1e-5).expect("kept");
+        let xc = (r * r - (r - t) * (r - t)).sqrt();
+        assert!((o.centre.x - xc).abs() <= 1e-9 * r, "{:?}", o.centre);
+        assert!(o.touches[0].is_some() && o.touches[1].is_none());
     }
 
     /// The ball of review 1220zzJG, `R 5` about `(54, 0, 10)`: its box reaches `rho` from at
@@ -5330,7 +5348,7 @@ mod tests {
         let (t, r) = (10.0, 6.0);
         let lines = [line([-1.0, 0.0], 0.0), line([0.0, 1.0], t)];
         let rims: [&[Point2]; 2] = [&[Point2::new(0.0, 0.0)], &[Point2::new(20.0, t)]];
-        assert!(decide(lines, Point2::new(r, t - r), r, rims, false, 1e-5).is_none());
+        assert!(decide(lines, Point2::new(r, t - r), r, rims, 1e-5).is_none());
     }
 
     /// Row PF7858: two blends about one axis are held against each other by their sections only
