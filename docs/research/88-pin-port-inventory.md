@@ -161927,7 +161927,7 @@ cylinder of radius `5 - c` about a centre `c` past the conic's, `c = delta / (ro
 - Where the sides leave the order open (each lists both items, say), the two named representations decide if both items are crossed there, also where one of the two lists both items: crossed is then the only order in which each lists its own itself, as
   ISO 10303-43 wants, and that outranks a linked listing (12-25; before, such a use lost the placement it had). If only one item says so, it may be an origin both products use: the relationship is left out with
   `InvalidValue::ItemOrder` and the use has no placement. Main crossed these, right for a crossed file and wrong for one in order; the pin reads them as written, the other way about. Over the 512 ways four representations can list two
-  items in either order (a model of the rule), a listing with the part's origin on the part's side and the assembly's placement on the assembly's that main reads right is read right or left out, 20 of 180.
+  items in either order (a model of the rule), a listing with the part's origin on the part's side and the assembly's placement on the assembly's that main reads right is read right or left out, 4 of 180 (20 before 12-25).
 - An item listed only in linked representations is read in the length unit they agree on, those without a unit left aside; if none has one, in the named one's. If two differ and the item has a length, the relationship is left out with
   `InvalidValue::ItemUnits`. Main and the pin read it in the named one's.
 ## PF8707 as built (2026-12-25): every short entity name of ISO's list (PR #438, maxwxyz)
