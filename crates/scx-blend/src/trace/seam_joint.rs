@@ -455,7 +455,8 @@ fn over_a_pole(surface: &Surface, a: Point2, b: Point2) -> bool {
 /// cut in two, whose rounds must stay one face). A line's
 /// planes are parallel and a circle's all pass through its axis, on one side of which the path
 /// stays: neither folds. The same question [`super::planes_may_fold`] decides a link's route
-/// by, asked before any station is solved; like that one a choice of method, not a claim.
+/// by, asked before any station is solved; like that one a choice of method, not a claim: a fold
+/// at a place not read is not seen.
 ///
 /// perf: PF8471: [`super::BEND_READS`] curvatures and one centre solve for a link that
 /// ends at a seam's vertex, none on a line or a circle.
@@ -468,34 +469,39 @@ fn folds(
     if matches!(curve, Curve::Line(_) | Curve::Circle(_)) {
         return Ok(false);
     }
-    let back = |t: f64, c: Point3| runs_back(curve.point(t), super::bend(curve, t), c);
-    let at_end = [ta, tb].into_iter().zip(balls);
+    let back = |(t, side): (f64, Approach), c: Point3| {
+        runs_back(curve.point(t), super::bend(curve, t, side), c)
+    };
+    // each end read on the link's own side of it: a piece beyond a knot there is not the link's
+    let at_end = [(ta, Approach::Above), (tb, Approach::Below)]
+        .into_iter()
+        .zip(balls);
     if at_end
         .into_iter()
-        .any(|(t, c)| c.is_some_and(|c| back(t, c)))
+        .any(|(at, c)| c.is_some_and(|c| back(at, c)))
     {
         return Ok(true);
     }
-    let Some(t) = super::tightest_bend(curve, [ta, tb]) else {
+    let Some((t, side)) = super::tightest_bend(curve, [ta, tb]) else {
         return Ok(false);
     };
-    let jet = curve.jet::<1>(t, Approach::Above);
+    let jet = curve.jet::<1>(t, side);
     let [d] = jet.d;
     if let Some(c) = ball((jet.point, d))? {
-        return Ok(back(t, c));
+        return Ok(back((t, side), c));
     }
     let far = [ta, tb]
         .into_iter()
         .zip(balls)
         .filter_map(|(t, c)| Some((c? - curve.point(t)).length()))
         .fold(0.0, f64::max);
-    Ok(super::bend(curve, t).length() * far >= 1.0)
+    Ok(super::bend(curve, t, side).length() * far >= 1.0)
 }
 
 /// Whether the ball centred at `c`, in the plane square to an edge at its point `p`, runs back
 /// along its path as that plane goes on along the edge. `bend` is the edge's curvature vector at
-/// `p`: the plane's meeting with the path moves on by `1 - bend . (c - p)` times the edge's speed,
-/// which turns over where `c` passes the edge's axis of curvature.
+/// `p`: the centre's projected velocity, along the edge's tangent, is `1 - bend . (c - p)` times
+/// the edge's speed, which turns over where `c` passes the edge's axis of curvature.
 fn runs_back(p: Point3, bend: Vec3, c: Point3) -> bool {
     bend.dot(c - p) >= 1.0
 }
@@ -716,5 +722,36 @@ mod tests {
         };
         assert!(!none_there(3.0));
         assert!(none_there(5.0));
+    }
+
+    /// A link that ends at a knot past which its curve bends twenty times as tight (0.02 and 0.4
+    /// a mm) is read on its own side of it: as a stretch of the whole curve, split off from it and
+    /// with its parameter three times as fast. The whole curve folds.
+    #[test]
+    fn a_bend_past_the_link_s_end_is_not_the_link_s() {
+        let points = vec![
+            [-15.0, 1.0, 0.0],
+            [-5.0, 0.0, 0.0],
+            [5.0, 0.0, 0.0],
+            [15.0, 20.0, 0.0],
+        ];
+        let over = |by: f64| {
+            let knots = [0.0, 0.0, 0.0, 1.0, 2.0, 2.0, 2.0].map(|k| k * by);
+            let knots = scx_nurbs::KnotVector::new(2, knots.to_vec()).unwrap();
+            scx_nurbs::NurbsCurve::new(knots, points.clone(), None).unwrap()
+        };
+        let folds_on = |n: scx_nurbs::NurbsCurve<3>, [a, b]: [f64; 2]| {
+            let curve = Curve::Nurbs(n.into());
+            let at = |p: Point3, d: Vec3| p + Vec3::new(-d.y, d.x, 0.0) * (10.0 / d.length());
+            let ends = [(a, Approach::Above), (b, Approach::Below)].map(|(t, side)| {
+                let jet = curve.jet::<1>(t, side);
+                Some(at(jet.point, jet.d[0]))
+            });
+            folds(&curve, [a, b], ends, |(p, d)| Ok(Some(at(p, d)))).unwrap()
+        };
+        assert!(!folds_on(over(1.0), [0.0, 1.0]));
+        assert!(!folds_on(over(3.0), [0.0, 3.0]));
+        assert!(!folds_on(over(1.0).split(1.0).unwrap().0, [0.0, 1.0]));
+        assert!(folds_on(over(1.0), [0.0, 2.0]));
     }
 }
