@@ -175,9 +175,10 @@ fn a_bevel_or_a_round_on_a_square_end_follows_its_round() {
 
 /// The chamfer of 0.05 along `edge`, the third blend of the two tests below, is refused today, by
 /// name: its end at the vertex where the second blend stops is taken as an end at a smooth vertex,
-/// and no cap closes it (row PF8828). Before PF1992 it was built, on the notched block to
-/// 6718.343889 with a clean full check. The day it is built again this fails: take the `ignore`
-/// off the two tests, which hold what the moves of that body answer, and drop this one.
+/// and no cap closes it (row PF8828). The volume of the notched block with it is 6718.342857, by the
+/// integral from the input; before PF1992 it was built 1.0e-3 over that. The day it is built again
+/// this fails: take the `ignore` off the two tests, which hold what the moves of that body answer,
+/// and drop this one.
 fn third_is_refused(b: &Brep, edge: EdgeId, cx: &mut Cx<'_>) {
     let ask = BlendAsk {
         edges: vec![edge],
@@ -281,7 +282,7 @@ fn a_third_blend_on_the_second_is_refused_by_name() {
         let (b, patch, ids) = put(&b, shared(&b, round, ids[2]), second, ids, cx);
         let third = (Size::Chamfer(Chamfer::Equal(mm(0.05))), Section::Chord);
         let (b, _, ids) = put(&b, shared(&b, patch, ids[1]), third, ids, cx);
-        assert!((valid(&b, cx) - 6718.343889).abs() < 1e-5);
+        assert!((valid(&b, cx) - 6718.342857).abs() < 1e-5);
         for pick in [ids[0], ids[1]] {
             let made = direct::move_faces(&b, &[pick], Motion::Offset(mm(0.1)), cx);
             assert!(
