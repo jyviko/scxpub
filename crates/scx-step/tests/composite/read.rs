@@ -710,7 +710,9 @@ fn a_stock_materials_name_that_is_too_long_is_said_to_be_there() {
         let mut p = plate("PLY_LAMINATE", &FOUR[..1], 0.0);
         let f = &mut p.file;
         let stock = f.composites().materials[0].definition;
-        f.text = f.text.replace("PRODUCT('carbon tape','carbon tape'", "PRODUCT('',''");
+        f.text = f
+            .text
+            .replace("PRODUCT('carbon tape','carbon tape'", "PRODUCT('',''");
         let own = "x".repeat(bytes);
         let item = f.add(format!("DESCRIPTIVE_REPRESENTATION_ITEM('','{own}')"));
         let rep = f.add(format!("REPRESENTATION('material name',(#{item}),#4)"));
