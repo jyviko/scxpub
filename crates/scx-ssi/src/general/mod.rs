@@ -1573,10 +1573,10 @@ fn traced_here(
                     stop,
                 )
             };
-            // Both curves of a parting are found, each with one end at it, or the pair is refused.
+            // Both curves of a parting end at the one node there, or the pair is refused.
             let marched = match (marched, ends.first()) {
                 (Ok(mut t), Some(end)) if parting => {
-                    if !touch_end::both_part(&t, end) {
+                    if !touch_end::both_part(&t, end, tol) {
                         return Err(e);
                     }
                     t.owe(Owed::RimParting);

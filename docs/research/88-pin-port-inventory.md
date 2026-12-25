@@ -161570,14 +161570,15 @@ the pair was refused in both modes.
   step along the side to where the form is level across the line, the surfaces meet at the side to their rounding, the form is flat along one direction, the line runs into
   the extents one way only, and the gap has the other sign on the line than beside it. Its reach is
   where the two curves stand half the coincidence off the line. The march then runs from the sides'
-  start points, as the pin's does, and `both_part` counts the two ends at `P`; any other count keeps the
-  refusal. Owed `RimParting` (119). Prove refuses as before.
+  start points, as the pin's does, and `both_part` wants one crossing node at `P`,
+  within the march's own merge distance, and two ends that are that node's; any other end within the
+  reach keeps the refusal. Owed `RimParting` (119; its proof is PF8929). Prove refuses as before.
 - A near miss is not the touch: at `16.999999999` and `16.99999999999` both modes still refuse.
 - `scx_check` `cross`, "Loose records": at `y = 17.000001` the two rim points `5.3e-3` apart are one
   vertex, recorded `2.66e-3` as its two edges are, and the pair's allowance took that. Round and
   drill read as one surface at it and the check found two crossings that are not there. Where records
   loosen the pair past four times what the surfaces need and a net side shares a piece at it, the ask
-  is made again without the records, proved; only an answer with no shared piece replaces the first.
+  is made again without the records, proved; only an `Ok` with no coincident piece replaces the first.
   Holding the allowance to the vertex's reach was not built: the edges carry the same record as one
   number for their whole length.
 - Truth: discs of the round's section less circle lenses, summed over the height. Countersunk:

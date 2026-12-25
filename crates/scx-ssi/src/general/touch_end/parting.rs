@@ -24,7 +24,8 @@ use scx_surface::Surface;
 
 use super::{TouchEnd, feet, height_hessian_over, rounding, turn};
 use crate::error::SsiError;
-use crate::general::{End, Ends, Traced};
+use crate::general::march::NEAR;
+use crate::general::{End, Ends, NodeKind, Traced};
 
 /// How much farther than the end's reach the signs are read, so the gap there stands well over
 /// its rounding (256 times higher where it grows with the fourth power of the distance).
@@ -213,9 +214,19 @@ fn flat_direction([a, b]: [&Surface; 2], uv: [Point2; 2]) -> Option<(Vec3, Vec3,
     Some((ta.n.cross(across), across, big))
 }
 
-/// Whether the two curves of the parting `end` are found in `t`: just two ends lie within its
-/// reach, each at the node there.
-pub(crate) fn both_part(t: &Traced, end: &TouchEnd) -> bool {
+/// Whether the two curves of the parting `end` are found in `t`, traced at the coincidence `tol`:
+/// one crossing node lies at the parting, by the distance the march takes two crossings for one
+/// (`march::made_node`), and just two ends are that node's. The reach `end.err` says how far the
+/// curves may lie close together along their line, far past that distance: an end within it that is
+/// not the node's (a curve split at a seam there, another node, a rim) leaves it unclear what meets
+/// at the parting, and is refused.
+pub(crate) fn both_part(t: &Traced, end: &TouchEnd, tol: f64) -> bool {
+    let off = |p: Point3| (p - end.point).length();
+    let mut here = (t.nodes.iter().enumerate())
+        .filter(|(_, n)| n.kind == NodeKind::Crossing && off(n.point) <= NEAR * tol);
+    let (Some((node, _)), None) = (here.next(), here.next()) else {
+        return false;
+    };
     let mut at = 0_usize;
     for b in &t.branches {
         let Ends::Open { start, end: last } = b.ends else {
@@ -226,13 +237,11 @@ pub(crate) fn both_part(t: &Traced, end: &TouchEnd) -> bool {
             let Some(&[x, y, z]) = p else {
                 return false;
             };
-            if (Point3::new(x, y, z) - end.point).length() > end.err {
-                continue;
-            }
-            if !matches!(to, End::Node(_)) {
+            if to == End::Node(node) {
+                at += 1;
+            } else if off(Point3::new(x, y, z)) <= end.err {
                 return false;
             }
-            at += 1;
         }
     }
     at == 2

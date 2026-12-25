@@ -7,4 +7,4 @@ signs of the gap that count them are read at points, and the march ends its curv
 pin ends a trace where the surfaces' normals run together. Prove refuses such a pair. Owed: a box
 about the contact over which the form across the ruling is enclosed off zero, so the curves lie
 within `sqrt(2 |f| / m)` of the ruling (`f` the gap along it, `m` the form's lower bound), and the
-gap's sign enclosed along the box's edge, which counts them.
+gap's sign enclosed along the box's edge, which counts them. Row PF8929.

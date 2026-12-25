@@ -492,9 +492,10 @@
 //! that, a round and the drill it parts from as `h^4` read as one surface for `0.1` along them, and
 //! the round's rim as inside the drill's face. So where the allowance is over [`LOOSE`] times what
 //! the surfaces alone need and an ask with a net side names a shared piece, the ask is made once more
-//! without the records, every span proved. Only an answer that names no shared piece stands in the
-//! first's place: the faces are then two there, and its curves are scored at the pair's allowance as
-//! any are. Where it refuses, or names a shared piece too, the first answer stands.
+//! without the records, every span proved. An `Ok` with no coincident piece stands in the first's
+//! place, and only that: its curves are scored at the pair's allowance as any are, and what else it
+//! leaves open (a displaced branch, a meeting it may have beside a tangent curve) is reported as any
+//! answer's is. Where it refuses, or names a shared piece too, the first answer stands.
 //!
 //! **A crossing with no place** (row `PF7605`). A branch the surfaces cross along may claim its
 //! distance from both surfaces alone, as the surfaces traced stood off the stored ones

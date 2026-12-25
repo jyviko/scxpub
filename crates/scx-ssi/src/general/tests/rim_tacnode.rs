@@ -14,11 +14,12 @@ use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
 use scx_num::units::{Accuracy, Length, Resolution};
 use scx_num::vector3d::{Point3, Vec3};
-use scx_nurbs::{Approach, KnotVector};
+use scx_nurbs::{Approach, KnotVector, NurbsCurve};
 use scx_nurbs_surface::{Net, NurbsSurface};
 use scx_surface::{Cylinder, Surface};
 
-use super::super::{End, Ends, NodeKind, Traced, intersect_crossing_under};
+use super::super::touch_end::{TouchEnd, both_part};
+use super::super::{Branch, End, Ends, Node, NodeKind, Rim, Traced, intersect_crossing_under};
 use crate::SsiError;
 
 /// The product of two Bernstein polynomials.
@@ -213,4 +214,84 @@ fn a_near_miss_is_no_touch() {
             assert!(met(y, sampled).is_err(), "at {y}, sampled {sampled}");
         }
     }
+}
+
+/// The parting's two curves are counted at its node alone, however far along their line its reach
+/// goes: ends that only lie within the reach are not taken for them.
+#[test]
+fn only_ends_at_the_parting_node_are_counted() {
+    const TOL: f64 = 1e-5;
+    let found = met(17.0, true).unwrap();
+    let node = found.nodes[at_nodes(&found)[0]];
+    let end = TouchEnd {
+        point: node.point,
+        uv: node.uv,
+        err: 40.0 * TOL,
+        by: 40.0 * TOL,
+        held: 0.0,
+        chart: None,
+        crossed: 0,
+        owes: false,
+        along: Some(Vec3::new(0.0, 0.0, 1.0)),
+    };
+    assert!(both_part(&found, &end, TOL), "the two curves themselves");
+
+    let on = |h: f64| node.point + Vec3::new(0.0, 0.0, h);
+    let at = |h: f64, kind: NodeKind| Node {
+        point: on(h),
+        kind,
+        ..node
+    };
+    let piece = |from: (f64, End), to: (f64, End)| {
+        let points = [from.0, to.0].map(|h| {
+            let p = on(h);
+            [p.x, p.y, p.z]
+        });
+        let knots = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        Branch {
+            curve: Arc::new(NurbsCurve::new(knots, points.to_vec(), None).unwrap()),
+            ends: Ends::Open {
+                start: from.1,
+                end: to.1,
+            },
+            ..found.branches[0].clone()
+        }
+    };
+    let with = |nodes: Vec<Node>, branches: Vec<Branch>| Traced {
+        branches,
+        nodes,
+        ..found.clone()
+    };
+    let (far, half) = (100.0 * TOL, 20.0 * TOL);
+    let (rim, n0, n1) = (End::Rim(Rim::A), End::Node(0), End::Node(1));
+    let x = NodeKind::Crossing;
+
+    // The same made by hand, so that the refusals below are for what they change.
+    let two = with(
+        vec![at(0.0, x)],
+        vec![piece((0.0, n0), (far, rim)), piece((far, rim), (0.0, n0))],
+    );
+    assert!(both_part(&two, &end, TOL), "two curves by hand");
+
+    // One curve through the reach, split halfway along it: with no node at the parting, and with
+    // one no curve comes to.
+    for kind in [NodeKind::Seam, x] {
+        let split = |k: End| vec![piece((-far, rim), (half, k)), piece((half, k), (far, rim))];
+        let t = with(vec![at(half, kind)], split(n0));
+        assert!(!both_part(&t, &end, TOL), "one curve split at a {kind:?}");
+        let t = with(vec![at(0.0, x), at(half, kind)], split(n1));
+        assert!(!both_part(&t, &end, TOL), "split beside the node: {kind:?}");
+    }
+    // Two curves that end at two nodes: apart within the reach, and too near to say which is meant.
+    for h in [half, 2.0 * TOL] {
+        let t = with(
+            vec![at(0.0, x), at(h, x)],
+            vec![piece((0.0, n0), (far, rim)), piece((h, n1), (far, rim))],
+        );
+        assert!(!both_part(&t, &end, TOL), "two nodes {h:e} apart");
+    }
+    // Both curves at the node, and a third end within the reach.
+    let mut t = two;
+    t.branches.push(piece((half, rim), (far, rim)));
+    assert!(!both_part(&t, &end, TOL), "a third end");
 }
