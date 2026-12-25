@@ -15,6 +15,8 @@
     clippy::indexing_slicing
 )]
 
+use core::f64::consts::PI;
+
 use scx_blend::{BlendAsk, BlendOptions, Blended, Chamfer, InsertError, Size, blend_with};
 use scx_bodyq::nurbs_twin_of;
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
@@ -28,7 +30,9 @@ use scx_planar::{Corner, Region};
 use scx_surface::blend::Section;
 use scx_taper::Taper;
 
-use crate::sc::{block, cut, edges_at, frame, mm, polygon, sound, vol, with_cx};
+use crate::sc::{
+    block, common, cut, cylinder, edges_at, extrude_in, frame, mm, polygon, sound, vol, with_cx,
+};
 
 type V = [f64; 3];
 
@@ -70,48 +74,37 @@ fn picks(draft: f64, pocket: bool) -> ([V; 4], [V; 4]) {
     )
 }
 
-/// What a round of `r` takes off one corner edge of [`leaning_box`] whose rim edges are
-/// chamfered `sizes` back (module docs): the 8-point Gauss rule on `n` by `n` panels, the
-/// nearest plane changing along a line across them.
-fn off_with(draft: f64, sizes: [f64; 2], r: f64, n: u32) -> f64 {
+/// The 8-point Gauss rule on `n` panels of `[0, 1]`.
+fn nodes(n: u32) -> Vec<(f64, f64)> {
     const RULE: [(f64, f64); 4] = [
         (0.183_434_642_495_649_8, 0.362_683_783_378_361_98),
         (0.525_532_409_916_329, 0.313_706_645_877_887_27),
         (0.796_666_477_413_626_7, 0.222_381_034_453_374_48),
         (0.960_289_856_497_536_2, 0.101_228_536_290_376_26),
     ];
-    let a = draft.to_radians();
-    let (s, c, t) = (fmath::sin(a), fmath::cos(a), fmath::tan(a));
-    let (hx, hy) = (25.0 + 18.0 * t, 15.0 + 18.0 * t);
-    // the walls square to x and y, and their edges with the narrow face at z = 14
-    let walls = [Vec3::new(c, 0.0, s), Vec3::new(0.0, c, s)];
-    let tops = [
-        Vec3::new(hx - 14.0 * t, 0.0, 14.0),
-        Vec3::new(0.0, hy - 14.0 * t, 14.0),
-    ];
-    // each chamfer's plane, through the foot `size` back on the narrow face
-    let mut over = vec![(Vec3::Z, 14.0)];
-    for i in 0..2 {
-        let out = [Vec3::X, Vec3::Y][i];
-        let normal = (out * c + Vec3::Z * (1.0 + s)).normalized().unwrap();
-        over.push((*normal, normal.dot(tops[i] - out * sizes[i])));
-    }
+    let h = 1.0 / f64::from(n);
+    (0..n)
+        .flat_map(|k| {
+            RULE.iter().flat_map(move |&(x, w)| {
+                [-x, x].map(|x| (h * (f64::from(k) + (x + 1.0) / 2.0), w * h / 2.0))
+            })
+        })
+        .collect()
+}
+
+/// What a round of `r` takes off the edge through `foot` between two walls (their outward unit
+/// normals) of the convex body within the planes `others` (outward normal, offset) besides
+/// (module docs): [`nodes`] of `n` each way, the nearest plane changing along a line across the
+/// panels.
+fn off_convex(walls: [Vec3; 2], foot: Vec3, others: &[(Vec3, f64)], r: f64, n: u32) -> f64 {
     let along = *walls[0].cross(walls[1]).normalized().unwrap();
-    let foot = Vec3::new(hx, hy, 0.0);
     let wide = fmath::acos(walls[0].dot(walls[1]));
     let mid = (walls[0] + walls[1]).normalized().unwrap();
     let axis = foot - mid * (r / fmath::cos(wide / 2.0));
     let side = (walls[1] - walls[0] * walls[0].dot(walls[1]))
         .normalized()
         .unwrap();
-    let nodes: Vec<(f64, f64)> = (0..n)
-        .flat_map(|k| {
-            RULE.iter().flat_map(move |&(x, w)| {
-                let h = 1.0 / f64::from(n);
-                [-x, x].map(|x| (h * (f64::from(k) + (x + 1.0) / 2.0), w * h / 2.0))
-            })
-        })
-        .collect();
+    let nodes = nodes(n);
     let mut sum = 0.0;
     for half in 0..2 {
         for &(x, w) in &nodes {
@@ -121,16 +114,51 @@ fn off_with(draft: f64, sizes: [f64; 2], r: f64, n: u32) -> f64 {
             for &(y, g) in &nodes {
                 let q = r + (out - r) * y;
                 let p = axis + (walls[0] * fmath::cos(f) + side * fmath::sin(f)) * q;
-                let low = -p.z / along.z;
-                let high = over
-                    .iter()
-                    .map(|&(n, d)| (d - n.dot(p)) / n.dot(along))
-                    .fold(f64::INFINITY, f64::min);
+                let (mut low, mut high) = (f64::NEG_INFINITY, f64::INFINITY);
+                for &(n, d) in others {
+                    let slope = n.dot(along);
+                    let at = (d - n.dot(p)) / slope;
+                    if slope > 0.0 {
+                        high = high.min(at);
+                    } else {
+                        low = low.max(at);
+                    }
+                }
                 sum += w * wide / 2.0 * g * (out - r) * q * (high - low).max(0.0);
             }
         }
     }
     sum
+}
+
+/// The plane of a chamfer `size` back along both walls (outward unit normals) from the edge
+/// through `on`.
+fn chamfer_plane(walls: [Vec3; 2], on: Vec3, size: f64) -> (Vec3, f64) {
+    let cos = walls[0].dot(walls[1]);
+    let back = (walls[0] * cos - walls[1]).normalized().unwrap();
+    let normal = *(walls[0] + walls[1]).normalized().unwrap();
+    (normal, normal.dot(on + back * size))
+}
+
+/// [`off_convex`] of one corner edge of [`leaning_box`] whose rim edges are chamfered `sizes`
+/// back.
+fn off_with(draft: f64, sizes: [f64; 2], r: f64, n: u32) -> f64 {
+    let a = draft.to_radians();
+    let (s, c, t) = (fmath::sin(a), fmath::cos(a), fmath::tan(a));
+    let (hx, hy) = (25.0 + 18.0 * t, 15.0 + 18.0 * t);
+    // the walls square to x and y, and their edges with the narrow face at z = 14
+    let walls = [Vec3::new(c, 0.0, s), Vec3::new(0.0, c, s)];
+    let tops = [
+        Vec3::new(hx - 14.0 * t, 0.0, 14.0),
+        Vec3::new(0.0, hy - 14.0 * t, 14.0),
+    ];
+    let others = [
+        (-Vec3::Z, 0.0),
+        (Vec3::Z, 14.0),
+        chamfer_plane([walls[0], Vec3::Z], tops[0], sizes[0]),
+        chamfer_plane([walls[1], Vec3::Z], tops[1], sizes[1]),
+    ];
+    off_convex(walls, Vec3::new(hx, hy, 0.0), &others, r, n)
 }
 
 /// [`off_with`] 24 panels, and how far that is from 12's.
@@ -341,6 +369,132 @@ fn two_rounds_and_a_chamfer_keep_their_patch_at_every_size() {
         let got = blended(&b, &asks, Proofs::Sample, true).unwrap();
         // the box's six, the three blends and the patch
         assert_eq!(got.done.body.faces().len(), 10, "{d} {r}");
+    }
+}
+
+/// A pyramid 20 by 20 and 10 high: two of the four edges at its tip chamfered, one rounded, one
+/// left sharp.
+#[test]
+fn a_round_between_chamfers_at_a_tip_with_a_sharp_edge_ends_on_them() {
+    let mut b = block([-10.0, -10.0, 0.0], [20.0, 20.0, 10.0]);
+    // each side falls 1 in 1 from the tip
+    for out in [[1.0, 0.0], [0.0, 1.0], [-1.0, 0.0], [0.0, -1.0]] {
+        let f = frame([0.0; 3], [out[1], -out[0], 0.0], [out[0], out[1], 0.0]);
+        let over = polygon(&[[-2.0, 12.0], [20.0, -10.0], [20.0, 12.0]]);
+        b = cut(&b, &extrude_in(&f, over, vec![], -20.0, 20.0));
+    }
+    let side = |x: f64, y: f64| *Vec3::new(x, y, 1.0).normalized().unwrap();
+    let sides = [
+        side(1.0, 0.0),
+        side(0.0, 1.0),
+        side(-1.0, 0.0),
+        side(0.0, -1.0),
+    ];
+    let tip = Vec3::new(0.0, 0.0, 10.0);
+    // the edge between sides k and k + 1 (mod 4)
+    let at = |k: usize| {
+        [
+            [5.0, 5.0, 5.0],
+            [-5.0, 5.0, 5.0],
+            [-5.0, -5.0, 5.0],
+            [5.0, -5.0, 5.0],
+        ][k]
+    };
+    let cham = |k: usize| chamfer_plane([sides[k], sides[(k + 1) % 4]], tip, 1.0);
+    for chamfered in [[1, 3], [1, 2]] {
+        let others = [
+            (-Vec3::Z, 0.0),
+            (sides[2], sides[2].dot(tip)),
+            (sides[3], sides[3].dot(tip)),
+            cham(chamfered[0]),
+            cham(chamfered[1]),
+        ];
+        let off = |n: u32| {
+            off_convex(
+                [sides[0], sides[1]],
+                Vec3::new(10.0, 10.0, 0.0),
+                &others,
+                0.5,
+                n,
+            )
+        };
+        let (want, error) = (off(24), (off(24) - off(12)).abs());
+        let asks = [
+            Ask::Chamfer(chamfered.map(at).to_vec(), 1.0),
+            Ask::Round(vec![at(0)], 0.5),
+        ];
+        for proofs in BOTH {
+            let plain = blended(&b, &asks[..1], proofs, true).unwrap().done.body;
+            let got = blended(&b, &asks, proofs, true).unwrap().done.body;
+            sound("tip", &got);
+            let took = vol(&plain) - vol(&got);
+            assert!(
+                (took - want).abs() < 1e-6 + 8.0 * error,
+                "{chamfered:?} {proofs:?}: {took}, want {want}"
+            );
+        }
+    }
+}
+
+/// Half a cylinder of radius 10 and height 10, the flat side's top edge and the rim's arc
+/// chamfered 1, the upright between them rounded 0.5: the ball touches the flat side and the
+/// cylinder from within, and the upright's lines end on the chamfer's plane or its cone.
+#[test]
+fn a_round_beside_a_cylinder_ends_on_its_rim_s_chamfer() {
+    let whole = cylinder([0.0; 3], [0.0, 0.0, 1.0], 10.0, 10.0);
+    let b = common(&whole, &block([0.0, -20.0, -1.0], [20.0, 40.0, 12.0]));
+    let r = 0.5;
+    let near = fmath::sin_cos(1.45);
+    let asks = [
+        Ask::Chamfer(
+            vec![[0.0, 0.0, 10.0], [10.0 * near.1, 10.0 * near.0, 10.0]],
+            1.0,
+        ),
+        Ask::Round(vec![[0.0, 10.0, 5.0]], r),
+    ];
+    // the ball's centre in plan, and the turn from its foot on the flat side to that on the
+    // cylinder; the line out at an angle leaves by the one or the other
+    let (cx, cy) = (r, ((10.0 - r) * (10.0 - r) - r * r).sqrt());
+    let wide = PI / 2.0 + fmath::asin(cx / (10.0 - r));
+    let leaves = |ux: f64, uy: f64| {
+        let flat = if ux < 0.0 { -cx / ux } else { f64::INFINITY };
+        let half = cx * ux + cy * uy;
+        let round = (half * half + 100.0 - cx * cx - cy * cy).sqrt() - half;
+        flat.min(round)
+    };
+    // the corner's own direction, where the two change over
+    let split = {
+        let (dx, dy) = (cx, 10.0 - cy);
+        PI / 2.0 - fmath::acos(dy / fmath::hypot(dx, dy))
+    };
+    let truth = |n: u32| {
+        let nodes = nodes(n);
+        let mut sum = 0.0;
+        for [from, to] in [[0.0, split], [split, wide]] {
+            for &(x, w) in &nodes {
+                let f = from + (to - from) * x;
+                let (ux, uy) = (-fmath::cos(f), fmath::sin(f));
+                let out = leaves(ux, uy);
+                for &(y, g) in &nodes {
+                    let q = r + (out - r) * y;
+                    let (px, py) = (cx + ux * q, cy + uy * q);
+                    let back = px.min(10.0 - fmath::hypot(px, py));
+                    sum += w * (to - from) * g * (out - r) * q * (10.0 - (1.0 - back).max(0.0));
+                }
+            }
+        }
+        sum
+    };
+    let (want, error) = (truth(24), (truth(24) - truth(12)).abs());
+    for proofs in BOTH {
+        let plain = blended(&b, &asks[..1], proofs, true).unwrap().done.body;
+        let got = blended(&b, &asks, proofs, true).unwrap().done.body;
+        sound("half round", &got);
+        let took = vol(&plain) - vol(&got);
+        assert!(
+            (took - want).abs() < 1e-5 + 8.0 * error,
+            "{proofs:?}: {took}, want {want}"
+        );
     }
 }
 

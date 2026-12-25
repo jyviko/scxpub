@@ -13012,9 +13012,27 @@ fn saddle_passes(
         made,
         mut fills,
     } = first;
+    // the first pass wraps a blend round an arc of its own too (row PF8759: chamfers beside a
+    // round of the other bend): that face keeps the arc and is named by an asked edge of the
+    // same chain of that pass
+    let of_chain: Vec<(usize, EdgeId)> = made
+        .iter()
+        .filter(|m| chain_of(m.edge).is_ok())
+        .map(|m| (m.chain, m.edge))
+        .collect();
     let mut made: Vec<MadeFace> = made
         .into_iter()
-        .map(|m| named(m, &lead_places))
+        .map(|mut m| {
+            let beside = of_chain.iter().find(|&&(chain, _)| chain == m.chain);
+            if chain_of(m.edge).is_err()
+                && let Some(&(_, asked)) = beside
+            {
+                m.ask = lead_places.get(m.ask).copied().unwrap_or(m.ask);
+                m.chain = chain_of(asked)?;
+                return Ok(m);
+            }
+            named(m, &lead_places)
+        })
         .collect::<Result<_, _>>()?;
     let (out, changes, work) = if second.is_empty() {
         (done.body, done.changes, done.report.work)

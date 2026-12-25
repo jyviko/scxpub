@@ -161571,5 +161571,8 @@ at 25 degrees, chamfers 8, rounds 1, the body came out 31.952110 mm3 larger than
 - **Kept as they were.** A setback asked at the corner, by style or distance; a round of a law; a corner of both convexities; one chamfer, one round and a sharp edge (refused, `ViaSetback`).
 - **On nets.** Right between square walls. Between leaning ones the second pass is refused (`EndFaces`, `Crossing`), as the round alone is on the chamfered body, before this change too: the chamfers' mitre is
   not found to cross the round there. Main refused every one of these in one blend (`ViaSetback`).
+- **Beside a round of the other bend.** The chamfers of an L's top run on round the inside upright, whose round goes first with them (`mixed_passes`), and the face that wraps it is named by an asked edge of the same chain.
+  An L boss 8 high, rounds and chamfers 1: 28.271479 off by hand (28.276796 before, each of the five corners 0.0011 over). With its other loop asked too no order fits and it is refused, `MixedOrder`; it was refused before, `CornerSolve`.
+- **Built where it was refused.** A corner with one more edge left sharp (a pyramid's tip), and one beside a cylinder (half a cylinder's rim): each against an integral of its own.
 - **Truth.** The length of each line along the corner edge from the wide face to the nearest of the narrow face and the chamfers, over the section between the ball's cylinder and the walls: a quadrature with no kernel in it.
 - Tests: `round_on_bevel`. sampled: none added. retries: none. slow-downs: none; the two passes take 3.0 to 3.9 ms where the fill took 33.9 to 35.2 (four corners, CI's test build, best of 15).
