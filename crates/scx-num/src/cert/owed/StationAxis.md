@@ -7,6 +7,7 @@ those places is not seen, and the span then keeps the loft's direction. The pin
 (`folds_back`, solidcore #38038) reads the stations it has built by the Bernstein coefficients of
 how far each is ahead of the one before, halved until they decide. It is recorded whichever axis
 was taken; not where one rail runs through the middles, where three or more warp the stations, or
-where every row is its own half turn about one line along the normal, so that both axes are one.
+where every row is exactly its own half turn about one line along the normal, a coordinate axis,
+which is then the axis taken: both are one.
 Owed: the same reading of the stations turned about the loft's direction, all that the guide loop
 builds, by the Bernstein coefficients of how far each is ahead of the one before.

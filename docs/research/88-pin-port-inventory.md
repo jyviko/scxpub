@@ -163444,13 +163444,13 @@ Each body was asked of scx before anything was ported. Truths are closed forms, 
   through the point. Both ends of the pairing now take the pass that goes the point's way (`points.rs`, `same_pass`), among places as near as the best but for
   rounding. solidcore takes any place within 1e-5 of the point's size, which far out pairs a corner with a place beside it.
 - **#38038, a curved rail between parallel sections.** Where the sections' middles move sideways, a station turned
-  about the loft's direction is tipped out of its plane, at worst through the next. `Railed::upright` turns such
+  about the loft's direction is tipped out of its plane, at worst through the next. `Railed::axis` turns such
   a span about the planes' normal. As in solidcore, a span whose stations do not go back keeps the
   loft's direction. solidcore decides from the stations it has built, by their Bernstein coefficients; here it is
   decided before, and **sampled**: 32 trial stations of the span at 8 places of each of their knot spans. A finer
   fold is not seen, and a trial station that cannot be made says nothing. The result owes `StationAxis` (72) in both
   modes, whichever axis was taken, a space loft's too. It owes nothing where the axis cannot matter: one
-  rail through the middles, three rails or more, or sections that are each their own half turn about one line
-  along the normal.
+  rail through the middles, three rails or more, or sections that are each exactly their own half turn about one
+  line along the normal, a coordinate axis; those turn about the normal.
 - **Open:** #35031 is not asked. #39182's slot that closes at its mouth, and two of #38521's coils
   (height 10, pitch 1, 1.5 turns; height 1, pitch 0.3, 1 turn), are refused. solidcore builds them.
