@@ -1649,7 +1649,7 @@ Bound and decision sites: proofs a caller under `Proofs::Defer` skips, and decis
 
 - Class: `decision`
 - Proof deferred: a certified bound of the net from that plane over the trimmed face, its knot spans divided where their hulls are wider than the net is.
-- Sites: 1: `scx-blend/src/outline.rs (settled)`
+- Sites: 1: `scx-blend/src/outline.rs (on_own_plane)`
 
 ### `PartEnd`
 

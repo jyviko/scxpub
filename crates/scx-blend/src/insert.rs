@@ -122,6 +122,7 @@ use crate::geom::{Off, chain_faces};
 use crate::keep_features::KeepError;
 use crate::made_corner::{self, CornerShape, MadeCorner};
 use crate::overflow::{Cleared, OpenCut, OverflowPlan, RollWhy, SeamsHeld, plan_overflow};
+use crate::own_plane::Flush;
 use crate::plan::Earlier;
 use crate::pole_fault::{DraftFault, PoleLink, unfinished};
 use crate::rail_apart::Beside;
@@ -890,6 +891,14 @@ pub enum InsertError {
         /// The edge that meets it, or whose rail does (the piece itself where no one edge does).
         edge: EdgeId,
     },
+    /// Whether the step face at a round's end, a net, stays on the end cap's plane is not decided,
+    /// so neither is whether the cap would cover it (row `PF7720`).
+    StepFace {
+        /// The vertex the round ends at.
+        vertex: VertexId,
+        /// The step face.
+        face: FaceId,
+    },
     /// A corner of one round and two of one radius whose ball is not rolled: the two bend the
     /// other way (row `PF6656`, [`crate::corner`]'s rolled corner), or all three bend alike and
     /// the one lies between leaning walls (row `PF8003`, [`corner::leaning_rim`]). Its rounds are
@@ -1643,6 +1652,7 @@ impl InsertError {
             // a corner style picked where it does not resolve (row PF5508)
             | Self::CornerPick { .. }
             | Self::SeamUndecided { .. }
+            | Self::StepFace { .. }
             | Self::AtPole { .. } => ErrorKind::Unsupported,
             Self::RollRefused { why, .. } => why.kind(),
             Self::RestUnsettled { gap: Err(e), .. } => e.kind(),
@@ -1714,6 +1724,7 @@ impl InsertError {
             Self::ClosedTurn { .. } => "blend_closed_turn",
             Self::SeamAcross { .. } => "blend_seam_across",
             Self::SeamUndecided { .. } => "blend_seam_undecided",
+            Self::StepFace { .. } => "blend_step_face",
             Self::RollRefused { .. } => "blend_roll_refused",
             Self::Touching { .. } => "blend_touching_faces",
             Self::RimCone { .. } => "blend_rim_cone",
@@ -2125,6 +2136,10 @@ impl fmt::Display for InsertError {
             Self::SeamAcross { cause, .. } => write!(
                 f,
                 "the seam the blend ran across was not cut across its hole: {cause}"
+            ),
+            Self::StepFace { .. } => write!(
+                f,
+                "whether the step face at the round's end stays on the end's plane is not decided (row PF7720)"
             ),
             Self::SeamUndecided { .. } => write!(
                 f,
@@ -17925,6 +17940,43 @@ fn off_no_room(
     Ok(cx.settle(d, None))
 }
 
+/// The step faces beside `caps` ([`Insert::step_wall`]), each with its cap's vertex, whose nets are
+/// proved neither on the cap's plane nor off it and which the points tried on them put on it (the
+/// site [`NetOwnPlane`](scx_num::cert::DecisionSite::NetOwnPlane), row `PF7720`): under
+/// [`Proofs::Sample`] alone. Under the other modes none is, and a rib that crosses such a face's
+/// wall refuses the round ([`InsertError::StepFace`]). Asked before the insert, so the note stands
+/// also where the rib then crosses no wall.
+fn untold_steps(
+    body: &Brep,
+    caps: &[Cap],
+    cx: &mut Cx<'_>,
+) -> Result<Vec<(VertexId, FaceId)>, InsertError> {
+    let tol = cx.doc.resolution().approx().mm();
+    let mut on = Vec::new();
+    for cap in caps {
+        let (Surface::Plane(p), Some(at)) = (&cap.plane, body.vertex(cap.vertex)) else {
+            continue;
+        };
+        let n = Vec3::from(p.normal(Point2::new(0.0, 0.0)));
+        for s in cap.spokes.iter().filter(|s| s.kind == SpokeKind::Split) {
+            let host = body
+                .edge(s.next)
+                .and_then(|e| e.fins().map(|f| f.face).find(|&f| f != s.face));
+            let Some(host) = host else {
+                continue;
+            };
+            let Flush::Untold { seen } = crate::own_plane::flush(body, host, at.point(), n, tol)
+            else {
+                continue;
+            };
+            if crate::outline::on_own_plane(seen, cx)?.0 {
+                on.push((cap.vertex, host));
+            }
+        }
+    }
+    Ok(on)
+}
+
 /// [`once`] past its corner refusals.
 #[allow(clippy::too_many_arguments)]
 fn once_routed(
@@ -18448,6 +18500,7 @@ fn once_routed(
     }
     let crowded = crowded_ends(body, plan, routes, all.iter().flatten());
     let open = open_run_outs(body, plan, &all, reach, budget, cx.stop)?;
+    let on_cap = untold_steps(body, &caps, cx)?;
     let mut draft = body.edit();
     let mut made = Vec::new();
     for sc in &setbacks {
@@ -18460,6 +18513,7 @@ fn once_routed(
         .filter_map(|&(v, shape)| MadeCorner::new(body, v, shape, Vec::new()))
         .collect();
     let mut ins = Insert {
+        on_cap,
         rests: Mutex::new(rests),
         crowded,
         open,
@@ -19974,6 +20028,9 @@ struct Insert<'a> {
     /// edge, now its piece outside the step face, and its piece on the step face. The round
     /// takes both.
     stepped: Vec<(EdgeId, EdgeId)>,
+    /// The step faces a cap's plane is taken for by the points tried on them, with the cap's
+    /// vertex ([`untold_steps`], row `PF7720`).
+    on_cap: Vec<(VertexId, FaceId)>,
     /// The rails' meetings, found before the insert where [`crossing_meetings`] reads them
     /// (row `PF3120`); [`Insert::touch_knots`] searches them itself otherwise.
     met: Option<Result<crate::touch::Met, TouchError>>,
@@ -20836,6 +20893,7 @@ impl<'a> Insert<'a> {
             valley_owners: Vec::new(),
             planar: Vec::new(),
             stepped: Vec::new(),
+            on_cap: Vec::new(),
             met: None,
             proofs: Proofs::Prove,
             stop,
@@ -26963,6 +27021,10 @@ impl Insert<'_> {
     /// step face runs on to the spoke on one side, the cap on the other. `None` where `host`
     /// is no plane flush with the cap, or the rib crosses no such edge.
     ///
+    /// A net counts as flush where its whole face is measured to stay on the cap's plane through
+    /// `v`, past an open end of the net too ([`crate::own_plane::flush`]), so the same body is cut
+    /// alike however its step face is written; the pin asks `is_planar` of any surface.
+    ///
     /// The pin asks its general curve intersection within its 3D tolerance; here
     /// [`Curve::meetings`] within the reach, the one meeting search. An overlap is no crossing.
     ///
@@ -26984,11 +27046,15 @@ impl Insert<'_> {
             return Ok(None);
         };
         let n = Vec3::from(cap.normal(Point2::new(0.0, 0.0)));
-        if !corner::flush_with(self.body, host, n) {
-            return Ok(None);
-        }
         let Some(origin) = self.draft.vertex(v).map(scx_brep::Vertex::point) else {
             return Err(bad);
+        };
+        // whatever the face is written as, geometry promotion on or off (row PF7720)
+        let tol = self.res.approx().mm();
+        let told = match crate::own_plane::flush(self.body, host, origin, n, tol) {
+            Flush::On => true,
+            Flush::Untold { .. } => self.on_cap.contains(&(v, host)),
+            Flush::Not => return Ok(None),
         };
         let rib_geom = self
             .draft
@@ -27053,6 +27119,12 @@ impl Insert<'_> {
                 let near = |q: Point3| (point - q).length() <= self.reach;
                 if near(rib_ends[0]) || near(rib_ends[1]) || near(origin) {
                     continue;
+                }
+                if !told {
+                    return Err(InsertError::StepFace {
+                        vertex: v,
+                        face: host,
+                    });
                 }
                 return Ok(Some(StepCross {
                     wall,
@@ -27147,11 +27219,11 @@ impl Insert<'_> {
             .record()
             .surface
             .clone();
-        let on_face = pcurve_of(wall_curve, &wall_surface, piece, self.res).map_err(|_| {
-            InsertError::Loop {
+        let on_face = self
+            .image_on(wall_curve, &wall_surface, piece, budget)?
+            .ok_or(InsertError::Loop {
                 face: cross.wall_face,
-            }
-        })?;
+            })?;
         self.close_gap(cross.wall_face, id, on_face, piece)?;
         // the rib, split at the crossing: its edge keeps the piece outside the step face
         let rib_geom = self
@@ -27210,8 +27282,9 @@ impl Insert<'_> {
             .record()
             .surface
             .clone();
-        let on_host = pcurve_of(rib_curve, &host_surface, step_piece, self.res)
-            .map_err(|_| InsertError::Loop { face: host })?;
+        let on_host = self
+            .image_on(rib_curve, &host_surface, step_piece, budget)?
+            .ok_or(InsertError::Loop { face: host })?;
         self.close_gap(host, step, on_host, step_piece)?;
         Ok((cap_piece, cap_ends, (id, wall_curve.clone(), piece)))
     }
@@ -31202,6 +31275,27 @@ impl Insert<'_> {
         match surface_net(surface) {
             Some(net) => self.fitted_on(curve, &net, over, within, budget),
             None => Ok(None),
+        }
+    }
+
+    /// The pcurve of `curve` over `over` on `surface`: its closed form, or on a net that has none (a
+    /// circle's, row `PF7720`) one fitted within the approximation tolerance ([`Self::fitted_on`]);
+    /// `None` where neither is.
+    fn image_on(
+        &self,
+        curve: &Curve,
+        surface: &Surface,
+        over: Extent1d,
+        budget: &mut Budget,
+    ) -> Result<Option<Curve2>, InsertError> {
+        match pcurve_of(curve, surface, over, self.res) {
+            Ok(pc) => Ok(Some(pc)),
+            Err(PcurveError::NoClosedForm { .. }) if matches!(surface, Surface::Nurbs(_)) => {
+                let within = self.res.approx().mm();
+                let fit = self.fitted_on(curve, surface, over, within, budget)?;
+                Ok(fit.map(|(pc, _)| pc))
+            }
+            Err(_) => Ok(None),
         }
     }
 
@@ -36872,6 +36966,7 @@ impl scx_brep::Located for InsertError {
             Self::SeamUndecided { face, seam, edge } => {
                 [face.loci(), seam.loci(), edge.loci()].concat()
             }
+            Self::StepFace { vertex, face } => [vertex.loci(), face.loci()].concat(),
             Self::Touching { vertex, at, cause } => {
                 [vertex.loci(), at.loci(), cause.loci()].concat()
             }
@@ -37042,6 +37137,7 @@ impl InsertError {
             Self::SeamUndecided { face, seam, edge } => {
                 [face.loci(), seam.loci(), edge.loci()].concat()
             }
+            Self::StepFace { vertex, face } => [vertex.loci(), face.loci()].concat(),
             Self::RestUnsettled { face, edge, of, .. } => {
                 [face.loci(), edge.loci(), of.loci()].concat()
             }

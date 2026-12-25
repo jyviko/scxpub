@@ -5014,6 +5014,37 @@ fn hold_on_the_nurbs_twin(keys: &[&str]) {
     }
 }
 
+/// Row PF7576: the chamfer of `18823`'s slot wall running on into a round, and of its chain beside a
+/// window, on the NURBS twins. Until PF1992's held chamfer both were 0.13 mm3 over these volumes and
+/// two edges short, and the bodies as recorded 0.17 mm3 under them. The volumes are integrated apart
+/// from any kernel (the truths of the bodies as recorded, above); 1e-6 is their own standing.
+#[test]
+fn chamfers_running_on_into_a_round_hold_their_volumes_on_the_nurbs_twin() {
+    let stop = Stop::new();
+    for (case, volume) in [
+        (
+            "18823-chamfer-slot-wall-edge-running-on-into-a-round",
+            4_961.739_517_436,
+        ),
+        (
+            "18823-chain-and-wall-window-s1p8-top5-d0p4-bands-apart",
+            4_961.623_517_436,
+        ),
+    ] {
+        let c = calls_of(|n| n == case)
+            .into_iter()
+            .find(|c| c.index == 3)
+            .unwrap();
+        let o = open(&c.record).unwrap();
+        let (twin, rewritten, _) = crate::form_twin::twins(std::slice::from_ref(&o.body)).unwrap();
+        assert!(rewritten > 0, "{case}");
+        let b = blend_on(&c, &twin[0], &o.index, &stop).unwrap();
+        crate::form_twin::full(&b, &stop).unwrap_or_else(|e| panic!("{case}: {e}"));
+        let v = relations::measure(&b).unwrap().volume;
+        assert!((v - volume).abs() < 1e-6, "{case}: {v}");
+    }
+}
+
 /// Two rounds that vanish at a touch, on the NURBS twins of their bodies (row PF8090): the shape's
 /// volume, and a named debt. The Full check leaves one pair of nets undecided where they vanish into
 /// each other, the peg's at (40, 0, 12) and the arm's at (-36, -90, 10), which it decides on the

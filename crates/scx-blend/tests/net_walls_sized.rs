@@ -109,7 +109,7 @@ fn owes(b: &Blended) -> [bool; 2] {
 
 /// `body` with the net at the middle `q` of a face bowed by `out` in its middle, its edges where
 /// they were.
-fn bowed(body: Brep, q: [f64; 3], out: [f64; 3]) -> Brep {
+pub(crate) fn bowed(body: Brep, q: [f64; 3], out: [f64; 3]) -> Brep {
     let q = Point3::new(q[0], q[1], q[2]);
     let mid = |f: &scx_brep::Face<'_>| f.surface().point(f.uv_box().unwrap().mid());
     let face = body
