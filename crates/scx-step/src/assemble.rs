@@ -56,7 +56,7 @@ use scx_brep::{
     ShellRecord, Tracked, UseProof, VertexId, VertexRecord, Written, pcurve,
 };
 use scx_curve::{Curve, Curve2, Line, Line2};
-use scx_mass::{Sign, volume_sign};
+use scx_mass::{Sign, resolved_sign};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{
     Basis, BoundSite, Cert, Claim, DecisionSite, EdgeEnd, Method, Owed, Proofs, Reads, Recorded,
@@ -2883,6 +2883,7 @@ impl<'a> Assembler<'a> {
             .finish_unoriented(self.doc)
             .map_err(|u| BuildError::Unfinished(u.cause))?;
         let mut turn = Vec::new();
+        let zone = body.resolution().zone().mm();
         for (k, pair) in shells.iter().enumerate() {
             let Some(shell) = pair.signed else { continue };
             let entity = self.shell_entity(k);
@@ -2903,7 +2904,11 @@ impl<'a> Assembler<'a> {
                     DecisionSite::SolidFacesOut,
                     &mut *budget,
                     |_, _| Ok(read && !mode.proves()),
-                    |cx, budget| volume_sign(&body, shell, &mut Scratch::new(), budget, cx.stop),
+                    |cx, budget| {
+                        // A damaged file can lay a shell's faces on one another: they bound
+                        // nothing, and the enclosure would close in on zero to its cell cap.
+                        resolved_sign(&body, shell, zone, &mut Scratch::new(), budget, cx.stop)
+                    },
                     |cx, lic, budget| sampled::faces_out(lic, &body, shell, budget, cx.stop),
                 )
                 .map(|d| cx.settle(d, at));

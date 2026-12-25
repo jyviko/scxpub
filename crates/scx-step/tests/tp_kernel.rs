@@ -21,8 +21,8 @@ use std::f64::consts::PI;
 use std::fmt::Write as _;
 
 use scx_brep::Document;
-use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
-use scx_mass::{RelAccuracy, area, volume};
+use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings};
+use scx_mass::{MassError, MassUnsupported, RelAccuracy, area, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::fmath;
 use scx_p21::protocol::Doubt;
@@ -1657,4 +1657,158 @@ fn a_nearly_round_spindle_pin_end_in_halves_imports_whole() {
     assert_eq!(b.body.regions().len(), 2);
     near(vol(&b), v);
     near(sheet_area(&b), a);
+}
+
+/// The work a file's import takes, and what it gives.
+fn worked(text: &str) -> (Import, u64) {
+    let ex = parse(text).unwrap().exchange;
+    let doc = Document::default();
+    let mut plain = PlainCx::new();
+    let got = import(&ex, &ReadOptions::default(), &mut plain.cx(&doc)).unwrap();
+    (got, plain.charged())
+}
+
+/// The file `whole` with its text `from` made `to`: its one body is refused, its shell's sign
+/// undecided, for at most `times` the work of the whole file.
+fn undecided_in_little_work(whole: &str, from: &str, to: &str, times: u64) {
+    let (got, sound) = worked(whole);
+    assert_eq!(got.built.len(), 1);
+    assert_eq!(whole.matches(from).count(), 1);
+    let (got, spent) = worked(&whole.replace(from, to));
+    assert!(got.built.is_empty());
+    let [unbuilt] = &got.unbuilt[..] else {
+        panic!("one body, refused: {:?}", got.unbuilt);
+    };
+    assert!(
+        matches!(
+            unbuilt.why,
+            BuildError::Mass {
+                cause: MassError::Unsupported(MassUnsupported::SignUndecided { .. }),
+                ..
+            }
+        ),
+        "{:?}",
+        unbuilt.why
+    );
+    assert!(spent <= times * sound, "{spent} against {sound}");
+}
+
+/// [`a_nearly_round_spindle_pin_end_in_halves_imports_whole`]'s file with one number changed, as
+/// a fuzz run changed it: a vertex pi mm off its edges, on a pin 0.35 mm in radius. The gap there
+/// may hold more than the pin's whole volume, so no refinement decides the shell's sign, and
+/// the import says so at once (it refined to the cap of 131,072 cells: 21.7 million units, 25 s).
+#[test]
+fn a_vertex_far_off_its_edges_leaves_the_sign_undecided_in_little_work() {
+    undecided_in_little_work(
+        include_str!("data/spindle_pin_end_in_halves.step"),
+        "(0.3500000000000000,0.,0.)",
+        "(0.3500000000000000,3.141592653589793,0.)",
+        3,
+    );
+}
+
+/// A torus written as a patch and the rest, one control point of an edge moved 0.1 mm: both
+/// faces read as the same patch, one on the other, and bound nothing. The enclosure closes in on
+/// zero and never leaves it; the import stops once it is thinner than the resolution, not at
+/// the cell cap (7.4 million units, 8.5 s).
+#[test]
+fn a_shell_folded_onto_itself_leaves_the_sign_undecided_in_little_work() {
+    undecided_in_little_work(
+        include_str!("data/b19_torus_patch_and_rest.step"),
+        "(14.099182298059022,0.0,-0.19462303039488116)",
+        "(14.099182298059022,0.1,-0.19462303039488116)",
+        40,
+    );
+}
+
+/// The other side of [`a_shell_folded_onto_itself_leaves_the_sign_undecided_in_little_work`]: two
+/// bowed sheets over one 10 mm square, `2 h` apart at their middle control point, bound a true
+/// solid of `2 h (10 / 3)^2` mm3. At these heights that is less than the resolution times a sixth
+/// of the area, 3.3e-4, and the enclosure still decides its sign: it is built, not refused as thin.
+#[test]
+fn a_true_solid_thinner_than_the_resolution_is_built() {
+    let (l, dome) = (10.0, 1.5);
+    let corners = [(0.0, 0.0), (l, 0.0), (l, l), (0.0, l)];
+    for h in [2e-6, 5e-6, 1e-5] {
+        let mut t = String::new();
+        for (i, (x, y)) in corners.into_iter().enumerate() {
+            let (dx, dy) = [(1., 0.), (0., 1.), (-1., 0.), (0., -1.)][i];
+            writeln!(
+                t,
+                "#{}=CARTESIAN_POINT('',({},{},0.));#{}=VERTEX_POINT('',#{});\
+                 #{}=DIRECTION('',({},{},0.));#{}=VECTOR('',#{},1.);#{}=LINE('',#{},#{});\
+                 #{}=EDGE_CURVE('',#{},#{},#{},.T.);",
+                100 + i,
+                real(x),
+                real(y),
+                110 + i,
+                100 + i,
+                120 + i,
+                real(dx),
+                real(dy),
+                130 + i,
+                120 + i,
+                140 + i,
+                100 + i,
+                130 + i,
+                150 + i,
+                110 + i,
+                110 + (i + 1) % 4,
+                140 + i,
+            )
+            .unwrap();
+        }
+        for (up, at) in [(true, 200), (false, 300)] {
+            for (i, x) in [0.0, l / 2.0, l].into_iter().enumerate() {
+                for (j, y) in [0.0, l / 2.0, l].into_iter().enumerate() {
+                    let z = match (i, j) {
+                        (1, 1) if up => dome + h,
+                        (1, 1) => dome - h,
+                        _ => 0.0,
+                    };
+                    let id = at + 3 * i + j;
+                    let p = [x, y, z].map(real).join(",");
+                    writeln!(t, "#{id}=CARTESIAN_POINT('',({p}));").unwrap();
+                }
+            }
+            let net = [0, 3, 6]
+                .map(|k| format!("(#{},#{},#{})", at + k, at + k + 1, at + k + 2))
+                .join(",");
+            for k in 0..4 {
+                let edge = if up { 150 + k } else { 153 - k };
+                let id = at + 20 + k;
+                writeln!(t, "#{id}=ORIENTED_EDGE('',*,*,#{edge},{});", b(up)).unwrap();
+            }
+            writeln!(
+                t,
+                "#{}=B_SPLINE_SURFACE_WITH_KNOTS('',2,2,({net}),.UNSPECIFIED.,.F.,.F.,.F.,\
+                 (3,3),(3,3),(0.,1.),(0.,1.),.UNSPECIFIED.);\
+                 #{}=EDGE_LOOP('',(#{},#{},#{},#{}));#{}=FACE_BOUND('',#{},.T.);\
+                 #{}=ADVANCED_FACE('',(#{}),#{},{});",
+                at + 30,
+                at + 31,
+                at + 20,
+                at + 21,
+                at + 22,
+                at + 23,
+                at + 32,
+                at + 31,
+                at + 33,
+                at + 32,
+                at + 30,
+                b(up),
+            )
+            .unwrap();
+        }
+        // The torus file's header, product and representation, its two faces replaced.
+        let whole = include_str!("data/b19_torus_patch_and_rest.step");
+        let (head, rest) = whole.split_once("#20=").unwrap();
+        let (_, tail) = rest.split_once("#78=").unwrap();
+        let tail = tail.replacen("(#77,#66)", "(#233,#333)", 1);
+        let body = built_text(&format!("{head}{t}#78={tail}"));
+        let v = 2.0 * h * (l / 3.0) * (l / 3.0);
+        assert!(v < 1e-5 * sheet_area(&body) / 6.0, "thin: {v}");
+        let got = vol(&body);
+        assert!((got - v).abs() <= 1e-6 * v, "{got} against {v}");
+    }
 }

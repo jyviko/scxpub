@@ -165726,3 +165726,10 @@ curvature-continuous sections. The blend built, and under Prove its volume faile
 - Tests: scx-blend `side_trim`: the contact sizes to 0.5 over and 0.1 under, both ways round, conic and smooth
   sections against the plain block's own round, and shelves shorter than the section is deep.
 - sampled: none new. retries: none new.
+## PF8999 as built (12-25): a sign no refinement can decide ends the enclosure (PR #520, maxwxyz)
+
+- **The proof (`scx-mass`, `enclose.rs`).** A shell's enclosure is the cells' sum, which narrows, and the corners' caps, a fixed bound `c` either side. The cells always hold one true value `t`. Once they lie within `±(c + pad)`, so does `t`, and every later enclosure holds `t ± (c + pad)`, which holds zero: `signless`. The bound is rounded down, the sum outward. Asked by `volume_sign`, `solid_sign`, `resolved_sign`, `net_volume_sign` and `net_volume_certified`; an enclosure asked for a width is not touched.
+- **`resolved_sign`.** The STEP reader's certified sign ends once the enclosure lies within the resolution times a sixth of the shell's area, as `solid_sign` ends the sewing's. That rests on an estimate of the area, so the answer is `SignUndecided`, not `NoVolume`. A face with no box, or whose area is not supported, has no such test and the same enclosure runs on; a defect in the measurement goes up unchanged.
+- **What is no longer built.** Of 1,559 changes of one number in `b19_torus_patch_and_rest.step`, 31 gave a solid of 2.4e-10 to 2.2e-4 mm3 before and are undecided now. The file describes a torus of 947.482 mm3, which the pin builds in all 31: they were wrong bodies (PF9043: the rest of the torus is read as the patch).
+- **True bodies as thin:** none lost in the survey (two bowed spline sheets, a cone on a disc, a flat tetrahedron; 234 files, the same bodies and work). One whose enclosure narrows slowly could still be left undecided. A lens of two spherical caps is undecided at the cell cap before and after (PF4363).
+- **Left.** `#67=CARTESIAN_POINT('',(0.0,0.0,-0.02))` in the torus file still refines to the cell cap, 2,397,225 units.
