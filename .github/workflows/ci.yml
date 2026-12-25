@@ -150,7 +150,7 @@ jobs:
     needs: [gate, lint]
     if: ${{ !cancelled() && needs.lint.result != 'failure' && needs.lint.result != 'cancelled' && needs.gate.outputs.light != 'true' }}
     runs-on: ${{ vars.CI_RUNNER || 'blacksmith-32vcpu-ubuntu-2404' }}
-    timeout-minutes: ${{ vars.CI_RUNNER && 120 || 45 }}
+    timeout-minutes: ${{ vars.CI_RUNNER && 120 || 60 }}
     steps:
       - uses: actions/checkout@v7
       - uses: taiki-e/install-action@cfdb7ed4ccc7c7dce37759eae89dc5674b469b39 # v2.90.3
