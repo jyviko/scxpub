@@ -39,7 +39,7 @@
 12342-round-wall-edge-r5-past-the-wall-refused#0 built truth pin=built -
 1262-fillet-boss-bottom-arc#3 built truth pin=built -
 1390-chamfer-hole-rim-touching-bottom#3 refused truth pin=refused blend_face_closes_to_point
-14283-chamfer-tangent-bore-edges#3 unsupported - pin=built geom_run_out
+14283-chamfer-tangent-bore-edges#3 built sampled pin=built owed=ChamferAlong differs=1e-3
 14755-round-between-cone-and-plane-chamfers#0 built sampled pin=built owed=TraceContraction
 1488-fillet-slab-end-after-nudged-loft-join#3 built - pin=built -
 15437-fillet-round-ends-at-crease-beside-drafted-side#13 built truth pin=built -

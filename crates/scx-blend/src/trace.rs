@@ -8433,6 +8433,56 @@ fn defined_past(
         .map_err(|cause| TraceError::Continued { face, cause })
 }
 
+/// At how many parameters a closing piece's edge is measured against its faces' meeting
+/// ([`Tracer::edge_off`]): what is left to the end halved every second one, down to a 64th, for the
+/// faces turn tangent there and the distance to their meeting grows up to it.
+const OFF_NODES: u32 = 13;
+
+/// The sine of the angle under which two planes are read as parallel ([`to_meeting`]): there the
+/// rounding of a foot, 1e-14 of a part's size, reads as far off as a tolerance.
+const MEET_SINE: f64 = 1e-7;
+
+/// How far from a point the line lies that two planes meet in ([`to_meeting`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Meeting {
+    /// This far, a finite number.
+    Apart(f64),
+    /// The planes are parallel to [`MEET_SINE`].
+    Parallel,
+    /// A normal or a distance is no finite number.
+    Unread,
+}
+
+/// Where two planes meet, each its unit normal and a point's distance to it along that.
+fn to_meeting([(m, a), (n, b)]: [(Vec3, f64); 2]) -> Meeting {
+    let sine = m.cross(n).length();
+    // the point of span(m, n) at `a` along m and `b` along n
+    let apart = (n * a - m * b).length() / sine;
+    if sine <= MEET_SINE {
+        Meeting::Parallel
+    } else if apart.is_finite() {
+        Meeting::Apart(apart)
+    } else {
+        Meeting::Unread
+    }
+}
+
+/// The tolerance the closing piece of a chamfer held from the edge is asked within where `tol` does
+/// not do ([`Tracer::closing_to`]): three times how far its edge is known to stand off its faces'
+/// meeting where that is more than `tol`, less how far a foot was `placed` from the end. Known is
+/// the length the edge has `recorded`, or how far off it was measured to be (`apart`) along the
+/// piece, that no farther than the body's `zone`: an edge within the zone records nothing, so there
+/// only the measure tells an exact edge from one nearly the zone off. A measure past it counts as
+/// one zone, and what is more needs a record. A held chamfer's lengths are measured from the edge. Toward an end where the faces turn
+/// tangent an edge can lie on both and yet stand far to the side of where they meet (row PF8076: an
+/// edge of a file within 2e-7 of both faces and near 1e-5 beside their meeting), the sections read
+/// from it are out by as much, and the last of them do not exist. Three is a choice of the sampled
+/// construction (`Owed::ChamferAlong`), no bound on how far a closing piece moves with its edge.
+fn closing_room(tol: f64, recorded: Option<f64>, apart: f64, zone: f64, placed: f64) -> f64 {
+    let known = recorded.unwrap_or(0.0).max(apart.min(zone));
+    tol.max(3.0 * known) - placed
+}
+
 /// The end vertex of edge `e` nearest `p` (one of its ends' points); `None` where `e` is not
 /// in `body`.
 fn end_vertex(body: &Brep, e: EdgeId, p: Point3) -> Option<VertexId> {
@@ -13176,7 +13226,9 @@ impl<'a> Tracer<'a> {
     /// ([`open_centre_spine`]), 2 mm off the vertex on the peg's front round up the concave
     /// round's end. Each foot is taken on its knot's own turn ([`same_turn`]). Where
     /// `on_faces` names the open rails, each is also proved on its face along the certified
-    /// piece ([`Tracer::closing_on_faces`]).
+    /// piece ([`Tracer::closing_on_faces`]), a held chamfer's with its own edge's accuracy
+    /// ([`Own`]), as [`Tracer::approach`] proves it: read as off its face there, the march went on
+    /// past the last station its piece closes from (row PF8076: 85.53 to 86.63, an end at 87.13).
     fn closing(
         &self,
         cur: &RailKnot,
@@ -13192,8 +13244,13 @@ impl<'a> Tracer<'a> {
         let Some(c) = self.closing_to(cur, t_end, ends, budget, stop)? else {
             return Ok(Closing::Unproved);
         };
+        // a held chamfer's feet close in on an edge that can stand beside where its faces meet
+        let own = match on_faces {
+            Some(_) if self.blend.held_along() => Some(Own::new(self.body, self.edge, stop)?),
+            _ => None,
+        };
         if let Some(open) = on_faces
-            && !self.closing_on_faces(&c, open, CELL_DEPTH, None, budget, stop)?
+            && !self.closing_on_faces(&c, open, CELL_DEPTH, own.as_ref(), budget, stop)?
         {
             return Ok(Closing::OffFace(t_end, c));
         }
@@ -13227,7 +13284,88 @@ impl<'a> Tracer<'a> {
         let Some((end, tol)) = self.end_feet(cur, ends, budget, stop)? else {
             return Ok(None);
         };
+        if self.blend.held_along() {
+            let gap = match self.blend.tangent_close(cur, t_end, end, tol) {
+                Ok(c) => return Ok(Some(c)),
+                Err(RailError::Open { gap, .. }) => gap,
+                Err(_) => return Ok(None),
+            };
+            let zone = self.body.resolution().zone().mm();
+            let recorded = self
+                .body
+                .edge(self.edge)
+                .and_then(scx_brep::Edge::accuracy)
+                .map(|r| r.acc.length().mm());
+            let placed = self.tol - tol;
+            // an infinite gap is a station not solved: no room there could be holds it
+            if !(gap <= closing_room(self.tol, recorded, zone, zone, placed)) {
+                return Ok(None);
+            }
+            let Some(apart) = self.edge_off(cur, t_end, end, budget, stop)? else {
+                return Ok(None);
+            };
+            let room = closing_room(self.tol, recorded, apart, zone, placed);
+            if !(gap <= room) {
+                return Ok(None);
+            }
+            return Ok(self.blend.tangent_close(cur, t_end, end, room).ok());
+        }
         Ok(self.blend.tangent_close(cur, t_end, end, tol).ok())
+    }
+
+    /// The largest distance found from the spine to where the supports meet, along the closing piece
+    /// from `cur` to the end's feet `end` at `t_end`: at [`OFF_NODES`] parameters, `cur`'s the first,
+    /// closer together toward the end, and the end's, where the supports are tangent, left out.
+    /// Measured, no bound: the meeting of the supports' tangent planes at the spine point's feet.
+    /// `None` where a foot is not found or a distance is no finite number.
+    fn edge_off(
+        &self,
+        cur: &RailKnot,
+        t_end: f64,
+        end: [Point2; 2],
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<Option<f64>, TraceError> {
+        let from = cur.near().uv;
+        let mut most = 0.0_f64;
+        for k in 0..OFF_NODES {
+            stop.check()?;
+            let s = 1.0 - fmath::powf(0.5, 0.5 * f64::from(k));
+            let p = self.blend.spine().point(cur.t() + s * (t_end - cur.t()));
+            let mut planes = [(Vec3::ZERO, 0.0_f64); 2];
+            for ((support, slot), (a, b)) in self
+                .blend
+                .supports()
+                .iter()
+                .zip(&mut planes)
+                .zip(from.into_iter().zip(end))
+            {
+                budget.charge(1)?;
+                let surface = support.surface();
+                let f = match surface.invert(p, Some(a + (b - a) * s), None, budget, stop) {
+                    Ok(f) => f,
+                    Err(scx_surface::SurfaceError::Exhausted(x)) => {
+                        return Err(TraceError::Exhausted(x));
+                    }
+                    Err(scx_surface::SurfaceError::Stopped) => return Err(TraceError::Stopped),
+                    Err(_) => return Ok(None),
+                };
+                let foot = f.foot();
+                let jet = surface.jet::<1>(foot.at, ABOVE);
+                let n = jet
+                    .get(1, 0)
+                    .zip(jet.get(0, 1))
+                    .map_or(Vec3::ZERO, |(u, v)| u.cross(v));
+                let n = n * (1.0 / n.length());
+                *slot = (n, (foot.point - p).dot(n));
+            }
+            match to_meeting(planes) {
+                Meeting::Apart(d) => most = most.max(d),
+                Meeting::Parallel => {}
+                Meeting::Unread => return Ok(None),
+            }
+        }
+        Ok(Some(most))
     }
 
     /// The feet on each support of the end's first point ([`Self::end_points`]), each found
@@ -17649,6 +17787,52 @@ mod tests {
             on(Surface::Plane(plane)),
             on(Surface::Nurbs(Arc::new(saddle))),
         ]
+    }
+
+    /// Rows PF8076 and t2's 1278V, 1285P: the arithmetic alone.
+    #[test]
+    fn a_held_chamfer_s_closing_room_is_how_far_its_edge_stands_off_less_the_placed_foot_once() {
+        let (tol, zone) = (5e-6, 1e-5);
+        let is = |recorded, apart, placed, room: f64| {
+            let got = closing_room(tol, recorded, apart, zone, placed);
+            assert!(
+                (got - room).abs() <= 1e-18,
+                "{recorded:?} {apart} {placed}: {got}"
+            );
+        };
+        // an exact edge, recorded or not, and one known well ask the tolerance itself
+        is(None, 0.0, 0.0, 5e-6);
+        is(Some(0.0), 0.0, 0.0, 5e-6);
+        is(None, 1e-13, 0.0, 5e-6);
+        is(Some(1e-6), 1e-6, 0.0, 5e-6);
+        // within the zone with no record, as measured; a loose one by its record
+        is(None, 9.6e-6, 0.0, 2.88e-5);
+        is(Some(2e-5), 9.6e-6, 0.0, 6e-5);
+        // a measure past the zone counts as one zone
+        is(None, 1e-2, 0.0, 3e-5);
+        // a placed foot is taken off once, from either
+        is(Some(2e-5), 0.0, 4e-6, 5.6e-5);
+        is(None, 0.0, 4e-6, 1e-6);
+    }
+
+    /// Two planes 1e-3 apart in angle through a line 1e-5 beside the origin: it lies within 1e-8 of
+    /// both and 1e-5 from where they meet.
+    #[test]
+    fn a_point_beside_two_near_tangent_planes_meeting_is_as_far_as_the_meeting() {
+        let (c, s) = (fmath::cos(1e-3), fmath::sin(1e-3));
+        let (m, n) = (Vec3::new(0.0, 0.0, 1.0), Vec3::new(s, 0.0, c));
+        let on = Vec3::new(1e-5, 4.0, 0.0);
+        let Meeting::Apart(d) = to_meeting([(m, on.dot(m)), (n, on.dot(n))]) else {
+            panic!("the planes meet");
+        };
+        assert!((d - 1e-5).abs() < 1e-15, "{d}");
+        assert_eq!(to_meeting([(m, 0.0), (n, 0.0)]), Meeting::Apart(0.0));
+        assert_eq!(to_meeting([(m, 0.0), (m, 1e-9)]), Meeting::Parallel);
+        // no number read as a distance, nor passed over by a maximum
+        for bad in [f64::NAN, f64::INFINITY] {
+            assert_eq!(to_meeting([(m, bad), (n, 0.0)]), Meeting::Unread);
+            assert_eq!(to_meeting([(m * bad, 0.0), (n, 0.0)]), Meeting::Unread);
+        }
     }
 
     /// Row `PF5581`, the pin's `c3_trace_start`: an open link's centre march starts at the end

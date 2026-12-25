@@ -1,4 +1,5 @@
 1207-fillet-straight-edge-ending-on-boss#3 built sampled pin=built owed=TraceMargin
+14283-chamfer-tangent-bore-edges#3 built sampled pin=built owed=PinRetry differs=1e-3
 14755-round-between-cone-and-plane-chamfers#0 built sampled pin=built owed=EndBallGrown
 15505-chamfer-end-cap-between-two-faces-of-one-cylinder#3 built sampled pin=built owed=BandCutSections differs=1e-4
 15505-chamfer-end-cap-on-one-cylinder-face#3 built sampled pin=built owed=BandCutSections differs=1e-4

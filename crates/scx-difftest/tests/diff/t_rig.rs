@@ -754,8 +754,8 @@ const RETRUTHED: &[Retruth] = &[
     Retruth {
         case: "fillets/14283-chamfer-tangent-bore-edges",
         call: 3,
-        volume: 741_088.050_905_254,
-        row: "PF5162",
+        volume: 741_058.092_27,
+        row: "PF8076",
     },
     Retruth {
         case: "fillets/every-chamfer-pocket-rim-5-5-past-the-floor",
