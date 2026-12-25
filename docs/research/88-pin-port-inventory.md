@@ -165232,3 +165232,24 @@ The pin builds the depths asked, right by volume (ring's seams at five places, f
   left undecided by the full check (`SsiRefused`), which passed them before. `seam_at_rim` states them.
 - Tests: `scx-boolean` `seam_at_rim` (all three operations, both seams, both leans, moved) and `ball_ring`.
 - sampled: none. retries: none. No pin function was ported.
+## PF8730 as built (2026-12-25): a loft refused for crossing walls suggests an angle
+
+- **Asked.** `concave_square_loft` at sag 4 (corner 2.8 degrees), 15 and 30 degrees: is there a wall that holds
+  the angle, or a limit to name? Both. The pin builds 21135.135311, up to 66 degrees off the angle.
+- **The limit.** In a slice whose corner has angle `θ` between sides bowed in at radius `ρ`, length `l`, the ruled wall
+  (PF8131: the part `m` along the side runs linearly from corner to corner) keeps its two walls apart about while
+  `m (1/ρ - θ/l) < θ/2` (`loft/apart.rs`; within 6% at sag 4, 2% at 4.125, 18% at 3.5). So the angle has a most, and it
+  closes with the corner: 0.827 degrees at sag 4, read off the cubic apart from the kernel.
+  A shorter loft does not help: 15 degrees holds only up to about 0.96 mm high.
+- **Another wall.** One whose part along the side dies out within about `ρ θ / 2` of the corner (0.35 mm of a side of 22.1)
+  holds 15 degrees and stays clear at the corner, with fins to 30.6 mm from the axis. It changes the shape of lofts now built, needs knots or a
+  degree the skin has not, and is a ruling of its own. Not built.
+- **Built.** `LoftRefusal::WallsCross` has `apart: Option<Apart { end, angle }>`; `loft/apart.rs` halves between 0 and
+  the angle asked at the end nearer the crossing (the other end if that one has none), and suggests two figures rounded
+  toward 0. That skin was made, regular, and passed the crossing screen; no body is made, and halving does not prove it the nearest.
+  0 is not suggested where it leaves both ends free: that loft may take chord ends, another skin. Solid lofts through sections (`loft`, `loft_piecewise`), with the limit and
+  without. A refused loft alone pays, 5 to 8 times what
+  its refusal cost (61 to 430 M instructions at sag 4, 98 to 491 M limited, 291 M to 2.3 G with the sides split). Nothing that was built changes.
+- **Open.** At the angle suggested, under a hundredth below the most, the full check finds nothing but leaves the four corners' pairs
+  undecided, 5e-6 mm up the rail (sag 4 at 0.82, 4.1 at 0.17, 4.125 at 0.058); clean at 0.8, 0.14 and 0.04. The loft itself is the same on main.
+- **Lab.** `near_cusp`, `limited_near_cusp` and their twins are refused points now, `bug:loft-swells-at-a-narrow-corner`.

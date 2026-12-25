@@ -83,8 +83,7 @@ point saved_rule_nurbs
   expect match
 
 point near_cusp
-  note Failure: at sag 4 (corner angle 2.8 deg) scx refuses, loft_walls_cross. Its wall holds the asked angle all along the square's bent sides, and so built its two walls at a corner pass through each other just above the square: this wall's limit, not a proof that no wall holds the angle there. The pin builds 21135.135311, its walls up to 66 deg off the angle (PF6128).
-  row PF8730
+  note Sag 4, corner 2.8 deg: nothing to build at 15 deg. The two walls at a corner, held to it all along the bent sides, cross just above the square; the most they take there is 0.827 deg, read apart from the kernel, and the refusal suggests 0.82, which builds. Walls bent back sooner beside the corner could hold 15: another loft. The pin's body is up to 66 deg off the angle.
   mode sample
   param a0 15.0
   param a1 30.0
@@ -101,13 +100,10 @@ point near_cusp
   param start 0.0
   param top 0.0
   pin {"area":5603.612502513578,"edges":12,"faces":6,"outcome":"valid","rank":4,"vertices":8,"volume":21135.135311333932}
-  expect known
-  scx {"area":null,"kind":"refused","name":"loft_walls_cross","node":0,"outcome":"loft_walls_cross","rank":0,"volume":null}
-  wrong pin
+  expect refused refused loft_walls_cross at 0 bug loft-swells-at-a-narrow-corner
 
 point near_cusp_nurbs
-  note NURBS twin of near_cusp: Failure: at sag 4 (corner angle 2.8 deg) scx refuses, loft_walls_cross. Its wall holds the asked angle all along the square's bent sides, and so built its two walls at a corner pass through each other just above the square: this wall's limit, not a proof that no wall holds the angle there. The pin builds 21135.135311, its walls up to 66 deg off the angle (PF6128).
-  row PF8730
+  note NURBS twin of near_cusp: Sag 4, corner 2.8 deg: nothing to build at 15 deg. The two walls at a corner, held to it all along the bent sides, cross just above the square; the most they take there is 0.827 deg, read apart from the kernel, and the refusal suggests 0.82, which builds. Walls bent back sooner beside the corner could hold 15: another loft. The pin's body is up to 66 deg off the angle.
   mode sample
   param a0 15.0
   param a1 30.0
@@ -124,9 +120,7 @@ point near_cusp_nurbs
   param start 0.0
   param top 0.0
   pin {"area":5603.612502513578,"edges":12,"faces":6,"outcome":"valid","rank":4,"vertices":8,"volume":21135.135311333932}
-  expect known
-  scx {"area":null,"kind":"refused","name":"loft_walls_cross","node":0,"outcome":"loft_walls_cross","rank":0,"volume":null}
-  wrong pin
+  expect refused refused loft_walls_cross at 0 bug loft-swells-at-a-narrow-corner
 
 point near_cusp_seams
   note Sag 4 with the seams: both refuse (scx at the loft, loft_walls_cross, as at near_cusp; the pin at the round, TooLarge).
@@ -758,8 +752,7 @@ point limited_sag2_nurbs
   expect truth 5177.184734411 tol 0.001 bug loft-leave-creases-circles
 
 point limited_near_cusp
-  note Failure: the swell limited at sag 4: scx refuses, loft_walls_cross, as at near_cusp: the walls that hold the asked angle cross at the corners before any limit is applied; this wall's limit. The pin has no limit and builds 21135.135311, its walls up to 66 deg off the angle (PF6128).
-  row PF8730
+  note As near_cusp with the swell limited: nothing to build at 15 deg. The limit draws the walls in farther up, not at the square, where they cross; the refusal suggests 0.82 deg, which builds. The pin has no limit; its body is up to 66 deg off the angle.
   mode sample
   param a0 15.0
   param a1 30.0
@@ -776,13 +769,10 @@ point limited_near_cusp
   param start 0.0
   param top 0.0
   pin {"area":5603.612502513578,"edges":12,"faces":6,"outcome":"valid","rank":4,"vertices":8,"volume":21135.135311333932}
-  expect known
-  scx {"area":null,"kind":"refused","name":"loft_walls_cross","node":0,"outcome":"loft_walls_cross","rank":0,"volume":null}
-  wrong pin
+  expect refused refused loft_walls_cross at 0 bug loft-swells-at-a-narrow-corner
 
 point limited_near_cusp_nurbs
-  note NURBS twin of limited_near_cusp: Failure: the swell limited at sag 4: scx refuses, loft_walls_cross, as at near_cusp: the walls that hold the asked angle cross at the corners before any limit is applied; this wall's limit. The pin has no limit and builds 21135.135311, its walls up to 66 deg off the angle (PF6128).
-  row PF8730
+  note NURBS twin of limited_near_cusp: As near_cusp with the swell limited: nothing to build at 15 deg. The limit draws the walls in farther up, not at the square, where they cross; the refusal suggests 0.82 deg, which builds. The pin has no limit; its body is up to 66 deg off the angle.
   mode sample
   param a0 15.0
   param a1 30.0
@@ -799,9 +789,7 @@ point limited_near_cusp_nurbs
   param start 0.0
   param top 0.0
   pin {"area":5603.612502513578,"edges":12,"faces":6,"outcome":"valid","rank":4,"vertices":8,"volume":21135.135311333932}
-  expect known
-  scx {"area":null,"kind":"refused","name":"loft_walls_cross","node":0,"outcome":"loft_walls_cross","rank":0,"volume":null}
-  wrong pin
+  expect refused refused loft_walls_cross at 0 bug loft-swells-at-a-narrow-corner
 
 point saved_base
   note The split loft at sag 4 by the rule a saved one keeps (hold points; a new one is refused, PF8131), base round 0.8: scx 6699.164169, its check clean. Lost to blend_unrolled until PF8657. The pin's 8177.309379 is another body: its loft takes the halves of a side as two curves (PF7098).

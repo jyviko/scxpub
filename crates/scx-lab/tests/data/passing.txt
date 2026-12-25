@@ -5,10 +5,6 @@ doubt concave_square_loft design_base_nurbs
 doubt concave_square_loft design_nurbs
 doubt concave_square_loft leave_first
 doubt concave_square_loft leave_first_nurbs
-doubt concave_square_loft limited_near_cusp
-doubt concave_square_loft limited_near_cusp_nurbs
-doubt concave_square_loft near_cusp
-doubt concave_square_loft near_cusp_nurbs
 doubt concave_square_loft seams_base_nurbs
 doubt concave_square_loft seams_from_mx
 doubt concave_square_loft seams_from_mx_nurbs

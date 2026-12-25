@@ -3939,7 +3939,17 @@ solidcore looks wrong here, but there is no independent truth yet, or the claim 
 
 - The reach columns are measured on the bodies. What the limit proves is another figure: every point of the walls is within 7.331 mm (a third of the corner's way to the circle) of the free loft's point at the same parameters.
 - The limit draws the whole wall in by one amount, so one very narrow corner flattens the ordinary corners beside it too. That is why it is an option and not the default.
-- scx since the angle holds at every point of an end (`loft-leave-creases-circles`): the table's scx columns are of the walls turned at their control points, which were off the asked angle between them (by 7.5 degrees at sag 2, 66 at sag 4). With the angle held, the sag 2 loft is 5177.184734 (reach 10.22, the limit asks nothing), and from sag 3.5 (corner 12.8 degrees) the two walls at a corner go through each other just past the end, so the loft is refused, `WallsCross`, with the limit too. That is this wall's limit: its part along the side runs linearly from corner to corner; one that dies out sooner beside a sharp corner keeps the angle as well and is not built. Straight sides are not refused: a rhombus of half diagonals 10 and 0.5 (corners 5.7 degrees) to a circle of radius 1 reaches 23.14 by default and is drawn in by the limit.
+- scx since the angle holds at every point of an end (`loft-leave-creases-circles`): the table's scx columns are of the walls turned at their control points, which were off the asked angle between them (by 7.5 degrees at sag 2, 66 at sag 4). With the angle held, the sag 2 loft is 5177.184734 (reach 10.22, the limit asks nothing), and from sag 3.5 (corner 12.8 degrees) the two walls at a corner go through each other just past the end, so the loft is refused, `WallsCross`, with the limit too. The refusal suggests an angle at that end (PF8730), one whose skin passes the kernel's screen for crossing walls; found by halving, so not promised to be the largest. The most the walls take at the square, the circle's 30 degrees as asked, read off the loft's own cubic apart from both kernels:
+
+  | sag | corner | most at the square | suggested | volume there |
+  |---|---|---|---|---|
+  | 3.5 | 12.8 deg | 8.850 deg | 8.8 | 4310.886348 |
+  | 4 | 2.8 deg | 0.827 deg | 0.82 | 3613.367556 |
+  | 4.1 | 0.83 deg | 0.171 deg | 0.17 | 3504.856483 |
+  | 4.11 | 0.63 deg | 0.123 deg | 0.12 | 3491.936981 |
+  | 4.125 | 0.34 deg | 0.0587 deg | 0.058 | 3474.864311 |
+
+  That is the limit of the ruled wall, whose part along the side runs linearly from corner to corner; one that dies out sooner beside a sharp corner keeps the angle as well and is not built (at sag 4 and 15 degrees, one that falls as the 64th power stays clear at the corner). So at sag 4 solidcore's body, 21135.135311, is wrong for the angles asked: its walls are up to 66 degrees off them. Straight sides are not refused: a rhombus of half diagonals 10 and 0.5 (corners 5.7 degrees) to a circle of radius 1 reaches 23.14 by default and is drawn in by the limit.
 - Row: PF6128. Seen: pin 784a872481. Evidence: `scx-make/tests/loft_leave.rs::a_limited_swell_keeps_a_sharp_cornered_loft_near_its_sections`, `walls_that_cross_at_a_sharp_corner_of_bent_sides_are_refused`, `a_limited_swell_is_refused_along_a_side_as_the_default_is`.
 
 ### `loft-changes-at-a-smooth-split`
