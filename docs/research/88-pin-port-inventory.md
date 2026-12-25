@@ -161399,11 +161399,6 @@ as written, or at the net's own knots, for one span's. One test each, run on the
   3.6e-7 of 20 and 2.0e-6 of 1001 mm2). `sphere_box` `chamfer_junction_nurbs`, a known failure 1.6 mm3 short, moved by 3.3e-6.
 - A body saved before keeps its missing records until it is rebuilt.
 - sampled: `StripArea` (41), an estimate on the measure, and `FitPastProof` (95), no sampled method: a maker's proof a measure contradicts. retries: none. No pin function was ported.
-||||||| parent of dbc24e748e (PF8191: the foot corner's tests hold the closed form, and the record)
-
-## PF8191 as built (12-24): a foot corner is rolled whatever cap its upright ends under
-||||||| parent of 3eb3a51f13 (PF8191: controls with a cap seam at the upright, and what the row covers is said exactly)
-## PF8191 as built (12-24): a foot corner is rolled whatever cap its upright ends under
 
 ## PF8191 as built (12-24): a foot corner is rolled where its upright ends under a curved or sloping asked cap
 

@@ -183,6 +183,7 @@ fn rim_corner(
                 rim: [ea, eb],
             },
             nets: false,
+            beside: false,
         },
         wall,
         pair: [ea, eb],
