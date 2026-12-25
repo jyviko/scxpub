@@ -13,7 +13,9 @@
 //! constant size, no other edge at its corners picked; a line has a curved face at one of its ends
 //! at least (between plane ends the crease trim, [`crate::crease`], answers). A curved face at an
 //! end is a bite's, hollow and at a corner: a bulging one carried on past its corner runs through the part, and
-//! where the blend ends there is the run-out's to say ([`crate::runout`]). Every wall
+//! where the blend ends there is the run-out's to say ([`crate::runout`]). No wall at an end of the
+//! picked edge turns out past it (row `PF9226`): `F` would lie partly beyond the edge's end, where the
+//! blend stops, and taking all of it would run the blend on along the part. Every wall
 //! round `F` stands square on it, a plane or a cylinder along its normal, and at every corner of
 //! `F` one edge runs down into the part, further than the blend reaches. The material under `F`
 //! is then the column on `F`, and as deep as the blend goes it is joined to nothing beside it:
@@ -192,7 +194,6 @@ impl Column {
                 ..
             }
         );
-        let mut bites: Vec<(Point3, Vec3)> = Vec::new();
         let mut corners: BTreeSet<VertexId> = BTreeSet::new();
         for &a in &around {
             let e = body.edge(a)?;
@@ -212,26 +213,26 @@ impl Column {
             let at = [e.start().id(), e.end().id()];
             if a == edge {
                 wall = Some(side);
-            } else if let Some(v) = at.iter().find(|v| ends.contains(v))
-                && let Surface::Cylinder(c) = body.face(side)?.surface()
-            {
+            } else if let Some(v) = at.iter().find(|v| ends.contains(v)) {
                 let p = body.vertex(*v)?.point();
                 let away = crate::cliff::outward_at(body, side, p)?;
-                if !under(away.dot(p - c.frame().origin()), 0.0) {
+                // the edge ends at a corner here: where the side turns out past the edge's end, some
+                // of the top lies beyond it, where the blend does not go (row PF9226), and
+                // where it runs on smoothly from the picked wall there is no corner
+                let back = crate::runout::leaving(body, edge, *v)?;
+                if !under(away.dot(back), -crate::crease::SMOOTH) {
                     return None;
                 }
-                bites.push((p, away));
-                curved = true;
+                if let Surface::Cylinder(c) = body.face(side)?.surface() {
+                    if !under(away.dot(p - c.frame().origin()), 0.0) {
+                        return None;
+                    }
+                    curved = true;
+                }
             }
             corners.extend(at);
         }
-        // where a bite runs on smoothly from the picked wall the edge does not end at a corner
-        if !curved
-            || bites.iter().any(|(p, away)| {
-                wall.and_then(|w| crate::cliff::outward_at(body, w, *p))
-                    .is_none_or(|n| n.cross(*away).length() <= crate::crease::SMOOTH)
-            })
-        {
+        if !curved {
             return None;
         }
         // the one edge down at each corner, all to the one side of the top the part is on

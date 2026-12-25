@@ -161895,6 +161895,10 @@ before. They read a face's trims in the cell, so their boxes are not cut to one 
   built 3 and refused 10 on the same wedge.
 - A cylinder wall at the picked edge's end must be hollow, a bite's, and meet the picked wall at a corner. Past a bulging end (a nose, a plate's
   round side) the blend ends where the run-outs say, on a ledge or a cap or as too large; those routes and refusals are unchanged.
+- No side at the picked edge's end turns out past it or runs on smoothly from it (row PF9226, 12-25). The first version asked that only of a smooth
+  bite. Where a block's side runs on as an arc of 30 turned out by 5 or 30 degrees, part of the top lies beyond the edge's end, and a chamfer of
+  11 beside a top 10 wide was carried on over it: 953.12 and 891.75 taken for 600, the check clean. Such a chamfer is refused again, as before
+  PF8550, and a round of 11 beside the 5 degree side takes its section on the edge's length, 259.516519.
 - Not taken: a top with a leaning wall, a NURBS wall, a hole, or a second pick on it or at its corners; those answer as before. A foot within the
   tolerance of the top's last corner is not taken either.
 - Taken only where the column under the top is joined to nothing as deep as the blend's foot on any wall: each wall there is bounded by the top's

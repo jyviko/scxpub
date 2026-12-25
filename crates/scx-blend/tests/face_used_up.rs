@@ -335,3 +335,68 @@ fn the_other_picks_warnings_are_kept() {
     let lost = vol(&alone.done.body) - vol(&both.done.body);
     assert!((lost - 13.353_175_258).abs() < 1e-6, "{lost}");
 }
+
+/// The block `[0, 10] x [0, 10]`, 20 high, carried on past `(0, 10)` by a side that is an arc of 30,
+/// hollow, and leaves the block's own side outward by `leave` degrees.
+fn turned_out(leave: f64) -> Brep {
+    let (a, turn) = (leave.to_radians(), 0.2);
+    let c = [-30.0 * fmath::cos(a), 10.0 - 30.0 * fmath::sin(a)];
+    let far = [
+        c[0] + 30.0 * fmath::cos(a + turn),
+        c[1] + 30.0 * fmath::sin(a + turn),
+    ];
+    crate::sc::extrude_xy(
+        vec![
+            crate::sc::line([0.0, 0.0], [10.0, 0.0]),
+            crate::sc::line([10.0, 0.0], [10.0, far[1]]),
+            crate::sc::line([10.0, far[1]], far),
+            crate::sc::arc(c, 30.0, a + turn, -turn),
+            crate::sc::line([0.0, 10.0], [0.0, 0.0]),
+        ],
+        Vec::new(),
+        0.0,
+        20.0,
+    )
+}
+
+/// Where the end's hollow side turns out past the edge, some of the top lies beyond the edge's end
+/// (row PF9226), and a blend wider than the top does not take it whole. A chamfer of 11 took
+/// 953.12 and 891.75 there, for 600 on the edge's own length, with nothing said: it is refused. A round
+/// of 11 beside the 5 degree side takes its section on the edge's length alone, clipped at the far
+/// side 10 in.
+#[test]
+fn a_top_that_runs_on_past_the_edges_end_is_not_taken_whole() {
+    let blend = |body: &Brep, (ask, r): (Ask, f64), proofs| {
+        let e = edge_at(body, [0.0, 5.0, 20.0]);
+        with_proofs(proofs, |cx| {
+            scx_blend::blend_with(body, &[ask(vec![e], r)], &BlendOptions::default(), cx)
+        })
+    };
+    for proofs in [Proofs::Sample, Proofs::Prove] {
+        for leave in [5.0, 30.0] {
+            let body = turned_out(leave);
+            for size in [10.1, 11.0] {
+                let said = blend(&body, (chamfer_ask, size), proofs);
+                assert!(
+                    matches!(
+                        said,
+                        Err(scx_blend::InsertError::Corner { .. }
+                            | scx_blend::InsertError::TooLarge { .. })
+                    ),
+                    "{leave} {size} {proofs:?}: {:?}",
+                    said.map(|m| vol(&body) - vol(&m.done.body))
+                );
+            }
+        }
+        // 10 times the integral of 11 - sqrt(121 - (11 - x)^2) over x from 0 to 10
+        let r = 11.0_f64;
+        let under =
+            0.5 * r * r * (fmath::asin(1.0) - fmath::asin(1.0 / r)) - 0.5 * 120.0_f64.sqrt();
+        let want = 10.0 * (10.0 * r - under);
+        let body = turned_out(5.0);
+        let out = blend(&body, (round_ask, r), proofs).unwrap().done.body;
+        sound(&format!("a round of 11 {proofs:?}"), &out);
+        let gone = vol(&body) - vol(&out);
+        assert!((gone - want).abs() < 1e-6, "{proofs:?}: {gone} for {want}");
+    }
+}
