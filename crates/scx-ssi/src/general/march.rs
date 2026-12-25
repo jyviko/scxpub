@@ -113,7 +113,8 @@
 //!   over the span's uv box and the pcurve's Bézier derivatives (where a knot line inside
 //!   the box leaves the surface less than three times differentiable, the order-two form
 //!   `delta^2 / 8 (sup |e''| + sup |H''|)`); a knot line the ends straddle is first cut by a
-//!   vertex solved on it;
+//!   vertex solved on it, which takes the place of one so near that its own place would
+//!   bend the span between them (`March::sliver`);
 //! - its distance to the intersection: a parametric Krawczyk test on the four offsets of
 //!   the pcurves' points, `S_A - S_B = 0` and `n . ((S_A + S_B) / 2 - c(t)) = 0` (`n` the
 //!   chord's direction, or the ends' tangents' where the chord is too short to have one),
@@ -8967,5 +8968,75 @@ mod start_tests {
         let got = run([out(1.0), out(0.4)]);
         assert_eq!((got.branches.len(), got.fruitless.len()), (1, 0));
         assert_eq!(refused_at(&got, &[]), None);
+    }
+}
+
+#[cfg(test)]
+mod sliver_tests {
+    #![allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::panic)]
+    use super::*;
+    use scx_num::fmath::sin_cos;
+    use scx_num::frame::{Frame, Sense};
+    use scx_surface::{Cylinder, Plane};
+
+    /// A run on the unit circle a cylinder and a plane meet in, one of its vertices 1e-4 short of
+    /// the cylinder's knot line at a quarter turn, or past it, found from where the surfaces stand
+    /// 1.5e-7 apart, within the corrector's bar (row PF8847). The line's cut takes that vertex's
+    /// place: every span proves and bends as the circle does, by 1 (45 beside that vertex where
+    /// it stays). A vertex 0.02 off the line stays beside the cut.
+    #[test]
+    fn a_vertex_a_sliver_off_a_knot_line_gives_way_to_the_cut() {
+        let (x, z) = (Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, 0.0, 1.0));
+        let at = |h: f64| Frame::new(Point3::new(0.0, 0.0, h), z, x).unwrap();
+        let wall = Cylinder::new(at(-1.0), Length::from_mm(1.0), Sense::Forward).unwrap();
+        let (wall, flat) = (Surface::Cylinder(wall), Surface::Plane(Plane::new(at(0.0))));
+        let quarter = core::f64::consts::FRAC_PI_2;
+        let over_wall = Extent2d::from_bounds(0.0, 0.0, 2.0 * quarter, 2.0).unwrap();
+        let over_flat = Extent2d::from_bounds(-2.0, -2.0, 2.0, 2.0).unwrap();
+        for (off, spans) in [(-1e-4, 2), (1e-4, 2), (-0.02, 3), (0.02, 3)] {
+            let (mut budget, stop) = (Budget::unlimited(), Stop::new());
+            let mut m = March::new(
+                [&wall, &flat],
+                [&over_wall, &over_flat],
+                &[],
+                6.25e-7,
+                1e-5,
+                None,
+                &mut budget,
+                &stop,
+            );
+            let found = |angle: f64, gap: f64| {
+                let (s, c) = sin_cos(angle);
+                let fix = Fix::Plane {
+                    x0: Point3::new(c, s, 0.0),
+                    n: Vec3::new(-s, c, 0.0),
+                };
+                let uv = [Point2::new(angle, 1.0 + gap), Point2::new(c, s)];
+                let Corr::Done(st) = m.correct(uv, fix) else {
+                    panic!("no point at {angle}");
+                };
+                let fr = frame(&st).unwrap();
+                March::vert(&st, &fr, if fr.t.x < 0.0 { 1.0 } else { -1.0 })
+            };
+            let run = vec![
+                found(quarter - 0.05, 0.0),
+                found(quarter + off, 1.5e-7),
+                found(quarter + 0.05, 0.0),
+            ];
+            let (run, _) = m.certify(run, false).unwrap();
+            assert_eq!(run.len(), spans + 1, "off {off}");
+            assert!(
+                run.iter().any(|v| v.uv[0].x.to_bits() == quarter.to_bits()),
+                "off {off}: no vertex on the line"
+            );
+            for w in run.windows(2) {
+                let l = span_length(w[0].p, w[0].t, w[1].p, w[1].arriving().t);
+                let span = Hermite::new(w[0].p, w[0].t, w[1].p, w[1].arriving().t);
+                for end in [0.0, 1.0] {
+                    let bend = span.derivs(end).1.length() / (l * l);
+                    assert!((bend - 1.0).abs() < 1e-2, "off {off}: {bend} at {end}");
+                }
+            }
+        }
     }
 }

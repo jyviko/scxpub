@@ -163596,3 +163596,26 @@ base across the next side's edge, 0.5 from the corner, which is 2.8 degrees wide
   `blends.rs`, `pf8869`: `feet_that_turn_back_along_an_ellipse_show_no_overlap` (two parallel cuts of a unit cylinder, 6 apart),
   `an_arc_many_turns_up_is_read_where_it_runs` and
   `stretches_overlap_only_where_points_of_the_old_one_show_it`.
+
+## PF8847 as built (2026-12-25): a vertex a sliver off a knot line gives way to the line's cut
+
+- **What was wrong.** A rod (radius 1) with a boss (0.49) leaning 30.7 degrees, the joint rounded 0.1 under Prove. The round meets the rod's
+  end disc in two short arcs, whose curvature stays under 2. The march had a vertex 1.5e-8 off the arc, within its corrector's bar (a quarter of
+  the coincidence), 6.6e-5 short of a knot line of the round. The span between that vertex and the line's cut bent by 20.9 where the arc bends by 0.35, and a chamfer
+  of the arc by 0.04 or 0.0447 had a crease. Every bound the certificate states held.
+- **Why.** Off by `d`, a vertex bends a span of length `l` by about `6 d / l^2`. A knot line's cut makes `l` as small as it falls.
+- **Now** (`certify`, `March::sliver`). The cut takes the place of an inner vertex beside it where `6 d / l^2`, with `d` the corrector's bar,
+  is at least the curve's own curvature there and `l` is at most a quarter of the span beyond. The span beyond runs on to the cut and is
+  proved again, split if it does not prove. One rule in both modes. Before, the cut did so only within the
+  resolution (PF2131). A cut within the resolution of either end of its span is that end, as before.
+- **The pin.** `step_onto_knot_line` lengthens a step that ends within 10 tolerances of a C0 line, so that no such span is made. The
+  sliver here is 105 tolerances long, and the rule is not held to C0 lines.
+- **Not taken:** solving the vertices to rounding, all of them or those beside a cut. It cures the rod too, but moves every marched edge, and
+  five to ten blend tests and up to five Boolean rows fail with it, by which vertices depending on the form. In
+  `mixed_corner_alone` one end of a short span was then exact and the other, the run's own end, 1.8e-7 off.
+- **Open:** a run's end, a node and a vertex on another knot line are never dropped, so a span between one of them and a cut can still be as
+  short: in the bodies of `mixed_corner_alone` runs start with a span of 1.1e-5 that bends by 1.6e3 for 0.98.
+- **Tests:** `sliver_tests::a_vertex_a_sliver_off_a_knot_line_gives_way_to_the_cut` (scx-ssi),
+  `lean_boss_round_past_rod_end::the_rounds_arcs_on_the_end_disc_bend_as_the_faces_cross`; the chamfer of 0.0447 on the round built under
+  Prove, left out of PF8817's `a_chamfer_of_the_rounds_arc_on_the_end_disc_runs_on_along_the_walls` until now, is in it, held to its volume.
+- pin-shape: none. sampled: none. retries: none. splits: none.

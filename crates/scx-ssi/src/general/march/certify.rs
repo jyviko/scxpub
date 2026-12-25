@@ -726,7 +726,52 @@ impl March<'_, '_> {
                                 .map(|w| (false, w)),
                             _ => None,
                         };
+                        // An inner vertex beside the cut that its own place would bend the span
+                        // between them for ([`March::sliver`]) gives way to the cut. Not to one
+                        // within the resolution of an end: that cut is the end (below), and a
+                        // vertex there would leave a span shorter than the resolution.
+                        let apart =
+                            |m: &Vert| [&a, &b].iter().all(|v| (m.p - v.p).length() > self.res);
+                        let gives_way = |j: usize, v: &Vert, beyond: Option<&Vert>, m: &Vert| {
+                            inner(j, v)
+                                && v.arrive.is_none()
+                                && apart(m)
+                                && beyond.is_some_and(|z| self.sliver(z, v, m))
+                        };
+                        let gone = m.and_then(|m| {
+                            let before = ja.checked_sub(1).and_then(|j| out_v.get(j));
+                            if gives_way(i, &a, before, &m) {
+                                Some(0)
+                            } else {
+                                gives_way(i + 1, &b, vs.get(i + 2), &m).then_some(1)
+                            }
+                        });
                         match m {
+                            Some(m) if let Some(end) = gone => {
+                                let (v, longer) = if end == 0 {
+                                    (out_v.last_mut(), out_s.last_mut())
+                                } else {
+                                    (vs.get_mut(i + 1), spans.get_mut(i + 1))
+                                };
+                                if let Some(v) = v {
+                                    *v = m;
+                                }
+                                // the span beyond now runs on to the cut: a stretch its
+                                // tests have not read
+                                if let Some(l) = longer {
+                                    *l = Span {
+                                        knots: true,
+                                        turns: true,
+                                        stuck: false,
+                                        ..l.fresh()
+                                    };
+                                }
+                                out_s.push(s.fresh());
+                                reopen(
+                                    &mut out_v, &mut out_s, ja, &mut vs, &mut spans, i, closed,
+                                    &uncut,
+                                );
+                            }
                             Some(_) if joined.is_some() => {
                                 if let Some((first, w)) = joined {
                                     let Some(next) = s.snap(usize::from(!first), k, axis) else {
@@ -2284,6 +2329,30 @@ impl March<'_, '_> {
             sided: false,
             limited: None,
         }))
+    }
+
+    /// Whether the inner vertex `v` is to give way to the cut `m` a knot line makes beside it, the
+    /// span beyond `v` running to `z` (row PF8847).
+    ///
+    /// The corrector leaves a vertex off the curve by up to `d`, a quarter of the coincidence. Off
+    /// by `d`, it bends a span of length `l` by about `6 d / l^2`, whatever the certificate bounds:
+    /// 1.5e-8 over 6.6e-5 gave a curvature of 21 where the curve has 0.35, and a chamfer along
+    /// the edge a kink. So `v` gives way where that could be more than the curve's own bend, and
+    /// where `l` is at most a quarter of the span beyond: run on to the cut, that span deviates
+    /// from the curve by at most `1.25^4` = 2.5 times what it did (module docs, "The step", asks
+    /// an eighth of the coincidence of it), and it is proved again, split where it does not prove.
+    /// Two vertices a cut never drops can still stand as near: a run's end, a node, and one
+    /// already on a knot line.
+    /// perf: one evaluation of both surfaces for a cut beside a much longer span.
+    fn sliver(&self, z: &Vert, v: &Vert, m: &Vert) -> bool {
+        let l = (m.p - v.p).length();
+        if l > 0.25 * (v.p - z.p).length() {
+            return false;
+        }
+        let d = 0.25 * self.aim.map_or(self.tol, |aim| aim.min(self.tol));
+        self.state(v.uv)
+            .and_then(|st| frame(&st))
+            .is_some_and(|fr| l * l * fr.kappa <= 6.0 * d)
     }
 
     /// The vertex the corrector finds on the plane across the span at its parameter `s`;
