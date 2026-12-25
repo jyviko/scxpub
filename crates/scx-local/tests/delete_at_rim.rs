@@ -145,18 +145,20 @@ fn leaves(name: &str, b: &Brep, picks: &[FaceId], left: [usize; 3], want: f64) {
     });
 }
 
-/// Expects the deletion of `picks` refused for the undersides `under`.
+/// Expects the deletion of `picks`, in either order, refused for the undersides `under`.
 fn names(name: &str, b: &Brep, picks: &[FaceId], under: &[FaceId]) {
     let mut want = under.to_vec();
     want.sort_unstable();
     everywhere(b, |b, cx| {
-        let Err(LocalError::Refused(LocalRefusal::Delete(DeleteRefusal::LeavesUnderside {
-            faces,
-        }))) = delete_faces(b, picks, cx)
-        else {
-            panic!("{name}: not refused for its underside");
-        };
-        assert_eq!(faces, want, "{name}");
+        for picks in [picks.to_vec(), picks.iter().rev().copied().collect()] {
+            let Err(LocalError::Refused(LocalRefusal::Delete(DeleteRefusal::LeavesUnderside {
+                faces,
+            }))) = delete_faces(b, &picks, cx)
+            else {
+                panic!("{name}: not refused for its underside");
+            };
+            assert_eq!(faces, want, "{name}");
+        }
     });
 }
 
@@ -266,7 +268,10 @@ fn two_posts_over_the_rim() {
     let (b, own, under) = with_posts(&cube(), &posts);
     assert_eq!((own.len(), under.len()), (12, 2));
     heals("both", &b, &own, &cube(), 8000.0);
-    names("both", &b, &less(&own, &under), &under);
+    // The gap that failed is the lower post's, the first by its faces.
+    let low = less(&under, &less(&own, &first));
+    assert_eq!(low.len(), 1);
+    names("both", &b, &less(&own, &under), &low);
     let second = less(&own, &first);
     assert_eq!(second.len(), 6);
     heals("the second", &b, &second, &one, 8048.0);
@@ -284,4 +289,46 @@ fn a_post_over_a_hole_and_the_rim_leaves_no_cut() {
     assert_eq!(counts(&stock), [7, 15, 10]);
     leaves("over a hole", &b, &own, [7, 16, 11], 8000.0 - 45.0 * PI);
     names("over a hole", &b, &less(&own, &under), &under);
+}
+
+/// A wall picked on a block of its own beside the post's picks: that block's bottom lies in the
+/// plane of the top the post stands on, and is no underside of the post.
+#[test]
+fn a_wall_picked_on_another_block_names_nothing_there() {
+    for (x, hangs) in [(9.0, false), (12.0, true)] {
+        let posts = [
+            block([8.0, 0.0, 10.0], [x, 4.0, 13.0]),
+            block([30.0, 0.0, 10.0], [33.0, 4.0, 13.0]),
+        ];
+        let (b, own, _) = with_posts(&cube(), &posts);
+        let ends = |f: FaceId| b.face(f).unwrap().uses().map(|u| u.start().point());
+        let far = |f: FaceId| ends(f).all(|p| p.x > 29.0);
+        let (block, post): (Vec<_>, Vec<_>) = own.iter().copied().partition(|&f| far(f));
+        let wall = block
+            .into_iter()
+            .find(|&f| ends(f).all(|p| p.x < 30.1))
+            .unwrap();
+        let (under, mut picks): (Vec<_>, Vec<_>) = post
+            .into_iter()
+            .partition(|&f| hangs && ends(f).all(|p| p.z < 10.1));
+        picks.push(wall);
+        if hangs {
+            assert_eq!(under.len(), 1);
+            names("over the rim", &b, &picks, &under);
+        } else {
+            everywhere(&b, |b, cx| {
+                for picks in [picks.clone(), picks.iter().rev().copied().collect()] {
+                    let e = delete_faces(b, &picks, cx).unwrap_err();
+                    let LocalError::Refused(LocalRefusal::Delete(DeleteRefusal::GapDoesNotClose {
+                        faces,
+                        ..
+                    })) = e
+                    else {
+                        panic!("{e:?}");
+                    };
+                    assert_eq!(faces, [wall]);
+                }
+            });
+        }
+    }
 }

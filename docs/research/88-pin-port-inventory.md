@@ -163606,6 +163606,9 @@ base across the next side's edge, 0.5 from the corner, which is 2.8 degrees wide
 - **The underside** (`delete/underside.rs`). A post over the rim has a face in the plane it stands on, looking down. Picked, it goes. Not picked, the deletion is refused as
   `DeleteRefusal::LeavesUnderside`, which names it, in place of the neighbour count. The pin refuses it too, and names the face where only one face is left beside it (`open_gap_with_faces_to_add`); its
   `delete_faces_grown` adds that face to the pick and says so. PR #535 took the underside along unasked.
+  Read only round the gap that failed: the piece of the picks the refusal names, or the cycle through its vertex, one cycle at a time; not told, the refusal stays as it was. So of two posts
+  refused in one deletion the first is named, and a wall picked on another body names nothing there. Two faces are back to back where all of the one, over its box, lies within the
+  allowance of the other's plane; both ends of a tilted half-disc's diameter can lie in it with the arc far off.
 - **A post across the whole face without its undersides** fused the two halves of the face through them: `LoopOrientation` upright, and on a turned body a result whose face had no box. The fuse now passes by a
   side that is back to back with the pair, and the deletion is refused as above.
 - **A post half over a hole** left the run of its foot from the hole to the rim as a cut in the healed face (two `Slit` findings, the volume right). `Draft::take_out_slits` takes it out.
