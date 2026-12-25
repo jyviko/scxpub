@@ -162039,3 +162039,9 @@ from the rim than the resolution, and the draft did not close. The same ball as 
 - Not covered: a seam of a ring, or of any wall but a ball, against a plane.
 - Tests: `scx-boolean` `seam_at_rim`; `scx-local` `a_seam_that_touches_the_other_flat_s_rim_in_the_gap_is_cut_as_by_that_flat_alone`, four depths more.
 - sampled: none. retries: none. No pin function was ported.
+## PF7321 as built (12-25): the wall's seam beside the crossing of two bands
+
+Slanted cut, h 23, t 0.3, 20 degrees, round 2 on both edges, the cone's seam at 225 degrees: the ring's band and the crease's cross at 224.8 degrees,
+0.04 mm from the seam, and the march from the crossing was refused in both modes. It builds in both since PF8455: 18367.689611 against the integral's
+18367.689747, the body it is with the seam at 0. No code of its own: a test (`the_ring_with_its_seam_beside_a_crossing`, scx-blend) and a lab gate line.
+The pin refuses the body (BlendFailed).
