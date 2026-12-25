@@ -806,9 +806,10 @@ fn heights(row: &NurbsCurve<3>, normal: Vec3) -> Option<Vec<f64>> {
 /// along `normal`: then so is every row between them, its middle lies on that line, and the
 /// loft's own direction is the normal.
 ///
-/// Read off the net, exactly: control point `i + m` of `2 m` is `i`'s half turn, at its weight, in
-/// every row about the same line, and the knots of the second half are the first's moved on. No
-/// rounding is allowed for, since a slack in the size of the coordinates hides a real drift far
+/// Read exactly off what the skin is evaluated from, for a rational one its stored products `w P`
+/// (rounded, so not its points' line): control point `i + m` of `2 m` is `i`'s half turn, at its
+/// weight, in every row about the same line, and the knots of the second half are the first's moved
+/// on. No rounding is allowed for, since a slack in the size of the coordinates hides a real drift far
 /// from the origin. So a `normal` along no axis of the coordinates, across which nothing is read
 /// exactly, says no, and so does a net a rounding off its half turn: the span's axis is then
 /// sampled and owed.
@@ -822,7 +823,8 @@ fn half_turned(plain: &NurbsSurface<3>, normal: Vec3) -> bool {
     };
     let knots = plain.knot_vector(ParamAxis::U);
     let (p, all) = (knots.degree(), knots.knots());
-    let lines: Vec<&[[f64; 3]]> = plain.points().rows().collect();
+    let net = plain.weighted_points().unwrap_or_else(|| plain.points());
+    let lines: Vec<&[[f64; 3]]> = net.rows().collect();
     let count = lines.len();
     let m = count / 2;
     if count.is_multiple_of(2) || m < p {
@@ -839,19 +841,29 @@ fn half_turned(plain: &NurbsSurface<3>, normal: Vec3) -> bool {
         return false;
     }
     let weights: Option<Vec<&[f64]>> = plain.weights().map(|w| w.rows().collect());
-    if weights.is_some_and(|w| (0..=m).any(|i| w.get(i) != w.get(i + m))) {
-        return false;
-    }
-    // twice the line's place across the normal
-    let mut line = None;
+    let sum = |a: f64, b: f64| Expansion::of(a).add(&Expansion::of(b));
+    // twice the line's place across the normal, times the weight it was read at, and that weight
+    let mut line: Option<([Expansion; 2], Expansion)> = None;
     (0..=m).all(|i| {
         let (Some(a), Some(b)) = (lines.get(i), lines.get(i + m)) else {
             return false;
         };
-        a.iter().zip(*b).all(|(a, b)| {
+        a.iter().zip(*b).enumerate().all(|(j, (a, b))| {
+            let w = match &weights {
+                None => 1.0,
+                Some(rows) => {
+                    let at = |i: usize| rows.get(i).and_then(|r| r.get(j)).copied();
+                    match (at(i), at(i + m)) {
+                        (Some(a), Some(b)) if a == b => a,
+                        _ => return false,
+                    }
+                }
+            };
             let ([a, ax, ay], [b, bx, by]) = (split(*a), split(*b));
-            let on = [two_sum(ax, bx), two_sum(ay, by)];
-            a == b && *line.get_or_insert(on) == on
+            let (on, w) = ([sum(ax, bx), sum(ay, by)], Expansion::of(w));
+            let (first, at) = line.get_or_insert_with(|| (on.clone(), w.clone()));
+            let one = |(x, y): (&Expansion, &Expansion)| x.mul(at).sub(&y.mul(&w)).sign() == 0;
+            a == b && on.iter().zip(first.iter()).all(one)
         })
     })
 }
@@ -2080,6 +2092,53 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// The same for skins with weights, whose rows run where the stored products `w P` put them.
+    /// Squares about x = 2^40 + 2^-12 with weights 1 below and 1.5 above: the products round, so the
+    /// upper middle stands 1/12288 across from the lower though the points share one line. About
+    /// (3, -2) the products are exact, and circles about the origin have opposite products.
+    #[test]
+    fn a_rational_skin_is_a_half_turn_only_where_its_products_are() {
+        use core::f64::consts::FRAC_1_SQRT_2;
+        use scx_nurbs::KnotVector;
+        use scx_nurbs_surface::{Net, NurbsSurface};
+        let round = [
+            [1.0, 1.0],
+            [-1.0, 1.0],
+            [-1.0, -1.0],
+            [1.0, -1.0],
+            [1.0, 1.0],
+        ];
+        let up = || KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let far = fmath::powi(2.0, 40) + fmath::powi(2.0, -12);
+        for ([cx, cy], want) in [([far, 0.0], false), ([3.0, -2.0], true)] {
+            let points = round
+                .iter()
+                .flat_map(|&[x, y]| [0.0, 1.0 / 64.0].map(|z| [cx + x, cy + y, z]))
+                .collect();
+            let around = KnotVector::new(1, vec![0.0, 0.0, 1.0, 2.0, 3.0, 4.0, 4.0]).unwrap();
+            let weights = Net::new(5, 2, [1.0, 1.5].repeat(5)).unwrap();
+            let net = Net::new(5, 2, points).unwrap();
+            let plain = NurbsSurface::new(around, up(), net, Some(weights)).unwrap();
+            assert_eq!(half_turned(&plain, Vec3::Z), want, "{cx} {cy}");
+        }
+        let turn = [[1.0, 0.0], [1.0, 1.0], [0.0, 1.0], [-1.0, 1.0], [-1.0, 0.0]];
+        let turn = turn
+            .into_iter()
+            .chain([[-1.0, -1.0], [0.0, -1.0], [1.0, -1.0], [1.0, 0.0]]);
+        let points = turn
+            .flat_map(|[x, y]| [(10.3, 0.0), (7.1, 5.0)].map(|(r, z)| [r * x, r * y, z]))
+            .collect();
+        let weights = (0..9)
+            .flat_map(|i| [if i % 2 == 0 { 1.0 } else { FRAC_1_SQRT_2 }; 2])
+            .collect();
+        let around = vec![0.0, 0.0, 0.0, 1.0, 1.0, 2.0, 2.0, 3.0, 3.0, 4.0, 4.0, 4.0];
+        let around = KnotVector::new(2, around).unwrap();
+        let net = Net::new(9, 2, points).unwrap();
+        let weights = Net::new(9, 2, weights).unwrap();
+        let plain = NurbsSurface::new(around, up(), net, Some(weights)).unwrap();
+        assert!(half_turned(&plain, Vec3::Z));
     }
 
     /// The closest point's `u` on a section of arcs (a quarter, a half and a three-quarter
