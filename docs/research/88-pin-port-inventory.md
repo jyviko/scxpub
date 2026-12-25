@@ -162832,3 +162832,28 @@ Joints asked to join (`extrude::hold_straight`).
 - Cutting the boss away, or plugging the hole, leaves the round running out tangent to the wall: a cusp. The volume is right and the Full check finds nothing, but leaves that contact undecided, as it did before at draft 0.
 - The refusals now say what happened, not which proof was missing: "were not intersected: ..." and "a stretch of the crossing through ... could not be traced".
 - pin-shape: other than the pin, which finds the line by its sampled tangent-curve pass (see PF7660). sampled: none new. retries: none new.
+
+## PF8641 as built: a smooth round's mitre section by section (12-25, `area-lab-d-bar-1`)
+
+The arc and the chord on the end of a D-shaped bar (disc of radius 10, height 20, cut by a chord), rounded G2 together.
+
+- **Cause.** Two rounds on one plane touch where their rails cross. The intersector traces the mitre into that touch and does not settle
+  (`Unresolved`). Circle rounds already took the section mitre; smooth ones did not. Of 12 sizes 9 were refused, under Sample only: there the
+  nets stand farther off their rounds.
+- **As built.** `turn::section_pair` takes two smooth sections of one order and fullness and one radius on one plane, as the pin's
+  `round_on_plane` does (703413f6a4, 7c231e143b): their walls square to it, or a plane or a cone about its normal leaning off it by one angle.
+  The section is then one curve at every station of both (`turn::Profile`). `turn::smooth_rib` puts a quintic through the stations for the edge
+  and for each pcurve, and each pcurve's gap is certified on its net.
+- **Not the pin's.** Walls leaning over the plane (a wedge under 90 degrees) keep the intersector, chosen up front: the section turns back
+  along such a wall, and the rib leaves the nets, which end at the side point. The pin hands a smooth pair whose section mitre is not proved back
+  to its trace; here it is refused, as a circle pair's is.
+- **Truth**, from no kernel: at each height the bar is a circular segment, both its bounds moved in by one distance; one integral. The pin is
+  within 1e-10 of it at all 12 sizes, scx within 1e-7 under Prove and 6e-5 under Sample, where each round's face stands up to 5e-6 off its
+  round. At 90 degrees: r 0.2 570.544394127, 0.5 569.263121644, 0.6 568.608818739, 0.9 566.015047903, 1.1 563.799118183. At 135: r 0.9
+  1642.072831829, 1 1640.468219997, 1.1 1638.707748108, 1.2 1636.793982517, 1.5 1630.158965864, 1.8 1622.239252574, 2 1616.282187875.
+- **Cost, a slow-down.** On sizes the intersector settled (90 degrees), both rounds, op only, instructions: r 0.2 Sample 2.18G to 7.00G (3.2
+  times), Prove 4.90G to 10.04G (2.1); r 0.9 Sample 2.45G to 11.82G (4.8), Prove 6.06G to 15.56G (2.6). Most of it is enclosing the nets for
+  the pcurves' gaps. Half the stations cost 2.0 to 3.1 times under Sample, but miss the closed form of a block's corner mitre by more than the
+  1e-8 its test holds, so the rib keeps them all. The pin's cost was not measured.
+- Tests: `d_bar_end` (four), `g2_turn_mitre::g2_rounds_of_walls_that_turn_and_lean_alike_mitre` (the pin's #36224). sampled: none new. retries:
+  none.
