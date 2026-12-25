@@ -162079,7 +162079,7 @@ from the rim than the resolution, and the draft did not close. The same ball as 
   has none now: one rule both ways.
 - `scx-local`'s delete of a flat whose gap holds the seam (PF8300) took a touch up to twice the resolution, where the cut then took
   one; it now asks the coincidence as the cut does.
-- Not covered: a seam of a ring, or of any wall but a ball, against a plane.
+- Not covered: a seam of any wall but a ball against a plane (a ring's: PF8672).
 - Tests: `scx-boolean` `seam_at_rim`; `scx-local` `a_seam_that_touches_the_other_flat_s_rim_in_the_gap_is_cut_as_by_that_flat_alone`, four depths more.
 - sampled: none. retries: none. No pin function was ported.
 ## PF7321 as built (12-25): the wall's seam beside the crossing of two bands
@@ -162519,3 +162519,32 @@ wide enough to swallow the bore's mouth (from 0.602 / sin 20 = 1.760 on), asked 
 - `plan` and `write` say the same, being one function.
 - Tests: `scx-step` `tests/write/edition.rs` (written and read back in both editions), `tests/write/left_out.rs`,
   `src/write/edition/tests.rs`. Research 100, "The editions of AP242".
+
+## PF8672 as built (2026-12-25)
+
+A ring 8/3 and a flat 9.5 from its axis, whose section of the ring ran past one of the ring's seams by 1.0 to 1.95 resolutions
+measured along the ring: intersect ended in `Defect(Build)`, and at 1.02 and 1.05 all three operations were refused, `LoopSense`.
+Elsewhere along a seam it was refused up to 1.5, and short of the seam by as much there was `Defect(Seeds)`. The fault of PF8530.
+The pin builds the depths asked, right by volume (ring's seams at five places, four leans; one of 200 did not end in 40 s).
+- **One rule for both.** `ball_ring::seam_at_plane` no longer takes the circle a plane cuts a ball in, which a ring does not have.
+  It takes the two circles of the surface that lie the coincidence to either side of the seam (`beside`, in intervals): a ball's in planes
+  along the seam's, a ring's of its tube turned about the axis, or round the axis turned on the tube. Both still meet the
+  plane: the section passes the seam by more, two crossings. Neither does: it stops short by more, none. One does: a touch. A plane
+  that may only touch the surface there (its slope across the seam against the surface's curvature) is told nothing. The checks of
+  reviews 1273U and 1275G are as they were: the stored circle has to agree, and far parameters are not told.
+- **Where the two seams meet.** The ring's seams share a vertex, as smooth a place as a ball's pole, and it was held on the plane by its
+  distance alone. `pole_apart` is asked of it too, against a plane (`smooth_at`); a net's is asked before stage 2 (`net_corners`).
+  Where a seam that ends there is told to miss the plane, or to cross it on both sides of the vertex, the vertex follows it (`seam_tells`).
+- **The touch the closed form gives.** The plane's section is clipped to the ring's uv box, and a section stopping within the
+  coincidence of the box's side came back as a touch as well. Where the seam rule tells crossings or none, that touch is dropped
+  (`off_the_seam`); a union refused `TouchUnshared` on it.
+- **The section's piece between two crossings.** At a hair over the tolerance the piece runs within its own fitted accuracy of the seam
+  and was judged to run along it. A piece that ends in the seam's told crossings, or lies between them, is kept (`passes_seam`).
+- Open, refused as a defect and never built wrong: a section passing the seam by a hair over the coincidence (up to 1.005 resolutions)
+  whose farthest point lies 1e-4 rad beside the vertex the two seams share, where that vertex is still within the coincidence of the
+  plane; and a plane leaning 1.2 rad that stops just one resolution short of the seam round the axis (union and difference).
+- Open as before: where the section is a touch a little short of the seam, the full check finds a sharp trim (`TrimShape`, `Sharp`) at two of
+  the 16 places swept, a net ring and a moved one. The values are those from before this row; six of eighteen such bodies are gone.
+- Not covered: a seam of a cylinder, a cone or a revolved wall, and a ring's seam against anything but a plane.
+- Tests: `scx-boolean` `seam_at_rim` (all three operations, both seams, both leans, moved) and `ball_ring`.
+- sampled: none. retries: none. No pin function was ported.

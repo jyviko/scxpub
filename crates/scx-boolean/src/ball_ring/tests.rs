@@ -10,7 +10,7 @@ use scx_num::frame::{Frame, Sense};
 use scx_num::tol::rounding_of_copies;
 use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
-use scx_surface::{Plane, Sphere};
+use scx_surface::{Plane, Sphere, Surface, Torus};
 
 use super::{Ring, SeamAtPlane, on_edge, seam_at_plane, short_arc};
 
@@ -162,7 +162,13 @@ fn about(near: f64, up: f64, grown: f64, off: f64, gap: f64) -> Option<SeamAtPla
     let n = Vec3::new(cos, sin, 0.0);
     let at = Point3::ORIGIN + n * (11.0 * cos + up);
     let plane = Plane::new(Frame::new(at, n, Vec3::Z).unwrap());
-    seam_at_plane((&ball, off), &seam, (&plane, gap), near, 1.1e-5)
+    seam_at_plane(
+        (&Surface::Sphere(ball), off),
+        &seam,
+        (&plane, gap),
+        near,
+        1.1e-5,
+    )
 }
 
 /// The ball's section passes its seam by 2e-5 where the plane is 4e-7 under the seam's far point,
@@ -226,5 +232,80 @@ fn two_places_that_a_far_turn_cannot_hold_are_not_told() {
         let [s, t] = dip(way * TAU).unwrap();
         assert!(t - s > 0.01 && (s + t - 2.0 * way * TAU).abs() < 1e-11);
         assert_eq!(dip(way * far), None);
+    }
+}
+
+/// The ring 8/3, turned and moved, and a plane that leans `lean` from the surface's normal across
+/// one of its seams at the place `at`, along the seam there, and whose section passes the seam by
+/// `past` at its farthest: read against that seam.
+fn ring_seam(round: bool, at: f64, lean: f64, past: f64) -> Option<SeamAtPlane> {
+    use scx_num::fmath::{cos, sin};
+    let mm = Length::from_mm;
+    let z = Vec3::new(0.3, -0.5, 0.8);
+    let f = Frame::new(Point3::new(300.0, -200.0, 100.0), z, Vec3::X).unwrap();
+    let ring = Torus::new(f, mm(8.0), mm(3.0), Sense::Forward).unwrap();
+    let (x, y, z) = (f.x().as_vec(), f.y().as_vec(), f.z().as_vec());
+    // the section's far point: on the surface, `past` from the seam on the side it leans to
+    let off = -past * (sin(lean) * cos(lean)).signum();
+    let (u, v) = if round {
+        (at, off / 3.0)
+    } else {
+        (off / (8.0 + 3.0 * cos(at)), at)
+    };
+    let (out, on) = (x * cos(u) + y * sin(u), y * cos(u) - x * sin(u));
+    let (normal, up) = (out * cos(v) + z * sin(v), z * cos(v) - out * sin(v));
+    let across = if round { up } else { on };
+    let n = normal * cos(lean) + across * sin(lean);
+    let far = f.origin() + out * (8.0 + 3.0 * cos(v)) + z * (3.0 * sin(v));
+    let plane = Plane::new(Frame::new(far, n, z.cross(n)).unwrap());
+    let seam = if round {
+        Circle::new(f, mm(11.0), Sense::Forward)
+    } else {
+        Circle::new(
+            Frame::new(f.origin() + x * 8.0, -y, x).unwrap(),
+            mm(3.0),
+            Sense::Forward,
+        )
+    };
+    seam_at_plane(
+        (&Surface::Torus(ring), 0.0),
+        &seam.unwrap(),
+        (&plane, 0.0),
+        at,
+        1e-5,
+    )
+}
+
+/// Each seam of a ring, wherever along it the plane comes near and however it leans: two crossings
+/// about the place where the section passes by more than the reach, none where it stops short by
+/// more, and nothing told between, nor where the plane only touches the ring.
+#[test]
+fn a_ring_s_seam_meets_a_plane_where_the_ring_s_section_does() {
+    for round in [false, true] {
+        for at in [0.0, 0.7, 2.0, 3.5] {
+            for lean in [0.5, -0.5, 1.2, -1.2, 2.2] {
+                let of = format!("round {round} at {at} lean {lean}");
+                for past in [1.02e-5, 1.5e-5, 4e-5] {
+                    let Some(SeamAtPlane::Crosses([s, t])) = ring_seam(round, at, lean, past)
+                    else {
+                        panic!("{of} past {past}: crosses");
+                    };
+                    assert!(
+                        t - s > 1e-3 && ((s + t) / 2.0 - at).abs() < 1e-3,
+                        "{of} {s} {t}"
+                    );
+                    let short = ring_seam(round, at, lean, -past);
+                    assert_eq!(short, Some(SeamAtPlane::Apart), "{of} short {past}");
+                }
+                for past in [-0.98e-5, -5e-6, 0.0, 5e-6, 0.98e-5] {
+                    assert_eq!(ring_seam(round, at, lean, past), None, "{of} past {past}");
+                }
+            }
+            assert_eq!(
+                ring_seam(round, at, 1e-4, 1.5e-5),
+                None,
+                "a touch {round} {at}"
+            );
+        }
     }
 }

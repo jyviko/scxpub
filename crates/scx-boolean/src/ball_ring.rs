@@ -11,8 +11,9 @@
 //!
 //! A plane cuts a ball in one circle as well, and a seam the circle passes by a little more than
 //! the reach was read as touching the plane once, wherever it dips no deeper than the reach
-//! (PF8530): the vertex then stood off the circle by more than the reach. [`seam_at_plane`] asks
-//! the circle instead.
+//! (PF8530): the vertex then stood off the circle by more than the reach. The same goes for the
+//! seams of a ring (PF8672), whose section with the plane is no circle. [`seam_at_plane`] asks
+//! instead whether the circles `reach` to either side of the seam on the surface meet the plane.
 
 use core::f64::consts::{PI, TAU};
 
@@ -28,6 +29,8 @@ use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs::Approach;
 use scx_surface::{Plane, Sphere, Surface};
 
+use crate::contact::bend_bound;
+
 /// The scalar product, enclosed.
 fn dot(p: Vec3<Ivl>, q: Vec3<Ivl>) -> Ivl {
     p.x * q.x + p.y * q.y + p.z * q.z
@@ -36,6 +39,15 @@ fn dot(p: Vec3<Ivl>, q: Vec3<Ivl>) -> Ivl {
 /// The length, enclosed.
 fn length(p: Vec3<Ivl>) -> Ivl {
     (p.x.square() + p.y.square() + p.z.square()).sqrt()
+}
+
+/// The vector product, enclosed.
+fn cross(p: Vec3<Ivl>, q: Vec3<Ivl>) -> Vec3<Ivl> {
+    Vec3::new(
+        p.y * q.z - p.z * q.y,
+        p.z * q.x - p.x * q.z,
+        p.x * q.y - p.y * q.x,
+    )
 }
 
 /// From `p` to `q`, both as stored, enclosed.
@@ -89,32 +101,6 @@ impl Ring {
         })
     }
 
-    /// The circle the plane `p` cuts the ball `k` in, where the plane is proved farther than
-    /// `reach` inside the ball: nearer its outermost point it only touches the ball there. The
-    /// ball's face may stand `off` from `k` and the plane's `gap` from `p`: each point of their
-    /// section is on the circle of some radius and some height within those, and all of them are
-    /// enclosed, so a plane that cuts the ball at a small angle widens the circle by more.
-    fn cut((k, off): (&Sphere, f64), (p, gap): (&Plane, f64), reach: f64) -> Option<Self> {
-        let from = k.frame().origin();
-        let to = p.frame().z().as_vec().map(Ivl::from);
-        let (r, apart) = (Ivl::from(k.radius().mm()) + Ivl::new(-off, off), length(to));
-        if !apart.is_positive() {
-            return None;
-        }
-        let along = dot(to, between(from, p.frame().origin())) / apart + Ivl::new(-gap, gap);
-        let caps = [r - along, r + along];
-        caps.iter().all(|c| c.lo > reach).then(|| {
-            let [x, y] = caps;
-            Self {
-                from,
-                to,
-                apart,
-                along,
-                radius: (x * y).sqrt(),
-            }
-        })
-    }
-
     /// Whether the first ball's surface runs into the other ball on the left of the circle at its
     /// point `p`, the circle run along `dir` and the surface seen from outside; `None` where the
     /// rounding of `p` leaves that open. Past the circle's plane towards the other's centre every
@@ -143,21 +129,11 @@ impl Ring {
     /// Whether the circle is proved to run farther than `reach` past the plane of `c` on both
     /// sides, in its own plane.
     fn passes(&self, c: &Circle, reach: f64) -> bool {
-        self.past(c).lo > reach
-    }
-
-    /// How far the circle runs past the plane of `c`, measured from that plane: negative where it
-    /// stays short of it.
-    fn past(&self, c: &Circle) -> Ivl {
         let n = c.frame().z().as_vec().map(Ivl::from);
         let t = self.to.map(|x| x / self.apart);
-        let sin = length(Vec3::new(
-            n.y * t.z - n.z * t.y,
-            n.z * t.x - n.x * t.z,
-            n.x * t.y - n.y * t.x,
-        ));
+        let sin = length(cross(n, t));
         let centre = between(c.frame().origin(), self.from) + t.map(|x| x * self.along);
-        self.radius * sin - dot(n, centre).square().sqrt()
+        (self.radius * sin).lo - dot(n, centre).mag() > reach
     }
 }
 
@@ -205,44 +181,161 @@ pub(crate) fn seam_dip(
     near: f64,
     (reach, zone): (f64, f64),
 ) -> Option<[f64; 2]> {
-    if !Ring::of(seam_ball(body, ed)?, s, reach, zone)?.passes(c, reach) {
+    let Surface::Sphere(k) = seam_surface(body, ed)? else {
+        return None;
+    };
+    if !Ring::of(k, s, reach, zone)?.passes(c, reach) {
         return None;
     }
     short_arc(c, s, near, reach)
 }
 
-/// How a seam of a ball that comes near a plane stands to the circle the plane cuts the ball in.
+/// How a seam of a ball or of a ring that comes near a plane stands to the plane's section of it.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum SeamAtPlane {
-    /// The circle passes the seam by more than the reach: the seam's two crossings with the plane.
+    /// The section passes the seam by more than the reach: the seam's two crossings with the plane.
     Crosses([f64; 2]),
-    /// The circle stays farther than the reach from the seam, which meets the plane nowhere.
+    /// The section stays farther than the reach from the seam, which meets the plane nowhere.
     Apart,
 }
 
-/// Where a seam of the ball `k` ([`seam_ball`]), on the circle `c`, meets the plane `p` about the
-/// parameter `near`. The ball goes on across its seam, so what lies between the seam and the
-/// plane's circle is a piece of the ball as wide as the circle runs past the seam, not as deep as
-/// the seam dips through the plane: only a piece no wider than `reach` is a touch.
+/// A circle over a plane: how high its centre stands, and how far it runs up and down from there.
+type Heights = [Ivl; 2];
+
+/// The two circles of the ball or the ring `k` beside its seam `c`, `reach` from it along the
+/// surface on either side where the seam comes nearest the plane `p`: their heights over `p`.
+/// A ball's are in planes along the seam's own; a ring's are those of its tube, turned about the
+/// axis, or round the axis, turned on the tube, as the seam is. `None` where `c` is not proved to be such
+/// a circle of `k` within `reach`, and for any other surface.
+fn beside(k: &Surface, c: &Circle, p: &Plane, reach: f64) -> Option<[Heights; 2]> {
+    let unit = |v: Vec3| {
+        let v = v.map(Ivl::from);
+        let long = length(v);
+        long.is_positive().then(|| v.map(|x| x / long))
+    };
+    let n = unit(p.frame().z().as_vec())?;
+    let (own, r) = (unit(c.frame().z().as_vec())?, Ivl::from(c.radius().mm()));
+    let over = |q| dot(between(p.frame().origin(), q), n);
+    let both = |at: &dyn Fn(Ivl) -> Option<Heights>, x: Ivl| Some([at(-x)?, at(x)?]);
+    // the cosine of a small turn, by its sine
+    let cos = |sin: Ivl| {
+        let left = Ivl::from(1.0) - sin.square();
+        left.is_positive().then(|| left.sqrt())
+    };
+    let reach_of = Ivl::from(reach);
+    match k {
+        Surface::Sphere(k) => {
+            let o = k.frame().origin();
+            let level = dot(between(o, c.frame().origin()), own);
+            let (up, along, out) = (over(o), dot(n, own), length(cross(n, own)));
+            let whole = Ivl::from(k.radius().mm()).square();
+            let at = |x: Ivl| {
+                let level = level + x;
+                let left = whole - level.square();
+                left.is_positive()
+                    .then(|| [up + level * along, left.sqrt() * out])
+            };
+            both(&at, reach_of)
+        }
+        Surface::Torus(k) => {
+            let near = |x: Ivl| x.mag() <= reach;
+            let (o, z) = (k.frame().origin(), unit(k.frame().z().as_vec())?);
+            let (major, minor) = (Ivl::from(k.major().mm()), Ivl::from(k.minor().mm()));
+            let from = between(o, c.frame().origin());
+            let level = dot(from, z);
+            let out = from - z.map(|x| x * level);
+            let far = length(out);
+            let (up, rise) = (over(o), dot(n, z));
+            if near(far) && near(r * length(cross(own, z))) {
+                // round the axis: the place on the tube, by the tube's own radius
+                let wide = r - major;
+                if !near((wide.square() + level.square()).sqrt() - minor) {
+                    return None;
+                }
+                let (cv, sv, across) = (wide / minor, level / minor, length(cross(n, z)));
+                let at = |sin: Ivl| {
+                    let cos = cos(sin)?;
+                    let (cv, sv) = (cv * cos - sv * sin, sv * cos + cv * sin);
+                    Some([up + minor * sv * rise, (major + minor * cv) * across])
+                };
+                return both(&at, reach_of / minor);
+            }
+            if !far.is_positive() {
+                return None;
+            }
+            // round the tube, about the direction `d` from the axis
+            let d = out.map(|x| x / far);
+            let square = [dot(own, z), dot(own, d)];
+            if !(near(far - major)
+                && near(level)
+                && near(r - minor)
+                && square.into_iter().all(|x| near(r * x)))
+            {
+                return None;
+            }
+            let (to, side) = (dot(n, d), dot(n, cross(z, d)));
+            let steep = (to.square() + rise.square()).sqrt();
+            let centre = up + major * to;
+            if !steep.is_positive() || centre.mig() <= 0.0 {
+                return None;
+            }
+            // how far from the axis the tube's circle comes nearest the plane
+            let toward = if centre.is_positive() { -to } else { to };
+            let arm = major + minor * toward / steep;
+            if !arm.is_positive() {
+                return None;
+            }
+            let at = |sin: Ivl| {
+                let to = to * cos(sin)? + side * sin;
+                Some([
+                    up + major * to,
+                    minor * (to.square() + rise.square()).sqrt(),
+                ])
+            };
+            both(&at, reach_of / arm)
+        }
+        _ => None,
+    }
+}
+
+/// Where a seam of the ball or the ring `k` ([`seam_surface`]), on the circle `c`, meets the plane
+/// `p` about the parameter `near`. The surface goes on across its seam, so what lies between the
+/// seam and the plane's section is a piece of it as wide as the section runs past the seam, not as
+/// deep as the seam dips through the plane: only a piece no wider than `reach` is a touch. The
+/// section passes the seam by more where both circles that far beside the seam ([`beside`]) still
+/// meet the plane, and stops short of it by more where neither does.
 ///
-/// The seam's curve is stored apart from the ball, off it by its accuracy, so where it meets the
+/// The seam's curve is stored apart from the surface, off it by its accuracy, so where it meets the
 /// plane is asked of `c` itself too ([`met_by`]) and the two have to agree: a circle a hair
 /// inside the ball may miss a plane the ball's section passes the seam at. The faces may stand
 /// off `k` and `p` by the distance beside each. `None` for a touch, and where either is not
 /// proved.
 pub(crate) fn seam_at_plane(
-    ball: (&Sphere, f64),
+    (k, off): (&Surface, f64),
     c: &Circle,
     (p, gap): (&Plane, f64),
     near: f64,
     reach: f64,
 ) -> Option<SeamAtPlane> {
-    let past = Ring::cut(ball, (p, gap), reach)?.past(c);
+    // how far each of the two runs past the plane at its nearest, below 0 where it stops short
+    let [x, y] = beside(k, c, p, reach)?.map(|[h, a]| a - h.square().sqrt());
+    // The surface leaves the plane at a slope of `steep` across the seam. It bends by `bend` at
+    // most, so it goes on to both sides for `steep^2 / 2 bend` at least, square to the plane: where
+    // that is not over the reach the plane may only touch it here, and there is no section.
+    let bend = bend_bound(k, c.frame().origin(), 0.0)?;
+    let steep = Ivl::from((x - y).mig()) / (Ivl::from(reach) * Ivl::from(2.0));
+    let room = steep.square()
+        - Ivl::from(2.0 * bend) * (Ivl::from(reach) + Ivl::from(x.mag().max(y.mag())));
+    let loose = off + gap;
+    let (least, most) = (x.lo.min(y.lo), x.hi.max(y.hi));
     let meets = met_by(c, (p, gap), reach)?;
-    if past.hi < -reach && !meets {
+    if !room.is_positive() {
+        return None;
+    }
+    if most < -loose && !meets {
         return Some(SeamAtPlane::Apart);
     }
-    if past.lo <= reach || !meets {
+    if least <= loose || !meets {
         return None;
     }
     // The heights of the seam's circle over the plane: `a + x cos t + y sin t`.
@@ -297,11 +390,11 @@ fn met_by(c: &Circle, (p, gap): (&Plane, f64), reach: f64) -> Option<bool> {
     (half.lo * 2.0 > reach).then_some(true)
 }
 
-/// The ball `ed` is a seam of: the same one on both sides.
-pub(crate) fn seam_ball<'b>(body: &'b Brep, ed: Edge<'b>) -> Option<&'b Sphere> {
+/// The surface `ed` is a seam of: the same one on both sides.
+pub(crate) fn seam_surface<'b>(body: &'b Brep, ed: Edge<'b>) -> Option<&'b Surface> {
     let mut own = ed.fins().map(|fin| body.face(fin.face).map(Face::surface));
     match (own.next(), own.next(), own.next()) {
-        (Some(Some(Surface::Sphere(k))), Some(Some(Surface::Sphere(l))), None) if k == l => Some(k),
+        (Some(Some(s)), Some(Some(t)), None) if s == t => Some(s),
         _ => None,
     }
 }

@@ -3,7 +3,7 @@
 //! ball is smooth across its seam, so between the seam and the rim lies a piece of the ball as
 //! wide as the rim runs past the seam: where that is over the resolution the seam crosses the
 //! rim twice, or not at all where the rim stops short, though the seam comes no farther than the
-//! resolution from the flat's plane.
+//! resolution from the flat's plane. The same of a ring and its two seams (PF8672).
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 // The operands' geometry and the closed forms the test checks against, not code under test.
 #![allow(clippy::disallowed_methods)]
@@ -22,7 +22,7 @@ use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_surface::Surface;
-use scx_testkit::bodies::made::{block, sphere};
+use scx_testkit::bodies::made::{block, sphere, torus};
 
 /// The ball's radius, and how far from its centre the flat is.
 const R: f64 = 11.0;
@@ -36,11 +36,17 @@ fn ball(o: Point3, net: bool) -> Brep {
     if !net {
         return ball;
     }
-    let f = ball.faces().next().unwrap();
+    netted(&ball)
+}
+
+/// `body`, of one face, with that face as a net.
+fn netted(body: &Brep) -> Brep {
+    let doc = Document::default();
+    let f = body.faces().next().unwrap();
     let whole = Extent2d::from_corners(Point2::ORIGIN, Point2::new(1.0, 1.0)).unwrap();
     let image = f.surface().to_nurbs(&whole).unwrap();
     let f = f.id();
-    let mut d = ball.edit();
+    let mut d = body.edit();
     d.face_mut(f).unwrap().surface = Surface::Nurbs(Arc::new(image));
     let (mut budget, stop) = (Budget::unlimited(), Stop::new());
     d.write_pcurves_fitting(f, &doc, Proofs::Prove, &mut budget, &stop)
@@ -48,36 +54,46 @@ fn ball(o: Point3, net: bool) -> Brep {
     d.finish(&doc).map_err(|u| u.cause).unwrap().0
 }
 
-/// `ball` less what lies past the plane square to `n`, [`FLAT`] from its centre `o`: its volume
-/// and how many edges it has, held to the contract and the Full check; a refusal as it is.
-fn cut(
-    ball: &Brep,
-    o: Point3,
-    n: Vec3,
+/// What lies past the plane square to `n`, `far` from `o`, as far as any body here reaches.
+fn beyond(o: Point3, n: Vec3, far: f64) -> Brep {
+    let mm = Length::from_mm;
+    let x = *n.cross(Vec3::Y).normalized().unwrap();
+    let corner = o + n * far - x * 20.0 - n.cross(x) * 20.0;
+    let at = Frame::new(corner, n, x).unwrap();
+    block(&at, [mm(40.0), mm(40.0), mm(20.0)], &Document::default())
+        .unwrap()
+        .body
+}
+
+/// `a` and `b` in one operation, held to the contract and the Full check, and the volume; a refusal
+/// as it is.
+fn built(
+    a: &Brep,
+    b: &Brep,
+    op: BooleanOp,
     (proofs, promotes): (Proofs, bool),
     of: &str,
-) -> Result<(f64, usize), BooleanError> {
-    let mm = Length::from_mm;
+) -> Result<(Brep, f64), BooleanError> {
     let doc = Document::default();
-    let x = *n.cross(Vec3::Y).normalized().unwrap();
-    let y = n.cross(x);
-    let corner = o + n * FLAT - x * 20.0 - y * 20.0;
-    let at = Frame::new(corner, n, x).unwrap();
-    let tool = block(&at, [mm(40.0), mm(40.0), mm(20.0)], &doc)
-        .unwrap()
-        .body;
     let settings = Settings::new()
         .with_proofs(proofs)
         .with_geometry_promotion_disabled(!promotes);
     let (mut scratch, stop) = (Scratch::new(), Stop::new());
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-    let done = boolean(ball, &tool, BooleanOp::Subtract, &mut cx)?;
+    let done = boolean(a, b, op, &mut cx)?;
     scx_check::contract(&done.body, &mut cx, Contacts::Refused)
         .unwrap_or_else(|e| panic!("{of}: contract {e:?}"));
     let full = scx_check::check(&done.body, &mut cx, scx_check::Scope::Full).unwrap();
     assert!(full.list.is_empty(), "{of}: {:?}", full.list);
-    assert!(full.undecided.is_empty(), "{of}: {:?}", full.undecided);
-    assert_eq!(done.body.faces().count(), 2, "{of}");
+    // two faces that meet beside a third in a union turned off the axes: the check's own
+    // intersector is left undecided there, as it is where the seam is well clear
+    let open = |u: &scx_check::Undecided| matches!(u, scx_check::Undecided::SsiRefused { .. });
+    let known = op == BooleanOp::Union && full.undecided.iter().all(open);
+    assert!(
+        known || full.undecided.is_empty(),
+        "{of}: {:?}",
+        full.undecided
+    );
     let acc = scx_mass::RelAccuracy::new(1e-12).unwrap();
     let volume = scx_mass::volume(
         &done.body,
@@ -86,7 +102,22 @@ fn cut(
         &mut Budget::unlimited(),
         &stop,
     );
-    Ok((volume.unwrap().value, done.body.edges().count()))
+    Ok((done.body, volume.unwrap().value))
+}
+
+/// `ball` less what lies past the plane square to `n`, [`FLAT`] from its centre `o`: its volume
+/// and how many edges it has ([`built`]).
+fn cut(
+    ball: &Brep,
+    o: Point3,
+    n: Vec3,
+    how: (Proofs, bool),
+    of: &str,
+) -> Result<(f64, usize), BooleanError> {
+    let tool = beyond(o, n, FLAT);
+    let (body, volume) = built(ball, &tool, BooleanOp::Subtract, how, of)?;
+    assert_eq!(body.faces().count(), 2, "{of}");
+    Ok((volume, body.edges().count()))
 }
 
 /// `k` is how far the rim runs past the seam, in half resolutions; below 0 it stops short of it.
@@ -162,6 +193,138 @@ fn a_net_ball_is_not_read_as_a_ball_where_nothing_is_promoted() {
                     Err(e) => panic!("{of}: {e:?}"),
                 }
             }
+        }
+    }
+}
+
+/// The ring's two radii.
+const RING: (f64, f64) = (8.0, 3.0);
+
+/// What of the ring lies past a plane `far` from its centre, whose normal leans `sin` out of the
+/// plane square to the ring's axis: the arcs it cuts of the circles round the axis, summed over the tube.
+fn past_plane(far: f64, sin: f64) -> f64 {
+    let ((major, minor), cos, n) = (RING, (1.0 - sin * sin).sqrt(), 400_u32);
+    let mut sum = 0.0;
+    for i in 0..n {
+        let rho = minor * (f64::from(i) + 0.5) / f64::from(n);
+        for j in 0..n {
+            let (s, c) = (2.0 * PI * (f64::from(j) + 0.5) / f64::from(n)).sin_cos();
+            let (out, up) = (major + rho * c, rho * s);
+            sum += rho * out * 2.0 * ((far - up * sin) / (out * cos)).clamp(-1.0, 1.0).acos();
+        }
+    }
+    sum * (minor / f64::from(n)) * (2.0 * PI / f64::from(n))
+}
+
+/// A plane whose section of the ring in `f` passes a seam by `past` at its farthest, below 0 where it
+/// stops short: the seam round the axis (`round`) or the one round the tube, at the place `at`
+/// along it, the plane along the seam there and leaning `lean` from the ring's normal, less than a
+/// right angle. Its normal, and how far it is from the ring's centre.
+fn beside_seam(f: &Frame, round: bool, at: f64, lean: f64, past: f64) -> (Vec3, f64) {
+    let (x, y, z) = (f.x().as_vec(), f.y().as_vec(), f.z().as_vec());
+    let off = -past * lean.signum();
+    let (u, v) = if round {
+        (at, off / RING.1)
+    } else {
+        (off / (RING.0 + RING.1 * at.cos()), at)
+    };
+    let (out, on) = (x * u.cos() + y * u.sin(), y * u.cos() - x * u.sin());
+    let (normal, up) = (out * v.cos() + z * v.sin(), z * v.cos() - out * v.sin());
+    let n = normal * lean.cos() + if round { up } else { on } * lean.sin();
+    let far = out * (RING.0 + RING.1 * v.cos()) + z * (RING.1 * v.sin());
+    (n, far.dot(n))
+}
+
+/// A ring's seams, the one round its tube and the one round its axis, as a ball's (PF8672): a flat
+/// whose section of the ring passes the seam by `k` half resolutions at most, all three operations.
+/// At the place 0 the two seams meet in a vertex, which stands as near the flat as the seam does
+/// and is no more on it. A ring 8/3 with a flat 9.5 from its axis was refused from 2 on.
+#[test]
+fn a_flat_whose_section_passes_a_ring_s_seam_a_little_cuts_it_twice_or_not_at_all() {
+    let mm = Length::from_mm;
+    let doc = Document::default();
+    let lean = (FLAT / R).acos();
+    let home = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
+    let away = Point3::new(300.0, -200.0, 100.0);
+    let away = Frame::new(away, Vec3::new(0.3, -0.5, 0.8), Vec3::X).unwrap();
+    let all = [-3.0, -2.05, 0.0, 2.05, 3.0_f64];
+    let few = [-2.5, 2.05];
+    // a hair past the resolution, by less than the section's curve is known to
+    let tie = [2.000_001];
+    // with how many edges the ring less the flat has where the section stops short of the seam and
+    // where it passes: the seams' parts and the rim's
+    for (f, round, at, lean, ks, parts) in [
+        (home, false, 0.0, lean, &all[..], [5, 6]),
+        (home, false, 0.0, -lean, &few, [5, 6]),
+        (home, false, 0.7, lean, &few, [5, 7]),
+        (home, false, 0.0, lean, &tie, [5, 6]),
+        (home, false, 0.7, lean, &tie, [5, 7]),
+        (home, true, 0.0, -lean, &few, [5, 6]),
+        (home, true, 0.9, -lean, &few, [3, 5]),
+        (away, false, 0.0, lean, &few, [5, 6]),
+        (away, true, 0.9, -lean, &few, [3, 5]),
+    ] {
+        let ring = torus(&f, mm(RING.0), mm(RING.1), &doc).unwrap().body;
+        let whole = 2.0 * PI * PI * RING.0 * RING.1 * RING.1;
+        for &k in ks {
+            let (n, far) = beside_seam(&f, round, at, lean, k * 5e-6);
+            let sin = n.dot(f.z().as_vec());
+            let past = past_plane(far, sin);
+            let tool = beyond(f.origin(), n, far);
+            let size = 40.0_f64.powi(2) * 20.0;
+            // each place under both modes would take minutes
+            let modes: &[Proofs] = if ks == all {
+                &[Proofs::Prove, Proofs::Sample]
+            } else {
+                &[Proofs::Prove]
+            };
+            for &proofs in modes {
+                for (op, want) in [
+                    (BooleanOp::Subtract, whole - past),
+                    (BooleanOp::Intersect, past),
+                    (BooleanOp::Union, whole + size - past),
+                ] {
+                    let of = format!("round {round} at {at} lean {lean} k {k} {op:?} {proofs:?}");
+                    let (body, volume) = built(&ring, &tool, op, (proofs, true), &of)
+                        .unwrap_or_else(|e| panic!("{of}: {e:?}"));
+                    assert!((volume - want).abs() <= 1e-3, "{of}: {volume} not {want}");
+                    if op == BooleanOp::Subtract {
+                        // a touch at the vertex leaves the seams as they are
+                        let edges = if k == 0.0 {
+                            4
+                        } else {
+                            parts[usize::from(k > 0.0)]
+                        };
+                        assert_eq!(body.edges().count(), edges, "{of}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The same ring as a net: the vertex its two seams meet in is held apart from the flat as well.
+#[test]
+fn a_net_ring_s_seam_and_its_corner_are_read_as_the_ring_s() {
+    let mm = Length::from_mm;
+    let f = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
+    let ring = torus(&f, mm(RING.0), mm(RING.1), &Document::default());
+    let ring = netted(&ring.unwrap().body);
+    for k in [-2.5, 2.05, 3.0] {
+        let (n, far) = beside_seam(&f, false, 0.0, (FLAT / R).acos(), k * 5e-6);
+        let past = past_plane(far, 0.0);
+        let tool = beyond(f.origin(), n, far);
+        for op in [BooleanOp::Subtract, BooleanOp::Intersect] {
+            let of = format!("k {k} {op:?}");
+            let (_, volume) = built(&ring, &tool, op, (Proofs::Prove, true), &of)
+                .unwrap_or_else(|e| panic!("{of}: {e:?}"));
+            let whole = 2.0 * PI * PI * RING.0 * RING.1 * RING.1;
+            let want = if op == BooleanOp::Subtract {
+                whole - past
+            } else {
+                past
+            };
+            assert!((volume - want).abs() <= 1e-3, "{of}: {volume} not {want}");
         }
     }
 }

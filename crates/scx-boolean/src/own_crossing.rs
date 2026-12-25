@@ -84,7 +84,8 @@ pub(crate) struct OwnCrossings {
     vertices: BTreeMap<(Side, VertexId), Vec<usize>>,
     /// A wall's rim, with the faces past the other wall's rim at its level ([`Past`]).
     rims: BTreeMap<(Side, EdgeId), Vec<FaceId>>,
-    /// A corner on such a rim, off the lines, with the same faces.
+    /// A corner on such a rim, off the lines, with the same faces; and one where a net ring's seams
+    /// meet, with the planes it is apart from ([`Self::part`]).
     tips: BTreeMap<(Side, VertexId), Vec<FaceId>>,
     /// A whole end of `a`'s wall and one of `b`'s ([`whole_ends`]), of a pair in `crossed`.
     ends: BTreeSet<(FaceId, FaceId)>,
@@ -473,6 +474,11 @@ impl OwnCrossings {
         faces: impl IntoIterator<Item = FaceId>,
     ) -> bool {
         self.meets(side, self.edges.get(&(side, e)), faces)
+    }
+
+    /// Holds the vertex `v` of `side` apart from the face `f` of the other side.
+    pub(crate) fn part(&mut self, side: Side, v: VertexId, f: FaceId) {
+        self.tips.entry((side, v)).or_default().push(f);
     }
 
     /// Whether the vertex `v` of `side`, an end of a seam, is apart from one of `faces`
