@@ -41,10 +41,10 @@ fn prism(base: [[f64; 2]; 4], top: f64, up: [f64; 4], down: [f64; 4]) -> String 
     let xyz = |p: [f64; 3]| format!("({},{},{})", real(p[0]), real(p[1]), real(p[2]));
     let mut corners = [[0; 4]; 2];
     let at = |i: usize, z: f64| [base[i % 4][0], base[i % 4][1], z];
-    for (level, z) in [0.0, top].into_iter().enumerate() {
-        for i in 0..4 {
+    for (row, z) in corners.iter_mut().zip([0.0, top]) {
+        for (i, corner) in row.iter_mut().enumerate() {
             let p = put(format!("CARTESIAN_POINT('',{})", xyz(at(i, z))));
-            corners[level][i] = put(format!("VERTEX_POINT('',#{p})"));
+            *corner = put(format!("VERTEX_POINT('',#{p})"));
         }
     }
     let mut edge = |a: [f64; 3], b: [f64; 3], bow: f64, ends: [i32; 2]| {
@@ -150,9 +150,9 @@ fn prism(base: [[f64; 2]; 4], top: f64, up: [f64; 4], down: [f64; 4]) -> String 
 }
 
 /// The one body of `text`, read anew.
-fn read(text: &str, doc: &Document) -> Brep {
+fn read(text: &str, doc: Document) -> Brep {
     let ex = scx_p21::parse(text).unwrap().exchange;
-    let read = import(&ex, &ReadOptions::default(), &mut PlainCx::new().cx(doc)).unwrap();
+    let read = import(&ex, &ReadOptions::default(), &mut PlainCx::new().cx(&doc)).unwrap();
     let [built] = read.built.as_slice() else {
         panic!("one body: {:?}", read.built.len());
     };
@@ -178,7 +178,7 @@ fn same_either_way(text: &str, [lo, hi]: [[f64; 3]; 2], op: BooleanOp, want: f64
     let size = [hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]].map(Length::from_mm);
     let tool = block(&at, size, &doc).unwrap().body;
     let made = [false, true].map(|measured| {
-        let part = read(text, &doc);
+        let part = read(text, doc);
         if measured {
             assert!(volume(&part) > 0.0);
         }
@@ -193,7 +193,7 @@ fn same_either_way(text: &str, [lo, hi]: [[f64; 3]; 2], op: BooleanOp, want: f64
         );
         let wide = made
             .edges()
-            .filter_map(|e| e.accuracy())
+            .filter_map(scx_brep::Edge::accuracy)
             .map(|a| a.acc.length().mm())
             .fold(0.0, f64::max);
         [v, wide].map(f64::to_bits)
