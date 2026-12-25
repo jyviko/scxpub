@@ -164238,6 +164238,8 @@ sampled: none new; on nets the meets of walls and floor owe what they owed (`Mar
   face the cut does not cross goes when all its edges do; one left with some is refused. No size is tried after another.
 - Its volumes on the block of 40: r 4, u 2 to 6: 30.836218, 70.217620, 126.020448, 198.489099, 287.812128; r 2, u 1 and 2: 8.146564, 32.920703. Each
   is the Boolean of exact primitives on the same body to the digits given. The patch takes less off the corner than the one before, so there is more left to cut.
+- The cusp is told by the fill's collapsed edge and by its two sides, which leave the point along one line (`corner::cusp_patch`). A ball's face on its pole has a
+  collapsed edge too, but its edges meet there at an angle: that is no cusp, and its pole is laid again by `insert`'s `pole_seat` (PF7287).
 - Refused, as before: u under 1.6 and from 6.5 at r 4. The small ones lie over the cusp's patch itself, where the cut starts tangent to both walls and is not certified.
 - A round's setback asked beside a sharp edge is kept as asked. The fill bends one way where that is certified at it, else it is the n-sided patch as before,
   hollow (`PF8821`); it is neither grown nor refused. One asked of the sharp edge alone is kept, the rounds' own growing. 180 corners (walls at 60 to 135 degrees,

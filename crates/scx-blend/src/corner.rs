@@ -6534,7 +6534,12 @@ pub(crate) fn end_chain(
 }
 
 /// A sharp edge's own patch at its end `v`, where a corner's fill comes to a point (row
-/// `PF8521`): the one face with a collapsed edge at `v`, which is not one of `supports`.
+/// `PF8521`): the one face with a collapsed edge at `v`, which is not one of `supports`, its two
+/// other edges there along one line. The fill's sides both leave `v` along the sharp edge. A
+/// ball's face on its pole has a collapsed edge there too and no point: its edges meet at the
+/// angle of the body's faces, and the pole is the ball's, laid again where the blend leaves it
+/// inside the face ([`crate::insert`]'s `pole_seat`, row `PF7287`). Sides with no tangent to read
+/// are not known to meet at an angle, and stay a point's.
 pub(crate) fn cusp_patch(body: &Brep, v: VertexId, supports: [FaceId; 2]) -> Option<FaceId> {
     let mut at = body
         .vertex(v)?
@@ -6544,10 +6549,18 @@ pub(crate) fn cusp_patch(body: &Brep, v: VertexId, supports: [FaceId; 2]) -> Opt
         return None;
     };
     let mut on = x.fins().map(|f| f.face);
-    match (on.next(), on.next()) {
-        (Some(f), None) if !supports.contains(&f) => Some(f),
-        _ => None,
-    }
+    let f = match (on.next(), on.next()) {
+        (Some(f), None) if !supports.contains(&f) => f,
+        _ => return None,
+    };
+    let mut sides = body.vertex(v)?.edges().filter(|x| {
+        !matches!(x.shape(), EdgeShape::Collapsed) && x.fins().any(|fin| fin.face == f)
+    });
+    let (Some(a), Some(b), None) = (sides.next(), sides.next(), sides.next()) else {
+        return None;
+    };
+    let along = crate::chain::touch_read(body, a.id(), b.id(), v).ok()?;
+    (along != Some(false)).then_some(f)
 }
 
 /// The face other than `supports` that stands between `a` and `b`, all three round one
