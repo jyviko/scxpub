@@ -176,7 +176,8 @@ fn a_chamfer_of_a_ball_socket_open_at_a_plate_s_side_builds_between_sizes_that_d
 /// The NURBS twin is put on its ball and takes off the same. At radius 4, about the origin and x 2048,
 /// the products `w P` of the ball's pole are exact and the net's own side is proved. At radius 5 they
 /// round apart: the net is taken with its poles made points, which the result says
-/// (`PolesMadePoints`, row `PF7505`). With geometry promotion disabled every twin is refused.
+/// (`PolesMadePoints`, row `PF7505`). With geometry promotion disabled the chamfer rolls on the net
+/// itself, its sheet trimmed at the side (row `PF8635`), within 1e-6 of the volume it takes off.
 #[test]
 fn a_ball_pocket_s_chamfer_runs_past_the_plate_s_side() {
     let formula = open_socket_chamfer(5.0, 6.0, 2.0);
@@ -195,11 +196,11 @@ fn a_ball_pocket_s_chamfer_runs_past_the_plate_s_side() {
         );
         let plain = cut(&plate, &ball([x, 0.0, 0.0], r));
         let twin = scx_bodyq::nurbs_twin(&plain, &[]).unwrap().body;
-        for (form, b, promoted, builds) in [
-            ("analytic", &plain, true, true),
-            ("analytic", &plain, false, true),
-            ("NURBS", &twin, true, true),
-            ("NURBS", &twin, false, false),
+        for (form, b, promoted, as_net) in [
+            ("analytic", &plain, true, false),
+            ("analytic", &plain, false, false),
+            ("NURBS", &twin, true, false),
+            ("NURBS", &twin, false, true),
         ] {
             let case = format!("{form} of {r} at x {x}, promotion {promoted}");
             let edges: Vec<EdgeId> = b
@@ -228,11 +229,6 @@ fn a_ball_pocket_s_chamfer_runs_past_the_plate_s_side() {
                 section: Section::Chord,
             };
             let done = blend(b, &[ask], cx).map(|b| b.done);
-            if !builds {
-                let e = refused(done.map(|d| d.body));
-                assert_eq!(e.name(), "blend_unrolled", "{case}: {e:?}");
-                continue;
-            }
             let done = done.unwrap_or_else(|e| panic!("{case}: {e:?}"));
             let made: Vec<f64> = (done.report.warnings.iter())
                 .filter_map(|w| match w.kind {
@@ -243,7 +239,7 @@ fn a_ball_pocket_s_chamfer_runs_past_the_plate_s_side() {
                     _ => None,
                 })
                 .collect();
-            let said = usize::from(rounded && form == "NURBS");
+            let said = usize::from(rounded && form == "NURBS" && !as_net);
             assert_eq!(made.len(), said, "{case}: {made:?}");
             assert!(
                 made.iter().all(|&by| by > 0.0 && by < 1e-12),
@@ -252,7 +248,12 @@ fn a_ball_pocket_s_chamfer_runs_past_the_plate_s_side() {
             let after = done.body;
             sound(&case, &after);
             let taken = vol(b) - vol(&after);
-            assert!((taken - want).abs() < 1e-6, "{case}: {taken}");
+            // the net's own rim is one closed edge, its chamfer a sampled ring (row PF8635)
+            let within = if as_net { 1e-6 * want } else { 1e-6 };
+            assert!((taken - want).abs() < within, "{case}: {taken}, not {want}");
+            if as_net {
+                continue;
+            }
             // the pocket is the ball itself in both, put there on the twin
             let ball = after.faces().any(
                 |f| matches!(f.surface(), Surface::Sphere(s) if (s.radius().mm() - r).abs() < 1e-6),

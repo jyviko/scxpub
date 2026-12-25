@@ -1231,6 +1231,24 @@ pub(crate) fn wall_taken_whole(
     let Some([wall, floor]) = spent_wall::reaches_floor(body, trace, budget, cx)? else {
         return Ok(None);
     };
+    // a chamfer whose faces are straight lines turned about its rim's axis (a low boss's) is a
+    // cone, however many edges the rim is in, and keeps that closed form: a sampled sheet is for
+    // a chamfer that has none (row PF8635)
+    let tol = cx.doc.resolution().approx().mm();
+    let mut turned = true;
+    for r in trace.runs() {
+        let [lo, hi] = crate::trace::station_span(r);
+        turned = turned
+            && match crate::meridian::section(r.blend(), 0.5 * (lo + hi), tol, budget, cx.stop) {
+                Ok(s) => s.is_some(),
+                Err(crate::TraceError::Exhausted(e)) => return Err(InsertError::Exhausted(e)),
+                Err(crate::TraceError::Stopped) => return Err(InsertError::Stopped),
+                Err(_) => false,
+            };
+    }
+    if turned {
+        return Ok(None);
+    }
     let tolerance = cx.doc.resolution().approx();
     let Some(sheet) = crease_sheet(body, asks, tolerance, budget, cx)? else {
         return Ok(None);
