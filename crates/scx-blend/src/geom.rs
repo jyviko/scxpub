@@ -4010,6 +4010,7 @@ fn ready(
         run,
         [verts.0, verts.1],
         &mut runs,
+        seams.map(|s| s.is_some()),
         run.one_point(tol),
         budget,
     )?;

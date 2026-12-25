@@ -162862,6 +162862,8 @@ wide enough to swallow the bore's mouth (from 0.602 / sin 20 = 1.760 on), asked 
   or lab point reaches that pair until PF8771.
 - Tests: `groove_on_host.rs` (PF8770's and PF8771's are there, ignored), both pick orders, both hands of the net, and a rim that meets the seam of either axis, rounded and chamfered.
 - Tests: `groove_on_host.rs` (PF8771's is there, ignored), both pick orders, both hands of the net, and a rim that meets the seam of either axis, rounded and chamfered.
+- With the ring's start cutting that rim (at -2 degrees), a round on the net was refused, as before this row: see PF8771 as built.
+- Tests: `groove_on_host.rs` (PF8770's is there, ignored), both pick orders, both hands of the net, and a rim that meets the seam of either axis, rounded and chamfered.
 - sampled: the walls' extensions owe what `extend_sides` owes (`Owed::SurfaceClosure`), on the wall's face. retries: none. pin-shape: none,
   the pin takes its general blend here. solidcore bugs: none new (pin-groove-rim-chamfer-short-of-option-f).
 - slow-downs: a groove on nets now runs option F, with two extensions and two body edits besides; not measured.
@@ -165008,3 +165010,28 @@ and `MadeFill` is gone. The pin has no such record.
 - **`Other` is no fault.** A corner cut with whole solids has no step that makes it and names no faces: a plate thinner than its two rounds. Separate ends built into the walls they lie on name none either.
 - sampled: none. retries: none. slow-downs: one tangent comparison at each vertex of two asked edges that has no record. splits: none.
 - Tests: `made_corner` `a_corner_s_face_and_vertex_are_followed_through_three_passes`, on the records alone (no solid of three such passes is known); scx-blend `corner_names`, a body a name, the shape beside the corner's own faces and the volume (closed forms where there is one).
+## PF8771 as built (2026-12-25): a round rolls on past the start of a ring's net
+
+- Before: a round on the rim of a ring given as a net, the ring's start cutting the rim at -2 degrees, was refused (`HandOff`). The rail beside
+  the ring runs 0.00115 of the domain past the net's start before the joint. The chamfer built, and so did the round on the torus itself.
+- The plan already had the right answer there: the rail rolls on over the cut onto the ring's other face, as over any smooth seam. Two things
+  stopped it.
+- `handoff::extend` also claimed that end, since the two faces hold one surface. It proves the rail runs on in the support's own parameters,
+  moved by a period; a net has none, and past its start the net's first span runs on, not its last. An end the plan rolls on over a seam is now
+  left to the piece past it. Before, the two agreed only by the crossing being written over the hand-off's end.
+- The piece's first foot is found by inverting a point on the cut, which is at both ends of the domain; the inversion gave the end of the face
+  left, so the piece marched off its face at once and was refused (`RollOn`). `roll_on::cut_between` reads the edge's line on each of the two
+  faces, and the foot is moved to the side the face across holds (`unroll::beside`). Only where the two faces hold one surface and have the edge
+  at two values of one parameter. The seam stays where it is.
+- Volumes taken, against an integral outside the kernel (the ball's section square to its centre's path, carried along the path):
+
+| r | integral | net | torus |
+|---|---|---|---|
+| 0.1 | 0.143021652 | 0.143029427 | 0.143029735 |
+| 0.3 | 1.278860087 | 1.278885642 | 1.278886065 |
+| 0.6 | 5.066616646 | 5.066673551 | 5.066673943 |
+
+  The test allows rails good to the zone along the rim: 6.4e-5, 1.9e-4 and 3.8e-4.
+- The full check leaves the ring beside the round undecided (PF8270), so the test names that pair and no other.
+- Test: `groove_on_host.rs`, `a_round_runs_on_past_the_start_of_the_ring_s_net`, both hands of the net.
+- sampled: none new. retries: none. slow-downs: none.
