@@ -163438,5 +163438,27 @@ base across the next side's edge, 0.5 from the corner, which is 2.8 degrees wide
 - Ours on top: an import no longer names a `GENERAL_PROPERTY` as unused (PF8559) where the attribute reader comes to it. One that no
   association names, or a group of groups, is named as before (`attributes::taken`).
 - Ours: a file this crate writes reads back with none of its own properties as an attribute, and an attribute added by hand to a written
-  face comes in on that face (`a_written_part_reads_back_with_an_attribute_added_to_a_face`). Nothing here writes attributes yet (#469).
+  face comes in on that face (`a_written_part_reads_back_with_an_attribute_added_to_a_face`). Writing them: PF8903.
 - sampled: none. retries: none. slow-downs: one pass over the links at an import, only for a file with general properties.
+
+## PF8903 as built (2026-12-25): a STEP export writes descriptions, designators and user attributes (PR #469, #420)
+
+`write::Part` has a `description` and `attributes`, `write::Child` a `reference_designator` and `attributes`, `write::Body` its
+`face_attributes` (maxwxyz). Research 74, "User attributes as built, the writing half", has the form in the file and the choices.
+- What cannot be written is left out and listed with its place and its cause (`Omitted::Attribute`), or refuses the file
+  (`OnUnwritable::Refuse`), as PMI is (PF8546). `plan` has the same list. No attribute asks for an edition.
+- A part or a face that is written once states its attributes once, however often the part is placed; an occurrence's are counted at the
+  assembly it is in (`Written::attributes`). The writer cuts nothing: how many and how long is a limit of the reader alone.
+- The reader: of an aspect related twice the items come where it is named first. That a value whose unit is no unit is listed, his fix
+  too, came with PF8556 already.
+- Ours on top: `CONVERSION_BASED_UNIT_WITH_OFFSET` as a simple instance is a unit still. The test is of the type's spelling alone.
+- The names the writer refuses are the whole names that readers know (`semantic text`, `material property`, and the practices'
+  `geometric`, `pmi`, `attribute` and `tessellated validation property`); one that only ends like them is written.
+  The last two are the writer's policy: the reader can return them.
+- A product of SI units with a factor twice (`kilogram metre metre second^-2`) has an element for each: `DERIVED_UNIT.elements` is a set.
+- Ours: tests that attributes on every face leave the PMI of a part as it was and the import calls nothing unused; that a length read in
+  inches is written, read and imported on its face as the same length; that repeated names keep their order and a long text is whole.
+- With `write_files` a part with bodies has its attributes in its own file alone, as its PMI, an occurrence's are in the structure file, and
+  a refusal names the part by its place in the whole list (`each_attribute_is_in_one_of_the_files`). PF8600's machine has attributes too.
+- Attributes on edges, vertices, bodies and PMI records are read and not written.
+- sampled: none. retries: none. slow-downs: none for a file without attributes, which is byte for byte the earlier one.

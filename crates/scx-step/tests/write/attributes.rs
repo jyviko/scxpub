@@ -256,7 +256,9 @@ fn every_kind_of_value_is_read_back_as_given() {
     ] {
         values.push(quantity(other(kind), 2.0, named(unit)));
     }
-    let names: Vec<String> = (0..values.len()).map(|i| format!("a{i}")).collect();
+    let mut names: Vec<String> = (0..values.len()).map(|i| format!("a{i}")).collect();
+    // A name that only ends as a validation property's does is a user's.
+    names[0] = "supplier validation property".into();
     let given: Vec<Attribute<'_>> = names
         .iter()
         .zip(&values)
@@ -283,6 +285,127 @@ fn every_kind_of_value_is_read_back_as_given() {
         text_of(&w).contains("INTEGER_REPRESENTATION_ITEM('',9007199254740993)"),
         "a number a real does not hold stays whole"
     );
+}
+
+/// The elements of a derived unit are a set. A factor that comes twice is an element of its own each
+/// time, so a reader that takes each element once has the whole dimension, and the name is read
+/// back as given.
+#[test]
+fn a_repeated_factor_of_a_unit_is_an_element_of_its_own() {
+    let b = block([0.0; 3], [1.0; 3]);
+    let named = |name: &str| Unit::Named(name.into());
+    let energy = |unit| quantity(Quantity::Other("ENERGY_MEASURE".into()), 2.0, named(unit));
+    let given = [
+        // Shares its elements with the next, but for the metre that comes again.
+        Attribute::new("plain", energy("kilogram metre^2 second^-2")),
+        Attribute::new("twice", energy("kilogram metre metre second^-2")),
+        Attribute::new("again", energy("metre kilogram second^-2 metre")),
+        Attribute::new(
+            "four",
+            quantity(Quantity::Ratio, 2.0, named("metre metre metre metre")),
+        ),
+    ];
+    let part = Part {
+        bodies: vec![Body::new("Block", &b)],
+        attributes: given.to_vec(),
+        ..Part::default()
+    };
+    let (_, ex) = file(&[part], 0);
+    let on = On::Part(ids(&ex, "PRODUCT_DEFINITION")[0]);
+    assert_eq!(attributes_of(&ex), as_read(&on, &given));
+
+    for (value, powers) in [
+        (0, [1.0, 2.0, -2.0]),
+        (1, [1.0, 2.0, -2.0]),
+        (2, [1.0, 2.0, -2.0]),
+        (3, [0.0, 4.0, 0.0]),
+    ] {
+        let item = ids(&ex, "MEASURE_REPRESENTATION_ITEM")
+            .into_iter()
+            .filter(|id| {
+                let value = &get(&ex, *id).params()[1];
+                ["ENERGY_MEASURE", "RATIO_MEASURE"]
+                    .iter()
+                    .any(|kind| *value == Param::typed(*kind, Param::Real(2.0)))
+            })
+            .nth(value)
+            .unwrap();
+        let unit = get(&ex, rid(&get(&ex, item).params()[2]));
+        let listed = unit.params()[0].as_list().unwrap();
+        let elements: std::collections::BTreeSet<u64> = listed.iter().map(rid).collect();
+        assert_eq!(elements.len(), listed.len(), "each once: {listed:?}");
+        let mut sums = [0.0; 3];
+        for id in elements {
+            let p = get(&ex, id).params();
+            let si = get(&ex, rid(&p[0])).record("SI_UNIT").unwrap();
+            let at = ["GRAM", "METRE", "SECOND"]
+                .iter()
+                .position(|n| si[1].as_enum() == Some(n));
+            sums[at.unwrap()] += p[1].as_f64().unwrap();
+        }
+        assert_eq!(sums, powers, "{}", given[value].name);
+    }
+}
+
+/// Attributes of one name, in one group or in groups of one name on two parts, come back each by
+/// itself and in the order given. The writer cuts no text: one past the reader's limit is listed
+/// there with its length, and a caller that allows it gets it whole.
+#[test]
+fn repeated_names_keep_their_order_and_a_long_text_is_whole() {
+    let b = block([0.0; 3], [1.0; 3]);
+    let long = "Oberfläche 'glatt' \\ ".repeat(5_000);
+    let note = |s: &str| Attribute {
+        group: "Notes",
+        ..Attribute::new("note", text(s))
+    };
+    let parts = [
+        Part {
+            name: "Inner",
+            bodies: vec![Body::new("Block", &b)],
+            attributes: vec![note("z"), note("a"), note("a"), note(&long), note("m")],
+            ..Part::default()
+        },
+        Part {
+            name: "Outer",
+            children: vec![Child::new(0, at([0.0; 3]))],
+            attributes: vec![note("b")],
+            ..Part::default()
+        },
+    ];
+    let (w, ex) = file(&parts, 1);
+    assert_eq!(w.omitted, []);
+    let limits = Limits {
+        text_bytes: long.len(),
+        ..Limits::default()
+    };
+    let found = attributes::read(&ex, &limits);
+    assert_eq!(found.left_out, []);
+    let of = |given: &Part<'_>| {
+        let texts = given.attributes.iter().map(|a| a.value.clone());
+        texts.collect::<Vec<_>>()
+    };
+    let [first, second] = [0, 1].map(|at| {
+        let mut all: Vec<&On> = found.attributes.iter().map(|a| &a.on).collect();
+        all.dedup();
+        assert_eq!(all.len(), 2);
+        let on = all[at];
+        let own = found.attributes.iter().filter(|a| a.on == *on);
+        own.map(|a| {
+            assert_eq!((&*a.name, a.group.as_deref()), ("note", Some("Notes")));
+            a.value.clone()
+        })
+        .collect::<Vec<_>>()
+    });
+    // A part is written after those placed in it.
+    assert_eq!([first, second], [of(&parts[0]), of(&parts[1])]);
+
+    let short = attributes::read(&ex, &Limits::default());
+    assert_eq!(short.attributes.len(), 5);
+    let [left] = &short.left_out[..] else {
+        panic!("{:?}", short.left_out)
+    };
+    let bytes = long.len();
+    assert_eq!(left.reason, attributes::Reason::TooLong { bytes });
 }
 
 /// A plain number and a `CONTEXT_DEPENDENT_MEASURE` may be in any unit, one of the kernel's own
@@ -561,6 +684,7 @@ fn the_file_states_the_numbers_of_its_attributes() {
                     attributes: vec![Attribute::new("torque", Value::Real(2.0))],
                     ..Child::new(1, at([0.0; 3]))
                 },
+                Child::new(1, at([3.0, 0.0, 0.0])),
                 Child::new(2, at([5.0, 0.0, 0.0])),
             ],
             ..Part::default()
@@ -584,8 +708,16 @@ fn the_file_states_the_numbers_of_its_attributes() {
             bodies: vec![Body::new("Block", &b)],
             ..Part::default()
         },
+        // The assembly twice, so the counted part four times: each states its own numbers once.
+        Part {
+            name: "Whole",
+            children: [0.0, 9.0]
+                .map(|y| Child::new(0, at([0.0, y, 0.0])))
+                .to_vec(),
+            ..Part::default()
+        },
     ];
-    let (w, ex) = file(&parts, 0);
+    let (w, ex) = file(&parts, 3);
     let expected = |counts: [usize; 9]| {
         [
             "part user attributes",
@@ -632,7 +764,7 @@ fn the_file_states_the_numbers_of_its_attributes() {
     let stated: Vec<usize> = w.attributes.iter().map(|(part, _)| *part).collect();
     assert_eq!(stated, [0, 1]);
 
-    let (w, ex) = file(&parts[2..], 0);
+    let (w, ex) = file(&parts[2..3], 0);
     assert_eq!(w.attributes, []);
     for kind in ["GENERAL_PROPERTY", "GENERAL_PROPERTY_ASSOCIATION"] {
         assert_eq!(ids(&ex, kind), []);
@@ -670,6 +802,25 @@ fn an_attribute_that_cannot_be_written_is_listed_or_refused() {
         ),
         (
             Attribute::new("geometric validation property", text("x")),
+            AttributeCause::Reserved,
+        ),
+        (
+            Attribute::new(" Attribute Validation Property", text("x")),
+            AttributeCause::Reserved,
+        ),
+        (
+            Attribute::new("PMI validation property", text("x")),
+            AttributeCause::Reserved,
+        ),
+        (
+            Attribute::new("Tessellated Validation Property ", text("x")),
+            AttributeCause::Reserved,
+        ),
+        (
+            Attribute {
+                group: " PMI Validation Property ",
+                ..good.clone()
+            },
             AttributeCause::Reserved,
         ),
         (in_group, AttributeCause::Reserved),

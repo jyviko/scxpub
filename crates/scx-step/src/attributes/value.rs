@@ -358,10 +358,12 @@ fn quantity(name: &str) -> Option<Quantity> {
     })
 }
 
-/// Whether `name` is an entity type that is a unit (AP242's `named_unit`, `derived_unit` and their
-/// subtypes). The other types whose names end alike have one: `LENGTH_MEASURE_WITH_UNIT`,
-/// `GEOMETRIC_TOLERANCE_WITH_DEFINED_UNIT`.
+/// Whether `name` is spelt as the entity types that are units are (AP242's `named_unit`,
+/// `derived_unit` and their subtypes): a type of no schema so spelt passes. One subtype ends
+/// otherwise, `CONVERSION_BASED_UNIT_WITH_OFFSET`. The other types whose names end alike have a
+/// unit: `LENGTH_MEASURE_WITH_UNIT`, `GEOMETRIC_TOLERANCE_WITH_DEFINED_UNIT`.
 fn is_unit(name: &str) -> bool {
+    let name = name.strip_suffix("_WITH_OFFSET").unwrap_or(name);
     name.ends_with("_UNIT") && !name.contains("_WITH_") || name.ends_with("CURRENCY")
 }
 

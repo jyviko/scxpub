@@ -25,14 +25,15 @@ use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_p21::product::MAX_VISITS;
 use scx_p21::{Exchange, parse};
+use scx_step::attributes::{self, Limits, Value};
 use scx_step::external::join::{In, JoinWarning, Joined, Place, ReadFile, join, join_with};
 use scx_step::external::{ExternalFile, named};
 use scx_step::material;
 use scx_step::pmi::{self, Datum, Dimension, Item, Measured, On, Pmi, Record, Size, Standard};
 use scx_step::presentation::presentation;
 use scx_step::write::{
-    Body, Child, Colour, FileNames, Files, Material, Omitted, Part, PmiCause, WriteError,
-    WriteOptions, plan_files, write, write_files,
+    Attribute, Body, Child, Colour, FileNames, Files, Material, Omitted, Part, PmiCause,
+    WriteError, WriteOptions, Written, plan_files, write, write_files,
 };
 use scx_step::{
     Import, ImportWarning, Instance, PlacedBody, ProductTree, ReadOptions, Unplaced, World, import,
@@ -112,11 +113,7 @@ fn assert_same(mut a: Vec<Stands>, mut b: Vec<Stands>) {
 }
 
 fn child(part: usize, placement: Frame) -> Child<'static> {
-    Child {
-        part,
-        placement,
-        name: "",
-    }
+    Child::new(part, placement)
 }
 
 /// A root with a plate of its own, a sub-assembly used twice (turned once) and a brick; the
@@ -171,7 +168,7 @@ fn split(parts: &[Part<'_>], names: &FileNames) -> Files {
 
 /// Every file of `f`, read: the structure file first.
 fn read_all(f: &Files, names: &FileNames) -> Vec<(String, Import)> {
-    let text = |w: &scx_step::write::Written| w.clone().into_parts().0.text;
+    let text = |w: &Written| w.clone().into_parts().0.text;
     std::iter::once((names.structure.clone(), import_text(&text(&f.structure))))
         .chain(
             f.parts
@@ -357,6 +354,44 @@ fn the_plan_of_the_files_is_what_the_write_leaves_out() {
     assert_eq!(w, error);
     let p = run(|cx| plan_files(&parts, 0, &names, &refuse, cx)).unwrap_err();
     assert_eq!(p, error);
+}
+
+/// What is said of a part with bodies stands in its own file alone, and what is said of an
+/// occurrence, or of a part without bodies, in the structure file: each once. One that does not
+/// write is listed once, or refuses the files under its part's place in the whole list.
+#[test]
+fn each_attribute_is_in_one_of_the_files() {
+    let [plate, brick, pin] = solids();
+    let mut parts = assembly(&plate, &brick, &pin);
+    let text = |name| Attribute::new(name, Value::Text("x".into()));
+    parts[0].attributes = vec![text("of the root")];
+    parts[1].attributes = vec![text("of the sub")];
+    parts[2].attributes = vec![text("of the brick"), text("semantic text")];
+    parts[1].children[0].attributes = vec![text("of the brick's place")];
+    let names = FileNames::of_parts("root.stp", &parts);
+    let f = split(&parts, &names);
+    let said = |w: &Written| {
+        let ex = parse(&w.clone().into_parts().0.text).unwrap().exchange;
+        let read = attributes::read(&ex, &Limits::default());
+        assert_eq!(read.left_out, []);
+        let names = read.attributes.iter().map(|a| a.name.to_string());
+        names.collect::<Vec<_>>()
+    };
+    assert_eq!(said(&f.structure), ["of the sub", "of the brick's place"]);
+    let of_parts: Vec<_> = f.parts.iter().map(|p| said(&p.written)).collect();
+    assert_eq!(
+        of_parts,
+        [vec!["of the root"], vec!["of the brick"], vec![]]
+    );
+    let left: Vec<_> = f.parts.iter().map(|p| p.written.omitted.len()).collect();
+    assert_eq!((left, f.structure.omitted.len()), (vec![0, 1, 0], 0));
+
+    let refuse = WriteOptions::default().refusing_unwritable();
+    let e = run(|cx| write_files(&parts, 0, &names, &refuse, cx)).unwrap_err();
+    assert!(
+        matches!(&e, WriteError::Attribute { part: 2, name, .. } if name == "semantic text"),
+        "{e:?}"
+    );
 }
 
 /// A file that was not read leaves its part in the assembly, placed and empty.

@@ -8,6 +8,7 @@
 
 use super::*;
 use scx_brep::{EdgeId, FaceId, VertexId};
+use scx_step::attributes::{self, Value};
 use scx_step::pmi::counts::{self, Count};
 use scx_step::pmi::elements;
 use scx_step::pmi::{
@@ -15,7 +16,7 @@ use scx_step::pmi::{
     On, Pmi, Qualifier, Read, Record, Size, Skip, Skipped, Standard, Target, TargetKind,
     TargetShape, Tolerance, ToleranceKind, Zone, on_bodies, read as read_pmi,
 };
-use scx_step::write::PmiCause;
+use scx_step::write::{Attribute, PmiCause};
 use scx_surface::Surface;
 
 #[path = "edition.rs"]
@@ -425,6 +426,48 @@ fn the_pmi_written_reads_back_as_given_on_the_files_entities() {
     let runout = named(&ex, "CIRCULAR_RUNOUT_TOLERANCE");
     assert_eq!(runout.len(), 1);
     assert_eq!(runout[0].1.params().len(), 5);
+}
+
+/// User attributes on every face the records are on, and on the part, change nothing of the PMI:
+/// each record reads back as given, none is listed as skipped or read in part, and the import
+/// calls nothing unused.
+#[test]
+fn attributes_beside_pmi_leave_its_records_as_they_are() {
+    let (bodies, pmi) = every_kind();
+    let coated = |b: &Brep| {
+        let faces = b.faces().map(|f| f.id());
+        let coat = Value::Text("ZnNi".into());
+        faces
+            .map(|f| (f, Attribute::new("coating", coat.clone())))
+            .collect::<Vec<_>>()
+    };
+    let coats: Vec<_> = bodies.iter().map(coated).collect();
+    let part = Part {
+        name: "Part",
+        bodies: bodies
+            .iter()
+            .zip(&coats)
+            .map(|(b, face_attributes)| Body {
+                face_attributes,
+                ..Body::new("Body", b)
+            })
+            .collect(),
+        attributes: vec![Attribute::new("checked", Value::Boolean(true))],
+        pmi: pmi.clone(),
+        ..Part::default()
+    };
+    let opts = WriteOptions::default().refusing_unwritable();
+    let w = run(|cx| write(&[part], 0, &opts, cx)).unwrap();
+    let ex = parse(&w.clone().into_parts().0.text).unwrap().exchange;
+    let got = read_pmi(&ex);
+    assert_eq!((got.skipped, got.partial), (vec![], vec![]));
+    assert_eq!(got.parts.len(), 1);
+    assert_eq!(got.parts[0].pmi, on_file(&w, &pmi));
+    assert_all_used(&read(&ex, &ReadOptions::default()).unwrap().report);
+    let found = attributes::read(&ex, &attributes::Limits::default());
+    let faces: usize = coats.iter().map(Vec::len).sum();
+    assert_eq!(found.attributes.len(), faces + 1);
+    assert_eq!(found.left_out, []);
 }
 
 /// The pin's `the_pmi_of_an_export_reads_back_on_the_imported_bodies` and the gdt test

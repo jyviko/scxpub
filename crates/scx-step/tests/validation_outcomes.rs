@@ -944,11 +944,7 @@ fn a_part_with_a_void_and_pmi_placed_twice_matches_every_value_it_states() {
         ],
         ..pmi::Pmi::default()
     };
-    let child = |placement| Child {
-        part: 0,
-        placement,
-        name: "",
-    };
+    let child = |placement| Child::new(0, placement);
     let parts = [
         Part {
             name: "hollow",

@@ -330,7 +330,8 @@ pub(crate) fn filled<'a>(e: &'a Instance, records: [&str; 2]) -> Option<&'a [Par
 
 /// Whether readers may take a property named `name` for something other than an attribute: a note,
 /// a validation property of the recommended practices or a material. This one asks what the
-/// property has too ([`Reader::elsewhere`]); a writer keeps clear of the names.
+/// property has too ([`Reader::elsewhere`]), and none of its rules is behind [`CHECKS`]: that the
+/// writer keeps clear of those is its own policy.
 pub(crate) fn is_reserved(name: &str) -> bool {
     let name = name.trim();
     let mut known = VALIDATION

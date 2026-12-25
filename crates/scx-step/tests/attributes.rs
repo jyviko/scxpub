@@ -21,7 +21,7 @@ use scx_step::attributes::{
 };
 use scx_step::material::Target;
 use scx_step::write::{Body, Material, Part, WriteOptions, write, write_bodies};
-use scx_step::{ReadOptions, import};
+use scx_step::{ImportWarning, ReadOptions, import};
 
 const MM: &str = "( LENGTH_UNIT() NAMED_UNIT(*) SI_UNIT(.MILLI.,.METRE.) )";
 const INCH: &str = "( CONVERSION_BASED_UNIT('INCH',#2) LENGTH_UNIT() NAMED_UNIT(*) );\n\
@@ -987,7 +987,9 @@ fn an_attribute_without_a_value_does_not_stop_the_import() {
 
 /// A file this crate wrote, of a part with a number, a revision and two bodies of two materials:
 /// nothing of it reads as a user attribute, and its materials stay the material reader's. An
-/// attribute added to one of its faces, in inches, comes in on that face of the imported body.
+/// attribute added to one of its faces, in inches, is read there. Written from what was read, it
+/// comes in on that face of the imported body as the same length, and the import calls nothing
+/// of it unused.
 #[test]
 fn a_written_part_reads_back_with_an_attribute_added_to_a_face() {
     let (doc, settings, stop) = (Document::default(), Settings::new(), Stop::new());
@@ -1006,15 +1008,21 @@ fn a_written_part_reads_back_with_an_attribute_added_to_a_face() {
         material: Some(m),
         ..Body::new(&m.name, b)
     });
-    let part = Part {
+    let mut part = Part {
         name: "bracket",
         part_number: "BR-7",
         revision: "C",
         bodies: bodies.collect(),
         ..Part::default()
     };
-    let written = write(&[part], 0, &WriteOptions::default(), &mut cx).unwrap();
-    let face = written.faces[0][1][2].1;
+    let written = write(
+        std::slice::from_ref(&part),
+        0,
+        &WriteOptions::default(),
+        &mut cx,
+    )
+    .unwrap();
+    let (id, face) = written.faces[0][1][2];
     let text = written.into_parts().0.text;
     let plain = scx_p21::parse(&text).unwrap().exchange;
     assert_eq!(all(&plain), Read::default());
@@ -1055,6 +1063,25 @@ fn a_written_part_reads_back_with_an_attribute_added_to_a_face() {
         panic!("{:?}", a.on)
     };
     assert_eq!(items[..], [Item::Face(face)]);
+
+    let given = [(
+        id,
+        scx_step::write::Attribute::new(&a.name, a.value.clone()),
+    )];
+    part.bodies[1].face_attributes = &given;
+    let written = write(&[part], 0, &WriteOptions::default(), &mut cx).unwrap();
+    let face = written.faces[0][1][2].1;
+    let ex = scx_p21::parse(&written.into_parts().0.text)
+        .unwrap()
+        .exchange;
+    let [back] = &whole(&ex)[..] else {
+        panic!("{:?}", all(&ex))
+    };
+    assert_eq!((&back.name, &back.value), (&a.name, &a.value));
+    let On::Shape { items, .. } = &back.on else {
+        panic!("{:?}", back.on)
+    };
+    assert_eq!(items[..], [Item::Face(face)]);
     let imported = import(&ex, &ReadOptions::default(), &mut cx).unwrap();
     let on: Vec<usize> = imported
         .built
@@ -1062,6 +1089,9 @@ fn a_written_part_reads_back_with_an_attribute_added_to_a_face() {
         .map(|b| b.faces.iter().filter(|(id, _)| *id == face).count())
         .collect();
     assert_eq!(on, [0, 1]);
+    let unused = |w: &ImportWarning| matches!(w, ImportWarning::Unused { .. });
+    let warnings = &imported.read.report.warnings;
+    assert!(!warnings.iter().any(unused), "{warnings:?}");
     assert_eq!(imported.read.products.parts[0].part_number, "BR-7");
 }
 
@@ -3132,6 +3162,7 @@ fn what_is_no_unit_is_not_read_as_one() {
         "DERIVED_UNIT_ELEMENT(#44,1.)",
         "DIMENSIONAL_EXPONENTS(1.,0.,0.,0.,0.,0.,0.)",
         "PRODUCT('SI_UNIT','mm','',())",
+        "GEOMETRIC_TOLERANCE_WITH_DEFINED_UNIT('','',#44,#13,#44)",
     ] {
         for value in ["LENGTH_MEASURE(2.)", "FORCE_MEASURE(2.)", "2."] {
             for unit in [40, 41] {
@@ -3157,6 +3188,11 @@ fn what_is_no_unit_is_not_read_as_one() {
         (
             "LUMINOUS_FLUX_UNIT(#45)",
             named("luminous flux unit"),
+            "metre ?^-1",
+        ),
+        (
+            "CONVERSION_BASED_UNIT_WITH_OFFSET(#45,'FAHRENHEIT',#44,1.)",
+            named("conversion based unit with offset"),
             "metre ?^-1",
         ),
         ("CURRENCY(#45,'EUR')", named("currency"), "metre ?^-1"),

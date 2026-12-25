@@ -31,12 +31,17 @@ const REAL_INTEGERS: u64 = 9_000_000_000_000_000;
 
 /// A user attribute to write. One that cannot be written is left out of the file and listed
 /// ([`Omitted::Attribute`]) or refuses it ([`WriteError::Attribute`]), as
-/// [`WriteOptions::unwritable`](super::WriteOptions::unwritable) says.
+/// [`WriteOptions::unwritable`](super::WriteOptions::unwritable) says. The writer sets no limit to
+/// their number or the length of a text; [`crate::attributes::read`] returns as many and as long
+/// ones as its [`Limits`](crate::attributes::Limits) allow, and lists the rest.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Attribute<'a> {
-    /// Its name. One that a reader takes for something else (`semantic text`, `material
-    /// property`, a name ending in `validation property`) is refused
-    /// ([`AttributeCause::Reserved`]).
+    /// Its name. One that readers take for something else is refused
+    /// ([`AttributeCause::Reserved`]): `semantic text`, `material property`, and `geometric`,
+    /// `pmi`, `attribute` or `tessellated validation property`, without the spaces around it and
+    /// in any case. The last two are this writer's policy: [`crate::attributes::read`] can return
+    /// such an attribute, but a part's own counts have the one name, and other systems may take
+    /// either for a check of the file.
     pub name: &'a str,
     /// What it says. A measure is in the unit its [`Unit`] says. One in a unit of the caller's own
     /// ([`Unit::Named`]) is written with that unit's name and no size, except that a product of SI
@@ -655,7 +660,8 @@ fn si_unit(w: &mut Writer, (kind, prefix, name): Si) -> Result<u64, P21Error> {
     w.add(Instance::complex(records))
 }
 
-/// The product of SI units: the unit itself where it is one, else a `DERIVED_UNIT`.
+/// The product of SI units: the unit itself where it is one, else a `DERIVED_UNIT`. Its elements are
+/// a set, so a factor that comes twice (`metre metre`) has an element of its own each time.
 fn si_product(w: &mut Writer, units: &[(Si, i32)]) -> Result<u64, P21Error> {
     if let [(unit, 1)] = units {
         return si_unit(w, *unit);
@@ -663,10 +669,16 @@ fn si_product(w: &mut Writer, units: &[(Si, i32)]) -> Result<u64, P21Error> {
     let mut elements = Vec::new();
     for (unit, exponent) in units {
         let unit = si_unit(w, *unit)?;
-        elements.push(w.add(Instance::simple(
+        let element = Instance::simple(
             "DERIVED_UNIT_ELEMENT",
             vec![r(unit), Param::Real(f64::from(*exponent))],
-        ))?);
+        );
+        let shared = w.add(element.clone())?;
+        elements.push(if elements.contains(&shared) {
+            w.add_distinct(element)?
+        } else {
+            shared
+        });
     }
     w.add(Instance::simple("DERIVED_UNIT", vec![refs(&elements)]))
 }
