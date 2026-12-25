@@ -1197,6 +1197,15 @@ pub enum InsertError {
         /// The step's failure.
         cause: Box<RunOutWhy>,
     },
+    /// Rounds at the size where the ball they meet in stands on a face not rounded (rows `PF8803`,
+    /// `PF8908`, [`crate::ball_ends`]) were not made on the part with that face moved out, or
+    /// not cut off at it.
+    BallEnds {
+        /// The first asked edge.
+        edge: EdgeId,
+        /// The failure of the step.
+        cause: Box<RunOutWhy>,
+    },
     /// A setback corner's hole or fill is refused ([`crate::setback_fill`]) other than as a
     /// [`InsertError::ViaSetback`]: a setback asked under the least, a spring with no room,
     /// or a patch not made.
@@ -1466,6 +1475,12 @@ pub enum InsertError {
         /// The pick that goes with it.
         edge: EdgeId,
     },
+    /// The ball or the capsule that the rounds of every edge leave where their ball fills the part
+    /// across (row `PF8765`, [`crate::ball_filled`]) was not made.
+    BallFilled {
+        /// The maker's cause; `None` where the frame it stands in is none.
+        cause: Option<Box<scx_make::MakeError>>,
+    },
     /// The draft does not finish; and the ball's face it fails on, where that is one, with the
     /// pole there if the draft shows it (row `PF7287`, [`crate::DraftFault`]).
     Finish(Box<FinishCause>, Option<Box<DraftFault>>),
@@ -1682,7 +1697,7 @@ impl InsertError {
             Self::EndFaces { cause, .. } | Self::BesidePole { cause, .. } => cause.kind(),
             Self::Swallowed { cause, .. } => cause.kind(),
             Self::OverOpening { cause, .. } => cause.kind(),
-            Self::RunOutDefect { cause, .. } => cause.kind(),
+            Self::RunOutDefect { cause, .. } | Self::BallEnds { cause, .. } => cause.kind(),
             Self::CrossingPasses { cause, .. } => cause.kind(),
             Self::Geom { cause, .. } => cause.kind(),
             Self::Joint { cause, .. } | Self::BandSample { cause, .. } => cause.kind(),
@@ -1712,6 +1727,7 @@ impl InsertError {
             | Self::Finish(..)
             | Self::SeamAcross { .. }
             | Self::Full
+            | Self::BallFilled { .. }
             | Self::Lineage(_) => ErrorKind::Defect,
             Self::Exhausted(_) => ErrorKind::Exhausted,
             Self::Stopped => ErrorKind::Cancelled,
@@ -1742,6 +1758,8 @@ impl InsertError {
             Self::CornerFace { .. } => "blend_corner_face",
             Self::FlatCornerNoEdge { .. } => "blend_flat_corner_no_edge",
             Self::FlatPicked { .. } => "blend_flat_picked",
+            Self::BallFilled { .. } => "blend_ball_filled",
+            Self::BallEnds { .. } => "blend_ball_ends",
             Self::ClosedTurn { .. } => "blend_closed_turn",
             Self::SeamAcross { .. } => "blend_seam_across",
             Self::SeamUndecided { .. } => "blend_seam_undecided",
@@ -2052,6 +2070,10 @@ impl fmt::Display for InsertError {
                 "an asked edge that another round of the same blend takes away whole is not \
                  rounded (row PF2798): {cause}"
             ),
+            Self::BallEnds { cause, .. } => write!(
+                f,
+                "the rounds that meet in a ball standing on a face not rounded were not made past that face and cut off at it: {cause}"
+            ),
             Self::RunOutDefect { cause, .. } => write!(
                 f,
                 "carrying the blend on past its edge's ends failed: {cause}"
@@ -2164,6 +2186,13 @@ impl fmt::Display for InsertError {
                 f,
                 "a picked edge is one of an earlier chamfer's flat, which the chamfers of two other picks meet past: blend that edge after them (row PF8950)"
             ),
+            Self::BallFilled { cause } => {
+                write!(
+                    f,
+                    "the ball or capsule the rounds of every edge leave was not made"
+                )?;
+                cause.as_ref().map_or(Ok(()), |c| write!(f, ": {c}"))
+            }
             Self::SeamAcross { cause, .. } => write!(
                 f,
                 "the seam the blend ran across was not cut across its hole: {cause}"
@@ -4931,7 +4960,7 @@ fn corner_faces(
 }
 
 /// [`blend_with`], its corner refusals as the blend gives them.
-fn blend_asked(
+pub(crate) fn blend_asked(
     body: &Brep,
     asks: &[BlendAsk],
     opts: &BlendOptions,
@@ -5075,6 +5104,24 @@ fn blend_asked(
     {
         return Err(refused);
     }
+    // every edge of a convex part of planes rounded where the ball fills it across: the ball or
+    // the capsule left (row `PF8765`, the pin's `ball_filled`), decided from the planes.
+    // It answers for the whole pick, so it is asked before a face used up at one corner of it: a part
+    // with a small corner cut off, every edge rounded, may be both, and is the ball either way
+    // perf: PF8765: a read of the asked edges against each solid's; where every edge of one is
+    // rounded alike, its planes, area and volume, and only near the size that fills it `E`'s corners
+    if mitres_free(opts)
+        && let Some(made) = crate::ball_filled::blend(body, asks, cx)?
+    {
+        return Ok(made);
+    }
+    // some edges of such a part, at the size where the ball they meet in stands on a face they do
+    // not round, or fills those they do (rows `PF8803`, `PF8908`)
+    if mitres_free(opts)
+        && let Some(made) = crate::ball_ends::blend(body, asks, opts, cx)?
+    {
+        return Ok(made);
+    }
     // corner faces their rounds use up whole: taken off, the corner rounded as the sharp one it
     // closes to (row `PF8547`), decided from closed forms before a face taken whole is refused
     if mitres_free(opts) {
@@ -5147,7 +5194,9 @@ fn blend_asked(
         .map_or((body, asks), |c| (&c.body, c.asks.as_slice()));
     // a corner the saddle passes build is not refused here (row PF5591): the pin decides its
     // `mixed_saddle_passes` before the session that reads its corners taking an edge
-    if let Some(refused) = crate::taken_whole::corners_take(sized_body, sized_asks, cx)?
+    // (the length itself is named where the rounds build at it on the body as asked)
+    let whole = clean.is_none() && mitres_free(opts);
+    if let Some(refused) = crate::taken_whole::corners_take(sized_body, sized_asks, whole, cx)?
         && !saddle_ahead(sized_body, sized_asks, opts, cx)?
     {
         return Err(refused);
@@ -6330,7 +6379,7 @@ fn turned_over_in_turns(
 /// `at`, did, named on `at`: its changes, and `alone`'s made faces and corners where the cut
 /// left them. `via` gives what an entity of the tool is of `alone` (operand 1): itself where
 /// the tool is `alone`'s whole body, its source where the tool is the region it takes away.
-fn project_cut(
+pub(crate) fn project_cut(
     at: &Brep,
     alone: &Blended,
     cut: &Done<scx_boolean::NoItems>,
@@ -15599,8 +15648,8 @@ fn off_into_material(
             {
                 continue;
             }
-            // a rim's chamfer rolled past a foot about its own axis: its section is cut at the
-            // floor there, no wall's column needed (row PF7856). Where the far edge is to be kept
+            // a rim's chamfer or round rolled past a foot about its own axis: its section is cut at
+            // the floor there, no wall's column needed (rows PF7856, PF8766). Where the far edge is to be kept
             // (`EdgeOverflow::KeepEdges`) the blend fitted to it is another (row PF7858)
             let floor = |foot| crate::crease::Floor { edge, face, foot };
             let rolled = |foot| {
@@ -15798,12 +15847,13 @@ pub(crate) fn kept_over_foot(
     Ok(())
 }
 
-/// Whether `ask`, a chamfer of one size along its edge, stops on the floor `f`
+/// Whether `ask`, a chamfer or a round of one size along its edge, stops on the floor `f`
 /// ([`crate::crease::coaxial_floor`]).
 fn rim_floor(body: &Brep, ask: &BlendAsk, f: crate::crease::Floor, tol: f64) -> bool {
     if !matches!(
         (&ask.size, ask.section),
         (crate::Size::Chamfer(_), scx_surface::blend::Section::Chord)
+            | (crate::Size::Radius(_), scx_surface::blend::Section::Circle)
     ) {
         return false;
     }
@@ -17668,7 +17718,7 @@ fn once(
         }
     }
     refuse_corners(body, plan, asks, opts, routes)?;
-    // a rim's chamfer that stops on the floor past a short face (row PF7856): the crease trim
+    // a rim's blend that stops on the floor past a short face (rows PF7856, PF8766): the crease trim
     // alone cuts its section there, so no other route is asked; a plan it is not for is refused
     // by the foot's name
     if let Some(f) = floors.first() {
@@ -37366,6 +37416,7 @@ impl scx_brep::Located for InsertError {
             | Self::EndFaceStops { face } => face.loci(),
             Self::Side { edge }
             | Self::RunOutDefect { edge, .. }
+            | Self::BallEnds { edge, .. }
             | Self::CrossingPasses { edge, .. }
             | Self::TooSmall { edge, .. } => edge.loci(),
             Self::RimRemoval { face, cause }
@@ -37388,6 +37439,7 @@ impl scx_brep::Located for InsertError {
             Self::TooLarge { edge, site, .. } => [edge.loci(), site.loci()].concat(),
             Self::OtherDocument
             | Self::Full
+            | Self::BallFilled { .. }
             | Self::Exhausted(..)
             | Self::Stopped
             | Self::Foot(..)
@@ -37417,6 +37469,7 @@ impl InsertError {
             | Self::Side { edge }
             | Self::RunOutDefect { edge, .. }
             | Self::FaceUsedUp { edge, .. }
+            | Self::BallEnds { edge, .. }
             | Self::CrossingPasses { edge, .. }
             | Self::TooSmall { edge, .. } => edge.loci(),
             Self::OverOpening { wall, .. } => wall.loci(),
@@ -37433,6 +37486,7 @@ impl InsertError {
             | Self::Lineage(..)
             | Self::OtherDocument
             | Self::Full
+            | Self::BallFilled { .. }
             | Self::Exhausted(..)
             | Self::Stopped
             | Self::Foot(..)

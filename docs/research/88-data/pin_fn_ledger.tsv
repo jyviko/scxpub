@@ -45318,11 +45318,11 @@ solidcore::surface::surface_cache::p1::CacheReader::into_edge_curves	solidcore-k
 solidcore::surface::surface_cache::p1::read_caches	solidcore-kernel	surface/surface_cache/p1.rs	1889	16	core	unmapped			PI-ledger	new at pin c72e97cac7 (repin-c30)
 solidcore::surface::surface_cache::p1::SurfaceCache::take_edge_curves	solidcore-kernel	surface/surface_cache/p1.rs	4297	6	core	unmapped			PI-ledger	new at pin c72e97cac7 (repin-c30)
 solidcore::surface::surface_cache::p1::SurfaceCache::set_edge_curves	solidcore-kernel	surface/surface_cache/p1.rs	4305	4	core	unmapped			PI-ledger	new at pin c72e97cac7 (repin-c30)
-solidcore::blend::ball_filled::meet	solidcore-blend	blend/ball_filled.rs	65	8	blend	unmapped			PI-ledger	new at pin c72e97cac7 (repin-c30)
-solidcore::blend::ball_filled::filled	solidcore-blend	blend/ball_filled.rs	75	99	blend	unmapped			PI-ledger	new at pin c72e97cac7 (repin-c30)
-solidcore::blend::ball_filled::axis_among	solidcore-blend	blend/ball_filled.rs	190	49	blend	unmapped			PI-ledger	new at pin c72e97cac7 (repin-c30)
-solidcore::blend::ball_filled::capsule_meridian	solidcore-blend	blend/ball_filled.rs	285	47	blend	unmapped			PI-ledger	new at pin c72e97cac7 (repin-c30)
-solidcore::blend::ball_filled::plan	solidcore-blend	blend/ball_filled.rs	340	28	blend	unmapped			PI-ledger	new at pin c72e97cac7 (repin-c30)
+solidcore::blend::ball_filled::meet	solidcore-blend	blend/ball_filled.rs	65	8	blend	ported	scx_blend::ball_filled::meet		PI-ledger	PF8765 (12-25): decided from the planes up front, not after a refusal; solid by solid
+solidcore::blend::ball_filled::filled	solidcore-blend	blend/ball_filled.rs	75	99	blend	ported	scx_blend::ball_filled::filled; scx_blend::ball_filled::capsule		PI-ledger	PF8765 (12-25): decided from the planes up front, not after a refusal; solid by solid
+solidcore::blend::ball_filled::axis_among	solidcore-blend	blend/ball_filled.rs	190	49	blend	ported	scx_blend::ball_filled::axis_among		PI-ledger	PF8765 (12-25): decided from the planes up front, not after a refusal; solid by solid
+solidcore::blend::ball_filled::capsule_meridian	solidcore-blend	blend/ball_filled.rs	285	47	blend	replaced	scx_blend::ball_filled::put		PI-ledger	PF8765 (12-25): decided from the planes up front, not after a refusal; solid by solid
+solidcore::blend::ball_filled::plan	solidcore-blend	blend/ball_filled.rs	340	28	blend	ported	scx_blend::ball_filled::ahead; scx_blend::ball_filled::lumps		PI-ledger	PF8765 (12-25): decided from the planes up front, not after a refusal; solid by solid
 solidcore::blend::band_islands::around	solidcore-blend	blend/band_islands.rs	228	26	blend	unmapped			PI-ledger	new at pin c72e97cac7 (repin-c30); stale at pin d917cbe37f (repin-c31): gone from the pin
 solidcore::blend::band_islands::probe_step	solidcore-blend	blend/band_islands.rs	216	3	blend	unmapped			PI-ledger	new at pin c72e97cac7 (repin-c30)
 solidcore::blend::band_islands::WatchedIsland::what	solidcore-blend	blend/band_islands.rs	320	7	blend	unmapped			PI-ledger	new at pin c72e97cac7 (repin-c30)
@@ -45601,9 +45601,9 @@ solidcore::flat_cap::slab	solidcore-local	flat_cap.rs	62	112	surface	unmapped			
 solidcore::flat_cap::plane	solidcore-local	flat_cap.rs	177	60	surface	unmapped			PI-ledger	new at pin c72e97cac7 (repin-c30)
 solidcore::mesh_reconstruction::faceted::check_crossings	solidcore-meshfit	mesh_reconstruction/faceted.rs	225	70	mesh	ported	scx_mesh::joined::apart		PI-ledger	PF8001 (12-24): with assign_cavities' use of its answer; the rounding is the mesh's own accuracy, not a text file's; new at pin c72e97cac7 (repin-c30)
 solidcore::mesh_reconstruction::faceted::first_corner	solidcore-meshfit	mesh_reconstruction/faceted.rs	297	10	mesh	replaced	scx_mesh::joined::Shells::lies		PI-ledger	PF8001 (12-24): a point clear of the other shell, not the first; new at pin c72e97cac7 (repin-c30)
-solidcore_ops::blend::ball_filled::a3	solidcore-ops	blend/ball_filled.rs	17	3	ops	unmapped			PI-ledger	new at pin c72e97cac7 (repin-c30)
-solidcore_ops::blend::ball_filled::build	solidcore-ops	blend/ball_filled.rs	22	36	ops	unmapped			PI-ledger	new at pin c72e97cac7 (repin-c30)
-solidcore_ops::blend::ball_filled::ball_filled	solidcore-ops	blend/ball_filled.rs	67	62	ops	unmapped			PI-ledger	new at pin c72e97cac7 (repin-c30)
+solidcore_ops::blend::ball_filled::a3	solidcore-ops	blend/ball_filled.rs	17	3	ops	not-needed			PI-ledger	PF8765 (12-25): a conversion of the ops layer
+solidcore_ops::blend::ball_filled::build	solidcore-ops	blend/ball_filled.rs	22	36	ops	ported	scx_blend::ball_filled::put		PI-ledger	PF8765 (12-25): decided from the planes up front, not after a refusal; solid by solid
+solidcore_ops::blend::ball_filled::ball_filled	solidcore-ops	blend/ball_filled.rs	67	62	ops	ported	scx_blend::ball_filled::blend		PI-ledger	PF8765 (12-25): decided from the planes up front, not after a refusal; solid by solid
 solidcore_ops::blend::carry_on::fills_behind_other	solidcore-ops	blend/carry_on.rs	208	21	ops	not-ported			PI-ledger	PF8062 (12-25): the construction is the application's; it asks CarriedFace::behind_other and one intersection, as sc_repin_c31_blends does | was: new at pin c72e97cac7 (repin-c30)
 solidcore_ops::blend::round_into_wall::separate_square_runs	solidcore-ops	blend/round_into_wall.rs	246	45	ops	unmapped			PI-ledger	new at pin c72e97cac7 (repin-c30)
 solidcore_ops::blend::taken_whole::at_limit_apart	solidcore-ops	blend/taken_whole.rs	67	165	ops	ported	scx_blend::taken_whole::mitred; scx_blend::insert::blend_at_limit		PI-ledger	PF7618, PF7857 (12-24): decided from the face before the blend, not after a refused session; at the limit's own size, each blend alone, intersected (tests/taken_at_limit.rs)
