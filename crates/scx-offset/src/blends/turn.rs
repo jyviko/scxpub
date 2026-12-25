@@ -251,7 +251,8 @@ fn strip<K>(
     let off = peel(stock, layer, gone, |b, ids| {
         scx_local::delete_faces(b, ids, cx).map_err(OffsetError::Local)
     })?;
-    let mut done = rebuild(stock, layer, off.kind(), (&[], Offsetting::Faces), cx, step)?;
+    let laid = (&[][..], Offsetting::Faces, MixedPatch::Current);
+    let mut done = rebuild(stock, layer, off.kind(), laid, cx, step)?;
     done.settle(cx.scratch, mark);
     Ok(done)
 }
@@ -487,8 +488,8 @@ fn apply_turn<K>(
         middle,
         inner,
     } = stop::layers(body, carried)?;
-    let as_faces = |bridges| (bridges, Offsetting::Faces);
-    let mut out = rebuild(body, &outer, sharp, as_faces(bridges), cx, |stock, cx| {
+    let laid = (bridges, Offsetting::Faces, mixed_patch);
+    let mut out = rebuild(body, &outer, sharp, laid, cx, |stock, cx| {
         if inner.is_empty() {
             return step(stock, cx);
         }
@@ -507,16 +508,6 @@ fn apply_turn<K>(
         })
         .map(Some)
     })?;
-        sharp,
-        (bridges, Offsetting::Faces, mixed_patch),
-        cx,
-        |stock, cx| {
-            if inner.is_empty() {
-                return step(stock, cx);
-            }
-            super::follow(stock, inner, Offsetting::Faces, cx, step).map(Some)
-        },
-    )?;
     for c in carried {
         stop::restore(body, c, &mut out)?;
         let mut found = false;
