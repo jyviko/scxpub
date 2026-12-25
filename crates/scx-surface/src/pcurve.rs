@@ -2200,24 +2200,12 @@ fn fixed(axis: ParamAxis, at: Point2) -> f64 {
     }
 }
 
-/// The foot of `p` on the net that Newton reaches from `uv`, so the one on that part of it,
-/// where it is within `tol` of `p`. `uv` is taken into the domain by whole periods first.
+/// [`crate::nurbs_invert::known_foot`] under a budget of its own; `None` where it runs out.
 fn known_foot(surface: &NurbsSurface<3>, p: Point3, uv: Point2, tol: f64) -> Option<Point2> {
-    let home = |axis: ParamAxis, x: f64| {
-        let d = surface.knot_vector(axis).domain();
-        match surface.period(axis) {
-            Some(period) if x < d.min() || x > d.max() => {
-                (d.min() + (x - d.min()).rem_euclid(period)).min(d.max())
-            }
-            _ => x,
-        }
-    };
-    let uv = Point2::new(home(ParamAxis::U, uv.x), home(ParamAxis::V, uv.y));
     let mut budget = Budget::new(ISO_BUDGET);
-    crate::nurbs_invert::local_foot(surface, p, uv, &mut budget, &Stop::new())
-        .ok()?
-        .filter(|(_, off)| *off <= tol)
-        .map(|(at, _)| at)
+    crate::nurbs_invert::known_foot(surface, p, (uv, tol), &mut budget, &Stop::new())
+        .ok()
+        .flatten()
 }
 
 /// A line on a straight iso curve of a NURBS surface whose parameter is affine in the
