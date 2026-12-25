@@ -20,6 +20,9 @@
 //!   face beside a wall by more than its certified bound and the part's tolerance
 //!   ([`highest`]), and no end of the edge is on that face. Where the highest contact found is
 //!   within them of the face the blend is refused, naming the face ([`RollWhy::Level`]);
+//! - at no end of the chain does a contact stand past that face or level with it (row `PF8623`):
+//!   there the end faces cut the blend, the flat face one of them or beside one, and the end's own
+//!   routes take it. A neck goes between the ends;
 //! - no edge of the part but those between the face and the walls comes into the column's box
 //!   ([`clear`], by enclosures), the columns stand apart ([`Pass::apart`]), and no fill has
 //!   material in common with the part;
@@ -459,6 +462,20 @@ fn passes_along(
     let mut read =
         |at: &[f64]| contacts_along(body, e, chain, ask, at, &rims, cx, budget).map_err(refused);
     let stations = read(&at)?;
+    // the contacts at an end of the edge no other link of the chain is at
+    let ends: Vec<f64> = edge
+        .ends()
+        .into_iter()
+        .zip([t0, t1])
+        .filter(|(v, _)| {
+            !chain
+                .iter()
+                .any(|&o| o != e && body.edge(o).is_some_and(|o| o.ends().contains(v)))
+                && edge.ends()[0] != edge.ends()[1]
+        })
+        .map(|(_, t)| t)
+        .collect();
+    let at_ends = read(&ends)?;
     let mut out = Vec::new();
     let mut even = None;
     for (face, Level { origin, n, sag }) in beside {
@@ -470,6 +487,16 @@ fn passes_along(
             return Ok(None);
         };
         let height = |p: Point3| (p - origin).dot(n);
+        // the blend stands past the face, or level with it, at the chain's own end: its end faces
+        // cut it there, and no neck goes (row PF8623)
+        let at_end = |s: &Contacts| {
+            s.feet
+                .iter()
+                .any(|&p| height(p) >= -(s.bound + least + sag))
+        };
+        if at_ends.iter().any(at_end) {
+            continue;
+        }
         let top = match stand(&stations, step, height, sag, least, &mut read)? {
             Stand::Past(top) => top,
             Stand::Level => {
