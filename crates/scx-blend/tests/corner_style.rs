@@ -163,20 +163,6 @@ fn full_clean(b: &Brep, what: &str) {
     assert!(found.is_clean(), "{what}: {found:?}");
 }
 
-/// Full finds a solid with no defects and exactly the given number of unresolved
-/// surface intersections (`SsiRefused`).
-fn full_no_findings(b: &Brep, undecided: usize, what: &str) {
-    let found = with_cx(|cx| scx_check::check(b, cx, Scope::Full)).unwrap();
-    assert!(
-        found.class == scx_check::Class::Solid && found.list.is_empty(),
-        "{what}: {found:?}"
-    );
-    assert_eq!(found.undecided.len(), undecided, "{what}: {found:?}");
-    for u in &found.undecided {
-        assert!(format!("{u:?}").starts_with("SsiRefused"), "{what}: {u:?}");
-    }
-}
-
 /// Every edge of a made face or fill that is not a crease of the input (its two faces'
 /// normals certified apart by more than a degree somewhere, as where a round ends on an end
 /// face) is proved G1: no crease between a round and the patch, or between patch faces.
@@ -205,18 +191,24 @@ fn g1_across(made: &Blended, least: usize, sharp: usize, what: &str) {
         }
         let c = continuity(b, e.id(), &tol, &mut Budget::new(50_000_000), &Stop::new()).unwrap();
         // a sharp edge set back ends at the patch in a cusp, where neither face has a normal
-        // to compare: G1 undecided at that end alone, and the normals within G1 at 32 even
-        // stations before it (a measure there, not a proof)
+        // to compare: G1 undecided at that end alone (`at` is the middle of the last piece),
+        // and the normals within G1 at 32 even stations before it (a measure there, not a
+        // proof)
         if let (Some(Limit::Undecided { at, .. }), EdgeShape::Curve { interval, .. }) =
             (c.limit, e.shape())
-            && ((at - interval.min()).abs() < 1e-6 || (at - interval.max()).abs() < 1e-6)
+            && ((at - interval.min()).abs() < 1e-4 || (at - interval.max()).abs() < 1e-4)
             && c.proved >= Some(Order::G0)
-            && seam_stations(b, e.id(), 33, &mut Budget::new(50_000_000), &Stop::new())
-                .unwrap()
-                .iter()
-                .filter(|s| (s.at - at).abs() >= 1e-6)
-                .all(|s| s.drops[1].hi < scx_make::G1_ANGLE)
         {
+            let st =
+                seam_stations(b, e.id(), 33, &mut Budget::new(50_000_000), &Stop::new()).unwrap();
+            // all but the station at the cusp itself: on a short edge none other goes with it
+            let before: Vec<_> = st.iter().filter(|s| (s.at - at).abs() >= 1e-4).collect();
+            assert_eq!((st.len(), before.len()), (33, 32), "{what}: {}", e.id());
+            assert!(
+                before.iter().all(|s| s.drops[1].hi < scx_make::G1_ANGLE),
+                "{what}: {}: {before:?}",
+                e.id()
+            );
             cusps += 1;
             continue;
         }
@@ -517,7 +509,7 @@ fn a_turn_set_back_has_no_mitre_crease() {
     let got = blended(&body, &edges, &style(CornerChoice::Setback)).unwrap();
     let b = &got.done.body;
     assert!(!got.fills.is_empty(), "no fill");
-    full_no_findings(b, 0, "turn");
+    full_clean(b, "turn");
     g1_across(&got, 4, 1, "turn");
     let v = vertex(&body, C);
     let asked = BlendOptions {
@@ -746,7 +738,7 @@ fn a_swept_turn_set_back_is_one_tangent_patch() {
     let got = blended(&l, &edges, &style(CornerChoice::Setback)).unwrap();
     let b = &got.done.body;
     assert!(!got.fills.is_empty(), "no fill");
-    full_no_findings(b, 0, "swept turn");
+    full_clean(b, "swept turn");
     g1_across(&got, 4, 1, "swept turn");
 }
 
@@ -1168,7 +1160,8 @@ fn a_rolling_ball_pick_refuses_unequal_radii_but_the_suitcase() {
 /// face, ruling D72 (a)): its rails cross the patch's next joins (wall | patch faces either
 /// side of the cusp face) past the End's plane at `V`, onto faces that continue the cusp face
 /// smoothly, so the round runs on straight, its rails on the walls continued, and the patch
-/// cuts it. The cut is one crease across the three patch faces, tangent where it starts at
+/// cuts it. The cut is one crease across four patch faces (each round's, and the two parts
+/// between them past the cusp's own patch, which goes whole: row `PF8521`), tangent where it starts at
 /// each rail's crossing (the cylinder and the patch both touch the wall there) and sharp
 /// between. The volume is the input's less what lies inside the part of `[16, 20]^2` outside
 /// the round's disc: below `V` exactly `(20 - 1.5 r) (r^2 - pi r^2 / 4)`, above it no more
@@ -1188,7 +1181,7 @@ fn a_later_round_into_a_setback_cusp_is_cut_by_the_patch() {
     };
     let got = blended(&body, &three([r; 3])[..2], &opts).unwrap();
     let b = &got.done.body;
-    assert_eq!(b.faces().count(), 13);
+    assert_eq!(b.faces().count(), 14);
     let outside = outside_corner(b, 1.5 * r);
     assert!(
         (outside - outside_closed(&[r; 2], 1.5 * r)).abs() < 1e-6,
@@ -1201,6 +1194,7 @@ fn a_later_round_into_a_setback_cusp_is_cut_by_the_patch() {
         .vertex(vertex(b, cusp))
         .unwrap()
         .edges()
+        .filter(|e| !matches!(e.shape(), EdgeShape::Collapsed))
         .map(scx_brep::Edge::id)
         .filter(|&e| e != up)
         .collect();
@@ -1240,12 +1234,39 @@ fn a_later_round_into_a_setback_cusp_is_cut_by_the_patch() {
     let again = later(vec![up]).unwrap();
     assert_eq!(vol(m).to_bits(), vol(&again.done.body).to_bits());
     assert_eq!(again.done.body.faces().count(), m.faces().count());
-    // one face more, the round; Full finds nothing on the input or the result, a solid with
+    // the round's face for the cusp's own patch, inside the round whole; Full finds nothing on the input or the result, a solid with
     // no undecided crossing (row `PF5876` decides the setback's at the top rounds): the cusp
     // face's flat corner, cut off, is off its surface (`cut_off_flat_corners`)
     assert_eq!(m.faces().count(), 14);
-    full_no_findings(b, 0, "before");
-    full_no_findings(m, 0, "after");
+    // before it, one pair is not decided: the cusp's patch and a wall, tangent along their
+    // edge up to the point where the patch has no normal (row PF8521)
+    let found = with_cx(|cx| scx_check::check(b, cx, Scope::Full)).unwrap();
+    assert!(
+        found.class == scx_check::Class::Solid && found.list.is_empty(),
+        "before: {found:?}"
+    );
+    let patch = b
+        .vertex(vertex(b, cusp))
+        .unwrap()
+        .edges()
+        .find(|e| matches!(e.shape(), EdgeShape::Collapsed))
+        .and_then(|e| e.fins().next().map(|f| f.face))
+        .unwrap();
+    let walls: Vec<_> = b.edge(up).unwrap().fins().map(|f| f.face).collect();
+    let [
+        scx_check::Undecided::SsiRefused {
+            a, b: other, cause, ..
+        },
+    ] = found.undecided.as_slice()
+    else {
+        panic!("before: {found:?}");
+    };
+    assert!(
+        (*a == patch && walls.contains(other)) || (*other == patch && walls.contains(a)),
+        "{a} and {other}, the patch {patch}, the walls {walls:?}"
+    );
+    assert!(format!("{cause:?}").starts_with("Unresolved"), "{cause:?}");
+    full_clean(m, "after");
     // the volume: the reference cut (the prism over [16, 20]^2 outside the round's disc,
     // through the whole height) from exact primitives, and its closed-form bounds
     let v0 = vol(b);
@@ -1290,7 +1311,7 @@ fn a_later_round_into_a_setback_cusp_is_cut_by_the_patch() {
         .collect();
     assert_eq!(
         crease.len(),
-        3,
+        4,
         "{:?}",
         crease.iter().map(|e| e.id()).collect::<Vec<_>>()
     );
@@ -1419,8 +1440,8 @@ fn an_auto_pick_holds_through_the_saddle_passes() {
     let auto = auto.unwrap();
     let got = vol(&picked.done.body);
     assert_eq!(got.to_bits(), vol(&auto.done.body).to_bits());
-    full_no_findings(&picked.done.body, 0, "auto picked under the rolling ball");
-    full_no_findings(&auto.done.body, 0, "blend-wide auto");
+    full_clean(&picked.done.body, "auto picked under the rolling ball");
+    full_clean(&auto.done.body, "blend-wide auto");
     assert_eq!(picked.done.body.faces().count(), 10);
     let straight = (1.0 - PI / 4.0) * (16.0 * 20.0 * 2.0 + 9.0 * 20.0);
     assert!(got < 8000.0 && got > 8000.0 - straight, "{got}");

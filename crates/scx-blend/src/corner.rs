@@ -6352,8 +6352,15 @@ pub(crate) fn faces_round(
         let fs: Vec<FaceId> = body.edge(e)?.fins().map(|f| f.face).collect();
         fs.try_into().ok()
     };
+    // a collapsed edge is a point of its one face, not a side between two
+    let curve = |e: &&EdgeId| {
+        !body
+            .edge(**e)
+            .is_some_and(|x| matches!(x.shape(), EdgeShape::Collapsed))
+    };
     let pairs = others
         .iter()
+        .filter(curve)
         .map(|&e| Some((e, faces(e)?)))
         .collect::<Option<Vec<_>>>()?;
     let [s0, s1] = supports;
@@ -6472,6 +6479,18 @@ pub(crate) fn end_chain(
     let (f, g) = (*round.first()?, *round.last()?);
     let beyond = |h: FaceId| !round.contains(&h) && !supports.contains(&h);
     let [a, b] = onto;
+    // a sharp edge's own patch at its cusp: both rails cross onto the round's patches beyond
+    // it, and the cut goes over the parts between, clear of the cusp's patch
+    if let [cusp] = round[..]
+        && beyond(a)
+        && beyond(b)
+        && let Some((m, [_, ma])) = one_between(body, cusp, a, supports)
+        && let Some((n, [_, nb])) = one_between(body, cusp, b, supports)
+        && m != n
+        && let Some(mn) = shared_edge(body, m, n)
+    {
+        return Some((vec![a, m, n, b], vec![ma, mn, nb]));
+    }
     let (mut faces, mut edges) = (
         Vec::with_capacity(round.len() + 2),
         Vec::with_capacity(round.len() + 1),
@@ -6491,6 +6510,53 @@ pub(crate) fn end_chain(
         return None;
     }
     (faces.len() > round.len()).then_some((faces, edges))
+}
+
+/// A sharp edge's own patch at its end `v`, where a corner's fill comes to a point (row
+/// `PF8521`): the one face with a collapsed edge at `v`, which is not one of `supports`.
+pub(crate) fn cusp_patch(body: &Brep, v: VertexId, supports: [FaceId; 2]) -> Option<FaceId> {
+    let mut at = body
+        .vertex(v)?
+        .edges()
+        .filter(|x| matches!(x.shape(), EdgeShape::Collapsed));
+    let (Some(x), None) = (at.next(), at.next()) else {
+        return None;
+    };
+    let mut on = x.fins().map(|f| f.face);
+    match (on.next(), on.next()) {
+        (Some(f), None) if !supports.contains(&f) => Some(f),
+        _ => None,
+    }
+}
+
+/// The face other than `supports` that stands between `a` and `b`, all three round one
+/// vertex, with the edge it shares with each (row `PF8521`): `None` where `a` and `b` share an
+/// edge.
+pub(crate) fn one_between(
+    body: &Brep,
+    a: FaceId,
+    b: FaceId,
+    supports: [FaceId; 2],
+) -> Option<(FaceId, [EdgeId; 2])> {
+    if shared_edge(body, a, b).is_some() {
+        return None;
+    }
+    let on = |x: &scx_brep::Edge<'_>, f: FaceId| x.fins().any(|fin| fin.face == f);
+    body.face(a)?
+        .loops()
+        .flat_map(scx_brep::Loop::uses)
+        .map(scx_brep::Use::edge)
+        .filter(|x| !matches!(x.shape(), EdgeShape::Collapsed))
+        .find_map(|x| {
+            let m = x
+                .fins()
+                .map(|f| f.face)
+                .find(|f| *f != a && *f != b && !supports.contains(f))?;
+            x.ends().into_iter().find_map(|w| {
+                let y = body.vertex(w)?.edges().find(|y| on(y, m) && on(y, b))?;
+                Some((m, [x.id(), y.id()]))
+            })
+        })
 }
 
 /// The one edge faces `f` and `g` share, `None` for none or more.

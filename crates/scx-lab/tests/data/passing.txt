@@ -545,6 +545,8 @@ scx variable_fillets chain_runs_on_smooth
 scx variable_fillets chain_runs_on_smooth_nurbs
 scx variable_fillets chain_runs_on_two
 scx variable_fillets chain_runs_on_two_nurbs
+scx variable_fillets corner2_set_back
+scx variable_fillets corner2_set_back_nurbs
 scx variable_fillets edge_four_t25_linear_nurbs
 scx variable_fillets edge_four_t25_smooth_nurbs
 scx variable_fillets edge_four_t50_linear_nurbs

@@ -327,6 +327,105 @@ fn a_row_of_two_near_points_beside_a_pole_is_a_pinch() {
     }
 }
 
+/// Row `PF8076`: a cubic span whose sides leave one point along one tangent, its first two
+/// rows points and its other two `a` and `1` wide across the same way: a cusp, `S` as wide at
+/// `t` as `3 t^2 (1 - t) a + t^3`, which is 0 at `t = 0` only. That is the side's pole. With `a`
+/// the other way round, `a = -1/3`, the width is `t^2 (2 t - 1)`, 0 at `t = 1/2` too: the span
+/// pinches there and the flag stays. Either way round and from either end.
+#[test]
+fn a_cusp_s_two_point_rows_are_its_side_s_pole_and_a_turned_over_span_s_are_not() {
+    let (cubic, one) = (|| clamped(3, &[]), || clamped(1, &[]));
+    for (a, healthy) in [(1.0 / 3.0, true), (0.01, true), (-1.0 / 3.0, false)] {
+        for high in [false, true] {
+            let at = |i: usize, j: usize| {
+                let i = if high { 3 - i } else { i };
+                let width = [0.0, 0.0, a, 1.0][i];
+                #[allow(clippy::cast_precision_loss)]
+                [i as f64, width * j as f64, 0.0]
+            };
+            let u = surface(cubic(), one(), at);
+            if a < 0.0 {
+                let mid = |v: f64| u.point([0.5, v], [Approach::Above; 2]).unwrap();
+                assert_eq!(mid(0.0), mid(1.0));
+            }
+            let v = surface(one(), cubic(), |j, i| at(i, j));
+            let index = if high { 2 } else { 1 };
+            for (s, axis) in [(u, ParamAxis::U), (v, ParamAxis::V)] {
+                let row = Flaw::DegenerateRow { axis, index };
+                let flaws = nurbs_health(&s).flaws;
+                assert_eq!(flaws.contains(&row), !healthy, "{a} {high}: {flaws:?}");
+                assert_eq!(flaws.is_empty(), healthy, "{a} {high}: {flaws:?}");
+            }
+        }
+    }
+}
+
+/// Row `PF8076` (t2 1278V): a cubic span, every weight 1.5, whose first row's two stored numerators
+/// differ by `2^-42` though both divide to `1024.0000000000002`, its second one point and the other
+/// two `2^-10` apart. The span's width times 1.5 is `2^-10 t^2 (3 - 2 t) - 2^-42 (1 - t)^3`, below 0 at
+/// `t = 0` and above it at 1: some iso line inside is a point, so the row keeps its flag. With the
+/// first row's numerators alike too the width is 0 at `t = 0` only, and the two rows are the pole.
+/// Along either parameter and from either end.
+#[test]
+fn numerators_that_divide_alike_and_differ_are_no_pole() {
+    let net = |rows: usize, cols: usize, f: &dyn Fn(usize, usize) -> [f64; 3]| {
+        let q = (0..rows).flat_map(|i| (0..cols).map(move |j| f(i, j)));
+        Net::new(rows, cols, q.collect()).unwrap()
+    };
+    let e = 1.0 / 1024.0;
+    let up = 1536.0 + 2.0 * f64::EPSILON * 1024.0;
+    let hair = up - f64::EPSILON * 1024.0;
+    assert!(up > hair && hair > 1536.0);
+    assert_eq!((up / 1.5).to_bits(), (hair / 1.5).to_bits());
+    for (first, healthy) in [([up, hair], false), ([up, up], true)] {
+        let rows = [
+            first,
+            [1536.0; 2],
+            [1536.0, 1536.0 + e],
+            [1536.0, 1536.0 + e],
+        ];
+        let width = |t: f64| {
+            let s = 1.0 - t;
+            let b = [s * s * s, 3.0 * s * s * t, 3.0 * s * t * t, t * t * t];
+            rows.iter()
+                .zip(b)
+                .map(|([p, q], b)| b * (q - p))
+                .sum::<f64>()
+        };
+        assert_eq!(width(1e-7) > 0.0, healthy);
+        assert!(width(1e-4) > 0.0);
+        for high in [false, true] {
+            for axis in [ParamAxis::U, ParamAxis::V] {
+                let at = |i: usize, j: usize| {
+                    #[allow(clippy::cast_precision_loss)]
+                    let x = 150.0 * i as f64;
+                    [x, rows[if high { 3 - i } else { i }][j], 0.0]
+                };
+                let (cubic, one) = (clamped(3, &[]), clamped(1, &[]));
+                let s = match axis {
+                    ParamAxis::U => NurbsSurface::from_homogeneous(
+                        cubic,
+                        one,
+                        net(4, 2, &at),
+                        Net::new(4, 2, vec![1.5; 8]).unwrap(),
+                    ),
+                    ParamAxis::V => NurbsSurface::from_homogeneous(
+                        one,
+                        cubic,
+                        net(2, 4, &|j, i| at(i, j)),
+                        Net::new(2, 4, vec![1.5; 8]).unwrap(),
+                    ),
+                }
+                .unwrap();
+                let index = if high { 2 } else { 1 };
+                let flaws = nurbs_health(&s).flaws;
+                let row = Flaw::DegenerateRow { axis, index };
+                assert_eq!(flaws.contains(&row), !healthy, "{axis:?} {high}: {flaws:?}");
+            }
+        }
+    }
+}
+
 #[test]
 fn point_and_curve_are_flagged() {
     let point = surface(clamped(1, &[]), clamped(1, &[]), |_, _| [3.0, 4.0, 5.0]);
@@ -1229,4 +1328,30 @@ fn a_closing_step_within_the_closure_is_no_step() {
         ];
         assert!(folds(&corner), "{gap:e}: a corner of 174 degrees");
     }
+}
+
+/// A cubic Bezier in u whose first two rows are points and whose last two are not (row `PF8521`,
+/// a round of a sharp edge that fades out): the side's pole where the two run the same way, for
+/// `S` then runs across by `3 u^2 (1 - u) d_2 + u^3 d_3`. Where they run against each other it
+/// does so by 0 at `u = 3 a / (3 a + 1)`, `d_2 = -a d_3`: a pinch, and the row keeps its flag.
+#[test]
+fn two_rows_beside_a_higher_order_pole_that_run_one_way_are_no_pinch() {
+    let of = |a: f64| {
+        nurbs_health(&surface(clamped(3, &[]), clamped(1, &[]), |i, j| {
+            #[allow(clippy::cast_precision_loss)]
+            let (x, y) = (i as f64, j as f64);
+            match i {
+                0 | 1 => [x, 0.0, 0.0],
+                2 => [x, a * y, 0.0],
+                _ => [x, y, 0.0],
+            }
+        }))
+    };
+    let sound = of(0.5);
+    assert!(sound.is_healthy(), "{sound:?}");
+    let row = Flaw::DegenerateRow {
+        axis: ParamAxis::U,
+        index: 1,
+    };
+    assert_eq!(of(-0.5).flaws, vec![row]);
 }

@@ -721,7 +721,8 @@ impl Planned {
 /// ([`runs_on`]), if any: a crease the ball would run on along. A smooth seam (its faces
 /// continue each other, [`crate::chain::smooth_seam`]) is none, whatever its direction at
 /// `vertex`: it has no crease to run along (row `PF5626`, a setback patch's joins to the
-/// walls leaving the cusp where the sharp edge set back ends).
+/// walls leaving the cusp where the sharp edge set back ends), nor is a collapsed edge (a
+/// patch's end at that cusp, row `PF8521`).
 fn unasked_run_on(
     body: &Brep,
     runs: &[Run],
@@ -735,7 +736,10 @@ fn unasked_run_on(
     };
     for e in v.edges() {
         let n = e.id();
-        if n == edge || runs.iter().any(|r| r.covers(n)) {
+        if matches!(e.shape(), EdgeShape::Collapsed)
+            || n == edge
+            || runs.iter().any(|r| r.covers(n))
+        {
             continue;
         }
         if runs_on(body, edge, n, vertex)? && !crate::chain::smooth_seam(body, n, budget, stop)? {
@@ -2138,7 +2142,9 @@ fn ends_on_end_faces(
 /// the end face on this rail's side (the first for rail 0, the last for rail 1), lies on
 /// another surface, and continues that end face smoothly across that edge, to the pin's
 /// tangency (its walk past tangent edges round the vertex, `make_nx1_corner_topology`), read
-/// at the edge's middle. Unlike [`past_end_faces`] (rows `BL16-cove`, `PF953`), it never
+/// at the edge's middle. Or it is the next face but one, a face between the two sharing an
+/// edge with each, all three round one vertex, and each edge read so (row `PF8521`: a sharp
+/// edge's own patch, the part of its neighbour face and the round's). Unlike [`past_end_faces`] (rows `BL16-cove`, `PF953`), it never
 /// takes the other rail's join for this rail's (a rail onto its own end face is not past it),
 /// and it reads the join with two end faces as with one (no topology-only answer).
 #[allow(clippy::too_many_arguments)]
@@ -2152,14 +2158,10 @@ fn own_beyond_continues(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<bool, PlanError> {
-    let Some(vertex) = body.vertex(v) else {
+    if body.vertex(v).is_none() {
         return Ok(false);
-    };
-    let others: Vec<EdgeId> = vertex
-        .edges()
-        .map(scx_brep::Edge::id)
-        .filter(|&x| x != e)
-        .collect();
+    }
+    let others = others_at(body, v, &[e])?;
     let Some((round, _)) = crate::corner::faces_round(body, &others, supports) else {
         return Ok(false);
     };
@@ -2174,27 +2176,37 @@ fn own_beyond_continues(
     let Some(&own) = own else {
         return Ok(false);
     };
-    let Some(x) = crate::corner::shared_edge(body, own, onto) else {
-        return Ok(false);
+    let joins = match crate::corner::shared_edge(body, own, onto) {
+        Some(x) => vec![x],
+        None => match crate::corner::one_between(body, own, onto, supports) {
+            Some((_, xs)) => xs.to_vec(),
+            None => return Ok(false),
+        },
     };
     // a face beyond on the end face's own surface is a split of it, not a face that cuts
     let surface = |f: FaceId| body.face(f).map(scx_brep::Face::surface);
     if surface(own) == surface(onto) {
         return Ok(false);
     }
-    let Some(EdgeShape::Curve { interval, .. }) = body.edge(x).map(scx_brep::Edge::shape) else {
-        return Ok(false);
-    };
-    match read(body, x, interval.mid(), budget, stop) {
-        Ok(r) => {
-            let ([n0, n1], [b0, b1]) = (r.n, r.into);
-            let sin = crate::corner::PIN_TANGENCY_SIN * n0.length() * n1.length();
-            Ok(n0.cross(n1).length() <= sin && b0.dot(b1) <= 0.0)
+    for x in joins {
+        let Some(EdgeShape::Curve { interval, .. }) = body.edge(x).map(scx_brep::Edge::shape)
+        else {
+            return Ok(false);
+        };
+        match read(body, x, interval.mid(), budget, stop) {
+            Ok(r) => {
+                let ([n0, n1], [b0, b1]) = (r.n, r.into);
+                let sin = crate::corner::PIN_TANGENCY_SIN * n0.length() * n1.length();
+                if n0.cross(n1).length() > sin || b0.dot(b1) > 0.0 {
+                    return Ok(false);
+                }
+            }
+            Err(TraceError::Exhausted(x)) => return Err(PlanError::Exhausted(x)),
+            Err(TraceError::Stopped) => return Err(PlanError::Stopped),
+            Err(_) => return Ok(false),
         }
-        Err(TraceError::Exhausted(x)) => Err(PlanError::Exhausted(x)),
-        Err(TraceError::Stopped) => Err(PlanError::Stopped),
-        Err(_) => Ok(false),
     }
+    Ok(true)
 }
 
 /// Whether edge `o`, run on into at `v`, runs on smoothly at its other end into an asked

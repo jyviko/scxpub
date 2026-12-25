@@ -8882,7 +8882,6 @@ impl Ctx<'_> {
         budget.charge(1)?;
         let given = (surface, re);
         let e = self.sole();
-        let faces = chain.faces();
         let general = GeomError::RibNeedsGeneral {
             edge: e,
             face: chain.head.0,
@@ -8891,6 +8890,9 @@ impl Ctx<'_> {
         let [r0, r1] = rails;
         let q = [r0.end_point(end), r1.end_point(end)];
         let mid = q[0] + (q[1] - q[0]) * 0.5;
+        let walked = self.past_cusp(surface, &re, rails, end, chain, budget)?;
+        let chain = walked.as_ref().unwrap_or(chain);
+        let faces = chain.faces();
         let along = chain
             .edges()
             .iter()
@@ -9091,6 +9093,81 @@ impl Ctx<'_> {
             });
         }
         Ok((out, chain.clone()))
+    }
+
+    /// The faces the round's cut crosses where both rails run past a sharp edge's own patch at
+    /// its cusp ([`crate::corner::end_chain`], row `PF8521`), and `None` at any other end. Which
+    /// they are depends on the radius: short of the middle of the corner's fill the cut goes
+    /// over the two parts beside the cusp's patch, past it over the third part too. So they are
+    /// read from the round itself, before any cut is made: from rail 0's face, each next face
+    /// is across the edge that meets the round between its rails, the one nearest where the cut
+    /// came in, until rail 1's face, which no further edge leaves.
+    fn past_cusp(
+        &self,
+        surface: &Surface,
+        re: &Extent2d,
+        rails: &[FaceRail; 2],
+        end: usize,
+        chain: &Chain,
+        budget: &mut Budget,
+    ) -> Result<Option<Chain>, GeomError> {
+        let supports = self.run.faces();
+        let (&[first, ..], &[.., last]) = (chain.faces(), chain.faces()) else {
+            return Ok(None);
+        };
+        let at_cusp = self.body.edge(self.sole()).is_some_and(|e| {
+            e.ends().into_iter().any(|v| {
+                crate::corner::cusp_patch(self.body, v, supports).is_some_and(|f| {
+                    crate::corner::one_between(self.body, f, first, supports).is_some()
+                })
+            })
+        });
+        if !at_cusp {
+            return Ok(None);
+        }
+        let [r0, r1] = rails;
+        let q = [r0.end_point(end), r1.end_point(end)];
+        let (mut faces, mut edges) = (vec![first], Vec::new());
+        let (mut face, mut from) = (first, q[0]);
+        loop {
+            budget.charge(1)?;
+            let refused = GeomError::Crossing {
+                edge: self.sole(),
+                other: chain.head.1,
+            };
+            let mut next: Option<(f64, Point3, EdgeId, FaceId)> = None;
+            for u in self.body.face(face).ok_or(refused)?.uses() {
+                let x = u.edge();
+                let Some(onto) = x.fins().map(|f| f.face).find(|&f| f != face) else {
+                    continue;
+                };
+                if edges.contains(&x.id()) || supports.contains(&onto) {
+                    continue;
+                }
+                let read = self.crossed(x.id(), q)?;
+                let Some((t, p)) = read.nearest(self, surface, re, from, budget)? else {
+                    continue;
+                };
+                if !read.interval.contains_value(t, 0.0) || !self.between(p, rails, budget)? {
+                    continue;
+                }
+                let d = (p - from).length();
+                if next.is_none_or(|n| d < n.0) {
+                    next = Some((d, p, x.id(), onto));
+                }
+            }
+            let Some((_, p, x, onto)) = next else { break };
+            edges.push(x);
+            faces.push(onto);
+            (face, from) = (onto, p);
+        }
+        if face != last {
+            return Err(GeomError::Crossing {
+                edge: self.sole(),
+                other: edges.last().copied().unwrap_or(chain.head.1),
+            });
+        }
+        Ok(Chain::of(&faces, &edges))
     }
 
     /// Where two end faces `faces` (in the supports' order) meeting along `x` are one wall

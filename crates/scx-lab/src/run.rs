@@ -40,8 +40,8 @@ mod smooth;
 use std::collections::{BTreeMap, BTreeSet};
 
 use scx_blend::{
-    BlendAsk, BlendOptions, Chamfer, EdgeLaw, EdgeOverflow, MixedChamfers, SetBack, Size, WallFoot,
-    blend_with,
+    BlendAsk, BlendOptions, Chamfer, CornerChoice, EdgeLaw, EdgeOverflow, MixedChamfers, SetBack,
+    Size, WallFoot, blend_with,
 };
 use scx_boolean::{BooleanOp, boolean_marked};
 use scx_brep::op::{Cx, Done, NoTrace, Scratch, Settings, Warning, WarningKind};
@@ -940,6 +940,7 @@ fn build(case: &Case, i: usize, built: &Built, cx: &mut Cx<'_>) -> Result<Made, 
             extension,
             law,
             setback,
+            turns_set_back,
         }) => {
             let m = get(*body)?;
             let edges = blend_edges(case, i, m, from)?;
@@ -960,6 +961,11 @@ fn build(case: &Case, i: usize, built: &Built, cx: &mut Cx<'_>) -> Result<Made, 
                     Some(crate::case::Extension::Follow) => scx_blend::SurfaceExtension::Follow,
                 },
                 setbacks: setback.map_or_else(Vec::new, |d| set_back(&m.body, &edges, d)),
+                corner: if *turns_set_back {
+                    CornerChoice::Setback
+                } else {
+                    CornerChoice::default()
+                },
                 // as a new design asks it, and as solidcore builds it (row PF7424)
                 mixed_chamfers: MixedChamfers::Flat,
                 ..BlendOptions::default()
