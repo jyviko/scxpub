@@ -9,7 +9,10 @@ use std::f64::consts::{PI, TAU};
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, PlainCx, Scratch, Settings};
 use scx_brep::{Brep, Document};
-use scx_make::{Path, PathFrame, Piece, Shape, sphere, sweep};
+use scx_make::{
+    LawFault, Made, MakeError, Path, PathFrame, Piece, Refusal, Shape, SweepFaces, Wall, sphere,
+    sweep,
+};
 use scx_mass::{MassSpec, RelAccuracy, mass};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Proofs;
@@ -34,24 +37,36 @@ fn volume(b: &Brep) -> f64 {
     .volume
 }
 
-/// The circle about `at` leaning `deg` from square to x, swept along x from 0 to 20.
-fn tube(deg: f64, at: Point3) -> Brep {
+/// The circle of radius 1 in `plane`, swept along the lines through `points`.
+fn swept(plane: &Frame, points: &[Point3]) -> Result<Made<SweepFaces>, MakeError> {
     let doc = Document::default();
-    let (s, c) = fmath::sin_cos(deg.to_radians());
     let circle = Segment::circle(Point2::new(0.0, 0.0), 1.0, Sense::Forward);
-    let line = Piece::Line {
-        from: Point3::ORIGIN,
-        to: Point3::new(20.0, 0.0, 0.0),
-    };
+    let lines: Vec<Piece> = points
+        .windows(2)
+        .map(|w| Piece::Line {
+            from: w[0],
+            to: w[1],
+        })
+        .collect();
     sweep(
         &Region::new(vec![circle], Vec::new(), doc.resolution()).unwrap(),
-        &Frame::new(at, Vec3::new(c, s, 0.0), Vec3::Z).unwrap(),
-        &Path::new(&[line], doc.resolution()).unwrap(),
+        plane,
+        &Path::new(&lines, doc.resolution()).unwrap(),
         &PathFrame::Shaped(Shape::PLAIN),
         &mut PlainCx::new().cx(&doc),
     )
-    .unwrap()
-    .body
+}
+
+/// The plane at `at` leaning `deg` from square to x.
+fn leaning(deg: f64, at: Point3) -> Frame {
+    let (s, c) = fmath::sin_cos(deg.to_radians());
+    Frame::new(at, Vec3::new(c, s, 0.0), Vec3::Z).unwrap()
+}
+
+/// The circle about `at` leaning `deg` from square to x, swept along x from 0 to 20.
+fn tube(deg: f64, at: Point3) -> Brep {
+    let line = [Point3::ORIGIN, Point3::new(20.0, 0.0, 0.0)];
+    swept(&leaning(deg, at), &line).unwrap().body
 }
 
 /// The tube's volume and the ball's less what they share. With `p` a unit vector of the
@@ -131,4 +146,54 @@ fn a_leaning_swept_tube_joins_the_ball_at_its_end_sampled() {
 #[test]
 fn a_leaning_swept_tube_joins_the_ball_at_its_end_proved() {
     joins(Proofs::Prove);
+}
+
+/// The law a sweep was refused by.
+fn fault(made: Result<Made<SweepFaces>, MakeError>) -> LawFault {
+    match made.map(|m| volume(&m.body)) {
+        Err(MakeError::Refused(Refusal::Law(fault))) => fault,
+        other => panic!("{other:?}"),
+    }
+}
+
+/// A line lying in the plane of a disc far beside it sweeps nothing. Moved to the disc's centre
+/// its ends round to `1.1000000000000227` by `1.1`, which seems to leave the plane: the line as
+/// given decides, whichever way it runs.
+#[test]
+fn a_line_in_a_far_discs_plane_is_refused_as_given() {
+    let at = Point3::new(-1024.0, 0.0, 0.0);
+    let plane = Frame::new(at, Vec3::new(1.0, -1.0, 0.0), Vec3::Z).unwrap();
+    for end in [1.1, -1.1] {
+        let made = swept(&plane, &[Point3::ORIGIN, Point3::new(end, end, 0.0)]);
+        assert_eq!(fault(made), LawFault::InPathPlane, "{end}");
+    }
+}
+
+/// Two lines that join into one within the resolution, the first in the disc's plane: the
+/// joined line leaves the plane and the first does not, so the first decides.
+#[test]
+fn a_run_whose_first_line_lies_in_the_discs_plane_is_refused() {
+    let plane = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
+    let run = [
+        Point3::ORIGIN,
+        Point3::new(500.0, 0.0, 0.0),
+        Point3::new(1000.0, 0.0, 4e-6),
+    ];
+    let stop = scx_make::Stop::At(0.0);
+    assert_eq!(fault(swept(&plane, &run)), LawFault::Crossing { stop });
+}
+
+/// A line given in two halves: one wall, named once for each half.
+#[test]
+fn a_leaning_circle_along_a_split_line_names_its_wall_for_each_piece() {
+    let halves = [0.0, 10.0, 20.0].map(|x| Point3::new(x, 0.0, 0.0));
+    let made = swept(&leaning(30.0, Point3::ORIGIN), &halves).unwrap();
+    let want = 20.0 * PI * fmath::cos(30.0_f64.to_radians());
+    let got = volume(&made.body);
+    assert!((got - want).abs() < 1e-6 * want, "{got}, not {want}");
+    assert_eq!(made.body.faces().len(), 3);
+    let walls = &made.faces.walls;
+    assert_eq!(walls.len(), 2, "{walls:?}");
+    assert_eq!(walls[0], walls[1]);
+    assert!(matches!(walls[0][0][0], Wall::Face(_)), "{walls:?}");
 }

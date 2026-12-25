@@ -2605,15 +2605,21 @@ fn from_start(
     // parallel along one straight line from its start is on the plain walls, the pin's
     // linear sweep (PF4240).
     let oblique = plain && smooth && !on_start && !linear_translate;
-    // Along one straight line it is only moved: the pin's linear sweep of the profile's own form
+    // Along one line piece it is only moved: the pin's linear sweep of the profile's own form
     // (`walls_along`, a line piece), so each wall is the exact oblique prism on the plain walls
     // (PF8675). The procedural walls' net is a fit within the resolution: a tube's rim there
-    // is up to 3e-6 off the ball about its end, on which it lies, and their section is refused. Where it starts beside the path the line is moved with it: every point goes the
-    // same way.
+    // is up to 3e-6 off the ball about its end, on which it lies, and their section is refused.
+    // Where it starts beside the path the line is moved with it: every point goes the same way.
+    // The moved line's ends are rounded, which can lift a line lying in the profile's plane off
+    // it, so the line as given is asked first whether it crosses that plane. A run of lines
+    // that joins into one stays on the procedural walls: each of its lines has to cross, and
+    // the joined line does not show whether they do.
+    let mut pieces = path.joints().map(|(piece, _, _)| *piece);
     if oblique
         && profile.pinches().is_empty()
-        && let Some([from, to]) = walls::straight(path, *doc)
+        && let (Some(given @ Piece::Line { from, to }), None) = (pieces.next(), pieces.next())
     {
+        along::one_way(&given, plane.z().as_vec(), (&[], &[]), 0.0, 0.0)?;
         let from_here = Piece::Line {
             from: plane.origin(),
             to: plane.origin() + (to - from),
@@ -2660,7 +2666,7 @@ fn from_start(
     if let PathFrame::Shaped(shape) = frame
         && smooth_open(path, doc.resolution())
     {
-        return along::build(
+        let mut made = along::build(
             walls::Profile::Region(profile),
             joins,
             plane,
@@ -2668,7 +2674,15 @@ fn from_start(
             shape,
             (&at, &placed),
             *doc,
-        );
+        )?;
+        // a run of lines on one line names its one wall for each of them, as the plain walls do
+        if plain
+            && walls::straight(path, *doc).is_some()
+            && let [one] = &made.faces.walls[..]
+        {
+            made.faces.walls = vec![one.clone(); path.joints().count()];
+        }
+        return Ok(made);
     }
     // A region translated round corners: run by run on the procedural walls, each run
     // sharing its start with the run before's end (`along::build_runs`; PF1961 pinched,

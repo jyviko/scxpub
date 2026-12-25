@@ -161572,6 +161572,10 @@ as written, or at the net's own knots, for one span's. One test each, run on the
     3e-6 off here, so the rim that lies on the ball stood off it. Along one straight line it now takes the plain walls, the exact oblique
     prism, as the pin's linear sweep of the profile's own form does (`walls_along`, a line piece) and as a profile kept parallel already did
     (`PF4240`, `PF4644`). A path with an arc, a law or a pinch is as before.
+  - Only a path of one line piece takes it. The line as given is asked whether it crosses the profile's plane, before it is moved to the
+    profile: moved to a disc 1024 off, a line lying in the disc's plane rounds to one that seems to leave it. Lines that join into one stay
+    on the procedural walls, where each has to cross; their one wall is now named for each of them. A leaning tube along such a run is still
+    refused at a ball on its end, by name, in seconds.
 - Now: 0.3 to 10 degrees, both orders and both modes at 0.5 and up, three faces, the closed-form volume to 1e-13. The test asks 1e-9 at 0.5,
   1, 2 and 5.
 - Open: 0.003 to 0.2 degrees are refused in under a second (`PF8719`: the pcurve writer; at 0.003 the imprint's walk). At 0.001 the body is
