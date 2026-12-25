@@ -182,12 +182,15 @@ pub struct Mass {
     /// Where [`Mass::removed_owed`] names a debt it is the sum of the figures there are, no
     /// bound on the volume.
     pub removed: f64,
-    /// [`Owed::LensBound`] where an operation left out a lens no proved bound reads, or an edit
-    /// moved a part of what stands at one that has a bound (PF6251, PF6834);
-    /// [`Owed::FilmReadApart`] where it may have left out a film between two NURBS faces read in
-    /// contact at points only (PF8353). The first the body notes: it is no part of [`Mass::removed`], so `volume` has no proved distance from the
-    /// exact body's. The body keeps the note through edits and when saved and reloaded
-    /// (`Brep::noted`).
+    /// Why [`Mass::removed`] is no bound, so that `volume` has no proved distance from the exact
+    /// body's; `None` where it is one. First a volume that is no part of it, the first the body
+    /// notes (`Brep::noted`): [`Owed::LensBound`] where an operation left out a lens no proved
+    /// bound reads, or an edit moved a part of what stands at one that has a bound (PF6251,
+    /// PF6834); [`Owed::FilmReadApart`] where it may have left out a film between two NURBS faces
+    /// read in contact at points only (PF8353). With neither, the debt of the first record whose
+    /// figure is an estimate (`Removed::owed`, PF7597): [`Owed::FilmLocal`],
+    /// [`Owed::RimStripWidth`], [`Owed::LegacyRemoved`]. The body keeps all of them through edits
+    /// and when saved and reloaded.
     pub removed_owed: Option<Owed>,
     /// As [`Estimate::owed`]: [`Owed::ScxRetry`] where a face was integrated by scx's own
     /// retry (PF1222).

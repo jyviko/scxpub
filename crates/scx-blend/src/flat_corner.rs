@@ -414,6 +414,7 @@ fn flat_at(
         // exact: the sliver between the flat and the corner is inside what the blend
         // takes, so the volume stands nowhere off the exact one
         bound: 0.0,
+        owed: None,
     };
     let (edges, sides, size, section, smaller) = match blend {
         Corner::Round { r1, r2 } if r2 > r1 + tol => (

@@ -292,7 +292,10 @@ impl Imprint {
             self.draft.note_removed(Removed {
                 how: Removal::Collapsed,
                 area,
-                bound: area * zone,
+                // It lies in the ball round the vertex, which holds more than its disc the
+                // resolution thick from a gap of 3/4 of that on (PF7598).
+                bound: area * zone.max(4.0 / 3.0 * gap),
+                owed: None,
             });
         }
         // PF4177: each corner sliver folded out of a face's loop, named on the faces with an
@@ -325,6 +328,7 @@ impl Imprint {
                 how: Removal::Collapsed,
                 area,
                 bound: area * width,
+                owed: None,
             });
         }
     }

@@ -3723,6 +3723,7 @@ fn fins_noted(
             how: Removal::Opened,
             area,
             bound: area * resolution,
+            owed: None,
         });
         warnings.push(Warning {
             entity: Entity::Face(f.face),
@@ -17489,6 +17490,7 @@ fn once_routed(
             how: Removal::Collapsed,
             area,
             bound: area * zone,
+            owed: None,
         });
     }
     // each valley's lune clipped no wider than the resolution where two pieces share one foot
@@ -17498,6 +17500,7 @@ fn once_routed(
             how: Removal::Collapsed,
             area,
             bound: area * zone,
+            owed: None,
         });
     }
     // the floor spans of the made faces' nets that no rail states (row PF8087)

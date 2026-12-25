@@ -895,6 +895,7 @@ fn an_exact_line_read_again_keeps_the_necks_recorded_beside_it() {
             how: Removal::Collapsed,
             area,
             bound: area * 1e-5,
+            owed: None,
         };
         for along in [None, Some(line[0])] {
             let held = noted(&pair, small, along, doc);

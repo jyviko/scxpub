@@ -1258,6 +1258,7 @@ fn webs_gone<K>(
                     how,
                     area,
                     bound: (Ivl::from(area) * Ivl::from(left)).hi,
+                    owed: None,
                 },
             ))
         })

@@ -161400,3 +161400,51 @@ as written, or at the net's own knots, for one span's. One test each, run on the
   3.6e-7 of 20 and 2.0e-6 of 1001 mm2). `sphere_box` `chamfer_junction_nurbs`, a known failure 1.6 mm3 short, moved by 3.3e-6.
 - A body saved before keeps its missing records until it is rebuilt.
 - sampled: `StripArea` (41), an estimate on the measure, and `FitPastProof` (95), no sampled method: a maker's proof a measure contradicts. retries: none. No pin function was ported.
+
+## PF7597 and PF7598, second part, as built (2026-12-24)
+
+- A film whose first face is a cone, a torus or a net was bounded by its shared area alone, whatever the walls beside it did. On a cone or a torus
+  (`footprint/sheet.rs`) the lines are now the surface's own normals: a wall's part in the film is found by cutting its uv box, over all of the wall
+  the film can reach, and the surface's bend counts as `((1 + x) / (1 - x))^2`, `x` the bend times twice the thickness. What is beside a cone's apex is
+  counted whole. The film is always read on the face its shared area is of: moved to the other it grows by the angle between the two (review 1261S).
+- How far the two faces part past the shared area is asked wherever something beside the film shows it: two planes by their tilt, two cylinders, balls,
+  cones or rings in closed form (`footprint::parting`). For a pair of any other kinds, and one that parts by more than twice the thickness, that is not
+  known, and what is stated is the shared area and the walls' shadows at the pair's own thickness: an estimate (review 1263D, option B). It is short where
+  the two part farther over a wall's shadow than over what they share.
+- An estimate says so at the record: `Removed::owed` is `Owed::FilmLocal` (49), and `Removed::bound` is an upper bound only where that is `None`; `area` is one too, but
+  under `RimStripWidth` and `LegacyRemoved`. The body
+  notes the debt too. Edits, transforms and joins carry both. `Mass::removed_owed` names `LensBound` or `FilmReadApart` (PF8353)
+  where the body notes one (a figure is missing), else the first record's debt. A strip's record names `Owed::RimStripWidth` the same way: its area is sampled, so its amount never was a bound.
+- Readers of `Removed::bound`: `scx-mass` (`removed_bound`, with the debt beside it); `rejoin.rs` and `filled.rs`, which read a neck's width off its
+  record, and leave a record with a debt whole; `Draft::transform`, which scales it; `scx-record`. None certifies a tolerance by an estimate.
+- Record format 35 stores the debt after a feature's figures. A file up to version 34 does not say: its features read with their figures kept and
+  `Owed::LegacyRemoved` (102) on the record, area included, but for `Removal::Rounded`, which is exact (review 1266Z). The record alone has it, so opening an
+  old design brings no new warning; its mass says the removed volume is no bound. Version 34 is PF1992's.
+- An area is read on the face it was measured on (`Shared::on_b`, `footprint::lump_volume`'s two areas): a mouth's on its flat side, a lost pair's, a strip
+  copy's and a wafer's on the smaller or the lid's, a parted copy's on the piece whose reach goes. The operands are turned about for one of `b`'s.
+- Where no sum is read (first face a net, a face that bends too sharply for the film, two planes square to each other) the film is read on its other face,
+  else the shared area times the thickness is stated; either is an estimate, `FilmLocal`. There is no global bound any more: it asked that each place left
+  out be near some face, which nothing shows there, and said some hundred times the film.
+- The box of a closed net may lack a part at its cut (PF7782): areas are read over `Face::uv_cover`, and a film with such a net among the operands is an
+  estimate (`footprint::cut_short`).
+- A film was taken as no thicker than the resolution wherever two planes' heights over the shared polygons were not read. Two faces are one place at the
+  reach of their records, their edges' and corners' too: a post 8e-5 over a plate, its corners recorded to 1e-4, was united and stated 1.0e-3 mm3 for the
+  8.0e-3 closed (found by film-plug-1). `footprint::reach` takes all of a face's rim records in, for films, mouths and strips.
+- The shared area on a cone, a ball, a torus or a net is summed by cells: one enclosure over a turn said about seven times a cone's and 25 times a ring's.
+- PF7598: a mouth and a wafer are bounded by `footprint::lump_volume`, walls that lean included; the wafer's pair is its lid's face and the net, not
+  the pair its arc is traced on. A mouth is as thick as `footprint::reach`.
+- A widened vertex states its disc times the resolution or 4/3 of the gap, whichever is more: the ball round it, which holds more than the disc from a
+  gap of 3/4 of the resolution on.
+- A traced strip states its area times that reach. What a wall that leans over it adds is not in it: a named debt with the area, which is sampled
+  (`Owed::RimStripWidth`).
+- PF8353 beside it: the pairs of nets that owe `FilmReadApart` are those with no removal recorded over all they share (`build.rs`, `said`). A lost pair's
+  record still says its pair where its amount is an estimate: the record itself names that debt.
+- Loose, and kept (review 1269U): two planes at a slope of 0.1 beside leaning walls take one height over all the shadows, the room's diagonal times the
+  tangent and the depth at the start, so a wedge of 2e-7 mm3 has the bound 58 mm3. It is a true upper bound, not the amount removed. Two degrees, where the
+  room is taken at once, is where the sum for growing the box stops converging fast; it has no bearing on whether the bound holds. PF8480 clips the shadows and bounds the height locally.
+- Read and left: welds, lenses, lumps, wedges and slivers (the first four are proved where they are made; a sliver's is of whole faces).
+- Tests: `footprint/sheet/tests.rs`; `removed_features.rs` `a_film_on_a_cone_*`, `a_film_on_a_torus_*`, `a_film_between_a_net_and_a_torus_*`,
+  `a_mouth_between_leaning_ends_*` (both orders, and the two debts on one body saved and reloaded), `a_gap_closed_at_a_corners_own_record_*`;
+  `a_mouth_under_a_pockets_floor_*`, `a_strip_saved_before_debts_were_*`; `strip_cubes` `a_wedge_lost_beside_a_wider_box_*`; `scx-record`
+  `a_removed_feature_keeps_the_debt_*`, `a_record_before_version_35_*`, `a_body_version_34_wrote_*`; `src/tests/films.rs` `a_dent_and_a_leaning_mouth_*`; `footprint/tests.rs` `a_film_under_a_tilted_net_*`, `round_pairs_part_*`.
+- sampled: `Owed::FilmLocal`, pending (owed: how far two faces part over the walls' shadows); `Owed::LegacyRemoved`, pending; the strip's, as before. retries: none. splits: none.

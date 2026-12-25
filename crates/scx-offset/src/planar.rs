@@ -256,6 +256,7 @@ fn one_join(joins: &[Join]) -> Option<Join> {
             how: first.removed.how,
             area: joins.iter().map(|j| j.removed.area).sum::<f64>() * up,
             bound: joins.iter().map(|j| j.removed.bound).sum::<f64>() * up,
+            owed: None,
         },
     })
 }
@@ -712,6 +713,7 @@ impl Soup {
                 how: Removal::Collapsed,
                 area,
                 bound: self.swept(&held, far + told),
+                owed: None,
             },
         })
     }
@@ -839,6 +841,7 @@ impl Soup {
                 how: Removal::Collapsed,
                 area,
                 bound: area * (g.gap + told) * (1.0 + gamma(1)),
+                owed: None,
             },
         })
     }
@@ -866,6 +869,7 @@ impl Soup {
                 how: Removal::Collapsed,
                 area,
                 bound: self.swept(&holding, moved.by + told),
+                owed: None,
             },
         })
     }
