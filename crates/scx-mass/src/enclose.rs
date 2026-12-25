@@ -3625,10 +3625,55 @@ pub fn solid_sign(
         scratch,
         budget,
         stop,
-        |budget| thick_sign_of(&faces, shell, zone, budget, stop),
+        |budget| thick_sign_of(&faces, shell, (zone, Thin::Refused), budget, stop),
     )
     .map(|s| s.sign)
 }
+
+/// As [`volume_sign`], sought only as far as a solid at least `zone` across needs it: where
+/// [`solid_sign`] refuses a shell as bounding no volume, its sign is left undecided, for that
+/// refusal rests on an estimate of the shell's area. A face with no box, or whose area is not
+/// integrated, has no such test: its shell's enclosure runs on as [`volume_sign`]'s.
+///
+/// # Errors
+///
+/// As [`volume_sign`].
+pub fn resolved_sign(
+    body: &Brep,
+    shell: ShellId,
+    zone: f64,
+    scratch: &mut Scratch,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Sign, MassError> {
+    let faces = shell_weights(body, shell)?;
+    if faces.is_empty() {
+        return Ok(Sign::Zero);
+    }
+    sign_memo::sign(
+        &faces,
+        shell,
+        Nets::Refused,
+        false,
+        scratch,
+        budget,
+        stop,
+        |budget| thick_sign_of(&faces, shell, (zone, Thin::Undecided), budget, stop),
+    )
+    .map(|s| s.sign)
+}
+
+/// What [`thick_sign_of`] says of a shell thinner than its zone.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Thin {
+    /// It bounds no volume ([`solid_sign`]); a test that cannot be made is an error.
+    Refused,
+    /// Its sign is undecided ([`resolved_sign`]); a test that cannot be made is left out.
+    Undecided,
+}
+
+/// A bound no enclosure lies within: the thin test left out.
+const NO_THIN_TEST: f64 = -1.0;
 
 /// The relative accuracy of [`thick_sign_of`]'s area: only its scale is read.
 const THIN_AREA_ACCURACY: f64 = 1e-3;
@@ -3645,7 +3690,7 @@ const THIN_RATIO: f64 = 6.0;
 fn thick_sign_of(
     faces: &[(Face<'_>, f64)],
     shell: ShellId,
-    zone: f64,
+    (zone, on_thin): (f64, Thin),
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<SignedVolume, MassError> {
@@ -3664,10 +3709,15 @@ fn thick_sign_of(
         signless(inner, corners, pad) && at_least(least + corners) > t
     };
     let mut gate = 0.0_f64;
+    let mut boxed = true;
     for &(f, _) in faces {
-        let b = f
-            .bounding_box()
-            .ok_or_else(|| no_box(Entity::from(f.id())))?;
+        let Some(b) = f.bounding_box() else {
+            if on_thin == Thin::Undecided {
+                boxed = false;
+                break;
+            }
+            return Err(no_box(Entity::from(f.id())));
+        };
         let (x, y, z) = (
             b.x_max() - b.x_min(),
             b.y_max() - b.y_min(),
@@ -3675,8 +3725,17 @@ fn thick_sign_of(
         );
         gate = round_up(gate + 2.0 * (x * y + y * z + z * x));
     }
-    let gate = round_up(round_up(zone * gate) / THIN_RATIO);
-    let no_volume = || MassError::Unsupported(MassUnsupported::NoVolume { shell });
+    let gate = if boxed {
+        round_up(round_up(zone * gate) / THIN_RATIO)
+    } else {
+        NO_THIN_TEST
+    };
+    let no_volume = || {
+        MassError::Unsupported(match on_thin {
+            Thin::Refused => MassUnsupported::NoVolume { shell },
+            Thin::Undecided => MassUnsupported::SignUndecided { shell },
+        })
+    };
     let (v, thin, recharted) = {
         let mut e = engine(
             faces,
@@ -3697,12 +3756,16 @@ fn thick_sign_of(
             }
             // Near zero: the shell's area, less its error, sets the test. The error is an
             // estimate, not a bound: the refusal owes `Owed::NoVolumeArea` (its caller records it).
-            let mut area = 0.0_f64;
-            for &(f, w) in faces {
+            let area = faces.iter().try_fold(0.0_f64, |area, &(f, w)| {
                 let r = face_mass::integrate(f, Integral::Area, THIN_AREA_ACCURACY, &mut e.meter)?;
-                area += w.abs() * (r.value[0] - r.error[0]).max(0.0);
-            }
-            thin = Some(round_down(round_down(zone * area) / THIN_RATIO).max(0.0));
+                Ok(area + w.abs() * (r.value[0] - r.error[0]).max(0.0))
+            });
+            thin = Some(match area {
+                Ok(area) => round_down(round_down(zone * area) / THIN_RATIO).max(0.0),
+                Err(e @ (MassError::Exhausted { .. } | MassError::Cancelled)) => return Err(e),
+                Err(_) if on_thin == Thin::Undecided => NO_THIN_TEST,
+                Err(e) => return Err(e),
+            });
         };
         (v, thin, e.set.recharted)
     };

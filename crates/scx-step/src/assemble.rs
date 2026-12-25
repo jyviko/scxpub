@@ -56,7 +56,7 @@ use scx_brep::{
     ShellRecord, Tracked, UseProof, VertexId, VertexRecord, Written, pcurve,
 };
 use scx_curve::{Curve, Curve2, Line, Line2};
-use scx_mass::{MassError, MassUnsupported, Sign, solid_sign, volume_sign};
+use scx_mass::{Sign, resolved_sign};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{
     Basis, BoundSite, Cert, Claim, DecisionSite, EdgeEnd, Method, Owed, Proofs, Reads, Recorded,
@@ -164,35 +164,6 @@ mod touching;
 mod walls;
 
 type Result<T> = core::result::Result<T, BuildError>;
-
-/// The certified sign of the volume `shell` bounds, sought only as far as a solid of the
-/// body's resolution needs it ([`solid_sign`]). A damaged file can lay a shell's faces on one
-/// another: they bound nothing, and the enclosure would close in on zero to its cell cap.
-/// That `shell` bounds no volume rests on an estimate of its area, so the refusal claims
-/// no more than the enclosure shows, a sign left undecided.
-fn certified_sign(
-    body: &Brep,
-    shell: ShellId,
-    budget: &mut Budget,
-    stop: &Stop,
-) -> core::result::Result<Sign, MassError> {
-    let zone = body.resolution().zone().mm();
-    match solid_sign(body, shell, zone, &mut Scratch::new(), budget, stop) {
-        Err(MassError::Unsupported(MassUnsupported::NoVolume { shell })) => {
-            Err(MassError::Unsupported(MassUnsupported::SignUndecided {
-                shell,
-            }))
-        }
-        sign @ (Ok(_)
-        | Err(
-            MassError::Exhausted { .. }
-            | MassError::Cancelled
-            | MassError::Unsupported(MassUnsupported::SignUndecided { .. }),
-        )) => sign,
-        // The test for no volume reads each face's box and area, which the sign does not need.
-        Err(_) => volume_sign(body, shell, &mut Scratch::new(), budget, stop),
-    }
-}
 
 /// Whether a face on `surface` has an inner loop written the way its outer one runs turned
 /// round (the pin's `face_pcurves` `can_turn`: a plane, a cylinder, a cone, a spline, and a
@@ -2906,6 +2877,7 @@ impl<'a> Assembler<'a> {
             .finish_unoriented(self.doc)
             .map_err(|u| BuildError::Unfinished(u.cause))?;
         let mut turn = Vec::new();
+        let zone = body.resolution().zone().mm();
         for (k, pair) in shells.iter().enumerate() {
             let Some(shell) = pair.signed else { continue };
             let entity = self.shell_entity(k);
@@ -2926,7 +2898,11 @@ impl<'a> Assembler<'a> {
                     DecisionSite::SolidFacesOut,
                     &mut *budget,
                     |_, _| Ok(read && !mode.proves()),
-                    |cx, budget| certified_sign(&body, shell, budget, cx.stop),
+                    |cx, budget| {
+                        // A damaged file can lay a shell's faces on one another: they bound
+                        // nothing, and the enclosure would close in on zero to its cell cap.
+                        resolved_sign(&body, shell, zone, &mut Scratch::new(), budget, cx.stop)
+                    },
                     |cx, lic, budget| sampled::faces_out(lic, &body, shell, budget, cx.stop),
                 )
                 .map(|d| cx.settle(d, at));
