@@ -538,10 +538,12 @@ fn an_area_error_with_no_bound_says_so() {
 }
 
 /// The estimate beside a face's moment is worth what [`face_area`]'s is: a sampled gap, a cone's
-/// wall about its apex and the edges' standing off are in both.
+/// wall about its apex and the edges' standing off are in both. The sampled records are the gaps
+/// themselves, with none of the fixture's room (a thousandth), and the accuracy is one they matter to:
+/// a short search proves any other (row PF8739).
 #[test]
 fn a_faces_moment_says_what_its_area_rests_on() {
-    let acc = RelAccuracy::new(1e-2).unwrap();
+    let acc = RelAccuracy::new(1e-6).unwrap();
     let (mut owed, mut unproved) = (0, 0);
     for kind in [Kind::Cone, Kind::Cylinder] {
         let mut d = loose(kind, 0, 1, 1e-5).unwrap();
@@ -552,7 +554,11 @@ fn a_faces_moment_says_what_its_area_rests_on() {
                 let basis = Basis::Sampled {
                     owed: Owed::CurveOnSurface,
                 };
-                u.bound = made.map(|r| Arc::new(Recorded { acc: r.acc, basis }));
+                u.bound = made.map(|r| {
+                    let gap = Length::from_mm(r.acc.length().mm() / 1.001);
+                    let acc = Accuracy::new(gap).unwrap();
+                    Arc::new(Recorded { acc, basis })
+                });
             }
         }
         for f in finish(d).faces() {

@@ -23,11 +23,14 @@ use scx_num::frame::Frame;
 use scx_num::units::{Accuracy, Length};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
+use scx_nurbs::KnotVector;
+use scx_nurbs_surface::{Net, NurbsSurface};
 use scx_p21::Exchange;
 use scx_planar::{Region, Segment};
 use scx_step::validation::{self, Found, Measured, PartBodies, PartItem, Report};
 use scx_step::write::{Part, WriteOptions, write};
 use scx_step::{ClosedModels, Import, ReadOptions, SolidOrSheet, import};
+use scx_surface::Surface;
 use scx_testkit::bodies::{Kind, loose};
 
 pub fn run<R>(f: impl FnOnce(&mut Cx<'_>) -> R) -> R {
@@ -115,7 +118,21 @@ fn basis(sampled: bool) -> Basis {
     })
 }
 
+/// The plane `on` as a net of the same parameters, 128 mm across. A gap that is only sampled stays so on
+/// it: the measure searches for a proof of one on analytic surfaces alone (row PF8739).
+fn as_net(on: &Surface) -> Surface {
+    assert!(matches!(on, Surface::Plane(_)));
+    let ends = [-64.0, 64.0];
+    let knots = || KnotVector::new(1, vec![-64.0, -64.0, 64.0, 64.0]).unwrap();
+    let points = ends.map(|u| ends.map(|v| on.point(Point2::new(u, v)).to_array()));
+    let net = Net::new(2, 2, points.concat()).unwrap();
+    Surface::Nurbs(Arc::new(
+        NurbsSurface::new(knots(), knots(), net, None).unwrap(),
+    ))
+}
+
 /// `body` with a gap of 1e-5 mm recorded for the trims of each face that has material on both sides.
+/// Where they are only `sampled` its flat faces are nets ([`as_net`]).
 pub fn gaps_inside(body: Brep, sampled: bool) -> Brep {
     let inside = |f: &scx_brep::Face<'_>| {
         let sides = scx_brep::FaceSide::BOTH;
@@ -126,7 +143,11 @@ pub fn gaps_inside(body: Brep, sampled: bool) -> Brep {
     let acc = Accuracy::new(Length::from_mm(1e-5)).unwrap();
     let mut d = body.into_draft();
     for f in faces {
-        for u in (d.face_mut(f).unwrap().loops.iter_mut()).flat_map(|l| &mut l.uses) {
+        let face = d.face_mut(f).unwrap();
+        if sampled && matches!(face.surface, Surface::Plane(_)) {
+            face.surface = as_net(&face.surface);
+        }
+        for u in (face.loops.iter_mut()).flat_map(|l| &mut l.uses) {
             let basis = basis(sampled);
             if matches!(u.geom, UseGeom::Pcurve { .. }) {
                 u.bound = Some(Arc::new(Recorded { acc, basis }));
@@ -160,14 +181,18 @@ pub fn round_in_a_cube(cone: bool) -> Brep {
 }
 
 /// A body of `kind` whose faces' trims stand 1e-5 off their edges. The gaps of face `f` (its place
-/// in the body's list) are proved, or only sampled where `sampled(f)`. Its material is in the
-/// regions `solid` says, in their order, the outside not counted.
+/// in the body's list) are proved, or only sampled where `sampled(f)`, a flat face that is a net then
+/// ([`as_net`]). Its material is in the regions `solid` says, in their order, the outside not counted.
 pub fn stood_off(kind: Kind, solid: &[bool], sampled: impl Fn(usize) -> bool) -> Brep {
     let mut d = loose(kind, 0, 1, 1e-5).unwrap();
     let faces: Vec<FaceId> = d.faces().map(scx_brep::Face::id).collect();
     for (at, f) in faces.into_iter().enumerate() {
         let basis = basis(sampled(at));
-        for u in (d.face_mut(f).unwrap().loops.iter_mut()).flat_map(|l| &mut l.uses) {
+        let face = d.face_mut(f).unwrap();
+        if sampled(at) {
+            face.surface = as_net(&face.surface);
+        }
+        for u in (face.loops.iter_mut()).flat_map(|l| &mut l.uses) {
             let made = u.bound.take();
             u.bound = made.map(|r| Arc::new(Recorded { acc: r.acc, basis }));
         }

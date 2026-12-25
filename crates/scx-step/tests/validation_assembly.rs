@@ -910,7 +910,13 @@ fn done_at(bodies: &[&Brep], accuracy: f64) -> (bool, Validation) {
     opts.validation = Some(RelAccuracy::new(accuracy).unwrap());
     let w = run(|cx| write(&parts, 0, &opts, cx)).unwrap();
     let (figures, omitted) = (w.validation.clone(), w.omitted.clone());
-    let ex = scx_p21::parse(&w.into_parts().0.text).unwrap().exchange;
+    // Figures the file holds on gaps nobody proved are a debt of the file, and no others.
+    let owes = w.provenance().sampled.get(&Owed::FigureGaps).copied();
+    let unproved = figures.iter().any(|v| !v.gaps_proved);
+    assert_eq!(owes, unproved.then_some(1), "{figures:?}");
+    let text = w.into_parts().0.text;
+    assert_eq!(text.contains("figure_gaps 1"), unproved);
+    let ex = scx_p21::parse(&text).unwrap().exchange;
     let stated = ["surface area measure", "independent surface area measure"];
     let stated = stated.map(|name| measure(&ex, name).is_some());
     match (&figures[..], &omitted[..]) {
@@ -926,23 +932,23 @@ fn done_at(bodies: &[&Brep], accuracy: f64) -> (bool, Validation) {
     }
 }
 
-/// The file has no word on a figure's error, so a part has none written where the error of the
-/// solids' area or of the sheets' is no bound (row PF7143): two cells that share a face, each a
-/// solid or a closed surface, with the gaps of one face only sampled, whichever it is. The shared
-/// one is no part of the area of two solids' body, and is measured by itself.
+/// A part's figures are written where a gap they rest on is only sampled, and the file says so
+/// ([`done_at`] holds it to that; row PF8739): two cells that share a face, each a solid or a closed
+/// surface, with the gaps of one face only sampled, whichever it is. The shared one is no part of the
+/// area of two solids' body, and is measured by itself.
 #[test]
-fn a_gap_nobody_proved_leaves_the_areas_out() {
+fn a_gap_nobody_proved_is_told_of_whichever_face_has_it() {
     for solid in [[true, true], [true, false], [false, false]] {
         let proved = stood_off(Shape::Stack, &solid, |_| false);
         assert_eq!(proved.faces().len(), 11);
-        let (written, v) = done(&[&proved]);
+        let (written, v) = done_at(&[&proved], 1e-6);
         assert!(written && v.gaps_proved && v.area_owed.is_none(), "{v:?}");
         for face in 0..11 {
             let body = stood_off(Shape::Stack, &solid, |f| f == face);
-            let (written, v) = done(&[&body]);
-            assert!(!written && !v.gaps_proved, "{solid:?} {face}: {v:?}");
-            assert!(v.solid_area_error <= 1e-2 * v.solid_area.unwrap_or(1.0));
-            assert!(v.sheet_area_error <= 1e-2 * v.sheet_area.unwrap_or(1.0));
+            let (written, v) = done_at(&[&body], 1e-6);
+            assert!(written && !v.gaps_proved, "{solid:?} {face}: {v:?}");
+            assert!(v.solid_area_error <= 1e-6 * v.solid_area.unwrap_or(1.0));
+            assert!(v.sheet_area_error <= 1e-6 * v.sheet_area.unwrap_or(1.0));
         }
     }
 }
@@ -965,14 +971,14 @@ fn an_area_no_bound_stands_behind_is_left_out_with_the_sheets() {
 
 /// A face with material on both sides is in no body's area, and what its own rests on shows in the
 /// file's all the same: a sheet inside a solid and a cylinder inside another, their gaps proved or
-/// only sampled, and a cone's wall between two solids.
+/// only sampled (then the file is held to say so, [`done_at`]), and a cone's wall between two solids.
 #[test]
 fn what_an_inner_faces_area_rests_on_counts() {
     for body in [cube_with_a_flap(), round_in_a_cube(false)] {
-        let (written, v) = done(&[&gaps_inside(body.clone(), false)]);
+        let (written, v) = done_at(&[&gaps_inside(body.clone(), false)], 1e-6);
         assert!(written && v.gaps_proved && v.area_owed.is_none(), "{v:?}");
-        let (written, v) = done(&[&gaps_inside(body, true)]);
-        assert!(!written && !v.gaps_proved && v.area_owed.is_none(), "{v:?}");
+        let (written, v) = done_at(&[&gaps_inside(body, true)], 1e-6);
+        assert!(written && !v.gaps_proved && v.area_owed.is_none(), "{v:?}");
     }
     let (written, v) = done(&[&round_in_a_cube(true)]);
     assert!(written && v.area_owed.is_none(), "{v:?}");
