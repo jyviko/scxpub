@@ -16,7 +16,8 @@
 //! geometry representation lists is construction geometry, and a curve or surface a shape
 //! representation lists by itself is a free one, also where PMI names it: the PMI read gives
 //! its entity id, nothing gives its shape. One that a body of the read is made of is used. A
-//! document that stands for a product is read as that product.
+//! document that stands for a product is read as that product, and one that is a part's file is in
+//! [`Part::external_files`](crate::Part).
 //!
 //! **A record is counted once, as the outermost thing it belongs to**, of whatever group. A
 //! callout holds its annotations and they their curves: that is one callout, not a callout,
@@ -167,11 +168,16 @@ impl<'a> Group<'a> {
     }
 }
 
-/// The warnings of what `ex` holds unused, `taken` being the bodies the read took or skipped:
-/// the named groups in the tables' order, then the other kinds by their first record; at most
+/// The warnings of what `ex` holds unused, `taken` being the bodies the read took or skipped and
+/// `files` the documents it gave as a part's external files: the named groups in the tables' order, then the other kinds by their first record; at most
 /// [`MAX_UNUSED`], and the totals where there are more.
-pub(crate) fn warnings(ex: &Exchange, taken: &BTreeSet<u64>) -> Vec<ImportWarning> {
-    let kinds = Kinds::new(ex);
+pub(crate) fn warnings(
+    ex: &Exchange,
+    taken: &BTreeSet<u64>,
+    files: impl Iterator<Item = u64>,
+) -> Vec<ImportWarning> {
+    let mut kinds = Kinds::new(ex);
+    kinds.documents.extend(files);
     let mut unused: Vec<(u64, Group<'_>)> = Vec::new();
     for (id, e) in ex.in_id_order().iter() {
         if let Some(group) = kinds.group(id, e, taken) {
@@ -223,8 +229,8 @@ struct Kinds<'a> {
     table: HashMap<&'static str, Option<usize>, FixedState>,
     /// The records whose place says what they are.
     placed: BTreeMap<u64, Group<'a>>,
-    /// The documents that stand for a product.
-    products: BTreeSet<u64>,
+    /// The documents that are read: as a product, or as a part's external file.
+    documents: BTreeSet<u64>,
 }
 
 impl<'a> Kinds<'a> {
@@ -238,20 +244,20 @@ impl<'a> Kinds<'a> {
             ex,
             table,
             placed: BTreeMap::new(),
-            products: BTreeSet::new(),
+            documents: BTreeSet::new(),
         };
         kinds.place();
         kinds
     }
 
-    /// Fills [`Self::placed`] and [`Self::products`], in one pass over the file.
+    /// Fills [`Self::placed`], and [`Self::documents`] with those that are products, in one pass over the file.
     fn place(&mut self) {
         let curves = GROUPS.iter().position(|(name, _)| *name == "curves");
         for (_, e) in self.ex.instances() {
             if e.name() == "DOCUMENT_PRODUCT_EQUIVALENCE" {
                 let document = e.params().get(2).and_then(Param::as_ref_id);
                 let is = |d: &u64| self.ex.get(*d).is_some_and(|e| e.has("DOCUMENT"));
-                self.products.extend(document.filter(is));
+                self.documents.extend(document.filter(is));
                 continue;
             }
             let construction = e.has("CONSTRUCTIVE_GEOMETRY_REPRESENTATION");
@@ -296,7 +302,7 @@ impl<'a> Kinds<'a> {
         let mut other = None;
         for r in e.records() {
             match self.table.get(r.name.as_str()) {
-                Some(Some(_)) if self.products.contains(&id) => return None,
+                Some(Some(_)) if self.documents.contains(&id) => return None,
                 Some(Some(i)) => return Some(Group::Table(*i)),
                 Some(None) => {}
                 None if LINKS.iter().any(|l| r.name.ends_with(l)) => {}

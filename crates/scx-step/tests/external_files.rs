@@ -873,6 +873,25 @@ fn a_managed_documents_files_are_in_order_across_its_definitions() {
     );
 }
 
+/// Managed documents may name each other, or themselves, as their files. A document's files are
+/// followed one level down, so such a ring ends, and the part has each file once.
+#[test]
+fn managed_documents_in_a_ring_end() {
+    let i = read_data(&format!(
+        "{}{}{}#50=DOCUMENT_FILE('a','',$,$,'',$);\n#51=DOCUMENT_FILE('b','',$,$,'',$);\n\
+         #60=APPLIED_DOCUMENT_REFERENCE(#50,'',(#12,#22,#32));\n\
+         #61=APPLIED_DOCUMENT_REFERENCE(#51,'',(#22));\n\
+         #62=DOCUMENT_PRODUCT_EQUIVALENCE('','',#50,#21);\n\
+         #63=DOCUMENT_PRODUCT_EQUIVALENCE('','',#51,#31);\n",
+        part(10),
+        part(20),
+        part(30),
+    ));
+    assert_eq!(files_named(&i, 12), ["a", "b"]);
+    assert!(files(&i, 22).is_empty() && files(&i, 32).is_empty());
+    assert!(!left_out(&i));
+}
+
 fn files_named(i: &Imported, definition: u64) -> Vec<String> {
     files(i, definition)
         .iter()

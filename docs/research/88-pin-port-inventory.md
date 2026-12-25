@@ -161996,3 +161996,16 @@ The pin's changes #37511, #34720, #38526, #37335 and #38532 as tests on plain va
 - **Refused by name**: pieces that end on a round bore, a cone or a ball, pushed on past where they close.
 - **solidcore** (d917cbe37f): builds the strips up to the slot's end at 1, the same volumes, and refuses what was tried
   past it, 1.5 to 9.
+
+## PF8558 as built (2026-12-25): the external files a STEP part names (PR #450, #430)
+
+Not a port: scx's own, by maxwxyz.
+- `Part::external_files` lists the files the records name for a part, as text: document, id, version, name, folder, kind, format, and whether
+  the file says that it is the part's shape. `external::named` gives each file of an assembly once, with the parts that name it.
+- **Nothing opens, resolves or normalises a path.** `ExternalFile::location` gives the text unchanged, marked where it is not a plain path
+  below the folder of the file that names it. What to open is the caller's decision, and the text is a stranger's.
+- Bounds: 100 000 references and 16 MiB of text a read, then `ImportWarning::ExternalFilesLeftOut`. A managed document is followed one level.
+- Ours: a document listed so is not counted by PF8559 as unused. One given to nothing, and a printout, still are.
+- Not read: the REFERENCE section of an edition 3 file, and a document tied to a shape alone. Invisible characters and those that turn the
+  direction of writing are not marked, which the module's documentation says.
+- Tests: `external_files`, `unused` and `write` in `scx-step`.

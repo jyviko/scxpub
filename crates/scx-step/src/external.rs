@@ -47,6 +47,12 @@
 //! gives the text unchanged, and says when following it would leave the folder of the file that
 //! names it ([`Location::Marked`]): what to open is the caller's decision.
 //!
+//! **Do not trust the text**, marked or not. A caller that opens a [`Location::Below`] resolves it
+//! against the folder first and checks that the result is still in it, since a link there may lead
+//! elsewhere. One that shows any of these texts bounds its length and escapes it as for any
+//! foreign text: only control characters are marked, not those that are invisible or turn the
+//! direction of writing.
+//!
 //! A document that states it is physical (a printout) is no file and is not listed. The
 //! REFERENCE section of a Part 21 edition 3 file, which names single entities of other files,
 //! is not read here.

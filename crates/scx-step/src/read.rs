@@ -388,7 +388,8 @@ pub fn read(ex: &Exchange, opts: &ReadOptions) -> Result<Imported, StepError> {
     }
     let taken = bodies.iter().map(|b| b.entity);
     let taken = taken.chain(skipped.iter().map(|s| s.entity)).collect();
-    warnings.extend(unused::warnings(ex, &taken));
+    let files = tree.parts.iter().flat_map(|p| &p.external_files);
+    warnings.extend(unused::warnings(ex, &taken, files.map(|f| f.document)));
     Ok(Imported {
         bodies,
         products: tree,
