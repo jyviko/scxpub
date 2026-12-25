@@ -399,7 +399,7 @@ fn net_section_straight(f: scx_brep::Face<'_>, cap: &Cap, tol: f64) -> Option<Ve
 /// A point and unit normal of the tangent plane at the middle of net face `f`'s uv box, and how
 /// far the net's control points, so the net, lie from it, where that is within `tol`. `None`
 /// farther, for a face whose uv box leaves the net's domain, or for any other surface.
-pub(crate) fn near_plane(f: scx_brep::Face<'_>, tol: f64) -> Option<(Point3, Vec3, f64)> {
+fn near_plane(f: scx_brep::Face<'_>, tol: f64) -> Option<(Point3, Vec3, f64)> {
     let s = f.surface();
     let hull = hull_of(s)?;
     let uv = f.uv_box()?;
@@ -3805,6 +3805,13 @@ impl Footprint {
         }
         true
     }
+}
+
+/// Whether the net `s`, over its whole domain, which holds `uv`, lies within `tol` of the plane
+/// through `at` of unit normal `n`, by its control points' hull. `false` for any other surface.
+pub(crate) fn net_on_plane(s: &Surface, uv: Extent2d, (at, n): (Point3, Vec3), tol: f64) -> bool {
+    in_domain(s, uv)
+        && hull_of(s).is_some_and(|h| h.iter().all(|&q| reach_along(n, q, at).mag() <= tol))
 }
 
 /// `m . (q - o)`, rounded outward.

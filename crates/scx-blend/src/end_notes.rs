@@ -118,7 +118,7 @@ fn told(
 ) -> Result<Rib, SurfaceError> {
     let mut out = Rib::On;
     for f in stopped(body, e, v, budget, stop)? {
-        out = out.max(followed(body, made, e, f, budget, stop)?);
+        out = out.max(followed(body, made, (e, v), f, budget, stop)?);
     }
     Ok(out)
 }
@@ -220,7 +220,7 @@ fn into(body: &Brep, s: FaceId, out: Vec3, e: EdgeId, v: VertexId) -> Option<Vec
 fn followed(
     body: &Brep,
     made: &Blended,
-    e: EdgeId,
+    (e, v): (EdgeId, VertexId),
     f: FaceId,
     budget: &mut Budget,
     stop: &Stop,
@@ -242,10 +242,8 @@ fn followed(
         let Some(now) = out.face(g) else {
             continue;
         };
-        // a plane, or a net flat to the tolerance as it was run on: carried on, it is its own
-        // tangent plane, so the two ends are one
-        if matches!(now.surface(), Surface::Plane(_))
-            || crate::free_cap::near_plane(now, tolerance(body)).is_some()
+        if !now.uses().any(|u| ribs.contains(&u.edge().id()))
+            || on_tangent(body, (f, v), now, budget, stop)?
         {
             continue;
         }
@@ -266,6 +264,36 @@ fn followed(
         }
     }
     Ok(told)
+}
+
+/// Whether `now`, what a blend left of the face `f` of `body`, is that face's tangent plane at the
+/// wall's end `v`, so that a round ends alike on either: a plane, or a net the whole of which, as it
+/// was run on, lies within the tolerance of the tangent plane at `v`. The tangent elsewhere on the
+/// face does not do: a shallow net within the tolerance of its middle's leaves the wall's by several
+/// (t2 1279Q).
+///
+/// # Errors
+///
+/// [`SurfaceError::Exhausted`] and [`SurfaceError::Stopped`].
+fn on_tangent(
+    body: &Brep,
+    (f, v): (FaceId, VertexId),
+    now: Face<'_>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<bool, SurfaceError> {
+    match now.surface() {
+        Surface::Plane(_) => return Ok(true),
+        Surface::Nurbs(_) => {}
+        _ => return Ok(false),
+    }
+    let (Some(at), Some(uv)) = (body.vertex(v), now.uv_box()) else {
+        return Ok(false);
+    };
+    let n = tangent_outward_by(body, f, v, None, budget, stop)?;
+    Ok(n.is_some_and(|n| {
+        crate::free_cap::net_on_plane(now.surface(), uv, (at.point(), n), tolerance(body))
+    }))
 }
 
 fn tolerance(body: &Brep) -> f64 {
@@ -568,6 +596,69 @@ mod tests {
         // the flat square, its points at the squares of the parameters
         let flat = net(&|x| x, &|_| 0.0);
         assert!(!is(&flat, &net(&|x| x * x, &|_| 0.0)));
+    }
+
+    /// A block 5 deep whose top is `0.9 k (1 - 2x)^2` from `x = a` to 1, `k` in tolerances, stored as
+    /// nets, with that top.
+    fn shallow(a: f64, k: f64) -> (Brep, FaceId) {
+        let mm = Length::from_mm;
+        let doc = Document::default();
+        let set = Settings::new().with_geometry_promotion_disabled(true);
+        let (mut scratch, stop) = (Scratch::new(), Stop::new());
+        let mut cx = Cx::new(&doc, &set, &mut scratch, &stop, &NoTrace);
+        let h = 0.9 * k * doc.resolution().approx().mm();
+        // the parabola's control points over `a..1`, raised to a cubic
+        let polar = |s: f64, t: f64| h * (1.0 - 2.0 * (s + t) + 4.0 * s * t);
+        let q = [(1.0, 1.0), (1.0, a), (a, a)]
+            .map(|(s, t)| Point2::new(f64::midpoint(s, t), polar(s, t)));
+        let third =
+            |p: Point2, m: Point2| Point2::new((p.x + 2.0 * m.x) / 3.0, (p.y + 2.0 * m.y) / 3.0);
+        let low = |x: f64| Point2::new(x, -5.0);
+        let sides = vec![
+            Segment::line(low(a), low(1.0)),
+            Segment::line(low(1.0), q[0]),
+            Segment::cubic(q[0], third(q[0], q[1]), third(q[2], q[1]), q[2]),
+            Segment::line(q[2], low(a)),
+        ];
+        let front = Vec3::new(0.0, -1.0, 0.0);
+        let f = Frame::new(Point3::new(0.0, 0.0, 0.0), front, Vec3::X).unwrap();
+        let region = Region::new(sides, vec![], doc.resolution()).unwrap();
+        let made = extrude(&region, &f, Span::new(mm(0.0), mm(5.0)), &mut cx).unwrap();
+        let b = nurbs_twin(&made.body, &[]).unwrap().body;
+        let top = b
+            .faces()
+            .find(|f| f.uses().all(|u| u.start().point().z.abs() < 1e-3))
+            .unwrap()
+            .id();
+        (b, top)
+    }
+
+    /// t2 1279Q: a top that stops at a wall at `x = 0.1` and is carried on to 0. All of it is within the
+    /// tolerance of its middle's tangent plane, and 2.3 tolerances off the wall's at `x = 0.9`: it is not
+    /// the tangent end. A flat one, or one a tenth as high, is.
+    #[test]
+    fn a_shallow_net_is_not_its_tangent_plane_at_the_wall() {
+        for (k, flat) in [(1.0, false), (0.1, true), (0.0, true)] {
+            let (was, f) = shallow(0.1, k);
+            let (run_on, g) = shallow(0.0, k);
+            let now = run_on.face(g).unwrap();
+            assert!(matches!(now.surface(), Surface::Nurbs(_)));
+            let tol = tolerance(&was);
+            let (uv, s) = (now.uv_box().unwrap(), now.surface());
+            let mid = s.normal(uv.mid(), [scx_nurbs::Approach::Above; 2]).unwrap();
+            let middle = (s.point(uv.mid()), mid.as_vec());
+            assert!(crate::free_cap::net_on_plane(s, uv, middle, tol), "{k}");
+            let ends = |x: f64| {
+                let near = |v: &scx_brep::Vertex<'_>| {
+                    let p = v.point();
+                    (p.x - x).abs() < 1e-9 && p.z > -1.0
+                };
+                was.vertices().find(near).unwrap().id()
+            };
+            let mut budget = Budget::unlimited();
+            let got = on_tangent(&was, (f, ends(0.1)), now, &mut budget, &Stop::new());
+            assert_eq!(got.unwrap(), flat, "{k}");
+        }
     }
 
     /// A log along x under a block whose front wall slants across it, both stored as nets and joined,

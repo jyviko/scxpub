@@ -161578,7 +161578,8 @@ as written, or at the net's own knots, for one span's. One test each, run on the
   on the edge (`NotHonoured::EndFollowsFace`). The ruled extension there is not built.
 - A round along a curved edge whose end's tangent plane leans to the edge (a drum's rim beside a boss flush with its top): no cap of a curved
   edge leans yet, so `Tangent` follows the face there too and says so (`free_cap::class_along`; test `boss_on_rail`). Decided from the
-  geometry when the plan is made. A face that is a plane, or a net flat to the tolerance, is its own tangent plane: nothing is said of it.
+  geometry when the plan is made. A plane is its own tangent plane, and so is a net all within the tolerance of its tangent plane at the wall's end, as it was run on: nothing is
+  said of it. Its middle's tangent plane does not do (`end_notes::on_tangent`, t2 1279Q).
 - Whatever route built it, an end under `Tangent` that follows the face says so (`end_notes`, read off the result: the round meets a face that
   stops at the wall in a curve outside that face as it was), the ends the class does not take among them. Such a curve is quiet only where
   the whole of it is proved on the old face, by pieces in the face's own parameters (`end_notes::rib_on`); three points can only show it
