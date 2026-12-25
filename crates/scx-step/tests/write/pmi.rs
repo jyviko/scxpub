@@ -3199,7 +3199,106 @@ fn a_datum_target_in_a_unit_of_no_stated_size_of_its_own_is_left_out() {
     };
     assert_eq!(read(&own("$")), (vec![[1000.0, 2000.0, 0.0]], vec![]));
     let unit = Skip::TargetUnit { unit: 90001 };
-    assert_eq!(read(&own(".BOGUS.")), (vec![], vec![unit]));
+    let alone = own(".BOGUS.");
+    assert_eq!(read(&alone), (vec![], vec![unit.clone()]));
+
+    // The shared context is trusted only where it is certain what the bodies are read in.
+    let ex = &parse(&text).unwrap().exchange;
+    let (pds, _) = named(ex, "PRODUCT_DEFINITION_SHAPE")[0];
+    let (link, rep) = named(ex, "SHAPE_DEFINITION_REPRESENTATION")
+        .into_iter()
+        .find(|(_, e)| rid(&e.params()[0]) == pds)
+        .map(|(id, e)| (id, rid(&e.params()[1])))
+        .unwrap();
+    let part = rid(&get(ex, pds).params()[2]);
+    let (body, _) = named(ex, "MANIFOLD_SOLID_BREP")[0];
+    let (axis, _) = named(ex, "AXIS2_PLACEMENT_3D")[0];
+    let shared = rid(&get(ex, rep).params()[2]);
+    let with = |text: &str, more: &str| {
+        let data = text.rfind("ENDSEC;").unwrap();
+        format!("{}{more}{}", &text[..data], &text[data..])
+    };
+    let sdr = |id: u64, rep: u64| format!("#{id}=SHAPE_DEFINITION_REPRESENTATION(#{pds},#{rep});");
+    assert_eq!(text.matches(&sdr(link, rep)).count(), 1);
+    // The bodies the import makes, by their volume.
+    let volumes = |text: &str| -> Vec<f64> {
+        let ex = parse(text).unwrap().exchange;
+        let got = run(|cx| import(&ex, &ReadOptions::default(), cx)).unwrap();
+        got.built.iter().map(|b| measure(&b.body).0).collect()
+    };
+    // One shape with two representations that list the same block, in millimetres and in the
+    // target's unit: it is read in the first, whichever link comes last.
+    let second = "#90010=ADVANCED_BREP_SHAPE_REPRESENTATION('',(#BODY),#90000);\n"
+        .replace("BODY", &body.to_string());
+    let last = with(&alone, &format!("{second}{}\n", sdr(90011, 90010)));
+    let first = with(
+        &alone.replace(&sdr(link, rep), &sdr(link, 90010)),
+        &format!("{second}{}\n", sdr(90011, rep)),
+    );
+    for text in [&last, &first] {
+        let [volume] = volumes(text)[..] else {
+            panic!("one body")
+        };
+        close(volume, 12000.0, 1e-6);
+        assert_eq!(read(text), (vec![], vec![unit.clone()]));
+    }
+    // The part's one representation maps the block's: only the mapped item is in the target's unit.
+    let mapped = with(
+        &alone.replace(&sdr(link, rep), &sdr(link, 90010)),
+        &format!(
+            "#90010=SHAPE_REPRESENTATION('',(#90012),#90000);\n\
+             #90012=MAPPED_ITEM('',#90013,#{axis});\n#90013=REPRESENTATION_MAP(#{axis},#{rep});\n"
+        ),
+    );
+    assert_eq!(read(&mapped), (vec![], vec![unit]));
+
+    // The whole file in the unit again, with one thing more. A representation beside the
+    // block's in the same context changes nothing.
+    let relate = |id: u64, a: u64, b: u64| {
+        format!("#{id}=SHAPE_REPRESENTATION_RELATIONSHIP('','',#{a},#{b});\n")
+    };
+    let millimetres = "#90100=(GEOMETRIC_REPRESENTATION_CONTEXT(3)GLOBAL_UNIT_ASSIGNED_CONTEXT((#90101,#90102))\
+         REPRESENTATION_CONTEXT('',''));\n\
+         #90101=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.MILLI.,.METRE.));\n\
+         #90102=(NAMED_UNIT(*)PLANE_ANGLE_UNIT()SI_UNIT($,.RADIAN.));\n";
+    let beside = format!(
+        "{millimetres}#90010=SHAPE_REPRESENTATION('',(#{axis}),#{shared});\n{}",
+        relate(90020, rep, 90010)
+    );
+    let far =
+        "#90014=SHAPE_REPRESENTATION('',(#90015),#90100);\n#90015=MANIFOLD_SOLID_BREP('',$);\n";
+    assert_eq!(
+        read(&with(&all, &beside)),
+        (vec![[1000.0, 2000.0, 0.0]], vec![])
+    );
+    for more in [
+        // A body two relationships away.
+        format!("{beside}{far}{}", relate(90021, 90010, 90014)),
+        // One relationship away, in millimetres.
+        format!("{millimetres}{far}{}", relate(90021, rep, 90014)),
+        // The block listed in millimetres elsewhere.
+        format!("{millimetres}#90010=SHAPE_REPRESENTATION('',(#{body}),#90100);\n"),
+        // A second representation of the part's shape, in millimetres.
+        format!("{millimetres}{far}{}\n", sdr(90011, 90014)),
+        // A second shape of the part, in millimetres.
+        format!(
+            "{millimetres}{far}#90016=PRODUCT_DEFINITION_SHAPE('','',#{part});\n\
+             #90011=SHAPE_DEFINITION_REPRESENTATION(#90016,#90014);\n"
+        ),
+        // A mapped item beside the block.
+        format!(
+            "{millimetres}{far}#90010=SHAPE_REPRESENTATION('',(#90012),#{shared});\n\
+             #90012=MAPPED_ITEM('',#90013,#{axis});\n#90013=REPRESENTATION_MAP(#{axis},#90014);\n{}",
+            relate(90020, rep, 90010)
+        ),
+    ] {
+        let (placed, skipped) = read(&with(&all, &more));
+        assert_eq!(placed, Vec::<[f64; 3]>::new(), "{more}");
+        assert!(
+            matches!(skipped[..], [Skip::TargetUnit { .. }]),
+            "{skipped:?}: {more}"
+        );
+    }
 }
 
 /// Datum targets of every placed shape (RP 4.1 §6.6.1, Table 10), on two datums: each is a

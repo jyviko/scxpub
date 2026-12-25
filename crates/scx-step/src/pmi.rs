@@ -49,15 +49,16 @@ use scx_brep::{EdgeId, FaceId, VertexId};
 use scx_num::frame::Frame;
 use scx_p21::Exchange;
 use scx_p21::exchange::{InIdOrder, Instance, Param};
-use scx_p21::product::{body_kind, representation_params};
 use scx_p21::units::UnitKind;
 
 use crate::import::Built;
 
+mod body_contexts;
 pub mod counts;
 pub mod elements;
 mod losses;
 
+use body_contexts::body_contexts;
 pub use losses::{Loss, Partial};
 
 /// A face, an edge or a vertex of a written body, or the centre of a cylinder face.
@@ -845,8 +846,8 @@ pub enum Skip {
     /// explicit `area` and `curve`.
     TargetKind(String),
     /// A placed datum target whose own context gives its place in a length unit with an SI prefix
-    /// STEP does not define, where the part's bodies are not read in that context: how far away
-    /// it is is not known. In the bodies' own context it is placed at the size they are read at,
+    /// STEP does not define, where the part's bodies are not read in that context, or it is not
+    /// certain that they are: how far away it is is not known. In the bodies' own context it is placed at the size they are read at,
     /// which the import's `UnknownPrefix` names.
     TargetUnit {
         /// The length unit (entity id).
@@ -1296,8 +1297,8 @@ struct Reader<'a> {
     shapes: BTreeMap<u64, u64>,
     /// Datum target to the feature aspect it lies on (`FEATURE_FOR_DATUM_TARGET_RELATIONSHIP`).
     target_features: BTreeMap<u64, u64>,
-    /// [`Reader::body_context`]'s answers, found when one is first asked for.
-    body_contexts: OnceCell<BTreeMap<u64, Option<u64>>>,
+    /// [`body_contexts`]' answers, found when one is first asked for.
+    body_contexts: OnceCell<BTreeMap<u64, u64>>,
 }
 
 type Why<T> = Result<T, Skip>;
@@ -1690,51 +1691,6 @@ impl<'a> Reader<'a> {
         ))
     }
 
-    /// The context the bodies of the part with shape `part` are in: those its representation
-    /// lists, and those of the representations it is related to with no transformation. `None`
-    /// where there is no body, or they are in more than one.
-    fn body_context(&self, part: u64) -> Option<u64> {
-        let rep = self.shapes.get(&part)?;
-        let contexts = self.body_contexts.get_or_init(|| {
-            let mut own = BTreeMap::new();
-            let mut same = Vec::new();
-            for (id, e) in self.all.iter() {
-                let related = |name| match e.record(name)? {
-                    [_, _, a, b, ..] => Some((a.as_ref_id(), b.as_ref_id())),
-                    _ => None,
-                };
-                if let Some(ends) = related("REPRESENTATION_RELATIONSHIP")
-                    .or_else(|| related("SHAPE_REPRESENTATION_RELATIONSHIP"))
-                {
-                    if !e.has("REPRESENTATION_RELATIONSHIP_WITH_TRANSFORMATION")
-                        && let (Some(a), Some(b)) = ends
-                    {
-                        same.push((a, b));
-                    }
-                } else if let Some(p) = representation_params(e)
-                    && let Some(items) = p.get(1).and_then(Param::as_list)
-                    && (items.iter().filter_map(Param::as_ref_id))
-                        .any(|i| self.find(i).is_some_and(|i| body_kind(i.name()).is_some()))
-                {
-                    own.insert(id, p.get(2).and_then(Param::as_ref_id));
-                }
-            }
-            let mut all = own.clone();
-            for (a, b) in same {
-                for (to, from) in [(a, b), (b, a)] {
-                    if let Some(&context) = own.get(&from) {
-                        let kept = all.entry(to).or_insert(context);
-                        if *kept != context {
-                            *kept = None;
-                        }
-                    }
-                }
-            }
-            all
-        });
-        contexts.get(rep).copied().flatten()
-    }
-
     /// A placed datum target of description `word`: where it is and how big, from the
     /// representation of its property definition (RP 4.1 §6.6.1, Table 10), and the feature it
     /// lies on. `part` is the shape of the part it is of.
@@ -1751,7 +1707,7 @@ impl<'a> Reader<'a> {
         let resolved = crate::units::resolve(self.ex, context, None).map_err(|_| Skip::NoValue)?;
         if resolved.guessed.length
             && let Some(own) = context
-            && self.body_context(part) != Some(own)
+            && (self.body_contexts.get_or_init(|| body_contexts(self))).get(&part) != Some(&own)
         {
             let read = scx_p21::units::context(self.ex, own).undefined_prefixes;
             let length = read.iter().find(|u| u.kind == UnitKind::Length);
