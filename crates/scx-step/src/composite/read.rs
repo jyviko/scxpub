@@ -37,49 +37,40 @@ pub fn read(ex: &Exchange, opts: &ReadOptions) -> Composites {
     }
     let graph = Graph::new(ex);
     let normal = normalised(ex);
-    let mut r = Reading {
-        ex,
-        graph: &graph,
-        border: border(ex, &graph, opts.assume_units),
-        geometry: Geometry::new(ex, &normal, opts),
-        zoned: zoned(ex, &graph),
-        links: Links(MAX_LINKS),
-        steps: Links(MAX_LINKS),
-        items: Links(MAX_LINKS),
-        rejected: BTreeSet::new(),
-        guides: Guides::new(),
-        out: Composites::default(),
-        unread: Unsaid::default(),
-        plies: BTreeMap::new(),
-        rosettes: BTreeMap::new(),
-        materials: BTreeMap::new(),
-        stated: stated_materials(ex),
-        attached: graph
-            .properties
-            .values()
-            .flatten()
-            .map(|p| p.representation)
-            .collect(),
-    };
-    // Every zone's chain first: its occurrences join plies, which would otherwise look like the
-    // pieces of one another.
-    let mut chained = BTreeSet::new();
-    let mut chains = Vec::new();
-    for &(id, role) in &graph.tables {
-        match role {
-            Role::Table(kind) => match r.chain(id, kind, &mut chained) {
-                Ok(chain) => chains.push((id, kind, chain)),
-                Err(why) => r.out.faults.push(TableFault { table: id, why }),
-            },
-            Role::OldTable(name) => r.unread.say(id, UnreadKind::OldTable(name)),
-            _ => r.unread.say(id, UnreadKind::Smeared),
-        }
-    }
-    for (id, kind, chain) in chains {
-        r.table(id, kind, chain);
-    }
-    r.pieces(&chained);
+    let border = border(ex, &graph, opts.assume_units);
+    let mut r = Reading::new(ex, &graph, &normal, border, opts, false);
+    r.stated = stated_materials(ex);
+    r.walk();
     r.finish()
+}
+
+/// What of the file's records (entity ids) [`read`] takes, or names as not read: the tables it
+/// follows, their sequences and layers, what gives each its thickness, share, angle, basis and
+/// shape, and the relationships between them. It is the same walk with no geometry read. What
+/// stands beside these in a representation and is of no use to it is not among them, nor is a
+/// table it only lists, and of one that is a fault only the table is.
+pub(super) fn taken(ex: &Exchange, graph: &Graph<'_>, border: Border) -> BTreeSet<u64> {
+    let (normal, opts) = (Exchange::default(), ReadOptions::default());
+    let mut r = Reading::new(ex, graph, &normal, border, &opts, true);
+    r.walk();
+    let mut taken = r.unread.taken.take().unwrap_or_default();
+    for rep in &r.border.bodies {
+        taken.insert(*rep);
+    }
+    // A table is made from by the part; a layer from its material or its own table.
+    let followed: BTreeSet<u64> = graph.followed().collect();
+    let plain = |d: u64| ex.get(d).and_then(role) == Some(Role::Plain);
+    let made = |&&(_, made, from): &&(u64, u64, u64)| {
+        (followed.contains(&from) && plain(made))
+            || (r.plies.contains_key(&made) && (followed.contains(&from) || plain(from)))
+    };
+    taken.extend(graph.makes.iter().filter(made).map(|m| m.0));
+    let oriented = |&&(_, angle, basis): &&(u64, u64, u64)| {
+        r.angles.contains(&angle) && matches!(r.rosettes.get(&basis), Some(Some(_)))
+    };
+    taken.extend(graph.oriented.iter().filter(oriented).map(|o| o.0));
+    taken.extend(followed);
+    taken
 }
 
 /// The parts table `#id` may describe, once each: the definitions made from it, else the other
@@ -173,9 +164,76 @@ struct Reading<'a> {
     border: Border,
     /// The representations a property gives.
     attached: BTreeSet<u64>,
+    /// The angle representations whose bases are read.
+    angles: BTreeSet<u64>,
 }
 
-impl Reading<'_> {
+impl<'a> Reading<'a> {
+    fn new(
+        ex: &'a Exchange,
+        graph: &'a Graph<'a>,
+        normal: &'a Exchange,
+        border: Border,
+        opts: &'a ReadOptions,
+        dry: bool,
+    ) -> Self {
+        Self {
+            ex,
+            graph,
+            border,
+            geometry: if dry {
+                Geometry::dry(ex, normal, opts)
+            } else {
+                Geometry::new(ex, normal, opts)
+            },
+            zoned: zoned(ex, graph),
+            links: Links(MAX_LINKS),
+            steps: Links(MAX_LINKS),
+            items: Links(MAX_LINKS),
+            rejected: BTreeSet::new(),
+            guides: Guides::new(),
+            out: Composites::default(),
+            unread: Unsaid::new(dry),
+            plies: BTreeMap::new(),
+            rosettes: BTreeMap::new(),
+            materials: BTreeMap::new(),
+            stated: BTreeMap::new(),
+            attached: graph
+                .properties
+                .values()
+                .flatten()
+                .map(|p| p.representation)
+                .collect(),
+            angles: BTreeSet::new(),
+        }
+    }
+
+    /// Reads every table that can be followed, with its layers and their pieces.
+    fn walk(&mut self) {
+        // Every zone's chain first: its occurrences join plies, which would otherwise look like
+        // the pieces of one another.
+        let mut chained = BTreeSet::new();
+        let mut chains = Vec::new();
+        let dry = self.geometry.dry;
+        let graph = self.graph;
+        for &(id, role) in &graph.tables {
+            match role {
+                Role::Table(kind) => match self.chain(id, kind, &mut chained) {
+                    Ok(chain) => chains.push((id, kind, chain)),
+                    Err(why) => self.out.faults.push(TableFault { table: id, why }),
+                },
+                // Its records are the import's to name.
+                _ if dry => {}
+                Role::OldTable(name) => self.unread.say(id, UnreadKind::OldTable(name)),
+                _ => self.unread.say(id, UnreadKind::Smeared),
+            }
+        }
+        for (id, kind, chain) in chains {
+            self.table(id, kind, chain);
+        }
+        self.pieces(&chained);
+    }
+
     fn role(&self, id: u64) -> Option<Role> {
         self.ex.get(id).and_then(role)
     }
@@ -309,6 +367,7 @@ impl Reading<'_> {
             .map(|l| Sequence {
                 entity: l.sequence,
                 name: l.sequence.map_or_default(|s| {
+                    self.unread.takes(s);
                     let e = self.ex.get(s);
                     let name = e.map_or("", |e| text(definition(e), 0));
                     self.geometry.copied(s, name)
@@ -466,17 +525,16 @@ impl Reading<'_> {
         if let Some(&r) = self.rosettes.get(&id) {
             return r;
         }
-        let mut unread = Vec::new();
         let read = orientation::rosette(
             self.ex,
             self.graph,
             &mut self.geometry,
             &mut self.guides,
             id,
-            &mut unread,
+            &mut self.unread,
         );
-        for u in unread {
-            self.unread.say(u.entity, u.what);
+        for id in core::mem::take(&mut self.guides.used) {
+            self.unread.takes(id);
         }
         let at = read.map(|r| {
             self.out.rosettes.push(r);
@@ -517,6 +575,8 @@ impl Reading<'_> {
                     if v.is_err() {
                         self.unread.say(id, UnreadKind::Unit);
                     }
+                    self.unread.takes(p.representation);
+                    self.unread.takes(id);
                     found.push((id, [item_name(item), named, p.name].map(plain), v));
                 }
             }
@@ -565,6 +625,7 @@ impl Reading<'_> {
         if let Some(&p) = self.plies.get(&d) {
             return p;
         }
+        self.unread.takes(d);
         let graph = self.graph;
         let (product, name) = self.product(d);
         let categories = product.and_then(|p| graph.categories.get(&p));
@@ -703,7 +764,12 @@ impl Reading<'_> {
                     continue;
                 }
                 let Some(e) = self.ex.get(i) else { continue };
-                match angle(self.ex, e) {
+                let stated = angle(self.ex, e);
+                if stated.is_some() {
+                    self.unread.takes(id);
+                    self.unread.takes(i);
+                }
+                match stated {
                     Some(Ok(a)) if read.is_none_or(|(_, first)| first == a) => {
                         read = read.or_else(|| Some((item_name(e), a)));
                     }
@@ -726,6 +792,7 @@ impl Reading<'_> {
             } else {
                 name
             };
+            self.angles.insert(id);
             let bases = graph.bases.get(&id).map_or(&[][..], Vec::as_slice);
             let mut own = Vec::new();
             for &basis in bases {

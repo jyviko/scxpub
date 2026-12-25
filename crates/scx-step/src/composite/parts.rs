@@ -10,7 +10,7 @@ use scx_p21::product::{self, ItemKind, ProductStructure};
 use scx_p21::units::Units;
 
 use super::graph::{Graph, Role, any_table, items, role};
-use super::read::parts_of;
+use super::read::{parts_of, taken};
 use crate::report::ImportWarning;
 
 /// A file's product structure without the layers of its composite parts.
@@ -18,8 +18,8 @@ pub(crate) struct Parted {
     pub structure: ProductStructure,
     /// What is left out.
     pub warning: ImportWarning,
-    /// The tables, their sequences, the definitions left out, the representations of all of these
-    /// and what those list (entity ids): what [`read`](super::read()) takes or says it does not.
+    /// The records of the tables (entity ids) that [`read`](super::read()) takes, or names as not
+    /// read.
     pub taken: BTreeSet<u64>,
 }
 
@@ -41,7 +41,7 @@ pub(crate) fn without_layers(ex: &Exchange, ps: &ProductStructure) -> Option<Par
     let w = Walk { ex, graph: &graph };
     let mut found = w.layers(ps);
     w.add_materials(&mut found, ps);
-    let (_, representations) = w.representations(ps, &found);
+    let (parts, representations) = w.representations(ps, &found);
     let shown = &representations;
     let listed = |hidden: bool| {
         let of = ps.representations.iter();
@@ -51,19 +51,6 @@ pub(crate) fn without_layers(ex: &Exchange, ps: &ProductStructure) -> Option<Par
             .map(|i| i.entity)
     };
     let mut seen: BTreeSet<u64> = listed(false).collect();
-    let of_layers = found.layers.iter().chain(&found.structure);
-    let mut taken: BTreeSet<u64> = shown.clone();
-    for &d in of_layers.clone() {
-        taken.extend(graph.shapes_of(d).map(|s| s.1));
-        for p in graph.properties_of(d) {
-            taken.insert(p.representation);
-            taken.extend(graph.bases.get(&p.representation).into_iter().flatten());
-        }
-    }
-    let listed_by = |r: &u64| ex.get(*r).into_iter().flat_map(items);
-    let of_shapes: Vec<u64> = taken.iter().flat_map(listed_by).collect();
-    taken.extend(of_shapes);
-    taken.extend(of_layers);
     let warning = ImportWarning::PliesNotParts {
         tables: graph.followed().collect(),
         definitions: ps
@@ -74,10 +61,12 @@ pub(crate) fn without_layers(ex: &Exchange, ps: &ProductStructure) -> Option<Par
             .collect(),
         bodies: listed(true).filter(|b| seen.insert(*b)).collect(),
     };
+    let structure = w.filtered(ps.clone(), &found, &representations);
+    let border = Border::new(ps, parts, representations, found.both);
     Some(Parted {
-        structure: w.filtered(ps.clone(), &found, &representations),
+        structure,
         warning,
-        taken,
+        taken: taken(ex, &graph, border),
     })
 }
 
@@ -94,6 +83,27 @@ pub(super) struct Border {
 }
 
 impl Border {
+    /// Of `ps`: the representations `parts` of parts and `layers` of layers, and the layers `both`
+    /// that are parts too.
+    fn new(
+        ps: &ProductStructure,
+        parts: BTreeSet<u64>,
+        layers: BTreeSet<u64>,
+        both: BTreeSet<u64>,
+    ) -> Self {
+        let mut bodies = layers;
+        bodies.retain(|id| {
+            let at = ps.representations.binary_search_by_key(id, |r| r.entity);
+            let rep = at.ok().and_then(|r| ps.representations.get(r));
+            rep.is_some_and(|r| r.items.iter().any(|i| matches!(i.kind, ItemKind::Body(_))))
+        });
+        Self {
+            parts,
+            bodies,
+            both,
+        }
+    }
+
     /// Whether definition `#d` of a table's structure is no part.
     pub fn is_layer(&self, d: u64) -> bool {
         !self.both.contains(&d)
@@ -106,18 +116,8 @@ pub(super) fn border(ex: &Exchange, graph: &Graph<'_>, assume: Option<Units>) ->
     };
     let w = Walk { ex, graph };
     let found = w.layers(&ps);
-    let (parts, mut bodies) = w.representations(&ps, &found);
-    bodies.retain(|id| {
-        let at = ps.representations.binary_search_by_key(id, |r| r.entity);
-        let rep = at.ok().and_then(|r| ps.representations.get(r));
-        rep.is_some_and(|r| r.items.iter().any(|i| matches!(i.kind, ItemKind::Body(_))))
-    });
-    let both = found.both;
-    Border {
-        parts,
-        bodies,
-        both,
-    }
+    let (parts, layers) = w.representations(&ps, &found);
+    Border::new(&ps, parts, layers, found.both)
 }
 
 /// What the tables read are made of.

@@ -151,6 +151,8 @@ pub(super) struct Graph<'a> {
     pub below: BTreeMap<u64, Vec<Usage<'a>>>,
     /// Each definition's `MAKE_FROM_USAGE_OPTION`s: (ranking, what it is made from).
     pub made_from: BTreeMap<u64, Vec<(i64, u64)>>,
+    /// The same relationships (entity ids), each with what is made and what from.
+    pub makes: Vec<(u64, u64, u64)>,
     /// The definitions made from each.
     pub made_into: BTreeMap<u64, Vec<u64>>,
     /// The plain definitions of each formation.
@@ -165,6 +167,8 @@ pub(super) struct Graph<'a> {
     pub categories: BTreeMap<u64, Categories<'a>>,
     /// The bases (`REINFORCEMENT_ORIENTATION_BASIS`) of each ply angle representation.
     pub bases: BTreeMap<u64, Vec<u64>>,
+    /// The relationships that say so (entity ids), each with the angle and the basis.
+    pub oriented: Vec<(u64, u64, u64)>,
     /// The representations that list each `CURVE_11`.
     pub curve_11: BTreeMap<u64, Vec<u64>>,
     /// The relationships by a transformation, flat patterns apart, each with its two
@@ -401,6 +405,7 @@ impl<'a> Graph<'a> {
                     .or_default()
                     .push((ranking, from));
                 self.made_into.entry(from).or_default().push(made);
+                self.makes.push((id, made, from));
             }
         } else if let Some(p) = record(e, "PRODUCT_RELATED_PRODUCT_CATEGORY", "PRODUCT_CATEGORY") {
             let products = if e.is_complex() {
@@ -423,6 +428,7 @@ impl<'a> Graph<'a> {
         {
             if let (Some(basis), Some(angle)) = (reference(p, 2), reference(p, 3)) {
                 self.bases.entry(angle).or_default().push(basis);
+                self.oriented.push((id, angle, basis));
             }
         } else if let Some(p) = aspect(ex, e) {
             if let Some(shape) = reference(p, 2) {

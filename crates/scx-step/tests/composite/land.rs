@@ -201,3 +201,66 @@ fn a_table_that_is_read_is_not_unused() {
         "{said:?}"
     );
 }
+
+/// A representation with an item of the kind `kind`, which no reader takes, beside `also`.
+fn strange(f: &mut File, kind: &str, also: &str) -> u64 {
+    let ends = ["A", "Z"].map(|v| f.add(format!("DESCRIPTIVE_REPRESENTATION_ITEM('batch','{v}')")));
+    let item = f.add(format!("{kind}('batch',(#{},#{}))", ends[0], ends[1]));
+    f.add(format!("REPRESENTATION('batch',({also}#{item}),#4)"))
+}
+
+/// What a property gives a ply and the reader has no use for is still said to be unused: alone,
+/// as a ply's property, and beside the ply's thickness, which is read.
+#[test]
+fn what_the_reader_passes_over_is_still_unused() {
+    for kind in ["VALUE_RANGE", "A_SUPPLIERS_ITEM"] {
+        let one = [(kind.to_owned(), 1)];
+        let mut p = plate("PLY_LAMINATE", &FOUR, 0.0);
+        let rep = strange(&mut p.file, kind, "");
+        assert_eq!(unused(&p.file), one);
+        p.file.property("batch", p.plies[0], rep);
+        assert_eq!(unused(&p.file), one);
+        assert_eq!(p.file.composites().unread, []);
+
+        let (_, ply) = p.file.product("P5", "ply");
+        p.file.uses(p.sequences[3], ply);
+        let thickness = p
+            .file
+            .add("MEASURE_REPRESENTATION_ITEM('thickness',LENGTH_MEASURE(0.25),#1)");
+        let rep = strange(&mut p.file, kind, &format!("#{thickness},"));
+        p.file.property("thickness", ply, rep);
+        assert_eq!(unused(&p.file), [(kind.to_owned(), 2)]);
+        let c = p.file.composites();
+        let read = c.plies.iter().find(|p| p.definition == ply).unwrap();
+        assert_eq!((read.thickness, &c.unread[..]), (Some(0.25), &[][..]));
+    }
+}
+
+/// A relationship is used by what stands at its two ends: one that names a layer in the other
+/// place, or an angle that is no layer's, is not.
+#[test]
+fn a_relationship_is_used_by_its_ends() {
+    let mut p = plate("PLY_LAMINATE", &FOUR, 0.0);
+    let (_, bar) = p.file.product("bar", "part");
+    p.file.made_from(bar, p.plies[0]);
+    assert_eq!(unused(&p.file), [("product configurations".to_owned(), 1)]);
+
+    let mut p = plate("PLY_LAMINATE", &FOUR, 0.0);
+    let m = p
+        .file
+        .add("MEASURE_REPRESENTATION_ITEM('',PLANE_ANGLE_MEASURE(5.),#10)");
+    let angle = p
+        .file
+        .add(format!("PLY_ANGLE_REPRESENTATION('',(#{m}),#4)"));
+    let basis = p.file.cartesian(p.table, 10.0);
+    p.file
+        .add(format!("PLY_ORIENTATION_ANGLE('','',#{basis},#{angle})"));
+    let one = |k: &str| (k.to_owned(), 1);
+    assert_eq!(
+        unused(&p.file),
+        [
+            one("PLY_ANGLE_REPRESENTATION"),
+            one("PLY_ORIENTATION_ANGLE")
+        ]
+    );
+}

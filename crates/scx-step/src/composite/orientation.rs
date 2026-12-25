@@ -8,10 +8,10 @@ use scx_num::vector3d::Vec3;
 use scx_p21::exchange::{Exchange, Instance, Param};
 use scx_p21::part42::geom::Placement;
 
+use super::UnreadKind;
 use super::graph::{Graph, items, representation, text};
-use super::shape::{Geometry, Links, Outline};
+use super::shape::{Geometry, Links, Outline, Unsaid};
 use super::unit::{NoValue, angle, boolean, named, one_of};
-use super::{Unread, UnreadKind};
 
 /// A fibre angle of a ply and the basis it is measured from.
 #[derive(Clone, Debug, PartialEq)]
@@ -91,6 +91,8 @@ pub(super) struct Guides {
     read: BTreeMap<u64, Result<(f64, bool), UnreadKind>>,
     /// How many items of the representations that list curves may still be looked at.
     left: Links,
+    /// The offsets and senses found (entity ids).
+    pub used: BTreeSet<u64>,
 }
 
 impl Guides {
@@ -98,6 +100,7 @@ impl Guides {
         Self {
             read: BTreeMap::new(),
             left: Links(super::MAX_LINKS),
+            used: BTreeSet::new(),
         }
     }
 }
@@ -118,18 +121,16 @@ pub(super) fn rosette(
     geometry: &mut Geometry<'_>,
     guides: &mut Guides,
     id: u64,
-    unread: &mut Vec<Unread>,
+    unread: &mut Unsaid,
 ) -> Option<Rosette> {
     let e = ex
         .get(id)
         .filter(|e| e.has("REINFORCEMENT_ORIENTATION_BASIS"))?;
     let p = representation(e)?;
+    unread.takes(id);
     let transformed = graph.moved.contains(&id);
     if transformed {
-        unread.push(Unread {
-            entity: id,
-            what: UnreadKind::Transformed,
-        });
+        unread.say(id, UnreadKind::Transformed);
     }
     let context = p.get(2).and_then(Param::as_ref_id);
     // The schema has one item; the practice's figure 18 lists a curve's offset and sense beside
@@ -141,8 +142,11 @@ pub(super) fn rosette(
     });
     let item = listed.next();
     let several = listed.any(|(i, ..)| item.is_some_and(|first| first.0 != i));
+    if let Some((i, ..)) = item.filter(|_| !several) {
+        unread.takes(i);
+    }
     let mut say = |entity, what| {
-        unread.push(Unread { entity, what });
+        unread.say(entity, what);
         Basis::Unread
     };
     let basis = match item {
@@ -152,13 +156,13 @@ pub(super) fn rosette(
         Some((_, _, Kind::UserDefined)) => say(id, UnreadKind::UserDefined),
         Some((i, e, kind)) => {
             let read = match kind {
+                _ if geometry.dry && !matches!(kind, Kind::Curve) => Ok(Basis::Unread),
                 Kind::Cartesian => geometry.placement(context, i).map(Basis::Placement),
                 Kind::Polar => geometry.placement(context, i).map(Basis::Radial),
                 Kind::Curve => {
-                    let guide = guides
-                        .read
-                        .entry(i)
-                        .or_insert_with(|| of_curve(ex, graph, i, e, &mut guides.left));
+                    let guide = guides.read.entry(i).or_insert_with(|| {
+                        of_curve(ex, graph, i, e, &mut guides.left, &mut guides.used)
+                    });
                     let (offset, reverse) = match guide {
                         Ok(g) => *g,
                         Err(what) => {
@@ -167,11 +171,15 @@ pub(super) fn rosette(
                             return Some(unread_basis(id, name, transformed));
                         }
                     };
-                    geometry.outline(context, i).map(|curve| Basis::Curve {
-                        curve,
-                        offset,
-                        reverse,
-                    })
+                    if geometry.dry {
+                        Ok(Basis::Unread)
+                    } else {
+                        geometry.outline(context, i).map(|curve| Basis::Curve {
+                            curve,
+                            offset,
+                            reverse,
+                        })
+                    }
                 }
                 _ => geometry.outline(context, i).map(Basis::Cylinder),
             };
@@ -235,6 +243,7 @@ fn of_curve(
     id: u64,
     e: &Instance,
     left: &mut Links,
+    used: &mut BTreeSet<u64>,
 ) -> Result<(f64, bool), UnreadKind> {
     let (mut offsets, mut senses) = (Vec::new(), Vec::new());
     let mut unknown = false;
@@ -259,12 +268,14 @@ fn of_curve(
             if let Some(a) = angle(ex, e) {
                 if is(&OFFSET) {
                     offsets.push((name, a));
+                    used.insert(item);
                 } else {
                     unknown |= of_basis;
                 }
             } else if let Some(b) = boolean(e) {
                 if is(&REVERSE) {
                     senses.push((name, b));
+                    used.insert(item);
                 } else {
                     unknown |= of_basis;
                 }

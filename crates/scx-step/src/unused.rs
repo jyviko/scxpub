@@ -169,15 +169,6 @@ const THROUGH: [&str; 33] = [
     "VIEW_VOLUME",
 ];
 
-/// The relationships [`composite::read`](crate::composite::read()) follows from a laminate table
-/// or a layer, and that are of no other use here.
-const JOINS: [&str; 4] = [
-    "DRAPED_ORIENTATION_ANGLE",
-    "LAID_ORIENTATION_ANGLE",
-    "MAKE_FROM_USAGE_OPTION",
-    "PLY_ORIENTATION_ANGLE",
-];
-
 /// The group of an unused record: a named one, or its kind's own name.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Group<'a> {
@@ -207,8 +198,8 @@ impl<'a> Group<'a> {
 
 /// The warnings of what `ex` holds unused, `taken` being the bodies the read took or skipped and
 /// `files` the documents it gave as a part's external files, or found those by, and `layers` what
-/// the laminate tables that are read are made of (`Parted::taken`): the named groups in the
-/// tables' order, then the other kinds by their first record; at most [`MAX_UNUSED`], and the
+/// the composite read takes or names of the laminate tables (`Parted::taken`): the named groups in
+/// the tables' order, then the other kinds by their first record; at most [`MAX_UNUSED`], and the
 /// totals where there are more.
 pub(crate) fn warnings(
     ex: &Exchange,
@@ -356,7 +347,7 @@ impl<'a> Kinds<'a> {
         if e.records().iter().any(|r| body_kind(&r.name).is_some()) {
             return (!taken.contains(&id)).then_some(Group::Bodies);
         }
-        if !self.layers.is_empty() && (self.layers.contains(&id) || self.joins_layer(e)) {
+        if self.layers.contains(&id) {
             return None;
         }
         if let Some(placed) = self.placed.get(&id) {
@@ -373,14 +364,6 @@ impl<'a> Kinds<'a> {
             }
         }
         other
-    }
-
-    /// Whether `e` says what a table or a layer is made from or into, or measures its angle.
-    fn joins_layer(&self, e: &Instance) -> bool {
-        JOINS.iter().any(|k| e.has(k))
-            && (e.records().iter().flat_map(|r| &r.params))
-                .filter_map(Param::as_ref_id)
-                .any(|id| self.layers.contains(&id))
     }
 
     /// Whether what holds `e` holds what `e` refers to: a kind no reader takes, geometry, or a

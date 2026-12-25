@@ -146,6 +146,8 @@ pub(super) struct Geometry<'a> {
     /// The file's geometry with every complex instance as the simple one ([`normalised`]).
     normal: &'a Exchange,
     opts: &'a ReadOptions,
+    /// Only what is taken is asked for ([`super::read::taken`]): no geometry is read.
+    pub dry: bool,
     /// How many segments of composite curves within others may still be followed.
     joined: Links,
     /// What a shape or curve stands on is read in the units of each context that lists it. The
@@ -171,11 +173,20 @@ pub(super) struct Geometry<'a> {
 }
 
 impl<'a> Geometry<'a> {
+    /// As [`new`](Self::new), but no geometry is read ([`Self::dry`]).
+    pub fn dry(ex: &'a Exchange, normal: &'a Exchange, opts: &'a ReadOptions) -> Self {
+        Self {
+            dry: true,
+            ..Self::new(ex, normal, opts)
+        }
+    }
+
     pub fn new(ex: &'a Exchange, normal: &'a Exchange, opts: &'a ReadOptions) -> Self {
         Self {
             ex,
             normal,
             opts,
+            dry: false,
             joined: Links(super::MAX_LINKS),
             met: BTreeSet::new(),
             met_in: BTreeSet::new(),
@@ -209,6 +220,9 @@ impl<'a> Geometry<'a> {
     /// `text` for the name of what entity `#id` is read as: empty, and `#id` one of
     /// [`Self::unnamed`], where more long text than [`MAX_TEXT`] would be copied.
     pub fn copied(&mut self, id: u64, text: &str) -> String {
+        if self.dry {
+            return String::new();
+        }
         if text.len() > LONG && !self.text.take(text.len()) {
             self.unnamed.insert(id);
             return String::new();
@@ -480,7 +494,10 @@ impl<'a> Geometry<'a> {
     ) -> bool {
         for &rep in core::iter::once(&rep).chain(more) {
             let (e, p) = match self.representation(rep) {
-                Ok(of) => of,
+                Ok(of) => {
+                    unread.takes(rep);
+                    of
+                }
                 Err(why) => {
                     unread.say(rep, UnreadKind::of(why));
                     shape.whole = false;
@@ -507,6 +524,7 @@ impl<'a> Geometry<'a> {
                     self.item(rep, context, item, (shape, stated), unread);
                     continue;
                 };
+                unread.takes(item);
                 for element in set.iter().filter_map(Param::as_ref_id) {
                     if !links.one() {
                         unread.say(rep, UnreadKind::TooMany);
@@ -537,6 +555,8 @@ impl<'a> Geometry<'a> {
             };
             shape.whole &= self.ex.get(id).is_some_and(none);
             unread.say(id, what);
+        } else {
+            unread.takes(id);
         }
     }
 
@@ -550,8 +570,15 @@ impl<'a> Geometry<'a> {
     ) -> core::result::Result<(), UnreadKind> {
         let bad = UnreadKind::of;
         let e = self.get(id).map_err(bad)?;
+        if self.dry && (body_kind(e.name()).is_some() || is_geometry(e)) {
+            return Ok(());
+        }
         // What two representations of one shape list in units of one size is one item of it.
-        let units = self.resolved(context).map(|r| sizes_of(r.units));
+        let units = if self.dry {
+            None
+        } else {
+            self.resolved(context).map(|r| sizes_of(r.units))
+        };
         if !stated.met.insert((units, id)) {
             return Ok(());
         }
@@ -667,10 +694,27 @@ impl Links {
 pub(super) struct Unsaid {
     pub unread: Vec<Unread>,
     said: BTreeSet<(u64, &'static str)>,
+    /// What was taken or said (entity ids); `None` where nobody asks.
+    pub taken: Option<BTreeSet<u64>>,
 }
 
 impl Unsaid {
+    /// Nothing yet; what is taken is kept where it is `asked` for.
+    pub fn new(asked: bool) -> Self {
+        Self {
+            taken: asked.then(BTreeSet::new),
+            ..Self::default()
+        }
+    }
+
+    pub fn takes(&mut self, entity: u64) {
+        if let Some(taken) = &mut self.taken {
+            taken.insert(entity);
+        }
+    }
+
     pub fn say(&mut self, entity: u64, what: UnreadKind) {
+        self.takes(entity);
         if self.said.insert((entity, what.name())) {
             self.unread.push(Unread { entity, what });
         }

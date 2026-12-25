@@ -163437,8 +163437,8 @@ base across the next side's edge, 0.5 from the corner, which is 2.8 degrees wide
 - **Numbers.** `ImportedBody::number`, `Built::number` and `PlacedBody::number` are a body's place as it was with the layers among the others;
   `Imported::numbered` and `Import::all_built` find by it. The next lists of this kind (construction geometry) share the one counter.
 - Tables under the names before AP209 edition 2 and smeared materials are listed, not read; their layers stay parts.
-- What the reader takes is not named as unused content (`Parted::taken`), told by record and not by kind, as the same kinds stand in tables it
-  only lists. `scx_p21::units::stated_prefix` is the one table of SI prefixes.
+- What the reader takes or names itself is not named as unused content (`Parted::taken`): the import runs the reader's own walk with no geometry
+  read. A supplier's item or a value range beside a ply's thickness is still named, and so is a table that is only listed. `scx_p21::units::stated_prefix` is the one table of SI prefixes.
 - Limits of 1,000,000 links, steps, items and values read again, each counted apart; what they leave out is said (`TooMany`).
 - Tests: `scx-step` `tests/composite/`. `land.rs`: an assembly scx writes, a plate in it twice, reads back the same with a laminate on the plate.
 - Open: no file of another program was at hand; nothing shows the data yet; writing is #463.
