@@ -22,6 +22,7 @@ pub mod parse;
 pub mod part42;
 pub mod product;
 pub mod protocol;
+mod short_names;
 mod text;
 pub mod units;
 pub mod write;

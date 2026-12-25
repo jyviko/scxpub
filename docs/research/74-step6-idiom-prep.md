@@ -2244,6 +2244,19 @@ An unreadable unit listed beside one of its kind that reads is ignored and named
 Not covered: tessellated items have a unit lookup of their own (`tessellated::length`) and report no
 assumed unit, named or not.
 
+### 23.8 Short entity names (scx#292, 12-24)
+
+The four names that lost the bodies or the size (`ABSR`, `GUAC`, `CYLSRF`, `SUNT`) were not among the
+36 pairs `text.rs` carried. The table is now ISO's whole list, 2,407 pairs, in `short_names.rs`,
+whose header has its origin, date, digest and terms; an ignored test compares it with a copy of the
+list. Sorted by short name and searched by halves, as forty entities (`LINE`, `PLANE`, `CIRCLE`) are
+their own short names and are looked up in every file. No short name in the list is another
+entity's long one, so a file of long names reads as before.
+
+With 36 pairs `parse(write(x)) == x` failed for an exchange that held an entity by a short name and
+the generated round trips never drew one; with the whole list they did (`SL`). `write` now refuses
+such a record (`Unwritable::ShortName`).
+
 ## 20. SU7 as built (11-27)
 
 `scx_surface::recognize` and `scx_surface::recognize_written`, in `crates/scx-surface/src/recognize.rs`

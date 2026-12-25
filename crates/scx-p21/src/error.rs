@@ -515,6 +515,13 @@ pub enum Unwritable {
     /// A keyword that is not upper-case letters, digits and `_` starting with a letter or
     /// `_`, `!` first for a user-defined one (§5.4 `KEYWORD`).
     BadKeyword(String),
+    /// An entity by its short name (§12.2.11), which reads back as the long one.
+    ShortName {
+        /// The name given.
+        name: String,
+        /// The entity it stands for.
+        long: &'static str,
+    },
     /// An enumeration value that is not upper-case letters, digits and `_` starting with a
     /// letter or `_` (§5.4 `ENUMERATION`).
     BadEnumeration(String),
@@ -533,6 +540,7 @@ impl Unwritable {
         match self {
             Self::NonFiniteReal(..) => "non_finite_real",
             Self::BadKeyword(..) => "unwritable_keyword",
+            Self::ShortName { .. } => "unwritable_short_name",
             Self::BadEnumeration(..) => "unwritable_enumeration",
             Self::BadBinary(..) => "unwritable_binary",
             Self::EmptyComplex => "empty_complex",
@@ -595,6 +603,12 @@ impl fmt::Display for Unwritable {
         match self {
             Self::NonFiniteReal(x) => write!(f, "the real {x} has no Part 21 form"),
             Self::BadKeyword(k) => write!(f, "`{k}` is not a Part 21 keyword"),
+            Self::ShortName { name, long } => {
+                write!(
+                    f,
+                    "`{name}` is the short name of {long}, which is written long"
+                )
+            }
             Self::BadEnumeration(e) => write!(f, "`{e}` is not a Part 21 enumeration value"),
             Self::BadBinary(b) => write!(f, "`{b}` is not a Part 21 binary"),
             Self::EmptyComplex => f.write_str("a complex instance needs at least one part"),
@@ -947,6 +961,10 @@ mod tests {
         let unwritable = [
             Unwritable::NonFiniteReal(0.0),
             Unwritable::BadKeyword(String::new()),
+            Unwritable::ShortName {
+                name: String::new(),
+                long: "",
+            },
             Unwritable::BadEnumeration(String::new()),
             Unwritable::BadBinary(String::new()),
             Unwritable::EmptyComplex,
