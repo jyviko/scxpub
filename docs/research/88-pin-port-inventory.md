@@ -163432,8 +163432,13 @@ base across the next side's edge, 0.5 from the corner, which is 2.8 degrees wide
   twin the cheek's side ran on to the slope and lay under the cap a second time: no volume, twice the section's part below the
   web's front in area, `2 (S - A)` with `S = r^2 (tan(t/2) - t/2)`, `A = r d - (d sqrt(r^2 - d^2) + r^2 asin(d/r)) / 2`,
   `d = r tan(t/2)`: 2.386233 at 15 and 0.265137 at 5, as measured on the four recorded calls. The bodies as recorded are right.
-- **The cure.** `own_plane::flush` measures the net against the plane its face's own corners span (`of_net`, PF7782's reading):
-  nothing is recognised, and geometry promotion on or off gives the same body. `Insert::step_wall` cuts a face proved on the plane.
+- **The cure.** `own_plane::flush` measures the net against the cap's own plane through the vertex, over the whole face
+  (`measured`, shared with PF7782's `of_net`): nothing is recognised, and geometry promotion on or off gives the same body. No sine
+  between two normals is asked of a net: 5e-10 is 2.5e-5 at the end of 50000 mm. `Insert::step_wall` cuts a face proved on the plane.
+- **Past an open end** (t2 1288Z). `flat::cover` puts the uv box on the net's knots, and the hulls hold nothing past them, so
+  a face that runs on over the end piece continued was proved on its plane by the part before the end. `flat::whole` puts a side on the
+  end only where every use is proved on the near side of it; else what lies past it is enclosed too (64 boxes), and the points
+  tried are spread over the whole face. `carried_end::departs`, the bound stated beside that proof, reads the same box.
 - On a net step face beside exact supports the section is a circle, which has no closed form there: its image is fitted within the
   approximation tolerance, its bound proved (`Insert::image_on`), as a set-back corner's edge is (PF6266).
 - **Not told** (neither on the plane nor off it): under Sample the points tried decide, `Decided(NetOwnPlane)`, asked before the
@@ -163444,7 +163449,8 @@ base across the next side's edge, 0.5 from the corner, which is 2.8 degrees wide
   bodies (4961.739517108 and 4961.739517103 against the integral's 4961.739517436 at the slot wall). Records and one test.
 - Tests: `scx-blend` `a_smooth_end_across_a_sloped_step_cuts_a_net_step_face` (four forms, r 0.5 to 60, both mirrors, promotion on
   and off, closed-form volume and area), `a_sloped_step_face_not_told_from_the_cap_s_plane_is_named_and_owed`,
-  `a_net_is_flush_with_the_plane_it_is_measured_on`; `scx-difftest`
+  `a_net_is_flush_with_the_plane_it_is_measured_on`, `a_face_past_the_open_end_of_its_net_is_read_there`,
+  `a_nets_tilt_counts_over_its_reach`; `scx-difftest`
   `chamfers_running_on_into_a_round_hold_their_volumes_on_the_nurbs_twin`; four lines of `form_twin_kept.txt`.
 - sampled: `NetOwnPlane`, its one fork asked by a second caller, prove+sample. retries: none. slow-downs: one pass over a net's control points at a cap
   beside a net, twice; not measured. solidcore bugs: none. pin-shape: none.

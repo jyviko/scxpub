@@ -934,8 +934,8 @@ pub enum InsertError {
         /// The edge that meets it, or whose rail does (the piece itself where no one edge does).
         edge: EdgeId,
     },
-    /// Whether the step face at a round's end, a net whose corners span the end cap's plane, stays
-    /// on that plane is not decided, so neither is whether the cap would cover it (row `PF7720`).
+    /// Whether the step face at a round's end, a net, stays on the end cap's plane is not decided,
+    /// so neither is whether the cap would cover it (row `PF7720`).
     StepFace {
         /// The vertex the round ends at.
         vertex: VertexId,
@@ -26368,14 +26368,15 @@ impl Insert<'_> {
     }
 
     /// The pin's `find_step_wall_crossing` (#25498): where a smooth End's cap at `v` has a
-    /// spoke along the edge between its support and `host`, a plane face flush with the cap's `plane` (a step face), the first point where the cap's rib `rib` crosses another edge
+    /// spoke along the edge between its support and `host`, a plane face flush with the cap's
+    /// `plane` (a step face), the first point where the cap's rib `rib` crosses another edge
     /// of `host` at `v` (its wall), away from the rib's ends and from `v` by more than the
     /// reach. The two faces doubly cover the cap past the wall otherwise (row `PF2525`): the
     /// step face runs on to the spoke on one side, the cap on the other. `None` where `host`
     /// is no plane flush with the cap, or the rib crosses no such edge.
     ///
-    /// A net counts as flush where its face's own corners span the cap's plane through `v` and the
-    /// whole face is measured to stay on it ([`crate::own_plane::flush`]), so the same body is cut
+    /// A net counts as flush where its whole face is measured to stay on the cap's plane through
+    /// `v`, past an open end of the net too ([`crate::own_plane::flush`]), so the same body is cut
     /// alike however its step face is written; the pin asks `is_planar` of any surface.
     ///
     /// The pin asks its general curve intersection within its 3D tolerance; here
