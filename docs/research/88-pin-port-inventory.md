@@ -163596,3 +163596,20 @@ base across the next side's edge, 0.5 from the corner, which is 2.8 degrees wide
   `blends.rs`, `pf8869`: `feet_that_turn_back_along_an_ellipse_show_no_overlap` (two parallel cuts of a unit cylinder, 6 apart),
   `an_arc_many_turns_up_is_read_where_it_runs` and
   `stretches_overlap_only_where_points_of_the_old_one_show_it`.
+
+### PF8755 as built (12-25)
+
+**A closed rail whose end is a hair off its support's seam is cut where it crosses the seam.** A shaft of radius 10 with a cross hole of radius 3, the hole's seam at 0.01 degrees: the mouth chamfered 0.3 was refused `SeamUndecided` in both
+modes, rounded 0.5 `EdgeEndOffVertex` under Prove; at -0.01 degrees the chamfer was refused `FaceWraps`.
+
+- The rim's vertex is on the seam, but the section through it leans with the rim, so the foot on the hole's wall is off the seam by about the size times the lean (1.6e-5 for 0.3 at 0.01 degrees). `Insert::crossings` took a foot within the
+  reach (2e-5 and the run's bound, how near two rails' ends are one vertex) as standing on the seam and ended the seam there. Past the zone (1e-5) that is false: the rail crosses the seam beside the vertex, and the seam misses it.
+- For a closed rail whose end is beside its support's seam the test is now the zone; one past the seam's own end, where there is no crossing, keeps the reach (`narrow_wall_strip::an_exact_round_runs_on_over_the_strip`). Beside the seam and past the zone the crossing is solved for, as it was past the reach, and has a vertex of its own (`exit_vertex`, as row PF7074's exits have). The seam is not moved and the blend is
+  not split. The rail's piece between the two vertices is as short as the foot is off the seam, 1.0e-5 at the least (about 2e-5 before).
+- **Table** (before and after on the join 033dc65ba6, which holds row PF8352): 2784 blends: holes 3 and 5 (shaft seam underneath), hole 3 with its seam beside 90 degrees and the shaft's at 45, hole 3 with the shaft's seam through the mouth; 28 angles from -1 to 1 degrees and 40; chamfer and round 0.1, 0.3
+  and 0.8; as made and on NURBS twins; Prove and Sample. Refused 315 before, 0 now; no other result changed. Every volume is within 7e-6 of the one with the seam at 40 degrees. Sample: all clean at Full. Prove: 177 rounds of 0.1 and 0.3 on
+  twins leave one face pair undecided (`SsiRefused`, `Unresolved`), 147 of them before too and at 40 degrees alike.
+- pin (d917cbe37f), as made, holes 3 and 5, eleven seams from -0.01 to 1 degrees and 40, both kinds at 0.1, 0.3, 0.5 and 0.8: builds 184 of 192, sound, each volume that of the seam at 40 to the last digit printed. The other eight are hole 3 at
+  0.001 degrees, where every blend is refused `NotSolid`; scx builds them.
+- Test: scx-blend `closed_traced_rim::a_mouth_whose_holes_seam_is_a_hair_beside_the_section_is_blended_as_elsewhere`.
+- sampled: none new. retries: none. slow-downs: one crossing solve for a closed rail whose end is between the zone and the reach off the seam, refused before.
