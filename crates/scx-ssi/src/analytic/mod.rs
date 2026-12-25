@@ -179,6 +179,7 @@ mod screw_corner;
 mod screw_cross;
 mod screw_meridian;
 mod screw_plane;
+mod screw_touch;
 mod section;
 pub(crate) use section::{beside_tangents, may_meet};
 mod spindle;
@@ -1144,6 +1145,8 @@ mod screw_cross_tests;
 mod screw_meridian_tests;
 #[cfg(test)]
 mod screw_plane_tests;
+#[cfg(test)]
+mod screw_touch_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]

@@ -754,6 +754,45 @@ impl OnChart {
         if self.over == other.over && self.reference == other.reference {
             return true;
         }
+        self.nears_line(other, a, b)
+    }
+
+    /// The whole periods, of `u` and of `v`, that `other`'s uv stands on from this one's all over
+    /// `[a, b]` of their one parameter: one count each (`0` for a coordinate with no period), or
+    /// `None` where it is not proved to be one. Both have to be one 3-D curve on one chart at one
+    /// shift, so at each parameter their uv are a whole number of periods apart; which, their
+    /// lifts tell. Proved here from the lifts themselves, on nothing the makers checked:
+    ///
+    /// - this one's values are held within a quarter period of its reference line over `[a, b]`;
+    /// - the two lines stand `n` periods apart to less than a quarter at both ends, so between
+    ///   them too. This one's value moved on by `n` is then less than half a period from
+    ///   `other`'s line: it is the lift `other` takes there.
+    #[must_use]
+    pub fn periods_on(&self, other: &Self, a: f64, b: f64) -> Option<[f64; 2]> {
+        if self.curve != other.curve || self.chart != other.chart || self.shift != other.shift {
+            return None;
+        }
+        let ts = self.curve_span(a, b);
+        let mut on = [0.0; 2];
+        for (axis, (on, period)) in on.iter_mut().zip(self.chart.periods()).enumerate() {
+            let Some(period) = period else { continue };
+            let apart = [ts.lo, ts.hi].map(|t| {
+                let t = Ivl::from(t);
+                (other.line_at(t, axis) - self.line_at(t, axis)) / Ivl::from(period)
+            });
+            let n = apart[0].mid().round();
+            let near = |x: Ivl| (x - Ivl::from(n)).mag() < 0.25;
+            if !(n.is_finite() && apart.into_iter().all(near)) {
+                return None;
+            }
+            *on = n;
+        }
+        self.nears_line(self, a, b).then_some(on)
+    }
+
+    /// Whether `other`'s values over `[a, b]` are proved within a quarter period of this one's
+    /// reference line, run on past its own span; `other` is on this one's chart at its shift.
+    fn nears_line(&self, other: &Self, a: f64, b: f64) -> bool {
         let periods = self.chart.periods();
         // perf: at most 2^8 boxes, and one box where a rail turns a little on its wall
         let mut open = vec![(a, b, 8_u32)];
@@ -1538,6 +1577,15 @@ pub(crate) mod tests {
         assert!(!oc.serves(&off, 0.0, 0.25 * TAU));
         let steep = made([0.0, 0.25 * TAU], [0.0, 0.4 * p]);
         assert!(!steep.serves(&oc, 0.25 * TAU, 2.0 * TAU));
+        // How many periods one stands on from the other, one count all over the stretch: the
+        // piece's from the whole, a turn off or not; not where a line parts from its own values,
+        // nor where the two lines part by more than the count tells.
+        let quarter = [0.0, 0.25 * TAU];
+        assert_eq!(oc.periods_on(&piece, 0.0, quarter[1]), Some([0.0; 2]));
+        assert_eq!(oc.periods_on(&off, 0.0, quarter[1]), Some([1.0, 0.0]));
+        assert_eq!(off.periods_on(&oc, 0.0, quarter[1]), Some([-1.0, 0.0]));
+        assert_eq!(steep.periods_on(&steep, 0.0, 2.0 * TAU), None);
+        assert_eq!(oc.periods_on(&steep, 0.0, 2.0 * TAU), None);
         // Shifted by a turn, and reversed.
         let s = oc.shifted([-1.0, 5.0]).unwrap();
         assert!((s.point(1.0).x - (oc.point(1.0).x - p)).abs() < 1e-12);
