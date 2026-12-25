@@ -535,8 +535,9 @@ fn the_entries_name_their_part_and_stand_beside_the_validation_properties() {
     assert_eq!(run(|cx| plan(&parts, 0, &opts, cx)).unwrap_err(), error);
 }
 
-/// The plan says which edition the file will be in, as the write does: the first where none is
-/// named, the one that is otherwise, whatever is left out.
+/// The plan says which edition the file will be in and what needs it, as the write does: the
+/// second where none is named, for the validation properties of the tolerances, and the one that is
+/// otherwise. In the first these properties are left out, and the plan lists them too.
 #[test]
 fn the_plan_says_the_edition() {
     let (b, mut pmi) = plate();
@@ -544,13 +545,19 @@ fn the_plan_says_the_edition() {
     let b = [b];
     let parts = [one_part(&b, &pmi)];
     let leave = WriteOptions::default();
-    let third = leave.clone().in_edition(Ap242Edition::Third);
-    for (opts, edition) in [(leave, Ap242Edition::First), (third, Ap242Edition::Third)] {
+    let [first, third] =
+        [Ap242Edition::First, Ap242Edition::Third].map(|e| leave.clone().in_edition(e));
+    for (opts, edition, needing, omitted) in [
+        (leave, Ap242Edition::Second, 3, 1),
+        (third, Ap242Edition::Third, 3, 1),
+        (first, Ap242Edition::First, 0, 4),
+    ] {
         let planned = run(|cx| plan(&parts, 0, &opts, cx)).unwrap();
         let w = run(|cx| write(&parts, 0, &opts, cx)).unwrap();
         assert_eq!((planned.edition, w.edition), (edition, edition));
-        assert_eq!((planned.needing, w.needing), (vec![], vec![]));
-        assert_eq!((planned.omitted.len(), w.omitted.len()), (1, 1));
+        assert_eq!(w.needing.len(), needing);
+        assert_eq!(w.omitted.len(), omitted);
+        assert_eq!((planned.needing, planned.omitted), (w.needing, w.omitted));
     }
 }
 

@@ -162507,3 +162507,15 @@ wide enough to swallow the bore's mouth (from 0.602 / sin 20 = 1.760 on), asked 
   `a_piece_whose_middle_has_no_direction_is_not_passed_over` (a cubic A, B, A, B) and
   `the_refusal_names_the_pick_and_the_wall_that_lead_to_the_piece` (two bores, either order of the picks). sampled: none new. retries: the square end is the pin's own retry, its faces owe `PinRetry`.
   slow-downs: on that route alone, a point of each unpicked edge of the part held against the filled edges. pin-shape: none.
+
+## PF8712 as built (2026-12-25): the check on a tolerance or an ordinary size takes a STEP file to AP242 edition 2 (Brett, D153)
+
+- The schema of edition 1 takes no property on a tolerance or a `DIMENSIONAL_SIZE`. With validation properties on and no edition named,
+  one such property takes the file to edition 2; it was written in edition 1 before. With edition 1 named the record stays, its property
+  is left out and listed (`Omitted::Check`, `PmiCause::CheckEdition`), and `OnUnwritable::Refuse` refuses.
+- The need is the property's, not the record's (`Element::Check`, `scx-step` `write/edition.rs` `Taken::need`, `write/pmi.rs`
+  `Checks`). A size with no figure asks for nothing; a tolerance always does. Validation off: no need and nothing left out.
+- Ordinary sizes are measured before the first instance instead of while they are written, once, on the same budget for the part.
+- `plan` and `write` say the same, being one function.
+- Tests: `scx-step` `tests/write/edition.rs` (written and read back in both editions), `tests/write/left_out.rs`,
+  `src/write/edition/tests.rs`. Research 100, "The editions of AP242".

@@ -449,19 +449,27 @@ four with the same attributes in the same order. Two attributes have a wider typ
 (`styled_item.styles` may be empty, `representation_relationship.rep_1` and `rep_2` may be a
 reference), which what is written fits as it did. The schemas' rules were not evaluated.
 
-**One value does not fit edition 1.** `property_definition.definition` is a
-`characterized_definition`, which takes in a `characterized_item`, and with it a tolerance or a
-`dimensional_size`, from edition 2 on. The validation property of one record (RP 4.1 §10.1.2) is
-written on just these, by default, in edition 1 too. It stays so: the files are as they were before
-there was a choice. Of NIST's six files that state edition 1, CTC 04 has 13 such properties and the
-others none. Whether they should ask for edition 2 is open; it would be one more need, and every
-file with a size or a tolerance and its validation properties would be in edition 2.
+**The check on one record needs edition 2** (Brett, D153, 12-25; PF8712). `property_definition.definition`
+is a `characterized_definition`, which takes in a `characterized_item`, and with it a tolerance or a
+`dimensional_size`, from edition 2 on; RP 4.1 §10.1.2 leaves both out for edition 1. The validation
+property of one record (what it affects) is written on just these, on a tolerance always, as it states
+the datum references even where there are none, and on a size or a pattern with a figure to state. So:
+- With no edition named, one such property takes the file to edition 2 (`Element::Check` in
+  `Written::needing`). Every file with a tolerance and validation properties is in edition 2 or later.
+- In edition 1, named, the record is written without it and the loss is listed (`Omitted::Check`,
+  `step_pmi_check_edition`). The strict option refuses the file.
+- The properties on a datum, a datum target, a location and a size that is a datum's feature are on
+  shape aspects or relationships of two, which edition 1 takes. They stay, as do the part's counts and
+  its volume and area.
+- Whether a size has a figure is measured before the file is begun (`write/pmi.rs`, `checks`), once.
 
 To come with a need of their own: persistent identifiers and composite layers (edition 4),
 placeholders for drawn PMI (edition 3) and the default view (edition 2).
 
-Tests: in `tests/write/edition.rs` a bare block and an assembly with every kind of PMI are in
-edition 1 with none named, and in the one that is; the four files of the assembly differ in those
+Tests: in `tests/write/edition.rs` a bare block, and an assembly with every kind of PMI and no
+validation properties, are in edition 1 with none named, and in the one that is; with these properties
+the assembly is in edition 2 (`a_check_on_a_tolerance_or_an_ordinary_size_needs_edition_2`, written and
+read back in both). Without them the four files of the assembly differ in those
 two lines only and `Protocol` reads the edition back; every entity in them is on the list read off
 edition 1; and with none named the file is byte for byte the one written at 3e3dc89396
 (`tests/data/plate_pmi.step`). `the_assembly_reads_back_as_given` reads that assembly back whole:
