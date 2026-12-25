@@ -253,6 +253,17 @@ pub enum KeepError {
         /// The first picked edge of the rim.
         edge: scx_brep::EdgeId,
     },
+    /// Another face of the same solid is not proved clear of what the band of a flat end's own rim
+    /// takes (row PF8677): the cut, run on past the band's feet, could take the material there too.
+    Beside {
+        /// That face.
+        face: FaceId,
+    },
+    /// The body's other solids were not set aside from the one the picks are on (row PF8677).
+    Others(ErrorKind),
+    /// Something of the body stands in the way of the cuts at a flat end, and a sheet, a wire or a
+    /// vertex in space is in the body, which is not set aside as a solid is (row PF8677).
+    Loose,
 }
 
 impl KeepError {
@@ -267,7 +278,10 @@ impl KeepError {
             Self::OtherRound { .. }
             | Self::BoreNotCarried { .. }
             | Self::SidesNotTold { .. }
-            | Self::Planes { .. } => ErrorKind::Unsupported,
+            | Self::Planes { .. }
+            | Self::Beside { .. }
+            | Self::Loose => ErrorKind::Unsupported,
+            Self::Others(kind) => *kind,
             Self::SealedCut { .. } | Self::SidesDoNotClose { why: None, .. } => ErrorKind::Refused,
             Self::Unbounded { why: Some(e), .. } => e.kind(),
             Self::Unbounded { why: None, .. } => ErrorKind::Defect,
@@ -301,6 +315,20 @@ impl core::fmt::Display for KeepError {
                 f,
                 "the band is traced on planes square to the edge, which do not cut it one to one \
                  at the edge's tight ends"
+            ),
+            Self::Beside { .. } => write!(
+                f,
+                "another face of the solid stands in or beside what the band of the flat's own rim \
+                 takes"
+            ),
+            Self::Loose => write!(
+                f,
+                "something stands in the way of the cuts at the flat end, and the body has a sheet, \
+                 a wire or a loose vertex, which is not set aside for them"
+            ),
+            Self::Others(_) => write!(
+                f,
+                "the body's other solids are not set aside from the picked one"
             ),
             Self::Unbounded { why: Some(e), .. } => {
                 write!(f, "what a kept feature reaches is not read: {e}")
@@ -5002,7 +5030,8 @@ impl scx_brep::Located for KeepError {
             Self::Delete(c0) | Self::Mouth(c0) => c0.loci(),
             Self::Make(c0) => c0.loci(),
             Self::Boolean(c0) => c0.loci(),
-            Self::OtherRound { face } => face.loci(),
+            Self::OtherRound { face } | Self::Beside { face } => face.loci(),
+            Self::Others(_) | Self::Loose => Vec::new(),
             Self::SealedCut { edge, cut } => [edge.loci(), cut.loci()].concat(),
             Self::Unbounded { support, .. } => support.loci(),
             Self::Planes { edge } => edge.loci(),
