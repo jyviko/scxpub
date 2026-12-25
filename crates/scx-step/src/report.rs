@@ -105,7 +105,8 @@ pub enum ImportWarning {
     /// A context's length or plane angle unit, or the unit it is a conversion of, has an SI prefix
     /// STEP does not define; the bodies are read as if it had none, so they may have the wrong size
     /// (the pin's `units::length_unit_note`, #34933, says so of a length unit's own prefix). No
-    /// figure the file states in such a unit is read.
+    /// figure the file states in such a unit is read, but for an uncertainty in the very unit the
+    /// bodies are read in, which is in the same size as they are.
     UnknownPrefix {
         /// The representation (entity id) whose context it is; `None` for the file's unlisted
         /// topology.

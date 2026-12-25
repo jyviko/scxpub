@@ -3134,6 +3134,74 @@ fn counts_are_checked_per_part_and_the_older_datum_figure_is_the_datums() {
     );
 }
 
+/// A point target in a length unit with an SI prefix STEP does not define is placed only where the
+/// body is read in the same context, and so at the same size. In a context of its own beside a body
+/// in millimetres the distance is not known: 1 of its units would come in as 1000 mm.
+#[test]
+fn a_datum_target_in_a_unit_of_no_stated_size_of_its_own_is_left_out() {
+    let b = block([0.0; 3], [40.0, 30.0, 10.0]);
+    let bottom = on(0, Item::Face(plane(&b, 2, 0.0)));
+    let pmi = Pmi {
+        datums: vec![Datum {
+            letters: "A".into(),
+            items: vec![bottom],
+        }],
+        targets: vec![Target {
+            datum: "A".into(),
+            id: "1".into(),
+            kind: TargetKind::Placed {
+                shape: TargetShape::Point,
+                at: frame([1.0, 2.0, 0.0], [0.0, 0.0, -1.0], [1.0, 0.0, 0.0]),
+                on: vec![bottom],
+                movable: None,
+            },
+        }],
+        ..Pmi::default()
+    };
+    let text = export(std::slice::from_ref(&b), pmi).unwrap();
+    let text = text.into_parts().0.text;
+    let read = |text: &str| {
+        let got = read_pmi(&parse(text).unwrap().exchange);
+        let placed: Vec<_> = (got.parts.iter().flat_map(|p| &p.pmi.targets))
+            .map(|t| match &t.kind {
+                TargetKind::Placed { at, .. } => {
+                    let o = at.origin();
+                    [o.x, o.y, o.z]
+                }
+                k => panic!("{k:?}"),
+            })
+            .collect();
+        let skipped: Vec<_> = got.skipped.into_iter().map(|s| s.why).collect();
+        (placed, skipped)
+    };
+    assert_eq!(read(&text), (vec![[1.0, 2.0, 0.0]], vec![]));
+    // The whole file in the unit: the target stays where it is on the body.
+    let milli = "SI_UNIT(.MILLI.,.METRE.)";
+    assert!(text.contains(milli));
+    let all = text.replace(milli, "SI_UNIT(.BOGUS.,.METRE.)");
+    assert_eq!(read(&all), (vec![[1000.0, 2000.0, 0.0]], vec![]));
+    // A context of the target's own.
+    let own = |prefix: &str| {
+        let at = text.find("=SHAPE_REPRESENTATION_WITH_PARAMETERS(").unwrap();
+        let end = at + text[at..].find(");").unwrap();
+        let context = at + text[at..end].rfind('#').unwrap();
+        let (head, tail) = (&text[..context], &text[end..]);
+        let data = tail.rfind("ENDSEC;").unwrap();
+        format!(
+            "{head}#90000{}\
+             #90000=(GEOMETRIC_REPRESENTATION_CONTEXT(3)GLOBAL_UNIT_ASSIGNED_CONTEXT((#90001,#90002))\
+             REPRESENTATION_CONTEXT('',''));\n\
+             #90001=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT({prefix},.METRE.));\n\
+             #90002=(NAMED_UNIT(*)PLANE_ANGLE_UNIT()SI_UNIT($,.RADIAN.));\n{}",
+            &tail[..data],
+            &tail[data..]
+        )
+    };
+    assert_eq!(read(&own("$")), (vec![[1000.0, 2000.0, 0.0]], vec![]));
+    let unit = Skip::TargetUnit { unit: 90001 };
+    assert_eq!(read(&own(".BOGUS.")), (vec![], vec![unit]));
+}
+
 /// Datum targets of every placed shape (RP 4.1 §6.6.1, Table 10), on two datums: each is a
 /// `PLACED_DATUM_TARGET_FEATURE` of its shape's word and its number, related to its `DATUM`, with
 /// its `orientation` placement and its sizes in the `SHAPE_REPRESENTATION_WITH_PARAMETERS` of its

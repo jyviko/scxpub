@@ -32,6 +32,10 @@ pub struct Resolved {
     pub units: Units,
     /// Which of the two units the caller assumed because the file names none.
     pub assumed: MissingUnits,
+    /// Which of the two are read as if an SI prefix STEP does not define were not there: their
+    /// size is a guess, solidcore's, and not the file's
+    /// ([`scx_p21::units::Context::undefined_prefixes`] names the unit and the prefix).
+    pub guessed: MissingUnits,
     /// The context's uncertainty.
     pub uncertainty: Uncertainty,
     /// The context lists several different uncertainties, so [`Uncertainty::Stated`] is the
@@ -42,7 +46,9 @@ pub struct Resolved {
 /// Resolve the context `context` (`None`: the representation names none). `assume` supplies
 /// the units the file leaves out; with `None`, a missing unit is [`UnitsFault::Missing`].
 /// A unit a file names that cannot be read (a conversion to an unreadable unit) counts as
-/// not named.
+/// not named, and one with an SI prefix STEP does not define is read as unprefixed
+/// ([`Resolved::guessed`]). What is left out beside the units used, an unreadable unit or
+/// uncertainty, is not said here: [`scx_p21::units::context`] lists it.
 ///
 /// # Errors
 /// [`UnitsFault`]: a unit missing and not assumed, or two different units of one kind.
@@ -74,9 +80,14 @@ pub(crate) fn resolve_noting(
     let c = context_id.map_or_else(Default::default, |id| context(ex, id));
     let (units, assumed) = c.units(assume)?;
     let u = c.uncertainty(units.len);
+    let guessed = |kind| c.undefined_prefixes.iter().any(|p| p.kind == kind);
     let resolved = Resolved {
         units,
         assumed,
+        guessed: MissingUnits {
+            length: guessed(UnitKind::Length),
+            angle: guessed(UnitKind::Angle),
+        },
         uncertainty: u.largest.map_or(Uncertainty::Absent, Uncertainty::Stated),
         several_uncertainties: u.several,
     };

@@ -15,6 +15,7 @@ use scx_num::frame::Frame;
 use scx_num::units::Length;
 use scx_p21::parse;
 use scx_p21::units::{UnitKind, Units};
+use scx_step::units::resolve;
 use scx_step::write::{Body, WriteOptions, write_bodies};
 use scx_step::{Import, ImportWarning, MissingUnits, ReadOptions, StepError, import};
 
@@ -293,6 +294,34 @@ fn an_unreadable_unit_beside_a_readable_one_is_ignored_and_named() {
             ),
             "{w}"
         );
+    }
+}
+
+/// Who asks for a context's units alone learns which of them is a guess: a `.WIBBLE.` metre and a
+/// metre are both 1000 mm. Beside a unit that states its size the guess is not used.
+#[test]
+fn a_context_s_units_say_which_is_a_guess() {
+    let guessed = |length: &str, angle: &str, listed: &str| {
+        let ex = parse(&format!(
+            "ISO-10303-21;\nHEADER;FILE_SCHEMA(('AUTOMOTIVE_DESIGN'));ENDSEC;\nDATA;\n\
+             #1=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT({length},.METRE.));\n\
+             #2=(NAMED_UNIT(*)PLANE_ANGLE_UNIT()SI_UNIT({angle},.RADIAN.));\n\
+             #3=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT($,.METRE.));\n\
+             #9=(GEOMETRIC_REPRESENTATION_CONTEXT(3)GLOBAL_UNIT_ASSIGNED_CONTEXT(({listed}))\
+             REPRESENTATION_CONTEXT('',''));\nENDSEC;\nEND-ISO-10303-21;\n"
+        ))
+        .unwrap()
+        .exchange;
+        let r = resolve(&ex, Some(9), None).unwrap();
+        assert_eq!((r.units.len, r.units.ang), (1000.0, 1.0));
+        assert!(!r.assumed.any());
+        (r.guessed.length, r.guessed.angle)
+    };
+    assert_eq!(guessed("$", "$", "#1,#2"), (false, false));
+    assert_eq!(guessed(".WIBBLE.", "$", "#1,#2"), (true, false));
+    assert_eq!(guessed("$", ".WIBBLE.", "#1,#2"), (false, true));
+    for listed in ["#1,#3,#2", "#3,#1,#2"] {
+        assert_eq!(guessed(".WIBBLE.", "$", listed), (false, false), "{listed}");
     }
 }
 
