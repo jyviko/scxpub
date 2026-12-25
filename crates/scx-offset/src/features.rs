@@ -262,7 +262,7 @@ pub(crate) fn pockets(body: &Brep, cx: &Cx<'_>) -> Option<Vec<Feature>> {
 }
 
 /// Whether `face` is a cylinder with its material outside: a hollow round.
-fn hollow_round(face: Face<'_>) -> bool {
+pub(crate) fn hollow_round(face: Face<'_>) -> bool {
     let Surface::Cylinder(c) = face.surface() else {
         return false;
     };
@@ -273,6 +273,16 @@ fn hollow_round(face: Face<'_>) -> bool {
     };
     let solid = |side| face.shell(side).region().is_solid();
     solid(away) && !solid(away.other())
+}
+
+/// Whether `face` is a cylinder with its material inside: a boss, or the round of a convex edge.
+/// The surface's sense alone does not tell: a cut keeps its tool's, with the solid on the other
+/// side.
+pub(crate) fn full_round(face: Face<'_>) -> bool {
+    let solid = |side| face.shell(side).region().is_solid();
+    matches!(face.surface(), Surface::Cylinder(_))
+        && solid(FaceSide::Front) != solid(FaceSide::Back)
+        && !hollow_round(face)
 }
 
 /// The notches of `body` among faces no pocket took (module docs, **Notches**): each set of
