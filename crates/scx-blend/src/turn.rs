@@ -7776,6 +7776,7 @@ mod tee_tests {
             moved: 0.0,
             joints: Vec::new(),
             pieces: Vec::new(),
+            later: Vec::new(),
         }
     }
 
@@ -8621,6 +8622,7 @@ mod generator_tests {
             moved: 0.0,
             joints: Vec::new(),
             pieces: Vec::new(),
+            later: Vec::new(),
         }
     }
 

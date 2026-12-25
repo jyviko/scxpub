@@ -3262,6 +3262,7 @@ mod tests {
             moved: 0.0,
             joints: Vec::new(),
             pieces: Vec::new(),
+            later: Vec::new(),
         }
     }
 

@@ -164409,3 +164409,23 @@ it was, for walls of any kind; this reads the crossings of an edge with a wall, 
   the rule is not asked (`ends_beside`, `from`). At leans off the asked table and a hundredth of the fit or
   closer (2.25 to 7 degrees; -15, -20, -30) that refuses some joins whose end is within 1.01e-5 of the rim.
 - **Not ported:** `end_exits_face_domain`.
+## PF8804 as built (12-25): a held chamfer's section at an unsolved corner
+
+A post cut across by a cylinder, both cut edges chamfered (the case lab's `post_cross_cut_seam`): refused
+`geom_joint_past_rail` from 2.27 under Sample and 2.5 under Prove, where a right body exists up to 3.
+
+- **Cause.** The section at the curved edge's end, across which a held chamfer's face turns (PF6113, ruling D59), was
+  read against the face's end while that end was still left to the corner solve (`FaceEnd::Corner`). There was no cut to
+  clip it on, so it was refused. The mitre with the top edge's chamfer, solved after, trims that stretch away. Smaller
+  chamfers passed because the turn across the section stays under the tolerance there.
+- **Now.** `Ctx::joint_on_face` leaves such a joint for later (`BlendFace::later`), and insert settles it once every end
+  is made (`BlendFace::settled`): outside the span of spine parameters the finished boundary reaches, it cuts nothing.
+  The span is the box of each rail and end curve on the net (`Curve2::extent_over`, a closed form or a certified search,
+  no samples), grown by the tolerance it is proved to. Within the span, or where it is not told, the refusal stays.
+- **Truth**, an integral outside both kernels (distance held along each face at every station): 4204.480524 at 2.28,
+  4186.003064 at 2.4, 4080.737871 at 3. scx gives these within 5e-5 in both modes, at seams 0, 33, 66.87, 180 and 213.
+- **Not covered.** A section that does cut the kept face at such an end is not built. On the post with slots, chamfer 3
+  stands its lowest foot on a slot's top: `blend_unrolled` at some seams, as before.
+- **The pin** builds 4055.154258 at 3 (seam 213) and 4033.831971 at 2.76 with slots (seam 68.87), 25.6 and 21.0 under the truth
+  (docs/12 `equal-chamfer-distance-held-at-one-station`). solidcore 0.68 refuses the slotted wall
+  (seam 220.87) from 2.

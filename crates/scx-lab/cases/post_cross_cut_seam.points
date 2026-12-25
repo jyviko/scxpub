@@ -1129,3 +1129,67 @@ point seam_280_nurbs
   expect match
   twin pin seam-in-band-of-chain-status verdict right=nurbs
   equivalence required the analytic and NURBS posts are one point set, and the seam is no feature: the rounded body is the same solid, 4304.522869
+
+point chamfer_2_76_ring_seam_69
+  note The cut's edges chamfered 2.76 on the post with four slots round it, the seam splitting the wall curve's chamfer in two: 4054.805118 with feet 2.76 along each face's section at every station (D70(B) with D59, an integral, PF8804). The mitre at the top trims the section at the wall curve's end away; read before the mitre was made it was refused geom_joint_past_rail. The pin builds 4033.831971.
+  mode sample
+  param blend chamfer
+  param nurbs off
+  param off 10.0
+  param opening cross_cut
+  param r 2.76
+  param rc 10.0
+  param seam 68.87
+  param tool cylinder
+  param wall ring
+  pin {"area":1799.1847339191872,"edges":41,"faces":19,"outcome":"valid","rank":4,"vertices":27,"volume":4033.831971148919}
+  expect truth 4054.805118 tol 0.0001 bug equal-chamfer-distance-held-at-one-station
+
+point chamfer_2_76_ring_seam_69_nurbs
+  note NURBS twin of chamfer_2_76_ring_seam_69: 4054.805118 with feet 2.76 along each face's section at every station (D70(B) with D59, an integral, PF8804). The pin builds 4048.576417 from the images.
+  mode sample
+  param blend chamfer
+  param nurbs on
+  param off 10.0
+  param opening cross_cut
+  param r 2.76
+  param rc 10.0
+  param seam 68.87
+  param tool cylinder
+  param wall ring
+  pin {"area":1806.166723055925,"edges":41,"faces":19,"outcome":"valid","rank":4,"vertices":27,"volume":4048.576416521281}
+  expect truth 4054.805118 tol 0.0001 bug equal-chamfer-distance-held-at-one-station
+  twin pin pin-chamfer-volume-changes-over-nurbs volume,undecided-shape right=undecided
+  equivalence required the post and the cut are one point set in both forms, so the chamfered mouth is one solid, 4054.805118; the pin's two bodies are both off it, scx's two agree
+
+point chamfer_3_seam_213
+  note The cut's edges chamfered 3 with the seam at 213 degrees: 4080.737871 with feet 3 along each face's section at every station (D70(B) with D59, an integral, PF8804). The mitre at the top trims the section at the wall curve's end away; read before the mitre was made it was refused geom_joint_past_rail. The pin builds 4055.154258.
+  mode sample
+  param blend chamfer
+  param nurbs off
+  param off 10.0
+  param opening cross_cut
+  param r 3.0
+  param rc 10.0
+  param seam 213.0
+  param tool cylinder
+  param wall plain
+  pin {"area":1554.7071651504393,"edges":12,"faces":6,"outcome":"valid","rank":4,"vertices":8,"volume":4055.154257705102}
+  expect truth 4080.737871 tol 0.0001 bug equal-chamfer-distance-held-at-one-station
+
+point chamfer_3_seam_213_nurbs
+  note NURBS twin of chamfer_3_seam_213: 4080.737871 with feet 3 along each face's section at every station (D70(B) with D59, an integral, PF8804). The pin builds 4073.042393 from the images.
+  mode sample
+  param blend chamfer
+  param nurbs on
+  param off 10.0
+  param opening cross_cut
+  param r 3.0
+  param rc 10.0
+  param seam 213.0
+  param tool cylinder
+  param wall plain
+  pin {"area":1562.7106721403138,"edges":12,"faces":6,"outcome":"valid","rank":4,"vertices":8,"volume":4073.042392816569}
+  expect truth 4080.737871 tol 0.0001 bug equal-chamfer-distance-held-at-one-station
+  twin pin pin-chamfer-volume-changes-over-nurbs volume,undecided-shape right=undecided
+  equivalence required the post and the cut are one point set in both forms, so the chamfered mouth is one solid, 4080.737871; the pin's two bodies are both off it, scx's two agree

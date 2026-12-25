@@ -2307,6 +2307,7 @@ impl At<'_> {
                     moved: 0.0,
                     joints: Vec::new(),
                     pieces: Vec::new(),
+                    later: Vec::new(),
                 },
             )),
         }))
@@ -2641,6 +2642,7 @@ impl At<'_> {
                     moved: 0.0,
                     joints: Vec::new(),
                     pieces: Vec::new(),
+                    later: Vec::new(),
                 },
             )),
         }))
