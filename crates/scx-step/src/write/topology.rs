@@ -495,6 +495,16 @@ pub fn sheet(f: Face<'_>) -> bool {
     f.record().sides[0] == f.record().sides[1]
 }
 
+/// Whether [`body`] writes solids of `b`, and whether it writes surface models.
+pub(crate) fn forms(b: &Brep) -> [bool; 2] {
+    let solids = b.regions().any(|r| r.is_solid() && !r.is_outside());
+    let sheets = b.faces().any(|f| {
+        let sides = FaceSide::BOTH.map(|side| f.shell(side).region());
+        sheet(f) || sides.iter().all(|r| !r.is_solid())
+    });
+    [solids, sheets]
+}
+
 /// A solid region's outer shell and its voids' linings, in shell id order. A region with one
 /// shell is bounded by it; with several, the outer one is the one whose volume sign is
 /// certified positive.

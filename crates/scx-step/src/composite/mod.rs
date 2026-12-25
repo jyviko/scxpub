@@ -3,7 +3,9 @@
 //! plies and cores of each with material, thickness and fibre direction, and their shapes (the
 //! CAx-IF recommended practice "Composite Materials" 4.4, 3 December 2025, sections 3.1.1 to
 //! 3.1.3; ISO 10303-242 edition 4, whose entities are also in edition 3). [`read`] takes them
-//! from the parsed [`Exchange`](scx_p21::Exchange). Nothing is draped or calculated from them.
+//! from the parsed [`Exchange`](scx_p21::Exchange), [`validation`] compares the counts and sums
+//! the file states, and [`crate::write::write_composite`] writes the same data. Nothing is draped
+//! or calculated from them.
 //!
 //! A table is a `PLY_LAMINATE_TABLE`, `COMPOSITE_ASSEMBLY_TABLE`, `THICKNESS_LAMINATE_TABLE` or
 //! `PERCENTAGE_LAMINATE_TABLE`, a kind of product definition that the part is made from
@@ -33,8 +35,10 @@ mod graph;
 mod orientation;
 mod parts;
 mod read;
-mod shape;
+pub(crate) mod shape;
+pub(crate) mod tally;
 mod unit;
+pub mod validation;
 
 use std::fmt;
 

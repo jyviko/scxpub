@@ -12,6 +12,7 @@ use scx_brep::op::Cx;
 use scx_p21::exchange::{Instance, Param};
 use scx_p21::{P21Error, Writer};
 
+use super::composite::Composite;
 use super::pmi::first;
 use super::{
     Part, Plan, WriteError, WriteOptions, Written, plan, plan_with, product_name, r, reached, refs,
@@ -240,7 +241,15 @@ pub fn write_files(
     }
     let (bare, own) = split.structure();
     Ok(Files {
-        structure: write_with(&bare, root, &split.external, &own, &first, cx)?,
+        structure: write_with(
+            &bare,
+            root,
+            &split.external,
+            &Composite::default(),
+            &own,
+            &first,
+            cx,
+        )?,
         parts: files,
     })
 }
@@ -267,7 +276,14 @@ pub fn plan_files(
     }
     let (bare, own) = split.structure();
     Ok(FilesPlan {
-        structure: plan_with(&bare, root, &split.external, &own, cx)?,
+        structure: plan_with(
+            &bare,
+            root,
+            &split.external,
+            &Composite::default(),
+            &own,
+            cx,
+        )?,
         parts: plans,
     })
 }

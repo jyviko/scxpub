@@ -13,6 +13,7 @@ use scx_num::units::Length;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_p21::protocol::{Ap242Edition, Protocol, of_exchange};
 
+use super::super::composite::Composite;
 use super::super::pmi::{First, first as real};
 use super::super::{Body, Omitted, Part, PmiCause, WriteError, WriteOptions, Written, write_with};
 use super::{Element, Need};
@@ -138,7 +139,16 @@ fn written(
     let (doc, settings, stop) = (Document::default(), Settings::new(), Stop::new());
     let mut scratch = Scratch::default();
     let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-    write_with(parts, 0, &BTreeMap::new(), opts, first, &mut cx).map_err(Box::new)
+    write_with(
+        parts,
+        0,
+        &BTreeMap::new(),
+        &Composite::default(),
+        opts,
+        first,
+        &mut cx,
+    )
+    .map_err(Box::new)
 }
 
 fn part(b: &Brep, pmi: Pmi<On>) -> [Part<'_>; 1] {
@@ -312,7 +322,10 @@ fn a_named_edition_leaves_out_what_it_does_not_hold_and_what_rests_on_it() {
             + whole.tolerances.len();
         assert_eq!(of_records(&w.needing).len(), all - left.len(), "{record:?}");
         assert!(w.needing.iter().all(|n| {
-            let (Element::Pmi { record: r, .. } | Element::Check { record: r, .. }) = n.element;
+            let (Element::Pmi { record: r, .. } | Element::Check { record: r, .. }) = n.element
+            else {
+                panic!("{n:?}")
+            };
             n.first == Second && left.iter().all(|l| l.0 != r)
         }));
         let by_hand = part(&b, without(&whole, &w.omitted));
