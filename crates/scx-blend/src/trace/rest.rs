@@ -47,12 +47,12 @@
 //! (`tests/rail_rests_on_edge.rs`).
 
 use scx_brep::EdgeShape;
+use scx_curve::circle_gap::conic_range;
 use scx_curve::{Curve, CurveError, Inversion};
 use scx_num::budget::{Budget, Stop};
 use scx_num::certified::gamma;
 use scx_num::extent1d::Extent1d;
 use scx_num::interval::Ivl;
-use scx_num::math::Affine;
 use scx_num::tol::zone_reach_3d;
 use scx_num::units::Length;
 use scx_num::vector2d::Vec2;
@@ -357,10 +357,18 @@ fn used_up(
                 curved.push(e.id());
             }
             // within the strip across and within the run along
-            let Some([[lo, hi], [a, z]]) = reaches(curve, *interval, middle, over, d) else {
-                return Ok(false);
-            };
-            if !(across(lo) && across(hi) && reach.contains(&a) && reach.contains(&z)) {
+            let bounds = [
+                (over, [-zone * width, strip]),
+                (d, [*reach.start(), *reach.end()]),
+            ];
+            if !told_within(
+                [tracer.edge, e.id()],
+                curve,
+                *interval,
+                middle,
+                bounds,
+                budget,
+            )? {
                 return Ok(false);
             }
         }
@@ -550,23 +558,108 @@ fn smooth_across(
     }
 }
 
-/// The least and the most of `(q - middle) . over`, and of `(q - middle) . d` (`d` unit, square
-/// to `over`), over `curve` on `interval`: read from the box that encloses the curve laid in
-/// their own frame, so a turned part reads as it does square to the axes. `None` where it
-/// cannot be laid so.
-fn reaches(
+/// The most pieces [`lies_within`] splits a curve into.
+const PIECES: usize = 1 << 12;
+
+/// [`lies_within`] for the blend of `edge` and the curve of its face's edge `boundary`: undecided by
+/// name where it is not told. A side the round may take whole is not read as one it does not.
+#[allow(clippy::too_many_arguments)]
+fn told_within(
+    [edge, boundary]: [scx_brep::EdgeId; 2],
     curve: &Curve,
     interval: Extent1d,
     middle: Point3,
-    over: Vec3,
-    d: Vec3,
-) -> Option<[[f64; 2]; 2]> {
-    let to = Affine::into_plane_frame(middle, over, d).ok()?;
-    let (laid, shift) = curve.transformed(&to).ok()?;
-    let over_it = shift.extent(interval)?;
-    let b = laid.enclose_over(over_it.min(), over_it.max());
-    let width = over.length();
-    Some([[b.x.lo * width, b.x.hi * width], [b.y.lo, b.y.hi]])
+    bounds: [(Vec3, [f64; 2]); 2],
+    budget: &mut Budget,
+) -> Result<bool, TraceError> {
+    lies_within(curve, interval, middle, bounds, budget)?
+        .ok_or(TraceError::Undecided { edge, boundary })
+}
+
+/// Whether `(q - middle) . m` lies within `[low, high]` for each `(m, [low, high])` of `bounds` and
+/// every point `q` of `curve` over `interval`: `Some` where that, or a point outside, is proved, on
+/// enclosures that hold the rounding of every step. The limits are taken as they are given: what slack
+/// they have is the caller's, and no rounding is spent from it. `None` where neither is proved.
+///
+/// Row `PF8876`: a circle's and an ellipse's in closed form ([`conic_range`]). The box of an arc
+/// whose own frame leans on `m` is wider than the arc, two sines over one angle each taken at its
+/// worst: beside a column on a shelf that slopes into an arc it reached past a round as wide as the
+/// column's side, the side was read as not taken whole, and the round ended on the slope's plane
+/// carried on. Any other curve is halved until each piece lies within or a point of it lies outside. A
+/// piece is held by its box and by its middle and slope, whichever is less: the second narrows with the
+/// square of the length, whichever way the curve lies.
+fn lies_within(
+    curve: &Curve,
+    interval: Extent1d,
+    middle: Point3,
+    bounds: [(Vec3, [f64; 2]); 2],
+    budget: &mut Budget,
+) -> Result<Option<bool>, TraceError> {
+    let inside = |v: Ivl, [low, high]: [f64; 2]| v.lo >= low && v.hi <= high;
+    let outside = |v: Ivl, [low, high]: [f64; 2]| v.hi < low || v.lo > high;
+    let closed = bounds.map(|(m, _)| conic_range(curve, interval, middle, m));
+    if let [Some(a), Some(b)] = closed {
+        let [of_a, of_b] = bounds.map(|(_, limits)| limits);
+        let both = [(a, of_a), (b, of_b)];
+        if both.iter().all(|&(r, limits)| inside(r.holds, limits)) {
+            return Ok(Some(true));
+        }
+        let out = both
+            .iter()
+            .any(|&(r, limits)| r.reached.iter().any(|&v| outside(v, limits)));
+        return Ok(out.then_some(false));
+    }
+    let along =
+        |[x, y, z]: [Ivl; 3], m: Vec3| x * Ivl::from(m.x) + y * Ivl::from(m.y) + z * Ivl::from(m.z);
+    let from = |p: Point3<Ivl>| {
+        [(p.x, middle.x), (p.y, middle.y), (p.z, middle.z)].map(|(a, b)| a - Ivl::from(b))
+    };
+    // a point of the curve, along each direction
+    let at = |t: f64| {
+        let p = from(curve.point_over(Ivl::from(t)));
+        bounds.map(|(m, _)| along(p, m))
+    };
+    let is_out = |p: [Ivl; 2]| {
+        p.iter()
+            .zip(&bounds)
+            .any(|(&v, &(_, limits))| outside(v, limits))
+    };
+    let (start, end) = (interval.min(), interval.max());
+    if is_out(at(start)) || is_out(at(end)) {
+        return Ok(Some(false));
+    }
+    let mut pieces = vec![(start, end)];
+    let mut split = 0;
+    while let Some((a, b)) = pieces.pop() {
+        budget.charge(1)?;
+        let mid = 0.5 * (a + b);
+        let halfway = at(mid);
+        if is_out(halfway) {
+            return Ok(Some(false));
+        }
+        let c = curve.enclose_jet_over(a, b);
+        let [slope] = c.d;
+        let half = (Ivl::from(b) - Ivl::from(mid)).hull(Ivl::from(a) - Ivl::from(mid));
+        let held = halfway.iter().zip(&bounds).all(|(&v, &(m, limits))| {
+            let boxed = along(from(c.point), m);
+            let near = v + along([slope.x, slope.y, slope.z], m) * half;
+            // both hold the piece, so what they share does
+            inside(
+                Ivl::new(boxed.lo.max(near.lo), boxed.hi.min(near.hi)),
+                limits,
+            )
+        });
+        if held {
+            continue;
+        }
+        split += 1;
+        if !(a < mid && mid < b) || split >= PIECES {
+            return Ok(None);
+        }
+        pieces.push((a, mid));
+        pieces.push((mid, b));
+    }
+    Ok(Some(true))
 }
 
 /// Each end vertex of `edge`: its point, its place along `d` from `middle`, and its end faces
@@ -677,4 +770,151 @@ fn touches(
     // the edge's curvature toward the face (its normal part, over the speed squared)
     let bend = (d2 - d1 * (d2.dot(d1) / (speed * speed))).dot(inward);
     Ok(bend > 0.0)
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use scx_curve::Circle;
+    use scx_num::fmath;
+    use scx_num::frame::{Frame, Sense};
+
+    use super::*;
+
+    /// The arc of row `PF8876`'s shelf in the plane x 0: radius 18, from (y 9, z 19.5) where it
+    /// leaves a slope of 0.5, down to the front at y 0. Its frame's x axis points at its start.
+    fn shelf_arc() -> (Curve, Extent1d, Point3) {
+        let l = fmath::hypot(0.5, 1.0);
+        let c = Point3::new(0.0, 9.0 + 9.0 / l, 19.5 - 18.0 / l);
+        let x = Vec3::new(0.0, -0.5 / l, 1.0 / l);
+        let circle = Circle::new(
+            Frame::new(c, Vec3::new(1.0, 0.0, 0.0), x).unwrap(),
+            Length::from_mm(18.0),
+            Sense::Forward,
+        )
+        .unwrap();
+        // from the start's angle to the front's, about the centre
+        let turn = fmath::asin(c.y / 18.0) - fmath::asin(0.5 / l);
+        let foot = Point3::new(0.0, 0.0, c.z + (18.0 * 18.0 - c.y * c.y).sqrt());
+        (
+            Curve::Circle(circle),
+            Extent1d::new(0.0, turn).unwrap(),
+            foot,
+        )
+    }
+
+    fn told(curve: &Curve, over: Extent1d, depth: f64, low: f64) -> Option<bool> {
+        let middle = Point3::new(0.0, 10.0, 20.0);
+        let bounds = [
+            (Vec3::new(0.0, -1.0, 0.0), [0.0, depth]),
+            (Vec3::new(0.0, 0.0, 1.0), [low, 0.0]),
+        ];
+        lies_within(curve, over, middle, bounds, &mut Budget::new(100_000)).unwrap()
+    }
+
+    /// Row `PF8876`: the arc is told within the strip as wide as the column's side, and past one a
+    /// hair narrower, as a circle and as a net's curve, whichever way its own frame leans.
+    #[test]
+    fn a_leaning_arc_is_told_by_its_own_extent() {
+        let (arc, over, foot) = shelf_arc();
+        assert!((arc.point(over.max()) - foot).length() < 1e-13);
+        let low = foot.z - 20.0;
+        let net = arc.nurbs_form(over).unwrap().curve;
+        let whole = net.domain();
+        let whole = Extent1d::new(whole.min(), whole.max()).unwrap();
+        for (curve, over) in [(&arc, over), (&Curve::Nurbs(net), whole)] {
+            assert_eq!(told(curve, over, 10.0 + 1e-9, low - 1e-9), Some(true));
+            assert_eq!(told(curve, over, 10.0 - 1e-9, low - 1e-9), Some(false));
+            assert_eq!(told(curve, over, 10.0 + 1e-9, low + 1e-9), Some(false));
+        }
+    }
+    fn arc_about(c: Point3, x: Vec3, r: f64) -> Curve {
+        let frame = Frame::new(c, Vec3::new(0.0, 0.0, 1.0), x).unwrap();
+        Curve::Circle(Circle::new(frame, Length::from_mm(r), Sense::Forward).unwrap())
+    }
+
+    /// An arc of radius 2^36 whose middle stands 1.1e-5 before the reading's zero, both ends well
+    /// after it. In doubles the centre's difference rounds before the radius comes off, and the middle
+    /// read 7.6e-6 before it, within a limit of 1e-5. It is told exactly: past 1e-5, within 1.1e-5.
+    /// An end's own place is a sine's rounding times that radius, and a limit there is not told.
+    #[test]
+    fn a_long_arcs_middle_is_not_read_within_by_rounding() {
+        let r = f64::from(1_u32 << 31) * 32.0;
+        let arc = arc_about(Point3::new(r, 0.0, 0.0), Vec3::new(-1.0, 0.0, 0.0), r);
+        let over = Extent1d::new(-3e-8, 3e-8).unwrap();
+        let told = |strip: [f64; 2]| {
+            let bounds = [
+                (Vec3::new(1.0, 0.0, 0.0), strip),
+                (Vec3::new(0.0, 1.0, 0.0), [-2100.0, 2100.0]),
+            ];
+            let middle = Point3::new(1.1e-5, 0.0, 0.0);
+            lies_within(&arc, over, middle, bounds, &mut Budget::new(1000)).unwrap()
+        };
+        assert_eq!(told([-1e-5, 1.00001]), Some(false));
+        assert_eq!(told([-1.1e-5, 1.00001]), Some(true));
+        assert_eq!(told([(-1.1e-5_f64).next_up(), 1.00001]), Some(false));
+        assert_eq!(told([-1.1e-5, 2e-5]), None);
+    }
+
+    /// A circle whose radius is a double and its square is not (1e155) has no closed range: it is read
+    /// from its points, and is not within a strip of 1 either side of its centre.
+    #[test]
+    fn a_circle_too_large_to_square_is_not_read_within() {
+        let arc = arc_about(Point3::ORIGIN, Vec3::X, 1e155);
+        let bounds = [
+            (Vec3::X, [-1.0, 1.0]),
+            (Vec3::new(0.0, 0.0, 1.0), [-1.0, 1.0]),
+        ];
+        for end in [1.0, core::f64::consts::TAU + 0.1] {
+            let over = Extent1d::new(0.0, end).unwrap();
+            let told = lies_within(
+                &arc,
+                over,
+                Point3::ORIGIN,
+                bounds,
+                &mut Budget::new(100_000),
+            );
+            assert_eq!(told.unwrap(), Some(false));
+        }
+    }
+
+    /// The quadratic with poles (0, 0, 0), (0.5, 0.5, 1) and (1, 1, 0) stays at zero along
+    /// (1, -1, 0) / √2. Within 1e-6 either side it is told, where boxes of its pieces alone would
+    /// take more than [`PIECES`]. A strip that ends on it is told from no side: the search gives up,
+    /// and the blend is undecided by name.
+    #[test]
+    fn a_curve_along_the_strips_end_is_undecided_by_name() {
+        let k = core::f64::consts::FRAC_1_SQRT_2;
+        let knots = scx_nurbs::KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+        let poles = vec![[0.0; 3], [0.5, 0.5, 1.0], [1.0, 1.0, 0.0]];
+        let net = scx_nurbs::NurbsCurve::new(knots, poles, None).unwrap();
+        let curve = Curve::Nurbs(std::sync::Arc::new(net));
+        let over = Extent1d::new(0.0, 1.0).unwrap();
+        let [edge, boundary] = [1, 2].map(scx_brep::EdgeId::from_raw);
+        let told = |strip: [f64; 2]| {
+            let bounds = [
+                (Vec3::new(k, -k, 0.0), strip),
+                (Vec3::new(0.0, 0.0, 1.0), [-10.0, 10.0]),
+            ];
+            let mut budget = Budget::new(1_000_000);
+            let plain = lies_within(&curve, over, Point3::ORIGIN, bounds, &mut budget).unwrap();
+            let named = told_within(
+                [edge, boundary],
+                &curve,
+                over,
+                Point3::ORIGIN,
+                bounds,
+                &mut budget,
+            );
+            (plain, named)
+        };
+        assert!(matches!(told([-1e-6, 1e-6]), (Some(true), Ok(true))));
+        assert!(matches!(told([1e-6, 1.0]), (Some(false), Ok(false))));
+        let (plain, named) = told([0.0, 1.0]);
+        assert_eq!(plain, None);
+        assert!(matches!(
+            named,
+            Err(TraceError::Undecided { edge: e, boundary: b }) if e == edge && b == boundary
+        ));
+    }
 }
