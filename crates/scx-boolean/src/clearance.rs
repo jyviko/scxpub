@@ -18,7 +18,8 @@
 //! each piece, and the operation is refused where they disagree ([`hold_classes`]).
 //!
 //! What is proved apart ([`apart`]): a plane face that lies whole beside another's plane, nowhere on
-//! it and nowhere past the records' reach of it, and two cylinders about one axis. A turned block
+//! it and nowhere past the records' reach of it, and a cylinder face that lies so inside or round
+//! another's cylinder, what their axes stand or lean apart counted ([`sleeve`]). A turned block
 //! runs past that reach, and its corner within a loose corner's record meets it, as in the pin.
 //! Heights over a plane are enclosures of both faces over what they cover ([`crate::clear::height`]).
 //! A net counts as the cylinder it is read as, off by the reading's bound.
@@ -154,12 +155,12 @@ fn reached_over(
         let (Some(a), Some(b)) = (ops.a.face(fa), ops.b.face(fb)) else {
             continue;
         };
-        let Some(([near, far], off)) = apart(ops, [a, b], &mut readings, budget, stop)? else {
+        let Some([near, far]) = apart(ops, [a, b], &mut readings, budget, stop)? else {
             continue;
         };
-        if near > ops.coincidence(a.accuracy(), b.accuracy()) + off
+        if near > ops.coincidence(a.accuracy(), b.accuracy())
             && (if asked == Asked::Left { near } else { far })
-                <= 2.0 * (ops.coincidence(ra, rb) + zone) + off
+                <= 2.0 * (ops.coincidence(ra, rb) + zone)
         {
             return Ok(Some([fa, fb]));
         }
@@ -242,16 +243,16 @@ fn widest(body: &Brep, asked: Asked) -> Option<Accuracy> {
         .max_by(|a, b| a.length().mm().total_cmp(&b.length().mm()))
 }
 
-/// The distances, in mm, one of the faces `a` and `b` is proved to keep from the other's surface, the
-/// least and the most over all of it, and how far the two may be off the surfaces it was read on;
-/// `None` where nothing is proved.
+/// Bounds, in mm, of the distances one of the faces `a` and `b` is proved to keep from the other's
+/// surface: under the least and over the most of all of it, what the two may be off the cylinders
+/// they are read as counted in both; `None` where nothing is proved.
 fn apart(
     ops: Operands<'_>,
     [a, b]: [Face<'_>; 2],
     readings: &mut Readings,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Option<([f64; 2], f64)>, BooleanError> {
+) -> Result<Option<[f64; 2]>, BooleanError> {
     let na = crate::clear::normal(ops, (Side::A, a.id()), readings, budget, stop)?;
     let nb = crate::clear::normal(ops, (Side::B, b.id()), readings, budget, stop)?;
     if let (Some(na), Some(nb)) = (na, nb) {
@@ -269,9 +270,7 @@ fn apart(
             (near > 0.0).then_some([near * (1.0 - UNIT), far * (1.0 + UNIT)])
         };
         // the one whose farthest place is the nearer: the smaller face over the larger one's plane
-        let found = [heights(a, b, nb), heights(b, a, na)].into_iter().flatten();
-        let gap = found.min_by(|p, q| p[1].total_cmp(&q[1]));
-        return Ok(gap.map(|gap| (gap, 0.0)));
+        return Ok(nearer([heights(a, b, nb), heights(b, a, na)]));
     }
     let Some((ca, off_a)) = cylinder(ops, Side::A, a, readings, budget, stop)? else {
         return Ok(None);
@@ -279,7 +278,14 @@ fn apart(
     let Some((cb, off_b)) = cylinder(ops, Side::B, b, readings, budget, stop)? else {
         return Ok(None);
     };
-    Ok(sleeve(&ca, &cb, a).map(|gap| ([gap; 2], off_a + off_b)))
+    let off = off_a + off_b;
+    Ok(nearer([sleeve(&ca, &cb, a, off), sleeve(&cb, &ca, b, off)]))
+}
+
+/// The one of two pairs of bounds whose farthest place is the nearer.
+fn nearer(found: [Option<[f64; 2]>; 2]) -> Option<[f64; 2]> {
+    let found = found.into_iter().flatten();
+    found.min_by(|p, q| p[1].total_cmp(&q[1]))
 }
 
 /// The cylinder `face` lies in and how far off it the face may be, in mm: its own, or the one its
@@ -302,10 +308,17 @@ fn cylinder(
     }))
 }
 
-/// The gap the cylinders `a` and `b` keep along the face `on` of `a`: the difference of their
-/// radii less the farthest `a`'s axis comes from `b`'s there. That distance is convex along the
-/// axis, so it is largest at an end of the stretch, which the corners of the face's box bound.
-fn sleeve(a: &Cylinder, b: &Cylinder, on: Face<'_>) -> Option<f64> {
+/// Bounds of the distances the face `on` of the cylinder `a` keeps from the cylinder `b`, the two
+/// within `off` of theirs together; `None` where they may meet.
+///
+/// A point of `a` is its axis point `c` and the radius `r u`, `u` a unit vector square to `a`'s
+/// axis. Seen along `b`'s axis `c` stands at most `far` from it: that distance is convex along
+/// `a`'s axis, so it is largest at an end of the stretch, which the corners of the face's box
+/// bound. The radius keeps its length but for what of `u` lies along `b`'s axis, at most the sine
+/// `s` between the axes: it is seen `r sqrt(1 - s^2)` long or longer, and that is over
+/// `r (1 - s^2)`. So the point stands between `r (1 - s^2) - far` and `r + far` from `b`'s axis,
+/// all round and all along: axes apart or leaning spread the gap, and are not taken for one axis.
+fn sleeve(a: &Cylinder, b: &Cylinder, on: Face<'_>, off: f64) -> Option<[f64; 2]> {
     let (oa, za) = (a.frame().origin(), a.frame().z().as_vec());
     let (ob, zb) = (b.frame().origin(), b.frame().z().as_vec());
     let bx = on.bounding_box()?;
@@ -321,9 +334,14 @@ fn sleeve(a: &Cylinder, b: &Cylinder, on: Face<'_>) -> Option<f64> {
             }
         }
     }
-    let rounding = gamma(32) * (size + a.radius().mm() + b.radius().mm());
-    let gap = (a.radius().mm() - b.radius().mm()).abs() - far - rounding;
-    (gap > 0.0).then_some(gap)
+    let (ra, rb) = (a.radius().mm(), b.radius().mm());
+    let slack = gamma(64) * (size + ra + rb) + off;
+    let lost = ra * za.cross(zb).length_squared();
+    // from `b`'s wall outward
+    let (lo, hi) = (ra - lost - far - rb, ra + far - rb);
+    let [near, far] = if lo > 0.0 { [lo, hi] } else { [-hi, -lo] };
+    let near = near - slack;
+    (near > 0.0).then_some([near, far + slack])
 }
 
 /// `body` with its records drawn in; `None` where none goes down, or where the body
@@ -405,3 +423,6 @@ fn record(need: f64, zone: f64) -> Option<Arc<Recorded>> {
         basis: Basis::Measured,
     }))
 }
+
+#[cfg(test)]
+mod tests;

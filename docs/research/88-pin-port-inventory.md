@@ -162553,7 +162553,7 @@ wide enough to swallow the bore's mouth (from 0.602 / sin 20 = 1.760 on), asked 
   the other (16 of 16, silent); the common part was refused `ThinnerThanResolution`; the plate less the post kept no pocket and stated 8.0e-3.
   A plug 8e-5 smaller than its hole, its rims loose, was refused `NonManifold` in both orders.
 - **The rule** (`clearance.rs`, `drawn_in`, the pin's `tighten_for_clearance`). Two faces are proved apart when they are
-  cylinders about one axis, or one is a plane face lying whole beside the other's plane within the records' reach (a turned block runs past
+  cylinders one inside the other (the gap bounded from under and over, with what the axes stand or lean apart in both bounds), or one is a plane face lying whole beside the other's plane within the records' reach (a turned block runs past
   it, and its corner within a record still meets the plane, as in the pin), farther than their own accuracies reach; heights over a plane are `clear::height`'s enclosures of both
   faces, and a net counts as the cylinder it is read as. Where a record of either body reaches over such a gap, every record of both bodies is measured again and written as what the
   stored geometry needs. Both bodies or neither: if a record still reaches over a gap, both are read as they came.
@@ -162571,5 +162571,5 @@ wide enough to swallow the bore's mouth (from 0.602 / sin 20 = 1.760 on), asked 
   refused `NonManifold` and the fourth closed the gap.
 - **Not covered.** `intersect`, `imprint` and a sheet's section draw records in too, but have no classes to hold: where the geometry needs the
   record they answer as before. Coaxial cones and concentric balls or tori are not proved apart.
-- Tests: `loose_rims_apart` (9). sampled: none. retries: none. slow-downs: for operands with a record past the zone, a closed form per face pair, and where one
+- Tests: `loose_rims_apart` (9), `clearance` (2: walls that meet on leaning axes, a gap off centre across the records' reach). sampled: none. retries: none. slow-downs: for operands with a record past the zone, a closed form per face pair, and where one
   reaches over a gap a gap search per loose edge; where it still does, a point per piece. pin-shape: none.
