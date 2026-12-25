@@ -161597,3 +161597,22 @@ d917cbe37f builds the opening (29812.247815, 26822.169710). The seam stays where
   retries: none. pin-shape: none.
 - **Other bodies.** Refused before under Prove and built now, by the probe at the tightest bend: the twin of the post on a sphere with uprights 1 (`Stalled`,
   `PF6099`; 4306.534889, closed form 4306.534892) and of the bitten post (`Folds`); their tests ask the volume and a clean check now.
+
+## PF8747 as built: the knife-tip round up to the largest ball (12-25, `area-lab-net-seams-5`)
+
+- **Case.** Sphere 25 less bar 15 at 10.1, plain and as nets, promotion off, the sphere's seam every 15 degrees, sizes 9.9 to 10.2; the largest ball is
+  10.05. The row named the nets with the seam at 45, 135 and 225 at 10.04. The plain body was refused there too, and at more places: 166 of 240 built.
+- **Cause 1, at 10.04 to 10.049 (`Folds`, `Station`).** `square_to_the_path` follows a joint's ball from the vertex to its size, and halved its step down to a 4096th
+  of the size only. The centres' path shrinks to a point at 10.05 as the root of what is left: 0.01 at 10.04, where that step is 0.00245. The ball was
+  lost one step short (share 0.99975), the joint left uncut, and the link ended in the edge's plane, which holds no ball. The step now halves to
+  a 1024th of that (`FINEST_CUT`), a choice of method.
+- **Cause 2, at 9.95 mostly (`SeamUndecided`, `Loop`).** `open_centre_spine` told its arrival by the step's tangent alone. The path bends, so a step's tangent
+  can stop short of the end plane and its ball stand past it; the next step then started past the plane, and the march went round the
+  closed path of the centres once more. With the seam at 150 the short link was marched 23.14 long for 3.14, and the sphere's seam left the round across two rails. The ball
+  a step comes to is now read against the plane too, and the end is solved from the ball before it.
+- **Measured.** Volume against Steiner's formula: 480 of 480 at 9.9, 9.95, 9.98, 10, 10.01, 10.02, 10.03, 10.04, 10.045 and 10.049 under Sample (332
+  before), the worst 6.7e-4 mm3 off. 10.06, 10.1 and 10.2 are refused at every seam, as they must be. 18 sizes from 1 to 9.5 on the same seams (864 places):
+  the same outcomes and volumes as before. Prove at 6, 9.95, 10.04, 10.049: 192 of 192. Instructions of six rounds that built before: within 0.02%.
+- The pin refuses 10.04 with the seam at 45 and 9.95 with it at 90, plain and as nets. No seam is turned.
+- Tests: `a_joint_s_ball_is_followed_up_to_the_largest_that_fits`, `a_march_ends_the_first_time_it_comes_to_its_end`,
+  `the_nurbs_twin_s_round_near_the_largest_ball_is_the_plain_one_s`; lab `bar_through_sphere`, two points and their nets. sampled: no new site. retries: none.
