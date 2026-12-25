@@ -60,7 +60,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use scx_blend::{BlendAsk, Chamfer, EdgeLaw, Size as AskSize};
+use scx_blend::{BlendAsk, Chamfer, EdgeLaw, MixedPatch, Size as AskSize};
 use scx_brep::op::{Cx, Done, NotHonoured, Warning, WarningKind};
 use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, Origin, UseGeom, VertexId};
 use scx_brep::{Changes, Entity};
@@ -1830,7 +1830,8 @@ fn follow<K>(
     let mark = cx.scratch.owed_mark();
     let gone: Vec<_> = carried.iter().map(|c| c.face).collect();
     let removed = scx_local::delete_faces(body, &gone, cx).map_err(OffsetError::Local)?;
-    let mut done = rebuild(body, carried, removed.kind(), (&[], offsetting), cx, step)?;
+    let laid = (&[][..], offsetting, MixedPatch::Current);
+    let mut done = rebuild(body, carried, removed.kind(), laid, cx, step)?;
     done.settle(cx.scratch, mark);
     Ok(done)
 }
@@ -1891,7 +1892,7 @@ fn rebuild<K>(
     body: &Brep,
     carried: &[Carried],
     removed: Done<K>,
-    (bridges, offsetting): (&[FaceId], Offsetting<'_>),
+    (bridges, offsetting, mixed_patch): (&[FaceId], Offsetting<'_>, MixedPatch),
     cx: &mut Cx<'_>,
     step: impl FnOnce(&Brep, &mut Cx<'_>) -> Result<Option<Done<K>>, OffsetError>,
 ) -> Result<Done<K>, OffsetError> {
@@ -2105,6 +2106,7 @@ fn rebuild<K>(
             // opens one (row PF7217)
             voids: scx_blend::Voids::Keep,
             edge_turns: carried_mitres(body, &moved, &rounds, bridges),
+            mixed_patch,
             ..scx_blend::BlendOptions::default()
         };
         let made = crate::direct::stage(

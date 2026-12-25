@@ -4,6 +4,7 @@ use super::{
     AskSize, BlendWhy, Brep, Carried, Cx, Done, EdgeShape, FaceId, Length, Moves, OffsetError,
     Picks, Section, Surface, found, rebuild, unsupported,
 };
+use scx_blend::MixedPatch;
 use scx_curve::Curve;
 use scx_local::Offsetting;
 
@@ -460,7 +461,7 @@ fn move_turn(
         body,
         carried,
         sharp.kind(),
-        patch.as_slice(),
+        (patch.as_slice(), MixedPatch::Current),
         cx,
         |b, cx| step(b, cx).map(Some),
     )?;
@@ -477,7 +478,7 @@ fn apply_turn<K>(
     body: &Brep,
     carried: &[Carried],
     sharp: Done<K>,
-    bridges: &[FaceId],
+    (bridges, mixed_patch): (&[FaceId], MixedPatch),
     cx: &mut Cx<'_>,
     step: impl FnOnce(&Brep, &mut Cx<'_>) -> Result<Option<Done<K>>, OffsetError>,
 ) -> Result<Done<K>, OffsetError> {
@@ -506,6 +507,16 @@ fn apply_turn<K>(
         })
         .map(Some)
     })?;
+        sharp,
+        (bridges, Offsetting::Faces, mixed_patch),
+        cx,
+        |stock, cx| {
+            if inner.is_empty() {
+                return step(stock, cx);
+            }
+            super::follow(stock, inner, Offsetting::Faces, cx, step).map(Some)
+        },
+    )?;
     for c in carried {
         stop::restore(body, c, &mut out)?;
         let mut found = false;
@@ -708,6 +719,13 @@ pub(crate) fn heal(
     )?;
     let sharp = turn.sharp.then(deleted);
     cx.metered(&mut budget, |cx| {
-        apply_turn(body, &turn.carried, sharp, &patches, cx, |_, _| Ok(None))
+        apply_turn(
+            body,
+            &turn.carried,
+            sharp,
+            (&patches, MixedPatch::Current),
+            cx,
+            |_, _| Ok(None),
+        )
     })
 }

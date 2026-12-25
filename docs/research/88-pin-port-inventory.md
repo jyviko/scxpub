@@ -159691,11 +159691,11 @@ clean with no volume sign. Case: `still_ball.rs`'s hollow corner, the front edge
 - **The heal under it.** `kept_side` takes a seam carried up to its side edge, as `meet_edge` does (`lift_seams`, shared), and the kept corner's feet on a spline section use the walk's own `foot_on`; they ended in the defect `NurbsInversion`.
 - **The recorded corner.** The reproduction as recorded is still refused, now by name, `Blend { NotExact }`. Before an edit the corner is built again and held to the recorded patch, so that a sculpted patch is never replaced; PF7352 changed
   how the rib of this corner is laid, and the patch recorded before it is up to 0.025 mm off today's. With PF7352 alone taken out the reproduction builds in both orders. On the recorded body with its round taken off and made again by today's
-  code, the edit builds: 9829.759891 in both orders, the volume of the moved body rounded afresh, Full clean. Open: a corner recorded by an older version cannot be moved until its round is made again.
+  code, the edit builds: 9829.759891 in both orders, the volume of the moved body rounded afresh, Full clean. Cured by PF8439.
 - The pin refuses the side, the top, and side and end together on the reduced body (docs/12, `plane-beside-a-round-about-a-post-not-moved`); not asked on the reproduction itself.
 - Tests: `planes_beside_a_round_about_a_post_move_with_their_corner` (pin volumes of the moved block rounded afresh), `planes_beside_a_rolling_round_in_two_pieces_move_with_their_corner` (the reproduction's walls, against scx's own
   fresh round). Sampled: none new (`MixedCorner`, `ThreeTwoRib` as before). Retries: none. Work added: a walk over the faces beside each round of the chain. Not measured.
-- Left: with the post leaning 0.05 off the block scx refuses the round itself (`ThreeTwo`, no crossing found), and the pin builds it, 7154.6384.
+- The round about a leaning post, refused then, is PF8440.
 
 ### PF8374 as built (12-24, from outside PR #406): a polyhedron's face lies on the plane its corners are held to
 
@@ -162405,3 +162405,26 @@ now, so from 9.9999901079 the blend builds without the wall, 9 faces, whichever 
 - sampled: none new. retries: none.
 - Pin d917cbe37f, asked at 9.99998, 9.999985, 9.99999 and 10: `NoRoom`, and `BlendFailed` on the NURBS twins. Nothing was ported.
 - Open under Prove, as before: the body turned refuses 9.99998 to 9.99999 (`Rib`), and the check is undecided from 9.9999 on (`PF7791`).
+## PF8440 as built (12-24): the corner at the foot of a leaning post
+
+- Case: a block 20 x 30 x 10 with a post of radius 7 up its side, leaning 0.05 along that side; the top's edge along the side and the post's foot rounded at 0.5. Refused `CornerSolve`, `ThreeTwo`, no crossing found; the pin builds it.
+- Cause: the post's round is a rolling blend when the post leans, so its rail on the side is a fitted curve. With a straight sharp edge the corner met each side rail with the edge's line in closed form, for a line or a circle only (`on_line`), and any
+  other rail had no crossing. The pin meets every rail with the edge or the other side's surface (`calc_rail_int_edgeuse`, `calc_rail_int_extended_edgeuse`).
+- Now `on_side_line` meets a rail that is neither with the other side face's surface, the function a curved edge has used since PF1683, and keeps the crossings within the tolerance of the edge's line. The rail's kind decides up front. `corner` and `after` share it.
+- Built at leans 0, 0.05, -0.05 and 0.2 with the post's seam at the back, at 0 and at 0.4: 12 of 12, Full clean, as the pin builds all 12. 7154.636822 at 0.05, the pin 7154.638445.
+- The 1.6e-3 between them is the pin's (docs/12, `leaning-post-corner-jumps-off-the-upright-one`): what the rounds add goes smoothly to the upright post's in scx (limit from 0.025 and 0.05 within 1e-6) and jumps by 1.4e-3 between lean 0 and 0.001 in the pin.
+- Test: `leaning_post_corner.rs`. Sampled: none new (`ThreeTwoRib`, `MixedCorner` as before). Retries: none. Work added: one curve and surface crossing per fitted side rail, on corners that were refused before. Not measured.
+
+## PF8439 as built (12-24): a corner patch an older version laid is known for the kernel's own
+
+- Case: a design saved with a corner of two rounds that bend opposite ways, one of them a rolling blend, laid before PF7352. Its patch is up to 0.025 mm from today's, so the check before an edit, which lays the corner again and holds it to the recorded one,
+  refused every move beside it.
+- Now the check asks today's construction, then, where a round of the corner is a rolling blend, the one before it (`BlendOptions::mixed_patch`, `MixedPatch::PlaneRib`: the extended round's rib cut by a plane, and the older row rule at the point side). The
+  tolerance is unchanged, half the zone at every control point. A patch that is either is the kernel's own, and the edit lays today's. An edit that does not reach the corner leaves the recorded patch.
+- A cancel, a budget that runs out and a defect inside the older construction come back as themselves; only a refusal of the geometry says that the patch is not its (`not_laid`). The phase `older corner` is named on the trace before it, so a sink can tell the wait.
+- A patch neither reproduces (shaped by hand, or older still) is refused `BlendWhy::OtherPatch`, whose text says that it could not be reproduced and that removing the rounds and making them again cures it. It was `NotExact`, with a text that named no cause.
+- Who meets it: corners with a rolling round only. On a cylinder and a torus both constructions lay one rib. Main on GitHub at 3e3dc89396 has no PF7352: it lays the older patch itself, so it knows these corners beside a plane wall, and refuses those at a post (`IncompleteChain`, PF8238).
+- The outside reproduction of PR #387 builds as recorded, both orders.
+- Not covered: today's refusal of a folded patch also holds for the older construction, so a recorded patch that folds is refused `OtherPatch`.
+- Tests: `a_corner_an_older_version_made_moves_as_today_s`; `a_stop_or_a_limit_inside_the_older_construction_is_itself`; `a_failure_that_is_no_refusal_says_nothing_of_the_patch`; the two hand-shaped patches in `direct.rs` are still refused, now by the new name. Sampled: none new. Retries: the older construction is laid where today's is not the recorded patch; what is built never comes
+  from it. Slow-downs: such a corner costs a second rounding of its sharp body before it is moved or refused. Not measured.
