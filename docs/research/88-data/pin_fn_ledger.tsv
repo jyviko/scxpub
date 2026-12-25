@@ -45896,12 +45896,12 @@ cad_geom::split_curve::joined_arcs	cad-geom	split_curve.rs	143	53	?	unmapped			P
 cad_geom::split_curve::runs_on	cad-geom	split_curve.rs	203	15	?	unmapped			PI-ledger	new at pin c72e97cac7 (repin-c30)
 cad_geom::vec_geom::polyline_distance	cad-geom	vec_geom.rs	256	9	?	unmapped			PI-ledger	new at pin c72e97cac7 (repin-c30)
 cad_geom::vec_geom::moved_distance	cad-geom	vec_geom.rs	269	5	?	unmapped			PI-ledger	new at pin c72e97cac7 (repin-c30)
-solidcore::kernel::AddedCrossings::left_out	solidcore-kernel	kernel.rs	208	6	core	unmapped			PI-ledger	new at pin d917cbe37f (repin-c31)
-solidcore::kernel::AddedCrossings::watched	solidcore-kernel	kernel.rs	217	6	core	unmapped			PI-ledger	new at pin d917cbe37f (repin-c31)
-solidcore::kernel::AddedCrossings::note	solidcore-kernel	kernel.rs	225	3	core	unmapped			PI-ledger	new at pin d917cbe37f (repin-c31)
-solidcore::kernel::AddedCrossings::any	solidcore-kernel	kernel.rs	231	3	core	unmapped			PI-ledger	new at pin d917cbe37f (repin-c31)
-solidcore::kernel::AddedCrossings::note_dips	solidcore-kernel	kernel.rs	236	6	core	unmapped			PI-ledger	new at pin d917cbe37f (repin-c31)
-solidcore::kernel::AddedCrossings::dips	solidcore-kernel	kernel.rs	246	6	core	unmapped			PI-ledger	new at pin d917cbe37f (repin-c31)
+solidcore::kernel::AddedCrossings::left_out	solidcore-kernel	kernel.rs	208	6	core	not-needed	scx_ssi::analytic::extruded::parallel	JUDGED	area-lab-bool-c31-2	PF8063: the pin adds crossings of a plane and a net wall its solver missed, checks the body against them and tries again without; scx encloses every crossing of the wall in one search, each its own line or answered for by a line whose bound holds it, so nothing is added or taken back
+solidcore::kernel::AddedCrossings::watched	solidcore-kernel	kernel.rs	217	6	core	not-needed	scx_ssi::analytic::extruded::parallel	JUDGED	area-lab-bool-c31-2	PF8063: the pin adds crossings of a plane and a net wall its solver missed, checks the body against them and tries again without; scx encloses every crossing of the wall in one search, each its own line or answered for by a line whose bound holds it, so nothing is added or taken back
+solidcore::kernel::AddedCrossings::note	solidcore-kernel	kernel.rs	225	3	core	not-needed	scx_ssi::analytic::extruded::parallel	JUDGED	area-lab-bool-c31-2	PF8063: the pin adds crossings of a plane and a net wall its solver missed, checks the body against them and tries again without; scx encloses every crossing of the wall in one search, each its own line or answered for by a line whose bound holds it, so nothing is added or taken back
+solidcore::kernel::AddedCrossings::any	solidcore-kernel	kernel.rs	231	3	core	not-needed	scx_ssi::analytic::extruded::parallel	JUDGED	area-lab-bool-c31-2	PF8063: the pin adds crossings of a plane and a net wall its solver missed, checks the body against them and tries again without; scx encloses every crossing of the wall in one search, each its own line or answered for by a line whose bound holds it, so nothing is added or taken back
+solidcore::kernel::AddedCrossings::note_dips	solidcore-kernel	kernel.rs	236	6	core	not-needed	scx_ssi::analytic::extruded::parallel	JUDGED	area-lab-bool-c31-2	PF8063: the pin adds crossings of a plane and a net wall its solver missed, checks the body against them and tries again without; scx encloses every crossing of the wall in one search, each its own line or answered for by a line whose bound holds it, so nothing is added or taken back
+solidcore::kernel::AddedCrossings::dips	solidcore-kernel	kernel.rs	246	6	core	not-needed	scx_ssi::analytic::extruded::parallel	JUDGED	area-lab-bool-c31-2	PF8063: the pin adds crossings of a plane and a net wall its solver missed, checks the body against them and tries again without; scx encloses every crossing of the wall in one search, each its own line or answered for by a line whose bound holds it, so nothing is added or taken back
 solidcore::kernel::ContactReadings::with_crossings	solidcore-kernel	kernel.rs	271	6	core	unmapped			PI-ledger	new at pin d917cbe37f (repin-c31)
 solidcore::kernel::ContactReadings::crossings	solidcore-kernel	kernel.rs	280	3	core	unmapped			PI-ledger	new at pin d917cbe37f (repin-c31)
 solidcore::kernel::ContactReadings::adds_crossings	solidcore-kernel	kernel.rs	285	3	core	unmapped			PI-ledger	new at pin d917cbe37f (repin-c31)
@@ -46347,7 +46347,7 @@ solidcore_ops::blend::stands_on_what_is_taken	solidcore-ops	blend.rs	10238	19	op
 solidcore_ops::blend::corners_of	solidcore-ops	blend.rs	10262	8	ops	unmapped			PI-ledger	new at pin d917cbe37f (repin-c31)
 solidcore_ops::blend::solids_and_shells	solidcore-ops	blend.rs	10275	4	ops	unmapped			PI-ledger	new at pin d917cbe37f (repin-c31)
 solidcore_ops::body::Body::to_record_sampled	solidcore-ops	body.rs	1171	9	ops	unmapped			PI-ledger	new at pin d917cbe37f (repin-c31)
-solidcore_ops::boolean::refuting_point	solidcore-ops	boolean.rs	209	48	ops	unmapped			PI-ledger	new at pin d917cbe37f (repin-c31)
+solidcore_ops::boolean::refuting_point	solidcore-ops	boolean.rs	209	48	ops	not-needed	scx_ssi::analytic::extruded::parallel	JUDGED	area-lab-bool-c31-2	PF8063: the pin adds crossings of a plane and a net wall its solver missed, checks the body against them and tries again without; scx encloses every crossing of the wall in one search, each its own line or answered for by a line whose bound holds it, so nothing is added or taken back
 solidcore_ops::eval_curve::ExactCurve::derivatives	solidcore-ops	eval_curve.rs	102	5	ops	unmapped			PI-ledger	new at pin d917cbe37f (repin-c31)
 solidcore_ops::fuel::singular_inversions	solidcore-ops	fuel.rs	151	3	ops	unmapped			PI-ledger	new at pin d917cbe37f (repin-c31)
 solidcore_ops::history::recorded_if_changed_in_order	solidcore-ops	history.rs	154	15	ops	unmapped			PI-ledger	new at pin d917cbe37f (repin-c31)
@@ -46357,7 +46357,7 @@ solidcore_ops::query::Query::face_foot	solidcore-ops	query.rs	202	3	ops	unmapped
 solidcore_ops::query::Query::face_holds_uv	solidcore-ops	query.rs	209	3	ops	unmapped			PI-ledger	new at pin d917cbe37f (repin-c31)
 solidcore_ops::session::settling_contacts_held	solidcore-ops	session.rs	277	23	ops	unmapped			PI-ledger	new at pin d917cbe37f (repin-c31)
 solidcore_ops::session::settled	solidcore-ops	session.rs	303	20	ops	unmapped			PI-ledger	new at pin d917cbe37f (repin-c31)
-solidcore_ops::session::settling_crossings	solidcore-ops	session.rs	372	20	ops	unmapped			PI-ledger	new at pin d917cbe37f (repin-c31)
+solidcore_ops::session::settling_crossings	solidcore-ops	session.rs	372	20	ops	not-needed	scx_ssi::analytic::extruded::parallel	JUDGED	area-lab-bool-c31-2	PF8063: the pin adds crossings of a plane and a net wall its solver missed, checks the body against them and tries again without; scx encloses every crossing of the wall in one search, each its own line or answered for by a line whose bound holds it, so nothing is added or taken back
 solidcore_ops::surface_cvs::field::field_plus	solidcore-ops	surface_cvs/field.rs	70	9	ops	unmapped			PI-ledger	new at pin d917cbe37f (repin-c31)
 solidcore_ops::swept_volume::in_parts	solidcore-ops	swept_volume.rs	129	22	ops	unmapped			PI-ledger	new at pin d917cbe37f (repin-c31)
 solidcore_ops::swept_volume::carry	solidcore-ops	swept_volume.rs	153	14	ops	unmapped			PI-ledger	new at pin d917cbe37f (repin-c31)
