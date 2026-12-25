@@ -3612,10 +3612,9 @@ impl Work<'_, '_> {
             return Ok(());
         }
         let face = self.body.face(f).ok_or_else(|| absent(f.into()))?;
-        let s = face.surface();
-        if !matches!(s, Surface::Nurbs(_)) {
+        let Surface::Nurbs(net) = face.surface() else {
             return Ok(());
-        }
+        };
         let Some(fb) = face.uv_box() else {
             return Ok(());
         };
@@ -3625,6 +3624,10 @@ impl Work<'_, '_> {
         let Some(margin) = found.margin(self.tol) else {
             return Ok(());
         };
+        // a net that closes without saying so (a post's wall) has no side to grow there: grown past
+        // its own cut it closes no more, and the face's loop stands open (row PF8697)
+        // perf: the closure test of each kept net beside the change
+        let s = &Surface::Nurbs(Arc::clone(net).with_smooth_periods());
         let how = scx_surface::continuation_for(
             s,
             fb,
