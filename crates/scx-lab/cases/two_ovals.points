@@ -441,7 +441,7 @@ point corner_tangent_a_nurbs
   expect match
 
 point corner_tangent
-  note The user's join: the cut oval's ruled top wall lies within 0.00012 mm of the wide oval's drafted one.
+  note The user's join, built in Sample and refused under Prove: the cut oval's ruled top wall lies within 0.00012 mm of the wide oval's drafted one.
   row PF7703
   mode sample
   param cap cut
@@ -455,11 +455,10 @@ point corner_tangent
   param sketch one
   param walls each
   pin {"area":3133.3473015052414,"edges":52,"faces":21,"outcome":"valid","rank":4,"vertices":33,"volume":10033.204238952008}
-  expect known
-  scx {"area":null,"kind":"unsupported","name":"ssi_pair","node":2,"outcome":"ssi_pair","rank":0,"volume":null}
+  expect match
 
 point corner_tangent_nurbs
-  note NURBS twin of corner_tangent: The user's join: the cut oval's ruled top wall lies within 0.00012 mm of the wide oval's drafted one.
+  note NURBS twin of corner_tangent: The user's join, built in Sample and refused under Prove: the cut oval's ruled top wall lies within 0.00012 mm of the wide oval's drafted one.
   row PF7703
   mode sample
   param cap cut
@@ -473,5 +472,6 @@ point corner_tangent_nurbs
   param sketch one
   param walls each
   pin {"area":3133.347301483276,"edges":52,"faces":21,"outcome":"valid","rank":4,"vertices":33,"volume":10033.204238952005}
-  expect known
-  scx {"area":null,"kind":"unsupported","name":"ssi_pair","node":2,"outcome":"ssi_pair","rank":0,"volume":null}
+  expect match
+  twin scx PF4787 patches right=analytic
+  equivalence required the NURBS twin is the same solid as the analytic input, and both joins have the same volume and area; the merged patch counts differ (17 and 18), and where the split lies has not been localized
