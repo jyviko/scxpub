@@ -161873,3 +161873,16 @@ cylinder of radius `5 - c` about a centre `c` past the conic's, `c = delta / (ro
 - Bodies whose total volume, area or moment is no finite number are "could not be measured", in `check` too: against an infinite total any centre looked right.
 - An answer names its property, representation and item, so two contexts of one item are told apart. Clouds of sampling points, and values that share a name scx does not compare, have one answer together.
 - Tests: `validation_outcomes.rs`, `validation.rs`, `sc_b18_step.rs`. `a_part_with_a_void_and_pmi_placed_twice_matches_every_value_it_states` writes, reads back and compares every value, those of the PMI elements and the counts too.
+## PF8533 as built (2026-12-24, PR #442): crossed placement items listed in plainly linked representations
+
+- The two items of an `ITEM_DEFINED_TRANSFORMATION` are the wrong way round in some files; which side lists an item tells. Only the two representations the relationship names were asked, so with the items listed in representations plainly
+  linked to those, a crossed pair put the part at x = -50 for x = 50, without a warning.
+- Now a side is every representation that relationships without a transformation join to the named one (`scx_p21::product::sides`), as in the pin (`plain_link_groups`).
+- Two rules differ from the pin's. A relationship that places a component joins no two representations, nor does another plain link between the same two. The pin joins them, both sides then list the same, and crossed items stay as written.
+- Where links still join the two sides by way of a third representation, the two named ones are asked alone, as before. The pin reads such a file as written.
+- Where the sides leave the order open (each lists both items, say), the two named representations decide if both items are crossed there. If only one item says so, it may be an origin both products use: the relationship is left out with
+  `InvalidValue::ItemOrder` and the use has no placement. Main crossed these, right for a crossed file and wrong for one in order; the pin reads them as written, the other way about. Over the 512 ways four representations can list two
+  items in either order (a model of the rule), a listing with the part's origin on the part's side and the assembly's placement on the assembly's that main reads right is read right or left out, 20 of 180.
+- An item listed only in linked representations is read in the length unit they agree on, those without a unit left aside; if none has one, in the named one's. If two differ and the item has a length, the relationship is left out with
+  `InvalidValue::ItemUnits`. Main and the pin read it in the named one's.
+- sampled: none. retries: none.
