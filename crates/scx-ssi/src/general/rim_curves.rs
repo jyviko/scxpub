@@ -2029,10 +2029,21 @@ pub(super) fn strip_foot(
         Side::ULow | Side::UHigh => at.y,
         Side::VLow | Side::VHigh => at.x,
     };
-    if !over.contains_value(t, 0.0) {
-        return None;
-    }
+    let past = t;
+    let t = past.clamp(over.min(), over.max());
     let f = side_foot(walls, own, side, pcurves, t)?;
+    if past != t {
+        // Past the stretch's end by no more than the coincidence is the end's (row PF7890: a
+        // plane's own edge meets a wall that twists `1e-9` beyond the end the edge makes).
+        let beyond = match side {
+            Side::ULow | Side::UHigh => Point2::new(f.at[0].x, past),
+            Side::VLow | Side::VHigh => Point2::new(past, f.at[0].y),
+        };
+        let by = f.s[0].point(beyond).distance(f.point);
+        if by.is_nan() || by > tol {
+            return None;
+        }
+    }
     let off = (f.s[0].point(at) - f.point).length();
     let bend = f.bend(off.max(f.gap))?;
     let bend = bend.lo.abs().max(bend.hi.abs());
