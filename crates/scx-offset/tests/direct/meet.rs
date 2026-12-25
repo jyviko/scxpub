@@ -1,6 +1,6 @@
 // Written for solidcorex. Apache-2.0.
 //! A round on a cap meets one along the straight side of a flat.
-use super::notch::{put, shared};
+use super::notch::{on_nets, put, shared};
 use super::*;
 
 fn rounded(x: f64, z: f64, sign: f64, cx: &mut Cx<'_>) -> Brep {
@@ -636,7 +636,7 @@ fn a_round_on_one_end_of_a_chamfer_is_not_made_on_the_other_as_well() {
 fn a_round_on_one_end_of_a_chamfer_on_nets_is_refused() {
     modes(|cx| {
         let (b, [side, chamfer]) = four_blends(7., 1., cx);
-        let b = super::notch::on_nets(&b, 0., cx);
+        let b = on_nets(&b, 0., cx);
         let e = direct::prepare_with_chamfers(&b, &[side], &[chamfer], cx)
             .and_then(|p| p.apply(Motion::Offset(mm(0.2)), cx))
             .unwrap_err();

@@ -2571,7 +2571,7 @@ struct Stood<'a> {
     stretches: Vec<Vec<Run>>,
 }
 
-/// A stretch of a line or circle, and how near its ends are known (mm).
+/// A stretch of a line, circle or ellipse, and how near its ends are known (mm).
 struct Run {
     curve: Curve,
     from: f64,
@@ -2579,13 +2579,13 @@ struct Run {
     reach: f64,
 }
 
-/// The edge `e` of `b` as a [`Run`]; `None` for any curve but a line or a circle.
+/// The edge `e` of `b` as a [`Run`]; `None` for any other curve.
 fn run_of(b: &Brep, e: EdgeId) -> Option<Run> {
     let edge = b.edge(e)?;
     let EdgeShape::Curve { curve, interval } = edge.shape() else {
         return None;
     };
-    if !matches!(curve, Curve::Line(_) | Curve::Circle(_)) {
+    if !matches!(curve, Curve::Line(_) | Curve::Circle(_) | Curve::Ellipse(_)) {
         return None;
     }
     let zone = b.resolution().zone().mm();
@@ -2603,7 +2603,7 @@ fn run_of(b: &Brep, e: EdgeId) -> Option<Run> {
 }
 
 /// The edges the `supports` of blends of `carried` met in once those came off (`removed`), before
-/// any move. None where that is not one run for each blend at most, or not lines and circles.
+/// any move. None where that is not one run for each blend at most, or not curves [`run_of`] reads.
 fn stretches_of<K>(
     body: &Brep,
     removed: &Done<K>,
@@ -2703,8 +2703,8 @@ fn at_own_end(
 /// the move: a piece of the edge a blend stood on, cut by an opening the move took it into.
 ///
 /// Read only where the faces' surfaces meet in one curve and no other, so that `e` is on the
-/// blend's own: two planes in a line, a plane and a cylinder, cone or ball in a circle. A plane
-/// along a cylinder meets it in two lines, and is not told. The old stretch is dropped square
+/// blend's own: two planes in a line, a plane and a cylinder, cone or ball in a circle or an
+/// ellipse. A plane along a cylinder meets it in two lines, and is not told. The old stretch is dropped square
 /// onto that curve. The two must overlap by more than the reach of both, their ends' recorded
 /// accuracies, each at least the zone: stretches that only touch end to end do not count.
 fn beside_own(moved: &Brep, runs: &[Run], e: EdgeId) -> bool {
@@ -2735,19 +2735,43 @@ fn beside_own(moved: &Brep, runs: &[Run], e: EdgeId) -> bool {
                     let [a, b] = [old.from, old.to].map(|t| now.closest(was.point(t)).at);
                     a.max(b).min(new.to) - a.min(b).max(new.from) > reach
                 }
-                (Curve::Circle(was), Curve::Circle(now)) => {
-                    let mid = was.point(0.5 * (old.from + old.to));
-                    let scx_curve::Closest::One(foot) = now.closest(mid) else {
-                        return false;
-                    };
-                    let turn = core::f64::consts::TAU;
-                    let apart = (foot.at - 0.5 * (new.from + new.to)).rem_euclid(turn);
-                    let halves = 0.5 * (old.to - old.from + new.to - new.from);
-                    (halves - apart.min(turn - apart)) * now.radius().mm() > reach
-                }
-                _ => false,
+                (Curve::Line(_), _) | (_, Curve::Line(_)) => false,
+                (was, now) => round_overlap(was, now, [old.from, old.to], [new.from, new.to])
+                    .is_some_and(|by| by > reach),
             }
         })
+}
+
+/// How far (mm, at least) the stretch `new` of the circle or ellipse `now` and the stretch `old`
+/// of `was`, dropped square onto `now`, run beside each other; at most zero where they do not.
+/// An ellipse is measured by its least radius.
+fn round_overlap(was: &Curve, now: &Curve, old: [f64; 2], new: [f64; 2]) -> Option<f64> {
+    let foot = |t: f64| {
+        let p = was.point(t);
+        let near = match now {
+            Curve::Circle(c) => c.closest(p),
+            Curve::Ellipse(c) => c.closest(p),
+            _ => return None,
+        };
+        match near {
+            scx_curve::Closest::One(foot) => Some(foot.at),
+            _ => None,
+        }
+    };
+    let least = match now {
+        Curve::Circle(c) => c.radius().mm(),
+        Curve::Ellipse(c) => c.semi_x().mm().min(c.semi_y().mm()),
+        _ => return None,
+    };
+    let turn = core::f64::consts::TAU;
+    let apart = |a: f64, b: f64| {
+        let d = (a - b).rem_euclid(turn);
+        d.min(turn - d)
+    };
+    let mid = foot(0.5 * (old[0] + old[1]))?;
+    let half = apart(mid, foot(old[0])?).min(apart(mid, foot(old[1])?));
+    let halves = half + 0.5 * (new[1] - new[0]);
+    Some((halves - apart(mid, 0.5 * (new[0] + new[1]))) * least)
 }
 
 /// `edges` in runs, each run's edges end to end (a seam of a support parts them) with the
