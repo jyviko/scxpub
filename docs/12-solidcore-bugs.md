@@ -440,6 +440,7 @@ This is the only catalogue of the bugs we have found in solidcore ("the pin"), a
 - [`law-round-closed-shell-invalid`](#law-round-closed-shell-invalid): a closed inward shell of a cone whose rim has a varying rolling-ball law round gives the right volume in a body that fails solidcore's own check.
 - [`law-round-shell-wall-folds`](#law-round-shell-wall-folds): a closed inward shell thicker than a varying rim round's least radius is refused, where the cavity is sharp there.
 - [`law-round-low-at-vertex-refused`](#law-round-low-at-vertex-refused): a varying rim round whose law dips halfway round a closed rim and rises back to its vertex is refused at the law's corner.
+- [`law-round-over-a-curvature-jump-refused`](#law-round-over-a-curvature-jump-refused): a ball of changing size along one smooth edge whose curvature jumps is refused where the round before the jump and the round after it cross or stand well apart.
 - [`pin-nurbs-nose-round-end-refused`](#pin-nurbs-nose-round-end-refused): a round that ends on a half-round nose is refused when the faces are exact NURBS, and built on the analytic faces.
 
 - [`parameter-line-knot-meeting-sliver`](#parameter-line-knot-meeting-sliver): the exact restriction of a spline surface to a straight parameter line through a meeting of a knot of each direction is cut twice, a few ulps apart, where the knots carry rounding, leaving a sliver piece whose poles are noise.
@@ -5699,6 +5700,17 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - Row: none (scx gives the right answer, built in PF4879).
 - Evidence: research 88, "PF4879 as built (12-16, area-law-collapse-1)".
 - Seen: pin 22d4cd3e4c.
+
+### `law-round-over-a-curvature-jump-refused`
+
+**A ball of changing size rolled along one smooth edge whose curvature jumps is refused where the round before the jump and the round after it cross in a crease, or stand well apart.**
+
+- Input: a prism 10 high whose front is one spline, `y = 0.01 (x - 20)^2` to x = 20, then `0.05 (x - 20)^2` to 28 (bending in), or its mirror (out); its top front edge rounded with the radius even in the edge's length. In 3 to 2, 1 to 5 and 5 to 1; out 2 to 3, 1 to 5 and 5 to 1.
+- Truth: the ball touches each round on its own circle at the jump. Where the circles stand apart the ball itself lies between them, where they pass each other the rounds cross. The volume is an integral over the exact balls, apart from both kernels: 3567.895731, 3545.580294, 3543.588048, 9216.159536, 9189.285001, 9191.228418.
+- solidcore (pin 0711cd35e3, all fixes on): all six refused. It builds in 2 to 3, in 2 to 2.05, out 3 to 2 and out 2 to 2.05, one face over the jump, at the integral.
+- scx: all ten at the integral within 5e-6, Full clean, the strip of the ball a face of its own, a crossing an edge (PF6966). Test: scx-blend `law_bend`.
+- Row: none (scx right).
+- Evidence: research 88, "PF6966 as built". Seen: pin 0711cd35e3.
 
 ### `law-round-low-at-vertex-refused`
 

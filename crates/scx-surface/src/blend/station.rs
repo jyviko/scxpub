@@ -2392,7 +2392,17 @@ pub(super) fn feet_settled_from(
     t: f64,
     start: [f64; 4],
 ) -> Result<FeetNear, StationError> {
-    feet_until(blend, t, start, Settle::Residual, Approach::Above)
+    feet_settled_on_side(blend, t, start, Approach::Above)
+}
+
+/// [`feet_settled_from`] with the spine read from `side`, as [`feet_on_side`] reads it.
+pub(super) fn feet_settled_on_side(
+    blend: &Blend,
+    t: f64,
+    start: [f64; 4],
+    side: Approach,
+) -> Result<FeetNear, StationError> {
+    feet_until(blend, t, start, Settle::Residual, side)
 }
 
 /// [`feet_from`], Newton settled by `settle`, the spine read from `side`.
