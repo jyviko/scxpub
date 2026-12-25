@@ -162022,16 +162022,18 @@ The pin's changes #37511, #34720, #38526, #37335 and #38532 as tests on plain va
 | 8 | 69082.4439578 | -1.7e-6 | -0.003722 |
 | 9 | 69086.3031847 | -1.1e-6 | -0.001504 |
 
-- The three wider twins of the lab (`torus_chamfer`, `torus_tip_1_2`, `torus_wrap`) are at truth too. Past `s*` (`torus_wrap`) what is left of
-  the ring crosses its net's start and is two faces there, one on the analytic ring (PF6548): all 13 crease pieces are proved the same.
+- At half 5, zA 6.15 (`torus_tip_1_2`, `torus_wrap`) option F is met on nets under Prove, asked at 1.2 and 1.5, below and past `s*`. Under Sample it
+  is refused from 0.6 up (PF8770), as it was before this row: on the bevel's rail the boolean's refit misses its 5e-6 bar by up to 0.26e-6. The two lab
+  twins stay `known` there.
 - Not changed: `trace::seam_at_turn`, `trace/joined_run.rs` and `unroll::at_cut` still read a closed net by the one-axis test. No refusal
   that only nets have was found there.
 - One leaning wall's whole rim, chamfer 0.1, is asked for the integral's 0.3130361 at every start of the ring, on the torus and on its net
   (its distances are held by PF1992).
 - One cut a link: a link that meets both of a net's cuts is unrolled along the first alone. None is known or tested.
-- Open: with the ring's start cutting that rim, a round of 0.3 on the net builds to the torus's volume, and the full check leaves the pair of
-  ring and round undecided near the start (`SsiRefused`, `Unresolved`); on the torus it decides. The proof is owed (PF8270).
-- Tests: `groove_on_host.rs`, both pick orders, both hands of the net, and a rim that meets the seam of either axis, rounded and chamfered.
+- Open: with the ring's start cutting that rim (at -2 degrees), a round on the net is refused (PF8771), as it was before this row; its chamfer builds.
+  Built on an older base the round had the torus's volume, and the full check left ring against round undecided near the start (PF8270): no test
+  or lab point reaches that pair until PF8771.
+- Tests: `groove_on_host.rs` (PF8770's and PF8771's are there, ignored), both pick orders, both hands of the net, and a rim that meets the seam of either axis, rounded and chamfered.
 - sampled: the walls' extensions owe what `extend_sides` owes (`Owed::SurfaceClosure`), on the wall's face. retries: none. pin-shape: none,
   the pin takes its general blend here. solidcore bugs: none new (pin-groove-rim-chamfer-short-of-option-f).
 - slow-downs: a groove on nets now runs option F, with two extensions and two body edits besides; not measured.
