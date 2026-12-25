@@ -163340,3 +163340,33 @@ Not a port: scx's own, by maxwxyz.
   written as complex instances is read.
 - Open: the writer (#465); until then no test writes identifiers and reads them back.
 - sampled: none. retries: none.
+
+### PF8657 as built (12-25)
+
+**A mitred rail that would leave its face at the far corner is no overflow.** `concave_square_loft` (`hold` points), split, sag 4, base round 0.7 and up, Sample: refused `blend_unrolled` since PF6877 traced a rail
+on to the crossing it ends at. A side is two walls joined smoothly at its middle, and their base rounds meet in a mitre there. Each one's rail on the base, run on past the mitre, follows the arc 95 % of the way and leaves the
+base across the next side's edge, 0.5 from the corner, which is 2.8 degrees wide. The plan read that as a rail leaving partway.
+
+- `insert::past_mitre` (PF3422) drops such a leave where it lies past the rails' crossing and past the other edge's far end. The far end was asked by the section through it alone, and this leave lies short of that section.
+  It is now also past the end where it crosses the face's side edge there: the other half of the pin's `leaves_past_an_end` (`fillet_solver/p5/rails_fit.rs`, `side_edge_ends`), asked of the other edge.
+  Two rounds that leave across each other's edges stay the crease trim's, as before.
+- Base rounds 0.2, 0.6 to 0.81, 0.9, 1.0 and 1.5 build 18 faces with nothing found at Full. 0.8 is 6699.164169353, what it was before the loss, and no longer crosses itself (PF8590).
+- Prove builds 0.8 again too (6699.164170, nothing found).
+- pin: it lofts a split side as two unjoined curves, another body (8177.309 at 0.8, PF7098). sampled: no new site. retries: none. slow-downs: none. splits: none.
+- Tests: scx-blend `narrow_corner_loft::a_mitred_base_rail_that_would_leave_at_the_far_corner_is_no_overflow` (a straight post on the same corners, its volume a closed form by slices) and
+  `the_split_lofts_base_round_builds_again`.
+
+### PF8634 as built (12-25)
+
+**Whether a seam's planes fold is read where the seam bends most, and a run on the centre curve starts from its own first ball.** `concave_square_loft` (`hold` points), sag 4, small rounds on the corner seams: refused `trace_folds`.
+
+- `trace::centre_distances` gave `planes_may_fold` the ball's distance from the edge at the edge's middle and ends: 0.18 and 0.32 for a ball of 0.1. At 0.31 of the way, where the seam bends most, it is 1.19 at a curvature
+  of 0.88, so the planes square to the seam cross before the centre. The edge's own march was chosen and met the fold. The greatest distance is now read at the sharpest bend too (`most_bent`), where
+  the planes have folded by it (`κ (x - c) · N` at least 1), and the run is the centre curve's, as the pin's is. The distance alone sent edges that never fold off their own march (`tangent_poles`' star).
+- That run was then refused as off its face: the first ball's feet were looked for within a reach of the edge's point at the same parameter, but the centre curve has its own parameter, and the ball touched 1.2 away. Round such
+  a bend they are looked for as far as they stand, where the ball is the one on the curve (within the tolerance); PF7615 did the same for the centre's ellipse. Only there: elsewhere a centre run refused at its start is
+  followed by the edge's own march, which nine of the pin's fillet rows and a teardrop's proved rim round are built on.
+- Sample: 0.05 split, and 0.05 and 0.1 unsplit, build with nothing found at Full; unsplit 0.1 is 21131.416918 (pin 21131.416981), with the four edges more of PF6130. Prove goes from `trace_folds` to `trace_rail`,
+  as at 0.2 before (PF8633).
+- slow-downs: one section more on a curved edge that bends most between its ends.
+- Tests: scx-blend `narrow_corner_loft::a_small_round_on_a_seam_that_bends_between_its_ends_builds`.
