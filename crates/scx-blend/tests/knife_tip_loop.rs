@@ -213,7 +213,7 @@ fn a_loop_through_two_knife_tips_rounds_as_the_pin_does() {
 /// radius 21, so the round exists, and scx builds it at the opening's volume
 /// ([`opened_volume`], 29812.248).
 ///
-/// Within 1e-3, a tenth of the round's stated accuracy. It was 1e-6, which this one size met
+/// Within 1e-3 mm³, a fixed limit. It was 1e-6, which this one size met
 /// (7e-9) by where its links were cut; cut square to the path (row `PF8471`) it is 1.3e-4 off, as
 /// 6.5 and 7 were before and are.
 #[test]
@@ -598,7 +598,8 @@ fn a_run_on_the_centres_path_does_not_turn_at_its_last_step() {
     rounds_to_the_opening_in_both_modes(90.0, &[5.75]);
 }
 
-/// [`rounds_to_the_opening`] with the sphere's seam at `turn` degrees, proved and sampled.
+/// [`rounds_to_the_opening`] with the sphere's seam at `turn` degrees, proved and sampled, and
+/// within 1e-3 mm³ of the opening's volume whatever accuracy the round states.
 fn rounds_to_the_opening_in_both_modes(turn: f64, sizes: &[f64]) {
     let body = cut_with_sphere(&turned(turn, 1.0));
     for proofs in [Proofs::Prove, Proofs::Sample] {
@@ -606,8 +607,8 @@ fn rounds_to_the_opening_in_both_modes(turn: f64, sizes: &[f64]) {
             let settings = Settings::new().with_proofs(proofs);
             let ((v, bar), truth) = (rounded_with_bar_under(&body, r, settings), opened_volume(r));
             assert!(
-                (v - truth).abs() <= bar,
-                "{proofs:?} seam {turn} r {r}: {v} != {truth} within {bar}"
+                (v - truth).abs() <= bar.min(1e-3),
+                "{proofs:?} seam {turn} r {r}: {v} != {truth} within {bar} and 1e-3"
             );
         }
     }
