@@ -30,8 +30,7 @@
 //!
 //! - **The edition.** A file is in the lowest edition of AP242 that holds everything that is
 //!   written, or in the one [`WriteOptions::edition`] names, without what that one does not hold
-//!   ([`Written::omitted`]), with one exception, the validation properties of single records
-//!   ([`EditionChoice`]). [`Written::edition`] says which it is and [`Written::needing`] what
+//!   ([`Written::omitted`]). [`Written::edition`] says which it is and [`Written::needing`] what
 //!   needed it. It changes the schema's identifier and the protocol's year alone.
 //!
 //! - **What cannot be written.** A PMI record that does not write is left out and listed in
@@ -53,7 +52,7 @@ mod validation;
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use scx_brep::op::Cx;
+use scx_brep::op::{Cx, StepBudget};
 use scx_brep::{Brep, EdgeId, Entity, FaceId, VertexId};
 use scx_mass::{MassError, RelAccuracy};
 use scx_num::cert::Owed;
@@ -120,7 +119,7 @@ pub struct WriteOptions {
     /// The `FILE_DESCRIPTION` lines.
     pub description: Vec<String>,
     /// The edition of AP242 the file is written in: by default the lowest that holds everything
-    /// that is written, but for the exception [`EditionChoice`] names.
+    /// that is written.
     pub edition: EditionChoice,
     /// What the context's uncertainty states.
     pub uncertainty: ContextUncertainty,
@@ -355,7 +354,8 @@ pub struct Written {
     /// What is not in the file, each with the index of its part and why. For a part, that none
     /// of its PMI is comes first ([`Omitted::WholePmi`]), then each record in the order the
     /// writer comes to them (datums, dimensions, datum targets, tolerances), the sets of datum
-    /// targets that got smaller, and its validation properties.
+    /// targets that got smaller, and its validation properties: those of single records that the
+    /// edition does not take ([`Omitted::Check`]), then what could not be measured.
     pub omitted: Vec<(usize, Omitted)>,
     /// [`Owed::ScxRetry`] where scx's own integration retry (PF1222) made a face's or edge's
     /// figure in a PMI element's validation property, as [`Validation::owed`] does for the
@@ -422,6 +422,14 @@ pub enum Omitted {
     /// ([`Validation::area_owed`], [`Validation::gaps_proved`]): the values (with their
     /// estimates) are here, and none is written.
     Inexact(Validation),
+    /// The validation properties of a PMI record that is in the file (RP 4.1 §10.1.2): the
+    /// edition named for the file takes none on a tolerance or an ordinary size.
+    Check {
+        /// The record.
+        record: crate::pmi::Record,
+        /// Why ([`PmiCause::CheckEdition`]).
+        cause: PmiCause,
+    },
     /// A PMI record's affected area or curve length (RP 4.1 §10.1.2) is not written: the
     /// integrator refused a face or edge it names, or its estimate is past the accuracy asked or
     /// no bound (`None`). The record's other figures are written.
@@ -804,11 +812,38 @@ fn instances(
             held.insert(pi, checked);
         }
     }
-    let taken = needs.take(opts.edition);
+    let mut taken = needs.take(opts.edition);
     for (&pi, held) in &mut held {
         if let Some(p) = parts.get(pi) {
             held.within(&p.pmi, first, &taken);
             refused(pi, held)?;
+        }
+    }
+    // Then the validation properties on the records that are in the file, each a need of its own.
+    let mut checks: BTreeMap<usize, (pmi::Checks, StepBudget)> = BTreeMap::new();
+    if let Some(accuracy) = opts.validation {
+        for (&pi, held) in &held {
+            let Some(p) = parts.get(pi).filter(|_| !held.records.is_empty()) else {
+                continue;
+            };
+            let mut budget = cx.budget();
+            let measure = pmi::Measure {
+                accuracy,
+                scratch: cx.scratch,
+                budget: &mut budget,
+                stop: cx.stop,
+            };
+            let mut found = pmi::checks(&p.bodies, &held.records, measure);
+            found.settle(|record, first| taken.need(Element::Check { part: pi, record }, first));
+            let left = found.left().next();
+            if let (OnUnwritable::Refuse, Some((record, cause))) = (opts.unwritable, left) {
+                return Err(WriteError::Pmi {
+                    part: pi,
+                    record,
+                    cause,
+                });
+            }
+            checks.insert(pi, (found, budget));
         }
     }
     let zone = cx.doc.resolution().zone().mm();
@@ -1122,14 +1157,23 @@ fn instances(
                 sheet_rep: reps[1],
                 bodies: &bodies,
             };
-            let mut budget = cx.budget();
-            let measure = opts.validation.map(|accuracy| pmi::Measure {
-                accuracy,
-                scratch: cx.scratch,
-                budget: &mut budget,
-                stop: cx.stop,
+            let mut checks = checks.remove(&pi);
+            if let Some((checks, _)) = &checks {
+                let left = checks.left();
+                out.omitted
+                    .extend(left.map(|(record, cause)| (pi, Omitted::Check { record, cause })));
+            }
+            let validation = checks.as_mut().zip(opts.validation);
+            let validation = validation.map(|((checks, budget), accuracy)| {
+                let measure = pmi::Measure {
+                    accuracy,
+                    scratch: cx.scratch,
+                    budget,
+                    stop: cx.stop,
+                };
+                (measure, &*checks)
             });
-            let done = pmi::write(&mut w, &anchors, records, measure)?;
+            let done = pmi::write(&mut w, &anchors, records, validation)?;
             out.pmi_owed = out.pmi_owed.or(done.owed);
             out.omitted.extend(done.unstated.into_iter().map(|u| {
                 (
@@ -1240,6 +1284,8 @@ fn instances(
         Element::Pmi { part, record } => out.omitted.iter().any(|(p, o)| {
             *p == part && matches!(o, Omitted::Pmi { record: r, .. } if *r == record)
         }),
+        // Asked for only where the record is in the file.
+        Element::Check { .. } => false,
     });
     Ok((out, w))
 }

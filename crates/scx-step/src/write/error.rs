@@ -153,6 +153,12 @@ pub enum PmiCause {
         /// The first edition that does.
         first: Ap242Edition,
     },
+    /// The edition of AP242 asked for does not take the validation properties of the record (RP
+    /// 4.1 §10.1.2), though it holds the record.
+    CheckEdition {
+        /// The first edition that does.
+        first: Ap242Edition,
+    },
     /// A reference to a datum whose own record was left out: to no datum, or to another, it
     /// would be a different requirement.
     DatumLeftOut {
@@ -201,6 +207,7 @@ impl PmiCause {
             Self::TargetGeometry => "step_pmi_target_geometry",
             Self::TargetExtent => "step_pmi_target_extent",
             Self::Edition { .. } => "step_pmi_edition",
+            Self::CheckEdition { .. } => "step_pmi_check_edition",
             Self::DatumLeftOut { .. } => "step_pmi_datum_left_out",
             Self::DatumTargetLeftOut { .. } => "step_pmi_datum_target_left_out",
             Self::NoTargetLeft { .. } => "step_pmi_no_target_left",
@@ -273,6 +280,13 @@ impl fmt::Display for PmiCause {
             }
             Self::Edition { first } => {
                 write!(f, "it needs edition {} of AP242", first.number())
+            }
+            Self::CheckEdition { first } => {
+                write!(
+                    f,
+                    "its validation properties need edition {} of AP242",
+                    first.number()
+                )
             }
             Self::DatumLeftOut { letters } => write!(f, "its datum `{letters}` was left out"),
             Self::DatumTargetLeftOut { letters } => {
@@ -525,6 +539,7 @@ impl scx_brep::Located for PmiCause {
             | Self::TargetGeometry
             | Self::TargetExtent
             | Self::Edition { .. }
+            | Self::CheckEdition { .. }
             | Self::DatumLeftOut { .. }
             | Self::DatumTargetLeftOut { .. }
             | Self::NoTargetLeft { .. } => Vec::new(),

@@ -1,10 +1,11 @@
 // Written for solidcorex. Apache-2.0.
 //! The edition of AP242 a file is in, and what of a file it changes: the identifier in
-//! `FILE_SCHEMA` and the year of the `APPLICATION_PROTOCOL_DEFINITION`, nothing else.
+//! `FILE_SCHEMA` and the year of the `APPLICATION_PROTOCOL_DEFINITION`, and in edition 1 no
+//! validation properties on a tolerance or an ordinary size, whose schema takes none there.
 
 use super::*;
 use scx_p21::protocol::{Ap242Edition, Protocol, of_exchange};
-use scx_step::write::{EditionChoice, Material as Substance};
+use scx_step::write::{EditionChoice, Element, Material as Substance, Omitted, plan};
 
 const EDITIONS: [Ap242Edition; 4] = [
     Ap242Edition::First,
@@ -305,8 +306,8 @@ fn a_file_asked_for_no_edition_is_the_one_written_before_there_were_editions() {
 }
 
 /// The lowest edition that holds a bare block, and an assembly with every record the writer has a
-/// form for, is the first: nothing in either asks for more. A higher one is taken where it is
-/// named, and leaves nothing out.
+/// form for and no validation properties, is the first: nothing in either asks for more. A higher
+/// one is taken where it is named, and leaves nothing out.
 #[test]
 fn the_first_edition_holds_whatever_the_writer_writes() {
     let b = block([0.0; 3], [40.0, 30.0, 10.0]);
@@ -314,25 +315,27 @@ fn the_first_edition_holds_whatever_the_writer_writes() {
         run(|cx| write_bodies("Block", &[Body::new("Block", &b)], opts, cx)).unwrap()
     };
     let writes: [&dyn Fn(&WriteOptions) -> Written; 2] = [&bare, &assembly];
-    for write in writes {
-        let w = write(&WriteOptions::default());
+    let plain = WriteOptions::default().without_validation();
+    for (write, opts) in writes.into_iter().zip([WriteOptions::default(), plain]) {
+        let w = write(&opts);
         assert_eq!((w.edition, w.needing), (Ap242Edition::First, vec![]));
         assert_eq!(w.omitted, []);
         for edition in EDITIONS {
-            let w = write(&WriteOptions::default().in_edition(edition));
+            let w = write(&opts.clone().in_edition(edition));
             assert_eq!((w.edition, w.needing), (edition, vec![]));
             assert_eq!(w.omitted, []);
         }
     }
 }
 
-/// In each edition the file is the first edition's but for two lines: the schema with the
+/// Without validation properties the file is in each edition the first's but for two lines: the schema with the
 /// edition's identifier and the protocol with its year. The reader takes the edition from the
 /// first. The identifiers are those of ISO's long forms as MBx-IF lists them, the years those
 /// ISO 10303-242 was published in.
 #[test]
 fn the_editions_differ_in_the_schema_line_and_the_protocol_record_only() {
-    let first = assembly(&WriteOptions::default()).into_parts().0.text;
+    let plain = WriteOptions::default().without_validation();
+    let first = assembly(&plain).into_parts().0.text;
     let schema = |id: &str| {
         format!(
             "FILE_SCHEMA(('AP242_MANAGED_MODEL_BASED_3D_ENGINEERING_MIM_LF {{ 1 0 10303 442 {id} \
@@ -356,7 +359,7 @@ fn the_editions_differ_in_the_schema_line_and_the_protocol_record_only() {
         ("7 1 4", "2025"),
     ];
     for (edition, (id, year)) in EDITIONS.into_iter().zip(stated) {
-        let w = assembly(&WriteOptions::default().in_edition(edition));
+        let w = assembly(&plain.clone().in_edition(edition));
         let file = w.into_parts().0;
         let expected = first
             .replace(&was[0], &schema(id))
@@ -437,4 +440,292 @@ fn every_entity_written_is_one_of_the_first_edition() {
     unknown.sort_unstable();
     unknown.dedup();
     assert_eq!(unknown, [""; 0]);
+}
+
+/// The entity each `pmi validation property` of `w`'s file but the parts' own counts is on: its
+/// names, in file order.
+fn checked(w: &Written) -> Vec<Vec<String>> {
+    let ex = w.clone().into_parts().0.exchange;
+    let on = |id| -> Vec<String> {
+        get(&ex, id)
+            .records()
+            .iter()
+            .map(|r| r.name.clone())
+            .collect()
+    };
+    let all = elements::stated(&ex);
+    all.iter().map(|s| on(s.entity)).collect()
+}
+
+/// Whether edition 1's `characterized_definition` takes the entity of these names: a shape
+/// aspect or a relationship of two, not a tolerance or a size that is neither.
+fn in_edition_1(names: &[String]) -> bool {
+    !names
+        .iter()
+        .any(|n| n == "DIMENSIONAL_SIZE" || n.ends_with("_TOLERANCE"))
+}
+
+/// The records of `omitted` whose validation properties are left out for the edition; nothing
+/// else is in it.
+fn checks_left(omitted: &[(usize, Omitted)]) -> Vec<(usize, Record)> {
+    let cause = PmiCause::CheckEdition {
+        first: Ap242Edition::Second,
+    };
+    let one = |(part, o): &(usize, Omitted)| match o {
+        Omitted::Check { record, cause: c } if *c == cause => (*part, *record),
+        o => panic!("{o:?}"),
+    };
+    omitted.iter().map(one).collect()
+}
+
+/// The records of `w` whose validation properties took the file past edition 1; nothing else
+/// did.
+fn checks_needing(w: &Written) -> Vec<(usize, Record)> {
+    let one = |n: &scx_step::write::Need| match n.element {
+        Element::Check { part, record } if n.first == Ap242Edition::Second => (part, record),
+        _ => panic!("{n:?}"),
+    };
+    w.needing.iter().map(one).collect()
+}
+
+/// The assembly with its validation properties, written and read back in both editions. With none
+/// named it is in edition 2, for the properties of the tolerances and the ordinary sizes, a
+/// pattern's among them. In edition 1 exactly these are left out and listed; the records, the
+/// counts, the parts' own properties and those on datums, targets, locations and a size that is a
+/// datum's feature stay.
+#[test]
+fn a_check_on_a_tolerance_or_an_ordinary_size_needs_edition_2() {
+    let second = assembly(&WriteOptions::default());
+    assert_eq!(
+        (second.edition, &second.omitted),
+        (Ap242Edition::Second, &vec![])
+    );
+    let first = assembly(&WriteOptions::default().in_edition(Ap242Edition::First));
+    assert_eq!(
+        (first.edition, &first.needing),
+        (Ap242Edition::First, &vec![])
+    );
+
+    let pmis = [Pmi::default(), plate().1, every_kind().1];
+    let mut expected = Vec::new();
+    for (part, pmi) in pmis.iter().enumerate() {
+        let ordinary = |d: &Dimension<On>| match d.measured {
+            Measured::Size { .. } => d.datum.is_none(),
+            Measured::Pattern { .. } => true,
+            _ => false,
+        };
+        let sizes = pmi.dimensions.iter().enumerate();
+        let sizes = sizes.filter(|(_, d)| ordinary(d));
+        expected.extend(sizes.map(|(k, _)| (part, Record::Dimension(k))));
+        expected.extend((0..pmi.tolerances.len()).map(|k| (part, Record::Tolerance(k))));
+    }
+    let pattern = |d: &Dimension<On>| matches!(d.measured, Measured::Pattern { .. });
+    assert!(pmis[2].dimensions.iter().any(pattern));
+    assert_eq!(checks_needing(&second), expected);
+    assert_eq!(checks_left(&first.omitted), expected);
+
+    let (all, kept) = (checked(&second), checked(&first));
+    assert!(kept.iter().all(|names| in_edition_1(names)), "{kept:?}");
+    assert!(all.iter().any(|names| !in_edition_1(names)));
+    let legal: Vec<_> = all
+        .into_iter()
+        .filter(|names| in_edition_1(names))
+        .collect();
+    assert_eq!(kept, legal);
+    let has = |name: &str| kept.iter().flatten().any(|n| n == name);
+    for name in [
+        "DATUM",
+        "DIMENSIONAL_LOCATION",
+        "PLACED_DATUM_TARGET_FEATURE",
+        "DIMENSIONAL_SIZE_WITH_DATUM_FEATURE",
+    ] {
+        assert!(has(name), "{name}");
+    }
+
+    let figures = |w: &Written| {
+        let ex = w.clone().into_parts().0.exchange;
+        let counts: Vec<_> = counts::stated(&ex)
+            .iter()
+            .map(|s| (s.count, s.value))
+            .collect();
+        (counts, w.validation.len())
+    };
+    assert_eq!(figures(&first), figures(&second));
+    for (w, edition) in [
+        (&first, Ap242Edition::First),
+        (&second, Ap242Edition::Second),
+    ] {
+        let ex = parse(&w.clone().into_parts().0.text).unwrap().exchange;
+        assert_eq!(of_exchange(&ex).protocol, Protocol::Ap242(Some(edition)));
+        let read = read_pmi(&ex);
+        assert_eq!(read.skipped, []);
+        let mut got: Vec<_> = read.parts.iter().map(|p| &p.pmi).collect();
+        let mut given: Vec<_> = [1, 2].map(|k| on_file_of(w, k, &pmis[k])).into();
+        for pmi in given.drain(..) {
+            let at = got.iter().position(|g| **g == pmi);
+            got.remove(at.expect("the part's PMI as given"));
+        }
+        assert!(got.is_empty());
+    }
+}
+
+/// What asks for edition 2 is a property that is written on such a record, not the record: a size
+/// nothing is stated of has none, a tolerance always has one, as it states its datum references
+/// even where it has none; without validation properties nothing asks.
+#[test]
+fn only_a_check_that_is_written_asks_for_an_edition() {
+    let b = block([0.0; 3], [40.0, 30.0, 10.0]);
+    let face = on(0, Item::Face(plane(&b, 2, 10.0)));
+    let far = on(0, Item::Face(plane(&b, 2, 0.0)));
+    let corner = on(0, Item::Vertex(b.vertices().next().unwrap().id()));
+    let sized = |items: Vec<On>, datum| {
+        let size = Size::Thickness;
+        dim(Measured::Size { size, items }, 10.0, None, None, datum)
+    };
+    let of = |dimensions, tolerances| Pmi {
+        dimensions,
+        tolerances,
+        ..Pmi::default()
+    };
+    let flat = |item| {
+        let flat = ToleranceKind::Flatness;
+        tol(flat, "F1", 0.1, Zone::Width, None, vec![], vec![item])
+    };
+    let across = Measured::Distance {
+        location: Location::Linear,
+        from: vec![far],
+        to: vec![face],
+    };
+    let size = Some(Record::Dimension(0));
+    let cases = [
+        (
+            "a size of a face",
+            of(vec![sized(vec![face], None)], vec![]),
+            size,
+        ),
+        (
+            "a size of a corner",
+            of(vec![sized(vec![corner], None)], vec![]),
+            None,
+        ),
+        (
+            "a datum's size",
+            of(vec![sized(vec![face], Some("A"))], vec![]),
+            None,
+        ),
+        (
+            "a distance",
+            of(vec![dim(across, 10.0, None, None, None)], vec![]),
+            None,
+        ),
+        (
+            "a flatness of a corner",
+            of(vec![], vec![flat(corner)]),
+            Some(Record::Tolerance(0)),
+        ),
+    ];
+    let export = |pmi: &Pmi<On>, opts: &WriteOptions| {
+        let parts = [Part {
+            name: "Block",
+            bodies: vec![Body::new("Block", &b)],
+            pmi: pmi.clone(),
+            ..Part::default()
+        }];
+        let planned = run(|cx| plan(&parts, 0, opts, cx));
+        let w = run(|cx| write(&parts, 0, opts, cx));
+        match (&w, planned) {
+            (Ok(w), Ok(p)) => assert_eq!(
+                (w.edition, &w.needing, &w.omitted),
+                (p.edition, &p.needing, &p.omitted)
+            ),
+            (Err(w), Err(p)) => assert_eq!(*w, p),
+            other => panic!("{other:?}"),
+        }
+        w
+    };
+    let default = WriteOptions::default();
+    let in_first = default.clone().in_edition(Ap242Edition::First);
+    for (name, pmi, record) in cases {
+        let records: Vec<_> = record.into_iter().map(|r| (0, r)).collect();
+        let w = export(&pmi, &default).unwrap();
+        let edition = [Ap242Edition::First, Ap242Edition::Second][records.len()];
+        assert_eq!(w.edition, edition, "{name}");
+        assert_eq!(checks_needing(&w), records, "{name}");
+        let w = export(&pmi, &in_first).unwrap();
+        assert_eq!(checks_left(&w.omitted), records, "{name}");
+        assert!(
+            checked(&w).iter().all(|names| in_edition_1(names)),
+            "{name}"
+        );
+
+        // The strict option refuses that loss, and nothing else here.
+        let strict = export(&pmi, &in_first.clone().refusing_unwritable());
+        match record {
+            Some(record) => assert_eq!(
+                strict.unwrap_err(),
+                WriteError::Pmi {
+                    part: 0,
+                    record,
+                    cause: PmiCause::CheckEdition {
+                        first: Ap242Edition::Second
+                    },
+                },
+                "{name}"
+            ),
+            None => assert_eq!(strict.unwrap().omitted, [], "{name}"),
+        }
+        let strict = export(&pmi, &default.clone().refusing_unwritable()).unwrap();
+        assert_eq!(
+            (strict.edition, strict.omitted),
+            (edition, vec![]),
+            "{name}"
+        );
+
+        for opts in [&default, &in_first] {
+            let w = export(&pmi, &opts.clone().without_validation()).unwrap();
+            assert_eq!(w.edition, Ap242Edition::First, "{name}");
+            assert_eq!((w.needing, w.omitted), (vec![], vec![]), "{name}");
+        }
+    }
+    let cause = PmiCause::CheckEdition {
+        first: Ap242Edition::Second,
+    };
+    assert_eq!(cause.name(), "step_pmi_check_edition");
+    assert_eq!(
+        cause.to_string(),
+        "its validation properties need edition 2 of AP242"
+    );
+}
+
+/// A size whose area is not within the accuracy asked has no property: that is what is listed, in
+/// edition 1 too, and it asks for no edition.
+#[test]
+fn a_size_that_could_not_be_measured_asks_for_no_edition() {
+    let (b, _) = plate();
+    let wall = on(0, Item::Face(cylinders(&b)[0].1));
+    let size = Size::Diameter;
+    let items = vec![wall];
+    let pmi = Pmi {
+        dimensions: vec![dim(Measured::Size { size, items }, 12.0, None, None, None)],
+        ..Pmi::default()
+    };
+    let parts = [Part {
+        name: "Plate",
+        bodies: vec![Body::new("Plate", &b)],
+        pmi,
+        ..Part::default()
+    }];
+    let mut opts = WriteOptions::default();
+    opts.validation = Some(RelAccuracy::new(1e-30).unwrap());
+    for opts in [opts.clone(), opts.in_edition(Ap242Edition::First)] {
+        let w = run(|cx| write(&parts, 0, &opts, cx)).unwrap();
+        assert_eq!((w.edition, &w.needing), (Ap242Edition::First, &vec![]));
+        let sizes = w.omitted.iter().filter(|(_, o)| {
+            let record = Record::Dimension(0);
+            matches!(o, Omitted::Affected { record: r, .. } if *r == record)
+        });
+        assert_eq!(sizes.count(), 1, "{:?}", w.omitted);
+        let check = |o: &(usize, Omitted)| matches!(o.1, Omitted::Check { .. });
+        assert!(!w.omitted.iter().any(check));
+    }
 }

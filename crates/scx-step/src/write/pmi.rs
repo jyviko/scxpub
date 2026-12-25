@@ -18,6 +18,7 @@ use scx_num::cert::Owed;
 use scx_num::frame::Frame;
 use scx_p21::Writer;
 use scx_p21::exchange::{Instance, Param, Record as P21Record};
+use scx_p21::protocol::Ap242Edition;
 use scx_surface::Surface;
 
 use super::error::PmiCause;
@@ -137,6 +138,10 @@ struct Out<'w, 'a, 'm> {
     systems: BTreeMap<String, u64>,
     /// With validation properties: how to measure what each element affects.
     measure: Option<Measure<'m>>,
+    /// With them: those on a tolerance or an ordinary size itself.
+    checks: Option<&'m Checks>,
+    /// Whether the file's edition takes those.
+    on_records: bool,
     done: Written,
 }
 
@@ -158,7 +163,7 @@ pub(crate) fn write(
     w: &mut Writer,
     at: &Anchors<'_>,
     records: &Records<'_>,
-    validation: Option<Measure<'_>>,
+    validation: Option<(Measure<'_>, &Checks)>,
 ) -> Result<Written, WriteError> {
     let fail = |(record, cause): Fail| WriteError::Pmi {
         part: at.part,
@@ -166,12 +171,15 @@ pub(crate) fn write(
         cause,
     };
     let counts = validation.is_some();
+    let (measure, checks) = validation.unzip();
     let mut out = Out {
         w,
         at,
         datums: BTreeMap::new(),
         systems: BTreeMap::new(),
-        measure: validation,
+        measure,
+        checks,
+        on_records: checks.is_some_and(|c| c.held),
         done: Written::default(),
     };
     for &(k, d) in &records.datums {
@@ -470,14 +478,14 @@ impl Out<'_, '_, '_> {
                 )?
             }
         };
-        let affected: Vec<On> = match &d.measured {
-            Measured::Size { items, .. } => items.clone(),
-            Measured::Pattern { features, .. } => features.concat(),
-            Measured::Distance { from, to, .. } | Measured::Angle { from, to } => {
-                from.iter().chain(to).copied().collect()
+        match self.checks.and_then(|c| c.sizes.get(&k)) {
+            // With no figure there is no property for the edition to take, only one to list.
+            Some(found) if self.on_records || (found.area, found.length) == (None, None) => {
+                self.figures(rec, dimension, found, None)?;
             }
-        };
-        self.element(rec, dimension, &affected, None)?;
+            Some(_) => {}
+            None => self.element(rec, dimension, &affected(d), None)?,
+        }
         let mut items = vec![self.measure_item(d.value, angle, "nominal value")?];
         if let Some(q) = d.qualifier {
             items.push(self.add(
@@ -840,7 +848,9 @@ impl Out<'_, '_, '_> {
         } else {
             references.join(",")
         };
-        self.element(rec, tolerance, &t.items, Some(&references))?;
+        if self.on_records {
+            self.element(rec, tolerance, &t.items, Some(&references))?;
+        }
         Ok(tolerance)
     }
 
@@ -858,87 +868,28 @@ impl Out<'_, '_, '_> {
         let Some(m) = self.measure.as_mut() else {
             return Ok(());
         };
-        let (mut area, mut length) = (Some((0.0, 0.0)), Some((0.0, 0.0)));
-        let (mut faces, mut edges) = (BTreeSet::new(), BTreeSet::new());
-        let mut failed = None;
-        for on in items {
-            let Some(b) = self.at.bodies.get(on.body) else {
-                continue;
+        let bodies = self.at.bodies;
+        let found = figures(|k| bodies.get(k).map(|b| b.brep), items, m);
+        self.figures(rec, entity, &found, references)
+    }
+
+    /// The validation property of `entity` stating what was `found`; what was not is listed.
+    fn figures(
+        &mut self,
+        rec: Record,
+        entity: u64,
+        found: &Figures,
+        references: Option<&str>,
+    ) -> R<()> {
+        self.done.owed = self.done.owed.or(found.owed);
+        if let Some(miss) = found.failed {
+            let error = match miss {
+                Miss::Refused(error) => Some(error),
+                Miss::Inexact => None,
             };
-            match on.item {
-                Item::Face(f) | Item::Centre(f) => {
-                    if faces.insert((on.body, f)) {
-                        let got = b
-                            .brep
-                            .face(f)
-                            .map(|face| face_area(face, m.accuracy, m.scratch, m.budget, m.stop));
-                        if let Some(sum) = area.as_mut() {
-                            match got {
-                                // an estimate no bound stands behind, as the part's own
-                                Some(Ok(e)) if e.area_owed.is_some() || !e.gaps_proved => {
-                                    self.done.owed = self.done.owed.or(e.owed);
-                                    failed = failed.or(Some(None));
-                                    area = None;
-                                }
-                                Some(Ok(e)) => {
-                                    sum.0 += e.value;
-                                    sum.1 += e.error;
-                                    self.done.owed = self.done.owed.or(e.owed);
-                                }
-                                Some(Err(e)) => {
-                                    failed = failed.or(Some(Some(e)));
-                                    area = None;
-                                }
-                                None => area = None,
-                            }
-                        }
-                    }
-                }
-                Item::Edge(e) => {
-                    if edges.insert((on.body, e)) {
-                        let got = b
-                            .brep
-                            .edge(e)
-                            .map(|edge| edge_length(edge, m.accuracy, m.budget, m.stop));
-                        if let Some(sum) = length.as_mut() {
-                            match got {
-                                Some(Ok(x)) => {
-                                    sum.0 += x.value;
-                                    sum.1 += x.error;
-                                    self.done.owed = self.done.owed.or(x.owed);
-                                }
-                                Some(Err(x)) => {
-                                    failed = failed.or(Some(Some(x)));
-                                    length = None;
-                                }
-                                None => length = None,
-                            }
-                        }
-                    }
-                }
-                Item::Vertex(_) => {}
-            }
-        }
-        let accuracy = m.accuracy.get();
-        // What the integrator is held to is "within the accuracy asked", as the part's own.
-        let mut stated = |sum: Option<(f64, f64)>| match sum {
-            Some((v, e)) if e <= accuracy * v.abs() => Some(v),
-            Some(_) => {
-                failed = failed.or(Some(None));
-                None
-            }
-            None => None,
-        };
-        let area = if faces.is_empty() { None } else { stated(area) };
-        let length = if edges.is_empty() {
-            None
-        } else {
-            stated(length)
-        };
-        if let Some(error) = failed {
             self.done.unstated.push(Unstated { record: rec, error });
         }
-        self.state(entity, area, length, references)
+        self.state(entity, found.area, found.length, references)
     }
 
     /// The `pmi validation property` of `entity` stating the figures it is given: the affected
@@ -995,5 +946,192 @@ impl Out<'_, '_, '_> {
             vec![r(property), r(rep)],
         )?;
         Ok(())
+    }
+}
+
+/// Why a figure is not stated.
+#[derive(Clone, Copy)]
+enum Miss {
+    /// The integrator refused.
+    Refused(MassError),
+    /// Its estimate is past the accuracy asked, or no bound.
+    Inexact,
+}
+
+/// What an element's validation property states of the geometry it affects.
+struct Figures {
+    area: Option<f64>,
+    length: Option<f64>,
+    /// Why one could not be stated, the first where neither could.
+    failed: Option<Miss>,
+    owed: Option<Owed>,
+}
+
+/// The area of the faces and the length of the edges `items` name, each once, on the bodies
+/// `brep` gives.
+fn figures<'b>(
+    brep: impl Fn(usize) -> Option<&'b Brep>,
+    items: &[On],
+    m: &mut Measure<'_>,
+) -> Figures {
+    let (mut area, mut length) = (Some((0.0, 0.0)), Some((0.0, 0.0)));
+    let (mut faces, mut edges) = (BTreeSet::new(), BTreeSet::new());
+    let (mut failed, mut owed) = (None, None);
+    for on in items {
+        let Some(b) = brep(on.body) else {
+            continue;
+        };
+        match on.item {
+            Item::Face(f) | Item::Centre(f) => {
+                if faces.insert((on.body, f)) {
+                    let got = b
+                        .face(f)
+                        .map(|face| face_area(face, m.accuracy, m.scratch, m.budget, m.stop));
+                    if let Some(sum) = area.as_mut() {
+                        match got {
+                            // an estimate no bound stands behind, as the part's own
+                            Some(Ok(e)) if e.area_owed.is_some() || !e.gaps_proved => {
+                                owed = owed.or(e.owed);
+                                failed = failed.or(Some(Miss::Inexact));
+                                area = None;
+                            }
+                            Some(Ok(e)) => {
+                                sum.0 += e.value;
+                                sum.1 += e.error;
+                                owed = owed.or(e.owed);
+                            }
+                            Some(Err(e)) => {
+                                failed = failed.or(Some(Miss::Refused(e)));
+                                area = None;
+                            }
+                            None => area = None,
+                        }
+                    }
+                }
+            }
+            Item::Edge(e) => {
+                if edges.insert((on.body, e)) {
+                    let got = b
+                        .edge(e)
+                        .map(|edge| edge_length(edge, m.accuracy, m.budget, m.stop));
+                    if let Some(sum) = length.as_mut() {
+                        match got {
+                            Some(Ok(x)) => {
+                                sum.0 += x.value;
+                                sum.1 += x.error;
+                                owed = owed.or(x.owed);
+                            }
+                            Some(Err(x)) => {
+                                failed = failed.or(Some(Miss::Refused(x)));
+                                length = None;
+                            }
+                            None => length = None,
+                        }
+                    }
+                }
+            }
+            Item::Vertex(_) => {}
+        }
+    }
+    let accuracy = m.accuracy.get();
+    // What the integrator is held to is "within the accuracy asked", as the part's own.
+    let mut stated = |sum: Option<(f64, f64)>| match sum {
+        Some((v, e)) if e <= accuracy * v.abs() => Some(v),
+        Some(_) => {
+            failed = failed.or(Some(Miss::Inexact));
+            None
+        }
+        None => None,
+    };
+    let area = if faces.is_empty() { None } else { stated(area) };
+    let length = if edges.is_empty() {
+        None
+    } else {
+        stated(length)
+    };
+    Figures {
+        area,
+        length,
+        failed,
+        owed,
+    }
+}
+
+/// The first edition whose `characterized_definition` takes a tolerance or a
+/// `dimensional_size` (`characterized_item`). The other elements with a validation property are
+/// shape aspects or relationships of two, which edition 1 takes: datums, datum targets,
+/// locations, and a size that is its datum's feature.
+const ON_A_RECORD: Ap242Edition = Ap242Edition::Second;
+
+/// The validation properties of a part that stand on a tolerance or an ordinary size itself.
+pub(crate) struct Checks {
+    /// What each ordinary size affects, by its index: measured before the file is begun, since a
+    /// size nothing is stated of has no property and asks for no edition.
+    sizes: BTreeMap<usize, Figures>,
+    /// The records with such a property, in the order they are written.
+    on: Vec<Record>,
+    /// Whether the file's edition takes them.
+    held: bool,
+}
+
+/// The [`Checks`] of `records`, on the part's `bodies`.
+pub(crate) fn checks(
+    bodies: &[super::Body<'_>],
+    records: &Records<'_>,
+    mut measure: Measure<'_>,
+) -> Checks {
+    let mut sizes = BTreeMap::new();
+    let mut on = Vec::new();
+    for &(k, d) in &records.dimensions {
+        if ordinary_size(d) {
+            let brep = |b: usize| bodies.get(b).map(|b| b.body);
+            let found = figures(brep, &affected(d), &mut measure);
+            if found.area.is_some() || found.length.is_some() {
+                on.push(Record::Dimension(k));
+            }
+            sizes.insert(k, found);
+        }
+    }
+    // A tolerance's always states its datum references, `none` where it has none.
+    on.extend(records.tolerances.iter().map(|t| Record::Tolerance(t.0)));
+    Checks {
+        sizes,
+        on,
+        held: true,
+    }
+}
+
+impl Checks {
+    /// Asks `holds` for each of the records whether the file holds what needs that edition.
+    pub fn settle(&mut self, mut holds: impl FnMut(Record, Ap242Edition) -> bool) {
+        for record in &self.on {
+            self.held &= holds(*record, ON_A_RECORD);
+        }
+    }
+
+    /// The records whose validation properties the file's edition does not take, each with why.
+    pub fn left(&self) -> impl Iterator<Item = (Record, PmiCause)> + '_ {
+        let left = self.on.iter().filter(|_| !self.held);
+        left.map(|record| (*record, PmiCause::CheckEdition { first: ON_A_RECORD }))
+    }
+}
+
+/// Whether `d` is written as a `DIMENSIONAL_SIZE` that is no shape aspect.
+fn ordinary_size(d: &Dimension<On>) -> bool {
+    match d.measured {
+        Measured::Size { .. } => d.datum.is_none(),
+        Measured::Pattern { .. } => true,
+        Measured::Distance { .. } | Measured::Angle { .. } => false,
+    }
+}
+
+/// The items a dimension's validation property is about.
+fn affected(d: &Dimension<On>) -> Vec<On> {
+    match &d.measured {
+        Measured::Size { items, .. } => items.clone(),
+        Measured::Pattern { features, .. } => features.concat(),
+        Measured::Distance { from, to, .. } | Measured::Angle { from, to } => {
+            from.iter().chain(to).copied().collect()
+        }
     }
 }

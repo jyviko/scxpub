@@ -161430,3 +161430,15 @@ as written, or at the net's own knots, for one span's. One test each, run on the
   distance was: the records do not name each other, and either is written with no such size given at all. The list names the size.
 - A caller that hands on only the file has to ask for `Refuse`.
 - Tests: `scx-step` `tests/write/left_out.rs`, `src/write/edition/tests.rs`. Research 100, "Records left out".
+
+## PF8712 as built (2026-12-25): the check on a tolerance or an ordinary size takes a STEP file to AP242 edition 2 (Brett, D153)
+
+- The schema of edition 1 takes no property on a tolerance or a `DIMENSIONAL_SIZE`. With validation properties on and no edition named,
+  one such property takes the file to edition 2; it was written in edition 1 before. With edition 1 named the record stays, its property
+  is left out and listed (`Omitted::Check`, `PmiCause::CheckEdition`), and `OnUnwritable::Refuse` refuses.
+- The need is the property's, not the record's (`Element::Check`, `scx-step` `write/edition.rs` `Taken::need`, `write/pmi.rs`
+  `Checks`). A size with no figure asks for nothing; a tolerance always does. Validation off: no need and nothing left out.
+- Ordinary sizes are measured before the first instance instead of while they are written, once, on the same budget for the part.
+- `plan` and `write` say the same, being one function.
+- Tests: `scx-step` `tests/write/edition.rs` (written and read back in both editions), `tests/write/left_out.rs`,
+  `src/write/edition/tests.rs`. Research 100, "The editions of AP242".
