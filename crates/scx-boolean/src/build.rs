@@ -73,6 +73,7 @@ use crate::geom::{Operands, Side, passes_within, recorded};
 use crate::imprint::{Imprint, loops_error, on_loop, pole_use};
 use crate::own_crossing::OwnCrossings;
 use crate::pinch;
+use crate::standing;
 
 mod caps;
 mod cusp;
@@ -2770,6 +2771,18 @@ fn merge(
         if !m.bridged.is_empty() {
             joined.push(joined_of(m, &faces, survivor));
         }
+        // An edge of a face absorbed goes onto the survivor's surface, up to the coincidence from its
+        // own: what it states holds there too before its use is written (PF8592).
+        let on = m.draft.face(survivor).ok_or_else(defect)?.surface().clone();
+        let mut moved: BTreeSet<EdgeId> = BTreeSet::new();
+        for &f in &faces {
+            if m.draft.face(f).is_some_and(|v| *v.surface() != on) {
+                moved.extend(edges_of(m, f));
+            }
+        }
+        for e in moved {
+            standing::restate(&mut m.draft, e, &on, zone, budget, stop)?;
+        }
         let loops = splice(ops, m, &faces, survivor, kept, doc, zone, budget, stop)?;
         for &f in &faces {
             if f != survivor {
@@ -4496,6 +4509,9 @@ fn drop_lenses(
             .map_or_else(Vec::new, |v| v.fins().map(|x| x.face).collect());
         m.draft.merge_edge(gone, keep).ok_or_else(defect)?;
         for g in beside {
+            // The edge kept stands up to the lens's width off the faces the other bounded (PF8592).
+            let on = m.draft.face(g).ok_or_else(defect)?.surface().clone();
+            standing::restate(&mut m.draft, keep, &on, zone, budget, stop)?;
             m.draft
                 .edit_face(g, |r| {
                     for u in r.loops.iter_mut().flat_map(|lp| lp.uses.iter_mut()) {

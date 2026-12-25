@@ -78,6 +78,7 @@ use crate::contact::On;
 use crate::error::{BooleanDefect, BooleanError, BooleanUnsupported};
 use crate::faceface::FaceFace;
 use crate::geom::{Operands, Side, accuracy_near};
+use crate::standing;
 use pole_pass::Poles;
 use scx_curve::circle_gap::distance_range;
 
@@ -498,6 +499,7 @@ pub(crate) fn imprint(
     b.doubled(ff, budget, stop)?;
     b.paired(ff, found.pinch, budget, stop)?;
     b.alike()?;
+    b.restate(budget, stop)?;
     let shells = b.shells()?;
     for side in Side::BOTH {
         for face in ops.of(side).faces() {
@@ -2636,6 +2638,45 @@ impl Build<'_> {
                 o.edge = lp.edge;
                 o.reversed = op.ends[0] != start;
                 o.shared = true;
+            }
+        }
+        Ok(())
+    }
+
+    /// Makes what a piece of an operand's edge states hold on each face of the other edges it stands
+    /// for, and on each face it cuts (row PF8592): a record is of the walls its own operand gave the
+    /// edge, and another face may stand up to the coincidence from it. Before any face is written, so
+    /// the uses read it.
+    // perf: one gap search ([`standing::restate`]) for each such face of an edge that states a length.
+    fn restate(&mut self, budget: &mut Budget, stop: &Stop) -> Result<(), BooleanError> {
+        let ops = self.ops;
+        let zone = self.doc.resolution().zone().mm();
+        let mut own: BTreeSet<EdgeId> = BTreeSet::new();
+        let mut on: BTreeSet<(EdgeId, Side, FaceId)> = BTreeSet::new();
+        for (&(side, e), pieces) in &self.edges {
+            for p in pieces {
+                if p.shared {
+                    let fins = ops
+                        .of(side)
+                        .edge(e)
+                        .into_iter()
+                        .flat_map(scx_brep::Edge::fins);
+                    on.extend(fins.map(|x| (p.edge, side, x.face)));
+                } else {
+                    own.insert(p.edge);
+                }
+            }
+        }
+        for (&(side, f), cuts) in &self.cut {
+            on.extend(
+                cuts.iter()
+                    .filter(|e| own.contains(e))
+                    .map(|&e| (e, side, f)),
+            );
+        }
+        for (e, side, f) in on {
+            if let Some(face) = ops.of(side).face(f) {
+                standing::restate(&mut self.draft, e, face.surface(), zone, budget, stop)?;
             }
         }
         Ok(())

@@ -234,4 +234,5 @@ owed_kinds! {
     CutInSampled = 158, "cut_in_sampled", "solidcore::offset::offset_faces::convex_on_moved", pending;
     LineBesideTouch = 53, "line_beside_touch", "none", pending;
     NodeArmUnread = 42, "node_arm_unread", "none", pending;
+    OtherWallGap = 113, "other_wall_gap", "none", pending;
 }
