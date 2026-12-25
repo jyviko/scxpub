@@ -1026,6 +1026,7 @@ mod tangent;
 mod through_share;
 mod tiny_windows;
 mod tube_top;
+mod walk_end_span;
 mod window_exit;
 
 /// A procedural operand is refused at once by name, either side, with nothing spent.

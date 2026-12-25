@@ -161557,3 +161557,27 @@ as written, or at the net's own knots, for one span's. One test each, run on the
 - **Open (PF8500).** The round hole's end itself, and a plate raised past a round boss in
   `direct::move_faces`: 71607.3009 for 72000, silent. Offset Face refuses that one. A leaning round hole passed by
   Offset Face is refused (PF8428's reading).
+
+
+### PF8586 as built (12-25)
+
+A disc `r 50`, 20 high, its top rim rounded `r 20` beside a bite in the rim. A released version refused this at a bite of 16.3125
+(`blend_seam_undecided`), and scx b5333a66c7 refuses the Sample round at each of 13 sizes asked from 16 to 16.6. The base of this change
+builds all of them already; which change cured them was not looked for. What was left, and is cured here:
+
+- **A span of a rounding.** The round meets the bite's wall in a closed form's walk (`closed_walk`), cut where it leaves the round's
+  quarter at the bottom. At bites of 16.28 and 16.6 under Prove the walk had a vertex on the bottom already, and the cut put another 7e-15
+  from it. At 16.28 the edge then began with two poles on one point, which the full check fails (`CurveShape`, `StartPoles`).
+- **As built.** That vertex is where two stretches of the walk join. Where a span from it to the cut would fail the check of a curve's first
+  poles (`StartPoles`, whose measure grows with the place: 2e-10 at 50 mm) and the two stand within the bar, placement rounding included, the
+  cut is not added and the run ends at the walk's vertex (`ends_at`). Where the bar forbids that (from about 1.2e6 mm out), the closed form
+  is declined and the pair is the general method's. No vertex of the walk goes and no span is new, so each bound is one the walk proved on
+  one stretch.
+- **What it does not hold.** Only such a cut is meant; one farther off leaves a short span. A run with one vertex inside keeps its leaving cut
+  however near, having no other end. A cut at a seam is as it was: 366 walks over the round's seam (61 bites, three places) had no span
+  under 1e-9.
+- **Tests:** `circle_bite::a_round_as_high_as_the_wall_builds_beside_every_bite_sampled` and `.._proved` (18 sizes, the volume by quadrature),
+  `walk_end_span` (the two pairs in the blend's own windows; a join 9e-7 from both cuts, kept; a side
+  2.4e-5 past a join, at the origin and at `z = 2^23`, where the closed form is declined).
+- **Still refused:** the NURBS twins (`geom_run_out`, `geom_passes_over_end_face`; row `PF7107`).
+- sampled: none new. retries: none. pin-shape: none.
