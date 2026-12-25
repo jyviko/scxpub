@@ -49,6 +49,9 @@
 //             corner where an octant 20 on a side is cut from it (concave), all rounded in one
 //             blend, each with its own law, `r0` at its far end to its own radius at the
 //             corner: `corner_radii` equal (3, 3, 3), or unequal (2, 3, 4).
+//   boss      half a tapered boss flush with a plate's side, its foot rounded, then the same boss
+//             drawn 10 longer and joined (row PF8516): the tool's wall is the cone the round
+//             leaves, touching it along the whole rail. A clean check and a face count, no rails.
 //
 // The gate (edge, arc, chain) is the rails, not a volume: the ball of radius r(s) touches each
 // face at the foot of its centre, so each rail lies r(s) / tan(angle / 2) from the edge at the
@@ -71,7 +74,7 @@
 
 describe("variable_fillets", "Variable-radius rounds (user cases 40 and 41): a straight edge at several angles, a half-cylinder's arc, a tangent chain, a box's top loop and a pocket's floor loop, three edges at a corner; linear and smooth laws. The rails are sampled against the law on edges, arcs and chains; loops and corners are clean checks and pin comparisons only");
 
-let shape   = choice("shape", "edge", ["edge", "arc", "chain", "loop_out", "loop_in", "corner3"]);
+let shape   = choice("shape", "edge", ["edge", "arc", "chain", "loop_out", "loop_in", "corner3", "boss"]);
 let side    = choice("side", "convex", ["convex", "concave"]);
 let angle   = param("angle", 90.0, #{ min: 45.0, max: 135.0, unit: "deg" });
 let law     = choice("law", "linear", ["linear", "smooth"]);
@@ -247,6 +250,21 @@ if shape == "edge" {
         out = round(body, picks, r0, #{ law: rest, smooth: smooth, start: start, along: whole, each: !whole });
     }
     expect(out, #{ check: "clean", reduced: COMPARED });
+    show(out);
+} else if shape == "boss" {
+    let plate = box(frame([-30.0, -30.0, 0.0], Z, X), 60.0, 60.0, 10.0);
+    let behind = box(frame([-40.0, -40.0, -5.0], Z, X), 80.0, 40.0, 60.0);
+    let foot = frame([0.0, 0.0, 6.0], Z, X);
+    let stands = tapered(foot, disc([0.0, 0.0], 12.0), 20.0, 5.0);
+    let body = subtract(union(plate, stands), behind);
+    expect(body, #{ check: "clean" });
+    show(body);
+    let rounded = round(body, between(plate, stands), r0, #{ law: rest, smooth: smooth, start: [12.0, 0.0, 10.0] });
+    expect(rounded, #{ check: "clean", reduced: COMPARED });
+    show(rounded);
+    let out = union(rounded, subtract(tapered(foot, disc([0.0, 0.0], 12.0), 30.0, 5.0), behind));
+    // the plate's six, the boss's wall and top, the round in two at the law's station
+    expect(out, #{ check: "clean", faces: 10, reduced: COMPARED });
     show(out);
 } else {
     let body = box(frame([0.0, 0.0, 0.0], Z, X), 40.0, 40.0, 40.0);

@@ -8231,6 +8231,7 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (d917cbe37f, every fix on, run): `Status(1001)` for the first in both orders and for the other two with the right block first. With the left block first those two are built, 12 faces, valid. At 0.99 of the resolution it builds all of them.
 - scx (PF8382): builds all of them in both orders, 12 faces, clean under the Full check.
 - Row: none (scx right). Evidence: a probe of both programs on the same numbers; the shapes at 45 and 11 degrees, which both build, are in crates/scx-boolean/tests/leaning_gap.rs.
+
 ### `square-corner-takes-more-than-the-ball`
 
 **Where a smaller round runs into two equal rounds of a rim square to it, solidcore's corner takes off more than the ball does.**
@@ -8304,3 +8305,12 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - Cause: `merged_lines` with `continues_straight` holds each line to the one before it (1e-9 of turn), and nothing holds the line made to the joints it passes.
 - scx (PF8291): one line only as far as it passes every joint within the zone: two planes for the short lines, six for the long ones. With an end scale of 2 two and eight, where solidcore has one wall.
 - Evidence: `crates/scx-make/tests/sweep_joined.rs` `a_side_asked_to_be_one_wall_is_one_only_where_one_line_follows_it`. Seen: pin d917cbe37f.
+### `pin-net-wall-drawn-longer-keeps-its-old-rim`
+
+**solidcore joins a boss with the same boss drawn longer into one wall when the faces are its own cones, and leaves the wall in two along the short boss's top when they are the exact NURBS images of the same faces.**
+- Input (case lab `variable_fillets`, points `boss_drawn_longer` and `boss_drawn_longer_nurbs`): half a boss of 5 degrees draft flush with a plate's side, its foot rounded by a law 3.6, 6, 3.6, joined with the same half boss 10 longer.
+- Truth: both walls are one cone, so the short boss's top bounds nothing: 9 faces.
+- solidcore (d917cbe37f, run): 9 faces, 21 edges, 14 vertices on the cones; 10, 24 and 16 on the NURBS images, with an edge across the wall and the two ends of it at the height of the short boss's top. Volumes 22707.648885 and 22707.648876.
+- What a user sees: a line around the boss that nothing in the drawing explains.
+- scx: 9 faces on the cones; the NURBS images are refused (PF8611).
+- Row: none. Evidence: the two points' pin lines.

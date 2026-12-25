@@ -209,6 +209,16 @@ impl<'a> NetRead<'a> {
         Some(Self { net, uv, gap })
     }
 
+    /// The surface read.
+    pub(crate) const fn net(&self) -> &'a Surface {
+        self.net
+    }
+
+    /// Its box.
+    pub(crate) const fn uv(&self) -> &Extent2d {
+        &self.uv
+    }
+
     /// The gap `g` of the module docs whole, rounded up: how far a point of the face may lie from
     /// the net's points over its domain, what the box runs past an end with no period
     /// (`run_on`) included. `None` where the face is not read as a net, or that is not enclosed.

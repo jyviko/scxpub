@@ -162813,3 +162813,22 @@ Joints asked to join (`extrude::hold_straight`).
   through the joints, as solidcore's, would cure that.
 - Runs of arcs asked for were already held to their first circle (`join_circle_runs`).
 - sampled: none. retries: none. slow-downs: none; a pass over each run of lines.
+## PF8516 as built (2026-12-24): a rounded boss or hole and its own wall again
+
+- The case: a boss with its foot rounded, joined with the same boss drawn longer (or a hole with a rounded rim, cut again or plugged). The tool's wall is the very cylinder or cone the round leaves, tangent to the round along
+  its whole contact line and met nowhere else. Refused with a curvature-continuous round on a tapered boss (draft 2 and 5; 0 and 20 built), with a radius law on a cylinder or a cone, and on a boss standing on a lying rod.
+- `tangent_along::stands_clear` proves the same contact against a plane (PF2714, PF7660). `scx_boolean::tangent_wall` is that proof for a cylinder or cone: `w² (rho² - R²)` is a polynomial over each Bézier patch of the round's
+  net, its coefficients enclosed; they have one sign away from the rim, and at the rim the net leaves the wall within the pair's coincidence. The module text has the proof.
+- The weight there is read beside the rim. The least weight of the whole patch was taken first: a smooth round's weights fall steeply to its middle, and under Sample two tapered bosses and the rod's stayed refused.
+- The net must also be proved to leave the wall: all of its side across from the rim stands off by more than the coincidence. Without that a film a few 1e-6 mm thick, the wall and a net along it all over, was taken as a contact along the rim,
+  and `nurbs::a_film_as_thick_as_a_net_is_proved_is_no_solid` refused what is no solid.
+- Away from the rim a sign is not enough (review 1277D): the face may cross the wall where its net comes within the gap of it. Every patch there must stand off by more than the gap. The lean of the wall's axes is taken over the world's distance from its
+  frame's origin, the way along the axis with it, and the binomials are enclosed. A pair not proved so is intersected as any other.
+- Volumes, both modes unless said: half a boss (draft 5) under a law 3.6, 6, 3.6 22707.6488, the pin 22707.64888; draft 0 24107.4508, the pin 24107.45088; whole boss, smooth foot, draft 5 45565.6399, the pin 45565.6406; on the
+  rod 47008.9887 (Sample).
+- Not covered: the wall held as a NURBS net (PF8611: the twins stay refused), and a wall that is a sphere or a torus.
+- Not covered either: the tool's seam away from the round's, on a smooth foot (turned 40 degrees, draft 0 to 20, both modes). The pair is proved now, and then the seam, a line lying on the shared wall, ends at the contact
+  line where no point was merged ("a lying piece ends at no merged point"). Refused before too, at the pair. Turned 90 degrees it builds, and with a circular foot turned 40 (draft 0 and 5).
+- Cutting the boss away, or plugging the hole, leaves the round running out tangent to the wall: a cusp. The volume is right and the Full check finds nothing, but leaves that contact undecided, as it did before at draft 0.
+- The refusals now say what happened, not which proof was missing: "were not intersected: ..." and "a stretch of the crossing through ... could not be traced".
+- pin-shape: other than the pin, which finds the line by its sampled tangent-curve pass (see PF7660). sampled: none new. retries: none new.

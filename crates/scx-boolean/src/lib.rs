@@ -105,6 +105,7 @@ pub mod stop;
 mod strip_crossing;
 mod tangent_along;
 mod tangent_ball;
+mod tangent_wall;
 mod together;
 mod trim;
 mod trim_dropped;

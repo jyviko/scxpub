@@ -826,7 +826,7 @@ fn every_cause_has_a_kind_a_name_and_a_line() {
             SsiError::Uncertified { at },
             ErrorKind::Unsupported,
             "ssi_uncertified",
-            "a span through (1, 2, 3) could not be certified",
+            "a stretch of the crossing through (1, 2, 3) could not be traced",
         ),
         (
             SsiError::Refuted { at, gap: mm(0.5) },
