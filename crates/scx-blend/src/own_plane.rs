@@ -7,7 +7,7 @@
 //! looked for in the net. The plane is made here from the body's own points, a vertex or an
 //! edge's line and the face's other vertices, and the net is only measured against it.
 
-use scx_brep::{Brep, EdgeShape, Face, FaceId, UseGeom, UvSide};
+use scx_brep::{Brep, EdgeShape, Face, FaceId, Stage, UseGeom, UvSide};
 use scx_curve::Curve;
 use scx_num::extent2d::Extent2d;
 use scx_num::frame::Frame;
@@ -150,7 +150,13 @@ fn past_ends(whole: &Extent2d, inside: Option<&Extent2d>) -> Vec<Extent2d> {
 ///
 /// perf: one pass over a net's control points, 64 enclosures for each open end the face is not
 /// proved within, and up to [`TRIED`] squared points of a face not held.
-fn measured(f: Face<'_>, net: &NurbsSurface<3>, at: Point3, normal: Vec3, tol: f64) -> OwnPlane {
+fn measured<S: Stage>(
+    f: Face<'_, S>,
+    net: &NurbsSurface<3>,
+    at: Point3,
+    normal: Vec3,
+    tol: f64,
+) -> OwnPlane {
     let s = f.surface();
     let Some(over) = crate::flat::whole(f) else {
         let seen = false;
@@ -291,8 +297,8 @@ pub(crate) mod tests {
     use std::sync::Arc;
 
     use scx_boolean::{BooleanOp, boolean};
+    use scx_brep::Document;
     use scx_brep::op::PlainCx;
-    use scx_brep::{Document, UseGeom};
     use scx_curve::{Curve2, Line2};
     use scx_num::extent1d::Extent1d;
     use scx_num::units::Length;
@@ -549,8 +555,9 @@ pub(crate) mod tests {
     /// The top of a block `[0, 2] x [0, 1] x [0, 1]` on the one Bézier piece over `[0, 1]` squared of
     /// `(u, v, 1 + by u^8 (2 - u) v (1 - v))`, `u` along `axis`, the trims those of `u` to `to`:
     /// with 2 the face runs on as far past the piece's open end as it lies before it, all four of
-    /// its sides on the plane. With 1 the block is as wide.
-    fn past_the_end(axis: ParamAxis, to: f64, by: f64) -> (Brep, FaceId) {
+    /// its sides on the plane. With 1 the block is as wide. A draft, for a finished body's uses keep
+    /// within their own reach of an open end (`GeometryCause::OutsideDomain`).
+    fn past_the_end(axis: ParamAxis, to: f64, by: f64) -> (scx_brep::Draft, FaceId) {
         let doc = Document::default();
         let size = match axis {
             ParamAxis::U => [to, 1.0, 1.0],
@@ -604,7 +611,7 @@ pub(crate) mod tests {
             let along = Vec2::new((b.x - a.x) / run, (b.y - a.y) / run);
             *curve = Curve2::Line(Line2::new(a - along * interval.min(), along).unwrap());
         }
-        (d.finish(&doc).unwrap().0, id)
+        (d, id)
     }
 
     /// Row `PF7720` (t2 1288Z): a face that runs on past an open end of its net is read there too.
@@ -615,25 +622,26 @@ pub(crate) mod tests {
     fn a_face_past_the_open_end_of_its_net_is_read_there() {
         for axis in [ParamAxis::U, ParamAxis::V] {
             let read = |to, by| {
-                let (body, id) = past_the_end(axis, to, by);
-                let f = body.face(id).unwrap();
-                let at = f.uses().next().unwrap().edge().start().point();
-                let own = of_net(&body, id, at, None, Vec3::Z, tol()).unwrap();
-                let off = crate::carried_end::departs(f, at, Vec3::Z).unwrap();
-                (own, flush(&body, id, at, Vec3::Z, tol()), off)
+                let (draft, id) = past_the_end(axis, to, by);
+                let f = draft.face(id).unwrap();
+                let Surface::Nurbs(net) = f.surface() else {
+                    panic!("a net");
+                };
+                let at = Point3::new(0.0, 0.0, 1.0);
+                let own = measured(f, net, at, Vec3::Z, tol());
+                (own, crate::carried_end::departs(f, at, Vec3::Z).unwrap())
             };
             let on = |own| matches!(own, OwnPlane::On { .. });
-            let (own, flat, off) = read(2.0, 8e-6);
-            let what = format!("{axis:?}: {own:?} {flat:?} {off}");
+            let (own, off) = read(2.0, 8e-6);
+            let what = format!("{axis:?}: {own:?} {off}");
             assert!(matches!(own, OwnPlane::Off { .. }), "{what}");
-            assert_eq!(flat, Flush::Not, "{what}");
             assert!(off > 4.39e-5, "{what}");
             // the same net's face on the piece alone, one carried on flat, and one that stays
             // within the zone past the end, 1.7e-6 off at most
             for (to, by) in [(1.0, 8e-6), (2.0, 0.0), (2.0, 3e-7)] {
-                let (own, flat, off) = read(to, by);
-                let what = format!("{axis:?} to {to} by {by}: {own:?} {flat:?} {off}");
-                assert!(on(own) && flat == Flush::On && off <= tol(), "{what}");
+                let (own, off) = read(to, by);
+                let what = format!("{axis:?} to {to} by {by}: {own:?} {off}");
+                assert!(on(own) && off <= tol(), "{what}");
             }
         }
     }

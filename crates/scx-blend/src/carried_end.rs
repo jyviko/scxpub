@@ -44,7 +44,7 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use scx_brep::{Brep, Changes, Document, EdgeId, EdgeShape, Face, FaceId};
+use scx_brep::{Brep, Changes, Document, EdgeId, EdgeShape, Face, FaceId, Stage};
 use scx_curve::Curve;
 use scx_num::cert::{Basis, Cert, Recorded};
 use scx_num::extent1d::Extent1d;
@@ -502,7 +502,7 @@ fn first(n: &NurbsSurface<3>, uv: [Ivl; 2], axes: &[Vec3; 3]) -> Option<[[Ivl; 3
 /// all of the face ([`crate::flat::whole`], the box [`crate::own_plane::of_net`] reads, on both sides
 /// of a closed net's cut and past an open end): `0` for a surface that is no net, `None` where the net is not enclosed.
 // perf: 64 enclosures of a net along `n`
-pub(crate) fn departs(face: Face<'_>, p: Point3, n: Vec3) -> Option<f64> {
+pub(crate) fn departs<S: Stage>(face: Face<'_, S>, p: Point3, n: Vec3) -> Option<f64> {
     let s = face.surface();
     if !matches!(s, Surface::Nurbs(_)) {
         return Some(0.0);

@@ -163439,6 +163439,8 @@ base across the next side's edge, 0.5 from the corner, which is 2.8 degrees wide
   a face that runs on over the end piece continued was proved on its plane by the part before the end. `flat::whole` puts a side on the
   end only where every use is proved on the near side of it; else what lies past it is enclosed too (64 boxes), and the points
   tried are spread over the whole face. `carried_end::departs`, the bound stated beside that proof, reads the same box.
+  A finished body's uses keep within their own reach of an open end (`GeometryCause::OutsideDomain`), so there it is a strip of
+  that width; the test's face, twice as long as its net, is a draft's.
 - On a net step face beside exact supports the section is a circle, which has no closed form there: its image is fitted within the
   approximation tolerance, its bound proved (`Insert::image_on`), as a set-back corner's edge is (PF6266).
 - **Not told** (neither on the plane nor off it): under Sample the points tried decide, `Decided(NetOwnPlane)`, asked before the

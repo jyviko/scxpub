@@ -40,7 +40,7 @@ use std::sync::Arc;
 use scx_brep::op::{Cx, Mm, Warning, WarningKind};
 use scx_brep::{
     Brep, Changes, Edge, EdgeId, EdgeShape, Entity, Face, FaceId, FitCause, PcurveWriteError,
-    VertexId,
+    Stage, VertexId,
 };
 use scx_curve::{Curve, CurveError, Line};
 use scx_local::{LocalDefect, LocalError, LocalRefusal, ReplaceUnsupported};
@@ -423,7 +423,7 @@ pub(crate) fn cover(f: Face<'_>) -> Option<Extent2d> {
 /// past an end is put on it only where every use is proved on the near side of it
 /// ([`scx_brep::UseGeom::stays`]; the face lies within its loops). So a box that passes an end is
 /// a face that may, and [`cover`] of it is not the whole face (row `PF7720`).
-pub(crate) fn whole(f: Face<'_>) -> Option<Extent2d> {
+pub(crate) fn whole<S: Stage>(f: Face<'_, S>) -> Option<Extent2d> {
     let over = f.uv_cover()?;
     let domain = f.surface().domain();
     let side = |axis: ParamAxis, d: ParamDomain, lo: f64, hi: f64| {
