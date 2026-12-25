@@ -163434,6 +163434,8 @@ base across the next side's edge, 0.5 from the corner, which is 2.8 degrees wide
   `d = r tan(t/2)`: 2.386233 at 15 and 0.265137 at 5, as measured on the four recorded calls. The bodies as recorded are right.
 - **The cure.** `own_plane::flush` measures the net against the plane its face's own corners span (`of_net`, PF7782's reading):
   nothing is recognised, and geometry promotion on or off gives the same body. `Insert::step_wall` cuts a face proved on the plane.
+- On a net step face beside exact supports the section is a circle, which has no closed form there: its image is fitted within the
+  approximation tolerance, its bound proved (`Insert::image_on`), as a set-back corner's edge is (PF6266).
 - **Not told** (neither on the plane nor off it): under Sample the points tried decide, `Decided(NetOwnPlane)`, asked before the
   insert (`untold_steps`), so the note also stands where the rib then crosses no wall. Under Prove, or where the points do not
   put the net on the plane, a rib that crosses the wall is refused as `blend_step_face`.
