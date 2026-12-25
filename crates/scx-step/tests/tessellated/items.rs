@@ -11,7 +11,7 @@ use scx_step::tessellated::{
 use scx_step::{ImportWarning, ReadOptions};
 
 use crate::fixture::*;
-use crate::placed::styled;
+use crate::placed::{ids, styled};
 
 const SQUARE: &str = "#30=COORDINATES_LIST('',4,((0.,0.,0.),(1.,0.,0.),(1.,1.,0.),(0.,1.,0.)));";
 
@@ -312,6 +312,28 @@ fn an_item_beside_a_set_that_does_not_read_is_a_mesh_of_its_own() {
 }
 
 #[test]
+fn an_item_beside_a_set_that_is_not_looked_through_is_not_lost_with_it() {
+    // Each of the sets #10 to #12 has 990,000 items before the one that is no entity, so two are
+    // looked through and the third is not. All have the triangle #50.
+    let mut data = format!("#50=TRIANGULATED_SURFACE_SET('',#30,4,(),(),((1,2,3)));{SQUARE}");
+    let points = ids(5_000, 6_000);
+    for id in 5_000..6_000 {
+        data += &format!("#{id}=TESSELLATED_POINT_SET('',#30,(1));");
+    }
+    for id in 6_000..6_990 {
+        data += &format!("#{id}=TESSELLATED_GEOMETRIC_SET('',({points}));");
+    }
+    for id in 10..13 {
+        let sets = ids(6_000, 6_990);
+        data += &format!("#{id}=TESSELLATED_GEOMETRIC_SET('',(#50,{sets},#99));");
+    }
+    assert_eq!(
+        which_read(&loose(MM, "#10,#11,#12,#50", &data)),
+        [(10, false), (11, false), (12, false), (50, true)]
+    );
+}
+
+#[test]
 fn an_item_beside_a_set_in_units_that_do_not_read_is_a_mesh_where_they_do() {
     // #90 names no length unit, so it gives no mesh; the set says so for what it has.
     let data = format!(
@@ -509,6 +531,45 @@ fn a_placement_that_does_not_read_refuses_its_item() {
         );
         assert_eq!(fault(&data), malformed(10, Malformed::Placement), "{data}");
     }
+}
+
+/// The item #`id` of the type and attributes `of`, moved by `x` along x.
+fn moved(id: u64, x: f64, of: &str) -> String {
+    format!(
+        "#{id}=(GEOMETRIC_REPRESENTATION_ITEM()REPOSITIONED_TESSELLATED_ITEM(#{})\
+         REPRESENTATION_ITEM(''){of}TESSELLATED_ITEM());\
+         #{}=AXIS2_PLACEMENT_3D('',#{},$,$);#{}=CARTESIAN_POINT('',({x:?},0.,0.));",
+        id + 1,
+        id + 1,
+        id + 2,
+        id + 2
+    )
+}
+
+#[test]
+fn a_point_put_too_far_out_is_refused_and_leaves_the_points_to_the_next() {
+    let far = "#30=COORDINATES_LIST('',3,((9.E8,0.,0.),(9.E8,1.,0.),(9.E8,0.,1.)));";
+    for of in [
+        "TESSELLATED_CURVE_SET(#30,((1,2)))",
+        "TESSELLATED_POINT_SET(#30,(1))",
+        "TESSELLATED_SURFACE_SET(#30,3,())TRIANGULATED_SURFACE_SET((),((1,2,3)))",
+    ] {
+        let at = |x| only(&loose(MM, "#10", &(moved(10, x, of) + far))).mesh;
+        assert_eq!(at(9e8), Err(malformed(10, Malformed::Coordinate)), "{of}");
+        assert_eq!(at(9e7).unwrap().positions[0].x, 9.9e8, "{of}");
+        assert_eq!(at(-9e8).unwrap().positions[0].x, 0.0, "{of}");
+    }
+    // Each of the two has a list of its own, of more than half the points there may be.
+    let points = vec!["(9.E8 ,0. ,1. )"; 600_000].join(" , ");
+    let data = moved(10, 9e8, "TESSELLATED_POINT_SET(#30,(1))")
+        + &format!(
+            "#20=TESSELLATED_POINT_SET('',#31,(1));#30=COORDINATES_LIST('',600000,({points}));\
+             #31=COORDINATES_LIST('',600000,({points}));"
+        );
+    assert_eq!(
+        which_read(&loose(MM, "#10,#20", &data)),
+        [(10, false), (20, true)]
+    );
 }
 
 /// The set #10 and `deep` more, #100 the first, each in the one before; the last has a curve.

@@ -141,19 +141,41 @@ impl TessellatedMesh {
     ///
     /// [`MeshRefusal::Empty`] where that leaves no triangle; else as [`weld`].
     pub fn weld(&self, doc: &Document) -> Result<TriMesh, MeshError> {
-        let soup: Vec<[Point3; 3]> = self
-            .corners()
-            .filter(|[a, b, c]| a != b && b != c && c != a)
-            .collect();
-        if soup.is_empty() {
-            return Err(MeshError::Refused(MeshRefusal::Empty));
-        }
-        weld(&soup, Weld::Exact, doc)
+        welded(&self.positions, &self.triangles, *doc)
     }
 
     /// This mesh with [`TessellatedMesh::closed`] found.
     pub(super) fn found_closed(mut self, doc: Document) -> Self {
-        self.closed = self.weld(&doc).and_then(|m| m.check_closed());
+        self.closed = found_closed(&self.positions, &self.triangles, doc);
         self
     }
+}
+
+/// `triangles` on `positions` as [`TessellatedMesh::weld`] joins them.
+pub(crate) fn welded<'a>(
+    positions: &[Point3],
+    triangles: impl IntoIterator<Item = &'a [u32; 3]>,
+    doc: Document,
+) -> Result<TriMesh, MeshError> {
+    let soup: Vec<[Point3; 3]> = triangles
+        .into_iter()
+        .filter_map(|t| {
+            let [a, b, c] = t.map(|i| positions.get(i as usize).copied());
+            Some([a?, b?, c?])
+        })
+        .filter(|[a, b, c]| a != b && b != c && c != a)
+        .collect();
+    if soup.is_empty() {
+        return Err(MeshError::Refused(MeshRefusal::Empty));
+    }
+    weld(&soup, Weld::Exact, &doc)
+}
+
+/// Whether `triangles` on `positions` weld into a closed mesh ([`TessellatedMesh::closed`]).
+fn found_closed<'a>(
+    positions: &[Point3],
+    triangles: impl IntoIterator<Item = &'a [u32; 3]>,
+    doc: Document,
+) -> Result<(), MeshError> {
+    welded(positions, triangles, doc).and_then(|m| m.check_closed())
 }

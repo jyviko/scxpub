@@ -8,6 +8,7 @@ use scx_num::budget::Stop;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_p21::{Exchange, parse};
 use scx_step::tessellated::TessellatedMesh;
+use scx_step::write::{Mesh, WriteOptions, write_bodies};
 use scx_step::{Import, ImportedMesh, ReadOptions, import};
 
 /// Millimetres.
@@ -29,11 +30,21 @@ pub fn exchange(data: &str) -> Exchange {
     }
 }
 
-fn read_exchange(ex: &Exchange, opts: &ReadOptions, stop: &Stop) -> Import {
+fn run<R>(stop: &Stop, f: impl FnOnce(&mut Cx<'_>) -> R) -> R {
     let (doc, settings) = (Document::default(), Settings::new());
     let mut scratch = Scratch::default();
-    let mut cx = Cx::new(&doc, &settings, &mut scratch, stop, &NoTrace);
-    import(ex, opts, &mut cx).unwrap()
+    f(&mut Cx::new(&doc, &settings, &mut scratch, stop, &NoTrace))
+}
+
+fn read_exchange(ex: &Exchange, opts: &ReadOptions, stop: &Stop) -> Import {
+    run(stop, |cx| import(ex, opts, cx)).unwrap()
+}
+
+/// The file of a part with `mesh` and no body.
+pub fn written(mesh: Mesh) -> String {
+    let opts = WriteOptions::default().with_meshes([mesh]);
+    let w = run(&Stop::new(), |cx| write_bodies("P", &[], &opts, cx)).unwrap();
+    w.into_parts().0.text
 }
 
 /// The entities `data` read and built.

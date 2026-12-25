@@ -30,6 +30,10 @@
 //!   characters each ([`Provenance::lines`]), that a reader gives back ([`Provenance::read`]).
 //!   A certified body's file is unchanged.
 //!
+//! - **Meshes.** With [`WriteOptions::meshes`] a part has tessellated solids and shells too,
+//!   alone or beside the exact bodies they are of and tied to them. None is written unless
+//!   asked for.
+//!
 //! - **The edition.** A file is in the lowest edition of AP242 that holds everything that is
 //!   written, or in the one [`WriteOptions::edition`] names, without what that one does not hold
 //!   ([`Written::omitted`]). [`Written::edition`] says which it is and [`Written::needing`] what
@@ -42,11 +46,11 @@
 //!
 //! Faces are written as [`topology`] says; nothing is approximated. What the file has no form
 //! for is a typed [`WriteError`].
-
 mod edition;
 mod error;
 mod files;
 pub mod geometry;
+mod mesh;
 mod pmi;
 mod provenance;
 mod style;
@@ -71,6 +75,7 @@ use crate::pmi::{On, Pmi};
 pub use edition::{EditionChoice, Element, Need};
 pub use error::{BodyCause, PmiCause, Unwritable, WriteError};
 pub use files::{FileNames, Files, FilesPlan, PartFile, PartPlan, plan_files, write_files};
+pub use mesh::{Mesh, MeshCause, MeshFace};
 pub use provenance::{Provenance, STEP_LINE, Unreadable};
 pub use style::{BadColour, Colour, style};
 pub use topology::{Layout, Piece, layout, sheet};
@@ -96,7 +101,8 @@ pub enum ContextUncertainty {
 
 /// What a write does about a PMI record that does not write ([`PmiCause`]): one that states no
 /// requirement (a dimension of 0), one the writer has no form for, or one the edition named
-/// for the file does not hold. A fault in a body refuses the file in either case.
+/// for the file does not hold; and about a mesh of a body that meets a limit of the file
+/// ([`Omitted::Mesh`]). A fault in a body or a mesh refuses the file in either case.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum OnUnwritable {
@@ -109,7 +115,8 @@ pub enum OnUnwritable {
     /// the file asks for [`Refuse`](Self::Refuse).
     #[default]
     LeaveOut,
-    /// Refuse the whole file with the first such record ([`WriteError::Pmi`]).
+    /// Refuse the whole file with the first such record or mesh ([`WriteError::Pmi`],
+    /// [`WriteError::Mesh`]).
     Refuse,
 }
 
@@ -135,6 +142,11 @@ pub struct WriteOptions {
     /// The names the `ADVANCED_FACE`s are written with; a face given none, or an empty one,
     /// is unnamed. Where a face is named twice the last name stands.
     pub face_names: Vec<FaceName>,
+    /// The meshes the parts are written with as tessellated geometry; none by default. One of a
+    /// part the root does not reach is left out with the part, whatever is in it. The points,
+    /// triangles and faces of all of them have a limit together, taken in this order: a mesh of a
+    /// body that is past it is left out and listed ([`Omitted::Mesh`]).
+    pub meshes: Vec<Mesh>,
 }
 
 /// The name of one face of one body of one part, for its `ADVANCED_FACE`.
@@ -160,6 +172,7 @@ impl Default for WriteOptions {
             validation: RelAccuracy::new(1e-6).ok(),
             unwritable: OnUnwritable::default(),
             face_names: Vec::new(),
+            meshes: Vec::new(),
         }
     }
 }
@@ -199,6 +212,13 @@ impl WriteOptions {
     #[must_use]
     pub fn naming_faces(mut self, names: impl IntoIterator<Item = FaceName>) -> Self {
         self.face_names.extend(names);
+        self
+    }
+
+    /// These options with `meshes` for the parts they are of.
+    #[must_use]
+    pub fn with_meshes(mut self, meshes: impl IntoIterator<Item = Mesh>) -> Self {
+        self.meshes.extend(meshes);
         self
     }
 
@@ -350,16 +370,20 @@ pub struct Written {
     pub edges: Vec<Vec<Vec<(EdgeId, u64)>>>,
     /// Each vertex written and its `VERTEX_POINT`, by part and body.
     pub vertices: Vec<Vec<Vec<(VertexId, u64)>>>,
+    /// Each mesh written, by its index in [`WriteOptions::meshes`], and its
+    /// `TESSELLATED_SOLID` or `TESSELLATED_SHELL`.
+    pub meshes: Vec<(usize, u64)>,
     /// The edges, vertices and procedural faces (their nets' gaps, PF1477) written whose
     /// accuracy is worse than the resolution.
     pub accuracies: Vec<EntityAccuracy>,
     /// The validation properties written, one per part with a body.
     pub validation: Vec<Validation>,
-    /// What is not in the file, each with the index of its part and why. For a part, that none
-    /// of its PMI is comes first ([`Omitted::WholePmi`]), then each record in the order the
-    /// writer comes to them (datums, dimensions, datum targets, tolerances), the sets of datum
-    /// targets that got smaller, and its validation properties: those of single records that the
-    /// edition does not take ([`Omitted::Check`]), then what could not be measured.
+    /// What is not in the file, each with the index of its part and why. For a part, its meshes
+    /// come first ([`Omitted::Mesh`]), then that none of its PMI is ([`Omitted::WholePmi`]), then
+    /// each record in the order the writer comes to them (datums, dimensions, datum targets,
+    /// tolerances), the sets of datum targets that got smaller, and its validation properties:
+    /// those of single records that the edition does not take ([`Omitted::Check`]), then what
+    /// could not be measured.
     pub omitted: Vec<(usize, Omitted)>,
     /// [`Owed::ScxRetry`] where scx's own integration retry (PF1222) made a face's or edge's
     /// figure in a PMI element's validation property, as [`Validation::owed`] does for the
@@ -419,6 +443,14 @@ pub enum Omitted {
     WholePmi {
         /// How many records it was given.
         records: usize,
+    },
+    /// A mesh of a body ([`Mesh::body`]) that meets a limit of the file
+    /// ([`MeshCause::TooFar`], [`MeshCause::TooMany`]). The body is in the file.
+    Mesh {
+        /// The mesh, by its index in [`WriteOptions::meshes`].
+        mesh: usize,
+        /// Why.
+        cause: MeshCause,
     },
     /// The mass integrals failed.
     Mass(MassError),
@@ -664,6 +696,18 @@ fn material_property(
     Ok(())
 }
 
+/// Puts `items` on the layer `name`, if it is not blank.
+fn on_layer<'a>(layers: &mut Vec<(&'a str, Vec<u64>)>, name: &'a str, items: &[u64]) {
+    let name = name.trim();
+    if name.is_empty() || items.is_empty() {
+        return;
+    }
+    match layers.iter_mut().find(|(layer, _)| *layer == name) {
+        Some((_, assigned)) => assigned.extend(items),
+        None => layers.push((name, items.to_vec())),
+    }
+}
+
 /// A placement as its own `AXIS2_PLACEMENT_3D` named `name` (an item of its representation, so never
 /// shared with an equal one).
 fn axis_item(w: &mut Writer, name: &str, f: &Frame) -> Result<u64, P21Error> {
@@ -785,12 +829,14 @@ fn instances(
     let order: Vec<usize> = (0..parts.len())
         .filter(|&i| reach.get(i).copied().unwrap_or(false))
         .collect();
+    let drawn = mesh::check(&opts.meshes, parts, &reach, opts.unwritable)?;
     if !order
         .iter()
         .filter_map(|&i| parts.get(i))
         .flat_map(|p| &p.bodies)
         .any(|b| b.body.faces().len() > 0)
         && external.is_empty()
+        && drawn.kept.is_empty()
     {
         return Err(WriteError::Nothing);
     }
@@ -936,6 +982,7 @@ fn instances(
         faces: vec![Vec::new(); n],
         edges: vec![Vec::new(); n],
         vertices: vec![Vec::new(); n],
+        meshes: Vec::new(),
         accuracies: Vec::new(),
         validation: Vec::new(),
         omitted: Vec::new(),
@@ -995,6 +1042,8 @@ fn instances(
         let mut sheets_from: Vec<Option<u64>> = Vec::with_capacity(p.bodies.len());
         // Each written body's material and items, for its material property.
         let mut materials: Vec<(Option<&Material>, &str, Vec<u64>)> = Vec::new();
+        // Each body's items, for the meshes tied to them.
+        let mut written_items: Vec<Vec<u64>> = Vec::new();
         for (bi, b) in p.bodies.iter().enumerate() {
             let mut budget = cx.budget();
             let face_name = |f: FaceId| {
@@ -1049,13 +1098,8 @@ fn instances(
             if !items.is_empty() {
                 materials.push((b.material, b.name, items.clone()));
             }
-            let layer = b.layer.trim();
-            if !layer.is_empty() && !items.is_empty() {
-                match layers.iter_mut().find(|(name, _)| *name == layer) {
-                    Some((_, assigned)) => assigned.extend(&items),
-                    None => layers.push((layer, items.clone())),
-                }
-            }
+            on_layer(&mut layers, b.layer, &items);
+            written_items.push(items);
             sheets_from.push(written.sheets_from);
             solids.extend(written.solids.iter().copied());
             sheets.extend(written.sheets.into_iter().chain(written.closed));
@@ -1122,6 +1166,32 @@ fn instances(
                 vec![s(""), s(""), r(srep), r(rep)],
             ))?;
             *slot = Some(rep);
+        }
+        let meshes = mesh::write(
+            &mut w,
+            &opts.meshes,
+            &drawn.kept,
+            &mesh::Anchors {
+                part: pi,
+                name: &name,
+                shape: srep,
+                ctx,
+                bodies: &p.bodies,
+                items: &written_items,
+                faces: out.faces.get(pi).map_or(&[][..], Vec::as_slice),
+            },
+            cx,
+        )?;
+        out.meshes.extend(meshes.items);
+        let left = drawn.left.iter();
+        let left = left.filter(|(k, _)| opts.meshes.get(*k).is_some_and(|m| m.part == pi));
+        out.omitted.extend(left.map(|(mesh, cause)| {
+            let (mesh, cause) = (*mesh, cause.clone());
+            (pi, Omitted::Mesh { mesh, cause })
+        }));
+        styled.extend(meshes.styled);
+        for (layer, item) in meshes.layers {
+            on_layer(&mut layers, layer, &[item]);
         }
         // The part's material when all its written bodies share one, else each body's own on
         // a shape aspect of the part's shape that represents its items.

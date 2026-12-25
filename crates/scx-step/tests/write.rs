@@ -41,6 +41,9 @@ use scx_step::write::{
 use scx_step::{Import, ImportReport, ImportWarning, Note, ReadOptions, Uncertainty, import, read};
 use scx_testkit::bodies::{Kind, loose};
 
+#[path = "write/mesh.rs"]
+mod mesh;
+
 #[path = "write/everything.rs"]
 mod everything;
 #[path = "write/pmi.rs"]

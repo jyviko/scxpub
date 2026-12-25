@@ -203,6 +203,13 @@ impl Holders {
         self.left = MAX_LOOK_UPS;
     }
 
+    /// Those listed that have an item that is asked about, but the ones that do not read
+    /// ([`Holders::keep_read`]).
+    pub(super) fn taken_to_read(&self) -> BTreeSet<u64> {
+        let asked = self.asked();
+        asked.intersection(&self.all).copied().collect()
+    }
+
     /// These, asked about no item but those `kept`, and with all the look-ups again.
     pub(super) fn only(mut self, kept: impl Fn(&u64) -> bool) -> Self {
         self.items.retain(kept);
