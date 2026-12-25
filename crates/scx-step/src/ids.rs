@@ -160,7 +160,12 @@ pub enum FileTarget {
         aspect: Option<u64>,
     },
     /// A PMI record: a `DATUM_FEATURE`, a dimension, a geometric tolerance, a datum target or a
-    /// surface texture.
+    /// surface texture. The PMI reader gives the record ([`RecordIds::records`]) or says why it
+    /// has none ([`Read::skipped`]), but for a surface texture, which it does not read, and a
+    /// `DATUM` that no datum feature establishes.
+    ///
+    /// [`RecordIds::records`]: crate::pmi::RecordIds::records
+    /// [`Read::skipped`]: crate::pmi::Read::skipped
     Pmi(u64),
     /// A user-defined attribute: a `PROPERTY_DEFINITION` (Figure 11) or `GENERAL_PROPERTY`.
     Attribute(u64),
@@ -220,6 +225,31 @@ pub enum Note {
         /// The first one.
         first: u64,
     },
+    /// An attribute names something that is no reference to an entity; what else it names is read.
+    NotAnEntity {
+        /// The attribute.
+        entity: u64,
+    },
+    /// An attribute names an entity of a kind with no [`FileTarget`] of its own; it is there as
+    /// [`FileTarget::Other`].
+    OtherItem {
+        /// The attribute.
+        entity: u64,
+        /// The entity named.
+        item: u64,
+    },
+    /// An entity of UUIDs without a reading here (an attribute that is neither version 4 nor 5,
+    /// say); left out.
+    NoReading {
+        /// The entity.
+        entity: u64,
+    },
+    /// An attribute that holds more than its UUID and items, such as an approximate location,
+    /// which is not read.
+    MoreThanRead {
+        /// The attribute.
+        entity: u64,
+    },
     /// A `HASH_BASED_V5_UUID_ATTRIBUTE`, deprecated (§4.3.2.3); left out.
     HashBased {
         /// The attribute.
@@ -272,6 +302,8 @@ fn on_entities(all: &InIdOrder<'_>, out: &mut Read) {
                 Ok(r) => out.relationships.push((id, r)),
                 Err(note) => out.notes.push(note),
             }
+        } else if e.records().iter().any(|r| is_of_uuids(&r.name)) {
+            out.notes.push(Note::NoReading { entity: id });
         }
     }
     if held.is_empty() {
@@ -287,7 +319,17 @@ fn on_entities(all: &InIdOrder<'_>, out: &mut Read) {
             out.notes.push(Note::NotAUuid { entity });
             continue;
         };
-        let (named, mut steps) = p.get(1).map_or_default(items);
+        if e.records().iter().any(|r| !READ.contains(&r.name.as_str())) {
+            out.notes.push(Note::MoreThanRead { entity });
+        }
+        let Items {
+            named,
+            mut steps,
+            strange,
+        } = p.get(1).map_or_default(items);
+        if strange {
+            out.notes.push(Note::NotAnEntity { entity });
+        }
         let mut on = Vec::with_capacity(named.len());
         let mut seen = BTreeSet::new();
         for (step, item) in named {
@@ -308,6 +350,9 @@ fn on_entities(all: &InIdOrder<'_>, out: &mut Read) {
             // A face and an oriented face of it are one item of a set, or of one step of a list.
             if seen.insert((step, target)) {
                 on.push(target);
+                if matches!(target, FileTarget::Other(_)) {
+                    out.notes.push(Note::OtherItem { entity, item });
+                }
             } else if let Some(n) = steps.get_mut(step) {
                 *n = n.saturating_sub(1);
             }
@@ -332,12 +377,44 @@ fn on_entities(all: &InIdOrder<'_>, out: &mut Read) {
     }
 }
 
-/// The faces and edges each of `identifiers` stands on in the imported bodies `built` (an
-/// [`Import`](crate::Import)'s `built`), in the order of `identifiers`: a file entity becomes
-/// every face or edge that stands for it, each once. What is no face or edge, or came in as
-/// nothing, gives none.
+/// The records of an attribute that is read whole.
+const READ: [&str; 3] = ["UUID_ATTRIBUTE", Version::V4.entity(), Version::V5.entity()];
+
+/// Whether an entity type is one of identifiers, by its name.
+fn is_of_uuids(name: &str) -> bool {
+    name.split('_').any(|word| word == "UUID")
+}
+
+/// Where the faces and edges that identifiers stand on are in the imported bodies
+/// ([`on_bodies`]). Each is held once, however many identifiers stand on it: a file may put many
+/// on a face that many bodies share.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct OnBodies {
+    found: BTreeMap<FileTarget, Vec<On>>,
+}
+
+impl OnBodies {
+    /// Every face or edge of a body that stands for `target`, each once; none for what is no face
+    /// or edge, or came in as nothing.
+    #[must_use]
+    pub fn target(&self, target: &FileTarget) -> &[On] {
+        self.found.get(target).map_or(&[], Vec::as_slice)
+    }
+
+    /// Every face and edge `identifier` stands on, each once, in its order.
+    #[must_use]
+    pub fn of(&self, identifier: &Identifier) -> Vec<On> {
+        let mut seen = BTreeSet::new();
+        let all = identifier.on.iter().flat_map(|t| self.target(t));
+        all.filter(|on| seen.insert(**on)).copied().collect()
+    }
+}
+
+/// The faces and edges `identifiers` stand on in the imported bodies `built` (an
+/// [`Import`](crate::Import)'s `built`): a file entity becomes every face or edge that stands for
+/// it.
 #[must_use]
-pub fn on_bodies(identifiers: &[Identifier], built: &[Built]) -> Vec<Vec<On>> {
+pub fn on_bodies(identifiers: &[Identifier], built: &[Built]) -> OnBodies {
     let mut found: BTreeMap<FileTarget, Vec<On>> = BTreeMap::new();
     for id in identifiers {
         for t in &id.on {
@@ -364,19 +441,7 @@ pub fn on_bodies(identifiers: &[Identifier], built: &[Built]) -> Vec<Vec<On>> {
             }
         }
     }
-    identifiers
-        .iter()
-        .map(|id| {
-            let mut seen = BTreeSet::new();
-            id.on
-                .iter()
-                .filter_map(|t| found.get(t))
-                .flatten()
-                .filter(|on| seen.insert(**on))
-                .copied()
-                .collect()
-        })
-        .collect()
+    OnBodies { found }
 }
 
 /// The relationship the parameters `p` of `entity` state. The edition 4 schema gives it four
@@ -401,11 +466,21 @@ fn relationship(entity: u64, p: &[Param]) -> Result<Relationship, Note> {
     })
 }
 
-/// The entities an attribute's `identified_item` names, each with the index of its step, and the
-/// number each step holds (none for a set). The collection says itself which it is, so the bare
+/// What an attribute's `identified_item` names.
+#[derive(Default)]
+struct Items {
+    /// The entities, each with the index of its step.
+    named: Vec<(usize, u64)>,
+    /// The number each step holds; none for a set.
+    steps: Vec<usize>,
+    /// Whether something named is no reference to an entity.
+    strange: bool,
+}
+
+/// The entities an attribute's `identified_item` names. The collection says itself which it is, so the bare
 /// list of the practice's Examples 1 and 2 reads as the set it means. An entity named twice in a
 /// set is one item.
-fn items(p: &Param) -> (Vec<(usize, u64)>, Vec<usize>) {
+fn items(p: &Param) -> Items {
     let p = match p {
         Param::Typed { value, .. } => &**value,
         p => p,
@@ -422,18 +497,28 @@ fn items(p: &Param) -> (Vec<(usize, u64)>, Vec<usize>) {
             .filter(|id| seen.insert(*id))
             .map(|id| (0, id))
             .collect();
-        return (set, Vec::new());
+        return Items {
+            named: set,
+            steps: Vec::new(),
+            strange: list.iter().any(|x| x.as_ref_id().is_none()),
+        };
     }
     let (mut all, mut steps) = (Vec::new(), Vec::with_capacity(list.len()));
+    let mut strange = false;
     for (k, step) in list.iter().enumerate() {
         let of = step
             .as_list()
             .unwrap_or_else(|| core::slice::from_ref(step));
+        strange |= of.iter().any(|x| x.as_ref_id().is_none());
         let before = all.len();
         all.extend(of.iter().filter_map(Param::as_ref_id).map(|id| (k, id)));
         steps.push(all.len() - before);
     }
-    (all, steps)
+    Items {
+        named: all,
+        steps,
+        strange,
+    }
 }
 
 /// What the entity `e`, `#id`, is to an identifier: the same whether it is written as a simple
@@ -573,7 +658,7 @@ fn supplemental(all: &InIdOrder<'_>) -> BTreeMap<u64, Option<u64>> {
             continue;
         };
         if plain(aspect) && constructive(rep) {
-            for (_, item) in items(named).0 {
+            for (_, item) in items(named).named {
                 out.entry(aspect)
                     .and_modify(|one| *one = one.filter(|x| *x == item))
                     .or_insert(Some(item));

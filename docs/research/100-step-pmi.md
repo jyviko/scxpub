@@ -276,6 +276,17 @@ relationships that lead back to where they start.
   with them, so the places of the others stay right.
 - **Not read:** identifiers in the ANCHOR section (one note says how many), `ID_ATTRIBUTE`, and
   `HASH_BASED_V5_UUID_ATTRIBUTE`, all as the practice asks.
+- **Said in a note:** text that is no UUID, a missing entity, something named that is no entity, a
+  UUID held twice, an unknown role, an entity of a kind that no reading here has a place for (it is
+  given as `FileTarget::Other`), an entity of UUIDs without a reading, and what an attribute holds
+  beyond its UUID and items (an approximate location).
+- **On the bodies.** `ids::on_bodies` holds the places of each face and edge once, and
+  `OnBodies::of` gives those of one identifier. A list for each identifier would grow with the
+  product of the identifiers on a face and the bodies that share it.
+- **What an import names as unused** no longer has `V4_UUID_ATTRIBUTE` and `V5_UUID_ATTRIBUTE`, as
+  this reader takes them. `ID_ATTRIBUTE` and the hash-based one stay there.
+- **Not tested:** no public file we know of holds a UUID, and there is no writer yet (#465), so the
+  tests splice identifiers into files scx writes or write their own.
 
 ## Slice 6: semantic PMI validation properties (12-10, area-step-pmi-3-4)
 

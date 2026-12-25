@@ -135,7 +135,12 @@ fn an_identifier_reads_as_what_it_stands_on() {
         data += &format!("#{at}=V5_UUID_ATTRIBUTE('{uuid}',UUID_SET_ITEM((#{id})));");
     }
     let got = read(&exchange(&data));
-    assert_eq!(got.notes, []);
+    // A vertex is nothing an identifier is read on: it is given as it is, and said.
+    let other = Note::OtherItem {
+        entity: 124,
+        item: 24,
+    };
+    assert_eq!(got.notes, [other]);
     assert_eq!(got.identifiers.len(), truth.len());
     for (id, on) in truth {
         let found = got
@@ -569,7 +574,7 @@ fn the_text_and_the_kind_are_the_files_own() {
          #102=(UUID_ATTRIBUTE('{A}',UUID_SET_ITEM((#22)))\
          UUID_ATTRIBUTE_WITH_APPROXIMATE_LOCATION(#43,#92)V5_UUID_ATTRIBUTE());"
     )));
-    assert_eq!(got.notes, []);
+    assert_eq!(got.notes, [Note::MoreThanRead { entity: 102 }]);
     let is: Vec<_> = got
         .identifiers
         .iter()
@@ -701,6 +706,45 @@ fn what_is_not_taken_is_said() {
     assert_eq!(read(&exchange(PART)), scx_step::ids::Read::default());
 }
 
+/// What an identifier says beyond what is read of it, or an entity of identifiers of a kind that
+/// is not read, is said.
+#[test]
+fn what_has_no_reading_is_said() {
+    let got = read(&exchange(&format!(
+        "{PART}#100=UUID_ATTRIBUTE('{A}',UUID_SET_ITEM((#20)));\
+         #101=UUID_PROVENANCE('{A}',#20);\
+         #102=V5_UUID_ATTRIBUTE('{A}',UUID_SET_ITEM((#20,$,'x')));\
+         #103=V4_UUID_ATTRIBUTE('{B}',UUID_LIST_ITEM(((#21),(#22,5))));\
+         #104=(UUID_ATTRIBUTE('{D}',UUID_SET_ITEM((#21)))\
+         UUID_ATTRIBUTE_WITH_APPROXIMATE_LOCATION(#92)V5_UUID_ATTRIBUTE());"
+    )));
+    let kept: Vec<_> = got.identifiers.iter().map(|i| (i.entity, &*i.on)).collect();
+    let (face, other, edge) = (
+        FileTarget::Face(20),
+        FileTarget::Face(21),
+        FileTarget::Edge(22),
+    );
+    assert_eq!(
+        kept,
+        [
+            (102, &[face][..]),
+            (103, &[other, edge][..]),
+            (104, &[other][..])
+        ]
+    );
+    assert_eq!(got.identifiers[1].steps, [1, 1]);
+    assert_eq!(
+        got.notes,
+        [
+            Note::NoReading { entity: 100 },
+            Note::NoReading { entity: 101 },
+            Note::NotAnEntity { entity: 102 },
+            Note::NotAnEntity { entity: 103 },
+            Note::MoreThanRead { entity: 104 },
+        ]
+    );
+}
+
 #[test]
 fn a_uuid_is_36_characters_in_five_groups() {
     for good in [A, B, C, D] {
@@ -751,11 +795,15 @@ fn identifiers_come_onto_the_imported_bodys_faces_and_edges() {
     let ex = parse(&text).unwrap().exchange;
     let imp = import(&ex, &ReadOptions::default(), &mut cx).unwrap();
     let built = &imp.built[0];
-    let got = on_bodies(&read(&ex).identifiers, &imp.built);
-    let file: Vec<Vec<u64>> = got
+    let identifiers = read(&ex).identifiers;
+    let got = on_bodies(&identifiers, &imp.built);
+    assert_eq!(got.target(&FileTarget::Face(f1)).len(), 1);
+    assert_eq!(got.target(&FileTarget::Product(f1)), []);
+    let file: Vec<Vec<u64>> = identifiers
         .iter()
-        .map(|on| {
-            on.iter()
+        .map(|id| {
+            got.of(id)
+                .iter()
                 .map(|on| match on.item {
                     Item::Face(f) => built.faces.iter().find(|x| x.1 == f).unwrap().0,
                     Item::Edge(e) => built.edges.iter().find(|x| x.1 == e).unwrap().0,

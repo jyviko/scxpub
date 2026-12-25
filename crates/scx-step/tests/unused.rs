@@ -117,6 +117,26 @@ fn report(text: &str) -> ImportReport {
         .report
 }
 
+/// The UUIDs `scx_step::ids` reads are not unused, written simple or complex; an `ID_ATTRIBUTE`,
+/// which no reader takes, is.
+#[test]
+fn persistent_identifiers_are_no_unused_records() {
+    let uuid = "8cab1aa3-0080-55a7-8181-6fbf4d831ca7";
+    let text = with(
+        &block(),
+        &format!(
+            "#900001=V5_UUID_ATTRIBUTE('{uuid}',UUID_SET_ITEM((#1)));
+#900002=(UUID_ATTRIBUTE('{uuid}',UUID_SET_ITEM((#1)))V4_UUID_ATTRIBUTE());
+#900003=UUID_RELATIONSHIP('{uuid}','{uuid}','{uuid}',.SAME_AS.);
+#900004=ID_ATTRIBUTE('x',#1);"
+        ),
+    );
+    assert_eq!(
+        groups(&report(&text)),
+        [("names and identifiers", 1, 900_004)]
+    );
+}
+
 /// The one record of a simple kind.
 fn the(ex: &Exchange, name: &str) -> u64 {
     let mut of = ex.instances().filter(|(_, e)| e.name() == name);
