@@ -143,10 +143,6 @@ pub struct WriteOptions {
     /// part the root does not reach is left out with the part, whatever is in it. The points,
     /// triangles and faces of all of them have a limit together, taken in this order: a mesh of a
     /// body that is past it is left out and listed ([`Omitted::Mesh`]).
-    ///
-    /// The parser of `scx-p21` refuses a text of fewer than four bytes for each parameter, and a
-    /// mesh of short coordinates (`10.`) is less than that. A file that holds little else is
-    /// written, but this crate does not read it back.
     pub meshes: Vec<Mesh>,
 }
 

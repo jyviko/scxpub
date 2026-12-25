@@ -487,3 +487,37 @@ fn corpus_files_round_trip() {
         );
     }
 }
+
+/// The parser takes one parameter for every four bytes of a text. One of shorter parameters is
+/// written with blanks after them, whatever they are, and reads back; any other one has none.
+#[test]
+fn a_text_of_short_parameters_is_written_so_that_it_reads() {
+    let one = |p: Param| vec![p; 500];
+    let typed = |value| Param::Typed {
+        name: "A".into(),
+        value: Box::new(value),
+    };
+    let short = [
+        Param::Int(1),
+        Param::Real(0.0),
+        Param::Unset,
+        Param::Derived,
+        Param::Str(String::new()),
+        Param::List(Vec::new()),
+        Param::List(vec![Param::Int(1)]),
+        Param::List(vec![Param::List(vec![Param::Unset; 2]); 3]),
+        typed(Param::Int(1)),
+        typed(typed(Param::Unset)),
+    ];
+    for p in short {
+        let mut w = Writer::new();
+        w.add(Instance::simple("B", one(p.clone()))).unwrap();
+        let ex = Exchange::new(Header::default(), w.finish(None));
+        let text = write(&ex).unwrap();
+        assert_eq!(parse(&text).unwrap().exchange, ex, "{p:?}");
+    }
+    let mut w = Writer::new();
+    w.add(Instance::simple("B", one(Param::Int(1234)))).unwrap();
+    let ex = Exchange::new(Header::default(), w.finish(None));
+    assert!(!write(&ex).unwrap().contains(' '));
+}

@@ -703,3 +703,61 @@ fn a_mesh_of_a_part_the_root_does_not_reach_is_left_out_with_it() {
     let e = run(|cx| write(&parts[1..], 0, &WriteOptions::default(), cx)).unwrap_err();
     assert_eq!(e, WriteError::Nothing);
 }
+
+#[test]
+fn a_mesh_of_short_numbers_reads_back() {
+    // A flat grid of 71 x 71 whole-number points and 9800 triangles, and a cube of side 40 with
+    // 19,200 triangles, neither with normals: one parameter for every
+    // three bytes or so, where the parser takes one for every four.
+    let grid = |n: u32, at: &dyn Fn(f64, f64) -> Point3| {
+        let place = |i: u32, j: u32| i * (n + 1) + j;
+        let mut points = Vec::new();
+        let mut triangles = Vec::new();
+        for i in 0..=n {
+            points.extend((0..=n).map(|j| at(f64::from(i), f64::from(j))));
+        }
+        for i in 0..n {
+            for j in 0..n {
+                let [a, b] = [place(i, j), place(i + 1, j)];
+                triangles.extend([[a, b, b + 1], [a, b + 1, a + 1]]);
+            }
+        }
+        Mesh::new("grid", points, vec![MeshFace::new(triangles)])
+    };
+    let flat = grid(70, &|x, y| Point3::new(x, y, 0.0));
+    let n = 40.0;
+    let sides: [&dyn Fn(f64, f64) -> Point3; 6] = [
+        &|x, y| Point3::new(x, y, n),
+        &|x, y| Point3::new(y, x, 0.0),
+        &|x, y| Point3::new(n, x, y),
+        &|x, y| Point3::new(0.0, y, x),
+        &|x, y| Point3::new(y, n, x),
+        &|x, y| Point3::new(x, 0.0, y),
+    ];
+    let cube = sides
+        .iter()
+        .map(|side| grid(40, side))
+        .reduce(|a, b| joined(a, b, 1.0, [0.0; 3]))
+        .unwrap();
+    for (mesh, kind, triangles) in [
+        (flat, MeshKind::Shell, 9_800),
+        (cube, MeshKind::Solid, 19_200),
+    ] {
+        let want: Vec<_> = mesh
+            .faces
+            .iter()
+            .flat_map(|f| f.triangles.clone())
+            .collect();
+        let positions = mesh.positions.clone();
+        let (_, _, imp) = with(&[], vec![mesh]);
+        assert_eq!(imp.meshes[0].kind, kind);
+        let read = drawn(tessellation(&imp.meshes[0]));
+        assert_eq!(read.len(), triangles);
+        for (r, w) in read.iter().zip(&want) {
+            assert_eq!(r.0, w.map(|i| positions[i as usize].to_array()));
+        }
+        if kind == MeshKind::Solid {
+            close(volume(tessellation(&imp.meshes[0])), 64_000.0, 1e-12);
+        }
+    }
+}

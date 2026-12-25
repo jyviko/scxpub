@@ -1126,9 +1126,9 @@ gap 1.0) and the body's volume sign went undecided. Now (`assemble.rs`):
   AP242 is read (issue #419), and the meshes are in `Import::meshes` and `ProductTree::meshes`.
   Meshes are written as tessellated solids and shells where `WriteOptions::meshes` has them;
   curves, points and sets are not written.
-- `scx-p21` refuses a text of fewer than four bytes for each parameter. A mesh of short
-  coordinates is denser (a flat grid of 100 x 100 points 1 mm apart: 505,642 bytes, over
-  126,410 parameters), so such a file, by any writer, does not read.
+- `scx-p21` refuses a text of fewer than four bytes for each parameter, so a mesh of short
+  coordinates from another writer may not read (PF8947). Its own writer lays such a text out
+  with blanks, so that it does.
 - An end-to-end heal test on a faulted file (a hip roof with a sub-accuracy ridge written by
   hand); the heal itself is tested in scx-repair.
 - Styles are not carried onto the built Brep (scx's Brep holds no paint); callers join them
@@ -162589,8 +162589,9 @@ wide enough to swallow the bore's mouth (from 0.602 / sin 20 = 1.760 on), asked 
   for the file did not suffice: `import` then reads the file's lists a second time. (2) A repositioned item is refused where a corner of the box
   around its points is put 1e9 mm out or more. (3) `ImportReport::assumed` is in the order of the representations.
 - **Ours on top.** The leaving out and listing (the PR refused the file); inside out is no solid; a normal with no direction is written as that of
-  its triangle (the PR took another corner's).
-- **Limit left.** A file of little but a mesh with short coordinates and no normals has fewer than four bytes for each parameter, which `scx-p21`
-  refuses as solidcore's parser does (`BYTES_PER_PARAM`), so scx does not read back such a file of its own.
+  its triangle (the PR took another corner's); the blanks.
+- **A file of short numbers.** `scx-p21` refuses more than one parameter for every four bytes, as solidcore's parser does. A mesh of whole
+  numbers without normals has more (a flat grid of 71 x 71 points), so the file did not read back. `scx_p21::write` now writes such a text, and no
+  other, with blanks after its short parameters. Files of that kind from other writers are PF8947's.
 - **solidcore** (d917cbe37f) reads tessellated solids and writes none (searched, not run).
-- Tests: `scx-step/tests/write/mesh.rs`, `tests/tessellated/{items,nist,placed,units}.rs`. sampled: none. retries: none. pin-shape: none.
+- Tests: `scx-p21/tests/round_trip.rs`, `scx-step/tests/write/mesh.rs`, `tests/tessellated/{items,nist,placed,units}.rs`. sampled: none. retries: none. pin-shape: none.

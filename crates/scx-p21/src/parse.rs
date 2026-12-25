@@ -67,7 +67,7 @@ pub const MAX_BYTES: usize = 512 << 20;
 
 /// The fewest bytes a parameter takes in a file (`1,`): the counts follow the text's size at
 /// this density.
-const BYTES_PER_PARAM: usize = 4;
+pub(crate) const BYTES_PER_PARAM: usize = 4;
 
 /// The fewest bytes an instance or record takes in a file of real data.
 const BYTES_PER_RECORD: usize = 16;
