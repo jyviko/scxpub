@@ -1944,7 +1944,8 @@ fn rebuild<K>(
         let size = match (c.route, &c.size) {
             // a law round's law starts at the moved edge's vertex, where it keeps the stations
             (Route::Reblend, AskSize::Law(law)) => {
-                let edges = left_by(body, &moved, &changes, (carried, &gone), c.supports);
+                let edges = left_by(body, &moved, &changes, (carried, &gone), c.supports)
+                    .ok_or_else(no_edge)?;
                 let [e] = edges.as_slice() else {
                     return Err(no_edge());
                 };
@@ -1980,7 +1981,8 @@ fn rebuild<K>(
             // moves in place out.
             (Route::Exact(None) | Route::Moved(_), _) => continue,
         };
-        let mut edges = left_by(body, &moved, &changes, (carried, &gone), c.supports);
+        let mut edges =
+            left_by(body, &moved, &changes, (carried, &gone), c.supports).ok_or_else(no_edge)?;
         if !alike {
             let rivals: Vec<FaceId> = carried
                 .iter()
@@ -2555,36 +2557,49 @@ fn went_to(moved: &Brep, changes: &Changes, f: FaceId) -> Vec<FaceId> {
 /// without those at the far end of a support. Two faces can meet at both ends of a third thing
 /// (a chamfer along the foot of a flat on a round post runs out on the wall at either end), and
 /// a move can make them meet at the end that had no blend: that edge stays sharp (row PF8869).
+/// `None` where they meet in more places than these blends stood in and an edge's end is not
+/// told ([`at_own_end`]): the blend could go where nobody asked for one.
 fn left_by(
     body: &Brep,
     moved: &Brep,
     changes: &Changes,
     (carried, gone): (&[Carried], &[FaceId]),
     supports: [FaceId; 2],
-) -> Vec<EdgeId> {
+) -> Option<Vec<EdgeId>> {
+    let ours: Vec<&Carried> = carried
+        .iter()
+        .filter(|c| c.supports.iter().all(|s| supports.contains(s)))
+        .collect();
+    let mut told = true;
     let mut edges = made_between(body, moved, changes, supports);
     edges.retain(|&e| {
-        carried
+        let own: Vec<_> = ours
             .iter()
-            .filter(|c| c.supports.iter().all(|s| supports.contains(s)))
-            .any(|c| !at_far_end(body, moved, changes, (c, gone), e))
+            .map(|c| at_own_end(body, moved, changes, (c, gone), e))
+            .collect();
+        if own.contains(&Some(true)) {
+            return true;
+        }
+        let far = own.iter().all(|o| *o == Some(false));
+        told &= far;
+        !far
     });
-    edges
+    (told || end_to_end(moved, &edges)?.len() <= ours.len()).then_some(edges)
 }
 
-/// Whether edge `e` of `moved`, between the supports of the blend `c` of `body`, is at another
-/// end of them than `c` was. Round a support's loop `c` stood between two faces: at its own place
+/// Whether edge `e` of `moved`, between the supports of the blend `c` of `body`, is at the end
+/// of them that `c` was at. Round a support's loop `c` stood between two faces: at its own place
 /// the new edge comes between them the same way round, at the far end the other way round. Faces
-/// that go with the blend (`gone`) or are new to the loop are passed over. Where neither support
-/// tells, it is not.
-fn at_far_end(
+/// that go with the blend (`gone`) or are new to the loop are passed over. `None` where neither
+/// support tells (its loop has one other face, or none), or they tell different things.
+fn at_own_end(
     body: &Brep,
     moved: &Brep,
     changes: &Changes,
     (c, gone): (&Carried, &[FaceId]),
     e: EdgeId,
-) -> bool {
-    let turned = |s: FaceId| -> Option<bool> {
+) -> Option<bool> {
+    let own = |s: FaceId| -> Option<bool> {
         let old = body.face(s)?;
         let [before, after] = old
             .uses()
@@ -2601,13 +2616,35 @@ fn at_far_end(
             })
         })?;
         match new {
-            [0, 1] => Some(false),
-            [1, 0] => Some(true),
+            [0, 1] => Some(true),
+            [1, 0] => Some(false),
             _ => None,
         }
     };
-    let told: Vec<bool> = c.supports.into_iter().filter_map(turned).collect();
-    !told.is_empty() && told.iter().all(|&t| t)
+    match c.supports.map(own) {
+        [Some(a), Some(b)] => (a == b).then_some(a),
+        [a, b] => a.or(b),
+    }
+}
+
+/// `edges` in runs, each run's edges end to end (a seam of a support parts them) with the
+/// vertices they end at.
+#[allow(clippy::type_complexity)]
+fn end_to_end(moved: &Brep, edges: &[EdgeId]) -> Option<Vec<(Vec<EdgeId>, BTreeSet<VertexId>)>> {
+    let mut pieces: Vec<(Vec<EdgeId>, BTreeSet<VertexId>)> = Vec::new();
+    for &e in edges {
+        let mut piece = (vec![e], BTreeSet::from(moved.edge(e)?.ends()));
+        pieces.retain(|(of, ends)| {
+            let apart = ends.is_disjoint(&piece.1);
+            if !apart {
+                piece.0.extend(of);
+                piece.1.extend(ends);
+            }
+            apart
+        });
+        pieces.push(piece);
+    }
+    Some(pieces)
 }
 
 /// The edges of `body` that the edge `e` of the moved body is or took in and that do not
@@ -2727,20 +2764,7 @@ fn own_piece(
     gone: &[FaceId],
     edges: &[EdgeId],
 ) -> Option<Vec<EdgeId>> {
-    // Edges end to end (a seam of a support parts them) are one piece.
-    let mut pieces: Vec<(Vec<EdgeId>, BTreeSet<VertexId>)> = Vec::new();
-    for &e in edges {
-        let mut piece = (vec![e], BTreeSet::from(moved.edge(e)?.ends()));
-        pieces.retain(|(of, ends)| {
-            let apart = ends.is_disjoint(&piece.1);
-            if !apart {
-                piece.0.extend(of);
-                piece.1.extend(ends);
-            }
-            apart
-        });
-        pieces.push(piece);
-    }
+    let mut pieces = end_to_end(moved, edges)?;
     if pieces.len() != rivals.len() {
         return None;
     }

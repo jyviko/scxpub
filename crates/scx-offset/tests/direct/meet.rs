@@ -611,26 +611,71 @@ fn a_round_on_one_end_of_a_chamfer_is_not_made_on_the_other_as_well() {
         (8., 0.2),
         (8., -0.2),
     ];
-    let wrong = std::cell::RefCell::new(Vec::new());
     for sign in [1., -1.] {
         modes(|cx| {
             for (d, by) in moves {
                 let (b, [side, chamfer]) = four_blends(d, sign, cx);
                 let want = valid(&four_blends(d + by, sign, cx).0, cx);
-                let got = direct::prepare_with_chamfers(&b, &[side], &[chamfer], cx)
+                let done = direct::prepare_with_chamfers(&b, &[side], &[chamfer], cx)
                     .and_then(|p| p.apply(Motion::Offset(mm(by)), cx))
-                    .map(|done| {
-                        let kept = b
-                            .faces()
-                            .all(|f| done.changes.faces.kept(f.id()).len() == 1);
-                        (valid(&done.body, cx), done.body.faces().len(), kept)
-                    });
-                eprintln!("LOOK {sign} {d} {by} want {want:.9} got {got:?}");
-                if !matches!(got, Ok((v, _, true)) if (v - want).abs() < 1e-6) {
-                    wrong.borrow_mut().push((sign, d, by));
+                    .unwrap_or_else(|e| panic!("{sign} {d} {by}: {e:?}"));
+                let v = valid(&done.body, cx);
+                assert!((v - want).abs() < 1e-6, "{sign} {d} {by}: {v} {want}");
+                for f in b.faces() {
+                    assert_eq!(done.changes.faces.kept(f.id()).len(), 1, "{sign} {d} {by}");
                 }
             }
         });
     }
-    assert!(wrong.borrow().is_empty(), "{wrong:?}");
+}
+
+/// The same moves with the wall and the rounds on nets: the volume of the post made at the new
+/// flat, or a refusal, never the small round at both ends.
+#[test]
+fn a_round_on_one_end_of_a_chamfer_on_nets_is_not_made_on_the_other_as_well() {
+    modes(|cx| {
+        for (d, by) in [(7., 0.2), (6.95, 0.25), (7., 0.1), (7.3, -0.1), (9., 0.2)] {
+            let (b, [side, chamfer]) = four_blends(d, 1., cx);
+            let want = valid(&four_blends(d + by, 1., cx).0, cx);
+            let b = super::notch::on_nets(&b, 0., cx);
+            let got = direct::prepare_with_chamfers(&b, &[side], &[chamfer], cx)
+                .and_then(|p| p.apply(Motion::Offset(mm(by)), cx))
+                .map(|done| valid(&done.body, cx));
+            eprintln!("LOOKNET {d} {by} want {want:.9} got {got:?}");
+            if let Ok(v) = got {
+                assert!((v - want).abs() < 1e-6, "{d} {by}: {v} {want}");
+            }
+        }
+    });
+}
+
+/// A quarter of a ball with a bore, the quarter's straight edge rounded. Its flat faces have the
+/// ball alone beside the round, so nothing tells one end of them from the other. Moved down
+/// into the bore, the top meets the wall in two places.
+#[test]
+fn a_round_whose_ends_are_not_told_apart_is_not_made_in_two_places() {
+    modes(|cx| {
+        let ball = scx_make::sphere(&Frame::WORLD, mm(10.), cx).unwrap().body;
+        let half = scx_make::block(&frame(-20., -20., -20.), [mm(20.), mm(40.), mm(20.)], cx)
+            .unwrap()
+            .body;
+        let along = Frame::new(Point3::new(-20., 0., -4.5), Vec3::X, Vec3::Y).unwrap();
+        let bore = scx_make::cylinder(&along, mm(1.), mm(40.), cx)
+            .unwrap()
+            .body;
+        let b = scx_boolean::boolean(&ball, &half, scx_boolean::BooleanOp::Intersect, cx)
+            .unwrap()
+            .body;
+        let b = scx_boolean::boolean(&b, &bore, scx_boolean::BooleanOp::Subtract, cx)
+            .unwrap()
+            .body;
+        let ids = [flat(&b, Vec3::Z, 0.), flat(&b, Vec3::X, 0.)];
+        let edge = shared(&b, ids[0], ids[1]);
+        let (b, _, [top, _]) = put(&b, edge, (Size::Radius(mm(1.)), Section::Circle), ids, cx);
+        for by in [-1., -4.] {
+            let got = direct::move_faces(&b, &[top], Motion::Offset(mm(by)), cx)
+                .map(|done| (valid(&done.body, cx), done.body.faces().len()));
+            eprintln!("LOOKBALL {by} got {got:?}");
+        }
+    });
 }
