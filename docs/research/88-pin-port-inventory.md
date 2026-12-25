@@ -161557,3 +161557,10 @@ as written, or at the net's own knots, for one span's. One test each, run on the
 - **Open (PF8500).** The round hole's end itself, and a plate raised past a round boss in
   `direct::move_faces`: 71607.3009 for 72000, silent. Offset Face refuses that one. A leaning round hole passed by
   Offset Face is refused (PF8428's reading).
+
+## PF7321 as built (12-25): the wall's seam beside the crossing of two bands
+
+Slanted cut, h 23, t 0.3, 20 degrees, round 2 on both edges, the cone's seam at 225 degrees: the ring's band and the crease's cross at 224.8 degrees,
+0.04 mm from the seam, and the march from the crossing was refused in both modes. It builds in both since PF8455: 18367.689611 against the integral's
+18367.689747, the body it is with the seam at 0. No code of its own: a test (`the_ring_with_its_seam_beside_a_crossing`, scx-blend) and a lab gate line.
+The pin refuses the body (BlendFailed).
