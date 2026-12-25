@@ -161566,16 +161566,17 @@ What the pin changed between bce254529d and d917cbe37f in shell and offset, run 
 - **A link's round ends stay (#37343).** A link's sides run from a large round end to a small one. The large end turns through more than half
   a circle, so it rounds no corner; the small end lies in the sides' corner and was made again there when a side moved, while the large end
   stayed. Neither follows now (`blends::link::end_of_link`), also where a hole has parted the large end from a side (`larger_end`, the pin's
-  `small_end_of_cut_link`): drilled then moved and moved then drilled are one body. The larger cylinder must
-  itself turn past half a circle: the pin asks only for a round its trim tells of, which is not known here, and without either the smaller of
-  two unlike rounds on one parted edge would stay behind.
+  `small_end_of_cut_link`): drilled then moved and moved then drilled are one body. The larger cylinder must turn past
+  half a circle, and both sides must run to it at heights they share with the small end: along an edge, or up to a hole that holds the place where they would
+  touch it and meets both. The pin asks neither. Without the first, the smaller of two unlike rounds on one parted edge stayed behind; without the second, a
+  boss standing 0.004 clear of a corner's two sides held that corner's round back. A round end asked itself is a new radius, as any round.
 - **A round tip that cannot follow is cut (#37343).** A side of a lug moves in and its round tip follows. Where taking the tip off leaves a gap that does
   not close (sides leaning 1 degree), the move was refused; where the tip would pass the lug's own bore, the bore was gone without a word. The side cuts
   the tip in both cases now (`with_blends`, `cut_rounds`), as in the pin's `offset_faces_or_leave_rounds`.
   - It is the pin's own second try and owes `PinRetry`. Whether the gap closes is known only from the deletion run on the body, with the faces
     that are really beside the round; whether a hole is lost only from the body built.
-  - Narrower than the pin: only after `GapDoesNotClose` (the pin: any refusal), and, where the first try built, only if the second keeps a hole
-    the first lost. A hole the side itself runs into is lost either way, and the round follows.
+  - Narrower than the pin: only after `GapDoesNotClose` (the pin: any refusal), and, where the first try built, only if the second keeps an opening
+    the first lost (a post on a face is none). Only the round the refusal names, or the one that would pass the opening, is cut; the others follow. The pin leaves them all. A hole the side itself runs into is lost either way, and the round follows.
   - Wider than the pin in one way: the pin cuts only a round "its trim tells of" (a cylinder joined, not a fillet or a drawn arc), which it
     reads from the patch its surface is stored on. A cylinder here has none, so a round is treated the same however it was made.
     Each newly built body is held to its volume: drawn and joined, 0.5 and 1 degree, 0.01 to 7 deep.
@@ -161588,8 +161589,10 @@ What the pin changed between bce254529d and d917cbe37f in shell and offset, run 
 - **#38305 (the nearest face past a bulge):** a face's box is its whole surface's over its trim (`Surface::box_over`), so the bulge is in it. Nothing to port.
 - **Two short walls beside each other (#38105).** Each strip was judged with its neighbours in place. In a 28 x 28 block with two turned slots two
   that close stand side by side, and what is left beside them is two parallel walls: with both gone nothing closes the gap, and the shell was refused
-  (`GapDoesNotClose`, `NotEnclosed`). The one that closes last stays now (`strip::last_between_parallels`); the hollow is the closed form's. The pin
-  builds the shell a second time with every such wall left in; here it is decided before, so there is no retry. Any other run of strips goes whole as before.
+  (`GapDoesNotClose`, `NotEnclosed`). The one that closes last stays now (`strip::last_between_parallels`): with the other gone it closes only where the two
+  planes do. Two that close together both go where the planes are one (a ridge on a flat side), and both stay where the planes face apart. No choice hangs on a
+  face's number: the block is tested mirrored and with its slots cut in either order, each hollow the closed form's. The pin
+  builds the shell a second time with every such wall left in; here it is decided before, so there is no retry. A longer run goes whole as before; which of its walls stay is not decided.
 - retries: `with_blends` (`PinRetry`, RD113). slow-downs: a second offset where the first is refused `GapDoesNotClose` or loses a hole, beside a convex
-  cylinder round moved in; a bisection of the strip test for a run between parallel walls. Not measured.
+  cylinder round moved in; a bisection of the strip test for two strips between parallel walls. Not measured.
 - sampled: none.
