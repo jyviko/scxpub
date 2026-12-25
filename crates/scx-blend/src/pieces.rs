@@ -29,6 +29,14 @@ impl From<EdgeId> for EdgePieces {
 }
 
 impl EdgePieces {
+    /// Two edges a seam parted, in the order given ([`crate::link_edge::JoinedEdge`]).
+    pub(crate) fn pair([lead, next]: [EdgeId; 2]) -> Self {
+        Self {
+            lead,
+            rest: vec![next],
+        }
+    }
+
     /// The first edge: what refusals and records call the link. Not the edge to read a curve,
     /// an end or a use from ([`EdgePieces::sole`]).
     #[must_use]
