@@ -165,3 +165,65 @@ fn the_volume_of_a_joined_ball_is_enclosed_in_few_cells() {
         assert!(v.hi - v.lo <= 1.0 && v.cells <= 4096, "{name}: {v:?}");
     }
 }
+
+/// A ball standing on its pole at a corner of a cube turned by a hundredth, its seam running up
+/// through the cube's bottom just beside that corner. The seam's piece from the pole to the bottom
+/// parts two faces of the ball's outside that become one, and goes with them: kept, it was a slit,
+/// and the pole's vertex no manifold one. The ball as itself and as its net, whose face beside
+/// the seam stays one of its own: its counts are not asked. The volume the two share is an
+/// integral's.
+#[test]
+fn a_seam_piece_from_the_pole_to_the_boundary_is_not_kept_as_a_slit() {
+    let doc = Document::default();
+    let mm = Length::from_mm;
+    let axis = Vec3::new(0.6, 0.8, 0.0);
+    let (sin, cos) = 1e-2_f64.sin_cos();
+    let turned = |v: Vec3| v * cos + axis.cross(v) * sin + axis * (axis.dot(v) * (1.0 - cos));
+    let corner = Frame::new(Point3::new(0.0, 0.0, 0.0), turned(Vec3::Z), turned(Vec3::X)).unwrap();
+    let cube = block(&corner, [2.0; 3].map(mm), &doc).unwrap().body;
+    let middle = Frame::new(Point3::new(0.0, 0.0, 1.0), Vec3::Z, Vec3::Y).unwrap();
+    let ball = sphere(&middle, mm(1.0), &doc).unwrap().body;
+    let net = scx_bodyq::nurbs_twin(&ball, &[]).unwrap().body;
+    let (own, shared) = (4.0 * PI / 3.0, 1.043_960_170_6);
+    let both = 8.0 + own - shared;
+    let mut bad = Vec::new();
+    for proofs in [Proofs::Prove, Proofs::Sample] {
+        for (kind, ball) in [("ball", &ball), ("net", &net)] {
+            for (name, a, b, how, want, counts) in [
+                ("cube + ball", &cube, ball, BooleanOp::Union, both, (7, 18)),
+                ("ball + cube", ball, &cube, BooleanOp::Union, both, (7, 18)),
+                (
+                    "ball - cube",
+                    ball,
+                    &cube,
+                    BooleanOp::Subtract,
+                    own - shared,
+                    (4, 8),
+                ),
+                (
+                    "cube - ball",
+                    &cube,
+                    ball,
+                    BooleanOp::Subtract,
+                    8.0 - shared,
+                    (7, 16),
+                ),
+            ] {
+                let got = joined(a, b, how, proofs).map(|got| {
+                    let right = (vol(&got) - want).abs() < 1e-9;
+                    (right, (got.faces().count(), got.edges().count()))
+                });
+                let right = match &got {
+                    Ok((volume, found)) => *volume && (kind == "net" || *found == counts),
+                    Err(_) => false,
+                };
+                if !right {
+                    bad.push(format!(
+                        "{kind}, {name}, {proofs:?}: {got:?}, want {counts:?}"
+                    ));
+                }
+            }
+        }
+    }
+    assert!(bad.is_empty(), "{}", bad.join("\n"));
+}

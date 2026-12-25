@@ -3926,6 +3926,20 @@ fn seam_through(
     if seam_at.is_empty() {
         return BTreeSet::new();
     }
+    // The ends of the edges that bound the group: a kept seam that ends at one of them runs to the
+    // merged face's boundary already.
+    let bounded: BTreeSet<VertexId> = by_edge
+        .iter()
+        .filter(|&(&e, at)| {
+            !is_collapsed(m, e)
+                && (at.len() == 1
+                    || m.draft
+                        .edge(e)
+                        .is_some_and(|v| v.fins().any(|f| !members.contains(&f.face))))
+        })
+        .filter_map(|(&e, _)| ends(e))
+        .flatten()
+        .collect();
     // The pieces between two faces of the group, each read for its period only once an end
     // of it is on a kept seam.
     let mut across: Vec<(EdgeId, [VertexId; 2], At, At)> = Vec::new();
@@ -3939,7 +3953,7 @@ fn seam_through(
         }
     }
     let mut through = BTreeSet::new();
-    let mut read: BTreeMap<EdgeId, Option<bool>> = BTreeMap::new();
+    let mut read: BTreeMap<EdgeId, (Option<bool>, bool)> = BTreeMap::new();
     loop {
         let before = through.len();
         for &(e, vs, p, q) in &across {
@@ -3952,11 +3966,13 @@ fn seam_through(
             }
             // Where the two faces place the piece at one side of the seam, a period of one face's
             // chart from the other's (PF8328), its uses are not apart: it lies on the surface's own
-            // seam line all the same.
-            let Some(along) = *read
-                .entry(e)
-                .or_insert_with(|| apart(p, q).or_else(|| on_line(p)))
-            else {
+            // seam line all the same. Such a piece is kept only where the seam would end inside the
+            // merged face without it; run on from the boundary it would be a slit there.
+            let (along, beside) = *read.entry(e).or_insert_with(|| {
+                let along = apart(p, q);
+                (along.or_else(|| on_line(p)), along.is_none())
+            });
+            let Some(along) = along else {
                 continue;
             };
             // A seam piece runs along the seam, at one place in the parameter its uses lie
@@ -3965,7 +3981,10 @@ fn seam_through(
             if !iso(p, along) {
                 continue;
             }
-            if vs.iter().any(|&v| seam_at.contains(&(v, along))) {
+            if vs
+                .iter()
+                .any(|&v| seam_at.contains(&(v, along)) && !(beside && bounded.contains(&v)))
+            {
                 through.insert(e);
                 seam_at.extend(
                     vs.into_iter()
