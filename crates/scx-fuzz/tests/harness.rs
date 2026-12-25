@@ -158,7 +158,16 @@ fn a_run_keeps_what_it_finds_and_counts_only_that() {
     let dir = dir("run");
     let run = |seconds: &str| {
         let out = dir.to_str().unwrap();
-        let out = scx_fuzz(&["run", "trap", "--seconds", seconds, "--out", out]);
+        let out = scx_fuzz(&[
+            "run",
+            "trap",
+            "--seconds",
+            seconds,
+            "--seed",
+            "3",
+            "--out",
+            out,
+        ]);
         let said = String::from_utf8(out.stdout).unwrap();
         (out.status.code(), said)
     };
@@ -174,10 +183,16 @@ fn a_run_keeps_what_it_finds_and_counts_only_that() {
         }
         found
     };
-    let (code, said) = run("2");
+    // A hang takes the second it is given and ends its process. With this seed the first few
+    // processes come to every kind; the time is twice what they take.
+    let (code, said) = run("16");
     assert_eq!(code, Some(1), "{said}");
     let first = kept();
-    for name in ["trap-1", "panic-", "abort-1"] {
+    let mut names = vec!["trap-1", "panic-", "abort-1", "timeout-1"];
+    if Path::new("/proc/self/status").exists() {
+        names.push("memory-1");
+    }
+    for name in names {
         assert!(first.keys().any(|f| f.starts_with(name)), "{first:?}");
     }
     assert!(

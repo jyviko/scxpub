@@ -19,6 +19,8 @@ env:
   CARGO_INCREMENTAL: "0"
 jobs:
   fuzz:
+    # A fork's own schedule does not run them; its owner still can by hand, with the fork's minutes.
+    if: github.event_name != 'schedule' || github.repository == 'tangency-labs/scx'
     runs-on: ${{ vars.CI_RUNNER || 'blacksmith-4vcpu-ubuntu-2404' }} # one core for each target
     timeout-minutes: 60
     steps:

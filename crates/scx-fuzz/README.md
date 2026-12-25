@@ -26,7 +26,7 @@ The code is built optimised, with debug assertions and overflow checks.
 | memory of the process | 512 MiB (where `/proc/self/status` exists) |
 | `parse`, `pmi` | 5 s |
 | `import`, `rewrite` | after 10 s the stop flag is set, and the call must come back within 10 s more |
-| stack | 2 MiB, a new thread's |
+| stack | 2 MiB |
 
 The seeds are the files of `crates/scx-step/tests/data/` that `src/seeds.rs` lists, and one block
 with product data that scx writes at the start.

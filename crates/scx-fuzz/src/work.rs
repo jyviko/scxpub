@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::thread::JoinHandle;
 use std::time::Duration;
 
 use scx_fuzz::mutate::{Rng, mutate};
@@ -19,6 +20,8 @@ use scx_num::budget::Stop;
 pub const ENDED: i32 = 3;
 /// The most memory a worker may hold, in bytes: five times what the seeds and their changes take.
 const MEMORY: u64 = 512 << 20;
+/// The stack an input runs on, in bytes: set here, so `RUST_MIN_STACK` does not change it.
+const STACK: usize = 2 << 20;
 /// The most findings a run keeps of a kind that names no place (`timeout`, `memory`, `abort`), and
 /// the most inputs kept that were only slow.
 const EACH: usize = 10;
@@ -156,6 +159,14 @@ fn slug(text: &str) -> String {
     text.chars()
         .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
         .collect()
+}
+
+/// Starts the thread the inputs run on.
+fn on_own_stack<T: Send + 'static>(
+    run: impl FnOnce() -> T + Send + 'static,
+) -> Result<JoinHandle<T>, String> {
+    let thread = std::thread::Builder::new().stack_size(STACK);
+    thread.spawn(run).map_err(|e| e.to_string())
 }
 
 /// Runs one input: what the answer held, or the finding's name and detail.
@@ -331,7 +342,9 @@ fn memory() -> Option<u64> {
 pub fn work(target: Target, total: Duration, seed: u64, dir: &Path) -> Result<ExitCode, String> {
     let findings = Arc::new(Findings::at(dir)?);
     let mut pool = match target {
-        Target::Trap => ["", "RULE", "PANIC", "STACK"].map(str::to_owned).to_vec(),
+        Target::Trap => ["", "RULE", "PANIC", "STACK", "HANG", "MEMORY"]
+            .map(str::to_owned)
+            .to_vec(),
         _ => seeds::all()?,
     };
     let shared = Arc::new(Shared::default());
@@ -379,14 +392,14 @@ pub fn work(target: Target, total: Duration, seed: u64, dir: &Path) -> Result<Ex
             }
         }
     };
-    let worker = std::thread::spawn({
+    let worker = on_own_stack({
         let shared = Arc::clone(&shared);
         move || {
             let ended = inputs();
             shared.done.store(true, Ordering::SeqCst);
             ended
         }
-    });
+    })?;
     match watch(target, &shared, total) {
         End::GivenUp {
             input,
@@ -412,7 +425,7 @@ pub fn replay(target: Target, file: &Path) -> Result<ExitCode, String> {
     hear_panics();
     let clock = Clock::start();
     let input = shared.start(text).ok_or("the input did not start")?;
-    let worker = std::thread::spawn({
+    let worker = on_own_stack({
         let shared = Arc::clone(&shared);
         move || {
             let got = one(target, &input.text, &input.stop);
@@ -420,7 +433,7 @@ pub fn replay(target: Target, file: &Path) -> Result<ExitCode, String> {
             shared.done.store(true, Ordering::SeqCst);
             got
         }
-    });
+    })?;
     let found = match watch(target, &shared, Duration::MAX) {
         End::GivenUp { kind, detail, .. } => Some((kind.to_owned(), detail)),
         End::Done => match worker.join() {
