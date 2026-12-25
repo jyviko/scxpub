@@ -410,35 +410,60 @@ fn left_over(k: &Surface, p: Point3, plane: &Plane, reach: f64) -> Option<f64> {
     left.is_finite().then_some(left)
 }
 
-/// The most the curve `q` is off the plane `p` anywhere: by its control points, or a conic's own
-/// terms, with the rounding of its coordinates. `None` for an open conic, a line, and a NURBS
-/// curve with a weight not above 0.
+/// The least and the greatest weight a rational curve is read by here: the products its evaluation
+/// takes of them with its basis functions and its coordinates keep their digits.
+const WEIGHTS: [f64; 2] = [1e-200, 1e200];
+
+/// The most the curve `q` is off the plane `p` anywhere, with the rounding of its coordinates: by a
+/// circle's own terms, or by the control points of a NURBS curve, a rational one's as its
+/// evaluation takes them, the stored products `w P` over `w`, which need not be the points it was made
+/// with (review 1288Q). `None` for any other curve, and for a weight outside [`WEIGHTS`].
 fn off_plane(q: &Curve, p: &Plane) -> Option<f64> {
     let (o, n) = (p.frame().origin(), p.frame().z().as_vec());
-    let round = |mid: Point3, x: Vec3, y: Vec3| {
-        let far = fmath::hypot(x.dot(n), y.dot(n));
-        let size = (mid - Point3::ORIGIN).length() + x.length().max(y.length());
-        ((mid - o).dot(n).abs() + far, size)
+    let from = [o.x, o.y, o.z].map(Ivl::from);
+    let square = [n.x, n.y, n.z].map(Ivl::from);
+    // how far a point is off the plane, and its largest coordinate
+    let read = |at: [Ivl; 3]| {
+        let mut up = Ivl::from(0.0);
+        for ((x, o), n) in at.into_iter().zip(from).zip(square) {
+            up = up + (x - o) * n;
+        }
+        (
+            up.mag(),
+            at.into_iter().fold(0.0_f64, |m, x| m.max(x.mag())),
+        )
+    };
+    let far = |(most, size): (f64, f64), at: [Ivl; 3]| {
+        let (up, own) = read(at);
+        (most.max(up), size.max(own))
     };
     let (most, size) = match q {
         Curve::Circle(c) => {
             let (f, r) = (c.frame(), c.radius().mm());
-            round(f.origin(), f.x().as_vec() * r, f.y().as_vec() * r)
+            let run = fmath::hypot(f.x().as_vec().dot(n), f.y().as_vec().dot(n));
+            let mid = f.origin();
+            let (up, size) = read([mid.x, mid.y, mid.z].map(Ivl::from));
+            (up + r * run, size + r)
         }
-        Curve::Nurbs(c) => {
-            if c.weights()
-                .is_some_and(|w| w.iter().any(|&w| w.is_nan() || w <= 0.0))
-            {
-                return None;
-            }
-            c.points()
+        Curve::Nurbs(c) => match (c.weights(), c.weighted_points()) {
+            (None, _) => c
+                .points()
                 .iter()
-                .fold((0.0_f64, 0.0_f64), |(most, size), &[x, y, z]| {
-                    let at = Point3::new(x, y, z);
-                    let far = (at - Point3::ORIGIN).length();
-                    (most.max((at - o).dot(n).abs()), size.max(far))
-                })
-        }
+                .fold((0.0, 0.0), |most, at| far(most, at.map(Ivl::from))),
+            (Some(weights), Some(products)) => {
+                let [least, greatest] = WEIGHTS;
+                if !weights.iter().all(|w| (least..=greatest).contains(w)) {
+                    return None;
+                }
+                weights
+                    .iter()
+                    .zip(products)
+                    .fold((0.0, 0.0), |most, (&w, at)| {
+                        far(most, at.map(|x| Ivl::from(x) / Ivl::from(w)))
+                    })
+            }
+            (Some(_), None) => return None,
+        },
         _ => return None,
     };
     let size = size.max((o - Point3::ORIGIN).length());
@@ -470,9 +495,12 @@ pub(crate) fn dip_clears(
         return false;
     }
     let (half, mid) = (fmath::acos(cos), f64::midpoint(dip[0], dip[1]));
+    // the middle was lifted to the arc's turn ([`lifted`]), and is known no nearer than that: what it
+    // may be off is taken out of the zone (review 1288Q)
+    let off = lift_error(mid.abs() + PI, mid);
     [t.min(), t.max()]
         .into_iter()
-        .all(|t| r * ((t - mid).abs() - half) <= zone)
+        .all(|t| r * ((t - mid).abs() + off - half) <= zone)
 }
 
 /// Where a seam of the ball or the ring `k` ([`seam_surface`]), on the circle `c`, meets the plane
@@ -536,9 +564,14 @@ pub(crate) fn seam_at_plane(
 fn lifted(mid: f64, half: f64, near: f64, r: f64, reach: f64) -> Option<[f64; 2]> {
     let mid = near + (mid - near + PI).rem_euclid(TAU) - PI;
     let at = [mid - half, mid + half];
-    // the sums' rounding, and a turn's own over the turns up to `near`
-    let off = gamma(8) * (near.abs() + mid.abs() + TAU);
+    let off = lift_error(near, mid);
     (r * off <= reach && at[1] - at[0] > 2.0 * off).then_some(at)
+}
+
+/// How far off a middle lifted to `mid`, in the turn about `near`, may be: the sums' rounding, and a
+/// turn's own over the turns up to `near`.
+fn lift_error(near: f64, mid: f64) -> f64 {
+    gamma(8) * (near.abs() + mid.abs() + TAU)
 }
 
 /// Whether the circle `c`, as stored, meets the plane `p`, which may stand `gap` off: `true` at

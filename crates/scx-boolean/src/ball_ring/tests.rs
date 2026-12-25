@@ -424,3 +424,59 @@ fn a_dipping_seam_is_clear_of_a_curve_only_as_near_the_plane_as_it_is_bounded() 
         assert!(!clear(off), "{off}");
     }
 }
+
+/// A straight curve of degree 1 between two points, with weights where they are given.
+fn chord(ends: [[f64; 3]; 2], weights: Option<[f64; 2]>) -> scx_curve::Curve {
+    let knots = scx_nurbs::KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+    let curve = scx_nurbs::NurbsCurve::new(knots, ends.to_vec(), weights.map(|w| w.to_vec()));
+    scx_curve::Curve::Nurbs(std::sync::Arc::new(curve.unwrap()))
+}
+
+/// Many turns on, the middle between the crossings is known no nearer than the turns' own rounding, and
+/// that is not the zone's to spend (PF8672, review 1288Q): the arc meets the chord `1.003e-5` from
+/// its end, and read by the middle as if it were exact, `9.96e-6`.
+#[test]
+fn a_dipping_seam_many_turns_on_is_charged_the_lift_of_its_crossings() {
+    use scx_num::fmath::{cos, sin};
+    let mm = Length::from_mm;
+    let f = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
+    let ball = Surface::Sphere(Sphere::new(f, mm(1.0), Sense::Forward).unwrap());
+    let c = Circle::new(f, mm(1.0), Sense::Forward).unwrap();
+    let n = Vec3::new(0.1, 0.0, 0.99_f64.sqrt());
+    let at = Point3::new(cos(0.1), 0.0, 0.0);
+    let plane = Plane::new(Frame::new(at, n, Vec3::Y).unwrap());
+    let clear = |mid: f64, b: f64| {
+        let arc = Extent1d::new(mid - 0.1, mid + 0.1).unwrap();
+        let told = seam_at_plane((&ball, 0.0), &c, (&plane, 0.0), mid, 1e-5);
+        let Some(SeamAtPlane::Crosses(dip)) = told else {
+            panic!("{mid}: {told:?}");
+        };
+        let q = chord([-0.1, 0.1].map(|y| [cos(b), sin(y), 0.0]), None);
+        dip_clears((&c, arc), dip, &plane, &q, 1e-5)
+    };
+    let far = TAU * f64::from(1_u32 << 28);
+    assert!(!clear(far, 0.099_989_94));
+    // at home the same bound decides a chord whose crossing is well within the zone
+    assert!(clear(0.0, 0.099_995));
+}
+
+/// A rational curve is bounded by what its evaluation reads (PF8672, review 1288Q): with weights so
+/// small that the stored products lose their digits, both points on the plane, its middle is `9e-6` off
+/// it and on the seam.
+#[test]
+fn a_rational_curve_beside_a_dipping_seam_is_bounded_by_its_stored_products() {
+    let mm = Length::from_mm;
+    let f = Frame::new(Point3::ORIGIN, Vec3::Z, Vec3::X).unwrap();
+    let c = Circle::new(f, mm(1.0), Sense::Forward).unwrap();
+    let x = (1.0_f64 - 0.006 * 0.006).sqrt();
+    let n = Vec3::new(0.5, 0.0, 0.75_f64.sqrt());
+    let plane = Plane::new(Frame::new(Point3::new(x, 0.0, 0.0), n, Vec3::Y).unwrap());
+    let half = scx_num::fmath::acos(x);
+    let arc = Extent1d::new(-half, half).unwrap();
+    let clear = |weights: Option<[f64; 2]>| {
+        let q = chord([-0.006, 0.006].map(|y| [x, y, 0.0]), weights);
+        dip_clears((&c, arc), [-half, half], &plane, &q, 1e-5)
+    };
+    assert!(!clear(Some([f64::from_bits(10_000); 2])));
+    assert!(clear(None) && clear(Some([1.0, 3.0])) && clear(Some([1e-9, 1e-9])));
+}

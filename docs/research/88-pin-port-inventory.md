@@ -162539,8 +162539,8 @@ The pin builds the depths asked, right by volume (ring's seams at five places, f
 - **A lens at that vertex.** Beside the vertex, a section may pass the one seam by a hair over the coincidence and the vertex by less. The
   vertex is then on the plane between the seam's two crossings, and the section leaves it across the seam's direction though the
   two do not cross; the walk took them in the wrong order, `Defect(Seeds)`. A circle meets a plane twice at most, so the seam's piece leaves the
-  plane between its crossings; the other edge stays as near the plane as its own control points say, so the two can meet only within
-  the zone of the piece's ends, and are ordered by their middles (`imprint.rs` `seam_apart`). Where that is not proved the tie is left as it was.
+  plane between its crossings; the other edge stays as near the plane as its own control points say (a rational one's as stored, `w P` over `w`), so the two can meet only within
+  the zone of the piece's ends, less what the crossings' lift to the piece's turn may be off, and are ordered by their middles (`imprint.rs` `seam_apart`). Where that is not proved the tie is left as it was.
 - **The touch the closed form gives.** The plane's section is clipped to the ring's uv box, and a section stopping within the
   coincidence of the box's side came back as a touch as well. Where the seam rule tells crossings or none, the touch is beside the seam's own arc, and the
   plane is farther than the coincidence along the surface from the seam there (`passes_by`), that touch is dropped (`off_the_seam`); a union refused `TouchUnshared` on it.
