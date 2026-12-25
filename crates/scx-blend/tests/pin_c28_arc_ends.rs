@@ -419,6 +419,15 @@ fn a_chamfer_above_a_tilted_nose_ends_on_its_near_side() {
             assert!((got - want).abs() < 1e-6, "{what}: took {got}, not {want}");
             sound(&what, &o);
         }
+        // past `s + r` = 10.91 behind the side the nose's cylinder is not there: nothing carried on
+        // from the vertex ends the chamfer. 11 took 4511.67 and 12 took 5112.41, through to the
+        // block's bottom
+        for d in [10.95, 11.0, 12.0] {
+            let e = blended(&b, &[[0.0, 30.0, 100.0]], true, d, proofs)
+                .map(|o| vol(&b) - vol(&o))
+                .expect_err("an end past the nose");
+            assert_eq!(e.kind(), ErrorKind::Unsupported, "nose, chamfer {d}: {e}");
+        }
     }
 }
 
