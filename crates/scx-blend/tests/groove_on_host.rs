@@ -1403,7 +1403,7 @@ fn on_wall(body: &Brep, side: f64, half: f64, z_a: f64) -> Vec<EdgeId> {
 }
 
 /// As [`sound`], but for one pair the full check leaves undecided, naming no fault: the ring's net
-/// against the round beside it, near the net's start (PF6337 as built).
+/// against the round beside it, near the net's start (PF6337 as built; an owed proof, row PF8270).
 fn sound_but_ring_on_round(what: &str, out: &Brep) {
     let report = with_cx(|cx| scx_check::check(out, cx, Scope::Full).unwrap());
     let surface = |f: FaceId| out.face(f).unwrap().surface().clone();
