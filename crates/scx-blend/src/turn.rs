@@ -3553,8 +3553,17 @@ fn smooth_rib(
             return Ok(None);
         };
         let pc = Curve2::Nurbs(Arc::new(pc));
-        if !(lift_upper(s, &pc, &curve, over, res, budget, stop)? <= tol) {
-            return Ok(None);
+        match pcurve_edge_gap(s, &pc, &curve, &over, Aim::near(tol), budget, stop) {
+            Ok(b) if b.exceeds(tol) == Some(false) => {}
+            Err(GapError::Undecided {
+                why: Short::Exhausted(e),
+                ..
+            }) => return Err(CornerError::Exhausted(e)),
+            Err(GapError::Undecided {
+                why: Short::Stopped,
+                ..
+            }) => return Err(CornerError::Stopped),
+            _ => return Ok(None),
         }
         on.push(pc);
     }

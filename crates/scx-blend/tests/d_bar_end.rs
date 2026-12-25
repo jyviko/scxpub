@@ -34,7 +34,7 @@ use scx_num::budget::{Budget, Stop};
 use scx_num::cert::Proofs;
 use scx_num::fmath;
 use scx_num::frame::{Frame, Sense};
-use scx_num::units::Length;
+use scx_num::units::{Length, Resolution};
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::Point3;
 use scx_planar::{Corner, Region, Segment};
@@ -239,7 +239,14 @@ fn holds(bar: Bar, sizes: &[f64]) {
             let want = truth(bar, r, weight);
             for proofs in [Proofs::Prove, Proofs::Sample] {
                 let off = rounded(bar, r, section, proofs) - want;
-                if !(off.abs() <= 1e-6) {
+                // each round's face may stand off its round by the approximation tolerance: the
+                // rounds are no wider than their arc of a quarter turn and the lean, and
+                // no longer than their edges
+                let half = 0.5 * bar.deg.to_radians();
+                let long = 2.0 * R * (half + fmath::sin(half));
+                let within = Resolution::DEFAULT.approx().mm();
+                let most = within * long * r * (FRAC_PI_2 + bar.beta.abs());
+                if !(off.abs() <= most) {
                     wrong.push((r, section, proofs, off));
                 }
             }
