@@ -651,8 +651,12 @@ pub(crate) fn ahead(
                         Some(near) => in_band(l, near, zone, &mut budget, cx)?,
                         None => false,
                     };
+                    // (on a net it is the wall's foot route's, which puts the faces on their
+                    // planes: row PF7037)
+                    let stored = matches!(face.surface(), Surface::Plane(_));
                     let astride = !whole
                         && !touches
+                        && stored
                         && match &astride_band {
                             Some(wide) => in_band(l, wide, zone, &mut budget, cx)?,
                             None => false,

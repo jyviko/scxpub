@@ -160760,6 +160760,7 @@ A cut whose mouth lies in the band of a convex and of a concave round goes by th
 Two sizes refused before are built: a tab's chamfer 4 with a hole r 1.5 through its middle, and a hole's rim rolled past the plate with a second hole in the roll's region, each against its integral.
 
 **On nets (PF8157).** The supports of the picked edge are read once as the plane or cylinder their net is proved to be (`flat::read_as`, a thousandth of the zone), where a face of the edge has a loop and geometry promotion is on.
+A feature across the contact line on a net is not read here: a wall there is PF7037's, which builds it on the planes; kept from here, a bowed wall's chamfer left a pair of faces the check does not settle.
 Rims are not read so: the edge itself must be a circle, and a net's is a spline.
 
 **Rounds wider than a small chamfer at their corner (PF8644).** A 20 mm box, one upright edge chamfered 0.2, the five edges at its top corner rounded 0.21 to 0.34: refused `Unrolled`. The front
