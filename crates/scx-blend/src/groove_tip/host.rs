@@ -328,8 +328,8 @@ impl Slit<'_> {
                 });
                 continue;
             }
-            let Some((cut, owed)) = wall_on_net(body, *w, &surface, &away, (t0, axis), reach, cx)
-            else {
+            let on_net = wall_on_net(body, *w, &surface, &away, (t0, axis), reach, budget, cx);
+            let Some((cut, owed)) = on_net.map_err(|e| refused(e, tip, cx))? else {
                 return Ok(None);
             };
             cuts.push(cut);
@@ -437,7 +437,8 @@ impl Slit<'_> {
         let mut alone = Vec::with_capacity(2);
         for (axis, (w, _)) in [a0, a1].into_iter().zip(self.walls) {
             let away = half_space(t0, -axis, reach, budget, cx).map_err(|e| refused(e, tip, cx))?;
-            let Some((cut, _)) = WallCut::new(body, *w, away, (t0, axis), reach, cx) else {
+            let cut = WallCut::new(body, *w, away, (t0, axis), reach, budget, cx);
+            let Some((cut, _)) = cut.map_err(|e| refused(e, tip, cx))? else {
                 return Ok(None);
             };
             alone.push(cut);
@@ -844,7 +845,7 @@ impl Wall {
             slab.x[0].abs().max(slab.x[1].abs()),
             slab.lo.abs().max(slab.hi.abs()),
         );
-        let (cut, owed) = WallCut::new(body, self.face, tool, self.plane(), far, cx)
+        let (cut, owed) = WallCut::new(body, self.face, tool, self.plane(), far, budget, cx)?
             .ok_or(GrooveTipError::WallNet)?;
         let WallCut { part, away, net } = cut;
         let mut done = booled(&part, &away, BooleanOp::Subtract, budget, cx)?;
@@ -1045,28 +1046,25 @@ type CarriedNet = Option<(Surface, Vec<Owed>)>;
 impl WallCut {
     /// Wall `w` of `body` cut by `away`, whose one face on the plane through `at` square to `axis`
     /// is no farther than `reach` from `at`: on the wall's net, where it is on one
-    /// ([`wall_on_net`], whose `None` this is), with what that owes.
+    /// ([`wall_on_net`], whose `None` and errors these are), with what that owes.
     fn new(
         body: &Brep,
         w: FaceId,
         away: Brep,
         plane: (Point3, Vec3),
         reach: f64,
+        budget: &mut Budget,
         cx: &Cx<'_>,
-    ) -> Option<(Self, Vec<Owed>)> {
-        let surface = body.face(w)?.surface();
+    ) -> Result<Option<(Self, Vec<Owed>)>, GrooveTipError> {
+        let Some(surface) = body.face(w).map(scx_brep::Face::surface) else {
+            return Ok(None);
+        };
         if matches!(surface, Surface::Nurbs(_)) {
-            return wall_on_net(body, w, surface, &away, plane, reach, cx);
+            return wall_on_net(body, w, surface, &away, plane, reach, budget, cx);
         }
         let part = body.clone();
-        Some((
-            Self {
-                part,
-                away,
-                net: None,
-            },
-            Vec::new(),
-        ))
+        let net = None;
+        Ok(Some((Self { part, away, net }, Vec::new())))
     }
 }
 
@@ -1075,7 +1073,11 @@ impl WallCut {
 /// ruled: a flat net's straight sides go on straight) as far as the tool goes. The tool's face
 /// keeps its edges, and is turned round where the net's normal is the other way. With what the
 /// net owes. `None` where the net is not carried on over the tool's whole face, or an edge of
-/// the tool is not proved on it.
+/// the tool does not lie on it to within what the edge records.
+///
+/// # Errors
+///
+/// [`GrooveTipError::Boolean`] where the budget or a stop ends the writing.
 fn wall_on_net(
     body: &Brep,
     w: FaceId,
@@ -1083,29 +1085,40 @@ fn wall_on_net(
     away: &Brep,
     (at, axis): (Point3, Vec3),
     reach: f64,
+    budget: &mut Budget,
     cx: &Cx<'_>,
-) -> Option<(WallCut, Vec<Owed>)> {
+) -> Result<Option<(WallCut, Vec<Owed>)>, GrooveTipError> {
     let zone = body.resolution().zone().mm();
     let mut caps = on_plane(away, at, axis, zone);
     let (Some(cap), None) = (caps.next(), caps.next()) else {
-        return None;
+        return Ok(None);
     };
-    let cap = away.face(cap)?;
+    let Some(cap) = away.face(cap) else {
+        return Ok(None);
+    };
     let Surface::Plane(flat) = cap.surface() else {
-        return None;
+        return Ok(None);
     };
     // no corner of the tool's face is farther from `at`, a point of the wall, than its side
     let side = 2.0 * reach * (1.0 + super::MARGIN);
-    let ExtendedSides {
+    let Ok(ExtendedSides {
         surface: net,
         to,
         owed,
         ..
-    } = extend_sides(surface, ContinueAs::Ruled, side).ok()?;
+    }) = extend_sides(surface, ContinueAs::Ruled, side)
+    else {
+        return Ok(None);
+    };
     let mut draft = body.edit();
-    draft.edit_face(w, |r| r.surface = net.clone())?;
-    let (part, _) = draft.finish(cx.doc).ok()?;
-    let normal = net.normal(to.mid(), [Approach::Above; 2])?;
+    let laid = draft.edit_face(w, |r| r.surface = net.clone());
+    let (Some(()), Ok((part, _)), Some(normal)) = (
+        laid.map(|_| ()),
+        draft.finish(cx.doc),
+        net.normal(to.mid(), [Approach::Above; 2]),
+    ) else {
+        return Ok(None);
+    };
     let turned = Vec3::from(normal).dot(Vec3::from(flat.frame().z())) < 0.0;
     let loops: Vec<Vec<_>> = cap
         .loops()
@@ -1122,7 +1135,14 @@ fn wall_on_net(
         })
         .collect();
     let mut draft = away.edit();
-    let loops = draft.exact_loops(&net, &loops, cx.doc).ok()?;
+    // a line that leans over the net has no exact form on it, its poles being rounded: it is fitted,
+    // within what its edge records already (row `PF7393`)
+    let (doc, proofs, stop) = (cx.doc, cx.settings.proofs, cx.stop);
+    let loops = match draft.fitted_loops(&net, &loops, &[], doc, proofs, budget, stop) {
+        Ok((loops, fitted)) if fitted.iter().all(|u| u.raise.is_none()) => loops,
+        Ok(_) => return Ok(None),
+        Err(e) => return super::host_seam::cut_short(&e, budget, cx).map_or(Ok(None), Err),
+    };
     let on_it = |uv: Point2| to.contains_point(uv, 0.0);
     let inside = loops.iter().flat_map(|lp| &lp.uses).all(|u| match &u.geom {
         UseGeom::Pcurve { curve, interval } => {
@@ -1131,22 +1151,24 @@ fn wall_on_net(
         UseGeom::Point(uv) => on_it(*uv),
     });
     if !inside {
-        return None;
+        return Ok(None);
     }
-    draft.edit_face(cap.id(), |r| {
+    let laid = draft.edit_face(cap.id(), |r| {
         r.surface = net.clone();
         if turned {
             r.sides.reverse();
         }
         r.loops = loops;
-    })?;
-    let (away, _) = draft.finish(cx.doc).ok()?;
+    });
+    let (Some(_), Ok((away, _))) = (laid, draft.finish(cx.doc)) else {
+        return Ok(None);
+    };
     let cut = WallCut {
         part,
         away,
         net: Some(net),
     };
-    Some((cut, owed))
+    Ok(Some((cut, owed)))
 }
 
 /// The direction square to `host`, a torus, a cylinder or a net, at its point nearest `p`, either
@@ -1521,7 +1543,8 @@ mod tests {
         with_cx(|cx| {
             let away = half_space(at, -axis, 120.0, &mut budget, cx).unwrap();
             // the wall is a plane: no face of the ring is asked for its net
-            let cut = WallCut::new(ring, face, away, (at, axis), 120.0, cx)
+            let cut = WallCut::new(ring, face, away, (at, axis), 120.0, &mut budget, cx)
+                .unwrap()
                 .unwrap()
                 .0;
             Wall::read(
