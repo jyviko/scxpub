@@ -161599,8 +161599,10 @@ as written, or at the net's own knots, for one span's. One test each, run on the
 - **Which pairs are not.** Parts that are not equal and about one centre, two that share an apex, and faces with a seam through the touch stay the general method's; a seam at most 2.5e-6 mm beside it is refused by name (`one_place`).
 - **A branch does not turn back** (`Writer::branch`). A vertex of the trace within a few resolutions of a node is left out before the spans are laid. It was skipped as a middle but still
   counted, so the branch ran back to vertices it had passed: 2 degrees, both seams 1e-4 mm beside the touch, built with three findings.
-- **Swept**, Sample, 60 s a case, 546 pairs: 145 that main refused build clean, 13 that ran out build clean, 57 are refused still, none that main builds clean is lost. Of 20 stars 17 build
-  clean, 15 on main.
+- **One form for the edges and the section.** The pair, its nets' distances and so whether the form is moved onto its nodes are decided in one place (`faceface::traced_spindles`), in the pair's one order and before any
+  frame (`Difference::traced`). A result that took an edge's answer from it owes `BandNode` on the faces, an answer of no crossing included (`Sampling::owe_on`).
+- **Swept** before that change, Sample, 60 s a case, 546 pairs: 148 that main refused build clean, 12 that it built with findings are clean, 13 that ran out build clean, 57 are refused still, 4 that ran out are
+  refused, 2 that were refused run out. None that main builds clean is lost. Of 20 stars 17 build clean, 15 on main.
 - Not cured: seams nearer the touch than 2.5e-6 mm, which solidcore joins; `star=0,45,90,135` with its seams at 1 degree and five spindles 36 degrees apart are refused.
 - Tests: scx-make `near_spindles.rs`, `turned_spindles.rs`; scx-ssi `general/tests/difference.rs`, `spindle_edge.rs`, `zeros/tests.rs`, `field/tests.rs`; lab `star_made_45` and its twin match.
-- Sampled: spans under `MarchCert`, nodes under `BandNode`. Retries: none.
+- Sampled: spans under `MarchCert`, nodes and the edges read on the form under `BandNode`. Retries: none.

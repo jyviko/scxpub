@@ -319,3 +319,85 @@ fn spindles_of_two_widths_that_touch_join() {
         "{v:?}"
     );
 }
+
+/// `a` and `b` under `op`, sampled, and Full clean where `checked`.
+fn sampled(a: &Brep, b: &Brep, op: BooleanOp, checked: bool) -> Brep {
+    let doc = Document::default();
+    let settings = Settings::new().with_proofs(Proofs::Sample);
+    let (mut scratch, stop) = (Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let got = boolean(a, b, op, &mut cx)
+        .unwrap_or_else(|e| panic!("{op:?}: {e:?}"))
+        .body;
+    if checked {
+        let full = scx_check::check(&got, &mut cx, scx_check::Scope::Full).unwrap();
+        assert!(
+            full.list.is_empty() && full.undecided.is_empty(),
+            "{op:?}: {full:?}"
+        );
+    }
+    got
+}
+
+/// The part of `b` in the box between `lo` and `hi`.
+fn within(b: &Brep, lo: [f64; 3], hi: [f64; 3]) -> Brep {
+    let doc = Document::default();
+    let ([x, y, z], [p, q, r]) = (lo, hi);
+    let frame = Frame::new(Point3::new(x, y, z), Vec3::Z, Vec3::X).unwrap();
+    let size = [p - x, q - y, r - z].map(scx_num::units::Length::from_mm);
+    let block = scx_make::block(&frame, size, &mut PlainCx::new().cx(&doc))
+        .unwrap()
+        .body;
+    sampled(b, &block, BooleanOp::Intersect, false)
+}
+
+/// Whether `b` owes that a crossing read on the form of two spindles is the surfaces' own.
+fn owes_the_form(b: &Brep) -> bool {
+    let owed = scx_num::cert::Owed::BandNode;
+    let kind = scx_brep::op::WarningKind::Sampled { owed };
+    let marks = scx_brep::op::sampled_warnings(b);
+    marks.iter().any(|w| w.kind == kind) || b.noted().iter().any(|n| n.owes() == Some(owed))
+}
+
+/// Two spindles 45 degrees apart cut back so that neither point where they touch is left, and no
+/// node is written: the seam of the first is read on the form of the two all the same, and the
+/// result says so. Once it crosses the part of the second that is left, once only what was cut away,
+/// and once, cut back itself, it crosses no part of the second at all.
+#[test]
+fn an_edge_read_on_the_form_is_owed_away_from_the_nodes() {
+    let doc = Document::default();
+    let [a, b] = touching(45.0, [AWAY, AWAY], 0.0, doc);
+    // Both walls are read through nets that stand off their definitions.
+    for f in a.faces().chain(b.faces()) {
+        let over = f.uv_box().unwrap();
+        let (_, gap) = scx_surface::read_as(
+            f.surface(),
+            &over,
+            1e-6,
+            Proofs::Sample,
+            &mut Budget::unlimited(),
+            &Stop::new(),
+        )
+        .unwrap();
+        assert!(gap > 0.0);
+    }
+    let slab = |x: f64| within(&b, [x, -2.0, -20.0], [20.0, 2.0, 20.0]);
+    let top = within(&a, [-20.0, -20.0, 3.0], [20.0, 20.0, 20.0]);
+    for (what, a, b) in [
+        ("crossed", &a, &slab(-20.0)),
+        ("past the cut", &a, &slab(-1.0)),
+        ("not crossed", &top, &slab(-20.0)),
+    ] {
+        assert!(!owes_the_form(a) && !owes_the_form(b), "{what}");
+        let whole = volume(a) + volume(b);
+        for (a, b, checked) in [(a, b, true), (b, a, false)] {
+            let (union, common) = (
+                sampled(a, b, BooleanOp::Union, checked),
+                sampled(a, b, BooleanOp::Intersect, checked),
+            );
+            assert!(owes_the_form(&union) && owes_the_form(&common), "{what}");
+            let sum = volume(&union) + volume(&common);
+            assert!((sum - whole).abs() <= 1e-6, "{what}: {sum} {whole}");
+        }
+    }
+}

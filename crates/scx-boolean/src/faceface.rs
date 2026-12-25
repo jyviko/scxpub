@@ -78,8 +78,8 @@ use scx_ssi::general::{
     Taken, Traced, refit_keeping,
 };
 use scx_surface::{
-    Aim, Closed, GapError, Short, Surface, SurfaceKind, curve_point_past, curve_surface_end_gaps,
-    curve_surface_gap, one_period, read_as,
+    Aim, Closed, GapError, Short, Surface, SurfaceError, SurfaceKind, curve_point_past,
+    curve_surface_end_gaps, curve_surface_gap, one_period, read_as,
 };
 
 use crate::ball_ring::seam_dip;
@@ -7571,7 +7571,7 @@ pub(crate) fn spindle_torus(s: &Surface, over: &Extent2d) -> Option<scx_surface:
 /// The spindle tori the two faces are recorded on, read through nets standing off them by
 /// `gaps`, where the pair is read by the difference of its tori's forms ([`Route::Spindles`],
 /// rows PF7135, PF7136): the one place that is decided, for the faces' section and for a seam of
-/// one against the other ([`crate::contact`]). It reads the surfaces' definitions and which part of
+/// one against the other ([`read_spindles`]). It reads the surfaces' definitions and which part of
 /// its torus each face is on, so two faces cut from the same two supports are the same pair.
 ///
 /// `None` unless both are on spindle tori; and `None`, the general method's pair, where the two
@@ -7599,7 +7599,7 @@ pub(crate) fn spindle_torus(s: &Surface, over: &Extent2d) -> Option<scx_surface:
 ///   a vertex the crossing's branches end on the face itself;
 /// - its widest circle, where its net is cut, does so but not through it to rounding: two parts
 ///   whose centres stand a hair apart along an axis.
-pub(crate) fn spindle_pair(
+fn spindle_pair(
     faces: [Face<'_>; 2],
     boxes: [&Extent2d; 2],
     gaps: [f64; 2],
@@ -7662,6 +7662,61 @@ pub(crate) fn spindle_pair(
         }
     }
     general::SpindlePair::new(tori, gaps)
+}
+
+/// The spindle pair the two faces, read as `reads` over their boxes, are traced as
+/// ([`Route::Spindles`]): the one decision for the faces' section and for an edge of one against the
+/// other ([`read_spindles`]), so that both read one form. `None` for any other pair, in any mode but
+/// [`Proofs::Sample`], and where a net's distance is no bound.
+fn traced_spindles(
+    faces: [Face<'_>; 2],
+    boxes: [&Extent2d; 2],
+    reads: [&(Cow<'_, Surface>, f64); 2],
+    proofs: Proofs,
+    res: Resolution,
+) -> Option<general::SpindlePair> {
+    if !matches!(proofs, Proofs::Sample) {
+        return None;
+    }
+    let ([fa, fb], [ra, rb]) = (faces, reads);
+    let [ga, gb] = [
+        gap_of(fa.surface(), ra, proofs),
+        gap_of(fb.surface(), rb, proofs),
+    ];
+    (ga.certified && gb.certified)
+        .then(|| spindle_pair(faces, boxes, [ga.gap, gb.gap], res))
+        .flatten()
+}
+
+/// [`traced_spindles`] for an edge of one of the faces, `faces` in the operands' order: each net read
+/// over the window its face is traced over ([`spindle_windows`]), as the faces' section reads it.
+/// `None` too where a net does not stand for its face there.
+///
+/// # Errors
+///
+/// As [`read_as`].
+// perf: two reads of nets already made, for an edge between two faces on spindle tori under Sample.
+pub(crate) fn read_spindles(
+    faces: [Face<'_>; 2],
+    boxes: [&Extent2d; 2],
+    proofs: Proofs,
+    res: Resolution,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<general::SpindlePair>, SurfaceError> {
+    if !matches!(proofs, Proofs::Sample) {
+        return Ok(None);
+    }
+    let ([fa, fb], [ua, ub]) = (faces, boxes);
+    let [wa, wb] = spindle_windows(faces, [*ua, *ub], proofs, res);
+    let zone = res.zone().mm();
+    let ra = read_as(fa.surface(), &wa, zone, proofs, budget, stop)?;
+    let rb = read_as(fb.surface(), &wb, zone, proofs, budget, stop)?;
+    let own = |r: &(Cow<'_, Surface>, f64)| matches!(*r.0, Surface::Procedural(_));
+    if own(&ra) || own(&rb) {
+        return Ok(None);
+    }
+    Ok(traced_spindles(faces, boxes, [&ra, &rb], proofs, res))
 }
 
 /// How far past a touch on its end a face's window is opened, over the window's height: a choice of
@@ -8337,21 +8392,13 @@ fn pairs<'o>(
         // general method's, by how far the seams stand off the touch: 13.9 and 13.6 at 10 degrees,
         // 17.0 and 14.2 at 30, 21.3 and 13.1 at 45, and 21.8 at 60, which that method refuses. Two
         // spindles 45 degrees apart cost 2.8 and 2.7, two 2 degrees apart 2.6 and 21.4.
-        let spindles = matches!(proofs, Proofs::Sample)
-            .then(|| {
-                let [ga, gb] = [gap_of(sa, &ta, proofs), gap_of(sb, &tb, proofs)];
-                (ga.certified && gb.certified)
-                    .then(|| {
-                        spindle_pair(
-                            [face_a, face_b],
-                            [&ua, &ub],
-                            [ga.gap, gb.gap],
-                            ops.a.resolution(),
-                        )
-                    })
-                    .flatten()
-            })
-            .flatten();
+        let spindles = traced_spindles(
+            [face_a, face_b],
+            [&ua, &ub],
+            [&ta, &tb],
+            proofs,
+            ops.a.resolution(),
+        );
         let found_here = if let Closed::Solved(answer) = closed {
             match Found::closed(answer) {
                 Some(f) => f,
@@ -12795,7 +12842,7 @@ pub(crate) fn net_line_crossings(
     reach: f64,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Option<LineDip>, scx_surface::SurfaceError> {
+) -> Result<Option<LineDip>, SurfaceError> {
     let Surface::Nurbs(net) = s else {
         return Ok(None);
     };
@@ -12905,7 +12952,7 @@ fn crossing_on_net(
     reach: f64,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Option<bool>, scx_surface::SurfaceError> {
+) -> Result<Option<bool>, SurfaceError> {
     let Surface::Nurbs(net) = s else {
         return Ok(None);
     };
@@ -12930,7 +12977,7 @@ fn net_within(
     reach: f64,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Option<bool>, scx_surface::SurfaceError> {
+) -> Result<Option<bool>, SurfaceError> {
     let Surface::Nurbs(net) = s else {
         return Ok(None);
     };

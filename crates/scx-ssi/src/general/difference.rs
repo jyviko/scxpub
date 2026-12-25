@@ -63,6 +63,9 @@ pub struct SpindlePair {
     tori: [SpindleTorus; 2],
     /// How far each net may lie from the surface it stands for.
     gap: [f64; 2],
+    /// [`Self::gap`] before the nets were moved to a frame of their own: what decides whether the
+    /// form has its nodes ([`Difference::with_nodes`]), the same in every frame.
+    recorded: [f64; 2],
     /// The nets' frame, in the tori's: the nets are moved by minus this. The tori stay where
     /// they were recorded, so the difference of their centres is never rounded.
     frame: Vec3,
@@ -119,6 +122,7 @@ impl SpindlePair {
         (tori.iter().all(sound) && gap.iter().all(|g| *g >= 0.0 && g.is_finite())).then_some(Self {
             tori,
             gap,
+            recorded: gap,
             frame: Vec3::ZERO,
         })
     }
@@ -126,10 +130,11 @@ impl SpindlePair {
     /// The pair the other way round.
     #[must_use]
     pub const fn turned(&self) -> Self {
-        let ([a, b], [x, y]) = (self.tori, self.gap);
+        let ([a, b], [x, y], [p, q]) = (self.tori, self.gap, self.recorded);
         Self {
             tori: [b, a],
             gap: [y, x],
+            recorded: [q, p],
             frame: self.frame,
         }
     }
@@ -355,7 +360,12 @@ impl SpindlePair {
 
     /// How far each side's traced net may lie from its recorded torus.
     fn off(&self) -> [f64; 2] {
-        let ([a, b], [x, y]) = (&self.tori, self.gap);
+        self.off_by(self.gap)
+    }
+
+    /// [`Self::off`] for nets within `gap` of their surfaces.
+    fn off_by(&self, [x, y]: [f64; 2]) -> [f64; 2] {
+        let [a, b] = &self.tori;
         [up(a.within + x), up(b.within + y)]
     }
 
@@ -709,6 +719,22 @@ impl Difference {
         Some(d.on_its_nodes(pair).unwrap_or(d))
     }
 
+    /// The one form `pair` is traced on, [`Self::with_nodes`] of its one order
+    /// ([`SpindlePair::in_order`]), read from the pair's first torus as the net side whichever of
+    /// the two that order puts first; and the place its coordinates are read from, the centre of
+    /// the torus it does. Its coefficients are the same for both orders of a pair: only the sides
+    /// are changed about, whose margins do not ask for `D`'s sign.
+    pub(super) fn traced(pair: &SpindlePair) -> Option<(Self, Point3)> {
+        let ordered = pair.in_order();
+        let one = if ordered { *pair } else { pair.turned() };
+        let mut d = Self::with_nodes(&one)?;
+        if !ordered {
+            std::mem::swap(&mut d.net, &mut d.field);
+        }
+        let [first, _] = one.tori();
+        Some((d, first.origin))
+    }
+
     /// [`Self::with_nodes`]'s moved form; `None` where it is left as it is.
     fn on_its_nodes(&self, pair: &SpindlePair) -> Option<Self> {
         let [ta, tb] = pair.tori();
@@ -718,6 +744,19 @@ impl Difference {
         let ring = match ta.part {
             TorusPart::Lemon => ta.minor - ta.major,
             TorusPart::Apple => ta.minor + ta.major,
+        };
+        // The nets' distances as recorded, in whatever frame the pair is traced.
+        let [net, field] = pair.off_by(pair.recorded);
+        let recorded = Self {
+            net: Placed {
+                off: net,
+                ..self.net.clone()
+            },
+            field: Placed {
+                off: field,
+                ..self.field.clone()
+            },
+            ..self.clone()
         };
         // `D` at its saddle by the point at `side` of the widest circle.
         let saddle = |side: f64| -> Option<f64> {
@@ -736,7 +775,7 @@ impl Difference {
             let det = h00 * h11 - h01 * h01;
             // The step to the saddle, and `D`'s change along it.
             let g = g - 0.5 * (h11 * t0 * t0 - 2.0 * h01 * t0 * t1 + h00 * t1 * t1) / det;
-            let told = self.margins(y.map(Ivl::from), 0.0, 0.0).0;
+            let told = recorded.margins(y.map(Ivl::from), 0.0, 0.0).0;
             (det < 0.0 && g.abs() <= told).then_some(g)
         };
         let (g0, g1) = (saddle(1.0)?, saddle(-1.0)?);

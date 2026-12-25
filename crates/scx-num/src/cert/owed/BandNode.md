@@ -27,3 +27,9 @@ puts both nodes on it (`Difference::with_nodes`), and its margins count the move
 saddle is there and is the only one by it, and an enclosure of the neck's width, so that the
 branches of the exact surfaces come within the coincidence of the node; and that the parts'
 definitions, not only the values at the two saddles, allow the move.
+
+And where an edge along one spindle's meridian is read against the other face on that same form
+(`SpindlePair::meridian_crossings` under `Proofs::Sample`, taken in `scx_boolean`'s `contact.rs`),
+the answer that the edge does not cross the face included, whether or not a node or a branch of the
+two is in either face. Owed: that the surfaces cross along the edge where the form does and nowhere
+else.

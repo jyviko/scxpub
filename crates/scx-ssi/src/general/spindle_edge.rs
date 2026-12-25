@@ -9,7 +9,9 @@
 //! ends of that section.
 //!
 //! Sampled, `D` is the form the section is traced on, with the nodes the definitions allow
-//! ([`Difference::with_nodes`]): what is proved there is proved of that form. Under
+//! ([`Difference::traced`]), one form for both orders of the pair: what is proved there is proved of
+//! that form, and a caller that takes the answer, an empty one too, owes that the surfaces cross
+//! where it does ([`Owed::BandNode`](scx_num::cert::Owed::BandNode), row PF7135). Under
 //! [`Proofs::Prove`] it is the recorded tori's own ([`Difference::of`]), its sign counts how far
 //! either surface may lie from its torus, and what is proved is proved of the two surfaces (row
 //! PF8449).
@@ -341,7 +343,9 @@ impl SpindlePair {
     /// runs along it, an end of it lies within `reach` of it, `curve` is no meridian of the first, or
     /// its parameters are too coarse to name the places.
     ///
-    /// Under [`Proofs::Sample`] they are the crossings of the form the section is traced on. In
+    /// Under [`Proofs::Sample`] they are the crossings of the form the section is traced on, and
+    /// nothing is proved of the surfaces: whoever takes the answer owes that, `Some` of none as well
+    /// ([`Owed::BandNode`](scx_num::cert::Owed::BandNode)). In
     /// every other mode they are the surfaces' own: between two of them the arc is proved off the
     /// second surface, wherever within their recorded distances from the tori the two lie, and at
     /// each it changes sides, once on the tori themselves. That the surfaces, so near their tori,
@@ -370,12 +374,12 @@ impl SpindlePair {
         {
             return None;
         }
-        let d = if sampled {
-            Difference::with_nodes(self)?
+        let (d, o) = if sampled {
+            Difference::traced(self)?
         } else {
-            Difference::of(self)?
+            (Difference::of(self)?, own.origin)
         };
-        let o = [own.origin.x, own.origin.y, own.origin.z];
+        let o = [o.x, o.y, o.z];
         let read = |g: fn(&Vec3) -> f64| -> Option<Bounded> {
             Some(Bounded {
                 f: Bernstein2::new(2, 0, arc.z.iter().map(g).collect()).ok()?,

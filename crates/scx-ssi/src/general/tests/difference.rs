@@ -392,6 +392,44 @@ fn a_pair_is_traced_with_the_nodes_its_definitions_allow() {
     assert_eq!(Difference::with_nodes(&apart), Difference::of(&apart));
 }
 
+/// The saved pair again, its nodes allowed by the nets' distances alone. An edge of either spindle is
+/// read on the very form the section is traced on: of either order, and in a frame of the nets' own,
+/// whose rounding is no part of what was recorded.
+#[test]
+fn both_orders_and_every_frame_read_one_form() {
+    let [a, b] = *saved().tori();
+    let bare = SpindlePair::new([a, b], [0.0; 2]).unwrap();
+    assert_eq!(Difference::with_nodes(&bare), Difference::of(&bare));
+    let pair = SpindlePair::new([a, b], [2e-13, 3e-13]).unwrap();
+    let (one, from) = Difference::traced(&pair).unwrap();
+    assert!(one.moved > 0.0);
+    let (other, at) = Difference::traced(&pair.turned()).unwrap();
+    assert_eq!(from, at);
+    let sides = Difference {
+        net: one.field.clone(),
+        field: one.net.clone(),
+        ..one.clone()
+    };
+    assert_eq!(other, sides);
+    // The form the section is traced on is the one in the pair's order.
+    let ordered = if pair.in_order() { pair } else { pair.turned() };
+    let (section, edges) = if pair.in_order() {
+        (&one, &other)
+    } else {
+        (&other, &one)
+    };
+    assert_eq!(Difference::with_nodes(&ordered).as_ref(), Some(section));
+    assert_eq!(section.moved, edges.moved);
+    // Told by its recorded distances where the frame's rounding would allow more, too.
+    for (pair, moves) in [(pair, true), (bare, false)] {
+        let framed = pair.framed(Vec3::new(1.0, 2.0, 3.0), [1e-9; 2]);
+        let (f, _) = Difference::traced(&framed).unwrap();
+        assert_eq!(f.moved > 0.0, moves);
+        let (home, _) = Difference::traced(&pair).unwrap();
+        assert_eq!((&f.m, &f.c), (&home.m, &home.c));
+    }
+}
+
 /// Where two parts touch, and how near a seam or a parallel runs to it: two parts about one centre
 /// have their nodes on the widest circles, square to both axes. A meridian through one is at it to
 /// its rounding, one turned a little is off by that turn round the ring, and one on the far side of
