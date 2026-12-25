@@ -868,15 +868,25 @@ struct PinUnits {
 
 /// The exchange with a size for every unit whose size no record states: the one the pin takes it
 /// for, 1 mm for a length and 1 rad for a plane angle. That is an `SI_UNIT` whose base is neither
-/// METRE nor RADIAN, or neither an `SI_UNIT` nor a conversion (scx#292). scx refuses such a unit, and
-/// a conversion of one; from this exchange it reads what the pin does in all that is in the unit.
-/// An uncertainty in a unit that still does not read names none here: the pin reads it in the
-/// context's length unit, and scx leaves it out.
-fn guessed(ex: &x::Exchange) -> x::Exchange {
+/// METRE nor RADIAN, or neither an `SI_UNIT` nor a conversion (scx#292). A prefix STEP does not define
+/// the pin takes for none. scx gives such a unit, and a conversion of one, no size (geometry alone it
+/// reads as the pin does where the prefix is at fault); from this exchange it reads what the pin does in all that is in the unit. An uncertainty in a unit that still does not
+/// read names none here: the pin reads it in the context's length unit, and scx leaves it out.
+fn guessed(own: &x::Exchange) -> x::Exchange {
+    let units = replaced(own, |_, e| guessed_unit(e));
+    let sized = replaced(&units, |_, e| guessed_uncertainty(&units, e));
+    replaced(&sized, |id, e| last_of_guessed(own, &sized, id, e))
+}
+
+/// `ex` with each instance `new` gives another for.
+fn replaced(
+    ex: &x::Exchange,
+    new: impl Fn(u64, &x::Instance) -> Option<x::Instance>,
+) -> x::Exchange {
     let mut ex = ex.clone();
     for s in &mut ex.sections {
         let instances = (s.instances().iter())
-            .map(|(id, e)| (*id, guessed_unit(e).unwrap_or_else(|| e.clone())))
+            .map(|(id, e)| (*id, new(*id, e).unwrap_or_else(|| e.clone())))
             .collect();
         *s = x::DataSection::new(s.params.clone(), instances).0;
     }
@@ -913,31 +923,79 @@ fn guessed_uncertainty(ex: &x::Exchange, e: &x::Instance) -> Option<x::Instance>
     Some(x::Instance::Simple(r))
 }
 
+/// The context `e`, `#id`, where a guess in `sized` makes two different units of a kind of what
+/// `own`, the file, names one of: with the last of them alone, the one the pin keeps, so that what
+/// is read in it is compared. Two different units the file states stay. `None` for anything else.
+fn last_of_guessed(
+    own: &x::Exchange,
+    sized: &x::Exchange,
+    id: u64,
+    e: &x::Instance,
+) -> Option<x::Instance> {
+    use x::units::{Unit, UnitKind, context, unit_factor};
+    let listed = e
+        .record("GLOBAL_UNIT_ASSIGNED_CONTEXT")?
+        .first()?
+        .as_list()?;
+    let (file, read) = (context(own, id), context(sized, id));
+    let made = |file, read| file != Unit::Conflicting && read == Unit::Conflicting;
+    let kind = |p: &x::Param| Some(unit_factor(sized, p.as_ref_id()?)?.0);
+    let mut kept = listed.to_vec();
+    for (of, made) in [
+        (UnitKind::Length, made(file.length, read.length)),
+        (UnitKind::Angle, made(file.angle, read.angle)),
+    ] {
+        if made && let Some(last) = kept.iter().rfind(|p| kind(p) == Some(of)).cloned() {
+            kept.retain(|p| kind(p) != Some(of) || *p == last);
+        }
+    }
+    if kept.len() == listed.len() {
+        return None;
+    }
+    let mut records = e.records().to_vec();
+    for r in &mut records {
+        if r.name == "GLOBAL_UNIT_ASSIGNED_CONTEXT" {
+            r.params = vec![x::Param::List(kept.clone())];
+        }
+    }
+    Some(x::Instance::Complex(records))
+}
+
 /// The unit `e` of no stated size with the pin's; `None` for anything else.
 fn guessed_unit(e: &x::Instance) -> Option<x::Instance> {
     let unit = |r: &x::Record| r.name.ends_with("_UNIT") && !r.name.ends_with("_WITH_UNIT");
-    let stated = match e.record("SI_UNIT") {
-        Some(si) => matches!(
-            si.get(1).and_then(x::Param::as_enum),
-            Some("METRE" | "RADIAN")
-        ),
+    let si = e.record("SI_UNIT");
+    let base = si.and_then(|p| p.get(1)?.as_enum());
+    let known = matches!(base, Some("METRE" | "RADIAN"));
+    let prefix = si.and_then(<[x::Param]>::first);
+    let stated = match prefix {
+        Some(p) => known && (*p == x::Param::Unset || p.as_enum().is_some_and(is_si_prefix)),
         None => e.has("CONVERSION_BASED_UNIT"),
     };
     if stated || !e.records().iter().any(unit) {
         return None;
     }
-    let one = if e.has("PLANE_ANGLE_UNIT") && !e.has("LENGTH_UNIT") {
-        vec![x::Param::Unset, x::Param::Enum("RADIAN".into())]
-    } else {
-        vec![
-            x::Param::Enum("MILLI".into()),
-            x::Param::Enum("METRE".into()),
-        ]
+    let name = |n: &str| x::Param::Enum(n.into());
+    let one = match base {
+        Some(base) if known => vec![x::Param::Unset, name(base)],
+        _ if e.has("PLANE_ANGLE_UNIT") && !e.has("LENGTH_UNIT") => {
+            vec![x::Param::Unset, name("RADIAN")]
+        }
+        _ => vec![name("MILLI"), name("METRE")],
     };
     let mut records = e.records().to_vec();
     records.retain(|r| r.name != "SI_UNIT");
     records.push(x::Record::new("SI_UNIT", one));
     Some(x::Instance::Complex(records))
+}
+
+/// Whether ISO 10303-41's `si_prefix` has `name`.
+fn is_si_prefix(name: &str) -> bool {
+    [
+        "EXA", "PETA", "TERA", "GIGA", "MEGA", "KILO", "HECTO", "DECA", "DECI", "CENTI", "MILLI",
+        "MICRO", "NANO", "PICO", "FEMTO", "ATTO",
+    ]
+    .contains(&name)
 }
 
 /// The unit the pin reads where scx reads `u`: the file's, or the pin's default (millimetres,
@@ -1195,8 +1253,6 @@ fn compare_read(name: &str, text: &str, os: PinRead, c: &mut Corpus) {
         {
             let read = x::units::unit_factor(own, *id);
             let a = read.or_else(|| x::units::unit_factor(ex, *id));
-            // scx refuses the unit; the guess is the pin's defect, and is still compared.
-            c.pin_units.unknown_base += usize::from(read.is_none() && a.is_some());
             let kb: Option<(String, f64)> = p.units.get(id).cloned().flatten();
             let ka = a.map(|(k, f)| (format!("{k:?}"), f));
             let (same, near) = match (&ka, &kb) {
@@ -1206,6 +1262,9 @@ fn compare_read(name: &str, text: &str, os: PinRead, c: &mut Corpus) {
                 (None, None) => (true, true),
                 _ => (false, false),
             };
+            // scx refuses the unit: the pin's defect where the pin reads the guess, else a mismatch.
+            let guess = read.is_none() && a.is_some();
+            c.pin_units.unknown_base += usize::from(guess && (same || near));
             c.units.take(same, near, || {
                 format!("{name}: unit #{id}: scx {ka:?} pin {kb:?}")
             });
@@ -1349,8 +1408,8 @@ fn small_part(length: &str, angle: &str, listed: &str, uncertainty_in: &str) -> 
 }
 
 /// What the pin reads of `text`, written out as its corpus record has no such file. It takes a unit
-/// of no stated size for 1 mm or 1 rad, so all that is read in one it reads as scx reads `stated`,
-/// the same part with that size stated; `context` is `#9`'s length unit, angle unit and
+/// of no stated size for 1 mm or 1 rad and an undefined SI prefix for none, so all that is read in
+/// one it reads as scx reads `stated`, the same part with that size stated; `context` is `#9`'s length unit, angle unit and
 /// uncertainty, given as numbers.
 fn pin_of(text: &str, stated: &str, context: (f64, f64, Option<f64>)) -> PinFile {
     let canon = canon_x(&x::parse(text).unwrap());
@@ -1388,6 +1447,7 @@ fn pin_of(text: &str, stated: &str, context: (f64, f64, Option<f64>)) -> PinFile
 
 const MM: &str = "SI_UNIT(.MILLI.,.METRE.)";
 const RAD: &str = "SI_UNIT($,.RADIAN.)";
+const BOGUS: &str = "SI_UNIT(.BOGUS.,.METRE.)";
 
 /// Every mismatch the comparison finds, by category.
 fn mismatches(c: &Corpus) -> Vec<String> {
@@ -1412,6 +1472,7 @@ fn mismatches(c: &Corpus) -> Vec<String> {
 fn p21_units_of_no_stated_size() {
     let deg = 0.0174532925;
     let (wibble, turn) = ("WIBBLE_UNIT(.MILLI.,.METRE.)", "SI_UNIT($,.TURN.)");
+    let bogus = "SI_UNIT(.BOGUS.,.RADIAN.)";
     let mut bad = Vec::new();
     // The sizes of `#1` and `#4`, the units listed, the uncertainty's unit; the pin's context.
     for (length, angle, listed, unc, context) in [
@@ -1424,6 +1485,11 @@ fn p21_units_of_no_stated_size() {
         (MM, wibble, "#3,#4", "#3", (25.4, 1.0, Some(12.7))),
         (MM, wibble, "#3,#6", "#3", (25.4, deg, Some(12.7))),
         (MM, turn, "#3,#6", "#3", (25.4, deg, Some(12.7))),
+        // A prefix STEP does not define.
+        (BOGUS, RAD, "#1,#6", "#1", (1000.0, deg, Some(500.0))),
+        (BOGUS, RAD, "#3,#6", "#3", (25400.0, deg, Some(12700.0))),
+        (MM, bogus, "#3,#4", "#3", (25.4, 1.0, Some(12.7))),
+        (MM, bogus, "#3,#6", "#3", (25.4, deg, Some(12.7))),
         // Only the uncertainty's.
         (wibble, RAD, "#7,#6", "#3", (1000.0, deg, Some(12.7))),
         // The uncertainty's is not in the file: the pin reads it in the context's.
@@ -1431,11 +1497,22 @@ fn p21_units_of_no_stated_size() {
         // Beside one that reads: the pin keeps the last.
         (wibble, RAD, "#7,#3,#6", "#7", (25.4, deg, Some(500.0))),
         (wibble, RAD, "#3,#7,#6", "#7", (1000.0, deg, Some(500.0))),
+        (turn, RAD, "#7,#1,#6", "#7", (1.0, deg, Some(500.0))),
+        (wibble, RAD, "#1,#3,#6", "#3", (25.4, deg, Some(12.7))),
+        (MM, turn, "#3,#6,#4", "#3", (25.4, 1.0, Some(12.7))),
     ] {
         let text = small_part(length, angle, listed, unc);
         // The unit that the pin reads the geometry in, alone.
-        let last = listed.replace("#7,#3", "#3").replace("#3,#7", "#7");
-        let stated = small_part(MM, RAD, &last, if unc == "#99" { "$" } else { unc });
+        let last = (listed.replace("#7,#3", "#3").replace("#3,#7", "#7"))
+            .replace("#7,#1", "#1")
+            .replace("#1,#3", "#3")
+            .replace("#6,#4", "#4");
+        let size = if length == BOGUS {
+            "SI_UNIT($,.METRE.)"
+        } else {
+            MM
+        };
+        let stated = small_part(size, RAD, &last, if unc == "#99" { "$" } else { unc });
         let name = format!("{length} {angle} {listed} {unc}");
         let pin = || pin_of(&text, &stated, context);
         let mut c = Corpus::default();
@@ -1444,14 +1521,35 @@ fn p21_units_of_no_stated_size() {
         // `#1` and `#3`, or `#4` and `#6`.
         let guesses = if (length, angle) == (MM, RAD) { 0 } else { 2 };
         assert_eq!(c.pin_units.unknown_base, guesses, "{name}");
-        // The guess is compared, not excused.
-        for id in [3, 6] {
+        // The guess is compared, not excused: another value is a mismatch and not counted as the
+        // pin's defect.
+        for (id, guess) in [(3, length != MM), (6, angle != RAD)] {
             let mut other = pin();
             other.units.get_mut(&id).unwrap().as_mut().unwrap().1 *= 2.0;
             let mut c = Corpus::default();
             compare_read(&name, &text, Ok(other), &mut c);
             assert_eq!(c.units.bad.len(), 1, "{name}: twice the size of #{id}");
+            let left = guesses - usize::from(guess);
+            assert_eq!(c.pin_units.unknown_base, left, "{name}: twice #{id}");
         }
+        // Nor is what is read in it: the context's length, angle and uncertainty, the product.
+        let (len, ang, unc) = context;
+        for wrong in [
+            (2.0 * len, ang, unc),
+            (len, 2.0 * ang, unc),
+            (len, ang, unc.map(|u| 2.0 * u)),
+        ] {
+            let mut other = pin();
+            other.contexts = [(9, wrong)].into();
+            let mut c = Corpus::default();
+            compare_read(&name, &text, Ok(other), &mut c);
+            assert_eq!(c.contexts.bad.len(), 1, "{name}: {wrong:?}");
+        }
+        let mut other = pin();
+        other.product = hash_text(&Err(()));
+        let mut c = Corpus::default();
+        compare_read(&name, &text, Ok(other), &mut c);
+        assert_eq!(c.products.bad.len(), 1, "{name}: no product");
     }
     assert!(
         bad.is_empty(),

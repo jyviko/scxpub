@@ -2262,6 +2262,24 @@ With 36 pairs `parse(write(x)) == x` failed for an exchange that held an entity 
 the generated round trips never drew one; with the whole list they did (`SL`). `write` now refuses
 such a record (`Unwritable::ShortName`).
 
+### 23.9 Units with an SI prefix STEP does not define (scx#292, 12-25)
+
+Such a prefix (`.MILLY.`) leaves a unit without a stated size, and a conversion of it too:
+`unit_factor`, `length_mm` and `grams` return `None`, so no density, validation value, PMI figure or
+uncertainty is read in it. They took the prefix for none.
+
+A model is the one exception. It has to be read in some size, files that opened must go on opening,
+and unlike the units of §23.7 this one says what its base is. So `units::context` reads it as if
+it had no prefix, as solidcore does, and lists it in `Context::undefined_prefixes`, from which the
+import raises `ImportWarning::UnknownPrefix`: the unit, the unit it is a conversion of, the prefix as
+written and the size used. The rule is the same for a length, a plane angle and a conversion of either;
+before, only a context's own length unit was named. An uncertainty in the unit the model is read in is
+in the same size, one in another such unit is left out and named.
+
+A unit that states its size goes first: beside one, the unit with the undefined prefix is ignored and
+named (`IgnoredUnit`), as any unit whose size does not read. Millimetres beside such a metre were two
+different units, and the file was refused.
+
 ## 20. SU7 as built (11-27)
 
 `scx_surface::recognize` and `scx_surface::recognize_written`, in `crates/scx-surface/src/recognize.rs`

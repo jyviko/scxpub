@@ -47,19 +47,24 @@
 //! - a size whose feature is a datum feature is one `DIMENSIONAL_SIZE_WITH_DATUM_FEATURE`
 //!   whose `applies_to` is itself (WR1).
 
+use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet};
 
 use scx_brep::{EdgeId, FaceId, VertexId};
 use scx_p21::Exchange;
 use scx_p21::exchange::{InIdOrder, Instance, Param};
+use scx_p21::units::UnitKind;
 
 use crate::import::Built;
 
+mod body_contexts;
 pub mod counts;
 mod datum;
 mod dimension;
 pub mod elements;
 mod losses;
+
+use body_contexts::body_contexts;
 mod part;
 mod standard;
 mod target;
@@ -131,6 +136,14 @@ pub enum Skip {
     /// A datum target whose description is none of the placed shapes (RP 4.1 Table 10) or the
     /// explicit `area` and `curve`.
     TargetKind(String),
+    /// A placed datum target whose own context gives its place in a length unit with an SI prefix
+    /// STEP does not define, where the part's bodies are not read in that context, or it is not
+    /// certain that they are: how far away it is is not known. In the bodies' own context it is placed at the size they are read at,
+    /// which the import's `UnknownPrefix` names.
+    TargetUnit {
+        /// The length unit (entity id).
+        unit: u64,
+    },
     /// A size name not in RP 4.1 Table 4.
     SizeName(String),
     /// A location name not in RP 4.1 Table 1 or Table 2.
@@ -659,6 +672,8 @@ struct Reader<'a> {
     shapes: BTreeMap<u64, u64>,
     /// Datum target to the feature aspect it lies on (`FEATURE_FOR_DATUM_TARGET_RELATIONSHIP`).
     target_features: BTreeMap<u64, u64>,
+    /// [`body_contexts`]' answers, found when one is first asked for.
+    body_contexts: OnceCell<BTreeMap<u64, u64>>,
 }
 
 type Why<T> = Result<T, Skip>;
@@ -684,6 +699,7 @@ impl<'a> Reader<'a> {
             properties: BTreeMap::new(),
             shapes: BTreeMap::new(),
             target_features: BTreeMap::new(),
+            body_contexts: OnceCell::new(),
         };
         let all = ex.in_id_order();
         let mut planes = Vec::new();
@@ -1040,7 +1056,7 @@ impl<'a> Reader<'a> {
             (true, "area") => TargetKind::Area(self.items(id)?),
             (true, "curve") => TargetKind::Curve(self.items(id)?),
             (true, _) => return Err(Skip::TargetKind(word.to_owned())),
-            (false, _) => self.placed(id, word)?,
+            (false, _) => self.placed(id, shape, word)?,
         };
         Ok((
             shape,
@@ -1055,8 +1071,8 @@ impl<'a> Reader<'a> {
 
     /// A placed datum target of description `word`: where it is and how big, from the
     /// representation of its property definition (RP 4.1 §6.6.1, Table 10), and the feature it
-    /// lies on.
-    fn placed(&self, id: u64, word: &str) -> Why<TargetKind<FileItem>> {
+    /// lies on. `part` is the shape of the part it is of.
+    fn placed(&self, id: u64, part: u64, word: &str) -> Why<TargetKind<FileItem>> {
         let rep = self
             .properties
             .get(&id)
@@ -1066,9 +1082,16 @@ impl<'a> Reader<'a> {
             .ok_or(Skip::Broken)?;
         let rep = self.get(*rep)?;
         let context = rep.params().get(2).and_then(Param::as_ref_id);
-        let units = crate::units::resolve(self.ex, context, None)
-            .map_err(|_| Skip::NoValue)?
-            .units;
+        let resolved = crate::units::resolve(self.ex, context, None).map_err(|_| Skip::NoValue)?;
+        if resolved.guessed.length
+            && let Some(own) = context
+            && (self.body_contexts.get_or_init(|| body_contexts(self))).get(&part) != Some(&own)
+        {
+            let read = scx_p21::units::context(self.ex, own).undefined_prefixes;
+            let length = read.iter().find(|u| u.kind == UnitKind::Length);
+            return Err(length.map_or(Skip::NoValue, |u| Skip::TargetUnit { unit: u.unit }));
+        }
+        let units = resolved.units;
         let (mut at, mut movable) = (None, None);
         let (mut length, mut width, mut diameter) = (None, None, None);
         for item in rep
@@ -1493,16 +1516,22 @@ impl<'a> Reader<'a> {
     fn unit_scale(&self, unit: u64, depth: u8) -> Option<f64> {
         let e = self.find(unit)?;
         if let Some(si) = e.record("SI_UNIT") {
-            let prefix = match si.first().and_then(Param::as_enum) {
-                None => 1.0,
-                Some("MILLI") => 1e-3,
-                Some("CENTI") => 1e-2,
-                Some("DECI") => 1e-1,
-                Some("KILO") => 1e3,
-                Some("MICRO") => 1e-6,
-                Some(_) => return None,
+            // A simple instance has the dimensions of every named unit before its prefix, and no
+            // record that says it is a length.
+            let si = if e.is_complex() { si } else { si.get(1..)? };
+            let metre = si.get(1).and_then(Param::as_enum) == Some("METRE");
+            let prefix = match si.first() {
+                None | Some(Param::Unset) => 1.0,
+                Some(p) => match p.as_enum()? {
+                    "MILLI" => 1e-3,
+                    "CENTI" => 1e-2,
+                    "DECI" => 1e-1,
+                    "KILO" => 1e3,
+                    "MICRO" => 1e-6,
+                    _ => return None,
+                },
             };
-            return Some(if e.has("LENGTH_UNIT") {
+            return Some(if metre || e.has("LENGTH_UNIT") {
                 prefix * 1e3
             } else {
                 prefix
@@ -1552,5 +1581,48 @@ impl scx_brep::Located for Item {
 impl scx_brep::Located for On {
     fn loci(&self) -> Vec<scx_brep::Locus> {
         self.item.loci()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Reader;
+
+    /// A prefix STEP does not define, or one that is not even a name, states no size, nor does a
+    /// conversion of such a unit or one that leads back to itself; `$` is no prefix.
+    #[test]
+    fn a_unit_with_an_undefined_prefix_has_no_scale() {
+        let ex = scx_p21::parse(
+            "ISO-10303-21;\nHEADER;FILE_SCHEMA(('AUTOMOTIVE_DESIGN'));ENDSEC;\nDATA;\n\
+             #1=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT($,.METRE.));\
+             #2=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.BOGUS.,.METRE.));\
+             #3=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT('MILLI',.METRE.));\
+             #4=LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(25.4),#2);\
+             #5=(CONVERSION_BASED_UNIT('INCH',#4)LENGTH_UNIT()NAMED_UNIT(*));\
+             #6=LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(2.),#7);\
+             #7=(CONVERSION_BASED_UNIT('LOOP',#6)LENGTH_UNIT()NAMED_UNIT(*));\n\
+             ENDSEC;\nEND-ISO-10303-21;\n",
+        )
+        .expect("a file")
+        .exchange;
+        let scales = [1, 2, 3, 5, 7].map(|id| Reader::new(&ex).unit_scale(id, 0));
+        assert_eq!(scales, [Some(1000.0), None, None, None, None]);
+    }
+
+    /// A simple `SI_UNIT` has its dimensions before the prefix, and has the size of the complex one.
+    #[test]
+    fn a_simple_unit_has_the_scale_of_the_complex_one() {
+        let ex = scx_p21::parse(
+            "ISO-10303-21;\nHEADER;FILE_SCHEMA(('AUTOMOTIVE_DESIGN'));ENDSEC;\nDATA;\n\
+             #1=SI_UNIT(*,.MILLI.,.METRE.);#2=SI_UNIT(*,.CENTI.,.METRE.);\
+             #3=SI_UNIT(*,$,.METRE.);#4=SI_UNIT(*,$,.RADIAN.);\
+             #5=SI_UNIT(*,.BOGUS.,.METRE.);\n\
+             ENDSEC;\nEND-ISO-10303-21;\n",
+        )
+        .expect("a file")
+        .exchange;
+        let scales = [1, 2, 3, 4, 5].map(|id| Reader::new(&ex).unit_scale(id, 0));
+        let mm = |prefix: f64| Some(prefix * 1e3);
+        assert_eq!(scales, [mm(1e-3), mm(1e-2), mm(1.0), Some(1.0), None]);
     }
 }

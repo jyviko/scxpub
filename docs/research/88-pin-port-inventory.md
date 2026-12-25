@@ -165457,3 +165457,15 @@ curvature-continuous sections. The blend built, and under Prove its volume faile
 - Tests: scx-ssi `a_walk_takes_a_seed_that_was_only_set_aside` (and one an arc holds stops it),
   `an_exit_does_not_go_back_to_a_seed_set_aside`, `a_seed_set_aside_and_walked_over_is_still_owed`; scx-make `spindles_join_with_two_seams_a_hair_beside_one_touch`.
 - Sampled: none new. Retries: none.
+## PF8750 as built (12-25): an SI prefix STEP does not define states no size (PR #485, #292)
+
+- `scx_p21::units`: a unit whose `SI_UNIT` has such a prefix, and a conversion of one, has no factor (maxwxyz). A density, a validation value and a PMI area or length in it give no figure; they were read as if there were no prefix. solidcore reads them so.
+- A model in such a unit opens at the size it did, solidcore's: `units::context` reads the unit as unprefixed (ours; the PR refused a conversion and an angle unit). `ImportWarning::UnknownPrefix` names it, now for a plane angle unit and for a conversion too, where a block in inches of 25.4 `.WIBBLE.` metres came in at 25400 mm to the unit without a word.
+- Beside a unit of its kind that states its size it is ignored and named; that was a conflict, and refused, where the sizes differed.
+- An uncertainty in the very unit the model is read in is in the same size as the model; one in another such unit is left out and named, as PF8526 has it, which can change the gap a body is allowed.
+- `units::resolve` says which unit is such a guess (`Resolved::guessed`).
+- A placed datum target is read at the guessed size only in the context its part's bodies are certainly in (`pmi/body_contexts.rs`): every representation the part's definition is given, and those one relationship away, are in it, and so is each listing of their bodies. A mapped item or a representation further away leaves it uncertain; maps are not followed. Otherwise the target is skipped, `pmi::Skip::TargetUnit`: with the body in millimetres a target at 1 `.BOGUS.` metre came in 1000 mm away, silently.
+- The PMI reader's own `unit_scale`: a prefix that is no enumeration was taken for none; it has no size either. A simple `SI_UNIT` has its dimensions first, which were taken for the prefix: a value in simple centimetres came in as millimetres.
+- A cycle of conversions ends with no size: `scx_p21` follows four, the PMI reader five.
+- Not covered: tessellated items look up their unit themselves and name none.
+- docs/12 `step-si-prefix-unknown-enum-is-one`; research 74 §23.8. Tests: `scx-p21` `units`, `scx-step` `unknown_prefix`, `unreadable_units`, `synthetic`, `validation_outcomes`; difftest `t_p21`.
