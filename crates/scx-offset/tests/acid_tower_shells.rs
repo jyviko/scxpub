@@ -208,3 +208,153 @@ fn a_scaled_rounded_tower_keeps_its_rounds_or_is_refused() {
         }
     }
 }
+
+/// A square post of side 40, 100 high, bored by `r` and cut to the ball.
+fn post(r: f64) -> Brep {
+    let b = crate::sc_b11::block([-20.0, -20.0, 0.0], [40.0, 40.0, 100.0]);
+    let bore = cylinder([0.0, 0.0, -1.0], [0.0, 0.0, 1.0], r, 102.0);
+    common(&cut(&b, &bore), &ball())
+}
+
+/// The post's cavity at a wall of `t` past its rounds, by its section over the height: the sunk
+/// square's part in the sunk ball, less its part in the grown bore.
+fn post_cavity(r: f64, t: f64) -> f64 {
+    let a = 20.0 - t;
+    let inside = |q: f64| {
+        if q <= a {
+            core::f64::consts::PI * q * q
+        } else if q >= a * 2f64.sqrt() {
+            4.0 * a * a
+        } else {
+            let turn = core::f64::consts::PI - 4.0 * scx_num::fmath::acos(a / q);
+            4.0 * a * (q * q - a * a).sqrt() + q * q * turn
+        }
+    };
+    let n = 200_000;
+    let h = (100.0 - t) / f64::from(n);
+    (0..n)
+        .map(|i| {
+            let z = t + h * (f64::from(i) + 0.5) - 50.0;
+            let q = ((55.0 - t) * (55.0 - t) - z * z).sqrt();
+            h * (inside(q) - inside(q.min(r + t)))
+        })
+        .sum()
+}
+
+/// The edges between the ball and a side: a wall that is a net, or a plane that is no end.
+fn ball_edges_of(b: &Brep) -> Vec<EdgeId> {
+    b.edges()
+        .filter(|e| {
+            let on: Vec<Surface> = e
+                .fins()
+                .map(|f| b.face(f.face).unwrap().surface().clone())
+                .collect();
+            let side = |s: &Surface| match s {
+                Surface::Sphere(_) | Surface::Cylinder(_) => false,
+                Surface::Plane(p) => p.frame().z().as_vec().z.abs() < 0.5,
+                _ => true,
+            };
+            on.iter().any(|s| matches!(s, Surface::Sphere(_))) && on.iter().any(side)
+        })
+        .map(scx_brep::Edge::id)
+        .collect()
+}
+
+/// `sharp` with its ball edges rounded by 1, blended under `proofs` and shelled by `wall` under the
+/// same, against `cavity`, that of the sharp body: a wall at or past the rounds leaves none of them.
+fn rounded_holds(
+    case: &str,
+    (sharp, ring): (&Brep, [f64; 3]),
+    proofs: Proofs,
+    wall: f64,
+    cavity: f64,
+    within: f64,
+) {
+    let doc = Document::default();
+    let settings = Settings::new().with_proofs(proofs);
+    let (mut scratch, stop) = (Scratch::new(), Stop::new());
+    let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
+    let ask = BlendAsk {
+        edges: ball_edges_of(sharp),
+        size: Size::Radius(mm(1.0)),
+        section: Round::Circle,
+    };
+    let b = blend(sharp, &[ask], &mut cx).unwrap().done.body;
+    let top = face_at(&b, ring);
+    let s = shell(&b, &[top], mm(-wall), Join::Extend, &mut cx)
+        .unwrap_or_else(|e| panic!("{case}, {proofs:?}: {e:?}"))
+        .body;
+    let got = vol(&b) - vol(&s);
+    assert!(
+        (got - cavity).abs() <= within,
+        "{case}, {proofs:?}: cavity {got:.9}, want {cavity:.9}"
+    );
+    sound(case, &s);
+}
+
+/// The acid test's own stage 5: the tower bored, cut to the ball, and the sixteen edges between
+/// them rounded, shelled. The bore stands within the box of the rounds at each corner, and grown
+/// breaks out through the sunk walls once the rounds are off.
+#[test]
+fn a_bored_and_rounded_tower_is_shelled() {
+    let sharp = common(&bored(18.47), &ball());
+    let cavity = vol(&sharp) - 20_912.225_0;
+    rounded_holds("stage 5", (&sharp, RING), Proofs::Prove, 1.0, cavity, 5e-3);
+    rounded_holds("stage 5", (&sharp, RING), Proofs::Sample, 1.0, cavity, 2e-2);
+}
+
+/// The same with flat walls, a square post, by its closed section: a bore that breaks out through
+/// the sunk walls, and one so wide that the rounds' boxes hold it too.
+#[test]
+fn a_bored_and_rounded_post_is_shelled() {
+    for (r, wall) in [(18.47, 1.0), (18.47, 1.5), (19.5, 1.0)] {
+        let case = format!("post, bore {r}, wall {wall}");
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            let ring = [0.0, 0.5 * (r + 20.0), 100.0];
+            rounded_holds(
+                &case,
+                (&post(r), ring),
+                proofs,
+                wall,
+                post_cavity(r, wall),
+                1e-3,
+            );
+        }
+    }
+}
+
+/// A blind bore with a pin standing in it, in a cube with one outside edge rounded by 0.5, shelled
+/// by 1 (1290H): the round goes, and the sunk pin stands within the grown bore but breaks out of
+/// nothing, so the cavity is the sunk cube less the grown bore, with the pin's core: closed, and with the
+/// pin's top open.
+#[test]
+fn a_pin_in_a_blind_bore_is_no_wall_the_bore_breaks_out_of() {
+    let cube = crate::sc_b11::block([0.0, 0.0, 0.0], [40.0, 40.0, 40.0]);
+    let up = [0.0, 0.0, 1.0];
+    let hollow = cut(&cube, &cylinder([20.0, 20.0, 20.0], up, 10.0, 30.0));
+    let pin = cylinder([20.0, 20.0, 18.0], up, 4.0, 14.0);
+    let b = crate::sc_b11::union(&hollow, &pin);
+    let corner: Vec<EdgeId> = b
+        .edges()
+        .filter(|e| {
+            let at = |v: Point3| (v.x - 40.0).abs() < 1e-9 && (v.y - 40.0).abs() < 1e-9;
+            at(e.start().point()) && at(e.end().point())
+        })
+        .map(scx_brep::Edge::id)
+        .collect();
+    assert_eq!(corner.len(), 1);
+    let ask = BlendAsk {
+        edges: corner,
+        size: Size::Radius(mm(0.5)),
+        section: Round::Circle,
+    };
+    let b = with_cx(|cx| blend(&b, &[ask], cx).unwrap().done.body);
+    let bore = core::f64::consts::PI * 121.0 * 20.0;
+    for (open, core) in [(vec![], 12.0), (vec![[20.0, 20.0, 32.0]], 13.0)] {
+        let s = shelled(&b, &open, 1.0).unwrap_or_else(|e| panic!("open {open:?}: {e:?}"));
+        let want = 38.0 * 38.0 * 38.0 - bore + core::f64::consts::PI * 9.0 * core;
+        let got = vol(&b) - vol(&s);
+        assert!((got - want).abs() <= 1e-6 * want, "{got}, want {want}");
+        sound("pin in a bore", &s);
+    }
+}

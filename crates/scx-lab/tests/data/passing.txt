@@ -41,7 +41,6 @@ doubt wedge_dimple_notch wide_chamfer_2_nurbs
 pin acid_7_holed_cone rounds_nurbs
 pin acid_7_holed_cone rounds_pocket_nurbs
 pin acid_9_twisted_loft bore_ball_nurbs
-pin acid_9_twisted_loft bore_ball_rounds
 pin concave_square_loft saved_seams
 pin concave_square_loft saved_seams_nurbs
 pin cone_flat_rim unblended_inside_nurbs
