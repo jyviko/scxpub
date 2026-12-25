@@ -167053,5 +167053,11 @@ modes, rounded 0.5 `EdgeEndOffVertex` under Prove; at -0.01 degrees the chamfer 
   bore has a mouth in the wall alone and goes along the wall's normal, PF7800's law. Rebuilt from plain values that gives 168.866211 at 3 and 300.873780 at 4,
   and the reported volumes at 3.1, 3.2 and 3.5 too, to the last digit. The direct call builds, so that route is not needed here.
 - pin (d917cbe37f): refuses the tube and the bore alone at chamfers 1, 2, 2.75, 3, 3.1, 3.2, 3.5, 4 and rounds 2 and 3. Nothing to port.
-- Tests: scx-blend `tube_at_mouth.rs` (7). sampled: none new. retries: none.
-- slow-downs: for each cut under a concave fill, the bends of the feet on the edge's other face and a walk over each boss's faces (`perf: PF8899`), not measured. A paired mouth saves its own extrusion and two Booleans.
+- **A boss with more than one foot** (t2, 1304C). The walk over a boss's faces was thrown away whole where it came to the support
+  again, so a tube tied to the floor at a second foot gave no mouth and the bore was closed in part (194.266037 for 194.210993 at 3.2, clean). A
+  walk that only looks (`Walk::Look`) ends at the support's other inner loops; one that takes faces off the body (`Walk::Own`) is as before. A boss
+  that is still not told (it runs over the floor's edge into the part) gives no mouth and says so: a cut elsewhere on the same walls, or on walls not told from
+  them, that does not lie beside the bore seen along it is then a possible partner, and the bore is refused `BoreNotCarried` (`hidden_mouth`). Where there is none, as beside
+  a boss that has nothing to do with the bore, the blend is built as before.
+- Tests: scx-blend `tube_at_mouth.rs` (11). sampled: none new. retries: none.
+- slow-downs: for each cut under a concave fill, the bends of the feet on the edge's other face and a walk over each boss's faces, and beside a boss that is not told a look at every loop of the body (`perf: PF8899`), not measured. A paired mouth saves its own extrusion and two Booleans.

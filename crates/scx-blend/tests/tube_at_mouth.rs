@@ -21,12 +21,14 @@ use scx_make::Span;
 use scx_num::budget::Stop;
 use scx_num::cert::Proofs;
 use scx_num::fmath;
+use scx_num::math::Affine;
 use scx_num::vector2d::Point2;
+use scx_num::vector3d::{Point3, Vec3};
 use scx_planar::{Region, Segment};
 use scx_surface::Surface;
 use scx_surface::blend::Section;
 
-use crate::sc::{cut, cylinder, edge_at, frame, mm, union, vol, with_cx};
+use crate::sc::{block, cut, cylinder, edge_at, frame, mm, union, vol, with_cx};
 
 /// How near what is added is held to the integral.
 const NEAR: f64 = 3e-6;
@@ -187,12 +189,17 @@ impl Case {
 
 /// What `fill` adds to `body` in the mode `proofs`: one solid that checks clean.
 fn adds(body: &Brep, fill: Fill, proofs: Proofs) -> Result<f64, String> {
+    adds_at(body, [1.0, 0.0, 0.0], fill, proofs)
+}
+
+/// [`adds`] with the edge through `at`.
+fn adds_at(body: &Brep, at: [f64; 3], fill: Fill, proofs: Proofs) -> Result<f64, String> {
     let (size, section) = match fill {
         Fill::Round(r) => (Size::Radius(mm(r)), Section::Circle),
         Fill::Chamfer(c) => (Size::Chamfer(Chamfer::Equal(mm(c))), Section::Chord),
     };
     let ask = BlendAsk {
-        edges: vec![edge_at(body, [1.0, 0.0, 0.0])],
+        edges: vec![edge_at(body, at)],
         size,
         section,
     };
@@ -450,4 +457,112 @@ fn a_bore_that_leans_in_its_tube_goes_on_along_itself() {
     };
     let fills = [Fill::Chamfer(2.5), Fill::Chamfer(4.0)];
     hold("leans", &b, &fills, want);
+}
+
+/// The tube whose foot the chamfer 3.2 does not reach.
+const FAR: Case = Case {
+    at: -4.0,
+    lean: 45.0,
+    top: 0.8,
+    ..LOW
+};
+
+/// [`FAR`] with an arm on it that comes down to the floor beside it, clear of the fill and the bore: the tube
+/// stands on the floor at two feet.
+fn tied() -> [Brep; 3] {
+    let base = FAR.body();
+    let arm = union(&base, &block([20.4, -3.95, 0.1], [1.6, 0.1, 0.1]));
+    let tied = union(&arm, &block([21.75, -3.95, -0.5], [0.25, 0.1, 0.65]));
+    [base, arm, tied]
+}
+
+/// What the chamfer 3.2 adds to `body` is `want` in both modes, as drawn and turned in space.
+fn holds_turned(name: &str, body: &Brep, want: f64) {
+    let turn = Affine::rotation(Point3::ORIGIN, Vec3::new(1.0, 2.0, 3.0), 0.7).unwrap();
+    let (doc, mut draft) = (Document::default(), body.clone().into_draft());
+    draft.transform(&turn, &doc).unwrap();
+    let turned = draft.finish(&doc).map_err(|u| u.cause).unwrap().0;
+    let at = turn.apply(Point3::new(1.0, 0.0, 0.0));
+    for (body, at) in [(body, [1.0, 0.0, 0.0]), (&turned, [at.x, at.y, at.z])] {
+        for proofs in [Proofs::Sample, Proofs::Prove] {
+            let got = adds_at(body, at, Fill::Chamfer(3.2), proofs)
+                .unwrap_or_else(|e| panic!("{name}, {proofs:?}, at {at:?}: {e}"));
+            assert!(
+                (got - want).abs() < NEAR,
+                "{name}, {proofs:?}, at {at:?}: adds {got}, not {want}"
+            );
+        }
+    }
+}
+
+/// A tube with an arm, and one the arm ties to the floor at a second foot: the bore's mouth is found all the same. The
+/// second foot hid it, and the bore was closed in part (0.055044 too much).
+#[test]
+fn a_tube_that_stands_at_two_feet_keeps_its_bore_open() {
+    let want = FAR.want(Fill::Chamfer(3.2));
+    for (name, body) in ["base", "arm", "tied"].iter().zip(&tied()) {
+        holds_turned(name, body, want);
+    }
+}
+
+/// Two tubes joined by a bridge, a bore in each.
+#[test]
+fn two_tubes_joined_by_a_bridge_keep_their_bores_open() {
+    let two = cut(
+        &union(&FAR.body(), &shifted(FAR.outer, [-1.5, FAR.top])),
+        &shifted(FAR.bore, FAR.run),
+    );
+    let bridged = union(&two, &block([20.4, -3.95, 0.1], [3.2, 0.1, 0.1]));
+    // a chamfer with one of them, twice, counts the fill twice
+    let one = FAR.want(Fill::Chamfer(3.2));
+    let bare = 0.5 * 3.2 * 3.2 * fmath::sin(2.0 * FAR.half()) * 40.0;
+    holds_turned("bridged", &bridged, 2.0 * one - bare);
+}
+
+/// [`Case::rod`] of [`FAR`], 4 further along the wall.
+fn shifted(r: f64, run: [f64; 2]) -> Brep {
+    let a = FAR.along();
+    cylinder(
+        [24.0, FAR.at + a[0] * run[0], a[1] * run[0]],
+        [0.0, a[0], a[1]],
+        r,
+        run[1] - run[0],
+    )
+}
+
+/// A boss that stands at two feet or runs over the floor's far side and is not the tube's changes nothing: neither for the
+/// tube nor for a bore in the wall alone, which goes on along the wall's normal.
+#[test]
+fn a_boss_that_is_not_the_tube_s_changes_nothing() {
+    let arch = |b: &Brep| {
+        let b = union(b, &block([5.0, -8.0, -0.5], [1.0, 1.0, 2.0]));
+        let b = union(&b, &block([8.0, -8.0, -0.5], [1.0, 1.0, 2.0]));
+        union(&b, &block([5.5, -7.9, 1.0], [3.0, 0.8, 0.4]))
+    };
+    // one foot inside the floor, and an arm over the floor's far edge and down its side
+    let over = |b: &Brep| {
+        let b = union(b, &block([5.0, -8.0, -0.5], [1.0, 1.0, 2.0]));
+        let b = union(&b, &block([5.1, -21.0, 1.0], [0.8, 14.0, 0.4]));
+        union(&b, &block([5.1, -21.0, -1.0], [0.8, 1.5, 2.2]))
+    };
+    let alone = cut(&FAR.bar(), &FAR.rod(FAR.bore, [1.5, 40.0]));
+    let tube = FAR.body();
+    for (name, body) in [("tube", &tube), ("bore in the wall", &alone)] {
+        let want = adds(body, Fill::Chamfer(3.2), Proofs::Prove).unwrap();
+        holds_turned(&format!("{name}, arch"), &arch(body), want);
+        holds_turned(&format!("{name}, over the side"), &over(body), want);
+    }
+}
+
+/// The tube itself runs over the floor's far edge, so its faces are not told from the part's: the bore is right or
+/// refused by name, never closed in part.
+#[test]
+fn a_tube_not_told_from_the_part_is_refused_by_name() {
+    let b = union(&FAR.body(), &block([20.4, -3.95, 0.1], [1.6, 0.1, 0.1]));
+    let b = union(&b, &block([21.75, -21.0, 0.1], [0.25, 17.15, 0.1]));
+    let b = union(&b, &block([21.75, -21.0, -1.0], [0.25, 1.5, 1.15]));
+    for proofs in [Proofs::Sample, Proofs::Prove] {
+        let e = adds(&b, Fill::Chamfer(3.2), proofs).unwrap_err();
+        assert!(e.contains("BoreNotCarried"), "{proofs:?}: {e}");
+    }
 }
