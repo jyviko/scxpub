@@ -1329,3 +1329,29 @@ fn a_closing_step_within_the_closure_is_no_step() {
         assert!(folds(&corner), "{gap:e}: a corner of 174 degrees");
     }
 }
+
+/// A cubic Bezier in u whose first two rows are points and whose last two are not (row `PF8521`,
+/// a round of a sharp edge that fades out): the side's pole where the two run the same way, for
+/// `S` then runs across by `3 u^2 (1 - u) d_2 + u^3 d_3`. Where they run against each other it
+/// does so by 0 at `u = 3 a / (3 a + 1)`, `d_2 = -a d_3`: a pinch, and the row keeps its flag.
+#[test]
+fn two_rows_beside_a_higher_order_pole_that_run_one_way_are_no_pinch() {
+    let of = |a: f64| {
+        nurbs_health(&surface(clamped(3, &[]), clamped(1, &[]), |i, j| {
+            #[allow(clippy::cast_precision_loss)]
+            let (x, y) = (i as f64, j as f64);
+            match i {
+                0 | 1 => [x, 0.0, 0.0],
+                2 => [x, a * y, 0.0],
+                _ => [x, y, 0.0],
+            }
+        }))
+    };
+    let sound = of(0.5);
+    assert!(sound.is_healthy(), "{sound:?}");
+    let row = Flaw::DegenerateRow {
+        axis: ParamAxis::U,
+        index: 1,
+    };
+    assert_eq!(of(-0.5).flaws, vec![row]);
+}

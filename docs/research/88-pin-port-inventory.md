@@ -161557,3 +161557,39 @@ as written, or at the net's own knots, for one span's. One test each, run on the
 - **Open (PF8500).** The round hole's end itself, and a plate raised past a round boss in
   `direct::move_faces`: 71607.3009 for 72000, silent. Offset Face refuses that one. A leaning round hole passed by
   Offset Face is refused (PF8428's reading).
+
+## PF8521 as built (12-24): a setback corner beside a sharp edge bends one way
+
+- Case: a block of 40, two top edges at a corner rounded r 2 with `CornerChoice::Setback`, the upright edge left sharp. The patch dented
+  inwards: 1.068 r below the sharp corner, where the ball of all three rounds is 0.732 r, and hollow on the corner's bisecting plane.
+- Cause: not the setback (1.5 r). The hole went to the n-sided tangent fill, whose centre is the mean of its sides' middles: here near the
+  deepest place any one-bend surface through these sides may have (their convex hull). Nothing in that fill keeps it from bending both ways.
+- Built: the graph fill of three or more rounds takes the sharp edge as a side, a round of radius 0 whose section is the point `C*` where the
+  edge ends (`FillSide::section` of one point; `graph_sides`, `hole_rims`). Its patch rounds the edge off by a radius that starts at 0. `2n` faces, `n` counting
+  the sharp edges; that patch has a collapsed edge at `C*`, so its vertex has no flat corner any more.
+- Certificate: at that end `l`, `m`, `n` fall off as `u^2`, `u^3`, `u^4`. The sector rows and the certificate read the quotients (`certify::POINT_ORDERS`,
+  `off_point`); undivided, no two unequal rounds were certified. As for three rounds, unequal radii may need larger setbacks, found by the growth that was there.
+- Depth: at a turn the programme holds one point more, the one nearest the corner on the ball that would round all three edges (`ball_point`), so the fill is no deeper.
+  Where the walls are near flat (from about 135 degrees) no fill holding it is certified, and it is left out: 1.11 times the ball's depth at 135 degrees, 1.32 at 150.
+  Where no scale up to 2 is certified to bend one way at all (165 degrees) the n-sided patch is kept, as before.
+- Continuity along the two seams that end at `C*`: the patch has no normal there, and `prove` halved the pieces beside it to the floats' floor (over a million
+  steps). It now reads the edge's ends once a piece is under 1/4096 of the edge, and splits no further where an end has no reading.
+- A later round of the upright into the cusp takes the cusp's patch whole. `corner::end_chain` gives the chain past it; `Ctx::past_cusp` reads the faces the
+  cut crosses from the round itself, before any cut: from rail 0's face over the nearest edge met between the rails, on to rail 1's (two parts at a small radius, the
+  third too at a large one). `Insert::sweep_cusp` walks from the edge's end: an edge the cut or a rail meets re-ends there, any other goes with its far vertex, and a
+  face the cut does not cross goes when all its edges do; one left with some is refused. No size is tried after another.
+- Its volumes on the block of 40: r 4, u 2 to 6: 30.836218, 70.217620, 126.020448, 198.489099, 287.812128; r 2, u 1 and 2: 8.146564, 32.920703. Each
+  is the Boolean of exact primitives on the same body to the digits given. The patch takes less off the corner than the one before, so there is more left to cut.
+- Refused, as before: u under 1.6 and from 6.5 at r 4. The small ones lie over the cusp's patch itself, where the cut starts tangent to both walls and is not certified.
+- A round's setback asked beside a sharp edge is kept as asked. The fill bends one way where that is certified at it, else it is the n-sided patch as before,
+  hollow (`PF8821`); it is neither grown nor refused. One asked of the sharp edge alone is kept, the rounds' own growing. 180 corners (walls at 60 to 135 degrees,
+  six pairs of radii): 132 hollow ones now bend one way, 27 stay hollow at the same volume to the last printed digit, 18 are refused as before and 3 refused ones build.
+- Debt (`Owed::ScxRetry`, both modes, in the report and on the body): which fill a corner takes is told by certificates, not from the geometry up front: no closed
+  test of it is known. First the one that bends one way and is no deeper than the ball, then the one that bends one way, last the n-sided patch. A corner whose fill
+  is not the first says so, and pays for each it tried. It does not say what shape the patch has (`PF8821`).
+- Undecided: at r 4 (not at 1, 2 and 5) the Full check of the set-back body leaves one pair open, the cusp's patch and a wall, near the point where the patch has
+  no normal. No finding; before, the pair was decided.
+- Check: the patch at the sharp edge's end closes on a pole of second order, two rows of its span points and two not; `pole_rows` reads it (`PF8076`'s rule, one commit both branches hold).
+- Corners of both convexities (rounds in the hollows, sharp edges standing out: PF5177's saddle) keep the n-sided fill: no surface there bends one way.
+- solidcore refuses a setback at every such corner.
+- Tests: `one_bend_corner.rs` (r 1, 2, 5, 10; unequal; walls at 60 to 135 degrees; drafted walls; the NURBS twin), `graph/tests.rs`, `health/tests.rs`.

@@ -16986,6 +16986,8 @@ fn once_routed(
             for owed in fill.hole.setbacks.iter().filter_map(|s| s.owed) {
                 cx.scratch.owe(owed, None);
             }
+            // a fill made after another was not certified (row PF8521), in either mode
+            retried.extend(fill.retried);
             fills.push((*vertex, fill));
         }
         // the pin's convex N x N corner of more than four rounds (row PF5933): its n-sided
@@ -20316,7 +20318,12 @@ impl Insert<'_> {
                 Some(&[e]) => crate::runout::smooth_seam(self.body, self.plan, v, e),
                 _ => None,
             };
+            // a round into a sharp edge's cusp takes what lies inside it whole (row PF8521)
+            let swept = self.sweep_cusp(v, &past, &cuts, budget)?;
             for x in others.unwrap_or_default() {
+                if swept.contains(&x) {
+                    continue;
+                }
                 if let Some((_, support)) = smooth.filter(|s| s.0 == x) {
                     let mut ends = (self.verts.iter())
                         .filter(|n| n.at == v && n.faces.contains(&support))
@@ -27717,6 +27724,140 @@ impl Insert<'_> {
         self.pass_on(w, v);
         self.draft.remove_vertex(w);
         Ok(true)
+    }
+
+    /// Row `PF8521`: at the cusp `v` of a sharp edge with a patch of its own
+    /// ([`corner::cusp_patch`]), takes out all that lies inside the round and re-ends the rest.
+    /// From `v` outward, an edge the round's end meets (`past`, the edges between the cut's
+    /// faces, or a support's edge a rail ends on) re-ends there; any other lies inside and goes,
+    /// with the vertex at its other end, whose edges are read in turn. A face the cut does not
+    /// cross goes when all its edges do; one left with some is refused, as is a walk that comes
+    /// to the round's other end. Gives the edges it took or re-ended (none at any other vertex).
+    fn sweep_cusp(
+        &mut self,
+        v: VertexId,
+        past: &[(VertexId, EdgeId)],
+        cuts: &[(FaceId, EdgeId, Curve2, Extent1d)],
+        budget: &mut Budget,
+    ) -> Result<Vec<EdgeId>, InsertError> {
+        let Some(&[e]) = self.plan.corner(v).map(crate::Corner::blended) else {
+            return Ok(Vec::new());
+        };
+        let fins: Option<[FaceId; 2]> = self
+            .body
+            .edge(e)
+            .map(|x| x.fins().map(|f| f.face).collect::<Vec<_>>())
+            .and_then(|f| f.try_into().ok());
+        let Some(supports) = fins else {
+            return Ok(Vec::new());
+        };
+        let Some(cusp) = corner::cusp_patch(self.body, v, supports) else {
+            return Ok(Vec::new());
+        };
+        let crossed: Vec<EdgeId> = past.iter().filter(|p| p.0 == v).map(|p| p.1).collect();
+        let mut touched = vec![cusp];
+        let far = self.body.edge(e).map_or([v; 2], scx_brep::Edge::ends);
+        let mut done = Vec::new();
+        let mut gone = vec![v];
+        let mut next = 0;
+        while let Some(&w) = gone.get(next) {
+            next += 1;
+            let mut round: Vec<EdgeId> = self
+                .draft
+                .vertex(w)
+                .map_or_default(|x| x.edges().map(scx_brep::Edge::id).collect());
+            round.sort_unstable();
+            round.dedup();
+            for x in round {
+                if x == e {
+                    continue;
+                }
+                let trim = InsertError::Trim { edge: x, vertex: w };
+                if done.contains(&x) {
+                    // met from both its ends: the cut crosses it twice
+                    return Err(trim);
+                }
+                let edge = self.draft.edge(x).ok_or_else(|| trim.clone())?;
+                let on: Vec<FaceId> = edge.fins().map(|f| f.face).collect();
+                let ends = edge.ends();
+                let collapsed = matches!(edge.shape(), Some(EdgeShape::Collapsed));
+                let side = on.iter().any(|f| supports.contains(f));
+                done.push(x);
+                if crossed.contains(&x) || (side && self.rail_ends_on(x, v, supports, budget)?) {
+                    self.reend(x, w, v, budget)?;
+                    continue;
+                }
+                self.drop_edge(x)?;
+                touched.extend(on.into_iter().filter(|f| !supports.contains(f)));
+                if !collapsed {
+                    gone.extend(ends.into_iter().filter(|b| *b != w));
+                }
+                // the round's other end is not inside: the cut does not close this one off
+                if gone.iter().skip(1).any(|b| far.contains(b)) {
+                    return Err(trim);
+                }
+            }
+        }
+        for &w in gone.iter().skip(1) {
+            self.pass_on(w, v);
+            self.draft.remove_vertex(w);
+        }
+        touched.sort_unstable();
+        touched.dedup();
+        for f in touched {
+            if cuts.iter().any(|c| c.0 == f) {
+                continue;
+            }
+            // a face the cut does not cross lies inside whole, or not at all
+            let left = self
+                .draft
+                .face(f)
+                .ok_or(InsertError::Loop { face: f })?
+                .record()
+                .loops
+                .iter()
+                .any(|l| !l.uses.is_empty());
+            if left {
+                return Err(InsertError::Loop { face: f });
+            }
+            self.draft.remove_face(f);
+        }
+        Ok(done)
+    }
+
+    /// Whether a rail made at `v` ends on edge `x` of its support, between `x`'s ends.
+    fn rail_ends_on(
+        &self,
+        x: EdgeId,
+        v: VertexId,
+        supports: [FaceId; 2],
+        budget: &mut Budget,
+    ) -> Result<bool, InsertError> {
+        let Some(edge) = self.draft.edge(x) else {
+            return Ok(false);
+        };
+        let Some(EdgeShape::Curve { curve, interval }) = edge.shape() else {
+            return Ok(false);
+        };
+        let own: Vec<FaceId> = edge
+            .fins()
+            .map(|f| f.face)
+            .filter(|f| supports.contains(f))
+            .collect();
+        for n in self.verts.iter().filter(|n| n.at == v) {
+            if !n.faces.iter().any(|f| own.contains(f)) {
+                continue;
+            }
+            match curve.invert_within(n.point, Some(interval), budget, self.stop) {
+                Ok(Inversion::Inside(i)) if i.distance <= self.reach => {
+                    return Ok(true);
+                }
+                Err(CurveError::Exhausted(x)) => return Err(InsertError::Exhausted(x)),
+                Err(CurveError::Stopped) => return Err(InsertError::Stopped),
+                _ => {}
+            }
+        }
+        Ok(false)
     }
 
     /// Row `PF4220`: how far rail end `id` may stand from `far`, the other end of the edge it
