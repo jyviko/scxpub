@@ -20,7 +20,7 @@
 //
 // `top` blends the cuts' two top edges at `top_size` before the edge between the cuts, whose
 // smaller round then runs on along the mitre of those two (PF8694); `together` asks both
-// rounds in one blend.
+// rounds in one blend, after the hole.
 
 describe("angled_corner_block", "Angled corner block: a block's corner blended, cut back by two leaning planes whose shared edge is blended, with a hole through the corner");
 
@@ -87,16 +87,18 @@ if top != "none" && !one_blend {
     let s = side * sqrt(10.0) / 4.0;
     edges = [wall_edge, edges_at([[c + s, c + s, height - down]])];
 }
-if one_blend {
-    // the wall's edge alone is picked: its round runs on along the mitre by itself
-    let rim = [meeting(keep, on, [-1.0, -3.0, nz], on, up), meeting(keep, on, [-3.0, -1.0, nz], on, up)];
-    body = round(body, [rim[0], rim[1], wall_edge], [top_size, top_size, cut_size]);
-} else if cut != "none" {
-    body = blend.call(cut, body, edges, cut_size);
-}
-
 let drill = cylinder(frame([hole_pos, hole_pos, -1.0], up), hole_d / 2.0, height + 2.0);
-body = subtract(body, drill);
+if one_blend {
+    // the wall's edge alone is picked: its round runs on along the mitre by itself. The hole
+    // is drilled first, so that the rounds are the last operation, whose input `nurbs` converts
+    let rim = [meeting(keep, on, [-1.0, -3.0, nz], on, up), meeting(keep, on, [-3.0, -1.0, nz], on, up)];
+    body = round(subtract(body, drill), [rim[0], rim[1], wall_edge], [top_size, top_size, cut_size]);
+} else {
+    if cut != "none" {
+        body = blend.call(cut, body, edges, cut_size);
+    }
+    body = subtract(body, drill);
+}
 if side != "none" {
     // the corner's blend descends from both sides, so its edges on the hole are in both picks
     body = blend.call(side, body, [between(face(block, "-x"), drill), between(face(block, "-y"), drill)], side_size);

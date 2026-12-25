@@ -915,7 +915,11 @@ fn build(
                     all.entry(e).or_insert(*sizes.get(k).unwrap_or(size));
                 }
             }
-            let (edges, each): (Vec<usize>, Vec<f64>) = all.into_iter().unzip();
+            let (edges, mut each): (Vec<usize>, Vec<f64>) = all.into_iter().unzip();
+            if sizes.is_empty() {
+                // one size for all, as the pin is asked it
+                each.truncate(1);
+            }
             let kind = match kind {
                 BlendKind::Round => Blend::Round,
                 BlendKind::Chamfer => Blend::Chamfer,
@@ -953,7 +957,7 @@ fn build(
                 &order,
                 kind,
                 &edges,
-                if sizes.is_empty() { &[*size] } else { &each },
+                &each,
                 &setback.map_or_else(Vec::new, |d| set_back(&record, &edges, d)),
                 Corners::Filled,
                 BlendOptions {

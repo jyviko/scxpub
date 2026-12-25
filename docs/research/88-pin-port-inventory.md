@@ -161557,6 +161557,7 @@ as written, or at the net's own knots, for one span's. One test each, run on the
 - **Open (PF8500).** The round hole's end itself, and a plate raised past a round boss in
   `direct::move_faces`: 71607.3009 for 72000, silent. Offset Face refuses that one. A leaning round hole passed by
   Offset Face is refused (PF8428's reading).
+
 ## PF8694 as built (12-25): a smaller round between leaning NURBS walls runs on along the rim's mitre
 
 - Case: the box 50 x 30 x 14, walls drafted 25 degrees about z 18, its top edges rounded 8, then its corner edges rounded 1 or 3. The ball leaves 7.9264244 and
