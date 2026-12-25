@@ -1365,7 +1365,7 @@ impl Straight {
             && ends.iter().all(|f| {
                 f.loops().count() == 1
                     && f.loops()
-                        .flat_map(|lp| lp.uses())
+                        .flat_map(scx_brep::Loop::uses)
                         .all(|u| clear(u.edge().id()))
             })
     }
@@ -2402,6 +2402,58 @@ mod tests {
         let part = Extent2d::from_intervals(half, turn);
         let arc = torus.to_nurbs(&part).unwrap();
         assert!(!rings(&Surface::Nurbs(std::sync::Arc::new(arc))));
+    }
+
+    /// Row `PF6375`: a rod's net is read as straight, its line the rod's axis. A cone's is not, nor half
+    /// a rod's, nor a ring's; nor a rod's with one control point past the zone, along it or across.
+    #[test]
+    fn a_net_is_straight_where_every_row_of_it_is_the_first_moved() {
+        let mm = Length::from_mm;
+        let at = Point3::new(3.0, -2.0, 1.0);
+        let axis = Vec3::new(0.36, 0.48, 0.8);
+        let frame = Frame::new(at, axis, Vec3::X).unwrap();
+        let turn = Extent1d::new(0.0, 1.0).unwrap();
+        let long = Extent1d::new(-40.0, 40.0).unwrap();
+        let over = |round| Extent2d::from_intervals(round, long);
+        let on = |net: NurbsSurface<3>| Surface::Nurbs(std::sync::Arc::new(net));
+        let rod = Cylinder::new(frame, mm(10.0), Sense::Forward).unwrap();
+        let net = rod.to_nurbs(&over(turn)).unwrap();
+        let read = Straight::read(&on(net.clone()), 1e-5).unwrap();
+        assert!(read.z.cross(axis).length() < 1e-12, "{:?}", read.z);
+        assert!((read.at - at).cross(axis).length() < 1e-9, "{:?}", read.at);
+        // its control points are the square's about the circle
+        assert!((read.r - 200.0_f64.sqrt()).abs() < 2e-5, "{}", read.r);
+        assert!(!rings(&on(net.clone())));
+
+        let half = Extent1d::new(0.0, 0.5).unwrap();
+        let part = rod.to_nurbs(&over(half)).unwrap();
+        assert!(Straight::read(&on(part), 1e-5).is_none());
+        let ring = Torus::new(frame, mm(35.0), mm(10.0), Sense::Forward).unwrap();
+        let ring = ring.to_nurbs(&Extent2d::from_intervals(turn, turn));
+        assert!(Straight::read(&on(ring.unwrap()), 1e-5).is_none());
+
+        // a middle control point of the far row, moved
+        for (way, by, straight) in [
+            (axis, 5e-6, true),
+            (axis, 2e-5, false),
+            (axis.cross(Vec3::X), 5e-6, true),
+            (axis.cross(Vec3::X), 2e-5, false),
+        ] {
+            let points = net.points();
+            let (rows, cols) = (points.nrows(), points.ncols());
+            // the far row across, wherever the net has it, one step round from its first
+            let k = if rows > cols {
+                2 * cols - 1
+            } else {
+                (rows - 1) * cols + 1
+            };
+            let mut moved = points.points().to_vec();
+            let off = way.normalized().unwrap().as_vec() * by;
+            moved[k] = (Point3::from(moved[k]) + off).to_array();
+            let moved = net.with_points(Net::new(rows, cols, moved).unwrap());
+            let got = Straight::read(&on(moved.unwrap()), 1e-5);
+            assert_eq!(got.is_some(), straight, "{way:?} {by}");
+        }
     }
 
     /// A wall's net is flat where all of it lies in the zone of its middle's tangent plane: one
