@@ -3126,6 +3126,25 @@ fn a_station_beside_a_cut_is_that_cut() {
     assert_eq!(kept(&[1.2, 1.9]), cuts);
 }
 
+/// Row PF1992: two breaks of the spine a rounding apart (an edge's end beside a knot of its curve)
+/// are one to a sampled net, the first of them. One beside the run's own end stays, for
+/// [`super::drop_end_slivers`] to hand the end its side.
+#[test]
+fn two_breaks_a_rounding_apart_are_one() {
+    let b = square(1.0, Section::Circle, bent(1.0));
+    let kept = |mut cuts: Vec<f64>| {
+        super::one_break(b.spine(), &mut cuts, 1e-5);
+        cuts
+    };
+    let near = 1.5 + 8e-10;
+    assert_eq!(kept(vec![1.2, 1.5, near, 1.8]), [1.2, 1.5, 1.8]);
+    let ends = vec![1.2, 1.2 + 8e-10, 1.5, 1.8 - 8e-10, 1.8];
+    assert_eq!(kept(ends.clone()), ends);
+    // 1.1e-5 mm along the circle of radius 11: two breaks
+    let clear = vec![1.2, 1.5, 1.5 + 1e-6, 1.8];
+    assert_eq!(kept(clear.clone()), clear);
+}
+
 /// Row `PF7499`: on a spine 20 mm long a station 5 mm from every cut is its own, however near them
 /// its parameter stands: in a first span `2e-6` of the knots long that runs 10 of the 20 mm, and on
 /// knots a thousandth long far from zero. One near a cut on the spine as well is still that cut.
@@ -4360,7 +4379,7 @@ fn the_narrow_arcs_bound_is_below_the_progress_read() {
                     *w = w.max(1.5 * (y - x).abs());
                 }
             }
-            let ov = station::over_box(&b, ts, x, wide).unwrap();
+            let ov = station::over_box(&b, ts, x, wide, station::Held::Read).unwrap();
             let lo = narrow::progress_over(&b, ts, x, ov.root).unwrap();
             assert!(lo > 0.0, "{law:?} at {t}: {lo}");
             for s in [a, t, c] {
@@ -4564,6 +4583,15 @@ fn a_net_over_a_jump_stops_halving_and_states_its_gap() {
     // The foot jumps by R 0.08, so no net is nearer than half of that there. One cut at the jump is
     // the whole of it off, on the side it does not run on from.
     assert!(worst < 0.6 * R * 0.08, "{worst}");
+    // A face short of the jump keeps the net's run up to it, one across it the whole (row PF1992).
+    let jump = n.spans().iter().find(|s| n.is_over(s)).unwrap().along();
+    let part = n.clear_about(run(0.2, 0.3)).unwrap();
+    assert_eq!((part.min(), part.max()), (0.2, jump.min()));
+    assert_eq!(n.clear_about(run(0.2, 0.83)), None);
+    let cut = n
+        .edited(part, &mut Budget::unlimited(), &Stop::new())
+        .unwrap();
+    assert!(!cut.is_over_tolerance() && cut.sampled().unwrap() <= 1e-6);
 }
 
 /// The face ends at the foot itself.

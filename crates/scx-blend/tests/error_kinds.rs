@@ -121,6 +121,7 @@ fn causes() -> Vec<(TraceError, ErrorKind)> {
                 edge: e,
                 face: Some(f),
                 t: 0.5,
+                fits: None,
             },
             ErrorKind::Refused,
         ),

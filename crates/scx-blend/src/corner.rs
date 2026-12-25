@@ -354,6 +354,14 @@ pub enum SetbackWhy {
     /// a law's zero) leave rails on a face they share that are not proved apart there: they
     /// would need a corner between them, however narrow (row PF1255).
     RailsNotApart,
+    /// Two chamfers of held distances end where the two walls of their edges turn tangent, and
+    /// near the vertex both run along one line of a wall they share: nothing of the wall is
+    /// left between them, and they would have to meet in an edge there, a corner scx does not
+    /// build (row `PF7293`).
+    ChamfersMeetAlong {
+        /// The wall both chamfers run along.
+        face: FaceId,
+    },
     /// A setback was asked at a vertex where its round ends rather than meets another: the
     /// blend sets back only corners of blended edges, so the setback has nothing to set back
     /// (the pin refuses it as `CornerRefused`, its argument check after #3145; a chamfer's
@@ -379,6 +387,9 @@ impl fmt::Display for SetbackWhy {
             Self::SpindleTorus => "the torus of the small ball would be a spindle torus",
             Self::AtEnd => "a setback was asked where its round ends, not at a corner",
             Self::RailsNotApart => "the rounds' rails at the vertex are not proved apart",
+            Self::ChamfersMeetAlong { .. } => {
+                "the two chamfers run into each other along a face where its wall and the next turn tangent"
+            }
             Self::SetbackStyle => "the setback corner was asked",
         })
     }
@@ -7520,6 +7531,12 @@ pub enum CornerError {
         /// The signed margin, in mm.
         margin: f64,
     },
+    /// The mitre found on the blend of `edge` ends where its rails end, but a turn of its closed
+    /// rim away on the blend's surface (row `PF1992`).
+    OffItsTurn {
+        /// The blend's edge.
+        edge: EdgeId,
+    },
     /// The ball's feet are not inside one open hemisphere.
     Wide,
     /// A rib or ball has no closed-form curve or surface.
@@ -7641,6 +7658,19 @@ pub enum CornerError {
         /// The side face.
         face: FaceId,
     },
+    /// Two chamfers turned into each other at both ends, whose turns' crossings on a closed
+    /// face lie past each other round it, or within the room their rails are read to (row `PF1992`,
+    /// `turns_passed`): the strip they cut from it laps itself.
+    TurnsPassed {
+        /// The closed face.
+        face: FaceId,
+    },
+    /// As [`Self::TurnsPassed`], but whether the turns pass each other is not settled: a turn on, the
+    /// strip's rails stand so near that room that neither is shown (row `PF1992`).
+    TurnsNotToldApart {
+        /// The closed face.
+        face: FaceId,
+    },
     /// The budget ran out.
     Exhausted(Exhausted),
     /// The stop was set.
@@ -7679,6 +7709,9 @@ impl fmt::Display for CornerError {
             Self::Pcurve(c) => write!(f, "a rib has no closed-form pcurve: {c}"),
             Self::OverPole { .. } => write!(f, "a rail runs through a pole of a ball's face"),
             Self::NotNet { .. } => write!(f, "the face of the edge is not a net"),
+            Self::OffItsTurn { .. } => f.write_str(
+                "the mitre was found on another turn of the closed rim than the rails (row PF1992)",
+            ),
             Self::Leaves { .. } => write!(
                 f,
                 "the mitre of two chamfers leaves the face of the edge between its ends"
@@ -7738,6 +7771,14 @@ impl fmt::Display for CornerError {
             Self::SideCutOffFace { .. } => {
                 f.write_str("the side-face turn's cut starts off the side face (row PF1631)")
             }
+            Self::TurnsPassed { .. } => f.write_str(
+                "the turns at the two ends of the chamfers pass each other round their closed \
+                 face (row PF1992)",
+            ),
+            Self::TurnsNotToldApart { .. } => f.write_str(
+                "whether the turns at the two ends of the chamfers pass each other round their \
+                 closed face is open: they come too near to tell (row PF1992)",
+            ),
             Self::Exhausted(e) => write!(f, "{e}"),
             Self::Stopped => write!(f, "stopped"),
             Self::Foot(cause) => write!(f, "{cause} (row PF1555)"),
@@ -10345,6 +10386,7 @@ impl scx_brep::Located for CornerError {
             | Self::NotPlane { edge }
             | Self::Trim { edge }
             | Self::NotNet { edge }
+            | Self::OffItsTurn { edge }
             | Self::Leaves { edge }
             | Self::RibOffRound { edge }
             | Self::ChamferOnNet { edge, .. } => edge.loci(),
@@ -10352,6 +10394,8 @@ impl scx_brep::Located for CornerError {
             Self::Mixed(c0) => c0.loci(),
             Self::SplitEndOffSupport { face }
             | Self::SideCutOffFace { face }
+            | Self::TurnsPassed { face }
+            | Self::TurnsNotToldApart { face }
             | Self::ArcOffFloor { face } => face.loci(),
             Self::Faces
             | Self::NoBall

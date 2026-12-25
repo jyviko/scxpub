@@ -68,6 +68,7 @@ use crate::rib_march::Miss;
 use crate::{BlendFace, Corner, FaceEnd, FaceRail, Plan, Rib, Run, SideGap};
 
 mod closing;
+mod one_turn;
 mod rail_x;
 mod sampled;
 pub(crate) mod slight;
@@ -605,6 +606,18 @@ fn corner_end(r: &FaceRail, p: Point3) -> Point2 {
     let (lo, hi) = (r.over.min(), r.over.max());
     let near_lo = (r.curve.point(lo) - p).length() <= (r.curve.point(hi) - p).length();
     r.on_blend.point(if near_lo { lo } else { hi })
+}
+
+/// [`in_turn_about`] for the net of face `f`, whose own parameters do not repeat: where its spine
+/// closes on itself and `d` spans more than a turn of it, one turn that holds `at` (row `PF1992`,
+/// [`one_turn::one_turn`]). The net of a chamfer run nearly round a torus's rim covers the first
+/// of its sections twice once its ends are carried on, and the intersector's branch between the
+/// two chamfers was read on the far copy: the face's loop then crossed from one to the other and
+/// its area had the wrong sign.
+fn in_spines_turn(f: &BlendFace, d: Extent2d, at: Point2, zone: f64) -> Extent2d {
+    blend_of(f)
+        .and_then(|b| one_turn::one_turn(b, d.x_interval(), at.x, zone))
+        .map_or(d, |u| Extent2d::from_intervals(u, d.y_interval()))
 }
 
 /// [`beyond`] held at the net's `u` ends `held` marks (`[min, max]`): an end where the face's
@@ -1397,6 +1410,7 @@ pub(crate) fn net_mitre(
     } else {
         let da = beyond(&da, 0.25).ok_or_else(|| CornerError::NotNet { edge: fa.lead() })?;
         let sa = widen(&sa, da).ok_or_else(|| CornerError::NotNet { edge: fa.lead() })?;
+        let da = in_spines_turn(fa, da, corner_end(a1, x), res.zone().mm());
         let (sb, db) = if fb.exact.is_some() {
             let db = face_box(fb)
                 .and_then(|d| beyond(&d, 0.375))
@@ -1405,9 +1419,10 @@ pub(crate) fn net_mitre(
         } else {
             let (sb, db) = net_of(fb)?;
             let db = beyond(&db, 0.375).ok_or_else(|| CornerError::NotNet { edge: fb.lead() })?;
+            let wide = widen(&sb, db).ok_or_else(|| CornerError::NotNet { edge: fb.lead() })?;
             (
-                widen(&sb, db).ok_or_else(|| CornerError::NotNet { edge: fb.lead() })?,
-                db,
+                wide,
+                in_spines_turn(fb, db, corner_end(b1, x), res.zone().mm()),
             )
         };
         let row_a = row(a0).ok_or_else(|| CornerError::NotNet { edge: fa.lead() })?;
@@ -1921,6 +1936,15 @@ pub(crate) fn net_side_turn(
     let (sa, da) = net_of(fa)?;
     let da = toward_end(&da, a.2, 0.25).ok_or_else(|| CornerError::NotNet { edge: fa.lead() })?;
     let sa = widen(&sa, da).ok_or_else(|| CornerError::NotNet { edge: fa.lead() })?;
+    // a net run on more than once round its closed spine is read over the turn about its side
+    // rail's end here, as [`net_mitre`] reads it (row `PF1992`): each point of the mitre has a
+    // second place on it a turn away, and the rib's pcurve was read there while the rails
+    // were trimmed here
+    let side_end = |r: &FaceRail, k: usize| {
+        r.on_blend
+            .point(if k == 0 { r.over.min() } else { r.over.max() })
+    };
+    let da = in_spines_turn(fa, da, side_end(a1, a.2), res.zone().mm());
     // a second net (row `PF4342`) widened toward its end as the first is; an analytic face
     // read past its box
     let (sb, db) = if fb.exact.is_none() {
@@ -1929,7 +1953,7 @@ pub(crate) fn net_side_turn(
             toward_end(&db, b.2, 0.25).ok_or_else(|| CornerError::NotNet { edge: fb.lead() })?;
         (
             widen(&sb, db).ok_or_else(|| CornerError::NotNet { edge: fb.lead() })?,
-            db,
+            in_spines_turn(fb, db, side_end(b1, b.2), res.zone().mm()),
         )
     } else {
         let end = if b.2 == 0 {
@@ -2371,13 +2395,45 @@ fn traced_or_marched(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Retried<Mitre, Vec<Owed>>, CornerError> {
-    if !pin {
-        return certified_first(n, reach, res, budget, stop);
+    let found = if pin {
+        match two_point_or_marched(n, reach, res, budget, stop)? {
+            Some(rib) => Retried::owing_none(rib),
+            None => traced_mitre(n, reach, res, budget, stop)?,
+        }
+    } else {
+        certified_first(n, reach, res, budget, stop)?
+    };
+    match off_its_turn(n, &found.value, res) {
+        Some(edge) => Err(CornerError::OffItsTurn { edge }),
+        None => Ok(found),
     }
-    match two_point_or_marched(n, reach, res, budget, stop)? {
-        Some(rib) => Ok(Retried::owing_none(rib)),
-        None => traced_mitre(n, reach, res, budget, stop),
-    }
+}
+
+/// The edge whose net the mitre `m` ends on a turn away from where the rails do (row `PF1992`). A
+/// net run on more than once round a closed rim passes one place in space twice, so a mitre read on
+/// the far pass meets both nets and the rails all the same, and the face's loop would run from one
+/// pass to the other. [`in_spines_turn`] leaves one pass to search where it finds the turn; this
+/// reads what came of it: an end of the mitre at a rail's own point, to the zone `res` gives, but
+/// more than a quarter of the net from it along `u` (no net is run on to four turns). A rail's
+/// point the mitre ends nowhere near is no such pass: a side-face turn's side rail may meet the
+/// side face elsewhere.
+fn off_its_turn(n: &Nets<'_>, m: &Mitre, res: Resolution) -> Option<EdgeId> {
+    let nets = n.s.iter().zip(&n.d).zip(&n.rails).zip(&n.edges);
+    nets.zip(m.on.iter().zip(&m.ts))
+        .find_map(|((((s, d), rails), &edge), (on, ts))| {
+            if !matches!(s, Surface::Nurbs(_) | Surface::Procedural(_)) {
+                return None;
+            }
+            let most = 0.25 * d.x_interval().length();
+            let ends = [m.over.min(), m.over.max()].map(|t| on.point(t));
+            let off = rails.iter().zip(ts).any(|(rail, &t)| {
+                let at = rail.on_blend.point(t);
+                let place = s.point(at);
+                let here = |end: &Point2| (s.point(*end) - place).length() <= res.zone().mm();
+                ends.iter().all(|end| (end.x - at.x).abs() > most) && ends.iter().any(here)
+            });
+            off.then_some(edge)
+        })
 }
 
 /// Prove's and Defer's route of [`traced_or_marched`]: the certified intersector, and where it
@@ -7403,7 +7459,7 @@ mod tee_tests {
             rails: [rail(0.0), rail(FRAC_PI_2)],
             ends: [end.clone(), end],
             turned: [None, None],
-            ends_owed: [[None; 2]; 2],
+            ends_owed: crate::geom::EndSlots::default(),
             meet: [[None; 2]; 2],
             against: false,
             surface_group: [None; 2],
@@ -8248,7 +8304,7 @@ mod generator_tests {
             rails: [shared.clone(), shared],
             ends: [end.clone(), end],
             turned: [None, None],
-            ends_owed: [[None; 2]; 2],
+            ends_owed: crate::geom::EndSlots::default(),
             meet: [[None; 2]; 2],
             against: false,
             surface_group: [None; 2],

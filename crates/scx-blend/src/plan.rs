@@ -582,6 +582,12 @@ impl Planned {
         out
     }
 
+    /// Each run that meets the next link at a smooth seam's crossing with no piece between,
+    /// and that crossing.
+    pub(crate) fn joined(&self) -> &[(usize, Crossing)] {
+        &self.joined
+    }
+
     /// The chain's roll-ons past smooth seams (row `BL47b`).
     pub(crate) fn seams(&self) -> &[Seam] {
         &self.seams
@@ -787,6 +793,7 @@ fn roll_on(
         swing,
         beyond: None,
         cut: None,
+        owed: l.owed_along(),
     };
     // a piece to the run's own end, traced with the plan ([`onto_ends`]): its cap is cut on it
     if let Some(traced) = to_end {
@@ -1269,6 +1276,7 @@ fn onto_ends(
             swing: 0.0,
             beyond: end_reach(body, run, vertex, &l, scale),
             cut: end_cut(body, run, vertex, rims),
+            owed: l.owed_along(),
         };
         // the gate above holds: the ball rolls on over the seam, and a piece the march does
         // not build is refused by name, as a join's is
@@ -1337,6 +1345,7 @@ fn read_onto_ends(
             swing: 0.0,
             beyond: end_reach(body, run, vertex, l, scale),
             cut: end_cut(body, run, vertex, rims),
+            owed: l.owed_along(),
         };
         if let Some(piece) =
             crate::trace::roll_on_to_end(body, run, at, l.edge(), tol, scale, budget, stop)
@@ -2600,6 +2609,7 @@ fn back_on(
             swing: 0.0,
             beyond: None,
             cut: None,
+            owed: l.owed_along(),
         };
         if roll_on_next(body, t.runs(), k, at).is_some() {
             return Ok(Backed::Not);
@@ -2697,6 +2707,7 @@ fn onto_links(
                 swing: 0.0,
                 beyond: None,
                 cut: None,
+                owed: l.owed_along(),
             };
             roll_on_next(body, t.runs(), k, at).is_some()
         })
@@ -2769,6 +2780,7 @@ fn joins_read(
                     swing: 0.0,
                     beyond: None,
                     cut: None,
+                    owed: l.owed_along(),
                 };
                 roll_on_next(body, t.runs(), k, at).is_some()
             })
@@ -4023,8 +4035,36 @@ fn plan_body(
             body.face(f)
                 .is_some_and(|f| matches!(f.surface(), Surface::Plane(_)))
         };
+        // row PF5708: a held chamfer whose foot leaves the plane over a smooth edge rolls onto the
+        // face beyond it (a strip whose rim is rounded): it is not run on past that edge on the
+        // plane continued, off the body
+        let mut runs_on = false;
+        if let Err(TraceError::StartsOutside { face, .. }) = &traced
+            && a.size.held_law(a.section)
+            && plane(*face)
+        {
+            let along: Vec<EdgeId> = (chain.links().iter())
+                .flat_map(|l| l.pieces().iter())
+                .collect();
+            for x in crate::on_edge::face_edges(body, *face) {
+                if along.contains(&x) {
+                    continue;
+                }
+                match crate::chain::smooth_seam(body, x, budget, stop) {
+                    Ok(true) => {
+                        runs_on = true;
+                        break;
+                    }
+                    Err(cause @ (TraceError::Exhausted(_) | TraceError::Stopped)) => {
+                        return Err(PlanError::trace(ask, cause));
+                    }
+                    Ok(false) | Err(_) => {}
+                }
+            }
+        }
         let off_plane = |face: FaceId| {
             bend == Bend::Concave
+                && !runs_on
                 && !neighbours
                 && same.is_none()
                 && !chain.is_closed()
@@ -5567,6 +5607,12 @@ fn end_at(
     if open_at(body, v) {
         return Ok(Retried::clean((CornerKind::End(EndKind::Open), false)));
     }
+    if let Some(edge) = held_to_tangent_end(body, v, e, others, ctx, budget, stop)? {
+        return Ok(Retried::clean((
+            CornerKind::End(EndKind::AtSmooth { edge }),
+            false,
+        )));
+    }
     // A tangent continuation into an unasked sharp edge of the same bend comes first: it
     // is a fact of the body, where a rail running out is a fact of the trace (the spine
     // past the open end), and the round meeting a tangent edge is what the end is. Only an
@@ -5616,9 +5662,11 @@ fn end_at(
         .flat_map(Trace::runs)
         .find(|r| r.covers(e))
         .is_some_and(|r| {
-            r.ends()
-                .iter()
-                .any(|rail| matches!(rail.get(side), Some(TraceEnd::RunsOut { .. })))
+            // row PF5695: a rail cut at its partner's led exit ([`Run::led_cut`]) does not run
+            // out there: the roll-on piece past the exit carries it on
+            r.ends().iter().enumerate().any(|(j, rail)| {
+                matches!(rail.get(side), Some(TraceEnd::RunsOut { .. })) && !r.led_cut(1 - j, side)
+            })
         });
     if runs_out {
         return Ok(Retried {
@@ -5911,6 +5959,74 @@ fn ends(body: &Brep, e: EdgeId) -> Result<[VertexId; 2], PlanError> {
         cause: TraceError::NoEdge { edge: e },
     })?;
     Ok([edge.start().id(), edge.end().id()])
+}
+
+/// The edge of `others` that `e` runs on into at `v` where the faces of both turn tangent there and
+/// change bend, or the body is smooth all round `v` ([`runs_on_tangent`]), and the chamfer of `e`
+/// comes to it held to its distances (row `PF1992`: the outer half of a mitred elbow's joint, whose
+/// chord lies inside the part): an [`EndKind::AtSmooth`] end, its cap the region between the chord
+/// and the faces. A blend that vanishes there is [`EndKind::Vanishes`] before this is asked ([`vanishes_at`]).
+fn held_to_tangent_end(
+    body: &Brep,
+    v: VertexId,
+    e: EdgeId,
+    others: &[EdgeId],
+    ctx: &Ctx<'_>,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<EdgeId>, PlanError> {
+    let held = (ctx.chains.iter())
+        .filter_map(|p| p.trace.as_ref())
+        .flat_map(Trace::runs)
+        .any(|r| r.covers(e) && r.blend().held_along());
+    if !held {
+        return Ok(None);
+    }
+    runs_on_tangent(body, v, e, others, budget, stop).map_err(|cause| match cause {
+        TraceError::Exhausted(x) => PlanError::Exhausted(x),
+        _ => PlanError::Stopped,
+    })
+}
+
+/// The edge of `others`, open and beside a face of `e`, that `e` runs on into at `v` where the faces
+/// of both turn tangent there: the crease goes on past `v` and changes its bend. Where the body is
+/// smooth all round `v` instead, the first edge beside a face of `e`: the crease dies out there (a
+/// corner where two rounds of one size meet the face above them), with no face across `v` to end a
+/// chamfer that comes to it as wide as anywhere.
+///
+/// # Errors
+///
+/// [`TraceError::Exhausted`] and [`TraceError::Stopped`].
+pub(crate) fn runs_on_tangent(
+    body: &Brep,
+    v: VertexId,
+    e: EdgeId,
+    others: &[EdgeId],
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<EdgeId>, TraceError> {
+    if !crate::corner::tangent_at(body, e, v, budget, stop)?.value {
+        return Ok(None);
+    }
+    for &o in others {
+        if shares_face(body, e, o)
+            && continues_at(body, e, o, v)
+            && crate::corner::tangent_at(body, o, v, budget, stop)?.value
+        {
+            return Ok(Some(o));
+        }
+    }
+    // no edge at `v` turns the body: the crease dies out in it, and no face across `v` ends it
+    let mut first = None;
+    for &o in others {
+        if !crate::corner::tangent_at(body, o, v, budget, stop)?.value {
+            return Ok(None);
+        }
+        if first.is_none() && shares_face(body, e, o) {
+            first = Some(o);
+        }
+    }
+    Ok(first)
 }
 
 /// The edge of `others` at `v` that `e` runs on into there as an [`EndKind::AtSmooth`] end
@@ -7112,8 +7228,8 @@ fn past_end_face(
     if f != g || sa == sb {
         return Ok(Retried::clean(None));
     }
-    let plane_first = match body.face(f).map(scx_brep::Face::surface) {
-        Some(Surface::Plane(plane)) => {
+    let plane_first = match end_plane(body, run, f, tol, budget, stop)? {
+        Some(plane) => {
             let n = Vec3::from(plane.normal(Point2::ORIGIN));
             let at = vertex.point();
             let side = |p: Point3| n.dot(p - at);
@@ -7153,6 +7269,34 @@ fn past_end_face(
         value: seam.value.then_some(Past::Seam),
         retried: seam.retried,
     })
+}
+
+/// The plane of end face `f` of `run` where the run is cut by it as by a plane: `f` stored as one,
+/// or, for a held chamfer with a curved wall, the plane its whole net is (row `PF1992`: its rail on
+/// a flat net runs on as far as on the plane, `room::flat_past`). A round past a net is cut by the
+/// crossing proved on the net itself (row `PF7438`), and a blend between nets that are planes is
+/// made on those planes ([`crate::flat::corner_flats`]).
+fn end_plane(
+    body: &Brep,
+    run: &Run,
+    f: FaceId,
+    tol: f64,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<scx_surface::Plane>, PlanError> {
+    if let Some(Surface::Plane(plane)) = body.face(f).map(scx_brep::Face::surface) {
+        return Ok(Some(*plane));
+    }
+    if !run.blend().held_along() {
+        return Ok(None);
+    }
+    for wall in run.faces() {
+        if crate::flat::whole_plane(body, wall, tol, budget, stop)?.is_none() {
+            let read = crate::flat::whole_plane(body, f, tol, budget, stop)?;
+            return Ok(read.map(|(plane, _)| plane));
+        }
+    }
+    Ok(None)
 }
 
 /// How a leave lies past its end face ([`past_end_face`]).

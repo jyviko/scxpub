@@ -60,7 +60,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use scx_blend::{BlendAsk, EdgeLaw, Size as AskSize};
+use scx_blend::{BlendAsk, Chamfer, EdgeLaw, Size as AskSize};
 use scx_brep::op::{Cx, Done, NotHonoured, Warning, WarningKind};
 use scx_brep::{Brep, EdgeId, EdgeShape, FaceId, Origin, UseGeom, VertexId};
 use scx_brep::{Changes, Entity};
@@ -995,6 +995,9 @@ pub(crate) fn stored(body: &Brep, f: FaceId, blend: &Blend) -> Result<Read, Offs
     let size = match *blend.size() {
         Size::Constant(r) => AskSize::Radius(r),
         Size::ChordWidth(w) => AskSize::ChordWidth(w),
+        // a chamfer held one distance along both faces (row PF1992) is asked again at it; two
+        // distances would name a face of the moved body, and are refused as two offsets are
+        Size::Chords([a, b]) if a == b => AskSize::Chamfer(Chamfer::Equal(a)),
         _ => return Err(unsupported(f, BlendWhy::Size)),
     };
     Ok(Some(([s1, s2], size, blend.section())))

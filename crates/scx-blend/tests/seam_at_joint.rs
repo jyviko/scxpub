@@ -366,26 +366,25 @@ fn a_turned_rim_round_whose_crossing_sits_on_a_knot_or_a_corner_seed_is_full_cle
 /// corner ring counts it and turns the same), so the turn is mitred across the ridge alone and
 /// the cut re-ends where the two rails meet on it. On the NURBS side it leans back along both
 /// links, so each rail is traced across it to the mitre (`TraceAtSeam`); on the periodic side
-/// nothing is unrolled. Each body is Full-clean, its volume the pin's (501.910445313506, the
-/// seam-free body's; the definition integrated without the kernel gives 501.910445313447)
-/// within 1e-7.
-///
-/// On the periodic side the volume is 8.060e-7 mm3 (1.6e-9 relative) under it, from two parts.
-/// The nets, cubics between stations as far apart as the tolerance allows (row PF8113), stand up
-/// to 6.6e-9 off the chords of their exact stations: 7.6e-8 mm3. At the two mitres each net has
-/// its own trim, the two up to 4.4e-7 apart with no accuracy recorded, and the volume takes that
-/// gap as it is: 7.29e-7 mm3 (row PF8376; its stated error, 4.7e-9, does not count it). On the
-/// NURBS side it is 2.66e-5 mm3 (5.3e-8), 2.56e-5 of it the sampled nets' distance.
+/// nothing is unrolled. Each body is Full-clean, its volume the held
+/// chamfer's (the pin keeps one station's offsets, 501.910445313506) within 5e-8 on the periodic
+/// side, what its fitted nets are off (3.8e-8 measured), and the sampled trace's 1e-7.
 #[test]
 fn a_rim_chamfer_whose_sides_cut_is_at_the_ridges_end_mitres_across_the_ridge() {
-    const PIN: f64 = 501.910_445_313_506;
+    // the roof rim's held volume, derived at `chain_wedge_per_run`'s `SEAM_FREE`
+    const HELD: f64 = 513.349_070_401;
     let slopes = [0.6, 0.6];
     let rim = |b: &Brep| {
         let (x, y) = (-2.5, 5.0 * 0.75f64.sqrt());
         chain_at(b, &[p(x, y, 8.0 - 0.6 * y), p(x, -y, 8.0 - 0.6 * y)])
     };
     let size = || Size::Chamfer(Chamfer::Equal(mm(1.0)));
-    for (seam, nurbs) in [(0.0, false), (180.0, false), (0.0, true), (180.0, true)] {
+    for (seam, nurbs, within) in [
+        (0.0, false, 5e-8),
+        (180.0, false, 5e-8),
+        (0.0, true, 1e-7),
+        (180.0, true, 1e-7),
+    ] {
         let b = lean_roof(seam, 0.0, slopes, nurbs);
         let made = blended(&b, rim(&b), size(), Section::Chord)
             .unwrap_or_else(|e| panic!("seam {seam} nurbs {nurbs}: {e:?}"));
@@ -393,8 +392,8 @@ fn a_rim_chamfer_whose_sides_cut_is_at_the_ridges_end_mitres_across_the_ridge() 
         assert!(full_clean(body), "seam {seam} nurbs {nurbs}");
         let v = vol(body);
         assert!(
-            ((v - PIN) / PIN).abs() < 1e-7,
-            "seam {seam} nurbs {nurbs}: {v} against {PIN}"
+            ((v - HELD) / HELD).abs() < within,
+            "seam {seam} nurbs {nurbs}: {v} against {HELD}"
         );
     }
 }

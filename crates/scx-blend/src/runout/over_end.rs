@@ -35,7 +35,7 @@ use scx_surface::Surface;
 use scx_surface::blend::Section;
 
 use super::Missed;
-use super::past_side::{FIT_MARGIN, Pair, foot_on};
+use super::past_side::{HeldPair, Pair, fit_margin, foot_on};
 use crate::Run;
 
 /// The most steps of the walk along `C`, each a forty-eighth of the blended edge's length,
@@ -278,9 +278,8 @@ fn ends_on(
 /// `v` (spine parameter `tv`) of blended edge `e` without crossing end face `f`'s surface:
 /// the largest round whose rail still ends on `f`, less the fit margin (`margin_tol` the
 /// blended edge's tolerance), where `f` falls away under the round (module docs). `None`
-/// where nothing is judged: `f` a support, a section other than a round's or an equal
-/// chamfer's, radii that differ, the walk not seeing
-/// all of `C`, or the round's rail reaching `C`.
+/// where nothing is judged: `f` a support, a section other than a round's or a
+/// chamfer's, a ball's radii that differ, the walk not seeing all of `C`, or the round's rail reaching `C`.
 #[allow(clippy::too_many_arguments, clippy::too_many_lines)] // one judgement: the lookups, the walk, the two refinements
 pub(crate) fn fit(
     body: &Brep,
@@ -334,11 +333,19 @@ pub(crate) fn fit(
     else {
         return Ok(None);
     };
-    let [o0, o1] = st.offsets();
-    let radius = st.radius();
-    if radius <= 0.0 || (o0.abs() - o1.abs()).abs() > EFF_ZERO * (1.0 + radius) {
-        return Ok(None);
-    }
+    // a chamfer held from the edge is judged by its distance on `F`, whatever its offsets there
+    // (row `PF1992`; the module docs of `past_side`)
+    let held = HeldPair::of(run, k);
+    let radius = if let Some(h) = held {
+        h.asked
+    } else {
+        let [o0, o1] = st.offsets();
+        let radius = st.radius();
+        if radius <= 0.0 || (o0.abs() - o1.abs()).abs() > EFF_ZERO * (1.0 + radius) {
+            return Ok(None);
+        }
+        radius
+    };
     // the blended edge's length, a polygon of sixteen chords, and its way from the vertex
     let start = vertex.point();
     let (lo, hi) = (interval.min(), interval.max());
@@ -358,7 +365,7 @@ pub(crate) fn fit(
     }) - start;
     let step = length / WALK_PARTS;
     let zone = body.resolution().zone().mm();
-    let margin = FIT_MARGIN * margin_tol;
+    let margin = fit_margin(held.is_some(), margin_tol, zone);
     let most_judged = radius + margin;
     let walk = Walk {
         body,
@@ -370,6 +377,7 @@ pub(crate) fn fit(
             f: sf.surface(),
             side: sf.side(),
             g: sg.surface(),
+            held,
             radius: most_judged,
             on_g_tol: body
                 .face(g)
@@ -536,5 +544,5 @@ pub(crate) fn fit(
         return Ok(None);
     }
     let fit = most - margin;
-    Ok((fit > 0.0).then_some(fit))
+    Ok((fit > 0.0).then(|| held.map_or(fit, |h| h.named(fit))))
 }

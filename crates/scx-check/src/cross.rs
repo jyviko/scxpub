@@ -55,14 +55,26 @@
 //! so the asks met the near-coincident walls at the vertex and refused there. Cut wide,
 //! each wall's strip along its corner edge holds every point that close to its boundary
 //! (the proof above), and what is left of the two is apart by about twice the strip.
-//! Chosen from the topology before anything is asked. Other pairs and sides cut every strip
+//! Chosen from the topology before anything is asked. So too a side along a shared edge whose
+//! recorded distance from a face is more than the narrow strip, where one of the two faces is
+//! procedural (row `PF1992`): a traced
+//! chamfer's rail stands up to its fit's accuracy off the wall, so there the two faces cross
+//! where their common edge weaves about it, in and out of a narrow strip, and the search met
+//! that crossing touching its own box and refused. Every point of such a strip is within the
+//! allowance of the edge, as above; a seam running into that side ("The exception" below)
+//! leaves it wide, less the narrow strip the seam may lie across of its end. Other pairs and sides cut every strip
 //! narrow, since a wider cut only moves the search's cell edges there. A side
 //! a collapsed edge's point or a seam comes within the wide strip of is cut **narrow**,
 //! [`RIM`]` allowed / 3`, and kept whole where one comes within that. The exception is a
-//! seam running from side to side no wider across than the other direction's narrow strip
-//! (a cylinder's or cone's): a point of a narrow strip reaching it first is within
+//! seam running into a side, no wider across than the other direction's narrow strip and
+//! with an end at that side (a cylinder's or cone's, at both its sides): a point of that
+//! side's narrow strip reaching it first is within
 //! `2 RIM allowed / 3` along it of its end, a vertex of curve edges, so its `sd` is at most
-//! `RIM allowed`, inside the band the verdict leaves to [`Why::AtAllowance`]. A side is also
+//! `RIM allowed`, inside the band the verdict leaves to [`Why::AtAllowance`]. Only the end at
+//! the strip's own side is read, so on a procedural face the side is cut the same where the
+//! seam stops short of the far side (row `PF1992`: a chamfer closed round a tube, its seam cut off by the next
+//! chamfer at 0.64 of its width; its side along the rail was kept whole, and the two faces'
+//! crossing ran along the ask's own boundary past the corner's ball). A side is also
 //! kept whole on a face with no loop and across a closed direction the box spans a whole
 //! period of, where the box is cut to one period (it is an outward enclosure, longer by its
 //! rounding). A face wholly in its strips has nothing deeper to cross with.
@@ -3165,8 +3177,26 @@ fn pair<'n, 'b: 'n>(
         } else {
             Vec::new()
         };
+        // So are the sides along a shared edge that is known to its faces no nearer than the
+        // narrow strips are wide (module doc, "Rim strips"; row PF1992).
+        // Between two analytic faces the narrow strips stand: a wider cut only moves the
+        // search's cell edges there (two tubes at a bend's end were no longer decided).
+        let traced = [a, b].map(|f| matches!(f.surface(), Surface::Procedural(_)));
+        let loose: Vec<EdgeId> = (shared.iter().copied())
+            .filter(|_| traced.contains(&true))
+            .filter(|&e| {
+                let known = |f: Face<'_>| {
+                    f.uses().filter(|u| u.edge().id() == e).any(|u| {
+                        crate::gaps::stated(u.bound(), 0.0)
+                            .max(crate::gaps::stated(u.edge().accuracy(), 0.0))
+                            > narrow[0].min(narrow[1])
+                    })
+                };
+                known(a) || known(b)
+            })
+            .collect();
         let corner_wide = on_net.map(|acc| (allowed - acc).max(0.0));
-        let [at_a, at_b] = corner_wide.map(|w| (w, at_corners.as_slice()));
+        let [at_a, at_b] = corner_wide.map(|w| (w, at_corners.as_slice(), loose.as_slice()));
         // A rim strip can rule out a crossing, but it contains precisely
         // the edge and corner witnesses needed for shell contact.
         // At an existing point joint, keep the corner strips chosen
@@ -5188,7 +5218,7 @@ fn inner(
     axes: Option<&band::AxisSpeeds>,
     narrow: f64,
     wide: f64,
-    corner: (f64, &[VertexId]),
+    corner: (f64, &[VertexId], &[EdgeId]),
 ) -> Option<Extent2d> {
     let Some(axes) = axes else {
         return Some(uv);
@@ -5209,14 +5239,23 @@ fn inner(
     let (hn, hw) = (width(narrow), width(wide.max(narrow)));
     let spans = [uv.x_interval(), uv.y_interval()];
     // Each side's wide width: `wide`, or the corner's along a curve edge ending at one of its
-    // vertices whose pcurve lies wholly in that strip.
+    // vertices, or one of its edges, whose pcurve lies wholly in that strip.
     let mut hw = hw.map(|w| [w; 2]);
-    let (corner_w, at_corners) = corner;
-    if !at_corners.is_empty() {
+    // The sides cut wide along a shared edge.
+    let mut held = [[false; 2]; 2];
+    let (corner_w, at_corners, along_edges) = corner;
+    // What a side a seam runs into may be cut at, whatever its strip was chosen by: the seam may
+    // lie the narrow strip across of its end there, which `wide` leaves no room for on a slow pair
+    // (t2 1257M).
+    let beside_seam = width((corner_w - narrow).max(narrow));
+    if !(at_corners.is_empty() && along_edges.is_empty()) {
         let hc = width(corner_w.max(wide).max(narrow));
+        // a seam that runs into such a side may lie the narrow strip across of its end there
+        let hl = width((corner_w - narrow).max(wide).max(narrow));
         for u in face.uses() {
             let e = u.edge();
-            if !e.ends().iter().any(|v| at_corners.contains(v)) {
+            let shared = along_edges.contains(&e.id());
+            if !shared && !e.ends().iter().any(|v| at_corners.contains(v)) {
                 continue;
             }
             let (EdgeShape::Curve { .. }, UseGeom::Pcurve { curve, interval }) =
@@ -5225,10 +5264,12 @@ fn inner(
                 continue;
             };
             let en = curve.enclose_over(interval.min(), interval.max());
-            for ((w, x), (along, c)) in hw
+            let hc = if shared { hl } else { hc };
+            for (((w, x), (along, c)), held) in hw
                 .iter_mut()
                 .zip(&spans)
                 .zip([(en.x, hc[0]), (en.y, hc[1])])
+                .zip(&mut held)
             {
                 if !along.is_finite() {
                     continue;
@@ -5236,9 +5277,11 @@ fn inner(
                 let [low, high] = w;
                 if along.hi <= x.min() + c {
                     *low = low.max(c);
+                    held[0] |= shared;
                 }
                 if along.lo >= x.max() - c {
                     *high = high.max(c);
+                    held[1] |= shared;
                 }
             }
         }
@@ -5265,8 +5308,8 @@ fn inner(
     }
     // The seams' pcurves and the collapsed edges' points narrow the sides whose wide strip
     // they come within, and keep whole those whose narrow strip they come within, but for a
-    // seam running from one side to the other of a direction no wider across it than the
-    // other direction's narrow strip: a point of a narrow strip of that direction reaching
+    // seam running into a side of a direction, no wider across it than the other direction's
+    // narrow strip and ending at that side: a point of that side's narrow strip reaching
     // the seam first is within `narrow` of it, the seam point within `2 narrow` of the
     // seam's end in that strip, and that end is a vertex of curve edges (module doc).
     // A pcurve whose enclosure is not finite (a chart's turn over a closed run of its curve)
@@ -5299,21 +5342,40 @@ fn inner(
             {
                 let near = |h: f64| [along.lo <= x.min() + h, along.hi >= x.max() - h];
                 let wide_near = [along.lo <= x.min() + w[0], along.hi >= x.max() - w[1]];
-                for (cut, wide_near) in side.iter_mut().zip(wide_near) {
-                    if wide_near && *cut == Cut::Wide {
-                        *cut = Cut::Narrow;
-                    }
-                }
                 let at_low = |i: Ivl| i.hi <= x.min() + h;
                 let at_high = |i: Ivl| i.lo >= x.max() - h;
-                let through = ends
+                // Per side, whether the seam runs into it: no wider across than the other
+                // direction's narrow strip, with an end at that side. The proof reads the end
+                // at the strip's own side alone, so a seam that stops short of the far side
+                // (a chamfer closed round a tube and trimmed by its neighbour) is one at the
+                // side it starts from (row `PF1992`).
+                let thin = across.hi - across.lo <= h_across;
+                // On an analytic face the seam must run from side to side: a wall's strip cut
+                // narrow where it was kept whole only moves the search's cell edges.
+                let traced = matches!(face.surface(), Surface::Procedural(_));
+                let runs_in = ends
                     .and_then(|e| e.get(d).copied())
-                    .is_some_and(|(p, q)| (at_low(p) && at_high(q)) || (at_low(q) && at_high(p)));
-                if through && across.hi - across.lo <= h_across {
-                    continue;
+                    .map_or([false; 2], |(p, q)| {
+                        let at = [at_low(p) || at_low(q), at_high(p) || at_high(q)];
+                        at.map(|side| thin && side && (traced || at == [true; 2]))
+                    });
+                let held = held.get(d).copied().unwrap_or_default();
+                for (i, (((cut, wide_near), held), runs_in)) in
+                    (side.iter_mut().zip(wide_near).zip(held).zip(runs_in)).enumerate()
+                {
+                    if !(wide_near && *cut == Cut::Wide) {
+                        continue;
+                    }
+                    if !(runs_in && held) {
+                        *cut = Cut::Narrow;
+                    } else if let (Some(most), Some(w)) =
+                        (beside_seam.get(d), hw.get_mut(d).and_then(|w| w.get_mut(i)))
+                    {
+                        *w = w.min(*most);
+                    }
                 }
-                for (cut, narrow_near) in side.iter_mut().zip(near(h)) {
-                    if narrow_near {
+                for ((cut, narrow_near), runs_in) in side.iter_mut().zip(near(h)).zip(runs_in) {
+                    if narrow_near && !runs_in {
                         *cut = Cut::Whole;
                     }
                 }
@@ -9086,7 +9148,7 @@ mod tests {
             axes.as_ref(),
             1e-9,
             1e-9,
-            (0.0, &[]),
+            (0.0, &[], &[]),
         );
         assert!(cut.is_some_and(|e| face.surface().to_nurbs(&e).is_ok()));
         assert!(cut.is_some_and(|e| e.x_max() - e.x_min() >= p * (1.0 - 4.0 * f64::EPSILON)));

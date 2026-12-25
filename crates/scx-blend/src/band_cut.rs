@@ -391,6 +391,7 @@ fn shrunk(blend: &Blend, f: f64) -> Option<Blend> {
         blend.section(),
     )
     .ok()
+    .map(|b| b.narrowing_to(blend.narrows()))
 }
 
 /// The ball of `blend` at station `t` grown from the edge ([`Judge::edges_own_keeps`]), its feet

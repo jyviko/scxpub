@@ -6,9 +6,15 @@
 //! Which of the two defines an edge is read from its faces, before anything is solved
 //! ([`crate::wedge::keeps_side`]): where they are proved to cross at a fold all along it, their
 //! own meeting; where the crease closes at an end the faces are tangent there and share no
-//! direction, and the edge's curve is all there is. On an edge whose faces cross, a meeting not
-//! solved, or further from the edge than the edge's own accuracy, is an error: the edge's curve
-//! does not stand in for it.
+//! direction, and the edge's curve is all there is; so it is where the proof settles neither. On
+//! an edge whose faces cross, a meeting not solved, or further from the edge than the edge's own
+//! accuracy, is an error: the edge's curve does not stand in for it.
+//!
+//! And only where the chamfer is as deep as the edge's own radius of curvature at a sampled station
+//! (a knot of its curve, or the middle between two): there the planes square to the edge cross
+//! inside the chamfer, its feet stand still or turn back, and how far they do rests on the
+//! curvature, which a curve fitted to the edge has only roughly. A shallower chamfer's feet run on
+//! along the edge whatever that error is, and keep the edge's curve (row `PF1992`).
 //!
 //! The meeting is measured between the places it is written at, not bounded, in every mode
 //! (`Owed::RimBetween`, on every face built from a run that reads one, [`super::Run::rim`]). What
@@ -19,6 +25,7 @@ use scx_brep::{Brep, EdgeId, EdgeMeeting, MeetingOff};
 use scx_curve::Curve;
 use scx_num::budget::{Budget, Stop};
 use scx_num::extent1d::Extent1d;
+use scx_nurbs::Approach;
 use scx_surface::blend::{RimError, RimOff, rim};
 
 use crate::TraceError;
@@ -28,7 +35,8 @@ const SHARE: f64 = 0.125;
 
 /// The curve the faces of edge `e` meet in, on the edge's parameter, for a chamfer of depth up
 /// to `depth` (mm); `None` where `curve`, the edge's own over `over`, defines it: a line, a
-/// circle or another closed form, or an edge whose crease closes at an end.
+/// circle or another closed form, an edge whose crease closes at an end, or one that at no sampled
+/// station bends as tightly as the chamfer is deep.
 ///
 /// The curvature is aimed at so that a foot at `depth`, whose rate along the rim it is off by
 /// `depth` times as much, is moved by no more than [`SHARE`] of the tolerance over the whole
@@ -71,6 +79,28 @@ pub(super) fn held(
     Ok(rim)
 }
 
+/// Whether a chamfer of depth `depth` (mm) is as deep as the radius of curvature of `curve`, an
+/// edge's own over `[ta, tb]`, at a sampled station: one of its `knots` or the middles between them.
+fn as_deep_as_it_bends(curve: &Curve, knots: &[f64], [ta, tb]: [f64; 2], depth: f64) -> bool {
+    let bends = |t: f64, side: Approach| {
+        let jet = curve.jet::<2>(t, side);
+        let speed = jet.d[0].length();
+        // the radius is `speed^3 / |d1 x d2|`; written so that a point at rest is no reason
+        depth * jet.d[0].cross(jet.d[1]).length() >= speed * speed * speed && speed > 0.0
+    };
+    let mut at = vec![ta, tb];
+    at.extend(knots.iter().copied().filter(|t| *t > ta && *t < tb));
+    at.sort_by(f64::total_cmp);
+    at.windows(2).any(|w| match w {
+        [a, b] if a < b => {
+            bends(*a, Approach::Above)
+                || bends(0.5 * (a + b), Approach::Above)
+                || bends(*b, Approach::Below)
+        }
+        _ => false,
+    })
+}
+
 /// [`held`], written anew, and how far it was measured from the faces' own meeting.
 fn written(
     body: &Brep,
@@ -81,11 +111,16 @@ fn written(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<(Option<Curve>, Option<MeetingOff>), TraceError> {
-    let closes = crate::wedge::keeps_side(body, e, budget, stop)?;
     let Curve::Nurbs(own) = curve else {
         return Ok((None, None));
     };
-    if closes {
+    let closes = match crate::wedge::keeps_side(body, e, budget, stop) {
+        // not settled either way: no crossing is proved, so the edge's curve is the spine
+        // (row PF1992; its run owes the wedge, `Owed::WedgeKept`)
+        Err(TraceError::LeavesWedge { turns: false, .. }) => true,
+        closes => closes?,
+    };
+    if closes || !as_deep_as_it_bends(curve, own.knots(), [ta, tb], depth) {
         return Ok((None, None));
     }
     let Some(over) = Extent1d::new(ta, tb) else {

@@ -202,11 +202,24 @@ fn a_rim_whose_top_falls_away_and_rises_is_chamfered_at_its_sections_volume() {
         (8.0, 819.689_900),
         (8.2, 865.008_752),
     ] {
-        let (made, report) = chamfered(&body, &rim, d, Proofs::Sample).unwrap();
-        assert_eq!(report.class, Class::Solid, "{d} {report:?}");
-        assert!(report.is_clean(), "{d} {report:?}");
-        let v = vol(&made);
-        assert!((v - (bare - wedge)).abs() < 1e-3, "{d}: {v} {bare} {wedge}");
+        // 8.2 is the last size short of the limit (8.266): under both proofs (row PF5703)
+        let proofs: &[Proofs] = if d > 8.1 {
+            &[Proofs::Sample, Proofs::Prove]
+        } else {
+            &[Proofs::Sample]
+        };
+        for &proofs in proofs {
+            let (made, report) = chamfered(&body, &rim, d, proofs).unwrap();
+            assert_eq!(report.class, Class::Solid, "{d} {proofs:?} {report:?}");
+            if proofs == Proofs::Sample {
+                assert!(report.is_clean(), "{d} {report:?}");
+            }
+            let v = vol(&made);
+            assert!(
+                (v - (bare - wedge)).abs() < 1e-3,
+                "{d} {proofs:?}: {v} {bare} {wedge}"
+            );
+        }
     }
 }
 
@@ -420,10 +433,9 @@ fn a_rim_through_a_pole_moved_by_a_rounding_is_chamfered_at_its_sections_volume_
                     .with_geometry_promotion_disabled(true);
                 let got = chamfered_under(&body, &ball_rim(&body), 1.0, &settings);
                 let unread = op == BooleanOp::Subtract && axis != 0 && way < 0.0;
-                if unread {
-                    let cause = match got {
-                        Err(InsertError::Plan(PlanError::Trace { cause, .. })) => cause,
-                        got => panic!("{what}: {:?}", got.map(|(_, report)| report)),
+                if unread && let Err(got) = &got {
+                    let InsertError::Plan(PlanError::Trace { cause, .. }) = got else {
+                        panic!("{what}: {got:?}");
                     };
                     let early = matches!(cause, TraceError::KnifeEdge { .. });
                     assert!(early, "{what}: {cause:?}");

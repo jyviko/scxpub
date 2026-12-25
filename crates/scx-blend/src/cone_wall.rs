@@ -38,6 +38,8 @@
 //!
 //! The strips and caps are exact. The round is the insert's net, certified, or sampled where
 //! the caller samples: its rails then record what they owe, as the insert's do.
+//! A chamfer's net, held along its faces' sections, is sampled in every mode
+//! (`Owed::ChamferAlong`): the edges of its face on the body carry that record too.
 
 use scx_bodyq::{PointClass, classify_point};
 use scx_boolean::{BooleanOp, boolean};
@@ -88,6 +90,8 @@ struct Tool {
     blend: Blend,
     /// The box about `body`.
     held: Extent3d,
+    /// What a held chamfer's sampled rails owe, and how far they are off (row `PF1992`).
+    sampled: Option<(Basis, f64)>,
 }
 
 /// The body less the rounds of `plan`'s edges (the module docs), one region `W` an edge; the
@@ -233,8 +237,14 @@ fn take(
                     blend: crate::MadeBlend::Rolled(t.blend.clone()),
                 }),
         );
-        if made.len() == before {
+        let Some(new) = made.get(before..).filter(|m| !m.is_empty()) else {
             return Ok(None);
+        };
+        if let Some((basis, far)) = t.sampled {
+            let Some(b) = crate::crease_sheet::record_sampled(&at, basis, far, new, cx)? else {
+                return Ok(None);
+            };
+            at = b;
         }
     }
     Ok(Some((at, changes, made, Vec::new())))
@@ -605,6 +615,13 @@ fn tool(
     let Some(held) = w.bounding_box() else {
         return Ok(None);
     };
+    let sampled = face.sampled().filter(|_| run.blend().held_along());
+    let sampled = sampled.map(|basis| {
+        let far = (face.rails().iter())
+            .filter_map(FaceRail::bound)
+            .fold(0.0, f64::max);
+        (basis, far)
+    });
     Ok(Some(Tool {
         body: w,
         rounds,
@@ -612,6 +629,7 @@ fn tool(
         edge,
         blend: run.blend().clone(),
         held,
+        sampled,
     }))
 }
 

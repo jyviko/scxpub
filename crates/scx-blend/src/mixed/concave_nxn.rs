@@ -3255,7 +3255,7 @@ mod tests {
             rails: [rail(0, o0, 0.0), rail(1, o1, 1.0)],
             ends: [end.clone(), end],
             turned: [None, None],
-            ends_owed: [[None; 2]; 2],
+            ends_owed: crate::geom::EndSlots::default(),
             meet: [[None; 2]; 2],
             against: false,
             surface_group: [None; 2],

@@ -131,14 +131,11 @@ const HANGS: [(&str, &str); 0] = [];
 /// #851 knife-edge chamfers: since #33301 the pin measures a knife edge's distances along its
 /// faces, as on any other edge. PF5657 ported it and took them off this list.
 ///
-/// The re-pin to 0711cd35e3 (research 80, "repin-c28 as built") brought the pin's own known
-/// failure #33656: a 3 mm chamfer along an open S-shaped edge whose wedge runs from 58 to 140
-/// degrees. Both kernels hold the 3 mm at one station and remove 442.6 mm³ where the truth is
-/// 492 to 556 (row PF1992).
-const KNOWN: [(&str, &str); 1] = [(
-    "t7073-chamfer-holds-its-setback-along-a-cut-across-an-s-wall#1",
-    "bug:equal-chamfer-distance-held-at-one-station",
-)];
+/// The pin's own known failure #33656 (a 3 mm chamfer along an open S-shaped edge whose wedge runs
+/// from 58 to 140 degrees) was listed here while both kernels held the 3 mm at one station and
+/// removed 442.6 mm³ where the truth is 492 to 556. A chamfer held at every station (row PF1992)
+/// is refused there: its rail finds no end (row PF8076).
+const KNOWN: [(&str, &str); 0] = [];
 
 /// Built calls whose volume is not the pin's today ([`differs`]), each with the row that
 /// will settle it or the slug of the pin's defect (`docs/12-solidcore-bugs.md`). Run the pin
@@ -153,7 +150,63 @@ const KNOWN: [(&str, &str); 1] = [(
 /// capsule) meet the arc's figure; the rest (the split disc, the rims through a ball's
 /// poles, the cylinder meeting a ball, the narrow ball slice) carry no truth in this suite
 /// and are listed so the list names every call the law moves.
-const DIFFERS: [(&str, &str); 40] = [
+const DIFFERS: [(&str, &str); 58] = [
+    (
+        "15505-chamfer-end-cap-between-two-faces-of-one-cylinder#3",
+        "bug:equal-chamfer-distance-held-at-one-station",
+    ),
+    (
+        "15505-chamfer-end-cap-on-one-cylinder-face#3",
+        "bug:equal-chamfer-distance-held-at-one-station",
+    ),
+    (
+        "18823-chain-and-wall-window-s1p65-top5p1-d0p4-bands-apart#3",
+        "bug:equal-chamfer-distance-held-at-one-station",
+    ),
+    (
+        "18823-chain-and-wall-window-s1p65-top5p15-d0p4-bands-apart#3",
+        "bug:equal-chamfer-distance-held-at-one-station",
+    ),
+    (
+        "18823-chain-and-wall-window-s1p65-top5p2-d0p3881-bands-apart#3",
+        "bug:equal-chamfer-distance-held-at-one-station",
+    ),
+    (
+        "18823-chain-and-wall-window-s1p75-top5p05-d0p4-bands-apart#3",
+        "bug:equal-chamfer-distance-held-at-one-station",
+    ),
+    (
+        "18823-chain-and-wall-window-s1p75-top5p15-d0p376-bands-apart#3",
+        "bug:equal-chamfer-distance-held-at-one-station",
+    ),
+    (
+        "18823-chain-and-wall-window-s1p75-top5p2-d0p3557-bands-apart#3",
+        "bug:equal-chamfer-distance-held-at-one-station",
+    ),
+    (
+        "18823-chain-and-wall-window-s1p8-top5-d0p4-bands-apart#3",
+        "bug:equal-chamfer-distance-held-at-one-station",
+    ),
+    (
+        "18823-chain-and-wall-window-s1p85-top4p95-d0p4-bands-apart#3",
+        "bug:equal-chamfer-distance-held-at-one-station",
+    ),
+    (
+        "18823-chain-and-wall-window-s1p85-top5p1-d0p3616-bands-apart#3",
+        "bug:equal-chamfer-distance-held-at-one-station",
+    ),
+    (
+        "18823-chain-and-wall-window-s1p9-top4p95-d0p4-bands-apart#3",
+        "bug:equal-chamfer-distance-held-at-one-station",
+    ),
+    (
+        "18823-chamfer-slot-wall-edge-running-on-into-a-round#3",
+        "bug:equal-chamfer-distance-held-at-one-station",
+    ),
+    (
+        "23831-chamfer-chain-folds-onto-a-step-over-a-cove#9",
+        "bug:equal-chamfer-distance-held-at-one-station",
+    ),
     (
         "15858-chamfer-spline-loft-larger-end-rim#4",
         "bug:equal-chamfer-distance-held-at-one-station",
@@ -183,11 +236,28 @@ const DIFFERS: [(&str, &str); 40] = [
     ),
     (
         "14283-chamfer-tangent-bore-edges#3",
-        "bug:chamfer-wedge-at-link-middle",
+        "bug:equal-chamfer-distance-held-at-one-station",
     ),
-    ("pt-6a66dd49329cd077#0", "bug:chamfer-wedge-at-link-middle"),
-    ("pt-86bf41bb3c2578d7#0", "bug:chamfer-wedge-at-link-middle"),
-    ("pt-f83c36b60ad650e8#0", "bug:chamfer-wedge-at-link-middle"),
+    (
+        "chamfer-slot-back-wall-across-a-rounded-groove-0-2-fits#25",
+        "bug:equal-chamfer-distance-held-at-one-station",
+    ),
+    (
+        "chamfer-slot-back-wall-across-a-rounded-groove-0-4#25",
+        "bug:equal-chamfer-distance-held-at-one-station",
+    ),
+    (
+        "pt-6a66dd49329cd077#0",
+        "bug:equal-chamfer-distance-held-at-one-station",
+    ),
+    (
+        "pt-86bf41bb3c2578d7#0",
+        "bug:equal-chamfer-distance-held-at-one-station",
+    ),
+    (
+        "pt-f83c36b60ad650e8#0",
+        "bug:equal-chamfer-distance-held-at-one-station",
+    ),
     (
         "4055-chamfer-bar-edge-over-joined-pin#3",
         "bug:chamfer-cuts-under-a-wall-foot-by-default",
@@ -242,6 +312,14 @@ const DIFFERS: [(&str, &str); 40] = [
     ("pt-e2e8f591029a1450#0", "bug:chamfer-section-chord-setback"),
     ("pt-f1c24ab49fa6a5dc#0", "bug:chamfer-section-chord-setback"),
     ("pt-fb315feef96198d4#0", "bug:chamfer-section-chord-setback"),
+    (
+        "13682-chamfer-one-arc-of-a-square-to-circle-loft-rim-d1#0",
+        "bug:equal-chamfer-distance-held-at-one-station",
+    ),
+    (
+        "14073-fillet-eight-edges-along-a-chamfer-of-a-drafted-rounded-block-r1#6",
+        "bug:equal-chamfer-distance-held-at-one-station",
+    ),
 ];
 
 /// Volumes worked out here, with their relative tolerance, for calls whose case names none
@@ -371,17 +449,10 @@ const DIFFERS: [(&str, &str); 40] = [
 /// `(4/3)(4 - pi)` to its rounding).
 ///
 /// `14283-chamfer-tangent-bore-edges#3` and the crossing pipes `pt-6a66dd49329cd077`,
-/// `pt-86bf41bb3c2578d7`, `pt-f83c36b60ad650e8` (row `PF5162`, one reading per split run): a
-/// chamfer's sizes are fixed offsets at the wedge read at its run's middle, whatever seam splits
-/// the run (docs/12 `chamfer-wedge-at-link-middle`). The bore's two edges are one run of
-/// `x = -z^2 / 200` on the bore, tangent end to tangent end, read at (-25, 0, 50 sqrt 2), wedge
-/// `acos(1/3)`, so the offset is `tan(acos(1/3) / 2) = 1 / sqrt 2`: the chamfer takes
-/// 17.465697046 (flux of the closed tube bore strip, ruled chamfer, cut strip, Gauss-Legendre)
-/// from the case's 741105.5166023. The case's 740832.7227191 reads the pieces' middles (offset
-/// 2.8687, the same quadrature gives its 272.79387). The pipes (r 10, 40 long, crossing) are
-/// `8000 pi - 16000 / 3`; read at the half ellipse's middle (wedge 90 degrees, offset `d`) the
-/// chamfer adds `(2/3) r d^2 = (20/3) d^2` at 0.5, 1 and 2, the pin's own answer with the pipes'
-/// seams turned off the run (the pin reads the pieces: `20 d^2`).
+/// `pt-86bf41bb3c2578d7`, `pt-f83c36b60ad650e8` (row `PF1992`): held at the distance along each
+/// face at every station. The bore's chamfer takes 47.42434 from the case's 741105.5166023. The
+/// pipes (r 10, 40 long, crossing) are `8000 pi - 16000 / 3`, and the chamfer adds the integral of
+/// its section along the half ellipses at 0.5, 1 and 2. The pin reads one wedge for each piece.
 ///
 /// `3295-fillet-three-concave-edges-of-a-tripod-corner-r2#9` and `...-three-convex-...#9` (row
 /// `PF5177`, Brett D61 12-17: where three rounds meet at a vertex with a sharp edge between
@@ -494,6 +565,24 @@ const DIFFERS: [(&str, &str); 40] = [
 ///   `same_convexity_valence3_unequal_radii_exact_corners`, the #17346 block and pockets, #11429's
 ///   prism and #15487's plates (whose `expected` volumes are the pin patch's).
 ///
+/// The rows of `15505`, `18823` and `23831` (row `PF1992`, rulings D59, D70 = B): a chamfer stands
+/// its distance along each face at every station, in the plane square to the edge. The body before
+/// it by its own form, less the chamfer by integrals apart from both kernels: sections square to a
+/// closed edge, and over an open one the height between the chord and the faces, clipped at the end
+/// faces. Two orders agree to 1e-7 or better. `18823`'s groove is read from the case's body (radius
+/// 2.999971230, its axis 2.499976 over the slope); its two windows named for bands that overlap
+/// under the pin's law have bands 0.0024 and 0.0071 apart under this one. `23831`'s own figure,
+/// 33218.6226954, lays strips by distance, not along the faces.
+/// `2893-chamfer-two-distances-elliptical-rim#3` the same way, its two orders 1e-6 apart: scx is 2.7e-5
+/// under it, 4e-7 mm over the 67 mm^2 of the chamfer, whose net states 1e-5 mm (4e-7 of the volume).
+///
+/// The rows of the pin tests' chamfers (`pt-*`), `13682`, `14073#6`, `3779` and `4332` are the same
+/// law's by the same integrals, each figure's bound 5e-5 or better (the lofts') and mostly 1e-8 of
+/// it: a chain up to a cusp of two rounds (both hands, 0.714460 off the block's 7632.672167),
+/// crossing cylinders, hole mouths, the open sloped boss (the half picked), a corner onto a
+/// rim's round (closed form), crossing pipes, the square-to-circle loft's rims, spline rims. scx is
+/// 4.2e-4 under `4332`'s, half a millionth of a mm over its band.
+///
 /// With the chord's turn each form gives the pin's recorded volume to 1e-9.
 ///
 /// Three pin tests' calls whose Sampled builds the pin's volume cannot judge (row `PF7569`), as it
@@ -510,10 +599,126 @@ const DIFFERS: [(&str, &str); 40] = [
 ///
 /// `core3433-fillet-four-box-edges-full-round-on-a-loft-top-r35` holds no truth here: its calls
 /// are [`AMBIGUOUS`].
-const TRUTHS: [(&str, usize, f64, f64); 81] = [
+const TRUTHS: [(&str, usize, f64, f64); 134] = [
     ("pt-68829d71fe5d5c98", 0, 52.707112691, 1e-7),
     ("pt-e2e8f591029a1450", 0, 48.745648277, 1e-7),
     ("pt-6d530d9364573fab", 0, 1281.094537061, ACCURACY),
+    ("pt-0c7bbf68a370706b", 0, 7_631.957_707, ACCURACY),
+    ("pt-cf738cf7be887bc0", 0, 7_631.957_707, ACCURACY),
+    (
+        "2893-chamfer-two-distances-elliptical-rim",
+        3,
+        1_726.176_501_500,
+        2e-8,
+    ),
+    (
+        "chamfer-slot-back-wall-across-a-rounded-groove-0-2-fits",
+        25,
+        7_931.918_989_840,
+        ACCURACY,
+    ),
+    (
+        "chamfer-slot-back-wall-across-a-rounded-groove-0-4",
+        25,
+        7_931.837_122_072,
+        ACCURACY,
+    ),
+    (
+        "15505-chamfer-end-cap-between-two-faces-of-one-cylinder",
+        3,
+        4819.022041216,
+        ACCURACY,
+    ),
+    (
+        "15505-chamfer-end-cap-on-one-cylinder-face",
+        3,
+        4820.007726444,
+        ACCURACY,
+    ),
+    (
+        "18823-chain-and-wall-window-s1p65-top5p1-d0p4-bands-apart",
+        3,
+        4961.623517436,
+        ACCURACY,
+    ),
+    (
+        "18823-chain-and-wall-window-s1p65-top5p15-d0p4-bands-apart",
+        3,
+        4961.623517436,
+        ACCURACY,
+    ),
+    (
+        "18823-chain-and-wall-window-s1p65-top5p2-d0p3881-bands-apart",
+        3,
+        4961.640372235,
+        ACCURACY,
+    ),
+    (
+        "18823-chain-and-wall-window-s1p75-top5p05-d0p4-bands-apart",
+        3,
+        4961.623517436,
+        ACCURACY,
+    ),
+    (
+        "18823-chain-and-wall-window-s1p75-top5p1-d0p4-bands-overlap-refused",
+        3,
+        4961.623517436,
+        ACCURACY,
+    ),
+    (
+        "18823-chain-and-wall-window-s1p75-top5p15-d0p376-bands-apart",
+        3,
+        4961.656998741,
+        ACCURACY,
+    ),
+    (
+        "18823-chain-and-wall-window-s1p75-top5p2-d0p3557-bands-apart",
+        3,
+        4961.683732398,
+        ACCURACY,
+    ),
+    (
+        "18823-chain-and-wall-window-s1p8-top5-d0p4-bands-apart",
+        3,
+        4961.623517436,
+        ACCURACY,
+    ),
+    (
+        "18823-chain-and-wall-window-s1p8-top5p05-d0p4-bands-overlap-refused",
+        3,
+        4961.623517436,
+        ACCURACY,
+    ),
+    (
+        "18823-chain-and-wall-window-s1p85-top4p95-d0p4-bands-apart",
+        3,
+        4961.623517436,
+        ACCURACY,
+    ),
+    (
+        "18823-chain-and-wall-window-s1p85-top5p1-d0p3616-bands-apart",
+        3,
+        4961.676112546,
+        ACCURACY,
+    ),
+    (
+        "18823-chain-and-wall-window-s1p9-top4p95-d0p4-bands-apart",
+        3,
+        4961.623517436,
+        ACCURACY,
+    ),
+    (
+        "18823-chamfer-slot-wall-edge-running-on-into-a-round",
+        3,
+        4961.739517436,
+        ACCURACY,
+    ),
+    (
+        "23831-chamfer-chain-folds-onto-a-step-over-a-cove",
+        9,
+        33218.643167300,
+        ACCURACY,
+    ),
     (
         "20515-chamfer-rounded-block-top-loop-past-the-corner-radius-d3",
         6,
@@ -601,12 +806,12 @@ const TRUTHS: [(&str, usize, f64, f64); 81] = [
     (
         "14283-chamfer-tangent-bore-edges",
         3,
-        741088.050905254,
+        741_058.092_27,
         ACCURACY,
     ),
-    ("pt-6a66dd49329cd077", 0, 19801.074562052, ACCURACY),
-    ("pt-86bf41bb3c2578d7", 0, 19806.074562052, ACCURACY),
-    ("pt-f83c36b60ad650e8", 0, 19826.074562052, ACCURACY),
+    ("pt-6a66dd49329cd077", 0, 19_802.721_206_994, ACCURACY),
+    ("pt-86bf41bb3c2578d7", 0, 19_812.582_963_299, ACCURACY),
+    ("pt-f83c36b60ad650e8", 0, 19_851.506_021_428, ACCURACY),
     (
         "3295-fillet-three-concave-edges-of-a-tripod-corner-r2",
         9,
@@ -771,6 +976,53 @@ const TRUTHS: [(&str, usize, f64, f64); 81] = [
         8,
         98705.576502697,
         ACCURACY,
+    ),
+    ("pt-0608568c3da11c37", 0, 6_235.540_144_164, 1e-8),
+    ("pt-062092aada2c187e", 0, 17_488.560_030_000, 1e-8),
+    ("pt-13d2f6e682a7698b", 0, 52_424.062_870_841, 1e-8),
+    ("pt-1eb2438bd17c225e", 0, 52_424.062_870_841, 1e-8),
+    ("pt-3b55f1bc13b899e2", 0, 17_402.433_840_000, 1e-8),
+    ("pt-3fda36a3bf0ff26c", 0, 52_424.062_870_841, 1e-8),
+    ("pt-416c6b8d70b96c11", 0, 52_424.062_870_841, 1e-8),
+    ("pt-416c88890bc0b66b", 0, 2_392.932_493_975, 1e-8),
+    ("pt-50744c125cca2ce4", 0, 6_235.540_144_164, 1e-8),
+    ("pt-535c0ebe3b8b3b72", 0, 6_235.540_144_164, 1e-8),
+    ("pt-3f7ae0dd18cfc3ea", 0, 211.670_091_700, 2e-8),
+    ("pt-580e872f8f129860", 0, 213.278_644_573, 2e-8),
+    ("pt-66300e06a28183d2", 0, 9_328.385_133_873, 1e-8),
+    ("pt-66cbaf1639d3bf45", 0, 52_424.062_870_841, 1e-8),
+    ("pt-76ea88e024c55d81", 0, 52_424.062_870_841, 1e-8),
+    ("pt-8017e134989c69e0", 0, 52_424.062_870_841, 1e-8),
+    ("pt-845c0b4b9f857c13", 0, 16_544.687_310_065, 1e-8),
+    ("pt-8640f74a95368b7e", 0, 16_547.731_035_979, 1e-8),
+    ("pt-8b48a432e594b060", 0, 1_652.264_189_327, 1e-8),
+    ("pt-92e80737ea55f341", 0, 52_424.062_870_841, 1e-8),
+    ("pt-93c8cb20ea20bcd1", 0, 211.450_260_259, 2e-8),
+    ("pt-9c4050fffb0588f5", 0, 17_402.433_840_000, 1e-8),
+    ("pt-a8149a29ed226a70", 0, 16_544.687_310_065, 1e-8),
+    ("pt-b1fb511519270cf2", 0, 9_329.487_634_738, 1e-8),
+    ("pt-b35beecd3c55ed55", 0, 16_547.731_035_979, 1e-8),
+    ("pt-b6dbe384fadc2b72", 0, 1_659.368_773_699, 1e-8),
+    ("pt-bac8e6ead49a6121", 0, 17_488.560_030_000, 1e-8),
+    ("pt-cf4c586a424c6c69", 0, 52_424.062_870_841, 1e-8),
+    (
+        "13682-chamfer-one-arc-of-a-square-to-circle-loft-rim-d1",
+        0,
+        17_510.869_540_000,
+        1e-8,
+    ),
+    (
+        "14073-fillet-eight-edges-along-a-chamfer-of-a-drafted-rounded-block-r1",
+        6,
+        69_225.775_492_199,
+        1e-8,
+    ),
+    ("3779-chamfer-all-spline-spans", 3, 5_499.580_238_893, 1e-8),
+    (
+        "4332-two-distance-chamfer-of-spline-rim",
+        3,
+        22_030.825_631_292,
+        2e-8,
     ),
 ];
 /// The call whose result a case's `expected.volume_mm3` is, where that is not the case's last
@@ -3768,7 +4020,7 @@ fn a_call_lands_the_same_after_other_calls_as_alone() {
 /// vertices, edges and faces, and passes the Full check clean.
 #[test]
 fn a_turn_mitre_s_nets_are_sampled_decisions_under_sample_only() {
-    use scx_brep::op::{Proofs, decided};
+    use scx_brep::op::{Proofs, WarningKind, decided, sampled_warnings};
     let dir = pt_corpus();
     if !dir.is_dir() {
         return;
@@ -3791,6 +4043,23 @@ fn a_turn_mitre_s_nets_are_sampled_decisions_under_sample_only() {
                 found.class.name(),
                 found.list,
                 found.undecided
+            );
+            // the four corners' ribs, met by the march: their proof is still owed (row `PF8080`)
+            let ribs = sampled_warnings(&body)
+                .iter()
+                .filter(|w| {
+                    matches!(
+                        w.kind,
+                        WarningKind::Sampled {
+                            owed: Owed::RibTangentEnd
+                        }
+                    )
+                })
+                .count();
+            assert_eq!(
+                ribs,
+                if proofs == Proofs::Sample { 0 } else { 4 },
+                "{proofs:?}"
             );
             let shape = [
                 body.vertices().count(),
@@ -4542,22 +4811,48 @@ const DIMPLE_R4_BOUND: f64 = 1.5e-3;
 /// 18823, row PF2489): the three faces of the tangent chain, on the wall and the slope's
 /// pieces, are one group on one net, the round's link read against its edge on the joined
 /// spine. Insert turns the wall's rail uses that take that edge's place the other way, so the
-/// three faces merge into one (21 faces, not the 23 of a face per link) and the volume is in
-/// the hand-derived bracket.
+/// pin's three faces are one (21 faces, not the 23 of a face per link). The held chamfer (row
+/// PF1992, rulings D59, D70 = B) turns at the chain's two joints, by 7.2e-5 and 1.52e-4 radians at
+/// its feet on the groove and on the slope, more than one face may hold: two more faces, until
+/// row PF7141 fits such a joint smooth. The turns are of the feet alone, each 0.4 along its face
+/// in the plane square to the edge, by an integrator with no kernel. The volume is that
+/// chamfer's: the sharp body's 4962.012995573 less 0.273478137, integrated with no kernel to 1e-7
+/// on the body's own groove (radius 2.99997123, axis 2.499976 over the slope).
 #[test]
-fn chamfer_group_with_a_member_read_against_its_edge_builds_one_face() {
+fn chamfer_group_with_a_member_read_against_its_edge_turns_only_at_its_joints() {
     let cs = calls();
     let c = cs
         .iter()
         .find(|c| c.case == "18823-chamfer-slot-wall-edge-running-on-into-a-round" && c.index == 3)
         .unwrap();
-    let (faces, volume) = scx_built(c, |b, _, _, _, _| {
-        (b.faces().count(), scx_volume(&b).unwrap())
+    let joints = [
+        (
+            7.2e-5,
+            Point3::new(1.124_506, -7.590_848, 7.011_370),
+            Point3::new(1.368_035, -7.402_338, 6.893_362),
+        ),
+        (
+            1.52e-4,
+            Point3::new(1.564_865, -8.657_397, 6.241_321),
+            Point3::new(1.822_969, -8.377_942, 6.082_222),
+        ),
+    ];
+    let (faces, volume, built) = scx_built(c, |b, _, _, _, _| {
+        // the model's groove is 2.9e-5 mm off the round figures the feet are for
+        let built = joints.map(|(_, at, wall)| relations::turn_at(&b, at, wall, 2e-4));
+        (b.faces().count(), scx_volume(&b).unwrap(), built)
     })
     .map_err(|l| l.why())
     .unwrap();
-    assert_eq!(faces, 21);
-    assert!((4961.5659..=4961.5719).contains(&volume), "volume {volume}");
+    for ((turn, at, _), built) in joints.into_iter().zip(built) {
+        let built = built.unwrap_or_else(|| panic!("no edge at {at:?}"));
+        assert!((built - turn).abs() <= 3e-6, "{at:?}: {built} for {turn}");
+    }
+    assert_eq!(faces, 21 + 2);
+    assert!(
+        (volume - 4_961.739_517_436).abs() <= 1e-5,
+        "volume {volume}"
+    );
 }
 
 /// Rows PF3808, PF3809: the pin's test case `pt-c74a6bf134757d2c` (and its twin

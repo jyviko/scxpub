@@ -231,6 +231,9 @@ pub enum TraceError {
         face: Option<FaceId>,
         /// The spine parameter.
         t: f64,
+        /// The widest first distance, millimetres, whose chord is clear at every station of
+        /// this link read, the second in proportion; `None` where none is found.
+        fits: Option<f64>,
     },
     /// A leg of the march reached its most spans (65,536) at `t`: the rails' system turns
     /// ill-conditioned there faster than the march can follow (a step rule that shrinks
@@ -306,6 +309,18 @@ pub enum TraceError {
         /// setbacks follows it ([`ErrorKind::Refused`]). `false` where the enclosure is only
         /// too wide to settle the sign ([`ErrorKind::Unsupported`]).
         turns: bool,
+    },
+    /// Past an end of its edge, the curve a held chamfer's sections are measured from
+    /// ([`Size::Chords`](scx_surface::blend::Size::Chords)) stands off one of the two walls at `t`
+    /// by more than the tolerance (row `PF1992`): the walls stop meeting there, or the trace runs
+    /// on past where their curve was followed. A distance held from it is not the chamfer's.
+    SpineOffWall {
+        /// The edge.
+        edge: EdgeId,
+        /// The spine parameter of the station.
+        t: f64,
+        /// How far the curve stands off the wall, in mm; infinite where the wall has no foot of it.
+        off: f64,
     },
     /// The curve the faces of an edge a chamfer is held from meet in is not solved, or is
     /// further from the edge than the edge's accuracy (row `PF5548`).
@@ -510,6 +525,7 @@ impl TraceError {
         | Self::ClosingUndecided { edge, .. }
         | Self::Folds { edge, .. }
         | Self::LeavesWedge { edge, .. }
+        | Self::SpineOffWall { edge, .. }
         | Self::WedgeUnbounded { edge }
         | Self::Station { edge, .. }
         | Self::EndBall { edge, .. }
@@ -576,6 +592,7 @@ impl TraceError {
             | Self::AtSeam { .. }
             | Self::Folds { .. }
             | Self::LeavesWedge { .. }
+            | Self::SpineOffWall { .. }
             | Self::Rim { .. }
             | Self::WedgeUnbounded { .. }
             | Self::Undecided { .. }
@@ -654,6 +671,7 @@ impl TraceError {
             Self::AtSeam { .. } => "trace_at_seam",
             Self::Folds { .. } => "trace_folds",
             Self::LeavesWedge { .. } => "trace_leaves_wedge",
+            Self::SpineOffWall { .. } => "trace_spine_off_wall",
             Self::Rim { .. } => "trace_rim",
             Self::WedgeUnbounded { .. } => "trace_wedge_unbounded",
             Self::RegionUnproved { .. } => "trace_region_unproved",
@@ -807,12 +825,18 @@ impl fmt::Display for TraceError {
                 "a rail of the blend would lie on the far side of its arc's axis, its section \
                  through the axis; no size shown to build is named"
             ),
-            Self::ChordCrosses { t, .. } => write!(
-                f,
-                "at t = {t} along the edge the chamfer's flat is not clear of one of its own \
-                 faces before it reaches its far side: read at samples, it crosses that face, \
-                 touches it, or runs too near it to be told apart"
-            ),
+            Self::ChordCrosses { t, fits, .. } => {
+                write!(
+                    f,
+                    "at t = {t} along the edge the chamfer's flat is not clear of one of its own \
+                     faces before it reaches its far side: read at samples, it crosses that face, \
+                     touches it, or runs too near it to be told apart"
+                )?;
+                match fits {
+                    Some(fits) => write!(f, "; along this edge {fits} mm fits"),
+                    None => Ok(()),
+                }
+            }
             Self::Stalled { t, step, .. } => write!(
                 f,
                 "along the edge the march stalls at t = {t}: its step has shrunk to {step} \
@@ -843,6 +867,11 @@ impl fmt::Display for TraceError {
                 "along the edge the held setbacks cannot be proved to stay in the wedge \
                  over t = {}..{}",
                 t[0], t[1]
+            ),
+            Self::SpineOffWall { t, off, .. } => write!(
+                f,
+                "past the edge's end the curve the chamfer's distances are measured from stands \
+                 {off:e} mm off a wall at t = {t}"
             ),
             Self::Rim { cause, .. } => match cause {
                 scx_surface::blend::RimError::Unsolved { t } => write!(
@@ -1143,6 +1172,7 @@ impl scx_brep::Located for TraceError {
             | Self::TangentEnd { edge, .. }
             | Self::Folds { edge, .. }
             | Self::LeavesWedge { edge, .. }
+            | Self::SpineOffWall { edge, .. }
             | Self::Rim { edge, .. }
             | Self::WedgeUnbounded { edge }
             | Self::Station { edge, .. }

@@ -106,7 +106,7 @@ use scx_ssi::analytic::{self, Intersection};
 use scx_ssi::general::{CurveBound, Implicit, OnSurface as TracedOn};
 use scx_surface::blend::{
     Blend, BlendNet, ExactRound, Leader, LuneClip, LuneClipError, LuneSide, NetError, NetFit,
-    RailError, Section, SpanEnd, Spine, StationError, StationSides, Support, ValleyLune,
+    RailError, RailSpan, Section, SpanEnd, Spine, StationError, StationSides, Support, ValleyLune,
     move_lifted, span_lifted,
 };
 use scx_surface::{
@@ -381,6 +381,7 @@ const CHECKS: usize = 9;
 const PAD: f64 = 0.25;
 
 mod groups;
+pub(crate) use groups::EndSlots;
 mod plane_side;
 mod sampled;
 
@@ -407,8 +408,8 @@ pub struct BlendFace {
     pub(crate) turned: [Option<crate::turned_back::TurnedBack>; 2],
     /// Per rail and end, the proof owed where that rail's end was found at samples (a
     /// [`Leave`] owing one, row `PF1144`) and its gap from the edge it ends on: the end's
-    /// vertex records it.
-    pub(crate) ends_owed: [[Option<(Owed, f64)>; 2]; 2],
+    /// vertex records it. An end may owe proofs of several kinds, each once with its widest gap.
+    pub(crate) ends_owed: EndSlots,
     /// Per end and rail, where a turn mitre's rail ends on the one vertex both rounds' rails
     /// share there: the vertex's place. On the side edge (row `PF1955`; the pin's
     /// `RailXEdgeuse` corner vertex, made by topology and placed at the rails' crossing with
@@ -453,6 +454,44 @@ pub struct BlendFace {
 }
 
 impl BlendFace {
+    /// Whether a held chamfer's face turns across its end section `rib`, on a net it shares with the
+    /// face beyond (row `PF1992`): the net's normals on the two sides of the section part by more
+    /// than `tol` over its length. Then the section is an edge between two faces, as at a joint
+    /// inside one face ([`Self::joints`]); on any doubt it turns. `false` for any other face.
+    ///
+    /// # Errors
+    ///
+    /// A spent budget.
+    pub(crate) fn turns_across(
+        &self,
+        rib: &Rib,
+        tol: f64,
+        budget: &mut Budget,
+    ) -> Result<bool, Exhausted> {
+        // what the net is of, not which debt its trace left: a held chamfer's sections
+        let held = match &self.surface {
+            Surface::Procedural(p) => match p.definition() {
+                Definition::Blend(b) => {
+                    let size = b.base().blend().size();
+                    matches!(size, scx_surface::blend::Size::Chords(_))
+                }
+                _ => false,
+            },
+            _ => false,
+        };
+        if !held {
+            return Ok(false);
+        }
+        let [p, q] = [rib.over.min(), rib.over.max()].map(|t| rib.on_blend.point(t));
+        let v = [p.y.min(q.y), p.y.max(q.y)];
+        let sides = [Approach::Below, Approach::Above];
+        let [Some(near), Some(far)] = sides.map(|s| ruled_normals(&self.surface, p.x, v, s)) else {
+            return Ok(true);
+        };
+        let allowed = tol / near.len.max(far.len) * (1.0 - 4.0 * f64::EPSILON);
+        Ok(!turn_within(near, far, allowed, budget)?)
+    }
+
     /// What the face's net owes for a retry it took on the way: [`Owed::PinRetry`] where a
     /// walled net's plane foot took the pin's retry (RD80,
     /// [`scx_surface::blend::Blend::to_nurbs_walled`]); the caller holding `cx` notes it.
@@ -1361,6 +1400,12 @@ pub enum GeomError {
         /// The chain.
         chain: usize,
     },
+    /// A face was built without the proof one of its rail ends owes: the body would claim that
+    /// end proved. scx's own fault, never the ask's (row `PF6732`).
+    DebtLost {
+        /// The edge the face blends.
+        edge: EdgeId,
+    },
     /// A support has no implicit form and is neither NURBS nor procedural, so no certified
     /// trace gives its pcurves: they wait for the fitter (row `BL8n`'s open item; NURBS and
     /// procedural supports are built, row `PF1739`).
@@ -1665,6 +1710,15 @@ pub enum GeomError {
         /// The joint's spine parameter.
         at: f64,
     },
+    /// A held chamfer's spine joint past the end of one of its rails, whose section does not
+    /// cross the face's end cut at one point (row PF1992): where the section starts on the
+    /// face is not told.
+    JointPastRail {
+        /// The traced edge.
+        edge: EdgeId,
+        /// The joint's spine parameter.
+        at: f64,
+    },
     /// A pcurve on the round or on an end face is refused.
     Pcurve {
         /// The traced edge.
@@ -1718,7 +1772,9 @@ impl GeomError {
             | Self::ValleyInCap { .. }
             | Self::RailOff { .. }
             | Self::JointAtOneFoot { .. }
+            | Self::JointPastRail { .. }
             | Self::Pcurve { .. } => ErrorKind::Unsupported,
+            Self::DebtLost { .. } => ErrorKind::Defect,
             Self::RollOn { cause } => cause.kind(),
             Self::Valley { cause, .. } => cause.kind(),
             Self::Exhausted(_) => ErrorKind::Exhausted,
@@ -1733,6 +1789,7 @@ impl GeomError {
         match self {
             Self::NoChain { .. } => "geom_no_chain",
             Self::NoTrace { .. } => "geom_no_trace",
+            Self::DebtLost { .. } => "geom_debt_lost",
             Self::NeedsFitter { .. } => "geom_needs_fitter",
             Self::RibNeedsGeneral { .. } => "geom_rib_needs_general",
             Self::RibTrace { .. } => "geom_rib_trace",
@@ -1763,6 +1820,7 @@ impl GeomError {
             Self::ValleyInCap { .. } => "geom_valley_in_cap",
             Self::RailOff { .. } => "geom_rail_off",
             Self::JointAtOneFoot { .. } => "geom_joint_at_one_foot",
+            Self::JointPastRail { .. } => "geom_joint_past_rail",
             Self::Pcurve { .. } => "geom_pcurve",
             Self::RollOn { cause } => cause.name(),
             Self::Valley { cause, .. } => cause.name(),
@@ -1778,6 +1836,10 @@ impl fmt::Display for GeomError {
         match self {
             Self::NoChain { chain } => write!(f, "the plan has no chain {chain}"),
             Self::NoTrace { chain } => write!(f, "chain {chain} has no trace"),
+            Self::DebtLost { .. } => write!(
+                f,
+                "a blend face was built without the mark for a proof one of its ends still owes"
+            ),
             Self::NeedsFitter { .. } => write!(
                 f,
                 "the support face is procedural: row BL8n's pcurves by the fitter"
@@ -1930,6 +1992,11 @@ impl fmt::Display for GeomError {
                     None => Ok(()),
                 }
             }
+            Self::JointPastRail { at, .. } => write!(
+                f,
+                "the held chamfer's section at its spine joint {at}, past one rail's end, does \
+                 not cross the face's end cut at one point"
+            ),
             Self::JointAtOneFoot { at, .. } => write!(
                 f,
                 "the held chamfer's section at its spine joint {at} meets the face's end at one \
@@ -2231,6 +2298,51 @@ impl NetPlan<'_> {
     }
 }
 
+/// What a run's ends owe where the joint there was placed by a rail's crossing of the links'
+/// seam ([`Run::met_along`]): both its rails end on that section.
+fn joints_owe(met: [Option<Owed>; 2]) -> impl Iterator<Item = groups::EndOwes> {
+    met.into_iter().enumerate().flat_map(|(end, owed)| {
+        (0..2).filter_map(move |rail| {
+            Some(groups::EndOwes {
+                rail,
+                end,
+                owed: owed?,
+                gap: 0.0,
+            })
+        })
+    })
+}
+
+/// Row `PF6732`: what run or piece `i` of `planned` owes at the ends it shares with a roll-on
+/// across a smooth seam, where a held chamfer's rail crosses it by its sampled rate: the run
+/// that rolls on ends there, and the piece past the seam starts there on the same rail. So does
+/// a run that meets the next link at such a crossing with no piece between.
+fn seams_owe(planned: &crate::Planned, i: usize) -> impl Iterator<Item = groups::EndOwes> + '_ {
+    let joined = planned.joined().iter().filter_map(move |(run, at)| {
+        let owed = at.owed.filter(|_| *run == i)?;
+        Some(groups::EndOwes {
+            rail: at.rail,
+            end: at.end,
+            owed,
+            gap: 0.0,
+        })
+    });
+    let rolled = planned.seams().iter().filter_map(move |s| {
+        let end = match i {
+            _ if i == s.run => s.at.end,
+            _ if i == s.piece => 1 - s.at.end,
+            _ => return None,
+        };
+        s.at.owed.map(|owed| groups::EndOwes {
+            rail: s.at.rail,
+            end,
+            owed,
+            gap: 0.0,
+        })
+    });
+    rolled.chain(joined)
+}
+
 /// [`faces`] with each face's blend: a run's, or a roll-on piece's (row `BL47b`). The pieces
 /// are traced last, once every run's face is built, so a chain refused at one of its own
 /// faces costs no march past its seams. Each run's net is fitted as `nets` says
@@ -2308,6 +2420,7 @@ pub(crate) fn chain_faces(
                 contacts.push((t, c));
             }
         }
+        let met_along = run.met_along();
         let run = if stations.is_empty() {
             std::borrow::Cow::Borrowed(run)
         } else {
@@ -2316,10 +2429,12 @@ pub(crate) fn chain_faces(
         items.push(groups::Item {
             run,
             ready: r,
-            leaves,
             net,
             proofs,
-            owes: true,
+            owes: (leaves.iter().filter_map(groups::EndOwes::of))
+                .chain(seams_owe(planned, i))
+                .chain(joints_owe(met_along))
+                .collect(),
         });
     }
     // the roll-on pieces, made ready once every run's face is; nothing is built before all
@@ -2358,10 +2473,14 @@ pub(crate) fn chain_faces(
         items.push(groups::Item {
             run: std::borrow::Cow::Owned(piece),
             ready: r,
-            leaves,
             net: NetBy::Fit,
             proofs: Proofs::Prove,
-            owes: false,
+            // a piece's own leaves of a held chamfer owe on its ends as a run's do (row PF6732)
+            owes: (leaves.iter())
+                .filter(|l| l.owed_along().is_some())
+                .filter_map(groups::EndOwes::of)
+                .chain(seams_owe(planned, s.piece))
+                .collect(),
         });
     }
     let mut built = groups::shared(body, chain, &mut items, tol, fit, res, budget, stop)?;
@@ -2370,7 +2489,6 @@ pub(crate) fn chain_faces(
         let groups::Item {
             run,
             ready,
-            leaves,
             net,
             proofs,
             owes,
@@ -2379,10 +2497,8 @@ pub(crate) fn chain_faces(
             vec![f]
         } else {
             let mut faces = build(body, &run, ready, tol, fit, net, proofs, res, budget, stop)?;
-            if owes {
-                for face in &mut faces {
-                    groups::owe_leaves(face, leaves, false, false);
-                }
+            for face in &mut faces {
+                groups::owe_ends(face, &owes, false, false);
             }
             for face in &mut faces {
                 face.surface_group = group.ends;
@@ -2390,6 +2506,9 @@ pub(crate) fn chain_faces(
             }
             faces
         };
+        if !groups::debts_kept(&faces, &owes) {
+            return Err(GeomError::DebtLost { edge: run.lead() });
+        }
         for face in faces {
             out.push(face);
             blends.push(run.blend().clone());
@@ -3613,10 +3732,14 @@ fn ready(
     let mut crests: [Option<usize>; 2] = [None; 2];
     // each crest's cap, measured as its rail crests
     let mut caps: [Option<CrestAt>; 2] = [None, None];
-    // only an exact round of fixed radius, open and with no pole, builds a crest's cap
-    // ([`Ctx::on_round`]): a net's, a pole's or a varying ball's end refuses one, so there
-    // the rail runs out as before, at its cost
-    let crestable = run.exact().is_some()
+    // only a round of fixed law, open and with no pole, builds a crest's cap: an exact
+    // round's ([`Ctx::on_round`]), or a held chamfer's net turned about its spine's axis (a
+    // ball pocket's rim, row PF1992 R2, ruled 1221zzOP (a)), whose every section is one
+    // meridian chord turned, so the crest is located along the meridian and axis
+    // ([`Ctx::on_shared`]); another net's, a pole's or a varying ball's end refuses one, so
+    // there the rail runs out as before, at its cost
+    let revolves = held_revolution(blend, tol);
+    let crestable = (run.exact().is_some() || revolves)
         && !law_varies(blend)
         && !run.closes().iter().any(Option::is_some)
         && run.closed().and_then(|c| c.pole).is_none();
@@ -3825,6 +3948,29 @@ fn ready(
         }
         if let Some(slot) = run_out.get_mut(end) {
             *slot = Some(f);
+        }
+    }
+    // row PF1992 R2: a held chamfer's net turned about its axis whose two ends crest on one
+    // rail facing each other across the turn (the pin's #32020 ends meeting, closed round
+    // the axis) meets on one section, the middle of the gap between the crests, as insert
+    // runs facing ends on to it ([`crate::insert`]'s `facing_crests`): that rail's run is
+    // the one turn from it, so the net's two end sections are the one section turned once,
+    // and its sides close rather than overlap within the tolerance
+    if revolves
+        && let [Some(k), Some(j)] = crests
+        && k == j
+        && let [Some(c0), Some(c1)] = &caps
+        && c0.far == verts.1
+        && c1.far == verts.0
+        && let (Some(s), Some(r)) = (blend.supports().get(k), runs.get_mut(k))
+    {
+        let tau = core::f64::consts::TAU;
+        let at = |t: f64| s.surface().point(s.rail().point(t));
+        let gap = r[1] - r[0] - tau;
+        // across the turn (not two ends on one side of it), the rail's ends one point
+        if gap.abs() < 0.5 * tau && (at(r[0]) - at(r[1])).length() <= 4.0 * tol + run.bound() {
+            let mid = r[0] + 0.5 * gap;
+            *r = [mid, mid + tau];
         }
     }
     crate::handoff::extend(
@@ -4211,8 +4357,9 @@ fn ready(
         }
     });
     // a crest end with no exact rails (row NG4): no cap is built on a net, so the rail runs
-    // out as before
+    // out as before, but on a held chamfer's net turned about its axis (row PF1992 R2)
     if exact.is_none()
+        && !held_revolution(blend, tol)
         && let Some(f) = ends.iter().find_map(|at| match at {
             EndAt::Crest(_, f, ..) => Some(*f),
             _ => None,
@@ -4438,8 +4585,8 @@ fn build(
         }
         for (slots, owed) in face.ends_owed.iter_mut().zip(owed) {
             for ((slot, owed), own) in slots.iter_mut().zip(owed).zip(own) {
-                if slot.is_none() && own {
-                    *slot = owed.map(|o| (o, 0.0));
+                if slot.is_empty() && own {
+                    slot.extend(owed.map(|o| (o, 0.0)));
                 }
             }
         }
@@ -4627,11 +4774,15 @@ fn build_face(
     // the ends decided to run on past before the net (rows PF953, PF1008): the net is
     // built once, over the run as far as the pin's trace reaches
     let (mut run_ahead, mut wide) = (run.clone(), along);
+    // the net is kept to each end's planned end past the end faces' cut ([`planned_until`])
+    let inner = run.blend().spine().point(along.mid());
     for (end, on) in ahead.into_iter().enumerate() {
         if !on {
             continue;
         }
-        if let Some((r, over)) = run_on(&ctx, &run_ahead, wide, end, budget, stop)? {
+        let planes = ends.get(end).map_or_else(Vec::new, |e| end_planes(body, e));
+        let planned = (planes.as_slice(), inner);
+        if let Some((r, over)) = run_on(&ctx, &run_ahead, wide, end, planned, budget, stop)? {
             (run_ahead, wide) = (r, over);
         } else {
             // the run's spans already run on past the rails' ends: a smooth vertex's cap
@@ -4639,10 +4790,10 @@ fn build_face(
             // ends, a run on the centre curve, row `PF1087`), or an end whose trace reached
             // the run's own limit there before `run_on` (row PF1906: a slot wall's round on
             // a spindle, its end face the slot's ceiling, which cuts the net past the rails'
-            // span). The net covers them as far as the pin's extension, half the run's
-            // span, as `run_on` would march it; spans that end at the rails' ends leave it
-            // as it is
-            wide = spans_on(run, wide, along, end);
+            // span). The net covers them as far as they keep both feet in their supports'
+            // grown domains (row PF1992, [`spans_on`]); spans that end at the rails' ends
+            // leave it as it is
+            wide = spans_on(run, wide, along, end, planned);
         }
     }
     // a lens end (row PF997) is the run's own end at the join the trace ran on to: the face
@@ -4671,7 +4822,14 @@ fn build_face(
     let mut keep = keep;
     let valleys = cap_rule(&on, &ends, overs, &mut wide, &mut keep)?;
     if valleys.is_empty() {
-        return Ok(vec![on.on_net(wide, keep, overs, ends, budget, stop)?]);
+        return Ok(vec![on.on_net(
+            wide,
+            keep,
+            overs,
+            (ends, caps),
+            budget,
+            stop,
+        )?]);
     }
     let vertex = |end: &EndAt| match end {
         EndAt::Square(v, ..) | EndAt::OnPlane(v, _) => Some(*v),
@@ -4778,7 +4936,14 @@ fn build_face(
             };
             ([o0, o1], [e0, e1], None)
         };
-        let mut face = on.on_net(piece(wide)?, piece(keep)?, rails, ends, budget, stop)?;
+        let mut face = on.on_net(
+            piece(wide)?,
+            piece(keep)?,
+            rails,
+            (ends, [None, None]),
+            budget,
+            stop,
+        )?;
         // row PF5622: a cap-side piece whose cut starts at its rail's end runs that rail to
         // the cap's crossing of the net's boundary ([`Ctx::rail_on_cap`]), before the rail is
         // dropped onto its support below, so its pcurve and bound cover the span it keeps
@@ -5246,50 +5411,214 @@ fn run_on(
     run: &Run,
     wide: Extent1d,
     end: usize,
+    planned: (&[Frame], Point3),
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<Option<(Run, Extent1d)>, GeomError> {
-    let on = crate::trace::past_end(ctx.body, run, ctx.run, end, ctx.tol, budget, stop).map_err(
-        |cause| match cause {
-            crate::TraceError::Exhausted(x) => GeomError::Exhausted(x),
-            _ => GeomError::Stopped,
-        },
-    )?;
-    Ok(on.and_then(|on| {
-        let (first, last) = (on.spans().first()?, on.spans().last()?);
-        let over = if end == 0 {
-            Extent1d::new(first.t()[0].min(wide.min()), wide.max())
-        } else {
-            Extent1d::new(wide.min(), last.t()[1].max(wide.max()))
+    // the march stops at the planned end, as the pin's sections past an end do
+    let cut = crate::trace::room::EndCut::new(planned.0, planned.1);
+    let on = crate::trace::past_end(
+        ctx.body,
+        [run, ctx.run],
+        end,
+        cut.as_ref(),
+        ctx.tol,
+        budget,
+        stop,
+    )
+    .map_err(|cause| match cause {
+        crate::TraceError::Exhausted(x) => GeomError::Exhausted(x),
+        _ => GeomError::Stopped,
+    })?;
+    // the net runs on over the marched leg as far as its spans keep both feet in their grown
+    // domains, proved over each span (t2 1221zzRL): the march's clipped predictor does not
+    // establish the corrected span's containment, and the same rule reads reused spans
+    // ([`spans_on`])
+    Ok(on.map(|on| {
+        // a ball's net runs as far as its march went ([`crate::trace::past_end`])
+        if !run.blend().held_along() {
+            let wide = marched(&on, wide, end).unwrap_or(wide);
+            return (on, wide);
+        }
+        let from = if end == 0 { wide.min() } else { wide.max() };
+        let to = on
+            .room()
+            .and_then(|room| room.spans_until(on.spans(), from, end));
+        // the net kept to the planned end, however far the search reached
+        let pl = planned_until(on.blend(), on.spans(), from, end, planned.0, planned.1);
+        let to = kept_to(to, pl, end);
+        let over = match to {
+            Some(to) if end == 0 => Extent1d::new(to.min(wide.min()), wide.max()),
+            Some(to) => Extent1d::new(wide.min(), to.max(wide.max())),
+            None => None,
         };
-        Some((on, over.unwrap_or(wide)))
+        (on, over.unwrap_or(wide))
     }))
 }
 
-/// `wide` run on at `end` over `run`'s own spans past it, by at most half of `along` (the
-/// pin's `surface_extension_factor`, as [`crate::trace::past_end`] marches it).
-fn spans_on(run: &Run, wide: Extent1d, along: Extent1d, end: usize) -> Extent1d {
-    let (Some(first), Some(last)) = (run.spans().first(), run.spans().last()) else {
+/// `wide` run on at `end` to where `on`'s spans end.
+fn marched(on: &Run, wide: Extent1d, end: usize) -> Option<Extent1d> {
+    let (first, last) = (on.spans().first()?, on.spans().last()?);
+    if end == 0 {
+        Extent1d::new(first.t()[0].min(wide.min()), wide.max())
+    } else {
+        Extent1d::new(wide.min(), last.t()[1].max(wide.max()))
+    }
+}
+
+/// `wide` run on at `end` over `run`'s own spans past `along`: a ball's by at most half of `along`,
+/// as [`crate::trace::past_end`] marches it; a held chamfer's as far as they carry both feet
+/// inside their supports' grown domains and within the run's own limits there
+/// ([`crate::trace::Run::room`], row PF1992): the same rule as the march past an open end, so
+/// the net's room does not depend on whether the trace already reached it (t2 1221zzQZ).
+fn spans_on(
+    run: &Run,
+    wide: Extent1d,
+    along: Extent1d,
+    end: usize,
+    planned: (&[Frame], Point3),
+) -> Extent1d {
+    if !run.blend().held_along() {
+        let (Some(first), Some(last)) = (run.spans().first(), run.spans().last()) else {
+            return wide;
+        };
+        let most = crate::trace::EXTENSION * along.length();
+        let over = if end == 0 {
+            let to = first.t()[0].max(along.min() - most);
+            Extent1d::new(to.min(wide.min()), wide.max())
+        } else {
+            let to = last.t()[1].min(along.max() + most);
+            Extent1d::new(wide.min(), to.max(wide.max()))
+        };
+        return over.unwrap_or(wide);
+    }
+    let Some(room) = run.room() else {
         return wide;
     };
-    let most = 0.5 * along.length();
+    let from = if end == 0 { along.min() } else { along.max() };
+    let (rm, pl) = (
+        room.spans_until(run.spans(), from, end),
+        planned_until(run.blend(), run.spans(), from, end, planned.0, planned.1),
+    );
+    let Some(to) = kept_to(rm, pl, end) else {
+        return wide;
+    };
     let over = if end == 0 {
-        Extent1d::new(
-            first.t()[0].max(along.min() - most).min(wide.min()),
-            wide.max(),
-        )
+        Extent1d::new(to.min(wide.min()), wide.max())
     } else {
-        Extent1d::new(
-            wide.min(),
-            last.t()[1].min(along.max() + most).max(wide.max()),
-        )
+        Extent1d::new(wide.min(), to.max(wide.max()))
     };
     over.unwrap_or(wide)
+}
+
+/// The planes of the end faces that cut the net at `end` past its rails' ends: an end face
+/// cut (`Cut`, `OnPlane`) or a chain of them (`Cuts`). Empty where the end is cut by none,
+/// or where any of them is not a plane (the net is then kept to its room alone).
+fn end_planes(body: &Brep, end: &EndAt) -> Vec<Frame> {
+    let faces: Vec<FaceId> = match end {
+        EndAt::Cut(_, f) | EndAt::OnPlane(_, f) => vec![*f],
+        EndAt::Cuts(_, chain) => chain.faces().to_vec(),
+        _ => Vec::new(),
+    };
+    let planes: Option<Vec<Frame>> = faces
+        .iter()
+        .map(|&f| match body.face(f).map(scx_brep::Face::surface) {
+            Some(Surface::Plane(p)) => Some(*p.frame()),
+            _ => None,
+        })
+        .collect();
+    planes.unwrap_or_default()
+}
+
+/// The planned end of the net kept past `from` at `end` (0 or 1): the far end of the first of
+/// `spans` (in traversal order away from `from`) whose end station's section lies wholly past
+/// every one of `planes` (the side away from `inner`, a point of the run inside its ends), so
+/// the end faces' cut of the net lies inside it. scx's own design ([`crate::trace::room::EndCut`]:
+/// the pin plans only an end cut by one plane with one transfer), modelled on the pin's planned end
+/// (`fillet_executive/session/support_plan.rs`, `fillet_solver/p5/planned.rs`): the rails' ends
+/// on the end face and the bound, the farthest station the cutting plane reaches on a
+/// section, the net built a section past it (`LastPieceEnd::of_end`, the bound moved on by a
+/// radius). The pin's trace searches over the supports' grown domains but keeps only the net to
+/// that end (t2 1221zzRL, search vs keep). The section at a station lies within its chord `w`
+/// of either foot (a round's arc is at most a half turn, inside the circle on its chord; a
+/// chamfer is its chord), so both feet past each plane by more than `w` hold it past. `None`
+/// where `planes` is empty or no span's end is past.
+fn planned_until(
+    blend: &Blend,
+    spans: &[RailSpan],
+    from: f64,
+    end: usize,
+    planes: &[Frame],
+    inner: Point3,
+) -> Option<f64> {
+    let cut = crate::trace::room::EndCut::new(planes, inner)?;
+    let sign = if end == 0 { -1.0 } else { 1.0 };
+    let [s0, s1] = blend.supports();
+    // whether the section at `t` lies wholly past every plane, its feet read on the rails
+    let past = |t: f64| {
+        cut.past(
+            s0.surface().point(s0.rail().point(t)),
+            s1.surface().point(s1.rail().point(t)),
+        )
+    };
+    let ordered: Vec<&RailSpan> = if end == 0 {
+        spans.iter().rev().collect()
+    } else {
+        spans.iter().collect()
+    };
+    for span in ordered {
+        let [a, b] = span.t();
+        let (near, far) = if end == 0 { (b, a) } else { (a, b) };
+        if (far - from) * sign <= 0.0 {
+            continue;
+        }
+        if !past(far) {
+            continue;
+        }
+        // the first station past, to the spine's resolution: bisected over the span's part
+        // past `from` (a span is the trace's step, not a section: a long leg is one span)
+        let mut lo = if (near - from) * sign < 0.0 {
+            from
+        } else {
+            near
+        };
+        if past(lo) {
+            return Some(lo);
+        }
+        let mut hi = far;
+        let res = 1e-9 * (1.0 + far.abs().max(lo.abs()));
+        while (hi - lo).abs() > res {
+            let mid = 0.5 * (lo + hi);
+            if past(mid) {
+                hi = mid;
+            } else {
+                lo = mid;
+            }
+        }
+        return Some(hi);
+    }
+    None
+}
+
+/// The nearer to `along` at `end` of the room's extent `room` and the planned end `planned`
+/// ([`planned_until`]): the trace's search may reach farther, the net kept stops at the
+/// planned end.
+fn kept_to(room: Option<f64>, planned: Option<f64>, end: usize) -> Option<f64> {
+    match (room, planned) {
+        (Some(r), Some(p)) => Some(if end == 0 { r.max(p) } else { r.min(p) }),
+        (r, None) => r,
+        // nothing admitted past `along`: nothing kept
+        (None, Some(_)) => None,
+    }
 }
 
 /// A net built once over a run's span, with what its faces read off it ([`Ctx::shared_net`]).
 struct SharedNet {
     surface: Surface,
+    /// The spine parameters it runs over.
+    wide: Extent1d,
+    /// Whether its run-on lost its walls and was cut short ([`BlendNet::clear_about`]).
+    lost: bool,
     grid: scx_nurbs_surface::NurbsSurface<3>,
     leader: Leader,
     proof: NetProof,
@@ -6343,13 +6672,30 @@ impl Ctx<'_> {
                 .get(j)
                 .map_or(Point2::ORIGIN, |s| s.rail().point(t))
         };
+        let seed = [rail_at(0), rail_at(1)];
+        let station = |cause| GeomError::Station {
+            edge: self.lead(),
+            cause,
+        };
+        // a held chamfer's sides are sampled: the run owes their bound ([`Owed::ChamferAlong`],
+        // row PF6732), and no reading stands for one here
+        if self.blend.held_along() {
+            let (x, [below, above]) = self
+                .blend
+                .feet_sides(t, seed, read, contact)
+                .map_err(station)?;
+            return Ok(FootNode {
+                t,
+                x,
+                below,
+                above,
+                station: None,
+            });
+        }
         let got = self
             .blend
-            .feet_sides_bounded(t, [rail_at(0), rail_at(1)], read, contact)
-            .map_err(|cause| GeomError::Station {
-                edge: self.lead(),
-                cause,
-            })?;
+            .feet_sides_bounded(t, seed, read, contact)
+            .map_err(station)?;
         let [below, above] = got.sides;
         Ok(FootNode {
             t,
@@ -7104,7 +7450,8 @@ impl Ctx<'_> {
                         edge: self.lead(),
                         face: f,
                     })?;
-                    self.round_crest(&surface, &rails, end, vertex, f, k, pre, budget)?
+                    let section = self.rib_between(&surface, [pre.d, pre.tp], pre.c, pre.r)?;
+                    self.round_crest(&surface, &rails, end, (vertex, f, k), pre, section, budget)?
                 }
                 // the lens past the end is a net's (row PF997): an exact round's run before
                 // it is not built
@@ -7180,7 +7527,7 @@ impl Ctx<'_> {
             rails,
             ends,
             turned: [None, None],
-            ends_owed: [[None; 2]; 2],
+            ends_owed: EndSlots::default(),
             meet: [[None; 2]; 2],
             against: false,
             surface_group: [None; 2],
@@ -7306,7 +7653,7 @@ impl Ctx<'_> {
             rails,
             ends,
             turned: [None, None],
-            ends_owed: [[None; 2]; 2],
+            ends_owed: EndSlots::default(),
             meet: [[None; 2]; 2],
             against: false,
             surface_group: [None; 2],
@@ -8194,6 +8541,77 @@ impl Ctx<'_> {
         })
     }
 
+    /// A crest end's section on a held chamfer's net turned about its axis (row PF1992 R2,
+    /// ruled 1221zzOP (a), [`held_revolution`]): the net's own section at rail `k`'s end, from
+    /// `T`, that rail's end on the net, to `D`, where the section crosses end face `f`'s
+    /// surface, nearest the `D` [`crest_at`] read on the meridian chord. The section is the
+    /// net's `u` line there, so its pcurve on the net is exact and the end face's cut on the
+    /// net meets it at `D`; `at` comes back with `T` and `D` read on the net.
+    fn net_crest(
+        &self,
+        rails: &[FaceRail; 2],
+        end: usize,
+        (f, k): (FaceId, usize),
+        mut at: CrestAt,
+        section: &dyn Fn(f64, &mut Budget) -> Result<Rib, GeomError>,
+        budget: &mut Budget,
+    ) -> Result<(CrestAt, Rib), GeomError> {
+        let e = self.sole();
+        let refused = GeomError::RunOut { edge: e, face: f };
+        let rail = rails.get(k).ok_or(refused)?;
+        let o = rail.over();
+        let t = if end == 0 { o.min() } else { o.max() };
+        let whole = section(t, budget)?;
+        let tp = rail.end_point(end);
+        let face = self.body.face(f).ok_or(refused)?;
+        let fb = face.uv_box().ok_or(refused)?;
+        let hits = scx_surface::intersect_curve(
+            whole.curve(),
+            &whole.over(),
+            face.surface(),
+            &fb,
+            self.res,
+            budget,
+            self.stop,
+        )
+        .map_err(|cause| match cause {
+            SurfaceError::Exhausted(x) => GeomError::Exhausted(x),
+            SurfaceError::Stopped => GeomError::Stopped,
+            _ => refused,
+        })?;
+        let (vd, d) = hits
+            .into_iter()
+            .filter_map(|h| match h {
+                CurveSurfaceHit::Point { t, point, .. } => Some((t, point)),
+                CurveSurfaceHit::Overlap { .. } => None,
+            })
+            .min_by(|a, b| (a.1 - at.d).length().total_cmp(&(b.1 - at.d).length()))
+            .ok_or(refused)?;
+        // the section's end at `T`: the net's `v` there, the rail's row
+        let w = whole.over();
+        let vt = match whole.curve().invert_within(tp, Some(&w), budget, self.stop) {
+            Ok(scx_curve::Inversion::Inside(x)) if x.distance <= at.reach => x.at,
+            Err(CurveError::Exhausted(x)) => return Err(GeomError::Exhausted(x)),
+            Err(CurveError::Stopped) => return Err(GeomError::Stopped),
+            _ => return Err(refused),
+        };
+        let over = Extent1d::new(vd.min(vt), vd.max(vt))
+            .filter(|x| x.length() > 0.0)
+            .ok_or(refused)?;
+        // the cap has width: `Q` stands off `D` on the net as on the chord
+        if !((d - at.q).length() > at.reach) {
+            return Err(GeomError::Grazes {
+                edge: e,
+                face: f,
+                gap: (at.q - at.tp).length(),
+                fits: at.r - (at.q - at.tp).length(),
+            });
+        }
+        at.d = d;
+        at.tp = tp;
+        Ok((at, Rib { over, ..whole }))
+    }
+
     /// A crest end (row `NG4`, #23675, the pin's `cap_end_whose_rail_misses_side_edge`):
     /// rail `k` ran out past `vertex` to where it comes nearest its support's edge `e_k` on
     /// end face `f`, short of it (where the edge dips away). The round's section there runs
@@ -8206,16 +8624,17 @@ impl Ctx<'_> {
     /// has no thickness), naming the radius whose rail reaches the edge; as
     /// [`GeomError::RunOut`] where the section is neither an arc nor a chord (row PF4802), or
     /// `e_k` or `f` does not cross it.
+    /// `section`, the round's section from `D` to `T` (the arc or chord of [`Ctx::rib_between`]
+    /// on an exact round; the net's own section on a held chamfer's net, [`Ctx::net_crest`]).
     #[allow(clippy::too_many_arguments)]
     fn round_crest(
         &self,
         surface: &Surface,
         rails: &[FaceRail; 2],
         end: usize,
-        vertex: VertexId,
-        f: FaceId,
-        k: usize,
+        (vertex, f, k): (VertexId, FaceId, usize),
         at: CrestAt,
+        section: Rib,
         budget: &mut Budget,
     ) -> Result<FaceEnd, GeomError> {
         let e = self.sole();
@@ -8225,17 +8644,14 @@ impl Ctx<'_> {
             edge: ek,
             pieces,
             far,
-            c,
-            r,
-            tp,
             q,
             d,
             plane,
             square,
             reach,
+            ..
         } = at;
         let other = rails.get(1 - k).ok_or(refused)?;
-        let section = self.rib_between(surface, [d, tp], c, r)?;
         let re =
             round_box(surface, rails).ok_or(GeomError::RibNeedsGeneral { edge: e, face: f })?;
         let a = other.end_point(end);
@@ -10668,31 +11084,31 @@ impl Ctx<'_> {
     /// cross to first order (row PF5537, [`Owed::TraceAlongKnot`]), traced sampled because the caller samples (row PF3742,
     /// [`Owed::SampledTrace`]), up to a closing piece on a net support (row PF840,
     /// [`Self::vanishes_on_a_net`], [`Owed::VanishingNet`]), or a chamfer held along a face's
-    /// sections ([`Self::held_along`], [`Owed::ChamferAlong`]), or a law read along its edge's
+    /// sections ([`Blend::held_along`], rows `PF5145`, `PF5550`, ruling D59: each foot stands its
+    /// distance along its face's section, a length read by quadrature with no enclosure;
+    /// [`Owed::ChamferAlong`], which its rails owe too, row `PF6732`; turned about the spine's
+    /// axis, [`held_revolution`], [`Owed::HeldRevolutionFit`]), or a law read along its edge's
     /// arc length by the sampled map (row PF5833, [`Owed::LawArcLength`]). Each is read from the run and
     /// its supports, before any net is built.
     fn sampled_net(&self) -> Option<Owed> {
         // each kind spelled out, so the sampled ledger finds its site
         match self.run.sampled() {
+            // a decision site's kind (only the fork's sampled arm writes one on a run): its
+            // mark is the net's, so a re-run under Prove still rebuilds it
+            Some(owed) if owed.site().is_some() => Some(owed),
+            // a held chamfer turned about its spine's axis owes its exact revolution net,
+            // which would read its feet in closed form and trace nothing (row PF6261): the
+            // trace's own debts go with it
+            _ if self.blend.held_along() && held_revolution(self.blend, self.tol) => {
+                Some(Owed::HeldRevolutionFit)
+            }
             Some(Owed::TraceContraction) => Some(Owed::TraceContraction),
             Some(Owed::TraceAlongKnot) => Some(Owed::TraceAlongKnot),
-            // a decision site's kind (only the fork's sampled arm writes one on a run)
-            Some(owed) if owed.site().is_some() => Some(owed),
+            Some(Owed::ChamferAlong) => Some(Owed::ChamferAlong),
             Some(_) => Some(Owed::TraceAtSeam),
-            None if self.held_along() => Some(Owed::ChamferAlong),
             None if self.blend.law_along() => Some(Owed::LawArcLength),
             None => self.vanishes_on_a_net().then_some(Owed::VanishingNet),
         }
-    }
-
-    /// Whether the run is a chamfer held along its sections ([`Blend::held_along`]: a
-    /// support that is no plane or a foot rolled off another face, rows `PF5145`, `PF5550`,
-    /// ruling D59): each foot stands its distance along its face's section, a length read by
-    /// quadrature with no enclosure, so the net is sampled in every mode whatever its march
-    /// proved of the stations (each proved with the length read at Newton's feet). The march
-    /// itself is the run's own route: the mark is not a route.
-    fn held_along(&self) -> bool {
-        self.blend.held_along()
     }
 
     /// Whether the run ends in a closing piece (research 80 `BL52d`), crosses no rail joint,
@@ -10905,13 +11321,13 @@ impl Ctx<'_> {
         wide: Extent1d,
         along: Extent1d,
         overs: [Extent1d; 2],
-        ends: [EndAt; 2],
+        (ends, caps): ([EndAt; 2], [Option<CrestAt>; 2]),
         budget: &mut Budget,
         stop: &Stop,
     ) -> Result<BlendFace, GeomError> {
         let [o0, _] = overs;
         let n = self.shared_net(wide, along, o0.mid(), budget, stop)?;
-        self.on_shared(&n, wide, along, overs, ends, None, budget)
+        self.on_shared(&n, along, overs, (ends, caps), None, budget)
     }
 
     /// The net over `wide` that faces keep over `along` (the run's span, or the hull of a
@@ -10927,6 +11343,18 @@ impl Ctx<'_> {
         stop: &Stop,
     ) -> Result<SharedNet, GeomError> {
         let (net, owed) = self.closing_net(wide, budget, stop)?;
+        // a held chamfer's net run on past its faces may lose its walls there (row PF1992): it ends
+        // before its first span over the tolerance beyond them, which no face may state for its own.
+        // A cut that needs the net there finds none and is refused
+        let clear = net.clear_about(along).filter(|_| self.blend.held_along());
+        let (net, wide) = match clear {
+            Some(part) => {
+                let edge = self.lead();
+                let net = net.edited(part, budget, stop);
+                (net.map_err(|cause| GeomError::Net { edge, cause })?, part)
+            }
+            None => (net, wide),
+        };
         // where the march read the rails' exits by samples (the decision site ExitSamples,
         // row PF4301), the faces built from the run are Decided as its mark records
         let owed = match self.run.exits().and_then(Owed::site).map(Site::basis) {
@@ -11000,6 +11428,8 @@ impl Ctx<'_> {
         let surface = Surface::Procedural(Arc::new(p));
         Ok(SharedNet {
             surface,
+            wide,
+            lost: clear.is_some(),
             grid,
             leader,
             proof,
@@ -11143,7 +11573,7 @@ impl Ctx<'_> {
         })
     }
 
-    /// A face on the shared net `n` (built over `wide`), its rails over `overs` and its ends
+    /// A face on the shared net `n` (built over its `wide`), its rails over `overs` and its ends
     /// at `along`'s: [`Ctx::on_net`]'s face, on a net another face may hold too (row
     /// `PF2489`). `group`, the span of the group's members' own parts where the face is one of
     /// a group's faces, the net over the group (`wide`, which runs on past the group's own ends
@@ -11152,16 +11582,15 @@ impl Ctx<'_> {
     fn on_shared(
         &self,
         n: &SharedNet,
-        wide: Extent1d,
         along: Extent1d,
         overs: [Extent1d; 2],
-        ends: [EndAt; 2],
+        (ends, caps): ([EndAt; 2], [Option<CrestAt>; 2]),
         group: Option<Extent1d>,
         budget: &mut Budget,
     ) -> Result<BlendFace, GeomError> {
         let e = self.sole();
         let orient = GeomError::Orient { edge: e };
-        let (leader, proof) = (n.leader, n.proof);
+        let (leader, proof, wide) = (n.leader, n.proof, n.wide);
         let surface = n.surface.clone();
         let grid = &n.grid;
         let d = grid.domain();
@@ -11222,7 +11651,9 @@ impl Ctx<'_> {
             Extent1d::new(min, max).map_or(re, |x| re.with_x_interval(x))
         };
         let mut out = Vec::with_capacity(2);
+        let mut crests = caps.into_iter();
         for (end, (at, short)) in ends.into_iter().zip(shorts).enumerate() {
+            let pre = crests.next().flatten();
             out.push(match at {
                 EndAt::Cuts(vertex, _) if let Some(s) = short => FaceEnd::Cut {
                     vertex,
@@ -11291,8 +11722,20 @@ impl Ctx<'_> {
                         rib,
                     }
                 }
-                // a spoke or crest end on a net is no exact section by two faces
-                EndAt::Spoke(_, f, _) | EndAt::Crest(_, f, ..) => {
+                // a crest end on a closed-form run's revolution net (row PF1992 R2, ruled
+                // 1221zzOP (a)): the crest's section is the net's meridian section at the
+                // rail's end, a chord in its plane through the axis, so the cap is the
+                // round's ([`Ctx::round_crest`]) on the net's exact form, its rib from `D`
+                // to `T` the chord's piece, its cut the end face's on the net
+                EndAt::Crest(vertex, f, k) => {
+                    let general = GeomError::RibNeedsGeneral { edge: e, face: f };
+                    let pre = pre.ok_or(GeomError::RunOut { edge: e, face: f })?;
+                    let (net, _) = exact_net(&surface).ok_or(general)?;
+                    let (pre, rib) = self.net_crest(&rails, end, (f, k), pre, &section, budget)?;
+                    self.round_crest(&net, &rails, end, (vertex, f, k), pre, rib, budget)?
+                }
+                // a spoke end on a net is no exact section by two faces
+                EndAt::Spoke(_, f, _) => {
                     return Err(GeomError::RibNeedsGeneral { edge: e, face: f });
                 }
                 EndAt::Cuts(vertex, chain) => {
@@ -11377,12 +11820,33 @@ impl Ctx<'_> {
             });
         }
         let ends: [FaceEnd; 2] = out.try_into().map_err(|_| orient)?;
+        // nearing the stretch where the run-on lost its walls the net may turn back on itself, so
+        // the face's own surface goes no farther than its cuts reach (row PF1992). A group's faces
+        // share one net, which stays whole
+        let surface = if n.lost && group.is_none() && leader == Leader::Spine {
+            let reach = kept(wide, along, Some(cut_span(&ends, wide, self.tol, leader)));
+            let base = match &surface {
+                Surface::Procedural(p) => match p.definition() {
+                    Definition::Blend(b) => Some(b.base()),
+                    _ => None,
+                },
+                _ => None,
+            };
+            match base.zip(reach).and_then(|(net, r)| net.spans_about(r)) {
+                Some(part) => self.piece_over(&surface, part, budget)?,
+                None => surface,
+            }
+        } else {
+            surface
+        };
         // row PF6113 (ruling D59): a held chamfer's section at each spine joint the face runs
         // on past, strictly inside its span (a joint at an end is that end's section already)
         let mut joints = Vec::new();
         let mut cuts = Vec::new();
+        // the joints no rib is built at: the face must run on across each unturned
+        let mut unsplit = Vec::new();
         if matches!(self.blend.size(), scx_surface::blend::Size::Chords(_)) {
-            let ends = self.body.edge(e).and_then(|x| match x.shape() {
+            let corners = self.body.edge(e).and_then(|x| match x.shape() {
                 scx_brep::EdgeShape::Curve { interval, .. } => Some([
                     (interval.min(), x.start().id()),
                     (interval.max(), x.end().id()),
@@ -11393,7 +11857,10 @@ impl Ctx<'_> {
             // end section already, and splits nothing, only where both feet lie within
             // `COINCIDE` tolerances of their rails' corners at the same end; where neither does
             // it is split; where one does and its mate is apart the section is neither, refused
-            // (`JointAtOneFoot`), as a rib from that corner's vertex is not built.
+            // (`JointAtOneFoot`), as a rib from that corner's vertex is not built. Not where the
+            // face runs on across it unturned, as past the edge's end along its tangent line
+            // (row PF1992, `trace::straight_past`): no rib is needed there, which the
+            // pieces' normals tell below.
             for t in self.blend.spine().joints() {
                 if t <= along.min() || t >= along.max() {
                     continue;
@@ -11411,15 +11878,27 @@ impl Ctx<'_> {
                         _ => None,
                     }
                 });
-                match joint_at_corner(feet, &rails, own, COINCIDE * self.tol) {
-                    JointAtCorner::Apart => {}
+                let at_one_foot = match joint_at_corner(feet, &rails, own, COINCIDE * self.tol) {
+                    JointAtCorner::Apart => false,
                     JointAtCorner::AtEnd => continue,
-                    JointAtCorner::OneFoot | JointAtCorner::Ambiguous => {
-                        return Err(GeomError::JointAtOneFoot { edge: e, at: t });
-                    }
+                    JointAtCorner::OneFoot | JointAtCorner::Ambiguous => true,
+                };
+                // read over the whole section first: where the face does not turn there it needs no
+                // rib, wherever an end cut leaves the joint off the face
+                if self.unturned_at(&surface, t, &rib, leader, budget)? {
+                    continue;
                 }
+                let rib = if at_one_foot {
+                    unsplit.push(t);
+                    rib
+                } else {
+                    match self.joint_on_face(rib, (t, own), &rails, &ends, budget)? {
+                        Some(rib) => rib,
+                        None => continue,
+                    }
+                };
                 cuts.push(t);
-                let vertex = ends
+                let vertex = corners
                     .iter()
                     .flatten()
                     .find(|(at, _)| *at == t)
@@ -11443,20 +11922,11 @@ impl Ctx<'_> {
                 let (Some(near), Some(far)) = (pieces.get(k), pieces.get(k + 1)) else {
                     return Err(GeomError::Orient { edge: e });
                 };
-                let u = leader.u(t);
-                let (lo, hi) = (rib.over.min(), rib.over.max());
-                let smooth = match (
-                    ruled_normals(near, u, [lo, hi], Approach::Below),
-                    ruled_normals(far, u, [lo, hi], Approach::Above),
-                ) {
-                    (Some(n), Some(f)) if n.len > 0.0 && f.len > 0.0 => {
-                        // the turn over the ruling's longest length: allowed rounded down
-                        let allowed = self.tol / n.len.max(f.len) * (1.0 - 4.0 * f64::EPSILON);
-                        turn_within(n, f, allowed, budget)?
-                    }
-                    _ => false,
-                };
+                let smooth = self.unturned([near, far], t, &rib, leader, budget)?;
                 if !smooth {
+                    if unsplit.contains(&t) {
+                        return Err(GeomError::JointAtOneFoot { edge: e, at: t });
+                    }
                     kept.push(((vertex, rib), t));
                 }
             }
@@ -11498,7 +11968,7 @@ impl Ctx<'_> {
             rails,
             ends,
             turned: [None, None],
-            ends_owed: [[None; 2]; 2],
+            ends_owed: EndSlots::default(),
             meet: [[None; 2]; 2],
             against: false,
             surface_group: [None; 2],
@@ -11506,6 +11976,199 @@ impl Ctx<'_> {
             joints,
             pieces,
         })
+    }
+
+    /// Whether the face's net does not turn at the spine joint `t`, across its whole section
+    /// `rib` there ([`Self::unturned`]); `false` where the net is not cut there.
+    ///
+    /// # Errors
+    ///
+    /// A spent budget.
+    fn unturned_at(
+        &self,
+        surface: &Surface,
+        t: f64,
+        rib: &Rib,
+        leader: Leader,
+        budget: &mut Budget,
+    ) -> Result<bool, GeomError> {
+        let Ok(pieces) = self.joint_pieces(surface, &[t], budget) else {
+            return Ok(false);
+        };
+        let [near, far] = pieces.as_slice() else {
+            return Ok(false);
+        };
+        self.unturned([near, far], t, rib, leader, budget)
+    }
+
+    /// Whether the two pieces of a face that meet at the spine joint `t` have one normal across
+    /// the section `rib` to within the tolerance (their turn over the section's length), proved
+    /// over the whole ruling ([`ruled_normals`], [`turn_within`]); `false` on any doubt.
+    ///
+    /// # Errors
+    ///
+    /// A spent budget.
+    fn unturned(
+        &self,
+        [near, far]: [&Surface; 2],
+        t: f64,
+        rib: &Rib,
+        leader: Leader,
+        budget: &mut Budget,
+    ) -> Result<bool, GeomError> {
+        let u = leader.u(t);
+        let v = [rib.over.min(), rib.over.max()];
+        Ok(
+            match (
+                ruled_normals(near, u, v, Approach::Below),
+                ruled_normals(far, u, v, Approach::Above),
+            ) {
+                (Some(n), Some(f)) if n.len > 0.0 && f.len > 0.0 => {
+                    // the turn over the ruling's longest length: allowed rounded down
+                    let allowed = self.tol / n.len.max(f.len) * (1.0 - 4.0 * f64::EPSILON);
+                    turn_within(n, f, allowed, budget)?
+                }
+                _ => false,
+            },
+        )
+    }
+
+    /// Row `PF1992`: the part of the held chamfer's joint section `rib` (at spine parameter
+    /// `t`, `own` each foot's rail) that lies on the face. Where an end cut leans across the
+    /// joint, one rail ends before it reaches the joint and the other runs on past it: the
+    /// section's foot on the short rail's line is trimmed away with the corner, and the
+    /// section runs from the end cut instead. It is clipped there, at its crossing with the
+    /// end face's surface, which lies on the cut. `None` where both rails end short of the
+    /// joint at one end and the section does not meet the cut: it is wholly trimmed away.
+    ///
+    /// # Errors
+    ///
+    /// [`GeomError::JointPastRail`] where the rail ends on no end face's cut, or the crossing
+    /// is not the only one.
+    fn joint_on_face(
+        &self,
+        mut rib: Rib,
+        (t, own): (f64, [Option<usize>; 2]),
+        rails: &[FaceRail; 2],
+        ends: &[FaceEnd; 2],
+        budget: &mut Budget,
+    ) -> Result<Option<Rib>, GeomError> {
+        let refused = || GeomError::JointPastRail {
+            edge: self.lead(),
+            at: t,
+        };
+        // the end each foot's rail stops short of the joint at
+        let mut past = [None; 2];
+        for (slot, r) in past.iter_mut().zip(own) {
+            let over = r.and_then(|r| rails.get(r)).ok_or_else(refused)?.over;
+            *slot = if t < over.min() {
+                Some(0)
+            } else if t > over.max() {
+                Some(1)
+            } else {
+                None
+            };
+        }
+        let mut over = [rib.over.min(), rib.over.max()];
+        if let [Some(a), Some(b)] = past
+            && a == b
+        {
+            let end = ends.get(a).ok_or_else(refused)?;
+            return if self
+                .on_end_cut(&rib, end, budget)?
+                .ok_or_else(refused)?
+                .is_empty()
+            {
+                Ok(None)
+            } else {
+                Err(refused())
+            };
+        }
+        for (slot, end) in over.iter_mut().zip(past) {
+            let Some(end) = end.and_then(|k| ends.get(k)) else {
+                continue;
+            };
+            let hits = self.on_end_cut(&rib, end, budget)?.ok_or_else(refused)?;
+            let &[v] = hits.as_slice() else {
+                return Err(refused());
+            };
+            *slot = v;
+        }
+        let [lo, hi] = over;
+        rib.over = Extent1d::new(lo, hi)
+            .filter(|x| x.length() > 0.0)
+            .ok_or_else(refused)?;
+        Ok(Some(rib))
+    }
+
+    /// Where the joint section `rib` crosses the cuts of the face's `end`: its parameters at
+    /// the crossings with each end face's surface that lie on that face's cut, one for each
+    /// point (two cuts meet at one). `None` where the end is no end face's cut.
+    fn on_end_cut(
+        &self,
+        rib: &Rib,
+        end: &FaceEnd,
+        budget: &mut Budget,
+    ) -> Result<Option<Vec<f64>>, GeomError> {
+        let cuts: Vec<(FaceId, &Rib)> = match end {
+            FaceEnd::Cut { face, rib, .. }
+            | FaceEnd::Capped {
+                wall: Some(face),
+                rib,
+                ..
+            } => vec![(*face, rib)],
+            FaceEnd::Cuts { cuts, .. } => cuts.iter().map(|(f, rib)| (*f, rib)).collect(),
+            _ => return Ok(None),
+        };
+        let reach = self.rib_reach();
+        let mut out: Vec<f64> = Vec::new();
+        for (f, cut) in cuts {
+            let Some(face) = self.body.face(f) else {
+                return Ok(None);
+            };
+            let Some(within) = cut
+                .grown
+                .map(|g| g.over)
+                .or_else(|| face.uv_box().as_ref().and_then(padded))
+            else {
+                return Ok(None);
+            };
+            let hits = match scx_surface::intersect_curve(
+                &rib.curve,
+                &rib.over,
+                face.surface(),
+                &within,
+                self.res,
+                budget,
+                self.stop,
+            ) {
+                Ok(hits) => hits,
+                Err(SurfaceError::Exhausted(x)) => return Err(GeomError::Exhausted(x)),
+                Err(SurfaceError::Stopped) => return Err(GeomError::Stopped),
+                Err(_) => return Ok(None),
+            };
+            for hit in hits {
+                let CurveSurfaceHit::Point { t: v, point, .. } = hit else {
+                    return Ok(None);
+                };
+                let on_cut =
+                    match cut
+                        .curve
+                        .invert_within(point, Some(&cut.over), budget, self.stop)
+                    {
+                        Ok(scx_curve::Inversion::Inside(at)) => at.distance <= reach,
+                        Ok(_) => false,
+                        Err(CurveError::Exhausted(x)) => return Err(GeomError::Exhausted(x)),
+                        Err(CurveError::Stopped) => return Err(GeomError::Stopped),
+                        Err(_) => return Ok(None),
+                    };
+                let same = |&w: &f64| (rib.curve.point(w) - point).length() <= reach;
+                if on_cut && !out.iter().any(same) {
+                    out.push(v);
+                }
+            }
+        }
+        Ok(Some(out))
     }
 
     /// Row `PF6113`: the surfaces of the pieces a held chamfer's face is split into at its
@@ -11545,14 +12208,36 @@ impl Ctx<'_> {
                 return Err(refused(NetError::Refused));
             };
             let along = Extent1d::new(lo, hi).ok_or(GeomError::Empty { edge: e })?;
-            let net = base.edited(along, budget, self.stop).map_err(refused)?;
-            let placed = BlendSurface::placed(net, b.place(), b.flip())
-                .map_err(|_| GeomError::Orient { edge: e })?;
-            let piece = Procedural::new(Definition::Blend(placed))
-                .map_err(|cause| GeomError::Surface { edge: e, cause })?;
-            out.push(Surface::Procedural(Arc::new(piece)));
+            out.push(self.piece_over(surface, along, budget)?);
         }
         Ok(out)
+    }
+
+    /// The net `surface` over `along` alone ([`BlendNet::edited`]), placed and flipped as it is.
+    /// Refused ([`GeomError::Net`]) where it is no net led by its spine.
+    fn piece_over(
+        &self,
+        surface: &Surface,
+        along: Extent1d,
+        budget: &mut Budget,
+    ) -> Result<Surface, GeomError> {
+        let e = self.sole();
+        let refused = |cause| GeomError::Net { edge: e, cause };
+        let Surface::Procedural(p) = surface else {
+            return Err(refused(NetError::Refused));
+        };
+        let Definition::Blend(b) = p.definition() else {
+            return Err(refused(NetError::Refused));
+        };
+        if b.base().leader() != Leader::Spine || b.across().is_some() {
+            return Err(refused(NetError::Refused));
+        }
+        let net = (b.base().edited(along, budget, self.stop)).map_err(refused)?;
+        let placed = BlendSurface::placed(net, b.place(), b.flip())
+            .map_err(|_| GeomError::Orient { edge: e })?;
+        let piece = Procedural::new(Definition::Blend(placed))
+            .map_err(|cause| GeomError::Surface { edge: e, cause })?;
+        Ok(Surface::Procedural(Arc::new(piece)))
     }
 }
 
@@ -11780,8 +12465,10 @@ fn projected(
 }
 
 /// A certified upper bound on `pc`'s same-parameter gap to `curve` on `surface` over `over`
-/// ([`pcurve_edge_gap`]), enclosed to [`scx_surface::NEAR`] of `reach`: the gap of a rail
-/// whose net is sampled, past the reach its trace gave it (row PF5231), recorded as it is.
+/// ([`pcurve_edge_gap`]), enclosed to [`scx_surface::NEAR`] of `reach`, or to the width the
+/// search resolves at the curve's coordinates where that is larger ([`Aim::finest`]): the gap
+/// of a rail whose net is sampled, past the reach its trace gave it (row PF5231), recorded as
+/// it is.
 /// `reach` sets how finely the gap is measured and is no limit on it: any finite bound is
 /// given, one above `reach` too, and only a gap that cannot be enclosed is an error.
 // perf: one certified gap search to a width of NEAR * reach, only where the rail's gap was
@@ -11795,7 +12482,16 @@ fn enclosed(
     budget: &mut Budget,
     stop: &Stop,
 ) -> Result<f64, Off> {
-    let aim = Aim::Width(scx_surface::NEAR * reach);
+    // no finer than the search resolves at the curve's coordinates: far from the origin a share
+    // of the reach is under the rounding each end of the bracket is padded by, and the search
+    // would halve its pieces until the budget is spent
+    let held = curve.enclose_over(over.min(), over.max());
+    let size = held.x.mag().max(held.y.mag()).max(held.z.mag());
+    let share = scx_surface::NEAR * reach;
+    let aim = match Aim::finest(size) {
+        Aim::Width(least) => Aim::Width(share.max(least)),
+        aim => aim,
+    };
     match pcurve_edge_gap(surface, pc, curve, &over, aim, budget, stop) {
         Ok(b) if b.upper().is_finite() => Ok(b.upper()),
         Ok(b) => Err(Off::Gap(Some(b.lower()))),
@@ -12053,6 +12749,65 @@ fn within<'a>(
         }
     }
     Err(Off::Gap(lower))
+}
+
+/// Whether `blend` is a held chamfer turned about its spine's axis (row PF1992 R2, ruled
+/// 1221zzOP (a)): a chord section held by fixed setbacks or chords on a circle spine, each
+/// support turned about the circle's axis (a plane square to it, a coaxial cylinder, cone or
+/// torus, a sphere centred on it, each to `tol` as far out as the chamfer reaches), and every face a
+/// support was rolled off with it, whose stretch is part of the length held (t2 1245C). The held feet then stand the same way off
+/// the edge at every station, so every section is the meridian's one chord turned about the
+/// axis, whatever the net that is fitted through them (PF5146: the held chamfer is built as
+/// its net, never as the class's surface).
+fn held_revolution(blend: &Blend, tol: f64) -> bool {
+    use scx_surface::blend::Size as DefSize;
+    if blend.section() != Section::Chord
+        || !matches!(blend.size(), DefSize::Chords(_) | DefSize::Setbacks(_))
+    {
+        return false;
+    }
+    let Some(Curve::Circle(spine)) = blend.spine().single() else {
+        return false;
+    };
+    let (o, a) = (spine.frame().origin(), Vec3::from(spine.frame().z()));
+    let on_axis = |p: Point3| {
+        let d = p - o;
+        (d - a * d.dot(a)).length() <= tol
+    };
+    // how far a leaning axis carries the farthest point the sections reach
+    let asked = match blend.size() {
+        DefSize::Chords(d) | DefSize::Setbacks(d) => d.iter().map(|d| d.mm().abs()).sum::<f64>(),
+        _ => return false,
+    };
+    let reach = spine.radius().mm() + asked;
+    let straight = |s: &Surface| {
+        let z = match s {
+            Surface::Plane(p) => Vec3::from(p.frame().z()),
+            Surface::Cylinder(c) => Vec3::from(c.frame().z()),
+            Surface::Cone(c) => Vec3::from(c.frame().z()),
+            Surface::Torus(t) => Vec3::from(t.frame().z()),
+            _ => return true,
+        };
+        z.cross(a).length() * reach <= tol
+    };
+    let turned = |s: &Surface| match s {
+        Surface::Sphere(b) => on_axis(b.frame().origin()),
+        Surface::Torus(t) => {
+            Vec3::from(t.frame().z()).cross(a).length() <= EFF_ZERO && on_axis(t.frame().origin())
+        }
+        other => crate::meridian::coaxial(other, o, a, tol),
+    };
+    blend.supports().iter().all(|s| {
+        let mut faces = vec![s.surface()];
+        for lead in s.leads() {
+            let mut lead = Some(lead);
+            while let Some(l) = lead {
+                faces.push(&*l.surface);
+                lead = l.before.as_deref();
+            }
+        }
+        faces.into_iter().all(|f| straight(f) && turned(f))
+    })
 }
 
 /// Whether `blend` is a rolling ball whose radius varies (row `BL56c`).
@@ -12622,7 +13377,7 @@ fn rail_past(
         .iter()
         .flat_map(|s| [(s, 0_usize), (s, 1)])
         .min_by(|a, b| {
-            let d = |(s, i): &(&scx_surface::blend::RailSpan, usize)| {
+            let d = |(s, i): &(&RailSpan, usize)| {
                 (s.t().get(*i).copied().unwrap_or(f64::INFINITY) - t_m).abs()
             };
             d(a).total_cmp(&d(b))
@@ -13695,7 +14450,9 @@ impl scx_brep::Located for GeomError {
             | Self::Station { edge, .. }
             | Self::Valley { edge, .. }
             | Self::ValleyInCap { edge, .. }
+            | Self::DebtLost { edge }
             | Self::JointAtOneFoot { edge, .. }
+            | Self::JointPastRail { edge, .. }
             | Self::Pcurve { edge, .. } => edge.loci(),
             Self::NoChain { .. }
             | Self::NoTrace { .. }
@@ -15588,5 +16345,60 @@ mod far_tests {
         assert!(read(&mut all).unwrap().is_some());
         let short = read(&mut Budget::new(0));
         assert!(matches!(short, Err(crate::flat::Halt::Exhausted(_))));
+    }
+
+    /// t2 1245C: a held chamfer about a hole's rim is one section turned about the hole's axis only
+    /// where every face its length runs over is: the plate rolled off a coaxial ring is, one rolled
+    /// off a cylinder beside the axis is not, first or earlier in the chain, nor one whose axis leans.
+    #[test]
+    fn a_chamfer_off_a_face_beside_the_axis_is_no_revolution() {
+        use scx_surface::blend::{Blend, RolledOff, Section, Side, Size, Support};
+        use scx_surface::{Cylinder, Plane};
+        use std::sync::Arc;
+        let mm = Length::from_mm;
+        let bar = |x: f64, lean: f64, r: f64| {
+            let axis = Vec3::new(lean, 0.0, 1.0);
+            let at = Frame::new(Point3::new(x, 0.0, 0.0), axis, Vec3::Y).unwrap();
+            Surface::Cylinder(Cylinder::new(at, mm(r), Sense::Forward).unwrap())
+        };
+        let rim = Circle::new(Frame::WORLD, mm(5.0), Sense::Forward).unwrap();
+        let off = |face: Surface, before: Option<RolledOff>| RolledOff {
+            surface: Arc::new(face),
+            seam: Curve::Circle(Circle::new(Frame::WORLD, mm(5.2), Sense::Forward).unwrap()),
+            span: [0.0, 1.0],
+            seed: Point2::new(0.0, 0.0),
+            on: [None; 2],
+            fin: Sense::Forward,
+            vertex: None,
+            before: before.map(Arc::new),
+        };
+        let revolves = |lead: Option<RolledOff>, wall: Surface| {
+            let rail =
+                Curve2::Line(Line2::new(Point2::new(0.0, 0.0), Vec2::new(1.0, 0.0)).unwrap());
+            let plate = Surface::Plane(Plane::new(Frame::WORLD));
+            let plate = Support::new(Arc::new(plate), Side::Front, rail.clone());
+            let plate = match lead {
+                Some(lead) => plate.led_by(lead),
+                None => plate,
+            };
+            let blend = Blend::new(
+                [plate, Support::new(Arc::new(wall), Side::Front, rail)],
+                Curve::Circle(rim),
+                Size::Chords([mm(1.0); 2]),
+                Section::Chord,
+            );
+            held_revolution(&blend.unwrap(), 1e-5)
+        };
+        let hole = || bar(0.0, 0.0, 5.0);
+        let (ring, beside) = (off(bar(0.0, 0.0, 5.2), None), off(bar(0.5, 0.0, 5.2), None));
+        assert!(revolves(None, hole()));
+        assert!(revolves(Some(ring.clone()), hole()));
+        assert!(!revolves(Some(beside.clone()), hole()));
+        assert!(!revolves(
+            Some(off(bar(0.0, 0.0, 5.2), Some(beside))),
+            hole()
+        ));
+        assert!(revolves(Some(off(bar(0.0, 0.0, 5.2), Some(ring))), hole()));
+        assert!(!revolves(None, bar(0.0, 1e-4, 5.0)));
     }
 }

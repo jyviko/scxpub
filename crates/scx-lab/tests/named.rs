@@ -212,12 +212,19 @@ fn a_wide_bore_leaving_a_wall_under_the_resolution_names_the_side_and_the_bore()
 }
 
 /// Two cylinders crossing at 15 degrees, the joint rounded or chamfered 0.4 (the bundled
-/// `two_cylinders` at rb 0.25): not built at a corner of the joint, naming that corner, a
-/// vertex of the input (the union, node 2) that ends one of the edges the blend took.
+/// `two_cylinders` at rb 0.25). The round is not built at a corner of the joint, naming that
+/// corner, a vertex of the input (the union, node 2) that ends one of the edges the blend took.
+/// The chamfer is too large, naming one of those edges: at the joint's blunt end the rim, bending
+/// round the wall it lies on, curves at `(4 - cos 15) / sin 15 * cos 15 - sin 15` = 11.06 towards
+/// the way the leaning wall runs, so sections holding a foot more than 1 / 11.06 = 0.0904 along
+/// that wall cross each other (row PF1992).
 #[test]
-fn a_blend_refused_at_a_corner_names_a_vertex_of_an_edge_it_took() {
+fn a_leaning_joint_refused_names_the_corner_or_the_edge_it_took() {
     let source = include_str!("../cases/two_cylinders.rhai");
-    for (blend, name) in [("round", "blend_via_setback"), ("chamfer", "blend_corner")] {
+    for (blend, name) in [
+        ("round", "blend_via_setback"),
+        ("chamfer", "blend_too_large"),
+    ] {
         let point: Point = [
             ("rb", scx_lab::case::Value::Num(0.25)),
             ("lean", scx_lab::case::Value::Num(15.0)),
@@ -231,11 +238,18 @@ fn a_blend_refused_at_a_corner_names_a_vertex_of_an_edge_it_took() {
         let e = shown_body(&case, Mode::Sample).map(|_| ()).unwrap_err();
         let tag = format!("{blend}: {e:?}");
         assert_eq!((e.node, e.name.as_str()), (3, name), "{tag}");
+        let (input, took) =
+            blend_targets(&case, 3, Mode::Sample).unwrap_or_else(|x| panic!("{x:?}"));
+        if blend == "chamfer" {
+            let [(2, Entity::Edge(edge))] = e.entities.as_slice() else {
+                panic!("{tag}: not one edge of the input");
+            };
+            assert!(took.contains(edge), "{tag}: {edge} not taken");
+            continue;
+        }
         let [(2, Entity::Vertex(v))] = e.entities.as_slice() else {
             panic!("{tag}: not one vertex of the input");
         };
-        let (input, took) =
-            blend_targets(&case, 3, Mode::Sample).unwrap_or_else(|x| panic!("{x:?}"));
         assert!(
             input
                 .edges()

@@ -141452,6 +141452,20 @@ bytes again after the read did not show it: the loss was stable.
   body) goes through this one `Record for Support`; SolidCraft's model cache stores
   `scx_record::encode` under `scx_epoch::KEY` (format and epoch), so it follows; no lab or
   wasm bridge writes a support.
+- **Format version 28** (PF1992, 12-22): the list moves behind the side tags 10 and 11
+  (`front_leads_sided`, `back_leads_sided`). Each entry is a chain of leads (`RolledOff::before`),
+  outermost first, each with the side of its seam (`RolledOff::fin`, PF5695) and whether its seam
+  ends at a station's vertex (`RolledOff::vertex`, PF5629). Version 24's tags 4 and 5 wrote no
+  side and are refused (`ReadCause::UnsidedLead`); tags 2 and 3 stay refused as above. The side
+  cannot be read back from a version 24 lead. Its writer signed the length along the section by
+  the chord from the spine's point to the seam, so the side was never decided from the body: where
+  the spine's point lies on the seam (the station at the seam's vertex, a link's joint) that chord
+  is nil, its direction is rounding (-0.8 was read for 0.8), and the recorded net was built from
+  it. Away from the seam the side could be found station by station, but a reader has no proof
+  that every station lies on one side of a curved seam. A guessed side makes another definition
+  of the same face, so the operation is replayed, as for versions 20 to 23. Tags 6 to 9 and
+  versions 25 and 26 are PF6347's and PF6359's; tags 12 and 13 are kept for a sided led support
+  that also stands for an analytic surface.
 
 ## PF6376 as built (12-21): `tilt` turns the slit on every host; the tilted chamfers measured (PF6374, PF6375)
 
@@ -143813,6 +143827,8 @@ Retries: none.
 - PF7095: a slit turned off the torus's mirror plane is `F = C_a ∪ C_b`, each wall's part cut by a slab over its
   own whole rim, five Booleans. A slit whose bisector mirrors the torus keeps the bisector's trim, eight Booleans:
   the same body, chosen by the slit's shape before anything is cut (`groove_tip::host::mirrors`).
+  Measured at tilts 2 and 15 on seven sizes, 0.6 to 1.5: Sample builds 9 of 14, Prove 2 of 14, the rest refused. The
+  torus's NURBS image is not `groove_tip`'s, and the blend refuses all 28 there, its mitre not found.
 
   Why both (measured before the trim was split, the union for every slit, on main 2942fa090e): 432 slits a mode
   (half 5 and 10; zA 6.15, 7, 8; twelve tilts from -15 to 20; s at 0.2, 0.6, 0.95, 0.9999, 1.00005 and 1.0615 of

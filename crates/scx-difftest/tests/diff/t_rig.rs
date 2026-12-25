@@ -782,6 +782,23 @@ struct ResultTruth {
 /// (t_fillets `TRUTHS`, with each derivation). Each case has one result, made by its last
 /// call (the chamfer).
 ///
+/// The slot's back wall across a rounded groove (row `PF1992`): the case's figure takes the
+/// contacts of a ball rolled between the wall and the top, whose feet on the round and the
+/// groove are off the distance asked. Held along each face's section instead, by the case's own
+/// closed-form top `z = y + 20 + sqrt2 f(x)`: at each point of the edge the section is taken in
+/// the plane square to it, the wall's foot `d` straight below, the top's foot at arc length `d`
+/// along the section (Newton on Gauss-Legendre pieces split where it crosses the joints), and
+/// the area between wall, chord and section is swept along the edge with the factor
+/// `1 - k a` of its bend, cut at the slot's side `x = 1.3`. Removed 0.109083067 at 0.4 and
+/// 0.027214626 at 0.2 (the case's: 0.119385080, 0.029516173), the same to 1e-9 from 100 to 200
+/// chords a section and 20 to 80 panels a stretch. The traced net has under 0.8 mm^2, so at
+/// 1e-5 it owes at most 8e-6 mm^3, 1e-9 of the volume.
+///
+/// The `18823` rows with one (row `PF1992`): the same integral over the case's own groove
+/// (t_fillets' `TRUTHS`); the cases' figures stand the chamfer at the pin's distance across the
+/// groove. The two windows named `bands-overlap-refused` that build now have no result recorded
+/// to judge here, so they land `input no result built`, and t_fillets judges their volume.
+///
 /// One wall-foot setting, stop by default (row `PF5612`, Brett D69 12-18): a window's top edge
 /// chamfered past its filled inner corners (row `PF4948`) stops on the walls across those corners
 /// carried on up, where the cases' figures cut under them, and keeps the material over each
@@ -857,6 +874,84 @@ const RESULT_TRUTHS: &[ResultTruth] = &[
         row: "PF5783",
     },
     ResultTruth {
+        case: "fillets/chamfer-slot-back-wall-across-a-rounded-groove-0-4",
+        volume: 7_931.837_121_417,
+        rel: 1e-9,
+        row: "PF1992",
+    },
+    ResultTruth {
+        case: "fillets/chamfer-slot-back-wall-across-a-rounded-groove-0-2-fits",
+        volume: 7_931.918_989_859,
+        rel: 1e-9,
+        row: "PF1992",
+    },
+    ResultTruth {
+        case: "fillets/18823-chain-and-wall-window-s1p65-top5p1-d0p4-bands-apart",
+        volume: 4_961.623_517_436,
+        rel: 1e-9,
+        row: "PF1992",
+    },
+    ResultTruth {
+        case: "fillets/18823-chain-and-wall-window-s1p65-top5p15-d0p4-bands-apart",
+        volume: 4_961.623_517_436,
+        rel: 1e-9,
+        row: "PF1992",
+    },
+    ResultTruth {
+        case: "fillets/18823-chain-and-wall-window-s1p65-top5p2-d0p3881-bands-apart",
+        volume: 4_961.640_372_235,
+        rel: 1e-9,
+        row: "PF1992",
+    },
+    ResultTruth {
+        case: "fillets/18823-chain-and-wall-window-s1p75-top5p05-d0p4-bands-apart",
+        volume: 4_961.623_517_436,
+        rel: 1e-9,
+        row: "PF1992",
+    },
+    ResultTruth {
+        case: "fillets/18823-chain-and-wall-window-s1p75-top5p15-d0p376-bands-apart",
+        volume: 4_961.656_998_741,
+        rel: 1e-9,
+        row: "PF1992",
+    },
+    ResultTruth {
+        case: "fillets/18823-chain-and-wall-window-s1p75-top5p2-d0p3557-bands-apart",
+        volume: 4_961.683_732_398,
+        rel: 1e-9,
+        row: "PF1992",
+    },
+    ResultTruth {
+        case: "fillets/18823-chain-and-wall-window-s1p8-top5-d0p4-bands-apart",
+        volume: 4_961.623_517_436,
+        rel: 1e-9,
+        row: "PF1992",
+    },
+    ResultTruth {
+        case: "fillets/18823-chain-and-wall-window-s1p85-top4p95-d0p4-bands-apart",
+        volume: 4_961.623_517_436,
+        rel: 1e-9,
+        row: "PF1992",
+    },
+    ResultTruth {
+        case: "fillets/18823-chain-and-wall-window-s1p85-top5p1-d0p3616-bands-apart",
+        volume: 4_961.676_112_546,
+        rel: 1e-9,
+        row: "PF1992",
+    },
+    ResultTruth {
+        case: "fillets/18823-chain-and-wall-window-s1p9-top4p95-d0p4-bands-apart",
+        volume: 4_961.623_517_436,
+        rel: 1e-9,
+        row: "PF1992",
+    },
+    ResultTruth {
+        case: "fillets/18823-chamfer-slot-wall-edge-running-on-into-a-round",
+        volume: 4_961.739_517_436,
+        rel: 1e-9,
+        row: "PF1992",
+    },
+    ResultTruth {
         case: "fillets/27668-chamfer-window-past-filled-corners-2-8",
         volume: 7_932.939_866_667,
         rel: 1e-9,
@@ -898,6 +993,57 @@ const RESULT_TRUTHS: &[ResultTruth] = &[
         rel: 1e-9,
         row: "PF7411",
     },
+];
+
+/// The ranges a [`ResultTruth`]'s volume lies outside of, as the cases state them: the ruling
+/// replaces the figure in the middle, the range about it is that figure's own error, and the truth is
+/// judged in its place (row `PF1992`: the `18823` rows stand their chamfer at the pin's distance across
+/// the groove). A range no entry names here must hold its truth.
+const REPLACED_RANGES: &[(&str, [f64; 2])] = &[
+    (
+        "fillets/18823-chain-and-wall-window-s1p65-top5p1-d0p4-bands-apart",
+        [4_961.449_9, 4_961.455_9],
+    ),
+    (
+        "fillets/18823-chain-and-wall-window-s1p65-top5p15-d0p4-bands-apart",
+        [4_961.449_9, 4_961.455_9],
+    ),
+    (
+        "fillets/18823-chain-and-wall-window-s1p65-top5p2-d0p3881-bands-apart",
+        [4_961.478, 4_961.484],
+    ),
+    (
+        "fillets/18823-chain-and-wall-window-s1p75-top5p05-d0p4-bands-apart",
+        [4_961.449_9, 4_961.455_9],
+    ),
+    (
+        "fillets/18823-chain-and-wall-window-s1p75-top5p15-d0p376-bands-apart",
+        [4_961.505_7, 4_961.511_7],
+    ),
+    (
+        "fillets/18823-chain-and-wall-window-s1p75-top5p2-d0p3557-bands-apart",
+        [4_961.549_9, 4_961.555_9],
+    ),
+    (
+        "fillets/18823-chain-and-wall-window-s1p8-top5-d0p4-bands-apart",
+        [4_961.449_9, 4_961.455_9],
+    ),
+    (
+        "fillets/18823-chain-and-wall-window-s1p85-top4p95-d0p4-bands-apart",
+        [4_961.449_9, 4_961.455_9],
+    ),
+    (
+        "fillets/18823-chain-and-wall-window-s1p85-top5p1-d0p3616-bands-apart",
+        [4_961.537_3, 4_961.543_3],
+    ),
+    (
+        "fillets/18823-chain-and-wall-window-s1p9-top4p95-d0p4-bands-apart",
+        [4_961.449_9, 4_961.455_9],
+    ),
+    (
+        "fillets/18823-chamfer-slot-wall-edge-running-on-into-a-round",
+        [4_961.565_9, 4_961.571_9],
+    ),
 ];
 
 /// The relative tolerance a [`ResultTruth`] is judged to: the tighter of the case's own
@@ -2044,7 +2190,8 @@ fn a_result_truth_keeps_the_tighter_tolerance() {
 }
 
 /// Each [`ResultTruth`] names a case whose one result is made by its last call, is not also a
-/// [`Retruth`], and whose truth is a volume (not a refusal), or a range that holds this one.
+/// [`Retruth`], and whose truth is a volume (not a refusal), or a range that holds this one or is
+/// named in [`REPLACED_RANGES`] as it stands.
 #[test]
 fn each_result_truth_is_its_case_s_one_final_result() {
     let root = crate::pin_cases::kernel_cases();
@@ -2066,7 +2213,17 @@ fn each_result_truth_is_its_case_s_one_final_result() {
             (stated[0].as_f64(), stated[1].as_f64()),
             (Some(lo), Some(hi)) if lo <= t.volume && t.volume <= hi
         );
-        assert!(stated.as_f64().is_some() || holds, "{}", t.case);
+        let replaced = REPLACED_RANGES.iter().find(|(case, _)| *case == t.case);
+        if let Some((_, range)) = replaced {
+            let [lo, hi] = [0, 1].map(|i| stated[i].as_f64());
+            assert_eq!([lo, hi], range.map(Some), "{}", t.case);
+            assert!(!holds, "{}: its range holds the truth", t.case);
+        } else {
+            assert!(stated.as_f64().is_some() || holds, "{}", t.case);
+        }
+    }
+    for (case, _) in REPLACED_RANGES {
+        assert!(RESULT_TRUTHS.iter().any(|t| t.case == *case), "{case}");
     }
 }
 

@@ -58,7 +58,7 @@ use super::region::{Region, SidesSay, sides_say};
 use super::rim_point::{Class, classify};
 use super::rims::{
     ALL_SIDES, Cut, Kind, RimPoint, Rims, SideSet, Stretch, StretchEnd, are_parallel, in_contact,
-    in_one_contact, is_within, normal, on_stretch, ordered, rims, rims_on, sides_touch,
+    in_one_contact, is_an_end, is_within, normal, on_stretch, ordered, rims, rims_on, sides_touch,
 };
 use super::shared::{line_on, slope};
 use super::touch_end::height_hessian;
@@ -1043,7 +1043,7 @@ impl Pair<'_> {
                         Some(r) => r.reaches(p.uv, budget, stop)?,
                         None => false,
                     };
-                    if !shared {
+                    if !shared && !self.ends_one(p, &found.stretches, budget, stop)? {
                         starts.push(*p);
                     }
                 }
@@ -1597,6 +1597,24 @@ impl Pair<'_> {
         stretches
             .iter()
             .any(|s| s.kind == Kind::Crossing && stands_in(self.s, self.tol, uv, s))
+    }
+
+    /// Whether the start `p` is where one of the crossing `stretches` leaves the other patch
+    /// ([`is_an_end`], row PF7775).
+    fn ends_one(
+        &self,
+        p: &RimPoint,
+        stretches: &[Stretch],
+        budget: &mut Budget,
+        stop: &Stop,
+    ) -> Result<bool, Cut> {
+        let (at, tol) = ((self.s, self.e), Length::from_mm(self.tol));
+        for s in stretches {
+            if is_an_end(at, p, s, (self.res, tol), budget, stop)? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     /// Whose extent a stretch's end leaves, in the caller's order: that of the patch whose

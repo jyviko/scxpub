@@ -386,6 +386,18 @@ pub(crate) fn curve_of(body: &Brep, e: EdgeId) -> Result<(&Curve, [f64; 2]), Tra
     }
 }
 
+/// The sense of face `f`'s fin on edge `e` (row PF5695: the side of a seam a face rolled off
+/// lies on, [`scx_surface::blend::RolledOff::fin`]); [`TraceError::NotTwoFaces`] where `f` has
+/// no one fin on `e` (a seam the face meets twice has no one side).
+pub(crate) fn fin_sense(body: &Brep, e: EdgeId, f: FaceId) -> Result<Sense, TraceError> {
+    let edge = body.edge(e).ok_or(TraceError::NoEdge { edge: e })?;
+    let mut fins = edge.fins().filter(|fin| fin.face == f);
+    match (fins.next(), fins.next()) {
+        (Some(fin), None) => Ok(fin.sense),
+        _ => Err(TraceError::NotTwoFaces { edge: e }),
+    }
+}
+
 /// How far the curve of `edge` may stand from where the edge is: the accuracy it records, and
 /// never less than the zone of `body`, which an edge with nothing recorded is within.
 pub(crate) fn accuracy(body: &Brep, edge: scx_brep::Edge<'_>) -> f64 {

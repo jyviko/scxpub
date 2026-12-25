@@ -127,6 +127,15 @@ pub(crate) fn unfold(
     let Size::Chamfer(chamfer) = asked else {
         return Ok(Retried::clean(measured));
     };
+    // row PF1992 (D70 = B): a chamfer of distances on the chord profile is held at every
+    // station on every link ([`Size::held_law`]): no wedge of the chain's (its run's middle,
+    // planar anchor, closed chain's narrowest station or unfolding) decides its section
+    if asked.held_law(section) {
+        for m in &mut measured {
+            m.holds = true;
+        }
+        return Ok(Retried::clean(measured));
+    }
     let mut retried = None;
     // each link's first face on the chain's side (#24995)
     let sizes = chain.link_sizes(body, asked);
@@ -2613,17 +2622,18 @@ mod tests {
         assert!((f - truth).abs() < 1e-12, "{f} {truth}");
     }
 
-    /// The two-distance gate (the pin's `equal_chamfer`, #34313, row PF5512), read before
-    /// any corner is solved, on the closed tangent rim of `closed_tangent_rim::holed(1.0,
-    /// 1.66)`: five links tangent at each joint, along the bore, whose own wedges take a
-    /// chamfer's offsets apart. Distances 0.2 / 0.16 and 0.2 / 0.19 hold (both offsets
-    /// positive at every link's wedge): every link varies and keeps its own wedge. 0.2 / 0.02
-    /// puts an offset at or below zero at the sharpest link (`acos(0.02 / 0.2)` is 84.3
-    /// degrees), so the chain does not hold and all five keep one common unfolded wedge. A
-    /// distance and angle never holds (its second setback follows the wedge), nor do
-    /// explicit offsets: they keep the common wedge too (review 1218zz51).
+    /// Distances on the chord profile are held at every station on every link (row PF1992,
+    /// D70 = B), read before any corner is solved, on the closed tangent rim of
+    /// `closed_tangent_rim::holed(1.0, 1.66)`: five links tangent at each joint, along the
+    /// bore, whose own wedges take a chamfer's offsets apart. Distances 0.2 / 0.16, 0.2 / 0.19
+    /// and 0.2 / 0.02 all hold, no wedge deciding their sections: there is no two-distance gate (the
+    /// pin's `equal_chamfer`, #34313, row PF5512, holds 0.2 / 0.02 to one common wedge, where
+    /// an offset at the sharpest link's 84.3 degrees falls to zero; a held foot is measured
+    /// along its face's section, so both distances stay positive). A distance and angle never
+    /// holds (its second setback follows the wedge), nor do explicit offsets: they keep one
+    /// common wedge (review 1218zz51).
     #[test]
-    fn the_two_distance_gate_holds_a_tangent_rim_where_both_offsets_stay_positive() {
+    fn distances_hold_every_link_of_a_tangent_rim_and_other_sizes_keep_one_wedge() {
         use scx_boolean::{BooleanOp, boolean};
         use scx_brep::op::PlainCx;
         use scx_brep::{Document, EdgeId, FaceId};
@@ -2786,15 +2796,11 @@ mod tests {
             let hi = w.iter().copied().fold(f64::NEG_INFINITY, f64::max);
             hi - lo
         };
-        for second in [0.16, 0.19] {
+        for second in [0.16, 0.19, 0.02] {
             let m = read(distances(0.2, second));
             assert_eq!(m.len(), 5);
-            assert!(
-                m.iter().all(|m| m.holds && m.varies),
-                "0.2 / {second}: every link held"
-            );
-            // each link keeps its own wedge: the links' wedges differ
-            assert!(spread(&m) > 1e-3, "0.2 / {second}: {}", spread(&m));
+            assert!(m.iter().all(|m| m.holds), "0.2 / {second}: every link held");
+            // no wedge of the chain's decides a held section
         }
         let common = |m: &[super::Measured], what: &str| {
             assert_eq!(m.len(), 5);
@@ -2804,7 +2810,6 @@ mod tests {
             );
             assert_eq!(spread(m), 0.0, "{what}: one common wedge");
         };
-        common(&read(distances(0.2, 0.02)), "0.2 / 0.02");
         common(
             &read(Size::Chamfer(Chamfer::DistanceAngle {
                 distance: mm(0.2),

@@ -597,10 +597,23 @@ impl Surface {
     /// From the first and second fundamental forms of the jet, so exact for the analytic
     /// kinds up to rounding.
     ///
-    /// `None` where there is no normal, the partials are degenerate, or `d` has no part in
-    /// the tangent plane.
+    /// `None` where there is no normal, the partials are degenerate (not on a sphere, read from
+    /// its radius), or `d` has no part in the tangent plane.
     #[must_use]
     pub fn normal_curvature(&self, uv: Point2, side: [Approach; 2], d: Vec3) -> Option<NormalBend> {
+        if let Self::Sphere(k) = self {
+            // a sphere bends alike every way, by its radius about its centre: read so, as the
+            // fundamental forms have no inverse at its poles (row PF1992: a held chamfer's
+            // wedge read where its edge ends at a pole)
+            let n = k.normal(uv).as_vec();
+            let r = k.radius().mm();
+            let along = -n.dot(k.point(uv) - k.frame().origin()) / (r * r);
+            let tangent = d - n * n.dot(d);
+            return (tangent.length() > 0.0 && along.is_finite()).then_some(NormalBend {
+                along,
+                largest: 1.0 / r,
+            });
+        }
         let n = self.normal(uv, side)?.as_vec();
         let jet = self.jet::<2>(uv, side);
         let (su, sv) = (jet.get(1, 0)?, jet.get(0, 1)?);

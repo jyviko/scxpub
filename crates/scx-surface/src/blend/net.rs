@@ -1130,7 +1130,7 @@ impl Blend {
                     *r = r.max(SWEEP * (y - c).abs());
                 }
             }
-            let ov = station::over_box(self, ts, x, radius)?;
+            let ov = station::over_box(self, ts, x, radius, station::Held::Read)?;
             let least = narrow::progress_over(self, ts, x, ov.root)?;
             (least > 0.0).then(|| lines::Proved {
                 least,
@@ -1875,6 +1875,7 @@ fn system_series(
     homes: [Home; 2],
     x: &[Ser; 4],
     spine: &SpineSer,
+    held: station::Held,
     centres: Centres,
 ) -> Result<([Ser; 4], Feet<Ser>), Unenclosed> {
     let [s1, s2] = blend.supports();
@@ -1898,7 +1899,8 @@ fn system_series(
     );
     // a chamfer held by its feet's distances from the spine reads only the feet: its system
     // is theirs ([`station`]'s `chords`), its point the spine's
-    // row PF5145: a chamfer held from the edge read at the series' middle
+    // row PF5145: a chamfer held from the edge read at the series' middle, in the system of
+    // the box it is about (row PF5703, [`station::Held`])
     let mid = |x: &Ser| x.at(0).mid();
     let at = station::held_near(
         blend,
@@ -1908,6 +1910,7 @@ fn system_series(
             Point2::new(mid(&u1), mid(&v1)),
             Point2::new(mid(&u2), mid(&v2)),
         ],
+        held,
     )
     .map_err(|_| Unenclosed::Other)?;
     let held = match at {
@@ -1916,6 +1919,8 @@ fn system_series(
     };
     let (r, r2) = match at {
         SizeAt::Chords(d1, d2) => (d1, d2),
+        // row PF5703: the held chord limited by the wedge reads only the feet too
+        SizeAt::Tapered { .. } => (Ser::lift(0.0), Ser::lift(0.0)),
         SizeAt::Radii(r1, r2) => (r1, r2),
         SizeAt::Width(w) => {
             let g = m1 - m2;
@@ -1928,7 +1933,31 @@ fn system_series(
             ((d2 + d1 * q) / s, (d1 + d2 * q) / s)
         }
     };
-    let (f, c) = if let Some((d1, d2)) = held {
+    let (f, c) = if let SizeAt::Tapered {
+        d: [d1, d2],
+        short: [sh1, sh2],
+        bind,
+    } = at
+    {
+        // station's `tapered`: the feet in the plane, their section lengths one fraction of
+        // the asked distances, the chord on the touching foot's tangent plane
+        let (e1, e2) = (p1 - c, p2 - c);
+        let chord = p2 - p1;
+        let touch = if bind == 0 {
+            chord.dot(m1)
+        } else {
+            -chord.dot(m2)
+        };
+        (
+            [
+                e1.dot(d),
+                (e1.dot(e1).sqrt() + sh1) * d2 - (e2.dot(e2).sqrt() + sh2) * d1,
+                e2.dot(d),
+                touch,
+            ],
+            c,
+        )
+    } else if let Some((d1, d2)) = held {
         let (e1, e2) = (p1 - c, p2 - c);
         let half = Ser::lift(0.5);
         (
@@ -2040,7 +2069,7 @@ fn station_solved_on(
     let on = station::homes_on(home, lines);
     let spine = spine_series(blend, ts, side);
     let x = feet_series(blend, on, &spine, ov, order, Centres::Joined).ok()?;
-    system_series(blend, on, &x, &spine, Centres::Joined)
+    system_series(blend, on, &x, &spine, ov.held, Centres::Joined)
         .ok()
         .map(|(_, feet)| Solved {
             x,
@@ -2087,11 +2116,17 @@ pub(super) fn feet_coefficients_on(
 /// The station's system's derivative along `t` at the feet's parameters `x`, held fixed,
 /// enclosed for every `t` of `ts`: the slope of the centred form a span's box test reads
 /// the system over its run by (row BL6), the feet on `lines` read on their sides.
-pub(super) fn system_slope(blend: &Blend, ts: Ivl, x: [f64; 4], lines: Lines) -> Option<[Ivl; 4]> {
+pub(super) fn system_slope(
+    blend: &Blend,
+    ts: Ivl,
+    x: [f64; 4],
+    lines: Lines,
+    held: station::Held,
+) -> Option<[Ivl; 4]> {
     let homes = station::homes_on(x, lines);
     let spine = spine_series(blend, ts, Approach::Above);
     let xs = x.map(|v| Ser::constant(Ivl::from(v)));
-    let (f, _) = system_series(blend, homes, &xs, &spine, Centres::Joined).ok()?;
+    let (f, _) = system_series(blend, homes, &xs, &spine, held, Centres::Joined).ok()?;
     Some(f.map(|s| s.at(1)))
 }
 
@@ -2138,7 +2173,7 @@ fn feet_series(
     for k in 1..order {
         // the coefficient `k` reads the series to `sigma^k` only
         let held = x.map(|s| s.to_order(k + 1));
-        let (f, _) = system_series(blend, homes, &held, spine, centres)?;
+        let (f, _) = system_series(blend, homes, &held, spine, ov.held, centres)?;
         let ck = f.map(|s| s.at(k));
         let yc = y.map(|r| dot_ivl(r, ck));
         // `|x_k| <= r_j` in each norm that contracts (`radii_in`): 1 - norm rounded down
@@ -2474,6 +2509,7 @@ fn point_over(
         root: at,
         region: at,
         columns,
+        held: station::Held::Read,
     })
 }
 
@@ -3788,6 +3824,10 @@ fn closing_controls(
     t: f64,
 ) -> Result<Vec<Hom<f64>>, NetError> {
     let no = NetError::Station(StationError::Undecided { t, residual: None });
+    if layout == Layout::Chord {
+        let feet = station::points_at(blend, c.at(t)).ok_or(no)?;
+        return Ok(feet.map(|f| hom(f, 1.0)).to_vec());
+    }
     let f = station::feet_at(blend, t, c.at(t)).ok_or(no)?;
     let [c1, c2] = f.centres;
     let [r1, _] = f.radii;
@@ -4146,7 +4186,11 @@ impl Blend {
             return Err(NetError::ContactNeedsExact { fit, order });
         }
         let mut memo = SectionMemo::new();
-        let (cuts, held) = stationed(self.spine(), cuts(self.spine(), along), stations, tolerance);
+        let mut cuts = cuts(self.spine(), along);
+        if how.samples() {
+            one_break(self.spine(), &mut cuts, tolerance);
+        }
+        let (cuts, held) = stationed(self.spine(), cuts, stations, tolerance);
         let mut layout = self.layout();
         if layout == Layout::Arc && wide_angle(self, &cuts) {
             layout = Layout::TwoArcs;
@@ -4283,7 +4327,11 @@ impl Blend {
         let mut laid: Vec<Vec<Knot>> = regions
             .iter()
             .map(|(b, run)| {
-                let (cuts, h) = stationed(b.spine(), cuts(b.spine(), *run), stations, tolerance);
+                let mut cuts = cuts(b.spine(), *run);
+                if how.samples() {
+                    one_break(b.spine(), &mut cuts, tolerance);
+                }
+                let (cuts, h) = stationed(b.spine(), cuts, stations, tolerance);
                 held.extend(h);
                 cuts.iter()
                     .map(|&t| knot(b, layout, t, &mut memo, how))
@@ -4675,6 +4723,21 @@ fn cuts(spine: &Spine, along: Extent1d) -> Vec<f64> {
     out.extend(breaks::net_breaks(spine, t0, t1));
     out.push(t1);
     out
+}
+
+/// `cuts` (the run's ends first and last, in order) with each break inside the run that stands on
+/// the one before it left out ([`breaks::one_break`]): an edge cut from a curve ends a rounding
+/// off a knot of that curve, and the row pair there bounds a span no control point could shape
+/// (row `PF1992`: a slit torus's rim, knots 8.2e-9 and 1.8e-14 apart, on which two chamfers' cut
+/// was not certified). Only where the net is sampled: a certified span may not hold a knot of
+/// the spine. A break beside the run's own end is [`drop_end_slivers`]'.
+fn one_break(spine: &Spine, cuts: &mut Vec<f64>, tolerance: f64) {
+    let (Some(&start), Some(&end)) = (cuts.first(), cuts.last()) else {
+        return;
+    };
+    cuts.dedup_by(|t, kept| {
+        *t != end && *kept != start && breaks::one_break(spine, *kept, *t, tolerance)
+    });
 }
 
 /// The shortest span, per unit of the spine parameter ([`Spine::unit`]) and `|t|`, a station may leave
@@ -6600,15 +6663,44 @@ impl BlendNet {
     /// as `Owed::NetOverTolerance`.
     #[must_use]
     pub fn is_over_tolerance(&self) -> bool {
-        self.how.samples()
-            && self.spans.iter().any(|s| match s.proof {
-                SpanProof::Unproven { sampled, .. } => {
-                    let (a, b) = (s.along.min(), s.along.max());
-                    let allow = self.fit.allowance(self.tolerance, self.along, a, b);
-                    !(sampled <= allow)
-                }
-                SpanProof::Certified { .. } | SpanProof::Closing { .. } => false,
-            })
+        self.how.samples() && self.spans.iter().any(|s| self.is_over(s))
+    }
+
+    /// Whether the span `s` is kept over its allowance.
+    fn is_over(&self, s: &SpanBound) -> bool {
+        match s.proof {
+            SpanProof::Unproven { sampled, .. } => {
+                let (a, b) = (s.along.min(), s.along.max());
+                let allow = self.fit.allowance(self.tolerance, self.along, a, b);
+                !(sampled <= allow)
+            }
+            SpanProof::Certified { .. } | SpanProof::Closing { .. } => false,
+        }
+    }
+
+    /// The part of the net's run about `along` that ends short of every span kept over its allowance
+    /// ([`Self::is_over_tolerance`]) wholly outside `along`: what is left of a net run on past a
+    /// face's ends where it lost its walls there. `None` where there is no such span.
+    #[must_use]
+    pub fn clear_about(&self, along: Extent1d) -> Option<Extent1d> {
+        let (mut lo, mut hi) = (self.along.min(), self.along.max());
+        for s in self.spans.iter().filter(|s| self.is_over(s)) {
+            if s.along.max() <= along.min() {
+                lo = lo.max(s.along.max());
+            } else if s.along.min() >= along.max() {
+                hi = hi.min(s.along.min());
+            }
+        }
+        let cut = self.how.samples() && (lo > self.along.min() || hi < self.along.max());
+        cut.then(|| Extent1d::new(lo, hi)).flatten()
+    }
+
+    /// The run of the net's spans that meet `over`: `over` grown to their ends.
+    #[must_use]
+    pub fn spans_about(&self, over: Extent1d) -> Option<Extent1d> {
+        (self.spans.iter().map(|s| s.along))
+            .filter(|s| s.min() < over.max() && s.max() > over.min())
+            .reduce(Extent1d::union)
     }
 
     /// How far an over-tolerance net ([`Self::is_over_tolerance`]) stands from the blend, the
