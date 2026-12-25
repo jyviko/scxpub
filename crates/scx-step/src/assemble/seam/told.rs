@@ -219,9 +219,9 @@ impl Assembler<'_> {
     /// The faces reached from face `start` across edges that two faces of one shell share, no
     /// further than the first whose own loops prove right.
     ///
-    /// A face that can but confirm a rim ([`Self::may_turn`]) is such a one only where it runs the
-    /// edge against the face it is reached from: where the two disagree it does not tell which is
-    /// wrong, and the search goes on through it.
+    /// Only planes its edges lie in, cylinders and cones are such faces ([`Self::may_turn`]). A wall
+    /// between two rims, a spline or a flat a hair off is right in itself with its sense and its
+    /// loops both turned, so the search goes on through it whatever it says of the rim.
     fn told_through(&self, start: usize, work: &mut Work<'_>) -> Result<Option<Reached>> {
         let mut faces = BTreeMap::from([(start, true)]);
         let mut said = [false; 2];
@@ -239,16 +239,13 @@ impl Assembler<'_> {
                     continue;
                 };
                 contradicted |= theirs == way;
-                let against = theirs != way;
-                let same = same == against;
+                let same = same == (theirs != way);
                 if let Some(&before) = faces.get(&gi) {
                     torn |= before != same;
                     continue;
                 }
                 let edges = g.loops.iter().flatten().map(|&(e, _): &(_, Sense)| e);
-                if (against || self.may_turn(g))
-                    && self.runs_right(gi, &edges.collect(), work)? == Some(true)
-                {
+                if self.may_turn(g) && self.runs_right(gi, &edges.collect(), work)? == Some(true) {
                     if same {
                         said[0] = true;
                     } else {
