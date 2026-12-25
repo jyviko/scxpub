@@ -3423,6 +3423,7 @@ fn section_mitre(
     let mut m = SECTION_FIRST;
     while m <= SECTION_MOST {
         // the stations at `2m` angles: the even ones interpolated, the odd ones checked
+        let mut feet = Vec::with_capacity(2 * m + 1);
         let mut pts = Vec::with_capacity(m + 1);
         let mut mid = Vec::with_capacity(m);
         let mut t = t0;
@@ -3432,6 +3433,7 @@ fn section_mitre(
                 return Ok(Err(SectionMiss::NoStation));
             };
             t = tk;
+            feet.push((tk, p, a));
             if k % 2 == 0 {
                 pts.push(([p.x, p.y, p.z], a));
             } else {
@@ -3443,6 +3445,23 @@ fn section_mitre(
         };
         if !((Point3::new(last[0], last[1], last[2]) - n.x).length() <= reach) {
             return Ok(Err(SectionMiss::NoEnds));
+        }
+        if matches!(sections.profile, Profile::Smooth(_)) {
+            if let Some((curve, on)) = smooth_rib(n, &feet, res, budget, stop)? {
+                let side = curve.point(end);
+                let (sa, _) = rail_foot(a1, side, budget, stop)?;
+                let (sb, _) = rail_foot(b1, side, budget, stop)?;
+                return Ok(Ok(Mitre {
+                    curve,
+                    over,
+                    on,
+                    ts: [[t0[0], sa], [t0[1], sb]],
+                    sampled: None,
+                    stands: None,
+                }));
+            }
+            m *= 2;
+            continue;
         }
         let (data, at): (Vec<[f64; 3]>, Vec<f64>) = pts.into_iter().unzip();
         let Some(cubic) = crate::rib_march::cubic(&data, &at) else {
@@ -3479,6 +3498,76 @@ fn section_mitre(
         m *= 2;
     }
     Ok(Err(SectionMiss::NotProved))
+}
+
+/// The rib of two smooth rounds through its `stations` (each one's spine parameters, point and
+/// parameter across the section), and its pcurves on both nets through the same stations: a
+/// station is where each net has it, its row across the section's own parameter from the plane's
+/// rail to the wall's (the pin fits the edge and its two trims through the stations alike).
+/// Quintics, as a smooth section turns fastest near its middle and a cubic took four times the
+/// stations. `None` where the rib through every other station stands off the ones between by
+/// more than a quarter of the approximation tolerance, or a pcurve is not certified within it of
+/// the rib on its net.
+fn smooth_rib(
+    n: &Nets<'_>,
+    stations: &[([f64; 2], Point3, f64)],
+    res: Resolution,
+    budget: &mut Budget,
+    stop: &Stop,
+) -> Result<Option<(Curve, [Curve2; 2])>, CornerError> {
+    let tol = res.approx().mm();
+    let rib = |every: usize| {
+        let (data, at): (Vec<_>, Vec<_>) = stations
+            .iter()
+            .step_by(every)
+            .map(|&(_, p, a)| ([p.x, p.y, p.z], a))
+            .unzip();
+        quintic(&data, &at).map(|c| Curve::Nurbs(Arc::new(c)))
+    };
+    let (Some(half), Some(curve)) = (rib(2), rib(1)) else {
+        return Ok(None);
+    };
+    let settled = stations
+        .iter()
+        .all(|(_, p, a)| (half.point(*a) - *p).length() <= 0.25 * tol);
+    if !settled {
+        return Ok(None);
+    }
+    let (Some(first), Some(last)) = (stations.first(), stations.last()) else {
+        return Ok(None);
+    };
+    let over = Extent1d::new(first.2, last.2).ok_or(CornerError::Shape)?;
+    let mut on = Vec::with_capacity(2);
+    for (k, (s, [plane, wall])) in n.s.into_iter().zip(n.rails).enumerate() {
+        let (Some(v0), Some(v1)) = (row(plane), row(wall)) else {
+            return Ok(None);
+        };
+        let (data, at): (Vec<_>, Vec<_>) = stations
+            .iter()
+            .filter_map(|(t, _, a)| {
+                let u = plane.on_blend.point(*t.get(k)?).x;
+                Some(([u, v0 + (v1 - v0) * a], *a))
+            })
+            .unzip();
+        let Some(pc) = quintic(&data, &at) else {
+            return Ok(None);
+        };
+        let pc = Curve2::Nurbs(Arc::new(pc));
+        if !(lift_upper(s, &pc, &curve, over, res, budget, stop)? <= tol) {
+            return Ok(None);
+        }
+        on.push(pc);
+    }
+    Ok(<[Curve2; 2]>::try_from(on).ok().map(|on| (curve, on)))
+}
+
+/// The quintic through `data` at the parameters `at`.
+fn quintic<const N: usize>(data: &[[f64; N]], at: &[f64]) -> Option<NurbsCurve<N>> {
+    let end = scx_nurbs::fit::End::Point;
+    scx_nurbs::fit::interpolate(data, at, 5, &end, &end)
+        .ok()?
+        .into_curve()
+        .ok()
 }
 
 /// The plane both spines of a cylinder and a torus round lie in, where they share a plane
