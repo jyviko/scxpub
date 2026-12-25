@@ -163596,3 +163596,26 @@ base across the next side's edge, 0.5 from the corner, which is 2.8 degrees wide
   `blends.rs`, `pf8869`: `feet_that_turn_back_along_an_ellipse_show_no_overlap` (two parallel cuts of a unit cylinder, 6 apart),
   `an_arc_many_turns_up_is_read_where_it_runs` and
   `stretches_overlap_only_where_points_of_the_old_one_show_it`.
+
+
+## PF8743 as built (12-25, sliver-top-1): a used-up top between walls that lean, or are nets
+
+**The case.** PF8550's top, narrower than its picked blend is wide, with walls that are not square to it (a leaning plane, a taper, a slanted bore,
+  the picked wall itself a cone or a leaning plane), or any of its faces written as an exact net. scx refused `blend_unrolled` (`NotPlane`).
+
+- `used_up.rs` no longer asks that the walls be square. Three readings that held only for square walls are made in the blend's own section, how far in from
+  the edge and how far below the top (`crease::Under`):
+  - how deep the blend goes is its foot's fall along the top's normal, no longer the foot's length along the wall;
+  - the column stands alone where every edge of its walls but the top's and the drops is clear of the blend's solid: below the wall's foot, or beyond the
+    line through both feet. Proved over the whole edge from its enclosures, halved. A neck that opens under the top behind the blend is clear (two
+    bites tapering 20 degrees: the pin builds the round of 3, 3.022388919, and so does scx now);
+  - the blend's solid runs along the edge past the drops where they leave it, not past the top's corners only.
+- An edge of the top may be an ellipse, a slanted bore's: shown within the blend's foot by the same halving.
+- Built as before. The piece taken away is shown to have no face but the part's own and the blend; else `CreaseError::PastEnds`, naming the edge.
+- Nets: each is read as the plane, cylinder or cone it is proved to be over the whole face (`flat::read_as`), and the cut is made of the part as written.
+  Putting the part on those surfaces first (`flat::put_on`) was tried and dropped: it refuses an edge that records a proved non-zero distance, which
+  every traced edge of a taper or a slanted bore under a round rim does. Cut as written, 180 blends on nets (36 parts, 5 blends, both modes) give
+  what the closed forms give, built or refused. With promotion off, as the lab blends its twins, nothing is read and the old refusal stands.
+- Still refused: a neck that opens inside the blend's solid, or a blend that reaches the part's far end.
+- Pin functions ported: none. Sampled: none new. Retries: none.
+- Tests: `face_used_up.rs`, seven of them for this row, volumes by quadrature, both modes, each on the closed forms and on nets.

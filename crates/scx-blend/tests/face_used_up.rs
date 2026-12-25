@@ -12,6 +12,8 @@
 //! the height the section loses there, `r - sqrt(r^2 - (r - d)^2)` at depth `d` under a round and
 //! `r - d` under a chamfer; the width is an arc's, `2 rho theta(rho)`, or a chord's. By tanh-sinh
 //! quadrature, to 1e-12.
+//!
+//! Row `PF8743`: the same with walls that lean, and with every face written as an exact net.
 #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
 use scx_blend::{BlendAsk, BlendOptions};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
@@ -21,7 +23,10 @@ use scx_num::cert::Proofs;
 use scx_num::fmath;
 
 use crate::sc::b5::{chamfer_ask, round_ask};
-use crate::sc::{block, common, cut, cylinder, edge_at, sound, union, vol};
+use crate::sc::{
+    block, common, cut, cylinder, edge_at, extrude_in, frame, polygon, rect, revolve_in, sound,
+    union, vol,
+};
 
 /// `f` under a fresh operation context running `proofs`.
 fn with_proofs<T>(proofs: Proofs, f: impl FnOnce(&mut Cx<'_>) -> T) -> T {
@@ -332,4 +337,230 @@ fn the_other_picks_warnings_are_kept() {
     assert_eq!(not_honoured(&both), named);
     let lost = vol(&alone.done.body) - vol(&both.done.body);
     assert!((lost - 13.353_175_258).abs() < 1e-6, "{lost}");
+}
+
+// Leaning walls and nets (row PF8743). The same parts with a wall round the top leaning by `q`
+// degrees, out below (the column widens) or in; expected by the same quadrature, the width and
+// the picked wall's place taken at each depth.
+
+/// The half space behind the plane through `p` whose outward normal is `n`.
+fn behind(p: [f64; 3], n: [f64; 3]) -> Brep {
+    let side = [-n[1], n[0], 0.0];
+    extrude_in(
+        &frame(p, n, side),
+        rect([-150.0; 2], [150.0; 2]),
+        vec![],
+        -200.0,
+        0.0,
+    )
+}
+
+/// The wedge's two planes, leaning.
+fn flared(of: &Brep, q: f64) -> Brep {
+    let (s, c) = (fmath::sin(q.to_radians()), fmath::cos(q.to_radians()));
+    let l = 5f64.sqrt();
+    [1.0, -1.0].into_iter().fold(of.clone(), |b, k| {
+        common(&b, &behind([48.0, 0.0, 20.0], [-c / l, k * 2.0 * c / l, s]))
+    })
+}
+
+/// The solid of `profile`, in `(radius, z)`, turned about the upright axis through `(x, y)`.
+fn turned(x: f64, y: f64, profile: &[[f64; 2]]) -> Brep {
+    revolve_in(
+        &frame([x, y, 0.0], [0.0, -1.0, 0.0], [1.0, 0.0, 0.0]),
+        polygon(profile),
+    )
+}
+
+/// The piece between two bites whose radius falls by `tan q` a millimetre down from 10 at the top.
+fn tapered(of: &Brep, q: f64) -> Brep {
+    let r = |z: f64| 10.0 - fmath::tan(q.to_radians()) * (20.0 - z);
+    let profile = [[0.0, -1.0], [r(-1.0), -1.0], [r(21.0), 21.0], [0.0, 21.0]];
+    between(of, &[9.5, -9.5].map(|y| turned(45.0, y, &profile)))
+}
+
+/// The piece between two bites of radius 10 whose axes, `(45, +-9.5)` at the top, lean `q` apart
+/// below.
+fn drilled(of: &Brep, q: f64) -> Brep {
+    let (s, c) = (fmath::sin(q.to_radians()), fmath::cos(q.to_radians()));
+    between(
+        of,
+        &[1.0, -1.0].map(|k| {
+            let from = [45.0, k * (9.5 + 40.0 * s), 20.0 - 40.0 * c];
+            cylinder(from, [0.0, -k * s, c], 10.0, 60.0)
+        }),
+    )
+}
+
+fn between(of: &Brep, bites: &[Brep]) -> Brep {
+    let left = bites.iter().fold(of.clone(), |b, t| cut(&b, t));
+    common(&left, &block([44.0, -9.0, -1.0], [40.0, 18.0, 22.0]))
+}
+
+/// The disc, or the slab, whose picked wall leans.
+fn cone(q: f64) -> Brep {
+    let low = 50.0 + 20.0 * fmath::tan(q.to_radians());
+    turned(
+        0.0,
+        0.0,
+        &[[0.0, 0.0], [low, 0.0], [50.0, 20.0], [0.0, 20.0]],
+    )
+}
+
+fn leaning_slab(q: f64) -> Brep {
+    let n = [fmath::cos(q.to_radians()), 0.0, fmath::sin(q.to_radians())];
+    common(
+        &block([0.0, -30.0, 0.0], [90.0, 60.0, 20.0]),
+        &behind([50.0, 0.0, 20.0], n),
+    )
+}
+
+/// `body` with every face written as an exact net.
+fn nets(body: &Brep) -> Brep {
+    let twin = scx_bodyq::nurbs_twin(body, &[]).unwrap();
+    assert!(twin.kept.is_empty(), "{:?}", twin.kept);
+    twin.body
+}
+
+/// Each blend takes the whole top and puts one face in its place, on the closed forms and on the
+/// nets of the same part.
+fn takes_the_top(name: &str, body: &Brep, blends: &[(Ask, f64, f64)]) {
+    let faces = [body.faces().len(), 1];
+    for of in [body, &nets(body)] {
+        for &(ask, r, lost) in blends {
+            takes(name, of, &RIM, (ask, r), lost, faces);
+        }
+    }
+}
+
+/// Side walls that lean, plane, taper and slanted bore, on an arc and on a straight edge.
+#[test]
+fn a_top_between_leaning_walls_goes_whole() {
+    let (round, chamfer) = (round_ask as Ask, chamfer_ask as Ask);
+    takes_the_top(
+        "flats 5 out",
+        &flared(&disc(), 5.0),
+        &[
+            (round, 3.0, 2.823_236_162),
+            (round, 10.0, 20.842_266_740),
+            (chamfer, 10.0, 37.111_223_368),
+        ],
+    );
+    takes_the_top(
+        "flats 20 out",
+        &flared(&disc(), 20.0),
+        &[(round, 10.0, 46.569_410_280), (chamfer, 3.0, 8.204_556_901)],
+    );
+    takes_the_top(
+        "flats 5 in",
+        &flared(&disc(), -5.0),
+        &[(round, 10.0, 6.737_863_190), (chamfer, 10.0, 6.798_539_841)],
+    );
+    takes_the_top(
+        "tapers 5 out",
+        &tapered(&disc(), 5.0),
+        &[(round, 3.0, 2.218_969_128), (chamfer, 3.0, 4.267_497_270)],
+    );
+    takes_the_top(
+        "tapers 5 in, a straight edge",
+        &tapered(&slab(), -5.0),
+        &[(round, 3.0, 1.718_240_024), (chamfer, 3.0, 2.630_059_326)],
+    );
+    takes_the_top(
+        "slanted bores 5 out",
+        &drilled(&disc(), 5.0),
+        &[(round, 3.0, 2.064_183_459), (chamfer, 3.0, 3.910_086_532)],
+    );
+    takes_the_top(
+        "slanted bores 5 out, a straight edge",
+        &drilled(&slab(), 5.0),
+        &[(round, 3.0, 2.071_606_121), (chamfer, 3.0, 3.923_222_350)],
+    );
+}
+
+/// Bites that taper fast open a neck under the top, 1.37 below it, well behind the round of 3; the
+/// pin builds that one too. Tapering less, the neck lies under the round of 10.
+#[test]
+fn a_neck_behind_the_blend_leaves_the_top_to_it() {
+    let (round, chamfer) = (round_ask as Ask, chamfer_ask as Ask);
+    takes_the_top(
+        "tapers 20 out",
+        &tapered(&disc(), 20.0),
+        &[(round, 3.0, 3.022_388_919), (chamfer, 3.0, 6.977_670_202)],
+    );
+    takes_the_top(
+        "tapers 5 out, over the neck",
+        &tapered(&disc(), 5.0),
+        &[(round, 10.0, 17.262_417_871)],
+    );
+}
+
+/// The picked edge's own wall leaning, alone and with the walls beside it.
+#[test]
+fn a_top_under_a_leaning_picked_wall_goes_whole() {
+    let (round, chamfer) = (round_ask as Ask, chamfer_ask as Ask);
+    takes_the_top(
+        "a cone 10 out",
+        &alone(&cone(10.0)),
+        &[(round, 10.0, 11.524_073_575), (chamfer, 3.0, 4.110_087_425)],
+    );
+    takes_the_top(
+        "a cone 10 in",
+        &alone(&cone(-10.0)),
+        &[(round, 3.0, 2.219_362_751), (chamfer, 10.0, 4.817_516_119)],
+    );
+    takes_the_top(
+        "flats 5 out in a cone 10 out",
+        &flared(&cone(10.0), 5.0),
+        &[(round, 10.0, 18.459_344_618), (chamfer, 3.0, 6.146_814_730)],
+    );
+    takes_the_top(
+        "slanted bores in a slab leaning 10",
+        &drilled(&leaning_slab(10.0), 5.0),
+        &[(round, 3.0, 1.589_097_969), (chamfer, 3.0, 4.594_175_318)],
+    );
+}
+
+/// Upright walls written as exact nets give the closed forms' blend.
+#[test]
+fn a_top_between_net_walls_goes_whole() {
+    for (name, body, lost) in [
+        ("bites in a disc", alone(&disc()), 9.826_768_624),
+        ("bites in a slab", alone(&slab()), 9.856_035_813),
+        ("flats in a disc", common(&disc(), &wedge()), 13.353_175_258),
+    ] {
+        takes_the_top(name, &body, &[(round_ask as Ask, 10.0, lost)]);
+    }
+}
+
+/// A tab on a leaning wall within the round's depth is never cut off.
+#[test]
+fn a_tab_on_a_leaning_wall_is_never_cut_off() {
+    let body = union(
+        &flared(&disc(), 5.0),
+        &block([48.9, 0.35, 17.0], [0.2, 1.65, 1.0]),
+    );
+    assert_eq!(body.lumps().count(), 1);
+    let pick = edge_at(&body, RIM[0]);
+    for proofs in [Proofs::Sample, Proofs::Prove] {
+        let done = with_proofs(proofs, |cx| {
+            let asks = [round_ask(vec![pick], 10.0)];
+            scx_blend::blend_with(&body, &asks, &BlendOptions::default(), cx)
+        });
+        match done {
+            Err(e) => assert!(
+                e.input_entities().contains(&scx_brep::Entity::Edge(pick)),
+                "{proofs:?}: {e:?}"
+            ),
+            Ok(done) => {
+                let out = &done.done.body;
+                sound(&format!("tab {proofs:?}"), out);
+                assert_eq!(out.lumps().count(), 1, "{proofs:?}");
+                // the part of the tab clear of the wall
+                let clear = block([48.8, 1.0, 16.9], [0.4, 1.5, 1.2]);
+                let left = vol(&common(out, &clear));
+                assert!((left - 0.2).abs() < 1e-9, "{proofs:?}: {left}");
+            }
+        }
+    }
 }

@@ -27,6 +27,29 @@ pub(crate) struct Place {
     pub(crate) in_mm: f64,
 }
 
+/// A blend's section under its flat top, in the plane square to the edge: how far in from the
+/// edge a point stands, and how far below the top.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Under {
+    /// How far in the foot on the top stands.
+    pub(crate) foot: f64,
+    /// How far below the top the foot on the wall stands.
+    pub(crate) low: f64,
+    /// The unit normal of the line through both feet, away from the edge.
+    normal: [f64; 2],
+}
+
+impl Under {
+    /// How far the point `in_mm` in and `below` the top is known to stand clear of the blend's
+    /// solid; negative where it is not known to. The solid lies between the edge and the line
+    /// through the feet, a round's arc bending toward the edge, and no deeper than the wall's
+    /// foot. A point `d` away is clear by `d` less at most.
+    pub(crate) fn clear(&self, in_mm: f64, below: f64) -> f64 {
+        let [x, y] = self.normal;
+        ((in_mm - self.foot) * x + below * y).max(below - self.low)
+    }
+}
+
 impl Lone {
     /// The blend of `edge` as ask `ask_index` gives it; `None` where the section is not one this
     /// module reads, tapers, stands on a wall that bends across the edge, or goes a whole turn.
@@ -65,6 +88,23 @@ impl Lone {
     /// How far the foot on `face` stands from the edge.
     pub(crate) fn foot(&self, face: FaceId) -> Option<f64> {
         Some(self.toward(face)?.length())
+    }
+
+    /// The blend's section between the plane face `top`, whose unit direction into the part is
+    /// `down`, and its other face.
+    pub(crate) fn section_under(&self, top: FaceId, down: Vec3) -> Option<Under> {
+        let k = self.0.faces.iter().position(|f| *f == top)?;
+        let on_top = *self.0.feet.get(k)?;
+        let on_wall = *self.0.feet.get(1 - k)?;
+        let into = unit(on_top)?;
+        let (foot, low) = (on_top.length(), on_wall.dot(down));
+        let (x, y) = (low, foot - on_wall.dot(into));
+        let long = (x * x + y * y).sqrt();
+        (low > 0.0 && long > 0.0).then_some(Under {
+            foot,
+            low,
+            normal: [x / long, y / long],
+        })
     }
 
     fn toward(&self, face: FaceId) -> Option<Vec3> {
