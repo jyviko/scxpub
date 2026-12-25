@@ -5028,9 +5028,11 @@ impl Work<'_, '_> {
             // solidcraft#32528: a closed edge whose one vertex meets no other edge has no
             // neighbour to pin its vertex, and keeps any closed candidate whole over its
             // natural interval; row PF4886, a section a surface's seam starts away from the
-            // old vertex).
+            // old vertex). So too on a curve carried by the faces' rigid map or given by the
+            // caller (row PF8422: the rim of a ball leaning in a plate, given while the plate's
+            // net goes on its plane; the ball's seam, laid again after, places nothing).
             None => match (all.as_slice(), cands.first()) {
-                ([_, _], Some((3, c, _, _, _))) => {
+                ([_, _], Some((1 | 3, c, _, _, _))) => {
                     if let Some(shut) = self.lone_closed_start(vx, c) {
                         return self.placed(v, shut, &all);
                     }

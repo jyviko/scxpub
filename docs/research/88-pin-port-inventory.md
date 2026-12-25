@@ -161948,3 +161948,22 @@ The pin's changes #37511, #34720, #38526, #37335 and #38532 as tests on plain va
 - Not ported: the pin's added crossings with their second try (`AddedCrossings`, `refuting_point`, `settling_crossings`). scx encloses every crossing of the wall
   in one search; one that is not a line of its own (inside a wall end's rounding, or a dip within the tolerance) is inside the bound of the line kept for it. #38380 runs two of SolidCraft's imprints at once; its two tests are of that adapter.
 - sampled: none. retries: none new; `closer` is main's (PF6749) and now runs beside a strip too.
+||||||| parent of b555b58651 (PF8422, PF8469: a rim's blend past the plate's side is the analytic one on nets)
+
+## PF8422 and PF8469 as built (2026-12-24): a rim's blend past the plate's side on nets
+
+- A hole's whole rim blended past the plate's side was refused `blend_unrolled` where the plate's planes were nets and the wall a sphere, cylinder or cone already, and where the wall was a cylinder's net. The
+  analytic part builds. `flat::corner_flats` asked for the planes only beside a ball that was itself a net (PF7241).
+- Now it asks for them wherever every face of such a rim is a plane, a quadric or a torus, as it is or proved (`Flats::plane`, `Flats::wall`), and a cylinder's net goes on its cylinder with them. One face of the rim that is not
+  so proved leaves the rim as before.
+- `Flats::plane` proves the whole face, as `Flats::wall` does (`Face::uv_cover`), for every caller, and so do the other readers of a net in `flat.rs` (`proved_plane`, `plane_bound`, `proved_plane_or_ball`,
+  `proved_patch`, `read_as`, `flatness_reaching`, `exact_plane`'s side): the uv box leaves out what runs a little past the cut of a closed net, 0.017 of a period of 1 with the knots at 2^34, and
+  a side bowed only there was put on a plane (review 1273Q). Such a side now stays a net.
+- A ball leaning in an upright plate still failed there: the ball's seam is laid again on its rim, so it places no vertex, and the rim is a given circle. `scx_local::replace_faces_given` had nothing to cross that circle, and refused
+  (`GapCause::NoPoint`). Such a vertex now goes to its foot on the given curve, as one on a traced section did.
+- The pin reads the nets as their planes and cylinder in every blend; it has no switch. It builds the bore and every round right, and the ball's chamfer wrong (docs/12 `ball-rim-chamfer-on-nets`). With geometry promotion
+  disabled scx reads no net as a plane, so these stay refused there.
+- Measured against the closed form (`taken_past_a_side`): ball (five axes), bore and cone, 4 to 9 from the side, chamfer and round 2 and 0.8, the wall, the planes or both as nets.
+- Left: a cone's net is not put on its cone and stays refused past the side; a rim open at the side (4 from the axis) is not this rule's, and the bore there with every face a net is refused `blend_flatten`; a leaning
+  ball's net whose pole is on the rim is refused `trace_knife_edge`.
+- sampled: none. retries: none. slow-downs: a recognition of each net beside such a rim, only where the blend leaves its face; not measured.
