@@ -10723,7 +10723,10 @@ fn apply(
         }
     }
     // A continued face whose uses stay on its own surface's domain keeps that surface: the
-    // continued one is the same there, bit for bit, so the pcurves hold on it.
+    // continued one is the same there, bit for bit, so the pcurves hold on it. One that uses
+    // some of the continuation keeps that much of it (row PF8819): the rest of a cone's net
+    // runs through its apex, where a later offset of the net is not certified.
+    // perf: such a net's pcurves are fitted a second time, on the surface it keeps.
     for &f in plan.wide.keys() {
         let own = body
             .face(f)
@@ -10733,6 +10736,9 @@ fn apply(
         let rec = draft.face_mut(f).ok_or_else(|| absent(f.into()))?;
         if uses_within(&rec.loops, &own) {
             rec.surface = own;
+        } else if let Some(kept) = continued_to_uses(&rec.loops, &own) {
+            rec.surface = kept;
+            pcurves(&mut draft, f, (plan, &new_ids), cx, budget, &mut raised)?;
         }
     }
     let mut open: BTreeSet<EdgeId> = plan.spokes.keys().copied().collect();
@@ -11036,6 +11042,42 @@ fn can_rewrite_joint(
         }
     }
     Some(())
+}
+
+/// The net `own` continued as far as `loops`' uses run past its domain and no farther, on the
+/// same parameters ([`scx_surface::extend`]). A side run past by no more than the rounding
+/// [`uses_within`] allows stays where it is: a span that narrow is a pole of the net. `None`
+/// for any other surface, or where the net is not continued so.
+fn continued_to_uses(loops: &[scx_brep::LoopRecord], own: &Surface) -> Option<Surface> {
+    let Surface::Nurbs(n) = own else {
+        return None;
+    };
+    let d = n.domain();
+    let (mut lo, mut hi) = (d.min(), d.max());
+    for u in loops.iter().flat_map(|l| &l.uses) {
+        let (a, b) = match &u.geom {
+            UseGeom::Pcurve { curve, interval } => {
+                let e = curve.enclose_over(interval.min(), interval.max());
+                (Point2::new(e.x.lo, e.y.lo), Point2::new(e.x.hi, e.y.hi))
+            }
+            UseGeom::Point(p) => (*p, *p),
+        };
+        (lo.x, lo.y) = (lo.x.min(a.x), lo.y.min(a.y));
+        (hi.x, hi.y) = (hi.x.max(b.x), hi.y.max(b.y));
+    }
+    let slack = [
+        1.0e-9 * d.x_interval().length(),
+        1.0e-9 * d.y_interval().length(),
+    ];
+    let low = |own: f64, run: f64, slack: f64| if run < own - slack { run } else { own };
+    let high = |own: f64, run: f64, slack: f64| if run > own + slack { run } else { own };
+    let to = Extent2d::from_bounds(
+        low(d.min().x, lo.x, slack[0]),
+        low(d.min().y, lo.y, slack[1]),
+        high(d.max().x, hi.x, slack[0]),
+        high(d.max().y, hi.y, slack[1]),
+    )?;
+    Some(scx_surface::extend(own, to).ok()?.surface)
 }
 
 /// Writes face `f`'s pcurves, preferring exact analytic trims.
