@@ -162202,3 +162202,20 @@ lines between planes (`corner::past_ball`: the leave lies past the plane through
 - Truth: PF8643 by an integral over the hole's disc, 7017.32467 at r 9.2 (the pin 7017.324665); PF8644 by an integral over the height, 7998.754775696602 at r 0.3 (the pin 7998.754775696601).
 - sampled: none. retries: none. slow-downs: a net support beside a loop is recognized once for each picked edge; not measured.
 - Tests: scx-blend `consumed::a_hole_through_the_block_in_the_strip_a_round_takes_opens`, `keep_features::a_feature_in_the_band_is_kept_on_the_nets_of_the_block`, `cut_corner_rounds`.
+## PF8350 as built (2026-12-24): a round on a net follows a moved face
+
+A direct move read cylinders, tori and stored blends as rounds, and a net only under an offset (PF1448). So a round written as a net stayed where it was: the
+moved face cut it, or the gap did not close. The body was the exact plain cut, but not what a user expects of a round.
+
+- With geometry promotion on (the default) `blends::found` reads a net under a turn as it does under an offset (`sampled`), and the round is made again at its size.
+  A draft uses the same reading and the same check (`blends::turned`), on each body it tries to draft. The notch's bottom moved by -0.125, r 1: 6676.283185307, as with a cylinder; before 6676.956173480.
+- With promotion off a direct move changes nothing in the 1,216 moves surveyed (nets with a second blend at the round's end, all else at default): the net is the face it is, it stays and is cut (6676.956173480 has a closed form, in the test).
+- Refused by name: `BlendWhy::Unread` for a net that runs on smoothly into the moved face and into another one that is not smooth with it, but is not read as a round of one radius
+  (its net goes on past the face, a chain, another section); `BlendWhy::Chain` for a net round that ends on what may be a second blend (a cone, torus, net or stored blend).
+  The surface kind alone decides, so a plain cone or net wall at the round's end is refused too.
+- Limit: `smooth_between` proves tangency along a shared edge and is false for two faces with none, even in one plane. So the middle one of three smooth net strips of one
+  wall can raise `Unread` though it is no round.
+- Two nets of one wall that a flat all but touches are no round and its support: `sampled` asks that the two supports are not smooth with each other. An ordinary offset asks
+  it too, whatever the promotion setting.
+
+sampled: `Owed::FilletRibs` at the existing site (`blends::rebuild`), now also reached under a turn. retries: none.

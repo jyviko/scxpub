@@ -304,9 +304,20 @@ fn found(
                 continue;
             }
             // A NURBS round beside a moved face follows it as the pin's offset follows one
-            // (row `PF1448`); only under an offset, and never asked itself.
-            Surface::Nurbs(_) if moves == Moves::Offset && !asked.contains_key(&f) => {
-                sampled(body, f, &asked, cx)?
+            // (row `PF1448`), and as an analytic one follows a turn, unless geometry promotion
+            // is off: a turn then moves the net as the plain face it is (row `PF8350`). Never
+            // asked itself.
+            Surface::Nurbs(_)
+                if !asked.contains_key(&f) && (moves == Moves::Offset || cx.promotes()) =>
+            {
+                let read = sampled(body, f, &asked, cx)?;
+                if moves == Moves::Turned
+                    && let Some((supports, ..)) = &read
+                    && ends_on_a_blend(body, f, *supports)
+                {
+                    return Err(unsupported(f, BlendWhy::Chain));
+                }
+                read
             }
             _ => None,
         };
@@ -1373,7 +1384,8 @@ fn at_an_angle([n1, n2]: [Vec3; 2]) -> bool {
 /// whose supports are not two, and a half round between parallel faces (the pin's
 /// `at_an_angle`, which skips it too). The pin refuses the chains and other sections
 /// (`OffsetFacesRefusal::Unsupported`); scx keeps its ordinary offset there, so no case that
-/// built before refuses.
+/// built before refuses. A direct move that may promote geometry refuses it instead where it is
+/// smooth with the moved face and another ([`BlendWhy::Unread`], row `PF8350`).
 ///
 /// **Cost.** Only a NURBS face across an edge of an asked face is read: `identify`'s sampled
 /// test (its rails' tangency proofs and its ribs at the knots), and for a round two
@@ -1410,6 +1422,11 @@ fn sampled(
     if *g != f || !(asked.contains_key(&s1) || asked.contains_key(&s2)) {
         return Ok(None);
     }
+    // Two supports that are smooth with each other have no edge to blend: the net and one of
+    // them are pieces of one wall (a bar of two nets) that the other all but touches.
+    if scx_local::blend::smooth_between(body, s1, s2, cx).map_err(OffsetError::Local)? {
+        return Ok(None);
+    }
     if !at_an_angle([rail_normal(body, f, s1, cx)?, rail_normal(body, f, s2, cx)?]) {
         return Ok(None);
     }
@@ -1418,6 +1435,23 @@ fn sampled(
         AskSize::Radius(Length::from_mm(*radius)),
         Section::Circle,
     )))
+}
+
+/// Whether the net round `f` ends on a face that may be a second blend: a stored one, or a cone,
+/// a torus or a net, which one can be written as. What stands on a net is not read as a blend
+/// (`turn::stop` reads those on a cylinder), and left in place while its round comes off it is
+/// joined to the wrong round (row `PF8350`: 4584.275 for 4584.138).
+fn ends_on_a_blend(body: &Brep, f: FaceId, supports: [FaceId; 2]) -> bool {
+    body.face(f)
+        .into_iter()
+        .flat_map(|x| x.uses().flat_map(|u| u.edge().fins()))
+        .filter(|n| n.face != f && !supports.contains(&n.face))
+        .filter_map(|n| body.face(n.face))
+        .any(|g| match g.surface() {
+            Surface::Cone(_) | Surface::Torus(_) | Surface::Nurbs(_) => true,
+            Surface::Procedural(p) => matches!(p.definition(), Definition::Blend(_)),
+            _ => false,
+        })
 }
 
 /// The pin's offset rail tangency, degrees (`offset_faces::TANGENCY_TOL_DEG`).
@@ -1710,6 +1744,22 @@ fn carried_through(
     done.map(Some)
 }
 
+/// The blends that follow `faces` turned by a draft. With geometry promotion on, a net round
+/// beside them that is not read is refused by name, as in a direct move ([`turn::all_read`]):
+/// the draft would leave it where it stands, or follow with the read ones alone.
+fn turned(body: &Brep, faces: &[FaceId], cx: &mut Cx<'_>) -> Result<Vec<Carried>, OffsetError> {
+    let asks: Vec<(FaceId, Length)> = faces.iter().map(|&f| (f, Length::ZERO)).collect();
+    let picks = (Picks::Not, &BTreeSet::new());
+    let mut budget = cx.budget();
+    let carried = cx.metered(&mut budget, |cx| {
+        found(body, &asks, Moves::Turned, picks, cx)
+    })?;
+    if cx.promotes() {
+        cx.metered(&mut budget, |cx| turn::all_read(body, faces, &carried, cx))?;
+    }
+    Ok(carried)
+}
+
 /// `body` with the faces `faces` turned by `turn` (a draft onto new surfaces), the blends on
 /// them following as they follow an offset (module docs, [`Moves::Turned`]): taken off, the
 /// faces turned, each blend made again on its supports' new edge at its recorded size and
@@ -1720,14 +1770,7 @@ pub(crate) fn turned_with_blends<K>(
     cx: &mut Cx<'_>,
     turn: impl FnOnce(&Brep, &mut Cx<'_>) -> Result<Done<K>, OffsetError>,
 ) -> Result<Option<Done<K>>, OffsetError> {
-    let asks: Vec<(FaceId, Length)> = faces.iter().map(|&f| (f, Length::ZERO)).collect();
-    let carried = found(
-        body,
-        &asks,
-        Moves::Turned,
-        (Picks::Not, &BTreeSet::new()),
-        cx,
-    )?;
+    let carried = turned(body, faces, cx)?;
     if carried.is_empty() {
         return Ok(None);
     }
@@ -1744,17 +1787,10 @@ pub(crate) fn turned_blends(
     faces: &[FaceId],
     cx: &mut Cx<'_>,
 ) -> Result<Vec<FaceId>, OffsetError> {
-    let asks: Vec<(FaceId, Length)> = faces.iter().map(|&f| (f, Length::ZERO)).collect();
-    Ok(found(
-        body,
-        &asks,
-        Moves::Turned,
-        (Picks::Not, &BTreeSet::new()),
-        cx,
-    )?
-    .into_iter()
-    .map(|c| c.face)
-    .collect())
+    Ok(turned(body, faces, cx)?
+        .into_iter()
+        .map(|c| c.face)
+        .collect())
 }
 
 /// A blend that follows a draft: its face, its supports and a constant round's radius
@@ -1770,23 +1806,16 @@ pub(crate) fn turned_rounds(
     faces: &[FaceId],
     cx: &mut Cx<'_>,
 ) -> Result<Vec<TurnedRound>, OffsetError> {
-    let asks: Vec<(FaceId, Length)> = faces.iter().map(|&f| (f, Length::ZERO)).collect();
-    Ok(found(
-        body,
-        &asks,
-        Moves::Turned,
-        (Picks::Not, &BTreeSet::new()),
-        cx,
-    )?
-    .into_iter()
-    .map(|c| {
-        let r = match (&c.section, &c.size) {
-            (Section::Circle, AskSize::Radius(r)) => Some(r.mm()),
-            _ => None,
-        };
-        (c.face, c.supports, r)
-    })
-    .collect())
+    Ok(turned(body, faces, cx)?
+        .into_iter()
+        .map(|c| {
+            let r = match (&c.section, &c.size) {
+                (Section::Circle, AskSize::Radius(r)) => Some(r.mm()),
+                _ => None,
+            };
+            (c.face, c.supports, r)
+        })
+        .collect())
 }
 
 /// The blends `carried` taken off `body`, the rest moved by `step` (`None`: nothing else

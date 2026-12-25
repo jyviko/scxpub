@@ -409,6 +409,11 @@ pub enum BlendWhy {
     /// A NURBS round's section across its rails is not read: the middle of a rail does not
     /// invert onto it to give its normal there (the pin's `BlendSectionNotFound`).
     NoSection,
+    /// The face is a net that runs on smoothly into the moved face and into another one, as a
+    /// round between them does, and it is not read as a round of one radius. Moved as an
+    /// ordinary face it would be cut where the moved face now passes, and touch it no more
+    /// (row `PF8350`).
+    Unread,
 }
 
 /// How two loops of a face of the offset meet without crossing ([`OffsetError::WallsTouch`]).
@@ -1172,7 +1177,8 @@ impl scx_brep::Located for BlendWhy {
             | Self::Size
             | Self::NoEdge
             | Self::Standing
-            | Self::NoSection => Vec::new(),
+            | Self::NoSection
+            | Self::Unread => Vec::new(),
         }
     }
 }

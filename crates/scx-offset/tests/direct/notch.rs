@@ -5,7 +5,12 @@ use super::bar::in_both;
 use super::*;
 use scx_blend::Chamfer;
 use scx_boolean::{BooleanOp, boolean};
+use scx_brep::op::Proofs;
+use scx_num::cert::{Basis, Owed};
+use scx_num::extent1d::Extent1d;
+use scx_num::extent2d::Extent2d;
 use scx_offset::{BlendWhy, OffsetError, OffsetUnsupported};
+use std::f64::consts::FRAC_PI_2;
 
 /// A corner along Z at the origin less a unit round about (-1, -1): the round opens to a cone
 /// of 45 degrees over the last `d` below `top`, as wide there as `1 + d`.
@@ -377,6 +382,364 @@ fn a_chamfer_between_two_rounds_of_its_size_follows_the_wall() {
                 });
                 let back = go(&made.body, wall, last, -d, cx);
                 assert!((valid(&back.body, cx) - before).abs() < 1e-6);
+            }
+        }
+    });
+}
+
+/// `b` with each curved face on the net of its surface, over the face's own box widened by
+/// `past` of its length on every side.
+fn on_nets(b: &Brep, past: f64, cx: &Cx<'_>) -> Brep {
+    on_nets_by(b, |_| past, cx)
+}
+
+/// [`on_nets`] with its own `past` for each face.
+fn on_nets_by(b: &Brep, past: impl Fn(FaceId) -> f64, cx: &Cx<'_>) -> Brep {
+    let mut draft = b.edit();
+    for f in b
+        .faces()
+        .filter(|f| !matches!(f.surface(), Surface::Plane(_)))
+    {
+        let over = f.uv_box().unwrap();
+        let (u, v) = (over.x_interval(), over.y_interval());
+        // A box that starts a hair before a quarter turn (1.8e-11 under Sample) gives the net a
+        // knot that near its end, and a net like that cannot be extended.
+        let turn = |x: f64| {
+            let k = (x / FRAC_PI_2).round() * FRAC_PI_2;
+            if (k - x).abs() < 1e-9 { k } else { x }
+        };
+        let u = Extent1d::new(turn(u.min()), turn(u.max())).unwrap();
+        let past = past(f.id());
+        let (a, h) = (u.length() * past, v.length() * past);
+        let over =
+            Extent2d::from_bounds(u.min() - a, v.min() - h, u.max() + a, v.max() + h).unwrap();
+        let net = f.surface().to_nurbs(&over).unwrap();
+        draft.face_mut(f.id()).unwrap().surface = Surface::Nurbs(std::sync::Arc::new(net));
+        draft
+            .write_pcurves_fitting(
+                f.id(),
+                cx.doc,
+                Proofs::Prove,
+                &mut Budget::unlimited(),
+                &Stop::new(),
+            )
+            .unwrap();
+    }
+    draft.finish(cx.doc).unwrap().0
+}
+
+/// The edge of an L-shaped bottom, or of the floor of a step, rounded by 1: the body, and its
+/// floor and wall with the area each has where the round's edge is sharp.
+fn rounded_corner(step: bool, cx: &mut Cx<'_>) -> (Brep, FaceId, [(FaceId, f64); 2], FaceId) {
+    let cube = scx_make::block(&Frame::WORLD, [mm(20.); 3], cx)
+        .unwrap()
+        .body;
+    let at = if step {
+        frame(-5., 8., 8.)
+    } else {
+        frame(12., 12., -2.)
+    };
+    let tool = scx_make::block(&at, [mm(35.); 3], cx).unwrap().body;
+    let stock = boolean(&cube, &tool, BooleanOp::Subtract, cx).unwrap().body;
+    // the step: floor 20 x 12, wall 20 x 12; the notch: bottom 400 - 64, wall 8 x 20
+    let (floor, side, areas) = if step {
+        (Point3::new(1., 9., 8.), 8., [240., 240.])
+    } else {
+        (Point3::new(1., 1., 0.), 12., [336., 160.])
+    };
+    let end = if step { 0. } else { 12. };
+    let ids = [
+        plane(&stock, Vec3::Z, floor),
+        plane(&stock, Vec3::Y, Point3::new(15., side, 15.)),
+        plane(&stock, Vec3::X, Point3::new(end, 15., 15.)),
+    ];
+    let edge = shared(&stock, ids[0], ids[1]);
+    let first = (Size::Radius(mm(1.)), Section::Circle);
+    let (b, round, ids) = put(&stock, edge, first, ids, cx);
+    let faces = [(ids[0], areas[0]), (ids[1], areas[1])];
+    (b, round, faces, ids[2])
+}
+
+/// A round on a net keeps its size and stays tangent when its floor or its wall moves, as the
+/// cylinder does: the face of area `a` moved by `d` adds `a d`. Left where it was and cut by
+/// the moved face, it gave 6676.956 where the rounded body has 6676.283 (the bottom moved by
+/// -0.125, row PF8350).
+#[test]
+fn a_round_on_a_net_follows_its_floor_and_its_wall() {
+    in_both(|cx| {
+        for step in [false, true] {
+            let (b, round, faces, _) = rounded_corner(step, cx);
+            let b = on_nets(&b, 0., cx);
+            assert!(matches!(
+                b.face(round).unwrap().surface(),
+                Surface::Nurbs(_)
+            ));
+            let before = valid(&b, cx);
+            for (face, area) in faces {
+                for d in [0.125, -0.125, 0.5, -0.7] {
+                    let out = direct::move_faces(&b, &[face], Motion::Offset(mm(d)), cx).unwrap();
+                    no_tool(&out.changes);
+                    let volume = valid(&out.body, cx);
+                    assert!(
+                        (volume - before - area * d).abs() < 1e-6,
+                        "{step} {d}: {volume}"
+                    );
+                    assert_eq!(out.body.faces().len(), b.faces().len());
+                    assert_eq!(out.changes.faces.kept(round).len(), 1);
+                }
+            }
+        }
+    });
+}
+
+/// A round on a net that is not read as one, because the net goes on past the face, is
+/// named. It is never left behind by the face it is tangent to.
+#[test]
+fn a_round_on_a_net_that_is_not_read_is_refused_by_name() {
+    in_both(|cx| {
+        for step in [false, true] {
+            let (b, round, faces, end) = rounded_corner(step, cx);
+            let wide = on_nets(&b, 0.1, cx);
+            valid(&wide, cx);
+            for (face, _) in faces {
+                for d in [0.125, -0.125] {
+                    let made = direct::move_faces(&wide, &[face], Motion::Offset(mm(d)), cx);
+                    assert!(
+                        matches!(
+                            made,
+                            Err(OffsetError::Unsupported(OffsetUnsupported::Blend {
+                                face,
+                                why: BlendWhy::Unread
+                            })) if face == round
+                        ),
+                        "{step} {d}: {:?}",
+                        made.map(|m| valid(&m.body, cx))
+                    );
+                }
+            }
+            // The round's end is no rail: its wall moves as before.
+            direct::move_faces(&wide, &[end], Motion::Offset(mm(0.1)), cx).unwrap();
+        }
+    });
+}
+
+/// With geometry promotion off a net is no round but the face it is: it stays, and the moved
+/// face cuts it. The bottom moved in by `d` meets the unit round's circle `s` from its rail, so
+/// the body is the rounded one less all that lies under the new bottom.
+#[test]
+fn a_round_on_a_net_stays_and_is_cut_with_promotion_off() {
+    in_both(|cx| {
+        let settings = cx.settings.with_geometry_promotion_disabled(true);
+        let cx = &mut Cx::new(cx.doc, &settings, cx.scratch, cx.stop, cx.trace);
+        let (b, round, faces, _) = rounded_corner(false, cx);
+        let b = on_nets(&b, 0., cx);
+        let before = valid(&b, cx);
+        let (bottom, area) = faces[0];
+        for d in [0.125_f64, 0.7] {
+            let out = direct::move_faces(&b, &[bottom], Motion::Offset(mm(-d)), cx).unwrap();
+            // at the height z the round is 1 - sqrt(1 - (1 - z)^2) inside the wall, over 8 mm
+            let u = 1. - d;
+            let half = |u: f64| (u * (1. - u * u).sqrt() + scx_num::fmath::asin(u)) / 2.;
+            let missing = d - (half(1.) - half(u));
+            let volume = valid(&out.body, cx);
+            assert!(
+                (volume - (before - area * d + 8. * missing)).abs() < 1e-6,
+                "{d}: {volume}"
+            );
+            let kept = out.changes.faces.kept(round);
+            assert!(matches!(
+                out.body.face(kept[0]).unwrap().surface(),
+                Surface::Nurbs(_)
+            ));
+        }
+    });
+}
+
+/// A chamfer on the arc where a round on a net ends is not read, whether it is a cone or a net
+/// too. The move is refused, naming the round: taken off alone, it came back beside the old
+/// chamfer (the step's floor moved by -0.125 gave 4584.275 for 4584.138).
+#[test]
+fn a_round_on_a_net_with_a_chamfer_on_its_end_is_refused_by_name() {
+    in_both(|cx| {
+        for step in [false, true] {
+            for d in [0.3, 0.66] {
+                let (b, round, faces, end) = rounded_corner(step, cx);
+                let chamfer = (Size::Chamfer(Chamfer::Equal(mm(d))), Section::Chord);
+                let ids = [round, faces[0].0, faces[1].0];
+                let (b, _, [round, floor, side]) =
+                    put(&b, shared(&b, round, end), chamfer, ids, cx);
+                let b = on_nets(&b, 0., cx);
+                for face in [floor, side] {
+                    for by in [0.125, -0.125] {
+                        let made = direct::move_faces(&b, &[face], Motion::Offset(mm(by)), cx);
+                        assert!(
+                            matches!(
+                                made,
+                                Err(OffsetError::Unsupported(OffsetUnsupported::Blend {
+                                    face,
+                                    why: BlendWhy::Chain | BlendWhy::Unread
+                                })) if face == round
+                            ),
+                            "{step} {d} {by}: {:?}",
+                            made.map(|m| valid(&m.body, cx))
+                        );
+                    }
+                }
+            }
+        }
+    });
+}
+
+/// `wall` drafted by `angle` about its line at the height `at`, pulled along Z.
+fn drafted(
+    b: &Brep,
+    wall: FaceId,
+    at: f64,
+    angle: f64,
+    cx: &mut Cx<'_>,
+) -> Result<(Brep, Changes), OffsetError> {
+    let neutral = scx_surface::Plane::new(frame(0., 0., at));
+    let pull = Vec3::Z.normalized().unwrap();
+    scx_offset::draft_faces(b, &[wall], &neutral, pull, angle, cx).map(|d| (d.body, d.changes))
+}
+
+/// The wall beside a round on a net drafted about its line on the far cap: the round follows
+/// as the cylinder does, and owes the proof of its ribs.
+#[test]
+fn a_round_on_a_net_follows_its_drafted_wall() {
+    in_both(|cx| {
+        for step in [false, true] {
+            let (b, round, faces, _) = rounded_corner(step, cx);
+            let net = on_nets(&b, 0., cx);
+            for angle in [0.05, -0.05] {
+                let want = drafted(&b, faces[1].0, 20., angle, cx).unwrap();
+                let got = drafted(&net, faces[1].0, 20., angle, cx).unwrap();
+                let volumes = [valid(&got.0, cx), valid(&want.0, cx)];
+                assert!(
+                    (volumes[0] - volumes[1]).abs() < 1e-6,
+                    "{step} {angle}: {volumes:?}"
+                );
+                // The wall did turn: 12 or 8 wide, by the tangent of the angle.
+                assert!((volumes[0] - valid(&b, cx)).abs() > 10.);
+                assert_eq!(got.0.faces().len(), net.faces().len());
+                let kept = got.1.faces.kept(round);
+                assert_eq!(kept.len(), 1);
+                let made = got.0.face(kept[0]).unwrap();
+                assert!(made.uses().any(|u| u.edge().accuracy().is_some_and(|a| {
+                    matches!(
+                        a.basis,
+                        Basis::Sampled {
+                            owed: Owed::FilletRibs
+                        }
+                    )
+                })));
+            }
+        }
+    });
+}
+
+/// A draft names the net round it cannot read, alone or beside one it can on the wall's other
+/// edge. Without the check 7 of these 12 drafts gave a body that passes the full check: the
+/// step's wall with two rounds, leaning in by 0.05, gave 2995.015 for 5047.940.
+#[test]
+fn a_draft_beside_a_round_on_a_net_that_is_not_read_is_refused_by_name() {
+    in_both(|cx| {
+        for step in [false, true] {
+            let (b, round, faces, _) = rounded_corner(step, cx);
+            let wall = faces[1].0;
+            let top = plane(&b, Vec3::Z, Point3::new(1., 1., 20.));
+            let first = (Size::Radius(mm(1.)), Section::Circle);
+            let (two, second, [low, side]) =
+                put(&b, shared(&b, wall, top), first, [round, wall], cx);
+            let both = on_nets(&two, 0., cx);
+            let cases = [
+                (on_nets(&b, 0.1, cx), wall, round),
+                (
+                    on_nets_by(&two, |f| if f == low { 0.1 } else { 0. }, cx),
+                    side,
+                    low,
+                ),
+                (
+                    on_nets_by(&two, |f| if f == second { 0.1 } else { 0. }, cx),
+                    side,
+                    second,
+                ),
+            ];
+            for angle in [0.05, -0.05] {
+                for (i, (body, wall, unread)) in cases.iter().enumerate() {
+                    let made = drafted(body, *wall, 20., angle, cx);
+                    assert!(
+                        matches!(
+                            made,
+                            Err(OffsetError::Unsupported(OffsetUnsupported::Blend {
+                                face,
+                                why: BlendWhy::Unread
+                            })) if face == *unread
+                        ),
+                        "{step} {angle} {i}: {:?}",
+                        made.map(|m| valid(&m.0, cx))
+                    );
+                }
+                // Both read: both follow, as two cylinders do.
+                let want = drafted(&two, side, 20., angle, cx).unwrap();
+                let got = drafted(&both, side, 20., angle, cx).unwrap();
+                let volumes = [valid(&got.0, cx), valid(&want.0, cx)];
+                assert!(
+                    (volumes[0] - volumes[1]).abs() < 1e-6,
+                    "{step} {angle}: {volumes:?}"
+                );
+            }
+        }
+    });
+}
+
+/// A round of 1 along a chamfer of 4 and the wall, the edge of wall and top then chamfered by 2,
+/// every curved face stored as a net (row PF8519): the wall moved in by 0.45 with the second
+/// chamfer named. The chamfer came along and the round was cut where it stood, 7630.1758 for
+/// 7629.4960, without a warning. A cylinder follows, and so does a net with no second chamfer on it;
+/// with both on a net the corner is refused.
+#[test]
+fn a_named_chamfer_leaves_no_round_on_a_net_behind() {
+    in_both(|cx| {
+        let drawn = |y: f64, second: bool, cx: &mut Cx<'_>| {
+            let cube = scx_make::block(&frame(0., y, 0.), [mm(20.), mm(20. - y), mm(20.)], cx);
+            let b = cube.unwrap().body;
+            let ids = [
+                plane(&b, Vec3::X, Point3::new(0., 9., 9.)),
+                plane(&b, Vec3::Y, Point3::new(9., y, 9.)),
+                plane(&b, Vec3::Z, Point3::new(9., 9., 20.)),
+            ];
+            let bevel = |d| (Size::Chamfer(Chamfer::Equal(mm(d))), Section::Chord);
+            let (b, wide, ids) = put(&b, shared(&b, ids[0], ids[2]), bevel(4.), ids, cx);
+            let edge = shared(&b, ids[1], wide);
+            let ids = [wide, ids[1], ids[2]];
+            let (b, _, ids) = put(&b, edge, (Size::Radius(mm(1.)), Section::Circle), ids, cx);
+            if !second {
+                return (b, ids[1], None);
+            }
+            let (b, last, ids) = put(&b, shared(&b, ids[1], ids[2]), bevel(2.), ids, cx);
+            (b, ids[1], Some(last))
+        };
+        for second in [false, true] {
+            let (b, wall, last) = drawn(0., second, cx);
+            let net = on_nets(&b, 0., cx);
+            valid(&net, cx);
+            let fresh = valid(&drawn(0.45, second, cx).0, cx);
+            for (b, on_net) in [(&b, false), (&net, true)] {
+                let named: Vec<_> = last.into_iter().collect();
+                let made = direct::prepare_with_chamfers(b, &[wall], &named, cx)
+                    .and_then(|p| p.apply(Motion::Translate(Vec3::Y * 0.45), cx));
+                match made {
+                    Ok(m) => {
+                        let v = valid(&m.body, cx);
+                        assert!((v - fresh).abs() < 1e-6, "{second}: {v} for {fresh}");
+                    }
+                    // The net's corner with both chamfers may be made one day.
+                    Err(e) => assert!(
+                        second && on_net && matches!(e, OffsetError::Reblend(_)),
+                        "{e:?}"
+                    ),
+                }
             }
         }
     });

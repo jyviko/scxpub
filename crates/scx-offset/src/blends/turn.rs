@@ -19,7 +19,81 @@ pub(crate) struct Turn {
     corner: Option<mixed::Corner>,
 }
 
+/// The blends that follow a move of `faces`, taken off. A net round beside them that is not
+/// among those is refused by name: as an ordinary face it would stay where it is. With geometry
+/// promotion off no net is read as a round, and that plain cut is the answer (row `PF8350`).
 pub(crate) fn prepare_turn(
+    body: &Brep,
+    faces: &[FaceId],
+    chamfers: &[FaceId],
+    cx: &mut Cx<'_>,
+) -> Result<Option<Turn>, OffsetError> {
+    let mut budget = cx.budget();
+    let turn = cx.metered(&mut budget, |cx| take_off(body, faces, chamfers, cx))?;
+    let carried = turn.as_ref().map_or(&[][..], |t| &t.carried);
+    if cx.promotes() {
+        cx.metered(&mut budget, |cx| all_read(body, faces, carried, cx))?;
+    }
+    Ok(turn)
+}
+
+/// Refuse a net beside one of `faces` that is no blend of `carried` and runs on smoothly both
+/// into that face and into another, the two not smooth with each other
+/// ([`BlendWhy::Unread`]). Where they are, the net and the other are pieces of one wall that
+/// the moved face all but touches: a flat just inside a bar.
+///
+/// Two faces with no shared edge are never read as smooth, so the middle one of three smooth
+/// strips of one wall is refused too, though it is no round.
+///
+/// perf: the tangency proofs of each net beside a moved face that is not carried.
+pub(super) fn all_read(
+    body: &Brep,
+    faces: &[FaceId],
+    carried: &[Carried],
+    cx: &mut Cx<'_>,
+) -> Result<(), OffsetError> {
+    use std::collections::BTreeSet;
+    let beside = |id: FaceId| -> BTreeSet<FaceId> {
+        body.face(id)
+            .into_iter()
+            .flat_map(|f| f.uses().flat_map(|u| u.edge().fins()))
+            .map(|n| n.face)
+            .filter(|&n| n != id)
+            .collect()
+    };
+    let near: BTreeSet<_> = faces.iter().flat_map(|&id| beside(id)).collect();
+    let mut budget = cx.budget();
+    let mut smooth = |a, b| {
+        cx.metered(&mut budget, |cx| {
+            scx_local::blend::smooth_between(body, a, b, cx)
+        })
+        .map_err(OffsetError::Local)
+    };
+    for net in near {
+        if faces.contains(&net)
+            || carried.iter().any(|c| c.face == net)
+            || !body
+                .face(net)
+                .is_some_and(|f| matches!(f.surface(), Surface::Nurbs(_)))
+        {
+            continue;
+        }
+        let peers = beside(net);
+        for &moved in peers.iter().filter(|p| faces.contains(p)) {
+            if !smooth(net, moved)? {
+                continue;
+            }
+            for &other in peers.iter().filter(|&&p| p != moved) {
+                if smooth(net, other)? && !smooth(moved, other)? {
+                    return Err(unsupported(net, BlendWhy::Unread));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn take_off(
     body: &Brep,
     faces: &[FaceId],
     chamfers: &[FaceId],
@@ -596,7 +670,7 @@ pub(crate) fn heal(
     let lost = || unsupported(wall, BlendWhy::Supports);
     let mut budget = cx.budget();
     let mut turn = cx
-        .metered(&mut budget, |cx| prepare_turn(body, &caps, &[], cx))?
+        .metered(&mut budget, |cx| take_off(body, &caps, &[], cx))?
         .ok_or_else(lost)?;
     // The rims must be off already. Where a blend stands on one of them
     // only that blend is, and the heal below would meet the round itself.
