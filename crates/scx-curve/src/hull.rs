@@ -185,8 +185,9 @@ pub(crate) fn controls<const D: usize>(
 /// [`controls`] about `o` of the curve as it is stored: its homogeneous Bezier points less
 /// `w o`, from the stored numerators `H` that [`NurbsCurve::point`] reads. Each is
 /// `w (P - o) + (H - w P)`, the last exact but for a rounding of its own, so it is as near as
-/// the control point's difference, not only as near as `H`'s size. The weights are scaled
-/// first (as [`blossoms`]'s), so no product underflows that `H` had not lost before.
+/// the control point's difference, not only as near as `H`'s size. The weights and numerators
+/// are scaled first, exactly ([`exact_norm`]), so no product underflows that `H` had not lost
+/// before.
 pub(crate) fn controls_stored<const D: usize>(
     curve: &NurbsCurve<D>,
     s: usize,
@@ -198,7 +199,7 @@ pub(crate) fn controls_stored<const D: usize>(
         return controls(curve, s, a, b, Some(o));
     };
     let first = s.checked_sub(curve.degree())?;
-    let norm = weight_norm(weights.get(first..=s)?);
+    let norm = exact_norm(curve, first..=s)?;
     let control = |k: usize| -> Option<Homog<D>> {
         let w = *weights.get(k)? * norm;
         let mut p = [Ivl::from(0.0); D];
@@ -322,13 +323,11 @@ fn blossoms<const D: usize>(
     // accurate to the size of that difference rather than of the coordinates.
     //
     // A weight scale is a free factor of a rational curve, so the weights are taken as a
-    // power of two times themselves that brings the largest to `[1, 2)` (exact: every
-    // product of the recurrence keeps its relative size, so a weight of 1e-300 or 1e300
-    // neither underflows nor overflows, and the quotients and derivative are unchanged).
-    let norm = match curve.weights() {
-        Some(ws) => weight_norm(ws.get(first..=first + p)?),
-        None => 1.0,
-    };
+    // power of two times themselves that brings the largest to `[1, 2)` where that is exact
+    // ([`exact_norm`]): every product of the recurrence keeps its relative size, so a weight of
+    // 1e-300 or 1e300 neither underflows nor overflows, and the quotients and derivative are
+    // unchanged.
+    let norm = exact_norm(curve, first..=first + p)?;
     let control = |k: usize| -> Option<Homog<D>> {
         let w = match curve.weights() {
             Some(w) => *w.get(k)? * norm,
@@ -415,6 +414,25 @@ fn blossoms_of<const D: usize>(
         *q.get_mut(p - r)? = *e.get(p)?;
     }
     Some(q)
+}
+
+/// [`weight_norm`] of the weights of the control points `at` where every one of them and every
+/// stored numerator is scaled by it exactly, else 1: a weight far below the largest is rounded
+/// when it is scaled down among the subnormals, and an enclosure made from it holds another
+/// curve (row PF8613). `None` for points the curve does not have.
+fn exact_norm<const D: usize>(
+    curve: &NurbsCurve<D>,
+    at: core::ops::RangeInclusive<usize>,
+) -> Option<f64> {
+    let (Some(weights), Some(weighted)) = (curve.weights(), curve.weighted_points()) else {
+        return Some(1.0);
+    };
+    let (weights, weighted) = (weights.get(at.clone())?, weighted.get(at)?);
+    let norm = weight_norm(weights);
+    // A power of two times a double is exact where the product is a normal double, or zero.
+    let exact = |&x: &f64| x == 0.0 || (x * norm).is_normal();
+    let all = norm == 1.0 || (weights.iter().all(exact) && weighted.iter().flatten().all(exact));
+    Some(if all { norm } else { 1.0 })
 }
 
 /// The power of two that brings the largest of `ws` into `[1, 2)`, the greatest there is where
@@ -851,6 +869,34 @@ mod tests {
 
     fn holds(b: Ivl, x: f64) -> bool {
         b.lo <= x && x <= b.hi
+    }
+
+    /// Weights `257 x 2^-1015`, `2^60` and `2^60`: scaled by the last, the first falls between two
+    /// subnormals, and as a double it was rounded by a part in 257 (row PF8613). All three points
+    /// have the `x` they are taken about, so the first blossom's `x` is zero, and its weight is the
+    /// first point's. At `x = 2^90` the rounding is more than an interval's least widening, 1e-300,
+    /// which hides it at a part's size.
+    #[test]
+    fn a_weight_far_below_the_others_is_not_rounded() {
+        let two_to = |n: i64| f64::from_bits(u64::try_from(1023 + n).unwrap() << 52);
+        let (x, small, big) = (two_to(90), 257.0 * two_to(-1015), two_to(60));
+        let knots = KnotVector::new(2, vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]).unwrap();
+        let points = vec![[x, 0.0], [x, 1.0], [x, 2.0]];
+        let c = NurbsCurve::<2>::new(knots, points, Some(vec![small, big, big])).unwrap();
+        for q in [
+            controls_stored(&c, 2, 0.0, 1.0, [x, 0.0]).unwrap(),
+            controls(&c, 2, 0.0, 1.0, Some([x, 0.0])).unwrap(),
+        ] {
+            assert!(holds(q[0].p[0], 0.0), "{:?}", q[0].p);
+            // The scale is free, one for all three: as the last weight's, a power of two.
+            let scale = q[2].w.lo / big;
+            assert!(
+                holds(q[0].w * Ivl::from(1.0 / scale), small),
+                "{:?}",
+                q[0].w
+            );
+            assert!(holds(q[2].w * Ivl::from(1.0 / scale), big), "{:?}", q[2].w);
+        }
     }
 
     /// A cubic of two spans and a rational quadratic quarter circle: the hull over each

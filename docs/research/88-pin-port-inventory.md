@@ -161566,9 +161566,11 @@ as written, or at the net's own knots, for one span's. One test each, run on the
   a surface's `patch_box` are made with it. PF8409's own box (`hull_box`) and the four roundings `box_below` allowed a rational curve are gone.
 - **Where a stated answer was false**, each with a control that fails on the code before (a flat piece 2^-16 off, at a weight near 2^-1060, where that height is stored as zero):
   - `Curve::invert_within` says to have the least distance to 1e-12 and gave 2^-17 for a curve through the point. Its pieces were of the control points as well; they are made from the stored numerators now
-    (`hull::controls_stored`), as near as before. The control fails with either half of the cure alone. A subnormal weight is scaled as far as a power of two goes (`weight_norm`).
+    (`hull::controls_stored`), as near as before. The control fails with either half of the cure alone. A subnormal weight is scaled as far as a power of two goes (`weight_norm`),
+    and weights and numerators are scaled only where every one of them stays exact (`exact_norm`): a weight 2^-1067 of the largest was rounded among the subnormals, and the enclosure held another curve.
   - `scx_bodyq`'s ray pick (`pick/least.rs`) gave the distance as 2^-17 where the curve meets the ray. The box alone cures the control. Its slopes, bends and pieces' own boxes are still of the control
-    points' curve, so its bounds are taken `numerators_off` short as well: a rounding of the point at ordinary weights, by reading, no case shown.
+    points' curve, so its bounds are taken `numerators_off` short as well. Nor do they say where the stored curve is nearest: a piece is settled by them only where every place of the stored curve as near is
+    as deep to the zone (`Search::one_place`), else it is left open. At weight 0.5005 a line whose two `x` are stored as one number was picked at its far end, depth 1.001 for 1.
   - `all_farther_than` of a surface said a patch through the point was farther than 2^-17 from it. The box was the cause.
 - **Not at fault.** `nearest_of_many` in `scx_surface::gap`: its whole search is of the control points' curve, and `point_curve_gap` widens the answer to the stored one; on such a curve of 32 spans it is
   undecided. The first guess of a surface's foot (`nurbs_invert_seed`) and the sampled ray cast (`nurbs_ray`) state no bound.

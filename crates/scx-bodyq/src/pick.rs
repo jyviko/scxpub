@@ -1553,6 +1553,26 @@ mod tests {
         );
     }
 
+    /// Beside the ray over depths 1 to 1.001, its control points a rounding nearer at the far end:
+    /// at weight 0.5005 both `x` are stored as one number, and the curve is as near all along. The
+    /// first place is its start, not the far end the control points come down to (row PF8613).
+    #[test]
+    fn a_stretch_as_near_all_along_as_stored_is_picked_at_its_start() {
+        let (x, w) = (1.9995_f64, 0.5005);
+        assert_eq!(x.next_up() * w, x * w);
+        let knots = KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+        let at = vec![[x.next_up(), 0.0, 1.0], [x, 0.0, 1.001]];
+        let curve = NurbsCurve::new(knots, at, Some(vec![w; 2])).unwrap();
+        let curve = Curve::Nurbs(curve.into());
+        let mut budget = Budget::unlimited();
+        let stop = Stop::new();
+        let got = least::least(&up_from(0.0), &curve, [0.0, 1.0], ZONE, &mut budget, &stop);
+        let got = got.unwrap().unwrap();
+        assert!((got.place.depth - 1.0).abs() < 1e-12, "{:?}", got.place);
+        assert!(got.within.lo <= x && x <= got.within.hi, "{:?}", got.within);
+        assert!(got.within.hi - got.within.lo < 1e-13, "{:?}", got.within);
+    }
+
     /// Two dips as near, as far as a double's step 1e12 mm out tells (1e-4 mm): which is the first
     /// of the nearest is not known, and neither is taken.
     #[test]

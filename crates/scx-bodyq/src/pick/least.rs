@@ -478,6 +478,21 @@ impl<'a> Search<'a> {
         }
     }
 
+    /// Whether the places of the stored curve as near as its place at `s` are all about as deep, to
+    /// the zone, where the control points' curve has its one least at `s`, `gap` off. Between the
+    /// two curves ([`Search::off`]) a slope or a bend says nothing of the stored one, but a place
+    /// of it no farther than `s` is at most twice `off` farther on the control points' curve:
+    /// `far` bounds how far along that is from the rise of `f`, and `d1` how deep.
+    fn one_place(&self, gap: Ivl, d1: Vec3<Ivl>, far: impl Fn(Ivl) -> Ivl) -> bool {
+        if self.off == 0.0 {
+            return true;
+        }
+        let twice = Ivl::from(2.0) * Ivl::from(self.off);
+        let rise = twice * (Ivl::from(gap.hi) + Ivl::from(self.off));
+        let deep = Ivl::from(d1.dot(self.ray.enclosed_direction()).mag());
+        (deep * Ivl::from(far(rise).hi) + twice).hi <= self.zone
+    }
+
     /// `piece`, no knot inside, with its own lower bound of the distances, the rounding of one,
     /// and whether it is settled; its depths where it is not.
     fn bound(&mut self, piece: &Piece) -> Piece {
@@ -513,6 +528,18 @@ impl<'a> Search<'a> {
         };
         if let Some(s) = falls_to.filter(|_| slope.lo > 0.0 || slope.hi < 0.0) {
             let gap = self.meet(s);
+            if !self.one_place(gap, d1, |rise| rise / Ivl::from(slope.mig())) {
+                // As near all along, for all that is known of the stored curve.
+                let depths = self.depths(seen);
+                return Piece {
+                    low: boxed.max(stored(gap.lo)),
+                    bounded: true,
+                    rounding: width(gap) + self.off,
+                    depth: Ivl::new(piece.depth.lo.max(depths.lo), piece.depth.hi.min(depths.hi)),
+                    settled: false,
+                    ..*piece
+                };
+            }
             self.settle([p, q], s, gap);
             return Piece {
                 low: boxed.max(stored(gap.lo)),
@@ -537,7 +564,19 @@ impl<'a> Search<'a> {
         };
         // A foot found badly leaves the piece open. One rounding short of what ends the search, so
         // a settled piece is not halved.
-        let settled = bend > 0.0 && own >= gap.lo - (ROUNDINGS - 1.0) * width(gap);
+        // `f` rises by no less than `bend x^2 / 2 - g x` at `x` from `s`, `g` the slope there.
+        let far = |rise: Ivl| {
+            let side = if s < q {
+                Approach::Above
+            } else {
+                Approach::Below
+            };
+            let (g, m) = (Ivl::from(self.slope(s, side).mag()), Ivl::from(bend));
+            (g + (g * g + Ivl::from(2.0) * m * rise).sqrt()) / m
+        };
+        let settled = bend > 0.0
+            && own >= gap.lo - (ROUNDINGS - 1.0) * width(gap)
+            && self.one_place(gap, d1, far);
         let mut depth = piece.depth;
         if settled {
             self.settle([p, q], s, gap);
