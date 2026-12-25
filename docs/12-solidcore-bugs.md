@@ -6587,6 +6587,16 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - The junction loop of a 6 x 4 box on a ball of radius 10 (row PF6101, `sphere_box` `chamfer_junction`), chamfered 1, off -> on: solidcore 4276.816054 -> 4275.195694 (-1.62). Derived by integration, each cone run on past the box's upright edges to the next: 4276.811307 with 1 along each face (D59; scx, both modes), 4276.816053852 with a chord of 1 on the ball, which is solidcore's analytic run to 1e-9. The NURBS side is the wrong one: its foot on the box's +x side is 0.952 from the edge.
 - Seen: pin 64e7045992, 784a872481.
 
+### `top-between-curved-sides-rounded-past-its-width`
+
+**solidcore rounds a flat top between two curved long sides at a radius well past the one its rounds meet at, and returns a body that its own check passes; just past that radius it refuses.**
+- Input (plain values, scx-blend `tests/taken_at_limit.rs` `round_sided(false)`): a 30 x 20 top, 18 high, its long sides inside cylinders of radius 24 whose axes lie in the top's plane; the top's four edges rounded.
+- Truth: a round of `r` stands `d` in from a curved side, `r = d - d^2 / 48`, so the two meet at `95 / 12 = 7.916667`. Past it the top is gone and the rounds pass each other.
+- solidcore (pin d917cbe37f, every upstream fix on): 7.5, 7.9166 and 7.91664 build to the section integral (6472.759867, 6224.108281, 6224.082879); 7.916655 to 7.91667 fail (`BlendFailed` 1001); 8 and 9 are refused naming the size 0; 9.99374 builds 4327.537768, 9 faces, no finding.
+- Beside it, with the short sides curved instead: rounds build at every size to 10 (5988.118941 at 10), equal chamfers from 9.99998 to 10 fail (1001) and 9.99997 is `NotSolid`; the plain 30 x 20 x 18 block rounded 9.99997 is `NotSolid` too.
+- scx (row PF8426): rounds and chamfers build the ridge at the bound in both, and every size past it is refused naming one under it.
+- Row: none for the pin. Evidence: `taken_at_limit::a_top_beside_curved_sides_closes_to_its_ridge`, `a_size_past_curved_sides_names_where_they_meet`.
+
 ### `slanted-tube-shell-edge-vanishes`
 
 **solidcore refuses an inward shell of a tube whose open top is cut at 45 degrees, at every wall (`EdgeVanishes`), where the cavity is the annulus under the top's plane and scx builds it to the closed form.**
