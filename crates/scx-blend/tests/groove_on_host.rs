@@ -33,7 +33,6 @@ use scx_num::cert::{Owed, Proofs};
 use scx_num::fmath;
 use scx_num::vector3d::{Point3, Vec3};
 use scx_nurbs_surface::{Net, ParamAxis};
-use scx_ssi::SsiError;
 use scx_surface::Surface;
 use scx_surface::blend::Section;
 
@@ -715,9 +714,8 @@ const TURNED: [(f64, f64, f64); 14] = [
 /// the seam of its tube angle, which the slit does not reach, and past 1.4129 (tilt 2) and 1.4124
 /// (tilt 15) the two chamfers have passed each other under the tube. The part is the union of the two
 /// walls' cuts at every size (row `PF7095`): built it has the truth's volume, and nothing is found
-/// or left open, but for one pair on the slits of `open` (a debt, row `PF8080`):
-/// open where the check proves, and clean where it samples.
-fn a_turned_slit(cut: Proofs, proofs: Proofs, open: &[(f64, f64)]) {
+/// or left open.
+fn a_turned_slit(cut: Proofs, proofs: Proofs) {
     let mut failed = Vec::new();
     for (tilt, s, want) in TURNED {
         let what = format!("tilt {tilt} s {s} {proofs:?}, cut under {cut:?}");
@@ -730,30 +728,7 @@ fn a_turned_slit(cut: Proofs, proofs: Proofs, open: &[(f64, f64)]) {
             }
         };
         let report = with_cx(|cx| scx_check::check(&out, cx, scx_check::Scope::Full)).unwrap();
-        // where one is left open it is the two bevels' own crossing, not followed to its end
-        let bevel = |f| matches!(out.face(f).unwrap().surface(), Surface::Procedural(_));
-        let known = |u: &scx_check::Undecided| match u {
-            scx_check::Undecided::SsiRefused { a, b, cause } => {
-                bevel(*a) && bevel(*b) && matches!(cause, SsiError::Stalled { .. })
-            }
-            _ => false,
-        };
-        let told = match report.undecided.as_slice() {
-            [] => true,
-            [one] => open.contains(&(tilt, s)) && known(one),
-            _ => false,
-        };
-        if open.contains(&(tilt, s)) {
-            let (doc, stop) = (Document::default(), Stop::new());
-            let (settings, mut scratch) =
-                (Settings::new().with_proofs(Proofs::Sample), Scratch::new());
-            let mut cx = Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace);
-            let sampled = scx_check::check(&out, &mut cx, scx_check::Scope::Full).unwrap();
-            if !sampled.is_clean() {
-                failed.push(format!("{what}, sampled: {sampled:?}"));
-            }
-        }
-        if !told || !report.list.is_empty() || report.class != scx_check::Class::Solid {
+        if !report.is_clean() || report.class != scx_check::Class::Solid {
             failed.push(format!("{what}: {report:?}"));
         }
         let tol = 4.0 * PI * 10.0 * s * 1e-5 / fmath::cos(5.0_f64.to_radians()) + 1e-4;
@@ -767,28 +742,24 @@ fn a_turned_slit(cut: Proofs, proofs: Proofs, open: &[(f64, f64)]) {
 
 #[test]
 fn a_turned_slit_s_chamfers_cut_the_torus_s_seam_sampled() {
-    a_turned_slit(
-        Proofs::Sample,
-        Proofs::Sample,
-        &[(2.0, 1.41), (2.0, 1.4125)],
-    );
+    a_turned_slit(Proofs::Sample, Proofs::Sample);
 }
 
 #[test]
 fn a_turned_slit_s_chamfers_cut_the_torus_s_seam_proved() {
-    a_turned_slit(Proofs::Prove, Proofs::Prove, &[]);
+    a_turned_slit(Proofs::Prove, Proofs::Prove);
 }
 
 /// The slit cut under the other mode, whose rims then stand elsewhere within the tolerance.
 #[test]
 fn a_turned_slit_cut_under_prove_is_chamfered_under_sample() {
-    a_turned_slit(Proofs::Prove, Proofs::Sample, &[(2.0, 1.41), (2.0, 1.4125)]);
+    a_turned_slit(Proofs::Prove, Proofs::Sample);
 }
 
 /// [`a_turned_slit_cut_under_prove_is_chamfered_under_sample`], the modes the other way round.
 #[test]
 fn a_turned_slit_cut_under_sample_is_chamfered_under_prove() {
-    a_turned_slit(Proofs::Sample, Proofs::Prove, &[(15.0, 1.41)]);
+    a_turned_slit(Proofs::Sample, Proofs::Prove);
 }
 
 /// Row `PF5548`: past the closing size one bevel closes on itself, and the other ends on that
