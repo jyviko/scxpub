@@ -14,8 +14,9 @@
 //! an edge between two `VERTEX_POINT`s and refuses one on a single vertex.
 //!
 //! It comes after the faces the build leaves out as too narrow ([`super::slivers`]), and looks
-//! only at what they leave: such an edge may be a side of one, and goes with it, by the same
-//! rule for the loops of the other faces.
+//! only at what they leave: such an edge may be a side of one, and goes with it. That holds also
+//! where the loop of another face does not run on without the edge: the body is whole without
+//! both, and the edge is noted beside the face.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -70,9 +71,9 @@ impl Reading<'_> {
     /// The edges of no length ([`Joins::no_length`](super::Joins)) that a loop of `body` still
     /// uses, each with two at most ([`hold`]) of the faces whose loops do not run on without it:
     /// the use before it does not end at the vertex the use after it starts at, or the edge is
-    /// not at that point. A use without an orientation is one of these wherever it stands: the build reads
-    /// no orientation of an edge left out, and would not refuse it. The loops are taken as the
-    /// build reads them, without the faces and edges left out so far.
+    /// not at that point. A use without an orientation is one of these wherever it stands: the
+    /// build reads no orientation of an edge left out, and would not refuse it. The loops are
+    /// taken as the build reads them, without the faces and edges left out so far.
     pub(super) fn left_by_loops(&self, body: &ImportedBody) -> BTreeMap<u64, BTreeSet<u64>> {
         let joins = &self.joins;
         let gone = |e: &u64| joins.collapsed.contains(e) || joins.cut.contains(e);

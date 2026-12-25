@@ -623,9 +623,8 @@ fn dot(w: &mut W, at: usize, vertex: u64, on: On) -> ([u64; 2], u64) {
     (still, dot)
 }
 
-/// A face of nothing but such edges goes with them where the loops beside it run on without
-/// them. Where their vertex is another corner's, the face does not hide that: the body is
-/// refused by one of them, as it is without the face.
+/// A face of nothing but such edges goes with them, and the block is the block. Where their
+/// vertex is another corner's, the face does not hide that: each of them is noted beside it.
 #[test]
 fn a_face_of_no_size_does_not_hide_an_edge_at_another_corner() {
     for on in [On::Line, On::NoDirection, On::SurfaceCurve, On::Trimmed] {
@@ -648,23 +647,30 @@ fn a_face_of_no_size_does_not_hide_an_edge_at_another_corner() {
                 b.notes
             );
 
-            let (ex, still, _) = block_with_a_dot(false, on, first);
-            let e = match built(&ex) {
-                Err(e) => e,
-                Ok(b) => panic!("{on:?}, first {first}: built with {:?}", b.notes),
-            };
-            // A line with no direction is refused as it is read, inside its edge.
-            let named = match &e {
-                BuildError::Degenerate { edge } if on != On::NoDirection => *edge,
-                BuildError::Malformed(e) if on == On::NoDirection => match **e {
-                    P21Error::Within { id, .. } => id,
-                    _ => 0,
-                },
-                _ => 0,
-            };
-            assert!(still.contains(&named), "{on:?}, first {first}: {e:?}");
+            let (ex, still, dot) = block_with_a_dot(false, on, first);
+            let b = built(&ex).unwrap_or_else(|e| panic!("{on:?}, first {first}: {e}"));
+            assert_eq!(counts(&b), (6, 12, 8), "{on:?}, first {first}");
+            assert!(b.findings.list.is_empty(), "{on:?}: {:?}", b.findings.list);
+            assert_eq!(edges_noted(&b, dot), still, "{on:?}: {:?}", b.notes);
         }
     }
+}
+
+/// The edges of no length `b` notes, in order. Its only other note is that the face `dropped`
+/// is left out.
+fn edges_noted(b: &Built, dropped: u64) -> Vec<u64> {
+    let mut faces = Vec::new();
+    let mut edges = Vec::new();
+    for note in &b.notes {
+        match note {
+            Note::EdgeCollapsed { edge, .. } => edges.push(*edge),
+            Note::SliverDropped { face, pairs: 0 } => faces.push(*face),
+            other => panic!("{other:?}"),
+        }
+    }
+    assert_eq!(faces, [dropped], "{:?}", b.notes);
+    edges.sort_unstable();
+    edges
 }
 
 /// The edge's vertex may be a second `VERTEX_POINT` at the corner's coordinates, which nothing
@@ -711,15 +717,12 @@ fn counts(b: &Built) -> (usize, usize, usize) {
 
 /// A use the reader cannot follow, its orientation `$`, is a use all the same. An edge of no
 /// length with one stays, wherever the loop has it, and the body is refused, though another loop
-/// uses the edge as it should; and no face of no size takes the edge with it either.
+/// uses the edge as it should. A face of no size takes the edge with it all the same, as long as
+/// no more than two of its uses can be read: the block is the block, and the edge is noted.
 #[test]
 fn an_edge_with_a_use_that_cannot_be_read_is_not_left_out() {
-    for (corner_of_top, way, read) in [
-        // The edge's own corner has no part in the top's loop: every use there is misplaced.
-        (4, ".T.", false),
-        (4, "$", false),
-        (7, "$", false),
-    ] {
+    // The edge's own corner has no part in the top's loop: every use there is misplaced.
+    for (corner_of_top, way) in [(4, ".T."), (4, "$"), (7, "$")] {
         for with_dot in [false, true] {
             let what = format!("corner {corner_of_top}, {way}, with a dot {with_dot}");
             let mut w = W::default();
@@ -733,8 +736,18 @@ fn an_edge_with_a_use_that_cannot_be_read_is_not_left_out() {
             if with_dot {
                 faces.push(dot);
             }
-            let b = built(&solid(w, &faces));
-            assert_eq!(b.is_ok(), read, "{what}: {:?}", b.map(|b| b.notes));
+            match built(&solid(w, &faces)) {
+                Ok(b) if with_dot && way == "$" => {
+                    assert_eq!(counts(&b), (6, 12, 8), "{what}");
+                    assert!(b.findings.list.is_empty(), "{:?}", b.findings.list);
+                    assert_eq!(edges_noted(&b, dot), [still[0]], "{what}");
+                }
+                b => assert!(
+                    b.is_err() && !(with_dot && way == "$"),
+                    "{what}: {:?}",
+                    b.map(|b| b.notes)
+                ),
+            }
         }
     }
     // In the right place in both loops, with an orientation and without one.

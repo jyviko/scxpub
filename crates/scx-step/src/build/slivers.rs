@@ -172,15 +172,6 @@ impl Reading<'_> {
         // Asked of the file as it is, so that no sliver's answer hangs on another's.
         let wrong = self.left_by_loops(body);
         for k in 0..faces.len() {
-            // An edge of no length at another corner of a loop beside this face is a vertex
-            // written wrong. The face does not hide that: it stays, and the build refuses it.
-            let hides = faces.get(k).is_some_and(|f| {
-                let mut es = f.loops.iter().flatten().filter_map(|(e, _)| wrong.get(e));
-                es.any(|at| at.iter().any(|&face| face != f.entity))
-            });
-            if hides {
-                continue;
-            }
             let Some(c) = self.sliver(&faces, k, &uses, zone, budget, stop) else {
                 continue;
             };
@@ -191,6 +182,20 @@ impl Reading<'_> {
                 self.joins
                     .notes
                     .retain(|n| !matches!(n, Note::EndsJoined { edge, .. } if *edge == e));
+            }
+            // An edge of no length that goes with this face, though the loop of another face
+            // does not run on without it or cannot be read there: the body is whole without
+            // the edge, and the note says that the file has it wrong.
+            for &e in &c.short {
+                let elsewhere = |at: &BTreeSet<u64>| at.iter().any(|&face| face != c.face);
+                if wrong.get(&e).is_some_and(elsewhere)
+                    && let Some(vertices) = self.file_ends(e)
+                {
+                    let note = Note::EdgeCollapsed { edge: e, vertices };
+                    if !self.joins.notes.contains(&note) {
+                        self.joins.notes.push(note);
+                    }
+                }
             }
             for [a, z] in &c.joined {
                 self.joins.join(*a, *z);

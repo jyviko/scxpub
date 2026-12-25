@@ -705,7 +705,9 @@ pub enum Note {
     /// document's resolution, its two `VERTEX_POINT`s are one vertex, under the lower entity number, and
     /// no loop uses it. A document whose resolution is as fine as the file's keeps it. Or the
     /// edge is on a `LINE` and both its ends are at one point (one `VERTEX_POINT`, or two with
-    /// equal coordinates): it has no length in any document.
+    /// equal coordinates): it has no length in any document. Such an edge that goes with a face
+    /// left out ([`Self::SliverDropped`]) is noted where another face's loop has it at another
+    /// corner, or with an orientation that cannot be read: the file is wrong there.
     EdgeCollapsed {
         /// The `EDGE_CURVE`.
         edge: u64,

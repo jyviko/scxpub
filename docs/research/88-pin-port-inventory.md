@@ -162001,8 +162001,9 @@ The pin's changes #37511, #34720, #38526, #37335 and #38532 as tests on plain va
 
 - An edge on a `LINE` whose ends are one vertex, or two at one point (solidcraft#31793), is left out where every loop that uses it runs on without it (`build/no_length.rs`), with
   `Note::EdgeCollapsed`. Elsewhere it is refused by its number. The pin refuses the one on a single vertex (docs/12 `step-line-from-a-vertex-to-itself-refused`).
-- A face of no size stays, and the body is refused, where such an edge of its loop stands at another corner in another face's loop, or is used there without an orientation. Which loops
-  do not run on is asked once, before any sliver goes: the slivers join no vertices of their own (each short edge's two are one already), so none changes the answer.
+- A face of no size goes, as before, also where such an edge of its loop stands at another corner in another face's loop, or is used there without an orientation: the body is right without
+  both, and main built it. Each such edge is noted (`EdgeCollapsed`) beside the face. The PR refused these bodies; that is ours. Without such a face the edge is refused, as before. Which
+  loops do not run on is asked once, before any sliver goes: the slivers join no vertices of their own (each short edge's two are one already), so none changes the answer.
 - "Runs on" is asked of the points: the edge's own vertex may be a second `VERTEX_POINT` written at the corner's coordinates.
 - It runs after the slivers, lenses and hairpins, which may take such an edge out with a face. A face of no size no longer holds another back at all, so the file's
   order does not decide which of them go (a fault of main's too). The pin keeps such a face where its short edges are all another loop has; here that loop's face goes too, or is refused by an
