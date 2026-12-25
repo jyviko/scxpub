@@ -734,16 +734,7 @@ impl Centres {
         let near = (0..=12)
             .map(|k| s + by * (f64::from(k) / 6.0 - 1.0))
             .filter(|u| (a..=b).contains(u))
-            .map(|u| {
-                GAUSS
-                    .iter()
-                    .flat_map(|[y, w]| [[0.5 - 0.5 * y, 0.5 * w], [0.5 + 0.5 * y, 0.5 * w]])
-                    .map(|[y, w]| {
-                        let (_, [_, _, g2, ..]) = self.g(s + y * (u - s), x);
-                        w * (1.0 - y) * g2
-                    })
-                    .sum::<f64>()
-            })
+            .map(|u| self.curl(x, s, u))
             .fold(f64::INFINITY, f64::min);
         let r = self.radius;
         self.stations
@@ -754,24 +745,58 @@ impl Centres {
             .fold(near, f64::min)
     }
 
-    /// The least of the fourth derivative of `g` between and beside the two stations of the
-    /// crease's point `z`: above zero, `g / ((u - a)^2 (u - b)^2)`, a value of that over 24
-    /// there, is too, and neither contact's neighbours cover the point; and the least of `g`
-    /// over the rest of the run.
-    fn clear_of_both(&self, z: &Meet) -> [f64; 2] {
+    /// The least over the run of `g(u, X) / ((u - a)^2 (u - b)^2)` for the crease's point `z`, `a`
+    /// and `b` its two stations: above zero, no other ball of the run covers it. Within a marched
+    /// step of the nearer station, and no farther than the middle, `g` over that station's square
+    /// is the mean of `g''` between weighted by `1 - y` (no difference of near values).
+    ///
+    /// The quotient itself, not the sign of the fourth derivative over the stretch: a centre that bends
+    /// sharply between the two stations has a fourth derivative below zero there with no ball
+    /// nearer (row `PF8731`).
+    fn clear_of_both(&self, z: &Meet) -> f64 {
         let x = z.at - ORIGIN;
-        let [a, b] = self.span;
+        let [lo, hi] = self.span;
         let d = z.q.max(0.0).sqrt();
-        let by = d.max((b - a) / MARCH as f64);
-        let (lo, hi) = ((z.m - d - by).max(a), (z.m + d + by).min(b));
-        let near = self.least([lo, hi], |u| {
-            let (_, [.., g4, _]) = self.g(u, x);
-            g4
-        });
-        let rest = self
-            .least([a, lo], |u| self.off(u, x))
-            .min(self.least([hi, b], |u| self.off(u, x)));
-        [near, rest]
+        let step = (hi - lo) / MARCH as f64;
+        let mut least = f64::INFINITY;
+        for side in [-1.0, 1.0] {
+            let (s, other) = (z.m + side * d, z.m - side * d);
+            let inward = step.min(d);
+            for k in 0..=12 {
+                let by = f64::from(k) / 6.0 - 1.0;
+                let u = s + side * by * if by < 0.0 { inward } else { step };
+                if (lo..=hi).contains(&u) {
+                    least = least.min(self.curl(x, s, u) / ((u - other) * (u - other)));
+                }
+            }
+            let over = |u: f64| {
+                let by = (u - s) * (u - other);
+                self.off(u, x) / (by * by)
+            };
+            let (inner, outer) = (s - side * inward, s + side * step);
+            let parts = if side > 0.0 {
+                [[z.m, inner], [outer, hi]]
+            } else {
+                [[inner, z.m], [lo, outer]]
+            };
+            for part in parts {
+                least = least.min(self.least(part, over));
+            }
+        }
+        least
+    }
+
+    /// `g(u, X) / (u - s)^2` for a point `x` the ball at `s` touches: the mean of `g''` between,
+    /// weighted by `1 - y`.
+    fn curl(&self, x: Vec3, s: f64, u: f64) -> f64 {
+        GAUSS
+            .iter()
+            .flat_map(|[y, w]| [[0.5 - 0.5 * y, 0.5 * w], [0.5 + 0.5 * y, 0.5 * w]])
+            .map(|[y, w]| {
+                let (_, [_, _, g2, ..]) = self.g(s + y * (u - s), x);
+                w * (1.0 - y) * g2
+            })
+            .sum()
     }
 
     /// The reach of the ball solved at the spine's `t`.
@@ -800,8 +825,8 @@ impl Centres {
 struct Exposed {
     /// The least of [`Centres::clear_of`] over the kept parts' points: above zero.
     kept: f64,
-    /// The least of [`Centres::clear_of_both`] over the crease's: both above zero.
-    crease: [f64; 2],
+    /// The least of [`Centres::clear_of_both`] over the crease's: above zero.
+    crease: f64,
     /// The greatest over the removed part's points of the least `g`: below zero, each is
     /// inside another ball of the run.
     removed: f64,
@@ -817,10 +842,8 @@ impl Exposed {
     /// inside one, and no other run's ball deeper over the kept parts, or this one's over
     /// theirs, than `tol`, the runs' joints sharing a ball.
     fn holds(&self, tol: f64) -> bool {
-        let [near, rest] = self.crease;
         self.kept > 0.0
-            && near > 0.0
-            && rest > 0.0
+            && self.crease > 0.0
             && self.removed < 0.0
             && self.others >= -tol
             && self.inside >= -tol
@@ -840,7 +863,7 @@ fn exposed(
     let of = |p: [f64; 3]| Vec3::new(p[0], p[1], p[2]);
     let mut out = Exposed {
         kept: f64::INFINITY,
-        crease: [f64::INFINITY; 2],
+        crease: f64::INFINITY,
         removed: f64::NEG_INFINITY,
         others: f64::INFINITY,
         inside: f64::INFINITY,
@@ -882,8 +905,7 @@ fn exposed(
         }
     }
     for (z, _) in line {
-        let [near, rest] = centres.clear_of_both(z);
-        out.crease = [out.crease[0].min(near), out.crease[1].min(rest)];
+        out.crease = out.crease.min(centres.clear_of_both(z));
         points.push(z.at - ORIGIN);
     }
     for (c, theirs) in others {
