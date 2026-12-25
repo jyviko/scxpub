@@ -316,9 +316,8 @@ impl Written {
 pub enum Omitted {
     /// The mass integrals failed.
     Mass(MassError),
-    /// They ran, and their error estimates are past the accuracy asked, or are no bounds
-    /// ([`Validation::area_owed`], [`Validation::gaps_proved`]): the values (with their
-    /// estimates) are here, and none is written.
+    /// They ran, and their error estimates are past the accuracy asked, or the area's is no bound
+    /// ([`Validation::area_owed`]): the values (with their estimates) are here, and none is written.
     Inexact(Validation),
     /// A PMI record's affected area or curve length (RP 4.1 §10.1.2) is not written: the
     /// integrator refused a face or edge it names, or its estimate is past the accuracy asked or
@@ -936,6 +935,9 @@ pub fn write(
             });
             let done = pmi::write(&mut w, &anchors, part_pmi, measure)?;
             out.pmi_owed = out.pmi_owed.or(done.owed);
+            for _ in 0..done.sampled {
+                out.provenance.figures();
+            }
             out.omitted.extend(done.unstated.into_iter().map(|u| {
                 (
                     pi,
@@ -952,6 +954,9 @@ pub fn write(
             match validation::totals(pi, &bodies, accuracy, cx.scratch, &mut budget, cx.stop) {
                 Ok(v) if validation::within(&v, accuracy) => {
                     validation::write(&mut w, &v, &name, pds, ctx)?;
+                    if !v.gaps_proved {
+                        out.provenance.figures();
+                    }
                     out.validation.push(v);
                 }
                 Ok(v) => out.omitted.push((pi, Omitted::Inexact(v))),

@@ -12,9 +12,13 @@
 //! millimetres, like every coordinate. [`crate::validation::read`] reads them back.
 //!
 //! The values come from [`scx_mass::mass`] at the accuracy the caller asks for, and are written
-//! only where the integrator's own estimate is within it and is a bound: a reader of the file gets
-//! the figure alone, and no word that its error is a guess. Otherwise the part is listed in
-//! [`Written::omitted`](super::Written::omitted) with the cause.
+//! only where the integrator's own estimate is within it. The file states a figure alone, not its
+//! error: where the error counts gaps that are only sampled ([`Validation::gaps_proved`]), the file's
+//! `not certified` lines say so ([`Owed::FigureGaps`], row PF8739). A receiver compares a figure with
+//! its own to a tolerance the two sides agree on (the practice, 4.1), and the practice asks for no
+//! proof. A part whose error is past the accuracy, or whose area has no error that bounds a fold in a
+//! gap ([`Validation::area_owed`]), is listed in [`Written::omitted`](super::Written::omitted) with
+//! the cause.
 
 use scx_brep::Brep;
 use scx_brep::op::Scratch;
@@ -45,7 +49,8 @@ pub struct Validation {
     pub owed: Option<Owed>,
     /// As [`scx_mass::Mass::area_owed`]: [`Owed::StripArea`] where `area_error` is no bound.
     pub area_owed: Option<Owed>,
-    /// As [`scx_mass::Mass::gaps_proved`]: whether the errors rest on proved gaps alone.
+    /// As [`scx_mass::Mass::gaps_proved`]: whether the errors rest on proved gaps alone. The figures of
+    /// a part where they don't are written, and owe [`Owed::FigureGaps`] in the file's provenance.
     pub gaps_proved: bool,
 }
 
@@ -91,13 +96,12 @@ pub(crate) fn totals(
     })
 }
 
-/// Whether the estimate is within `accuracy` of the value, and stands for one: what "proved" means for a
-/// number the integrator estimates. Not where the area's error is no bound, or where a gap it rests
-/// on is not proved (row PF7143).
+/// Whether the estimate is within `accuracy` of the value: what the figures are written on. Not where
+/// the area's error may miss a fold in a gap (row PF7143). A gap that is only sampled does not keep
+/// them out: the provenance states it (row PF8739).
 pub(crate) fn within(v: &Validation, accuracy: RelAccuracy) -> bool {
     let a = accuracy.get();
     v.area_owed.is_none()
-        && v.gaps_proved
         && v.volume.is_none_or(|x| v.volume_error <= a * x.abs())
         && v.area_error <= a * v.area.abs()
 }

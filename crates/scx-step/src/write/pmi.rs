@@ -71,6 +71,8 @@ pub(crate) struct Unstated {
 pub(crate) struct Written {
     pub unstated: Vec<Unstated>,
     pub owed: Option<Owed>,
+    /// The elements whose affected area is written on sampled gaps ([`Owed::FigureGaps`]).
+    pub sampled: usize,
 }
 
 struct Out<'w, 'a, 'm> {
@@ -941,7 +943,7 @@ impl Out<'_, '_, '_> {
         };
         let (mut area, mut length) = (Some((0.0, 0.0)), Some((0.0, 0.0)));
         let (mut faces, mut edges) = (BTreeSet::new(), BTreeSet::new());
-        let mut failed = None;
+        let (mut failed, mut gaps_proved) = (None, true);
         for on in items {
             let Some(b) = self.at.bodies.get(on.body) else {
                 continue;
@@ -956,7 +958,7 @@ impl Out<'_, '_, '_> {
                         if let Some(sum) = area.as_mut() {
                             match got {
                                 // an estimate no bound stands behind, as the part's own
-                                Some(Ok(e)) if e.area_owed.is_some() || !e.gaps_proved => {
+                                Some(Ok(e)) if e.area_owed.is_some() => {
                                     self.done.owed = self.done.owed.or(e.owed);
                                     failed = failed.or(Some(None));
                                     area = None;
@@ -964,6 +966,7 @@ impl Out<'_, '_, '_> {
                                 Some(Ok(e)) => {
                                     sum.0 += e.value;
                                     sum.1 += e.error;
+                                    gaps_proved &= e.gaps_proved;
                                     self.done.owed = self.done.owed.or(e.owed);
                                 }
                                 Some(Err(e)) => {
@@ -1016,6 +1019,7 @@ impl Out<'_, '_, '_> {
         } else {
             stated(length)
         };
+        self.done.sampled += usize::from(area.is_some() && !gaps_proved);
         if let Some(error) = failed {
             self.done.unstated.push(Unstated { record: rec, error });
         }
