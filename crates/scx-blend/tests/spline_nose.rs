@@ -1693,8 +1693,8 @@ fn a_block_and_log_of_nets_end_as_the_solids_do() {
 /// that it crosses the log and is back out of it 1.3 to 0.03 further, less than a step of the search;
 /// past it nothing ends the blend. Missed, the end was a flat one: 7603.489651 for 9615.476389 at
 /// 29.99 with the wall 10 off. The nearer the wall to the axis, the nearer to square the log meets
-/// the edge, and a flat end is no more right for it. As solids the support is one face, and the
-/// answers are the same.
+/// the edge, and a flat end is no more right for it. As solids the support is one face, and
+/// the answers are the same.
 #[test]
 fn a_chamfer_that_all_but_grazes_the_end_past_a_split_support_ends_on_it() {
     let p = |y: f64, z: f64| Point2::new(y, z);

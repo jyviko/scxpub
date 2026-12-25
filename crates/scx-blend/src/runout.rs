@@ -1846,8 +1846,9 @@ impl Branch {
 /// convex, so if the first and the last of these lines pass through it, all between do, and none
 /// touches the cylinder: each meets it once going in and once coming out, and the two
 /// never change places. The vertex is one of the two on the first line, so the end is the same one
-/// on the last. Both lines are held to pass through the cylinder thinner by the body's accuracy, so
-/// neither the net's deviation nor the vertex's place can change which one it is. Where the first
+/// on the last. The first line is held to pass through the cylinder thinner by the body's accuracy,
+/// and for a net the last too, so neither the net's deviation nor the vertex's place can change which
+/// one it is. Where the first
 /// does and the last does not, the end is refused by name ([`Meets::Misses`]). For another
 /// surface, a spline that bends back say, no such order holds.
 ///
@@ -1939,7 +1940,13 @@ fn near_branch(
     if off.is_nan() || off.abs() > slack || mid == 0.0 {
         return Ok(None);
     }
-    let (Some(_), Some((m, half))) = (chord(beside, r - slack), chord(beside, r)) else {
+    // the rail's own line meets the end face's own cylinder or does not; a net is told from it only
+    // as near as it is proved (a chamfer 1e-5 short of the limit builds on the cylinder itself)
+    let own = body
+        .face(f)
+        .is_some_and(|x| matches!(x.surface(), Surface::Cylinder(_)));
+    let thinner = if own { 0.0 } else { slack };
+    let (Some(_), Some((m, half))) = (chord(beside, r - thinner), chord(beside, r)) else {
         // `a > 0`: the vertex's own line, along the same way, passes through
         let middle = (beside - vertex.point()).dot(way) - across(beside - o).dot(u) / a;
         return Ok(Some(Meets::Misses {

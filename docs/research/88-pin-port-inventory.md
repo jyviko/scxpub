@@ -161630,7 +161630,7 @@ as written, or at the net's own knots, for one span's. One test each, run on the
   between two of 32 steps from the edge's middle to the leave, else at the rail's nearest approach beside the least of them
   (`runout::end_surface_dip`): a chamfer of 29.99 on a wider block all but grazes the log, and the steps alone missed it (7603.489651, a flat end,
   for 9615.476389; t2 1283Q). A point not read leaves the leave in place. A chamfer at a split support is classed `Ledge::Follows`, so no flat
-  cap closes it if no crossing is found (31 there, refused), but for a nose square to the edge at the vertex, whose flat end is its own. Chamfers of 3, 9 and 16 take 99.705681, 866.708520 and 2680.175275,
+  cap closes it if no crossing is found (31 there, refused), but for a nose square to the edge at the vertex (to rounding, as the ledge asks it), whose flat end is its own. Chamfers of 3, 9 and 16 take 99.705681, 866.708520 and 2680.175275,
   rounds that follow 43.110723, 378.161019 and 1171.188883: the integrals, and the pin's figures on the solids.
 - PF8272 (2026-12-25): a curved spoke's chords (`Bow::along`) and an edge's hull (`curve_hull`) are enclosed from the curve's own weighted points and
   knots too (`hull_points`), not read off the curve cut to the piece. A spoke along a circle or another conic is read as it stands
