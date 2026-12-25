@@ -161557,3 +161557,26 @@ as written, or at the net's own knots, for one span's. One test each, run on the
 - **Open (PF8500).** The round hole's end itself, and a plate raised past a round boss in
   `direct::move_faces`: 71607.3009 for 72000, silent. Offset Face refuses that one. A leaning round hole passed by
   Offset Face is refused (PF8428's reading).
+
+## PF8637 as built (2026-12-25)
+
+The lab case `sphere_box`, a low box on a ball with its junction loop rounded, was refused `blend_crease`: neighbouring sides'
+rounds trim each other, and the Boolean of their regions did not finish. Of the row's five designs three were already built by
+the base under Sample (18 x 1 at 0.8, 18 x 3 at 0.8 and 0.9). The fourth, 18 x 1 at 1.2, is built now:
+
+- `scx_nurbs::length`, `spans_of`. A section edge ended one rounding past a knot. The part between was given its knot span by the
+  middle of its ends, which rounds onto the upper end, and there the next span begins: the length was refused
+  (`LengthError::Span`), and with it the union of two regions. The span is now read at the part's lower end.
+
+Left:
+
+- **14 x 8 at 2.2 and 2.201 under Sample** (Prove builds both; Sample builds 2.199 and 2.205). The long side's round rises 0.007
+  past the box's top. Its traced line on the top runs along the box's edge for 0.77, at most 1.2e-5 off. The line's ends stand
+  1.8e-7 past the edge and it records 4.4e-6, so it crosses the edge again 0.021 from each end, and the imprint misses a piece of
+  that edge. Two cures were tried and neither changed the answer: joining the crossing to the end's contact, and leaving it out
+  beside PF7886's corner rule.
+- **18 x 1 from 0.6 to 0.9 under Prove** (Sample builds them; Prove builds 1.0 and up). The two rounds touch on the ball where their
+  rails cross; the intersector leaves the square there, 1e-5 wide, undecided. Stating the touch as a node does not help as it
+  stands: the disc proved about it is 2.2e-6, less than the square.
+
+Tests: `sphere_box_low_box`, `a_part_one_rounding_long_before_a_knot_is_measured`.
