@@ -1230,3 +1230,121 @@ fn a_closing_step_within_the_closure_is_no_step() {
         assert!(folds(&corner), "{gap:e}: a corner of 174 degrees");
     }
 }
+
+/// A strip of two spans along U, `x` and `z` its control points there, `half` its half widths.
+fn run_out(x: [f64; 7], z: [f64; 7], half: [f64; 7]) -> NurbsSurface<3> {
+    surface(clamped(3, &[0.5; 3]), clamped(1, &[]), |i, j| {
+        [x[i], if j == 0 { -half[i] } else { half[i] }, z[i]]
+    })
+}
+
+/// Row `PF8632`: a round whose edge line slows down has control points that turn back where it
+/// goes on, and it runs out to a point, where no surface has a normal. The first span's speed is
+/// `3 (16 (1-t)^2 - 2 t (1-t) + 5 t^2)`, least `3 * 79/23` at `t = 17/23`.
+#[test]
+fn a_strip_that_slows_down_and_runs_out_to_a_point_does_not_fold() {
+    let z = [0.0, 1.6, 1.5, 2.0, 2.5, 8.0, 14.0];
+    let x = [0.0, 16.0, 15.0, 20.0, 25.0, 30.0, 35.0];
+    let half = [3.0, 3.0, 3.0, 3.0, 2.0, 1.0, 0.0];
+    let s = run_out(x, z, half);
+    assert!(net_turns_back(&s));
+    // the least speed, per unit of the span (half the domain)
+    let t = 17.0 / 23.0;
+    assert!((0.5 * dx_du(&s, 0.5 * t) - 3.0 * 79.0 / 23.0).abs() < 1e-12);
+    assert!((0..=200).all(|k| dx_du(&s, f64::from(k) / 200.0) > 0.0));
+    let h = nurbs_health(&s);
+    assert!(h.is_healthy(), "{h:?}");
+    // the point at the other end, and along V
+    let back = |a: [f64; 7]| core::array::from_fn(|i| a[6 - i]);
+    assert!(nurbs_health(&run_out(back(x), back(z), back(half))).is_healthy());
+    let turned = surface(clamped(1, &[]), clamped(3, &[0.5; 3]), |i, j| {
+        [x[j], if i == 0 { -half[j] } else { half[j] }, z[j]]
+    });
+    assert!(nurbs_health(&turned).is_healthy());
+}
+
+/// The same strip where it does turn back is flagged, before the strip at the point, at the line
+/// that parts them, and in it.
+#[test]
+fn a_strip_that_turns_back_before_it_runs_out_to_a_point_is_flagged() {
+    let half = [3.0, 3.0, 3.0, 3.0, 2.0, 1.0, 0.0];
+    // in the first span, along one line, so the normal vanishes where it turns: its speed at
+    // t = 1/2 is 3 (16 - 28 + 10) / 4
+    let x = [0.0, 16.0, 2.0, 12.0, 22.0, 30.0, 35.0];
+    let z = [0.0, 1.6, 0.2, 1.2, 3.0, 6.0, 10.0];
+    let s = run_out(x, z, half);
+    assert!(dx_du(&s, 0.25) < 0.0);
+    let flaws = nurbs_health(&s).flaws;
+    assert!(flaws.contains(&Flaw::Folds), "{flaws:?}");
+    // across the line: forward up to x = 20, backward from it
+    let x = [0.0, 6.0, 13.0, 20.0, 14.0, 9.0, 5.0];
+    let z = [0.0, 0.1, 0.4, 1.0, 1.1, 2.0, 4.0];
+    let s = run_out(x, z, [3.0, 3.0, 3.0, 3.0, 3.0, 1.0, 0.0]);
+    assert!(net_turns_back(&s));
+    assert!(dx_du(&s, 0.49) > 0.0 && dx_du(&s, 0.51) < 0.0);
+    let flaws = nurbs_health(&s).flaws;
+    assert!(flaws.contains(&Flaw::Folds), "{flaws:?}");
+    // in the strip at the point: its speed at its middle is 6 (10 - 28 + 16) / 4
+    let x = [0.0, 6.0, 13.0, 20.0, 30.0, 16.0, 32.0];
+    let s = run_out(x, x.map(|x| 0.1 * x + 0.01 * x * x), half);
+    assert!(dx_du(&s, 0.75) < 0.0);
+    let flaws = nurbs_health(&s).flaws;
+    assert!(flaws.contains(&Flaw::Folds), "{flaws:?}");
+}
+
+/// Row `PF8632`: a strip that turns back on its way to the point where none of its control lines
+/// does. Along `v = 1/2` it runs through `x` with the control values 20, 25, 24, 15, whose speed
+/// `3 (5 - 12 t - 2 t^2)` changes sign inside the strip, and through the same points again; `z`
+/// there is `x / 8`, `y` is 0.
+#[test]
+fn a_strip_that_doubles_back_under_control_lines_that_do_not_is_flagged() {
+    let x = [0.0, 16.0, 15.0, 20.0, 25.0, 24.0, 15.0];
+    let half = [3.0, 3.0, 3.0, 3.0, 2.0, 1.0, 0.0];
+    let at = |i: usize, j: usize| {
+        let bent = if i == 5 {
+            [3.0, -1.0, -1.0, 3.0][j] / 16.0
+        } else {
+            0.0
+        };
+        let y = half[i] * [-1.0, -1.0 / 3.0, 1.0 / 3.0, 1.0][j];
+        [x[i], y, x[i] / 8.0 + bent]
+    };
+    let (long, short) = (clamped(3, &[0.5; 3]), clamped(3, &[]));
+    let s = surface(long.clone(), short.clone(), at);
+    let strip = s.split(ParamAxis::U, 0.5).unwrap().1;
+    assert!(!net_turns_back(&strip));
+    assert!(dx_du(&s, 0.6) > 0.0 && dx_du(&s, 0.9) < 0.0);
+    let turned = surface(short, long, |i, j| at(j, i));
+    for s in [s, turned] {
+        let flaws = nurbs_health(&s).flaws;
+        assert!(flaws.contains(&Flaw::Folds), "{flaws:?}");
+    }
+}
+
+/// Row `PF8632`: a strip that is a point at both ends is asked of both its spans and of the line
+/// between them.
+#[test]
+fn a_strip_with_a_point_at_both_ends_is_asked_of_the_line_between() {
+    let half = [0.0, 1.0, 2.0, 3.0, 2.0, 1.0, 0.0];
+    // with a control line along the middle, whose steps the widening does not turn
+    let run = |x: [f64; 7], z: [f64; 7]| {
+        surface(clamped(3, &[0.5; 3]), clamped(2, &[]), |i, j| {
+            [x[i], half[i] * [-1.0, 0.0, 1.0][j], z[i]]
+        })
+    };
+    let x = [0.0, 16.0, 15.0, 20.0, 25.0, 30.0, 35.0];
+    let z = [0.0, 1.6, 1.5, 2.0, 2.5, 8.0, 14.0];
+    let s = run(x, z);
+    assert!(net_turns_back(&s));
+    let h = nurbs_health(&s);
+    assert!(h.is_healthy(), "{h:?}");
+    // forward up to x = 20, backward from it, neither span turning back itself
+    let x = [0.0, 6.0, 13.0, 20.0, 14.0, 9.0, 5.0];
+    let z = [0.0, 0.1, 0.4, 1.0, 1.1, 2.0, 4.0];
+    let s = run(x, z);
+    assert!(net_turns_back(&s));
+    assert!((1..50).all(|k| dx_du(&s, f64::from(k) / 100.0) > 0.0));
+    assert!((51..100).all(|k| dx_du(&s, f64::from(k) / 100.0) < 0.0));
+    let flaws = nurbs_health(&s).flaws;
+    assert!(flaws.contains(&Flaw::Folds), "{flaws:?}");
+}
