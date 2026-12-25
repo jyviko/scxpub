@@ -4234,7 +4234,8 @@ impl March<'_, '_> {
         let d = match self.tacnode.filter(|c| c.star() == t.point) {
             Some(c) if c.axis().dot(d) >= 0.0 => c.axis(),
             Some(c) => -c.axis(),
-            None => d,
+            // A parting's curves arrive along its line, against the way they leave.
+            None => t.along.map_or(d, |l| -l),
         };
         let [ja, jb] = at.j;
         let v = Vert {

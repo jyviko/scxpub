@@ -1465,6 +1465,7 @@ fn traced_here(
         // contact, or none, keeps the refusal.
         Err(e @ SsiError::Unresolved { at, size }) => {
             let tacnode = Tacnode::of(a, b, tol).filter(|t| t.holds(at, size.mm()));
+            let mut parting = false;
             let ends: Vec<TouchEnd> = if !given.is_empty() {
                 given
             } else if crosses_at(a, ae, b, be, at, budget, stop) {
@@ -1478,7 +1479,18 @@ fn traced_here(
                 vec![end]
             } else {
                 let res = found.floor();
-                match touch_end([a, b], [ae, be], at, size.mm(), res, budget, stop)? {
+                let found = touch_end([a, b], [ae, be], at, size.mm(), res, budget, stop)?;
+                // Two curves that leave a side of an extent along one line (row PF8568): the
+                // Sample arm of `Owed::RimParting`. Prove keeps the refusal.
+                let parted = match &found {
+                    Some((t, touch_end::Contact::Undecided)) if rule.samples() => {
+                        touch_end::parting([a, b], [ae, be], t, tol, budget, stop)?
+                    }
+                    _ => None,
+                };
+                parting = parted.is_some();
+                match found {
+                    _ if let Some(t) = parted => vec![t],
                     Some((t, touch_end::Contact::Crossing)) => vec![t],
                     // A NURBS pair the march traced whole before its planar side had a form
                     // (row PF2114) is marched as it was, touch and all: the march reads a
@@ -1492,8 +1504,9 @@ fn traced_here(
             // contact a touch end the half-branches stop at, as the pin's march stops at it
             // (`step_on_torus_cylinder_tacnode`, `TacnodeStep::StopAtContact`). Prove keeps the
             // survey's plans, each pair's critical points proved.
-            let by_leaves =
-                rule.samples() && tacnode.is_some_and(|c| ends.iter().any(|t| t.point == c.star()));
+            let by_leaves = parting
+                || rule.samples()
+                    && tacnode.is_some_and(|c| ends.iter().any(|t| t.point == c.star()));
             // Operands the field path took swapped into the march's order (`swap`) are marched
             // so and turned back.
             let marched = if key(b, be) < key(a, ae) {
@@ -1559,6 +1572,17 @@ fn traced_here(
                     budget,
                     stop,
                 )
+            };
+            // Both curves of a parting are found, each with one end at it, or the pair is refused.
+            let marched = match (marched, ends.first()) {
+                (Ok(mut t), Some(end)) if parting => {
+                    if !touch_end::both_part(&t, end) {
+                        return Err(e);
+                    }
+                    t.owe(Owed::RimParting);
+                    Ok(t)
+                }
+                (m, _) => m,
             };
             // A tacnode's contact on a rim of either face (a vertex of both; row PF5124): the
             // face pair may hold none of the four half-branches, which then leave across the

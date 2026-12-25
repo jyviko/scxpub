@@ -66,10 +66,12 @@ use super::loops::Judged;
 use super::sampled::{Turn, turn};
 
 mod corner;
+mod parting;
 mod sides;
 mod strip;
 
 pub(crate) use corner::{Arm, Clear, Corner, Hairpin};
+pub(crate) use parting::{both_part, parting};
 pub(crate) use strip::Strip;
 
 /// The most Newton steps the finder takes: it stops earlier once a step moves the feet no
@@ -104,6 +106,8 @@ pub(crate) struct TouchEnd {
     /// Whether a square was: the march then finds each of the end's arms, or refuses
     /// ([`SsiError::NodeArms`]).
     pub(crate) owes: bool,
+    /// The one line the curves leave along, into the extents, at a [`parting`]; `None` elsewhere.
+    pub(crate) along: Option<Vec3>,
 }
 
 impl TouchEnd {
@@ -674,6 +678,7 @@ fn contact_at(
         chart: None,
         crossed: 0,
         owes: false,
+        along: None,
     };
     Some((end, contact([a, b], [ua, ub])))
 }
@@ -705,6 +710,7 @@ fn corner_at(
         chart: None,
         crossed: 0,
         owes: false,
+        along: None,
     };
     Some((end, k.contact(reach)))
 }
@@ -1558,6 +1564,7 @@ mod tests {
             chart: None,
             crossed: 0,
             owes: false,
+            along: None,
         };
         let arm = |x: f64, y: f64| {
             let at = |t: f64| {
@@ -1637,6 +1644,7 @@ mod tests {
             chart: None,
             crossed: 0,
             owes: false,
+            along: None,
         };
         let judged = |speed: f64, then: f64| {
             let s = two_speeds(speed, -0.007_875, then);

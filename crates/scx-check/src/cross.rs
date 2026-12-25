@@ -486,6 +486,16 @@
 //! and depth; else the pair is undecided. A finer ask that runs out of budget leaves the pair as
 //! any ask that does.
 //!
+//! **Loose records** (row `PF8568`). A pair's allowance takes the widest record of an edge or a
+//! vertex near where the faces meet. Two rim points `5.3e-3` apart joined into one vertex record
+//! `2.7e-3`, and so do the two edges that end there, each one number for its whole length: held at
+//! that, a round and the drill it parts from as `h^4` read as one surface for `0.1` along them, and
+//! the round's rim as inside the drill's face. So where the allowance is over [`LOOSE`] times what
+//! the surfaces alone need and an ask with a net side names a shared piece, the ask is made once more
+//! without the records, every span proved. Only an answer that names no shared piece stands in the
+//! first's place: the faces are then two there, and its curves are scored at the pair's allowance as
+//! any are. Where it refuses, or names a shared piece too, the first answer stands.
+//!
 //! **A crossing with no place** (row `PF7605`). A branch the surfaces cross along may claim its
 //! distance from both surfaces alone, as the surfaces traced stood off the stored ones
 //! ([`Withheld::Displaced`]): where they are nearly tangent that does not say where the stored ones
@@ -916,6 +926,15 @@ const UV_CELLS: usize = 64;
 /// allowance wide either way: a crossing at a tenth of the allowance is still proved
 /// clean and one at twice it still found.
 pub(crate) const WITHIN: f64 = 1.0 / 16.0;
+
+/// How many times what the surfaces alone need a pair's allowance is where its records are loose
+/// (module doc, "Loose records"): under it the second ask would be the first's over again.
+const LOOSE: f64 = 4.0;
+
+/// Whether `t` names a shared piece of two surfaces one of which is a net.
+fn names_a_net_shared(t: &Traced, s: [&Surface; 2]) -> bool {
+    !t.coincident.is_empty() && s.iter().any(|x| matches!(x, Surface::Nurbs(_)))
+}
 
 /// Three times the width of the narrow rim strips (beside a seam or a collapsed point) the
 /// general intersector is not asked about, as a share of the allowance (module doc):
@@ -3720,6 +3739,15 @@ fn pair<'n, 'b: 'n>(
         } else {
             Vec::new()
         };
+        // Whether records loosen the pair's allowance past what its surfaces' own places need, and
+        // what the surfaces are asked at without them (module doc, "Loose records").
+        let tight = coincidence_reach_3d(res, Accuracy::ZERO, Accuracy::ZERO, size).mm();
+        let bare = grown([Accuracy::ZERO; 2], pads);
+        let loose = allowed > LOOSE * tight && bare.is_ok();
+        let own = (
+            bare.unwrap_or([Accuracy::ZERO; 2]),
+            Length::from_mm(within.mm().min(res.zone().mm())),
+        );
         for (ea, eb) in formed {
             // A box whose image lies in a proved ball (module doc, "Corners decided first"),
             // or that holds no point of its face (module doc, "Outside the face"), leaves no
@@ -3802,6 +3830,8 @@ fn pair<'n, 'b: 'n>(
             // perf: a second ask, at a finer tolerance, only where the first names a shared piece
             // of two analytic surfaces proved apart in direction; what it does not settle leaves
             // the pair open.
+            // perf: likewise a proved ask without the records, only where they loosen the pair, a net
+            // is asked and the first names a shared piece (module doc, "Loose records").
             let finer = match &asked {
                 Ok(t) if !t.coincident.is_empty() => {
                     crossing_tolerance([sa, sb], [ea, eb], allowed, reach)
@@ -3827,6 +3857,25 @@ fn pair<'n, 'b: 'n>(
                     );
                     unsettled |= open;
                     answer
+                }
+                (Ok(first), None) if loose && names_a_net_shared(&first, [sa, sb]) => {
+                    let (accs, within) = own;
+                    match general::intersect_marched(
+                        sa,
+                        &ea,
+                        sb,
+                        &eb,
+                        accs,
+                        res,
+                        within,
+                        March::PROVED,
+                        budget,
+                        stop,
+                    ) {
+                        Ok(t) if t.coincident.is_empty() => Ok(t),
+                        Err(SsiError::Stopped) => Err(SsiError::Stopped),
+                        _ => Ok(first),
+                    }
                 }
                 (asked, _) => asked,
             };

@@ -324,6 +324,7 @@ impl Tacnode {
             chart: None,
             crossed: 0,
             owes: false,
+            along: None,
         }))
     }
 }
