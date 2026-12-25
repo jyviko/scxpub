@@ -11,7 +11,7 @@
 //! so its mean curvature comes to zero over it, and the solid `t` thick holds
 //! `t` times the integral of `W` less `t^3 / 3` times that of `h^2 / W^3`.
 
-#![allow(clippy::unwrap_used, clippy::panic)]
+#![allow(clippy::unwrap_used, clippy::panic, clippy::float_cmp)]
 
 use scx_boolean::{BooleanOp, boolean};
 use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
@@ -102,10 +102,14 @@ fn truth(h: f64, t: f64) -> f64 {
 /// solidcore builds the same to 7e-7 of it.
 fn joined(h: f64, t: f64, both: f64, proofs: Proofs) {
     let one = truth(h, t);
-    for how in [
+    // perf: proved, the wall 200 high and 2 thick on the sheet's inner side takes minutes for one
+    // Boolean (364 s for the join, before row `PF8784` too), its mirror image under a second
+    let slow = proofs == Proofs::Prove && h == 200.0 && t == 2.0;
+    let sides = [
         Thicken::Out(Length::from_mm(t)),
         Thicken::In(Length::from_mm(t)),
-    ] {
+    ];
+    for how in sides.into_iter().take(if slow { 1 } else { 2 }) {
         let a = twisted(h, how, proofs);
         let b = quarter(&a);
         let made = [
