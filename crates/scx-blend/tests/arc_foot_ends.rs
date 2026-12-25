@@ -1,10 +1,12 @@
 // Written for solidcorex. Apache-2.0.
-//! Where a blend round the foot of a post ends, at the two ends of the post's round front (row
-//! `PF8740`).
+//! Where a blend round the foot of a post ends, at the two ends of the post's round front (rows
+//! `PF8740`, `PF8781`).
 //!
 //! A side less than the fillet tangency off the front's tangent, 10 degrees, continues the edge, and
 //! the blend ends square where the picked edge does. Past it the vertex is a corner, and the blend
-//! is cut by the side's plane, carried out.
+//! is cut by the side's plane, carried out. That plane meets the blend's outer foot circle twice,
+//! and the end is at the crossing the vertex moves to as the blend grows from nothing: run on to
+//! the other, the blend goes round the post's next corner. Which one was taken hung on the size.
 //!
 //! The post stands square on its plate, so the fill is a ring sector at every distance `q` from the
 //! post's axis, `q` in `[r, r + d]`, and only how far it turns past the front's ends differs.
@@ -16,7 +18,7 @@
     clippy::float_cmp
 )]
 
-use scx_blend::{BlendAsk, Chamfer, InsertError, Size, blend};
+use scx_blend::{BlendAsk, Chamfer, GeomError, InsertError, Size, blend};
 use scx_brep::{Brep, Document, EdgeId, EdgeShape};
 use scx_check::Scope;
 use scx_mass::{RelAccuracy, volume};
@@ -231,16 +233,38 @@ fn a_side_past_ten_degrees_cuts_the_chamfer_by_its_plane() {
     }
 }
 
+/// Row `PF8781`: the same post with a growing chamfer. The small one ended at the side's plane, and
+/// from about 0.7 of the front's radius on it ran round both corners.
+#[test]
+fn a_foot_s_blend_ends_at_its_own_corner_at_every_size() {
+    for d in [0.3, 0.6, 1.2, 3.0] {
+        for kind in [Kind::Chamfer, Kind::Round] {
+            is_the_fill(kind, Foot(120.0, 1.5, d, [30.0, 30.0]));
+        }
+    }
+}
+
+/// Row `PF8781`: a side square to the front's end or turned back under it, beside a shallow one that
+/// the chamfer ran past.
+#[test]
+fn a_side_square_to_the_front_or_turned_back_ends_the_chamfer_too() {
+    is_the_fill(Kind::Chamfer, Foot(90.0, 0.05, 0.1, [12.0, 90.0]));
+    for side in [12.0, 30.0] {
+        is_the_fill(Kind::Chamfer, Foot(90.0, 1.5, 3.0, [side, 130.0]));
+    }
+}
+
 /// A square end's plane holds the front's axis and meets the foot circle again half a turn on.
 /// Where the front's sweep and the other side add up to that half turn, the trace of the other end
-/// may stop just there, and is no end of this one. The trace runs on by three times the size's angle,
-/// so it was at a third of the side's angle that the blend was refused, and just beside it built.
+/// may stop just there, and is no end of this one. The trace ran on by three times the size's angle,
+/// so it was at a third of the side's angle that the blend was refused and just beside it built; the
+/// trace that ends at its own turn (row `PF8781`) would stop there at every larger size.
 #[test]
 fn a_square_end_is_not_taken_half_a_turn_round() {
     let r = 1.5;
     for (arc, side) in [(90.0, 90.0), (120.0, 60.0_f64)] {
         let third = r * side.to_radians() / 3.0;
-        for d in [0.99 * third, third, 1.01 * third] {
+        for d in [0.99 * third, third, 1.01 * third, r, 2.0 * r] {
             for kind in [Kind::Chamfer, Kind::Round] {
                 is_the_fill(kind, Foot(arc, r, d, [8.0, side]));
             }
@@ -260,5 +284,58 @@ fn a_side_square_to_the_front_leaves_the_plate_free_round_it() {
         (182.0, 0.5, 1.0),
     ] {
         is_the_fill(Kind::Chamfer, Foot(arc, r, d, [0.0, 90.0]));
+    }
+}
+
+/// Row `PF8781`: a side along the tangent is a wall the blend runs on to. Its far end, where the
+/// other side's line meets it, stands `r / cos 60` from the axis here, and a rail farther out misses
+/// the wall. Such a blend was ended on the wall's plane carried back into the front. Solidcore names
+/// the same largest size.
+#[test]
+fn a_blend_runs_on_to_a_wall_as_far_as_the_wall_goes() {
+    let r = 1.5;
+    for kind in [Kind::Chamfer, Kind::Round] {
+        is_the_fill(kind, Foot(120.0, r, 0.99 * r, [0.0, 90.0]));
+        for d in [1.01 * r, 2.0 * r, 4.0 * r] {
+            let got = added(kind, Foot(120.0, r, d, [0.0, 90.0]));
+            assert!(matches!(got, Err(InsertError::Geom { .. })), "{d}: {got:?}");
+        }
+    }
+}
+
+/// Row `PF8781`: on a short front the two cuts meet outside it, the lines of the sides or, at a
+/// square end, the plane through the front's axis. Just inside that the chamfer is built. Just
+/// outside nothing is left of it at its foot, and it is refused, not run round the corners, with a
+/// size that is built.
+#[test]
+fn a_blend_reaches_as_far_as_where_its_two_cuts_meet() {
+    // where the two lines meet, from the axis: with `x` and `y` the angles inside the tangents,
+    // `r cos x / cos g` for the angle `g` at which both stand there
+    let r = 1.5;
+    let cos = |degrees: f64| fmath::cos(degrees.to_radians());
+    for (sides, meet) in [
+        ([30.0, 30.0], r * cos(30.0) / cos(40.0)),
+        ([8.0, 30.0], r * cos(30.0) / cos(50.0)),
+    ] {
+        let reach = meet - r;
+        for kind in [Kind::Chamfer, Kind::Round] {
+            is_the_fill(kind, Foot(20.0, r, 0.999 * reach, sides));
+            for past in [1.001, 4.0] {
+                let got = added(kind, Foot(20.0, r, past * reach, sides));
+                let Err(InsertError::Geom {
+                    cause: GeomError::EndsCross { left, fits, .. },
+                    ..
+                }) = got
+                else {
+                    panic!("{sides:?} {past}: {got:?}")
+                };
+                assert!(left < 0.0, "{sides:?} {past}: {left}");
+                assert!(
+                    fits < reach && fits > 0.999 * reach,
+                    "{sides:?} {past}: {fits}, not {reach}"
+                );
+                is_the_fill(kind, Foot(20.0, r, fits, sides));
+            }
+        }
     }
 }

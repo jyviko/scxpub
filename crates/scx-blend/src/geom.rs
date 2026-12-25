@@ -119,6 +119,7 @@ use scx_surface::{
 use crate::closed::{Pole, constant2, constant3};
 use crate::cone_join::Conic;
 use crate::corner::{CornerError, OpenEnd};
+use crate::own_turn::OwnTurn;
 use crate::pieces::EdgePieces;
 use crate::plan::Seam;
 use crate::rib_march::{Miss, Touch};
@@ -1561,6 +1562,21 @@ pub enum GeomError {
         /// The end face.
         face: FaceId,
     },
+    /// The two ends of a fill along an arc cross before its outer foot: the planes that cut it, a
+    /// side face's carried out or the square one of a smooth end, meet nearer the arc than the
+    /// blend reaches, and leave a rail of `left` between them, no longer than the part resolves
+    /// (row `PF8781`, `own_turn::ends_cross`). Told before any end is searched.
+    EndsCross {
+        /// The traced edge.
+        edge: EdgeId,
+        /// The rail left, mm; negative where the ends have passed each other.
+        left: f64,
+        /// The blend's size, mm (the larger of two distances).
+        size: f64,
+        /// The largest such size whose rail the part resolves, mm. 0 where none is named: the
+        /// blend was built at it and refused (`insert::blend_with`, row `PF3343`).
+        fits: f64,
+    },
     /// A run-out rail crosses no point of its support's edge on end face `face`: it runs
     /// past that side edge's far end onto the faces beyond, as only a radius below `fits`
     /// does not (the pin's `refuse_end_past_side_edge`, [`crate::runout`]).
@@ -1761,6 +1777,7 @@ impl GeomError {
             | Self::Empty { .. }
             | Self::Grazes { .. }
             | Self::MidRun { .. }
+            | Self::EndsCross { .. }
             | Self::PastSideEdge { .. }
             | Self::RailPastEndFace { .. }
             | Self::OverflowsSideEdge { .. }
@@ -1818,6 +1835,7 @@ impl GeomError {
             Self::PastEnd { .. } => "geom_past_end",
             Self::RunOut { .. } => "geom_run_out",
             Self::Grazes { .. } => "geom_grazes",
+            Self::EndsCross { .. } => "geom_ends_cross",
             Self::PastSideEdge { .. } => "geom_past_side_edge",
             Self::RailPastEndFace { .. } => "geom_rail_past_end_face",
             Self::OverflowsSideEdge { .. } => "geom_overflows_side_edge",
@@ -1928,6 +1946,17 @@ impl fmt::Display for GeomError {
                 "a rail of the round reaches the end face from its far side: the round runs \
                  past the end face before it ends there, into the faces beyond",
             ),
+            Self::EndsCross { fits, .. } => {
+                f.write_str(
+                    "the faces beside the edge's two ends cut the blend off before it reaches its \
+                     full width: carried out, they meet nearer the edge than its outer side",
+                )?;
+                if *fits > 0.0 {
+                    write!(f, "; a size of at most {fits} leaves it a side")
+                } else {
+                    f.write_str("; no size shown to build is named")
+                }
+            }
             Self::PastSideEdge { fits, .. } if *fits > 0.0 => write!(
                 f,
                 "the rail along the edge runs past the end of its side edge on the end face, \
@@ -3541,6 +3570,7 @@ fn ready(
     // once each rail is on its face up to it: its trace left the face no earlier (a bracket
     // holding the vertex is the face's own edge in the cap plane)
     let kinds = [verts.0, verts.1].map(|v| plan.corner(v).map(crate::Corner::kind));
+    ends_apart(body, run, kinds, tv)?;
     // the end faces' cut where a rail runs past its end face onto the face beyond (row
     // BL16-cove): the end faces' cut crosses that face too, no free cap
     let chained = |v: VertexId, end: usize| {
@@ -13003,6 +13033,53 @@ fn end_fit(
     )
 }
 
+/// Row `PF8781`: refuses a fill along an arc whose two ends, at spine parameters `tv`, cross before
+/// its outer foot ([`crate::own_turn::ends_cross`]); every other run passes. Only where the ends
+/// are the blend's own, each cut by a side face's plane or square at a smooth vertex: at a corner
+/// with another blended edge that one bounds it.
+fn ends_apart(
+    body: &Brep,
+    run: &Run,
+    kinds: [Option<CornerKind>; 2],
+    tv: [f64; 2],
+) -> Result<(), GeomError> {
+    let e = run.sole();
+    let Some(edge) = body.edge(e) else {
+        return Ok(());
+    };
+    let ends = [edge.start().id(), edge.end().id()];
+    let tol = body.resolution().approx().mm();
+    // an edge no longer than the zone is none; the size named leaves the length at which a rail
+    // on an arc is surely resolved ([`crate::meridian::rail_below_resolution`])
+    let room = scx_brep::least_pole_reach(body.resolution())
+        .max(crate::insert::vertex_reach(tol, crate::closed::SHARE * tol));
+    let lengths = [body.resolution().zone().mm(), room];
+    for k in 0..2 {
+        let own = |end: usize| -> Option<Option<OwnTurn>> {
+            let (v, t) = (*ends.get(end)?, *tv.get(end)?);
+            match kinds.get(end).copied().flatten()? {
+                CornerKind::End(EndKind::RunsOut) => {
+                    crate::runout::own_turn(body, run, k, v, t).map(Some)
+                }
+                CornerKind::End(EndKind::AtSmooth { .. }) => Some(None),
+                _ => None,
+            }
+        };
+        if let (Some(a), Some(b)) = (own(0), own(1))
+            && let Some(cross) = crate::own_turn::ends_cross((tv[1] - tv[0]).abs(), [a, b], lengths)
+        {
+            let size = run.blend().size().length().mm();
+            return Err(GeomError::EndsCross {
+                edge: e,
+                left: cross.left,
+                size,
+                fits: cross.share * size,
+            });
+        }
+    }
+    Ok(())
+}
+
 /// Rail `k`'s end at run-out vertex `v` on end face `f` from its crossing: a crossing past
 /// its support edge's far end is a spoke end (row `BL35s`, recorded in `slot`) where
 /// [`crate::runout::spoke`] holds and no other rail of the end is one, else refused: a second
@@ -14456,6 +14533,7 @@ impl scx_brep::Located for GeomError {
             | Self::DebtLost { edge }
             | Self::JointAtOneFoot { edge, .. }
             | Self::JointPastRail { edge, .. }
+            | Self::EndsCross { edge, .. }
             | Self::Pcurve { edge, .. } => edge.loci(),
             Self::NoChain { .. }
             | Self::NoTrace { .. }

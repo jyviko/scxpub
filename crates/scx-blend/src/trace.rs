@@ -43,6 +43,7 @@ use crate::closed::{self, Closed};
 use crate::cone_join::{Conic, conic_between};
 use crate::end_sheet::SheetExit;
 use crate::flat::{Flatness, Halt};
+use crate::own_turn::OwnTurn;
 use crate::pieces::EdgePieces;
 use crate::retried::Retried;
 use crate::size::{Size, SizeError};
@@ -6699,6 +6700,23 @@ fn run<R: Reach>(
         closing_extension((low.point, low.d[0]), (high.point, high.d[0]), 2.0 * d_hi)
             .or_else(|| gap.map(|angle| 0.5 * angle))
     };
+    // row PF8781: nor past where a rail on a circle would come round to its side edge a second time,
+    // whatever the size asked
+    let own = |v: VertexId| {
+        let feet = reading.faces.iter().zip(tracer.blend.supports()).zip(seeds);
+        feet.enumerate()
+            .filter_map(|(k, ((&on, s), seed))| {
+                let foot = s.surface().point(seed);
+                OwnTurn::of(body, (e, v), &tracer.blend, (k, on), (foot, tm))
+            })
+            .map(|own| own.most())
+            .reduce(f64::min)
+    };
+    let [start_join, end_join] = joins;
+    let own_low = start_join.is_none().then(|| own(vertices[0])).flatten();
+    let own_high = end_join.is_none().then(|| own(vertices[1])).flatten();
+    let least = |a: Option<f64>, b: Option<f64>| a.into_iter().chain(b).reduce(f64::min);
+    let (closing_low, closing_high) = (least(closing, own_low), least(closing, own_high));
     // a spine with no speed at an end (row `PF1246`) is not run on past it: its pieces'
     // continuation turns back along itself there
     let still = |t: f64| tracer.blend.lead_at(t).is_some_and(|l| l.t0() == t);
@@ -6747,6 +6765,7 @@ fn run<R: Reach>(
     let within_turn = |by: f64| turn.map_or(by, |turn| by.min(turn));
     let limit =
         |join: Option<VertexId>, across: bool, t: f64, dir: f64, [crossing, side]: [f64; 2]| {
+            let closing = if dir < 0.0 { closing_low } else { closing_high };
             match join {
                 Some(_) if !across => t,
                 _ if still(t) => t,
@@ -6757,7 +6776,6 @@ fn run<R: Reach>(
                 }
             }
         };
-    let [start_join, end_join] = joins;
     let mut lims = [
         limit(
             start_join,
@@ -6781,6 +6799,7 @@ fn run<R: Reach>(
         Some(_) if !across => t,
         _ if still(t) => t,
         _ => {
+            let closing = if dir < 0.0 { closing_low } else { closing_high };
             let by =
                 closing.unwrap_or_else(|| within_turn(room_bound / speed(t)).max((lim - t).abs()));
             t + dir * by
@@ -6801,7 +6820,13 @@ fn run<R: Reach>(
         .zip([(ta, -1.0), (tb, 1.0)])
     {
         if let Some(o) = o {
-            let most = t + dir * closing.filter(|_| !shared).unwrap_or(f64::INFINITY);
+            let (closing, own) = if dir < 0.0 {
+                (closing_low, own_low)
+            } else {
+                (closing_high, own_high)
+            };
+            let by = if shared { own } else { closing };
+            let most = t + dir * by.unwrap_or(f64::INFINITY);
             *l = if (o - most) * dir > 0.0 { most } else { o };
             *c = *l;
         }

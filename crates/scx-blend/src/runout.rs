@@ -57,6 +57,7 @@ use scx_surface::{Plane, Recognized, Surface, SurfaceError, recognize};
 
 use crate::end_sheet::{Sheet, SheetExit};
 use crate::flat::Halt;
+use crate::own_turn::OwnTurn;
 use crate::retried::Retried;
 use crate::{Leave, Plan, Run, TraceEnd, TraceError};
 
@@ -652,6 +653,16 @@ fn search(
         Some((x, w)) => near_branch(body, run, (k, f), (x.id(), w), tv, budget, stop)?,
         None => None,
     };
+    // row PF8781: a rail on a circle, its two crossings told apart by the half turn that holds each
+    if let Some(own) = own_turn(body, run, k, v, tv) {
+        let [start, stop] = own.window(inner, reached).ok_or(Missed::NoCrossing)?;
+        return Ok(Window {
+            start,
+            stop,
+            inner: start,
+            branch: None,
+        });
+    }
     let span = reached - tv;
     let back = tv - span;
     if let Some(b) = branch {
@@ -683,6 +694,14 @@ fn search(
         inner,
         branch: None,
     })
+}
+
+/// Row `PF8781`: the end's own crossing of rail `k` of `run` at the vertex `v`, `tv` in the
+/// spine's parameter, where the rail is a circle that meets the side edge's line twice.
+pub(crate) fn own_turn(body: &Brep, run: &Run, k: usize, v: VertexId, tv: f64) -> Option<OwnTurn> {
+    let (s, &on) = (run.blend().supports().get(k)?, run.faces().get(k)?);
+    let foot = s.surface().point(s.rail().point(tv));
+    OwnTurn::of(body, (run.sole(), v), run.blend(), (k, on), (foot, tv))
 }
 
 /// Row `PF4949`: whether rail `k` of `run`, run out at end `end` (vertex `v`), meets end face
@@ -2377,6 +2396,22 @@ pub(crate) fn run_on(
                 continue;
             };
             budget.charge(1).map_err(Missed::Exhausted)?;
+            // row PF8781: the own crossing is known, and so is how far the trace must run
+            if let Some(own) = own_turn(body, run, j, v, t_v) {
+                let out = if end == 0 { -1.0 } else { 1.0 };
+                let need = (2.0 * own.past()).clamp(0.0, own.most());
+                if (reached - t_v) * out < own.past() {
+                    let want = t_v + out * need;
+                    if on.get(end).copied().flatten() != Some(want) {
+                        *slot = Some(want);
+                    }
+                } else if own.past() > 0.0
+                    && let Some(c) = crossed.get_mut(end)
+                {
+                    *c = Some(c.map_or(need, |x: f64| x.max(need)));
+                }
+                continue;
+            }
             let curve = (curve, line_of(body, run, j, support, next));
             let reach = edge_reach.max(support_reach(body, run, support, end, t_v));
             let (Some(gv), Some(gr)) = (
@@ -2662,7 +2697,12 @@ pub(crate) fn runs_out_onto(
 
 /// The edge at `v` other than `e` that bounds face `support`, and its curve: `None` unless
 /// there is one such edge.
-fn support_edge(body: &Brep, v: VertexId, e: EdgeId, support: FaceId) -> Option<(EdgeId, &Curve)> {
+pub(crate) fn support_edge(
+    body: &Brep,
+    v: VertexId,
+    e: EdgeId,
+    support: FaceId,
+) -> Option<(EdgeId, &Curve)> {
     let mut found = body
         .vertex(v)?
         .edges()

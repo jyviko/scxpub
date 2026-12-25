@@ -3214,6 +3214,8 @@ fn concave_named(
 /// - a run-out rail past its side edge, over a side edge or over its end face
 ///   ([`radius_fit`]) names a radius, an equal chamfer's as its distance (named so by
 ///   [`blend_turned`]);
+/// - ends that cross ([`GeomError::EndsCross`]) name the blend's own size, read in the ask's by
+///   their ratio;
 /// - a crest's cap with no thickness ([`GeomError::Grazes`]) names a radius: only a
 ///   radius's own (row `PF3394`);
 /// - a strip left below the resolution ([`RollWhy::StripBelowResolution`]) names the least
@@ -3261,6 +3263,11 @@ fn named_fit(refused: &InsertError, fit_in: FitIn, asked: f64) -> Option<f64> {
             cause: GeomError::Grazes { fits, .. },
             ..
         } => (fit_in == FitIn::Radius).then_some(*fits),
+        // row PF8781: in proportion to the size asked
+        InsertError::Geom {
+            cause: GeomError::EndsCross { size, fits, .. },
+            ..
+        } if not_chord => by_offset(*size, *fits),
         InsertError::Geom { cause, .. } => radius_fit(cause)
             .filter(|_| not_chord)
             .map(|(_, fits)| fits),
@@ -7451,6 +7458,14 @@ fn with_fit(cause: GeomError, fits: f64) -> GeomError {
         GeomError::PassesOverEndFace { edge, face, .. } => {
             GeomError::PassesOverEndFace { edge, face, fits }
         }
+        GeomError::EndsCross {
+            edge, left, size, ..
+        } => GeomError::EndsCross {
+            edge,
+            left,
+            size,
+            fits,
+        },
         cause => cause,
     }
 }
@@ -39016,6 +39031,20 @@ mod fit_named {
                 r,
                 1.0,
                 0.99,
+            ),
+            (
+                InsertError::Geom {
+                    chain: 0,
+                    cause: GeomError::EndsCross {
+                        edge,
+                        left: -0.1,
+                        size: 0.5,
+                        fits: 0.45,
+                    },
+                },
+                FitIn::Distance,
+                1.0,
+                0.9,
             ),
             (
                 InsertError::Geom {
