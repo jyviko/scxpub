@@ -290,6 +290,36 @@ impl Eval {
     }
 }
 
+/// Whether the surface is one piece over the box of the parameters `at` (u, then v): a plane or
+/// a quadric or a torus always, a net where no knot line meets the box. The ends of a net's
+/// domain are none, as its end pieces run on past them, but where it repeats, the box keeps
+/// inside them.
+fn one_piece(s: &Surface, at: [[f64; 4]; 2]) -> bool {
+    let net = match s {
+        Surface::Plane(_)
+        | Surface::Cylinder(_)
+        | Surface::Cone(_)
+        | Surface::Sphere(_)
+        | Surface::Torus(_) => return true,
+        Surface::Nurbs(n) => n,
+        Surface::Procedural(p) => p.net(),
+        // a kind not known here is not shown to be one piece
+        _ => return false,
+    };
+    [ParamAxis::U, ParamAxis::V]
+        .into_iter()
+        .zip(at)
+        .all(|(axis, at)| {
+            let lo = at.into_iter().fold(f64::INFINITY, f64::min);
+            let hi = at.into_iter().fold(f64::NEG_INFINITY, f64::max);
+            let domain = net.knot_vector(axis).domain();
+            let (from, to) = (domain.min(), domain.max());
+            let repeats = net.period(axis).is_some();
+            let clear = |k: f64| k < lo || k > hi || (!repeats && (k <= from || k >= to));
+            net.knots(axis).iter().all(|k| clear(*k)) && (!repeats || (from < lo && hi < to))
+        })
+}
+
 /// The pair being marched.
 struct Pair<'a> {
     s: [&'a Surface; 2],
@@ -460,6 +490,26 @@ impl Pair<'_> {
         let to = Rate::along(&st, tn)?;
         let gap = self.span(cur, lead, &st, &to)?;
         (gap <= FIT * self.tol).then_some((st, tn, to, gap))
+    }
+
+    /// Whether the span from `s0` to `s1`, with the leads `l0` and `l1` there, lies on one piece
+    /// of each surface: its pcurves' poles there, whose box holds them, meet no knot line of a
+    /// net ([`one_piece`]).
+    fn one_piece(&self, s0: &State, l0: &Rate, s1: &State, l1: &Rate) -> bool {
+        let w = (s1.p - s0.p).length() / 3.0;
+        (0..2).all(|k| {
+            let (Some(s), Some(a), Some(b), Some(ra), Some(rb)) = (
+                self.s.get(k),
+                s0.uv.get(k),
+                s1.uv.get(k),
+                l0.uv.get(k),
+                l1.uv.get(k),
+            ) else {
+                return false;
+            };
+            let on = |a: f64, ra: f64, b: f64, rb: f64| [a, a + ra * w, b - rb * w, b];
+            one_piece(s, [on(a.x, ra.x, b.x, rb.x), on(a.y, ra.y, b.y, rb.y)])
+        })
     }
 
     /// The parameters on surface `k` of `q`, and the surface there, found by Gauss-Newton from
@@ -3296,9 +3346,11 @@ fn march(
     let hmax = len / 8.0;
     // the first trial is no shorter than the zone the curve check reads a span as an inner pole
     // by: a cut just past twice the zone long took a step of 6.4e-7 (row `PF8620`). Only where the
-    // zone is within the tolerance, and a step may be that long: at a smaller resolution the
-    // raised trial would be many tolerances, and pass over a bow a thirty-second does not
-    let mut h = len / 32.0;
+    // zone is within the tolerance and a step may be that long, and a step longer than `plain`,
+    // the one of a thirty-second at first, only over one piece of each surface ([`one_piece`]):
+    // over more of them its readings can pass over a bow the plain step's do not
+    let mut plain = len / 32.0;
+    let mut h = plain;
     if INNER_POLE_ZONE <= tol.min(hmax) {
         h = h.max(INNER_POLE_ZONE);
     }
@@ -3366,19 +3418,32 @@ fn march(
         let turned_off = land == Land::Close
             && to_end.dot(t) > 0.0
             && to_end.dot(t) <= to_end.length() * fmath::cos(CLOSE_TURN);
-        let next = pair.stepped(&cur, &lead, t, h, |st| {
-            if turned_off {
-                st.direction(t, EFF_ZERO_SQRT)
-            } else {
-                st.tangent(t)
-            }
-        });
+        let step = |h: f64| {
+            pair.stepped(&cur, &lead, t, h, |st| {
+                if turned_off {
+                    st.direction(t, EFF_ZERO_SQRT)
+                } else {
+                    st.tangent(t)
+                }
+            })
+        };
+        let mut next = step(h);
+        if h > plain
+            && !next
+                .as_ref()
+                .is_some_and(|(st, _, to, _)| pair.one_piece(&cur, &lead, st, to))
+        {
+            budget.charge(1)?;
+            h = plain;
+            next = step(h);
+        }
         if let Some((st, tn, to, gap)) = next {
             run += (st.p - cur.p).length();
             rib.push(st, [lead, to], gap);
             cur = st;
             t = tn;
             h = (h * 1.5).min(hmax);
+            plain = (plain * 1.5).min(hmax);
         } else {
             if land == Land::Close {
                 // Retry, declared (RD53, PF1493; scx's own, [`Owed::ScxRetry`] on the rib):
@@ -5302,28 +5367,79 @@ mod tests {
             (1.2e-6, 3e-7, 2e-9, true),
             (1e-5, 2.5e-7, 2e-9, false),
         ] {
-            let (off, highest) = past_a_bow(l, q, tol, back).unwrap();
+            let (off, highest) = past_a_bow([l, q, BOW], tol, back).unwrap();
             assert!(off <= tol, "{l:e} long, back {back}: {off:e} off the cut");
             assert!((highest - BOW).abs() <= tol, "{l:e} long: {highest:e}");
         }
-        let fast = past_a_bow(1.2e-6, 3e-7, 5e-9, false);
+        let fast = past_a_bow([1.2e-6, 3e-7, BOW], 5e-9, false);
         assert!(matches!(fast, Err(Miss::Declined)), "{fast:?}");
+        // at the default tolerance, a first step raised to the pole zone would start past the
+        // whole bow, and the rib be its chord, four tolerances off (review 1288L)
+        let high = past_a_bow(HIGH, 5e-6, false);
+        assert!(matches!(high, Err(Miss::Declined)), "{high:?}");
     }
 
-    /// The height of [`past_a_bow`]'s bow.
+    /// The same bow marched to from its straight end: the last steps land past it, whatever the
+    /// first is. This states what the rib should be, and fails until row `PF8995` is cured.
+    #[test]
+    #[should_panic(expected = "PF8995: the rib is off the cut")]
+    fn a_landing_does_not_pass_over_a_bow_beside_the_end() {
+        if let Ok((off, highest)) = past_a_bow(HIGH, 5e-6, true) {
+            assert!(
+                off <= 5e-6 && (highest - HIGH[2]).abs() <= 5e-6,
+                "PF8995: the rib is off the cut by {off:e}, its top at {highest:e}"
+            );
+        }
+    }
+
+    /// A net is one piece between its knot lines, on none of them, and past its own ends. A plane is one everywhere.
+    #[test]
+    fn a_net_is_one_piece_between_its_knot_lines() {
+        let row = |x: f64| [[x, 0.0, 0.0], [x, 0.0, 1.0]];
+        let points: Vec<[f64; 3]> = [0.0, 1.0, 2.0].into_iter().flat_map(row).collect();
+        let wall = NurbsSurface::new(
+            KnotVector::new(1, vec![0.0, 0.0, 1.0, 2.0, 2.0]).unwrap(),
+            KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap(),
+            Net::new(3, 2, points).unwrap(),
+            None,
+        )
+        .unwrap();
+        let wall = Surface::Nurbs(Arc::new(wall));
+        let over = |lo: f64, hi: f64| [[lo, lo, hi, hi], [0.0, 0.0, 0.5, 0.5]];
+        for (lo, hi, one) in [
+            (0.0, 0.9, true),
+            (-0.5, 0.9, true),
+            (1.1, 2.5, true),
+            (0.5, 1.0, false),
+            (1.0, 1.5, false),
+            (0.9, 1.1, false),
+        ] {
+            assert_eq!(one_piece(&wall, over(lo, hi)), one, "{lo} to {hi}");
+        }
+        // a pole of the pcurve past the line counts, its ends do not say enough
+        let bent = [[0.8, 1.05, 0.9, 0.8], [0.5; 4]];
+        assert!(!one_piece(&wall, bent));
+        let flat = plane(Point3::new(0.0, 0.0, 0.0), Vec3::new(0.0, 0.0, 1.0));
+        assert!(one_piece(&flat, over(-5.0, 5.0)));
+    }
+
+    /// The height of [`past_a_bow`]'s low bow.
     const BOW: f64 = 4e-8;
 
-    /// The rib between `z = 0` and a wall over `y = f(x)`, `l` long, that bows by [`BOW`] over
+    /// The high one for [`past_a_bow`], four default tolerances over a cut five of them long.
+    const HIGH: [f64; 3] = [2.4e-5, 2.4e-7, 2e-5];
+
+    /// The rib between `z = 0` and a wall over `y = f(x)`, `l` long, that bows by `bow` over
     /// its first `q` and is straight past it, marched at `tol` from the bow's end or `back` to
     /// it: the farthest of 401 places on it from the cut, and the highest `y` of them.
-    fn past_a_bow(l: f64, q: f64, tol: f64, back: bool) -> Result<(f64, f64), Miss> {
-        // `16 BOW u^2 (1 - u)^2`, `u = x / q`, then straight: a quartic, `x` its parameter
+    fn past_a_bow([l, q, bow]: [f64; 3], tol: f64, back: bool) -> Result<(f64, f64), Miss> {
+        // `16 bow u^2 (1 - u)^2`, `u = x / q`, then straight: a quartic, `x` its parameter
         let knots = [[0.0; 4].as_slice(), &[0.0], &[q; 3], &[l; 5]].concat();
         let poles = knots.windows(4).skip(1).take(8).enumerate();
         let points: Vec<[f64; 3]> = poles
             .flat_map(|(i, w)| {
                 let x = w.iter().sum::<f64>() / 4.0;
-                let y = if i == 2 { 16.0 * BOW / 6.0 } else { 0.0 };
+                let y = if i == 2 { 16.0 * bow / 6.0 } else { 0.0 };
                 [[x, y, -1.0], [x, y, 1.0]]
             })
             .collect();
@@ -5339,7 +5455,7 @@ mod tests {
         let f = |x: f64| {
             let u = (x / q).min(1.0);
             let v = u * (1.0 - u);
-            16.0 * BOW * v * v
+            16.0 * bow * v * v
         };
         let at = |x: f64| (Point3::new(x, 0.0, 0.0), [Point2::new(x, 0.0); 2]);
         let ends = if back {
