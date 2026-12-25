@@ -954,8 +954,8 @@ fn touch(s: &Support, [u, v]: [Ivl; 2]) -> Option<Touch> {
 ///
 /// with every term and partial enclosed from the surfaces' own jets: one root in the box, both
 /// feet moving on their surfaces with it, so there is no choice of foot along the way. `None`
-/// where that is not shown, as where the box leaves the seam's range or a support's domain, or
-/// meets a knot the normal may turn at ([`whole`]).
+/// where that is not shown, as where the box leaves the seam's range or a support's domain, meets
+/// a knot the normal may turn at ([`whole`]), or a rational seam's stored products are rounded.
 fn proved_ball(
     [net, wall]: [&Support; 2],
     seam: &Curve2,
@@ -968,6 +968,14 @@ fn proved_ball(
     let from_net = |s: Ivl| {
         let run = seam.domain();
         if !(run.holds(s.lo) && run.holds(s.hi)) {
+            return None;
+        }
+        // the jet reads a rational curve from its control points, the seam is the stored
+        // products, which may be rounded: one coordinate in every point is then none in the
+        // curve (t2 1281L)
+        if let Curve2::Nurbs(n) = seam
+            && n.numerators_off(s.lo, s.hi) != 0.0
+        {
             return None;
         }
         let j = seam.jet_over::<Ivl, 1>(s, scx_nurbs::Approach::Above);
@@ -1096,6 +1104,64 @@ mod tests {
         ]);
         for ow in [1.0, -1.0] {
             assert!(proved_ball([&floor, &beside], &seam, [1.0, ow], [0.4, 0.4, 0.6]).is_none());
+        }
+    }
+
+    /// A rational seam along the rim `v = b` of a floor, both its control points at `b`: at 0.125
+    /// the stored products are exact and the ball is proved; at 0.1 the second is rounded up, the
+    /// seam leaves the floor's domain by up to 2^-57 / 1.75, and none is (t2 1281L).
+    #[test]
+    fn a_ball_on_a_rational_seam_is_proved_only_where_its_products_are_exact() {
+        use scx_surface::blend::Side;
+        let net = |b: f64, p: [[f64; 3]; 4]| {
+            let points = scx_nurbs_surface::Net::new(2, 2, p.to_vec()).unwrap();
+            let kv = |b| scx_nurbs::KnotVector::new(1, vec![0.0, 0.0, b, b]).unwrap();
+            let n = scx_nurbs_surface::NurbsSurface::new(kv(1.0), kv(b), points, None).unwrap();
+            let on = Line2::through(Point2::ORIGIN, Point2::new(1.0, 0.0)).unwrap();
+            Support::new(
+                Arc::new(Surface::Nurbs(Arc::new(n))),
+                Side::Front,
+                Curve2::Line(on),
+            )
+        };
+        let wall = net(
+            1.0,
+            [
+                [5.0, -5.0, -5.0],
+                [5.0, -5.0, 5.0],
+                [5.0, 5.0, -5.0],
+                [5.0, 5.0, 5.0],
+            ],
+        );
+        let n = wall
+            .surface()
+            .normal(Point2::new(0.5, 0.5), ABOVE)
+            .unwrap()
+            .as_vec();
+        let ow = if n.x < 0.0 { 1.0 } else { -1.0 };
+        for (b, exact) in [(0.125, true), (0.1, false)] {
+            let floor = net(
+                b,
+                [
+                    [0.0, -10.0, 0.0],
+                    [0.0, 0.0, 0.0],
+                    [10.0, -10.0, 0.0],
+                    [10.0, 0.0, 0.0],
+                ],
+            );
+            let kv = scx_nurbs::KnotVector::new(1, vec![0.0, 0.0, 1.0, 1.0]).unwrap();
+            let seam =
+                scx_nurbs::NurbsCurve::new(kv, vec![[0.0, b], [1.0, b]], Some(vec![1.0, 1.75]))
+                    .unwrap();
+            assert_eq!(seam.numerators_off(0.0, 1.0) == 0.0, exact, "{b}");
+            let seam = Curve2::Nurbs(Arc::new(seam));
+            assert_eq!(iso_of(&seam), Some((1, b)));
+            // the ball touches the floor at x = 4, where 1.75 t / (1 + 0.75 t) = 0.4
+            let ball = proved_ball([&floor, &wall], &seam, [1.0, ow], [8.0 / 29.0, 0.5, 0.6]);
+            assert_eq!(ball.is_some(), exact, "{b}");
+            if let Some(ball) = ball {
+                assert!((ball.centre - Point3::new(4.0, 0.0, 1.0)).length() < 1e-9);
+            }
         }
     }
 
