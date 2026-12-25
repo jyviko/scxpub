@@ -520,19 +520,25 @@ pub(crate) fn build(
             left.push(BlendAsk { edges, ..a.clone() });
         }
     }
-    let mut fills = Vec::new();
+    let mut corners = Vec::new();
     if !left.is_empty() {
         let next = rest(&out, &left, cx)?;
         work += next.done.report.work;
         said = carried(&said, None, &next.done.changes, &next.done.body);
         said.extend(next.done.report.warnings);
-        carry_made(&mut made, &mut fills, &next.done.changes, &next.done.body);
+        carry_made(&mut made, &mut corners, &next.done.changes, &next.done.body);
         for mut m in next.made {
             m.ask = places.get(m.ask).copied().unwrap_or(m.ask);
             m.chain += 1;
             made.push(m);
         }
-        fills = next.fills;
+        corners = crate::made_corner::joined(
+            corners,
+            next.corners,
+            &changes,
+            &next.done.changes,
+            &next.done.body,
+        );
         changes = changes.then(next.done.changes, &next.done.body, |o| o);
         out = next.done.body;
     }
@@ -540,7 +546,7 @@ pub(crate) fn build(
     said.append(&mut report.warnings);
     report.warnings = marked(said, &out);
     report.warnings.dedup();
-    Ok(Blended::new(Done::new(out, changes, report), made, fills))
+    Ok(Blended::new(Done::new(out, changes, report), made, corners))
 }
 
 /// The faces of `done` that came of the face `f` of its tool.

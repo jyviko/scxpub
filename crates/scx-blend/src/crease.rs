@@ -208,7 +208,7 @@ use crate::room::touched;
 use crate::swath::{Rim, Swath, Trace};
 use crate::trace::in_cusp;
 use crate::{
-    Bend, BlendAsk, CornerKind, EndKind, InsertError, MadeFace, MadeFill, Overflow, Plan,
+    Bend, BlendAsk, CornerKind, EndKind, InsertError, MadeCorner, MadeFace, Overflow, Plan,
     PlanError, RollWhy, Size, WallCause, law_at_wedge,
 };
 
@@ -634,7 +634,7 @@ impl Gap {
 }
 
 /// What [`crease`] answers: the body, its changes, the made faces and fills (none).
-type Creased = (Brep, Changes, Vec<MadeFace>, Vec<MadeFill>);
+type Creased = (Brep, Changes, Vec<MadeFace>, Vec<MadeCorner>);
 
 /// `Err(why)` out of a check.
 type Check<T> = Result<T, RollWhy>;

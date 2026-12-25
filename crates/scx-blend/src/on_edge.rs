@@ -105,12 +105,12 @@ use crate::carry_on::{stopped, stops};
 use crate::chain::{Reading, decide_sides, read};
 use crate::flat::{Halt, read_as, whole_plane};
 use crate::{
-    Bend, BlendAsk, EdgeRoll, InsertError, MadeBlend, MadeFace, MadeFill, Overflow, Plan, RollWhy,
-    TraceError,
+    Bend, BlendAsk, EdgeRoll, InsertError, MadeBlend, MadeCorner, MadeFace, Overflow, Plan,
+    RollWhy, TraceError,
 };
 
 /// What [`roll`] answers: the body, its changes, the made faces and fills (none).
-type Rolled = (Brep, scx_brep::Changes, Vec<MadeFace>, Vec<MadeFill>);
+type Rolled = (Brep, scx_brep::Changes, Vec<MadeFace>, Vec<MadeCorner>);
 
 const ABOVE: [Approach; 2] = [Approach::Above, Approach::Above];
 

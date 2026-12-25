@@ -94,6 +94,7 @@ pub(crate) use swept::out_of_reach;
 pub(crate) use swept::swept_turn;
 
 use crate::flat::Halt;
+use crate::made_corner::CornerShape;
 use crate::mixed::MixedError;
 use crate::pole_fault::over_pole;
 use crate::retried::Retried;
@@ -437,7 +438,7 @@ pub enum CornerRoute {
     /// Two rounds of opposite convexity and one unblended edge at the vertex: the pin's 3x2
     /// mixed corner (`fillet_corner::topology::mixed_3x2`, row `PT11e`). One round crosses
     /// the other's rail on their common face, the other runs on past it to the unblended
-    /// edge's extension, and one plane face through the unblended edge closes the corner
+    /// edge's extension, and one three-sided patch between them closes the corner
     /// ([`crate::mixed::three_two`]).
     ThreeTwo {
         /// The two blended edges, as the plan lists them.
@@ -9907,20 +9908,21 @@ pub(crate) fn ball(
     res: Resolution,
     budget: &mut Budget,
     stop: &Stop,
-) -> Result<Vec<CornerFace>, CornerError> {
+) -> Result<(CornerShape, Vec<CornerFace>), CornerError> {
+    let ball = |faces| Ok((CornerShape::RollingBall, faces));
     // three law rounds ending on one ball (row `PF1244`)
     if let Some(face) = crate::law_ball::solve(body, plan, asks, all, v, reach, res)? {
-        return Ok(vec![face]);
+        return ball(vec![face]);
     }
     // three law rounds whose end balls differ, one ending on both its crossings (row `PF1244`)
     if let Some(face) = crate::law_coons::solve(body, plan, asks, all, v, reach, res)? {
-        return Ok(vec![face]);
+        return Ok((CornerShape::UnequalPatch, vec![face]));
     }
     if let Some(faces) = support_ball::solve(body, plan, asks, all, v, reach, res, budget, stop)? {
-        return Ok(faces);
+        return ball(faces);
     }
     if let Some(face) = quadric_ball::solve(body, plan, asks, all, v, reach, res, budget, stop)? {
-        return Ok(vec![face]);
+        return ball(vec![face]);
     }
     let at = ends_at(all, v);
     let n = at.len();
@@ -9941,7 +9943,7 @@ pub(crate) fn ball(
             return Err(CornerError::Faces);
         }
         // two equal rounds and a larger one: the suitcase corner classify routed here
-        return Ok(vec![suitcase_ball(body, all, v, &at, &axes, reach, res)?]);
+        return ball(vec![suitcase_ball(body, all, v, &at, &axes, reach, res)?]);
     }
     if n >= 4 {
         let point = body.vertex(v).ok_or(CornerError::Faces)?.point();
@@ -9953,7 +9955,7 @@ pub(crate) fn ball(
         match shrunk_apex(body, v, point, &edges, r, floor) {
             Some(Apex::One) => {}
             Some(Apex::Ridge(ridge)) => {
-                return ridge_ball(body, all, v, &at, &axes, &ridge, reach, res);
+                return ball(ridge_ball(body, all, v, &at, &axes, &ridge, reach, res)?);
             }
             Some(Apex::Split) | None => return Err(CornerError::Faces),
         }
@@ -9998,7 +10000,7 @@ pub(crate) fn ball(
         end_on(all, x, v, slot, &curve, over, &sphere, res, &mut ribs)?;
     }
     let like = at.first().copied().ok_or(CornerError::Faces)?;
-    Ok(vec![CornerFace {
+    ball(vec![CornerFace {
         vertex: v,
         surface: sphere,
         ribs,

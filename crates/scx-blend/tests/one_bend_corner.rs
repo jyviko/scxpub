@@ -52,8 +52,9 @@ fn ball(o: Point3, n: [Vec3; 3], r: f64) -> Point3 {
 /// `o` to them, read at a grid inside each. `inside` is a point of the solid, which is convex.
 fn bends(out: &Blended, o: Point3, inside: Point3) -> (f64, f64) {
     let (mut hollow, mut near) = (f64::MIN, f64::MAX);
-    let [fill] = out.fills.as_slice() else {
-        panic!("{:?}", out.fills);
+    let fills = out.fills();
+    let [fill] = fills.as_slice() else {
+        panic!("{:?}", out.fills());
     };
     for &f in fill.faces() {
         let face = out.done.body.face(f).unwrap();
@@ -85,7 +86,7 @@ fn bends(out: &Blended, o: Point3, inside: Point3) -> (f64, f64) {
 /// The largest angle (degrees) across the fill's edges, 15 stations inside each.
 fn crease(out: &Blended) -> f64 {
     let body = &out.done.body;
-    let fill = out.fills[0].faces();
+    let fill = out.fills()[0].faces();
     let mut worst = 0.0f64;
     for e in body.edges() {
         let EdgeShape::Curve { curve, interval } = e.shape() else {
@@ -301,7 +302,7 @@ fn a_nearly_flat_corner_with_a_sharp_upright_still_builds() {
         "{:?}",
         report.list
     );
-    assert_eq!(out.fills[0].faces().len(), 5);
+    assert_eq!(out.fills()[0].faces().len(), 5);
 }
 
 /// The seams of the fill at the sharp edge's end, where its surface has no normal, are read
@@ -324,7 +325,7 @@ fn the_seams_at_the_sharp_edge_s_end_are_read_cheaply() {
     let mut read = 0;
     for e in b.edges() {
         if matches!(e.shape(), EdgeShape::Collapsed)
-            || !e.fins().any(|f| out.fills[0].faces().contains(&f.face))
+            || !e.fins().any(|f| out.fills()[0].faces().contains(&f.face))
         {
             continue;
         }

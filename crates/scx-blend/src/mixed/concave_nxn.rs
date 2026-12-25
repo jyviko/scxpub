@@ -642,6 +642,7 @@ pub(crate) fn corner(
         None => (lay(all, true)?, Filling::Pin),
     };
     let pin = matches!(filling, Filling::Pin);
+    let ring = matches!(filling, Filling::Ring(_));
     let Laid {
         pcs: [pc_k, pc_a, pc_b],
         sides: [side_k, side_a, side_b],
@@ -778,6 +779,11 @@ pub(crate) fn corner(
         over: unit,
     };
     Ok(Solved {
+        shape: if ring {
+            crate::made_corner::CornerShape::RollingBall
+        } else {
+            crate::made_corner::CornerShape::MixedPatch
+        },
         faces: vec![CornerFace {
             vertex: v,
             surface: face,

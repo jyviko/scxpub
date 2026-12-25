@@ -385,6 +385,8 @@ pub(crate) fn corner(
         ribs.push((slot, uv));
     }
     Ok(Solved {
+        // a chord or a chamfer among rounds: no name of its own
+        shape: crate::made_corner::CornerShape::Other,
         faces: vec![CornerFace {
             vertex: v,
             surface: face,

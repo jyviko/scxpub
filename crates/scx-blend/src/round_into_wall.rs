@@ -3655,15 +3655,20 @@ pub(crate) fn blend_into_walls(
         }
         Err(cause) => return Err(InsertError::Flatten { vertex, cause }),
     };
-    let Some(Blended { done, made, fills }) = into_walls(&flat, asks, opts, route, at_end, cx)?
+    let Some(Blended {
+        done,
+        made,
+        corners,
+    }) = into_walls(&flat, asks, opts, route, at_end, cx)?
     else {
         return Ok(None);
     };
+    let corners = crate::made_corner::traced(corners, &first);
     let changes = first.then(done.changes, &done.body, |o| o);
     Ok(Some(Blended::new(
         Done::new(done.body, changes, done.report),
         made,
-        fills,
+        corners,
     )))
 }
 

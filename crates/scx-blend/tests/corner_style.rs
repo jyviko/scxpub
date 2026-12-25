@@ -67,7 +67,7 @@ pub(crate) fn solid(c: &[Point3], rings: &[Vec<usize>]) -> Brep {
 }
 
 /// The axis-aligned block from `lo` to `hi`.
-fn block(lo: [f64; 3], hi: [f64; 3]) -> Brep {
+pub(crate) fn block(lo: [f64; 3], hi: [f64; 3]) -> Brep {
     let c: Vec<Point3> = (0..8)
         .map(|i| {
             p(
@@ -171,7 +171,7 @@ fn full_clean(b: &Brep, what: &str) {
 fn g1_across(made: &Blended, least: usize, sharp: usize, what: &str) {
     let b = &made.done.body;
     let mut ours: Vec<_> = made.made.iter().map(scx_blend::MadeFace::face).collect();
-    ours.extend(made.fills.iter().flat_map(|f| f.faces().iter().copied()));
+    ours.extend(made.fills().iter().flat_map(|f| f.faces().iter().copied()));
     let tol = ContinuityTolerances {
         gap: b.resolution().approx(),
         angle: scx_make::G1_ANGLE,
@@ -436,7 +436,7 @@ fn a_ball_corner_set_back_is_one_tangent_patch() {
     let r = 3.0;
     let got = blended(&cube(), &three([r; 3]), &style(CornerChoice::Setback)).unwrap();
     let b = &got.done.body;
-    assert!(!got.fills.is_empty(), "no fill");
+    assert!(!got.fills().is_empty(), "no fill");
     full_clean(b, "ball");
     g1_across(&got, 6, 0, "ball");
     // the default setback is at least 1.5 r: the cube of side 1.5 r holds the whole corner
@@ -487,7 +487,7 @@ fn a_suitcase_corner_set_back_is_one_tangent_patch() {
     let r = [2.0, 2.0, 5.0];
     let got = blended(&cube(), &three(r), &style(CornerChoice::Setback)).unwrap();
     let b = &got.done.body;
-    assert!(!got.fills.is_empty(), "no fill");
+    assert!(!got.fills().is_empty(), "no fill");
     full_clean(b, "suitcase");
     g1_across(&got, 6, 0, "suitcase");
     // the large round's default setback passes 1.5 R: half the block holds the corner
@@ -508,7 +508,7 @@ fn a_turn_set_back_has_no_mitre_crease() {
     let edges = three([r; 3])[..2].to_vec();
     let got = blended(&body, &edges, &style(CornerChoice::Setback)).unwrap();
     let b = &got.done.body;
-    assert!(!got.fills.is_empty(), "no fill");
+    assert!(!got.fills().is_empty(), "no fill");
     full_clean(b, "turn");
     g1_across(&got, 4, 1, "turn");
     let v = vertex(&body, C);
@@ -589,7 +589,7 @@ fn setback_refused_both(
 }
 
 /// The stepped block: a step's concave tread edge and its two convex edges meeting at `mc`.
-fn stepped() -> (Brep, Point3) {
+pub(crate) fn stepped() -> (Brep, Point3) {
     let st = block([0.0, -20.0, 0.0], [30.0, 0.0, 10.0]);
     let top = block([0.0, -20.0, 10.0], [15.0, 0.0, 20.0]);
     let st = with_cx(|cx| boolean(&st, &top, BooleanOp::Union, cx))
@@ -626,7 +626,7 @@ fn a_mixed_corner_refuses_the_setback_by_name() {
             &what,
         );
         let auto = blended(&st, &edges, &BlendOptions::default()).unwrap();
-        assert!(auto.fills.is_empty(), "{what}");
+        assert!(auto.fills().is_empty(), "{what}");
         assert_eq!(auto.done.body.faces().count(), 12, "{what}");
         assert!((vol(&auto.done.body) - v).abs() < tol, "{what}");
     }
@@ -658,7 +658,7 @@ fn an_asked_turn_refuses_the_setback_by_name() {
         ..BlendOptions::default()
     };
     let got = blended(&cube(), &three([4.0; 3])[..2], &mitre).unwrap();
-    assert!(got.fills.is_empty());
+    assert!(got.fills().is_empty());
     assert_eq!(got.done.body.faces().count(), 8);
     assert!((vol(&got.done.body) - 7868.790526).abs() < 2e-6);
 }
@@ -681,14 +681,14 @@ fn a_mitre_first_turn_is_set_back_as_auto() {
         ..BlendOptions::default()
     };
     let mitred = blended(&body, &edges, &first(CornerChoice::Auto)).unwrap();
-    assert!(mitred.fills.is_empty());
+    assert!(mitred.fills().is_empty());
     assert_eq!(mitred.done.body.faces().count(), 8);
     let closed = 8000.0 - 40.0 * (1.0 - PI / 4.0) * r * r + r * r * r * (10.0 - 3.0 * PI) / 6.0;
     assert!((vol(&mitred.done.body) - closed).abs() < 2e-6, "{closed}");
 
     let got = blended(&body, &edges, &first(CornerChoice::Setback)).unwrap();
     let b = &got.done.body;
-    assert!(!got.fills.is_empty(), "no fill");
+    assert!(!got.fills().is_empty(), "no fill");
     assert_ne!(b.faces().count(), 8);
     let auto = blended(&body, &edges, &style(CornerChoice::Setback)).unwrap();
     assert_eq!(auto.done.body.faces().count(), b.faces().count());
@@ -737,7 +737,7 @@ fn a_swept_turn_set_back_is_one_tangent_patch() {
     ];
     let got = blended(&l, &edges, &style(CornerChoice::Setback)).unwrap();
     let b = &got.done.body;
-    assert!(!got.fills.is_empty(), "no fill");
+    assert!(!got.fills().is_empty(), "no fill");
     full_clean(b, "swept turn");
     g1_across(&got, 4, 1, "swept turn");
 }
@@ -765,7 +765,7 @@ fn a_ridge_apex_set_back_is_one_tangent_patch() {
     let edges: Vec<_> = (0..4).map(|i| (rc[4], rc[i], 1.5)).collect();
     let got = blended(&rect, &edges, &style(CornerChoice::Setback)).unwrap();
     let b = &got.done.body;
-    assert!(!got.fills.is_empty(), "no fill");
+    assert!(!got.fills().is_empty(), "no fill");
     full_clean(b, "ridge apex");
     g1_across(&got, 8, 0, "ridge apex");
 }
@@ -802,7 +802,7 @@ fn a_pick_at_the_vertex_overrides_the_blend() {
         ..BlendOptions::default()
     };
     let auto = blended(&body, &edges, &back).unwrap();
-    assert!(auto.fills.is_empty());
+    assert!(auto.fills().is_empty());
     assert_eq!(auto.done.body.faces().count(), 10);
 }
 
@@ -968,7 +968,7 @@ fn the_rolling_ball_builds_the_balls_corners_as_auto() {
         let auto = blended(&body, &edges, &BlendOptions::default()).unwrap();
         let ball = blended(&body, &edges, &style(CornerChoice::RollingBall))
             .unwrap_or_else(|e| panic!("{name}: {e}"));
-        assert!(ball.fills.is_empty(), "{name}");
+        assert!(ball.fills().is_empty(), "{name}");
         let (a, b) = (&auto.done.body, &ball.done.body);
         assert_eq!(a.faces().count(), b.faces().count(), "{name}");
         assert_eq!(vol(a).to_bits(), vol(b).to_bits(), "{name}");
@@ -1114,7 +1114,7 @@ fn the_rolling_ball_refuses_mixed_rounds_of_three_radii() {
     ];
     rolling_refused_both(&st, &edges, mc, RollingBallWhy::UnequalRadii, "mixed");
     let auto = blended(&st, &edges, &BlendOptions::default()).unwrap();
-    assert!(auto.fills.is_empty());
+    assert!(auto.fills().is_empty());
     assert_eq!(auto.done.body.faces().count(), 12);
 }
 
@@ -1355,7 +1355,7 @@ fn a_later_round_into_a_setback_cusp_is_cut_by_the_patch() {
         let fs: Vec<_> = e.fins().map(|f| f.face).collect();
         let patch_join = fs
             .iter()
-            .any(|f| got.fills.iter().any(|x| x.faces().contains(f)))
+            .any(|f| got.fills().iter().any(|x| x.faces().contains(f)))
             && fs.iter().all(|f| b.faces().any(|g| g.id() == *f));
         let (a, z) = (e.start().point(), e.end().point());
         let at_rail = |q: Point3| {

@@ -144,6 +144,7 @@ mod law_split;
 mod law_turn;
 mod leave;
 mod link_edge;
+mod made_corner;
 mod made_merge;
 mod meridian;
 mod mixed;
@@ -252,12 +253,13 @@ pub use geom::{
 };
 pub use groove_tip::GrooveTipError;
 pub use insert::{
-    Blended, CornerPickWhy, EdgeRoll, FitSite, InsertError, MadeBlend, MadeFace, MadeFill, NoItems,
+    Blended, CornerPickWhy, EdgeRoll, FitSite, InsertError, MadeBlend, MadeFace, NoItems,
     OverOpeningWhy, RollRefusedWhy, RunOutWhy, SwallowedWhy, blend, blend_step, blend_with,
 };
 pub use keep_features::KeepError;
 pub use kept::kept;
 pub use leave::{Leave, leaves};
+pub use made_corner::{CornerShape, MadeCorner};
 pub use made_merge::OneNet;
 pub use mixed::{
     ConcaveNxNStep, ConvexNxNStep, MixedError, MixedPoint, MixedStep, MixedVertices, ThreeTwoPoint,

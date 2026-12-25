@@ -233,7 +233,7 @@ fn ends_on(draft: f64, sizes: [f64; 2], r: f64, corners: usize, pocket: bool) {
             );
             // a face for each round, and none between it and the chamfers
             assert_eq!(body.faces().len(), plain.faces().len() + corners, "{what}");
-            assert!(got.fills.is_empty(), "{what}");
+            assert!(got.fills().is_empty(), "{what}");
             // every face is named by the caller's own ask
             for m in &got.made {
                 let edges = asks_of(&b, &asks)[m.ask()].edges.clone();

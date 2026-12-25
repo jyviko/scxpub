@@ -142,7 +142,7 @@ fn a_circle_mitre_is_the_closed_form() {
     let (removed, got) = mitre_removes(Section::Circle);
     assert!((removed - 2.0 * a * (40.0 - s)).abs() < 1e-8, "{removed}");
     assert!((removed - 67.905_624_994).abs() < 1e-8, "the pin's");
-    assert!(got.fills.is_empty());
+    assert!(got.fills().is_empty());
 }
 
 /// The mitre asked is built: no fill, the two rounds and the block's six faces, at the
@@ -160,7 +160,7 @@ fn a_g2_mitre_asked_is_the_closed_form_and_g2_on_its_rails() {
         (removed - 2.0 * a * (40.0 - s)).abs() < 1e-8,
         "{removed} {a} {s}"
     );
-    assert!(got.fills.is_empty());
+    assert!(got.fills().is_empty());
     let b = &got.done.body;
     assert_eq!(b.faces().count(), 8);
     let tol = ContinuityTolerances {
@@ -197,7 +197,7 @@ fn a_g2_turn_left_to_auto_is_the_mitre() {
     let b = block();
     let (v0, _) = moments(&b);
     let got = run(&b, &[ALONG_X, ALONG_Y], G2, TurnChoice::Auto);
-    assert!(got.fills.is_empty());
+    assert!(got.fills().is_empty());
     assert_eq!(got.done.body.faces().count(), 8);
     let removed = v0 - moments(&got.done.body).0;
     assert!((removed - asked).abs() < 1e-12, "{removed} {asked}");

@@ -457,7 +457,7 @@ fn a_corner_pick_keeps_the_corners_path() {
         Err(_) => {}
         Ok(made) => {
             sound("setback", &made.done.body);
-            assert_ne!(made.fills.len(), 0, "the pick was dropped");
+            assert_ne!(made.fills().len(), 0, "the pick was dropped");
         }
     }
 }

@@ -831,7 +831,7 @@ pub(crate) fn first(
     let Blended {
         done,
         mut made,
-        fills,
+        corners,
     } = blend_past_touching(&at, &asked, &inner, cx).map_err(|e| {
         // the chain's ball stands still on a cylinder cut here: the two faces touch there
         // still, as where the cut itself is refused, and the body with that cylinder is not
@@ -875,12 +875,13 @@ pub(crate) fn first(
             });
         }
     }
+    let corners = crate::made_corner::traced(corners, &changes);
     let changes = changes.then(done.changes, &done.body, |o| o);
     let report = reported(&done.body, work);
     Ok(Some(Blended::new(
         Done::new(done.body, changes, report),
         made,
-        fills,
+        corners,
     )))
 }
 

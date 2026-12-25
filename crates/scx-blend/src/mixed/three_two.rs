@@ -751,6 +751,7 @@ pub(crate) fn corner(
         over: unit,
     };
     Ok(Solved {
+        shape: crate::made_corner::CornerShape::MixedPatch,
         faces: vec![CornerFace {
             vertex: v,
             surface: face,
@@ -2661,6 +2662,7 @@ pub(crate) fn after(
         over: unit,
     };
     Ok(Solved {
+        shape: crate::made_corner::CornerShape::MixedPatch,
         faces: vec![CornerFace {
             vertex: w,
             surface: face,

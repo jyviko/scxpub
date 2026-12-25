@@ -170,8 +170,9 @@ fn filled(r: [f64; 2], s: [f64; 3], opts: &BlendOptions) {
     // edge as a round of radius 0, and a part a face: row `PF8521`)
     assert_eq!(out.faces().len(), 14, "{r:?}");
     assert_eq!(a.made.len(), 2);
-    let [fill] = a.fills.as_slice() else {
-        panic!("{:?}", a.fills);
+    let fills = a.fills();
+    let [fill] = fills.as_slice() else {
+        panic!("{:?}", a.fills());
     };
     assert_eq!(fill.faces().len(), 6);
     // its own springs, no bound of a distance from the hole's
@@ -196,7 +197,7 @@ fn filled(r: [f64; 2], s: [f64; 3], opts: &BlendOptions) {
         scx_record::encode(out).unwrap(),
         scx_record::encode(&b.done.body).unwrap()
     );
-    assert_eq!(a.fills, b.fills);
+    assert_eq!(a.fills(), b.fills());
 }
 
 #[test]

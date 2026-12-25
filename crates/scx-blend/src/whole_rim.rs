@@ -861,7 +861,7 @@ pub(crate) fn ring(
     let Blended {
         done,
         mut made,
-        mut fills,
+        corners,
     } = blend_step(&whole_body, &[whole], opts, cx).map_err(|e| found.off_planes(e))?;
     work += done.report.work;
     for m in &mut made {
@@ -889,7 +889,8 @@ pub(crate) fn ring(
         Entity::Face(f) if f == flat => vec![Origin::Face(found.end)],
         _ => vec![Origin::Free],
     });
-    carry_made(&mut made, &mut fills, &mapped, &cut.body);
+    let mut corners = crate::made_corner::traced(corners, &opened);
+    carry_made(&mut made, &mut corners, &mapped, &cut.body);
     let mut changes = opened
         .then(done.changes, &done.body, |o| o)
         .then(mapped, &cut.body, |o| o);
@@ -913,7 +914,7 @@ pub(crate) fn ring(
             Entity::Face(f) if f == face => vec![Origin::Edge(found.crease)],
             _ => vec![Origin::Free],
         });
-        carry_made(&mut made, &mut fills, &mapped, &cut.body);
+        carry_made(&mut made, &mut corners, &mapped, &cut.body);
         for (face, blend) in band.into_iter().filter_map(|f| Some((f, blend.clone()?))) {
             made.push(MadeFace {
                 face,
@@ -927,7 +928,7 @@ pub(crate) fn ring(
         at = cut.body;
     }
     let report = reported(&at, work);
-    Ok(Blended::new(Done::new(at, changes, report), made, fills))
+    Ok(Blended::new(Done::new(at, changes, report), made, corners))
 }
 
 /// `body` with each vertex of `parted` that ends two edges only taken out, the two joined into

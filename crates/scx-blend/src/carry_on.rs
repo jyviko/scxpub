@@ -2025,12 +2025,17 @@ pub(crate) fn carry_on(
     let Some(made) = run_on(&flat, asks, opts, route, cx)? else {
         return Ok(None);
     };
-    let Blended { done, made, fills } = made;
+    let Blended {
+        done,
+        made,
+        corners,
+    } = made;
+    let corners = crate::made_corner::traced(corners, &first);
     let changes = first.then(done.changes, &done.body, |o| o);
     Ok(Some(Blended::new(
         Done::new(done.body, changes, done.report),
         made,
-        fills,
+        corners,
     )))
 }
 

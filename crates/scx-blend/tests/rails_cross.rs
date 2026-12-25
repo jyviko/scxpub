@@ -56,7 +56,7 @@ fn extrude(segs: Vec<Segment>, z0: f64, z1: f64) -> Brep {
 }
 
 /// The tangent peg.
-fn peg() -> Brep {
+pub(crate) fn peg() -> Brep {
     let c = [q(0.0, 0.0), q(40.0, 0.0), q(40.0, 16.0), q(0.0, 16.0)];
     let bar = extrude(
         (0..4)
