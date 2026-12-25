@@ -379,7 +379,7 @@ fn a_block_is_a_post_only_on_its_whole_foot() {
     builds(&post, &[end, foot, (floor.unwrap(), -5.)], low + 36. * 5.);
     let gap = less(&collar, &[block([20., -3., 0.], [21., 0., 40.])]);
     moved(&less(&gap, &hole), 60., -30., whole - 3. * 40.);
-    // A round hole beside the tabs: neither command can tell its floor to go along yet.
+    // A round hole beside the tabs is no different.
     let rod = |o: [f64; 3], r: f64, h: f64| {
         let at = Frame::new(Point3::new(o[0], o[1], o[2]), Vec3::Z, Vec3::X).unwrap();
         run(Proofs::Prove, |cx| {
@@ -388,7 +388,12 @@ fn a_block_is_a_post_only_on_its_whole_foot() {
         .unwrap()
         .body
     };
-    refused(&less(&tabbed, &[rod([15., 15., 40.], 3., 30.)]), 60., -30.);
+    moved(
+        &less(&tabbed, &[rod([15., 15., 40.], 3., 30.)]),
+        60.,
+        -30.,
+        1200. * 30. + 48. * 40.,
+    );
     let tube = less(&bossed(), &[rod([20., 20., 20.], 3., 30.)]);
     moved(&tube, 40., -25., 1600. * 20. - (100. - PI * 9.) * 5.);
 }
@@ -440,9 +445,8 @@ fn a_turned_body_is_no_different() {
     }
 }
 
-/// Offset Face does not take the end of a round hole along yet (row PF8500), and refuses the move past
-/// it. The direct move builds it where the face passes nothing at its outline. Short of the end both
-/// build, and so does a round tube sunk into its plate.
+/// A round hole's floor goes along like a square one's (row PF8500), over a wider chamber too. A drill's tip
+/// is no floor, and is refused. A round tube sunk into its plate cuts a ring.
 #[test]
 fn a_top_moved_past_a_round_holes_floor() {
     let rod = |o: [f64; 3], r: f64, h: f64| {
@@ -455,14 +459,14 @@ fn a_top_moved_past_a_round_holes_floor() {
     };
     let b = less(&stock(), &[rod([15., 15., 40.], 3., 30.)]);
     moved(&b, 60., -15., 1200. * 45. - PI * 9. * 5.);
-    direct_only(&b, 60., -30., 1200. * 30.);
+    moved(&b, 60., -30., 1200. * 30.);
     // Wider below its mouth, round and square; short of the chamber's floor it builds.
     let mouth = rod([15., 15., 45.], 3., 30.);
     let round = less(&stock(), &[mouth.clone(), rod([15., 15., 40.], 6., 10.)]);
     moved(&round, 60., -15., 1200. * 45. - PI * 36. * 5.);
-    direct_only(&round, 60., -30., 1200. * 30.);
+    moved(&round, 60., -30., 1200. * 30.);
     let square = block([9., 9., 40.], [21., 21., 50.]);
-    direct_only(&less(&stock(), &[mouth, square]), 60., -30., 1200. * 30.);
+    moved(&less(&stock(), &[mouth, square]), 60., -30., 1200. * 30.);
     // A drill's tip has no floor.
     let tip = |z: f64| {
         let at = Frame::new(Point3::new(20., 20., z), Vec3::Z, Vec3::X).unwrap();
@@ -508,21 +512,6 @@ pub(crate) fn refused(b: &Brep, z: f64, by: f64) {
     }
 }
 
-/// The direct move builds the top face at `z` moved up by `by`, and Offset Face says why it does not.
-pub(crate) fn direct_only(b: &Brep, z: f64, by: f64, volume: f64) {
-    let (f, by) = (top(b, z), mm(by));
-    for proofs in [Proofs::Prove, Proofs::Sample] {
-        let offset = run(proofs, |cx| {
-            offset_faces(b, &[(f, by)], Join::Extend, cx).err()
-        });
-        names(offset.as_ref(), f);
-        run(proofs, |cx| {
-            let made = direct::move_faces(b, &[f], Motion::Offset(by), cx).unwrap();
-            holds(&made.body, volume, &format!("direct {by:?}"), cx);
-        });
-    }
-}
-
 fn frame(at: [f64; 3], z: Vec3, x: Vec3) -> Frame {
     Frame::new(Point3::new(at[0], at[1], at[2]), z, x).unwrap()
 }
@@ -559,36 +548,39 @@ fn raised(b: &Brep, by: f64, volume: Option<f64>) {
     }
 }
 
-/// A plate raised past a round boss by the direct move left a pit over the boss and said nothing
-/// (row PF8500). Until the boss's top goes along, it is refused by name. Short of the top the plate rises.
+/// A plate raised past round bosses takes their tops along (row PF8500): no pit is left over one. A bore
+/// down a boss stays open, and a slot or a bore across it stays a void.
 #[test]
-fn a_plate_raised_past_a_round_boss_is_refused_not_pitted() {
+fn a_plate_raised_past_a_round_boss_leaves_no_pit() {
     let col = 25. * PI;
     let boss = rod([20., 20., 20.], 5., 20.);
     let one = with(&plate(), core::slice::from_ref(&boss));
     raised(&one, 15., Some(56000. + 5. * col));
     raised(&one, 20., Some(64000.));
-    raised(&one, 25., None);
+    moved(&one, 20., 25., 72000.);
 
     // The one boss lower than the other, whole and bored from their tops down to 30.
     let pair = [rod([10., 20., 20.], 4., 20.), rod([30., 20., 20.], 4., 30.)];
     let bores = [rod([10., 20., 30.], 1., 40.), rod([30., 20., 30.], 1., 40.)];
     let two = with(&plate(), &pair);
     raised(&two, 15., Some(56000. + 320. * PI));
-    for b in [&two, &less(&two, &bores)] {
-        raised(b, 25., None);
-        raised(b, 35., None);
-    }
+    moved(&two, 20., 25., 72000. + 80. * PI);
+    moved(&two, 20., 35., 88000.);
+    let holed = less(&two, &bores);
+    moved(&holed, 20., 25., 72000. + 45. * PI);
+    moved(&holed, 20., 35., 88000. - 50. * PI);
     let bored = less(&one, &[rod([20., 20., 30.], 1., 40.)]);
     raised(&bored, 15., Some(56000. + 5. * col - 10. * PI));
-    raised(&bored, 25., None);
+    moved(&bored, 20., 25., 72000. - 15. * PI);
 
     // Bored across at 30.
     let across = frame([20., -5., 30.], Vec3::Y, Vec3::X);
     let bar = run(Proofs::Prove, |cx| {
         scx_make::cylinder(&across, mm(1.5), mm(60.), cx)
     });
-    raised(&less(&one, &[bar.unwrap().body]), 25., None);
+    // The bore's volume in the boss: the integral of its strip's chords over the bore's height.
+    let across = less(&one, &[bar.unwrap().body]);
+    moved(&across, 20., 25., 72000. - 69.881_410_959);
 
     // A slot through it at 25 to 30: the plate stops in the slot, stops over it, and passes the top.
     let slot = block([10., 18., 25.], [30., 22., 30.]);
@@ -596,13 +588,13 @@ fn a_plate_raised_past_a_round_boss_is_refused_not_pitted() {
     let slotted = less(&one, &[slot]);
     raised(&slotted, 7., Some(1600. * 27. + 13. * col - 10. * half));
     raised(&slotted, 15., Some(1600. * 35. + 5. * col - 10. * half));
-    raised(&slotted, 25., None);
+    moved(&slotted, 20., 25., 72000. - 10. * half);
 
     // A thin top on a thick foot, past the foot alone and past both.
     let steps = [rod([20., 20., 20.], 5., 10.), rod([20., 20., 30.], 2., 10.)];
     let stepped = with(&plate(), &steps);
-    raised(&stepped, 15., None);
-    raised(&stepped, 25., None);
+    moved(&stepped, 20., 15., 56000. + 20. * PI);
+    moved(&stepped, 20., 25., 72000.);
 }
 
 /// A boss cut to a slope beside a flat one: the plate passes the flat top alone, then both.
@@ -621,8 +613,8 @@ fn a_plate_raised_past_a_flat_boss_beside_a_sloping_one_is_refused() {
 }
 
 /// A plate that stops below the top of a round boss with a window in its wall passes nothing, whatever
-/// the top is: the window stays open, with the plate in it or over it. Past the walls' lowest top it is
-/// refused. A plate on past a shelf keeps its own footprint, 40 x 40 less the shelf's 8 x 40.
+/// the top is: the window stays open, with the plate in it or over it, and past a flat top too. Past the
+/// lowest point of a top that leans or has a chamfer it is refused. A plate on past a shelf keeps its own footprint, 40 x 40 less the shelf's 8 x 40.
 #[test]
 fn a_plate_stops_in_or_over_a_window_in_a_round_boss() {
     let col = 25. * PI;
@@ -674,7 +666,7 @@ fn a_plate_stops_in_or_over_a_window_in_a_round_boss() {
     );
     raised(&bored, 8., Some(on(28.) + 12. * col - open));
     raised(&bored, 15., Some(on(35.) + 5. * col - open));
-    raised(&bored, 25., None);
+    raised(&bored, 25., Some(on(45.) - open));
 
     let bosses = [
         rod([20., 20., 20.], 4., 10.),
@@ -699,34 +691,47 @@ fn a_plate_stops_in_or_over_a_window_in_a_round_boss() {
     let open = 3. * strip(5.);
     raised(&stepped, 5., Some(1600. * 25. + 5. * col + 40. * PI - open));
     raised(&stepped, 8., Some(1600. * 28. + 2. * col + 40. * PI - open));
-    raised(&stepped, 15., None);
+    raised(&stepped, 15., Some(1600. * 35. + 20. * PI - open));
 }
 
 /// A post with a tab half as high, one foot under both. The post's round wall is wider above the tab than
 /// at the foot, so its top rim closes over the disc alone: past the tab it is not the whole boss that is
-/// still over the plate, and the pit over the tab is refused (row PF8500).
+/// still over the plate. The tab's top goes along, and leaves no pit (row PF8500).
 #[test]
-fn a_plate_raised_past_a_low_tab_on_a_post_is_refused() {
+fn a_plate_raised_past_a_low_tab_on_a_post_leaves_no_pit() {
     let col = 25. * PI;
     // The tab outside the post.
     let beyond = 36. - 2. * 21_f64.sqrt() - 25. * scx_num::fmath::asin(0.4);
     let tab = |top: f64| block([20., 18., 20.], [29., 22., top]);
-    for seam in [Vec3::X, -Vec3::X] {
+    let rod_at = |seam: Vec3| {
         let at = frame([20., 20., 20.], Vec3::Z, seam);
-        let post = run(Proofs::Prove, |cx| {
+        run(Proofs::Prove, |cx| {
             scx_make::cylinder(&at, mm(5.), mm(20.), cx)
-        });
-        let post = post.unwrap().body;
+        })
+        .unwrap()
+        .body
+    };
+    for seam in [Vec3::X, -Vec3::X] {
+        let post = rod_at(seam);
         let low = with(&plate(), &[post.clone(), tab(30.)]);
         raised(&low, 5., Some(1600. * 25. + 15. * col + 5. * beyond));
-        raised(&low, 15., None);
-        raised(&low, 25., None);
+        moved(&low, 20., 15., 1600. * 35. + 5. * col);
+        moved(&low, 20., 25., 72000.);
         // As high as the post, with a window through both.
         let slot = block([10., 19., 25.], [30., 21., 30.]);
         let whole = less(&with(&plate(), &[post, tab(40.)]), &[slot]);
         let open = 5. * (18. + 24_f64.sqrt() + 25. * scx_num::fmath::asin(0.2));
         raised(&whole, 7., Some(1600. * 27. + 13. * (col + beyond) - open));
         raised(&whole, 15., Some(1600. * 35. + 5. * (col + beyond) - open));
+        // The window as wide as the tab cuts its walls in two; the post's own round wall ties the pieces.
+        let wide = less(
+            &with(&plate(), &[rod_at(seam), tab(40.)]),
+            &[block([10., 18., 25.], [30., 22., 30.])],
+        );
+        let open = 5. * (72. - beyond);
+        raised(&wide, 7., Some(1600. * 27. + 13. * (col + beyond) - open));
+        raised(&wide, 15., Some(1600. * 35. + 5. * (col + beyond) - open));
+        raised(&wide, 25., Some(72000. - open));
     }
 }
 

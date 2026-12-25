@@ -182,7 +182,7 @@ pub(super) fn advance(
     budget: &mut Budget,
 ) -> Result<Done<Moved>, OffsetError> {
     let outline = b.face(id).map_or_default(|f| pieces(f.uses()));
-    advance_over(b, (id, own), &outline, distance, cx, budget)
+    advance_over(b, (id, own), (&outline, &[]), distance, cx, budget)
 }
 
 /// The curves along `uses`.
@@ -196,7 +196,7 @@ pub(super) fn pieces<'b>(uses: impl Iterator<Item = Use<'b>>) -> Vec<Piece> {
 
 /// The one region `outline` bounds in `frame`'s plane. `id` is the face
 /// a refusal names.
-fn profile(
+pub(super) fn profile(
     b: &Brep,
     id: FaceId,
     outline: &[Piece],
@@ -259,7 +259,7 @@ pub(super) fn prism(
 }
 
 /// The lump whose stock lies behind `face`.
-fn lump(face: Face<'_>) -> Option<RegionId> {
+pub(super) fn lump(face: Face<'_>) -> Option<RegionId> {
     [FaceSide::Front, FaceSide::Back]
         .map(|side| face.shell(side).region())
         .into_iter()
@@ -390,8 +390,9 @@ fn stops_on(
 
 /// The sides of `tool` in the holes of the end `id`, but where what the hole shows is the stock the
 /// post stands on ([`crate::planar::stock_behind`]); and apart from them those round something that
-/// rises from the end, which keeps the stock under it (PF8813).
-fn open_gaps(b: &Brep, id: FaceId, tool: &Prism) -> [Vec<FaceId>; 2] {
+/// rises from the end, which keeps the stock under it (PF8813), or in a gap with a corner in `spared`,
+/// where something stands that touches its wall (PF8810).
+fn open_gaps(b: &Brep, id: FaceId, tool: &Prism, spared: &[Point3]) -> [Vec<FaceId>; 2] {
     if tool.gaps.is_empty() {
         return [Vec::new(), Vec::new()];
     }
@@ -421,7 +422,7 @@ fn open_gaps(b: &Brep, id: FaceId, tool: &Prism) -> [Vec<FaceId>; 2] {
     let mut gaps = [Vec::new(), Vec::new()];
     let [open, under] = &mut gaps;
     for hole in tool.gaps.iter().filter(|hole| !on(hole, &kept)) {
-        if on(hole, &risen) {
+        if on(hole, &risen) || on(hole, spared) {
             under.extend(hole);
         } else {
             open.extend(hole);
@@ -437,7 +438,7 @@ pub(super) fn passes_end(id: FaceId) -> OffsetError {
 }
 
 /// How far along `out` from `p` the edge at `u` lies at least and at most; `None` for a curve not read.
-fn heights(u: Use<'_>, p: Point3, out: Vec3) -> Option<[f64; 2]> {
+pub(super) fn heights(u: Use<'_>, p: Point3, out: Vec3) -> Option<[f64; 2]> {
     let at = |q: Point3| (q - p).dot(out);
     let (a, b) = (at(u.start().point()), at(u.end().point()));
     let mut span = [a.min(b), a.max(b)];
@@ -514,39 +515,62 @@ fn walled<'b>(
     .collect()
 }
 
-/// Whether every edge of `these`, seen along `out`, lies on edges of `those` on the same wall, each
-/// edge given with its wall. One may be split where the other is not.
+/// What the runs `by` leave of the run `of`.
+fn uncovered(of: [f64; 2], by: &[[f64; 2]]) -> Vec<[f64; 2]> {
+    by.iter().fold(vec![of], |left, c| {
+        left.into_iter()
+            .flat_map(|[a, b]| [[a, b.min(c[0])], [a.max(c[1]), b]])
+            .filter(|r| r[0] < r[1])
+            .collect()
+    })
+}
+
+/// Whether the edges `these`, seen along `out`, lie on edges of `those` on the same wall, each edge given
+/// with its wall, but for stretches within the zone. One may be split where the other is not: a stretch goes
+/// on over the ends of the edges, so many short edges in a row are as long as they are together.
 fn lies_on(these: &[Walled<'_>], those: &[Walled<'_>], out: Vec3, b: &Brep) -> bool {
     let (zone, Some(bounds)) = (b.resolution().zone().mm(), b.bounding_box()) else {
         return false;
     };
-    these.iter().all(|&(u, wall)| {
-        let same = |w: &Surface| scx_surface::same_surface(w, wall, &bounds, b.resolution());
-        let runs: Option<Vec<_>> = those
-            .iter()
-            .filter(|(_, w)| same(w))
-            .map(|&(v, _)| run(v, wall, out))
-            .collect();
-        let (Some([mut from, to]), Some(runs)) = (run(u, wall, out), runs) else {
+    these.iter().all(|&(_, wall)| {
+        let on = |uses: &[Walled<'_>]| -> Option<Vec<[f64; 2]>> {
+            uses.iter()
+                .filter(|(_, w)| scx_surface::same_surface(w, wall, &bounds, b.resolution()))
+                .map(|&(u, _)| run(u, wall, out))
+                .collect()
+        };
+        let (Some(own), Some(runs)) = (on(these), on(those)) else {
             return false;
         };
-        let turns = match wall {
-            Surface::Cylinder(s) => [-2., -1., 0., 1., 2.].map(|n| n * TAU * s.radius().mm()),
-            _ => [0.; 5],
+        let turns: &[f64] = match wall {
+            Surface::Cylinder(_) => &[-2., -1., 0., 1., 2.],
+            _ => &[0.],
         };
-        while from < to - zone {
-            let next = runs
-                .iter()
-                .flat_map(|r| turns.map(|t| [r[0] + t, r[1] + t]))
-                .filter(|r| r[0] <= from + zone)
-                .map(|r| r[1])
-                .fold(f64::NEG_INFINITY, f64::max);
-            if next <= from + zone {
-                return false;
-            }
-            from = next;
-        }
-        true
+        let round = match wall {
+            Surface::Cylinder(s) => TAU * s.radius().mm(),
+            _ => 0.,
+        };
+        let runs: Vec<[f64; 2]> = runs
+            .iter()
+            .flat_map(|r| turns.iter().map(|t| [r[0] + t * round, r[1] + t * round]))
+            .collect();
+        // Each stretch once more a turn on, for one that goes on over the seam.
+        let mut left: Vec<[f64; 2]> = own
+            .iter()
+            .flat_map(|&r| uncovered(r, &runs))
+            .flat_map(|r| [r, [r[0] + round, r[1] + round]])
+            .collect();
+        left.sort_by(|a, b| a[0].total_cmp(&b[0]));
+        let mut stretch: Option<[f64; 2]> = None;
+        left.into_iter().all(|r| {
+            // What covers less than the zone between two parts nothing.
+            let now = match stretch {
+                Some(s) if r[0] <= s[1] + zone => [s[0], s[1].max(r[1])],
+                _ => r,
+            };
+            stretch = Some(now);
+            now[1] - now[0] <= zone
+        })
     })
 }
 
@@ -578,7 +602,11 @@ fn rings(uses: Vec<Use<'_>>) -> Vec<Vec<Use<'_>>> {
 /// chain and `gap` lie on each other all round ([`lies_on`]): a wall can be wider above a ledge than at
 /// its foot. So the walls reach up to it all round, whatever is on top. What is open in them below it is
 /// a window, and stays so where the end comes to it (D129).
-fn over_all(gap: Loop<'_>, b: &Brep, out: Vec3, rise: f64) -> bool {
+///
+/// A window as wide as a wall cuts it in two. The piece over it counts as that wall, where the chain runs on
+/// a wall that stands on `gap` too: that one ties the two over the window. A roof that hangs over the boss
+/// from elsewhere has no such edge.
+pub(super) fn over_all(gap: Loop<'_>, b: &Brep, out: Vec3, rise: f64) -> bool {
     let end = gap.face().id();
     let walls: BTreeSet<FaceId> = gap
         .uses()
@@ -589,11 +617,24 @@ fn over_all(gap: Loop<'_>, b: &Brep, out: Vec3, rise: f64) -> bool {
     let Some(p) = gap.uses().next().map(|u| u.start().point()) else {
         return false;
     };
-    let zone = b.resolution().zone().mm();
+    let (zone, Some(bounds)) = (b.resolution().zone().mm(), b.bounding_box()) else {
+        return false;
+    };
     let foot = walled(b, &walls, gap.uses());
+    let pieces: BTreeSet<FaceId> = b
+        .faces()
+        .filter(|f| {
+            walls.iter().filter_map(|&w| b.face(w)).any(|w| {
+                scx_surface::same_surface(f.surface(), w.surface(), &bounds, b.resolution())
+            })
+        })
+        .map(Face::id)
+        .filter(|&f| f != end)
+        .collect();
+    let on = |u: &Use<'_>, of: &BTreeSet<FaceId>| u.edge().fins().any(|f| of.contains(&f.face));
     let covers = |ring: &[Use<'_>]| {
         foot.as_ref()
-            .zip(walled(b, &walls, ring.iter().copied()))
+            .zip(walled(b, &pieces, ring.iter().copied()))
             .is_some_and(|(foot, ring)| {
                 lies_on(&ring, foot, out, b) && lies_on(foot, &ring, out, b)
             })
@@ -603,21 +644,24 @@ fn over_all(gap: Loop<'_>, b: &Brep, out: Vec3, rise: f64) -> bool {
         spans.is_some_and(|spans| {
             let low = spans.iter().map(|s| s[0]).fold(f64::INFINITY, f64::min);
             let high = spans.iter().map(|s| s[1]).fold(f64::NEG_INFINITY, f64::max);
-            low + zone >= rise && (leans || high - low <= zone) && covers(ring)
+            low + zone >= rise
+                && (leans || high - low <= zone)
+                && ring.iter().any(|u| on(u, &walls))
+                && covers(ring)
         })
     };
-    walls
+    let tops: BTreeSet<FaceId> = pieces
         .iter()
         .filter_map(|&w| b.face(w))
         .flat_map(neighbours)
-        .filter(|f| *f != end && !walls.contains(f))
+        .collect();
+    tops.into_iter()
+        .filter(|f| *f != end && !pieces.contains(f))
         .filter_map(|f| b.face(f))
         .any(|f| {
             let leans =
                 outward_plane(f).is_some_and(|(_, n)| n.dot(out).abs() > 64. * f64::EPSILON);
-            let on_walls = f
-                .uses()
-                .filter(|u| u.edge().fins().any(|f| walls.contains(&f.face)));
+            let on_walls = f.uses().filter(|u| on(u, &pieces));
             rings(on_walls.collect()).iter().any(|r| round(r, leans))
         })
 }
@@ -667,7 +711,7 @@ fn stands(made: &Done<Moved>, sides: &BTreeSet<FaceId>) -> bool {
 }
 
 /// [`advance`] over `outline`, in the support's plane, for the support's
-/// own.
+/// own. The gaps of it with a corner in `spared` have something standing in them that touches their walls.
 ///
 /// # Errors
 ///
@@ -676,7 +720,7 @@ fn stands(made: &Done<Moved>, sides: &BTreeSet<FaceId>) -> bool {
 pub(super) fn advance_over(
     b: &Brep,
     (id, own): (FaceId, &BTreeSet<FaceId>),
-    outline: &[Piece],
+    (outline, spared): (&[Piece], &[Point3]),
     distance: f64,
     cx: &mut Cx<'_>,
     budget: &mut Budget,
@@ -714,7 +758,7 @@ pub(super) fn advance_over(
             .collect();
         (made.kind(), BTreeSet::from([ahead]), pits)
     } else {
-        let [open, under] = open_gaps(b, id, &tool);
+        let [open, under] = open_gaps(b, id, &tool, spared);
         let marked: [&[FaceId]; 3] = [&[ahead], &open, &under];
         let (made, [caps, open, under]) = cut(b, (id, own), &tool, marked, cx, budget)?;
         // What rises from the end keeps the stock under it, but may not come loose over a void there.

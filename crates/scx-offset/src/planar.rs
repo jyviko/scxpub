@@ -72,7 +72,7 @@ use scx_num::vector2d::{Point2, Vec2};
 use scx_num::vector3d::Vec3;
 use scx_surface::{Plane, Surface};
 
-pub(crate) use ends::{past_ends, stock_behind};
+pub(crate) use ends::{At, across, at, outer, past_ends, stock_behind};
 
 use crate::error::{OffsetDefect, OffsetError, OffsetUnsupported};
 
