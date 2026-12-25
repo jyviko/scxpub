@@ -6,7 +6,7 @@
 //! small end is the round of the sides' corner, and would follow a side that moves; but the large
 //! end stays, and the small one stays with it. Both are ordinary faces of the move.
 
-use scx_brep::{Brep, EdgeShape, FaceId};
+use scx_brep::{Brep, EdgeShape, Face, FaceId};
 use scx_num::fmath;
 use scx_num::vector3d::Vec3;
 use scx_surface::{Cylinder, Plane, Surface};
@@ -50,21 +50,26 @@ pub(super) fn end_of_link(body: &Brep, f: FaceId) -> bool {
     if middle.length() <= PARALLEL {
         return false;
     }
-    // An arc of under half a turn keeps every point on the contacts' side of the axis. One of
-    // more, in however many edges, has the middle or an end of one of them on the other.
-    let behind = face.uses().any(|u| match u.edge().shape() {
-        EdgeShape::Curve { curve, interval } => [0.0, 0.5, 1.0].iter().any(|s| {
-            let p = curve.point(interval.min() + s * interval.length());
-            outward(c, p - c.frame().origin()).dot(middle) < 0.0
-        }),
-        EdgeShape::Collapsed => false,
-    });
-    behind
+    turns_past_half(face, c, middle)
         || [s1, s2]
             .map(|s| plane_of(body, s))
             .into_iter()
             .collect::<Option<Vec<_>>>()
             .is_some_and(|sides| larger_end(body, f, c, &sides, [r1, r2]))
+}
+
+/// Whether the cylinder face `face` of `c`, touched at the directions whose sum is `middle`, turns
+/// through more than half a circle. An arc of under half a turn keeps every point on the contacts'
+/// side of the axis; one of more, in however many edges, has the middle or an end of one of them
+/// on the other.
+fn turns_past_half(face: Face<'_>, c: &Cylinder, middle: Vec3) -> bool {
+    face.uses().any(|u| match u.edge().shape() {
+        EdgeShape::Curve { curve, interval } => [0.0, 0.5, 1.0].iter().any(|s| {
+            let p = curve.point(interval.min() + s * interval.length());
+            outward(c, p - c.frame().origin()).dot(middle) < 0.0
+        }),
+        EdgeShape::Collapsed => false,
+    })
 }
 
 /// The unit direction from `c`'s axis to the point `from` its origin; zero on the axis.
@@ -85,6 +90,8 @@ fn plane_of(body: &Brep, f: FaceId) -> Option<&Plane> {
 /// Whether another cylinder of `body`, larger than `c` and on an axis beside its own, facing out
 /// as it does, touches both of `sides` from the side `c` touches them from (`contacts`): the
 /// large end, also where a cut has parted it from the sides (the pin's `small_end_of_cut_link`).
+/// It turns past half a circle as well: the larger round on another piece of the edge that `c`
+/// rounds touches the same two planes, and does not.
 /// Two faces within the pin's tangency of tangent leave `R (1 - cos)` between them.
 fn larger_end(body: &Brep, f: FaceId, c: &Cylinder, sides: &[&Plane], contacts: [Vec3; 2]) -> bool {
     if c.sense().sign() < 0.0 {
@@ -101,6 +108,7 @@ fn larger_end(body: &Brep, f: FaceId, c: &Cylinder, sides: &[&Plane], contacts: 
         let apart = at - c.frame().origin();
         o.sense().sign() > 0.0
             && big > c.radius().mm() + tol
+            && turns_past_half(g, o, contacts[0] + contacts[1])
             && axis.cross(o.frame().z().as_vec()).length() <= slack
             && (apart - axis * axis.dot(apart)).length() > tol
             && sides.iter().zip(contacts).all(|(p, to)| {

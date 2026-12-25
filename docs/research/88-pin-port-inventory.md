@@ -161567,7 +161567,9 @@ What the pin changed between bce254529d and d917cbe37f in shell and offset, run 
 - **A link's round ends stay (#37343).** A link's sides run from a large round end to a small one. The large end turns through more than half
   a circle, so it rounds no corner; the small end lies in the sides' corner and was made again there when a side moved, while the large end
   stayed. Neither follows now (`blends::link::end_of_link`), also where a hole has parted the large end from a side (`larger_end`, the pin's
-  `small_end_of_cut_link`): drilled then moved and moved then drilled are one body.
+  `small_end_of_cut_link`): drilled then moved and moved then drilled are one body. The larger cylinder must
+  itself turn past half a circle: the pin asks only for a round its trim tells of, which is not known here, and without either the smaller of
+  two unlike rounds on one parted edge would stay behind.
 - **A round tip that cannot follow is cut (#37343).** A side of a lug moves in and its round tip follows. Where taking the tip off leaves a gap that does
   not close (sides leaning 1 degree), the move was refused; where the tip would pass the lug's own bore, the bore was gone without a word. The side cuts
   the tip in both cases now (`with_blends`, `cut_rounds`), as in the pin's `offset_faces_or_leave_rounds`.
