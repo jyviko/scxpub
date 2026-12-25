@@ -147,7 +147,17 @@ pub(crate) fn collapsing(
             });
             if let Some(round) = by_definition {
                 measured |= only_measured(body, round);
-                // a stored round is procedural, never a ruling (`rules`), so it names no rail
+                // A stored round is procedural, never a ruling (`rules`): its rails are its
+                // definition's supports (row PF7689).
+                let across = body
+                    .edge(e)
+                    .into_iter()
+                    .flat_map(|x| x.fins().map(|n| n.face));
+                for n in across.filter(|n| own.as_ref().is_some_and(|s| s.contains(n))) {
+                    if n != f && !rails.contains(&n) {
+                        rails.push(n);
+                    }
+                }
                 continue;
             }
             let ruling = body
@@ -625,21 +635,35 @@ mod tests {
 
     use scx_blend::{BlendAsk, Chamfer, Size, blend};
     use scx_boolean::{BooleanOp, boolean};
-    use scx_brep::op::{Cx, NoTrace, Scratch, Settings};
+    use scx_brep::op::{Cx, NoTrace, Proofs, Scratch, Settings};
     use scx_brep::{Brep, Document, EdgeId, EdgeShape, FaceId};
     use scx_local::blend::stored_supports;
     use scx_make::Span;
     use scx_num::budget::Stop;
+    use scx_num::cert::Owed;
+    use scx_num::fmath::powi;
     use scx_num::frame::Frame;
+    use scx_num::math::Affine;
     use scx_num::units::Length;
     use scx_num::vector2d::Point2;
     use scx_num::vector3d::{Point3, Vec3};
+    use scx_nurbs::Approach;
+    use scx_nurbs_surface::ParamAxis;
     use scx_planar::{Region, Segment};
+    use scx_surface::Surface;
     use scx_surface::blend::Section;
 
     fn with_cx<T>(f: impl FnOnce(&mut Cx<'_>) -> T) -> T {
         let doc = Document::default();
         let (settings, mut scratch, stop) = (Settings::new(), Scratch::new(), Stop::new());
+        f(&mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace))
+    }
+
+    /// [`with_cx`] under Sample.
+    fn with_sample<T>(f: impl FnOnce(&mut Cx<'_>) -> T) -> T {
+        let doc = Document::default();
+        let settings = Settings::new().with_proofs(Proofs::Sample);
+        let (mut scratch, stop) = (Scratch::new(), Stop::new());
         f(&mut Cx::new(&doc, &settings, &mut scratch, &stop, &NoTrace))
     }
 
@@ -784,5 +808,165 @@ mod tests {
             super::tangent_supports(&b, round),
             stored_supports(&b, round)
         );
+    }
+
+    /// The tower of the acid test 9, a square twisted by 45 degrees up its height, cut to a ball
+    /// and its edges on the ball rounded by 1, all under Sample.
+    fn rounded_tower() -> Brep {
+        let mm = Length::from_mm;
+        let square = |turn: f64, z: f64| {
+            let p = |k: i32| {
+                let a = (45.0 + turn + 90.0 * f64::from(k)).to_radians();
+                let h = 800f64.sqrt();
+                Point2::new(h * scx_num::fmath::cos(a), h * scx_num::fmath::sin(a))
+            };
+            scx_make::loft::Section::new(
+                at([0.0, 0.0, z]),
+                (0..4).map(|k| Segment::line(p(k), p(k + 1))).collect(),
+            )
+        };
+        let sections = [square(0.0, 0.0), square(45.0, 100.0)];
+        let how = scx_make::loft::Loft::new();
+        let b = with_sample(|cx| scx_make::loft::loft(&sections, &how, cx).unwrap().body);
+        let ball = with_sample(|cx| scx_make::sphere(&at([0.0, 0.0, 50.0]), mm(55.0), cx))
+            .unwrap()
+            .body;
+        let b = with_sample(|cx| boolean(&b, &ball, BooleanOp::Intersect, cx))
+            .unwrap()
+            .body;
+        let round = |s: &Surface| matches!(s, Surface::Sphere(_));
+        let wall = |s: &Surface| !matches!(s, Surface::Sphere(_) | Surface::Plane(_));
+        let edges = b
+            .edges()
+            .filter(|e| {
+                let on = |k: &dyn Fn(&Surface) -> bool| {
+                    e.fins().any(|n| k(b.face(n.face).unwrap().surface()))
+                };
+                on(&round) && on(&wall)
+            })
+            .map(scx_brep::Edge::id)
+            .collect();
+        let ask = BlendAsk {
+            edges,
+            size: Size::Radius(mm(1.0)),
+            section: Section::Circle,
+        };
+        with_sample(|cx| blend(&b, &[ask], cx)).unwrap().done.body
+    }
+
+    /// Rounds made under Sample go by their definition where they stand (1270O on row PF7689, PF8855):
+    /// of radius 1, scaled by 4, they are not used up by an offset of 1.5, and are by one of 5.
+    /// A drop that takes them owes their nets' debt, and one that takes none owes nothing.
+    #[test]
+    fn a_scaled_rounds_sampled_net_is_read_where_it_stands() {
+        let doc = Document::default();
+        let b = rounded_tower();
+        let mut d = b.clone().into_draft();
+        let by = Affine::uniform_scaling(Point3::ORIGIN, 4.0).unwrap();
+        d.transform(&by, &doc).unwrap();
+        let scaled = d.finish(&doc).map_err(|u| u.cause).unwrap().0;
+        let dropped = |b: &Brep, inward: f64| {
+            let asks: Vec<_> = b
+                .faces()
+                .map(|f| (f.id(), Length::from_mm(-inward)))
+                .collect();
+            with_sample(|cx| {
+                let mark = cx.scratch.owed_mark();
+                let set = super::collapsing(b, &asks, cx).unwrap();
+                let owed = cx.scratch.take_owed(mark);
+                (set, owed.iter().any(|o| o.owed == Owed::TraceAtSeam))
+            })
+        };
+        let rounds: BTreeSet<FaceId> = b
+            .faces()
+            .filter(|f| matches!(f.surface(), Surface::Procedural(_)))
+            .map(scx_brep::Face::id)
+            .collect();
+        assert!(rounds.len() >= 16, "{}", rounds.len());
+        assert_eq!(dropped(&b, 1.5), (rounds.clone(), true));
+        assert_eq!(dropped(&scaled, 1.5), (BTreeSet::new(), false));
+        assert_eq!(dropped(&scaled, 5.0), (rounds, true));
+    }
+
+    /// A round's radius is read where the face stands (1270O, 1278A on row PF7689): one of 1,
+    /// scaled by 4, is used up by an offset of 4 towards its centre and not by 1.5, nor by any
+    /// away from it; turned, by 1. The side is the face's own: run the other way along one
+    /// parameter, or mirrored, the two signs swap.
+    #[test]
+    fn a_placed_rounds_radius_is_read_where_it_stands() {
+        let (b, round, ..) = cubic_back_chamfered();
+        let made = b.face(round).unwrap().surface().clone();
+        let used = |s: &Surface, by: f64| {
+            [by, -by].map(|along| {
+                let (mut budget, stop) = (scx_num::budget::Budget::unlimited(), Stop::new());
+                super::whole(s, Length::from_mm(along), 1e-6, &mut budget, &stop).unwrap()
+            })
+        };
+        // The round of a top rim: out of the part is up, and its ball lies in the part, so the
+        // way that takes from its radius is down.
+        let mid = b.face(round).unwrap().uv_box().unwrap().mid();
+        let n = Vec3::from(made.normal(mid, [Approach::Above; 2]).unwrap());
+        assert!(n.z.abs() > 0.1, "{n:?}");
+        let side = [n.z < 0.0, n.z > 0.0];
+        let other = [side[1], side[0]];
+        let under = |a: &Affine| made.transformed(a).unwrap().0;
+        let four = under(&Affine::uniform_scaling(Point3::new(3.0, 1.0, 2.0), 4.0).unwrap());
+        let axis = Vec3::new(1.0, 2.0, 3.0);
+        let turned = under(&Affine::rotation(Point3::new(5.0, 0.0, 1.0), axis, 0.7).unwrap());
+        let mirrored = under(&Affine::uniform_scaling(Point3::ORIGIN, -4.0).unwrap());
+        for (what, s, radius) in [
+            ("made", &made, 1.0),
+            ("times 4", &four, 4.0),
+            ("turned", &turned, 1.0),
+            ("mirrored", &mirrored, 4.0),
+        ] {
+            // A mirror keeps the uv, so the normal by the parameters turns over against the ball.
+            let own = if what == "mirrored" { other } else { side };
+            let back = [own[1], own[0]];
+            let v = s.reversed(ParamAxis::V).0;
+            let u = s.reversed(ParamAxis::U).0;
+            let both = v.reversed(ParamAxis::U).0;
+            for (s, want) in [(s, own), (&v, back), (&u, back), (&both, own)] {
+                assert_eq!(used(s, radius * 0.99), [false; 2], "{what}");
+                assert_eq!(used(s, radius), want, "{what}");
+                assert_eq!(used(s, radius * 1.25), want, "{what}");
+            }
+        }
+    }
+
+    /// Under a map that stretches one direction by 2^-32 more than another the section is no
+    /// circle any more, and the round is not read as used up at any distance (1278A, PF7689).
+    #[test]
+    fn a_round_under_a_stretch_is_not_used_up() {
+        let (b, round, ..) = cubic_back_chamfered();
+        let made = b.face(round).unwrap().surface().clone();
+        let more = 0.5 + powi(2.0, -32);
+        for [x, y, z] in [[0.5, more, more], [more, 0.5, more], [1.0, 1.0, 2.0]] {
+            let a = Affine::from_axes(Vec3::X * x, Vec3::Y * y, Vec3::Z * z, Point3::ORIGIN);
+            let s = made.transformed(&a).unwrap().0;
+            for along in [0.5, 5.0, -0.5, -5.0] {
+                let (mut budget, stop) = (scx_num::budget::Budget::unlimited(), Stop::new());
+                let along = Length::from_mm(along);
+                assert!(!super::whole(&s, along, 1e-6, &mut budget, &stop).unwrap());
+            }
+        }
+    }
+
+    /// A map along the axes scales by the number written in it, not by the mean of its three
+    /// stretches, which for 1.4 is the double below (1280S, PF7689): scaled by 1.4, a round of 1
+    /// offset by that double keeps some of its radius, and by 1.4 none.
+    #[test]
+    fn a_round_scaled_along_the_axes_is_used_up_at_the_number_written() {
+        let mean = (1.4 + 1.4 + 1.4) / 3.0;
+        assert!(mean < 1.4);
+        let (b, round, ..) = cubic_back_chamfered();
+        let by = Affine::uniform_scaling(Point3::ORIGIN, 1.4).unwrap();
+        let placed = b.face(round).unwrap().surface().transformed(&by).unwrap().0;
+        let used = |along: f64| {
+            let (mut budget, stop) = (scx_num::budget::Budget::unlimited(), Stop::new());
+            super::whole(&placed, Length::from_mm(along), 1e-6, &mut budget, &stop).unwrap()
+        };
+        assert!(![mean, -mean].map(used).contains(&true));
+        assert!([1.4, -1.4].map(used).contains(&true));
     }
 }

@@ -3,6 +3,7 @@
 //! here. `cargo xtask test-list` rewrites this list; `cargo xtask lint` fails on a file missing.
 
 mod acid_shells;
+mod acid_tower_shells;
 mod arc_between;
 mod at_zone_edges;
 mod ball_pin;

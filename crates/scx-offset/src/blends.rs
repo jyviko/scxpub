@@ -3305,6 +3305,7 @@ mod pf8869 {
     }
 }
 
+#[cfg(test)]
 mod pf8767 {
     #![allow(clippy::unwrap_used, clippy::panic)]
 

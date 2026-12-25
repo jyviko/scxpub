@@ -164036,3 +164036,40 @@ sampled: none new; on nets the meets of walls and floor owe what they owed (`Mar
   points and one enclosure of the partials more. One section of a bent sheet, before (Newton alone) and after: 2 spans 7.3 to 9.5 us
   along a line, 7.5 to 11.9 aslant; 8 spans 17.0 to 26.6 and 24.2 to 55.7. Timed on two runners, the second 1.18 times as slow on
   a sheet of one span, where nothing changed: 1.1 to 2 times. No pin function was ported.
+## PF7689 as built (12-24): a twisted tower's rounds and its bore, shelled
+- Case: a square tower (side 40, 100 high) twisted 45 degrees, cut to a ball of radius 55, shelled 1 with the top open (CAD acid test 9):
+  once with the edges on the ball rounded 1, once with a bore of radius 18.47. The walls are nets whose waists come within
+  20 cos(pi/8) = 18.4776 of the bore's axis.
+- **Rounds.** They are not kept past their radius, so they come off the cavity's source as open bands. Three refusals: a stored round's
+  rails were not known as its supports; a band's cap or side could not be a sphere; and a wall's section with the ball comes in two pieces
+  where the ball's own seam cuts it. The pieces are now joined there (`arc_over_seam`), only where the cut is on a seam of one of the two
+  faces and no third piece comes to it, whatever order the pieces come in; no seam is moved. Here the seam cuts the loop twice, and the
+  joined loop's arc is chosen as on a loop left whole. A ball bounds an open band only: a closed one could go round its pole.
+- **Bore.** The features are split off and the bore filled, which asked for proof that the fill stays clear of the walls; none was
+  given for a net. `net_off_tube` bounds the wall's distance from the axis over all of the face (`Face::uv_cover`) by the control hulls of its
+  halved pieces, against the radius, both accuracies and the tolerance, both sides rounded outward. A trim that reaches the cut of a net
+  that repeats (the nearer of its last knot and the first and a period) is read over the whole turn, with the gap at the cut counted. A face
+  that runs on past an open end is bounded by the net's own hulls and as much more as it may stand off them (`Face::net_cover_past`; 1280S). A wall not shown clear is refused as before.
+- **A net marked sampled.** Read by `stored_supports` since PF1992, in every mode and wherever the round has been moved to; the shell then owes
+  `TraceAtSeam` (PF8855). A decision site of this row's own (239), which took one only under Sample, unmoved and within the tolerance at its
+  samples, is taken out again: it refused a block rounded under Sample and shelled under Prove, which main builds.
+- **A placed round's radius.** With the rails known, the drop reaches rounds on a placed body, and must read what the offset leaves of their
+  radius where they stand: read as made, it took the rounds off a tower scaled by 4 (radius 4) at a wall of 1.5, and the cavity had sharp
+  edges where it has rounds of 2.5. PF8767's `Left` decides it, for the drop and for the remake alike; what the scale's rounding leaves open keeps the
+  face in (1278A, 1280S, 1284J). The scaled tower is refused. By hand its cavity with sharp edges is 8827856, the figure the wrong shell
+  had, and rounds of 2.5 leave some 371 of it out.
+- Volumes, scx | by integral | pin: rounds 16280.214754 | 16280.2160 | 16280.201; rounds at 1.5 24033.875952 | 24033.8765 | not run;
+  bore and ball 20912.224579 | 20912.2250 | 20912.219; bore alone 20905.984046 | 20905.9866 | not run.
+- The two bore-only volumes stand 2.6e-3 under the integral. The integral is not the cause (8000 heights and the limit differ by 4e-5)
+  and nor is the mass (stated error 2e-6 with the ball). Over the walls it is some 2e-7 of depth, under the tolerance their offsets
+  are fitted to, and Prove's and Sample's bodies with bore and ball differ by 3.8e-3 between them. So the fit is the likely
+  cause; it is not proved. The tests' 5e-3 is an allowance against a change of these volumes, not a bound on them: the integral's own
+  error, some 1e-5, does not explain it.
+- Bores by their distance from the waists, no ball: 0.01 inside builds, 20919.191847 (by integral 20919.1944); 5e-7 inside, touching and
+  0.001 across are refused (`TopologyChanges`, `NonManifold`, `ClosedTraced`).
+- **Under Sample** the rounded tower is 1.2e-2 under the integral. The lab's `ball_rounds`, `bot_shell` and `bore_ball` match the pin.
+- **Not done.** Bore, ball and rounds together (the lab's `bore_ball_rounds`) are refused under both modes: `MeetsOtherFaces` on the bore.
+  The bore is filled first, and its fill is shown clear of balls, cylinders, cones and nets, not of a blend face; that this is the only cause is
+  read from the code, not tried. The lab's case left one short ball edge unrounded, parted from its neighbour by the ball's seam; it is
+  picked now.
+- Tests: `scx-offset/tests/acid_tower_shells.rs`, `scx-local/src/delete/tests.rs`. Sampled: none new. Retries: none.

@@ -57,11 +57,8 @@ pin acid_7_holed_cone rounds_pocket_nurbs
 pin acid_8_drum ring_nurbs
 pin acid_8_drum three_nurbs
 pin acid_8_drum two_nurbs
-pin acid_9_twisted_loft ball_rounds
-pin acid_9_twisted_loft bore_ball
 pin acid_9_twisted_loft bore_ball_nurbs
 pin acid_9_twisted_loft bore_ball_rounds
-pin acid_9_twisted_loft bot_shell
 pin concave_square_loft saved_seams
 pin concave_square_loft saved_seams_nurbs
 pin cone_flat_rim unblended_inside_nurbs

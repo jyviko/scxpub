@@ -24,6 +24,7 @@ use scx_mass::{RelAccuracy, volume};
 use scx_num::budget::{Budget, Stop};
 use scx_num::cert::{Owed, Proofs};
 use scx_num::frame::Frame;
+use scx_num::math::Affine;
 use scx_num::units::Length;
 use scx_num::vector2d::Point2;
 use scx_num::vector3d::{Point3, Vec3};
@@ -201,6 +202,32 @@ fn a_drop_that_rests_on_sampled_rounds_says_so() {
         let noted = made.body.noted();
         let rests = noted.iter().any(|n| n.owed() == Some(Owed::TraceAtSeam));
         assert_eq!(rests, says, "{rounds:?}: {noted:?}");
+    }
+}
+
+/// The block rounded by samples, then moved aside and turned: its rounds go by their definitions
+/// where they stand now (row PF7689), so it shells to the same volume, and owes the same.
+#[test]
+fn a_block_rounded_by_samples_and_moved_is_shelled_as_it_was() {
+    let doc = Document::default();
+    let b = holed_block_rounded(Proofs::Sample);
+    let axis = Vec3::new(1.0, 2.0, 3.0);
+    let aside = Affine::translation(Vec3::new(30.0, -7.0, 2.0));
+    let turned = Affine::rotation(Point3::new(5.0, 0.0, 1.0), axis, 0.7).unwrap();
+    for (what, map) in [("aside", aside), ("turned", turned)] {
+        let mut d = b.clone().into_draft();
+        d.transform(&map, &doc).unwrap();
+        let moved = d.finish(&doc).map_err(|u| u.cause).unwrap().0;
+        for proofs in [Proofs::Prove, Proofs::Sample] {
+            let made = with_proofs(proofs, |cx| shell(&moved, &[], mm(-2.0), Join::Extend, cx))
+                .unwrap_or_else(|e| panic!("{what}, {proofs:?}: {e:?}"));
+            let cavity = vol(&moved) - vol(&made.body);
+            let pin = 1_784.693_019_488_4;
+            assert!((cavity - pin).abs() <= 1e-6 * pin, "{what}: {cavity}");
+            let noted = made.body.noted();
+            let rests = noted.iter().any(|n| n.owed() == Some(Owed::TraceAtSeam));
+            assert!(rests, "{what}, {proofs:?}: {noted:?}");
+        }
     }
 }
 
