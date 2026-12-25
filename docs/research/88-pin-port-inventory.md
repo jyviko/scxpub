@@ -161599,3 +161599,21 @@ as written, or at the net's own knots, for one span's. One test each, run on the
   3. At 1/0.5 only, the box side's net and the other side's junction round, which share an edge: `Procedural { operand: 1 }`. The procedural face is the junction's round, there before the upright; its net's own accuracy is not within the gap the check allows. The pair was decided before the upright was rounded. Why the new trim changes that is not traced. The gap grows from the edge: 1.1e-2 between 0.01 and 0.1 off it, 0.10 beyond.
 - Debt: a body refused before and built now owes `TangentContact` where the ball's touch at that smooth end stands on a net and is not proved, in both modes. A blend built before does not owe it from here. Retries: none. Solidcore bugs: none.
 - perf: eight more sections for each piece rolled on to such an End, and one for each step on where its rail stands short; not measured.
+
+## PF8642 as built (2026-12-25): two links that roll onto each other's faces meet at their join
+
+**The case.** A drafted tray's bottom rim chamfered 3, then the chamfer's upper edge rounded. The rim's links turn by a slight kink where a straight side meets a corner. Refused `blend_via_setback` before PF1992 held the chamfer, `RollOn` on top of it.
+
+**Cause.** Before such a join the straight link's ball is over the corner's chamfer (its chamfer rail left the straight chamfer) and the corner link's ball over the straight wall. Each piece keeps the face the other rolled onto, so both are on the same two faces. `roll_on::chained` looked for a link lying on the piece's faces, or one ending where the kept rail's seam does, and found none.
+
+**Built.** `roll_on::meets_across`: the next link's rail on the rolled-onto face runs to the join and its other rail leaves its face before it. The two pieces then meet at the join as PF4478's do, checked by `plan::unmet_pieces` (their feet within the tolerance, else refused `RollOn` as before). The pin has one geometry for each tangent chain and splits it where a rail crosses an edge, so its two pieces are one face; here they are two.
+
+| r | truth (integral) | sampled | proved |
+|---|---|---|---|
+| 0.25 | 69225.4134 | 69225.41321 | 69225.41322 |
+| 1 | 69219.9857 | 69219.98548 | 69219.98551 |
+| 2 | 69202.6357 | refused, `KnotLine` | 69202.63555 |
+
+- Tests: scx-blend `tray_rim_after_chamfer`; lab `drafted_tray`. The pin's 69230.84890 at 1 stands on its one-station chamfer.
+- Open (row PF8685): r 2 sampled is refused where the march's rail runs along a knot line of the chamfer's net; with proofs it builds. Main refuses every size in both modes.
+- 42 faces: 18, the eight links' rounds and 16 short pieces, two at each join. About 0.008 long on the straight links and 0.036 on the corners at r 1, 0.017 and 0.08 at r 2 (read from the pieces' spine parameters). Why the two at a join are not merged into one face (`geom/groups.rs`) is not traced; none of them ends in a corner, so it is not row PF8683's cause.

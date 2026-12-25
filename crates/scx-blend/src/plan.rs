@@ -846,7 +846,12 @@ fn roll_on(
                 stop,
             )?
         {
-            return Ok(chained_seams(pieces, next, k, piece, scale, false, rolled));
+            // row PF8642: the link rolls onto the run's kept face itself, crosswise
+            let meets = match (pieces.last(), t.runs().get(next)) {
+                (Some((at, _, p)), Some(n)) => crate::trace::roll_on_meets_across(body, n, p, *at),
+                _ => false,
+            };
+            return Ok(chained_seams(pieces, next, k, piece, scale, meets, rolled));
         }
         // anywhere else (and an across roll-on that is not built: its one piece is refused
         // by name as before, `GeomError::RollOn`) the piece runs on the next link's supports

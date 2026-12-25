@@ -579,6 +579,7 @@ mod touching_rails;
 mod trace;
 mod trace_past;
 mod traced_wall;
+mod tray_rim_after_chamfer;
 mod trim_under_wall;
 mod tube_across_crease;
 mod turn_nets;

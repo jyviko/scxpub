@@ -1504,7 +1504,16 @@ pub(crate) fn chained(
                             break;
                         }
                     }
-                    found
+                    // row PF8642: or that link's other rail rolls onto this run's kept face
+                    // before the join, as this one's onto the link's: the two pieces, on the
+                    // same two faces, meet there
+                    found.or_else(|| {
+                        runs.iter().enumerate().position(|(i, r)| {
+                            i != k
+                                && !first.pieces().meets(r.pieces())
+                                && meets_across(body, r, &m.run, at)
+                        })
+                    })
                 }
                 // row PF2075: round a closed chain of one edge the piece's link at the join
                 // is the run itself, past the edge's seam vertex; row PF2381: on the faces
@@ -1667,6 +1676,18 @@ fn leaves_before_join(body: &Brep, run: &Run, kept: FaceId, vertex: VertexId) ->
     let ends = run.ends();
     let at = |rail: usize| ends.get(rail).and_then(|r| r.get(e)).copied();
     at(j) == Some(TraceEnd::Join { vertex }) && matches!(at(1 - j), Some(TraceEnd::Boundary { .. }))
+}
+
+/// Row `PF8642`: whether the link `next` at the join of `at` rolls over toward it crosswise to
+/// the whole roll-on `piece`: its rail on `at.onto` runs on to the join, and its other rail
+/// leaves its face before the join, that face not the one the piece kept. The chain turns
+/// there by a slight kink, and each link's ball has rolled onto the other's face before the
+/// join (the drafted tray's chamfer: the straight rim's round is over the corner's chamfer
+/// there, the corner's over the straight wall), so the two pieces are on the same two faces and
+/// meet on the join's section, as [`meets_at`]'s two do (checked by `plan::unmet_pieces`).
+pub(crate) fn meets_across(body: &Brep, next: &Run, piece: &Run, at: Crossing) -> bool {
+    let kept = *pick(&piece.faces(), 1 - at.rail);
+    !next.faces().contains(&kept) && leaves_before_join(body, next, at.onto, at.vertex)
 }
 
 /// Row `PF4478`: whether the roll-on pieces `a` and `b` of two links meet at the join
