@@ -718,11 +718,18 @@ const TURNED: [(f64, f64, f64); 14] = [
 /// or left open, but for one pair on the slits of `open` (a debt, row `PF8080`):
 /// open where the check proves, and clean where it samples.
 fn a_turned_slit(cut: Proofs, proofs: Proofs, open: &[(f64, f64)]) {
+    turned_slits(cut, proofs, open, false);
+}
+
+/// [`a_turned_slit`], every face of the slit torus on its NURBS image where `nets`.
+fn turned_slits(cut: Proofs, proofs: Proofs, open: &[(f64, f64)], nets: bool) {
     let mut failed = Vec::new();
     for (tilt, s, want) in TURNED {
-        let what = format!("tilt {tilt} s {s} {proofs:?}, cut under {cut:?}");
+        let what = format!("tilt {tilt} s {s} {proofs:?}, cut under {cut:?}, nets {nets}");
         let body = grooved_turned(true, 6.15, 5.0, tilt, cut);
-        let out = match chamfer_under(&body, &rims(&body), s, proofs) {
+        let edges = rims(&body);
+        let body = if nets { on_nets(&body) } else { body };
+        let out = match chamfer_under(&body, &edges, s, proofs) {
             Ok((out, _)) => out,
             Err(e) => {
                 failed.push(format!("{what}: {e:?}"));
@@ -789,6 +796,19 @@ fn a_turned_slit_cut_under_prove_is_chamfered_under_sample() {
 #[test]
 fn a_turned_slit_cut_under_sample_is_chamfered_under_prove() {
     a_turned_slit(Proofs::Sample, Proofs::Prove, &[(15.0, 1.41)]);
+}
+
+/// Row `PF7393`: the same solid with every face on its NURBS image, whose net starts at the torus's
+/// outer circle, so each rail crosses the net's own start there. The volumes are the torus's.
+#[test]
+fn a_turned_slit_s_nurbs_twin_is_chamfered_as_the_torus_sampled() {
+    turned_slits(Proofs::Sample, Proofs::Sample, &[], true);
+}
+
+/// [`a_turned_slit_s_nurbs_twin_is_chamfered_as_the_torus_sampled`] under Prove.
+#[test]
+fn a_turned_slit_s_nurbs_twin_is_chamfered_as_the_torus_proved() {
+    turned_slits(Proofs::Prove, Proofs::Prove, &[], true);
 }
 
 /// Row `PF5548`: past the closing size one bevel closes on itself, and the other ends on that
