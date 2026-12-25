@@ -1977,7 +1977,7 @@ fn unpicked_past(
     let mut i = 0;
     while let Some(&e) = whole.get(i) {
         i += 1;
-        for v in body.edge(e).into_iter().flat_map(|x| x.ends()) {
+        for v in body.edge(e).into_iter().flat_map(scx_brep::Edge::ends) {
             if let Ok(Some(next)) = seam_continuation(body, e, v)
                 && !whole.contains(&next)
             {

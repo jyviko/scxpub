@@ -161557,3 +161557,27 @@ as written, or at the net's own knots, for one span's. One test each, run on the
 - **Open (PF8500).** The round hole's end itself, and a plate raised past a round boss in
   `direct::move_faces`: 71607.3009 for 72000, silent. Offset Face refuses that one. A leaning round hole passed by
   Offset Face is refused (PF8428's reading).
+
+||||||| parent of 2b0e5e6c98 (PF8589, PF8588 as built, in docs/88; two clippy lines)
+
+
+## PF8589 as built: a blend over an opening leaves the edge's unpicked piece sharp (12-25, `area-lab-quiet-wrong-1`)
+
+A block 60 x 30 x 20 with a bore of radius 0.602, leaning 20 degrees, through the middle of its top front edge: the edge is two pieces. A blend
+wide enough to swallow the bore's mouth (from 0.602 / sin 20 = 1.760 on), asked of one piece, was built on both, with no warning.
+
+- **Cause.** `past_opening::round_over_opening` (row PF6211) fills the opening, blends the picked edge there and cuts the opening again. On the
+  filled part the two pieces are one edge. Which piece was hit depended on the pick's side and on the bore wall's seam.
+- **As built.** On the filled part, a piece at the opening's wall that is not picked and lies on an edge about to be blended stops the route
+  (`unpicked_past`; a piece only a seam parts from the pick counts as picked). The blend is then carried on by `carry_on`, which ends it square at the
+  pick's end (the pin's #34776, main's answer for the other side already), and where that builds nothing it is refused as
+  `RunsIntoUnpicked` (`blend_runs_into_unpicked`), naming both pieces and the wall.
+- **Measured.** 256 blends (rounds and chamfers of 1.8, 2, 2.5 and 4, both pieces, 8 seams, Prove and Sample): 246 take the section's
+  area times 29.398 to 2e-6 mm3; 10 are refused by name, all rounds under Sample. None is wrong.
+- **Beside a curved face** no square end is built: a half rod's round of 1.8, built on both pieces before, is refused by name.
+- **Not changed.** From about 0.64 to 1.76 the round runs on under the bore to its axis, 0.602 past the pick's end, and from 1.761 it ends square at
+  the pick's end: what is taken drops by 0.09 mm3 there. One rule for both ends is row PF7443.
+- PF8588 (a round of a 0.2 step ending on a post's face) was wrong on b5333a66c7 (4019.943495, 14 faces) and is right on this branch's base
+  (4020.039119, 13 faces): only its test is new.
+- Tests: `unpicked_past_opening` (4). sampled: none new. retries: the square end is the pin's own retry, its faces owe `PinRetry`.
+  slow-downs: on that route alone, a read of the filled part's edges for each unpicked edge at the wall. pin-shape: none.
