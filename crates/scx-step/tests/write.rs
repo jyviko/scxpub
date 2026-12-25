@@ -41,8 +41,12 @@ use scx_step::write::{
 use scx_step::{Import, ImportReport, ImportWarning, Note, ReadOptions, Uncertainty, import, read};
 use scx_testkit::bodies::{Kind, loose};
 
+#[path = "write/everything.rs"]
+mod everything;
 #[path = "write/pmi.rs"]
 mod pmi;
+#[path = "x/same_file.rs"]
+mod same_file;
 
 type V = [f64; 3];
 
