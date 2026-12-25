@@ -325,6 +325,11 @@ pub(super) fn nearest_on_curve(c: &NurbsCurve<3>, p: Point3) -> Option<(f64, f64
 /// the pass that is meant.
 pub(super) const CLEARLY: f64 = 1e-6;
 
+/// How much farther from `p` than the nearest place another may be and be as near.
+pub(super) fn tie(p: Point3) -> f64 {
+    NEAR * p.to_vec().length().max(1.0)
+}
+
 /// The unit direction of `point_at` at `t`, by the points a little either side, held to `[from,
 /// to]`; `None` where they are one point.
 pub(super) fn heading_at(
@@ -338,10 +343,14 @@ pub(super) fn heading_at(
 }
 
 /// The place `found` (parameter and gap) of `p` on a curve whose points are `point_at` over `on`,
-/// or the other place where the curve passes `p` within `within`, going more nearly along `along`:
+/// or the other place where the curve passes `p` as near, going more nearly along `along`:
 /// a curve that crosses itself is at one point twice, and only its direction there tells which
 /// pass is meant, either way round (the pin's `same_pass`, solidcore #38429). `found` where no
 /// other place goes clearly nearer that way.
+///
+/// As near is within [`NEAR`] of `p`'s size, the rounding of the points: the pin takes any place
+/// within the bar a partner is accepted at, 1e-5 of that size, and far out a worse place
+/// then takes an exact one's (0.14 off at 32768, review 1289J).
 ///
 /// The passes are the least gaps of `32 spans` even samples, each narrowed by golden section, as
 /// the pin's: two passes nearer each other than a sample are read as one.
@@ -352,7 +361,6 @@ pub(super) fn same_pass(
     spans: usize,
     p: Point3,
     along: Option<Vec3>,
-    within: f64,
     point_at: impl Fn(f64) -> Option<Point3>,
 ) -> (f64, f64) {
     let Some(along) = along else { return found };
@@ -382,7 +390,7 @@ pub(super) fn same_pass(
         }
         let t = 0.5 * (lo + hi);
         let (d, s) = (gap(t), share(t));
-        if d <= found.1.max(within) && s > best.1 + CLEARLY {
+        if d <= found.1 + tie(p) && s > best.1 + CLEARLY {
             best = ((t, d), s);
         }
     }

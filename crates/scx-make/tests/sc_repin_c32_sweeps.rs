@@ -262,6 +262,47 @@ fn a_connector_where_a_curve_crosses_itself_pairs_on_its_own_pass() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
+/// Two sections alike, 10 apart, each a zig-zag of three lines held as one curve and a line on from
+/// its end, square to it. The corner between the two pairs with the corner, also far from the
+/// origin, where the zig-zag's first line passes 0.14 from it going half way between the two
+/// (review 1289J: a place 0.32 off was read as the same there).
+#[test]
+fn a_corner_far_out_pairs_with_the_corner() {
+    let sides = |z: f64| {
+        let third = 1.0 / 3.0;
+        let knots = KnotVector::new(1, vec![0.0, 0.0, third, 2.0 * third, 1.0, 1.0]).unwrap();
+        let points = [[1.0, 0.8], [-1.0, -1.2], [-1.0, 0.0], [0.0, 0.0]];
+        let points = points.map(|[x, y]| [x, y, z]).to_vec();
+        let zig = Curve::Nurbs(NurbsCurve::new(knots, points, None).unwrap().into());
+        let up = Line::new(Point3::new(0.0, 0.0, z), Vec3::new(0.0, 3.0, 0.0)).unwrap();
+        let side = |c: Curve| PatchSide::new(c, Extent1d::new(0.0, 1.0).unwrap());
+        OpenSection::Space(SpaceSection::new(vec![side(zig), side(Curve::Line(up))]))
+    };
+    let doc = Document::default();
+    let mut wrong = Vec::new();
+    for h in [0.0, 32_768.0, -32_768.0] {
+        let both = [sides(h - 10.0), sides(h)];
+        for section in [0, 1] {
+            let at = SectionPoint {
+                segment: 0,
+                fraction: 1.0,
+            };
+            let mut plain = PlainCx::new();
+            let pair = loft_open_space_paired_points(&both, section, at, &mut plain.cx(&doc));
+            let other = pair.unwrap().map(|p| p[1 - section]);
+            // The corner is the zig-zag's end and the line's start.
+            let corner = other.is_some_and(|p| {
+                let end = if p.segment == 0 { 1.0 } else { 0.0 };
+                (p.fraction - end).abs() < 1e-9
+            });
+            if !corner {
+                wrong.push(format!("{h} from {section}: {other:?}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
 /// A section 1 wide and `h` high from radius 20, coiled `turns` turns at a pitch well under `h`.
 /// Over a turn or more the copies at one angle are one rectangle h + (n - 1) p high, n averaging
 /// the turns, so the union's volume is 41 pi (h + (turns - 1) p).

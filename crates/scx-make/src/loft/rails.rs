@@ -246,16 +246,16 @@ fn loft_rails_to_point_within(
     Ok(made)
 }
 
-/// Records [`Owed::KeptSpan`] on `body`, a rail loft's finished result, when it was built
-/// with a station kept on the sampled decision (`kept`, [`Railed::kept`]): the result's
-/// [`Brep::noted`] carries the `Basis::Sampled` note and its warnings the matching
-/// `WarningKind::Sampled`, on no edge ([`note_owed`], PF5491) (PF5455; owed in the scratch alone, a caller that never settles
-/// its scratch lost it).
-pub(super) fn owe_kept(kept: bool, body: &mut Brep, cx: &mut Cx<'_>) {
-    if kept {
+/// Records on `body`, a rail loft's finished result, the sampled choices it was built on
+/// ([`Railed::choices`]): the result's [`Brep::noted`] carries each `Basis::Sampled` note and its
+/// warnings the matching `WarningKind::Sampled`, on no edge ([`note_owed`], PF5491) (PF5455; owed
+/// in the scratch alone, a caller that never settles its scratch lost it).
+pub(super) fn owe_choices(choices: &[Owed], body: &mut Brep, cx: &mut Cx<'_>) {
+    for &owed in choices {
         let mark = cx.scratch.owed_mark();
-        // Sampled: Owed::KeptSpan (the pin decides per station, side_planes::kept_map).
-        cx.scratch.owe(Owed::KeptSpan, None);
+        // Sampled: Owed::KeptSpan (the pin decides per station, side_planes::kept_map) and
+        // Owed::StationAxis (the pin reads the built stations' coefficients, folds_back).
+        cx.scratch.owe(owed, None);
         // kept at body level (PF5491): the warnings read it off the body
         let _ = note_owed(body, cx.scratch, mark);
     }
@@ -738,10 +738,12 @@ pub(super) struct Railed<'a> {
     /// carried with ([`Railed::keeps`], PF5455): decided once before any station is built
     /// and fixed through the loop's refinement.
     keeps: Vec<Option<usize>>,
-    /// Per span, the normal of its two sections' parallel planes where its stations turn about
-    /// that and not about the loft's own direction ([`Railed::upright`]): decided once before
-    /// any station is built.
-    uprights: Vec<Option<Vec3>>,
+    /// Per span, what its stations turn about ([`Railed::axis`]): decided once before any
+    /// station is built.
+    axes: Vec<Axis>,
+    /// Whether a station was built on a span whose axis was chosen by samples
+    /// ([`Axis::Sampled`]).
+    axis_built: OnceLock<()>,
     /// Whether a station was built on a kept span ([`Railed::owe`]).
     kept_built: OnceLock<()>,
 }
@@ -766,6 +768,93 @@ pub(super) struct Parts<'a> {
     pub(super) held: Vec<RailHeld>,
 }
 
+/// What a span's stations turn about.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Axis {
+    /// The loft's own direction: nothing is chosen, or it makes no difference.
+    Own,
+    /// Chosen by trial stations: the planes' normal, or `None` for the loft's own direction, no
+    /// trial station having been found behind another.
+    Sampled { normal: Option<Vec3> },
+}
+
+/// The heights along `normal` of a curve at [`TIPPED_AT`] even parts of each knot span.
+fn heights(row: &NurbsCurve<3>, normal: Vec3) -> Option<Vec<f64>> {
+    let mut out = Vec::new();
+    for pair in row.knots().windows(2) {
+        let &[a, b] = pair else { continue };
+        if b > a {
+            for i in 0..=TIPPED_AT {
+                let t = a + (b - a) * f64::from(i) / f64::from(TIPPED_AT);
+                let at = if i == 0 {
+                    Approach::Above
+                } else {
+                    Approach::Below
+                };
+                out.push(Vec3::from_array(row.point(t, at).ok()?).dot(normal));
+            }
+        }
+    }
+    Some(out)
+}
+
+/// Whether every row of the closed skin `plain` is turned half round into itself about one line
+/// along `normal`, but for rounding: then so is every row between them, its middle lies on that
+/// line, and the loft's own direction is the normal, so that turning about either is one turn.
+///
+/// Read off the net: control point `i + m` of `2 m` is `i`'s half turn, at its weight, in every
+/// row about the same line, and the knots of the second half are the first's moved on.
+fn half_turned(plain: &NurbsSurface<3>, normal: Vec3) -> bool {
+    let knots = plain.knot_vector(ParamAxis::U);
+    let (p, all) = (knots.degree(), knots.knots());
+    let lines: Vec<&[[f64; 3]]> = plain.points().rows().collect();
+    let count = lines.len();
+    let m = count / 2;
+    if count.is_multiple_of(2) || m < p {
+        return false;
+    }
+    let (from, to) = (knots.domain().min(), knots.domain().max());
+    let half = 0.5 * (to - from);
+    let near = |a: f64, b: f64| (a - b).abs() <= SAME * (to.abs() + from.abs());
+    // The knots from the start on, and those from the middle on: both begin at full multiplicity.
+    let alike = (1..=m + p)
+        .all(|i| matches!((all.get(i), all.get(i + m)), (Some(&a), Some(&b)) if near(a + half, b)));
+    if !alike {
+        return false;
+    }
+    let reach = lines.iter().flat_map(|l| l.iter().flatten());
+    let slack = SAME * reach.fold(0.0_f64, |r, x| r.max(x.abs()));
+    let weights: Option<Vec<&[f64]>> = plain.weights().map(|w| w.rows().collect());
+    let mut line: Option<Vec3> = None;
+    for i in 0..=m {
+        let (Some(a), Some(b)) = (lines.get(i), lines.get(i + m)) else {
+            return false;
+        };
+        if let Some(w) = &weights {
+            let (Some(a), Some(b)) = (w.get(i), w.get(i + m)) else {
+                return false;
+            };
+            if a.iter()
+                .zip(*b)
+                .any(|(a, b)| (a - b).abs() > SAME * a.abs())
+            {
+                return false;
+            }
+        }
+        for (&a, &b) in a.iter().zip(*b) {
+            let (a, b) = (Vec3::from_array(a), Vec3::from_array(b));
+            let on = (a + b) * 0.5;
+            let about = *line.get_or_insert(on);
+            if (a - b).dot(normal).abs() > slack || (on - about).cross(normal).length() > slack {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+/// The rounding of a net's coordinates, weights and knots, as a share of the largest.
+const SAME: f64 = 1e-14;
 /// How nearly alike two unit directions are read as parallel (the pin's `span_normal`).
 const PARALLEL: f64 = 1e-9;
 /// The even steps of a span its stations are read at for going back ([`Railed::upright`]).
@@ -942,7 +1031,8 @@ impl<'a> Railed<'a> {
             sections,
             ways: Vec::new(),
             keeps: Vec::new(),
-            uprights: Vec::new(),
+            axes: Vec::new(),
+            axis_built: OnceLock::new(),
             kept_built: OnceLock::new(),
         };
         if railed.closed {
@@ -956,9 +1046,9 @@ impl<'a> Railed<'a> {
         }
         let spans = railed.v.len().saturating_sub(1);
         railed.keeps = (0..spans).map(|span| railed.keeps(span)).collect();
-        let uprights: Vec<_> = (0..spans).map(|span| railed.upright(span)).collect();
-        if uprights.iter().any(Option::is_some) {
-            railed.uprights = uprights;
+        railed.axes = (0..spans).map(|span| railed.axis(span)).collect();
+        let upright = |a: &Axis| matches!(a, Axis::Sampled { normal: Some(_) });
+        if railed.axes.iter().any(upright) {
             // (a kept span is read by the direction its stations turn about)
             railed.keeps = (0..spans).map(|span| railed.keeps(span)).collect();
         }
@@ -1186,16 +1276,18 @@ impl<'a> Railed<'a> {
         Some(out)
     }
 
-    /// Whether a station was built kept on the sampled decision ([`Railed::keeps`]); a skin
-    /// the loop accepted with no station of a kept span does not depend on it.
-    pub(super) fn kept(&self) -> bool {
-        self.kept_built.get().is_some()
+    /// The sampled choices a station was built on: a span kept ([`Railed::keeps`]), an axis
+    /// ([`Railed::axis`]). A skin the loop accepted with no station of such a span does not
+    /// depend on them.
+    pub(super) fn choices(&self) -> Vec<Owed> {
+        let kept = self.kept_built.get().map(|()| Owed::KeptSpan);
+        let axis = self.axis_built.get().map(|()| Owed::StationAxis);
+        kept.into_iter().chain(axis).collect()
     }
 
-    /// Records [`Owed::KeptSpan`] on `body`, the loft's result, when a station was built kept
-    /// ([`Railed::kept`]): [`owe_kept`].
+    /// Records the loft's sampled choices on `body`, its result ([`owe_choices`]).
     fn owe(&self, body: &mut Brep, cx: &mut Cx<'_>) {
-        owe_kept(self.kept(), body, cx);
+        owe_choices(&self.choices(), body, cx);
     }
 
     fn row(&self, v: f64) -> Result<NurbsCurve<3>, LoftError> {
@@ -1263,8 +1355,8 @@ impl<'a> Railed<'a> {
         })
     }
 
-    /// The normal `span`'s stations turn about in place of the loft's own direction: that of its
-    /// two sections' planes, where those are parallel and the stations turned about the loft's
+    /// What `span`'s stations turn about: the normal of its two sections' planes in place of the
+    /// loft's own direction, where those are parallel and the stations turned about the loft's
     /// direction go back through one another along it (the pin's `span_normal`, `folds_back` and
     /// its caller, solidcore #38038).
     ///
@@ -1276,70 +1368,113 @@ impl<'a> Railed<'a> {
     ///
     /// The pin reads the stations it has built, by their Bernstein coefficients. Here the choice
     /// is made before any is, from [`TIPPED`] even ones and [`TIPPED_AT`] places of each of their
-    /// spans: a point found behind is behind, and a fold none of them meets leaves the span
-    /// turned as it was. A station that cannot be made decides nothing here; the loft names it
-    /// when it is asked for.
-    // perf: TIPPED stations more for each span on one or two rails between parallel planes that
-    // the loft's direction leans from; none where it is their normal.
-    fn upright(&self, span: usize) -> Option<Vec3> {
+    /// spans. Sampled (`Owed::StationAxis`), whichever way it goes: a fold none of them meets
+    /// leaves the span turned as it was, and so does a trial station that cannot be made, which
+    /// says nothing. [`Axis::Own`] only where nothing is chosen, or either axis gives one body.
+    // perf: TIPPED stations more for each span on one or two rails between parallel planes whose
+    // sections are not turned half round into themselves about one line along the normal.
+    fn axis(&self, span: usize) -> Axis {
+        // (one rail through the middles only moves its stations, three or more warp them)
         if self.centred || self.crossed.len() > 2 {
-            return None;
+            return Axis::Own;
         }
-        let (n0, n1) = (*self.normals.get(span)?, *self.normals.get(span + 1)?);
-        if n0.cross(n1).length() > PARALLEL || n0.dot(n1) <= 0.0 {
-            return None;
-        }
-        let (v0, v1) = (*self.v.get(span)?, *self.v.get(span + 1)?);
-        let heights = |row: &NurbsCurve<3>| -> Option<Vec<f64>> {
-            let mut out = Vec::new();
-            for pair in row.knots().windows(2) {
-                let &[a, b] = pair else { continue };
-                if b > a {
-                    for i in 0..=TIPPED_AT {
-                        let t = a + (b - a) * f64::from(i) / f64::from(TIPPED_AT);
-                        let at = if i == 0 {
-                            Approach::Above
-                        } else {
-                            Approach::Below
-                        };
-                        out.push(Vec3::from_array(row.point(t, at).ok()?).dot(n0));
-                    }
-                }
-            }
-            Some(out)
+        let (Some(&n0), Some(&n1)) = (self.normals.get(span), self.normals.get(span + 1)) else {
+            return Axis::Own;
         };
-        let first = self.row(v0).ok()?;
-        let way = heading(&self.plain, &self.v, 0.5 * (v0 + v1), span).ok()?;
-        if way.cross(n0).length() <= PARALLEL {
-            return None;
+        if n0.cross(n1).length() > PARALLEL || n0.dot(n1) <= 0.0 || half_turned(&self.plain, n0) {
+            return Axis::Own;
         }
-        let mut before = heights(&first)?;
-        for i in 1..=TIPPED {
+        let normal = self.folds(span, n0).then_some(n0);
+        Axis::Sampled { normal }
+    }
+
+    /// Whether a trial station of `span` turned about the loft's direction is found behind the
+    /// one before it along `normal`.
+    fn folds(&self, span: usize, normal: Vec3) -> bool {
+        let (Some(&v0), Some(&v1)) = (self.v.get(span), self.v.get(span + 1)) else {
+            return false;
+        };
+        let mut before: Option<Vec<f64>> = None;
+        for i in 0..=TIPPED {
             let f = f64::from(i) / f64::from(TIPPED);
-            let row = self.row(v0 + f * (v1 - v0)).ok()?;
-            let row = if i == TIPPED {
-                row
+            let row = if i == 0 || i == TIPPED {
+                self.row(v0 + f * (v1 - v0))
             } else {
-                self.station(span, f, &row).ok()?
+                self.built(span, f).map(|(row, _)| row)
             };
-            let after = heights(&row)?;
-            if before.iter().zip(&after).any(|(a, b)| a - b > self.within) {
-                return Some(n0);
+            // (one that cannot be made is passed over: the loft names it if it is asked for)
+            let Some(after) = row.ok().and_then(|row| heights(&row, normal)) else {
+                continue;
+            };
+            let back = |b: &Vec<f64>| b.iter().zip(&after).any(|(a, b)| a - b > self.within);
+            if before.as_ref().is_some_and(back) {
+                return true;
             }
-            before = after;
+            before = Some(after);
         }
-        None
+        false
+    }
+
+    /// The station `f` of the way across `span`, and whether it was made keeping the side planes.
+    fn built(&self, span: usize, f: f64) -> Result<(NurbsCurve<3>, bool), LoftError> {
+        let p = self.placing(span, f)?;
+        if p.targets.len() >= 3 {
+            let size = self.size;
+            return Ok((
+                warp_station(&p.row, &p.us, &p.targets, p.normal, size, (span, f))?,
+                false,
+            ));
+        }
+        let pairs: Vec<(Point3, Point3)> =
+            p.us.iter()
+                .zip(&p.targets)
+                .map(|(&u, &q)| Ok((point_at(&p.row, u)?, q)))
+                .collect::<Result<_, LoftError>>()?;
+        let (middle, dir) = self.middle(&p.row, p.v, span)?;
+        let mut kept = false;
+        let map = match *pairs.as_slice() {
+            // nothing to turn or size about: the station moves with the rail
+            [(from, to)] if self.centred => Affine {
+                from,
+                to,
+                m: [Vec3::X, Vec3::Y, Vec3::Z],
+            },
+            _ => match self.keeps.get(span).copied().flatten() {
+                Some(carry) => {
+                    kept = true;
+                    kept_map(
+                        &pairs,
+                        &self.planes,
+                        middle,
+                        dir,
+                        self.fit,
+                        self.size,
+                        carry,
+                    )
+                    .ok_or(LoftError::Refused(LoftRefusal::KeptPlanesLost { span }))?
+                }
+                None => turn_map(&pairs, middle, dir, self.fit, self.size, span)?,
+            },
+        };
+        let moved: Vec<Point3> = points_of(&p.row)
+            .into_iter()
+            .map(|x| map.apply(x))
+            .collect();
+        Ok((with_points(&p.row, &moved)?, kept))
     }
 
     /// The plain loft's middle at `v` and the unit direction a station there turns about: the
-    /// loft's own ([`middle`]), or the normal of its span's planes ([`Railed::upright`]).
+    /// loft's own ([`middle`]), or the normal of its span's planes ([`Railed::axis`]).
     fn middle(
         &self,
         row: &NurbsCurve<3>,
         v: f64,
         span: usize,
     ) -> Result<(Point3, Vec3), LoftError> {
-        if let Some(normal) = self.uprights.get(span).copied().flatten() {
+        if let Some(&Axis::Sampled {
+            normal: Some(normal),
+        }) = self.axes.get(span)
+        {
             return Ok((centroid(row, span)?, normal));
         }
         middle(&self.plain, &self.v, row, v, span)
@@ -1506,45 +1641,14 @@ impl Guides for Railed<'_> {
         f: f64,
         _skin: &NurbsCurve<3>,
     ) -> Result<NurbsCurve<3>, LoftError> {
-        let p = self.placing(span, f)?;
-        if p.targets.len() >= 3 {
-            return warp_station(&p.row, &p.us, &p.targets, p.normal, self.size, (span, f));
+        let (curve, kept) = self.built(span, f)?;
+        if kept {
+            self.kept_built.get_or_init(|| ());
         }
-        let pairs: Vec<(Point3, Point3)> =
-            p.us.iter()
-                .zip(&p.targets)
-                .map(|(&u, &q)| Ok((point_at(&p.row, u)?, q)))
-                .collect::<Result<_, LoftError>>()?;
-        let (middle, dir) = self.middle(&p.row, p.v, span)?;
-        let map = match *pairs.as_slice() {
-            // nothing to turn or size about: the station moves with the rail
-            [(from, to)] if self.centred => Affine {
-                from,
-                to,
-                m: [Vec3::X, Vec3::Y, Vec3::Z],
-            },
-            _ => match self.keeps.get(span).copied().flatten() {
-                Some(carry) => {
-                    self.kept_built.get_or_init(|| ());
-                    kept_map(
-                        &pairs,
-                        &self.planes,
-                        middle,
-                        dir,
-                        self.fit,
-                        self.size,
-                        carry,
-                    )
-                    .ok_or(LoftError::Refused(LoftRefusal::KeptPlanesLost { span }))?
-                }
-                None => turn_map(&pairs, middle, dir, self.fit, self.size, span)?,
-            },
-        };
-        let moved: Vec<Point3> = points_of(&p.row)
-            .into_iter()
-            .map(|x| map.apply(x))
-            .collect();
-        with_points(&p.row, &moved)
+        if matches!(self.axes.get(span), Some(Axis::Sampled { .. })) {
+            self.axis_built.get_or_init(|| ());
+        }
+        Ok(curve)
     }
 }
 

@@ -28,6 +28,7 @@ use super::error::{LoftDefect, LoftError, LoftRefusal};
 use super::mixed::{OpenSection, SpaceSection, matched};
 use super::points::{
     CLEARLY, NEAR, beside, heading_at, nearest_on_piece, nearest_within, same_pass, share, side,
+    tie,
 };
 use super::section::MIN_EDGE;
 use crate::PatchSide;
@@ -288,7 +289,6 @@ pub fn loft_open_space_paired_points(
     let own_at = |fraction: f64| drawn_at(own, point.segment, fraction);
     let at = own_at(point.fraction).ok_or_else(off)?;
     let along = heading_at([0.0, 1.0], point.fraction, own_at);
-    let within = MIN_EDGE * at.to_vec().length().max(1.0);
     let rows = matched(sections, cx)?;
     let row = rows
         .get(section)
@@ -311,13 +311,13 @@ pub fn loft_open_space_paired_points(
         };
         let knots = row.curve.knot_vector().knots();
         let inside = knots.iter().filter(|&&t| t > on[0] && t < on[1]).count();
-        let (u, gap) = same_pass(found, on, inside + 1, at, along, within, on_row);
+        let (u, gap) = same_pass(found, on, inside + 1, at, along, on_row);
         let way = heading_at(on, u, on_row)
             .zip(along)
             .map_or(0.0, |(d, a)| d.dot(a).abs());
         // Of two columns that cross at the point, the one that goes its way.
         let better = best.is_none_or(|(_, _, least, held)| {
-            if gap <= within && least <= within && (way - held).abs() > CLEARLY {
+            if (gap - least).abs() <= tie(at) && (way - held).abs() > CLEARLY {
                 way > held
             } else {
                 gap < least
@@ -343,12 +343,13 @@ pub fn loft_open_space_paired_points(
                 continue;
             }
             let q = Point3::from_array(row.curve.point(u, side(&row.curve, u))?);
-            let on = [0.0, row.curve.knot_vector().domain().max()];
+            // On the column's own side of a joint: across it is another way.
+            #[allow(clippy::cast_precision_loss)] // a column's number
+            let on = [j as f64, j as f64 + 1.0];
             let along = heading_at(on, u, |u| {
                 let q = row.curve.point(u, side(&row.curve, u)).ok()?;
                 Some(Point3::from_array(q))
             });
-            let within = MIN_EDGE * q.to_vec().length().max(1.0);
             let mut near: Option<(SectionPoint, f64)> = None;
             for of in row.sources.get(j).into_iter().flatten() {
                 let found = match s {
@@ -365,7 +366,7 @@ pub fn loft_open_space_paired_points(
                 let found = found.map(|found| {
                     // (two spans' samples, as the pin's)
                     let drawn = |t: f64| drawn_at(s, segment, t);
-                    same_pass(found, [0.0, 1.0], 2, q, along, within, drawn)
+                    same_pass(found, [0.0, 1.0], 2, q, along, drawn)
                 });
                 if let Some((fraction, gap)) = found.filter(|f| near.is_none_or(|n| f.1 < n.1)) {
                     near = Some((SectionPoint { segment, fraction }, gap));
