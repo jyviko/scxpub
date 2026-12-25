@@ -8235,6 +8235,7 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (d917cbe37f), both orders: `g` 0, 5e-6 or 2e-5 beside the rise: the touch alone, every width. `g` 1e-3, rise 0.05: a second line that skips the rise (its farthest point 1e-3 out) on the sheets 10 and 1 wide, none on 0.12. With `g` 2e-5 and a rise of 1 it finds the line.
 - scx (PF8220, PF8424): both lines, following the rise, for `g` 0 and 5e-6, all three widths. A rise of 1 with `g` 0 is refused.
 - Row: none (scx right). Evidence: crates/scx-ssi/src/general/tests/rim_contact_start.rs `a_line_that_leaves_the_touch_and_comes_back_is_answered`, `a_sampled_line_beside_a_touch_follows_its_rise`.
+
 ### `stated-values-in-a-unit-of-no-size-taken-as-millimetres`
 
 - Input: a STEP file whose geometric validation properties give a volume, an area or a centre in a length unit whose size the file does not state (a `CONTEXT_DEPENDENT_UNIT`), or a centre in a context that names no length unit.
@@ -8250,6 +8251,7 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
 - solidcore (d917cbe37f, read, not run): `totals` stops at the missing body before it looks at its kind, so the volume is said not to have been checked, and a wrong one is not named. The same for a sheet's area beside a missing solid.
 - scx (PF8545): only bodies of the value's own kind count.
 - Row: none (scx right). Evidence: `crates/scx-step/tests/validation_outcomes.rs` `a_body_keeps_only_its_own_kinds_values_from_being_checked`.
+
 ### `cut-a-hair-inside-a-body-edge-takes-nothing`
 
 **A box that starts a hair inside the edge a twisted wall rises from is taken off a body, and the body comes back uncut.**
@@ -8260,6 +8262,7 @@ Evidence: scx-blend tests/quadric_ball.rs `the_knife_edge_plate_s_corner_is_a_ba
   d = 0, 5e-7, 2e-6, 5e-6, 9e-6, 1.1e-5 and 1.5e-5 are right.
 - scx (row PF7890): right for each of these.
 - Row: none (scx right). Evidence: `crates/scx-offset/tests/cut_on_body_edge.rs`.
+
 ### `peg-rounds-as-high-as-the-bar-lose-volume`
 
 **A peg on a bar, its front edge and its concave arc rounded together as high as the bar, comes out 2.2e-3 mm3 short.**
