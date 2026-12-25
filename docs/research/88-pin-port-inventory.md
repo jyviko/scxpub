@@ -163479,10 +163479,11 @@ base across the next side's edge, 0.5 from the corner, which is 2.8 degrees wide
 - **The plain rod.** A wall's plane runs on through whatever else the part has: the rod's end, a hole, a step. The
   bevels are therefore made on the rod alone (`plain_rod`), long enough for both whole rims, and what they take is taken off
   the part. Where other material stands on the rod over a bevel that cut would go in under it, and is refused, `RunsUnder`.
-- **Other solids.** What is taken off the part is the grooved rod less the bevelled one, so the groove's opening is no
-  part of the tool and a solid standing in it stays. One the bevels do reach, in a hole they cross, is refused,
-  `OtherSolid`, asked of the result (`others_stand`). The same question refuses a solid in a turned torus slit's opening,
-  which the walls' own cuts take out of the whole body: swallowed silently before.
+- **Other solids.** The construction runs on the picked solid by itself (`isolated`, on the torus too), and only what
+  its bevels take is taken off the part, so the rest of the body goes through untouched: a bar over the slit, a ball
+  in its opening, in a void, or in a hole a bevel crosses. On the torus each wall's slab cut the whole body before and
+  took such a solid, or its middle, silently. A picked solid that does not come apart from the others (`Brep::part`) is
+  refused, `OtherSolid`.
 - **Its seam** lies across from the groove. Along the part's own seam each bevel came out in two faces, one order of
   two leans was refused in the union, and Prove refused s 1.2.
 - **Slits the bisector does not mirror** (turned, or of two leans) stay with the blend while the bevels stop at each
@@ -163513,7 +163514,7 @@ base across the next side's edge, 0.5 from the corner, which is 2.8 degrees wide
 - **One construction, the union** (`Slit::united`, PF7095, PF7393), mirrored or not. On the 20 slits of `RODS` in both modes:
   the union builds all 40; the trim on the bisector with the blend's mitre below the wrap 32, and under Prove it lost one
   (zA 8, 45 degrees, s 0.3) the blend had built; the blend alone 14.
-- **Taken only on the grooved rod alone**: the rod, two walls and two ends of one loop each, clear of both whole rims by the
+- **Taken only where the picked solid is the grooved rod alone** (the body may have others, which are not met): the rod, two walls and two ends of one loop each, clear of both whole rims by the
   size and the rod's reach. The analytic rod has a plain rod made for it (`plain_rod`), a net has none, so beside a hole or
   near an end the chamfer is the blend's as before (tested: it takes the integral's).
 - **248 slits** (zA 6 to 8, leans 0 to 45, turned 0 to 20, s 0.3 to 1.6, close by 1.39 to 1.42), each in Sample and Prove, against

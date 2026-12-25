@@ -41,6 +41,9 @@
 //! bevels stop at each other ([`mitre_stops_them`]): its mitre is right there, and the union
 //! refuses single sizes.
 //!
+//! A part of several solids is cut in the picked one alone: the construction runs on that solid by
+//! itself ([`isolated`]), and what it takes there is taken off the part.
+//!
 //! What changed is one edit of the part: each wall's cut and chamfer in turn, the two joined
 //! through the union ([`scx_brep::Changes::reunite`]).
 //!
@@ -75,7 +78,7 @@
 //! - a net that runs straight ([`Straight`]), as a rod's image does, is always united (row `PF6375`):
 //!   the union builds every size tried, mirrored or not, where the trim on the bisector is refused
 //!   on some under Prove and the blend's mitre on most turned ones. It is taken only where the
-//!   part is the grooved rod alone, its ends clear of both whole rims; beside anything else the
+//!   picked solid is the grooved rod alone, its ends clear of both whole rims; beside anything else the
 //!   chamfer is the blend's;
 //! - the wall's cut is made by its own net carried on ([`wall_on_net`]): the working copy's wall and
 //!   the tool's face are put on that one net, so what the tool cuts and the wall are one face, and
@@ -173,6 +176,7 @@ pub(super) fn option_f(
         return Ok(None);
     };
     let straight = Straight::read(&host, zone);
+    let alone = isolated(body, g.ball, cx);
     let ends = match &host {
         Surface::Cylinder(c) => {
             // the plain rod's walls are planes
@@ -203,9 +207,13 @@ pub(super) fn option_f(
             let Some(s) = crate::rim_cone::one_distance(asks, opts) else {
                 return Ok(None);
             };
+            let picked = match &alone {
+                Ok(alone) => alone.as_ref().unwrap_or(body),
+                Err(_) => return Ok(None),
+            };
             let clear = |rod: &Straight| {
                 let long = rod_ends((rod.at, rod.z, rod.r), t0, [a0, a1], s)?;
-                rod.alone(body, [g.ball, *w0, *w1], long).then_some(())
+                rod.alone(picked, [g.ball, *w0, *w1], long).then_some(())
             };
             if straight.as_ref().and_then(clear).is_none() {
                 return Ok(None);
@@ -225,9 +233,11 @@ pub(super) fn option_f(
         }
         None => None,
     };
-    let (whole, whole_host) = match &plain {
-        Some((rod, wall)) => (rod, wall),
-        None => (body, &host),
+    let alone = alone.map_err(|e| refused(e, tip, cx))?;
+    let (whole, whole_host) = match (&plain, &alone) {
+        (Some((rod, wall)), _) => (rod, wall),
+        (None, Some(alone)) => (alone, &host),
+        (None, None) => (body, &host),
     };
     let Some(reach) = whole.bounding_box().map(|b| b.max_distance_to_point(t0)) else {
         return Ok(None);
@@ -236,6 +246,8 @@ pub(super) fn option_f(
     let slit = Slit {
         body,
         whole,
+        alone: alone.as_ref(),
+        rod: plain.is_some(),
         host: whole_host,
         tips: [t0, t1],
         axes: [a0, a1],
@@ -257,9 +269,6 @@ pub(super) fn option_f(
     };
     if done.body.faces().len() == 0 {
         return Err(refused(GrooveTipError::LeavesNone, tip, cx));
-    }
-    if !others_stand(body, g.ball, &done) {
-        return Err(refused(GrooveTipError::OtherSolid, tip, cx));
     }
     if let Some(p) = scx_check::pinched(&done.body).first() {
         let at = done.body.vertex(p.vertex).map(scx_brep::Vertex::point);
@@ -327,8 +336,13 @@ pub(super) fn option_f(
 /// The slit option F is cut on.
 struct Slit<'a> {
     body: &'a Brep,
-    /// What each wall cuts alone: the part, or for a rod the plain rod ([`plain_rod`]).
+    /// What each wall cuts alone: for a rod the plain rod ([`plain_rod`]), else the picked solid,
+    /// which is the part where it is the only one.
     whole: &'a Brep,
+    /// The picked solid by itself, where the part has others ([`isolated`]).
+    alone: Option<&'a Brep>,
+    /// Whether `whole` is the plain rod.
+    rod: bool,
     /// The host's surface as `whole` has it.
     host: &'a Surface,
     /// The root's two ends.
@@ -382,6 +396,8 @@ impl Slit<'_> {
             n,
             reach,
             zone,
+            alone: _,
+            rod: _,
             walls: _,
         } = self;
         let Some(s) = crate::rim_cone::one_distance(asks, opts) else {
@@ -448,7 +464,10 @@ impl Slit<'_> {
             let kept = booled(&ring, &keep, BooleanOp::Intersect, budget, cx)
                 .map_err(|e| refused(e, tip, cx))?
                 .body;
-            removals.push(kept);
+            let own = self
+                .of_the_picked(&kept, budget, cx)
+                .map_err(|e| refused(e, tip, cx))?;
+            removals.push(own.map_or(kept, |d| d.body));
             let surfaces: Vec<(Surface, crate::MadeBlend)> = chamfered
                 .made
                 .iter()
@@ -498,6 +517,8 @@ impl Slit<'_> {
             n,
             reach,
             zone,
+            alone: _,
+            rod,
             walls: _,
         } = self;
         // each wall cut whole, before anything is: a wall's net that is not carried on over it is
@@ -575,7 +596,7 @@ impl Slit<'_> {
                 })
                 .collect();
             made_by.push((*side, rim.first().copied(), surfaces));
-            if self.on_plain_rod() {
+            if rod {
                 bare.push(cut.done.body.clone());
             }
             let mut chamfered = chamfered.done;
@@ -588,14 +609,21 @@ impl Slit<'_> {
         };
         let mut united = booled(&one.body, &other.body, BooleanOp::Union, budget, cx)
             .map_err(|e| refused(e, tip, cx))?;
-        if let [b0, b1] = bare.as_slice() {
-            // the rod with the groove alone: what it holds and `united` does not is the bevels' own
-            let grooved = booled(b0, b1, BooleanOp::Union, budget, cx)
-                .map_err(|e| refused(e, tip, cx))?
-                .body;
+        if !core::ptr::eq(body, whole) {
+            // what was cut, with the groove alone: what it holds and `united` does not is the
+            // bevels' own
+            let slit = match bare.as_slice() {
+                [b0, b1] => Some(
+                    booled(b0, b1, BooleanOp::Union, budget, cx)
+                        .map_err(|e| refused(e, tip, cx))?
+                        .body,
+                ),
+                _ => None,
+            };
+            let grooved = slit.as_ref().unwrap_or(whole);
             let cuts = [&one.report.warnings, &other.report.warnings];
             let cuts = cuts.map(Vec::as_slice);
-            return self.off_the_part(cuts, &grooved, united, made_by, tip, budget, cx);
+            return self.off_the_part(cuts, grooved, united, made_by, tip, budget, cx);
         }
         self.name_root(&united.body, &nets, &mut united.changes);
         // what each wall's chamfer said besides, on what its entities became
@@ -640,12 +668,28 @@ impl Slit<'_> {
 
     /// Wall `w` as `whole` has it: a plain rod has none.
     fn wall_face(&self, w: FaceId) -> Option<FaceId> {
-        (!self.on_plain_rod()).then_some(w)
+        (!self.rod).then_some(w)
     }
 
-    /// Whether each wall cuts the plain rod, not the part.
-    fn on_plain_rod(&self) -> bool {
-        !core::ptr::eq(self.body, self.whole)
+    /// What `tool`, cut from the plain rod, takes of the picked solid, where the part has others:
+    /// one that stands in a hole the bevels cross is not theirs. `None` where `tool` is that as it
+    /// is.
+    ///
+    /// # Errors
+    ///
+    /// The Boolean's.
+    fn of_the_picked(
+        &self,
+        tool: &Brep,
+        budget: &mut Budget,
+        cx: &mut Cx<'_>,
+    ) -> Result<Option<Done<scx_boolean::NoItems>>, GrooveTipError> {
+        match self.alone {
+            Some(alone) if self.rod => {
+                booled(tool, alone, BooleanOp::Intersect, budget, cx).map(Some)
+            }
+            _ => Ok(None),
+        }
     }
 
     /// `part` less `tool`, some of what the bevels take.
@@ -669,14 +713,14 @@ impl Slit<'_> {
             _ => false,
         };
         let created = &done.changes.faces.created;
-        if self.on_plain_rod() && created.iter().any(|(_, o)| o.iter().any(round)) {
+        if self.rod && created.iter().any(|(_, o)| o.iter().any(round)) {
             return Err(GrooveTipError::RunsUnder);
         }
         Ok(done)
     }
 
-    /// The part less what the bevels take of the plain rod: what `grooved`, the rod with the groove
-    /// alone, holds and `united`, the two chamfered parts, does not. The groove's own opening is no
+    /// The part less what the bevels take: what `grooved`, the plain rod with the groove alone or the
+    /// picked solid by itself, holds and `united`, the two chamfered parts of it, does not. The groove's own opening is no
     /// part of it, so another solid standing there stays. `cuts` is what the two parts' chamfers
     /// said.
     ///
@@ -696,8 +740,12 @@ impl Slit<'_> {
         let tool = Some(Operand::from_raw(1));
         let lost = booled(grooved, &united.body, BooleanOp::Subtract, budget, cx)
             .map_err(|e| refused(e, tip, cx))?;
+        let own = self
+            .of_the_picked(&lost.body, budget, cx)
+            .map_err(|e| refused(e, tip, cx))?;
+        let bevels = own.as_ref().map_or(&lost.body, |d| &d.body);
         let done = self
-            .less(self.body, &lost.body, budget, cx)
+            .less(self.body, bevels, budget, cx)
             .map_err(|e| refused(e, tip, cx))?;
         let mut said = united.report.warnings;
         for (cut, from) in cuts.into_iter().zip([None, tool]) {
@@ -705,6 +753,10 @@ impl Slit<'_> {
         }
         said = carried(&said, tool, &lost.changes, &lost.body);
         said.extend(lost.report.warnings);
+        if let Some(own) = own {
+            said = carried(&said, None, &own.changes, &own.body);
+            said.extend(own.report.warnings);
+        }
         said = carried(&said, tool, &done.changes, &done.body);
         Ok(Some(Trimmed {
             done,
@@ -1664,32 +1716,32 @@ pub(crate) fn carried(
         .collect()
 }
 
-/// Whether every solid of `body` but the one `host` bounds is in `done` as it was: each of its
-/// faces still there on its surface with as many edges. The bevels are the picked solid's alone;
-/// another that stands in their way, in a hole they cross or in the groove, is not theirs to cut.
-// perf: a walk over the faces of the other solids; nothing on a body of one
-fn others_stand(body: &Brep, host: FaceId, done: &Done<scx_boolean::NoItems>) -> bool {
-    let solids = |f: scx_brep::Face<'_>| {
+/// The solid of `body` that `host` bounds, by itself, its ids and its voids kept; `None` where it is
+/// the only one. The walls' cuts are made on it, so that they meet no other solid of the body.
+///
+/// # Errors
+///
+/// [`GrooveTipError::OtherSolid`] where the body does not come apart there.
+// perf: a count of the solids on a body of one
+fn isolated(body: &Brep, host: FaceId, cx: &Cx<'_>) -> Result<Option<Brep>, GrooveTipError> {
+    if body.lumps().count() < 2 {
+        return Ok(None);
+    }
+    let picked: Vec<RegionId> = body.face(host).map_or_else(Vec::new, |f| {
         FaceSide::BOTH
             .into_iter()
             .map(|side| f.shell(side).region())
             .filter(|r| r.is_solid())
             .map(scx_brep::Region::id)
-            .collect::<Vec<_>>()
+            .collect()
+    });
+    let &[picked] = picked.as_slice() else {
+        return Err(GrooveTipError::OtherSolid);
     };
-    let picked = body.face(host).map_or_else(Vec::new, solids);
-    if body.lumps().all(|r| picked.contains(&r)) {
-        return true;
-    }
-    body.faces()
-        .filter(|&f| solids(f).iter().any(|r| !picked.contains(r)))
-        .all(|f| {
-            done.changes.faces.kept(f.id()).into_iter().any(|k| {
-                done.body.face(k).is_some_and(|now| {
-                    now.surface() == f.surface() && now.uses().count() == f.uses().count()
-                })
-            })
-        })
+    let (alone, _) = body
+        .part(&[picked], cx.doc)
+        .map_err(|_| GrooveTipError::OtherSolid)?;
+    Ok(Some(alone))
 }
 
 /// The faces of `body` on the plane through `at` square to `n`.
