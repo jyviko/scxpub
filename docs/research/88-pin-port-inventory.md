@@ -156683,7 +156683,7 @@ sampled: none new. retries: none.
   does (PF839): one tangent line where both are within the tolerance, and only where the line covers both trimmed faces over the heights where they
   meet, in one run (`meeting_heights`) with both its ends on both faces. A wall or a plane face that stops short of the line is left to the cone's own
   section. That has the crossing where the plane is off the apex by more than the tolerance. Where it is not, the section can be the same touch line, cut away by
-  the faces' sides: `Empty` for a crossing on the flank (a plane parallel to the generator, half a tolerance deep, its face beside it), as before this row. Open as PF8112.
+  the faces' sides: `Empty` for a crossing on the flank (a plane parallel to the generator, half a tolerance deep, its face beside it), as before this row. Cured by PF8112 below.
 - A straight contact clear at its middle that overlaps at one end left its lens out with no record, for a rod too.
   `removed::lenses` takes the depth at the end where the walls overlap most (`overlap_at_ends`). Against a plane the offset runs one way along a rod
   or a cone, so that end is the deepest. Two skew rods can be deepest between the ends: there it is a witness of the overlap, not the greatest depth.
@@ -159499,6 +159499,72 @@ A STEP solid whose spline top is split by an edge that needs its 5,000 control p
 - **Import alone**, release, instructions on one core (scx Sample / scx Prove / pin d917cbe37f): 700 points 1.38G / 3.91G / 1.33G; 5,000 6.84G / 21.8G / 17.6G; 20,000 30.2G / 109G / 68.3G; 5,000 unrippled 1.08G / 7.22G / 17.6G.
 - **Other edges.** Every fit was made both ways, with and without the joints: the 2,929 proved and 2,635 sampled fits of the difftest corpora are the same bit for bit, and of the STEP tests' 382 only five edges' fits differ, all long: 129 points for 126 on two (bounds 3.4e-6 to 2.2e-6 and 3.1e-6 to 1.7e-6), 763 for 1,535 on one (5.0e-6 to 5.2e-10), and the 5,000 and 20,000 point ones, refused before. No bound grew.
 - perf: the first 64 rounds of a fit that needs its joints.
+
+
+
+## PF8112 as built (2026-12-24): a crossing beside a trimmed touch line
+
+- A plane within the tolerance of a wall's generator is read as one tangent line, though it can cross the wall on both flanks, `sqrt(2 rho depth)` to either side: 5e-6 mm
+  deep that is 3.2e-3 mm on a radius of 1. Where a face began between the line and a flank, the clip took the line away and the answer was `Empty`, the flank lost.
+- `section::cone_kept` and `section::cylinder_kept` now read the crossing itself beside such a line (`conic`, taken however near the apex the plane passes; the two lines or the
+  ellipse for a cylinder) and `Clip::loses` compares what the faces leave of each. The line stands while it runs as far as the crossing does; else the crossing is the answer.
+  `Empty` is given where neither is on both faces. Where the crossing is past its closed form's precision and the line is off the faces, it is `Empty` only if the plane
+  face stays clear of the strip between the flanks (`meeting_heights`), else `General`.
+- The two generators a plane within the tolerance of a cone's apex is read as are held to the same.
+- A net against a cylinder has the same rule (`swept`). Against a plane a net's dip is its two crossings whatever the faces hold (`extruded::parallel`, PF6749), or the general method's (`swept`, PF7402).
+- A side parted by a seam (not a corner) between the line and a flank: one face's extent does not tell the two apart, and the flank kept past the seam left a sliver between it and
+  the touch (two empty results on a cone refused `ThinnerThanResolution`). `scx-boolean` `over_seam.rs` finds the faces of the same surface across edges of just two faces, near
+  the other face, and the closed form takes them as `analytic::Beyond`: the line stands where it lies on any of them, so a corner cuts at the flank. A net's own pieces are not passed,
+  and what is not passed holds no line: the crossing is then the answer.
+- The line is needed beside the crossing all along it, not at its ends alone: past a seam the runs the faces leave of the line can be apart (`Clip::loses`, cut by planes where the place's
+  foot passes the end of a run, where the nearest line changes and at the tolerance; `swept::covers` for nets). Each face, the pair's own too, counts where its trim holds the line
+  (`over_seam::on_trim`), not where its uv box does. The trim is read along the line's foot on the face (`FootLine`): the line stands off a plane by up to the tolerance, so it can miss
+  the box of a hole's rim that its foot crosses. An edge is allowed off the face by the resolution along the normal, and by what the foot can leave its chord by, read from the ruling
+  under it, not from normals (an apex has none). A curved edge is halved until a piece is narrow beside the foot (one box for a disc's rim is all of the disc), an arc held to its chord and bulge (its box is as wide as it is long: a rim at a slope of 29 took all 512 halvings, `pf2716`): where the foot crosses it is
+  not told and counts as not held, so the crossing is the answer there; where the foot runs along an edge it is on it.
+- Where one of the pair's own faces is proved to hold nothing within the crossing's reach of the line (`Pieces::clear`: past a slanted or a round rim, inside a hole wider than the crossing),
+  no crossing is lost. Without it a mitred or a round face's line, let go past its rim, gave way to its crossing everywhere.
+- The depth of the two as stored is known to the rounding of its own terms (`computed_to`): far places enter by their difference, so no shift takes a crossing away, and a miss within that rounding is the
+  general method's, never `Empty`. Apart from that a pair made tangent far out is stored a little off: 1e6 mm out it reads 1e-10 deep, 4e-5 wide. Where the depth is within the rounding of such copies
+  (`parting::rounding`, only what the plane's normal reads of a coordinate) a touch is as true as the crossing, and the line stands if the trims hold it, or are proved clear of the crossing beside
+  it, all along (`touch_stands`), or, from an end of what is held on, one rim that goes on across the whole strip parts them by its lean
+  (`Pieces::rims`: one edge, edges end to end in one line, or curves end to end that do not turn back, from side to side of the strip, and no other edge in it there), where that rim is the
+  one about the end itself and both faces only end there, going away from what is held (`Pieces::only_ends`: each edge in the strip there has the face on the near side; edges the other
+  way or along the line move to the side by no more than the resolution, all together), so what both hold of the crossing runs on from beside the line's end. A window in either face, a step, a notch or a hole beside the rim gets
+  no such allowance, whatever the ends of three lines read. The pair's own faces must hold some of it, so no answer goes missing. Else the crossing is read and compared as any other.
+- `Clip::loses` gives the same allowance at each end of what is held: a hole wider than the strip parts the line, and its round rim stands off the crossing by more than the tolerance. Without it a
+  union of a block and a cylinder that touch past such a hole came out as two shells touching (`ShellsTouch`) where main shares the line.
+- A seam that ends at the hole's rim in the strip is no edge of either: the rims, `only_ends` and `clear` read the faces over the seams as one (`over_seam::as_one`), and `clear` is asked
+  past the pair's own extents where the line runs on over a seam.
+- The Full check asks the closed form for two faces without their trims and seams (`Beyond::untold`), and so reads such a crossing as the touch line, as it did: it looks for faces that cross by
+  more than the tolerance. Asked as a pair that ends at its extents, it reported `FacesCross` on a body that had not changed.
+  That holds only where the wall is no deeper than the tolerance in the plane over all the heights the two share. A cylinder's tangent line and a net's tangent run are given on that proof. A cone's
+  lines are not: the plane moved to the apex and the two generators taken as one each give up to the tolerance, and the two add (1.2e-5 to 1.6e-5 deep, read as a touch and, on a face beside
+  the line, as `Empty`; main had the same miss). So `cone_kept` bounds the depth itself, linear along the wall's deepest generator, and past the tolerance the crossing is the answer, or
+  `General` (`two_errors_within_the_tolerance_do_not_hide_a_deeper_crossing`).
+- Faces far along a chain of seams are held to the first one's surface too.
+- Where the crossing has no closed form the line stands only if it runs on the faces over every height where the plane's face meets the strip between the flanks.
+- Not changed: a sphere's cap and a torus's outside no deeper than the tolerance, read as one point, and a revolved net against a cylinder on its axis.
+- An edge beside the foot counts as holding it only where it is within the resolution whichever way the foot is off; it may meet the strip wherever it can be. A run that is a point is clear only where
+  no edge may meet its strip.
+- The line may stand at the end of the wall's sweep, not at the deepest generator (`touched_end`): its own distance from the crossing counts (`strays`). What the faces hold is
+  asked for the strip about the deepest generator as well (`Strip`), and a wall that ends short of that has no crossing (`ends_short`). Where the line does not stand and the crossing is shallow, a touch
+  along the deepest generator is the answer if the trims hold it so.
+- A cone's touch line found by `cone_touch` is held to the trims as well, not to the extents alone.
+- Tests: `scx-ssi` `plane_sections.rs` (cone and cylinder at two tolerances, both senses, both flanks, both facings, both orders, the face's side before, across and past the crossing;
+  the plane clear of the wall; the nets of the cylinder), `scx-boolean` `beside_ruling.rs` (a block whose corner stands beside the generator: volume and contract. Before,
+  the block outside the wall united with the cone left an edge with four fins, `NonManifoldEdge`; the volumes of the block reaching inward were right already).
+  For the seam: `a_seam_beside_a_touch_line_parts_the_touch_and_not_the_crossing` and `a_seam_beside_a_generator_cuts_no_sliver`. 432 operations (cone and cylinder, the block's side,
+  the wall or both parted 0, 0.001 or 5 mm from the line, depths 0, 2e-6 and 5e-6) give main's faces, edges, volumes and refusals.
+  For the trim: `a_line_off_a_side_is_not_held_over_its_hole` and `a_hole_on_the_touch_line_leaves_the_crossing` (a hole of radius 0.0005 on the line, the side parted and whole, both orders).
+  `a_hole_on_a_touch_line_leaves_both_crossings` (cone too), `a_plane_far_out_keeps_the_side_it_crosses` (2^20 along what the depth does not read, and along what it does),
+  `a_narrow_chord_is_met_though_the_line_is_read_at_the_sweep_s_end`, `a_step_across_a_touch_line_leaves_both_crossings`,
+  `a_leaning_rim_is_one_only_where_nothing_else_meets_the_strip`, `a_leaning_rim_covers_no_window_in_either_face`, `a_round_rim_is_one_over_a_seam_in_the_strip`,
+  `the_touch_line_stands_to_either_side_of_a_wide_hole`, `a_leaning_side_is_come_into_in_one_edge_or_in_many`, `a_face_only_ends_where_its_rims_are_left`, `a_point_in_a_hole_is_clear_only_for_a_strip_inside_it`, `a_doubtful_foot_is_on_a_straight_edge_only_where_it_is_so_all_the_same`.
+- Not cured: a union's mouth (`crate::mouth`) opened where the plane's seam lies inside it. It opens on the one face that holds the line, and the piece past the seam gets none:
+  a cylinder and a block touching from outside, the side parted 0.001 beside the line, is `Defect(Build)` (PF8231). The pin builds it, 13 faces and 23 edges.
+- Not proved: for a net, `swept::farthest` finds the dip of a tangent run past the other surface from samples. Where it misses one the tangent ruling stands though the faces hold less of it
+  than of the crossing. So an `Empty` of a net's pair that rests on that extremum is a sampled answer, not a certified one (PF8379).
 - sampled: none new. retries: none.
 
 

@@ -176,15 +176,28 @@ impl<'a> Operands<'a> {
         q: Option<Accuracy>,
         rims: analytic::Rims,
     ) -> Result<Closed<Intersection>, BooleanError> {
-        self.closed_form_lens([a, b], [ae, be], p, q, rims, analytic::ThinLens::Touch)
+        self.closed_form_lens(
+            [a, b],
+            [ae, be],
+            p,
+            q,
+            rims,
+            analytic::ThinLens::Touch,
+            analytic::Beyond::default(),
+        )
     }
 
     /// [`Self::closed_form`], a lens under the tolerance between two leaning cylinders read
-    /// as `lens` says ([`analytic::ThinLens`]: a union keeps it as their crossing).
+    /// as `lens` says ([`analytic::ThinLens`]: a union keeps it as their crossing), and the
+    /// surfaces going on over the faces' seams as `beyond` says ([`analytic::Beyond`]).
     ///
     /// # Errors
     ///
     /// As [`Self::closed_form`].
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the pair, its extents, accuracies and how it is read"
+    )]
     pub(crate) fn closed_form_lens(
         self,
         [a, b]: [&Surface; 2],
@@ -193,6 +206,7 @@ impl<'a> Operands<'a> {
         q: Option<Accuracy>,
         rims: analytic::Rims,
         lens: analytic::ThinLens,
+        beyond: analytic::Beyond<'_>,
     ) -> Result<Closed<Intersection>, BooleanError> {
         let reach = Accuracy::new(Length::from_mm(self.coincidence(p, q)))
             .ok_or_else(crate::imprint::unbounded)?;
@@ -205,6 +219,7 @@ impl<'a> Operands<'a> {
             self.a.resolution(),
             rims,
             lens,
+            beyond,
         ))
     }
 
@@ -227,6 +242,7 @@ impl<'a> Operands<'a> {
         q: Option<Accuracy>,
         rims: analytic::Rims,
         lens: analytic::ThinLens,
+        beyond: analytic::Beyond<'_>,
     ) -> Result<scx_num::cert::Decision<Closed<Intersection>>, BooleanError> {
         let reach = Accuracy::new(Length::from_mm(self.coincidence(p, q)))
             .ok_or_else(crate::imprint::unbounded)?;
@@ -240,6 +256,7 @@ impl<'a> Operands<'a> {
             self.a.resolution(),
             rims,
             lens,
+            beyond,
         ))
     }
 }

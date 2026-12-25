@@ -1431,6 +1431,30 @@ fn bounds(face: Face<'_>) -> Option<Rc<Bounds<'_>>> {
     Some(Rc::new(Bounds::new(out, ends)))
 }
 
+/// [`analytic::intersect`] for two faces of a body, whose surfaces may go on over seams: a crossing
+/// no deeper than the coincidence is read as the touch it is, on whichever side of a seam that lies
+/// (row PF8112).
+fn over_faces(
+    a: &Surface,
+    ae: &Extent2d,
+    b: &Surface,
+    be: &Extent2d,
+    acc: [Accuracy; 2],
+    res: Resolution,
+) -> Closed<Intersection> {
+    analytic::intersect_lens(
+        a,
+        ae,
+        b,
+        be,
+        acc,
+        res,
+        analytic::Rims::default(),
+        analytic::ThinLens::Touch,
+        analytic::Beyond::untold(),
+    )
+}
+
 /// Whether a face is asked of `scx_ssi::analytic`'s closed forms: every surface but a NURBS
 /// net. A procedural face reaches the closed forms the builder's intersector reads (a spindle
 /// part, an extrusion or revolution cut by a plane, a screw wall on a cylinder's axis, ...),
@@ -1751,7 +1775,7 @@ fn one_ball(
         Surface::Sphere(sa),
         Accuracy::new(Length::from_mm(allowed))?,
     );
-    match analytic::intersect(&sa, &whole, &on, &whole, [reach; 2], res) {
+    match over_faces(&sa, &whole, &on, &whole, [reach; 2], res) {
         Closed::Solved(x @ Intersection::Coincident(_)) => Some((x, [sa, on], da.max(db))),
         _ => None,
     }
@@ -1790,7 +1814,7 @@ fn flat_coincident(
         ),
         Read::Cylinder => (cylinder_box(a, &pa, ea)?, cylinder_box(b, &pb, eb)?),
     };
-    match analytic::intersect(&pa, &ba, &pb, &bb, reach, res) {
+    match over_faces(&pa, &ba, &pb, &bb, reach, res) {
         // Each net proved on the other face's surface itself, not only on its own reading
         // (module doc, "On the partner's own surface"; row PF3001).
         // perf: one certificate per NURBS face of a pair the closed form proves one surface.
@@ -1850,7 +1874,7 @@ fn crossing_planes(
         grown_plane(plane_box(b.surface(), &pb, eb)?, allowed),
     );
     let reach = Accuracy::new(Length::from_mm(allowed)).map_or(accs, |r| [r, r]);
-    match analytic::intersect(&pa, &ba, &pb, &bb, reach, res) {
+    match over_faces(&pa, &ba, &pb, &bb, reach, res) {
         Closed::Solved(Intersection::Pieces { mut curves, points }) => {
             // The computed line's own distance from the planes' true line, and the nets' points'
             // from that: one after the other.
@@ -1934,9 +1958,9 @@ fn ball_section(
     let on_plane = grown_plane(on_plane, allowed);
     let reach = Accuracy::new(Length::from_mm(allowed)).map_or(accs, |r| [r, r]);
     let solved = if first {
-        analytic::intersect(&flat, &on_plane, &found.surface, &whole, reach, res)
+        over_faces(&flat, &on_plane, &found.surface, &whole, reach, res)
     } else {
-        analytic::intersect(&found.surface, &whole, &flat, &on_plane, reach, res)
+        over_faces(&found.surface, &whole, &flat, &on_plane, reach, res)
     };
     match solved {
         Closed::Solved(Intersection::Pieces { mut curves, points })
@@ -2844,7 +2868,7 @@ fn pair<'n, 'b: 'n>(
                 return Ok(());
             }
             let reach = Accuracy::new(Length::from_mm(allowed)).map_or(accs, |r| [r, r]);
-            match analytic::intersect(a.surface(), &ea, b.surface(), &eb, reach, res) {
+            match over_faces(a.surface(), &ea, b.surface(), &eb, reach, res) {
                 Closed::Solved(Intersection::Coincident(pieces))
                     if pieces.iter().any(|o| o.has_width(a.surface(), allowed)) =>
                 {
@@ -3084,7 +3108,7 @@ fn pair<'n, 'b: 'n>(
             Some((s, bx)) => (Cow::Owned(s), bx),
             None => (Cow::Borrowed(b.surface()), eb),
         };
-        match analytic::intersect(a.surface(), &ea, &sb, &eb_on, reach, res) {
+        match over_faces(a.surface(), &ea, &sb, &eb_on, reach, res) {
             // Partly one surface (an extrusion partly in a plane): the traced answer reads
             // its crossings and its coincidence together.
             Closed::Solved(Intersection::Mixed { .. }) => None,
